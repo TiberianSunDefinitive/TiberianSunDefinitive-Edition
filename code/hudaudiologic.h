@@ -59,6 +59,12 @@ namespace HudAudioLogic
 		return(passive_or_neutral && !is_hostile);
 	}
 
+	// Returns true when hovering a non-building unit or soldier should show its real Full_Name() instead of "Enemy Vehicle/Soldier".
+	inline bool Keep_Techno_Hover_Name(bool nominal, bool multiplay_passive_in_mp, bool keep_shared_or_unowned)
+	{
+		return(keep_shared_or_unowned || nominal || multiplay_passive_in_mp);
+	}
+
 	// Returns true when a damaged building should emit the Base_Damage sparking loop in Scan_Base.
 	inline bool Is_Powered_Damage_Source(double health_ratio, int power, int drain, bool is_powered, char const * building_ini_name, bool has_house, bool passive_or_neutral)
 	{

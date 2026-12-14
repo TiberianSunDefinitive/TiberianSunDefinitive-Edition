@@ -14,6 +14,7 @@
 #include "frameprof.h"
 
 #include "hud.h"
+#include "viewdiag.h"
 
 #include "_bench.h"
 #include "_convert.h"
@@ -39,6 +40,8 @@
 #include "captions.h"
 #include "building.h"
 #include "compositedirty.h"
+#include "gpupost.h"
+#include "gpusprite.h"
 #include "conquer.h"
 #include "convert.h"
 #include "data.h"
@@ -64,6 +67,10 @@
 #include "house.h"
 #include "vidscale.h"
 #include "logocolor.h"
+#include "hudhead.h"
+#include "hudicons.h"
+#include "hudskin.h"
+#include "shellskin.h"
 #include "netlatency.h"
 #include "wallcost.h"
 #include "houstype.h"
@@ -97,7 +104,9 @@
 #include "shapeset.h"
 #include "shelldraw.h"
 #include "shellscreen.h"
+#include "shellholo.h"
 #include "achievements.h"
+#include "announceduckgame.h"
 #include "shellachieve.h"
 #include "shellmissions.h"
 #include "sidebar.h"
@@ -174,7 +183,7 @@ static Point2D Hud_Pointer(void)
 	}
 	return(Point2D(Get_Mouse_X(), Get_Mouse_Y()));
 }
-int const HUD_DISABLED_ALPHA = 150;				// SHELL_MUTED at alpha 150 (~3.0:1 contrast on SHELL_PANEL).
+int const HUD_DISABLED_ALPHA = HudSkin::DISABLED_ALPHA;	// The muted grey at this alpha keeps about 3:1 on the panel (hudskin.h).
 unsigned const HUD_OBSERVER_GREY = 0xA7ACB3;		// A spectator's own accent: no house colour.
 unsigned const HUD_OBSERVER_GREY_TEXT = 0xCACDD2;
 int const HUD_WATCH_HOUSES = MAX_PLAYERS;	// Houses a spectator's list and switcher show: every player.
@@ -256,15 +265,9 @@ struct HudCameoStruct
 	std::vector<uint32_t> Dim;
 };
 
-struct HudGlyphStruct
-{
-	bool IsParsed;
-	std::vector<std::vector<float>> Paths;
-	std::vector<bool> Closed;
-};
 
 /*
-**	The line glyphs of the approved design, as 48 x 48 path data.
+**	The icons of the accepted set (hudicons.h, generated from the owner's set), in the table's order.
 */
 enum HudGlyphType {
 	GLYPH_REPAIR,
@@ -297,42 +300,28 @@ enum HudGlyphType {
 	GLYPH_PRONE,
 	GLYPH_AGGRESSIVE,
 	GLYPH_HOLDFIRE,
+	GLYPH_TAB_STRUCTURES,	// The build tabs' pictograms.
+	GLYPH_TAB_DEFENCES,
+	GLYPH_TAB_INFANTRY,
+	GLYPH_TAB_VEHICLES,
+	GLYPH_WX_CLEAR,			// The head's weather icons (weather_set.json), in the order of WeatherWord::Word.
+	GLYPH_WX_OVERCAST,
+	GLYPH_WX_LIGHT_RAIN,
+	GLYPH_WX_HEAVY_RAIN,
+	GLYPH_WX_SNOW,
+	GLYPH_WX_HEAVY_SNOW,
+	GLYPH_WX_THUNDERSTORM,
+	GLYPH_WX_ION_STORM,
+	GLYPH_WX_DUST_STORM,
+	GLYPH_WX_BLIZZARD,
+	GLYPH_WX_FOG,
+	GLYPH_WX_SPORES,
+	GLYPH_WX_EVENT,			// Any atmosphere event.
 
 	GLYPH_COUNT
 };
-
-char const * const _GlyphData[GLYPH_COUNT] = {
-	"M32 6 A9 9 0 0 0 22 18 L6 34 L12 42 L28 26 A9 9 0 0 0 40 16 L33 22 L27 15 Z",
-	"M18 5 H30 L43 18 V30 L30 43 H18 L5 30 V18 Z M24 12 V36 M29.5 17.5 C29.5 15 27 14 24 14 C21 14 18.5 15.5 18.5 18.5 C18.5 23 29.5 21.5 29.5 27 C29.5 30.5 27 32 24 32 C21 32 18.5 30.5 18.5 28",
-	"M27 4 L11 27 H22 L20 44 L37 19 H26 Z",
-	"M10 42 V6 H34 L28 14 L34 22 H10",
-	"M39.0 20.0 L43.6 20.2 L43.6 27.8 L39.0 28.0 L38.3 29.9 L37.4 31.8 L40.6 35.2 L35.2 40.6 L31.8 37.4 L29.9 38.3 L28.0 39.0 L27.8 43.6 L20.2 43.6 L20.0 39.0 L18.1 38.3 L16.3 37.4 L12.8 40.6 L7.4 35.2 L10.6 31.8 L9.7 29.9 L9.0 28.0 L4.4 27.8 L4.4 20.2 L9.0 20.0 L9.7 18.1 L10.6 16.3 L7.4 12.8 L12.8 7.4 L16.2 10.6 L18.1 9.7 L20.0 9.0 L20.2 4.4 L27.8 4.4 L28.0 9.0 L29.9 9.7 L31.8 10.6 L35.2 7.4 L40.6 12.8 L37.4 16.2 L38.3 18.1 Z M18 24 A6 6 0 1 0 30 24 A6 6 0 1 0 18 24 Z",
-	"M6 40 H42 M10 40 V18 H38 V40 M6 18 L24 6 L42 18 M20 40 V28 H28 V40",
-	"M10 38 H38 M14 38 V28 H34 V38 M24 28 V18 M24 18 H42",
-	"M20 8 A4 4 0 1 0 28 8 A4 4 0 1 0 20 8 Z M24 16 V30 M14 22 H34 M24 30 L16 42 M24 30 L32 42",
-	"M6 36 H42 V28 H6 Z M12 28 V20 H32 V28 M32 24 H44 M10 36 V40 M38 36 V40",
-	"M10 30 L24 16 L38 30",
-	"M10 18 L24 32 L38 18",
-	"M24 4 L40 14 V32 L24 44 L8 32 V14 Z M16 26 L24 18 L32 26",
-	"M24 6 L42 40 H6 Z M24 18 V34",
-	"M10 6 V42 M10 8 H34 L28 16 L34 24 H10",
-	"M6 10 H42 V32 H20 L10 40 V32 H6 Z",
-	"M24 4 L40 10 V24 C40 34 32 40 24 44 C16 40 8 34 8 24 V10 Z",
-	"M16 6 H32 L42 16 V32 L32 42 H16 L6 32 V16 Z",
-	"M24 24 L8 8 M24 24 L40 8 M24 24 L8 40 M24 24 L40 40",
-	"M8 28 L24 12 L40 28 M8 40 H40",
-	"M8 8 H20 V20 H8 Z M28 8 H40 V20 H28 Z M8 28 H20 V40 H8 Z M28 28 H40 V40 H28 Z",
-	"M24 6 V32 M14 42 H34 M16 32 H32",
-	"M6 6 H42 V34 H24 L14 43 V34 H6 Z M12 18 H17 L24 12 V28 L17 22 H12 Z M29 16 C33 20 33 20 29 24 M33 13 C39 20 39 20 33 27",
-	"M4 24 H17 M11 18 L17 24 L11 30 M31 14 A10 10 0 1 0 31 34 A10 10 0 1 0 31 14 Z M31 8 V18 M31 30 V40 M37 24 H45",
-	"M24 6 A4 4 0 1 0 24 14 A4 4 0 1 0 24 6 Z M24 14 V42 M16 20 H32 M9 30 C10 37 16 42 24 42 C32 42 38 37 39 30 M5 34 L9 30 L13 33 M43 34 L39 30 L35 33",
-	"M19 11 H39 M19 33 H39 M21 16 H37 V28 H21 Z M37 22 H46 M13 22 H3 M8 17 L3 22 L8 27",
-	"M4 24 C11 13 18 10 24 10 C30 10 37 13 44 24 C37 35 30 38 24 38 C18 38 11 35 4 24 Z M17 24 A7 7 0 1 0 31 24 A7 7 0 1 0 17 24 Z M22.5 24 A1.5 1.5 0 1 0 25.5 24 A1.5 1.5 0 1 0 22.5 24 Z",
-	"M5 32 A8 8 0 1 0 21 32 A8 8 0 1 0 5 32 Z M27 32 A8 8 0 1 0 43 32 A8 8 0 1 0 27 32 Z M7 27 L11 10 H19 V27 M41 27 L37 10 H29 V27 M19 18 H29",
-	"M34 28 A4 4 0 1 0 42 28 A4 4 0 1 0 34 28 Z M34 32 H8 L4 35 M28 32 L32 22 M24 22 H46 M4 40 H44",
-	"M24 4 L40 40 L24 31 L8 40 Z M24 14 V26",
-	"M10 24 A14 14 0 1 0 38 24 A14 14 0 1 0 10 24 Z M24 4 V12 M24 36 V44 M4 24 H12 M36 24 H44 M8 8 L40 40",
-};
+static_assert(GLYPH_COUNT == HUD_ICON_COUNT, "hudicons.h is generated in the order of HudGlyphType");
+static_assert(GLYPH_WX_CLEAR == HUD_ICON_WEATHER_FIRST, "the weather icons follow the build tabs in hudicons.h");
 
 char const * const _ModeNames[HUD_MODES_DEFINED] = {"Repair", "Sell", "Power toggle", "Waypoint mode", "Options"};
 char const * const _ModeHelp[HUD_MODES_DEFINED] = {
@@ -346,7 +335,7 @@ int const _ModeGlyph[HUD_MODES_DEFINED] = {GLYPH_REPAIR, GLYPH_SELL, GLYPH_POWER
 
 char const * const _TabNames[HUD_TABS] = {"Structures", "Defences", "Infantry", "Vehicles and aircraft"};
 char const * const _TabCommands[HUD_TABS] = {"SidebarTab1", "SidebarTab2", "SidebarTab3", "SidebarTab4"};
-int const _TabGlyph[HUD_TABS] = {GLYPH_BARRACKS, GLYPH_TURRET, GLYPH_INF, GLYPH_TANK};
+int const _TabGlyph[HUD_TABS] = {GLYPH_TAB_STRUCTURES, GLYPH_TAB_DEFENCES, GLYPH_TAB_INFANTRY, GLYPH_TAB_VEHICLES};
 
 
 /// <summary>
@@ -356,6 +345,7 @@ int const _TabGlyph[HUD_TABS] = {GLYPH_BARRACKS, GLYPH_TURRET, GLYPH_INF, GLYPH_
 /// no input at all.
 /// </summary>
 void Tx_Dim(void);
+void Emit_Hud_Popup_Plate(int x, int y, int width, int height);
 
 
 class HudOverlayClass : public GadgetClass
@@ -367,7 +357,8 @@ class HudOverlayClass : public GadgetClass
 			IsArmed(false),
 			IsListed(false),
 			IsDimming(false),
-			IsFirst(false)
+			IsFirst(false),
+			UsePopupPlate(false)
 		{
 			IsDisabled = (flags == 0);
 		}
@@ -383,7 +374,11 @@ class HudOverlayClass : public GadgetClass
 				if (IsDimming) {
 					Tx_Dim();
 				}
-				CompositeSurface->Blit_From(Rect(X, Y, Width, Height), *Image, Rect(0, 0, Width, Height));
+				bool const keyed = UsePopupPlate && AccessOptions.HudPopupBackground < 100;
+				if (keyed) {
+					Emit_Hud_Popup_Plate(X, Y, Width, Height);
+				}
+				CompositeSurface->Blit_From(Rect(X, Y, Width, Height), *Image, Rect(0, 0, Width, Height), keyed);
 			}
 			return(GadgetClass::Draw_Me(forced));
 		}
@@ -393,6 +388,7 @@ class HudOverlayClass : public GadgetClass
 		bool IsListed;
 		bool IsDimming;				// Is the battlefield dimmed behind the picture?
 		bool IsFirst;				// Does it go ahead of the tactical map in the button list, so that it gets the clicks?
+		bool UsePopupPlate;			// Draw semi-transparent backdrop behind foreground elements when HudPopupBackground < 100.
 };
 
 
@@ -435,16 +431,18 @@ int _CameoScale = 3;
 float _CameoFit = 1.0f;		// Below 1 when even one whole-number step is wider than a card; the cameo is then shrunk to fit.
 int _Rows = 3;				// Card rows the strip holds at the current display, set by Hud_Layout.
 bool _IsLaidOut = false;
+bool _LaidHouseColour = false;	// The HUD colours option the HUD was laid out (and so painted) with: a change repaints it all.
+bool _HeadSpectator = false;	// Was the head laid out for a spectator (OBS and the watched house) or for a player (the clock alone)?
 
 ShellCanvasClass * _Canvas = nullptr;
 ShellCanvasClass * _Over = nullptr;
+ShellCanvasClass * _PopupCanvas = nullptr;
 HudPieceStruct _Pieces[PIECE_COUNT];
 RadarFx::Timeline _RadarTimeline;
 HudCardStruct _Cards[HUD_CARDS];
 HudCardStruct _Queue[HUD_QUEUE];
 std::unordered_map<ShapeSet const *, HudCameoStruct> _Cameos;
 std::unordered_map<std::string, HudCameoStruct> _CameosByName;
-HudGlyphStruct _Glyphs[GLYPH_COUNT];
 
 int _Hover = -1;
 bool _QueueRow = false;			// The layout has a row of build queue tabs (RuleGate::Build_Queues).
@@ -572,7 +570,7 @@ HudOverlayClass _TipGadget;
 unsigned long long _TimerKey = 0;
 unsigned long long _TipKey = 0;
 unsigned _TimerFlashUntil = 0;
-unsigned _ClockFlashUntil = 0;			// A click on the match timer lights it until this time (timeGetTime).
+bool _ClockScrolls = false;				// Does the head's weather word scroll (Paint_Clock)? Then it is repainted every 100 ms.
 float _ClockSplitX = 150.0f;			// Where the match timer ends and the local time begins, in design units; set by Paint_Clock.
 
 /*
@@ -739,6 +737,7 @@ int _LogVisible = 1;
 unsigned long long _LogKey = 0;
 
 unsigned Health_Ink(int percent);
+int const TX_MIN_DESIGN_WIDTH = 880;	// The transmission window's least width: voice box, title and Escape hint at full size.
 VQHandle * _TxMovie = nullptr;		// The movie the window is dressed for.
 Rect _TxMovieRect;					// The movie's place inside the window.
 Rect _TxBarRect;					// The playback bar's place inside the window.
@@ -822,12 +821,12 @@ bool Player_Is_Nod(void)
 
 
 /// <summary>
-/// Should the HUD take its accent from the player's house colour, rather than the faction's?
-/// Set by the Accessibility page: SUN.INI [Accessibility] HudColour=House (the default) or Faction.
+/// Should the HUD take its accent from the player's house colour, rather than the side's scheme?
+/// Set by the Interface page's HUD colours row: SUN.INI [Accessibility] HudColours=Side (the default) or House.
 /// </summary>
 bool Accent_Is_House(void)
 {
-	return(!AccessOptions.HudFactionColour);
+	return(AccessOptions.HudHouseColour);
 }
 
 
@@ -880,8 +879,8 @@ uint32_t Logo_Tint(HouseClass const * house)
 
 
 /// <summary>
-/// The HUD's accent colour. By default it is the house colour (House_Accent); with the option
-/// set to Faction it is the side's amber or red. An observer's is grey. The emblems are never
+/// The HUD's accent colour. By default it follows the side (HudSkin::Side_Accent: GDI amber, the Nod red base); with
+/// the option set to House it is the house colour (House_Accent). An observer's is grey. The emblems are never
 /// recoloured.
 /// </summary>
 unsigned Accent_For(HouseClass const * house)
@@ -892,7 +891,7 @@ unsigned Accent_For(HouseClass const * house)
 	if (Accent_Is_House() && house != NULL) {
 		return(House_Accent(house));
 	}
-	return(House_Is_Nod(house) ? SHELL_RED : SHELL_AMBER);
+	return(HudSkin::Side_Accent(House_Is_Nod(house)).Block);
 }
 
 
@@ -928,7 +927,7 @@ unsigned Accent_Text(void)
 		return(HUD_OBSERVER_GREY_TEXT);
 	}
 	if (_PaintHouse != nullptr && !Accent_Is_House()) {
-		return(House_Is_Nod(_PaintHouse) ? SHELL_RED : SHELL_AMBER);
+		return(HudSkin::Side_Accent(House_Is_Nod(_PaintHouse)).Hi);
 	}
 	if (Accent_Is_House() && PlayerPtr != NULL) {
 		unsigned accent = Accent();
@@ -940,7 +939,94 @@ unsigned Accent_Text(void)
 		blue += (255 - blue) * 3 / 10;
 		return(((unsigned)red << 16) | ((unsigned)green << 8) | (unsigned)blue);
 	}
-	return(Player_Is_Nod() ? SHELL_RED : SHELL_AMBER);
+	return(HudSkin::Side_Accent(Player_Is_Nod()).Hi);
+}
+
+
+/// <summary>
+/// Is what is being painted drawn in the Nod side scheme (the option at Side, a Nod house that is not an observer)?
+/// Then its frames take the hot orange and its grids and outlines the line orange; otherwise both are the accent.
+/// </summary>
+bool Accent_Nod_Scheme(void)
+{
+	if (Accent_Is_House()) {
+		return(false);
+	}
+	HouseClass const * house = _PaintHouse;
+	if (house == nullptr) {
+		if (Observer_View_Spectating()) {
+			return(false);
+		}
+		house = PlayerPtr;
+	}
+	return(house != nullptr && !house->IsObserver && House_Is_Nod(house));
+}
+
+
+/// <summary>
+/// The accent of a frame that marks what is on, selected, ready or hovered: in the Nod side scheme the hot orange
+/// (as the holotable's focused borders), otherwise the accent.
+/// </summary>
+unsigned Accent_Edge(void)
+{
+	return(Accent_Nod_Scheme() ? HudSkin::Side_Accent(true).Hi : Accent());
+}
+
+
+/// <summary>
+/// The accent of grids and outlines: in the Nod side scheme the line orange (as the holotable's lines), otherwise
+/// the accent.
+/// </summary>
+unsigned Accent_Line(void)
+{
+	return(Accent_Nod_Scheme() ? HudSkin::Side_Accent(true).Line : Accent());
+}
+
+
+/// <summary>
+/// The skin of the HUD's canvases (hudskin.h): the holotable palette of the player's side, opaque. Built once.
+/// </summary>
+ShellSkin::SkinType const * Hud_Skin(void)
+{
+	static ShellSkin::SkinType skins[3];
+	static bool built = false;
+	if (!built) {
+		built = true;
+		for (int nod = 0; nod < 2; nod++) {
+			HoloPaletteType const & pal = Holo_Palette(nod != 0);
+			HudSkin::SchemeType scheme;
+			scheme.Page = pal.Page;
+			scheme.Panel = pal.Panel;
+			scheme.Panel2 = pal.Panel2;
+			scheme.RowHover = pal.RowHover;
+			scheme.Rule = pal.Rule;
+			scheme.Rule2 = pal.Rule2;
+			scheme.Muted = pal.Muted;
+			scheme.Soft = pal.Soft;
+			scheme.White = pal.White;
+			scheme.Gdi = pal.Gdi;
+			scheme.Red = pal.Red;
+			scheme.Green = pal.Green;
+			skins[nod] = HudSkin::Build(scheme);
+		}
+		// Neutral achromatic grey palette for observers (no GDI teal or Nod crimson tint).
+		HoloPaletteType const & base = Holo_Palette(false);
+		HudSkin::SchemeType obs;
+		obs.Page = 0x060708;
+		obs.Panel = 0x0B0D10;
+		obs.Panel2 = 0x15181D;
+		obs.RowHover = 0x1E232A;
+		obs.Rule = 0x2B3037;
+		obs.Rule2 = 0x3D444E;
+		obs.Muted = 0x8F98A3;
+		obs.Soft = 0xC4CAD1;
+		obs.White = 0xECEEF0;
+		obs.Gdi = HUD_OBSERVER_GREY;
+		obs.Red = base.Red;
+		obs.Green = base.Green;
+		skins[2] = HudSkin::Build(obs);
+	}
+	return(&skins[Observer_View_Spectating() ? 2 : (Player_Is_Nod() ? 1 : 0)]);
 }
 
 
@@ -954,412 +1040,71 @@ void Upper(char * text)
 }
 
 
-/// <summary>
-/// Turns one glyph's path data into polylines, flattening its arcs and curves.
-/// </summary>
-void Parse_Glyph(int glyph)
-{
-	HudGlyphStruct & out = _Glyphs[glyph];
-	out.IsParsed = true;
-
-	char const * at = _GlyphData[glyph];
-	std::vector<float> path;
-	float cx = 0.0f;
-	float cy = 0.0f;
-	char command = 0;
-
-	auto number = [&at](void) -> float {
-		while (*at == ' ' || *at == ',') at++;
-		char * end = nullptr;
-		float value = strtof(at, &end);
-		at = (end != nullptr && end != at) ? end : at + (*at != '\0' ? 1 : 0);
-		return(value);
-	};
-	auto flush = [&](bool closed) {
-		if (path.size() >= 4) {
-			out.Paths.push_back(path);
-			out.Closed.push_back(closed);
-		}
-		path.clear();
-	};
-	auto point = [&](float x, float y) {
-		path.push_back(x);
-		path.push_back(y);
-		cx = x;
-		cy = y;
-	};
-
-	while (*at != '\0') {
-		while (*at == ' ' || *at == ',') at++;
-		if (*at == '\0') break;
-		if ((*at >= 'A' && *at <= 'Z')) {
-			command = *at++;
-			if (command == 'Z') {
-				float sx = path.size() >= 2 ? path[0] : cx;
-				float sy = path.size() >= 2 ? path[1] : cy;
-				flush(true);
-				cx = sx;
-				cy = sy;
-				continue;
-			}
-		}
-		switch (command) {
-			case 'M': {
-				flush(false);
-				float x = number();
-				float y = number();
-				point(x, y);
-				command = 'L';
-				break;
-			}
-			case 'L': {
-				float x = number();
-				float y = number();
-				if (path.empty()) point(cx, cy);
-				point(x, y);
-				break;
-			}
-			case 'H': {
-				float x = number();
-				if (path.empty()) point(cx, cy);
-				point(x, cy);
-				break;
-			}
-			case 'V': {
-				float y = number();
-				if (path.empty()) point(cx, cy);
-				point(cx, y);
-				break;
-			}
-			case 'C': {
-				float x1 = number();
-				float y1 = number();
-				float x2 = number();
-				float y2 = number();
-				float x3 = number();
-				float y3 = number();
-				float x0 = cx;
-				float y0 = cy;
-				if (path.empty()) point(cx, cy);
-				for (int step = 1; step <= 12; step++) {
-					float t = step / 12.0f;
-					float u = 1.0f - t;
-					point(u * u * u * x0 + 3.0f * u * u * t * x1 + 3.0f * u * t * t * x2 + t * t * t * x3,
-						u * u * u * y0 + 3.0f * u * u * t * y1 + 3.0f * u * t * t * y2 + t * t * t * y3);
-				}
-				break;
-			}
-			case 'A': {
-				float rx = number();
-				float ry = number();
-				number();
-				bool large = number() != 0.0f;
-				bool sweep = number() != 0.0f;
-				float x2 = number();
-				float y2 = number();
-				float x1 = cx;
-				float y1 = cy;
-				if (path.empty()) point(cx, cy);
-				float dx = (x1 - x2) / 2.0f;
-				float dy = (y1 - y2) / 2.0f;
-				float lambda = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
-				if (lambda > 1.0f) {
-					float grow = sqrtf(lambda);
-					rx *= grow;
-					ry *= grow;
-				}
-				float denominator = rx * rx * dy * dy + ry * ry * dx * dx;
-				float numerator = rx * rx * ry * ry - denominator;
-				float coefficient = (denominator > 0.0f) ? sqrtf(std::max(0.0f, numerator / denominator)) : 0.0f;
-				if (large == sweep) coefficient = -coefficient;
-				float ccx = coefficient * rx * dy / ry;
-				float ccy = -coefficient * ry * dx / rx;
-				float centerx = ccx + (x1 + x2) / 2.0f;
-				float centery = ccy + (y1 + y2) / 2.0f;
-				float start = atan2f((dy - ccy) / ry, (dx - ccx) / rx);
-				float finish = atan2f((-dy - ccy) / ry, (-dx - ccx) / rx);
-				float delta = finish - start;
-				float const twopi = 6.2831853f;
-				if (!sweep && delta > 0.0f) delta -= twopi;
-				if (sweep && delta < 0.0f) delta += twopi;
-				int steps = std::max(6, (int)(fabsf(delta) * 6.0f));
-				for (int step = 1; step <= steps; step++) {
-					float angle = start + delta * step / steps;
-					point(centerx + rx * cosf(angle), centery + ry * sinf(angle));
-				}
-				cx = x2;
-				cy = y2;
-				break;
-			}
-			default:
-				at++;
-				break;
-		}
-	}
-	flush(false);
-}
-
-
-/*
-**	The sidebar's icons, traced from the approved icon sheet rather than redrawn: each is a
-**	list of filled outlines (depth, point count, then the points in tenths of a reference
-**	pixel from the centre of its cell), ended by -1. Outlines at an even depth are filled in
-**	the icon's colour and those at an odd depth, the holes, in the colour behind it. The
-**	outline icons are the traced shapes of their strokes, so their weight is the sheet's own.
-*/
-// WRENCH: cell 164 x 169 reference pixels.
-short const _TraceWrench[] = {
-	0, 115,
-	415, -542, 402, -550, 370, -557, 302, -560, 245, -550, 188, -518, 133, -468, 107, -430, 97, -400, 88, -337, 88, -310, 97, -277, 97, -267, 92, -257, 33, -198, 5, -163, -17, -148, -33, -125, -75, -87, -95, -62, -135, -27, -150, -7, -182, 23, -188, 35, -267, 110, -280, 115, -290, 110, -335, 108, -403, 118, -418, 130, -447, 142, -475, 160, -513, 200, -518, 212, -527, 220, -528, 235, -543, 260, -555, 310, -553, 380, -543, 400, -540, 425, -530, 443, -522, 447, -512, 442, -395, 318, -377, 308, -365, 310, -353, 318, -322, 328, -313, 338, -287, 392, -290, 408, -315, 438, -328, 448, -335, 458, -363, 483, -370, 495, -402, 522, -415, 538, -417, 547, -407, 560, -363, 572, -288, 575, -277, 568, -238, 560, -202, 543, -158, 507, -125, 468, -98, 415, -93, 385, -95, 275, -65, 243, -57, 230, -42, 220, -27, 200, -17, 193, -8, 182, 3, 175, 62, 110, 140, 35, 203, -37, 223, -52, 235, -67, 268, -97, 338, -93, 370, -97, 392, -103, 452, -130, 512, -182, 518, -198, 532, -213, 542, -238, 547, -272, 555, -298, 555, -350, 545, -383, 542, -410, 532, -430, 520, -432, 463, -375, 455, -362, 380, -293, 372, -293, 365, -300, 355, -302, 325, -317, 305, -337, 295, -370, 285, -385, 287, -395, 315, -427, 323, -432, 395, -508, 413, -523, 417, -533,
-	1, 99,
-	318, -507, 322, -503, 320, -497, 283, -460, 265, -448, 263, -442, 238, -415, 232, -402, 232, -385, 243, -367, 247, -343, 267, -303, 272, -300, 277, -288, 295, -275, 325, -260, 362, -250, 388, -235, 410, -245, 435, -273, 452, -287, 492, -333, 503, -337, 508, -330, 503, -305, 503, -277, 500, -263, 482, -230, 438, -182, 392, -152, 360, -145, 318, -145, 282, -148, 260, -155, 247, -150, 172, -75, 138, -35, 37, 63, 10, 97, -77, 180, -110, 217, -150, 252, -155, 262, -155, 272, -142, 312, -140, 358, -157, 415, -173, 448, -188, 467, -247, 508, -290, 520, -315, 522, -320, 517, -317, 505, -265, 460, -260, 450, -237, 430, -232, 417, -237, 382, -247, 358, -262, 338, -277, 298, -305, 280, -317, 278, -328, 270, -370, 257, -398, 255, -437, 285, -470, 330, -493, 348, -500, 348, -503, 343, -502, 300, -487, 252, -458, 212, -418, 182, -395, 170, -355, 158, -303, 158, -273, 168, -257, 168, -240, 158, -228, 142, -198, 115, -167, 77, -92, 5, -83, -8, 85, -175, 92, -187, 148, -247, 150, -265, 140, -320, 142, -363, 157, -407, 180, -443, 212, -475, 245, -493, 252, -493, 273, -505,
-	-1
-};
-// SELL: cell 164 x 169 reference pixels.
-short const _TraceSell[] = {
-	0, 32,
-	-213, -522, -233, -505, -277, -457, -437, -298, -457, -273, -487, -250, -522, -215, -522, 228, -485, 270, -478, 272, -405, 343, -397, 358, -285, 463, -275, 482, -212, 537, -195, 540, 227, 538, 253, 518, 288, 480, 388, 385, 455, 312, 533, 237, 538, 222, 538, -177, 533, -217, 453, -302, 348, -402, 305, -450, 233, -520, 212, -523, -113, -522, -180, -525,
-	1, 25,
-	208, -470, 305, -377, 325, -352, 445, -237, 487, -187, 490, -57, 490, 158, 487, 207, 432, 267, 242, 458, 235, 462, 220, 480, 210, 487, -187, 487, -232, 448, -275, 400, -372, 307, -468, 207, -468, -188, -393, -270, -307, -352, -300, -363, -212, -452, -187, -472, 183, -473,
-	2, 70,
-	7, -273, -8, -268, -13, -252, -13, -230, -18, -223, -63, -213, -85, -202, -113, -177, -135, -135, -138, -115, -138, -73, -130, -53, -115, -32, -65, 7, -40, 12, -15, 27, -12, 42, -15, 168, -22, 173, -33, 173, -52, 168, -65, 160, -93, 127, -107, 90, -147, 90, -152, 100, -152, 115, -137, 157, -115, 187, -85, 208, -63, 218, -17, 228, -13, 233, -15, 273, -12, 287, 3, 292, 22, 292, 32, 288, 35, 283, 35, 232, 48, 225, 78, 222, 108, 207, 130, 190, 155, 158, 163, 118, 160, 60, 145, 30, 110, 0, 63, -18, 45, -18, 35, -25, 33, -160, 40, -168, 53, -170, 80, -157, 100, -132, 107, -115, 107, -102, 115, -92, 152, -92, 158, -102, 158, -127, 152, -148, 132, -180, 92, -210, 37, -223, 32, -233, 33, -253, 28, -268,
-	3, 13,
-	38, 32, 48, 32, 70, 40, 98, 65, 110, 85, 113, 112, 112, 127, 95, 153, 73, 170, 50, 180, 43, 180, 35, 173, 33, 50,
-	3, 11,
-	-33, -170, -18, -170, -13, -163, -13, -38, -18, -33, -35, -38, -68, -63, -82, -82, -85, -95, -85, -123, -70, -148,
-	-1
-};
-// BOLT: cell 163 x 169 reference pixels.
-short const _TraceBolt[] = {
-	0, 67,
-	115, -560, 107, -558, 97, -548, 55, -482, 40, -467, 28, -442, -18, -377, -23, -362, -50, -327, -88, -262, -110, -238, -113, -227, -138, -197, -152, -172, -163, -160, -182, -125, -190, -118, -212, -82, -230, -58, -230, -53, -252, -27, -273, 12, -283, 22, -290, 37, -302, 48, -322, 88, -322, 95, -317, 98, -68, 98, -62, 107, -75, 188, -77, 227, -87, 278, -90, 330, -100, 368, -108, 460, -122, 513, -127, 553, -123, 565, -117, 565, -110, 558, -78, 505, -55, 475, -17, 412, 67, 290, 88, 252, 97, 245, 148, 168, 168, 145, 178, 123, 227, 55, 245, 22, 258, 7, 270, -18, 307, -63, 318, -83, 322, -97, 318, -103, 82, -100, 63, -102, 58, -107, 70, -215, 80, -275, 83, -330, 100, -443, 100, -468, 108, -495,
-	1, 48,
-	32, -350, 37, -342, 37, -332, 32, -315, 30, -275, 15, -197, 10, -137, 0, -82, 2, -57, 13, -50, 227, -50, 230, -47, 230, -38, 192, 12, 175, 45, 160, 60, 147, 82, 143, 93, 128, 108, 90, 162, 57, 217, 30, 250, 10, 285, -20, 325, -25, 338, -38, 348, -40, 327, -32, 283, -25, 185, -15, 138, -10, 92, -3, 68, -7, 52, -195, 48, -223, 52, -230, 48, -232, 38, -210, 8, -192, -25, -183, -32, -132, -117, -122, -125, -102, -158, -53, -225, -30, -267, 8, -320, 12, -330, 23, -345,
-	-1
-};
-// FLAG: cell 164 x 169 reference pixels.
-short const _TraceFlag[] = {
-	0, 29,
-	248, -383, -285, -385, -297, -380, -298, 355, -297, 378, -293, 382, -257, 383, -252, 382, -247, 373, -247, 12, -242, 5, -138, 2, 233, 3, 243, -2, 232, -28, 205, -70, 188, -83, 183, -98, 153, -135, 143, -155, 122, -180, 118, -190, 128, -203, 133, -220, 172, -265, 228, -343, 235, -358, 245, -367, 250, -377,
-	1, 19,
-	145, -330, 142, -318, 105, -273, 70, -218, 55, -207, 52, -198, 55, -183, 95, -132, 125, -82, 133, -75, 142, -60, 138, -52, -225, -47, -245, -53, -247, -313, -245, -325, -238, -333, 43, -335, 140, -333,
-	-1
-};
-// COG: cell 164 x 169 reference pixels.
-short const _TraceCog[] = {
-	0, 111,
-	92, -510, -75, -508, -83, -505, -93, -478, -108, -383, -115, -378, -153, -370, -163, -358, -178, -350, -197, -352, -288, -417, -302, -417, -313, -402, -397, -322, -418, -295, -420, -285, -417, -273, -400, -255, -367, -195, -357, -183, -357, -172, -375, -122, -390, -108, -428, -97, -497, -88, -503, -85, -510, -75, -510, 80, -505, 98, -493, 107, -455, 108, -425, 120, -398, 120, -390, 123, -355, 193, -357, 208, -397, 262, -402, 273, -418, 292, -420, 308, -415, 318, -387, 345, -382, 358, -297, 433, -288, 433, -262, 417, -245, 402, -208, 380, -198, 367, -188, 367, -113, 400, -105, 410, -100, 430, -92, 505, -85, 522, -73, 528, 90, 528, 100, 525, 107, 507, 115, 428, 125, 398, 133, 392, 152, 388, 165, 378, 180, 378, 202, 368, 233, 385, 258, 407, 268, 410, 293, 428, 307, 433, 320, 428, 423, 327, 433, 307, 432, 293, 383, 227, 372, 205, 372, 195, 387, 155, 393, 147, 395, 132, 415, 122, 462, 117, 478, 108, 513, 102, 520, 95, 523, 83, 522, -73, 518, -80, 500, -90, 400, -110, 388, -127, 383, -152, 370, -178, 377, -197, 432, -278, 432, -298, 405, -328, 312, -418, 298, -417, 268, -392, 232, -368, 215, -353, 203, -348, 188, -352, 160, -370, 130, -380, 125, -387, 103, -478, 103, -497, 100, -505,
-	1, 116,
-	-35, -462, 53, -462, 63, -447, 65, -425, 73, -395, 75, -353, 78, -345, 87, -338, 112, -335, 130, -322, 150, -320, 172, -310, 198, -292, 213, -293, 227, -305, 298, -350, 305, -352, 313, -348, 333, -323, 363, -298, 373, -282, 373, -275, 335, -230, 308, -192, 313, -173, 320, -167, 333, -140, 350, -82, 365, -63, 412, -52, 458, -48, 468, -45, 475, -37, 472, 57, 463, 63, 438, 63, 365, 82, 353, 98, 343, 132, 310, 203, 313, 217, 372, 297, 362, 317, 320, 360, 305, 370, 295, 370, 285, 358, 267, 350, 232, 320, 213, 310, 198, 310, 152, 335, 83, 360, 77, 372, 67, 455, 60, 472, 50, 480, -42, 477, -47, 470, -47, 448, -65, 362, -75, 355, -103, 348, -132, 337, -180, 310, -195, 310, -215, 320, -228, 332, -245, 340, -285, 372, -293, 370, -355, 307, -355, 297, -345, 277, -318, 245, -310, 223, -297, 212, -295, 205, -297, 190, -308, 177, -333, 118, -338, 90, -348, 80, -403, 72, -427, 63, -453, 62, -458, 47, -458, -40, -445, -48, -413, -50, -395, -57, -350, -63, -335, -82, -328, -120, -310, -157, -297, -175, -295, -188, -298, -198, -355, -275, -357, -282, -347, -300, -332, -312, -313, -333, -288, -350, -258, -337, -245, -323, -232, -318, -197, -292, -182, -293, -162, -308, -125, -325, -70, -342, -67, -345, -58, -392, -47, -432, -47, -453,
-	2, 31,
-	-47, -193, -82, -178, -87, -172, -130, -150, -157, -120, -182, -78, -195, -35, -202, 15, -188, 80, -170, 118, -155, 140, -123, 172, -73, 202, 0, 215, 82, 207, 103, 192, 132, 178, 150, 163, 190, 115, 205, 80, 215, 37, 217, 10, 213, -5, 213, -38, 203, -55, 193, -90, 173, -118, 143, -152, 102, -178, 40, -200, -22, -200,
-	3, 28,
-	-53, -138, -7, -147, 60, -142, 108, -110, 143, -70, 152, -55, 163, -15, 162, 40, 152, 75, 133, 105, 110, 128, 87, 145, 55, 160, 33, 165, -17, 165, -42, 158, -48, 152, -72, 147, -113, 112, -125, 98, -137, 75, -147, 47, -152, 18, -152, -10, -137, -60, -102, -107, -72, -122, -65, -133,
-	-1
-};
-// FACTORY: cell 212 x 251 reference pixels.
-short const _TraceFactory[] = {
-	0, 61,
-	-538, -583, -545, -575, -552, -495, -558, -460, -573, -263, -580, -227, -585, -142, -590, -130, -592, -78, -598, -38, -603, 52, -610, 105, -610, 660, -600, 665, 593, 665, 625, 662, 628, 655, 628, -145, 625, -195, 535, -137, 502, -110, 490, -105, 472, -87, 455, -78, 420, -50, 360, -12, 337, 8, 330, 8, 323, 2, 322, -190, 317, -200, 240, -142, 223, -133, 210, -120, 198, -115, 152, -78, 135, -70, 92, -35, 28, 7, 18, 2, 15, -12, 15, -190, 13, -197, 8, -200, -65, -152, -133, -100, -140, -92, -215, -42, -230, -27, -253, -15, -270, 0, -283, 3, -290, -3, -292, -42, -298, -80, -312, -222, -313, -273, -323, -340, -325, -387, -345, -578, -357, -585,
-	-1
-};
-// SHIELD: cell 208 x 251 reference pixels.
-short const _TraceShield[] = {
-	0, 82,
-	-7, -632, -75, -608, -105, -593, -140, -583, -178, -565, -235, -547, -268, -530, -285, -527, -330, -503, -373, -492, -402, -475, -455, -460, -505, -440, -523, -427, -527, -417, -533, -285, -527, -137, -512, -20, -497, 60, -462, 180, -453, 193, -438, 235, -427, 253, -423, 267, -397, 312, -393, 325, -373, 352, -355, 388, -335, 417, -320, 430, -317, 438, -235, 528, -177, 578, -167, 582, -155, 597, -107, 628, -102, 635, -48, 662, -32, 675, 0, 688, 20, 682, 72, 655, 127, 615, 140, 610, 167, 583, 177, 580, 185, 568, 203, 558, 235, 528, 247, 512, 318, 437, 342, 407, 352, 385, 363, 375, 377, 348, 398, 317, 453, 207, 465, 177, 473, 132, 488, 98, 502, 25, 513, -12, 517, -53, 527, -105, 532, -253, 530, -410, 523, -430, 503, -440, 467, -450, 432, -468, 395, -480, 375, -493, 310, -513, 280, -528, 260, -533, 210, -557, 170, -570, 152, -582, 112, -593, 93, -603, 48, -617, 32, -625,
-	1, 65,
-	-7, -578, 37, -568, 125, -530, 213, -498, 225, -490, 235, -488, 297, -460, 338, -448, 377, -430, 413, -420, 445, -403, 458, -403, 475, -397, 482, -388, 483, -223, 468, -42, 450, 30, 442, 80, 415, 152, 403, 198, 392, 213, 380, 247, 368, 262, 353, 297, 330, 333, 268, 418, 230, 458, 225, 468, 133, 550, 98, 572, 57, 605, 45, 608, 23, 625, 2, 633, -17, 627, -38, 610, -77, 590, -147, 532, -170, 517, -198, 490, -283, 397, -298, 370, -343, 308, -402, 187, -405, 172, -413, 157, -418, 130, -433, 102, -438, 70, -443, 60, -443, 47, -462, -23, -473, -125, -480, -247, -478, -370, -475, -388, -470, -395, -408, -415, -308, -460, -288, -465, -168, -515, -142, -522, -85, -548, -62, -553, -53, -560,
-	2, 44,
-	-7, -505, -58, -483, -112, -467, -208, -423, -255, -410, -268, -402, -402, -348, -413, -330, -413, -202, -397, -25, -385, 35, -370, 83, -363, 118, -338, 180, -310, 232, -305, 248, -277, 297, -233, 358, -193, 405, -105, 488, -53, 527, -27, 540, -15, 550, 0, 555, 23, 547, 92, 502, 222, 378, 293, 270, 343, 173, 373, 87, 405, -63, 413, -143, 415, -327, 412, -342, 392, -357, 367, -363, 333, -380, 287, -395, 262, -408, 145, -452, 130, -460, 58, -483, 52, -490, 32, -498,
-	-1
-};
-// HELMET: cell 208 x 251 reference pixels.
-short const _TraceHelmet[] = {
-	0, 94,
-	-85, -588, -117, -577, -145, -575, -177, -563, -205, -558, -258, -535, -275, -532, -333, -502, -382, -470, -440, -418, -507, -337, -512, -320, -535, -280, -552, -233, -562, -217, -575, -147, -583, -127, -592, -63, -592, 102, -600, 135, -625, 173, -627, 193, -623, 207, -593, 237, -563, 253, -518, 270, -505, 278, -488, 282, -478, 288, -458, 288, -425, 302, -328, 310, -317, 315, -300, 333, -260, 357, -243, 377, -233, 382, -185, 423, -170, 432, -155, 447, -138, 453, -122, 468, -93, 485, -57, 493, -27, 510, 50, 585, 92, 618, 107, 637, 133, 658, 148, 660, 168, 648, 185, 627, 222, 592, 235, 575, 237, 560, 230, 548, 107, 447, 87, 420, 90, 388, 88, 333, 95, 262, 97, 147, 105, 112, 118, 100, 155, 90, 375, 87, 468, 80, 533, 80, 585, 73, 613, 62, 625, 47, 633, 27, 632, 0, 613, -38, 568, -70, 558, -83, 538, -187, 532, -208, 523, -222, 517, -250, 507, -265, 490, -307, 470, -340, 403, -427, 358, -468, 278, -522, 225, -542, 212, -550, 153, -565, 135, -573, 112, -575, 58, -587, 8, -587, -12, -590,
-	1, 13,
-	15, 478, 40, 460, 53, 462, 168, 560, 175, 568, 175, 575, 150, 605, 142, 605, 128, 588, 85, 550, 77, 547, 52, 520, 17, 490,
-	1, 8,
-	-88, 298, -80, 292, -58, 288, -53, 295, -53, 318, -63, 322, -75, 317, -87, 307,
-	1, 30,
-	43, 192, 38, 383, 25, 415, 2, 432, -20, 455, -30, 455, -47, 445, -73, 438, -125, 407, -147, 387, -153, 385, -178, 360, -185, 358, -198, 343, -212, 337, -235, 312, -225, 307, -168, 305, -140, 323, -113, 348, -78, 370, -73, 378, -53, 392, -27, 395, -20, 392, -10, 378, -12, 345, -3, 240, 12, 213, 35, 188,
-	1, 39,
-	-468, 160, -443, 43, -428, 8, -425, -8, -417, -22, -413, -38, -387, -77, -365, -97, -335, -117, -285, -138, -23, -142, 50, -138, 122, -107, 137, -95, 155, -88, 492, -90, 503, -80, 503, -72, 515, -43, 510, -37, 502, -33, 143, -35, 33, -88, 12, -88, 5, -85, -247, -87, -293, -73, -313, -63, -347, -38, -363, -17, -370, 7, -378, 22, -387, 48, -395, 100, -408, 127, -422, 167, -432, 175, -440, 175, -462, 168,
-	-1
-};
-// TANK: cell 208 x 251 reference pixels.
-short const _TraceTank[] = {
-	0, 8,
-	405, 543, 412, 552, 643, 552, 655, 538, 663, 512, 655, 507, 422, 507, 412, 518,
-	0, 10,
-	-658, 510, -658, 525, -647, 548, -637, 552, -417, 552, -410, 550, -405, 542, -412, 515, -422, 507, -655, 507,
-	0, 9,
-	-678, 418, -673, 450, -665, 458, -657, 460, -432, 460, -425, 452, -428, 423, -437, 415, -675, 415,
-	0, 9,
-	678, 417, 675, 413, 440, 415, 432, 420, 423, 453, 433, 462, 665, 460, 672, 455, 675, 447,
-	0, 15,
-	-383, 322, -392, 327, -387, 378, -377, 437, -370, 453, -368, 477, -365, 488, -358, 492, -353, 488, -338, 425, -338, 412, -355, 355, -362, 345, -363, 332, -370, 323,
-	0, 14,
-	393, 318, 380, 318, 370, 323, 360, 358, 345, 390, 338, 418, 352, 470, 363, 493, 368, 487, 368, 465, 377, 438, 388, 362, 397, 335, 397, 322,
-	0, 8,
-	440, 357, 445, 363, 683, 363, 693, 357, 698, 320, 695, 317, 457, 318, 452, 323,
-	0, 9,
-	-697, 327, -688, 360, -675, 365, -447, 365, -440, 360, -445, 327, -448, 320, -455, 317, -685, 318,
-	0, 17,
-	-362, 188, -325, 280, -325, 290, -317, 312, -310, 322, -295, 377, -285, 392, -265, 395, 285, 393, 297, 380, 323, 303, 328, 278, 337, 265, 338, 253, 365, 192, 360, 182, -352, 182,
-	0, 9,
-	-730, 192, -735, 265, -727, 270, -397, 270, -393, 267, -393, 253, -415, 190, -427, 182, -722, 183,
-	0, 10,
-	733, 188, 722, 180, 637, 183, 425, 183, 413, 200, 393, 257, 393, 265, 400, 270, 735, 268, 740, 263,
-	0, 10,
-	325, 17, 343, 47, 367, 72, 397, 118, 410, 132, 685, 132, 685, 127, 667, 107, 567, 15, 335, 13,
-	0, 10,
-	-338, 127, -335, 133, 345, 130, 262, 17, 45, 13, -255, 15, -265, 23, -278, 47, -305, 78, -310, 90,
-	0, 8,
-	-322, 18, -327, 13, -567, 15, -677, 120, -678, 130, -408, 132, -393, 117, -362, 67,
-	0, 24,
-	-478, -130, -475, -115, -405, -48, -385, -35, 385, -35, 393, -37, 412, -52, 477, -118, 475, -135, 448, -177, 433, -210, 418, -228, 417, -238, 405, -260, 390, -280, 363, -328, 347, -343, -347, -343, -355, -337, -370, -308, -378, -300, -390, -275, -443, -190, -450, -172,
-	0, 9,
-	72, -433, 70, -402, 75, -388, 243, -388, 248, -392, 250, -428, 243, -438, 90, -440, 75, -438,
-	1, 18,
-	-5, -287, 33, -282, 63, -267, 80, -250, 100, -220, 103, -202, 102, -160, 90, -135, 67, -105, 33, -88, 15, -83, -23, -85, -65, -107, -83, -130, -98, -163, -97, -208, -73, -252, -42, -277,
-	2, 16,
-	-2, -238, -15, -235, -37, -222, -50, -198, -50, -175, -45, -160, -33, -143, -5, -132, 7, -132, 32, -140, 43, -152, 55, -173, 55, -192, 45, -213, 33, -227, 23, -233,
-	-1
-};
-
-float const HUD_MODE_CELL = 164.0f;		// A mode button on the sheet, in its pixels: 164 wide by 169.
-float const HUD_TAB_CELL = 210.0f;		// A build tab on the sheet: 210 wide by 251.
 unsigned const HUD_SHEET_FRAME = SHELL_RULE;
+float const HUD_TAB_ICON = 72.0f;		// The build tab pictogram's box in a 96 x 115 tab, as on the accepted sheet.
 unsigned const HUD_SHEET_TILE = SHELL_GRID;
 unsigned const HUD_SHEET_GREY = SHELL_MUTED;
-short const * const _TraceModes[5] = {_TraceWrench, _TraceSell, _TraceBolt, _TraceFlag, _TraceCog};
-short const * const _TraceTabs[4] = {_TraceFactory, _TraceShield, _TraceHelmet, _TraceTank};
 
 
 /// <summary>
-/// Fills a traced icon about a centre point, at so many design units to a sheet pixel.
+/// Fills one icon of the set (hudicons.h) into a square of the given size: each element in paint order, a
+/// cut-out in the colour behind the icon. A dimmed icon is dimmed as a whole: the ink is mixed into the ground
+/// and every element painted opaque, so that where two solids overlap the icon is no brighter.
 /// </summary>
-void Draw_Trace(ShellCanvasClass & canvas, short const * data, float cx, float cy, float scale, unsigned ink, unsigned ground, int alpha = 255)
-{
-	std::vector<float> points;
-	while (data != nullptr && *data >= 0) {
-		int depth = *data++;
-		int count = *data++;
-		points.resize((size_t)count * 2);
-		for (int index = 0; index < count * 2; index += 2) {
-			points[index] = cx + data[index] * 0.1f * scale;
-			points[index + 1] = cy + data[index + 1] * 0.1f * scale;
-		}
-		data += count * 2;
-		canvas.Polygon_Any(points.data(), count, (depth & 1) ? ground : ink, (depth & 1) ? 255 : alpha);
-	}
-}
-
-
-/// <summary>
-/// Strokes a glyph into a square of the given size.
-/// </summary>
-void Draw_Glyph(ShellCanvasClass & canvas, int glyph, float x, float y, float size, float thickness, unsigned rgb, int alpha = 255)
+void Draw_Glyph(ShellCanvasClass & canvas, int glyph, float x, float y, float size, unsigned rgb, unsigned ground, int alpha = 255)
 {
 	if (glyph < 0 || glyph >= GLYPH_COUNT) return;
-	if (!_Glyphs[glyph].IsParsed) {
-		Parse_Glyph(glyph);
+	ShellSkin::SkinType const * const skin = canvas.Get_Skin();
+	unsigned ink = rgb;
+	unsigned back = ground;
+	if (skin != nullptr) {
+		int ignore = 255;
+		skin->Map(ShellSkin::FILL, ink, ignore);
+		ignore = 255;
+		skin->Map(ShellSkin::FILL, back, ignore);
 	}
-	HudGlyphStruct const & data = _Glyphs[glyph];
-	float scale = size / 48.0f;
-	std::vector<float> work;
-	for (size_t index = 0; index < data.Paths.size(); index++) {
-		std::vector<float> const & path = data.Paths[index];
-		work.resize(path.size());
-		for (size_t at = 0; at + 1 < path.size(); at += 2) {
-			work[at] = x + path[at] * scale;
-			work[at + 1] = y + path[at + 1] * scale;
-		}
-		canvas.Polyline(work.data(), (int)(work.size() / 2), thickness, rgb, alpha, data.Closed[index]);
-
-		/*
-		**	Round joins and caps: a dot the width of the stroke on every corner, so that the
-		**	outline icons have the soft corners of the approved set.
-		*/
-		float radius = thickness * 0.5f;
-		for (size_t at = 0; at + 1 < work.size(); at += 2) {
-			canvas.Ellipse(work[at], work[at + 1], radius, radius, rgb, alpha);
-		}
+	if (alpha < 255) {
+		int const a = std::clamp(alpha, 0, 255);
+		auto mix = [a](unsigned from, unsigned to, int shift) -> unsigned {
+			int const f = (int)((from >> shift) & 0xFF);
+			int const t = (int)((to >> shift) & 0xFF);
+			return((unsigned)((t * a + f * (255 - a) + 127) / 255) << shift);
+		};
+		ink = mix(back, ink, 16) | mix(back, ink, 8) | mix(back, ink, 0);
 	}
+	canvas.Set_Skin(nullptr);
+	HudIconEntry const & icon = HudIcons[glyph];
+	float const scale = size / 48.0f;
+	float work[64];
+	for (int index = 0; index < icon.Count; index++) {
+		HudIconElement const & element = HudIconElements[icon.First + index];
+		float const * at = HudIconPoints + element.Start * 2;
+		unsigned const colour = element.Cut ? back : ink;
+		if (element.Kind == HUD_ICON_CIRCLE) {
+			canvas.Ellipse(x + at[0] * scale, y + at[1] * scale, at[2] * scale, at[2] * scale, colour);
+			continue;
+		}
+		int const count = std::min((int)element.Count, 32);
+		for (int point = 0; point < count; point++) {
+			work[point * 2] = x + at[point * 2] * scale;
+			work[point * 2 + 1] = y + at[point * 2 + 1] * scale;
+		}
+		canvas.Polygon_Any(work, count, colour);
+	}
+	canvas.Set_Skin(skin);
 }
 
 
 /// <summary>
-/// Draws the outline icon for a button: centred, about 55% of the button's shorter side,
-/// with a stroke in proportion, the same weight wherever the set is used.
+/// Draws the icon for a button: centred, at a share of the button's shorter side, the same weight
+/// wherever the set is used. Ground is the button's fill behind the icon, for the cut-outs.
 /// </summary>
-void Draw_Icon(ShellCanvasClass & canvas, int glyph, float x, float y, float w, float h, unsigned rgb, float share = 0.55f, int alpha = 255)
+void Draw_Icon(ShellCanvasClass & canvas, int glyph, float x, float y, float w, float h, unsigned rgb, unsigned ground, float share = 0.55f, int alpha = 255)
 {
 	float size = std::min(w, h) * share;
-	float const min_stroke = std::max(2.0f, 1.0f / std::max(_Scale, 0.25f));
-	Draw_Glyph(canvas, glyph, x + (w - size) / 2.0f, y + (h - size) / 2.0f, size, std::max(min_stroke, size * 0.065f), rgb, alpha);
+	Draw_Glyph(canvas, glyph, x + (w - size) / 2.0f, y + (h - size) / 2.0f, size, rgb, ground, alpha);
 }
 
-
-/// <summary>
-/// Draws one of the build tabs' solid pictograms in a 48 unit square: a factory, a heater
-/// shield, a combat helmet, a tank. Details are cut back out in the tile's own colour.
-/// </summary>
-void Draw_Pictogram(ShellCanvasClass & canvas, int tab, float x, float y, float size, unsigned ink, unsigned ground)
-{
-	float const s = size / 48.0f;
-	auto poly = [&](std::initializer_list<float> list, unsigned rgb) {
-		std::vector<float> points(list);
-		for (size_t at = 0; at + 1 < points.size(); at += 2) {
-			points[at] = x + points[at] * s;
-			points[at + 1] = y + points[at + 1] * s;
-		}
-		canvas.Polygon_Any(points.data(), (int)(points.size() / 2), rgb);
-	};
-	auto line = [&](std::initializer_list<float> list, float width, unsigned rgb, bool closed) {
-		std::vector<float> points(list);
-		for (size_t at = 0; at + 1 < points.size(); at += 2) {
-			points[at] = x + points[at] * s;
-			points[at + 1] = y + points[at + 1] * s;
-		}
-		canvas.Polyline(points.data(), (int)(points.size() / 2), width * s, rgb, 255, closed);
-		for (size_t at = 0; at + 1 < points.size(); at += 2) {
-			canvas.Ellipse(points[at], points[at + 1], width * s * 0.5f, width * s * 0.5f, rgb);
-		}
-	};
-	switch (tab) {
-		case 0:		// Structures: a factory with a sawtooth roof and a chimney.
-			poly({4, 43, 4, 22, 14, 15, 14, 22, 24, 15, 24, 22, 31, 17, 31, 5, 38, 5, 38, 22, 44, 22, 44, 43}, ink);
-			poly({20, 43, 20, 33, 28, 33, 28, 43}, ground);
-			poly({8, 27, 14, 27, 14, 31, 8, 31}, ground);
-			poly({34, 27, 40, 27, 40, 31, 34, 31}, ground);
-			break;
-
-		case 1:		// Defences: a heater shield with a bevel inside its edge.
-			poly({7, 5, 41, 5, 41, 22, 39.5, 30, 35, 37, 24, 45, 13, 37, 8.5, 30, 7, 22}, ink);
-			line({12, 10, 36, 10, 36, 22, 34.5, 28.5, 31, 33.5, 24, 39, 17, 33.5, 13.5, 28.5, 12, 22}, 2.2f, ground, true);
-			break;
-
-		case 2:		// Infantry: a combat helmet seen from the side, with its chin strap.
-			poly({5, 30, 5.5, 24, 8, 18, 12, 13, 18, 9.5, 24, 8.5, 30, 9.5, 36, 13, 40, 18, 42.5, 24, 43, 30, 46, 30, 46, 34, 2, 34, 2, 30}, ink);
-			line({6, 29.5, 42, 29.5}, 1.6f, ground, false);
-			line({14, 34, 17, 40, 23, 43, 29, 41, 33, 34}, 2.6f, ink, false);
-			break;
-
-		case 3:		// Vehicles: a tank in profile, turret and barrel over a tracked hull.
-			poly({14, 18, 31, 18, 34, 27, 11, 27}, ink);
-			poly({31, 20, 46, 20, 46, 24, 32, 24}, ink);
-			poly({7, 28, 41, 28, 45, 33, 41, 41, 7, 41, 3, 33}, ink);
-			for (int wheel = 0; wheel < 5; wheel++) {
-				canvas.Ellipse(x + (11.0f + wheel * 6.5f) * s, y + 35.5f * s, 2.6f * s, 2.6f * s, ground);
-			}
-			break;
-
-		default:
-			break;
-	}
-}
 
 
 /// <summary>
@@ -1552,6 +1297,143 @@ void Copy_Canvas(ShellCanvasClass const & canvas, int sx, int sy, int width, int
 		surface.Unlock();
 	}
 	CompositeDirty_Pop_Known_Lock();
+}
+
+
+// Convert a ColorScheme index to a readable house-colored ink for dark HUD panels.
+unsigned Scheme_Text_Ink(int scheme)
+{
+	if (scheme < 0 || scheme >= ColorSchemes.Count() || ColorSchemes[scheme] == NULL) {
+		return(SHELL_WHITE);
+	}
+	RGBClass rgb(ColorSchemes[scheme]->HSV);
+	int red = rgb.Get_Red();
+	int green = rgb.Get_Green();
+	int blue = rgb.Get_Blue();
+	int best = std::max(red, std::max(green, blue));
+	if (best <= 0) {
+		// Palette[16..31] holds the scheme's remapped ramp; 0..15 is unremapped UNIT.PAL.
+		for (int entry = 16; entry < 32; entry++) {
+			RGBClass const & p = ColorSchemes[scheme]->Palette[entry];
+			int const peak = std::max(p.Get_Red(), std::max(p.Get_Green(), p.Get_Blue()));
+			if (peak > best) {
+				best = peak;
+				red = p.Get_Red();
+				green = p.Get_Green();
+				blue = p.Get_Blue();
+			}
+		}
+	}
+	if (best <= 0) {
+		return(SHELL_WHITE);
+	}
+	red = red * 235 / best;
+	green = green * 235 / best;
+	blue = blue * 235 / best;
+	int const luma = (red * 299 + green * 587 + blue * 114) / 1000;
+	if (luma < 112) {
+		int const num = 112 - luma;
+		int const den = std::max(1, 240 - luma);
+		red = std::min(255, red + (245 - red) * num / den);
+		green = std::min(255, green + (248 - green) * num / den);
+		blue = std::min(255, blue + (250 - blue) * num / den);
+	}
+	return(((unsigned)red << 16) | ((unsigned)green << 8) | (unsigned)blue);
+}
+
+
+bool Popup_Ready(int width, int height)
+{
+	if (_PopupCanvas == nullptr) {
+		_PopupCanvas = new ShellCanvasClass;
+	}
+	_PopupCanvas->Set_Skin(Hud_Skin());
+	return(_PopupCanvas->Resize(std::max(_PopupCanvas->Get_Width(), width), std::max(_PopupCanvas->Get_Height(), height), true));
+}
+
+
+// Copy an alpha-transparent foreground canvas onto a 16-bit surface, leaving alpha < 80 at 0x0000 for keyed blits.
+void Copy_Alpha_Keyed_Canvas(ShellCanvasClass const & canvas, int width, int height, Surface & surface, int opacity_pct)
+{
+	width = std::min(width, std::min(canvas.Get_Width(), surface.Get_Width()));
+	height = std::min(height, std::min(canvas.Get_Height(), surface.Get_Height()));
+	if (width <= 0 || height <= 0 || surface.Bytes_Per_Pixel() != 2) {
+		return;
+	}
+	opacity_pct = std::clamp(opacity_pct, 0, 100);
+	unsigned const panel = (Hud_Skin() != nullptr) ? Hud_Skin()->PopupFill : SHELL_PANEL;
+	unsigned const bg_r = ((panel >> 16) & 0xFFu) * (unsigned)opacity_pct / 100u;
+	unsigned const bg_g = ((panel >> 8) & 0xFFu) * (unsigned)opacity_pct / 100u;
+	unsigned const bg_b = (panel & 0xFFu) * (unsigned)opacity_pct / 100u;
+
+	CompositeDirty_Push_Known_Lock();
+	uint8_t * dest = (uint8_t *)surface.Lock();
+	if (dest != nullptr) {
+		bool const is565 = Shell_Surface_Is_565();
+		int const stride = surface.Stride();
+		uint32_t const * pixels = canvas.Get_Pixels();
+		int const pitch = canvas.Get_Width();
+		for (int row = 0; row < height; row++) {
+			uint32_t const * source = pixels + (size_t)row * pitch;
+			uint16_t * target = (uint16_t *)(dest + (size_t)row * stride);
+			for (int column = 0; column < width; column++) {
+				uint32_t const px = source[column];
+				unsigned const a = (px >> 24) & 0xFFu;
+				if (a < 80u) {
+					target[column] = 0;
+					continue;
+				}
+				unsigned const fg_r = std::min(255u, (((px >> 16) & 0xFFu) * 255u + a / 2u) / a);
+				unsigned const fg_g = std::min(255u, (((px >> 8) & 0xFFu) * 255u + a / 2u) / a);
+				unsigned const fg_b = std::min(255u, ((px & 0xFFu) * 255u + a / 2u) / a);
+				unsigned const inv = 255u - a;
+				unsigned const r = (fg_r * a + bg_r * inv + 127u) / 255u;
+				unsigned const g = (fg_g * a + bg_g * inv + 127u) / 255u;
+				unsigned const b = (fg_b * a + bg_b * inv + 127u) / 255u;
+				uint16_t packed = To_16((r << 16) | (g << 8) | b, is565);
+				if (packed == 0 || (is565 && packed == GPU_WORLD_OVERLAY_KEY)) {
+					packed = is565 ? (uint16_t)0x0821 : (uint16_t)0x0020;
+				}
+				target[column] = packed;
+			}
+		}
+		surface.Unlock();
+	}
+	CompositeDirty_Pop_Known_Lock();
+}
+
+
+void Emit_Hud_Popup_Plate(int x, int y, int width, int height)
+{
+	int const opacity = std::clamp(AccessOptions.HudPopupBackground, 0, 100);
+	if (opacity <= 0 || CompositeSurface == NULL || width <= 0 || height <= 0) {
+		return;
+	}
+	unsigned const panel = (Hud_Skin() != nullptr) ? Hud_Skin()->PopupFill : SHELL_PANEL;
+	RGBClass const rgb((unsigned char)((panel >> 16) & 0xFFu), (unsigned char)((panel >> 8) & 0xFFu), (unsigned char)(panel & 0xFFu));
+	Rect const box = Intersect(Rect(x, y, width, height), CompositeSurface->Get_Rect());
+	if (!box.Is_Valid()) {
+		return;
+	}
+	if (!GpuSprite_Skip_Cpu) {
+		CompositeSurface->Fill_Rect_Trans(box, rgb, (unsigned)opacity);
+		return;
+	}
+	Rect const & full = Tactical_Screen_Rect();
+	Rect const inside = Intersect(box, full);
+	if (inside.Is_Valid()) {
+		// Map screen-space box through active observer camera zoom into world-target coords so the GPU plate aligns at any zoom.
+		float zx = 0.0f, zy = 0.0f, zw = 0.0f, zh = 0.0f;
+		Camera_Zoom_Shown(zx, zy, zw, zh);
+		float const sx = (full.Width > 0 && zw > 0.0f) ? (zw / (float)full.Width) : 1.0f;
+		float const sy = (full.Height > 0 && zh > 0.0f) ? (zh / (float)full.Height) : 1.0f;
+		float const vx0 = (zx - (float)TacticalRect.X) + (float)(inside.X - full.X) * sx;
+		float const vy0 = (zy - (float)TacticalRect.Y) + (float)(inside.Y - full.Y) * sy;
+		float const vx1 = (zx - (float)TacticalRect.X) + (float)(inside.X + inside.Width - full.X) * sx;
+		float const vy1 = (zy - (float)TacticalRect.Y) + (float)(inside.Y + inside.Height - full.Y) * sy;
+		GpuPost_Add_Overlay_Rect(vx0, vy0, vx1, vy1,
+			rgb.Get_Red() / 255.0f, rgb.Get_Green() / 255.0f, rgb.Get_Blue() / 255.0f, (float)opacity / 100.0f);
+	}
 }
 
 
@@ -2546,7 +2428,7 @@ void Paint_Brand_Spectator(HudPieceStruct & piece, char const * name, unsigned c
 	uint32_t const tint = Logo_Tint(watched);
 	bool const emblem = (watched != NULL && tint != LogoColor::NO_TINT && _Canvas->Draw_Image(House_Is_Nod(watched) ? "NOD.PNG" : "GDI.PNG", piece.X, piece.Y + 4.0f, 48.0f, 48.0f, 255, tint));
 	if (!emblem) {
-		Draw_Glyph(*_Canvas, GLYPH_EYE, piece.X + 4.0f, piece.Y + 8.0f, 40.0f, 3.0f, HUD_OBSERVER_GREY);
+		Draw_Glyph(*_Canvas, GLYPH_EYE, piece.X + 4.0f, piece.Y + 8.0f, 40.0f, HUD_OBSERVER_GREY, SHELL_PANEL);
 	}
 	if (name == nullptr || *name == '\0') {
 		char const * label = "OBS";
@@ -2573,20 +2455,6 @@ void Paint_Off(HudPieceStruct & piece, char const * label)
 	_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, SHELL_PANEL2);
 	_Canvas->Text(piece.X + 16.0f, piece.Y + 12.0f, label, SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
 	_Canvas->Text(piece.X + piece.W - 16.0f, piece.Y + piece.H - 48.0f, "--", SHELL_FONT_DISPLAY, 30.0f, SHELL_RULE2, SHELL_ALIGN_RIGHT);
-	End_Piece(piece);
-}
-
-
-void Paint_Brand(HudPieceStruct & piece)
-{
-	Begin_Piece(piece, SHELL_PANEL);
-	bool nod = Player_Is_Nod();
-	if (!_Canvas->Draw_Image(nod ? "NOD.PNG" : "GDI.PNG", piece.X, piece.Y + 4.0f, 48.0f, 48.0f, 255, Logo_Tint(PlayerPtr))) {
-		Draw_Glyph(*_Canvas, nod ? GLYPH_NOD : GLYPH_GDI, piece.X + 4.0f, piece.Y + 8.0f, 40.0f, 3.0f, Accent());
-	}
-	char const * label = nod ? "NOD" : "GDI";
-	float const sz = Fit_Size(*_Canvas, label, SHELL_FONT_DISPLAY, 26.0f, 16.0f, piece.W - 58.0f, 0.10f);
-	_Canvas->Text(piece.X + 56.0f, piece.Y + 28.0f - sz * 0.74f, label, SHELL_FONT_DISPLAY, sz, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.10f);
 	End_Piece(piece);
 }
 
@@ -2664,37 +2532,78 @@ void Weather_Label(char * text, int size, int word, int event)
 
 
 /// <summary>
-/// Draws the clock piece: the match timer or the game clock on the left, with its label and picture, and the
-/// local time on the right. On the game clock the label is the weather word (ClockFace::Label). The left part is
-/// the click target (ClockFace).
+/// Draws the clock piece (queue/w2/hudrefresh-2530-r2.md H6): the match timer, the game clock with its sun or moon and
+/// the weather word, all at once on the left; the computer's clock under LOCAL on the right, apart behind a rule (the
+/// weather never sits on the computer clock's side). Without a day and night cycle there is no game clock, and without a
+/// weather readout no word: the rest is laid out without them. Digits sit in cells; the weather word shrinks first,
+/// then the game clock's digits, and a word that still does not fit scrolls (HudHead::Fit_Row_Two). The weather word has
+/// its icon just before it (queue/w2/hudrefresh-2530-r3.md H8): wxicon, -1 for none; it keeps its size and room.
 /// </summary>
-void Paint_Clock(HudPieceStruct & piece, char const * game, char const * label, int glyph, char const * local, bool hover, bool flash, int moon)
+/// <returns>bool; Does the weather word scroll (then the piece is repainted on a short clock)?</returns>
+bool Paint_Clock(HudPieceStruct & piece, char const * match, char const * world, int sky, char const * weather, char const * local, int moon, int wxicon)
 {
 	Begin_Piece(piece, SHELL_PANEL);
-	float const right = piece.X + piece.W - 14.0f;
-	float const width = Number(*_Canvas, right, piece.Y + 14.0f, local, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT);
-	float const split = right - width - 12.0f;
+	float const pad = 14.0f;
+	float const right = piece.X + piece.W - pad;
+	float const localsize = 20.0f;
+	float const labelsize = 12.0f;
+	float const labeltrack = 0.12f;
+	float const localw = Number_Width(*_Canvas, local, SHELL_FONT_MONO, localsize);
+	float const labelw = _Canvas->Measure("LOCAL", SHELL_FONT_MONO, labelsize, labeltrack);
+	_Canvas->Text(right, piece.Y + 7.0f, "LOCAL", SHELL_FONT_MONO, labelsize, SHELL_MUTED, SHELL_ALIGN_RIGHT, labeltrack);
+	Number(*_Canvas, right, piece.Y + 24.0f, local, SHELL_FONT_MONO, localsize, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+	float const split = right - std::max(localw, labelw) - 12.0f;
 	_ClockSplitX = split;
-	_Canvas->Fill(split, piece.Y + 13.0f, 2.0f, 30.0f, SHELL_RULE);
-	if (flash || hover) {
-		_Canvas->Frame(piece.X + 2.0f, piece.Y + 2.0f, split - piece.X - 6.0f, piece.H - 4.0f, 2.0f, flash ? Accent() : SHELL_RULE2);
+	_Canvas->Fill(split, piece.Y + 10.0f, 2.0f, 36.0f, SHELL_RULE);
+
+	float const glyphx = piece.X + pad + 8.0f;
+	float const textx = piece.X + pad + 22.0f;
+	float const room = split - 12.0f - textx;
+	bool const has_world = (world != nullptr && world[0] != '\0');
+	bool const has_word = (weather != nullptr && weather[0] != '\0');
+	bool const two = has_world || has_word;
+
+	// The match timer, with the stopwatch; alone it sits in the middle of the head.
+	float const msize = Fit_Number(*_Canvas, match, SHELL_FONT_MONO, 22.0f, 16.0f, room);
+	float const y1 = two ? piece.Y + 5.0f : piece.Y + (piece.H - msize * 1.2f) * 0.5f;
+	Draw_Clock_Glyph(glyphx, y1 + msize * 0.62f, 0, SHELL_PANEL, SHELL_SOFT);
+	Number(*_Canvas, textx, y1, match, SHELL_FONT_MONO, msize, SHELL_WHITE, SHELL_ALIGN_LEFT);
+	if (!two) {
+		End_Piece(piece);
+		return(false);
 	}
-	Draw_Clock_Glyph(piece.X + 14.0f, piece.Y + 12.0f, glyph, SHELL_PANEL, SHELL_SOFT, moon);
-	float const label_room = std::max(split - piece.X - 28.0f - 8.0f, 0.0f);
-	if (label != nullptr && label[0] != '\0' && label_room > 16.0f) {
-		float track = 0.08f;
-		float lsz = Fit_Size(*_Canvas, label, SHELL_FONT_MONO, 16.0f, 11.0f, label_room, track);
-		if (_Canvas->Measure(label, SHELL_FONT_MONO, lsz, track) > label_room) {
-			track = 0.02f;
-			lsz = Fit_Size(*_Canvas, label, SHELL_FONT_MONO, 16.0f, 11.0f, label_room, track);
+
+	// The game clock with the sun or the moon, then the weather word.
+	auto world_width = [&](float size) {return(Number_Width(*_Canvas, world, SHELL_FONT_MONO, size));};
+	auto word_width = [&](float size, float track) {return(_Canvas->Measure(weather, SHELL_FONT_MONO, size, track));};
+	float const left = has_world ? textx : piece.X + pad;
+	bool const has_icon = has_word && wxicon >= 0 && wxicon < GLYPH_COUNT;
+	HudHead::RowTwoType const row = HudHead::Fit_Row_Two(world_width, word_width, has_world, has_word, split - 12.0f - left,
+		has_icon ? HudHead::ICON_SLOT : 0.0f);
+	float const y2 = piece.Y + 30.0f;
+	if (has_world) {
+		Draw_Clock_Glyph(glyphx, y2 + row.WorldSize * 0.62f, sky, SHELL_PANEL, SHELL_SOFT, moon);
+		Number(*_Canvas, left, y2, world, SHELL_FONT_MONO, row.WorldSize, SHELL_WHITE, SHELL_ALIGN_LEFT);
+	}
+	if (has_word) {
+		float const ref = has_world ? row.WorldSize : HudHead::WORLD_SIZE;
+		if (has_icon) {
+			// On the centre line of the stopwatch and the sun or moon, at their height (HudHead::ICON_BOX).
+			float const line = y2 + ref * 0.62f;
+			Draw_Glyph(*_Canvas, wxicon, left + row.IconX - HudHead::ICON_INSET, line - HudHead::ICON_BOX * 0.5f + HudHead::ICON_DROP,
+				HudHead::ICON_BOX, SHELL_SOFT, SHELL_PANEL);
 		}
-		std::string shown = Ellipsis(*_Canvas, label, SHELL_FONT_MONO, lsz, label_room);
-		_Canvas->Text(piece.X + 28.0f, piece.Y + 4.0f + (16.0f - lsz) * 0.45f, shown.c_str(), SHELL_FONT_MONO, lsz, hover || flash ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, track);
+		float const wy = y2 + (ref - row.WordSize) * 0.7f;
+		float const wx = left + row.WordX;
+		if (row.Scrolls) {
+			Scroll_Text(*_Canvas, wx, wy, split - 12.0f - wx, row.WordSize * 1.4f, weather, SHELL_FONT_MONO, row.WordSize, SHELL_SOFT,
+				piece.X, piece.Y, piece.W, piece.H);
+		} else {
+			_Canvas->Text(wx, wy, weather, SHELL_FONT_MONO, row.WordSize, SHELL_SOFT, SHELL_ALIGN_LEFT, row.WordTrack);
+		}
 	}
-	float const room = split - piece.X - 12.0f;
-	float const size = Fit_Number(*_Canvas, game, SHELL_FONT_MONO, 24.0f, 20.0f, room);
-	Number(*_Canvas, split - 12.0f, piece.Y + 24.0f + (24.0f - size) * 0.6f, game, SHELL_FONT_MONO, size, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 	End_Piece(piece);
+	return(row.Scrolls);
 }
 
 
@@ -2834,11 +2743,12 @@ void Paint_Power(HudPieceStruct & piece, int output, int drain, bool beat)
 	/*
 	**	Three states, none of them left to colour alone. Normal is green. Caution, when the
 	**	drain has come within HUD_POWER_CAUTION of the output, is amber with a warning triangle.
-	**	Low power (drain above output) is steady red with black ink (4.8:1), pulsing its 4 u frame.
+	**	Low power (drain above output) is steady red with black ink, pulsing its 4 u frame. Its red is the palette's
+	**	red lifted (HudSkin::LOW_POWER_FILL) so that the ink keeps 4.97:1 in both schemes and both accent modes.
 	*/
 	bool low = drain > output;
 	bool caution = !low && output > 0 && (float)drain >= HUD_POWER_CAUTION * (float)output;
-	unsigned fill = low ? SHELL_RED : (caution ? SHELL_AMBER : SHELL_GREEN);
+	unsigned fill = low ? HudSkin::LOW_POWER_FILL : (caution ? SHELL_AMBER : SHELL_GREEN);
 	if (output <= 0 && drain <= 0) {
 		fill = SHELL_PANEL2;
 		low = false;
@@ -2917,7 +2827,9 @@ void Paint_Radar_Head(HudPieceStruct & piece, bool online, bool lowpower)
 	Begin_Piece(piece, SHELL_PANEL);
 	_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H + 2.0f, 2.0f, SHELL_RULE);
 	_Canvas->Text(piece.X + 12.0f, piece.Y + 6.0f, "RADAR", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	unsigned const state_ink = online ? SHELL_GREEN : (lowpower ? SHELL_RED : SHELL_MUTED);
+	// OFFLINE for low power in the caption's lighter red (queue/w2/hudrefresh-2530-r5.md H12); not a key, so the same in
+	// both schemes and both colour modes.
+	unsigned const state_ink = online ? SHELL_GREEN : (lowpower ? HudSkin::LOW_POWER_FILL : SHELL_MUTED);
 	_Canvas->Text(piece.X + piece.W - 14.0f, piece.Y + 6.0f, online ? "ONLINE" : "OFFLINE", SHELL_FONT_MONO, 22.0f, state_ink, SHELL_ALIGN_RIGHT, 0.14f);
 	End_Piece(piece);
 }
@@ -2929,16 +2841,123 @@ void Paint_Radar_Head(HudPieceStruct & piece, bool online, bool lowpower)
 /// that a bright scan line opens or closes. Presentation only: the phase comes from the render
 /// clock and the noise from a local generator, never the simulation's random numbers.
 /// </summary>
+void Draw_Transmission_Ground(ShellCanvasClass & canvas, float x, float y, float fw, float fh, float, float elapsed_s, unsigned grid_col);
+
+
+/// <summary>
+/// The size of the faction emblem on a face of fw by fh, for a picture of sw by sh: 58% of the face's height, no wider
+/// than 72% of its width, in the picture's own proportions. The transmission window's end screen and the offline radar
+/// face both use it.
+/// </summary>
+void End_Logo_Fit(float fw, float fh, int sw, int sh, float & draw_w, float & draw_h)
+{
+	draw_h = fh * 0.58f;
+	draw_w = draw_h * (float)sw / (float)sh;
+	if (draw_w > fw * 0.72f) {
+		draw_w = fw * 0.72f;
+		draw_h = draw_w * (float)sh / (float)sw;
+	}
+}
+
+
+/// <summary>
+/// The colour of the offline radar face's grid and corner ticks (queue/w2/hudrefresh-2530-r5.md H10): the colour the
+/// emblem's Logo_Tint is built from, so the grid matches the emblem over it. That is the house's remap colour, or an
+/// observer's grey. With the House logos setting off (the emblem untinted) it stays the accent's line colour. Call it
+/// with _PaintHouse set as for the face's paint.
+/// </summary>
+unsigned Radar_Grid_Colour(HouseClass const * house)
+{
+	if (Logo_Tint(house) == LogoColor::NO_TINT) {
+		return(Accent_Line());
+	}
+	if (house->IsObserver) {
+		return(0x808080u);
+	}
+	return(((unsigned)std::clamp(house->RemapColorRGB.Get_Red(), 0, 255) << 16) | ((unsigned)std::clamp(house->RemapColorRGB.Get_Green(), 0, 255) << 8) | (unsigned)std::clamp(house->RemapColorRGB.Get_Blue(), 0, 255));
+}
+
+
+/// <summary>
+/// The emblem and grid the offline radar face shows for a house: its side's PNG, its Logo_Tint and the grid colour.
+/// The key changes with anything that changes the drawing, so the face repaints at once on a change of side or colour.
+/// Call it with _PaintHouse set as for the face's paint.
+/// </summary>
+unsigned long long Radar_Emblem_Key(HouseClass const * house)
+{
+	uint32_t const tint = Logo_Tint(house);
+	unsigned long long const emblem = (tint & 0xFFFFFFu) | ((tint == LogoColor::NO_TINT) ? 0x01000000u : 0u) | (House_Is_Nod(house) ? 0x02000000u : 0u);
+	return(emblem | ((unsigned long long)(Radar_Grid_Colour(house) & 0xFFFFFFu) << 32));
+}
+
+
+/// <summary>
+/// Draws the radar house's emblem on the radar pane in units (the piece's transform): the side's PNG in Logo_Tint,
+/// else the vector glyph in that tint (the grid colour when the House logos setting is off). On the face's horizon,
+/// sized as on the end screen but never lower than 6 units above the caption box at capy. Returns false when nothing
+/// was drawn.
+/// </summary>
+bool Draw_Radar_Emblem(HudPieceStruct const & piece, HouseClass const * house, float capy, unsigned grid_col)
+{
+	bool const obs = Observer_View_Spectating() || (house != NULL && house->IsObserver);
+	bool const nod = House_Is_Nod(house);
+	char const * const emblem = nod ? "NOD.PNG" : "GDI.PNG";
+	float const cx = piece.X + piece.W / 2.0f;
+	float const cy = piece.Y + piece.H * 0.5f;
+	float const room = 2.0f * std::min(piece.H * 0.5f, capy - 6.0f - cy);
+	if (room <= 0.0f) {
+		return(false);
+	}
+	if (obs) {
+		float const sz = std::min(std::min(piece.W, piece.H) * 0.45f, room / 0.8f);
+		Draw_Glyph(*_Canvas, GLYPH_EYE, cx - sz * 0.4f, cy - sz * 0.4f, sz * 0.8f, HUD_OBSERVER_GREY, 0x050709);
+		return(true);
+	}
+	uint32_t const tint = Logo_Tint(house);
+	int sw = 0;
+	int sh = 0;
+	if (Shell_Image_Size(emblem, sw, sh) && sw > 0 && sh > 0) {
+		float w = 0.0f;
+		float h = 0.0f;
+		End_Logo_Fit(piece.W, piece.H, sw, sh, w, h);
+		if (h > room) {
+			w *= room / h;
+			h = room;
+		}
+		if (_Canvas->Draw_Image(emblem, cx - w * 0.5f, cy - h * 0.5f, w, h, 255, tint)) {
+			return(true);
+		}
+	}
+	float const sz = std::min(std::min(piece.W, piece.H) * 0.45f, room / 0.8f);
+	Draw_Glyph(*_Canvas, nod ? GLYPH_NOD : GLYPH_GDI, cx - sz * 0.4f, cy - sz * 0.4f, sz * 0.8f, (tint != LogoColor::NO_TINT) ? (unsigned)(tint & 0xFFFFFFu) : grid_col, 0x050709);
+	return(true);
+}
+
+
 void Paint_Radar_Offline(HudPieceStruct & piece, unsigned phase, unsigned now, RadarFx::Look look, float open, RadarFx::Cause cause)
 {
 	Begin_Piece(piece, SHELL_BLACK);
+
+	// The radar's house (a spectator's watched house, else the player; an observer's emblem and grid are grey), and
+	// the caption box's top, which the emblem keeps clear of in every look.
+	HouseClass const * const house = (_PaintHouse != nullptr) ? _PaintHouse : PlayerPtr;
+	float const caph = 30.0f;
+	float const capy = piece.Y + piece.H - caph - 14.0f;
+	unsigned const grid_col = Radar_Grid_Colour(house);
+
+	/*
+	**	While the pane powers up or collapses the emblem goes through the static with the face (-r5.md H11): drawn first
+	**	in its place and colour, then taken into the static cells below (glitch shift, fade), wiped by the scope.
+	*/
+	bool const animated = (look == RadarFx::LOOK_POWERUP || look == RadarFx::LOOK_COLLAPSE);
+	bool const under = animated && Draw_Radar_Emblem(piece, house, capy, grid_col);
 	_Canvas->Sync();
 	Rect area = Piece_Rect(piece);
 	int left = std::max(area.X, 0);
 	int top = std::max(area.Y, 0);
 	int right = std::min(area.X + area.Width, _Canvas->Get_Width());
 	int bottom = std::min(area.Y + area.Height, _Canvas->Get_Height());
-	if (right > left && bottom > top) {
+	if (right > left && bottom > top && look != RadarFx::LOOK_OFFLINE) {
 		uint32_t * dest = _Canvas->Get_Pixels();
 		int pitch = _Canvas->Get_Width();
 		int cell = std::max(2, (int)(2.0f * _Scale + 0.5f));
@@ -2954,7 +2973,12 @@ void Paint_Radar_Offline(HudPieceStruct & piece, unsigned phase, unsigned now, R
 		int const sweep = top + (int)(open * (float)height);
 		int const half = (int)(open * (float)height * 0.5f);
 		float const amp = (look == RadarFx::LOOK_POWERUP) ? 1.0f - 0.7f * open : 1.0f;
-		uint32_t const edgepixel = 0xFF000000u | SHELL_GREEN;
+		uint32_t const edgepixel = 0xFF000000u | HudSkin::Map(_Canvas->Get_Skin(), SHELL_GREEN);
+		uint32_t const groundpixel = 0xFF000000u | HudSkin::Map(_Canvas->Get_Skin(), SHELL_BLACK);
+		static std::vector<uint32_t> underline;
+		if (under && underline.size() < (size_t)(right - left)) {
+			underline.resize((size_t)(right - left));
+		}
 		bool storm = IonStormClass::Is_Ion_Storm_Active();
 		int glitches = storm ? 4 : 2;
 		int glitchrow[4];
@@ -2997,11 +3021,32 @@ void Paint_Radar_Offline(HudPieceStruct & piece, unsigned phase, unsigned now, R
 					boost = 7;
 				}
 			}
+			if (under) {
+				// The emblem's line under this row of cells, kept before the cells overwrite it (the glitch shift reads
+				// across the row).
+				uint32_t const * source = dest + (size_t)y * pitch + left;
+				std::copy(source, source + (right - left), underline.begin());
+			}
 			for (int x = left; x < right; x += cell) {
 				unsigned local = (unsigned)(x - left + shift * cell);
 				seed ^= local * 40503u;
 				int grey = (int)((float)(12 + (int)(next() % 22u)) * amp) + lift + boost;
 				uint32_t pixel = 0xFF000000u | ((unsigned)grey << 16) | ((unsigned)(grey + 1) << 8) | (unsigned)(grey + 3);
+				if (under) {
+					// The emblem in the static: what it adds over the ground, one sample a cell, shifted with the
+					// glitch and faded as the static fades.
+					int const sx = x - left + shift * cell;
+					uint32_t const e = (sx >= 0 && sx < right - left) ? underline[(size_t)sx] : groundpixel;
+					if ((e & 0xFFFFFFu) != (groundpixel & 0xFFFFFFu)) {
+						uint32_t mixed = 0xFF000000u;
+						for (int bit = 16; bit >= 0; bit -= 8) {
+							int const add = std::max(0, (int)((e >> bit) & 255u) - (int)((groundpixel >> bit) & 255u));
+							int const base = (int)((pixel >> bit) & 255u);
+							mixed |= (uint32_t)std::min(255, base + (int)((float)add * amp)) << bit;
+						}
+						pixel = mixed;
+					}
+				}
 				int cols = std::min(cell, right - x);
 				for (int row = 0; row < rows; row++) {
 					uint32_t * line = dest + (size_t)(y + row) * pitch + x;
@@ -3013,46 +3058,28 @@ void Paint_Radar_Offline(HudPieceStruct & piece, unsigned phase, unsigned now, R
 		}
 	}
 	if (look == RadarFx::LOOK_OFFLINE) {
-		bool portrait_drawn = false;
-		HouseClass const * const subject = (_PaintHouse != nullptr) ? _PaintHouse : PlayerPtr;
-		if (subject != NULL && !subject->IsObserver) {
-			bool const nod = (_PaintHouse != nullptr) ? House_Is_Nod(_PaintHouse) : Player_Is_Nod();
-			char const * const portrait = nod ? "CABAL.PNG" : "EVA.PNG";
-			int iw = 0;
-			int ih = 0;
-			if (Shell_Image_Size(portrait, iw, ih) && iw > 0 && ih > 0) {
-				float const pad_x = 16.0f;
-				float const pad_top = 14.0f;
-				float const banner_h = 74.0f;
-				float const maxw = std::max(32.0f, piece.W - pad_x * 2.0f);
-				float const maxh = std::max(32.0f, piece.H - pad_top - banner_h);
-				float const scale = std::min(maxw / static_cast<float>(iw), maxh / static_cast<float>(ih));
-				float const pw = static_cast<float>(iw) * scale;
-				float const ph = static_cast<float>(ih) * scale;
-				float const jitter = (cause == RadarFx::CAUSE_JAMMED) ? static_cast<float>(static_cast<int>((phase * 13u) % 5u) - 2) : 0.0f;
-				float const px = piece.X + (piece.W - pw) * 0.5f + jitter;
-				float const py = piece.Y + pad_top + (maxh - ph) * 0.5f;
-				int const alpha = (cause == RadarFx::CAUSE_LOW_POWER) ? 140 : ((cause == RadarFx::CAUSE_JAMMED) ? 155 : 180);
-				uint32_t const tint = (cause == RadarFx::CAUSE_LOW_POWER) ? 0xFFE69070u : 0xFFFFFFFFu;
-				portrait_drawn = _Canvas->Draw_Image(portrait, px, py, pw, ph, alpha, tint);
-				if (portrait_drawn) {
-					float const step = 4.0f;
-					for (float sy = py; sy < py + ph; sy += step) {
-						_Canvas->Fill(px, sy, pw, 1.5f, SHELL_BLACK, 64);
-					}
-				}
-			}
-		}
+		/*
+		**	No radar: one face for both sides, the transmission window's end screen with the house's emblem, and the
+		**	cause as a small caption (queue/w2/hudrefresh-2530.md H3, -r4.md H9). The grid and corner ticks take the
+		**	emblem's colour (-r5.md H10).
+		*/
+		_Canvas->Set_Transform(1.0f, 0.0f, 0.0f);
+		Draw_Transmission_Ground(*_Canvas, (float)left, (float)top, (float)(right - left), (float)(bottom - top), 1.0f, (float)now * 0.001f, grid_col);
+		_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
 		float const cx = piece.X + piece.W / 2.0f;
 		char const * reason = RadarFx::Cause_Text(cause);
 		char const * shown = (reason != nullptr && reason[0] != '\0') ? reason : "NO SIGNAL";
-		unsigned const pill_ink = (cause == RadarFx::CAUSE_LOW_POWER) ? SHELL_RED : ((cause == RadarFx::CAUSE_JAMMED) ? SHELL_SOFT : SHELL_MUTED);
-		float const pillh = 48.0f;
-		float const textw = _Canvas->Measure(shown, SHELL_FONT_MONO, 22.0f, 0.10f);
-		float const pillw = std::clamp(textw + 48.0f, 240.0f, std::max(240.0f, piece.W - 32.0f));
-		float const top_y = portrait_drawn ? (piece.Y + piece.H - pillh - 12.0f) : (piece.Y + (piece.H - pillh) * 0.5f);
-		_Canvas->Fill(cx - pillw * 0.5f, top_y, pillw, pillh, SHELL_BLACK, portrait_drawn ? 220 : 255);
-		_Canvas->Text(cx, top_y + 10.0f, shown, SHELL_FONT_MONO, 22.0f, pill_ink, SHELL_ALIGN_CENTER, 0.10f);
+		// LOW POWER in the lighter red of its tile (queue/w2/hudrefresh-2530-r3.md H7): about 5:1 on the caption's black
+		// in both schemes and both colour modes, where the palette's red base gave 3.6:1. Not a key: the skin keeps it.
+		unsigned const ink = (cause == RadarFx::CAUSE_LOW_POWER) ? HudSkin::LOW_POWER_FILL : ((cause == RadarFx::CAUSE_JAMMED) ? SHELL_SOFT : SHELL_MUTED);
+		float const size = 18.0f;
+		float const capw = _Canvas->Measure(shown, SHELL_FONT_MONO, size, 0.10f) + 24.0f;
+
+		// The emblem: steady, over the grid and under the caption.
+		Draw_Radar_Emblem(piece, house, capy, grid_col);
+
+		_Canvas->Fill(cx - capw * 0.5f, capy, capw, caph, SHELL_BLACK);
+		_Canvas->Text(cx, capy + 5.0f, shown, SHELL_FONT_MONO, size, ink, SHELL_ALIGN_CENTER, 0.10f);
 	}
 	End_Piece(piece);
 }
@@ -3062,13 +3089,13 @@ void Paint_Mode(HudPieceStruct & piece, int mode, bool on, bool enabled, bool ho
 {
 	/*
 	**	As on the sheet: a square of the panel's own colour in a 2 u frame, the
-	**	traced outline icon in white at the sheet's size relative to the square.
+	**	filled icon of the set in white at 55% of the square.
 	*/
 	Begin_Piece(piece, SHELL_PANEL);
-	unsigned border = on ? Accent() : ((hover && enabled) ? SHELL_WHITE : (enabled ? SHELL_RULE2 : SHELL_RULE));
+	unsigned border = on ? Accent_Edge() : ((hover && enabled) ? SHELL_WHITE : (enabled ? SHELL_RULE2 : SHELL_RULE));
 	unsigned ink = !enabled ? SHELL_MUTED : (on ? Accent_Text() : SHELL_WHITE);
 	_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, border);
-	Draw_Trace(*_Canvas, _TraceModes[mode], piece.X + piece.W / 2.0f, piece.Y + piece.H / 2.0f, piece.W / HUD_MODE_CELL, ink, SHELL_PANEL, enabled ? 255 : HUD_DISABLED_ALPHA);
+	Draw_Icon(*_Canvas, _ModeGlyph[mode], piece.X, piece.Y, piece.W, piece.H, ink, SHELL_PANEL, 0.55f, enabled ? 255 : HUD_DISABLED_ALPHA);
 	if (on) {
 		_Canvas->Fill(piece.X, piece.Y + piece.H - 6.0f, piece.W, 6.0f, Accent());
 	}
@@ -3088,8 +3115,8 @@ void Paint_Mode(HudPieceStruct & piece, int mode, bool on, bool enabled, bool ho
 void Paint_Tab(HudPieceStruct & piece, int tab, bool active, bool flash, bool ready, bool hover)
 {
 	/*
-	**	As on the sheet: the traced solid pictogram in SHELL_MUTED on SHELL_GRID with a thin
-	**	frame, or, for the tab in use, in black on a solid block of the side's colour.
+	**	As on the sheet: the set's pictogram in SHELL_MUTED on SHELL_GRID with a thin frame,
+	**	or, for the tab in use, in black on a solid block of the side's colour.
 	*/
 	unsigned accent = Accent();
 	unsigned ground = active ? accent : SHELL_GRID;
@@ -3098,7 +3125,7 @@ void Paint_Tab(HudPieceStruct & piece, int tab, bool active, bool flash, bool re
 	if (!active) {
 		_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, (flash || hover) ? SHELL_WHITE : SHELL_RULE);
 	}
-	Draw_Trace(*_Canvas, _TraceTabs[tab], piece.X + piece.W / 2.0f, piece.Y + piece.H / 2.0f, 97.5f / HUD_TAB_CELL, ink, ground);
+	Draw_Glyph(*_Canvas, _TabGlyph[tab], piece.X + (piece.W - HUD_TAB_ICON) / 2.0f, piece.Y + (piece.H - HUD_TAB_ICON) / 2.0f, HUD_TAB_ICON, ink, ground);
 	if (ready) {
 		_Canvas->Fill(piece.X + piece.W - 20.0f, piece.Y + 6.0f, 14.0f, 14.0f, active ? SHELL_BLACK : accent);
 	}
@@ -3129,7 +3156,7 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 
 	unsigned border = SHELL_RULE;
 	if (card.State == CARD_READY) {
-		border = accent;
+		border = Accent_Edge();
 	} else if (card.State == CARD_BUILDING || card.State == CARD_CHARGING) {
 		border = accenttext;
 	} else if (hover && !off) {
@@ -3309,7 +3336,7 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 		_Canvas->Fill(piece.X, piece.Y + piece.H - barh, piece.W * percent / 100.0f, barh, card.State == CARD_HOLD ? SHELL_MUTED : ((card.State == CARD_READY && pulse >= 3) ? SHELL_WHITE : accent));
 	}
 	if (card.State == CARD_READY) {
-		_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 6.0f, (pulse >= 3) ? SHELL_WHITE : accent);
+		_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 6.0f, (pulse >= 3) ? SHELL_WHITE : Accent_Edge());
 	}
 	_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, border);
 	{
@@ -3396,7 +3423,7 @@ void Paint_Queue(HudPieceStruct & piece, HudCardStruct const & item, bool hover)
 	if (percent > 0) {
 		_Canvas->Fill(piece.X, piece.Y + piece.H - 8.0f, piece.W * percent / 100.0f, 8.0f, item.State == CARD_HOLD ? SHELL_MUTED : accent);
 	}
-	_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, item.State == CARD_READY ? accent : (hover ? SHELL_WHITE : SHELL_RULE));
+	_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, item.State == CARD_READY ? Accent_Edge() : (hover ? SHELL_WHITE : SHELL_RULE));
 	End_Piece(piece);
 }
 
@@ -3639,8 +3666,8 @@ void Paint_Pager(HudPieceStruct & piece, int page, int pages, int hoverpart)
 	bool cannext = page < pages;
 	_Canvas->Frame(piece.X, piece.Y, 96.0f, piece.H, 2.0f, (hoverpart < 0 && canprev) ? SHELL_WHITE : (canprev ? SHELL_RULE2 : SHELL_RULE));
 	_Canvas->Frame(piece.X + piece.W - 96.0f, piece.Y, 96.0f, piece.H, 2.0f, (hoverpart > 0 && cannext) ? SHELL_WHITE : (cannext ? SHELL_RULE2 : SHELL_RULE));
-	Draw_Glyph(*_Canvas, GLYPH_UP, piece.X + 32.0f, piece.Y + (piece.H - 32.0f) / 2.0f, 32.0f, 4.0f, canprev ? SHELL_WHITE : SHELL_MUTED, canprev ? 255 : HUD_DISABLED_ALPHA);
-	Draw_Glyph(*_Canvas, GLYPH_DOWN, piece.X + piece.W - 64.0f, piece.Y + (piece.H - 32.0f) / 2.0f, 32.0f, 4.0f, cannext ? SHELL_WHITE : SHELL_MUTED, cannext ? 255 : HUD_DISABLED_ALPHA);
+	Draw_Glyph(*_Canvas, GLYPH_UP, piece.X + 32.0f, piece.Y + (piece.H - 32.0f) / 2.0f, 32.0f, canprev ? SHELL_WHITE : SHELL_MUTED, SHELL_PANEL, canprev ? 255 : HUD_DISABLED_ALPHA);
+	Draw_Glyph(*_Canvas, GLYPH_DOWN, piece.X + piece.W - 64.0f, piece.Y + (piece.H - 32.0f) / 2.0f, 32.0f, cannext ? SHELL_WHITE : SHELL_MUTED, SHELL_PANEL, cannext ? 255 : HUD_DISABLED_ALPHA);
 	char text[32];
 	sprintf(text, "PG %d/%d", page, pages);
 	_Canvas->Text(piece.X + piece.W / 2.0f, piece.Y + 9.0f, text, SHELL_FONT_MONO, 24.0f, SHELL_SOFT, SHELL_ALIGN_CENTER);
@@ -3761,7 +3788,7 @@ void Paint_House_Bar(HudPieceStruct & piece, HudWatchRowStruct const * rows, int
 	float const strip = (cellh < piece.H) ? 5.0f : 8.0f;
 	float const eye = std::min(cellw, piece.H) * 0.6f;
 	_Canvas->Frame(piece.X, piece.Y, cellw, piece.H, 2.0f, (hover == 0) ? SHELL_WHITE : HUD_SHEET_FRAME);
-	Draw_Glyph(*_Canvas, GLYPH_EYE, piece.X + (cellw - eye) / 2.0f, piece.Y + (piece.H - eye) / 2.0f, eye, std::max(1.5f, eye * 0.065f), HUD_OBSERVER_GREY);
+	Draw_Glyph(*_Canvas, GLYPH_EYE, piece.X + (cellw - eye) / 2.0f, piece.Y + (piece.H - eye) / 2.0f, eye, HUD_OBSERVER_GREY, SHELL_PANEL);
 	for (int index = 0; index < count; index++) {
 		HudWatchRowStruct const & row = rows[index];
 		float const x = House_Bar_X(piece, layout, index);
@@ -3831,7 +3858,7 @@ void Paint_Base(void)
 {
 	_Canvas->Reset_Transform();
 	_Canvas->Clear_Clip();
-	_Canvas->Clear(SHELL_PANEL);
+	_Canvas->Clear(HudSkin::Map(_Canvas->Get_Skin(), SHELL_PANEL));
 	_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
 	_Canvas->Fill(0.0f, 0.0f, 2.0f, HUD_DESIGN_HEIGHT, SHELL_RULE);
 	HudPieceStruct const & radar = _Pieces[PIECE_RADAR];
@@ -4068,6 +4095,7 @@ bool Ready_Overlay(HudOverlayClass & gadget, int width, int height)
 	if (_Over == nullptr) {
 		_Over = new ShellCanvasClass;
 	}
+	_Over->Set_Skin(Hud_Skin());
 	return(_Over->Resize(std::max(_Over->Get_Width(), width), std::max(_Over->Get_Height(), height)));
 }
 
@@ -4328,6 +4356,7 @@ void Bar_Layout(void)
 	if (_BarCanvas == nullptr) {
 		_BarCanvas = new ShellCanvasClass;
 	}
+	_BarCanvas->Set_Skin(Hud_Skin());
 	if (!_BarCanvas->Resize(_BarWidth, _BarHeight)) {
 		_BarHeight = 0;
 		return;
@@ -4339,7 +4368,7 @@ void Bar_Layout(void)
 
 	/*
 	**	Functional groups separated by 24 u (with a 2 u SHELL_RULE2 rule centred in the gap):
-	**	System | Selection + SelectType | Commands | Move modes | Segmented Stances | Toggles | flex void | Right-anchored Teams | Beacon.
+	**	System & comm | Selection + SelectType | Commands | Move modes | Segmented Stances | Toggles | flex void | Right-anchored Teams.
 	*/
 	float const top = 12.0f;
 	float const high = 72.0f;
@@ -4363,7 +4392,7 @@ void Bar_Layout(void)
 			}
 		}
 		float left_needed = 24.0f
-			+ widths[BAR_OPTIONS] + btngap + widths[BAR_DIPLOMACY] + btngap + widths[BAR_CHAT] + btngap + widths[BAR_TAUNT]
+			+ widths[BAR_OPTIONS] + btngap + widths[BAR_DIPLOMACY] + btngap + widths[BAR_CHAT] + btngap + widths[BAR_TAUNT] + btngap + widths[BAR_BEACON]
 			+ groupgap + widths[BAR_SELECTION] + btngap + widths[BAR_SELECTTYPE] + groupgap;
 		if (_BarHasOrders) {
 			left_needed += (widths[BAR_STOP] + btngap + widths[BAR_SCATTER] + btngap + widths[BAR_DEPLOY])
@@ -4374,7 +4403,7 @@ void Bar_Layout(void)
 			left_needed += widths[BAR_GUARD] + btngap + widths[BAR_STOP] + btngap + widths[BAR_SCATTER] + btngap + widths[BAR_DEPLOY];
 		}
 		float const teams_min = HUD_TEAMS * 52.0f + 6.0f * (HUD_TEAMS - 1);
-		float const right_needed = 24.0f + widths[BAR_BEACON] + groupgap + teams_min + 16.0f;
+		float const right_needed = 24.0f + teams_min + 16.0f;
 		if (left_needed + right_needed <= designw) {
 			break;
 		}
@@ -4403,11 +4432,12 @@ void Bar_Layout(void)
 		x = x - btngap + groupgap;
 	};
 
-	// 1. System: Options, Diplomacy, Chat, Taunt
+	// 1. System & comm: Options, Diplomacy, Chat, Taunt, Beacon
 	place_btn(BAR_OPTIONS, btngap);
 	place_btn(BAR_DIPLOMACY, btngap);
 	place_btn(BAR_CHAT, btngap);
 	place_btn(BAR_TAUNT, btngap);
+	place_btn(BAR_BEACON, btngap);
 	end_group();
 
 	// 2. Selection: SEL readout + Select Type
@@ -4447,18 +4477,10 @@ void Bar_Layout(void)
 
 	float const left_end = x;
 
-	// Right Tools: Beacon at right edge, preceded by a 2 u group rule and right-anchored Control Groups 1..9.
-	float const beacon_x = designw - 24.0f - widths[BAR_BEACON];
-	_BarPieces[BAR_BEACON].X = beacon_x;
-	_BarPieces[BAR_BEACON].Y = top;
-	_BarPieces[BAR_BEACON].W = widths[BAR_BEACON];
-	_BarPieces[BAR_BEACON].H = high;
-	_BarPieces[BAR_BEACON].IsValid = false;
-	rules.push_back(beacon_x - 13.0f);
-
+	// Right-anchored Control Groups 1..9 at the right edge.
 	{
 		float const gapw = 6.0f;
-		float const right_limit = beacon_x - groupgap;
+		float const right_limit = designw - 24.0f;
 		float const room = std::max(0.0f, right_limit - (left_end + 16.0f));
 		float const cell = std::clamp(floorf((room - gapw * (HUD_TEAMS - 1)) / HUD_TEAMS), 36.0f, HUD_TEAM_WIDTH);
 		float const rowwidth = cell * HUD_TEAMS + gapw * (HUD_TEAMS - 1);
@@ -4476,7 +4498,7 @@ void Bar_Layout(void)
 
 	_BarCanvas->Reset_Transform();
 	_BarCanvas->Clear_Clip();
-	_BarCanvas->Clear(SHELL_PANEL);
+	_BarCanvas->Clear(HudSkin::Map(_BarCanvas->Get_Skin(), SHELL_PANEL));
 	_BarCanvas->Set_Transform(_Scale, 0.0f, 0.0f);
 	_BarCanvas->Fill(0.0f, 0.0f, designw, 2.0f, SHELL_RULE);
 	for (float rx : rules) {
@@ -4522,9 +4544,11 @@ void Paint_Bar_Button(int index, bool on, bool enabled, bool hover, bool partial
 	_BarCanvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
 	_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, on ? SHELL_PANEL2 : SHELL_PANEL);
 	if (_BarDefs[index].Glyph == GLYPH_GEAR) {
-		Draw_Trace(*_BarCanvas, _TraceCog, labelled ? piece.X + 40.0f : piece.X + piece.W / 2.0f, piece.Y + piece.H / 2.0f, 66.0f / HUD_MODE_CELL, ink, on ? SHELL_PANEL2 : SHELL_PANEL, ink_alpha);
+		float const gear = 72.0f * 0.6f;
+		float const gearx = labelled ? piece.X + 40.0f - gear / 2.0f : piece.X + (piece.W - gear) / 2.0f;
+		Draw_Glyph(*_BarCanvas, GLYPH_GEAR, gearx, piece.Y + (piece.H - gear) / 2.0f, gear, ink, on ? SHELL_PANEL2 : SHELL_PANEL, ink_alpha);
 	} else {
-		Draw_Icon(*_BarCanvas, _BarDefs[index].Glyph, piece.X, piece.Y, piece.W, piece.H, ink, 0.6f, ink_alpha);
+		Draw_Icon(*_BarCanvas, _BarDefs[index].Glyph, piece.X, piece.Y, piece.W, piece.H, ink, on ? SHELL_PANEL2 : SHELL_PANEL, 0.6f, ink_alpha);
 	}
 	if (labelled) {
 		_BarCanvas->Text(piece.X + 74.0f, piece.Y + 19.0f, _BarDefs[index].Label, SHELL_FONT_BODY_BOLD, 24.0f, ink, SHELL_ALIGN_LEFT, 0.0f, ink_alpha);
@@ -4564,10 +4588,10 @@ void Paint_Bar_Button(int index, bool on, bool enabled, bool hover, bool partial
 			_BarCanvas->Fill(piece.X + piece.W - 2.0f, piece.Y, 2.0f, piece.H, outer);
 		}
 		if (on || (hover && enabled)) {
-			_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, on ? Accent() : SHELL_WHITE);
+			_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, on ? Accent_Edge() : SHELL_WHITE);
 		}
 	} else {
-		unsigned const border = on ? Accent() : ((hover && enabled) ? SHELL_WHITE : (enabled ? SHELL_RULE2 : SHELL_RULE));
+		unsigned const border = on ? Accent_Edge() : ((hover && enabled) ? SHELL_WHITE : (enabled ? SHELL_RULE2 : SHELL_RULE));
 		_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, border);
 	}
 	Bar_End_Piece(piece);
@@ -4776,7 +4800,7 @@ void Paint_Team(int team, bool hover, bool flash)
 	unsigned health = Health_Ink(entry.Worst);
 	_BarCanvas->Fill(piece.X, piece.Y + piece.H - 8.0f, piece.W, 8.0f, SHELL_BLACK);
 	_BarCanvas->Fill(piece.X, piece.Y + piece.H - 8.0f, piece.W * entry.Health / 100.0f, 8.0f, flash ? SHELL_WHITE : health);
-	_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, flash ? SHELL_RED : (entry.IsSelected ? accent : (hover ? SHELL_WHITE : SHELL_RULE)));
+	_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, flash ? SHELL_RED : (entry.IsSelected ? Accent_Edge() : (hover ? SHELL_WHITE : SHELL_RULE)));
 	Bar_End_Piece(piece);
 }
 
@@ -5303,8 +5327,10 @@ DSurface * _WatchImage = nullptr;
 struct HudWatchStruct {
 	int House;
 	int ID;
-	int State;		// 0 charging, 1 ready, 2 held, 3 offline.
+	int State;		// 0 charging, 1 ready, 2 held, 3 offline, 4 active drain.
 	int Seconds;
+	int Ticks;
+	bool ChargeDrain;
 };
 
 unsigned Watch_Colour(HouseClass const * house)
@@ -5343,7 +5369,9 @@ void Update_Watch(void)
 			HudWatchStruct row;
 			row.House = index;
 			row.ID = id;
-			row.Seconds = std::max(0, (int)(super->Control.Value() / TICKS_PER_SECOND));
+			row.Ticks = std::max(0, (int)super->Control.Value());
+			row.Seconds = row.Ticks / TICKS_PER_SECOND;
+			row.ChargeDrain = (super->Class != NULL && super->Class->UseChargeDrain);
 			char const * mood = super->State_String();
 			if (super->Is_Charge_Draining()) {
 				row.State = 4;
@@ -5391,11 +5419,22 @@ void Update_Watch(void)
 		return;
 	}
 	std::stable_sort(rows.begin(), rows.end(), [](HudWatchStruct const & a, HudWatchStruct const & b) {
-		int const pa = (a.State == 1) ? 0 : (a.State == 4 ? 1 : 2);
-		int const pb = (b.State == 1) ? 0 : (b.State == 4 ? 1 : 2);
-		if (pa != pb) return(pa < pb);
-		if (pa == 0) return(false);
-		return(a.Seconds < b.Seconds);
+		auto bucket = [](HudWatchStruct const & r) -> int {
+			HouseClass * const h = Houses[r.House];
+			bool const own_or_ally = (PlayerPtr != NULL) && ((h == PlayerPtr) || (!PlayerPtr->IsObserver && PlayerPtr->Is_Ally(h)));
+			if (r.State == 4) return(0);
+			if (r.State == 1) return(own_or_ally ? 2 : 1);
+			if (r.State == 0) return(own_or_ally ? 4 : 3);
+			return(5);
+		};
+		int const ba = bucket(a);
+		int const bb = bucket(b);
+		if (ba != bb) return(ba < bb);
+		if ((ba == 3 || ba == 4) && a.Ticks != b.Ticks) {
+			return(a.Ticks < b.Ticks);
+		}
+		if (a.House != b.House) return(a.House < b.House);
+		return(a.ID < b.ID);
 	});
 
 	int const maxrows = 8;
@@ -5406,14 +5445,18 @@ void Update_Watch(void)
 	float boxh = rowh * shown + (more > 0 ? 32.0f : 0.0f) + 6.0f;
 	int width = (int)ceilf(boxw * _Scale);
 	int height = (int)ceilf(boxh * _Scale);
-	if (width + (int)(32.0f * _Scale) > Tactical_Screen_Rect().Width || height > Tactical_Screen_Rect().Height || !Ready_Overlay(_WatchGadget, width, height)) {
+	bool const alpha_plate = AccessOptions.HudPopupBackground < 100;
+	if (width + (int)(32.0f * _Scale) > Tactical_Screen_Rect().Width || height > Tactical_Screen_Rect().Height
+		|| !Ready_Overlay(_WatchGadget, width, height) || (alpha_plate && !Popup_Ready(width, height))) {
 		return;
 	}
+	_WatchGadget.UsePopupPlate = true;
 
 	unsigned long long key = 1469598103934665603ULL;
 	key = Hash_Add(key, (unsigned)shown);
 	key = Hash_Add(key, (unsigned)more);
 	key = Hash_Add(key, (unsigned)width);
+	key = Hash_Add(key, (unsigned)AccessOptions.HudPopupBackground);
 	key = Hash_Add(key, Accent());
 	for (int at = 0; at < shown; at++) {
 		key = Hash_Add(key, (unsigned)rows[at].House);
@@ -5434,26 +5477,45 @@ void Update_Watch(void)
 		if (key != _WatchKey) {
 			_WatchKey = key;
 			unsigned accent = Accent();
-			_Over->Set_Transform(_Scale, 0.0f, 0.0f);
-			_Over->Set_Clip(0.0f, 0.0f, boxw, boxh);
-			_Over->Fill(0.0f, 0.0f, boxw, boxh, SHELL_PANEL);
+			ShellCanvasClass * canvas = alpha_plate ? _PopupCanvas : _Over;
+			canvas->Set_Transform(_Scale, 0.0f, 0.0f);
+			canvas->Set_Clip(0.0f, 0.0f, boxw, boxh);
+			if (alpha_plate) {
+				canvas->Clear_Transparent();
+			} else {
+				canvas->Fill(0.0f, 0.0f, boxw, boxh, SHELL_PANEL);
+			}
 			float y = 0.0f;
+			int const rule_alpha = alpha_plate ? std::clamp(AccessOptions.HudPopupBackground * 255 / 40, 0, 255) : 255;
+			bool const shadow_text = AccessOptions.HudPopupBackground < 50;
+			auto draw_watch_text = [&](float tx, float ty, char const * str, ShellFontType font, float tsize, unsigned rgb, ShellAlignType align = SHELL_ALIGN_LEFT) {
+				if (shadow_text) {
+					canvas->Text(tx + 1.5f, ty + 1.5f, str, font, tsize, 0x050709, align, 0.0f, 210);
+				}
+				canvas->Text(tx, ty, str, font, tsize, rgb, align);
+			};
 			for (int at = 0; at < shown; at++) {
 				HudWatchStruct const & row = rows[at];
 				HouseClass * house = Houses[row.House];
 				bool ally = (house != PlayerPtr && PlayerPtr->Is_Ally(house));
 				bool ready = (row.State == 1);
-				_Over->Fill(0.0f, y, boxw, 2.0f, SHELL_RULE);
+				if (rule_alpha > 0) {
+					canvas->Fill(0.0f, y, boxw, 2.0f, SHELL_RULE, rule_alpha);
+				}
 				if (ready) {
-					_Over->Fill(0.0f, y + 2.0f, boxw, rowh - 2.0f, flash ? SHELL_PANEL2 : SHELL_PANEL);
+					if (!alpha_plate) {
+						canvas->Fill(0.0f, y + 2.0f, boxw, rowh - 2.0f, flash ? SHELL_PANEL2 : SHELL_PANEL);
+					} else if (flash) {
+						canvas->Fill(0.0f, y + 2.0f, boxw, rowh - 2.0f, SHELL_PANEL2, 160);
+					}
 				}
-				if (ally) {
-					_Over->Fill(0.0f, y + 2.0f, 4.0f, rowh - 2.0f, accent);
+				if (ally && rule_alpha > 0) {
+					canvas->Fill(0.0f, y + 2.0f, 4.0f, rowh - 2.0f, accent, rule_alpha);
 				}
-				_Over->Fill(14.0f, y + 11.0f, 20.0f, 20.0f, Watch_Colour(house));
+				canvas->Fill(14.0f, y + 11.0f, 20.0f, 20.0f, Watch_Colour(house));
 				char const * label = SuperWeaponTypes[row.ID]->Full_Name();
-				float size = Fit_Size(*_Over, label, SHELL_FONT_BODY_BOLD, 20.0f, 13.0f, 260.0f);
-				_Over->Text(44.0f, y + 9.0f, label, SHELL_FONT_BODY_BOLD, size, SHELL_WHITE);
+				float size = Fit_Size(*canvas, label, SHELL_FONT_BODY_BOLD, 20.0f, 13.0f, 260.0f);
+				draw_watch_text(44.0f, y + 9.0f, label, SHELL_FONT_BODY_BOLD, size, SHELL_WHITE);
 				char value[32];
 				unsigned ink = SHELL_WHITE;
 				if (ready) {
@@ -5470,25 +5532,34 @@ void Update_Watch(void)
 				} else if (row.State == 2) {
 					strcpy(value, "ON HOLD");
 					ink = SHELL_AMBER;
-				} else if (house->SuperWeapon[row.ID]->Class->UseChargeDrain) {
+				} else if (row.ChargeDrain) {
 					strcpy(value, "CHARGING");
 					ink = SHELL_MUTED;
 				} else {
 					Format_Clock(value, row.Seconds, "");
 				}
-				float const vsize = Fit_Size(*_Over, value, SHELL_FONT_MONO, 22.0f, 16.0f, 136.0f);
-				_Over->Text(boxw - 14.0f, y + 8.0f + (22.0f - vsize) * 0.5f, value, SHELL_FONT_MONO, vsize, ink, SHELL_ALIGN_RIGHT);
+				float const vsize = Fit_Size(*canvas, value, SHELL_FONT_MONO, 22.0f, 16.0f, 136.0f);
+				draw_watch_text(boxw - 14.0f, y + 8.0f + (22.0f - vsize) * 0.5f, value, SHELL_FONT_MONO, vsize, ink, SHELL_ALIGN_RIGHT);
 				y += rowh;
 			}
 			if (more > 0) {
 				char text[32];
 				sprintf(text, "+%d MORE", more);
-				_Over->Text(14.0f, y + 6.0f, text, SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
+				if (shadow_text) {
+					canvas->Text(15.5f, y + 7.5f, text, SHELL_FONT_MONO, 18.0f, 0x050709, SHELL_ALIGN_LEFT, 0.1f, 210);
+				}
+				canvas->Text(14.0f, y + 6.0f, text, SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
 			}
-			_Over->Frame(0.0f, 0.0f, boxw, boxh, 2.0f, SHELL_RULE2);
-			_Over->Clear_Clip();
-			_Over->Sync();
-			Copy_Canvas(*_Over, 0, 0, width, height, *_WatchGadget.Image, 0, 0);
+			if (rule_alpha > 0) {
+				canvas->Frame(0.0f, 0.0f, boxw, boxh, 2.0f, SHELL_RULE2, rule_alpha);
+			}
+			canvas->Clear_Clip();
+			canvas->Sync();
+			if (alpha_plate) {
+				Copy_Alpha_Keyed_Canvas(*canvas, width, height, *_WatchGadget.Image, AccessOptions.HudPopupBackground);
+			} else {
+				Copy_Canvas(*canvas, 0, 0, width, height, *_WatchGadget.Image, 0, 0);
+			}
 		}
 	}
 
@@ -5982,14 +6053,18 @@ bool Update_Horde(void)
 	} else if (status.Phase == HORDE_PHASE_LOST) {
 		strcpy(text, "EVERY YARD LOST");
 		ink = SHELL_RED;
-	} else if (status.SecondsToNext >= 0) {
+	} else if (status.SecondsToNext >= 0 && status.Phase != HORDE_PHASE_LEVEL) {
 		sprintf(text, "NEXT LEVEL %d:%02d", status.SecondsToNext / 60, status.SecondsToNext % 60);
 		ink = status.SecondsToNext <= 10 ? SHELL_AMBER : SHELL_WHITE;
 	} else {
 		sprintf(text, "ENEMIES LEFT %d", status.EnemiesLeft);
 	}
 	parts.push_back({text, ink});
-	if (status.SecondsToNext < 0 && status.Inbound > 0) {
+	if (status.Phase == HORDE_PHASE_LEVEL && status.SecondsToNext >= 0) {
+		sprintf(text, "NEXT %d:%02d", status.SecondsToNext / 60, status.SecondsToNext % 60);
+		parts.push_back({text, status.SecondsToNext <= 10 ? SHELL_AMBER : SHELL_MUTED});
+	}
+	if ((status.SecondsToNext < 0 || status.Phase == HORDE_PHASE_LEVEL) && status.Inbound > 0) {
 		sprintf(text, "%d INBOUND", status.Inbound);
 		parts.push_back({text, SHELL_MUTED});
 	}
@@ -7026,7 +7101,7 @@ void Bay_Button(float x, float y, float w, float h, char const * label, char con
 	unsigned const accent = Accent();
 	unsigned ink = !enabled ? SHELL_RULE2 : (on ? SHELL_BLACK : SHELL_WHITE);
 	_Over->Fill(x, y, w, h, on && enabled ? accent : SHELL_PANEL2);
-	_Over->Frame(x, y, w, h, 2.0f, hover && enabled ? accent : SHELL_RULE2);
+	_Over->Frame(x, y, w, h, 2.0f, hover && enabled ? Accent_Edge() : SHELL_RULE2);
 	float keyw = 0.0f;
 	if (key != nullptr && key[0] != '\0') {
 		keyw = _Over->Measure(key, SHELL_FONT_MONO, 18.0f) + 16.0f;
@@ -7102,7 +7177,7 @@ void Bay_Tab(DropStatusType const & status)
 		_Over->Text(right, 20.0f, tons, SHELL_FONT_MONO, 20.0f, status.Hold || status.Locked ? SHELL_AMBER : Accent_Text(), SHELL_ALIGN_RIGHT);
 		right -= tonsw + 12.0f;
 		Bay_Text(22.0f, 16.0f, right - 22.0f, "DROPSHIP BAY", SHELL_FONT_DISPLAY, 26.0f, SHELL_WHITE);
-		_Over->Frame(0.0f, 0.0f, w, h, 2.0f, hover ? accent : SHELL_RULE2);
+		_Over->Frame(0.0f, 0.0f, w, h, 2.0f, hover ? Accent_Edge() : SHELL_RULE2);
 		_Over->Clear_Clip();
 		_Over->Sync();
 		Copy_Canvas(*_Over, 0, 0, width, height, *_BayGadget.Image, 0, 0);
@@ -7266,7 +7341,7 @@ void Bay_Panel(DropStatusType const & status)
 
 		// Title band.
 		_Over->Fill(0.0f, 0.0f, W, headh, accent);
-		Draw_Glyph(*_Over, GLYPH_GDI, 16.0f, 10.0f, 44.0f, 4.0f, SHELL_BLACK);
+		Draw_Glyph(*_Over, GLYPH_GDI, 16.0f, 10.0f, 44.0f, SHELL_BLACK, accent);
 		float const titlew = _Over->Measure("DROPSHIP BAY", SHELL_FONT_DISPLAY, 34.0f);
 		_Over->Text(72.0f, 12.0f, "DROPSHIP BAY", SHELL_FONT_DISPLAY, 34.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.06f);
 		sprintf(text, "WAVE %d " SHELL_DOT " TIER %d " SHELL_DOT " %d SHIP%s " SHELL_DOT " %dT EACH", status.NextWave, status.Tier, status.Ships, status.Ships == 1 ? "" : "S", status.Capacity);
@@ -7345,7 +7420,7 @@ void Bay_Panel(DropStatusType const & status)
 			float const py = presety + 28.0f + (preset / 4) * (chiph + 10.0f);
 			bool const over = hover == BAY_HIT_PRESET + preset;
 			_Over->Fill(px, py, chipw, chiph, over ? SHELL_PANEL2 : SHELL_PANEL);
-			_Over->Frame(px, py, chipw, chiph, 2.0f, over ? accent : SHELL_RULE);
+			_Over->Frame(px, py, chipw, chiph, 2.0f, over ? Accent_Edge() : SHELL_RULE);
 			sprintf(text, "%d %s", preset + 1, GameModes::Drop_Preset_Name(preset));
 			Bay_Text(px + 10.0f, py + 10.0f, chipw - 20.0f, text, SHELL_FONT_MONO, 18.0f, status.Locked ? SHELL_RULE2 : SHELL_SOFT);
 		}
@@ -7391,7 +7466,7 @@ void Bay_Panel(DropStatusType const & status)
 				}
 				_Over->Frame(sx, sy, slotw, sloth, over ? 3.0f : 2.0f, over ? SHELL_RED : SHELL_RULE);
 			}
-			_Over->Frame(pad, top, W - 2.0f * pad, shiph, chosen ? 3.0f : 2.0f, chosen ? accent : SHELL_RULE2);
+			_Over->Frame(pad, top, W - 2.0f * pad, shiph, chosen ? 3.0f : 2.0f, chosen ? Accent_Edge() : SHELL_RULE2);
 		}
 
 		// The catalog.
@@ -7438,7 +7513,7 @@ void Bay_Panel(DropStatusType const & status)
 				Bay_Text(cx + 10.0f, cy + ch + 20.0f, cellw * 0.6f - 10.0f, value, SHELL_FONT_MONO, 22.0f, why == DROP_REFUSE_MONEY ? SHELL_RED : (later ? SHELL_RULE2 : SHELL_WHITE));
 				sprintf(text, "%dT", entry.Tons);
 				Bay_Text(cx + cellw - 10.0f, cy + ch + 20.0f, cellw * 0.4f - 10.0f, text, SHELL_FONT_MONO, 22.0f, (why == DROP_REFUSE_WEIGHT || why == DROP_REFUSE_SEATS) ? SHELL_RED : accenttext, SHELL_ALIGN_RIGHT);
-				_Over->Frame(cx, cy, cellw, cellh, (over || cursor) ? 3.0f : 2.0f, (over || cursor) ? (usable ? accent : SHELL_RED) : SHELL_RULE);
+				_Over->Frame(cx, cy, cellw, cellh, (over || cursor) ? 3.0f : 2.0f, (over || cursor) ? (usable ? Accent_Edge() : SHELL_RED) : SHELL_RULE);
 			}
 		}
 		if (allrows > _BayRows) {
@@ -7514,8 +7589,18 @@ void Bay_Panel(DropStatusType const & status)
 			} else if (over) {
 				fill = SHELL_PANEL2;
 			}
-			_Over->Fill(bx, by, launchw, bh, fill);
-			_Over->Frame(bx, by, launchw, bh, 2.0f, prematch && can ? SHELL_GREEN : (over ? accent : SHELL_RULE2));
+			unsigned launchink = prematch && can ? SHELL_BLACK : SHELL_WHITE;
+			if (prematch && can && over) {
+				// The holotable's hovered call to action (Shell_Focus style A): accent bar along the bottom, accent
+				// border drawn through Shell_Focus_Frame so the frame does not cover the bar.
+				ShellFocusInkType mark = Shell_Focus(*_Over, bx, by, launchw, bh, ShellFocusPaletteType(), true);
+				launchink = mark.Ink;
+				mark.Border = mark.Accent;
+				Shell_Focus_Frame(*_Over, bx, by, launchw, bh, 2.0f, mark);
+			} else {
+				_Over->Fill(bx, by, launchw, bh, fill);
+				_Over->Frame(bx, by, launchw, bh, 2.0f, prematch && can ? SHELL_GREEN : (over ? Accent_Edge() : SHELL_RULE2));
+			}
 			if (prematch) {
 				strcpy(text, launched ? "LAUNCHED" : "LAUNCH WAVE 1  [G]");
 			} else if (!baykey.empty()) {
@@ -7523,10 +7608,10 @@ void Bay_Panel(DropStatusType const & status)
 			} else {
 				strcpy(text, "CLOSE");
 			}
-			Bay_Text(bx + launchw / 2.0f, by + (bh - 28.0f * 1.3f) / 2.0f, launchw - 24.0f, text, SHELL_FONT_DISPLAY, 28.0f, prematch && can ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_CENTER);
+			Bay_Text(bx + launchw / 2.0f, by + (bh - 28.0f * 1.3f) / 2.0f, launchw - 24.0f, text, SHELL_FONT_DISPLAY, 28.0f, launchink, SHELL_ALIGN_CENTER);
 		}
 
-		_Over->Frame(0.0f, 0.0f, W, H, 3.0f, _BayFocus ? accent : SHELL_RULE2);
+		_Over->Frame(0.0f, 0.0f, W, H, 3.0f, _BayFocus ? Accent_Edge() : SHELL_RULE2);
 		_Over->Clear_Clip();
 		_Over->Sync();
 		Copy_Canvas(*_Over, 0, 0, width, height, *_BayGadget.Image, 0, 0);
@@ -7675,6 +7760,7 @@ bool Over_Ready(void)
 	if (_Over == nullptr) {
 		_Over = new ShellCanvasClass;
 	}
+	_Over->Set_Skin(Hud_Skin());
 	if (_Over->Get_Width() <= 0 || _Over->Get_Height() <= 0) {
 		return(_Over->Resize(256, 128));
 	}
@@ -7739,6 +7825,9 @@ void Update_Log(void)
 	unsigned long long key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(1469598103934665603ULL, (unsigned)_Log.size()), (unsigned)_LogScroll), Accent()), (unsigned)width);
 	key = Hash_Text(key, _LogEdit.c_str());
 	key = Hash_Add(key, (unsigned)(_LogScope + (caret ? 2 : 0) + (Options.ShowKeyHints ? 4 : 0) + (network ? 8 : 0) + (canspeak ? 16 : 0)));
+	for (HudLogStruct const & entry : _Log) {
+		key = Hash_Add(key, (unsigned)entry.Color);
+	}
 	if (key != _LogKey) {
 		_LogKey = key;
 		float const entryh = 76.0f;
@@ -7746,16 +7835,33 @@ void Update_Log(void)
 		float const rowh = 36.0f;
 		float const size = 24.0f;
 		float const textx = 180.0f;
-		struct RowStruct { std::string Time; std::string Text; };
+		struct RowStruct { std::string Time; std::string Head; std::string Text; unsigned HeadInk; };
 		std::vector<RowStruct> rows;
 		std::vector<std::string> lines;
 		for (HudLogStruct const & entry : _Log) {
 			lines.clear();
 			Wrap_Text(*_Over, entry.Text, SHELL_FONT_BODY, size, boxw - textx - 28.0f, lines);
+			size_t const colon = entry.Text.find(':');
+			unsigned head_ink = SHELL_WHITE;
+			bool has_head = false;
+			if (colon != std::string::npos && colon > 0 && colon < 64
+				&& _strnicmp(entry.Text.c_str(), "Objective", 9) != 0
+				&& _strnicmp(entry.Text.c_str(), "Mission", 7) != 0
+				&& entry.Color >= 0 && entry.Color < ColorSchemes.Count() && ColorSchemes[entry.Color] != NULL) {
+				has_head = true;
+				head_ink = Scheme_Text_Ink(entry.Color);
+			}
 			char clock[24];
 			Format_Clock(clock, entry.Seconds, "T+");
 			for (size_t index = 0; index < lines.size(); index++) {
-				rows.push_back({index == 0 ? std::string(clock) : std::string(), lines[index]});
+				std::string head;
+				std::string body = lines[index];
+				if (index == 0 && has_head && colon < body.size() && body[colon] == ':') {
+					head = body.substr(0, colon + 1);
+					body = body.substr(colon + 1);
+					while (!body.empty() && body[0] == ' ') body.erase(0, 1);
+				}
+				rows.push_back({index == 0 ? std::string(clock) : std::string(), head, body, head_ink});
 			}
 		}
 		_LogRows = (int)rows.size();
@@ -7782,7 +7888,12 @@ void Update_Log(void)
 			if (!entry.Time.empty()) {
 				Number(*_Over, 24.0f, y + 2.0f, entry.Time.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED);
 			}
-			_Over->Text(textx, y, entry.Text.c_str(), SHELL_FONT_BODY, size, SHELL_WHITE);
+			float bx = textx;
+			if (!entry.Head.empty()) {
+				_Over->Text(bx, y, entry.Head.c_str(), SHELL_FONT_BODY_BOLD, size, entry.HeadInk);
+				bx += _Over->Measure(entry.Head.c_str(), SHELL_FONT_BODY_BOLD, size) + 8.0f;
+			}
+			_Over->Text(bx, y, entry.Text.c_str(), SHELL_FONT_BODY, size, SHELL_WHITE);
 		}
 		if (_LogRows > _LogVisible) {
 			float track = boxh - headh - entryh - 16.0f;
@@ -8170,16 +8281,10 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 			return(true);
 		case PIECE_CLOCK:
 			if (part == 1) {
-				int const mode = ClockFace::Clamp(AccessOptions.HudClock);
-				title = (mode == ClockFace::MODE_TIME_OF_DAY) ? "Game clock" : "Match time";
-				// The weather is the game clock's: its forecast (and, on the match face, the weather itself) is told here.
+				title = "Match time, game clock and weather";
+				// The weather is the game clock's: its forecast is told here.
 				WeatherWord::Readout sky;
 				if (IonStormClass::Weather_Readout(sky) && sky.Now != WeatherWord::WORD_NONE) {
-					if (mode != ClockFace::MODE_TIME_OF_DAY) {
-						char now_word[40];
-						Weather_Label(now_word, sizeof(now_word), sky.Now, sky.Event);
-						stats = now_word;
-					}
 					if (sky.Next != WeatherWord::WORD_NONE) {
 						char eta[32];
 						WeatherWord::Format_Eta(eta, sizeof(eta), sky.NextSeconds);
@@ -8199,9 +8304,7 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 					stats += (stats.empty() ? "" : "  -  ");
 					stats += text;
 				}
-				body = (mode == ClockFace::MODE_TIME_OF_DAY)
-					? "The time of day and the weather in the game world. The clock stops while the game is paused. Click to show the match time."
-					: "Time since the match began, which stops while a single player or skirmish game is paused. Click to show the game clock.";
+				body = "Top: time since the match began. Below: the time of day and the weather in the game world. Both stop while a single player or skirmish game is paused.";
 				return(true);
 			}
 			title = "Local time";
@@ -8776,7 +8879,7 @@ void Gather_Cmds(void)
 			if (building->Class->Is_Factory() && !PlayerPtr->Has_Build_Queues()) factory = true;
 			if (building->Can_Repair()) repair = true;
 			if (building->Can_Demolish()) sell = true;
-			if (building->Class->IsCanTogglePower) {
+			if (building->Offers_Power_Button()) {
 				power = true;
 				if (building->IsOn) poweron = true;
 			}
@@ -8850,7 +8953,7 @@ void Run_Cmd(int id)
 				}
 				break;
 			case CMD_POWER:
-				if (building->Class->IsCanTogglePower) {
+				if (building->Offers_Power_Button()) {
 					OutList.push_back(EventClass(PlayerPtr->HeapID, building->IsOn ? EventClass::POWEROFF : EventClass::POWERON, TargetClass(building)));
 				}
 				break;
@@ -8971,7 +9074,7 @@ void Update_Cmds(void)
 			bool over = (hover == index) && cmd.Enabled;
 			unsigned ink = !cmd.Enabled ? SHELL_RULE2 : (cmd.On ? Accent_Text() : SHELL_WHITE);
 			_Over->Fill(x, 0.0f, bw, bh, cmd.On ? SHELL_PANEL2 : SHELL_PANEL);
-			Draw_Icon(*_Over, cmd.Glyph, x, 6.0f, bw, bh - 34.0f, ink, 0.62f);
+			Draw_Icon(*_Over, cmd.Glyph, x, 6.0f, bw, bh - 34.0f, ink, cmd.On ? SHELL_PANEL2 : SHELL_PANEL, 0.62f);
 			float size = Fit_Size(*_Over, cmd.Label, SHELL_FONT_BODY_BOLD, 22.0f, 14.0f, bw - 12.0f);
 			_Over->Text(x + bw / 2.0f, bh - 32.0f, cmd.Label, SHELL_FONT_BODY_BOLD, size, ink, SHELL_ALIGN_CENTER);
 			if (Options.ShowKeyHints && cmd.Key[0] != '\0') {
@@ -8979,7 +9082,7 @@ void Update_Cmds(void)
 				_Over->Fill(x + bw - chipw - 5.0f, 5.0f, chipw, 26.0f, SHELL_PANEL2);
 				_Over->Text(x + bw - chipw / 2.0f - 5.0f, 7.0f, cmd.Key, SHELL_FONT_MONO, 18.0f, cmd.Enabled ? SHELL_WHITE : SHELL_RULE2, SHELL_ALIGN_CENTER);
 			}
-			_Over->Frame(x, 0.0f, bw, bh, 2.0f, over ? SHELL_WHITE : (cmd.On ? accent : SHELL_RULE));
+			_Over->Frame(x, 0.0f, bw, bh, 2.0f, over ? SHELL_WHITE : (cmd.On ? Accent_Edge() : SHELL_RULE));
 		}
 		_Over->Clear_Clip();
 		_Over->Sync();
@@ -9173,7 +9276,7 @@ void Update_Taunt(void)
 		_Over->Set_Clip(0.0f, 0.0f, boxw, boxh);
 		_Over->Fill(0.0f, 0.0f, boxw, boxh, SHELL_PANEL);
 		_Over->Fill(0.0f, 0.0f, boxw, HUD_TAUNT_HEAD, accent);
-		Draw_Glyph(*_Over, nod ? GLYPH_NOD : GLYPH_GDI, 18.0f, 14.0f, 48.0f, 4.0f, SHELL_BLACK);
+		Draw_Glyph(*_Over, nod ? GLYPH_NOD : GLYPH_GDI, 18.0f, 14.0f, 48.0f, SHELL_BLACK, accent);
 		_Over->Text(82.0f, 20.0f, nod ? "CABAL" : "EVA", SHELL_FONT_DISPLAY, 38.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.08f);
 		char state[48];
 		if (_TauntCount <= 0) {
@@ -9235,7 +9338,7 @@ void Update_Taunt(void)
 		_Over->Text(24.0f, mutetop + (HUD_TAUNT_ROW - msize * 1.35f) / 2.0f, "Mute taunts from other players", SHELL_FONT_BODY_BOLD, msize, SHELL_WHITE);
 		_Over->Frame(boxw - 24.0f - 110.0f, mutetop + 12.0f, 110.0f, 40.0f, 2.0f, muted ? SHELL_RED : SHELL_GREEN);
 		_Over->Text(boxw - 24.0f - 55.0f, mutetop + 16.0f, muted ? "MUTED" : "ON", SHELL_FONT_MONO, 24.0f, muted ? SHELL_RED : SHELL_GREEN, SHELL_ALIGN_CENTER);
-		_Over->Frame(0.0f, 0.0f, boxw, boxh, 3.0f, accent);
+		_Over->Frame(0.0f, 0.0f, boxw, boxh, 3.0f, Accent_Line());
 		_Over->Clear_Clip();
 		_Over->Sync();
 		Copy_Canvas(*_Over, 0, 0, width, height, *_TauntView.Image, 0, 0);
@@ -9798,7 +9901,7 @@ void Update_Tip(void)
 /// </summary>
 bool Tx_Pauses(void)
 {
-	return((Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) && Spawner_Benchmark_Frames() <= 0);
+	return((Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) && (Spawner_Benchmark_Frames() <= 0 || Viewdiag_Tx_Test()));
 }
 
 
@@ -9862,7 +9965,7 @@ bool Tx_Dress(VQHandle * handle)
 	int disph = movieh;
 	int zoom = 1;
 	if (moview <= 320 && movieh <= 240) {
-		int const max_zoom = std::clamp((int)std::lround(2.0f * _Scale), 1, 4);
+		int const max_zoom = std::clamp((int)std::lround(4.0f * _Scale), 1, 8);		// 2x at 1920x1080, 4x at 3840x2160.
 		zoom = std::min((Tactical_Screen_Rect().Width * 6 / 10) / moview, (Tactical_Screen_Rect().Height * 6 / 10) / movieh);
 		zoom = std::clamp(zoom, 1, max_zoom);
 		dispw = moview * zoom;
@@ -9877,7 +9980,13 @@ bool Tx_Dress(VQHandle * handle)
 		disph = std::max(32, (int)(movieh * fit + 0.5));
 		zoom = 0;
 	}
-	int width = dispw + pad * 2;
+	/*
+	**	The window is never narrower than its header and buttons need (TX_MIN_DESIGN_WIDTH), however
+	**	small the picture; a narrower picture sits centred in it.
+	*/
+	int const inner = std::max(dispw, std::min((int)(TX_MIN_DESIGN_WIDTH * _Scale), CompositeSurface->Get_Width()) - pad * 2);
+	int const picx = pad + (inner - dispw) / 2;
+	int width = inner + pad * 2;
 	int height = head + disph + cap + foot + row;
 	if (cap > 0 && height > CompositeSurface->Get_Height()) {
 		height -= cap;
@@ -9919,8 +10028,8 @@ bool Tx_Dress(VQHandle * handle)
 	if (titlew + hintw + 60.0f <= room) {
 		_Over->Text(dw - 20.0f, (headh - 27.0f) / 2.0f, hint, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.1f);
 	}
-	_Over->Fill(pad / _Scale, headh, dispw / _Scale, disph / _Scale, SHELL_BLACK);
-	_Over->Frame(0.0f, 0.0f, dw, dh, 2.0f, accent);
+	_Over->Fill(picx / _Scale, headh, dispw / _Scale, disph / _Scale, SHELL_BLACK);
+	_Over->Frame(0.0f, 0.0f, dw, dh, 2.0f, Accent_Line());
 	_Over->Clear_Clip();
 	_Over->Sync();
 	Copy_Canvas(*_Over, 0, 0, width, height, *_TxGadget.Image, 0, 0);
@@ -9928,11 +10037,11 @@ bool Tx_Dress(VQHandle * handle)
 	_TxZoom = zoom;
 	_TxSrcWidth = moview;
 	_TxSrcHeight = movieh;
-	_TxMovieRect = Rect(pad, head, dispw, disph);
-	_TxCapRect = cap > 0 ? Rect(pad, head + disph, dispw, cap) : Rect(0, 0, 0, 0);
+	_TxMovieRect = Rect(picx, head, dispw, disph);
+	_TxCapRect = cap > 0 ? Rect(pad, head + disph, inner, cap) : Rect(0, 0, 0, 0);
 	_TxCapFollow.Reset();
 	_TxCapBlock = CaptionBlockType();
-	_TxBarRect = Rect(pad, head + disph + cap + (foot - barh) / 2, dispw, barh);
+	_TxBarRect = Rect(pad, head + disph + cap + (foot - barh) / 2, inner, barh);
 	_TxGadget.Image->Fill_Rect(_TxMovieRect, 0x0020);
 	_TxGadget.Image->Fill_Rect(_TxBarRect, DSurface::Build_Hicolor_Pixel(0x2A, 0x2E, 0x34));
 	_TxGadget.X = Tactical_Screen_Rect().X + (Tactical_Screen_Rect().Width - width) / 2;
@@ -9942,7 +10051,8 @@ bool Tx_Dress(VQHandle * handle)
 	_TxGadget.Width = width;
 	_TxGadget.Height = height;
 	_TxWindow = Rect(_TxGadget.X, _TxGadget.Y, width, height);
-	_TxRowRect = Rect(pad, head + disph + cap + foot, dispw, std::max(0, row - pad / 2));
+	_TxRowRect = Rect(pad, head + disph + cap + foot, inner, std::max(0, row - pad / 2));
+	Viewdiag_Tx_Dressed(width, height, dispw, disph, zoom, titlew <= room, titlew + hintw + 60.0f <= room);
 	_TxHasWindow = true;
 	return(true);
 }
@@ -9982,8 +10092,11 @@ void Tx_Buttons(bool show, int hover)
 			bool primary = (index == 1);
 			bool lit = (hover == index);
 			unsigned ink = SHELL_WHITE;
-			if (primary) {
-				_Over->Fill(x, top, buttonw, buttonh, lit ? SHELL_WHITE : accent);
+			if (primary && lit) {
+				// The holotable's hovered call to action (Shell_Focus style A): accent bar along the bottom.
+				ink = Shell_Focus(*_Over, x, top, buttonw, buttonh, ShellFocusPaletteType(), true).Ink;
+			} else if (primary) {
+				_Over->Fill(x, top, buttonw, buttonh, accent);
 				ink = SHELL_BLACK;
 			} else {
 				_Over->Fill(x, top, buttonw, buttonh, lit ? SHELL_PANEL2 : SHELL_PANEL);
@@ -10071,9 +10184,10 @@ void Tx_Caption(VQHandle * handle)
 /// </summary>
 void Tx_Load_End_Logo(void)
 {
-	int const side = Player_Is_Nod() ? 1 : 0;
+	bool const obs = Observer_View_Spectating() || (PlayerPtr != NULL && PlayerPtr->IsObserver);
+	int const side = obs ? 2 : (Player_Is_Nod() ? 1 : 0);
 	uint32_t const tint = Logo_Tint(PlayerPtr);
-	if (_TxLogo.Side == side && _TxLogo.Tint == tint && !_TxLogo.Prefix.empty()) {
+	if (_TxLogo.Side == side && _TxLogo.Tint == tint && (side == 2 || !_TxLogo.Prefix.empty())) {
 		return;
 	}
 	_TxLogo.Side = side;
@@ -10081,6 +10195,9 @@ void Tx_Load_End_Logo(void)
 	_TxLogo.Width = 0;
 	_TxLogo.Height = 0;
 	_TxLogo.Prefix.clear();
+	if (side == 2) {
+		return;
+	}
 
 	std::vector<uint32_t> pixels;
 	if (!Shell_Load_Image_ARGB(side ? "NOD.PNG" : "GDI.PNG", 256, _TxLogo.Width, _TxLogo.Height, pixels, tint)) {
@@ -10112,6 +10229,74 @@ void Tx_Load_End_Logo(void)
 
 
 /// <summary>
+/// The ground of the transmission window's end screen (Tx_Draw_End_Logo), also the radar pane's face while no radar
+/// is active (queue/w2/hudrefresh-2530.md H3): a dark CRT ground, a drifting grid, perspective floor and ceiling
+/// lines scrolling toward the viewer, a sweep band, the horizon and pulsing corner ticks, all in one colour. Drawn in
+/// device pixels into x, y, fw, fh: the caller sets a transform of one unit to the pixel. Seconds drive the motion.
+/// Presentation only.
+/// </summary>
+void Draw_Transmission_Ground(ShellCanvasClass & canvas, float x, float y, float fw, float fh, float, float elapsed_s, unsigned grid_col)
+{
+	canvas.Fill(x, y, fw, fh, 0x050709);
+	float const cx = x + fw * 0.5f;
+	float const cy = y + fh * 0.5f;
+	float const line_w = std::max(1.0f, _Scale * 0.8f);
+	// Subtle drifting background technical grid.
+	float const bg_step = std::max(24.0f, fh / 10.0f);
+	float const drift_x = fmodf(elapsed_s * 10.0f, bg_step);
+	for (float gx = x + fmodf(fw * 0.5f + drift_x, bg_step); gx < x + fw; gx += bg_step) {
+		canvas.Line(gx, y, gx, y + fh, line_w, grid_col, 22);
+	}
+	for (float gy = y + fmodf(fh * 0.5f, bg_step); gy < y + fh; gy += bg_step) {
+		canvas.Line(x, gy, x + fw, gy, line_w, grid_col, 22);
+	}
+
+	// Perspective wireframe floor & ceiling planes converging toward center horizon,
+	// with horizontal depth lines scrolling smoothly forward.
+	int const rays = 12;
+	float const ray_shift = sinf(elapsed_s * 0.55f) * 0.025f;
+	for (int i = -rays; i <= rays; i++) {
+		float const t = (float)i / (float)rays + ray_shift;
+		float const far_x = cx + t * fw * 0.22f;
+		float const near_x = cx + t * fw * 1.15f;
+		canvas.Line(far_x, cy, near_x, y + fh, line_w, grid_col, 68);
+		canvas.Line(far_x, cy, near_x, y, line_w, grid_col, 48);
+	}
+	int const depths = 7;
+	float const scroll_phase = fmodf(elapsed_s * 0.65f, 1.0f);
+	for (int d = 0; d < depths; d++) {
+		float const f = ((float)d + scroll_phase) / (float)depths;
+		float const q = f * f;
+		float const fade_in = std::min(1.0f, f * 4.0f);
+		int const a_floor = (int)((32.0f + 72.0f * f) * fade_in);
+		int const a_ceil = (int)((22.0f + 50.0f * f) * fade_in);
+		canvas.Line(x, cy + q * (fh * 0.5f), x + fw, cy + q * (fh * 0.5f), line_w, grid_col, a_floor);
+		canvas.Line(x, cy - q * (fh * 0.5f), x + fw, cy - q * (fh * 0.5f), line_w, grid_col, a_ceil);
+	}
+	// Subtle vertical telemetry sweep across the grid behind the steady emblem.
+	float const sweep_y = y + fmodf(elapsed_s * fh * 0.22f, fh);
+	canvas.Fill(x, sweep_y - 3.0f, fw, 6.0f, grid_col, 16);
+	canvas.Line(x, sweep_y, x + fw, sweep_y, std::max(1.0f, line_w), grid_col, 42);
+
+	// Horizon accent line and pulsing corner reticle ticks.
+	float const pulse = 0.85f + 0.15f * sinf(elapsed_s * 2.4f);
+	canvas.Line(x, cy, x + fw, cy, std::max(1.0f, line_w * 1.4f), grid_col, (int)(118.0f * pulse));
+	float const m = std::max(10.0f, std::min(fw, fh) * 0.04f);
+	float const tick = std::max(16.0f, std::min(fw, fh) * 0.07f);
+	float const tw = std::max(1.5f, line_w * 1.6f);
+	int const ta = (int)(155.0f * pulse);
+	canvas.Line(x + m, y + m, x + m + tick, y + m, tw, grid_col, ta);
+	canvas.Line(x + m, y + m, x + m, y + m + tick, tw, grid_col, ta);
+	canvas.Line(x + fw - m - tick, y + m, x + fw - m, y + m, tw, grid_col, ta);
+	canvas.Line(x + fw - m, y + m, x + fw - m, y + m + tick, tw, grid_col, ta);
+	canvas.Line(x + m, y + fh - m, x + m + tick, y + fh - m, tw, grid_col, ta);
+	canvas.Line(x + m, y + fh - m - tick, x + m, y + fh - m, tw, grid_col, ta);
+	canvas.Line(x + fw - m - tick, y + fh - m, x + fw - m, y + fh - m, tw, grid_col, ta);
+	canvas.Line(x + fw - m, y + fh - m - tick, x + fw - m, y + fh - m, tw, grid_col, ta);
+}
+
+
+/// <summary>
 /// Draws the end-of-transmission screen into _TxMovieRect on _TxGadget.Image: dark CRT background,
 /// animated faction-colored perspective wireframe grid scrolling toward the viewer, the player's
 /// faction PNG emblem held steady and crisp with exact area-box filtering, and CRT scanlines when
@@ -10130,78 +10315,28 @@ void Tx_Draw_End_Logo(unsigned now)
 	}
 
 	Tx_Load_End_Logo();
-	unsigned const grid_col = Accent();
+	unsigned const grid_col = Accent_Line();
 	float const fw = (float)outw;
 	float const fh = (float)outh;
 	float const cx = fw * 0.5f;
 	float const cy = fh * 0.5f;
-	float const line_w = std::max(1.0f, _Scale * 0.8f);
 	unsigned const elapsed_ms = (now >= _TxEndedAt) ? (now - _TxEndedAt) : 0u;
 	float const elapsed_s = (float)elapsed_ms * 0.001f;
 
 	_Over->Set_Transform(1.0f, 0.0f, 0.0f);
 	_Over->Set_Clip(0.0f, 0.0f, fw, fh);
-	_Over->Fill(0.0f, 0.0f, fw, fh, 0x050709);
+	Draw_Transmission_Ground(*_Over, 0.0f, 0.0f, fw, fh, 1.0f, elapsed_s, grid_col);
 
-	// Subtle drifting background technical grid.
-	float const bg_step = std::max(24.0f, fh / 10.0f);
-	float const drift_x = fmodf(elapsed_s * 10.0f, bg_step);
-	for (float gx = fmodf(cx + drift_x, bg_step); gx < fw; gx += bg_step) {
-		_Over->Line(gx, 0.0f, gx, fh, line_w, grid_col, 22);
-	}
-	for (float gy = fmodf(cy, bg_step); gy < fh; gy += bg_step) {
-		_Over->Line(0.0f, gy, fw, gy, line_w, grid_col, 22);
-	}
-
-	// Perspective wireframe floor & ceiling planes converging toward center horizon,
-	// with horizontal depth lines scrolling smoothly forward.
-	int const rays = 12;
-	float const ray_shift = sinf(elapsed_s * 0.55f) * 0.025f;
-	for (int i = -rays; i <= rays; i++) {
-		float const t = (float)i / (float)rays + ray_shift;
-		float const far_x = cx + t * fw * 0.22f;
-		float const near_x = cx + t * fw * 1.15f;
-		_Over->Line(far_x, cy, near_x, fh, line_w, grid_col, 68);
-		_Over->Line(far_x, cy, near_x, 0.0f, line_w, grid_col, 48);
-	}
-	int const depths = 7;
-	float const scroll_phase = fmodf(elapsed_s * 0.65f, 1.0f);
-	for (int d = 0; d < depths; d++) {
-		float const f = ((float)d + scroll_phase) / (float)depths;
-		float const q = f * f;
-		float const fade_in = std::min(1.0f, f * 4.0f);
-		int const a_floor = (int)((32.0f + 72.0f * f) * fade_in);
-		int const a_ceil = (int)((22.0f + 50.0f * f) * fade_in);
-		_Over->Line(0.0f, cy + q * (fh - cy), fw, cy + q * (fh - cy), line_w, grid_col, a_floor);
-		_Over->Line(0.0f, cy - q * cy, fw, cy - q * cy, line_w, grid_col, a_ceil);
-	}
-	// Subtle vertical telemetry sweep across the grid behind the steady emblem.
-	float const sweep_y = fmodf(elapsed_s * fh * 0.22f, fh);
-	_Over->Fill(0.0f, sweep_y - 3.0f, fw, 6.0f, grid_col, 16);
-	_Over->Line(0.0f, sweep_y, fw, sweep_y, std::max(1.0f, line_w), grid_col, 42);
-
-	// Horizon accent line and pulsing corner reticle ticks.
-	float const pulse = 0.85f + 0.15f * sinf(elapsed_s * 2.4f);
-	_Over->Line(0.0f, cy, fw, cy, std::max(1.0f, line_w * 1.4f), grid_col, (int)(118.0f * pulse));
-	float const m = std::max(10.0f, std::min(fw, fh) * 0.04f);
-	float const tick = std::max(16.0f, std::min(fw, fh) * 0.07f);
-	float const tw = std::max(1.5f, line_w * 1.6f);
-	int const ta = (int)(155.0f * pulse);
-	_Over->Line(m, m, m + tick, m, tw, grid_col, ta);
-	_Over->Line(m, m, m, m + tick, tw, grid_col, ta);
-	_Over->Line(fw - m - tick, m, fw - m, m, tw, grid_col, ta);
-	_Over->Line(fw - m, m, fw - m, m + tick, tw, grid_col, ta);
-	_Over->Line(m, fh - m, m + tick, fh - m, tw, grid_col, ta);
-	_Over->Line(m, fh - m - tick, m, fh - m, tw, grid_col, ta);
-	_Over->Line(fw - m - tick, fh - m, fw - m, fh - m, tw, grid_col, ta);
-	_Over->Line(fw - m, fh - m - tick, fw - m, fh - m, tw, grid_col, ta);
-
-	// Fallback static vector glyph when the Shell PNG is unavailable.
+	// Fallback static vector glyph when the Shell PNG is unavailable (or neutral eye for observers).
 	if (_TxLogo.Prefix.empty()) {
 		float const sz = std::min(fw, fh) * 0.45f;
-		bool const nod = Player_Is_Nod();
-		if (!_Over->Draw_Image(nod ? "NOD.PNG" : "GDI.PNG", cx - sz * 0.5f, cy - sz * 0.5f, sz, sz, 255, Logo_Tint(PlayerPtr))) {
-			Draw_Glyph(*_Over, nod ? GLYPH_NOD : GLYPH_GDI, cx - sz * 0.4f, cy - sz * 0.4f, sz * 0.8f, std::max(2.0f, 3.0f * _Scale), grid_col);
+		if (Observer_View_Spectating() || (PlayerPtr != NULL && PlayerPtr->IsObserver)) {
+			Draw_Glyph(*_Over, GLYPH_EYE, cx - sz * 0.4f, cy - sz * 0.4f, sz * 0.8f, grid_col, 0x050709);
+		} else {
+			bool const nod = Player_Is_Nod();
+			if (!_Over->Draw_Image(nod ? "NOD.PNG" : "GDI.PNG", cx - sz * 0.5f, cy - sz * 0.5f, sz, sz, 255, Logo_Tint(PlayerPtr))) {
+				Draw_Glyph(*_Over, nod ? GLYPH_NOD : GLYPH_GDI, cx - sz * 0.4f, cy - sz * 0.4f, sz * 0.8f, grid_col, 0x050709);
+			}
 		}
 	}
 
@@ -10221,12 +10356,9 @@ void Tx_Draw_End_Logo(unsigned now)
 			size_t const pstride = (size_t)(sw + 1) * 4u;
 			float const * pref = _TxLogo.Prefix.data();
 
-			float draw_h = fh * 0.58f;
-			float draw_w = draw_h * (float)sw / (float)sh;
-			if (draw_w > fw * 0.72f) {
-				draw_w = fw * 0.72f;
-				draw_h = draw_w * (float)sh / (float)sw;
-			}
+			float draw_w = 0.0f;
+			float draw_h = 0.0f;
+			End_Logo_Fit(fw, fh, sw, sh, draw_w, draw_h);
 			float const half_w = std::max(8.0f, draw_w * 0.5f);
 			float const half_h = std::max(8.0f, draw_h * 0.5f);
 
@@ -10514,7 +10646,8 @@ bool Tx_Step(bool & fresh, bool & dressed)
 		if (Is_Speaking() && now - _TxSpokenAt < 4000) {
 			return(true);
 		}
-		_TxVolume = Audio.Adjust_Volume_All(50);
+		_TxVolume = Audio.Adjust_Volume_All(Announce_Duck_Movie_Percent());
+		DebugString("Transmission: the game sound dips to %d%% of %d\n", Announce_Duck_Movie_Percent(), _TxVolume);
 		_TxLastFrame = now;
 	}
 
@@ -10547,7 +10680,6 @@ bool Tx_Step(bool & fresh, bool & dressed)
 void Tx_Skip(void)
 {
 	Stop_Ingame_Movie();
-	_TxHasWindow = false;
 	Tx_Close();
 }
 
@@ -10866,6 +10998,7 @@ void Hud_Layout(void)
 	if (_Canvas == nullptr) {
 		_Canvas = new ShellCanvasClass;
 	}
+	_Canvas->Set_Skin(Hud_Skin());
 	if (!_Canvas->Resize(width, height)) {
 		return;
 	}
@@ -10879,8 +11012,19 @@ void Hud_Layout(void)
 
 	float const left = 16.0f;
 	float const inner = HUD_DESIGN_WIDTH - 32.0f;
-	Set_Piece(PIECE_BRAND, left, 12.0f, 164.0f, 56.0f);
-	Set_Piece(PIECE_CLOCK, 184.0f, 12.0f, 240.0f, 56.0f);
+	/*
+	**	The head names no side (queue/w2/hudrefresh-2530.md H3): a player's clock takes the whole row. A spectator
+	**	keeps OBS and the watched house beside a shorter clock.
+	*/
+	_LaidHouseColour = Accent_Is_House();
+	_HeadSpectator = (Spectate_Mode() != 0);
+	if (_HeadSpectator) {
+		Set_Piece(PIECE_BRAND, left, 12.0f, 164.0f, 56.0f);
+		Set_Piece(PIECE_CLOCK, 184.0f, 12.0f, 240.0f, 56.0f);
+	} else {
+		Set_Piece(PIECE_BRAND, 0.0f, 0.0f, 0.0f, 0.0f);
+		Set_Piece(PIECE_CLOCK, left, 12.0f, inner, 56.0f);
+	}
 	Set_Piece(PIECE_CREDITS, left, 76.0f, 232.0f, 112.0f);
 	Set_Piece(PIECE_POWER, 256.0f, 76.0f, 168.0f, 112.0f);
 	Set_Piece(PIECE_RADARHEAD, left, 200.0f, inner, 36.0f);
@@ -10984,6 +11128,12 @@ void Hud_Layout(void)
 	SidebarClass::Background.Set_Position(SidebarRect.X, below);
 	SidebarClass::Background.Set_Size(width, height - below);
 
+	_WatchKey = 0;
+	_LogKey = 0;
+	_MsgKey = 0;
+	_ScoreAt = 0;
+	_SuperKey = 0;
+	_TxLogo.Side = -1;
 	Paint_Base();
 	Bar_Layout();
 }
@@ -11207,12 +11357,20 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 		return;
 	}
 	/*
-	**	Escape skips a transmission that is playing over a running (network) game.
+	**	Escape skips a transmission that is playing over a running (network) game. Once it has
+	**	ended and only its emblem is held, the key closes the window quietly and does its usual job.
 	*/
-	if (!_TxIsModal && _TxGadget.Width > 0 && (input & 0xFF) == KN_ESC && (input & KN_RLSE_BIT) == 0) {
-		Tx_Skip();
-		Speak(VOX_TRANSMISSION_ABORTED, true);
-		input = KN_NONE;
+	if (!_TxIsModal && _TxGadget.Width > 0 && (input & 0xFF) == KN_ESC && (input & KN_RLSE_BIT) == 0
+		&& !_LogIsOn && !_TauntIsOn && !Session.Messages.Is_Edit()) {
+		if (_TxEndHolding) {
+			_TxHasWindow = false;
+			Tx_Close();
+		} else {
+			Tx_Skip();
+			_TxHasWindow = false;
+			Speak(VOX_TRANSMISSION_ABORTED, true);
+			input = KN_NONE;
+		}
 	}
 
 	// Orbital Drop's bay panel: its keys while it has the focus, the wheel over it, and a
@@ -11457,11 +11615,6 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 		}
 		input = KN_NONE;
 	} else if (hit == PIECE_CLOCK) {
-		if (press && leftbutton && part == 1) {
-			AccessOptions.HudClock = ClockFace::Next(AccessOptions.HudClock);
-			_ClockFlashUntil = timeGetTime() + 220;
-			Options.Save_Settings();
-		}
 		input = KN_NONE;
 	} else if (hit >= PIECE_QTAB && hit < PIECE_COUNT) {
 		if (press && leftbutton && !spectating) {
@@ -11578,7 +11731,8 @@ void Hud_Draw(bool complete, bool listchanged)
 	if (!Hud_Active() || !_IsLaidOut || _Canvas == nullptr || SidebarSurface == NULL) {
 		return;
 	}
-	if (SidebarSurface->Get_Width() != _Width || SidebarSurface->Get_Height() != _Height || _QueueRow != RuleGate::Build_Queues() || _QueueRows != Queue_Rows_Wanted()) {
+	if (SidebarSurface->Get_Width() != _Width || SidebarSurface->Get_Height() != _Height || _QueueRow != RuleGate::Build_Queues() || _QueueRows != Queue_Rows_Wanted()
+		|| (Spectate_Mode() != 0) != _HeadSpectator || _Canvas->Get_Skin() != Hud_Skin() || _LaidHouseColour != Accent_Is_House()) {
 		Hud_Layout();
 	}
 
@@ -11634,58 +11788,60 @@ void Hud_Draw(bool complete, bool listchanged)
 	key = Hash_Add(key, Logo_Tint(spectate != 0 ? (HouseClass const *)watched : PlayerPtr));
 	if (!_Pieces[PIECE_BRAND].IsValid || key != _Pieces[PIECE_BRAND].Key) {
 		_Pieces[PIECE_BRAND].Key = key;
-		if (spectate != 0) {
+		if (spectate != 0 && _Pieces[PIECE_BRAND].W > 0.0f) {
 			Paint_Brand_Spectator(_Pieces[PIECE_BRAND], watchname, watchcolour, watched);
 		} else {
-			Paint_Brand(_Pieces[PIECE_BRAND]);
+			_Pieces[PIECE_BRAND].IsValid = true;
 		}
 	}
 
 	/*
-	**	The clock piece shows the match timer or the game clock, whichever the player last clicked to.
-	**	Both are read, never written: the match timer from the scenario's elapsed timer, the game clock
+	**	The clock piece shows the match timer, the game clock, the weather and the computer's clock together.
+	**	All are read, never written: the match timer from the scenario's elapsed timer, the game clock
 	**	from the day and night cycle's phase at the current frame.
 	*/
-	int const clockmode = ClockFace::Clamp(AccessOptions.HudClock);
-	int gameseconds = 0;
+	int const gameseconds = (Scen != NULL) ? (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0;
 	int daymins = ClockFace::NO_TIME;
-	if (clockmode == ClockFace::MODE_TIME_OF_DAY) {
+	{
 		int phase = 0;
 		bool running = false;
 		if (IonStormClass::Clock_Phase(phase, running)) {
 			daymins = ClockFace::Minutes_From_Phase(phase);
 		}
-	} else {
-		gameseconds = (Scen != NULL) ? (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0;
 	}
 	SYSTEMTIME local;
 	GetLocalTime(&local);
-	bool const clockhover = (_Hover == PIECE_CLOCK && _HoverPart == 1);
-	bool const clockflash = (int)(_ClockFlashUntil - now) > 0;
 	WeatherWord::Readout sky;
 	IonStormClass::Weather_Readout(sky, false);
+	int const wxcycle = Viewdiag_Hud_Weather_Cycle();
+	if (wxcycle > 0 && Frame >= wxcycle) {
+		// A test run's stills only ([Benchmark] HudWeatherCycle, viewdiag.cpp): the head shows each weather word in turn,
+		// WORD_EVENT as an acid shower. Only this readout changes; the weather and the simulation do not.
+		sky.Now = WeatherWord::WORD_CLEAR + ((Frame - wxcycle) / 8) % (WeatherWord::WORD_EVENT - WeatherWord::WORD_CLEAR + 1);
+		sky.Event = (sky.Now == WeatherWord::WORD_EVENT) ? Atmosphere::KIND_ACID_SHOWER : 0;
+	}
 	int moon = -1;
-	if (clockmode == ClockFace::MODE_TIME_OF_DAY && daymins >= 0 && !ClockFace::Is_Daytime(daymins)) {
+	if (daymins >= 0 && !ClockFace::Is_Daytime(daymins)) {
 		IonStormClass::Moon_Phase(moon);
 	}
 	key = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)gameseconds), local.wHour), local.wMinute);
-	key = Hash_Add(Hash_Add(key, (unsigned)(clockmode + 1) * 4096u + (unsigned)(daymins + 1)), (clockhover ? 1u : 0u) + (clockflash ? 2u : 0u));
+	key = Hash_Add(Hash_Add(key, (unsigned)(daymins + 1)), _ClockScrolls ? (unsigned)(now / 100u) : 0u);
 	key = Hash_Add(Hash_Add(key, (unsigned)sky.Now * 256u + (unsigned)sky.Event), (unsigned)(moon + 1));
 	if (!_Pieces[PIECE_CLOCK].IsValid || key != _Pieces[PIECE_CLOCK].Key) {
 		_Pieces[PIECE_CLOCK].Key = key;
-		char game[32];
+		char match[32];
+		char world[16] = {};
 		char clock[16];
-		int glyph = 0;
-		if (clockmode == ClockFace::MODE_TIME_OF_DAY) {
-			ClockFace::Format_Time_Of_Day(game, daymins);
-			glyph = (daymins >= 0 && !ClockFace::Is_Daytime(daymins)) ? 2 : 1;
-		} else {
-			Format_Clock(game, gameseconds, "T+");
+		Format_Clock(match, gameseconds, "T+");
+		int glyph = 1;
+		if (daymins >= 0) {
+			ClockFace::Format_Time_Of_Day(world, daymins);
+			glyph = ClockFace::Is_Daytime(daymins) ? 1 : 2;
 		}
 		sprintf(clock, "%02d:%02d", local.wHour, local.wMinute);
 		char weather[40];
 		Weather_Label(weather, sizeof(weather), sky.Now, sky.Event);
-		Paint_Clock(_Pieces[PIECE_CLOCK], game, ClockFace::Label(clockmode, weather), glyph, clock, clockhover, clockflash, moon);
+		_ClockScrolls = Paint_Clock(_Pieces[PIECE_CLOCK], match, world, glyph, weather, clock, moon, HudHead::Weather_Icon(sky.Now));
 	}
 
 	if (spectate == 0) {
@@ -11744,9 +11900,14 @@ void Hud_Draw(bool complete, bool listchanged)
 		bool wasvalid = _Pieces[PIECE_RADAR].IsValid;
 		static unsigned noisephase = 0;
 		bool const moving = (radarlook != RadarFx::LOOK_OFFLINE);
-		unsigned phase = radarnow / (moving ? 50u : 140u);
-		if (!wasvalid || phase != noisephase || moving || Map.LastDrawRect.Is_Valid()) {
+		unsigned phase = radarnow / (moving ? 50u : 140u);		// The steady face keeps the base's cadence: the 4K HUD pass is not to grow.
+		static unsigned long long emblemkey = 0;
+		_PaintHouse = watched;		// As for the paint: the grid's fallback colour reads the painted house's accent.
+		unsigned long long const emblem = Radar_Emblem_Key((watched != NULL) ? (HouseClass const *)watched : PlayerPtr);	// A change of side, emblem or grid colour repaints at once.
+		_PaintHouse = nullptr;
+		if (!wasvalid || phase != noisephase || emblem != emblemkey || moving || Map.LastDrawRect.Is_Valid()) {
 			noisephase = phase;
+			emblemkey = emblem;
 			_PaintHouse = watched;
 			Paint_Radar_Offline(_Pieces[PIECE_RADAR], phase, radarnow, radarlook, radaropen, moving ? RadarFx::CAUSE_NONE : Radar_Down_Cause());
 			_PaintHouse = nullptr;
@@ -12085,6 +12246,7 @@ void Hud_Transmission_Run(void)
 		if (OwnerDraw::Dialog_Message_Handler()) {
 			break;
 		}
+		Viewdiag_Tx_Pass(ended);
 
 		/*
 		**	Keys and clicks. While it plays, Escape alone skips to the end. At the end,
@@ -12191,6 +12353,7 @@ void Hud_Transmission_Run(void)
 		}
 		Sleep(8);
 	}
+	Viewdiag_Tx_Done(ended);
 
 	_TxIsModal = false;
 	_TxGadget.IsDimming = false;
@@ -12262,8 +12425,9 @@ void Hud_Messages(int x, int y, HudMessageStruct const * lines, int count, char 
 	if (edit != NULL) {
 		key = Hash_Add(Hash_Text(key, edit), caret ? 7u : 3u);
 	}
-	key = Hash_Add(Hash_Add(key, Accent()), (unsigned)Tactical_Screen_Rect().Width);
+	key = Hash_Add(Hash_Add(Hash_Add(key, Accent()), (unsigned)Tactical_Screen_Rect().Width), (unsigned)AccessOptions.HudPopupBackground);
 
+	bool const alpha_plate = AccessOptions.HudPopupBackground < 100;
 	if (key != _MsgKey || _MsgImage == nullptr) {
 		_MsgKey = key;
 		float const size = 28.0f;
@@ -12291,7 +12455,7 @@ void Hud_Messages(int x, int y, HudMessageStruct const * lines, int count, char 
 				*/
 				head = "MESSAGE";
 				size_t colon = text.find(':');
-				if (colon != std::string::npos && colon > 0 && colon < 28) {
+				if (colon != std::string::npos && colon > 0 && colon < 64) {
 					head = text.substr(0, colon);
 					text = text.substr(colon + 1);
 					while (!text.empty() && text[0] == ' ') text.erase(0, 1);
@@ -12306,7 +12470,7 @@ void Hud_Messages(int x, int y, HudMessageStruct const * lines, int count, char 
 					alpha = 60 + (lines[index].Remaining / 12) * 48;
 				}
 				size_t colon = text.find(':');
-				if (colon != std::string::npos && colon > 0 && colon < 28) {
+				if (colon != std::string::npos && colon > 0 && colon < 64) {
 					head = text.substr(0, colon);
 					text = text.substr(colon + 1);
 					while (!text.empty() && text[0] == ' ') text.erase(0, 1);
@@ -12317,30 +12481,7 @@ void Hud_Messages(int x, int y, HudMessageStruct const * lines, int count, char 
 							if (letter >= 'a' && letter <= 'z') letter = (char)(letter - 'a' + 'A');
 						}
 					} else {
-						/*
-						**	A player's name, in the brightest colour of the scheme the
-						**	engine gave the line.
-						*/
-						int scheme = lines[index].Color;
-						if (scheme >= 0 && scheme < ColorSchemes.Count() && ColorSchemes[scheme] != NULL) {
-							int best = 0;
-							int red = 255;
-							int green = 255;
-							int blue = 255;
-							for (int entry = 0; entry < 16; entry++) {
-								RGBClass const & rgb = ColorSchemes[scheme]->Palette[entry];
-								int peak = std::max(rgb.Get_Red(), std::max(rgb.Get_Green(), rgb.Get_Blue()));
-								if (peak > best) {
-									best = peak;
-									red = rgb.Get_Red();
-									green = rgb.Get_Green();
-									blue = rgb.Get_Blue();
-								}
-							}
-							if (best > 0) {
-								headink = ((unsigned)(red * 235 / best) << 16) | ((unsigned)(green * 235 / best) << 8) | (unsigned)(blue * 235 / best);
-							}
-						}
+						headink = Scheme_Text_Ink(lines[index].Color);
 						head += ":";
 					}
 				}
@@ -12399,7 +12540,8 @@ void Hud_Messages(int x, int y, HudMessageStruct const * lines, int count, char 
 		float boxh = rowh * rows.size();
 		_MsgWidth = (int)ceilf(boxw * _Scale);
 		_MsgHeight = (int)ceilf(boxh * _Scale);
-		if (_MsgWidth <= 0 || _MsgHeight <= 0 || !_Over->Resize(std::max(_Over->Get_Width(), _MsgWidth), std::max(_Over->Get_Height(), _MsgHeight))) {
+		if (_MsgWidth <= 0 || _MsgHeight <= 0
+			|| (alpha_plate ? !Popup_Ready(_MsgWidth, _MsgHeight) : !_Over->Resize(std::max(_Over->Get_Width(), _MsgWidth), std::max(_Over->Get_Height(), _MsgHeight)))) {
 			_MsgKey = 0;
 			return;
 		}
@@ -12409,31 +12551,51 @@ void Hud_Messages(int x, int y, HudMessageStruct const * lines, int count, char 
 			_TimerKey = 0;
 			_TipKey = 0;
 		}
-		_Over->Set_Transform(_Scale, 0.0f, 0.0f);
-		_Over->Set_Clip(0.0f, 0.0f, boxw, boxh);
-		_Over->Fill(0.0f, 0.0f, boxw, boxh, SHELL_PANEL);
+		ShellCanvasClass * canvas = alpha_plate ? _PopupCanvas : _Over;
+		canvas->Set_Transform(_Scale, 0.0f, 0.0f);
+		canvas->Set_Clip(0.0f, 0.0f, boxw, boxh);
+		if (alpha_plate) {
+			canvas->Clear_Transparent();
+		} else {
+			canvas->Fill(0.0f, 0.0f, boxw, boxh, SHELL_PANEL);
+		}
+		int const rule_alpha = alpha_plate ? std::clamp(AccessOptions.HudPopupBackground * 255 / 40, 0, 255) : 255;
+		bool const shadow_text = AccessOptions.HudPopupBackground < 50;
 		for (size_t index = 0; index < rows.size(); index++) {
 			RowStruct const & row = rows[index];
 			float top = rowh * index;
 			if (row.IsEdit) {
-				_Over->Fill(0.0f, top, boxw, rowh, SHELL_PANEL2);
+				canvas->Fill(0.0f, top, boxw, rowh, SHELL_PANEL2, alpha_plate ? 190 : 255);
 			}
-			_Over->Fill(0.0f, top, 5.0f, rowh, Accent());
-			if (row.IsFirst && index > 0) {
-				_Over->Fill(5.0f, top, boxw - 5.0f, 1.0f, SHELL_RULE);
+			if (rule_alpha > 0 || row.IsEdit) {
+				canvas->Fill(0.0f, top, 5.0f, rowh, Accent(), row.IsEdit ? 255 : rule_alpha);
 			}
+			if (row.IsFirst && index > 0 && rule_alpha > 0) {
+				canvas->Fill(5.0f, top, boxw - 5.0f, 1.0f, SHELL_RULE, rule_alpha);
+			}
+			int const shadow_alpha = row.Alpha * 210 / 255;
 			if (!row.Head.empty()) {
 				if (row.IsCaption) {
-					_Over->Text(pad, top + 10.0f, row.Head.c_str(), SHELL_FONT_MONO, 20.0f, row.HeadInk, SHELL_ALIGN_LEFT, 0.14f, row.Alpha);
+					if (shadow_text && shadow_alpha > 0) canvas->Text(pad + 1.5f, top + 11.5f, row.Head.c_str(), SHELL_FONT_MONO, 20.0f, 0x050709, SHELL_ALIGN_LEFT, 0.14f, shadow_alpha);
+					canvas->Text(pad, top + 10.0f, row.Head.c_str(), SHELL_FONT_MONO, 20.0f, row.HeadInk, SHELL_ALIGN_LEFT, 0.14f, row.Alpha);
 				} else {
-					_Over->Text(pad, top + 4.0f, row.Head.c_str(), SHELL_FONT_BODY_BOLD, size, row.HeadInk, SHELL_ALIGN_LEFT, 0.0f, row.Alpha);
+					if (shadow_text && shadow_alpha > 0) canvas->Text(pad + 1.5f, top + 5.5f, row.Head.c_str(), SHELL_FONT_BODY_BOLD, size, 0x050709, SHELL_ALIGN_LEFT, 0.0f, shadow_alpha);
+					canvas->Text(pad, top + 4.0f, row.Head.c_str(), SHELL_FONT_BODY_BOLD, size, row.HeadInk, SHELL_ALIGN_LEFT, 0.0f, row.Alpha);
 				}
 			}
-			_Over->Text(pad + indents[index], top + 4.0f, row.Text.c_str(), SHELL_FONT_BODY, size, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.0f, row.Alpha);
+			if (shadow_text && shadow_alpha > 0) canvas->Text(pad + indents[index] + 1.5f, top + 5.5f, row.Text.c_str(), SHELL_FONT_BODY, size, 0x050709, SHELL_ALIGN_LEFT, 0.0f, shadow_alpha);
+			canvas->Text(pad + indents[index], top + 4.0f, row.Text.c_str(), SHELL_FONT_BODY, size, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.0f, row.Alpha);
 		}
-		_Over->Clear_Clip();
-		_Over->Sync();
-		Copy_Canvas(*_Over, 0, 0, _MsgWidth, _MsgHeight, *_MsgImage, 0, 0);
+		if (alpha_plate && rule_alpha > 0) {
+			canvas->Frame(0.0f, 0.0f, boxw, boxh, 1.5f, SHELL_RULE, rule_alpha);
+		}
+		canvas->Clear_Clip();
+		canvas->Sync();
+		if (alpha_plate) {
+			Copy_Alpha_Keyed_Canvas(*canvas, _MsgWidth, _MsgHeight, *_MsgImage, AccessOptions.HudPopupBackground);
+		} else {
+			Copy_Canvas(*canvas, 0, 0, _MsgWidth, _MsgHeight, *_MsgImage, 0, 0);
+		}
 	}
 
 	int left = x + (int)(16.0f * _Scale);
@@ -12461,7 +12623,10 @@ void Hud_Messages(int x, int y, HudMessageStruct const * lines, int count, char 
 		return;
 	}
 	Video_Ui_Scope_Rect(left, top, width, height);
-	CompositeSurface->Blit_From(Rect(left, top, width, height), *_MsgImage, Rect(0, 0, width, height));
+	if (alpha_plate) {
+		Emit_Hud_Popup_Plate(left, top, width, height);
+	}
+	CompositeSurface->Blit_From(Rect(left, top, width, height), *_MsgImage, Rect(0, 0, width, height), alpha_plate);
 }
 
 

@@ -54,6 +54,7 @@
 #include "always.h"
 
 #include "anim.h"
+#include "veinslope.h"
 #include "framesmooth.h"
 
 #include "_bench.h"
@@ -70,6 +71,7 @@
 #include "bench.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cliffcollapse.h"
 #include "combat.h"
 #include "conquer.h"
 #include "crc.h"
@@ -81,6 +83,7 @@
 #include "incdec.h"
 #include "inline.h"
 #include "ion.h"
+#include "isotype.h"
 #include "lightcon.h"
 #include "overlay.h"
 #include "overtype.h"
@@ -99,6 +102,9 @@
 #include "sun.h"
 #include "syncrechook.h"
 #include "spritefx.h"
+#include "structfx.h"
+#include "structfxmath.h"
+#include "upgradesellorder.h"
 #include "tactical.h"
 #include "techno.h"
 #include "gamemode.h"
@@ -110,10 +116,36 @@
 #include "cloak.h"
 #include "spawner.h"
 #include "tibmix.h"
+#include "tunnelroof.h"
+#include "tunnelroofgpu.h"
 
 #include <algorithm>
 #include <intrin.h>
 #include <unordered_map>
+
+
+/*
+ * The depth offset a cell-attached flat animation is drawn with (tunnelroof.h): a front tunnel roof takes the ZAdjust
+ * of the theatre's tile set that attaches it; everything else its own. Render only: the saved value is not changed.
+ */
+static int Tunnel_Roof_Draw_ZAdjust(AnimTypeClass const * type, int zadjust)
+{
+	int const kind = (type != NULL) ? TunnelRoof::Kind_Of(type->Name()) : 0;
+	if (kind != 2) {
+		return zadjust;
+	}
+	// A handful of roofs a frame against one theatre's tile sets: cheap enough to look up every draw.
+	int value = TunnelRoof::NO_THEATRE_ZADJUST;
+	int const id = type->Fetch_Heap_ID();
+	for (int i = 0; i < IsometricTileTypes.Count(); ++i) {
+		IsometricTileTypeClass const * const itype = IsometricTileTypes[i];
+		if (itype != NULL && int(itype->Anim) == id) {
+			value = itype->ZAdjust;
+			break;
+		}
+	}
+	return TunnelRoof::Draw_ZAdjust(kind, zadjust, value);
+}
 
 
 // A fire rain can weaken (raindouse.h): an animation that burns what it stands on, with a fire warhead or the stock flame damage.
@@ -608,7 +640,7 @@ BuildingClass * AnimClass::Building_Owner(void) const
 }
 
 
-void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
+void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 {
 	// The dirt shader draws the dig effect on GPU frames; the animation object itself still runs.
 	if (Class != NULL && Rule != NULL && Class == Rule->Dig && ShaderFX::Replaces_Dig_Anim()) {
@@ -646,6 +678,29 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		return;
 	}
 
+	// GPU world view: an upgrade just installed comes down onto its place, fading in (structfx.h).
+	int drop_px = 0;
+	float drop_opacity = 1.0f;
+	bool dropping = IsBuildingAnim && building_owner != NULL && StructFX::Upgrade_Pose(*this, *building_owner, drop_px, drop_opacity);
+	// Sell mode: the upgrade a click would sell alone rises a little and dims in a slow pulse (upgradesell.h; render only).
+	if (IsBuildingAnim && building_owner != NULL) {
+		float const mark = UpgradeSell::Hover_Mark(*this, *building_owner);
+		if (mark > 0.0f) {
+			dropping = true;
+			drop_px += (int)(UpgradeSell::MARK_LIFT_PX * mark + 0.5f);
+			drop_opacity = std::min(drop_opacity, 1.0f - UpgradeSell::MARK_DIM * mark);
+		}
+	}
+	if (dropping && drop_opacity <= 0.0f) {
+		return;
+	}
+	// GPU world view: the refinery's flame is a shader flame that follows this animation's frames (structfx.h).
+	if (IsBuildingAnim && building_owner != NULL && StructFX::Replaces_Anim(*this, *building_owner)) {
+		return;
+	}
+	Point2D const point(anim_point.X, anim_point.Y - drop_px);
+	int const drop_depth = StructFxMath::Drop_Depth_Px(drop_px);
+
 	// GPU world view: smoke/steam, water splash, orphan wake, Firestorm wall/air, Ion, EMP, shock ring,
 	// drop-pod landing, Tiberium twinkle, blossom spore, vein attack, and explosion/impact sprites are replaced by shaders.
 	if (ShaderFX::Replaced_Anim(*this, ZAdjust)) {
@@ -681,6 +736,18 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		~CloakGroupScope() { StealthEngineClass::Gpu_Building_Group_End(Token); }
 	} const cloak_scope{ (IsBuildingAnim && building_owner != NULL) ? StealthEngineClass::Gpu_Building_Group_Begin((TechnoClass const *)building_owner) : 0 };
 	(void)cloak_scope;
+
+	// GPU world view: the material pass places a building's animation on its building, as it writes no depth (gpusprite.h).
+	// A piece still coming down (or lifted by the sell mark) is outside its building and is lit as an untagged animation.
+	struct BldAnimScope {
+		bool Set;
+		~BldAnimScope() {
+			if (Set) {
+				GpuSprite_Set_Building_Anim(false);
+			}
+		}
+	} const bld_anim_scope{ (GpuSprite_Skip_Cpu && IsBuildingAnim && building_owner != NULL && !dropping) ? (GpuSprite_Set_Building_Anim(true), true) : false };
+	(void)bld_anim_scope;
 
 	// GPU world view: the GDI Tech Center's dome animation is glass (spritefx.cpp).
 	struct DomeFxScope {
@@ -737,6 +804,8 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			if (anim_wx.active) {
 				// Upright gantry/turret/dish anims (e.g. GADEPT_C1..C3 on a Flat=yes pad) use upright snow unless the anim itself is Flat=yes.
 				anim_wx.flat_pad = Class->IsFlat;
+				// A settling upgrade keeps the rows of its place, not the roof's, while it is drawn above it.
+				anim_wx.top -= drop_px;
 			}
 		} else {
 			anim_wx = Gpu_Weathering_For_Overlay(Class->IsFlat);
@@ -822,6 +891,7 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			int height = HeightAGL;
 			int brightness = NORMAL_LIGHT;
 			ConvertClass * convert;
+			TunnelRoofGpuScope roof_scope;
 
 			if (Class->IsVeins) {
 				convert = ColorSchemes[PlayerPtr->Scheme]->Converter;
@@ -840,6 +910,8 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				if (!Class->IsUseNormalLight) {
 					brightness = base_tb;
 				}
+				// A tunnel roof takes its light, sun shadow and ground per pixel from the terrain's fields (tunnelroofgpu.h).
+				roof_scope.Begin(*this, point, shapefile, shapenum, convert);
 			} else if (AlternativeDrawer != NULL) {
 				convert = AlternativeDrawer;
 				if (GpuSprite_Light_Frame() && IsBuildingAnim && building_owner != NULL) {
@@ -987,22 +1059,26 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				} else if (Class->IsFlat) {
 					// Flat dust rings fade like the upright soft effects (FrameSmooth::Soft_Anim_From).
 					bool const flat_fade = dish_frame_b >= 0 && SpriteFx_Tag_Frame_Fade(dish_share, *shapefile, dish_frame_b);
-					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_GROUND, brightness);
-					SpriteFx_Clear(flat_fade);
+					// A front tunnel roof is drawn at its theatre's depth, whatever value it was attached or saved with (tunnelroof.h).
+					int const flat_zadjust = IsAttachedToCell ? Tunnel_Roof_Draw_ZAdjust(Class, ZAdjust) : ZAdjust;
+					bool const flat_drop = dropping && !flat_fade && drop_opacity < 1.0f && SpriteFx_Tag_Frame_Blend(drop_opacity);
+					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, flat_zadjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2 + drop_depth, ZGRAD_GROUND, brightness);
+					SpriteFx_Clear(flat_fade || flat_drop);
 				} else {
 					bool const dish_fade = dish_frame_b >= 0 && SpriteFx_Tag_Frame_Fade(dish_share, *shapefile, dish_frame_b);
 					// GPU world view: the Tiberium a silo holds glows as Tiberium on the ground does (spritefx.cpp).
 					Cell const fill_cell = Center_Coord().As_Cell();
 					bool const fill_fx = silo_fill && !dish_fade && SpriteFx_Tag_Silo_Fill(int(fill_cell.X), int(fill_cell.Y));
-					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_90DEG, brightness);
-					SpriteFx_Clear(dish_fade || fill_fx);
+					bool const drop_fx = dropping && !dish_fade && !fill_fx && drop_opacity < 1.0f && SpriteFx_Tag_Frame_Blend(drop_opacity);
+					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2 + drop_depth, ZGRAD_90DEG, brightness);
+					SpriteFx_Clear(dish_fade || fill_fx || drop_fx);
 				}
 				SpriteFx_Clear(fall_fx);
 			}
 
 			// The dish's next frame over the faded current one, one depth step nearer so it is not lost in a tie.
-			if (dish_frame_b >= 0 && SpriteFx_Tag_Frame_Blend(dish_share)) {
-				Draw_Shape(*LogicalSurface, *convert, shapefile, dish_frame_b, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 3, Class->IsFlat ? ZGRAD_GROUND : ZGRAD_90DEG, brightness);
+			if (dish_frame_b >= 0 && SpriteFx_Tag_Frame_Blend(dish_share * drop_opacity)) {
+				Draw_Shape(*LogicalSurface, *convert, shapefile, dish_frame_b, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 3 + drop_depth, Class->IsFlat ? ZGRAD_GROUND : ZGRAD_90DEG, brightness);
 				SpriteFx_Clear(true);
 			}
 
@@ -1169,6 +1245,7 @@ void AnimClass::AI(void)
 				}
 
 				if (Rule->CraterLevel != 0 && Class->IsMeteor && !bridge) {
+					CliffFX::SoilCause const cause(SoilMath::CAUSE_METEOR);	// Render only.
 					Map.Deform_Terrain(coord.As_Cell(), false);
 					if (Rule->CraterLevel > 1) {
 						for (int dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
@@ -1871,7 +1948,7 @@ void AnimClass::Vein_Attack_AI(void)
 	CellClass * cellptr = &Map[(Coord const &)PositionCoord];
 	ObjectClass * optr = cellptr->Cell_Occupier();
 
-	if (optr == NULL || optr->HeightAGL > 0 || cellptr->Overlay != OVERLAY_VEINS || cellptr->OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN || cellptr->Ramp != 0) {
+	if (optr == NULL || optr->HeightAGL > 0 || cellptr->Overlay != OVERLAY_VEINS || cellptr->OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN || !VeinSlope::Attacks(cellptr->Ramp, Rule->VeinsGrowOnSlopes)) {
 		IsToDelete = true;
 	}
 

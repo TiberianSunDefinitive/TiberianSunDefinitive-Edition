@@ -24,6 +24,8 @@ struct GpuSpriteWorldItem
 	bool VoxLit = false;	// GPU voxel lit per pixel by light pass (carried in p7.a = 2).
 	bool NoBlend = false;	// Opaque GPU voxel (alpha 1 or VOX_MARK): no blend needed.
 	bool HasDecal = false;	// Smudge with baked maps (material decal sub-pass).
+	bool BldAnim = false;	// A building's animation with structure maps, depth test only (material animation sub-pass).
+	bool Deck = false;		// A bridge deck: writes the world alpha itself (dry 0, wet pavement mark), not the water's mark under it.
 };
 
 struct GpuSpriteBatchDesc
@@ -36,6 +38,8 @@ struct GpuSpriteBatchDesc
 	bool NoBlend = false;	// Opaque GPU voxel batch drawn without blend (writes RGB and A directly).
 	bool Overlay = false;	// Show hidden objects: reads the world depth (interface layer).
 	bool HasDecal = false;	// Holds a smudge with baked maps: the material view draws it again.
+	bool BldAnim = false;	// Building animations only (bucket 3): the material view draws them again, tested LESS.
+	bool Deck = false;		// Bridge decks: the world alpha is written from the blend factor (gpusprite.cpp).
 	uint32_t StartIndex = 0;
 	uint32_t IndexCount = 0;
 };
@@ -76,15 +80,15 @@ inline int GpuSprite_World_Bucket(GpuSpriteWorldItem const & item)
 		return item.Mark ? 1 : 0;
 	}
 	if (item.DepthMode == 1) {
-		return item.Mark ? 3 : 2;
+		return item.Mark ? 4 : (item.BldAnim ? 3 : 2);
 	}
 	if (!item.VoxDepth) {
-		return item.Mark ? 5 : 4;
+		return item.Mark ? 6 : (item.Deck ? 10 : 5);
 	}
 	if (item.NoBlend) {
-		return 6;
+		return 7;
 	}
-	return item.Mark ? 7 : 8;
+	return item.Mark ? 8 : 9;
 }
 
 /// <summary>
@@ -102,7 +106,7 @@ inline void GpuSprite_Consolidate_World_Batches(
 	if (items.empty()) {
 		return;
 	}
-	static constexpr int kBucketCount = 9;
+	static constexpr int kBucketCount = 11;
 	static constexpr int kTileShift = 6;
 	int const n = int(items.size());
 	int const w = std::max(view_w, 1);
@@ -254,10 +258,12 @@ inline void GpuSprite_Consolidate_World_Batches(
 		index_cursor += idx_count;
 
 		int const bi = int(s % size_t(kBucketCount));
-		int const depth_mode = (bi <= 1) ? 0 : ((bi <= 3) ? 1 : 2);
-		bool const mark = (bi == 1 || bi == 3 || bi == 5 || bi == 6 || bi == 7);
-		bool const vox_depth = (bi >= 6);
-		bool const no_blend = (bi == 6);
+		int const depth_mode = (bi <= 1) ? 0 : ((bi <= 4) ? 1 : 2);
+		bool const mark = (bi == 1 || bi == 4 || bi == 6 || bi == 7 || bi == 8);
+		bool const vox_depth = (bi >= 7 && bi <= 9);
+		bool const no_blend = (bi == 7);
+		bool const bld_anim = (bi == 3);
+		bool const deck = (bi == 10);
 		bool const has_decal = scratch.BucketHasDecal[s] != 0;
 		bool const vox_lit = scratch.BucketVoxLit[s] != 0;
 
@@ -290,6 +296,8 @@ inline void GpuSprite_Consolidate_World_Batches(
 			&& out_batches.back().DepthMode == depth_mode
 			&& out_batches.back().Mark == mark
 			&& out_batches.back().NoBlend == no_blend
+			&& out_batches.back().BldAnim == bld_anim
+			&& out_batches.back().Deck == deck
 			&& out_batches.back().StartIndex + out_batches.back().IndexCount == start_index) {
 			out_batches.back().IndexCount += idx_count;
 			out_batches.back().HasDecal = out_batches.back().HasDecal || has_decal;
@@ -301,6 +309,8 @@ inline void GpuSprite_Consolidate_World_Batches(
 			batch.VoxLit = vox_lit;
 			batch.NoBlend = no_blend;
 			batch.HasDecal = has_decal;
+			batch.BldAnim = bld_anim;
+			batch.Deck = deck;
 			batch.StartIndex = start_index;
 			batch.IndexCount = idx_count;
 			out_batches.push_back(batch);
@@ -313,8 +323,29 @@ enum GpuSpriteMatMode
 	GPU_SPRITE_MAT_COLOUR = 0,	// Colour pass in view_objects (w = VOX_MARK/255 if mat_view, else 0).
 	GPU_SPRITE_MAT_OFF = 1,		// Colour pass with per-pixel voxel mark disabled (mirror, UI).
 	GPU_SPRITE_MAT_DECAL = 2,	// Material view decal sub-pass ({1, 1, 0, 0}).
-	GPU_SPRITE_MAT_ON = 3		// Material view main pass ({1, 0, 0, 0}).
+	GPU_SPRITE_MAT_ON = 3,		// Material view main pass ({1, 0, 0, 0}).
+	GPU_SPRITE_MAT_ANIM = 4,	// Material view building animation sub-pass ({1, 2, 0, 0}).
+	GPU_SPRITE_MAT_DECK = 5		// Material view main pass, bridge decks: the raised-ground texel ({1, 3, 0, 0}).
 };
+
+// The material view main pass: the mode a world batch is drawn with there, or -1 when it writes nothing. Bridge decks
+// write the raised-ground texel whether or not the baked page is loaded, as the terrain writes its own.
+inline int GpuSprite_Mat_Main_Mode(GpuSpriteBatchDesc const & batch, bool mat_page_valid)
+{
+	if (batch.IndexCount == 0 || batch.Overlay || batch.DepthPass || batch.DepthMode == 0) {
+		return -1;
+	}
+	if ((batch.Mark || batch.VoxDepth) && !batch.VoxLit) {
+		return -1;
+	}
+	if (batch.Deck && !batch.Mark && !batch.VoxDepth) {
+		return GPU_SPRITE_MAT_DECK;
+	}
+	if (!batch.VoxLit && !mat_page_valid) {
+		return -1;
+	}
+	return GPU_SPRITE_MAT_ON;
+}
 
 struct GpuSpriteSubmitTracker
 {

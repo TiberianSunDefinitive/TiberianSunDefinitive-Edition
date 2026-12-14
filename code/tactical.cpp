@@ -33,6 +33,7 @@
 #include "_tactica.h"
 #include "_zbuffer.h"
 #include "alphashp.h"
+#include "alphalight.h"
 #include "anim.h"
 #include "animtype.h"
 #include "beacon.h"
@@ -137,6 +138,7 @@
 #include "gpucompare.h"
 #include "gpucfx.h"
 #include "gpulight.h"
+#include "ownbodylight.h"
 #include "gpumaterial.h"
 #include "voxtc.h"
 #include "_voxel.h"
@@ -144,22 +146,26 @@
 #include "tibglow.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "waterline.h"
 #include "renderinterp.h"
 #include "renderjobs.h"
 #include "renderprep.h"
 #include "shroudfx.h"
+#include "skyclouds.h"
 #include "stealthfx.h"
 #include "video.h"
 #include "wallrise.h"
 #include "overlay.h"
 #include "lightgrow.h"
 #include "collapsefx.h"
+#include "collapsesurf.h"
 #include "moveprev.h"
 
 #include "turretsink.h"
 #include "drawcull.h"
 #include "stance.h"
 #include "zonemode.h"
+#include "tunnelroofgpu.h"
 
 #include <cmath>
 #include <algorithm>
@@ -993,6 +999,48 @@ static void Gpu_Weathering_End(bool begun)
 }
 
 
+/// <summary>
+/// Waterline (waterline.h, docs/gpu_water_stealth.md section 3.19): tags the records made for a ground vehicle standing in
+/// water (one that can be in water, not on a bridge, in the air, hovering or in limbo) with the line the fine water depth under where gives it, until
+/// Gpu_Waterline_End. Render-only: reads the unit and the depth field.
+/// </summary>
+/// <returns>bool; were records tagged?</returns>
+static bool Gpu_Waterline_Begin(ObjectClass * obj, Coord const & where)
+{
+	if (!Options.WaterDepth || !GpuSprite_Active || obj == nullptr || obj->RTTI != RTTI_UNIT) {
+		return false;
+	}
+	UnitClass const * unit = static_cast<UnitClass const *>(obj);
+	if (unit->IsSinking || unit->Class == nullptr) {
+		return false;
+	}
+	Waterline::Subject s;
+	s.Swims = unit->Class->Speed == SPEED_AMPHIBIOUS || unit->Class->Speed == SPEED_FLOAT || unit->Class->Is_Naval_Water_Only();
+	if (!s.Swims) {
+		return false;
+	}
+	Cell const cell = unit->Get_Cell();
+	s.OnBridge = unit->IsOnBridge || (Map.Is_Valid(cell) && Map[cell].Is_Overlay_Low_Bridge());
+	s.InLimbo = unit->IsInLimbo;
+	s.InAir = unit->HeightAGL >= LEVEL_LEPTON_H / 4;
+	s.Hover = unit->Class->Speed == SPEED_HOVER || unit->Class->Locomotor == CLSID_HoverLocomotion;
+	s.Depth = GpuTerrain_Water_Depth_At(int(where.X), int(where.Y));
+	if (!Waterline::Takes_Line(s)) {
+		return false;
+	}
+	GpuSprite_Set_Waterline(Waterline::Line_Px(s.Depth, Waterline::DRAFT_PX, 1.0f));
+	return true;
+}
+
+
+static void Gpu_Waterline_End(bool begun)
+{
+	if (begun) {
+		GpuSprite_Set_Waterline(0.0f);
+	}
+}
+
+
 /*
  * Glow of building windows, lamps and signs (docs/gpu_material_maps.md section 13). Render-only: reads the
  * structure's synced state and changes none. A structure's level is 0 while it is dark (Lights_Dark: off,
@@ -1035,6 +1083,76 @@ static void Gpu_Glow_Begin_Frame(bool on, float darkness)
 		}
 	}
 	GpuSprite_Set_Emissive_Scene(on, darkness);
+}
+
+
+/*
+ * Alpha images drawn as light (alphalight.h). An image's light, read once per image from frame 0 of its uncompressed
+ * shape; a compressed or darkening image is not a light and stays an alpha image.
+ */
+static std::vector<std::pair<ShapeSet const *, AlphaLight::Profile>> _AlphaLightCache;	// A few images at most: searched in order.
+
+/// <summary>
+/// Render-only: forgets every alpha image's light (Clear_Scenario). A side's art mix is freed when the next scenario loads,
+/// so an image's address can be reused by another image, which must not inherit the old image's light.
+/// </summary>
+void Gpu_Alpha_Light_Clear(void)
+{
+	_AlphaLightCache.clear();
+}
+
+
+static AlphaLight::Profile const & Alpha_Light_Profile(ShapeSet const * shape)
+{
+	auto & _cache = _AlphaLightCache;
+	for (auto const & e : _cache) {
+		if (e.first == shape) {
+			return e.second;
+		}
+	}
+	AlphaLight::Profile p;
+	if (shape != NULL && shape->Get_Count() > 0 && !shape->Is_RLE_Compressed(0)) {
+		Rect const r = shape->Get_Rect(0);
+		unsigned char const * data = static_cast<unsigned char const *>(shape->Get_Data(0));
+		if (data != NULL && r.Width > 0 && r.Height > 0) {
+			float const cx = static_cast<float>(shape->Get_Width()) * 0.5f - static_cast<float>(r.X) - 0.5f;
+			float const cy = static_cast<float>(shape->Get_Height()) * 0.5f - static_cast<float>(r.Y) - 0.5f;
+			p = AlphaLight::Read_Profile(data, r.Width, r.Height, cx, cy);
+			DebugString("[ALPHALIGHT] image %dx%d light=%d lift=%.3f rim=%.0f cone=%.3f\n",
+				r.Width, r.Height, p.Valid ? 1 : 0, p.Lift, p.RimLeptons, p.Cone);
+		}
+	}
+	_cache.reserve(64);
+	if (_cache.size() >= 64) {
+		static AlphaLight::Profile _none;
+		return _none;		// More images than any rules set has: not lights (never reached with the stock rules).
+	}
+	_cache.emplace_back(shape, p);
+	return _cache.back().second;
+}
+
+
+static ShapeSet const * Alpha_Image_Of(AlphaShapeClass const * ashp)
+{
+	ShapeSet const * shape = ashp->ImageData;
+	if (shape == NULL && ashp->Owner != NULL && ashp->Owner->Class_Of() != NULL) {
+		shape = static_cast<ShapeSet const *>(ashp->Owner->Class_Of()->AlphaImageData);
+	}
+	return shape;
+}
+
+
+/// <summary>
+/// Render-only (gputerrain.cpp alpha shapes): a brightening alpha image (TSTLAMP's ALPHATST) is drawn by the GPU light
+/// pass as light (GPU_LIGHT_DIFFUSE, made in Tactical::Render's light gather under the same test), so it is left out of
+/// the alpha buffer in that view. The classic view keeps the image.
+/// </summary>
+bool Gpu_Alpha_Image_Is_Light(AlphaShapeClass const * ashp)
+{
+	if (ashp == NULL || ashp->Owner == NULL || !GpuSprite_Light_Frame()) {
+		return(false);
+	}
+	return(Alpha_Light_Profile(Alpha_Image_Of(ashp)).Valid);
 }
 
 
@@ -1544,6 +1662,14 @@ static float Gpu_Light_Weight(GpuWorldLight const & l, float x, float y, float z
 	float const reach = std::max(l.Reach, 1.0f);
 	float const dx = x - l.X;
 	float const dy = y - l.Y;
+	if (l.Kind == GPU_LIGHT_POINT && (l.Flags & GPU_LIGHT_DIFFUSE)) {
+		// An alpha image's light (fs_worldlight.sc): at the point of its plane under the object's screen pixel, as the image lit it.
+		float const up = 0.5f * (z - l.Z) * Gpu_Light_ZPix() * (256.0f / 12.0f);
+		float const px = dx - up;
+		float const py = dy - up;
+		float const r = std::sqrt(px * px + py * py) / reach;
+		return (r < 1.0f) ? AlphaLight::Diffuse_Profile(r, l.DiffuseRim, l.DiffuseEdge, l.DiffuseCone) : 0.0f;
+	}
 	if (l.Kind == GPU_LIGHT_POINT) {
 		float const dz = (z - l.Z) * l.KZ;
 		float const q = (dx * dx + dy * dy + dz * dz) / (reach * reach);
@@ -1658,6 +1784,7 @@ struct GpuLightBodyBox
 	std::vector<uint8_t> Pad;				// Width x Height, row-major: 1 on a flat pad cell.
 	std::vector<float> CellOcc;				// Width x Height, row-major: [0, 1] silhouette coverage scale for s_wlOcc.
 	std::vector<float> Roof;				// Leptons above the base, one per column of frame 0 from RoofX.
+	std::vector<float> Steps;				// The same before the blur: narrow plateaus opened away, steps kept (collapsesurf.h).
 	int RoofX = 0;							// Canvas pixels from the canvas centre to the first column's left edge.
 };
 
@@ -1815,8 +1942,33 @@ static GpuLightBodyBox const & Gpu_Light_Body_Box(BuildingTypeClass const * type
 		}
 		box.Roof[size_t(i)] = std::max(acc / sum, GpuLightLook::ROOF_FLOOR);
 	}
+	box.Steps = opened;
 	box.RoofX = mb->X;
 	return box;
+}
+
+
+/// <summary>
+/// The body box above for a destroyed structure breaking by its surfaces (collapsefx.cpp, collapsesurf.h): body cells
+/// in leptons from the foundation's top corner, the pixels a lepton of height rises, and the blocks of like roof
+/// height. Presentation only; game thread. False when the art could not be read.
+/// </summary>
+bool Collapse_Body_Box(BuildingTypeClass const * type, CollapseSurf::Box & out)
+{
+	if (type == NULL) {
+		return false;
+	}
+	GpuLightBodyBox const & box = Gpu_Light_Body_Box(type);
+	if (box.Tall <= 0 || box.X1 <= box.X0 || box.Y1 <= box.Y0) {
+		return false;
+	}
+	out.X0 = static_cast<float>(box.X0 * CELL_LEPTON);
+	out.Y0 = static_cast<float>(box.Y0 * CELL_LEPTON);
+	out.X1 = static_cast<float>(box.X1 * CELL_LEPTON);
+	out.Y1 = static_cast<float>(box.Y1 * CELL_LEPTON);
+	out.Zpx = Gpu_Light_ZPix();
+	CollapseSurf::Segment(box.Steps.empty() ? nullptr : box.Steps.data(), static_cast<int>(box.Steps.size()), box.RoofX, static_cast<float>(box.Tall), out);
+	return true;
 }
 
 
@@ -1853,10 +2005,10 @@ static bool Gpu_Light_Blocked(float lx, float ly, float x, float y, void const *
 /*
  * Shadows from lights (light pass only): the occluder height map (gpulight.h GPU_LIGHT_OCC_*),
  * one value per map cell, kept here from render-only reads of the map.
- *  - Ground: the cell's height (Height x LEVEL_LEPTON_H); 0 under shroud, so nothing unexplored
- *    casts a shadow (the map outside the playable area, drawn with the soft edge, keeps its
- *    height). Refreshed GPU_LIGHT_OCC_ROWS rows a frame (the whole map in 64 frames), and
- *    whole on the first frame or when the frame counter went back (a new game).
+ *  - Ground: the cell's height (Height x LEVEL_LEPTON_H). The whole map is read on the first
+ *    frame of a match or of a loaded game; after that GPU_LIGHT_OCC_ROWS rows
+ *    a frame (the whole map in 64 frames) are refreshed, and a cell under shroud keeps the height
+ *    it had, so a change out of sight does not show.
  *  - Structures: each one that is drawn and visible (not in limbo, not cloaked or cloaking, not
  *    under shroud or fog) raises its foundation cells to its top: ground + 200 x art Height=
  *    (the height BuildingTypeClass uses for its own 3D size), walls 120. Last frame's raised cells
@@ -1903,6 +2055,8 @@ static int Gpu_Light_Wall_Art_Height(int slot, ShapeSet const * shape, int centr
 	return leptons;
 }
 
+static unsigned _OccluderGeneration = 0;		// Bumped by each new Tactical (a new match or a load): the occluders are read whole again.
+
 static void Gpu_Light_Update_Occluders(void)
 {
 	FrameProf::Scope prof_occ(FrameProf::S_Light_Occ);
@@ -1920,6 +2074,7 @@ static void Gpu_Light_Update_Occluders(void)
 	static long _last_frame = -1;
 	static ScenarioClass const * _last_scen = NULL;
 	static Rect _last_map_rect;
+	static unsigned _last_generation = 0;
 	int const W = GPU_LIGHT_OCC_W;
 	int const H = GPU_LIGHT_OCC_H;
 	uint16_t * occ = GpuLight_Occluders();
@@ -1928,7 +2083,13 @@ static void Gpu_Light_Update_Occluders(void)
 	uint16_t * occ_low = GpuLight_Low_Occluders();
 	if (occ == NULL || occ_tower == NULL || occ_ground == NULL || occ_low == NULL) return;
 
-	bool const full = _ground.empty() || static_cast<long>(Frame) < _last_frame || Scen != _last_scen || Map.MapRect != _last_map_rect;
+	bool const full = _ground.empty() || static_cast<long>(Frame) < _last_frame || Scen != _last_scen || Map.MapRect != _last_map_rect
+		|| _OccluderGeneration != _last_generation;
+	if (full && Viewdiag_Occluder_Log()) {
+		DebugString("[OCCLUDER] frame=%d full scan: first=%d frame_back=%d scenario=%d map_rect=%d generation=%d\n", (int)Frame, _ground.empty() ? 1 : 0,
+			static_cast<long>(Frame) < _last_frame ? 1 : 0, Scen != _last_scen ? 1 : 0, Map.MapRect != _last_map_rect ? 1 : 0, _OccluderGeneration != _last_generation ? 1 : 0);
+	}
+	_last_generation = _OccluderGeneration;
 	_last_frame = static_cast<long>(Frame);
 	_last_scen = Scen;
 	_last_map_rect = Map.MapRect;
@@ -1993,12 +2154,20 @@ static void Gpu_Light_Update_Occluders(void)
 					_bridge_cells.push_back(idx);
 					_bridge_top.push_back(0);
 				}
-				// Static terrain/cliff heights are always populated for valid radar cells regardless of shroud so
-				// cliff AO and cliff sun shadows never pop in on reveal. Player wall overlays stay shroud-gated.
-				if (Map.In_Radar(c)) {
-					g = encode(static_cast<int>(cell.Height) * LEVEL_LEPTON_H);
-				}
+				// The full scan takes every radar cell's height whatever the shroud, so cliff AO and cliff sun
+				// shadows never pop in on reveal; the live rows keep a shrouded cell's stored height, so ground
+				// lowered or raised out of sight (craters, collapsed cliffs) shows nothing until it is seen.
 				bool const outside = soft && Map.In_Radar(c) && !Map.In_Local_Radar(c, false) && !Map.In_Local_Radar(c, true);
+				if (Map.In_Radar(c)) {
+					if (!full && !outside && Map.Is_Shrouded_Apparent(cell.Cell_Coord())) {
+						g = _ground[size_t(idx)];
+					} else {
+						g = encode(static_cast<int>(cell.Height) * LEVEL_LEPTON_H);
+					}
+					if (!full && g != _ground[size_t(idx)] && Viewdiag_Occluder_Log()) {
+						DebugString("[OCCLUDER] frame=%d cell %d,%d level %d sent: outside=%d shrouded=%d\n", (int)Frame, x, y, (int)cell.Height, outside ? 1 : 0, Map.Is_Shrouded_Apparent(cell.Cell_Coord()) ? 1 : 0);
+					}
+				}
 				if ((outside || !Map.Is_Shrouded_Apparent(cell.Cell_Coord()))
 					&& cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay]->IsWall) {
 					ShapeSet const * const wall_art = static_cast<ShapeSet const *>(OverlayTypes[cell.Overlay]->Get_Image_Data());
@@ -2128,6 +2297,9 @@ static void Gpu_Light_Update_Occluders(void)
 	}
 	if (gx0 < gx1 && gy0 < gy1) {
 		GpuTerrain_Sun_Ground_Changed(gx0, gy0, gx1, gy1);
+		if (Viewdiag_Occluder_Log()) {
+			DebugString("[OCCLUDER] frame=%d full=%d ground heights sent for cells %d,%d..%d,%d\n", (int)Frame, full ? 1 : 0, gx0, gy0, gx1 - 1, gy1 - 1);
+		}
 	}
 
 	// Decks of elevated spans: map-start bridges are populated on full scan regardless of shroud (zero reveal pop-in),
@@ -2570,6 +2742,21 @@ static bool Gpu_Sun_Shade_Begin_Level(Coord const & at, int height_levels)
 }
 
 
+/// The share of its colour the ground loses to the sun shadow at map point (cx, cy) in cells and height z in leptons, as the
+/// terrain pass darkens it there; 0 while the sun shadows are off (tunnelroofgpu.cpp).
+float Gpu_Sun_Ground_Deficit(float cx, float cy, float z_leptons)
+{
+	if (!_SunShadow.On) {
+		return 0.0f;
+	}
+	SunShadow::Fine fine;
+	if (!GpuTerrain_Sun_Fine(fine)) {
+		return 0.0f;
+	}
+	return _SunShadow.Dark * SunShadow::Ground_Cover(fine, cx, cy, z_leptons, _SunShadow);
+}
+
+
 /// <summary>
 /// Sets the sprite pass's per-object light for one unit, infantryman or aircraft: every WORLD
 /// light (and last frame's Tiberium lights) at a point a little above its centre, combined as
@@ -2601,12 +2788,20 @@ static void Gpu_Light_Object(ObjectClass * obj, Coord const & drawn)
 	float dir_sum[3] = { 0.0f, 0.0f, 0.0f };	// Direction-aware light: weighted directions to the lights.
 	float dir_total = 0.0f;
 
+	float diffuse_mul[3] = { 1.0f, 1.0f, 1.0f };		// Alpha images' light (GPU_LIGHT_DIFFUSE): a factor after the other lights.
+
 	auto apply = [&](GpuWorldLight const & l, void const * owner, int index) {
-		float const span = std::max(l.Reach, 1.0f);
+		bool const diffuse = (l.Flags & GPU_LIGHT_DIFFUSE) != 0;
+		float const span = std::max(l.Reach, 1.0f) * (diffuse ? 2.0f : 1.0f);	// A diffuse light is read on its plane, up to a reach away from the object's screen point.
 		if (std::fabs(x - l.X) >= span || std::fabs(y - l.Y) >= span) return;
 		float const w = Gpu_Light_Weight(l, x, y, z);
 		bool tested = false;
-		if (w > 0.0f) {
+		if (w > 0.0f && diffuse) {
+			// As the alpha image did: a multiply of the light the object has, cast by nothing, blocked by nothing.
+			diffuse_mul[0] *= 1.0f + GPU_LIGHT_OBJECT_GAIN * l.R * w;
+			diffuse_mul[1] *= 1.0f + GPU_LIGHT_OBJECT_GAIN * l.G * w;
+			diffuse_mul[2] *= 1.0f + GPU_LIGHT_OBJECT_GAIN * l.B * w;
+		} else if (w > 0.0f) {
 			if (l.Kind != GPU_LIGHT_POOL && Gpu_Light_Blocked(l.X, l.Y, x, y, owner, l.Kind == GPU_LIGHT_DISC)) return;
 			tested = true;
 			{
@@ -2704,10 +2899,11 @@ static void Gpu_Light_Object(ObjectClass * obj, Coord const & drawn)
 	float lamp_tint[3];
 	IonStormClass::Render_Night_Tint(lamp_tint);
 	auto lamp_gain = [&](int ch) { return std::max(lamp_room * lamp_tint[ch] - 1.0f, 0.0f) * std::min(1.0f - keep_lamp[ch], GpuLightLook::LAMP_LIFT_MAX); };
-	GpuSprite_Set_Object_Light(true,
-		GPU_LIGHT_OBJECT_GAIN * (1.0f - keep[0]) + lamp_gain(0),
-		GPU_LIGHT_OBJECT_GAIN * (1.0f - keep[1]) + lamp_gain(1),
-		GPU_LIGHT_OBJECT_GAIN * (1.0f - keep[2]) + lamp_gain(2));
+	auto object_gain = [&](int ch) {
+		float const g = GPU_LIGHT_OBJECT_GAIN * (1.0f - keep[ch]) + lamp_gain(ch);
+		return (1.0f + g) * diffuse_mul[ch] - 1.0f;		// The colour is multiplied by 1 + gain.
+	};
+	GpuSprite_Set_Object_Light(true, object_gain(0), object_gain(1), object_gain(2));
 
 	/*
 	 * Direction-aware light on vehicles (docs/gpu_lighting.md section 17): the lights' main
@@ -3124,6 +3320,7 @@ Tactical::Tactical(void) :
 {
 	VisualModeBannerText[0] = '\0';
 	ScreenText[0] = '\0';
+	_OccluderGeneration++;
 
 	CoordToPixelMatrix.Make_Identity();
 	CoordToPixelMatrix.Rotate_X(RAD_60);
@@ -4615,6 +4812,47 @@ static float Soften_Smooth_Ambient(float ambient)
 }
 
 
+/*
+ * Sky clouds (skyclouds.h): the high see-through layer over the GPU world view, on the game clock and the weather
+ * director's wind, with the option, the hour and the weather setting its strength. Render-only.
+ */
+static void Render_Sky_Clouds(int tac_x, int tac_y, float wind_east, float wind_north, float weather_k)
+{
+	SkyClouds::Look look;
+	float uv[6] = {};
+	if (Options.SkyClouds > 0 && GpuTerrain_World_View_Active()) {
+		DaylightLookType day;
+		IonStormClass::Render_Daylight_Look(day);
+		SkyClouds::Inputs in;
+		in.Level = Options.SkyClouds;
+		in.Night = day.Moon;
+		for (int c = 0; c < 3; c++) {
+			in.Sun[c] = day.Sun[c];
+		}
+		in.SunStrength = day.SunStrength;
+		in.Cover = IonStormClass::Render_Cloud_Cover();
+		in.Precip = static_cast<float>(std::clamp(IonStormClass::Weather_Precip_Level(), 0, 1024)) / 1024.0f;
+		in.Dust = IonStormClass::Render_Dust_Level();
+		in.Ion = std::min(IonStormClass::Render_Ion_Storm(), 1.0f);
+		in.Fog = day.Fog;
+		in.Mutated = IonStormClass::Render_Is_Mutated();
+		in.Zoom = Camera_Zoom();
+		in.Gain = weather_k;
+		look = SkyClouds::Evaluate(in);
+
+		// The zoom growth is taken about the middle of the part shown, in view pixels from the view's top left.
+		float sx = 0.0f, sy = 0.0f, sw = 0.0f, sh = 0.0f;
+		Camera_Zoom_Shown(sx, sy, sw, sh);
+		double const cx = (in.Zoom > 1.0f) ? static_cast<double>(sx - TacticalRect.X) + 0.5 * sw : 0.5 * TacticalRect.Width;
+		double const cy = (in.Zoom > 1.0f) ? static_cast<double>(sy - TacticalRect.Y) + 0.5 * sh : 0.5 * TacticalRect.Height;
+		SkyClouds::Layer_Uv(static_cast<double>(tac_x), static_cast<double>(tac_y), RenderInterp::Game_Seconds(),
+			wind_east, wind_north, in.Zoom, cx, cy, uv);
+	}
+	Video_Set_Sky_Clouds(TacticalRect.X, TacticalRect.Y, TacticalRect.Width, TacticalRect.Height,
+		look.Alpha > 0.0f ? uv : nullptr, look.Alpha, look.Rgb);
+}
+
+
 /// <summary>
 /// Renders the tactical map for one display pass.
 /// A frame is assembled from several passes. The pan pass scrolls the cached surfaces, the
@@ -5286,6 +5524,8 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 				std::vector<GpuWorldLight> lamp_lights_frame;
 				struct LampCand { GpuWorldLight L; float Rank; bool Blink; float Key; };
 				std::vector<LampCand> lamp_lights_bld;
+				std::vector<GpuWorldLight> own_lights_bld;		// The building's lamps on its own body (ownbodylight.h).
+				std::vector<OwnBodyLight::Candidate> own_rank;
 				int lamp_budget = GPU_LIGHT_MAX * 3 / 4 - GpuLight_Count(GPU_LIGHT_WORLD);
 				// Bench aid ([Benchmark] LampDebug / LampMarks, viewdiag.h): every lamp site and what became of it is logged for the shot frames.
 				bool const lamp_dbg = Viewdiag_Lamp_Debug();
@@ -5294,6 +5534,49 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 				float dbg_shown[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 				if (lamp_dbg) Camera_Zoom_Shown(dbg_shown[0], dbg_shown[1], dbg_shown[2], dbg_shown[3]);
 				if (lamp_dbg) DebugString("[LAMPDBG_FRAME] frame=%d night=%.2f lamp_night=%.2f gpu_lights=%d BuildingNightLights=%d lamp_budget=%d world_lights_so_far=%d glow_lamp_room=%d dev_lights=%.2f dev_building_lamps=%.2f ground_count=%d tactical_rect=%d,%d,%d,%d tac_pixel=%d,%d zoom=%.2f shown=%.1f,%.1f,%.1f,%.1f\n", (int)Frame, night, lamp_night, _GpuLights ? 1 : 0, Options.BuildingNightLights ? 1 : 0, lamp_budget, GpuLight_Count(GPU_LIGHT_WORLD), glow_lamp_room ? 1 : 0, Dev_Look(DEVLOOK_LIGHTS), Dev_Look(DEVLOOK_BUILDING_LAMPS), ground_count, TacticalRect.X, TacticalRect.Y, TacticalRect.Width, TacticalRect.Height, (int)TacPixelX, (int)TacPixelY, Camera_Zoom(), dbg_shown[0], dbg_shown[1], dbg_shown[2], dbg_shown[3]);
+
+				/*
+				 * Alpha images drawn as light (alphalight.h; gputerrain.cpp leaves them out of the alpha buffer under the same
+				 * test, Gpu_Alpha_Image_Is_Light): one GPU_LIGHT_DIFFUSE point light per image, at its owner's centre, with the
+				 * image's own lift at the centre, its cone and its rim, faded out over AlphaLight::EDGE_SHARE of the rim radius
+				 * centred on the old rim. Neutral, at every hour as the image was; by day it gives what the image gave through
+				 * the terrain's remap (AlphaLight::Day_Share here, the shoulder in fs_worldlight.sc).
+				 */
+				if (_GpuLights) {
+					float const zpx = Gpu_Light_ZPix();
+					for (int ai = 0; ai < AlphaShapes.Count(); ai++) {
+						AlphaShapeClass const * ashp = AlphaShapes[ai];
+						if (ashp == NULL || ashp->IsToDelete || ashp->Owner == NULL || !Gpu_Alpha_Image_Is_Light(ashp)) continue;
+						AlphaLight::Profile const & ap = Alpha_Light_Profile(Alpha_Image_Of(ashp));
+						Coord const c = ashp->Owner->Center_Coord();
+						float const edge = ap.RimLeptons * AlphaLight::EDGE_SHARE;
+						float const reach = AlphaLight::Reach(ap);
+						int const shade = Map.In_Radar(c.As_Cell()) ? GpuTerrain_Cell_Shade(Map[c.As_Cell()]) : 127;
+						float const day = AlphaLight::Day_Share(shade, ap.Lift);
+						GpuWorldLight dl;
+						dl.Kind = GPU_LIGHT_POINT;
+						dl.Flags = GPU_LIGHT_DIFFUSE;
+						dl.X = static_cast<float>(c.X);
+						dl.Y = static_cast<float>(c.Y);
+						dl.Z = static_cast<float>(c.Z);
+						dl.Reach = reach;
+						dl.KZ = 1.0f;
+						dl.R = dl.G = dl.B = std::min(1.0f, 0.5f * ap.Lift * day);
+						dl.ShadowZ = dl.Z + ((zpx > 0.0f) ? GpuLightLook::PANEL_ROWS / zpx : 140.0f);	// The head: the direction surfaces are lit from.
+						dl.DiffuseRim = ap.RimLeptons / reach;
+						dl.DiffuseEdge = 0.5f * edge / reach;
+						dl.DiffuseCone = ap.Cone;
+						dl.DiffuseShade = static_cast<float>(shade) / 127.0f;
+						float const dsx = (dl.X - dl.Y) * (24.0f / 256.0f) - static_cast<float>(TacPixelX);
+						float const dsy = (dl.X + dl.Y) * (12.0f / 256.0f) - static_cast<float>(TacPixelY) - dl.Z * zpx;
+						float const margin = reach * (33.94f / static_cast<float>(CELL_LEPTON)) + 256.0f;
+						if (dsx >= -margin && dsy >= -margin && dsx <= static_cast<float>(TacticalRect.Width) + margin && dsy <= static_cast<float>(TacticalRect.Height) + margin) {
+							Gpu_Light_Add_World(dl, ashp->Owner);
+							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d alpha-light owner=%s at=%d,%d,%d lift=%.3f day=%.3f shade=%d rim=%.0f reach=%.0f cone=%.3f edge=%.0f\n", (int)Frame,
+								ashp->Owner->Class_Of() != NULL ? ashp->Owner->Class_Of()->Name() : "?", c.X, c.Y, c.Z, ap.Lift, day, shade, ap.RimLeptons, reach, ap.Cone, edge);
+						}
+					}
+				}
 
 				for (int bi = 0; bi < Buildings.Count(); bi++) {
 					BuildingClass * b = Buildings[bi];
@@ -5502,6 +5785,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 					int const own_x1 = corner.X + b->Class->Width() * CELL_LEPTON;
 					int const own_y1 = corner.Y + b->Class->Height() * CELL_LEPTON;
 					lamp_lights_bld.clear();
+					own_lights_bld.clear();
 					/*
 					 * kind: LAMP_BODY a body or glow lamp (flare and light); LAMP_PULSE a status dot (flare only, faint
 					 * bloom); LAMP_ANIM_FLARE an animation lamp's flare as drawn; LAMP_ANIM_LIGHT an animation's light
@@ -5658,12 +5942,38 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 								 * choice after its lamps are all gathered.
 								 */
 								float const zpx = Gpu_Light_ZPix();
+								/*
+								 * The lamp on its own body (ownbodylight.h): animation lights (beacons, tower and antenna lamps,
+								 * the refinery's top lights), the Nod factory vents and the post panels. Window lamps light their
+								 * body through its key light already.
+								 */
+								if ((kind == LAMP_ANIM_LIGHT || (kind == LAMP_BODY && (vent || post_panels))) && zpx > 0.0f) {
+									float const own_day = blinker ? 0.2f + 0.8f * lamp_night : 1.0f;
+									float const og = ((blinker || vent) ? LAMP_GAIN_BLINK : LAMP_GAIN) * strength * lamp_look * own_day * OwnBodyLight::SHARE;
+									GpuWorldLight ob;
+									ob.Kind = GPU_LIGHT_POINT;
+									ob.Flags = GPU_LIGHT_LAMP | GPU_LIGHT_OWN_BODY | GPU_LIGHT_NOT_UNITS;
+									ob.Z = static_cast<float>(corner.Z);
+									OwnBodyLight::Place_At_Pixel(flare.X + 0.5f, flare.Y + 0.5f, static_cast<float>(TacPixelX), static_cast<float>(TacPixelY), ob.Z, zpx, ob.X, ob.Y);
+									ob.Reach = OwnBodyLight::LAMP_REACH;
+									ob.KZ = 0.5f;		// Only its screen circle lights anything; this bins rows enough for it.
+									ob.ShadowZ = ob.Z;
+									ob.R = std::min(1.0f, lamp.Red * og);
+									ob.G = std::min(1.0f, lamp.Green * og);
+									ob.B = std::min(1.0f, lamp.Blue * og);
+									OwnBodyLight::Building_Key(static_cast<float>(corner.X), static_cast<float>(corner.Y), wl, hl, ob.ScreenX, ob.ScreenY);
+									if (std::max({ ob.R, ob.G, ob.B }) * 255.0f >= 2.0f) {
+										own_lights_bld.push_back(ob);
+									}
+								}
 								if (vent) {
 									dbg_light = -5;	// The Nod factory's roof vents glow where they are: the lamp light is placed on the footprint's front face, which put their light on the ground before the door side and across one end of the pad, cut by the building's own body.
 								} else if (post_panels) {
 									dbg_light = -5;	// Light posts cast hooded GPU_LIGHT_PANEL downlights from their heads; throw head flares only here.
 								} else if (kind != LAMP_BODY && kind != LAMP_PULSE && Structure_Anim_Has_No_Ground_Light(lamp_src)) {
 									dbg_light = -5;	// The refinery's top lights throw no ground light (structlight_overrides.h).
+								} else if (kind != LAMP_BODY && kind != LAMP_ANIM_LIGHT && Structure_Anim_Ground_Light_Share(lamp_src) < 1.0f) {
+									dbg_light = -5;	// A listed animation's ground light is its one steady light, thrown after its flares.
 								} else if (base_strength >= LAMP_MIN_STRENGTH && zpx > 0.0f) {
 									float const fx0 = static_cast<float>(corner.X);
 									float const fy0 = static_cast<float>(corner.Y);
@@ -5687,6 +5997,11 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 									// A blinker keeps only a fifth of its light by day, so a beacon does not tint the ground in sunlight.
 									float const day_share = blinker ? 0.2f + 0.8f * lamp_night : 1.0f;
 									float gain = ((blinker || vent) ? LAMP_GAIN_BLINK : LAMP_GAIN) * strength * lamp_look * day_share;
+									float ground_share = Structure_Anim_Ground_Light_Share(lamp_src);
+									if (ground_share < 1.0f && Viewdiag_Anim_Ground_Share() >= 0.0f) {
+										ground_share = Viewdiag_Anim_Ground_Share();
+									}
+									gain *= ground_share;
 									GpuWorldLight ll;
 									ll.Kind = GPU_LIGHT_POINT;
 									ll.Flags = GPU_LIGHT_SHADOW | GPU_LIGHT_LAMP;
@@ -5866,6 +6181,10 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d anim=%s SKIPPED: glint on a turning surface, not a light\n", (int)Frame, b->Class->IniName, bid, lamp_src);
 							continue;
 						}
+						if (Structure_Anim_Is_Flag(anim->Class->IniName)) {
+							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d anim=%s SKIPPED: flag or banner, not a light\n", (int)Frame, b->Class->IniName, bid, lamp_src);
+							continue;
+						}
 						std::vector<StructureLamp> const & alamps = Structure_Lamps(ashape, aframe, true, aglow, loop0, loop1);
 						Point2D apx;
 						Coord_To_Pixel(anim->Render_Coord(), apx);
@@ -5905,9 +6224,32 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 								throw_lamp(lamp, ox + static_cast<float>(lamp.DX), oy + static_cast<float>(lamp.DY), flare_kind, 1.0f);
 							}
 						}
-						if (aclass.Kind == STRUCTURE_ANIM_PULSE) continue;
+						bool const steady = Structure_Anim_Ground_Light_Share(lamp_src) < 1.0f;
+						if (aclass.Kind == STRUCTURE_ANIM_PULSE && !steady) continue;
 						float mod = 1.0f;
-						if (aclass.Kind == STRUCTURE_ANIM_BLINK) {
+						float steady_rgb[3] = { 0.0f, 0.0f, 0.0f };
+						if (steady) {
+							// A listed animation lights the ground with one steady light in its lamps' colour, as strong as all of them lit at once (throw_lamp applies the share).
+							float sum = 0.0f;
+							if (asites != NULL && asites->Fixed) {
+								size_t const nsites = asites->Sites.size();
+								for (size_t si = 0; si < nsites; si++) {
+									unsigned short most = 0;
+									for (int f = 0; f < asites->Frames; f++) {
+										most = std::max(most, asites->Lit[size_t(f) * nsites + si]);
+									}
+									if (most > 0) {
+										float const w = std::clamp(0.6f + static_cast<float>(most) / 30.0f, 0.6f, 1.0f);
+										sum += w;
+										steady_rgb[0] += asites->Sites[si].Red * w;
+										steady_rgb[1] += asites->Sites[si].Green * w;
+										steady_rgb[2] += asites->Sites[si].Blue * w;
+									}
+								}
+							}
+							float const own = std::clamp(0.6f + static_cast<float>(aclass.MaxPixels) / 30.0f, 0.6f, 1.0f);
+							mod = (sum > 0.0f) ? sum / own : 1.0f;
+						} else if (aclass.Kind == STRUCTURE_ANIM_BLINK) {
 							auto blink = _LampBlink.find(anim);
 							float const lit = alamps.empty() ? 0.0f : 1.0f;
 							if (blink == _LampBlink.end()) blink = _LampBlink.emplace(anim, BlinkState{ lit, light_fade_gen }).first;
@@ -5921,7 +6263,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 							mod = (frame_pixels == 0) ? 0.0f : GpuLightLook::LAMP_CHASE_LOW + (1.0f - GpuLightLook::LAMP_CHASE_LOW) * std::min(share, 1.0f);	// Dark between pulses: a frame that lights nothing throws no pool.
 						}
 						// Reduce flashes holds the light a blinker throws on its surroundings at a steady middle level; the lamp itself still blinks with the art.
-						if (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED) {
+						if (!steady && AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED) {
 							float const low = (aclass.Kind == STRUCTURE_ANIM_BLINK) ? GpuLightLook::LAMP_BLINK_LOW : GpuLightLook::LAMP_CHASE_LOW;
 							mod = 0.5f * (low + 1.0f);
 						}
@@ -5934,6 +6276,12 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 						mean.Weight = aclass.Weight;
 						mean.Pixels = aclass.MaxPixels;
 						mean.House = aclass.House;
+						if (steady_rgb[0] + steady_rgb[1] + steady_rgb[2] > 0.0f) {
+							float const top = std::max({ steady_rgb[0], steady_rgb[1], steady_rgb[2] });
+							mean.Red = steady_rgb[0] / top;
+							mean.Green = steady_rgb[1] / top;
+							mean.Blue = steady_rgb[2] / top;
+						}
 						throw_lamp(mean, ox + aclass.DX, oy + aclass.DY, LAMP_ANIM_LIGHT, mod);
 					}
 
@@ -6016,6 +6364,26 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 								lamp_lights_frame.push_back(key_share);
 							}
 						}
+					}
+					// Its lamps on its own body, the strongest few; units and the ground never take them.
+					if (!own_lights_bld.empty()) {
+						own_rank.clear();
+						for (size_t oi = 0; oi < own_lights_bld.size(); oi++) {
+							GpuWorldLight const & o = own_lights_bld[oi];
+							OwnBodyLight::Candidate c;
+							c.Strength = std::max({ o.R, o.G, o.B });
+							c.ViewX = o.X - o.Y;
+							c.ViewY = o.X + o.Y;
+							c.Index = static_cast<int>(oi);
+							own_rank.push_back(c);
+						}
+						OwnBodyLight::Keep_Strongest(own_rank, OwnBodyLight::PER_BUILDING);
+						for (OwnBodyLight::Candidate const & c : own_rank) {
+							if (lamp_budget <= 0) break;
+							GpuLight_Add(GPU_LIGHT_WORLD, own_lights_bld[static_cast<size_t>(c.Index)]);
+							lamp_budget--;
+						}
+						if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d own body lights kept=%d of %d\n", (int)Frame, b->Class->IniName, bid, (int)own_rank.size(), (int)own_lights_bld.size());
 					}
 				}
 
@@ -6598,7 +6966,8 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 						|| loco_id == CLSID_JumpjetLocomotion || loco_id == CLSID_LevitateLocomotion;
 					bool const sprite_art = !infantry && !static_cast<UnitClass const *>(obj)->Class->IsVoxel;
 					bool const non_vehicle = !infantry && static_cast<UnitClass const *>(obj)->Class->IsNonVehicle;
-					if (tail_level > 0.0f && UnitLamps::Has_Taillights((def->Flags & VLF_NO_TAIL) != 0, infantry, legged, sprite_art, non_vehicle)) {
+					bool const hover = loco_id == CLSID_HoverLocomotion;
+					if (tail_level > 0.0f && UnitLamps::Has_Taillights((def->Flags & VLF_NO_TAIL) != 0, infantry, legged, sprite_art, non_vehicle, hover)) {
 						float const on = held_up ? 1.0f : (0.20f + 0.30f * beam);
 						float const s = tail_level * on * def->Strength;
 						Coord const rear = Move_Coord(center, back, def->TailBack);
@@ -6633,6 +7002,15 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 						VehicleLightDef const * def = find_def(a->Class, a->Class->Name());
 						if (def == NULL || (def->Flags & VLF_AIRCRAFT) == 0) continue;
 
+						LightTrack & air_track = _LightTracks[a];
+						air_track.Seen = now;
+						bool const air_unloading = a->Get_Mission() == MISSION_UNLOAD && a->Cargo.Is_Something_Attached();
+						if (UnitActivity::Aircraft_Lights_Needed(a->HeightAGL > 0, UnitActivity::Under_Way(a) || a->Locomotion->Is_Moving(), UnitActivity::Held_Up(a), air_unloading)) {
+							air_track.Active = now;
+						}
+						float const air_lit = UnitActivity::Level(now - air_track.Active);
+						if (air_lit <= 0.0f) continue;
+
 						Coord air_pos = a->Center_Coord();
 						unsigned short raw_facing = static_cast<unsigned short>(a->SecondaryFacing.Current().As_Int());
 						RenderInterp::Lerp(a, air_pos, nullptr, &raw_facing);
@@ -6647,7 +7025,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 						int const agl = std::max(0, air_pos.Z - ground_z);
 						float const agl_norm = std::clamp(static_cast<float>(agl) / 640.0f, 0.0f, 1.0f);
 						float const wash_atten = (1.0f - agl_norm) * (1.0f - agl_norm);
-						float const air_night = 0.25f + 0.75f * head_level;
+						float const air_night = (0.25f + 0.75f * head_level) * air_lit;
 						if (wash_atten > 0.02f) {
 							Coord wash_at = Move_Coord(air_pos, aim, static_cast<int>(static_cast<float>(def->Pool1Dist) * (0.35f + 0.65f * (1.0f - agl_norm))));
 							wash_at.Z = light_ground_z(wash_at, a->IsOnBridge);
@@ -6687,7 +7065,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 							};
 							add_nav_flare(Move_Coord(air_pos, left, def->HeadHalf), 1.0f, 0.14f, 0.10f, 0.62f * air_night * wing_pulse, 2.5f, 0);
 							add_nav_flare(Move_Coord(air_pos, right, def->HeadHalf), 0.18f, 1.0f, 0.28f, 0.62f * air_night * wing_pulse, 2.5f, 0);
-							add_nav_flare(Move_Coord(air_pos, back, def->TailBack), 1.0f, 0.85f, 0.80f, 0.85f * tail_strobe * (0.45f + 0.55f * night), 3.5f, GPU_LIGHT_STREAK);
+							add_nav_flare(Move_Coord(air_pos, back, def->TailBack), 1.0f, 0.85f, 0.80f, 0.85f * tail_strobe * (0.45f + 0.55f * night) * air_lit, 3.5f, GPU_LIGHT_STREAK);
 							float const land_level = 1.0f - std::clamp(static_cast<float>(agl) / 520.0f, 0.0f, 1.0f);
 							add_nav_flare(Move_Coord(air_pos, aim, def->HeadFwd), 1.0f, 0.94f, 0.76f, 0.55f * air_night * land_level, 2.5f, 0);
 						}
@@ -7857,6 +8235,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			Video_Set_Cloud_Overlay(TacticalRect.X, TacticalRect.Y, TacticalRect.Width, TacticalRect.Height,
 				cloud_uv, IonStormClass::Render_Cloud_Shadow() * weather_k,
 				dust_uv, std::min(std::max(IonStormClass::Render_Dust_Level(), wind_storm * 0.30f) * weather_k, 1.0f));
+			Render_Sky_Clouds(TacPixelX, TacPixelY, wind_east, wind_north, weather_k);
 		}
 
 		/*
@@ -7953,6 +8332,10 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			GpuSurfaceWeather const surface = Gpu_Surface_Weather();
 			view.PaveWet = surface.Wet;
 			view.PaveRain = surface.Rain;
+			// Dew and dust of the atmosphere options on open ground (Modern HD frames, like the pavement's).
+			if (view.Water) {
+				IonStormClass::Render_Ground_Film(view.FilmDew, view.FilmDust);
+			}
 			// Layered water, waterfalls, puddles and mist (docs/gpu_water_stealth.md section 3):
 			// the director's state as it is now, read-only. The wind (east, north) is the ground
 			// direction (east, -north) in screen axes, as the cloud layers take it.
@@ -10117,7 +10500,7 @@ static void Ui_Scope_Object(ObjectClass * object, Point2D const & pixel)
 	// The Accessibility page's Health bars row: every visible object draws a bar (TechnoClass::Draw_Post_Render).
 	decorated = decorated || (AccessOptions.HealthBars == ACCESS_BARS_ALL && techno->HeightAGL >= -4);
 	if (!decorated && PlayerPtr != NULL && techno->House != NULL && techno->House->Shares_View_With(PlayerPtr)) {
-		decorated = techno->Veterancy.Is_Veteran() || techno->Veterancy.Is_Elite() || techno->Veterancy.Is_Dumbass()
+		decorated = techno->Veterancy.Is_Veteran() || techno->Veterancy.Is_Elite()
 			|| (object->RTTI == RTTI_INFANTRY && (techno->Strength < (int)techno->TClass->MaxStrength || techno->Combat_Damage() < 0))
 			|| ((object->RTTI == RTTI_UNIT || object->RTTI == RTTI_AIRCRAFT) && (Options.DamagedHealthBars || AccessOptions.HealthBars >= ACCESS_BARS_DAMAGED)
 				&& techno->Strength > 0 && techno->Strength * 100 < (int)techno->TClass->MaxStrength * 95 && techno->HeightAGL >= -4)
@@ -10205,7 +10588,7 @@ static bool Techno_Needs_Post_Render(TechnoClass const * techno, int height_agl)
 			}
 		}
 	}
-	if (techno->Veterancy.Is_Veteran() || techno->Veterancy.Is_Elite() || techno->Veterancy.Is_Dumbass()) {
+	if (techno->Veterancy.Is_Veteran() || techno->Veterancy.Is_Elite()) {
 		return true;
 	}
 	if (rtti == RTTI_UNIT && techno->TClass != NULL && techno->TClass->PipScale == PIPSCALE_TIBERIUM
@@ -10598,7 +10981,8 @@ void Tactical::Draw_Objects(bool forced)
 						bool const is_tuntop = (aname != NULL) && (_stricmp(aname, "TUNTOP01") == 0 || _stricmp(aname, "TUNTOP02") == 0
 							|| _stricmp(aname, "TUNTOP03") == 0 || _stricmp(aname, "TUNTOP04") == 0);
 						int const shade_lvl = is_tuntop ? static_cast<int>(Map[ac].Height) : (static_cast<int>(Map[ac].Height) - 2);
-						sun_shade = Gpu_Sun_Shade_Begin_Level(ac_coord, shade_lvl);
+						// A roof lit per pixel takes the shadow of the ground under each of its pixels instead (tunnelroofgpu.h).
+						sun_shade = !(is_tuntop && TunnelRoofGpu_Per_Pixel()) && Gpu_Sun_Shade_Begin_Level(ac_coord, shade_lvl);
 					}
 				}
 				int const vd_before = Viewdiag_Records();
@@ -10719,15 +11103,20 @@ void Tactical::Draw_Objects(bool forced)
 							stealth_fx = Stealth_Fx_Begin(*LogicalSurface, Intersect(area, TacticalRect), stealth_snap);
 						}
 					}
+					if (rtti == RTTI_AIRCRAFT) {
+						AircraftClass::Clear_Drawn_Lift();
+					}
 					if (!gpu_underground) {
 						bool const weathering = Gpu_Weathering_Begin(obj);	// Temporary weathering: vehicles and aircraft (render only).
 						bool const outline = Hidden_Outline_Begin(obj);		// Show hidden objects: outline where covered.
 						bool const damage = DamageFX::Begin(obj);			// Damage marks and wounding (render only).
+						bool const waterline = Gpu_Waterline_Begin(obj, smoothed ? draw_coord : sim_coord);
 						int const vd_before = Viewdiag_Records();
 						bool const vd_ret = obj->Render(TacticalRect, forced, false);
 						Viewdiag_Event(obj, "DO:mobile_ret", vd_ret ? 1 : 0);
 						Viewdiag_Describe(obj, "DOm", vd_before);
 						Viewdiag_Event(obj, "DO:mobile_recs", Viewdiag_Records() - vd_before);
+						Gpu_Waterline_End(waterline);
 						DamageFX::End(damage);
 						Hidden_Outline_End(outline);
 						Gpu_Weathering_End(weathering);
@@ -10761,9 +11150,13 @@ void Tactical::Draw_Objects(bool forced)
 						TechnoClass const * tech = static_cast<TechnoClass const *>(obj);
 						if (!(GpuSprite_Skip_Cpu && Hidden_In_Tube(obj) && !Hidden_Tube_Visible(tech))
 							&& Techno_Needs_Post_Render(tech, height_agl)) {
+							Point2D post = pixel;
+							if (rtti == RTTI_AIRCRAFT) {
+								post.Y -= static_cast<AircraftClass const *>(obj)->Drawn_Lift();	// Box and bars follow a lifted body (airclear.h).
+							}
 							Video_Ui_Scope_Open();
-							Ui_Scope_Object(obj, pixel);
-							obj->Draw_Post_Render(pixel, TacticalRect);	// An enemy in a tunnel gets no box or bar.
+							Ui_Scope_Object(obj, post);
+							obj->Draw_Post_Render(post, TacticalRect);	// An enemy in a tunnel gets no box or bar.
 							Video_Ui_Scope_Close();
 						}
 					}
@@ -11312,24 +11705,17 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
 	if (rect.Is_Valid()) {
 
 		// A drag box and select-all-in-view leave harvesters out when the sweep also holds another unit. The select-by-type
-		// sweep passes its own callback and keeps every harvester of the sought type.
-		bool skip_harvesters = false;
-		if (Options.BoxSelectSkipsHarvesters && (select_callback == NULL || select_callback == Bandbox_Selection_Callback)) {
-			bool harvesters = false;
-			bool others = false;
-			for (int index = 0; index < (int)SelectableObjects.size() && !others; index++) {
-				ObjectClass * obj = SelectableObjects[index].Object;
-				if (obj == NULL || !obj->IsActive || !rect.Is_Point_Within(SelectableObjects[index].Position - Point2D(TacPixelX, TacPixelY)) || !Is_Box_Selectable(obj)) {
-					continue;
-				}
-				if (Is_Harvester_Unit(obj)) {
-					harvesters = true;
-				} else {
-					others = true;
-				}
+		// sweep passes its own callback and keeps every harvester of the sought type. Whether the sweep holds another unit
+		// is decided over all of it first: deciding it while the objects were walked in draw order let every harvester
+		// through whenever another unit was drawn before the first harvester.
+		bool const box_rule = Options.BoxSelectSkipsHarvesters && (select_callback == NULL || select_callback == Bandbox_Selection_Callback);
+		bool const other_units = box_rule && GroupSelect::Sweep_Has_Other_Unit(SelectableObjects, [&](Selectable const & entry) {
+			ObjectClass const * obj = entry.Object;
+			if (obj == NULL || !obj->IsActive || !rect.Is_Point_Within(entry.Position - Point2D(TacPixelX, TacPixelY)) || !Is_Box_Selectable(obj)) {
+				return(GroupSelect::Kind::NOT_SELECTABLE);
 			}
-			skip_harvesters = GroupSelect::Skips_Harvester(true, harvesters, others);
-		}
+			return(Is_Harvester_Unit(obj) ? GroupSelect::Kind::HARVESTER : GroupSelect::Kind::OTHER_UNIT);
+		});
 
 		/*
 		 * Sweep through all selectable objects and select the ones within the
@@ -11353,7 +11739,7 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
 				continue;
 			}
 
-			if (skip_harvesters && Is_Harvester_Unit(obj)) {
+			if (GroupSelect::Skips_Harvester(box_rule, Is_Harvester_Unit(obj), other_units)) {
 				continue;
 			}
 

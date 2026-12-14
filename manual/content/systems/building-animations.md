@@ -99,6 +99,7 @@ keys:
   - SensorArray
   - UnitRepair
   - SiloDamage
+  - NukeSilo
   - FirestormWall
   - Surface
   - YSortAdjust
@@ -134,9 +135,9 @@ The table lists every slot with the assignment that names its animation and the 
 | Pre-production | [`PreProductionAnim=`](/keys/preproductionanim/) | Work is being set up on the structure |
 | Production | [`ProductionAnim=`](/keys/productionanim/) | The structure's work is in progress |
 | Turret | [`TurretAnim=`](/keys/turretanim/) | The structure comes online, or its charge-up begins |
-| Special one to three | [`SpecialAnim=`](/keys/specialanim/), [`SpecialAnimTwo=`](/keys/specialanimtwo/), [`SpecialAnimThree=`](/keys/specialanimthree/) | An event on a [`UnitRepair=yes`](/keys/unitrepair/), [`SiloDamage=yes`](/keys/silodamage/) or [`FirestormWall=yes`](/keys/firestormwall/) structure |
+| Special one to three | [`SpecialAnim=`](/keys/specialanim/), [`SpecialAnimTwo=`](/keys/specialanimtwo/), [`SpecialAnimThree=`](/keys/specialanimthree/) | An event on a [`UnitRepair=yes`](/keys/unitrepair/), [`SiloDamage=yes`](/keys/silodamage/), [`NukeSilo=yes`](/keys/nukesilo/) or [`FirestormWall=yes`](/keys/firestormwall/) structure |
 
-Two of the active slots carry behavior the other two do not. On a [`SensorArray=yes`](/keys/sensorarray/) structure, slot one starts two seconds — 30 frames — after construction finishes; every other path that starts slot one, and every path that starts the other three, applies no delay. Slot one is also the slot a [`UnitRepair=yes`](/keys/unitrepair/) bay stops while it services a vehicle, and slot two the one a [`TurretAnimIsExclusive=yes`](/keys/turretanimisexclusive/) turret displaces while it charges.
+Two of the active slots carry behavior the other two do not. On a [`SensorArray=yes`](/keys/sensorarray/) structure, slot one starts two seconds — 30 frames — after construction finishes; every other path that starts slot one, and every path that starts the other three, applies no delay. Slot one is also the slot a [`UnitRepair=yes`](/keys/unitrepair/) bay stops while it services a vehicle and a [`NukeSilo=yes`](/keys/nukesilo/) silo stops while its launch animation runs, and slot two the one a [`TurretAnimIsExclusive=yes`](/keys/turretanimisexclusive/) turret displaces while it charges.
 
 The turret slot is the one slot whose animation does not run on its own timing: its frame is set every pass from the structure's facing, or from a charge counter stepped at [`TurretChargeAnimRate`](/keys/turretchargeanimrate/) on a [`ChargeAnim=yes`](/keys/chargeanim/) structure. [`TeslaCharge`](/keys/teslacharge/) sounds as that wind-up begins; [`TeslaZap`](/keys/teslazap/) sounds nowhere.
 

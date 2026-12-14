@@ -52,7 +52,8 @@ void DisplayGameopts(HWND window, BOOL initialize);
 void LBSaveSelections(HWND win, Dictionary<Wstring,bool> & lbdict);
 void LBRestoreSelections(HWND win, Dictionary<Wstring,bool> & lbdict);
 
-char * CalcRandomMapDigest(void);
+// Sixteen hex digits naming the generated map; cache_name also hashes the preview cache version (rmcache entry).
+char * CalcRandomMapDigest(bool cache_name = false);
 int CreateRandomMap(void);
 
 extern COLORREF PlayerColorTable[PlayerColors::COUNT];

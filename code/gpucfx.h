@@ -74,7 +74,9 @@ enum {
 	GPU_CFX_SPLASH = 26,
 	GPU_CFX_LIGHTNING = 27,
 	GPU_CFX_CRATE_FX = 28,
-	GPU_CFX_BLAST = 29
+	GPU_CFX_BLAST = 29,
+	GPU_CFX_SHOCK_FRONT = 30,
+	GPU_CFX_TENDRIL = 31
 };
 
 // A depth offset below this draws without a depth test.
@@ -120,12 +122,18 @@ void GpuCfx_Oriented(GpuCfxShape const & s, float ox, float oy, float ux, float 
 void GpuCfx_Line(GpuCfxShape s, float x0, float y0, float x1, float y1, float across, float pad, float z0, float z1);
 // An axis-aligned quad round (cx, cy) with local coordinates in radii (-1 .. 1).
 void GpuCfx_Box(GpuCfxShape const & s, float cx, float cy, float rx, float ry, float z);
+// The same quad with its own depth offsets along its top and bottom edges (Upright is not applied).
+void GpuCfx_Box_Depths(GpuCfxShape const & s, float cx, float cy, float rx, float ry, float z_top, float z_bottom);
 // An upright quad standing on the row base_y: local x -1 .. 1 across, y 0 (base) .. 1 (top).
 void GpuCfx_Upright(GpuCfxShape const & s, float cx, float base_y, float half_w, float height, float z);
+// Any quad: corners (x, y) in view pixels, local coordinates (lx, ly) and depth offsets z per corner (vs_cfx.sc).
+void GpuCfx_Quad(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4], float const (&lx)[4], float const (&ly)[4], float const (&z)[4]);
 
 int GpuCfx_Count(int list);
 int GpuCfx_Remaining_Quads(void);
 bool GpuCfx_Can_Record(int needed = 1);
+// Bench only ([Benchmark] CfxBudget, viewdiag.h): the quads a frame may record; below 0 the full budget.
+void GpuCfx_Bench_Budget(int quads);
 int GpuCfx_Take_Dropped(void);
 
 // Only called by bgfx renderer translation units (gpupost.cpp): draws one list into view_id,

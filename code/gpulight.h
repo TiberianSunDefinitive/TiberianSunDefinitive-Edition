@@ -92,7 +92,9 @@ enum {
 	GPU_LIGHT_LAMP_KEY = 32,	// With GPU_LIGHT_LAMP: a building's key light from the lamps near it; lights only that building (ScreenX, ScreenY: footprint lat and dep centre), in screen space by its baked normals.
 	GPU_LIGHT_PANEL = 64,		// POINT: a lamp post downlight (diffused circular ground glow, gentle forward hood bias, screen-blended).
 	GPU_LIGHT_SOFT = 128,		// POINT: a broad glow (Tiberium): a smooth bell over the distance on the light's own level, read from the pixel's screen row, not from the sprite's depth key that steps once per cell.
-	GPU_LIGHT_OWN_FALLOFF = 256	// POINT: keeps its own (1 - d^2)^2 falloff under the spotlight styles instead of the tower pool's flat top; the blend is still the pool's (fires).
+	GPU_LIGHT_OWN_FALLOFF = 256,	// POINT: keeps its own (1 - d^2)^2 falloff under the spotlight styles instead of the tower pool's flat top; the blend is still the pool's (fires).
+	GPU_LIGHT_DIFFUSE = 512,	// POINT: an alpha image drawn as light (TSTLAMP's ALPHATST): its cone with a smooth edge (alphalight.h Diffuse_Profile), multiplying the colour the other lights made.
+	GPU_LIGHT_OWN_BODY = 1024	// POINT: a structure's light on its own body only (ownbodylight.h; ScreenX, ScreenY: its building's key), in screen space from the pixel (X, Y, Z) projects to, by the baked normals. With GPU_LIGHT_LAMP it blends as lamp light.
 };
 
 /*
@@ -359,6 +361,9 @@ struct GpuWorldLight {
 	float OwnRadius = 0.0f;
 	float ShadowOff = 0.0f;				// POINT: share of its traced shadow left out (0: full shadow).
 	float ConeZ = 0.0f;					// DISC: height of the point its cone is projected from (0: the lamp).
+	// POINT with GPU_LIGHT_DIFFUSE: the rim and the fade's half-width as shares of Reach, the cone's value at the rim, and
+	// the cell shade at the light (daylight 1), past which the terrain eased the image's lift into the headroom.
+	float DiffuseRim = 0.0f, DiffuseEdge = 0.0f, DiffuseCone = 1.0f, DiffuseShade = 0.0f;
 };
 
 struct GpuLightView {
@@ -520,6 +525,8 @@ uint16_t * GpuLight_Ground_Occluders(void);
 // stands. Same scale; marked for upload like the others.
 uint16_t * GpuLight_Low_Occluders(void);
 void GpuLight_Occluders_Changed(int x0, int y0, int x1, int y1);	// Cells, x1 / y1 exclusive.
+// The cells changed since the last call (x0, y0, x1, y1, exclusive), for one reader: the contact field (gputerrain.cpp).
+bool GpuLight_Take_Occluders_Changed(int rect[4]);
 void GpuLight_Occluders_Set_Ready(bool ready);
 // The occluder height map as a texture (RGBA16, value x 65535 / GPU_LIGHT_OCC_SCALE = leptons; R the map, G the
 // tower beams' copy), when it is ready; the water effects (gputerrain.cpp, crater puddles) read R to stay on the

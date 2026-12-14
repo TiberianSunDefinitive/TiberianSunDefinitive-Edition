@@ -150,6 +150,19 @@ void Test_Flow()
 	Check(run.Started.size() == 1 && !run.Menu, "no map shown: begin starts the next mission");
 }
 
+
+// A mission started from the mission record: won before, passed by or reached, it leads on from its
+// place on the campaign map; only a mission the map does not know is a one-off (stage -1).
+void Test_Pick_Stage()
+{
+	Check(Campaign_Pick_Stage(true, -1) == 0, "the opening mission carries on from the map's first stage");
+	Check(Campaign_Pick_Stage(true, 7) == 0, "the opening mission ignores any other stage naming it");
+	Check(Campaign_Pick_Stage(false, 5) == 5, "a mission the map names leads on from that stage");
+	Check(Campaign_Pick_Stage(false, 0) == 0, "stage 0 found for a later mission still leads on");
+	Check(Campaign_Pick_Stage(false, -1) == -1, "a mission the map does not know is a one-off");
+	Check(Campaign_Pick_Stage(false, -5) == -1, "any negative lookup is a one-off");
+}
+
 }
 
 
@@ -159,6 +172,7 @@ int main()
 	Test_Steps();
 	Test_House();
 	Test_Flow();
+	Test_Pick_Stage();
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

@@ -259,7 +259,39 @@ void SaveManagerClass::Quick_Save_Service(void)
 	std::snprintf(description, sizeof(description), Fetch_String(TXT_QUICKSAVE_DESCRIPTION), Scen->Description);
 
 	bool saved = Request_Save_Game(Quick_Save_File_Name(Single_Player_Kind()).c_str(), description);
+	if (saved) {
+		QuickSaveTie.Saved(Single_Player_Kind());
+	}
+	DebugString("Quick save %s: %s\n", Quick_Save_File_Name(Single_Player_Kind()).c_str(), saved ? "written" : "failed");
 	Post_Save_Notice(saved ? TXT_GAME_WAS_SAVED : TXT_SAVE_FAILED);
+}
+
+
+bool SaveManagerClass::Quick_Load_Ready(void) const
+{
+	AutosaveClass::KindType const kind = Single_Player_Kind();
+	if (!QuickSaveTie.Can_Load(kind)) {
+		return(false);
+	}
+	SaveVersionInfo info;
+	return(Get_Savefile_Info(Quick_Save_File_Name(kind).c_str(), &info) && Is_Compatible_Save_Version(info.Get_Internal_Version()));
+}
+
+
+bool SaveManagerClass::Perform_Quick_Load(void)
+{
+	std::string const file_name = Quick_Save_File_Name(Single_Player_Kind());
+	QuickLoadInProgress = true;
+	bool const loaded = LoadOptionsClass().Load_File(file_name.c_str());
+	QuickLoadInProgress = false;
+	DebugString("Quick load %s: %s\n", file_name.c_str(), loaded ? "loaded" : "failed");
+	return(loaded);
+}
+
+
+void SaveManagerClass::Quick_Save_Begin_Match(void)
+{
+	QuickSaveTie.Begin_Match();
 }
 
 

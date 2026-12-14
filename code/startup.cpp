@@ -700,6 +700,9 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		Options.WindowHeight = ConfigINI.Get_Int("Video", "WindowHeight", Options.WindowHeight);
 		Options.VSync = ConfigINI.Get_Bool("Video", "VSync", Options.VSync);
 		Options.Renderer = ConfigINI.Get_Int("Video", "Renderer", Options.Renderer);
+		Options.HdrOutput = std::clamp(ConfigINI.Get_Int("Video", "HdrOutput", Options.HdrOutput), 0, 2);
+		Options.HdrPaperWhite = std::clamp(ConfigINI.Get_Int("Video", "HdrPaperWhite", Options.HdrPaperWhite), 0, 1000);
+		Options.HdrPeakBrightness = std::clamp(ConfigINI.Get_Int("Video", "HdrPeakBrightness", Options.HdrPeakBrightness), -1, 10000);
 
 		/*
 		 * The command line asks for a window regardless of what the settings say.

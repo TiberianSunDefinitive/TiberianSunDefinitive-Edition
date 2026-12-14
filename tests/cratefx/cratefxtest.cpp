@@ -31,17 +31,64 @@ namespace
 	{
 		int min_t = 0;
 		int max_t = 0;
-		CrateMath::Lifespan_Tick_Bounds(3.0, 900, min_t, max_t);
-		Check(min_t == 3375 && max_t == 13500, "CrateRegen=3 despawn lifespan scales cleanly by 2.5x");
+		CrateMath::Lifespan_Tick_Bounds(3.0, 900, 1.0, min_t, max_t);
+		Check(min_t == 1350 && max_t == 5400, "CrateRegen=3 at scale 1.0 is the stock 1350..5400 ticks");
 
-		CrateMath::Lifespan_Tick_Bounds(10.0, 900, min_t, max_t);
-		Check(min_t == 11250 && max_t == 45000, "Default CrateTime=10 despawn lifespan scales cleanly by 2.5x");
+		CrateMath::Lifespan_Tick_Bounds(3.0, 900, 1.25, min_t, max_t);
+		Check(min_t == 1688 && max_t == 6750, "CrateRegen=3 at scale 1.25 rounds to 1688..6750 ticks");
 
-		CrateMath::Lifespan_Tick_Bounds(0.0, 900, min_t, max_t);
+		CrateMath::Lifespan_Tick_Bounds(10.0, 900, 1.0, min_t, max_t);
+		Check(min_t == 4500 && max_t == 18000, "Default CrateTime=10 at scale 1.0 is 4500..18000 ticks");
+
+		CrateMath::Lifespan_Tick_Bounds(0.0, 900, 1.25, min_t, max_t);
 		Check(min_t == 0 && max_t == 0, "Non-positive crate time yields zero bounds");
 
-		CrateMath::Lifespan_Tick_Bounds(3.0, 0, min_t, max_t);
+		CrateMath::Lifespan_Tick_Bounds(3.0, 0, 1.25, min_t, max_t);
 		Check(min_t == 0 && max_t == 0, "Non-positive ticks per minute yields zero bounds");
+
+		CrateMath::Lifespan_Tick_Bounds(3.0, 900, -2.0, min_t, max_t);
+		Check(min_t == 1350 && max_t == 5400, "A non-positive life scale falls back to the stock life");
+
+		Check(CrateMath::Clamp_Life_Scale(1000.0) == CrateMath::MAX_LIFE_SCALE, "A huge life scale is clamped");
+	}
+
+	void Test_Lifespan_Draw(void)
+	{
+		int const draw_max = 2147483646;	// INT_MAX - 1, the range of the synchronised draw
+		int min_t = 0;
+		int max_t = 0;
+		CrateMath::Lifespan_Tick_Bounds(3.0, 900, 1.25, min_t, max_t);
+		Check(CrateMath::Lifespan_Ticks(min_t, max_t, 0, draw_max) == 1688, "Lowest draw gives the shortest life (1688)");
+		Check(CrateMath::Lifespan_Ticks(min_t, max_t, draw_max, draw_max) == 6750, "Highest draw gives the longest life (6750)");
+		int const mid = CrateMath::Lifespan_Ticks(min_t, max_t, draw_max / 2, draw_max);
+		Check(mid >= 4218 && mid <= 4219, "Middle draw gives the middle of the window");
+
+		// The old 26.12.10 draw: Random_Double(int, int) returns RandomNumber(a, b) * (a + 1) / b.
+		// For bounds 3375..13500 its longest life was 3376 ticks; the real-number draw reaches the bound.
+		Check(CrateMath::Lifespan_Ticks(3375, 13500, draw_max, draw_max) == 13500, "Real-number draw reaches the upper bound");
+
+		bool monotonic = true;
+		int prev = -1;
+		for (int k = 0; k <= 64; k++) {
+			int const draw = static_cast<int>((static_cast<long long>(draw_max) * k) / 64);
+			int const t = CrateMath::Lifespan_Ticks(min_t, max_t, draw, draw_max);
+			if (t < prev || t < min_t || t > max_t) {
+				monotonic = false;
+			}
+			prev = t;
+		}
+		Check(monotonic, "Life grows with the draw and stays inside the bounds");
+		Check(CrateMath::Lifespan_Ticks(500, 500, 12345, draw_max) == 500, "Equal bounds give that life");
+	}
+
+	void Test_Effects_Need_Crate(void)
+	{
+		int const warn_ticks = CrateMath::Warn_Window_Ticks(15);
+		Check(CrateMath::Warn_Strength_If_Crate(10, warn_ticks, false) == 0.0f, "No warning ring on a cell without a crate");
+		Check(CrateMath::Warn_Strength_If_Crate(10, warn_ticks, true) == CrateMath::Warn_Strength(10, warn_ticks), "Warning ring on a cell with a crate");
+		Check(!CrateMath::Event_Drawable(0, false), "No arrival effect on a cell without a crate");
+		Check(CrateMath::Event_Drawable(0, true), "Arrival effect on a cell with a crate");
+		Check(CrateMath::Event_Drawable(1, false) && CrateMath::Event_Drawable(2, false), "Disappear and capture effects outlive the crate");
 	}
 
 	void Test_Warning_Telegraph(void)
@@ -107,6 +154,8 @@ namespace
 int main(void)
 {
 	Test_Lifespan_Bounds();
+	Test_Lifespan_Draw();
+	Test_Effects_Need_Crate();
 	Test_Warning_Telegraph();
 	Test_Effect_Envelopes();
 	Test_Capture_Themes();

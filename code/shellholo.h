@@ -1,0 +1,475 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// The holotable shell: the presentation state the main menu and the World Domination Tour share
+// (clock, page crossfades, the frame handed to gpushell). It outlives both screens, so a change
+// from one to the other eases instead of cutting. Presentation only: nothing here reads or writes
+// game state, the scenario, the save or the game's random numbers.
+
+#pragma once
+
+#include "gpushell.h"
+#include "holodome.h"
+#include "shelldraw.h"
+#include "shellskin.h"
+
+#include <cstdint>
+#include <future>
+#include <string>
+#include <vector>
+
+class ShellScreenClass;
+
+// The preview's #stage CSS variables, GDI and Nod (template.html:13-14, 43), as 0xRRGGBB.
+struct HoloPaletteType {
+	unsigned Page;
+	unsigned Panel;
+	unsigned Panel2;
+	unsigned Hair;
+	unsigned Rule;
+	unsigned Rule2;
+	unsigned Muted;
+	unsigned Soft;
+	unsigned White;
+	unsigned Ink;			// text on a white fill, #090c0e
+	unsigned InkSoft;		// secondary text on a white fill, #2c353e
+	unsigned Green;
+	unsigned Amber;
+	unsigned Red;
+	unsigned Blue;
+	unsigned Violet;
+	unsigned Ctx;
+	unsigned StatusBorder;	// #242d35
+	unsigned RowBg;
+	int RowBgAlpha;
+	unsigned RowHover;
+	int RowHoverAlpha;
+	unsigned Pr;			// panel tint for rgba(var(--pr), .66)
+	uint32_t Lattice;		// 0xAARRGGBB
+	unsigned GroundIn;
+	unsigned GroundOut;
+	unsigned Dot;
+	unsigned Gdi;			// GDI's own colour, amber in both schemes as on the globe (decision 19); Amber is the scheme's accent
+	unsigned Hot;			// the Nod scheme's highlight, CABAL's orange (decision 26); 0 in the GDI scheme
+};
+
+// A highlight: the scheme's orange in the Nod scheme, base in the GDI scheme. Besides the highlights it
+// colours the borders of focused or hovered panels and the viewport's corner brackets (decision 30).
+inline unsigned Holo_Hi(HoloPaletteType const & pal, unsigned base) {return(pal.Hot != 0 ? pal.Hot : base);}
+
+HoloPaletteType const & Holo_Palette(bool nod);
+// The skin that draws a flat page in a scheme's colours (shellskin.h, queue/w2/holopages-2520.md).
+ShellSkin::SkinType Holo_Skin(bool nod);
+
+// The preview's CSS pieces the holotable screens share, in design units.
+// Where a CSS line box's text starts: the em box sits about .15 of the size below the box top.
+inline float Holo_Css_Text(float top, float size) {return(top + size * 0.15f);}
+// Disabled or unavailable text: the scheme's muted grey at this alpha keeps about 3:1 on the rows' ground in
+// both schemes (GDI 3.2:1, Nod 3.1:1), as the HUD's disabled text does (hud.cpp HUD_DISABLED_ALPHA).
+int const HOLO_DISABLED_ALPHA = 175;
+
+// A line of text is never cut (decision 31, the HUD's rule, holotext.h): Holo_Line_Fit shrinks it in 1-unit
+// steps from size down to floor; what still overflows room scrolls. A canvas that cannot measure yet (not sized)
+// is not fitted. digits: measured with its digits in cells of one width (Holo_Number).
+struct HoloLineFitType {
+	float Size = 0.0f;		// the size it is drawn at
+	float Width = 0.0f;		// its width at that size
+	bool Scrolls = false;	// wider than room even at the floor
+	float Overflow = 0.0f;	// how far it overflows room at that size (0 when it fits)
+};
+HoloLineFitType Holo_Line_Fit(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float floor, float room, float tracking,
+	bool digits = false);
+// Draws a line in the box from x, room wide: y is the em top at size, and a shrunk line keeps the same middle.
+// A line that fits is aligned in the box; one that scrolls starts at x, moves by clock (seconds of the holotable's
+// clock) and is clipped to the box (the canvas's clip is cleared afterwards: no caller draws it inside a clip of
+// its own). Returns the width taken (at most room); fit, when given, receives the fit, so the caller can tell
+// whether it scrolls and draw it again as the clock moves.
+float Holo_Line(ShellCanvasClass & canvas, float x, float y, float room, char const * text, ShellFontType font, float size, float floor,
+	unsigned rgb, float tracking, double clock, ShellAlignType align = SHELL_ALIGN_LEFT, int alpha = 255, HoloLineFitType * fit = nullptr,
+	bool digits = false);
+// Wrapped text that is never cut (decision 31): shrunk in 1-unit steps from size to floor until its lines take no more
+// height than lines * lead * size did; at the floor every line is kept. Returns the size; lines receives the lines.
+float Holo_Wrap_Fit(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float floor, float width, int lines, float lead,
+	std::vector<std::string> & out);
+
+// The lines of a page that scroll (decision 31). While the page is drawn (Begin to End), a line that scrolls is left out of
+// it and kept here; each pass draws it into a sprite of its own (FIRST..FIRST+SLOTS-1), again only when its shift
+// has moved a whole device pixel. Past the sprites (or while not Open) a line is drawn on the page and Overflowed tells the screen to
+// draw its page again as the line moves.
+struct HoloMarqueeType {
+	float X = 0.0f;
+	float Y = 0.0f;
+	float Room = 0.0f;
+	std::string Text;
+	ShellFontType Font = SHELL_FONT_MONO;
+	float Size = 0.0f;
+	float Floor = 0.0f;
+	unsigned Rgb = 0;
+	float Tracking = 0.0f;
+	int Alpha = 255;
+	bool Digits = false;
+	float Overflow = 0.0f;
+	int Shown = -1;			// the device-pixel shift its sprite holds, -1 none yet
+};
+class HoloMarqueesClass
+{
+	public:
+		static int const FIRST = 17;
+		static int const SLOTS = 7;
+		bool Drawing = false;		// the page is being drawn
+		bool Open = false;			// lines may be taken (the screen clears it while something is drawn over the page)
+		bool Overflowed = false;	// a line not taken scrolls on the page itself
+		double Drawn = -10.0;		// when the page was drawn (the holotable's clock)
+		void Begin(double now) {Lines.clear(); Overflowed = false; Drawing = Open = true; Drawn = now;}
+		void End(void) {Drawing = Open = false;}
+		// A line of the page (Holo_Line's arguments): a line that scrolls is taken while the page is open.
+		float Line(ShellCanvasClass & canvas, float x, float y, float room, char const * text, ShellFontType font, float size, float floor,
+			unsigned rgb, float tracking, ShellAlignType align = SHELL_ALIGN_LEFT, int alpha = 255, bool digits = false);
+		// The lines taken so far are drawn on the page as they stand now and given up: something is drawn over
+		// them (a window over a flat page), and a sprite would sit on top of it. They do not move until the page
+		// is drawn again.
+		void Flush(ShellCanvasClass & canvas);
+		// Each pass: draws the sprites whose shift moved and adds them to the frame.
+		void Pass(void);
+		// The page must be drawn again (lines past the sprites move; 20 a second).
+		bool Page_Due(double now) const {return(Overflowed && now - Drawn >= 0.05);}
+	private:
+		std::vector<HoloMarqueeType> Lines;
+};
+// A line whose digits each sit in a cell as wide as the widest digit (hud.cpp Digit_Cell), so a ticking number
+// does not shift; tracking as Text. x is the left, middle or right by align. Returns its width.
+float Holo_Number_Width(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float tracking);
+float Holo_Number(ShellCanvasClass & canvas, float x, float y, char const * text, ShellFontType font, float size, unsigned rgb,
+	ShellAlignType align = SHELL_ALIGN_LEFT, float tracking = 0.0f, int alpha = 255);
+// A bordered chip (.vchips span, .chip, .hint): returns its width; right-aligned at x when right is set.
+float Holo_Chip(ShellCanvasClass & canvas, float x, float y, char const * text, float size, float padx, float pady, unsigned ink,
+	unsigned border, unsigned fill, int fillalpha, float tracking, bool right);
+// The .legend box (template.html:80-81, 657) standing on bottom at x: holders and the front by lean,
+// counted by state code (count[1..4]); the tour adds the SELECTED key.
+void Holo_Legend(ShellCanvasClass & canvas, HoloPaletteType const & pal, float x, float bottom, int const count[5], bool selected);
+
+// Gemini's marks (holomark.h): the W3N mark in its olive brass with the chisel bevel, and the GDI
+// falcon and Nod scorpion drawn in one ink. HOLO_MARK_W3N_NOD is the W3N mark in the Nod scheme's
+// copper-orange metal (decision 27), same shape and bevel.
+enum HoloMarkType {
+	HOLO_MARK_W3N,
+	HOLO_MARK_GDI,
+	HOLO_MARK_NOD,
+	HOLO_MARK_W3N_NOD,
+};
+// The W3N mark of a scheme.
+inline HoloMarkType Holo_W3N_Mark(bool nod) {return(nod ? HOLO_MARK_W3N_NOD : HOLO_MARK_W3N);}
+// Width in design units of a mark h design units high.
+float Holo_Mark_Width(HoloMarkType mark, float h);
+// Draws a mark with its top left at (x, y), h design units high, rasterised at the canvas's device size;
+// rgb is the faction marks' ink. Returns the width drawn.
+float Holo_Draw_Mark(ShellCanvasClass & canvas, HoloMarkType mark, float x, float y, float h, unsigned rgb = 0xFFFFFF, int alpha = 255);
+
+// A chip naming a side (decision 25): Gemini's faction mark in the chip's ink, left of the text, one
+// text size high (Gemini's 10 px mark beside its 10 px chip text), as Holo_Chip otherwise.
+float Holo_Side_Chip(ShellCanvasClass & canvas, float x, float y, bool nod, char const * text, float size, float padx, float pady, unsigned ink,
+	unsigned border, unsigned fill, int fillalpha, float tracking, bool right);
+// The space between a faction mark and the side's name at text size size (Gemini's 4 px at 10 px).
+float Holo_Side_Mark_Gap(float size);
+
+// The GPU pass exists and the player has not turned the holotable off.
+bool Shell_Holo_Available(void);
+
+// Where the holotable's side colours come from (brief 2.9, owner question 1). Only the first is
+// in use; the others are one case each should the owner choose them.
+enum ShellSchemeSourceType {
+	SCHEME_FOLLOW_TOUR,		// the side of the profile's current tour
+	SCHEME_GDI,
+	SCHEME_NOD,
+};
+
+// The side the holotable wears: 0 GDI, 1 Nod. tourside is the profile's WDT.INI [Tour] Side
+// (2 GDI, 3 or 5 Nod, 0 not chosen).
+int Shell_Scheme_Side(int tourside);
+
+int const HOLO_TERRITORIES = 90;
+
+// One tour territory as the globe shows it. Code is the state texture's owner code: 0 none,
+// 1 GDI, 2 Nod, 3 contested leaning GDI, 4 contested leaning Nod (template.html:460).
+struct HoloTerritoryType {
+	bool Placed = false;
+	double Lat = 0.0, Lon = 0.0;
+	int Code = 0;
+	std::string Tag;		// "NA 07"
+	std::string Name;
+	std::string Profile;
+};
+
+// A CSS transition of one value: a new target starts from wherever the value is now.
+struct HoloTweenType {
+	double From = 0.0;
+	double To = 0.0;
+	double Start = -100.0;
+	double Length = 0.5;
+	bool Out = false;		// cubic-bezier(.2,.7,.2,1); otherwise CSS ease
+
+	double Value(double now) const;
+	void Target(double to, double now, double length, bool out);
+	void Snap(double to) {From = To = to; Start = -100.0;}
+};
+
+// What the HUD canvas (layer L4) draws this pass besides the dome's own furniture.
+struct HoloHudType {
+	bool Menu = true;		// telemetry column and readouts (the main menu)
+	bool Nod = false;
+	int Spot = -1;			// the menu's spotlit front territory: hot reticle and callout
+	int Selected = -1;		// the tour's selection: hot reticle
+	int Leader = -1;		// the tour: the territory the INFO panel shows, joined to it by a line
+	// The tour's #tip at the cursor (design units): a territory under the mouse, -1 none.
+	int Tip = -1;
+	double TipX = 0.0, TipY = 0.0;
+	std::string TipHead;
+	std::string TipName;
+	unsigned TipRgb = 0xF4F6F5;
+};
+
+// The globe's rasters and territory outlines, built off the main thread.
+struct HoloGlobeDataType {
+	bool Ok = false;
+	std::vector<uint32_t> Base;
+	std::vector<uint8_t> Ids;
+	bool Placed[HOLO_TERRITORIES] = {};
+	double Lat[HOLO_TERRITORIES] = {};
+	double Lon[HOLO_TERRITORIES] = {};
+};
+
+struct WDTTourType;
+namespace HoloTour {struct LogEntryType;}
+
+// Fills the globe's territories from a tour record: tags, names, profiles and the state codes,
+// contested ones by their lean (holotour.h: battle log, then neighbours, then the tie rule).
+void Holo_Load_Territories(WDTTourType const & tour, std::vector<HoloTour::LogEntryType> const & log, HoloTerritoryType * terr);
+
+class HoloShellClass
+{
+	public:
+		static HoloShellClass & Get(void);
+
+		// Seconds of presentation time; frozen while a capture script holds it.
+		double Now(void) const;
+		// Seconds since the program started, matches and other screens included (the QUIT row's SESSION tile).
+		static double Session(void);
+		// Advances the clock for this pass and returns the step, at most 0.1 s (the preview's dt).
+		double Tick(void);
+		// Test only (HoloShot): holds the clock at t; each Tick then steps exactly 1/60 s.
+		void Freeze(double t);
+		// Test only (HoloShot): the pointer a frozen clock leans the lattice towards (-1..1 over the frame);
+		// Freeze starts the lattice's eased mouse at the centre and lets it ease towards this one.
+		void Shot_Pointer(double x, double y) {ShotPointerX = x; ShotPointerY = y;}
+
+		// The full-frame alpha canvas a screen draws its static layer into, cleared, with its transform set.
+		ShellCanvasClass & Begin_Page(int width, int height, float scale, float offx, float offy);
+		// Sends the page drawn since Begin_Page; it fades in over seconds (0: at once) over the one before.
+		void Commit_Page(double seconds);
+		// The next page belongs to another screen (menu <-> tour): it crossfades .4 s (.screen, template.html:22).
+		void Screen_Change(void) {ScreenFade = true;}
+
+		// True once after the GPU lost its textures (or before the first page): every layer must be sent again.
+		bool Layers_Lost(void);
+
+		// A small layer (a clock, a chip) redrawn alone when its text changes: draw into the returned canvas
+		// in design units inside rect, then Commit_Sprite; Add_Sprite places it in this pass's frame.
+		ShellCanvasClass & Begin_Sprite(int slot, HoloRectType const & rect);
+		void Commit_Sprite(int slot);
+		void Add_Sprite(int slot, float opacity = 1.0f, float dy = 0.0f);
+		bool Has_Sprite(int slot) const;
+		// Where a sprite was drawn (design units), for a caller that places it itself; Drop_Sprite forgets one.
+		HoloRectType Sprite_Rect(int slot) const {return(slot >= 0 && slot < HOLO_SPRITE_COUNT ? SpriteRect[slot] : HoloRectType());}
+		void Drop_Sprite(int slot) {if (slot >= 0 && slot < HOLO_SPRITE_COUNT) SpriteValid[slot] = false;}
+		// Device pixels per design unit in this pass's frame.
+		float Frame_Scale(void) const {return(Frame.Scale > 0.0f ? Frame.Scale : 1.0f);}
+
+		// Starts this pass's frame: backdrop, transform, time. The screen then adds its dome and draws.
+		HoloFrameType & Begin_Frame(float scale, float offx, float offy);
+		void Add_Page(void);
+		void Add_Draw(HoloDrawType const & draw);
+		void Add_Fill(float x, float y, float w, float h, uint32_t argb, float opacity = 1.0f);
+		// Hands the frame to the GPU and presents it.
+		void Present(void);
+
+		// Forgets every GPU layer and canvas (leaving the menus for a game, or shutting down).
+		void Release(void);
+		// A 16-bit screen takes over from the holotable (brief 2.10): the last frame is read back into
+		// HiddenSurface, where the next screen takes its backdrop from, and fades out over that screen.
+		void Hand_Over(void);
+
+		// The modal layer (L10, brief item 11). The screen under the holotable registers its pass
+		// (which ends in Present) while it runs; a dialog opened over it then draws into its own
+		// canvas, sends it with Set_Modal and runs that pass, so the holotable keeps moving under it.
+		void Set_Under(void (*pass)(void *), void * context) {UnderPass = pass; UnderContext = context;}
+		void Get_Under(void (*&pass)(void *), void *& context) const {pass = UnderPass; context = UnderContext;}
+		bool Can_Modal(void) const;
+		void Set_Modal(bool on) {Modal = on;}
+		void Run_Under(void);
+
+		// The globe. Start_Globe builds the rasters on a worker thread the first time; until they
+		// arrive the dome shows its deck and ocean. Territories are set by the screen (owners, names).
+		void Start_Globe(void);
+		bool Globe_Ready(void) const {return(GlobeReady);}
+		HoloTerritoryType * Territories(void) {return(Terr);}
+		HoloTerritoryType const & Territory(int slot) const {return(Terr[slot]);}
+		void Set_Highlight(int selected, int hot);
+		// Eases the dome towards a layout (design units) and, in monochrome, drifts it (template.html:758-762).
+		void Step_Globe(double dt, HoloDome::LayoutType const & target, bool mono, bool nod);
+		void Aim(double lat, double lon) {TLat = lat; TLon = lon;}
+		// The mouse in design units: the lattice leans towards it (Gemini's bgMouse; ignored while frozen).
+		void Set_Pointer(double x, double y);
+		// A drag on the globe (design units; template.html:726): longitude follows x, latitude y, at once.
+		void Rotate(double dx, double dy);
+		// The territory under a design point: -2 off the globe or the clip, -1 no territory, else its slot.
+		int Pick(double x, double y) const;
+		// The backdrop colours of a scheme into this pass's frame.
+		void Set_Scheme(HoloPaletteType const & pal, bool nod);
+		// The scheme last set: the main menu's (decision 17), which the flat pages drawn on the holotable wear.
+		bool Scheme_Nod(void) const {return(SchemeNod);}
+		// The lattice backdrop alone (a flat page on the holotable): page colour, drift, streaks, pulses; no dome.
+		// dt: the pass's step, which eases the lattice's lean towards the mouse as the dome's passes do.
+		void Fill_Backdrop(double dt);
+		// A change between screens that do not share the dome (the menu and a flat page): the frame on screen now is
+		// presented once more and copied whole; the next screen's passes draw that copy over everything, fading out
+		// over .4 s (the menu's .screen ease) on the holotable's clock. Take_Cover does nothing when the holotable is
+		// not on screen or a cover was taken since the last Start_Cover; Start_Cover starts the fade of the copy taken.
+		void Take_Cover(void);
+		void Start_Cover(void);
+		HoloDome::DomeType const & Dome(void) const {return(Globe);}
+		HoloDome::RectType const & Clip(void) const {return(GlobeClip);}
+		double Mono(void) const {return(MonoMix);}
+		// Puts the backdrop, ground, dome, corona and pulses into this pass's frame; beam = slot or -1.
+		void Fill_Globe(int beam);
+		// Draws the dome's HUD (layer L4) for this pass and adds it to the frame.
+		void Draw_Hud(HoloHudType const & hud);
+
+	private:
+		HoloShellClass(void);
+		void Fill_Lattice(bool globe);
+
+		long long Origin;
+		long long Frequency;
+		double Last;
+		double Clock;
+		bool Frozen;
+		double ShotPointerX = 0.0;
+		double ShotPointerY = 0.0;
+
+		ShellCanvasClass Page;
+		int PageFront;			// HOLO_PAGE_A or HOLO_PAGE_B: the newest page
+		bool PageValid[2];
+		double PageStart;
+		double PageLength;
+		unsigned Generation;
+		bool ScreenFade;
+
+		ShellCanvasClass Sprite;
+		HoloRectType SpriteRect[HOLO_SPRITE_COUNT];
+		bool SpriteValid[HOLO_SPRITE_COUNT];
+
+		HoloFrameType Frame;
+		double EntryStart;		// the first holotable present after a 16-bit one
+		bool SchemeNod = false;
+		bool CoverTaken = false;	// a copy of the frame waits for its fade
+		double CoverStart = -10.0;
+		void (*UnderPass)(void *);
+		void * UnderContext;
+		bool InUnder;
+		bool Modal;
+
+		std::future<HoloGlobeDataType *> GlobeJob;
+		bool GlobeStarted;
+		bool GlobeReady;
+		unsigned GlobeGeneration;
+		std::vector<uint8_t> Ids;
+		HoloTerritoryType Terr[HOLO_TERRITORIES];
+		uint8_t State[128 * 4];
+		int Selected;
+		int Hot;
+		HoloDome::DomeType Globe;
+		HoloDome::RectType GlobeClip;
+		bool GlobePlaced;
+		double TLat;
+		double TLon;
+		double MonoMix;
+		double NodMix;
+		float Corona[HoloDome::CORONA_NEEDLES];
+		double CoronaTime;
+		HoloDome::PulseGenType PulseGen;
+		double PointerX;		// the mouse, -1..1 over the frame (Gemini's bgMouse.tx/ty)
+		double PointerY;
+		double LatticeMouseX;	// eased towards the pointer (bgMouse.x/y)
+		double LatticeMouseY;
+		double Yaw;				// the globe's yaw as Gemini's curRotY, unwrapped (radians)
+		double YawLon;			// the longitude Yaw was last taken from
+		bool YawSet;
+		std::vector<HoloDome::PulseType> Pulses;
+		HoloDome::StreakTrackType Streaks[HoloDome::LATTICE_STREAKS];
+		ShellCanvasClass Hud;
+};
+
+void Shell_Holo_Release(void);
+// Called by every 16-bit shell screen as it opens, and by the menu as it returns; nothing when the
+// holotable was not the last thing presented.
+void Shell_Holo_Hand_Over(void);
+
+// Test only: [Benchmark] HoloShot=<folder> in SUN.INI, read once. The menu then saves a still of each of its
+// holotable states there and the game exits. HoloShotClock= is the clock each still is taken at (default 12 s).
+char const * Holo_Shot_Folder(void);
+double Holo_Shot_Clock(void);
+// Test only: [Benchmark] HoloShotSet=r3 shoots only round 3's stills (queue/w2/holoshell-2500-r3.md).
+bool Holo_Shot_Round3(void);
+// Test only: [Benchmark] HoloShotSet=r4 shoots only round 4's stills (queue/w2/holoshell-2500-r4.md).
+bool Holo_Shot_Round4(void);
+// Test only: [Benchmark] HoloShotSet=r5 shoots only round 5's stills (queue/w2/holoshell-2500-r5.md).
+bool Holo_Shot_Round5(void);
+// Test only: [Benchmark] HoloShotSet=r6 shoots only round 6's stills (queue/w2/holoshell-2500-r6.md): the focus mark.
+bool Holo_Shot_Round6(void);
+// Test only: [Benchmark] HoloShotSet=p1 shoots only the pilot pages' stills (queue/w2/holopages-2520.md).
+bool Holo_Shot_Pages(void);
+// Test only: [Benchmark] HoloShotSet=p2a: the backdrop under the interface (P1) and the online pages, part 2 group A
+// (queue/w2/holopages-2520.md).
+bool Holo_Shot_Pages_A(void);
+// Test only: [Benchmark] HoloShotSet=p2b: the top bar (P5) and the campaign pages, part 2 group B
+// (queue/w2/holopages-2520.md).
+bool Holo_Shot_Pages_B(void);
+// Test only: [Benchmark] HoloShotSet=p2c: the remaining pages, part 2 group C (queue/w2/holopages-2520.md).
+bool Holo_Shot_Pages_C(void);
+// Test only: [Benchmark] HoloShotSet=p2r: the part 2 review's checks (a window over a page opened from a page; the
+// credits opened from the menu).
+bool Holo_Shot_Pages_R(void);
+// Test only: [Benchmark] HoloShotSet=ach: the achievement badges (queue/w2/achicons-2541.md): the achievements page in
+// each scheme, on the holotable and flat, the menu's achievements preview, and the unlock notice.
+bool Holo_Shot_Ach_Badges(void);
+// Test only: [Benchmark] HoloShotSet=hdr: the main menu with each row focused, 4 s of the focus stepping through the
+// rows, and the HDR output row stepped to Off and back to Auto (queue/w2/wave-3000.md, hdrmenu-3002).
+bool Holo_Shot_Hdr(void);
+// Test only: [Benchmark] HoloShotSet=p2cmatch: the match hand-over from Skirmish (part 2 group C): the menu opens the
+// skirmish setup on the holotable, START is clicked through Step, and Holo_Shot_Match_Tick (each pass of the game's
+// main loop) takes the first game frame and the 60th, then ends the run.
+bool Holo_Shot_Match(void);
+void Holo_Shot_Match_Tick(void);
+// Test only: [Benchmark] HoloShotSet=s3001 (queue/w2/wave-3000.md, shellstyle-3001) in a -SPAWN campaign run: the briefing
+// (while loading and when ready) and the operations map take stills of themselves and go on by themselves, and
+// Holo_Shot_Briefing_Tick (each pass of the game's main loop) takes the first game frame, wins the first mission at pass
+// 90 without its debrief, and ends the run 60 passes into the second.
+bool Holo_Shot_Briefing(void);
+void Holo_Shot_Briefing_Tick(void);
+// Test only: HoloShotSet=s3001w (1) or s3001l (2) runs the s3001 set, but mission one (campaign or skirmish) is won or
+// lost at pass 90 with its score card shown: the debrief or score card takes stills of itself and goes on (a campaign
+// debrief to the map or to the mission played again, which ends the run 60 passes in; a score card ends the run when
+// it closes). 0 for any other set.
+int Holo_Shot_Score(void);
+// Test only: [Benchmark] HoloShotSet=s3001g captures the main menu globe (monochrome and WDT row) and the tour globe
+// in both GDI and Nod schemes.
+bool Holo_Shot_Globe(void);
+// Test only (s3001): a still of a page as it stands, named <name>.png in the HoloShot folder; on the holotable through
+// Holo_Shot_Still, flat as the 16-bit surface (<name>.bmp).
+void Holo_Shot_Page_Still(ShellScreenClass & screen, bool holo, char const * name);

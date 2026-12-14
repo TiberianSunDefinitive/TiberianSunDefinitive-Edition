@@ -2420,3 +2420,29 @@ red), 35 percent toward white over the densest middle. Breathing: world-anchored
 cells across, +-7 percent, drifting 0.045 noise steps a game second. Peak 0.05 by day to 0.45 at full night (raised from 0.32 on the owner's answer, 2026-12-05; the densest middle at the top of its breathing then reaches 0.76 of white per channel, so it does not clip), screen blend,
 before the shroud and the interface (so both clip it). The classic view's haze (TibHaze_*) is unchanged. Tests:
 `tests/tibglow` (no cell ripple inside a field, no hard edge across its border, level by density, spark counts).
+
+## 31. A structure's lights on its own body (structlight-3007, 2026-12-13)
+
+Owner, 26.12.14: "the flame from the refinery should also light the refinery up ... the other structures light effects
+should illuminate the respective structures partially, not just the ground". Cause: the world light pass weighs a point
+light by the 3D point each pixel's depth key decodes to; on upright structure art that point is the footprint's ground row
+plus the z-shape, not where the art is drawn, so the refinery flame's light (structfx.cpp Add_Lights, FLASH list) added
+light to the ground behind the refinery and none to any pixel of the refinery (difference of a burning and a bare frame,
+night). The lamp lights keep off every building body by design (lamp lights do not light bodies; a body takes only its
+key light, summed from its window lamps), and blinkers, vents, the post panels and the animations without ground light
+(NAREFN_C, GASPOT_A, the war factory roof lights) never reached their own structure.
+
+`GPU_LIGHT_OWN_BODY` (1024, POINT; `code/ownbodylight.h`): a light that lights only the body pixels of the building whose
+key (ScreenX, ScreenY: the footprint centre across and into the view, as the key light) it carries. Like the key light it
+works in screen space: falloff (1 - q)^2 over a circle of Reach x 33.94/256 view pixels round the pixel its (X, Y, Z)
+projects to, shaped by the 3 x 3 averaged baked normal against the light standing LAMP_STANDOFF of that radius off the
+surface (LAMP_FLOOR 0.55 turned away .. LAMP_PEAK 1.10 facing it, the material wrap), less LAMP_AO of the AO, times the
+pixel's body share. No building side or height factor, no material factor, no shadow trace, never units or the ground.
+With GPU_LIGHT_LAMP it blends as lamp light (toward the daylight colour, so only at night); without it, a screen add.
+
+What throws one: every animation light of a structure (tower and antenna lamps, beacons, the refinery's top lights, the
+Light Tower's marker lamps; at the loop's mean place, following its blink), the Nod War Factory vents and the light post
+panels, at the lamp's drawn pixel, reach 384 leptons; per building the 3 strongest (`PER_BUILDING`, then by place). Window
+lamps light their body through the key light as before. The refinery flame: a copy of its light on the FLASH list, same
+place (the stack's mouth) and reach (2.6 cells), refinery key. Strength, one for all: `OwnBodyLight::SHARE` 0.5 of what the
+lamp or flame throws on the ground. Ground light unchanged.

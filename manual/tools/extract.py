@@ -204,6 +204,26 @@ ADAPTER_UNITS = [
           {"key": key, "section": "Name()", "suffix": "String"}
           for key in ("InfantryModifier", "VehicleModifier", "AircraftModifier",
                       "BuildingModifier", "TerrainModifier")]}),
+    # The rank bonus class lists: RulesClass::General builds each name from a class
+    # prefix ("Infantry", "Vehicle", "Aircraft", "Building") and a rank suffix. The
+    # method is spelled with its class so this row stays apart from the global unit.
+    ("rules.cpp", "RulesClass", ["RulesClass::General"],
+     {"file": "rules.ini", "group": "global rules", "only_declared": True,
+      "declared": [
+          {"key": prefix + rank + "Bonuses", "section": "GENERAL", "suffix": "Abilities",
+           "spelled": '"%%s%sBonuses"' % rank}
+          for rank in ("Veteran", "Elite")
+          for prefix in ("Infantry", "Vehicle", "Aircraft", "Building")]}),
+    # The eight atmosphere options: Load_Settings reads each [Video] key through
+    # AtmosFeatures::Load_Mask, whose table (atmosfeatures.h) holds the names. The
+    # method is spelled with its class so this row stays apart from the global unit.
+    ("options.cpp", "OptionsClass", ["OptionsClass::Load_Settings"],
+     {"file": "sun.ini", "group": "client settings", "only_declared": True,
+      "declared": [
+          {"key": key, "section": '"Video"', "suffix": "Bool", "receiver": "ConfigINI",
+           "spelled": "AtmosFeatures::Load_Mask("}
+          for key in ("AtmosHaze", "AtmosMist", "AtmosSandDrift", "AtmosRelief",
+                      "AtmosPatches", "AtmosTiberiumGlow", "AtmosDew", "AtmosDust")]}),
     ("tactical.cpp", "Headlamp", [":Headlamp_Place"],
      {"file": "art.ini", "group": "vehicle and infantry lamps",
       "section_vars": {"section": section_selectors.image()}}),

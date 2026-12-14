@@ -38,6 +38,7 @@ $input v_color0, v_texcoord0
  */
 SAMPLER2D(s_tex, 0);
 SAMPLER2D(s_mask, 1);
+SAMPLER2D(s_wide, 2);	// The wide tail's coverage, r shroud, g fog (read only when u_shRamp.w is 1).
 uniform vec4 u_shMask;
 uniform vec4 u_shEdge;
 uniform vec4 u_shBorder;
@@ -87,6 +88,27 @@ vec4 Sample_Mask_Bspline(vec2 uv, float size)
 	return g0.y * a + g1.y * b;
 }
 
+// The same reconstruction from the wide tail's texture (stage 2, same texel grid as the mask).
+vec4 Sample_Wide_Bspline(vec2 uv, float size)
+{
+	vec2 coord = uv * size - 0.5;
+	vec2 base = floor(coord);
+	vec2 f = coord - base;
+	vec2 f2 = f * f;
+	vec2 f3 = f2 * f;
+	vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+	vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+	vec2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+	vec2 w3 = f3 / 6.0;
+	vec2 g0 = w0 + w1;
+	vec2 g1 = w2 + w3;
+	vec2 p0 = (base - 1.0 + w1 / g0 + 0.5) / size;
+	vec2 p1 = (base + 1.0 + w3 / g1 + 0.5) / size;
+	vec4 a = g0.x * texture2DLod(s_wide, vec2(p0.x, p0.y), 0.0) + g1.x * texture2DLod(s_wide, vec2(p1.x, p0.y), 0.0);
+	vec4 b = g0.x * texture2DLod(s_wide, vec2(p0.x, p1.y), 0.0) + g1.x * texture2DLod(s_wide, vec2(p1.x, p1.y), 0.0);
+	return g0.y * a + g1.y * b;
+}
+
 void main()
 {
 	vec4 m = Sample_Bspline(v_texcoord0, u_shMask.x);
@@ -101,6 +123,15 @@ void main()
 	float apron = u_shApron.x;
 	float shroud_cov = m.b;
 	float fog_cov = m.g;
+	// The wide tail's coverage (Soft edge width past 1.2), read where the mask is.
+	bool wide = u_shRamp.w > 0.5;
+	float wide_s = 0.0;
+	float wide_f = 0.0;
+	if (wide) {
+		vec4 mw = Sample_Wide_Bspline(v_texcoord0, u_shApron.y);
+		wide_s = mw.r;
+		wide_f = mw.g;
+	}
 	if (apron > 0.0) {
 		// Nearer the box than the border width, and past it: the coverage on the line through the
 		// centres of the outermost playable cells, which is the box.
@@ -110,6 +141,11 @@ void main()
 			vec4 mc = Sample_Mask_Bspline(cc / u_shApron.z, u_shApron.y);
 			shroud_cov = mc.b;
 			fog_cov = mc.g;
+			if (wide) {
+				vec4 mwc = Sample_Wide_Bspline(cc / u_shApron.z, u_shApron.y);
+				wide_s = mwc.r;
+				wide_f = mwc.g;
+			}
 		}
 	}
 
@@ -120,6 +156,15 @@ void main()
 
 	float s = smoothstep(u_shRamp.x, u_shRamp.y, shroud_cov + shift);
 	float f = smoothstep(u_shRamp.x, u_shRamp.y, fog_cov + shift);
+	if (wide) {
+		// The 1.2 edge stretched wider (MapBounds::Shroud_Tail_Darkness does the same; keep the two alike).
+		// The tail's coverage is capped at 0.5, the value on a straight cell boundary, so the tail darkens
+		// explored ground no more than the 1.2 edge darkens that boundary. Never lighter than the one-cell edge.
+		float ts = smoothstep(u_shRamp.x, u_shRamp.y, min(wide_s + shift, 0.5));
+		float tf = smoothstep(u_shRamp.x, u_shRamp.y, min(wide_f + shift, 0.5));
+		s = max(s, ts);
+		f = max(f, tf);
+	}
 
 	float border = 0.0;
 	if (apron > 0.0) {

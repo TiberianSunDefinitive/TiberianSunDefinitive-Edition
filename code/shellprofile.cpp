@@ -26,6 +26,7 @@
 #include "session.h"
 #include "shellmenu.h"
 #include "shellscreen.h"
+#include "shellholo.h"
 
 #include <algorithm>
 #include <cctype>
@@ -110,14 +111,16 @@ class ProfileScreenClass : public ShellScreenClass
 				bool selected = index == Selected;
 				bool hover = Is_Hover(2, index);
 				bool active = _stricmp(Names[index].c_str(), Profiles.Name().c_str()) == 0;
-				if (selected || hover) {
-					canvas.Fill(listx + 4.0f, ry + 4.0f, listw - 8.0f, rowh - 8.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+				unsigned ink = SHELL_WHITE;
+				if (selected) {
+					// The chosen profile's block is the focus mark (item 9).
+					ink = Shell_Focus(canvas, listx + 4.0f, ry + 4.0f, listw - 8.0f, rowh - 8.0f).Ink;
+				} else if (hover) {
+					canvas.Fill(listx + 4.0f, ry + 4.0f, listw - 8.0f, rowh - 8.0f, SHELL_PANEL2);
 				}
-				unsigned ink = selected ? SHELL_BLACK : SHELL_WHITE;
-				std::string name = Fit(canvas, Shell_From_Ansi(Names[index].c_str()).c_str(), SHELL_FONT_BODY, 32.0f, listw - 360.0f);
-				canvas.Text(listx + 32.0f, ry + 18.0f, name.c_str(), SHELL_FONT_BODY, 32.0f, ink);
+				Fit_Line(canvas, listx + 32.0f, ry + 18.0f, listw - 360.0f, Shell_From_Ansi(Names[index].c_str()).c_str(), SHELL_FONT_BODY, 32.0f, ink);
 				if (active) {
-					canvas.Text(listx + listw - 32.0f, ry + 24.0f, "ACTIVE", SHELL_FONT_MONO, 22.0f, selected ? SHELL_BLACK : SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.14f);
+					canvas.Text(listx + listw - 32.0f, ry + 24.0f, "ACTIVE", SHELL_FONT_MONO, 22.0f, selected ? ink : SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.14f);
 				}
 				Hit(listx + 4.0f, ry + 4.0f, listw - 8.0f, rowh - 8.0f, 2, index);
 			}
@@ -126,7 +129,10 @@ class ProfileScreenClass : public ShellScreenClass
 			canvas.Text(listx, ey, "NEW PROFILE", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 			canvas.Fill(listx, ey + 32.0f, listw, 80.0f, SHELL_PANEL2);
 			canvas.Frame(listx, ey + 32.0f, listw, 80.0f, 2.0f, SHELL_GREEN);
-			float tw = canvas.Text(listx + 28.0f, ey + 52.0f, Shell_From_Ansi(Text.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE);
+			// On the holotable the name being typed is fitted to its field (never cut; its end shows); flat as before.
+			std::string const typed = Shell_From_Ansi(Text.c_str());
+			float tw = Holo_Drawing(canvas) ? Fit_Field(canvas, listx + 28.0f, ey + 52.0f, listw - 64.0f, typed.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE)
+				: canvas.Text(listx + 28.0f, ey + 52.0f, typed.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE);
 			if ((GetTickCount() / 500) % 2 == 0) {
 				canvas.Fill(listx + 32.0f + tw, ey + 50.0f, 3.0f, 44.0f, SHELL_GREEN);
 			}
@@ -270,4 +276,26 @@ int Shell_Profile_Picker(void)
 
 	ProfileScreenClass screen;
 	return(screen.Run() == 1 ? 1 : 0);
+}
+
+
+void Shell_Profile_Holo_Shoot(void (*shoot)(void *, char const *), void * context)
+{
+	ProfileScreenClass screen;
+	screen.Begin();
+	screen.Shot_Modal_Frame();
+	shoot(context, "open");
+	for (int vk : {(int)'C', (int)'O', (int)'M', (int)'M', (int)'A', (int)'N', (int)'D', (int)'E', (int)'R'}) {
+		screen.Shot_Key(vk);
+	}
+	screen.Shot_Modal_Frame();
+	shoot(context, "typing");
+	screen.End();
+	// The same window drawn flat (the holotable off), as it always was.
+	char const * const folder = Holo_Shot_Folder();
+	if (folder != nullptr) {
+		char path[MAX_PATH];
+		snprintf(path, sizeof(path), "%s/p2_profile_%s_flat_1920x1080.bmp", folder, HoloShellClass::Get().Scheme_Nod() ? "nod" : "gdi");
+		screen.Snapshot(path, 1920, 1080);
+	}
 }

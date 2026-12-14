@@ -23,6 +23,7 @@
 #include "astar.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cliffcollapse.h"
 #include "draw.h"
 #include "globals.h"
 #include "house.h"
@@ -131,9 +132,11 @@ VeinholeMonsterClass::VeinholeMonsterClass(Cell const & cell) :
 				{ RAMP_EAST,   RAMP_NONE,  RAMP_WEST   }, // Y
 				{ RAMP_MID_NE, RAMP_NORTH, RAMP_MID_NW }, /// Y + 1
 			};
+			CliffFX::SoilCause const cause(SoilMath::CAUSE_VEINHOLE);	// Render only.
 			for (int y = -1; y <= 1; y++) {
 				for (int x = -1; x <= 1; x++) {
 					CellClass * cellptr = &Map[cell + Cell(x, y)];
+					CliffFX::Soil_Begin(*cellptr);	// Render only: the pit sinks with the soil collapse effect.
 					cellptr->Ramp = _ramps[y + 1][x + 1];
 					if (cellptr->Ramp > RAMP_NONE) {
 						cellptr->ITType = IsometricTileType(cellptr->Ramp + IsometricTileTypeClass::RampStart - 1);
@@ -142,6 +145,7 @@ VeinholeMonsterClass::VeinholeMonsterClass(Cell const & cell) :
 					}
 					cellptr->SubTile = 0;
 					cellptr->Height--;
+					CliffFX::Soil_End(*cellptr);
 				}
 			}
 		}

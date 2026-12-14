@@ -224,6 +224,12 @@ struct StructureGlowOverlay
 
 int const STRUCTURE_NO_FLASH = -1;
 
+struct StructureGroundLightShare
+{
+	char const * Anim;
+	float Share;
+};
+
 struct StructureLampTint
 {
 	char const * Anim;
@@ -279,6 +285,20 @@ inline bool Structure_Anim_Is_Glint(char const * anim_name)
 	return(false);
 }
 
+// A flag or banner (StructureFlagAnims): cloth, not a light fixture, so it throws no lamp flares or lights.
+inline bool Structure_Anim_Is_Flag(char const * anim_name)
+{
+	if (anim_name == nullptr) {
+		return(false);
+	}
+	for (char const * n : StructureFlagAnims) {
+		if (_strnicmp(anim_name, n, std::strlen(n)) == 0) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
 // An animation whose lamps throw no ground or body light (StructureNoGroundLightAnims): the refinery's top lights keep their flares only.
 inline bool Structure_Anim_Has_No_Ground_Light(char const * anim_name)
 {
@@ -291,6 +311,20 @@ inline bool Structure_Anim_Has_No_Ground_Light(char const * anim_name)
 		}
 	}
 	return(false);
+}
+
+// The share of their ground light an animation's lamps keep as one steady light (StructureGroundLightShares), 1 for every other.
+inline float Structure_Anim_Ground_Light_Share(char const * anim_name)
+{
+	if (anim_name == nullptr) {
+		return(1.0f);
+	}
+	for (StructureGroundLightShare const & s : StructureGroundLightShares) {
+		if (_strnicmp(anim_name, s.Anim, std::strlen(s.Anim)) == 0) {
+			return(s.Share);
+		}
+	}
+	return(1.0f);
 }
 
 inline bool Structure_Name_Has_Word(char const * name, char const * word)

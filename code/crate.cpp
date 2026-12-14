@@ -46,8 +46,21 @@
 #include "cell.h"
 #include "cratemath.h"
 #include "overlay.h"
+#include "overtype.h"
 #include "rules.h"
 #include "tactical.h"
+
+
+/// Whether the cell holds a crate overlay. Every crate effect that belongs to a crate in its cell
+/// (the arrival burst and its light, the pre-despawn warning) is drawn only where this is true.
+bool Cell_Has_Crate(Cell const & cell)
+{
+	if (cell == CELL_NONE || !Map.In_Radar(cell)) {
+		return(false);
+	}
+	CellClass const & cellref = Map[cell];
+	return(cellref.Overlay != OVERLAY_NONE && OverlayTypes[cellref.Overlay]->IsCrate);
+}
 
 
 /***********************************************************************************************
@@ -107,8 +120,9 @@ bool CrateClass::Create_Crate(Cell const & cell)
 		Location = loc;
 		int min_ticks = 0;
 		int max_ticks = 0;
-		CrateMath::Lifespan_Tick_Bounds(Rule->CrateTime, TICKS_PER_MINUTE, min_ticks, max_ticks);
-		Timer = int(Random_Double(min_ticks, max_ticks));
+		CrateMath::Lifespan_Tick_Bounds(Rule->CrateTime, TICKS_PER_MINUTE, Rule->CrateLifeScale, min_ticks, max_ticks);
+		int const draw = Scen->RandomNumber(0, INT_MAX - 1);
+		Timer = CrateMath::Lifespan_Ticks(min_ticks, max_ticks, draw, INT_MAX - 1);
 		Timer.Start();
 		return(true);
 	}
@@ -150,12 +164,23 @@ bool CrateClass::Put_Crate(Cell & cell)
 
 		new OverlayClass(Rule->WoodCrateImg, cell);
 
-		Rect rect = Union(cellptr->Overlay_Render_Rect(), cellptr->Overlay_Shadow_Render_Rect());
-		Point2D pt = TacticalRect.Top_Left();
-		TacticalMap->Register_Dirty_Area(Rect(rect.X - pt.X, rect.Y - pt.Y, rect.Width, rect.Height));
+		/*
+		**	The overlay refuses a cell a tracked vehicle cannot enter (water, a cliff, a cell with
+		**	something on it). Tiberian Sun has no water crate, so such a cell has no crate and is
+		**	not reported as one: the caller tries another cell instead of tracking a crate that is
+		**	not there and playing its arrival over the water.
+		*/
+		cellptr = &Map[cell];
+		bool const placed = cellptr->Overlay != OVERLAY_NONE && OverlayTypes[cellptr->Overlay]->IsCrate;
+
+		if (placed) {
+			Rect rect = Union(cellptr->Overlay_Render_Rect(), cellptr->Overlay_Shadow_Render_Rect());
+			Point2D pt = TacticalRect.Top_Left();
+			TacticalMap->Register_Dirty_Area(Rect(rect.X - pt.X, rect.Y - pt.Y, rect.Width, rect.Height));
+		}
 
 		ScenarioInit = old;
-		return(true);
+		return(placed);
 	}
 
 	ScenarioInit = old;

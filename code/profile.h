@@ -101,6 +101,11 @@ class ProfileClass
 		bool Load_Achievements(INIClass & ini) const;
 		bool Save_Achievements(INIClass const & ini) const;
 
+		// Stage 8 commander profile memory, COMMANDERS.INI.
+		bool Load_Commanders(INIClass & ini) const;
+		bool Save_Commanders(INIClass const & ini) const;
+		bool Reset_Commanders(void) const;
+
 	private:
 		std::string Root(void) const;
 		void Migrate_From_Legacy(void) const;

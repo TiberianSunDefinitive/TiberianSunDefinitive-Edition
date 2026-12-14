@@ -77,6 +77,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "aisearchctl.h"
 #include "aivision.h"
 #include <climits>
 
@@ -84,6 +85,7 @@
 
 #include "_astar.h"
 #include "_bench.h"
+#include "airclear.h"
 #include "_convert.h"
 #include "_keyboar.h"
 #include "_map.h"
@@ -123,6 +125,7 @@
 #include "ipiggy.h"
 #include "leap.h"
 #include "loco.h"
+#include "missiontrace.h"
 #include "mono.h"
 #include "moverecovery.h"
 #include "ordermode.h"
@@ -149,6 +152,7 @@
 #include "uicontrol.h"
 #include "unit.h"
 #include "unittype.h"
+#include "veteranlogic.h"
 #include "vein.h"
 #include "voc.h"
 #include "vox.h"
@@ -1547,7 +1551,12 @@ int FootClass::Do_MISSION_HUNT(void)
 		**	looking for something, rather than being told where the enemy is.
 		*/
 		Cell scoutcell;
-		if (NavCom == NULL && AIVision::Governs(House) && !Locomotion->Is_Moving() && AIVision::Pick_Scout_Cell(this, scoutcell)) {
+		bool at_goal = false;
+		bool const idle = NavCom == NULL && AIVision::Governs(House) && !Locomotion->Is_Moving();
+		if (idle && AISearchControl::Runs(House) && AISearchControl::Follow_Goal(this, NULL, scoutcell, at_goal)) {
+			// A new house's hunter heads for the search's goal (aisearchctl.h); once there, other ground.
+			Assign_Destination(&Map[scoutcell]);
+		} else if (idle && AIVision::Pick_Scout_Cell(this, scoutcell)) {
 			Assign_Destination(&Map[scoutcell]);
 		} else {
 			Random_Animate();
@@ -1753,6 +1762,9 @@ void FootClass::Approach_Target(void)
 		 * save) also replans at once when it nears its spot and the target has left
 		 * its cell, before it slows down for the spot.
 		 */
+		if (Is_Cliff_Leaping()) {
+			return;
+		}
 		bool chase = false;
 		if (Rule->ApproachReplanChase && NavCom != NULL && NavCom != TarCom && !In_Air() && !inrange && RouteQueue.Count() == 0 && TarCom->RTTI != RTTI_CELL) {
 			ObjectClass * quarry = dynamic_cast<ObjectClass *>(TarCom);
@@ -3403,6 +3415,7 @@ int FootClass::Rescue_Mission(AbstractClass * tarcom)
  *=============================================================================================*/
 void FootClass::Death_Announcement(TechnoClass const * ) const
 {
+	MissionTrace::Log("death of %s (house %d, own %d)", TClass->IniName.c_str(), House != NULL ? (int)House->HeapID : -1, (int)IsOwnedByPlayer);
 	if (!TClass->IsInsignificant && !TClass->IsSpawned && IsOwnedByPlayer) {
 		LastRadarEventCell = Destination_Coord().As_Cell();
 		VoxType line = VOX_NONE;
@@ -3738,7 +3751,7 @@ bool FootClass::Can_Demolish(void) const
 			if (In_Radio_Contact() &&
 				Contact_With_Whom()->RTTI == RTTI_BUILDING &&
 				((BuildingClass *)Contact_With_Whom())->Class->IsCanUnitRepair &&
-				Distance(Contact_With_Whom()->Center_Coord()) < CELL_LEPTON / 2 &&
+				Distance(Contact_With_Whom()->Center_Coord()) < 0x96 &&
 				(RTTI != RTTI_UNIT || ((UnitClass const *)this)->CommandeeredFrom == HOUSE_NONE)) {
 
 				return(true);
@@ -4315,7 +4328,7 @@ int FootClass::Get_Z_Adjust(void) const
 
 	adjust += BASECLASS::Get_Z_Adjust();
 	adjust += max_fudge;
-	return(adjust);
+	return(AirClear::Scoped_Adjust(adjust));
 }
 
 
@@ -4362,7 +4375,7 @@ int FootClass::Current_Speed(void)
 {
 	int speed = Get_Max_Speed() * House->GroundspeedBias * SpeedBias;
 	if (Has_Ability(ABILITY_FASTER)) {
-		speed *= (1 + Rule->VeteranSpeed);
+		speed = VeteranLogic::Speed(speed, Rule->VeteranSpeed);
 	}
 	speed *= Speed;
 	if (IsReverseDriving) {
@@ -4645,9 +4658,21 @@ bool FootClass::Cliff_Leap_Reaches(Cell const & from, Cell const & to, bool from
 /// </summary>
 /// <param name="destination">Where the object is ultimately going.</param>
 /// <returns>bool; Did a leap start or is one waiting for the landing to clear?</returns>
+bool FootClass::Is_Cliff_Leaping(void) const
+{
+	if (Locomotion == NULL) {
+		return(false);
+	}
+	IPersistPtr loco(Locomotion);
+	CLSID clsid;
+	loco->GetClassID(&clsid);
+	return(clsid == CLSID_LeapLocomotion);
+}
+
+
 bool FootClass::Cliff_Leap_From_Here(Coord const & destination)
 {
-	if (!Can_Cliff_Leap() || destination == COORD_NONE || IsInLimbo || IsOnBridge || !IsDown) {
+	if (!Can_Cliff_Leap() || Is_Cliff_Leaping() || destination == COORD_NONE || IsInLimbo || IsOnBridge || !IsDown) {
 		return(false);
 	}
 	Cell const here = Get_Cell();
@@ -6447,7 +6472,7 @@ bool FootClass::In_Air(void) const
 	CLSID clsid;
 	loco->GetClassID(&clsid);
 
-	if (clsid == CLSID_HoverLocomotion) {
+	if (clsid == CLSID_HoverLocomotion || clsid == CLSID_LeapLocomotion) {
 		return(false);
 	}
 
@@ -6471,7 +6496,7 @@ bool FootClass::On_Ground(void) const
 	CLSID clsid;
 	loco->GetClassID(&clsid);
 
-	return(IsDown && clsid == CLSID_HoverLocomotion);
+	return(IsDown && (clsid == CLSID_HoverLocomotion || clsid == CLSID_LeapLocomotion));
 }
 
 

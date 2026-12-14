@@ -39,6 +39,7 @@
 #include "savestream.h"
 #include "session.h"
 #include "shapeset.h"
+#include "shotline.h"
 #include "tracker.h"
 #include "unittype.h"
 #include "vanimtype.h"
@@ -50,6 +51,7 @@
 #include "voc.hh"
 
 #include <algorithm>
+#include <climits>
 #include <new.h>
 
 
@@ -699,6 +701,14 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		LeaveTransportSound = ini.Get_VocType(Name(), "LeaveTransportSound", LeaveTransportSound);
 		VeteranAbilities = ini.Get_Abilities(Name(), "VeteranAbilities", VeteranAbilities);
 		EliteAbilities = ini.Get_Abilities(Name(), "EliteAbilities", EliteAbilities);
+		if (ini.Is_Present(Name(), "VeteranBonuses")) {
+			VeteranBonuses = ini.Get_Abilities(Name(), "VeteranBonuses", AbilityFlagsType());
+			IsVeteranBonusesSet = true;
+		}
+		if (ini.Is_Present(Name(), "EliteBonuses")) {
+			EliteBonuses = ini.Get_Abilities(Name(), "EliteBonuses", AbilityFlagsType());
+			IsEliteBonusesSet = true;
+		}
 		MyEffectivenessCoefficient = ini.Get_Float(Name(), "MyEffectivenessCoefficient", MyEffectivenessCoefficient == 0 ? Rule->MyEffectivenessCoefficientDefault : MyEffectivenessCoefficient);
 		TargetEffectivenessCoefficient = ini.Get_Float(Name(), "TargetEffectivenessCoefficient", TargetEffectivenessCoefficient == 0 ? Rule->TargetEffectivenessCoefficientDefault : TargetEffectivenessCoefficient);
 		TargetSpecialThreatCoefficient = ini.Get_Float(Name(), "TargetSpecialThreatCoefficient", TargetSpecialThreatCoefficient == 0 ? Rule->TargetSpecialThreatCoefficientDefault : TargetSpecialThreatCoefficient);
@@ -873,6 +883,25 @@ int TechnoTypeClass::Max_Pips(void) const
 }
 
 
+// Does this weapon's shot fly the straight line from muzzle to target over this flat distance, and so stop where
+// ShotLine::Line_Blocked says? A rate of turn above 1 lets a homing projectile climb over the ground beyond three
+// cells (six for a very high one), and always for an airburst one (Projectile_Motion).
+static bool Straight_Shot_Is_Tested(WeaponTypeClass const * weapon, int flat)
+{
+	if (weapon->IsRailgun) {
+		return(true);
+	}
+	BulletTypeClass const * bullet = weapon->Bullet;
+	if (bullet == NULL || bullet->ROT <= 0 || bullet->IsInvisible || bullet->IsArcing || bullet->IsDropping) {
+		return(false);
+	}
+	if (bullet->ROT == 1) {
+		return(true);
+	}
+	return(!bullet->IsAirburst && flat <= (bullet->IsVeryHigh ? 6 : 3) * CELL_LEPTON);
+}
+
+
 /***********************************************************************************************
  * TechnoClass::In_Range -- Determines if specified target is within weapon range.             *
  *                                                                                             *
@@ -982,6 +1011,21 @@ bool TechnoTypeClass::In_Range(Coord const & coord, AbstractClass * target, Weap
 					if (Map.Get_Height_GL(sample) > sample.Z + clearance) {
 						return(false);
 					}
+				}
+			}
+
+			/*
+			 * A railgun beam, and a homing projectile on its direct leg, stop on ground that rises above both ends
+			 * of the shot (shotline.h). Behind such a ridge the target counts as out of range, so the attacker moves
+			 * to a clear shot instead of firing into the rock.
+			 */
+			if (RTTI != RTTI_AIRCRAFTTYPE && !target->In_Air() && Straight_Shot_Is_Tested(weapon, Point2D(coord1 - coord2).Length())) {
+				auto ground = [](int x, int y) {
+					Coord const point(x, y, 0);
+					return(Map.In_Radar(point.As_Cell()) ? Map.Get_Height_GL(point) : INT_MIN);
+				};
+				if (ShotLine::Line_Blocked(coord1.X, coord1.Y, coord1.Z, coord2.X, coord2.Y, coord2.Z, LEVEL_LEPTON_H, CELL_LEPTON / 2, ground)) {
+					return(false);
 				}
 			}
 

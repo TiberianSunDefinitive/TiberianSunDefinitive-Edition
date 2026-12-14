@@ -56,4 +56,17 @@ namespace AIEconomy
 	{
 		return(has_members && !can_fill && age > delay);
 	}
+
+	// The recruit group of a team type: SkirmishGroup, where given, replaces Group outside the campaign.
+	inline int Team_Group(int group, bool has_skirmish_group, int skirmish_group, bool campaign)
+	{
+		return((has_skirmish_group && !campaign) ? skirmish_group : group);
+	}
+
+	// Whether a computer short of money may sell off or send everything hunting: not without refineries
+	// (Megawealth) and not in Orbital Drop, where a computer builds nothing.
+	inline bool Raise_Money_Applies(bool refinery_barred, bool drop_mode)
+	{
+		return(!refinery_barred && !drop_mode);
+	}
 }

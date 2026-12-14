@@ -30,17 +30,22 @@
 
 #include "cloudnoise.h"
 #include "shroudnoise.h"
+#include "skyclouds.h"
 #include "dbgprint.h"
 #include "transientbuf.h"
 #include "except.h"
 #include "imagefile.h"
 #include "gpucompare.h"
 #include "gpumovie.h"
+#include "gpushell.h"
 #include "gpulight.h"
 #include "gpupost.h"
 #include "gpurectclamp.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "hdrdisplay.h"
+#include "hdrencode.h"
+#include "worldfilter.h"
 
 #include "opents/subsystems/rhi_framegraph.hpp"
 
@@ -52,6 +57,7 @@
 #include <fs_ocornut_imgui.bin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -114,6 +120,73 @@ static const bgfx::ViewId VIEW_PRESENT       = 25;
 // view id so it runs after the movie draw.
 static const bgfx::ViewId VIEW_MOVIE         = 26;
 static const bgfx::ViewId VIEW_MOVIE_READ    = 255;
+// HDR10 output: VIEW_PRESENT draws the SDR frame into _SdrTarget and this view encodes it into the
+// back buffer (its blit, which runs before its draw, copies a screenshot out of _SdrTarget).
+static const bgfx::ViewId VIEW_HDR_ENCODE    = 27;
+
+/*
+ * HDR10 output (hdrencode.h, docs: modernization/docs/hdr_output.md). Off, or on a renderer without
+ * it, nothing here runs: the back buffer stays BGRA8 and every pass is as before.
+ */
+static int _HdrMode = HdrEncode::MODE_AUTO;
+static int _HdrPaperSetting = 0;
+static int _HdrPeakSetting = HdrEncode::DEFAULT_PEAK_SETTING;
+static bool _HdrActive = false;				// The back buffer is R10G10B10A2 (bgfx sets ST 2084 / BT.2020).
+static bool _HdrLogged = false;
+static float _HdrPaper = HdrEncode::DEFAULT_PAPER_WHITE;
+static float _HdrPeak = HdrEncode::DEFAULT_PAPER_WHITE;
+static HdrDisplayInfo _HdrDisplay;
+static bool _HdrDisplayRead = false;
+static std::chrono::steady_clock::time_point _HdrNextPoll;
+static std::chrono::steady_clock::time_point _HdrNextFullPoll;
+static bgfx::FrameBufferHandle _SdrTarget = BGFX_INVALID_HANDLE;
+static int _SdrTargetW = 0;
+static int _SdrTargetH = 0;
+static bgfx::UniformHandle _HdrUniform = BGFX_INVALID_HANDLE;	// fs_present_hdr10.sc: u_hdr.
+static bgfx::TextureHandle _HdrShotTexture = BGFX_INVALID_HANDLE;	// Read-back copy of _SdrTarget for a screenshot.
+static int _HdrShotW = 0;
+static int _HdrShotH = 0;
+static std::vector<uint8_t> _HdrShotPixels;
+static uint32_t _HdrShotReady = 0;			// bgfx frame the read-back lands in; 0 while none is in flight.
+static int _HdrShotsWanted = 0;				// Screenshot requests waiting for a read-back (HDR10 only).
+static int _HdrProbeCountdown = -1;			// Presents until the next back-buffer probe (after a switch to HDR10; with the dump, at each screenshot).
+static int _HdrProbeCount = 0;				// Probes logged since start; numbers the dump files.
+static std::atomic<bool> _HdrProbeQueued(false);	// The next bgfx screenshot callback is the probe.
+static bool _HdrFlashShowCopy = false;		// [Debug] HdrFlashShowCopy: the encode shows the pre-flash copy (map check).
+static bool _HdrProbeDump = false;			// [Debug] HdrProbeDump: probe the back buffer and write the raw buffers.
+static float _HdrProbePaper = HdrEncode::DEFAULT_PAPER_WHITE;	// Paper white of the queued probe (read on the render thread).
+static bool _HdrEncodeFailed = false;		// The encode pass could not run: SDR until the settings, size or renderer change.
+static std::vector<float> _HdrEncodeGpuMs;	// GPU time of VIEW_HDR_ENCODE per frame (bgfx view profiler), until logged.
+static bool _HdrEncodeCostLogged = false;
+static int _HdrMaskCount = 0;				// [Debug] HdrProbeDump: SDR-frame alpha dumps written (HDRMASK_<n>.BIN).
+/*
+ * Lightning flashes with highlights raised (hdrencode.h Expand_Flashed): the scene just before the flashes are drawn
+ * (a copy made in the interface step, where gpupost draws the flashes it held back), and the map from a window pixel
+ * to that copy, so the encode lifts a pixel by its lift before the flash. Only on presents with a flash.
+ */
+static bgfx::TextureHandle _HdrPreFlash = BGFX_INVALID_HANDLE;
+static int _HdrPreFlashW = 0;
+static int _HdrPreFlashH = 0;
+static int _HdrPreFlashFailW = 0;			// Size at which the copy could not be made (not retried at that size).
+static int _HdrPreFlashFailH = 0;
+static bool _HdrFlashCopied = false;		// This present's scene has a pre-flash copy.
+static bool _HdrFlashOn = false;			// The encode reads the copy (set per present; kept for encode-only frames).
+static float _HdrFlashMap[4] = {};			// copy uv = window pixel * xy + zw.
+static bgfx::UniformHandle _HdrFlashUniform = BGFX_INVALID_HANDLE;	// fs_present_hdr10.sc: u_hdrFlash.
+static bgfx::UniformHandle _HdrMapUniform = BGFX_INVALID_HANDLE;	// fs_present_hdr10.sc: u_hdrMap.
+static bgfx::UniformHandle _HdrPreSampler = BGFX_INVALID_HANDLE;	// fs_present_hdr10.sc: s_pre.
+
+
+static void Destroy_Sdr_Target(void);
+static bool Ensure_Pre_Flash(int width, int height);
+static void Submit_Hdr10_Encode(void);
+static void Hdr_Take_Screenshot(uint32_t completed_frame);
+
+
+static bool Hdr_Raises_Highlights(void)
+{
+	return(_HdrActive && _HdrPeak > _HdrPaper + 0.5f);
+}
 
 
 static bool _Initialized = false;
@@ -197,6 +270,18 @@ static bool _CloudHeld = false;
 static bgfx::TextureHandle _DustTexture = BGFX_INVALID_HANDLE;
 static bool _DustTextureFailed = false;
 
+// GPU world view: the sky cloud layer (see Backend_Set_Sky_Clouds), held and lapsing with the cloud overlay.
+static bgfx::TextureHandle _SkyTexture = BGFX_INVALID_HANDLE;
+static bool _SkyTextureFailed = false;
+static int _SkyX = 0;
+static int _SkyY = 0;
+static int _SkyW = 0;
+static int _SkyH = 0;
+static float _SkyUV[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+static float _SkyAlpha = 0.0f;
+static float _SkyRgb[3] = { 1.0f, 1.0f, 1.0f };
+static int _SkyFreshPresents = 0;
+
 // GPU light overlay (see Backend_Set_Light_Overlay): additive soft glows from one radial texture.
 static bgfx::TextureHandle _LightTexture = BGFX_INVALID_HANDLE;
 static bool _LightTextureFailed = false;
@@ -224,6 +309,11 @@ static int const SHROUD_VEC4 = 7;
 static bgfx::UniformHandle _ShroudUniforms[SHROUD_VEC4 + 1] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };	// Seven vec4 and the mask sampler (s_mask, stage 1).
 static int _ShroudFreshPresents = 0;
 static bool _ShroudHeld = false;
+// The soft shroud's wide tail (Soft edge width past 1.2): RG8 coverage on the mask's texel grid, fs_shroud.sc s_wide, stage 2.
+static bgfx::TextureHandle _ShroudWideTexture = BGFX_INVALID_HANDLE;
+static int _ShroudWideW = 0;
+static int _ShroudWideH = 0;
+static bgfx::UniformHandle _ShroudWideSampler = BGFX_INVALID_HANDLE;
 
 // GPU world view (Stage 5, first slice): where the world target goes in the frame.
 static int _WorldX = 0;
@@ -283,6 +373,19 @@ static bool _ZoomHeldValid = false;		// _ZoomTarget holds a finished zoomed fram
 static bool _ZoomPopupLogged = false;
 static bool _ZoomPopupFailed = false;
 static bgfx::FrameBufferHandle _ZoomPopupTarget = BGFX_INVALID_HANDLE;
+// The world filter of the camera zoom (Backend_Set_World_Filter, Submit_World_Filter, worldfilter.h): the chosen
+// experimental filter and sharpening, the shown part's origin in absolute map pixels (Pixel AA's still scroll),
+// the debug paint ([Debug] WorldFilterDebug) and the shaders' uniforms: u_wsGeom0, u_wsGeom1, u_wsClamp, u_wsParam,
+// u_wsSize, u_wsVeh, and the samplers s_geom (vehicles only) and s_lut (HQx).
+static int _WfScaler = 0;
+static int _WfSharpen = 0;
+static bool _WfDebug = false;
+static double _WfOriginX = 0.0;
+static double _WfOriginY = 0.0;
+static bool _WfMarked = false;	// Submit_World_Interface marked the interface in the scene's alpha this present.
+static bgfx::UniformHandle _WfUniform[8] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE,
+	BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+static bool World_Filter_On(void);
 static bgfx::TextureHandle _ScreenUiTexture = BGFX_INVALID_HANDLE;
 static int _ScreenUiW = 0;
 static int _ScreenUiH = 0;
@@ -808,12 +911,62 @@ static void Stop_Screenshot_Writer(void)
 }
 
 
-void BackendCallback::screenShot(const char * filepath, uint32_t width, uint32_t height, uint32_t pitch, bgfx::TextureFormat::Enum format, const void * data, uint32_t, bool yflip)
+/// <summary>
+/// HDR10 output, [Debug] HdrProbeDump=yes only (evidence tooling; a capture of the back buffer costs a GPU
+/// sync): logs what the swap chain really holds, read back a while after a switch to HDR10: its format, the
+/// PQ code of the centre pixel and the brightest pixel in nits. Every screenshot is also probed, in the frame
+/// the screenshot is taken from, and the raw buffer is written to HDRPROBE_<n>.BIN in the user folder
+/// (16-byte header: width, height, pitch, bgfx format).
+/// </summary>
+static void Hdr_Probe(uint32_t width, uint32_t height, uint32_t pitch, bgfx::TextureFormat::Enum format, void const * data)
 {
-	// Every request is answered, however the callback ends, so Backend_Wait_Screenshots is released.
-	ScreenshotCropType crop = {};
-	_Screenshots.Take(crop);
+	int const probe = ++_HdrProbeCount;
+	if (format != bgfx::TextureFormat::RGB10A2 || data == NULL || width == 0 || height == 0 || pitch < width * 4) {
+		DebugString("HDR: back-buffer probe read format %d (%s), not RGB10A2\n", (int)format,
+			format == bgfx::TextureFormat::BGRA8 ? "BGRA8" : format == bgfx::TextureFormat::RGBA8 ? "RGBA8" : "other");
+		return;
+	}
+	auto code = [](uint32_t texel, int shift) { return(float((texel >> shift) & 0x3FFu) / 1023.0f); };
+	uint8_t const * bytes = static_cast<uint8_t const *>(data);
+	uint32_t centre = 0;
+	memcpy(&centre, bytes + (size_t)(height / 2) * pitch + (size_t)(width / 2) * 4u, 4);
+	uint32_t brightest = 0;
+	uint64_t above_paper = 0;
+	float const paper = _HdrProbePaper;	// Set on the API thread before _HdrProbeQueued, which this thread read.
+	uint32_t const paper_code = (uint32_t)std::lround(HdrEncode::Pq_Encode(paper) * 1023.0f);
+	for (uint32_t y = 0; y < height; y++) {
+		uint32_t const * row = reinterpret_cast<uint32_t const *>(bytes + (size_t)y * pitch);
+		for (uint32_t x = 0; x < width; x++) {
+			uint32_t const t = row[x];
+			uint32_t const top = std::max(t & 0x3FFu, std::max((t >> 10) & 0x3FFu, (t >> 20) & 0x3FFu));
+			brightest = std::max(brightest, top);
+			above_paper += top > paper_code + 1 ? 1 : 0;
+		}
+	}
+	DebugString("HDR: back-buffer probe %d: format RGB10A2 (DXGI R10G10B10A2_UNORM) %ux%u; centre pixel PQ %.3f %.3f %.3f = %.1f %.1f %.1f nits; brightest PQ %.3f = %.0f nits; %.2f%% of pixels above paper white (%.0f nits)\n",
+		probe, width, height, code(centre, 0), code(centre, 10), code(centre, 20),
+		HdrEncode::Pq_Decode(code(centre, 0)), HdrEncode::Pq_Decode(code(centre, 10)), HdrEncode::Pq_Decode(code(centre, 20)),
+		brightest / 1023.0f, HdrEncode::Pq_Decode(brightest / 1023.0f), 100.0 * (double)above_paper / ((double)width * height), paper);
+	if (_HdrProbeDump) {
+		char name[32];
+		snprintf(name, sizeof(name), "HDRPROBE_%d.BIN", probe);
+		std::string const path = User_File_Write_Name(name);
+		if (FILE * file = fopen(path.c_str(), "wb")) {
+			uint32_t const header[4] = { width, height, pitch, (uint32_t)format };
+			fwrite(header, sizeof(header), 1, file);
+			fwrite(data, (size_t)pitch * height, 1, file);
+			fclose(file);
+			DebugString("HDR: back-buffer probe written to %s\n", path.c_str());
+		}
+	}
+}
 
+
+/// <summary>
+/// Crops a captured frame and hands it to the writer thread. Answers the request whatever happens.
+/// </summary>
+static void Screenshot_From_Pixels(ScreenshotCropType && crop, const char * filepath, uint32_t width, uint32_t height, uint32_t pitch, bgfx::TextureFormat::Enum format, const void * data, bool yflip)
+{
 	if (filepath == NULL || filepath[0] == '\0' || data == NULL || width < 2 || height < 2 || pitch < width * 4) {
 		Complete_Screenshot_Status(crop, false);
 		return;
@@ -886,6 +1039,27 @@ void BackendCallback::screenShot(const char * filepath, uint32_t width, uint32_t
 }
 
 
+void BackendCallback::screenShot(const char * filepath, uint32_t width, uint32_t height, uint32_t pitch, bgfx::TextureFormat::Enum format, const void * data, uint32_t, bool yflip)
+{
+	// While HDR10 is on, screenshots come from the SDR frame (Hdr_Take_Screenshot), so a bgfx capture is the probe.
+	if (_HdrProbeQueued.exchange(false)) {
+		Hdr_Probe(width, height, pitch, format, data);
+		return;
+	}
+
+	// Every request is answered, however the callback ends, so Backend_Wait_Screenshots is released.
+	ScreenshotCropType crop = {};
+	_Screenshots.Take(crop);
+	if (filepath != NULL && strcmp(filepath, "hdr-fallback") == 0) {
+		// A request made in HDR10 and taken from the 8-bit back buffer after a fall-back: its own path.
+		std::string const path = crop.FullPath;
+		Screenshot_From_Pixels(std::move(crop), path.c_str(), width, height, pitch, format, data, yflip);
+		return;
+	}
+	Screenshot_From_Pixels(std::move(crop), filepath, width, height, pitch, format, data, yflip);
+}
+
+
 static void Abandon_Pending_Screenshots(bool report_completed)
 {
 	ScreenshotCropType crop = {};
@@ -908,6 +1082,8 @@ static void Abandon_Pending_Screenshots(bool report_completed)
 		DebugString("Renderer: %u screenshot request(s) never completed\n", _Screenshots.Pending());
 	}
 	_Screenshots.Clear();
+	_HdrShotsWanted = 0;
+	_HdrShotReady = 0;
 	std::lock_guard<std::mutex> lock(_ScreenshotStatusLock);
 	_PendingScreenshotPaths.clear();
 	if (!report_completed) {
@@ -928,7 +1104,16 @@ void Backend_Request_Screenshot(char const * path, int x, int y, int width, int 
 	}
 	_ScreenshotQueuedInSubmit = true;
 	_Screenshots.Push({x, y, width, height, framewidth, frameheight, false, std::string(), path});
-	bgfx::requestScreenShot(BGFX_INVALID_HANDLE, path);
+	if (_HdrActive || _HdrShotsWanted > 0) {
+		// HDR10: read back from the SDR frame. After a fall-back to SDR, queued behind the requests still
+		// waiting from HDR10 (Backend_Submit_Present hands them to bgfx in order).
+		_HdrShotsWanted++;
+		if (_HdrActive && _HdrProbeDump) {
+			_HdrProbeCountdown = 0;	// Probe the back buffer of the frame the screenshot is read from.
+		}
+	} else {
+		bgfx::requestScreenShot(BGFX_INVALID_HANDLE, path);
+	}
 }
 
 
@@ -948,7 +1133,16 @@ bool Backend_Request_Screenshot_Report(char const * path, char const * display_n
 		_PendingScreenshotPaths.push_back(path);
 	}
 	_Screenshots.Push({0, 0, 0, 0, 0, 0, true, display_name != NULL ? display_name : "", path});
-	bgfx::requestScreenShot(BGFX_INVALID_HANDLE, path);
+	if (_HdrActive || _HdrShotsWanted > 0) {
+		// HDR10: read back from the SDR frame. After a fall-back to SDR, queued behind the requests still
+		// waiting from HDR10 (Backend_Submit_Present hands them to bgfx in order).
+		_HdrShotsWanted++;
+		if (_HdrActive && _HdrProbeDump) {
+			_HdrProbeCountdown = 0;	// Probe the back buffer of the frame the screenshot is read from.
+		}
+	} else {
+		bgfx::requestScreenShot(BGFX_INVALID_HANDLE, path);
+	}
 	return(true);
 }
 
@@ -983,6 +1177,27 @@ bool Backend_Take_Screenshot_Status(bool & ok, std::string & display_name)
 
 bool Backend_Wait_Screenshots(int timeout_ms)
 {
+	/*
+	 * HDR10: a screenshot is read back from the SDR frame by the encode pass of a present and written once
+	 * the read-back lands, a frame or two later; with the API thread waiting here no present comes. So the
+	 * encode pass alone runs again over the frame already in _SdrTarget (the same picture is shown again)
+	 * until every waiting request is answered (the end-of-skirmish still, lastgame.cpp).
+	 */
+	if (_Initialized && _HdrActive && bgfx::isValid(_SdrTarget) && bgfx::getRendererType() != bgfx::RendererType::Noop) {
+		API_THREAD_ASSERT("Backend_Wait_Screenshots");
+		int frames = 0;
+		for (; frames < 8 && (_HdrShotsWanted > 0 || _HdrShotReady != 0); frames++) {
+			Submit_Hdr10_Encode();
+			uint32_t const completed = bgfx::frame();
+			_ScreenshotQueuedInSubmit = false;
+			Hdr_Take_Screenshot(completed);
+		}
+		if (_HdrShotsWanted > 0 || _HdrShotReady != 0) {
+			DebugString("HDR: %d screenshot(s) still waiting for the SDR read-back after %d encode-only frames\n", _HdrShotsWanted, frames);
+		} else if (frames > 0) {
+			DebugString("HDR: waiting screenshots answered from the SDR frame after %d encode-only frame(s)\n", frames);
+		}
+	}
 	return(_Screenshots.Wait_Idle(std::chrono::milliseconds(timeout_ms)));
 }
 
@@ -1497,6 +1712,23 @@ void Backend_Set_Storm_Blizzard(bool blizzard)
 }
 
 
+void Backend_Set_Sky_Clouds(int x, int y, int width, int height, float const * uv, float alpha, float const * rgb)
+{
+	_SkyX = x;
+	_SkyY = y;
+	_SkyW = width;
+	_SkyH = height;
+	for (int i = 0; i < 6; i++) {
+		_SkyUV[i] = uv != NULL ? uv[i] : 0.0f;
+	}
+	for (int i = 0; i < 3; i++) {
+		_SkyRgb[i] = rgb != NULL ? rgb[i] : 1.0f;
+	}
+	_SkyAlpha = uv != NULL ? alpha : 0.0f;
+	_SkyFreshPresents = 3;
+}
+
+
 void Backend_Set_Dust_Layer2(float const * dust_uv2)
 {
 	if (dust_uv2 != NULL) {
@@ -1662,6 +1894,7 @@ void Backend_Hold_Cloud_Overlay(bool hold)
 		_ShroudHeld = false;
 		_LightFreshPresents = 0;
 		_CloudFreshPresents = 0;
+		_SkyFreshPresents = 0;
 		_ShroudFreshPresents = 0;
 		_WorldHeld = false;
 		_WorldFreshPresents = 0;
@@ -1740,6 +1973,55 @@ void Backend_Update_Shroud_Mask(int x, int y, int width, int height, unsigned in
 		memcpy(mem->data + row * width * 4, texels + (y + row) * pitch + x, (size_t)width * 4);
 	}
 	bgfx::updateTexture2D(_ShroudTexture, 0, 0, (uint16_t)x, (uint16_t)y, (uint16_t)width, (uint16_t)height, mem);
+}
+
+
+int Backend_Set_Shroud_Wide_Size(int width, int height)
+{
+	if (width <= 0 || height <= 0 || !_Initialized || _ShroudTextureFailed) {
+		if (bgfx::isValid(_ShroudWideTexture)) {
+			bgfx::destroy(_ShroudWideTexture);
+			_ShroudWideTexture = BGFX_INVALID_HANDLE;
+		}
+		_ShroudWideW = 0;
+		_ShroudWideH = 0;
+		return(0);
+	}
+	if (bgfx::isValid(_ShroudWideTexture) && _ShroudWideW == width && _ShroudWideH == height) {
+		return(1);
+	}
+	if (bgfx::isValid(_ShroudWideTexture)) {
+		bgfx::destroy(_ShroudWideTexture);
+		_ShroudWideTexture = BGFX_INVALID_HANDLE;
+	}
+	const bgfx::Caps * caps = bgfx::getCaps();
+	if (width > (int)caps->limits.maxTextureSize || height > (int)caps->limits.maxTextureSize) {
+		return(0);
+	}
+	_ShroudWideTexture = bgfx::createTexture2D((uint16_t)width, (uint16_t)height, false, 1, bgfx::TextureFormat::RG8,
+		BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP, NULL);
+	if (!bgfx::isValid(_ShroudWideTexture)) {
+		return(0);
+	}
+	_ShroudWideW = width;
+	_ShroudWideH = height;
+	return(2);
+}
+
+
+void Backend_Update_Shroud_Wide(int x, int y, int width, int height, unsigned short const * texels, int pitch)
+{
+	if (!bgfx::isValid(_ShroudWideTexture) || texels == NULL || width <= 0 || height <= 0) {
+		return;
+	}
+	if (x < 0 || y < 0 || x + width > _ShroudWideW || y + height > _ShroudWideH) {
+		return;
+	}
+	const bgfx::Memory * mem = bgfx::alloc((uint32_t)(width * height * 2));
+	for (int row = 0; row < height; row++) {
+		memcpy(mem->data + row * width * 2, texels + (y + row) * pitch + x, (size_t)width * 2);
+	}
+	bgfx::updateTexture2D(_ShroudWideTexture, 0, 0, (uint16_t)x, (uint16_t)y, (uint16_t)width, (uint16_t)height, mem);
 }
 
 
@@ -1864,12 +2146,22 @@ static void Submit_Shroud_Overlay(bgfx::ViewId view, int destx, int desty, int d
 	if (!bgfx::isValid(_ShroudUniforms[SHROUD_VEC4])) {
 		_ShroudUniforms[SHROUD_VEC4] = bgfx::createUniform("s_mask", bgfx::UniformType::Sampler);
 	}
+	if (!bgfx::isValid(_ShroudWideSampler)) {
+		_ShroudWideSampler = bgfx::createUniform("s_wide", bgfx::UniformType::Sampler);
+	}
+	// u_shRamp.w turns the wide tail on (1); without its texture it stays off.
+	bool const wide_on = _ShroudParams[15] > 0.5f && bgfx::isValid(_ShroudWideTexture) && _ShroudWideW == _ShroudTexW && _ShroudWideH == _ShroudTexH;
+	float main_params[SHROUD_VEC4 * 4];
+	memcpy(main_params, _ShroudParams, sizeof(main_params));
+	main_params[15] = wide_on ? _ShroudParams[15] : 0.0f;
 	auto Set_Shroud_Uniforms = [&]() {
 		for (int i = 0; i < SHROUD_VEC4; i++) {
-			bgfx::setUniform(_ShroudUniforms[i], &_ShroudParams[i * 4]);
+			bgfx::setUniform(_ShroudUniforms[i], &main_params[i * 4]);
 		}
 		// The real mask again on stage 1: past the playable area the coverage is read on the line through the outermost cells' centres.
 		bgfx::setTexture(1, _ShroudUniforms[SHROUD_VEC4], _ShroudTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+		// Stage 2 always holds a texture (the mask when the tail is off; the shader does not read it then).
+		bgfx::setTexture(2, _ShroudWideSampler, wide_on ? _ShroudWideTexture : _ShroudTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 	};
 
 	const float sx = (float)destwidth / (float)_FrameWidth;
@@ -1991,6 +2283,7 @@ static void Submit_Shroud_Overlay(bgfx::ViewId view, int destx, int desty, int d
 			memcpy(outer_params, _ShroudParams, sizeof(outer_params));
 			outer_params[0] = (float)(CLOUD_NOISE_SIZE * sub);
 			outer_params[1] = (float)CLOUD_NOISE_SIZE;
+			outer_params[15] = 0.0f;	// Past the mask everything is shroud: no wide tail.
 			BackendVertex outer_verts[64 * 3];
 			int outer_vcount = 0;
 			auto emit_outer = [&](ShroudPolyPt const * poly, int count) {
@@ -2037,6 +2330,7 @@ static void Submit_Shroud_Overlay(bgfx::ViewId view, int destx, int desty, int d
 						bgfx::setUniform(_ShroudUniforms[i], &outer_params[i * 4]);
 					}
 					bgfx::setTexture(1, _ShroudUniforms[SHROUD_VEC4], _ShroudTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+					bgfx::setTexture(2, _ShroudWideSampler, _ShroudTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);	// Unread (wide tail off).
 					bgfx::submit(view, mask_program);
 				}
 			}
@@ -2220,6 +2514,102 @@ static void Submit_Dim_Quad(bgfx::ViewId view, OverlayPiece const * pieces, int 
 
 
 /// <summary>
+/// Creates the sky cloud texture on first use: white, with the alpha carrying the wisps (skyclouds.h Build_Wisps).
+/// </summary>
+static bool Ensure_Sky_Texture(void)
+{
+	if (bgfx::isValid(_SkyTexture)) {
+		return(true);
+	}
+	if (_SkyTextureFailed) {
+		return(false);
+	}
+	std::vector<unsigned char> alpha((size_t)CLOUD_NOISE_SIZE * CLOUD_NOISE_SIZE);
+	SkyClouds::Build_Wisps(CloudNoise256, CLOUD_NOISE_SIZE, alpha.data());
+	const bgfx::Memory * mem = bgfx::alloc(CLOUD_NOISE_SIZE * CLOUD_NOISE_SIZE * 4);
+	for (int i = 0; i < CLOUD_NOISE_SIZE * CLOUD_NOISE_SIZE; i++) {
+		mem->data[i * 4 + 0] = 255;
+		mem->data[i * 4 + 1] = 255;
+		mem->data[i * 4 + 2] = 255;
+		mem->data[i * 4 + 3] = alpha[(size_t)i];
+	}
+	_SkyTexture = bgfx::createTexture2D(CLOUD_NOISE_SIZE, CLOUD_NOISE_SIZE, false, 1, bgfx::TextureFormat::BGRA8, BGFX_SAMPLER_NONE, mem);
+	if (!bgfx::isValid(_SkyTexture)) {
+		_SkyTextureFailed = true;
+		DebugString("Sky clouds: texture creation failed, sky clouds disabled\n");
+		return(false);
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// GPU world view: the sky cloud layer (skyclouds.h), one alpha-blended quad of the wisp texture over the view's
+/// region, inside the map clip and the world pieces (dialogs cut out). Called by Submit_World_Interface after the
+/// world's weather, glows and flashes and before the soft shroud, so the shroud covers it and every interface layer
+/// (health bars, selection marks, text, markers) is drawn over it.
+/// </summary>
+static void Submit_Sky_Clouds(bgfx::ViewId view, OverlayPiece const * pieces, int piece_count)
+{
+	if (!_CloudHeld) {
+		if (_SkyFreshPresents <= 0) {
+			return;
+		}
+		_SkyFreshPresents--;
+	}
+	if (_SkyAlpha <= 0.002f || _SkyW <= 0 || _SkyH <= 0 || piece_count <= 0 || _OverlayBrightness <= 0.001f || !Ensure_Sky_Texture()) {
+		return;
+	}
+	OverlayPiece sky_pieces[MAX_OVERLAY_PIECES];
+	for (int pi = 0; pi < piece_count; pi++) {
+		sky_pieces[pi] = pieces[pi];
+	}
+	int const sky_count = Clip_Pieces_To_Map(sky_pieces, piece_count);
+	if (sky_count <= 0 || TransientBuf::Avail_Vertices(6, _VertexLayout) < 6) {
+		return;
+	}
+
+	float const x0 = (float)_SkyX;
+	float const y0 = (float)_SkyY;
+	float const x1 = (float)(_SkyX + _SkyW);
+	float const y1 = (float)(_SkyY + _SkyH);
+	float const w = (float)_SkyW;
+	float const h = (float)_SkyH;
+	float const * uv = _SkyUV;
+	float const u10 = uv[0] + uv[1] * w;
+	float const v10 = uv[3] + uv[4] * w;
+	float const u11 = uv[0] + uv[1] * w + uv[2] * h;
+	float const v11 = uv[3] + uv[4] * w + uv[5] * h;
+	float const u01 = uv[0] + uv[2] * h;
+	float const v01 = uv[3] + uv[5] * h;
+	float const b = std::clamp(_OverlayBrightness, 0.0f, 1.0f);
+	unsigned int const colour = Pack_Colour(_SkyRgb[0] * b, _SkyRgb[1] * b, _SkyRgb[2] * b, std::min(_SkyAlpha, 1.0f));
+
+	bgfx::TransientVertexBuffer buffer;
+	bgfx::allocTransientVertexBuffer(&buffer, 6, _VertexLayout);
+	BackendVertex * vertex = (BackendVertex *)buffer.data;
+	vertex[0] = { x0, y0, uv[0], uv[3], colour };
+	vertex[1] = { x1, y0, u10, v10, colour };
+	vertex[2] = { x1, y1, u11, v11, colour };
+	vertex[3] = { x0, y0, uv[0], uv[3], colour };
+	vertex[4] = { x1, y1, u11, v11, colour };
+	vertex[5] = { x0, y1, u01, v01, colour };
+
+	uint64_t const state = BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+	for (int pi = 0; pi < sky_count; pi++) {
+		OverlayPiece const & piece = sky_pieces[pi];
+		if (!Set_Scissor_Safe(piece.X0, piece.Y0, piece.X1, piece.Y1)) {
+			continue;
+		}
+		bgfx::setVertexBuffer(0, &buffer);
+		bgfx::setTexture(0, _TextureSampler, _SkyTexture, BGFX_SAMPLER_NONE);	// Wrap + bilinear.
+		bgfx::setState(state);
+		bgfx::submit(view, _Program);
+	}
+}
+
+
+/// <summary>
 /// GPU world view: the lights, the soft shroud and then the interface over the world, after
 /// every weather operation and the glows (weather_audit.md section 9). The interface sprite layer
 /// (health bars, pips, selection brackets, talk bubbles, insignia, waypoint cursors: gpusprite's
@@ -2237,6 +2627,9 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 	bool const dimmed = _OverlayBrightness < 0.999f;
 	int const world_x = _WorldX + _WorldShakeX;
 	int const world_y = _WorldY + _WorldShakeY;
+	// HDR10 output with highlights raised: alpha 0 marks the world, and every interface layer below writes
+	// its coverage back into alpha, so the encode pass raises world pixels only.
+	bool const mark_world = Hdr_Raises_Highlights();
 
 	// Tracers and projectile glows: light, so after every weather operation and under the
 	// interface sprite layer (no grade, cloud, dust or flash reaches them).
@@ -2246,6 +2639,15 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 			light_pieces[pi] = { pieces[pi].X0, pieces[pi].Y0, pieces[pi].X1, pieces[pi].Y1 };
 		}
 		int const light_count = Clip_Pieces_To_Map(light_pieces, piece_count);
+		if (mark_world) {
+			for (int pi = 0; pi < light_count; pi++) {
+				GpuPostRect const & p = light_pieces[pi];
+				if (Set_Scissor_Safe(p.X0, p.Y0, p.X1, p.Y1)) {
+					Submit_Quad(view, _FrameTexture, 0.0f, 0.0f, (float)_FrameWidth, (float)_FrameHeight, BGFX_SAMPLER_POINT,
+						false, BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ZERO));
+				}
+			}
+		}
 		// The light pass's FLASH list (gpulight.h: muzzle flashes, explosions, laser ends, sonic
 		// waves, firestorm and laser fence glows), where the transient glows were drawn: after the
 		// weather and the haze, ungraded, under the tracers, the shroud and the interface. With
@@ -2265,6 +2667,9 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 		}
 	}
 
+	// The sky cloud layer: over the world, its weather, glows and flashes; under the shroud and the interface.
+	Submit_Sky_Clouds(view, pieces, piece_count);
+
 	/*
 	 * The soft shroud goes on here: over the world, its weather and its lights, and under every
 	 * interface layer below, so the shroud never covers the interface (the placement grid, health
@@ -2272,6 +2677,22 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 	 * not draw it again on this path.
 	 */
 	Submit_Shroud_Overlay(view, 0, 0, _FrameWidth, _FrameHeight);
+
+	// With a world filter on, the world is alpha 0 here and every interface layer below writes its
+	// coverage into alpha, so the filter leaves the interface to the standard zoom (Submit_World_Filter).
+	bool const mark_interface = World_Filter_On();
+	if (mark_interface && Ensure_Dim_Texture()) {
+		for (int pi = 0; pi < piece_count; pi++) {
+			OverlayPiece const & piece = pieces[pi];
+			if (Set_Scissor_Safe(piece.X0, piece.Y0, piece.X1, piece.Y1)) {
+				Submit_Quad(view, _DimTexture, (float)_WorldX, (float)_WorldY, (float)_WorldW, (float)_WorldH,
+					BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT, false,
+					BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ZERO));
+			}
+		}
+	}
+	uint64_t const interface_alpha = (mark_world || mark_interface) ? BGFX_STATE_WRITE_A : 0;
+	_WfMarked = mark_interface;
 
 	uint16_t ui_idx = bgfx::kInvalidHandle;
 	int ui_w = 0;
@@ -2281,9 +2702,9 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 		bool const flipv = bgfx::getCaps()->originBottomLeft;
 		uint32_t const level = uint32_t(std::clamp(_OverlayBrightness, 0.0f, 1.0f) * 255.0f + 0.5f);
 		uint32_t const factor = (level << 24) | (level << 16) | (level << 8) | 0xFFu;
-		uint64_t const state = dimmed
+		uint64_t const state = interface_alpha | (dimmed
 			? (BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_SRC_ALPHA))
-			: (BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+			: (BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA)));
 		for (int pi = 0; pi < piece_count; pi++) {
 			OverlayPiece const & piece = pieces[pi];
 			if (!Set_Scissor_Safe(piece.X0, piece.Y0, piece.X1, piece.Y1)) {
@@ -2294,6 +2715,7 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 		}
 	}
 
+	GpuPost_Set_Overlay_Coverage(mark_interface);
 	if (_WorldOverlayKeyed) {
 		GpuPostRect post_pieces[MAX_OVERLAY_PIECES];
 		for (int pi = 0; pi < piece_count; pi++) {
@@ -2306,6 +2728,7 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 		GpuPost_Submit_Overlay(view, world_x, world_y, _FrameTexture.idx, _FrameWidth, _FrameHeight,
 			_WorldX, _WorldY, _WorldW, _WorldH, _WorldOverlayKey, dimmed, post_pieces, piece_count);
 	}
+	GpuPost_Set_Overlay_Coverage(false);
 	GpuPost_Set_Weather_Depth(bgfx::kInvalidHandle, 0, 0, 0, 0);
 #else
 	(void)view;
@@ -2458,6 +2881,32 @@ void Backend_Set_Tactical_Zoom_Popup(bool popup, bool allow_empty_exclusions)
 {
 	_ZoomPopup = popup;
 	_ZoomPopupAllowEmpty = popup && allow_empty_exclusions;
+}
+
+
+void Backend_Set_World_Filter(int scaler, int sharpen_percent, bool debug)
+{
+	_WfScaler = (scaler > 0 && scaler < WorldFilter::SCALER_COUNT) ? scaler : 0;
+	_WfSharpen = WorldFilter::Clamp_Sharpen(sharpen_percent);
+	_WfDebug = debug;
+}
+
+
+void Backend_Set_World_Filter_Origin(double map_x, double map_y)
+{
+	_WfOriginX = map_x;
+	_WfOriginY = map_y;
+}
+
+
+/// <summary>
+/// Does the world filter run this present? Only while the camera zoom magnifies the battlefield with no pop-up
+/// up (the pop-up shows the held frame, already filtered) and a filter or the sharpening is chosen. The pass
+/// reads the scene with a top-left origin (gl_FragCoord), so a bottom-left renderer keeps today's zoom.
+/// </summary>
+static bool World_Filter_On(void)
+{
+	return(WorldFilter::Active(_WfScaler, _WfSharpen) && _ZoomOn && !_ZoomPopup && !bgfx::getCaps()->originBottomLeft);
 }
 
 
@@ -2813,6 +3262,97 @@ static bgfx::TextureHandle Submit_Tactical_Zoom_Popup(bgfx::TextureHandle scene)
 
 
 /// <summary>
+/// The world filter of the camera zoom (worldfilter.h, shaders/fs_wscale.sc): one more quad over the
+/// battlefield right after the standard magnification, from the same 1x scene. The interface drawn
+/// over the world at 1x marked its coverage in the scene's alpha (Submit_World_Interface), so the
+/// shader leaves every pixel that touches it to the standard pixel already there, and writes the
+/// filtered world everywhere else (colour only). Nothing runs when no filter is chosen.
+/// </summary>
+static void Submit_World_Filter(bgfx::TextureHandle scene, float zx, float zy, bool exact, bool marked)
+{
+	int const family = WorldFilter::Family_Of(_WfScaler);
+	uint16_t program_idx = bgfx::kInvalidHandle;
+	if (!marked || !World_Filter_On() || !GpuPost_Get_World_Scale_Program(&program_idx, family)) {
+		return;
+	}
+	// Vehicles only reads the world G-buffer; without it the filter draws nothing (the standard pixel stays).
+	bool const vehicles = WorldFilter::Vehicles_Only(_WfScaler);
+	uint16_t geom_idx = bgfx::kInvalidHandle;
+	if (vehicles && !GpuTerrain_Get_World_Geom(&geom_idx)) {
+		return;
+	}
+	int const mode = WorldFilter::Mode(_WfScaler);
+	uint16_t lut_idx = bgfx::kInvalidHandle;
+	if (family == WorldFilter::FAMILY_HQX && !GpuPost_Get_World_Scale_Hqx_Lut(mode, &lut_idx)) {
+		return;
+	}
+	char const * const names[6] = { "u_wsGeom0", "u_wsGeom1", "u_wsClamp", "u_wsParam", "u_wsSize", "u_wsVeh" };
+	for (int i = 0; i < 6; i++) {
+		if (!bgfx::isValid(_WfUniform[i])) {
+			_WfUniform[i] = bgfx::createUniform(names[i], bgfx::UniformType::Vec4);
+		}
+	}
+	if (!bgfx::isValid(_WfUniform[6])) {
+		_WfUniform[6] = bgfx::createUniform("s_geom", bgfx::UniformType::Sampler);
+	}
+	if (!bgfx::isValid(_WfUniform[7])) {
+		_WfUniform[7] = bgfx::createUniform("s_lut", bgfx::UniformType::Sampler);
+	}
+	// Every experimental filter samples from an origin moved forward so it lands on a whole screen pixel
+	// (worldfilter.h Snap_Shift): scrolling then moves its picture by whole pixels.
+	bool const snap = WorldFilter::Snaps_Origin(_WfScaler);
+	float const shift_x = snap ? (float)WorldFilter::Snap_Shift(_WfOriginX, zx) : 0.0f;
+	float const shift_y = snap ? (float)WorldFilter::Snap_Shift(_WfOriginY, zy) : 0.0f;
+	float const geom0[4] = { _ZoomSrc[0], _ZoomSrc[1], zx, zy };
+	float const geom1[4] = { (float)_ZoomDst[0], (float)_ZoomDst[1], shift_x, shift_y };
+	float const clamp[4] = { std::floor(_ZoomSrc[0]), std::floor(_ZoomSrc[1]),
+		std::ceil(_ZoomSrc[0] + _ZoomSrc[2] - 0.001f) - 1.0f, std::ceil(_ZoomSrc[1] + _ZoomSrc[3] - 0.001f) - 1.0f };
+	// The sharpening is fused only into fs_wscale's texel reads (WorldFilter::Takes_Sharpening).
+	float const sharpen = WorldFilter::Takes_Sharpening(_WfScaler) ? (float)_WfSharpen / 100.0f : 0.0f;
+	float const param[4] = { (float)mode, exact && _WfScaler == WorldFilter::SCALER_NONE ? 1.0f : 0.0f, sharpen, _WfDebug ? 1.0f : 0.0f };
+	float const size[4] = { (float)_FrameWidth, (float)_FrameHeight, 0.0f, 0.0f };
+	float const veh[4] = { (float)(_WorldX + _WorldShakeX), (float)(_WorldY + _WorldShakeY), vehicles ? (float)_WorldW : 0.0f, (float)_WorldH };
+	bgfx::setUniform(_WfUniform[0], geom0);
+	bgfx::setUniform(_WfUniform[1], geom1);
+	bgfx::setUniform(_WfUniform[2], clamp);
+	bgfx::setUniform(_WfUniform[3], param);
+	bgfx::setUniform(_WfUniform[4], size);
+	bgfx::setUniform(_WfUniform[5], veh);
+	if (vehicles) {
+		bgfx::TextureHandle const geom = { geom_idx };
+		bgfx::setTexture(2, _WfUniform[6], geom, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
+	}
+	if (family == WorldFilter::FAMILY_HQX) {
+		bgfx::TextureHandle const lut = { lut_idx };
+		bgfx::setTexture(1, _WfUniform[7], lut, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
+	}
+
+	if (TransientBuf::Avail_Vertices(6, _VertexLayout) < 6) {
+		return;
+	}
+	float const x0 = (float)_ZoomDst[0];
+	float const y0 = (float)_ZoomDst[1];
+	float const x1 = (float)(_ZoomDst[0] + _ZoomDst[2]);
+	float const y1 = (float)(_ZoomDst[1] + _ZoomDst[3]);
+	bgfx::TransientVertexBuffer buffer;
+	bgfx::allocTransientVertexBuffer(&buffer, 6, _VertexLayout);
+	BackendVertex * vertex = (BackendVertex *)buffer.data;
+	unsigned int const white = 0xFFFFFFFF;
+	vertex[0] = { x0, y0, 0.0f, 0.0f, white };
+	vertex[1] = { x1, y0, 1.0f, 0.0f, white };
+	vertex[2] = { x1, y1, 1.0f, 1.0f, white };
+	vertex[3] = { x0, y0, 0.0f, 0.0f, white };
+	vertex[4] = { x1, y1, 1.0f, 1.0f, white };
+	vertex[5] = { x0, y1, 0.0f, 1.0f, white };
+	bgfx::setVertexBuffer(0, &buffer);
+	bgfx::setTexture(0, _TextureSampler, scene, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
+	bgfx::setState(BGFX_STATE_WRITE_RGB);
+	bgfx::ProgramHandle const program = { program_idx };
+	bgfx::submit(VIEW_ZOOM, program);
+}
+
+
+/// <summary>
 /// Camera zoom, the last step of the scene: the scene is copied into the zoom target, the shown
 /// part of the tactical view the game drew is magnified over the whole
 /// tactical area (point sampled at a whole factor, sharp bilinear between), and then the screen
@@ -2824,6 +3364,8 @@ static bgfx::TextureHandle Submit_Tactical_Zoom_Popup(bgfx::TextureHandle scene)
 static bgfx::TextureHandle Submit_Tactical_Zoom(bgfx::TextureHandle scene)
 {
 	bgfx::TextureHandle const none = BGFX_INVALID_HANDLE;
+	bool const world_marked = _WfMarked;	// The world filter runs only over a scene whose interface was marked this present.
+	_WfMarked = false;
 	if (!_ZoomOn) {
 		// A present with no pop-up and no zoom: the held zoomed frame is no longer what the player saw last.
 		if (!_ZoomPopup) {
@@ -2884,12 +3426,27 @@ static bgfx::TextureHandle Submit_Tactical_Zoom(bgfx::TextureHandle scene)
 		(float)_ZoomDst[0], (float)_ZoomDst[1], (float)(_ZoomDst[0] + _ZoomDst[2]), (float)(_ZoomDst[1] + _ZoomDst[3]),
 		u0, v0, u1, v1, sharp ? bilinear : point, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A,
 		sharp ? sharp_params : nullptr, sharp ? sharp_clamp : nullptr);
+	Submit_World_Filter(scene, zx, zy, exact, world_marked);
+
+	/*
+	 * HDR10 with highlights raised: the scene's alpha is the world mask (Submit_World_Interface). The sharp
+	 * program writes alpha 1, so the mask is magnified once more, point sampled, alpha only, and the
+	 * interface layer below writes its coverage: the same pixels are raised at every zoom, and never the
+	 * interface. Without HDR10 nothing here changes.
+	 */
+	bool const mark_world = Hdr_Raises_Highlights();
+	if (mark_world && sharp) {
+		Submit_Region_Quad(VIEW_ZOOM, scene,
+			(float)_ZoomDst[0], (float)_ZoomDst[1], (float)(_ZoomDst[0] + _ZoomDst[2]), (float)(_ZoomDst[1] + _ZoomDst[3]),
+			u0, v0, u1, v1, point, BGFX_STATE_WRITE_A);
+	}
 
 	if (bgfx::isValid(_ScreenUiTexture)) {
+		uint64_t const ui_alpha = mark_world ? BGFX_STATE_WRITE_A : 0;	// The layer's alpha is 1 on the interface, 0 off it.
 		for (GpuPostRect const & r : _ScreenUiRects) {
 			Submit_Region_Quad(VIEW_ZOOM, _ScreenUiTexture, (float)r.X0, (float)r.Y0, (float)r.X1, (float)r.Y1,
 				(float)r.X0 / fw, (float)r.Y0 / fh, (float)r.X1 / fw, (float)r.Y1 / fh,
-				point, BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_ALPHA);
+				point, BGFX_STATE_WRITE_RGB | ui_alpha | BGFX_STATE_BLEND_ALPHA);
 		}
 	}
 
@@ -3015,6 +3572,15 @@ static bool Ensure_Scene_Target(int width, int height)
 	_SceneHeight = height;
 	DebugString("Scene target is %dx%d BGRA8\n", width, height);
 	return(true);
+}
+
+
+bool Backend_Scene_Target_Ready(void)
+{
+	if (!_Initialized) return(false);
+	// Before the first present the frame size is not known; that present makes the target.
+	if (_FrameWidth <= 0 || _FrameHeight <= 0) return(true);
+	return(bgfx::isValid(_SceneTarget) || Ensure_Scene_Target(_FrameWidth, _FrameHeight));
 }
 
 
@@ -3240,6 +3806,7 @@ static bool Backend_Init_Internal(NativeWindow const & window, int drawablewidth
 	GpuLight_Init();
 	GpuCompare_Init();
 
+	GpuShell_Init();
 	if (bgfx::getCaps()->limits.maxViews > VIEW_MOVIE_READ && GpuMovie_Init()) {
 		GpuMovie_Set_Views(VIEW_MOVIE, VIEW_MOVIE_READ);
 	}
@@ -3272,6 +3839,25 @@ void Backend_Shutdown(void)
 	Destroy_Prescale_Target();
 	Destroy_Scene_Target();
 	Destroy_Zoom_Target();
+	Destroy_Sdr_Target();
+	if (bgfx::isValid(_HdrUniform)) {
+		bgfx::destroy(_HdrUniform);
+		_HdrUniform = BGFX_INVALID_HANDLE;
+	}
+	for (bgfx::UniformHandle * u : { &_HdrFlashUniform, &_HdrMapUniform, &_HdrPreSampler }) {
+		if (bgfx::isValid(*u)) {
+			bgfx::destroy(*u);
+			*u = BGFX_INVALID_HANDLE;
+		}
+	}
+	_HdrActive = false;			// bgfx starts again with the 8-bit back buffer.
+	_HdrDisplayRead = false;
+	_HdrLogged = false;
+	_HdrProbeCountdown = -1;
+	_HdrProbeQueued = false;
+	_HdrEncodeFailed = false;
+	_HdrEncodeGpuMs.clear();
+	_HdrEncodeCostLogged = false;
 	if (bgfx::isValid(_ScreenUiTexture)) {
 		bgfx::destroy(_ScreenUiTexture);
 		_ScreenUiTexture = BGFX_INVALID_HANDLE;
@@ -3288,6 +3874,7 @@ void Backend_Shutdown(void)
 	_ZoomPopupLogged = false;
 	_ZoomPopupFailed = false;
 
+	GpuShell_Shutdown();
 	GpuMovie_Shutdown();
 	GpuCompare_Shutdown();
 	GpuLight_Shutdown();
@@ -3318,6 +3905,12 @@ void Backend_Shutdown(void)
 		_DustTexture = BGFX_INVALID_HANDLE;
 	}
 	_DustTextureFailed = false;
+	if (bgfx::isValid(_SkyTexture)) {
+		bgfx::destroy(_SkyTexture);
+		_SkyTexture = BGFX_INVALID_HANDLE;
+	}
+	_SkyTextureFailed = false;
+	_SkyFreshPresents = 0;
 	_CloudFreshPresents = 0;
 	_CloudHeld = false;
 	if (bgfx::isValid(_LightTexture)) {
@@ -3340,6 +3933,16 @@ void Backend_Shutdown(void)
 		bgfx::destroy(_ShroudNoiseTexture);
 		_ShroudNoiseTexture = BGFX_INVALID_HANDLE;
 	}
+	if (bgfx::isValid(_ShroudWideTexture)) {
+		bgfx::destroy(_ShroudWideTexture);
+		_ShroudWideTexture = BGFX_INVALID_HANDLE;
+	}
+	_ShroudWideW = 0;
+	_ShroudWideH = 0;
+	if (bgfx::isValid(_ShroudWideSampler)) {
+		bgfx::destroy(_ShroudWideSampler);
+		_ShroudWideSampler = BGFX_INVALID_HANDLE;
+	}
 	for (bgfx::UniformHandle & uniform : _ShroudUniforms) {
 		if (bgfx::isValid(uniform)) {
 			bgfx::destroy(uniform);
@@ -3353,6 +3956,12 @@ void Backend_Shutdown(void)
 	if (bgfx::isValid(_SharpClampUniform)) {
 		bgfx::destroy(_SharpClampUniform);
 		_SharpClampUniform = BGFX_INVALID_HANDLE;
+	}
+	for (bgfx::UniformHandle & uniform : _WfUniform) {
+		if (bgfx::isValid(uniform)) {
+			bgfx::destroy(uniform);
+			uniform = BGFX_INVALID_HANDLE;
+		}
 	}
 	_ShroudTextureFailed = false;
 	_ShroudTexW = 0;
@@ -3391,6 +4000,7 @@ void Backend_Shutdown(void)
 	Abandon_Pending_Screenshots(false);
 	_ScreenshotQueuedInSubmit = false;
 	Shutdown_Pso_Cache();
+	HdrDisplay_Shutdown();
 
 	_FrameWidth = 0;
 	_FrameHeight = 0;
@@ -3446,6 +4056,7 @@ bool Backend_Set_Frame_Size(int width, int height)
 	_ShroudHeld = false;
 	_LightFreshPresents = 0;
 	_CloudFreshPresents = 0;
+	_SkyFreshPresents = 0;
 	_ShroudFreshPresents = 0;
 	_WorldHeld = false;
 	_WorldFreshPresents = 0;
@@ -3557,6 +4168,7 @@ void Backend_On_Resize(int drawablewidth, int drawableheight)
 	_DrawableHeight = drawableheight;
 	_FrameGraph.Resize((uint32_t)drawablewidth, (uint32_t)drawableheight);
 	bgfx::reset((uint32_t)drawablewidth, (uint32_t)drawableheight, _ResetFlags);
+	_HdrEncodeFailed = false;	// A new size may get the HDR10 encode target that failed before.
 }
 
 
@@ -3874,6 +4486,362 @@ static bool Backend_Recover_Device(void)
 }
 
 
+/// <summary>
+/// HDR10 needs a DXGI swap chain whose colour space bgfx sets from the back-buffer format.
+/// </summary>
+static bool Hdr_Renderer_Ok(void)
+{
+	bgfx::RendererType::Enum const type = bgfx::getRendererType();
+	return((type == bgfx::RendererType::Direct3D11 || type == bgfx::RendererType::Direct3D12)
+		&& (bgfx::getCaps()->formats[bgfx::TextureFormat::RGB10A2] & BGFX_CAPS_FORMAT_TEXTURE_BACKBUFFER) != 0);
+}
+
+
+static void Destroy_Sdr_Target(void)
+{
+	if (bgfx::isValid(_SdrTarget)) {
+		bgfx::destroy(_SdrTarget);
+		_SdrTarget = BGFX_INVALID_HANDLE;
+	}
+	if (bgfx::isValid(_HdrShotTexture)) {
+		bgfx::destroy(_HdrShotTexture);
+		_HdrShotTexture = BGFX_INVALID_HANDLE;
+	}
+	if (bgfx::isValid(_HdrPreFlash)) {
+		bgfx::destroy(_HdrPreFlash);
+		_HdrPreFlash = BGFX_INVALID_HANDLE;
+	}
+	_HdrPreFlashW = 0;
+	_HdrPreFlashH = 0;
+	_HdrPreFlashFailW = 0;
+	_HdrPreFlashFailH = 0;
+	_HdrFlashCopied = false;
+	_HdrFlashOn = false;
+	_SdrTargetW = 0;
+	_SdrTargetH = 0;
+	_HdrShotW = 0;
+	_HdrShotH = 0;
+}
+
+
+/// <summary>
+/// HDR10 output: the 8-bit window-sized target the present pass draws into, exactly as it draws into
+/// the back buffer without HDR10.
+/// </summary>
+static bool Ensure_Sdr_Target(int width, int height)
+{
+	if (bgfx::isValid(_SdrTarget) && _SdrTargetW == width && _SdrTargetH == height) {
+		return(true);
+	}
+	if (bgfx::isValid(_SdrTarget)) {
+		bgfx::destroy(_SdrTarget);
+		_SdrTarget = BGFX_INVALID_HANDLE;
+	}
+	const bgfx::Caps * caps = bgfx::getCaps();
+	if (width <= 0 || height <= 0 || width > caps->limits.maxTextureSize || height > caps->limits.maxTextureSize) {
+		return(false);
+	}
+	_SdrTarget = bgfx::createFrameBuffer((uint16_t)width, (uint16_t)height, bgfx::TextureFormat::BGRA8,
+		BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
+	if (!bgfx::isValid(_SdrTarget)) {
+		DebugString("HDR: SDR frame target %dx%d could not be made; output stays SDR this present\n", width, height);
+		return(false);
+	}
+	_SdrTargetW = width;
+	_SdrTargetH = height;
+	return(true);
+}
+
+
+/// <summary>
+/// HDR10 with highlights raised: the frame-sized copy of the scene taken before the lightning flashes are drawn
+/// (same format as the scene target, BGRA8). Made when HDR10 with raised highlights becomes active (a frame-sized
+/// allocation in the middle of a match could hitch) and kept while HDR10 lasts.
+/// </summary>
+static bool Ensure_Pre_Flash(int width, int height)
+{
+	if (bgfx::isValid(_HdrPreFlash) && _HdrPreFlashW == width && _HdrPreFlashH == height) {
+		return(true);
+	}
+	if (bgfx::isValid(_HdrPreFlash)) {
+		bgfx::destroy(_HdrPreFlash);
+		_HdrPreFlash = BGFX_INVALID_HANDLE;
+	}
+	_HdrPreFlashW = 0;
+	_HdrPreFlashH = 0;
+	if (width == _HdrPreFlashFailW && height == _HdrPreFlashFailH) {
+		return(false);
+	}
+	const bgfx::Caps * caps = bgfx::getCaps();
+	if (!bgfx::isValid(_SceneTarget) || width <= 0 || height <= 0 || width > caps->limits.maxTextureSize || height > caps->limits.maxTextureSize) {
+		return(false);
+	}
+	_HdrPreFlash = bgfx::createTexture2D((uint16_t)width, (uint16_t)height, false, 1, bgfx::TextureFormat::BGRA8,
+		BGFX_TEXTURE_BLIT_DST | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
+	if (!bgfx::isValid(_HdrPreFlash)) {
+		DebugString("HDR: pre-flash copy %dx%d could not be made; flashes are encoded without it\n", width, height);
+		_HdrPreFlashFailW = width;
+		_HdrPreFlashFailH = height;
+		return(false);
+	}
+	_HdrPreFlashW = width;
+	_HdrPreFlashH = height;
+	DebugString("HDR: pre-flash copy %dx%d BGRA8 made (%.1f MB)\n", width, height, double(width) * height * 4.0 / (1024.0 * 1024.0));
+	return(true);
+}
+
+
+/// <summary>
+/// Follows the display and the settings: reads the window's display about once a second and switches
+/// the back buffer between BGRA8 and R10G10B10A2 when HDR10 is wanted or no longer wanted. A switch
+/// waits while a screenshot is in flight, since a request is answered by the path it was made on.
+/// </summary>
+static void Hdr_Update(void)
+{
+	auto const now = std::chrono::steady_clock::now();
+	bool const renderer_ok = Hdr_Renderer_Ok();
+	// With HDR10 set to Off the display is read once, for the log, and then left alone.
+	bool const poll = !_HdrDisplayRead || (_HdrMode != HdrEncode::MODE_OFF && now >= _HdrNextPoll);
+	if (renderer_ok && _InitWindow.Handle != nullptr && poll) {
+		bool const full = !_HdrDisplayRead || now >= _HdrNextFullPoll;
+		HdrDisplayInfo info;
+		if (HdrDisplay_Query(_InitWindow.Handle, info, full)) {
+			bool const changed = !_HdrDisplayRead || info.Valid != _HdrDisplay.Valid || info.HdrOn != _HdrDisplay.HdrOn
+				|| strcmp(info.Name, _HdrDisplay.Name) != 0 || std::fabs(info.SdrWhiteNits - _HdrDisplay.SdrWhiteNits) > 0.5f
+				|| std::fabs(info.PeakNits - _HdrDisplay.PeakNits) > 0.5f;
+			if (changed) {
+				if (info.Valid) {
+					DebugString("HDR: display %s colour space %s, %d bits per colour, peak %.0f nits, full frame %.0f nits, SDR white %.0f nits\n",
+						info.Name, HdrDisplay_Color_Space_Name(info.ColorSpace), info.BitsPerColor, info.PeakNits, info.FullFrameNits, info.SdrWhiteNits);
+				} else {
+					DebugString("HDR: the window's display was not found among the DXGI outputs; treated as SDR\n");
+				}
+				_HdrLogged = false;
+			}
+			_HdrDisplay = info;
+			_HdrDisplayRead = true;
+		}
+		_HdrNextPoll = now + std::chrono::seconds(1);
+		if (full) {
+			_HdrNextFullPoll = now + std::chrono::seconds(5);
+		}
+	}
+
+	float const paper = HdrEncode::Paper_White(_HdrPaperSetting, _HdrDisplay.Valid ? _HdrDisplay.SdrWhiteNits : 0.0f);
+	float const peak = HdrEncode::Peak(_HdrPeakSetting, _HdrDisplay.Valid ? _HdrDisplay.PeakNits : 0.0f, paper);
+	// HDR10 only with the encode pass able to run: its program, and (checked below) its SDR target.
+	bool const encode_ok = GpuPost_Get_Present_Hdr10_Program(nullptr) && !_HdrEncodeFailed;
+	bool want = HdrEncode::Wanted(_HdrMode, _HdrDisplay.Valid && _HdrDisplay.HdrOn, renderer_ok && encode_ok);
+	static char const * const mode_names[] = { "Auto", "On", "Off" };
+	char const * const mode_name = mode_names[std::clamp(_HdrMode, 0, 2)];
+
+	if (!_HdrActive && _HdrShotReady == 0 && (bgfx::isValid(_SdrTarget) || bgfx::isValid(_HdrShotTexture))) {
+		Destroy_Sdr_Target();	// Left by a fall-back while a read-back was in flight.
+	}
+	if (want != _HdrActive) {
+		if (_Screenshots.Pending() > 0 || _HdrShotReady != 0 || _HdrProbeQueued) {
+			return;
+		}
+		if (want && !Ensure_Sdr_Target(_DrawableWidth, _DrawableHeight)) {
+			_HdrEncodeFailed = true;
+			want = false;
+			_HdrLogged = false;
+		}
+	}
+	if (want != _HdrActive) {
+		bgfx::reset((uint32_t)_DrawableWidth, (uint32_t)_DrawableHeight, _ResetFlags, want ? bgfx::TextureFormat::RGB10A2 : bgfx::TextureFormat::BGRA8);
+		_HdrActive = want;
+		_HdrProbeCountdown = want && _HdrProbeDump ? 120 : -1;	// The back-buffer probe is evidence tooling only.
+		if (!want) {
+			Destroy_Sdr_Target();
+		}
+		_HdrEncodeGpuMs.clear();
+		_HdrEncodeCostLogged = false;
+		_HdrLogged = false;
+	} else if (_HdrActive && (std::fabs(paper - _HdrPaper) > 0.5f || std::fabs(peak - _HdrPeak) > 0.5f)) {
+		_HdrLogged = false;
+	}
+	_HdrPaper = paper;
+	_HdrPeak = peak;
+
+	if (!_HdrLogged) {
+		_HdrLogged = true;
+		if (_HdrActive) {
+			DebugString("HDR: output HDR10 (setting %s): swap chain R10G10B10A2_UNORM, colour space RGB_FULL_G2084_NONE_P2020 (set by bgfx for this format), paper white %.0f nits, peak %.0f nits%s\n",
+				mode_name, _HdrPaper, _HdrPeak, Hdr_Raises_Highlights() ? "" : " (no highlight expansion)");
+		} else {
+			DebugString("HDR: output SDR (setting %s, display %s, renderer %s): swap chain B8G8R8A8_UNORM, colour space RGB_FULL_G22_NONE_P709\n",
+				mode_name, !_HdrDisplay.Valid ? "unknown" : _HdrDisplay.HdrOn ? "HDR" : "SDR",
+				!renderer_ok ? "without HDR10" : !GpuPost_Get_Present_Hdr10_Program(nullptr) ? "without the HDR10 encode program"
+				: _HdrEncodeFailed ? "able, but the HDR10 encode target failed" : "able");
+		}
+	}
+	GpuPost_Set_Interface_Alpha(Hdr_Raises_Highlights());
+}
+
+
+/// <summary>
+/// HDR10 output: the encode pass cannot run this present (no program, or no SDR target of the window's
+/// size). Back to the 8-bit back buffer before anything is drawn, so SDR values never reach the ST 2084
+/// buffer; HDR10 is tried again when the settings, the window size or the renderer change. Screenshot
+/// requests no read-back took yet are handed to bgfx by Backend_Submit_Present.
+/// </summary>
+static void Hdr_Fall_Back(void)
+{
+	DebugString("HDR: the HDR10 encode pass cannot run (program %s, SDR target %dx%d %s); output back to SDR: swap chain B8G8R8A8_UNORM, colour space RGB_FULL_G22_NONE_P709\n",
+		GpuPost_Get_Present_Hdr10_Program(nullptr) ? "ok" : "missing", _DrawableWidth, _DrawableHeight, bgfx::isValid(_SdrTarget) ? "ok" : "failed");
+	bgfx::reset((uint32_t)_DrawableWidth, (uint32_t)_DrawableHeight, _ResetFlags, bgfx::TextureFormat::BGRA8);
+	_HdrActive = false;
+	_HdrEncodeFailed = true;
+	_HdrProbeCountdown = -1;
+	_HdrLogged = true;	// The line above is the log of this switch.
+	GpuPost_Set_Interface_Alpha(false);
+}
+
+
+/// <summary>
+/// HDR10 output: the SDR frame in _SdrTarget, texel for pixel, PQ-encoded into the back buffer. A pending
+/// screenshot first copies _SdrTarget out (the view's blit runs before its draw).
+/// </summary>
+static void Submit_Hdr10_Encode(void)
+{
+	uint16_t program_idx = bgfx::kInvalidHandle;
+	if (!GpuPost_Get_Present_Hdr10_Program(&program_idx) || TransientBuf::Avail_Vertices(6, _VertexLayout) < 6) {
+		return;
+	}
+	bgfx::setViewFrameBuffer(VIEW_HDR_ENCODE, BGFX_INVALID_HANDLE);
+	bgfx::setViewClear(VIEW_HDR_ENCODE, BGFX_CLEAR_NONE);
+	Set_View_Transform(VIEW_HDR_ENCODE, _DrawableWidth, _DrawableHeight);
+	bgfx::setViewMode(VIEW_HDR_ENCODE, bgfx::ViewMode::Sequential);
+
+	bgfx::TextureHandle const sdr = bgfx::getTexture(_SdrTarget);
+	if (_HdrShotsWanted > 0 && _HdrShotReady == 0) {
+		if (!bgfx::isValid(_HdrShotTexture) || _HdrShotW != _SdrTargetW || _HdrShotH != _SdrTargetH) {
+			if (bgfx::isValid(_HdrShotTexture)) {
+				bgfx::destroy(_HdrShotTexture);
+			}
+			_HdrShotTexture = bgfx::createTexture2D((uint16_t)_SdrTargetW, (uint16_t)_SdrTargetH, false, 1, bgfx::TextureFormat::BGRA8,
+				BGFX_TEXTURE_READ_BACK | BGFX_TEXTURE_BLIT_DST);
+			_HdrShotW = _SdrTargetW;
+			_HdrShotH = _SdrTargetH;
+		}
+		if (bgfx::isValid(_HdrShotTexture)) {
+			_HdrShotPixels.resize((size_t)_HdrShotW * (size_t)_HdrShotH * 4u);
+			bgfx::blit(VIEW_HDR_ENCODE, _HdrShotTexture, 0, 0, sdr, 0, 0, (uint16_t)_HdrShotW, (uint16_t)_HdrShotH);
+			_HdrShotReady = bgfx::readTexture(_HdrShotTexture, _HdrShotPixels.data());
+		}
+	}
+
+	if (!bgfx::isValid(_HdrUniform)) {
+		_HdrUniform = bgfx::createUniform("u_hdr", bgfx::UniformType::Vec4);
+	}
+	float const params[4] = { _HdrPaper / HdrEncode::PQ_MAX_NITS, _HdrPeak / _HdrPaper, HdrEncode::KNEE, 0.0f };
+	bgfx::setUniform(_HdrUniform, params);
+	// Lightning flashes (hdrencode.h Expand_Flashed): the pre-flash copy and the map to it, on presents with a flash.
+	if (!bgfx::isValid(_HdrFlashUniform)) {
+		_HdrFlashUniform = bgfx::createUniform("u_hdrFlash", bgfx::UniformType::Vec4);
+		_HdrMapUniform = bgfx::createUniform("u_hdrMap", bgfx::UniformType::Vec4);
+		_HdrPreSampler = bgfx::createUniform("s_pre", bgfx::UniformType::Sampler);
+	}
+	bool const flash = _HdrFlashOn && bgfx::isValid(_HdrPreFlash) && Hdr_Raises_Highlights();
+	float const flash_params[4] = { flash ? 1.0f : 0.0f, flash && _HdrFlashShowCopy ? 1.0f : 0.0f, 0.0f, 0.0f };
+	bgfx::setUniform(_HdrFlashUniform, flash_params);
+	bgfx::setUniform(_HdrMapUniform, _HdrFlashMap);
+	bgfx::setTexture(1, _HdrPreSampler, flash ? _HdrPreFlash : sdr, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
+
+	bgfx::TransientVertexBuffer buffer;
+	bgfx::allocTransientVertexBuffer(&buffer, 6, _VertexLayout);
+	BackendVertex * vertex = (BackendVertex *)buffer.data;
+	unsigned int const white = 0xFFFFFFFF;
+	bool const flipv = bgfx::getCaps()->originBottomLeft;
+	float const vtop = flipv ? 1.0f : 0.0f;
+	float const vbottom = flipv ? 0.0f : 1.0f;
+	float const w = (float)_DrawableWidth;
+	float const h = (float)_DrawableHeight;
+	vertex[0] = { 0.0f, 0.0f, 0.0f, vtop, white };
+	vertex[1] = { w, 0.0f, 1.0f, vtop, white };
+	vertex[2] = { w, h, 1.0f, vbottom, white };
+	vertex[3] = { 0.0f, 0.0f, 0.0f, vtop, white };
+	vertex[4] = { w, h, 1.0f, vbottom, white };
+	vertex[5] = { 0.0f, h, 0.0f, vbottom, white };
+	bgfx::setVertexBuffer(0, &buffer);
+	bgfx::setTexture(0, _TextureSampler, sdr, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_POINT);
+	bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+	bgfx::submit(VIEW_HDR_ENCODE, bgfx::ProgramHandle{ program_idx });
+}
+
+
+/// <summary>
+/// HDR10 output: answers the oldest screenshot request from the read-back of the SDR frame once it has
+/// landed, through the same crop and writer as a back-buffer capture.
+/// </summary>
+static void Hdr_Take_Screenshot(uint32_t completed_frame)
+{
+	if (_HdrShotReady == 0 || completed_frame < _HdrShotReady) {
+		return;
+	}
+	_HdrShotReady = 0;
+	_HdrShotsWanted = std::max(_HdrShotsWanted - 1, 0);
+	if (_HdrProbeDump && _HdrShotW > 0 && _HdrShotH > 0) {
+		// Evidence tooling: the SDR frame's alpha, which the encode pass reads as interface coverage
+		// (255 interface, never raised; below 255 world), to HDRMASK_<n>.BIN (8-byte header: width, height).
+		char name[32];
+		snprintf(name, sizeof(name), "HDRMASK_%d.BIN", ++_HdrMaskCount);
+		std::string const mask_path = User_File_Write_Name(name);
+		if (FILE * file = fopen(mask_path.c_str(), "wb")) {
+			uint32_t const header[2] = { (uint32_t)_HdrShotW, (uint32_t)_HdrShotH };
+			fwrite(header, sizeof(header), 1, file);
+			std::vector<uint8_t> alpha((size_t)_HdrShotW * (size_t)_HdrShotH);
+			for (size_t i = 0; i < alpha.size(); i++) {
+				alpha[i] = _HdrShotPixels[i * 4u + 3u];
+			}
+			fwrite(alpha.data(), alpha.size(), 1, file);
+			fclose(file);
+			DebugString("HDR: SDR frame alpha written to %s\n", mask_path.c_str());
+		}
+	}
+	ScreenshotCropType crop = {};
+	if (!_Screenshots.Take(crop)) {
+		return;
+	}
+	std::string const path = crop.FullPath;
+	Screenshot_From_Pixels(std::move(crop), path.c_str(), (uint32_t)_HdrShotW, (uint32_t)_HdrShotH, (uint32_t)_HdrShotW * 4u,
+		bgfx::TextureFormat::BGRA8, _HdrShotPixels.data(), false);
+}
+
+
+void Backend_Set_Hdr(int mode, int paper_white, int peak)
+{
+	_HdrMode = mode;
+	_HdrPaperSetting = paper_white;
+	_HdrPeakSetting = peak;
+	_HdrEncodeFailed = false;	// A changed setting tries HDR10 again.
+	_HdrLogged = false;
+}
+
+
+void Backend_Set_Hdr_Probe_Dump(bool dump, bool show_flash_copy)
+{
+	_HdrProbeDump = dump;
+	_HdrFlashShowCopy = show_flash_copy;
+}
+
+
+void Backend_Get_Hdr_Status(BackendHdrStatus * status)
+{
+	if (status == nullptr) {
+		return;
+	}
+	status->Active = _HdrActive;
+	status->RendererOk = _Initialized && Hdr_Renderer_Ok() && GpuPost_Get_Present_Hdr10_Program(nullptr);
+	status->DisplayHdr = _HdrDisplay.Valid && _HdrDisplay.HdrOn;
+	status->PaperWhite = _HdrPaper;
+	status->Peak = _HdrPeak;
+	status->SystemWhite = _HdrDisplay.Valid ? _HdrDisplay.SdrWhiteNits : 0.0f;
+	status->DisplayPeak = _HdrDisplay.Valid ? _HdrDisplay.PeakNits : 0.0f;
+}
+
+
 void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight, BackendScaleMode mode)
 {
 	API_THREAD_ASSERT("Backend_Submit_Present");
@@ -3889,8 +4857,14 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 		Flush_Frame_Uploads(NULL, 0);	// Nothing is drawn over the frame: write it all, as before.
 		return;
 	}
+	Hdr_Update();
+	_HdrFlashCopied = false;	// Set in VIEW_WORLD_DIM when this present's scene has a pre-flash copy.
 
 	bool const use_scene = bgfx::isValid(_SceneTarget) || Ensure_Scene_Target(_FrameWidth, _FrameHeight);
+	if (use_scene && Hdr_Raises_Highlights()) {
+		Ensure_Pre_Flash(_FrameWidth, _FrameHeight);	// Made when the raise becomes active, not at a match's first flash.
+	}
+	bool flash_zoomed = false;	// The camera zoom magnified the scene this present (HDR10 flash map).
 	bgfx::TextureHandle source = _FrameTexture;
 	bool source_is_rt = false;
 	unsigned int samplerflags = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
@@ -4033,6 +5007,8 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 				particle_pieces[pi] = weather_pieces[pi];
 			}
 			int const particle_count = Clip_Pieces_To_Map(particle_pieces, weather_piece_count);
+			// HDR10 with highlights raised: the lightning flashes wait for VIEW_WORLD_DIM (after the haze and the glows).
+			GpuPost_Set_Flash_Deferred(world_piece_count > 0 && Hdr_Raises_Highlights());
 			GpuPost_Submit_Weather(VIEW_WORLD_SHOW, particle_pieces, particle_count);
 		}
 
@@ -4091,13 +5067,29 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 		}
 #endif
 
-		if (world_piece_count > 0 && world_dimmed) {
+		/*
+		 * HDR10 with highlights raised: the lightning flashes gpupost held back (GpuPost_Set_Flash_Deferred) go
+		 * on here, after the haze and the glows and before VIEW_POST_OVERLAYS, whose light resolve copies the
+		 * scene at its start and would draw over a flash put on later. The blit runs before this
+		 * view's draws: the encode reads each pixel's level before the flash from it (hdrencode.h Expand_Flashed).
+		 */
+		bool const flash_view = world_piece_count > 0 && Hdr_Raises_Highlights() && GpuPost_Flash_Pending();
+		if (world_piece_count > 0 && (world_dimmed || flash_view)) {
 			bgfx::setViewFrameBuffer(VIEW_WORLD_DIM, _SceneTarget);
 			bgfx::setViewRect(VIEW_WORLD_DIM, 0, 0, uint16_t(_FrameWidth), uint16_t(_FrameHeight));
 			bgfx::setViewClear(VIEW_WORLD_DIM, BGFX_CLEAR_NONE);
 			Set_View_Transform(VIEW_WORLD_DIM, _FrameWidth, _FrameHeight);
 			bgfx::setViewMode(VIEW_WORLD_DIM, bgfx::ViewMode::Sequential);
-			Submit_Dim_Quad(VIEW_WORLD_DIM, world_pieces, world_piece_count, saved_brightness);
+			if (flash_view && Ensure_Pre_Flash(_FrameWidth, _FrameHeight)) {
+				bgfx::blit(VIEW_WORLD_DIM, _HdrPreFlash, 0, 0, bgfx::getTexture(_SceneTarget), 0, 0, uint16_t(_FrameWidth), uint16_t(_FrameHeight));
+				_HdrFlashCopied = true;
+			}
+			if (world_dimmed) {
+				Submit_Dim_Quad(VIEW_WORLD_DIM, world_pieces, world_piece_count, saved_brightness);
+			}
+			if (flash_view) {
+				GpuPost_Submit_Flash(VIEW_WORLD_DIM, world_dimmed ? std::clamp(saved_brightness, 0.0f, 1.0f) : 1.0f);
+			}
 		}
 
 		bgfx::setViewFrameBuffer(VIEW_POST_OVERLAYS, _SceneTarget);
@@ -4140,6 +5132,9 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 			}
 		}
 
+		// The holotable shell covers the frame; it draws only for a present Video_Present_Shell made.
+		GpuShell_Submit(VIEW_POST_OVERLAYS, VIEW_PRESENT, bgfx::getTexture(_SceneTarget).idx, _FrameTexture.idx, _FrameWidth, _FrameHeight);
+
 		source = bgfx::getTexture(_SceneTarget);
 		source_is_rt = true;
 
@@ -4148,6 +5143,7 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 		if (bgfx::isValid(zoomed)) {
 			source = zoomed;
 		}
+		flash_zoomed = bgfx::isValid(zoomed);
 	}
 
 	// PixelArt at a non-integer upscale: the frame goes straight to the window through the sharp
@@ -4243,8 +5239,23 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 	}
 
 	// Clearing the whole window is what paints the bars beside a frame that does not
-	// share the window's shape.
-	bgfx::setViewFrameBuffer(VIEW_PRESENT, BGFX_INVALID_HANDLE);
+	// share the window's shape. HDR10 output: the same drawing goes into _SdrTarget and is encoded after.
+	bool hdr_encode = false;
+	if (_HdrActive) {
+		hdr_encode = GpuPost_Get_Present_Hdr10_Program(nullptr) && Ensure_Sdr_Target(_DrawableWidth, _DrawableHeight);
+		if (!hdr_encode) {
+			// Never draw SDR values into the ST 2084 back buffer: this frame already goes out as SDR.
+			Hdr_Fall_Back();
+		}
+	}
+	if (!_HdrActive && _HdrShotsWanted > 0 && _HdrShotReady == 0 && !_ScreenshotQueuedInSubmit && !_HdrProbeQueued) {
+		// Requests made in HDR10 that no read-back took before a fall-back: from the 8-bit back buffer, in order.
+		_HdrShotsWanted--;
+		_ScreenshotQueuedInSubmit = true;
+		bgfx::requestScreenShot(BGFX_INVALID_HANDLE, "hdr-fallback");
+	}
+	bgfx::FrameBufferHandle const back_buffer = BGFX_INVALID_HANDLE;
+	bgfx::setViewFrameBuffer(VIEW_PRESENT, hdr_encode ? _SdrTarget : back_buffer);
 	bgfx::setViewClear(VIEW_PRESENT, BGFX_CLEAR_COLOR, 0x000000FF);
 	Set_View_Transform(VIEW_PRESENT, _DrawableWidth, _DrawableHeight);
 
@@ -4261,11 +5272,56 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 	bgfx::setViewMode(VIEW_PRESENT, bgfx::ViewMode::Sequential);
 	Submit_Quad(VIEW_PRESENT, source, (float)destx, (float)desty, (float)destwidth, (float)destheight, samplerflags, flipv,
 		BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A, 0, use_sharp ? sharp_params : nullptr);
+	if (hdr_encode && use_sharp && Hdr_Raises_Highlights()) {
+		// The sharp program writes alpha 1: the world mask is carried over once more, alpha only.
+		Submit_Quad(VIEW_PRESENT, source, (float)destx, (float)desty, (float)destwidth, (float)destheight, samplerflags, flipv,
+			BGFX_STATE_WRITE_A);
+	}
 
 	if (!use_scene) {
 		Submit_Light_Overlay(VIEW_PRESENT, destx, desty, destwidth, destheight);	// Before the clouds, so they shade the glow too.
 		Submit_Cloud_Overlay(VIEW_PRESENT, destx, desty, destwidth, destheight);
 		Submit_Shroud_Overlay(VIEW_PRESENT, destx, desty, destwidth, destheight);	// After the clouds: the haze is not cloud-shaded.
+	}
+
+	if (hdr_encode) {
+		/*
+		 * A present with a pre-flash copy: the map from a window pixel to the copy. The present puts the frame
+		 * (or its zoomed copy) at dest; the camera zoom puts _ZoomSrc of the scene at _ZoomDst. A held pop-up
+		 * frame is not this present's scene, so it is encoded without the copy.
+		 */
+		_HdrFlashOn = _HdrFlashCopied && destwidth > 0 && destheight > 0 && _FrameWidth > 0 && _FrameHeight > 0
+			&& !(flash_zoomed && (_ZoomPopup || _ZoomDst[2] <= 0 || _ZoomDst[3] <= 0));
+		if (_HdrFlashOn) {
+			float const fw = (float)_FrameWidth;
+			float const fh = (float)_FrameHeight;
+			float sx = 1.0f, ox = 0.0f, sy = 1.0f, oy = 0.0f;	// scene pixel = frame pixel * s + o.
+			if (flash_zoomed) {
+				sx = _ZoomSrc[2] / (float)_ZoomDst[2];
+				sy = _ZoomSrc[3] / (float)_ZoomDst[3];
+				ox = _ZoomSrc[0] - (float)_ZoomDst[0] * sx;
+				oy = _ZoomSrc[1] - (float)_ZoomDst[1] * sy;
+			}
+			// frame pixel = (window pixel - dest) * frame size / dest size.
+			float const kx = fw / (float)destwidth;
+			float const ky = fh / (float)destheight;
+			_HdrFlashMap[0] = kx * sx / fw;
+			_HdrFlashMap[1] = (ox - (float)destx * kx * sx) / fw;
+			_HdrFlashMap[2] = ky * sy / fh;
+			_HdrFlashMap[3] = (oy - (float)desty * ky * sy) / fh;
+		}
+		Submit_Hdr10_Encode();
+		if (_HdrProbeCountdown > 0) {
+			_HdrProbeCountdown--;
+		} else if (_HdrProbeCountdown == 0 && !_HdrProbeQueued) {
+			// A look at the real swap-chain buffer. In HDR10 mode bgfx captures serve only probes (screenshots
+			// come from _SdrTarget), so one in flight at a time keeps the callback unambiguous.
+			_HdrProbeCountdown = -1;
+			_ScreenshotQueuedInSubmit = true;
+			_HdrProbePaper = _HdrPaper;	// Published to the render thread by the atomic store below.
+			_HdrProbeQueued = true;
+			bgfx::requestScreenShot(BGFX_INVALID_HANDLE, "hdr-probe");
+		}
 	}
 
 	prof_quads.Stop(FrameProf::S_Quad_Submit);
@@ -4311,6 +5367,8 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 	}
 	GpuCompare_On_Frame_End(completed_frame);
 	GpuMovie_On_Frame_End(completed_frame);
+	GpuShell_On_Frame_End(completed_frame);
+	Hdr_Take_Screenshot(completed_frame);
 #if OPENTS_GPU_TERRAIN
 	GpuTerrain_On_Frame_End(completed_frame);
 #endif
@@ -4360,7 +5418,29 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 					break;
 			}
 			FrameProf::Add(s, static_cast<double>(vs.gpuTimeEnd - vs.gpuTimeBegin) * to_ms);
+			if (vs.view == VIEW_HDR_ENCODE && _HdrActive && !_HdrEncodeCostLogged && vs.gpuTimeEnd > vs.gpuTimeBegin) {
+				_HdrEncodeGpuMs.push_back(static_cast<float>(static_cast<double>(vs.gpuTimeEnd - vs.gpuTimeBegin) * to_ms));
+			}
 		}
+	}
+	/*
+	 * HDR10 cost, logged once per switch when the view profiler measures (benchmark runs): the GPU time of
+	 * the encode pass and the memory of the SDR target it reads (the present pass draws into that target
+	 * instead of the back buffer, at the same cost).
+	 */
+	if (!_HdrEncodeCostLogged && _HdrEncodeGpuMs.size() >= 600) {
+		_HdrEncodeCostLogged = true;
+		std::vector<float> sorted = _HdrEncodeGpuMs;
+		std::sort(sorted.begin(), sorted.end());
+		double sum = 0.0;
+		for (float v : sorted) {
+			sum += v;
+		}
+		DebugString("HDR: encode pass (view %d) GPU time over %u frames at %dx%d: median %.3f ms, mean %.3f ms, p95 %.3f ms, max %.3f ms; SDR target %dx%d BGRA8 = %.1f MB\n",
+			(int)VIEW_HDR_ENCODE, (unsigned)sorted.size(), _DrawableWidth, _DrawableHeight, sorted[sorted.size() / 2], sum / (double)sorted.size(),
+			sorted[(sorted.size() * 95) / 100], sorted.back(), _SdrTargetW, _SdrTargetH, (double)_SdrTargetW * _SdrTargetH * 4.0 / (1024.0 * 1024.0));
+		_HdrEncodeGpuMs.clear();
+		_HdrEncodeGpuMs.shrink_to_fit();
 	}
 }
 

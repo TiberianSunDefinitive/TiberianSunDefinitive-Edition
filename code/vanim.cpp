@@ -20,6 +20,7 @@
 #include "_vanim.h"
 #include "anim.h"
 #include "cell.h"
+#include "cliffcollapse.h"
 #include "combat.h"
 #include "crc.h"
 #include "draw.h"
@@ -363,6 +364,7 @@ void VoxelAnimClass::AI(void)
 				 */
 				if (Rule->CraterLevel) {
 					if (!is_above_bridge) {
+						CliffFX::SoilCause const cause(SoilMath::CAUSE_METEOR);	// Render only.
 						Map.Deform_Terrain(impact.As_Cell(), false);
 						if (Rule->CraterLevel > 1) {
 							for (int i = 0; i < FACING_COUNT; i++) {

@@ -67,6 +67,7 @@
 #include "ccfile.h"
 #include "conquer.h"
 #include "convert.h"
+#include "cratemath.h"
 #include "dbgprint.h"
 #include "devoptions.h"
 #include "engineermulti.h"
@@ -109,6 +110,8 @@
 #include "bench.hh"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -365,6 +368,8 @@ RulesClass::RulesClass(void) :
 	StickyTakesOrders(false),
 	DefenseIdleSweep(false),
 	UpgradeQueueLimit(false),
+	UpgradeSell(false),
+	UpgradeSellRefund(25),
 	AircraftLookPerCell(false),
 	ReverseMove(false),
 	ReverseSpeed(0.75),
@@ -389,6 +394,7 @@ RulesClass::RulesClass(void) :
 	StreamNeedsClearGround(false),
 	SAMTracksWhileTurning(false),
 	AnticipateGates(false),
+	VeinsGrowOnSlopes(false),
 	GroupMoveFormation(false),
 	DefenceResponse(0),
 	DefenceResponseHealth(0.5),
@@ -490,10 +496,13 @@ RulesClass::RulesClass(void) :
 	EnableTriggerKeepsTimer(true),
 	AIAntiAirSecondWeapon(true),
 	ChargeThroughLowPower(true),
+	PrerequisitesRevoke(true),
+	PowerPlantToggle(true),
 	StopGuardsInPlace(true),
 	AvoidTiberium(true),
 	TiberiumPathCost(3.0f),
 	MapCratesKept(true),
+	CrateLifeScale(CrateMath::DEFAULT_LIFE_SCALE),
 	WoodCrateImg(NULL),
 	CrateImg(NULL),
 	DropPod(),
@@ -568,6 +577,8 @@ RulesClass::RulesClass(void) :
 	VeteranROF(1),
 	VeteranCap(1),
 	GrantedVeterancyCap(2),
+	RankBonusesGrantedVeterancyCap(-1),
+	RankBonuses(true),
 	CloakSound(VOC_NONE),
 	SellSound(VOC_NONE),
 	GameClosed(VOC_NONE),
@@ -840,10 +851,13 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	EnableTriggerKeepsTimer = true;
 	AIAntiAirSecondWeapon = true;
 	ChargeThroughLowPower = true;
+	PrerequisitesRevoke = true;
+	PowerPlantToggle = true;
 	StopGuardsInPlace = true;
 	AvoidTiberium = true;
 	TiberiumPathCost = 3.0f;
 	MapCratesKept = true;
+	CrateLifeScale = CrateMath::DEFAULT_LIFE_SCALE;
 	ApproachGiveUpFrames = 0;
 	GuardLeash = false;
 	ApproachReplanChase = false;
@@ -857,6 +871,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	StreamNeedsClearGround = false;
 	SAMTracksWhileTurning = false;
 	AnticipateGates = false;
+	VeinsGrowOnSlopes = false;
 	GroupMoveFormation = false;
 	DefenceResponse = 0;
 	DefenceResponseHealth = 0.5;
@@ -873,6 +888,12 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	HarvesterQueuePenalty = 0;
 	IsHarvesterAutoSeek = false;
 	GrantedVeterancyCap = 2;
+	RankBonusesGrantedVeterancyCap = -1;
+	RankBonuses = true;
+	for (int index = 0; index < RANK_BONUS_CLASS_COUNT; index++) {
+		VeteranBonuses[index] = AbilityFlagsType();
+		EliteBonuses[index] = AbilityFlagsType();
+	}
 	ContinuousDestinationCheck = false;
 	InstantStraightTrackStop = false;
 	PreserveGlideOnFire = false;
@@ -882,11 +903,16 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	StickyTakesOrders = false;
 	DefenseIdleSweep = false;
 	UpgradeQueueLimit = false;
+	UpgradeSell = false;
+	UpgradeSellRefund = 25;
 	AircraftLookPerCell = false;
 	ReverseMove = false;
 	ReverseSpeed = 0.75;
 	ReverseFireArc = 22.5;
 	HarvesterUnderAttackThrottleTime = 0.0;
+	// --- base-2442 ---
+	Base = AIBase::Values{};
+	// --- base-2442 end ---
 
 	// Values only the Definitive overlay sets would otherwise carry over from the last match
 	// into one played on the original rules, which never mention them.
@@ -1220,6 +1246,7 @@ bool RulesClass::Crate_Rules(CCINIClass const & ini)
 		CrateMaximum = ini.Get_Int(CRATERULES, "CrateMaximum", CrateMaximum);
 		CrateRadius = ini.Get_Lepton(CRATERULES, "CrateRadius", CrateRadius);
 		CrateTime = ini.Get_Float(CRATERULES, "CrateRegen", CrateTime);
+		CrateLifeScale = CrateMath::Clamp_Life_Scale(ini.Get_Float(CRATERULES, "CrateLifeScale", CrateLifeScale));
 		UnitCrateType = TGet_Class(ini, CRATERULES, "UnitCrateType", UnitCrateType);
 		SoloCrateMoney = ini.Get_Int(CRATERULES, "SoloCrateMoney", SoloCrateMoney);
 		SilverCrate = ini.Get_CrateType(CRATERULES, "SilverCrate", SilverCrate);
@@ -1368,6 +1395,8 @@ bool RulesClass::General(CCINIClass const & ini)
 		EnableTriggerKeepsTimer = ini.Get_Bool(GENERAL, "EnableTriggerKeepsTimer", EnableTriggerKeepsTimer);
 		AIAntiAirSecondWeapon = ini.Get_Bool(GENERAL, "AIAntiAirSecondWeapon", AIAntiAirSecondWeapon);
 		ChargeThroughLowPower = ini.Get_Bool(GENERAL, "ChargeThroughLowPower", ChargeThroughLowPower);
+		PrerequisitesRevoke = ini.Get_Bool(GENERAL, "PrerequisitesRevoke", PrerequisitesRevoke);
+		PowerPlantToggle = ini.Get_Bool(GENERAL, "PowerPlantToggle", PowerPlantToggle);
 		StopGuardsInPlace = ini.Get_Bool(GENERAL, "StopGuardsInPlace", StopGuardsInPlace);
 		AvoidTiberium = ini.Get_Bool(GENERAL, "AvoidTiberium", AvoidTiberium);
 		TiberiumPathCost = ini.Get_Float(GENERAL, "TiberiumPathCost", TiberiumPathCost);
@@ -1400,6 +1429,16 @@ bool RulesClass::General(CCINIClass const & ini)
 		VeteranROF = ini.Get_Float(GENERAL, "VeteranROF", VeteranROF);
 		VeteranCap = ini.Get_Float(GENERAL, "VeteranCap", VeteranCap);
 		GrantedVeterancyCap = std::max(0, ini.Get_Int(GENERAL, "GrantedVeterancyCap", GrantedVeterancyCap));
+		RankBonusesGrantedVeterancyCap = ini.Get_Int(GENERAL, "RankBonusesGrantedVeterancyCap", RankBonusesGrantedVeterancyCap);
+		RankBonuses = ini.Get_Bool(GENERAL, "RankBonuses", RankBonuses);
+		for (int index = 0; index < RANK_BONUS_CLASS_COUNT; index++) {
+			static char const * const classes[RANK_BONUS_CLASS_COUNT] = {"Infantry", "Vehicle", "Aircraft", "Building"};
+			char key[40];
+			std::snprintf(key, sizeof(key), "%sVeteranBonuses", classes[index]);
+			VeteranBonuses[index] = ini.Get_Abilities(GENERAL, key, VeteranBonuses[index]);
+			std::snprintf(key, sizeof(key), "%sEliteBonuses", classes[index]);
+			EliteBonuses[index] = ini.Get_Abilities(GENERAL, key, EliteBonuses[index]);
+		}
 		ExplosiveVoxelDebris = TGet_TypeList<VoxelAnimTypeClass>(ini, GENERAL, "ExplosiveVoxelDebris", ExplosiveVoxelDebris);
 		BridgeVoxelMax = ini.Get_Int(GENERAL, "BridgeVoxelMax", BridgeVoxelMax);
 		TireVoxelDebris = TGet_Class(ini, GENERAL, "TireVoxelDebris", TireVoxelDebris);
@@ -1503,6 +1542,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		HarvesterQueuePenalty = std::max(0, ini.Get_Int(GENERAL, "HarvesterQueuePenalty", HarvesterQueuePenalty));
 		IsHarvesterAutoSeek = ini.Get_Bool(GENERAL, "HarvesterAutoSeek", IsHarvesterAutoSeek);
 		BuildSpeedBias = ini.Get_Float(GENERAL, "BuildSpeed", BuildSpeedBias);
+		BuildSpeedPermille = (int)std::lround(BuildSpeedBias * 1000.0);
 		DamageDelay = ini.Get_Float(GENERAL, "DamageDelay", DamageDelay);
 		GrowthRate = ini.Get_Float(GENERAL, "GrowthRate", GrowthRate);
 		RefundPercent = ini.Get_Float(GENERAL, "RefundPercent", RefundPercent);
@@ -1606,6 +1646,8 @@ bool RulesClass::General(CCINIClass const & ini)
 		StickyTakesOrders = ini.Get_Bool(GENERAL, "StickyTakesOrders", StickyTakesOrders);
 		DefenseIdleSweep = ini.Get_Bool(GENERAL, "DefenseIdleSweep", DefenseIdleSweep);
 		UpgradeQueueLimit = ini.Get_Bool(GENERAL, "UpgradeQueueLimit", UpgradeQueueLimit);
+		UpgradeSell = ini.Get_Bool(GENERAL, "UpgradeSell", UpgradeSell);
+		UpgradeSellRefund = std::clamp(ini.Get_Int(GENERAL, "UpgradeSellRefund", UpgradeSellRefund), 0, 100);
 		AircraftLookPerCell = ini.Get_Bool(GENERAL, "AircraftLookPerCell", AircraftLookPerCell);
 		ReverseMove = ini.Get_Bool(GENERAL, "ReverseMove", ReverseMove);
 		ReverseSpeed = std::clamp(ini.Get_Float(GENERAL, "ReverseSpeed", ReverseSpeed), 0.1, 1.0);
@@ -1630,6 +1672,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		StreamNeedsClearGround = ini.Get_Bool(GENERAL, "StreamNeedsClearGround", StreamNeedsClearGround);
 		SAMTracksWhileTurning = ini.Get_Bool(GENERAL, "SAMTracksWhileTurning", SAMTracksWhileTurning);
 		AnticipateGates = ini.Get_Bool(GENERAL, "AnticipateGates", AnticipateGates);
+		VeinsGrowOnSlopes = ini.Get_Bool(GENERAL, "VeinsGrowOnSlopes", VeinsGrowOnSlopes);
 		GroupMoveFormation = ini.Get_Bool(GENERAL, "GroupMoveFormation", GroupMoveFormation);
 		DefenceResponse = std::clamp(ini.Get_Int(GENERAL, "DefenceResponse", DefenceResponse), 0, 32);
 		DefenceResponseHealth = std::clamp(ini.Get_Float(GENERAL, "DefenceResponseHealth", DefenceResponseHealth), 0.0, 1.0);
@@ -2122,6 +2165,316 @@ bool RulesClass::AI(CCINIClass const & ini)
 		MaximumBaseDefenseValue = ini.Get_Int(AI, "MaximumBaseDefenseValue", MaximumBaseDefenseValue);
 		ComputerBaseDefenseResponse = ini.Get_Int(AI, "ComputerBaseDefenseResponse", ComputerBaseDefenseResponse);
 		AIDetectDisguise = ini.Get_Bool(AI, "AIDetectDisguise", AIDetectDisguise);
+
+		// The computer-player overhaul (AIOverhaulRules in rules.h); no INI file sets these.
+		AIOverhaul.Search = ini.Get_Bool(AI, "AINewSearch", AIOverhaul.Search);
+		AIOverhaul.Defence = ini.Get_Bool(AI, "AINewDefence", AIOverhaul.Defence);
+
+		// Stage 1a, the search and the scout (AISearchRules in rules.h); no INI file sets these.
+		AISearch.StartReach = ini.Get_Int(AI, "AISearchStartReach", AISearch.StartReach);
+		AISearch.BaseReach = ini.Get_Int(AI, "AISearchBaseReach", AISearch.BaseReach);
+		AISearch.GoneWait = ini.Get_Int(AI, "AISearchGoneWait", AISearch.GoneWait);
+		AISearch.LookMargin = ini.Get_Int(AI, "AISearchLookMargin", AISearch.LookMargin);
+		AISearch.RecheckMin = ini.Get_Int(AI, "AISearchRecheckMin", AISearch.RecheckMin);
+		AISearch.RecheckMax = ini.Get_Int(AI, "AISearchRecheckMax", AISearch.RecheckMax);
+		AISearch.RecheckMargin = ini.Get_Int(AI, "AISearchRecheckMargin", AISearch.RecheckMargin);
+		AISearch.EmptyNeedsSensor = ini.Get_Bool(AI, "AISearchEmptyNeedsSensor", AISearch.EmptyNeedsSensor);
+		AISearch.FixedStartsKnown = ini.Get_Bool(AI, "AISearchFixedStartsKnown", AISearch.FixedStartsKnown);
+		AISearch.ScoutFastSpeed = ini.Get_Int(AI, "AIScoutFastSpeed", AISearch.ScoutFastSpeed);
+		AISearch.ScoutBackoff1 = ini.Get_Int(AI, "AIScoutBackoff1", AISearch.ScoutBackoff1);
+		AISearch.ScoutBackoff2 = ini.Get_Int(AI, "AIScoutBackoff2", AISearch.ScoutBackoff2);
+		AISearch.ScoutBackoff3 = ini.Get_Int(AI, "AIScoutBackoff3", AISearch.ScoutBackoff3);
+		AISearch.ScoutLossesForMeans = ini.Get_Int(AI, "AIScoutLossesForMeans", AISearch.ScoutLossesForMeans);
+		AISearch.ScoutGroupSize = ini.Get_Int(AI, "AIScoutGroupSize", AISearch.ScoutGroupSize);
+		AISearch.ScoutRestFrames = ini.Get_Int(AI, "AIScoutRestFrames", AISearch.ScoutRestFrames);
+		AISearch.TeamClaimFrames = ini.Get_Int(AI, "AITeamClaimFrames", AISearch.TeamClaimFrames);
+		AISearch.ScoutClaimFrames = ini.Get_Int(AI, "AIScoutClaimFrames", AISearch.ScoutClaimFrames);
+		AISearch.ScoutLegFrames = ini.Get_Int(AI, "AIScoutLegFrames", AISearch.ScoutLegFrames);
+		AISearch.ScoutTryFrames = ini.Get_Int(AI, "AIScoutTryFrames", AISearch.ScoutTryFrames);
+		AISearch.ScoutSameLegs = ini.Get_Int(AI, "AIScoutSameLegs", AISearch.ScoutSameLegs);
+		AISearch.ScoutStuckFrames = ini.Get_Int(AI, "AIScoutStuckFrames", AISearch.ScoutStuckFrames);
+		AISearch.ScoutFirstWait = ini.Get_Int(AI, "AIScoutFirstWait", AISearch.ScoutFirstWait);
+		AISearch.CloakFrame = ini.Get_Int(AI, "AISearchCloakFrame", AISearch.CloakFrame);
+		AISearch.CloakSpeed = ini.Get_Int(AI, "AISearchCloakSpeed", AISearch.CloakSpeed);
+		AISearch.Seer = ini.Get_Bool(AI, "AISearchSeer", AISearch.Seer);
+		AIOverhaul.DefenceWindow = ini.Get_Int(AI, "AIDefenceWindow", AIOverhaul.DefenceWindow);
+		AIOverhaul.DefenceCap = ini.Get_Int(AI, "AIDefenceCap", AIOverhaul.DefenceCap);
+		AIOverhaul.DefenceAnswer = ini.Get_Int(AI, "AIDefenceAnswer", AIOverhaul.DefenceAnswer);
+		AIOverhaul.DefenceLostShare = ini.Get_Int(AI, "AIDefenceLostShare", AIOverhaul.DefenceLostShare);
+		AIOverhaul.DefenceLeash = ini.Get_Int(AI, "AIDefenceLeash", AIOverhaul.DefenceLeash);
+		AIOverhaul.HarvestQuiet = ini.Get_Int(AI, "AIHarvestQuiet", AIOverhaul.HarvestQuiet);
+		AIOverhaul.HarvestClear = ini.Get_Int(AI, "AIHarvestClear", AIOverhaul.HarvestClear);
+		AIOverhaul.HarvestEscort = ini.Get_Int(AI, "AIHarvestEscort", AIOverhaul.HarvestEscort);
+		AIOverhaul.DefenceHurt = ini.Get_Int(AI, "AIDefenceHurt", AIOverhaul.DefenceHurt);
+
+		// Stage 3, bigger and sooner attacks (AIAttack::Values in aiattack.h); no INI file sets these.
+		AIOverhaul.Attack = ini.Get_Bool(AI, "AINewAttack", AIOverhaul.Attack);
+		Attack.SpendLow = ini.Get_Int(AI, "AISpendLow", Attack.SpendLow);
+		Attack.SpendHigh = ini.Get_Int(AI, "AISpendHigh", Attack.SpendHigh);
+		Attack.SpendFast = ini.Get_Int(AI, "AISpendFast", Attack.SpendFast);
+		Attack.SpendHold = ini.Get_Int(AI, "AISpendHold", Attack.SpendHold);
+		Attack.RichCredits = ini.Get_Int(AI, "AISpendRich", Attack.RichCredits);
+		Attack.CheapCost = ini.Get_Int(AI, "AISpendCheapCost", Attack.CheapCost);
+		Attack.CheapPercent = ini.Get_Int(AI, "AISpendCheapPercent", Attack.CheapPercent);
+		Attack.WeightUp = ini.Get_Int(AI, "AIWeightUp", Attack.WeightUp);
+		Attack.WeightDown = ini.Get_Int(AI, "AIWeightDown", Attack.WeightDown);
+		// The first-wave deadline at Hard per style (AIPersonalityIndex order), and the level's share of it.
+		Attack.Deadline[0] = ini.Get_Int(AI, "AIFirstWaveBalanced", Attack.Deadline[0]);
+		Attack.Deadline[1] = ini.Get_Int(AI, "AIFirstWaveRusher", Attack.Deadline[1]);
+		Attack.Deadline[2] = ini.Get_Int(AI, "AIFirstWaveTurtle", Attack.Deadline[2]);
+		Attack.Deadline[3] = ini.Get_Int(AI, "AIFirstWaveGuerrilla", Attack.Deadline[3]);
+		Attack.Deadline[4] = ini.Get_Int(AI, "AIFirstWaveSteamroller", Attack.Deadline[4]);
+		Attack.Deadline[5] = ini.Get_Int(AI, "AIFirstWaveUrbanist", Attack.Deadline[5]);
+		Attack.LevelPercent[0] = ini.Get_Int(AI, "AIFirstWaveEasy", Attack.LevelPercent[0]);
+		Attack.LevelPercent[1] = ini.Get_Int(AI, "AIFirstWaveMedium", Attack.LevelPercent[1]);
+		Attack.LevelPercent[2] = ini.Get_Int(AI, "AIFirstWaveHard", Attack.LevelPercent[2]);
+
+		// Stage 4, waves that gather and fight (AIArmy::Values in aiarmy.h); no INI file sets these.
+		AIOverhaul.Army = ini.Get_Bool(AI, "AINewArmy", AIOverhaul.Army);
+		Army.RouteCap = ini.Get_Int(AI, "AIArmyRouteCap", Army.RouteCap);
+		Army.HomeDistance = ini.Get_Int(AI, "AIArmyHomeDistance", Army.HomeDistance);
+		Army.StageDistance = ini.Get_Int(AI, "AIArmyStageDistance", Army.StageDistance);
+		Army.RouteSpread = ini.Get_Int(AI, "AIArmyRouteSpread", Army.RouteSpread);
+		Army.ArrivePercent = ini.Get_Int(AI, "AIArmyArrivePercent", Army.ArrivePercent);
+		Army.ArriveCells = ini.Get_Int(AI, "AIArmyArriveCells", Army.ArriveCells);
+		Army.JoinWait = ini.Get_Int(AI, "AIArmyJoinWait", Army.JoinWait);
+		Army.HomeWait = ini.Get_Int(AI, "AIArmyHomeWait", Army.HomeWait);
+		Army.StageWait = ini.Get_Int(AI, "AIArmyStageWait", Army.StageWait);
+		Army.MarchWait = ini.Get_Int(AI, "AIArmyMarchWait", Army.MarchWait);
+		Army.HopCells = ini.Get_Int(AI, "AIArmyHopCells", Army.HopCells);
+		Army.HopWait = ini.Get_Int(AI, "AIArmyHopWait", Army.HopWait);
+		Army.StrikeCells = ini.Get_Int(AI, "AIArmyStrikeCells", Army.StrikeCells);
+		Army.Jitter = ini.Get_Int(AI, "AIArmyJitter", Army.Jitter);
+		Army.JitterFrames = ini.Get_Int(AI, "AIArmyJitterFrames", Army.JitterFrames);
+		Army.Outmatch = ini.Get_Int(AI, "AIArmyOutmatch", Army.Outmatch);
+		Army.DefenceRadius = ini.Get_Int(AI, "AIArmyDefenceRadius", Army.DefenceRadius);
+		Army.OutmatchWait = ini.Get_Int(AI, "AIArmyOutmatchWait", Army.OutmatchWait);
+		Army.OutmatchRecheck = ini.Get_Int(AI, "AIArmyOutmatchRecheck", Army.OutmatchRecheck);
+		Army.MaxTurns = ini.Get_Int(AI, "AIArmyMaxTurns", Army.MaxTurns);
+		Army.AnswerCells = ini.Get_Int(AI, "AIArmyAnswerCells", Army.AnswerCells);
+		Army.HitMemory = ini.Get_Int(AI, "AIArmyHitMemory", Army.HitMemory);
+		Army.LeashCells = ini.Get_Int(AI, "AIArmyLeashCells", Army.LeashCells);
+		Army.ModeHold = ini.Get_Int(AI, "AIArmyModeHold", Army.ModeHold);
+		Army.TargetBonus = ini.Get_Int(AI, "AIArmyTargetBonus", Army.TargetBonus);
+		Army.QuarterPercent = ini.Get_Int(AI, "AIArmyQuarterPercent", Army.QuarterPercent);
+		Army.BlockCells = ini.Get_Int(AI, "AIArmyBlockCells", Army.BlockCells);
+		Army.ProbePercent = ini.Get_Int(AI, "AIArmyProbePercent", Army.ProbePercent);
+		Army.ProbeTime = ini.Get_Int(AI, "AIArmyProbeTime", Army.ProbeTime);
+		Army.FollowCells = ini.Get_Int(AI, "AIArmyFollowCells", Army.FollowCells);
+		Army.FightTime = ini.Get_Int(AI, "AIArmyFightTime", Army.FightTime);
+		Army.FightMin = ini.Get_Int(AI, "AIArmyFightMin", Army.FightMin);
+		Army.ScoreDefence = ini.Get_Int(AI, "AIArmyScoreDefence", Army.ScoreDefence);
+		Army.ScoreFactory = ini.Get_Int(AI, "AIArmyScoreFactory", Army.ScoreFactory);
+		Army.ScoreEconomy = ini.Get_Int(AI, "AIArmyScoreEconomy", Army.ScoreEconomy);
+		Army.ScoreYard = ini.Get_Int(AI, "AIArmyScoreYard", Army.ScoreYard);
+		Army.ScoreYardSteamroller = ini.Get_Int(AI, "AIArmyScoreYardSteamroller", Army.ScoreYardSteamroller);
+		Army.ScoreOther = ini.Get_Int(AI, "AIArmyScoreOther", Army.ScoreOther);
+		Army.RaidSize = ini.Get_Int(AI, "AIArmyRaidSize", Army.RaidSize);
+		Army.RaidTime = ini.Get_Int(AI, "AIArmyRaidTime", Army.RaidTime);
+		Army.NewsFactory = ini.Get_Int(AI, "AIArmyNewsFactory", Army.NewsFactory);
+		Army.NewsAgeCap = ini.Get_Int(AI, "AIArmyNewsAgeCap", Army.NewsAgeCap);
+		Army.NewsWait = ini.Get_Int(AI, "AIArmyNewsWait", Army.NewsWait);
+		Army.RusherJoinWait = ini.Get_Int(AI, "AIArmyRusherJoinWait", Army.RusherJoinWait);
+		Army.UrbanistWaitPercent = ini.Get_Int(AI, "AIArmyUrbanistWaitPercent", Army.UrbanistWaitPercent);
+		Army.Sensor = ini.Get_Int(AI, "AIArmySensor", Army.Sensor);
+		Army.SensorSpare = ini.Get_Int(AI, "AIArmySensorSpare", Army.SensorSpare);
+		Army.SensorSafe = ini.Get_Int(AI, "AIArmySensorSafe", Army.SensorSafe);
+
+		// know-2430: stage 5, knowing only what it found (AIKnow::Values in aiknow.h); no INI file sets these.
+		Know.Know = ini.Get_Bool(AI, "AINewKnow", Know.Know);
+		Know.Owned = ini.Get_Bool(AI, "AIKnowOwned", Know.Owned);
+		Know.PowerMoney = ini.Get_Bool(AI, "AIKnowPowerMoney", Know.PowerMoney);
+		Know.Shot = ini.Get_Bool(AI, "AIKnowShot", Know.Shot);
+		Know.LastSeen = ini.Get_Bool(AI, "AIKnowLastSeen", Know.LastSeen);
+		Know.Danger = ini.Get_Bool(AI, "AIKnowDanger", Know.Danger);
+		Know.Limpet = ini.Get_Bool(AI, "AIKnowLimpet", Know.Limpet);
+		Know.SeenNow = ini.Get_Int(AI, "AIKnowSeenNow", Know.SeenNow);
+		Know.PlaceFrames = ini.Get_Int(AI, "AIKnowPlaceFrames", Know.PlaceFrames);
+		Know.ArriveCells = ini.Get_Int(AI, "AIKnowArriveCells", Know.ArriveCells);
+		Know.ShotFrames = ini.Get_Int(AI, "AIKnowShotFrames", Know.ShotFrames);
+		Know.ShotCells = ini.Get_Int(AI, "AIKnowShotCells", Know.ShotCells);
+		Know.DangerCells = ini.Get_Int(AI, "AIKnowDangerCells", Know.DangerCells);
+		Know.DangerFrames = ini.Get_Int(AI, "AIKnowDangerFrames", Know.DangerFrames);
+		Know.DarkFrames = ini.Get_Int(AI, "AIKnowDarkFrames", Know.DarkFrames);
+		Know.PlantFrames = ini.Get_Int(AI, "AIKnowPlantFrames", Know.PlantFrames);
+		Know.SeenDying = ini.Get_Int(AI, "AIKnowSeenDying", Know.SeenDying);
+		Know.MoneyPerBail = ini.Get_Int(AI, "AIKnowMoneyPerBail", Know.MoneyPerBail);
+		Know.Sight.Max = ini.Get_Int(AI, "AISightMax", Know.Sight.Max);
+		Know.Sight.MergeCells = ini.Get_Int(AI, "AISightMergeCells", Know.Sight.MergeCells);
+		Know.Sight.MergeFrames = ini.Get_Int(AI, "AISightMergeFrames", Know.Sight.MergeFrames);
+		// learn-2431: stage 6, learning within a match (AILearn::Values in ailearn.h); no INI file sets these.
+		AIOverhaul.Learn = ini.Get_Bool(AI, "AINewLearn", AIOverhaul.Learn);
+		Learn.Full = ini.Get_Int(AI, "AILearnFull", Learn.Full);
+		Learn.Gain = ini.Get_Int(AI, "AILearnGain", Learn.Gain);
+		Learn.FactorMin = ini.Get_Int(AI, "AILearnFactorMin", Learn.FactorMin);
+		Learn.FactorMax = ini.Get_Int(AI, "AILearnFactorMax", Learn.FactorMax);
+		Learn.FadeEvents = ini.Get_Int(AI, "AILearnFadeEvents", Learn.FadeEvents);
+		Learn.Level[0] = ini.Get_Int(AI, "AILearnEasy", Learn.Level[0]);
+		Learn.Level[1] = ini.Get_Int(AI, "AILearnMedium", Learn.Level[1]);
+		Learn.Level[2] = ini.Get_Int(AI, "AILearnHard", Learn.Level[2]);
+		Learn.SideMin = ini.Get_Int(AI, "AILearnSideMin", Learn.SideMin);
+		Learn.SideShare = ini.Get_Int(AI, "AILearnSideShare", Learn.SideShare);
+		Learn.SideCells = ini.Get_Int(AI, "AILearnSideCells", Learn.SideCells);
+		Learn.SidePeriod = ini.Get_Int(AI, "AILearnSidePeriod", Learn.SidePeriod);
+		Learn.Towers = ini.Get_Int(AI, "AILearnTowers", Learn.Towers);
+		Learn.CrossFails = ini.Get_Int(AI, "AILearnCrossFails", Learn.CrossFails);
+		Learn.CrossNear = ini.Get_Int(AI, "AILearnCrossNear", Learn.CrossNear);
+		Learn.CrossDetour = ini.Get_Int(AI, "AILearnCrossDetour", Learn.CrossDetour);
+		Learn.CrossTarget = ini.Get_Int(AI, "AILearnCrossTarget", Learn.CrossTarget);
+		Learn.CrossWait = ini.Get_Int(AI, "AILearnCrossWait", Learn.CrossWait);
+		Learn.WeakRange = ini.Get_Int(AI, "AILearnWeakRange", Learn.WeakRange);
+		Learn.WeakRadius = ini.Get_Int(AI, "AILearnWeakRadius", Learn.WeakRadius);
+		Learn.WeakShare = ini.Get_Int(AI, "AILearnWeakShare", Learn.WeakShare);
+		Learn.WhenAttacks = ini.Get_Int(AI, "AILearnWhenAttacks", Learn.WhenAttacks);
+		Learn.WhenWindow = ini.Get_Int(AI, "AILearnWhenWindow", Learn.WhenWindow);
+		Learn.Sensor = ini.Get_Int(AI, "AILearnSensor", Learn.Sensor);
+		Learn.SensorReach = ini.Get_Int(AI, "AILearnSensorReach", Learn.SensorReach);
+		Learn.SensorRetry = ini.Get_Int(AI, "AILearnSensorRetry", Learn.SensorRetry);
+		// styles-2432 begin: stage 7, the style and level tables (AIStyles::Values in aistyles.h); no INI file sets these.
+		// Style lists run Balanced, Rusher, Turtle, Guerrilla, Steamroller, Urbanist; level lists Easy, Medium, Hard.
+		{
+			AIStyles::Values & styles = Styles;
+			int const S = AIStyles::STYLES;
+			int const L = AIStyles::LEVELS;
+			styles.Enabled = ini.Get_Bool(AI, "AINewStyles", styles.Enabled);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleTeamDelay").c_str(), styles.TeamDelay, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleTeamCap").c_str(), styles.TeamCap, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleDefenceTeams").c_str(), styles.DefenceTeams, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleDefenceBuild").c_str(), styles.DefenceBuild, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleRefineries").c_str(), styles.Refineries, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleHateDelay").c_str(), styles.HateDelay, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleCostBias").c_str(), styles.CostBias, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleRaidsEconomy").c_str(), styles.RaidsEconomy, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleGrid").c_str(), styles.Grid, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStylePaves").c_str(), styles.Paves, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleWalls").c_str(), styles.Walls, S);
+			styles.TypicalCost = ini.Get_Int(AI, "AIStyleTypicalCost", styles.TypicalCost);
+			styles.CostLow = ini.Get_Int(AI, "AIStyleCostLow", styles.CostLow);
+			styles.CostHigh = ini.Get_Int(AI, "AIStyleCostHigh", styles.CostHigh);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleWaveWait").c_str(), styles.WaveWait, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleRaidShare").c_str(), styles.RaidShare, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleDefenceShare").c_str(), styles.DefenceShare, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleRecheck").c_str(), styles.Recheck, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIStyleHomeSensor").c_str(), styles.HomeSensor, S);
+			AIStyles::Parse_List(ini.Get_String(AI, "AILevelWaveCap").c_str(), styles.LevelWaveCap, L);
+			AIStyles::Parse_List(ini.Get_String(AI, "AILevelRaids").c_str(), styles.LevelRaids, L);
+			AIStyles::Parse_List(ini.Get_String(AI, "AILevelSignature").c_str(), styles.LevelSignature, L);
+			AIStyles::Parse_List(ini.Get_String(AI, "AILevelRecheck").c_str(), styles.LevelRecheck, L);
+			AIStyles::Parse_List(ini.Get_String(AI, "AILevelFirstCall").c_str(), styles.LevelFirstCall, L);
+			AIStyles::Parse_List(ini.Get_String(AI, "AILevelCallDelay").c_str(), styles.LevelCallDelay, L);
+			AIStyles::Parse_List(ini.Get_String(AI, "AILevelRaidWithWave").c_str(), styles.LevelRaidWithWave, L);
+		}
+		// styles-2432 end
+		// ai-567: the tuning step of wave 2430; no INI file sets these.
+		Army.DeadlineGather = ini.Get_Int(AI, "AIArmyDeadlineGather", Army.DeadlineGather);
+		// ai-567 end
+		// --- profile-2440 ---
+		{
+			AIProfile::Values & prof = Profile;
+			prof.Enabled = ini.Get_Bool(AI, "AINewProfile", prof.Enabled);
+			prof.CommanderNames = ini.Get_Bool(AI, "AICommanderNames", prof.CommanderNames);
+			prof.ShowExpects = ini.Get_Bool(AI, "AIProfileShowExpects", prof.ShowExpects);
+			prof.MinFrames = ini.Get_Int(AI, "AIProfileMinFrames", prof.MinFrames);
+			prof.EarlyRaidFrames = ini.Get_Int(AI, "AIProfileEarlyRaidFrames", prof.EarlyRaidFrames);
+			prof.BaseAttackCells = ini.Get_Int(AI, "AIProfileBaseAttackCells", prof.BaseAttackCells);
+			prof.AttackGapFrames = ini.Get_Int(AI, "AIProfileAttackGapFrames", prof.AttackGapFrames);
+			prof.LargeAttackUnits = ini.Get_Int(AI, "AIProfileLargeAttackUnits", prof.LargeAttackUnits);
+			prof.LargeAttackWorth = ini.Get_Int(AI, "AIProfileLargeAttackWorth", prof.LargeAttackWorth);
+			int inf[3] = { prof.Influence1, prof.Influence2, prof.Influence3 };
+			AIProfile::Parse_Ints(ini.Get_String(AI, "AIProfileInfluence").c_str(), inf, 3);
+			prof.Influence1 = inf[0];
+			prof.Influence2 = inf[1];
+			prof.Influence3 = inf[2];
+			AIProfile::Parse_Ints(ini.Get_String(AI, "AIProfileLevelScale").c_str(), prof.LevelScale, 3);
+			prof.EarlyRushMin = ini.Get_Int(AI, "AIProfileEarlyRushMin", prof.EarlyRushMin);
+			prof.BiasPct = ini.Get_Int(AI, "AIProfileBiasPct", prof.BiasPct);
+			prof.SpecialPct = ini.Get_Int(AI, "AIProfileSpecialPct", prof.SpecialPct);
+			prof.ApproachPct = ini.Get_Int(AI, "AIProfileApproachPct", prof.ApproachPct);
+			prof.WatchCells = ini.Get_Int(AI, "AIProfileWatchCells", prof.WatchCells);
+			prof.FadeSightings = ini.Get_Int(AI, "AIProfileFadeSightings", prof.FadeSightings);
+			if (ini.Is_Present(AI, "AICommandersGDI")) {
+				prof.CommandersGDI = ini.Get_String(AI, "AICommandersGDI");
+			}
+			if (ini.Is_Present(AI, "AICommandersNod")) {
+				prof.CommandersNod = ini.Get_String(AI, "AICommandersNod");
+			}
+		}
+		// --- end profile-2440 ---
+		// --- tactics-2441 ---
+		Tactics.Powers = ini.Get_Bool(AI, "AINewPowers", Tactics.Powers);
+		Tactics.EMPMinWorth = ini.Get_Int(AI, "AIEMPMinWorth", Tactics.EMPMinWorth);
+		Tactics.FirestormTriggerCells = ini.Get_Int(AI, "AIFirestormTriggerCells", Tactics.FirestormTriggerCells);
+		Tactics.FirestormMinChargePct = ini.Get_Int(AI, "AIFirestormMinChargePct", Tactics.FirestormMinChargePct);
+		Tactics.FirestormMinOnFrames = ini.Get_Int(AI, "AIFirestormMinOnFrames", Tactics.FirestormMinOnFrames);
+		Tactics.FirestormQuietFrames = ini.Get_Int(AI, "AIFirestormQuietFrames", Tactics.FirestormQuietFrames);
+		Tactics.ScanStaleFrames = ini.Get_Int(AI, "AIScanStaleFrames", Tactics.ScanStaleFrames);
+		Tactics.SuperWaveHold = ini.Get_Int(AI, "AISuperWaveHold", Tactics.SuperWaveHold);
+		AIStyles::Parse_List(ini.Get_String(AI, "AILevelSuperWave").c_str(), Tactics.LevelSuperWave, AITactics::LEVELS);
+		Tactics.Retreat = ini.Get_Bool(AI, "AINewRetreat", Tactics.Retreat);
+		Tactics.RetreatHealthPct = ini.Get_Int(AI, "AIRetreatHealthPct", Tactics.RetreatHealthPct);
+		Tactics.RetreatFastSpeed = ini.Get_Int(AI, "AIRetreatFastSpeed", Tactics.RetreatFastSpeed);
+		Tactics.RetreatCooldown = ini.Get_Int(AI, "AIRetreatCooldown", Tactics.RetreatCooldown);
+		Tactics.FallbackRange = ini.Get_Int(AI, "AIFallbackRange", Tactics.FallbackRange);
+		Tactics.FallbackHealthPct = ini.Get_Int(AI, "AIFallbackHealthPct", Tactics.FallbackHealthPct);
+		Tactics.FactionTools = ini.Get_Bool(AI, "AINewFactionTools", Tactics.FactionTools);
+		Tactics.SubDropMaxGuard = ini.Get_Int(AI, "AISubDropMaxGuard", Tactics.SubDropMaxGuard);
+		Tactics.SubDropCooldown = ini.Get_Int(AI, "AISubDropCooldown", Tactics.SubDropCooldown);
+		Tactics.AirStrikeMin = ini.Get_Int(AI, "AIAirStrikeMin", Tactics.AirStrikeMin);
+		Tactics.AirGroupWait = ini.Get_Int(AI, "AIAirGroupWait", Tactics.AirGroupWait);
+		Tactics.AirThreatRadius = ini.Get_Int(AI, "AIAirThreatRadius", Tactics.AirThreatRadius);
+		Tactics.AirMaxThreatPct = ini.Get_Int(AI, "AIAirMaxThreatPct", Tactics.AirMaxThreatPct);
+		Tactics.SearchFields = ini.Get_Bool(AI, "AISearchFields", Tactics.SearchFields);
+		Tactics.SearchFieldRadius = ini.Get_Int(AI, "AISearchFieldRadius", Tactics.SearchFieldRadius);
+		Tactics.SearchAgeFramesPerCell = ini.Get_Int(AI, "AISearchAgeFramesPerCell", Tactics.SearchAgeFramesPerCell);
+		// --- tactics-2441 ---
+		// --- base-2442 ---
+		{
+			AIBase::Values & base = Base;
+			int const L = AIBase::LEVELS;
+			base.Enabled = ini.Get_Bool(AI, "AINewBase", base.Enabled);
+			base.LowPowerInterrupt = ini.Get_Bool(AI, "AILowPowerInterrupt", base.LowPowerInterrupt);
+			base.LowPowerKeepPct = ini.Get_Int(AI, "AILowPowerKeepPct", base.LowPowerKeepPct);
+			base.EngineerSell = ini.Get_Bool(AI, "AIEngineerSell", base.EngineerSell);
+			base.EngineerSellCells = ini.Get_Int(AI, "AIEngineerSellCells", base.EngineerSellCells);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIEngineerSellDelay").c_str(), base.EngineerSellDelay, L);
+			AIStyles::Parse_List(ini.Get_String(AI, "AIEngineerSellLevels").c_str(), base.EngineerSellLevels, L);
+			base.YardRebuild = ini.Get_Bool(AI, "AIYardRebuild", base.YardRebuild);
+			base.YardRebuildMax = ini.Get_Int(AI, "AIYardRebuildMax", base.YardRebuildMax);
+			base.HarvestersByDistance = ini.Get_Bool(AI, "AIHarvestersByDistance", base.HarvestersByDistance);
+			base.HarvCloseCells = ini.Get_Int(AI, "AIHarvCloseCells", base.HarvCloseCells);
+			base.HarvMedCells = ini.Get_Int(AI, "AIHarvMedCells", base.HarvMedCells);
+			base.HarvestersPerRefMax = ini.Get_Int(AI, "AIHarvestersPerRefMax", base.HarvestersPerRefMax);
+			base.HarvestersEasyMax = ini.Get_Int(AI, "AIHarvestersEasyMax", base.HarvestersEasyMax);
+			base.HarvestersTotalMax = ini.Get_Int(AI, "AIHarvestersTotalMax", base.HarvestersTotalMax);
+			base.BaseLayoutCare = ini.Get_Bool(AI, "AIBaseLayoutCare", base.BaseLayoutCare);
+			base.ExitLaneCells = ini.Get_Int(AI, "AIBaseExitLaneCells", base.ExitLaneCells);
+			base.PaveAgainstSub = ini.Get_Bool(AI, "AIPaveAgainstSub", base.PaveAgainstSub);
+			base.PaveMinCredits = ini.Get_Int(AI, "AIPaveMinCredits", base.PaveMinCredits);
+			base.PavePeriod = ini.Get_Int(AI, "AIPavePeriod", base.PavePeriod);
+			base.PaveBatch = ini.Get_Int(AI, "AIPaveBatch", base.PaveBatch);
+			base.PaveRadius = ini.Get_Int(AI, "AIPaveRadius", base.PaveRadius);
+			base.BaseCreep = ini.Get_Bool(AI, "AIBaseCreep", base.BaseCreep);
+			base.CreepLocalCells = ini.Get_Int(AI, "AICreepLocalCells", base.CreepLocalCells);
+			base.CreepThinCells = ini.Get_Int(AI, "AICreepThinCells", base.CreepThinCells);
+			base.CreepMinCells = ini.Get_Int(AI, "AICreepMinCells", base.CreepMinCells);
+			base.CreepMaxCells = ini.Get_Int(AI, "AICreepMaxCells", base.CreepMaxCells);
+			base.CreepFieldMinCells = ini.Get_Int(AI, "AICreepFieldMinCells", base.CreepFieldMinCells);
+			base.SecondBase = ini.Get_Bool(AI, "AISecondBase", base.SecondBase);
+			base.SecondBaseCredits = ini.Get_Int(AI, "AISecondBaseCredits", base.SecondBaseCredits);
+			base.SecondBaseMinFrame = ini.Get_Int(AI, "AISecondBaseMinFrame", base.SecondBaseMinFrame);
+			base.SecondBaseMax = ini.Get_Int(AI, "AISecondBaseMax", base.SecondBaseMax);
+			AIStyles::Parse_List(ini.Get_String(AI, "AISecondBaseLevels").c_str(), base.SecondBaseLevels, L);
+			base.SecondBaseFieldMinCells = ini.Get_Int(AI, "AISecondBaseFieldMinCells", base.SecondBaseFieldMinCells);
+			base.SecondBaseEscortsMin = ini.Get_Int(AI, "AISecondBaseEscortsMin", base.SecondBaseEscortsMin);
+			base.SecondBaseEscortsMax = ini.Get_Int(AI, "AISecondBaseEscortsMax", base.SecondBaseEscortsMax);
+		}
+		// --- base-2442 end ---
+		// --- chatter-15b ---
+		Chatter.Enabled = ini.Get_Bool(AI, "AIChatterEnabled", Chatter.Enabled);
+		Chatter.CooldownFrames = ini.Get_Int(AI, "AIChatterCooldownFrames", Chatter.CooldownFrames);
+		Chatter.GlobalGap = ini.Get_Int(AI, "AIChatterGlobalGap", Chatter.GlobalGap);
+		Chatter.MaxPerHouse = ini.Get_Int(AI, "AIChatterMaxPerHouse", Chatter.MaxPerHouse);
+		// --- chatter-15b end ---
 		return(true);
 	}
 	return(false);
@@ -2883,6 +3236,9 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(RefundPercent);
 	stream.Serialize(BridgeStrength);
 	stream.Serialize(BuildSpeedBias);
+	if (stream.Is_Loading()) {
+		BuildSpeedPermille = (int)std::lround(BuildSpeedBias * 1000.0);
+	}
 	stream.Serialize(C4Delay);
 	stream.Serialize(RepairThreshhold);
 	stream.Serialize(PathDelay);

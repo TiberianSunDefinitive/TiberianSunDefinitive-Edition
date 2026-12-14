@@ -2,6 +2,7 @@ $input v_texcoord0, v_texcoord1, v_texcoord2, v_texcoord3, v_texcoord4
 
 #include <bgfx_shader.sh>
 #include "water_common.sh"
+#include "grass_common.sh"
 
 // One pixel of IsometricTileTypeClass::Draw_Tile:
 //   colour = IntensityTranslator[band][index], band = AlphaLightingRemap[shade][alpha buffer]
@@ -129,7 +130,15 @@ uniform vec4 u_ice[3];
 // [0] sway pixels, sway tuft variation, sway storm gain, reduce flashes (1: no pixel sway, no shimmer);
 // [1] sheen, sheen lo, sheen hi, night loss; [2] depth, depth max, crest share, unused;
 // [3] wet darken, wet saturate, wet sheen gain, wet sway loss.
-uniform vec4 u_grass[4];
+// Clumps (grass_common.sh, GpuGroundLook CLUMP_*): [4] clump size (ground px, 0: off), outward lean, own slant, wind push;
+// [5] tuft light, gap darkening, wind phase spread (radians), storm push share; [6] dry share, dry tint, Tiberium wilt, backlight.
+uniform vec4 u_grass[7];
+#ifndef TERRAIN_SNOW
+// Dew and dust of the atmosphere options on open ground (gputerrain.h GpuGroundLook FILM_*, atmosfeatures.h Dew_Wet,
+// Dust_Film); zero draws nothing. [0] dew 0..1, dew darken, dew saturate, dust 0..1; [1] the dust's colour at luma 1
+// times its lift, the dust's share.
+uniform vec4 u_groundFilm[2];
+#endif
 
 /*
  * Ground variation (gputerrain.h GpuGroundLook VAR_*, docs/gpu_ground_shading.md, Ground variation). Every term is a
@@ -160,7 +169,9 @@ uniform vec4 u_gvarC[16];
  * Pavement and paved roads (kind 36 dry, 32 wet) write their art's relief to the normal, not to the colour. A pixel of
  * an extra image that the sun shadow's fine height map places on a cliff face writes a normal facing down the slope.
  *   u_ramp[ramp]: the four corner heights in levels, map corners (0,0) (1,0) (1,1) (0,1).
- * s_aoField: per-cell ambient darkening 0..1 (gputerrain.cpp Ao_Update_Field), R8 512 x 512.
+ * s_aoField: per-cell ambient darkening 0..1 (gputerrain.cpp Ao_Update_Field), R8 512 x 512; with u_matGround[0].w 2 or
+ * more the contact field instead (Contact_Update_Field), RGBA8 2048 x 2048: R contact, G the per-cell darkening at
+ * that point, B what casts there (ContactDebug); ContactDebug 1 binds the ground reference (R16, leptons x 16).
  * v_texcoord2.z: flags 1 depth tested, 2 extra image, 4 x the tile's ramp type (diamonds).
  */
 SAMPLER2D(s_aoField, 6);
@@ -181,6 +192,14 @@ uniform vec4 u_ramp[21];
 SAMPLER2D(s_cellLight, 8);
 SAMPLER2D(s_cellHeight, 9);
 uniform vec4 u_cellLight;
+/*
+ * s_cellHeight is one R8 atlas of 2048 x 2560 texels, point sampled: the cell heights in rows 0..511, columns 0..511, and
+ * the fine water depth below them (gputerrain.cpp Water_Depth_*, waterdepthfield.h): four texels a cell, rows 512..2559, the
+ * distance to the bank in cells / u_wdepth[0].w. CELL_H_UV turns a uv over the 512-cell field into the atlas's.
+ * u_wdepth[0]: x on, y the bed's reach (cells), z strength, w depth range (cells); u_wdepth[1]: rgb the bed colour, w rain share.
+ */
+#define CELL_H_UV(uv) ((uv) * vec2(0.25, 0.2))
+uniform vec4 u_wdepth[2];
 
 /*
  * Blended ground (gputerrain.cpp Lat_*, latblend.h, docs/gpu_ground_shading.md, Blended ground). s_latField, RGBA16,
@@ -687,7 +706,7 @@ void Cell_Light_Tap(vec2 c, float bw, float ho, vec4 lo, inout vec4 sum, inout f
 {
 	vec2 uv = (c + 0.5) * u_cellLight.z;
 	vec4 l = texture2DLod(s_cellLight, uv, 0.0);
-	float h = floor(texture2DLod(s_cellHeight, uv, 0.0).r * 255.0 + 0.5);
+	float h = floor(texture2DLod(s_cellHeight, CELL_H_UV(uv), 0.0).r * 255.0 + 0.5);
 	float w = bw * clamp(2.0 - abs(h - ho), 0.0, 1.0) * step(h, 254.5);
 	sum += l * w;
 	wsum += w;
@@ -703,7 +722,7 @@ vec4 Cell_Light(vec4 mp, vec2 place, out bool blended, out float own_h)
 	vec2 ouv = (own + 0.5) * u_cellLight.z;
 	vec4 lo = texture2DLod(s_cellLight, ouv, 0.0);
 	blended = false;
-	float ho = floor(texture2DLod(s_cellHeight, ouv, 0.0).r * 255.0 + 0.5);
+	float ho = floor(texture2DLod(s_cellHeight, CELL_H_UV(ouv), 0.0).r * 255.0 + 0.5);
 	own_h = ho;
 	vec2 q = place - 0.5;
 	vec2 i0 = floor(q);
@@ -1600,7 +1619,7 @@ void main()
 #endif
 	bool paved = u_pave[0].x > 0.0 && abs(kind - u_pave[2].w) < 0.5;
 	// Bridge head ramp/deck extra pieces (BRIDGE_PIECE_CODE 35, and non-water pixels of SHORE_EXTRA_BRIDGE_CODE 20)
-	// share wet pavement darkening and puddle sheen with paved roads while preserving water reflection marks.
+	// share wet pavement darkening, puddle sheen and mark with paved roads while preserving water reflection marks.
 	bool bridge_paved = u_pave[0].x > 0.0
 		&& ((kind > 34.5 && kind < 35.5) || (kind > 19.5 && kind < 20.5 && !water && !shore_hole));
 	vec2 wpx = vec2(0.0, 0.0);
@@ -1618,6 +1637,7 @@ void main()
 	float wfw = 0.5;
 	float wsea = 0.0;		// Sea state at this pixel 0..1 (seastate.h).
 	float wcl = 1.0;		// Body class 0 stream .. 1 open sea (waterbody.h); open where there is no texture.
+	vec2 wcp = vec2(0.0, 0.0);	// The pixel's map position (cells) for the fine water depth.
 	if (water) {
 		vec2 frag = floor(gl_FragCoord.xy);
 		if (u_terrainParams.z > 0.5) {
@@ -1627,6 +1647,7 @@ void main()
 		wg = vec2(wpx.x, wpx.y * 2.0);
 		// The field, smoothed over four bilinear taps (a tent about a cell wide), so no cell grid shows.
 		vec2 cp = shore_extra ? v_texcoord3.zw + 0.5 : v_texcoord3.xy;
+		wcp = cp;
 		vec4 f00 = texture2DLod(s_waterField, (cp + vec2(-0.35, -0.35)) * (1.0 / 512.0), 0.0);
 		vec4 f10 = texture2DLod(s_waterField, (cp + vec2(0.35, -0.35)) * (1.0 / 512.0), 0.0);
 		vec4 f01 = texture2DLod(s_waterField, (cp + vec2(-0.35, 0.35)) * (1.0 / 512.0), 0.0);
@@ -1737,6 +1758,8 @@ void main()
 	// wind wave, and the sway: in a gust crest the art is read up to a pixel upwind, only between grass pixels.
 	float grass_w = 0.0;
 	float grass_rv = 0.0;
+	float grass_ph = 0.0;
+	float grass_env = 0.0;
 	if (u_ground[1].z > 0.5 && u_ground[1].w > 0.5 && u_terrainParams.w > 0.5 && kind > 1.5 && kind < 17.5) {
 		vec4 sca = u_gclassA[int(kind - 1.5)];
 		if (sca.y > 0.0) {
@@ -1759,6 +1782,8 @@ void main()
 				float senv = mix(0.35, 1.0, smoothstep(0.25, 0.75, sgn));
 				senv = mix(senv, 1.0, 0.5 * sstorm);
 				grass_rv = srr * senv;
+				grass_ph = sph;
+				grass_env = senv;
 				float sway_amp = u_grass[0].x * (1.0 + u_grass[0].z * sstorm) * (1.0 - u_grass[3].w * u_water[14].w) * (1.0 - u_grass[0].w);
 				if (sway_amp > 0.01) {
 					float gust = max(smoothstep(0.35, 0.8, sgn), 0.8 * sstorm);
@@ -1917,7 +1942,7 @@ void main()
 				if (crest_t > 0.0) {
 					vec2 hi_cell = floor(face_p - face_n * 0.85);
 					vec2 hi_uv = (hi_cell + 0.5) * u_cellLight.z;
-					float h_hi = floor(texture2DLod(s_cellHeight, hi_uv, 0.0).r * 255.0 + 0.5);
+					float h_hi = floor(texture2DLod(s_cellHeight, CELL_H_UV(hi_uv), 0.0).r * 255.0 + 0.5);
 					if (h_hi < 254.5 && h_hi > ho + 0.5) {
 						vec4 cl_hi = texture2DLod(s_cellLight, hi_uv, 0.0);
 						cl = mix(cl, cl_hi, crest_t);
@@ -2162,6 +2187,30 @@ void main()
 					rgb = max(mix(vec3(dl, dl, dl), rgb, 1.0 + u_ground[10].w * damp), vec3(0.0, 0.0, 0.0)) * (1.0 - u_ground[10].x * damp);
 				}
 			}
+#ifndef TERRAIN_SNOW
+			// Dew and dust of the atmosphere options on open ground. Dew: darker and more saturated, like the damp beside
+			// water; the grass blades take it in their own wet term (block 2), so it leaves out the pixels block 2 counts as
+			// blades and keeps the bare soil between them. Dust: a share toward the dust's colour at the ground's brightness.
+			// Both lie on flat ground and slopes only: a cliff face keeps its art, both the part in an extra image that is no
+			// slope or ramp (as the context tint below) and the part a tile of no ground class (cliffs, rock) paints into
+			// its own diamond, which blended ground otherwise gives its neighbour's plain share.
+			bool film_own = u_gclassA[ci].w > 0.0;
+			float film_flat = ((is_extra < 0.5 || lat_slope || ramp > 0.5) && film_own) ? plain : 0.0;
+			if (u_groundFilm[0].x > 0.0) {
+				float fgw = grass_w;
+				if (fgw > 0.0 && ca.z > 0.5) {
+					float fgl = dot(rgb, lw3);
+					fgw *= smoothstep(u_ground[6].x, u_ground[6].y, (rgb.g - max(rgb.r, rgb.b)) / max(fgl, 0.05));
+				}
+				float dw = u_groundFilm[0].x * film_flat * (1.0 - fgw);
+				float dwl = dot(rgb, lw3);
+				rgb = max(mix(vec3(dwl, dwl, dwl), rgb, 1.0 + u_groundFilm[0].z * dw), vec3(0.0, 0.0, 0.0)) * (1.0 - u_groundFilm[0].y * dw);
+			}
+			if (u_groundFilm[0].w > 0.0) {
+				float fl = dot(rgb, lw3);
+				rgb = mix(rgb, u_groundFilm[1].rgb * fl, u_groundFilm[0].w * u_groundFilm[1].w * film_flat);
+			}
+#endif
 			if (tibf > 0.0) {
 				float sk = tibf * plain;
 				float sl = dot(rgb, lw3);
@@ -2202,6 +2251,31 @@ void main()
 				float sheen_k = u_grass[1].x * (1.0 + u_grass[3].z * wet) * (1.0 - u_grass[1].w * u_ground[1].x);
 				float bvis = smoothstep(u_ground[8].z, u_ground[8].w, bl);
 				rgb += vec3(1.0, 0.96, 0.72) * (bl * sheen_k * facing * bend * bvis * gw * g_rfade);
+				// Clumps: tufts fixed to the ground. Each leans out from its centre with a slant of its own and the wind's push
+				// (in step across the clump, a little out of step with its neighbours); its side toward the light is lit, the
+				// gaps between tufts are darker, some tufts are drier, and a low sun rims the tufts that lean away from it.
+				if (u_grass[4].x > 0.5) {
+					vec4 cl = Grass_Clump(gg, u_grass[4].x);
+					float crv = Grass_Band(grass_ph + (cl.w - 0.5) * u_grass[5].z) * grass_env;
+					float push = u_grass[4].w * (0.45 + 0.55 * crv) * (1.0 + u_grass[5].w * gstorm);
+					vec2 lean = Grass_Lean(cl, gwind, push, u_grass[4].y, u_grass[4].z);
+					vec2 gl2 = u_ground[2].zw;
+					float crad = length(cl.xy);
+					float dome = 1.0 - smoothstep(0.35, 0.75, crad);
+					float tuft = dot(cl.xy, gl2) * 2.0 * dome + dot(lean, gl2);
+					float gap = 1.0 - smoothstep(0.0, 0.22, cl.z);
+					float cshade = clamp(tuft * u_grass[5].x, -u_grass[5].x, u_grass[5].x) - u_grass[5].y * gap;
+					rgb *= 1.0 + cshade * gw * mix(1.0, 0.5, u_ground[1].x);
+					float wilt = field_on ? u_grass[6].z * smoothstep(0.15, 0.9, gfield.r) : 0.0;
+					float dry = Grass_Dry(cl, u_grass[6].x, wilt) * u_grass[6].y * gw;
+					rgb *= vec3(1.0 + 0.55 * dry, 1.0 + 0.12 * dry, 1.0 - dry);
+					float low = clamp(u_waterSky[2].z, 0.0, 1.0) * (1.0 - u_ground[1].x);
+					if (low > 0.0 && u_grass[6].w > 0.0) {
+						float away = clamp(-dot(cl.xy / max(crad, 0.001), gl2), 0.0, 1.0);
+						float rim = smoothstep(0.22, 0.45, crad) * away * low * u_grass[6].w * gw;
+						rgb *= 1.0 + rim * vec3(1.0, 0.78, 0.40);
+					}
+				}
 			}
 		}
 
@@ -2308,7 +2382,8 @@ void main()
 					sfade *= smoothstep(u_gvar[2].y, u_gvar[2].z, gfield.g) * (1.0 - smoothstep(0.3, 0.8, gfield.r));
 				}
 				if (u_matGround[0].w > 0.5) {
-					float sao = texture2DLod(s_aoField, lpos * (1.0 / 512.0), 0.0).r;
+					vec4 sao4 = texture2DLod(s_aoField, lpos * (1.0 / 512.0), 0.0);
+					float sao = (u_matGround[0].w > 1.5) ? sao4.g : sao4.r;
 					sfade *= 1.0 - smoothstep(0.0, u_gvar[2].w, sao);
 				}
 				if (sgate < gvc.x) {
@@ -2341,12 +2416,12 @@ void main()
 				vec2 fq = lpos - 0.5;
 				vec2 fi = floor(fq);
 				vec2 ff = fq - fi;
-				float own_h = floor(texture2DLod(s_cellHeight, (floor(v_texcoord3.zw + 0.5) + 0.5) * u_cellLight.z, 0.0).r * 255.0 + 0.5);
+				float own_h = floor(texture2DLod(s_cellHeight, CELL_H_UV((floor(v_texcoord3.zw + 0.5) + 0.5) * u_cellLight.z), 0.0).r * 255.0 + 0.5);
 				vec4 hn = vec4(
-					texture2DLod(s_cellHeight, (fi + 0.5) * u_cellLight.z, 0.0).r,
-					texture2DLod(s_cellHeight, (fi + vec2(1.5, 0.5)) * u_cellLight.z, 0.0).r,
-					texture2DLod(s_cellHeight, (fi + vec2(0.5, 1.5)) * u_cellLight.z, 0.0).r,
-					texture2DLod(s_cellHeight, (fi + 1.5) * u_cellLight.z, 0.0).r) * 255.0;
+					texture2DLod(s_cellHeight, CELL_H_UV((fi + 0.5) * u_cellLight.z), 0.0).r,
+					texture2DLod(s_cellHeight, CELL_H_UV((fi + vec2(1.5, 0.5)) * u_cellLight.z), 0.0).r,
+					texture2DLod(s_cellHeight, CELL_H_UV((fi + vec2(0.5, 1.5)) * u_cellLight.z), 0.0).r,
+					texture2DLod(s_cellHeight, CELL_H_UV((fi + 1.5) * u_cellLight.z), 0.0).r) * 255.0;
 				if (foot_on) {
 					vec4 up = step(own_h + 1.5, hn) * step(hn, vec4(254.5, 254.5, 254.5, 254.5));
 					float foot = dot(up, vec4((1.0 - ff.x) * (1.0 - ff.y), ff.x * (1.0 - ff.y), (1.0 - ff.x) * ff.y, ff.x * ff.y));
@@ -2425,6 +2500,11 @@ void main()
 	float ao_dark = 0.0;
 	if (u_matGround[0].w > 0.5 && (!water || shorew) && is_extra < 0.5 && !(u_edgeFade.y > 4.5 && u_edgeFade.y < 5.5)) {
 		float ao = texture2DLod(s_aoField, v_texcoord3.xy * (1.0 / 512.0), 0.0).r;
+		// Contact field: a cliff's top edge takes none (the filter would bring the foot's value across the border).
+		if (u_matGround[0].w > 1.5) {
+			float own_kind = texture2DLod(s_aoField, (floor(v_texcoord3.xy * 4.0) + 0.5) * (1.0 / 2048.0), 0.0).b;
+			ao = (own_kind > 0.2 && own_kind < 0.5) ? 0.0 : ao;
+		}
 		ao_dark = u_matGround[1].x * smoothstep(0.0, u_matGround[1].y, ao);
 	}
 
@@ -2528,7 +2608,11 @@ void main()
 #endif
 		}
 	}
-	if (ao_dark > 0.0 && !(sun_on && u_edgeFade.y > 6.5 && u_edgeFade.y < 7.5)) {
+	if (ao_dark > 0.0 && u_matGround[0].w > 1.5 && !(sun_on && u_edgeFade.y > 6.5 && u_edgeFade.y < 7.5)) {
+		// Contact darkening: only what the sun shadow already there leaves (the darker of the two, not both).
+		float sun_dark = sun_on ? clamp(u_sunShadow[1].z * sun_shade_ao, 0.0, 0.65) : 0.0;
+		rgb *= 1.0 - max(ao_dark - sun_dark, 0.0);
+	} else if (ao_dark > 0.0 && !(sun_on && u_edgeFade.y > 6.5 && u_edgeFade.y < 7.5)) {
 #ifdef TERRAIN_SNOW
 		float snow_ao = mix(1.0, mix(0.65, 0.0, sun_shade_ao), u_sunPage.z);
 		rgb *= 1.0 - ao_dark * snow_ao;
@@ -2582,6 +2666,25 @@ void main()
 		deep = max(deep, u_sea[4].x * wsea);
 		vec3 tint = mix(u_water[9].xyz, u_water[10].xyz, deep);
 		rgb *= mix(vec3(1.0, 1.0, 1.0), tint, u_water[8].x * wshore);
+		/*
+		 * The bed seen through shallow water (docs/gpu_water_stealth.md section 3.19): the fine depth, bilinear over four
+		 * point taps of its atlas rows, fades the bed out within u_wdepth[0].y cells of the bank. Stirred water and rain hide it.
+		 */
+		if (u_wdepth[0].x > 0.5 && !shore_extra) {
+			vec2 dq = wcp * 4.0 - 0.5;
+			vec2 di = clamp(floor(dq), vec2(0.0, 0.0), vec2(2046.0, 2046.0));
+			vec2 dfr = clamp(dq - di, vec2(0.0, 0.0), vec2(1.0, 1.0));
+			vec2 duv = (di + vec2(0.5, 512.5)) * vec2(1.0 / 2048.0, 1.0 / 2560.0);
+			float d00 = texture2DLod(s_cellHeight, duv, 0.0).r;
+			float d10 = texture2DLod(s_cellHeight, duv + vec2(1.0 / 2048.0, 0.0), 0.0).r;
+			float d01 = texture2DLod(s_cellHeight, duv + vec2(0.0, 1.0 / 2560.0), 0.0).r;
+			float d11 = texture2DLod(s_cellHeight, duv + vec2(1.0 / 2048.0, 1.0 / 2560.0), 0.0).r;
+			float fdv = mix(mix(d00, d10, dfr.x), mix(d01, d11, dfr.x), dfr.y);
+			float fdc = max(fdv * u_wdepth[0].w - 0.125, 0.0);
+			float see = (1.0 - smoothstep(0.0, u_wdepth[0].y, fdc)) * u_wdepth[0].z;
+			see *= (1.0 - u_sea[3].w * wsea) * (1.0 - u_wdepth[1].w) * wsb_px * wedge;
+			rgb = mix(rgb, u_wdepth[1].rgb * lit, see);
+		}
 		if (wsea > 0.002) {
 			// Rough water: darker, greyer and less see-through (fewer caustics below).
 			float dk = wsea * wshore;
@@ -2811,9 +2914,20 @@ void main()
 		 * patches fixed to the map, a little stronger while rain is falling. Everything is
 		 * scaled by the pavement's own lit brightness (the map's light level, fog and shroud
 		 * darkness are already in rgb), so it never glows in the dark; lights reflect on it in
-		 * the light pass, which finds it by the mark written here.
+		 * the light pass, which finds it by the mark written here. Per-pixel pave_w excludes
+		 * dirt/snow shoulders on PLAT and road transition tiles while preserving yellow paint.
 		 */
-		float pw = u_pave[0].x;
+		vec2 pslot = floor(v_texcoord1.zw + 0.5);
+		float prow = (u_cellLight.y > 0.5) ? u_cellLight.y : 32.0;
+		vec3 pbc = texture2DLod(s_paletteLut, (pslot + vec2(pal_idx, prow) + 0.5) * u_lutParams.xy, 0.0).rgb;
+		float dirt_warm = min(pbc.r - pbc.b, 3.2 * max(pbc.r - pbc.g, 0.0)) / max(max(pbc.r, max(pbc.g, pbc.b)), 0.04);
+		float pave_w = 1.0 - smoothstep(0.10, 0.16, dirt_warm);
+#ifdef TERRAIN_SNOW
+		if (u_water[7].w > 0.5) {
+			pave_w *= 1.0 - smoothstep(0.62, 0.78, dot(pbc, vec3(0.299, 0.587, 0.114)));
+		}
+#endif
+		float pw = u_pave[0].x * pave_w;
 		vec2 pfrag = floor(gl_FragCoord.xy);
 		if (u_terrainParams.z > 0.5) {
 			pfrag.y = floor(1.0 / u_terrainParams.y + 0.5) - 1.0 - pfrag.y;
@@ -2827,7 +2941,8 @@ void main()
 		// No moving fine pattern: light pools multiply this pixel, and one would show as dots sliding in the light.
 		rgb += vec3(0.80, 0.88, 1.0) * (plum * film * (u_pave[1].z + u_pave[2].y * u_pave[0].y));
 		rgb = min(rgb, vec3(1.0, 1.0, 1.0));
-		if (paved) {
+		// A bridge head's pieces carry the mark as the road does (the reflections and the lamps find wet pavement by it); water keeps its own.
+		if ((paved || (bridge_paved && out_a < 0.5 / 255.0)) && pave_w > 0.5) {
 			out_a = u_pave[0].w;
 		}
 	}
@@ -2924,4 +3039,45 @@ void main()
 		geom = vec4((128.0 + 127.0 * n.x) / 255.0, (128.0 + 127.0 * n.y) / 255.0, key_low / 255.0, (32.0 + geom_piece) / 255.0);
 	}
 	gl_FragData[1] = geom;
+
+	// ContactDebug (viewdiag.h) 1 to 4: the contact darkening's inputs in place of the colour.
+	if (u_matGround[0].w > 2.5) {
+		float dm = u_matGround[0].w - 2.0;
+		vec4 dfa = texture2DLod(s_aoField, v_texcoord3.xy * (1.0 / 512.0), 0.0);
+		bool dface = is_extra > 0.5 && face_up > 0.0;
+		vec3 dc = rgb * 0.25;
+		if (dm < 1.5) {
+			// Height: blue low to yellow high, a dark line at every level; cliff faces at their own height, tinted magenta.
+			float dh = dface ? face_z : dfa.r * (65535.0 / 16.0);
+			float lv = dh / 104.0;
+			float band = smoothstep(0.04, 0.0, abs(fract(lv + 0.5) - 0.5));
+			dc = mix(vec3(0.05, 0.10, 0.45), vec3(1.0, 0.85, 0.30), clamp(lv / 10.0, 0.0, 1.0)) * (1.0 - 0.55 * band);
+			if (dface) {
+				dc = mix(dc, vec3(0.9, 0.2, 0.9), 0.30);
+			} else if (is_extra > 0.5) {
+				dc = vec3(0.3, 0.3, 0.3);
+			}
+		} else if (dm < 2.5) {
+			// What casts over the field: structure bodies red, walls yellow, cliff top edges cyan, contact blue.
+			float l0 = dot(rgb, vec3(0.299, 0.587, 0.114)) * 0.5;
+			dc = vec3(l0, l0, l0);
+			float dk = dfa.b * 3.0;
+			if (dk > 2.5) {
+				dc = vec3(0.95, 0.15, 0.10);
+			} else if (dk > 1.5) {
+				dc = vec3(1.0, 0.85, 0.10);
+			} else if (dk > 0.5) {
+				dc = vec3(0.10, 0.90, 0.90);
+			}
+			dc = mix(dc, vec3(0.1, 0.4, 1.0), clamp(dfa.r * 2.0, 0.0, 1.0) * (1.0 - is_extra));
+		} else if (dm < 3.5) {
+			// The field alone on ground diamonds (white none, black full); other pixels grey.
+			dc = (is_extra > 0.5 || (water && !shorew)) ? vec3(0.5, 0.5, 0.55) : vec3(1.0 - dfa.r, 1.0 - dfa.r, 1.0 - dfa.r);
+		} else {
+			// The G-buffer normal (x red, y green, z blue), black where none is written.
+			vec2 nxy = (geom.rg * 255.0 - 128.0) / 127.0;
+			dc = (geom.a > 0.0) ? vec3(0.5 + 0.5 * nxy.x, 0.5 + 0.5 * nxy.y, sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0))) : vec3(0.0, 0.0, 0.0);
+		}
+		gl_FragData[0] = vec4(dc, out_a);
+	}
 }

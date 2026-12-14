@@ -511,17 +511,27 @@ void UnitInd_Pip(Point2D const & center, int kind)
 
 void UnitInd_Rank(Point2D const & center, int rank)
 {
+	if (rank == UNITIND_RANK_DUMBASS) {
+		return;
+	}
 	float const s = UnitInd_Scale();
 	float const x = (float)center.X + 0.5f, y = (float)center.Y + 0.5f;
-	float const w = 2.6f * s, h = 1.7f * s;
-	unsigned const ink = (rank == UNITIND_RANK_DUMBASS) ? INK_RED_MID : INK_GOLD_HI;
-	int const chevrons = (rank == UNITIND_RANK_ELITE) ? 2 : 1;
-	float const sign = (rank == UNITIND_RANK_DUMBASS) ? -1.0f : 1.0f;
-	for (int index = 0; index < chevrons; index++) {
-		float const dy = (index - (chevrons - 1) * 0.5f) * 2.0f * s;
-		float const xy[6] = { x - w, y + dy + h * 0.5f * sign, x, y + dy - h * 0.5f * sign, x + w, y + dy + h * 0.5f * sign };
-		Outlined_Polyline(xy, 3, 0.55f * s, (chevrons == 2 && index == 1) ? INK_GOLD_MID : ink, 1.0f, std::max(0.75f, 0.55f * s));
+	if (rank == UNITIND_RANK_ELITE) {
+		// Elite is a gold five-pointed star, so it never reads as the veteran's chevron.
+		float const r_out = 3.6f * s, r_in = 1.55f * s;
+		float const pad = std::max(0.75f, 0.60f * s);
+		// The dark border (the star grown by 1.15 pad joined with a band of half width pad along its outline), then
+		// the gold star over it: one coverage quad each (fs_weather kind 10), whose edges fade over one pixel at every
+		// display scale as the chevron's strokes do, where filled polygons stepped (unitindlogic.h Star_Signed_Distance).
+		Rgb const dark(INK_OUTLINE), gold(INK_GOLD_HI);
+		GpuPost_Add_Overlay_Star(x, y, r_out, r_in, pad, dark.R, dark.G, dark.B, 1.0f);
+		GpuPost_Add_Overlay_Star(x, y, r_out, r_in, 0.0f, gold.R, gold.G, gold.B, 1.0f);
+		return;
 	}
+
+	float const w = 2.6f * s, h = 1.7f * s;
+	float const xy[6] = { x - w, y + h * 0.5f, x, y - h * 0.5f, x + w, y + h * 0.5f };
+	Outlined_Polyline(xy, 3, 0.55f * s, INK_GOLD_HI, 1.0f, std::max(0.75f, 0.55f * s));
 }
 
 

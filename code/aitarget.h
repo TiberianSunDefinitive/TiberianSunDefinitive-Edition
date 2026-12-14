@@ -44,4 +44,55 @@ namespace AITarget
 	{
 		return(scouts && !has_target && frames_left > 0 && armed);
 	}
+
+	// What a never-seen enemy start position takes off a scouting score. It exceeds any distance term
+	// on the largest map, so those starts come first. The original took off 600, worth 75 cells, and a
+	// start farther than that lost to every unseen patch around the scout's own base.
+	constexpr int SCOUT_START_FIRST = 1 << 20;
+
+	// The score AIVision::Pick_Scout_Cell gives a patch of ground; the lowest is visited first.
+	inline int Scout_Score(int distance_cells, bool seen, bool enemy_start, int jitter, bool fixed)
+	{
+		int score = distance_cells * 8 + (seen ? 400 : 0) + jitter;
+		if (!seen && enemy_start) {
+			score -= fixed ? SCOUT_START_FIRST : 600;
+		}
+		return(score);
+	}
+
+	// Does an earlier scout claim keep AIVision::Pick_Scout_Cell off a patch of ground? A claim lasts 900
+	// frames for the whole house, so with the fix on it no longer hides an enemy start that is still unseen:
+	// a team whose leader stopped on the way would otherwise turn back toward home until its own claim ran out.
+	inline bool Scout_Claim_Blocks(bool claimed_recently, bool seen, bool enemy_start, bool fixed)
+	{
+		if (!claimed_recently) {
+			return(false);
+		}
+		return(!(fixed && !seen && enemy_start));
+	}
+
+	// Numbered start positions a map can declare (MAX_START_POSITIONS, waypoints 0 to 7).
+	constexpr int START_POSITIONS = 8;
+
+	// Does a scout treat every possible start as an enemy start, rather than the start each enemy really took?
+	// Only in a skirmish or network match whose players stand on numbered starts: a campaign map uses waypoints
+	// 0 to 7 for its own scripts, Sole Survivor places nobody on them, and in Horde Defence co-op every player is
+	// allied and the horde has no start. Horde Defence Versus keeps the lobby's teams on numbered starts, so it
+	// looks at every possible start like any other match.
+	inline bool Scout_All_Starts(bool fixed, bool campaign, bool sole_survivor, bool horde, bool horde_versus)
+	{
+		return(fixed && !campaign && !sole_survivor && (!horde || horde_versus));
+	}
+
+	// The starts a scout of a house looks at first, as a bit per waypoint 0 to 7: every start the map declares
+	// (what the map preview shows a human) except the house's own and its allies'. It does not ask which start
+	// an enemy took. own is -1 for a house that holds no numbered start.
+	inline unsigned Possible_Start_Mask(unsigned declared, int own, unsigned allied)
+	{
+		unsigned mask = declared & ~allied & ((1u << START_POSITIONS) - 1u);
+		if (own >= 0 && own < START_POSITIONS) {
+			mask &= ~(1u << own);
+		}
+		return(mask);
+	}
 }

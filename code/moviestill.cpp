@@ -12,6 +12,7 @@
 #include "moviestill.h"
 
 #include "rect.h"
+#include "gamedirs.h"
 #include "shelldraw.h"
 #include "surface.h"
 
@@ -61,9 +62,12 @@ std::string Cache_Path(std::string const & key)
 
 bool Write_Bmp(std::string const & path, StillType const & still)
 {
-	CreateDirectoryA("Cache", nullptr);
-	CreateDirectoryA("Cache\\Stills", nullptr);
-	FILE * file = fopen(path.c_str(), "wb");
+	std::string const cache_dir = User_File_Write_Name("Cache");
+	std::string const stills_dir = User_File_Write_Name("Cache\\Stills");
+	CreateDirectoryA(cache_dir.c_str(), nullptr);
+	CreateDirectoryA(stills_dir.c_str(), nullptr);
+	std::string const full = User_File_Write_Name(path.c_str());
+	FILE * file = fopen(full.c_str(), "wb");
 	if (file == nullptr) return(false);
 	BITMAPFILEHEADER header = {};
 	BITMAPINFOHEADER info = {};
@@ -191,7 +195,16 @@ bool Movie_Still_Get(char const * name, std::vector<uint32_t> & pixels, int & wi
 	auto found = Stills.find(key);
 	if (found == Stills.end()) {
 		StillType still;
-		if (!Read_Bmp(Cache_Path(key), still)) return(false);
+		std::string const rel = Cache_Path(key);
+		bool loaded = Read_Bmp(User_File_Write_Name(rel.c_str()), still) || Read_Bmp(rel, still);
+		if (!loaded) {
+			std::string data = Data_Directory_Name();
+			if (!data.empty()) {
+				if (data.back() != '\\' && data.back() != '/') data += '\\';
+				loaded = Read_Bmp(data + rel, still);
+			}
+		}
+		if (!loaded) return(false);
 		found = Stills.emplace(key, std::move(still)).first;
 	}
 	pixels = found->second.Pixels;

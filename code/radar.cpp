@@ -78,6 +78,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "announceduckgame.h"
 #include "beacon.h"
 #include "zonedraw.h"
 #include "bench.h"
@@ -86,6 +87,7 @@
 #include "builtype.h"
 #include "captions.h"
 #include "cell.h"
+#include "commandeerpick.h"
 #include "convert.h"
 #include "dbgprint.h"
 #include "dialog.h"
@@ -105,6 +107,7 @@
 #include "lightcon.h"
 #include "mixfile.h"
 #include "movies.h"
+#include "ordermode.h"
 #include "revent.h"
 #include "rules.h"
 #include "savestream.h"
@@ -630,9 +633,20 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 		*/
 		if (CurrentObject.Count()) {
 			if (object) {
-				action = Best_Selected_Object()->What_Action(object);
+				ObjectClass * lead = Best_Selected_Object();
+				action = lead->What_Action(object);
+				bool const force_move = (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2) || Hud_Force_Move()) && Order_Mode() == ORDER_MODE_NONE;
+				if (CommandeerPick::Can_Promote_Squad_Action(action, object->Owner() == lead->Owner(), lead->RTTI == RTTI_AIRCRAFT, force_move)) {
+					for (int index = 0; index < CurrentObject.Count(); index++) {
+						ActionType other = CurrentObject[index]->What_Action(object);
+						if (CommandeerPick::Is_Promoted_Squad_Action(other)) {
+							action = other;
+							break;
+						}
+					}
+				}
 				// No attacking, capturing or entering another player's things during a truce (gamemode.h).
-				if (GameModes::Truce_Between(Best_Selected_Object()->Owner_HouseClass(), object)) {
+				if (GameModes::Truce_Between(lead->Owner_HouseClass(), object)) {
 					action = ACTION_NONE;
 				}
 			} else {
@@ -649,6 +663,7 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 				case ACTION_ATTACK:
 				case ACTION_ENTER:
 				case ACTION_CAPTURE:
+				case ACTION_DAMAGE:
 				case ACTION_SABOTAGE:
 				case ACTION_HARVEST:
 					break;
@@ -2399,7 +2414,8 @@ void RadarClass::Play_Movie(void)
 	VQHandle * handle = NULL;
 
 	if (needs_volume_adjustment == true && !Is_Speaking()) {
-		prev_volume = Audio.Adjust_Volume_All(50);
+		prev_volume = Audio.Adjust_Volume_All(Announce_Duck_Movie_Percent());
+		DebugString("Radar: Movie dips the game sound to %d%% of %d\n", Announce_Duck_Movie_Percent(), prev_volume);
 		needs_volume_adjustment = false;
 	}
 

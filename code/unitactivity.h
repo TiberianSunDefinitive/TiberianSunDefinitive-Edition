@@ -78,6 +78,13 @@ namespace UnitActivity {
 	}
 #endif
 
+	/// Does an aircraft need its lights? In the air, moving or about to, or unloading; a landed idle one
+	/// (on a pad or off it) turns them off after the same grace and fade as a parking vehicle.
+	inline bool Aircraft_Lights_Needed(bool airborne, bool moving, bool held_up, bool unloading)
+	{
+		return(airborne || moving || held_up || unloading);
+	}
+
 	/// The level (1 = full, 0 = parked) for a unit that has been inactive for this many frames.
 	inline float Level(long idle)
 	{

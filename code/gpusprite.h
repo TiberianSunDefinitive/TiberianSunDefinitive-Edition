@@ -113,6 +113,8 @@ void GpuSprite_Set_Surface_Weather(float wet, float rain, float snow, float dust
 void GpuSprite_Set_Weathering(bool on, int top, int height, float charge = 1.0f, float heat = 0.0f, bool flat_pad = false);
 WeatheringState GpuSprite_Get_Weathering(void);
 void GpuSprite_Set_Weathering_State(WeatheringState const & state);
+// Bridge decks (cell.cpp): the records drawn while on write the world alpha themselves, 0 when dry and the wet pavement mark when wet.
+void GpuSprite_Set_Deck(bool on);
 
 /// RAII weathering scope: saves the active state and restores it on exit.
 struct WeatheringScope
@@ -204,6 +206,8 @@ float GpuSprite_Emissive_Dark(void);
 void GpuSprite_Set_Emissive(float level, bool lamp = false);
 // While on, opaque world records without emissive glow dampen fullbright lamp pixels (240..254, TC32 emissive).
 void GpuSprite_Set_Dark_Lamps(bool dark);
+// While on, world records made are a building's animation (anim.cpp): the material pass gives their texels MAT_BLD_ANIM.
+void GpuSprite_Set_Building_Anim(bool on);
 
 /*
  * Sun shading (docs/gpu_material_maps.md section 14). Render-only, light frames in true colour only.
@@ -245,8 +249,29 @@ void GpuSprite_Cast_Shadow_End(void);
  * standing in a shadow of the ground (0 clears). True colour only.
  */
 void GpuSprite_Set_Sun_Shade(float deficit);
+/*
+ * Tunnel roofs lit per pixel (tunnelroofgpu.h, fs_gpusprite.sc "Tunnel roofs"). Render-only, true-colour world records.
+ * GpuSprite_Add_Roof: a roof's sun grid for this frame (TunnelRoof::GRID squared deficits over the box from x0, y0 in map
+ * cells, inv_x and inv_y = (GRID - 1) / its size) and band lines (TunnelRoof::Band_Lines); the slot,
+ * or -1 when the frame's slots are used up.
+ * GpuSprite_Set_Roof: every world record made while it is above 0 carries this roof code (TunnelRoof::Pack_Code).
+ * GpuSprite_Set_Roof_Fields: the terrain's fields and look values for the frame (gputerrain.cpp), before the submit;
+ * on = false draws every roof record as a plain record. Both slots and fields are cleared by GpuSprite_Begin_Frame.
+ */
+static constexpr int GPU_ROOF_PARAMS = 14;			// u_spriteRoof
+static constexpr int GPU_ROOF_CLASSES = 16;		// u_spriteRoofClass
+int GpuSprite_Add_Roof(float const * deficits, float const * band_lines, float x0, float y0, float inv_x, float inv_y);
+void GpuSprite_Set_Roof(float code);
+void GpuSprite_Set_Roof_Fields(bool on, uint16_t light_tex, uint16_t height_tex, uint16_t ao_tex, uint16_t ground_tex,
+	float const * params, float const * classes);
 // The painted shadows of the records made until it is set to 0 belong to a caster this many leptons above the ground: their soft edge widens with it (sunshadow.h Penumbra_Px).
 void GpuSprite_Set_Shadow_Lift(float leptons);
+/*
+ * Waterline (docs/gpu_water_stealth.md section 3.19, waterline.h): while above 0, the GPU voxel vehicle records made (not the
+ * interface) take the water's colour below a line this many tactical pixels over the vehicle's base, with a foam line at it.
+ * tactical.cpp sets it round each ground vehicle standing in water (0 clears). True colour only.
+ */
+void GpuSprite_Set_Waterline(float line_px);
 /*
  * Projected ground infantry shadows (projshadowmath.h): while active on Modern HD world-view
  * frames, a darkening draw of a grounded infantry unit records the unit's body frame as its
@@ -287,7 +312,7 @@ struct ProjectedShadowScope
  * fs_gpusprite.sc, "Sprite effects"). Cost: one int per record; a tagged record's three
  * parameters ride in the ninth parameter texel (otherwise used only by weathering and hidden
  * outlines, which a tagged record never takes) and its kind in p2.w (x4), so no sprite grows.
- * GpuSprite_Set_Fx_Frame: the frame's shared inputs and look values (48 floats = u_spriteFx[12],
+ * GpuSprite_Set_Fx_Frame: the frame's shared inputs and look values (52 floats = u_spriteFx[13],
  * layout in fs_gpusprite.sc); spritefx.cpp sets it once a frame, when the first record is tagged.
  * Both are cleared by GpuSprite_Begin_Frame.
  */
@@ -313,7 +338,7 @@ void GpuSprite_Set_Fx(int kind, float p0, float p1, float p2);
 void GpuSprite_Clear_Fx(void);
 bool GpuSprite_Fx_Frame_Is_Set(void);
 void GpuSprite_Set_Fx_Frame(float const * values);
-static constexpr int GPU_FX_FRAME_FLOATS = 48;		// u_spriteFx[12]
+static constexpr int GPU_FX_FRAME_FLOATS = 52;		// u_spriteFx[13]
 
 /*
  * Show hidden objects (docs/gpu_hidden_objects.md, Options.ShowHiddenObjects). Render-only, GPU
@@ -384,6 +409,16 @@ bool GpuSprite_Get_Ui_Texture(uint16_t * tex_idx, int * width, int * height);
  */
 void GpuSprite_Set_Mirror(bool on, int row);
 void GpuSprite_Set_Mirror_View(uint16_t view_mirror);
+
+/*
+ * While set, the next world records are drawn as this quad instead of their clipped rectangle, with
+ * no mirror copy and no burn flame (structure collapse, collapsefx.cpp). screen8: four corners,
+ * tactical pixels from the image's top left; local8: the image pixel each corner shows. The corners
+ * go round the quad (triangles 0-1-2 and 0-2-3). The caller keeps the quad inside the frame's
+ * rectangle. Cleared by GpuSprite_Clear_Warp and at the start of each frame.
+ */
+void GpuSprite_Set_Warp(float const * screen8, float const * local8);
+void GpuSprite_Clear_Warp(void);
 bool GpuSprite_Get_Mirror_Texture(uint16_t * tex_idx);
 
 bool GpuSprite_Init(void);

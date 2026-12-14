@@ -98,6 +98,13 @@ class SuperClass : public AbstractClass
 		bool Is_Present(void) const {return(IsPresent);}
 		bool Is_One_Time(void) const {return(IsOneTime && IsPresent);}
 
+		/*
+		 * A radar scan's reveal wave (scanwave.h). Scan_Wave_AI runs once a game frame for every super weapon, present
+		 * or not, and opens the shroud behind the front; Scan_Wave reports a wave in flight for its front to be drawn.
+		 */
+		void Scan_Wave_AI(void);
+		bool Scan_Wave(Coord & coord, int & radius, int & elapsed, int & frames) const;
+
 		char const * State_String(void) const;
 
 	public:
@@ -143,6 +150,20 @@ class SuperClass : public AbstractClass
 			READY,
 			FIRESTORM_ON
 		} ChargeDrainState;
+
+		/*
+		 * The radar scan wave in flight: the point and radius the scan reveals, the game frame it landed on (-1 when no
+		 * wave is in flight) and the frames the wave takes. Saved from SaveStamps::Scan_Wave on. ScanUnmapped is the
+		 * local player's unmapped cell count at landing, for the debug log only.
+		 */
+		Coord ScanCoord;
+		int ScanRadius;
+		int ScanFrame;
+		int ScanFrames;
+		int ScanUnmapped;
+
+		void Scan_Reveal(int radius);
+		void Scan_Wave_Finish(void);
 
 		enum {
 			ANIMATION_STAGES=54

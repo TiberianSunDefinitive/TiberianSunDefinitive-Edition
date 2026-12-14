@@ -19,6 +19,8 @@ class ShellCanvasClass;
 bool Shell_Menu_Wanted(void);
 bool Shell_Menu_Available(void);
 int Shell_Menu_Run(int & gamemode);
+// Whether the next menu opens on the campaign page, as after a cancelled load from that page.
+void Shell_Menu_Return_To_Campaign(bool on);
 bool Shell_Draw_Backdrop(Surface & surface);
 
 // Shared header pieces for the shell screens.

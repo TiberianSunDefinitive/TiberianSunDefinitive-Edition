@@ -590,6 +590,12 @@ class BuildingTypeClass : public TechnoTypeClass
 		int ThreatSensorApproachRange;
 
 		/*
+		 * UpgradeSellable= (with [General] UpgradeSell=, upgradesell.h): one installed upgrade can be sold off this host
+		 * alone. Not saved: re-read from the rules on load with the threat sensor keys.
+		 */
+		bool IsUpgradeSellable;
+
+		/*
 		 * Threat Rating Node (ThreatNode=, an upgrade plug; read only on the Definitive rules): each
 		 * house may place it once per match. While its host works it is the owner's threat sensor;
 		 * an enemy spy entering the host, or the host's loss, sale or capture, ends it for good

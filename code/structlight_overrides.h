@@ -49,6 +49,16 @@ static char const * const StructureGlintAnims[] = {
 };
 
 /*
+ * Flags and banners: cloth whose white or bright pixels the detector reads as lamps (the Civilian Armory's white flag
+ * took a flare and a lamp light on the cloth, owner picture 10, wave 2100). They are not light fixtures: no lamp
+ * flares or lights. Every structure overlay was checked with tools/lightscan (flag_sheet.py of light-2104): the GDI
+ * Barracks flag GAPILE_C has no lamp pixels, so this is the only one. Matched on the start of the animation type name.
+ */
+static char const * const StructureFlagAnims[] = {
+	"CAARMR_A",
+};
+
+/*
  * Animations whose lamps keep their flares and halos but throw no light on the ground or the building body: the
  * refinery's blinking top lights (NAREFN_C, and its damaged variant) lit the bay pad in front of the ramp as a spotlight.
  * Matched on the start of the animation type name.
@@ -60,6 +70,16 @@ static char const * const StructureNoGroundLightAnims[] = {
 	"GAWEAP_B",
 	"NAWEAP_A",		// Nod War Factory: roof production blink lights stay on the roof only, without lighting ground or tunnels.
 	"NTWEAP_A",
+};
+
+/*
+ * Animations whose lamps light the ground with one steady light (the lamps still blink), at this share of what all of
+ * them lit at once threw. Matched on the start of the animation type name. The Hand of Nod's antenna (NAHAND_B, two
+ * lamps in one column): both pools fell on one spot at the antenna's foot, so the ground took the light twice and it
+ * switched on and off under the lower lamp, which then flickered more than the top one.
+ */
+static StructureGroundLightShare const StructureGroundLightShares[] = {
+	{ "NAHAND_B", 0.5f },
 };
 
 /*

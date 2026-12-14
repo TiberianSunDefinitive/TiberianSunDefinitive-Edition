@@ -202,6 +202,49 @@ int main(void)
 		"the skirmish quick save keeps a file of its own");
 
 	/*
+	 * A quick load restores only the quick save written in the running match.
+	 */
+	{
+		QuickSaveTieClass tie;
+		Check(!tie.Can_Load(KindType::Campaign) && !tie.Can_Load(KindType::Skirmish),
+			"a fresh launch loads no quick save left by an earlier one");
+		tie.Begin_Match();
+		Check(!tie.Can_Load(KindType::Skirmish), "a new match has no quick save of its own yet");
+		tie.Saved(KindType::Skirmish);
+		Check(tie.Can_Load(KindType::Skirmish), "the quick save of the running match loads");
+		Check(!tie.Can_Load(KindType::Campaign), "it does not stand in for the other kind's file");
+		Check(tie.Can_Load(KindType::Skirmish), "loading it keeps the match, so it loads again");
+		tie.Begin_Match();
+		Check(!tie.Can_Load(KindType::Skirmish), "the next match cannot load the last match's quick save");
+		tie.Saved(KindType::Skirmish);
+		tie.Saved(KindType::Skirmish);
+		Check(tie.Can_Load(KindType::Skirmish), "a second quick save in the match replaces the first");
+	}
+
+	/*
+	 * The save menus list campaign saves and the other kinds apart.
+	 */
+	{
+		Check(Save_List_Shows(SaveListKind::Campaign, true) && !Save_List_Shows(SaveListKind::Campaign, false),
+			"the campaign list holds campaign saves only");
+		Check(Save_List_Shows(SaveListKind::Skirmish, false) && !Save_List_Shows(SaveListKind::Skirmish, true),
+			"the skirmish list holds every other save");
+		Check(Save_List_Shows(SaveListKind::All, true) && Save_List_Shows(SaveListKind::All, false),
+			"an unsplit list holds both");
+
+		Check(Save_List_Opening(SaveListKind::Campaign, true, false, true, false) == SaveListKind::Campaign,
+			"a menu that asks for the campaign list gets it");
+		Check(Save_List_Opening(SaveListKind::All, true, true, true, false) == SaveListKind::Campaign,
+			"in a campaign the menus open on the campaign list");
+		Check(Save_List_Opening(SaveListKind::All, true, false, true, true) == SaveListKind::Skirmish,
+			"in a skirmish the menus open on the skirmish list");
+		Check(Save_List_Opening(SaveListKind::All, false, false, true, false) == SaveListKind::Skirmish,
+			"the archive opens on the kind of the newest save");
+		Check(Save_List_Opening(SaveListKind::All, false, false, false, false) == SaveListKind::Campaign,
+			"with no saves the archive opens on the campaign list");
+	}
+
+	/*
 	 * Configurable SP autosave slot count (0..9): 0 disables timed SP autosaves without blocking
 	 * deterministic spawner saves, and loaded slots wrap cleanly into the configured ring.
 	 */

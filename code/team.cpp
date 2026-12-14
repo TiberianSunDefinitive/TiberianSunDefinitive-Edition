@@ -72,10 +72,19 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "aiarmyctl.h"
+#include "aiattackctl.h"
+#include "savestamps.h"
+#include "aidefend.h"
 #include "aieconomy.h"
 #include "aifix.h"
+#include "aiknowctl.h"	// know-2430
 #include "ailog.h"
 #include "aipersonality.h"
+#include "aiscoutctl.h"
+#include "aisearchctl.h"
+#include "aitacticsctl.h"	// tactics-2441
+#include "basedefence.h"
 
 #include "team.h"
 
@@ -83,6 +92,7 @@
 #include "_rtti.h"
 #include "_rules.h"
 #include "_tactica.h"
+#include "aiarmy.h"
 #include "aircraft.h"
 #include "aitarget.h"
 #include "aitrig.h"
@@ -94,6 +104,7 @@
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
+#include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "inline.h"
@@ -234,7 +245,11 @@ static bool Team_Scout_Leg(TeamClass & team, FootClass const * leader)
 		return(true);
 	}
 	Cell cell;
-	if (!AIVision::Pick_Scout_Cell(leader, cell)) {
+	bool at_goal = false;
+	if (AISearchControl::Runs(team.House) && AISearchControl::Follow_Goal(leader, &team, cell, at_goal)) {
+		// A new house's team that knows of nothing heads for the search's goal (aisearchctl.h).
+	} else if (at_goal || !AIVision::Pick_Scout_Cell(leader, cell)) {
+		// At the goal with nothing found there: the step ends and the team goes home.
 		return(false);
 	}
 	// Members still catching up go straight to the same ground; nothing conscripts them while scouting.
@@ -247,7 +262,44 @@ static bool Team_Scout_Leg(TeamClass & team, FootClass const * leader)
 			unit->Assign_Destination(&Map[cell]);
 		}
 	}
-	AI_Log(team.House, "TEAM %s scouts toward %d,%d: no target known", team.Class->Name(), cell.X, cell.Y);
+	AI_Log(team.House, "TEAM %s scouts toward %d,%d: no target known, %d enemy start(s) unseen", team.Class->Name(), cell.X, cell.Y,
+		AIVision::Unseen_Enemy_Starts(team.House));
+	return(true);
+}
+
+
+// A new house's attack team whose step ends with nothing known to attack (it ran out of time, or found nothing at its
+// goal) goes home and disbands there instead of standing in the middle of the map. False for any other team.
+static bool Team_Goes_Home(TeamClass & team, char const * why)
+{
+	if (team.Target != NULL || team.Member == NULL || !Team_Scouts_First(team) || !AISearchControl::Runs(team.House)) {
+		return(false);
+	}
+	Cell home;
+	if (!AISearchControl::Home_Cell(team.House, home)) {
+		return(false);
+	}
+	int members = 0;
+	for (FootClass * unit = team.Member; unit != NULL; unit = unit->Member) {
+		if (!_Is_It_Breathing(unit) || unit->RTTI == RTTI_AIRCRAFT) {
+			continue;
+		}
+		Cell cell = Map.Nearby_Location(home, unit->TClass->Speed);
+		if (cell == CELL_NONE) {
+			cell = home;
+		}
+		unit->Assign_Mission(MISSION_MOVE);
+		if (unit->Ready_To_Commence()) {
+			unit->Commence();
+		}
+		unit->Assign_Destination(&Map[cell]);
+		members++;
+	}
+	// The script runs out at the next step, so the team disbands (TeamClass::AI deletes it). The line stays a valid
+	// one until then: other team code reads the current mission.
+	team.Script->Set_Line(team.Class->Script != NULL && team.Class->Script->MissionCount > 0 ? team.Class->Script->MissionCount - 1 : 0);
+	team.IsNextMission = true;
+	AI_Log(team.House, "TEAMHOME team=%s made=%d members=%d home=%d,%d why=%s", team.Class->Name(), team.CreationFrame, members, home.X, home.Y, why);
 	return(true);
 }
 
@@ -346,6 +398,7 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	HouseToScout(NULL),
 	UnusedPtr1(unknown),
 	CreationFrame(Frame),
+	AttackKey(-1),
 	Tag(NULL),
 	IsDeleteTypeWhenDone(false),
 	IsRegrouping(false),
@@ -363,6 +416,7 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	if (Class != NULL) {
 		if (House != NULL && Class->IsBaseDefense) {
 			House->BaseDefenseTeamCount++;
+			AIDefend::Defence_Team_Made(House);	// The attack lock of a "new" computer (aidefend.h).
 
 		}
 		if (Class->Get_Origin() != CELL_NONE) {
@@ -401,17 +455,25 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
  *=============================================================================================*/
 TeamClass::~TeamClass(void)
 {
-	for (int i = 0; i < AITriggerTypes.Count(); i++) {
+	// A "new" computer credits only the trigger that made the team, by value destroyed against value lost, in its own
+	// weights (stage 3, aiattackctl.h); the shared weights below are the classic houses'.
+	bool const credited = AIAttackControl::Team_Ended(this);
+	for (int i = 0; i < AITriggerTypes.Count() && !credited; i++) {
 		AITriggerTypeClass *ptr = AITriggerTypes[i];
 		// Medium and Hard triggers share team types, so only those this house's level could spring learn from it.
 		if (ptr->Get_First_TeamType() == Class && (!AIFix::Trigger_Credit_By_Level() || House == NULL || ptr->Is_Enabled_For_Level(House))) {
+			int const before = (int)ptr->Get_Current_Weight();
 			if (Succeeded) {
 				ptr->Record_Success();
 			} else {
 				ptr->Record_Failure();
 			}
-			if (GameActive && !ScenarioInit && Class != NULL) AI_Log(House, "trigger %s credited with a %s by team %s, weight now %.1f", ptr->Name(), Succeeded ? "success" : "failure",
-				Class->Name(), ptr->Get_Current_Weight());
+			if (GameActive && !ScenarioInit && Class != NULL && House != NULL && !House->Is_Human_Player()) {
+				AI_Log_Weight(House, ptr->Name(), before, (int)ptr->Get_Current_Weight(), Succeeded ? "success" : "failure", 0, 0, Class->Name(),
+					Frame - CreationFrame);
+			}
+			if (GameActive && !ScenarioInit && Class != NULL) AI_Log(House, "trigger %s credited with a %s by team %s, weight now %.1f (%s, %d frames old, %d members, %s)", ptr->Name(), Succeeded ? "success" : "failure",
+				Class->Name(), ptr->Get_Current_Weight(), Class->Full_Name(), Frame - CreationFrame, Total, IsHasBeen ? "was full" : "never full");
 		}
 	}
 
@@ -569,6 +631,12 @@ static bool Team_Can_Still_Fill(TeamClass const & team)
  *=============================================================================================*/
 void TeamClass::AI(void)
 {
+	// A new house's scout team (aiscoutctl.h) is driven by its house's vision pass, not by a script.
+	if (AIScoutControl::Is_Scout_Team(this)) {
+		AIScoutControl::Team_AI(this);
+		return;
+	}
+
 	/*
 	**	If the team has been suspended then we need to check if it's time for
 	**	us to reactivate the team.  If not, no team logic will be processed
@@ -591,6 +659,11 @@ void TeamClass::AI(void)
 		}
 	}
 
+	// A "new" computer's army moves the units of the teams it holds; their scripts wait (aiarmyctl.h).
+	if (AIArmyControl::Holds(this)) {
+		return;
+	}
+
 	/*
 	**	If the team is under strength, then flag it to regroup.
 	*/
@@ -603,6 +676,10 @@ void TeamClass::AI(void)
 	**	used for reinforcement purposes -- always consider them at full strength.
 	*/
 	if (!IsMoving && (IsFullStrength || IsForcedActive)) {
+		// A "new" computer's attack team joins its army instead of leaving alone (aiarmyctl.h).
+		if (AIArmyControl::Join(this) || AITacticsControl::Hold_Single_Air_Team(this)) {
+			return;
+		}
 		Flag_Into_Action();
 	}
 
@@ -634,6 +711,9 @@ void TeamClass::AI(void)
 		&& !House->Is_Human_Player() && Frame - CreationFrame > Rule->DissolveUnfilledTeamDelay) {
 		if (AIEconomy::Launch_Unfilled_Team(Frame - CreationFrame, Rule->DissolveUnfilledTeamDelay, true, Team_Can_Still_Fill(*this))) {
 			AI_Log(House, "team %s launched part-filled (%d members): a missing member can no longer be built", (char const *)Class->IniName, Total);
+			if (AIArmyControl::Join(this) || AITacticsControl::Hold_Single_Air_Team(this)) {
+				return;
+			}
 			Flag_Into_Action();
 		}
 	}
@@ -814,6 +894,7 @@ void TeamClass::Flag_Into_Action(void)
 		if (!Class->IsBaseDefense) {
 			AI_Log_First_Attack(House);
 		}
+		AIAttackControl::Team_Sent(this);
 	}
 }
 
@@ -846,7 +927,11 @@ void TeamClass::Regroup(void)
 
 			if (b != NULL && !b->IsInLimbo && b->House == House && b->PrimaryWeapon == NULL) {
 				Cell cell = b->Center_Coord().As_Cell();
-				int dist = b->Distance(Zone->Center_Coord()) * (Map.Cell_Threat(cell, *House) + 1);
+				int threat = 0;
+				if (!AIKnowControl::Danger(House, cell, threat)) {	// know-2430: a "new" house regroups away from the danger it saw.
+					threat = Map.Cell_Threat(cell, *House);
+				}
+				int dist = b->Distance(Zone->Center_Coord()) * (threat + 1);
 
 				if (b->Class->IsCanUnitRepair) {
 					dist /= 2;
@@ -1091,6 +1176,11 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex) const
 	**	then no further processing is allowed -- bail.
 	*/
 	if (obj->Team != NULL && (obj->Team->Class->RecruitPriority >= Class->RecruitPriority)) {
+		return(false);
+	}
+
+	// A unit of a team a "new" computer's army holds stays with the army (aiarmyctl.h).
+	if (obj->Team != NULL && AIArmyControl::Holds(obj->Team)) {
 		return(false);
 	}
 
@@ -1685,8 +1775,21 @@ void TeamClass::Calc_Center(AbstractClass *& center, AbstractClass *& close_memb
  * HISTORY:                                                                                    *
  *   12/29/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
-void TeamClass::Took_Damage(FootClass * , ResultType result, TechnoClass * source)
+void TeamClass::Took_Damage(FootClass * unit, ResultType result, TechnoClass * source)
 {
+	// A new house's scout moves rather than fights: hit and still alive, it turns back (aiscoutctl.h).
+	if (AIScoutControl::Is_Scout_Team(this)) {
+		if (result != RESULT_NONE && result != RESULT_DESTROYED) {
+			AIScoutControl::Took_Damage(this, unit, source);
+		}
+		return;
+	}
+
+	// A team a "new" computer's army holds: the army answers the shooter, leaves early or goes home (aiarmyctl.h).
+	if (AIArmyControl::Took_Damage(this, unit, source)) {
+		return;
+	}
+
 	if ((source != NULL) && (result != RESULT_NONE) && (!Class->IsSuicide)) {
 		if (!IsMoving) {
 
@@ -2193,10 +2296,15 @@ bool TeamClass::Is_A_Member(void const * who) const
  * HISTORY:                                                                *
  *   06/19/1995 PWG : Created.                                             *
  *=========================================================================*/
-void TeamClass::Suspend_Teams(int priority, HouseClass const * house)
+void TeamClass::Suspend_Teams(int priority, HouseClass const * house, bool keep_launched)
 {
 	for (int index = 0; index < Teams.Count(); index++) {
 		TeamClass * team = Teams[index];
+
+		// The base defence of a "new" computer keeps teams on their way to an attack and its base-defence teams.
+		if (keep_launched && team != NULL && !BaseDefence::Suspends(team->Class->RecruitPriority, priority, team->IsHasBeen, team->Class->IsBaseDefense)) {
+			continue;
+		}
 
 		/*
 		**	If a team is below the "survival priority level", then it gets
@@ -2368,6 +2476,11 @@ void TeamClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Total);
 	stream.Serialize(Risk);
 	stream.Serialize(CreationFrame);
+	if (stream.Version() >= SaveStamps::AI_Attack) {
+		stream.Serialize(AttackKey);
+	} else if (stream.Is_Loading()) {
+		AttackKey = -1;
+	}
 	stream.Serialize(Member);
 	stream.Serialize(TimeOut);
 	stream.Serialize(SuspendTimer);
@@ -2785,6 +2898,12 @@ void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool first_time)
 		}
 	}
 
+	// know-2430: a held unit target that a "new" house no longer has in sight: the team walks to where it was last
+	// seen (the step waits, no re-pick) or gives it up (target cleared, the pick below runs).
+	if (MissionTarget != NULL && Member != NULL && AIKnowControl::Runs(House) && AIKnowControl::Team_Target(*this, Fetch_A_Leader(), false)) {
+		return;
+	}
+
 	if (MissionTarget == NULL && Member != NULL) {
 
 		/*
@@ -2846,6 +2965,10 @@ void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool first_time)
 			default:
 				break;
 		}
+		// know-2430: a unit a "new" house does not have in sight now is aimed at where it was last seen.
+		if (MissionTarget != NULL && AIKnowControl::Team_Target(*this, candidate, true)) {
+			return;
+		}
 		if (MissionTarget != NULL) {
 			if (!House->Is_Human_Player()) {
 				Cell const cell = MissionTarget->Center_Coord().As_Cell();
@@ -2853,6 +2976,8 @@ void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool first_time)
 					MissionTarget->Owner_HouseClass() != NULL ? (char const *)MissionTarget->Owner_HouseClass()->IniName : "none", cell.X, cell.Y);
 			}
 		} else if (AITarget::Keeps_Scouting(scouts, Target != NULL, (int)TimeOut, Ammo_Check()) && Team_Scout_Leg(*this, candidate)) {
+			return;
+		} else if (Team_Goes_Home(*this, (int)TimeOut == 0 ? "time_out" : "nothing_found")) {
 			return;
 		} else if (!House->Is_Human_Player() && AI_Log_Due(House, 0, 450)) {
 			AI_Log(House, "TEAM %s: no known target, the attack step ends", Class->Name());
@@ -3613,6 +3738,8 @@ void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 				}
 			} else if (AITarget::Keeps_Scouting(scouts, Target != NULL, (int)TimeOut, Ammo_Check()) && Team_Scout_Leg(*this, Fetch_A_Leader())) {
 				return;
+			} else if (Team_Goes_Home(*this, (int)TimeOut == 0 ? "time_out" : "nothing_found")) {
+				return;
 			}
 			if (MissionTarget == NULL) {
 				IsNextMission = true;
@@ -3659,6 +3786,8 @@ void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 				}
 			} else if (AITarget::Keeps_Scouting(scouts, Target != NULL, (int)TimeOut, true) && Team_Scout_Leg(*this, Fetch_A_Leader())) {
 				// Without this the transport would unload at home and the script would record a success.
+				return;
+			} else if (Team_Goes_Home(*this, (int)TimeOut == 0 ? "time_out" : "nothing_found")) {
 				return;
 			}
 			if (MissionTarget == NULL) {
@@ -3793,18 +3922,22 @@ BuildingClass *Pick_Building_With_Property(BuildingTypeClass *type, HouseClass *
 			continue;
 		}
 
-		if (ptr->Class == type && (same_house || !unit->House->Is_Ally(ptr->House))) {
+		if (ptr->Class == type && (same_house || (hptr != NULL && AIArmy::Enemy_Owner(unit->House->Is_Ally(hptr), hptr->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)))) {
 
 			int dist = -1;
 
 			switch (prop) {
 				case TPROPERTY_LEAST_THREAT:
-					dist = INT_MAX - Map.Cell_Threat(ptr->Center_Coord().As_Cell(), *unit->House);
+				case TPROPERTY_GREATEST_THREAT: {
+					// know-2430: a "new" house rates by the danger it saw, not the game's threat map.
+					Cell const at = ptr->Center_Coord().As_Cell();
+					int threat = 0;
+					if (!AIKnowControl::Danger(unit->House, at, threat)) {
+						threat = Map.Cell_Threat(at, *unit->House);
+					}
+					dist = prop == TPROPERTY_LEAST_THREAT ? INT_MAX - threat : threat;
 					break;
-
-				case TPROPERTY_GREATEST_THREAT:
-					dist = Map.Cell_Threat(ptr->Center_Coord().As_Cell(), *unit->House);
-					break;
+				}
 
 				case TPROPERTY_NEAREST:
 					dist = INT_MAX - ptr->Get_Coord().Distance_To(unit->Get_Coord());

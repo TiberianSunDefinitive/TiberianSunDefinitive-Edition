@@ -3,7 +3,9 @@
 
 #include "gputerrain.h"
 #include "cliffcollapse.h"
+#include "contactfield.h"
 #include "frameprof.h"
+#include "gpugrass.h"
 #include "renderjobs.h"
 #include "renderprep.h"
 
@@ -59,6 +61,7 @@
 #include "seastate.h"
 #include "waterbody.h"
 #include "watershore.h"
+#include "waterdepthfield.h"
 #include "session.h"
 #include "shapeset.h"
 #include "shroudart.h"
@@ -66,7 +69,9 @@
 #include "spawner.h"
 #include "surface.h"
 #include "tactical.h"
+#include "terrain.h"
 #include "viewdiag.h"
+#include "tunnelroofgpu.h"
 #include "watermask.h"
 #include "zbuffer.h"
 
@@ -1087,6 +1092,165 @@ static void Water_Build_Flow(uint8_t const * kind, int8_t const * height)
 
 static float Water_Fall_Mist_Share(CellClass const & cc, bool snow);
 
+/*
+ * Fine water depth (docs/gpu_water_stealth.md section 3.19, waterdepthfield.h): four texels a cell, the distance in cells
+ * from the bank, for the bed under shallow water (fs_gputerrain.sc) and the waterline on vehicles (GpuTerrain_Water_Depth_At).
+ * Built with the water field from the placed tiles: the whole field on a new map or theatre, the changed rows (and the
+ * reach round them) when the rolling check finds a bridge destroyed or repaired. Uploaded below the cell heights in the
+ * s_cellHeight atlas (rows 512..2559). Render-only: the map is read, never written.
+ */
+static int const WD_FN = FIELD_N * WaterDepthField::SUB;
+static std::vector<uint8_t> _DepthFine;
+static std::vector<uint8_t> _DepthWater;	// 1 on the field's water texels (the vehicles' waterline), 0 on banks.
+static int _DepthUploadRow0 = 0;		// Texel rows still to upload, or row0 > row1.
+static int _DepthUploadRow1 = -1;
+static bool _DepthFineReady = false;
+static int _DepthDirtyRow0 = -1;		// Cell rows the rolling check found changed (-1: a full build).
+static int _DepthDirtyRow1 = -1;
+static bgfx::UniformHandle _WaterDepthParams = BGFX_INVALID_HANDLE;	// u_wdepth[2].
+// Per (tile type, sub-tile): the 16 sub-samples that are water, bit sy * 4 + sx. Tile art does not change in a game.
+static std::unordered_map<uint32_t, uint16_t> _DepthTileMask;
+static int _DepthTileMaskTheater = -1;
+
+static uint16_t Water_Depth_Tile_Mask(CellClass const & cc, bool snow)
+{
+	using WaterDepthField::SUB;
+	uint32_t const key = (uint32_t(int(cc.ITType)) << 8) | uint32_t(cc.SubTile & 0xFF);
+	auto const it = _DepthTileMask.find(key);
+	if (it != _DepthTileMask.end()) {
+		return it->second;
+	}
+	uint16_t mask = 0xFFFF;
+	IsometricTileTypeClass const * tile = (int(cc.ITType) >= 0 && int(cc.ITType) < IsometricTileTypes.Count()) ? IsometricTileTypes[cc.ITType] : nullptr;
+	IsoTileSet const * set = (tile != nullptr) ? static_cast<IsoTileSet const *>(tile->Get_Image_Data()) : nullptr;
+	IsoTileRecord const * record = (set != nullptr && cc.SubTile < set->Tile_Count()) ? set->Fetch_Record_Pointer(cc.SubTile) : nullptr;
+	if (record != nullptr) {
+		uint8_t rg[48 * 24 * 2];
+		GpuTerrain_Unpack_Diamond_Index_Z(reinterpret_cast<uint8_t const *>(record + 1), nullptr, rg);
+		mask = 0;
+		for (int sy = 0; sy < SUB; ++sy) {
+			for (int sx = 0; sx < SUB; ++sx) {
+				// The sub-sample's centre on the diamond (u along the cell's x, v along its y), a 5 x 3 pixel box round it.
+				float const u = (float(sx) + 0.5f) / float(SUB);
+				float const v = (float(sy) + 0.5f) / float(SUB);
+				int const px = int(24.0f + 24.0f * (u - v));
+				int const py = int(12.0f * (u + v));
+				float wsum = 0.0f;
+				float wn = 0.0f;
+				for (int dy = -1; dy <= 1; ++dy) {
+					for (int dx = -2; dx <= 2; ++dx) {
+						int const x = std::clamp(px + dx, 0, 47);
+						int const y = std::clamp(py + dy, 0, 23);
+						uint8_t const pidx = rg[(y * 48 + x) * 2];
+						if (pidx == 0) {
+							continue;
+						}
+						wsum += WaterShore::Art_Water(float(IsoTilePalette[pidx].Get_Red()) / 255.0f, float(IsoTilePalette[pidx].Get_Green()) / 255.0f,
+							float(IsoTilePalette[pidx].Get_Blue()) / 255.0f, snow);
+						wn += 1.0f;
+					}
+				}
+				if (wn > 0.0f && wsum > 0.5f * wn) {
+					mask |= uint16_t(1u << (sy * SUB + sx));
+				}
+			}
+		}
+	}
+	_DepthTileMask[key] = mask;
+	return mask;
+}
+
+
+// Builds the fine depth from the water field's cell kinds: every row (row0 < 0) or cell rows row0..row1.
+static void Water_Depth_Build(std::vector<uint8_t> const & kind, std::vector<int8_t> const & height, int n, int row0, int row1)
+{
+	using WaterShore::K_WATER;
+	using WaterShore::K_SHORE;
+	namespace WDF = WaterDepthField;
+	bool const snow = Scen != nullptr && Scen->Theater == THEATER_SNOW;
+	int const theater = (Scen != nullptr) ? int(Scen->Theater) : -1;
+	if (_DepthTileMaskTheater != theater) {
+		_DepthTileMask.clear();
+		_DepthTileMaskTheater = theater;
+	}
+	bool const full = row0 < 0 || _DepthFine.size() != size_t(WD_FN) * size_t(WD_FN);
+	FrameProf::Clock::time_point const prof_t0 = FrameProf::Now();	// The build's time in a profiled run only (no clock otherwise).
+	if (full) {
+		_DepthFine.assign(size_t(WD_FN) * size_t(WD_FN), WDF::DEEP);
+		_DepthWater.assign(size_t(WD_FN) * size_t(WD_FN), 0);
+		row0 = 0;
+		row1 = n - 1;
+	}
+	// Only the box round the water and shore cells is built; everything else stays deep (no bed).
+	int x0 = n, y0 = n, x1 = -1, y1 = -1;
+	for (int y = 0; y < n; ++y) {
+		for (int x = 0; x < n; ++x) {
+			uint8_t const k = kind[size_t(x) + size_t(y) * size_t(n)];
+			if (k == K_WATER || k == K_SHORE) {
+				x0 = std::min(x0, x);
+				y0 = std::min(y0, y);
+				x1 = std::max(x1, x);
+				y1 = std::max(y1, y);
+			}
+		}
+	}
+	int built_rows = 0;
+	if (x1 >= 0) {
+		x0 = std::max(x0 - 1, 0);
+		y0 = std::max(y0 - 1, 0);
+		x1 = std::min(x1 + 1, n - 1);
+		y1 = std::min(y1 + 1, n - 1);
+		int const by0 = std::max(y0, full ? row0 : row0 - WDF::REACH_CELLS);
+		int const by1 = std::min(y1, full ? row1 : row1 + WDF::REACH_CELLS);
+		int const wy0 = std::max(by0 - WDF::REACH_CELLS, 0);
+		int const wy1 = std::min(by1 + WDF::REACH_CELLS, n - 1);
+		int const wx0 = std::max(x0 - WDF::REACH_CELLS, 0);
+		int const wx1 = std::min(x1 + WDF::REACH_CELLS, n - 1);
+		if (by1 >= by0) {
+			std::vector<WDF::CellIn> cells(size_t(n) * size_t(n));
+			for (int y = wy0; y <= wy1; ++y) {
+				for (int x = wx0; x <= wx1; ++x) {
+					size_t const i = size_t(x) + size_t(y) * size_t(n);
+					Cell const c(x, y);
+					WDF::CellIn & ci = cells[i];
+					ci.Height = height[i];
+					if (!Map.Is_Valid(c)) {
+						continue;
+					}
+					CellClass const & cc = Map[c];
+					// An ice floe (a water-bound terrain object, ICE01-05) stands in the water as ice: a steep bank.
+					TerrainClass const * floe = cc.Cell_Terrain();
+					if (floe != nullptr && floe->Class != nullptr && floe->Class->IsWaterBased) {
+						continue;
+					}
+					if (kind[i] == K_WATER) {
+						ci.Water = _WaterRock[i] ? Water_Depth_Tile_Mask(cc, snow) : 0xFFFF;
+						ci.Head = WDF::ROCK;
+					} else if (kind[i] == K_SHORE) {
+						ci.Water = Water_Depth_Tile_Mask(cc, snow);
+						// A beach only on the shore pieces; cliff/water pieces, bridge heads and caves are steep banks.
+						ci.Head = Water_Tile_In(cc, IsometricTileTypeClass::ShorePieces, SHORE_PIECES_COUNT) ? WDF::BEACH : WDF::STEEP;
+					}
+				}
+			}
+			WDF::Build(cells.data(), n, x0, by0, x1, by1, _DepthFine.data(), size_t(WD_FN), _DepthWater.data());
+			built_rows = by1 - by0 + 1;
+			int const r0 = full ? 0 : by0 * WDF::SUB;
+			int const r1 = full ? WD_FN - 1 : (by1 + 1) * WDF::SUB - 1;
+			_DepthUploadRow0 = (_DepthUploadRow0 <= _DepthUploadRow1) ? std::min(_DepthUploadRow0, r0) : r0;
+			_DepthUploadRow1 = std::max(_DepthUploadRow1, r1);
+		}
+	}
+	if (full) {
+		_DepthUploadRow0 = 0;
+		_DepthUploadRow1 = WD_FN - 1;
+	}
+	double const prof_ms = FrameProf::Get().On ? FrameProf::Ms_Since(prof_t0) : -1.0;
+	DebugString("[WATERDEPTH] %s build: %d cell rows of a %d x %d cell box (%d tile masks), %.2f ms (FrameProf clock; -1 unprofiled)\n",
+		full ? "full" : "region", built_rows, std::max(x1 - x0 + 1, 0), std::max(y1 - y0 + 1, 0), int(_DepthTileMask.size()), prof_ms);
+}
+
+
 /// <summary>
 /// Rebuilds the r, g, b channels of the water field and the list of waterfall feet from the map
 /// (read-only). The a channel (puddles) is kept.
@@ -1159,6 +1323,7 @@ static void Water_Build_Field(void)
 		}
 	}
 	DebugString("[WATERSHORE] %d shore cells (%d beside no water), %d shore pieces paint water\n", shore_cells, dry_cells, painted_cells);
+	Water_Depth_Build(kind, height, n, _DepthDirtyRow0, _DepthDirtyRow1);
 	float const kFar = 1.0e9f;
 
 	// r: shore distance, flowing only between water cells of the same height; anything else
@@ -1429,19 +1594,27 @@ static void Water_Update_Field(int frame_number)
 		_WaterFieldBuild = true;
 	}
 	_WaterFieldFrame = frame_number;
+	bool rolling = false;
 	if (!_WaterFieldBuild) {
 		for (int k = 0; k < 32; ++k) {
 			int const y = _WaterFieldScan;
 			_WaterFieldScan = (_WaterFieldScan + 1) % n;
 			if (Water_Row_Signature(y) != _WaterRowSig[size_t(y)]) {
 				_WaterFieldBuild = true;
+				rolling = true;
 				break;
 			}
 		}
 	}
 	if (_WaterFieldBuild) {
+		_DepthDirtyRow0 = _DepthDirtyRow1 = -1;
 		for (int y = 0; y < n; ++y) {
-			_WaterRowSig[size_t(y)] = Water_Row_Signature(y);
+			uint32_t const sig = Water_Row_Signature(y);
+			if (rolling && sig != _WaterRowSig[size_t(y)]) {
+				_DepthDirtyRow0 = (_DepthDirtyRow0 < 0) ? y : _DepthDirtyRow0;
+				_DepthDirtyRow1 = y;
+			}
+			_WaterRowSig[size_t(y)] = sig;
 		}
 		Water_Build_Field();
 		_WaterFieldBuild = false;
@@ -1668,7 +1841,10 @@ static bgfx::UniformHandle _GroundParams = BGFX_INVALID_HANDLE;		// u_ground[14]
 static bgfx::UniformHandle _GroundClassA = BGFX_INVALID_HANDLE;		// u_gclassA[16].
 static bgfx::UniformHandle _GroundClassB = BGFX_INVALID_HANDLE;		// u_gclassB[16].
 static bgfx::UniformHandle _IceParams = BGFX_INVALID_HANDLE;		// u_ice[3].
-static bgfx::UniformHandle _GrassParams = BGFX_INVALID_HANDLE;		// u_grass[4].
+static bgfx::UniformHandle _GrassParams = BGFX_INVALID_HANDLE;		// u_grass[7].
+static bgfx::UniformHandle _GroundFilmParams = BGFX_INVALID_HANDLE;	// u_groundFilm[2].
+static float _FilmDew = 0.0f;		// Dew and dust of the atmosphere options on open ground this frame, 0..1 (0 = off).
+static float _FilmDust = 0.0f;
 // Ground variation (fs_gputerrain.sc u_gvar and the class tables, the detail texture on unit 11).
 static bgfx::UniformHandle _GvarParams = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _GvarClassA = BGFX_INVALID_HANDLE;
@@ -2764,6 +2940,195 @@ static void Ao_Update_Field(void)
 }
 
 
+/*
+ * Contact darkening (contactfield.h; docs/gpu_material_maps.md, "Contact darkening"), in place of the darkening above
+ * while Options.ContactShadows is on. The ground reference holds CellClass::Get_Height at four points a cell side (the
+ * playable and soft-edge cells, as the occluder map's ground; void elsewhere); what casts comes from it (the top edges
+ * of cliffs) and from the occluder map (walls from A, structure bodies from R above B, so a structure counts exactly
+ * while the light pass sees it). Kept current from the occluder map's changed cells: the inputs at once, the bake of
+ * the field the whole map on the first fill and CONTACT_BAND_CELLS cells of rows a frame after it. Main thread only.
+ * Uploaded as RGBA8 4 texels a cell side (R contact, G the darkening field above at that point for the scatter fade,
+ * B the texel's kind for ContactDebug) and the reference as R16 (height code, 0 where void).
+ */
+static ContactField::Field _Contact;
+static bgfx::TextureHandle _ContactTex = BGFX_INVALID_HANDLE;
+static bgfx::TextureHandle _GroundRefTex = BGFX_INVALID_HANDLE;
+static int _ContactPend[4] = { 0, 0, 0, 0 };		// Cells x0, y0, x1, y1 (exclusive) waiting for the bake.
+static bool _ContactReady = false;
+static int _ContactFrame = -1;
+
+/// The option's darkening at its most (0 off).
+static float Contact_Strength(void)
+{
+	namespace ML = GpuMaterialLook;
+	int const level = std::clamp(Options.ContactShadows, 0, 2);
+	return level == 0 ? 0.0f : (level == 1 ? ML::CONTACT_LOW : ML::CONTACT_HIGH);
+}
+
+static void Contact_Bake_Rows(int cx0, int cy0, int cx1, int cy1)
+{
+	namespace CF = ContactField;
+	int const N = _Contact.Cells;
+	CF::Contact(_Contact, std::max(0, cx0 - 1), std::max(0, cy0 - 1), std::min(N - 1, cx1 + 1), std::min(N - 1, cy1 + 1));
+	int const tx0 = cx0 * CF::TEXELS;
+	int const ty0 = cy0 * CF::TEXELS;
+	int const tw = (cx1 - cx0 + 1) * CF::TEXELS;
+	int const th = (cy1 - cy0 + 1) * CF::TEXELS;
+	bgfx::Memory const * mem = bgfx::alloc(uint32_t(tw) * uint32_t(th) * 4u);
+	bool const ao = !_AoField.empty();
+	for (int y = 0; y < th; ++y) {
+		uint8_t * row = mem->data + size_t(y) * size_t(tw) * 4u;
+		int const ty = ty0 + y;
+		float const ay = (float(ty) + 0.5f) / float(CF::TEXELS) - 0.5f;
+		int const ay0 = int(std::floor(ay));
+		float const fy = ay - float(ay0);
+		int const ya = std::clamp(ay0, 0, N - 1);
+		int const yb = std::clamp(ay0 + 1, 0, N - 1);
+		for (int x = 0; x < tw; ++x) {
+			int const tx = tx0 + x;
+			uint8_t * px = row + size_t(x) * 4u;
+			px[0] = CF::Blurred(_Contact, tx, ty);
+			px[1] = 0;
+			if (ao) {
+				// The darkening field above at this point, as the shader's bilinear read of it gives it.
+				float const ax = (float(tx) + 0.5f) / float(CF::TEXELS) - 0.5f;
+				int const ax0 = int(std::floor(ax));
+				float const fx = ax - float(ax0);
+				int const xa = std::clamp(ax0, 0, N - 1);
+				int const xb = std::clamp(ax0 + 1, 0, N - 1);
+				float const top = float(_AoField[size_t(ya) * N + xa]) * (1.0f - fx) + float(_AoField[size_t(ya) * N + xb]) * fx;
+				float const bot = float(_AoField[size_t(yb) * N + xa]) * (1.0f - fx) + float(_AoField[size_t(yb) * N + xb]) * fx;
+				px[1] = uint8_t(std::clamp(top * (1.0f - fy) + bot * fy + 0.5f, 0.0f, 255.0f));
+			}
+			px[2] = uint8_t(CF::Texel_Kind(_Contact, tx, ty) * 85);
+			px[3] = 255;
+		}
+	}
+	bgfx::updateTexture2D(_ContactTex, 0, 0, uint16_t(tx0), uint16_t(ty0), uint16_t(tw), uint16_t(th), mem);
+}
+
+static void Contact_Update_Field(int frame)
+{
+	namespace CF = ContactField;
+	namespace ML = GpuMaterialLook;
+	int const N = FIELD_N;
+	uint16_t const * occ = GpuLight_Occluders();
+	uint16_t const * gnd = GpuLight_Ground_Occluders();
+	uint16_t const * low = GpuLight_Low_Occluders();
+	if (occ == nullptr || gnd == nullptr || low == nullptr || !GpuLight_Get_Occluder_Texture(nullptr)) {
+		return;
+	}
+	bool const all = _Contact.Cells != N;		// First use, or after a release: every cell.
+	if (all) {
+		CF::Resize(_Contact, N);
+	}
+	if (!bgfx::isValid(_ContactTex)) {
+		_ContactTex = bgfx::createTexture2D(uint16_t(N * CF::TEXELS), uint16_t(N * CF::TEXELS), false, 1, bgfx::TextureFormat::RGBA8,
+			BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+		_GroundRefTex = bgfx::createTexture2D(uint16_t(N * CF::TEXELS), uint16_t(N * CF::TEXELS), false, 1, bgfx::TextureFormat::R16,
+			BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+		_ContactReady = false;
+	}
+	// A new game or a load: the whole field again before it is shown.
+	if (frame < _ContactFrame) {
+		_ContactReady = false;
+	}
+	_ContactFrame = frame;
+	int ch[4] = { 0, 0, N, N };
+	bool const changed = GpuLight_Take_Occluders_Changed(ch);
+	if (all) {
+		ch[0] = 0;
+		ch[1] = 0;
+		ch[2] = N;
+		ch[3] = N;
+	}
+	if (changed || all) {
+		int const sx = CF::Side(_Contact);
+		for (int y = ch[1]; y < ch[3]; ++y) {
+			for (int x = ch[0]; x < ch[2]; ++x) {
+				size_t const ci = size_t(y) * N + size_t(x);
+				Cell const c(x, y);
+				bool const in = Map.Is_Valid(c) && Map.In_Radar(c);
+				for (int ty = 0; ty < CF::TEXELS; ++ty) {
+					for (int tx = 0; tx < CF::TEXELS; ++tx) {
+						uint16_t code = CF::VOID_CODE;
+						if (in) {
+							Point2D const at(int(CF::TEXEL_LEPTONS) * tx + int(CF::TEXEL_LEPTONS) / 2, int(CF::TEXEL_LEPTONS) * ty + int(CF::TEXEL_LEPTONS) / 2);
+							int const h = std::clamp(int(Map[c].Get_Height(at)), 0, 4000);
+							code = uint16_t(float(h) * CF::CODE);
+						}
+						_Contact.Ground[size_t(y * CF::TEXELS + ty) * size_t(sx) + size_t(x * CF::TEXELS + tx)] = code;
+					}
+				}
+				uint8_t kind = CF::KIND_GROUND;
+				uint16_t raise = 0;
+				if (low[ci] > 0) {
+					kind = CF::KIND_WALL;
+					raise = low[ci];
+				} else if (occ[ci] > gnd[ci] + uint16_t(CF::CODE)) {
+					kind = CF::KIND_BODY;
+					raise = uint16_t(occ[ci] - gnd[ci]);
+				}
+				_Contact.Kind[ci] = in ? kind : CF::KIND_GROUND;
+				_Contact.Raise[ci] = in ? raise : 0;
+			}
+		}
+		// What casts changes up to a cell round (the cliff test looks across the border).
+		CF::Occluders(_Contact, std::max(0, ch[0] - 1), std::max(0, ch[1] - 1), std::min(N - 1, ch[2]), std::min(N - 1, ch[3]));
+		int const rx0 = ch[0] * CF::TEXELS;
+		int const ry0 = ch[1] * CF::TEXELS;
+		int const rw = (ch[2] - ch[0]) * CF::TEXELS;
+		int const rh = (ch[3] - ch[1]) * CF::TEXELS;
+		bgfx::Memory const * mem = bgfx::alloc(uint32_t(rw) * uint32_t(rh) * 2u);
+		uint16_t * dst = reinterpret_cast<uint16_t *>(mem->data);
+		for (int y = 0; y < rh; ++y) {
+			for (int x = 0; x < rw; ++x) {
+				uint16_t const g = _Contact.Ground[size_t(ry0 + y) * size_t(sx) + size_t(rx0 + x)];
+				dst[size_t(y) * size_t(rw) + size_t(x)] = (g == CF::VOID_CODE) ? 0 : g;
+			}
+		}
+		bgfx::updateTexture2D(_GroundRefTex, 0, 0, uint16_t(rx0), uint16_t(ry0), uint16_t(rw), uint16_t(rh), mem);
+		// The field changes as far as the search reaches, the blur and the darkening field's own spread (the G copy).
+		int const m = std::max((CF::REACH + CF::TEXELS - 1) / CF::TEXELS + 1, ML::AO_STEPS + 2);
+		int const p0 = std::max(0, ch[0] - m);
+		int const p1 = std::max(0, ch[1] - m);
+		int const p2 = std::min(N, ch[2] + m);
+		int const p3 = std::min(N, ch[3] + m);
+		if (_ContactPend[0] >= _ContactPend[2] || _ContactPend[1] >= _ContactPend[3]) {
+			_ContactPend[0] = p0;
+			_ContactPend[1] = p1;
+			_ContactPend[2] = p2;
+			_ContactPend[3] = p3;
+		} else {
+			_ContactPend[0] = std::min(_ContactPend[0], p0);
+			_ContactPend[1] = std::min(_ContactPend[1], p1);
+			_ContactPend[2] = std::max(_ContactPend[2], p2);
+			_ContactPend[3] = std::max(_ContactPend[3], p3);
+		}
+	}
+	if (_ContactPend[0] >= _ContactPend[2] || _ContactPend[1] >= _ContactPend[3]) {
+		return;
+	}
+	int const width = _ContactPend[2] - _ContactPend[0];
+	int rows = _ContactPend[3] - _ContactPend[1];
+	if (_ContactReady) {
+		rows = std::clamp(ML::CONTACT_BAND_CELLS / std::max(width, 1), 1, rows);
+	}
+	Contact_Bake_Rows(_ContactPend[0], _ContactPend[1], _ContactPend[2] - 1, _ContactPend[1] + rows - 1);
+	if (!_ContactReady) {
+		DebugString("[CONTACT] whole field baked: cells %d,%d..%d,%d, frame %d\n", _ContactPend[0], _ContactPend[1], _ContactPend[2], _ContactPend[1] + rows, frame);
+	}
+	_ContactPend[1] += rows;
+	_ContactReady = true;
+}
+
+
+/// ContactDebug's texture for the terrain pass's stage 6 (1 the ground reference, else the field).
+static bgfx::TextureHandle Contact_Stage_Texture(int debug)
+{
+	return (debug == 1) ? _GroundRefTex : _ContactTex;
+}
+
 /// Storm level and grass phase, stepped over game frames (both hold still while the game is paused).
 static void Ground_Step(GpuTerrainView const & view)
 {
@@ -2908,12 +3273,33 @@ static bool Is_Crystal_Cliff(IsometricTileTypeClass const * tile)
 }
 
 
+/// Is tile set `tile` one of the paved tile sets (tile index or subtile independent of dirt/ground markings)?
+static bool Is_Paved_Set(IsometricTileTypeClass const * tile)
+{
+	if (tile == nullptr) {
+		return false;
+	}
+	int const sb = tile->TileSetBaseID;
+	auto in_set = [sb](IsometricTileType t) { return t != ISOTILE_INVALID && sb == int(t); };
+	return in_set(IsometricTileTypeClass::PaveTile)
+		|| in_set(IsometricTileTypeClass::MiscPaveTile)
+		|| in_set(IsometricTileTypeClass::PavedRoads)
+		|| in_set(IsometricTileTypeClass::PavedRoadEnds)
+		|| in_set(IsometricTileTypeClass::PavedRoadSlopes)
+		|| in_set(IsometricTileTypeClass::Medians);
+}
+
+
 /// The ground class of a tile (gputerrain.h GpuGroundClassId) from its tile set and land type.
 static int Ground_Class(IsometricTileTypeClass const * tile, int subtile, bool snow, int tile_index)
 {
 	int const keyed = Ground_Class_Keyed(tile, subtile, snow, tile_index);
 	if (keyed != GROUND_NONE || tile == nullptr) {
 		return keyed;
+	}
+	// Paved tile sets keep LAND_ROUGH / LAND_CLEAR subtiles on shoulders/ends without bare dirt micro-grain.
+	if (Is_Paved_Set(tile)) {
+		return GROUND_NONE;
 	}
 	// Any other set of open ground that no key names (the "Clear" snow patches, ramp edge fixups, blank and obsolete height
 	// pieces, and the like) is ground like the rest: it takes the class of its land type, so the ground effects (tint,
@@ -2932,17 +3318,20 @@ static int Ground_Class(IsometricTileTypeClass const * tile, int subtile, bool s
 
 
 /// The grass blade uniform block (layout in fs_gputerrain.sc u_grass). Reduced flashes keep the sheen but stop the pixel sway.
-static void Grass_Fill_Params(float * out16)
+static void Grass_Fill_Params(float * out28)
 {
 	using GL = GpuGroundLook;
 	bool const calm = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
-	float const p[16] = {
+	float const p[28] = {
 		GL::BLADE_SWAY_PX, GL::BLADE_SWAY_VARY, GL::BLADE_STORM_SWAY, calm ? 1.0f : 0.0f,
 		GL::BLADE_SHEEN, GL::BLADE_SHEEN_LO, GL::BLADE_SHEEN_HI, GL::BLADE_SHEEN_NIGHT,
 		GL::BLADE_DEPTH, GL::BLADE_DEPTH_MAX, GL::BLADE_CREST, 0.0f,
-		GL::BLADE_WET_DARKEN, GL::BLADE_WET_SATURATE, GL::BLADE_WET_SHEEN, GL::BLADE_WET_SWAY
+		GL::BLADE_WET_DARKEN, GL::BLADE_WET_SATURATE, GL::BLADE_WET_SHEEN, GL::BLADE_WET_SWAY,
+		Options.GrassBlades ? GL::CLUMP_SIZE : 0.0f, GL::CLUMP_OUTWARD, GL::CLUMP_OWN, GL::CLUMP_WIND,
+		GL::CLUMP_LIGHT, GL::CLUMP_GAP, GL::CLUMP_PHASE, GL::CLUMP_STORM,
+		GL::CLUMP_DRY_SHARE, GL::CLUMP_DRY, GL::CLUMP_WILT, GL::CLUMP_BACKLIT
 	};
-	std::memcpy(out16, p, sizeof(p));
+	std::memcpy(out28, p, sizeof(p));
 }
 
 
@@ -3060,9 +3449,14 @@ static bool Kind_Surface(TileKind * kind, TerrainBand * band, IsometricTileTypeC
 	IsometricTileType const dirt_slopes = IsometricTileTypeClass::DirtRoadSlopes;
 	bool const dirt = cc.Is_Tile_Dirt_Road()
 		|| (dirt_slopes != ISOTILE_INVALID && cc.ITType >= dirt_slopes && cc.ITType < dirt_slopes + 8);
+	int const sb = tile->TileSetBaseID;
+	auto in_set = [sb](IsometricTileType t) { return t != ISOTILE_INVALID && sb == int(t); };
+	bool const bridge_road = (in_set(IsometricTileTypeClass::BridgeSet) || in_set(IsometricTileTypeClass::TrainBridgeSet))
+		&& (tile->Land_Type(subtile) == LAND_ROAD);
 	paved = (tile->Land_Type(subtile) == LAND_ROAD && !dirt)
-		|| (IsometricTileTypeClass::PaveTile != ISOTILE_INVALID && cc.Is_Tile_Pavement())
-		|| (IsometricTileTypeClass::MiscPaveTile != ISOTILE_INVALID && cc.Is_Tile_Misc_Pavement());
+		|| Is_Paved_Set(tile)
+		|| in_set(IsometricTileTypeClass::ClearToPaveLat)
+		|| bridge_road;
 	fall = Water_Is_Fall_Tile(cc);
 	shore_cand = Water_Shore_Candidate(cc, land, (land != LAND_WATER) && fall)
 		|| (land == LAND_ROCK && Water_Foot_Piece_Tile(cc));
@@ -4509,6 +4903,63 @@ static int _CellLightConstIntensity = 0x10000;
 static uint16_t _CellLightConstTint[3] = { 0, 0, 0 };
 static uint16_t _CellLightUnitTint[3] = { 0, 0, 0 };
 
+
+/*
+ * u_wdepth (fs_gputerrain.sc): x on, y the bed's reach in cells, z strength, w the depth range in cells; then the bed's
+ * colour (wet sand, paler in the desert, dark gravel on snow) and the share rain takes away.
+ */
+static void Water_Depth_Params(bool on, float * out8)
+{
+	float bed[3] = { GpuWaterLook::BED_SAND[0], GpuWaterLook::BED_SAND[1], GpuWaterLook::BED_SAND[2] };
+	if (Scen != nullptr && Scen->Theater == THEATER_SNOW) {
+		std::memcpy(bed, GpuWaterLook::BED_GRAVEL, sizeof(bed));
+	} else if (IonStormClass::Render_Env() == Atmosphere::ENV_DESERT) {
+		std::memcpy(bed, GpuWaterLook::BED_DESERT, sizeof(bed));
+	}
+	float const p[8] = {
+		on ? 1.0f : 0.0f, GpuWaterLook::BED_REACH, std::clamp(Options.WaterDepthStrength, 0.0f, 1.0f), WaterDepthField::RANGE,
+		bed[0], bed[1], bed[2], std::clamp(_PaveRain, 0.0f, 1.0f) * GpuWaterLook::BED_RAIN
+	};
+	std::memcpy(out8, p, sizeof(p));
+}
+
+
+// The cell height and fine depth atlas (s_cellHeight): made by whichever of the two needs it first.
+static bool Cell_Height_Atlas_Ensure(void)
+{
+	if (!bgfx::isValid(_CellHeightTex)) {
+		_CellHeightTex = bgfx::createTexture2D(uint16_t(WD_FN), uint16_t(FIELD_N + WD_FN), false, 1, bgfx::TextureFormat::R8,
+			BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+		_DepthFineReady = false;
+		if (_DepthFine.size() == size_t(WD_FN) * size_t(WD_FN)) {
+			_DepthUploadRow0 = 0;
+			_DepthUploadRow1 = WD_FN - 1;
+		}
+		_CellLightAll = true;
+	}
+	return bgfx::isValid(_CellHeightTex);
+}
+
+
+// Uploads the rows of the fine depth that changed; true when the atlas holds a current field.
+static bool Water_Depth_Upload(void)
+{
+	if (_DepthFine.size() != size_t(WD_FN) * size_t(WD_FN) || !Cell_Height_Atlas_Ensure()) {
+		return false;
+	}
+	if (_DepthUploadRow0 <= _DepthUploadRow1) {
+		int const r0 = std::clamp(_DepthUploadRow0, 0, WD_FN - 1);
+		int const r1 = std::clamp(_DepthUploadRow1, r0, WD_FN - 1);
+		bgfx::updateTexture2D(_CellHeightTex, 0, 0, 0, uint16_t(FIELD_N + r0), uint16_t(WD_FN), uint16_t(r1 - r0 + 1),
+			bgfx::copy(_DepthFine.data() + size_t(r0) * size_t(WD_FN), uint32_t(size_t(r1 - r0 + 1) * size_t(WD_FN))));
+		_DepthUploadRow0 = 0;
+		_DepthUploadRow1 = -1;
+		_DepthFineReady = true;
+	}
+	return _DepthFineReady;
+}
+
+
 static uint16_t Half_From_Float(float value)
 {
 	if (!(value > 0.0f)) {
@@ -4630,12 +5081,7 @@ static void Cell_Light_Begin(int frame_number)
 			BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 		_CellLightAll = true;
 	}
-	if (!bgfx::isValid(_CellHeightTex)) {
-		_CellHeightTex = bgfx::createTexture2D(uint16_t(FIELD_N), uint16_t(FIELD_N), false, 1, bgfx::TextureFormat::R8,
-			BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-		_CellLightAll = true;
-	}
-	if (!bgfx::isValid(_CellLightTex) || !bgfx::isValid(_CellHeightTex)) {
+	if (!Cell_Height_Atlas_Ensure() || !bgfx::isValid(_CellLightTex)) {
 		return;
 	}
 	LightConvertClass const * base = TileDrawers[0];
@@ -4893,13 +5339,23 @@ static void Precompute_Shore_Diamond(uint8_t const * idx_z, uint8_t * out_below,
 	}
 }
 
+/// Is tile index `tile` one of the four paved road ends (IsometricTileTypeClass::PavedRoadEnds)? Their extra images
+/// are the rounded end of the road, lying on the ground beside the diamond (Ensure_Tile_In_Atlas flat_extra).
+static bool Paved_Road_End_Tile(int tile)
+{
+	int const first = int(IsometricTileTypeClass::PavedRoadEnds);
+	return first != int(ISOTILE_INVALID) && tile >= first && tile < first + PAVED_ROAD_ENDS_COUNT;
+}
+
 /// <summary>
 /// Places a tile's diamond (is_extra false) or extra image in the tile atlas, uploading it the
 /// first time it is seen. Z bytes go in the same texels (G channel). The extra image is depth
 /// tested exactly when the diamond is: Draw_Tile clears use_z for a record without Z data and
-/// the extra image inherits it.
+/// the extra image inherits it. flat_extra (a paved road end's, Paved_Road_End_Tile) lays the extra
+/// image's depth on the ground (GpuTerrain_Flatten_Extra_Z); the record's tile decides it, so the
+/// cached entry is the same whichever call places it.
 /// </summary>
-static bool Ensure_Tile_In_Atlas(bool is_extra, IsoTileRecord const * record, TileCacheEntry & out_entry, TerrainBand * band = nullptr, uint8_t shore_pre = 0, int set_height = TILE_H)
+static bool Ensure_Tile_In_Atlas(bool is_extra, IsoTileRecord const * record, TileCacheEntry & out_entry, TerrainBand * band = nullptr, uint8_t shore_pre = 0, int set_height = TILE_H, bool flat_extra = false)
 {
 	if (record == nullptr) {
 		return false;
@@ -4987,6 +5443,9 @@ static bool Ensure_Tile_In_Atlas(bool is_extra, IsoTileRecord const * record, Ti
 			}
 		}
 		GpuTerrain_Unpack_Extra_Index_Z(base + record->ExtraOffset, zsrc, w, h, _UploadScratch.data());
+		if (flat_extra && zsrc != nullptr) {
+			GpuTerrain_Flatten_Extra_Z(_UploadScratch.data(), w, h, record->ExtraY - record->Y, set_height);
+		}
 	}
 
 	// A snow water piece's image takes its mask classes in the rows below it (watermask.h; the terrain shader reads them there),
@@ -6527,6 +6986,13 @@ int Recover_Plain_Channel(uint16_t const * table, int levels, int const * intens
 
 } // namespace
 
+/// The shade the GPU ground gives a cell (0 .. 254, 127 daylight), from the cell light set up for the last frame.
+/// Render-only: the light pass's alpha-image lights read it at their lamp (tactical.cpp).
+int GpuTerrain_Cell_Shade(CellClass const & cell)
+{
+	return GpuTerrain_Compute_Shade(_CellLightGpu ? Cell_Gpu_Lighting(cell) : cell.TileBrightness);
+}
+
 
 bool GpuTerrain_Cell_Is_Crystal_Cliff(CellClass const & cell)
 {
@@ -6909,6 +7375,7 @@ bool GpuTerrain_Init(void)
 	_EdgeBoxParams = bgfx::createUniform("u_edgeBox", bgfx::UniformType::Vec4);
 	_EdgeFadeParams = bgfx::createUniform("u_edgeFade", bgfx::UniformType::Vec4);
 	_WaterParams = bgfx::createUniform("u_water", bgfx::UniformType::Vec4, 16);
+	_WaterDepthParams = bgfx::createUniform("u_wdepth", bgfx::UniformType::Vec4, 2);
 	_WaterSkyParams = bgfx::createUniform("u_waterSky", bgfx::UniformType::Vec4, 4);
 	_WaterFieldSampler = bgfx::createUniform("s_waterField", bgfx::UniformType::Sampler);
 	_WaterFlowSampler = bgfx::createUniform("s_waterFlow", bgfx::UniformType::Sampler);
@@ -6920,7 +7387,8 @@ bool GpuTerrain_Init(void)
 	_GroundClassA = bgfx::createUniform("u_gclassA", bgfx::UniformType::Vec4, 16);
 	_GroundClassB = bgfx::createUniform("u_gclassB", bgfx::UniformType::Vec4, 16);
 	_IceParams = bgfx::createUniform("u_ice", bgfx::UniformType::Vec4, 3);
-	_GrassParams = bgfx::createUniform("u_grass", bgfx::UniformType::Vec4, 4);
+	_GrassParams = bgfx::createUniform("u_grass", bgfx::UniformType::Vec4, 7);
+	_GroundFilmParams = bgfx::createUniform("u_groundFilm", bgfx::UniformType::Vec4, 2);
 	_GvarParams = bgfx::createUniform("u_gvar", bgfx::UniformType::Vec4, 6);
 	_GvarClassA = bgfx::createUniform("u_gvarA", bgfx::UniformType::Vec4, 16);
 	_GvarClassB = bgfx::createUniform("u_gvarB", bgfx::UniformType::Vec4, 16);
@@ -7024,6 +7492,7 @@ bool GpuTerrain_Init(void)
 
 	DebugString("GPU terrain pass ready (%s)\n", bgfx::getRendererName(bgfx::getRendererType()));
 	GpuSprite_Init();
+	GpuGrass_Init();
 	return true;
 }
 
@@ -7093,6 +7562,7 @@ void GpuTerrain_Shutdown(void)
 	release_uniform(_EdgeBoxParams);
 	release_uniform(_EdgeFadeParams);
 	release_uniform(_WaterParams);
+	release_uniform(_WaterDepthParams);
 	release_uniform(_WaterSkyParams);
 	release_uniform(_WaterFieldSampler);
 	release_texture(_WaterFieldTex);
@@ -7127,6 +7597,7 @@ void GpuTerrain_Shutdown(void)
 	release_uniform(_GroundClassB);
 	release_uniform(_IceParams);
 	release_uniform(_GrassParams);
+	release_uniform(_GroundFilmParams);
 	release_uniform(_GvarParams);
 	release_uniform(_GvarClassA);
 	release_uniform(_GvarClassB);
@@ -7177,6 +7648,12 @@ void GpuTerrain_Shutdown(void)
 	_AoRaw.clear();
 	_AoField.clear();
 	_AoReady = false;
+	release_texture(_ContactTex);
+	release_texture(_GroundRefTex);
+	_Contact = ContactField::Field();
+	_ContactPend[0] = 0;
+	_ContactPend[2] = 0;
+	_ContactReady = false;
 	_TibBits.clear();
 	_TibField.clear();
 	_VarField.clear();
@@ -7186,6 +7663,7 @@ void GpuTerrain_Shutdown(void)
 	_TibDirty = true;
 	_TibUpload = false;
 	_GroundOn = false;
+	_FilmDew = _FilmDust = 0.0f;
 	_GeomRelief = false;
 
 	_TileCache[0].clear();
@@ -7210,6 +7688,7 @@ void GpuTerrain_Shutdown(void)
 	_GpuLightReadback.clear();
 
 	_CompareState = CompareState::Idle;
+	GpuGrass_Shutdown();
 	_Available = false;
 }
 
@@ -7400,6 +7879,39 @@ void GpuTerrain_Sea_Params(float * out16)
 		p[36], p[37], 0.0f, 0.0f
 	};
 	std::memcpy(out16, q, sizeof(q));
+}
+
+
+float GpuTerrain_Water_Depth_At(int lepton_x, int lepton_y)
+{
+	size_t const count = size_t(WD_FN) * size_t(WD_FN);
+	if (!_WaterOn || !Options.WaterDepth || _DepthFine.size() != count || _DepthWater.size() != count) {
+		return -1.0f;
+	}
+	float const cx = float(lepton_x) / float(CELL_LEPTON_W);
+	float const cy = float(lepton_y) / float(CELL_LEPTON_H);
+	int const tx = std::clamp(int(std::floor(cx * float(WaterDepthField::SUB))), 0, WD_FN - 1);
+	int const ty = std::clamp(int(std::floor(cy * float(WaterDepthField::SUB))), 0, WD_FN - 1);
+	if (_DepthWater[size_t(tx) + size_t(ty) * size_t(WD_FN)] == 0) {
+		return 0.0f;
+	}
+	return WaterDepthField::Sample(_DepthFine.data(), FIELD_N, cx, cy);
+}
+
+
+/*
+ * [Debug] WaterDepthAB=<frames> (a hidden cost probe, 0 off): turns the water depth on and off every that many game frames,
+ * so a profiled run times both halves under the same GPU load (FRAMEPROF.TXT rows split by frame). Render-only.
+ */
+static void Water_Depth_Bench_Flip(void)
+{
+	static int every = -1;
+	if (every < 0) {
+		every = std::clamp(ConfigINI.Get_Int("Debug", "WaterDepthAB", 0), 0, 100000);
+	}
+	if (every > 0) {
+		Options.WaterDepth = ((Frame / every) & 1) == 0;
+	}
 }
 
 
@@ -7847,14 +8359,28 @@ int GpuTerrain_Ground_Class_At(int cell_x, int cell_y)
 }
 
 
+bool GpuTerrain_Roof_Fields_On(void)
+{
+	return _CellLightOn && _ColourMode == 1 && bgfx::isValid(_CellLightTex) && bgfx::isValid(_CellHeightTex)
+		&& TileDrawers.Count() > 0 && TileDrawers[0] != nullptr;
+}
+
+
+LightConvertClass * GpuTerrain_Roof_Base_Drawer(void)
+{
+	return GpuTerrain_Roof_Fields_On() ? TileDrawers[0] : nullptr;
+}
+
+
 /// <summary>
-/// Draws the old face of a collapsing cliff (cliffcollapse.h): each cell of it again at its old place, once per slab,
-/// shifted by the slab's offset, with the slab number and timeline code in the flags for fs_gputerrain.sc. They come
-/// after every tile, with the depth test, so the new ground shows beneath and units keep their place in front and behind.
+/// Draws the old face of a collapsing cliff and the old or heaving surface of ground that sank or rose (cliffcollapse.h):
+/// each cell of it again at its old place, once per slab, shifted by the slab's offset, with the slab number and timeline
+/// code in the flags for fs_gputerrain.sc. They come after every tile, with the depth test, so the new ground shows beneath
+/// and units keep their place in front and behind.
 /// </summary>
 static void Emit_Cliff_Ghosts(GpuTerrainView const & view)
 {
-	static CliffFX::GhostPiece pieces[CliffMath::Look::MAX_GHOST_PIECES * 4];
+	static CliffFX::GhostPiece pieces[CliffMath::Look::MAX_GHOST_PIECES * 8];
 	int const count = CliffFX::Ghost_Pieces(pieces, int(sizeof(pieces) / sizeof(pieces[0])));
 	for (int i = 0; i < count; ++i) {
 		CliffFX::GhostPiece const & gp = pieces[i];
@@ -7903,14 +8429,14 @@ static void Emit_Cliff_Ghosts(GpuTerrainView const & view)
 		bool const use_z = record->IsHasZData != 0;
 		float const ramp_flags = TERRAIN_FLAG_RAMP * float(std::clamp(int(record->RampType), 0, 20));
 		float const edge_flags = TERRAIN_FLAG_LIFT * float(std::clamp(gp.Height, 0, 30))
-			+ ((Map.In_Local_Radar(cell, true) || Map.In_Local_Radar(cell, false)) ? TERRAIN_FLAG_OWNER_INSIDE : 0.0f);
+			+ (Map.In_Local_Radar(cell, true) ? TERRAIN_FLAG_OWNER_INSIDE : 0.0f);
 		int const fx = std::clamp(int(cell.X), 0, FIELD_N - 1);
 		int const fy = std::clamp(int(cell.Y), 0, FIELD_N - 1);
 		float const cell_code = 64.0f * float(fx + fy * FIELD_N);
 		TileCacheEntry dentry;
 		bool const have_diamond = Ensure_Tile_In_Atlas(false, record, dentry);
 		TileCacheEntry eentry;
-		bool const have_extra = record->IsHasExtraData && Ensure_Tile_In_Atlas(true, record, eentry, nullptr, 0, set->Pixel_Height());
+		bool const have_extra = record->IsHasExtraData && Ensure_Tile_In_Atlas(true, record, eentry, nullptr, 0, set->Pixel_Height(), Paved_Road_End_Tile(gp.ITType));
 		for (int k = 0; k < CliffMath::Look::SLABS; ++k) {
 			float const ghost = CliffMath::Ghost_Flag(k, gp.Q[k]);
 			float const slab_depth = std::max(0.0f, float(GpuTerrain_Compute_Base_Depth(drawpoint.Y + gp.Dy[k], set->Pixel_Height(), gp.Height)) - CliffMath::Look::DEPTH_BIAS);
@@ -8132,9 +8658,15 @@ static void Terrain_Walk(TerrainWalk const & walk, int ycount);
 static void Terrain_Prepare_Finish(GpuTerrainView const & view, bool world_view, bool compare_frame, bool targets_ok, bool tile_atlas_was_full);
 
 
+float GpuTerrain_Pave_Wet(void)
+{
+	return _PaveWet;
+}
+
 void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view)
 {
 	FrameProf::Scope prof_prep(FrameProf::S_Terrain_Prep);
+	Water_Depth_Bench_Flip();
 	/*
 	 * With the world view on, every frame is drawn. Otherwise only the frames a compare will
 	 * read are drawn, so a compare run plays at normal speed with one heavy frame per interval
@@ -8193,6 +8725,8 @@ void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view)
 	}
 	// Ground shading: on with the water treatment, in true colour only (a parity frame is left as it was).
 	_GroundOn = _WaterOn && _ColourMode == 1;
+	_FilmDew = (_GroundOn && view.FilmDew >= GpuSurfaceLook::MIN_STATE) ? std::min(view.FilmDew, 1.0f) : 0.0f;
+	_FilmDust = (_GroundOn && view.FilmDust >= GpuSurfaceLook::MIN_STATE) ? std::min(view.FilmDust, 1.0f) : 0.0f;
 	_GeomRelief = _GroundOn && bgfx::isValid(_FbWorldGeom);
 	_LatOn = _GroundOn && Options.BlendGround;
 	Lat_Gen_Refresh(view.SnowTheatre);
@@ -8212,6 +8746,9 @@ void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view)
 		FrameProf::Scope prof_field(FrameProf::S_Field_Update);
 		Tib_Update_Field(view.FrameNumber);
 		Ao_Update_Field();		// Ambient darkening in tight places (docs/gpu_material_maps.md 5a).
+		if (Options.ContactShadows > 0 || Viewdiag_Contact_Debug() > 0) {
+			Contact_Update_Field(view.FrameNumber);
+		}
 	}
 	Pool_Update(view);
 	_PuddleCellsInView = 0;
@@ -8795,7 +9332,7 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 							int const ex = record->ExtraX - record->X + drawpoint.X;
 							int const ey = record->ExtraY - record->Y + drawpoint.Y;
 							TileCacheEntry eentry;
-							if (Ensure_Tile_In_Atlas(true, record, eentry, band, 0, set->Pixel_Height())) {
+							if (Ensure_Tile_In_Atlas(true, record, eentry, band, 0, set->Pixel_Height(), Paved_Road_End_Tile(int(cellptr->ITType)))) {
 								bool const bridge_piece = (IsometricTileTypeClass::BridgeSet != ISOTILE_INVALID && cellptr->Is_Tile_Bridge())
 									|| (IsometricTileTypeClass::TrainBridgeSet != ISOTILE_INVALID && cellptr->Is_Tile_Train_Bridge());
 								if (bridge_piece) {
@@ -9001,11 +9538,12 @@ static void Terrain_Prepare_Finish(GpuTerrainView const & view, bool world_view,
 	/*
 	 * Alpha shapes, as AlphaShapeClass::Draw_All: DrawRect (refreshed by Update_Draw_Rect in
 	 * the CPU's shroud pass earlier this frame) less the view origin, frame 0's rect inside it,
-	 * every pixel of that rect multiplied in.
+	 * every pixel of that rect multiplied in. A brightening image the light pass draws as light
+	 * (Gpu_Alpha_Image_Is_Light, tactical.cpp) is left out.
 	 */
 	for (int i = 0; i < AlphaShapes.Count(); ++i) {
 		AlphaShapeClass const * ashp = AlphaShapes[i];
-		if (ashp == nullptr || ashp->IsToDelete) {
+		if (ashp == nullptr || ashp->IsToDelete || Gpu_Alpha_Image_Is_Light(ashp)) {
 			continue;
 		}
 		ShapeSet const * shape = ashp->ImageData;
@@ -9235,9 +9773,65 @@ void GpuTerrain_End_Recording(void)
 	if (Shadow_Pass_Wanted() && _SubmitPending && _CurrentView.TactW > 0 && _CurrentView.TactH > 0) {
 		GpuSprite_Set_True_Colour(_ColourMode == 1);
 		GpuSprite_Bake(_CurrentView.TactW, _CurrentView.TactH);
+		// The grass blades take this frame's diamonds, cells and trails now, while the game state they show is current.
+		static_assert(sizeof(TerrainInstance) == 12 * sizeof(float), "gpugrass.cpp reads terrain instances as 12 floats");
+		GpuGrass_Prepare(reinterpret_cast<float const *>(_TerrainInstances.data()), uint32_t(_TerrainInstances.size()),
+			_GroundOn && Options.GrassBlades && !_PreparedCompareFrame && !_CurrentView.SnowTheatre);
 	}
 	GpuSprite_End_Recording();
 }
+
+/*
+ * Tunnel roofs (gpusprite.h GpuSprite_Set_Roof_Fields, fs_gpusprite.sc u_spriteRoof): the fields and look values the
+ * terrain pass of this frame reads, so a roof's ground band takes the same light and ground terms as the plateau.
+ */
+static void Roof_Fields_Hand_Over(void)
+{
+	bool const on = GpuTerrain_Roof_Fields_On();
+	if (!on) {
+		GpuSprite_Set_Roof_Fields(false, bgfx::kInvalidHandle, bgfx::kInvalidHandle, bgfx::kInvalidHandle, bgfx::kInvalidHandle, nullptr, nullptr);
+		return;
+	}
+	bool const tib_ok = _GroundOn && bgfx::isValid(_TibFieldTex);
+	bool const ao_ok = _GroundOn && _AoReady && bgfx::isValid(_AoFieldTex);
+	float ground[56];
+	float class_a[64];
+	float class_b[64];
+	Ground_Fill_Params(ground, class_a, class_b, tib_ok, false);
+	float gvar[24];
+	float gvar_a[64];
+	float gvar_b[64];
+	float gvar_c[64];
+	Gvar_Fill_Params(gvar, gvar_a, gvar_b, gvar_c, _GvarOn && bgfx::isValid(_GvarDetailTex), tib_ok);
+	float const tint_mid = (_LatTuneCount > 9) ? _LatTune[9] : GpuGroundLook::BLEND_TINT_MID;
+	bool const snow = Scen != nullptr && Scen->Theater == THEATER_SNOW;
+	// Dew and dust on open ground (u_groundFilm), as the terrain pass gives the plateau.
+	float const dust_luma = 0.299f * GpuSurfaceLook::DUST_R + 0.587f * GpuSurfaceLook::DUST_G + 0.114f * GpuSurfaceLook::DUST_B;
+	float const film_lift = GpuGroundLook::FILM_DUST_LIFT / dust_luma;
+	float const params[GPU_ROOF_PARAMS * 4] = {
+		1.0f, 1.0f / float(FIELD_N), float(_CellLightMidRow), float(TunnelRoofGpu_Debug()),
+		float(_WaterTacX - _GvarCornerX), float(_WaterTacY - _GvarCornerY), float(LEVEL_PIXEL_H_1), snow ? 1.0f : 0.0f,
+		ground[36], ground[37], ground[38], ground[39],
+		ground[0], _LatDraw ? 1.0f : 0.0f, tint_mid, ground[46],
+		ground[44], ground[45], ground[7], gvar[0],
+		ground[48], ground[49], ground[50], gvar[15],
+		gvar[16], gvar[17], gvar[18], gvar[19],
+		gvar[20], gvar[13], 1.0f, 0.0f,
+		gvar[4], gvar[5], ao_ok ? 1.0f : 0.0f, GpuMaterialLook::AO_MAX,
+		GpuMaterialLook::AO_HI, 0.0f, float(_LatDebug), float(Viewdiag_Edge_Debug()),
+		float(_WaterTacX), float(_WaterTacY), 0.0f, 0.0f,
+		0.0f, 0.0f, 0.0f, 0.0f,
+		snow ? 0.0f : _FilmDew, GpuGroundLook::FILM_DEW_DARKEN, GpuGroundLook::FILM_DEW_SATURATE, snow ? 0.0f : _FilmDust,
+		GpuSurfaceLook::DUST_R * film_lift, GpuSurfaceLook::DUST_G * film_lift, GpuSurfaceLook::DUST_B * film_lift, GpuGroundLook::FILM_DUST_SHARE
+	};
+	float classes[GPU_ROOF_CLASSES * 4] = {};
+	for (int i = 0; i < GPU_ROOF_CLASSES; ++i) {
+		classes[i * 4 + 0] = class_a[i * 4 + 3];
+	}
+	GpuSprite_Set_Roof_Fields(true, _CellLightTex.idx, _CellHeightTex.idx, ao_ok ? _AoFieldTex.idx : bgfx::kInvalidHandle,
+		tib_ok ? _TibFieldTex.idx : bgfx::kInvalidHandle, params, classes);
+}
+
 
 void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t view_objects, uint16_t view_readback)
 {
@@ -9400,8 +9994,14 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 		float ground_class_b[64];
 		Ground_Fill_Params(ground_params, ground_class_a, ground_class_b, tib_ok, field_ok && _GroundOn);
 		using GL = GpuGroundLook;
-		float grass_params[16];
+		float grass_params[28];
 		Grass_Fill_Params(grass_params);
+		float const dust_luma = 0.299f * GpuSurfaceLook::DUST_R + 0.587f * GpuSurfaceLook::DUST_G + 0.114f * GpuSurfaceLook::DUST_B;
+		float const film_lift = GL::FILM_DUST_LIFT / dust_luma;
+		float const film_params[8] = {
+			_FilmDew, GL::FILM_DEW_DARKEN, GL::FILM_DEW_SATURATE, _FilmDust,
+			GpuSurfaceLook::DUST_R * film_lift, GpuSurfaceLook::DUST_G * film_lift, GpuSurfaceLook::DUST_B * film_lift, GL::FILM_DUST_SHARE
+		};
 		float gvar_params[24];
 		float gvar_a[64];
 		float gvar_b[64];
@@ -9422,11 +10022,22 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 		 * u_ramp[21]: corner heights (levels) of each ramp type, map corners (0,0) (1,0) (1,1) (0,1).
 		 */
 		namespace ML = GpuMaterialLook;
-		bool const ao_ok = _GroundOn && _AoReady && bgfx::isValid(_AoFieldTex);
+		// Contact darkening in place of it (Contact_Update_Field): [0].w 2, or 3 to 6 for ContactDebug 1 to 4.
+		int const contact_debug = Viewdiag_Contact_Debug();
+		bool const contact_ok = _GroundOn && (Options.ContactShadows > 0 || contact_debug > 0) && _ContactReady && bgfx::isValid(_ContactTex);
+		bool const ao_ok = contact_ok || (_GroundOn && _AoReady && bgfx::isValid(_AoFieldTex));
+		bool const depth_ok = _WaterOn && field_ok && true_colour && Options.WaterDepth && Water_Depth_Upload();
+		float wdepth_params[8];
+		Water_Depth_Params(depth_ok, wdepth_params);
 		float mat_ground[8] = {
 			bgfx::isValid(_FbWorldGeom) ? 1.0f : 0.0f, ML::GROUND_RELIEF * Dev_Look(DEVLOOK_RELIEF), ML::LEVEL_PER_CELL, ao_ok ? 1.0f : 0.0f,
 			ML::AO_MAX, ML::AO_HI, _GeomRelief ? ML::PAVE_RELIEF : 0.0f, 0.0f
 		};
+		if (contact_ok) {
+			mat_ground[3] = 2.0f + float(contact_debug);
+			mat_ground[4] = Contact_Strength();
+			mat_ground[5] = ML::CONTACT_HI;
+		}
 		/*
 		 * Cell light field (Cell_Light_Begin): x on, y the base table's row with a level scale of
 		 * one, z 1 / field size. Off: each tile is drawn through its own drawer's table, as before.
@@ -9510,7 +10121,8 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 			bgfx::setUniform(_GroundClassA, ground_class_a, 16);
 			bgfx::setUniform(_GroundClassB, ground_class_b, 16);
 			bgfx::setUniform(_IceParams, ice_params, 3);
-			bgfx::setUniform(_GrassParams, grass_params, 4);
+			bgfx::setUniform(_GrassParams, grass_params, 7);
+			bgfx::setUniform(_GroundFilmParams, film_params, 2);
 			bgfx::setUniform(_GvarParams, gvar_params, 6);
 			bgfx::setUniform(_GvarClassA, gvar_a, 16);
 			bgfx::setUniform(_GvarClassB, gvar_b, 16);
@@ -9541,13 +10153,14 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 			bgfx::setUniform(_MatGroundParams, mat_ground, 2);
 			bgfx::setUniform(_RampParams, ramp_params, 21);
 			if (ao_ok) {
-				bgfx::setTexture(6, _AoFieldSampler, _AoFieldTex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+				bgfx::setTexture(6, _AoFieldSampler, contact_ok ? Contact_Stage_Texture(contact_debug) : _AoFieldTex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 			} else {
 				bgfx::setTexture(6, _AoFieldSampler, _TileAtlas, point_clamp);	// Bound but unread (darkening off).
 			}
 			bgfx::setUniform(_CellLightParams, cell_light_params);
 			bgfx::setTexture(8, _CellLightSampler, cell_light_ok ? _CellLightTex : _TileAtlas, point_clamp);
-			bgfx::setTexture(9, _CellHeightSampler, cell_light_ok ? _CellHeightTex : _TileAtlas, point_clamp);
+			bgfx::setTexture(9, _CellHeightSampler, (cell_light_ok || depth_ok) ? _CellHeightTex : _TileAtlas, point_clamp);
+			bgfx::setUniform(_WaterDepthParams, wdepth_params, 2);
 			bgfx::setUniform(_LatParams, lat_params, 6);
 			bgfx::setUniform(_LatFringeParams, _LatFringe, 10);
 			bgfx::setUniform(_SunShadowParams, sun_params, 4);
@@ -9581,11 +10194,34 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 			}
 			bgfx::submit(view_world, terrain_prog);
 		}
+
+		// 2b. Grass blades (gpugrass.h): first in the object view, so every sprite is drawn over them by depth.
+		if (true_colour && ground_params[6] > 0.5f && ground_params[7] > 0.5f) {
+			GpuGrassFrame gf;
+			gf.View = view_objects;
+			gf.Proj = proj;
+			gf.TactW = _CurrentView.TactW;
+			gf.TactH = _CurrentView.TactH;
+			gf.TacX = water_params[1];
+			gf.TacY = water_params[2];
+			gf.Ground = ground_params;
+			gf.Grass = grass_params;
+			gf.ColourRow = (_CellLightMidRow > 0) ? float(_CellLightMidRow) : 32.0f;
+			gf.TileAtlas = _TileAtlas.idx;
+			gf.PaletteLut = _PaletteLutTcTex.idx;
+			gf.GroundField = tib_ok ? _TibFieldTex.idx : UINT16_MAX;
+			gf.AtlasInvW = lut_params[2];
+			gf.AtlasInvH = lut_params[3];
+			gf.LutInvW = lut_params[0];
+			gf.LutInvH = lut_params[1];
+			GpuGrass_Submit(gf);
+		}
 	}
 
 	// 3. Sprites recorded from the CPU's Draw_Shape calls, over the terrain, in their own view,
 	// in the same colour mode as the terrain of this frame.
 	GpuSprite_Set_True_Colour(_ColourMode == 1);
+	Roof_Fields_Hand_Over();
 	GpuSprite_Submit(view_objects, view_readback, _FbWorld.idx, _RtWorldColor.idx, _RtLight.idx, _BandRemapTex.idx, _CurrentView.TactW, _CurrentView.TactH, proj);
 
 	// With the world view on, this frame is what the presenter shows (bgfxbackend.cpp).
@@ -9773,6 +10409,11 @@ void GpuTerrain_Prepare_Tactical(GpuTerrainView const &)
 {
 }
 
+float GpuTerrain_Pave_Wet(void)
+{
+	return 0.0f;
+}
+
 void GpuTerrain_Set_Sun_Shadow(SunShadow::State const &)
 {
 }
@@ -9911,6 +10552,16 @@ bool GpuTerrain_Ground_Depth(int, int, int, int, int *)
 int GpuTerrain_Ground_Class_At(int, int)
 {
 	return 0;
+}
+
+bool GpuTerrain_Roof_Fields_On(void)
+{
+	return false;
+}
+
+LightConvertClass * GpuTerrain_Roof_Base_Drawer(void)
+{
+	return nullptr;
 }
 
 bool GpuTerrain_True_Colour_Frame(void)

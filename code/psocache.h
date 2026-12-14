@@ -24,6 +24,10 @@ public:
 	static constexpr uint32_t DEFAULT_MAX_ENTRIES = 512u;
 	static constexpr uint64_t DEFAULT_MAX_BYTES = 64ull * 1024ull * 1024ull;
 
+	// Other scope folders under the root that Initialize keeps (the most recently written), so a
+	// switch of renderer or GPU keeps its cache; older builds' folders are deleted.
+	static constexpr uint32_t KEPT_OTHER_SCOPES = 1u;
+
 	bool Initialize(
 		std::string const & root_dir,
 		std::string const & scope_key,

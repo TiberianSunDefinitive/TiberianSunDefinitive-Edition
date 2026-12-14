@@ -503,4 +503,41 @@ namespace HordeWave
 	{
 		return(cap > 0 && level >= cap);
 	}
+
+	/*
+	 * Continuous play: what is left of the earlier levels joins the new level's queue. Each earlier
+	 * kind adds its count to the new kind of the same type, or takes a free slot; with no slot left
+	 * it goes to kind 0. remap[k] is the new index of earlier kind k. Returns the count carried.
+	 */
+	inline int Carry_Queue(int * types, int * queue, int & count, int max, int const * old_types, int const * old_queue, int old_count, int * remap)
+	{
+		int carried = 0;
+		for (int k = 0; k < old_count; k++) {
+			int at = 0;
+			while (at < count && types[at] != old_types[k]) at++;
+			if (at == count) {
+				if (count < max) {
+					types[count] = old_types[k];
+					queue[count] = 0;
+					count++;
+				} else {
+					at = 0;
+				}
+			}
+			if (count == 0) {
+				remap[k] = 0;
+				continue;
+			}
+			remap[k] = at;
+			queue[at] += old_queue[k];
+			carried += old_queue[k];
+		}
+		return(carried);
+	}
+
+	/// Continuous play: when the next level starts, on its clock or sooner once the field is clear.
+	inline long long Next_Level_Ms(long long due, long long now, long long cleared_ms, bool field_clear)
+	{
+		return(field_clear ? std::min(due, now + cleared_ms) : due);
+	}
 }

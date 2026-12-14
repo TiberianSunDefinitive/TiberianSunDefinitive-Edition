@@ -23,6 +23,7 @@
 #include "crc.h"
 #include "gamemode.h"
 #include "globals.h"
+#include "hitsparks.h"
 #include "house.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -183,6 +184,7 @@ void EMPulseClass::Create(TechnoClass * source)
 											building->Do_Destruction(NULL, source, true, building->Occupy_List());
 										} else if (!building->Class->Is_Immune_To_EMP()) {
 											building->Power_Off();
+											HitSparks::Pulsed(*building, CellID.As_Coord());	// Render-only.
 											building->StunDuration = Rulesets::Is_Definitive() ? std::max(building->StunDuration, Duration) : Duration;
 											if (building->Class->IsRadar) {
 												building->House->RecalcRadar = true;
@@ -224,6 +226,7 @@ void EMPulseClass::Create(TechnoClass * source)
 												foot->Locomotion->Stop_Moving();
 											}
 											foot->StunDuration = Rulesets::Is_Definitive() ? std::max(foot->StunDuration, Duration) : Duration;
+											HitSparks::Pulsed(*foot, CellID.As_Coord());	// Render-only.
 											AnimClass * sparks = new AnimClass(Rule->EMPulseSparkles, foot->Center_Coord(), Random_Pick(0, 25));
 											if (sparks != NULL) {
 												sparks->Attach_To(foot);

@@ -47,6 +47,7 @@ bool _Taken = false;
 
 // A benchmark run of a campaign scenario (spawner-launched, so otherwise refused) turned cheats on.
 bool _Bench = false;
+bool _BenchOptions = false;
 
 struct CheatNameType {
 	int Flag;
@@ -121,13 +122,15 @@ bool Cheats::Session_Allows(void)
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		return(false);
 	}
-	return(!Spawner_Is_Active() || _Bench);
+	bool const bench_campaign = (_Bench || _BenchOptions) && Session.Type == GAME_NORMAL;
+	return(!Spawner_Is_Active() || bench_campaign);
 }
 
 
 char const * Cheats::Session_Refusal(void)
 {
-	if (Spawner_Is_Active()) {
+	bool const bench_campaign = (_Bench || _BenchOptions) && Session.Type == GAME_NORMAL;
+	if (Spawner_Is_Active() && !bench_campaign) {
 		return("NOT IN LAUNCHED GAMES");
 	}
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
@@ -157,8 +160,9 @@ void Cheats::Request_From_Options(void)
 	}
 	_Taken = true;
 
-	// The choice never reaches a session that forbids it, and skirmish options do not auto-apply in campaign.
-	if (Session_Refusal() != NULL || Session.Type == GAME_NORMAL) {
+	// The choice never reaches a session that forbids it. Options.CheatFlags applies on Frame 0
+	// for local single-player campaign (GAME_NORMAL) and local skirmish (GAME_SKIRMISH).
+	if (Session_Refusal() != NULL) {
 		Options.CheatFlags = 0;
 		return;
 	}
@@ -212,6 +216,12 @@ void Cheats::Bench_Turn_On(int flags)
 	}
 	_Bench = true;
 	Execute(PlayerPtr, flags);
+}
+
+
+void Cheats::Bench_Allow_Options(bool on)
+{
+	_BenchOptions = on;
 }
 
 

@@ -162,4 +162,36 @@ namespace ThemePlan {
 		}
 		return(NULL);
 	}
+
+	/// The playing time, in minutes, of an .AUD score from the 12 header bytes at the start of
+	/// its file (rate, packed size, unpacked size, flags, compression; little-endian). Zero when
+	/// the header cannot be read as one. The resume after a loss of focus seeks by this length.
+	inline float Aud_Header_Minutes(unsigned char const * header, std::size_t size)
+	{
+		if (header == NULL || size < 12) return(0.0f);
+		unsigned const rate = header[0] | (header[1] << 8);
+		unsigned long const unpacked = (unsigned long)header[6] | ((unsigned long)header[7] << 8)
+			| ((unsigned long)header[8] << 16) | ((unsigned long)header[9] << 24);
+		unsigned const channels = (header[10] & 1) ? 2 : 1;
+		unsigned const bytes = (header[10] & 2) ? 2 : 1;
+		if (rate < 1000 || rate > 192000 || unpacked == 0 || unpacked > 0x7FFFFFFFul) return(0.0f);
+		return(((float)unpacked / (float)(rate * channels * bytes)) / 60.0f);
+	}
+
+	/// How a score put aside part way (focus lost, low power) comes back.
+	struct SuspendedFade {
+		bool Drop;			// It does not come back: the next score or silence follows instead.
+		int Level;			// Volume (0-255) it starts at.
+		int FadeTicks;		// Ticks (1/60 s) from Level up to the score volume; 0 when it starts at that volume.
+	};
+
+	/// A score that was fading out was on its way to the next score or to silence, so it is
+	/// dropped. One that was fading in comes back at the level it had reached and finishes the
+	/// fade over the time that was left. Anything else comes back at the score volume.
+	inline SuspendedFade Suspend_Fade(bool fading_out, bool fading_in, int level, int ticks_left, int volume)
+	{
+		if (fading_out) return(SuspendedFade{true, 0, 0});
+		if (fading_in && ticks_left > 0 && level < volume) return(SuspendedFade{false, level < 0 ? 0 : level, ticks_left});
+		return(SuspendedFade{false, volume, 0});
+	}
 }

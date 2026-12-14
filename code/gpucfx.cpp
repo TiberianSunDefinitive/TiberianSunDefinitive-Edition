@@ -57,6 +57,7 @@ bool _Tried = false;
 std::vector<CfxVertex> _Verts[GPU_CFX_LISTS];
 std::vector<uint8_t> _Blends[GPU_CFX_LISTS];
 int _Quads = 0;
+int _BenchBudget = GPU_CFX_MAX_QUADS;		// [Benchmark] CfxBudget (viewdiag.h); the full budget in play.
 int _Dropped = 0;
 
 #if defined(OPENTS_GPU_SHADERS_AVAILABLE) && OPENTS_GPU_SHADERS_AVAILABLE
@@ -105,6 +106,7 @@ float Dev_Kind_Scale(int kind)
 		case GPU_CFX_RING:
 		case GPU_CFX_SHARD:
 		case GPU_CFX_BLAST:
+		case GPU_CFX_SHOCK_FRONT:
 			return Dev_Look(DEVLOOK_COMBAT);
 		case GPU_CFX_MOTE:
 		case GPU_CFX_GLINT:
@@ -312,6 +314,20 @@ void GpuCfx_Box(GpuCfxShape const & s, float cx, float cy, float rx, float ry, f
 }
 
 
+void GpuCfx_Box_Depths(GpuCfxShape const & s, float cx, float cy, float rx, float ry, float z_top, float z_bottom)
+{
+	if (!Accept(s) || rx <= 0.0f || ry <= 0.0f) {
+		return;
+	}
+	float const x[4] = { cx - rx, cx + rx, cx + rx, cx - rx };
+	float const y[4] = { cy - ry, cy - ry, cy + ry, cy + ry };
+	float const lx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+	float const ly[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
+	float const zz[4] = { z_top, z_top, z_bottom, z_bottom };
+	Push(s, x, y, lx, ly, zz);
+}
+
+
 void GpuCfx_Upright(GpuCfxShape const & s, float cx, float base_y, float half_w, float height, float z)
 {
 	if (!Accept(s) || half_w <= 0.0f || height <= 0.0f) {
@@ -329,6 +345,15 @@ void GpuCfx_Upright(GpuCfxShape const & s, float cx, float base_y, float half_w,
 }
 
 
+void GpuCfx_Quad(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4], float const (&lx)[4], float const (&ly)[4], float const (&z)[4])
+{
+	if (!Accept(s)) {
+		return;
+	}
+	Push(s, x, y, lx, ly, z);
+}
+
+
 int GpuCfx_Count(int list)
 {
 	return (list >= 0 && list < GPU_CFX_LISTS) ? int(_Blends[list].size()) : 0;
@@ -337,13 +362,19 @@ int GpuCfx_Count(int list)
 
 int GpuCfx_Remaining_Quads(void)
 {
-	return _Ready ? std::max(0, GPU_CFX_MAX_QUADS - _Quads) : 0;
+	return _Ready ? std::max(0, _BenchBudget - _Quads) : 0;
 }
 
 
 bool GpuCfx_Can_Record(int needed)
 {
-	return _Ready && (_Quads + std::max(needed, 1) <= GPU_CFX_MAX_QUADS);
+	return _Ready && (_Quads + std::max(needed, 1) <= _BenchBudget);
+}
+
+
+void GpuCfx_Bench_Budget(int quads)
+{
+	_BenchBudget = (quads < 0) ? GPU_CFX_MAX_QUADS : std::min(quads, GPU_CFX_MAX_QUADS);
 }
 
 

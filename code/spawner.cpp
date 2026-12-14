@@ -13,9 +13,11 @@
 #include "spawner.h"
 #include "viewdiag.h"
 #include "benchplay.h"
+#include "menuprobe.h"
 #include "soakinject.h"
 
 #include "spawnerconfig.h"
+#include "aiseat.h"
 
 #include "addon.h"
 #include "savemgr.h"
@@ -23,6 +25,7 @@
 #include "ccfile.h"
 #include "ccini.h"
 #include "computerlevel.h"
+#include "conquer.h"
 #include "dbgprint.h"
 #include "enviro.h"
 #include "globals.h"
@@ -33,6 +36,7 @@
 #include "wspudp.h"
 #include "language/language.h"
 #include "loaddlg.h"
+#include "mapgen.h"
 #include "mplayer.h"
 #include "netshare.h"
 #include "msgbox.h"
@@ -41,12 +45,16 @@
 #include "scenario.h"
 #include "session.h"
 #include "gamemode.h"
+#include "keyhold.h"
 #include "stimer.h"
+#include "worlddom.h"
 
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <string>
+#include <utility>
+#include <vector>
 #include <winsock.h>
 #include <mmsystem.h>
 
@@ -68,6 +76,13 @@ static SpawnerConfigClass SpawnConfig;
  */
 static int BenchmarkFrames = 0;
 static bool FrameChecksum = false;
+
+/*
+ * [Benchmark] AIMode= (every computer seat) and AIMode<N>= (seat MultiN of SPAWN.INI) force a
+ * computer seat "new" or "classic" for a harness match. Read once here; the house stores the value it is given.
+ */
+static int SeatForce[SpawnerConfigClass::SLOT_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+static std::vector<std::pair<NodeNameType const *, int>> SeatNodeForce;
 
 /*
  * [Benchmark] Background=yes makes the process a background citizen for unattended tests: no focus,
@@ -166,6 +181,18 @@ bool Spawner_Frame_Checksum(void)
 }
 
 
+/// <summary>The harness force of a computer seat's value (AISeat::FORCE_NONE, NEW or CLASSIC).</summary>
+int Spawner_AI_Seat(NodeNameType const * seat)
+{
+	for (auto const & entry : SeatNodeForce) {
+		if (entry.first == seat) {
+			return(entry.second);
+		}
+	}
+	return(AISeat::FORCE_NONE);
+}
+
+
 /// <summary>
 /// The clock render-only effects run on: the wall clock in normal play, game time (Frame, in
 /// milliseconds) in frame-checksum mode so a repeated match draws identical pixels.
@@ -210,6 +237,128 @@ static bool Spawner_Refuse(char const * fault, ...)
 	WWMessageBox().Process(buffer, TXT_OK);
 
 	return(false);
+}
+
+
+/// <summary>
+/// Bench only (SPAWN.INI [Benchmark] RMGBench): builds the random maps listed, as the skirmish
+/// screen's generator does, and logs one "[RMGBENCH]" line for each with its build time and a
+/// checksum of the map (RMG_Map_Checksum); the launch then ends without a match. Entries are
+/// separated by '/', at most 20: seed:biome:width:height:players[:flags]. Flag 'c' lets the entry
+/// be served from the rmcache (to time a hit), flag 'f' forgets what the generator kept from the
+/// map before, so the entry is built from a fresh start, flag 's' builds it with Sole Survivor as
+/// the game mode (whose player limit is up to 16). The other settings are fixed middling
+/// values, as a player might leave them.
+/// RMGBenchWDT=all builds every tour territory once from its fixed seed and settings, as the tour
+/// deploys it (WDT_Bench_Territory), and logs one "[RMGBENCH] wdt=" line for each with whether
+/// every start fitted; RMGBenchWDT=f:3,41 builds the territories listed with the fallback seeds.
+/// </summary>
+/// <returns>bool; Was a bench asked for (and run)?</returns>
+static bool Spawner_RMG_Bench(CCINIClass const & ini)
+{
+	char text[512] = {};
+	ini.Get_String("Benchmark", "RMGBenchWDT", "", text, sizeof(text));
+	if (text[0] != '\0') {
+		bool const fallback = text[0] == 'f' || text[0] == 'F';
+		std::vector<int> territories;
+		if (stricmp(text, "all") == 0) {
+			for (int territory = 0; territory < WDT_TOUR_SLOTS; territory++) territories.push_back(territory);
+		} else {
+			char * next = nullptr;
+			for (char * entry = strtok_s(text + (fallback ? 2 : 0), ",", &next); entry != nullptr && (int)territories.size() < WDT_TOUR_SLOTS; entry = strtok_s(nullptr, ",", &next)) {
+				territories.push_back(atoi(entry));
+			}
+		}
+		int failed = 0;
+		for (int territory : territories) {
+			RMGBenchNoCache = true;
+			RMGQuietProgress = true;
+			RMGProgressPercent = 0;
+			unsigned const began = Spawner_Render_Clock_Ms();
+			WDTBenchResult const result = WDT_Bench_Territory(territory, fallback);
+			unsigned const took = Spawner_Render_Clock_Ms() - began;
+			RMGQuietProgress = false;
+			RMGBenchNoCache = false;
+			if (result.Seed != 0 && !result.Built) failed++;
+			RMGHutAudit const huts = result.Built ? RMG_Audit_Bridge_Huts(false) : RMGHutAudit{};
+			DebugString("[RMGBENCH] wdt=%d seed=%d used=%d biome=%d size=%d,%d players=%d built=%d starts=%d huts=%d linked=%d unlinked=%d ms=%u map=%016llX\n",
+				territory, result.Seed, result.Used, result.Biome, result.Width, result.Height, result.Players,
+				result.Built ? 1 : 0, RandomMapGen.StartsPlaced, huts.Huts, huts.Linked, huts.Unlinked, took, result.Checksum);
+		}
+		DebugString("[RMGBENCH] done wdt=%d failed=%d fallback=%d\n", (int)territories.size(), failed, fallback ? 1 : 0);
+		return(true);
+	}
+
+	ini.Get_String("Benchmark", "RMGBench", "", text, sizeof(text));
+	if (text[0] == '\0') {
+		return(false);
+	}
+
+	int count = 0;
+	char * next = nullptr;
+	for (char * entry = strtok_s(text, "/", &next); entry != nullptr && count < 20; entry = strtok_s(nullptr, "/", &next), count++) {
+		int seed = 0;
+		int biome = 0;
+		int width = 1;
+		int height = 1;
+		int players = 2;
+		char flags[8] = {};
+		if (sscanf_s(entry, "%d:%d:%d:%d:%d:%7s", &seed, &biome, &width, &height, &players, flags, (unsigned)sizeof(flags)) < 5) {
+			DebugString("[RMGBENCH] n=%d unreadable entry '%s'\n", count, entry);
+			continue;
+		}
+
+		// Flag 's': the first mode that starts the players on open ground, for this entry only.
+		int const mode_before = Session.Options.GameMode;
+		if (strchr(flags, 's') != nullptr) {
+			for (int mode = 0; mode < GameModes::Count(); mode++) {
+				if (GameModes::At(mode).SoleSurvivor) {
+					Session.Options.GameMode = mode;
+					break;
+				}
+			}
+		}
+
+		MapSeedClass & data = RandomMapGen.SeedData;
+		data.Seed = seed;
+		data.Biome = biome;
+		data.Width = width;
+		data.Height = height;
+		data.NumPlayers = players;
+		data.Symmetry = MapSeedClass::Default_Symmetry_For_Players(players);
+		data.Hills = 50;
+		data.Cliffs = 40;
+		data.WaterAmount = 30;
+		data.Tiberium = 50;
+		data.TiberiumLayout = 50;
+		data.Vegetation = 50;
+		data.Cities = (strchr(flags, 'u') != nullptr) ? 80 : 30;
+		data.Accessibility = 50;
+		data.Time = TIME_OF_DAY_AFTERNOON;
+		data.Fixup_Settings();
+
+		if (strchr(flags, 'f') != nullptr) {
+			RandomMapGen.Forget_Kept_Map();
+		}
+		RMGBenchNoCache = strchr(flags, 'c') == nullptr;
+		RMGQuietProgress = true;
+		RMGProgressPercent = 0;
+		unsigned const began = Spawner_Render_Clock_Ms();
+		bool const built = Do_Random_Map(NULL, MapGen_Call_Back);
+		unsigned const took = Spawner_Render_Clock_Ms() - began;
+		RMGQuietProgress = false;
+		RMGBenchNoCache = false;
+
+		unsigned long long const checksum = (!built || RMGCacheHit) ? 0ull : RMG_Map_Checksum();
+		RMGHutAudit const huts = (!built || RMGCacheHit) ? RMGHutAudit{} : RMG_Audit_Bridge_Huts(strchr(flags, 'h') != nullptr);
+		DebugString("[RMGBENCH] n=%d seed=%d biome=%d size=%d,%d players=%d set=%d starts=%d mode=%s flags=%s built=%d hit=%d huts=%d linked=%d unlinked=%d rt=%d ms=%u map=%016llX\n",
+			count, seed, biome, width, height, players, data.NumPlayers, RMGCacheHit ? data.Start_Count() : RandomMapGen.StartsPlaced,
+			GameModes::Active().ID, flags, built ? 1 : 0, RMGCacheHit ? 1 : 0,
+			huts.Huts, huts.Linked, huts.Unlinked, huts.RoundTripOk, took, checksum);
+		Session.Options.GameMode = mode_before;
+	}
+	DebugString("[RMGBENCH] done entries=%d\n", count);
+	return(true);
 }
 
 
@@ -332,6 +481,7 @@ static void Spawner_Seat_Computers(void)
 		node->Player.Personality = seat.Personality;
 		node->Player.SpawnChoice = seat.StartingPosition;
 		node->Player.AlliesMask = Spawner_Allies_Mask(seat);
+		SeatNodeForce.emplace_back(node, SeatForce[index]);
 
 		// Session difficulty is numbered the opposite way round from a seat's handicap.
 		if (SpawnConfig.AINamesByDifficulty) {
@@ -744,8 +894,21 @@ bool Spawner_Prepare(bool & gameloaded)
 	Soak_Inject_Configure(ini, 0);
 	Viewdiag_Configure(ini);
 	Benchplay_Configure(ini);
+	Menuprobe_Configure(ini);
+	KeyHold_Configure(ini);
 	Phase1_Optimisations = ini.Get_Bool("Benchmark", "Phase1Opt", true);
 	Phase2_Optimisations = ini.Get_Bool("Benchmark", "Phase2Opt", true);
+	{
+		int const every = AISeat::Parse_Force(ini.Get_String("Benchmark", "AIMode").c_str());
+		for (int index = 0; index < SpawnerConfigClass::SLOT_COUNT; index++) {
+			std::string const entry = "AIMode" + std::to_string(index + 1);
+			int const one = AISeat::Parse_Force(ini.Get_String("Benchmark", entry.c_str()).c_str());
+			SeatForce[index] = one != AISeat::FORCE_NONE ? one : every;
+			if (SeatForce[index] != AISeat::FORCE_NONE) {
+				DebugString("[Spawner] Benchmark: seat %d forced %s\n", index + 1, AISeat::Name(SeatForce[index]));
+			}
+		}
+	}
 	if (BenchmarkFrames > 0 || FrameChecksum || !Phase1_Optimisations || !Phase2_Optimisations) {
 		DebugString("[Spawner] Benchmark mode: frames=%d checksum=%d phase1opt=%d phase2opt=%d\n", BenchmarkFrames, FrameChecksum ? 1 : 0, Phase1_Optimisations ? 1 : 0, Phase2_Optimisations ? 1 : 0);
 	}
@@ -787,6 +950,10 @@ bool Spawner_Prepare(bool & gameloaded)
 		}
 
 		Spawner_Setup_Session();
+	}
+
+	if (Spawner_RMG_Bench(ini)) {
+		return(false);
 	}
 
 	DebugString("[Spawner] Launching %s with session identity %08x.\n",

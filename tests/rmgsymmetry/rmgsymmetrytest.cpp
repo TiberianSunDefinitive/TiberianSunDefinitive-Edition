@@ -54,6 +54,13 @@ int main()
 	Check(RMGSymmetry::Copy_Count(RMGSymmetry::Mode::Rot180) == 2, "180-degree uses 2 copies");
 	Check(RMGSymmetry::Copy_Count(RMGSymmetry::Mode::FourWay) == 4, "4-way uses 4 copies");
 
+	Check(RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Mode::None, 3) == 0, "Off has no unmirrored start to warn of");
+	Check(RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Mode::Rot180, 3) == 1, "180-degree with 3 players leaves one alone");
+	Check(RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Mode::Rot180, 4) == 0, "180-degree with 4 players pairs every start");
+	Check(RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Mode::FourWay, 2) == 0, "4-way with 2 players is one 180-degree pair");
+	Check(RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Mode::FourWay, 6) == 0, "4-way with 6 players is a group of 4 and a pair");
+	Check(RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Mode::FourWay, 7) == 1, "4-way with 7 players leaves one alone");
+
 	Check(RMGSymmetry::Clamp_Mode(-5) == RMGSymmetry::Mode::None, "negative symmetry mode clamped");
 	Check(RMGSymmetry::Clamp_Mode(99) == RMGSymmetry::Mode::FourWay, "oversize symmetry mode clamped");
 	Check(RMGSymmetry::Clamp_Mode((int)RMGSymmetry::Mode::FourWay) == RMGSymmetry::Mode::FourWay, "valid 4-way mode preserved");

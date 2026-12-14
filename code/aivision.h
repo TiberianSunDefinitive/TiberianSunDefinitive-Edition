@@ -24,8 +24,8 @@ class Cell;
 /// while after they leave sight. Buildings are remembered for the rest of the match.
 /// Stealthed objects are never seen unless a sensor, detector or ally covers them.
 /// A hunter with nothing known to attack scouts the least recently seen ground instead.
-/// The state is derived from the simulation (same on every client) and is not saved. After a
-/// load the AI simply sees again within a fraction of a second.
+/// The state is derived from the simulation (same on every client). It is saved in the computer
+/// houses' memory block (aimemory.h) and folded into the frame check through AIMemory::Digest.
 /// </summary>
 namespace AIVision
 {
@@ -51,8 +51,38 @@ namespace AIVision
 	void Note_Attacker(TechnoClass const * attacker, HouseClass const * victim);
 
 	/// Picks ground for an idle hunter to scout. False if there is nothing worth going to.
-	bool Pick_Scout_Cell(FootClass const * scout, Cell & result);
+	bool Pick_Scout_Cell(FootClass const * scout, Cell & result, bool (*avoid)(HouseClass const * house, Cell const & cell) = NULL);
 
-	/// Clears the sector memory (new scenario).
+	/// How many enemy start positions the house has never seen. Read only; the decision log uses it.
+	int Unseen_Enemy_Starts(HouseClass const * house);
+
+	/// Clears the sector memory and every object's marks (new scenario).
 	void Reset(void);
+
+	/*
+	 * The memory kept here, for the save block and the digest (aimemory.h). slot is a house's HeapID; frames are
+	 * full frame numbers, -1 for never. Restoring is for a load only.
+	 */
+	int Sector_Count(void);
+	int Sector_At(int cellx, int celly);		// the sector of a cell, -1 off the grid
+	int Sector_Size(void);					// cells across one sector
+	int Sector_Seen(int slot, int sector);
+	int Sector_Sent(int slot, int sector);
+	void Restore_Sector(int slot, int sector, int seen_frame, int sent_frame);
+	int Mark_Frame(TechnoClass const * object, int slot);
+	bool Mark_Ever_Seen(TechnoClass const * object, int slot);
+	void Restore_Mark(TechnoClass * object, int slot, int frame);
+	void Restore_Ever_Seen(TechnoClass * object, int slot, bool seen);
+
+	/// Running digests of one house's memory, each the XOR of AIBlock::Entry_Hash over its entries, 0 when empty.
+	unsigned Digest_Seen(int slot);
+	unsigned Digest_Sent(int slot);
+	unsigned Digest_Marks(int slot);
+	unsigned Digest_Ever_Seen(int slot);
+
+	/// Recomputes the running digests from the memory itself, after a load restored it.
+	void Rebuild_Digests(void);
+
+	/// Takes an object that is being deleted out of the digests.
+	void Forget_Object(TechnoClass const * object);
 }

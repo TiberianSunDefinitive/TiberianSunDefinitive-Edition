@@ -38,6 +38,10 @@
 #include "timer.h"
 
 
+/// Whether the cell holds a crate overlay (crate effects are drawn only where one is).
+bool Cell_Has_Crate(Cell const & cell);
+
+
 class CrateClass {
 	public:
 		CrateClass(void) : Location(0,0) {}

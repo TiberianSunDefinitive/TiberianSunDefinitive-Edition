@@ -122,6 +122,53 @@ std::string Quick_Save_File_Name(AutosaveClass::KindType kind)
 }
 
 
+void QuickSaveTieClass::Begin_Match(void)
+{
+	Match++;
+}
+
+
+void QuickSaveTieClass::Saved(AutosaveClass::KindType kind)
+{
+	SavedIn[kind == AutosaveClass::KindType::Campaign ? 0 : 1] = Match;
+}
+
+
+bool QuickSaveTieClass::Can_Load(AutosaveClass::KindType kind) const
+{
+	unsigned const saved = SavedIn[kind == AutosaveClass::KindType::Campaign ? 0 : 1];
+	return(Match != 0 && saved == Match);
+}
+
+
+bool Save_List_Shows(SaveListKind list, bool campaign_save)
+{
+	switch (list) {
+		case SaveListKind::Campaign:
+			return(campaign_save);
+		case SaveListKind::Skirmish:
+			return(!campaign_save);
+		default:
+			return(true);
+	}
+}
+
+
+SaveListKind Save_List_Opening(SaveListKind asked, bool in_game, bool campaign_game, bool have_newest, bool newest_is_campaign)
+{
+	if (asked != SaveListKind::All) {
+		return(asked);
+	}
+	if (in_game) {
+		return(campaign_game ? SaveListKind::Campaign : SaveListKind::Skirmish);
+	}
+	if (have_newest && !newest_is_campaign) {
+		return(SaveListKind::Skirmish);
+	}
+	return(SaveListKind::Campaign);
+}
+
+
 std::string Multiplayer_Save_File_Name(int slot)
 {
 	char name[24];

@@ -21,6 +21,9 @@
 #include "florastruct.h"
 #include "shapeset.h"
 #include "structlights.h"
+#include "veinowner.h"
+#include "veinramp.h"
+#include "veintree.h"
 
 #include "_map.h"
 #include "_rules.h"
@@ -39,6 +42,7 @@
 #include "draw.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpupost.h"
 #include "gpusprite.h"
 #include "groundvar.h"
 #include "horde.h"
@@ -189,6 +193,7 @@ namespace
 		put(9, GpuVeinLook::SHEEN_NIGHT, GpuVeinLook::WITHER_DARKEN, GpuFloaterLook::BOB_PX, GpuVeinLook::AGIT_SPEED);
 		put(10, GpuVeinLook::AGIT_GAIN, GpuVeinLook::AGIT_STEPS, GpuFloaterLook::GLOW, GpuFloaterLook::CLEAR);
 		put(11, GpuVeinLook::BREATH_AMOUNT, GpuFloaterLook::FLASH, GpuVeinLook::EXCITE_SPEED, GpuVeinLook::EXCITE_AMOUNT - 1.0f);
+		put(12, GpuVeinLook::FLOW_SPEED, GpuVeinLook::FLOW_GAIN, GpuVeinLook::FLOW_NOISE_KEEP, GpuVeinLook::FLOW_GLOW);
 		GpuSprite_Set_Fx_Frame(v);
 		float const glow = ((Viewdiag_Effects_Off() & VIEWDIAG_OFF_TIBERIUM_GLOW) != 0)
 			? 0.0f
@@ -415,6 +420,8 @@ namespace
 		int ZAdjust = 0, Brightness = 0, Ramp = 0;
 		bool Ghost = false;
 		float GhostStart = 0.0f;
+		int TreeDepth = -1;				// Depth in its hole's branch tree when last in the tree (-1: never).
+		bool TreeMiss = false;			// The tree did not hold this cell the last time it was drawn (one rebuild was asked for).
 	};
 
 	std::unordered_map<int, VeinCell> _VeinCells;
@@ -445,28 +452,110 @@ namespace
 		return (cy << 16) | (cx & 0xFFFF);
 	}
 
+	// The branch trees of the veinholes' patches (veintree.h), rebuilt from the simulation's map (read only) when a drawn vein
+	// cell is missing from them, a cell goes, or the monsters' counters change; never more often than TREE_REBUILD_FRAMES.
+	struct TreeState
+	{
+		VeinTree::Forest Forest;
+		std::vector<void const *> Holes;	// The monster of each hole id.
+		bool Dirty = true;
+		int BuiltSerial = -100000;
+		int CheckedSerial = -100000;
+		int RefreshedSerial = -1;
+		uint64_t Signature = 0;
+	};
+	TreeState _Tree;
+
+	// Settings: [AudioVisual] VeinFlow= of the rules (crest flow along the branches and retraction from the tips; default on)
+	// and [Debug] VeinTree= of SUN.INI (0 off, 1 arrow to the parent on every cell, 2 depth bands; default 0).
+	bool _FlowOn = GpuVeinLook::FLOW_DEFAULT;
+	int _TreeDebug = 0;
+	int _SettingsSerial = -100000;
+	bool _DebugRead = false;
+
+	void Read_Settings(void)
+	{
+		if (!_DebugRead) {
+			_DebugRead = true;
+			_TreeDebug = std::clamp(ConfigINI.Get_Int("Debug", "VeinTree", 0), 0, 2);
+		}
+		if (_Serial >= _SettingsSerial && _Serial - _SettingsSerial < 120) {
+			return;
+		}
+		_SettingsSerial = _Serial;
+		_FlowOn = (RuleINI != nullptr) ? RuleINI->Get_Bool("AudioVisual", "VeinFlow", GpuVeinLook::FLOW_DEFAULT) : GpuVeinLook::FLOW_DEFAULT;
+	}
+
+	// The checking view of [Debug] VeinTree=: mode 1 an arrow from the cell toward its parent, mode 2 a square coloured by depth
+	// (a new colour every step, repeating every 10); a magenta square marks a cell its hole owns that the tree does not reach.
+	// Drawn as GPU overlay lines and rects at the cell's draw point.
+	void Draw_Tree_Debug(int px, int py, VeinTree::Node const * n)
+	{
+		if (!GpuPost_Overlay_Available()) {
+			return;
+		}
+		float const x = float(px);
+		float const y = float(py);
+		if (n == nullptr) {
+			GpuPost_Add_Overlay_Rect(x - 2.0f, y - 2.0f, x + 2.0f, y + 2.0f, 1.0f, 0.0f, 1.0f, 0.9f);
+			return;
+		}
+		if (_TreeDebug == 2) {
+			float const k = float(n->Depth % 10) / 10.0f;
+			float const r = 0.5f + 0.5f * std::cos(TWO_PI * k);
+			float const g = 0.5f + 0.5f * std::cos(TWO_PI * (k + 0.33f));
+			float const b = 0.5f + 0.5f * std::cos(TWO_PI * (k + 0.67f));
+			GpuPost_Add_Overlay_Rect(x - 3.0f, y - 3.0f, x + 3.0f, y + 3.0f, r, g, b, 0.9f);
+			return;
+		}
+		if (n->ToParent < 0) {
+			GpuPost_Add_Overlay_Rect(x - 3.0f, y - 3.0f, x + 3.0f, y + 3.0f, 1.0f, 0.2f, 0.2f, 0.9f);
+			return;
+		}
+		float const sx = 24.0f * float(VeinTree::DIR_DX[n->ToParent] - VeinTree::DIR_DY[n->ToParent]) * 0.7f;
+		float const sy = 12.0f * float(VeinTree::DIR_DX[n->ToParent] + VeinTree::DIR_DY[n->ToParent]) * 0.7f;
+		float const len = std::sqrt(sx * sx + sy * sy);
+		float const ux = sx / len;
+		float const uy = sy / len;
+		float const tx = x + sx;
+		float const ty = y + sy;
+		GpuPost_Add_Overlay_Line(x, y, tx, ty, 0.6f, 1.0f, 0.95f, 0.2f, 0.95f, GPU_WEATHER_ALPHA);
+		GpuPost_Add_Overlay_Line(tx, ty, tx - 5.0f * (ux + 0.5f * uy), ty - 5.0f * (uy - 0.5f * ux), 0.6f, 1.0f, 0.95f, 0.2f, 0.95f, GPU_WEATHER_ALPHA);
+		GpuPost_Add_Overlay_Line(tx, ty, tx - 5.0f * (ux - 0.5f * uy), ty - 5.0f * (uy + 0.5f * ux), 0.6f, 1.0f, 0.95f, 0.2f, 0.95f, GPU_WEATHER_ALPHA);
+	}
+
+	int Tree_Max_Depth(void const * monster)
+	{
+		for (size_t i = 0; i < _Tree.Holes.size(); ++i) {
+			if (_Tree.Holes[i] == monster) {
+				return _Tree.Forest.Max_Depth(int(i));
+			}
+		}
+		return 0;
+	}
+
 	struct DeadMark
 	{
 		void const * Id;
 		float Clock0;
 		int Serial;
+		int MaxDepth;		// The deepest cell of its branch tree when it was first seen dead (0: no tree).
 	};
 	std::vector<DeadMark> _Dead;
 
-	// The monster whose patch holds this cell (the simulation's GrowthState, or its 3x3 pit footprint), or null.
-	VeinholeMonsterClass const * Vein_Owner(Cell const & cell)
+	// The monster that claims this cell itself (the simulation's GrowthState, or, for veins and pit dummies, its 3x3 pit
+	// footprint), a living one preferred, or null.
+	VeinholeMonsterClass const * Vein_Claim(Cell const & cell, bool pit_ok)
 	{
 		int const index = Map_Cell_Index(cell);
 		if (index < 0 || index >= Map_Cell_Count()) {
 			return nullptr;
 		}
-		OverlayType const ov = Map[cell].Overlay;
-		bool const is_vein_or_dummy = (ov == OVERLAY_VEINS || ov == OVERLAY_VEINHOLE_DUMMY);
 		VeinholeMonsterClass const * dead_match = nullptr;
 		for (int i = VeinholeMonsterClass::VeinholeMonsters.Count() - 1; i >= 0; --i) {
 			VeinholeMonsterClass const * m = VeinholeMonsterClass::VeinholeMonsters[i];
 			if (m != nullptr && ((m->GrowthState != nullptr && m->GrowthState[index])
-				|| (is_vein_or_dummy && std::abs(cell.X - m->CellID.X) <= 1 && std::abs(cell.Y - m->CellID.Y) <= 1))) {
+				|| (pit_ok && std::abs(cell.X - m->CellID.X) <= 1 && std::abs(cell.Y - m->CellID.Y) <= 1))) {
 				if (!m->IsDead) {
 					return m;
 				}
@@ -478,16 +567,107 @@ namespace
 		return dead_match;
 	}
 
-	// How far into its death the monster is, game frames since this render side first saw it dead.
-	float Dead_Age(VeinholeMonsterClass const * m)
+	// The monster whose patch this cell is drawn as part of, or null (an orphan): see veinowner.h.
+	VeinholeMonsterClass const * Vein_Owner(Cell const & cell)
+	{
+		int const index = Map_Cell_Index(cell);
+		if (index < 0 || index >= Map_Cell_Count()) {
+			return nullptr;
+		}
+		OverlayType const ov = Map[cell].Overlay;
+		bool const is_vein_or_dummy = (ov == OVERLAY_VEINS || ov == OVERLAY_VEINHOLE_DUMMY);
+		VeinholeMonsterClass const * own = Vein_Claim(cell, is_vein_or_dummy);
+		return VeinOwnerRule::Pick(own, ov == OVERLAY_VEINS,
+			[&](int dx, int dy) -> VeinholeMonsterClass const * {
+				return Vein_Claim(Cell(cell.X + dx, cell.Y + dy), false);
+			},
+			[](VeinholeMonsterClass const * m) { return m->IsDead != 0; });
+	}
+
+	uint64_t Tree_Signature(void)
+	{
+		uint64_t h = 1469598103934665603ull;
+		auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+		for (int i = VeinholeMonsterClass::VeinholeMonsters.Count() - 1; i >= 0; --i) {
+			VeinholeMonsterClass const * m = VeinholeMonsterClass::VeinholeMonsters[i];
+			if (m == nullptr) {
+				continue;
+			}
+			mix(uint64_t(uintptr_t(m)));
+			mix(m->IsDead ? 1u : 0u);
+			mix(uint64_t(uint32_t(m->GrowthCount)));
+			mix(uint64_t(uint32_t(m->VeinCount)));
+			mix(m->GrowthQueue != nullptr ? uint64_t(uint32_t(m->GrowthQueue->Count())) : 0u);
+		}
+		return h;
+	}
+
+	// One tree per monster that has a patch, rooted at its own cell. A cell is in a hole's patch when it is a vein cell the
+	// hole owns (Vein_Owner) or lies in the hole's 3x3 pit, which bridges the monster to the veins round it.
+	void Tree_Rebuild(void)
+	{
+		_Tree.Forest.Clear();
+		_Tree.Holes.clear();
+		for (int i = VeinholeMonsterClass::VeinholeMonsters.Count() - 1; i >= 0; --i) {
+			VeinholeMonsterClass const * m = VeinholeMonsterClass::VeinholeMonsters[i];
+			if (m == nullptr || m->GrowthState == nullptr) {
+				continue;
+			}
+			int const id = int(_Tree.Holes.size());
+			_Tree.Holes.push_back(m);
+			int const hx = m->CellID.X;
+			int const hy = m->CellID.Y;
+			_Tree.Forest.Add_Hole(id, hx, hy, [&](int x, int y) {
+				if (x < 0 || y < 0 || x >= MAP_CELL_W || y >= MAP_CELL_H) {
+					return false;
+				}
+				Cell const c(x, y);
+				if (!Map.Is_Valid(c)) {
+					return false;
+				}
+				if (std::abs(x - hx) <= 1 && std::abs(y - hy) <= 1) {
+					return true;
+				}
+				return Map[c].Overlay == OVERLAY_VEINS && Vein_Owner(c) == m;
+			});
+		}
+		_Tree.Dirty = false;
+		_Tree.BuiltSerial = _Serial;
+		_Tree.Signature = Tree_Signature();
+	}
+
+	// Once per rendered frame: rebuild if something asked for it and the throttle allows.
+	void Tree_Refresh(void)
+	{
+		if (_Tree.RefreshedSerial == _Serial) {
+			return;
+		}
+		_Tree.RefreshedSerial = _Serial;
+		if (_Serial - _Tree.CheckedSerial >= GpuVeinLook::TREE_CHECK_FRAMES) {
+			_Tree.CheckedSerial = _Serial;
+			if (Tree_Signature() != _Tree.Signature) {
+				_Tree.Dirty = true;
+			}
+		}
+		if (_Tree.Dirty && _Serial - _Tree.BuiltSerial >= GpuVeinLook::TREE_REBUILD_FRAMES) {
+			Tree_Rebuild();
+		}
+	}
+
+	// How far into its death the monster is, game frames since this render side first saw it dead; max_depth gets the deepest
+	// cell its tree had then.
+	float Dead_Age(VeinholeMonsterClass const * m, int & max_depth)
 	{
 		for (DeadMark & d : _Dead) {
 			if (d.Id == m) {
 				d.Serial = _Serial;
+				max_depth = d.MaxDepth;
 				return _Clock - d.Clock0;
 			}
 		}
-		_Dead.push_back({ m, _Clock, _Serial });
+		max_depth = Tree_Max_Depth(m);
+		_Dead.push_back({ m, _Clock, _Serial, max_depth });
+		_Tree.Dirty = true;
 		return 0.0f;
 	}
 
@@ -516,16 +696,18 @@ namespace
 		return false;
 	}
 
-	// p0 carries the pulse phase (0 .. 2pi) plus 8 per step of the 16-way screen direction away from the hole (16: none).
-	// p2 carries wither (0..255) * 8 + agitation (0..7) + ramp (0..20) * 2048 for GPU slope-conforming depth.
-	void Pack_Vein(float phase, int dir16, float scale, float fade, float wither, float agit, int ramp, float & p0, float & p1, float & p2)
+	// p0 carries the crest phase (0 .. 2pi) plus 8 x (the 16-way screen direction away from the hole, 16: none, + 17 x the crest
+	// strength 0 .. 15, 0: no crest).
+	// p2 carries wither (0..255) * 8 + agitation (0..7) + ramp (0..20, plus WARP_FLAG to lay the image onto the slope) * 2048
+	// for GPU slope-conforming depth.
+	void Pack_Vein(float phase, int dir16, int flowq, float scale, float fade, float wither, float agit, int ramp, float & p0, float & p1, float & p2)
 	{
 		int const sq = int(std::clamp(scale, 0.0f, 1.0f) * 255.0f + 0.5f);
 		int const fq = int(std::clamp(fade, 0.0f, 1.0f) * 255.0f + 0.5f);
 		int const wq = int(std::clamp(wither, 0.0f, 1.0f) * 255.0f + 0.5f);
 		int const aq = int(std::clamp(agit, 0.0f, 1.0f) * GpuVeinLook::AGIT_STEPS + 0.5f);
-		int const rq = std::clamp(ramp, 0, 20);
-		p0 = phase + 8.0f * float(dir16);
+		int const rq = std::clamp(ramp & ~VeinRampLook::WARP_FLAG, 0, 20) | (ramp & VeinRampLook::WARP_FLAG);
+		p0 = phase + 8.0f * float(dir16 + 17 * flowq);
 		p1 = float(sq * 256 + fq);
 		p2 = float(wq * 8 + std::min(aq, 7) + rq * 2048);
 	}
@@ -547,23 +729,47 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 		return false;
 	}
 	Ensure_Frame();
+	Read_Settings();
+	bool const use_tree = true;
+	Tree_Refresh();
 	int const cx = cell.CellID.X;
 	int const cy = cell.CellID.Y;
 	int const data = (vein_data >= 0) ? vein_data : int(cell.OverlayData);
 	VeinholeMonsterClass const * owner = Vein_Owner(cell.CellID);
 	bool const orphan = (owner == nullptr);
 	bool const dead = (owner != nullptr && owner->IsDead);
+	int const key = Vein_Key(cx, cy);
+	auto it = _VeinCells.find(key);
+
+	// The cell's place in its hole's branch tree (none: an orphan, or a cell the tree does not reach).
+	VeinTree::Node const * tree_node = nullptr;
+	if (use_tree && owner != nullptr) {
+		VeinTree::Node const * n = _Tree.Forest.Find(cx, cy);
+		if (n != nullptr && size_t(n->Hole) < _Tree.Holes.size() && _Tree.Holes[size_t(n->Hole)] == owner) {
+			tree_node = n;
+		}
+	}
+
 	// Wither: every cell of a destroyed veinhole's patch darkens as the patch dies; orphaned veins wither dead immediately.
+	// With the flow on, the wither of a cell in the tree starts later the nearer it is to the hole (retraction from the tips).
 	float patch_wither = 0.0f;
 	if (orphan) {
 		patch_wither = 1.0f;
 	} else if (dead) {
-		float const ramp_frames = GpuVeinLook::WITHER_RAMP * GpuFoliageLook::GAME_FPS;
-		patch_wither = GpuVeinLook::WITHER_LEVEL * Smooth(0.0f, 1.0f, Dead_Age(owner) / ramp_frames);
+		float const total = GpuVeinLook::WITHER_RAMP * GpuFoliageLook::GAME_FPS;
+		int dead_max_depth = 0;
+		float const age = Dead_Age(owner, dead_max_depth);
+		int const depth = (tree_node != nullptr) ? tree_node->Depth : ((it != _VeinCells.end()) ? it->second.TreeDepth : -1);
+		float delay = 0.0f;
+		float ramp_frames = total;
+		if (depth >= 0 && dead_max_depth > 0) {
+			float const nearness = 1.0f - std::clamp(float(depth) / float(dead_max_depth), 0.0f, 1.0f);
+			delay = nearness * GpuVeinLook::RETRACT_SHARE * total;
+			ramp_frames = total * (1.0f - GpuVeinLook::RETRACT_SHARE);
+		}
+		patch_wither = GpuVeinLook::WITHER_LEVEL * Smooth(0.0f, 1.0f, (age - delay) / ramp_frames);
 	}
 
-	int const key = Vein_Key(cx, cy);
-	auto it = _VeinCells.find(key);
 	bool const continuous = (it != _VeinCells.end()) && !it->second.Ghost && (_Serial - it->second.LastSerial <= 2);
 	if (it == _VeinCells.end()) {
 		VeinCell e;
@@ -601,6 +807,15 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	e.ZAdjust = zadjust;
 	e.Brightness = brightness;
 	e.Ramp = ramp;
+	if (use_tree && owner != nullptr) {
+		if (tree_node != nullptr) {
+			e.TreeDepth = tree_node->Depth;
+			e.TreeMiss = false;
+		} else if (!e.TreeMiss) {
+			e.TreeMiss = true;
+			_Tree.Dirty = true;
+		}
+	}
 
 	// Writhe phase per cell, from smooth noise over the map; the throb reads its own noise per pixel in the shader.
 	float const nx = float(cx) / GpuVeinLook::THROB_CELLS;
@@ -611,8 +826,23 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	float const fy = Smooth(0.0f, 1.0f, ny - float(iy));
 	float const top = Hash01(ix, iy) + (Hash01(ix + 1, iy) - Hash01(ix, iy)) * fx;
 	float const bot = Hash01(ix, iy + 1) + (Hash01(ix + 1, iy + 1) - Hash01(ix, iy + 1)) * fx;
-	float const phase = (top + (bot - top) * fy) * TWO_PI;
-	int const dir16 = 16;
+	float phase = (top + (bot - top) * fy) * TWO_PI;
+	int dir16 = 16;
+	int flowq = 0;
+	if (tree_node != nullptr && tree_node->ToParent >= 0) {
+		// The crest runs along the tree: phase from the path length from the hole, direction away from the parent, strength
+		// from the subtree below (a trunk carries the flow, a tip flickers).
+		dir16 = VeinTree::Screen_Dir16(-VeinTree::DIR_DX[tree_node->ToParent], -VeinTree::DIR_DY[tree_node->ToParent]);
+		if (_FlowOn) {
+			phase = std::fmod(tree_node->Reach * GpuVeinLook::FLOW_RAD_PER_PX, TWO_PI);
+			float const size_k = std::clamp(std::log2(float(tree_node->Subtree)) / std::log2(GpuVeinLook::FLOW_TRUNK_CELLS), 0.0f, 1.0f);
+			float const strength = GpuVeinLook::FLOW_TIP + (1.0f - GpuVeinLook::FLOW_TIP) * size_k;
+			flowq = std::clamp(int(strength * 15.0f + 0.5f), 1, 15);
+		}
+	}
+	if (_TreeDebug > 0 && owner != nullptr) {
+		Draw_Tree_Debug(point_x, point_y, tree_node);
+	}
 
 	// Growth: a new cell fades in over GROW_SECONDS after it appeared; it is never scaled (a smaller cell opens seams).
 	float const scale = 1.0f;
@@ -631,7 +861,7 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	e.Agit = orphan ? 0.0f : (e.Agit + (target - e.Agit) * (1.0f - std::exp(-dc / 3.0f)));
 
 	float p0, p1, p2;
-	Pack_Vein(phase, dir16, scale, fade, wither, e.Agit, ramp, p0, p1, p2);
+	Pack_Vein(phase, dir16, flowq, scale, fade, wither, e.Agit, ramp, p0, p1, p2);
 	GpuSprite_Set_Fx(GPU_FX_VEIN, p0, p1, p2);
 	return true;
 }
@@ -705,6 +935,7 @@ int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count)
 				if (inside && gone && !cc.IsFogged && !Map.Is_Shrouded_Apparent(c.As_Coord()) && e.Style != -1) {
 					e.Ghost = true;
 					e.GhostStart = _Clock;
+					_Tree.Dirty = true;
 				}
 			}
 		} else if (e.LastSerial < _Serial - 1800) {
@@ -739,9 +970,16 @@ bool SpriteFx_Tag_Vein_Ghost(SpriteFxVeinGhost const & g)
 	// A removed cell withers as it goes; the old picture of a changed cell keeps the look the cell has.
 	float const wither = (g.Wither < 0.0f) ? 0.35f + 0.65f * u : g.Wither;
 	float p0, p1, p2;
-	Pack_Vein(0.0f, 16, scale, fade, wither, 0.0f, g.Ramp, p0, p1, p2);
+	Pack_Vein(0.0f, 16, 0, scale, fade, wither, 0.0f, g.Ramp, p0, p1, p2);
 	GpuSprite_Set_Fx(GPU_FX_VEIN, p0, p1, p2);
 	return true;
+}
+
+
+int SpriteFx_Vein_To_Parent(int cx, int cy)
+{
+	VeinTree::Node const * n = _Tree.Forest.Find(cx, cy);
+	return (n != nullptr) ? n->ToParent : -1;
 }
 
 

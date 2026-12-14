@@ -497,6 +497,13 @@ void STDMETHODCALLTYPE HoverLocomotionClass::Move_To(Coord to)
 	}
 
 	if (to != COORD_NONE && BASECLASS::Is_Powered()) {
+		if (LinkedTo == NULL || LinkedTo->Locomotion.GetInterfacePtr() != this) {
+			HeadToCoord = COORD_NONE;
+			if (LinkedTo != NULL) {
+				LinkedTo->Path[0] = FACING_NONE;
+			}
+			return;
+		}
 		if (!Is_Moving_Now()) {
 			LinkedTo->Set_Speed(1.0);
 			Start_Of_Move(0);
@@ -1049,6 +1056,9 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 
 	if (facing == FACING_COUNT && Map[LinkedTo->Get_Cell()].Tube == TUBE_NONE) {
 		if (LinkedTo->Cliff_Leap_From_Here(DestinationCoord)) {
+			if (LinkedTo->Locomotion.GetInterfacePtr() != this) {
+				Stop_Driver();
+			}
 			return;
 		}
 		LinkedTo->Path[0] = FACING_NONE;
@@ -1065,6 +1075,9 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 		}
 
 		if (LinkedTo->Cliff_Leap_From_Here(DestinationCoord)) {
+			if (LinkedTo->Locomotion.GetInterfacePtr() != this) {
+				Stop_Driver();
+			}
 			return;
 		}
 

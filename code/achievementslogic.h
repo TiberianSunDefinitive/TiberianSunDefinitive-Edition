@@ -94,4 +94,14 @@ inline bool Hill_Victory_Earned(
 	return target_ms > 0 && player_hold_ms >= target_ms;
 }
 
+/*
+**	Only an unlock earned while the match is still being played goes to the in-match notice. What
+**	the end of a match or a tour result awards is shown on the score screen; queued for the notice,
+**	it came up (and was announced) when the next match drew its first frame.
+*/
+inline bool Feeds_Match_Notice(bool match_open, bool scenario_active)
+{
+	return match_open && scenario_active;
+}
+
 } // namespace AchievementsLogic

@@ -46,7 +46,8 @@ void RangeRing_Draw(void);
  * Support power areas (also GPU world view only): while a support power that acts on an area
  * (a radar scan's RevealRadius, a seeding run's SeedRadius) is being aimed, its outline follows
  * the cursor, drawn over the shroud too; a radar scan fired by the local player or an ally
- * keeps its circle for 12 seconds of wall-clock time after it fires. RangeRing_Note_Scan is
+ * keeps its circle for 12 seconds of wall-clock time after it fires, and while its reveal wave
+ * (scanwave.h) is opening the shroud the wave's front is drawn too. RangeRing_Note_Scan is
  * called from SuperClass::Place on every machine: it only records the ring for this client's
  * display and changes nothing the simulation reads.
  */

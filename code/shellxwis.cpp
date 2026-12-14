@@ -159,6 +159,9 @@ class XwisScreenClass : public ShellScreenClass
 	public:
 		XwisScreenClass(void);
 		~XwisScreenClass(void);
+		// Test only (HoloShot, HoloShotSet=p2a): the sign-in page with a made-up name (no saved sign-in shown), then
+		// the account page. Nothing connects.
+		void Holo_Shoot(char const * folder, char const * scheme);
 
 	protected:
 		void Render(ShellCanvasClass & canvas) override;
@@ -224,6 +227,8 @@ XwisScreenClass::XwisScreenClass(void) :
 	}
 	Field = Nick.empty() ? FIELD_NICK : FIELD_PASSWORD;
 	if (Session.Scenarios.Count() == 0) Session.Read_Scenario_Descriptions();
+	// Opened from the holotable menu, it is drawn on the holotable (queue/w2/holopages-2520.md, part 2).
+	Use_Holotable();
 }
 
 
@@ -416,7 +421,8 @@ void XwisScreenClass::Field_Box(ShellCanvasClass & canvas, float x, float y, flo
 	canvas.Fill(x, y + 32.0f, w, 80.0f, SHELL_PANEL2);
 	canvas.Frame(x, y + 32.0f, w, 80.0f, 2.0f, active ? SHELL_GREEN : SHELL_RULE);
 	std::string shown = secret ? std::string(text.size(), '*') : text;
-	float tw = canvas.Text(x + 28.0f, y + 52.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
+	float tw = Holo_Drawing(canvas) ? Fit_Field(canvas, x + 28.0f, y + 52.0f, w - 56.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE)
+		: canvas.Text(x + 28.0f, y + 52.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
 	if (active && (GetTickCount() / 500) % 2 == 0) {
 		canvas.Fill(x + 32.0f + tw, y + 48.0f, 3.0f, 48.0f, SHELL_GREEN);
 	}
@@ -537,8 +543,7 @@ void XwisScreenClass::Render_Create(ShellCanvasClass & canvas)
 	bool have_page = Is_Web_Address(settings.RegisterUrl);
 	if (have_page) {
 		canvas.Text(fx, y, "REGISTRATION PAGE", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-		std::string shown = Fit(canvas, settings.RegisterUrl.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, fw);
-		canvas.Text(fx, y + 30.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, SHELL_WHITE);
+		Fit_Line(canvas, fx, y + 30.0f, fw, settings.RegisterUrl.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, SHELL_WHITE);
 	} else {
 		Icon(canvas, SHELL_ICON_WARNING, fx + 20.0f, y + 18.0f, 14.0f, SHELL_AMBER);
 		canvas.Text(fx + 54.0f, y, "No registration page is set. Add RegisterUrl= to the [XWIS] section of SUN.INI.", SHELL_FONT_BODY, 26.0f, SHELL_AMBER);
@@ -585,12 +590,17 @@ void XwisScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 			bool joined = channel.Name == lobby.Joined();
 			bool selected = channel.Name == SelectedGame;
 			bool hover = Is_Hover(pass == 0 ? XH_LOBBY : XH_GAME, key);
-			if (joined || selected || hover) canvas.Fill(lx + 12.0f, y - 6.0f, lw - 24.0f, 56.0f, selected || joined ? SHELL_WHITE : SHELL_PANEL2);
-			unsigned ink = (selected || joined) ? SHELL_BLACK : SHELL_WHITE;
+			// The joined or chosen channel wears the focus mark (queue/w2/holopages-2520.md item 9).
+			ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
+			if (selected || joined) {
+				mark = Shell_Focus(canvas, lx + 12.0f, y - 6.0f, lw - 24.0f, 56.0f);
+			} else if (hover) {
+				canvas.Fill(lx + 12.0f, y - 6.0f, lw - 24.0f, 56.0f, SHELL_PANEL2);
+			}
+			unsigned ink = (selected || joined) ? mark.Ink : SHELL_WHITE;
 			std::string name = channel.Name;
 			if (pass == 0 && name.compare(0, 1, "#") == 0) name.erase(0, 1);
-			std::string line = Fit(canvas, name.c_str(), SHELL_FONT_BODY_BOLD, 26.0f, lw - 220.0f);
-			canvas.Text(lx + 40.0f, y, line.c_str(), SHELL_FONT_BODY_BOLD, 26.0f, ink);
+			Fit_Line(canvas, lx + 40.0f, y, lw - 220.0f, name.c_str(), SHELL_FONT_BODY_BOLD, 26.0f, ink);
 			std::string users = std::to_string(channel.Users);
 			canvas.Text(lx + lw - 40.0f, y + 4.0f, users.c_str(), SHELL_FONT_MONO, 22.0f, ink, SHELL_ALIGN_RIGHT, 0.1f);
 			Hit(lx + 12.0f, y - 6.0f, lw - 24.0f, 56.0f, pass == 0 ? XH_LOBBY : XH_GAME, key);
@@ -616,9 +626,8 @@ void XwisScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 	for (size_t index = first; index < chat.size(); index++) {
 		ChatEntryType const & entry = chat[index];
 		std::string text = entry.Action ? "* " + entry.From + " " + entry.Text : entry.From + ": " + entry.Text;
-		text = Fit(canvas, text.c_str(), SHELL_FONT_BODY, 26.0f, cw - 64.0f);
 		unsigned ink = entry.Private ? SHELL_AMBER : (entry.Notice ? SHELL_MUTED : (Same_Nick(entry.From, lobby.Self()) ? SHELL_GREEN : SHELL_WHITE));
-		canvas.Text(cx + 32.0f, cy, text.c_str(), SHELL_FONT_BODY, 26.0f, ink);
+		Fit_Line(canvas, cx + 32.0f, cy, cw - 64.0f, text.c_str(), SHELL_FONT_BODY, 26.0f, ink);
 		cy += line_h;
 	}
 	Field_Box(canvas, cx + 24.0f, top + height - 140.0f, cw - 48.0f, "SAY", Chat, false, FIELD_CHAT, XH_CHAT_FIELD);
@@ -632,8 +641,7 @@ void XwisScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 		if (uy + 46.0f > top + height - 12.0f) break;
 		bool me = Same_Nick(user.Nick, lobby.Self());
 		Icon(canvas, user.Owner ? SHELL_ICON_HOST : SHELL_ICON_PERSON, ux + 46.0f, uy + 17.0f, 13.0f, me ? SHELL_GREEN : SHELL_WHITE);
-		std::string name = Fit(canvas, user.Nick.c_str(), SHELL_FONT_BODY, 26.0f, uw - 112.0f);
-		canvas.Text(ux + 72.0f, uy, name.c_str(), SHELL_FONT_BODY, 26.0f, me ? SHELL_GREEN : SHELL_WHITE);
+		Fit_Line(canvas, ux + 72.0f, uy, uw - 112.0f, user.Nick.c_str(), SHELL_FONT_BODY, 26.0f, me ? SHELL_GREEN : SHELL_WHITE);
 		uy += 46.0f;
 	}
 
@@ -659,12 +667,13 @@ void XwisScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 
 void XwisScreenClass::Render_Overlay(ShellCanvasClass & canvas)
 {
-	canvas.Darken(170);
+	Darken_Page(canvas, 170);
 	Hit(0.0f, 0.0f, (float)SHELL_DESIGN_WIDTH, (float)SHELL_DESIGN_HEIGHT, XH_BLOCK, 0);
 	float bw = 1400.0f;
 	float bh = Overlay == OVERLAY_HOST ? 860.0f : 520.0f;
 	float bx = (SHELL_DESIGN_WIDTH - bw) / 2.0f;
 	float by = (SHELL_DESIGN_HEIGHT - bh) / 2.0f;
+	Shell_Modal_Backing(canvas, bx, by, bw, bh);
 	Panel(canvas, bx, by, bw, bh);
 	Panel_Head(canvas, bx, by, bw, "NEW", Overlay == OVERLAY_HOST ? "HOST A GAME" : "GAME PASSWORD", SHELL_AMBER);
 	if (Overlay == OVERLAY_HOST) {
@@ -675,7 +684,8 @@ void XwisScreenClass::Render_Overlay(ShellCanvasClass & canvas)
 		Cycler(canvas, bx + 60.0f, by + 442.0f, 420.0f, 72.0f, most.c_str(), XH_HOST_PLAYERS, 0);
 		canvas.Text(bx + 540.0f, by + 410.0f, "MAP", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 		std::string map = Session.Scenarios.Count() > 0 ? Shell_From_Ansi(Session.Scenarios[std::clamp(MapIndex, 0, Session.Scenarios.Count() - 1)]->Description()) : std::string("NO MAPS");
-		map = Fit(canvas, map.c_str(), SHELL_FONT_BODY_BOLD, 26.0f, bw - 700.0f);
+		// On the holotable the cycler fits then scrolls its value itself (Marquee); flat, it is cut first as always.
+		if (!Holo_Drawing(canvas)) map = Fit(canvas, map.c_str(), SHELL_FONT_BODY_BOLD, 26.0f, bw - 700.0f);
 		Cycler(canvas, bx + 540.0f, by + 442.0f, bw - 600.0f, 72.0f, map.c_str(), XH_MAP, 0, Session.Scenarios.Count() > 0);
 		canvas.Text(bx + 60.0f, by + 560.0f, "The old Westwood Online limit was 4 players; the limit of this service is not known.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
 		Button(canvas, bx + 60.0f, by + bh - 150.0f, 440.0f, 104.0f, "CANCEL", XH_HOST_CANCEL, 0, false);
@@ -1004,6 +1014,25 @@ void Xwis_Save_Settings(void)
 	Profiles.Store_Options(ConfigINI);
 	CCFileClass file(CONFIG_FILE_NAME);
 	ConfigINI.Save(file, false);
+}
+
+
+void XwisScreenClass::Holo_Shoot(char const * folder, char const * scheme)
+{
+	SavedNicks.clear();
+	SavedAt = -1;
+	Nick = "Cmdr1";
+	Field = FIELD_PASSWORD;
+	Holo_Shot_Page(folder, "xwis", scheme, [](ShellScreenClass & screen, void *) {
+		static_cast<XwisScreenClass &>(screen).Page = PAGE_CREATE;
+	}, nullptr, "account");
+}
+
+
+void Shell_Xwis_Holo_Shoot(char const * folder, char const * scheme)
+{
+	XwisScreenClass screen;
+	screen.Holo_Shoot(folder, scheme);
 }
 
 

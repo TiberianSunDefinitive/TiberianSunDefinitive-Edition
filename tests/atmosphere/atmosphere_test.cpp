@@ -10,12 +10,15 @@
 // Atmosphere (atmosphere.h): the per-environment tables and the schedule.
 
 #include "atmosphere.h"
+#include "atmosfeatures.h"
 #include "transientmath.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <string>
 
 namespace {
 
@@ -592,10 +595,131 @@ void Test_Clustered_Shroud_And_Zoom_Invariance(void)
 		"spawn and cull margins scale with zoom so zoomed views keep uniform pollen density");
 }
 
+bool Same_State(State const & a, State const & b)
+{
+	return std::memcmp(&a, &b, sizeof(State)) == 0;
+}
+
+void Test_Features(void)
+{
+	using namespace AtmosFeatures;
+	Clock const clock = Day_Clock();
+	unsigned const all = ALL_MASK;
+	Check(all == 0xFFu && OPT_COUNT == 8, "eight options, all on by default");
+	bool untouched = true;
+	bool quiet_elsewhere = true;
+	for (int env = 0; env < ENV_COUNT; env++) {
+		for (int f = 0; f < 40000; f += 997) {
+			State const s = Evaluate(static_cast<Env>(env), MODE_LIGHT, f, 31u, clock, Override());
+			State none = s;
+			Apply_Air(0u, static_cast<Env>(env), MODE_LIGHT, clock.Hour_At(f), none);
+			untouched = untouched && Same_State(s, none);
+			if (env != ENV_TEMPERATE && env != ENV_DESERT) {
+				State every = s;
+				Apply_Air(all, static_cast<Env>(env), MODE_LIGHT, clock.Hour_At(f), every);
+				quiet_elsewhere = quiet_elsewhere && Same_State(s, every);
+				float const mix[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+				float p[GROUND_PARAMS];
+				bool zero = !Ground_Params(all, static_cast<Env>(env), mix, 31u, 1.0f, p);
+				for (float v : p) {
+					zero = zero && v == 0.0f;
+				}
+				quiet_elsewhere = quiet_elsewhere && zero
+					&& Glow_Share(all, static_cast<Env>(env), 0.0f) == 1.0f
+					&& Dew_Wet(all, static_cast<Env>(env), 6.0f) == 0.0f && Dust_Film(all, static_cast<Env>(env), 12.0f) == 0.0f;
+			}
+		}
+	}
+	Check(untouched, "with every option off the atmosphere is unchanged");
+	Check(quiet_elsewhere, "the options change nothing on Tundra, Taiga or Mutated");
+
+	State off = Evaluate(ENV_TEMPERATE, MODE_OFF, 3000, 31u, clock, Override());
+	State off_on = off;
+	Apply_Air(all, ENV_TEMPERATE, MODE_OFF, 7.0f, off_on);
+	Check(Same_State(off, off_on), "Weather Off shows no air option");
+	{
+		unsigned const off_mask = Active_Mask(all, static_cast<int>(MODE_OFF));
+		float const noon_mix[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+		float p[GROUND_PARAMS];
+		Check(off_mask == 0u && Active_Mask(all, static_cast<int>(MODE_LIGHT)) == all
+			&& Glow_Share(off_mask, ENV_TEMPERATE, 0.0f) == 1.0f && Glow_Share(off_mask, ENV_DESERT, 0.0f) == 1.0f
+			&& Dew_Wet(off_mask, ENV_TEMPERATE, 6.0f) == 0.0f && Dust_Film(off_mask, ENV_DESERT, 12.0f) == 0.0f
+			&& !Ground_Params(off_mask, ENV_DESERT, noon_mix, 31u, 1.0f, p) && p[0] == 0.0f && p[3] == 0.0f,
+			"Weather Off shows no ground option (glow, dew, dust, relief, patches)");
+	}
+
+	State t = Evaluate(ENV_TEMPERATE, MODE_LIGHT, 0, 31u, Clock(), Override());
+	t.Fog = 0.0f;
+	Apply_Air(Bit(OPT_HAZE), ENV_TEMPERATE, MODE_LIGHT, 12.0f, t);
+	Check(std::fabs(t.Fog - HAZE_TEMPERATE) < 1.0e-5f && t.HazeFog > 0.0f && t.FogRgb[2] > t.FogRgb[0], "haze: a thin cool veil on Temperate");
+	State d = Evaluate(ENV_DESERT, MODE_LIGHT, 0, 31u, Clock(), Override());
+	d.Fog = 0.0f;
+	Apply_Air(Bit(OPT_HAZE) | Bit(OPT_SAND), ENV_DESERT, MODE_LIGHT, 12.0f, d);
+	Check(d.FogRgb[0] > d.FogRgb[2] && (d.Dust[0] == KIND_SAND_DRIFT || d.Dust[1] == KIND_SAND_DRIFT), "haze and sand: a warm veil and sand drift on Desert");
+	State dawn = Evaluate(ENV_TEMPERATE, MODE_LIGHT, 0, 31u, Clock(), Override());
+	State noon = dawn;
+	Apply_Air(Bit(OPT_MIST), ENV_TEMPERATE, MODE_LIGHT, 6.0f, dawn);
+	Apply_Air(Bit(OPT_MIST), ENV_TEMPERATE, MODE_LIGHT, 13.0f, noon);
+	Check(dawn.Dust[0] == KIND_GROUND_MIST && dawn.DustLevel[0] > 0.3f && noon.DustLevel[0] == 0.0f, "mist: banks at dawn, none at noon");
+	Check(Info(KIND_SAND_DRIFT).Draw == STYLE_WIND_STREAK && Kind_From_Name("sand drift") == KIND_SAND_DRIFT, "sand drift is a streak, not a mote");
+
+	Check(Dew_Wet(Bit(OPT_DEW), ENV_TEMPERATE, 6.0f) > 0.3f && Dew_Wet(Bit(OPT_DEW), ENV_TEMPERATE, 13.0f) == 0.0f, "dew wets the ground at dawn only");
+	Check(Dust_Film(Bit(OPT_DUST), ENV_DESERT, 13.0f) > Dust_Film(Bit(OPT_DUST), ENV_DESERT, 1.0f), "dust film is a day effect");
+	Check(Glow_Share(Bit(OPT_GLOW), ENV_TEMPERATE, 0.0f) > 1.0f && Glow_Share(Bit(OPT_GLOW), ENV_TEMPERATE, 1.0f) == 1.0f, "glow lifts by day only");
+
+	// Relief and Patches in the normal scene program, each with its own share.
+	float const day[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+	float p[GROUND_PARAMS];
+	Check(Ground_Params(Bit(OPT_PATCHES), ENV_TEMPERATE, day, 31u, 1.0f, p) && p[0] == 0.0f && p[3] == PATCH_SHARE * STRENGTH_PATCHES
+		&& p[15] > 0.0f, "patches alone: their own share and no relief grade");
+	Check(Ground_Params(Bit(OPT_RELIEF), ENV_DESERT, day, 31u, 1.0f, p) && p[0] == RELIEF_SHARE * STRENGTH_RELIEF && p[3] == 0.0f
+		&& p[4] > p[6], "relief alone: the grade with warm gaps and no patches");
+	Check(Ground_Params(Bit(OPT_RELIEF) | Bit(OPT_PATCHES), ENV_TEMPERATE, day, 31u, 1.0f, p) && p[0] == RELIEF_SHARE * STRENGTH_RELIEF
+		&& p[3] == PATCH_SHARE * STRENGTH_PATCHES, "relief and patches: patches keep their own share beside relief");
+	float half[GROUND_PARAMS];
+	Ground_Params(Bit(OPT_RELIEF) | Bit(OPT_PATCHES), ENV_TEMPERATE, day, 31u, 0.5f, half);
+	Check(std::fabs(half[0] - 0.5f * p[0]) < 1.0e-6f && std::fabs(half[3] - 0.5f * p[3]) < 1.0e-6f, "a director's storm takes its share of relief and patches");
+	float same[GROUND_PARAMS];
+	Ground_Params(Bit(OPT_PATCHES), ENV_TEMPERATE, day, 31u, 1.0f, same);
+	Ground_Params(Bit(OPT_PATCHES), ENV_TEMPERATE, day, 32u, 1.0f, p);
+	Check(same[12] != p[12] || same[13] != p[13], "the patches lie where the map's seed puts them");
+	float const night[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+	Ground_Params(Bit(OPT_RELIEF) | Bit(OPT_PATCHES), ENV_TEMPERATE, night, 31u, 1.0f, p);
+	Check(p[0] == RELIEF_SHARE * STRENGTH_RELIEF && std::fabs(p[2] - 0.4f) < 1.0e-6f && std::fabs(p[15] - 0.75f) < 1.0e-6f,
+		"at night the gap tint and the patches' gain drop, the share stays");
+	float const dawn_mix[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+	Ground_Params(Bit(OPT_RELIEF), ENV_DESERT, dawn_mix, 31u, 1.0f, p);
+	Check(p[0] == RELIEF_SHARE * STRENGTH_RELIEF && p[2] == 1.0f, "relief keeps its full strength at dawn");
+
+	// The strength is 100 percent: every option's constant is 1.
+	bool unit = true;
+	for (int i = 0; i < OPT_COUNT; i++) {
+		unit = unit && Info(i).Strength == 1.0f;
+	}
+	Check(unit, "every option's strength is 100 percent");
+
+	// One hour for every option: the drawn world's (look.Hour = u * 24 / 65536, noon without a day clock).
+	Check(Feature_Hour(false, 0) == 12.0f && Feature_Hour(true, 0) == 0.0f && Feature_Hour(true, 16384) == 6.0f
+		&& Feature_Hour(true, 49152) == 18.0f, "the options' hour is the drawn world's");
+
+	// The [Video] keys: each option's own, round trip, a missing key keeps the default.
+	std::map<std::string, bool> ini;
+	Save_Mask(Bit(OPT_HAZE) | Bit(OPT_DEW), [&ini](char const * key, bool on) { ini[key] = on; });
+	unsigned const back = Load_Mask(all, [&ini](char const * key, bool on) {
+		auto const at = ini.find(key);
+		return at == ini.end() ? on : at->second;
+	});
+	Check(ini.size() == OPT_COUNT && ini.count("AtmosHaze") == 1 && ini.count("AtmosSandDrift") == 1 && ini.count("AtmosTiberiumGlow") == 1
+		&& back == (Bit(OPT_HAZE) | Bit(OPT_DEW)), "the eight [Video] keys round-trip");
+	unsigned const fresh = Load_Mask(all, [](char const *, bool on) { return on; });
+	Check(fresh == all, "with no keys in SUN.INI every option is on");
+}
+
 }	// namespace
 
 int main()
 {
+	Test_Features();
 	Test_Tables();
 	Test_Distinct();
 	Test_Determinism();

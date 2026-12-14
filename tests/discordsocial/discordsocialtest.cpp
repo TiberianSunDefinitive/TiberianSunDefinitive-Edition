@@ -123,6 +123,26 @@ void Test_Auth_Transitions(void)
 	Check(auth.Status == AuthStateType::Disconnected && !auth.Connected && auth.Button_Label() == "CONNECT DISCORD", "disconnect resets button label");
 }
 
+void Test_Connect_Keeps_Saved_Session(void)
+{
+	AuthStateType auth;
+	Check(Auth_Connect_Needed(auth), "connect starts a sign-in when nothing is running");
+	auth.BridgeReady = true;
+	auth.Status = AuthStateType::Refreshing;
+	Check(!Auth_Connect_Needed(auth), "connect waits while the saved session is refreshed");
+	auth.Status = AuthStateType::Connecting;
+	Check(!Auth_Connect_Needed(auth), "connect waits while the saved session connects");
+	auth.Status = AuthStateType::Ready;
+	auth.Connected = true;
+	Check(!Auth_Connect_Needed(auth), "connect does nothing when already signed in");
+	auth.Status = AuthStateType::Disconnected;
+	auth.Connected = false;
+	Check(Auth_Connect_Needed(auth), "connect signs in again after a disconnect");
+	auth.Status = AuthStateType::Error;
+	Check(Auth_Connect_Needed(auth), "connect signs in again after an error");
+	Check(std::string(Auth_Status_Name(AuthStateType::Refreshing)) == "refreshing", "status names for the log");
+}
+
 void Test_Friends_Parsing(void)
 {
 	// Verify > 128 JSON nodes works (e.g. 25 friends = ~225 nodes) and sorting ranks in-game > online > offline.
@@ -173,6 +193,7 @@ int main(void)
 	Test_Json_And_LineReader();
 	Test_Matchmaking();
 	Test_Auth_Transitions();
+	Test_Connect_Keeps_Saved_Session();
 	Test_Friends_Parsing();
 	Test_Policy_And_Background_Guards();
 	std::printf("%d failure(s)\n", Failures);

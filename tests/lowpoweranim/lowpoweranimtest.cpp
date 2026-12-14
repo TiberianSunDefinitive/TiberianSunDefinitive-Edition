@@ -256,6 +256,86 @@ void Test_Source_Contracts(void)
 		"gpusprite.cpp propagates DarkLamps onto frame-blended/faded building anims");
 	Check(a_cpp.find("Building_Owner") != std::string::npos && b_cpp.find("BuildingOwner = this") != std::string::npos,
 		"anim.cpp and building.cpp maintain transient BuildingOwner across anim lifecycle");
+
+	std::string const missile = Extract_Block(b_cpp, "int BuildingClass::Do_MISSION_MISSILE(", "bool BuildingClass::Revealed(");
+	Check(missile.find("BuildingAnimLogic::Has_Silo_Launch_Anim") != std::string::npos
+		&& missile.find("Begin_Anim(BANIM_SPECIAL_ONE") != std::string::npos
+		&& missile.find("End_Anim(BANIM_ACTIVE_ONE)") != std::string::npos,
+		"Do_MISSION_MISSILE starts BANIM_SPECIAL_ONE and displaces BANIM_ACTIVE_ONE");
+
+	std::string const detach = Extract_Block(b_cpp, "void BuildingClass::Detach_Anim(", "void BuildingClass::End_Anim(");
+	Check(detach.find("BuildingAnimLogic::Silo_Launch_Restores_Active_One") != std::string::npos
+		&& detach.find("Begin_Anim(BANIM_ACTIVE_ONE") != std::string::npos,
+		"Detach_Anim restores BANIM_ACTIVE_ONE when silo BANIM_SPECIAL_ONE finishes");
+	Check(detach.find("BuildingAnimLogic::Firestorm_Hood_Starts_Active_Two") != std::string::npos
+		&& detach.find("Begin_Anim(BANIM_ACTIVE_TWO") != std::string::npos,
+		"Detach_Anim starts BANIM_ACTIVE_TWO when Firestorm hood BANIM_SPECIAL_ONE finishes opening");
+
+	std::string const dmg = Extract_Block(b_cpp, "void BuildingClass::Set_Anim_Damage_State(", "void BuildingClass::Set_Anim_Drawer(");
+	Check(dmg.find("BANIM_SPECIAL_ONE") != std::string::npos
+		&& dmg.find("Has_Firestorm_Hood_Anim_For") != std::string::npos,
+		"Set_Anim_Damage_State preserves Firestorm hood BANIM_SPECIAL_ONE across damage transitions");
+}
+
+
+void Test_Firestorm_Hood_Anim(void)
+{
+	using BuildingAnimLogic::Has_Firestorm_Hood_Anim;
+	using BuildingAnimLogic::Firestorm_Hood_Displaces_Active_Two;
+	using BuildingAnimLogic::Firestorm_Hood_Starts_Active_Two;
+
+	Check(Has_Firestorm_Hood_Anim(true, "GAFIRE_A"), "Firestorm generator with SpecialAnim runs hood anim");
+	Check(!Has_Firestorm_Hood_Anim(true, ""), "Firestorm generator without SpecialAnim skips hood anim");
+	Check(!Has_Firestorm_Hood_Anim(false, "GAFIRE_A"), "non-Firestorm building ignores hood anim predicate");
+
+	Check(Firestorm_Hood_Displaces_Active_Two(true, false, false), "inactive Firestorm suppresses BANIM_ACTIVE_TWO");
+	Check(Firestorm_Hood_Displaces_Active_Two(true, true, true), "opening hood suppresses BANIM_ACTIVE_TWO until finished");
+	Check(!Firestorm_Hood_Displaces_Active_Two(true, true, false), "active Firestorm with hood open allows BANIM_ACTIVE_TWO");
+	Check(!Firestorm_Hood_Displaces_Active_Two(false, false, false), "non-hood building does not suppress BANIM_ACTIVE_TWO");
+
+	Check(Firestorm_Hood_Starts_Active_Two(BANIM_SPECIAL_ONE, true, true, false, 800, false),
+		"finished opening hood while Firestorm active starts BANIM_ACTIVE_TWO");
+	Check(!Firestorm_Hood_Starts_Active_Two(BANIM_SPECIAL_ONE, true, false, false, 800, false),
+		"finished hood while Firestorm inactive does not start BANIM_ACTIVE_TWO");
+	Check(!Firestorm_Hood_Starts_Active_Two(BANIM_ACTIVE_ONE, true, true, false, 800, false),
+		"non-special slot detach does not start Firestorm BANIM_ACTIVE_TWO");
+	Check(!Firestorm_Hood_Starts_Active_Two(BANIM_SPECIAL_ONE, true, true, true, 800, false),
+		"constructing or selling Firestorm generator does not start BANIM_ACTIVE_TWO");
+	Check(!Firestorm_Hood_Starts_Active_Two(BANIM_SPECIAL_ONE, true, true, false, 0, false),
+		"destroyed Firestorm generator does not start BANIM_ACTIVE_TWO");
+	Check(!Firestorm_Hood_Starts_Active_Two(BANIM_SPECIAL_ONE, true, true, false, 800, true),
+		"Firestorm generator with BANIM_ACTIVE_TWO already running does not recreate it");
+}
+
+
+void Test_Silo_Launch_Anim(void)
+{
+	using BuildingAnimLogic::Has_Silo_Launch_Anim;
+	using BuildingAnimLogic::Silo_Launch_Displaces_Active_One;
+	using BuildingAnimLogic::Silo_Launch_Restores_Active_One;
+
+	Check(Has_Silo_Launch_Anim(true, "NAMISL_A", "NAMISL_AD"), "NukeSilo with SpecialAnim and SpecialAnimDamaged runs launch anim");
+	Check(Has_Silo_Launch_Anim(true, "NAMISL_A", ""), "NukeSilo with healthy SpecialAnim only runs launch anim");
+	Check(Has_Silo_Launch_Anim(true, "", "NAMISL_AD"), "NukeSilo with damaged SpecialAnim only runs launch anim");
+	Check(!Has_Silo_Launch_Anim(true, "", ""), "NukeSilo without SpecialAnim names skips launch anim");
+	Check(!Has_Silo_Launch_Anim(false, "NAMISL_A", "NAMISL_AD"), "non-NukeSilo ignores silo launch anim predicate");
+
+	Check(Silo_Launch_Displaces_Active_One(true, true), "running silo BANIM_SPECIAL_ONE displaces BANIM_ACTIVE_ONE");
+	Check(!Silo_Launch_Displaces_Active_One(true, false), "failed or absent BANIM_SPECIAL_ONE keeps BANIM_ACTIVE_ONE");
+	Check(!Silo_Launch_Displaces_Active_One(false, true), "non-silo BANIM_SPECIAL_ONE does not trigger silo displacement");
+
+	Check(Silo_Launch_Restores_Active_One(BANIM_SPECIAL_ONE, true, false, 500, false),
+		"finished BANIM_SPECIAL_ONE on live standing silo restores BANIM_ACTIVE_ONE");
+	Check(!Silo_Launch_Restores_Active_One(BANIM_ACTIVE_ONE, true, false, 500, false),
+		"detaching non-special slot does not trigger silo active restore");
+	Check(!Silo_Launch_Restores_Active_One(BANIM_SPECIAL_ONE, false, false, 500, false),
+		"non-silo detaching BANIM_SPECIAL_ONE does not trigger silo active restore");
+	Check(!Silo_Launch_Restores_Active_One(BANIM_SPECIAL_ONE, true, true, 500, false),
+		"selling or constructing silo does not restore BANIM_ACTIVE_ONE on detach");
+	Check(!Silo_Launch_Restores_Active_One(BANIM_SPECIAL_ONE, true, false, 0, false),
+		"destroyed silo does not restore BANIM_ACTIVE_ONE on detach");
+	Check(!Silo_Launch_Restores_Active_One(BANIM_SPECIAL_ONE, true, false, 500, true),
+		"silo with BANIM_ACTIVE_ONE already running does not recreate it");
 }
 
 }	// namespace
@@ -265,6 +345,8 @@ int main(void)
 {
 	Test_Slot_Classification();
 	Test_Low_Power_Behavior();
+	Test_Silo_Launch_Anim();
+	Test_Firestorm_Hood_Anim();
 	Test_Source_Contracts();
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

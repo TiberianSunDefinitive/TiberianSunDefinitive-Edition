@@ -107,6 +107,14 @@ int main()
 	}
 	Check(monotonic, "level never rises while idle increases");
 
+	// Aircraft lights: a landed idle aircraft parks them; any flight, motion, pending move or unload keeps them on.
+	using UnitActivity::Aircraft_Lights_Needed;
+	Check(!Aircraft_Lights_Needed(false, false, false, false), "landed idle aircraft turns its lights off");
+	Check(Aircraft_Lights_Needed(true, false, false, false), "hovering aircraft keeps its lights on");
+	Check(Aircraft_Lights_Needed(false, true, false, false), "aircraft taking off or taxiing keeps its lights on");
+	Check(Aircraft_Lights_Needed(false, false, true, false), "landed aircraft with a pending move keeps its lights on");
+	Check(Aircraft_Lights_Needed(false, false, false, true), "landed transport unloading keeps its lights on");
+
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

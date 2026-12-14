@@ -82,9 +82,11 @@
 #include "overtype.h"
 #include "partsys.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "shaderfx.h"
+#include "shotline.h"
 #include "stimer.h"
 #include "sun.h"
 #include "syncrechook.h"
@@ -97,6 +99,7 @@
 #include "weapon.h"
 
 #include <algorithm>
+#include <climits>
 #include <intrin.h>
 
 
@@ -228,6 +231,7 @@ BulletClass::BulletClass(void) :
 	Payback(NULL),
 	PaybackHouse(-1),
 	IsInaccurate(false),
+	LaunchGround(INT_MIN),
 	ShaderShellKind(0),
 	Fuse(),
 	IsBright(false),
@@ -653,10 +657,11 @@ void BulletClass::AI(void)
 		 * since it is meant to go off overhead.
 		 */
 		double half_speed = Velocity.Speed() * 0.5;
-		if (distance <= half_speed || HeightAGL <= 0) {
+		bool const passes_ground = HeightAGL <= 0 && Passes_Ground(PositionCoord);
+		if (distance <= half_speed || (HeightAGL <= 0 && !passes_ground)) {
 			forced = true;
 			impact = IMPACT_NORMAL;
-			if (HeightAGL > 0 && !Class->IsAirburst) {
+			if ((HeightAGL > 0 || passes_ground) && !Class->IsAirburst) {
 				coord = target_coord;
 			}
 		}
@@ -1234,6 +1239,7 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 	*/
 	if (BASECLASS::Unlimbo(coord)) {
 		Velocity = velocity;
+		LaunchGround = Map.Get_Height_GL(coord);
 		if (ShaderShellKind == 0) {
 			ShaderShellKind = Resolve_Shader_Shell_Kind();
 		}
@@ -1378,7 +1384,7 @@ bool BulletClass::Is_Forced_To_Explode(Coord & coord) const
 		return(true);
 	}
 
-	if (height < 0) {
+	if (height < 0 && !Passes_Ground(coord)) {
 		return(true);
 	}
 
@@ -1563,6 +1569,7 @@ void BulletClass::Detonate(Coord const & coord)
 
 	// Cosmetic layers (sparks, dust, splash, ring, smoke column); render-side pool, no sim state.
 	CombatFX::Impact(blast_coord, Strength, Warhead, land, IsBright);
+	ShaderFX::Impact_Note(blast_coord, Strength, Warhead, anim);
 
 	if (anim != NULL) {
 		AnimClass * aptr = new AnimClass(anim, blast_coord, 0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), Get_Explosion_Z(blast_coord));
@@ -1673,6 +1680,11 @@ void BulletClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		PaybackHouse = -1;
 	}
+	if (stream.Version() >= SaveStamps::Bullet_Launch_Ground) {
+		stream.Serialize(LaunchGround);
+	} else if (stream.Is_Loading()) {
+		LaunchGround = INT_MIN;
+	}
 }
 
 
@@ -1717,6 +1729,27 @@ bool BulletClass::Is_Homing(void) const
 		return(true);
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// Reports whether a homing projectile flies on through the ground at this point instead of bursting on it. It does
+/// so while it is still closing on its target and the ground is that of the raised end of its shot: the plateau a
+/// shot from a cliff top dips under, or the cliff face below a target standing on top (ShotLine::Passes_Ground, the
+/// rule railgun beams follow in Railgun_Beam_Damage).
+/// </summary>
+/// <param name="coord">The point the projectile is at.</param>
+/// <returns>Returns with true when the ground at the point does not stop the projectile.</returns>
+bool BulletClass::Passes_Ground(Coord const & coord) const
+{
+	if (!Is_Homing() || TarCom == NULL || LaunchGround == INT_MIN) {
+		return(false);
+	}
+	Coord const target = TarCom->Center_Coord();
+	if (!ShotLine::Passes_Ground(Map.Get_Height_GL(coord), LaunchGround, Map.Get_Height_GL(target), LEVEL_LEPTON_H)) {
+		return(false);
+	}
+	return(Velocity.X * (double)(target.X - coord.X) + Velocity.Y * (double)(target.Y - coord.Y) > 0);
 }
 
 

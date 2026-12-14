@@ -50,6 +50,7 @@
 #include "_map.h"
 #include "_rect.h"
 #include "_tooltip.h"
+#include "announceduckgame.h"
 #include "ccfile.h"
 #include "cctooltip.h"
 #include "convert.h"
@@ -70,8 +71,10 @@
 #include "queue.h"
 #include "resource.h"
 #include "session.h"
+#include "spatialaudio.h"
 #include "theme.h"
 #include "video.h"
+#include "vox.h"
 #include "win.h"
 #include "wincursor.h"
 #include "windlg.h"
@@ -82,6 +85,7 @@
 #include "conquer.h"
 #include "opents_version.h"
 #include "spawner.h"
+#include "keyhold.h"
 
 #include <algorithm>
 #include <commctrl.h>
@@ -137,7 +141,14 @@ static void Suspend_Focus_Audio(void)
 	Audio_Keep_Unfocused(false);
 	Pause_Ingame_Movie(true);
 	Theme.Suspend();
+	// The line being spoken is cut off with every other sample; it is spoken again on return.
+	Speech_Focus_Lost();
 	if (Audio_Available()) Audio.Stop_Primary_Sound_Buffer();
+	// Call_Back stops the world sounds only if it runs again unfocused, and a solo game's main loop parks
+	// before it whenever the loss arrives in the last input poll of a frame wait.
+	Spatial.Suspend();
+	// The announcer line is cut with the rest, so nothing stays ducked for it when the game comes back.
+	Announce_Duck_Reset();
 	_AudioSuspendedOnFocusLoss = true;
 }
 
@@ -185,6 +196,7 @@ void Focus_Restore(void)
 		if (Audio_Available()) Audio.Start_Primary_Sound_Buffer(TRUE);
 		Theme.Resume();
 		Pause_Ingame_Movie(false);
+		Speech_Focus_Restored();
 	}
 	DebugString("Focus_Restore(): _MouseCaptured = %s\n", _MouseCaptured ? "true" : "false");
 	if (MouseCursor && _MouseCaptured == true && !Debug_Map) {
@@ -433,7 +445,15 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			}
 			break;
 
+		case WM_KEYHOLD_KEY:
+			KeyHold_Deliver((unsigned)wParam);
+			return(0);
+
 		case WM_SYSCOMMAND:
+			// While the game holds the keyboard, F10, Alt and Alt+Space open no menu.
+			if (KeyHold_Holds_Menu() && ((wParam & 0xFFF0) == SC_KEYMENU || (wParam & 0xFFF0) == SC_TASKLIST)) {
+				return(0);
+			}
 			switch ( wParam ) {
 
 				case SC_CLOSE:

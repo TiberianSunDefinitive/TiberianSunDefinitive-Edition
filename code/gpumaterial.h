@@ -38,6 +38,8 @@ int const MAT_OBJECT = 4;			// Terrain objects, walls, bridges, crates and other
 int const MAT_VEHICLE = 5;			// Written by the sprite pass for GPU voxel vehicles lit per pixel (never baked).
 int const MAT_UNIT = 6;				// SHP units (UNITS.MATP): shapes the per-object light in the sprite pass.
 int const MAT_SMUDGE = 7;			// Smudges, craters and scorch (SMUDGE.MATP): a ground decal, normal in ground axes.
+// G-buffer only (MAT_UNIT never reaches it): a building animation's structure texel over a depth key that is not its own.
+int const MAT_BLD_ANIM = 6;
 
 // Light pass, every material: soft wrap of N.L, the gain on the difference from the flat
 // response, and the least / most share of a light's added weight a pixel keeps.
@@ -151,6 +153,13 @@ int const AO_STEPS = 3;
 float const AO_RISE = 0.40f;
 float const AO_HI = 0.65f;
 float const AO_MAX = 0.10f;
+
+// Contact darkening (contactfield.h), in place of the darkening above while its option is on: the most taken at
+// Low and High, full at a field value of CONTACT_HI; the field's band rows baked a frame after the first fill.
+float const CONTACT_LOW = 0.15f;
+float const CONTACT_HIGH = 0.25f;
+float const CONTACT_HI = 0.50f;
+int const CONTACT_BAND_CELLS = 4096;
 
 // Coloured spill (item 5b): wide, weak ground lights; units are not lit by them (added after the
 // objects are drawn, as the Tiberium lights are).

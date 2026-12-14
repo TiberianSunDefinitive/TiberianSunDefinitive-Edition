@@ -8,4 +8,4 @@ targets:
   effect: removed
 ---
 
-Volumetric god rays have been deprecated and removed from the GPU world-lighting pass and from **Options → Video → World and Effects**. Existing `[Video] GodRays` entries in `sun.ini` are harmlessly ignored and are no longer written when saving settings.
+Volumetric god rays are switched off: the GPU world-lighting pass no longer draws them, and the row is gone from **Options → Video → World and Effects**. Existing `[Video] GodRays` entries in `sun.ini` are ignored and are no longer written when saving settings. The god-ray code itself is still in the engine, unused; the benchmark keys `[Benchmark] GodRays` and `GodRaysGain` are read but change nothing.

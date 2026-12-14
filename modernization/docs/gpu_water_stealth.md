@@ -459,6 +459,46 @@ its ground row over the pool (the falls behind are veiled, anything nearer than 
 it (lamps, flashes). `u_wfMist2`: x night, y 1 + FALL_RAIN_BOOST x wetness, z irregularity, w churn speed. Option: on unless the Weather
 row is Off. Cost: see `progress-fallmist-1603.md`.
 
+### 3.19 Water depth: the bed under shallow water and the waterline on vehicles (waterdepth-2202, wave 2200, 2026-12-10)
+
+`[Video] WaterDepth=` (default `yes`, the "Water depth" row in WORLD AND EFFECTS) turns both parts on; true colour only.
+Render-only: nothing here is read by the simulation.
+
+**Fine depth field** (`waterdepthfield.h`, `gputerrain.cpp` `Water_Depth_Build`). Four texels a cell (2048 x 2048 R8 over
+the map's cell array). A texel holds the distance in cells from its centre to the nearest bank plus that bank's head start,
+clamped to `RANGE` 4 cells (255). Sub-samples are classified per (tile, sub-tile) from the tile's art (`WaterShore::Art_Water`
+over a 5 x 3 px box, the snow test in the snow theatre) and cached for the theatre. Head starts: the dry art of a `ShorePieces`
+tile is a beach (0); a rock in a water tile 0.35; everything else that is not water is steep (1.5): cliff/water pieces, bridge
+heads, caves, waterfalls, ice, ice floes (water-bound terrain objects), the map's edge, water at another height. A bank texel
+holds its own head start, so bilinear reads next to a steep bank stay deep. Texels outside the box round the water and shore
+cells hold 255. Two chamfer passes, flowing only between water texels of one height. Built at the end of the water field's
+kind pass on a new map or theatre; when the rolling 32-row check finds a change (a bridge destroyed or repaired) only the
+changed rows plus `REACH_CELLS` 5 are rebuilt and uploaded. The CPU keeps the field and a water-texel mask for the waterline.
+
+**Where it lives on the GPU.** The terrain shader has no free sampler. The field shares slot 9 with the cell heights:
+`s_cellHeight` is one R8 2048 x 2560 atlas, the heights in rows 0..511 (columns 0..511, `CELL_H_UV` scales every height
+read), the depth in rows 512..2559, read with four point taps. Slot 6 (`s_aoField`) is left to the contact darkening.
+
+**Bed** (`fs_gputerrain.sc`, after "1. Depth tint"): `see = (1 - smoothstep(0, BED_REACH, depth - 1/8)) * strength *
+(1 - sea roughness) * (1 - BED_RAIN * rain) * art water share * edge fade`, `rgb = mix(rgb, bed * lit, see)`. `lit` is the
+water pixel's own lit brightness, so the bed follows day, night, storm light and the art's speckle. The bed lies under the
+sea state, caustics, waves, foam, the water mark and the reflections. Values (`GpuWaterLook`): `BED_REACH` 1.25 cells,
+`BED_RAIN` 0.6, bed colour wet sand (0.40, 0.36, 0.25), desert (0.50, 0.44, 0.31), snow gravel (0.26, 0.26, 0.25);
+strength `[Video] WaterDepthStrength=` (INI only, default 0.8).
+
+**Waterline** (`waterline.h`, `tactical.cpp` `Gpu_Waterline_Begin`, `GpuSprite_Set_Waterline`, `fs_gpusprite.sc`). A ground
+vehicle (not sinking, not on a bridge, not in limbo, not a quarter level or more in the air, not a hover unit) whose centre
+stands on a water texel of depth over 0.05 cells tags its records with a line `min(2 px x depth, 3 px)` over its base. A GPU
+voxel record (per-pixel lift: a voxel's height over the base is 3/4 of its lift) takes the water's colour below the line:
+`mix(colour, luminance x (0.30, 0.45, 0.58), cover)`, cover 0.45 under the line to 0.80 at the base, and a 1 px foam line
+just below it. Only the colour changes: coverage, depth, blending and the light pass's vehicle mark are the vehicle's own,
+so the reflection (`fs_waterfx.sc` kind 3, from the world colour) carries the same pixels with no gap. The data is the
+fourteenth parameter texel (`DATA_TEXELS` 14). Vehicles drawn on the CPU path (sinking, or while unit light shadows are
+recorded near lights at night) and every other record take none.
+
+**Limits.** Infantry are not tagged. Wrecks and sinking units keep their row clip. A second world view would read the same
+map-space field. The bed colour is one per theatre/environment, not the colour of the nearest bank.
+
 ## Wake sprites in the GPU view
 
 

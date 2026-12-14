@@ -80,6 +80,14 @@ inline bool Should_Slide_Instead_Of_Takeoff(bool is_dropship, bool is_landing, i
 	return(is_dropship && is_landing && height_agl > landing_altitude + AIRBORNE_SLIDE_HEIGHT);
 }
 
+// Whether an aircraft landing to unload goes back to looking for a landing zone. Only a blocked zone
+// sends it back: with none (a carryall told to drop its vehicle where it is) it lands and unloads,
+// because the search hands an aircraft without a zone straight back to landing.
+inline bool Land_Must_Search_Again(bool has_lz, bool lz_clear)
+{
+	return(has_lz && !lz_clear);
+}
+
 // Whether a dropship on approach / descent should hold course and give scattered friendly
 // ground units time to vacate the LZ instead of immediately aborting to a new cell.
 inline bool Should_Wait_For_Friendly_Scatter(bool is_dropship, bool friendly_foot_only, bool scattered_any, int height_agl, bool is_landing)
@@ -91,6 +99,47 @@ inline bool Should_Wait_For_Friendly_Scatter(bool is_dropship, bool friendly_foo
 		return(true);
 	}
 	return(height_agl > LANDING_COMMIT_HEIGHT);
+}
+
+// A delivery ship: an unarmed loaned dropship outside any team (Orbital Drop, Horde, a support
+// power's transport). It flies a fixed plan of its own: in, unload, out.
+inline bool Is_Delivery_Ship(bool is_dropship, bool is_loaner, bool in_team, bool armed)
+{
+	return(is_dropship && is_loaner && !in_team && !armed);
+}
+
+// Does a house-wide "everybody hunt" order (HouseClass::All_To_Hunt) reach this unit? Not a
+// delivery ship: it has nothing to hunt with, and the hunt mission would only drop it into idle,
+// which lands it on the nearest open cell and starts its exit again (the up-and-down loop).
+inline bool Takes_House_Hunt_Order(bool delivery_ship)
+{
+	return(!delivery_ship);
+}
+
+// The flight level (height above ground, leptons) a dropship heads for. Leaving the map
+// (MISSION_RETREAT) it holds its cruise level all the way out; otherwise it eases down along the
+// approach glide once within `slowdown` leptons of its destination. Used by
+// FlyLocomotionClass::Nearing_Target.
+inline int Dropship_Flight_Level(bool leaving, int dist, int cruise, int slowdown)
+{
+	if (leaving || dist >= slowdown) {
+		return(cruise);
+	}
+	int const low = cruise / 3;
+	int const slow = std::max(1, slowdown);
+	return(low + static_cast<int>((static_cast<long long>(cruise - low) * std::max(0, dist)) / slow));
+}
+
+// Does a flying dropship descend this frame? Above its flight level it does, except when it is
+// leaving the map: then it keeps its altitude where the ground falls away below it instead of
+// following the terrain down (on a canyon map that read as bobbing). A landing always descends.
+// Used by FlyLocomotionClass::Movement_AI.
+inline bool Dropship_Descends(bool leaving, bool landing, int height_agl, int flight_level)
+{
+	if (height_agl <= flight_level) {
+		return(false);
+	}
+	return(landing || !leaving);
 }
 
 // Deterministic concentric square-ring search around `anchor`, preferring:

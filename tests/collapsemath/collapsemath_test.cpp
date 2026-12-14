@@ -423,5 +423,23 @@ int main()
 		}
 	}
 
+	// The body picture: a structure killed during its build-up keeps a copy when its type frees the build-up art.
+	{
+		char const type_image[4] = {};
+		char const buildup[4] = {};
+		char const deploying[4] = {};
+		Check(Body_Needs_Own_Copy(buildup, buildup, true, true),
+			"a body drawn with build-up art the type frees after use takes its own copy");
+		Check(!Body_Needs_Own_Copy(type_image, buildup, true, true) && !Body_Needs_Own_Copy(deploying, buildup, true, true),
+			"a finished structure's image and a deploying picture are borrowed");
+		Check(!Body_Needs_Own_Copy(buildup, buildup, true, false) && !Body_Needs_Own_Copy(buildup, buildup, false, true),
+			"build-up art the type keeps (no FreeBuildup, or loaded with the type) is borrowed");
+		Check(!Body_Needs_Own_Copy(type_image, nullptr, true, true) && !Body_Needs_Own_Copy(nullptr, nullptr, true, true),
+			"no build-up loaded (a finished structure's type) never asks for a copy");
+		Check(Body_Copy_Fits(40, 192, 168, 40, 192, 168), "a copy with the same frames and canvas stands in for the art");
+		Check(!Body_Copy_Fits(40, 192, 168, 48, 144, 144) && !Body_Copy_Fits(40, 192, 168, 40, 192, 160)
+			&& !Body_Copy_Fits(0, 0, 0, 0, 0, 0), "another set of frames, another canvas or empty art is refused");
+	}
+
 	return (Failures == 0) ? 0 : 1;
 }

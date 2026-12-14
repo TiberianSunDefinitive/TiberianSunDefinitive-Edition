@@ -53,6 +53,13 @@ namespace RMGSymmetry
 		return((num_players == 2 || num_players == 4) ? Mode::Rot180 : Mode::None);
 	}
 
+	// Starts a symmetric map leaves without a mirrored twin. The generator places starts in groups of
+	// four (4-way, while four remain) or two, so only an odd player count leaves one start alone.
+	constexpr int Unmirrored_Starts(Mode mode, int num_players)
+	{
+		return((mode != Mode::None && num_players > 0 && (num_players % 2) != 0) ? 1 : 0);
+	}
+
 	constexpr Mode Clamp_Mode(int raw)
 	{
 		if (raw <= 0) return(Mode::None);

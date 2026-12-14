@@ -58,15 +58,22 @@
 #include "_warhead.h"
 #include "_weapon.h"
 #include "achievements.h"
+#include "aifix.h"
+#include "aimemory.h"
+#include "aiseat.h"
+#include "horde.h"
 #include "aircraft.h"
 #include "beacon.h"
 #include "buildplan.h"
 #include "paveplan.h"
 #include "wallrise.h"
 #include "collapsefx.h"
+#include "structfx.h"
+#include "hitsparks.h"
 #include "shaderfx.h"
 #include "spritefx.h"
 #include "cmdstats.h"
+#include "cratemath.h"
 #include "airctype.h"
 #include "aitrig.h"
 #include "alphashp.h"
@@ -584,7 +591,55 @@ static unsigned int const SaveFormat_Wave2000 = 0x000244;
  */
 static unsigned int const SaveFormat_IonStormsOption = 0x000245;
 
-static_assert(SaveFormat_IonStormsOption == SaveStamps::Newest && SaveFormat_IonStormsOption == SaveStamps::Ion_Storms_Option, "the newest stamp constant and savestamps.h must agree");
+/*
+ * Objects carry their chatter voice seed (TechnoClass::VoiceSeed). Older saves load with none.
+ */
+static unsigned int const SaveFormat_VoiceSeed = 0x000246;
+
+/*
+ * A radar scan's reveal wave in flight (super.cpp) and the type's RevealWaveFrames=, RevealWaveSeconds= (as
+ * milliseconds) and RevealWaveLook= (scanwave.h). An older save loads with no wave in flight.
+ */
+static unsigned int const SaveFormat_ScanWave = 0x000247;
+
+/*
+ * A house's computer seat (HouseClass::AISeat) and the computer houses' memory, in the AIMEMORY stream
+ * (aimemory.h). An older save loads with no memory; its computers take the seat they would be made with now
+ * (Load_Game).
+ */
+static unsigned int const SaveFormat_AIMemory = 0x000248;
+
+/*
+ * An AI trigger type's weight at the match start and whether only a "new" computer seat may spring it (aitrig.cpp,
+ * stage 3). An older save loads with no such trigger.
+ */
+static unsigned int const SaveFormat_AIAttack = 0x000249;
+
+/*
+ * A vehicle sent to a busy service depot carries the frame it was sent (UnitClass::DepotLineFrame), which orders
+ * the waiting line. An older save loads with 0 for every waiting vehicle.
+ */
+static unsigned int const SaveFormat_DepotLine = 0x00024A;
+
+/*
+ * A projectile's launch ground (BulletClass::LaunchGround, shotline.h). An older save loads its projectiles in flight
+ * without it, and they burst on any ground they meet.
+ */
+static unsigned int const SaveFormat_BulletLaunchGround = 0x00024B;
+
+static_assert(SaveFormat_BulletLaunchGround == SaveStamps::Newest && SaveFormat_BulletLaunchGround == SaveStamps::Bullet_Launch_Ground, "the newest stamp constant and savestamps.h must agree");
+static_assert(SaveFormat_DepotLine + 1 == SaveFormat_BulletLaunchGround, "stamps are consecutive");
+static_assert(SaveFormat_DepotLine == SaveStamps::Depot_Line, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_AIAttack + 1 == SaveFormat_DepotLine, "stamps are consecutive");
+static_assert(SaveFormat_AIAttack == SaveStamps::AI_Attack, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_AIMemory + 1 == SaveFormat_AIAttack, "stamps are consecutive");
+static_assert(SaveFormat_AIMemory == SaveStamps::AI_Memory, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_ScanWave + 1 == SaveFormat_AIMemory, "stamps are consecutive");
+static_assert(SaveFormat_ScanWave == SaveStamps::Scan_Wave, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_VoiceSeed + 1 == SaveFormat_ScanWave, "stamps are consecutive");
+static_assert(SaveFormat_VoiceSeed == SaveStamps::Voice_Seed, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_IonStormsOption + 1 == SaveFormat_VoiceSeed, "stamps are consecutive");
+static_assert(SaveFormat_IonStormsOption == SaveStamps::Ion_Storms_Option, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_Wave2000 == SaveStamps::Wave_2000, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_Wave2000 + 1 == SaveFormat_IonStormsOption, "stamps are consecutive");
 static_assert(SaveFormat_HTOLAirstrip == SaveStamps::HTOL_Airstrip, "the stamp constants and savestamps.h must agree");
@@ -1538,6 +1593,7 @@ static bool Get_All(IStream *stream, bool save_net)
 			btype->IsThreatSensorSeesCloaked = false;
 			btype->ThreatSensorRadius = 24;
 			btype->ThreatSensorApproachRange = 0;
+			btype->IsUpgradeSellable = false;
 			btype->Read_Threat_Sensor(*RuleINI);
 			if (overlay) {
 				btype->Read_Threat_Sensor(modeini);
@@ -1557,6 +1613,8 @@ static bool Get_All(IStream *stream, bool save_net)
 		Rule->StickyTakesOrders = false;
 		Rule->DefenseIdleSweep = false;
 		Rule->UpgradeQueueLimit = false;
+		Rule->UpgradeSell = false;
+		Rule->UpgradeSellRefund = 25;
 		Rule->AircraftLookPerCell = false;
 		Rule->ReverseMove = false;
 		Rule->ReverseSpeed = 0.75;
@@ -1574,6 +1632,8 @@ static bool Get_All(IStream *stream, bool save_net)
 			Rule->StickyTakesOrders = ini.Get_Bool("General", "StickyTakesOrders", Rule->StickyTakesOrders);
 			Rule->DefenseIdleSweep = ini.Get_Bool("General", "DefenseIdleSweep", Rule->DefenseIdleSweep);
 			Rule->UpgradeQueueLimit = ini.Get_Bool("General", "UpgradeQueueLimit", Rule->UpgradeQueueLimit);
+			Rule->UpgradeSell = ini.Get_Bool("General", "UpgradeSell", Rule->UpgradeSell);
+			Rule->UpgradeSellRefund = std::clamp(ini.Get_Int("General", "UpgradeSellRefund", Rule->UpgradeSellRefund), 0, 100);
 			Rule->AircraftLookPerCell = ini.Get_Bool("General", "AircraftLookPerCell", Rule->AircraftLookPerCell);
 			Rule->ReverseMove = ini.Get_Bool("General", "ReverseMove", Rule->ReverseMove);
 			Rule->ReverseSpeed = std::clamp(ini.Get_Float("General", "ReverseSpeed", Rule->ReverseSpeed), 0.1, 1.0);
@@ -1589,8 +1649,11 @@ static bool Get_All(IStream *stream, bool save_net)
 		Rule->EnableTriggerKeepsTimer = true;
 		Rule->AIAntiAirSecondWeapon = true;
 		Rule->ChargeThroughLowPower = true;
+		Rule->PrerequisitesRevoke = true;
+		Rule->PowerPlantToggle = true;
 		Rule->StopGuardsInPlace = true;
 		Rule->MapCratesKept = true;
+		Rule->CrateLifeScale = CrateMath::DEFAULT_LIFE_SCALE;
 		Rule->HeldUnitTimeout = 60;
 		Rule->GuardLeash = false;
 		Rule->ApproachReplanChase = false;
@@ -1604,6 +1667,7 @@ static bool Get_All(IStream *stream, bool save_net)
 		Rule->StreamNeedsClearGround = false;
 		Rule->SAMTracksWhileTurning = false;
 		Rule->AnticipateGates = false;
+		Rule->VeinsGrowOnSlopes = false;
 		Rule->GroupMoveFormation = false;
 		Rule->NightAccuracyPenalty = 0;
 		Rule->ProneHoldDetection = 100;
@@ -1625,8 +1689,11 @@ static bool Get_All(IStream *stream, bool save_net)
 			Rule->EnableTriggerKeepsTimer = ini.Get_Bool("General", "EnableTriggerKeepsTimer", Rule->EnableTriggerKeepsTimer);
 			Rule->AIAntiAirSecondWeapon = ini.Get_Bool("General", "AIAntiAirSecondWeapon", Rule->AIAntiAirSecondWeapon);
 			Rule->ChargeThroughLowPower = ini.Get_Bool("General", "ChargeThroughLowPower", Rule->ChargeThroughLowPower);
+			Rule->PrerequisitesRevoke = ini.Get_Bool("General", "PrerequisitesRevoke", Rule->PrerequisitesRevoke);
+			Rule->PowerPlantToggle = ini.Get_Bool("General", "PowerPlantToggle", Rule->PowerPlantToggle);
 			Rule->StopGuardsInPlace = ini.Get_Bool("General", "StopGuardsInPlace", Rule->StopGuardsInPlace);
 			Rule->MapCratesKept = ini.Get_Bool("General", "MapCratesKept", Rule->MapCratesKept);
+			Rule->CrateLifeScale = CrateMath::Clamp_Life_Scale(ini.Get_Float("CrateRules", "CrateLifeScale", Rule->CrateLifeScale));
 			Rule->HeldUnitTimeout = std::max(0, ini.Get_Int("General", "HeldUnitTimeout", Rule->HeldUnitTimeout));
 			Rule->GuardLeash = ini.Get_Bool("General", "GuardLeash", Rule->GuardLeash);
 			Rule->ApproachReplanChase = ini.Get_Bool("General", "ApproachReplanChase", Rule->ApproachReplanChase);
@@ -1640,6 +1707,7 @@ static bool Get_All(IStream *stream, bool save_net)
 			Rule->StreamNeedsClearGround = ini.Get_Bool("General", "StreamNeedsClearGround", Rule->StreamNeedsClearGround);
 			Rule->SAMTracksWhileTurning = ini.Get_Bool("General", "SAMTracksWhileTurning", Rule->SAMTracksWhileTurning);
 			Rule->AnticipateGates = ini.Get_Bool("General", "AnticipateGates", Rule->AnticipateGates);
+			Rule->VeinsGrowOnSlopes = ini.Get_Bool("General", "VeinsGrowOnSlopes", Rule->VeinsGrowOnSlopes);
 			Rule->GroupMoveFormation = ini.Get_Bool("General", "GroupMoveFormation", Rule->GroupMoveFormation);
 			Rule->NightAccuracyPenalty = std::clamp(ini.Get_Int("General", "NightAccuracyPenalty", Rule->NightAccuracyPenalty), 0, 400);
 			Rule->ProneHoldDetection = std::clamp((int)(ini.Get_Float("General", "ProneHoldDetection", Rule->ProneHoldDetection / 100.0) * 100.0 + 0.5), 0, 100);
@@ -1830,6 +1898,14 @@ bool Save_Game(const char *file_name, char const * descr)
 		IStreamPtr beacons;
 		if (SUCCEEDED(storage->CreateStream(L"BEACONS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &beacons))) {
 			Beacon_Save(beacons);
+		}
+	}
+
+	// The computer houses' memory (aimemory.h), in a stream of its own like the beacons; read only from this stamp on.
+	{
+		IStreamPtr memory;
+		if (FAILED(storage->CreateStream(L"AIMEMORY", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &memory)) || !AIMemory::Save(memory)) {
+			DebugString("\t***** FAILED to write the computer memory stream\n");
 		}
 	}
 
@@ -2032,6 +2108,25 @@ bool Load_Game(const char *file_name)
 		return(false);
 	}
 
+	// The computer houses' memory, once every object is in place. A campaign mission and an older save keep the memory
+	// empty, as Clear_Scenario left it. A computer of an older skirmish save takes the seat it would be made with now
+	// (plan stage 1: an old save loads with an empty search, which starts at the next pass); the rest stay classic.
+	if (LoadedSaveVersion < SaveFormat_AIMemory) {
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass * house = Houses[index];
+			if (house != NULL) {
+				bool const computer = !house->Is_Human_Player() && !house->IsObserver && !house->Class->IsMultiplayPassive && !Horde::Is_Horde(house);
+				house->AISeat = AISeat::Old_Save_Seat(AIFix::Active(), Session.Type == GAME_NORMAL, computer);
+			}
+		}
+	}
+	if (LoadedSaveVersion >= SaveFormat_AIMemory && Session.Type != GAME_NORMAL) {
+		IStreamPtr memory;
+		if (FAILED(storage->OpenStream(L"AIMEMORY", 0, STGM_SHARE_EXCLUSIVE, 0, &memory)) || !AIMemory::Load(memory)) {
+			DebugString("\tThe computer memory stream is missing or cut short\n");
+		}
+	}
+
 	// The save's cheats, once PlayerPtr is resolved; a save without the stream has none and is rated.
 	{
 		IStreamPtr cheats;
@@ -2064,6 +2159,9 @@ bool Load_Game(const char *file_name)
 	Sync_Recorder_Arm();
 	Sync_Report_Reset();
 	SaveManager.Autosave.Schedule(Frame);
+	if (!SaveManager.Quick_Load_In_Progress()) {
+		SaveManager.Quick_Save_Begin_Match();
+	}
 	DebugString("LOADING GAME [%s] - Complete\n\n", file_name);
 	return(true);
 }
@@ -2151,6 +2249,8 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 		PavePlan::Clear();	// A pavement drag is interface state and is not saved (paveplan.h).
 		WallRise::Clear();	// Sections rising when the game was saved load standing (wallrise.h).
 		CollapseFX::Clear();	// Structures collapsing when the game was saved are not saved (collapsefx.h).
+		StructFX::Clear();	// Upgrades settling when the game was saved load in place (structfx.h).
+		HitSparks::Clear();	// Impact sparks in flight are not saved (hitsparks.h).
 		ShaderFX::Crate_Clear();	// Crate appear/disappear/capture visual state is render-only.
 		SpriteFx_Crate_Clear();
 	}
@@ -2312,6 +2412,7 @@ bool Reconcile_Players(void)
 			housep->IsHuman = false;
 			housep->IsStarted = true;
 			housep->IQ = Rule->MaxIQ;
+			housep->AISeat = AIFix::Initial_Seat(AISeat::FORCE_NONE);
 		}
 	}
 

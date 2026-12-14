@@ -141,6 +141,7 @@ std::vector<uint16_t> _OccLowCpu;			// Low walls (A channel; the tower beams pla
 int _DebugMode = 0;							// GpuLight_Set_Debug.
 std::vector<uint16_t> _OccUpload;			// Both channels of the changed rectangle, interleaved for the upload.
 int _OccDirty[4] = { 0, 0, 0, 0 };			// Cells x0, y0, x1, y1 (exclusive); empty when x0 >= x1.
+int _OccChanged[4] = { 0, 0, 0, 0 };		// The same, kept for GpuLight_Take_Occluders_Changed.
 bool _OccReady = false;
 
 // Simulated HDR and bloom (gpulight.h GpuLight_Submit_Hdr).
@@ -406,6 +407,11 @@ void Write_Light(float * dst, GpuWorldLight const & l)
 		t[3][1] = l.DirY;
 		t[3][2] = l.Slope;
 		t[3][3] = l.Start;		// Pools never had a clear radius (unit lamps); the slot carries the beam's start.
+	} else if (l.Kind == GPU_LIGHT_POINT && (l.Flags & GPU_LIGHT_DIFFUSE)) {
+		t[3][0] = l.DiffuseRim;
+		t[3][1] = l.DiffuseEdge;
+		t[3][2] = l.DiffuseCone;
+		t[3][3] = l.DiffuseShade;
 	} else if (l.Kind == GPU_LIGHT_POINT && (l.Flags & GPU_LIGHT_PANEL)) {
 		t[3][0] = l.DirX;
 		t[3][1] = l.DirY;
@@ -869,6 +875,17 @@ void GpuLight_Occluders_Changed(int x0, int y0, int x1, int y1)
 		return;
 	}
 	_GodRayMapDirty = true;
+	if (_OccChanged[0] >= _OccChanged[2] || _OccChanged[1] >= _OccChanged[3]) {
+		_OccChanged[0] = x0;
+		_OccChanged[1] = y0;
+		_OccChanged[2] = x1;
+		_OccChanged[3] = y1;
+	} else {
+		_OccChanged[0] = std::min(_OccChanged[0], x0);
+		_OccChanged[1] = std::min(_OccChanged[1], y0);
+		_OccChanged[2] = std::max(_OccChanged[2], x1);
+		_OccChanged[3] = std::max(_OccChanged[3], y1);
+	}
 	if (_OccDirty[0] >= _OccDirty[2] || _OccDirty[1] >= _OccDirty[3]) {
 		_OccDirty[0] = x0;
 		_OccDirty[1] = y0;
@@ -880,6 +897,19 @@ void GpuLight_Occluders_Changed(int x0, int y0, int x1, int y1)
 	_OccDirty[1] = std::min(_OccDirty[1], y0);
 	_OccDirty[2] = std::max(_OccDirty[2], x1);
 	_OccDirty[3] = std::max(_OccDirty[3], y1);
+}
+
+
+bool GpuLight_Take_Occluders_Changed(int rect[4])
+{
+	if (_OccChanged[0] >= _OccChanged[2] || _OccChanged[1] >= _OccChanged[3]) {
+		return false;
+	}
+	for (int i = 0; i < 4; ++i) {
+		rect[i] = _OccChanged[i];
+	}
+	_OccChanged[0] = _OccChanged[2] = 0;
+	return true;
 }
 
 

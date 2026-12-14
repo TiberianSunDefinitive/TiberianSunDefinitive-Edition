@@ -72,6 +72,9 @@ class AITriggerTypeClass : public AbstractTypeClass
 		virtual bool Read_INI(CCINIClass const & ini) override;
 		virtual bool Write_INI(CCINIClass & ini) const override;
 		static void Read_All(CCINIClass const & ini, INIScopeType scope);
+
+		// Forgets every trigger's track record (TimesExecuted, TimesSucceded); returns how many triggers there are.
+		static int Reset_Counts(void);
 		static void Write_All(CCINIClass & ini, INIScopeType scope);
 
 		bool Process(HouseClass *house, HouseClass *enemy, bool skip_base_defense);
@@ -80,6 +83,14 @@ class AITriggerTypeClass : public AbstractTypeClass
 		bool Is_Enabled_For_Level(HouseClass const * house) const;
 
 		double Get_Current_Weight(void) const { return(CurWeight); }
+
+		// The weight the trigger had when the match's rules were read, its bounds, and whether only a "new" computer seat
+		// may spring it (AI.INI [AINewSeatTriggers]); stage 3 keeps a weight per house from here (aiattack.h).
+		int Get_Start_Weight(void) const { return(StartWeight); }
+		int Get_Min_Weight(void) const { return((int)MinWeight); }
+		int Get_Max_Weight(void) const { return((int)MaxWeight); }
+		bool Is_New_Seats_Only(void) const { return(IsNewSeatsOnly); }
+		bool Is_Base_Defense_Pick(void) const;
 
 		void Set_Condition_Object(TechnoTypeClass *obj);
 
@@ -213,4 +224,12 @@ class AITriggerTypeClass : public AbstractTypeClass
 		 */
 		static char const * const INI_NAME;
 		static char const * const INI_NAME_ENABLE;
+		static char const * const INI_NAME_NEW_SEATS;
+
+		/*
+		 * The weight read with the rules (CurWeight before any match changed it), and whether only a "new" computer
+		 * seat may spring the trigger. Both travel in saves from stamp SaveStamps::AI_Attack on.
+		 */
+		int StartWeight;
+		bool IsNewSeatsOnly;
 };

@@ -21,6 +21,10 @@ template<class T> class DynamicVectorClass;
 void * Movie_Lock_Surface(void);
 bool Movie_Unlock_Surface(void);
 void Movie_Blit_To_Screen(void);
+
+// Test only (-SHELLSHOT=): saves a picture of the screen at the given frame of the movies played
+// from now on, until called again with an empty path.
+void Movie_Shot_Request(char const * path, int frame);
 void Movie_Parity_Frame_Done(Surface & surface, Rect const & rect);
 VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect rect2, int volume, bool fullscreen);
 void Movie_Destroy(VQHandle * handle);

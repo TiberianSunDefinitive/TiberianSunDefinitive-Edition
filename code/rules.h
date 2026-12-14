@@ -32,6 +32,21 @@
 
 #pragma once
 
+#include "aiarmy.h"
+#include "aiattack.h"
+#include "aiknow.h"	// know-2430
+#include "ailearn.h"	// learn-2431
+#include "aistyles.h"	// styles-2432
+// --- profile-2440 ---
+#include "aiprofile.h"
+// --- end profile-2440 ---
+// --- tactics-2441 ---
+#include "aitactics.h"
+// --- tactics-2441 ---
+// --- base-2442 ---
+#include "aibase.h"
+#include "aichatter.h"
+// --- base-2442 end ---
 #include "ccini.h"
 #include "face.h"
 
@@ -52,6 +67,16 @@ class VoxelAnimTypeClass;
 class WarheadTypeClass;
 class TerrainTypeClass;
 class WeaponTypeClass;
+
+// The classes of types the rules' rank bonus lists are given for ([General] InfantryVeteranBonuses= and so on).
+enum RankBonusClassType {
+	RANK_BONUS_INFANTRY,
+	RANK_BONUS_VEHICLE,
+	RANK_BONUS_AIRCRAFT,
+	RANK_BONUS_BUILDING,
+
+	RANK_BONUS_CLASS_COUNT
+};
 
 class DifficultyClass
 {
@@ -88,6 +113,68 @@ class DifficultyClass
 			stream.Serialize(IsWallDestroyer);
 			stream.Serialize(IsContentScan);
 		}
+};
+
+/*
+ * The values of the computer-player overhaul (modernization/docs/_triage/plan-ai-overhaul-v2.md), read from [AI]
+ * in RulesClass::AI. Each is a guess of the plan with the plan's first value as its default, and no INI file sets
+ * one; they are re-read with the rules and not saved. Every part runs only for "new" seats (aiseat.h).
+ */
+struct AIOverhaulRules
+{
+	bool Search = true;		// AINewSearch=: the search and the scout of stage 1a.
+	bool Defence = true;	// AINewDefence=: the defence of stage 2.
+	bool Attack = true;		// AINewAttack=: the bigger and sooner attacks of stage 3 (aiattack.h; values in RulesClass::Attack).
+	bool Army = true;		// AINewArmy=: the waves that gather and fight of stage 4 (aiarmy.h; values in RulesClass::Army).
+	// learn-2431: stage 6.
+	bool Learn = true;		// AINewLearn=: learning within a match of stage 6 (ailearn.h; values in RulesClass::Learn).
+
+	// Stage 2, the base defence (basedefence.h).
+	int DefenceWindow = 900;	// AIDefenceWindow=: frames without a hit on the base that end an incident.
+	int DefenceCap = 50;		// AIDefenceCap=: percent of the free army one incident may commit (plan: half).
+	int DefenceAnswer = 100;	// AIDefenceAnswer=: percent of the visible attack's risk the first answer aims at.
+	int DefenceLostShare = 50;	// AIDefenceLostShare=: percent of an answer's risk lost that makes it a lost answer.
+	int DefenceLeash = 15;		// AIDefenceLeash=: cells from the base centre a defender may chase (plan: 15).
+	int HarvestQuiet = 300;		// AIHarvestQuiet=: frames without a hit, and the shooter unseen, before a fled harvester works again (ai-567 tuning: 450 to 300).
+	int HarvestClear = 12;		// AIHarvestClear=: cells the shooter must be from where it hit a harvester to have left.
+	int HarvestEscort = 2;		// AIHarvestEscort=: units a raided harvester draws as its escort.
+	int DefenceHurt = 50;		// AIDefenceHurt=: percent of its damage a defender's weapon must do to the attacker's armour to answer.
+};
+
+/*
+ * The values of stage 1a, the search and the scout (aisearch.h, aisearchctl.h, aiscoutctl.h), read from [AI] in
+ * RulesClass::AI. Guesses of the plan with its first values as defaults; no INI file sets one; not saved. The whole
+ * stage is switched by AIOverhaulRules::Search.
+ */
+struct AISearchRules
+{
+	int StartReach = 12;		// AISearchStartReach=: cells from a start within which a sighting counts for it.
+	int BaseReach = 20;			// AISearchBaseReach=: cells within which an enemy building joins a base already found.
+	int GoneWait = 4500;		// AISearchGoneWait=: frames after a building of a found base was seen destroyed before the base may be marked gone with part of its area unseen.
+	int LookMargin = 3;			// AISearchLookMargin=: cells a start must lie inside a looker's sight to count as looked at.
+	int RecheckMin = 1800;		// AISearchRecheckMin=: frames, shortest wait between looks at a found base.
+	int RecheckMax = 2700;		// AISearchRecheckMax=: frames, longest wait between looks at a found base.
+	int RecheckMargin = 2;		// AISearchRecheckMargin=: cells a re-check stays outside the reach of the defences seen.
+	bool EmptyNeedsSensor = false;	// AISearchEmptyNeedsSensor=: only a sensor's range proves a start empty.
+	bool FixedStartsKnown = true;	// AISearchFixedStartsKnown=: a start a seat fixed in the setup is known (decision 3, know-2430).
+
+	int ScoutFastSpeed = 7;		// AIScoutFastSpeed=: the Speed= value from which a unit counts as fast enough to scout.
+	int ScoutBackoff1 = 900;	// AIScoutBackoff1=: frames before the second replacement while nothing new is learned.
+	int ScoutBackoff2 = 1800;	// AIScoutBackoff2=: frames before the third.
+	int ScoutBackoff3 = 3600;	// AIScoutBackoff3=: frames before every later one.
+	int ScoutLossesForMeans = 2;	// AIScoutLossesForMeans=: losses on one approach before a hover unit, aircraft or group goes.
+	int ScoutGroupSize = 3;		// AIScoutGroupSize=: armed units in a scouting group.
+	int ScoutRestFrames = 2700;	// AIScoutRestFrames=: frames between the scout's legs to the rest of the map once a base is found.
+	int TeamClaimFrames = 2700;	// AITeamClaimFrames=: frames a team heading for a guessed start keeps other teams off it.
+	int ScoutClaimFrames = 1800;	// AIScoutClaimFrames=: frames a start another scout was sent to is left to that scout.
+	int ScoutLegFrames = 3600;	// AIScoutLegFrames=: frames a scout's leg may take before it is given a new one.
+	int ScoutTryFrames = 90;	// AIScoutTryFrames=: frames between two attempts to find or order a scout while one is wanted.
+	int ScoutSameLegs = 3;		// AIScoutSameLegs=: legs to one start running after which a scout counts as stuck and is let go.
+	int ScoutStuckFrames = 450;	// AIScoutStuckFrames=: frames a scout may stay on one cell while a leg is open before it is let go.
+	int ScoutFirstWait = 9000;	// AIScoutFirstWait=: frames after the search began with no scout sent before an idle armed unit of any speed goes.
+	int CloakFrame = 8000;		// AISearchCloakFrame=: frame from which a stealth generator may stand (shortest build path); a look needs a sensor after it.
+	int CloakSpeed = 800;		// AISearchCloakSpeed=: the build speed (thousandths of [General] BuildSpeed) CloakFrame is measured at; the match's build speed scales it.
+	bool Seer = true;			// AISearchSeer=: a second look by an aircraft, a unit that sees over walls or a sensor at a start a look could not settle.
 };
 
 class RulesClass
@@ -409,6 +496,18 @@ class RulesClass
 		bool ChargeThroughLowPower;
 
 		/*
+		 * PrerequisitesRevoke (Definitive rules): a human house that no longer owns what an item
+		 * needs loses the item from its build lists, and its factories drop it with a refund.
+		 */
+		bool PrerequisitesRevoke;
+
+		/*
+		 * PowerPlantToggle (Definitive rules): the owner may switch a structure that supplies power
+		 * (TogglePower=yes) offline and on again.
+		 */
+		bool PowerPlantToggle;
+
+		/*
 		 * StopGuardsInPlace (Definitive rules): the Stop command puts a stopped vehicle or soldier
 		 * that is not a harvester on guard where it stands.
 		 */
@@ -426,6 +525,13 @@ class RulesClass
 		 * skirmish and network games.
 		 */
 		bool MapCratesKept;
+
+		/*
+		 * CrateLifeScale ([CrateRules], Definitive rules): multiplies the stock life of a random
+		 * crate (CrateRegen x 0.5..2 minutes). 1.0 is the stock life. Not saved: it is re-read
+		 * from the rules when a game is loaded.
+		 */
+		double CrateLifeScale;
 
 		/*
 		 * These are the overlays that the wood crate and the silver crate are drawn with.
@@ -815,9 +921,31 @@ class RulesClass
 
 		/*
 		 * Most veterancy levels a house's GrantsVeterancy= buildings may give a newly produced
-		 * unit (GrantedVeterancyCap=). The unit's rank still stops at elite and at VeteranCap.
+		 * unit (GrantedVeterancyCap=). The full cap, when it is two or more, makes the unit elite
+		 * and fewer levels make it veteran; the rank still stops at VeteranCap.
 		 */
 		int GrantedVeterancyCap;
+
+		/*
+		 * The Armory ladder that belongs to the rank bonuses (RankBonusesGrantedVeterancyCap=):
+		 * while they are on, the start of a scenario sets GrantedVeterancyCap to it (the Definitive
+		 * rules' three: one or two Armories veteran, three elite); while they are off (RankBonuses=no,
+		 * or a mode's, Horde Defence) GrantedVeterancyCap keeps its own value. Below zero, unset.
+		 * Not saved: the cap it sets is.
+		 */
+		int RankBonusesGrantedVeterancyCap;
+
+		/*
+		 * Rank bonuses (Definitive rules): when on, every type that can earn a rank (Trainable=yes)
+		 * adds its class's bonus lists to its own VeteranAbilities and EliteAbilities at the start
+		 * of each scenario (a type's VeteranBonuses= or EliteBonuses= replaces its class's list).
+		 * The lists are empty unless the rules name them, so the original rules gain nothing.
+		 * Neither is saved: the folded type lists are. The game mode can switch them off as well
+		 * (MODES.INI RankBonuses=no).
+		 */
+		bool RankBonuses;
+		AbilityFlagsType VeteranBonuses[RANK_BONUS_CLASS_COUNT];
+		AbilityFlagsType EliteBonuses[RANK_BONUS_CLASS_COUNT];
 
 		/*
 		 * This is the sound effect played as an object cloaks or reappears.
@@ -1190,6 +1318,35 @@ class RulesClass
 		 * target, then this flag will be true. A house a player controls never does.
 		 */
 		bool AIDetectDisguise;
+
+		AIOverhaulRules AIOverhaul;
+
+		AISearchRules AISearch;
+
+		// Stage 3, bigger and sooner attacks (aiattack.h), read from [AI]; no INI file sets these; not saved.
+		AIAttack::Values Attack;
+
+		// Stage 4, waves that gather and fight (aiarmy.h), read from [AI]; no INI file sets these; not saved.
+		AIArmy::Values Army;
+
+		// know-2430: stage 5, knowing only what it found (aiknow.h), read from [AI]; no INI file sets these; not saved.
+		AIKnow::Values Know;
+		// learn-2431: stage 6, learning within a match (ailearn.h), read from [AI]; no INI file sets these; not saved.
+		AILearn::Values Learn;
+		// styles-2432: stage 7, the style and level tables (aistyles.h), read from [AI]; no INI file sets these; not saved.
+		AIStyles::Values Styles;
+		// --- profile-2440 ---
+		AIProfile::Values Profile;
+		// --- end profile-2440 ---
+		// --- tactics-2441 ---
+		AITactics::Values Tactics;
+		// --- tactics-2441 ---
+		// --- base-2442 ---
+		AIBase::Values Base;
+		// --- base-2442 end ---
+		// --- chatter-15b ---
+		AIChatter::Values Chatter;
+		// --- chatter-15b end ---
 
 		/*
 		 * This caps the anti-air, anti-armor and anti-infantry ratings worked out for a
@@ -2093,6 +2250,9 @@ class RulesClass
 		*/
 		double BuildSpeedBias;
 
+		// BuildSpeedBias in whole thousandths, set wherever it is read or loaded (the stage-1a cloak frame reads it).
+		int BuildSpeedPermille = 1000;
+
 		/*
 		**	This is the delay between the time a C4 bomb is planted and the time it will
 		**	explode. The longer the delay, the greater safety margin for a demolitioner
@@ -2159,6 +2319,15 @@ class RulesClass
 		 * or awaiting placement. Off keeps the original game.
 		 */
 		bool UpgradeQueueLimit;
+
+		/*
+		 * UpgradeSell (Definitive rules): in sell mode a click on one installed upgrade of a host whose type has
+		 * UpgradeSellable=yes (an Upgrade Center plug, a Component Tower weapon) sells just that upgrade for
+		 * UpgradeSellRefund percent of its cost and keeps the host (upgradesell.h). Off keeps the original game, where only
+		 * the whole host is sold. Not saved: re-read from the rules on load.
+		 */
+		bool UpgradeSell;
+		int UpgradeSellRefund;
 
 		/*
 		 * AircraftLookPerCell (Definitive rules): a flying aircraft reveals about once per cell it
@@ -2231,6 +2400,8 @@ class RulesClass
 		 * StreamNeedsClearGround: a stream weapon (flame) is out of range across rising ground.
 		 * SAMTracksWhileTurning: a SAM site re-aims every pass and may fire while still turning.
 		 * AnticipateGates: friendly gates open ahead of the units whose paths cross them.
+		 * VeinsGrowOnSlopes: veins on sloped ground grow, hand on, grow back and attack as on flat ground (veinslope.h);
+		 * the original strips a reduced slope bare and lets a straight ramp hand nothing on.
 		 * GroupMoveFormation: a group ordered to move on open ground keeps its shape and spacing
 		 * (groupmove.h); the original packs it round the clicked cell. Read only on the machine of
 		 * the player who clicks: the cells go out in the order events.
@@ -2247,6 +2418,7 @@ class RulesClass
 		bool StreamNeedsClearGround;
 		bool SAMTracksWhileTurning;
 		bool AnticipateGates;
+		bool VeinsGrowOnSlopes;
 		bool GroupMoveFormation;
 
 		/*

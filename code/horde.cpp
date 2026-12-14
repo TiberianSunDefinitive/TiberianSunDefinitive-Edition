@@ -119,6 +119,9 @@ namespace
 		int Mode;
 		long long BuildupMs;
 		long long RestMs;
+		bool Continuous;		// Levels start on a clock and overlap: no rests, no last level.
+		long long LevelMs;		// Continuous: from one level's start to the next.
+		long long ClearedMs;	// Continuous: the next level comes at most this long after the field is clear.
 		long long GroupMs;
 		int GroupMin;
 		int GroupMax;
@@ -234,7 +237,7 @@ namespace
 		int House = -1;					// HeapID of the horde's house.
 		int Phase = HORDE_PHASE_NONE;
 		int Level = 0;					// The level walking in, or the last one cleared.
-		long long PhaseEndMs = 0;		// The modes' clock when the build-up or rest ends.
+		long long PhaseEndMs = 0;		// The modes' clock when the build-up or rest ends; in continuous play also when the next level starts.
 		int Difficulty = DIFF_NORMAL;	// 0 Easy, 1 Normal, 2 Hard.
 		int PlayersTenths = 10;
 		int KindCount = 0;
@@ -417,6 +420,9 @@ namespace
 		GameModes::Rules_Overlay(ini);
 		Config.BuildupMs = std::clamp(ini.Get_Int(SECTION, "BuildupSeconds", 120), 0, 1800) * 1000LL;
 		Config.RestMs = std::clamp(ini.Get_Int(SECTION, "RestSeconds", 30), 0, 600) * 1000LL;
+		Config.Continuous = ini.Get_Bool(SECTION, "Continuous", false);
+		Config.LevelMs = std::clamp(ini.Get_Int(SECTION, "LevelSeconds", 75), 10, 3600) * 1000LL;
+		Config.ClearedMs = std::clamp(ini.Get_Int(SECTION, "ClearedSeconds", 10), 0, 3600) * 1000LL;
 		Config.GroupMs = std::clamp(ini.Get_Int(SECTION, "GroupSeconds", 3), 1, 60) * 1000LL;
 		Config.GroupMin = std::clamp(ini.Get_Int(SECTION, "GroupMin", 6), 1, 40);
 		Config.GroupMax = std::clamp(ini.Get_Int(SECTION, "GroupMax", 12), Config.GroupMin, 40);
@@ -2504,8 +2510,52 @@ namespace
 		horde->FirepowerBias = horde->Class->FirepowerBias * Rule->Diff[horde->Difficulty].FirepowerBias * (Config.Difficulty.DamagePct[d] / 100.0);
 	}
 
+	// Continuous play: what is left of the earlier levels, taken before the new level fills the queues.
+	struct HordeCarryType
+	{
+		int Kinds = 0;
+		int Type[MAX_KINDS] = {};
+		int Queue[MAX_KINDS] = {};
+		int From[MAX_KINDS] = {};		// The kind's index in the earlier table.
+		int Veterans = 0;
+		int Elites = 0;
+		int VKinds = 0;
+		int VType[MAX_VKINDS] = {};
+		int VQueue[MAX_VKINDS] = {};
+		int Raids = 0;
+	};
+
+	// Keeps the kinds still queued or worn by a living soldier, so the table does not fill with spent kinds.
+	HordeCarryType Take_Carry(void)
+	{
+		HordeCarryType carry;
+		for (int k = 0; k < State.KindCount; k++) {
+			bool used = State.Queue[k] > 0;
+			for (int t = 0; t < State.TrackedCount && !used; t++) {
+				used = State.TrackKind[t] == k;
+			}
+			if (!used) continue;
+			carry.Type[carry.Kinds] = State.KindType[k];
+			carry.Queue[carry.Kinds] = State.Queue[k];
+			carry.From[carry.Kinds] = k;
+			carry.Kinds++;
+		}
+		carry.Veterans = State.VeteransLeft;
+		carry.Elites = State.ElitesLeft;
+		for (int k = 0; k < State.VKindCount; k++) {
+			if (State.VQueue[k] <= 0) continue;
+			carry.VType[carry.VKinds] = State.VKindType[k];
+			carry.VQueue[carry.VKinds] = State.VQueue[k];
+			carry.VKinds++;
+		}
+		carry.Raids = State.RaidsLeft;
+		return(carry);
+	}
+
 	void Start_Level(int level, long long now)
 	{
+		bool const carrying = Config.Continuous && State.Phase == HORDE_PHASE_LEVEL;
+		HordeCarryType const carry = carrying ? Take_Carry() : HordeCarryType{};
 		State.Level = level;
 		State.Phase = HORDE_PHASE_LEVEL;
 		State.VoteYes = 0;
@@ -2514,11 +2564,37 @@ namespace
 		Apply_Strength();
 		Players_AI();
 		Fill_Queue(level);
+		if (carrying) {
+			int remap[MAX_KINDS] = {};
+			int const carried = HordeWave::Carry_Queue(State.KindType, State.Queue, State.KindCount, MAX_KINDS, carry.Type, carry.Queue, carry.Kinds, remap);
+			int index[MAX_KINDS];
+			std::fill(std::begin(index), std::end(index), 0);
+			for (int k = 0; k < carry.Kinds; k++) {
+				index[carry.From[k]] = remap[k];
+			}
+			for (int t = 0; t < State.TrackedCount; t++) {
+				int const k = State.TrackKind[t];
+				if (k >= 0 && k < MAX_KINDS) State.TrackKind[t] = index[k];
+			}
+			State.LevelTotal += carried + State.Living;
+			State.VeteransLeft += carry.Veterans;
+			State.ElitesLeft += carry.Elites;
+		}
 		if (State.WarnedLevel != level) {
 			Warn(level);
 		}
 		Plan_Air(now);
 		Fill_Vehicles(level, now);
+		if (carrying) {
+			int remap[MAX_VKINDS] = {};
+			int const carried = HordeWave::Carry_Queue(State.VKindType, State.VQueue, State.VKindCount, MAX_VKINDS, carry.VType, carry.VQueue, carry.VKinds, remap);
+			State.VehicleTotal += carried + State.VLiving;
+			State.RaidsLeft += carry.Raids;
+			State.RaidsTotal += carry.Raids;
+		}
+		if (Config.Continuous) {
+			State.PhaseEndMs = now + Config.LevelMs;
+		}
 		State.NextGroupMs = now;
 		DebugString("Horde Defence: level %d of %d, %d soldiers in %d kinds from %d entries, %d vehicles, %d air raids\n", level, Match_Cap(),
 			State.LevelTotal, State.KindCount, State.EntryCount, State.VehicleTotal, State.RaidsTotal);
@@ -2565,6 +2641,9 @@ namespace
 	void Set_Tech(int level)
 	{
 		bool const rose = State.TechLevel > 0 && level > State.TechLevel;
+		if (level != State.TechLevel) {
+			DebugString("Horde Defence: tech level %d (was %d) at level %d\n", level, State.TechLevel, State.Level);
+		}
 		State.TechLevel = level;
 		for (int index = 0; index < Houses.Count(); index++) {
 			HouseClass * house = Houses[index];
@@ -2658,6 +2737,16 @@ namespace
 		if (State.TechLevel == tech_before) {
 			Speak(VOX_HORDE_LEVEL_CLEARED);
 		}
+	}
+
+	// Continuous play: the level's clock ran out. Pays for the level held and starts the next on top of it.
+	void Continue_Level(long long now)
+	{
+		int const pay = HordeWave::Wave_Pay(State.Level, Config.WavePay, Config.WavePayPerLevel);
+		Pay_Players(pay);
+		DebugString("Horde Defence: level %d held, %d credits to each player holding a yard\n", State.Level, pay);
+		Set_Tech(HordeWave::Tech_Level(State.Level, Config.TechStart, Config.TechEvery, State.TechCeiling));
+		Start_Level(State.Level + 1, now);
 	}
 
 	// The match is lost when no player holds a Construction Yard (or the base unit for one) at two
@@ -2838,6 +2927,12 @@ bool Horde::Is_Horde(HouseClass const * house)
 }
 
 
+bool Horde::Is_Versus(void)
+{
+	return(Is_Active() && State.Versus != 0);
+}
+
+
 bool Horde::Setup_Houses(void)
 {
 	State = HordeStateType{};
@@ -2905,6 +3000,9 @@ void Horde::Start_Match(void)
 	State.Difficulty = std::clamp(HordeWave::Setup_Difficulty(setup, 1), 0, HordeWave::DIFFICULTY_COUNT - 1);
 	State.Cap = std::clamp(HordeWave::Setup_Levels(setup, Config.Cap), 0, HordeWave::MAX_LEVELS);
 	State.Versus = HordeWave::Setup_Versus(setup) ? 1 : 0;
+	if (Config.Continuous) {
+		State.Cap = 0;
+	}
 	Apply_Strength();
 	Players_AI();
 	if (State.Versus) {
@@ -2956,7 +3054,10 @@ void Horde::AI(void)
 	Load_Config();
 	if (Frame == 2) {
 		char text[160];
-		if (Match_Cap() > 0) {
+		if (Config.Continuous) {
+			std::snprintf(text, sizeof(text), "Horde Defence, continuous: keep a Construction Yard as long as you can. The horde comes in %d seconds and does not stop.",
+				(int)(Config.BuildupMs / 1000));
+		} else if (Match_Cap() > 0) {
 			std::snprintf(text, sizeof(text), "Horde Defence: keep a Construction Yard through %d levels. The first comes in %d seconds.",
 				Match_Cap(), (int)(Config.BuildupMs / 1000));
 		} else {
@@ -3004,8 +3105,19 @@ void Horde::AI(void)
 			Track_AI(horde, now);
 			Vehicle_Track_AI(horde, now);
 			Count_Living(horde);
-			if (Queued() == 0 && State.Living == 0 && Vehicles_Queued() == 0 && State.VLiving == 0) {
+			bool const clear = Queued() == 0 && State.Living == 0 && Vehicles_Queued() == 0 && State.VLiving == 0;
+			if (Config.Continuous) {
+				State.PhaseEndMs = HordeWave::Next_Level_Ms(State.PhaseEndMs, now, Config.ClearedMs, clear);
+			} else if (clear) {
 				Level_Cleared(horde, now);
+			}
+		}
+		if (Config.Continuous && State.Phase == HORDE_PHASE_LEVEL) {
+			if (State.WarnedLevel <= State.Level && now >= State.PhaseEndMs - Config.WarningMs) {
+				Warn(State.Level + 1);
+			}
+			if (now >= State.PhaseEndMs) {
+				Continue_Level(now);
 			}
 		}
 	}
@@ -3184,6 +3296,9 @@ unsigned Horde::CRC(void)
 		mix(Config.Difficulty.LivingCapPct[d] + Config.Difficulty.GroupSizePct[d] * 10000LL + Config.Difficulty.GroupTimePct[d] * 100000000LL);
 		mix(Config.Difficulty.EarlyBands[d] + Config.Difficulty.StrengthPct[d] * 10000LL + Config.Difficulty.DamagePct[d] * 100000000LL);
 	}
+	mix(Config.Continuous ? 1 : 0);
+	mix(Config.LevelMs);
+	mix(Config.ClearedMs);
 	return(crc);
 }
 
@@ -3346,7 +3461,8 @@ bool Horde::Status(HordeStatusType & status)
 	status.Versus = State.Versus != 0;
 	status.Inbound = Queued() + Vehicles_Queued();
 	status.EnemiesLeft = status.Inbound + State.Living + State.VLiving;
-	if (State.Phase == HORDE_PHASE_BUILDUP || State.Phase == HORDE_PHASE_REST) {
+	status.Continuous = Config.Continuous;
+	if (State.Phase == HORDE_PHASE_BUILDUP || State.Phase == HORDE_PHASE_REST || (Config.Continuous && State.Phase == HORDE_PHASE_LEVEL)) {
 		status.SecondsToNext = now < State.PhaseEndMs ? (int)((State.PhaseEndMs - now + 999) / 1000) : 0;
 	}
 	if (State.Phase == HORDE_PHASE_REST) {
@@ -3614,6 +3730,7 @@ namespace
 	struct HordeLobbyType
 	{
 		bool Known = false;
+		bool Continuous = false;
 		int Cap = 100;
 		int TechStart = 3;
 		int Choices[MAX_LEVEL_CHOICES] = {};
@@ -3636,6 +3753,7 @@ namespace
 			GameModes::Rules_Overlay(mode, ini);
 		}
 		entry.Cap = std::clamp(ini.Get_Int(SECTION, "LevelCap", 100), 1, 200);
+		entry.Continuous = ini.Get_Bool(SECTION, "Continuous", false);
 		entry.TechStart = std::clamp(ini.Get_Int(SECTION, "TechStart", 3), 1, 10);
 		Read_Level_Choices(ini, entry.Choices, entry.ChoiceCount);
 		char text[512];
@@ -3671,7 +3789,7 @@ int Horde::Next_Setup(int mode, int setup, int field, int step)
 			difficulty = (difficulty + (step < 0 ? -1 : 1) + HordeWave::DIFFICULTY_COUNT) % HordeWave::DIFFICULTY_COUNT;
 			break;
 		case SETUP_LEVELS:
-			levels = HordeWave::Next_Choice(levels, lobby.Choices, lobby.ChoiceCount, step);
+			if (!lobby.Continuous) levels = HordeWave::Next_Choice(levels, lobby.Choices, lobby.ChoiceCount, step);
 			break;
 		case SETUP_TEAMS:
 			versus = !versus;
@@ -3689,7 +3807,7 @@ char const * Horde::Setup_Text(int mode, int setup, int field)
 			return(Difficulty_Name(HordeWave::Setup_Difficulty(setup, 1)));
 		case SETUP_LEVELS: {
 			int const levels = HordeWave::Setup_Levels(setup, Lobby_Config(mode).Cap);
-			if (levels <= 0) return("Endless");
+			if (levels <= 0 || Lobby_Config(mode).Continuous) return("Endless");
 			std::snprintf(text, sizeof(text), "%d", levels);
 			return(text);
 		}

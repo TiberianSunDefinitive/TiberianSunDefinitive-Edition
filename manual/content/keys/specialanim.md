@@ -1,7 +1,7 @@
 ---
 key: SpecialAnim
 summary: The animation the structure runs in its first special slot.
-see_also: ["SpecialAnimDamaged", "SpecialAnimX", "SpecialAnimY", "SpecialAnimYSort", "SpecialAnimZAdjust", "SpecialAnimPowered", "SpecialAnimPoweredLight", "SpecialAnimTwo", "SpecialAnimThree", "ActiveAnim", "UnitRepair", "SiloDamage", "FirestormWall", "system:building-animations"]
+see_also: ["SpecialAnimDamaged", "SpecialAnimX", "SpecialAnimY", "SpecialAnimYSort", "SpecialAnimZAdjust", "SpecialAnimPowered", "SpecialAnimPoweredLight", "SpecialAnimTwo", "SpecialAnimThree", "ActiveAnim", "UnitRepair", "SiloDamage", "NukeSilo", "FirestormWall", "system:building-animations"]
 when_omitted:
   kind: value
   value: ""
@@ -21,7 +21,7 @@ SpecialAnimThreeZAdjust=-100
 
 ## What starts a special animation
 
-An active slot is filled as the structure comes online and holds its animation for as long as the structure stands. A special slot is filled only by an event, and only three flags on the structure's type raise those events: [`UnitRepair=yes`](/keys/unitrepair/), [`SiloDamage=yes`](/keys/silodamage/) and [`FirestormWall=yes`](/keys/firestormwall/). A structure carrying none of the three stores every one of the twenty-four settings the three slots accept and, apart from the one power route below, creates nothing from them.
+An active slot is filled as the structure comes online and holds its animation for as long as the structure stands. A special slot is filled only by an event, and only five structure roles raise those events: [`UnitRepair=yes`](/keys/unitrepair/), [`SiloDamage=yes`](/keys/silodamage/), [`NukeSilo=yes`](/keys/nukesilo/), [`FirestormWall=yes`](/keys/firestormwall/), and a generator granting a Firestorm Defense superweapon (`Type=Firestorm`). A structure carrying none of the five stores every one of the twenty-four settings the three slots accept and, apart from the one power route below, creates nothing from them.
 
 The three slots are not interchangeable, and which of them a structure can use follows from which flag it carries.
 
@@ -45,10 +45,18 @@ On a `SiloDamage=yes` structure the first slot alone is the fill indicator, and 
 The frame is written to the first slot without checking that anything is in it. A `SiloDamage=yes` structure whose stored amount first reaches an eighth of its [`Storage=`](/keys/storage/) crashes the game if `SpecialAnim=` is missing, or names an animation no `[Animations]` entry registers. A [`SpecialAnimDamaged=`](/keys/specialanimdamaged/) on its own does not cover the gap, because the indicator is always started in its healthy form.
 :::
 
+### A missile silo
+
+On a `NukeSilo=yes` structure the first slot runs as the launch mission begins, picking [`SpecialAnimDamaged=`](/keys/specialanimdamaged/) when the silo is at [`ConditionYellow`](/keys/conditionyellow/) or below and `SpecialAnim=` otherwise. Any animation already in the first special slot is cleared first so back-to-back launches restart from stage zero. When the launch animation is created, the first active slot is stopped and stays empty until the launch animation plays to its end, at which point the first active slot starts again if the silo is still standing and neither constructing nor selling. The launch mission never reaches the second or third special slot.
+
 ### A firestorm wall section
 
 A `FirestormWall=yes` section takes the first two slots for animations named in `[AudioVisual]`, at fixed offsets and a fixed depth bias of -10. [The firestorm wall](/systems/laser-fences/#raising-and-lowering-the-wall) covers when each of the two appears. Neither goes through the slot mechanism, so the section's own `SpecialAnim=` and [`SpecialAnimTwo=`](/keys/specialanimtwo/), their offsets and their biases are all read and then bypassed. The wall itself never reaches the third slot.
 
+### A firestorm generator
+
+On a structure that grants a Firestorm Defense superweapon (`Type=Firestorm`) and sets `SpecialAnim=`, the first special slot drives the hydraulic emitter hood around `House->FirestormDefenseActivated`. While Firestorm Defense is inactive, the first special slot is held closed on stage zero and the second active slot (`ActiveAnimTwo=`) is suppressed. When Firestorm Defense activates, the first special slot plays forward to its end and hands off to the second active slot (the open plasma loop). When Firestorm Defense deactivates, the second active slot stops and the first special slot plays in reverse back to stage zero and holds closed again. Crossing the yellow damage threshold leaves the hood animation in its current state rather than restarting it.
+
 ### A powered light on any structure
 
-The pass that brings a house's structures into line with its power supply reaches all three special slots as it reaches the active ones. A slot left at [`SpecialAnimPowered=no`](/keys/specialanimpowered/) with [`SpecialAnimPoweredLight=yes`](/keys/specialanimpoweredlight/) is therefore created whenever the house's power reaches full, whatever the structure is — the one route by which a structure carrying none of the three flags runs a special animation. [Power](/systems/building-animations/#power) covers what the two flags do and which of them is consulted.
+The pass that brings a house's structures into line with its power supply reaches all three special slots as it reaches the active ones. A slot left at [`SpecialAnimPowered=no`](/keys/specialanimpowered/) with [`SpecialAnimPoweredLight=yes`](/keys/specialanimpoweredlight/) is therefore created whenever the house's power reaches full, whatever the structure is — the one route by which a structure carrying none of the four flags runs a special animation. [Power](/systems/building-animations/#power) covers what the two flags do and which of them is consulted.

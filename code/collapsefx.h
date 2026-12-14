@@ -27,6 +27,7 @@ class AircraftClass;
 class BuildingClass;
 class Coord;
 class Matrix3D;
+class TechnoClass;
 class UnitClass;
 class WarheadTypeClass;
 
@@ -39,11 +40,11 @@ namespace CollapseFX
 	// UnitClass::Take_Damage, as a vehicle/walker without DeathFrames dies (Strength <= 0): plays render-only
 	// archetype physics, turret blow-off, HMEC multi-layer / sprite waist-shear topples, Option 3A smoldering land
 	// husks, elemental warhead deaths, or reactive ice/water/shore/swamp sinking ([Video] VehicleDestruction).
-	void Unit_Removed(UnitClass const & unit, WarheadTypeClass const * warhead);
+	void Unit_Removed(UnitClass const & unit, WarheadTypeClass const * warhead, TechnoClass const * source = nullptr);
 	// AircraftClass::Take_Damage / FlyLocomotionClass::Movement_AI: track falling aircraft spiral, GPU fire & smoke
 	// ribbons, and post-impact airframe breakup or reactive water/ice plunge (100% render-only).
-	void Aircraft_Crashing(AircraftClass const & aircraft, WarheadTypeClass const * warhead);
-	void Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeClass const * warhead);
+	void Aircraft_Crashing(AircraftClass const & aircraft, WarheadTypeClass const * warhead, TechnoClass const * source = nullptr);
+	void Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeClass const * warhead, TechnoClass const * source = nullptr);
 	void Update_Aircraft_Crash(AircraftClass const & aircraft, Coord const & render_coord, Matrix3D & in_out_matrix);
 	// UnitClass::Per_Cell_Process / MapClass::Break_Ice / UnitClass::AI / Draw_It: render-only tracking and reactive
 	// ice/water/shore/swamp spray, steam, bubbles, ice floes, oil slick, and tilt during live IsSinking.

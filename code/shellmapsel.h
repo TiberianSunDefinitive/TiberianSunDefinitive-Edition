@@ -53,7 +53,13 @@ std::string Shell_Campaign_Predecessor(bool nod, char const * scenario_name);
 // the scenario then names the mission that was on show, for the campaign to resume at.
 bool Shell_Map_Selection(ScenarioClass * scenario, int * choice = nullptr, bool * to_menu = nullptr);
 
-// Runs the v2 World Domination Tour map: one Earth with both continents, the tour's side and
+// Runs the v2 World Domination Tour map: one Earth with every theatre, the tour's side and
 // every contested territory, and the battle launch. Returns 1 when a battle is ready to play,
 // 0 when the player went back, and -1 when the shell cannot draw so the old dialogs should be used.
 int Shell_WDT_Screen(void);
+// The next Shell_WDT_Screen opens with the first front territory selected (false: drop a request not taken).
+void Shell_WDT_Request_Front_Select(bool on = true);
+void Shell_WDT_Holo_Shoot(char const * folder);
+
+// Test only (-SHELLSHOT=): pictures of the tour map over the whole tour and over each theatre.
+void Shell_WDT_Shoot(char const * folder);

@@ -52,6 +52,7 @@ struct BridgeProcessType
 	DiscordSocialLogic::AuthStateType Auth;
 	std::string LastNotice;
 	bool AuthDirty = false;
+	ULONGLONG AuthChangedMs = 0;
 
 	std::vector<DiscordSocialLogic::FriendInfoType> FriendList;
 	bool FriendsDirty = false;
@@ -341,8 +342,13 @@ void Handle_Bridge_Event(BridgeProcessType & s, DiscordSocialLogic::BridgeEventT
 
 		case Ev::AuthState:
 		case Ev::AuthError:
-		case Ev::DesktopUser:
+		case Ev::DesktopUser: {
+			DiscordSocialLogic::AuthStateType::StatusType const before = s.Auth.Status;
 			DiscordSocialLogic::Apply_Auth_Event(s.Auth, ev);
+			if (ev.Kind == Ev::AuthState && s.Auth.Status != before) {
+				s.AuthChangedMs = Now_Ms();
+				DebugString("DiscordSocial: account %s (%s)\n", DiscordSocialLogic::Auth_Status_Name(s.Auth.Status), s.Auth.Detail.c_str());
+			}
 			if (ev.Kind == Ev::AuthError) {
 				DebugString("DiscordSocial: auth error [%s]: %s\n", ev.Secondary.c_str(), ev.Text.c_str());
 			} else if (ev.Kind == Ev::AuthState && ev.Text == "ready") {
@@ -350,6 +356,7 @@ void Handle_Bridge_Event(BridgeProcessType & s, DiscordSocialLogic::BridgeEventT
 			}
 			s.AuthDirty = true;
 			break;
+		}
 
 		case Ev::Relationships:
 			s.FriendList = ev.Friends;
@@ -646,6 +653,10 @@ void Auth_Connect(void)
 		s.Failures = 0;
 		s.LastSpawnMs = 0;
 		if (!Spawn_Bridge(app_id)) return;
+	}
+	// A click while the saved session is still being restored waits for it, unless that has stalled.
+	if (!DiscordSocialLogic::Auth_Connect_Needed(s.Auth) && (s.Auth.Status == DiscordSocialLogic::AuthStateType::Ready || Now_Ms() - s.AuthChangedMs < 30000)) {
+		return;
 	}
 	s.Auth.LastError.clear();
 	s.Auth.Status = DiscordSocialLogic::AuthStateType::Authorizing;

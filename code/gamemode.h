@@ -84,6 +84,7 @@ struct GameModeType
 	signed char Forced[MODERULE_COUNT];	// -1 leaves the rule to the lobby, otherwise 0 or 1.
 	bool AlliesAssist;		// A computer comes to resent whoever attacks its ally.
 	bool VeteranStart;		// Starting units are veterans.
+	bool RankBonuses;		// The rules' rank bonuses apply (RulesClass::RankBonuses); no plays ranks as marks only.
 	char RulesOverlay[64];	// Rule files applied on top of the ruleset, comma separated, in order; empty for none.
 	int TruceMinutes;		// No player may attack another for this many real minutes after the start; 0 for no truce.
 	bool DualFaction;		// Each player starts with both sides' base units and builds from both tech trees.
@@ -240,9 +241,6 @@ namespace GameModes
 
 	/// Tells a house's computer allies that it was attacked.
 	void Share_Anger(HouseClass * victim, int level, HouseClass const * attacker);
-
-	/// Sets the world conditions the session's mode fixes on a scenario's flags.
-	void Apply_World(SpecialClass & special);
 
 	/// Does this house build from the given side's tech tree? Always its own side; in a
 	/// dual faction mode also a side it has a construction yard of.

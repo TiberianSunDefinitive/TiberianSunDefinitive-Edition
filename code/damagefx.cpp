@@ -54,6 +54,7 @@
 #include "unit.h"
 #include "unittype.h"
 #include "warhead.h"
+#include "viewdiag.h"
 
 #include <algorithm>
 #include <cmath>
@@ -537,6 +538,7 @@ struct Ricochet
 	int Frame;
 	unsigned Seed;
 	bool Used;
+	bool Building;
 };
 
 static constexpr int RICOCHETS = 64;
@@ -643,6 +645,7 @@ void Add_Ricochet(Coord at, int frame, unsigned seed)
 	r.Frame = frame;
 	r.Seed = seed;
 	r.Used = true;
+	r.Building = Map.In_Radar(at.As_Cell()) && Map[at.As_Cell()].Cell_Building() != nullptr;
 }
 
 
@@ -809,7 +812,8 @@ void Draw_Pocks(float now, float alpha, float dev)
 			continue;
 		}
 		float const age = static_cast<float>(Frame - r.Frame) + alpha;
-		if (age > 9.0f) {
+		float const life = r.Building ? LD::RICOCHET_LIFE_BUILDING : LD::RICOCHET_LIFE;
+		if (age > life * 1.3f) {
 			r.Used = false;
 			continue;
 		}
@@ -818,11 +822,12 @@ void Draw_Pocks(float now, float alpha, float dev)
 		}
 		Coord c = r.At;
 		c.Z += 8;
+		float const flash_px = r.Building ? LD::RICOCHET_FLASH_PX_BUILDING : LD::RICOCHET_FLASH_PX;
 		if (age < 2.2f) {
 			float const f = 1.0f - age / 2.2f;
-			Glow(c, 3.8f + 1.4f * (1.0f - f), 1.0f, 0.90f, 0.60f, 0.85f * f * dev, 26.0f, now);
+			Glow(c, flash_px + 1.4f * (1.0f - f), 1.0f, 0.90f, 0.60f, 0.85f * f * dev, 26.0f, now);
 		}
-		Sparks(c, r.Ground, r.Seed, 4, 10.5f, 9.5f, 7.0f, age, 1.0f, 0.82f, 0.42f, 0.95f * dev, now);
+		Sparks(c, r.Ground, r.Seed, r.Building ? LD::RICOCHET_SPARKS_BUILDING : LD::RICOCHET_SPARKS, 10.5f, 9.5f, life, age, 1.0f, 0.82f, 0.42f, 0.95f * dev, now);
 		if (age < 6.0f) {
 			float const u = age / 6.0f;
 			float cx, cy;
@@ -841,7 +846,18 @@ void Draw_Pocks(float now, float alpha, float dev)
 			s.A = std::min(1.0f, 0.24f * (1.0f - u) * std::min(1.0f, u / 0.12f) * dev);
 			s.P[0] = rad;
 			s.P[2] = 0.6f;
-			GpuCfx_Box(s, cx + 0.5f, cy + 0.5f - 2.0f * u, rad, rad * 0.85f, Ground_Depth(c, 22.0f));
+			if (Viewdiag_Ricochet_Mark()) {
+				s.R = 1.0f;
+				s.G = 0.0f;
+				s.B = 0.0f;
+				s.A = 1.0f;
+			}
+			// Ground_Depth is the depth at the ground point's row; the puff sits higher, by the hit's height.
+			Coord ground = c;
+			ground.Z = Map.Get_Height_GL(c);
+			float gx, gy;
+			Project(ground, gx, gy);
+			GpuCfx_Box(s, cx + 0.5f, cy + 0.5f - 2.0f * u, rad, rad * 0.85f, Ground_Depth(c, 22.0f) - (std::floor(gy) - std::floor(cy)));
 		}
 	}
 }

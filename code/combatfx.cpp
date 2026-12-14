@@ -56,6 +56,7 @@
 #include <cmath>
 #include <cstdint>
 #include "cliffcollapse.h"
+#include "hitsparks.h"
 
 #include <cstring>
 #include <unordered_map>
@@ -986,6 +987,7 @@ void CombatFX::Render(Surface & composite, Rect const & tactical_rect)
 	// GPU world view combat effects layer (shaderfx.h): beams, flashes, tracers, smoke, ... .
 	ShaderFX::Render();
 	DamageFX::Render();
+	HitSparks::Render();
 	CliffFX::Render();
 
 	if (!Fx_Enabled()) {
@@ -1095,6 +1097,7 @@ void CombatFX::Clear(void)
 {
 	std::memset(_Pool, 0, sizeof(_Pool));
 	ShaderFX::Clear();
+	HitSparks::Clear();
 	_Head = 0;
 	_Live = 0;
 	_Tracked.clear();

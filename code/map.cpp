@@ -109,6 +109,7 @@
 #include "shroudfx.h"
 #include "shroudproxy.h"
 #include "smartdeform.h"
+#include "spawner.h"
 #include "spritefx.h"
 #include "tactical.h"
 #include "tag.h"
@@ -2454,6 +2455,9 @@ void MapClass::Logic(void)
 		for (int index = 0; index < ARRAY_SIZE(Crates); index++) {
 			if (Crates[index].Is_Expired()) {
 				Cell const expired_cell = Crates[index].Where();
+				if (Spawner_Background()) {
+					DebugString("[CRATE] frame=%d expired at %d,%d crate_overlay=%d\n", (int)Frame, (int)expired_cell.X, (int)expired_cell.Y, (int)Cell_Has_Crate(expired_cell));
+				}
 				if (In_Radar(expired_cell)) {
 					CellClass const & cellref = (*this)[expired_cell];
 					if (cellref.Overlay != OVERLAY_NONE && OverlayTypes[cellref.Overlay]->IsCrate) {
@@ -2559,12 +2563,21 @@ bool MapClass::Place_Random_Crate(void)
 				Crates[crateindex].Remove_It();
 				continue;
 			}
-			if (ScenarioInit == 0 && Frame > 0) {
+			if (Spawner_Background()) {
+				Cell const at = Crates[crateindex].Where();
+				CellClass & placed = (*this)[at];
+				DebugString("[CRATE] frame=%d placed at %d,%d land=%d crate_overlay=%d effect=%d life=%d\n", (int)Frame, (int)at.X, (int)at.Y, (int)placed.Land_Type(),
+					(int)Cell_Has_Crate(at), (int)(ScenarioInit == 0 && Frame > 0 && Cell_Has_Crate(at)), Crates[crateindex].Remaining_Ticks());
+			}
+			if (ScenarioInit == 0 && Frame > 0 && Cell_Has_Crate(Crates[crateindex].Where())) {
 				Cell const placed_cell = Crates[crateindex].Where();
 				SpriteFx_Crate_Appear(placed_cell);
 				ShaderFX::Crate_Appear((*this)[placed_cell].Cell_Coord(), placed_cell);
 			}
 			return(true);
+		}
+		if (Spawner_Background() && In_Local_Radar(cell)) {
+			DebugString("[CRATE] frame=%d refused at %d,%d land=%d\n", (int)Frame, (int)cell.X, (int)cell.Y, (int)(*this)[cell].Land_Type());
 		}
 	}
 	return(false);
@@ -6957,7 +6970,7 @@ bool MapClass::In_Local_Radar(Coord const & coord) const
 
 bool MapClass::In_Playable_Radar(Cell const & cell) const
 {
-	return(In_Local_Radar(cell, true) || (RuleGate::Flat_North_Play_Bounds() && In_Local_Radar(cell, false)));
+	return(In_Local_Radar(cell, true));
 }
 
 

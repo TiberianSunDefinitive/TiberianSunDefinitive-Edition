@@ -49,6 +49,9 @@ int main()
 	Check(!Keep_Building_Hover_Name(false, false, false, true, false), "enemy active non-tech building shows Enemy Structure");
 	Check(Keep_Building_Hover_Name(false, false, false, true, true), "allied/shared view building keeps Full_Name");
 	Check(Keep_Building_Hover_Name(true, false, false, true, false), "Nominal building keeps Full_Name");
+	Check(Keep_Techno_Hover_Name(false, true, false), "skirmish passive non-nominal vehicle (TRUCKA/TRUCKB) keeps Full_Name");
+	Check(!Keep_Techno_Hover_Name(false, false, false), "active enemy non-nominal vehicle masks name");
+	Check(Keep_Techno_Hover_Name(true, false, false), "Nominal vehicle keeps Full_Name");
 
 	// Item 21: Damaged ruin/civilian vs powered faction building sparking audio gate.
 	Check(!Is_Powered_Damage_Source(0.25, 0, 0, false, "ABAN01", true, true), "damaged neutral ABAN01 stays silent");

@@ -31,6 +31,7 @@
 #include "bullet.h"
 #include "bullettype.h"
 #include "cell.h"
+#include "cfxdepth.h"
 #include "crate.h"
 #include "devoptions.h"
 #include "empulse.h"
@@ -75,8 +76,10 @@
 #include "scenario.h"
 #include "session.h"
 #include "shapeset.h"
+#include "shockmath.h"
 #include "spritefx.h"
 #include "stimer.h"
+#include "structfx.h"
 #include "tactical.h"
 #include "techno.h"
 #include "trackgap.h"
@@ -84,6 +87,8 @@
 #include "terrtype.h"
 #include "treeburn.h"
 #include "unitlamps.h"
+#include "veingrip.h"
+#include "veintree.h"
 #include "vector.h"
 #include "voxtc.h"
 #include "wave.h"
@@ -904,6 +909,9 @@ void Ion_Ground_Shape(Coord const & g, int list, int kind, float r, float gr, fl
 }
 
 
+void Draw_Ion_Front(Coord const & g, float r, float gr, float b, float a, float radius_px, float wall_px, float age, float seed, float now);
+
+
 /*
  * The ion cannon strike, as a pure function of each IonBlastClass's age and place: a column of
  * light from the sky, a hot centre glow, two shock rings and a scorch. The sprite animations stay
@@ -967,14 +975,16 @@ void Draw_Ion_Blasts(float now, float alpha)
 		float const glow = Ion_Ramp(t / LN::GLOW_RISE) * (1.0f - Ion_Ramp((t - LN::GLOW_RISE) / (LN::GLOW_FRAMES - LN::GLOW_RISE)));
 		Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_GLOW, 0.75f, 0.88f, 1.0f, LN::GLOW_STRENGTH * glow, LN::GLOW_CELLS * LN::CELL_PX, 0.0f, 0.0f, seed, now);
 
-		// Shock rings.
+		// Shock rings, each a front of light standing on the ground it crosses (the band's centre, 0.88 of the old box).
 		float const u1 = Ion_Ramp(t / LN::RING1_FRAMES);
-		Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_RING, 0.55f, 0.78f, 1.0f, LN::RING_STRENGTH * (1.0f - u1) * Ion_Ramp(t * 2.0f),
-			LN::RING1_CELLS * LN::CELL_PX * std::max(0.02f, 1.0f - (1.0f - u1) * (1.0f - u1)), 0.88f, 0.12f, seed, now);
+		Draw_Ion_Front(g, 0.55f, 0.78f, 1.0f, LN::RING_STRENGTH * (1.0f - u1) * Ion_Ramp(t * 2.0f),
+			0.88f * LN::RING1_CELLS * LN::CELL_PX * std::max(0.02f, 1.0f - (1.0f - u1) * (1.0f - u1)),
+			LN::FRONT_PX * std::pow(1.0f - u1, 0.6f) * Ion_Ramp(t * 2.0f), u1, seed, now);
 		float const u2 = Ion_Ramp((t - LN::RING2_DELAY) / LN::RING2_FRAMES);
 		if (u2 > 0.0f) {
-			Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_RING, 0.45f, 0.65f, 1.0f, LN::RING_STRENGTH * 0.7f * (1.0f - u2),
-				LN::RING2_CELLS * LN::CELL_PX * std::max(0.02f, 1.0f - (1.0f - u2) * (1.0f - u2)), 0.88f, 0.14f, seed, now);
+			Draw_Ion_Front(g, 0.45f, 0.65f, 1.0f, LN::RING_STRENGTH * 0.7f * (1.0f - u2),
+				0.88f * LN::RING2_CELLS * LN::CELL_PX * std::max(0.02f, 1.0f - (1.0f - u2) * (1.0f - u2)),
+				LN::FRONT_PX * LN::RING2_FRONT_SHARE * std::pow(1.0f - u2, 0.6f), u2, ShaderFX::Hash(static_cast<unsigned>(seed * 65536.0f), 7u), now);
 		}
 
 		// Scorch under the sprites.
@@ -1176,6 +1186,26 @@ void Draw_Walls(float now, float alpha)
 			Project(ground, gx, gy);
 			GpuCfx_Box(floor_glow, gx + 0.5f, gy + 0.5f, east_west ? LB::FENCE_GROUND_W_PX : LB::FENCE_GROUND_H_PX * 1.6f,
 				LB::FENCE_GROUND_H_PX, Ground_Depth(ground, 3.0f));
+
+			// The floor glow lies under the sprites, so the section's own striped base hides it: the halo's red on the
+			// base is drawn over the sprite, along the section's own cell only.
+			Coord ba = a;
+			Coord be = e;
+			ba.Z = ground.Z;
+			be.Z = ground.Z;
+			float bx0, by0, bx1, by1;
+			Project(ba, bx0, by0);
+			Project(be, bx1, by1);
+			GpuCfxShape strip = s;
+			strip.R = LB::FENCE_HALO_R;
+			strip.G = LB::FENCE_HALO_G;
+			strip.B = LB::FENCE_HALO_B;
+			strip.A = (LB::FENCE_HALO_STRENGTH + (LB::FENCE_HALO_NIGHT - LB::FENCE_HALO_STRENGTH) * night) * k;
+			strip.P[1] = -1.0f;
+			strip.P[2] = LB::FENCE_BASE_PX;
+			strip.P[3] = 0.0f;
+			GpuCfx_Line(strip, bx0, by0 + LB::FENCE_BASE_DY_PX, bx1, by1 + LB::FENCE_BASE_DY_PX, LB::FENCE_BASE_PX * 4.0f, 0.0f,
+				Depth(ba, LB::FENCE_BASE_BIAS), Depth(be, LB::FENCE_BASE_BIAS));
 
 			if (fence_share >= 1.0f && ShaderFX::Hash(static_cast<unsigned>(Frame / 4), static_cast<unsigned>(center.X ^ (center.Y << 7))) < LB::FENCE_SPARK_RATE) {
 				GpuCfxShape spark = s;
@@ -6329,9 +6359,23 @@ struct Fireball
 	uintptr_t Key = 0;
 	float Width = 0.0f;
 	float K = 0.0f;
+	float Impact = 1.0f;	// Shock front size share of a projectile's hit (ShockMath::Impact_Share); 1 for every other blast.
 	float Life = 0.0f;		// Game frames the animation runs.
 	unsigned Seed = 0;
 };
+
+/*
+ * [Debug] CollapseFlash=<percent>, hidden, for comparing strengths: scales the glows and lights of the blasts of a
+ * structure's death (100, the default, is today's look). Presentation only.
+ */
+float Death_Flash_Scale(Fireball const & f)
+{
+	static float setting = -1.0f;
+	if (setting < 0.0f) {
+		setting = static_cast<float>(std::clamp(ConfigINI.Get_Int("Debug", "CollapseFlash", 100), 0, 200)) / 100.0f;
+	}
+	return (f.Source == FIRE_KILL_BUILDING) ? setting : 1.0f;
+}
 
 struct FireMark
 {
@@ -6340,6 +6384,7 @@ struct FireMark
 	int Frame = 0;
 	float Mult = 1.0f;
 	float Radius = 0.0f;
+	float Impact = 1.0f;
 	uint8_t Source = FIRE_IMPACT;
 };
 
@@ -6434,7 +6479,7 @@ FireType const & Fire_Type(AnimTypeClass const * type)
 }
 
 
-void Add_Mark(Coord const & at, float mult, float radius, uint8_t source)
+void Add_Mark(Coord const & at, float mult, float radius, uint8_t source, float impact = 1.0f)
 {
 	FireMark & m = _Marks[_MarkHead];
 	_MarkHead = (_MarkHead + 1) % LX::MARKS;
@@ -6443,12 +6488,16 @@ void Add_Mark(Coord const & at, float mult, float radius, uint8_t source)
 	m.Frame = Frame;
 	m.Mult = mult;
 	m.Radius = radius;
+	m.Impact = impact;
 	m.Source = source;
 }
 
 
-// The largest mark close in time and place to a fireball's first frame (a kill's mark is not undone by the collateral blast after it).
-bool Find_Mark(Coord const & at, float & mult, uint8_t & source)
+/*
+ * The largest mark close in time and place to a fireball's first frame (a kill's mark is not undone by the collateral
+ * blast after it); between projectile hits of the same multiplier, the heaviest hit.
+ */
+bool Find_Mark(Coord const & at, float & mult, uint8_t & source, float & impact)
 {
 	bool found = false;
 	int index = _MarkHead;
@@ -6461,9 +6510,10 @@ bool Find_Mark(Coord const & at, float & mult, uint8_t & source)
 		float const dx = static_cast<float>(at.X - m.At.X);
 		float const dy = static_cast<float>(at.Y - m.At.Y);
 		float const reach = LX::MATCH_LEPTONS + m.Radius;
-		if (dx * dx + dy * dy <= reach * reach && (!found || m.Mult > mult)) {
+		if (dx * dx + dy * dy <= reach * reach && (!found || m.Mult > mult || (m.Mult == mult && m.Impact > impact))) {
 			mult = m.Mult;
 			source = m.Source;
+			impact = m.Impact;
 			found = true;
 		}
 	}
@@ -6574,8 +6624,10 @@ void Begin_Fireball(AnimClass const & a, FireType const & type)
 
 	float mult = 1.0f;
 	uint8_t source = FIRE_IMPACT;
-	Find_Mark(f.At, mult, source);
+	float impact = 1.0f;
+	Find_Mark(f.At, mult, source, impact);
 	f.Source = source;
+	f.Impact = impact;
 	f.K = type.Width * mult / LX::PX_PER_K;
 	f.Meteor = Meteor_Landing_Near(f.At);
 	_FireOf[f.Key] = _FireHead;
@@ -6732,30 +6784,122 @@ bool Ring_Seen(Coord const & at, float radius_leptons)
 }
 
 
-void Draw_Fire_Ring(Fireball const & f, float age, float now)
+/*
+ * [Debug] ShockFront=<percent>, hidden, for comparing strengths: scales the height, dust and bend of an explosion's
+ * standing front (100, the default, is the built look). Presentation only.
+ */
+float Shock_Front_Scale(void)
 {
-	float const dur = LX::RING_FRAMES_BASE + LX::RING_FRAMES_PER_K * std::min(f.K, 1.4f);
-	float const v = age / dur;
-	if (v >= 1.0f) {
+	static float setting = -1.0f;
+	if (setting < 0.0f) {
+		setting = static_cast<float>(std::clamp(ConfigINI.Get_Int("Debug", "ShockFront", 100), 0, 300)) / 100.0f;
+	}
+	return setting;
+}
+
+
+// The share of dust the ground at a point throws up: none from water, less from roads, rock, ice and walls.
+float Ground_Dust_Share(Coord const & at)
+{
+	Cell const cell = at.As_Cell();
+	if (!Map.In_Radar(cell)) {
+		return 0.0f;
+	}
+	CellClass const & c = Map[cell];
+	switch (c.Land_Type()) {
+		case LAND_WATER:
+			return 0.0f;
+		case LAND_ROAD:
+		case LAND_ROCK:
+		case LAND_ICE:
+		case LAND_WALL:
+		case LAND_RAILROAD:
+		case LAND_TUNNEL:
+			return LX::PAVED_DUST;
+		default:
+			return c.Is_Tile_With_Water() ? 0.0f : 1.0f;
+	}
+}
+
+
+// The ground point a front of radius_px (horizontal radius on screen) reaches at screen angle phi round the blast.
+Coord Front_Point(Coord const & at, float radius_px, float phi)
+{
+	// A world circle shows as the 2:1 ellipse; screen angle phi is world angle phi - 45 degrees.
+	float const r = radius_px / LEPTONS_TO_PX;
+	float const theta = phi - 0.7853982f;
+	Coord p(at.X + static_cast<int>(std::lround(std::cos(theta) * r)), at.Y + static_cast<int>(std::lround(std::sin(theta) * r)), 0);
+	p.Z = Map.Get_Height_GL(p);
+	return p;
+}
+
+
+/*
+ * One shock ring of the Ion Cannon strike (Draw_Ion_Blasts) as a front of light standing on the ground: pieces round
+ * the blast, each on the ground under its own point and at its own depth, so the front climbs slopes, drops down
+ * cliffs and is hidden by whatever stands in front of it; each piece is an upright wall (fs_cfx kind 30), taller on
+ * the near side than the far side, in the ring's own colour, in the LIGHT list as the flat ring was.
+ */
+void Draw_Ion_Front(Coord const & g, float r, float gr, float b, float a, float radius_px, float wall_px, float age, float seed, float now)
+{
+	namespace LN = ShaderFxLook::Ion;
+	constexpr int N = LN::FRONT_PIECES;
+	if (a <= 0.01f || radius_px < 1.0f || !GpuCfx_Can_Record(N)) {
 		return;
 	}
-	float const reach = std::min(LX::RING_MAX_PX, LX::RING_BASE_PX + LX::RING_PX_PER_PX * f.K * LX::PX_PER_K);
-	float const front = 1.0f - (1.0f - v) * (1.0f - v);
-	float const radius = std::max(4.0f, reach * front);
-	float const fade = std::pow(1.0f - v, 1.5f);
+	float px[N + 1], py[N + 1], pz[N + 1], ph[N + 1];
+	for (int i = 0; i <= N; i++) {
+		float const phi = 6.2831853f * static_cast<float>(i) / static_cast<float>(N);
+		Coord const p = Front_Point(g, radius_px, phi);
+		Project(p, px[i], py[i]);
+		pz[i] = Ground_Depth(p, 4.0f);
+		ph[i] = std::max(2.0f, wall_px * (LN::FRONT_FAR + (1.0f - LN::FRONT_FAR) * (0.5f + 0.5f * std::sin(phi))));
+	}
+	for (int i = 0; i < N; i++) {
+		GpuCfxShape s;
+		s.List = GPU_CFX_LIGHT;
+		s.Blend = GPU_CFX_SCREEN;
+		s.Kind = GPU_CFX_SHOCK_FRONT;
+		s.Seed = seed;
+		s.Age = age;
+		s.Time = now;
+		s.R = r;
+		s.G = gr;
+		s.B = b;
+		s.A = std::min(1.0f, a);
+		s.P[0] = radius_px;
+		float const a0 = 6.2831853f * static_cast<float>(i) / static_cast<float>(N);
+		float const a1 = 6.2831853f * static_cast<float>(i + 1) / static_cast<float>(N);
+		float const x[4] = { px[i] + 0.5f, px[i + 1] + 0.5f, px[i + 1] + 0.5f, px[i] + 0.5f };
+		float const y[4] = { py[i] + 0.5f, py[i + 1] + 0.5f, py[i + 1] - ph[i + 1] + 0.5f, py[i] - ph[i] + 0.5f };
+		float const lx[4] = { a0, a1, a1, a0 };
+		float const ly[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+		// An upright surface keeps its base row's depth all the way up (GpuCfx_Upright).
+		float const z[4] = { pz[i], pz[i + 1], pz[i + 1] - ph[i + 1], pz[i] - ph[i] };
+		GpuCfx_Quad(s, x, y, lx, ly, z);
+	}
+}
+
+
+int _FrontTouches = 0;		// Objects stirred this frame (Draw_Fireballs resets it).
+
+
+// An ion storm strike's ring keeps the 26.12.13 look: a flat dust ring and a flat bending ring at the strike's own height.
+void Draw_Storm_Ring(Fireball const & f, float age, float now, float radius, float fade)
+{
 	Coord g = f.At;
 	g.Z = Map.Get_Height_GL(f.At);
 	float const seed = ShaderFX::Hash(f.Seed, 23u);
 	if (Map[f.At].Land_Type() != LAND_WATER) {
 		float r, gr, b;
 		Soil_Colour(Snow_Ground(g), 1.0f, r, gr, b);
-		Ground_Shape(g, GPU_CFX_WORLD, GPU_CFX_ALPHA, GPU_CFX_RING, r * 1.15f, gr * 1.15f, b * 1.15f, LX::DUST_A * fade * Ion_Ramp(age * 2.0f),
-			radius / 0.88f, 0.88f, LX::DUST_BAND, seed, now);
+		Ground_Shape(g, GPU_CFX_WORLD, GPU_CFX_ALPHA, GPU_CFX_RING, r * 1.15f, gr * 1.15f, b * 1.15f, LX::STORM_DUST_A * fade * Ion_Ramp(age * 2.0f),
+			radius / 0.88f, 0.88f, LX::STORM_DUST_BAND, seed, now);
 	}
 	if (!GpuPost_Fx_Scene_Recording()) {
 		return;
 	}
-	float const half_px = LX::BEND_HALF_PX_BASE + LX::BEND_HALF_PX_PER_K * f.K;
+	float const half_px = LX::STORM_BEND_HALF_PX_BASE + LX::STORM_BEND_HALF_PX_PER_K * f.K;
 	float const quad = radius + half_px + 2.0f;
 	if (!Ring_Seen(f.At, quad / LEPTONS_TO_PX)) {
 		return;
@@ -6768,15 +6912,215 @@ void Draw_Fire_Ring(Fireball const & f, float age, float now)
 }
 
 
+/*
+ * The shock of an explosion as a front standing on the ground (docs/gpu_combat_effects.md section 20.6): pieces round
+ * the blast, each on the ground under its own point, so the front climbs slopes, drops down cliffs and is hidden by
+ * whatever stands in front of it. Each piece is a low wall of dust, taller on the near side than the far side, that
+ * bends the picture behind it; dust rises where the front has passed (none from water, less from paving) and is
+ * stirred at the foot of the units it reaches.
+ */
+void Draw_Fire_Ring(Fireball const & f, float age, float now)
+{
+	// A projectile's hit is drawn at the size its impact earns (shockmath.h), not its art's: a light hit's front is small.
+	float const ring_k = ShockMath::Ring_K(f.K, f.Impact);
+	float const strength = ShockMath::Ring_Strength(f.Impact);
+	float const dur = LX::RING_FRAMES_BASE + LX::RING_FRAMES_PER_K * std::min(ring_k, 1.4f);
+	float const v = age / dur;
+	if (v >= 1.0f) {
+		return;
+	}
+	float const k = std::min(ring_k, 1.4f);
+	float const reach = std::min(LX::RING_MAX_PX, LX::RING_BASE_PX + LX::RING_PX_PER_PX * ring_k * LX::PX_PER_K);
+	float const front = 1.0f - (1.0f - v) * (1.0f - v);
+	float const radius = std::max(4.0f, reach * front);
+	float const fade = std::pow(1.0f - v, 1.5f);
+	if (f.Source == FIRE_STORM) {
+		Draw_Storm_Ring(f, age, now, radius, fade);
+		return;
+	}
+	float const setting = Shock_Front_Scale();
+	if (setting <= 0.0f) {
+		return;
+	}
+	float const scale = setting * strength;
+	float const ramp = Ion_Ramp(age * 2.0f);
+	float const seed = ShaderFX::Hash(f.Seed, 23u);
+	float const wall_px = (LX::FRONT_PX_BASE + LX::FRONT_PX_PER_K * k) * std::pow(1.0f - v, 0.6f) * ramp * std::min(setting, 2.0f) * strength;
+
+	constexpr int N = LX::FRONT_PIECES;
+	float px[N + 1], py[N + 1], pz[N + 1], ph[N + 1], share[N + 1];
+	bool seen[N + 1];
+	for (int i = 0; i <= N; i++) {
+		float const phi = 6.2831853f * static_cast<float>(i) / static_cast<float>(N);
+		Coord const p = Front_Point(f.At, radius, phi);
+		seen[i] = Visible(p);
+		Project(p, px[i], py[i]);
+		pz[i] = Ground_Depth(p, 4.0f);
+		ph[i] = wall_px * (LX::FRONT_FAR + (1.0f - LX::FRONT_FAR) * (0.5f + 0.5f * std::sin(phi)));
+		share[i] = Ground_Dust_Share(p);
+	}
+
+	// The dust wall, graded with the world and tested against its depth.
+	if (GpuCfx_Can_Record(N)) {
+		for (int i = 0; i < N; i++) {
+			float const dust = 0.5f * (share[i] + share[i + 1]);
+			if (!seen[i] || !seen[i + 1] || dust <= 0.0f) {
+				continue;
+			}
+			float r, gr, b;
+			Soil_Colour(Snow_Ground(Front_Point(f.At, radius, 6.2831853f * (static_cast<float>(i) + 0.5f) / static_cast<float>(N))), 1.0f, r, gr, b);
+			GpuCfxShape s;
+			s.List = GPU_CFX_WORLD;
+			s.Blend = GPU_CFX_ALPHA;
+			s.Kind = GPU_CFX_SHOCK_FRONT;
+			s.Seed = seed;
+			s.Age = v;
+			s.Time = now;
+			s.R = std::min(1.0f, r * 1.1f);
+			s.G = std::min(1.0f, gr * 1.1f);
+			s.B = std::min(1.0f, b * 1.1f);
+			s.A = std::min(1.0f, LX::FRONT_A * fade * dust * scale);
+			s.P[0] = radius;
+			float const a0 = 6.2831853f * static_cast<float>(i) / static_cast<float>(N);
+			float const a1 = 6.2831853f * static_cast<float>(i + 1) / static_cast<float>(N);
+			float const x[4] = { px[i], px[i + 1], px[i + 1], px[i] };
+			float const y[4] = { py[i], py[i + 1], py[i + 1] - ph[i + 1], py[i] - ph[i] };
+			float const lx[4] = { a0, a1, a1, a0 };
+			float const ly[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+			// An upright surface keeps its base row's depth all the way up (GpuCfx_Upright).
+			float const z[4] = { pz[i], pz[i + 1], pz[i + 1] - ph[i + 1], pz[i] - ph[i] };
+			GpuCfx_Quad(s, x, y, lx, ly, z);
+		}
+	}
+
+	// The bend of the air in the front, only where its whole reach is seen (nothing is bent across a shroud or fog edge).
+	float const bend = std::min(LX::FRONT_BEND_PX_MAX, LX::FRONT_BEND_PX_BASE + LX::FRONT_BEND_PX_PER_K * ring_k) * fade * ramp * scale;
+	if (GpuPost_Fx_Scene_Recording() && bend > 0.05f && Ring_Seen(f.At, (radius + 4.0f) / LEPTONS_TO_PX)) {
+		for (int i = 0; i < N; i++) {
+			float const a0 = 6.2831853f * static_cast<float>(i) / static_cast<float>(N);
+			float const a1 = 6.2831853f * static_cast<float>(i + 1) / static_cast<float>(N);
+			float const h0 = std::max(ph[i], 4.0f);
+			float const h1 = std::max(ph[i + 1], 4.0f);
+			float const x[4] = { px[i] + 0.5f, px[i + 1] + 0.5f, px[i + 1] + 0.5f, px[i] + 0.5f };
+			float const y[4] = { py[i] + 0.5f, py[i + 1] + 0.5f, py[i + 1] - h1 + 0.5f, py[i] - h0 + 0.5f };
+			float const dx[4] = { std::cos(a0), std::cos(a1), std::cos(a1), std::cos(a0) };
+			float const dy[4] = { 0.5f * std::sin(a0), 0.5f * std::sin(a1), 0.5f * std::sin(a1), 0.5f * std::sin(a0) };
+			float const key0 = 32768.0f - py[i] + pz[i];
+			float const key1 = 32768.0f - py[i + 1] + pz[i + 1];
+			float const key[4] = { key0, key1, key1, key0 };
+			GpuPost_Fx_Scene_Bend_Quad(x, y, dx, dy, bend, seed, key);
+		}
+	}
+
+	// Dust thrown up where the front has passed: each puff rises from the ground the front crossed at its own moment.
+	float const life = dur * 0.8f;
+	for (int n = 0; n < LX::KICK_PUFFS && _Puffs < LG::MAX_PUFFS; n++) {
+		float const h0 = ShaderFX::Hash(f.Seed, 300u + static_cast<unsigned>(n));
+		float const h1 = ShaderFX::Hash(f.Seed, 320u + static_cast<unsigned>(n));
+		float const kick = dur * (0.10f + 0.55f * h1);
+		float const pu = (age - kick) / life;
+		if (pu <= 0.0f || pu >= 1.0f) {
+			continue;
+		}
+		float const vk = kick / dur;
+		float const rk = std::max(4.0f, reach * (1.0f - (1.0f - vk) * (1.0f - vk))) * (1.0f + 0.12f * pu);
+		float const phi = (static_cast<float>(n) + 0.2f + 0.6f * h0) * (6.2831853f / static_cast<float>(LX::KICK_PUFFS));
+		Coord const p = Front_Point(f.At, rk, phi);
+		float const dust = Ground_Dust_Share(p);
+		if (dust <= 0.0f || !Visible(p)) {
+			continue;
+		}
+		float x, y;
+		Project(p, x, y);
+		float r, gr, b;
+		Soil_Colour(Snow_Ground(p), 1.0f, r, gr, b);
+		GpuCfxShape s;
+		s.List = GPU_CFX_WORLD;
+		s.Blend = GPU_CFX_ALPHA;
+		s.Kind = GPU_CFX_PUFF;
+		s.Seed = h0;
+		s.Age = pu;
+		s.Time = now;
+		s.R = r;
+		s.G = gr;
+		s.B = b;
+		s.A = std::min(1.0f, LX::KICK_A * dust * std::pow(1.0f - pu, 1.5f) * Ion_Ramp(pu * 6.0f) * scale);
+		s.P[0] = (LX::KICK_PX + LX::KICK_PX_PER_K * k) * (0.6f + 0.8f * pu);
+		s.P[2] = 0.7f;
+		s.Upright = false;
+		GpuCfx_Box(s, x + 0.5f, y - LX::KICK_RISE_PX * pu + 0.5f, s.P[0], s.P[0] * 0.8f, Ground_Depth(p, 2.0f));
+		_Puffs++;
+	}
+
+	// Dust stirred at the foot of the units and soldiers the front is passing now.
+	float const r_lep = radius / LEPTONS_TO_PX;
+	float const band = 96.0f;
+	for (int i = 0; i < Technos.Count() && _FrontTouches < LX::MAX_TOUCHES && _Puffs < LG::MAX_PUFFS; i++) {
+		TechnoClass const * t = Technos[i];
+		if (t == nullptr || !t->IsActive || t->IsInLimbo || (t->RTTI != RTTI_UNIT && t->RTTI != RTTI_INFANTRY)) {
+			continue;
+		}
+		Coord p = t->Render_Coord();
+		float const dx = static_cast<float>(p.X - f.At.X);
+		float const dy = static_cast<float>(p.Y - f.At.Y);
+		float const d2 = dx * dx + dy * dy;
+		float const inner = std::max(0.0f, r_lep - band);
+		if (d2 >= (r_lep + band) * (r_lep + band) || d2 <= inner * inner) {
+			continue;
+		}
+		float const touch = 1.0f - std::abs(std::sqrt(d2) - r_lep) / band;
+		if (touch <= 0.0f) {
+			continue;
+		}
+		p.Z = Map.Get_Height_GL(p);
+		if (t->Render_Coord().Z - p.Z >= LEVEL_LEPTON_H || !Visible(p)) {
+			continue;
+		}
+		if (MainWindow && !Debug_Map && const_cast<TechnoClass *>(t)->Visual_Character() == VISUAL_HIDDEN) {
+			continue;
+		}
+		float const dust = Ground_Dust_Share(p);
+		if (dust <= 0.0f) {
+			continue;
+		}
+		float x, y;
+		Project(p, x, y);
+		float r, gr, b;
+		Soil_Colour(Snow_Ground(p), 1.0f, r, gr, b);
+		GpuCfxShape s;
+		s.List = GPU_CFX_WORLD;
+		s.Blend = GPU_CFX_ALPHA;
+		s.Kind = GPU_CFX_PUFF;
+		s.Seed = ShaderFX::Hash(static_cast<unsigned>(t->ID), f.Seed);
+		s.Age = v;
+		s.Time = now;
+		s.R = r;
+		s.G = gr;
+		s.B = b;
+		s.A = std::min(1.0f, LX::TOUCH_A * touch * dust * fade * scale);
+		s.P[0] = LX::TOUCH_PX * (t->RTTI == RTTI_UNIT ? 1.4f : 0.8f);
+		s.P[2] = 0.7f;
+		s.Upright = false;
+		float const len = std::max(1.0f, std::sqrt(dx * dx + dy * dy));
+		float const out_x = (dx - dy) / len;
+		float const out_y = 0.5f * (dx + dy) / len;
+		GpuCfx_Box(s, x + out_x * 4.0f + 0.5f, y + out_y * 4.0f - 2.0f + 0.5f, s.P[0], s.P[0] * 0.7f, Ground_Depth(p, 2.0f));
+		_Puffs++;
+		_FrontTouches++;
+	}
+}
+
+
 void Draw_Fireballs(float now, float alpha)
 {
 	Track_Fireballs();
 	_WarmCount = 0;
 	float const view_w = static_cast<float>(TacticalRect.Width);
 	float const view_h = static_cast<float>(TacticalRect.Height);
-	float const scale = Flash_Scale();
+	float const fire_scale = Flash_Scale();
 	int drawn = 0;
 	int rings = 0;
+	_FrontTouches = 0;
 	int index = _FireHead;
 	for (int n = 0; n < LX::EVENTS && drawn < LX::MAX_DRAWN; n++) {
 		index = (index + LX::EVENTS - 1) % LX::EVENTS;
@@ -6797,6 +7141,7 @@ void Draw_Fireballs(float now, float alpha)
 		float const u = age / f.Life;
 		float const heat = f.Gone ? 0.0f : Fire_Heat(u);
 		float const size_share = 0.6f + 0.4f * std::min(f.K, 1.2f);
+		float const scale = fire_scale * Death_Flash_Scale(f);
 		if (heat > 0.02f) {
 			float r, g, b;
 			Fire_Colour(u, r, g, b);
@@ -6849,7 +7194,7 @@ void Fire_Lights(float alpha)
 		if (v >= 1.0f || !Visible(f.At)) {
 			continue;
 		}
-		float const k = (LX::LIGHT_BASE + LX::LIGHT_PER_K * std::min(f.K, 1.4f)) * (1.0f - v) * (1.0f - v) * scale;
+		float const k = (LX::LIGHT_BASE + LX::LIGHT_PER_K * std::min(f.K, 1.4f)) * (1.0f - v) * (1.0f - v) * scale * Death_Flash_Scale(f);
 		Coord p = f.At;
 		p.Z += static_cast<int>(LX::LIGHT_LIFT);
 		Meteor_Light(p, LX::LIGHT_REACH_BASE + LX::LIGHT_REACH_PER_K * std::min(f.K, 1.4f), k, k * 0.72f, k * 0.38f);
@@ -7822,7 +8167,7 @@ bool Chem_Stream_Particle(ParticleClass const & particle)
 	bool has_muzzle = false;
 	if (!Stream_Prev_Point(particle, span, age, prev_at, prev_age, has_muzzle)) {
 		_BallCount++;
-		float const rad = 6.0f + 6.0f * age;
+		float const rad = 3.0f + 2.5f * age;
 		GpuCfxShape s;
 		s.List = GPU_CFX_LIGHT;
 		s.Blend = GPU_CFX_ALPHA;
@@ -7851,8 +8196,9 @@ bool Chem_Stream_Particle(ParticleClass const & particle)
 		fwd_dx = tx - x1;
 		fwd_dy = ty - y1;
 	}
-	float const hw0 = 3.2f + 10.5f * std::pow(prev_age, 0.85f);
-	float const hw1 = 3.2f + 10.5f * std::pow(age, 0.85f);
+	// A narrow liquid jet, not a flame tongue: about a third of the old width (the flame stream reaches ~26 px half width).
+	float const hw0 = 1.6f + 3.4f * std::pow(prev_age, 1.1f);
+	float const hw1 = 1.6f + 3.4f * std::pow(age, 1.1f);
 	float const across = std::max(hw0, hw1) * 1.15f;
 	float const pad = std::clamp(0.45f * std::max(hw0, hw1), 2.5f, 8.0f);
 	unsigned const stream_id = (particle.System != nullptr) ? static_cast<unsigned>(particle.System->ID) : static_cast<unsigned>(particle.ID);
@@ -9537,8 +9883,501 @@ bool Render_TreeSpore_Anim(AnimClass const & anim, Coord const & at, float u, fl
 	return true;
 }
 
+namespace LVT = ShaderFxLook::VeinTendril;
+
+// Cells whose vein attack was drawn, with the render second it was last drawn: whoever stands there is being hurt by the veins.
+std::unordered_map<int, float> _VeinHot;
+// Tendrils on each unit the veins have hurt (by object id); render state only.
+std::unordered_map<int, VeinGrip::Grip> _VeinGrips;
+bool _TendrilsOn = LVT::DEFAULT_ON;
+int _TendrilSettingsAge = 1000000;
+
+int Vein_Cell_Key(Cell const & c)
+{
+	return (static_cast<int>(c.X) & 0xFFFF) | (static_cast<int>(c.Y) << 16);
+}
+
+float Tendril_Seconds(void)
+{
+	return static_cast<float>(RenderInterp::Game_Seconds());
+}
+
+// The vein attack animation stands on the corner of its cell (CellClass::Trigger_Veins).
+void Vein_Hot_Note(AnimClass const & anim)
+{
+	Coord c = anim.Get_Coord();
+	c.X += CELL_LEPTON_W / 2;
+	c.Y += CELL_LEPTON_H / 2;
+	_VeinHot[Vein_Cell_Key(c.As_Cell())] = Tendril_Seconds();
+}
+
+// [AudioVisual] VeinTendrils= of the rules, read from the active rules file now and then so that it also holds in a loaded save.
+void Tendril_Settings(void)
+{
+	if (++_TendrilSettingsAge < 120) {
+		return;
+	}
+	_TendrilSettingsAge = 0;
+	_TendrilsOn = (RuleINI != nullptr) ? RuleINI->Get_Bool("AudioVisual", "VeinTendrils", LVT::DEFAULT_ON) : LVT::DEFAULT_ON;
+}
+
+bool Tendril_Hover(UnitClass const & u)
+{
+	if (u.Locomotion == nullptr) {
+		return false;
+	}
+	IPersistPtr loco(u.Locomotion);
+	CLSID clsid;
+	return SUCCEEDED(loco->GetClassID(&clsid)) && (clsid == CLSID_HoverLocomotion || clsid == CLSID_LevitateLocomotion);
+}
+
+// Who the veins can hurt (CellClass::Trigger_Veins) and the player can see.
+bool Tendril_Target(TechnoClass const & t)
+{
+	if (!t.IsActive || t.IsInLimbo || t.Strength <= 0 || t.HeightAGL > 5 || t.TClass == nullptr || t.TClass->IsImmuneToVeins
+		|| t.Has_Ability(ABILITY_VEIN_PROOF)
+		|| ShaderFX::Is_Underground_Or_Buried(t.In_Which_Layer() == LAYER_UNDERGROUND, t.HeightAGL)) {
+		return false;
+	}
+	return !(MainWindow && !Debug_Map && t.Visual_Character() == VISUAL_HIDDEN);
+}
+
+// Root candidates: two points on every vein cell round the unit's cell, each leaning the way its branch runs out from the hole.
+// A point under the hull is moved out to min_leptons from the unit, so the tendril shows; it is kept only if it is still on veins.
+int Tendril_Roots(Cell const & at, Coord const & unit, float min_leptons, VeinGrip::Root (&out)[VeinGrip::MAX_ROOTS])
+{
+	int n = 0;
+	for (int dy = -1; dy <= 1; ++dy) {
+		for (int dx = -1; dx <= 1; ++dx) {
+			Cell c = at;
+			c.X += dx;
+			c.Y += dy;
+			if (!Map.In_Radar(c) || Map[c].Overlay != OVERLAY_VEINS) {
+				continue;
+			}
+			float lx = 0.0f;
+			float ly = 0.0f;
+			int const to_parent = SpriteFx_Vein_To_Parent(c.X, c.Y);
+			if (to_parent >= 0 && to_parent < VeinTree::DIR_COUNT) {
+				int const bx = -VeinTree::DIR_DX[to_parent];
+				int const by = -VeinTree::DIR_DY[to_parent];
+				float const sx = 24.0f * static_cast<float>(bx - by);
+				float const sy = 12.0f * static_cast<float>(bx + by);
+				float const l = std::sqrt(sx * sx + sy * sy);
+				lx = sx / l;
+				ly = sy / l;
+			}
+			for (int k = 0; k < 2 && n < VeinGrip::MAX_ROOTS; ++k) {
+				unsigned const h = static_cast<unsigned>(c.X) * 73856093u ^ static_cast<unsigned>(c.Y) * 19349663u ^ static_cast<unsigned>(k + 1) * 83492791u;
+				VeinGrip::Root r;
+				r.X = c.X * CELL_LEPTON_W + CELL_LEPTON_W / 2 + static_cast<int>((ShaderFX::Hash(h, 1u) - 0.5f) * 150.0f);
+				r.Y = c.Y * CELL_LEPTON_H + CELL_LEPTON_H / 2 + static_cast<int>((ShaderFX::Hash(h, 2u) - 0.5f) * 150.0f);
+				float ox = static_cast<float>(r.X - unit.X);
+				float oy = static_cast<float>(r.Y - unit.Y);
+				float const d = std::sqrt(ox * ox + oy * oy);
+				if (d < min_leptons) {
+					if (d < 1.0f) {
+						float const ang = ShaderFX::Hash(h, 3u) * 6.2831853f;
+						ox = std::cos(ang);
+						oy = std::sin(ang);
+					} else {
+						ox /= d;
+						oy /= d;
+					}
+					r.X = unit.X + static_cast<int>(ox * min_leptons);
+					r.Y = unit.Y + static_cast<int>(oy * min_leptons);
+					Coord const moved(r.X, r.Y, 0);
+					Cell const mc = moved.As_Cell();
+					if (!Map.In_Radar(mc) || Map[mc].Overlay != OVERLAY_VEINS) {
+						continue;
+					}
+				}
+				r.LeanX = lx;
+				r.LeanY = ly;
+				out[n++] = r;
+			}
+		}
+	}
+	return n;
+}
+
+// The held unit as the tendrils see it: its ground point on screen, the depth offset of the ground there, the half width of
+// its hull's ground ellipse and the height band the tips latch in.
+struct TendrilHull
+{
+	float Cx = 0.0f, Cy = 0.0f, Oc = 0.0f;
+	float W = 0.0f, Grab = 0.0f, RootW = 0.0f;
+	bool Infantry = false;
+};
+
+void Draw_Tendril(VeinGrip::Tendril const & t, TendrilHull const & hull, float sec, float now, int ux, int uy)
+{
+	using namespace VeinGrip;
+	Coord root(t.At.X, t.At.Y, 0);
+	root.Z = Map.Get_Height_GL(root);
+	float rx = 0.0f, ry = 0.0f;
+	Project(root, rx, ry);
+	float const o_root = Ground_Depth(root, 0.0f);
+	float const age = sec - t.Start;
+	float const seedf = Unit_Float(t.Seed);
+
+	// The grip point: on the hull's ground ellipse, turned toward the root, raised up the grab band.
+	float const vx = rx - hull.Cx;
+	float const vy = (ry - hull.Cy) * 2.0f;
+	float const face = (vx * vx + vy * vy > 1.0f) ? std::atan2(vy, vx) : seedf * 6.2831853f;
+	float const th = face + t.Around * LVT::GRAB_SPREAD;
+	float const lift = t.Rise * hull.Grab;
+	float tipx = hull.Cx + std::cos(th) * hull.W;
+	float tipy = hull.Cy + std::sin(th) * hull.W * 0.5f - lift;
+	float tiph = lift;
+	float o_tip = hull.Oc;
+	float strain = 0.0f;
+	float alpha = 1.0f;
+	float width_k = 1.0f;
+	float arc = LVT::ARC;
+	float contact = 0.0f;
+	float fray_amt = 0.0f;		// How far the cords have splayed to their own grip points (0: one tight braid).
+	float const ph = now * LVT::SWAY_HZ * 6.2831853f + seedf * 6.2831853f;
+
+	if (t.Phase == PHASE_LUNGE) {
+		float const u = std::clamp(age / LUNGE_S, 0.0f, 1.0f);
+		float const out = Lunge_Reach(u);
+		tipx = rx + (tipx - rx) * out;
+		tipy = ry + (tipy + lift - ry) * out - lift * std::min(out, 1.0f);
+		tiph = lift * std::min(out, 1.0f);
+		arc = LVT::LUNGE_ARC;
+		width_k = 0.6f + 0.4f * u;
+		contact = std::clamp((u - 0.7f) / 0.3f, 0.0f, 1.0f);
+		fray_amt = contact;
+	} else if (t.Phase == PHASE_HELD) {
+		strain = Strain(Stretch(t, ux, uy), t.Release);
+		float const sw = (1.0f - strain) * LVT::SWAY_PX;
+		tipx += std::sin(ph) * sw;
+		tipy += std::cos(ph * 0.7f) * sw * 0.5f;
+		float const sh = strain * strain * LVT::SHAKE_PX;
+		tipx += std::sin(now * LVT::SHAKE_HZ * 6.2831853f + seedf * 40.0f) * sh;
+		tipy += std::cos(now * LVT::SHAKE_HZ * 5.1f + seedf * 17.0f) * sh;
+		width_k = 1.0f - LVT::STRAIN_THIN * strain;
+		arc *= 1.0f - 0.85f * strain;
+		contact = 1.0f;
+		fray_amt = 1.0f;
+	} else if (t.Phase == PHASE_SNAP) {
+		float const u = std::clamp(age / SNAP_S, 0.0f, 1.0f);
+		Coord torn(static_cast<int>(static_cast<float>(t.At.X) + t.SnapX), static_cast<int>(static_cast<float>(t.At.Y) + t.SnapY), 0);
+		torn.Z = Map.Get_Height_GL(torn);
+		float tx = 0.0f, ty = 0.0f;
+		Project(torn, tx, ty);
+		ty -= lift;
+		o_tip = Ground_Depth(torn, 0.0f);
+		if (u < 0.5f && GpuCfx_Can_Record(1)) {
+			GpuCfxShape p;
+			p.List = GPU_CFX_WORLD;
+			p.Blend = GPU_CFX_ALPHA;
+			p.Kind = GPU_CFX_PUFF;
+			p.Seed = seedf;
+			p.Age = u * 2.0f;
+			p.Time = now;
+			p.R = 0.50f;
+			p.G = 0.66f;
+			p.B = 0.24f;
+			p.A = LVT::PUFF_A * (1.0f - u * 2.0f);
+			p.P[0] = LVT::PUFF_PX * (0.7f + 0.6f * u);
+			p.P[2] = 0.70f;
+			GpuCfx_Box(p, tx, ty - 2.0f * u, p.P[0], p.P[0] * 0.8f, o_tip - CfxDepth::Upright_Offset(lift) - LVT::VEIN_DEPTH_MARGIN);
+		}
+		float const out = Snap_Out(u);
+		float const whip = Snap_Whip(u);
+		float const dx = tx - rx;
+		float const dy = ty - ry;
+		tipx = rx + dx * out - dy * whip;
+		tipy = ry + dy * out + dx * whip;
+		tiph = lift * out;
+		alpha = 1.0f - std::clamp((u - 0.55f) / 0.45f, 0.0f, 1.0f);
+		width_k = 0.5f + 0.5f * out;
+		arc = LVT::ARC * 0.5f;
+		fray_amt = 0.3f * (1.0f - u);
+	} else {
+		return;
+	}
+
+	float const dx = tipx - rx;
+	float const dy = tipy - ry;
+	float const len = std::sqrt(dx * dx + dy * dy);
+	if (len < 1.0f || alpha <= 0.01f) {
+		return;
+	}
+	// Fewer cords and pieces when the frame's effect budget runs low, none when even those do not fit.
+	// Effects recorded after the tendrils (puddles, dust, structure effects, ground fires, crates) keep a reserve.
+	int const spare = std::max(0, static_cast<int>(GpuCfx_Remaining_Quads()) - VeinGrip::RESERVE_QUADS);
+	VeinGrip::CordPlan const plan = VeinGrip::Plan_Cords(spare, hull.Infantry);
+	if (plan.Cords <= 0 || !GpuCfx_Can_Record(VeinGrip::Cord_Quads(plan))) {
+		return;
+	}
+	float lean_x = t.At.LeanX;
+	float lean_y = t.At.LeanY;
+	if (lean_x == 0.0f && lean_y == 0.0f) {
+		float const side = (seedf < 0.5f) ? -1.0f : 1.0f;
+		lean_x = -dy / len * side;
+		lean_y = dx / len * side;
+	}
+	float const slack = 1.0f - strain;
+	float const writhe = LVT::WRITHE_PX * slack;
+	// The shared path, a cubic: out of the root along the branch and up, then into the grip point.
+	float const c1x = rx + lean_x * len * LVT::LEAN * slack + std::sin(ph * 1.3f + 1.0f) * writhe;
+	float const c1y = ry + lean_y * len * LVT::LEAN * slack * 0.5f - len * arc + std::cos(ph * 1.1f) * writhe * 0.5f;
+	float const c2x = tipx - dx * 0.3f + std::sin(ph * 0.9f + 2.0f) * writhe;
+	float const c2y = tipy - dy * 0.3f - len * arc * 0.5f;
+
+	// Each cord frays toward its own grip point, spread round the hull from the tendril's (sway and drag carry them all).
+	float const base_x = hull.Cx + std::cos(th) * hull.W;
+	float const base_y = hull.Cy + std::sin(th) * hull.W * 0.5f - lift;
+	float const scale = hull.RootW / LVT::ROOT_W_PX;
+	float const turns = VeinGrip::Braid_Turns(len);
+	int const nseg = plan.Segments;
+	int const ncord = plan.Cords;
+
+	struct Piece
+	{
+		float X0, Y0, X1, Y1, Z0, Z1, W0, W1, Along, Front;
+		int Cord;
+	};
+	Piece pieces[VeinGrip::CORDS * VeinGrip::CORD_SEGMENTS];
+	float cord_r[VeinGrip::CORDS];
+	float cord_g[VeinGrip::CORDS];
+	float cord_b[VeinGrip::CORDS];
+	float cord_seed[VeinGrip::CORDS];
+	int count = 0;
+	for (int k = 0; k < ncord; ++k) {
+		uint32_t const ch = VeinGrip::Mix(t.Seed, 50u + static_cast<uint32_t>(k));
+		float const th_k = th + (static_cast<float>(k) - 0.5f * static_cast<float>(ncord - 1)) * LVT::FRAY_SPREAD;
+		// A cord ending on the near half of the hull is drawn in front of it; one on the far half goes behind it.
+		float const tip_margin_k = (std::sin(th_k) >= 0.0f) ? LVT::VEIN_DEPTH_MARGIN : LVT::DEPTH_MARGIN;
+		float const lift_k = lift * (1.0f + (VeinGrip::Unit_Float(VeinGrip::Mix(ch, 1u)) * 2.0f - 1.0f) * LVT::FRAY_LIFT_VAR);
+		float const off_x = (hull.Cx + std::cos(th_k) * hull.W - base_x) * fray_amt;
+		float const off_y = (hull.Cy + std::sin(th_k) * hull.W * 0.5f - lift_k - base_y) * fray_amt;
+		float const tone = 1.0f + (VeinGrip::Unit_Float(VeinGrip::Mix(ch, 2u)) * 2.0f - 1.0f) * LVT::CORD_TONE;
+		float const hue = (VeinGrip::Unit_Float(VeinGrip::Mix(ch, 3u)) * 2.0f - 1.0f) * LVT::CORD_TONE * 0.5f;
+		cord_r[k] = LVT::R * tone * (1.0f + hue);
+		cord_g[k] = LVT::G * tone;
+		cord_b[k] = LVT::B * tone * (1.0f - hue);
+		cord_seed[k] = VeinGrip::Unit_Float(ch);
+		float const phase = 6.2831853f * (static_cast<float>(k) / static_cast<float>(ncord) + seedf);
+
+		float lx = 0.0f, ly = 0.0f, lz = 0.0f, lw = 0.0f, lf = 0.0f;
+		float along = 0.0f;
+		for (int i = 0; i <= nseg; ++i) {
+			float const s = static_cast<float>(i) / static_cast<float>(nseg);
+			float const a = 1.0f - s;
+			float const sx = a * a * a * rx + 3.0f * a * a * s * c1x + 3.0f * a * s * s * c2x + s * s * s * tipx;
+			float const sy = a * a * a * ry + 3.0f * a * a * s * c1y + 3.0f * a * s * s * c2y + s * s * s * tipy;
+			float tx = 3.0f * a * a * (c1x - rx) + 6.0f * a * s * (c2x - c1x) + 3.0f * s * s * (tipx - c2x);
+			float ty = 3.0f * a * a * (c1y - ry) + 6.0f * a * s * (c2y - c1y) + 3.0f * s * s * (tipy - c2y);
+			float const tl = std::sqrt(tx * tx + ty * ty);
+			if (tl > 1.0e-3f) {
+				tx /= tl;
+				ty /= tl;
+			} else {
+				tx = dx / len;
+				ty = dy / len;
+			}
+			float const half_w = (hull.RootW + (LVT::TIP_W_PX - hull.RootW) * s) * width_k;
+			float const ang = phase + 6.2831853f * turns * s;
+			float const fray = VeinGrip::Fray(s);
+			float const r = VeinGrip::Braid_Radius(half_w, s, strain);
+			float const x = sx - ty * r * std::sin(ang) + off_x * fray;
+			float const y = sy + tx * r * std::sin(ang) + off_y * fray;
+			// Height over the ground: the rise of the grip point plus how far the path bows above the straight line.
+			float const h = std::max(0.0f, tiph * s + (ry + dy * s - sy));
+			float const z = o_root + (o_tip - o_root) * s - CfxDepth::Upright_Offset(h)
+				- (LVT::VEIN_DEPTH_MARGIN + (tip_margin_k - LVT::VEIN_DEPTH_MARGIN) * s);
+			float const w = (LVT::CORD_ROOT_W_PX + (LVT::CORD_TIP_W_PX - LVT::CORD_ROOT_W_PX) * s) * scale * width_k;
+			float const front = std::cos(ang) * (1.0f - fray);
+			if (i > 0) {
+				Piece & pc = pieces[count++];
+				pc.X0 = lx;
+				pc.Y0 = ly;
+				pc.X1 = x;
+				pc.Y1 = y;
+				pc.Z0 = lz;
+				pc.Z1 = z;
+				pc.W0 = lw;
+				pc.W1 = w;
+				pc.Along = along;
+				pc.Front = 0.5f * (lf + front);
+				pc.Cord = k;
+				along += std::sqrt((x - lx) * (x - lx) + (y - ly) * (y - ly));
+			} else {
+				along = 0.0f;
+			}
+			lx = x;
+			ly = y;
+			lz = z;
+			lw = w;
+			lf = front;
+		}
+		// Contact shadow under the cord's own grip point.
+		if (contact > 0.0f) {
+			GpuCfxShape shadow;
+			shadow.List = GPU_CFX_WORLD;
+			shadow.Blend = GPU_CFX_ALPHA;
+			shadow.Kind = GPU_CFX_STAIN;
+			shadow.Seed = cord_seed[k];
+			shadow.Time = now;
+			shadow.R = 0.05f;
+			shadow.G = 0.03f;
+			shadow.B = 0.02f;
+			shadow.A = LVT::SHADOW_A * contact * alpha;
+			float const sr = LVT::SHADOW_PX * scale;
+			GpuCfx_Box(shadow, lx, ly + 0.5f, sr, sr * 0.6f, lz + 0.5f);
+		}
+	}
+
+	// The braid: pieces on the far side of the shared path first, so the cords cross over and under each other.
+	for (int i = 1; i < count; ++i) {
+		Piece const pc = pieces[i];
+		int j = i - 1;
+		while (j >= 0 && pieces[j].Front > pc.Front) {
+			pieces[j + 1] = pieces[j];
+			--j;
+		}
+		pieces[j + 1] = pc;
+	}
+	GpuCfxShape cord;
+	cord.List = GPU_CFX_WORLD;
+	cord.Blend = GPU_CFX_ALPHA;
+	cord.Kind = GPU_CFX_TENDRIL;
+	cord.Time = now;
+	cord.A = alpha;
+	for (int i = 0; i < count; ++i) {
+		Piece const & pc = pieces[i];
+		cord.Seed = cord_seed[pc.Cord];
+		cord.R = cord_r[pc.Cord];
+		cord.G = cord_g[pc.Cord];
+		cord.B = cord_b[pc.Cord];
+		// Age carries the braid shade: 1 on the near side of the path, 1 - BRAID_SHADE on the far side.
+		cord.Age = 1.0f - LVT::BRAID_SHADE * (0.5f - 0.5f * pc.Front);
+		float const wmax = std::max(pc.W0, pc.W1);
+		cord.P[1] = pc.W0;
+		cord.P[2] = pc.W1;
+		cord.P[3] = pc.Along;
+		cord.P[4] = strain;
+		GpuCfx_Line(cord, pc.X0, pc.Y0, pc.X1, pc.Y1, wmax + 1.0f, wmax, pc.Z0, pc.Z1);
+	}
+}
+
+// Tendrils out of the veins onto every unit they are hurting (plan-vein-tendrils.md stage C): drawing only.
+void Draw_Vein_Tendrils(float now)
+{
+	Tendril_Settings();
+	if (!_TendrilsOn) {
+		_VeinHot.clear();
+		_VeinGrips.clear();
+		return;
+	}
+	if (_VeinHot.empty() && _VeinGrips.empty()) {
+		return;
+	}
+	float const sec = Tendril_Seconds();
+	for (auto it = _VeinHot.begin(); it != _VeinHot.end();) {
+		float const age = sec - it->second;
+		it = (age > LVT::HOT_S * 4.0f || age < -1.0f) ? _VeinHot.erase(it) : std::next(it);
+	}
+
+	auto visit = [&](TechnoClass const & t, bool infantry, TendrilHull hull) {
+		if (!Tendril_Target(t)) {
+			return;
+		}
+		Coord const pos = Draw_Position(&t);
+		Cell const cell = pos.As_Cell();
+		// The attack starts as the unit enters a cell and is drawn a moment later, when a moving unit may already be in the
+		// next one: a hot cell counts for a unit whose centre is within HOT_REACH_LEPTONS of the cell's centre.
+		// Only a unit standing on veins: a neighbour of a hurt unit, or one that has left the patch, starts no grip.
+		bool const on_veins = Map.In_Radar(cell) && (Map[cell].Overlay == OVERLAY_VEINS || Map[cell].Overlay == OVERLAY_VEINHOLE_DUMMY);
+		bool hurt = false;
+		for (int dy = -1; dy <= 1 && on_veins && !hurt; ++dy) {
+			for (int dx = -1; dx <= 1 && !hurt; ++dx) {
+				Cell c = cell;
+				c.X += dx;
+				c.Y += dy;
+				auto const hot = _VeinHot.find(Vein_Cell_Key(c));
+				if (hot == _VeinHot.end() || sec - hot->second > LVT::HOT_S || sec < hot->second - 1.0f) {
+					continue;
+				}
+				float const ox = static_cast<float>(pos.X - (c.X * CELL_LEPTON_W + CELL_LEPTON_W / 2));
+				float const oy = static_cast<float>(pos.Y - (c.Y * CELL_LEPTON_H + CELL_LEPTON_H / 2));
+				hurt = ox * ox + oy * oy <= LVT::HOT_REACH_LEPTONS * LVT::HOT_REACH_LEPTONS;
+			}
+		}
+		if (!Visible(pos)) {
+			return;
+		}
+		auto found = _VeinGrips.find(t.ID);
+		if (found == _VeinGrips.end()) {
+			if (!hurt || static_cast<int>(_VeinGrips.size()) >= LVT::MAX_UNITS) {
+				return;
+			}
+			found = _VeinGrips.emplace(t.ID, VeinGrip::Grip{}).first;
+			VeinGrip::Init(found->second, static_cast<uint32_t>(t.ID), infantry, sec);
+		}
+		VeinGrip::Grip & g = found->second;
+		VeinGrip::Root roots[VeinGrip::MAX_ROOTS];
+		float const min_leptons = std::min(hull.W * LVT::LEPTONS_PER_PX + LVT::ROOT_CLEAR_PX * LVT::LEPTONS_PER_PX * (infantry ? 0.5f : 1.0f),
+			LVT::ROOT_MAX_LEPTONS);
+		int const root_count = (hurt && VeinGrip::Holding(g) < g.Target) ? Tendril_Roots(cell, pos, min_leptons, roots) : 0;
+		VeinGrip::Step(g, sec, pos.X, pos.Y, hurt, roots, root_count);
+		if (VeinGrip::Idle(g)) {
+			if (!hurt && sec - g.LastHurt > VeinGrip::GRACE_S) {
+				_VeinGrips.erase(found);
+			}
+			return;
+		}
+		Coord ground = pos;
+		ground.Z = Map.Get_Height_GL(pos);
+		Project(ground, hull.Cx, hull.Cy);
+		hull.Oc = Ground_Depth(ground, 0.0f);
+		for (VeinGrip::Tendril const & tendril : g.T) {
+			if (tendril.Phase != VeinGrip::PHASE_FREE) {
+				Draw_Tendril(tendril, hull, sec, now, pos.X, pos.Y);
+			}
+		}
+	};
+
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass const * u = Units[i];
+		if (u == nullptr || u->Class == nullptr || Tendril_Hover(*u)) {
+			continue;
+		}
+		TendrilHull hull;
+		float const size = static_cast<float>(std::max(u->Class->MaxSize, 8));
+		hull.W = std::clamp(size * LVT::HULL_W_PER_SIZE, LVT::HULL_W_MIN_PX, LVT::HULL_W_MAX_PX);
+		hull.Grab = std::clamp(size * LVT::HULL_H_PER_SIZE, LVT::HULL_H_MIN_PX, LVT::HULL_H_MAX_PX) * LVT::GRAB_SHARE;
+		hull.RootW = LVT::ROOT_W_PX;
+		visit(*u, false, hull);
+	}
+	for (int i = 0; i < Infantry.Count(); i++) {
+		InfantryClass const * u = Infantry[i];
+		if (u == nullptr) {
+			continue;
+		}
+		TendrilHull hull;
+		hull.W = LVT::INF_HALF_W_PX;
+		hull.Grab = LVT::INF_GRAB_PX;
+		hull.RootW = LVT::INF_ROOT_W_PX;
+		hull.Infantry = true;
+		visit(*u, true, hull);
+	}
+
+	// A unit that died, left the map, went out of sight or stopped being drawn takes its tendrils with it.
+	for (auto it = _VeinGrips.begin(); it != _VeinGrips.end();) {
+		float const idle = sec - it->second.LastStep;
+		it = (idle > VeinGrip::STALE_S || idle < -1.0f) ? _VeinGrips.erase(it) : std::next(it);
+	}
+}
+
+
 bool Render_VeinAttack_Anim(AnimClass const & anim, Coord const & at, float u, float now)
 {
+	Vein_Hot_Note(anim);
 	if (_Puffs >= LG::MAX_PUFFS - 2 || !GpuCfx_Can_Record(5)) {
 		return false;
 	}
@@ -9548,7 +10387,8 @@ bool Render_VeinAttack_Anim(AnimClass const & anim, Coord const & at, float u, f
 	Coord g = at;
 	g.Z = Map.Get_Height_GL(at);
 	float const z = Ground_Depth(g, 2.15f);
-	float const pulse = 0.72f + 0.28f * std::sin(now * 9.0f + ShaderFX::Hash(id, 7u) * 6.283f);
+	// Steady and without a ground ring: a pulse spreading from a hurt unit read as unnatural; the tendrils show the attack.
+	float const pulse = 0.86f;
 
 	for (int k = 0; k < 2 && _Puffs < LG::MAX_PUFFS; k++) {
 		float const h1 = ShaderFX::Hash(id, 17u + static_cast<unsigned>(k));
@@ -9563,13 +10403,12 @@ bool Render_VeinAttack_Anim(AnimClass const & anim, Coord const & at, float u, f
 		p.G = 0.58f;
 		p.B = 0.22f;
 		p.A = 0.52f * pulse;
-		p.P[0] = 13.0f + 5.0f * std::sin(u * 3.14159f);
+		p.P[0] = 15.0f;
 		p.P[2] = 0.70f;
 		p.Upright = false;
 		GpuCfx_Box(p, px + (h1 - 0.5f) * 16.0f, py - 5.0f - 4.0f * pulse, p.P[0], p.P[0] * 0.78f, z);
 		_Puffs++;
 	}
-	Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_RING, 0.74f, 0.88f, 0.22f, 0.48f * pulse, 22.0f * (0.75f + 0.25f * pulse), 0.72f, 0.16f, ShaderFX::Hash(id, 31u), now, 2.0f);
 
 	for (int m = 0; m < 3 && _Motes < ShaderFxLook::Tib::MAX_MOTES; m++) {
 		float const phase = std::fmod(now * 1.4f + ShaderFX::Hash(id, 50u + static_cast<unsigned>(m)), 1.0f);
@@ -9656,7 +10495,7 @@ void Draw_Crate_Effects(float now)
 			e.Used = false;
 			continue;
 		}
-		if (!Visible(e.At)) {
+		if (!Visible(e.At) || !CrateMath::Event_Drawable(e.Kind, e.Kind != 0 || Cell_Has_Crate(e.Where))) {
 			continue;
 		}
 		float const u = CrateMath::Progress(elapsed, e.DurationSeconds);
@@ -9828,11 +10667,11 @@ void Draw_Crate_Effects(float now)
 		if (!crate.Is_Valid()) {
 			continue;
 		}
-		float const warn = CrateMath::Warn_Strength(crate.Remaining_Ticks(), warn_ticks);
+		Cell const cell = crate.Where();
+		float const warn = CrateMath::Warn_Strength_If_Crate(crate.Remaining_Ticks(), warn_ticks, Cell_Has_Crate(cell));
 		if (warn <= 0.0f) {
 			continue;
 		}
-		Cell const cell = crate.Where();
 		if (!Map.In_Radar(cell)) {
 			continue;
 		}
@@ -9879,7 +10718,7 @@ void Crate_Lights(void)
 	float const flash = Flash_Scale();
 	for (int i = 0; i < CRATE_EVENTS_MAX; i++) {
 		CrateEvent const & e = _CrateEvents[i];
-		if (!e.Used || !Visible(e.At)) {
+		if (!e.Used || !Visible(e.At) || !CrateMath::Event_Drawable(e.Kind, e.Kind != 0 || Cell_Has_Crate(e.Where))) {
 			continue;
 		}
 		float const elapsed = static_cast<float>(std::max(0.0, clock_s - e.StartSeconds));
@@ -9988,6 +10827,7 @@ void ShaderFX::Add_Lights(void)
 	Floater_Lights(std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f));
 	Visceroid_Lights();
 	Emp_Lights(std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f));
+	StructFX::Add_Lights();
 	Bullet_Trail_Lights(std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f));
 	Meteor_Lights(std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f));
 	Fire_Lights(std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f));
@@ -10060,6 +10900,7 @@ void ShaderFX::Render(void)
 	Draw_Wakes();
 	Judge_Wake_Anims();
 	Draw_Digs(now, alpha);
+	Draw_Vein_Tendrils(now);
 	Goo_Sun_Update();
 	Draw_Heat_Haze();
 	Draw_Slime(now, alpha);
@@ -10078,6 +10919,7 @@ void ShaderFX::Render(void)
 	Draw_Ground_Fires(now);
 	Flame_Prune(now);
 	Draw_Generators(now);
+	StructFX::Draw();
 	Draw_Crate_Effects(now);
 }
 
@@ -10222,8 +11064,7 @@ bool ShaderFX::Replaces_Wake_Anim(AnimClass const & anim)
 	Frame_Counters();
 	float const alpha = std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
 	float const u = Anim_Progress_Now(anim, alpha);
-	Render_Water_Wake_Ring(anim, at, u, Clock());
-	return true;
+	return Render_Water_Wake_Ring(anim, at, u, Clock());
 }
 
 
@@ -11074,6 +11915,20 @@ void ShaderFX::Blast_Note(Coord const & at, int damage, WarheadTypeClass const *
 }
 
 
+void ShaderFX::Impact_Note(Coord const & at, int damage, WarheadTypeClass const * warhead, AnimTypeClass const * anim)
+{
+	if (TacticalMap == nullptr || warhead == nullptr || anim == nullptr || !GpuCfx_Recording()) {
+		return;
+	}
+	// Only hits whose fireball can stand a front take a mark, so small arms fire never pushes a kill's mark out of the ring.
+	FireType const & type = Fire_Type(anim);
+	if (!type.Eligible || type.Width / LX::PX_PER_K < LX::K_SHOCK) {
+		return;
+	}
+	Add_Mark(at, 1.0f, 0.0f, FIRE_IMPACT, ShockMath::Impact_Share(ShockMath::Blast_Weight(damage, warhead->SpreadFactor)));
+}
+
+
 bool ShaderFX::Tag_Explosion_Anim(AnimClass const & anim)
 {
 	if (TacticalMap == nullptr || anim.Class == nullptr || !GpuCfx_Recording()) {
@@ -11443,8 +12298,11 @@ bool ShaderFX::Laser(LaserDrawClass const & laser)
 	s.P[1] = rail ? LB::RAIL_CORE_PX : (big ? LB::BIG_CORE_PX : LB::LASER_CORE_PX);
 	s.P[2] = rail ? LB::RAIL_GLOW_PX : (big ? LB::BIG_GLOW_PX : LB::LASER_GLOW_PX);
 	s.P[3] = rail ? LB::LASER_FLICKER * 0.4f : LB::LASER_FLICKER;
-	// Depths as the CPU line used them (start raised by the firer's ZAdjust).
-	float const z0 = static_cast<float>(laser.ZAdjust) + Depth(laser.Start, 2.0f + LB::LASER_DEPTH_MARGIN);
+	// Depths as the CPU line used them (start raised by the firer's ZAdjust), plus emitter
+	// footprint clearance so a 2x2 Obelisk spire never occludes its own southward beam.
+	float const start_margin = 2.0f + LB::LASER_DEPTH_MARGIN
+		+ (rail ? 0.0f : (big ? LB::BIG_START_DEPTH_MARGIN : LB::LASER_START_DEPTH_MARGIN));
+	float const z0 = static_cast<float>(laser.ZAdjust) + Depth(laser.Start, start_margin);
 	float const z1 = Depth(laser.End, 2.0f + LB::LASER_DEPTH_MARGIN);
 	GpuCfx_Line(s, x0, y0, x1, y1, s.P[2] * 4.0f + s.P[1] * 3.0f, 2.0f, z0, z1);
 

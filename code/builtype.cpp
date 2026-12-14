@@ -355,6 +355,7 @@ void BuildingTypeClass::Read_Threat_Sensor(CCINIClass const & ini)
 	IsThreatSensorSeesCloaked = ini.Get_Bool(Name(), "ThreatSensorSeesCloaked", IsThreatSensorSeesCloaked);
 	ThreatSensorRadius = std::max(0, ini.Get_Int(Name(), "ThreatSensorRadius", ThreatSensorRadius));
 	ThreatSensorApproachRange = std::max(0, ini.Get_Int(Name(), "ThreatSensorApproachRange", ThreatSensorApproachRange));
+	IsUpgradeSellable = ini.Get_Bool(Name(), "UpgradeSellable", IsUpgradeSellable);
 }
 
 
@@ -474,6 +475,7 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	IsThreatSensorSeesCloaked(false),
 	ThreatSensorRadius(24),
 	ThreatSensorApproachRange(0),
+	IsUpgradeSellable(false),
 	IsThreatNode(false),
 	IsPaveLevels(false),
 	PaveLevelReach(2),

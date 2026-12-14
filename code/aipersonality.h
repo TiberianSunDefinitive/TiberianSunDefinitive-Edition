@@ -74,4 +74,30 @@ namespace AIPersonality
 	int Max_Defense_Teams(HouseClass const * house, int teams);
 	int Hate_Delay(HouseClass const * house, int delay);
 	double Trigger_Weight(HouseClass const * house, AITriggerTypeClass * trigger, double weight);
+
+	// Stage 7 (aistyles.h): a new computer plays the style and level tables of the rules; a classic one, or any house
+	// with AINewStyles=no, plays the compiled table and none of the level values below (each returns what it was given).
+	bool From_Rules(HouseClass const * house);
+	int Level_Of(HouseClass const * house);					// 0 Easy, 1 Medium, 2 Hard
+	int Wave_Wait(HouseClass const * house, int frames);	// the army's home waits
+	int Wave_Cap(HouseClass const * house);					// ground units at most in one wave, 0 none
+	int Raid_Share(HouseClass const * house);				// armies whose raid goes, percent
+	bool Raid_Turn(HouseClass const * house, int army);		// does army number army get its raid?
+	bool Raid_With_Wave(HouseClass const * house);			// a raid leaves with the wave (Hard)
+	int Defence_Cap(HouseClass const * house, int cap);		// percent of the free army one base incident may commit
+	int First_Call(HouseClass const * house);				// frames a base incident waits before its first answer
+	int Call_Delay(HouseClass const * house, int delay);	// frames between two answers of one incident
+	int Recheck(HouseClass const * house, int frames);		// a wait between looks at a found base
+	int Home_Sensor(HouseClass const * house);				// AIStyles::SENSOR_ value; SENSOR_NEVER for a classic house
+	bool Enemy_May_Be_Nod(HouseClass const * house);		// tactics-2441: any live enemy seen as Nod, fixed Nod, or Random in setup
+
+	/// The setup's hover text for a computer level (0 Easy .. 2 Hard): its starting gift and lasting edges, from the rules.
+	char const * Level_Tip(int level);
+
+	// The decision log of stage 7: counts for the match-end line (log output only, never read by the simulation).
+	enum { NOTE_RAID_SKIP, NOTE_WAVE_FULL, NOTE_FIRST_CALL_WAIT, NOTE_RAID_WITH_WAVE, NOTE_COUNT };
+	void Note(HouseClass const * house, int what);
+	void Log_Match_Start(void);
+	void Log_Table(HouseClass const * house);	// the values a new computer plays, once at the match start
+	void Log_Summary(HouseClass const * house);
 }

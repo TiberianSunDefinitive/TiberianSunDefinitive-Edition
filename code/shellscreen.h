@@ -14,6 +14,8 @@
 #pragma once
 
 #include "shelldraw.h"
+#include "shellholo.h"
+#include "shellskin.h"
 #include "shelltip.h"
 
 #include <windows.h>
@@ -268,6 +270,59 @@ std::string Shell_Upper(char const * text);
 std::string Shell_From_Ansi(char const * text);
 std::vector<std::string> Shell_Wrap(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float width);
 
+// The mark of a focused or selected row, tile, button or tab (queue/w2/holopages-2520.md, item 9): the one place
+// it is drawn, on every screen, the main menu and the tour included, so that another style is a change here alone.
+// The flat shell (no skin, the default palette): a solid block of White with dark Ink and InkSoft on it. The holotable
+// (a skinned page, or a palette from Holo_Focus_Palette; queue/w2/holoshell-2500-r6.md, decision 32, the owner's
+// style A): the row ground mixed about 16 % toward the scheme's accent, an accent bar on the left edge (action: along
+// the bottom, for a call to action), the label in the scheme's white, codes, key caps and small values in the accent.
+// It draws the mark over x, y, w, h and returns what to draw on it.
+struct ShellFocusPaletteType {
+	unsigned White = SHELL_WHITE;
+	unsigned Ink = SHELL_BLACK;
+	unsigned InkSoft = SHELL_RULE;
+	// The holotable's own screens (the menu, the tour) draw unskinned in the scheme's colours: Holo_Focus_Palette.
+	bool Holo = false;
+	unsigned Ground = SHELL_BLACK;
+	int GroundAlpha = 255;
+	unsigned Accent = SHELL_GREEN;
+	unsigned Soft = SHELL_SOFT;
+	unsigned Border = SHELL_RULE2;
+};
+struct ShellFocusInkType {
+	unsigned Ink;			// text and marks on it (the label)
+	unsigned InkSoft;		// secondary text on it
+	unsigned Border;		// a border drawn round it
+	unsigned Accent = SHELL_BLACK;	// its code, key cap and small value (flat: Ink)
+	float BarX = 0.0f;		// the accent bar on the holotable (none: BarW 0)
+	float BarY = 0.0f;
+	float BarW = 0.0f;
+	float BarH = 0.0f;
+};
+ShellFocusInkType Shell_Focus(ShellCanvasClass & canvas, float x, float y, float w, float h, ShellFocusPaletteType const & pal = ShellFocusPaletteType(),
+	bool action = false);
+// A border round a focus mark: the frame in the mark's Border, with the holotable's accent bar drawn again over it.
+void Shell_Focus_Frame(ShellCanvasClass & canvas, float x, float y, float w, float h, float thickness, ShellFocusInkType const & mark);
+// The focus palette of a holotable scheme (Holo_Palette), for the screens that draw in its colours.
+inline ShellFocusPaletteType Holo_Focus_Palette(HoloPaletteType const & pal)
+{
+	ShellFocusPaletteType out;
+	out.White = pal.White;
+	out.Ink = pal.Ink;
+	out.InkSoft = pal.InkSoft;
+	out.Holo = true;
+	out.Ground = pal.RowBg;
+	out.GroundAlpha = pal.RowBgAlpha;
+	out.Accent = Holo_Hi(pal, pal.Green);
+	out.Soft = pal.Soft;
+	out.Border = pal.Rule2;
+	return(out);
+}
+
+// On the holotable a panel's own fill is see-through: a window over a page (a prompt, a list window) stands on the
+// lists' popup fill so the page under it does not show through. Draws nothing on a flat page.
+void Shell_Modal_Backing(ShellCanvasClass & canvas, float x, float y, float w, float h);
+
 // Can the v2 dialogs be drawn right now? Before the display and fonts are up they cannot.
 bool Shell_Dialogs_Available(void);
 
@@ -283,17 +338,50 @@ class ShellScreenClass
 
 		// How bright the battlefield behind the screen is, 0 to 1; 0 when it is not shown.
 		float Backdrop_Brightness(void) const {return(Backdrop ? (255 - BackdropDarkness) / 255.0f : 0.0f);}
+		bool Is_Taking_Text(void) const {return(Text_Active());}
 
 		// Bounding box of a backdrop modal dialog in frame pixels; false for full-screen screens.
 		bool Modal_Backdrop_Rect(int & x, int & y, int & w, int & h) const;
 
-		// Test only (-SHELLSHOT=): draws the screen as it stands into a 32-bit BMP of the given size.
-		bool Snapshot(char const * path, int width, int height);
+		// Test only (-SHELLSHOT=): draws the screen as it stands into a 32-bit BMP of the given size; with tip, also
+		// that hover tip as it shows with the mouse resting in the middle of its area.
+		bool Snapshot(char const * path, int width, int height, char const * tip = nullptr);
+
+		// Test only (HoloShot, a page on the holotable): passes at the frozen holotable clock (the page drawn again on
+		// each when page is set); returns the milliseconds a pass took. Holo_Shot_Still then saves a still of the
+		// screen as it stands. Shot_Hover puts the mouse over a hit, as Step would.
+		double Holo_Shot_Passes(int passes, bool page = false);
+		void Holo_Shot_Still(char const * folder, char const * name);
+		// Test only (HoloShot, HoloShotSet=p2a; queue/w2/holopages-2520.md, part 2): the page opened on the holotable
+		// (still p2_<page>_<scheme>_open), its pass times logged (steady, and with the page drawn again), then, when
+		// second is given, the page in its secondary state (still p2_<page>_<scheme>_<state>), and closed. Stills only
+		// at 1920x1080 and below; the times at any size.
+		void Holo_Shot_Page(char const * folder, char const * page, char const * scheme, void (*second)(ShellScreenClass &, void *) = nullptr,
+			void * context = nullptr, char const * state = nullptr);
+		void Shot_Hover(int id, int arg) {HoverId = id; HoverArg = arg; Dirty = true;}
+		// Test only (HoloShot): a window opened over the holotable menu as its modal layer, drawn once; then shoot takes
+		// the menu's still (context, state) with it on top. Begin and End are the caller's.
+		void Shot_Modal_Frame(void) {Dirty = true; Redraw_Holo(false);}
+		// Test only (HoloShot): input given as the player gives it, through Step. The pointer is put on the middle of
+		// the hit id/arg (the last drawn, as Step finds it) and the button pressed and released; a key is pressed and
+		// released. Each returns the result Step gave (-1 while the screen goes on), or -2 when no such hit is drawn.
+		int Shot_Click(int id, int arg, int button = VK_LBUTTON);
+		int Shot_Key(int vk);
+		// The first hit drawn with any of these flags (SHELL_HIT_*), or nullptr.
+		ShellHitType const * Shot_Find_Flags(int flags) const;
+		bool Shot_Dropdown_Open(void) const {return(DropdownState.Open);}
+		// Test only: the 16-bit surface as it stands (what a flat screen presents) to a 32-bit BMP.
+		bool Shot_Surface(char const * path);
 
 		// For a screen driven from a loop that is not its own.
 		void Begin(void);
 		int Step(void);
 		void End(void);
+
+		// A flat page drawn on the holotable outside the main menu (the campaign map and the briefing between missions,
+		// queue/w2/wave-3000.md shellstyle-3001): once it is done, its last frame goes to the 16-bit surface and the
+		// holotable is let go, as the menu does when a match starts. Nothing when the page is not on the holotable.
+		void Leave_Holotable(void);
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) = 0;
@@ -338,9 +426,23 @@ class ShellScreenClass
 		void Open_Dropdown(int id, int arg, int selected, std::vector<ShellDropdown::OptionType> options);
 		void Close_Dropdown(void);
 		bool Dropdown_Open(void) const {return(DropdownState.Open);}
+		bool Tip_Shown(void) const {return(TipHover.Shown);}
 		bool Dropdown_Open(int id, int arg) const {return(DropdownState.Open && DropdownState.TriggerId == id && DropdownState.TriggerArg == arg);}
 		void Checkbox(ShellCanvasClass & canvas, float x, float y, float w, char const * label, bool on, int id, int arg, bool enabled = true);
 		std::string Fit(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float width, float tracking = 0.0f);
+		// A line that may not fit its room. Flat: cut with an ellipsis (Fit) and drawn, as before. On the holotable
+		// (a skinned canvas) it is never cut: it shrinks in 1-unit steps to the floor, then scrolls (decision 31).
+		// x is the left of the room (the right with SHELL_ALIGN_RIGHT, the middle with SHELL_ALIGN_CENTER).
+		float Fit_Line(ShellCanvasClass & canvas, float x, float y, float room, char const * text, ShellFontType font, float size, unsigned rgb,
+			ShellAlignType align = SHELL_ALIGN_LEFT, float tracking = 0.0f, bool digits = false);
+		// A number that ticks (a time, a countdown, a ping): on the holotable its digits sit in cells of one width
+		// (Holo_Number), so it does not shift as it changes, and it fits as Fit_Line; flat it is drawn as before.
+		float Digits(ShellCanvasClass & canvas, float x, float y, char const * text, ShellFontType font, float size, unsigned rgb,
+			ShellAlignType align = SHELL_ALIGN_LEFT, float tracking = 0.0f);
+		// A text field's contents, left aligned at x in room; returns the width drawn (where the caret goes). Flat: cut
+		// with an ellipsis (Fit), as always. On the holotable never cut (queue/w2/holopages-2520.md, part 2): it shrinks
+		// to its floor, and past that its end shows, the start running under the field's left edge, as typing goes on.
+		float Fit_Field(ShellCanvasClass & canvas, float x, float y, float room, char const * text, ShellFontType font, float size, unsigned rgb);
 
 		// Draws a status symbol centred on cx, cy, with r its radius in design units.
 		void Icon(ShellCanvasClass & canvas, int icon, float cx, float cy, float r, unsigned rgb);
@@ -355,6 +457,33 @@ class ShellScreenClass
 		// Does the header speak for Nod, so CABAL stands in for EVA?
 		virtual bool Header_Nod(void) const {return(false);}
 		void Redraw(void);
+		void Redraw_Holo(bool present = true);
+
+		// A screen drawn on the holotable (brief item 13): Render draws its page into the holotable's
+		// page layer, Holo_Frame adds the dome and the other layers of a pass, and the pass is presented
+		// on the GPU. The holotable keeps running from the screen before, and a dialog over it is its
+		// modal layer. Holo_Page_Fade is the crossfade of the page drawn next (seconds).
+		virtual bool Holo_Screen(void) const {return(HoloPage);}
+		virtual void Holo_Frame(double dt);
+		virtual double Holo_Page_Fade(void) {return(0.0);}
+		// One pass of a holotable screen; without force it waits 15 ms after the last unless the page changed.
+		void Redraw_Holo_Screen(bool force, DWORD now = 0);
+
+		// A flat page drawn on the holotable (queue/w2/holopages-2520.md). A page that calls Use_Holotable in its
+		// constructor is a holotable screen while the holotable is available: its one Render draws into the
+		// holotable's page layer through the skin of the menu's scheme (shellskin.h), over the lattice backdrop,
+		// and screen changes crossfade. Without the holotable it is the flat page it always was.
+		void Use_Holotable(void);
+		bool Holo_Page(void) const {return(HoloPage);}
+		// The scheme the page wears: the main menu's (decision 17).
+		virtual bool Holo_Page_Nod(void) const;
+		// Is the canvas being drawn on the holotable (a page's own branch, where the skin alone is not enough)?
+		static bool Holo_Drawing(ShellCanvasClass const & canvas) {return(canvas.Get_Skin() != nullptr);}
+		// The page's lines that scroll, each in a sprite of its own.
+		HoloMarqueesClass PageMarquees;
+		// The veil under a window opened over the page (canvas.Darken). On the holotable the lines that scroll on the
+		// page so far are put on the page first, so the veil and the window cover them (a sprite sits over both).
+		void Darken_Page(ShellCanvasClass & canvas, int alpha);
 
 		bool Dirty;
 		float MouseX;
@@ -401,6 +530,9 @@ class ShellScreenClass
 		ShellTip::HoverState TipHover;	// The tip the mouse rests on, and whether it shows.
 		int HoverId;
 		int HoverArg;
+		bool ShotPointer = false;	// test only (Shot_Click): Step takes the pointer from ShotX/ShotY
+		float ShotX = 0.0f;
+		float ShotY = 0.0f;
 		bool Dragging;
 		int DragId;
 		int DragArg;
@@ -419,6 +551,12 @@ class ShellScreenClass
 		DWORD RepeatNext;
 
 		bool Backdrop;
+		bool HoloModal;		// drawn as the holotable's modal layer (brief item 11), not as a 16-bit frame
+		bool HoloOwn;		// a holotable screen while it runs: the pass a dialog over it runs under it
+		bool HoloPage = false;	// a flat page drawn on the holotable (Use_Holotable)
+		ShellSkin::SkinType PageSkin;
+		void (*HoloSavedPass)(void *);
+		void * HoloSavedContext;
 		int BackdropDarkness;
 		std::vector<uint32_t> BackPixels;
 		int BackWidth;
@@ -444,6 +582,8 @@ void Shell_Transition_Shown(char const * screen);
 int Shell_Get_Overlay_Exclusions(int * rects, int max);
 float Shell_Get_Backdrop_Brightness(void);
 bool Shell_Screen_Is_Open(void);
+// True while the screen in front has a text field taking typed keys.
+bool Shell_Text_Active(void);
 
 
 namespace SkirmishStartRules {

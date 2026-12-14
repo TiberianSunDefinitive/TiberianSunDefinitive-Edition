@@ -10,6 +10,7 @@
 #pragma once
 
 #include "cliffmath.h"
+#include "soilmath.h"
 
 class CellClass;
 
@@ -44,4 +45,26 @@ namespace CliffFX {
 	void Shake(int & dx, int & dy);
 	// A new scenario or a load.
 	void Clear(void);
+
+	/*
+	 * Soil collapse and raise (docs/gpu_damage_look.md, "Soil collapse and raise"), on the same terms: the simulation
+	 * changes the ground at once as before; lowered ground keeps its old surface on screen dropping into the hole with a
+	 * dust ring and a low dust bank on the wind, raised or levelled ground heaves and settles with an earth and dust skirt.
+	 */
+	// smartdeform.cpp, around the write of one cell's height, ramp and tile. Read only; reads no random numbers.
+	void Soil_Begin(CellClass const & cell);
+	void Soil_End(CellClass const & cell);
+
+	// Labels the ground changes made while it lives with a SoilMath::CauseKind (the look and the debug log line).
+	class SoilCause
+	{
+	public:
+		explicit SoilCause(int cause);
+		~SoilCause(void);
+		SoilCause(SoilCause const &) = delete;
+		SoilCause & operator=(SoilCause const &) = delete;
+
+	private:
+		int Previous;
+	};
 }

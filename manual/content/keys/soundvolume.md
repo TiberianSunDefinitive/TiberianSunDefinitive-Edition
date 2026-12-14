@@ -4,7 +4,7 @@ summary: The volume of sound effects, as a fraction from 0 to 1.
 see_also: [VoiceVolume, ScoreVolume, SoundLatency]
 when_omitted:
   kind: value
-  value: ".7"
+  value: ".6"
 ---
 
 The fraction scales every sound effect on its way to the mixer, on top of the sound's own volume rating and whatever volume the caller asked for; a sound effect is not started at all while the fraction is zero or below. The same fraction sets the volume a full screen movie's audio track is played at, and the volume of the menu, briefing and score screen sounds.

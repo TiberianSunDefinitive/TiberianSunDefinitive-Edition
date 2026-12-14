@@ -44,6 +44,7 @@
 #include "globals.h"
 #include "ini.h"
 #include "ipxmgr.h"
+#include "mapdigest.h"
 #include "msgloop.h"
 #include "progress.h"
 #include "session.h"
@@ -51,9 +52,34 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <vector>
 
 bool Receive_Remote_File ( char *file_name, unsigned int file_length, bool show_progress);
 bool Send_Remote_File ( char const *file_name );
+
+
+bool Scenario_File_Digest(char const * filename, char * out, size_t size)
+{
+	if (size > 0) {
+		out[0] = '\0';
+	}
+	CCFileClass file(filename);
+	if (!file.Is_Available()) {
+		return(false);
+	}
+	int const length = file.Size();
+	if (length <= 0 || !file.Open(FileClass::READ)) {
+		return(false);
+	}
+	std::vector<unsigned char> bytes(static_cast<size_t>(length));
+	bool const read = file.Read(bytes.data(), length) == length;
+	file.Close();
+	if (!read) {
+		return(false);
+	}
+	MapDigest::Format_File_Digest(MapDigest::Fnv1a(bytes.data(), bytes.size()), out, size);
+	return(true);
+}
 
 #define RESPONSE_TIMEOUT	TIMER_MINUTE
 
@@ -72,7 +98,7 @@ bool Send_Remote_File ( char const *file_name );
  * HISTORY:                                                                                    *
  *    8/22/96 3:06PM ST : Created                                                              *
  *=============================================================================================*/
-bool Get_File_From_Host(char *return_name, bool show_progress)
+bool Get_File_From_Host(char *return_name, size_t return_size, bool show_progress)
 {
 	//DebugString ("RA95 - In Get_Scenario_From_Host\n");
 
@@ -126,9 +152,11 @@ bool Get_File_From_Host(char *return_name, bool show_progress)
 				if (Session.ScenarioFileName[0] != '\0'
 					&& strlen(net_receive_packet.ScenarioInfo.ShortFileName) == short_cap
 					&& strnicmp(Session.ScenarioFileName, net_receive_packet.ScenarioInfo.ShortFileName, short_cap) == 0) {
-					std::snprintf(return_name, sizeof(Session.ScenarioFileName), "%s", Session.ScenarioFileName);
+					if (return_name != Session.ScenarioFileName) {
+						std::snprintf(return_name, return_size, "%s", Session.ScenarioFileName);
+					}
 				} else {
-					std::snprintf(return_name, sizeof(net_receive_packet.ScenarioInfo.ShortFileName), "%s", net_receive_packet.ScenarioInfo.ShortFileName);
+					std::snprintf(return_name, std::min(return_size, sizeof(net_receive_packet.ScenarioInfo.ShortFileName)), "%s", net_receive_packet.ScenarioInfo.ShortFileName);
 				}
 				file_length = net_receive_packet.ScenarioInfo.FileLength;
 				DebugString("Host responded with file info\n");
@@ -573,7 +601,11 @@ bool Find_Local_Scenario (char *filename, unsigned int length, char *digest, boo
 							*/
 							INIClass ini;
 							ini.Load(file);
-							ini.Get_String ("Digest", "1", "No digest here mate. Nope.", digest_buffer, sizeof (digest_buffer) );
+							ini.Get_String ("Digest", "1", "", digest_buffer, sizeof (digest_buffer) );
+							char file_digest[32] = "";
+							if (digest_buffer[0] == '\0') {
+								Scenario_File_Digest(Session.Scenarios[index]->Get_Filename(), file_digest, sizeof(file_digest));
+							}
 						//}
 	//DebugString("digest = %s, digest_buffer = %s.\n", digest, digest_buffer);
 
@@ -581,9 +613,7 @@ bool Find_Local_Scenario (char *filename, unsigned int length, char *digest, boo
 						**	This must be the same scenario. Copy the name and return true.
 						*/
 						//if (official || !strcmp (digest, digest_buffer)) {
-						if (digest == NULL || *digest == '\0'
-							|| (!strcmp(digest, "No Digest") && !strcmp(digest_buffer, "No digest here mate. Nope."))
-							|| !strcmp (digest, digest_buffer)) {
+						if (MapDigest::Matches(digest, official, digest_buffer, file_digest)) {
 			//DebugString("a match!\n");
 							strcpy (filename, Session.Scenarios[index]->Get_Filename());
 							return(true);

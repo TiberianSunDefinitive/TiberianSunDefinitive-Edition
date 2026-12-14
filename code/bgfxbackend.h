@@ -47,6 +47,25 @@ void Backend_Shutdown(void);
 bool Backend_Set_Frame_Size(int width, int height);
 void Backend_On_Resize(int drawablewidth, int drawableheight);
 void Backend_Set_VSync(bool vsync);
+// HDR10 output (hdrencode.h): mode is HdrEncode::Mode, paper_white and peak the [Video] HdrPaperWhite and
+// HdrPeakBrightness settings in nits (0 = what Windows or the display reports, peak -1 = no highlight
+// expansion). Followed from the next present on; the display is re-read about once a second.
+void Backend_Set_Hdr(int mode, int paper_white, int peak);
+// [Debug] HdrProbeDump: the one-time back-buffer probe after a switch to HDR10 also writes HDRPROBE.BIN.
+// [Debug] HdrFlashShowCopy (evidence tooling): on a present with a lightning flash the encode shows the
+// pre-flash copy where the map puts it, at paper white, in place of the frame.
+void Backend_Set_Hdr_Probe_Dump(bool dump, bool show_flash_copy = false);
+struct BackendHdrStatus
+{
+	bool Active = false;		// The back buffer is HDR10 now.
+	bool RendererOk = false;	// The renderer can give HDR10 (Direct3D 11 or 12).
+	bool DisplayHdr = false;	// The window's display is in HDR mode.
+	float PaperWhite = 0.0f;	// In use, nits.
+	float Peak = 0.0f;
+	float SystemWhite = 0.0f;	// Windows' SDR content brightness, 0 when unknown.
+	float DisplayPeak = 0.0f;	// The display's reported peak, 0 when unknown.
+};
+void Backend_Get_Hdr_Status(BackendHdrStatus * status);
 
 void Backend_Set_Visual_Mode(VisualMode mode);
 VisualMode Backend_Get_Visual_Mode(void);
@@ -86,6 +105,10 @@ void Backend_Set_Dust_Layer2(float const * dust_uv2);
 void Backend_Set_Fair_Clouds(float const * uv, float strength, float core, float edge);
 // The storm haze draws as a blizzard white-out (snow theater) instead of a dust storm.
 void Backend_Set_Storm_Blizzard(bool blizzard);
+// GPU world view: the sky cloud layer (skyclouds.h) over a region of the frame, uv as above, alpha the opacity of a
+// wisp's core (0 draws nothing) and rgb its colour. Drawn over the world's weather, glows and flashes and under the
+// soft shroud and the interface; it lapses and is held with the cloud overlay. uv NULL turns it off.
+void Backend_Set_Sky_Clouds(int x, int y, int width, int height, float const * uv, float alpha, float const * rgb);
 
 // While held, the last overlay keeps being drawn on every present without being refreshed:
 // used while the in-game menus are up, so the paused tactical view behind them keeps its
@@ -124,6 +147,10 @@ void Backend_Set_Overlay_Brightness(float brightness);
 bool Backend_Shroud_Overlay_Available(void);
 int Backend_Set_Shroud_Mask_Size(int width, int height);
 void Backend_Update_Shroud_Mask(int x, int y, int width, int height, unsigned int const * texels, int pitch);
+// The soft shroud's wide tail: RG8 coverage (r shroud, g fog), same size and texel grid as the mask, on
+// fs_shroud.sc stage 2. Size 0 destroys it. Returns as Set_Shroud_Mask_Size.
+int Backend_Set_Shroud_Wide_Size(int width, int height);
+void Backend_Update_Shroud_Wide(int x, int y, int width, int height, unsigned short const * texels, int pitch);
 // Constants for fs_shroud.sc (28 floats: u_shMask, u_shEdge, u_shBorder, u_shRamp, u_shApron, u_shInner, u_shOuter), see shroudfx.cpp.
 void Backend_Set_Shroud_Params(float const * params);
 void Backend_Set_Shroud_Overlay(int x, int y, int width, int height, float const * uv, float hazer, float hazeg, float hazeb);
@@ -161,6 +188,14 @@ void Backend_Set_Tactical_Zoom(bool on, float sx, float sy, float sw, float sh, 
 // rectangles go over it, unscaled. With no exclusion the frame is presented unzoomed.
 void Backend_Set_Tactical_Zoom_Popup(bool popup, bool allow_empty_exclusions = false);
 
+// The world filter of the camera zoom (worldfilter.h): the experimental filter ([Developer] WorldScaler), the
+// sharpening in percent ([Developer] WorldSharpen, 0 off; both act only in Developer mode, devoptions.h) and the debug paint ([Debug] WorldFilterDebug). With
+// no filter and no sharpening the zoom draws exactly as before.
+void Backend_Set_World_Filter(int scaler, int sharpen_percent, bool debug);
+
+// The shown part's top left in absolute map pixels (observerzoom.cpp), for Pixel AA's still scroll.
+void Backend_Set_World_Filter_Origin(double map_x, double map_y);
+
 // Forgets the held zoomed frame (a new match or a loaded game).
 void Backend_Forget_Tactical_Zoom(void);
 
@@ -196,5 +231,8 @@ bool Backend_Take_Screenshot_Status(bool & ok, std::string & display_name);
 // With a render thread the file is written a frame or so after the present that carried the request.
 // Waits up to timeout_ms for every request so far to be written; false if some still are not.
 bool Backend_Wait_Screenshots(int timeout_ms);
+// The scene target the GPU passes draw into (the holotable among them) exists or can be made; false when
+// it cannot (out of video memory at a large frame), where only a direct present is possible.
+bool Backend_Scene_Target_Ready(void);
 bool Backend_Has_Pending_Screenshots(void);
 bool Backend_Take_Device_Recovered(void);

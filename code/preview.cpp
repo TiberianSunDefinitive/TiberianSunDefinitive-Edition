@@ -291,11 +291,12 @@ bool MapPreviewClass::Create_Rendered_Preview(int scale)
 		}
 	}
 
-	// Wall and vein drawing dereference PlayerPtr, which is NULL in the menus and the random map generator.
+	// Wall and vein drawing dereference PlayerPtr, which in the menus is NULL or may name a house of a map loaded earlier.
+	// A pointer that names no house of this map is not put back afterwards: NULL is.
 	struct PlayerStandIn
 	{
 		HouseClass * Saved;
-		PlayerStandIn() : Saved(PlayerPtr) { if (PlayerPtr == NULL && Houses.Count() > 0) PlayerPtr = Houses[0]; }
+		PlayerStandIn() : Saved((PlayerPtr != NULL && Houses.ID(PlayerPtr) >= 0) ? PlayerPtr : NULL) { if (Saved == NULL) PlayerPtr = Houses.Count() > 0 ? Houses[0] : NULL; }
 		~PlayerStandIn() { PlayerPtr = Saved; }
 	} const stand_in;
 	if (PlayerPtr == NULL) {
@@ -1431,6 +1432,7 @@ void MapPreviewClass::Render_Missing_Previews(void)
 	Clear_Vector(&Session.Computers);
 	for (NodeNameType * node : saved_players) Session.Players.Add(node);
 	for (NodeNameType * node : saved_computers) Session.Computers.Add(node);
+	PlayerPtr = NULL;
 
 	Enter_Menu_Display_Mode();
 }

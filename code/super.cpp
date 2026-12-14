@@ -48,6 +48,7 @@
 #include "_map.h"
 #include "_rules.h"
 #include "_weapon.h"
+#include "aifix.h"	// tactics-2441
 #include "building.h"
 #include "builtype.h"
 #include "bullet.h"
@@ -69,6 +70,7 @@
 #include "anim.h"
 #include "foot.h"
 #include "gamemode.h"
+#include "goptions.h"
 #include "techcapture.h"
 #include "techtype.h"
 #include "inline.h"
@@ -79,9 +81,12 @@
 #include "rangering.h"
 #include "rulegate.h"
 #include "supercost.h"
+#include "superdeploy.h"
 #include "supportcheck.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
+#include "scanwave.h"
 #include "scenario.h"
 #include "session.h"
 #include "spatialaudio.h"
@@ -216,7 +221,12 @@ SuperClass::SuperClass(void) :
 	IsOneTime(false),
 	IsReady(false),
 	IsSuspended(false),
-	ChargeDrainState(SUSPENDED)
+	ChargeDrainState(SUSPENDED),
+	ScanCoord(0, 0, 0),
+	ScanRadius(0),
+	ScanFrame(-1),
+	ScanFrames(0),
+	ScanUnmapped(-1)
 {
 	SuperWeapons.Add(this);
 }
@@ -252,7 +262,12 @@ SuperClass::SuperClass(SuperWeaponTypeClass * type, HouseClass * owner) :
 	IsOneTime(false),
 	IsReady(false),
 	IsSuspended(false),
-	ChargeDrainState(SUSPENDED)
+	ChargeDrainState(SUSPENDED),
+	ScanCoord(0, 0, 0),
+	ScanRadius(0),
+	ScanFrame(-1),
+	ScanFrames(0),
+	ScanUnmapped(-1)
 {
 	Create_ID();
 	SuperWeapons.Add(this);
@@ -461,7 +476,7 @@ bool SuperClass::Recharge(bool player)
 bool SuperClass::Discharged(bool player, Cell const & cell)
 {
 	if (Class->UseChargeDrain) {
-		if (House->Is_Human_Player()) {
+		if (House->Is_Human_Player() || AIFix::New_Powers(House)) {	// tactics-2441: new seats drain and conserve charge
 			if (ChargeDrainState == FIRESTORM_ON) {
 				ChargeDrainState = READY;
 				Control = Class->RechargeTime - Control.Value() / Rule->ChargeToDrainRatio;
@@ -1583,6 +1598,80 @@ static int Radar_Scan_Unmapped(Cell const & cell, int radius)
 }
 
 
+// Opens the shroud of a radar scan out to the radius given, the way the instant scan opened it.
+void SuperClass::Scan_Reveal(int radius)
+{
+	if (House == NULL || radius <= 0) {
+		return;
+	}
+	if (RuleGate::Radar_Scan_Maps_Shroud()) {
+		Map.Sight_From(ScanCoord, radius, House, false, false, false, false);
+	} else {
+		Map.Sight_From(ScanCoord, radius, House, false, false, true);
+	}
+}
+
+
+// Ends a wave in flight at once with the full reveal, as the wave itself ends.
+void SuperClass::Scan_Wave_Finish(void)
+{
+	if (ScanFrame < 0) {
+		return;
+	}
+	Scan_Reveal(ScanRadius);
+	Cell const cell = ScanCoord.As_Cell();
+	if (ScanUnmapped >= 0) {
+		DebugString("Radar scan wave done at %d,%d radius %d on frame %d, local player's cells newly mapped %d\n",
+			(int)cell.X, (int)cell.Y, ScanRadius, (int)Frame, ScanUnmapped - Radar_Scan_Unmapped(cell, ScanRadius));
+	} else {
+		DebugString("Radar scan wave done at %d,%d radius %d on frame %d\n", (int)cell.X, (int)cell.Y, ScanRadius, (int)Frame);
+	}
+	ScanFrame = -1;
+	ScanFrames = 0;
+	ScanUnmapped = -1;
+}
+
+
+/// <summary>
+/// Steps a radar scan's reveal wave by one game frame.
+/// The radius revealed is a whole-number function of the frames since the scan landed
+/// (ScanWave::Revealed_Radius), so every machine opens the same cells on the same frame.
+/// The last step is the full reveal the instant scan made.
+/// </summary>
+void SuperClass::Scan_Wave_AI(void)
+{
+	if (ScanFrame < 0) {
+		return;
+	}
+	int const elapsed = (int)Frame - ScanFrame;
+	if (House == NULL || elapsed < 0 || ScanWave::Is_Done(elapsed, ScanFrames)) {
+		Scan_Wave_Finish();
+		return;
+	}
+	int const radius = ScanWave::Revealed_Radius(elapsed, ScanRadius, ScanFrames);
+	if (radius > ScanWave::Revealed_Radius(elapsed - 1, ScanRadius, ScanFrames)) {
+		Scan_Reveal(radius);
+	}
+}
+
+
+/// <summary>
+/// Reports the radar scan wave in flight, for its front to be drawn.
+/// </summary>
+/// <returns>False when no wave is in flight.</returns>
+bool SuperClass::Scan_Wave(Coord & coord, int & radius, int & elapsed, int & frames) const
+{
+	if (ScanFrame < 0 || House == NULL) {
+		return(false);
+	}
+	coord = ScanCoord;
+	radius = ScanRadius;
+	elapsed = (int)Frame - ScanFrame;
+	frames = ScanFrames;
+	return(true);
+}
+
+
 // Plays a support power's sounds as it fires; presentation only, so it reads the local player.
 static void Support_Sounds(SuperWeaponTypeClass const * type, HouseClass const * house, Cell const & cell)
 {
@@ -1664,31 +1753,30 @@ void SuperClass::Place(Cell const & cell, bool player)
 			int const reveal = Class->Area_Radius(House);
 			bool const maps = RuleGate::Radar_Scan_Maps_Shroud();
 			int const unmapped = Radar_Scan_Unmapped(cell, reveal);
-			if (maps) {
-				Map.Sight_From(coord, reveal, House, false, false, false, false);
+			Scan_Wave_Finish();
+			ScanCoord = coord;
+			ScanRadius = reveal;
+			/*
+			 * The wave's frames are worked out once, here, from the game speed in force on this frame (shared by every
+			 * peer: the host's speed and the lockstep GAMESPEED event), and kept with the scan.
+			 */
+			bool const network = (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
+			int const frames = ScanWave::Wave_Frames(Class->RevealWaveFrames, Class->RevealWaveMs, Options.GameSpeed, network);
+			if (frames > 0) {
+				ScanFrame = (int)Frame;
+				ScanFrames = frames;
+				ScanUnmapped = unmapped;
+				DebugString("Radar scan: %s (%s) at %d,%d radius %d, maps shroud %s, reveal wave over %d frames (%s, %d ms, speed %d, %s) from frame %d, local player's cells unmapped %d\n",
+					(char const *)House->IniName, Class->Name(), (int)cell.X, (int)cell.Y, reveal, maps ? "yes" : "no", ScanFrames,
+					Class->RevealWaveFrames >= 0 ? "RevealWaveFrames" : "RevealWaveSeconds", Class->RevealWaveMs, Options.GameSpeed,
+					network ? "network" : "single", ScanFrame, unmapped);
 			} else {
-				Map.Sight_From(coord, reveal, House, false, false, true);
+				Scan_Reveal(reveal);
+				DebugString("Radar scan: %s (%s) at %d,%d radius %d, maps shroud %s, local player's cells newly mapped %d\n",
+					(char const *)House->IniName, Class->Name(), (int)cell.X, (int)cell.Y, reveal, maps ? "yes" : "no",
+					unmapped - Radar_Scan_Unmapped(cell, reveal));
 			}
-			DebugString("Radar scan: %s (%s) at %d,%d radius %d, maps shroud %s, local player's cells newly mapped %d\n",
-				(char const *)House->IniName, Class->Name(), (int)cell.X, (int)cell.Y, reveal, maps ? "yes" : "no",
-				unmapped - Radar_Scan_Unmapped(cell, reveal));
 			Support_Sounds(Class, House, cell);
-			if (PlayerPtr != NULL && !PlayerPtr->IsObserver && House != PlayerPtr && (!PlayerPtr->Is_Ally(House) || !House->Is_Ally(PlayerPtr))) {
-				static int _last_radar_alert_frame = -1000;
-				if ((int)Frame < _last_radar_alert_frame || (int)Frame - _last_radar_alert_frame >= TICKS_PER_SECOND) {
-					_last_radar_alert_frame = (int)Frame;
-					bool const is_nod = (PlayerPtr->Class != NULL && PlayerPtr->Class->Side == SIDE_NOD) || PlayerPtr->ActLike == HOUSE_BAD;
-					char const * const alert_wav = is_nod ? "Ambient\\mradar5.wav" : "Ambient\\mradar1.wav";
-					if (Spatial.Play_Ui_Wav(alert_wav, 1.0f) == SpatialAudio::INVALID_EMITTER) {
-						VocType const fallback = (Class->EffectSound != VOC_NONE)
-							? Class->EffectSound
-							: ((Class->LaunchSound != VOC_NONE) ? Class->LaunchSound : Rule->RadarOn);
-						if (fallback != VOC_NONE) {
-							Sound_Effect(fallback);
-						}
-					}
-				}
-			}
 			RangeRing_Note_Scan(cell, reveal, House);
 			if (player) {
 				Map.IsTargettingMode = SUPER_NONE;
@@ -1793,6 +1881,11 @@ void SuperClass::Place(Cell const & cell, bool player)
 						bullet->Set_Payback_House(House->HeapID);
 						TVelocity3D<double> velocity = TVelocity3D<double>(DIR_E, DIR_N, 100);
 						bullet->Unlimbo(closest, velocity);
+						// A one-time missile flies in from the map edge, with no silo to announce it: warn as a silo launch does.
+						VoxType const voice = SuperDeploy::Missile_Line(Class->MissileLaunchedVoice, House->Is_Player_Control());
+						if (voice != VOX_NONE) {
+							Speak(voice);
+						}
 					}
 					if (player) {
 						Map.IsTargettingMode = SUPER_NONE;
@@ -1939,6 +2032,12 @@ void SuperClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsSuspended);
 	stream.Serialize(OldStage);
 	stream.Serialize(ChargeDrainState);
+	if (stream.Version() >= SaveStamps::Scan_Wave) {
+		stream.Serialize(ScanCoord);
+		stream.Serialize(ScanRadius);
+		stream.Serialize(ScanFrame);
+		stream.Serialize(ScanFrames);
+	}
 }
 
 
@@ -1973,6 +2072,8 @@ void SuperClass::Compute_CRC(CRCEngine &crc) const
 	crc(OldStage);
 	crc(ChargeDrainState);
 	crc(NeedsBuilding);
+	crc(ScanFrame);
+	crc(ScanRadius);
 }
 
 

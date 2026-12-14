@@ -442,4 +442,41 @@ namespace UnitIndLogic
 			}
 		}
 	}
+
+
+	/// <summary>
+	/// Fills 20 floats (10 x/y pairs) for a five-pointed star centred at (cx, cy), starting at
+	/// the top tip and stepping clockwise between outer_r and inner_r every 36 degrees.
+	/// </summary>
+	inline void Star_Vertices(float cx, float cy, float outer_r, float inner_r, float * out_xy)
+	{
+		float constexpr PI = 3.14159265358979323846f;
+		for (int i = 0; i < 10; i++) {
+			float const angle = -PI * 0.5f + (float)i * (PI * 0.2f);
+			float const radius = (i & 1) == 0 ? outer_r : inner_r;
+			out_xy[i * 2] = cx + std::cos(angle) * radius;
+			out_xy[i * 2 + 1] = cy + std::sin(angle) * radius;
+		}
+	}
+
+	/// <summary>
+	/// Signed distance in pixels (negative inside) from the offset (px, py) to the star of Star_Vertices centred at
+	/// the origin, tip up. The star repeats every 72 degrees and mirrors about each tip's axis, so the angle from the
+	/// upward axis folds into 0 .. 36 degrees, where the outline is the one edge from the tip to the inner corner.
+	/// The C++ twin of fs_weather.sc wx_star_sd, which draws the HD Elite star (kind 10) with coverage 0.5 - distance.
+	/// </summary>
+	inline float Star_Signed_Distance(float px, float py, float outer_r, float inner_r)
+	{
+		float constexpr STEP = 1.25663706144f; // 72 degrees
+		float const r = std::sqrt(px * px + py * py);
+		float const ang = (r > 0.0001f) ? std::atan2(px, -py) : 0.0f;
+		float const f = std::fabs(ang - STEP * std::floor(ang / STEP + 0.5f));
+		float const qx = std::sin(f) * r, qy = std::cos(f) * r;
+		float const ex = 0.587785252292f * inner_r, ey = 0.809016994375f * inner_r - outer_r;
+		float const wx = qx, wy = qy - outer_r;
+		float const h = std::clamp((wx * ex + wy * ey) / (ex * ex + ey * ey), 0.0f, 1.0f);
+		float const dx = wx - ex * h, dy = wy - ey * h;
+		float const d = std::sqrt(dx * dx + dy * dy);
+		return (ex * wy - ey * wx < 0.0f) ? -d : d;
+	}
 }

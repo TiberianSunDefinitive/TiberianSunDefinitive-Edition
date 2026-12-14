@@ -56,9 +56,15 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "aiarmyctl.h"
+#include "aiattackctl.h"
+#include "aidefend.h"
+#include "aieconomy.h"
 #include "aifix.h"
+#include "ailearnctl.h"	// learn-2431
 #include "ailog.h"
 #include "aipersonality.h"
+#include "aiscoutctl.h"
 
 #include "teamtype.h"
 
@@ -346,14 +352,22 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 	if (Random_Pick(1, 100) <= house->RatioAITriggerTeam && house->IsAITriggersOn) {
 		int team_count = 0;
 		int defense_team_count = 0;
+		bool army = false;
 		for (i = 0; i < Teams.Count(); i++) {
-			if (Teams[i]->House == house) {
+			// A new house's own scout team (aiscoutctl.h) takes no place under the team cap.
+			if (Teams[i]->House == house && !AIScoutControl::Is_Scout_Team(Teams[i])) {
+				// The teams a new house's army holds count as one team while it gathers (aiarmyctl.h).
+				if (AIArmyControl::Gathers(Teams[i])) {
+					army = true;
+					continue;
+				}
 				team_count++;
 				if (Teams[i]->Class->IsBaseDefense) {
 					defense_team_count++;
 				}
 			}
 		}
+		team_count += army ? 1 : 0;
 
 		skip_base_defense = false;
 		if (team_count < AIPersonality::Team_Cap(house, Rule->TotalAITeamCap[house->Difficulty]) || defense_team_count < team_count / 2) {
@@ -404,15 +418,47 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 
 		if (team_count < AIPersonality::Team_Cap(house, Rule->TotalAITeamCap[house->Difficulty])) {
 			DiscreteDistributionClass<AITriggerTypeClass> trigdist;
+			int eligible = 0;
+			int cheapened = 0;	// attack triggers a rich "new" house weighed down as cheap
+			/*
+			 * learn-2431: a "new" computer that learns (stage 6, ailearnctl.h) sets its factors for the draw as a whole, so
+			 * that each group's total stays as it was: it first collects the triggers that can be drawn, then adds them in
+			 * the same order. Every other house adds them as before.
+			 */
+			bool const learn = AILearnControl::Runs(house);
+			std::vector<int> drawable;
 			for (i = 0; i < AITriggerTypes.Count(); i++) {
 				if (AITriggerTypes[i] != NULL) {
 					AITriggerTypeClass *trig = AITriggerTypes[i];
 					if (trig->Process(house, enemy, skip_base_defense) == true) {
-						trigdist.Add(trig, AIPersonality::Trigger_Weight(house, trig, trig->Get_Current_Weight()));
+						if (learn) {	// learn-2431
+							drawable.push_back(i);
+							continue;
+						}
+						unsigned const classic = (unsigned)AIPersonality::Trigger_Weight(house, trig, trig->Get_Current_Weight());
+						// A "new" computer draws by its own weights (stage 3, aiattackctl.h).
+						bool cheap = false;
+						trigdist.Add(trig, AIAttackControl::Pick_Weight(house, trig, i, classic, &cheap));
+						cheapened += cheap ? 1 : 0;
+						eligible++;
 					}
 				}
 			}
+			// learn-2431: the factors of this draw, then the triggers as above.
+			if (learn) {
+				AILearnControl::Draw_Prepare(house, drawable);
+				for (int index : drawable) {
+					AITriggerTypeClass *trig = AITriggerTypes[index];
+					unsigned const classic = (unsigned)AIPersonality::Trigger_Weight(house, trig, trig->Get_Current_Weight());
+					bool cheap = false;
+					trigdist.Add(trig, AIAttackControl::Pick_Weight(house, trig, index, classic, &cheap));
+					cheapened += cheap ? 1 : 0;
+					eligible++;
+				}
+			}
+			bool const attacks_held = enemy != NULL && AIDefend::Attacks_Locked(house);
 			AITriggerTypeClass *trig = trigdist.Sample();
+			AIAttackControl::Note_Pick(house, trig != NULL ? AITriggerTypes.ID(trig) : -1);
 			if (trig != NULL) {
 				if (trig->Get_First_TeamType() != NULL) {
 					best.Add(trig->Get_First_TeamType());
@@ -425,8 +471,15 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 			}
 			if (trig != NULL) {
 				AI_Log_Changed(house, 1, 0);
-				AI_Log(house, "TEAM+ trigger %s, weight %.1f, teams %d (pool %d)%s", trig->Name(), trig->Get_Current_Weight(),
-					team_count, defense_team_count, skip_base_defense ? ", pool triggers skipped" : "");
+				AI_Log(house, "TEAM+ trigger %s (%s), weight %.1f, of %d eligible, teams %d (pool %d)%s%s, defence=%d", trig->Name(), trig->Full_Name(),
+					trig->Get_Current_Weight(), eligible, team_count, defense_team_count, skip_base_defense ? ", pool triggers skipped" : "",
+					attacks_held ? ", attacks held for want of defence teams" : "",
+					trig->Get_First_TeamType()->IsBaseDefense && (trig->Get_Second_TeamType() == NULL || trig->Get_Second_TeamType()->IsBaseDefense) ? 1 : 0);
+				if (AIAttackControl::Runs(house)) {
+					AI_Log(house, "TEAMPICK trigger=%s draw_weight=%u total=%u eligible=%d cheap_down=%d new_only=%d", trig->Name(),
+						AIAttackControl::Pick_Weight(house, trig, AITriggerTypes.ID(trig), 0, NULL), trigdist.Get_Total_Weight(), eligible, cheapened,
+						trig->Is_New_Seats_Only() ? 1 : 0);
+				}
 			} else if (AI_Log_Changed(house, 1, enemy == NULL ? 3 : 4)) {
 				AI_Log(house, "TEAMCHK no eligible trigger%s, teams %d (pool %d)%s", enemy == NULL ? " with no enemy" : "",
 					team_count, defense_team_count, skip_base_defense ? ", pool triggers skipped" : "");
@@ -439,7 +492,7 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 	}
 
 	for (i = 0; i < Teams.Count(); i++) {
-		if (Teams[i]->House == house && (Teams[i]->IsReforming || !Teams[i]->IsMoving)) {
+		if (Teams[i]->House == house && (Teams[i]->IsReforming || !Teams[i]->IsMoving) && !AIArmyControl::Holds(Teams[i])) {
 			int j = 0;
 			if (j < best.Count()) {
 				TeamTypeClass *cls = Teams[i]->Class;
@@ -682,6 +735,7 @@ bool TeamTypeClass::Read_INI(CCINIClass const & ini)
 		Tag = TGet_Class(ini, IniName, "Tag", Tag);
 
 		Group = ini.Get_Int(IniName, "Group", Group);
+		Group = AIEconomy::Team_Group(Group, ini.Is_Present(IniName, "SkirmishGroup"), ini.Get_Int(IniName, "SkirmishGroup", Group), Session.Type == GAME_NORMAL);
 		AvoidThreats = ini.Get_Bool(IniName, "AvoidThreats", AvoidThreats);
 		IsIonImmune = ini.Get_Bool(IniName, "IonImmune", IsIonImmune);
 		IsBaseDefense = ini.Get_Bool(IniName, "IsBaseDefense", IsBaseDefense);

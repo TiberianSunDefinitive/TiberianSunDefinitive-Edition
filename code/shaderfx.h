@@ -12,6 +12,7 @@
 #include "coord.h"
 
 class AnimClass;
+class AnimTypeClass;
 class LaserDrawClass;
 class ParticleClass;
 class TechnoClass;
@@ -47,6 +48,8 @@ namespace ShaderFxLook {
 		static constexpr float LASER_HOLD = 0.55f;			// Share of the draw's life at full strength; then fades (squared).
 		static constexpr float LASER_STRENGTH = 0.95f;
 		static constexpr float LASER_DEPTH_MARGIN = 24.0f;	// Weapon beams sit this many depth units toward the viewer: over a structure they cross, behind one well in front.
+		static constexpr float LASER_START_DEPTH_MARGIN = 16.0f;	// Emitter clearance over a 1x1 laser turret's own front face when firing south.
+		static constexpr float BIG_START_DEPTH_MARGIN = 40.0f;		// Emitter clearance over a 2x2 Obelisk spire's southern ZShape footprint when firing south.
 		static constexpr float RAIL_CORE_PX = 0.6f;			// Railgun core: thin and sharp ...
 		static constexpr float RAIL_GLOW_PX = 2.2f;
 		static constexpr float RAIL_HOLD = 0.25f;			// ... fading early; the coil lingers.
@@ -87,6 +90,9 @@ namespace ShaderFxLook {
 		static constexpr float FENCE_GROUND_H_PX = 14.0f;		// ... half height ...
 		static constexpr float FENCE_GROUND_STRENGTH = 0.16f;	// ... and strength by day ...
 		static constexpr float FENCE_GROUND_NIGHT = 0.34f;		// ... and at full night (the red spill light on the ground is tactical.cpp's).
+		static constexpr float FENCE_BASE_PX = 4.0f;			// The halo's red on the section's striped base: fall-off across (px) ...
+		static constexpr float FENCE_BASE_DY_PX = 2.0f;			// ... its line this far below the ground line (the base's middle row) ...
+		static constexpr float FENCE_BASE_BIAS = 28.0f;			// ... and its depth bias, to pass the section sprite's own depth.
 		static constexpr float FENCE_SPARK_RATE = 0.04f;		// Chance a section sparks, per 4 game frames.
 		static constexpr float FENCE_POST_HEIGHT_LEPTONS = 44.0f;	// Post orb height.
 		static constexpr float FENCE_POST_RADIUS_PX = 9.0f;
@@ -142,6 +148,11 @@ namespace ShaderFxLook {
 		static constexpr float RING1_CELLS = 14.0f, RING1_FRAMES = 30.0f;
 		static constexpr float RING2_CELLS = 10.0f, RING2_FRAMES = 40.0f, RING2_DELAY = 6.0f;
 		static constexpr float RING_STRENGTH = 0.55f;
+		// The rings stand on the ground they cross as a low wall of light (Draw_Ion_Front), as an explosion's front does.
+		static constexpr int FRONT_PIECES = 72;
+		static constexpr float FRONT_PX = 56.0f;				// Height of ring 1's near side, px; ring 2 takes RING2_FRONT_SHARE of it.
+		static constexpr float RING2_FRONT_SHARE = 0.7f;
+		static constexpr float FRONT_FAR = 0.55f;				// Far side's height as a share of the near side's.
 		static constexpr float GLOW_CELLS = 4.0f, GLOW_RISE = 3.0f, GLOW_FRAMES = 20.0f, GLOW_STRENGTH = 0.9f;
 		static constexpr float SCORCH_CELLS = 2.6f, SCORCH_STRENGTH = 0.75f, SCORCH_IN = 3.0f, SCORCH_OUT_FROM = 45.0f, SCORCH_END = 78.0f;
 		static constexpr float LIGHT_PEAK_FRAMES = 4.0f;		// Full light until here, then it falls ...
@@ -830,7 +841,7 @@ namespace ShaderFxLook {
 		static constexpr int MARKS = 128;					// Kills and own blasts remembered for matching to a fireball.
 		static constexpr int DEBRIS_EVENTS = 96;			// Debris throws remembered.
 		static constexpr int MAX_DRAWN = 192;				// Fireballs drawn a frame.
-		static constexpr int MAX_RINGS = 40;				// Shock rings a frame (a bending ring and a dust ring each).
+		static constexpr int MAX_RINGS = 40;				// Shock fronts a frame.
 		static constexpr int MAX_LIGHTS = 48;				// Extra flash lights a frame.
 		static constexpr int MAX_DEBRIS = 24;				// Debris throws drawn a frame.
 		static constexpr int MAX_WARM = 96;					// Fireballs that warm nearby smoke.
@@ -863,14 +874,27 @@ namespace ShaderFxLook {
 		static constexpr float CORE_A = 0.55f;
 		static constexpr float DEPTH_BIAS = 10.0f;
 		static constexpr float SPRITE_STRENGTH_MIN = 0.35f;	// Sprite lift strength = this + (1 - this) x min(K, 1).
-		// Shock ring: bending ring and dust ring, expanding and thinning.
+		// Shock front: a standing wall of dust that bends the air, expanding and thinning.
 		static constexpr float RING_BASE_PX = 24.0f, RING_PX_PER_PX = 1.25f;	// Radius = base + this x the event's width.
 		static constexpr float RING_MAX_PX = 220.0f;
 		static constexpr float RING_FRAMES_BASE = 12.0f, RING_FRAMES_PER_K = 12.0f;
 		static constexpr float BEND_PX_BASE = 2.0f, BEND_PX_PER_K = 2.2f, BEND_PX_MAX = 4.0f;
-		static constexpr float BEND_HALF_PX_BASE = 10.0f, BEND_HALF_PX_PER_K = 14.0f;
-		static constexpr float DUST_A = 0.24f;
-		static constexpr float DUST_BAND = 0.07f;			// Half width of the dust ring (radii).
+		// The ring as a standing front (Draw_Fire_Ring): pieces round the blast, each on the ground under its own point.
+		// Strength: the owner's pick of 2026-12-12 ("200" on the round 1 sheet), so [Debug] ShockFront=100 is that look.
+		static constexpr int FRONT_PIECES = 36;
+		static constexpr float FRONT_PX_BASE = 18.0f, FRONT_PX_PER_K = 28.0f;	// Height of the wall's near side, px.
+		static constexpr float FRONT_FAR = 0.55f;			// Far side's height as a share of the near side's.
+		static constexpr float FRONT_A = 1.60f;				// Dust wall strength (the shape's alpha is capped at 1).
+		static constexpr float FRONT_BEND_PX_BASE = 4.0f, FRONT_BEND_PX_PER_K = 4.4f, FRONT_BEND_PX_MAX = 8.0f;	// Bend of the air in the front.
+		static constexpr int KICK_PUFFS = 10;				// Dust kicked up where the front has passed.
+		static constexpr float KICK_A = 0.68f, KICK_PX = 7.0f, KICK_PX_PER_K = 5.0f, KICK_RISE_PX = 14.0f;
+		static constexpr int MAX_TOUCHES = 24;				// Objects a frame that the front stirs dust at the foot of.
+		static constexpr float TOUCH_A = 0.72f, TOUCH_PX = 9.0f;
+		static constexpr float PAVED_DUST = 0.35f;			// Dust share over roads and rock; water raises none.
+		// Ion storm strikes keep the 26.12.13 flat ring (Draw_Storm_Ring): dust ring and bending ring.
+		static constexpr float STORM_DUST_A = 0.24f;
+		static constexpr float STORM_DUST_BAND = 0.07f;		// Half width of the dust ring (radii).
+		static constexpr float STORM_BEND_HALF_PX_BASE = 10.0f, STORM_BEND_HALF_PX_PER_K = 14.0f;
 		// Ground glow under big blasts (no stain: the sim's own scorch marks stay the only ones).
 		static constexpr float GROUND_FRAMES = 42.0f;
 		static constexpr float GROUND_A = 0.34f;
@@ -1004,6 +1028,55 @@ namespace ShaderFxLook {
 		static constexpr float HEAT_RX = 72.0f, HEAT_RY = 40.0f;
 		static constexpr float HEAT_TOP_PX = 0.8f;			// Waver at full heat at the top of the view ...
 		static constexpr float HEAT_BOTTOM_PX = 1.3f;		// ... and at its bottom.
+	}
+	// Vein tendrils on a unit the veins are hurting (veingrip.h holds the timings and the release stretch). Pixels at the
+	// tactical view's scale (a cell is 48 x 24).
+	namespace VeinTendril {
+		static constexpr bool DEFAULT_ON = true;			// Default of the rules key [AudioVisual] VeinTendrils=.
+		static constexpr int MAX_UNITS = 64;				// Units held at once; more get none.
+		static constexpr float HOT_S = 0.35f;				// A cell hurts its occupant this long after its vein attack was last drawn ...
+		static constexpr float HOT_REACH_LEPTONS = 300.0f;	// ... and a unit whose centre is this near the cell's centre counts as in it.
+		static constexpr float HULL_W_PER_SIZE = 0.5f;		// Hull half width (px) per voxel of the model's largest size ...
+		static constexpr float HULL_W_MIN_PX = 10.0f, HULL_W_MAX_PX = 30.0f;
+		static constexpr float HULL_H_PER_SIZE = 0.6f;		// ... and hull height.
+		static constexpr float HULL_H_MIN_PX = 12.0f, HULL_H_MAX_PX = 34.0f;
+		static constexpr float LEPTONS_PER_PX = 256.0f / 33.94f;	// Ground leptons per screen pixel (a cell's ground radius is 33.94 px).
+		static constexpr float ROOT_CLEAR_PX = 12.0f;		// Roots stand at least this far outside the hull's half width (infantry: half).
+		static constexpr float ROOT_MAX_LEPTONS = 220.0f;	// ... but never farther out than this (inside the shortest reach, veingrip.h).
+		static constexpr float GRAB_SHARE = 0.33f;			// Tips latch from the ground line up to this share of the hull height.
+		static constexpr float GRAB_SPREAD = 0.6f;			// Radians a tip may latch either side of the point facing its root.
+		static constexpr float INF_HALF_W_PX = 3.5f;		// Infantry: ankle half width ...
+		static constexpr float INF_GRAB_PX = 4.0f;			// ... and grip height.
+		// Look (round 2, "sinew root bundle"): each tendril is a braid of thin sinew cords (veingrip.h CORDS, Plan_Cords) round
+		// a shared path, tight at the root and fraying toward the tip, each cord ending in its own grip point on the hull.
+		static constexpr float ROOT_W_PX = 3.0f;			// Half width of the whole braid at the root ...
+		static constexpr float TIP_W_PX = 0.9f;				// ... and at the tip.
+		static constexpr float INF_ROOT_W_PX = 1.7f;		// Infantry: at the root (the tip as above).
+		static constexpr float CORD_ROOT_W_PX = 1.35f;		// Half width of one cord at the root ...
+		static constexpr float CORD_TIP_W_PX = 0.6f;		// ... and at its grip point (both scaled down for infantry as the root width).
+		static constexpr float STRAIN_THIN = 0.30f;			// The cords of a taut tendril are this much thinner.
+		static constexpr float FRAY_SPREAD = 0.30f;			// Radians round the hull between the grip points of neighbouring cords ...
+		static constexpr float FRAY_LIFT_VAR = 0.35f;		// ... whose heights differ by up to this share of the tendril's lift.
+		static constexpr float ARC = 0.30f;					// A slack tendril bows up by this share of its length ...
+		static constexpr float LUNGE_ARC = 0.45f;			// ... and a lunging one by this.
+		static constexpr float LEAN = 0.30f;				// It leaves the root along the vein branch for this share of its length.
+		static constexpr float SWAY_PX = 1.6f;				// Sway of a held tendril (slack) ...
+		static constexpr float SWAY_HZ = 1.1f;
+		static constexpr float WRITHE_PX = 2.5f;			// ... and of its middle.
+		static constexpr float SHAKE_PX = 0.7f;				// Strain tremble at the tip near tearing ...
+		static constexpr float SHAKE_HZ = 15.0f;
+		static constexpr float DEPTH_MARGIN = 3.0f;			// Depth units in front of the ground's key at a tip on the far half of the hull ...
+		static constexpr float VEIN_DEPTH_MARGIN = 18.0f;	// ... and everywhere else: in front of the vein sprites (cell.cpp draws them 14 or more nearer than the ground).
+		static constexpr float R = 0.36f, G = 0.16f, B = 0.11f;	// Sinew: a dark red-brown muscle cord ...
+		static constexpr float CORD_TONE = 0.12f;			// ... each cord up to this much lighter or darker, a little redder or browner.
+		// Pale tendon fibres winding along each cord; the shader (fs_cfx.sc kind 31) holds these numbers too. A taut cord pales
+		// toward them.
+		static constexpr float TENDON_R = 0.80f, TENDON_G = 0.71f, TENDON_B = 0.58f;
+		static constexpr float BRAID_SHADE = 0.30f;			// A cord on the far side of the braid is this much darker.
+		static constexpr float SHADOW_PX = 2.6f;			// Contact shadow where a cord's grip point presses the hull.
+		static constexpr float SHADOW_A = 0.50f;
+		static constexpr float PUFF_PX = 7.0f;				// Green puff where a tendril tears loose.
+		static constexpr float PUFF_A = 0.55f;
 	}
 }
 
@@ -1150,6 +1223,9 @@ namespace ShaderFX {
 	// Explosions. Combat_Lighting (combat.cpp), for a blast of its own (not a projectile's detonation): remembers it so the
 	// fireball it makes is scaled by what it was (crash, demolition charge, storm strike). Write-only render state.
 	void Blast_Note(Coord const & at, int damage, WarheadTypeClass const * warhead);
+	// BulletClass::Detonate: remembers a projectile's hit (anim: the explosion it makes) so the shock front of its fireball
+	// is sized by the hit's damage and warhead spread (shockmath.h). Write-only render state.
+	void Impact_Note(Coord const & at, int damage, WarheadTypeClass const * warhead, AnimTypeClass const * anim);
 	// AnimClass::Draw_It: tags the records of an explosion fireball so its own colours burn brighter and cool toward smoke
 	// (true: the caller clears the tag with SpriteFx_Clear). Nothing for other animations, small hits or a meteor's landing.
 	bool Tag_Explosion_Anim(AnimClass const & anim);

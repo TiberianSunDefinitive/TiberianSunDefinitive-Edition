@@ -31,7 +31,7 @@ enum DevLookType {
 	DEVLOOK_DAMAGE,			// Damage marks, low-health sparks, blood stains and repair welding.
 	DEVLOOK_FLAMES,			// Shader flames that replace the fire sprites, their embers, smoke and ground light.
 	DEVLOOK_BURROW,			// Cracks, flung earth and dust of units surfacing and diving.
-	DEVLOOK_STRUCTURE_FX,	// Radar dish frame smoothing and the Firestorm generator's coil energy.
+	DEVLOOK_STRUCTURE_FX,	// Radar dishes, Firestorm generator, cooling tower steam, refinery flare, upgrades settling and collapse smoke.
 	DEVLOOK_DAYLIGHT,		// The hour's look: sun colour and strength, colour ramp, painted shadow darkness and length.
 	DEVLOOK_HAZE,			// Fog, Tiberium field haze and midday heat haze.
 	DEVLOOK_ION_STORM,		// Ion storm interference on the view and radiance on metal.
@@ -57,6 +57,8 @@ struct DevOptionsType
 	bool HtolDemo = false;
 	int NetBenchProfile = 0;
 	float Look[DEVLOOK_COUNT] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+	int WorldScaler = 0;	// The zoomed battlefield's experimental filter (WorldFilter::Scaler, worldfilter.h); [Developer] WorldScaler by name.
+	int WorldSharpen = 0;	// Its zoom sharpening in percent, 0 off; [Developer] WorldSharpen.
 
 	void Load(INIClass const & ini);
 	void Save(INIClass & ini) const;
@@ -78,6 +80,17 @@ char const * Dev_Look_Label(int group);
 inline float Dev_Look(int group)
 {
 	return(DevOptions.Enabled ? DevOptions.Look[group] : 1.0f);
+}
+
+// The experimental zoom filter and its sharpening as they act: off unless Developer mode is on.
+inline int Dev_World_Scaler(void)
+{
+	return(DevOptions.Enabled ? DevOptions.WorldScaler : 0);
+}
+
+inline int Dev_World_Sharpen(void)
+{
+	return(DevOptions.Enabled ? DevOptions.WorldSharpen : 0);
 }
 
 // The frame stats overlay follows Developer mode and FrameStats; call after either changes.

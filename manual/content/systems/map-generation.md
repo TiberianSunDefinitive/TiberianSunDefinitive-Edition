@@ -192,7 +192,7 @@ The urban pass carries a branch that would place a rural settlement instead, tak
 
 ## Tech structures
 
-A pass after the settlements places neutral tech structures for engineers to capture, when `UseTechStructures=yes`. Settlements never place them: the Definitive building pools for towns and rural settlements skip every tech type, so a settlement's buildings are all ordinary civilian ones.
+A pass after the settlements places neutral tech structures for engineers to capture, when `UseTechStructures=yes`. Settlements never place them: the building pools for towns and rural settlements skip every tech type and bridge repair hut, so a settlement's buildings are all ordinary civilian ones.
 
 The pool is built from the rules' flags, not from names. A building type qualifies when it is `Capturable=yes` and is a `TechBuilding=yes`, `Hospital=yes`, `Armory=yes`, `GrantsVeterancy=` or income (`ProduceCashAmount=` above 0) type, so a new tech type needs only those keys. The Definitive rules load `TSPIKE.INI` after `YRPARITY.INI`, so the Tiberium Spike is in the pool on every Definitive map, not only in the modes that pay from it. A type whose art the map's theater lacks is also left out, so it never stands invisible: in the stock data the Civilian Armory, the Civilian Array and the `CITY19` mech bay are temperate only, and the `ABAN16` mech bay is snow only. The qualifying types are grouped into roles, and each role has a setting:
 

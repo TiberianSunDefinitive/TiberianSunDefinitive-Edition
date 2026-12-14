@@ -455,6 +455,11 @@ float Gpu_Building_Heat(BuildingClass const * b);
 WeatheringState Gpu_Weathering_For(ObjectClass * obj);
 WeatheringState Gpu_Weathering_For_Overlay(bool flat_pad, int top = 0, int height = 0, bool no_snow = false);
 bool Gpu_Sun_Shade_Begin(Coord const & at, float lift = 0.0f);
+// Render-only: true when the GPU light pass draws this alpha image as light (GPU_LIGHT_DIFFUSE), so it is left out of the alpha buffer.
+class AlphaShapeClass;
+bool Gpu_Alpha_Image_Is_Light(AlphaShapeClass const * ashp);
+// Render-only: forgets the alpha images' lights read so far (Clear_Scenario: the next scenario may free and reuse their art).
+void Gpu_Alpha_Light_Clear(void);
 
 #ifdef _DEBUG
 extern bool DrawOccupierLinks;

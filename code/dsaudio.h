@@ -52,6 +52,7 @@ class DSAudio
 		void Fade_Sample(int handle, int ticks);
 		void Fade_In_Sample(int handle, int target_volume, int ticks);
 		bool Is_Handle_Fading_Out(int handle);
+		bool Fade_In_Remaining(int handle, int & level, int & ticks);
 		int Get_Free_Sample_Handle(int priority);
 		//int Get_Digi_Handle(void);
 		//long Sample_Length(void const *sample);

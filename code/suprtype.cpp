@@ -26,6 +26,7 @@
 #include "rulegate.h"
 #include "savestamps.h"
 #include "savestream.h"
+#include "scanwave.h"
 #include "super.h"
 #include "supportcheck.h"
 #include "sun.h"
@@ -163,6 +164,9 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	Transport(NULL),
 	Payload(),
 	RevealRadius(0),
+	RevealWaveFrames(ScanWave::FRAMES_UNSET),
+	RevealWaveMs(ScanWave::DEFAULT_MS),
+	RevealWaveLook(ScanWave::LOOK_FIELD),
 	IsBuildingTarget(false),
 	IsShroudTarget(true),
 	LaunchSound(VOC_NONE),
@@ -273,6 +277,11 @@ void SuperWeaponTypeClass::Serialize(SaveStreamClass & stream)
 	if (stream.Version() >= SaveStamps::Wave_2000) {
 		stream.Serialize(MissileLaunchedVoice);
 	}
+	if (stream.Version() >= SaveStamps::Scan_Wave) {
+		stream.Serialize(RevealWaveFrames);
+		stream.Serialize(RevealWaveMs);
+		stream.Serialize(RevealWaveLook);
+	}
 }
 
 
@@ -311,6 +320,8 @@ void SuperWeaponTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(AircraftCount);
 	crc(Payload.Count());
 	crc(RevealRadius);
+	crc(RevealWaveFrames);
+	crc(RevealWaveMs);
 	crc(IsBuildingTarget);
 	crc(IsShroudTarget);
 	crc(AreaRadius);
@@ -377,6 +388,18 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		Transport = Techno_Type_Named(ini, IniName, "Transport", Transport);
 		Payload = ini.Get_TechnoType_List(IniName, "Payload", Payload);
 		RevealRadius = std::clamp(ini.Get_Int(IniName, "RevealRadius", RevealRadius), 0, 10);
+		{
+			char seconds[32] = {};
+			ini.Get_String(IniName, "RevealWaveSeconds", "", seconds, sizeof(seconds));
+			RevealWaveMs = std::clamp(ScanWave::Parse_Ms(seconds, RevealWaveMs), 0, ScanWave::MS_MAX);
+		}
+		RevealWaveFrames = ini.Get_Int(IniName, "RevealWaveFrames", RevealWaveFrames);
+		RevealWaveFrames = (RevealWaveFrames < 0) ? ScanWave::FRAMES_UNSET : std::min(RevealWaveFrames, ScanWave::FRAMES_MAX);
+		{
+			char look[16] = {};
+			ini.Get_String(IniName, "RevealWaveLook", RevealWaveLook == ScanWave::LOOK_RING ? "Ring" : "Field", look, sizeof(look));
+			RevealWaveLook = (_stricmp(look, "Ring") == 0) ? ScanWave::LOOK_RING : ScanWave::LOOK_FIELD;
+		}
 		IsBuildingTarget = ini.Get_Bool(IniName, "TargetBuildingsOnly", IsBuildingTarget);
 		IsShroudTarget = ini.Get_Bool(IniName, "AllowShroudTarget", IsShroudTarget);
 		LaunchSound = ini.Get_VocType(IniName, "LaunchSound", LaunchSound);

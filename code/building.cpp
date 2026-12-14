@@ -110,6 +110,9 @@
 #include "ailog.h"
 #include "aipersonality.h"
 #include "urbanplan.h"
+// --- base-2442 ---
+#include "aibasectl.h"
+// --- base-2442 end ---
 
 #include "building.h"
 #include "buildinganimlogic.h"
@@ -176,6 +179,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "isotype.h"
 #include "light.h"
 #include "lightcon.h"
+#include "missiontrace.h"
 #include "mono.h"
 #include "musicalchairs.h"
 #include "objective.h"
@@ -192,6 +196,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "shapeset.h"
 #include "smudtype.h"
 #include "stimer.h"
+#include "structfx.h"
 #include "sun.h"
 #include "super.h"
 #include "suprtype.h"
@@ -211,6 +216,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "unit.h"
 #include "unitchatter.h"
 #include "unittype.h"
+#include "veteranlogic.h"
 #include "video.h"
 #include "vox.h"
 #include "wallsight.h"
@@ -226,6 +232,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "renderinterp.h"
 #include "gamemode.h"
 #include "rulegate.h"
+#include "techpower.h"
 #include "paveplan.h"
 #include "wallrise.h"
 #include "collapsefx.h"
@@ -242,6 +249,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "spawner.h"
 #include "unitind.h"
 #include "unitindlogic.h"
+#include "hitsparks.h"
 
 #include <climits>
 #include <cmath>
@@ -257,6 +265,20 @@ char const * const BuildingClass::INI_NAME = "Structures";
 
 
 DynamicVectorClass<BuildingClass *> UnitRepairFacilities;
+
+
+static bool Has_Firestorm_Hood_Anim_For(BuildingTypeClass const * cls)
+{
+	if (cls == NULL) {
+		return(false);
+	}
+	auto const is_fs = [](int super) {
+		return(super >= 0 && super < SuperWeaponTypes.Count() && SuperWeaponTypes[super]->Type == SUPER_FIRESTORM);
+	};
+	return(BuildingAnimLogic::Has_Firestorm_Hood_Anim(
+		is_fs(cls->SuperWeapon) || is_fs(cls->SuperWeapon2),
+		cls->AnimData[BANIM_SPECIAL_ONE].Anim));
+}
 
 
 enum SAMState {
@@ -745,7 +767,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			}
 			if (!House->Is_Ally(from)) return(RADIO_STATIC);
 			if (Mission == MISSION_CONSTRUCTION || Mission == MISSION_DECONSTRUCTION || BState == BSTATE_CONSTRUCTION || (!ScenarioInit && In_Radio_Contact() && Contact_With_Whom() != from)) return(RADIO_NEGATIVE);
-			if (!IsOn) return(RADIO_NEGATIVE);
+			if (!IsOn || StunDuration > 0) return(RADIO_NEGATIVE);
 			if (Class->IsCanUnitRepair) {
 				if (from->RTTI == RTTI_UNIT || (from->RTTI == RTTI_AIRCRAFT)) {
 					if (Transmit_Message(RADIO_ON_DEPOT, from) != RADIO_ROGER) {
@@ -900,7 +922,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 		case RADIO_DOCKING: {
 			BASECLASS::Receive_Message(from, message, param);
 
-			if (!IsOn) {
+			if (!IsOn || StunDuration > 0) {
 				return(RADIO_NEGATIVE);
 			}
 
@@ -4901,6 +4923,53 @@ void BuildingClass::AI(void)
 		}
 	}
 
+	if (Has_Firestorm_Hood_Anim_For(Class)
+		&& BState != BSTATE_CONSTRUCTION
+		&& Mission != MISSION_CONSTRUCTION
+		&& Mission != MISSION_DECONSTRUCTION
+		&& Strength > 0) {
+		bool const firestorm_active = (House != NULL && House->FirestormDefenseActivated);
+		AnimClass * hood = Anims[BANIM_SPECIAL_ONE];
+		if (firestorm_active) {
+			if (Anims[BANIM_ACTIVE_TWO] == NULL) {
+				if (hood == NULL) {
+					Begin_Anim(BANIM_SPECIAL_ONE, false);
+				} else if (hood->Fetch_Rate() == 0 || hood->Fetch_Step() < 0) {
+					int const delay = hood->Class->IsNormalized
+						? Options.Normalize_Delay(hood->Class->Delay)
+						: hood->Class->Delay;
+					hood->Set_Step(1);
+					hood->Set_Rate(delay > 0 ? delay : 1);
+				}
+			}
+		} else {
+			if (Anims[BANIM_ACTIVE_TWO] != NULL) {
+				End_Anim(BANIM_ACTIVE_TWO);
+				Begin_Anim(BANIM_SPECIAL_ONE, false);
+				hood = Anims[BANIM_SPECIAL_ONE];
+				if (hood != NULL) {
+					int const last_stage = hood->Class->Stages > 0 ? hood->Class->Stages - 1 : 0;
+					hood->Set_Stage(last_stage);
+					hood->Set_Step(-1);
+				}
+			} else if (hood == NULL) {
+				Begin_Anim(BANIM_SPECIAL_ONE, false);
+				hood = Anims[BANIM_SPECIAL_ONE];
+				if (hood != NULL) {
+					hood->Set_Stage(0);
+					hood->Set_Step(1);
+					hood->Set_Rate(0);
+				}
+			} else if (hood->Fetch_Step() > 0 && hood->Fetch_Rate() > 0) {
+				hood->Set_Step(-1);
+			} else if (hood->Fetch_Step() < 0 && hood->Fetch_Stage() <= 0) {
+				hood->Set_Stage(0);
+				hood->Set_Step(1);
+				hood->Set_Rate(0);
+			}
+		}
+	}
+
 	if (TarCom != NULL && !In_Range(TarCom) && (TarCom->RTTI != RTTI_AIRCRAFT || TarCom->On_Ground())) {
 		Assign_Target(NULL);
 	}
@@ -5045,6 +5114,8 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 						building->Anims[upgrade_slot]->Disable();
 					}
 				}
+				// Every upgrade comes down onto its place; the component tower's weapon is its turret animation.
+				StructFX::Upgrade_Installed(*building, building->Class == Rule->WallTower ? (int)BANIM_TURRET : upgrade_slot);
 				Adjust_House_Power(House);
 				House->Enable_Available_Super_Weapons();
 				House->IsRecalcNeeded = true;
@@ -5598,6 +5669,9 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		}
 
 		if (source && res != RESULT_NONE) {
+			// --- base-2442 ---
+			AIBaseControl::Note_Damaged(this, source);
+			// --- base-2442 end ---
 
 			/*
 			**	If any damage occurred, then inform the house of this fact. If it is the player's
@@ -5991,10 +6065,17 @@ static Cell AI_Fallback_Placement(HouseClass * house, BuildingTypeClass * type)
 	if (center == Cell(0, 0)) {
 		center = house->Center.As_Cell();
 	}
+	// --- base-2442 ---
+	center = AIBaseControl::Placement_Anchor(house, type, center);
+	// --- base-2442 end ---
 	if (!Map.In_Radar(center)) {
 		return(CELL_NONE);
 	}
 	int const base_height = Map[center].Height;
+	// --- base-2442 ---
+	Cell layout_fallback = CELL_NONE;
+	bool layout_skipped = false;
+	// --- base-2442 end ---
 	for (int radius = 1; radius <= AIEconomy::PLACEMENT_FALLBACK_RADIUS; radius++) {
 		for (int index = 0; index < AIEconomy::Ring_Cell_Count(radius); index++) {
 			int dx = 0;
@@ -6002,10 +6083,27 @@ static Cell AI_Fallback_Placement(HouseClass * house, BuildingTypeClass * type)
 			AIEconomy::Ring_Cell(radius, index, dx, dy);
 			Cell pos(center.X + dx, center.Y + dy);
 			if (Map.In_Radar(pos) && type->Legal_Placement(pos, house) && abs(base_height - Map[pos].Height) < 3 && house->Can_Build_Here(type, pos)) {
+				// --- base-2442 ---
+				if (AIBaseControl::Layout_Rejects_Placement(house, type, pos)) {
+					if (layout_fallback == CELL_NONE) {
+						layout_fallback = pos;
+					}
+					layout_skipped = true;
+					continue;
+				}
+				if (layout_skipped) {
+					AIBaseControl::Note_Layout_Skip(house, type, pos);
+				}
+				// --- base-2442 end ---
 				return(pos);
 			}
 		}
 	}
+	// --- base-2442 ---
+	if (layout_fallback != CELL_NONE) {
+		return(layout_fallback);
+	}
+	// --- base-2442 end ---
 	return(CELL_NONE);
 }
 
@@ -6929,7 +7027,9 @@ void BuildingClass::Grand_Opening(bool captured)
 	if (!HasOpened || captured) {
 		if (!HasOpened) {
 			Begin_Anim(BANIM_ACTIVE_ONE, HealthRatio <= Rule->ConditionYellow, Class->IsSensorArray ? 30 : 0);
-			Begin_Anim(BANIM_ACTIVE_TWO, HealthRatio <= Rule->ConditionYellow);
+			if (!BuildingAnimLogic::Firestorm_Hood_Displaces_Active_Two(Has_Firestorm_Hood_Anim_For(Class), House != NULL && House->FirestormDefenseActivated, Anims[BANIM_SPECIAL_ONE] != NULL)) {
+				Begin_Anim(BANIM_ACTIVE_TWO, HealthRatio <= Rule->ConditionYellow);
+			}
 			Begin_Anim(BANIM_ACTIVE_THREE, HealthRatio <= Rule->ConditionYellow);
 			Begin_Anim(BANIM_ACTIVE_FOUR, HealthRatio <= Rule->ConditionYellow);
 
@@ -7414,7 +7514,7 @@ void BuildingClass::Begin_Mode(BStateType bstate)
 		}
 
 		if (!IsCharging && !IsCharged || !Class->IsTurretAnimExclusive) {
-			if (start_active) {
+			if (start_active && !BuildingAnimLogic::Firestorm_Hood_Displaces_Active_Two(Has_Firestorm_Hood_Anim_For(Class), House != NULL && House->FirestormDefenseActivated, Anims[BANIM_SPECIAL_ONE] != NULL)) {
 				Begin_Anim(BANIM_ACTIVE_TWO, HealthRatio <= Rule->ConditionYellow);
 			}
 		}
@@ -7767,6 +7867,13 @@ bool BuildingClass::Captured(HouseClass * newowner)
 			}
 		}
 
+		for (int u = 0; u < Units.Count(); u++) {
+			UnitClass * unit = Units[u];
+			if (unit != NULL && unit->IsActive && unit->NearbyObject == this && (unit->House == NULL || !newowner->Is_Ally(unit->House))) {
+				unit->NearbyObject = NULL;
+			}
+		}
+
 		/*
 		**	Abort any computer production in progress.
 		*/
@@ -7881,6 +7988,10 @@ bool BuildingClass::Captured(HouseClass * newowner)
 			if (newowner->ABQuantity.Value(Class->HeapID) > 1 || Class->ToBuild != RTTI_BUILDINGTYPE) {
 				Sell_All_Upgrades();
 			}
+		}
+
+		if (TechPower::Capture_Switches_On(RuleGate::Power_Plant_Toggle() && Rule->PowerPlantToggle, newowner->Is_Human_Player(), IsOn, Supplies_Power())) {
+			Turn_On(true);
 		}
 
 		oldowner->IsRecalcNeeded = true;
@@ -8196,7 +8307,7 @@ int BuildingClass::Do_MISSION_GUARD(void)
 
 				inrange = false;
 				if (entermission) {
-					inrange = ::Distance(Point2D(Docking_Coord()), Point2D(Contact_With_Whom()->Center_Coord())) < CELL_LEPTON / 4;
+					inrange = ::Distance(Point2D(Docking_Coord()), Point2D(Contact_With_Whom()->Center_Coord())) < 0x96;
 				}
 
 				tomove = false;
@@ -8386,7 +8497,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 			**	the repair bay itself will be sold.
 			*/
 			// A commandeered vehicle cannot be sold (FootClass::Sell_Back), so the bay under one is sold itself.
-			if (Class->IsCanUnitRepair && Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER && ::Distance(Center_Coord(), Contact_With_Whom()->Center_Coord()) < CELL_LEPTON / 2
+			if (Class->IsCanUnitRepair && Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER && ::Distance(Center_Coord(), Contact_With_Whom()->Center_Coord()) < 0x96
 				&& !(Contact_With_Whom()->RTTI == RTTI_UNIT && ((UnitClass *)Contact_With_Whom())->CommandeeredFrom != HOUSE_NONE)) {
 				TechnoClass * tech = Contact_With_Whom();
 				Transmit_Message(RADIO_OVER_OUT);
@@ -8423,6 +8534,14 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 			End_Anim(BANIM_ALL);
 
 			IsReadyToCommence = false;
+			if (Class->IsCanUnitRepair) {
+				for (int u = 0; u < Units.Count(); u++) {
+					UnitClass * unit = Units[u];
+					if (unit != NULL && unit->IsActive && unit->NearbyObject == this) {
+						unit->NearbyObject = NULL;
+					}
+				}
+			}
 			Transmit_Message(RADIO_RUN_AWAY);
 
 			if (Class->IsLaserFencePost) {
@@ -8986,6 +9105,96 @@ static double Contact_Reload_Rate(BuildingClass * building)
 }
 
 
+// Stop active service depot repair animations and return the bay visual to idle.
+static void Stop_Depot_Repair_Anims(BuildingClass * depot)
+{
+	if (depot->Anims[BANIM_PRODUCTION] != NULL || depot->Anims[BANIM_SPECIAL_TWO] != NULL) {
+		depot->Begin_Anim(BANIM_SPECIAL_THREE, false);
+		depot->Begin_Anim(BANIM_ACTIVE_ONE, false);
+		depot->End_Anim(BANIM_PRODUCTION);
+		depot->End_Anim(BANIM_SPECIAL_TWO);
+	}
+}
+
+
+// Eject a finished, full, or unaffordable AI client off a service depot pad without leaving it stuck.
+static bool Exit_Depot_Client(BuildingClass * depot, FootClass * foot)
+{
+	if (depot == NULL || foot == NULL) {
+		return(false);
+	}
+	if (!IonStormClass::Is_Ion_Storm_Active() && !foot->Locomotion->Is_Powered()) {
+		foot->Locomotion->Power_On();
+	}
+	if (foot->What_Am_I() == RTTI_AIRCRAFT) {
+		AircraftClass * air = static_cast<AircraftClass *>(foot);
+		BuildingClass * dock = NULL;
+		for (int i = 0; i < air->Class->Dock.Count() && dock == NULL; i++) {
+			dock = air->Find_Docking_Bay(air->Class->Dock[i], false);
+		}
+		if (dock != NULL) {
+			depot->Transmit_Message(RADIO_OVER_OUT);
+			air->NearbyObject = NULL;
+			air->ArchiveTarget = NULL;
+			air->Assign_Mission(MISSION_ENTER);
+			air->Assign_Destination(dock);
+			return(true);
+		}
+	} else if (Rule->IsHarvesterAutoSeek && foot->What_Am_I() == RTTI_UNIT) {
+		UnitTypeClass const * uclass = static_cast<UnitClass *>(foot)->Class;
+		if (uclass->IsToHarvest || uclass->IsToVeinHarvest) {
+			depot->Transmit_Message(RADIO_OVER_OUT);
+			foot->NearbyObject = NULL;
+			foot->ArchiveTarget = NULL;
+			foot->Assign_Destination(NULL);
+			foot->Assign_Mission(MISSION_HARVEST);
+			return(true);
+		}
+	}
+	if (foot->ArchiveTarget != NULL && !foot->House->Is_Human_Player()) {
+		foot->Assign_Mission(MISSION_MOVE);
+		foot->Assign_Destination(foot->ArchiveTarget);
+		foot->ArchiveTarget = NULL;
+		depot->Transmit_Message(RADIO_OVER_OUT);
+		foot->NearbyObject = NULL;
+		return(true);
+	}
+	Cell exit = depot->Find_Exit_Cell(foot);
+	if (exit == CELL_NONE) {
+		Cell const origin = depot->Get_Cell();
+		int const w = depot->Class->Width();
+		int const h = depot->Class->Height();
+		for (int y = -1; y <= h && exit == CELL_NONE; y++) {
+			for (int x = -1; x <= w && exit == CELL_NONE; x++) {
+				if (x >= 0 && x < w && y >= 0 && y < h) {
+					continue;
+				}
+				Cell const cell = origin + Cell(x, y);
+				if (!Map.In_Radar(cell) || !Map.In_Playable_Radar(cell)) {
+					continue;
+				}
+				MoveType const move = foot->Can_Enter_Cell(&Map[cell]);
+				if (move == MOVE_OK || move == MOVE_TEMP || move == MOVE_MOVING_BLOCK) {
+					exit = cell;
+				}
+			}
+		}
+		if (exit != CELL_NONE) {
+			Map[exit].Incoming(depot->Center_Coord(), true, false);
+		}
+	}
+	if (exit != CELL_NONE) {
+		foot->Assign_Mission(MISSION_MOVE);
+		foot->Assign_Destination(&Map[exit]);
+		foot->ArchiveTarget = NULL;
+		depot->Transmit_Message(RADIO_OVER_OUT);
+		foot->NearbyObject = NULL;
+		return(true);
+	}
+	return(false);
+}
+
+
 /***********************************************************************************************
  * BuildingClass::Mission_Repair -- Handles the repair (active) state for building.            *
  *                                                                                             *
@@ -9115,42 +9324,35 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 	}
 
 	if (Class->IsCanUnitRepair) {
+		static int _last_no_cash_frame = -1000;
+		static int _last_repairing_frame = -1000;
+		int const vox_cooldown = 8 * TICKS_PER_SECOND;
 		enum {
 			INITIAL,
 			IDLE,
 			DURING
 		};
+		if (In_Radio_Contact() && (!IsOn || StunDuration > 0)) {
+			Stop_Depot_Repair_Anims(this);
+			if (Status == DURING) {
+				Status = IDLE;
+			}
+			return(Current_Mission_Control().Normal_Delay());
+		}
 		switch (Status) {
 			case INITIAL:
 				{
 					if (!In_Radio_Contact()) {
-						End_Anim(BANIM_PRODUCTION);
-						End_Anim(BANIM_SPECIAL_TWO);
-						Begin_Anim(BANIM_SPECIAL_THREE, false);
-						Begin_Anim(BANIM_ACTIVE_ONE, false);
+						Stop_Depot_Repair_Anims(this);
 						Assign_Mission(MISSION_GUARD);
 						return(1);
 					}
 					IsReadyToCommence = false;
-					int distance = CELL_LEPTON / 4;
-					FootClass *tech = (FootClass *)Contact_With_Whom();
-
-					/*
-					**	BG: If the unit to repair is an aircraft, and the aircraft is
-					**	fixed-wing, and it's landed, be much more liberal with the
-					**	distance check.  Fixed-wing aircraft are very inaccurate with
-					**	their landings.
-					*/
-					IPersistPtr persist(tech->Locomotion);
-					CLSID clsid;
-					persist->GetClassID(&clsid);
-					bool hover = (clsid == CLSID_HoverLocomotion) != 0;
-					if (hover) {
-						distance = 0x96;
-					}
-					if (Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER && ::Distance(Point2D(Docking_Coord()), Point2D(Contact_With_Whom()->Center_Coord())) < distance) {
+					FootClass * tech = (FootClass *)Contact_With_Whom();
+					int const distance = 0x96;
+					if (Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER && ::Distance(Point2D(Docking_Coord()), Point2D(tech->Center_Coord())) < distance) {
 						Status = IDLE;
-						return(TICKS_PER_SECOND/4);
+						return(TICKS_PER_SECOND / 4);
 					}
 					if (!IonStormClass::Is_Ion_Storm_Active()) {
 						tech->Locomotion->Power_On();
@@ -9162,17 +9364,12 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 				{
 					FootClass * radio = (FootClass *)Contact_With_Whom();
 					if (radio == NULL) {
-						if (Anims[BANIM_PRODUCTION] || Anims[BANIM_SPECIAL_TWO]) {
-							Begin_Anim(BANIM_SPECIAL_THREE, false);
-							Begin_Anim(BANIM_ACTIVE_ONE, false);
-							End_Anim(BANIM_PRODUCTION);
-							End_Anim(BANIM_SPECIAL_TWO);
-						}
+						Stop_Depot_Repair_Anims(this);
 						Assign_Mission(MISSION_GUARD);
 						return(1);
 					}
 
-					if (::Distance(Point2D(Docking_Coord()), Point2D(radio->Center_Coord())) < 150) {
+					if (::Distance(Point2D(Docking_Coord()), Point2D(radio->Center_Coord())) < 0x96) {
 						if (radio->Locomotion->Is_Powered()) {
 							if (radio->Locomotion->Is_Moving()) {
 								return(1);
@@ -9181,77 +9378,57 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 								return(1);
 							}
 						}
-						if (!radio->Locomotion->Is_Powered()) {
-							FootClass * contact = (FootClass *)Contact_With_Whom();
-							if (contact->NavCom != NULL) {
-								contact->NavCom = NULL;
-							}
+						if (!radio->Locomotion->Is_Powered() && radio->NavCom != NULL) {
+							radio->NavCom = NULL;
 						}
 					}
 
 					if (Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER) {
 						TechnoClass * client = Contact_With_Whom();
-						bool damaged = client->HealthRatio < Rule->ConditionGreen;
-						bool manual_reload = client->TClass->IsManualReload;
-						RadioMessageType msg = Transmit_Message(RADIO_REPAIR);
-						bool roger = msg == RADIO_ROGER;
-						bool all_done = msg == RADIO_ALL_DONE;
-						if (!damaged && !manual_reload || !roger && !all_done) {
-							if (((FootClass *)client)->HealthRatio == Rule->ConditionGreen) {
-								if (!((FootClass *)client)->Locomotion->Is_Powered()) {
-									FootClass * mover = dynamic_cast<FootClass *>(Contact_With_Whom());
-									mover->Locomotion->Power_On();
-									if (mover->ArchiveTarget != NULL && !mover->House->Is_Human_Player()) {
-										mover->Assign_Mission(MISSION_MOVE);
-										mover->Assign_Destination(mover->ArchiveTarget);
-										mover->ArchiveTarget = NULL;
-										mover->NearbyObject = NULL;
-										Transmit_Message(RADIO_OVER_OUT);
-									} else {
-										Cell exit = Find_Exit_Cell(Contact_With_Whom());
-										if (exit != CELL_NONE) {
-											mover->Assign_Mission(MISSION_MOVE);
-											mover->Assign_Destination(&Map[exit]);
-											mover->ArchiveTarget = NULL;
-											Transmit_Message(RADIO_OVER_OUT);
-											mover->NearbyObject = NULL;
-										}
-									}
-								}
-							}
-						} else {
+						bool const damaged = client->HealthRatio < Rule->ConditionGreen;
+						bool const needs_rearm = client->TClass->IsManualReload && client->TClass->MaxAmmo > 0 && client->Ammo < client->TClass->MaxAmmo;
+						bool const needs_work = damaged || needs_rearm;
+						bool const can_afford = !damaged || (client->House != NULL && client->House->Available_Money() >= client->TClass->Repair_Cost());
 
-							/*
-							**	If the object over the repair bay is marked as useless, then
-							**	sell it back to get some money.
-							*/
-							if (client->IsUseless && !client->House->Is_Human_Player()) {
-								client->Sell_Back(1);
-								Status = INITIAL;
-								IsReadyToCommence = true;
-							} else {
-								if (IsOwnedByPlayer) Speak(VOX_REPAIRING);
-								Status = DURING;
-								Begin_Anim(BANIM_PRODUCTION, false);
-								Begin_Anim(BANIM_SPECIAL_ONE, false);
-								End_Anim(BANIM_ACTIVE_ONE);
-								IsReadyToCommence = false;
-								BuildingStage.Set_Stage(0);
-								BuildingStage.Set_Rate(1);
+						if (!needs_work || (!can_afford && !client->House->Is_Human_Player())) {
+							if (Exit_Depot_Client(this, static_cast<FootClass *>(client))) {
+								Assign_Mission(MISSION_GUARD);
+								return(1);
 							}
+						} else if (!can_afford) {
+							int const now_frame = (int)Frame;
+							if (client->IsOwnedByPlayer && (now_frame < _last_no_cash_frame || now_frame - _last_no_cash_frame >= vox_cooldown)) {
+								_last_no_cash_frame = now_frame;
+								Speak(VOX_NO_CASH);
+							}
+							return(Current_Mission_Control().Normal_Delay());
+						} else if (client->IsUseless && !client->House->Is_Human_Player()) {
+							client->Sell_Back(1);
+							Status = INITIAL;
+							IsReadyToCommence = true;
+						} else {
+							int const now_frame = (int)Frame;
+							if ((IsOwnedByPlayer || client->IsOwnedByPlayer) && (now_frame < _last_repairing_frame || now_frame - _last_repairing_frame >= vox_cooldown)) {
+								_last_repairing_frame = now_frame;
+								Speak(VOX_REPAIRING);
+							}
+							Status = DURING;
+							Begin_Anim(BANIM_PRODUCTION, false);
+							Begin_Anim(BANIM_SPECIAL_ONE, false);
+							End_Anim(BANIM_ACTIVE_ONE);
+							IsReadyToCommence = false;
+							BuildingStage.Set_Stage(0);
+							BuildingStage.Set_Rate(1);
 						}
-					} else if (!IonStormClass::Is_Ion_Storm_Active() && !((FootClass *)Contact_With_Whom())->Locomotion->Is_Powered()) {
-						((FootClass *)Contact_With_Whom())->Locomotion->Power_On();
+					} else if (!IonStormClass::Is_Ion_Storm_Active() && !radio->Locomotion->Is_Powered()) {
+						radio->Locomotion->Power_On();
 					}
 				}
 				break;
 
 			case DURING:
 				if (!In_Radio_Contact()) {
-					End_Anim(BANIM_PRODUCTION);
-					End_Anim(BANIM_SPECIAL_TWO);
-					Begin_Anim(BANIM_SPECIAL_THREE, false);
-					Begin_Anim(BANIM_ACTIVE_ONE, false);
+					Stop_Depot_Repair_Anims(this);
 					Status = IDLE;
 					return(1);
 				}
@@ -9281,16 +9458,23 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 							break;
 
 						/*
-						**	The repair operation was aborted because of some reason. Presume
-						**	that the reason is because of low cash.
+						**	The repair operation was aborted because of low cash.
 						*/
 						case RADIO_CANT:
-							if (IsOwnedByPlayer) Speak(VOX_NO_CASH);
-							End_Anim(BANIM_PRODUCTION);
-							End_Anim(BANIM_SPECIAL_TWO);
-							Begin_Anim(BANIM_SPECIAL_THREE, false);
-							Begin_Anim(BANIM_ACTIVE_ONE, false);
-							Status = IDLE;
+							{
+								FootClass * client = dynamic_cast<FootClass *>(Contact_With_Whom());
+								int const now_frame = (int)Frame;
+								if (client != NULL && client->IsOwnedByPlayer && (now_frame < _last_no_cash_frame || now_frame - _last_no_cash_frame >= vox_cooldown)) {
+									_last_no_cash_frame = now_frame;
+									Speak(VOX_NO_CASH);
+								}
+								Stop_Depot_Repair_Anims(this);
+								Status = IDLE;
+								if (client != NULL && !client->House->Is_Human_Player() && Exit_Depot_Client(this, client)) {
+									Assign_Mission(MISSION_GUARD);
+									return(1);
+								}
+							}
 							break;
 
 						/*
@@ -9299,29 +9483,15 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 						case RADIO_ALL_DONE:
 						default:
 							{
-								if (IsOwnedByPlayer) Speak(VOX_UNIT_REPAIRED);
-								End_Anim(BANIM_PRODUCTION);
-								End_Anim(BANIM_SPECIAL_TWO);
-								Begin_Anim(BANIM_SPECIAL_THREE, false);
-								Begin_Anim(BANIM_ACTIVE_ONE, false);
-								Status = IDLE;
-
 								FootClass * foot = dynamic_cast<FootClass *>(Contact_With_Whom());
-								if (foot->ArchiveTarget != NULL && !foot->House->Is_Human_Player()) {
-									foot->Assign_Mission(MISSION_MOVE);
-									foot->Assign_Destination(foot->ArchiveTarget);
-									foot->ArchiveTarget = NULL;
-									Transmit_Message(RADIO_OVER_OUT);
-									foot->NearbyObject = NULL;
-								} else {
-									Cell exit = Find_Exit_Cell(Contact_With_Whom());
-									if (exit != CELL_NONE) {
-										foot->Assign_Mission(MISSION_MOVE);
-										foot->Assign_Destination(&Map[exit]);
-										Transmit_Message(RADIO_OVER_OUT);
-										foot->NearbyObject = NULL;
-										return(1);
-									}
+								if (IsOwnedByPlayer || (foot != NULL && foot->IsOwnedByPlayer)) {
+									Speak(VOX_UNIT_REPAIRED);
+								}
+								Stop_Depot_Repair_Anims(this);
+								Status = IDLE;
+								if (Exit_Depot_Client(this, foot)) {
+									Assign_Mission(MISSION_GUARD);
+									return(1);
 								}
 								return(1);
 							}
@@ -9442,6 +9612,13 @@ int BuildingClass::Do_MISSION_MISSILE(void)
 			**	opening on the building.
 			*/
 			case INITIAL:
+				if (BuildingAnimLogic::Has_Silo_Launch_Anim(Class->IsNukeSilo, Class->AnimData[BANIM_SPECIAL_ONE].Anim, Class->AnimData[BANIM_SPECIAL_ONE].AnimDamaged)) {
+					End_Anim(BANIM_SPECIAL_ONE);
+					Begin_Anim(BANIM_SPECIAL_ONE, HealthRatio <= Rule->ConditionYellow);
+					if (BuildingAnimLogic::Silo_Launch_Displaces_Active_One(Class->IsNukeSilo, Anims[BANIM_SPECIAL_ONE] != NULL)) {
+						End_Anim(BANIM_ACTIVE_ONE);
+					}
+				}
 				IsReadyToCommence = false;
 				Begin_Mode(BSTATE_ACTIVE);	// open the door
 				Status = DOOR_OPENING;
@@ -9761,9 +9938,15 @@ int BuildingClass::Pip_Count(void) const
  *=============================================================================================*/
 void BuildingClass::Death_Announcement(TechnoClass const * source) const
 {
-	if (source != NULL && House->Is_Player_Control()) {
+	MissionTrace::Log("death of %s (house %d, own %d, source %d)", Class->IniName.c_str(), (int)House->HeapID, (int)House->Is_Player_Control(), (int)(source != NULL));
+	// A deployed unit (one that packs up into a vehicle: Tick Tank, artillery, Juggernaut, sensor array and the like) is a
+	// unit to the player, so it says "unit lost" as that vehicle does, whatever destroyed it.
+	UnitTypeClass const * const vehicle = Considered_Vehicle() ? Class->UndeploysInto : NULL;
+	bool const deployed_unit = vehicle != NULL && !vehicle->IsInsignificant;
+
+	if ((source != NULL || deployed_unit) && House->Is_Player_Control()) {
 		// The original game never announced a destroyed structure, so only the new lines speak here.
-		VoxType voice = Extended_Voice_Or(Structure_Lost_Line(this, true), VOX_NONE);
+		VoxType voice = Extended_Voice_Or(Structure_Lost_Line(this, true), deployed_unit ? VOX_UNIT_LOST : VOX_NONE);
 		if (Is_Extended_Voice_Ready(VOX_LAST_STRUCTURE) && Is_Last_Structure_Left(this)) {
 			voice = VOX_LAST_STRUCTURE;
 		}
@@ -10986,9 +11169,18 @@ void BuildingClass::Factory_AI(void)
 					TechnoTypeClass const * techno = House->Suggest_New_Object(Class->ToBuild, false);
 
 					/*
-					**	If a suitable object type was selected for production, then start
-					**	producing it now.
+					**	Reject queued types that do not belong to this factory's owner/actlike/pad class.
 					*/
+					if (techno != NULL) {
+						int const ownable = techno->Get_Ownable();
+						bool const any_yard = Cheats::Is_On(House, CHEAT_SOCIAL_ENGINEERING) && (ownable & ((1 << HOUSE_GOOD) | (1 << HOUSE_BAD))) != 0;
+						bool const ok_owner = (Class->Get_Ownable() & ownable) != 0;
+						bool const ok_yard = (Class != Rule->BuildConst[0] || any_yard || ((1L << ActLike) & ownable) != 0);
+						bool const ok_pad = (Class->ToBuild != RTTI_AIRCRAFTTYPE || Class->IsAirstrip == ((AircraftTypeClass const *)techno)->IsHTOL);
+						if (!ok_owner || !ok_yard || !ok_pad) {
+							techno = NULL;
+						}
+					}
 					if (techno != NULL) {
 						Factory = new FactoryClass;
 						if (Factory != NULL) {
@@ -11134,12 +11326,12 @@ void BuildingClass::Repair_AI(void)
 				ParticleSystems[ATTACHED_PARTICLE_DAMAGE]->Delete_Me();
 			}
 
-			if (Anims[BANIM_ACTIVE_ONE] == NULL) {
+			if (Anims[BANIM_ACTIVE_ONE] == NULL && !BuildingAnimLogic::Silo_Launch_Displaces_Active_One(Class->IsNukeSilo, Anims[BANIM_SPECIAL_ONE] != NULL)) {
 				Begin_Anim(BANIM_ACTIVE_ONE, HealthRatio <= Rule->ConditionYellow);
 			}
 
 			if (!IsCharging && !IsCharged || !Class->IsTurretAnimExclusive) {
-				if (Anims[BANIM_ACTIVE_TWO] == NULL) {
+				if (Anims[BANIM_ACTIVE_TWO] == NULL && !BuildingAnimLogic::Firestorm_Hood_Displaces_Active_Two(Has_Firestorm_Hood_Anim_For(Class), House != NULL && House->FirestormDefenseActivated, Anims[BANIM_SPECIAL_ONE] != NULL)) {
 					Begin_Anim(BANIM_ACTIVE_TWO, HealthRatio <= Rule->ConditionYellow);
 				}
 			}
@@ -11178,7 +11370,8 @@ void BuildingClass::Repair_AI(void)
  * HISTORY:                                                                                    *
  *   07/29/1996 JLB : Created.                                                                 *
  *=============================================================================================*/
-static bool Weapons_Factory_Producing(BuildingClass const * bldg)
+// Also read (only read) by structfx.cpp for a war factory whose art has no production animation.
+bool Weapons_Factory_Producing(BuildingClass const * bldg)
 {
 	if (!bldg->Class->IsWeaponsFactory || bldg->BState == BSTATE_CONSTRUCTION || bldg->Mission == MISSION_DECONSTRUCTION || bldg->Strength <= 0) {
 		return(false);
@@ -11460,6 +11653,10 @@ void BuildingClass::Begin_Anim(BAnimType anim, bool damaged, int delay)
 		name = Class->AnimData[anim].AnimDamaged ;
 	} else {
 		name = Class->AnimData[anim].Anim;
+		// An upgrade slot shows the plug this building holds, not the name its type last had written (upgradesell.h).
+		if (anim >= 0 && anim < BUILDING_UPGRADE_MAX && anim < UpgradeLevel && Upgrades[anim] != NULL && Class != Rule->WallTower) {
+			name = Upgrades[anim]->GraphicName;
+		}
 	}
 	if (name != NULL && name[0] != '\0') {
 		Create_Anim(name, anim, damaged, delay);
@@ -11561,6 +11758,10 @@ void BuildingClass::Detach_Anim(AnimClass * anim)
 					if (In_Radio_Contact() && Mission == MISSION_REPAIR) {
 						Begin_Anim(BANIM_SPECIAL_TWO, HealthRatio <= Rule->ConditionYellow);
 					}
+				} else if (BuildingAnimLogic::Silo_Launch_Restores_Active_One(i, Class->IsNukeSilo, BState == BSTATE_CONSTRUCTION || Mission == MISSION_CONSTRUCTION || Mission == MISSION_DECONSTRUCTION, Strength, Anims[BANIM_ACTIVE_ONE] != NULL)) {
+					Begin_Anim(BANIM_ACTIVE_ONE, HealthRatio <= Rule->ConditionYellow);
+				} else if (BuildingAnimLogic::Firestorm_Hood_Starts_Active_Two(i, Has_Firestorm_Hood_Anim_For(Class), House != NULL && House->FirestormDefenseActivated, BState == BSTATE_CONSTRUCTION || Mission == MISSION_CONSTRUCTION || Mission == MISSION_DECONSTRUCTION, Strength, Anims[BANIM_ACTIVE_TWO] != NULL)) {
+					Begin_Anim(BANIM_ACTIVE_TWO, HealthRatio <= Rule->ConditionYellow);
 				}
 				break;
 			}
@@ -11609,6 +11810,9 @@ void BuildingClass::Set_Anim_Damage_State(bool damaged)
 		IsDamagedAnims = damaged;
 		for (int i = 0; i < BANIM_COUNT; i++) {
 			if (Anims[i] != NULL) {
+				if (i == BANIM_SPECIAL_ONE && Has_Firestorm_Hood_Anim_For(Class)) {
+					continue;
+				}
 				Begin_Anim((BAnimType)i, damaged);
 			}
 		}
@@ -11830,17 +12034,22 @@ unsigned int BuildingClass::entry_380(void)
 /// This routine brings the building back into service, powers it up, and tells the
 /// house to recalculate its power and radar coverage. Production that depends on this
 /// building is re-examined and the player is told the good news. A building that is
-/// still stunned refuses to come back on.
+/// still stunned refuses to come back on, unless its owner switches a power supplier that the
+/// PowerPlantToggle rule lets them toggle (by_owner).
 /// </summary>
-void BuildingClass::Turn_On(void)
+void BuildingClass::Turn_On(bool by_owner)
 {
-	if (!IsOn && StunDuration == 0) {
+	bool const owner_plant = by_owner && RuleGate::Power_Plant_Toggle() && Rule->PowerPlantToggle && Supplies_Power() && Owner_May_Toggle_Power();
+	if (TechPower::May_Turn_On(IsOn, StunDuration != 0, owner_plant)) {
 		IsOn = true;
 		IsToDisplay = true;
 		House->RecalcPower = true;
 		House->RecalcRadar = true;
 		House->IsRecalcNeeded = true;
-		Power_On();
+		// A stunned plant supplies again at once; the end of the stun powers its animations on.
+		if (StunDuration == 0) {
+			Power_On();
+		}
 
 		if (Class->ToBuild != RTTI_NONE) {
 			House->Update_Factories(Class->ToBuild);
@@ -11859,9 +12068,9 @@ void BuildingClass::Turn_On(void)
 /// recalculate its power and radar coverage. Production that depends on this building
 /// is re-examined and the player is told the bad news.
 /// </summary>
-void BuildingClass::Turn_Off(void)
+void BuildingClass::Turn_Off(bool by_owner)
 {
-	if (IsOn && (Class->Drain > 0 || Class->IsPowered || Has_Powered_Or_Draining_Upgrade())) {
+	if (IsOn && (Class->Drain > 0 || Class->IsPowered || Has_Powered_Or_Draining_Upgrade() || (by_owner && Owner_May_Toggle_Power()))) {
 		IsOn = 0;
 		IsToDisplay = 1;
 		House->RecalcPower = 1;
@@ -12351,7 +12560,7 @@ int BuildingClass::Garrison_Fire_AI(void)
 				**	rate of fire); its burst position travels with it.
 				*/
 				if (inf->Has_Ability(ABILITY_FIREPOWER) && !Has_Ability(ABILITY_FIREPOWER)) {
-					FirepowerBias = firepower_bias * (Rule->VeteranCombat + 1.0);
+					FirepowerBias = VeteranLogic::Firepower_Bias(firepower_bias, Rule->VeteranCombat);
 				}
 				BurstIndex = inf->BurstIndex;
 				Coord const aimed = TarCom->Center_Coord();
@@ -12670,7 +12879,7 @@ void BuildingClass::Hurt_Garrison(int damage, WarheadTypeClass const * warhead, 
 		if (Cheats::Is_On(foot->House, CHEAT_GOD_MODE)) continue;
 		double share = armoured * warhead->GarrisonDamage / (foot->House->ArmorBias * foot->ArmorBias * warhead->DamageSplit);
 		if (foot->Has_Ability(ABILITY_STRONGER)) {
-			share /= Rule->VeteranArmor + 1.0;
+			share = VeteranLogic::Armor_Share(share, Rule->VeteranArmor);
 		}
 		int const hurt = std::max(1, (int)(share + 0.5));
 		if (hurt < foot->Strength) {
@@ -12726,7 +12935,7 @@ int BuildingClass::Rearm_Delay(int which) const
 		}
 		int delay = weapon->ROF * House->ROFBias + Random_Pick(0, 2);
 		if (GarrisonShooter->Has_Ability(ABILITY_ROF)) {
-			delay = (1.0 / (Rule->VeteranROF + 1.0)) * delay;
+			delay = VeteranLogic::Rof_Delay(delay, Rule->VeteranROF);
 		}
 		return(std::max(delay, 1));
 	}
@@ -14170,6 +14379,49 @@ bool BuildingClass::Has_Powered_Or_Draining_Upgrade(void) const
 
 
 /// <summary>
+/// True when the type or an installed upgrade supplies power (Power > 0), whether or not the
+/// building is switched on. A garrisonable structure supplies nobody.
+/// </summary>
+bool BuildingClass::Supplies_Power(void) const
+{
+	if (Class->CanBeOccupied) {
+		return(false);
+	}
+	if (Class->Power > 0) {
+		return(true);
+	}
+	for (int i = 0; i < BUILDING_UPGRADE_MAX; i++) {
+		if (Upgrades[i] != NULL && Upgrades[i]->Power > 0) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Whether the owner's power toggle (power-mode cursor, POWEROFF and POWERON orders) may switch
+/// this building. A structure that only supplies power qualifies under the PowerPlantToggle rule.
+/// </summary>
+bool BuildingClass::Owner_May_Toggle_Power(void) const
+{
+	TechPower::PowerToggleFacts const facts = {Class->IsCanTogglePower, Class->Drain > 0, Class->IsPowered, Has_Powered_Or_Draining_Upgrade(), Supplies_Power()};
+	return(TechPower::May_Toggle(facts, RuleGate::Power_Plant_Toggle() && Rule->PowerPlantToggle));
+}
+
+
+/// <summary>
+/// Whether the command bar offers its power button for this building: TogglePower=, and for a
+/// structure that supplies power also Owner_May_Toggle_Power.
+/// </summary>
+bool BuildingClass::Offers_Power_Button(void) const
+{
+	TechPower::PowerToggleFacts const facts = {Class->IsCanTogglePower, Class->Drain > 0, Class->IsPowered, Has_Powered_Or_Draining_Upgrade(), Supplies_Power()};
+	return(TechPower::Offers_Button(facts, RuleGate::Power_Plant_Toggle() && Rule->PowerPlantToggle));
+}
+
+
+/// <summary>
 /// Must this building's Powered= animations stand still and its PoweredLight= ones stay out?
 /// True under the Definitive rules while the building is not powered on (switched off, stunned by
 /// an EM pulse, or a consumer short of power); always false under the other rulesets, which keep
@@ -14438,6 +14690,7 @@ bool BuildingClass::Crossing_Firestorm(ObjectClass * object, bool do_damage)
 		Achievements_Note_Firestorm(House, object);
 		if (do_damage) {
 			int const credit = GameModes::Arena_Credit(House->HeapID);
+			HitSparks::Struck_Direct(*object, Center_Coord(), NULL, Rule->FirestormWarhead);	// Render-only.
 			object->Take_Damage(object->Strength, 0, Rule->FirestormWarhead, NULL, true, true);
 			GameModes::Arena_Credit(credit);
 		}

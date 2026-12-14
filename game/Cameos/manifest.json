@@ -1,4 +1,200 @@
 {
+  "ABAN01ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN01ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:48",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN02ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN02ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:49",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN03ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN03ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:47",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN04ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN04ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:45",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN05ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN05ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:49",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN06ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN06ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:49",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN08ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN08ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:47",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN09ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN09ICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-12T06:22:50",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 2; fail on attempt 1; attempt 2 not checked; remade after a fail, not checked: roof snow airbrushed (mush); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN10ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN10ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:50",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN11ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN11ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:50",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN12ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN12ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:50",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN13ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN13ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:50",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN14ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN14ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:46",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "ABAN15ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ABAN15ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:51",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
   "APCHICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/APCHICON/attempt1.png",
     "source_size": [
@@ -83,6 +279,370 @@
     ],
     "note": "accepted by the user 2026-11-16 (proof sheet v3)"
   },
+  "BUSICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/BUSICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-11T23:10:33",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 2; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "CA0001ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0001ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:51",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0002ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0002ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:45",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0003ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0003ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:51",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0004ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0004ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:51",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0005ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0005ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:52",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0006ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0006ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:52",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0007ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0007ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:48",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0008ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0008ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:34",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: owner 2026-12-10 \"Install all three\"; Wave 2100 icons-2119 tech batch; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "CA0009ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0009ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:52",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0010ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0010ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:52",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0011ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0011ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:48",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0012ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0012ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:54",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0013ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0013ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:48",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0014ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0014ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:54",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0015ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0015ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:54",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0016ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0016ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:47",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CA0017ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CA0017ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:49",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CAARAYICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CAARAYICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:34",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; owner 2026-12-11: \"Array 1 is better\" = the first batch's attempt 1 (graded pass in icons-2119-grades.md); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "CAARMRICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CAARMRICON/attempt3.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "3",
+    "installed": "2026-12-11T23:10:34",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 3; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210 owner correction; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "CAHOSPICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CAHOSPICON/attempt4.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "4",
+    "installed": "2026-12-11T23:10:34",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-11 22:54 (wave 2200 icons4-2233); attempt 4; in rework: attempt 4 = attempt 3 with the X recoloured red (local hue turn); the owner has not seen it; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "CAPYR01ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CAPYR01ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:53",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CAPYR02ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CAPYR02ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:53",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CAPYR03ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CAPYR03ICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-12T06:22:53",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 2; fail on attempt 1; attempt 2 not checked; remade after a fail, not checked: blotchy speckle, melted stone; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CARGOCARICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CARGOCARICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:34",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-11 22:54 (wave 2200 icons4-2233); attempt 1; held: owner said \"Train\"; confirm Cargo Car vs Locomotive vs Train Car (generated, not graded); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "CARICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CARICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:35",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
   "CHAMICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/CHAMICON/attempt7.png",
     "source_size": [
@@ -111,6 +671,356 @@
     ],
     "note": "installed 2026-11-27 (wave 1210 E) after owner grade of run 19b and standing rule"
   },
+  "CITY01ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY01ICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-12T06:22:41",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 2; fail on attempt 1; attempt 2 not checked; remade after a fail, not checked: pixel mosaic on roof and walls; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY02ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY02ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:42",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY03ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY03ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:42",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY04ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY04ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:42",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY05ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY05ICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-12T06:22:42",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 2; fail on attempt 1; attempt 2 not checked; remade after a fail, not checked: pixel mosaic on stonework; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY06ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY06ICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-12T06:22:43",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 2; fail on attempt 1; attempt 2 not checked; remade after a fail, not checked: pixel mosaic on shaded walls; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY07ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY07ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:43",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY08ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY08ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:45",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY09ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY09ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:47",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY10ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY10ICON/attempt5.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "5",
+    "installed": "2026-12-12T06:22:45",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 5; pass (attempt 5); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY11ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY11ICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-12T06:22:45",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 2; fail on attempt 1; attempt 2 not checked; remade after a fail, not checked: glass bands broken into facets; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY12ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY12ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:43",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY13ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY13ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:46",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY14ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY14ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:43",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY15ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY15ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:44",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY16ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY16ICON/attempt5.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "5",
+    "installed": "2026-12-12T06:22:43",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 5; pass (attempt 5); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY17ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY17ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:44",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY18ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY18ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:44",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY20ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY20ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:46",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY21ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY21ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:46",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CITY22ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CITY22ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:44",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CIV1ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CIV1ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:40",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CIV2ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CIV2ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:40",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CIV3ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CIV3ICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-12T06:22:40",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 2; fail on attempt 1; attempt 2 not checked; remade after a fail, not checked: added toolbox, belt, holster; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "CKODIAKICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CKODIAKICON/attempt4.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "4",
+    "installed": "2026-12-11T23:10:35",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-11 22:54 (wave 2200 icons4-2233); rework: Kodiak crash with the owner's scene picture as the first reference; made after the check, not checked; owner has not seen it; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
   "CLCKICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/CLCKICON/attempt1.png",
     "source_size": [
@@ -124,6 +1034,20 @@
       192
     ],
     "note": "installed 2026-11-19 after the user approved 30 cameos (30 Cameos approved, 2026-11-20 list)"
+  },
+  "COREICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/COREICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:35",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
   },
   "CRRYICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/CRRYICON/attempt1.png",
@@ -152,6 +1076,34 @@
       894
     ],
     "note": "Wave 2000"
+  },
+  "CTDAMICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CTDAMICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:35",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: owner 2026-12-10 \"Install all three\"; Wave 2100 icons-2119 tech batch; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "CTVEGAICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/CTVEGAICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:53",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
   },
   "CYBCICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/CYBCICON/attempt2.png",
@@ -195,6 +1147,34 @@
     ],
     "note": "approved by the user 2026-11-20 (run 8 part 2): \"Recon bike approved\", read as the Attack Cycle (art [BIKE], rules Category=Recon, the only bike of run 8); workflow w22"
   },
+  "DEFDICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/DEFDICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:36",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "DEFENDERICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/DEFENDERICON/attempt3.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "3",
+    "installed": "2026-12-12T09:55:25",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"Look good\", Remake 3, wave 2200 icons5-2234); attempt 3; generated, not graded (the owner saw it); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13 (follow-up)"
+  },
   "DETNICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/DETNICON/attempt2.png",
     "source_size": [
@@ -222,6 +1202,20 @@
       192
     ],
     "note": "installed 2026-11-20 late night; the user: \"Both for drone and mine\" (r10_s_DLMPICON, GDI Limpet mine, new name); not shown in game before the engine-lane art change (run12_installs.md)"
+  },
+  "DOGGIEICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/DOGGIEICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:41",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
   },
   "DSHPICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/DSHPICON/attempt3.png",
@@ -335,6 +1329,20 @@
     ],
     "note": "installed 2026-11-16 after proof sheets batch 1 and 2 were shown; the user objected only to Umagon"
   },
+  "FLOATERICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/FLOATERICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:36",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; owner 2026-12-11: \"Floater is fine\" (generated, not graded; the picture of the proposal sheet); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
   "FSDICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/FSDICON/attempt1.png",
     "source_size": [
@@ -377,6 +1385,48 @@
     ],
     "note": "installed 2026-11-19 after the user approved 30 cameos (30 Cameos approved, 2026-11-20 list)"
   },
+  "GACNSTICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GACNSTICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:36",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "GADROPICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GADROPICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:36",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "GAICBMICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GAICBMICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-11T23:26:29",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-11 23:31: \"18: technically not tracked but I don't want to start a new lane/care to change it.\" (read: approved as shown); attempt 2 (checker pass, icons4-2233-rework-check.md); the Deployed ICBM as a Nod unit, made with ICBMICON attempt 2 as the binding reference for the carrier; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
   "GAIRICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/GAIRICON/attempt1.png",
     "source_size": [
@@ -390,6 +1440,104 @@
       192
     ],
     "note": "installed 2026-11-27 (wave 1210 E) after owner grade of run 19b and standing rule"
+  },
+  "GAKODKICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GAKODKICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:37",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "GAOLDCC1ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GAOLDCC1ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:37",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "GAOLDCC2ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GAOLDCC2ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:37",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "GAOLDCC3ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GAOLDCC3ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:37",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: owner 2026-12-10 \"Install all three\"; Wave 2100 icons-2119 tech batch; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "GAOLDCC4ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GAOLDCC4ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:38",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "GAOLDCC5ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GAOLDCC5ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:38",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "GAOLDCC6ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/GAOLDCC6ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:38",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
   },
   "GAT2ICON": {
     "source": "C:/Westwood/SUN-dev/work/_scratch/cameos-w2000/GAT2ICON.PNG",
@@ -531,6 +1679,20 @@
     ],
     "note": "installed 2026-11-19 after proof sheets proof_batch02/03/02_run2; approved by the user (Cameo proof approved)"
   },
+  "HORVICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/HORVICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:38",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
   "HOVRICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/HOVRICON/attempt1.png",
     "source_size": [
@@ -544,6 +1706,20 @@
       192
     ],
     "note": "installed 2026-11-19 after proof sheets proof_batch02/03/02_run2; approved by the user (Cameo proof approved)"
+  },
+  "ICBMICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/ICBMICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-11T23:26:29",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-11 23:31: \"18: technically not tracked but I don't want to start a new lane/care to change it.\" (read: approved as shown); attempt 2 (checker pass, icons4-2233-rework-check.md); the Missile Launcher, mobile form, as a Nod unit on the Nod plate, made after the owner said \"ICBM is a Nod unit, deployed or otherwise.\"; its first attempt (GDI plate) was rejected; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
   },
   "IONCICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/IONCICON/attempt4.png",
@@ -657,6 +1833,20 @@
     ],
     "note": "installed 2026-11-20 after the user verdict on the evening run: \"Everything else is acceptable for deployment.\""
   },
+  "MECHBAYICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/MECHBAYICON/attempt3.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "3",
+    "installed": "2026-12-11T23:10:39",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 3; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210 owner correction; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
   "MEDIICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/MEDIICON/attempt2.png",
     "source_size": [
@@ -712,6 +1902,34 @@
       192
     ],
     "note": "accepted by the user 2026-11-16 (proof sheet v3)"
+  },
+  "MONOCARICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/MONOCARICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:39",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "MONOENGICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/MONOENGICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:39",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
   },
   "MSSLICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/MSSLICON/attempt2.png",
@@ -782,6 +2000,20 @@
       192
     ],
     "note": "installed 2026-11-27 (wave 1210 E) after owner grade of run 19b and standing rule"
+  },
+  "NAMNTKICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/NAMNTKICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:39",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
   },
   "NE1ICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/NE1ICON/attempt1.png",
@@ -1035,6 +2267,20 @@
     ],
     "note": "installed 2026-11-19 after the user approved 30 cameos (30 Cameos approved, 2026-11-20 list)"
   },
+  "NTPYRAICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/NTPYRAICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-11T23:10:40",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-11 22:54 (wave 2200 icons4-2233); rework: game's Nod emblem in place of the triangles; checker pass; owner has not seen it; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
   "NWALICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/NWALICON/attempt2.png",
     "source_size": [
@@ -1062,6 +2308,34 @@
       192
     ],
     "note": "2026-11-21 Antigravity run graded pass: Nod War Factory"
+  },
+  "OBL1ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/OBL1ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:40",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "OBL2ICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/OBL2ICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:40",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
   },
   "OBLIICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/OBLIICON/attempt1.png",
@@ -1119,6 +2393,20 @@
     ],
     "note": "installed 2026-11-19 after proof sheets proof_batch02/03/02_run2; approved by the user (Cameo proof approved)"
   },
+  "OXANNAICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/OXANNAICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:41",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
   "PARAICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/PARAICON/attempt10.png",
     "source_size": [
@@ -1146,6 +2434,20 @@
       192
     ],
     "note": "run 18d owner approval 2026-11-27"
+  },
+  "PICKICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/PICKICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:40",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
   },
   "PLTICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/PLTICON/attempt2.png",
@@ -1413,6 +2715,20 @@
     ],
     "note": ""
   },
+  "SOLARICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/SOLARICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:54",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
   "SONIICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/SONIICON/attempt3.png",
     "source_size": [
@@ -1637,6 +2953,48 @@
     ],
     "note": "installed 2026-11-16 after proof sheets batch 1 and 2 were shown; the user objected only to Umagon"
   },
+  "TRATOSICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/TRATOSICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-12T06:22:41",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"All good to me\", wave 2200 icons5-2234); attempt 1; pass (attempt 1); pass (grader); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13"
+  },
+  "TRUCKAICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/TRUCKAICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-11T23:10:41",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 2; owner 2026-12-11: \"truck\" approved (generated, not graded; the picture of the proposal sheet); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "TRUCKBICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/TRUCKBICON/attempt3.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "3",
+    "installed": "2026-12-11T23:26:29",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-11 23:31: \"17 good\"; attempt 3 (checker pass, icons4-2233-rework-check.md); the approved empty Truck with a crate added, made again after the owner said \"Loaded and Empty truck need the same cab design\"; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
   "TSPKICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/tiberium_spike/TSPKICON/attempt1.png",
     "source_size": [
@@ -1707,6 +3065,20 @@
     ],
     "note": "installed 2026-11-16 after proof sheets batch 1 and 2 were shown; the user objected only to Umagon"
   },
+  "UFOICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/UFOICON/attempt4.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "4",
+    "installed": "2026-12-11T23:10:41",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-11 22:54 (wave 2200 icons4-2233); rework: Scrin ship with the owner's scene picture as the first reference; made after the check, not checked; owner has not seen it; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
   "UMAGICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/UMAGICON/attempt4.png",
     "source_size": [
@@ -1720,6 +3092,34 @@
       192
     ],
     "note": "approved 2026-11-27: owner graded proof_run18b 'rest is ok' (run 18b browser result); backup Cameos/_backup_2026-11-27a"
+  },
+  "VISLRGICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/VISLRGICON/attempt2.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "2",
+    "installed": "2026-12-11T23:10:41",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 2; owner 2026-12-11: \"adult visceroid\" approved (generated, not graded; the picture of the proposal sheet); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
+  },
+  "VISSMLICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/VISSMLICON/attempt4.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "4",
+    "installed": "2026-12-12T09:55:25",
+    "size": [
+      256,
+      192
+    ],
+    "note": "owner approved 2026-12-12 (\"Look good\", Remake 3, wave 2200 icons5-2234); attempt 4; generated, not graded (the owner saw it); scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons5-2234); installed 2026-12-12 as a data update on 26.12.13 (follow-up)"
   },
   "WALLICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/pilot_full/WALLICON/attempt2.png",
@@ -1790,5 +3190,19 @@
       192
     ],
     "note": "installed 2026-11-19 after the user approved 30 cameos (30 Cameos approved, 2026-11-20 list)"
+  },
+  "WINIICON": {
+    "source": "C:/Westwood/SUN-dev/dist/_build/wave-2100/icons-2119/raw/WINIICON/attempt1.png",
+    "source_size": [
+      2336,
+      1752
+    ],
+    "attempt": "1",
+    "installed": "2026-12-11T23:10:41",
+    "size": [
+      256,
+      192
+    ],
+    "note": "attempt 1; approved: passed its grade and not named by the owner on 2026-12-11; Wave 2200 icons2-2210; scaled to 256x192 from the master with install_hd_cameo.py --scale 4 (wave 2200 icons4-2233); staged, not installed"
   }
 }

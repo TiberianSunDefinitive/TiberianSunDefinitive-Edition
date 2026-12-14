@@ -80,13 +80,14 @@ struct GpuWaterfallLook
  */
 struct GpuVeinLook
 {
-	// Pulse (the vein overlay): a slow wave travelling outward from the veinhole.
-	static constexpr float PULSE_CELLS = 7.0f;			// Cells between wave crests.
+	// Pulse (the vein overlay): a slow wave travelling outward from the veinhole. Since 4l the crest runs along the branch tree
+	// (the flow constants below); these two set its wavelength and speed.
+	static constexpr float PULSE_CELLS = 7.0f;			// Cells between wave crests (a cell is about 30 screen pixels along a branch).
 	static constexpr float PULSE_SPEED = 1.6f;			// Cells per second the crests travel outward.
 	static constexpr float PULSE_DEPTH = 0.07f;			// Throb swing (x colour), about +/- 3.5 percent by day.
 	static constexpr float THROB_CELLS = 4.0f;			// Cells over which the throb phase noise varies.
 	static constexpr float THROB_SPEED = 0.7f;			// Throb rad / second (a period of about 9 s).
-	static constexpr float SHEEN = 0.06f;				// Wet sheen highlight strength.
+	static constexpr float SHEEN = 0.0f;				// Wet sheen highlight strength.
 	static constexpr float SHEEN_SPEED = 0.8f;			// Rad / second it drifts.
 	static constexpr float SHEEN_NIGHT = 0.80f;			// Extra pulse and sheen at night (x (1 + night x this)).
 	// Growth: a cell that appears fades in; a cell whose picture changes cross-fades from the old picture (a fade ghost).
@@ -102,6 +103,22 @@ struct GpuVeinLook
 	static constexpr float AGIT_SPEED = 2.5f;			// Pulse speed multiplier.
 	static constexpr float AGIT_GAIN = 1.8f;			// Pulse depth multiplier.
 	static constexpr float AGIT_STEPS = 7.0f;			// Quantisation of the agitation level carried in the record.
+	// Flow along the branches (4l): the crest runs from the hole out along each branch of the patch's tree (veintree.h), phase
+	// from the path length along the tree, direction from the parent step, strength from the size of the subtree.
+	static constexpr bool FLOW_DEFAULT = false;			// Default of the rules key [AudioVisual] VeinFlow= (crest flow and retraction from the tips).
+	static constexpr float FLOW_RAD_PER_PX = 0.0299f;	// Crest phase per screen pixel: 2 pi / (PULSE_CELLS x 30 px). The same number is in fs_gpusprite.sc Fx_Colour.
+	static constexpr float FLOW_SPEED = PULSE_SPEED * 6.2831853f / PULSE_CELLS;	// Crest rad / second (about 1.44), about twice the noise throb.
+	static constexpr float FLOW_GAIN = 2.5f;			// Crest swing at a trunk (x PULSE_DEPTH x (1 - wither)); a tip gets FLOW_TIP of it.
+	static constexpr float FLOW_NOISE_KEEP = 0.5f;		// Share of the 4g noise throb left under a full crest (1: all of it, 0: none).
+	static constexpr float FLOW_GLOW = 0.03f;			// Warm glow on the crest (x pixel brightness, x strength), none at a tip's lowest strength.
+	static constexpr float FLOW_TIP = 0.40f;			// Crest strength of a tip (subtree of one cell), of 1 at a trunk.
+	static constexpr float FLOW_TRUNK_CELLS = 64.0f;	// Subtree size that gets full strength; between, strength follows log2 of the size.
+	static constexpr int TREE_REBUILD_FRAMES = 8;		// Fewest rendered frames between two rebuilds of the branch trees.
+	static constexpr int TREE_CHECK_FRAMES = 60;		// Rendered frames between checks of the monsters for a change nobody drew.
+	// Retraction (4l): when a hole dies, the wither of its patch starts at the tips and walks to the hole. The patch's whole
+	// WITHER_RAMP is split: this share is the spread of start times (tip first, depth / deepest = 0 starts last), the rest is
+	// each cell's own ramp, so the patch is fully withered at the same moment as before.
+	static constexpr float RETRACT_SHARE = 0.50f;
 	// The veinhole monster's sprite.
 	static constexpr float BREATH_AMOUNT = 0.050f;		// Scale swing (1 +/- this).
 	static constexpr float BREATH_PERIOD = 6.5f;		// Seconds per breath.
@@ -178,6 +195,9 @@ constexpr int SPRITEFX_VEIN_GHOSTS_MAX = 2048;
 // Fills out with this frame's ghosts (call once a frame after the cells are drawn); returns how many.
 int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count);
 bool SpriteFx_Tag_Vein_Ghost(SpriteFxVeinGhost const & ghost);
+// The direction index (veintree.h DIR_DX, DIR_DY) from vein cell (cx, cy) toward its parent in the branch tree as last built;
+// -1 for a hole's cell, an orphan or a cell the tree has not reached.
+int SpriteFx_Vein_To_Parent(int cx, int cy);
 
 // 4. The Tiberium Floater. Tags the records made next (the unit's voxel). Returns false if nothing was tagged.
 bool SpriteFx_Tag_Floater(UnitClass const & unit);

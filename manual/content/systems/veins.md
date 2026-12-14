@@ -152,7 +152,7 @@ A cell takes an attack when all of the following hold, tested in this order:
 
 1. it carries vein overlay;
 2. that vein is mature;
-3. the cell is flat, so veins on a slope never take an attack;
+3. the cell is flat, so veins on a slope never take an attack (with [`VeinsGrowOnSlopes=yes`](/keys/veinsgrowonslopes/#scope-global-rules), any ramp from `1` through `16` as well);
 4. no attack is already attached to it;
 5. it holds a building, vehicle, infantryman or aircraft standing at height 5 or below that carries neither [`ImmuneToVeins=yes`](/keys/immunetoveins/) nor the `VEIN_PROOF` veteran ability.
 

@@ -100,6 +100,26 @@ void Test_Team_Launch()
 	Check(!Launch_Unfilled_Team(9001, 9000, false, false), "an empty team never launches");
 }
 
+
+void Test_Team_Group()
+{
+	using namespace AIEconomy;
+	Check(Team_Group(-40094, true, -1, true) == -40094, "the campaign keeps Group when SkirmishGroup is given");
+	Check(Team_Group(-40094, true, -1, false) == -1, "skirmish takes SkirmishGroup");
+	Check(Team_Group(-40094, false, -1, false) == -40094, "skirmish keeps Group without SkirmishGroup");
+	Check(Team_Group(-1, false, 7, true) == -1, "the campaign keeps Group without SkirmishGroup");
+}
+
+
+void Test_Raise_Money()
+{
+	using namespace AIEconomy;
+	Check(Raise_Money_Applies(false, false), "a computer short of money raises it in other modes");
+	Check(!Raise_Money_Applies(true, false), "no money raising without refineries");
+	Check(!Raise_Money_Applies(false, true), "no money raising in Orbital Drop");
+	Check(!Raise_Money_Applies(true, true), "no money raising in Orbital Drop without refineries");
+}
+
 }
 
 
@@ -109,6 +129,8 @@ int main()
 	Test_Refinery_Slots();
 	Test_Ring();
 	Test_Team_Launch();
+	Test_Team_Group();
+	Test_Raise_Money();
 
 	if (Failures != 0) {
 		std::printf("%d check(s) failed\n", Failures);

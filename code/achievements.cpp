@@ -392,7 +392,7 @@ void Unlock(int index, bool retro)
 	if (retro) {
 		PendingRetro++;
 	} else {
-		Fresh.push_back(Catalog[index].Id);
+		if (AchievementsLogic::Feeds_Match_Notice(MatchOpen, ScenarioActive)) Fresh.push_back(Catalog[index].Id);
 		if (MatchOpen) MatchEarned.push_back(Catalog[index].Id);
 	}
 }
@@ -1560,6 +1560,7 @@ void Achievements_Match_End(int result)
 		}
 		Live.Ended = true;
 		MatchOpen = false;
+		Fresh.clear();
 		return;
 	}
 
@@ -1713,6 +1714,7 @@ void Achievements_Match_End(int result)
 	Stamp = Source_Stamp();
 	Live.Ended = true;
 	MatchOpen = false;
+	Fresh.clear();
 }
 
 
@@ -1740,6 +1742,8 @@ void Achievements_Match_Loaded(void)
 {
 	Live = LiveType();
 	MatchOpen = false;
+	MatchEarned.clear();
+	Fresh.clear();
 }
 
 

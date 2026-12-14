@@ -34,6 +34,8 @@
 #include "newmenu.h"
 #include "ownrdraw.h"
 #include "playercolors.h"
+#include "preview.h"
+#include "rmgdigest.h"
 #include "rules.h"
 #include "scenario.h"
 #include "sendfile.h"
@@ -1032,8 +1034,8 @@ bool DecodePubGameopt(char * options, char * name)
 		if (stricmp(Session.ScenarioFileName, token) != 0) {
 			same_scenario = false;
 		}
-		strncpy(Session.ScenarioFileName, token, sizeof(Session.ScenarioFileName));
-		strcpy(Scen->ScenarioName, Session.ScenarioFileName);
+		snprintf(Session.ScenarioFileName, sizeof(Session.ScenarioFileName), "%s", token);
+		snprintf(Scen->ScenarioName, sizeof(Scen->ScenarioName), "%s", Session.ScenarioFileName);
 	}
 
 	char * digest = strtok(NULL, ":");
@@ -1623,7 +1625,7 @@ void Receive_Random_Map_Preview(void)
 	Session.GAddress = Session.HostAddress;
 	DebugString("Calling Get_File_From_Host to receive the file download\n");
 	char preview_name[256];
-	bool got_file = Get_File_From_Host(preview_name, false);
+	bool got_file = Get_File_From_Host(preview_name, sizeof(preview_name), false);
 	if (!got_file) {
 		DebugString("got_file is false. Download failed\n");
 		Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
@@ -1804,62 +1806,45 @@ void Send_Preview_To_Guests(void)
 /// <summary>
 /// Fetches a digest string for the current random map seed.
 /// A generated map has no file to checksum, so this routine builds the identity string that
-/// stands in for one. It is what lets the multiplayer scenario checks tell one generated map
+/// stands in for one: a 64-bit hash of every setting that changes the map or its preview
+/// (rmgdigest.h). It is what lets the multiplayer scenario checks tell one generated map
 /// from another. The map description is deliberately left out -- renaming a map does not
 /// make it a different map.
 /// </summary>
-/// <returns>Returns with the digest string for the map.</returns>
-/// <remarks>The digest is allocated by this routine. The caller must delete it.</remarks>
-char * CalcRandomMapDigest(void)
+/// <param name="cache_name">Also hash the preview cache version, for the map's rmcache entry.</param>
+/// <returns>Returns with the digest string for the map, sixteen hex digits.</returns>
+/// <remarks>The digest is allocated by this routine. The caller must delete [] it.</remarks>
+char * CalcRandomMapDigest(bool cache_name)
 {
-	unsigned char * data;
-	char description[sizeof(RandomMapGen.SeedData.MapDescription)];
-	char * digest;
-	int size;
-	unsigned char *bytes;
-	unsigned int val;
-	unsigned int hibit;
-	unsigned int checksum = 0;
+	MapSeedClass const & seed = RandomMapGen.SeedData;
+	RMGDigest::Settings settings;
+	settings.Biome = seed.Biome;
+	settings.Hills = seed.Hills;
+	settings.Time = seed.Time;
+	settings.WaterAmount = seed.WaterAmount;
+	settings.NumPlayers = seed.NumPlayers;
+	settings.Tiberium = seed.Tiberium;
+	settings.TiberiumLayout = seed.TiberiumLayout;
+	settings.Vegetation = seed.Vegetation;
+	settings.Cities = seed.Cities;
+	settings.Width = seed.Width;
+	settings.Height = seed.Height;
+	settings.Accessibility = seed.Accessibility;
+	settings.Cliffs = seed.Cliffs;
+	settings.Seed = seed.Seed;
+	settings.TiberiumWildlife = seed.TiberiumWildlife;
+	settings.VeinholeMonsters = seed.VeinholeMonsters;
+	settings.TechStructures = seed.TechStructures;
+	settings.Symmetry = seed.Symmetry;
+	settings.UseTechStructures = seed.UseTechStructures;
+	settings.UseIonStorms = seed.UseIonStorms;
+	settings.UseBlueTiberium = seed.UseBlueTiberium;
+	settings.UseTransitions = seed.UseTransitions;
+	settings.IonApplied = RMG_Ion_Storms_Applied(seed);
+	settings.CacheVersion = cache_name ? MapPreviewClass::Cache_Version() : -1;
 
-	memcpy(description, RandomMapGen.SeedData.MapDescription, sizeof(description));
-
-	/// Hash all of SeedData from Biome up to (but not including) UseTransitions.
-	static_assert(
-		offsetof(MapSeedClass, UseTransitions) == offsetof(MapSeedClass, Biome) + 18 * sizeof(int) + sizeof(RandomMapGen.SeedData.MapDescription) + 3 * sizeof(bool),
-		"CalcRandomMapDigest expects packed SeedData fields from Biome to UseTransitions with no padding");
-	static_assert(offsetof(MapSeedClass, Symmetry) >= offsetof(MapSeedClass, Biome)
-		&& offsetof(MapSeedClass, Symmetry) < offsetof(MapSeedClass, UseTransitions),
-		"CalcRandomMapDigest must cover MapSeedClass::Symmetry");
-	data = (unsigned char *)&RandomMapGen.SeedData.Biome;
-	size = (int)(offsetof(MapSeedClass, UseTransitions) - offsetof(MapSeedClass, Biome));
-	memset(RandomMapGen.SeedData.MapDescription, '\0', sizeof(description));
-
-	while (size > 0) {
-		hibit = checksum >> 31;
-		if (size >= 4) {
-			val = (*(unsigned int *)data);
-			checksum <<= 1;
-			checksum += val;
-			checksum += hibit;
-			data += sizeof(unsigned int);
-			size -= sizeof(unsigned int);
-		} else {
-			val = 0;
-			bytes = data;
-			while (size) {
-				val <<= 8;
-				val |= (*bytes++);
-				size--;
-			}
-			checksum <<= 1;
-			checksum += val;
-			checksum += hibit;
-		}
-	}
-
-	digest = new char[12];
-	sprintf(digest, "%08X", checksum);
-	memcpy(RandomMapGen.SeedData.MapDescription, description, sizeof(description));
+	char * digest = new char[24];
+	RMGDigest::Format(RMGDigest::Hash(settings), digest, 24);
 	return(digest);
 }
 
@@ -1901,14 +1886,16 @@ int CreateRandomMap(void)
 		}
 	}
 
+	// The entry is named by the digest of the map just built, not of the first map it was made for.
+	char * digest = CalcRandomMapDigest();
 	if (!found) {
-		char * digest = CalcRandomMapDigest();
 		MultiMission * scenario = new MultiMission(RANDOM_MAP_FILE_NAME, RandomMapGen.SeedData.MapDescription, digest);
 		Session.Scenarios.Add(scenario);
-		delete digest;
 	} else {
 		Session.Scenarios[index]->Set_Description(RandomMapGen.SeedData.MapDescription);
+		Session.Scenarios[index]->Set_Digest(digest);
 	}
+	delete [] digest;
 
 	return(index);
 }

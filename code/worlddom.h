@@ -11,6 +11,7 @@
 
 #include "vox.hh"
 #include "wdtnet.h"
+#include "wdttour.h"
 
 enum {
 	WDT_OUTCOME_NONE = 0,
@@ -56,10 +57,8 @@ struct WDTTerritoryRulesView
 WDTTerritoryRulesView WDT_Territory_Rules(int index);
 bool WDT_Read_Progress(char const * handle, int & side, int & map_id, int & gdi, int & nod, int & contested);
 
-#define WDT_TOUR_SLICE 30
-#define WDT_TOUR_SLOTS (WDT_TOUR_SLICE * 2)
-
-// One territory of the tour as the tour screen shows it. Index 0 to 29 is North America, 30 to 59 Europe.
+// One territory of the tour as the tour screen shows it. Index 0 to 29 is North America, 30 to 59
+// Europe, 60 to 89 East Asia.
 struct WDTTourTerritoryType
 {
 	char Name[40];
@@ -76,7 +75,14 @@ struct WDTTourTerritoryType
 	bool Superweapons;
 	bool IonStorms;
 	bool Capital;
+	char Biome[12];			// WDTRULES.INI Biome= and Time=, for the screen's pills.
+	char Time[12];
+	int AdjacentCount;		// Neighbours (Adjacent=), as indices inside the territory's theatre.
+	unsigned char Adjacent[WDT_RULES_VIEW_MAX_ADJACENT];
 };
+
+// The tour's battle log ([Tour] Log=, holotour.h): "slot.winner.opened...", newest first.
+int const WDT_TOUR_LOG_SIZE = 384;
 
 struct WDTTourType
 {
@@ -85,9 +91,11 @@ struct WDTTourType
 	int Difficulty;			// DiffType.
 	bool SideConfirmed;		// False for a new or imported record until the player confirms the side once.
 	WDTTourTerritoryType Territory[WDT_TOUR_SLOTS];
+	char Log[WDT_TOUR_LOG_SIZE];
 };
 
 bool WDT_Tour_Read(WDTTourType & tour);
+bool WDT_Tour_Read_Handle(char const * handle, WDTTourType & tour);
 void WDT_Tour_Set_Side(int side);
 void WDT_Tour_Set_Difficulty(int difficulty);
 void WDT_Tour_Restart(void);
@@ -103,6 +111,22 @@ void WDT_Tour_Preview_Paths(char (*paths)[WDT_PREVIEW_PATH_SIZE]);
 // the generator settings and the loaded tour rules as they were. Returns false when it has no fixed seed.
 bool WDT_Tour_Render_Preview(int territory, bool (*progress)(void));
 bool WDT_Commit_Territory(int index);
+
+// Bench only ([Benchmark] RMGBenchWDT, spawner.cpp): builds tour territory `territory` (0 to 89) from
+// its fixed seed and settings as WDT_Tour_Deploy does (Do_Random_Map), with the fallback seeds only
+// when `fallback` is set, and leaves the session and generator settings as they were. The map stays in Map.
+struct WDTBenchResult
+{
+	int Seed = 0;		// The territory's fixed seed; 0 when it has none (nothing is built).
+	int Used = 0;		// The seed the map was built from.
+	int Biome = 0;
+	int Width = 0;
+	int Height = 0;
+	int Players = 0;
+	bool Built = false;
+	unsigned long long Checksum = 0;	// RMG_Map_Checksum of the map built.
+};
+WDTBenchResult WDT_Bench_Territory(int territory, bool fallback);
 
 // Records which tour territory, cycle and side the battle being set up for local territory
 // `index` of the continent in play counts for.

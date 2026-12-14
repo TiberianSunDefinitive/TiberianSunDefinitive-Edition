@@ -17,6 +17,7 @@
 #include "audiolog.h"
 
 #include "accessoptions.h"
+#include "announceduckgame.h"
 #include "audio.h"
 #include "missiontrace.h"
 #include "ccfile.h"
@@ -28,6 +29,7 @@
 #include "house.h"
 #include "soundint.h"
 #include "speechcaptions.h"
+#include "speechneutral.h"
 #include "speechqueue.h"
 #include "stimer.h"
 #include "timer.h"
@@ -880,6 +882,7 @@ static MissingVoxType const MissingLines[] = {
 
 
 static SpeechQueueLogic::QueueState SpeakQueueState;
+static SpeechQueueLogic::ReplayState SpeakReplay;
 using SpeechQueueLogic::Is_Extended;
 
 static VoxType CurrentVoice = VOX_NONE;
@@ -971,6 +974,22 @@ static bool Is_Extended_Voice_Present(VoxType voice)
 		found = (Loose_Speech_Path(voice, path, sizeof(path)) != NULL && CCFileClass(path).Is_Available()) ? 1 : -1;
 	}
 	return(found > 0);
+}
+
+
+/// <summary>
+/// Fetches the neutral recording that replaces the stock line in the mounted voice (speechneutral.h).
+/// </summary>
+/// <returns>Returns with the path, or NULL when the stock line plays.</returns>
+static char const * Neutral_Speech_Path(VoxType voice, char * path, size_t size)
+{
+	char const * name = SpeechNeutralLogic::Name_For(voice, LooseVoiceCabal);
+	if (name == NULL) {
+		return(NULL);
+	}
+	std::snprintf(path, size, "Speech\\%s\\%s.wav", LooseVoiceCabal ? "CABAL" : "EVA", name);
+	bool const present = Options.IsExtendedAnnouncer && CCFileClass(path).Is_Available();
+	return(SpeechNeutralLogic::Use_Neutral(voice, LooseVoiceCabal, Options.IsExtendedAnnouncer, present) ? path : NULL);
 }
 
 
@@ -1103,7 +1122,6 @@ VoxType Restored_Voice_Or(VoxType voice, VoxType fallback)
  * over the defeat lines and is never saved, so a reloaded match speaks the defeat lines.
  */
 static std::vector<bool> ResignedHouses;
-static std::vector<std::string> CustomSpeechQueue;
 
 
 void Speech_Note_Resign(HouseClass const * house)
@@ -1134,63 +1152,6 @@ bool Speech_Has_Resigned(HouseClass const * house)
 void Speech_Clear_Match(void)
 {
 	ResignedHouses.clear();
-	CustomSpeechQueue.clear();
-}
-
-
-/// <summary>
-/// Announces that a numbered human player (1..8) was defeated or resigned using the matching
-/// original stock line (00-I268..00-I282 for players 1..8 defeated; 00-I252..00-I266 resigned).
-/// Never falls back to "Player 1" for other slots or AI opponents.
-/// </summary>
-void Speak_Player_Out(int player_number, bool resigned)
-{
-	if (player_number < 1 || player_number > 8) {
-		return;
-	}
-	if (player_number == 1) {
-		VoxType const fell = resigned ? Restored_Voice_Or(VOX_PLAYER_HAS_RESIGNED, VOX_PLAYER_WAS_DEFEATED) : VOX_PLAYER_WAS_DEFEATED;
-		Speak(fell);
-		return;
-	}
-	if (Debug_Quiet || !SpeechEnabled) {
-		return;
-	}
-	bool const use_resign = resigned && Options.IsExtendedAnnouncer && Rulesets::Is_Definitive();
-	int const code = (use_resign ? 252 : 268) + (player_number - 1) * 2;
-	char stem[16];
-	snprintf(stem, sizeof(stem), "00-I%03d", code);
-	char wav[MAX_PATH];
-	char aud[MAX_PATH];
-	_makepath(wav, NULL, NULL, stem, ".WAV");
-	_makepath(aud, NULL, NULL, stem, ".AUD");
-	if (!CCFileClass(wav).Is_Available() && !CCFileClass(aud).Is_Available()) {
-		if (use_resign) {
-			snprintf(stem, sizeof(stem), "00-I%03d", 268 + (player_number - 1) * 2);
-			_makepath(wav, NULL, NULL, stem, ".WAV");
-			_makepath(aud, NULL, NULL, stem, ".AUD");
-			if (!CCFileClass(wav).Is_Available() && !CCFileClass(aud).Is_Available()) {
-				return;
-			}
-		} else {
-			return;
-		}
-	}
-	if (SpeechVolume <= 0 || !Audio_Available()) {
-		if (AccessOptions.AnnouncerCaptions) {
-			Speech_Caption_Post(stem, LooseVoiceCabal);
-		}
-		return;
-	}
-	if (CustomSpeechQueue.size() < 8) {
-		for (std::string const & queued : CustomSpeechQueue) {
-			if (queued == stem) {
-				return;
-			}
-		}
-		CustomSpeechQueue.push_back(stem);
-		Speak_AI();
-	}
 }
 
 #ifdef _DEBUG
@@ -1303,6 +1264,12 @@ bool Is_Original_Voice_Present(VoxType voice)
 void Speak(VoxType voice, bool now)
 {
 	MissionTrace::Log("speak %s (volume %d, audio %d, EVA lines %s)", voice >= VOX_FIRST && voice < VOX_COUNT ? Speech[voice] : "none", SpeechVolume, (int)Audio_Available(), SpeechEnabled ? "on" : "muted by DISABLE_SPEECH");
+	if (MissionTrace::Is_On()) {
+		char neutral[MAX_PATH];
+		if (Neutral_Speech_Path(voice, neutral, sizeof(neutral)) != NULL) {
+			MissionTrace::Log("speak %s recording %s", Speech[voice], neutral);
+		}
+	}
 	if (voice == VOX_NEW_CONSTRUCT && NewConstructCooldown > 0) {
 		return;
 	}
@@ -1373,10 +1340,11 @@ void Speak_AI(void)
 {
 	if (Debug_Quiet || !Audio_Available()) return;
 
-	if ((CurrentVoice != VOX_NONE || !SpeakQueueState.Empty() || !CustomSpeechQueue.empty()) && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]) && SpeakTimer == 0) {
+	if ((CurrentVoice != VOX_NONE || !SpeakQueueState.Empty()) && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]) && SpeakTimer == 0) {
 		CurrentVoice = VOX_NONE;
 		if (!SpeakQueueState.Empty()) {
 			VoxType const next = SpeakQueueState.Pop();
+			bool const replay = SpeakReplay.Started(next);
 
 			/*
 			**	Try to find a previously loaded copy of the EVA speech in one of the
@@ -1401,7 +1369,8 @@ void Speak_AI(void)
 				char name[MAX_PATH];
 
 				_makepath(name, NULL, NULL, Speech[next], ".WAV");
-				if (Read_WAV_Into_Slot(name, SpeechBufferIndex)) {
+				char neutral[MAX_PATH];
+				if ((Neutral_Speech_Path(next, neutral, sizeof(neutral)) != NULL && Read_WAV_Into_Slot(neutral, SpeechBufferIndex)) || Read_WAV_Into_Slot(name, SpeechBufferIndex)) {
 					speech = SpeechBuffer[SpeechBufferIndex];
 					SpeechRecord[SpeechBufferIndex] = next;
 				} else {
@@ -1423,31 +1392,10 @@ void Speak_AI(void)
 				MissionTrace::Log("speech %s has no recording to play", Speech[next]);
 			}
 			if (speech != NULL) {
-				MissionTrace::Log("speech %s starts", Speech[next]);
-				Audio.Play_Sample(speech, 255, SpeechVolume);
+				MissionTrace::Log(replay ? "speech %s starts again (losing the focus cut it off)" : "speech %s starts", Speech[next]);
+				Announce_Duck_Line(speech, Audio.Play_Sample(speech, 255, SpeechVolume));
 				CurrentVoice = next;
 				Caption_Voice(next);
-			}
-		} else if (!CustomSpeechQueue.empty()) {
-			std::string const stem = CustomSpeechQueue.front();
-			CustomSpeechQueue.erase(CustomSpeechQueue.begin());
-			SpeechBufferIndex = (SpeechBufferIndex + 1) % ARRAY_SIZE(SpeechRecord);
-			SpeechRecord[SpeechBufferIndex] = VOX_NONE;
-			char name[MAX_PATH];
-			void const * speech = NULL;
-			_makepath(name, NULL, NULL, stem.c_str(), ".WAV");
-			if (Read_WAV_Into_Slot(name, SpeechBufferIndex)) {
-				speech = SpeechBuffer[SpeechBufferIndex];
-			} else {
-				_makepath(name, NULL, NULL, stem.c_str(), ".AUD");
-				if (Read_AUD_Into_Slot(name, SpeechBufferIndex)) {
-					speech = SpeechBuffer[SpeechBufferIndex];
-				}
-			}
-			if (speech != NULL) {
-				MissionTrace::Log("speech %s starts", stem.c_str());
-				Audio.Play_Sample(speech, 255, SpeechVolume);
-				Speech_Caption_Post(stem.c_str(), LooseVoiceCabal);
 			}
 		}
 	}
@@ -1477,6 +1425,7 @@ void Speak_AI(void)
 void Stop_Speaking(void)
 {
 	SpeakQueueState.Clear();
+	SpeakReplay.Clear();
 	CurrentVoice = VOX_NONE;
 	PendingNewConstruct = false;
 	NewConstructCooldown = 0;
@@ -1507,6 +1456,41 @@ bool Is_Speaking(void)
 		return(true);
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// Whether a line waits in the queue to be spoken after the one playing now.
+/// </summary>
+bool Is_Speech_Queued(void)
+{
+	return(!SpeakQueueState.Empty());
+}
+
+
+/// <summary>
+/// The game loses the focus and every sample is about to stop. Remembers the line being spoken,
+/// unless its voice has already been heard to the end, so it can be spoken again on return.
+/// </summary>
+void Speech_Focus_Lost(void)
+{
+	bool const playing = !Debug_Quiet && Audio_Available() && CurrentVoice != VOX_NONE && Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]);
+	SpeakReplay.Focus_Lost(playing ? CurrentVoice : VOX_NONE, playing && Announce_Duck_Line_Voice_Over(), ScenarioActive);
+}
+
+
+/// <summary>
+/// The focus is back. A line the loss cut off is spoken again from its start, ahead of the queue
+/// and without the lead-in, unless the match it was cut in has ended meanwhile.
+/// </summary>
+void Speech_Focus_Restored(void)
+{
+	VoxType const voice = SpeakReplay.Focus_Restored(ScenarioActive);
+	if (voice == VOX_NONE) return;
+	if (SpeakQueueState.Push_Front(voice)) {
+		MissionTrace::Log("speech %s cut off by losing the focus; spoken again", Speech[voice]);
+		SpeakTimer = 0;
+	}
 }
 
 
@@ -1564,6 +1548,10 @@ void Speech_Log_Requests(void)
 		}
 	}
 	for (MissingVoxType const & line : MissingLines) {
+		std::snprintf(path, sizeof(path), "Speech\\%s\\%s.wav", line.Cabal ? "CABAL" : "EVA", line.Name);
+		Audio_Log_Request("speech", path);
+	}
+	for (SpeechNeutralLogic::NeutralLine const & line : SpeechNeutralLogic::LINES) {
 		std::snprintf(path, sizeof(path), "Speech\\%s\\%s.wav", line.Cabal ? "CABAL" : "EVA", line.Name);
 		Audio_Log_Request("speech", path);
 	}

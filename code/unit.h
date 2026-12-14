@@ -142,6 +142,10 @@ class UnitClass : public FootClass
 		 */
 		HousesType CommandeeredFrom;
 
+		// Game frame on which this vehicle was sent to the busy depot it waits for (NearbyObject); orders the
+		// waiting line (DepotWait::Ahead). Meaningless while NearbyObject is not a depot.
+		int DepotLineFrame;
+
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
 		*/
@@ -184,9 +188,11 @@ class UnitClass : public FootClass
 		bool Harvester_No_Route(Cell const & cell);
 
 		// Definitive waiting line at a service depot (depotwait.h): the cell this vehicle waits at, or CELL_NONE to
-		// use the nearby cell; and whether it is first in the line now.
+		// use the nearby cell; whether it is first in the line now; and whether an order onto the depot, busy with
+		// another object, sends it into the line.
 		Cell Depot_Wait_Cell(BuildingClass const * depot);
 		bool Depot_Has_Turn(BuildingClass const * depot) const;
+		bool Depot_Can_Join_Line(BuildingClass const * depot) const;
 
 		void APC_Close_Door(void);
 		void APC_Open_Door(void);

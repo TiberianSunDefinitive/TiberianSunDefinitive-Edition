@@ -49,7 +49,8 @@ struct HordeStatusType
 	int Cap;				// The last level; 0 in Endless.
 	int EnemiesLeft;		// Living horde soldiers plus those still to enter.
 	int Inbound;			// Of those, still to enter.
-	int SecondsToNext;		// Until the next level starts; -1 while a level runs or after the end.
+	int SecondsToNext;		// Until the next level starts; -1 while a level runs (except in continuous play) or after the end.
+	bool Continuous;		// Levels start on a clock and overlap (HORDE.INI Continuous=yes).
 	int Ready;				// In a rest: human players who pressed Send Now.
 	int ReadyOf;			// In a rest: human players still in.
 	bool LocalReady;		// In a rest: the local player pressed Send Now.
@@ -89,6 +90,9 @@ namespace Horde
 
 	/// Is this the horde's house in a match of the mode?
 	bool Is_Horde(HouseClass const * house);
+
+	/// A match of the mode played Versus (the lobby's teams fight each other as well); kept in saves.
+	bool Is_Versus(void);
 
 	/// Makes the horde's house and, in co-op, allies every seat with every other seat. Call from
 	/// Assign_Houses once the seats' houses exist and before Neutral and Special. Returns true in

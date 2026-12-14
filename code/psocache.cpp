@@ -120,6 +120,75 @@ std::string Format_Blob_Filename(uint64_t id)
 	return(std::string(buf));
 }
 
+bool Is_Hex_Run(char const * text, size_t count)
+{
+	for (size_t i = 0; i < count; ++i) {
+		char const ch = text[i];
+		if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+// A file this cache writes: "<16 hex>.bin", or "<16 hex>.<n>.tmp" left by an interrupted write.
+bool Is_Cache_File_Name(char const * name)
+{
+	size_t const len = std::strlen(name);
+	if (len < 20 || !Is_Hex_Run(name, 16) || name[16] != '.') {
+		return(false);
+	}
+	if (len == 20 && _stricmp(name + 16, ".bin") == 0) {
+		return(true);
+	}
+	return(len > 21 && _stricmp(name + len - 4, ".tmp") == 0);
+}
+
+// Deletes the cache files of the scope folders under root other than 'keep' and the 'keep_others'
+// most recently written ones, then the folders themselves when nothing else is left in them.
+void Prune_Other_Scopes(std::string const & root, std::string const & keep, uint32_t keep_others)
+{
+	struct Scope
+	{
+		std::string Name;
+		uint64_t Written;
+	};
+	std::vector<Scope> others;
+	WIN32_FIND_DATAA fd = {};
+	HANDLE find = FindFirstFileA((root + "\\*").c_str(), &fd);
+	if (find == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	do {
+		if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+			continue;
+		}
+		if (std::strcmp(fd.cFileName, ".") == 0 || std::strcmp(fd.cFileName, "..") == 0 || _stricmp(fd.cFileName, keep.c_str()) == 0) {
+			continue;
+		}
+		uint64_t const written = (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+		others.push_back(Scope{fd.cFileName, written});
+	} while (FindNextFileA(find, &fd));
+	FindClose(find);
+
+	std::sort(others.begin(), others.end(), [](Scope const & a, Scope const & b) {
+		return(a.Written != b.Written ? a.Written > b.Written : a.Name < b.Name);
+	});
+	for (size_t i = keep_others; i < others.size(); ++i) {
+		std::string const dir = root + "\\" + others[i].Name;
+		HANDLE files = FindFirstFileA((dir + "\\*").c_str(), &fd);
+		if (files != INVALID_HANDLE_VALUE) {
+			do {
+				if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && Is_Cache_File_Name(fd.cFileName)) {
+					DeleteFileA((dir + "\\" + fd.cFileName).c_str());
+				}
+			} while (FindNextFileA(files, &fd));
+			FindClose(files);
+		}
+		RemoveDirectoryA(dir.c_str());
+	}
+}
+
 bool Read_Exact(HANDLE file, void * dst, DWORD bytes)
 {
 	uint8_t * out = static_cast<uint8_t *>(dst);
@@ -201,7 +270,9 @@ bool PsoDiskCache::Initialize(
 
 	MaxEntries = max_entries;
 	MaxBytes = max_bytes;
-	CacheDir = trimmed_root + "\\" + Sanitize_Scope_Key(scope_key);
+	std::string const scope_dir = Sanitize_Scope_Key(scope_key);
+	CacheDir = trimmed_root + "\\" + scope_dir;
+	Prune_Other_Scopes(trimmed_root, scope_dir, KEPT_OTHER_SCOPES);
 
 	if (Directory_Exists(CacheDir)) {
 		DirCreated = true;

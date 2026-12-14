@@ -59,12 +59,19 @@
 
 #include "always.h"
 
+#include "aichatterctl.h"
+
 #include "frameprof.h"
 #include "spawner.h"
+#include "aidefend.h"
 #include "ailog.h"
+#include "aiprofilectl.h"
 #include "aipersonality.h"
+#include "aifix.h"
+#include "aiseat.h"
 #include "extrastarts.h"
 #include "shrinkzone.h"
+#include "aimemory.h"
 #include "aivision.h"
 #include "viewdiag.h"
 #include "gamemode.h"
@@ -90,6 +97,7 @@
 #include "addon.h"
 #include "fsmapsel.h"
 #include "aircraft.h"
+#include "airctype.h"
 #include "ambience.h"
 #include "aitrig.h"
 #include "anim.h"
@@ -107,6 +115,8 @@
 #include "wallsight.h"
 #include "simcache.h"
 #include "collapsefx.h"
+#include "structfx.h"
+#include "hitsparks.h"
 #include "shaderfx.h"
 #include "spritefx.h"
 #include "ordermode.h"
@@ -219,6 +229,7 @@
 #include "audiolog.h"
 #include "unittype.h"
 #include "vein.h"
+#include "veteranlogic.h"
 #include "vox.h"
 #include "wave.h"
 #include "waypoint.h"
@@ -250,6 +261,7 @@ bool Start_Scenario_Went_Back(void)
 static void Assign_Start_Positions(bool official);
 static void Read_Spawn_Houses(CCINIClass const & ini);
 static void Create_Units(bool official);
+static void Fold_Rank_Bonuses(void);
 static void Offer_Sight_Discoveries(void);
 static Cell const Clip_Scatter(Cell const & cell, int maxdist);
 static Cell const Clip_Move(Cell const & cell, FacingType facing, int dist);
@@ -487,14 +499,19 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	}
 
 	if (!Read_Scenario(name)) {
+		AIProfileControl::Disarm_Skirmish_Setup();
 		Shell_Load_Screen_End();
 		return(false);
 	}
+	AIProfileControl::Match_Start(name);
+	AIChatterControl::Reset();
 	AI_Log_Match_Start();
 
-	// A mission replayed from the campaign page is a one-off: winning it ends back at the
-	// menus instead of leading on, so the campaign's own progress is left alone. The flag is
-	// saved with the game, which keeps a replay a replay across a save and a load.
+	// A mission started from the campaign page that the campaign map has no place for is a
+	// one-off: winning it ends back at the menus instead of leading on, so the campaign's own
+	// progress is left alone. Any other mission started there is the campaign itself and leads
+	// on (shellmissions.cpp Start_Row). The flag is saved with the game, which keeps a one-off a
+	// one-off across a save and a load.
 	if (Session.Type == GAME_NORMAL && campaign != CAMPAIGN_NONE && Mission_Replay_Active()) {
 		Scen->IsOneTimeOnly = true;
 	}
@@ -605,6 +622,7 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 
 	Scen->ElapsedTimer.Start();
 	SaveManager.Autosave.Schedule(Frame);
+	SaveManager.Quick_Save_Begin_Match();
 
 	if (Session.Type == GAME_NORMAL) {
 		/*
@@ -926,8 +944,12 @@ bool Read_Scenario(char const * fname)
 
 	if (Scen->IsRandom) {
 		if (RandomMapGen.SeedData.Load(name)) {
-			RandomMapGen.Generate_Random_Map(false, NULL);
-			Multiplayer_Last_Minute_Fixups();
+			// Every player builds the same map from the file, so a map without all its starts stops every player alike.
+			if (RandomMapGen.Generate_Random_Map(false, NULL)) {
+				Multiplayer_Last_Minute_Fixups();
+			} else {
+				state = ScenarioState::NotRead;
+			}
 		} else {
 			state = ScenarioState::NotRead;
 		}
@@ -1306,6 +1328,8 @@ void Clear_Scenario(void)
 	PavePlan::Clear();	// And a pavement drag in progress (paveplan.h).
 	WallRise::Clear();	// And the walls drawn rising (wallrise.h).
 	CollapseFX::Clear();	// And the structures drawn collapsing (collapsefx.h).
+	StructFX::Clear();	// And the upgrades drawn settling (structfx.h).
+	HitSparks::Clear();	// And the impact sparks in flight (hitsparks.h).
 	ShaderFX::Crate_Clear();	// And map crate appear/disappear/capture visual events.
 	SpriteFx_Crate_Clear();
 	CommandStats::Clear();	// And every house's command counts (cmdstats.h).
@@ -1315,11 +1339,14 @@ void Clear_Scenario(void)
 	Cheats::Reset();	// And the cheats, with whether the match was unrated (cheats.h).
 	UnitChatter::Reset();	// And unit voice lines and what they remember, keyed by object ID (unitchatter.h).
 	Audio_Log_All();	// A test run that asked for it records the sound files the game would ask for (audiolog.h).
-	AIVision::Reset();	// And the ground the computers have scouted, which is not saved: a load must not inherit another match's (aivision.h).
+	AIDefend::Reset();	// And the computers' base defence incidents (aidefend.h).
+	AIVision::Reset();	// And the ground the computers have scouted: a load must not inherit another match's (aivision.h).
+	AIMemory::Reset();	// And every record of the computers' memory, the later records too; a load reads it back afterwards (aimemory.h).
 	WallSight::Reset();
 	SimCache::Reset_All();
 	Search.Invalidate_Walk_Memo();
 	Observer_Zoom_Reset();	// And the camera zoom, which starts each match and each load afresh (observerzoom.h).
+	Gpu_Alpha_Light_Clear();	// And the alpha images' lights, whose art the side mixes loaded next may replace (tactical.cpp).
 
 	int index;
 
@@ -2288,7 +2315,6 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 		Special.IsShroud = true;
 	} else {
 		GameModes::Apply_Forced(Session.Options);
-		GameModes::Apply_World(Scen->Special);
 
 		// A squad match fixes its alliances itself, before the scenario is read.
 		if (Session.Type != GAME_INTERNET) {
@@ -2410,6 +2436,7 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	DebugString("Calling Rule->Addition() with scenario overrides\n");
 	Rule->Addition(ini);
 	Rule->Mirror_Split_Bans(ini);
+	Fold_Rank_Bonuses();
 	FrameProf::Load_Mark("rules_and_overrides");
 	DebugString("Finished Rule->Addition() with scenario overrides\n");
 	Session.Update_Progress(45);
@@ -2519,6 +2546,12 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 		AITriggerTypeClass::Read_All(Rulesets::Firestorm_AI_Rules(), SCOPE_GLOBAL);
 	}
 	AITriggerTypeClass::Read_All(ini, SCOPE_LOCAL);
+
+	// The trigger types outlive a match; a skirmish or network match starts with no track record. The old match's
+	// teams were deleted by Clear_Scenario above, so their credit is already given.
+	if (Session.Type != GAME_NORMAL) {
+		AI_Log(NULL, "TRIGRESET triggers=%d", AITriggerTypeClass::Reset_Counts());
+	}
 	FrameProf::Load_Mark("houses_teams_scripts_triggers");
 
 	Session.Update_Progress(60);
@@ -2677,6 +2710,9 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 		}
 	}
 
+	// A campaign mission's own INI or Just4Fun's may have named ability lists again.
+	Fold_Rank_Bonuses();
+
 	Session.Update_Progress(82);
 	Call_Back();
 
@@ -2717,7 +2753,6 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	if (Session.Type != GAME_NORMAL) {
 		Scen->Special = Special;
 		IonStormClass::Weather_Lobby_Ion_Storms(Scen->Special, ini);
-		GameModes::Apply_World(Scen->Special);
 	}
 
 	/*
@@ -3011,6 +3046,12 @@ void Assign_Houses(void)
 		if (player->Player.IsObserver) {
 			housep->IsObserver = true;
 			housep->IsDefeated = true;
+			int const grey = Fetch_Scheme_Index_By_Name("LightGrey", NUM_INTENSITY_LEVELS);
+			if (grey >= 0) {
+				housep->Scheme = grey;
+			}
+			housep->RemapColorRGB = RGBClass(167, 172, 179);
+			housep->Initialize_Radar_Color();
 		}
 
 		//.....................................................................
@@ -3103,6 +3144,7 @@ void Assign_Houses(void)
 		}
 
 		housep->Personality = AIPersonality::Resolve(seat != NULL ? seat->Player.Personality : (int)AIP_DEFAULT, Session.Options.AIStyle);
+		housep->AISeat = AIFix::Initial_Seat(seat != NULL ? Spawner_AI_Seat(seat) : AISeat::FORCE_NONE);
 
 		DiffType difficulty = Scen->CDifficulty;
 		if (Session.Players.Count() > 1 && Rule->IsCompEasyBonus && difficulty > DIFF_EASY) {
@@ -3844,6 +3886,64 @@ static inline bool Shared_Side_Roster(void) { return(Rulesets::Is_Definitive());
 
 
 /// <summary>
+/// Adds the rules' rank bonuses to the ability lists of every type that can earn a rank, by its
+/// class (infantry, vehicle, aircraft, building) or by its own VeteranBonuses= and EliteBonuses=.
+/// Runs once all rules, the mode's overlay and the map's overrides are read, before any object is
+/// made, and again after a campaign mission's late INI; a second run changes nothing. With the
+/// rules' RankBonuses=no or the mode's (Horde Defence) it does nothing, so the types keep their
+/// own lists. The Armory ladder follows the same switch (VeteranLogic::Granted_Cap): on, the
+/// rules' RankBonusesGrantedVeterancyCap; off, GrantedVeterancyCap as read. Never run on loading a
+/// save, which carries the lists and the cap it was played with.
+/// </summary>
+static void Fold_Rank_Bonuses(void)
+{
+	bool const enabled = VeteranLogic::Bonuses_On(Rule->RankBonuses, GameModes::Active().RankBonuses);
+	Rule->GrantedVeterancyCap = VeteranLogic::Granted_Cap(enabled, Rule->GrantedVeterancyCap, Rule->RankBonusesGrantedVeterancyCap);
+	auto fold = [enabled](TechnoTypeClass & type, RankBonusClassType rank_class) {
+		VeteranLogic::Fold_Bonuses(enabled, type.IsTrainable, type.VeteranAbilities, type.EliteAbilities,
+			VeteranLogic::Bonus_List(type.IsVeteranBonusesSet, type.VeteranBonuses, Rule->VeteranBonuses[rank_class]),
+			VeteranLogic::Bonus_List(type.IsEliteBonusesSet, type.EliteBonuses, Rule->EliteBonuses[rank_class]));
+	};
+	if (!enabled) {
+		return;
+	}
+	for (int index = 0; index < InfantryTypes.Count(); index++) {
+		fold(*InfantryTypes[index], RANK_BONUS_INFANTRY);
+	}
+	for (int index = 0; index < UnitTypes.Count(); index++) {
+		fold(*UnitTypes[index], RANK_BONUS_VEHICLE);
+	}
+	for (int index = 0; index < AircraftTypes.Count(); index++) {
+		fold(*AircraftTypes[index], RANK_BONUS_AIRCRAFT);
+	}
+	for (int index = 0; index < BuildingTypes.Count(); index++) {
+		fold(*BuildingTypes[index], RANK_BONUS_BUILDING);
+	}
+}
+
+
+/// <summary>
+/// Gives a starting army unit its rank (veteranlogic.h Start_Rank): elite where the map asks for
+/// [SpecialFlags] InitialVeteran=yes, veteran in a mode with a veteran start (Meat Grinder), else
+/// rookie. The flag is the map's own as read by Scen->Read_INI; a random map writes no such key, so
+/// there it is the session's Special flag, which is off.
+/// </summary>
+static void Start_Army_Rank(TechnoClass * tobj)
+{
+	switch (VeteranLogic::Start_Rank(GameModes::Active().VeteranStart, Scen->Special.IsInitialVeteran)) {
+		case VeteranLogic::RANK_ELITE:
+			tobj->Veterancy.Set_Elite(true);
+			break;
+		case VeteranLogic::RANK_VETERAN:
+			tobj->Veterancy.Set_Veteran(true);
+			break;
+		default:
+			break;
+	}
+}
+
+
+/// <summary>
 /// Places a starting army drawn for this house alone, as the original game does: random unit
 /// types (with replacement) up to two thirds of the value, then random infantry, counting only
 /// what could be placed.
@@ -3882,9 +3982,7 @@ static void Place_Drawn_Army(HouseClass * hptr, DynamicVectorClass<UnitTypeClass
 
 			deployed_value += tech->Raw_Cost();
 
-			if (Scen->Special.IsInitialVeteran) {
-				tobj->Veterancy.Set_Elite(true);
-			}
+			Start_Army_Rank(tobj);
 
 			if (!hptr->Is_Human_Player()) {
 				tobj->Set_Mission(MISSION_GUARD_AREA);
@@ -4207,9 +4305,7 @@ static void Create_Units(bool official)
 					} else {
 						DebugString("House %s deployed object %s\n", (char const *)hptr->Class->IniName, (char const *)tech->IniName);
 
-						if (Scen->Special.IsInitialVeteran) {
-							tobj->Veterancy.Set_Elite(true);
-						}
+						Start_Army_Rank(tobj);
 
 						if (!hptr->Is_Human_Player()) {
 							tobj->Set_Mission(MISSION_GUARD_AREA);

@@ -71,6 +71,18 @@ int main(void)
 	Check(Merge_App_Id("77", "", fallback) == "77", "[Discord] AppId alone");
 	Check(Merge_App_Id(fallback, fallback, fallback) == fallback, "both default: the default");
 
+	// The pipe from Game.exe never depends on the bridge (the 26.12.6 regression: an installed bridge closed it).
+	for (int bits = 0; bits < 8; bits++) {
+		PlanType const plan = Decide((bits & 1) != 0, (bits & 2) != 0, false);
+		bool const bridge = (bits & 4) != 0;
+		RoutesType const routes = Presence_Routes(plan, bridge);
+		char what[96];
+		std::snprintf(what, sizeof(what), "routes: status %d invites %d bridge %d", plan.Status, plan.Invites, bridge);
+		Check(routes.Pipe == plan.Status && routes.Bridge == bridge, what);
+	}
+	Check(Presence_Routes(Decide(true, true, false), true).Pipe, "with the bridge installed the pipe still runs");
+	Check(!Presence_Routes(Decide(true, true, true), true).Pipe, "background mode: no pipe even with the bridge");
+
 	PlanType const on = Decide(true, true, false);
 	Check(Launch_Key_Needs_Write(on, "", "\"a.exe\""), "launch key missing is written");
 	Check(Launch_Key_Needs_Write(on, "\"b.exe\"", "\"a.exe\""), "launch key with another path is written");

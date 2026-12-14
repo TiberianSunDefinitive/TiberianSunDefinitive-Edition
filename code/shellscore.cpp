@@ -14,6 +14,7 @@
 #include "_surface.h"
 #include "cheats.h"
 #include "data.h"
+#include "dbgprint.h"
 #include "gamemode.h"
 #include "horde.h"
 #include "globals.h"
@@ -21,6 +22,7 @@
 #include "houstype.h"
 #include "language/language.h"
 #include "matchresult.h"
+#include "menuprobe.h"
 #include "cmdstats.h"
 #include "playstats.h"
 #include "mpscore.h"
@@ -29,10 +31,14 @@
 #include "session.h"
 #include "achievements.h"
 #include "aipersonality.h"
+#include "ailearnctl.h"	// learn-2431
+#include "aiprofilectl.h"	// profile-2440
 #include "computerlevel.h"
 #include "shellachieve.h"
 #include "shelldraw.h"
+#include "shellholo.h"
 #include "shellscreen.h"
+#include "video.h"
 #include "techno.h"
 #include "techtype.h"
 #include "timer.h"
@@ -53,11 +59,12 @@ unsigned const FACTION_NOD = SHELL_RED;
 
 int const SAMPLE_FRAMES = 15;			// How often the forces on the field are counted.
 int const GRAPH_SECONDS = 20;			// How often a point is added to the army value graph.
-int const MOMENTS_MAX = 12;
+int const MOMENTS_MAX = 13;
 int const LEAD_MARGIN_PERCENT = 10;		// How far ahead a contender must get to take the lead from the holder,
 int const LEAD_MARGIN_MIN = 100;		// and by at least this much army value, so near ties never flip it.
 int const KEY_HOSTILE = -2;				// In the campaign, every house not on the player's side counts as one contender.
 int const APM_POINTS_MAX = 90;			// The actions per minute graph averages longer matches down to this many points.
+int const ADAPT_MOMENTS = 2;			// learn-2431: the first adaptations of a "new" computer named as moments, at most this many each.
 
 
 struct MomentType
@@ -79,6 +86,7 @@ struct TrackType
 	long DefeatedFrame = -1;
 	bool LostAny = false;
 	bool LostStructure = false;
+	int Adapted = 0;					// learn-2431: its adaptations named so far.
 };
 
 
@@ -332,6 +340,22 @@ void Shell_Score_Sample(void)
 			track.DefeatedFrame = Frame;
 			Note(seconds, index, House_Name(house) + " is defeated");
 		}
+		// learn-2431: what a "new" computer adapted to within the match (stage 6, ailearnctl.h).
+		// Only while room stays for a defeat line of every house still standing and for "Battle ends" (Note is first come).
+		if (Frame % SAMPLE_FRAMES == 0 && track.Adapted < ADAPT_MOMENTS) {
+			int const adapts = std::min(ADAPT_MOMENTS, AILearnControl::Adapt_Count(house));
+			int standing = 0;
+			for (int other = 0; other < Houses.Count() && other < (int)Match.Houses.size(); other++) {
+				standing += Takes_Part(Houses[other]) && !Match.Houses[other].Defeated ? 1 : 0;
+			}
+			int const reserve = AIProfileControl::Has_Active_Memory() ? 2 : 1;
+			for (; track.Adapted < adapts && (int)Match.Moments.size() + standing + reserve < MOMENTS_MAX; track.Adapted++) {
+				char text[128];
+				if (AILearnControl::Adapt_Text(house, track.Adapted, text, (int)sizeof(text))) {
+					Note(seconds, index, House_Name(house) + " " SHELL_EN_DASH " " + Shell_From_Ansi(text));
+				}
+			}
+		}
 	}
 
 	if (GameModes::Is_Hill_Active()) {
@@ -466,6 +490,9 @@ class ScoreScreenClass : public ShellScreenClass
 	public:
 		ScoreScreenClass(bool won);
 
+		// Bench only (Menuprobe ScoreShot): writes both pages, fully grown, as BMPs into the folder.
+		void Shoot(char const * folder);
+
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
 		virtual int Click(int id, int, int) override;
@@ -473,6 +500,10 @@ class ScoreScreenClass : public ShellScreenClass
 		virtual bool Tick(DWORD now) override;
 		virtual int Abandoned(void) override {return(0);}
 		virtual bool Header_Nod(void) const override {return(!Sides.empty() && Sides[Lead_Side()].Faction == "NOD");}
+		// On the holotable the card wears the scheme of the side its header names.
+		virtual bool Holo_Page_Nod(void) const override {return(Header_Nod());}
+		// Test only (HoloShotSet=s3001w/s3001l): stills of both pages once they have grown in, then the card closes.
+		virtual int Poll(void) override;
 
 	private:
 		int Lead_Side(void) const;
@@ -499,6 +530,7 @@ class ScoreScreenClass : public ShellScreenClass
 		std::vector<RowType> const * Shown;			// The rows the table on the page being drawn shows.
 		bool Statistics;							// The statistics page is up rather than the summary.
 		DWORD Opened;
+		DWORD Seen = 0;								// The clock of the last Tick (test-only Poll reads it, no clock read of its own).
 };
 
 
@@ -560,7 +592,8 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 		side.DefeatedFrame = (index < (int)Match.Houses.size()) ? Match.Houses[index].DefeatedFrame : -1;
 		side.Tag = Computer_Tag(house);
 		side.Detail = (side.Tag.empty() ? std::string(house->IsHuman ? "HUMAN" : "COMPUTER") : side.Tag) + " " SHELL_DOT " " + (side.Winner ? "WINNER" : "DEFEATED");
-		bool nod = house->Class->Side == SIDE_NOD;
+		// [Nod] in RULES.INI carries Side=GDI, so a skirmish or multiplayer Nod seat is known by ActLike or House, as in the HUD.
+		bool nod = house->ActLike == HOUSE_BAD || (house->Class != nullptr && (house->Class->Side == SIDE_NOD || house->Class->House == HOUSE_BAD));
 		side.Faction = nod ? "NOD" : "GDI";
 		side.FactionColor = nod ? FACTION_NOD : FACTION_GDI;
 		side.Color = (house->RemapColorRGB.Get_Red() << 16) | (house->RemapColorRGB.Get_Green() << 8) | house->RemapColorRGB.Get_Blue();
@@ -665,8 +698,63 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 	StatRows = {apm, peak, commands, ubuilt, ulost, ukilled, sbuilt, slost, skilled, harvested, spent, army};
 
 	if (Match.Started) {
+		std::string const & prof_note = AIProfileControl::Last_Score_Note();
+		if (!prof_note.empty() && (int)Match.Moments.size() + 1 < MOMENTS_MAX) {
+			Note(Seconds, PlayerPtr != nullptr ? (int)PlayerPtr->HeapID : -1, Shell_From_Ansi(prof_note.c_str()));
+		}
 		Note(Seconds, -1, "Battle ends " SHELL_EN_DASH " " + Shell_From_Ansi(Result.Headline.c_str()));
 	}
+
+	// The score card takes the menu's new look (queue/w2/wave-3000.md, shellstyle-3001): the holotable is built again
+	// here, after the menu let it go, and let go when the card closes (Shell_Score_Screen).
+	Use_Holotable();
+}
+
+
+// Test only (HoloShotSet=s3001w/s3001l): the summary once it has grown in with its pass time, the statistics page,
+// and the way on under the mouse; then the card closes.
+int ScoreScreenClass::Poll(void)
+{
+	if (Holo_Shot_Score() == 0 || Seen - Opened < 1600 || Seen - Opened > 0x80000000u) return(-1);
+	std::string const name = std::string("s3001_score_") + (Header_Nod() ? "nod_" : "gdi_") + (Won ? "won" : "lost")
+		+ (Sides.size() == 2 ? "_duel" : "_table");
+	Holo_Shot_Page_Still(*this, Holo_Page(), name.c_str());
+	if (Holo_Page()) {
+		double const steady = Holo_Shot_Passes(30);
+		double const drawn = Holo_Shot_Passes(20, true);
+		DebugString("HoloShot: %s pass %.2f ms steady, %.2f ms with the page drawn again (holotable page)\n", name.c_str(), steady, drawn);
+	}
+	Statistics = true;
+	Dirty = true;
+	if (Holo_Page()) {
+		Holo_Shot_Passes(20, true);
+	} else {
+		Redraw();
+	}
+	Holo_Shot_Page_Still(*this, Holo_Page(), (name + "_stats").c_str());
+	Statistics = false;
+	Shot_Hover(1, 0);
+	if (Holo_Page()) {
+		Holo_Shot_Passes(20, true);
+	} else {
+		Redraw();
+	}
+	Holo_Shot_Page_Still(*this, Holo_Page(), (name + "_hover").c_str());
+	DebugString("HoloShot: s3001: score card continues\n");
+	return(0);
+}
+
+
+void ScoreScreenClass::Shoot(char const * folder)
+{
+	Opened -= 5000;
+	for (int page = 0; page < 2; page++) {
+		Statistics = page == 1;
+		char path[MAX_PATH];
+		snprintf(path, sizeof(path), "%s/%s", folder, Statistics ? "SCORE_STATS.BMP" : "SCORE_SUMMARY.BMP");
+		Snapshot(path, 1920, 1080);
+	}
+	Statistics = false;
 }
 
 
@@ -713,6 +801,7 @@ int ScoreScreenClass::Key(int code, int)
 // The bars and the graph grow in over the first second.
 bool ScoreScreenClass::Tick(DWORD now)
 {
+	Seen = now;
 	return(now - Opened < 1200);
 }
 
@@ -766,7 +855,12 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 	unsigned faction = Sides.empty() ? SHELL_WHITE : Sides[Lead_Side()].FactionColor;
 	unsigned block = lit ? faction : SHELL_RULE;
 	unsigned ink = lit ? SHELL_BLACK : SHELL_WHITE;
-	canvas.Fill(x, y, bw, h, block);
+	if (!lit && Holo_Drawing(canvas)) {
+		canvas.Fill(x, y, bw, h, SHELL_PANEL2);
+		canvas.Frame(x, y, bw, h, 2.0f, SHELL_RULE);
+	} else {
+		canvas.Fill(x, y, bw, h, block);
+	}
 	char round[16];
 	snprintf(round, sizeof(round), "RES %02d", Session.CurGame + 1);
 	std::string code = std::string(round) + " " SHELL_DOT " " + Mode;
@@ -782,7 +876,7 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 	std::string verdict = Shell_Upper(Shell_From_Ansi(Result.Headline.c_str()).c_str());
 	if (!Sides.empty() && !Watching && !Won) {
 		float room = bw - 96.0f - canvas.Measure(code.c_str(), SHELL_FONT_MONO, 24.0f, 0.16f);
-		canvas.Text(x + bw - 32.0f, y + 20.0f, Fit(canvas, verdict.c_str(), SHELL_FONT_MONO, 24.0f, room, 0.16f).c_str(), SHELL_FONT_MONO, 24.0f, ink, SHELL_ALIGN_RIGHT, 0.16f);
+		Fit_Line(canvas, x + bw - 32.0f, y + 20.0f, room, verdict.c_str(), SHELL_FONT_MONO, 24.0f, ink, SHELL_ALIGN_RIGHT, 0.16f);
 	} else if (!Sides.empty() && (!Watching || !Result.Winners.empty())) {
 		canvas.Text(x + bw - 32.0f, y + 20.0f, Sides[Lead_Side()].Faction.c_str(), SHELL_FONT_MONO, 24.0f, ink, SHELL_ALIGN_RIGHT, 0.16f);
 	}
@@ -795,7 +889,7 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 		while (size > 36.0f && canvas.Measure(verdict.c_str(), SHELL_FONT_DISPLAY, size, 0.12f) > room) {
 			size -= 4.0f;
 		}
-		canvas.Text(x + 32.0f, y + h - 20.0f - 84.0f + (84.0f - size) * 0.6f, Fit(canvas, verdict.c_str(), SHELL_FONT_DISPLAY, size, room, 0.12f).c_str(), SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_LEFT, 0.12f);
+		Fit_Line(canvas, x + 32.0f, y + h - 20.0f - 84.0f + (84.0f - size) * 0.6f, room, verdict.c_str(), SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_LEFT, 0.12f);
 		float cx = x + bw - 32.0f - chips + 12.0f;
 		for (int winner : Result.Winners) {
 			for (ScoreSideType const & side : Sides) {
@@ -811,9 +905,7 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 		canvas.Text(x + 32.0f, y + h - 20.0f - 84.0f, "ELIMINATED", SHELL_FONT_DISPLAY, 66.0f, ink, SHELL_ALIGN_LEFT, 0.10f);
 		float const left_used = canvas.Measure("ELIMINATED", SHELL_FONT_DISPLAY, 66.0f, 0.10f) + 64.0f;
 		float const vroom = std::max(120.0f, bw - left_used - 72.0f);
-		std::string const victor = Fit(canvas, verdict.c_str(), SHELL_FONT_DISPLAY, 38.0f, vroom, 0.08f);
-		canvas.Text(x + bw - 32.0f, y + h - 24.0f - 44.0f, victor.c_str(), SHELL_FONT_DISPLAY, 38.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.08f);
-		float const vw = canvas.Measure(victor.c_str(), SHELL_FONT_DISPLAY, 38.0f, 0.08f);
+		float const vw = Fit_Line(canvas, x + bw - 32.0f, y + h - 24.0f - 44.0f, vroom, verdict.c_str(), SHELL_FONT_DISPLAY, 38.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.08f);
 		for (ScoreSideType const & side : Sides) {
 			if (side.House == Result.Winners[0]) {
 				float const cx = x + bw - 32.0f - vw - 44.0f;
@@ -859,7 +951,7 @@ void ScoreScreenClass::Render_Duel(ShellCanvasClass & canvas, float x, float y, 
 	canvas.Fill(lx - 32.0f - badge, y, badge, headh, left.FactionColor);
 	canvas.Text(lx - 32.0f - badge / 2.0f, y + headh / 2.0f - 16.0f, left.Faction.c_str(), SHELL_FONT_MONO, 26.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
 	canvas.Fill(lx - 32.0f - badge - 36.0f, y + 40.0f, 12.0f, 12.0f, left.Color);
-	canvas.Text(lx - 32.0f - badge - 60.0f, y + 26.0f, Fit(canvas, left.Name.c_str(), SHELL_FONT_DISPLAY, 40.0f, col - badge - 140.0f, 0.06f).c_str(), SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.06f);
+	Fit_Line(canvas, lx - 32.0f - badge - 60.0f, y + 26.0f, col - badge - 140.0f, left.Name.c_str(), SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.06f);
 	canvas.Text(lx - 32.0f - badge - 60.0f, y + 82.0f, left.Detail.c_str(), SHELL_FONT_MONO, 22.0f, left.Winner ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 
 	canvas.Text(x + col + mid / 2.0f, y + headh / 2.0f - 14.0f, "VS", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.2f);
@@ -868,7 +960,7 @@ void ScoreScreenClass::Render_Duel(ShellCanvasClass & canvas, float x, float y, 
 	canvas.Fill(rx + 32.0f, y, badge, headh, right.FactionColor);
 	canvas.Text(rx + 32.0f + badge / 2.0f, y + headh / 2.0f - 16.0f, right.Faction.c_str(), SHELL_FONT_MONO, 26.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
 	canvas.Fill(rx + 32.0f + badge + 24.0f, y + 40.0f, 12.0f, 12.0f, right.Color);
-	canvas.Text(rx + 32.0f + badge + 60.0f, y + 26.0f, Fit(canvas, right.Name.c_str(), SHELL_FONT_DISPLAY, 40.0f, col - badge - 140.0f, 0.06f).c_str(), SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
+	Fit_Line(canvas, rx + 32.0f + badge + 60.0f, y + 26.0f, col - badge - 140.0f, right.Name.c_str(), SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
 	canvas.Text(rx + 32.0f + badge + 60.0f, y + 82.0f, right.Detail.c_str(), SHELL_FONT_MONO, 22.0f, right.Winner ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 	canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
 
@@ -888,15 +980,15 @@ void ScoreScreenClass::Render_Duel(ShellCanvasClass & canvas, float x, float y, 
 
 		float lbar = barw * std::max(row.Values[0], 0L) / (float)most * grow;
 		canvas.Fill(lx - 32.0f - barw, cy - 9.0f, barw, 18.0f, SHELL_BLACK);
-		canvas.Fill(lx - 32.0f - lbar, cy - 9.0f, lbar, 18.0f, left.FactionColor);
-		canvas.Text(lx - 32.0f - barw - 24.0f, cy - size * 0.62f, Row_Text(row, (long)(row.Values[0] * grow)).c_str(), font, size, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+		canvas.Fill(lx - 32.0f - lbar, cy - 9.0f, lbar, 18.0f, left.Color);
+		Digits(canvas, lx - 32.0f - barw - 24.0f, cy - size * 0.62f, Row_Text(row, (long)(row.Values[0] * grow)).c_str(), font, size, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 
 		canvas.Text(x + col + mid / 2.0f, cy - 14.0f, row.Label, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.1f);
 
 		float rbar = barw * std::max(row.Values[1], 0L) / (float)most * grow;
 		canvas.Fill(rx + 32.0f, cy - 9.0f, barw, 18.0f, SHELL_BLACK);
-		canvas.Fill(rx + 32.0f, cy - 9.0f, rbar, 18.0f, right.FactionColor);
-		canvas.Text(rx + 32.0f + barw + 24.0f, cy - size * 0.62f, Row_Text(row, (long)(row.Values[1] * grow)).c_str(), font, size, SHELL_WHITE, SHELL_ALIGN_LEFT);
+		canvas.Fill(rx + 32.0f, cy - 9.0f, rbar, 18.0f, right.Color);
+		Digits(canvas, rx + 32.0f + barw + 24.0f, cy - size * 0.62f, Row_Text(row, (long)(row.Values[1] * grow)).c_str(), font, size, SHELL_WHITE, SHELL_ALIGN_LEFT);
 
 		ry += rh;
 		if (index + 1 < (*Shown).size()) {
@@ -924,9 +1016,9 @@ void ScoreScreenClass::Render_Table(ShellCanvasClass & canvas, float x, float y,
 		ScoreSideType const & side = Sides[index];
 		float cx = x + label + index * col;
 		canvas.Fill(cx + 12.0f, y + 24.0f, 10.0f, headh - 48.0f, side.Color);
-		canvas.Text(cx + 40.0f, y + 22.0f, Fit(canvas, side.Name.c_str(), SHELL_FONT_DISPLAY, 28.0f, col - 56.0f, 0.04f).c_str(), SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
+		Fit_Line(canvas, cx + 40.0f, y + 22.0f, col - 56.0f, side.Name.c_str(), SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
 		std::string detail = side.Faction + " " SHELL_DOT " " + (side.Tag.empty() ? std::string() : side.Tag + " " SHELL_DOT " ") + (side.Winner ? "WINNER" : "DEFEATED");
-		canvas.Text(cx + 40.0f, y + 76.0f, Fit(canvas, detail.c_str(), SHELL_FONT_MONO, 20.0f, col - 56.0f, 0.1f).c_str(), SHELL_FONT_MONO, 20.0f, side.Winner ? side.FactionColor : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
+		Fit_Line(canvas, cx + 40.0f, y + 76.0f, col - 56.0f, detail.c_str(), SHELL_FONT_MONO, 20.0f, side.Winner ? side.FactionColor : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
 	}
 	canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
 
@@ -946,7 +1038,7 @@ void ScoreScreenClass::Render_Table(ShellCanvasClass & canvas, float x, float y,
 		for (int side = 0; side < (int)Sides.size() && side < (int)row.Values.size(); side++) {
 			float cx = x + label + side * col;
 			float ty = ry + rh / 2.0f - size * 0.62f - 14.0f;
-			canvas.Text(cx + 12.0f, ty, Row_Text(row, (long)(row.Values[side] * grow)).c_str(), font, size, SHELL_WHITE, SHELL_ALIGN_LEFT);
+			Digits(canvas, cx + 12.0f, ty, Row_Text(row, (long)(row.Values[side] * grow)).c_str(), font, size, SHELL_WHITE, SHELL_ALIGN_LEFT);
 			float barw = col - 36.0f;
 			float bar = barw * std::max(row.Values[side], 0L) / (float)most * grow;
 			float by = ry + rh / 2.0f + size * 0.5f;
@@ -1017,7 +1109,8 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 			if (side.Winner) {
 				canvas.Fill(x + 8.0f, ry + 2.0f, w - 16.0f, rowh - 4.0f, SHELL_PANEL2);
 			} else if (side.IsLocal) {
-				canvas.Fill(x + 8.0f, ry + 2.0f, w - 16.0f, rowh - 4.0f, 0x161B22);
+				// On the holotable the row ground of the menu, see-through like the rest of the page.
+				canvas.Fill(x + 8.0f, ry + 2.0f, w - 16.0f, rowh - 4.0f, Holo_Drawing(canvas) ? SHELL_BLACK : 0x161B22);
 			}
 
 			char rankbuf[12];
@@ -1031,22 +1124,22 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 
 			std::string display_name = side.Name;
 			if (side.IsLocal) display_name += " [YOU]";
-			canvas.Text(col_player + 110.0f, cy - text_sz * 0.58f, Fit(canvas, display_name.c_str(), SHELL_FONT_DISPLAY, text_sz, col_status - (col_player + 130.0f), 0.04f).c_str(),
+			Fit_Line(canvas, col_player + 110.0f, cy - text_sz * 0.58f, col_status - (col_player + 130.0f), display_name.c_str(),
 				SHELL_FONT_DISPLAY, text_sz, side.Winner || side.IsLocal ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.04f);
 
 			char const * status_txt = side.Winner ? "VICTOR" : "ELIMINATED";
 			unsigned const status_col = side.Winner ? side.FactionColor : SHELL_MUTED;
 			canvas.Text(col_status, cy - mono_sz * 0.55f, status_txt, SHELL_FONT_MONO, mono_sz, status_col, SHELL_ALIGN_LEFT, 0.12f);
 
-			canvas.Text(col_kills, cy - mono_sz * 0.55f, Number((long)(side.Kills * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
-			canvas.Text(col_losses, cy - mono_sz * 0.55f, Number((long)(side.Losses * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			Digits(canvas, col_kills, cy - mono_sz * 0.55f, Number((long)(side.Kills * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+			Digits(canvas, col_losses, cy - mono_sz * 0.55f, Number((long)(side.Losses * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
 
 			float const bar_x = col_score - 120.0f;
 			float const bar_w = std::max(80.0f, bar_right - bar_x - 130.0f);
 			float const bar = bar_w * std::max(side.Score, 0L) / (float)most_score * grow;
 			canvas.Fill(bar_x, cy - 5.0f, bar_w, 10.0f, SHELL_BLACK);
 			canvas.Fill(bar_x, cy - 5.0f, bar, 10.0f, side.Color);
-			canvas.Text(bar_right, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+			Digits(canvas, bar_right, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 
 			if (pos + 1 < (int)ranked.size()) {
 				canvas.Fill(x + 24.0f, ry + rowh - 2.0f, w - 48.0f, 2.0f, 0x15181C);
@@ -1092,19 +1185,19 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 			canvas.Text(col_rank, cy - mono_sz * 0.55f, rankbuf, SHELL_FONT_MONO, mono_sz, side.Winner ? SHELL_AMBER : SHELL_SOFT, SHELL_ALIGN_LEFT);
 
 			canvas.Fill(col_player, ry + 12.0f, 10.0f, rowh - 24.0f, side.Color);
-			canvas.Text(col_player + 24.0f, cy - text_sz * 0.58f, Fit(canvas, side.Name.c_str(), SHELL_FONT_DISPLAY, text_sz, col_apm - col_player - 130.0f, 0.04f).c_str(),
+			Fit_Line(canvas, col_player + 24.0f, cy - text_sz * 0.58f, col_apm - col_player - 130.0f, side.Name.c_str(),
 				SHELL_FONT_DISPLAY, text_sz, side.Winner || side.IsLocal ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.04f);
 
 			long const apm_v = (StatRows.size() > 0 && si < (int)StatRows[0].Values.size()) ? StatRows[0].Values[si] : 0;
 			long const peak_v = (StatRows.size() > 1 && si < (int)StatRows[1].Values.size()) ? StatRows[1].Values[si] : 0;
 			long const cmd_v = (StatRows.size() > 2 && si < (int)StatRows[2].Values.size()) ? StatRows[2].Values[si] : 0;
 
-			canvas.Text(col_apm, cy - mono_sz * 0.55f, Number((long)(apm_v * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
-			canvas.Text(col_peak, cy - mono_sz * 0.55f, Number((long)(peak_v * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
-			canvas.Text(col_cmd, cy - mono_sz * 0.55f, Number((long)(cmd_v * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
-			canvas.Text(col_kills, cy - mono_sz * 0.55f, Number((long)(side.Kills * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
-			canvas.Text(col_losses, cy - mono_sz * 0.55f, Number((long)(side.Losses * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
-			canvas.Text(col_score, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+			Digits(canvas, col_apm, cy - mono_sz * 0.55f, Number((long)(apm_v * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+			Digits(canvas, col_peak, cy - mono_sz * 0.55f, Number((long)(peak_v * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			Digits(canvas, col_cmd, cy - mono_sz * 0.55f, Number((long)(cmd_v * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			Digits(canvas, col_kills, cy - mono_sz * 0.55f, Number((long)(side.Kills * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+			Digits(canvas, col_losses, cy - mono_sz * 0.55f, Number((long)(side.Losses * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			Digits(canvas, col_score, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 
 			if (pos + 1 < (int)ranked.size()) {
 				canvas.Fill(x + 24.0f, ry + rowh - 2.0f, w - 48.0f, 2.0f, 0x15181C);
@@ -1131,15 +1224,13 @@ void ScoreScreenClass::Render_Graph(ShellCanvasClass & canvas, float x, float y,
 			float const lx = x + pad_x + col * cell_w;
 			float const ly = y + 78.0f + row * 28.0f;
 			canvas.Fill(lx, ly + 8.0f, 18.0f, 6.0f, Sides[index].Color);
-			std::string const name = Fit(canvas, Sides[index].Name.c_str(), SHELL_FONT_MONO, 17.0f, std::max(40.0f, cell_w - 30.0f));
-			canvas.Text(lx + 24.0f, ly, name.c_str(), SHELL_FONT_MONO, 17.0f, SHELL_SOFT, SHELL_ALIGN_LEFT);
+			Fit_Line(canvas, lx + 24.0f, ly, std::max(40.0f, cell_w - 30.0f), Sides[index].Name.c_str(), SHELL_FONT_MONO, 17.0f, SHELL_SOFT, SHELL_ALIGN_LEFT);
 		}
 	} else {
 		// The key, right-aligned in the head.
 		float kx = x + w - 28.0f;
 		for (int index = (int)Sides.size() - 1; index >= 0; index--) {
-			std::string name = Fit(canvas, Sides[index].Name.c_str(), SHELL_FONT_MONO, 22.0f, 220.0f);
-			float tw = canvas.Text(kx, y + 22.0f, name.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			float tw = Fit_Line(canvas, kx, y + 22.0f, 220.0f, Sides[index].Name.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
 			kx -= tw + 12.0f + 28.0f;
 			canvas.Fill(kx, y + 32.0f, 28.0f, 6.0f, Sides[index].Color);
 			kx -= 28.0f;
@@ -1352,6 +1443,17 @@ bool Shell_Score_Screen(bool won)
 
 	Shell_Mark_Transition("match end");
 	ScoreScreenClass screen(won);
+	if (char const * folder = Menuprobe_Score_Shot_Dir()) {
+		screen.Shoot(folder);
+		return(true);
+	}
 	screen.Run();
+	// A movie or the main menu comes next: each takes the screen from a 16-bit frame.
+	screen.Leave_Holotable();
+	if (Holo_Shot_Score() != 0) {
+		// Test only (HoloShotSet=s3001w/s3001l): nothing of the holotable is left presenting; the run ends here.
+		DebugString("HoloShot: s3001: score card closed (holotable presenting: %s); the run ends\n", Video_Shell_Presenting() ? "YES" : "no");
+		ExitProcess(0);
+	}
 	return(true);
 }

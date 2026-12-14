@@ -27,6 +27,13 @@ int Spawner_Benchmark_Frames(void);
 bool Spawner_Frame_Checksum(void);
 
 /*
+ * [Benchmark] AIMode= and AIMode<N>= ("new" or "classic"; N is the seat's Multi number): the force for a computer seat the spawner made, or
+ * AISeat::FORCE_NONE. Asked once when the seat's house is made; the house keeps the answer (HouseClass::AISeat).
+ */
+struct NodeNameType;
+int Spawner_AI_Seat(NodeNameType const * seat);
+
+/*
  * [Benchmark] Background=yes: an unattended test run that takes no focus, capture, cursor or hotkey,
  * ignores real input and opens no audio device. Read early (Spawner_Read_Background) so the window
  * and the audio start-up can honour it.

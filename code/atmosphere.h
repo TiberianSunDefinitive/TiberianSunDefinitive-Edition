@@ -78,6 +78,7 @@ enum Kind {
 	KIND_ION_CHARGE,		// Ion charge: pale blue-violet motes and frequent silent sky flickers (short of a storm).
 	KIND_TIB_HAZE,			// Thick Tiberium haze: a dense green-teal fog that dims the light.
 	KIND_RAIN,				// Ordinary rain: neutral water streaks under an ordinary overcast.
+	KIND_SAND_DRIFT,		// Fine sand skittering along the ground (atmosdemo.h demonstrator; no profile uses it).
 	KIND_COUNT
 };
 
@@ -208,6 +209,7 @@ inline KindInfo const * Kinds()
 			{"Ion charge",     STYLE_MOTE,        {0.55f, 0.62f, 1.00f},    true,  160,  1.1f, -4,    0.6f, 0.60f, 12, 2.0f, 0.03f, {0.52f, 0.50f, 0.86f}, 0, 6.0f,  0.0f, 0.0f, 0.0f, 0.06f, {0, 0, 0, {0, 0, 0}, 0.20f, 0, 0, {0.64f, 0.95f, 0.78f}}},
 			{"Tiberium haze",  STYLE_MOTE,        {0.40f, 0.82f, 0.44f},    true,  160,  1.4f, -3,    0.5f, 0.40f, 14, 1.4f, 0.30f, {0.30f, 0.56f, 0.34f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.02f},
 			{"Rain",           STYLE_RAIN,        {0.67f, 0.73f, 0.83f},    false, 4100, 0.55f, 520,  0.4f, 0.50f, 2,  1.0f, 0.10f, {0.44f, 0.49f, 0.57f}, 0, 0,    0.0f, 0.45f, 0.0f, 0.12f, {0, 0, 0, {0, 0, 0}, 0, 0.12f}},
+			{"Sand drift",     STYLE_WIND_STREAK, {0.96f, 0.86f, 0.66f},    false, 8000, 0.9f, 260,   1.0f, 0.80f, 3,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {1.6f, 0, 0, {0, 0, 0}, 0}},
 		};
 	return table;
 }

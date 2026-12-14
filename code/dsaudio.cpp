@@ -29,6 +29,8 @@
 #include "goptions.h"
 #include "language/language.h"
 #include "soscomp.h"
+#include "sosseek.h"
+#include "speechenvelopejob.h"
 #include "winfix.h"
 
 #include <algorithm>
@@ -792,6 +794,7 @@ void DSAudio::Stop_Sample(int handle)
 				st->FileBuffer = NULL;
 			}
 			st->Loading = false;
+			st->SosSeeded = false;
 			st->Reducer = 0;
 			st->Increaser = 0;
 			st->TargetVolume = 0;
@@ -1151,7 +1154,12 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 		} else {
 			General_sosCODECInitStream(&st->sosinfo);
 		}
+		if (st->SosSeeded) {
+			st->sosinfo.Channels[0] = st->SosSeed[0];
+			st->sosinfo.Channels[1] = st->SosSeed[1];
+		}
 	}
+	st->SosSeeded = false;
 
 	/*
 	**	If the sample rate , bits per sample or stereo capabilities of the buffer do not
@@ -2343,6 +2351,7 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 		st->Increaser			= 0;
 		st->TargetVolume		= 0;
 		st->WavBytesRemaining	= -1;
+		st->SosSeeded			= false;
 		st->FileHandle			= fh;
 		st->FileBuffer			= buffer;
 
@@ -2379,30 +2388,26 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 						aud_header.UncompSize -= skip;
 					}
 				} else if (aud_header.Compression == SCOMP_SOS && aud_header.UncompSize > 0) {
+					struct FileReader {
+						FileClass * File;
+						int Read(void * buffer, int bytes) { return(File->Read(buffer, bytes)); }
+						void Skip(int bytes) { File->Seek(bytes, SEEK_CUR); }
+					} reader{fh};
+
+					/*
+					**	The score was packed as one continuous ADPCM stream, so the frames skipped here are
+					**	decoded to reach the state the first played frame needs.
+					*/
+					SosCompressInfo walk{};
+					SosSeek::Start(walk, (aud_header.Flags & AUD_FLAG_STEREO) != 0, (aud_header.Flags & AUD_FLAG_16BIT) != 0);
 					int target_uncomp = (int)((double)aud_header.UncompSize * (double)clamped);
-					int skipped_uncomp = 0;
-					int skipped_comp = 0;
-					struct {
-						unsigned short fsize;
-						unsigned short dsize;
-						int magic;
-					} frame_hdr;
-					while (skipped_uncomp < target_uncomp && fh->Read(&frame_hdr, sizeof(frame_hdr)) == sizeof(frame_hdr)) {
-						if (frame_hdr.magic != MagicNumber || frame_hdr.fsize == 0) {
-							fh->Seek(-(int)sizeof(frame_hdr), SEEK_CUR);
-							break;
-						}
-						if (skipped_uncomp + frame_hdr.dsize > target_uncomp) {
-							fh->Seek(-(int)sizeof(frame_hdr), SEEK_CUR);
-							break;
-						}
-						fh->Seek(frame_hdr.fsize, SEEK_CUR);
-						skipped_uncomp += frame_hdr.dsize;
-						skipped_comp += (int)sizeof(frame_hdr) + (int)frame_hdr.fsize;
-					}
-					if (skipped_comp > 0 && skipped_comp < aud_header.Size) {
-						aud_header.Size -= skipped_comp;
-						aud_header.UncompSize -= skipped_uncomp;
+					SosSeek::Result skipped = SosSeek::Walk(reader, walk, target_uncomp, MagicNumber);
+					if (skipped.SkippedPacked > 0 && skipped.SkippedPacked < aud_header.Size) {
+						aud_header.Size -= skipped.SkippedPacked;
+						aud_header.UncompSize -= skipped.SkippedUnpacked;
+						st->SosSeed[0] = walk.Channels[0];
+						st->SosSeed[1] = walk.Channels[1];
+						st->SosSeeded = true;
 					}
 				}
 				memcpy(buffer, &aud_header, sizeof(AUDHeaderType));
@@ -2999,6 +3004,26 @@ bool DSAudio::Is_Handle_Fading_Out(int handle)
 
 
 /// <summary>
+/// Reports a sample that is fading in: the volume (0-255) it has reached and the ticks (1/60 s)
+/// of the fade still to run. False when it is not fading in.
+/// </summary>
+bool DSAudio::Fade_In_Remaining(int handle, int & level, int & ticks)
+{
+	if ((unsigned)handle >= MAX_SFX || !Sample_Status(handle)) return(false);
+	LOCK_SECONDARY_MUTEX(handle);
+	SampleTrackerType const & st = SampleTracker[handle];
+	bool const fading = st.Increaser > 0 && st.TargetVolume > st.Volume;
+	if (fading) {
+		int const steps = (st.TargetVolume - st.Volume + st.Increaser - 1) / st.Increaser;
+		level = st.Volume >> 7;
+		ticks = std::max(1, (steps * 60) / MAINTENANCE_RATE);
+	}
+	UNLOCK_SECONDARY_MUTEX(handle);
+	return(fading);
+}
+
+
+/// <summary>
 /// Fetches the handle that a sample is playing on.
 /// This routine is used by the volume routines to find the sample tracker that a piece of
 /// raw sample data is being played through.
@@ -3313,6 +3338,8 @@ static void Audio_Keeper(void)
 {
 	for (;;) {
 		Sleep(25);
+		// The announcer duck's speech envelopes are built here, off the game thread.
+		Speech_Envelope_Jobs_Service();
 		if (!Audio_Available() || !(GameInFocus || _KeepUnfocused)) continue;
 		if (GetTickCount() - _LastService < 60) continue;
 		std::lock_guard<std::mutex> lock(_ServiceLock);

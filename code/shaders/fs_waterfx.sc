@@ -103,15 +103,13 @@ vec3 Refl_Raw(vec2 q)
 	return vec3(32768.0 + u_wfProj.z - key - q.y, key, (d < 0.9999995) ? 1.0 : 0.0);
 }
 
-float Refl_Kind(vec2 q, float key)
+// The kind the depth key and the G-buffer give view pixel q, whatever is drawn over it without depth (Refl_Kind less its kind 0).
+float Refl_Kind_Geom(vec2 q, float key)
 {
 	vec2 quv = (q + 0.5) / u_wfView.zw;
-	float a = texture2DLod(s_wfColor, quv, 0.0).a;
-	if (a > 5.5 / 255.0 && abs(a - u_wfRefl4.z) >= 0.6 / 255.0) {
-		return 0.0;
-	}
 	vec4 gm = floor(texture2DLod(s_wfGeom, quv, 0.0) * 255.0 + 0.5);
 	float mid = floor(gm.a / 32.0);
+	float kind = 2.0;
 	if (mid > 0.5 && mid < 1.5 && abs(mod(key, 256.0) - gm.b) < 0.5) {
 		float bits = gm.a - 32.0;
 		float cliff_probe = step(15.5, bits);
@@ -119,27 +117,29 @@ float Refl_Kind(vec2 q, float key)
 		float cliff_face = step(7.5, bits);
 		bits -= 8.0 * cliff_face;
 #ifdef WATERFX_BASIC
-		if (cliff_probe > 0.5) {
-			return 7.0;
-		}
-		if (cliff_face > 0.5) {
-			return 6.0;
-		}
-		return 1.0;
+		kind = (cliff_probe > 0.5) ? 7.0 : ((cliff_face > 0.5) ? 6.0 : 1.0);
 #else
 		if (bits > 3.5) {
-			return 5.0;	// Water painted behind a face (fs_gputerrain.sc shore_hole).
+			kind = 5.0;	// Water painted behind a face (fs_gputerrain.sc shore_hole).
+		} else if (cliff_probe > 0.5) {
+			kind = 7.0;	// Upper lip of a flat-Z rock cliff diamond (guides search onto kind 6, not mirrored).
+		} else if (cliff_face > 0.5) {
+			kind = 6.0;	// Flat-Z rocky cliff face inside a diamond.
+		} else {
+			kind = 1.0 + 2.0 * min(bits, 1.5);
 		}
-		if (cliff_probe > 0.5) {
-			return 7.0;	// Upper lip of a flat-Z rock cliff diamond (guides search onto kind 6, not mirrored).
-		}
-		if (cliff_face > 0.5) {
-			return 6.0;	// Flat-Z rocky cliff face inside a diamond.
-		}
-		return 1.0 + 2.0 * min(bits, 1.5);
 #endif
 	}
-	return 2.0;
+	return kind;
+}
+
+float Refl_Kind(vec2 q, float key)
+{
+	float a = texture2DLod(s_wfColor, (q + 0.5) / u_wfView.zw, 0.0).a;
+	if (a > 5.5 / 255.0 && abs(a - u_wfRefl4.z) >= 0.6 / 255.0) {
+		return 0.0;
+	}
+	return Refl_Kind_Geom(q, key);
 }
 
 #ifndef WATERFX_ROCK
@@ -325,6 +325,82 @@ float Deck_At(vec2 p, float raw)
 	return (r.z > 0.5 && abs(r.x - raw) < 1.5) ? 1.0 : 0.0;
 }
 
+// 1 where view pixel q shows a unit lit per object (Refl_Kind 0, no depth of its own) or a vehicle lit per pixel (its own depth).
+float Refl_Unit(vec2 q)
+{
+	return (texture2DLod(s_wfColor, (q + 0.5) / u_wfView.zw, 0.0).a > 5.5 / 255.0) ? 1.0 : 0.0;
+}
+
+// Deck_At, also taking a vehicle lit per pixel that stands at or above the deck's level as the deck it stands on (span probes).
+float Deck_At_Span(vec2 p, float raw)
+{
+	float d = Deck_At(p, raw);
+	if (d < 0.5 && p.x >= 0.0 && p.y >= 2.0 && p.x < u_wfView.z && p.y < u_wfView.w) {
+		float a = texture2DLod(s_wfColor, (p + 0.5) / u_wfView.zw, 0.0).a;
+		vec3 r = Refl_Raw(p);
+		d = (a > 5.5 / 255.0 && abs(a - u_wfRefl4.z) < 0.6 / 255.0 && r.z > 0.5 && r.x >= raw - 1.5) ? 1.0 : 0.0;
+	}
+	return d;
+}
+
+/*
+ * A unit on a deck, or passing in front of it, covers the deck's pixel at view pixel q, where the mirror of a deck at lift raw maps:
+ * the deck still lies under it, and the mirror shows the deck's side face and underside there, not a hole in the unit's shape. A
+ * unit lit per object writes no depth, so q's key is what lies behind it; a vehicle lit per pixel writes its own, so the column is
+ * followed down past it to the first pixel that is no unit's. Returns that pixel's row where it is level at the deck's lift (the
+ * deck, a bridge head's deck end or its road), else -1.
+ */
+float Refl_Deck_Under(vec2 q, float raw)
+{
+	vec2 p = q;
+	LOOP
+	for (int m = 0; m < 80; ++m) {
+		float a = texture2DLod(s_wfColor, (p + 0.5) / u_wfView.zw, 0.0).a;
+		if (a <= 5.5 / 255.0 || abs(a - u_wfRefl4.z) >= 0.6 / 255.0 || p.y + 3.0 >= u_wfView.w - 2.0) {
+			break;
+		}
+		p.y += 3.0;
+	}
+	float pa = texture2DLod(s_wfColor, (p + 0.5) / u_wfView.zw, 0.0).a;
+	float pk = Refl_Kind_Geom(p, Refl_Raw(p).y);
+	bool own_depth = pa > 5.5 / 255.0 && abs(pa - u_wfRefl4.z) < 0.6 / 255.0;
+	return (Deck_At(p, raw) > 0.5 && pk > 0.5 && pk < 3.5 && !own_depth) ? p.y : -1.0;
+}
+
+/*
+ * The colour of a deck's side face at view pixel p (lift raw). Where a unit is drawn over that pixel, the same row of the face a
+ * little way along the span is taken: the face's rows run half a row per pixel the way the span goes (Refl_Soffit's probes).
+ */
+vec3 Deck_Side_Colour(vec2 p, float raw)
+{
+	vec2 tx = 1.0 / u_wfView.zw;
+	vec3 c = texture2DLod(s_wfColor, (p + 0.5) * tx, 0.0).rgb;
+	BRANCH
+	if (Refl_Unit(p) > 0.5) {
+		float ly = Deck_At_Span(p + vec2(-72.0, 36.0), raw) + Deck_At_Span(p - vec2(-72.0, 36.0), raw);
+		float lx = Deck_At_Span(p + vec2(72.0, 36.0), raw) + Deck_At_Span(p - vec2(72.0, 36.0), raw);
+		float slope = (ly > lx) ? -0.5 : 0.5;
+		bool known = abs(ly - lx) > 0.5;
+		LOOP
+		for (int i = 1; i <= 24; ++i) {
+			// Out along the span both ways; where the span's way is not known, along both diagonals in turn.
+			float s = (known || mod(float(i), 2.0) > 0.5) ? slope : -slope;
+			float d = known ? 4.0 * float(i) : 4.0 * floor(float(i + 1) * 0.5);
+			vec2 a = floor(p + vec2(d, s * d) + 0.5);
+			vec2 b = floor(p - vec2(d, s * d) + 0.5);
+			if (Refl_Unit(a) < 0.5 && Deck_At(a, raw) > 0.5) {
+				c = texture2DLod(s_wfColor, (a + 0.5) * tx, 0.0).rgb;
+				break;
+			}
+			if (Refl_Unit(b) < 0.5 && Deck_At(b, raw) > 0.5) {
+				c = texture2DLod(s_wfColor, (b + 0.5) * tx, 0.0).rgb;
+				break;
+			}
+		}
+	}
+	return c;
+}
+
 /*
  * A bridge deck found at view pixel q (its key's level, lift raw): the mirror shows the slab from below. The search took the deck's
  * level DECK_SIDE / 2 lower, so q is the top's pixel over the underside's point mirrored here. The deck's lowest row in this column
@@ -356,6 +432,31 @@ vec3 Refl_Deck(vec2 q, float raw)
 	}
 	float k = bot - q.y;
 	return vec3(k, max(floor(q.y + 2.0 * k - side + 0.5), q.y), bot);
+}
+
+/*
+ * A bridge deck standing clear of the ground carries the wet pavement mark in the rain (gpusprite.cpp), as the road on it would: its
+ * top at view pixel q (lift raw) is wet pavement at its own height. Its side face, the lowest DECK_SIDE rows of the deck in the
+ * column, is upright and mirrors nothing.
+ */
+bool Wet_Deck_Top(vec2 q, float key, float raw)
+{
+	bool top = false;
+	BRANCH
+	if (abs(Refl_Kind_Geom(q, key) - 2.0) < 0.5) {
+		top = Refl_Deck(q, raw).x >= DECK_SIDE * u_wfProj.w;
+	}
+	return top;
+}
+
+/*
+ * Wet pavement on terrain at view pixel q (lift raw) that stands over lower ground, a bridge head's road over the abutment: level in
+ * its own depth (the lift two rows up the same), so it is pavement at its own height, as the road beside it is.
+ */
+bool Wet_Level_Road(vec2 q, float key, float raw)
+{
+	float kind = Refl_Kind_Geom(q, key);
+	return (abs(kind - 1.0) < 0.5 || abs(kind - 3.0) < 0.5) && abs(Refl_Raw(q + vec2(0.0, -2.0)).x - raw) <= 0.7;
 }
 
 /*
@@ -400,8 +501,8 @@ vec3 Refl_Soffit(vec2 q, float raw, float bot)
 	float b = (q.x + 0.5 + u_wfProj.x) * (256.0 / 24.0);
 	vec2 w = vec2((a + b) * 0.5, (a - b) * 0.5);		// The point's ground position, leptons (X, Y).
 	// Three cells along Y is (-72, +36) on the view, along X (+72, +36).
-	float ly = Deck_At(q + vec2(-72.0, 36.0), raw) + Deck_At(q - vec2(-72.0, 36.0), raw);
-	float lx = Deck_At(q + vec2(72.0, 36.0), raw) + Deck_At(q - vec2(72.0, 36.0), raw);
+	float ly = Deck_At_Span(q + vec2(-72.0, 36.0), raw) + Deck_At_Span(q - vec2(-72.0, 36.0), raw);
+	float lx = Deck_At_Span(q + vec2(72.0, 36.0), raw) + Deck_At_Span(q - vec2(72.0, 36.0), raw);
 	float known = (abs(ly - lx) > 0.5) ? 1.0 : 0.0;
 	/*
 	 * The concrete's colour: the foot of the side wall along two cells of it (the wall's foot rising half a row per pixel the way the
@@ -420,7 +521,7 @@ vec3 Refl_Soffit(vec2 q, float raw, float bot)
 		vec2 p = vec2(px, floor(bot + slope * (px - q.x) - 4.0 + 0.5));
 		vec3 r = Refl_Raw(p);
 		if (wt > 0.0 && p.x >= 0.0 && p.x < u_wfView.z && p.y > 2.0 && r.z > 0.5 && abs(r.x - raw) < 1.5
-			&& abs(Refl_Kind(p, r.y) - 2.5) < 0.6) {
+			&& abs(Refl_Kind(p, r.y) - 2.5) < 0.6 && Refl_Unit(p) < 0.5) {
 			sum += texture2DLod(s_wfColor, (p + 0.5) * tx, 0.0).rgb * wt;
 			wn += wt;
 		}
@@ -702,7 +803,8 @@ void main()
 		vec3 c = vec3(0.0, 0.0, 0.0);
 		if (abs(under.a * 255.0 - ICE_MARK) < 0.5 && u_wfOcc.w > 0.5 && wp.z - Occ_Height(wp.xy) < 24.0) {
 			c = vec3(0.25, 0.45, 0.75) * (0.3 + lum);	// Light blue: ice painted on a water tile, mirroring as ice.
-		} else if (under.a > 0.5 / 255.0 && under.a < 5.5 / 255.0 && u_wfOcc.w > 0.5 && wp.z - Occ_Height(wp.xy) < 24.0) {
+		} else if (under.a > 0.5 / 255.0 && under.a < 5.5 / 255.0 && u_wfOcc.w > 0.5
+			&& (wp.z - Occ_Height(wp.xy) < 24.0 || (under.a > 4.5 / 255.0 && (Wet_Deck_Top(at, key, r.x) || Wet_Level_Road(at, key, r.x))))) {
 			c = vec3(0.0, 0.05, 0.25) + vec3(0.1, 0.1, 0.2) * lum;
 		} else if (r.z > 0.5) {
 			float rk = Refl_Kind(at, r.y);
@@ -746,9 +848,17 @@ void main()
 		vec2 slope = vec2(0.0, 0.0);
 		bool is_water = false;
 		bool surface = under.a <= 5.5 / 255.0 && u_wfOcc.w > 0.5;
+		bool deck_top = false;		// A wet high deck's top (Wet_Deck_Top): wet pavement above the ground.
 		BRANCH
 		if (surface) {
 			surface = wp.z - Occ_Height(wp.xy) < 24.0;
+#ifndef WATERFX_BASIC
+			BRANCH
+			if (!surface && under.a > 4.5 / 255.0) {
+				deck_top = Wet_Deck_Top(at, key, ground_row - at.y);
+				surface = deck_top || Wet_Level_Road(at, key, ground_row - at.y);
+			}
+#endif
 		}
 		BRANCH
 		if (surface) {
@@ -861,6 +971,10 @@ void main()
 					if (rk > 4.5) {
 						r.x = Hole_Lift(q);
 					}
+					// No unit on a wet high deck is mirrored in it: sprite units have no mirror copy there (tactical.cpp), so vehicles take none either.
+					if (deck_top && Refl_Unit(q) > 0.5) {
+						rk = -1.0;
+					}
 #endif
 				}
 				BRANCH
@@ -898,9 +1012,19 @@ void main()
 							r1.x = Terrain_Lift(q1, r1);
 						}
 #endif
+						float cover_y = -1.0;		// A unit drawn over the deck's pixel at q1: the row of the deck found under it.
+#ifndef WATERFX_BASIC
+						BRANCH
+						if (mode > 1.5 && r1.z > 0.5 && Refl_Unit(q1) > 0.5) {
+							cover_y = Refl_Deck_Under(q1, r.x);
+							if (cover_y > -0.5) {
+								r1 = vec3(r.x, r.y, 1.0);
+							}
+						}
+#endif
 						float f1 = q1.y + 2.0 * Refl_Lift(mode, r1.x, base, sfoot) - ysum;
 						BRANCH
-						if (r1.z > 0.5 && abs(f1) > u_wfRefl.w && q1.y + turn * f1 >= 2.0) {
+						if (r1.z > 0.5 && abs(f1) > u_wfRefl.w && q1.y + turn * f1 >= 2.0 && cover_y < -0.5) {
 							q1.y = floor(q1.y + turn * f1 + 0.5);
 							r1 = Refl_Raw(q1);
 #ifndef WATERFX_BASIC
@@ -914,9 +1038,21 @@ void main()
 						BRANCH
 						if (r1.z > 0.5 && abs(f1) <= u_wfRefl.w && r1.x - base > 2.5) {
 							// The same kind of surface there: two rows up or down it gains what its mode gains.
-							float rk1 = Refl_Kind(q1, r1.y);
-							float up = Refl_Mode(rk1, Refl_Raw(q1 + vec2(0.0, -2.0)).x - r1.x);
-							float down = Refl_Mode(rk1, r1.x - Refl_Raw(q1 + vec2(0.0, 2.0)).x);
+							float rk1 = -1.0;
+							float up = -1.0;
+							float down = -1.0;
+							BRANCH
+							if (cover_y > -0.5) {
+								// Under a unit: the deck found below it, level as the deck the candidate was.
+								vec2 qc = vec2(q1.x, cover_y);
+								rk1 = Refl_Kind_Geom(qc, Refl_Raw(qc).y);
+								up = Refl_Mode(rk1, 0.0);
+								down = up;
+							} else {
+								rk1 = Refl_Kind(q1, r1.y);
+								up = Refl_Mode(rk1, Refl_Raw(q1 + vec2(0.0, -2.0)).x - r1.x);
+								down = Refl_Mode(rk1, r1.x - Refl_Raw(q1 + vec2(0.0, 2.0)).x);
+							}
 #ifdef WATERFX_BASIC
 							bool take = rk1 < 6.5 && abs(Refl_Family(rk1) - Refl_Family(rk)) < 0.5
 								&& (abs(up - mode) < 0.5 || abs(down - mode) < 0.5);
@@ -933,7 +1069,7 @@ void main()
 								if (mode > 2.5) {
 									level_tried = true;
 								}
-								take = r1.x - base > DECK_CLEAR * u_wfProj.w && Refl_Bridge_End(q1, r1.x);
+								take = r1.x - base > DECK_CLEAR * u_wfProj.w && Refl_Bridge_End((cover_y > -0.5) ? vec2(q1.x, cover_y) : q1, r1.x);
 							}
 #endif
 							if (take) {
@@ -1009,10 +1145,10 @@ void main()
 #ifndef WATERFX_BASIC
 				BRANCH
 				if (deckt > -0.5) {
-					vec3 sidec = texture2DLod(s_wfColor, (vec2(hit_q1.x, deck.y) + 0.5) / u_wfView.zw, 0.0).rgb;
+					vec3 sidec = Deck_Side_Colour(vec2(hit_q1.x, deck.y), hit_r1.x);
 					if (hit_mode > 2.5) {
 						vec2 sp = vec2(hit_q1.x, deck.y);
-						if (Refl_Kind(sp, Refl_Raw(sp).y) < 1.5) {
+						if (Refl_Kind_Geom(sp, Refl_Raw(sp).y) < 1.5) {
 							sidec *= 0.6;
 						}
 					}
@@ -1075,7 +1211,8 @@ void main()
 			}
 			vec4 copy = vec4(0.0, 0.0, 0.0, 0.0);
 			BRANCH
-			if (u_wfRefl4.x > 0.5) {
+			// The mirror copies are drawn for the ground and the water; on a high deck the copies of what stands below it would show.
+			if (u_wfRefl4.x > 0.5 && !deck_top) {
 				vec2 muv = (mp + 0.5) / u_wfView.zw;
 				copy = texture2DLod(s_wfMirror, muv, 0.0);
 				BRANCH

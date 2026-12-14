@@ -65,16 +65,16 @@ int New_Main_Menu(void);
 void Preselect_Campaign(int campaign);
 
 /*
- * A completed campaign mission played again from the campaign page. It is a one-off: it starts
- * at the mission named, on the difficulty asked for, and when it ends the game returns to the
- * campaign page without moving the campaign on.
+ * A campaign mission played from the campaign page that has no place on the campaign map. It is
+ * a one-off: it starts at the mission named, on the difficulty asked for, and when it ends the
+ * game returns to the campaign page without moving the campaign on.
  */
 void Preselect_Mission_Replay(int campaign, char const * scenario_name, int number, int difficulty);
 
 /*
- * The campaign picked up at one of its missions: the mission the player has reached but not
- * won. Unlike a replay this is the campaign itself, so winning leads on from the map selection
- * stage given, and the campaign's progress is kept as usual.
+ * The campaign picked up at one of its missions, whether the player has won it before, passed
+ * it by or only reached it. Unlike a one-off this is the campaign itself, so winning leads on
+ * from the map selection stage given, and the campaign's progress is kept as usual.
  */
 void Preselect_Mission_Continue(int campaign, char const * scenario_name, int number, int difficulty, int stage);
 
@@ -88,3 +88,4 @@ void Preselect_Mission_Lead_In(char const * first, char const * second);
 bool Mission_Replay_Active(void);
 void Mission_Replay_Restore(bool active);
 bool Mission_Replay_Returned(int & campaign);
+void Mission_Replay_Bench_Apply(void);

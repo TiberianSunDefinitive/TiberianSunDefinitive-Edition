@@ -31,6 +31,9 @@ void ShroudFX_Resync(void);
 // Applies tunable presentation parameters from [Video] options.
 void ShroudFX_Configure(float feather_cells, float border_cells, float haze_scale);
 
+// [Benchmark] key ShroudCost: log the mask rebuild cost. Bench only; the game never calls it.
+void ShroudFX_Set_Bench(bool cost_log);
+
 // Toggles/queries the debug bounds wireframe overlay (PlayRect, PlayArea, vignette inner box).
 void ShroudFX_Toggle_Debug_Overlay(void);
 bool ShroudFX_Debug_Overlay_Enabled(void);

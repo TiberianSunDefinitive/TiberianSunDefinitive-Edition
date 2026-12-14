@@ -65,6 +65,16 @@ namespace InfantryAnim
 	}
 
 
+	/// Is a jumpjet soldier drawn facing its target rather than its own facing? The jumpjet locomotor flies
+	/// along the soldier's facing, so one that is travelling and not firing is drawn that way. Drawing it
+	/// toward a target it holds while flying elsewhere (a computer soldier picks one up on the way) showed it
+	/// flying backwards. Hovering, standing or firing, it faces the target as before.
+	inline bool Jumpjet_Faces_Target(bool has_target, bool travelling, bool firing)
+	{
+		return(has_target && (!travelling || firing));
+	}
+
+
 	/// The idle/ready pose matching whether a jumpjet soldier is airborne or prone on the ground.
 	inline DoType Ready_Pose(bool airborne, bool prone)
 	{

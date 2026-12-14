@@ -136,6 +136,17 @@ namespace RuleGate
 	// out of service in a shortage by the operational test. Rule->ChargeThroughLowPower switches it off.
 	inline bool Charge_Through_Low_Power(void) { return(Rulesets::Is_Definitive()); }
 
+	// A human house that loses the last structure an item needs loses the item: its cameo leaves the
+	// sidebar, a new order is refused and its factories drop it with a refund. The original keeps
+	// offering it and finishes it. Computer houses keep building without prerequisites in both.
+	// Rule->PrerequisitesRevoke switches it off.
+	inline bool Prerequisites_Revoke(void) { return(Rulesets::Is_Definitive()); }
+
+	// The owner may switch a structure that supplies power (TogglePower=yes) offline and on again;
+	// the original refuses one that neither drains power nor is Powered=yes.
+	// Rule->PowerPlantToggle switches it off.
+	inline bool Power_Plant_Toggle(void) { return(Rulesets::Is_Definitive()); }
+
 	// Stop (the IDLE event) puts every ground unit and soldier except a harvester on guard where it
 	// stands; the original only does so for a harvester that was harvesting, and a stopped unit keeps its
 	// order. Rule->StopGuardsInPlace switches it off.

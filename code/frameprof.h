@@ -117,6 +117,9 @@ enum Stage {
 	S_Gv_Hdr,		// VIEW_HDR_ENERGY and the bloom chain.
 	S_Gv_Overlays,	// VIEW_POST_OVERLAYS.
 	S_Gv_Other,		// Every other view (upload, zoom, prescale, present).
+	// The computer players' thinking (inside S_Sim_Ai).
+	S_Ai_Houses,	// HouseClass::AI of the computer houses.
+	S_Ai_Teams,		// The TeamClass::AI pass over every team.
 	S_Count
 };
 
@@ -134,6 +137,7 @@ inline char const * const Names[S_Count] = {
 	"bg_tiles", "bg_fogged", "bg_overlays", "bg_terrain", "bg_tshadows", "bg_buildings", "tp_cells",
 	"gv_light", "gv_world", "gv_objects", "gv_material", "gv_mirror", "gv_ui", "gv_show", "gv_haze", "gv_post", "gv_hdr",
 	"gv_overlays", "gv_other",
+	"ai_houses", "ai_teams",
 };
 static_assert(sizeof(Names) / sizeof(Names[0]) == S_Count, "every stage needs a name");
 

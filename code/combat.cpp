@@ -49,6 +49,7 @@
 #include "builtype.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cliffcollapse.h"
 #include "combatfx.h"
 #include "dbgprint.h"
 #include "damagefx.h"
@@ -87,6 +88,7 @@
 #include "mph.hh"
 
 #include "damagekeys.h"
+#include "hitsparks.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -511,6 +513,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 					int const shown = (warhead->DamageSplit > 1 && damage == scaled) ? damage / warhead->DamageSplit : damage;
 					ShaderFX::Object_Hit(fx_hit, shown, warhead, fx_result == RESULT_DESTROYED);
 					DamageFX::Object_Hit(fx_hit, (fx_result == RESULT_DESTROYED) ? nullptr : object, shown, warhead, fx_result == RESULT_DESTROYED);
+					HitSparks::Struck(fx_hit, shown, warhead, source);
 				}
 			}
 		}
@@ -684,6 +687,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 
 	if (near_ground && strength > warhead->DeformThreshhold) {
 		if (Percent_Chance((strength * 0.01) * warhead->Deform * 100.0) && !(Map[coord].IsUnderBridge && coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(coord))) {
+			CliffFX::SoilCause const cause((warhead == Rule->IonStormWarhead) ? SoilMath::CAUSE_STORM : SoilMath::CAUSE_EXPLOSION);	// Render only.
 			Map.Deform_Terrain(coord.As_Cell(), false);
 		}
 	}

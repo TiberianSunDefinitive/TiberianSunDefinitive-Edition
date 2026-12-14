@@ -12,9 +12,16 @@
 
 #pragma once
 
+#include <string>
+
 // Returns 1 to start the game, 0 if the player backed out, or -1 if the shell cannot run and
 // the dialog should be used instead.
 int Shell_Skirmish_Setup(void);
+// The next Shell_Skirmish_Setup starts the profile's saved setup at once (the holotable menu's quick action).
+// false drops a request that was not taken.
+void Shell_Skirmish_Request_Quick_Start(bool on = true);
+// The profile's saved skirmish setup, as the setup screen's Load_Setup reads it: false with none.
+bool Shell_Skirmish_Saved_Setup(std::string & map, int & credits);
 
 // Puts the game a match is to be played as in force: Firestorm, or Tiberian Sun alone. The
 // lobbies call this when their own choice of game changes. The list of multiplayer maps is
@@ -26,6 +33,12 @@ bool Shell_Options_Setup(void);
 
 // Test only (-SHELLSHOT=): writes v2 Options Developer & Test/Bench modal snapshots.
 void Shell_Options_Shoot(char const * folder);
+// Test only (HoloShot, HoloShotSet=p1): the pilot pages on the holotable (queue/w2/holopages-2520.md).
+void Shell_Pages_Holo_Shoot(char const * folder, char const * scheme);
+// Test only (HoloShot, HoloShotSet=p1): the holotable turned off on the Options page; it is released afterwards.
+void Shell_Pages_Holo_Off_Shoot(char const * folder);
+// Test only (HoloShot, HoloShotSet=r6): Options and Skirmish with their focus marks (queue/w2/holoshell-2500-r6.md).
+void Shell_Pages_Round6_Shoot(char const * folder, char const * scheme);
 
 // Starts listing the display's modes in the background, so the options screen opens at once.
 void Shell_Prefetch_Display_Modes(void);
@@ -35,3 +48,10 @@ bool Shell_Game_Settings(void);
 
 // Runs the hotkey editor. Returns false if the shell cannot draw.
 bool Shell_Hotkey_Editor(void);
+
+// Test only (-SHELLSHOT=): pictures of the hotkey editor with the quick save and quick load rows picked.
+void Shell_Hotkeys_Shoot(char const * folder);
+
+// Test only (HoloShot, HoloShotSet=p2c; queue/w2/holopages-2520.md, part 2): the editor on the holotable as opened (from the
+// menu here; the player opens it from Options) and with the next command chosen, with its pass times.
+void Shell_Hotkeys_Holo_Shoot(char const * folder, char const * scheme);

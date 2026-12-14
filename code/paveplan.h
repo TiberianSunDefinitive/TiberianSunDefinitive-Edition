@@ -84,6 +84,9 @@ namespace PavePlan
 	void Build_Remove(HouseClass * house, BuildingTypeClass const * type, Cell const & from, Cell const & to, Result & out);
 	bool Level_Pad(HouseClass * house, BuildingTypeClass const * type, Cell const & footprint);
 	void Plan_Event(HouseClass * house, int type, int flags, Cell const & from, Cell const & to);
+	// Bench only (viewdiag.cpp SoilDemo): levels the rectangle as a drag of the type would, without paving or paying.
+	// Returns the cells levelled.
+	int Bench_Level(HouseClass * house, BuildingTypeClass const * type, Cell const & from, Cell const & to);
 
 	// Interface and display (render only).
 	bool Brush_Active(void);

@@ -47,6 +47,9 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  * 26 water splash  p2 < 0.5: upright impact plume (x -1..1, y 0 base..1 top, age 0..1); p2 >= 0.5: surface ripple & foam ring (xy in radii, age 0..1)
  * 27 lightning     xy = (across px, along px), p0 length, p1 core half width, p2 halo width, p3 jag amplitude, p4 ion share 0..1
  * 28 crate fx      upright x -1..1 across, y 0 (base) .. 1 (top), p0 mode (0 appear, 1 disappear, 2 capture), p1 width factor
+ * 30 shock front   upright piece of an explosion's dust wall: x = angle round the blast (rad), y 0 (ground) .. 1 (top), p0 radius px
+ * 31 vein tendril  one cord of a braided tendril: xy = (across px, along px), p0 length, p1 / p2 half width at the start / end,
+ *                 p3 cord length before this piece (px), p4 strain 0..1, age = braid shade (1 near side .. 0.7 far side)
  */
 SAMPLER2D(s_cfxDepth, 0);
 uniform vec4 u_cfxDepth;	// xy = world target top left (frame pixels), zw = 1 / its size.
@@ -441,6 +444,47 @@ void main()
 		vec3 rgb = (dcol * la + wcol * wa + trough_col * da) * scale_a;
 		gl_FragColor = vec4(rgb, alpha);
 		return;
+	} else if (kind > 30.5) {
+		// Vein tendril cord (kind 31): one piece of one sinew cord of a braided tendril (shaderfx.cpp Draw_Tendril), a capsule
+		// from along 0 to p0. Dark red-brown muscle with pale tendon fibres winding along it; matte, no highlight. A taut cord
+		// pales toward the tendon colour and its fine striations spread. Age carries the braid shade (1 on the near side of the
+		// tendril's path). The tendon colour is ShaderFxLook::VeinTendril::TENDON_R/G/B.
+		float len = max(p0, 0.001);
+		float s = clamp(p.y / len, 0.0, 1.0);
+		float w = max(mix(p1, p2, s), 0.3);
+		float d = length(vec2(p.x, p.y - clamp(p.y, 0.0, len))) / w;
+		float edge = 1.0 - smoothstep(1.0 - 0.8 / w, 1.0 + 0.4 / w, d);
+		float nx = clamp(p.x / w, -1.0, 1.0);
+		float nz = sqrt(max(1.0 - nx * nx, 0.0));
+		float strain = clamp(v_texcoord2.w, 0.0, 1.0);
+		float along = p3 + p.y;
+		vec3 tendon = vec3(0.80, 0.71, 0.58);
+		float wind = 0.55 * sin(along * 0.45 + seed * 6.2831853);
+		float fibre = 1.0 - smoothstep(0.10, 0.34, abs(nx - wind));
+		float fibre2 = 1.0 - smoothstep(0.06, 0.22, abs(nx + 0.7 * wind - 0.15));
+		float stria = 0.5 + 0.5 * cos((along / (1.8 * (1.0 + 0.6 * strain)) + seed * 11.0) * 6.2831853);
+		float mottle = Noise(vec2(along * 0.30 + seed * 13.0, nx * 1.5));
+		vec3 flesh = col * (0.85 + 0.30 * mottle) * (1.0 - 0.12 * stria);
+		float pale = clamp(fibre * (0.50 + 0.35 * strain) + fibre2 * 0.25, 0.0, 1.0);
+		vec3 tissue = mix(flesh, tendon * (0.82 + 0.18 * mottle), pale);
+		tissue = mix(tissue, tendon * 0.85, strain * 0.35);
+		float shade = (0.40 + 0.52 * nz + 0.08 * nx) * clamp(age, 0.0, 1.0);
+		col = tissue * shade;
+		a = edge;
+	} else if (kind > 29.5) {
+		// Explosion pressure front (shaderfx.cpp Draw_Fire_Ring, GPU_CFX_SHOCK_FRONT = 30): one upright piece of a low wall
+		// of dust standing on the ground the front crosses. x = angle round the blast (radians, continuous from piece to
+		// piece), y = 0 (ground) .. 1 (top); p0 = the front's radius px, age = how far it has run 0..1. Billows rise
+		// through it and tear its top; densest at the ground, thin and ragged above.
+		float y = clamp(p.y, 0.0, 1.0);
+		vec2 q = vec2(cos(p.x), sin(p.x)) * max(p0 * 0.07, 1.5) + vec2(seed * 17.0, seed * 5.0);
+		float n = Fbm(q + vec2(0.0, y * 1.4 - t * 0.9));
+		float n2 = Noise(q * 2.6 + vec2(y * 3.5 - t * 2.1, 3.7));
+		float top = 0.50 + 0.50 * n;
+		float body = (1.0 - smoothstep(top * 0.45, top, y)) * smoothstep(0.0, 0.05, y);
+		float dens = body * mix(1.0, 0.40, y) * (0.50 + 0.35 * n2 + 0.35 * n);
+		col = col * (0.84 + 0.30 * y);
+		a = clamp(dens, 0.0, 1.0) * (1.0 - 0.35 * age);
 	} else if (kind > 28.5) {
 		// Procedural blast & chem splash (shaderfx.cpp, GPU_CFX_BLAST = 29):
 		// p2 < 0.5: volumetric multi-billow blackbody fireball transitioning to rolling dark smoke

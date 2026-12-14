@@ -41,6 +41,108 @@ void Clamp_Local(int pw, int ph, int & x, int & y, int & w, int & h)
 	h = std::min(h, ph - y - 6);
 }
 
+// The soft shroud's edge and wide tail on a small cell grid, as shroudfx.cpp builds the texels (biweight blur,
+// 8-bit texels) and fs_shroud.sc reads them (cubic B-spline, ramp, Shroud_Tail_Darkness). Levels: 1 unexplored.
+struct ShroudScene {
+	int W = 0;
+	int H = 0;
+	std::vector<float> Level;
+	float At(int x, int y) const { return((x < 0 || y < 0 || x >= W || y >= H) ? 1.0f : Level[(size_t)y * W + x]); }
+};
+
+
+std::vector<float> Shroud_Texels(ShroudScene const & scene, float kr, int sub)
+{
+	int const r = std::min(std::max((int)std::ceil(kr), 1), 4);
+	std::vector<float> out((size_t)scene.W * sub * scene.H * sub);
+	for (int ty = 0; ty < scene.H * sub; ++ty) {
+		for (int tx = 0; tx < scene.W * sub; ++tx) {
+			int const cx = tx / sub;
+			int const cy = ty / sub;
+			float v = 0.0f;
+			for (int dy = -r; dy <= r; ++dy) {
+				float const wy = MapBounds::Shroud_Wide_Kernel_Weight(kr, sub, ty % sub, dy);
+				for (int dx = -r; dx <= r; ++dx) {
+					v += wy * MapBounds::Shroud_Wide_Kernel_Weight(kr, sub, tx % sub, dx) * scene.At(cx + dx, cy + dy);
+				}
+			}
+			out[(size_t)ty * scene.W * sub + tx] = std::floor(std::min(std::max(v, 0.0f), 1.0f) * 255.0f + 0.5f) / 255.0f;
+		}
+	}
+	return(out);
+}
+
+
+float Shroud_Bspline(std::vector<float> const & tex, int tw, int th, int sub, float x, float y)
+{
+	auto w = [](float f, int i) -> float {
+		float const f2 = f * f;
+		float const f3 = f2 * f;
+		switch (i) {
+			case 0: return((1.0f - 3.0f * f + 3.0f * f2 - f3) / 6.0f);
+			case 1: return((4.0f - 6.0f * f2 + 3.0f * f3) / 6.0f);
+			case 2: return((1.0f + 3.0f * f + 3.0f * f2 - 3.0f * f3) / 6.0f);
+			default: return(f3 / 6.0f);
+		}
+	};
+	float const cx = x * sub - 0.5f;
+	float const cy = y * sub - 0.5f;
+	int const bx = (int)std::floor(cx);
+	int const by = (int)std::floor(cy);
+	float v = 0.0f;
+	for (int j = 0; j < 4; ++j) {
+		int const yy = std::min(std::max(by - 1 + j, 0), th - 1);
+		for (int i = 0; i < 4; ++i) {
+			int const xx = std::min(std::max(bx - 1 + i, 0), tw - 1);
+			v += w(cx - bx, i) * w(cy - by, j) * tex[(size_t)yy * tw + xx];
+		}
+	}
+	return(v);
+}
+
+
+// Darkness along the row through cell row `row`, `per_cell` samples per cell, at option width `width`, as the
+// engine draws it. `narrow_out` gets the one-cell edge alone.
+std::vector<float> Shroud_Row(ShroudScene const & scene, int row, float width, int per_cell, std::vector<float> * narrow_out = nullptr)
+{
+	int const sub = 4;
+	bool const tail = width > MapBounds::SHROUD_FEATHER_NARROW_MAX + 1.0e-4f;
+	float kr = 0.0f, lo = 0.0f, hi = 0.0f;
+	MapBounds::Shroud_Ramp_Params(tail ? MapBounds::SHROUD_FEATHER_NARROW_MAX : width, 4.0f, kr, lo, hi, sub);
+	std::vector<float> const narrow_tex = Shroud_Texels(scene, kr, sub);
+	float const kw = tail ? MapBounds::Shroud_Wide_Kernel_Radius(width, 4.0f) : 0.0f;
+	std::vector<float> wide_tex;
+	if (kw > 0.0f) {
+		wide_tex = Shroud_Texels(scene, kw, sub);
+	}
+	std::vector<float> out;
+	for (int i = 0; i < scene.W * per_cell; ++i) {
+		float const x = ((float)i + 0.5f) / (float)per_cell;
+		float const y = (float)row + 0.5f;
+		float const n = MapBounds::Shroud_Smoothstep(lo, hi, Shroud_Bspline(narrow_tex, scene.W * sub, scene.H * sub, sub, x, y));
+		float d = n;
+		if (kw > 0.0f) {
+			d = MapBounds::Shroud_Tail_Darkness(n, Shroud_Bspline(wide_tex, scene.W * sub, scene.H * sub, sub, x, y), lo, hi);
+		}
+		out.push_back(d);
+		if (narrow_out != nullptr) {
+			narrow_out->push_back(n);
+		}
+	}
+	return(out);
+}
+
+
+ShroudScene Shroud_Scene(int w, int h, float fill)
+{
+	ShroudScene scene;
+	scene.W = w;
+	scene.H = h;
+	scene.Level.assign((size_t)w * h, fill);
+	return(scene);
+}
+
+
 }
 
 
@@ -137,11 +239,11 @@ int main()
 
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
 		MapBounds::Box const whole = MapBounds::Edge_Box(play);
-		Check(soft.Outer.X == whole.X - MapBounds::PLAY_EDGE_RECESS_X && soft.Outer.Y == whole.Y - MapBounds::PLAY_EDGE_RECESS_Y
-			&& soft.Outer.Width == whole.Width + 2 * MapBounds::PLAY_EDGE_RECESS_X && soft.Outer.Height == whole.Height + 2 * MapBounds::PLAY_EDGE_RECESS_Y,
-			"shroud outer edge is recessed 0.75 cell outward from Edge_Box(play)");
-		Check(soft.Outer.X == play.X - 12 && soft.Outer.Y == play.Y - 6 && soft.Outer.X + soft.Outer.Width == play.X + play.Width + 12
-			&& soft.Outer.Y + soft.Outer.Height == play.Y + play.Height + 6, "0.25 cell outside the playable tips on every side");
+		Check(soft.Outer.X == whole.X && soft.Outer.Y == whole.Y
+			&& soft.Outer.Width == whole.Width && soft.Outer.Height == whole.Height,
+			"shroud outer edge sits on Edge_Box(play) with zero outward recess");
+		Check(soft.Outer.X == play.X + 24 && soft.Outer.Y == play.Y + 12 && soft.Outer.X + soft.Outer.Width == play.X + play.Width - 24
+			&& soft.Outer.Y + soft.Outer.Height == play.Y + play.Height - 12, "on FinalSun's blue line (half a cell inside tips)");
 		Check(soft.Inner.X == soft.Outer.X + 72 && soft.Inner.X + soft.Inner.Width == soft.Outer.X + soft.Outer.Width - 72
 			&& soft.Inner.Y == soft.Outer.Y + 36 && soft.Inner.Y + soft.Inner.Height == soft.Outer.Y + soft.Outer.Height - 36, "the feather lies inside the outer line");
 		Check(soft.FeatherX == 72 && soft.FeatherY == 36, "the feather is kept with the edge");
@@ -149,8 +251,8 @@ int main()
 		// The cover: none deep in the playable area, complete on the outer line and past it, rising between.
 		float const mid_y = float(play.Y + play.Height / 2);
 		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Inner.X), mid_y) == 0.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), mid_y) == 0.0f, "no shroud inside the feather");
-		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Outer.X), mid_y) == 1.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X - 12), mid_y) == 1.0f
-			&& MapBounds::Soft_Edge_Cover(soft, float(play.X - 900), mid_y) == 1.0f, "shroud complete on the recessed outer line and past it");
+		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Outer.X), mid_y) == 1.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X + 24), mid_y) == 1.0f
+			&& MapBounds::Soft_Edge_Cover(soft, float(play.X - 900), mid_y) == 1.0f, "shroud complete on the blue-line outer edge and past it");
 		float last = 0.0f;
 		bool rising = true;
 		for (int x = soft.Inner.X; x >= soft.Outer.X; x -= 4) {
@@ -160,19 +262,18 @@ int main()
 		}
 		Check(rising, "shroud rises steadily across the fade");
 		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Outer.X + 36), mid_y) == 0.5f, "half way out the shroud is half closed");
-		Check(MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(soft.Inner.Y)) == 0.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(play.Y - 6)) == 1.0f,
-			"top fade closes 0.25 cell above the first playable row tips");
+		Check(MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(soft.Inner.Y)) == 0.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(play.Y + 12)) == 1.0f,
+			"top fade closes on the first playable row centres");
 	}
 
 	// CASEYCAN (Size 128x102, LocalSize 6,7,118,89): the rail runs on past the right playable tips. The soft edge
-	// is recessed 0.25 cell past the playable tips (still well inside Edge_Box(map)), and everything past Outer is
-	// under complete shroud.
+	// stops directly on Edge_Box(play) (inside Edge_Box(map)), and everything past Outer is under complete shroud.
 	{
 		MapBounds::Box const play = MapBounds::Play_Area(128, 6, 7, 118, 89);
 		MapBounds::Box const map = MapBounds::Map_Area(128, 102);
 		Check(play.X == -2784 && play.X + play.Width == 2880, "play area sides on CASEYCAN");
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
-		Check(soft.Outer.X == -2796 && soft.Outer.X + soft.Outer.Width == 2892, "the shroud is complete 0.25 cell outside the tips");
+		Check(soft.Outer.X == -2760 && soft.Outer.X + soft.Outer.Width == 2856, "the shroud is complete on the blue line at both sides");
 		bool covered = true;
 		for (int y = soft.Outer.Y - 40; y <= soft.Outer.Y + soft.Outer.Height + 40; y += 3) {
 			for (int x = soft.Outer.X + soft.Outer.Width; x <= play.X + play.Width + 200; x += 5) {
@@ -184,7 +285,7 @@ int main()
 		}
 		Check(covered, "the margin past both outer sides lies under complete shroud at every height");
 		MapBounds::Limits const l = MapBounds::Camera_Limits(soft.Outer, 3840, 2160);
-		Check(l.MaxX + 3840 / 2 == 2892 && l.MinX - 3840 / 2 == -2796, "the view stops on the recessed outer line");
+		Check(l.MaxX + 3840 / 2 == 2856 && l.MinX - 3840 / 2 == -2760, "the view stops on the blue-line outer box");
 	}
 
 	// The Options shroud border width drives the feather; the outer line (and so the view's stop) does not move.
@@ -213,7 +314,7 @@ int main()
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
 		MapBounds::Box const filled = MapBounds::Edge_Box(map);
 		Check(soft.Outer.X == filled.X && soft.Inner.X == filled.X + 72, "no margin: the outer line is where whole map cells end");
-		Check(soft.Outer.X + soft.Outer.Width == play.X + play.Width + 12, "one cell of margin: the outer line stays 0.25 cell outside the tips (inside Edge_Box(map))");
+		Check(soft.Outer.X + soft.Outer.Width == play.X + play.Width - 24, "one cell of margin: the outer line sits on the blue line (Edge_Box(play))");
 		Check(soft.Outer.Y == filled.Y && soft.Inner.Y == filled.Y + 36, "no rows above: the top fade keeps its width");
 	}
 
@@ -223,26 +324,26 @@ int main()
 		MapBounds::Box const play = MapBounds::Play_Area(120, 2, 4, 116, 109);
 		MapBounds::Box const map = MapBounds::Map_Area(120, 120);
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
-		Check(play.Y + play.Height == 4200 && soft.Outer.Y + soft.Outer.Height == 4206 && soft.Inner.Y + soft.Inner.Height == 4170,
-			"the bottom fade runs from 4170 to 4206 (0.25 cell past bottom tips) on flat ground");
+		Check(play.Y + play.Height == 4200 && soft.Outer.Y + soft.Outer.Height == 4188 && soft.Inner.Y + soft.Inner.Height == 4152,
+			"the bottom fade runs from 4152 to 4188 (blue line) on flat ground");
 		Check(MapBounds::Bottom_Ground_End(120, 120, 0) == 4320 && MapBounds::Bottom_Ground_End(120, 120, 6) == 4248
 			&& MapBounds::Bottom_Ground_End(120, 120, 10) == 4200 && MapBounds::Bottom_Ground_End(120, 120, 12) == 4176, "a level takes 12 pixels off where a column's ground ends");
-		Check(MapBounds::Bottom_Ramp(soft, 4170.0f, 4248.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4188.0f, 4248.0f) == 0.5f
-			&& MapBounds::Bottom_Ramp(soft, 4206.0f, 4248.0f) == 1.0f, "ground that reaches past the fade leaves it as it is");
+		Check(MapBounds::Bottom_Ramp(soft, 4152.0f, 4248.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4170.0f, 4248.0f) == 0.5f
+			&& MapBounds::Bottom_Ramp(soft, 4188.0f, 4248.0f) == 1.0f, "ground that reaches past the fade leaves it as it is");
 		Check(MapBounds::Bottom_Ramp(soft, 4140.0f, 4176.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4158.0f, 4176.0f) == 0.5f
 			&& MapBounds::Bottom_Ramp(soft, 4176.0f, 4176.0f) == 1.0f, "ground ending inside the fade: the shroud is complete where it ends, the feather keeps its width");
 		Check(MapBounds::Bottom_Ramp(soft, 4064.0f, 4100.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4100.0f, 4100.0f) == 1.0f
 			&& MapBounds::Bottom_Ramp(soft, 4300.0f, 4100.0f) == 1.0f, "ground ending further up: the fade moves in with it");
 		float const mid_x = float(play.X + play.Width / 2);
-		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, 4170.0f) == 0.0f
-			&& MapBounds::Soft_Edge_Cover(soft, mid_x, 4170.0f, MapBounds::Bottom_Ramp(soft, 4176.0f, 4176.0f)) == 1.0f, "the cover takes the column's ramp");
+		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, 4152.0f) == 0.0f
+			&& MapBounds::Soft_Edge_Cover(soft, mid_x, 4152.0f, MapBounds::Bottom_Ramp(soft, 4176.0f, 4176.0f)) == 1.0f, "the cover takes the column's ramp");
 		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, 4000.0f, MapBounds::Bottom_Ramp(soft, 4000.0f, 4176.0f)) == 0.0f, "and is untouched above it");
 
 		// No column reaches the outer line: the bottom line (camera stop, clips) comes up to the furthest any does.
 		MapBounds::SoftEdge const reach = MapBounds::Soft_Edge(play, map, 72, 36, 4170);
 		Check(reach.Outer.Y + reach.Outer.Height == 4170 && reach.Inner.Y + reach.Inner.Height == 4134, "bottom line follows the furthest ground, the feather with it");
 		MapBounds::SoftEdge const far = MapBounds::Soft_Edge(play, map, 72, 36, 9000);
-		Check(far.Outer.Y + far.Outer.Height == 4206 && far.Outer.X == soft.Outer.X && far.Outer.Y == soft.Outer.Y, "ground that reaches further changes nothing");
+		Check(far.Outer.Y + far.Outer.Height == 4188 && far.Outer.X == soft.Outer.X && far.Outer.Y == soft.Outer.Y, "ground that reaches further changes nothing");
 	}
 
 	// Raised ground and cliff art on the first playable rows (GDI10B's frame: Size 144x92, LocalSize 2,14,140,69): it is
@@ -361,8 +462,8 @@ int main()
 		MapBounds::Box const play = MapBounds::Play_Area(88, 2, 4, 84, 59);
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, MapBounds::Map_Area(88, 69), 72, 36);
 		MapBounds::Limits const l = MapBounds::Camera_Limits(soft.Outer, 1280, 720);
-		Check(l.MinX - 1280 / 2 == play.X - 12 && l.MaxX + 1280 / 2 == play.X + play.Width + 12, "view stops 0.25 cell outside the playable tips at the sides");
-		Check(l.MinY - 720 / 2 == play.Y - 6 && l.MaxY + 720 / 2 == play.Y + play.Height + 6, "and 0.25 row outside them at the top and bottom");
+		Check(l.MinX - 1280 / 2 == play.X + 24 && l.MaxX + 1280 / 2 == play.X + play.Width - 24, "view stops on the blue line (half a cell inside tips) at the sides");
+		Check(l.MinY - 720 / 2 == play.Y + 12 && l.MaxY + 720 / 2 == play.Y + play.Height - 12, "and half a row inside them at the top and bottom");
 
 		bool smooth = true;
 		double before = 0.0;
@@ -453,6 +554,139 @@ int main()
 					"shroud ramp stays well-ordered and keeps lone 1x1 cell 100% opaque across all feather widths and sub-texel sizes");
 			}
 		}
+	}
+
+	// Every step of the Soft edge width option draws a different edge, and nothing past its top would.
+	{
+		float prev_lo = -1.0f;
+		float prev_kr = -1.0f;
+		bool distinct = true;
+		int const steps = (int)std::lround((MapBounds::SHROUD_FEATHER_NARROW_MAX - MapBounds::SHROUD_FEATHER_MIN) * 10.0f);
+		for (int step = 0; step <= steps; ++step) {
+			float kr = 0.0f, lo = 0.0f, hi = 0.0f;
+			MapBounds::Shroud_Ramp_Params(MapBounds::SHROUD_FEATHER_MIN + step * 0.1f, 4.0f, kr, lo, hi);
+			if (step > 0 && std::fabs(lo - prev_lo) * 255.0f < 0.5f && std::fabs(kr - prev_kr) < 0.01f) {
+				distinct = false;
+			}
+			prev_lo = lo;
+			prev_kr = kr;
+		}
+		Check(distinct, "each Soft edge width step changes the shroud edge");
+		float kr_a = 0.0f, lo_a = 0.0f, hi_a = 0.0f;
+		float kr_b = 0.0f, lo_b = 0.0f, hi_b = 0.0f;
+		MapBounds::Shroud_Ramp_Params(MapBounds::SHROUD_FEATHER_NARROW_MAX + 0.1f, 4.0f, kr_a, lo_a, hi_a);
+		MapBounds::Shroud_Ramp_Params(4.0f, 4.0f, kr_b, lo_b, hi_b);
+		Check(kr_a == kr_b && hi_a == hi_b && std::fabs(lo_a - lo_b) * 255.0f < 0.5f, "a width past the option's top draws the same edge as the old 4.0 maximum");
+	}
+
+	// No wide tail up to 1.2; past it the tail's kernel grows with every 0.1 step, within MAX_RADIUS.
+	{
+		bool ok = true;
+		float prev = 0.0f;
+		int const steps = (int)std::lround((MapBounds::SHROUD_FEATHER_MAX - MapBounds::SHROUD_FEATHER_MIN) * 10.0f);
+		for (int step = 0; step <= steps; ++step) {
+			float const f = MapBounds::SHROUD_FEATHER_MIN + step * 0.1f;
+			float const kw = MapBounds::Shroud_Wide_Kernel_Radius(f, 4.0f);
+			if (f <= MapBounds::SHROUD_FEATHER_NARROW_MAX + 1.0e-3f) {
+				ok = ok && kw == 0.0f;
+			} else {
+				ok = ok && kw > prev + 0.05f && kw <= 4.0f;
+				prev = kw;
+			}
+		}
+		Check(steps == 35 && ok, "Soft edge width runs 0.5 to 4.0; the wide tail is off up to 1.2 and widens past it");
+	}
+
+	// Wide soft edges at every width: unexplored stays black, nothing explored darker than the 1.2 edge's boundary
+	// (the hard 0.5 cap), hidden ground as dark as at 1.2, every step past 1.2 changes the edge.
+	{
+		int const PC = 16;
+		// Explored square holding a lone unexplored cell (row 7) and unexplored strips 1 and 2 cells wide (columns).
+		ShroudScene holes = Shroud_Scene(24, 16, 0.0f);
+		holes.Level[7 * 24 + 6] = 1.0f;
+		for (int y = 0; y < 16; ++y) {
+			holes.Level[(size_t)y * 24 + 12] = 1.0f;
+			holes.Level[(size_t)y * 24 + 17] = 1.0f;
+			holes.Level[(size_t)y * 24 + 18] = 1.0f;
+		}
+		// Straight edge: columns 0 to 11 explored, the rest not.
+		ShroudScene edge = Shroud_Scene(24, 12, 1.0f);
+		for (int y = 0; y < 12; ++y) {
+			for (int x = 0; x < 12; ++x) {
+				edge.Level[(size_t)y * 24 + x] = 0.0f;
+			}
+		}
+		float kr = 0.0f, lo = 0.0f, hi = 0.0f;
+		MapBounds::Shroud_Ramp_Params(MapBounds::SHROUD_FEATHER_NARROW_MAX, 4.0f, kr, lo, hi);
+		float const boundary = MapBounds::Shroud_Smoothstep(lo, hi, 0.5f);
+		std::vector<float> const edge12 = Shroud_Row(edge, 6, MapBounds::SHROUD_FEATHER_NARROW_MAX, PC);
+		bool black = true;
+		bool ceiling = true;
+		bool hidden_same = true;
+		bool steps_change = true;
+		std::vector<float> prev = edge12;
+		int const steps = (int)std::lround((MapBounds::SHROUD_FEATHER_MAX - MapBounds::SHROUD_FEATHER_MIN) * 10.0f);
+		for (int step = 0; step <= steps; ++step) {
+			float const f = MapBounds::SHROUD_FEATHER_MIN + step * 0.1f;
+			std::vector<float> const r7 = Shroud_Row(holes, 7, f, PC);
+			black = black && r7[6 * PC + PC / 2] > 254.5f / 255.0f && r7[12 * PC + PC / 2] > 254.5f / 255.0f && r7[18 * PC] > 254.5f / 255.0f;
+			if (f > MapBounds::SHROUD_FEATHER_NARROW_MAX + 1.0e-3f) {
+				std::vector<float> narrow;
+				std::vector<float> const e = Shroud_Row(edge, 6, f, PC, &narrow);
+				float change = 0.0f;
+				for (size_t i = 0; i < e.size(); ++i) {
+					if (i < (size_t)12 * PC) {
+						ceiling = ceiling && e[i] <= std::max(narrow[i], boundary) + 1.0f / 255.0f;
+					} else {
+						hidden_same = hidden_same && std::fabs(e[i] - edge12[i]) * 255.0f < 0.5f;
+					}
+					change = std::max(change, std::fabs(e[i] - prev[i]));
+				}
+				steps_change = steps_change && change * 255.0f >= 2.0f;
+				prev = e;
+			}
+		}
+		Check(black, "a lone unexplored cell and 1- and 2-cell unexplored strips stay black at every width");
+		Check(ceiling, "past 1.2 a straight edge darkens explored ground no more than the 1.2 edge's boundary");
+		Check(hidden_same, "past 1.2 the hidden side of a straight edge is as dark as at 1.2");
+		Check(steps_change, "every Soft edge width step past 1.2 changes the edge by 2 levels of 255 or more");
+
+		// Explored ground narrower than the fade (a lone explored cell, a one-cell explored strip): the hard 0.5 cap
+		// keeps every pixel within the one-cell edge's darkness or the 1.2 boundary's, whichever is darker, at every
+		// width. The centres are printed at 1.2, 2.6 and 4.0 (they darken: the limit in the manual record).
+		ShroudScene lone = Shroud_Scene(16, 16, 1.0f);
+		lone.Level[8 * 16 + 8] = 0.0f;
+		ShroudScene strip = Shroud_Scene(16, 16, 1.0f);
+		for (int y = 0; y < 16; ++y) {
+			strip.Level[(size_t)y * 16 + 8] = 0.0f;
+		}
+		bool cap_ceiling = true;
+		for (int step = 0; step <= steps; ++step) {
+			float const f = MapBounds::SHROUD_FEATHER_MIN + step * 0.1f;
+			for (ShroudScene const * sc : { &lone, &strip }) {
+				std::vector<float> narrow;
+				std::vector<float> const d = Shroud_Row(*sc, 8, f, PC, &narrow);
+				for (size_t i = 0; i < d.size(); ++i) {
+					cap_ceiling = cap_ceiling && d[i] <= std::max(narrow[i], boundary) + 1.0f / 255.0f;
+				}
+			}
+		}
+		for (float f : { MapBounds::SHROUD_FEATHER_NARROW_MAX, 2.6f, 4.0f }) {
+			std::printf("width %.1f darkness at the centre: lone explored cell %.3f, 1-cell explored strip %.3f (1.2 boundary %.3f)\n",
+				f, Shroud_Row(lone, 8, f, PC)[8 * PC + PC / 2], Shroud_Row(strip, 8, f, PC)[8 * PC + PC / 2], boundary);
+		}
+		Check(cap_ceiling, "the hard 0.5 cap keeps a lone explored cell and a one-cell explored strip within the 1.2 boundary's darkness");
+
+		// Up to 1.2 the tail adds nothing: the darkness is the one-cell edge alone.
+		bool same = true;
+		for (float f : { 0.5f, 0.8f, 1.0f, 1.2f }) {
+			std::vector<float> narrow;
+			std::vector<float> const d = Shroud_Row(edge, 6, f, PC, &narrow);
+			for (size_t i = 0; i < d.size(); ++i) {
+				same = same && d[i] == narrow[i];
+			}
+		}
+		Check(same, "widths up to 1.2 draw the one-cell edge alone");
 	}
 
 	std::printf("%d failure(s)\n", Failures);

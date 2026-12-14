@@ -13,6 +13,7 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "aidefend.h"
 #include "aircraft.h"
 #include "airctype.h"
 #include "benchplay.h"
@@ -63,6 +64,7 @@
 #include "overtype.h"
 #include "revent.h"
 #include "scenario.h"
+#include "viewdiag.h"
 
 #include <algorithm>
 #include <chrono>
@@ -106,6 +108,7 @@ namespace
 		mode.DropshipMode = false;
 		mode.WaveSeconds = 60;
 		mode.DropZones = 3;
+		mode.RankBonuses = true;
 		return(mode);
 	}
 
@@ -134,6 +137,7 @@ namespace
 			}
 		}
 		mode.VeteranStart = ini.Get_Bool(section, "VeteranStart", mode.VeteranStart);
+		mode.RankBonuses = ini.Get_Bool(section, "RankBonuses", mode.RankBonuses);
 		ini.Get_String(section, "Rules", "", mode.RulesOverlay, sizeof(mode.RulesOverlay));
 		mode.TruceMinutes = std::clamp(ini.Get_Int(section, "TruceMinutes", mode.TruceMinutes), 0, 60);
 		mode.DualFaction = ini.Get_Bool(section, "DualFaction", mode.DualFaction);
@@ -706,14 +710,6 @@ unsigned int Rulesets::Lobby_Hash(void)
 }
 
 
-void GameModes::Apply_World(SpecialClass & special)
-{
-	if (Active().VeteranStart) {
-		special.IsInitialVeteran = true;
-	}
-}
-
-
 bool GameModes::Acts_Like(HouseClass const * house, int side)
 {
 	if (house == NULL) {
@@ -1263,6 +1259,9 @@ namespace
 				}
 				return;
 			}
+
+			// A defender out with its group or a harvester's escort is not the hill force's (aidefend.h).
+			if (AIDefend::Is_Defending(foot)) return;
 
 			bool bound = foot->NavCom != NULL && Distance(foot->NavCom->Center_Coord().As_Cell(), hill) <= mode.HillRadius;
 			if (bound) {
@@ -2479,6 +2478,7 @@ namespace
 				Cell const out = Off_Map_Cell(ship->PositionCoord.As_Cell());
 				// The edge-of-world check only removes a ship outside the playable area; a map
 				// with no margin on that side has no such cell, and the ship would stay for good.
+				if (Viewdiag_Air_Trace()) DebugString("[AIRTRACE] f=%d id=%d drop-ai exit out=%d,%d out_lr=%d\n", (int)Frame, (int)ship->Fetch_ID(), (int)out.X, (int)out.Y, Map.In_Local_Radar(out) ? 1 : 0);
 				if (Map.In_Local_Radar(out)) {
 					ship->Stun();
 					ship->Delete_Me();

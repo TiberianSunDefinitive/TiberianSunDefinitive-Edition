@@ -18,4 +18,19 @@ namespace GroupSelect
 	{
 		return(option_on && is_harvester && sweep_has_other_unit);
 	}
+
+	enum class Kind { NOT_SELECTABLE, HARVESTER, OTHER_UNIT };
+
+	// Does the sweep hold a selectable unit that is not a harvester? Every entry is looked at, so the order the
+	// objects were drawn in decides nothing. kind_of(entry) says what an entry is.
+	template <typename Range, typename KindOf>
+	bool Sweep_Has_Other_Unit(Range const & range, KindOf kind_of)
+	{
+		for (auto const & entry : range) {
+			if (kind_of(entry) == Kind::OTHER_UNIT) {
+				return(true);
+			}
+		}
+		return(false);
+	}
 }

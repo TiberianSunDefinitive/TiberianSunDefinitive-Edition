@@ -38,6 +38,7 @@
 
 #include "msgloop.h"
 #include "discordrpc.h"
+#include "keyhold.h"
 #include "overlayhost.h"
 
 #include "_tooltip.h"
@@ -99,6 +100,8 @@ bool (*Message_Intercept_Handler)(MSG &msg) = NULL;
 void Windows_Message_Handler(void)
 {
 	if (MainWindow == 0) return;
+
+	KeyHold_Pump();
 
 	MSG msg;
 

@@ -1,0 +1,152 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// The holotable shell's GPU pass: the backdrop, viewport ground, deck, dome, pulses and corona
+// in one full-frame shader, then the shell's 2D layers (premultiplied textures, fills and the
+// viewport scanlines) in the order the shell lists them. Drawn into the scene target at the end
+// of VIEW_POST_OVERLAYS, only for a present made by Video_Present_Shell. Presentation only: it
+// never reads or writes game state. No bgfx type appears here.
+
+#pragma once
+
+#include <cstdint>
+
+// Design units (3840 x 2160) unless a field says css (the preview's 1920 x 1080 stage).
+struct HoloRectType {
+	float X = 0.0f, Y = 0.0f, W = 0.0f, H = 0.0f;
+};
+
+enum HoloLayerType {
+	HOLO_PAGE_A,
+	HOLO_PAGE_B,
+	HOLO_HUD,
+	HOLO_MODAL,
+	HOLO_EXIT,
+	HOLO_FEED_0,
+	HOLO_FEED_1,
+	HOLO_FEED_2,
+	HOLO_SPRITE_0,
+	HOLO_SPRITE_COUNT = 24,
+	HOLO_LAYER_COUNT = HOLO_SPRITE_0 + HOLO_SPRITE_COUNT
+};
+
+enum HoloDrawKind {
+	HOLO_DRAW_TEXTURE,	// a premultiplied layer, 1:1
+	HOLO_DRAW_FILL,		// a straight ARGB colour
+	HOLO_DRAW_SCAN,		// the viewport scanlines
+	HOLO_DRAW_FEED,		// an opaque layer, scaled
+	HOLO_DRAW_CROSSFADE	// single-pass mix from Layer (0) to AltLayer (1) by Opacity
+};
+
+struct HoloDrawType {
+	int Kind = HOLO_DRAW_TEXTURE;
+	int Layer = 0;
+	int AltLayer = -1;
+	HoloRectType Rect;			// where it goes
+	float U0 = 0.0f, V0 = 0.0f, U1 = 1.0f, V1 = 1.0f;
+	float Opacity = 1.0f;
+	uint32_t Argb = 0;
+};
+
+int const HOLO_MAX_PULSES = 8;
+int const HOLO_MAX_DRAWS = 96;
+
+struct HoloFrameType {
+	bool Active = false;
+	float Time = 0.0f;
+	float Scale = 1.0f, OffX = 0.0f, OffY = 0.0f;	// design units to device pixels
+
+	uint32_t Page = 0x050708;			// 0xRRGGBB
+	uint32_t Lattice = 0x4D223A2E;		// 0xAARRGGBB, straight
+	bool LatticeOn = true;
+	int PulseCount = 0;
+	float Pulses[HOLO_MAX_PULSES][5] = {};	// css: head x, head y, tail x, tail y, alpha
+	uint32_t PulseRgb = 0x74BC94;
+	float Drift[2] = {};				// css: Gemini's lattice driftX, driftY, each wrapped on its pitch
+	bool Streaks = false;				// Gemini's four travelling lattice streaks
+	float Streak[4] = {};				// css: where each streak's lattice line crosses x = 0 (HoloDome::Streak_Intercept)
+	HoloRectType Blur;					// css: a backdrop-filter box over the backdrop (the W3N box); W <= 0: none
+	float BlurSigma = 0.0f;				// its blur(), css px
+
+	HoloRectType Ground;				// css, the #vpbg box with its border; W <= 0: none
+	uint32_t GroundIn = 0x091315, GroundOut = 0x040607, Rule = 0x232B32;
+
+	bool DomeOn = false;
+	bool CoronaOn = true;
+	HoloRectType Clip;					// css
+	float CX = 0.0f, CY = 0.0f, R = 1.0f;	// css
+	float M[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+	float Apex[3] = {0, 0, 1};
+	float Mono = 1.0f, Nod = 0.0f, Azimuth = 0.0f;
+
+	// The fade in (brief item 11): the last 16-bit frame, drawn over everything at this opacity.
+	float Entry = 0.0f;
+	// The holotable screen before (GpuShell_Request_Cover), drawn over everything at this opacity.
+	float Cover = 0.0f;
+
+	int DrawCount = 0;
+	HoloDrawType Draws[HOLO_MAX_DRAWS];
+};
+
+bool GpuShell_Init(void);
+void GpuShell_Shutdown(void);
+bool GpuShell_Ready(void);
+
+// Bumped by every Init: a shell that uploaded its layers under another generation uploads them again.
+unsigned GpuShell_Generation(void);
+
+void GpuShell_Set_Frame(HoloFrameType const & frame);
+// Only a present made while armed draws the shell; a plain 16-bit present never shows a holo layer.
+void GpuShell_Arm(bool armed);
+// Draws into view (the scene target); blitview is a later view whose blits see the finished scene.
+// scene and frametex are bgfx texture indices: the scene target and the 16-bit frame texture.
+void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t frametex, int framewidth, int frameheight);
+// Called after every bgfx::frame with the frame number it completed.
+void GpuShell_On_Frame_End(uint32_t completed_frame);
+
+// The hand-over to a 16-bit screen (brief 2.10). The next armed submit copies its finished frame
+// twice: to a read-back (for the 16-bit surface the next screen darkens as its backdrop) and to the
+// exit layer, which is drawn over the 16-bit presents that follow while it fades out.
+void GpuShell_Request_Capture(void);
+// True once the read-back of the requested capture has landed: 0xAARRGGBB, rows from the top.
+bool GpuShell_Take_Capture(uint32_t const ** pixels, int * width, int * height);
+void GpuShell_Start_Exit_Fade(double seconds);
+// A change between holotable screens: the next armed submit copies its finished frame into the cover texture,
+// which later frames draw over everything at their Cover opacity.
+void GpuShell_Request_Cover(void);
+// The exit fade is still running: a present is due even when nothing else changed.
+bool GpuShell_Fading(void);
+
+// Premultiplied 0xAARRGGBB pixels, tightly packed. A size change recreates the layer's texture.
+void GpuShell_Upload(int layer, uint32_t const * pixels, int width, int height);
+// A video frame as decoded: 16-bit pixels, pitch pixels apart (RGB565, or RGB555 when rgb555). Uploaded as a
+// B5G6R5 texture where the renderer has one (no conversion on the CPU), else converted to BGRA8 here.
+void GpuShell_Upload_16(int layer, uint16_t const * pixels, int pitch, int width, int height, bool rgb555);
+// A video frame as the decoder gives it, NV12 (ShellVideoClass::Fetch_Nv12): width * height luma bytes, then
+// width * height / 2 bytes of Cb Cr pairs. Uploaded as an R8 and an RG8 texture; the layer shader converts it
+// (BT.709 or BT.601, full or limited range). A layer drawn as HOLO_DRAW_FEED.
+void GpuShell_Upload_Nv12(int layer, uint8_t const * planes, int width, int height, bool bt709, bool fullrange);
+// The size of a layer's texture (false: none).
+bool GpuShell_Layer_Size(int layer, int * width, int * height);
+// Re-uploads part of a layer whose size has not changed.
+void GpuShell_Upload_Rect(int layer, uint32_t const * pixels, int stride, int x, int y, int width, int height);
+bool GpuShell_Has_Layer(int layer);
+void GpuShell_Drop_Layer(int layer);
+
+// The globe's textures: base (R land, G coast and lines, B territory edges; row 0 south), the id
+// raster (slot + 1), the 128-texel state row (r = owner code x 40, g = highlight), the corona
+// energies. Base and ids are kept on the CPU too, and restored after a device reset.
+void GpuShell_Set_Base(uint32_t const * rgba, int width, int height);
+void GpuShell_Set_Ids(uint8_t const * ids, int width, int height);
+bool GpuShell_Has_Base(void);
+void GpuShell_Set_State(uint8_t const rgba[128 * 4]);
+void GpuShell_Set_Corona(float const energy[180]);
+
+// Frees every texture and CPU copy; programs stay.
+void GpuShell_Release(void);

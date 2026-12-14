@@ -773,6 +773,7 @@ void ModeMaps::Build_Missing(void)
 	for (NodeNameType * node : saved_computers) Session.Computers.Add(node);
 	Session.Options = saved_options;
 	Session.Type = saved_type;
+	PlayerPtr = nullptr;
 
 	if (Keyboard != nullptr) Keyboard->Clear();
 	Enter_Menu_Display_Mode();

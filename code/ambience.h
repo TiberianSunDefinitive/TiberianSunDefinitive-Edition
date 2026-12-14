@@ -13,8 +13,8 @@ class TechnoClass;
 class VocClass;
 
 /// <summary>
-/// The ambient sound layer (experimental, off unless the player turns it on in the audio
-/// options). It watches the units the player can see and gives the active ones a quiet world
+/// The ambient sound layer (off unless the player turns it on in the audio options).
+/// It watches the units the player can see and gives the active ones a quiet world
 /// sound through the spatial audio system: an engine loop that follows the unit's speed,
 /// settles to idle when it stops, and fades out on the same timing as its headlights.
 ///

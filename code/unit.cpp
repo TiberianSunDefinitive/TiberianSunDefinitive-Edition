@@ -109,9 +109,12 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "aidefend.h"
 #include "_weapon.h"
 #include "achievements.h"
 #include "aifix.h"
+#include "aiknowctl.h"	// know-2430
+#include "airclear.h"
 #include "rulegate.h"
 #include "aircraft.h"
 #include "airctype.h"
@@ -153,6 +156,7 @@
 #include "ion.h"
 #include "ipiggy.h"
 #include "isotype.h"
+#include "lifeformthreat.h"
 #include "lightcon.h"
 #include "mixfile.h"
 #include "mono.h"
@@ -162,6 +166,7 @@
 #include "revent.h"
 #include "reversemove.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
@@ -267,6 +272,7 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 	DeathCounter(-1),
 	HarvesterDockID(0),
 	CommandeeredFrom(HOUSE_NONE),
+	DepotLineFrame(0),
 	FollowingMe(NULL),
 	IsFollowing(false),
 	IsCompositingToEightBitSurface(false),
@@ -756,10 +762,13 @@ void UnitClass::AI(void)
  *=============================================================================================*/
 void UnitClass::Rotation_AI(void)
 {
+	// A locked turret (LockTurret=yes) is drawn over the hull and turns only with it; it aims as a vehicle without a turret does.
+	bool const free_turret = Class->IsTurretEquipped && !Class->IsLockTurret;
+
 	if (TarCom != NULL && !IsRotating) {
 		DirType dir = Direction(TarCom);
 
-		if (Class->IsTurretEquipped) {
+		if (free_turret) {
 			SecondaryFacing.Set_Desired(dir);
 		} else {
 
@@ -780,7 +789,10 @@ void UnitClass::Rotation_AI(void)
 	} else {
 
 		IsRotating = false;
-		if (Class->IsTurretEquipped) {
+		if (Class->IsTurretEquipped && !free_turret) {
+			SecondaryFacing.Set_Desired(PrimaryFacing.Current());
+			SecondaryFacing.Set(PrimaryFacing.Current());
+		} else if (Class->IsTurretEquipped) {
 
 			if (SecondaryFacing.Is_Rotating()) {
 
@@ -805,7 +817,7 @@ void UnitClass::Rotation_AI(void)
 	}
 
 	// TurretArc: the turret stays within its arc of the hull and is carried round when the hull turns past it.
-	if (Class->TurretArc > 0 && Class->IsTurretEquipped && !Class->IsRadarEquipped) {
+	if (Class->TurretArc > 0 && free_turret && !Class->IsRadarEquipped) {
 		int const arc = ReverseMove::Arc_From_Degrees(Class->TurretArc);
 		int const hull = PrimaryFacing.Current().Facing;
 		int const want = std::clamp<int>(static_cast<short>(SecondaryFacing.Desired().Facing - hull), -arc, arc);
@@ -1628,7 +1640,7 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 				}
 			}
 
-			CollapseFX::Unit_Removed(*this, warhead);
+			CollapseFX::Unit_Removed(*this, warhead, source);
 			Mark(MARK_UP);
 			Stop_Driver();
 			if (Locomotion != NULL) {
@@ -1717,8 +1729,7 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 				if (cell != CELL_NONE) {
 					new OverlayClass(Rule->WoodCrateImg, cell);
 					Map[cell].Register_For_Redraw();
-					if (ScenarioInit == 0 && Frame > 0 && Map.In_Radar(cell)
-						&& Map[cell].Overlay != OVERLAY_NONE && OverlayTypes[Map[cell].Overlay]->IsCrate) {
+					if (ScenarioInit == 0 && Frame > 0 && Cell_Has_Crate(cell)) {
 						SpriteFx_Crate_Appear(cell);
 						ShaderFX::Crate_Appear(Map[cell].Cell_Coord(), cell);
 					}
@@ -1756,10 +1767,14 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			**	player. In hard mode, they always do. In normal mode, they only overrun past
 			**	mission #8.
 			*/
-			if (Should_Crush_It(source)) {
+			bool const crush = Should_Crush_It(source);
+			if (crush) {
 				Assign_Destination(source);
 				Assign_Mission(MISSION_MOVE);
-			} else {
+			}
+			// A "new" computer's harvester flees home and draws an escort (aidefend.h).
+			bool const answered = AIDefend::Harvester_Answers(this) && AIDefend::Harvester_Hit(this, source, !crush);
+			if (!crush && !answered) {
 
 				/*
 				**	Try to return to base if possible.
@@ -1822,7 +1837,9 @@ bool UnitClass::Active_Click_With(ActionType action, ObjectClass * object, bool 
 				break;
 
 			case ACTION_ENTER:
-				action = ACTION_MOVE;
+				if (object == NULL || object->RTTI != RTTI_BUILDING || !((BuildingClass const *)object)->Class->IsCanUnitRepair || !House->Is_Ally(object->Owner_HouseClass())) {
+					action = ACTION_MOVE;
+				}
 				break;
 
 			default:
@@ -3055,7 +3072,11 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			}
 		}
 
-		Draw_Voxel_Shadow(Class->Voxel, Class->ShadowIndex, key, &Class->ShadowVoxelIndex, xcliprect, shadow_drawpoint, Get_Isometric_View_Matrix() * main_matrix, true);
+		{
+			AirClear::Pause pause;
+			shadow_drawpoint.Y += pause.Lift;
+			Draw_Voxel_Shadow(Class->Voxel, Class->ShadowIndex, key, &Class->ShadowVoxelIndex, xcliprect, shadow_drawpoint, Get_Isometric_View_Matrix() * main_matrix, true);
+		}
 	}
 
 	/*
@@ -4784,7 +4805,7 @@ Cell UnitClass::Depot_Wait_Cell(BuildingClass const * depot)
 	bool claims[HarvWait::CELLS] = {};
 	for (int i = 0; i < Units.Count(); i++) {
 		UnitClass const * other = Units[i];
-		if (other == NULL || other == this || other->House != House || !Depot_Is_Waiting_For(other, depot)) {
+		if (other == NULL || other == this || !Depot_Is_Waiting_For(other, depot)) {
 			continue;
 		}
 		Cell taken = other->Center_Coord().As_Cell();
@@ -4808,9 +4829,9 @@ Cell UnitClass::Depot_Wait_Cell(BuildingClass const * depot)
 
 
 /// <summary>
-/// Is this vehicle first in the line for the depot? Vehicles standing idle at the depot's movement zone
-/// count, nearest the depot first and the lower ID on a tie. A vehicle that cannot reach the depot's zone is
-/// not in the line and always has its turn.
+/// Is this vehicle first in the line for the depot? The house's vehicles sent to the depot while it was busy
+/// and standing in its movement zone count, in the order they were sent (DepotWait::Ahead). A vehicle that
+/// cannot reach the depot's zone is not in the line and always has its turn.
 /// </summary>
 bool UnitClass::Depot_Has_Turn(BuildingClass const * depot) const
 {
@@ -4822,20 +4843,47 @@ bool UnitClass::Depot_Has_Turn(BuildingClass const * depot) const
 	if (!Map.Is_Same_Cell_Zone(here, pad, Class->MZone, false, false, false)) {
 		return(true);
 	}
+	UnitClass const * on_pad = Map[pad].Cell_Unit();
+	if (on_pad != NULL && on_pad != this) {
+		return(false);
+	}
 	int distance = Distance(depot->Center_Coord());
 	for (int i = 0; i < Units.Count(); i++) {
 		UnitClass const * other = Units[i];
-		if (other == NULL || other == this || other->House != House || !Depot_Is_Waiting_For(other, depot) || other->NavCom != NULL || other->Locomotion->Is_Moving()) {
+		if (other == NULL || other == this || !Depot_Is_Waiting_For(other, depot)) {
 			continue;
 		}
 		if (!Map.Is_Same_Cell_Zone(other->Center_Coord().As_Cell(), pad, other->Class->MZone, false, false, false)) {
 			continue;
 		}
-		if (DepotWait::Ahead(other->Distance(depot->Center_Coord()), other->Fetch_ID(), distance, Fetch_ID())) {
+		if (DepotWait::Ahead(other->DepotLineFrame, other->Distance(depot->Center_Coord()), other->Fetch_ID(), DepotLineFrame, distance, Fetch_ID())) {
 			return(false);
 		}
 	}
 	return(true);
+}
+
+
+/// <summary>
+/// Does an order onto this allied service depot send the vehicle into its waiting line? True when the depot
+/// is busy with another object but would otherwise take the vehicle: powered, not being built or sold, and the
+/// vehicle not already on it. The mouse action and the order agree through this test.
+/// </summary>
+bool UnitClass::Depot_Can_Join_Line(BuildingClass const * depot) const
+{
+	if (!RuleGate::Depot_Waiting_Line() || depot == NULL || !depot->IsActive || depot->IsInLimbo || !depot->Class->IsCanUnitRepair) {
+		return(false);
+	}
+	if (!depot->House->Is_Ally(this) || !House->Is_Ally(depot->House) || !depot->IsOn || depot->StunDuration > 0) {
+		return(false);
+	}
+	if (depot->Mission == MISSION_CONSTRUCTION || depot->Mission == MISSION_DECONSTRUCTION || depot->BState == BSTATE_CONSTRUCTION) {
+		return(false);
+	}
+	if (!depot->In_Radio_Contact() || depot->Contact_With_Whom() == this) {
+		return(false);
+	}
+	return(Map[Center_Coord()].Cell_Building() != depot);
 }
 
 
@@ -5280,6 +5328,9 @@ int UnitClass::Do_MISSION_HARVEST(void)
 		return(1);
 	}
 
+	// A "new" computer's harvester that fled a raid waits at home until the shooter has gone (aidefend.h).
+	if (AIDefend::Harvester_Held(this)) return(TICKS_PER_SECOND);
+
 	/*
 	**	If there are no more refineries, then drop into guard mode.
 	*/
@@ -5662,8 +5713,14 @@ int UnitClass::Do_MISSION_HUNT(void)
 				}
 				if (House->Enemy != HOUSE_NONE && (int)House->Enemy >= 0 && (int)House->Enemy < Houses.Count()) {
 					HouseClass * enemy = Houses[House->Enemy];
-					if (enemy != NULL && !enemy->IsDefeated && (enemy->Center.X != 0 || enemy->Center.Y != 0)) {
-						Cell them = enemy->Center.As_Cell();
+					// know-2430: a "new" house aims at the middle of the enemy structures it has found, not the real base.
+					Cell them;
+					bool found = false;
+					bool const known = enemy != NULL && AIKnowControl::Found_Base_Center(House, enemy, them, found);
+					if (enemy != NULL && !enemy->IsDefeated && (known ? found : (enemy->Center.X != 0 || enemy->Center.Y != 0))) {
+						if (!known) {
+							them = enemy->Center.As_Cell();
+						}
 						int jx = Random_Pick(-2, 2);
 						int jy = Random_Pick(-2, 2);
 						Cell dest((short)(own.X + (them.X - own.X) / 3 + jx), (short)(own.Y + (them.Y - own.Y) / 3 + jy));
@@ -6031,7 +6088,11 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 			bool is_moving = foot != NULL &&
 					(foot->NavCom || foot->PrimaryFacing.Is_Rotating() || foot->Locomotion->Is_Moving());
 
-			if (House->Is_Ally(obj)) {
+			HouseClass const * obj_house = obj->Owner_HouseClass();
+			bool const passive_neutral = obj_house != NULL && obj_house->Class != NULL
+				&& LifeformThreat::Passive_Owner_Skipped(obj_house->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL,
+					obj->Is_Techno() && ((TechnoClass const *)obj)->Is_Weapon_Equipped() && ((TechnoClass const *)obj)->Combat_Damage() > 0);
+			if (House->Is_Ally(obj) || passive_neutral) {
 				if (is_moving) {
 					// Head-on is judged by where each unit travels, which is not where a reversing hull points.
 					int face = Travel_Facing().As_Dir8();
@@ -6162,7 +6223,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 		if (vehicle) {
 			retval = MOVE_MOVING_BLOCK;
 		} else {
-			if (inftype != HOUSE_NONE && House->Is_Ally(inftype)) {
+			if (inftype != HOUSE_NONE && (House->Is_Ally(inftype) || (Session.Type != GAME_NORMAL && Houses[inftype]->Class->IsMultiplayPassive))) {
 				retval = MOVE_MOVING_BLOCK;
 			} else {
 
@@ -6345,6 +6406,12 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 				action = ACTION_MOVE;
 			}
 		}
+	}
+
+	// A depot busy with another vehicle refuses RADIO_CAN_LOAD; the order still sends this one into its waiting line.
+	if (House->Is_Player_Control() && (action == ACTION_SELECT || action == ACTION_NONE) && object->RTTI == RTTI_BUILDING
+		&& Depot_Can_Join_Line((BuildingClass const *)object)) {
+		action = ACTION_ENTER;
 	}
 
 	if (Combat_Damage() < 0 && House->Is_Player_Control()) {
@@ -6869,7 +6936,17 @@ int UnitClass::Do_MISSION_REPAIR(void)
 	**	into idle state.
 	*/
 	if (nearest == NULL) {
-		if (!(House->BQuantity.Value(Rule->RepairBay->HeapID))) {
+		bool has_bay = false;
+		for (int i = 0; i < Buildings.Count(); i++) {
+			BuildingClass const * b = Buildings[i];
+			if (b != NULL && b->IsActive && !b->IsInLimbo && b->Class->IsCanUnitRepair && b->IsOn && b->StunDuration <= 0 &&
+				House->Is_Ally(b->House) && b->House->Is_Ally(House) &&
+				b->Mission != MISSION_CONSTRUCTION && b->Mission != MISSION_DECONSTRUCTION) {
+				has_bay = true;
+				break;
+			}
+		}
+		if (!has_bay) {
 			Enter_Idle_Mode();
 		}
 	} else {
@@ -6881,6 +6958,7 @@ int UnitClass::Do_MISSION_REPAIR(void)
 		*/
 		if (Transmit_Message(RADIO_HELLO, nearest) == RADIO_ROGER) {
 			Assign_Mission(MISSION_ENTER);
+			Assign_Destination(nearest);
 			return(1);
 		}
 	}
@@ -7351,6 +7429,9 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 					*/
 					if (b->Class->IsCanUnitRepair) {
 						target = NULL;
+						if (NearbyObject != b) {
+							DepotLineFrame = Frame;
+						}
 						NearbyObject = b;
 					}
 				} else {
@@ -7635,15 +7716,13 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	 */
 	if (!Locomotion->Is_Powered() && !IonStormClass::Is_Ion_Storm_Active()) {
 		CellClass * cellptr = Get_Cell_Ptr();
-		if (!cellptr->IsUnderBridge) {
-			ObjectClass * occupier = cellptr->Cell_Occupier();
-			while (occupier != NULL) {
-				if (occupier != this && occupier->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)occupier)->Class->IsCanUnitRepair) {
-					Locomotion->Power_On();
-					break;
-				}
-				occupier = occupier->Next;
+		ObjectClass * occupier = cellptr->Cell_Occupier();
+		while (occupier != NULL) {
+			if (occupier != this && occupier->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)occupier)->Class->IsCanUnitRepair) {
+				Locomotion->Power_On();
+				break;
 			}
+			occupier = occupier->Next;
 		}
 	}
 
@@ -8289,6 +8368,11 @@ void UnitClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		CommandeeredFrom = HOUSE_NONE;
 	}
+	if (stream.Version() >= SaveStamps::Depot_Line) {
+		stream.Serialize(DepotLineFrame);
+	} else if (stream.Is_Loading()) {
+		DepotLineFrame = 0;
+	}
 }
 
 
@@ -8326,6 +8410,9 @@ void UnitClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsHarvesting);
 	crc(IsToScatter);
 	crc(HarvesterDockID);
+	if (NearbyObject != NULL) {
+		crc(DepotLineFrame);
+	}
 	if (CommandeeredFrom != HOUSE_NONE) {
 		crc(CommandeeredFrom);
 	}
@@ -8832,7 +8919,7 @@ static bool Wanted_By_Team_Type(UnitClass const * unit)
 /// <summary>
 /// Reports whether the soldier may climb into this civilian vehicle and drive it now.
 /// Only Commandeer= soldiers of human players qualify, and only for an unarmed Commandeerable= vehicle of a passive
-/// house that is empty, outside any team, wanted by no team type of its house and has no trigger. The answer
+/// house that is empty, outside any team, wanted by no team type of its house (in the campaign) and has no trigger. The answer
 /// depends on synchronised state only.
 /// </summary>
 bool UnitClass::Can_Be_Commandeered_By(InfantryClass const * infantry) const
@@ -8851,7 +8938,7 @@ bool UnitClass::Can_Be_Commandeered_By(InfantryClass const * infantry) const
 	vehicle.Armed = Class->Get_Weapon(0)->Weapon != NULL || Class->Get_Weapon(1)->Weapon != NULL || Class->Get_Weapon(2)->Weapon != NULL || Is_Weapon_Equipped();
 	vehicle.Train = Class->IsTrain || FollowingMe != NULL || IsFollowing;
 	vehicle.PassiveHouse = House != NULL && House->Class->IsMultiplayPassive;
-	vehicle.InTeam = Team != NULL || Wanted_By_Team_Type(this);
+	vehicle.InTeam = CommandeerPick::Held_For_Team(Team != NULL, Wanted_By_Team_Type(this), Session.Type == GAME_NORMAL);
 	vehicle.Tagged = Tag != NULL;
 	vehicle.Driven = CommandeeredFrom != HOUSE_NONE;
 	vehicle.Occupants = Cargo.How_Many();

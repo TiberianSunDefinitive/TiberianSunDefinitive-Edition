@@ -164,6 +164,8 @@ DuelScreenClass::DuelScreenClass(void) :
 		TrailX[i] = Game.BallX;
 		TrailY[i] = Game.BallY;
 	}
+	// Opened from the holotable menu, it is drawn on the holotable (queue/w2/holopages-2520.md, part 2).
+	Use_Holotable();
 }
 
 
@@ -356,12 +358,15 @@ void DuelScreenClass::Render(ShellCanvasClass & canvas)
 		canvas.Text(x, fy + 60.0f, SIDE_NAME[CaptionSide], SHELL_FONT_MONO, 22.0f, SIDE_COLOR[CaptionSide], align, 0.24f);
 		canvas.Text(x, fy + 96.0f, text, SHELL_FONT_BODY_BOLD, 48.0f, SIDE_COLOR[CaptionSide], align);
 	}
-
-	canvas.Text(SHELL_DESIGN_WIDTH / 2.0f, fy + FIELD_H + 70.0f,
-		"UP / DOWN  TAKE EVA'S PADDLE   " SHELL_DOT "   ESC OR CLICK  BACK TO THE MENU",
-		SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.2f);
 }
 
+}
+
+
+void Shell_Duel_Holo_Shoot(char const * folder, char const * scheme)
+{
+	DuelScreenClass screen;
+	screen.Holo_Shot_Page(folder, "duel", scheme);
 }
 
 

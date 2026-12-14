@@ -102,3 +102,5 @@ int Shell_LAN_Game_Port(void);
 
 // Test only (-SHELLSHOT=): pictures of a hosted CnCNet room of eight and sixteen seats; never connects.
 void Shell_CnCNet_Shoot(char const * folder);
+// Test only (HoloShot, HoloShotSet=p2a): the CnCNet and LAN lobbies and a room on the holotable, made-up data.
+void Shell_CnCNet_Holo_Shoot(char const * folder, char const * scheme);

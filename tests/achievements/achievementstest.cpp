@@ -250,6 +250,57 @@ void Test_Koth_Hold_Victory_Check(void)
 	Check(!inactive, "Inactive hill never awards HillVictory");
 }
 
+// The match notice's intake as achievements.cpp and the HUD run it: an unlock is queued for the notice
+// when Feeds_Match_Notice allows, and the notice shows a queued id only if the match's earned list has it.
+struct NoticeModel {
+	std::vector<std::string> Fresh;
+	std::vector<std::string> Earned;
+	bool MatchOpen = false;
+	bool ScenarioActive = false;
+
+	void Unlock(char const * id)
+	{
+		if (AchievementsLogic::Feeds_Match_Notice(MatchOpen, ScenarioActive)) Fresh.push_back(id);
+		if (MatchOpen) Earned.push_back(id);
+	}
+
+	// What the notice would show (and announce) if the HUD drew a frame now.
+	std::vector<std::string> Shown(void)
+	{
+		std::vector<std::string> shown;
+		for (std::string const & id : Fresh) {
+			if (std::find(Earned.begin(), Earned.end(), id) != Earned.end()) shown.push_back(id);
+		}
+		Fresh.clear();
+		return(shown);
+	}
+};
+
+
+void Test_End_Of_Match_Awards_Stay_With_Their_Match(void)
+{
+	NoticeModel m;
+	m.ScenarioActive = true;
+	m.MatchOpen = true;
+	m.Unlock("FIRSTBLOOD");
+	Check(m.Shown() == std::vector<std::string>{"FIRSTBLOOD"}, "an unlock during play comes up in the match notice");
+
+	// The match ends: ScenarioActive goes first, then the end-of-match awards are made.
+	m.ScenarioActive = false;
+	m.Unlock("QUICKWIN");
+	m.MatchOpen = false;
+	Check(m.Earned.size() == 2, "the end-of-match award is still on the score screen's list");
+
+	// A tour result recorded on the map screen awards outside any match.
+	m.MatchOpen = true;
+	m.Unlock("TOURSTEP");
+	m.MatchOpen = false;
+
+	// The next match draws its first frame before its first logic tick resets the earned list.
+	m.ScenarioActive = true;
+	Check(m.Shown().empty(), "the next match's first frame announces nothing left from the last match");
+}
+
 } // namespace
 
 int main(void)
@@ -258,6 +309,7 @@ int main(void)
 	Test_Multiplayer_Fifty_Wins_Past_Ring_Buffer();
 	Test_Tour_Of_Duty_Offered_Modes_And_Retired_Filter();
 	Test_Koth_Hold_Victory_Check();
+	Test_End_Of_Match_Awards_Stay_With_Their_Match();
 
 	std::printf("\nSummary: %d failure(s)\n", Failures);
 	return Failures == 0 ? 0 : 1;

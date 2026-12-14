@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -421,9 +422,16 @@ private:
 // -----------------------------------------------------------------------------
 
 struct SavedAuthTokens {
+    std::string accessToken;
     std::string refreshToken;
     discordpp::AuthorizationTokenType tokenType = discordpp::AuthorizationTokenType::Bearer;
+    int64_t expiresAt = 0;
 };
+
+int64_t NowEpochSeconds()
+{
+    return static_cast<int64_t>(std::time(nullptr));
+}
 
 std::string TrimAscii(std::string_view s)
 {
@@ -466,11 +474,15 @@ SavedAuthTokens LoadAuthTokens(std::string const& path)
         if (eq == std::string::npos) continue;
         std::string key = TrimAscii(trimmed.substr(0, eq));
         std::string val = TrimAscii(trimmed.substr(eq + 1));
-        if (key == "RefreshToken") {
+        if (key == "AccessToken") {
+            result.accessToken = val;
+        } else if (key == "RefreshToken") {
             result.refreshToken = val;
         } else if (key == "TokenType") {
             if (val == "0") result.tokenType = discordpp::AuthorizationTokenType::User;
             else result.tokenType = discordpp::AuthorizationTokenType::Bearer;
+        } else if (key == "ExpiresAt" && !val.empty()) {
+            try { result.expiresAt = std::stoll(val); } catch (...) { result.expiresAt = 0; }
         }
     }
     return result;
@@ -487,8 +499,16 @@ bool SaveAuthTokens(std::string const& path, SavedAuthTokens const& tokens)
         std::ofstream out(filePath, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) return false;
         out << "[DiscordAuth]\r\n";
-        out << "RefreshToken=" << tokens.refreshToken << "\r\n";
+        if (!tokens.accessToken.empty()) {
+            out << "AccessToken=" << tokens.accessToken << "\r\n";
+        }
+        if (!tokens.refreshToken.empty()) {
+            out << "RefreshToken=" << tokens.refreshToken << "\r\n";
+        }
         out << "TokenType=" << (tokens.tokenType == discordpp::AuthorizationTokenType::User ? "0" : "1") << "\r\n";
+        if (tokens.expiresAt > 0) {
+            out << "ExpiresAt=" << tokens.expiresAt << "\r\n";
+        }
         out.flush();
         return out.good();
     } catch (...) {
@@ -576,9 +596,9 @@ std::string FormatResultError(discordpp::ClientResult const& result)
     for (char& ch : text) {
         if (ch == '\r' || ch == '\n') ch = ' ';
     }
-    if (result.Type() == discordpp::ErrorType::HTTPError ||
-        text.find("redirect") != std::string::npos ||
-        text.find("client") != std::string::npos ||
+    if (text.find("redirect") != std::string::npos ||
+        text.find("invalid_client") != std::string::npos ||
+        text.find("unauthorized_client") != std::string::npos ||
         text.find("oauth") != std::string::npos) {
         text += " -- Check Discord Developer Portal OAuth2 (Public Client & local redirect enabled).";
     }
@@ -798,11 +818,22 @@ public:
             std::to_string(discordpp::Client::GetVersionMinor()) + "." +
             std::to_string(discordpp::Client::GetVersionPatch()) + "\"}");
 
-        // Attempt silent refresh from saved auth file if present.
+        // Attempt silent session restore from saved auth file if present.
         SavedAuthTokens saved = LoadAuthTokens(cfg_.authFile);
-        if (!saved.refreshToken.empty() && cfg_.appId != 0) {
-            cachedRefreshToken_ = saved.refreshToken;
-            StartTokenRefresh(saved.refreshToken, false);
+        cachedAccessToken_ = saved.accessToken;
+        cachedRefreshToken_ = saved.refreshToken;
+        cachedTokenType_ = saved.tokenType;
+        cachedExpiresAt_ = saved.expiresAt;
+        int64_t const nowEpoch = NowEpochSeconds();
+        bool const hasValidAccess = !saved.accessToken.empty() &&
+            (saved.expiresAt == 0 || nowEpoch + 120 < saved.expiresAt);
+        bool const nearExpiry = saved.expiresAt > 0 && (nowEpoch + 43200 >= saved.expiresAt);
+        if (cfg_.appId != 0 && hasValidAccess && !(nearExpiry && !saved.refreshToken.empty())) {
+            RestoreSavedAccessToken(saved);
+        } else if (cfg_.appId != 0 && !saved.refreshToken.empty()) {
+            StartTokenRefresh(saved.refreshToken, false, hasValidAccess);
+        } else if (cfg_.appId != 0 && hasValidAccess) {
+            RestoreSavedAccessToken(saved);
         } else {
             EmitAuthState("disconnected", false, false, 0, "", "", "Not connected to Discord account");
         }
@@ -834,6 +865,9 @@ public:
             if (mmActive_) {
                 InspectMatchLobby();
             }
+            if (roomSyncPending_ && sdkReady_ && !roomJoinInFlight_ && SteadyClock::now() >= roomRetryNotBefore_) {
+                JoinOrSyncRoomLobby();
+            }
 
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
@@ -849,7 +883,7 @@ public:
             client_->LeaveLobby(roomLobbyId_, [](discordpp::ClientResult const&) {});
             roomLobbyId_ = 0;
         }
-        if (cachedPresence_.active) {
+        if (cachedPresence_.active && sdkReady_) {
             client_->ClearRichPresence();
         }
         discordpp::RunCallbacks();
@@ -885,8 +919,10 @@ private:
     uint64_t currentUserId_ = 0;
     std::string currentUsername_;
     std::string currentDisplayName_;
+    std::string cachedAccessToken_;
     std::string cachedRefreshToken_;
     discordpp::AuthorizationTokenType cachedTokenType_ = discordpp::AuthorizationTokenType::Bearer;
+    int64_t cachedExpiresAt_ = 0;
 
     // Browser loopback OAuth2 PKCE fallback (used when Discord IPC RPC rejects omitted redirect_uri)
     std::atomic<bool> browserAuthCancel_{false};
@@ -897,6 +933,16 @@ private:
 
     // Presence state (re-submitted when Status transitions to Ready)
     CachedPresence cachedPresence_;
+    bool disableImageAssets_ = false;
+    bool presenceInFlight_ = false;
+    bool presenceResubmitQueued_ = false;
+
+    struct PendingOutgoingInvite {
+        uint64_t userId = 0;
+        std::string content;
+        bool retriedAfterMissing = false;
+    };
+    std::vector<PendingOutgoingInvite> queuedOutgoingInvites_;
 
     // Pending ActivityInvites indexed by "<senderId>" and "<senderId>:<messageId>"
     std::unordered_map<std::string, discordpp::ActivityInvite> pendingInvites_;
@@ -913,10 +959,14 @@ private:
     SteadyClock::time_point mmStartTime_{};
     std::unordered_map<std::string, std::string> mmMemberMeta_;
 
-    // Active room lobby (`TSJ1...`)
+    // Active room lobby (`TSRL1...`)
     std::string roomSecret_;
+    std::string activeRoomSecret_;
     uint64_t roomLobbyId_ = 0;
     bool roomIsHost_ = false;
+    bool roomJoinInFlight_ = false;
+    bool roomSyncPending_ = false;
+    SteadyClock::time_point roomRetryNotBefore_{};
 
     bool IsParentDead() const
     {
@@ -1015,7 +1065,8 @@ private:
                     if (mmActive_ && mmLobbyId_ == 0 && !mmJoinPending_) {
                         JoinMatchLobby();
                     }
-                    if (!roomSecret_.empty() && roomLobbyId_ == 0) {
+                    if (!roomSecret_.empty() && (roomLobbyId_ == 0 || activeRoomSecret_ != roomSecret_)) {
+                        roomSyncPending_ = true;
                         JoinOrSyncRoomLobby();
                     }
                 } else {
@@ -1089,6 +1140,7 @@ private:
             }
             if (lobbyId == roomLobbyId_) {
                 roomLobbyId_ = 0;
+                activeRoomSecret_.clear();
                 EmitLine(std::string("{\"type\":\"room_lobby_closed\",\"lobby_id\":") +
                          JsonQuote(std::to_string(lobbyId)) + "}");
             }
@@ -1163,25 +1215,45 @@ private:
         std::string const& accessToken,
         std::string const& refreshToken,
         discordpp::AuthorizationTokenType tokenType,
+        int64_t expiresAt,
         bool provisional,
-        bool persistRefresh)
+        bool persistTokens)
     {
+        if (!accessToken.empty()) {
+            cachedAccessToken_ = accessToken;
+        }
         if (!refreshToken.empty()) {
             cachedRefreshToken_ = refreshToken;
         }
+        if (expiresAt > 0) {
+            cachedExpiresAt_ = expiresAt;
+        }
         cachedTokenType_ = tokenType;
         isProvisional_ = provisional;
-        if (persistRefresh && !refreshToken.empty() && !provisional) {
+        if (persistTokens && !provisional && (!cachedAccessToken_.empty() || !cachedRefreshToken_.empty())) {
             SavedAuthTokens toSave;
-            toSave.refreshToken = refreshToken;
+            toSave.accessToken = cachedAccessToken_;
+            toSave.refreshToken = cachedRefreshToken_;
             toSave.tokenType = tokenType;
+            toSave.expiresAt = cachedExpiresAt_;
             SaveAuthTokens(cfg_.authFile, toSave);
+        }
+
+        if (cfg_.gamePid > 0) {
+            client_->SetGameWindowPid(cfg_.gamePid);
         }
 
         EmitAuthState("connecting", false, provisional, currentUserId_, currentUsername_, currentDisplayName_, "Connecting...");
         client_->UpdateToken(tokenType, accessToken, [this](discordpp::ClientResult const& res) {
             if (!res.Successful()) {
                 authInFlight_ = false;
+                if (res.Type() == discordpp::ErrorType::HTTPError && static_cast<int>(res.Status()) == 401 &&
+                    !cachedRefreshToken_.empty()) {
+                    cachedAccessToken_.clear();
+                    cachedExpiresAt_ = 0;
+                    StartTokenRefresh(cachedRefreshToken_, false, false);
+                    return;
+                }
                 std::string err = FormatResultError(res);
                 EmitAuthError("update_token", err, res.ErrorCode(), static_cast<int32_t>(res.Status()));
                 EmitAuthState("error", false, false, 0, "", "", err);
@@ -1191,7 +1263,64 @@ private:
         });
     }
 
-    void StartTokenRefresh(std::string const& refreshToken, bool silentExpirationRefresh)
+    void RestoreSavedAccessToken(SavedAuthTokens const& saved)
+    {
+        if (cfg_.appId == 0 || saved.accessToken.empty()) return;
+        authInFlight_ = true;
+        EmitAuthState("connecting", false, false, currentUserId_, currentUsername_, currentDisplayName_, "Restoring Discord login...");
+        client_->FetchCurrentUser(
+            saved.tokenType,
+            saved.accessToken,
+            [this, saved](discordpp::ClientResult const& res, uint64_t userId, std::string userName) {
+                if (res.Successful()) {
+                    if (userId != 0) {
+                        currentUserId_ = userId;
+                    }
+                    if (!userName.empty() && currentUsername_.empty()) {
+                        currentUsername_ = userName;
+                        if (currentDisplayName_.empty()) {
+                            currentDisplayName_ = userName;
+                        }
+                    }
+                    ApplyTokenAndConnect(
+                        saved.accessToken,
+                        saved.refreshToken,
+                        saved.tokenType,
+                        saved.expiresAt,
+                        false,
+                        false);
+                    return;
+                }
+
+                if (res.Type() == discordpp::ErrorType::HTTPError &&
+                    static_cast<int>(res.Status()) == 401) {
+                    cachedAccessToken_.clear();
+                    cachedExpiresAt_ = 0;
+                    if (!saved.refreshToken.empty()) {
+                        StartTokenRefresh(saved.refreshToken, false, false);
+                    } else {
+                        authInFlight_ = false;
+                        ClearAuthTokens(cfg_.authFile);
+                        EmitAuthState("disconnected", false, false, 0, "", "", "Saved Discord session expired; reconnect in Options");
+                    }
+                    return;
+                }
+
+                // Transient network or server error: do not discard saved tokens, attempt direct connect.
+                ApplyTokenAndConnect(
+                    saved.accessToken,
+                    saved.refreshToken,
+                    saved.tokenType,
+                    saved.expiresAt,
+                    false,
+                    false);
+            });
+    }
+
+    void StartTokenRefresh(
+        std::string const& refreshToken,
+        bool silentExpirationRefresh,
+        bool fallbackToCachedAccess = false)
     {
         if (cfg_.appId == 0 || refreshToken.empty()) return;
         authInFlight_ = true;
@@ -1201,19 +1330,38 @@ private:
         client_->RefreshToken(
             cfg_.appId,
             refreshToken,
-            [this, silentExpirationRefresh](
+            [this, refreshToken, silentExpirationRefresh, fallbackToCachedAccess](
                 discordpp::ClientResult const& res,
                 std::string accessToken,
                 std::string newRefreshToken,
                 discordpp::AuthorizationTokenType tokenType,
-                int32_t,
+                int32_t expiresIn,
                 std::string) {
                 if (!res.Successful()) {
+                    if (fallbackToCachedAccess && !cachedAccessToken_.empty() &&
+                        (cachedExpiresAt_ == 0 || NowEpochSeconds() + 120 < cachedExpiresAt_)) {
+                        EmitLog("info", "Discord RefreshToken unavailable; continuing with valid saved access token.");
+                        ApplyTokenAndConnect(
+                            cachedAccessToken_,
+                            cachedRefreshToken_,
+                            cachedTokenType_,
+                            cachedExpiresAt_,
+                            false,
+                            false);
+                        return;
+                    }
+
                     authInFlight_ = false;
                     std::string err = FormatResultError(res);
+                    std::string body = res.ResponseBody();
+                    bool const invalidGrant = ContainsAsciiInsensitive(body, "invalid_grant") ||
+                        ContainsAsciiInsensitive(err, "invalid_grant");
                     if (res.Type() == discordpp::ErrorType::HTTPError &&
-                        (static_cast<int>(res.Status()) == 400 || static_cast<int>(res.Status()) == 401)) {
+                        (static_cast<int>(res.Status()) == 400 || static_cast<int>(res.Status()) == 401) &&
+                        (invalidGrant || cachedAccessToken_.empty())) {
+                        cachedAccessToken_.clear();
                         cachedRefreshToken_.clear();
+                        cachedExpiresAt_ = 0;
                         ClearAuthTokens(cfg_.authFile);
                     }
                     if (!silentExpirationRefresh) {
@@ -1224,7 +1372,9 @@ private:
                     EmitAuthState("disconnected", false, false, 0, "", "", "Saved session expired; reconnect in Options");
                     return;
                 }
-                ApplyTokenAndConnect(accessToken, newRefreshToken, tokenType, false, true);
+                int64_t const expiresAt = (expiresIn > 0) ? (NowEpochSeconds() + expiresIn) : (NowEpochSeconds() + 604800);
+                std::string const effectiveRefresh = newRefreshToken.empty() ? refreshToken : newRefreshToken;
+                ApplyTokenAndConnect(accessToken, effectiveRefresh, tokenType, expiresAt, false, true);
             });
     }
 
@@ -1253,7 +1403,7 @@ private:
                 std::string accessToken,
                 std::string refreshToken,
                 discordpp::AuthorizationTokenType tokenType,
-                int32_t,
+                int32_t expiresIn,
                 std::string) {
                 if (!tokenRes.Successful()) {
                     authInFlight_ = false;
@@ -1262,7 +1412,8 @@ private:
                     EmitAuthState("error", false, false, 0, "", "", err);
                     return;
                 }
-                ApplyTokenAndConnect(accessToken, refreshToken, tokenType, false, true);
+                int64_t const expiresAt = (expiresIn > 0) ? (NowEpochSeconds() + expiresIn) : (NowEpochSeconds() + 604800);
+                ApplyTokenAndConnect(accessToken, refreshToken, tokenType, expiresAt, false, true);
             });
     }
 
@@ -1530,8 +1681,8 @@ private:
                     EmitAuthState("disconnected", false, false, 0, "", "", err);
                     return;
                 }
-                (void)expiresIn;
-                ApplyTokenAndConnect(accessToken, refreshToken, tokenType, false, true);
+                int64_t const expiresAt = (expiresIn > 0) ? (NowEpochSeconds() + expiresIn) : (NowEpochSeconds() + 604800);
+                ApplyTokenAndConnect(accessToken, refreshToken, tokenType, expiresAt, false, true);
             });
     }
 
@@ -1603,7 +1754,7 @@ private:
                 std::string accessToken,
                 std::string refreshToken,
                 discordpp::AuthorizationTokenType tokenType,
-                int32_t,
+                int32_t expiresIn,
                 std::string) {
                 if (!res.Successful()) {
                     authInFlight_ = false;
@@ -1612,7 +1763,8 @@ private:
                     EmitAuthState("error", false, false, 0, "", "", err);
                     return;
                 }
-                ApplyTokenAndConnect(accessToken, refreshToken, tokenType, true, false);
+                int64_t const expiresAt = (expiresIn > 0) ? (NowEpochSeconds() + expiresIn) : (NowEpochSeconds() + 3600);
+                ApplyTokenAndConnect(accessToken, refreshToken, tokenType, expiresAt, true, false);
             });
     }
 
@@ -1628,7 +1780,9 @@ private:
         currentUserId_ = 0;
         currentUsername_.clear();
         currentDisplayName_.clear();
+        cachedAccessToken_.clear();
         cachedRefreshToken_.clear();
+        cachedExpiresAt_ = 0;
         ClearAuthTokens(cfg_.authFile);
 
         if (mmActive_ && mmLobbyId_ != 0) {
@@ -1636,26 +1790,44 @@ private:
             mmLobbyId_ = 0;
             mmActive_ = false;
         }
+        activeRoomSecret_.clear();
+        roomSyncPending_ = false;
+        roomJoinInFlight_ = false;
         if (roomLobbyId_ != 0) {
             client_->LeaveLobby(roomLobbyId_, [](discordpp::ClientResult const&) {});
             roomLobbyId_ = 0;
         }
+        presenceInFlight_ = false;
+        presenceResubmitQueued_ = false;
         client_->Disconnect();
         EmitAuthState("disconnected", false, false, 0, "", "", "Disconnected");
-        if (cachedPresence_.active) {
-            SubmitCachedPresence();
+    }
+
+    static std::string FitActivityText(std::string text)
+    {
+        if (!text.empty() && text.size() < 2) {
+            text.push_back(' ');
         }
+        return text;
     }
 
     void SubmitCachedPresence()
     {
-        if (!cachedPresence_.active) return;
+        // Only publish through Social SDK when authenticated/connected to Discord's gateway.
+        // Local desktop Discord IPC presence (and overlay attachment) is owned directly by Game.exe
+        // so Desktop Discord binds the in-game overlay to Game.exe's window PID rather than this
+        // headless bridge process.
+        if (!cachedPresence_.active || !sdkReady_) return;
+        if (presenceInFlight_) {
+            presenceResubmitQueued_ = true;
+            return;
+        }
 
         discordpp::Activity activity;
         activity.SetType(discordpp::ActivityTypes::Playing);
         activity.SetSupportedPlatforms(discordpp::ActivityGamePlatforms::Desktop);
-        if (!cachedPresence_.details.empty()) activity.SetDetails(cachedPresence_.details);
-        if (!cachedPresence_.state.empty()) activity.SetState(cachedPresence_.state);
+        if (!cachedPresence_.details.empty()) activity.SetDetails(FitActivityText(cachedPresence_.details));
+        if (!cachedPresence_.state.empty()) activity.SetState(FitActivityText(cachedPresence_.state));
 
         if (cachedPresence_.startTs > 0) {
             discordpp::ActivityTimestamps ts;
@@ -1681,23 +1853,93 @@ private:
             activity.SetSecrets(secrets);
         }
 
-        if (!cachedPresence_.largeImage.empty() || !cachedPresence_.largeText.empty() ||
-            !cachedPresence_.smallImage.empty() || !cachedPresence_.smallText.empty()) {
+        bool const sendImages = !disableImageAssets_ &&
+            (!cachedPresence_.largeImage.empty() || !cachedPresence_.smallImage.empty());
+        if (sendImages) {
             discordpp::ActivityAssets assets;
             if (!cachedPresence_.largeImage.empty()) assets.SetLargeImage(cachedPresence_.largeImage);
-            if (!cachedPresence_.largeText.empty()) assets.SetLargeText(cachedPresence_.largeText);
+            if (!cachedPresence_.largeText.empty() && !cachedPresence_.largeImage.empty()) {
+                assets.SetLargeText(FitActivityText(cachedPresence_.largeText));
+            }
             if (!cachedPresence_.smallImage.empty()) assets.SetSmallImage(cachedPresence_.smallImage);
-            if (!cachedPresence_.smallText.empty()) assets.SetSmallText(cachedPresence_.smallText);
+            if (!cachedPresence_.smallText.empty() && !cachedPresence_.smallImage.empty()) {
+                assets.SetSmallText(FitActivityText(cachedPresence_.smallText));
+            }
             activity.SetAssets(assets);
         }
 
-        client_->UpdateRichPresence(activity, [this](discordpp::ClientResult const& res) {
+        presenceInFlight_ = true;
+        client_->UpdateRichPresence(activity, [this, sendImages](discordpp::ClientResult const& res) {
+            presenceInFlight_ = false;
             if (!res.Successful()) {
+                std::string err = res.Error();
+                std::string fullErr = err.empty() ? res.ToString() : err;
+                if (sendImages && !disableImageAssets_ &&
+                    (ContainsAsciiInsensitive(fullErr, "Unable to resolve") ||
+                     ContainsAsciiInsensitive(fullErr, "image") ||
+                     ContainsAsciiInsensitive(fullErr, "asset"))) {
+                    disableImageAssets_ = true;
+                    presenceResubmitQueued_ = false;
+                    EmitLog("info", "Discord Rich Presence image asset unavailable for app; retrying without image assets.");
+                    SubmitCachedPresence();
+                    return;
+                }
                 EmitLog(
                     "warning",
-                    std::string("UpdateRichPresence (") + ErrorTypeName(res.Type()) + "): " + res.Error());
+                    std::string("UpdateRichPresence (") + ErrorTypeName(res.Type()) + "): " + fullErr);
+            }
+
+            if (presenceResubmitQueued_) {
+                presenceResubmitQueued_ = false;
+                SubmitCachedPresence();
+                return;
+            }
+
+            if (!queuedOutgoingInvites_.empty()) {
+                std::vector<PendingOutgoingInvite> ready;
+                ready.swap(queuedOutgoingInvites_);
+                for (auto& inv : ready) {
+                    DispatchOutgoingInvite(std::move(inv));
+                }
             }
         });
+    }
+
+    void DispatchOutgoingInvite(PendingOutgoingInvite inv)
+    {
+        if (inv.userId == 0) return;
+        if (!sdkReady_) {
+            EmitLine(
+                std::string("{\"type\":\"invite_result\",\"user_id\":") +
+                JsonQuote(std::to_string(inv.userId)) +
+                ",\"ok\":false,\"error\":\"Connect your Discord account first.\"}");
+            return;
+        }
+        if (presenceInFlight_) {
+            queuedOutgoingInvites_.push_back(std::move(inv));
+            return;
+        }
+        client_->SendActivityInvite(
+            inv.userId,
+            inv.content,
+            [this, inv](discordpp::ClientResult const& res) {
+                if (!res.Successful() && !inv.retriedAfterMissing &&
+                    cachedPresence_.active && !cachedPresence_.joinSecret.empty()) {
+                    std::string errText = res.Error() + " " + res.ToString();
+                    if (ContainsAsciiInsensitive(errText, "Activity Missing")) {
+                        PendingOutgoingInvite retry = inv;
+                        retry.retriedAfterMissing = true;
+                        queuedOutgoingInvites_.push_back(std::move(retry));
+                        SubmitCachedPresence();
+                        return;
+                    }
+                }
+                EmitLine(
+                    std::string("{\"type\":\"invite_result\",\"user_id\":") +
+                    JsonQuote(std::to_string(inv.userId)) +
+                    ",\"ok\":" + JsonBool(res.Successful()) +
+                    ",\"error\":" + JsonQuote(res.Successful() ? "" : FormatResultError(res)) + "}");
+            });
     }
 
     void EmitRelationships()
@@ -1782,7 +2024,7 @@ private:
     void HandleMatchmakeStart(JsonValue const& cmd)
     {
         if (!sdkReady_) {
-            EmitLine("{\"type\":\"match_error\",\"message\":\"Connect Discord account in Options -> Interface to use Discord Matchmaking.\"}");
+            EmitLine("{\"type\":\"match_error\",\"message\":\"Connect Discord account in Options -> Online to use Discord Matchmaking.\"}");
             return;
         }
         std::string secret = cmd.GetString("secret");
@@ -1975,16 +2217,25 @@ private:
         auto lobbyMeta = cmd.GetStringMap("lobby_meta");
         auto memberMeta = cmd.GetStringMap("member_meta");
 
-        if (!roomSecret_.empty() && roomSecret_ != secret && roomLobbyId_ != 0) {
-            uint64_t oldId = roomLobbyId_;
-            roomLobbyId_ = 0;
-            client_->LeaveLobby(oldId, [](discordpp::ClientResult const&) {});
+        // Avoid redundant PUT /api/v9/lobbies calls once already joined to this room secret.
+        if (roomLobbyId_ != 0 && activeRoomSecret_ == secret && roomSecret_ == secret) {
+            return;
+        }
+
+        if (!roomSecret_.empty() && roomSecret_ != secret) {
+            activeRoomSecret_.clear();
+            if (roomLobbyId_ != 0) {
+                uint64_t oldId = roomLobbyId_;
+                roomLobbyId_ = 0;
+                client_->LeaveLobby(oldId, [](discordpp::ClientResult const&) {});
+            }
         }
 
         roomSecret_ = secret;
         roomIsHost_ = isHost;
         lastRoomLobbyMeta_ = std::move(lobbyMeta);
         lastRoomMemberMeta_ = std::move(memberMeta);
+        roomSyncPending_ = true;
 
         if (sdkReady_) {
             JoinOrSyncRoomLobby();
@@ -1993,18 +2244,44 @@ private:
 
     void JoinOrSyncRoomLobby()
     {
-        if (roomSecret_.empty() || !sdkReady_) return;
+        if (!roomSyncPending_ || roomSecret_.empty() || !sdkReady_ || roomJoinInFlight_) return;
+        if (roomLobbyId_ != 0 && activeRoomSecret_ == roomSecret_) {
+            roomSyncPending_ = false;
+            return;
+        }
+        if (SteadyClock::now() < roomRetryNotBefore_) {
+            return;
+        }
+
+        roomJoinInFlight_ = true;
+        roomSyncPending_ = false;
         std::string secretCopy = roomSecret_;
         auto cb = [this, secretCopy](discordpp::ClientResult const& res, uint64_t lobbyId) {
+            roomJoinInFlight_ = false;
             if (!res.Successful() || lobbyId == 0) {
+                float retrySec = res.RetryAfter();
+                int const httpStatus = static_cast<int>(res.Status());
+                if (retrySec <= 0.0f) {
+                    retrySec = (httpStatus == 429) ? 10.0f : 15.0f;
+                }
+                roomRetryNotBefore_ = SteadyClock::now() +
+                    std::chrono::milliseconds(static_cast<int64_t>((retrySec + 0.5f) * 1000.0f));
+                if (res.Retryable() || httpStatus == 429) {
+                    roomSyncPending_ = true;
+                }
                 EmitLog("warning", "room_lobby_sync failed: " + FormatResultError(res));
                 return;
             }
             if (roomSecret_ != secretCopy) {
                 client_->LeaveLobby(lobbyId, [](discordpp::ClientResult const&) {});
+                if (!roomSecret_.empty()) {
+                    roomSyncPending_ = true;
+                    JoinOrSyncRoomLobby();
+                }
                 return;
             }
             roomLobbyId_ = lobbyId;
+            activeRoomSecret_ = secretCopy;
             EmitRoomLobbyState();
         };
 
@@ -2054,7 +2331,9 @@ private:
     void HandleRoomLobbyLeave()
     {
         roomSecret_.clear();
+        activeRoomSecret_.clear();
         roomIsHost_ = false;
+        roomSyncPending_ = false;
         lastRoomLobbyMeta_.clear();
         lastRoomMemberMeta_.clear();
         if (roomLobbyId_ != 0) {
@@ -2111,8 +2390,8 @@ private:
             cachedPresence_.partyId = cmd.GetString("party_id");
             cachedPresence_.partySize = static_cast<int32_t>(cmd.GetInt("party_size", 0));
             cachedPresence_.partyMax = static_cast<int32_t>(cmd.GetInt("party_max", 0));
-            cachedPresence_.partyPublic = cmd.GetBool("party_public", false);
             cachedPresence_.joinSecret = cmd.GetString("join_secret");
+            cachedPresence_.partyPublic = cmd.GetBool("party_public", !cachedPresence_.joinSecret.empty());
             cachedPresence_.largeImage = cmd.GetString("large_image");
             cachedPresence_.largeText = cmd.GetString("large_text");
             cachedPresence_.smallImage = cmd.GetString("small_image");
@@ -2124,7 +2403,10 @@ private:
             cachedPresence_.active = false;
             cachedPresence_.joinSecret.clear();
             cachedPresence_.partyId.clear();
-            client_->ClearRichPresence();
+            presenceResubmitQueued_ = false;
+            if (sdkReady_) {
+                client_->ClearRichPresence();
+            }
             return;
         }
         if (name == "reply_join") {
@@ -2147,19 +2429,10 @@ private:
             return;
         }
         if (name == "send_invite") {
-            uint64_t userId = cmd.GetUInt64("user_id", 0);
-            if (userId == 0) return;
-            std::string content = cmd.GetString("content");
-            client_->SendActivityInvite(
-                userId,
-                content,
-                [this, userId](discordpp::ClientResult const& res) {
-                    EmitLine(
-                        std::string("{\"type\":\"invite_result\",\"user_id\":") +
-                        JsonQuote(std::to_string(userId)) +
-                        ",\"ok\":" + JsonBool(res.Successful()) +
-                        ",\"error\":" + JsonQuote(res.Successful() ? "" : FormatResultError(res)) + "}");
-                });
+            PendingOutgoingInvite inv;
+            inv.userId = cmd.GetUInt64("user_id", 0);
+            inv.content = cmd.GetString("content");
+            DispatchOutgoingInvite(std::move(inv));
             return;
         }
         if (name == "accept_invite") {
