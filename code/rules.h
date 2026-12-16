@@ -570,11 +570,7 @@ class RulesClass
 		 */
 		TypeList<AnimTypeClass const *> MetallicDebris;
 
-		/*
-		 * These are the explosion animations set off along a bridge as it collapses. One is
-		 * picked at random per span cell and jittered off center so the collapse does not
-		 * look uniform.
-		 */
+		// A collapsing span rolls for one blast per three-by-three block.
 		TypeList<AnimTypeClass const *> BridgeExplosions;
 
 		/*

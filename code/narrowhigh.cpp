@@ -5,6 +5,7 @@
 #include "always.h"
 
 #include "narrowhigh.h"
+#include "bridgeimpact.h"
 
 #include "_map.h"
 #include "_tactica.h"
@@ -337,7 +338,7 @@ static std::vector<FallStruct> _Falls;
  */
 static float Fall_Delay(NarrowHigh::SpanStruct const & span, int hit, int index)
 {
-	return(float(abs(index - hit)) * (span.Lanes == 1 ? 0.6f : 2.0f));
+	return(BridgeImpact::Delay_Tenths(span.Lanes == 1, abs(index - hit)) / 10.0f);
 }
 
 
@@ -449,7 +450,7 @@ void NarrowHigh::Stock_Deck_Falls(CellClass const & deck)
 	for (int row = -1; row <= 1; row++) {
 		Cell const at = (row < 0) ? deck.CellID - across : (row > 0) ? deck.CellID + across : deck.CellID;
 		if (Map.Is_Valid(at)) {
-			Map.Break_Ice_Later(at, FALL_FRAMES);
+			Map.Schedule_Bridge_Impact(at, FALL_FRAMES);
 		}
 	}
 }
@@ -459,7 +460,9 @@ void NarrowHigh::Low_Piece_Falls(CellClass const & cell)
 {
 	Note_Piece_Fall(cell);
 	DamageFX::Low_Piece_Fell(cell.CellID);
-	Map.Break_Ice_Later(cell.CellID, 1);
+	if (Scen->Theater == THEATER_SNOW && !cell.Is_Tile_Water() && MapClass::Is_Tile_Water_Ice(cell.ITType)) {
+		Map.Schedule_Bridge_Impact(cell.CellID, 1);
+	}
 }
 
 
@@ -517,10 +520,10 @@ bool MapClass::Damage_Narrow_Bridge(Cell const & cell)
 	for (int index = 0; index < span.Length; index++) {
 		// Whole frames, rounded up, of the delay the pieces are drawn with (Fall_Delay).
 		int const away = abs(index - hit);
-		int const lands = NarrowHigh::FALL_FRAMES + (span.Lanes == 1 ? (away * 6 + 9) / 10 : away * 2);
+		int const lands = BridgeImpact::Landing_Frame(NarrowHigh::FALL_FRAMES, span.Lanes == 1, away);
 		CellClass const * lane = &Map[span.Deck_Cell(index)];
 		for (int k = 0; k < span.Lanes; k++) {
-			Map.Break_Ice_Later(lane->CellID, lands);
+			Map.Schedule_Bridge_Impact(lane->CellID, lands);
 			lane = &lane->Adjacent_Cell(High_Bridge_Facing(span.Deck()));
 		}
 	}

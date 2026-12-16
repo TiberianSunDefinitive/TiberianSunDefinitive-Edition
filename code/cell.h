@@ -687,7 +687,8 @@ class CellClass : public AbstractClass
 		BuildingClass * Get_Gate(void) const;
 		void Recalc_Attributes(int cell_height=-1);
 		void Recalc_Passability(void);
-		void Destroy_Bridge(int lanes = 3);
+		enum class BridgePart { Middle, Deck, Edge };
+		void Destroy_Bridge(BridgePart part = BridgePart::Middle, int lanes = 3);
 		void On_Bridge_Collapse(void);
 		void Set_Under_Bridge(FacingType facing, bool state = true, int lanes = 3);
 		void Draw_Truss(ConvertClass & drawer, ShapeSet const * shape, Point2D const & point, Rect const & cliprect, int depth, int brightness) const;
