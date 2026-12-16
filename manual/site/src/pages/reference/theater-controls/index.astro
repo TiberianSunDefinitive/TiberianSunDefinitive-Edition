@@ -10,9 +10,9 @@ import { sectionSelectorKey } from '../../../lib/section-selector.mjs';
 const rows = referenceRowsForFile('theater control file');
 const general = rows.filter((row) => sectionSelectorKey(row.scope.section) === 'literal:General');
 const tileSets = rows.filter((row) => sectionSelectorKey(row.scope.section) === 'identifier:tile-set');
-if (rows.length !== 81 || general.length !== 66 || tileSets.length !== 15) {
+if (rows.length !== 84 || general.length !== 69 || tileSets.length !== 15) {
 	throw new Error(
-		`Theater control reference expected 81 scopes (66 General, 15 TileSet); found ${rows.length} (${general.length} General, ${tileSets.length} TileSet)`,
+		`Theater control reference expected 84 scopes (69 General, 15 TileSet); found ${rows.length} (${general.length} General, ${tileSets.length} TileSet)`,
 	);
 }
 ---
