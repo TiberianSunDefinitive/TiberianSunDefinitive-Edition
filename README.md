@@ -11,6 +11,8 @@
 
 # OpenTS
 
+**TS Definitive Edition** | [OpenTS issue tracker](docs/OPENTS-ISSUES.md)
+
 OpenTS is a community-led, open-source reconstruction of *Command & Conquer:
 Tiberian Sun*. Instead of patching or extending the retail executable, it
 rebuilds the engine as a standalone program.
