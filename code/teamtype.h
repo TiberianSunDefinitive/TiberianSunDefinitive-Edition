@@ -82,6 +82,7 @@ class TeamTypeClass : public AbstractTypeClass
 		**	File I/O routines
 		*/
 		static void Read_All(CCINIClass const & ini, INIScopeType scope);
+		static void Read_After_Map(CCINIClass const & ini, INIScopeType scope);
 		static void Write_All(CCINIClass & ini, INIScopeType scope);
 		virtual bool Read_INI(CCINIClass const & ini) override;
 		virtual bool Write_INI(CCINIClass & ini) const override;

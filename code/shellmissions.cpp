@@ -674,7 +674,6 @@ void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float 
 	canvas.Text(cmedal, top + 18.0f, "MEDAL " SHELL_DOT " DIFFICULTY", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	canvas.Text(ctime, top + 18.0f, "BEST TIME", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 	top += 58.0f;
-	canvas.Fill(x, top, w, 2.0f, SHELL_RULE);
 	top += 6.0f;
 
 	// The rows are tall and butt against each other, so the whole of a row takes the click.
@@ -704,6 +703,7 @@ void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float 
 		} else if (hover) {
 			canvas.Fill(x + 6.0f, ry + 2.0f, w - 12.0f, rowh - 4.0f, SHELL_PANEL2);
 		}
+		if (line + 1 < Visible && index + 1 < count) Shell_Row_Rule(canvas, cnumber, ry + rowh - 1.0f, w - 76.0f);
 
 		unsigned ink = selected ? mark.Ink : (done ? SHELL_WHITE : SHELL_SOFT);
 		unsigned soft = selected ? mark.InkSoft : (done ? SHELL_SOFT : SHELL_MUTED);
@@ -762,7 +762,7 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 	float const cx = x + w / 2.0f;
 
 	if (Selected < 0) {
-		canvas.Ellipse_Outline(cx, top + 300.0f, 120.0f, 120.0f, 6.0f, SHELL_RULE2);
+		canvas.Ellipse(cx, top + 300.0f, 123.0f, 123.0f, SHELL_RULE, SHELL_QUIET_HOVER);
 		canvas.Text(cx, top + 520.0f, "NO MISSIONS COMPLETED YET", SHELL_FONT_DISPLAY, 34.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
 		float ly = top + 600.0f;
 		for (std::string const & line : Shell_Wrap(canvas, "Win a mission of this campaign and it is listed here with its medal: gold for hard, silver for normal, bronze for easy.", SHELL_FONT_BODY, 28.0f, w - 160.0f)) {
@@ -793,7 +793,6 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 	} else {
 		canvas.Text(sx + sw / 2.0f, sy + sh / 2.0f - 12.0f, StillName.empty() ? "NO BRIEFING FOOTAGE" : "BRIEFING FOOTAGE PLAYS AS THE MISSION STARTS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 	}
-	canvas.Frame(sx, sy, sw, sh, 2.0f, SHELL_RULE2);
 	if (!StillName.empty()) {
 		std::string feed = "FEED " SHELL_DOT " " + Shell_Upper(StillName.substr(0, StillName.rfind('.')).c_str());
 		float const fw = canvas.Measure(feed.c_str(), SHELL_FONT_MONO, 20.0f, 0.14f) + 32.0f;
@@ -811,14 +810,14 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 		canvas.Text(tx, my + 86.0f, won.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	} else {
 		// No medal yet: an empty place for one, and what playing the mission from here does.
-		canvas.Ellipse_Outline(sx + 64.0f, my + 64.0f, 61.0f, 61.0f, 6.0f, SHELL_RULE2);
+		canvas.Ellipse(sx + 64.0f, my + 64.0f, 64.0f, 64.0f, SHELL_RULE, SHELL_QUIET_HOVER);
 		canvas.Text(tx, my + 8.0f, "NOT COMPLETED", SHELL_FONT_DISPLAY, 52.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.14f);
 		char const * const what = Chosen_Continues() ? "NEXT MISSION " SHELL_DOT " THE CAMPAIGN CARRIES ON FROM HERE" : "PASSED BY " SHELL_DOT " A WIN LEADS ON FROM HERE";
 		Fit_Line(canvas, tx, my + 86.0f, x + w - 60.0f - tx, what, SHELL_FONT_MONO, 22.0f, Chosen_Continues() ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	}
 
 	float ly = my + 128.0f + 30.0f;
-	canvas.Fill(x + 60.0f, ly, w - 120.0f, 2.0f, SHELL_RULE);
+	Shell_Row_Rule(canvas, x + 60.0f, ly, w - 120.0f);
 	ly += 34.0f;
 	std::string number = "MISSION " + row.Info.Code;
 	canvas.Text(x + 60.0f, ly, number.c_str(), SHELL_FONT_MONO, 22.0f, Nod ? FACTION_NOD : FACTION_GDI, SHELL_ALIGN_LEFT, 0.14f);

@@ -10,6 +10,7 @@
 // Reference numbers were computed by running the preview's own formulas
 // (menu-reconcile/mock-src/template.html) in node, at the line named beside each.
 
+#include "holocolumn.h"
 #include "holodome.h"
 
 #include <cmath>
@@ -33,13 +34,13 @@ static bool Near(double a, double b, double eps)
 }
 
 
+// The template's menu pose (template.html:265-271), which the reference numbers below were computed for.
 static HoloDome::DomeType Menu_Dome(void)
 {
-	HoloDome::LayoutType l = HoloDome::Layout_Menu();
 	HoloDome::DomeType d;
-	d.CX = l.CX;
-	d.CY = l.CY;
-	d.R = l.R;
+	d.CX = 2560.0;
+	d.CY = 2.0 * (171.0 + 0.58 * 628.0);
+	d.R = 2.0 * (628.0 - 92.0) / 2.24;
 	d.Lat = 40.0;
 	d.Lon = -98.0;
 	HoloDome::Orient(d);
@@ -47,30 +48,129 @@ static HoloDome::DomeType Menu_Dome(void)
 }
 
 
-// layout(), template.html:265-271.
+// The menu's pose of stage 2 (proposal 3.1, self-test "planet centre 1421.5, 772, R 646"); the tour's of
+// template.html:265-271.
 static void Test_Layout(void)
 {
 	HoloDome::LayoutType m = HoloDome::Layout_Menu();
-	CHECK(Near(m.CX, 2560.0, 1e-9) && Near(m.CY, 1070.48, 1e-9) && Near(m.R, 478.5714, 1e-3));
+	CHECK(Near(m.CX, 2843.0, 1e-9) && Near(m.CY, 1544.0, 1e-9) && Near(m.R, 1292.0, 1e-9));
+	// Drawn over the whole screen with no ground box; clicks only right of the menu column (720-1920 CSS).
+	CHECK(m.Clip.X == 0.0 && m.Clip.Y == 0.0 && m.Clip.W == 3840.0 && m.Clip.H == 2160.0);
+	CHECK(m.Hit.X == 1440.0 && m.Hit.Y == 0.0 && m.Hit.W == 2400.0 && m.Hit.H == 2160.0);
+	CHECK(!m.Ground);
+	// The limb's top on the logo band's bottom (126 CSS), its left inside the right column (775.5 CSS).
+	CHECK(Near(m.CY - m.R, 252.0, 1e-9) && Near(m.CX - m.R, 1551.0, 1e-9) && m.CX - m.R > m.Hit.X);
 	HoloDome::LayoutType t1 = HoloDome::Layout_Tour(1.0);
 	CHECK(Near(t1.CX, 1400.0, 1e-9) && Near(t1.R, 880.0, 1e-9) && Near(t1.CY, 1244.0, 1e-9));
 	HoloDome::LayoutType t2 = HoloDome::Layout_Tour(2.4);
-	CHECK(Near(t2.R, 2112.0, 1e-9) && Near(t2.CY, 1575.5953, 1e-3));
+	CHECK(Near(t2.R, 2112.0, 1e-9) && Near(t2.CY, 1687.8564, 1e-3));
+	CHECK(t1.Ground && t1.Hit.X == t1.Clip.X && t1.Hit.W == t1.Clip.W && t1.Hit.H == t1.Clip.H);
 }
 
 
-// orient() and proj(), template.html:272-280.
+// Picking on the menu's planet answers only inside the hit area.
+static void Test_Menu_Pick(void)
+{
+	HoloDome::LayoutType const m = HoloDome::Layout_Menu();
+	HoloDome::DomeType d;
+	d.CX = m.CX;
+	d.CY = m.CY;
+	d.R = m.R;
+	HoloDome::Orient(d);
+	// On the globe's upper half, inside the hit area: no territory here.
+	CHECK(HoloDome::Pick(d, m.Hit, m.CX, m.CY - m.R * 0.5, nullptr, 0, 0) == -1);
+	// Under the menu column, and below the deck line, nothing is picked.
+	CHECK(HoloDome::Pick(d, m.Hit, 1400.0, m.CY - m.R * 0.2, nullptr, 0, 0) == -2);
+	CHECK(HoloDome::Pick(d, m.Hit, m.CX, m.CY + m.R * 0.9, nullptr, 0, 0) == -2);
+	// The same point outside a narrower hit area is not picked even though the globe is there.
+	// The call-out keeps right of its reticle while its box ends by 1840 CSS, else it goes left.
+	CHECK(HoloDome::Callout_Side(3096.0, 400.0) == 1.0 && HoloDome::Callout_Side(3097.0, 400.0) == -1.0);
+	HoloDome::RectType const narrow = {3000.0, 0.0, 840.0, 2160.0};
+	CHECK(HoloDome::Pick(d, narrow, m.CX, m.CY - m.R * 0.5, nullptr, 0, 0) == -2);
+}
+
+
+static bool Same(HoloColumn::RectType const & r, float x0, float y0, float x1, float y1)
+{
+	// The preview's self-test zones, CSS px at 1920 x 1080, within 1 CSS px.
+	return(std::fabs(r.X - 2.0f * x0) <= 2.0f && std::fabs(r.Y - 2.0f * y0) <= 2.0f && std::fabs(r.X + r.W - 2.0f * x1) <= 2.0f
+		&& std::fabs(r.Y + r.H - 2.0f * y1) <= 2.0f);
+}
+
+
+// The main page's column, W3N bar and profile stack against the stage 2 preview's zones (round 7: row 01
+// 80-640 x 170-226, QUIT 650-706, W3N 720-1840 x 772-828, player bar 1130.5-1840 x 48-104).
+static void Test_Column(void)
+{
+	// Five tall rows, the record group of three, QUIT.
+	std::vector<int> const tiers = {1, 1, 1, 1, 1, 2, 2, 2, 3};
+	std::vector<HoloColumn::RectType> const rows = HoloColumn::Rows(tiers);
+	CHECK(rows.size() == tiers.size());
+	CHECK(Same(rows[0], 80.0f, 170.0f, 640.0f, 226.0f));
+	CHECK(Same(rows[4], 80.0f, 394.0f, 640.0f, 450.0f));
+	CHECK(Same(rows[5], 80.0f, 488.0f, 640.0f, 534.0f));
+	CHECK(Same(rows[7], 80.0f, 580.0f, 640.0f, 626.0f));
+	CHECK(Same(rows[8], 80.0f, 650.0f, 640.0f, 706.0f));
+	// JOIN A FRIEND is one more tall row: everything below moves one row down.
+	std::vector<int> const invited = {1, 1, 1, 1, 1, 1, 2, 2, 2, 3};
+	CHECK(Same(HoloColumn::Rows(invited).back(), 80.0f, 706.0f, 640.0f, 762.0f));
+
+	CHECK(Same(HoloColumn::News_Rect(), 720.0f, 772.0f, 1840.0f, 828.0f));
+
+	CHECK(Same(HoloColumn::Stack_Rect(), 1130.5f, 48.0f, 1840.0f, 104.0f));
+	CHECK(Same(HoloColumn::Stack_Cell(HoloColumn::CELL_PROFILE), 1258.5f, 48.0f, 1452.5f, 104.0f));
+	CHECK(Same(HoloColumn::Stack_Cell(HoloColumn::CELL_AFFILIATION), 1452.5f, 48.0f, 1600.0f, 104.0f));
+	CHECK(Same(HoloColumn::Stack_Cell(HoloColumn::CELL_RECORD), 1600.0f, 48.0f, 1740.0f, 104.0f));
+	CHECK(Same(HoloColumn::Stack_Cell(HoloColumn::CELL_CLOCK), 1740.0f, 48.0f, 1840.0f, 104.0f));
+	// The planet runs under the W3N bar: its deck line is the bar's top edge.
+	CHECK(Near(HoloDome::Layout_Menu().CY, HoloColumn::News_Rect().Y, 1e-9));
+}
+
+
+// The stage 2 pose (`pose-r3`, map M4): TAU = acos(tan 28) = 57.879 deg, so the deck stands on the lattice.
+static void Test_Pose(void)
+{
+	CHECK(Near(HoloDome::TAU_DEG, 57.8789728, 1e-6));
+	CHECK(Near(std::cos(HoloDome::TAU_DEG * HoloDome::DEG), HoloDome::LATTICE_SLOPE, 1e-12));
+	CHECK(Near(HoloDome::LATTICE_SLOPE, std::tan(28.0 * HoloDome::DEG), 1e-15));
+	HoloDome::DomeType d;
+	HoloDome::Orient(d);
+	CHECK(Near(d.Apex[0], 0.0, 1e-15) && Near(d.Apex[1], 0.8469268447, 1e-9) && Near(d.Apex[2], HoloDome::LATTICE_SLOPE, 1e-12));
+	// The deck's 45-degree lines (world x = +-z on y = 0) run on screen along the lattice's two families,
+	// y -/+ x tan 28 = const (Deck_Point, the shader's deckPoint): the deck's grid is the lattice.
+	d.CX = 1000.0;
+	d.CY = 800.0;
+	d.R = 400.0;
+	HoloDome::PointType o = HoloDome::Deck_Point(d, 0.0, 0.0, 0.0);
+	HoloDome::PointType a = HoloDome::Deck_Point(d, 0.7, 0.0, 0.7);
+	HoloDome::PointType b = HoloDome::Deck_Point(d, 0.7, 0.0, -0.7);
+	CHECK(Near((a.Y - o.Y) / (a.X - o.X), HoloDome::LATTICE_SLOPE, 1e-12));
+	CHECK(Near((b.Y - o.Y) / (b.X - o.X), -HoloDome::LATTICE_SLOPE, 1e-12));
+	// A deck circle is an ellipse of minor / major cos TAU = tan 28.
+	HoloDome::PointType e = HoloDome::Deck_Point(d, 0.0, 0.0, 1.0), s = HoloDome::Deck_Point(d, 1.0, 0.0, 0.0);
+	CHECK(Near(std::fabs(e.Y - o.Y) / std::fabs(s.X - o.X), HoloDome::LATTICE_SLOPE, 1e-12));
+}
+
+
+// orient() and proj(), template.html:272-280, at TAU 57.879 (pose-r3). The dome is placed here rather than
+// from Layout_Menu, so the numbers hold whatever the menu's layout.
 static void Test_Orient_Project(void)
 {
-	HoloDome::DomeType d = Menu_Dome();
-	double const m[9] = {-0.139173, 0.0, 0.990268, 0.453639, 0.888902, 0.063755, -0.880251, 0.458097, -0.123711};
+	HoloDome::DomeType d;
+	d.CX = 2560.0;
+	d.CY = 1070.48;
+	d.R = 2.0 * (628.0 - 92.0) / 2.24;
+	d.Lat = 40.0;
+	d.Lon = -98.0;
+	HoloDome::Orient(d);
+	double const m[9] = {-0.139173, 0.0, 0.990268, 0.404688, 0.912684, 0.056875, -0.903802, 0.408665, -0.127021};
 	for (int i = 0; i < 9; i++) CHECK(Near(d.M[i], m[i], 1e-6));
 	HoloDome::PointType p = HoloDome::Project(d, 40.0, -98.0);
-	CHECK(Near(p.X, 2560.0, 1e-6) && Near(p.Y, 964.97784, 1e-3) && p.Visible);
+	CHECK(Near(p.X, 2560.0, 1e-6) && Near(p.Y, 939.53987, 1e-3) && p.Visible);
 	p = HoloDome::Project(d, 51.0, 0.0);
-	CHECK(Near(p.X, 2858.24373, 1e-3) && Near(p.Y, 720.67836, 1e-3) && p.Visible);
+	CHECK(Near(p.X, 2858.24375, 1e-3) && Near(p.Y, 713.90522, 1e-3) && p.Visible);
 	p = HoloDome::Project(d, -30.0, 20.0);
-	CHECK(Near(p.X, 2925.94204, 1e-3) && Near(p.Y, 1194.04733, 1e-3) && !p.Visible);
+	CHECK(Near(p.X, 2925.94206, 1e-3) && Near(p.Y, 1209.35629, 1e-3) && !p.Visible);
 }
 
 
@@ -110,11 +210,14 @@ static void Test_Pick(void)
 	HoloDome::DomeType d = Menu_Dome();
 	HoloDome::RectType clip = HoloDome::Layout_Menu().Clip;
 	int const w = 360, h = 180;
-	std::vector<uint8_t> ids((size_t)w * h, 0);
-	// Territory slot 4 covers 30..50 N, 110..90 W.
+	std::vector<uint16_t> ids((size_t)w * h, 0);
+	// Territory slot 4 covers 30..50 N, 110..90 W; slot 300 covers 50..60 N, 10..20 E.
 	for (int y = 120; y < 140; y++) for (int x = 70; x < 90; x++) ids[(size_t)y * w + x] = 5;
+	for (int y = 140; y < 150; y++) for (int x = 190; x < 200; x++) ids[(size_t)y * w + x] = 301;
 	HoloDome::PointType p = HoloDome::Project(d, 40.0, -98.0);
 	CHECK(HoloDome::Pick(d, clip, p.X, p.Y, ids.data(), w, h) == 4);
+	p = HoloDome::Project(d, 55.0, 15.0);
+	CHECK(HoloDome::Pick(d, clip, p.X, p.Y, ids.data(), w, h) == 300);
 	p = HoloDome::Project(d, 51.0, 0.0);
 	CHECK(HoloDome::Pick(d, clip, p.X, p.Y, ids.data(), w, h) == -1);
 	CHECK(HoloDome::Pick(d, clip, 100.0, 100.0, ids.data(), w, h) == -2);
@@ -284,6 +387,9 @@ static void Test_Pulses(void)
 int main(void)
 {
 	Test_Layout();
+	Test_Menu_Pick();
+	Test_Column();
+	Test_Pose();
 	Test_Orient_Project();
 	Test_Round_Trip();
 	Test_Pick();

@@ -113,6 +113,7 @@ The table lists every pass in the order it runs, with the settings each one cons
 | Tiberium | `Tiberium`, `NumPlayers`, `UseBlueTiberium`, `TiberiumWildlife` |
 | Settlements | `UrbanPresence`, `Biome` |
 | Tech structures | `UseTechStructures`, `TechStructures`, `NumPlayers` |
+| Half plateaus | `RegionSize`, `Accessibility`, `NumPlayers` |
 | Hills | `Ruggedness` |
 | Ground cover | `Vegetation`, `Biome`, `Width`, `Height` |
 
@@ -130,6 +131,7 @@ Most of those passes can be skipped outright, and nearly every condition that sk
 | Urban areas | The biome is temperate, desert or mutated |
 | Rural settlements | The biome is tundra or taiga |
 | Mold and crystal growths | The biome is mutated |
+| Half plateaus | [`RegionSize`](/keys/regionsize/) is above `0`, and the theater holds both half cliff sets whole |
 | The hill height walk | [`Ruggedness`](/keys/ruggedness/) is at least `2` |
 
 ## Water
@@ -222,6 +224,12 @@ A settlement (a site with at least 2 civilian buildings within 8 cells) takes on
 
 Generated map previews are cached under a name that carries a generator revision, so a cached preview from before a change to this pass is rebuilt rather than shown.
 
+## Half plateaus
+
+The next pass builds free-standing plateaus two levels high from [`HalfCliffSet`](/keys/halfcliffset/) and [`HalfCliffRamps`](/keys/halfclifframps/), each with two or three ramps on different sides. Regions always stand whole cliffs apart and no piece joins a half cliff to a full one, so a half plateau never takes part in the region pass: it takes level ground that is still open, with four open cells all round it, at least 18 cells from a start on the X or the Y axis. [`RegionSize`](/keys/regionsize/) gives the number wanted, about one for each 1800 cells at `100` and never more than 16, and a crowded map gets fewer.
+
+The pass draws from a random stream of its own, so everything placed before it is the same with and without it. The hills leave the ground under and beside a half plateau level, and the ground cover keeps off its edges and ramps.
+
 ## Hills and ground cover
 
 The hills come after all of the above. Cells beside a shoreline or a cliff face are pinned down first and keep the heights they already hold, so the walk that follows cannot raise a hill into the water or bury an existing cliff. That walk then sweeps the map giving each cell a height drawn from the neighbors already settled, with [`Ruggedness`](/keys/ruggedness/) fixing both the size of each step and how far the walk may wander around it, and the terrain is finally stepped up or down one level at a time to meet the result, the smoothing system cutting slopes and ramps in as it goes. Below `Ruggedness=2` the walk is skipped and no cell is given an offset at all.
@@ -236,6 +244,7 @@ The generator carries no terrain artwork of its own; it works entirely through t
 | --- | --- |
 | Water and ice | [`WaterSet`](/keys/waterset/), the shore, waterfall and swamp sets, [`Ice1Set`](/keys/ice1set/), [`Ice2Set`](/keys/ice2set/), [`Ice3Set`](/keys/ice3set/), [`IceShoreSet`](/keys/iceshoreset/) |
 | Regions, cliffs and ramps | The cliff, slope and ramp sets, [`CliffRamps`](/keys/clifframps/) among them |
+| Half plateaus | [`HalfCliffSet`](/keys/halfcliffset/), [`HalfCliffRamps`](/keys/halfclifframps/) |
 | Settlements | [`PavedRoads`](/keys/pavedroads/), [`PavedRoadEnds`](/keys/pavedroadends/), [`DirtRoadCurve`](/keys/dirtroadcurve/), [`DirtRoadJunction`](/keys/dirtroadjunction/), and the pavement and median sets |
 | Ground cover | The green, rough, sand, rock, mold and crystal sets |
 

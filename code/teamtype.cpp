@@ -94,6 +94,8 @@
 #include "vector.h"
 #include "waypoint.h"
 
+static char const * const AFTER_MAP = "TeamTypesAfterMap";
+
 
 
 /// <summary>
@@ -883,7 +885,8 @@ TeamTypeClass * TeamTypeClass::Find_Or_Make(char const * name)
 /// <summary>
 /// Reads every team type listed in the INI database.
 /// Each team type named is created if it does not exist already and is then told to read its
-/// own data. Use this routine when loading a scenario.
+/// own data. Use this routine when loading a scenario. Types listed under TeamTypesAfterMap are
+/// left for Read_After_Map.
 /// </summary>
 /// <param name="ini">The INI database to read the team types from.</param>
 /// <param name="scope">The scope to tag each team type read with.</param>
@@ -896,10 +899,38 @@ void TeamTypeClass::Read_All(CCINIClass const & ini, INIScopeType scope)
 		char const * entry = ini.Get_Entry("TeamTypes", index);
 		assert(entry != NULL);
 		ini.Get_String("TeamTypes", entry, "", buffer, sizeof(buffer));
+		if (ini.Is_Present(AFTER_MAP, buffer)) {
+			continue;
+		}
 		TeamTypeClass * ttptr = Find_Or_Make(buffer);
 		assert(ttptr != NULL);
 		ttptr->Read_INI(ini);
 		ttptr->Scope = scope;
+	}
+}
+
+
+/// <summary>
+/// Reads the team types an AI file lists under TeamTypesAfterMap. The original maps name a team by
+/// its position in the whole list, AI files first, so types added to an AI file have to follow the map's.
+/// </summary>
+/// <param name="ini">The AI database to read the team types from.</param>
+/// <param name="scope">The scope to tag each team type read with.</param>
+/// <remarks>Call this once the map's own team types are read. A type the map defines is left alone.</remarks>
+void TeamTypeClass::Read_After_Map(CCINIClass const & ini, INIScopeType scope)
+{
+	int const len = ini.Entry_Count(AFTER_MAP);
+	for (int index = 0; index < len; index++) {
+		char const * name = ini.Get_Entry(AFTER_MAP, index);
+		if (name == NULL || !ini.Is_Present(name)) {
+			continue;
+		}
+		int const count = TeamTypes.Count();
+		TeamTypeClass * ttptr = Find_Or_Make(name);
+		if (ttptr != NULL && TeamTypes.Count() > count) {
+			ttptr->Read_INI(ini);
+			ttptr->Scope = scope;
+		}
 	}
 }
 

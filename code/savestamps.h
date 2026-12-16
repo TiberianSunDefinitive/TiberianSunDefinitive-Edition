@@ -125,8 +125,42 @@ inline constexpr unsigned int Depot_Line = 0x00024A;
 /// with 0x00024A.
 inline constexpr unsigned int Bullet_Launch_Ground = 0x00024B;
 
+/// The upstream issue keys: waypoints past 100, the match tallies of every house, PauseRepairs=, the order voices and the
+/// burrow speeds. An older save loads without waypoints past 100, with the tallies at zero and the keys at their defaults.
+inline constexpr unsigned int Issue_Keys = 0x00024C;
+
+/// The trigger variables: the number each global and local holds, the globals carried to the next mission as numbers,
+/// and the second and third parameters of a trigger event; and VeteranSight= and EliteSight= of a type. An older save
+/// loads with 1 for a set variable, 0 for a clear one, and the sight keys unset.
+inline constexpr unsigned int Parity3_Keys = 0x00024D;
+
+/// Land mines laid on foot: the mines a soldier carries (InfantryClass::Mines), MineType= and Mines= of his type, and the
+/// Landmine keys of a structure type. An older save loads with no mine layers.
+inline constexpr unsigned int Foot_Mines = 0x00024E;
+
+/// The delivered match start: the timetable, who is still aboard and the transports (startdelivery.h). An older save
+/// loads with no delivery under way.
+inline constexpr unsigned int Start_Delivery = 0x00024F;
+
+/// Orbital Drop's tunnelling transports on their way (GameModes). An older save loads with none.
+inline constexpr unsigned int Drop_Diggers = 0x000250;
+
+/// The match option "Shared credits" (GameOptionsType::SharedCredits). An older save loads with it off.
+inline constexpr unsigned int Shared_Credits = 0x000251;
+
+/// The transports that bring Sole Survivor's players back (startdelivery.h). An older save loads with none.
+inline constexpr unsigned int Survivor_Carriers = 0x000252;
+
+/// The tunnel an object is travelling through (FootClass::CurrentTube) and the height bonus to sight
+/// (TechnoClass::SightIncrease) are four bytes each. An older save holds one byte of each and loads as it was.
+inline constexpr unsigned int Wide_Tube_Sight = 0x000253;
+
+/// The room a type takes as a passenger, the largest passenger it carries and whether it carries vehicles
+/// (TechnoTypeClass::Size, SizeLimit, IsVehicleTransport). An older save loads with 1, 1 and no.
+inline constexpr unsigned int Passenger_Size = 0x000254;
+
 /// The newest stamp this build writes.
-inline constexpr unsigned int Newest = Bullet_Launch_Ground;
+inline constexpr unsigned int Newest = Passenger_Size;
 
 /// Reports whether a save carrying this stamp is one this build lists and tries to load.
 inline constexpr bool Is_Known(unsigned int stamp)

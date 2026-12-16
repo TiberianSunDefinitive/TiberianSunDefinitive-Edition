@@ -44,6 +44,7 @@
 #include "_zbuffer.h"
 #include "bsurface.h"
 #include "compositedirty.h"
+#include "depthrow.h"
 #include "rect.h"
 
 #include <algorithm>
@@ -468,11 +469,14 @@ bool RLE_Blit(Surface & dest, Rect const & destrect, Surface const & source, Rec
  *=============================================================================================*/
 bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surface const & source, Rect const & scliprect, Rect const & ssrect, RLEBlitter const & blitter, int zdepth, ZGradientType zgrad, int alpha, int, Surface * zshape, Point2D zpoint)
 {
-	static char _temp_buf[256];
+	// Shapes are drawn from the one drawing pass, never from two at once.
+	static std::vector<char> _zero_row;
+	static std::vector<char> _clipped_row;
 
 	uintptr_t zbuffer_offset = 0;
 	uintptr_t abuffer_offset = 0;
-	char * zshapelock = NULL;
+	char const * zshapelock = NULL;
+	char const * zshapebase = NULL;
 	int zbuffer_pitch = 0;
 	int abuffer_pitch = 0;
 	int current_z = 0;
@@ -486,8 +490,9 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	int z_step_numerator = 0;
 	int z_step_ratio = 0;
 
-	int zshapew = 0;
-	int zshapelocky = 0;
+	int zshapestride = 0;
+	int zshapex = 0;
+	int zshapey = 0;
 
 	ZGradStruct * grad = &ZGradients[zgrad];
 
@@ -546,18 +551,23 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		}
 		if (zshape != NULL) {
 			zrect = zshape->Get_Rect();
-			zshapew = zrect.Width;
 			{
 				CompositeDirtyKnownLockScope known_lock;
-				zshapelock = (char *)zshape->Lock(Point2D(zrect.X, zrect.Y) + zpoint + Point2D(leftmargin, topmargin));
+				zshapebase = (char const *)zshape->Lock();
 			}
-			zshapelocky = zrect.Y + zpoint.Y + topmargin;
-			if (zshapelock == NULL) {
+			zshapestride = zshape->Stride();
+			zshapex = zrect.X + zpoint.X + leftmargin;
+			zshapey = zrect.Y + zpoint.Y + topmargin;
+			if (zshapebase == NULL) {
 				zshape = NULL;
 			}
 		}
-		if (zshapelock == NULL) {
-			zshapelock = _temp_buf;
+		if (zshape == NULL) {
+			// Twice the width: two of the remapping blitters step this row twice a pixel.
+			if ((int)_zero_row.size() < 2 * srect.Width) {
+				_zero_row.resize(2 * srect.Width);
+			}
+			zshapelock = _zero_row.data();
 		}
 	}
 
@@ -600,19 +610,17 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	int dstride = dest.Stride();
 	int height = std::min(srect.Height, drect.Height);
 
-	/*
-	**
-	*/
-	if (zshape != NULL) {
-		assert(zshapelocky + height <= zshape->Get_Height());
-	}
-
 	for (int y = 0; y < height; y++) {
+
+		// The depth shape may cover only part of the drawn shape; the rest reads zero.
+		if (zshapebase != NULL) {
+			zshapelock = Depth_Shape_Row(zshapebase, zshapestride, zshape->Get_Width(), zshape->Get_Height(), zshapex, zshapey + y, srect.Width, _clipped_row);
+		}
 
 		/*
 		**	Blit the correct sub-portion to the destination surface.
 		*/
-		blitter.Blit(dbuffer, ((unsigned short *)sbuffer) + 1, srect.Width, leftmargin, current_z, (void *)zbuffer_offset, (void *)abuffer_offset, alpha, 0, (void *)zshapelock);
+		blitter.Blit(dbuffer, ((unsigned short *)sbuffer) + 1, srect.Width, leftmargin, current_z, (void *)zbuffer_offset, (void *)abuffer_offset, alpha, 0, (void *)const_cast<char *>(zshapelock));
 
 		/*
 		**	Advance the source and dest pointers for the next line processing.
@@ -622,9 +630,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		if (DepthBuffer != NULL) {
 			zbuffer_offset += 2 * zbuffer_pitch;
 			zbuffer_offset = DepthBuffer->Wrap_Overflow(zbuffer_offset);
-			if (zshape != NULL) {
-				zshapelock += zshapew;
-			} else {
+			if (zshape == NULL) {
 				z_fraction += z_step_denominator;
 				if (z_fraction >= z_step_numerator) {
 					current_z += grad->WrapIncrement;

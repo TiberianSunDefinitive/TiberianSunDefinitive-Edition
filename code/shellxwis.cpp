@@ -418,8 +418,7 @@ void XwisScreenClass::Field_Box(ShellCanvasClass & canvas, float x, float y, flo
 {
 	canvas.Text(x, y, label, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	bool active = Field == which;
-	canvas.Fill(x, y + 32.0f, w, 80.0f, SHELL_PANEL2);
-	canvas.Frame(x, y + 32.0f, w, 80.0f, 2.0f, active ? SHELL_GREEN : SHELL_RULE);
+	Shell_Entry_Ground(canvas, x, y + 32.0f, w, 80.0f, active, Is_Hover(id, 0));
 	std::string shown = secret ? std::string(text.size(), '*') : text;
 	float tw = Holo_Drawing(canvas) ? Fit_Field(canvas, x + 28.0f, y + 52.0f, w - 56.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE)
 		: canvas.Text(x + 28.0f, y + 52.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
@@ -597,6 +596,7 @@ void XwisScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 			} else if (hover) {
 				canvas.Fill(lx + 12.0f, y - 6.0f, lw - 24.0f, 56.0f, SHELL_PANEL2);
 			}
+			if (count > 1) Shell_Row_Rule(canvas, lx + 40.0f, y - 9.0f, lw - 80.0f);
 			unsigned ink = (selected || joined) ? mark.Ink : SHELL_WHITE;
 			std::string name = channel.Name;
 			if (pass == 0 && name.compare(0, 1, "#") == 0) name.erase(0, 1);
@@ -1026,6 +1026,14 @@ void XwisScreenClass::Holo_Shoot(char const * folder, char const * scheme)
 	Holo_Shot_Page(folder, "xwis", scheme, [](ShellScreenClass & screen, void *) {
 		static_cast<XwisScreenClass &>(screen).Page = PAGE_CREATE;
 	}, nullptr, "account");
+	Page = PAGE_LOBBY;
+	Holo_Shot_Page(folder, "xwis_lobby", scheme, [](ShellScreenClass & screen, void *) {
+		XwisScreenClass & self = static_cast<XwisScreenClass &>(screen);
+		self.Overlay = OVERLAY_HOST;
+		self.Field = FIELD_GAME_NAME;
+		self.HostName = "Cmdr1's game";
+	}, nullptr, "host");
+	Overlay = OVERLAY_NONE;
 }
 
 

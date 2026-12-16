@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include "wdttour.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -22,11 +24,14 @@
 
 namespace HoloTour {
 
-int const SLOTS = 90;
-int const SLICE = 30;
-int const THEATRES = 3;
+int const SLOTS = WDT_TOUR_SLOTS;
+int const SLICE = WDT_TOUR_SLICE;
+int const THEATRES = WDT_TOUR_CONTINENTS;
 int const LOG_CAP = 12;			// entries kept, newest first
 int const LOG_OPENED_MAX = 6;	// territories one entry records as opened
+// The longest text Encode_Log writes, slots having at most three digits: what [Tour] Log= must hold.
+int const LOG_TEXT_MAX = LOG_CAP * (3 + 2 + LOG_OPENED_MAX * 4) + LOG_CAP - 1;
+static_assert(SLOTS <= 1000, "the log writes and reads slots of at most three digits");
 
 // Owner codes as the tour record keeps them (WDTState): 0 contested, 1 GDI, 2 Nod.
 int const CONTESTED = 0;
@@ -34,7 +39,7 @@ int const GDI = 1;
 int const NOD = 2;
 
 struct LogEntryType {
-	int Slot = -1;				// the territory fought for, 0-89
+	int Slot = -1;				// the territory fought for, 0 to SLOTS - 1
 	int Winner = 0;				// GDI or NOD
 	std::vector<int> Opened;	// territories the result put on the front
 };
@@ -159,7 +164,7 @@ inline CountsType Counts(int const * owners, int theatre = -1)
 	return(c);
 }
 
-// The force bar's three parts as fractions of the 90 territories (template.html:670).
+// The force bar's three parts as fractions of the tour's territories (template.html:670).
 inline void Force_Bar(CountsType const & c, double & gdi, double & front, double & nod)
 {
 	gdi = c.Gdi / (double)SLOTS;

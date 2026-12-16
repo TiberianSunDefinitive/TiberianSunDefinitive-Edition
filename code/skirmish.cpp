@@ -312,8 +312,7 @@ void Skirmish_On_WM_COMMAND(HWND window, int message, WPARAM wparam, LPARAM lpar
 					}
 					seat_teams[seated_count] = bot_team;
 
-					char const * dname = (diff == DIFF_EASY) ? "Easy Enemy" : ((diff == DIFF_HARD) ? "Brutal Enemy" : "Medium Enemy");
-					sprintf(bot->Name, "%s %d", dname, i + 1);
+					snprintf(bot->Name, sizeof(bot->Name), "%s", Fetch_String(TXT_COMPUTER));
 					bot->Player.ProcessTime = -1;
 					bot->Player.IsObserver = false;
 					Session.Computers.Add(bot);

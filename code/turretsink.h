@@ -23,7 +23,7 @@ class ShapeSet;
  *
  * Presentation only: the state here is kept per building on the drawing side, advanced on the game clock
  * from what the drawing reads of the game, and never saved, checksummed or read by the simulation.
- * Targeting, firing, health, selection and power are unchanged. Options.SinkingLaserTurrets switches it.
+ * Targeting, firing, health, selection and power are unchanged.
  */
 namespace TurretSink
 {

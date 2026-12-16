@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <ctime>
+#include <vector>
 
 
 const COLORREF ColorSystem     = RGB(255, 255, 255)|(255<<24);  /// 0xFFFFFFFF
@@ -579,6 +580,7 @@ void DisplayGameopts(HWND window, BOOL initialize)
 	SendDlgItemMessage(window, IDC_SUPPORT_POWERS, BM_SETCHECK, button_state[Session.Options.SupportPowers], 0);
 	SendDlgItemMessage(window, IDC_MULTIPLE_QUEUES, BM_SETCHECK, button_state[Session.Options.MultipleQueues], 0);
 	SendDlgItemMessage(window, IDC_FRIENDLY_FIRE, BM_SETCHECK, button_state[Session.Options.FriendlyFire], 0);
+	SendDlgItemMessage(window, IDC_SHARED_CREDITS, BM_SETCHECK, button_state[Session.Options.SharedCredits], 0);
 	SendDlgItemMessage(window, IDC_CRATES, BM_SETCHECK, button_state[Session.Options.Goodies], 0);
 	SendDlgItemMessage(window, IDC_ALLIES, BM_SETCHECK, button_state[Session.Options.AlliesAllowed], 0);
 	SendDlgItemMessage(window, IDC_HARVTRUCE, BM_SETCHECK, button_state[Session.Options.HarvTruce], 0);
@@ -629,6 +631,7 @@ void PumpGameopts(bool force, bool now)
 	static bool _last_multiple_queues = false;
 	static bool _last_shrinking_zone = true;
 	static bool _last_friendly_fire = true;
+	static bool _last_shared_credits = false;
 	static bool _last_bases = false;
 	static bool _last_bridge_destruction = false;
 	static bool _last_goodies = false;
@@ -694,6 +697,7 @@ void PumpGameopts(bool force, bool now)
 		if (_last_multiple_queues != Session.Options.MultipleQueues) do_pump = true;
 		if (_last_shrinking_zone != Session.Options.ShrinkingZone) do_pump = true;
 		if (_last_friendly_fire != Session.Options.FriendlyFire) do_pump = true;
+		if (_last_shared_credits != Session.Options.SharedCredits) do_pump = true;
 		if (_last_ai_difficulty != Session.Options.AIDifficulty) do_pump = true;
 		if (_last_ai_style != Session.Options.AIStyle) do_pump = true;
 		if (_last_ruleset != Session.Options.Ruleset) do_pump = true;
@@ -743,6 +747,7 @@ void PumpGameopts(bool force, bool now)
 	_last_multiple_queues = Session.Options.MultipleQueues;
 	_last_shrinking_zone = Session.Options.ShrinkingZone;
 	_last_friendly_fire = Session.Options.FriendlyFire;
+	_last_shared_credits = Session.Options.SharedCredits;
 			strcpy(_last_scenario_description, Session.Options.ScenarioDescription);
 			strcpy(_last_scenario_digest, Session.ScenarioDigest);
 			strcpy(_last_scenario_file_name, Session.ScenarioFileName);
@@ -846,6 +851,7 @@ bool DecodePubGameopt(char * options, char * name)
 	static bool _last_multiple_queues = false;
 	static bool _last_shrinking_zone = true;
 	static bool _last_friendly_fire = true;
+	static bool _last_shared_credits = false;
 	static bool _last_bases = false;
 	static bool _last_bridge_destruction = false;
 	static bool _last_goodies = false;
@@ -1014,6 +1020,11 @@ bool DecodePubGameopt(char * options, char * name)
 		Session.Options.FriendlyFire = atoi(token) != 0;
 	}
 
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.SharedCredits = atoi(token) != 0;
+	}
+
 	bool same_scenario = true;
 	char * scenario_description = strtok(NULL, ",");
 
@@ -1140,6 +1151,7 @@ bool DecodePubGameopt(char * options, char * name)
 	if (_last_multiple_queues != Session.Options.MultipleQueues) do_decode = true;
 	if (_last_shrinking_zone != Session.Options.ShrinkingZone) do_decode = true;
 	if (_last_friendly_fire != Session.Options.FriendlyFire) do_decode = true;
+	if (_last_shared_credits != Session.Options.SharedCredits) do_decode = true;
 	if (_last_short_game != Session.Options.ShortGame) do_decode = true;
 	if (_last_game_speed != Session.Options.GameSpeed) do_decode = true;
 	if (_last_crap_engineers != Session.Options.CrapEngineers) do_decode = true;
@@ -1190,6 +1202,7 @@ bool DecodePubGameopt(char * options, char * name)
 	_last_multiple_queues = Session.Options.MultipleQueues;
 	_last_shrinking_zone = Session.Options.ShrinkingZone;
 	_last_friendly_fire = Session.Options.FriendlyFire;
+	_last_shared_credits = Session.Options.SharedCredits;
 	_last_goodies = Session.Options.Goodies;
 	_last_bases = Session.Options.Bases;
 	_last_crap_engineers = Session.Options.CrapEngineers;
@@ -1597,6 +1610,65 @@ void Update_Network_Dialog_Preview(HWND win)
 
 
 /// <summary>
+/// Expands a downloaded preview file and makes it the multiplayer preview.
+/// </summary>
+/// <param name="filename">Name of the compressed preview file the host sent.</param>
+/// <returns>bool; Was the preview replaced? A block that does not describe an image fitting
+/// the bytes it arrived in is refused and the current preview is left alone.</returns>
+static bool Load_Random_Map_Preview(char const * filename)
+{
+	DebugString("Loading the compressed preview image\n");
+	CDFileClass file(filename);
+
+	int size = file.Size();
+	if (size <= (int)sizeof(int)) {
+		DebugString("Preview file size %d is too small\n", size);
+		return(false);
+	}
+
+	std::vector<char> buffer(size);
+	if (file.Read(buffer.data(), size) != size) {
+		DebugString("Preview file could not be read\n");
+		return(false);
+	}
+
+	int preview_size = ((int *)buffer.data())[0];
+	if (preview_size <= 0 || preview_size > MapPreviewClass::MAX_BLOCK_SIZE) {
+		DebugString("Preview decompressed size %d is out of range\n", preview_size);
+		return(false);
+	}
+
+	DebugString("Decompressing the preview image\n");
+
+	BufferStraw bstraw(buffer.data() + sizeof(int), size - (int)sizeof(int));
+	LZOStraw lzostraw(LZOStraw::DECOMPRESS);
+	lzostraw.Get_From(&bstraw);
+
+	std::vector<char> preview(preview_size);
+	int expanded = lzostraw.Get(preview.data(), preview_size);
+	if (expanded != preview_size) {
+		DebugString("Preview decompressed size %d doesn't match expected %d bytes\n", expanded, preview_size);
+		return(false);
+	}
+
+	DebugString("Creating the new preview surface\n");
+
+	MapPreviewClass * created = new MapPreviewClass;
+	if (!created->Create_Preview_Surface(preview.data(), preview_size)) {
+		DebugString("Preview surface could not be created\n");
+		delete created;
+		return(false);
+	}
+
+	if (MultiplayerMapPreview) {
+		delete MultiplayerMapPreview;
+	}
+	MultiplayerMapPreview = created;
+	return(true);
+}
+
+
+/// <summary>
 /// Receives the random map preview image from the host.
 /// This is the guest side of the preview handshake. The host is told that this machine is
 /// ready, the compressed preview file is downloaded, and the decompressed image becomes the
@@ -1625,39 +1697,11 @@ void Receive_Random_Map_Preview(void)
 	Session.GAddress = Session.HostAddress;
 	DebugString("Calling Get_File_From_Host to receive the file download\n");
 	char preview_name[256];
-	bool got_file = Get_File_From_Host(preview_name, sizeof(preview_name), false);
-	if (!got_file) {
-		DebugString("got_file is false. Download failed\n");
-		Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
-		return;
+	if (!Get_File_From_Host(preview_name, sizeof(preview_name), false)) {
+		DebugString("Preview file download failed\n");
+	} else if (Load_Random_Map_Preview(preview_name)) {
+		InvalidateRect(WS_Top_Window(), NULL, FALSE);
 	}
-
-	DebugString("Loading the compressed preview image\n");
-	CDFileClass file(preview_name);
-	int size = file.Size();
-	char * buffer = new char[size];
-	file.Read(buffer, size);
-	int preview_size = ((int *)buffer)[0];
-
-	DebugString("Decompressing the preview image\n");
-
-	BufferStraw bstraw(&((int *)buffer)[1], size);
-	LZOStraw lzostraw(LZOStraw::DECOMPRESS);
-	lzostraw.Get_From(&bstraw);
-	char * preview = new char[2 * preview_size];
-	lzostraw.Get(preview, preview_size);
-
-	DebugString("Creating the new preview surface\n");
-	if (MultiplayerMapPreview) {
-		delete MultiplayerMapPreview;
-	}
-	MultiplayerMapPreview = new MapPreviewClass;
-	MultiplayerMapPreview->Create_Preview_Surface(preview);
-	InvalidateRect(WS_Top_Window(), NULL, FALSE);
-
-	DebugString("Cleaning up the temporary decompression buffers\n");
-	delete [] preview;
-	delete [] buffer;
 
 	Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
 }

@@ -65,4 +65,9 @@ enum NeedType {
 	NEED_TALK_BUBBLE,			/// Unit talk bubble type.
 	NEED_HOUSE_AND_CREDITS,		// House and signed credit amount pair.
 	NEED_STRUCTURE_PLACEMENT,	// House, building type, force flag and waypoint.
+	NEED_VARIABLE_OPERAND,		// Event: a variable and what it is compared with.
+	NEED_VARIABLE_COMPARISON,	// Event: a variable, the comparison and what it is compared with.
+	NEED_VARIABLE_OPERATION,	// Action: a variable, the operation and its operand.
+	NEED_VARIABLE_RANGE,		// Action: a variable and the bounds of a random number.
+	NEED_HOUSE_MODIFIER,		// Action: a house modifier and its change in percentage points.
 };

@@ -370,6 +370,85 @@ namespace CliffLeap
 		return(Lerp(z0, z1, tick, ticks) + (int)lift);
 	}
 
+	// How a type that leaps moves. One that only drops (CliffLeap=down) gathers speed over its take-off cell and runs
+	// off the edge; one that leaps both ways crouches where it stands and springs.
+	enum Style
+	{
+		STYLE_DROP,
+		STYLE_SPRING,
+		STYLE_HOP,		// The short side step to a free cell: straight into the air.
+	};
+
+	constexpr int CROUCH_TICKS = 15;		// A spring gathers where it stands for a second (TICKS_PER_SECOND) before it leaps.
+	constexpr double CRASH_THROTTLE = 0.3;	// Share of its speed a vehicle drives on with after a drop; its own acceleration brings back the rest.
+	constexpr int RUNUP_MIN = 5;
+	constexpr int RUNUP_MAX = 9;
+	constexpr int RUNUP_LEPTONS = 112;		// Length of the run-up along the longer axis: it stays inside the take-off cell.
+	constexpr int DROP_AIR_MIN = 10;
+	constexpr int DROP_AIR_MAX = 30;
+	constexpr int DROP_LEPTONS_PER_TICK = 40;	// Fastest a dropping vehicle crosses the ground in the air.
+	constexpr int DROP_GRAVITY = 5;			// Leptons per tick per tick.
+
+	// The timeline and shape of one leap. All of it follows from the two ends and the style, so a save needs none of it.
+	struct Flight
+	{
+		int Lead;		// Ticks on the ground before the vehicle is in the air (run-up or crouch).
+		int Air;		// Ticks in the air.
+		int Apex;		// See Arc_Z.
+		int RunX;		// Leptons the run-up covers on each axis.
+		int RunY;
+
+		constexpr int Ticks(void) const {return(Lead + Air);}
+	};
+
+	constexpr Flight Plan(Style style, int dx, int dy, int rise, int level_leptons)
+	{
+		int const ax = dx < 0 ? -dx : dx;
+		int const ay = dy < 0 ? -dy : dy;
+		int const longer = ax > ay ? ax : ay;
+		int const ground = longer + (ax > ay ? ay : ax) / 2;
+		if (style == STYLE_HOP) {
+			return(Flight{0, Duration(ground, rise), level_leptons / 2, 0, 0});
+		}
+		if (style == STYLE_SPRING || rise >= 0 || longer <= RUNUP_LEPTONS) {
+			return(Flight{style == STYLE_SPRING ? CROUCH_TICKS : 0, Duration(ground, rise), Apex(rise, level_leptons), 0, 0});
+		}
+		int const fall = -rise;
+		int const run = (int)((int64_t)ground * RUNUP_LEPTONS / longer);
+		int const rest = ground - run;
+		int air = rest / DROP_LEPTONS_PER_TICK;
+		while (DROP_GRAVITY * air * air < 2 * fall && air < DROP_AIR_MAX) {
+			air++;
+		}
+		air = air < DROP_AIR_MIN ? DROP_AIR_MIN : (air > DROP_AIR_MAX ? DROP_AIR_MAX : air);
+		// From rest to the speed of the flight: twice the time that speed would take.
+		int lead = 2 * run * air / rest;
+		lead = lead < RUNUP_MIN ? RUNUP_MIN : (lead > RUNUP_MAX ? RUNUP_MAX : lead);
+		// A third of the fall: a small kick off the lip that still clears the rim of a wide face.
+		return(Flight{lead, air, fall / 3 + level_leptons / 2, dx * RUNUP_LEPTONS / longer, dy * RUNUP_LEPTONS / longer});
+	}
+
+	struct Point
+	{
+		int X;
+		int Y;
+		int Z;
+	};
+
+	// Where the vehicle is at a tick of its leap from a to b.
+	constexpr Point Position(Flight const & flight, Point const & a, Point const & b, int tick)
+	{
+		if (tick <= 0) return(a);
+		if (tick < flight.Lead) {
+			int64_t const done = (int64_t)tick * tick;
+			int64_t const all = (int64_t)flight.Lead * flight.Lead;
+			return(Point{a.X + (int)(flight.RunX * done / all), a.Y + (int)(flight.RunY * done / all), a.Z});
+		}
+		int const t = tick - flight.Lead;
+		return(Point{Lerp(a.X + flight.RunX, b.X, t, flight.Air), Lerp(a.Y + flight.RunY, b.Y, t, flight.Air),
+			Arc_Z(a.Z, b.Z, flight.Apex, t, flight.Air)});
+	}
+
 	// Is this arc a side step to a cell beside a blocked landing rather than a leap? A leap always spans 2 or more
 	// levels (the link rule), a side step stays on its level, so less than one level of rise tells them apart.
 	constexpr bool Is_Side_Step(int rise_leptons, int level_leptons)

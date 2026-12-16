@@ -309,7 +309,7 @@ bool AIMemory::Load(IStream * stream)
 		HouseClass * house = (slot >= 0 && slot < Houses.Count()) ? Houses[slot] : NULL;
 		ok = AIBlock::For_Each_Record(in, records, [&](uint32_t tag, AIBlock::Reader & body) {
 			RecordType const * record = Find_Record(tag);
-			if (record != NULL && house != NULL && Has_Slot(house) && AISeat::Restores_Memory(house->AISeat)) {
+			if (record != NULL && house != NULL && Has_Slot(house) && (AISeat::Restores_Memory(house->AISeat) || (record->Humans && house->Is_Human_Player()))) {
 				record->Read(house, body);
 				read++;
 			}
@@ -335,6 +335,9 @@ uint32_t AIMemory::Digest(void)
 		bool filled = house->AISeat != 0;
 		for (RecordType const & record : Records()) {
 			uint32_t const value = record.Digest(house);
+			if (record.Humans && value == 0) {
+				continue;
+			}
 			filled = filled || value != 0;
 			part = AIBlock::Mix(part, value);
 		}

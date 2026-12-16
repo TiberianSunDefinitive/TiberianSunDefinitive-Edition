@@ -391,3 +391,108 @@
   replacement:
     type: key
     id: HudColours
+- type: key
+  id: LampPostColor
+  route: /keys/lamppostcolor/
+  search_aliases:
+    - LampPostColor
+    - Lamp post color
+  summary: "Gave every lamp post one colour in the GPU world view. Removed; each post shows its own colour. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: SunShading
+  route: /keys/sunshading/
+  search_aliases:
+    - SunShading
+    - Sun shading and shadows
+  summary: "Switched the shading of sprites by the sun and the cast shadows in the GPU world view. Removed; both are always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: SunShadingStrength
+  route: /keys/sunshadingstrength/
+  search_aliases:
+    - SunShadingStrength
+    - Sun shading strength
+  summary: "Scaled the sun shading from 0 to 2. Removed; it is fixed at full strength (1). Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: Weather
+  route: /keys/weather/
+  search_aliases:
+    - Weather
+    - Weather option
+  summary: "Chose how much of the environment's own atmosphere was drawn, as Off, Light, Varied or Heavy. Removed; it is always Varied. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: SkyClouds
+  route: /keys/skyclouds/
+  search_aliases:
+    - SkyClouds
+    - Sky clouds
+  summary: "Chose the strength of the high cloud layer, as Off, Faint or Light. Removed; it is always Light. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: AtmosHaze
+  route: /keys/atmoshaze/
+  search_aliases:
+    - AtmosHaze
+    - Haze
+  summary: "Switched the standing haze of Temperate and Desert maps. Removed; it is always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: AtmosMist
+  route: /keys/atmosmist/
+  search_aliases:
+    - AtmosMist
+    - Dawn mist
+  summary: "Switched the dawn mist of Temperate maps. Removed; it is always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: AtmosSandDrift
+  route: /keys/atmossanddrift/
+  search_aliases:
+    - AtmosSandDrift
+    - Sand drift
+  summary: "Switched the drifting sand of Desert maps. Removed; it is always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: AtmosRelief
+  route: /keys/atmosrelief/
+  search_aliases:
+    - AtmosRelief
+    - Ground relief
+  summary: "Switched the warm and cool ground relief of Temperate and Desert maps. Removed; it is always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: AtmosPatches
+  route: /keys/atmospatches/
+  search_aliases:
+    - AtmosPatches
+    - Ground patches
+  summary: "Switched the damp and sun-bleached ground patches of Temperate and Desert maps. Removed; they are always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: AtmosTiberiumGlow
+  route: /keys/atmostiberiumglow/
+  search_aliases:
+    - AtmosTiberiumGlow
+    - Tiberium glow by day
+  summary: "Switched the daytime glow of Tiberium on Temperate and Desert maps. Removed; it is always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: AtmosDew
+  route: /keys/atmosdew/
+  search_aliases:
+    - AtmosDew
+    - Dew at dawn
+  summary: "Switched the dawn dew of Temperate maps. Removed; it is always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: AtmosDust
+  route: /keys/atmosdust/
+  search_aliases:
+    - AtmosDust
+    - Dust by day
+  summary: "Switched the daytime dust film of Desert maps. Removed; it is always on. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: ContactShadows
+  route: /keys/contactshadows/
+  search_aliases:
+    - ContactShadows
+    - Contact shadows
+  summary: "Chose the ground darkening at the foot of cliffs, walls and structures, as Off, Low or High. Removed; it is always Low. Old [Video] entries in sun.ini are ignored."
+- type: key
+  id: SinkingLaserTurrets
+  route: /keys/sinkinglaserturrets/
+  search_aliases:
+    - SinkingLaserTurrets
+    - Sinking laser turrets
+  summary: "Switched the lowering of idle Nod laser turrets. Removed; it is always on. Old [Video] entries in sun.ini are ignored."

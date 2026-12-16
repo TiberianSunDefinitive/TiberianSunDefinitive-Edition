@@ -258,7 +258,6 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 	float const listy = listtop + 36.0f;
 	float const listh = List_Height();
 	canvas.Fill(lx, listy, lw, listh, SHELL_BLACK, 160);
-	canvas.Frame(lx, listy, lw, listh, 2.0f, SHELL_RULE);
 
 	for (size_t index = 0; index < Model.Rows.size(); index++) {
 		Row const & row = Model.Rows[index];
@@ -267,7 +266,7 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 			canvas.Fill(lx + 2.0f, ry + 2.0f, lw - 4.0f, rowh - 4.0f, SHELL_RED, 36);
 		}
 		if (index > 0) {
-			canvas.Fill(lx + 2.0f, ry, lw - 4.0f, 1.0f, SHELL_RULE);
+			Shell_Row_Rule(canvas, lx + 24.0f, ry - 1.0f, lw - 48.0f);
 		}
 
 		unsigned ink = SHELL_GREEN;
@@ -354,10 +353,9 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 		if (row.CanVote) {
 			float const bx = xact;
 			float const by = ry + inset;
-			Button(canvas, bx, by, 280.0f, rowh - 2.0f * inset, "REMOVE", HIT_VOTE, (int)index, false);
-			if (Focus == (int)index) {
-				canvas.Frame(bx - 4.0f, by - 4.0f, 288.0f, rowh - 2.0f * inset + 8.0f, 4.0f, SHELL_GREEN);
-			}
+			// The button the keyboard is on is drawn as the filled one, with a bar that tells it from the one under the pointer.
+			Button(canvas, bx, by, 280.0f, rowh - 2.0f * inset, "REMOVE", HIT_VOTE, (int)index, Focus == (int)index);
+			if (Focus == (int)index) Shell_Key_Bar(canvas, bx, by, rowh - 2.0f * inset);
 		} else if (row.VotedByMe) {
 			canvas.Text(xact + 280.0f, texty, "YOU VOTED", SHELL_FONT_MONO, compact ? 20.0f : 22.0f, SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.14f);
 		}
@@ -387,7 +385,6 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 	if (Model.NobodyAnswers && Model.Stage == Phase::Waiting) {
 		float const hy = py + 8.0f;
 		canvas.Fill(lx, hy, lw, 92.0f, SHELL_AMBER, 28);
-		canvas.Frame(lx, hy, lw, 92.0f, 2.0f, SHELL_AMBER);
 		Icon(canvas, SHELL_ICON_WARNING, lx + 44.0f, hy + 46.0f, 17.0f, SHELL_AMBER);
 		Paragraph(canvas, lx + 90.0f, hy + 12.0f, lw - 120.0f, Model.Where == Situation::Start
 			? "Nobody has answered yet. If it stays like this, check your own connection first."
@@ -397,10 +394,8 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 	// The way out.
 	float const bh = 96.0f;
 	float const by = Box_Height() - 44.0f - bh;
-	Button(canvas, lx, by, 520.0f, bh, "LEAVE THE MATCH", HIT_LEAVE, 0, false);
-	if (Focus == ITEM_LEAVE) {
-		canvas.Frame(lx - 5.0f, by - 5.0f, 530.0f, bh + 10.0f, 4.0f, SHELL_GREEN);
-	}
+	Button(canvas, lx, by, 520.0f, bh, "LEAVE THE MATCH", HIT_LEAVE, 0, Focus == ITEM_LEAVE);
+	if (Focus == ITEM_LEAVE) Shell_Key_Bar(canvas, lx, by, bh);
 	bool voting = false;
 	for (Row const & row : Model.Rows) {
 		voting = voting || row.CanVote;

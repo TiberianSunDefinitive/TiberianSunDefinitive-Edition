@@ -68,6 +68,9 @@ bool VQA_Message_Handler(void)
 }
 
 
+static int _LiveCount = 0;		// Movies that exist now.
+
+
 /***************************************************************************
  * VQAClass::VQAClass -- Constructor for VQAClass object.                  *
  *                                                                         *
@@ -86,6 +89,7 @@ bool VQA_Message_Handler(void)
  *=========================================================================*/
 VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surface_lock, VQA_SURF_UNLOCK_CALLBACK surface_unlock, VQA_SURF_DRAW_CALLBACK surface_draw, VQA_IDLE_CALLBACK idle, int frame_rate, int draw_rate)
 {
+	_LiveCount++;
 	unsigned char buffer;
 
 	// Initialize config options.
@@ -236,7 +240,10 @@ VQAClass::~VQAClass(void)
 		delete Mp4;
 		Mp4 = NULL;
 	}
-	Hicolor_Clear_Table();
+	// The colour table is shared, and another movie may still be drawing through it.
+	if (--_LiveCount == 0) {
+		Hicolor_Clear_Table();
+	}
 }
 
 

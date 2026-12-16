@@ -44,6 +44,7 @@ VoxType Restored_Voice_Or(VoxType voice, VoxType fallback);
 class HouseClass;
 void Speech_Note_Resign(HouseClass const * house);
 bool Speech_Has_Resigned(HouseClass const * house);
+VoxType Speech_Defeat_Line(HouseClass const * house);
 void Speech_Clear_Match(void);
 
 extern char const * Speech[VOX_COUNT];

@@ -799,7 +799,7 @@ void ShellCanvasClass::Polygon_Any(float const * xy, int count, unsigned rgb, in
 }
 
 
-void ShellCanvasClass::Polyline(float const * xy, int count, float thickness, unsigned rgb, int alpha, bool closed)
+void ShellCanvasClass::Polyline(float const * xy, int count, float thickness, unsigned rgb, int alpha, bool closed, bool round)
 {
 	if (Graphics == nullptr || count < 2) return;
 	if (Skin != nullptr) Skin->Map(ShellSkin::STROKE, rgb, alpha);
@@ -809,7 +809,10 @@ void ShellCanvasClass::Polyline(float const * xy, int count, float thickness, un
 		points[index] = Gdiplus::PointF(xy[index * 2], xy[index * 2 + 1]);
 	}
 	Gdiplus::Pen pen(Make_Color(rgb, alpha), thickness);
-	pen.SetLineJoin(Gdiplus::LineJoinMiter);
+	pen.SetLineJoin(round ? Gdiplus::LineJoinRound : Gdiplus::LineJoinMiter);
+	if (round) {
+		pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+	}
 	if (closed) {
 		Graphics->DrawPolygon(&pen, points.data(), count);
 	} else {

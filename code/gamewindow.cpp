@@ -16,6 +16,7 @@
 #include "_xmouse.h"
 #include "globals.h"
 #include "gscreen.h"
+#include "hud.h"
 #include "init.h"
 #include "movies.h"
 #include "observerzoom.h"
@@ -76,6 +77,11 @@ void Game_Window_On_Mouse_Wheel(int delta)
 	}
 
 	_WheelDelta += delta;
+
+	// An open HUD wheel takes the notch (Game_Window_Take_Wheel); the camera stays put under it.
+	if (Hud_Wheel_Is_Open()) {
+		return;
+	}
 
 	// Not while a menu is up over the battlefield: its lists take the wheel.
 	if (delta != 0 && _dialog_count <= 0 && Shell_Get_Backdrop_Brightness() >= 0.999f && Camera_Zoom_Takes_Input() && MouseCursor != NULL

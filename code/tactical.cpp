@@ -1258,13 +1258,13 @@ static inline float Gpu_Light_Smooth(float e0, float e1, float x)
 /// night level, the storm darkness and the theatre. Its direction is the engine's voxel light, which the
 /// painted art and shadows agree with. Render-only: reads the scenario and weather state, changes nothing.
 /// </summary>
-/// <returns>bool; is the sun shading on for this frame (the option, GPU world view, Modern HD)?</returns>
+/// <returns>bool; is the sun shading on for this frame (GPU world view, Modern HD)?</returns>
 static bool Gpu_Sun_State(GpuSunState & sun)
 {
 	using namespace GpuMaterialLook;
 	sun = GpuSunState();
-	float const strength = Options.SunShadingStrength * Dev_Look(DEVLOOK_SUN);
-	if (!Options.SunShading || strength <= 0.0f || Scen == NULL || !GpuSprite_Skip_Cpu
+	float const strength = Dev_Look(DEVLOOK_SUN);
+	if (strength <= 0.0f || Scen == NULL || !GpuSprite_Skip_Cpu
 		|| Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) {
 		return false;
 	}
@@ -4814,17 +4814,16 @@ static float Soften_Smooth_Ambient(float ambient)
 
 /*
  * Sky clouds (skyclouds.h): the high see-through layer over the GPU world view, on the game clock and the weather
- * director's wind, with the option, the hour and the weather setting its strength. Render-only.
+ * director's wind, with the hour and the weather setting its strength. Render-only.
  */
 static void Render_Sky_Clouds(int tac_x, int tac_y, float wind_east, float wind_north, float weather_k)
 {
 	SkyClouds::Look look;
 	float uv[6] = {};
-	if (Options.SkyClouds > 0 && GpuTerrain_World_View_Active()) {
+	if (GpuTerrain_World_View_Active()) {
 		DaylightLookType day;
 		IonStormClass::Render_Daylight_Look(day);
 		SkyClouds::Inputs in;
-		in.Level = Options.SkyClouds;
 		in.Night = day.Moon;
 		for (int c = 0; c < 3; c++) {
 			in.Sun[c] = day.Sun[c];
@@ -4846,7 +4845,8 @@ static void Render_Sky_Clouds(int tac_x, int tac_y, float wind_east, float wind_
 		double const cx = (in.Zoom > 1.0f) ? static_cast<double>(sx - TacticalRect.X) + 0.5 * sw : 0.5 * TacticalRect.Width;
 		double const cy = (in.Zoom > 1.0f) ? static_cast<double>(sy - TacticalRect.Y) + 0.5 * sh : 0.5 * TacticalRect.Height;
 		SkyClouds::Layer_Uv(static_cast<double>(tac_x), static_cast<double>(tac_y), RenderInterp::Game_Seconds(),
-			wind_east, wind_north, in.Zoom, cx, cy, uv);
+			wind_east, wind_north, in.Zoom, cx, cy, uv, SkyClouds::PARALLAX,
+			static_cast<double>(sx - TacticalRect.X), static_cast<double>(sy - TacticalRect.Y));
 	}
 	Video_Set_Sky_Clouds(TacticalRect.X, TacticalRect.Y, TacticalRect.Width, TacticalRect.Height,
 		look.Alpha > 0.0f ? uv : nullptr, look.Alpha, look.Rgb);
@@ -5066,7 +5066,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			float const shadow_stretch = 1.0f + (look.ShadowStretch - 1.0f) * day_k;
 			GpuSprite_Set_Painted_Shadow(shadow_dark, shadow_stretch);
 			// The shadow cliffs cast on the ground and on objects takes the same two numbers.
-			_SunShadow = SunShadow::Make_State(Options.SunShading && _GpuLights && GpuLight_Get_Occluder_Texture(NULL), shadow_dark, shadow_stretch);
+			_SunShadow = SunShadow::Make_State(_GpuLights && GpuLight_Get_Occluder_Texture(NULL), shadow_dark, shadow_stretch);
 			GpuTerrain_Set_Sun_Shadow(_SunShadow);
 			GpuSprite_Set_Cast_Shadows(_SunShadow.On);		// Structure shadows are drawn as cast shadows with it.
 
@@ -5693,10 +5693,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 								 */
 								float pr = tr, pg = tg, pb = tb;
 								if (LampPost::Is_Colorable_Post(b->Class->IniName, b->Class->LightIntensity, b->Class->IsInvisibleInGame)) {
-									int const hr = b->House != NULL ? b->House->RemapColorRGB.Get_Red() : 0;
-									int const hg = b->House != NULL ? b->House->RemapColorRGB.Get_Green() : 0;
-									int const hb = b->House != NULL ? b->House->RemapColorRGB.Get_Blue() : 0;
-									LampPost::Resolve_Tint(b->LampColor, Options.LampPostColor, tr, tg, tb, hr, hg, hb, pr, pg, pb);
+									LampPost::Resolve_Tint(b->LampColor, tr, tg, tb, pr, pg, pb);
 								}
 								float const zpx = Gpu_Light_ZPix();
 								float const ps = std::clamp(rules_strength * GpuLightLook::PANEL_SHARE, 0.0f, 1.0f);
@@ -6119,10 +6116,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 						float fg = static_cast<float>(post_rg) / static_cast<float>(post_tint_max);
 						float fb = static_cast<float>(post_rb) / static_cast<float>(post_tint_max);
 						if (LampPost::Is_Colorable_Post(b->Class->IniName, b->Class->LightIntensity, b->Class->IsInvisibleInGame)) {
-							int const hr = b->House != NULL ? b->House->RemapColorRGB.Get_Red() : 0;
-							int const hg = b->House != NULL ? b->House->RemapColorRGB.Get_Green() : 0;
-							int const hb = b->House != NULL ? b->House->RemapColorRGB.Get_Blue() : 0;
-							LampPost::Resolve_Tint(b->LampColor, Options.LampPostColor, fr, fg, fb, hr, hg, hb, fr, fg, fb);
+							LampPost::Resolve_Tint(b->LampColor, fr, fg, fb, fr, fg, fb);
 						}
 						for (auto const & at : post_panel_at) {
 							StructureLamp lamp;
@@ -8368,6 +8362,18 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 					view.SunRel[c] = hour_look.SunRel[c];
 				}
 				view.MoonLight = std::clamp(hour_look.MoonLight, 0.0f, 1.0f);
+				WaterGlint::Input glint;
+				glint.Hourly = hour_look.Hourly;
+				glint.Hour = hour_look.Hour;
+				glint.Phase = hour_look.MoonPhase;
+				glint.Night = view.Night;
+				glint.MoonLight = view.MoonLight;
+				glint.LowSun = hour_look.LowSun;
+				glint.Weather = hour_look.Cover;
+				view.Glint = WaterGlint::Evaluate(glint, GpuWaterLook::MOON_GLINT);
+				Camera_Zoom_Shown(view.ShownX, view.ShownY, view.ShownW, view.ShownH);
+				view.ShownX -= TacticalRect.X;
+				view.ShownY -= TacticalRect.Y;
 				view.LowSun = hour_look.Hourly ? std::clamp((hour_look.ShadowStretch - 1.0f) / 0.3f, 0.0f, 1.0f) : 0.0f;
 				view.ZPixPerLepton = Gpu_Light_ZPix();
 				view.DepthBias = Gpu_Light_Depth_Bias(TacticalRect.Width, TacticalRect.Height);
@@ -9246,10 +9252,10 @@ void Tactical::Draw_Overlays(Rect const & area)
 		if (parts > 1) {
 			static std::vector<Cell> maybe;
 			Find_Band_Cells(base, xcount, ycount, true, parts, [](Cell const & cell) {
-				return(!Map.Is_Valid(cell) || Map[cell].Overlay != OVERLAY_NONE);
+				return(!Map.Is_Valid(cell) || Map[cell].Overlay != OVERLAY_NONE || Map[cell].WasUnderBridge);
 			}, maybe);
 			for (Cell const & cell : maybe) {
-				if (Map[cell].Overlay != OVERLAY_NONE && overlay_cell_visible(cell)) {
+				if ((Map[cell].Overlay != OVERLAY_NONE || Map[cell].Has_Span_Wreck()) && overlay_cell_visible(cell)) {
 					found.push_back(cell);
 				}
 			}
@@ -9257,7 +9263,7 @@ void Tactical::Draw_Overlays(Rect const & area)
 			for (int iy = ycount - 1; iy >= 0; iy--) {
 				Cell cell = base + Cell(iy / 2, (iy + 1) / 2);
 				for (int ix = xcount; ix > 0; ix--) {
-					if (Map[cell].Overlay != OVERLAY_NONE && overlay_cell_visible(cell)) {
+					if ((Map[cell].Overlay != OVERLAY_NONE || Map[cell].Has_Span_Wreck()) && overlay_cell_visible(cell)) {
 						found.push_back(cell);
 					}
 					cell += Cell(1, -1);
@@ -9271,11 +9277,18 @@ void Tactical::Draw_Overlays(Rect const & area)
 				Point2D pixel;
 				Coord_To_Pixel(Coord_Whole(cell), pixel);
 				pixel.X += ISO_TILE_PIXEL_W / -2;
-				cellptr->Draw_Overlay(pixel, cliprect);
+				if (cellptr->Overlay != OVERLAY_NONE) {
+					cellptr->Draw_Overlay(pixel, cliprect);
+				} else {
+					cellptr->Draw_Span_Wreck(pixel, cliprect);
+				}
 			}
 		}
 		for (Cell const & cell : found) {
 			CellClass * cellptr = &Map[cell];
+			if (cellptr->Overlay == OVERLAY_NONE) {
+				continue;
+			}
 			Rect shadow = cellptr->Overlay_Shadow_Render_Rect();
 			if (Intersect(cliprect, shadow).Is_Valid()) {
 				Point2D pixel;
@@ -9306,6 +9319,11 @@ void Tactical::Draw_Overlays(Rect const & area)
 						pixel.X += ISO_TILE_PIXEL_W / -2;
 						cellptr->Draw_Overlay(pixel, cliprect);
 					}
+				} else if (cellptr->Has_Span_Wreck() && Intersect(cliprect, cellptr->Overlay_Render_Rect()).Is_Valid()) {
+					Point2D pixel;
+					Coord_To_Pixel(Coord_Whole(cell), pixel);
+					pixel.X += ISO_TILE_PIXEL_W / -2;
+					cellptr->Draw_Span_Wreck(pixel, cliprect);
 				}
 			}
 			cell += Cell(1, -1);
@@ -11695,6 +11713,32 @@ namespace {
 		}
 		return(true);
 	}
+}
+
+
+/// <summary>
+/// Reports whether the rubber band holds anything that closing it would select.
+/// </summary>
+bool Tactical::Rubber_Band_Holds_Unit(void) const
+{
+	if (RubberBandStart == Point2D(0, 0)) {
+		return(false);
+	}
+
+	Point2D const start(std::min(RubberBandStart.X, RubberBandEnd.X), std::min(RubberBandStart.Y, RubberBandEnd.Y));
+	Point2D const end(std::max(RubberBandStart.X, RubberBandEnd.X), std::max(RubberBandStart.Y, RubberBandEnd.Y));
+	Rect const rect(start, end.X - start.X + 1, end.Y - start.Y + 1);
+
+	for (Selectable const & entry : SelectableObjects) {
+		ObjectClass const * obj = entry.Object;
+		if (obj == NULL || !obj->IsActive || !rect.Is_Point_Within(entry.Position - Point2D(TacPixelX, TacPixelY)) || !Is_Box_Selectable(obj)) {
+			continue;
+		}
+		if (obj->RTTI != RTTI_BUILDING || !static_cast<BuildingClass const *>(obj)->Class->IsMobileWar) {
+			return(true);
+		}
+	}
+	return(false);
 }
 
 

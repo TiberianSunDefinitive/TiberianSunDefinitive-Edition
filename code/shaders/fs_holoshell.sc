@@ -13,8 +13,8 @@ $input v_color0, v_texcoord0, v_texcoord1
  * 1920 x 1080 stage (u_hsFrame: frame height, device pixels per css unit, offset x, offset y).
  */
 SAMPLER2D(s_hsBase, 0);
-SAMPLER2D(s_hsIds, 1);
-SAMPLER2D(s_hsState, 2);
+SAMPLER2D(s_hsIds, 1);       // RG8: slot + 1, low byte in r
+SAMPLER2D(s_hsState, 2);     // 512 x 1: texel slot + 1
 SAMPLER2D(s_hsCorona, 3);
 
 uniform vec4 u_hsFrame;      // frame height, k, offset x, offset y
@@ -326,17 +326,22 @@ void main()
 		vec2 xz = vec2(q.x, -q.y / uApex.z);
 		float r = length(xz);
 		float c45 = 0.70710678;
-		vec2 sxz = xz * 9.0;
-		vec2 rotXZ = vec2(c45 * sxz.x + c45 * sxz.y, -c45 * sxz.x + c45 * sxz.y) + vec2(uT * 0.20, -uT * 0.13);
-		vec2 g = abs(fract(rotXZ - 0.5) - 0.5) / max(fwidth(rotXZ), vec2_splat(0.001));
+		// Stage 2 pose `pose-r3` (map M4): with TAU = acos(tan 28) (holodome.h TAU_DEG) the deck lies in the
+		// backdrop lattice's plane, so the deck's grid is the lattice itself (same lines, same drift as
+		// latticeLine, 1 css px wide), and the deck's cross axes are its 45-degree lines, which fall on the
+		// lattice's two directions (20-globe.js uPoseR3 branch).
+		vec2 lg = vec2(css.y - css.x * LAT_SLOPE - u_hsDrift.y + u_hsDrift.x * LAT_SLOPE,
+			css.y + css.x * LAT_SLOPE - u_hsDrift.y - u_hsDrift.x * LAT_SLOPE) / LAT_PITCH_Y;
+		vec2 g = abs(fract(lg - 0.5) - 0.5) / max(fwidth(lg) * k, vec2_splat(0.001));
 		float isoGrid = 1.0 - min(min(g.x, g.y), 1.0);
+		vec2 dd = vec2(xz.x - xz.y, xz.x + xz.y) * c45;
 		vec3 col = K(vec3(0.013, 0.025, 0.024));
 		float alpha = 0.0;
 		float r25 = ringLine(r, 0.25, 1.15);
 		float r50 = ringLine(r, 0.50, 1.25);
 		float r75 = ringLine(r, 0.75, 1.25);
-		float ax = 1.0 - smoothstep(0.0, max(fwidth(xz.x), 0.0015) * 1.1, abs(xz.x));
-		float az = 1.0 - smoothstep(0.0, max(fwidth(xz.y), 0.0015) * 1.1, abs(xz.y));
+		float ax = 1.0 - smoothstep(0.0, max(fwidth(dd.x), 0.0015) * 1.1, abs(dd.x));
+		float az = 1.0 - smoothstep(0.0, max(fwidth(dd.y), 0.0015) * 1.1, abs(dd.y));
 		float sonarPhase = fract(uT * 0.26);
 		float sonarRing = ringLine(r, 1.0 + sonarPhase * 0.80, 1.35) * (1.0 - sonarPhase);
 		float sweepAng = atan2(xz.x, xz.y);
@@ -391,22 +396,26 @@ void main()
 		float plon = atan2(pw.x, pw.z);
 		vec2 uv = vec2(plon / (2.0 * PI) + 0.5, plat / PI + 0.5);
 		vec4 b = texture2DLod(s_hsBase, uv, 0.0) * u_hsApex.w;
-		float id = floor(texture2DLod(s_hsIds, uv, 0.0).r * 255.0 + 0.5) * u_hsApex.w;
-		vec4 st = texture2DLod(s_hsState, vec2((id + 0.5) / 128.0, 0.5), 0.0);
+		vec2 idb = floor(texture2DLod(s_hsIds, uv, 0.0).rg * 255.0 + 0.5);
+		float id = (idb.x + idb.y * 256.0) * u_hsApex.w;
+		vec4 st = texture2DLod(s_hsState, vec2((id + 0.5) / 512.0, 0.5), 0.0);
 		int own = int(floor(st.r * 255.0 / 40.0 + 0.5));
 		float hl = st.g;
-		vec2 gq = vec2(uv.x * 360.0, uv.y * 180.0) / 15.0;
-		vec2 g15 = abs(fract(gq - 0.5) - 0.5) / max(fwidth(gq), vec2_splat(0.0008));
-		float grat = (1.0 - min(min(g15.x, g15.y), 1.0)) * 0.24;
+		// Stage 2 `grat-on` (map M5): a faint graticule every 30 degrees, 1 css px wide (was 15 degrees at .24,
+		// 1 device px), laid over sea and land alike (20-globe.js, reading 25).
+		vec2 gq = vec2(uv.x * 360.0, uv.y * 180.0) / 30.0;
+		vec2 g30 = abs(fract(gq - 0.5) - 0.5) / max(fwidth(gq) * k, vec2_splat(0.0008));
+		float grat = (1.0 - min(min(g30.x, g30.y), 1.0)) * 0.40;
 		float relief = vnoise(uv * vec2(140.0, 70.0)) * 0.65 + vnoise(uv * vec2(320.0, 160.0)) * 0.35;
 		vec3 L = vec3(0.44899, 0.77825 * uApex.y - 0.43901 * uApex.z, 0.77825 * uApex.z + 0.43901 * uApex.y);
 		float ndl = clamp(dot(pv, L), 0.16, 1.0);
 		float shade = (0.72 + 0.34 * ndl) * (0.86 + 0.24 * relief);
 		float landW = b.r;
 		float edge = b.b;
-		vec3 fc = K(vec3(0.016, 0.034, 0.036)) + KL(vec3(0.06, 0.14, 0.12)) * grat;
+		vec3 fc = K(vec3(0.016, 0.034, 0.036));
 		float fa = 0.63 + landW * 0.08;
-		if (landW > 0.2) fc = mix(fc, K(vec3(0.022, 0.044, 0.042)) * shade + KL(vec3(0.05, 0.12, 0.10)) * grat, landW * 0.55);
+		if (landW > 0.2) fc = mix(fc, K(vec3(0.022, 0.044, 0.042)) * shade, landW * 0.55);
+		fc += KL(vec3(0.10, 0.24, 0.20)) * grat;
 		vec3 gdiCol = vec3(0.831, 0.631, 0.204) * shade;
 		vec3 nodCol = vec3(0.776, 0.157, 0.157) * shade;
 		vec3 green = vec3(0.388, 0.824, 0.592);
@@ -434,6 +443,13 @@ void main()
 		}
 		float act = hl > 0.9 ? 1.0 : (hl > 0.3 ? 0.45 : 0.0);
 		fc += vec3(1.0, 0.90, 0.52) * (fineScanGrid * 0.13 + edge * 0.82) * act;
+		// Stage 2 `shd-scan` (map M20, settled R5): phosphor treatment of the surface only, scan lines every 3 css
+		// px (x .78-1.0) and a three-stripe colour mask in device pixels (20-globe.js uShd.y 1). The full-screen
+		// form of `ui-fx-1` (map M24) is not ported, so the scan lines stay here.
+		float sl = 0.5 + 0.5 * cos(gl_FragCoord.y / k * 2.0943951);
+		float xm = fmodp(floor(gl_FragCoord.x), 3.0);
+		vec3 msk = xm < 0.5 ? vec3(1.10, 0.95, 0.95) : (xm < 1.5 ? vec3(0.95, 1.10, 0.95) : vec3(0.95, 0.95, 1.10));
+		fc *= (0.78 + 0.22 * sl) * msk;
 		float fresnel = pow(1.0 - clamp(pv.z, 0.0, 1.0), 3.0);
 		fc += K(vec3(0.22, 0.46, 0.36)) * fresnel * 0.32;
 		fc += mix(vec3(0.96, 0.66, 0.22), K(vec3(0.47, 0.76, 0.60)), uNod) * exp(-max(dz, 0.0) * 65.0) * 0.46;

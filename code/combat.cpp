@@ -585,7 +585,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		IsometricTileType ittype1 = IsometricTileType(cellptr->ITType - IsometricTileTypeClass::BridgeSet + 1);
 		CellClass * bridge_deck = cellptr->Get_Bridge_Deck_CellClass();
 
-		if (bridge_deck && bridge_deck->Is_Overlay_Bridge() ||
+		if (bridge_deck && bridge_deck->Is_Overlay_Bridge() || cellptr->Is_Narrow_Bridge_Target() ||
 			ittype1 == IsometricTileTypeClass::BridgeMiddle1 + 0 || ittype1 == IsometricTileTypeClass::BridgeMiddle1 + 1 ||
 			ittype1 == IsometricTileTypeClass::BridgeMiddle1 + 2 || ittype1 == IsometricTileTypeClass::BridgeMiddle1 + 3 ||
 			ittype1 == IsometricTileTypeClass::BridgeMiddle2 + 0 || ittype1 == IsometricTileTypeClass::BridgeMiddle2 + 1 ||

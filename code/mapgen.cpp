@@ -41,8 +41,10 @@
 #include "isotype.h"
 #include "language/language.h"
 #include "lowbridge.h"
+#include "narrowhigh.h"
 #include "netshare.h"
 #include "nodes.h"
+#include "overlay.h"
 #include "overtype.h"
 #include "ownrdraw.h"
 #include "pcx.h"
@@ -50,6 +52,7 @@
 #include "rmgdigest.h"
 #include "rmghut.h"
 #include "rmgspeed.h"
+#include "rmgspread.h"
 #include "rmgstarts.h"
 #include "rmgsymmetry.h"
 #include "rmgtech.h"
@@ -94,6 +97,7 @@ double Random_Fraction(void);
 unsigned int Pick_Random_UInt(unsigned int minval, unsigned int maxval);
 DynamicVectorClass<Cell> * Pick_Spread_Cells(DynamicVectorClass<Cell> & cells);
 namespace { bool Is_Tech_Structure_Type(BuildingTypeClass const * type); }
+namespace { void Generate_Narrow_High_Bridges(void); }
 
 MapGeneratorClass RandomMapGen;
 
@@ -479,7 +483,7 @@ void Symmetrize_Hill_Heights(RMGSymmetry::Mode mode)
 			Cell const tc = Symmetry_Transform(c, mode, copy);
 			if (My_In_Radar(tc)) {
 				MapRegionClass::CellData & tdata = MapRegionClass::Get_Cell_Data(tc);
-				tdata.HillHeight = tdata.Inviolate ? 0 : h;
+				tdata.HillHeight = (tdata.Inviolate || tdata.HillFlat) ? 0 : h;
 			}
 		}
 	}
@@ -833,6 +837,7 @@ MapRegionClass::CellData::CellData(void) :
 	WaterMask(-1),
 	Interior(false),
 	Inviolate(false),
+	HillFlat(false),
 	TilePlaced(false),
 	Forested(false),
 	Iced(false),
@@ -1638,7 +1643,7 @@ bool MapRegionClass::Split_Region(void)
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = (FacingType)(dir + FACING_90)) {
 			Cell ncell = Adjacent_Cell(node->Element, dir);
 			if (My_In_Radar(ncell)) {
-				if (CellData::Get_Region(ncell) == -2 && CellData::Get_Spread(ncell) != -3 && Map[ncell].Is_Tile_Clear()) {
+				if (CellData::Get_Region(ncell) == -2 && CellData::Get_Spread(ncell) != -3 && Map[ncell].Is_Tile_Clear() && node_count < heap_size) {
 					newnode->Element = ncell;
 					newnode->Score = Get_Angle_Score(seed, ncell, dist);
 					MapRegionClass::Get_Cell_Data(cell_index + AStarFacingToOffset[dir]).SpreadID = -3;
@@ -4614,6 +4619,41 @@ unsigned long long RMG_Map_Checksum(void)
 }
 
 
+void RMG_Log_Vein_Cells(int case_number)
+{
+	std::vector<std::pair<CellClass *, unsigned char>> veins;
+	Map.Reset_Iterator();
+	for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+		if (cptr->Overlay == OVERLAY_VEINS) {
+			veins.emplace_back(cptr, cptr->OverlayData);
+		}
+	}
+
+	// Twenty-four cells to a line keeps each line well inside the debug log's message buffer.
+	for (size_t first = 0; first < veins.size(); first += 24) {
+		char text[24 * 20 + 1] = "";
+		size_t used = 0;
+		for (size_t index = first; index < veins.size() && index < first + 24; index++) {
+			Cell const cell = veins[index].first->CellID;
+			int const wrote = _snprintf(text + used, sizeof(text) - used, " %d,%d=%d", cell.X, cell.Y, veins[index].second);
+			if (wrote < 0) break;
+			used += (size_t)wrote;
+		}
+		text[sizeof(text) - 1] = '\0';
+		DebugString("[RMGSWEEP] veincells n=%d%s\n", case_number, text);
+	}
+
+	for (auto const & vein : veins) {
+		vein.first->OverlayData = 0;
+	}
+	unsigned long long const masked = RMG_Map_Checksum();
+	for (auto const & vein : veins) {
+		vein.first->OverlayData = vein.second;
+	}
+	DebugString("[RMGSWEEP] veins n=%d cells=%d masked=%016llX\n", case_number, (int)veins.size(), masked);
+}
+
+
 RMGHutAudit RMG_Audit_Bridge_Huts(bool test_repair_round_trip)
 {
 	RMGHutAudit out{};
@@ -4630,6 +4670,20 @@ RMGHutAudit RMG_Audit_Bridge_Huts(bool test_repair_round_trip)
 		Cell const hut = building->Get_Cell();
 		bool const linked = RMGHut::Linked_To_Destroyable_Low_Bridge(
 			hut.X, hut.Y, Map[hut].Height, in_bounds, get_overlay, get_height, nullptr, 2);
+		NarrowHigh::SpanStruct elevated;
+		if (!linked && NarrowHigh::First_Span_Near(hut, elevated)) {
+			out.Linked++;
+			if (test_repair_round_trip) {
+				for (int hit = 0; hit < 3 && !Map.Can_Repair_Bridge(hut); hit++) {
+					Map.Damage_Bridge(elevated.Deck_Cell(0));
+				}
+				if (Map.Can_Repair_Bridge(hut)) {
+					Map.Repair_Bridge(hut);
+					out.RoundTripOk += Map.Can_Repair_Bridge(hut) ? 0 : 1;
+				}
+			}
+			continue;
+		}
 		if (!linked) {
 			out.Unlinked++;
 			continue;
@@ -6281,9 +6335,42 @@ static void Clear_Start_Waypoint_Flags(int num_players)
 /// StartsPlaced says how many starts the best attempt managed.</returns>
 bool MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 {
+	/*
+	 * A terrain on which the starts do not all fit is laid out again from a seed derived from the
+	 * map's seed by fixed arithmetic (RMGStarts::Terrain_Seed), so every machine builds the same map
+	 * from the same settings. The first build uses the map's seed itself.
+	 */
+	int best = 0;
+	for (int retry = 0; retry <= RMGStarts::TERRAIN_RETRIES; retry++) {
+		if (retry > 0) {
+			DebugString("RMG: The starts do not fit on this terrain; laying out fresh terrain (retry %d of %d)\n", retry, RMGStarts::TERRAIN_RETRIES);
+		}
+		if (Build_Random_Map(full_init, dialog, RMGStarts::Terrain_Seed(SeedData.Seed, retry))) {
+			if (retry > 0) {
+				DebugString("RMG: Built on terrain retry %d\n", retry);
+			}
+			return(true);
+		}
+		best = std::max(best, StartsPlaced);
+	}
+	StartsPlaced = best;
+	return(false);
+}
+
+
+/*
+ * The seed the terrain of the build under way was laid out from (RMGStarts::Terrain_Seed). The
+ * generators of their own (ice tile sets, vein frames) are seeded from it too.
+ */
+static unsigned RMGTerrainSeed = 0;
+
+
+bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, unsigned terrain_seed)
+{
 	if (RMGCallback != NULL) RMGCallback();
 
-	RMGRandom = Random2Class(SeedData.Seed);
+	RMGTerrainSeed = terrain_seed;
+	RMGRandom = Random2Class(terrain_seed);
 	RMGGaussian = NormalDistribution(Random_Fraction);
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -6473,6 +6560,8 @@ bool MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 		Generate_Tech_Structures();
 	}
 
+	RMG_Generate_Half_Cliffs(terrain_seed);
+
 	Update_Progress(85);
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -6493,6 +6582,9 @@ bool MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	}
 
 	if (RMGCallback != NULL) RMGCallback();
+
+	DebugString("RMG: Generating elevated bridges\n");
+	Generate_Narrow_High_Bridges();
 
 	DebugString("RMG: Creating hills\n");
 	Generate_Hills();
@@ -6546,6 +6638,8 @@ bool MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	VeinholeMonsterClass::Init_Vein_Growth_System(true);
 	TiberiumClass::Init_Tiberium_Growth_System();
 	TiberiumClass::Init_Tiberium_Spread_System();
+
+	RMG_Audit_Half_Cliffs();
 
 	DebugString("RMG: Cleanup\n");
 
@@ -6837,6 +6931,15 @@ void MapGeneratorClass::Init_Map(bool full_init)
 			cptr->OverlayData = 0;
 			cptr->Smudge = SMUDGE_NONE;
 			cptr->SmudgeData = 0;
+			// An elevated bridge of the map before.
+			cptr->BridgeDeckCell = NULL;
+			cptr->IsBridgeDeck = false;
+			cptr->IsUnderBridge = false;
+			cptr->WasUnderBridge = false;
+			cptr->IsBridgeTraversable = false;
+			cptr->IsBridgeSurface = false;
+			cptr->IsBridgeEastWest = false;
+			cptr->IsOvershadowed = false;
 			cptr = Map.Iterate();
 		}
 
@@ -7205,7 +7308,7 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 		return(false);
 	}
 
-	CellNode *nodes = new CellNode[std::max((2 * spread_limit) + 2, 100)];
+	CellNode *nodes = new CellNode[RMGSpread::Lake_Nodes(spread_limit)];
 	PriorityQueueClass<CellNode> *queue = new PriorityQueueClass<CellNode>(std::max((2 * spread_limit) + 2, 100));
 
 	Map.Reset_Iterator();
@@ -7617,7 +7720,7 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 		return(false);
 	}
 
-	CellNode *nodes = new CellNode[std::max((2 * spread_limit) + 2, 100)];
+	CellNode *nodes = new CellNode[RMGSpread::Arctic_Lake_Nodes(spread_limit)];
 	PriorityQueueClass<CellNode> *queue = new PriorityQueueClass<CellNode>(std::max((2 * spread_limit) + 2, 100));
 
 	Map.Reset_Iterator();
@@ -9018,8 +9121,9 @@ DynamicVectorClass<Cell> *MapGeneratorClass::Build_Region_Border_Cell_List(int i
 /// <returns>True if the region grew without colliding with another region.</returns>
 bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rect const & bounds, Cell const & origin, bool claim_frontier)
 {
-	CellNode * nodes = new CellNode[std::max(2 * LocalHeight * LocalWidth, 100)];
-	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(std::max(2 * LocalHeight * LocalWidth, 100));
+	int const node_capacity = std::max(2 * LocalHeight * LocalWidth, 100);
+	CellNode * nodes = new CellNode[node_capacity];
+	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(node_capacity);
 
 	int marker_index = 0;
 	bool result_flag = true;
@@ -9053,7 +9157,7 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 		do {
 			Cell seed = (*seed_cells)[spread_count];
 			if (seed.X >= bounds.X && seed.X < bounds.X + bounds.Width &&
-				seed.Y >= bounds.Y && seed.Y < bounds.Y + bounds.Height) {
+				seed.Y >= bounds.Y && seed.Y < bounds.Y + bounds.Height && marker_index < node_capacity) {
 
 				newnode->Element = seed;
 				newnode->Score = Get_Angle_Score(origin, seed, angle);
@@ -9103,7 +9207,7 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 						if (!data.RegionID && data.SpreadID != region_id &&
 							newcell.X >= bounds.X && newcell.X < bounds.X + bounds.Width &&
 							newcell.Y >= bounds.Y && newcell.Y < bounds.Y + bounds.Height &&
-							Map[newcell].Is_Tile_Clear()) {
+							Map[newcell].Is_Tile_Clear() && marker_index < node_capacity) {
 
 							newnode->Element = newcell;
 							newnode->Score = Get_Angle_Score(origin, newcell, angle);
@@ -9390,7 +9494,7 @@ bool MapGeneratorClass::Init_Start_Points(int & placed)
 				for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 					Cell ncell = Adjacent_Cell(node->Element, dir);
 					if (My_In_Radar(ncell) && MapRegionClass::Get_Cell_Data(ncell).SpreadID == 0) {
-						if (Map[ncell].Is_Tile_Clear()) {
+						if (Map[ncell].Is_Tile_Clear() && node_count < 800) {
 							newnode->Element = ncell;
 							int dx = ncell.X - seed.X;
 							int dy = ncell.Y - seed.Y;
@@ -9707,8 +9811,8 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 			if (Map.In_Local_Radar(newcell, true)) {
 				CellClass *newcellptr = &Map[newcell];
 				if (newcellptr->Is_Tile_Clear()) {
-					if ((newcellptr->Overlay == OVERLAY_NONE && Get_Cell_Data_Spread(newcell) != patch_id)
-							|| (newcellptr->OverlayData < OVERLAYDATA_TIBERIUM_MAX && newcellptr->Tiberium_Type_Here() != TIBERIUM_NONE)) {
+					if (marker_index < 10 * count && ((newcellptr->Overlay == OVERLAY_NONE && Get_Cell_Data_Spread(newcell) != patch_id)
+							|| (newcellptr->OverlayData < OVERLAYDATA_TIBERIUM_MAX && newcellptr->Tiberium_Type_Here() != TIBERIUM_NONE))) {
 						newnode->Element = newcell;
 						newnode->Score = Get_Tiberium_Score(spread_origin, newcell);
 						Set_Cell_Data_Spread(newcell, patch_id);
@@ -9815,7 +9919,9 @@ void MapGeneratorClass::Seed_Hill_Heights(void)
 				const double mean = 0.0;
 				data.HillVolatility += Sample_Truncated_Normal(mean, scale, -data.HillVolatility, max_volatility - data.HillVolatility);
 
-				if (!data.Inviolate) {
+				if (data.HillFlat) {
+					data.HillHeight = 0.0;
+				} else if (!data.Inviolate) {
 					double min_height = -2.0 - data.HillHeight;
 					double max_height = 2.0 - data.HillHeight;
 					double trend;
@@ -12546,7 +12652,7 @@ bool Is_Narrow_Bridge_Allowed(Rect const & rect, bool horizontal)
 			}
 			CellClass const & cell = Map[c];
 			if (cell.Height != bank_h || cell.Overlay != OVERLAY_NONE || cell.Cell_Occupier() != NULL ||
-				cell.Is_Tile_Cliff() || cell.Is_Tile_Bridge() ||
+				cell.Is_Tile_Cliff() || cell.Is_Tile_High_Bridge() ||
 				MapRegionClass::Get_Cell_Data(c).Inviolate) {
 				return(false);
 			}
@@ -12557,11 +12663,12 @@ bool Is_Narrow_Bridge_Allowed(Rect const & rect, bool horizontal)
 	}
 	// Require 1-cell lateral buffer clear of any low or high bridge so parallel spans never merge.
 	int const span_len = horizontal ? rect.Width : rect.Height;
+	int const lanes = horizontal ? rect.Height : rect.Width;
 	for (int s = 0; s < span_len; s++) {
-		for (int lat = -1; lat <= 2; lat += 3) {
+		for (int lat = -1; lat <= lanes; lat += lanes + 1) {
 			Cell const side = horizontal ? Cell(rect.X + s, rect.Y + lat) : Cell(rect.X + lat, rect.Y + s);
 			if (My_In_Radar(side)) {
-				if (Overlay_Is_Any_Low_Bridge(Map[side].Overlay) || Map[side].Is_Tile_Bridge()) {
+				if (Overlay_Is_Any_Low_Bridge(Map[side].Overlay) || Map[side].Is_Tile_High_Bridge()) {
 					return(false);
 				}
 			}
@@ -12611,19 +12718,23 @@ bool Place_Narrow_Bridge_Hut_At(Rect const & rect, Rect const & bridge)
 	return(false);
 }
 
+/// Lays a 2-lane (NLOBRDG) or 1-lane (OLOBRDG) wooden bridge over the rectangle, by its width.
 void Stamp_Narrow_Bridge(Rect const & b, bool horizontal)
 {
+	int const lanes = horizontal ? b.Height : b.Width;
+	LowBridgeFamily const family = (lanes == 1) ? LowBridgeFamily::Single : LowBridgeFamily::Narrow;
+	DebugString("[RMG] timber bridge lanes=%d at %d,%d size=%dx%d\n", lanes, b.X, b.Y, b.Width, b.Height);
 	if (horizontal) {
 		for (int y = b.Y; y < b.Y + b.Height; y++) {
 			for (int x = b.X; x < b.X + b.Width; x++) {
 				Cell const c(x, y);
 				OverlayType ov = OVERLAY_NONE;
 				if (x == b.X) {
-					ov = OVERLAY_NARROW_LOWBRIDGE_21;
+					ov = Low_Bridge_Piece_Overlay(family, 21);
 				} else if (x == b.X + b.Width - 1) {
-					ov = OVERLAY_NARROW_LOWBRIDGE_19;
+					ov = Low_Bridge_Piece_Overlay(family, 19);
 				} else {
-					ov = (OverlayType)(OVERLAY_NARROW_LOWBRIDGE_01 + (x % 4));
+					ov = Low_Bridge_Piece_Overlay(family, 1 + (x % 4));
 				}
 				Map[c].Overlay = ov;
 				Map[c].OverlayData = (unsigned char)(y - b.Y);
@@ -12631,8 +12742,8 @@ void Stamp_Narrow_Bridge(Rect const & b, bool horizontal)
 				Map[c].Recalc_Attributes(-1);
 			}
 		}
-		if (!Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, 4, 5), b)) {
-			Place_Narrow_Bridge_Hut_At(Rect(b.X + b.Width - 3, b.Y - 2, 4, 5), b);
+		if (!Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, 4, lanes + 3), b)) {
+			Place_Narrow_Bridge_Hut_At(Rect(b.X + b.Width - 3, b.Y - 2, 4, lanes + 3), b);
 		}
 	} else {
 		for (int y = b.Y; y < b.Y + b.Height; y++) {
@@ -12640,11 +12751,11 @@ void Stamp_Narrow_Bridge(Rect const & b, bool horizontal)
 				Cell const c(x, y);
 				OverlayType ov = OVERLAY_NONE;
 				if (y == b.Y) {
-					ov = OVERLAY_NARROW_LOWBRIDGE_23;
+					ov = Low_Bridge_Piece_Overlay(family, 23);
 				} else if (y == b.Y + b.Height - 1) {
-					ov = OVERLAY_NARROW_LOWBRIDGE_25;
+					ov = Low_Bridge_Piece_Overlay(family, 25);
 				} else {
-					ov = (OverlayType)(OVERLAY_NARROW_LOWBRIDGE_10 + (y % 4));
+					ov = Low_Bridge_Piece_Overlay(family, 10 + (y % 4));
 				}
 				Map[c].Overlay = ov;
 				Map[c].OverlayData = (unsigned char)(x - b.X);
@@ -12652,8 +12763,8 @@ void Stamp_Narrow_Bridge(Rect const & b, bool horizontal)
 				Map[c].Recalc_Attributes(-1);
 			}
 		}
-		if (!Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, 5, 4), b)) {
-			Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y + b.Height - 3, 5, 4), b);
+		if (!Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, lanes + 3, 4), b)) {
+			Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y + b.Height - 3, lanes + 3, 4), b);
 		}
 	}
 }
@@ -12714,16 +12825,21 @@ bool Try_Fill_Straight_Dirt_Span(Cell const & start_l0, FacingType dir, int span
 	return(true);
 }
 
-bool Try_Place_Narrow_Bridge_Crossing(
+/// Tries one wooden crossing for a 2-lane dirt road whose first lane meets the water at start_l0.
+/// The bridge is `lanes` cells across; a 1-lane bridge stands on the road's lane `first_lane`.
+bool Try_Place_Narrow_Bridge_Crossing_Width(
 	Cell const & start_l0,
 	FacingType dir,
+	int lanes,
+	int first_lane,
 	RMGSymmetry::Mode sym,
 	std::vector<std::pair<IsometricTileType, Cell>> & out_approach,
 	std::vector<std::pair<IsometricTileType, Cell>> & out_far_roads,
 	Rect & out_bridge,
 	bool & out_horizontal)
 {
-	if (!Rulesets::Is_Definitive() || OverlayTypes.Count() <= OVERLAY_NARROW_LOWBRIDGE_E4) {
+	if (!Rulesets::Is_Definitive()
+		|| OverlayTypes.Count() <= (lanes == 1 ? OVERLAY_SINGLE_LOWBRIDGE_E4 : OVERLAY_NARROW_LOWBRIDGE_E4)) {
 		return(false);
 	}
 	if (dir != FACING_N && dir != FACING_S && dir != FACING_E && dir != FACING_W) {
@@ -12740,8 +12856,9 @@ bool Try_Place_Narrow_Bridge_Crossing(
 	LowBridge::Box plan_box{};
 	LowBridge::Box hut_near{};
 	LowBridge::Box hut_far{};
+	Cell const start = start_l0 + Cell(step.X != 0 ? 0 : first_lane, step.X != 0 ? first_lane : 0);
 	if (!LowBridge::Plan_Narrow_Crossing(
-			start_l0.X, start_l0.Y, step.X, step.Y,
+			start.X, start.Y, step.X, step.Y, lanes,
 			[](int px, int py) -> bool {
 				return(My_In_Radar(Cell(px, py)));
 			},
@@ -12755,7 +12872,7 @@ bool Try_Place_Narrow_Bridge_Crossing(
 				is_water = cell.Is_Tile_With_Water();
 				occ = (cell.Cell_Occupier() != NULL);
 				cliff = cell.Is_Tile_Cliff();
-				br = cell.Is_Tile_Bridge();
+				br = cell.Is_Tile_High_Bridge();
 				inv = MapRegionClass::Get_Cell_Data(c).Inviolate;
 			},
 			lead, water_len, plan_box, horizontal, hut_near, hut_far)) {
@@ -12834,6 +12951,22 @@ bool Try_Place_Narrow_Bridge_Crossing(
 	out_bridge = bridge;
 	out_horizontal = horizontal;
 	return(true);
+}
+
+/// Bridges a 2-lane dirt road over water: with a 2-lane bridge where one fits, otherwise with a
+/// 1-lane bridge on whichever lane has matching banks.
+bool Try_Place_Narrow_Bridge_Crossing(
+	Cell const & start_l0,
+	FacingType dir,
+	RMGSymmetry::Mode sym,
+	std::vector<std::pair<IsometricTileType, Cell>> & out_approach,
+	std::vector<std::pair<IsometricTileType, Cell>> & out_far_roads,
+	Rect & out_bridge,
+	bool & out_horizontal)
+{
+	return(Try_Place_Narrow_Bridge_Crossing_Width(start_l0, dir, 2, 0, sym, out_approach, out_far_roads, out_bridge, out_horizontal)
+		|| Try_Place_Narrow_Bridge_Crossing_Width(start_l0, dir, 1, 0, sym, out_approach, out_far_roads, out_bridge, out_horizontal)
+		|| Try_Place_Narrow_Bridge_Crossing_Width(start_l0, dir, 1, 1, sym, out_approach, out_far_roads, out_bridge, out_horizontal));
 }
 
 void Bridge_Rural_Road_Water_Crossings(
@@ -12923,6 +13056,379 @@ void Finish_Rural_Road_Network(std::vector<std::pair<IsometricTileType, Cell>> &
 		Mirror_Dirt_Road_List(placed_roads, sym);
 	}
 	Stamp_Symmetric_Narrow_Bridges(narrow_bridges, sym);
+}
+
+} // namespace
+
+namespace {
+
+/*
+ * The narrow elevated bridges (narrowhigh.h): two facing banks of one height with lower ground between them are joined by
+ * a two-lane or a one-lane crossing. All sites are judged from the finished terrain, and the choice between them comes
+ * from a hash of the seed, so the rest of the map keeps the random numbers it always had.
+ */
+enum {
+	NARROWHIGH_GAP_MIN = 3,			// Deck cells and piers between the two bank ends.
+	NARROWHIGH_GAP_MAX = 40,
+	NARROWHIGH_SPAN_MAX = 6,		// Longest span without a pier.
+	NARROWHIGH_APPROACH = 4,		// Open cells wanted on the bank before each end.
+	NARROWHIGH_APART = 24,			// Cells between two crossings.
+	NARROWHIGH_START_DIST = 12,		// Cells kept between a crossing and a player's start.
+	NARROWHIGH_DETOUR = 24,			// Cells the way round must be longer than the bridge.
+	NARROWHIGH_LOOKS = 400			// Sites whose way round is measured at most.
+};
+
+struct NarrowHighSite {
+	Cell At;					// First row's cell of the west or north anchor.
+	bool IsEastWest;
+	int Lanes;
+	int Gap;					// Cells between the two anchors.
+	unsigned Order;
+	int Piers[8];				// Distance of each pier's anchor from the first anchor.
+	int PierCount;
+
+	int Rows(void) const { return(Lanes + 2); }
+	Cell Spot(int along, int row) const { return(IsEastWest ? At + Cell(along, row) : At + Cell(row, along)); }
+	Cell Deck(int along) const { return(Spot(along, Lanes)); }
+	/// The bank's height, read where the end of the bridge is solid.  Its other cells go down to the ground below.
+	int Bank(void) const { return(Map[Deck(-1)].Height); }
+	/// From the road cell of the first end to the road cell of the last one.
+	Rect Area(void) const { return(IsEastWest ? Rect(At.X - 1, At.Y, Gap + 4, Rows()) : Rect(At.X, At.Y - 1, Rows(), Gap + 4)); }
+	void Set_Area(Rect const & area, bool east_west) {
+		IsEastWest = east_west;
+		At = east_west ? Cell(area.X + 1, area.Y) : Cell(area.X, area.Y + 1);
+	}
+};
+
+bool Is_Free_For_Narrow_High(Cell const & c, int height)
+{
+	if (!My_In_Radar(c) || !Map.In_Local_Radar(c)) {
+		return(false);
+	}
+	CellClass const & cell = Map[c];
+	return(cell.Height == height && cell.Ramp == RAMP_NONE && cell.Overlay == OVERLAY_NONE && cell.Cell_Occupier() == NULL
+		&& !cell.Is_Tile_High_Bridge() && !cell.IsUnderBridge);
+}
+
+bool Is_Open_For_Narrow_High(Cell const & c, int height)
+{
+	return(Is_Free_For_Narrow_High(c, height) && Map[c].Is_Tile_Clear() && !Map[c].Is_Tile_With_Water());
+}
+
+/*
+ * A place for the repair hut beside an end of the bridge, clear of the road and within the three cells a hut reaches.
+ */
+Cell Narrow_High_Hut_Cell(NarrowHighSite const & site, bool far_end)
+{
+	int const bank = site.Bank();
+	int const anchor = far_end ? site.Gap + 1 : 0;
+	int const back = far_end ? 1 : -1;
+	for (int out = 1; out <= 3; out++) {
+		for (int step = 1; step <= 4; step++) {
+			for (int side = 0; side < 2; side++) {
+				Cell const c = site.Spot(anchor + step * back, side == 0 ? site.Rows() - 1 + out : -out);
+				if (Is_Open_For_Narrow_High(c, bank)) {
+					return(c);
+				}
+			}
+		}
+	}
+	return(CELL_NONE);
+}
+
+/*
+ * Does a crossing fit here? Fills in its piers.
+ */
+bool Judge_Narrow_High_Site(NarrowHighSite & site)
+{
+	int const rows = site.Rows();
+	if (!My_In_Radar(site.At) || !My_In_Radar(site.Deck(-1))) {
+		return(false);
+	}
+	int const bank = site.Bank();
+	int const last = site.Gap + 1;
+
+	for (int row = 0; row < rows; row++) {
+		for (int along = -1; along <= last + 1; along++) {
+			bool const solid = (along <= 0 || along >= last);
+			Cell const c = site.Spot(along, row);
+			if (!Is_Free_For_Narrow_High(c, solid ? bank : bank - 4) || (solid && Map[c].Is_Tile_With_Water())) {
+				return(false);
+			}
+		}
+	}
+	for (int row = 1; row <= site.Lanes; row++) {
+		for (int step = 0; step < NARROWHIGH_APPROACH; step++) {
+			if (!Is_Open_For_Narrow_High(site.Spot(-2 - step, row), bank) || !Is_Open_For_Narrow_High(site.Spot(last + 2 + step, row), bank)) {
+				return(false);
+			}
+		}
+	}
+
+	// Piers as evenly as the ground lets them stand: dry, open, all rows of both their cells.
+	site.PierCount = 0;
+	int from = 0;
+	while (last - from - 1 > NARROWHIGH_SPAN_MAX) {
+		int const left = last - from;
+		int const spans = (left + NARROWHIGH_SPAN_MAX) / (NARROWHIGH_SPAN_MAX + 1);
+		int const want = from + left / spans;
+		int found = -1;
+		for (int off = 0; off <= 3 && found < 0; off++) {
+			for (int side = -1; side <= 1; side += 2) {
+				int const at = want + off * side;
+				if (at - from < 4 || at - from - 1 > NARROWHIGH_SPAN_MAX || last - at < 4) {
+					continue;
+				}
+				bool ok = true;
+				for (int row = 0; row < rows && ok; row++) {
+					ok = Is_Open_For_Narrow_High(site.Spot(at, row), bank - 4) && Is_Open_For_Narrow_High(site.Spot(at + 1, row), bank - 4);
+				}
+				if (ok) {
+					found = at;
+					break;
+				}
+			}
+		}
+		if (found < 0 || site.PierCount >= (int)ARRAY_SIZE(site.Piers)) {
+			return(false);
+		}
+		site.Piers[site.PierCount++] = found;
+		from = found;
+	}
+	return(Narrow_High_Hut_Cell(site, false) != CELL_NONE || Narrow_High_Hut_Cell(site, true) != CELL_NONE);
+}
+
+/*
+ * Is the way round from one end to the other, on foot, longer than this many cells? Also wants both banks to be real
+ * ground and not a ledge.
+ */
+bool Is_Narrow_High_Worthwhile(NarrowHighSite const & site, int limit)
+{
+	enum { LEDGE = 60 };
+
+	Cell const ends[2] = {site.Deck(-3), site.Deck(site.Gap + 4)};
+	for (int end = 0; end < 2; end++) {
+		std::map<int, int> seen;
+		std::deque<Cell> queue;
+		queue.push_back(ends[end]);
+		seen[ends[end].Y * MapCellStride + ends[end].X] = 0;
+		while (!queue.empty()) {
+			Cell const c = queue.front();
+			queue.pop_front();
+			int const dist = seen[c.Y * MapCellStride + c.X];
+			if (c == ends[1 - end]) {
+				return(false);
+			}
+			if (dist >= limit) {
+				continue;
+			}
+			for (int dir = FACING_FIRST; dir < FACING_COUNT; dir += 2) {
+				Cell const n = Adjacent_Cell(c, FacingType(dir));
+				if (!My_In_Radar(n) || seen.count(n.Y * MapCellStride + n.X) != 0) {
+					continue;
+				}
+				CellClass const & to = Map[n];
+				if (abs(to.Height - Map[c].Height) > 1 || to.Is_Tile_Cliff()
+					|| (to.Is_Tile_With_Water() && !Overlay_Is_Any_Low_Bridge(to.Overlay))) {
+					continue;
+				}
+				seen[n.Y * MapCellStride + n.X] = dist + 1;
+				queue.push_back(n);
+			}
+		}
+		if ((int)seen.size() < LEDGE) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+bool Place_Narrow_High_Hut(NarrowHighSite const & site, bool far_end)
+{
+	HouseClass * hptr = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	StructType const caba = BuildingTypeClass::From_Name("CABHUT");
+	Cell const c = Narrow_High_Hut_Cell(site, far_end);
+	if (hptr == NULL || caba == STRUCT_NONE || c == CELL_NONE) {
+		return(false);
+	}
+	BuildingClass * hut = new BuildingClass(BuildingTypes[caba], hptr);
+	if (!hut->Unlimbo(c)) {
+		DebugString("[RMG] no hut at %d,%d\n", c.X, c.Y);
+		delete hut;
+		return(false);
+	}
+	Mark_Building_And_Ring_Inviolate(hut, c, true);
+	return(true);
+}
+
+void Stamp_Narrow_High_Bridge(NarrowHighSite const & site)
+{
+	int const bank = site.Bank();
+	int const set = IsometricTileTypeClass::NarrowBridgeSet + (site.Lanes == 1 ? NarrowHigh::TILES : 0);
+	int const last = site.Gap + 1;
+	auto tile = [&](int piece) { return(IsometricTileType(set + piece)); };
+
+	for (int along = -2 - NARROWHIGH_APPROACH; along <= last + 2 + NARROWHIGH_APPROACH; along++) {
+		for (int row = 0; row < site.Rows(); row++) {
+			Cell const c = site.Spot(along, row);
+			if (My_In_Radar(c)) {
+				MapRegionClass::CellData::Set_Inviolate(c);
+			}
+		}
+	}
+
+	MapGeneratorClass::Place_Tile(tile(site.IsEastWest ? NarrowHigh::PIECE_WEST : NarrowHigh::PIECE_NORTH), site.Spot(-1, 0), -1, bank);
+	MapGeneratorClass::Place_Tile(tile(site.IsEastWest ? NarrowHigh::PIECE_EAST : NarrowHigh::PIECE_SOUTH), site.Spot(last, 0), -1, bank);
+	for (int index = 0; index < site.PierCount; index++) {
+		MapGeneratorClass::Place_Tile(tile(site.IsEastWest ? NarrowHigh::PIECE_PIER_EW : NarrowHigh::PIECE_PIER_NS), site.Spot(site.Piers[index], 0), -1, bank);
+	}
+
+	// A road that begins a little way onto each bank.
+	IsometricTileType const near_road = tile(site.IsEastWest ? 7 : 10);
+	IsometricTileType const far_road = tile(site.IsEastWest ? 8 : 11);
+	IsometricTileTypes[near_road]->Get_Image_Data();	// Its size is known once it is loaded.
+	int const near_length = site.IsEastWest ? IsometricTileTypes[near_road]->Width : IsometricTileTypes[near_road]->Height;
+	MapGeneratorClass::Place_Tile(near_road, site.Spot(-1 - near_length, 1));
+	MapGeneratorClass::Place_Tile(far_road, site.Spot(last + 2, 1));
+
+	for (int along = -2 - NARROWHIGH_APPROACH; along <= last + 2 + NARROWHIGH_APPROACH; along++) {
+		for (int row = 0; row < site.Rows(); row++) {
+			Cell const c = site.Spot(along, row);
+			if (My_In_Radar(c)) {
+				Map[c].Recalc_Attributes(-1);
+			}
+		}
+	}
+
+	OverlayType const deck = site.IsEastWest ? (site.Lanes == 1 ? OVERLAY_HIGHBRIDGE_TRUSS_EW : OVERLAY_HIGHBRIDGE_TWO_EW)
+		: (site.Lanes == 1 ? OVERLAY_HIGHBRIDGE_TRUSS_NS : OVERLAY_HIGHBRIDGE_TWO_NS);
+	for (int along = 1; along < last; along++) {
+		Cell const c = site.Deck(along);
+		if (!NarrowHigh::Is_Anchor(Map[c])) {
+			new OverlayClass(OverlayTypes[deck], c, HOUSE_NONE);
+		}
+	}
+
+	bool const near_hut = Place_Narrow_High_Hut(site, false);
+	bool const far_hut = Place_Narrow_High_Hut(site, true);
+	DebugString("[RMG] elevated bridge lanes=%d axis=%s anchor=%d,%d gap=%d piers=%d huts=%d\n", site.Lanes, site.IsEastWest ? "EW" : "NS",
+		site.Deck(0).X, site.Deck(0).Y, site.Gap, site.PierCount, (near_hut ? 1 : 0) + (far_hut ? 1 : 0));
+}
+
+unsigned Narrow_High_Order(int x, int y, int salt)
+{
+	unsigned h = (unsigned)RandomMapGen.SeedData.Seed * 0x9E3779B1u ^ (unsigned)(y * MapCellStride + x) * 0x85EBCA77u ^ (unsigned)salt * 0xC2B2AE3Du;
+	h ^= h >> 15;
+	h *= 0x2C1B3C6Du;
+	h ^= h >> 13;
+	return(h);
+}
+
+void Generate_Narrow_High_Bridges(void)
+{
+	if (!Rulesets::Is_Definitive() || IsometricTileTypeClass::NarrowBridgeSet == ISOTILE_NONE || OverlayTypes.Count() <= OVERLAY_HIGHBRIDGE_TRUSS_NS) {
+		return;
+	}
+
+	std::vector<NarrowHighSite> sites;
+	Map.Reset_Iterator();
+	for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+		Cell const at = cptr->CellID;
+		if (cptr->Height < 4) {
+			continue;
+		}
+		for (int axis = 0; axis < 2; axis++) {
+			NarrowHighSite site;
+			site.At = at;
+			site.IsEastWest = (axis == 0);
+			// The near bank ends here, and the far one is the first cell of the same height.
+			if (!My_In_Radar(site.Spot(1, 0)) || Map[site.Spot(1, 0)].Height != cptr->Height - 4) {
+				continue;
+			}
+			site.Gap = 1;
+			while (site.Gap <= NARROWHIGH_GAP_MAX && My_In_Radar(site.Spot(site.Gap + 1, 0)) && Map[site.Spot(site.Gap + 1, 0)].Height == cptr->Height - 4) {
+				site.Gap++;
+			}
+			if (site.Gap < NARROWHIGH_GAP_MIN || site.Gap > NARROWHIGH_GAP_MAX) {
+				continue;
+			}
+			for (site.Lanes = 1; site.Lanes <= 2; site.Lanes++) {
+				if (Judge_Narrow_High_Site(site)) {
+					// Banks straight enough for two lanes are the rarer ones, so those go first more often than not.
+					site.Order = Narrow_High_Order(at.X, at.Y, axis * 2 + site.Lanes) >> (site.Lanes == 2 ? 2 : 0);
+					sites.push_back(site);
+				}
+			}
+		}
+	}
+	std::sort(sites.begin(), sites.end(), [](NarrowHighSite const & a, NarrowHighSite const & b) {
+		if (a.Order != b.Order) return(a.Order < b.Order);
+		if (a.At.Y != b.At.Y) return(a.At.Y < b.At.Y);
+		if (a.At.X != b.At.X) return(a.At.X < b.At.X);
+		return(a.IsEastWest != b.IsEastWest ? a.IsEastWest : a.Lanes < b.Lanes);
+	});
+
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	int const copies = RMGSymmetry::Copy_Count(sym);
+	int const wanted = std::clamp((RandomMapGen.LocalWidth * RandomMapGen.LocalHeight) / 7000, 1, 3);
+	std::vector<Rect> taken;
+	int placed = 0;
+	int looks = 0;
+	for (NarrowHighSite const & site : sites) {
+		if (placed >= wanted || looks >= NARROWHIGH_LOOKS) {
+			break;
+		}
+
+		std::vector<NarrowHighSite> orbit;
+		Rect const area = site.Area();
+		bool ok = true;
+		for (int copy = 0; copy < copies && ok; copy++) {
+			int w = area.Width;
+			int h = area.Height;
+			Transform_Footprint_Dims(area.Width, area.Height, sym, copy, w, h);
+			Cell const at = Symmetry_Transform_Footprint(Cell(area.X, area.Y), area.Width, area.Height, sym, copy);
+			Rect const there(at.X, at.Y, w, h);
+			NarrowHighSite twin = site;
+			twin.Set_Area(there, (sym == RMGSymmetry::Mode::FourWay && copy >= 2) ? !site.IsEastWest : site.IsEastWest);
+			bool seen = false;
+			for (NarrowHighSite const & other : orbit) {
+				seen = seen || (other.At == twin.At && other.IsEastWest == twin.IsEastWest);
+			}
+			if (seen) {
+				continue;
+			}
+			Rect const wide(there.X - NARROWHIGH_APART, there.Y - NARROWHIGH_APART, there.Width + 2 * NARROWHIGH_APART, there.Height + 2 * NARROWHIGH_APART);
+			for (Rect const & other : taken) {
+				ok = ok && !Rects_Overlap(wide, other);
+			}
+			Rect const close(there.X - 5, there.Y - 5, there.Width + 10, there.Height + 10);
+			for (NarrowHighSite const & other : orbit) {
+				ok = ok && !Rects_Overlap(close, other.Area());
+			}
+			for (int start = 0; start < RandomMapGen.SeedData.Start_Count() && ok; start++) {
+				if (Scen->Is_Valid_Waypoint(WAYPOINT(start))) {
+					Cell const c = Scen->Get_Waypoint_Cell(WAYPOINT(start));
+					Rect const keep(there.X - NARROWHIGH_START_DIST, there.Y - NARROWHIGH_START_DIST, there.Width + 2 * NARROWHIGH_START_DIST, there.Height + 2 * NARROWHIGH_START_DIST);
+					ok = !keep.Is_Point_Within(Point2D(c.X, c.Y));
+				}
+			}
+			ok = ok && Judge_Narrow_High_Site(twin);
+			orbit.push_back(twin);
+		}
+		if (!ok) {
+			continue;
+		}
+		looks++;
+		if (!Is_Narrow_High_Worthwhile(site, site.Gap + NARROWHIGH_DETOUR)) {
+			continue;
+		}
+		for (NarrowHighSite const & one : orbit) {
+			Stamp_Narrow_High_Bridge(one);
+			taken.push_back(one.Area());
+		}
+		placed++;
+	}
+	DebugString("[RMG] elevated bridges: %d sites, %d measured, %d of %d placed\n", (int)sites.size(), looks, placed, wanted);
 }
 
 } // namespace
@@ -13275,7 +13781,8 @@ void MapGeneratorClass::Smooth_Ice(void)
 {
 	// Which ice tile set a cell takes follows the map's seed, so the preview, the played map and
 	// every machine agree. A generator of its own leaves the rest of the map's draws as they were.
-	Random2Class ice_sets((unsigned)SeedData.Seed ^ 0x1CE5u);
+	// The terrain seed is the map's seed on the first build (Generate_Random_Map).
+	Random2Class ice_sets(RMGTerrainSeed ^ 0x1CE5u);
 	IceTileSetRandom = &ice_sets;
 
 	int frst = IsometricTileTypeClass::Ice1Set;
@@ -14537,6 +15044,10 @@ void MapGeneratorClass::Generate_Veinholes(void)
 	int save_init = ScenarioInit;
 	ScenarioInit = 0;
 
+	// The vein frames follow the map's seed, so the preview, the played map and every machine agree.
+	// A generator of their own leaves the rest of the map's draws, and the match's, as they were.
+	Random2Class vein_frames(RMGTerrainSeed ^ 0x7E1A5u);
+
 	while (tries < 200 && placed < count) {
 
 		Cell cell = MapRegionClass::Pick_Random_Clear_Map_Cell();
@@ -14599,7 +15110,7 @@ void MapGeneratorClass::Generate_Veinholes(void)
 					for (int x = -2; x <= 2; x++) {
 						CellClass * vein_cell = &Map[tc + Cell(x, y)];
 						if (abs(y) == 2 || abs(x) == 2) {
-							vein_cell->Place_Veins();
+							vein_cell->Place_Veins(&vein_frames);
 						}
 						vein_cell->Recalc_Attributes();
 					}

@@ -157,9 +157,16 @@ A seat no section claims is a computer player, described by position instead:
 | `[HouseCountries]` | `Multi1`–`Multi8` | The country that seat plays. |
 | `[HouseHandicaps]` | `Multi1`–`Multi8` | The difficulty that seat plays at. |
 
+A difficulty names the [slot](/systems/difficulty/) the seat's house takes, so for a computer `0`
+is the hardest opponent, `1` the middle one and `2` the easiest. `-1` leaves the seat at the
+match's own level. Any other number is refused and the game does not start. Some clients
+number further computer levels `3` to `6`; the game has none to match them.
+
 A computer seat may write `-1` for its country or color and leave the choice to the game,
 as a game set up from the menu does. A person's seat names both. `AIPlayers` says how many
-of the unclaimed seats are actually played by a computer.
+of the unclaimed seats are actually played by a computer. Under the Definitive ruleset each
+computer takes a commander's name for the match, the same one on every machine;
+`DifficultyBasedAINames=yes` in `[Settings]` names the seats by their difficulty instead.
 
 The seats are then ordered the way the game creates houses — the people first, by ascending
 color — and everything below that names a seat by number means that order.

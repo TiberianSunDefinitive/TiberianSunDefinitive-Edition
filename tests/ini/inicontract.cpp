@@ -240,6 +240,28 @@ std::string Long_Source(void)
 	return("[Long]\r\nList=" + Long_Value() + "\r\n");
 }
 
+
+bool Read_Test_File(char const * name, std::string & text)
+{
+	if (std::strcmp(name, "BASE.INI") == 0) {
+		text = "[Unit]\r\nCost=100\r\nSpeed=4\r\n[Only]\r\nFrom=base\r\n";
+	} else if (std::strcmp(name, "EXTRA.INI") == 0) {
+		text = "[Unit]\r\nSpeed=9\r\n[$Include]\r\n0=NESTED.INI\r\n";
+	} else if (std::strcmp(name, "NESTED.INI") == 0) {
+		text = "[Unit]\r\nArmor=heavy\r\n";
+	} else if (std::strcmp(name, "LOOP.INI") == 0) {
+		text = "[$Include]\r\n0=LOOP.INI\r\n[Loop]\r\nSeen=yes\r\n";
+	} else if (std::strcmp(name, "SIGNED.INI") == 0) {
+		text = "[Digest]\r\n1=AAAA\r\n[Signed]\r\nSeen=yes\r\n";
+	} else if (std::strcmp(name, "../BASE.INI") == 0 || std::strcmp(name, "C:BASE.INI") == 0) {
+		text = "[Outside]\r\nSeen=yes\r\n";
+	} else {
+		return(false);
+	}
+	return(true);
+}
+
+
 }
 
 
@@ -581,6 +603,74 @@ int main(void)
 		via_merge.Copy_From(large);
 		via_merge.Merge_From(overlay);
 		Check(Save_Bytes(via_merge) == Save_Bytes(via_load), "Merge_From matches sequential INI Load byte-for-byte");
+	}
+
+	{
+		INIClass::Set_Include_Reader(Read_Test_File);
+
+		INIClass inherited;
+		Read(inherited, "[$Inherit]\r\n0=BASE.INI\r\n[Unit]\r\nSpeed=6\r\n");
+		Check(Value_Is(inherited, "Unit", "Speed", "6"), "an inherited file never replaces a value the file sets");
+		Check(Value_Is(inherited, "Unit", "Cost", "100"), "an inherited file supplies a value the file lacks");
+		Check(Value_Is(inherited, "Only", "From", "base"), "an inherited file supplies a section the file lacks");
+		Check(!inherited.Section_Present("$Inherit"), "the $Inherit section is consumed");
+
+		INIClass included;
+		Read(included, "[Unit]\r\nSpeed=6\r\n[$Include]\r\n0=EXTRA.INI\r\n");
+		Check(Value_Is(included, "Unit", "Speed", "9"), "an included file replaces a value the file sets");
+		Check(Value_Is(included, "Unit", "Armor", "heavy"), "an included file's own includes are read");
+		Check(!included.Section_Present("$Include"), "the $Include section is consumed");
+
+		INIClass layered;
+		Read(layered, "[Unit]\r\nSpeed=1\r\nCost=1\r\n");
+		Read(layered, "[$Inherit]\r\n0=BASE.INI\r\n");
+		Check(Value_Is(layered, "Unit", "Speed", "4") && Value_Is(layered, "Unit", "Cost", "100"), "an inherited file replaces earlier layers");
+
+		INIClass missing;
+		Read(missing, "[$Include]\r\n0=NOPE.INI\r\n[Unit]\r\nSpeed=2\r\n");
+		Check(Value_Is(missing, "Unit", "Speed", "2"), "a file that cannot be found is skipped");
+
+		INIClass kept;
+		Read(kept, "[$Include]\r\n0=EXTRA.INI\r\n[Unit]\r\nSpeed=2\r\n", true);
+		Check(kept.Section_Present("$Include") && Value_Is(kept, "Unit", "Speed", "2"), "a file read with its comments kept is not expanded");
+
+		INIClass parents;
+		Read(parents, "[Base]\r\nCost=100\r\nSpeed=4\r\n[Mid]\r\n$Inherits=Base\r\nSpeed=5\r\n[Other]\r\nCost=7\r\n"
+			"[Child]\r\n$Inherits=Other, Mid\r\nArmor=none\r\n[Loop]\r\n$Inherits=Loop\r\n");
+		Check(Value_Is(parents, "Child", "Armor", "none"), "a child's own value is read");
+		Check(Value_Is(parents, "Child", "Cost", "7"), "the first parent listed wins");
+		Check(Value_Is(parents, "Child", "Speed", "5"), "a later parent supplies what an earlier one lacks");
+		Check(Value_Is(parents, "Mid", "Cost", "100"), "a parent is searched through its own parents");
+		Check(Value_Is(parents, "Loop", "Cost", "<missing>"), "a section that inherits itself ends the search");
+		Check(parents.Entry_Count("Child") == 2, "listing a section does not show inherited keys");
+
+		INIClass looped;
+		Read(looped, "[$Include]\r\n0=LOOP.INI\r\n");
+		Check(Value_Is(looped, "Loop", "Seen", "yes"), "a file that includes itself ends instead of running away");
+
+		INIClass outside;
+		Read(outside, "[$Include]\r\n0=../BASE.INI\r\n1=C:BASE.INI\r\n[Unit]\r\nSpeed=2\r\n");
+		Check(!outside.Section_Present("Outside") && Value_Is(outside, "Unit", "Speed", "2"), "a name that carries a path is refused");
+
+		INIClass digest;
+		Read(digest, "[$Include]\r\n0=SIGNED.INI\r\n");
+		Check(!digest.Section_Present("Digest") && Value_Is(digest, "Signed", "Seen", "yes"), "an included file's digest is left behind");
+
+		INIClass bases;
+		Read(bases, "[$Inherit]\r\n0=EXTRA.INI\r\n1=BASE.INI\r\n[Unit]\r\nCost=1\r\n");
+		Check(Value_Is(bases, "Unit", "Speed", "9") && Value_Is(bases, "Unit", "Cost", "1") && Value_Is(bases, "Only", "From", "base"), "the first inherited file that gives a value wins");
+
+		// Forty sections that each name the next two twice over: without the record of what has
+		// been searched this would never finish.
+		std::string mesh;
+		for (int i = 0; i < 40; i++) {
+			mesh += "[M" + std::to_string(i) + "]\r\n$Inherits=M" + std::to_string((i + 1) % 40) + ",M" + std::to_string((i + 2) % 40) + "\r\n";
+		}
+		INIClass meshed;
+		Read(meshed, (mesh + "[End]\r\nFound=1\r\n").c_str());
+		Check(Value_Is(meshed, "M0", "Found", "<missing>"), "sections that inherit one another in a mesh end the search");
+
+		INIClass::Set_Include_Reader(NULL);
 	}
 
 	std::printf("\n%s\n", Failures == 0 ? "PASSED" : "FAILED");

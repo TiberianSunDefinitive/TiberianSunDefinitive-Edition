@@ -195,6 +195,7 @@ class RLEBlitTransXlatAlphaZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -262,6 +263,7 @@ class RLEBlitTransXlatAlphaZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -328,6 +330,7 @@ class RLEBlitTransXlatZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -385,6 +388,7 @@ class RLEBlitTransXlatZReadWrite : public RLEBlitter
 				dptr += transcount;
 				length -= transcount;
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -493,6 +497,7 @@ class RLEBlitTransRemapXlatZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -550,6 +555,7 @@ class RLEBlitTransRemapXlatZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -718,6 +724,7 @@ class RLEBlitTransZRemapXlatAlphaZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -788,6 +795,7 @@ class RLEBlitTransZRemapXlatAlphaZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -856,6 +864,7 @@ class RLEBlitTransZRemapXlatZRead : public RLEBlitter
 				dptr += transcount;
 				length -= transcount;
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -914,6 +923,7 @@ class RLEBlitTransZRemapXlatZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -1025,6 +1035,7 @@ class RLEBlitTransRemapDestZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -1082,6 +1093,7 @@ class RLEBlitTransRemapDestZReadWrite : public RLEBlitter
 				dptr += transcount;
 				length -= transcount;
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -1193,6 +1205,7 @@ class RLEBlitTransDarkenZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -1250,6 +1263,7 @@ class RLEBlitTransDarkenZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -1416,6 +1430,7 @@ class RLEBlitTransLucent50AlphaZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -1485,6 +1500,7 @@ class RLEBlitTransLucent50AlphaZReadWarp : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -1553,6 +1569,7 @@ class RLEBlitTransLucent50AlphaZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -1623,6 +1640,7 @@ class RLEBlitTransLucent50ZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -1680,6 +1698,7 @@ class RLEBlitTransLucent50ZReadWarp : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -1737,6 +1756,7 @@ class RLEBlitTransLucent50ZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -1905,6 +1925,7 @@ class RLEBlitTransLucent25AlphaZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -1974,6 +1995,7 @@ class RLEBlitTransLucent25AlphaZReadWarp : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -2043,6 +2065,7 @@ class RLEBlitTransLucent25AlphaZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -2113,6 +2136,7 @@ class RLEBlitTransLucent25ZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -2171,6 +2195,7 @@ class RLEBlitTransLucent25ZReadWarp : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -2229,6 +2254,7 @@ class RLEBlitTransLucent25ZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -2399,6 +2425,7 @@ class RLEBlitTransLucent75AlphaZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -2468,6 +2495,7 @@ class RLEBlitTransLucent75AlphaZReadWarp : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -2537,6 +2565,7 @@ class RLEBlitTransLucent75AlphaZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 
 				ap += transcount;
@@ -2609,6 +2638,7 @@ class RLEBlitTransLucent75ZRead : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -2667,6 +2697,7 @@ class RLEBlitTransLucent75ZReadWarp : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 
@@ -2725,6 +2756,7 @@ class RLEBlitTransLucent75ZReadWrite : public RLEBlitter
 				length -= transcount;
 
 				zp += transcount;
+				zs += transcount;
 				zp = Blit_Wrap_Z_Buffer(zp);
 			}
 

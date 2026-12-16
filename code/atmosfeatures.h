@@ -13,10 +13,9 @@
 
 #include <algorithm>
 
-// The atmosphere options of the Temperate and Desert environments. Each is switched by its own SUN.INI [Video] key
-// and options row, all on by default (OptionsClass::AtmosFeatures, one bit per Option), and none changes anything on
+// The atmosphere options of the Temperate and Desert environments, one bit per Option. None changes anything on
 // the Mutated or the snow environments. Picture only: nothing here is saved, hashed or read by the simulation.
-// With the Weather option Off none of them draws (Active_Mask).
+// With the atmosphere off (a bench run's ShotWx mode 0) none of them draws (Active_Mask).
 namespace AtmosFeatures
 {
 	enum Option : int {
@@ -31,11 +30,10 @@ namespace AtmosFeatures
 		OPT_COUNT
 	};
 
-	/// Every option on: the default of OptionsClass::AtmosFeatures.
+	/// Every option on, as the game draws them.
 	constexpr unsigned ALL_MASK = (1u << OPT_COUNT) - 1u;
 
 	struct OptionInfo {
-		char const * Key;		// The SUN.INI [Video] key.
 		bool Ground;
 		bool Temperate;			// Shows on the Temperate environment ...
 		bool Desert;			// ... and on the Desert one.
@@ -54,14 +52,14 @@ namespace AtmosFeatures
 	inline OptionInfo const & Info(int option)
 	{
 		static OptionInfo const table[OPT_COUNT] = {
-			{"AtmosHaze",         false, true,  true,  STRENGTH_HAZE},
-			{"AtmosMist",         false, true,  false, STRENGTH_MIST},
-			{"AtmosSandDrift",    false, false, true,  STRENGTH_SAND},
-			{"AtmosRelief",       true,  true,  true,  STRENGTH_RELIEF},
-			{"AtmosPatches",      true,  true,  true,  STRENGTH_PATCHES},
-			{"AtmosTiberiumGlow", true,  true,  true,  STRENGTH_GLOW},
-			{"AtmosDew",          true,  true,  false, STRENGTH_DEW},
-			{"AtmosDust",         true,  false, true,  STRENGTH_DUST},
+			{false, true,  true,  STRENGTH_HAZE},
+			{false, true,  false, STRENGTH_MIST},
+			{false, false, true,  STRENGTH_SAND},
+			{true,  true,  true,  STRENGTH_RELIEF},
+			{true,  true,  true,  STRENGTH_PATCHES},
+			{true,  true,  true,  STRENGTH_GLOW},
+			{true,  true,  false, STRENGTH_DEW},
+			{true,  false, true,  STRENGTH_DUST},
 		};
 		return table[std::clamp(option, 0, static_cast<int>(OPT_COUNT) - 1)];
 	}
@@ -69,29 +67,6 @@ namespace AtmosFeatures
 	constexpr unsigned Bit(Option option)
 	{
 		return 1u << static_cast<unsigned>(option);
-	}
-
-	/// The mask from the [Video] keys: get(key, default) gives each key's value; a missing key keeps the mask's bit.
-	template <class Get>
-	unsigned Load_Mask(unsigned mask, Get get)
-	{
-		unsigned out = 0u;
-		for (int i = 0; i < OPT_COUNT; i++) {
-			unsigned const bit = Bit(static_cast<Option>(i));
-			if (get(Info(i).Key, (mask & bit) != 0)) {
-				out |= bit;
-			}
-		}
-		return out;
-	}
-
-	/// Writes every option's [Video] key: put(key, on).
-	template <class Put>
-	void Save_Mask(unsigned mask, Put put)
-	{
-		for (int i = 0; i < OPT_COUNT; i++) {
-			put(Info(i).Key, (mask & Bit(static_cast<Option>(i))) != 0);
-		}
 	}
 
 	/// Is the option switched on in the mask and shown in this environment?
@@ -104,7 +79,7 @@ namespace AtmosFeatures
 		return (env == Atmosphere::ENV_TEMPERATE && info.Temperate) || (env == Atmosphere::ENV_DESERT && info.Desert);
 	}
 
-	/// The options in force under the Weather option (Options.AtmosphereMode): none with Weather Off.
+	/// The options in force under an atmosphere mode: none with it off.
 	constexpr unsigned Active_Mask(unsigned mask, int atmosphere_mode)
 	{
 		return atmosphere_mode > 0 ? (mask & ALL_MASK) : 0u;
@@ -133,7 +108,7 @@ namespace AtmosFeatures
 		s.DustLevel[slot] = level;
 	}
 
-	/// Air options: changes the atmosphere at an hour, before a director's storm takes its share. Weather Off keeps it.
+	/// Air options: changes the atmosphere at an hour, before a director's storm takes its share. Atmosphere off keeps it.
 	inline void Apply_Air(unsigned mask, Atmosphere::Env env, Atmosphere::Mode mode, float hour, Atmosphere::State & s)
 	{
 		using namespace Atmosphere;

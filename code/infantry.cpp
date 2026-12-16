@@ -139,6 +139,7 @@
 #include "rulegate.h"
 #include "rules.h"
 #include "tibavoid.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
@@ -319,6 +320,7 @@ void InfantryClass::Init(void)
 		**	Civilians carry much less ammo than soldiers do.
 		*/
 		Ammo = Class->MaxAmmo;
+		Mines = Class->MaxMines;
 
 		IsCloakable = Class->IsCloakable;
 	}
@@ -778,9 +780,9 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			int brightness;
 			if (IsOnBridge || (Map[(Coord const &)PositionCoord].IsOvershadowed && PositionCoord.Z > Map.Get_Height_GL(PositionCoord) + (BRIDGE_LEPTON_HEIGHT / 2))) {
 				int light = (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight) * (HeightAGL / (2 * LEVEL_LEPTON_H));
-				brightness = Map[tcell].Display_Tile_Brightness() + light;
+				brightness = Map[tcell].Display_Object_Brightness() + light;
 			} else {
-				brightness = Map[tcell].Display_Tile_Brightness() + (Map[(Coord const &)PositionCoord].IsOvershadowed ? -500 : 0);
+				brightness = Map[tcell].Display_Object_Brightness() + (Map[(Coord const &)PositionCoord].IsOvershadowed ? -500 : 0);
 			}
 			brightness += Rule->ExtraInfantryLight;
 
@@ -1001,6 +1003,12 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 							}
 							Speak(voice);
 						}
+
+						// Both sides of a theft read it as well: the spoken lines give way to others and can be switched off.
+						if (Rule->SpyEffects && stolen > 0 && PlayerPtr != NULL && (House == PlayerPtr || tech->House == PlayerPtr)) {
+							Session.Messages.Add_Message(NULL, 0, House == PlayerPtr ? "Enemy credits stolen." : "Credits stolen.", PlayerPtr->Scheme,
+								TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
+						}
 					}
 				}
 				if (Tag) {
@@ -1055,6 +1063,11 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			if (techno->Tag) {
 				techno->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
 			}
+			if (techno->RTTI == RTTI_BUILDING && Wants_Barracks((BuildingClass *)techno)) {
+				Visit_Barracks((BuildingClass *)techno);
+				BEnd(BENCH_PCP);
+				return;
+			}
 			if (techno->RTTI == RTTI_BUILDING && ((BuildingClass *)techno)->Class->CanBeOccupied && (Class->IsOccupier || Class->IsAssaulter)) {
 
 				/*
@@ -1092,11 +1105,17 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 						ArchiveTarget = NULL;
 						NavCom = NULL;
 						Limbo();
+						IsOnBridge = false;	// As for a passenger, below.
 						((UnitClass *)techno)->Commandeer(this);
 						Hidden();
 					} else if (Transmit_Message(RADIO_CAN_LOAD, techno) == RADIO_ROGER) {
 						ArchiveTarget = NULL;
 						Limbo();
+
+						// Unloading never places a passenger on a bridge, and one still flagged as on a
+						// bridge is destroyed when it walks or drives into its next cell. Cleared once it is
+						// off the map, which takes it off the deck by this flag.
+						IsOnBridge = false;
 						techno->Cargo.Attach(this);
 						TechnoClass::Play_Transport_Sound(techno, true);
 						Hidden();
@@ -1339,6 +1358,9 @@ void InfantryClass::Assign_Destination(AbstractClass * target, bool immediate)
 		BuildingClass * garrison = (target != NULL && target->RTTI == RTTI_BUILDING) ? (BuildingClass *)target : NULL;
 		UnitClass * commandeer = (target != NULL && target->RTTI == RTTI_UNIT) ? (UnitClass *)target : NULL;
 		if (garrison != NULL && garrison->Class->CanBeOccupied && (Class->IsOccupier || Class->IsAssaulter)) {
+			Path[0] = FACING_NONE;
+		} else if (garrison != NULL && Is_Visited_Barracks(garrison)) {
+			// A barracks is visited without radio contact, so it goes on training meanwhile.
 			Path[0] = FACING_NONE;
 		} else if (commandeer != NULL && commandeer->Can_Be_Commandeered_By(this)) {
 			// A civilian vehicle is commandeered without radio contact, like a garrison.
@@ -1979,7 +2001,7 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 			*/
 			if (obj->RTTI == RTTI_BUILDING) {
 				BuildingClass *building = (BuildingClass *)obj;
-				if (building->Class->IsInvisibleInGame) {
+				if (building->Class->IsInvisibleInGame || building->Class->IsLandmine) {
 					obj = obj->Next;
 					continue;
 				}
@@ -3132,10 +3154,19 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 		}
 	}
 
+	// A mine layer, or a cyborg without legs, gets the enter cursor over a barracks that can help.
+	if (object->RTTI == RTTI_BUILDING && House->Is_Player_Control() && action != ACTION_ATTACK && action != ACTION_TOGGLE_SELECT
+		&& Wants_Barracks((BuildingClass const *)object)) {
+		return(ACTION_ENTER);
+	}
+
 	/*
-	**	There is no self-select action available for infantry types.
+	**	There is no self-select action available for infantry types, but a mine layer with mines left deploys one.
 	*/
 	if (action == ACTION_SELF) {
+		if (Is_Mine_Layer() && Mines > 0) {
+			return(Can_Deploy_Now() ? ACTION_SELF : ACTION_NO_DEPLOY);
+		}
 		action = ACTION_NONE;
 	}
 
@@ -3151,37 +3182,8 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 	/*
 	**	Check to see if it can enter a transporter.
 	*/
-	if (action != ACTION_NO_ENTER &&
-		House->Is_Ally(object) &&
-		House->Is_Player_Control() && ::Dynamic_Cast<TechnoClass const *>(object) != NULL &&
-		action != ACTION_ATTACK) {
-
-		TechnoTypeClass const * tclass = object->TClass;
-		if (tclass != NULL && tclass->Max_Passengers() > 0) {
-			bool try_enter = true;
-			if (object->Is_Foot()) {
-				FootClass * foot = (FootClass *)object;
-				if ((foot->Team != NULL && !foot->Team->Class->IsLoadable) || foot->Locomotion->Is_Moving()) {
-					action = ACTION_NO_ENTER;
-					try_enter = false;
-				}
-			}
-
-			if (try_enter) {
-				switch (((InfantryClass *)this)->Transmit_Message(RADIO_CAN_LOAD, (TechnoClass*)object)) {
-					case RADIO_ROGER:
-						action = ACTION_ENTER;
-						break;
-
-					case RADIO_NEGATIVE:
-						action = ACTION_NO_ENTER;
-						break;
-
-					default:
-						break;
-				}
-			}
-		}
+	if (action != ACTION_NO_ENTER && action != ACTION_ATTACK) {
+		action = Transport_Enter_Action(object, action);
 	}
 
 	if (House->Is_Player_Control() && Class->IsCapture) {
@@ -4372,7 +4374,7 @@ void InfantryClass::Take_Soldier_Variant(void)
 		if (active) House->Tracking_Active_Add(this, false);
 
 		// Tracking_Add counts a soldier bought in an online match's statistics, and this one was counted when it was made.
-		if (Session.Type == GAME_INTERNET && House->InfantryTotals != NULL && !was->IsInsignificant) {
+		if (House->InfantryTotals != NULL && !was->IsInsignificant) {
 			House->InfantryTotals->Decrement_Unit_Total(was->Fetch_Heap_ID());
 		}
 	}
@@ -4614,6 +4616,169 @@ void InfantryClass::Serialize(SaveStreamClass & stream)
 		MoveFireFrame = 0;
 		IsMoveFireShot = false;
 	}
+	if (stream.Version() >= SaveStamps::Foot_Mines) {
+		stream.Serialize(Mines);
+	} else if (stream.Is_Loading()) {
+		Mines = 0;
+	}
+}
+
+
+bool InfantryClass::Is_Mine_Layer(void) const
+{
+	return(RuleGate::Infantry_Mines() && Class->MineType != NULL && Class->MineType->IsLandmine && Class->MaxMines > 0);
+}
+
+
+/// <summary>
+/// Is the ground under the soldier fit for a mine? It must be open, level and dry, hold no structure, and not lie
+/// under or on a bridge. Other soldiers in the cell do not matter.
+/// </summary>
+bool InfantryClass::Can_Lay_Mine(void) const
+{
+	if (!Is_Mine_Layer() || Mines <= 0 || IsInLimbo || !IsDown || IsOnBridge || IsTethered || Is_Immobilized() || Is_Cliff_Leaping()) {
+		return(false);
+	}
+	Cell const cell = PositionCoord.As_Cell();
+	if (!Map.In_Radar(cell)) {
+		return(false);
+	}
+	CellClass const & cptr = Map[cell];
+	return(cptr.Cell_Building() == NULL && cptr.Ramp == 0 && !cptr.IsUnderBridge && cptr.Tube == TUBE_NONE
+		&& Ground[cptr.Land_Type()].Build && HeightAGL <= 0);
+}
+
+
+bool InfantryClass::Can_Deploy_Now(void) const
+{
+	return(Is_Mine_Layer() ? Can_Lay_Mine() : BASECLASS::Can_Deploy_Now());
+}
+
+
+/// <summary>
+/// Puts one mine down in the soldier's own cell.
+/// </summary>
+/// <returns>bool; Was a mine laid?</returns>
+bool InfantryClass::Lay_Mine(void)
+{
+	if (!Can_Lay_Mine()) {
+		return(false);
+	}
+	BuildingClass * mine = new BuildingClass(Class->MineType, House);
+	mine->Assign_Mission(MISSION_CONSTRUCTION);
+	if (!mine->Unlimbo(Coord(PositionCoord.As_Cell()))) {
+		mine->Delete_Me();
+		return(false);
+	}
+	mine->IsReadyToCommence = true;
+	mine->Revealed(House);
+	Mines--;
+	DebugString("[MINE] frame=%d %s #%d lays %s at %d,%d, %d left\n", (int)Frame, Class->Name(), Fetch_ID(), Class->MineType->Name(),
+		(int)PositionCoord.As_Cell().X, (int)PositionCoord.As_Cell().Y, Mines);
+	return(true);
+}
+
+
+/// <summary>
+/// Deploying a mine layer: he stops, crouches for a second and leaves a mine behind.
+/// </summary>
+int InfantryClass::Do_MISSION_UNLOAD(void)
+{
+	if (!Is_Mine_Layer()) {
+		return(BASECLASS::Do_MISSION_UNLOAD());
+	}
+	enum {
+		CROUCH,
+		LAY
+	};
+	if (Locomotion->Is_Moving()) {
+		return(1);
+	}
+	if (Status == CROUCH && Can_Lay_Mine()) {
+		if (!IsProne) {
+			Do_Action(DO_LIE_DOWN);
+		}
+		Status = LAY;
+		return(TICKS_PER_SECOND);
+	}
+	if (Status == LAY) {
+		Lay_Mine();
+		if (IsProne && Fear < FEAR_ANXIOUS) {
+			Do_Action(DO_GET_UP);
+		}
+	}
+	Assign_Mission(MISSION_GUARD);
+	return(1);
+}
+
+
+/// <summary>
+/// Is this a structure soldiers walk into for mines or legs (Wants_Barracks)? Such a visit holds no radio contact.
+/// </summary>
+bool InfantryClass::Is_Visited_Barracks(BuildingClass const * building) const
+{
+	return((RuleGate::Infantry_Mines() || RuleGate::Cyborg_Refit()) && building->Class->ToBuild == RTTI_INFANTRYTYPE);
+}
+
+
+bool InfantryClass::Is_Legless(void) const
+{
+	return(Class->IsCyborg && IsProne && Strength > 0);
+}
+
+
+/// <summary>
+/// Would walking into this structure do the soldier any good? A barracks (a structure that trains infantry) of his own
+/// or an allied house, of the side his type belongs to, gives a mine layer his mines back and a cyborg its legs.
+/// </summary>
+bool InfantryClass::Wants_Barracks(BuildingClass const * building) const
+{
+	if (building == NULL || building->Class->ToBuild != RTTI_INFANTRYTYPE || !building->IsActive || building->IsInLimbo || building->Strength <= 0) {
+		return(false);
+	}
+	if (building->Mission == MISSION_CONSTRUCTION || building->Mission == MISSION_DECONSTRUCTION || building->BState == BSTATE_CONSTRUCTION) {
+		return(false);
+	}
+	if (!House->Is_Ally(building->House) || !building->House->Is_Ally(House) || (Class->Get_Ownable() & building->Class->Get_Ownable()) == 0) {
+		return(false);
+	}
+	return((Is_Mine_Layer() && Mines < Class->MaxMines) || (RuleGate::Cyborg_Refit() && Is_Legless()));
+}
+
+
+/// <summary>
+/// The soldier has walked into the barracks: he gets what he came for and is sent out by its door.
+/// </summary>
+void InfantryClass::Visit_Barracks(BuildingClass * building)
+{
+	bool const refit = RuleGate::Cyborg_Refit() && Is_Legless();
+	if (refit) {
+		Strength = Class->MaxStrength;
+		IsProne = false;
+		Do_Action(DO_STAND_READY, true);
+		if (House == PlayerPtr) {
+			Speak(VOX_UNIT_REPAIRED);
+		}
+	}
+	if (Is_Mine_Layer()) {
+		Mines = Class->MaxMines;
+	}
+	DebugString("[BARRACKS] frame=%d %s #%d visits %s: legs=%d mines=%d\n", (int)Frame, Class->Name(), Fetch_ID(), building->Class->Name(),
+		(int)refit, Mines);
+
+	Assign_Target(NULL);
+	Assign_Destination(NULL);
+	Assign_Mission(MISSION_MOVE);
+	Commence();
+	Cell exit = building->Find_Exit_Cell(this);
+	if (exit == CELL_NONE) {
+		exit = Nearby_Location(building);
+	}
+	if (exit != CELL_NONE) {
+		Assign_Destination(&Map[exit]);
+	} else {
+		Scatter(COORD_NONE, true, true);
+	}
 }
 
 
@@ -4735,6 +4900,7 @@ void InfantryClass::Compute_CRC(CRCEngine & crc) const
 		crc(MoveFireFrame);
 		crc(IsMoveFireShot);
 	}
+	if (Class->MineType != NULL) crc(Mines);
 	crc(IsZoneCheat);
 	crc(WasSelected);
 }

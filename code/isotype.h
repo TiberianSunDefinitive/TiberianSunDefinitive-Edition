@@ -428,10 +428,37 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		static IsometricTileType TrainBridgeSet;
 
 		/*
+		 * This is the first piece of the narrow elevated road bridges (narrowhigh.h), or
+		 * ISOTILE_INVALID in a theater that has none.
+		 */
+		static IsometricTileType NarrowBridgeSet;
+
+		/*
 		 * This is the first of the forty cliff faces -- the sheer rock that steps the ground
 		 * from one height to the next. A piece's position within the set names its shape.
 		 */
 		static IsometricTileType CliffSet;
+
+		/*
+		 * The first tile of the half cliff set (the forty cliff pieces with a face two levels tall, in the
+		 * cliff set's order) and of its ramp pieces. Both are read at fixed tile numbers (halfcliff.h).
+		 */
+		static IsometricTileType HalfCliffSet;
+		static IsometricTileType HalfCliffRamps;
+
+		/*
+		 * How many pieces each of the two holds in this theatre (its section's TilesInSet). The ramp set may
+		 * hold fewer or more than the eight it ships with; zero while the set is not loaded.
+		 */
+		static int HalfCliffSetCount;
+		static int HalfCliffRampsCount;
+
+		/*
+		 * A digest of the loaded theatre's control file and of the half cliff sets' tile files, for the
+		 * multiplayer match check (Rulesets::Match_Hash). Zero before a theatre is read.
+		 */
+		static unsigned int TheaterDigest;
+		static unsigned int Theater_Digest(void) { return(TheaterDigest); }
 
 		/*
 		 * This is the first of the forty-two shoreline pieces that carry the edge between land

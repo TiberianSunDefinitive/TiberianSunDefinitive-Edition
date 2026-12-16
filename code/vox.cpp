@@ -29,6 +29,7 @@
 #include "house.h"
 #include "soundint.h"
 #include "speechcaptions.h"
+#include "speechdefeat.h"
 #include "speechneutral.h"
 #include "speechqueue.h"
 #include "stimer.h"
@@ -739,6 +740,19 @@ char const * Speech[VOX_COUNT] =  {
 	"00-I715",		// VOX_RALLY_POINT_SET
 	"00-I716",		// VOX_ION_STORM_ACTIVE
 	"00-I717",		// VOX_ION_STORM_CLEAR
+	"00-I718",		// VOX_DEFEATED_GDI_TRAYNOR
+	"00-I719",		// VOX_DEFEATED_GDI_MERCER
+	"00-I720",		// VOX_DEFEATED_GDI_NOVAK
+	"00-I721",		// VOX_DEFEATED_GDI_SUNDIATA
+	"00-I722",		// VOX_DEFEATED_GDI_REYES
+	"00-I723",		// VOX_DEFEATED_GDI_HALVORSEN
+	"00-I724",		// VOX_DEFEATED_NOD_MALACHI
+	"00-I725",		// VOX_DEFEATED_NOD_VESPER
+	"00-I726",		// VOX_DEFEATED_NOD_DRAKOV
+	"00-I727",		// VOX_DEFEATED_NOD_GIDEON
+	"00-I728",		// VOX_DEFEATED_NOD_KAEL
+	"00-I729",		// VOX_DEFEATED_NOD_MOROS
+	"00-I730",		// VOX_COMPUTER_WAS_DEFEATED
 };
 
 /*
@@ -864,6 +878,19 @@ static char const * const ExtendedNames[] = {
 	"VOX_RALLY_POINT_SET",
 	"VOX_ION_STORM_ACTIVE",
 	"VOX_ION_STORM_CLEAR",
+	"VOX_DEFEATED_GDI_TRAYNOR",
+	"VOX_DEFEATED_GDI_MERCER",
+	"VOX_DEFEATED_GDI_NOVAK",
+	"VOX_DEFEATED_GDI_SUNDIATA",
+	"VOX_DEFEATED_GDI_REYES",
+	"VOX_DEFEATED_GDI_HALVORSEN",
+	"VOX_DEFEATED_NOD_MALACHI",
+	"VOX_DEFEATED_NOD_VESPER",
+	"VOX_DEFEATED_NOD_DRAKOV",
+	"VOX_DEFEATED_NOD_GIDEON",
+	"VOX_DEFEATED_NOD_KAEL",
+	"VOX_DEFEATED_NOD_MOROS",
+	"VOX_COMPUTER_WAS_DEFEATED",
 };
 static_assert(sizeof(ExtendedNames) / sizeof(ExtendedNames[0]) == VOX_COUNT - VOX_EXTENDED_FIRST, "ExtendedNames must match the extended VoxType ids");
 
@@ -1154,6 +1181,32 @@ void Speech_Clear_Match(void)
 	ResignedHouses.clear();
 }
 
+
+/// <summary>
+/// Fetches the line announced when another house is defeated (speechdefeat.h): a computer is
+/// named by its commander when the mounted voice has that recording.
+/// </summary>
+VoxType Speech_Defeat_Line(HouseClass const * house)
+{
+	if (house == NULL) {
+		return(VOX_PLAYER_WAS_DEFEATED);
+	}
+	bool const human = house->Is_Human_Player();
+	bool const resigned = Speech_Has_Resigned(house);
+	VoxType const voice = SpeechDefeatLogic::Defeat_Line(human, resigned, (char const *)house->IniName, Options.IsExtendedAnnouncer,
+		Is_Restored_Voice_Ready(VOX_PLAYER_HAS_RESIGNED), [](VoxType line) { return(Is_Extended_Voice_Present(line)); });
+	if (MissionTrace::Is_On()) {
+		char path[MAX_PATH];
+		char const * file = Loose_Speech_Path(voice, path, sizeof(path));
+		if (file == NULL) {
+			file = Neutral_Speech_Path(voice, path, sizeof(path));
+		}
+		MissionTrace::Log("defeat line for \"%s\" (%s%s): %s %s", (char const *)house->IniName, human ? "human" : "computer",
+			resigned ? ", resigned" : "", Speech[voice], file != NULL ? file : "(speech archive)");
+	}
+	return(voice);
+}
+
 #ifdef _DEBUG
 /***********************************************************************************************
  * Speech_Name -- Fetches the name for the voice specified.                                    *
@@ -1284,7 +1337,7 @@ void Speak(VoxType voice, bool now)
 	// With the volume at zero or no audio device the line cannot play, but its caption still shows.
 	if (!Debug_Quiet && (SpeechVolume <= 0 || !Audio_Available())) {
 		if (AccessOptions.AnnouncerCaptions && voice != VOX_NONE && Is_Speech_Allowed(voice) && Is_Speech_File_Present(voice)) {
-			if (Is_Extended(voice)) {
+			if (Is_Extended(voice) && !SpeechDefeatLogic::Is_Defeat_Line(voice)) {
 				ExtendedRepeat[voice - VOX_EXTENDED_FIRST] = EXTENDED_REPEAT_TICKS;
 			}
 			if (voice == VOX_NEW_CONSTRUCT) {
@@ -1298,7 +1351,7 @@ void Speak(VoxType voice, bool now)
 	if (!Debug_Quiet && SpeechVolume > 0 && Audio_Available() && voice != VOX_NONE && Is_Speech_Allowed(voice)) {
 		bool const was_idle = SpeakQueueState.Empty() && CurrentVoice == VOX_NONE && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]);
 		if (SpeakQueueState.Push(voice, CurrentVoice)) {
-			if (Is_Extended(voice)) {
+			if (Is_Extended(voice) && !SpeechDefeatLogic::Is_Defeat_Line(voice)) {
 				ExtendedRepeat[voice - VOX_EXTENDED_FIRST] = EXTENDED_REPEAT_TICKS;
 			}
 			if (voice == VOX_NEW_CONSTRUCT) {

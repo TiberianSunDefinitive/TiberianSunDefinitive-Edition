@@ -126,6 +126,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	MZone(MZONE_NORMAL),
 	ThreatRange(0),
 	MaxPassengers(0),
+	Size(1),
+	SizeLimit(1),
+	IsVehicleTransport(false),
 	SightRange(0),
 	Cost(0),
 	Level(255),
@@ -252,6 +255,10 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	LeaveTransportSound(VOC_NONE),
 	IsSpawned(false),
 	CanShakeScreen(true),
+	BurrowTravelSpeed(-1),
+	BurrowSpeedModifier(-1.0),
+	VeteranSight(-1),
+	EliteSight(-1),
 	ShakeScreenMinX(DestructionShake::DEFAULT_MIN_X),
 	ShakeScreenMaxX(DestructionShake::DEFAULT_MAX_X),
 	ShakeScreenMinY(DestructionShake::DEFAULT_MIN_Y),
@@ -611,6 +618,10 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		VoiceAttack = ini.Get_VocType_List(ini, IniName, "VoiceAttack", VoiceAttack);
 		VoiceDie = ini.Get_VocType_List(ini, IniName, "VoiceDie", VoiceDie);
 		VoiceFeedback = ini.Get_VocType_List(ini, IniName, "VoiceFeedback", VoiceFeedback);
+		VoiceCapture = ini.Get_VocType_List(ini, IniName, "VoiceCapture", VoiceCapture);
+		VoiceEnter = ini.Get_VocType_List(ini, IniName, "VoiceEnter", VoiceEnter);
+		VoiceDeploy = ini.Get_VocType_List(ini, IniName, "VoiceDeploy", VoiceDeploy);
+		VoiceHarvest = ini.Get_VocType_List(ini, IniName, "VoiceHarvest", VoiceHarvest);
 		AuxSound1 = ini.Get_VocType(Name(), "AuxSound1", AuxSound1);
 		AuxSound2 = ini.Get_VocType(Name(), "AuxSound2", AuxSound2);
 		IsCloakStop = ini.Get_Bool(Name(), "CloakStop", IsCloakStop);
@@ -641,6 +652,13 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		if (maxspeed != -1) {
 			MaxSpeed = MPHType(_Scale_To_256(maxspeed));
 		}
+		int burrow = ini.Get_Int(Name(), "BurrowSpeed", -1);
+		if (burrow != -1) {
+			BurrowTravelSpeed = _Scale_To_256(burrow);
+		}
+		BurrowSpeedModifier = ini.Get_Float(Name(), "BurrowSpeedModifier", BurrowSpeedModifier);
+		VeteranSight = ini.Get_Int(Name(), "VeteranSight", VeteranSight);
+		EliteSight = ini.Get_Int(Name(), "EliteSight", EliteSight);
 		Cost = ini.Get_Int(Name(), "Cost", Cost);
 		if (strcmp(Name(), "GAFSDF") == 0 || strcmp(Name(), "GAWALL") == 0 || strcmp(Name(), "NAWALL") == 0) {
 			Cost = 250;
@@ -658,6 +676,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		IsNoAutoFire = ini.Get_Bool(Name(), "NoAutoFire", IsNoAutoFire);
 		ROT = ini.Get_Int(Name(), "ROT", ROT);
 		MaxPassengers = ini.Get_Int(Name(), "Passengers", MaxPassengers);
+		Size = ini.Get_Int(Name(), "Size", Size);
+		SizeLimit = ini.Get_Int(Name(), "SizeLimit", SizeLimit);
+		IsVehicleTransport = ini.Get_Bool(Name(), "IsVehicleTransport", IsVehicleTransport);
 		FireAngle = ini.Get_Int(Name(), "FireAngle", FireAngle);
 		DeployTime = ini.Get_Float(Name(), "DeployTime", DeployTime);
 		IsDisableable = ini.Get_Bool(Name(), "Disableable", IsDisableable);
@@ -1257,6 +1278,27 @@ void TechnoTypeClass::Serialize(SaveStreamClass & stream)
 		ShakeScreenMinY = DestructionShake::DEFAULT_MIN_Y;
 		ShakeScreenMaxY = DestructionShake::DEFAULT_MAX_Y;
 	}
+	if (stream.Version() >= SaveStamps::Issue_Keys) {
+		stream.Serialize(VoiceCapture);
+		stream.Serialize(VoiceEnter);
+		stream.Serialize(VoiceDeploy);
+		stream.Serialize(VoiceHarvest);
+		stream.Serialize(BurrowTravelSpeed);
+		stream.Serialize(BurrowSpeedModifier);
+	}
+	if (stream.Version() >= SaveStamps::Parity3_Keys) {
+		stream.Serialize(VeteranSight);
+		stream.Serialize(EliteSight);
+	}
+	if (stream.Version() >= SaveStamps::Passenger_Size) {
+		stream.Serialize(Size);
+		stream.Serialize(SizeLimit);
+		stream.Serialize(IsVehicleTransport);
+	} else if (stream.Is_Loading()) {
+		Size = 1;
+		SizeLimit = 1;
+		IsVehicleTransport = false;
+	}
 }
 
 
@@ -1290,6 +1332,14 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(PitchSpeed);
 	crc(FlightLevel);
 	crc(BuildLimit);
+	if (BurrowTravelSpeed > 0 || BurrowSpeedModifier > 0.0) {
+		crc(BurrowTravelSpeed);
+		crc(BurrowSpeedModifier);
+	}
+	if (VeteranSight > 0 || EliteSight > 0) {
+		crc(VeteranSight);
+		crc(EliteSight);
+	}
 	crc(Category);
 	crc(DeployTime);
 	crc(FireAngle);
@@ -1304,6 +1354,9 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(ThreatRange);
 	crc(MaxDebris);
 	crc(MaxPassengers);
+	crc(Size);
+	crc(SizeLimit);
+	crc(IsVehicleTransport);
 	crc(SightRange);
 	crc(Cost);
 	crc(Level);

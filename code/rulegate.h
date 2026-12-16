@@ -131,6 +131,9 @@ namespace RuleGate
 	// Delay countdown keeps running; the original restarts it. Rule->EnableTriggerKeepsTimer switches it off.
 	inline bool Enable_Trigger_Keeps_Timer(void) { return(Rulesets::Is_Definitive()); }
 
+	// A person's repair waits for money instead of stopping. Rule->PauseRepairs switches it off.
+	inline bool Pause_Repairs(void) { return(Rulesets::Is_Definitive()); }
+
 	// A structure with a charging weapon (Charges=yes) keeps charging and firing while its house is short
 	// of power; the original needs full power for it. A Powered=yes structure that draws power is still
 	// out of service in a shortage by the operational test. Rule->ChargeThroughLowPower switches it off.
@@ -203,6 +206,13 @@ namespace RuleGate
 	// to a ramp (MapClass::Cliff_Leap_Shortcut), and loses CliffLeapDamage= percent of its strength on
 	// landing (never the last point). The original has no leaps.
 	inline bool Cliff_Leap_Rules(void) { return(Rulesets::Is_Definitive()); }
+
+	// A soldier whose type names a MineType= lays land mines by deploying, and refills them in a barracks.
+	inline bool Infantry_Mines(void) { return(Rulesets::Is_Definitive()); }
+
+	// A cyborg that has lost its legs gets them back, and its full strength, by walking into a Nod barracks;
+	// in the original it crawls for the rest of its life.
+	inline bool Cyborg_Refit(void) { return(Rulesets::Is_Definitive()); }
 
 	// An aircraft ordered onto water hovers over it for a while and then flies home instead of landing on
 	// it (AircraftClass, hoverhold.h). The original lands it on the water when the order is repeated.

@@ -540,4 +540,76 @@ namespace HordeWave
 	{
 		return(field_clear ? std::min(due, now + cleared_ms) : due);
 	}
+
+	/// The mode's clock: game time in ms after frames game frames at ticks_per_second, whatever the game speed.
+	inline long long Game_Ms(long long frames, int ticks_per_second)
+	{
+		return(ticks_per_second > 0 ? frames * 1000 / ticks_per_second : 0);
+	}
+
+	/// A time moved by delta ms between game time and the modes' clock (saves); the idle mark -1 stays.
+	inline long long Shift_Mark(long long mark, long long delta)
+	{
+		return(mark == -1 ? mark : mark + delta);
+	}
+
+	/// Chebyshev cells between two cells: the leash and the chase log measure in it.
+	inline int Cells_Apart(int x1, int y1, int x2, int y2)
+	{
+		int const dx = x1 > x2 ? x1 - x2 : x2 - x1;
+		int const dy = y1 > y2 ? y1 - y2 : y2 - y1;
+		return(dx > dy ? dx : dy);
+	}
+
+	/// With more than one defending house a horde unit keeps a target beyond its leash only while
+	/// that target shoots at it; with one house it keeps any (the mode as before).
+	inline bool Keeps_Target(bool leashed, int cells, int leash, bool shoots_back)
+	{
+		return(!leashed || cells <= leash || shoots_back);
+	}
+
+	/// A leashed horde unit in range of its target: whether its stuck clock starts again, that is
+	/// when the target is another one than at the last sample or weaker than it was then. The same
+	/// target no weaker (repairs keep up) is no progress, and the stuck clock runs on.
+	inline bool Hold_Renews(int held_id, int held_strength, int id, int strength)
+	{
+		return(id != held_id || strength < held_strength);
+	}
+
+	/// What becomes of a leashed medic, or an engineer, that stands still while its group may fight on.
+	enum GroupKeepType {
+		GROUP_KEEPS_NOT,	// The stuck rule as it is.
+		GROUP_KEEPS_THERE,	// As far as it goes: neither sent on nor removed.
+		GROUP_KEEPS_SHORT	// Held up on its march: sent on once, not removed.
+	};
+
+	/// fights: an armed soldier of its group lives. takes: it is an engineer with a structure to
+	/// take. there: it stands by the structure it marches on.
+	inline GroupKeepType Group_Keeps(bool fights, bool takes, bool there)
+	{
+		if (!fights || takes) return(GROUP_KEEPS_NOT);
+		return(there ? GROUP_KEEPS_THERE : GROUP_KEEPS_SHORT);
+	}
+
+	/// Whether its stuck clock starts again in this pass, so that the time to its removal runs
+	/// from the end of the group's last armed soldier.
+	inline bool Group_Restarts(GroupKeepType keeps, int strikes)
+	{
+		return(keeps == GROUP_KEEPS_THERE || (keeps == GROUP_KEEPS_SHORT && strikes > 0));
+	}
+
+	/// A structure a leashed horde engineer or unarmed soldier may go for.
+	struct GoalType {
+		int Rank = 0;				// How good a kind of structure it is for the soldier.
+		bool Held = false;			// The one it went for before.
+		long long Distance = 0;		// From the soldier.
+	};
+
+	/// Whether goal beats best: the better kind first, then the one held, then the nearer.
+	inline bool Better_Goal(GoalType const & goal, GoalType const & best)
+	{
+		if (goal.Rank != best.Rank) return(goal.Rank > best.Rank);
+		if (goal.Held != best.Held) return(goal.Held);
+		return(goal.Distance < best.Distance);
+	}
 }

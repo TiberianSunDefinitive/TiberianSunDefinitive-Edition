@@ -963,6 +963,31 @@ void CombatFX::Blast(Coord const & coord, int damage, WarheadTypeClass const * w
 }
 
 
+void CombatFX::Crash(Coord const & coord, float heading, float power)
+{
+	if (!Fx_Enabled()) return;
+	if (!Fx_On_Screen(coord) || !Fx_Cell_Visible(coord)) return;
+
+	float const ground = static_cast<float>(Map.Get_Height_GL(coord));
+	int const count = static_cast<int>(14.0f * power);
+	for (int i = 0; i < count; i++) {
+		float const ang = -heading + Fx_Rand_Float(-0.8f, 0.8f);
+		float const speed = Fx_Rand_Float(16.0f, 42.0f) * power;
+		FxParticle & p = Fx_Alloc(FX_SPARK, static_cast<float>(coord.X) + std::cos(ang) * 30.0f,
+			static_cast<float>(coord.Y) + std::sin(ang) * 30.0f, ground + 8.0f);
+		p.VX = std::cos(ang) * speed;
+		p.VY = std::sin(ang) * speed;
+		p.VZ = Fx_Rand_Float(8.0f, 20.0f);
+		p.Gravity = -1.8f;
+		p.Drag = 0.93f;
+		p.Floor = ground;
+		p.Life = static_cast<int16_t>(8 + Fx_Rand_Int(0, 5));
+		int const tone = Fx_Rand_Int(-25, 10);
+		Fx_Color(p, 255, 190 + tone, 96 + tone, 230);
+	}
+}
+
+
 void CombatFX::Render(Surface & composite, Rect const & tactical_rect)
 {
 	/*

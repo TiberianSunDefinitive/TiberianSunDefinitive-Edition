@@ -564,8 +564,8 @@ void SidebarClass::Flash_Tab(int tab)
 /// Rebuilds the active tab's combined item list if either strip's contents or the active tab
 /// changed since it was last built, then keeps the strips scrolled within it.
 /// Ordinary items are listed in role order (sidebarorder.h); specials follow them. An other-side
-/// type whose own-side counterpart is also listed is left out unless it is in production or the
-/// house still needs one as a prerequisite.
+/// type whose own-side counterpart is also listed is left out unless it is in production or
+/// Sidebar_Counterpart_May_Hide keeps it (factories, prerequisites, Unholy Alliance).
 /// </summary>
 void SidebarClass::Refresh_Tab_List(void)
 {
@@ -583,10 +583,10 @@ void SidebarClass::Refresh_Tab_List(void)
 		if (build.BuildableType == RTTI_SPECIAL || PlayerPtr == NULL) return(false);
 		TechnoTypeClass const * tech = Fetch_Techno_Type(build.BuildableType, build.BuildableID);
 		char const * own = Sidebar_Own_Counterpart(tech, PlayerPtr);
-		return(own != nullptr && listed(own) && !Sidebar_Counterpart_Needed(tech, PlayerPtr) && PlayerPtr->Factory_Producing_This(tech) == NULL);
+		return(own != nullptr && listed(own) && Sidebar_Counterpart_May_Hide(tech) && PlayerPtr->Factory_Producing_This(tech) == NULL);
 	};
 
-	// The hidden set changes with production and with what the house owns, not only with the strips.
+	// The hidden set changes with production, not only with the strips.
 	unsigned signature = 2166136261u;
 	for (int c = 0; c < COLUMNS; c++) {
 		for (int i = 0; i < Column[c].BuildableCount; i++) {
@@ -3157,8 +3157,9 @@ unsigned SidebarClass::StripClass::SelectClass::Item_Action(RTTIType otype, int 
 						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SPECIAL_PLACE, PlayerPtr->SuperWeapon[spc]->Class->HeapID, Cell(0, 0)));
 					} else {
 						Map.IsTargettingMode = spc;
+						Map.AimGuard.Pick(GetTickCount());	// A pick made with a key clears this again (hud.cpp).
 						Unselect_All();
-						Speak(VOX_SELECT_TARGET);
+						Speak(VOX_SELECT_TARGET, true);	// At once: the usual second of delay outlasts a quick shot.
 						DebugString("Super weapon %s armed for targeting\n", PlayerPtr->SuperWeapon[spc]->Class->Name());
 					}
 				} else {

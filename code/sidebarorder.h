@@ -29,8 +29,7 @@ BuildOrder::Key Sidebar_Order_Key(TechnoTypeClass const * type);
 // The house's own-side member of the type's counterpart pair, or nullptr when the type shows as it is.
 char const * Sidebar_Own_Counterpart(TechnoTypeClass const * type, HouseClass const * house);
 
-// True while hiding the type would lock the house out of something: a building it owns none of that
-// a buildable type names as a prerequisite.
-bool Sidebar_Counterpart_Needed(TechnoTypeClass const * type, HouseClass const * house);
+// Whether the type may be left off the list for its own-side counterpart (BuildOrder::May_Hide).
+bool Sidebar_Counterpart_May_Hide(TechnoTypeClass const * type);
 
 std::vector<BuildOrder::Pair> const & Sidebar_Counterparts(void);

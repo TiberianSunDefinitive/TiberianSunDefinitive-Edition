@@ -73,6 +73,9 @@ namespace AIDefend
 	/// the minimum once in this match.
 	bool Attacks_Locked(HouseClass const * house);
 
+	/// Is an incident of the house open (its base under attack)? aifair-3602: no force leaves for a veinhole then.
+	bool Incident_Open(HouseClass const * house);
+
 	/// Is the unit out in a base-defence group or a harvester escort (King of the Hill keeps such units apart)?
 	bool Is_Defending(FootClass const * foot);
 }

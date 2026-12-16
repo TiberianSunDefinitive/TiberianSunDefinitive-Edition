@@ -32,6 +32,7 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "session.h"
+#include "startdelivery.h"
 #include "techno.h"
 #include "techtype.h"
 #include "unit.h"
@@ -302,7 +303,7 @@ namespace
 		// The ground the match started on: the movement zone most starting units stand on, lowest number on a tie.
 		std::map<int, int> counts;
 		For_Each_Techno([&](TechnoClass * object) {
-			if (object->IsInLimbo || object->Strength <= 0 || !Takes_Part(object->House)) return;
+			if (object->IsInLimbo || object->Strength <= 0 || !Takes_Part(object->House) || StartDelivery::Is_Carrier(object)) return;
 			int const zone = Cell_Zone_Of(object->Center_Coord().As_Cell());
 			if (zone >= 0) counts[zone]++;
 		});
@@ -375,7 +376,7 @@ namespace
 		int const kill_frames = Kill_Frames(c, Zone);
 		int const recovery = Recovery_Frames(c, Zone);
 		For_Each_Techno([&](TechnoClass * object) {
-			if (object->IsInLimbo || object->Strength <= 0 || !Takes_Part(object->House)) return;
+			if (object->IsInLimbo || object->Strength <= 0 || !Takes_Part(object->House) || StartDelivery::Is_Carrier(object)) return;
 			Item item;
 			item.Object = object;
 			item.Key = Key_Of(object);

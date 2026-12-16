@@ -397,6 +397,50 @@ int main(void)
 	Check(Next_Level_Ms(90000, 30000, 10000, false) == 90000 && Next_Level_Ms(90000, 30000, 10000, true) == 40000
 		&& Next_Level_Ms(35000, 30000, 10000, true) == 35000, "Next_Level_Ms brings the level forward only on a clear field");
 
+	// Game time: 15 frames a second, whatever the game speed.
+	Check(Game_Ms(0, 15) == 0 && Game_Ms(300, 15) == 20000 && Game_Ms(1, 15) == 66 && Game_Ms(2, 15) == 133
+		&& Game_Ms(15 * 3600, 15) == 3600000LL, "Game_Ms counts frames at 15 a second");
+	Check(Game_Ms(300, 15) + 20000 == Game_Ms(600, 15), "a 20 s level is 300 frames at every speed");
+	Check(Shift_Mark(-1, 5000) == -1 && Shift_Mark(-1, -5000) == -1 && Shift_Mark(40000, -25000) == 15000
+		&& Shift_Mark(Shift_Mark(40000, -25000), 25000) == 40000 && Shift_Mark(0, -7) == -7, "Shift_Mark keeps the idle mark and round-trips");
+	Check(Cells_Apart(10, 10, 13, 4) == 6 && Cells_Apart(5, 5, 5, 5) == 0 && Cells_Apart(0, 9, 9, 0) == 9, "Cells_Apart is the larger axis");
+	Check(Keeps_Target(false, 80, 10, false) && Keeps_Target(true, 10, 10, false) && !Keeps_Target(true, 11, 10, false)
+		&& Keeps_Target(true, 80, 10, true), "the leash drops a far target only with two or more defenders, unless it shoots back");
+	Check(Hold_Renews(0, 0, 77, 900) && Hold_Renews(77, 900, 78, 900) && Hold_Renews(77, 900, 77, 899)
+		&& !Hold_Renews(77, 900, 77, 900) && !Hold_Renews(77, 880, 77, 900),
+		"a held target restarts the stuck clock only when it is another or weaker than at the sample (repairs do not)");
+	GoalType const near_one{2, false, 25};
+	GoalType const far_one{2, false, 4900};
+	GoalType const far_held{2, true, 4900};
+	GoalType const near_no_use{0, true, 4};
+	Check(Better_Goal(near_one, far_one) && !Better_Goal(far_one, near_one) && !Better_Goal(near_one, near_one), "an engineer or medic goes for the nearest structure");
+	Check(Better_Goal(far_held, near_one) && !Better_Goal(near_one, far_held), "it keeps the one it went for");
+	Check(Better_Goal(far_one, near_no_use) && !Better_Goal(near_no_use, far_one), "a structure it can take beats a nearer or held one it cannot");
+
+	// Once a second, as Track_AI: a medic that stands from second 0 with nobody to treat, StuckSeconds 40,
+	// and its group's last armed soldier alive until group_end. Returns the second it is removed.
+	auto medic_removed = [](int group_end, bool takes, bool there, bool reaches) {
+		int strikes = 0;
+		int sample = 0;
+		for (int now = 1; now <= 1000; now++) {
+			GroupKeepType const keeps = Group_Keeps(now < group_end, takes, there);
+			if (Group_Restarts(keeps, strikes)) {
+				sample = now;
+				if (keeps == GROUP_KEEPS_THERE) strikes = 0;
+			} else if (now - sample >= 40) {
+				if (Stuck_Step(strikes, reaches, false) == STUCK_REMOVE && keeps == GROUP_KEEPS_NOT) return(now);
+				strikes = 1;
+				sample = now;
+			}
+		}
+		return(-1);
+	};
+	Check(medic_removed(0, false, true, true) == 80, "an idle medic with no armed soldier left in its group is removed after twice StuckSeconds");
+	Check(medic_removed(500, false, true, true) == 579, "an idle medic outlives that beside its group, and the same time runs from the last armed soldier's end");
+	Check(medic_removed(500, false, false, true) == 539 && medic_removed(500, false, false, false) == 539,
+		"a medic held up on its march, already sent on once, has StuckSeconds left from then");
+	Check(medic_removed(500, true, true, true) == 80, "an engineer with a structure to take keeps the stuck rule");
+
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

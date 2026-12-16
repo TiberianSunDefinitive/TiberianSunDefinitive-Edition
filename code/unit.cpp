@@ -114,8 +114,10 @@
 #include "achievements.h"
 #include "aifix.h"
 #include "aiknowctl.h"	// know-2430
+#include "aiopportunity.h"
 #include "airclear.h"
 #include "rulegate.h"
+#include "aibasectl.h"
 #include "aircraft.h"
 #include "airctype.h"
 #include "anim.h"
@@ -148,6 +150,7 @@
 #include "houstype.h"
 #include "hoverfx.h"
 #include "idleanim.h"
+#include "leapfx.h"
 #include "ilocos.h"
 #include "incdec.h"
 #include "infantry.h"
@@ -160,9 +163,11 @@
 #include "lightcon.h"
 #include "mixfile.h"
 #include "mono.h"
+#include "narrowhigh.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "partsys.h"
+#include "passengersize.h"
 #include "revent.h"
 #include "reversemove.h"
 #include "rules.h"
@@ -1333,7 +1338,8 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 		*/
 		case RADIO_CAN_LOAD:
 			if (Class->Max_Passengers() == 0 || from == NULL || !House->Is_Ally(from)) return(RADIO_STATIC);
-			if (Cargo.How_Many() < Class->Max_Passengers()) {
+			if (from->RTTI == RTTI_UNIT && !Class->IsVehicleTransport) return(RADIO_STATIC);
+			if (Can_Fit_Passenger(from)) {
 				Cell cell = PositionCell;
 				CellClass * cellptr = &Map[cell];
 				if (!cellptr->Is_Tile_With_Water() && !cellptr->Is_Tile_Shore()) {
@@ -1369,7 +1375,7 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 		**	entered the transport.
 		*/
 		case RADIO_IM_IN:
-			if (Cargo.How_Many() == Class->Max_Passengers()) {
+			if (PassengerSize::Hold_Full(Cargo.Total_Size(), Class->Max_Passengers())) {
 				APC_Close_Door();
 			}
 			Update_Gunner_Weapon();
@@ -1400,7 +1406,7 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 				/*
 				**	Can't ever load up so tell the passenger to bug off.
 				*/
-				if (Cargo.How_Many() >= Class->Max_Passengers()) {
+				if (!Has_Docking_Room(from)) {
 					return(RADIO_NEGATIVE);
 				}
 
@@ -1419,7 +1425,7 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 				}
 			}
 
-			if (Class->Max_Passengers() > 0 && Cargo.How_Many() < Class->Max_Passengers()) {
+			if (Class->Max_Passengers() > 0 && Has_Docking_Room(from)) {
 				BASECLASS::Receive_Message(from, message, param);
 
 				if (!Locomotion->Is_Moving() && !IsRotating && !IsTethered) {
@@ -1659,8 +1665,40 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 				**	Only infantry can run from a destroyed vehicle. Even then, it is not a sure
 				**	thing.
 				*/
-				if (object->Is_Infantry() && !forced && !IsToExplode && object->Can_Enter_Cell(&Map[Get_Coord()]) == MOVE_OK && object->Unlimbo(PositionCoord, DIR_N)) {
+				bool escaped;
+				if (Class->IsVehicleTransport) {
+
+					// A transport that carries vehicles lets any passenger out. One that already
+					// escaped is driving off the cell, and that does not stop the next. They come
+					// out on the ground the transport stood on, facing its way.
+					Coord coord = PositionCoord;
+					if (!IsOnBridge) {
+						coord.Z = Get_Cell_Ptr()->Center_Coord().Z;
+					}
+
+					MoveType const move = (!forced && !IsToExplode) ? object->Can_Enter_Cell(&Map[Get_Coord()]) : MOVE_NO;
+					escaped = (move == MOVE_OK || move == MOVE_MOVING_BLOCK) && object->Unlimbo(coord, PrimaryFacing.Current().As_Dir256());
+				} else {
+					escaped = object->Is_Infantry() && !forced && !IsToExplode && object->Can_Enter_Cell(&Map[Get_Coord()]) == MOVE_OK && object->Unlimbo(PositionCoord, DIR_N);
+				}
+
+				if (escaped) {
 					object->Scatter(COORD_NONE, true);
+					if (Class->IsVehicleTransport) {
+
+						// The mark of a delivery's passenger is otherwise only taken off by unloading,
+						// and an object carrying it counts as disabled.
+						object->IsInTransport = false;
+
+						// A computer's passenger is not left standing where it got out.
+						if (!House->Is_Human_Player()) {
+							if (Team != NULL) {
+								Team->Add(object);
+							} else {
+								object->Assign_Mission(MISSION_HUNT);
+							}
+						}
+					}
 					if (select) object->Select();
 				} else {
 					object->Record_The_Kill(source);
@@ -2249,6 +2287,8 @@ bool UnitClass::Try_To_Deploy(void)
 					}
 
 					building->Assign_Target(TarCom);
+					// Deployed to carry out an attack order: the order goes with it.
+					building->IsTargetOrdered = Session.Type != GAME_NORMAL && House->Is_Human_Player() && AttackOrderFrame >= 0 && building->TarCom != NULL;
 
 					/*
 					**	Always reveal the construction yard to the player that owned the
@@ -2428,13 +2468,36 @@ void UnitClass::Per_Cell_Process(PCPType why)
 		**	Unit entering a transport vehicle will break radio contact
 		**	and attach itself to the transporter.
 		*/
-		if (Mission == MISSION_ENTER && techno && PositionCell == techno->PositionCell && techno == NavCom) {
+		// A transport that carries vehicles is known by the radio contact alone, since this
+		// vehicle's NavCom can be gone by the time it arrives. It must be on the map and on
+		// this level of the cell; the ground under the deck it stands on is not an arrival.
+		// Any other transport keeps the NavCom test it always had.
+		bool const vehicle_hold = techno != NULL && techno->Carries_Vehicles() && techno->TClass->Max_Passengers() > 0 &&
+			!techno->IsInLimbo && IsOnBridge == techno->IsOnBridge;
+
+		if (Mission == MISSION_ENTER && techno && PositionCell == techno->PositionCell &&
+			(vehicle_hold || (techno == NavCom && !techno->Carries_Vehicles()))) {
 			BASECLASS::Per_Cell_Process(PCP_END);
-			if (Transmit_Message(RADIO_IM_IN) == RADIO_ATTACH) {
+
+			// RADIO_IM_IN is answered with RADIO_ATTACH even by a full transport, so the room
+			// in a hold that carries vehicles is checked here as well.
+			if ((!vehicle_hold || techno->Can_Fit_Passenger(this)) && Transmit_Message(RADIO_IM_IN) == RADIO_ATTACH) {
 				Limbo();
+
+				// Unloading never places a passenger on a bridge, and one still flagged as on a
+				// bridge is destroyed when it walks or drives into its next cell. Cleared once it is
+				// off the map, which takes it off the deck by this flag.
+				IsOnBridge = false;
 				techno->Cargo.Attach(this);
 				TechnoClass::Play_Transport_Sound(techno, true);
 				Hidden();
+			} else if (vehicle_hold) {
+
+				// The hold filled up on the way here, so drive off the transport's cell.
+				Transmit_Message(RADIO_OVER_OUT, techno);
+				Assign_Destination(NULL);
+				Assign_Mission(MISSION_GUARD);
+				Scatter(COORD_NONE, true, true);
 			}
 			BEnd(BENCH_PCP);
 			return;
@@ -2499,7 +2562,10 @@ void UnitClass::Per_Cell_Process(PCPType why)
 							}
 						} else {
 							BuildingClass * building = dynamic_cast<BuildingClass *>(contact);
-							if (!House->Is_Human_Player() && building != NULL && building->Class->IsWeaponsFactory) {
+							if (AIOpportunity::On_Vein_Errand(this)) {
+								// Sent at a veinhole while it was coming out: it takes up the attack instead of a post.
+								Assign_Mission(MISSION_ATTACK);
+							} else if (!House->Is_Human_Player() && building != NULL && building->Class->IsWeaponsFactory) {
 								Cell where = House->Where_To_Go(this);
 								if (where != CELL_NONE) {
 									Assign_Mission(MISSION_MOVE);
@@ -2988,7 +3054,8 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	VoxelFacing::Scope smooth_facing(this);
 
 	// Idle animation (idleanim.h), render-only: the slide moves body and shadow, the lift only the body.
-	IdleAnim::DrawPose const idle = IdleAnim::Pose_For(*this);
+	IdleAnim::DrawPose idle = IdleAnim::Pose_For(*this);
+	LeapFX::Pose(*this, idle);
 	xdrawpoint += Point2D(idle.SlideX, idle.SlideY);
 	DirType const turret_dir(SecondaryFacing.Current().As_Int() + idle.TurretFacing);
 
@@ -3472,7 +3539,20 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 
 	bool const smooth_walk = Options.SmoothStructureAnims && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999 && Class->WalkFrames > 1;
-	if (Locomotion->Is_Moving()) {
+	int const leap_frame = LeapFX::Sprite_Walk_Frame(*this, Class->WalkFrames);
+	if (leap_frame != -1) {
+		// A leaper pushes off with its legs out and gathers them to land (leapfx.h).
+		if (smooth_walk) {
+			Walker_Draw_Frame(*this, false, 0);
+		}
+		if (leap_frame >= 0) {
+			shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames + leap_frame;
+		} else if (Class->StandingFrames == 0) {
+			shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames;
+		} else {
+			shapenum = Class->StartStandFrame + shapenum * Class->StandingFrames;
+		}
+	} else if (Locomotion->Is_Moving()) {
 		int walk = ReverseMove::Walk_Frame(TotalFramesWalked, Class->WalkFrames);
 		if (smooth_walk) {
 			walk = Walker_Draw_Frame(*this, true, walk);
@@ -3656,9 +3736,9 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				(cptr->IsUnderBridge &&
 					(cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_N).IsUnderBridge ||
 					!cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_W).IsUnderBridge))) {
-			brightness = Map[cell].Display_Tile_Brightness() + (4 * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
+			brightness = Map[cell].Display_Object_Brightness() + (4 * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
 		} else {
-			brightness = Map[cell].Display_Tile_Brightness() + (Map[cell].IsOvershadowed ? -500 : 0);
+			brightness = Map[cell].Display_Object_Brightness() + (Map[cell].IsOvershadowed ? (int)(-500.0f * LeapFX::Ground_Shade(*this)) : 0);
 		}
 		brightness += Rule->ExtraUnitLight;
 
@@ -3863,6 +3943,31 @@ bool UnitClass::Is_Actively_Working(void) const
 static bool Harvester_Storage_Full(UnitClass const * unit);
 
 
+/// <summary>
+/// Sends the allied units at rest around this transport out of the cells its passengers need.
+/// </summary>
+void UnitClass::Clear_Unload_Cells(void)
+{
+	for (FacingType face = FACING_N; face < FACING_COUNT; face++) {
+		Cell const cell = Adjacent_Cell(PositionCell, face);
+		if (!Map.In_Local_Radar(cell)) {
+			continue;
+		}
+		ObjectClass * next = NULL;
+		for (ObjectClass * object = Map[cell].Cell_Occupier(); object != NULL; object = next) {
+			next = object->Next;
+			if (!object->Is_Foot()) {
+				continue;
+			}
+			FootClass * foot = (FootClass *)object;
+			if (foot->House->Is_Ally(House) && !foot->IsALoaner && foot->NavCom == NULL && !foot->IsTethered) {
+				foot->Scatter(PositionCoord, true);
+			}
+		}
+	}
+}
+
+
 /***********************************************************************************************
  * UnitClass::Mission_Unload -- Handles unloading cargo.                                       *
  *                                                                                             *
@@ -3908,6 +4013,11 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					if (CommandeeredFrom != HOUSE_NONE && Cargo.How_Many() == 0) {
 						Release_Commandeer();
 					}
+					// Its own side moves aside and it tries again; Support_Loaner_AI withdraws it if nobody can ever get out.
+					if (Cargo.How_Many() && SuperClass::Is_Support_Loaner(this)) {
+						Clear_Unload_Cells();
+						return(TICKS_PER_SECOND);
+					}
 					Assign_Mission(MISSION_GUARD);
 				}
 				break;
@@ -3925,7 +4035,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 
 					if (passenger != NULL) {
 						/// The 8 grid wrap is deferred until each facing is tested.
-						FacingType toface = (FacingType)(DirType((DirType(DIR_S)-DirType(DIR_STEP_256)).As_Int()) + PrimaryFacing.Current()).Round_To_8();
+						FacingType toface = (FacingType)(DirType((DirType(DIR_S)-DirType(1)).As_Int()) + PrimaryFacing.Current()).Round_To_8();
 						FacingType nextface = toface;
 						bool placed = false;
 						Cell newcell;
@@ -3934,14 +4044,25 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							FacingType newface = Facing_Add(nextface, FACING_0);
 							newcell = Adjacent_Cell(PositionCell, newface);
 
+							if (Map[newcell].IsUnderBridge) {
+								continue;
+							}
 							if (passenger->Can_Enter_Cell(&Map[newcell], newface, Get_Cell_Height()) == MOVE_OK) {
 								ScenarioInit++;
 								Coord coord = newcell.As_Coord();
-								coord = Map.Closest_Free_Spot(coord);
-								if (Map[newcell].IsUnderBridge == false) {
-									placed = passenger->Unlimbo(coord, DirType(newface).As_Dir256());
-									ScenarioInit--;
-									//placed = true;
+
+								// Sub-cell spots are for infantry: a vehicle left on one draws off centre
+								// and cannot dock a repair bay. Only a transport that carries vehicles sets
+								// one down at the centre; any other keeps the spot, and the random draw, it
+								// always had.
+								if (passenger->RTTI == RTTI_INFANTRY || !Class->IsVehicleTransport) {
+									coord = Map.Closest_Free_Spot(coord);
+								} else {
+									coord.Z = Map.Get_Height_GL(coord);
+								}
+								placed = passenger->Unlimbo(coord, DirType(newface).As_Dir256());
+								ScenarioInit--;
+								if (placed) {
 									break;
 								}
 							}
@@ -3965,6 +4086,9 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							if (CommandeeredFrom != HOUSE_NONE && !Cargo.Is_Something_Attached()) {
 								Release_Commandeer();
 							}
+							if (IsALoaner && Class->IsDropship && GameModes::Drop_Unload_Frames() > 0) {
+								return(GameModes::Drop_Unload_Frames());
+							}
 						} else {
 							/*
 							**	If the attached unit could NOT be deployed, then re-attach
@@ -3972,6 +4096,10 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							*/
 							Cargo.Attach(passenger);
 							passenger->Hidden();
+							if (SuperClass::Is_Support_Loaner(this)) {
+								Clear_Unload_Cells();
+								return(TICKS_PER_SECOND);
+							}
 							Status = CLOSING_DOOR;
 						}
 					}
@@ -4478,7 +4606,7 @@ static bool Harvester_Building_Passable(UnitClass const * unit, BuildingClass co
 	if (type->IsGate) {
 		return(building->Is_Gate_Open() || building->House->Is_Ally(unit->House) || unit->Is_Weapon_Equipped());
 	}
-	if (type->IsInvisibleInGame || type->IsLimpetMine) {
+	if (type->IsInvisibleInGame || type->IsLimpetMine || type->IsLandmine) {
 		return(true);
 	}
 	if (type->IsLaserFence) {
@@ -5146,9 +5274,18 @@ static bool Harvester_Heading_To_Tiberium(UnitClass const * unit)
 
 
 /// <summary>
-/// Has the harvester's house nowhere left to put Tiberium? Only a human player's house counts:
-/// a computer in skirmish is paid outright (HouseClass::Harvested), and one in a campaign
-/// unloads as in the original.
+/// Do this house's harvesters wait for storage room? A human player's house does, and so does a
+/// computer held to the same storage rule (AIBaseControl::Bound_By_Storage); a classic computer
+/// in skirmish is paid outright (HouseClass::Harvested), and one in a campaign unloads as in the original.
+/// </summary>
+static bool Harvester_Waits_For(HouseClass const * house)
+{
+	return(house->Is_Human_Player() || AIBaseControl::Bound_By_Storage(house));
+}
+
+
+/// <summary>
+/// Has the harvester's house nowhere left to put Tiberium? Only a house that waits for storage counts.
 /// </summary>
 static bool Harvester_Storage_Full(UnitClass const * unit)
 {
@@ -5156,7 +5293,7 @@ static bool Harvester_Storage_Full(UnitClass const * unit)
 		return(false);
 	}
 	HouseClass * house = unit->House;
-	if (!house->Is_Human_Player()) {
+	if (!Harvester_Waits_For(house)) {
 		return(false);
 	}
 	return(house->Tiberium.Get_Total_Amount() >= house->Capacity);
@@ -5171,7 +5308,7 @@ static bool Harvester_Storage_Short(UnitClass const * unit)
 {
 	if (!Harvester_Storage_Full(unit)) {
 		HouseClass * house = unit->House;
-		return(RuleGate::Harvester_Waits_For_Storage() && unit->Class->IsToHarvest && house->Is_Human_Player() &&
+		return(RuleGate::Harvester_Waits_For_Storage() && unit->Class->IsToHarvest && Harvester_Waits_For(house) &&
 			HarvWait::Room_Short(house->Tiberium.Get_Total_Amount(), house->Capacity, unit->Storage.Get_Total_Amount()));
 	}
 	return(true);
@@ -5855,7 +5992,8 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 			}
 		}
 		if (cellptr->Land_Type() != Class->MovementRestrictedTo && cellptr->Land_Type() != LAND_TUNNEL) {
-			if (cellptr->Overlay < OVERLAY_RAIL_BRIDGE1 || cellptr->Overlay > OVERLAY_RAIL_BRIDGE2 || cell_height == cellptr->Height) {
+			bool const rail_deck = cellptr->Is_Overlay_Rail_Bridge() || (Class->MovementRestrictedTo == LAND_RAILROAD && NarrowHigh::Is_Rail_Deck(*cellptr));
+			if (!rail_deck || cell_height == cellptr->Height) {
 				return(MOVE_NO);
 			}
 		}
@@ -6023,7 +6161,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 					obj = obj->Next;
 					continue;
 				}
-				if (bptr->Class->IsLimpetMine) {
+				if (bptr->Class->IsLimpetMine || bptr->Class->IsLandmine) {
 					obj = obj->Next;
 					continue;
 				}
@@ -6069,9 +6207,12 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 
 			/*
 			**	Special check to allow entry into the sea transport this vehicle
-			**	is trying to enter.
+			**	is trying to enter. A transport that carries vehicles lets in the one it is
+			**	in radio contact with; without contact the vehicle could not board there.
 			*/
-			if (Mission == MISSION_ENTER && obj == NavCom && IsTethered) {
+			if (Mission == MISSION_ENTER && obj == NavCom &&
+				(IsTethered || (obj == Contact_With_Whom() && Contact_With_Whom()->Carries_Vehicles()))) {
+
 				return(MOVE_OK);
 			}
 
@@ -6428,6 +6569,17 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 		} else {
 			action = ACTION_ATTACK_SUPPORT;
 		}
+	}
+
+	/*
+	**	Check to see if it can enter a transporter. Only a transport that carries vehicles
+	**	is asked, so that the cursor over any other object stays as it was.
+	*/
+	if (action != ACTION_NO_ENTER && action != ACTION_ATTACK &&
+		action != ACTION_GREPAIR && action != ACTION_GUARD_AREA &&
+		techno != NULL && techno->Carries_Vehicles()) {
+
+		action = Transport_Enter_Action(object, action);
 	}
 
 	if (action == ACTION_ATTACK) {
@@ -7385,7 +7537,14 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	**	Transport vehicles must tell all passengers that are about to load, that they
 	**	cannot proceed. This is accomplished with a radio message to this effect.
 	*/
-	if (In_Radio_Contact() && Class->Max_Passengers() > 0 && Contact_With_Whom()->Fetch_RTTI() == RTTI_INFANTRY) {
+	TechnoClass * loader = In_Radio_Contact() ? Contact_With_Whom() : NULL;
+
+	// A transport that carries vehicles hangs up on a vehicle too, but never on the object it
+	// is itself heading for: it can be a passenger as well, and cutting contact mid-dock would
+	// restart the docking handshake without end.
+	if (Class->Max_Passengers() > 0 && loader != NULL &&
+		(loader->Fetch_RTTI() == RTTI_INFANTRY || (loader->Fetch_RTTI() == RTTI_UNIT && Class->IsVehicleTransport && loader != target))) {
+
 		Transmit_Message(RADIO_OVER_OUT);
 	}
 
@@ -7449,7 +7608,15 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 				}
 			} else {
 				TechnoClass * techno = Dynamic_Cast<TechnoClass *>(target);
-				if (techno != NULL) {
+				if (techno != NULL && techno->Carries_Vehicles()) {
+
+					// Wait beside a transport that carries vehicles until it answers. A vehicle that
+					// drives onto the transport's cell without radio contact can never board.
+					NearbyObject = techno;
+					ArchiveTarget = NULL;
+					target = NULL;
+
+				} else if (techno != NULL) {
 
 					/*
 					**	Determine if the transport is already in radio contact. If so, then just move

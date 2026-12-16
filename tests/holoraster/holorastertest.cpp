@@ -28,7 +28,7 @@ using HoloRaster::TerritoryType;
 static int const W = 360;
 static int const H = 180;
 
-static int At(std::vector<uint8_t> const & ids, double lat, double lon)
+static int At(std::vector<uint16_t> const & ids, double lat, double lon)
 {
 	int u = (int)std::floor((lon / 360.0 + 0.5) * W);
 	int v = (int)std::floor((lat / 180.0 + 0.5) * H);
@@ -40,14 +40,14 @@ static void Test_Square(void)
 {
 	std::vector<TerritoryType> t(3);
 	t[1].Rings.push_back({10, 20, 10, 30, 20, 30, 20, 20});
-	std::vector<uint8_t> ids = HoloRaster::Build_Ids(t, W, H);
+	std::vector<uint16_t> ids = HoloRaster::Build_Ids(t, W, H);
 	CHECK(At(ids, 15.0, 25.0) == 2);
 	CHECK(At(ids, 10.5, 20.5) == 2);
 	CHECK(At(ids, 19.5, 29.5) == 2);
 	CHECK(At(ids, 9.5, 25.0) == 0);
 	CHECK(At(ids, 15.0, 30.5) == 0);
 	size_t filled = 0;
-	for (uint8_t v : ids) filled += v != 0;
+	for (uint16_t v : ids) filled += v != 0;
 	CHECK(filled == 100);
 	// Row 0 is the south pole.
 	CHECK(ids[(size_t)(90 + 15) * W + 180 + 25] == 2);
@@ -59,7 +59,7 @@ static void Test_Date_Line(void)
 {
 	std::vector<TerritoryType> t(1);
 	t[0].Rings.push_back({60, 170, 60, 185, 65, 185, 65, 170});
-	std::vector<uint8_t> ids = HoloRaster::Build_Ids(t, W, H);
+	std::vector<uint16_t> ids = HoloRaster::Build_Ids(t, W, H);
 	CHECK(At(ids, 62.0, 179.5) == 1);
 	CHECK(At(ids, 62.0, 171.0) == 1);
 	CHECK(At(ids, 62.0, -179.5) == 0);
@@ -74,7 +74,7 @@ static void Test_Holes(void)
 	t[0].Rings.push_back({5, 5, 5, 15, 15, 15, 15, 5});
 	t[0].Rings.push_back({5, 25, 5, 35, 15, 35, 15, 25});
 	t[0].Rings.push_back({8, 28, 8, 32, 12, 32, 12, 28});
-	std::vector<uint8_t> ids = HoloRaster::Build_Ids(t, W, H);
+	std::vector<uint16_t> ids = HoloRaster::Build_Ids(t, W, H);
 	CHECK(At(ids, 2.0, 2.0) == 1);
 	CHECK(At(ids, 10.0, 10.0) == 0);
 	CHECK(At(ids, 6.0, 26.0) == 0);
@@ -121,12 +121,46 @@ static void Test_Wdt_Map(void)
 		"ring Europe 30 0 0 1 1 2 2\n";
 	std::vector<TerritoryType> t;
 	CHECK(HoloRaster::Parse_Wdt_Map(text, t) == 2);
-	CHECK(t.size() == 90);
+	CHECK(t.size() == (size_t)WDT_TOUR_SLOTS);
 	CHECK(t[3].Placed && t[3].Lat == 40.5 && t[3].Lon == -98.25);
 	CHECK(t[3].Rings.size() == 1 && t[3].Rings[0].size() == 8);
 	CHECK(t[2 * 30 + 29].Rings.size() == 1);
-	std::vector<uint8_t> ids = HoloRaster::Build_Ids(t, W, H);
+	std::vector<uint16_t> ids = HoloRaster::Build_Ids(t, W, H);
 	CHECK(At(ids, 35.0, -95.0) == 4);
+}
+
+
+// The theatres after the first three: every token of the table is read, slots run past 255 and
+// the raster keeps ids above 255 (Oceania 29 is slot 359, id 360). Rings cut at the date line
+// on both sides fill both edges of the raster.
+static void Test_World_Map(void)
+{
+	std::string text;
+	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
+		double const lat = -60.0 + part * 10.0;
+		char line[160];
+		std::snprintf(line, sizeof(line), "territory %s 5 %.1f %.1f\nring %s 5 %.1f -10 %.1f -2 %.1f -2 %.1f -10\n",
+			WDT_THEATRES[part].Token, lat + 4.0, -6.0, WDT_THEATRES[part].Token, lat, lat, lat + 8.0, lat + 8.0);
+		text += line;
+	}
+	text += "ring Oceania 29 -20 175 -20 180 -10 180 -10 175\n";
+	text += "ring Oceania 29 -20 -180 -20 -178 -10 -178 -10 -180\n";
+	text += "ring oceania 28 0 0 0 1 1 1\n";
+	std::vector<TerritoryType> t;
+	CHECK(HoloRaster::Parse_Wdt_Map(text, t) == WDT_TOUR_CONTINENTS + 2);
+	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
+		TerritoryType const & one = t[(size_t)part * 30 + 5];
+		CHECK(one.Placed && one.Rings.size() == 1 && std::fabs(one.Lat - (-56.0 + part * 10.0)) < 1e-9);
+	}
+	CHECK(t[359].Rings.size() == 2);
+	CHECK(t[358].Rings.size() == 1);
+	std::vector<uint16_t> ids = HoloRaster::Build_Ids(t, W, H);
+	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
+		CHECK(At(ids, -56.0 + part * 10.0, -6.0) == part * 30 + 5 + 1);
+	}
+	CHECK(At(ids, -15.0, 179.5) == 360);
+	CHECK(At(ids, -15.0, -179.5) == 360);
+	CHECK(At(ids, -15.0, 170.0) == 0);
 }
 
 
@@ -189,6 +223,7 @@ int main(void)
 	Test_Mip();
 	Test_Simplify();
 	Test_Wdt_Map();
+	Test_World_Map();
 	Test_Earth_Vec();
 	if (Failures != 0) {
 		std::printf("%d failure(s)\n", Failures);

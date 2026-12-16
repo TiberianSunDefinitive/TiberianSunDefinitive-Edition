@@ -90,6 +90,13 @@ namespace AISeat
 		return(featured && Is_New_Computer(facts) && !facts.SoleSurvivor && !facts.DiscArena && !facts.OrbitalDrop && !facts.HordeMode);
 	}
 
+	/// Is the house a computer that defends in a Horde Defence match (co-op or versus)? Classic and new seats alike; the
+	/// horde's own house is none.
+	inline bool Horde_Defender(Facts const & facts)
+	{
+		return(facts.Definitive && facts.HordeMode && !facts.Human && !facts.Campaign && !facts.Horde);
+	}
+
 	inline char const * Name(int seat)
 	{
 		return(seat == NEW ? "new" : "classic");

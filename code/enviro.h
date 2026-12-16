@@ -34,11 +34,12 @@ class EnvironmentClass
 	//private:
 	public:
 		/*
-		 * These are the scenario global flags as they stood when the previous mission ended.
+		 * These are the numbers the scenario globals held when the previous mission ended, zero
+		 * for one that was clear.
 		 * They are handed back to the new scenario as it starts, which is how a campaign
 		 * remembers what the player did in an earlier mission.
 		 */
-		bool Globals[50];
+		int Globals[50];
 
 		/*
 		 * This is the money the player still had when the previous mission was won. The new

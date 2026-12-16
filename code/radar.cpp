@@ -622,6 +622,14 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 	ActionType 	action = ACTION_NONE;           // Action possible with currently selected object.
 
 	Map.Resolve_Radar_Point(click, cell, object);
+
+	// In beacon placement mode with the HUD a left press on the radar opens the beacon wheel for the cell (hud.h),
+	// with or without a selection; the wheel then takes the press's release.
+	if ((flags & LEFTPRESS) && cell != CELL_NONE && Hud_Wheel_Radar_Press(cell, Point2D(Keyboard->MouseQX, Keyboard->MouseQY))) {
+		GadgetClass::Action(0, key);
+		return(true);
+	}
+
 	if (cell != CELL_NONE) {
 		Coord coord = cell.As_Coord();
 		coord.Z = Map.Get_Height_GL(coord);

@@ -72,7 +72,10 @@
 #include "extrastarts.h"
 #include "shrinkzone.h"
 #include "aimemory.h"
+#include "aiopportunity.h"
 #include "aivision.h"
+#include "startdelivery.h"
+#include "explored.h"
 #include "viewdiag.h"
 #include "gamemode.h"
 #include "horde.h"
@@ -80,6 +83,7 @@
 #include "tacitus.h"
 
 #include "scenario.h"
+#include "savestamps.h"
 
 #include "_bench.h"
 #include "_keyboar.h"
@@ -117,6 +121,7 @@
 #include "collapsefx.h"
 #include "structfx.h"
 #include "hitsparks.h"
+#include "leapfx.h"
 #include "shaderfx.h"
 #include "spritefx.h"
 #include "ordermode.h"
@@ -202,6 +207,7 @@
 #include "script.h"
 #include "session.h"
 #include "worlddom.h"
+#include "wdtchallengectl.h"
 #include "smudge.h"
 #include "spawnhouse.h"
 #include "spatialaudio.h"
@@ -306,10 +312,12 @@ ScenarioClass::ScenarioClass(void)
 	strcpy(BriefingText, "");
 	for (i = 0; i < ARRAY_SIZE(GlobalFlags); i++) {
 		GlobalFlags[i].VariableName[0] = '\0';
+		GlobalFlags[i].Number = 0;
 		Set_Global_To(i, false);
 	}
 	for (i = 0; i < ARRAY_SIZE(LocalFlags); i++) {
 		LocalFlags[i].VariableName[0] = '\0';
+		LocalFlags[i].Number = 0;
 		Set_Local_To(i, false);
 	}
 	memset(Views, '\0', sizeof(Views));
@@ -445,6 +453,7 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	if (Session.Type == GAME_NORMAL) {
 		Session.Options.MultipleQueues = Options.CampaignBuildQueues;
 		Session.Options.FriendlyFire = true;
+		Session.Options.SharedCredits = false;
 	}
 
 	Theme.Stop();
@@ -1115,7 +1124,7 @@ void Fill_In_Data(void)
 		Map.SidebarClass::Activate(1);
 
 		if (Session.Type == GAME_NORMAL) {
-			bool flag = Environment.Globals[0];
+			bool flag = Environment.Globals[0] != 0;
 			Cell view = Scen->Get_Waypoint_Cell(flag ? Scen->AltHome : Scen->Home);
 
 			Scen->Views[0] = Scen->Views[1] = Scen->Views[2] = Scen->Views[3] = view;
@@ -1188,7 +1197,7 @@ void Fill_In_Data(void)
 			HouseClass * hptr = Houses[house];
 
 			if (hptr != NULL) {
-				int money = hptr->Available_Money();
+				int money = hptr->Own_Money();
 				TiberiumClass const * tib = Tiberiums[0];
 
 				while (money > tib->CreditValue && hptr->Available_Storage() > 0) {
@@ -1329,6 +1338,7 @@ void Clear_Scenario(void)
 	WallRise::Clear();	// And the walls drawn rising (wallrise.h).
 	CollapseFX::Clear();	// And the structures drawn collapsing (collapsefx.h).
 	StructFX::Clear();	// And the upgrades drawn settling (structfx.h).
+	LeapFX::Clear();	// Cliff leaps drawn in progress (leapfx.h).
 	HitSparks::Clear();	// And the impact sparks in flight (hitsparks.h).
 	ShaderFX::Crate_Clear();	// And map crate appear/disappear/capture visual events.
 	SpriteFx_Crate_Clear();
@@ -1341,6 +1351,8 @@ void Clear_Scenario(void)
 	Audio_Log_All();	// A test run that asked for it records the sound files the game would ask for (audiolog.h).
 	AIDefend::Reset();	// And the computers' base defence incidents (aidefend.h).
 	AIVision::Reset();	// And the ground the computers have scouted: a load must not inherit another match's (aivision.h).
+	AIOpportunity::Reset();	// And the computers' cliff and veinhole records, which are not saved (aiopportunity.h).
+	Explored::Reset();	// And the ground the players have explored (explored.h).
 	AIMemory::Reset();	// And every record of the computers' memory, the later records too; a load reads it back afterwards (aimemory.h).
 	WallSight::Reset();
 	SimCache::Reset_All();
@@ -1518,6 +1530,7 @@ void Do_Win(void)
 		Profiles.Record_Mission_Completed_Unrated((int)Scen->Campaign, Scen->ScenarioName);
 	}
 	Achievements_Match_End(STATS_WIN);
+	WDT_Challenge_Judge(true);
 
 	/*
 	**	If this is a multiplayer game, clear the game's name so we won't respond
@@ -1834,6 +1847,7 @@ void Do_Lose(void)
 		}
 	}
 	Achievements_Match_End(STATS_LOSS);
+	WDT_Challenge_Judge(false);
 
 	/*
 	**	If this is a multiplayer game, clear the game's name so we won't respond
@@ -2268,7 +2282,7 @@ void Multiplayer_Last_Minute_Fixups(bool official)
 
 			Houses[i]->PickEnemyTimer = AIPersonality::Hate_Delay(Houses[i], Rule->AIHateDelays[Houses[i]->Difficulty]);
 
-			int available_money = Houses[i]->Available_Money();
+			int available_money = Houses[i]->Own_Money();
 			Houses[i]->Refund_Money((int)((Rule->MultiplayerAICreditMultipliers[Houses[i]->Difficulty] / 100.0) * available_money));
 		}
 
@@ -2515,6 +2529,10 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 		TeamTypeClass::Read_All(Rulesets::Firestorm_AI_Rules(), SCOPE_GLOBAL);
 	}
 	TeamTypeClass::Read_All(ini, SCOPE_LOCAL);
+	TeamTypeClass::Read_After_Map(Rulesets::AI_Rules(), SCOPE_GLOBAL);
+	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
+		TeamTypeClass::Read_After_Map(Rulesets::Firestorm_AI_Rules(), SCOPE_GLOBAL);
+	}
 
 	/*
 	**
@@ -2887,6 +2905,20 @@ static NodeNameType * Seated_Node(int seat)
 }
 
 
+/// <summary>
+/// The color of the Neutral or Special house in a match: its country's own Color=, which a map may set.
+/// </summary>
+/// <param name="scheme">The country's color scheme.</param>
+/// <returns>The scheme to use. Grey comes back as LightGrey, since official maps use either name for the same look.</returns>
+static int Passive_House_Scheme(int scheme)
+{
+	if (scheme < 0 || scheme >= ColorSchemes.Count() || ColorSchemes[scheme]->IntensityLevels != NUM_INTENSITY_LEVELS || stricmp(ColorSchemes[scheme]->Name, "Grey") == 0) {
+		return(Fetch_Scheme_Index_By_Name("LightGrey", NUM_INTENSITY_LEVELS));
+	}
+	return(scheme);
+}
+
+
 /***********************************************************************************************
  * Assign_Houses -- Assigns multiplayer houses to various players                              *
  *                                                                                             *
@@ -3216,14 +3248,14 @@ void Assign_Houses(void)
 	HousesType const neutral_type = HouseTypeClass::From_Name("Neutral");
 	if (neutral_type != HOUSE_NONE) {
 		HouseClass * neutral_house = new HouseClass(HouseTypes[neutral_type]);
-		neutral_house->Scheme = Fetch_Scheme_Index_By_Name("LightGrey", NUM_INTENSITY_LEVELS);
+		neutral_house->Scheme = Passive_House_Scheme(neutral_house->Class->Scheme);
 		neutral_house->Initialize_Radar_Color();
 	}
 
 	HousesType const special_type = HouseTypeClass::From_Name("Special");
 	if (special_type != HOUSE_NONE) {
 		HouseClass * special_house = new HouseClass(HouseTypes[special_type]);
-		special_house->Scheme = Fetch_Scheme_Index_By_Name("LightGrey", NUM_INTENSITY_LEVELS);
+		special_house->Scheme = Passive_House_Scheme(special_house->Class->Scheme);
 		special_house->Initialize_Radar_Color();
 	}
 }
@@ -4008,6 +4040,8 @@ static void Create_Units(bool official)
 	}
 
 	DebugString ("Creating %d units\n", unit_count);
+	int const units_before = Units.Count();
+	int const infantry_before = Infantry.Count();
 	DebugString ("UniqueID is %08x\n", Scen->UniqueID);
 
 	int total_cost = 0;
@@ -4373,6 +4407,8 @@ static void Create_Units(bool official)
 
 		hptr->Center = Coord(centroid);
 	}
+	// Last, so the armies and their places are those of a start without a delivery.
+	StartDelivery::Begin(units_before, infantry_before);
 	DebugString("Finished unit generation. Random number is %d\n", Random_Pick(0, 65535));
 
 }
@@ -4722,7 +4758,10 @@ void ScenarioClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Difficulty);
 	stream.Serialize(CDifficulty);
 	stream.Serialize(ElapsedTimer);
-	stream.Serialize(Waypoint);
+	// The first waypoints keep their old place in the save; the rest follow at the end, only those placed.
+	for (int index = 0; index < WaypointName::LEGACY_COUNT; index++) {
+		stream.Serialize(Waypoint[index]);
+	}
 	stream.Serialize(MissionTimer);
 	stream.Serialize(ShroudTimer);
 	stream.Serialize(FogTimer);
@@ -4800,6 +4839,26 @@ void ScenarioClass::Serialize(SaveStreamClass & stream)
 	if (stream.Version() >= 0x000200) {
 		stream.Serialize(IsMPAIBaseNodes);
 	}
+
+	if (stream.Is_Loading()) {
+		std::fill(std::begin(Waypoint) + WaypointName::LEGACY_COUNT, std::end(Waypoint), CELL_NONE);
+	}
+	if (stream.Version() >= SaveStamps::Issue_Keys) {
+		std::vector<int> numbers;
+		for (int index = WaypointName::LEGACY_COUNT; index < WAYPT_COUNT; index++) {
+			if (Waypoint[index] != CELL_NONE) {
+				numbers.push_back(index);
+			}
+		}
+		stream.Serialize(numbers);
+		for (int number : numbers) {
+			Cell cell = (number >= 0 && number < WAYPT_COUNT) ? Waypoint[number] : CELL_NONE;
+			stream.Serialize(cell);
+			if (number >= 0 && number < WAYPT_COUNT) {
+				Waypoint[number] = cell;
+			}
+		}
+	}
 }
 
 
@@ -4832,20 +4891,9 @@ bool ScenarioClass::Is_Campaign_Base_AI(void) const
  *=============================================================================================*/
 bool ScenarioClass::Set_Global_To(int global, bool value)
 {
-	if ((unsigned)global < ARRAY_SIZE(Scen->GlobalFlags)) {
-
-		bool previous = GlobalFlags[global].Value;
-		if (previous != value) {
-			GlobalFlags[global].Value = value;
-			IsGlobalChanged = true;
-
-			/*
-			**	Special case to scan through all triggers and if any are found that depend on this
-			**	global being set/cleared, then if there is an elapsed time event associated, it
-			**	will be reset at this time.
-			*/
-			TagClass::All_Timer_Global_Reset(global);
-		}
+	if ((unsigned)global < ARRAY_SIZE(GlobalFlags)) {
+		bool const previous = GlobalFlags[global].Value;
+		Set_Global_Number(global, value ? 1 : 0);
 		return(previous);
 	}
 	return(false);
@@ -4881,6 +4929,41 @@ bool ScenarioClass::Fetch_Global_Value(int global, bool & value)
 		return(true);
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// Fetches the number held by a global scenario variable.
+/// </summary>
+/// <returns>bool; Was the global index a legal one?</returns>
+bool ScenarioClass::Fetch_Global_Number(int global, int & number)
+{
+	if (global >= 0 && global < ARRAY_SIZE(GlobalFlags)) {
+		number = GlobalFlags[global].Number;
+		return(true);
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Stores a number in a global scenario variable. The variable counts as set when the number is
+/// not zero. A change of the number restarts every elapsed time event keyed to the variable.
+/// </summary>
+void ScenarioClass::Set_Global_Number(int global, int number)
+{
+	if ((unsigned)global < ARRAY_SIZE(GlobalFlags) && GlobalFlags[global].Number != number) {
+		GlobalFlags[global].Number = number;
+		GlobalFlags[global].Value = (number != 0);
+		IsGlobalChanged = true;
+
+		/*
+		**	Special case to scan through all triggers and if any are found that depend on this
+		**	variable being set/cleared, then if there is an elapsed time event associated, it
+		**	will be reset at this time.
+		*/
+		TagClass::All_Timer_Global_Reset(global);
+	}
 }
 
 
@@ -4945,20 +5028,9 @@ bool ScenarioClass::Read_Global_INI(CCINIClass const & ini)
 /// is out of range.</returns>
 bool ScenarioClass::Set_Local_To(int index, bool value)
 {
-	if ((unsigned)index < ARRAY_SIZE(Scen->LocalFlags)) {
-
-		bool previous = LocalFlags[index].Value;
-		if (previous != value) {
-			LocalFlags[index].Value = value;
-			IsGlobalChanged = true;
-
-			/*
-			**	Special case to scan through all triggers and if any are found that depend on this
-			**	global being set/cleared, then if there is an elapsed time event associated, it
-			**	will be reset at this time.
-			*/
-			TagClass::All_Timer_Local_Reset(index);
-		}
+	if ((unsigned)index < ARRAY_SIZE(LocalFlags)) {
+		bool const previous = LocalFlags[index].Value;
+		Set_Local_Number(index, value ? 1 : 0);
 		return(previous);
 	}
 	return(false);
@@ -4992,6 +5064,41 @@ bool ScenarioClass::Fetch_Local_Value(int index, bool & value)
 		return(true);
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// Fetches the number held by a local scenario variable.
+/// </summary>
+/// <returns>bool; Was the local index a legal one?</returns>
+bool ScenarioClass::Fetch_Local_Number(int index, int & number)
+{
+	if (index >= 0 && index < ARRAY_SIZE(LocalFlags)) {
+		number = LocalFlags[index].Number;
+		return(true);
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Stores a number in a local scenario variable. The variable counts as set when the number is
+/// not zero. A change of the number restarts every elapsed time event keyed to the variable.
+/// </summary>
+void ScenarioClass::Set_Local_Number(int index, int number)
+{
+	if ((unsigned)index < ARRAY_SIZE(LocalFlags) && LocalFlags[index].Number != number) {
+		LocalFlags[index].Number = number;
+		LocalFlags[index].Value = (number != 0);
+		IsGlobalChanged = true;
+
+		/*
+		**	Special case to scan through all triggers and if any are found that depend on this
+		**	variable being set/cleared, then if there is an elapsed time event associated, it
+		**	will be reset at this time.
+		*/
+		TagClass::All_Timer_Local_Reset(index);
+	}
 }
 
 
@@ -5052,7 +5159,8 @@ bool ScenarioClass::Read_Local_INI(CCINIClass const & ini)
 
 		token = strtok(NULL, ",");
 		if (token != NULL) {
-			LocalFlags[index].Value = (atoi(token) == 0) ? false : true;
+			LocalFlags[index].Number = atoi(token);
+			LocalFlags[index].Value = LocalFlags[index].Number != 0;
 		}
 	}
 
@@ -5075,7 +5183,7 @@ bool ScenarioClass::Write_Local_INI(CCINIClass & ini) const
 	for (int index = 0; index < length; index++) {
 		if (LocalFlags[index].VariableName[0] != '\0') {
 			wsprintf(index_buffer, "%d", index);
-			wsprintf(buffer, "%s,%d", LocalFlags[index].VariableName, LocalFlags[index].Value ? 1 : 0);
+			wsprintf(buffer, "%s,%d", LocalFlags[index].VariableName, LocalFlags[index].Number);
 			ini.Put_String(SECTION, index_buffer, buffer);
 		}
 	}
@@ -5439,6 +5547,20 @@ void ScenarioClass::Compute_CRC(CRCEngine & crc) const
 	crc(AmbientLight);
 	crc(CurrentAmbientLight);
 	crc(DesiredAmbientLight);
+
+	// Only a number the older set and clear actions cannot store is submitted.
+	for (int i = 0; i < ARRAY_SIZE(GlobalFlags); i++) {
+		if (GlobalFlags[i].Number != 0 && GlobalFlags[i].Number != 1) {
+			crc(i);
+			crc(GlobalFlags[i].Number);
+		}
+	}
+	for (int i = 0; i < ARRAY_SIZE(LocalFlags); i++) {
+		if (LocalFlags[i].Number != 0 && LocalFlags[i].Number != 1) {
+			crc(i);
+			crc(LocalFlags[i].Number);
+		}
+	}
 }
 
 
@@ -5462,11 +5584,10 @@ int ScenarioClass::Get_Unique_ID(void)
 /// <remarks>Only call this routine for a waypoint that has been placed on the map.</remarks>
 Cell ScenarioClass::Get_Waypoint_Cell(WAYPOINT waypoint) const
 {
-	assert(waypoint < ARRAY_SIZE(Waypoint));
-	assert(waypoint >= 0);
-	assert(Waypoint[waypoint] != CELL_NONE);
+	assert(Is_Valid_Waypoint(waypoint));
 
-	return(Waypoint[waypoint]);
+	// A number outside the table reads as a waypoint nobody placed.
+	return(waypoint >= 0 && waypoint < WAYPT_COUNT ? Waypoint[waypoint] : CELL_NONE);
 }
 
 
@@ -5479,11 +5600,9 @@ Cell ScenarioClass::Get_Waypoint_Cell(WAYPOINT waypoint) const
 /// <remarks>Only call this routine for a waypoint that has been placed on the map.</remarks>
 AbstractClass * ScenarioClass::Get_Waypoint_Target(WAYPOINT waypoint) const
 {
-	assert(waypoint < ARRAY_SIZE(Waypoint));
-	assert(waypoint >= 0);
-	assert(Waypoint[waypoint] != CELL_NONE);
+	assert(Is_Valid_Waypoint(waypoint));
 
-	return(&Map[Waypoint[waypoint]]);
+	return(&Map[Get_Waypoint_Cell(waypoint)]);
 }
 
 
@@ -5496,11 +5615,9 @@ AbstractClass * ScenarioClass::Get_Waypoint_Target(WAYPOINT waypoint) const
 /// <remarks>Only call this routine for a waypoint that has been placed on the map.</remarks>
 Coord ScenarioClass::Get_Waypoint_Coord(WAYPOINT waypoint) const
 {
-	assert(waypoint < ARRAY_SIZE(Waypoint));
-	assert(waypoint >= 0);
-	assert(Waypoint[waypoint] != CELL_NONE);
+	assert(Is_Valid_Waypoint(waypoint));
 
-	CellClass const * cell = &Map[Waypoint[waypoint]];
+	CellClass const * cell = &Map[Get_Waypoint_Cell(waypoint)];
 	Coord coord = cell->Center_Coord();
 
 	if (cell->IsUnderBridge || cell->WasUnderBridge) {
@@ -5546,13 +5663,25 @@ void ScenarioClass::Read_Waypoints(CCINIClass const & ini)
 {
 	char buf[20];
 
-	for (int i = 0; i < WAYPT_COUNT; i++) {
+	Clear_All_Waypoints();
+	for (int i = 0; i < WaypointName::LEGACY_COUNT; i++) {
 		wsprintf(buf, "%d", i);
 		int val = ini.Get_Int("Waypoints", buf, 0);
 		if (val == 0) {
 			Waypoint[i] = CELL_NONE;
 		} else {
 			Waypoint[i] = Cell(val % 1000, val / 1000);
+		}
+	}
+
+	// Numbers past the original table are found by walking the section instead of asking for each.
+	int const entries = ini.Entry_Count("Waypoints");
+	for (int i = 0; i < entries; i++) {
+		char const * const entry = ini.Get_Entry("Waypoints", i);
+		int const number = WaypointName::Entry_Number(entry);
+		int const val = number >= WaypointName::LEGACY_COUNT ? ini.Get_Int("Waypoints", entry, 0) : 0;
+		if (val != 0) {
+			Waypoint[number] = Cell(val % 1000, val / 1000);
 		}
 	}
 }
@@ -5609,10 +5738,10 @@ void ScenarioClass::Clear_Waypoint(WAYPOINT waypoint)
 /// </summary>
 void ScenarioClass::Set_Waypoint(WAYPOINT waypoint, Cell cell)
 {
-	assert(waypoint < ARRAY_SIZE(Waypoint));
-	assert(waypoint >= 0);
-
-	Waypoint[waypoint] = cell;
+	// A map may name any number as its home waypoint; one outside the table has no place to keep a cell.
+	if (waypoint >= 0 && waypoint < WAYPT_COUNT) {
+		Waypoint[waypoint] = cell;
+	}
 }
 
 
@@ -5627,7 +5756,7 @@ CellClass * ScenarioClass::Get_Waypoint_CellClass(WAYPOINT waypoint) const
 	assert(waypoint >= 0);
 	assert(Waypoint[waypoint] != CELL_NONE);
 
-	return(&Map[Waypoint[waypoint]]);
+	return(&Map[Get_Waypoint_Cell(waypoint)]);
 }
 
 

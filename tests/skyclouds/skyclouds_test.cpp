@@ -7,7 +7,7 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-// The sky cloud layer (skyclouds.h): strength by option and weather, drift, parallax and zoom growth, wisp texture.
+// The sky cloud layer (skyclouds.h): strength by weather, drift, parallax and zoom growth, wisp texture.
 
 #include "skyclouds.h"
 #include "cloudnoise.h"
@@ -52,23 +52,14 @@ int main()
 {
 	using namespace SkyClouds;
 
-	// Strength by option and weather.
+	// Strength by weather.
 	{
 		Inputs in;
-		in.Level = LEVEL_OFF;
-		Check(Evaluate(in).Alpha == 0.0f, "off draws nothing");
-		in.Level = LEVEL_FAINT;
-		float const faint = Evaluate(in).Alpha;
-		in.Level = LEVEL_LIGHT;
-		float const light = Evaluate(in).Alpha;
-		Check(faint > 0.0f && light > faint, "light is stronger than faint, faint is on");
-		Check(light <= 0.3f, "even light stays largely see-through");
-		in.Level = 7;
-		Check(Evaluate(in).Alpha == light, "out of range option clamps to light");
+		float const clear = Evaluate(in).Alpha;
+		Check(clear > 0.0f && clear <= 0.3f, "a clear noon shows it, largely see-through");
 
-		in.Level = LEVEL_FAINT;
 		in.Night = 1.0f;
-		Check(Evaluate(in).Alpha <= faint * 0.2f && Evaluate(in).Alpha > 0.0f, "night leaves it barely there");
+		Check(Evaluate(in).Alpha <= clear * 0.2f && Evaluate(in).Alpha > 0.0f, "night leaves it barely there");
 		in.Night = 0.0f;
 
 		in.Ion = 1.0f;
@@ -81,18 +72,18 @@ int main()
 		Check(Evaluate(in).Alpha == 0.0f, "heavy rain or snow owns the sky");
 		in.Precip = 0.0f;
 		in.Cover = 1.0f;
-		Check(Evaluate(in).Alpha < faint * 0.2f, "full overcast leaves little of it");
+		Check(Evaluate(in).Alpha < clear * 0.2f, "full overcast leaves little of it");
 		in.Cover = 0.0f;
 		in.Fog = 0.3f;
-		Check(Evaluate(in).Alpha < faint * 0.25f, "a fog bank thins it");
+		Check(Evaluate(in).Alpha < clear * 0.25f, "a fog bank thins it");
 		in.Fog = 0.0f;
 		in.Mutated = true;
 		Look const m = Evaluate(in);
-		Check(m.Alpha < faint && m.Alpha > 0.0f, "Mutated maps cut it back");
+		Check(m.Alpha < clear && m.Alpha > 0.0f, "Mutated maps cut it back");
 		Check(m.Rgb[1] > m.Rgb[2], "Mutated maps tint it rather than white");
 		in.Mutated = false;
 		in.Zoom = 4.0f;
-		Check(Evaluate(in).Alpha < faint * 0.6f, "zoomed in, the camera sinks toward the layer and it thins");
+		Check(Evaluate(in).Alpha < clear * 0.6f, "zoomed in, the camera sinks toward the layer and it thins");
 		in.Zoom = 1.0f;
 		in.Gain = 0.0f;
 		Check(Evaluate(in).Alpha == 0.0f, "developer weather slider at zero draws nothing");
@@ -140,6 +131,32 @@ int main()
 			&& Near(Wrapped_Delta(V_At(z1, 500, 300), V_At(z4, 500, 300)), 0.0, 1e-4), "zoom growth is taken about the shown centre");
 		Check(Near(z1[1] / z4[1], Zoom_Growth(4.0f), 1e-4) && Zoom_Growth(4.0f) > 1.5, "zoomed in, the layer grows faster than the ground");
 		Check(Near(Zoom_Growth(1.0f), 1.0) && Near(Zoom_Growth(0.5f), 1.0), "no growth at 1x");
+
+		/*
+		 * A zoom settling at 2x on a 3400 x 2064 area: the shown part (1700 x 1032) sat at (850, 516) inside the drawn view,
+		 * then the drawn view shrinks to it and its top left moves there. The picture stays; so must the layer over the ground.
+		 */
+		{
+			double const tac_x = 1000.0;
+			double const tac_y = 800.0;
+			double const off_x = 850.0;
+			double const off_y = 516.0;
+			float before[6], after[6];
+			Layer_Uv(tac_x, tac_y, 10.0, 0.6f, 0.8f, 2.0f, off_x + 850.0, off_y + 516.0, before, PARALLAX, off_x, off_y);
+			Layer_Uv(tac_x + off_x, tac_y + off_y, 10.0, 0.6f, 0.8f, 2.0f, 850.0, 516.0, after);
+			bool same = true;
+			for (double gx = 0.0; gx <= 1700.0; gx += 425.0) {
+				for (double gy = 0.0; gy <= 1032.0; gy += 258.0) {
+					same = same && Near(Wrapped_Delta(U_At(before, off_x + gx, off_y + gy), U_At(after, gx, gy)), 0.0, 1e-4)
+						&& Near(Wrapped_Delta(V_At(before, off_x + gx, off_y + gy), V_At(after, gx, gy)), 0.0, 1e-4);
+				}
+			}
+			Check(same, "a resize of the drawn view under a still picture leaves the layer over the same ground");
+			float rest[6], rest_old[6];
+			Layer_Uv(tac_x, tac_y, 10.0, 0.6f, 0.8f, 2.0f, 850.0, 516.0, rest, PARALLAX, 0.0, 0.0);
+			Layer_Uv(tac_x, tac_y, 10.0, 0.6f, 0.8f, 2.0f, 850.0, 516.0, rest_old);
+			Check(rest[0] == rest_old[0] && rest[3] == rest_old[3], "at rest (no offset) the layer is where it always was");
+		}
 
 		// The layer lies on the 2:1 ground plane: its scale across the screen is twice that down it, as the tiles are.
 		float any[6];

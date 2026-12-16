@@ -110,6 +110,7 @@
 #include "dsurface.h"
 #include "shroudfx.h"
 #include "shroudart.h"
+#include "explored.h"
 #include "fog.h"
 #include "gamemode.h"
 #include "globals.h"
@@ -128,6 +129,8 @@
 #include "lightcon.h"
 #include "logic.h"
 #include "mixfile.h"
+#include "narrowhigh.h"
+#include "objecttint.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "rules.h"
@@ -164,6 +167,7 @@
 #include "bench.hh"
 #include "ramp.hh"
 #include "tube.hh"
+#include "halfcliff.h"
 
 #include <algorithm>
 #include <cmath>
@@ -480,7 +484,8 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 
 	OverlayType overlay = Overlay;
 	if (overlay != OVERLAY_NONE && overlay != OVERLAY_LOWBRIDGE_27 && overlay != OVERLAY_LOWBRIDGE_28 &&
-		overlay != OVERLAY_NARROW_LOWBRIDGE_27 && overlay != OVERLAY_NARROW_LOWBRIDGE_28) {
+		overlay != OVERLAY_NARROW_LOWBRIDGE_27 && overlay != OVERLAY_NARROW_LOWBRIDGE_28 &&
+		overlay != OVERLAY_SINGLE_LOWBRIDGE_27 && overlay != OVERLAY_SINGLE_LOWBRIDGE_28) {
 		OverlayTypeClass * otype = OverlayTypes[overlay];
 
 		/*
@@ -1355,6 +1360,9 @@ void CellClass::Recalc_Attributes(int cell_height)
 						Land = LAND_ROCK;
 					}
 				}
+				if (Rule->CliffBackImpassability == 2 && Is_Behind_Half_Cliff()) {
+					Land = LAND_ROCK;
+				}
 			}
 			Recalc_Passability();
 			zone->Height = Height;
@@ -1395,6 +1403,9 @@ void CellClass::Recalc_Attributes(int cell_height)
 					if (Rule->CliffBackImpassability == 2 && Land == LAND_CLEAR) {
 						Land = LAND_ROCK;
 					}
+				}
+				if (Rule->CliffBackImpassability == 2 && Is_Behind_Half_Cliff()) {
+					Land = LAND_ROCK;
 				}
 			}
 			Recalc_Passability();
@@ -1513,6 +1524,10 @@ void CellClass::Recalc_Attributes(int cell_height)
 				}
 			}
 		}
+		// The same row behind a half cliff, which stands two levels high (halfcliff.h).
+		if (Rule->CliffBackImpassability == 2 && (Land == LAND_CLEAR || Land == LAND_WATER || Land == LAND_BEACH || Land == LAND_ICE) && Is_Behind_Half_Cliff()) {
+			Land = LAND_ROCK;
+		}
 	}
 
 	Recalc_Passability();
@@ -1526,10 +1541,12 @@ void CellClass::Recalc_Attributes(int cell_height)
 /// Destroys the bridge deck passing over this cell.
 /// Anything standing on the deck is killed outright and anything hanging beneath it is turned
 /// loose to fall, then the cell is queued up for the map to knock the span down. Debris and an
-/// explosion usually accompany the collapse.
+/// explosion usually accompany the collapse. The narrow elevated bridges throw what they are made of:
+/// the one-lane truss always metal, the two-lane concrete deck none.
 /// </summary>
+/// <param name="lanes">Lanes of the bridge: 3 for the stock bridges.</param>
 /// <remarks>Nothing happens at all while the map editor is running.</remarks>
-void CellClass::Destroy_Bridge(void)
+void CellClass::Destroy_Bridge(int lanes)
 {
 	if (!Debug_Map) {
 		ObjectClass * occupier = Cell_Occupier();
@@ -1555,7 +1572,8 @@ void CellClass::Destroy_Bridge(void)
 			coord.X += Random_Double(-0.5, 0.5) * 50;
 			coord.Y += Random_Double(-0.5, 0.5) * 50;
 
-			if (Random_Double(0.0, 1.0) < 0.5) {
+			bool const metal = Random_Double(0.0, 1.0) < 0.5;
+			if (lanes == 3 ? metal : lanes == 1) {
 				new AnimClass(Rule->MetallicDebris[Random_Pick(0, Rule->MetallicDebris.Count() - 1)], coord);
 			}
 
@@ -1576,7 +1594,8 @@ void CellClass::Destroy_Bridge(void)
 /// Only FACING_N (east-west bridge) and FACING_W (north-south bridge) are ever used.</param>
 /// <param name="state">Is the bridge being placed? False clears the flags and tears the
 /// bridge down here.</param>
-void CellClass::Set_Under_Bridge(FacingType facing, bool state)
+/// <param name="lanes">How many cells of road the deck carries: 3 for the stock bridge, 2 or 1 for the narrow ones.</param>
+void CellClass::Set_Under_Bridge(FacingType facing, bool state, int lanes)
 {
 	/*
 	 * Preload this deck cell's overlay frame for the bridge orientation. This is
@@ -1593,6 +1612,9 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state)
 	 * bridge, traversable, drawn surface, and overshadowed. WasUnderBridge is the
 	 * inverse of IsUnderBridge so a destroyed span can be found and repaired later.
 	 */
+	if (!state && lanes == 3 && IsBridgeDeck && !Debug_Map) {
+		NarrowHigh::Stock_Deck_Falls(*this);
+	}
 	IsBridgeDeck = state;
 	IsUnderBridge = state;
 	IsBridgeTraversable = state;
@@ -1604,7 +1626,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state)
 		OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		OverlayData = 0;
-		Destroy_Bridge();
+		Destroy_Bridge(lanes);
 	}
 	Map.Radar_Background(CellID);
 
@@ -1625,9 +1647,19 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state)
 		across1->OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		across1->OverlayData = 0;
-		across1->Destroy_Bridge();
+		across1->Destroy_Bridge(lanes);
 	}
 	Map.Radar_Background(across1->CellID);
+
+	/*
+	 * A one-lane truss: the first cell across is already the far railing and only the surface strip
+	 * reaches past it. Its deck cell is its only lane.
+	 */
+	if (lanes == 1) {
+		across1->IsBridgeTraversable = false;
+		across1->Adjacent_Cell(facing).IsBridgeSurface = state;
+		return;
+	}
 
 	/*
 	 * Two cells across -- the far edge of the under-bridge strip. Under the deck and
@@ -1646,7 +1678,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state)
 		across2->OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		across2->OverlayData = 0;
-		across2->Destroy_Bridge();
+		across2->Destroy_Bridge(lanes);
 	}
 	Map.Radar_Background(across2->CellID);
 
@@ -1657,6 +1689,13 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state)
 	 */
 	CellClass * across3 = &across2->Adjacent_Cell(facing);
 	across3->IsBridgeSurface = state;
+
+	/*
+	 * The two-lane bridge ends at its deck cell on this side.
+	 */
+	if (lanes == 2) {
+		return;
+	}
 
 	/*
 	 * One cell across the deck on the opposite side (a step against `facing`): under
@@ -1675,7 +1714,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state)
 		back->OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		back->OverlayData = 0;
-		back->Destroy_Bridge();
+		back->Destroy_Bridge(lanes);
 	}
 	Map.Radar_Background(back->CellID);
 
@@ -1721,6 +1760,9 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 	 * bridge, traversable, drawn surface, and overshadowed. WasUnderBridge is the
 	 * inverse of IsUnderBridge so a destroyed span can be found and repaired later.
 	 */
+	if (!state && IsBridgeDeck && !Debug_Map) {
+		NarrowHigh::Stock_Deck_Falls(*this);
+	}
 	IsBridgeDeck = state;
 	IsUnderBridge = state;
 	IsBridgeTraversable = state;
@@ -2516,6 +2558,11 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 		return;
 	}
 
+	// The truss is an open frame: its pictures come without painted shadows.
+	if (IsBridgeDeck && Overlay_Is_Truss(Overlay)) {
+		return;
+	}
+
 	int yoffset = LEVEL_PIXEL_H_1 * Height;
 
 	OverlayTypeClass const * overlay = OverlayTypes[Overlay];
@@ -2527,8 +2574,7 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 	}
 
 	// GPU world view: while the sun shadow casts the span's own shadow from its deck (docs/gpu_lighting.md section 27), the deck's painted shadow is not drawn as well.
-	if (IsBridgeDeck && GpuTerrain_Sun_Shadow_Casts()
-		&& (Overlay == OVERLAY_BRIDGE1 || Overlay == OVERLAY_BRIDGE2 || Overlay == OVERLAY_RAIL_BRIDGE1 || Overlay == OVERLAY_RAIL_BRIDGE2)) {
+	if (IsBridgeDeck && GpuTerrain_Sun_Shadow_Casts() && Overlay_Is_High_Deck(Overlay)) {
 		return;
 	}
 
@@ -2576,6 +2622,293 @@ static int Vein_Joined_Sides(CellClass const & cell);
 
 
 /// <summary>
+/// Draws this deck cell's slice of a one-lane steel truss.
+/// Every span between two solid cells is a frame of its own, drawn for its length: one slice a deck cell, and half a
+/// slice on the solid ground at either end, which the first and the last deck cell draw as well. Each slice is two
+/// pictures. The road with the far side lies on the ground gradient like any deck; the near side with the struts over
+/// the road stands upright and sits nearer than a unit on the road, so traffic drives behind it.
+/// </summary>
+/// <param name="point">Where the slice's frame is centred, clip rectangle relative.</param>
+/// <param name="depth">The depth bias of the deck.</param>
+void CellClass::Draw_Truss(ConvertClass & drawer, ShapeSet const * shape, Point2D const & point, Rect const & cliprect, int depth, int brightness) const
+{
+	enum { SET = 30, NEAR_BIAS = 24, WATER = 8 * SET, WATER_ROW = 22 };
+	static constexpr float TRUSS_MIRROR = 0.5f;		// How much of the truss the water shows, against what else it reflects.
+
+	NarrowHigh::SpanStruct span;
+	if (!NarrowHigh::Span_At(CellID, span)) {
+		return;
+	}
+	int const length = span.Length;
+	int const slice = span.IsEastWest ? CellID.X - span.From.X : CellID.Y - span.From.Y;
+	bool const damaged = OverlayData == (span.IsEastWest ? OVERLAYDATA_BRIDGE_EW_DAMAGED : OVERLAYDATA_BRIDGE_NS_DAMAGED);
+
+	/*
+	 * The pictures come for spans of two to six cells. A longer one repeats the middle panels, a shorter one takes the
+	 * two ends of the shortest.
+	 */
+	int const drawn = std::clamp(length, int(NarrowHigh::TRUSS_SHORTEST), int(NarrowHigh::TRUSS_LONGEST));
+	int first = (span.IsEastWest ? 0 : 2 * SET) + (damaged ? SET : 0);
+	for (int shorter = NarrowHigh::TRUSS_SHORTEST; shorter < drawn; shorter++) {
+		first += shorter + 2;
+	}
+	Point2D const step(span.IsEastWest ? ISO_TILE_PIXEL_W / 2 : -(ISO_TILE_PIXEL_W / 2), ISO_TILE_PIXEL_H / 2);
+	ShapeFlags_Type const flags = (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE);
+	// The road's middle line stands WATER_ROW rows over the middle of a water picture, and as far under the water as over it.
+	int const road_row = ISO_TILE_PIXEL_H / 2 + 1 + (span.IsEastWest ? 0 : ISO_TILE_PIXEL_H / 2);
+	int const sunk = LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT + road_row + WATER_ROW;
+
+	for (int at = (slice == 1) ? 0 : slice; at <= ((slice == length) ? length + 1 : slice); at++) {
+		int k = at;
+		if (length > drawn && at > 3) {
+			k = (at >= length - 2) ? drawn + at - length : 3 + (at & 1);
+		} else if (length < drawn && at > length) {
+			k = drawn + 1;
+		}
+		int const frame = (first + k) * 2;
+		Point2D const where = point + Point2D(step.X * (at - slice), step.Y * (at - slice));
+		Draw_Shape(*LogicalSurface, drawer, shape, span.IsRail ? NarrowHigh::RAIL_TRUSS_FRAMES + first + k : frame, where, cliprect, flags, 0, depth, ZGRAD_GROUND, brightness);
+		Draw_Shape(*LogicalSurface, drawer, shape, frame + 1, where, cliprect, flags, 0, depth - NEAR_BIAS, ZGRAD_90DEG, brightness);
+		if (GpuSprite_Skip_Cpu) {
+			// What the water below shows: the steel underside, the sides hanging upside down.
+			GpuSprite_Set_Mirror_Only(true);
+			bool const faint = SpriteFx_Tag_Frame_Blend(TRUSS_MIRROR);
+			Draw_Shape(*LogicalSurface, drawer, shape, WATER + first + k, Point2D(where.X, where.Y + sunk), cliprect, flags, 0, depth, ZGRAD_GROUND, brightness);
+			SpriteFx_Clear(faint);
+			GpuSprite_Set_Mirror_Only(false);
+		}
+	}
+}
+
+
+/// <summary>
+/// Is this a deck cell of an elevated bridge whose span or piece has come down?
+/// </summary>
+bool CellClass::Has_Span_Wreck(void) const
+{
+	NarrowHigh::SpanStruct span;
+	int index = 0;
+	bool rail = false;
+	return(WasUnderBridge && Overlay == OVERLAY_NONE && (NarrowHigh::Fallen_At(*this, span, index) || NarrowHigh::Stock_Fallen_At(*this, rail)));
+}
+
+
+/// <summary>
+/// Draws the fallen piece of a stock elevated bridge at its deck cell.
+/// The piece drops, then lies on the ground as a heap of slabs. Water and ice swallow it, and once the bridge is repaired the heap
+/// sinks away as the new piece above it appears.
+/// </summary>
+/// <param name="xpoint">The pixel position to draw the cell at.</param>
+/// <param name="cliprect">The clipping rectangle to draw within.</param>
+/// <returns>bool; Does this cell belong to a stock elevated bridge?</returns>
+bool CellClass::Draw_Stock_Wreck(Point2D const & xpoint, Rect const & cliprect)
+{
+	enum { SINK = 7, SINK_WATER = 12 };
+
+	bool rail = false;
+	float gone = 0.0f;
+	float age = 1.0e6f;
+	OverlayType falling = OVERLAY_NONE;
+	bool const sinks = NarrowHigh::Sinks_At(*this);
+	if (IsBridgeDeck) {
+		if (!Overlay_Is_High_Deck(Overlay) || Overlay_Is_Narrow_High_Bridge(Overlay)) {
+			return(false);
+		}
+		rail = (Overlay == OVERLAY_RAIL_BRIDGE1 || Overlay == OVERLAY_RAIL_BRIDGE2);
+		gone = DamageFX::Wreck_Clearing(CellID);
+		if (gone < 0.0f || sinks) {
+			return(true);
+		}
+	} else {
+		if (!NarrowHigh::Stock_Fallen_At(*this, rail)) {
+			return(false);
+		}
+		falling = NarrowHigh::Piece_Falling(CellID, age);
+		if (sinks && age >= float(NarrowHigh::FALL_FRAMES + NarrowHigh::SINK_FRAMES)) {
+			return(true);
+		}
+		if (sinks) {
+			gone = std::max(0.0f, (age - float(NarrowHigh::FALL_FRAMES)) / float(NarrowHigh::SINK_FRAMES));
+		}
+	}
+
+	if (Drawer == NULL) {
+		Init_Drawer();
+	}
+	LightConvertClass * base_drawer = Drawer;
+	int base_brightness = Brightness;
+	int base_tile_brightness = Draw_Tile_Brightness(*this);
+	int base_alt_brightness = AltBrightness;
+	int base_red = RedTint;
+	int base_green = GreenTint;
+	int base_blue = BlueTint;
+	if (GpuSprite_Light_Frame()) {
+		Pick_Gpu_Base_Drawer(base_drawer, base_brightness, base_tile_brightness, base_alt_brightness, base_red, base_green, base_blue);
+		if (base_drawer == NULL) {
+			base_drawer = Drawer;
+		}
+	}
+
+	Point2D const ground = xpoint - cliprect.Top_Left() + Point2D(ISO_TILE_PIXEL_W / 2, ISO_TILE_PIXEL_H / 2 + TacticalRect.Y - LEVEL_PIXEL_H_1 * Height);
+	int const low = -2 - LEVEL_PIXEL_H_1 * Height;
+	ShapeFlags_Type const flags = (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE);
+
+	if (falling != OVERLAY_NONE && age < float(NarrowHigh::FALL_FRAMES)) {
+		ShapeSet const * const whole = (ShapeSet const *)OverlayTypes[falling]->Get_Image_Data();
+		if (whole != NULL) {
+			int const rise = LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
+			float const fallen = age / float(NarrowHigh::FALL_FRAMES);
+			int const drop = int(float(rise) * fallen * fallen);
+			Point2D const at(ground.X, ground.Y - (ISO_TILE_PIXEL_H / 2 + 1) - (IsBridgeEastWest ? 0 : ISO_TILE_PIXEL_H / 2) + drop);
+			GpuSprite_Set_Deck(1);
+			Draw_Shape(*LogicalSurface, *base_drawer, whole, IsBridgeEastWest ? OVERLAYDATA_BRIDGE_EW_DAMAGED : OVERLAYDATA_BRIDGE_NS_DAMAGED, at, cliprect, flags, 0, low - rise + drop, ZGRAD_GROUND, base_alt_brightness);
+			GpuSprite_Set_Deck(0);
+		}
+		return(true);
+	}
+
+	ShapeSet const * const wreck = NarrowHigh::Wreck_Shapes(rail ? NarrowHigh::WRECK_RAIL : NarrowHigh::WRECK_ROAD);
+	if (wreck != NULL) {
+		int const along = IsBridgeEastWest ? CellID.X : CellID.Y;
+		int const frame = (IsBridgeEastWest ? 0 : NarrowHigh::WRECK_VARIANTS) + along % NarrowHigh::WRECK_VARIANTS;
+		Point2D const lying(ground.X, ground.Y + int(gone * float(sinks ? SINK_WATER : SINK)));
+		bool const fading = gone > 0.0f && SpriteFx_Tag_Frame_Blend(1.0f - gone);
+		Draw_Shape(*LogicalSurface, *base_drawer, wreck, frame, lying, cliprect, flags, 0, low, ZGRAD_GROUND, base_alt_brightness);
+		SpriteFx_Clear(fading);
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// Draws this cell's share of a fallen narrow elevated bridge.
+/// The deck cracks off and drops, then its wreck lies on the ground: the twisted frame of the truss or the broken slabs
+/// of the two-lane bridge. The cells next to a bank or pier draw the torn end that still hangs there as well. Nothing
+/// of it stands in the way of traffic. When the bridge is repaired, the wreck lies there until the new deck piece above
+/// it appears, then it sinks away. On water nothing is left lying: each piece goes under as soon as it has come down.
+/// </summary>
+/// <param name="xpoint">The pixel position to draw the cell at.</param>
+/// <param name="cliprect">The clipping rectangle to draw within.</param>
+void CellClass::Draw_Span_Wreck(Point2D const & xpoint, Rect const & cliprect)
+{
+	enum { SET = 30, STUBS = 60, NEAR_BIAS = 24, SINK = 7, SINK_WATER = 12 };
+	if (Draw_Stock_Wreck(xpoint, cliprect)) {
+		return;
+	}
+	int const rise = LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
+
+	NarrowHigh::SpanStruct span;
+	int index = 0;
+	float clearing = 0.0f;
+	if (IsBridgeDeck) {
+		clearing = DamageFX::Wreck_Clearing(CellID);
+		if (clearing < 0.0f || !NarrowHigh::Span_At(CellID, span)) {
+			return;
+		}
+		index = span.IsEastWest ? CellID.X - span.From.X - 1 : CellID.Y - span.From.Y - 1;
+	} else if (!NarrowHigh::Fallen_At(*this, span, index)) {
+		return;
+	}
+	ShapeSet const * const wreck = NarrowHigh::Wreck_Shapes(span.Lanes);
+	if (wreck == NULL) {
+		return;
+	}
+	if (Drawer == NULL) {
+		Init_Drawer();
+	}
+	LightConvertClass * base_drawer = Drawer;
+	int base_brightness = Brightness;
+	int base_tile_brightness = Draw_Tile_Brightness(*this);
+	int base_alt_brightness = AltBrightness;
+	int base_red = RedTint;
+	int base_green = GreenTint;
+	int base_blue = BlueTint;
+	if (GpuSprite_Light_Frame()) {
+		Pick_Gpu_Base_Drawer(base_drawer, base_brightness, base_tile_brightness, base_alt_brightness, base_red, base_green, base_blue);
+		if (base_drawer == NULL) {
+			base_drawer = Drawer;
+		}
+	}
+
+	int const length = span.Length;
+	int const drawn = std::clamp(length, int(NarrowHigh::TRUSS_SHORTEST), int(NarrowHigh::TRUSS_LONGEST));
+	int first = 0;
+	for (int shorter = NarrowHigh::TRUSS_SHORTEST; shorter < drawn; shorter++) {
+		first += shorter + 2;
+	}
+	int slice = index + 1;
+	if (length > drawn && slice > 3) {
+		slice = (slice >= length - 2) ? drawn + slice - length : 3 + (slice & 1);
+	}
+
+	Point2D const ground = xpoint - cliprect.Top_Left() + Point2D(ISO_TILE_PIXEL_W / 2, ISO_TILE_PIXEL_H / 2 + TacticalRect.Y - LEVEL_PIXEL_H_1 * Height);
+	Point2D const deck(ground.X, ground.Y - (ISO_TILE_PIXEL_H / 2 + 1) - (span.IsEastWest ? 0 : ISO_TILE_PIXEL_H / 2));
+	int const low = -2 - LEVEL_PIXEL_H_1 * Height;
+	int const high = low - rise;
+	int const rails = span.IsRail ? NarrowHigh::RAIL_WRECK_FRAMES : 0;
+	ShapeFlags_Type const flags = (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE);
+
+	float const age = IsBridgeDeck ? 1.0e6f : NarrowHigh::Fall_Age(span, index);
+	if (age < float(NarrowHigh::FALL_FRAMES)) {
+		float const fallen = std::max(age, 0.0f) / float(NarrowHigh::FALL_FRAMES);
+		int const drop = int(float(rise) * fallen * fallen);
+		ShapeSet const * const whole = (ShapeSet const *)OverlayTypes[span.Deck()]->Get_Image_Data();
+		Point2D const at(deck.X, deck.Y + drop);
+		if (whole != NULL) {
+			GpuSprite_Set_Deck(span.Lanes == 1 ? 2 : 1);
+			if (span.Lanes == 1) {
+				int const frame = ((span.IsEastWest ? 0 : 2 * SET) + SET + first + slice) * 2;
+				Draw_Shape(*LogicalSurface, *base_drawer, whole, span.IsRail ? NarrowHigh::RAIL_TRUSS_FRAMES + frame / 2 : frame, at, cliprect, flags, 0, high + drop, ZGRAD_GROUND, base_alt_brightness);
+				Draw_Shape(*LogicalSurface, *base_drawer, whole, frame + 1, at, cliprect, flags, 0, high + drop - NEAR_BIAS, ZGRAD_90DEG, base_alt_brightness);
+			} else {
+				Draw_Shape(*LogicalSurface, *base_drawer, whole, (span.IsRail ? NarrowHigh::RAIL_DECK_FRAMES : 0) + (span.IsEastWest ? OVERLAYDATA_BRIDGE_EW_DAMAGED : OVERLAYDATA_BRIDGE_NS_DAMAGED), at, cliprect, flags, 0, high + drop, ZGRAD_GROUND, base_alt_brightness);
+			}
+			GpuSprite_Set_Deck(0);
+		}
+	} else if (!NarrowHigh::Sinks_At(*this) || age < float(NarrowHigh::FALL_FRAMES + NarrowHigh::SINK_FRAMES)) {
+		/*
+		 * A long span lies in several wrecks, one behind the other, of three to five cells each.
+		 */
+		int const wrecks = std::max(1, (length + 4) / 5);
+		int const each = length / wrecks;
+		int const longer = length % wrecks;		// So many of them, the first ones, are a cell longer.
+		int part = each;
+		int at = index;
+		if (at < longer * (each + 1)) {
+			part = each + 1;
+			at %= part;
+		} else {
+			at = (at - longer * (each + 1)) % part;
+		}
+		part = std::max(part, int(NarrowHigh::TRUSS_SHORTEST));
+		int piece = 0;
+		for (int shorter = NarrowHigh::TRUSS_SHORTEST; shorter < part; shorter++) {
+			piece += shorter + 2;
+		}
+		bool const sinks = NarrowHigh::Sinks_At(*this);
+		float const gone = sinks ? (age - float(NarrowHigh::FALL_FRAMES)) / float(NarrowHigh::SINK_FRAMES) : clearing;
+		Point2D const lying(ground.X, ground.Y + int(gone * float(sinks ? SINK_WATER : SINK)));
+		bool const fading = gone > 0.0f && SpriteFx_Tag_Frame_Blend(1.0f - gone);
+		Draw_Shape(*LogicalSurface, *base_drawer, wreck, rails + (span.IsEastWest ? 0 : SET) + piece + at + 1, lying, cliprect, flags, 0, low, ZGRAD_GROUND, base_alt_brightness);
+		SpriteFx_Clear(fading);
+	}
+
+	for (int end = 0; end < 2 && clearing <= 0.0f; end++) {
+		if (index != (end == 0 ? 0 : length - 1)) {
+			continue;
+		}
+		int const frame = rails + STUBS + ((span.IsEastWest ? 0 : 2) + end) * 2;
+		GpuSprite_Set_Deck(span.Lanes == 1 ? 2 : 1);
+		Draw_Shape(*LogicalSurface, *base_drawer, wreck, frame, deck, cliprect, flags, 0, high, ZGRAD_GROUND, base_alt_brightness);
+		if (span.Lanes == 1) {
+			Draw_Shape(*LogicalSurface, *base_drawer, wreck, frame + 1, deck, cliprect, flags, 0, high - NEAR_BIAS, ZGRAD_90DEG, base_alt_brightness);
+		}
+		GpuSprite_Set_Deck(0);
+	}
+}
+
+
+/// <summary>
 /// Draws the overlay that sits on this cell.
 /// This routine handles every flavor of overlay -- bridge decks, tiberium, walls, veins and
 /// ordinary ground clutter -- each of which wants its own color scheme, lighting and depth
@@ -2587,6 +2920,10 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 {
 	if (Overlay == OVERLAY_VEINHOLE) {
 		return;
+	}
+
+	if (IsBridgeDeck && Overlay_Is_High_Deck(Overlay)) {
+		Draw_Span_Wreck(xpoint, cliprect);
 	}
 
 	OverlayTypeClass * otype = OverlayTypes[Overlay];
@@ -2634,12 +2971,21 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 				shapenum += _bridge_variation[(CellID.X & 3) | (4 * (CellID.Y & 3))];
 			}
 
+			NarrowHigh::SpanStruct span;
+			if (Overlay_Is_Narrow_High_Bridge(Overlay) && !Overlay_Is_Truss(Overlay) && NarrowHigh::Span_At(CellID, span) && span.IsRail) {
+				shapenum += NarrowHigh::RAIL_DECK_FRAMES;
+			}
+
 			// Exempt elevated bridge decks from synthetic sprite snow frosting (keeping wetness/rain sheen intact) so spans match BRIDGE.SNO heads cleanly.
 			WeatheringState const bridge_wx = Gpu_Weathering_For_Overlay(true, 0, 0, true);
 			WeatheringScope const bridge_weather(bridge_wx, bridge_wx.active);
-			GpuSprite_Set_Deck(true);
-			Draw_Shape(*LogicalSurface, *base_drawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, base_alt_brightness);
-			GpuSprite_Set_Deck(false);
+			GpuSprite_Set_Deck(Overlay_Is_Truss(Overlay) ? 2 : 1);
+			if (Overlay_Is_Truss(Overlay)) {
+				Draw_Truss(*base_drawer, shape, point, cliprect, -2 - yoffset, base_alt_brightness);
+			} else {
+				Draw_Shape(*LogicalSurface, *base_drawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, base_alt_brightness);
+			}
+			GpuSprite_Set_Deck(0);
 			LastBridgeDrawFrame = Frame;
 			LastBridgeDrawRect = TacticalRect;
 			LastBridgeDrawRedraws = Map.Redraws;
@@ -2746,9 +3092,21 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		if (otype->IsARock) {
 			offsetY = 0;
 		}
-		GpuSprite_Set_Deck(is_low_bridge);
+		GpuSprite_Set_Deck(is_low_bridge ? 1 : 0);
 		Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
-		GpuSprite_Set_Deck(false);
+		GpuSprite_Set_Deck(0);
+		if (is_low_bridge && NarrowHigh::Sinks_At(*this)) {
+			// The piece that has just broken away goes under.
+			float age = 0.0f;
+			OverlayType const before = NarrowHigh::Piece_Falling(CellID, age);
+			float const gone = age / float(NarrowHigh::SINK_FRAMES);
+			ShapeSet const * const piece = (before != OVERLAY_NONE && gone < 1.0f) ? (ShapeSet const *)OverlayTypes[before]->Get_Image_Data() : NULL;
+			if (piece != NULL) {
+				bool const fading = SpriteFx_Tag_Frame_Blend(1.0f - gone);
+				Draw_Shape(*LogicalSurface, *base_drawer, piece, OverlayData, Point2D(point.X, point.Y + int(gone * 12.0f)), cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
+				SpriteFx_Clear(fading);
+			}
+		}
 	}
 }
 
@@ -2764,6 +3122,13 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 Rect CellClass::Overlay_Render_Rect(void) const
 {
 	if (Overlay == OVERLAY_NONE) {
+		if (Has_Span_Wreck()) {
+			enum { WIDE = 240, UP = 190, DOWN = 80 };		// Covers the wreck, the torn end above it and the deck on its way down.
+			Point2D middle;
+			TacticalMap->Coord_To_Pixel(Coord_Whole(CellID), middle);
+			middle += Point2D(0, ISO_TILE_PIXEL_H / 2 + TacticalRect.Y - LEVEL_PIXEL_H_1 * Height);
+			return(Rect(middle.X - WIDE / 2, middle.Y - UP, WIDE, UP + DOWN));
+		}
 		return(Rect(0, 0, 0, 0));
 	}
 
@@ -2803,6 +3168,10 @@ Rect CellClass::Overlay_Render_Rect(void) const
 	rect_point -= Point2D(width, height);
 	if (Overlay == OVERLAY_VEINHOLE_DUMMY && Ramp != RAMP_NONE) {
 		rect_point.Y -= LEVEL_PIXEL_H_1;
+	}
+	if (IsBridgeDeck && Overlay_Is_Truss(Overlay)) {
+		// A slice and the halves beside it, whichever of the frames they are (Draw_Truss).
+		return(Rect(rect_point.X - ISO_TILE_PIXEL_W / 2, rect_point.Y - ISO_TILE_PIXEL_H / 2, image->Get_Width() + ISO_TILE_PIXEL_W, image->Get_Height() + ISO_TILE_PIXEL_H));
 	}
 	Rect rect = image->Get_Rect(frame) + rect_point;
 	if (IsBridgeDeck) {
@@ -3603,7 +3972,7 @@ Coord CellClass::Closest_Free_Spot(Coord const & xcoord, bool any, bool bridge) 
 		{4,1,2,3},
 	};
 
-	Coord coord = Coord_Whole(xcoord);
+	Coord coord(xcoord.X - (xcoord.X & (CELL_LEPTON_W - 1)), xcoord.Y - (xcoord.Y & (CELL_LEPTON_H - 1)), xcoord.Z);
 
 	/*
 	**	Cells occupied by buildings or vehicles don't have any free spots.
@@ -4210,6 +4579,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 				if (object->House->Is_Player_Control()) {
 					Map.Shroud_The_Map();
 				}
+				Explored::Note_Map_Shrouded(object->House);
 				if (object->IsOwnedByPlayer) Speak(VOX_CRATE_DARKNESS);
 				break;
 
@@ -4221,6 +4591,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 				if (object->House->Is_Player_Control()) {
 					Map.Reveal_The_Map();
 				}
+				Explored::Note_Map_Revealed(object->House);
 				break;
 
 			/*
@@ -5392,6 +5763,23 @@ int CellClass::Display_Tile_Brightness(void) const
 }
 
 
+/// <summary>
+/// The brightness for a structure, unit or animation that draws with this cell's tint. A lamp colours
+/// the object but does not brighten it as it does the ground.
+/// </summary>
+int CellClass::Display_Object_Brightness(void) const
+{
+	if (Scen == NULL) {
+		return TileBrightness;
+	}
+	int brightness, tile_brightness, alt_brightness, red_tint, green_tint, blue_tint;
+	Compute_Cell_Gpu_Base_Light(*this, brightness, tile_brightness, alt_brightness, red_tint, green_tint, blue_tint);
+	return Object_Lamp_Brightness(brightness, tile_brightness,
+		NORMAL_LIGHT * Scen->RedTint / 100, NORMAL_LIGHT * Scen->GreenTint / 100, NORMAL_LIGHT * Scen->BlueTint / 100,
+		red_tint, green_tint, blue_tint);
+}
+
+
 int CellClass::Display_Brightness(void) const
 {
 	if (!GpuSprite_Light_Frame() || Scen == NULL) {
@@ -5527,8 +5915,8 @@ FacingType CellClass::Bounce_Direction(Coord const & xorigin) const
 	int dx = CellID.X - origin.X;
 	int dy = CellID.Y - origin.Y;
 
-	static FacingType _facing_lookup[5] = { FACING_NONE, FACING_E, FACING_SW, FACING_S, FACING_SE }; /// the index below is not range checked
-	FacingType base_direction = _facing_lookup[(CellID.X - origin.X) + 3 * (CellID.Y - origin.Y)]; /// dx + 3 * dy
+	static FacingType _facing_lookup[9] = { FACING_NW, FACING_N, FACING_NE, FACING_W, FACING_NONE, FACING_E, FACING_SW, FACING_S, FACING_SE };
+	FacingType base_direction = _facing_lookup[(CellID.X - origin.X) + 3 * (CellID.Y - origin.Y) + 4];
 
 	if (dx != 0 && dy != 0) {
 		bool bounce_left;
@@ -5550,7 +5938,7 @@ FacingType CellClass::Bounce_Direction(Coord const & xorigin) const
 			}
 		} else {
 			if (bounce_right) {
-				return((FacingType)(base_direction + FACING_45));
+				return(Facing_Add(base_direction, FACING_45));
 			} else {
 				return((FacingType)base_direction);
 			}
@@ -6214,8 +6602,12 @@ void CellClass::Redraw_Veins(void)
 /// cardinal neighbors, converting eligible neighbors to veins as well. The cell's radar
 /// background and dirty render areas are updated as the overlay changes.
 /// </summary>
-void CellClass::Place_Veins(void)
+/// <param name="frames">The generator the random part of each frame is drawn from; NULL for the
+/// scenario's synchronised generator (the match). The map generator passes one seeded from the map.</param>
+void CellClass::Place_Veins(Random2Class * frames)
 {
+	// The match draws from the scenario's synchronised generator as it always has.
+	Random2Class & draw = (frames != NULL) ? *frames : Scen->RandomNumber;
 	Rect rect(0, 0, 0, 0);
 
 	if (Can_Place_Veins()) {
@@ -6232,9 +6624,9 @@ void CellClass::Place_Veins(void)
 		bool const slopes = Rule->VeinsGrowOnSlopes;
 		if (VeinSlope::Passes_On(Ramp, slopes)) {
 			if (VeinSlope::Takes_Ramp_Frame(Ramp)) {
-				OverlayData = 2 * Ramp + (abs(Scen->RandomNumber()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
+				OverlayData = 2 * Ramp + (abs(draw()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
 			} else {
-				OverlayData = abs(Scen->RandomNumber()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
+				OverlayData = abs(draw()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
 			}
 
 			for (FacingType dir = FACING_N; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
@@ -6257,7 +6649,7 @@ void CellClass::Place_Veins(void)
 						Rect adjrect(0, 0, 0, 0);
 						adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect()));
 						adjacent.Overlay = OVERLAY_VEINS;
-						adjacent.OverlayData = 3 * frame + abs(Scen->RandomNumber() % 3);
+						adjacent.OverlayData = 3 * frame + abs(draw() % 3);
 						adjacent.Recalc_Attributes();
 						Point2D origin = TacticalRect.TopLeft;
 						adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect())) - origin;
@@ -6270,9 +6662,9 @@ void CellClass::Place_Veins(void)
 					adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect()));
 					adjacent.Overlay = OVERLAY_VEINS;
 					if (adjacent.Ramp <= RAMP_SOUTH) {
-						adjacent.OverlayData = 2 * adjacent.Ramp + (abs(Scen->RandomNumber()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
+						adjacent.OverlayData = 2 * adjacent.Ramp + (abs(draw()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
 					} else {
-						adjacent.OverlayData = abs(Scen->RandomNumber()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
+						adjacent.OverlayData = abs(draw()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
 					}
 					adjacent.Recalc_Attributes();
 					adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
@@ -6288,7 +6680,7 @@ void CellClass::Place_Veins(void)
 				Trigger_Veins();
 			}
 		} else {
-			OverlayData = 2 * Ramp + (abs(Scen->RandomNumber()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
+			OverlayData = 2 * Ramp + (abs(draw()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
 		}
 
 		rect = Union(rect, Union(Overlay_Render_Rect(), Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
@@ -6330,6 +6722,47 @@ bool CellClass::Is_Tile_Ramp(void) const
 
 
 /// <summary>
+/// Is this cell a rock cell of the half cliff set or of its ramp set (not the lane of a ramp piece)?
+/// </summary>
+bool CellClass::Is_Half_Cliff_Rock(void) const
+{
+	if (!IS_TILE_IN_VALID_SET(HalfCliffSet, IsometricTileTypeClass::HalfCliffSetCount) && !IS_TILE_IN_VALID_SET(HalfCliffRamps, IsometricTileTypeClass::HalfCliffRampsCount)) {
+		return(false);
+	}
+	if (ITType < 0 || ITType >= IsometricTileTypes.Count()) {
+		return(false);
+	}
+	IsometricTileTypeClass const * const type = IsometricTileTypes[ITType];
+	if (type->IsFileLoaded && type->Filename[0] == '\0') {
+		// The piece's tile file is missing (the theatre load logged it): no land type to ask, and asking would
+		// try the file again on every sight scan.
+		return(false);
+	}
+	return(type->Land_Type(SubTile) == LAND_ROCK);
+}
+
+
+/// <summary>
+/// Does this cell lie in the row a half cliff closes: flat, with a rock cell of the half cliff sets two or more
+/// levels above it among the five neighbours the half cliff rule looks at (halfcliff.h)? The caller applies
+/// CliffBackImpassability and the land types.
+/// </summary>
+bool CellClass::Is_Behind_Half_Cliff(void) const
+{
+	if (!IS_SET_VALID(HalfCliffSet) && !IS_SET_VALID(HalfCliffRamps)) {
+		return(false);
+	}
+	HalfCliff::BackNeighbour neighbours[HalfCliff::BACK_NEIGHBOURS];
+	for (int n = 0; n < HalfCliff::BACK_NEIGHBOURS; n++) {
+		CellClass const & other = Map[CellID + Cell(HalfCliff::BACK_DX[n], HalfCliff::BACK_DY[n])];
+		neighbours[n].Height = other.Height;
+		neighbours[n].HalfRock = other.Height >= Height + HalfCliff::LEVELS && other.Is_Half_Cliff_Rock();
+	}
+	return(HalfCliff::Back_Row_Closed(Height, Ramp != RAMP_NONE, neighbours));
+}
+
+
+/// <summary>
 /// Is the tile on this cell a cliff?
 /// This routine covers every rock face the theater provides -- plain cliffs, cliff ramps,
 /// water caves, waterfalls, destroyable cliffs and the bridge pieces cut into them. The
@@ -6339,6 +6772,8 @@ bool CellClass::Is_Tile_Ramp(void) const
 bool CellClass::Is_Tile_Cliff(void) const
 {
 	if (IS_TILE_IN_VALID_SET(CliffSet, CLIFF_COUNT)) return(true);
+	if (IS_TILE_IN_VALID_SET(HalfCliffSet, IsometricTileTypeClass::HalfCliffSetCount)) return(true);
+	if (IS_TILE_IN_VALID_SET(HalfCliffRamps, IsometricTileTypeClass::HalfCliffRampsCount)) return(true);
 
 	if (IS_TILE_IN_VALID_SET(WaterfallEast, WATERFALL_EAST_COUNT)) {
 		if (ITType == IsometricTileTypeClass::WaterfallEast || ITType == IsometricTileTypeClass::WaterfallEast + WATERFALL_EAST_COUNT-1) {
@@ -6380,6 +6815,7 @@ bool CellClass::Is_Tile_Cliff(void) const
 	if (IS_TILE_IN_VALID_SET(WaterCaves, WATER_CAVES_COUNT)) return(true);
 	if (IS_TILE_IN_VALID_SET(BridgeSet, BRIDGE_COUNT)) return(true);
 	if (IS_TILE_IN_VALID_SET(TrainBridgeSet, TRAIN_BRIDGE_COUNT)) return(true);
+	if (Is_Tile_Narrow_Bridge()) return(true);
 	if (IS_TILE_IN_VALID_SET(DestroyableCliffs, DESTROYABLE_CLIFFS_COUNT)) return(true);
 	if (IS_TILE_IN_VALID_SET(WaterCliffs, WATER_CLIFFS_COUNT)) return(true);
 
@@ -6587,6 +7023,27 @@ bool CellClass::Is_Tile_Train_Bridge(void) const
 	}
 
 	return(false);
+}
+
+
+/// <summary>
+/// Is the tile on this cell part of a narrow elevated road bridge?
+/// </summary>
+/// <returns>bool; Is this one of the narrow bridge tiles?</returns>
+bool CellClass::Is_Tile_Narrow_Bridge(void) const
+{
+	return(IS_TILE_IN_VALID_SET(NarrowBridgeSet, NarrowHigh::SET_COUNT));
+}
+
+
+bool CellClass::Is_Narrow_Bridge_Target(void) const
+{
+	CellClass const * deck = Get_Bridge_Deck_CellClass();
+	if (deck != NULL) {
+		return(Overlay_Is_Narrow_High_Bridge(deck->Overlay));
+	}
+	NarrowHigh::PieceType const piece = NarrowHigh::Piece(*this);
+	return(piece == NarrowHigh::PIECE_PIER_EW || piece == NarrowHigh::PIECE_PIER_NS);
 }
 
 

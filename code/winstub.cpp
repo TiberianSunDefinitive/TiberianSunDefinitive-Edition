@@ -62,6 +62,7 @@
 #include "gamewindow.h"
 #include "globals.h"
 #include "goptions.h"
+#include "hud.h"
 #include "misc.h"
 #include "movie.h"
 #include "msgroute.h"
@@ -165,6 +166,7 @@ void Focus_Overlay_Left(void)
 void Focus_Loss(void)
 {
 	DebugString("Focus_Loss()\n");
+	Hud_Wheel_Focus_Lost();
 	if (!Overlay_Foreground_Is_Discord()) {
 		Suspend_Focus_Audio();
 	} else {

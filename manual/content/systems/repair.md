@@ -15,6 +15,7 @@ keys:
   - IRepairRate
   - IRepairStep
   - ManualReload
+  - PauseRepairs
   - ReloadRate
   - RepairBay
   - RepairDelay
@@ -80,7 +81,7 @@ Each click toggles the flag. Turning it on below maximum strength plays the clic
 
 A repairing structure steps whenever the global frame counter is divisible by `RepairRate * 900`, so every repair running anywhere in the match lands on the same 14-frame boundary rather than on a boundary of its own.
 
-One step charges the house before it heals: the cost is computed, and if the house's available money covers it the money is spent and the step is added to the structure's strength. Reaching maximum strength clamps the value and clears the flag. The animation damage state, the damage particle system and the idle animations are re-evaluated on every step that is paid for, so a structure crossing back above [`ConditionYellow`](/keys/conditionyellow/) drops its damage smoke and returns to undamaged artwork at that moment.
+One step charges the house before it heals: the cost is computed, and if the house's available money covers it the money is spent and the step is added to the structure's strength. If it does not, [`PauseRepairs`](/keys/pauserepairs/) decides whether the repair waits or is switched off. Reaching maximum strength clamps the value and clears the flag. The animation damage state, the damage particle system and the idle animations are re-evaluated on every step that is paid for, so a structure crossing back above [`ConditionYellow`](/keys/conditionyellow/) drops its damage smoke and returns to undamaged artwork at that moment.
 
 ### The cost of one step
 

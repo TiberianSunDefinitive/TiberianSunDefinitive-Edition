@@ -27,13 +27,30 @@ struct ItemType {
 	std::string Text;
 };
 
-// The five ambient lines of the preview (W3A), verbatim.
-inline std::vector<ItemType> Ambient(void)
+inline double Reveal(double seconds)
+{
+	return std::clamp(seconds / 0.85, 0.0, 1.0);
+}
+
+struct OrbitStatus {
+	std::string Last;
+	bool Down = false;
+
+	void Record(std::string const & date, bool firestorm, bool in_progress)
+	{
+		if (date > Last) {
+			Last = date;
+			Down = firestorm && in_progress;
+		}
+	}
+};
+
+inline std::vector<ItemType> Ambient(bool down = false)
 {
 	return(std::vector<ItemType>{
 		{"WEATHER", "Ion storm warning over the North Atlantic corridor " HOLONEWS_DOT " flights grounded"},
 		{"TIBERIUM", "Surface coverage survey revised upward " HOLONEWS_DOT " blue zones holding"},
-		{"ORBIT", "Philadelphia station reports all sectors green"},
+		{"ORBIT", down ? "Link with Philadelphia down " HOLONEWS_DOT " ion storms over all sectors" : "Philadelphia station reports all sectors green"},
 		{"SIGNAL", "Brotherhood broadcast intercepted " HOLONEWS_DOT " source untraced"},
 		{"RELIEF", "Evacuation convoys clear the yellow zone ahead of the storm"},
 	});

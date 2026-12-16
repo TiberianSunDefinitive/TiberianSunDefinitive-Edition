@@ -623,8 +623,9 @@ void ScrollClass::Scroll_AI(void)
 	}
 	_LastScrollPollTime = now;
 
-	// An overlay that has the mouse also has the screen edge, so neither scrolling nor hover orders run.
-	if (Overlay_Is_Active()) {
+	// An overlay that has the mouse also has the screen edge, so neither scrolling nor hover orders run; nor while a
+	// HUD wheel is open.
+	if (Overlay_Is_Active() || Hud_Wheel_Is_Open()) {
 		return;
 	}
 
@@ -746,6 +747,18 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 		return;
 	}
 
+	// A press that belongs to an open HUD wheel is the wheel's; it reaches the wheel through the input queue.
+	if ((message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN)
+		&& Hud_Wheel_Takes_Press(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y), message == WM_LBUTTONDOWN)) {
+		return;
+	}
+
+	// While a super weapon is aimed, a press on a power card is the card's alone: the weapon is never fired at the ground under it.
+	if (message == WM_LBUTTONDOWN && Map.IsTargettingMode != SUPER_NONE
+		&& Hud_Super_Card_At(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y))) {
+		return;
+	}
+
 	Cell			cell;						/// cell click happened over
 	Coord			coord;						/// coord click happened over
 	ObjectClass *	object;						// what object is in the cell
@@ -780,7 +793,9 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 				point = Observer_Zoom_Screen_To_View(Point2D(pts.x, pts.y)) - TacticalRect.Top_Left();
 
 				// A placement released outside the tactical view is not taken; the cell under the pointer is not on the map.
-				if (Map.PendingObjectPtr != NULL && !Tactical_Screen_Rect().Is_Point_Within(Point2D(pts.x, pts.y))) {
+				// Nor is a super weapon's shot released over a power card, which hides its target.
+				if ((Map.PendingObjectPtr != NULL && !Tactical_Screen_Rect().Is_Point_Within(Point2D(pts.x, pts.y)))
+					|| (Map.IsTargettingMode != SUPER_NONE && Hud_Super_Card_At(Point2D(pts.x, pts.y)))) {
 					IsMouseDown = false;
 					ReleaseCapture();
 					MovePreview::Release();

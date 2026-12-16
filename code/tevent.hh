@@ -79,6 +79,34 @@ enum TEventType {
 	TEVENT_ENEMY_IN_SPOTLIGHT_REPEATING,	/// As enemy-in-spotlight, but re-tested each poll, not latched.
 	TEVENT_LIMPED,							/// When limped by a limpet drone.
 
+	// The Vinifera events, numbered as Vinifera numbers them (56 to 80). The variable events come in
+	// twelve per scope: compare, equals, greater and less, each against a constant, a global and a local.
+	TEVENT_GLOBAL_COMPARE_CONSTANT,			/// P1 global, P2 comparison, P3 constant.
+	TEVENT_GLOBAL_COMPARE_GLOBAL,
+	TEVENT_GLOBAL_COMPARE_LOCAL,
+	TEVENT_GLOBAL_EQUALS_CONSTANT,			/// P1 global, P2 operand.
+	TEVENT_GLOBAL_EQUALS_GLOBAL,
+	TEVENT_GLOBAL_EQUALS_LOCAL,
+	TEVENT_GLOBAL_GREATER_CONSTANT,
+	TEVENT_GLOBAL_GREATER_GLOBAL,
+	TEVENT_GLOBAL_GREATER_LOCAL,
+	TEVENT_GLOBAL_LESS_CONSTANT,
+	TEVENT_GLOBAL_LESS_GLOBAL,
+	TEVENT_GLOBAL_LESS_LOCAL,
+	TEVENT_LOCAL_COMPARE_CONSTANT,			/// P1 local, P2 comparison, P3 constant.
+	TEVENT_LOCAL_COMPARE_GLOBAL,
+	TEVENT_LOCAL_COMPARE_LOCAL,
+	TEVENT_LOCAL_EQUALS_CONSTANT,			/// P1 local, P2 operand.
+	TEVENT_LOCAL_EQUALS_GLOBAL,
+	TEVENT_LOCAL_EQUALS_LOCAL,
+	TEVENT_LOCAL_GREATER_CONSTANT,
+	TEVENT_LOCAL_GREATER_GLOBAL,
+	TEVENT_LOCAL_GREATER_LOCAL,
+	TEVENT_LOCAL_LESS_CONSTANT,
+	TEVENT_LOCAL_LESS_GLOBAL,
+	TEVENT_LOCAL_LESS_LOCAL,
+	TEVENT_BUILDINGS_DOES_NOT_EXIST,		/// When the house owns none of the building type.
+
 	TEVENT_COUNT,
 	TEVENT_FIRST=0
 };

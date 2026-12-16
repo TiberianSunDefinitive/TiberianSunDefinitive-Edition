@@ -227,7 +227,7 @@ namespace
 
 bool TurretSink::Applies(BuildingClass const * building)
 {
-	if (!Options.SinkingLaserTurrets || building == nullptr || building->Class == nullptr || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
+	if (building == nullptr || building->Class == nullptr || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999) {
 		return(false);
 	}
 	TypeData const * data = Type_Data(building->Class);

@@ -204,6 +204,18 @@ namespace BuildOrder
 	}
 
 
+	/*
+	 * Whether the other side's member of a pair may be left off the list. Never in a match that gives
+	 * every player both sides' tech trees, and never for a factory or a structure another type names
+	 * as a prerequisite: how many of it the house owns does not matter, or the card would leave with
+	 * the first one built.
+	 */
+	constexpr bool May_Hide(bool both_sides, bool is_factory, bool is_prerequisite)
+	{
+		return(!both_sides && !is_factory && !is_prerequisite);
+	}
+
+
 	// Hides a type when it belongs to the other side and its own-side counterpart is on the list.
 	template<typename OnList>
 	inline bool Is_Hidden(std::vector<Pair> const & pairs, char const * name, bool own_is_nod, OnList on_list)

@@ -11,6 +11,7 @@
 #include "land.hh"
 #include "screenblocks.h"
 #include "sunshadow.h"
+#include "waterglint.h"
 
 #ifndef OPENTS_GPU_TERRAIN
 #define OPENTS_GPU_TERRAIN 1
@@ -75,6 +76,11 @@ struct GpuTerrainView
 	float SunRel[3] = { 1.0f, 1.0f, 1.0f };
 	float MoonLight = 1.0f;
 	float LowSun = 0.0f;		// How low the sun stands, 0 (09:00 to 15:00, and without the clock) .. 1 (06:00 and 18:00): the hour's painted shadow length.
+	WaterGlint::Look Glint;		// The sun's and moon's glint by the clock (waterglint.h).
+	float ShownX = 0.0f;		// The part of the drawn view on screen (Camera_Zoom_Shown), view pixels from its top left.
+	float ShownY = 0.0f;
+	float ShownW = 1.0f;
+	float ShownH = 1.0f;
 	float DepthBias = 0.0f;
 	float ZPixPerLepton = 0.0f;
 	// Sun shading (docs/gpu_material_maps.md section 14): the ground relief is lit from the sun's ground

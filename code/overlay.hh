@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include "facing.hh"
+
 /// Names and defines derived from FA2/FS
 
 /**********************************************************************
@@ -261,6 +263,43 @@ enum OverlayType {
 	OVERLAY_NARROW_LOWBRIDGE_E2,
 	OVERLAY_NARROW_LOWBRIDGE_E3,
 	OVERLAY_NARROW_LOWBRIDGE_E4,
+	OVERLAY_SINGLE_LOWBRIDGE_01,
+	OVERLAY_SINGLE_LOWBRIDGE_02,
+	OVERLAY_SINGLE_LOWBRIDGE_03,
+	OVERLAY_SINGLE_LOWBRIDGE_04,
+	OVERLAY_SINGLE_LOWBRIDGE_05,
+	OVERLAY_SINGLE_LOWBRIDGE_06,
+	OVERLAY_SINGLE_LOWBRIDGE_07,
+	OVERLAY_SINGLE_LOWBRIDGE_08,
+	OVERLAY_SINGLE_LOWBRIDGE_09,
+	OVERLAY_SINGLE_LOWBRIDGE_10,
+	OVERLAY_SINGLE_LOWBRIDGE_11,
+	OVERLAY_SINGLE_LOWBRIDGE_12,
+	OVERLAY_SINGLE_LOWBRIDGE_13,
+	OVERLAY_SINGLE_LOWBRIDGE_14,
+	OVERLAY_SINGLE_LOWBRIDGE_15,
+	OVERLAY_SINGLE_LOWBRIDGE_16,
+	OVERLAY_SINGLE_LOWBRIDGE_17,
+	OVERLAY_SINGLE_LOWBRIDGE_18,
+	OVERLAY_SINGLE_LOWBRIDGE_19,
+	OVERLAY_SINGLE_LOWBRIDGE_20,
+	OVERLAY_SINGLE_LOWBRIDGE_21,
+	OVERLAY_SINGLE_LOWBRIDGE_22,
+	OVERLAY_SINGLE_LOWBRIDGE_23,
+	OVERLAY_SINGLE_LOWBRIDGE_24,
+	OVERLAY_SINGLE_LOWBRIDGE_25,
+	OVERLAY_SINGLE_LOWBRIDGE_26,
+	OVERLAY_SINGLE_LOWBRIDGE_27,
+	OVERLAY_SINGLE_LOWBRIDGE_28,
+	OVERLAY_SINGLE_LOWBRIDGE_E1,
+	OVERLAY_SINGLE_LOWBRIDGE_E2,
+	OVERLAY_SINGLE_LOWBRIDGE_E3,
+	OVERLAY_SINGLE_LOWBRIDGE_E4,
+
+	OVERLAY_HIGHBRIDGE_TWO_EW,		/// Elevated road bridge, one lane each way (NHBRDG).
+	OVERLAY_HIGHBRIDGE_TWO_NS,
+	OVERLAY_HIGHBRIDGE_TRUSS_EW,	/// Elevated steel truss, one lane (THBRDG).
+	OVERLAY_HIGHBRIDGE_TRUSS_NS,
 
 	OVERLAY_COUNT,
 	OVERLAY_FIRST=0,
@@ -279,8 +318,43 @@ enum OverlayType {
 	OVERLAY_NARROW_LOWBRIDGE_LAST = OVERLAY_NARROW_LOWBRIDGE_28,
 	OVERLAY_NARROW_LOWBRIDGE_E_FIRST = OVERLAY_NARROW_LOWBRIDGE_E1,
 	OVERLAY_NARROW_LOWBRIDGE_E_LAST = OVERLAY_NARROW_LOWBRIDGE_E4,
+	OVERLAY_SINGLE_LOWBRIDGE_FIRST = OVERLAY_SINGLE_LOWBRIDGE_01,
+	OVERLAY_SINGLE_LOWBRIDGE_LAST = OVERLAY_SINGLE_LOWBRIDGE_28,
+	OVERLAY_SINGLE_LOWBRIDGE_E_FIRST = OVERLAY_SINGLE_LOWBRIDGE_E1,
+	OVERLAY_SINGLE_LOWBRIDGE_E_LAST = OVERLAY_SINGLE_LOWBRIDGE_E4,
 };
 
+
+/// Returns true for the deck overlays of the elevated bridges narrower than the stock three lanes.
+inline bool Overlay_Is_Narrow_High_Bridge(OverlayType overlay)
+{
+	return(overlay >= OVERLAY_HIGHBRIDGE_TWO_EW && overlay <= OVERLAY_HIGHBRIDGE_TRUSS_NS);
+}
+
+/// Returns true for the decks of the one-lane steel truss.
+inline bool Overlay_Is_Truss(OverlayType overlay)
+{
+	return(overlay == OVERLAY_HIGHBRIDGE_TRUSS_EW || overlay == OVERLAY_HIGHBRIDGE_TRUSS_NS);
+}
+
+/// Returns the side a narrow elevated deck reaches toward, as CellClass::Set_Under_Bridge takes it.
+inline FacingType High_Bridge_Facing(OverlayType overlay)
+{
+	return((overlay == OVERLAY_HIGHBRIDGE_TWO_NS || overlay == OVERLAY_HIGHBRIDGE_TRUSS_NS) ? FACING_W : FACING_N);
+}
+
+/// Returns the lane count of an elevated road bridge deck overlay (3 for the stock bridge).
+inline int High_Bridge_Lanes(OverlayType overlay)
+{
+	return(Overlay_Is_Truss(overlay) ? 1 : (Overlay_Is_Narrow_High_Bridge(overlay) ? 2 : 3));
+}
+
+/// Returns true for every elevated bridge deck overlay, road or rail, of any width.
+inline bool Overlay_Is_High_Deck(OverlayType overlay)
+{
+	return(overlay == OVERLAY_BRIDGE1 || overlay == OVERLAY_BRIDGE2 || overlay == OVERLAY_RAIL_BRIDGE1 || overlay == OVERLAY_RAIL_BRIDGE2
+		|| Overlay_Is_Narrow_High_Bridge(overlay));
+}
 
 /// Returns true for 3-lane concrete/asphalt low bridge pieces (LOBRDG01..28).
 inline bool Overlay_Is_Wide_Low_Bridge(OverlayType overlay)
@@ -294,59 +368,112 @@ inline bool Overlay_Is_Narrow_Low_Bridge(OverlayType overlay)
 	return(overlay >= OVERLAY_NARROW_LOWBRIDGE_FIRST && overlay <= OVERLAY_NARROW_LOWBRIDGE_LAST);
 }
 
-/// Returns true for any low bridge piece (both 3-lane LOBRDG01..28 and 2-lane NLOBRDG01..28).
+/// Returns true for 1-lane wooden low bridge pieces (OLOBRDG01..28).
+inline bool Overlay_Is_Single_Low_Bridge(OverlayType overlay)
+{
+	return(overlay >= OVERLAY_SINGLE_LOWBRIDGE_FIRST && overlay <= OVERLAY_SINGLE_LOWBRIDGE_LAST);
+}
+
+/// The low bridge families by width: LOBRDG (3 cells), NLOBRDG (2 cells) and OLOBRDG (1 cell).
+enum class LowBridgeFamily : unsigned char {
+	Wide,
+	Narrow,
+	Single,
+};
+
+/// Returns true for any low bridge piece (3-lane LOBRDG, 2-lane NLOBRDG or 1-lane OLOBRDG, 01..28).
 inline bool Overlay_Is_Any_Low_Bridge(OverlayType overlay)
 {
-	return(Overlay_Is_Wide_Low_Bridge(overlay) || Overlay_Is_Narrow_Low_Bridge(overlay));
+	return(Overlay_Is_Wide_Low_Bridge(overlay) || Overlay_Is_Narrow_Low_Bridge(overlay) || Overlay_Is_Single_Low_Bridge(overlay));
 }
 
-/// Returns true for standing (passable) low bridge pieces (01..26 of either wide or narrow low bridge).
-inline bool Overlay_Is_Standing_Low_Bridge(OverlayType overlay)
+/// Returns the family of a low bridge piece or shore end helper (Wide for anything that is neither).
+inline LowBridgeFamily Low_Bridge_Family(OverlayType overlay)
 {
-	return((overlay >= OVERLAY_LOWBRIDGE_01 && overlay <= OVERLAY_LOWBRIDGE_26) ||
-		(overlay >= OVERLAY_NARROW_LOWBRIDGE_01 && overlay <= OVERLAY_NARROW_LOWBRIDGE_26));
-}
-
-/// Returns the transverse lane count (2 for narrow NLOBRDG, 3 for wide LOBRDG, 0 otherwise).
-inline int Low_Bridge_Span_Width(OverlayType overlay)
-{
+	if (Overlay_Is_Single_Low_Bridge(overlay) ||
+		(overlay >= OVERLAY_SINGLE_LOWBRIDGE_E_FIRST && overlay <= OVERLAY_SINGLE_LOWBRIDGE_E_LAST)) {
+		return(LowBridgeFamily::Single);
+	}
 	if (Overlay_Is_Narrow_Low_Bridge(overlay) ||
 		(overlay >= OVERLAY_NARROW_LOWBRIDGE_E_FIRST && overlay <= OVERLAY_NARROW_LOWBRIDGE_E_LAST)) {
-		return(2);
+		return(LowBridgeFamily::Narrow);
 	}
-	if (Overlay_Is_Wide_Low_Bridge(overlay) ||
-		(overlay >= OVERLAY_LOWBRIDGE_FAKE_END1 && overlay <= OVERLAY_LOWBRIDGE_FAKE_END4)) {
-		return(3);
+	return(LowBridgeFamily::Wide);
+}
+
+/// Returns the number of cells across a family's deck.
+inline int Low_Bridge_Family_Width(LowBridgeFamily family)
+{
+	switch (family) {
+		case LowBridgeFamily::Single: return(1);
+		case LowBridgeFamily::Narrow: return(2);
+		default: return(3);
+	}
+}
+
+/// Returns the overlay of a family's first piece (01).
+inline OverlayType Low_Bridge_Family_First(LowBridgeFamily family)
+{
+	switch (family) {
+		case LowBridgeFamily::Single: return(OVERLAY_SINGLE_LOWBRIDGE_FIRST);
+		case LowBridgeFamily::Narrow: return(OVERLAY_NARROW_LOWBRIDGE_FIRST);
+		default: return(OVERLAY_LOWBRIDGE_FIRST);
+	}
+}
+
+/// Returns the 1-based shore end helper index (1..4 for LOBRDGE, NLOBRDGE or OLOBRDGE), or 0.
+inline int Low_Bridge_End_Index(OverlayType overlay)
+{
+	if (overlay >= OVERLAY_LOWBRIDGE_FAKE_END1 && overlay <= OVERLAY_LOWBRIDGE_FAKE_END4) {
+		return((int)overlay - (int)OVERLAY_LOWBRIDGE_FAKE_END1 + 1);
+	}
+	if (overlay >= OVERLAY_NARROW_LOWBRIDGE_E_FIRST && overlay <= OVERLAY_NARROW_LOWBRIDGE_E_LAST) {
+		return((int)overlay - (int)OVERLAY_NARROW_LOWBRIDGE_E_FIRST + 1);
+	}
+	if (overlay >= OVERLAY_SINGLE_LOWBRIDGE_E_FIRST && overlay <= OVERLAY_SINGLE_LOWBRIDGE_E_LAST) {
+		return((int)overlay - (int)OVERLAY_SINGLE_LOWBRIDGE_E_FIRST + 1);
 	}
 	return(0);
 }
 
-/// Returns the 1-based piece index (1..28) within the wide or narrow low bridge family, or 0 if not a low bridge.
+/// Returns the 1-based piece index (1..28) within its low bridge family, or 0 if not a low bridge.
 inline int Low_Bridge_Piece_Index(OverlayType overlay)
 {
-	if (Overlay_Is_Wide_Low_Bridge(overlay)) {
-		return((int)overlay - (int)OVERLAY_LOWBRIDGE_FIRST + 1);
+	if (!Overlay_Is_Any_Low_Bridge(overlay)) {
+		return(0);
 	}
-	if (Overlay_Is_Narrow_Low_Bridge(overlay)) {
-		return((int)overlay - (int)OVERLAY_NARROW_LOWBRIDGE_FIRST + 1);
-	}
-	return(0);
+	return((int)overlay - (int)Low_Bridge_Family_First(Low_Bridge_Family(overlay)) + 1);
 }
 
-/// Returns true if both overlays belong to the same low-bridge family (both wide 3-lane or both narrow 2-lane).
+/// Returns true for standing (passable) low bridge pieces (01..26 of any low bridge family).
+inline bool Overlay_Is_Standing_Low_Bridge(OverlayType overlay)
+{
+	int const idx = Low_Bridge_Piece_Index(overlay);
+	return(idx >= 1 && idx <= 26);
+}
+
+/// Returns the transverse lane count (1 for OLOBRDG, 2 for NLOBRDG, 3 for LOBRDG, 0 otherwise).
+inline int Low_Bridge_Span_Width(OverlayType overlay)
+{
+	if (!Overlay_Is_Any_Low_Bridge(overlay) && Low_Bridge_End_Index(overlay) == 0) {
+		return(0);
+	}
+	return(Low_Bridge_Family_Width(Low_Bridge_Family(overlay)));
+}
+
+/// Returns true if both overlays are pieces of the same low bridge family.
 inline bool Overlay_Same_Low_Bridge_Family(OverlayType a, OverlayType b)
 {
-	return((Overlay_Is_Wide_Low_Bridge(a) && Overlay_Is_Wide_Low_Bridge(b)) ||
-		(Overlay_Is_Narrow_Low_Bridge(a) && Overlay_Is_Narrow_Low_Bridge(b)));
+	return(Overlay_Is_Any_Low_Bridge(a) && Overlay_Is_Any_Low_Bridge(b) && Low_Bridge_Family(a) == Low_Bridge_Family(b));
 }
 
-/// Converts a family piece index (1..28) back to an OverlayType (wide or narrow).
-inline OverlayType Low_Bridge_Piece_Overlay(bool narrow, int piece_index)
+/// Converts a family piece index (1..28) back to an OverlayType.
+inline OverlayType Low_Bridge_Piece_Overlay(LowBridgeFamily family, int piece_index)
 {
 	if (piece_index < 1 || piece_index > 28) {
 		return(OVERLAY_NONE);
 	}
-	return((OverlayType)((narrow ? (int)OVERLAY_NARROW_LOWBRIDGE_FIRST : (int)OVERLAY_LOWBRIDGE_FIRST) + (piece_index - 1)));
+	return((OverlayType)((int)Low_Bridge_Family_First(family) + (piece_index - 1)));
 }
 
 /// Returns true when the low-bridge piece runs east-west along X (indices 1..9, 19..22, 27).

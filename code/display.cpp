@@ -2569,7 +2569,8 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		if (IsRubberBand) {
 			TacticalMap->IsToRedraw = true;
 
-			if (!Keyboard->Down(KN_LSHIFT)) {
+			// An empty box keeps the selection: a click that slid a few pixels draws one.
+			if (!Keyboard->Down(KN_LSHIFT) && TacticalMap->Rubber_Band_Holds_Unit()) {
 				Unselect_All();
 			}
 
@@ -2715,7 +2716,12 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 					stype = SuperWeaponTypes[IsTargettingMode];
 				}
 				if (stype != NULL) {
-					OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SPECIAL_PLACE, stype->HeapID, cell));
+					if (IsTargettingMode != SUPER_NONE && AimGuard.Is_Stray((unsigned)GetMessageTime(), GetDoubleClickTime())) {
+						// The second half of a double click on the card: the weapon stays armed for a click that is meant.
+						DebugString("Super weapon %s kept: the click at %d,%d came too soon after its card was clicked\n", stype->Name(), (int)cell.X, (int)cell.Y);
+					} else {
+						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SPECIAL_PLACE, stype->HeapID, cell));
+					}
 				}
 			}
 
@@ -2789,6 +2795,9 @@ void Bandbox_Selection_Callback(ObjectClass *object)
  *=============================================================================================*/
 void DisplayClass::Mouse_Left_Press(Point2D const & point)
 {
+	if (IsTargettingMode != SUPER_NONE) {
+		AimGuard.Press((unsigned)GetMessageTime());
+	}
 	if (PendingObject != NULL) {
 		BuildPlan::Mouse_Press(ZoneCell + ZoneOffset);	// The start of a wall plan's drag (buildplan.h).
 		PavePlan::Mouse_Press(ZoneCell + ZoneOffset);	// The start of a pavement drag (paveplan.h).

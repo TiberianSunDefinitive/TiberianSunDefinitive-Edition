@@ -371,7 +371,7 @@ void Net2EncodeGameopt(char *out)
 	static char useroptions[MAX_PLAYERS * (MPLAYER_NAME_MAX + 24)];
 
 	sprintf(out,"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
-		"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%s,%s:",
+		"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%s,%s:",
 		Session.Options.UnitCount,
 		BuildLevel,
 		Session.Options.Credits,
@@ -403,6 +403,7 @@ void Net2EncodeGameopt(char *out)
 		Session.Options.IonStorms,
 		Session.Options.ShrinkingZone,
 		Session.Options.FriendlyFire,
+		Session.Options.SharedCredits,
 		Session.Options.ScenarioDescription,
 		Session.ScenarioIsOfficial,
 		Session.ScenarioFileLength,
@@ -1539,6 +1540,10 @@ INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 
 			case IDC_FRIENDLY_FIRE:
 				Session.Options.FriendlyFire = SendDlgItemMessage(window, IDC_FRIENDLY_FIRE, BM_GETCHECK, 0, 0) == BST_CHECKED;
+				break;
+
+			case IDC_SHARED_CREDITS:
+				Session.Options.SharedCredits = SendDlgItemMessage(window, IDC_SHARED_CREDITS, BM_GETCHECK, 0, 0) == BST_CHECKED;
 				break;
 			}
 			break;

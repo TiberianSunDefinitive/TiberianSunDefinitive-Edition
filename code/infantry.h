@@ -112,6 +112,11 @@ class InfantryClass : public FootClass
 		bool IsMoveFireShot = false;
 
 		/*
+		 * The land mines this soldier has left to lay (InfantryTypeClass::MineType), filled up again in a barracks.
+		 */
+		int Mines = 0;
+
+		/*
 		**	If the infantry is allowed to move one cell from one zone to another, then this
 		**	flag will be true. It exists only so that when a bridge is destroyed, the bomb
 		**	placer is allowed to run from the destroyed bridge cell back onto a real cell.
@@ -239,6 +244,19 @@ class InfantryClass : public FootClass
 		// Holds the soldier down or releases it; a soldier that cannot hold is always released.
 		void Set_Hold_Prone(bool hold);
 
+		// Does this soldier lay land mines, and can he lay one where he stands now?
+		bool Is_Mine_Layer(void) const;
+		bool Can_Lay_Mine(void) const;
+		virtual bool Can_Deploy_Now(void) const override;
+
+		// A cyborg that has lost its legs crawls until it is refitted.
+		bool Is_Legless(void) const;
+
+		bool Is_Visited_Barracks(BuildingClass const * building) const;
+
+		// Would walking into this barracks do the soldier any good: mines to pick up, or legs to get back?
+		bool Wants_Barracks(BuildingClass const * building) const;
+
 		// Is this a player's armed soldier on a move order that stops to shoot at enemies in range (InfantryFireOnMove)?
 		bool Fires_On_Move(void) const;
 		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const override;
@@ -246,6 +264,7 @@ class InfantryClass : public FootClass
 		virtual int Do_MISSION_ATTACK(void) override;
 		virtual int Do_MISSION_GUARD(void) override;
 		virtual int Do_MISSION_MOVE(void) override;
+		virtual int Do_MISSION_UNLOAD(void) override;
 		virtual void Berzerk(void) override;
 		virtual void Start_Fear(void) override;
 		virtual void Stop_Fear(void) override;
@@ -256,6 +275,8 @@ class InfantryClass : public FootClass
 		void Movement_AI(void);
 		void Tunnel_AI(void);
 		bool Theft_AI(void);
+		bool Lay_Mine(void);
+		void Visit_Barracks(BuildingClass * building);
 
 		/*
 		**	Scenario and debug support.

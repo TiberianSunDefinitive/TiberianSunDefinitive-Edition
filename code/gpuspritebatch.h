@@ -25,7 +25,7 @@ struct GpuSpriteWorldItem
 	bool NoBlend = false;	// Opaque GPU voxel (alpha 1 or VOX_MARK): no blend needed.
 	bool HasDecal = false;	// Smudge with baked maps (material decal sub-pass).
 	bool BldAnim = false;	// A building's animation with structure maps, depth test only (material animation sub-pass).
-	bool Deck = false;		// A bridge deck: writes the world alpha itself (dry 0, wet pavement mark), not the water's mark under it.
+	uint8_t Deck = 0;		// A bridge deck: writes the world alpha itself (1: dry 0, wet pavement mark; 2, a steel truss: SPAN_MARK), not the water's mark under it.
 };
 
 struct GpuSpriteBatchDesc
@@ -39,7 +39,7 @@ struct GpuSpriteBatchDesc
 	bool Overlay = false;	// Show hidden objects: reads the world depth (interface layer).
 	bool HasDecal = false;	// Holds a smudge with baked maps: the material view draws it again.
 	bool BldAnim = false;	// Building animations only (bucket 3): the material view draws them again, tested LESS.
-	bool Deck = false;		// Bridge decks: the world alpha is written from the blend factor (gpusprite.cpp).
+	uint8_t Deck = 0;		// Bridge decks (GpuSpriteWorldItem::Deck): the world alpha is written from the blend factor (gpusprite.cpp).
 	uint32_t StartIndex = 0;
 	uint32_t IndexCount = 0;
 };
@@ -83,7 +83,7 @@ inline int GpuSprite_World_Bucket(GpuSpriteWorldItem const & item)
 		return item.Mark ? 4 : (item.BldAnim ? 3 : 2);
 	}
 	if (!item.VoxDepth) {
-		return item.Mark ? 6 : (item.Deck ? 10 : 5);
+		return item.Mark ? 6 : (item.Deck ? 9 + item.Deck : 5);
 	}
 	if (item.NoBlend) {
 		return 7;
@@ -106,7 +106,7 @@ inline void GpuSprite_Consolidate_World_Batches(
 	if (items.empty()) {
 		return;
 	}
-	static constexpr int kBucketCount = 11;
+	static constexpr int kBucketCount = 12;
 	static constexpr int kTileShift = 6;
 	int const n = int(items.size());
 	int const w = std::max(view_w, 1);
@@ -263,7 +263,7 @@ inline void GpuSprite_Consolidate_World_Batches(
 		bool const vox_depth = (bi >= 7 && bi <= 9);
 		bool const no_blend = (bi == 7);
 		bool const bld_anim = (bi == 3);
-		bool const deck = (bi == 10);
+		uint8_t const deck = (bi >= 10) ? uint8_t(bi - 9) : uint8_t(0);
 		bool const has_decal = scratch.BucketHasDecal[s] != 0;
 		bool const vox_lit = scratch.BucketVoxLit[s] != 0;
 

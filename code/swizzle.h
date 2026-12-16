@@ -67,6 +67,9 @@ class SwizzleManagerClass
 	public:
 		SwizzleManagerClass(void);
 
+		void Assign_ID(void const * pointer, uintptr_t id);
+		uintptr_t ID_Of(void const * pointer) const;
+
 		void Swizzle(void ** pointer, char const * ownertype = NULL, uintptr_t ownerid = 0, char const * slottype = NULL, char const * file = NULL, unsigned int line = 0);
 		void Here_I_Am(uintptr_t id, void * pointer);
 
@@ -86,6 +89,13 @@ class SwizzleManagerClass
 		 * table is sorted when the requests are resolved against it.
 		 */
 		std::vector<SwizzlePointerClass> PointerTable;
+
+		/*
+		 * These are the objects that have no record of their own in a save, and the fixed
+		 * identity pointers to each are written under. They are few, and they are kept from
+		 * one save or load to the next.
+		 */
+		std::vector<SwizzlePointerClass> FixedTable;
 };
 
 

@@ -114,7 +114,9 @@ void GpuSprite_Set_Weathering(bool on, int top, int height, float charge = 1.0f,
 WeatheringState GpuSprite_Get_Weathering(void);
 void GpuSprite_Set_Weathering_State(WeatheringState const & state);
 // Bridge decks (cell.cpp): the records drawn while on write the world alpha themselves, 0 when dry and the wet pavement mark when wet.
-void GpuSprite_Set_Deck(bool on);
+// kind: 0 off, 1 a deck with a slab, 2 a steel truss, which carries SPAN_MARK (gpulight.h): the mirror does not search it, its image in
+// the water is a picture of its own (GpuSprite_Set_Mirror_Only).
+void GpuSprite_Set_Deck(int kind);
 
 /// RAII weathering scope: saves the active state and restores it on exit.
 struct WeatheringScope
@@ -408,6 +410,8 @@ bool GpuSprite_Get_Ui_Texture(uint16_t * tex_idx, int * width, int * height);
  * Render-only.
  */
 void GpuSprite_Set_Mirror(bool on, int row);
+// While on, world records go into that target alone and as they are: pictures of what still water shows of a thing.
+void GpuSprite_Set_Mirror_Only(bool on);
 void GpuSprite_Set_Mirror_View(uint16_t view_mirror);
 
 /*

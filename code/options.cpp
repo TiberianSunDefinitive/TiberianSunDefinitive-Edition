@@ -59,10 +59,10 @@
 #include "always.h"
 
 #include "options.h"
-#include "atmosfeatures.h"
 #include "profile.h"
 
 #include "accessoptions.h"
+#include "quickreply.h"
 #include "devoptions.h"
 
 #include "_command.h"
@@ -79,7 +79,6 @@
 #include "init.h"
 #include "ipxmgr.h"
 #include "keyboard.h"
-#include "lamppost.h"
 #include "language/language.h"
 #include "mouse.h"
 #include "msgbox.h"
@@ -214,15 +213,10 @@ OptionsClass::OptionsClass(void) :
 	IntegerScaling(false),
 	VSync(false),
 	IsoSort(true),
-	AtmosFeatures(AtmosFeatures::ALL_MASK),
 	ShowHiddenObjects(true),
 	BuildingNightLights(true),
 	HeadlightBeams(true),
-	LampPostColor(0),
-	SinkingLaserTurrets(true),
 	SmoothStructureAnims(true),
-	SunShading(true),
-	SunShadingStrength(1.0f),
 	BlendGround(true),
 	Reflections(true),
 	WaterDepth(false),	// Off until its 4K cost is shown within 2 percent (docs/gpu_water_stealth.md section 3.19).
@@ -237,9 +231,6 @@ OptionsClass::OptionsClass(void) :
 	VoxelSupersample(true),
 	SmoothTurning(true),
 	VehicleIdleAnimations(2),
-	ContactShadows(1),
-	AtmosphereMode(1),
-	SkyClouds(1),
 	GodRays(false),
 	LowPowerInterference(true),
 	Renderer(0),
@@ -634,18 +625,10 @@ void OptionsClass::Load_Settings(void)
 	DebugString("ScaleMode is %d, IntegerScaling is %s\n", ScaleMode, IntegerScaling == true ? "ON" : "OFF");
 
 	IsoSort = ConfigINI.Get_Bool("Video", "IsoSort", IsoSort);
-	AtmosFeatures = AtmosFeatures::Load_Mask(AtmosFeatures, [](char const * key, bool on) { return ConfigINI.Get_Bool("Video", key, on); });
 	ShowHiddenObjects = ConfigINI.Get_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	BuildingNightLights = ConfigINI.Get_Bool("Video", "BuildingNightLights", BuildingNightLights);
 	HeadlightBeams = ConfigINI.Get_Bool("Video", "HeadlightBeams", HeadlightBeams);
-	{
-		int const lamp_color = ConfigINI.Get_Int("Video", "LampPostColor", LampPostColor);
-		LampPostColor = (lamp_color >= 0 && lamp_color < LampPost::OPTION_COUNT) ? lamp_color : 0;
-	}
-	SinkingLaserTurrets = ConfigINI.Get_Bool("Video", "SinkingLaserTurrets", SinkingLaserTurrets);
 	SmoothStructureAnims = ConfigINI.Get_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
-	SunShading = ConfigINI.Get_Bool("Video", "SunShading", SunShading);
-	SunShadingStrength = std::clamp(static_cast<float>(ConfigINI.Get_Float("Video", "SunShadingStrength", SunShadingStrength)), 0.0f, 2.0f);
 	BlendGround = ConfigINI.Get_Bool("Video", "BlendGround", BlendGround);
 	GroundVariation = ConfigINI.Get_Bool("Video", "GroundVariation", GroundVariation);
 	GrassBlades = ConfigINI.Get_Bool("Video", "GrassBlades", GrassBlades);
@@ -671,21 +654,6 @@ void OptionsClass::Load_Settings(void)
 		char idle[16];
 		ConfigINI.Get_String("Video", "VehicleIdleAnimations", "All", idle, sizeof(idle));
 		VehicleIdleAnimations = _stricmp(idle, "Off") == 0 ? 0 : (_stricmp(idle, "Subtle") == 0 ? 1 : 2);
-	}
-	{
-		char contact[16];
-		ConfigINI.Get_String("Video", "ContactShadows", "Low", contact, sizeof(contact));
-		ContactShadows = _stricmp(contact, "Off") == 0 ? 0 : (_stricmp(contact, "High") == 0 ? 2 : 1);
-	}
-	{
-		char weather[16];
-		ConfigINI.Get_String("Video", "Weather", "Light", weather, sizeof(weather));
-		AtmosphereMode = _stricmp(weather, "Off") == 0 ? 0 : (_stricmp(weather, "Varied") == 0 ? 2 : (_stricmp(weather, "Heavy") == 0 ? 3 : 1));
-	}
-	{
-		char sky[16];
-		ConfigINI.Get_String("Video", "SkyClouds", "Faint", sky, sizeof(sky));
-		SkyClouds = _stricmp(sky, "Off") == 0 ? 0 : (_stricmp(sky, "Light") == 0 ? 2 : 1);
 	}
 	GodRays = false;
 	LowPowerInterference = ConfigINI.Get_Bool("Video", "LowPowerInterference", LowPowerInterference);
@@ -766,6 +734,7 @@ void OptionsClass::Load_Settings(void)
 	DebugString("--------- Complete -------------------------------\n");
 
 	AccessOptions.Load(ConfigINI);
+	QuickReplies.Load(ConfigINI);
 	Map.Toggle_Cameo_Text(SidebarCameoText);
 	TechnoClass::Set_Action_Lines(ActionLines);
 }
@@ -843,15 +812,10 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "IntegerScaling", IntegerScaling);
 	ConfigINI.Put_Bool("Video", "VSync", VSync);
 	ConfigINI.Put_Bool("Video", "IsoSort", IsoSort);
-	AtmosFeatures::Save_Mask(AtmosFeatures, [](char const * key, bool on) { ConfigINI.Put_Bool("Video", key, on); });
 	ConfigINI.Put_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	ConfigINI.Put_Bool("Video", "BuildingNightLights", BuildingNightLights);
 	ConfigINI.Put_Bool("Video", "HeadlightBeams", HeadlightBeams);
-	ConfigINI.Put_Int("Video", "LampPostColor", LampPostColor);
-	ConfigINI.Put_Bool("Video", "SinkingLaserTurrets", SinkingLaserTurrets);
 	ConfigINI.Put_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
-	ConfigINI.Put_Bool("Video", "SunShading", SunShading);
-	ConfigINI.Put_Float("Video", "SunShadingStrength", SunShadingStrength);
 	ConfigINI.Put_Bool("Video", "BlendGround", BlendGround);
 	ConfigINI.Put_Bool("Video", "GroundVariation", GroundVariation);
 	ConfigINI.Put_Bool("Video", "GrassBlades", GrassBlades);
@@ -865,15 +829,6 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "VoxelSupersample", VoxelSupersample);
 	ConfigINI.Put_Bool("Video", "SmoothTurning", SmoothTurning);
 	ConfigINI.Put_String("Video", "VehicleIdleAnimations", VehicleIdleAnimations <= 0 ? "Off" : (VehicleIdleAnimations == 1 ? "Subtle" : "All"));
-	ConfigINI.Put_String("Video", "ContactShadows", ContactShadows <= 0 ? "Off" : (ContactShadows == 1 ? "Low" : "High"));
-	{
-		static char const * const names[4] = {"Off", "Light", "Varied", "Heavy"};
-		ConfigINI.Put_String("Video", "Weather", names[std::clamp(AtmosphereMode, 0, 3)]);
-	}
-	{
-		static char const * const names[3] = {"Off", "Faint", "Light"};
-		ConfigINI.Put_String("Video", "SkyClouds", names[std::clamp(SkyClouds, 0, 2)]);
-	}
 	ConfigINI.Put_Bool("Video", "LowPowerInterference", LowPowerInterference);
 	ConfigINI.Put_Int("Modifiers", "ForceMove", (int)KeyForceMove1);
 	ConfigINI.Put_Int("Modifiers", "ForceAttack", (int)KeyForceAttack1);
@@ -926,6 +881,7 @@ void OptionsClass::Save_Settings (void)
 	}
 
 	AccessOptions.Save(ConfigINI);
+	QuickReplies.Save(ConfigINI);
 	DevOptions.Save(ConfigINI);
 
 	/*

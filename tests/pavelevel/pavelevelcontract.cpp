@@ -526,6 +526,33 @@ void Test_Cliff_Back(void)
 }
 
 
+void Test_Half_Cliff_Back(void)
+{
+	// Ground at 0 up to row 11, a row of slope cells at 12, ground at 1 from row 13. Cell (12, 11) is a tile that
+	// may not be reshaped and stands two levels up. Levelling (12, 13) down to 0 would flatten the slope cell
+	// (12, 12) between them at 0, two below it.
+	auto make = [](bool half_cliff, int nx, int ny) {
+		TestMap map([](int, int y) { return(y <= 12 ? 0 : 1); });
+		map.Blocked[ny * MAP_W + nx] = 1;
+		Case c(map, 12, 13, 12, 13, 0);
+		c.G.CellHeight[c.G.Index(nx, ny)] = 2;
+		c.G.HalfCliff[c.G.Index(nx, ny)] = half_cliff ? 1 : 0;
+		return(c);
+	};
+	Case plain = make(false, 12, 11);
+	plain.Resolve(true);
+	Check(plain.Verdict(12, 13) == LEVEL, "11b. beside a plain two-level step the slope behind it is flattened");
+	Case half = make(true, 12, 11);
+	half.Resolve(true);
+	Check(half.Verdict(12, 13) != LEVEL && !half.Any_Moved(), "11b. a cell that would end flat two below half cliff rock is not written");
+	half.Resolve(false);
+	Check(half.Verdict(12, 13) == LEVEL, "11b. without the cliff rule the same cell is levelled");
+	Case two_down = make(true, 14, 14);
+	two_down.Resolve(true);
+	Check(two_down.Verdict(12, 13) == LEVEL, "11b. half cliff rock at (+2,+2) of the flattened cell does not stop it");
+}
+
+
 void Test_Steep_Beside(void)
 {
 	TestMap map([](int, int) { return(1); });
@@ -748,6 +775,7 @@ int main(void)
 	Test_Paved_Cells();
 	Test_Long_Slope();
 	Test_Cliff_Back();
+	Test_Half_Cliff_Back();
 	Test_Steep_Beside();
 	Test_Round_Limit();
 	Test_Solve_Again();

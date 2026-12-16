@@ -27,6 +27,7 @@
 #include "savestamps.h"
 #include "savestream.h"
 #include "scanwave.h"
+#include "startdelivery.h"
 #include "super.h"
 #include "supportcheck.h"
 #include "sun.h"
@@ -765,7 +766,7 @@ bool SuperWeaponTypeClass::Is_Support_Aircraft(TechnoTypeClass const * type)
 			return(true);
 		}
 	}
-	return(false);
+	return(StartDelivery::Is_Tunnel_Transport(type));
 }
 
 

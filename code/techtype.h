@@ -271,9 +271,26 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		/*
 		**	If this is a transporter object (e.g., hovercraft, chinook, APC), then this
-		**	value specifies the maximum number of passengers it may carry.
+		**	value specifies the total passenger size it may carry at once.
 		*/
 		int MaxPassengers;
+
+		/*
+		 * This is how much room an object of this type takes up as a passenger. The default
+		 * of one spends a transport's capacity as a plain head count.
+		 */
+		int Size;
+
+		/*
+		 * This is the largest single passenger this object will carry, whatever room is
+		 * left in its hold.
+		 */
+		int SizeLimit;
+
+		/*
+		 * Whether this object carries units as well as infantry.
+		 */
+		bool IsVehicleTransport;
 
 		/*
 		**	Most objects have the ability to reveal the terrain around themselves.
@@ -763,6 +780,29 @@ class TechnoTypeClass : public ObjectTypeClass
 		 * vanilla types keep shaking on destruction unless explicitly opted out.
 		 */
 		bool CanShakeScreen;
+
+		/*
+		 * The voices that answer a capture, enter, deploy or harvest order (VoiceCapture=, VoiceEnter=,
+		 * VoiceDeploy=, VoiceHarvest=). An empty list leaves the order to the move voice.
+		 */
+		TypeList<int> VoiceCapture;
+		TypeList<int> VoiceEnter;
+		TypeList<int> VoiceDeploy;
+		TypeList<int> VoiceHarvest;
+
+		/*
+		 * How fast a burrowing type travels underground (burrowspeed.h): BurrowSpeed= on the scale of
+		 * MaxSpeed and BurrowSpeedModifier= as a multiple of it. Negative means unset.
+		 */
+		int BurrowTravelSpeed;
+		double BurrowSpeedModifier;
+
+		/*
+		 * The sight range in cells of a veteran and of an elite, in place of SightRange. Zero or
+		 * less is unset: an elite then uses the veteran value and a veteran SightRange.
+		 */
+		int VeteranSight;
+		int EliteSight;
 		int ShakeScreenMinX;
 		int ShakeScreenMaxX;
 		int ShakeScreenMinY;

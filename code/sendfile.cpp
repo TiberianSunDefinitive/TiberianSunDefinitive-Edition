@@ -83,6 +83,9 @@ bool Scenario_File_Digest(char const * filename, char * out, size_t size)
 
 #define RESPONSE_TIMEOUT	TIMER_MINUTE
 
+// The longest file a guest accepts from a host. Maps and previews are far smaller.
+static unsigned int const MAX_REMOTE_FILE_LENGTH = 32 * 1024 * 1024;
+
 
 /***********************************************************************************************
  * Get_Scenario_File_From_Host -- Initiates download of scenario file from game host           *
@@ -227,6 +230,12 @@ bool Receive_Remote_File ( char *file_name, unsigned int file_length, bool show_
 	int 				received_count; /// number of blocks received so far
 	int 				progress;      /// running progress accumulator (100 per block)
 
+	// The length comes from the host. Refuse one no map or preview has before anything is sized by it.
+	if (file_length == 0 || file_length > MAX_REMOTE_FILE_LENGTH) {
+		DebugString("Refusing download of file %s: length %u is out of range\n", (const char *)file_name, file_length);
+		return(false);
+	}
+
 	RemoteFileTransferType * receive_packet = new RemoteFileTransferType;
 
 	DebugString("Receiving download of file %s\n", (const char *)file_name);
@@ -284,8 +293,17 @@ bool Receive_Remote_File ( char *file_name, unsigned int file_length, bool show_
 
 			if (receive_packet->Command == NET_FILE_CHUNK && sender_address == Session.HostAddress){
 
-				char *flag = &block_received[receive_packet->BlockNumber];
-				if (!block_received[receive_packet->BlockNumber]) {
+				// The block's place and size come from the host too: one that falls outside the file,
+				// or claims more bytes than a packet holds, is ignored.
+				unsigned int const block = receive_packet->BlockNumber;
+				unsigned int const length = receive_packet->BlockLength;
+				size_t const place = (size_t)(MAX_SEND_FILE_PACKET_SIZE) * block;
+				bool const fits = block < (unsigned int)total_blocks
+					&& length <= sizeof(receive_packet->RawData)
+					&& place + length <= file_length;
+
+				char *flag = &block_received[fits ? block : 0];
+				if (fits && !block_received[block]) {
 					*flag = true;
 					received_count++;
 					progress += 100;

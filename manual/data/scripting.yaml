@@ -1653,6 +1653,326 @@ trigger_actions:
     line: <TriggerID>=1,118,0,<House>,0,0,0,0,
   attaches_to: null
   status: generated
+- id: TACTION_MODIFY_GLOBAL_CONSTANT
+  kind: trigger-action
+  index: 119
+  editor_name: Modify global by constant...
+  editor_description: 'Applies an operation to a global variable with a given number. Operations: 0 assign,
+    1 add, 2 subtract, 3 multiply, 4 divide, 5 modulo, 6 negate, 7 shift left, 8 shift right, 9 not, 10
+    xor, 11 or, 12 and, 13 maximum, 14 minimum.'
+  need: NEED_VARIABLE_OPERATION
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operation
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,119,0,<Variable>,<Operation>,<Operand>,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_MODIFY_GLOBAL_GLOBAL
+  kind: trigger-action
+  index: 120
+  editor_name: Modify global by global...
+  editor_description: Applies an operation to a global variable with the number another global holds.
+  need: NEED_VARIABLE_OPERATION
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operation
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,120,0,<Variable>,<Operation>,<Operand>,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_MODIFY_GLOBAL_LOCAL
+  kind: trigger-action
+  index: 121
+  editor_name: Modify global by local...
+  editor_description: Applies an operation to a global variable with the number a local holds.
+  need: NEED_VARIABLE_OPERATION
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operation
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,121,0,<Variable>,<Operation>,<Operand>,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_INCREMENT_GLOBAL
+  kind: trigger-action
+  index: 122
+  editor_name: Increment global...
+  editor_description: Adds one to a global variable.
+  need: NEED_GLOBAL
+  parameters:
+  - name: Global variable
+    type: global-variable
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,122,0,<Global variable>,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_DECREMENT_GLOBAL
+  kind: trigger-action
+  index: 123
+  editor_name: Decrement global...
+  editor_description: Takes one from a global variable.
+  need: NEED_GLOBAL
+  parameters:
+  - name: Global variable
+    type: global-variable
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,123,0,<Global variable>,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_MODIFY_LOCAL_CONSTANT
+  kind: trigger-action
+  index: 124
+  editor_name: Modify local by constant...
+  editor_description: Applies an operation to a local variable with a given number. The operations are
+    those of Modify global by constant.
+  need: NEED_VARIABLE_OPERATION
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operation
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,124,0,<Variable>,<Operation>,<Operand>,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_MODIFY_LOCAL_GLOBAL
+  kind: trigger-action
+  index: 125
+  editor_name: Modify local by global...
+  editor_description: Applies an operation to a local variable with the number a global holds.
+  need: NEED_VARIABLE_OPERATION
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operation
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,125,0,<Variable>,<Operation>,<Operand>,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_MODIFY_LOCAL_LOCAL
+  kind: trigger-action
+  index: 126
+  editor_name: Modify local by local...
+  editor_description: Applies an operation to a local variable with the number another local holds.
+  need: NEED_VARIABLE_OPERATION
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operation
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,126,0,<Variable>,<Operation>,<Operand>,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_INCREMENT_LOCAL
+  kind: trigger-action
+  index: 127
+  editor_name: Increment local...
+  editor_description: Adds one to a local variable.
+  need: NEED_LOCAL
+  parameters:
+  - name: Local variable
+    type: local-variable
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,127,0,<Local variable>,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_DECREMENT_LOCAL
+  kind: trigger-action
+  index: 128
+  editor_name: Decrement local...
+  editor_description: Takes one from a local variable.
+  need: NEED_LOCAL
+  parameters:
+  - name: Local variable
+    type: local-variable
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,128,0,<Local variable>,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_RANDOM_TO_GLOBAL
+  kind: trigger-action
+  index: 129
+  editor_name: Random number to global...
+  editor_description: Stores a random whole number between two bounds in a global variable.
+  need: NEED_VARIABLE_RANGE
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Lowest
+    type: integer
+  - name: Highest
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,129,0,<Variable>,<Lowest>,<Highest>,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_RANDOM_TO_LOCAL
+  kind: trigger-action
+  index: 130
+  editor_name: Random number to local...
+  editor_description: Stores a random whole number between two bounds in a local variable.
+  need: NEED_VARIABLE_RANGE
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Lowest
+    type: integer
+  - name: Highest
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,130,0,<Variable>,<Lowest>,<Highest>,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_PRINT_GLOBAL
+  kind: trigger-action
+  index: 131
+  editor_name: Print global...
+  editor_description: Shows the number a global variable holds as a message.
+  need: NEED_GLOBAL
+  parameters:
+  - name: Global variable
+    type: global-variable
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,131,0,<Global variable>,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_PRINT_LOCAL
+  kind: trigger-action
+  index: 132
+  editor_name: Print local...
+  editor_description: Shows the number a local variable holds as a message.
+  need: NEED_LOCAL
+  parameters:
+  - name: Local variable
+    type: local-variable
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,132,0,<Local variable>,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_ENABLE_TEMPLATED_TEXT
+  kind: trigger-action
+  index: 133
+  editor_name: Enable templated text (unsupported)
+  editor_description: Numbered as in Vinifera. This action does nothing.
+  need: NEED_NONE
+  parameters: []
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,133,0,0,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_DISABLE_TEMPLATED_TEXT
+  kind: trigger-action
+  index: 134
+  editor_name: Disable templated text (unsupported)
+  editor_description: Numbered as in Vinifera. This action does nothing.
+  need: NEED_NONE
+  parameters: []
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,134,0,0,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_ADJUST_HOUSE_MODIFIER
+  kind: trigger-action
+  index: 135
+  editor_name: Adjust house modifier...
+  editor_description: 'Changes a modifier of the trigger''s house by percentage points. Modifiers: 0 firepower,
+    1 armor, 2 ground speed, 3 air speed, 4 rate of fire, 5 cost, 6 build time.'
+  need: NEED_HOUSE_MODIFIER
+  parameters:
+  - name: Modifier
+    type: integer
+  - name: Percentage points
+    type: integer
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,135,0,<Modifier>,<Percentage points>,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_APPLY_IRON_CURTAIN
+  kind: trigger-action
+  index: 136
+  editor_name: Apply Iron Curtain (unsupported)
+  editor_description: Numbered as in Vinifera. This action does nothing.
+  need: NEED_NONE
+  parameters: []
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,136,0,0,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_STOP_SOUNDS_AT
+  kind: trigger-action
+  index: 137
+  editor_name: Stop sounds at (unsupported)
+  editor_description: Numbered as in Vinifera. This action does nothing.
+  need: NEED_NONE
+  parameters: []
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,137,0,0,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_ATTACH_SOUND
+  kind: trigger-action
+  index: 138
+  editor_name: Attach sound (unsupported)
+  editor_description: Numbered as in Vinifera. This action does nothing.
+  need: NEED_NONE
+  parameters: []
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,138,0,0,0,0,0,0,
+  attaches_to: null
+  status: generated
+- id: TACTION_DETACH_SOUND
+  kind: trigger-action
+  index: 139
+  editor_name: Detach sound (unsupported)
+  editor_description: Numbered as in Vinifera. This action does nothing.
+  need: NEED_NONE
+  parameters: []
+  ini_example:
+    section: '[Actions]'
+    line: <TriggerID>=1,139,0,0,0,0,0,0,
+  attaches_to: null
+  status: generated
 trigger_action_orphan_texts: []
 trigger_events:
 - id: TEVENT_NONE
@@ -2417,6 +2737,444 @@ trigger_events:
     section: '[Events]'
     line: <TriggerID>=1,55,0,0
   attaches_to: ATTACH_OBJECT
+  status: generated
+- id: TEVENT_GLOBAL_COMPARE_CONSTANT
+  kind: trigger-event
+  index: 56
+  editor_name: Global compares with constant...
+  editor_description: 'Triggers when, for the global variable, a comparison with a given number holds.
+    Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal, 6 bitwise
+    and, 7 bitwise or, 8 bitwise xor.'
+  need: NEED_VARIABLE_COMPARISON
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Comparison
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,56,4,<Variable>,<Comparison>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_COMPARE_GLOBAL
+  kind: trigger-event
+  index: 57
+  editor_name: Global compares with global...
+  editor_description: 'Triggers when, for the global variable, a comparison with the number a global holds
+    holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal,
+    6 bitwise and, 7 bitwise or, 8 bitwise xor.'
+  need: NEED_VARIABLE_COMPARISON
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Comparison
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,57,4,<Variable>,<Comparison>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_COMPARE_LOCAL
+  kind: trigger-event
+  index: 58
+  editor_name: Global compares with local...
+  editor_description: 'Triggers when, for the global variable, a comparison with the number a local holds
+    holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal,
+    6 bitwise and, 7 bitwise or, 8 bitwise xor.'
+  need: NEED_VARIABLE_COMPARISON
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Comparison
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,58,4,<Variable>,<Comparison>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_EQUALS_CONSTANT
+  kind: trigger-event
+  index: 59
+  editor_name: Global equals constant...
+  editor_description: Triggers when, for the global variable, the number it holds equals a given number.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,59,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_EQUALS_GLOBAL
+  kind: trigger-event
+  index: 60
+  editor_name: Global equals global...
+  editor_description: Triggers when, for the global variable, the number it holds equals the number a
+    global holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,60,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_EQUALS_LOCAL
+  kind: trigger-event
+  index: 61
+  editor_name: Global equals local...
+  editor_description: Triggers when, for the global variable, the number it holds equals the number a
+    local holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,61,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_GREATER_CONSTANT
+  kind: trigger-event
+  index: 62
+  editor_name: Global is greater than constant...
+  editor_description: Triggers when, for the global variable, the number it holds is greater than a given
+    number.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,62,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_GREATER_GLOBAL
+  kind: trigger-event
+  index: 63
+  editor_name: Global is greater than global...
+  editor_description: Triggers when, for the global variable, the number it holds is greater than the
+    number a global holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,63,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_GREATER_LOCAL
+  kind: trigger-event
+  index: 64
+  editor_name: Global is greater than local...
+  editor_description: Triggers when, for the global variable, the number it holds is greater than the
+    number a local holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,64,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_LESS_CONSTANT
+  kind: trigger-event
+  index: 65
+  editor_name: Global is less than constant...
+  editor_description: Triggers when, for the global variable, the number it holds is less than a given
+    number.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,65,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_LESS_GLOBAL
+  kind: trigger-event
+  index: 66
+  editor_name: Global is less than global...
+  editor_description: Triggers when, for the global variable, the number it holds is less than the number
+    a global holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,66,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_GLOBAL_LESS_LOCAL
+  kind: trigger-event
+  index: 67
+  editor_name: Global is less than local...
+  editor_description: Triggers when, for the global variable, the number it holds is less than the number
+    a local holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,67,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_COMPARE_CONSTANT
+  kind: trigger-event
+  index: 68
+  editor_name: Local compares with constant...
+  editor_description: 'Triggers when, for the local variable, a comparison with a given number holds.
+    Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal, 6 bitwise
+    and, 7 bitwise or, 8 bitwise xor.'
+  need: NEED_VARIABLE_COMPARISON
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Comparison
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,68,4,<Variable>,<Comparison>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_COMPARE_GLOBAL
+  kind: trigger-event
+  index: 69
+  editor_name: Local compares with global...
+  editor_description: 'Triggers when, for the local variable, a comparison with the number a global holds
+    holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal,
+    6 bitwise and, 7 bitwise or, 8 bitwise xor.'
+  need: NEED_VARIABLE_COMPARISON
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Comparison
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,69,4,<Variable>,<Comparison>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_COMPARE_LOCAL
+  kind: trigger-event
+  index: 70
+  editor_name: Local compares with local...
+  editor_description: 'Triggers when, for the local variable, a comparison with the number a local holds
+    holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal,
+    6 bitwise and, 7 bitwise or, 8 bitwise xor.'
+  need: NEED_VARIABLE_COMPARISON
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Comparison
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,70,4,<Variable>,<Comparison>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_EQUALS_CONSTANT
+  kind: trigger-event
+  index: 71
+  editor_name: Local equals constant...
+  editor_description: Triggers when, for the local variable, the number it holds equals a given number.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,71,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_EQUALS_GLOBAL
+  kind: trigger-event
+  index: 72
+  editor_name: Local equals global...
+  editor_description: Triggers when, for the local variable, the number it holds equals the number a global
+    holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,72,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_EQUALS_LOCAL
+  kind: trigger-event
+  index: 73
+  editor_name: Local equals local...
+  editor_description: Triggers when, for the local variable, the number it holds equals the number a local
+    holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,73,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_GREATER_CONSTANT
+  kind: trigger-event
+  index: 74
+  editor_name: Local is greater than constant...
+  editor_description: Triggers when, for the local variable, the number it holds is greater than a given
+    number.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,74,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_GREATER_GLOBAL
+  kind: trigger-event
+  index: 75
+  editor_name: Local is greater than global...
+  editor_description: Triggers when, for the local variable, the number it holds is greater than the number
+    a global holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,75,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_GREATER_LOCAL
+  kind: trigger-event
+  index: 76
+  editor_name: Local is greater than local...
+  editor_description: Triggers when, for the local variable, the number it holds is greater than the number
+    a local holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,76,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_LESS_CONSTANT
+  kind: trigger-event
+  index: 77
+  editor_name: Local is less than constant...
+  editor_description: Triggers when, for the local variable, the number it holds is less than a given
+    number.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,77,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_LESS_GLOBAL
+  kind: trigger-event
+  index: 78
+  editor_name: Local is less than global...
+  editor_description: Triggers when, for the local variable, the number it holds is less than the number
+    a global holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,78,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_LOCAL_LESS_LOCAL
+  kind: trigger-event
+  index: 79
+  editor_name: Local is less than local...
+  editor_description: Triggers when, for the local variable, the number it holds is less than the number
+    a local holds.
+  need: NEED_VARIABLE_OPERAND
+  parameters:
+  - name: Variable
+    type: integer
+  - name: Operand
+    type: integer
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,79,3,<Variable>,<Operand>
+  attaches_to: ATTACH_GENERAL
+  status: generated
+- id: TEVENT_BUILDINGS_DOES_NOT_EXIST
+  kind: trigger-event
+  index: 80
+  editor_name: Building does not exist...
+  editor_description: Triggers when the house (for this trigger) has none of the specified building standing.
+  need: NEED_STRUCTURE
+  parameters:
+  - name: Building type
+    type: building-type
+  ini_example:
+    section: '[Events]'
+    line: <TriggerID>=1,80,0,<Building type>
+  attaches_to: ATTACH_HOUSE
   status: generated
 team_missions:
 - id: TMISSION_ATTACK

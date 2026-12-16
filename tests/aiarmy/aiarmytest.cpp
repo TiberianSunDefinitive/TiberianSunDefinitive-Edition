@@ -358,6 +358,29 @@ int main(void)
 	Record older;
 	Check(RECORD_VERSION == 3 && !Read(older, in2old) && Empty(older), "a version 2 record loads empty");
 
+	// A vehicle taken for another job from the army that gathers at home (aifair-3602).
+	Army home;
+	home.Phase = PHASE_HOME;
+	home.Teams = { 4, 6 };
+	for (int id = 1; id <= 5; id++) {
+		Unit unit;
+		unit.Id = id;
+		unit.Arrived = id <= 3 ? 1000 : -1;
+		home.Units.push_back(unit);
+	}
+	Check(Gathers_Home(home, 4) && Gathers_Home(home, 6) && !Gathers_Home(home, 5) && !Gathers_Home(home, -1), "gathers: the teams of the army at home");
+	Army back_home = home;
+	back_home.Left = 2000;
+	Check(!Gathers_Home(back_home, 4), "gathers: not a wave that left and came home again");
+	Army away = home;
+	away.Phase = PHASE_MARCH;
+	Check(!Gathers_Home(away, 4), "gathers: not an army on its way");
+	home.Made = 0;
+	home.PhaseAt = 0;
+	Check(!Home_Due(home, values.JoinWait, (int)home.Units.size(), values), "leaves: 3 of 5 arrived are not enough yet");
+	Check(Drop_Unit(home, 5) && !Drop_Unit(home, 5) && home.Units.size() == 4 && home.Units[3].Id == 4, "drop: the unit is off the list, once");
+	Check(Home_Due(home, values.JoinWait, (int)home.Units.size(), values), "leaves: the smaller army counts by the units it has");
+
 	std::printf("\n%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

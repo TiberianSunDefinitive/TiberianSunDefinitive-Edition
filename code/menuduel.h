@@ -250,4 +250,14 @@ namespace MenuDuel
 		}
 		return(event);
 	}
+
+	// The menu opens the duel after OPEN_CLICKS clicks in a row on its hit, each within OPEN_GAP_MS of the last.
+	int const OPEN_CLICKS = 10;
+	uint32_t const OPEN_GAP_MS = 1500;
+
+	// The run of clicks after one more at now (milliseconds, a wrapping tick count).
+	inline int Count_Click(int clicks, uint32_t last, uint32_t now)
+	{
+		return((clicks > 0 && now - last <= OPEN_GAP_MS) ? clicks + 1 : 1);
+	}
 }

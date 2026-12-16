@@ -1180,6 +1180,7 @@ static bool Init_Rules(void)
 	Session.Options.MultipleQueues = true;
 	Session.Options.ShrinkingZone = true;
 	Session.Options.FriendlyFire = true;
+	Session.Options.SharedCredits = false;
 	Session.Options.BridgeDestruction = Rule->IsMPBridgeDestruction;
 	Session.Options.Goodies = Rule->IsMPCrates;
 	Session.Options.Bases = Rule->IsMPBasesOn;
@@ -1768,7 +1769,7 @@ restart:
 		// The mission read clears these, so a launch file's carried-over flags are set after it.
 		if (Spawner_Is_Active() && Session.Type == GAME_NORMAL) {
 			for (int index = 0; index < ARRAY_SIZE(Environment.Globals); index++) {
-				Scen->Set_Global_To(index, Environment.Globals[index]);
+				Scen->Set_Global_Number(index, Environment.Globals[index]);
 			}
 		}
 
@@ -3264,6 +3265,7 @@ static uint32_t Pack_Game_Options_Flags(GameOptionsType const & opt)
 	if (opt.AITakeover) f |= (1u << 18);
 	if (opt.AllowMCV) f |= (1u << 19);
 	if (opt.AllowSuperweapons) f |= (1u << 20);
+	if (opt.SharedCredits) f |= (1u << 21);
 	return(f);
 }
 
@@ -3290,6 +3292,7 @@ static void Unpack_Game_Options_Flags(uint32_t f, GameOptionsType & opt)
 	opt.AITakeover = (f & (1u << 18)) != 0;
 	opt.AllowMCV = (f & (1u << 19)) != 0;
 	opt.AllowSuperweapons = (f & (1u << 20)) != 0;
+	opt.SharedCredits = (f & (1u << 21)) != 0;
 }
 
 static ReplayMeta::SeatData Seat_From_Node(NodeNameType const * node)
@@ -5585,11 +5588,33 @@ class TauntMenuCommandClass : public CommandClass
 			return(Fetch_String(TXT_CHAT));
 		}
 		virtual char const * Get_Description(void) const {
-			return("Opens the taunt menu: pick one of eight taunts with the mouse or the keys 1 to 8. Skirmish and network games only.");
+			return("Opens the taunts on the command bar: hold the key, point at a taunt and let go to send it, or tap the key and click one. The keys 1 to 9 and 0 send the first ten. Skirmish and network games only.");
 		}
 
 		virtual void Execute(void) const {
 			Hud_Taunt_Toggle();
+		}
+};
+
+
+class GiveCreditsCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("GiveCredits");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Give credits");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String(TXT_CONTROL));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Opens the gifts of credits on the command bar: hold the key, point at a sum and let go to give it to an ally, or tap the key and click one. With something of an ally's selected, the gift is for that ally. Skirmish and network games only.");
+		}
+
+		virtual void Execute(void) const {
+			Hud_Give_Toggle();
 		}
 };
 
@@ -5616,7 +5641,7 @@ class SuperweaponCommandClass : public CommandClass
 		}
 		virtual char const * Get_Description(void) const {
 			char buf[256];
-			snprintf(buf, sizeof(buf), "Aims superweapon %d, counted as the cards over the command bar are: the same as clicking its card. Pressing it again cancels.", Number);
+			snprintf(buf, sizeof(buf), "Aims superweapon %d, counted among the cards shown at the left of the battlefield, as the number on its card: the same as clicking it. Pressing it again cancels.", Number);
 			DescBuf = buf;
 			return(DescBuf.c_str());
 		}
@@ -6749,6 +6774,7 @@ static void Apply_Default_Hotkeys(std::unordered_set<std::string> const * unboun
 	claim((KeyNumType)(KN_N | KN_ALT_BIT), "HordeSendNow");
 	claim((KeyNumType)(KN_L | KN_CTRL_BIT), "ChatLog");
 	claim((KeyNumType)(KN_T | KN_CTRL_BIT), "TauntMenu");
+	claim((KeyNumType)(KN_G | KN_CTRL_BIT), "GiveCredits");
 	// Plain F2 and F4: free in the stock keyboard file and in these defaults (F5 is Taunt 1, F9 the stock Bookmark 1).
 	claim(KN_F2, "QuickSave");
 	claim(KN_F4, "QuickLoad");
@@ -6916,6 +6942,7 @@ static void Init_Commands(void)
 
 	const CommandClass * tauntmenucmd = new TauntMenuCommandClass;		// "TauntMenu" (hud.h).
 	AllCommands.Add(tauntmenucmd);
+	AllCommands.Add(new GiveCreditsCommandClass);		// "GiveCredits" (hud.h).
 	const CommandClass * chatlogcmd = new ChatLogCommandClass;		// "ChatLog" (hud.h).
 	AllCommands.Add(chatlogcmd);
 

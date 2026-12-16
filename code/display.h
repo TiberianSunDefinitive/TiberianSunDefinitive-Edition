@@ -38,6 +38,7 @@
 #include "layer.h"
 #include "map.h"
 #include "rgb.h"
+#include "superaim.h"
 #include "types.h"
 
 #include "action.hh"
@@ -245,6 +246,11 @@ class DisplayClass: public MapClass
 		**	be destroyed by the ION cannon.
 		*/
 		SuperWeaponType IsTargettingMode;
+
+		/*
+		 * Keeps a double click on a super weapon's card from firing it (superaim.h). Not saved.
+		 */
+		SuperAim::Guard AimGuard;
 
 		/*
 		 * This is the waypoint that the player has picked up and is dragging about the map.

@@ -4550,7 +4550,7 @@ void Soil_Light(GpuCfxShape & s)
 		lv[0] = sun.View[0];
 		lv[1] = sun.View[1];
 		lv[2] = sun.View[2];
-		level = std::clamp(sun.Strength / std::max(Options.SunShadingStrength * Dev_Look(DEVLOOK_SUN), 0.01f), 0.35f, 1.0f);
+		level = std::clamp(sun.Strength / std::max(Dev_Look(DEVLOOK_SUN), 0.01f), 0.35f, 1.0f);
 		s.R *= sun.Rgb[0];
 		s.G *= sun.Rgb[1];
 		s.B *= sun.Rgb[2];
@@ -6919,11 +6919,11 @@ void Draw_Storm_Ring(Fireball const & f, float age, float now, float radius, flo
  * bends the picture behind it; dust rises where the front has passed (none from water, less from paving) and is
  * stirred at the foot of the units it reaches.
  */
-void Draw_Fire_Ring(Fireball const & f, float age, float now)
+void Draw_Fire_Ring(Fireball const & f, float age, float now, float gain = 1.0f)
 {
 	// A projectile's hit is drawn at the size its impact earns (shockmath.h), not its art's: a light hit's front is small.
 	float const ring_k = ShockMath::Ring_K(f.K, f.Impact);
-	float const strength = ShockMath::Ring_Strength(f.Impact);
+	float const strength = ShockMath::Ring_Strength(f.Impact) * gain;
 	float const dur = LX::RING_FRAMES_BASE + LX::RING_FRAMES_PER_K * std::min(ring_k, 1.4f);
 	float const v = age / dur;
 	if (v >= 1.0f) {
@@ -10839,6 +10839,36 @@ void ShaderFX::Add_Lights(void)
 }
 
 
+struct LeapFront
+{
+	bool Used = false;
+	Fireball Front;
+	float Strength = 0.0f;
+};
+constexpr int LEAP_FRONTS_MAX = 32;
+LeapFront _LeapFronts[LEAP_FRONTS_MAX];
+int _LeapFrontHead = 0;
+
+
+static void Draw_Leap_Fronts(float now, float alpha)
+{
+	for (LeapFront & e : _LeapFronts) {
+		if (!e.Used) {
+			continue;
+		}
+		float const age = static_cast<float>(Frame - e.Front.Frame) - 1.0f + alpha;
+		if (age < -1.0f || age > 40.0f) {
+			e.Used = false;
+			continue;
+		}
+		if (age >= 0.0f && Visible(e.Front.At)) {
+			// A front this small starts narrower than its wall is tall and would show as a disc: skip those frames.
+			Draw_Fire_Ring(e.Front, age + 2.0f, now, e.Strength);
+		}
+	}
+}
+
+
 /*
  * Midday heat haze over sand (L5, docs/gpu_lighting.md section 20): a grid of wavering patches over
  * the view's sand cells while the hour's look gives heat (midday, clear, no rain, storm or fog).
@@ -10890,6 +10920,7 @@ void ShaderFX::Render(void)
 	Draw_Meteors(now, alpha);
 	Draw_Meteor_Impacts(now, alpha);
 	Draw_Fireballs(now, alpha);
+	Draw_Leap_Fronts(now, alpha);
 	Draw_Debris(now, alpha);
 	Draw_Shots(now, alpha);
 	Draw_Hits(now, alpha);
@@ -11333,6 +11364,23 @@ void ShaderFX::Drop_Pod_Land(Coord const & coord)
 	e.At = coord;
 	e.Frame = Frame;
 	e.Seed = static_cast<unsigned>(coord.X) * 2654435761u ^ static_cast<unsigned>(coord.Y) * 40503u ^ static_cast<unsigned>(Frame);
+	e.Used = true;
+}
+
+
+void ShaderFX::Leap_Front(Coord const & at, float size, float strength)
+{
+	if (TacticalMap == nullptr || strength <= 0.0f) {
+		return;
+	}
+	LeapFront & e = _LeapFronts[_LeapFrontHead];
+	_LeapFrontHead = (_LeapFrontHead + 1) % LEAP_FRONTS_MAX;
+	e.Front = Fireball();
+	e.Front.At = at;
+	e.Front.Frame = Frame;
+	e.Front.K = size;
+	e.Front.Seed = static_cast<unsigned>(at.X) * 2654435761u ^ static_cast<unsigned>(at.Y) * 40503u ^ static_cast<unsigned>(Frame);
+	e.Strength = strength;
 	e.Used = true;
 }
 
@@ -12253,6 +12301,10 @@ void ShaderFX::Clear(void)
 		_PodLandings[i].Used = false;
 	}
 	_PodLandingHead = 0;
+	for (LeapFront & e : _LeapFronts) {
+		e.Used = false;
+	}
+	_LeapFrontHead = 0;
 	Crate_Clear();
 }
 

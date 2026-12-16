@@ -134,10 +134,12 @@
 #include "aidefence.h"
 #include "aifix.h"
 #include "ailog.h"
+#include "aiopportunity.h"
 #include "aitarget.h"
 #include "aivision.h"
 #include "autotarget.h"
 
+#include "startdelivery.h"
 #include "techno.h"
 
 #include "accessoptions.h"
@@ -165,12 +167,15 @@
 #include "building.h"
 #include "builtype.h"
 #include "buildqueue.h"
+#include "defencetarget.h"
+#include "explored.h"
 #include "factory.h"
 #include "wallcost.h"
 #include "bullet.h"
 #include "bullettype.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cliffjump.h"
 #include "cheats.h"
 #include "cloak.h"
 #include "cloakrules.h"
@@ -202,6 +207,7 @@
 #include "ordermode.h"
 #include "houstype.h"
 #include "idleanim.h"
+#include "leapfx.h"
 #include "infantry.h"
 #include "civpaint.h"
 #include "infatype.h"
@@ -216,9 +222,11 @@
 #include "mono.h"
 #include "captureswap.h"
 #include "musicalchairs.h"
+#include "narrowhigh.h"
 #include "tacitus.h"
 #include "overtype.h"
 #include "partsys.h"
+#include "passengersize.h"
 #include "pronepick.h"
 #include "psystype.h"
 #include "queue.h"
@@ -262,6 +270,7 @@
 #include "warhead.h"
 #include "wave.h"
 #include "weapon.h"
+#include "webtarget.h"
 
 #include "bench.hh"
 #include "tube.hh"
@@ -597,29 +606,8 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 		return(0);
 	}
 
-	bool is_web_target = false;
-	if (object == NULL) {
-		CellClass * cellptr = target->As_CellClass();
-		if (cellptr != NULL) {
-			is_web_target = true;
-			if (cellptr->ITType == IsometricTileTypeClass::DestroyableCliffs || cellptr->ITType == IsometricTileTypeClass::DestroyableCliffs + DESTROYABLE_CLIFFS_COUNT - 1
-				|| cellptr->IsUnderBridge || Overlay_Is_Standing_Low_Bridge(cellptr->Overlay)) {
-				is_web_target = false;
-			}
-		}
-	} else {
-		if (object->Is_Foot()) {
-			InfantryClass const * inf = dynamic_cast<InfantryClass const *>(object);
-			if (inf != NULL && !inf->Is_Immobilized() && !inf->Class->IsWebImmune) {
-				is_web_target = true;
-			} else {
-				is_web_target = false;
-			}
-		} else {
-			//is_web_target = object->As_IsometricTileClass() != NULL;
-			is_web_target = dynamic_cast<IsometricTileClass const *>(object) != NULL;
-		}
-	}
+	InfantryClass const * inf = dynamic_cast<InfantryClass const *>(object);
+	bool const is_web_target = inf != NULL && WebTarget::Wanted(true, House->Is_Ally(object), inf->Is_Immobilized(), inf->Class->IsWebImmune);
 
 	return(is_web_target == webby2);
 }
@@ -2359,6 +2347,11 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 		return(false);
 	}
 
+	if (StartDelivery::Is_Carrier(object)) {
+		BEnd(BENCH_EVAL_OBJECT);
+		return(false);
+	}
+
 	if (!object->TClass->IsAILegalTarget && !House->Is_Human_Player()) {
 		BEnd(BENCH_EVAL_OBJECT);
 		return(false);
@@ -2387,7 +2380,20 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 	// A campaign mission's own trigger-made teams keep the full map knowledge their scripts were written for.
 	bool const scripted = Session.Type == GAME_NORMAL && Is_Foot() && ((FootClass const *)this)->Team != NULL
 		&& !((FootClass const *)this)->Team->Class->IsAutocreate;
-	if (!scripted && !AIVision::Is_Known(object, House)) {
+	// Outside the campaign, a structure's own scan of its weapon range takes any unit or aircraft there, seen or not: its
+	// weapon can reach past its sight (Component Tower: sight 4 cells, RPG upgrade 8, SAM upgrade 15). The house does not
+	// come to know the object by it. A deployed vehicle counts as a unit here. A structure must have been seen: a computer
+	// knows it, a human has explored its ground.
+	// Units keep the knowledge rule.
+	bool const structure_scan = Session.Type != GAME_NORMAL && RTTI == RTTI_BUILDING && (method & THREAT_RANGE) != 0;
+	if (structure_scan) {
+		bool const structure = object->RTTI == RTTI_BUILDING && !object->Considered_Vehicle();
+		bool const seen = !structure || (House->Is_Human_Player() ? Explored::Has_Seen(House, (BuildingClass const *)object) : AIVision::Is_Known(object, House));
+		if (!DefenceTarget::May_Take(structure, seen)) {
+			BEnd(BENCH_EVAL_OBJECT);
+			return(false);
+		}
+	} else if (!scripted && !AIVision::Is_Known(object, House)) {
 		BEnd(BENCH_EVAL_OBJECT);
 		return(false);
 	}
@@ -2614,11 +2620,20 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 	bool const hunts_in_sight = Is_Foot() && Stance::Hunts_In_Sight(((FootClass const *)this)->Stance);
 	bool const engages_buildings = Is_Foot() && RTTI != RTTI_AIRCRAFT && Stance::Engages_Buildings(((FootClass const *)this)->Stance, Rulesets::Is_Definitive(), Session.Type == GAME_NORMAL);
 	bool const ranks_targets = hunts_in_sight || engages_buildings;
-	if ((!Is_Foot() || !((FootClass *)this)->Team != NULL) && !ranks_targets &&
+	if ((!Is_Foot() || !((FootClass *)this)->Team != NULL) && !ranks_targets && !structure_scan &&
 			House->Is_Human_Player() && !object->Considered_Vehicle() &&
 			otype == RTTI_BUILDING && object->PrimaryWeapon == NULL) {
 
 		if (!engineer) {
+			BEnd(BENCH_EVAL_OBJECT);
+			return(false);
+		}
+	}
+
+	// A human's defences leave walls alone, and structures a map's trigger watches to direct orders, as units do.
+	if (structure_scan && House->Is_Human_Player() && otype == RTTI_BUILDING && !object->Considered_Vehicle()) {
+		BuildingTypeClass const * const btype = (BuildingTypeClass const *)tclass;
+		if (btype->IsWall || btype->IsFirestormWall || btype->IsLaserFence || Objective::Is_Objective(object, House)) {
 			BEnd(BENCH_EVAL_OBJECT);
 			return(false);
 		}
@@ -3006,6 +3021,12 @@ static bool Has_Low_Loaded_Carryall(void)
 }
 
 
+bool TechnoClass::Is_First_Defence_Target(TechnoClass const * object)
+{
+	return(DefenceTarget::Is_First_Group(object->RTTI == RTTI_BUILDING, object->PrimaryWeapon != NULL, object->Considered_Vehicle()));
+}
+
+
 static bool Evaluate_Low_Loaded_Carryall(
 	TechnoClass const * self,
 	ThreatType method,
@@ -3304,6 +3325,11 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 			|| (RTTI != RTTI_AIRCRAFT && Stance::Engages_Buildings(((FootClass const *)this)->Stance, Rulesets::Is_Definitive(), Session.Type == GAME_NORMAL)));
 		bool const keep_best = AIFix::Ring_Scan_Keeps_Best() || ranks_targets;
 
+		// A defence's scan outside the campaign keeps structures that are no defence themselves apart and takes one only
+		// when it found nothing else, so the rest are compared as if such structures were not there (defencetarget.h).
+		bool const defence_scan = Session.Type != GAME_NORMAL && RTTI == RTTI_BUILDING && (method & THREAT_RANGE) != 0;
+		DefenceTarget::Spare<TechnoClass> spare;
+
 		bool const can_prune_rings = Phase2_Optimisations && !(method & THREAT_CIVILIANS);
 		int ring_effective_mask = 0;
 		int ring_center_slack = 0;
@@ -3333,7 +3359,9 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 					if (Evaluate_Cell(method, mask, newcell, range, &object, value, zone)) {
 						if (object != NULL && (!onlyenemy || object->House->HeapID == House->Enemy) &&
 						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House))) {
-							if (bestval < value) {
+							if (defence_scan && !Is_First_Defence_Target(object)) {
+								spare.Offer(object, value, keep_best);
+							} else if (bestval < value) {
 								bestobject = object;
 								if (keep_best) {
 									bestval = value;
@@ -3341,7 +3369,7 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 							}
 						}
 					}
-					if (bestobject == NULL) {
+					if (bestobject == NULL && spare.Object == NULL) {
 						value = Evaluate_Just_Cell(newcell);
 						if (bestcellvalue < value) {
 							bestcellvalue = value;
@@ -3355,7 +3383,9 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 					if (Evaluate_Cell(method, mask, newcell, range, &object, value, zone)) {
 						if (object != NULL && (!onlyenemy || object->House->HeapID == House->Enemy) &&
 						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House))) {
-							if (bestval < value) {
+							if (defence_scan && !Is_First_Defence_Target(object)) {
+								spare.Offer(object, value, keep_best);
+							} else if (bestval < value) {
 								bestobject = object;
 								if (keep_best) {
 									bestval = value;
@@ -3363,7 +3393,7 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 							}
 						}
 					}
-					if (bestobject == NULL) {
+					if (bestobject == NULL && spare.Object == NULL) {
 						value = Evaluate_Just_Cell(newcell);
 						if (bestcellvalue < value) {
 							bestcellvalue = value;
@@ -3383,7 +3413,9 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 					if (Evaluate_Cell(method, mask, newcell, range, &object, value, zone)) {
 						if (object != NULL && (!onlyenemy || object->House->HeapID == House->Enemy) &&
 						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House))) {
-							if (bestval < value) {
+							if (defence_scan && !Is_First_Defence_Target(object)) {
+								spare.Offer(object, value, keep_best);
+							} else if (bestval < value) {
 								bestobject = object;
 								if (keep_best) {
 									bestval = value;
@@ -3391,7 +3423,7 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 							}
 						}
 					}
-					if (bestobject == NULL) {
+					if (bestobject == NULL && spare.Object == NULL) {
 						value = Evaluate_Just_Cell(newcell);
 						if (bestcellvalue < value) {
 							bestcellvalue = value;
@@ -3405,7 +3437,9 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 					if (Evaluate_Cell(method, mask, newcell, range, &object, value, zone)) {
 						if (object != NULL && (!onlyenemy || object->House->HeapID == House->Enemy) &&
 						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House))) {
-							if (bestval < value) {
+							if (defence_scan && !Is_First_Defence_Target(object)) {
+								spare.Offer(object, value, keep_best);
+							} else if (bestval < value) {
 								bestobject = object;
 								if (keep_best) {
 									bestval = value;
@@ -3413,7 +3447,7 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 							}
 						}
 					}
-					if (bestobject == NULL) {
+					if (bestobject == NULL && spare.Object == NULL) {
 						value = Evaluate_Just_Cell(newcell);
 						if (bestcellvalue < value) {
 							bestcellvalue = value;
@@ -3459,6 +3493,9 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 					break;
 				}
 			}
+		}
+		if (bestobject == NULL) {
+			bestobject = spare.Object;
 		}
 
 	} else {
@@ -3883,7 +3920,9 @@ void TechnoClass::AI(void)
 	**	upon an object it can never hit (because it can't reach it), then abort the tarcom
 	*/
 	bool player_attack = Keeps_Player_Attack();
-	if (RTTI != RTTI_AIRCRAFT && TarCom != NULL && !Is_In_Team() && !player_attack) {
+	// A vehicle sent at a veinhole while still in its factory stands in no zone yet: it keeps the target until it is out.
+	bool const leaving_factory = RTTI == RTTI_UNIT && In_Radio_Contact() && AIOpportunity::On_Vein_Errand((FootClass const *)this);
+	if (RTTI != RTTI_AIRCRAFT && TarCom != NULL && !Is_In_Team() && !player_attack && !leaving_factory) {
 		FootClass * foot = NULL;
 		if (Is_Foot()) foot = (FootClass *)this;
 		if (foot == NULL || foot->NavCom == NULL) {
@@ -4909,7 +4948,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		velocity.Set_Yaw(dir);
 		velocity.Set_Speed((double)max_speed);
 
-		DirType pitch((DirType(DIR_E)-DirType(DIR_STEP_256)).As_Int());
+		DirType pitch((DirType(DIR_E)-DirType(1)).As_Int());
 		bool valid_arc = true;
 		if (bullet->Class->IsArcing) {
 			double gravity = Rule->Gravity;
@@ -5148,6 +5187,10 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 						}
 					}
 				}
+				// The same for every human player's house in the explored ground the simulation keeps (explored.h).
+				if (ObjectClass const * const shot_at = target->As_ObjectClass()) {
+					Explored::Note_Shot(Center_Coord(), shot_at->Owner_HouseClass());
+				}
 			}
 		} else {
 			bullet->Release();
@@ -5228,11 +5271,12 @@ void TechnoClass::Draw_Observer_Attack_Line(void) const
  *=============================================================================================*/
 void TechnoClass::Player_Assign_Mission(MissionType mission, AbstractClass * target, AbstractClass * destination)
 {
+	CliffJump::Other_Order(this, mission == MISSION_MOVE);
 	UnitChatter::Note_Order(this, mission, target, destination);
 	if (AllowVoice) {
 		if (mission == MISSION_ATTACK) {
 			Response_Attack();
-		} else {
+		} else if (!Response_Order(mission)) {
 			Response_Move();
 		}
 	}
@@ -6023,7 +6067,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		return(RESULT_NONE);
 	}
 
-	if (Friendly_Fire_Spares(damage, warhead, source, forced)) {
+	if (StartDelivery::Is_Shielded(House) || StartDelivery::Is_Carrier(this) || Friendly_Fire_Spares(damage, warhead, source, forced)) {
 		damage = 0;
 		return(RESULT_NONE);
 	}
@@ -6540,7 +6584,7 @@ void TechnoClass::Record_The_Kill(TechnoClass * source)
 					}
 
 					if (source != NULL) {
-						if (Session.Type == GAME_INTERNET) {
+						if (source->House->DestroyedBuildings != NULL) {
 							source->House->DestroyedBuildings->Increment_Unit_Total(((BuildingClass*)this)->Class->HeapID);
 						}
 						int const victim = (int)Owner();
@@ -6566,19 +6610,19 @@ void TechnoClass::Record_The_Kill(TechnoClass * source)
 			break;
 
 		case RTTI_AIRCRAFT:
-			if (source != NULL && Session.Type == GAME_INTERNET) {
+			if (source != NULL && source->House->DestroyedAircraft != NULL) {
 				source->House->DestroyedAircraft->Increment_Unit_Total(((AircraftClass*)this)->Class->HeapID);
 				total_recorded++;
 			}
 			//Fall through.....
 		case RTTI_INFANTRY:
-			if (source != NULL && !total_recorded && Session.Type == GAME_INTERNET) {
+			if (source != NULL && !total_recorded && source->House->DestroyedInfantry != NULL) {
 				source->House->DestroyedInfantry->Increment_Unit_Total(((InfantryClass*)this)->Class->HeapID);
 				total_recorded++;
 			}
 			//Fall through.....
 		case RTTI_UNIT:
-			if (source != NULL && !total_recorded && Session.Type == GAME_INTERNET) {
+			if (source != NULL && !total_recorded && source->House->DestroyedUnits != NULL) {
 				source->House->DestroyedUnits->Increment_Unit_Total(((UnitClass*)this)->Class->HeapID);
 				total_recorded++;
 			}
@@ -7087,6 +7131,16 @@ int TechnoClass::Get_Z_Fudge_Column(void) const
 		CellClass * south_east = &Map[Adjacent_Cell(cell, FACING_SE)];
 
 		if (south != NULL && east != NULL && south_east != NULL) {
+			auto const is_narrow_pier = [](CellClass const & at) {
+				NarrowHigh::PieceType const piece = NarrowHigh::Piece(at);
+				return(piece == NarrowHigh::PIECE_PIER_EW || piece == NarrowHigh::PIECE_PIER_NS);
+			};
+			if (is_narrow_pier(*south) || is_narrow_pier(*east)) {
+				fudge = 1;
+			}
+			if (is_narrow_pier(*south_east)) {
+				fudge++;
+			}
 			if (south->ITType != TILE_NONE && south->ITType != ISOTILE_NONE_LEGACY) {
 				int tile = south->ITType - IsometricTileTypeClass::BridgeSet + 1;
 				if (tile >= 7 && tile <= BRIDGE_COUNT) {
@@ -7398,6 +7452,28 @@ int TechnoClass::Get_Z_Adjust(void) const
 }
 
 
+// Sets the quad that draws a leaping sprite vehicle's frame lower or taller about its feet (leapfx.h); true when one is
+// set, for the caller to clear.
+static bool Bend_Leaper(TechnoClass const * techno, ShapeSet const * shapefile, int shapenum)
+{
+	if (techno->RTTI != RTTI_UNIT || !GpuSprite_Skip_Cpu || LogicalSurface != CompositeSurface) {
+		return(false);
+	}
+	float const height = LeapFX::Sprite_Height(*static_cast<UnitClass const *>(techno));
+	Rect const image = shapefile->Get_Rect(shapenum);
+	if (std::fabs(height - 1.0f) < 0.004f || image.Width <= 0 || image.Height <= 0) {
+		return(false);
+	}
+	float const w = static_cast<float>(image.Width);
+	float const h = static_cast<float>(image.Height);
+	float const top = h * (1.0f - height);
+	float const screen[8] = { 0.0f, top, w, top, w, h, 0.0f, h };
+	float const local[8] = { 0.0f, 0.0f, w, 0.0f, w, h, 0.0f, h };
+	GpuSprite_Set_Warp(screen, local);
+	return(true);
+}
+
+
 /***********************************************************************************************
  * TechnoClass::Techno_Draw_Object -- General purpose draw object routine.                     *
  *                                                                                             *
@@ -7471,7 +7547,7 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 		if (RTTI == RTTI_BUILDING && ((BuildingClass *)this)->Class->IsTerrainPalette) {
 			converter = Object_Converter();
 			if (converter == NULL) return;
-			brightness = Get_Cell_Ptr()->Display_Tile_Brightness();
+			brightness = Get_Cell_Ptr()->Display_Object_Brightness();
 		} else if (RTTI == RTTI_UNIT && ((UnitClass const *)this)->IsCompositingToEightBitSurface) {
 			converter = EightBitDrawer;
 		} else {
@@ -7580,7 +7656,13 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 					draw_shadow(drawpoint, flags);
 				}
 				// The idle weight shift raises the body and leaves the shadow, drawn below, in place.
-				Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum, Point2D(drawpoint.X, drawpoint.Y - idle_lift), rect, ShapeFlags_Type(flags|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2, zgrad, brightness, zshapefile, zshapenum, zoff);
+				{
+					bool const bent = Bend_Leaper(this, shapefile, shapenum);
+					Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum, Point2D(drawpoint.X, drawpoint.Y - idle_lift), rect, ShapeFlags_Type(flags|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2, zgrad, brightness, zshapefile, zshapenum, zoff);
+					if (bent) {
+						GpuSprite_Clear_Warp();
+					}
+				}
 				if (shadow && !proj_infantry_shadow) {
 					draw_shadow(drawpoint, flags);
 				}
@@ -8328,6 +8410,58 @@ void TechnoClass::Kill_Cargo(TechnoClass * source)
 			delete foot;
 		}
 	}
+}
+
+
+/// <summary>
+/// Whether this object takes vehicles aboard as passengers: a vehicle whose type has
+/// IsVehicleTransport. An aircraft never does, whatever its type says. A vehicle cannot
+/// drive onto the cell an aircraft has landed on, so it could be ordered in and never arrive.
+/// </summary>
+bool TechnoClass::Carries_Vehicles(void) const
+{
+	return(RTTI == RTTI_UNIT && TClass->IsVehicleTransport);
+}
+
+
+/// <summary>
+/// Whether this transport accepts the passenger: its kind against IsVehicleTransport, and
+/// its Size against both the room left in the hold and this transport's SizeLimit.
+/// The routes that ask before boarding consult this: the cursor, the radio and the check on
+/// arrival. Loaders that fill a hold directly (deliveries, reinforcements, a commandeering
+/// driver, a carryall's load, garrisons) must not, since they are not bound by the capacity.
+/// </summary>
+/// <param name="passenger">The object that wants to board.</param>
+bool TechnoClass::Can_Fit_Passenger(ObjectClass const * passenger) const
+{
+	if (passenger == NULL) return(false);
+
+	TechnoTypeClass const * ptype = passenger->TClass;
+	if (ptype == NULL) return(false);
+
+	return(PassengerSize::Fits(
+		passenger->RTTI == RTTI_UNIT,
+		ptype->Size,
+		Carries_Vehicles(),
+		TClass->SizeLimit,
+		Cargo.Total_Size(),
+		TClass->Max_Passengers()));
+}
+
+
+/// <summary>
+/// The room a transport reports to a passenger docking by radio. A vehicle heading for a
+/// transport that does not carry vehicles keeps the head count it was always answered
+/// with, because a team's load script sends its vehicles too; everything else is asked
+/// through Can_Fit_Passenger.
+/// </summary>
+/// <param name="passenger">The object that is docking.</param>
+bool TechnoClass::Has_Docking_Room(ObjectClass const * passenger) const
+{
+	if (passenger != NULL && passenger->RTTI == RTTI_UNIT && !Carries_Vehicles()) {
+		return(Cargo.How_Many() < TClass->Max_Passengers());
+	}
+	return(Can_Fit_Passenger(passenger));
 }
 
 
@@ -9126,7 +9260,7 @@ int TechnoClass::Pip_Count(void) const
 	switch (TClass->PipScale) {
 
 		case PIPSCALE_PASSENGERS:
-			current = Cargo.How_Many();
+			current = Cargo.Total_Size();
 			maximum = TClass->Max_Passengers();
 			valid = true;
 			break;
@@ -9252,6 +9386,30 @@ void TechnoClass::Response_Move(void)
 	if (AllowVoice && voices.Count()) {
 		Response_Voice(this, (VocType)voices.Pick(NonCriticalRandomNumber));
 	}
+}
+
+
+/// <summary>
+/// Plays the type's own voice for a capture, enter, deploy or harvest order.
+/// </summary>
+/// <returns>bool; Was the order answered? If not, the move voice answers it.</returns>
+bool TechnoClass::Response_Order(MissionType mission)
+{
+	TypeList<int> const TechnoTypeClass::* member = NULL;
+	switch (mission) {
+		case MISSION_CAPTURE: member = &TechnoTypeClass::VoiceCapture; break;
+		case MISSION_ENTER: member = &TechnoTypeClass::VoiceEnter; break;
+		case MISSION_UNLOAD: member = &TechnoTypeClass::VoiceDeploy; break;
+		case MISSION_HARVEST: member = &TechnoTypeClass::VoiceHarvest; break;
+		default: return(false);
+	}
+
+	TypeList<int> const & voices = Response_Voice_List(this, member);
+	if (!AllowVoice || voices.Count() == 0) {
+		return(false);
+	}
+	Response_Voice(this, (VocType)voices.Pick(NonCriticalRandomNumber));
+	return(true);
 }
 
 
@@ -9815,6 +9973,8 @@ void TechnoClass::Draw_Pips(Point2D const & bottomleft, Point2D const & center, 
 	*/
 	if (TClass->Max_Passengers() > 0) {
 		ObjectClass const * object = Cargo.Attached_Object();
+		int remaining = (object != NULL) ? object->TClass->Size : 0;
+
 		for (int index = 0; index < Class_Of()->Max_Pips(); index++) {
 			PipEnum pip = PIP_EMPTY;
 
@@ -9823,8 +9983,25 @@ void TechnoClass::Draw_Pips(Point2D const & bottomleft, Point2D const & center, 
 				if (object->RTTI == RTTI_INFANTRY) {
 					pip = ((InfantryClass *)object)->Class->Pip;
 				}
-				object = object->Next;
+
+				// A passenger claims as many pips as it claims hold space.
+				if (PassengerSize::Pip_Done(remaining)) {
+					object = object->Next;
+					remaining = (object != NULL) ? object->TClass->Size : 0;
+				}
 			}
+			if (UnitInd_Active()) {
+				UnitInd_Pip(xy + offset * index, Hd_Pip(pip));
+			} else {
+				Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, pip, xy + offset * index, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+			}
+		}
+
+	} else if (RTTI == RTTI_INFANTRY && ((InfantryClass const *)this)->Is_Mine_Layer()) {
+		// The mines a soldier still carries.
+		InfantryClass const * infantry = (InfantryClass const *)this;
+		for (int index = 0; index < infantry->Class->MaxMines; index++) {
+			PipEnum const pip = (index < infantry->Mines) ? PIP_GREEN : PIP_EMPTY;
 			if (UnitInd_Active()) {
 				UnitInd_Pip(xy + offset * index, Hd_Pip(pip));
 			} else {
@@ -9925,7 +10102,7 @@ void TechnoClass::Draw_Pips(Point2D const & bottomleft, Point2D const & center, 
 		int yval = -1;
 		int group = Group+1;
 
-		if (Class_Of()->Max_Pips()) yval -= 4;
+		if (Class_Of()->Max_Pips() || (RTTI == RTTI_INFANTRY && ((InfantryClass const *)this)->Is_Mine_Layer())) yval -= 4;
 		if (group == 10) group = 0;
 
 		char group_text[12];
@@ -10277,10 +10454,20 @@ static bool Looks_For_Local_Player(TechnoClass const * looker)
 }
 
 
+/// <summary>
+/// Fetches the sight range this object's type gives it at its rank, before any bonus.
+/// </summary>
+/// <returns>Returns with the sight range in cells.</returns>
+int TechnoClass::Rank_Sight_Range(void) const
+{
+	return(VeteranLogic::Rank_Sight(TClass->SightRange, TClass->VeteranSight, TClass->EliteSight, Veterancy.Is_Veteran(), Veterancy.Is_Elite()));
+}
+
+
 int TechnoClass::Look_Range(void) const
 {
 	int sight_increase = 10 * (Get_Coord().Z / Rule->LeptonsPerSightIncrease);
-	int sight_range = TClass->SightRange * (sight_increase * 0.01 + 1.0);
+	int sight_range = Rank_Sight_Range() * (sight_increase * 0.01 + 1.0);
 	if (Has_Ability(ABILITY_SIGHT) && Rule->VeteranSight != 0.0) {
 		sight_range = VeteranLogic::Sight_Range(sight_range, Rule->VeteranSight);
 	}
@@ -10417,7 +10604,7 @@ void TechnoClass::Look(bool incremental, bool dontmap)
 		}
 		SightIncrease = sight_increase;
 
-		int sight_range = TClass->SightRange * (SightIncrease * 0.01 + 1.0);
+		int sight_range = Rank_Sight_Range() * (SightIncrease * 0.01 + 1.0);
 		if (Has_Ability(ABILITY_SIGHT) && Rule->VeteranSight != 0.0) {
 			sight_range = VeteranLogic::Sight_Range(sight_range, Rule->VeteranSight);
 		}
@@ -10731,7 +10918,16 @@ void TechnoClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsALemon);
 	stream.Serialize(UnusedCooldown);
 	stream.Serialize(Unused1);
-	stream.Serialize(SightIncrease);
+	// One byte in the saves before the stamp.
+	if (stream.Version() >= SaveStamps::Wide_Tube_Sight) {
+		stream.Serialize(SightIncrease);
+	} else {
+		signed char narrow = (signed char)SightIncrease;
+		stream.Serialize(narrow);
+		if (stream.Is_Loading()) {
+			SightIncrease = narrow;
+		}
+	}
 	stream.Serialize(IsTeamRecruitable);
 	stream.Serialize(IsAutocreateRecruitable);
 	stream.Serialize(IsRadarTracked);
@@ -11384,11 +11580,12 @@ void TechnoClass::Remove_Damage_Particle(void)
 
 
 /// <summary>
-/// Sends this object into the building it was waiting to enter.
-/// A unit that is sent to a repair bay, or an aircraft sent to a helipad, remembers the
-/// building it wants and asks again once it has finished moving. This routine makes that
-/// second attempt. An aircraft that only needs rearming settles for docking instead, and
-/// a building that has been destroyed in the meantime is simply forgotten.
+/// Sends this object into the building or vehicle transport it was waiting to enter.
+/// A unit that is sent to a repair bay or to a transport that carries vehicles, or an
+/// aircraft sent to a helipad, remembers what it wants to enter and asks again until that
+/// object answers. This routine makes those attempts. An aircraft that only needs rearming
+/// settles for docking instead. A building that has been destroyed in the meantime is simply
+/// forgotten, and so is a transport that was carried off or has no room for this object.
 /// </summary>
 /// <returns>bool; Was the enter mission assigned?</returns>
 bool TechnoClass::Enter_Object_Nearby(void)
@@ -11401,6 +11598,11 @@ bool TechnoClass::Enter_Object_Nearby(void)
 					NearbyObject = NULL;
 					return(false);
 				}
+				// A transport lifted by a carryall or taken into another hold is off the map and cannot be boarded.
+				if (techno->RTTI != RTTI_BUILDING && techno->IsInLimbo) {
+					NearbyObject = NULL;
+					return(false);
+				}
 				// Vehicles waiting at a service depot take the pad in line order (unit.h).
 				if (RTTI == RTTI_UNIT && techno->RTTI == RTTI_BUILDING && ((BuildingClass const *)techno)->Class->IsCanUnitRepair
 					&& !((UnitClass const *)this)->Depot_Has_Turn((BuildingClass const *)techno)) {
@@ -11408,18 +11610,36 @@ bool TechnoClass::Enter_Object_Nearby(void)
 				}
 				// Hold the queue position without grabbing radio if the depot/pad is offline, stunned, or busy.
 				if (techno->RTTI == RTTI_BUILDING && Transmit_Message(RADIO_CAN_LOAD, techno) != RADIO_ROGER) {
-					if (RTTI == RTTI_AIRCRAFT && ((BuildingClass *)techno)->Class->IsCanUnitReload && !((BuildingClass *)techno)->Class->IsCanUnitRepair) {
+					// This call tells a craft on the pad to leave. A person's craft waits until the pad is free instead.
+					if (RTTI == RTTI_AIRCRAFT && !House->Is_Human_Player() && ((BuildingClass *)techno)->Class->IsCanUnitReload && !((BuildingClass *)techno)->Class->IsCanUnitRepair) {
 						Transmit_Message(RADIO_DOCKING, techno);
 					}
 					return(false);
 				}
+				// A hello first hangs up on whoever this object is talking to. None is sent to a
+				// transport busy with another passenger, nor while something else holds this radio.
+				if (techno->RTTI != RTTI_BUILDING && ((techno->In_Radio_Contact() && techno->Contact_With_Whom() != this)
+					|| (In_Radio_Contact() && Contact_With_Whom() != techno))) {
+					return(false);
+				}
 				if (Transmit_Message(RADIO_HELLO, techno) == RADIO_ROGER) {
+
+					// A transport without room for this object, or one that filled up while it waited,
+					// turns it away. Forgetting the transport keeps a later order from being pulled back here.
+					if (techno->RTTI != RTTI_BUILDING && Transmit_Message(RADIO_CAN_LOAD, techno) != RADIO_ROGER) {
+						Transmit_Message(RADIO_OVER_OUT, techno);
+						NearbyObject = NULL;
+						Assign_Destination(NULL);
+						Enter_Idle_Mode();
+						return(true);
+					}
+
 					Assign_Mission(MISSION_ENTER);
 					Assign_Destination(techno);
 					NearbyObject = NULL;
 					return(true);
 				}
-				if (techno->RTTI == RTTI_BUILDING && RTTI == RTTI_AIRCRAFT) {
+				if (techno->RTTI == RTTI_BUILDING && RTTI == RTTI_AIRCRAFT && !House->Is_Human_Player()) {
 					if (((BuildingClass*)techno)->Class->IsCanUnitReload && !((BuildingClass*)techno)->Class->IsCanUnitRepair) {
 						Transmit_Message(RADIO_DOCKING, techno);
 						return(false);

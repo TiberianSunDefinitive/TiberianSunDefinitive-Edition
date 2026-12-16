@@ -24,6 +24,7 @@
 #include "accessoptions.h"
 #include "bridgebuild.h"
 #include "goptions.h"
+#include "narrowhigh.h"
 #include "overtype.h"
 #include "overlay.hh"
 #include "isotype.h"
@@ -1173,6 +1174,167 @@ void Draw_Changes(float now, float alpha, float dev)
 }
 
 
+// The pieces of a narrow elevated bridge coming down (Span_Piece_Fell).
+struct FallenPiece {
+	Coord Deck;
+	int Ground;
+	int Started;
+	float Delay;
+	unsigned Seed;
+	bool Steel;
+	bool End;
+	bool Water;		// It comes down on water: a splash, no dust or lumps.
+	bool Low = false;	// A wooden low bridge: it lies on the ground already.
+};
+std::vector<FallenPiece> _FallenPieces;
+
+
+void Draw_Fallen_Pieces(float now, float alpha, float dev)
+{
+	constexpr float DROP = static_cast<float>(NarrowHigh::FALL_FRAMES);
+	constexpr float DUST_STONE = 60.0f, DUST_STEEL = 26.0f;		// Game frames the dust hangs.
+	constexpr float GRAVITY = 1.0f;								// Leptons a frame, squared, as in Sparks.
+
+	for (auto it = _FallenPieces.begin(); it != _FallenPieces.end();) {
+		it = (Frame < it->Started || Frame - it->Started > 110) ? _FallenPieces.erase(it) : std::next(it);
+	}
+	for (FallenPiece const & piece : _FallenPieces) {
+		float const age = static_cast<float>(Frame - piece.Started) + alpha - piece.Delay;
+		if (age < 0.0f || !Visible(piece.Deck)) {
+			continue;
+		}
+		Coord ground = piece.Deck;
+		ground.Z = piece.Ground;
+		float const landed = piece.Low ? age : age - DROP;
+		float const seen = std::min(1.0f, dev);
+
+		// Steel: sparks where the members shear off the pier, and again as the frame hits the ground.
+		if (piece.Steel) {
+			if (piece.End) {
+				Sparks(piece.Deck, piece.Ground, piece.Seed, 10, 9.0f, 9.0f, 14.0f, age, 1.0f, 0.72f, 0.34f, 0.85f * seen, now);
+			}
+			if (!piece.Water) {
+				Sparks(ground, piece.Ground, piece.Seed ^ 0x5Au, 9, 12.0f, 10.0f, 12.0f, landed, 1.0f, 0.66f, 0.28f, 0.80f * seen, now);
+			}
+		}
+
+		// Water: the rings run out from where the piece went under.
+		if (piece.Water && landed >= 0.0f) {
+			for (int k = 0; k < 3; k++) {
+				unsigned const ks = Mix(piece.Seed, 200u + static_cast<unsigned>(k));
+				float const u = (landed - 5.0f * static_cast<float>(k)) / 34.0f;
+				if (u < 0.0f || u >= 1.0f) {
+					continue;
+				}
+				Coord c = ground;
+				c.X += static_cast<int>((Hash(ks, 1u) - 0.5f) * 120.0f);
+				c.Y += static_cast<int>((Hash(ks, 2u) - 0.5f) * 120.0f);
+				float cx, cy;
+				Project(c, cx, cy);
+				float const rx = 22.0f + 10.0f * Hash(ks, 3u);
+				GpuCfxShape s;
+				s.List = GPU_CFX_GROUND;
+				s.Blend = GPU_CFX_ALPHA;
+				s.Kind = GPU_CFX_SPLASH;
+				s.Seed = Hash(ks, 4u);
+				s.Age = u;
+				s.Time = now;
+				s.R = 0.74f;
+				s.G = 0.84f;
+				s.B = 0.90f;
+				s.A = 0.55f * seen;
+				s.P[2] = 1.0f;
+				s.P[3] = 0.08f;
+				GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, rx, rx * 0.52f, Ground_Depth(c, 2.0f));
+			}
+		}
+
+		// Lumps thrown up from the landing: pale concrete, or a few dark pieces of plate. From water, drops of spray.
+		if (landed >= 0.0f) {
+			int const lumps = piece.Water ? (piece.Low ? 7 : 14) : piece.Steel ? 4 : piece.Low ? 6 : 12;
+			for (int k = 0; k < lumps; k++) {
+				unsigned const ks = Mix(piece.Seed, 120u + static_cast<unsigned>(k));
+				float const ang = TWO_PI * Hash(ks, 1u);
+				float const sp = 4.0f + 8.0f * Hash(ks, 2u);
+				float const vz = 7.0f + 10.0f * Hash(ks, 3u);
+				Coord c = ground;
+				c.X += static_cast<int>(std::cos(ang) * (40.0f + sp * landed));
+				c.Y += static_cast<int>(std::sin(ang) * (40.0f + sp * landed));
+				c.Z += static_cast<int>(vz * landed - GRAVITY * landed * landed);
+				if (c.Z < piece.Ground) {
+					continue;
+				}
+				float cx, cy;
+				Project(c, cx, cy);
+				float const rad = (piece.Steel ? 0.9f : 1.3f) + 1.2f * Hash(ks, 4u);
+				float const shade = 0.75f + 0.35f * Hash(ks, 6u);
+				GpuCfxShape s;
+				s.List = GPU_CFX_WORLD;
+				s.Blend = GPU_CFX_ALPHA;
+				s.Kind = GPU_CFX_PUFF;
+				s.Seed = Hash(ks, 5u);
+				s.Time = now;
+				s.R = (piece.Steel ? 0.24f : 0.60f) * shade;
+				s.G = (piece.Steel ? 0.19f : 0.58f) * shade;
+				s.B = (piece.Steel ? 0.16f : 0.53f) * shade;
+				s.A = 0.95f * seen;
+				if (piece.Low) {
+					s.R = 0.42f * shade;
+					s.G = 0.31f * shade;
+					s.B = 0.20f * shade;
+				}
+				if (piece.Water) {
+					s.R = 0.74f * shade;
+					s.G = 0.82f * shade;
+					s.B = 0.88f * shade;
+					s.A = 0.70f * seen;
+				}
+				s.P[0] = rad;
+				s.P[2] = 0.15f;
+				GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, rad, rad, Depth(c, 14.0f));
+			}
+		}
+
+		// Dust: a little off the break, then the cloud rolling out of the landing.
+		float const life = piece.Steel ? DUST_STEEL : DUST_STONE;
+		int const puffs = (piece.Steel || piece.Low) ? 3 : 8;
+		for (int k = 0; k < puffs + 1; k++) {
+			bool const off = (k == puffs);
+			if (piece.Water && !off) {
+				continue;
+			}
+			float const at = off ? age : landed;
+			float const u = at / (off ? 22.0f : life);
+			if (u < 0.0f || u >= 1.0f) {
+				continue;
+			}
+			unsigned const ks = Mix(piece.Seed, 160u + static_cast<unsigned>(k));
+			float const ang = TWO_PI * Hash(ks, 1u);
+			float const out = (1.0f - (1.0f - u) * (1.0f - u)) * (piece.Steel ? 90.0f : 170.0f) * (0.35f + 0.65f * Hash(ks, 2u));
+			Coord c = off ? piece.Deck : ground;
+			c.X += static_cast<int>(std::cos(ang) * out);
+			c.Y += static_cast<int>(std::sin(ang) * out);
+			c.Z += static_cast<int>(off ? -60.0f * u : 18.0f + 70.0f * u * Hash(ks, 3u));
+			float cx, cy;
+			Project(c, cx, cy);
+			float const rad = (piece.Steel ? 6.0f : 9.0f) + (piece.Steel ? 8.0f : 17.0f) * std::sqrt(u);
+			GpuCfxShape s;
+			s.List = GPU_CFX_WORLD;
+			s.Blend = GPU_CFX_ALPHA;
+			s.Kind = GPU_CFX_PUFF;
+			s.Seed = Hash(ks, 4u);
+			s.Age = u;
+			s.Time = now;
+			Dust_Colour(piece.Low ? DL::MATERIAL_WOOD : piece.Steel ? DL::MATERIAL_STEEL : DL::MATERIAL_DECK, s.R, s.G, s.B);
+			s.A = std::min(1.0f, (piece.Steel ? 0.22f : 0.42f) * (1.0f - u) * std::min(1.0f, u / 0.05f) * seen);
+			s.P[0] = rad;
+			s.P[2] = 0.7f;
+			GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, rad, rad * 0.75f, Depth(c, 18.0f));
+		}
+	}
+}
+
+
 // Embers and a thread of smoke at the broken ends of bridge spans, on the render clock.
 void Draw_Smoulders(float now, float dev)
 {
@@ -1230,7 +1392,14 @@ bool Parse_Bridge_Tile(CellClass const & c, bool & is_train, bool & is_head, boo
 		set = Iso::TrainBridgeSet;
 		is_train = true;
 	} else {
-		return false;
+		// The ends and piers of the narrow bridges are never hurt, so each is a whole head.
+		NarrowHigh::PieceType const piece = NarrowHigh::Piece(c);
+		if (piece == NarrowHigh::PIECE_NONE || piece == NarrowHigh::PIECE_ROAD) {
+			return false;
+		}
+		is_head = true;
+		axis = (piece <= NarrowHigh::PIECE_PIER_EW) ? DL::BRIDGE_AXIS_EW : DL::BRIDGE_AXIS_NS;
+		return true;
 	}
 	int const rel = static_cast<int>(c.ITType) - static_cast<int>(set) + 1;
 	if (rel == Iso::BridgeTopLeft1 || rel == Iso::BridgeTopLeft2 || rel == Iso::BridgeBottomRight1 || rel == Iso::BridgeBottomRight2) {
@@ -1285,6 +1454,9 @@ DL::BridgeStyle Classify_Cell_Bridge(CellClass const & c, int * low_idx = nullpt
 	OverlayType const ov = c.Overlay;
 	if (ov != OVERLAY_NONE && OverlayTypes[ov] != nullptr) {
 		OverlayTypeClass const * ot = OverlayTypes[ov];
+		if (Overlay_Is_Truss(ov)) {
+			return DL::BRIDGE_STYLE_RAIL;
+		}
 		DL::BridgeStyle style = DL::Classify_Bridge_Overlay(
 			ot->Name(), ot->Graphic_Name(), static_cast<int>(ov),
 			static_cast<int>(OVERLAY_LOWBRIDGE_FIRST), static_cast<int>(OVERLAY_LOWBRIDGE_LAST),
@@ -1294,7 +1466,7 @@ DL::BridgeStyle Classify_Cell_Bridge(CellClass const & c, int * low_idx = nullpt
 		if (style == DL::BRIDGE_STYLE_NONE) {
 			if (Overlay_Is_Any_Low_Bridge(ov)) {
 				style = DL::BRIDGE_STYLE_LOW;
-			} else if (ov >= OVERLAY_NARROW_LOWBRIDGE_E_FIRST && ov <= OVERLAY_NARROW_LOWBRIDGE_E_LAST) {
+			} else if (Low_Bridge_End_Index(ov) != 0) {
 				style = DL::BRIDGE_STYLE_LOW_END;
 			}
 		}
@@ -1305,10 +1477,8 @@ DL::BridgeStyle Classify_Cell_Bridge(CellClass const & c, int * low_idx = nullpt
 				*low_idx = DL::Parse_Low_Bridge_Index(ot->Name());
 			}
 		} else if (style == DL::BRIDGE_STYLE_LOW_END && low_end_idx != nullptr) {
-			if (ov >= OVERLAY_LOWBRIDGE_FAKE_END1 && ov <= OVERLAY_LOWBRIDGE_FAKE_END4) {
-				*low_end_idx = static_cast<int>(ov) - static_cast<int>(OVERLAY_LOWBRIDGE_FAKE_END1) + 1;
-			} else if (ov >= OVERLAY_NARROW_LOWBRIDGE_E_FIRST && ov <= OVERLAY_NARROW_LOWBRIDGE_E_LAST) {
-				*low_end_idx = static_cast<int>(ov) - static_cast<int>(OVERLAY_NARROW_LOWBRIDGE_E_FIRST) + 1;
+			if (Low_Bridge_End_Index(ov) != 0) {
+				*low_end_idx = Low_Bridge_End_Index(ov);
 			} else {
 				*low_end_idx = DL::Parse_Low_Bridge_End_Index(ot->Name());
 			}
@@ -1320,7 +1490,17 @@ DL::BridgeStyle Classify_Cell_Bridge(CellClass const & c, int * low_idx = nullpt
 	if (c.Is_Tile_Train_Bridge()) {
 		return DL::BRIDGE_STYLE_RAIL;
 	}
-	if (c.Is_Tile_Bridge()) {
+	// The one-lane truss is steel, standing or fallen; its ends and piers are concrete.
+	CellClass const * const over = c.IsUnderBridge ? c.Get_Bridge_Deck_CellClass() : nullptr;
+	if (over != nullptr && Overlay_Is_Truss(over->Overlay)) {
+		return DL::BRIDGE_STYLE_RAIL;
+	}
+	NarrowHigh::SpanStruct fallen;
+	int fallen_index = 0;
+	if (c.WasUnderBridge && NarrowHigh::Fallen_At(c, fallen, fallen_index) && fallen.Lanes == 1) {
+		return DL::BRIDGE_STYLE_RAIL;
+	}
+	if (c.Is_Tile_Bridge() || c.Is_Tile_Narrow_Bridge()) {
 		return DL::BRIDGE_STYLE_HIGH;
 	}
 	if (c.WasUnderBridge || c.IsUnderBridge || c.IsBridgeDeck) {
@@ -1928,6 +2108,15 @@ bool Build_Waiting(CellClass const & cell)
 }
 
 
+// The wrecks under narrow elevated bridges being rebuilt: each leaves as its new deck piece appears.
+struct LeavingWreck {
+	float Start;
+	int NoteFrame;
+	bool Dusted;
+};
+std::unordered_map<int, LeavingWreck> _LeavingWrecks;
+
+
 // The repair has ended: its segments appear one after another from the one nearest the hut.
 void Time_Pending(void)
 {
@@ -1943,6 +2132,9 @@ void Time_Pending(void)
 		BuildCell & b = _Building[p.Key];
 		b.Start = now + BridgeBuild::Start_Delay(p.Distance, first);
 		b.NoteFrame = Frame;
+		if (Overlay_Is_High_Deck(Map[Cell(p.Key & 0xFFFF, p.Key >> 16)].Overlay)) {
+			_LeavingWrecks[p.Key] = { b.Start, Frame, false };
+		}
 	}
 	_Pending.clear();
 }
@@ -1962,8 +2154,31 @@ void Prune_Building(void)
 }
 
 
+void Prune_Wrecks(void)
+{
+	float const now = Clock();
+	for (auto it = _LeavingWrecks.begin(); it != _LeavingWrecks.end();) {
+		LeavingWreck & wreck = it->second;
+		float const age = now - wreck.Start;
+		CellClass const & cell = Map[Cell(it->first & 0xFFFF, it->first >> 16)];
+		if (Frame < wreck.NoteFrame || age > BridgeBuild::Look::WRECK_CLEAR_S || age < -(BridgeBuild::Look::MAX_DELAY_S + 1.0f) || !cell.IsBridgeDeck) {
+			it = _LeavingWrecks.erase(it);
+			continue;
+		}
+		if (age >= 0.0f && !wreck.Dusted) {
+			wreck.Dusted = true;
+			if (!NarrowHigh::Sinks_At(cell)) {
+				Add_Change(Deck_Centre(cell, false), Overlay_Is_Truss(cell.Overlay) ? DL::MATERIAL_STEEL : DL::MATERIAL_DECK);
+			}
+		}
+		++it;
+	}
+}
+
+
 void Clear_All(void)
 {
+	_LeavingWrecks.clear();
 	_Building.clear();
 	_Pending.clear();
 	_State.clear();
@@ -1986,6 +2201,7 @@ void Clear_All(void)
 		c.Used = false;
 	}
 	_Smoulders.clear();
+	_FallenPieces.clear();
 	_HeadCells.clear();
 	_HeadStage.clear();
 	_HeadBroken.clear();
@@ -2249,7 +2465,7 @@ bool DamageFX::Begin_Cell_Shadow(CellClass const & cell)
 	if (ov == OVERLAY_NONE || TacticalMap == nullptr || !Options.DamageDetail || !GpuSprite_Skip_Cpu || !GpuCfx_Recording() || !Build_Waiting(cell)) {
 		return false;
 	}
-	bool const deck = cell.IsBridgeDeck && (ov == OVERLAY_BRIDGE1 || ov == OVERLAY_BRIDGE2 || ov == OVERLAY_RAIL_BRIDGE1 || ov == OVERLAY_RAIL_BRIDGE2);
+	bool const deck = cell.IsBridgeDeck && Overlay_Is_High_Deck(ov);
 	Coord const centre = Deck_Centre(cell, deck);
 	if (!Visible(centre)) {
 		return false;
@@ -2309,6 +2525,44 @@ void DamageFX::Bridge_Built(Cell const & cell, OverlayType before)
 		return;
 	}
 	_Pending.push_back({ key, BridgeBuild::Cell_Distance(cell.X, cell.Y, _HutX, _HutY) });
+}
+
+
+float DamageFX::Wreck_Clearing(Cell const & cell)
+{
+	if (_LeavingWrecks.empty() || !GpuSprite_Skip_Cpu || !GpuCfx_Recording()) {
+		return -1.0f;
+	}
+	auto const it = _LeavingWrecks.find(Cell_Key(cell));
+	if (it == _LeavingWrecks.end()) {
+		return -1.0f;
+	}
+	float const part = (Clock() - it->second.Start) / BridgeBuild::Look::WRECK_CLEAR_S;
+	return part < 1.0f ? std::max(0.0f, part) : -1.0f;
+}
+
+
+void DamageFX::Span_Piece_Fell(Cell const & cell, bool steel, float delay, bool end)
+{
+	if (TacticalMap == nullptr || !Options.DamageDetail || _FallenPieces.size() >= 128) {
+		return;
+	}
+	Coord deck = Deck_Centre(Map[cell], false);
+	int const ground = deck.Z;
+	deck.Z += BRIDGE_LEPTON_HEIGHT;
+	unsigned const seed = static_cast<unsigned>(cell.X) * 73856093u ^ static_cast<unsigned>(cell.Y) * 19349663u ^ static_cast<unsigned>(Frame) * 83492791u;
+	_FallenPieces.push_back({ deck, ground, Frame, delay, seed, steel, end, NarrowHigh::Sinks_At(Map[cell]) });
+}
+
+
+void DamageFX::Low_Piece_Fell(Cell const & cell)
+{
+	if (TacticalMap == nullptr || !Options.DamageDetail || _FallenPieces.size() >= 128) {
+		return;
+	}
+	Coord const at = Deck_Centre(Map[cell], false);
+	unsigned const seed = static_cast<unsigned>(cell.X) * 73856093u ^ static_cast<unsigned>(cell.Y) * 19349663u ^ static_cast<unsigned>(Frame) * 83492791u;
+	_FallenPieces.push_back({ at, at.Z, Frame, 0.0f, seed, false, false, NarrowHigh::Sinks_At(Map[cell]), true });
 }
 
 
@@ -2593,6 +2847,7 @@ void DamageFX::Render(void)
 		_LastFrame = Frame;
 	}
 	Prune_Building();
+	Prune_Wrecks();
 	float const now = Clock();
 	float const alpha = Alpha();
 	float const dev = Dev_Look(DEVLOOK_DAMAGE);
@@ -2606,6 +2861,7 @@ void DamageFX::Render(void)
 	if (Options.DamageDetail) {
 		Draw_Heads(now, dev);
 		Draw_Changes(now, alpha, dev);
+		Draw_Fallen_Pieces(now, alpha, dev);
 		Draw_Smoulders(now, dev);
 		Draw_Bridge_Trickle(RenderInterp::Game_Seconds(), dev);
 	}

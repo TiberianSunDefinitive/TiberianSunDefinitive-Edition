@@ -612,7 +612,7 @@ namespace DevSuite
 			r.Assert(LampPost::Is_Colorable_Post("GALITE", 50, false) && !LampPost::Is_Colorable_Post("GALITE", 50, true), "visible GALITE only");
 			r.Assert(LampPost::Next_Color(LampPost::CYCLIC_PRESET_COUNT - 1) == 0 && LampPost::Next_Color(0) == 1, "preset cycle wraps");
 			float rr = 0.0f, rg = 0.0f, rb = 0.0f;
-			LampPost::Resolve_Tint(2, 0, 1.0f, 1.0f, 1.0f, 255, 0, 0, rr, rg, rb);
+			LampPost::Resolve_Tint(2, 1.0f, 1.0f, 1.0f, rr, rg, rb);
 			r.Assert(rr > 0.9f && rg > 0.5f && rb < 0.2f, "amber per-post override resolves");
 			r.Assert(LampPost::Panel_Clear_Radius(100.0f, 48.0f) == 148.0f, "panel clear radius covers overhang");
 

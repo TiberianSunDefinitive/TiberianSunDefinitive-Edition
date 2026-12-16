@@ -54,6 +54,7 @@ class UnitClass;
 class TechnoClass;
 class TerrainClass;
 class IsometricTileTypeClass;
+class Random2Class;
 template<class T> class DynamicVectorClass;
 
 typedef DynamicVectorClass<FoggedObjectClass *> FOGGED_OBJECT_LIST;
@@ -591,13 +592,17 @@ class CellClass : public AbstractClass
 		int Get_Veinhole_Dummy_Vein_Data(void) const;
 		bool Can_Place_Veins(void);
 		void Redraw_Veins(void);
-		void Place_Veins(void);
+		// frames: where the random part of each vein frame comes from; NULL (every match-time caller) is the
+		// scenario's synchronised generator. The map generator passes a generator seeded from the map.
+		void Place_Veins(Random2Class * frames = NULL);
 		void Trigger_Veins(void);
 
 		bool Is_Tile_Water(void) const;
 		bool Is_Tile_Clear(void) const;
 		bool Is_Tile_Ramp(void) const;
 		bool Is_Tile_Cliff(void) const;
+		bool Is_Half_Cliff_Rock(void) const;
+		bool Is_Behind_Half_Cliff(void) const;
 		bool Is_Tile_Shore(void) const;
 		bool Is_Tile_With_Water(void) const;
 		bool Is_Tile_Swamp(void) const;
@@ -611,6 +616,13 @@ class CellClass : public AbstractClass
 		bool Is_Tile_Ice(void) const;
 		bool Is_Tile_Bridge(void) const;
 		bool Is_Tile_Train_Bridge(void) const;
+		bool Is_Tile_Narrow_Bridge(void) const;
+
+		/// A tile of any elevated bridge: road, railway or narrow road.
+		bool Is_Tile_High_Bridge(void) const { return(Is_Tile_Bridge() || Is_Tile_Train_Bridge() || Is_Tile_Narrow_Bridge()); }
+
+		/// Would a hit here reach a narrow elevated bridge: under its deck, or at one of its piers?
+		bool Is_Narrow_Bridge_Target(void) const;
 		bool Is_Tile_Clear_To_Sand_LAT(void) const;
 		bool Is_Tile_Clear_To_Green_LAT(void) const;
 		bool Is_Tile_Destroyable_Cliff(void) const;
@@ -645,6 +657,7 @@ class CellClass : public AbstractClass
 		void Pick_Drawer(LightConvertClass * & drawer, int & intensity, int & ambient, int & brightness, int & tile_brightness, int & alt_brightness) const;
 		void Pick_Gpu_Base_Drawer(LightConvertClass * & drawer, int & brightness, int & tile_brightness, int & alt_brightness, int & red_tint, int & green_tint, int & blue_tint) const;
 		int Display_Tile_Brightness(void) const;
+		int Display_Object_Brightness(void) const;
 		int Display_Brightness(void) const;
 		void Display_Tint(int & red_tint, int & green_tint, int & blue_tint) const;
 		void Inc_Drawer_Ref_Count(LightConvertClass * convert) const;
@@ -674,9 +687,13 @@ class CellClass : public AbstractClass
 		BuildingClass * Get_Gate(void) const;
 		void Recalc_Attributes(int cell_height=-1);
 		void Recalc_Passability(void);
-		void Destroy_Bridge(void);
+		void Destroy_Bridge(int lanes = 3);
 		void On_Bridge_Collapse(void);
-		void Set_Under_Bridge(FacingType facing, bool state = true);
+		void Set_Under_Bridge(FacingType facing, bool state = true, int lanes = 3);
+		void Draw_Truss(ConvertClass & drawer, ShapeSet const * shape, Point2D const & point, Rect const & cliprect, int depth, int brightness) const;
+		bool Has_Span_Wreck(void) const;
+		void Draw_Span_Wreck(Point2D const & xpoint, Rect const & cliprect);
+		bool Draw_Stock_Wreck(Point2D const & xpoint, Rect const & cliprect);
 		void Set_Under_Rail_Bridge(FacingType facing, bool state = true);
 		int  Reduce_Tiberium(int levels);
 		int  Reduce_Weed(void);

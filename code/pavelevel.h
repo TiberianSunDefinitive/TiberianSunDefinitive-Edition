@@ -46,6 +46,8 @@ namespace PaveLevel
 	int const MARGIN_HIGH = 13;		// Grid points after it.
 	int const MAX_ROUNDS = 64;
 	int const CLIFF_RISE = 4;		// A neighbour this many levels above a lowered cell makes it rock (CliffBackImpassability).
+	int const HALF_CLIFF_RISE = 2;	// The same for a rock cell of the half cliff sets, which closes a flat cell (halfcliff.h).
+	int const HALF_CLIFF_SKIP = 2;	// The neighbour at (+2,+2), which the half cliff rule does not ask.
 
 	struct Grid {
 		int X0 = 0;
@@ -55,6 +57,7 @@ namespace PaveLevel
 		std::vector<int> Level;					// Per point.
 		std::vector<unsigned char> State;		// Per point, a Point.
 		std::vector<int> CellHeight;			// Per point: the present Height of the cell whose top corner it is.
+		std::vector<unsigned char> HalfCliff;	// Per point: that cell is a rock cell of the half cliff set or its ramp set.
 
 		void Reset(int x0, int y0, int x1, int y1)
 		{
@@ -65,6 +68,7 @@ namespace PaveLevel
 			Level.assign((size_t)Width * Height, 0);
 			State.assign((size_t)Width * Height, VOIDPT);
 			CellHeight.assign((size_t)Width * Height, 0);
+			HalfCliff.assign((size_t)Width * Height, 0);
 		}
 
 		bool Inside(int px, int py) const { return(px >= X0 && py >= Y0 && px < X0 + Width && py < Y0 + Height); }
@@ -413,6 +417,10 @@ namespace PaveLevel
 							}
 							int const there = (touched(nx, ny) || level_cell(nx, ny)) ? new_height(nx, ny) : grid.CellHeight[grid.Index(nx, ny)];
 							fails = there >= low + CLIFF_RISE;
+							// A half cliff closes a flat cell two levels below one of its rock cells.
+							if (!fails && high == low && k != HALF_CLIFF_SKIP && grid.HalfCliff[grid.Index(nx, ny)] != 0) {
+								fails = there >= low + HALF_CLIFF_RISE;
+							}
 						}
 						// A raised cell must not become the cliff over a cell the plan leaves as it is.
 						int const old = grid.CellHeight[corner[0]];

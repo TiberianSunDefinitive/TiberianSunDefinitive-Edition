@@ -21,17 +21,11 @@
  * nearer to the eye. It yields to the weather that already owns the sky (overcast, rain, dust storms, fog, the ion
  * storm), is cut back on Mutated maps and is barely there at night.
  *
- * The video option "Sky clouds" picks the strength: 0 off, 1 faint (default), 2 light. Render-only: nothing here
- * reaches the simulation.
+ * Render-only: nothing here reaches the simulation.
  */
 namespace SkyClouds
 {
-	constexpr int LEVEL_OFF = 0;
-	constexpr int LEVEL_FAINT = 1;
-	constexpr int LEVEL_LIGHT = 2;
-	constexpr int LEVEL_COUNT = 3;
-
-	constexpr float OPACITY[LEVEL_COUNT] = {0.0f, 0.16f, 0.28f};	// Opacity of a wisp's core at noon, clear sky, 1x.
+	constexpr float OPACITY = 0.28f;		// Opacity of a wisp's core at noon, clear sky, 1x.
 
 	constexpr double TILE_ALONG = 3000.0;	// Ground px per texture repeat along the wind (wisps stretched downwind) ...
 	constexpr double TILE_ACROSS = 1400.0;	// ... and across it.
@@ -47,7 +41,6 @@ namespace SkyClouds
 	// What the weather and the view are doing this frame (all 0..1 unless noted).
 	struct Inputs
 	{
-		int Level = LEVEL_FAINT;		// The option.
 		float Night = 0.0f;				// DaylightLookType::Moon.
 		float Sun[3] = {1.0f, 1.0f, 1.0f};	// DaylightLookType::Sun, luma 1.
 		float SunStrength = 1.0f;		// DaylightLookType::SunStrength.
@@ -76,8 +69,7 @@ namespace SkyClouds
 	inline Look Evaluate(Inputs const & in)
 	{
 		Look out;
-		int const level = std::clamp(in.Level, 0, LEVEL_COUNT - 1);
-		float a = OPACITY[level] * std::clamp(in.Gain, 0.0f, 2.0f);
+		float a = OPACITY * std::clamp(in.Gain, 0.0f, 2.0f);
 		if (a <= 0.0f) {
 			return out;
 		}
@@ -116,16 +108,18 @@ namespace SkyClouds
 	 * The layer's texture coordinates over the drawn view, as the overlay quads take them: out = {u0, du/dx, du/dy, v0,
 	 * dv/dx, dv/dy} per view pixel from the view's top left. tac_x and tac_y are the view's scroll (TacPixelX/Y), seconds
 	 * the game clock, (wind_east, wind_north) the unit wind, centre_x and centre_y the middle of the part shown (view
-	 * pixels from the top left), about which the zoom growth is taken. parallax is PARALLAX in play.
+	 * pixels from the top left), about which the zoom growth is taken. parallax is PARALLAX in play. shown_x and shown_y
+	 * are the shown part's top left inside the drawn view (the camera zoom's offset, view pixels): the parallax follows
+	 * the scroll of what is shown, so a resize of the drawn view that leaves the picture in place leaves the layer too.
 	 *
 	 * A view pixel (x, y) of the world maps to the 2:1 diamond axes a = (px + 2 py) / 2, b = (2 py - px) / 2, which are
 	 * then turned to lie along and across the wind (tactical.cpp, the cloud shadows).
 	 */
 	inline void Layer_Uv(double tac_x, double tac_y, double seconds, float wind_east, float wind_north, float zoom,
-		double centre_x, double centre_y, float out[6], double parallax = PARALLAX)
+		double centre_x, double centre_y, float out[6], double parallax = PARALLAX, double shown_x = 0.0, double shown_y = 0.0)
 	{
-		double const px = tac_x * (1.0 + parallax);
-		double const py = tac_y * (1.0 + parallax);
+		double const px = tac_x * (1.0 + parallax) + shown_x * parallax;
+		double const py = tac_y * (1.0 + parallax) + shown_y * parallax;
 		double const a0 = (px + 2.0 * py) * 0.5;
 		double const b0 = (2.0 * py - px) * 0.5;
 		double const wa = static_cast<double>(wind_east);

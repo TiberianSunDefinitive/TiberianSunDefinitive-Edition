@@ -310,15 +310,9 @@ void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 	for (int index = 0; index < (int)Categories.size() && ny + 92.0f < SHELL_FOOT_Y - 40.0f; index++) {
 		bool on = index == Category;
 		bool hover = Is_Hover(KH_CATEGORY, index);
-		unsigned ink = SHELL_WHITE;
-		if (on) {
-			// The open category's block is the focus mark (item 9).
-			ShellFocusInkType const mark = Shell_Focus(canvas, navx, ny, navw, 92.0f);
-			ink = mark.Ink;
-			Shell_Focus_Frame(canvas, navx, ny, navw, 92.0f, 2.0f, mark);
-		} else {
-			canvas.Frame(navx, ny, navw, 92.0f, 2.0f, hover ? SHELL_WHITE : SHELL_RULE);
-		}
+		// The open category is the focus mark (item 9); the list is one column.
+		bool const end = index + 1 == (int)Categories.size() || ny + 102.0f + 92.0f >= SHELL_FOOT_Y - 40.0f;
+		unsigned const ink = Shell_Open_Cell(canvas, navx, ny, navw, 92.0f, 10.0f, index == 0, end, on, hover).Ink;
 		Fit_Line(canvas, navx + 32.0f, ny + 28.0f, navw - 64.0f, Shell_Upper(Categories[index].c_str()).c_str(), SHELL_FONT_DISPLAY, 28.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
 		Hit(navx, ny, navw, 92.0f, KH_CATEGORY, index);
 		ny += 102.0f;
@@ -333,7 +327,6 @@ void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 	Panel(canvas, listx, listy, listw, listh);
 	canvas.Text(listx + 32.0f, listy + 22.0f, "COMMAND", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	canvas.Text(listx + listw - 64.0f, listy + 22.0f, "KEY", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-	canvas.Fill(listx, listy + 68.0f, listw, 2.0f, SHELL_RULE);
 	float rowsy = listy + 78.0f;
 	Rows = std::max(1, (int)((listh - 86.0f) / rowh));
 	Scroll = std::clamp(Scroll, 0, std::max(0, (int)Entries.size() - Rows));
@@ -351,12 +344,12 @@ void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 		} else if (hover) {
 			canvas.Fill(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, SHELL_PANEL2);
 		}
+		if (row + 1 < Rows && index + 1 < (int)Entries.size()) Shell_Row_Rule(canvas, listx + 32.0f, ry + rowh - 4.0f, listw - 96.0f);
 		Fit_Line(canvas, listx + 32.0f, ry + 16.0f, listw - 620.0f, entry.Name.c_str(), SHELL_FONT_BODY, 30.0f, selected ? mark.Ink : SHELL_WHITE);
 		std::string key = Key_Name(Key_Of(entry));
 		if (!key.empty()) {
 			float kw = canvas.Measure(key.c_str(), SHELL_FONT_MONO, 24.0f) + 32.0f;
 			float kx = listx + listw - 64.0f - kw;
-			canvas.Frame(kx, ry + 12.0f, kw, rowh - 30.0f, 2.0f, selected ? mark.Ink : SHELL_RULE2);
 			canvas.Text(kx + 16.0f, ry + 20.0f, key.c_str(), SHELL_FONT_MONO, 24.0f, selected ? mark.Ink : SHELL_SOFT);
 		} else {
 			canvas.Text(listx + listw - 64.0f, ry + 20.0f, SHELL_EN_DASH, SHELL_FONT_MONO, 24.0f, selected ? mark.InkSoft : SHELL_RULE2, SHELL_ALIGN_RIGHT);
@@ -404,7 +397,6 @@ void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 		} else {
 			std::string key = Key_Name(Key_Of(*entry));
 			canvas.Fill(px + 40.0f, boxy, pw - 80.0f, boxh, SHELL_BLACK);
-			canvas.Frame(px + 40.0f, boxy, pw - 80.0f, boxh, 2.0f, SHELL_RULE2);
 			canvas.Text(px + pw / 2.0f, boxy + 46.0f, key.empty() ? "NOT ASSIGNED" : key.c_str(), SHELL_FONT_DISPLAY, 44.0f, key.empty() ? SHELL_MUTED : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.08f);
 		}
 

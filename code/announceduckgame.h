@@ -35,7 +35,7 @@ void Announce_Duck_Briefing_File(int handle, char const * filename);
 bool Announce_Duck_Line_Voice_Over(void);
 
 /// The master volume, in percent, while a transmission or a radar movie plays: "Duck for announcer"
-/// and "Duck amount" govern it (AnnounceDuck::Movie_Dip_Percent).
+/// and how far it ducks govern it (AnnounceDuck::Movie_Dip_Percent).
 int Announce_Duck_Movie_Percent(void);
 
 /// Puts every level back at once. The match teardown and the screens that end a briefing call this.

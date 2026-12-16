@@ -220,6 +220,7 @@ class CCINIClass : public INIClass
 
 	private:
 		int Load_Verified(Straw & file, bool withdigest, bool loadcomments, char const * source);
+		int Verify_Digest(bool withdigest, int ok);
 		void Calculate_Message_Digest(void);
 		void Invalidate_Message_Digest(void);
 

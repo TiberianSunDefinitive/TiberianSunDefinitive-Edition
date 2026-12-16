@@ -2991,150 +2991,6 @@ Assaulter:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
-AtmosDew:
-  key: AtmosDew
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
-AtmosDust:
-  key: AtmosDust
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
-AtmosHaze:
-  key: AtmosHaze
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
-AtmosMist:
-  key: AtmosMist
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
-AtmosPatches:
-  key: AtmosPatches
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
-AtmosRelief:
-  key: AtmosRelief
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
-AtmosSandDrift:
-  key: AtmosSandDrift
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
-AtmosTiberiumGlow:
-  key: AtmosTiberiumGlow
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 Atmosphere:
   key: Atmosphere
   scopes:
@@ -3872,11 +3728,13 @@ Bay:
     value_type: string
     status: generated
     _provenance:
-      default_candidate: GADROP
+      default_candidate: null
       declared_in: OrbitalDrop
       member: null
       source: code/gamemode.cpp
       guard: null
+    note: read again from the OrbitalDropNod section for the Nod side, where the default is NATUNL; in
+      the OrbitalDrop section it is GADROP
     level: OrbitalDrop
 BehavesLike:
   key: BehavesLike
@@ -5212,6 +5070,40 @@ Burn:
       source: code/smudtype.cpp
       guard: null
     level: SmudgeTypeClass
+BurrowSpeed:
+  key: BurrowSpeed
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: TechnoTypeClass
+      member: burrow
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
+BurrowSpeedModifier:
+  key: BurrowSpeedModifier
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: floating point
+    status: generated
+    _provenance:
+      default_candidate: '-1.0'
+      declared_in: TechnoTypeClass
+      member: BurrowSpeedModifier
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 Burst:
   key: Burst
   scopes:
@@ -5803,11 +5695,12 @@ Catalog:
     value_type: string
     status: generated
     _provenance:
-      default_candidate: E1,E2,MEDIC,ENGINEER,JUMPJET,GHOST,SMECH,LIMPET,APC,LPST,MMCH,HVR,JUGG,MOBILEMP,SONIC,HMEC
+      default_candidate: null
       declared_in: OrbitalDrop
       member: null
       source: code/gamemode.cpp
       guard: null
+    note: read again from the OrbitalDropNod section for the Nod side, which has its own default list
     level: OrbitalDrop
 Category:
   key: Category
@@ -6487,6 +6380,24 @@ CliffBackImpassability:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+CliffJump:
+  key: CliffJump
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Developer
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: DevOptionsType
+      member: CliffJump
+      source: code/devoptions.cpp
+      guard: null
+    level: DevOptionsType
 CliffLeap:
   key: CliffLeap
   scopes:
@@ -7296,24 +7207,6 @@ ConstructionYard:
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
-ContactShadows:
-  key: ContactShadows
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: string
-    status: generated
-    _provenance:
-      default_candidate: Low
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 ContentScan:
   key: ContentScan
   scopes:
@@ -10388,11 +10281,13 @@ Dropship:
     value_type: string
     status: generated
     _provenance:
-      default_candidate: DSHP
+      default_candidate: null
       declared_in: OrbitalDrop
       member: null
       source: code/gamemode.cpp
       guard: null
+    note: read again from the OrbitalDropNod section for the Nod side, where the default is MNTK; in the
+      OrbitalDrop section it is DSHP
     level: OrbitalDrop
   case_collides_with:
   - DropShip
@@ -10883,6 +10778,23 @@ EliteOccupyWeapon:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+EliteSight:
+  key: EliteSight
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '-1'
+      declared_in: TechnoTypeClass
+      member: EliteSight
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 EliteStartLevel:
   key: EliteStartLevel
   scopes:
@@ -10923,13 +10835,28 @@ Enabled:
   key: Enabled
   scopes:
   - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: boolean
+    status: reviewed
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: Config
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
+  - applies_to:
     - Tiberium flora
     file: rules.ini
     section:
       kind: literal
       name: TiberiumFlora
     value_type: boolean
-    status: generated
+    status: reviewed
     _provenance:
       default_candidate: 'yes'
       declared_in: TiberiumFlora
@@ -12490,6 +12417,42 @@ Flat:
       source: code/animtype.cpp
       guard: null
     level: AnimTypeClass
+FlightBase:
+  key: FlightBase
+  scopes:
+  - applies_to:
+    - Orbital Drop
+    file: rules.ini
+    section:
+      kind: literal
+      name: OrbitalDrop
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '135'
+      declared_in: OrbitalDrop
+      member: null
+      source: code/gamemode.cpp
+      guard: null
+    level: OrbitalDrop
+FlightCells:
+  key: FlightCells
+  scopes:
+  - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: null
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
 FlightLevel:
   key: FlightLevel
   scopes:
@@ -12522,6 +12485,24 @@ FlightLevel:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+FlightPerTenCells:
+  key: FlightPerTenCells
+  scopes:
+  - applies_to:
+    - Orbital Drop
+    file: rules.ini
+    section:
+      kind: literal
+      name: OrbitalDrop
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '46'
+      declared_in: OrbitalDrop
+      member: null
+      source: code/gamemode.cpp
+      guard: null
+    level: OrbitalDrop
 FlightSize:
   key: FlightSize
   scopes:
@@ -13053,6 +13034,24 @@ GDIPowerTurbine:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+GDITransport:
+  key: GDITransport
+  scopes:
+  - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: null
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
 GDIWallDefense:
   key: GDIWallDefense
   scopes:
@@ -13453,6 +13452,24 @@ GateUpSound:
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
+GatherLimit:
+  key: GatherLimit
+  scopes:
+  - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: null
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
 GenericBeep:
   key: GenericBeep
   scopes:
@@ -14064,6 +14081,60 @@ HTOL:
       source: code/airctype.cpp
       guard: null
     level: AircraftTypeClass
+HalfCliffRamps:
+  key: HalfCliffRamps
+  scopes:
+  - applies_to:
+    - tile controls
+    file: theater control file
+    section:
+      kind: literal
+      name: General
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: IsometricTileTypeClass
+      member: _HalfCliffRamps
+      source: code/isotype.cpp
+      guard: null
+    level: IsometricTileTypeClass
+HalfCliffSet:
+  key: HalfCliffSet
+  scopes:
+  - applies_to:
+    - tile controls
+    file: theater control file
+    section:
+      kind: literal
+      name: General
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: IsometricTileTypeClass
+      member: _HalfCliffSet
+      source: code/isotype.cpp
+      guard: null
+    level: IsometricTileTypeClass
+HalfCliffSight:
+  key: HalfCliffSight
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 HalfDamageSmokeLocation:
   key: HalfDamageSmokeLocation
   scopes:
@@ -14392,6 +14463,24 @@ HasStupidGuardMode:
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
+HatchOpen:
+  key: HatchOpen
+  scopes:
+  - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: null
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
 HdUnitIndicators:
   key: HdUnitIndicators
   scopes:
@@ -17713,6 +17802,23 @@ IsTrain:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+IsVehicleTransport:
+  key: IsVehicleTransport
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: TechnoTypeClass
+      member: IsVehicleTransport
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 IsVeinhole:
   key: IsVeinhole
   scopes:
@@ -17919,24 +18025,6 @@ KillBountyPercent:
       source: code/horde.cpp
       guard: null
     level: HordeDefence
-LampPostColor:
-  key: LampPostColor
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: integer
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: lamp_color
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 LanGamePort:
   key: LanGamePort
   scopes:
@@ -18025,6 +18113,57 @@ Landable:
       source: code/airctype.cpp
       guard: null
     level: AircraftTypeClass
+Landmine:
+  key: Landmine
+  scopes:
+  - applies_to: *id003
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: BuildingTypeClass
+      member: IsLandmine
+      source: code/builtype.cpp
+      guard: null
+    level: BuildingTypeClass
+LandmineDamage:
+  key: LandmineDamage
+  scopes:
+  - applies_to: *id003
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: BuildingTypeClass
+      member: LandmineDamage
+      source: code/builtype.cpp
+      guard: null
+    level: BuildingTypeClass
+LandmineRange:
+  key: LandmineRange
+  scopes:
+  - applies_to: *id003
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: distance (cells)
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: BuildingTypeClass
+      member: LandmineRange
+      source: code/builtype.cpp
+      guard: null
+    level: BuildingTypeClass
 LargeFire:
   key: LargeFire
   scopes:
@@ -18246,6 +18385,24 @@ LaunchSound:
       source: code/suprtype.cpp
       guard: null
     level: SuperWeaponTypeClass
+LeashCells:
+  key: LeashCells
+  scopes:
+  - applies_to:
+    - Horde Defence
+    file: rules.ini
+    section:
+      kind: literal
+      name: HordeDefence
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '10'
+      declared_in: HordeDefence
+      member: null
+      source: code/horde.cpp
+      guard: null
+    level: HordeDefence
 LeaveTransportSound:
   key: LeaveTransportSound
   scopes:
@@ -19875,6 +20032,40 @@ MinZVelocity:
       source: code/ptype.cpp
       guard: null
     level: ParticleTypeClass
+MineType:
+  key: MineType
+  scopes:
+  - applies_to: *id016
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: class
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: InfantryTypeClass
+      member: MineType
+      source: code/infatype.cpp
+      guard: null
+    level: InfantryTypeClass
+Mines:
+  key: Mines
+  scopes:
+  - applies_to: *id016
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: InfantryTypeClass
+      member: MaxMines
+      source: code/infatype.cpp
+      guard: null
+    level: InfantryTypeClass
 MinimumAIDefensiveTeams:
   key: MinimumAIDefensiveTeams
   scopes:
@@ -20620,6 +20811,24 @@ NamedCivilians:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+NarrowBridgeSet:
+  key: NarrowBridgeSet
+  scopes:
+  - applies_to:
+    - tile controls
+    file: theater control file
+    section:
+      kind: literal
+      name: General
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: IsometricTileTypeClass
+      member: _NarrowBridgeSet
+      source: code/isotype.cpp
+      guard: null
+    level: IsometricTileTypeClass
 NaturalParticleLocation:
   key: NaturalParticleLocation
   scopes:
@@ -21159,6 +21368,24 @@ NodRegularPower:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+NodTransport:
+  key: NodTransport
+  scopes:
+  - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: null
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
 NodeCount:
   key: NodeCount
   scopes:
@@ -22048,6 +22275,24 @@ PatrolScan:
       default_candidate: '.016'
       declared_in: RulesClass
       member: PatrolTime
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+PauseRepairs:
+  key: PauseRepairs
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: RulesClass
+      member: PauseRepairs
       source: code/rules.cpp
       guard: null
     level: RulesClass
@@ -26239,6 +26484,24 @@ ScrollRate:
       source: code/options.cpp
       guard: null
     level: OptionsClass
+SeatGap:
+  key: SeatGap
+  scopes:
+  - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: null
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
 Secondary:
   key: Secondary
   scopes:
@@ -26746,6 +27009,24 @@ SetName:
       source: code/isotype.cpp
       guard: null
     level: IsometricTileTypeClass
+Settle:
+  key: Settle
+  scopes:
+  - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: null
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
 Shadow:
   key: Shadow
   scopes:
@@ -27458,27 +27739,23 @@ SilverCrate:
       source: code/rules.cpp
       guard: null
     level: RulesClass
-SinkingLaserTurrets:
-  key: SinkingLaserTurrets
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: 'yes'
-      declared_in: OptionsClass
-      member: SinkingLaserTurrets
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 Size:
   key: Size
   scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: needs_review
+    _provenance:
+      default_candidate: '1'
+      declared_in: TechnoTypeClass
+      member: Size
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
   - applies_to:
     - scenarios
     file: map file
@@ -27486,7 +27763,7 @@ Size:
       kind: literal
       name: Map
     value_type: rectangle (x,y,w,h)
-    status: generated
+    status: needs_review
     _provenance:
       default_candidate: null
       declared_in: DisplayClass
@@ -27494,6 +27771,23 @@ Size:
       source: code/display.cpp
       guard: null
     level: DisplayClass
+SizeLimit:
+  key: SizeLimit
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '1'
+      declared_in: TechnoTypeClass
+      member: SizeLimit
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 SkipLoginDialog:
   key: SkipLoginDialog
   scopes:
@@ -27583,24 +27877,6 @@ SkirmishGroup:
       source: code/teamtype.cpp
       guard: null
     level: TeamTypeClass
-SkyClouds:
-  key: SkyClouds
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: string
-    status: generated
-    _provenance:
-      default_candidate: Faint
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 SlopeSetPieces:
   key: SlopeSetPieces
   scopes:
@@ -29959,42 +30235,6 @@ Suicide:
       source: code/teamtype.cpp
       guard: null
     level: TeamTypeClass
-SunShading:
-  key: SunShading
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: boolean
-    status: generated
-    _provenance:
-      default_candidate: 'yes'
-      declared_in: OptionsClass
-      member: SunShading
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
-SunShadingStrength:
-  key: SunShadingStrength
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: floating point
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 SuperWeapon:
   key: SuperWeapon
   scopes:
@@ -30113,6 +30353,39 @@ Surface:
       source: code/animtype.cpp
       guard: null
     level: AnimTypeClass
+SurfaceFrames:
+  key: SurfaceFrames
+  scopes:
+  - applies_to:
+    - Orbital Drop
+    file: rules.ini
+    section:
+      kind: literal
+      name: OrbitalDrop
+    value_type: integer
+    status: reviewed
+    _provenance:
+      default_candidate: '130'
+      declared_in: OrbitalDrop
+      member: null
+      source: code/gamemode.cpp
+      guard: null
+    level: OrbitalDrop
+  - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: integer
+    status: reviewed
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: null
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
 SurvivorDivisor:
   key: SurvivorDivisor
   scopes:
@@ -31962,7 +32235,7 @@ TilesInSet:
       kind: identifier
       source: tile-set
     value_type: integer
-    status: generated
+    status: reviewed
     _provenance:
       default_candidate: null
       declared_in: IsometricTileTypeClass
@@ -32217,6 +32490,24 @@ TotalAITeamCap:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+TouchDown:
+  key: TouchDown
+  scopes:
+  - applies_to:
+    - delivered start
+    file: rules.ini
+    section:
+      kind: literal
+      name: StartDelivery
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: StartDelivery
+      member: null
+      source: code/startdelivery.cpp
+      guard: null
+    level: StartDelivery
 TrackTunnels:
   key: TrackTunnels
   scopes:
@@ -33259,6 +33550,24 @@ UnitRepair:
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
+UnloadFrames:
+  key: UnloadFrames
+  scopes:
+  - applies_to:
+    - Orbital Drop
+    file: rules.ini
+    section:
+      kind: literal
+      name: OrbitalDrop
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '33'
+      declared_in: OrbitalDrop
+      member: null
+      source: code/gamemode.cpp
+      guard: null
+    level: OrbitalDrop
 UnloadingHarvester:
   key: UnloadingHarvester
   scopes:
@@ -34469,6 +34778,20 @@ VeteranRatio:
 VeteranSight:
   key: VeteranSight
   scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: needs_review
+    _provenance:
+      default_candidate: '-1'
+      declared_in: TechnoTypeClass
+      member: VeteranSight
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
   - applies_to:
     - global rules
     file: rules.ini
@@ -34476,7 +34799,7 @@ VeteranSight:
       kind: literal
       name: General
     value_type: floating point
-    status: generated
+    status: needs_review
     _provenance:
       default_candidate: '1'
       declared_in: RulesClass
@@ -34644,6 +34967,23 @@ VoiceAttack:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+VoiceCapture:
+  key: VoiceCapture
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: list of sounds
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: TechnoTypeClass
+      member: VoiceCapture
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 VoiceComment:
   key: VoiceComment
   scopes:
@@ -34661,6 +35001,23 @@ VoiceComment:
       source: code/infatype.cpp
       guard: null
     level: InfantryTypeClass
+VoiceDeploy:
+  key: VoiceDeploy
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: list of sounds
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: TechnoTypeClass
+      member: VoiceDeploy
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 VoiceDie:
   key: VoiceDie
   scopes:
@@ -34678,6 +35035,23 @@ VoiceDie:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+VoiceEnter:
+  key: VoiceEnter
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: list of sounds
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: TechnoTypeClass
+      member: VoiceEnter
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 VoiceFeedback:
   key: VoiceFeedback
   scopes:
@@ -34692,6 +35066,23 @@ VoiceFeedback:
       default_candidate: ''
       declared_in: TechnoTypeClass
       member: VoiceFeedback
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
+VoiceHarvest:
+  key: VoiceHarvest
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: list of sounds
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: TechnoTypeClass
+      member: VoiceHarvest
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
@@ -35633,24 +36024,6 @@ WeaponsFactory:
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
-Weather:
-  key: Weather
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: string
-    status: generated
-    _provenance:
-      default_candidate: Light
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 WeatherLevel:
   key: WeatherLevel
   scopes:

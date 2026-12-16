@@ -150,6 +150,7 @@
 // --- base-2442 end ---
 #include "buildplan.h"
 #include "paveplan.h"
+#include "startdelivery.h"
 #include "techpower.h"
 #include "savestamps.h"
 #include "ailog.h"
@@ -160,6 +161,7 @@
 #include "aitarget.h"
 #include "urbanplan.h"
 #include "aivision.h"
+#include "explored.h"
 #include "aiopportunity.h"
 #include "astar.h"
 #include "wallsight.h"
@@ -228,6 +230,7 @@
 #include "tactical.h"
 #include "tag.h"
 #include "taskforc.h"
+#include "teamfunds.h"
 #include "team.h"
 #include "techtype.h"
 #include "tiberium.h"
@@ -476,7 +479,7 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	Attack.Timer = attack;
 	Attack.InitialAttack = attack;
 
-	if (Session.Type == GAME_INTERNET) {
+	if (Session.Type != GAME_NORMAL) {
 		AircraftTotals = new UnitTrackerClass(AircraftTypes.Count());
 		InfantryTotals = new UnitTrackerClass(InfantryTypes.Count());
 		UnitTotals = new UnitTrackerClass(UnitTypes.Count());
@@ -582,11 +585,38 @@ bool HouseClass::Can_Make_Money(void)
  *=============================================================================================*/
 int HouseClass::Available_Money(void)
 {
-	int const money = Credits + Tiberium.Get_Total_Value();
+	int money = Own_Money();
+	if (TeamFunds::Is_Shared()) {
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass const * house = Houses[index];
+			if (house != NULL && TeamFunds::Pools_With(this, house)) {
+				money += house->Stored_Money();
+			}
+		}
+	}
+	return(money);
+}
+
+
+/// <summary>
+/// Fetches what this house could spend without its allies' share of a pool (teamfunds.h).
+/// </summary>
+int HouseClass::Own_Money(void) const
+{
+	int const money = Stored_Money();
 	if (Cheats::Is_On(this, CHEAT_MONEYBAGS)) {
 		return(std::max(money, Cheats::MONEYBAGS_CREDITS));
 	}
 	return(money);
+}
+
+
+/// <summary>
+/// Fetches the cash and the Tiberium this house really holds, whatever its cheats say.
+/// </summary>
+int HouseClass::Stored_Money(void) const
+{
+	return(Credits + Tiberium.Get_Total_Value());
 }
 
 
@@ -743,18 +773,16 @@ HouseClass::~HouseClass (void)
 		Paths[index] = NULL;
 	}
 
-	if (Session.Type == GAME_INTERNET) {
-		delete AircraftTotals;
-		delete InfantryTotals;
-		delete UnitTotals;
-		delete BuildingTotals;
-		delete DestroyedAircraft;
-		delete DestroyedInfantry;
-		delete DestroyedUnits;
-		delete DestroyedBuildings;
-		delete CapturedBuildings;
-		delete TotalCrates;
-	}
+	delete AircraftTotals;
+	delete InfantryTotals;
+	delete UnitTotals;
+	delete BuildingTotals;
+	delete DestroyedAircraft;
+	delete DestroyedInfantry;
+	delete DestroyedUnits;
+	delete DestroyedBuildings;
+	delete CapturedBuildings;
+	delete TotalCrates;
 
 	for (index = 0; index < SuperWeapon.Count(); index++) {
 		delete SuperWeapon[index];
@@ -1505,12 +1533,18 @@ void HouseClass::AI(void)
 		Recalc_Radar_Availability();
 	}
 
+	// Nobody plays until the starting armies are on the ground, and nobody can have lost before.
+	if (StartDelivery::Is_Active()) {
+		return;
+	}
+
 	Held_Production_AI();
 
 	/*
 	**	Computer controlled houses only know what their units and buildings can see.
 	*/
 	AIVision::Update(this);
+	Explored::Update(this);		// A human's house keeps the ground it has explored, for its defences (explored.h).
 	AI_Log_Status(this);
 	AIDefend::House_AI(this);	// The base defence of a "new" computer: leash, return to posts, end of an incident.
 
@@ -1873,6 +1907,11 @@ void HouseClass::AI(void)
 				}
 			}
 		} else {
+			// In Sole Survivor the transport that brought a player does not keep them in the match.
+			int const carriers = StartDelivery::Carriers_Of(this);
+			if (!CurBuildings && !CurInfantry && CurUnits + CurAircraft <= carriers) {
+				defeated = carriers > 0;
+			}
 			if (!CurBuildings && !CurAircraft && !CurInfantry) {
 				int units = CurUnits;
 				if (units == 0) {
@@ -2172,8 +2211,18 @@ void HouseClass::Attacked(BuildingClass * source)
 	**	If there is a trigger event associated with being attacked, process it
 	**	now.
 	*/
-	for (int index = 0; index < HouseTags.Count(); index++) {
-		HouseTags[index]->Spring(TEVENT_ATTACKED);
+	// A tag that fires may leave the list; each listed tag is still offered the event once.
+	for (int index = 0; index < HouseTags.Count(); ) {
+		TagClass * tag = HouseTags[index];
+		tag->Spring(TEVENT_ATTACKED);
+		if (index < HouseTags.Count() && HouseTags[index] == tag) {
+			index++;
+		} else {
+			int const pos = HouseTags.ID(tag);
+			if (pos >= 0) {
+				index = pos + 1;
+			}
+		}
 	}
 }
 
@@ -2200,7 +2249,9 @@ void HouseClass::Harvested(int tiberium, TiberiumType slot)
 	PointTotal += tiberium * 5;
 	HarvestedCredits += tiberium * Tiberiums[slot]->CreditValue;
 
-	if (Session.Type != GAME_NORMAL && !IsHuman) {
+	// A classic skirmish computer is paid outright, as in the original; a "new" one, and any that defends in
+	// Horde Defence, keeps the human storage rule.
+	if (Session.Type != GAME_NORMAL && !IsHuman && !AIBaseControl::Bound_By_Storage(this)) {
 		Credits += tiberium * Tiberiums[slot]->CreditValue;
 	} else {
 		int oldcap = Capacity;
@@ -2286,6 +2337,26 @@ void HouseClass::Spend_Money(int money)
 		return;
 	}
 
+	int paid = Take_Money(money);
+	if (paid < money && TeamFunds::Is_Shared()) {
+		for (int index = 0; index < Houses.Count() && paid < money; index++) {
+			HouseClass * house = Houses[index];
+			if (house != NULL && TeamFunds::Pools_With(this, house)) {
+				paid += house->Take_Money(money - paid);
+			}
+		}
+	}
+	CreditsSpent += paid;
+}
+
+
+/// <summary>
+/// Takes money from this house alone, its cash before its stored Tiberium, without counting it as spent.
+/// </summary>
+/// <param name="money">The credits to take.</param>
+/// <returns>Returns with the credits taken, which is less than asked when the house holds less.</returns>
+int HouseClass::Take_Money(int money)
+{
 	int oldtib = Tiberium.Get_Total_Amount();
 	int oldcapacity = Capacity;
 	if (money > Credits) {
@@ -2326,7 +2397,7 @@ void HouseClass::Spend_Money(int money)
 		Credits -= money;
 	}
 	Silo_Redraw_Check(oldtib, oldcapacity);
-	CreditsSpent += money;
+	return(money);
 }
 
 
@@ -3895,7 +3966,7 @@ void HouseClass::MPlayer_Defeated(void)
 			Session.Messages.Add_Message(NULL, 0, txt, Scheme,
 				TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
 			if (!IsObserver) {
-				Speak(Speech_Has_Resigned(this) ? Restored_Voice_Or(VOX_PLAYER_HAS_RESIGNED, VOX_PLAYER_WAS_DEFEATED) : VOX_PLAYER_WAS_DEFEATED);
+				Speak(Speech_Defeat_Line(this));
 			}
 			Map.Flag_To_Redraw();
 		}
@@ -3990,7 +4061,20 @@ void HouseClass::MPlayer_Defeated(void)
 		}
 		IsToDie = false;
 
-		if (PlayerPtr->IsDefeated) {
+		// In a network game a fallen player shares the win of a human ally still standing. Only this machine's verdict changes.
+		bool ally_won = false;
+		if (PlayerPtr->IsDefeated && !PlayerPtr->IsObserver && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+			for (i = 0; i < Houses.Count(); i++) {
+				hptr = Houses[i];
+				if (hptr != NULL && hptr != PlayerPtr && !hptr->IsDefeated && !hptr->Class->IsMultiplayPassive && hptr->Is_Human_Player()
+					&& hptr->Is_Ally(PlayerPtr) && PlayerPtr->Is_Ally(hptr)) {
+					ally_won = true;
+					break;
+				}
+			}
+		}
+
+		if (PlayerPtr->IsDefeated && !ally_won) {
 			DebugString("MPlayer_Defeated() - Flag_To_Lose\n");
 			Flag_To_Lose(false);
 		} else {
@@ -4328,6 +4412,11 @@ double HouseClass::Power_Fraction(void) const
  *                                                                                             *
  * INPUT:   cell  -- The cell that wall selling is desired.                                    *
  *                                                                                             *
+ *          quiet -- Is the selling sound left out?                                            *
+ *                                                                                             *
+ *          placing -- Is the wall making way for a structure this house is placing on it?     *
+ *                   Then a computer house's own wall is removed as well.                      *
+ *                                                                                             *
  * OUTPUT:  none                                                                               *
  *                                                                                             *
  * WARNINGS:   none                                                                            *
@@ -4336,7 +4425,7 @@ double HouseClass::Power_Fraction(void) const
  *   08/05/1995 JLB : Created.                                                                 *
  *   11/02/1996 JLB : Checks unsellable bit for wall type.                                     *
  *=============================================================================================*/
-void HouseClass::Sell_Wall(Cell const & cell, bool quiet)
+void HouseClass::Sell_Wall(Cell const & cell, bool quiet, bool placing)
 {
 	if (cell != CELL_NONE) {
 		CellClass const & cptr = Map[cell];
@@ -4345,7 +4434,9 @@ void HouseClass::Sell_Wall(Cell const & cell, bool quiet)
 		if (overlay != OVERLAY_NONE) {
 			HousesType owner = cptr.Owner;
 
-			if (owner != HOUSE_NONE && Houses[owner]->Is_Human_Player()) {
+			// A computer house's walls are never sold, but one of its own walls still has to make
+			// way for the tower or gate it is placing onto it ('placing').
+			if (owner != HOUSE_NONE && (Houses[owner]->Is_Human_Player() || (placing && owner == HeapID))) {
 				OverlayTypeClass const * optr = OverlayTypes[overlay];
 
 				if (optr->IsWall) {
@@ -5001,10 +5092,9 @@ bool HouseClass::AI_Raise_Money(UrgencyType urgency)
 				}
 				refund += bptr->Refund_Amount();
 			}
-		} else if (Base.Is_Built(i)) {
-			Sell_Wall(Base.Nodes[i].CellID, false);
-			Base.Nodes.Delete_Index(i);
 		}
+		// A built node without a structure is a wall segment. Selling one pays nothing, so it
+		// stays standing and stays in the plan; a laser fence post is a structure and is sold above.
 
 		if (refund + Credits > needed) {
 
@@ -5691,7 +5781,7 @@ void HouseClass::Tracking_Add(TechnoClass const * techno)
 			}
 			building = (StructType)techno->TClass->Fetch_Heap_ID();
 			BQuantity.Increment(building);
-			if (Session.Type == GAME_INTERNET) {
+			if (BuildingTotals != NULL) {
 				BuildingTotals->Increment_Unit_Total(building);
 			}
 			break;
@@ -5700,7 +5790,7 @@ void HouseClass::Tracking_Add(TechnoClass const * techno)
 			CurAircraft++;
 			aircraft = (AircraftType)techno->TClass->Fetch_Heap_ID();
 			AQuantity.Increment(aircraft);
-			if (Session.Type == GAME_INTERNET) {
+			if (AircraftTotals != NULL) {
 				AircraftTotals->Increment_Unit_Total(aircraft);
 			}
 			break;
@@ -5709,7 +5799,7 @@ void HouseClass::Tracking_Add(TechnoClass const * techno)
 			infantry = (InfantryType)techno->TClass->Fetch_Heap_ID();
 			CurInfantry++;
 			IQuantity.Increment(infantry);
-			if (Session.Type == GAME_INTERNET) {
+			if (InfantryTotals != NULL) {
 				InfantryTotals->Increment_Unit_Total(infantry);
 			}
 			break;
@@ -5718,7 +5808,7 @@ void HouseClass::Tracking_Add(TechnoClass const * techno)
 			CurUnits++;
 			unit = (UnitType)techno->TClass->Fetch_Heap_ID();
 			UQuantity.Increment(unit);
-			if (Session.Type == GAME_INTERNET) {
+			if (UnitTotals != NULL) {
 				UnitTotals->Increment_Unit_Total(unit);
 			}
 			break;
@@ -7754,7 +7844,7 @@ void HouseClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Capacity);
 	stream.Serialize(Weed);
 	stream.Serialize(field_1BC);
-	// AircraftTotals -- internet game tallies owned by this house, built by the constructor.
+	// AircraftTotals -- match tallies owned by this house, carried at the end of this routine.
 	// InfantryTotals
 	// UnitTotals
 	// BuildingTotals
@@ -7887,6 +7977,24 @@ void HouseClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(AISeat);
 	} else if (stream.Is_Loading()) {
 		AISeat = AISeat::CLASSIC;
+	}
+	// An older save leaves the tallies where the constructor put them: zero in a match, absent in a campaign.
+	if (stream.Version() >= SaveStamps::Issue_Keys) {
+		for (UnitTrackerClass ** tally : {&AircraftTotals, &InfantryTotals, &UnitTotals, &BuildingTotals, &DestroyedAircraft, &DestroyedInfantry, &DestroyedUnits, &DestroyedBuildings, &CapturedBuildings}) {
+			std::vector<int> totals;
+			if (!stream.Is_Loading() && *tally != NULL) {
+				totals.assign((*tally)->Get_All_Totals(), (*tally)->Get_All_Totals() + (*tally)->Get_Unit_Count());
+			}
+			stream.Serialize(totals);
+			if (stream.Is_Loading()) {
+				delete *tally;
+				*tally = NULL;
+				if (!totals.empty()) {
+					*tally = new UnitTrackerClass((int)totals.size());
+					std::copy(totals.begin(), totals.end(), (*tally)->Get_All_Totals());
+				}
+			}
+		}
 	}
 }
 

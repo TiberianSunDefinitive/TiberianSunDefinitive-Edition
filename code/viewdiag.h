@@ -23,7 +23,7 @@ class ObjectClass;
 //   ShotWx<n>=Env:Kind:Level:Hour:Mode[:Moon]   weather look for shot n, forced 150 frames before it: environment
 //                          (Tundra, Taiga, Temperate, Desert, Mutated or Auto), pinned atmosphere event
 //                          (a name with underscores for spaces, None for the dusting only, Keep; a trailing ! also starts a sky flash on the shot), level 0..100,
-//                          hour 0..23, Weather option 0..3 and moon phase 0 new .. 4 full .. 7 (lunar.h) (-1 keeps each). Bench only.
+//                          hour 0..23, atmosphere mode 0..3 and moon phase 0 new .. 4 full .. 7 (lunar.h) (-1 keeps each). Bench only.
 //   ScrollPath=yes         moves the view along a fixed back-and-forth path every game frame, to
 //                          exercise scrolling (the camera is not simulation state)
 //   ScrollSpeed=n          pixels per frame along the path, 1 to 64 (default 6)

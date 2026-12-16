@@ -324,14 +324,6 @@ class OptionsClass {
 		bool IsoSort;
 
 		/*
-		 * The atmosphere options of the Temperate and Desert environments (code/atmosfeatures.h): one bit per
-		 * AtmosFeatures::Option, all on by default. Render-only local display setting, kept in [Video] AtmosHaze,
-		 * AtmosMist, AtmosSandDrift, AtmosRelief, AtmosPatches, AtmosTiberiumGlow, AtmosDew and AtmosDust; never in
-		 * saves, replays or multiplayer sync.
-		 */
-		unsigned AtmosFeatures;
-
-		/*
 		 * GPU world view only: units hidden behind buildings, trees, cliffs or bridges are shown
 		 * as a quiet outline, and underground units the player may know about as a ground mark
 		 * (docs/gpu_hidden_objects.md). Render-only local display setting, kept in [Video]
@@ -354,20 +346,6 @@ class OptionsClass {
 		bool HeadlightBeams;
 
 		/*
-		 * GPU world view lamp post color preset override (lamppost.h): 0 Default, 1..7 preset
-		 * color, 8 Faction. Render-only local display setting, kept in [Video] LampPostColor;
-		 * never in saves or multiplayer sync.
-		 */
-		int LampPostColor;
-
-		/*
-		 * Modern visual mode: an idle Nod Laser Turret lowers into its base and rises when an enemy comes near
-		 * (turretsink.h, prototype). Render-only local display setting, kept in [Video] SinkingLaserTurrets;
-		 * never in saves or multiplayer sync.
-		 */
-		bool SinkingLaserTurrets;
-
-		/*
 		 * Smooth animation. GPU world view, Modern HD look only: radar dishes and soft effects (smoke, steam, flames,
 		 * glows) cross-fade between their art frames at render rate, effects attached to a moving object follow its
 		 * smoothed position, and a walking soldier's or sprite walker's frame follows the distance it moves
@@ -375,16 +353,6 @@ class OptionsClass {
 		 * SmoothStructureAnims; never in saves or multiplayer sync.
 		 */
 		bool SmoothStructureAnims;
-
-		/*
-		 * GPU world view only: the sun (or moon) shades buildings, terrain objects, infantry and units by
-		 * their baked material maps, and voxels and the ground relief follow the same direction
-		 * (docs/gpu_material_maps.md section 14). SunShadingStrength scales it (1 the designed look, 0 to
-		 * 2). Render-only local display settings, kept in [Video] SunShading and SunShadingStrength; never in
-		 * saves or multiplayer sync.
-		 */
-		bool SunShading;
-		float SunShadingStrength;
 
 		// GPU world view, Modern HD look only: ground tiles that fade into another ground (sand, rough, green) blend
 		// in the shader instead of ending in a diamond outline. A local display setting in [Video] BlendGround.
@@ -451,28 +419,6 @@ class OptionsClass {
 		 * never in saves or multiplayer sync.
 		 */
 		int VehicleIdleAnimations;
-
-		/*
-		 * Contact darkening on the ground at cliff bases, walls and structure perimeters (gputerrain.cpp
-		 * Contact_Update_Field): 0 off, 1 low, 2 high. Render-only local display setting, kept in [Video] ContactShadows
-		 * (Off, Low, High); never in saves or multiplayer sync.
-		 */
-		int ContactShadows;
-
-		/*
-		 * The Weather row on the Video page (code/atmosphere.h): 0 Off, 1 Light, 2 Varied, 3 Heavy. How much of
-		 * the environment's own atmosphere (dust, spores, mist, flurries, ash, drizzle and the rest) is drawn
-		 * on top of the weather cycle. Render-only local display setting, kept in [Video] Weather (Off, Light,
-		 * Varied, Heavy); never in saves or multiplayer sync.
-		 */
-		int AtmosphereMode;
-
-		/*
-		 * The Sky clouds row on the Video page (code/skyclouds.h): 0 Off, 1 Faint, 2 Light. A thin see-through layer of
-		 * high cloud over the GPU world view. Render-only local display setting, kept in [Video] SkyClouds (Off, Faint,
-		 * Light); never in saves or multiplayer sync.
-		 */
-		int SkyClouds;
 
 		/*
 		 * Deprecated: volumetric god rays have been removed; kept as false for legacy compatibility.

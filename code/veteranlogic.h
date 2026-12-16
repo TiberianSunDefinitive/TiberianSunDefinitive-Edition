@@ -163,6 +163,15 @@ namespace VeteranLogic
 	/// <summary>SIGHT: the sight range multiplied by VeteranSight plus one, truncated.</summary>
 	inline int Sight_Range(int sight, double veteran_sight) { return (int)(sight * (veteran_sight + 1)); }
 
+	/// <summary>The type's sight for a rank, before height and the SIGHT ability: EliteSight= for an elite, else
+	/// VeteranSight= for a veteran or better, else Sight=. A key of zero or less is unset.</summary>
+	inline int Rank_Sight(int sight, int veteran_sight, int elite_sight, bool is_veteran, bool is_elite)
+	{
+		if (is_elite && elite_sight > 0) return elite_sight;
+		if ((is_elite || is_veteran) && veteran_sight > 0) return veteran_sight;
+		return sight;
+	}
+
 	/// <summary>FASTER: the speed multiplied by VeteranSpeed plus one, truncated.</summary>
 	inline int Speed(int speed, double veteran_speed) { return (int)(speed * (1 + veteran_speed)); }
 }

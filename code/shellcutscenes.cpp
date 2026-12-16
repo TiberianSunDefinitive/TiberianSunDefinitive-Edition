@@ -530,14 +530,7 @@ void CutscenesScreenClass::Render_Tabs(ShellCanvasClass & canvas, float x, float
 		bool const usable = archive.Installed;
 		bool const hover = usable && !on && Is_Hover(HIT_TAB, tab);
 		float const tx = x + tab * (tabw + gap);
-		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
-		if (on) {
-			mark = Shell_Focus(canvas, tx, y, tabw, h);
-		} else {
-			canvas.Fill(tx, y, tabw, h, hover ? SHELL_PANEL2 : SHELL_BLACK, 160);
-		}
-		if (!on) mark.Border = hover ? (Holo_Drawing(canvas) ? SHELL_SOFT : SHELL_WHITE) : SHELL_RULE;
-		Shell_Focus_Frame(canvas, tx, y, tabw, h, 2.0f, mark);
+		ShellFocusInkType const mark = Shell_Open_Tab(canvas, tx, y, tabw, h, on, hover);
 		canvas.Fill(tx, y, 8.0f, h, _Tabs[tab].Nod ? SHELL_RED : SHELL_AMBER, usable ? 255 : 90);
 		unsigned const ink = on ? mark.Ink : (usable || Loading ? SHELL_WHITE : SHELL_RULE2);
 		canvas.Text(tx + 36.0f, y + (h - 26.0f) / 2.0f - 2.0f, _Tabs[tab].Label, SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
@@ -571,7 +564,6 @@ void CutscenesScreenClass::Render_List(ShellCanvasClass & canvas, float x, float
 	canvas.Text(clen, top + 18.0f, "LENGTH", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 	canvas.Text(ctag, top + 18.0f, "CC " SHELL_DOT " SOURCE", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 	top += 58.0f;
-	canvas.Fill(x, top, w, 2.0f, SHELL_RULE);
 	top += 6.0f;
 
 	float const rowh = 72.0f;
@@ -623,6 +615,9 @@ void CutscenesScreenClass::Render_List(ShellCanvasClass & canvas, float x, float
 		} else if (hover) {
 			canvas.Fill(x + 6.0f, ry + 2.0f, w - 12.0f, rowh - 4.0f, SHELL_PANEL2);
 		}
+		if (line + 1 < Visible && index + 1 < count && !archive.Rows[index + 1].Heading) {
+			Shell_Row_Rule(canvas, crole, ry + rowh - 1.0f, w - 76.0f);
+		}
 		float const ty = ry + (rowh - 28.0f) / 2.0f;
 		if (!entry.Open) {
 			// A locked cutscene shows that it is there, and nothing of what it is.
@@ -669,7 +664,6 @@ void CutscenesScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, flo
 
 	canvas.Fill(sx, sy, sw, sh, SHELL_BLACK);
 	if (Selected < 0) {
-		canvas.Frame(sx, sy, sw, sh, 2.0f, SHELL_RULE2);
 		return;
 	}
 	EntryType const & entry = archive.Entries[archive.Rows[Selected].Entry];
@@ -688,7 +682,6 @@ void CutscenesScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, flo
 	} else {
 		canvas.Text(sx + sw / 2.0f, sy + sh / 2.0f - 12.0f, facts.Available ? "NO STILL YET" : "MOVIE FILE NOT INSTALLED", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 	}
-	canvas.Frame(sx, sy, sw, sh, 2.0f, SHELL_RULE2);
 
 	float ly = sy + sh + 40.0f;
 	std::string const where = "MISSION " + mission.Code;

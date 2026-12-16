@@ -13,7 +13,9 @@
 
 #include "_mixfile.h"
 #include "_pk.h"
+#include "_rules.h"
 #include "addon.h"
+#include "aiprofilectl.h"
 #include "ccfile.h"
 #include "conquer.h"
 #include "gamemode.h"
@@ -26,6 +28,7 @@
 #include "mplayer.h"
 #include "msgbox.h"
 #include "profile.h"
+#include "rules.h"
 #include "rmgstarts.h"
 #include "netshare.h"
 #include "savestream.h"
@@ -33,6 +36,9 @@
 #include "preview.h"
 #include "session.h"
 #include "shellmapsel.h"
+#include "wdtchallenge.h"
+#include "wdtchallengectl.h"
+#include "wdtcommanders.h"
 #include "wdtnet.h"
 #include "data.h"
 #include "dbgprint.h"
@@ -206,6 +212,7 @@ enum {
 struct WDTRuleRecord
 {
 	bool Valid;
+	char Name[40];				// Name=, shown for the territories of the theatres without compiled names.
 	char Profile[40];
 	char ProfileName[48];
 	char Summary[128];
@@ -220,6 +227,13 @@ struct WDTRuleRecord
 
 	// Read for the loadout screen; nothing applies it yet.
 	int LoadoutBudget;
+
+	// The territory's commanders (roster names, aiprofile.h) and the style its enemy seats play (wdtcommanders.h).
+	char CommanderGDI[32];
+	char CommanderNod[32];
+	char Style[16];
+
+	char Challenge[40];			// Challenge=<Type>[,<number>] (wdtchallenge.h); empty for none.
 };
 
 static WDTRuleRecord WDTRules[MAX_WDT_TERRITORIES];
@@ -227,6 +241,28 @@ static int WDTRulesMap = -1;
 static int WDTRulesCount = 0;
 static int WDTFrontSize = 4;
 static bool WDTLockMap = true;
+
+// While a WDTRuleFileBatch lives, WDT_Load_Rule_File parses WDTRULES.INI once and every theatre read in the
+// batch takes its rules from that parse (the tour screen reads all theatres twice as it opens).
+struct WDTRuleFileBatch
+{
+	WDTRuleFileBatch(void);
+	~WDTRuleFileBatch(void);
+	INIClass Ini;
+	int Read;			// 0 not yet, 1 parsed, -1 the file is missing
+	bool Owner;			// false for a batch inside another, which leaves the outer one's parse in place
+};
+static WDTRuleFileBatch * WDTRuleBatch = NULL;
+
+WDTRuleFileBatch::WDTRuleFileBatch(void) : Read(0), Owner(WDTRuleBatch == NULL)
+{
+	if (Owner) WDTRuleBatch = this;
+}
+
+WDTRuleFileBatch::~WDTRuleFileBatch(void)
+{
+	if (Owner) WDTRuleBatch = NULL;
+}
 
 
 static int WDT_Rule_Int(INIClass const & ini, char const * territory, char const * profile, char const * key, int defvalue)
@@ -295,13 +331,30 @@ static bool WDT_Load_Rule_File(int map_id, WDTState * state)
 		return(false);
 	}
 
-	CCFileClass file("WDTRULES.INI");
-	if (!file.Is_Available()) {
-		return(false);
+	INIClass local;
+	INIClass * source = &local;
+	if (WDTRuleBatch != NULL) {
+		if (WDTRuleBatch->Read == 0) {
+			CCFileClass file("WDTRULES.INI");
+			WDTRuleBatch->Read = file.Is_Available() ? 1 : -1;
+			if (WDTRuleBatch->Read == 1) {
+				WDTRuleBatch->Ini.Load(file);
+				file.Close();
+			}
+		}
+		if (WDTRuleBatch->Read != 1) {
+			return(false);
+		}
+		source = &WDTRuleBatch->Ini;
+	} else {
+		CCFileClass file("WDTRULES.INI");
+		if (!file.Is_Available()) {
+			return(false);
+		}
+		local.Load(file);
+		file.Close();
 	}
-	INIClass ini;
-	ini.Load(file);
-	file.Close();
+	INIClass & ini = *source;
 
 	char entry[16];
 	char region[64];
@@ -333,6 +386,7 @@ static bool WDT_Load_Rule_File(int map_id, WDTState * state)
 		char buffer[128];
 		sprintf(section, "%s%02d", region, i);
 
+		ini.Get_String(section, "Name", "", rule.Name, sizeof(rule.Name));
 		ini.Get_String(section, "Profile", "", rule.Profile, sizeof(rule.Profile));
 		char const * profile = rule.Profile;
 		if (profile[0] != '\0' && !ini.Is_Present(profile)) {
@@ -411,6 +465,10 @@ static bool WDT_Load_Rule_File(int map_id, WDTState * state)
 		rule.AllowMCV = WDT_Rule_Bool(ini, section, profile, "AllowMCV", true);
 		rule.Superweapons = WDT_Rule_Bool(ini, section, profile, "Superweapons", false);
 		rule.LoadoutBudget = WDT_Rule_Int(ini, section, profile, "LoadoutBudget", 0);
+		WDT_Rule_String(ini, section, profile, "CommanderGDI", "", rule.CommanderGDI, sizeof(rule.CommanderGDI));
+		WDT_Rule_String(ini, section, profile, "CommanderNod", "", rule.CommanderNod, sizeof(rule.CommanderNod));
+		WDT_Rule_String(ini, section, profile, "Style", "", rule.Style, sizeof(rule.Style));
+		WDT_Rule_String(ini, section, profile, "Challenge", "", rule.Challenge, sizeof(rule.Challenge));
 
 		ini.Get_String(section, "Start", "", buffer, sizeof(buffer));
 		rule.Start = WDTState::UNASSIGNED;
@@ -472,6 +530,20 @@ char const * WDT_Territory_Profile_Name(int index)
 /// </summary>
 /// <returns>The territory's rules; without the rule file, MCVs and superweapons are allowed and
 /// the strings are empty.</returns>
+// A territory's challenge as its rules give it, or none when Challenge= is missing, does not read, or asks
+// for what the territory's battle cannot fairly test (wdtchallenge.h).
+static WDTChallengeType WDT_Rule_Challenge(WDTRuleRecord const * rule, WDTTerritory const * territory)
+{
+	if (rule == NULL || !rule->Valid) {
+		return(WDTChallengeType());
+	}
+	WDTChallengeType const challenge = WDT_Parse_Challenge(rule->Challenge);
+	bool const bases = territory == NULL || territory->Bases;
+	int const tech = territory != NULL ? territory->TechLevel : 10;
+	return(WDT_Challenge_Fits(challenge, bases, WDT_Challenge_Aircraft_At(tech)) ? challenge : WDTChallengeType());
+}
+
+
 WDTTerritoryRulesView WDT_Territory_Rules(int index)
 {
 	static_assert(WDT_RULES_VIEW_MAX_ADJACENT == WDT_MAX_ADJACENT, "adjacency limits must agree");
@@ -539,20 +611,37 @@ static void WDT_Set_Player_Name(void)
 }
 
 
+/// <summary>
+/// The name of a territory of a theatre. The first three theatres' names are compiled in; a later
+/// theatre's come from WDTRULES.INI (Name=) while that theatre's rules are loaded, and are otherwise
+/// the theatre's name and the index ("Arctic 07").
+/// </summary>
 static char const * WDT_Local_Territory_Name(int map_id, int index)
 {
 	if (index < 0) {
 		return("Territory");
 	}
-	char const * const * const names[WDT_TOUR_CONTINENTS] = {WDTNorthAmericaNames, WDTEuropeNames, WDTEastAsiaNames};
-	return(names[WDT_Map_Part(map_id)][index % 30]);
+	int const part = WDT_Map_Part(map_id);
+	if (part < WDT_TOUR_COMPILED_THEATRES) {
+		char const * const * const names[WDT_TOUR_COMPILED_THEATRES] = {WDTNorthAmericaNames, WDTEuropeNames, WDTEastAsiaNames};
+		return(names[part][index % WDT_TOUR_SLICE]);
+	}
+	index %= WDT_TOUR_SLICE;
+	if (WDTRulesMap == map_id && index < WDTRulesCount && WDTRules[index].Valid && WDTRules[index].Name[0] != '\0') {
+		return(WDTRules[index].Name);
+	}
+	static std::vector<std::string> const fallback = [] {
+		std::vector<std::string> names;
+		for (int slot = 0; slot < WDT_TOUR_SLOTS; slot++) names.push_back(WDT_Fallback_Territory_Name(slot));
+		return(names);
+	}();
+	return(fallback[(size_t)(part * WDT_TOUR_SLICE + index)].c_str());
 }
 
 
 static char const * WDT_Local_Map_Name(int map_id)
 {
-	char const * const names[WDT_TOUR_CONTINENTS] = {"North America", "Europe", "East Asia"};
-	return(names[WDT_Map_Part(map_id)]);
+	return(WDT_Theatre(WDT_Map_Part(map_id)).Name);
 }
 
 
@@ -785,10 +874,12 @@ static void WDT_Refresh_Campaign(void)
 }
 
 
-// The tour record keeps one owners list over every theatre: North America's 30 territories
-// first, then Europe's 30, then East Asia's 30. A theatre not yet fought on holds
-// WDT_TOUR_UNVISITED; a record from before East Asia ends after Europe.
+// The tour record keeps one owners list over every theatre, 30 territories each in the order of
+// WDT_THEATRES. A theatre not yet fought on holds WDT_TOUR_UNVISITED; a record from before a
+// theatre was added ends before it (60 values before East Asia, 90 before the world tour).
 #define WDT_TOUR_UNVISITED 255
+
+static_assert(WDT_TOUR_LOG_SIZE > HoloTour::LOG_TEXT_MAX, "[Tour] Log= must hold the longest battle log");
 
 static char const * const WDT_Tour_Section = "Tour";
 
@@ -804,23 +895,16 @@ static int WDT_Continent_Index(int map_id)
 // Fills all[WDT_TOUR_SLOTS] from the record's list; slots it does not cover stay as passed in.
 static void WDT_Read_Tour_Owners(INIClass const & ini, unsigned char * all)
 {
-	char text[512];
-	if (ini.Get_String(WDT_Tour_Section, "Owners", "", text, sizeof(text)) > 0) {
-		WDT_Parse_Owners(text, all, WDT_TOUR_SLOTS);
+	std::string const text = ini.Get_String(WDT_Tour_Section, "Owners");
+	if (!text.empty()) {
+		WDT_Parse_Owners(text.c_str(), all, WDT_TOUR_SLOTS);
 	}
 }
 
 
 static void WDT_Write_Tour_Owners(INIClass & ini, unsigned char const * all)
 {
-	char buffer[512];
-	buffer[0] = '\0';
-	for (int i = 0; i < WDT_TOUR_SLOTS; i++) {
-		char piece[8];
-		sprintf(piece, (i == 0) ? "%u" : ",%u", (unsigned)all[i]);
-		strcat(buffer, piece);
-	}
-	ini.Put_String(WDT_Tour_Section, "Owners", buffer);
+	ini.Put_String(WDT_Tour_Section, "Owners", WDT_Format_Owner_List(all, WDT_TOUR_SLOTS).c_str());
 }
 
 
@@ -922,6 +1006,7 @@ bool WDT_Save_Tour_Record(INIClass const & ini)
 // presentation data only (the holotable's lean and dispatch), never read by the game.
 static bool WDTPendingLogValid = false;
 static HoloTour::LogEntryType WDTPendingLog;
+static int WDTPendingChallenge = -1;	// The slot whose challenge the recorded battle met ([Tour] Challenges=), or -1.
 
 
 static void WDT_Save_Local_Progress(void)
@@ -954,6 +1039,14 @@ static void WDT_Save_Local_Progress(void)
 		log = HoloTour::Push_Log(log, WDTPendingLog);
 		WDTPendingLogValid = false;
 	}
+	std::vector<int> met;
+	if (same_cycle) {
+		met = WDT_Parse_Challenge_List(ini.Get_String(WDT_Tour_Section, "Challenges").c_str(), WDT_TOUR_SLOTS);
+	}
+	if (WDTPendingChallenge >= 0 && WDTPendingChallenge < WDT_TOUR_SLOTS) {
+		met = WDT_Challenge_List_Add(met, WDTPendingChallenge);
+	}
+	WDTPendingChallenge = -1;
 
 	unsigned char * owners = WDT_Current_Owners(state);
 	if (owners != NULL) {
@@ -973,6 +1066,11 @@ static void WDT_Save_Local_Progress(void)
 		ini.Clear(WDT_Tour_Section, "Log");
 	} else {
 		ini.Put_String(WDT_Tour_Section, "Log", HoloTour::Encode_Log(log).c_str());
+	}
+	if (met.empty()) {
+		ini.Clear(WDT_Tour_Section, "Challenges");
+	} else {
+		ini.Put_String(WDT_Tour_Section, "Challenges", WDT_Format_Challenge_List(met).c_str());
 	}
 	WDT_Save_Tour_Record(ini);
 }
@@ -1060,7 +1158,7 @@ static bool WDT_Slice_Complete(unsigned char const * slice)
 }
 
 
-// The tour battle in play: its slot in the tour record (0 to 89, or -1 when the continent in
+// The tour battle in play: its slot in the tour record (0 to WDT_TOUR_SLOTS - 1, or -1 when the continent in
 // memory has no slot), and the cycle and side it was deployed under.
 static int g_WDTBattleSlot = -1;
 static int g_WDTBattleCycle = 0;
@@ -1087,6 +1185,24 @@ char const * WDT_Battle_Name(void)
 		return(NULL);
 	}
 	return(WDT_Local_Territory_Name(state->MapID, Session.WDTTerritory));
+}
+
+
+WDTChallengeType WDT_Battle_Challenge(int * slot)
+{
+	WDTState const * state = *g_WDTNewState;
+	int const index = Session.WDTTerritory;
+	if (slot != NULL) {
+		*slot = -1;
+	}
+	if (!Session.IsWDT || state == NULL || index < 0 || index >= (int)state->NumTerritories || index >= WDTRulesCount) {
+		return(WDTChallengeType());
+	}
+	if (slot != NULL) {
+		*slot = g_WDTBattleSlot >= 0 ? g_WDTBattleSlot : WDT_Continent_Index(state->MapID) * WDT_TOUR_SLICE + index;
+	}
+	WDTTerritory const * territory = index < state->Territories.Count() ? state->Territories[index] : NULL;
+	return(WDT_Rule_Challenge(&WDTRules[index], territory));
 }
 
 
@@ -1155,8 +1271,41 @@ void WDT_Forget_Battle(void)
 }
 
 
+// Each side's commander roster as a battle seats it (aiprofilectl.cpp); empty with [AI] AICommanderNames=no, whose
+// seats are generic.
+static void WDT_Commander_Rosters(std::vector<std::string> (&rosters)[AIProfile::SIDES])
+{
+	AIProfile::Dossier dossier;
+	AIProfileControl::Init_Roster_Only(dossier);
+	for (int side = 0; side < AIProfile::SIDES; side++) {
+		rosters[side].clear();
+		if (Rule == NULL || !Rule->Profile.CommanderNames) {
+			continue;
+		}
+		int const count = std::clamp(dossier.CommanderCount[side], 0, AIProfile::MAX_COMMANDERS_PER_SIDE);
+		for (int i = 0; i < count; i++) {
+			rosters[side].push_back(dossier.Commanders[side][i].Name);
+		}
+	}
+}
+
+
+// The computer seats of a battle on tour territory `slot` under `rule` (NULL: no rule file) for a player on
+// `player_side` (AIProfile::SIDE_GDI_IDX or SIDE_NOD_IDX).
+static WDTSeatPlanType WDT_Battle_Plan(WDTRuleRecord const * rule, int slot, int player_side, bool paired,
+	std::vector<std::string> const (&rosters)[AIProfile::SIDES])
+{
+	int const enemy = player_side == AIProfile::SIDE_NOD_IDX ? AIProfile::SIDE_GDI_IDX : AIProfile::SIDE_NOD_IDX;
+	int const own = enemy == AIProfile::SIDE_NOD_IDX ? AIProfile::SIDE_GDI_IDX : AIProfile::SIDE_NOD_IDX;
+	char const * const names[AIProfile::SIDES] = {rule != NULL ? rule->CommanderGDI : "", rule != NULL ? rule->CommanderNod : ""};
+	int const style = rule != NULL ? WDT_Style_Index(rule->Style) : WDT_STYLE_NONE;
+	return(WDT_Plan_Seats(paired, rosters[enemy], names[enemy], rosters[own], names[own], slot, style));
+}
+
+
 // Describes one continent's territories for the tour screen. The rules the battle setup relies on are put back afterwards.
-static void WDT_Describe_Continent(int part, unsigned char const * stored, WDTTourTerritoryType * out)
+static void WDT_Describe_Continent(int part, unsigned char const * stored, WDTTourTerritoryType * out,
+	std::vector<std::string> const (&rosters)[AIProfile::SIDES], std::vector<int> const & met)
 {
 	WDTRuleRecord * saved_rules = new WDTRuleRecord[MAX_WDT_TERRITORIES];
 	memcpy(saved_rules, WDTRules, sizeof(WDTRules));
@@ -1194,11 +1343,25 @@ static void WDT_Describe_Continent(int part, unsigned char const * stored, WDTTo
 			info.AdjacentCount = std::clamp(rule.AdjacentCount, 0, WDT_RULES_VIEW_MAX_ADJACENT);
 			memcpy(info.Adjacent, rule.Adjacent, sizeof(info.Adjacent));
 		}
+		WDTRuleRecord const * rule = (WDTRulesCount == WDT_TOUR_SLICE && WDTRules[i].Valid) ? &WDTRules[i] : NULL;
+		for (int side = 0; side < AIProfile::SIDES; side++) {
+			WDTSeatPlanType const plan = WDT_Battle_Plan(rule, part * WDT_TOUR_SLICE + i, side, info.Players >= 4, rosters);
+			std::string const names = WDT_Opponent_Names(plan, rosters[side == AIProfile::SIDE_NOD_IDX ? AIProfile::SIDE_GDI_IDX : AIProfile::SIDE_NOD_IDX]);
+			strncpy(info.Opponents[side], names.c_str(), sizeof(info.Opponents[side]) - 1);
+			if (side == 0) {
+				strncpy(info.Style, WDT_Style_Name(plan.Style[plan.Count - 1]), sizeof(info.Style) - 1);
+			}
+		}
 		if (territory != NULL) {
 			static char const * const biomes[] = {"Tundra", "Desert", "Taiga", "Temperate", "Mutated"};
 			static char const * const times[] = {"Afternoon", "Dusk", "Morning", "Night"};
 			strncpy(info.Biome, territory->Biome < 5 ? biomes[territory->Biome] : "", sizeof(info.Biome) - 1);
 			strncpy(info.Time, territory->Time < 4 ? times[territory->Time] : "", sizeof(info.Time) - 1);
+		}
+		WDTChallengeType const challenge = WDT_Rule_Challenge(rule, territory);
+		if (challenge.Valid()) {
+			strncpy(info.Challenge, WDT_Challenge_Text(challenge).c_str(), sizeof(info.Challenge) - 1);
+			info.ChallengeMet = WDT_Challenge_List_Has(met, part * WDT_TOUR_SLICE + i);
 		}
 	}
 	delete state;
@@ -1222,12 +1385,14 @@ static bool WDT_Tour_Read_For(char const * handle, WDTTourType & tour)
 	bool have = WDT_Load_Tour_Record(ini, handle);
 	unsigned char all[WDT_TOUR_SLOTS];
 	memset(all, WDT_TOUR_UNVISITED, sizeof(all));
+	std::vector<int> met;
 	if (have) {
 		int cycle = ini.Get_Int(WDT_Tour_Section, "CycleID", 0);
 		if (cycle > 0) {
 			tour.CycleID = cycle;
 			WDT_Read_Tour_Owners(ini, all);
 			ini.Get_String(WDT_Tour_Section, "Log", "", tour.Log, sizeof(tour.Log));
+			met = WDT_Parse_Challenge_List(ini.Get_String(WDT_Tour_Section, "Challenges").c_str(), WDT_TOUR_SLOTS);
 		}
 		int side = ini.Get_Int(WDT_Tour_Section, "Side", 0);
 		tour.Side = (side == 2 || side == 3) ? side : 0;
@@ -1235,10 +1400,14 @@ static bool WDT_Tour_Read_For(char const * handle, WDTTourType & tour)
 		tour.Difficulty = std::clamp(ini.Get_Int(WDT_Tour_Section, "Difficulty", DIFF_NORMAL), (int)DIFF_EASY, (int)DIFF_HARD);
 	}
 
+	WDTRuleFileBatch batch;
+	std::vector<std::string> rosters[AIProfile::SIDES];
+	WDT_Commander_Rosters(rosters);
 	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
 		unsigned char * slice = all + part * WDT_TOUR_SLICE;
-		WDT_Describe_Continent(part, WDT_Slice_Complete(slice) ? slice : NULL, tour.Territory + part * WDT_TOUR_SLICE);
+		WDT_Describe_Continent(part, WDT_Slice_Complete(slice) ? slice : NULL, tour.Territory + part * WDT_TOUR_SLICE, rosters, met);
 	}
+	tour.ChallengesMet = (int)met.size();
 	return(have);
 }
 
@@ -1355,10 +1524,10 @@ static bool WDT_Build_Territory_Map(BUILD build)
 
 /// <summary>
 /// Sets up the battle for a contested territory of the tour and generates its battlefield.
-/// Territories 0 to 29 are North America, 30 to 59 Europe and 60 to 89 East Asia. The session
+/// Territories are numbered by theatre in the order of WDT_THEATRES, 30 each. The session
 /// ends up ready for WDT_Prepare_Skirmish to seat the players.
 /// </summary>
-/// <param name="territory">The tour territory, 0 to 89.</param>
+/// <param name="territory">The tour territory, 0 to WDT_TOUR_SLOTS - 1.</param>
 /// <param name="progress">Called while the map generates, or NULL.</param>
 /// <returns>bool; Is the battlefield ready?</returns>
 bool WDT_Tour_Deploy(int territory, bool (*progress)(void))
@@ -1505,6 +1674,7 @@ static void WDT_Preview_Path(int territory, char * path, int size)
 
 void WDT_Tour_Preview_Paths(char (*paths)[WDT_PREVIEW_PATH_SIZE])
 {
+	WDTRuleFileBatch batch;
 	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
 		WDTTerritoryScope scope(part);
 		for (int local = 0; local < WDT_TOUR_SLICE; local++) {
@@ -2107,6 +2277,8 @@ bool WDT_Setup_Game(bool first_time)
 }
 
 
+// Seats the battle's computers with the territory's commanders and style, armed for AIProfileControl::Match_Start
+// exactly as the skirmish setup arms its seats.
 static void WDT_Seat_Bots(int players)
 {
 	Clear_Vector(&Session.Computers);
@@ -2114,6 +2286,16 @@ static void WDT_Seat_Bots(int players)
 	HousesType enemy = (Session.House == HOUSE_BAD || (int)Session.House == 5) ? HOUSE_GOOD : HOUSE_BAD;
 	int bots = (players >= 4) ? 3 : 1;
 	bool paired = (bots == 3);
+
+	int const player_side = enemy == HOUSE_GOOD ? AIProfile::SIDE_NOD_IDX : AIProfile::SIDE_GDI_IDX;
+	WDTState const * state = *g_WDTNewState;
+	int const local = Session.WDTTerritory;
+	bool const ruled = state != NULL && WDTRulesMap == state->MapID && local >= 0 && local < WDTRulesCount && WDTRules[local].Valid;
+	int const slot = state != NULL ? WDT_Continent_Index(state->MapID) * WDT_TOUR_SLICE + std::max(local, 0) : std::max(local, 0);
+	std::vector<std::string> rosters[AIProfile::SIDES];
+	WDT_Commander_Rosters(rosters);
+	WDTSeatPlanType const plan = WDT_Battle_Plan(ruled ? &WDTRules[local] : NULL, slot, player_side, paired, rosters);
+	std::vector<int> choices;
 
 	if (paired && Session.Players.Count() > 0) {
 		Session.Players[0]->Player.AlliesMask = (1u << 1);
@@ -2134,10 +2316,17 @@ static void WDT_Seat_Bots(int players)
 		if (paired) {
 			bot->Player.AlliesMask = ally ? (1u << 0) : (1u << (i == 1 ? 3 : 2));
 		}
+		int const seat = std::min(i, WDT_SEATS_MAX - 1);
+		bot->Player.Personality = plan.Style[seat];
+		choices.push_back(plan.Choice[seat]);
 		Session.Computers.Add(bot);
 	}
 
 	Session.Options.AIPlayers = Session.Computers.Count();
+	AIProfileControl::Arm_Skirmish_Setup(player_side, choices);
+	char const * const style = WDT_Style_Name(plan.Style[plan.Count - 1]);
+	DebugString("WDT: territory %d seats %d computer(s): commanders %d,%d,%d (-2 generic), enemy style %s\n", slot, (int)choices.size(),
+		plan.Choice[0], plan.Choice[1], plan.Choice[2], style[0] != '\0' ? style : "of the session");
 }
 
 
@@ -2180,6 +2369,7 @@ bool WDT_Prepare_Skirmish(void)
 	if (!generated && Do_Random_Map_Dialog(MapGen_Call_Back) != 1) {
 		Clear_Vector(&Session.Players);
 		Clear_Vector(&Session.Computers);
+		AIProfileControl::Disarm_Skirmish_Setup();
 		return(false);
 	}
 
@@ -2214,6 +2404,7 @@ bool WDT_Prepare_Skirmish(void)
 	if (!Set_Scenario_Info_From_Index(index)) {
 		Clear_Vector(&Session.Players);
 		Clear_Vector(&Session.Computers);
+		AIProfileControl::Disarm_Skirmish_Setup();
 		return(false);
 	}
 
@@ -2306,6 +2497,8 @@ void WDT_Note_Outcome(int outcome)
 	WDTPendingLog.Winner = winner;
 	WDTPendingLog.Opened = HoloTour::Opened(before, owners, count, base);
 	WDTPendingLogValid = Session.WDTTerritory >= 0 && Session.WDTTerritory < count && base + Session.WDTTerritory < WDT_TOUR_SLOTS;
+	int const met = WDT_Challenge_Take_Met();
+	WDTPendingChallenge = (outcome == WDT_OUTCOME_WIN && WDTPendingLogValid && met == base + Session.WDTTerritory) ? met : -1;
 
 	g_WDTPendingLine = VOX_WDT_TERRITORY_LOST;
 	if (outcome == WDT_OUTCOME_LOSE) {

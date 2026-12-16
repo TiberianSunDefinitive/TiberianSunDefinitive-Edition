@@ -360,7 +360,7 @@ class FootClass : public TechnoClass
 		 * know that the object is underground, and therefore must not be drawn, targeted,
 		 * or blocked by whatever happens to be standing above it.
 		 */
-		char CurrentTube;
+		int CurrentTube;
 
 		/*
 		 * This is how far along the tube's list of facings the object has walked. Each
@@ -603,6 +603,7 @@ class FootClass : public TechnoClass
 		*/
 		virtual ActionType What_Action(ObjectClass const *, bool disallow_force = false) const override;
 		virtual ActionType What_Action(Cell const &, bool check_fog = false, bool disallow_force = false) const override;
+		ActionType Transport_Enter_Action(ObjectClass const * object, ActionType action) const;
 		virtual bool Active_Click_With(ActionType action, ObjectClass * object, bool) override;
 		virtual bool Active_Click_With(ActionType action, Cell const & cell, bool) override;
 

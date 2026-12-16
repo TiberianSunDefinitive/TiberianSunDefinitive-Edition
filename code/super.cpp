@@ -68,6 +68,7 @@
 #include "aircraft.h"
 #include "airctype.h"
 #include "anim.h"
+#include "explored.h"
 #include "foot.h"
 #include "gamemode.h"
 #include "goptions.h"
@@ -1606,6 +1607,7 @@ void SuperClass::Scan_Reveal(int radius)
 	}
 	if (RuleGate::Radar_Scan_Maps_Shroud()) {
 		Map.Sight_From(ScanCoord, radius, House, false, false, false, false);
+		Explored::Note_Reveal(House, ScanCoord, radius, false);
 	} else {
 		Map.Sight_From(ScanCoord, radius, House, false, false, true);
 	}

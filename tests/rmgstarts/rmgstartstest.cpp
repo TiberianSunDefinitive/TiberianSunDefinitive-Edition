@@ -102,6 +102,27 @@ int main()
 		Check(distinct, "a seed's fallback tries are all different");
 	}
 
+	// Terrain seeds of the builds of one map whose starts do not fit.
+	Check(RMGStarts::Terrain_Seed(20011, 0) == 20011u, "the first build lays out the map's own seed");
+	Check(RMGStarts::Terrain_Seed(0, 0) == 0u && RMGStarts::Terrain_Seed(65535, 0) == 65535u, "every panel seed builds first on itself");
+	Check(RMGStarts::Terrain_Seed(20011, 1) == 20011u + 65536u, "a retry is 65536 on per retry");
+	Check(RMGStarts::Terrain_Seed(20011, 4) == 20011u + 4u * 65536u, "the last retry is fixed arithmetic too");
+	Check(RMGStarts::Terrain_Seed(-1, 1) == 65535u, "a negative seed wraps alike on every machine");
+	Check(RMGStarts::TERRAIN_RETRIES >= 1 && RMGStarts::TERRAIN_RETRIES <= 8, "a small fixed number of retries");
+	{
+		bool fresh = true;
+		for (int seed = 0; seed <= 65535 && fresh; seed += 13) {
+			for (int retry = 1; retry <= RMGStarts::TERRAIN_RETRIES; retry++) {
+				unsigned const value = RMGStarts::Terrain_Seed(seed, retry);
+				fresh = fresh && value > 65535u;
+				for (int other = 0; other < retry; other++) {
+					fresh = fresh && RMGStarts::Terrain_Seed(seed, other) != value;
+				}
+			}
+		}
+		Check(fresh, "a retry's terrain is no panel seed's terrain and no earlier retry's");
+	}
+
 	// Players a generated map may be set for, and the starts it is built with.
 	Check(RMGStarts::Player_Limit(false, 16) == 8, "a mode with start positions stops at eight");
 	Check(RMGStarts::Player_Limit(false, 4) == 8, "other modes stay at eight whatever they seat");

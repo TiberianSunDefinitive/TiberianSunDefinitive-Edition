@@ -49,6 +49,11 @@ int main(void)
 		Check(dossier.Commanders[SIDE_GDI_IDX][0].Name == "Col. Traynor"
 			&& dossier.Commanders[SIDE_NOD_IDX][0].Name == "Brother Malachi",
 			"default commander names match lore callsigns");
+		Check(Retitled_Commander_Name("Confessor Drakov") == dossier.Commanders[SIDE_NOD_IDX][2].Name
+			&& Retitled_Commander_Name("Legate Moros") == dossier.Commanders[SIDE_NOD_IDX][5].Name,
+			"a dossier saved under a former title takes the current default name");
+		Check(Retitled_Commander_Name("Cdr. Gideon") == "Cdr. Gideon" && Retitled_Commander_Name("Viper") == "Viper",
+			"other saved commander names pass unchanged");
 
 		Ensure_Roster(dossier, "Alpha, Bravo , Charlie", "Shadow, Viper");
 		Check(dossier.CommanderCount[SIDE_GDI_IDX] == 3 && dossier.Commanders[SIDE_GDI_IDX][1].Name == "Bravo"
@@ -73,6 +78,27 @@ int main(void)
 			}
 		}
 		Check(varied, "auto commander choice varies deterministically across match seeds");
+
+		// A full match: sixteen computers, eight a side, on the default rosters of six.
+		Dossier full;
+		Ensure_Roster(full);
+		unsigned taken[SIDES] = {};
+		int repeats[SIDES] = {};
+		bool seated = true;
+		bool early_repeat = false;
+		for (int seat = 0; seat < 16; seat++) {
+			int const side = seat % SIDES;
+			int const pick = Resolve_Commander_Choice(full, side, CMD_CHOICE_AUTO, taken[side], seat, values, 101ULL);
+			seated = seated && pick >= 0 && pick < full.CommanderCount[side];
+			if (pick >= 0 && (taken[side] & (1u << pick)) != 0) {
+				repeats[side]++;
+				early_repeat = early_repeat || seat / SIDES < full.CommanderCount[side];
+			}
+			taken[side] |= pick >= 0 ? (1u << pick) : 0u;
+		}
+		Check(seated, "every computer of a sixteen-computer match gets a commander");
+		Check(!early_repeat && repeats[SIDE_GDI_IDX] == 2 && repeats[SIDE_NOD_IDX] == 2,
+			"a commander repeats only once the side's whole roster is seated");
 	}
 
 	// 2. Integer 25% EMA convergence over 3 matches and habit shift adaptation.

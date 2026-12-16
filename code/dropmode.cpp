@@ -67,7 +67,7 @@ namespace
 				return(Fetch_String((TXT_INTERFACE)));
 			}
 			virtual char const * Get_Description(void) const {
-				return("Orbital Drop: click open ground you have explored to land your next dropship waves there, at least six cells from any enemy bay. Click your own bay to land them at the bay again.");
+				return("Reinforcements: click open ground you have explored to bring your next waves in there, at least six cells from any enemy bay or tunnel entrance. Click your own to bring them in there again.");
 			}
 
 			virtual void Execute(void) const {
@@ -88,7 +88,7 @@ namespace
 				return(Fetch_String((TXT_INTERFACE)));
 			}
 			virtual char const * Get_Description(void) const {
-				return("Orbital Drop: open or close the dropship bay, where you choose the units your next dropship waves carry.");
+				return("Reinforcements: open or close the dropship bay or tunnel entrance, where you choose the units your next waves carry.");
 			}
 
 			virtual void Execute(void) const {

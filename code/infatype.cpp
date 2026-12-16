@@ -52,12 +52,14 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "builtype.h"
 #include "cell.h"
 #include "findmake.h"
 #include "globals.h"
 #include "infantry.h"
 #include "mouse.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "sun.h"
 #include "tracker.h"
@@ -374,6 +376,8 @@ bool InfantryTypeClass::Read_INI(CCINIClass const & ini)
 		if (IsEngineer) IsCapture = true;
 		IsWebImmune = ini.Get_Bool(Name(), "IsWebImmune", IsWebImmune);
 		IsCommandeer = ini.Get_Bool(Name(), "Commandeer", IsCommandeer);
+		MineType = TGet_Class(ini, Name(), "MineType", MineType);
+		MaxMines = std::clamp(ini.Get_Int(Name(), "Mines", MaxMines), 0, 10);
 		IsCrawling = ArtINI.Get_Bool(Graphic_Name(), "Crawls", IsCrawling);
 		FireLaunch = ArtINI.Get_Int(Graphic_Name(), "FireUp", FireLaunch);
 		ProneLaunch = ArtINI.Get_Int(Graphic_Name(), "FireProne", ProneLaunch);
@@ -462,6 +466,10 @@ void InfantryTypeClass::Compute_CRC(CRCEngine & crc) const
 	if (IsCommandeer) {
 		crc(IsCommandeer);
 	}
+	if (MineType != NULL) {
+		crc(MineType->HeapID);
+		crc(MaxMines);
+	}
 }
 
 
@@ -520,6 +528,13 @@ void InfantryTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IsCommandeer);
 	} else if (stream.Is_Loading()) {
 		IsCommandeer = false;
+	}
+	if (stream.Version() >= SaveStamps::Foot_Mines) {
+		stream.Serialize(MineType);
+		stream.Serialize(MaxMines);
+	} else if (stream.Is_Loading()) {
+		MineType = NULL;
+		MaxMines = 0;
 	}
 }
 

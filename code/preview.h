@@ -55,7 +55,7 @@ public:
 	void Blit_Preview(HWND window);
 
 	unsigned * Create_Paletted_Preview(int, int & size);
-	void Create_Preview_Surface(char * buffer);
+	bool Create_Preview_Surface(char * buffer, int length);
 	XSurface * Get_Preview_Surface(void) { return(SurfacePtr); }
 
 	static int const MAX_PREVIEW_WAYPOINTS = 8;
@@ -71,6 +71,9 @@ private:
 	bool Create_Rendered_Preview(int scale);
 
 public:
+	static int const MAX_BLOCK_SIZE = 8 * 1024 * 1024;
+	static int const MAX_COLOR_COUNT = 4096;
+
 	struct Header {
 		/*
 		 * These are the pixel dimensions of the paletted preview image that follows this

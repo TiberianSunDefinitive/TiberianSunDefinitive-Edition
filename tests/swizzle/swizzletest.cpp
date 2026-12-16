@@ -1,5 +1,6 @@
 // A request whose identity nobody announced fails the resolve instead of ending the process,
-// and the tables are empty after either result. It reads no game data.
+// the tables are empty after either result, and an object without a record of its own keeps a
+// fixed identity. It reads no game data.
 
 #include "swizzle.h"
 
@@ -53,6 +54,26 @@ int main(void)
 	void * none = nullptr;
 	Swizzler.Swizzle(&none);
 	Check(Swizzler.Resolve(), "a null identity needs no announcement");
+
+	// An object without a record is saved under the identity it was assigned, and found again
+	// once the load announces that identity.
+	uintptr_t const fixed = UINTPTR_MAX;
+	Check(Swizzler.ID_Of(&First) == (uintptr_t)&First, "an object is saved under its address");
+	Check(Swizzler.ID_Of(nullptr) == 0, "a null pointer is saved as zero");
+	Swizzler.Assign_ID(&First, fixed);
+	Check(Swizzler.ID_Of(&First) == fixed, "an assigned identity is saved in place of the address");
+	Check(Swizzler.ID_Of(&Second) == (uintptr_t)&Second, "other objects keep their address");
+	Swizzler.Assign_ID(&First, fixed);
+	Check(Swizzler.ID_Of(&First) == fixed, "assigning twice changes nothing");
+
+	void * outside = (void *)fixed;
+	Swizzler.Swizzle(&outside);
+	Check(!Swizzler.Resolve() && outside == nullptr, "the fixed identity fails the resolve when nobody announces it");
+	outside = (void *)fixed;
+	Swizzler.Swizzle(&outside);
+	Swizzler.Here_I_Am(fixed, &First);
+	Check(Swizzler.Resolve() && outside == &First, "the fixed identity resolves once announced");
+	Check(Swizzler.ID_Of(&First) == fixed, "the assignment outlives a load");
 
 	if (Failures == 0) {
 		std::printf("swizzle: all checks passed\n");

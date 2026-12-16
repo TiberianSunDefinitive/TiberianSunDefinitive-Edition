@@ -779,6 +779,9 @@ class HouseClass : public AbstractClass
 		virtual ULONG STDMETHODCALLTYPE Release(void) override;
 
 		int Available_Money(void);
+		int Own_Money(void) const;
+		int Stored_Money(void) const;
+		int Take_Money(int money);
 		int Available_Storage(void);
 		int Power_Output(void);
 		int Power_Drain(void);
@@ -823,7 +826,7 @@ class HouseClass : public AbstractClass
 		BuildingClass * Find_Building(StructType type, ZoneType zone=ZONE_NONE) const;
 		int Expert_AI(void);
 		void Production_Begun(TechnoClass const * rtti);
-		void Sell_Wall(Cell const & cell, bool quiet = true);
+		void Sell_Wall(Cell const & cell, bool quiet = true, bool placing = false);
 		bool Flag_To_Die(void);
 		bool Flag_To_Win(bool silent = false);
 		bool Flag_To_Lose(bool silent = false);

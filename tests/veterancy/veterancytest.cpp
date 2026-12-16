@@ -132,6 +132,11 @@ static void Rank_Bonus_Tests()
 	Check(Rof_Delay(50, rof) == 29 && Rof_Delay(110, rof) == 65 && Rof_Delay(112, rof) == 67, "elite reload: 50 -> 29, 110-112 -> 65-67");
 	Check(Speed(12, speed) == 14 && Speed(10, speed) == 12 && Speed(15, speed) == 18, "speed: 12 -> 14, 10 -> 12, 15 -> 18");
 	Check(Sight_Range(5, sight) == 5 && Sight_Range(8, sight) == 8, "VeteranSight 0: sight unchanged");
+	Check(Rank_Sight(6, -1, -1, true, false) == 6 && Rank_Sight(6, -1, -1, false, true) == 6, "unset rank sight keys keep Sight=");
+	Check(Rank_Sight(6, 8, 9, false, false) == 6, "a rookie ignores both rank sight keys");
+	Check(Rank_Sight(6, 8, 9, true, false) == 8 && Rank_Sight(6, 8, 9, false, true) == 9, "each rank uses its own key");
+	Check(Rank_Sight(6, 8, -1, false, true) == 8 && Rank_Sight(6, -1, 9, true, false) == 6, "an elite falls back to the veteran key, never the reverse");
+	Check(Rank_Sight(6, 0, 0, true, false) == 6 && Rank_Sight(6, 8, 0, false, true) == 8, "a rank sight of zero is unset");
 
 	// The Armory (GrantsVeterancy=1 each): a cap of 3 (the Definitive rules' with bonuses on) makes one or two veteran and three elite.
 	Check(Granted_Rank(0, 3, 2) == 0 && Granted_Rank(1, 3, 2) == 1 && Granted_Rank(2, 3, 2) == 1 && Granted_Rank(3, 3, 2) == 2 && Granted_Rank(5, 3, 2) == 2, "Definitive Armory: one or two veteran, three elite");

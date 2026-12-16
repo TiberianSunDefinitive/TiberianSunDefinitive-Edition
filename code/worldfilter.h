@@ -65,18 +65,18 @@ namespace WorldFilter
 	inline Entry const & Info(int scaler)
 	{
 		static Entry const entries[SCALER_COUNT] = {
-			{ "None", "Off", "Experimental filters for the zoomed battlefield. Off: the Video page's scale filter as always" },
-			{ "PixelAA", "Pixel AA", "Zoomed battlefield: each texel by the area it covers, blended in linear light; scrolling moves whole pixels" },
-			{ "CatmullRom", "Catmull-Rom", "Zoomed battlefield: smooth cubic curve through the texels, slightly crisp edges" },
-			{ "Lanczos2", "Lanczos2", "Zoomed battlefield: smooth windowed sinc, a little ringing on strong edges" },
-			{ "CatmullRomVehicles", "Catmull-Rom vehicles", "Smooth cubic on voxel vehicles only; ground, infantry and buildings as Off" },
-			{ "Lanczos2Vehicles", "Lanczos2 vehicles", "Windowed sinc on voxel vehicles only; ground, infantry and buildings as Off" },
-			{ "xBR", "xBR-lv2", "Edge-directed pixel-art scaler: rounds diagonal edges, anti-aliased; no sharpening" },
-			{ "xBRNoBlend", "xBR-lv2 no-blend", "Edge-directed pixel-art scaler with hard edges; no sharpening" },
-			{ "xBRDedither", "xBR + anti-dither", "Blends checker and stripe dither first, then xBR-lv2 with hard edges; no sharpening" },
-			{ "xBRZ", "xBRZ", "Edge-directed pixel-art scaler made for any zoom (xBRZ freescale); no sharpening" },
-			{ "HQ2x", "HQ2x", "Pattern scaler; exact at 2x and 4x zoom, uneven sub-pixels between; no sharpening" },
-			{ "HQ4x", "HQ4x", "Pattern scaler; exact at 4x zoom, uneven sub-pixels below; no sharpening" },
+			{ "None", "Off", "Draws the zoomed-in battlefield with square pixels, as without Developer mode" },
+			{ "PixelAA", "Pixel AA", "Keeps the zoomed-in pixels square with clean edges, also while the view scrolls" },
+			{ "CatmullRom", "Catmull-Rom", "Makes the zoomed-in battlefield smooth with slightly crisp edges" },
+			{ "Lanczos2", "Lanczos2", "Makes the zoomed-in battlefield smooth and sharper, with faint outlines at strong edges" },
+			{ "CatmullRomVehicles", "Catmull-Rom vehicles", "Smooths only the vehicles while zoomed in; ground, infantry and structures stay as with Off" },
+			{ "Lanczos2Vehicles", "Lanczos2 vehicles", "Smooths and sharpens only the vehicles while zoomed in; the rest stays as with Off" },
+			{ "xBR", "xBR-lv2", "Rounds the jagged diagonal edges of the zoomed-in battlefield and softens them" },
+			{ "xBRNoBlend", "xBR-lv2 no-blend", "Rounds the jagged diagonal edges of the zoomed-in battlefield and keeps them hard" },
+			{ "xBRDedither", "xBR + anti-dither", "Smooths dotted shading away first, then rounds the jagged diagonal edges and keeps them hard" },
+			{ "xBRZ", "xBRZ", "Rounds jagged edges evenly at every zoom step" },
+			{ "HQ2x", "HQ2x", "Redraws edges and corners smoothly; looks even at 2x and 4x zoom, less so in between" },
+			{ "HQ4x", "HQ4x", "Redraws edges and corners smoothly; looks even at 4x zoom, less so below it" },
 		};
 		return(entries[(scaler >= 0 && scaler < SCALER_COUNT) ? scaler : 0]);
 	}

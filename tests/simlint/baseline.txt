@@ -68,7 +68,7 @@ wallclock 2 gametime.cpp
 wallclock 3 gpushell.cpp
 wallclock 2 gscreen.cpp
 wallclock 3 horde.cpp
-wallclock 39 hud.cpp
+wallclock 42 hud.cpp
 wallclock 3 init.cpp
 wallclock 7 ion.cpp
 wallclock 2 ionradiogame.cpp
@@ -112,10 +112,11 @@ wallclock 27 shellmenu.cpp
 wallclock 1 shellprofile.cpp
 wallclock 4 shellscore.cpp
 wallclock 15 shellscreen.cpp
-wallclock 20 shellsetup.cpp
+wallclock 21 shellsetup.cpp
 wallclock 7 shellvideo.cpp
 wallclock 2 shellvideo.h
 wallclock 1 shellxwis.cpp
+wallclock 1 sidebar.cpp
 wallclock 5 spatialaudio.cpp
 wallclock 2 spawner.cpp
 wallclock 2 speechcaptions.cpp

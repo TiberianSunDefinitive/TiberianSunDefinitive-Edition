@@ -131,3 +131,48 @@ Owner-approved behaviour changes of docs\_triage\upstream-stage3-list.md. Each s
 | B6 569fbd77 Keep map-placed crates in skirmish and network games | 8b46d94a | adapted | yes (Definitive) | no | Key MapCratesKept; crates part only. |
 | B8 13d8c69a Add ImmuneToEMP to exempt types from EM pulses | 812fa88e | adapted | yes | yes: stamp 0x000237 | Not switchable. Key becomes unset/yes/no (std::optional<bool>); explicit no makes a core defender vulnerable. Older saves: yes loads as yes, no as unset. Our key already existed as a plain flag, so only the three-valued part was ported; the paralyzed event is still sprung for a core-defender vehicle only. |
 | (ours) HeldUnitTimeout manual page | 10c25557 | new | no | no | Page for the 26.11.2 key. |
+
+## Stage 5: fixes to 2026-12-16 (branch upstream-s5, from modernization d51cc2c2)
+
+Upstream surveyed to 9a34f096 (2026-12-16). The owner's word: the "fix first" list and the smaller fixes of the review of that date. The never-ported determinism batch (plan stage 4) is not in this branch.
+
+| Upstream | Ours | How | Sim change | Save layout | Note |
+| --- | --- | --- | --- | --- | --- |
+| 6a7140eb Delete an isometric tile that cannot be placed | 7e884469 | clean | yes (object lists) | no | |
+| ba8233fd Bounce debris off cliffs to the north and west | 2a8c2efa, 742e26a9 | clean, then our fix | yes | no | Upstream's table fix leaves one case returning facing 8 (north-west approach, only the north flank raised), which reads past BounceMatrices[4]. Ours wraps it with Facing_Add. Not in upstream; worth offering. |
+| 2fc9c688 Clear sub-cell bits to find the free-spot cell origin | 6641555d | clean | yes | no | |
+| 0ad8f29a Snap to the cell center by truncating toward zero | dddd33a0 | clean | yes (negative coordinates only) | no | |
+| 8c6c9200 Stop BufferIOFileClass freeing a cache buffer the caller supplied | a7d56ecd | adapted | no | no | Code only; upstream's test lives in tests/replay, which we do not have. |
+| 11b3fd90 Advance the depth row past a left clip inside a transparent run | b4eaf72f | adapted | no (drawing) | no | Code and record; upstream's test addition needs its rlezshape harness (see next row). |
+| 2964f86b Read zero depth outside the building depth shape | 96694ad0, 43e2ff5b, 3f84d25d | adapted | no (drawing) | no | Our lock scopes and NULL-lock fallback kept. The row reader is in code/depthrow.h so tests/depthrow can test it alone; upstream's rlezshape harness (opents_add_test, the whole blitter) was not brought over. The zero row is twice the width because two remapping blitters step it twice a pixel (unreachable today). simlint refuses thread_local, so the rows are plain statics as upstream's. |
+| 28e22dc7 Clear the bridge flag when a passenger boards a transport | 09984ade, 72417a1d | adapted, then our fix | yes | no | Upstream clears IsOnBridge before Limbo(); Pick_Up then looks for the passenger in the ground chain and leaves it linked in BridgeOccupierPtr (dangling once the passenger is deleted, and written to saves). Ours clears it after Limbo(). Also cleared when an infantryman commandeers a vehicle (ours only). Upstream has the same ordering; worth offering. |
+| b4820cc8 Explode a homing projectile where it loses its target | f3d1ec9b | adapted | yes | no | Added to our passes_ground condition. |
+| 33ecf155 Start the unload exit search directly behind the transport | 8fa5ff04 | adapted | yes | no | |
+| 1bd207f7 Launch straight shots level | b8f718c4 | adapted | yes | no | Manual page projectile-flight not edited. |
+| 0f7d4ca6 Delete a reinforcement member left unplaced | ac4acb1c | adapted | yes | no | |
+| edeee376 Delete an overlay that cannot be placed | db863391 | adapted | yes (object lists) | no | The Mark ramp hunk was already ours. |
+| 0b77fd5e Spring each house trigger tag once per frame | 982d8884 | re-implemented | yes | no | Our per-frame loop was already safe; only the base-attacked loop changed, with the same index-tracking pattern. Own change record. |
+| cfa7f5bb Restore saved pointers to the cell outside the map | e8599606 | re-implemented | no | no (new saves write identity UINTPTR_MAX for &BlubCell; no stamp) | Ours saves addresses, not numbers: SwizzleManagerClass::Assign_ID / ID_Of keep a fixed-identity table. An older save that holds the BlubCell address still fails to load. |
+| f8d80edc Widen the tunnel fields so later tunnels keep their index | a853f5e0 | adapted | yes (maps with more than 128 tubes) | yes: stamp 0x000253 | Only FootClass::CurrentTube widened (char to int). CellClass::Tube is already a short in ours and CurrentTubeDir cannot pass 99. |
+| 68dfab41 Keep the height bonus to sight range from wrapping on high ground | 40795d24 | adapted | yes | yes: stamp 0x000253 | TechnoClass::SightIncrease char to int. |
+| PR #144 (open) Bound the multiplayer map preview against the block it arrives in | d4393fc9, f7bddedd | adapted, then our additions | no | no | Ours adds: Receive_Remote_File refuses a length of 0 or above 32 MiB and ignores blocks outside the file (upstream trusts FileLength, BlockNumber, BlockLength: heap write by a hostile host); Create_Paletted_Preview zeroes its palette. Neither is in upstream or the PR; worth offering. |
+| Issue #549 (open) WallTower for a computer house | e634c19d | ours | yes (computer houses that wall) | no | Sell_Wall gets a `placing` argument used by the three BuildingClass::Unlimbo calls; Flush_For_Placement lets an upgrade through an overlay under its host. AI_Raise_Money and AI_Takeover still call Sell_Wall without effect (left alone: Sell_Wall refunds nothing). |
+| (ours) AI_Raise_Money and walls | d240a334 | ours | yes (computer houses with walls, when selling for money) | no | The owner's reading (2026-12-16): the computer sells only what pays. A wall segment pays nothing (Sell_Wall discards the cost), so the dead Sell_Wall call and the node deletion are gone: the segment stays standing and in the plan. Laser fence posts are structures and are sold with a refund as before. AI_Takeover's wall loop is still without effect. |
+| da8d0f94 Count passenger Size in the team load and fully-loaded scripts | - | not taken here | - | - | Needs b586f83a (vehicle transports, Size, SizeLimit), which we lack. The owner wants the mechanic (2026-12-16): ported on its own branch. |
+
+Built (0 errors) and the full ctest suite passed (339 of 339) at 3f84d25d. Reviewed read-only by five reviewers with a refuting pass each (workflow wf_6d2b3c0c-119); the confirmed findings are the "our fix" entries above.
+
+## Passenger Size and vehicle transports (branch passenger-size, from upstream-s5 3f84d25d)
+
+The owner's word (2026-12-16): keep the size mechanic for parity. Plan: docs\_triage\plan-passenger-size.md (study wf_c999fdd6-7ae; implementation, review and fixes wf_4dbdf6eb-c75).
+
+| Upstream | Ours | How | Sim change | Save layout | Note |
+| --- | --- | --- | --- | --- | --- |
+| b586f83a Let transports carry vehicles | 4caa92f0, 03e7583e, 30dff5b6, fcd1392f, 5eb658c9, 8983e168, 2968b223, 144452ae | adapted | none at default keys; yes for a type with IsVehicleTransport, Size or SizeLimit | yes: stamp 0x000254 (three type fields) | Every vehicle-specific change is keyed on the transport's IsVehicleTransport, the unload position and the docking refusal included (upstream's are unkeyed and would change stock unloads and the random stream). The flag takes effect on vehicle transports only: a vehicle cannot reach a landed aircraft's cell. Rules in code/passengersize.h, tested by tests/passengersize. |
+| c5d85098, 22757ec3, 29be64d9, efc36187 | 8983e168, 2968b223 | adapted | as above | no | Keyed. |
+| da8d0f94 Count passenger Size in the team load and fully-loaded scripts | 51e92d6c | adapted | none at Size 1 | no | Mission pages 14 and 43 in our wording. |
+| (ours) review fixes | 54c3dbfa, c89acc84 | ours | flagged transports only | no | No boarding across bridge levels; no hello to a busy vehicle transport (it cut the waiting vehicle's own radio contact every frame). |
+| 53c1f063 Send unloaded passengers one cell clear | - | left out | - | - | Changes stock unload destinations; the owner's to decide. |
+| 3bcc2d06 Bring ship reinforcements in at a water edge | - | left out | - | - | Naval; will conflict at the _Create_Group attach in reinf.cpp. |
+
+Built (0 errors), ctest 340 of 340 at c89acc84. One isolated 3000-frame skirmish (terrace, 3 computers, seed 12345) gives the same frame checksums as upstream-s5 at 3f84d25d on all 3000 frames. Nothing with IsVehicleTransport=yes has been run in the game. manual/data/ini-keys.yaml entries were generated with the manage.py fix of modernization 1f15d255 applied uncommitted; run manage.py update after the merge.

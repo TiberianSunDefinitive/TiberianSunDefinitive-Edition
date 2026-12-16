@@ -606,10 +606,10 @@ unsigned int ScoreClass::Do_Calc(HouseClass * house)
 
 	DebugString("BuildEconomy = %f\n", build_eco);
 
-	DebugString("Money: %ld, Harvested: %ld, Initial: %ld\n", house->Available_Money(), house->HarvestedCredits, house->Control.InitialCredits);
+	DebugString("Money: %ld, Harvested: %ld, Initial: %ld\n", house->Own_Money(), house->HarvestedCredits, house->Control.InitialCredits);
 
 	total = house->HarvestedCredits + house->Control.InitialCredits;
-	float money_eco = total > 0 ? (float)house->Available_Money() / (float)total : 0.0f;
+	float money_eco = total > 0 ? (float)house->Own_Money() / (float)total : 0.0f;
 
 	DebugString("MoneyEconomy = %f\n", money_eco);
 
@@ -808,7 +808,7 @@ void ScoreClass::Show_Credits(void)
 {
 	char str[20];
 
-	sprintf(str, "%d", PlayerPtr->Available_Money());
+	sprintf(str, "%d", PlayerPtr->Own_Money());
 
 	int x = 590 - (12 * strlen(str));
 

@@ -285,6 +285,7 @@ namespace GpuLightLook {
 	 */
 	static constexpr float VOX_GAIN = 1.288f;
 	static constexpr float VOX_OBJ_GAIN = 2.0f;		// tactical.cpp GPU_LIGHT_OBJECT_GAIN.
+	static constexpr int SPAN_MARK = 6;				// World alpha of a steel truss bridge: lit as any deck, left out of the mirror's search (fs_waterfx.sc, fs_worldlight.sc).
 	static constexpr int VOX_MARK = 204;			// World alpha of such a pixel (0 .. 255; any other unit mark is 255 or a blend).
 	/*
 	 * Side and height on buildings (2026-11-15, fs_worldlight.sc Building_Factor; no face map,

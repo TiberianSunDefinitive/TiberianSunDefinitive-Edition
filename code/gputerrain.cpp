@@ -53,6 +53,7 @@
 #include "goptions.h"
 #include "ion.h"
 #include "observerzoom.h"
+#include "narrowhigh.h"
 #include "overtype.h"
 #include "palette.h"
 #include "rainpool.h"
@@ -513,7 +514,7 @@ static bgfx::UniformHandle _EdgeFadeParams = BGFX_INVALID_HANDLE;
 // Water treatment (gputerrain.h GpuWaterLook, docs/gpu_water_stealth.md section 3), taken from
 // the view when the frame is prepared.
 static bgfx::UniformHandle _WaterParams = BGFX_INVALID_HANDLE;	// u_water[16].
-static bgfx::UniformHandle _WaterSkyParams = BGFX_INVALID_HANDLE;	// u_waterSky[4].
+static bgfx::UniformHandle _WaterSkyParams = BGFX_INVALID_HANDLE;	// u_waterSky[8].
 static bool _WaterOn = false;
 static float _WaterClock = 0.0f;
 static int _WaterTacX = 0;
@@ -736,6 +737,7 @@ static int _WaterSlopeFound = -1;
 static bool Water_Foot_Piece_Tile(CellClass const & cc)
 {
 	if (Water_Tile_In(cc, IsometricTileTypeClass::BridgeSet, BRIDGE_COUNT) || Water_Tile_In(cc, IsometricTileTypeClass::TrainBridgeSet, TRAIN_BRIDGE_COUNT)
+		|| Water_Tile_In(cc, IsometricTileTypeClass::NarrowBridgeSet, NarrowHigh::SET_COUNT)
 		|| Water_Tile_In(cc, IsometricTileTypeClass::WaterCaves, WATER_CAVES_COUNT)
 		|| Water_Tile_In(cc, IsometricTileTypeClass::WaterCliffs, WATER_CLIFFS_COUNT)) {
 		return true;
@@ -2942,7 +2944,7 @@ static void Ao_Update_Field(void)
 
 /*
  * Contact darkening (contactfield.h; docs/gpu_material_maps.md, "Contact darkening"), in place of the darkening above
- * while Options.ContactShadows is on. The ground reference holds CellClass::Get_Height at four points a cell side (the
+ * once its field is ready. The ground reference holds CellClass::Get_Height at four points a cell side (the
  * playable and soft-edge cells, as the occluder map's ground; void elsewhere); what casts comes from it (the top edges
  * of cliffs) and from the occluder map (walls from A, structure bodies from R above B, so a structure counts exactly
  * while the light pass sees it). Kept current from the occluder map's changed cells: the inputs at once, the bake of
@@ -2956,14 +2958,6 @@ static bgfx::TextureHandle _GroundRefTex = BGFX_INVALID_HANDLE;
 static int _ContactPend[4] = { 0, 0, 0, 0 };		// Cells x0, y0, x1, y1 (exclusive) waiting for the bake.
 static bool _ContactReady = false;
 static int _ContactFrame = -1;
-
-/// The option's darkening at its most (0 off).
-static float Contact_Strength(void)
-{
-	namespace ML = GpuMaterialLook;
-	int const level = std::clamp(Options.ContactShadows, 0, 2);
-	return level == 0 ? 0.0f : (level == 1 ? ML::CONTACT_LOW : ML::CONTACT_HIGH);
-}
 
 static void Contact_Bake_Rows(int cx0, int cy0, int cx1, int cy1)
 {
@@ -3451,7 +3445,7 @@ static bool Kind_Surface(TileKind * kind, TerrainBand * band, IsometricTileTypeC
 		|| (dirt_slopes != ISOTILE_INVALID && cc.ITType >= dirt_slopes && cc.ITType < dirt_slopes + 8);
 	int const sb = tile->TileSetBaseID;
 	auto in_set = [sb](IsometricTileType t) { return t != ISOTILE_INVALID && sb == int(t); };
-	bool const bridge_road = (in_set(IsometricTileTypeClass::BridgeSet) || in_set(IsometricTileTypeClass::TrainBridgeSet))
+	bool const bridge_road = (in_set(IsometricTileTypeClass::BridgeSet) || in_set(IsometricTileTypeClass::TrainBridgeSet) || in_set(IsometricTileTypeClass::NarrowBridgeSet))
 		&& (tile->Land_Type(subtile) == LAND_ROAD);
 	paved = (tile->Land_Type(subtile) == LAND_ROAD && !dirt)
 		|| Is_Paved_Set(tile)
@@ -7376,7 +7370,7 @@ bool GpuTerrain_Init(void)
 	_EdgeFadeParams = bgfx::createUniform("u_edgeFade", bgfx::UniformType::Vec4);
 	_WaterParams = bgfx::createUniform("u_water", bgfx::UniformType::Vec4, 16);
 	_WaterDepthParams = bgfx::createUniform("u_wdepth", bgfx::UniformType::Vec4, 2);
-	_WaterSkyParams = bgfx::createUniform("u_waterSky", bgfx::UniformType::Vec4, 4);
+	_WaterSkyParams = bgfx::createUniform("u_waterSky", bgfx::UniformType::Vec4, 8);
 	_WaterFieldSampler = bgfx::createUniform("s_waterField", bgfx::UniformType::Sampler);
 	_WaterFlowSampler = bgfx::createUniform("s_waterFlow", bgfx::UniformType::Sampler);
 	_WaterFlowParams = bgfx::createUniform("u_waterFlow", bgfx::UniformType::Vec4, 3);
@@ -8746,9 +8740,7 @@ void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view)
 		FrameProf::Scope prof_field(FrameProf::S_Field_Update);
 		Tib_Update_Field(view.FrameNumber);
 		Ao_Update_Field();		// Ambient darkening in tight places (docs/gpu_material_maps.md 5a).
-		if (Options.ContactShadows > 0 || Viewdiag_Contact_Debug() > 0) {
-			Contact_Update_Field(view.FrameNumber);
-		}
+		Contact_Update_Field(view.FrameNumber);
 	}
 	Pool_Update(view);
 	_PuddleCellsInView = 0;
@@ -8767,7 +8759,7 @@ void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view)
 		_RockBlocks.Reset(view.TactW, view.TactH);
 	}
 	_MistPuffs.clear();
-	_MistOn = _WaterOn && Options.AtmosphereMode > 0;
+	_MistOn = _WaterOn && IonStormClass::Render_Atmosphere_On();
 	if (_WaterOn) {
 		{
 			FrameProf::Scope prof_field(FrameProf::S_Field_Update);
@@ -9334,7 +9326,7 @@ static void Terrain_Walk_Rows(TerrainWalk const & walk, int iy_begin, int iy_end
 							TileCacheEntry eentry;
 							if (Ensure_Tile_In_Atlas(true, record, eentry, band, 0, set->Pixel_Height(), Paved_Road_End_Tile(int(cellptr->ITType)))) {
 								bool const bridge_piece = (IsometricTileTypeClass::BridgeSet != ISOTILE_INVALID && cellptr->Is_Tile_Bridge())
-									|| (IsometricTileTypeClass::TrainBridgeSet != ISOTILE_INVALID && cellptr->Is_Tile_Train_Bridge());
+									|| (IsometricTileTypeClass::TrainBridgeSet != ISOTILE_INVALID && cellptr->Is_Tile_Train_Bridge()) || cellptr->Is_Tile_Narrow_Bridge();
 								if (bridge_piece) {
 									has_bridges = true;
 								}
@@ -9955,13 +9947,22 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 				art_tint[c] = std::clamp(float(std::max(tint[c], 1)) / luma, 0.5f, 1.5f);
 			}
 		}
-		// u_waterSky (fs_gputerrain.sc): the hour's sky and sun colours over noon's, the moon's share, the low light's path,
-		// the art's tint.
-		float const sky_params[16] = {
-			_WaterView.SkyRel[0], _WaterView.SkyRel[1], _WaterView.SkyRel[2], GpuWaterLook::MOON_GLINT * std::clamp(_WaterView.MoonLight, 0.0f, 1.0f),
+		// u_waterSky (fs_gputerrain.sc): the hour's sky and sun colours over noon's, the low light's path, the art's tint,
+		// and where the glint's light stands (waterglint.h).
+		WaterGlint::Look const & glint = _WaterView.Glint;
+		float band_x = 0.0f;
+		float band_y = 0.0f;
+		WaterGlint::Band_Direction(glint.Path.Dir, _WaterView.ShownW, _WaterView.ShownH, band_x, band_y);
+		float const path_level = std::pow(WaterGlint::Dot(WaterGlint::NOON, WaterGlint::LEVEL), GpuWaterLook::PATH_SHARP);
+		float const sky_params[32] = {
+			_WaterView.SkyRel[0], _WaterView.SkyRel[1], _WaterView.SkyRel[2], glint.Cover,
 			_WaterView.SunRel[0], _WaterView.SunRel[1], _WaterView.SunRel[2], GpuWaterLook::SHEEN_SUN_SHARE,
-			GpuWaterLook::PATH_GLINT * Dev_Look(DEVLOOK_WATER), GpuWaterLook::PATH_SHARP, std::clamp(_WaterView.LowSun, 0.0f, 1.0f), 0.0f,
-			art_tint[0], art_tint[1], art_tint[2], 0.0f
+			GpuWaterLook::PATH_GLINT * Dev_Look(DEVLOOK_WATER), GpuWaterLook::PATH_SHARP, std::clamp(_WaterView.LowSun, 0.0f, 1.0f), glint.PathStrength,
+			art_tint[0], art_tint[1], art_tint[2], glint.Sparkle.Gain,
+			glint.Sparkle.Dir[0], glint.Sparkle.Dir[1], glint.Sparkle.Dir[2], glint.Sparkle.Spread,
+			glint.Path.Dir[0], glint.Path.Dir[1], glint.Path.Dir[2], glint.Path.Spread,
+			_WaterView.ShownX, _WaterView.ShownY, 2.0f / std::max(_WaterView.ShownW, 1.0f), 2.0f / std::max(_WaterView.ShownH, 1.0f),
+			band_x, band_y, glint.Band, path_level
 		};
 		bool const field_ok = _WaterOn && bgfx::isValid(_WaterFieldTex);
 		bool const flow_ok = field_ok && bgfx::isValid(_WaterFlowTex);
@@ -10024,7 +10025,7 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 		namespace ML = GpuMaterialLook;
 		// Contact darkening in place of it (Contact_Update_Field): [0].w 2, or 3 to 6 for ContactDebug 1 to 4.
 		int const contact_debug = Viewdiag_Contact_Debug();
-		bool const contact_ok = _GroundOn && (Options.ContactShadows > 0 || contact_debug > 0) && _ContactReady && bgfx::isValid(_ContactTex);
+		bool const contact_ok = _GroundOn && _ContactReady && bgfx::isValid(_ContactTex);
 		bool const ao_ok = contact_ok || (_GroundOn && _AoReady && bgfx::isValid(_AoFieldTex));
 		bool const depth_ok = _WaterOn && field_ok && true_colour && Options.WaterDepth && Water_Depth_Upload();
 		float wdepth_params[8];
@@ -10035,7 +10036,7 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 		};
 		if (contact_ok) {
 			mat_ground[3] = 2.0f + float(contact_debug);
-			mat_ground[4] = Contact_Strength();
+			mat_ground[4] = GpuMaterialLook::CONTACT_DARKEST;
 			mat_ground[5] = ML::CONTACT_HI;
 		}
 		/*
@@ -10115,7 +10116,7 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 			bgfx::setUniform(_EdgeBoxParams, edge_params);
 			bgfx::setUniform(_EdgeFadeParams, edge_params + 4);
 			bgfx::setUniform(_WaterParams, water_params, 16);
-			bgfx::setUniform(_WaterSkyParams, sky_params, 4);
+			bgfx::setUniform(_WaterSkyParams, sky_params, 8);
 			bgfx::setUniform(_PaveParams, pave_params, 3);
 			bgfx::setUniform(_GroundParams, ground_params, 14);
 			bgfx::setUniform(_GroundClassA, ground_class_a, 16);

@@ -80,6 +80,7 @@
 #include "aifix.h"
 #include "aiknowctl.h"	// know-2430
 #include "ailog.h"
+#include "aiopportunity.h"
 #include "aipersonality.h"
 #include "aiscoutctl.h"
 #include "aisearchctl.h"
@@ -112,6 +113,7 @@
 #include "isotype.h"
 #include "map.h"
 #include "mission.h"
+#include "missiontrace.h"
 #include "mono.h"
 #include "movie.h"
 #include "rules.h"
@@ -1181,6 +1183,11 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex) const
 
 	// A unit of a team a "new" computer's army holds stays with the army (aiarmyctl.h).
 	if (obj->Team != NULL && AIArmyControl::Holds(obj->Team)) {
+		return(false);
+	}
+
+	// A vehicle a "new" computer sent at a veinhole stays on that errand (aiopportunity.h).
+	if (AIOpportunity::On_Vein_Errand(obj)) {
 		return(false);
 	}
 
@@ -2667,7 +2674,7 @@ void TeamClass::TMission_ATT_WAYPT(TeamMissionClass * mission, bool first_time)
 				TeamWaypoint::CellContentType content;
 				content.Object = trgt->Cell_Object() != NULL;
 				content.Overlay = trgt->Overlay != OVERLAY_NONE;
-				content.Bridge = trgt->IsUnderBridge
+				content.Bridge = trgt->IsUnderBridge || trgt->Is_Narrow_Bridge_Target()
 					|| Is_Tile_Of_Set(tile, IsometricTileTypeClass::BridgeSet, BRIDGE_COUNT)
 					|| Is_Tile_Of_Set(tile, IsometricTileTypeClass::TrainBridgeSet, TRAIN_BRIDGE_COUNT);
 				content.Cliff = Is_Tile_Of_Set(tile, IsometricTileTypeClass::DestroyableCliffs, DESTROYABLE_CLIFFS_COUNT);
@@ -2840,6 +2847,7 @@ void TeamClass::TMission_CHANGE_HOUSE(TeamMissionClass * mission, bool)
 void TeamClass::TMission_TEAMCHANGE(TeamMissionClass * mission, bool)
 {
 	TeamClass *team = new TeamClass(TeamTypes[mission->Data.Value], House);
+	MissionTrace::Log("team \"%s\" becomes type %d \"%s\"", (char const *)Class->GivenName, mission->Data.Value, (char const *)team->Class->GivenName);
 
 	FootClass *unit = Member;
 	while (unit != NULL) {
@@ -3020,7 +3028,7 @@ void TeamClass::TMission_LOAD(TeamMissionClass * mission, bool)
 	** only be one transport in the team.
 	*/
 	while (unit != NULL) {
-		if (unit->Techno_Type_Class()->Max_Passengers() > 0 && unit->Cargo.How_Many() < unit->Techno_Type_Class()->Max_Passengers()) {
+		if (unit->Techno_Type_Class()->Max_Passengers() > 0 && unit->Cargo.Total_Size() < unit->Techno_Type_Class()->Max_Passengers()) {
 			if ((!transportisaircraft && unit->Fetch_RTTI() == RTTI_UNIT) || (transportisaircraft && unit->Fetch_RTTI() == RTTI_AIRCRAFT)) {
 				trans = unit;
 				break;
@@ -3656,7 +3664,7 @@ void TeamClass::TMission_FULLY_LOADED(TeamMissionClass * mission, bool)
 {
 	FootClass *unit = Member;
 	while (unit != NULL) {
-		if (unit->TClass->Max_Passengers() > unit->Cargo.How_Many()) {
+		if (unit->TClass->Max_Passengers() > unit->Cargo.Total_Size()) {
 			return;
 		}
 		unit = unit->Member;

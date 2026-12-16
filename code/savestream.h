@@ -141,7 +141,7 @@ class SaveStreamClass
 		template<SwizzleTarget T>
 		void Serialize(T * & pointer, std::source_location const & where = std::source_location::current())
 		{
-			uintptr_t id = (uintptr_t)pointer;
+			uintptr_t id = Is_Loading() ? 0 : Swizzler.ID_Of(pointer);
 			Serialize_Identity(id);
 
 			if (Is_Loading() && !Was_Error()) {

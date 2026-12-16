@@ -11,6 +11,8 @@
 
 #include "cliffleap.h"
 
+#include <cstdlib>
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -234,6 +236,46 @@ int main()
 	Check(Lerp(0, 512, 1, 3) == 170 && Lerp(512, 0, 1, 3) == 342, "ground position moves in whole leptons, truncating toward the start");
 	Check(Duration(10000, 0) == TICKS_MAX && Duration(0, 0) == TICKS_MIN, "duration is clamped");
 	Check(Ground_Leptons(1, 2) == 724 && Ground_Leptons(2, 2) == 512, "a diagonal leap covers more ground");
+
+	// Every leap a link allows: a drop runs up inside its cell gathering speed, then falls clear of the rim; a spring
+	// waits where it stands. Both end exactly on the landing.
+	bool ends = true, runs_up = true, clears = true, bounded = true, waits = true;
+	for (int dir = 0; dir < 8; dir++) {
+		for (int span = 1; span <= SPAN_MAX; span++) {
+			for (int levels = LEVELS_MIN; levels <= LEVELS_MAX; levels++) {
+				Point const a = {128, 128, levels * level};
+				Point const b = {128 + DirX[dir] * span * 256, 128 + DirY[dir] * span * 256, 0};
+				Flight const drop = Plan(STYLE_DROP, b.X - a.X, b.Y - a.Y, b.Z - a.Z, level);
+				bounded = bounded && drop.Lead >= RUNUP_MIN && drop.Lead <= RUNUP_MAX && drop.Air >= DROP_AIR_MIN && drop.Air <= DROP_AIR_MAX;
+				Point const end = Position(drop, a, b, drop.Ticks());
+				ends = ends && end.X == b.X && end.Y == b.Y && end.Z == b.Z && Position(drop, a, b, 0).X == a.X;
+				int last = 0, step = 0;
+				for (int tick = 1; tick <= drop.Lead; tick++) {
+					Point const p = Position(drop, a, b, tick);
+					int const gone = std::max(std::abs(p.X - a.X), std::abs(p.Y - a.Y));
+					runs_up = runs_up && p.Z == a.Z && p.X > 0 && p.X < 256 && p.Y > 0 && p.Y < 256 && gone - last >= step - 1;
+					step = gone - last;
+					last = gone;
+				}
+				for (int tick = drop.Lead; tick <= drop.Lead + drop.Air / 3; tick++) {
+					clears = clears && Position(drop, a, b, tick).Z >= a.Z - level / 4;
+				}
+				for (int rise : {-levels * level, levels * level}) {
+					Point const c = {b.X, b.Y, a.Z + rise};
+					Flight const spring = Plan(STYLE_SPRING, c.X - a.X, c.Y - a.Y, rise, level);
+					Point const held = Position(spring, a, c, CROUCH_TICKS - 1);
+					waits = waits && spring.Lead == CROUCH_TICKS && held.X == a.X && held.Y == a.Y && held.Z == a.Z;
+					waits = waits && Position(spring, a, c, CROUCH_TICKS + 1).Z > a.Z && Position(spring, a, c, spring.Ticks()).Z == c.Z;
+				}
+			}
+		}
+	}
+	Check(bounded, "the run-up and fall of a drop last a bounded number of ticks");
+	Check(ends, "a drop starts at the take-off and ends on the landing");
+	Check(runs_up, "the run-up stays on the ground in its cell and never slows");
+	Check(clears, "a drop is still at the rim's height a third of the way over");
+	Check(waits, "a spring holds still for its crouch, rises at once and ends on the landing");
+	Check(Plan(STYLE_HOP, 256, 0, 0, level).Lead == 0, "the side step to a free cell has no run-up or crouch");
 
 	// A blocked landing: the side step goes to the first free neighbour in direction order, or nowhere.
 	Check(First_Free_Direction([](int dir) {return(dir == 3 || dir == 6);}) == 3, "the first free neighbour in order 0..7 is taken");

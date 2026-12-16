@@ -68,6 +68,13 @@ class InfantryTypeClass : public TechnoTypeClass
 		bool IsCyborg;
 
 		/*
+		 * The land mine structure (MineType=, a type with Landmine=yes) this soldier lays by deploying, and how many he
+		 * carries (Mines=). He gets more by entering a barracks of his side. NULL for a soldier that lays none.
+		 */
+		BuildingTypeClass * MineType = nullptr;
+		int MaxMines = 0;
+
+		/*
 		 * If this infantry type is immune to fear, then this flag will be true. Such a soldier
 		 * never accumulates Fear, so it will neither cower nor run from what is shooting it.
 		 */

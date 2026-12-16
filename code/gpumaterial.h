@@ -154,10 +154,9 @@ float const AO_RISE = 0.40f;
 float const AO_HI = 0.65f;
 float const AO_MAX = 0.10f;
 
-// Contact darkening (contactfield.h), in place of the darkening above while its option is on: the most taken at
-// Low and High, full at a field value of CONTACT_HI; the field's band rows baked a frame after the first fill.
-float const CONTACT_LOW = 0.15f;
-float const CONTACT_HIGH = 0.25f;
+// Contact darkening (contactfield.h), in place of the darkening above once its field is ready: the most taken,
+// full at a field value of CONTACT_HI; the field's band rows baked a frame after the first fill.
+float const CONTACT_DARKEST = 0.15f;
 float const CONTACT_HI = 0.50f;
 int const CONTACT_BAND_CELLS = 4096;
 

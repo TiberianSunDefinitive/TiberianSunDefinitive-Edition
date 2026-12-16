@@ -62,6 +62,7 @@ enum ModeRuleType {
 	MODERULE_SUPPORTPOWERS,
 	MODERULE_BUILDQUEUES,
 	MODERULE_FRIENDLYFIRE,
+	MODERULE_SHAREDCREDITS,
 
 	MODERULE_COUNT
 };
@@ -320,6 +321,9 @@ namespace GameModes
 	/// a side lists more than one. NULL if none could be placed.
 	TechnoClass * Spawn_Survivor(HouseClass * house, Cell const & where);
 
+	/// The same out of the transport that was called for it (StartDelivery::Carry_Back).
+	TechnoClass * Land_Survivor(HouseClass * house);
+
 	/// Does the mode keep a house in the match while it has nothing left (it will respawn)?
 	bool Keeps_Alive(void);
 
@@ -455,6 +459,9 @@ namespace GameModes
 	/// Orbital Drop: is this the dropship bay's type in a match of the mode?
 	bool Is_Drop_Bay_Type(BuildingTypeClass const * type);
 
+	/// Orbital Drop: frames a lent tunnelling transport leaves between two units, a dropship's pace; 0 in other modes.
+	int Drop_Unload_Frames(void);
+
 	// Orbital Drop display queries for the HUD and the tactical view; none changes the match.
 	bool Drop_Status(HouseClass const * house, DropStatusType & status);
 	Cell Drop_Forward_LZ(HouseClass const * house);	// The forward landing zone, or CELL_NONE.
@@ -480,12 +487,12 @@ namespace GameModes
 	int Drop_Can_Load(HouseClass const * house, int ship, TechnoTypeClass const * type);
 
 	// Orbital Drop bay screen queries; none changes the match.
-	int Drop_Catalog_Count(void);
-	bool Drop_Catalog_Entry(int index, DropCargoInfoType & entry);
+	int Drop_Catalog_Count(HouseClass const * house);
+	bool Drop_Catalog_Entry(HouseClass const * house, int index, DropCargoInfoType & entry);
 	bool Drop_Bay_Ship(HouseClass const * house, int ship, DropBayShipType & cargo);
 	bool Drop_Last_Ship(HouseClass const * house, int ship, DropBayShipType & cargo);	// What the ship flew last; Cost at today's prices.
-	int Drop_Preset_Count(void);					// Preset 0 is the next wave's standard manifest.
-	char const * Drop_Preset_Name(int preset);
+	int Drop_Preset_Count(HouseClass const * house);					// Preset 0 is the next wave's standard manifest.
+	char const * Drop_Preset_Name(HouseClass const * house, int preset);
 }
 
 namespace Rulesets
@@ -523,7 +530,8 @@ namespace Rulesets
 	CCINIClass & Firestorm_AI_Rules(void);
 
 	/// One value over everything that decides what the match computes: the ruleset, the rules,
-	/// art and AI files in force, the Firestorm files, the mode definitions and the build.
+	/// art and AI files in force, the Firestorm files, the mode definitions, the rules files the mode
+	/// adds and the build.
 	/// Machines that start a match with different values must not play together. The map digest is
 	/// that of the scenario INI as loaded, or zero where the match starts from a saved game.
 	unsigned int Match_Hash(unsigned int map_digest);

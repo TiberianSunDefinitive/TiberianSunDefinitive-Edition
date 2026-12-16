@@ -113,6 +113,12 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
+    keys: [CellProbe, CellProbeEvery, CellProbeFrame]
+    classification: excluded
+    reason: Benchmark harness switches that log named cells' tile, height, land type, passability and shroud state, to test the half cliff rules; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
     keys: [ContactDebug]
     classification: excluded
     reason: A benchmark harness switch that paints the contact shadow field's debug views (ground height, footprint, contact field) over the ground; it is not an authored setting.
@@ -174,15 +180,15 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [CrateDemo, HudDemo, LightStress, MassBattle, SaveLoadFrame, SkipMovies, StructStress]
+    keys: [CrateDemo, HudDemo, LightStress, MassBattle, SaveLoadFrame, SkipMovies, StructStress, WheelDemo]
     classification: excluded
-    reason: Benchmark harness switches that stage HUD, crate, lighting, structure, mass-combat, and campaign save/load test scenes in unattended runs; they are not authored settings.
+    reason: Benchmark harness switches that stage HUD, HUD wheel, crate, lighting, structure, mass-combat, and campaign save/load test scenes in unattended runs; they are not authored settings.
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [AirClearOff, AirTrace, Banner, BoxSelect, DefeatProbe, Trace, TraceEvery]
+    keys: [AirClearOff, AirTrace, Banner, BoxSelect, DefeatProbe, DefeatProbeHuman, DefeatProbeName, Trace, TraceEvery]
     classification: excluded
-    reason: Benchmark harness switches that log dropships and named unit types, box-select units at a cell, hold the visual-mode banner up and defeat computer houses at chosen frames, for captures; they are not authored settings.
+    reason: Benchmark harness switches that log dropships and named unit types, box-select units at a cell, hold the visual-mode banner up and defeat computer houses at chosen frames, under a chosen name or counted as human, for captures; they are not authored settings.
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
@@ -409,7 +415,7 @@ site_exclusions:
     reason: Each names one seat of a match inside a section the CnCNet client numbers per seat, not an authored game-data setting.
   - path: code/spawnerconfig.cpp
     function: SpawnerConfigClass::Read_INI
-    keys: [AIDifficulty, AIPlayers, AlliesAllowed, AttackNeutralUnits, AIPersonality, AutoSaveGame, AutoSurrender, Bases, BridgeDestroy, BuildOffAlly, CampaignID, CoachMode, ConnTimeout, Crates, Credits, DifficultyBasedAINames, DifficultyModeComputer, DifficultyModeHuman, Firestorm, FogOfWar, FriendlyFire, GameID, GameSpeed, HarvesterTruce, HordeSetup, Host, IonStorms, IsSinglePlayer, LoadSaveGame, MCVRedeploy, MultipleQueues, MultiEngineer, NextSPAutoSaveId, NextSkirmishAutoSaveId, PlayMoviesInMultiplayer, Port, QuickMatch, ReconnectTimeout, ScrapMetal, Seed, ShortGame, Shroud, SkipScoreScreen, SupportPowers, TechLevel, TimeLimit, Tournament, UnitCount, Version, Weather, WriteStatistics]
+    keys: [AIDifficulty, AIPlayers, AlliesAllowed, AttackNeutralUnits, AIPersonality, AutoSaveGame, AutoSurrender, Bases, BridgeDestroy, BuildOffAlly, CampaignID, CoachMode, ConnTimeout, Crates, Credits, DifficultyBasedAINames, DifficultyModeComputer, DifficultyModeHuman, Firestorm, FogOfWar, FriendlyFire, GameID, GameSpeed, HarvesterTruce, HordeSetup, Host, IonStorms, IsSinglePlayer, LoadSaveGame, MCVRedeploy, MultipleQueues, MultiEngineer, NextSPAutoSaveId, NextSkirmishAutoSaveId, PlayMoviesInMultiplayer, Port, QuickMatch, ReconnectTimeout, ScrapMetal, Seed, SharedCredits, ShortGame, Shroud, SkipScoreScreen, SupportPowers, TechLevel, TimeLimit, Tournament, UnitCount, Version, Weather, WriteStatistics]
     classification: excluded
     reason: The CnCNet client writes these per launch to describe one match, so they are not part of the authored game-data key catalog.
 
@@ -598,6 +604,13 @@ site_exclusions:
     classification: excluded
     reason: Measuring switch and first guesses of the computer player's learning within a match (stage 6), read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
 
+  # aifair-3602: the answer to a veinhole
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AINewVeinhole, AIVeinBaseCells, AIVeinDamage, AIVeinForce, AIVeinForceMin, AIVeinGiveUp, AIVeinLosses, AIVeinRetry, AIVeinRouteHits]
+    classification: excluded
+    reason: Measuring switch and first guesses of the computer player's answer to a veinhole whose veins harm it, read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
+
   # stage 7 style and level tables (styles-2432)
   - path: code/rules.cpp
     function: RulesClass::AI
@@ -783,7 +796,7 @@ site_exclusions:
 
   - path: code/worlddom.cpp
     function: WDT_Save_Local_Progress
-    keys: [CycleID]
+    keys: [Challenges, CycleID]
     classification: excluded
     reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
@@ -795,7 +808,7 @@ site_exclusions:
 
   - path: code/worlddom.cpp
     function: WDT_Tour_Read_For
-    keys: [CycleID, Difficulty, Side, SideConfirmed]
+    keys: [Challenges, CycleID, Difficulty, Side, SideConfirmed]
     classification: excluded
     reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
@@ -1249,6 +1262,13 @@ site_exclusions:
 
   - path: code/saveload.cpp
     function: Get_All
+    keys: [HalfCliffSight]
+    classification: duplicate
+    canonical_key: HalfCliffSight
+    reason: Loading a save re-reads this rule to restore the value the save does not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
     keys: [SensorArrayAccuracy]
     classification: duplicate
     canonical_key: SensorArrayAccuracy
@@ -1451,6 +1471,12 @@ site_exclusions:
     classification: excluded
     reason: Benchmark harness switches that deploy and report the stand-player's squads, watch a ring of cells and log the computer player's choices during unattended runs; they are not authored settings.
 
+  - path: code/benchplay.cpp
+    function: Benchplay_Configure
+    keys: [AirLog, DefLog, SiteFire]
+    classification: excluded
+    reason: Benchmark harness switches that log aircraft and defence targets and fire on a cell during unattended runs; they are not authored settings.
+
   - path: code/standplayer.cpp
     function: Standplayer_Configure
     keys: [Player, PlayerCount, PlayerFlee, PlayerFps, PlayerFrom, PlayerReach, PlayerReact, PlayerRebuy, PlayerRest, PlayerType, PlayerWaves]
@@ -1477,9 +1503,9 @@ site_exclusions:
 
   - path: code/spawner.cpp
     function: Spawner_RMG_Bench
-    keys: [RMGBench, RMGBenchWDT]
+    keys: [RMGBench, RMGBenchWDT, RMGSweep]
     classification: excluded
-    reason: Benchmark harness switches that build random maps or every tour territory from fixed seeds and log whether every start fitted; they are not authored settings.
+    reason: Benchmark harness switches that build random maps, a sweep of generator settings or every tour territory from fixed seeds and log whether every start fitted; they are not authored settings.
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure

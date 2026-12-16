@@ -116,8 +116,8 @@ class LoadOptionsClass
 		// Test only (-SHELLSHOT=): draws the load list as the main menu opens it into BMPs in the folder.
 		static void Shoot_Lists(char const * folder);
 		// Test only (HoloShot, HoloShotSet=p2b; queue/w2/holopages-2520.md, part 2): the load list as the menu opens it,
-		// on the holotable (stills p2_load_<scheme>_open and _tab).
-		static void Holo_Shoot(char const * folder, char const * scheme);
+		// or the save list, on the holotable (stills p2_load_<scheme>_open and _tab, p2_save_...).
+		static void Holo_Shoot(char const * folder, char const * scheme, LoadStyleType style);
 
 	protected:
 		/*

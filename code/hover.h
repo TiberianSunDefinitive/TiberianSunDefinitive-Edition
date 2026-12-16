@@ -61,6 +61,7 @@ class HoverLocomotionClass : public LocomotionClass
 		virtual FireErrorType STDMETHODCALLTYPE Can_Fire(void) override;
 
 		void Fire(void);
+		void Set_Throttle(double throttle) {Acceleration = throttle;}
 
 	private:
 

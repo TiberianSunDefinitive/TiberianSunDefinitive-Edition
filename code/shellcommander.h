@@ -13,3 +13,5 @@
 #pragma once
 
 bool Shell_Commander_Dossier_Screen(void);
+// Test only (HoloShot, HoloShotSet=p2c): the screen as opened, with a commander chosen, and flat.
+void Shell_Commander_Holo_Shoot(char const * folder, char const * scheme);

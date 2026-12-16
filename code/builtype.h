@@ -576,6 +576,16 @@ class BuildingTypeClass : public TechnoTypeClass
 		int ProximityMineEMPDuration;
 
 		/*
+		 * A land mine (Landmine=), laid by a soldier whose type names it as MineType=. Everyone can see it, and
+		 * anything walks and drives over it. It goes off when a hostile ground vehicle comes within LandmineRange
+		 * (leptons) and takes LandmineDamage strength, whatever its armour, off each hostile vehicle in that range. It
+		 * never hurts infantry, aircraft, structures or its own side.
+		 */
+		bool IsLandmine = false;
+		int LandmineRange = CELL_LEPTON_W * 3 / 4;
+		int LandmineDamage = 100;
+
+		/*
 		 * Threat sensor (ThreatSensor=): its owner and the owner's allies see a dotted line from
 		 * each enemy attacker within ThreatSensorRadius cells (0 = the whole map) to the structure
 		 * it is attacking. ThreatSensorNeedsPower= and ThreatSensorSeesCloaked= qualify it.

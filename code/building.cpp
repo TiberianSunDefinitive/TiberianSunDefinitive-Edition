@@ -123,6 +123,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "_keyboar.h"
 #include "_map.h"
 #include "_rect.h"
+#include "_rtti.h"
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
@@ -147,6 +148,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "data.h"
 #include "dbgprint.h"
 #include "defenceresponse.h"
+#include "defencetarget.h"
 #include "deployedvehicle.h"
 #include "dialog.h"
 #include "draw.h"
@@ -612,7 +614,7 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	LastRenderRect(RECT_NONE),
 	LastRenderCoord(COORD_NONE),
 	LastRenderOffset(Point2D(0,0)),
-	UnusedBuildingBool1(false),
+	IsTargetOrdered(false),
 	IsIonHijacked(false),
 	IsDamagedAnims(false),
 	IsFogged(false),
@@ -1233,7 +1235,7 @@ void BuildingClass::Editor_Draw_It(Point2D const & xdrawpoint, Rect const & xcli
 			/*
 			**	Actually draw the building shape.
 			*/
-			Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -2 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, false, Map[cell].Display_Tile_Brightness());
+			Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -2 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, false, Map[cell].Display_Object_Brightness());
 		}
 
 		cliprect = xcliprect;
@@ -1251,7 +1253,7 @@ void BuildingClass::Editor_Draw_It(Point2D const & xdrawpoint, Rect const & xcli
 		}
 
 		if (cliprect.Height > 0) {
-			Techno_Draw_Object(shapefile, Shape_Number(), xy, cliprect, DIR_N, 256, -TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, false, Map[cell].Display_Tile_Brightness());
+			Techno_Draw_Object(shapefile, Shape_Number(), xy, cliprect, DIR_N, 256, -TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, false, Map[cell].Display_Object_Brightness());
 		}
 
 	}
@@ -1367,7 +1369,7 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 		}
 
 		shapenum += (HealthRatio <= Rule->ConditionYellow ? (Class->GateStages + 1) : 0);
-		Techno_Draw_Object(shapefile, shapenum, xdrawpoint, xcliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), zgrad, true, Map[cell].Display_Tile_Brightness());
+		Techno_Draw_Object(shapefile, shapenum, xdrawpoint, xcliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), zgrad, true, Map[cell].Display_Object_Brightness());
 
 		return;
 	}
@@ -1411,8 +1413,8 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 		**	Actually draw the building shape.
 		*/
 		if ((Class->IsLaserFence && (LaserFenceFrame == 12 || LaserFenceFrame == 8)) || Class->IsFirestormWall) {
-			if (!Laser_Fence_Rise_Draw(shapefile, drawpoint, cliprect, Map[cell].Display_Tile_Brightness() + Class->ExtraLight)) {
-				Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Display_Tile_Brightness() + Class->ExtraLight);
+			if (!Laser_Fence_Rise_Draw(shapefile, drawpoint, cliprect, Map[cell].Display_Object_Brightness() + Class->ExtraLight)) {
+				Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Display_Object_Brightness() + Class->ExtraLight);
 			}
 		} else {
 			int const body_frame = body_shapenum < shapefile->Get_Count() / 2 ? body_shapenum : shapefile->Get_Count() / 2;
@@ -1423,7 +1425,7 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 				GpuSprite_Set_Apron(true, apron->Row0, apron->Row1, apron->X0, apron->Slope, -1 - zadjust);
 			}
 			GpuSprite_Begin_Body_Key();
-			Techno_Draw_Object(shapefile, body_frame, drawpoint, cliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, true, Map[cell].Display_Tile_Brightness() + Class->ExtraLight, zshapefile, 0, zdrawpoint);
+			Techno_Draw_Object(shapefile, body_frame, drawpoint, cliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, true, Map[cell].Display_Object_Brightness() + Class->ExtraLight, zshapefile, 0, zdrawpoint);
 			int body_key = 0;
 			int body_zox = 0;
 			int body_zoy = 0;
@@ -1451,14 +1453,14 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 			bib_wx.heat = (outer_wx.heat >= 0.65f) ? outer_wx.heat : 0.0f;
 		}
 		WeatheringScope const bib_weather(bib_wx, outer_wx.active);
-		Techno_Draw_Object(Class->BibShape, Shape_Number(), xdrawpoint, xcliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Display_Tile_Brightness() + Class->ExtraLight);
+		Techno_Draw_Object(Class->BibShape, Shape_Number(), xdrawpoint, xcliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Display_Object_Brightness() + Class->ExtraLight);
 	}
 
 	if (Mission == MISSION_UNLOAD && Class->UnderDoorAnim != NULL) {
 		WeatheringState indoor_wx;
 		indoor_wx.active = false;
 		WeatheringScope const indoor_no_weather(indoor_wx);
-		Techno_Draw_Object(Class->UnderDoorAnim, HealthRatio <= Rule->ConditionYellow ? 1 : 0, xdrawpoint, xcliprect, DIR_N, 256, -TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Display_Tile_Brightness() + Class->ExtraLight);
+		Techno_Draw_Object(Class->UnderDoorAnim, HealthRatio <= Rule->ConditionYellow ? 1 : 0, xdrawpoint, xcliprect, DIR_N, 256, -TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Display_Object_Brightness() + Class->ExtraLight);
 	}
 
 	/*
@@ -1550,7 +1552,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 			}
 
 			int zadjust = -5 - Tactical::Z_Lepton_To_Pixel(Height);
-			Techno_Draw_Object(Class->DoorAnim, shapenum, xy, rect, DIR_N, 256, zadjust, ZGRAD_GROUND, false, Map[cell].Display_Tile_Brightness());
+			Techno_Draw_Object(Class->DoorAnim, shapenum, xy, rect, DIR_N, 256, zadjust, ZGRAD_GROUND, false, Map[cell].Display_Object_Brightness());
 
 			if (Door.Is_Door_Closing() && shapenum == 0) {
 				IsToDisplay = true;
@@ -1625,18 +1627,18 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 					draw_barrel = false;
 					voxl = &Class->AuxVoxel2;
 					if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
-						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, turret_rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].Display_Tile_Brightness(), SHAPE_NORMAL);
+						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, turret_rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].Display_Object_Brightness(), SHAPE_NORMAL);
 					}
 				} else {
 					draw_barrel = true;
 				}
 
-				Draw_Voxel(Class->AuxVoxel, 0, -1, &Class->AuxVoxelIndex, turret_rect, drawpoint, Get_Isometric_View_Matrix() * matrix, Map[cell].Display_Tile_Brightness(), SHAPE_NORMAL);
+				Draw_Voxel(Class->AuxVoxel, 0, -1, &Class->AuxVoxelIndex, turret_rect, drawpoint, Get_Isometric_View_Matrix() * matrix, Map[cell].Display_Object_Brightness(), SHAPE_NORMAL);
 
 				if (draw_barrel) {
 					voxl = &Class->AuxVoxel2;
 					if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
-						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, turret_rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].Display_Tile_Brightness(), SHAPE_NORMAL);
+						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, turret_rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].Display_Object_Brightness(), SHAPE_NORMAL);
 					}
 				}
 
@@ -1659,7 +1661,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				matrix.Translate(flh);
 				matrix.Translate(vec2);
 
-				Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, turret_rect, turret_xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].Display_Tile_Brightness(), SHAPE_NORMAL);
+				Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, turret_rect, turret_xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].Display_Object_Brightness(), SHAPE_NORMAL);
 			}
 		}
 
@@ -1691,7 +1693,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				}
 			}
 
-			Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].Display_Tile_Brightness(), SHAPE_NORMAL);
+			Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].Display_Object_Brightness(), SHAPE_NORMAL);
 
 			if (!in_front) {
 				if (anim != NULL) {
@@ -1928,13 +1930,15 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 			/*
 			**	Draw any repair feedback graphic required.
 			*/
-			if (IsRepairing) {
+			// A repair held for want of money shows its wrench still and blinking, to the owner and allies only.
+			bool const held = IsRepairing && House->Is_Ally(PlayerPtr) && Holds_Unpaid_Repair();
+			if (IsRepairing && (!held || (Frame / (TICKS_PER_SECOND / 2)) % 2 == 0)) {
 				if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged) && Visual_Character() != VISUAL_HIDDEN) {
 					Point2D drawpoint = point;
 					if (!IsOn) drawpoint = point - Point2D(5, 5);
 					int frame = Options.Normalize_Delay(14) / 4;
 					if (frame < 2) frame = 2;
-					Draw_Shape(*LogicalSurface, *MouseDrawer, (ShapeSet const *)BuildingTypeClass::WrenchShapes, 6 * (Frame % frame) / (frame - 1), drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
+					Draw_Shape(*LogicalSurface, *MouseDrawer, (ShapeSet const *)BuildingTypeClass::WrenchShapes, held ? 0 : 6 * (Frame % frame) / (frame - 1), drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
 
 				}
 			}
@@ -2702,7 +2706,7 @@ static void Draw_Garrison_Flag(BuildingClass const * building, Point2D const & p
 
 	Draw_Shape(*LogicalSurface, *convert, flag, shapenum, at, cliprect,
 		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD),
-		NULL, zadjust, ZGRAD_90DEG, building->Apparent_Brightness(cell->Display_Tile_Brightness()));
+		NULL, zadjust, ZGRAD_90DEG, building->Apparent_Brightness(cell->Display_Object_Brightness()));
 }
 
 
@@ -3477,7 +3481,7 @@ static void Draw_Garrison_Barricades(BuildingClass const * building, Point2D con
 
 	int manned = building->Cargo.How_Many();
 	int damaged = Garrison_Damaged_Look(building) ? 2 : 0;
-	int brightness = building->Apparent_Brightness(cell->Display_Tile_Brightness());
+	int brightness = building->Apparent_Brightness(cell->Display_Object_Brightness());
 
 	for (int d = 0; d < layout.Count; d++) {
 		int k = layout.DrawOrder[d];
@@ -3912,7 +3916,7 @@ static void Draw_Garrison_Accent(BuildingClass const * building, ShapeSet const 
 	if (convert == NULL) return;
 
 	Draw_Shape(*LogicalSurface, *convert, accent, 0, point, cliprect,
-		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), NULL, 0, ZGRAD_90DEG, building->Apparent_Brightness(cell->Display_Tile_Brightness()));
+		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), NULL, 0, ZGRAD_90DEG, building->Apparent_Brightness(cell->Display_Object_Brightness()));
 }
 
 
@@ -4656,6 +4660,80 @@ void Detonate_Proximity_Mine(ProximityMineHit const & hit)
 
 
 /// <summary>
+/// Sets off every land mine (BuildingTypeClass::IsLandmine) with a hostile ground vehicle in its range. Each hostile
+/// vehicle in that range is hurt; nothing else is. Mines go off in ID order. Called once per logic frame.
+/// </summary>
+void Landmines_AI(void)
+{
+	std::vector<BuildingClass *> mines;
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass * mine = Buildings[index];
+		if (mine != NULL && mine->Class->IsLandmine && mine->IsActive && !mine->IsInLimbo && mine->Strength > 0 && mine->House != NULL
+			&& mine->Mission != MISSION_CONSTRUCTION) {
+			mines.push_back(mine);
+		}
+	}
+	std::sort(mines.begin(), mines.end(), [](BuildingClass const * a, BuildingClass const * b) {return(a->ID < b->ID);});
+
+	for (BuildingClass * mine : mines) {
+		if (!mine->IsActive || mine->IsInLimbo || mine->Strength <= 0) {
+			continue;
+		}
+		Coord const center = mine->Center_Coord();
+		Cell const middle = center.As_Cell();
+		long long const range = mine->Class->LandmineRange;
+		int const reach = (int)(range / CELL_LEPTON_W) + 1;
+		std::vector<TechnoClass *> victims;
+		for (int y = -reach; y <= reach; y++) {
+			for (int x = -reach; x <= reach; x++) {
+				Cell const cell = Cell(x, y) + middle;
+				if (cell.X < 0 || cell.X >= MAP_CELL_W || cell.Y < 0 || cell.Y >= MAP_CELL_H || !Map.Is_Valid(cell)) {
+					continue;
+				}
+				for (ObjectClass * object = Map[cell].Cell_Occupier(false); object != NULL; object = object->Next) {
+					if (object->RTTI != RTTI_UNIT || !Sets_Off_Proximity_Mine(mine, object)) {
+						continue;
+					}
+					Coord const at = object->Center_Coord();
+					long long const dx = at.X - center.X;
+					long long const dy = at.Y - center.Y;
+					if (dx * dx + dy * dy <= range * range && std::find(victims.begin(), victims.end(), object) == victims.end()) {
+						victims.push_back((TechnoClass *)object);
+					}
+				}
+			}
+		}
+		if (victims.empty()) {
+			continue;
+		}
+
+		std::sort(victims.begin(), victims.end(), [](TechnoClass const * a, TechnoClass const * b) {return(a->ID < b->ID);});
+		for (TechnoClass * victim : victims) {
+			if (!victim->IsActive || victim->IsInLimbo || victim->Strength <= 0) {
+				continue;
+			}
+			int damage = mine->Class->LandmineDamage;
+			DebugString("[MINE] frame=%d %s at %d,%d hits %s #%d strength %d\n", (int)Frame, mine->Class->Name(), (int)middle.X, (int)middle.Y,
+				victim->TClass->Name(), victim->Fetch_ID(), victim->Strength);
+			victim->Take_Damage(damage, 0, Rule->C4Warhead, mine, true);		// Forced: the same loss whatever the armour.
+			if (!mine->IsActive) {
+				break;
+			}
+		}
+
+		AnimTypeClass const * anim = Combat_Anim(mine->Class->LandmineDamage, Rule->C4Warhead, Map[middle].Land_Type(), center);
+		if (anim != NULL) {
+			new AnimClass(anim, center, 0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), Get_Explosion_Z(center));
+		}
+		if (mine->IsActive && !mine->IsInLimbo && mine->Strength > 0) {
+			int kill = mine->Strength;
+			mine->Take_Damage(kill, 0, Rule->C4Warhead, NULL, true);
+		}
+	}
+}
+
+
+/// <summary>
 /// Detonates every ProximityMine limpet mine that has a hostile ground unit within its range.
 /// Called once per logic frame. Which mines go off is decided for all of them before any
 /// blast, so a neighbour's blast or pulse never sets a mine off or stops one; mines then
@@ -5012,7 +5090,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			}
 			if (owner == House) {
 				if (cellptr->Overlay == OVERLAY_BRICK_WALL || cellptr->Overlay == OVERLAY_SANDBAG_WALL) {
-					House->Sell_Wall(cellptr->CellID);
+					House->Sell_Wall(cellptr->CellID, true, true);
 				}
 			}
 		} else if (Class->ToOverlay != NULL) {
@@ -5023,7 +5101,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			}
 			if (owner == House) {
 				if (cellptr->Overlay == Class->ToOverlay->HeapID) {
-					House->Sell_Wall(cellptr->CellID);
+					House->Sell_Wall(cellptr->CellID, true, true);
 					renewed = true;
 				}
 			}
@@ -5038,7 +5116,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 				}
 				if (owner == House) {
 					if (cellptr->Overlay == OVERLAY_BRICK_WALL || cellptr->Overlay == OVERLAY_SANDBAG_WALL || cellptr->Overlay == OVERLAY_NOD_WALL) {
-						House->Sell_Wall(cellptr->CellID);
+						House->Sell_Wall(cellptr->CellID, true, true);
 					}
 				}
 				BuildingClass * building = cellptr->Cell_Building();
@@ -6037,6 +6115,9 @@ bool BuildingClass::Assign_Rally_Point(Cell const & cell)
  *=============================================================================================*/
 void BuildingClass::Assign_Target(AbstractClass * target)
 {
+	if (target != TarCom) {
+		IsTargetOrdered = false;
+	}
 	if (CurrentMission == MISSION_DECONSTRUCTION) {
 		if (target != NULL) {
 			target = NULL;
@@ -6988,7 +7069,8 @@ AbstractClass * BuildingClass::Greatest_Threat(ThreatType threat, Coord const & 
 	if (SecondaryWeapon != NULL) {
 		threat = ThreatType(threat | SecondaryWeapon->Allowed_Threats());
 	}
-	if (House->Is_Human_Player()) {
+	// Outside the campaign a human's defences take enemy structures too, after everything else (defencetarget.h).
+	if (House->Is_Human_Player() && Session.Type == GAME_NORMAL) {
 		threat = ThreatType(threat & ~THREAT_BUILDINGS);
 	}
 	threat = ThreatType(threat | THREAT_RANGE);
@@ -7830,7 +7912,7 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		/*
 		**	Add this building to the list of buildings captured this game. For internet stats purposes.
 		*/
-		if (Session.Type == GAME_INTERNET && !swap) {
+		if (newowner != NULL && newowner->CapturedBuildings != NULL && !swap) {
 			newowner->CapturedBuildings->Increment_Unit_Total (Class->HeapID);
 		}
 
@@ -8832,6 +8914,27 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 }
 
 
+/// <summary>
+/// Outside the campaign, a defence shooting at a structure that is no defence itself looks around again about as often
+/// as it does on guard, and changes to a unit or an armed structure that has come into range. A human's order stands.
+/// </summary>
+void BuildingClass::Look_For_Better_Target(void)
+{
+	if (Session.Type == GAME_NORMAL || TarCom == NULL || !DefenceTarget::Look_Due(Frame, Fetch_ID(), MissionControl[MISSION_GUARD].AA_Delay())) {
+		return;
+	}
+	TechnoClass const * const target = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)TarCom);
+	if (target == NULL || !DefenceTarget::Looks_Again(Is_First_Defence_Target(target), IsTargetOrdered)) {
+		return;
+	}
+	AbstractClass * const found = Greatest_Threat(THREAT_NORMAL, PositionCoord, false);
+	TechnoClass const * const better = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)found);
+	if (better != NULL && Is_First_Defence_Target(better)) {
+		Assign_Target(found);
+	}
+}
+
+
 /***********************************************************************************************
  * BuildingClass::Mission_Attack -- Handles attack mission for building.                       *
  *                                                                                             *
@@ -8932,6 +9035,8 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 		return(Current_Mission_Control().AA_Delay() + Random_Pick(0, 2));
 
 	}
+
+	Look_For_Better_Target();
 
 	/*
 	**	A garrisoned civilian structure: every soldier inside fires on its own.
@@ -11249,6 +11354,15 @@ void BuildingClass::Charging_AI(void)
 }
 
 
+/// <summary>
+/// Reports whether a requested repair waits because its owner cannot pay for the next step.
+/// </summary>
+bool BuildingClass::Holds_Unpaid_Repair(void) const
+{
+	return(RuleGate::Pause_Repairs() && Rule->PauseRepairs && IsRepairing && House->Is_Human_Player() && House->Available_Money() < Class->Repair_Cost());
+}
+
+
 /***********************************************************************************************
  * BuildingClass::Repair_AI -- Handle the repair (and sell) logic for the building.            *
  *                                                                                             *
@@ -11347,7 +11461,7 @@ void BuildingClass::Repair_AI(void)
 			if (Shape_Number() != shapenum) {
 				IsToDisplay = true;
 			}
-		} else {
+		} else if (!Holds_Unpaid_Repair()) {
 			IsRepairing = false;
 		}
 	}
@@ -11938,7 +12052,6 @@ void BuildingClass::Restore_Light_Source(void)
 
 /// <summary>
 /// Applies this building's synced LampColor preset (if it is a colorable light post) to its CPU LightSourceClass.
-/// Render-only global options (Options.LampPostColor) are intentionally excluded so the simulation stays identical.
 /// </summary>
 void BuildingClass::Update_Light_Source_Tint(void)
 {
@@ -11956,13 +12069,9 @@ void BuildingClass::Update_Light_Source_Tint(void)
 			float pr = 1.0f, pg = 1.0f, pb = 1.0f;
 			LampPost::Resolve_Tint(
 				LampColor,
-				0,
 				static_cast<float>(std::max(0, Class->LightRedTint)),
 				static_cast<float>(std::max(0, Class->LightGreenTint)),
 				static_cast<float>(std::max(0, Class->LightBlueTint)),
-				0,
-				0,
-				0,
 				pr,
 				pg,
 				pb);
@@ -13793,7 +13902,7 @@ void BuildingClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsCharged);
 	stream.Serialize(IsCaptured);
 	stream.Serialize(HasOpened);
-	stream.Serialize(UnusedBuildingBool1);
+	stream.Serialize(IsTargetOrdered);
 	stream.Serialize(IsDamagedAnims);
 	stream.Serialize(IsFogged);
 	stream.Serialize(IsRepairing);
@@ -13906,7 +14015,7 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsCharged);
 	crc(IsCaptured);
 	crc(HasOpened);
-	crc(UnusedBuildingBool1);
+	crc(IsTargetOrdered);
 	if (IsIonHijacked) {
 		crc(IsIonHijacked);
 	}
@@ -15270,19 +15379,14 @@ int BuildingClass::Spied_By(HouseClass * house)
 		House->Spy_Blackout(Class->IsRadar, Class->Power > 0);
 
 		if (Class->IsRefinery || Class->Capacity > 0) {
-			long long share = (long long)std::max(House->Available_Money(), 0) * Rule->SpyMoneyStealPercent / 100;
+			long long share = (long long)std::max(House->Own_Money(), 0) * Rule->SpyMoneyStealPercent / 100;
 			if (Rule->SpyMoneyStealMax > 0) {
 				share = std::min<long long>(share, Rule->SpyMoneyStealMax);
 			}
 			stolen = (int)share;
 			if (stolen > 0) {
-				// A theft is not spending, so the owner's spent-credits score stays as it was.
-				unsigned spent = House->CreditsSpent;
-				int const before = House->Available_Money();
-				House->Spend_Money(stolen);
-				House->CreditsSpent = spent;
-				// Only what the owner really lost changes hands; Spend_Money may take nothing.
-				stolen = std::clamp(before - House->Available_Money(), 0, stolen);
+				// The theft is the owner's alone, not a pool's, and only what the owner really lost changes hands.
+				stolen = Cheats::Is_On(House, CHEAT_MONEYBAGS) ? 0 : House->Take_Money(stolen);
 				house->Refund_Money(stolen);
 			}
 		}

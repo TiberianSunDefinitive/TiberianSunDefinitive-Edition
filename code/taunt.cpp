@@ -11,6 +11,7 @@
 
 #include "taunt.h"
 #include "audiolog.h"
+#include "tauntline.h"
 
 #include "_command.h"
 #include "_rules.h"
@@ -45,7 +46,7 @@
 namespace {
 
 int const TAUNT_SIDES = 2;						// GDI and Nod.
-int const TAUNT_TEXT_MAX = 96;					// The most characters of a taunt that are shown.
+int const TAUNT_TEXT_MAX = TauntLine::WORDS_MAX;	// The most characters of a taunt that are shown.
 int const TAUNT_MAX_PER_SIDE = 255;				// An event carries the taunt number in its low byte.
 int const TAUNT_SOUND_MAX_BYTES = 8 * 1024 * 1024;
 char const * const TAUNT_TABLE_FILE = "Taunts\\TAUNTS.INI";
@@ -60,6 +61,7 @@ struct TauntEntryType {
 	std::string Category;						// gloat, mock, threat, demand ...
 	std::string File;							// Under the Taunts folder, such as E01.wav.
 	std::string Text;							// The transcript of the recording.
+	std::string Tag;							// The taunt wheel's short label, rows split by '|'; empty for none.
 	bool SoundLooked;							// Has the file been looked for?
 	std::vector<unsigned char> Sample;			// Empty when there is no usable file.
 };
@@ -98,28 +100,6 @@ bool Taunts_Allowed(void)
 	return(Session.Type != GAME_NORMAL && ScenarioActive && GameActive && PlayerPtr != NULL && !Debug_Map);
 }
 
-
-/// <summary>
-/// Plain printable text only, with the ends trimmed.
-/// </summary>
-std::string Clean_Text(std::string const & from)
-{
-	std::string out;
-	for (size_t at = 0; at < from.size(); at++) {
-		unsigned char const chr = (unsigned char)from[at];
-		if (out.empty() && chr == ' ') {
-			continue;
-		}
-		out += (chr >= ' ' && chr < 127) ? (char)chr : '?';
-	}
-	while (!out.empty() && out.back() == ' ') {
-		out.pop_back();
-	}
-	if (out.size() > (size_t)TAUNT_TEXT_MAX) {
-		out.resize((size_t)TAUNT_TEXT_MAX);
-	}
-	return(out);
-}
 
 /// <summary>
 /// Reads a taunt's recording into memory.
@@ -209,8 +189,9 @@ bool Read_Sound_File(char const * name, std::vector<unsigned char> & sample)
 
 /// <summary>
 /// Reads Taunts\TAUNTS.INI once. Sections [GDI] and [NOD] list "n=category,file,text" lines in
-/// order; the text may hold commas. Entries are numbered by their order, so every machine must
-/// carry the same file. The table fingerprint covers side, order, category, file name and text.
+/// order; the text may hold commas, and may be followed by "|tag" (tauntline.h). Entries are
+/// numbered by their order, so every machine must carry the same file. The table fingerprint
+/// covers side, order, category, file name and text, not the tag.
 /// </summary>
 void Load_Table(void)
 {
@@ -264,22 +245,17 @@ void Load_Table(void)
 		if (side < 0 || eq == std::string::npos || (int)_Table[side].size() >= TAUNT_MAX_PER_SIDE) {
 			continue;
 		}
-		size_t const c1 = line.find(',', eq + 1);
-		size_t const c2 = (c1 == std::string::npos) ? c1 : line.find(',', c1 + 1);
-		if (c2 == std::string::npos) {
+		TauntEntryType entry;
+		if (!TauntLine::Split_Entry(line.substr(eq + 1), entry.Category, entry.File, entry.Text, entry.Tag)) {
 			continue;				// Count= and anything else that is not an entry.
 		}
-		TauntEntryType entry;
-		entry.Category = line.substr(eq + 1, c1 - eq - 1);
-		entry.File = line.substr(c1 + 1, c2 - c1 - 1);
-		entry.Text = Clean_Text(line.substr(c2 + 1));
 		entry.SoundLooked = false;
 		if (entry.Text.empty()) {
 			continue;
 		}
 		_Table[side].push_back(entry);
 
-		std::string const key = std::string(_SideTags[side]) + "|" + entry.Category + "|" + entry.File + "|" + entry.Text + "\n";
+		std::string const key = TauntLine::Fingerprint_Key(_SideTags[side], entry.Category, entry.File, entry.Text);
 		for (size_t i = 0; i < key.size(); i++) {
 			hash = (hash ^ (unsigned char)key[i]) * 16777619u;
 		}
@@ -434,6 +410,7 @@ void Taunt_Send(int index)
 	}
 	_HasSent = true;
 	_LastSentTime = now;
+	DebugString("[TAUNT] queued %d\n", index);
 	OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::TAUNT, (int)((_TableCheck << 16) | (unsigned)index)));
 }
 
@@ -486,6 +463,32 @@ void Taunt_Category(int index, char * buffer, int size)
 	if (index < (int)list.size()) {
 		std::snprintf(buffer, (size_t)size, "%s", list[(size_t)index].Category.c_str());
 	}
+}
+
+
+/// <summary>
+/// Fetches the short label of a taunt for the local player's side, rows split by '|'; empty for none.
+/// </summary>
+void Taunt_Tag(int index, char * buffer, int size)
+{
+	if (size <= 0) {
+		return;
+	}
+	buffer[0] = '\0';
+	if (index < 0 || PlayerPtr == NULL) {
+		return;
+	}
+	Load_Table();
+	std::vector<TauntEntryType> const & list = _Table[Side_Of(PlayerPtr)];
+	if (index < (int)list.size()) {
+		std::snprintf(buffer, (size_t)size, "%s", list[(size_t)index].Tag.c_str());
+	}
+}
+
+
+bool Taunt_Local_Is_Nod(void)
+{
+	return(PlayerPtr != NULL && Side_Of(PlayerPtr) == 1);
 }
 
 
@@ -627,6 +630,7 @@ void Taunt_Execute_Event(HouseClass const * house, int value)
 		return;
 	}
 
+	DebugString("[TAUNT] executed %d side %d house %d\n", index, side, id);
 	std::snprintf(line, sizeof(line), "[%s] %s", _VoiceNames[side], _Table[side][(size_t)index].Text.c_str());
 	Chat_Show(house, ChatScopeType::Everyone, NULL, line);
 	Play_Voice(side, index);

@@ -77,6 +77,7 @@
 
 #include "queue.h"
 #include "mainthread.h"
+#include "startdelivery.h"
 #include "vox.h"
 
 #include "_keyboar.h"
@@ -5185,6 +5186,9 @@ static void Compute_Game_CRC(void)
 	}
 	if (GameModes::Is_Timed_Active()) {
 		Add_CRC(&GameCRC, (int)GameModes::Timed_CRC());
+	}
+	if (StartDelivery::Has_State()) {
+		Add_CRC(&GameCRC, (int)StartDelivery::CRC());
 	}
 	if (Horde::Is_Active()) {
 		Add_CRC(&GameCRC, (int)Horde::CRC());

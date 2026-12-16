@@ -108,6 +108,26 @@ int main(void)
 	facts.SoleSurvivor = true;
 	Check(!Attack_Runs(facts, true), "Sole Survivor: no stage 3");
 
+	// The storage rule in Horde Defence: every computer house that defends there, whatever its seat.
+	facts = Skirmish_New();
+	Check(!Horde_Defender(facts), "a skirmish computer is no Horde defender");
+	facts.HordeMode = true;
+	Check(Horde_Defender(facts), "Horde Defence: a new computer defends");
+	facts.Seat = CLASSIC;
+	Check(Horde_Defender(facts), "Horde Defence: a classic computer defends too");
+	facts.Horde = true;
+	Check(!Horde_Defender(facts), "the horde's own house is no defender");
+	facts = Skirmish_New();
+	facts.HordeMode = true;
+	facts.Human = true;
+	Check(!Horde_Defender(facts), "a player is no computer defender");
+	facts.Human = false;
+	facts.Campaign = true;
+	Check(!Horde_Defender(facts), "a campaign house is no Horde defender");
+	facts.Campaign = false;
+	facts.Definitive = false;
+	Check(!Horde_Defender(facts), "no Horde defender's rule off the Definitive rules");
+
 	Check(Parse_Force("new") == NEW && Parse_Force("NEW") == NEW && Parse_Force("Classic") == CLASSIC,
 		"the harness force reads new and classic in any case");
 	Check(Parse_Force("") == FORCE_NONE && Parse_Force("newer") == FORCE_NONE && Parse_Force(nullptr) == FORCE_NONE,

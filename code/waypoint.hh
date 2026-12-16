@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include "waypointname.h"
+
 /**********************************************************************
 **	These are special indices into the Waypoint array; slots 0-25 are
 **	reserved for letter-designated Waypoints, the others are special.
@@ -22,5 +24,5 @@ enum WaypointType {
 	WAYPT_REINF,					// cell where reinforcements arrive
 	WAYPT_SPECIAL,					// Used by special airdrop reinforcements.
 
-	WAYPT_COUNT
+	WAYPT_COUNT = WaypointName::COUNT
 };

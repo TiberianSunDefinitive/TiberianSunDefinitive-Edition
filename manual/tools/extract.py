@@ -143,8 +143,12 @@ ADAPTER_UNITS = [
           {"key": key, "section": "SECTION", "suffix": "String"}
           for key in ("LivingCapPercent", "GroupSizePercent", "GroupSecondsPercent",
                       "EarlyBands", "StrengthPercent", "DamagePercent")]}),
+    # A side's roster section is DROP_SIDE_SECTION[side]: [OrbitalDrop], then [OrbitalDropNod] with the same keys.
     ("gamemode.cpp", "OrbitalDrop", [":Load_Drop_Config", ":Read_Catalog"],
-     {"file": "rules.ini", "group": "Orbital Drop"}),
+     {"file": "rules.ini", "group": "Orbital Drop",
+      "section_vars": {"section": section_selectors.literal("OrbitalDrop")}}),
+    ("startdelivery.cpp", "StartDelivery", ["Read_INI"],
+     {"file": "rules.ini", "group": "delivered start"}),
     ("gamemode.cpp", "DiscArena", [":Load_Arena_Config"],
      {"file": "rules.ini", "group": "Disc Arena"}),
     ("gamemode.cpp", "GameModes", ["Start_Credits_Cap"],
@@ -214,16 +218,6 @@ ADAPTER_UNITS = [
            "spelled": '"%%s%sBonuses"' % rank}
           for rank in ("Veteran", "Elite")
           for prefix in ("Infantry", "Vehicle", "Aircraft", "Building")]}),
-    # The eight atmosphere options: Load_Settings reads each [Video] key through
-    # AtmosFeatures::Load_Mask, whose table (atmosfeatures.h) holds the names. The
-    # method is spelled with its class so this row stays apart from the global unit.
-    ("options.cpp", "OptionsClass", ["OptionsClass::Load_Settings"],
-     {"file": "sun.ini", "group": "client settings", "only_declared": True,
-      "declared": [
-          {"key": key, "section": '"Video"', "suffix": "Bool", "receiver": "ConfigINI",
-           "spelled": "AtmosFeatures::Load_Mask("}
-          for key in ("AtmosHaze", "AtmosMist", "AtmosSandDrift", "AtmosRelief",
-                      "AtmosPatches", "AtmosTiberiumGlow", "AtmosDew", "AtmosDust")]}),
     ("tactical.cpp", "Headlamp", [":Headlamp_Place"],
      {"file": "art.ini", "group": "vehicle and infantry lamps",
       "section_vars": {"section": section_selectors.image()}}),

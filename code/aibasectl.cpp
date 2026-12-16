@@ -566,6 +566,85 @@ namespace
 	}
 
 	// -------------------------------------------------------------------------
+	// 1b. Silos when storage runs short (the house is bound by storage, Bound_By_Storage)
+	// -------------------------------------------------------------------------
+
+	bool Is_Silo_Type(BuildingTypeClass const * type)
+	{
+		return(type != NULL && type->Capacity > 0 && !type->IsRefinery && !type->IsWeeder);
+	}
+
+	/// The storage building this house builds: the first silo type in heap order it may own and build now.
+	BuildingTypeClass const * Choose_Silo(HouseClass * house)
+	{
+		for (int i = 0; i < BuildingTypes.Count(); i++) {
+			BuildingTypeClass const * type = BuildingTypes[i];
+			if (Is_Silo_Type(type) && (type->Get_Ownable() & (1 << house->ActLike)) != 0 && house->Can_Build(type, false, false) > 0) {
+				return(type);
+			}
+		}
+		return(NULL);
+	}
+
+	void Step_Silo(HouseClass * house)
+	{
+		BuildingClass * yard = NULL;
+		if (Count_Active_ConYards(house, &yard) <= 0 || yard == NULL) {
+			return;
+		}
+		BuildingTypeClass const * silo = Choose_Silo(house);
+		if (silo == NULL) {
+			return;
+		}
+
+		bool pending = house->BuildStructure == silo->HeapID;
+		int silos = 0;
+		for (int i = 0; i < Buildings.Count(); i++) {
+			BuildingClass const * b = Buildings[i];
+			if (!Is_Active_Standing_Building(b, house)) {
+				continue;
+			}
+			if (Is_Silo_Type(b->Class)) {
+				silos++;
+			}
+			if (b->Class->ToBuild == RTTI_BUILDINGTYPE && b->Factory != NULL) {
+				TechnoClass const * prod = b->Factory->Get_Object();
+				if (prod != NULL && prod->RTTI == RTTI_BUILDING && Is_Silo_Type(static_cast<BuildingClass const *>(prod)->Class)) {
+					pending = true;
+				}
+			}
+		}
+		int const next_idx = house->Base.Next_Buildable_Index();
+		if (next_idx >= 0 && house->Base.Nodes[next_idx].Type == silo->HeapID) {
+			pending = true;
+		}
+
+		int load = 0;
+		for (int i = 0; i < Rule->HarvesterUnit.Count(); i++) {
+			if (Rule->HarvesterUnit[i] != NULL) {
+				load = std::max(load, Rule->HarvesterUnit[i]->Capacity);
+			}
+		}
+		int const stored = house->Tiberium.Get_Total_Amount();
+		if (!AIBase::Wants_Silo(house->Capacity, stored, load, silos, pending)) {
+			return;
+		}
+
+		// An unbuilt silo node further down the plan moves to the front; otherwise a new one goes there.
+		int const later = house->Base.Next_Buildable_Index(silo->HeapID);
+		if (later >= 0 && next_idx >= 0 && later > next_idx) {
+			BaseNodeClass const node = house->Base.Nodes[later];
+			house->Base.Nodes.Delete_Index(later);
+			house->Base.Nodes.Insert_After(next_idx - 1, node);
+		} else if (next_idx >= 0) {
+			house->Base.Nodes.Insert_After(next_idx - 1, BaseNodeClass(silo->HeapID, Cell(0, 0)));
+		} else {
+			house->Base.Nodes.Add(BaseNodeClass(silo->HeapID, Cell(0, 0)));
+		}
+		AI_Log(house, "BASE_SILO capacity=%d stored=%d load=%d silos=%d build=%s", house->Capacity, stored, load, silos, silo->Name());
+	}
+
+	// -------------------------------------------------------------------------
 	// 2. Selling a building a seen enemy engineer is about to capture
 	// -------------------------------------------------------------------------
 
@@ -1700,9 +1779,22 @@ bool AIBaseControl::Runs(HouseClass const * house)
 }
 
 
+bool AIBaseControl::Bound_By_Storage(HouseClass const * house)
+{
+	return(Runs(house) || (Rule->Base.Enabled && AIFix::Horde_Defender(house)));
+}
+
+
 void AIBaseControl::House_AI(HouseClass * house)
 {
-	if (!Runs(house) || house->IsDefeated) {
+	if (!Runs(house)) {
+		// Horde Defence: the stock base plan (HouseClass::AI_Building) builds there; only the silos are added to it.
+		if (Bound_By_Storage(house) && !house->IsDefeated && (Frame + (int)house->HeapID) % BASE_TICK == 0) {
+			Step_Silo(house);
+		}
+		return;
+	}
+	if (house->IsDefeated) {
 		return;
 	}
 	HouseState * state = State_Of(house);
@@ -1717,6 +1809,7 @@ void AIBaseControl::House_AI(HouseClass * house)
 	if ((Frame + slot) % BASE_TICK == 0) {
 		Ensure_Home_Anchor(house, *state);
 		Step_Low_Power(house, *state);
+		Step_Silo(house);
 		Step_Yard_Rebuild(house, *state);
 		Step_Pave(house, *state);
 		Step_Fields_And_Expand(house, *state);

@@ -25,16 +25,19 @@
 #include "data.h"
 #include "dbgprint.h"
 #include "dialog.h"
+#include "dropmode.h"
 #include "dsurface.h"
 #include "event.h"
 #include "font.h"
 #include "globals.h"
 #include "house.h"
+#include "hud.h"
 #include "language/language.h"
 #include "mouse.h"
 #include "msglist.h"
 #include "object.h"
 #include "observerzoom.h"
+#include "ordermode.h"
 #include "revent.h"
 #include "rules.h"
 #include "scheme.h"
@@ -49,6 +52,7 @@
 #include "vox.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -205,6 +209,9 @@ void Queue_Beacon_Event(EventClass::EventType type, int slot, Cell const & where
 	if (text != NULL && length > 0) {
 		std::memcpy(event.Data.Beacon.Text, text, (size_t)std::min(length, BEACON_TEXT_PIECE));
 	}
+	char const * const name = (type == EventClass::BEACON_PLACE) ? "PLACE" : ((type == EventClass::BEACON_REMOVE) ? "REMOVE" : "TEXT");
+	DebugString("[BEACON] queued %s slot %d cell %d,%d text \"%.*s\" frame %d\n", name, slot, (int)where.X, (int)where.Y,
+		(text != NULL) ? std::min(length, BEACON_TEXT_PIECE) : 0, (text != NULL) ? text : "", (int)Frame);
 	OutList.push_back(event);
 }
 
@@ -351,6 +358,8 @@ struct MarkerLayoutType {
 	Point2D Top;								// The head of the mast.
 	Rect Plate;									// The name plate beside the head.
 	int LineHeight;
+	int Glyph;									// The wheel message the label reads as (beaconmsg.h), or -1.
+	int GlyphCell;								// The width the glyph takes at the plate's left; 0 without one.
 };
 
 
@@ -393,23 +402,59 @@ bool Marker_Layout(BeaconType const & beacon, char const * hint, MarkerLayoutTyp
 			width = std::max(width, font->String_Pixel_Width(hint));
 		}
 	}
-	layout.Plate = Rect(layout.Top.X + (BEACON_PENNANT_WIDTH + 6) * layout.Scale, layout.Top.Y - 2, width + 10, lines * layout.LineHeight + 4);
+
+	// A label that reads as a wheel message carries its glyph at the plate's left, as tall as the name and label.
+	layout.Glyph = BeaconMessage::Index_Of(beacon.Label);
+	layout.GlyphCell = (layout.Glyph >= 0) ? 2 * layout.LineHeight + 4 : 0;
+	layout.Plate = Rect(layout.Top.X + (BEACON_PENNANT_WIDTH + 6) * layout.Scale, layout.Top.Y - 2, width + 10 + layout.GlyphCell, lines * layout.LineHeight + 4);
 	return(true);
 }
 
 
 /// <summary>
-/// Finds the local player's beacon whose marker the mouse is over right now.
-/// The marker is the mast with its pennant and ring, and the name plate beside it. The test
-/// is made afresh from the mouse position, so it holds whenever a key or a click asks.
+/// Draws a wheel message's glyph (beaconmsg.h) as lines, centred on a point of the tactical view.
 /// </summary>
-/// <returns>Returns with the beacon's slot, or -1 when the mouse is over none.</returns>
-int Own_Beacon_Under_Mouse(void)
+/// <param name="size">The glyph's box in pixels; its strokes are thick enough to read at 4K.</param>
+void Draw_Glyph(Surface & surface, int glyph, Point2D const & centre, int size, int thickness, int color)
 {
-	if (PlayerPtr == NULL || TacticalMap == NULL || MouseCursor == NULL) {
+	BeaconMessage::GlyphType const shape = BeaconMessage::Glyph(glyph);
+	float const unit = size / 20.0f;
+	auto line = [&](float x1, float y1, float x2, float y2) {
+		for (int t = 0; t < thickness; t++) {
+			int const ox = t - thickness / 2;
+			Point2D const a(centre.X + (int)floorf(x1 * unit + 0.5f), centre.Y + (int)floorf(y1 * unit + 0.5f));
+			Point2D const b(centre.X + (int)floorf(x2 * unit + 0.5f), centre.Y + (int)floorf(y2 * unit + 0.5f));
+			surface.Draw_Line(TacticalRect, Point2D(a.X + ox, a.Y), Point2D(b.X + ox, b.Y), color);
+			surface.Draw_Line(TacticalRect, Point2D(a.X, a.Y + ox), Point2D(b.X, b.Y + ox), color);
+		}
+	};
+	for (int index = 0; index < shape.Count; index++) {
+		BeaconMessage::StrokeType const & stroke = shape.Strokes[index];
+		if (stroke.Kind == 'C') {
+			int const steps = 16;
+			for (int step = 0; step < steps; step++) {
+				float const a0 = step * 6.2831853f / steps;
+				float const a1 = (step + 1) * 6.2831853f / steps;
+				line(stroke.A + stroke.C * cosf(a0), stroke.B + stroke.C * sinf(a0), stroke.A + stroke.C * cosf(a1), stroke.B + stroke.C * sinf(a1));
+			}
+		} else {
+			line(stroke.A, stroke.B, stroke.C, stroke.D);
+		}
+	}
+}
+
+
+/// <summary>
+/// Finds the local player's beacon whose marker covers a point of the tactical view.
+/// The marker is the mast with its pennant and ring, and the name plate beside it.
+/// </summary>
+/// <param name="mouse">The point, in pixels from the view's top left.</param>
+/// <returns>Returns with the beacon's slot, or -1 when the point is over none.</returns>
+int Own_Beacon_At(Point2D const & mouse)
+{
+	if (PlayerPtr == NULL || TacticalMap == NULL) {
 		return(-1);
 	}
-	Point2D const mouse = Observer_Zoom_Screen_To_View(Get_Mouse_Point()) - TacticalRect.Top_Left();
 	if (mouse.X < 0 || mouse.Y < 0 || mouse.X >= TacticalRect.Width || mouse.Y >= TacticalRect.Height) {
 		return(-1);
 	}
@@ -431,6 +476,20 @@ int Own_Beacon_Under_Mouse(void)
 		}
 	}
 	return(-1);
+}
+
+
+/// <summary>
+/// Finds the local player's beacon whose marker the mouse is over right now. The test is made
+/// afresh from the mouse position, so it holds whenever a key or a click asks.
+/// </summary>
+/// <returns>Returns with the beacon's slot, or -1 when the mouse is over none.</returns>
+int Own_Beacon_Under_Mouse(void)
+{
+	if (MouseCursor == NULL) {
+		return(-1);
+	}
+	return(Own_Beacon_At(Observer_Zoom_Screen_To_View(Get_Mouse_Point()) - TacticalRect.Top_Left()));
 }
 
 
@@ -480,7 +539,7 @@ class PlaceBeaconCommandClass : public CommandClass
 			return(Fetch_String((TXT_INTERFACE)));
 		}
 		virtual char const * Get_Description(void) const {
-			return("Click the map or the radar to leave a beacon only you and your allies can see, then type an optional label. Up to three. To remove one, click it and press Delete, or right-click it in beacon mode.");
+			return("Press on the map or the radar to leave a beacon only you and your allies can see: hold, point at a message and let go, or click and then click a message or Type... for your own words. Up to three. Click one of your beacons to relabel or remove it; Enter and Delete still work.");
 		}
 
 		virtual void Execute(void) const {
@@ -513,6 +572,8 @@ void Beacon_Execute_Event(EventClass const & event)
 	}
 	bool const is_local = (house == PlayerPtr);
 	int const index = Find_Beacon(house_id, slot);
+	DebugString("[BEACON] executed %s house %d slot %d frame %d\n", (event.Type == EventClass::BEACON_PLACE) ? "PLACE" : ((event.Type == EventClass::BEACON_REMOVE) ? "REMOVE" : "TEXT"),
+		house_id, slot, (int)Frame);
 
 	switch (event.Type) {
 		case EventClass::BEACON_PLACE: {
@@ -618,6 +679,7 @@ void Beacon_Execute_Event(EventClass const & event)
 void Beacon_Clear(void)
 {
 	Close_Label(false);
+	Hud_Wheel_Close();
 	_Beacons.clear();
 	_Placing = false;
 	_SelectedSlot = -1;
@@ -675,6 +737,7 @@ bool Beacon_Save(IStream * stream)
 bool Beacon_Load(IStream * stream)
 {
 	Close_Label(false);
+	Hud_Wheel_Close();
 	_SelectedSlot = -1;
 	_HoverSlot = -1;
 	_Placing = false;
@@ -736,6 +799,7 @@ CommandClass const * Beacon_Create_Command(void)
 /// </summary>
 void Beacon_Toggle_Placement(void)
 {
+	Hud_Wheel_Close();
 	if (_Placing) {
 		_Placing = false;
 		Map.Flag_To_Redraw(GS_REDRAW_ALL);
@@ -890,6 +954,25 @@ bool Beacon_Left_Click(Cell const & cell, ObjectClass const * object, bool dragg
 {
 	Close_Label(false);
 
+	/*
+	 * With the HUD the beacon wheel places and selects beacons from the press (Beacon_Takes_Press,
+	 * Hud_Wheel_Takes_Press). A release that still arrives here in placement mode came from a
+	 * press the wheel left alone: over a HUD panel it places nothing; while a chat line is being
+	 * typed (the wheel stays shut then, see Beacon_Chat_Is_Open) it places a plain beacon below,
+	 * as a click did before the wheel. Close_Label above has closed a beacon label, so an edit
+	 * still open here is a chat line.
+	 */
+	if (Hud_Active() && !(_Placing && Session.Messages.Is_Edit())) {
+		if (_Placing) {
+			return(true);
+		}
+		if (_SelectedSlot >= 0) {
+			_SelectedSlot = -1;
+			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		}
+		return(false);
+	}
+
 	int hit = -1;
 	if (!on_radar && (!dragging || _Placing) && Local_Player_May_Place() && (object == NULL || _Placing)) {
 		hit = Own_Beacon_Under_Mouse();
@@ -960,6 +1043,247 @@ bool Beacon_Cancel_Placement(void)
 }
 
 
+bool Beacon_Chat_Is_Open(void)
+{
+	return(Session.Messages.Is_Edit() && _LabelSlot < 0);
+}
+
+
+/// <summary>
+/// Does a left press on the battlefield open a beacon wheel? Asked by the window procedure
+/// (Hud_Wheel_Takes_Press) before the map sees the press, for a point no HUD panel covers.
+/// This follows the order a click has always taken (DisplayClass::Mouse_Left_Release and
+/// Beacon_Left_Click): a building being placed, the Orbital Drop landing zone and the other
+/// modes keep their clicks; then one of the player's own markers opens its LABEL wheel (outside
+/// placement mode only where no object is under the point, which keeps that click); then in
+/// placement mode a point on the map opens the PLACE wheel. The cell is fixed here, as the map
+/// fixes its own presses, so a view that scrolls before the press is read cannot move it.
+/// </summary>
+/// <param name="screen">The press, in composite pixels.</param>
+/// <param name="wheel">Receives the wheel to open.</param>
+/// <returns>bool; Does the press belong to a beacon wheel?</returns>
+bool Beacon_Takes_Press(Point2D const & screen, BeaconWheelType & wheel)
+{
+	if (TacticalMap == NULL || !Local_Player_May_Place() || Map.PendingObjectPtr != NULL || Map.PendingObject != NULL || Drop_LZ_Is_Placing() || Order_Mode() != ORDER_MODE_NONE) {
+		return(false);
+	}
+	if (Map.IsRepairMode || Map.IsSellMode || Map.IsPowerMode || Map.IsWaypointMode || Map.IsTargettingMode != SUPER_NONE) {
+		return(false);
+	}
+	if (Beacon_Chat_Is_Open()) {
+		return(false);		// A chat line is being typed; the press is the map's, as before.
+	}
+	Point2D const view = Observer_Zoom_Screen_To_View(screen) - TacticalRect.Top_Left();
+	Cell cell;
+	Coord coord;
+	ObjectClass * object = NULL;
+	bool fog = false;
+	bool shadow = false;
+	bool const on_map = Map.Resolve_Point(view, cell, coord, object, fog, shadow);
+	if (object != NULL && object->Visual_Character() == VISUAL_HIDDEN) {
+		object = NULL;
+	}
+	int const slot = Own_Beacon_At(view);
+	if (slot >= 0 && (_Placing || object == NULL)) {
+		wheel.Label = true;
+		wheel.Slot = slot;
+		wheel.Where = Cell(0, 0);
+		wheel.HasCell = false;
+		return(true);
+	}
+	if (_Placing && on_map && cell != CELL_NONE) {
+		wheel.Label = false;
+		wheel.Slot = -1;
+		wheel.Where = cell;
+		wheel.HasCell = true;
+		return(true);
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Starts a beacon wheel when its press comes through the input queue.
+/// A LABEL wheel selects its beacon, as a click on the marker did. A PLACE wheel is refused, as
+/// a placing click was, at the beacon limit (scold and notice) or for a cell off the local radar
+/// (scold); placement then ends.
+/// </summary>
+/// <returns>bool; May the wheel open?</returns>
+bool Beacon_Wheel_Begin(BeaconWheelType & wheel)
+{
+	Close_Label(false);
+	if (!Local_Player_May_Place()) {
+		if (!wheel.Label && _Placing) {
+			_Placing = false;		// As a placing click did: a defeated player's mode ends, not every later press.
+			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		}
+		return(false);
+	}
+	if (wheel.Label) {
+		if (Find_Beacon(PlayerPtr->HeapID, wheel.Slot) < 0 && !Slot_Is_Pending(wheel.Slot)) {
+			return(false);
+		}
+		Unselect_All();
+		_SelectedSlot = wheel.Slot;
+		Sound_Effect(Rule->GenericClick);
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		return(true);
+	}
+	if (!_Placing) {
+		return(false);
+	}
+	if (Free_Local_Slot() < 0) {
+		_Placing = false;
+		Sound_Effect(Rule->ScoldSound);
+		char text[96];
+		std::snprintf(text, sizeof(text), "Beacon limit reached (%d). Remove one first.", BEACON_PER_HOUSE);
+		Post_Notice(PlayerPtr, text);
+		return(false);
+	}
+	if (!Map.In_Local_Radar(wheel.Where)) {
+		_Placing = false;
+		Sound_Effect(Rule->ScoldSound);
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		return(false);
+	}
+	return(true);
+}
+
+
+bool Beacon_Wheel_Valid(BeaconWheelType const & wheel)
+{
+	if (!Local_Player_May_Place()) {
+		return(false);
+	}
+	if (wheel.Label) {
+		return(Slot_May_Accept_Label(wheel.Slot));
+	}
+	return(_Placing && Map.PendingObject == NULL);
+}
+
+
+bool Beacon_Wheel_Anchor(BeaconWheelType const & wheel, Point2D & screen)
+{
+	if (TacticalMap == NULL || PlayerPtr == NULL) {
+		return(false);
+	}
+	Point2D view;
+	bool found = false;
+	if (wheel.Label) {
+		int const index = Find_Beacon(PlayerPtr->HeapID, wheel.Slot);
+		MarkerLayoutType layout;
+		if (index >= 0 && Marker_Layout(_Beacons[(size_t)index], NULL, layout)) {
+			view = layout.Base;
+			found = true;
+		}
+	}
+	if (!found && wheel.HasCell) {
+		Coord where = wheel.Where.As_Coord();
+		where.Z = Map.Get_Height_GL(where);
+		found = TacticalMap->Coord_To_Pixel(where, view);
+	}
+	if (!found) {
+		return(false);
+	}
+	screen = Observer_Zoom_View_To_Screen(view + TacticalRect.Top_Left());
+	return(Tactical_Screen_Rect().Is_Point_Within(screen));
+}
+
+
+/// <summary>
+/// Places the PLACE wheel's beacon, with a label when one is given, and ends placement mode.
+/// The PLACE event is queued first and the label's TEXT event after it in the same frame; one
+/// house's events run in the order they were queued on every machine and in a recording, so
+/// the label always finds the beacon. The slot is spoken for at once, as a placing click did.
+/// </summary>
+/// <returns>int; The slot, or -1 when the beacon was refused.</returns>
+int Beacon_Wheel_Place(BeaconWheelType const & wheel, char const * words)
+{
+	if (_Placing) {
+		_Placing = false;
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	}
+	if (wheel.Label || !Local_Player_May_Place()) {
+		return(-1);
+	}
+	int const slot = Free_Local_Slot();
+	if (slot < 0) {
+		Sound_Effect(Rule->ScoldSound);
+		char text[96];
+		std::snprintf(text, sizeof(text), "Beacon limit reached (%d). Remove one first.", BEACON_PER_HOUSE);
+		Post_Notice(PlayerPtr, text);
+		return(-1);
+	}
+	if (!Map.In_Local_Radar(wheel.Where)) {
+		Sound_Effect(Rule->ScoldSound);
+		return(-1);
+	}
+	_PendingFrame[slot] = Frame;
+	Queue_Beacon_Event(EventClass::BEACON_PLACE, slot, wheel.Where, 0, NULL, 0);
+	if (words != NULL && words[0] != '\0') {
+		Beacon_Wheel_Set_Label(slot, words);
+	}
+	return(slot);
+}
+
+
+/// <summary>
+/// Sends a wheel message as the label of one of the local player's beacons. A pick is an
+/// explicit submit, so it goes through the same check as a typed label sent with Enter.
+/// </summary>
+void Beacon_Wheel_Set_Label(int slot, char const * words)
+{
+	if (words == NULL || !Beacon_May_Commit_Draft(true, Local_Player_May_Place(), Slot_May_Accept_Label(slot))) {
+		return;
+	}
+	if (_LabelSlot == slot) {
+		Close_Label(false);
+	}
+	Send_Label(slot, words);
+}
+
+
+void Beacon_Wheel_Type(int slot)
+{
+	if (!Slot_May_Accept_Label(slot)) {
+		return;
+	}
+	Close_Label(false);
+	Begin_Label(slot);
+}
+
+
+void Beacon_Wheel_Remove(int slot)
+{
+	if (!Slot_May_Accept_Label(slot)) {
+		return;
+	}
+	if (_LabelSlot == slot) {
+		Close_Label(false);
+	}
+	Request_Remove(slot);
+}
+
+
+void Beacon_Wheel_End_Placement(void)
+{
+	if (_Placing) {
+		_Placing = false;
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	}
+}
+
+
+char const * Beacon_Wheel_Label(int slot)
+{
+	if (PlayerPtr == NULL) {
+		return("");
+	}
+	int const index = Find_Beacon(PlayerPtr->HeapID, slot);
+	return((index >= 0) ? _Beacons[(size_t)index].Label : "");
+}
+
+
 /// <summary>
 /// Draws the beacons this player may see onto the tactical view.
 /// Each is a mast with a pennant standing on a ring that spreads and fades, in the owner's
@@ -991,6 +1315,7 @@ void Beacon_Draw(Surface & surface)
 	int const phase = Pulse_Phase();
 	bool const may_remove = Local_Player_May_Place();
 	_HoverSlot = may_remove ? Own_Beacon_Under_Mouse() : -1;
+	int const ring_slot = Hud_Wheel_Beacon_Slot();
 
 	for (size_t index = 0; index < _Beacons.size(); index++) {
 		BeaconType const & beacon = _Beacons[index];
@@ -1006,12 +1331,13 @@ void Beacon_Draw(Surface & surface)
 		bool const is_selected = (is_own && beacon.Slot == _SelectedSlot);
 		char const * hint = NULL;
 		if (is_own && may_remove) {
+			bool const wheel = Hud_Active();
 			if (_Placing && beacon.Slot == _HoverSlot) {
-				hint = "Right-click: remove beacon";
+				hint = wheel ? "Click: label or remove   Right-click: remove" : "Right-click: remove beacon";
 			} else if (is_selected) {
 				hint = "Delete: remove beacon   Enter: label";
 			} else if (beacon.Slot == _HoverSlot) {
-				hint = "Click to select, Delete: remove beacon";
+				hint = wheel ? "Click: label or remove beacon" : "Click to select, Delete: remove beacon";
 			}
 		}
 
@@ -1061,20 +1387,28 @@ void Beacon_Draw(Surface & surface)
 			}
 		}
 
-		// The plate: the owner's name and, under it, the label.
+		// The plate: the owner's name and, under it, the label. It would lie across the beacon's own open ring.
+		if (is_own && beacon.Slot == ring_slot) {
+			continue;
+		}
 		surface.Fill_Rect(TacticalRect, plate, dark);
 		surface.Fill_Rect(TacticalRect, Rect(plate.X, plate.Y, 2, plate.Height), bright);
 		if (is_selected) {
 			surface.Draw_Rect(TacticalRect, Rect(plate.X - 1, plate.Y - 1, plate.Width + 2, plate.Height + 2), DSurface::Build_Hicolor_Pixel(255, 255, 255));
 		}
 		ColorScheme * scheme = ColorSchemes[owner->Scheme];
-		Fancy_Text_Print("%s", surface, TacticalRect, Point2D(plate.X + 6, plate.Y + 2), scheme, TBLACK, BEACON_TEXT_STYLE, name);
+		int const text_x = plate.X + 6 + layout.GlyphCell;
+		if (layout.Glyph >= 0) {
+			int const size = 2 * line_height - 2;
+			Draw_Glyph(surface, layout.Glyph, Point2D(plate.X + 4 + layout.GlyphCell / 2, plate.Y + 2 + line_height), size, scale, bright);
+		}
+		Fancy_Text_Print("%s", surface, TacticalRect, Point2D(text_x, plate.Y + 2), scheme, TBLACK, BEACON_TEXT_STYLE, name);
 		if (beacon.Label[0] != '\0') {
-			Fancy_Text_Print("%s", surface, TacticalRect, Point2D(plate.X + 6, plate.Y + 2 + line_height), scheme, TBLACK, BEACON_TEXT_STYLE, beacon.Label);
+			Fancy_Text_Print("%s", surface, TacticalRect, Point2D(text_x, plate.Y + 2 + line_height), scheme, TBLACK, BEACON_TEXT_STYLE, beacon.Label);
 		}
 		if (hint != NULL) {
 			int const row = (beacon.Label[0] != '\0') ? 2 : 1;
-			Fancy_Text_Print("%s", surface, TacticalRect, Point2D(plate.X + 6, plate.Y + 2 + row * line_height), Fetch_Scheme_By_Name("LightGrey"), TBLACK, BEACON_TEXT_STYLE, hint);
+			Fancy_Text_Print("%s", surface, TacticalRect, Point2D(text_x, plate.Y + 2 + row * line_height), Fetch_Scheme_By_Name("LightGrey"), TBLACK, BEACON_TEXT_STYLE, hint);
 		}
 	}
 

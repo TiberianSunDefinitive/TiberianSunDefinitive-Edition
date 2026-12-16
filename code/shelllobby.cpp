@@ -118,6 +118,7 @@ RuleCheckType const RuleChecks[] = {
 	{IDC_SUPPORT_POWERS, "Support powers", MODERULE_SUPPORTPOWERS},
 	{IDC_MULTIPLE_QUEUES, "Multiple build queues", MODERULE_BUILDQUEUES},
 	{IDC_FRIENDLY_FIRE, "Friendly fire", MODERULE_FRIENDLYFIRE},
+	{IDC_SHARED_CREDITS, "Shared credits", MODERULE_SHAREDCREDITS},
 };
 
 
@@ -269,6 +270,7 @@ LobbyScreenClass::LobbyScreenClass(void) :
 	Session.Options.IonStorms = -1;
 	Session.Options.ShrinkingZone = true;
 	Session.Options.FriendlyFire = true;
+	Session.Options.SharedCredits = false;
 }
 
 
@@ -374,8 +376,7 @@ void LobbyScreenClass::Render_Chat(ShellCanvasClass & canvas, float x, float y, 
 	}
 
 	bool active = !EditingName;
-	canvas.Fill(x + 24.0f, inputy, w - 48.0f, inputh, SHELL_PANEL2);
-	canvas.Frame(x + 24.0f, inputy, w - 48.0f, inputh, 2.0f, active ? SHELL_GREEN : SHELL_RULE);
+	Shell_Entry_Ground(canvas, x + 24.0f, inputy, w - 48.0f, inputh, active, Is_Hover(LH_CHAT, 0));
 	if (Chat.empty() && active) {
 		canvas.Text(x + 52.0f, inputy + 24.0f, "TYPE TO CHAT " SHELL_DOT " ENTER SENDS", SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
 	}
@@ -416,6 +417,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 		if (selected || hover) {
 			canvas.Fill(gx + 12.0f, y, gw - 24.0f, 90.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
 		}
+		if (index + 1 < Session.Games.Count()) Shell_Row_Rule(canvas, gx + 40.0f, y + 93.0f, gw - 80.0f);
 		unsigned ink = selected ? SHELL_BLACK : SHELL_WHITE;
 		unsigned sub = selected ? SHELL_RULE : SHELL_MUTED;
 		if (index == 0) {
@@ -447,8 +449,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 
 	canvas.Text(px + 32.0f, y, "NAME", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	bool hover = Is_Hover(LH_NAME, 0);
-	canvas.Fill(px + 32.0f, y + 30.0f, pw - 64.0f, 76.0f, EditingName || hover ? SHELL_PANEL2 : SHELL_PANEL);
-	canvas.Frame(px + 32.0f, y + 30.0f, pw - 64.0f, 76.0f, 2.0f, EditingName ? SHELL_GREEN : (hover ? SHELL_SOFT : SHELL_RULE));
+	Shell_Entry_Ground(canvas, px + 32.0f, y + 30.0f, pw - 64.0f, 76.0f, EditingName, hover);
 	std::string shown = EditingName ? Name : Shell_From_Ansi(Session.Handle);
 	float tw = canvas.Text(px + 56.0f, y + 50.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
 	if (EditingName && (GetTickCount() / 500) % 2 == 0) {
@@ -464,17 +465,16 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 		float sx = px + 32.0f + (color % 8) * (sw + 12.0f);
 		float sy = y + 30.0f + (color / 8) * (sw + 16.0f);
 		canvas.Fill(sx, sy, sw, sw, Shell_Colorref_To_RGB(PlayerColorTable[color]));
-		if (color == Session.ColorIdx) {
-			canvas.Frame(sx - 6.0f, sy - 6.0f, sw + 12.0f, sw + 12.0f, 4.0f, SHELL_WHITE);
-		} else if (Is_Hover(LH_COLOR, color)) {
-			canvas.Frame(sx - 4.0f, sy - 4.0f, sw + 8.0f, sw + 8.0f, 2.0f, SHELL_SOFT);
+		// The chosen colour, and the one under the pointer, has a bar beneath it.
+		if (color == Session.ColorIdx || Is_Hover(LH_COLOR, color)) {
+			canvas.Fill(sx, sy + sw + 4.0f, sw, 8.0f, color == Session.ColorIdx ? SHELL_WHITE : SHELL_MUTED);
 		}
 		Hit(sx, sy, sw, sw, LH_COLOR, color);
 		Tip(sx, sy, sw, sw, Player_Color_Name(color));
 	}
 	y += 2.0f * sw + 16.0f + 70.0f;
 
-	canvas.Fill(px + 32.0f, y, pw - 64.0f, 2.0f, SHELL_RULE);
+	Shell_Row_Rule(canvas, px + 32.0f, y, pw - 64.0f);
 	y += 24.0f;
 	canvas.Text(px + 32.0f, y, current == 0 ? "IN THE LOBBY" : "IN THIS GAME", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	y += 44.0f;
@@ -520,14 +520,12 @@ void LobbyScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float 
 		float dx = ax + (aw - dw) / 2.0f;
 		float dy = ay + (ah - dh) / 2.0f;
 		canvas.Draw_Pixels(PreviewPixels.data(), PreviewWidth, PreviewHeight, dx, dy, dw, dh);
-		canvas.Frame(dx, dy, dw, dh, 2.0f, SHELL_RULE2);
 		if (MultiplayerMapPreview != NULL) {
 			for (int index = 0; index < MapPreviewClass::MAX_PREVIEW_WAYPOINTS; index++) {
 				if (!MultiplayerMapPreview->Waypoints[index].Valid) continue;
 				float wx = dx + MultiplayerMapPreview->Waypoints[index].NormX * dw;
 				float wy = dy + MultiplayerMapPreview->Waypoints[index].NormY * dh;
 				canvas.Fill(wx - 14.0f, wy - 14.0f, 28.0f, 28.0f, SHELL_BLACK, 200);
-				canvas.Frame(wx - 14.0f, wy - 14.0f, 28.0f, 28.0f, 3.0f, SHELL_WHITE);
 				char label[8];
 				snprintf(label, sizeof(label), "%d", index + 1);
 				canvas.Text(wx, wy - 12.0f, label, SHELL_FONT_MONO, 18.0f, SHELL_WHITE, SHELL_ALIGN_CENTER);
@@ -536,7 +534,6 @@ void LobbyScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float 
 	} else {
 		canvas.Text(ax + aw / 2.0f, ay + ah / 2.0f - 20.0f, "NO PREVIEW", SHELL_FONT_DISPLAY, 30.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
 	}
-	canvas.Fill(x, y + h - infoh, w, 2.0f, SHELL_RULE);
 	std::string const name = Shell_From_Ansi(Session.Options.ScenarioDescription);
 	if (name.empty()) {
 		canvas.Text(x + 32.0f, y + h - infoh + 34.0f, "WAITING FOR THE HOST'S MAP", SHELL_FONT_DISPLAY, 28.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.06f);
@@ -565,6 +562,7 @@ void LobbyScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float y, 
 		if (selected || hover) {
 			canvas.Fill(x + 12.0f, ry, w - 48.0f, rowh - 4.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
 		}
+		if (row + 1 < MapRows && MapScroll + row + 1 < count) Shell_Row_Rule(canvas, x + 24.0f, ry + rowh - 3.0f, w - 72.0f);
 		std::string name = Fit(canvas, Shell_From_Ansi(Session.Scenarios[index]->Description()).c_str(), SHELL_FONT_BODY, 26.0f, w - 100.0f);
 		canvas.Text(x + 32.0f, ry + 12.0f, name.c_str(), SHELL_FONT_BODY, 26.0f, selected ? SHELL_BLACK : SHELL_WHITE);
 		Hit(x + 12.0f, ry, w - 48.0f, rowh - 4.0f, LH_MAP, index);
@@ -614,7 +612,7 @@ void LobbyScreenClass::Render_Players(ShellCanvasClass & canvas, float x, float 
 			if (host && !is_host && !is_me) {
 				Button(canvas, cx + w - 200.0f, cy + 10.0f, 160.0f, 52.0f, "KICK", LH_KICK, index, false);
 			}
-			canvas.Fill(cx + 24.0f, cy + rowh - 2.0f, w - 48.0f, 2.0f, 0x15181C);
+			if (index + 1 < count) Shell_Row_Rule(canvas, cx + 24.0f, cy + rowh - 2.0f, w - 48.0f);
 			continue;
 		}
 
@@ -631,7 +629,7 @@ void LobbyScreenClass::Render_Players(ShellCanvasClass & canvas, float x, float 
 		}
 		std::string const tip = Shell_From_Ansi(player->Name) + " " SHELL_DOT " " + House_Name(house) + " " SHELL_DOT " " + Player_Color_Name(color);
 		Tip(cx + 16.0f, cy, colw - 32.0f - kickw, rowh, tip.c_str());
-		canvas.Fill(cx + 16.0f, cy + rowh - 2.0f, colw - 32.0f, 2.0f, 0x15181C);
+		if (index % per + 1 < per && index + 1 < count) Shell_Row_Rule(canvas, cx + 16.0f, cy + rowh - 2.0f, colw - 32.0f);
 	}
 }
 
@@ -697,6 +695,7 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 			Slider(canvas, x + 260.0f, top + 22.0f, w - 260.0f - 200.0f, fraction, LH_SLIDER, index, Net2_Shell_Enabled(rule.Control) && !Net2_Shell_Game_Started());
 		}
 		canvas.Text(x + w - 32.0f, top + 6.0f, value, SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+		Shell_Row_Rule(canvas, x + 32.0f, top + 53.0f, w - 64.0f);
 		top += 64.0f;
 	}
 
@@ -784,6 +783,7 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 				case IDC_SUPPORT_POWERS: on = Session.Options.SupportPowers; break;
 				case IDC_MULTIPLE_QUEUES: on = Session.Options.MultipleQueues; break;
 				case IDC_FRIENDLY_FIRE: on = Session.Options.FriendlyFire; break;
+				case IDC_SHARED_CREDITS: on = Session.Options.SharedCredits; break;
 			}
 		}
 		if (top + 44.0f > y + h) break;

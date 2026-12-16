@@ -480,6 +480,7 @@ struct GameOptionsType {
 	bool		SupportPowers;		/// Support powers (superweapons and the like) may be built and fired.
 	bool		MultipleQueues;		// A human house gets a build queue per production building (RuleGate::Build_Queues).
 	bool		FriendlyFire;		// Damage from the victim's own house or an ally lands (the original game); off turns it away (FriendlyFire::Spares). Only a multiplayer or skirmish match offers it.
+	bool		SharedCredits;		// Mutual allies spend from one pool of credits (teamfunds.h). Only a multiplayer or skirmish match offers it.
 	bool		ShrinkingZone;		// Sole Survivor: the safe zone shrinks and what stays outside is destroyed (ZoneMode); the lobby row "Shrinking zone".
 	bool		MCVRedeploy;		/// A construction yard can be sold back into an MCV.
 	bool		CoachMode;			// A defeated player keeps allied vision and private chat, and gets no map reveal.

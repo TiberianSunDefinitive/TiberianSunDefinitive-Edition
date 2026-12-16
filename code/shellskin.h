@@ -80,6 +80,10 @@ int const ENTRIES = 15;
 int const FOCUS_TINT_ALPHA = 41;
 float const FOCUS_BAR = 6.0f;
 
+// The rule grey's strength as a control's ground at rest, and under the pointer or as the ground of an open list or tip.
+int const QUIET_REST = 110;
+int const QUIET_HOVER = 230;
+
 // The scheme's accent: GDI's green, the Nod scheme's strong orange.
 inline unsigned Focus_Accent(SchemeType const & s) {return(s.Hot != 0 ? s.Hot : s.Green);}
 
@@ -112,11 +116,24 @@ inline double Contrast(unsigned a, unsigned b)
 	return(la > lb ? (la + 0.05) / (lb + 0.05) : (lb + 0.05) / (la + 0.05));
 }
 
+// ink moved toward white only as far as it takes to read on ground (4.5:1); a colour that already reads stays.
+inline unsigned Lighten(unsigned ink, unsigned ground)
+{
+	unsigned out = ink;
+	for (int alpha = 15; Contrast(out, ground) < 4.5 && alpha <= 255; alpha += 15) {
+		out = Blend(ink, 0xFFFFFF, alpha);
+	}
+	return(out);
+}
+
 // The focused item's ground as seen over backdrop: the row ground at its alpha, then the accent tint.
 inline unsigned Focus_Ground(SchemeType const & s, unsigned backdrop)
 {
 	return(Blend(Blend(backdrop, s.RowBg, s.RowBgAlpha), Focus_Accent(s), FOCUS_TINT_ALPHA));
 }
+
+// The ground of an open list or tip.
+inline unsigned List_Ground(SchemeType const & s) {return(Blend(s.Popup, s.Rule, QUIET_HOVER));}
 
 struct SkinType {
 	EntryType Entries[ENTRIES];

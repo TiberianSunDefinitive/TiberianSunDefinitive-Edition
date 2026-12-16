@@ -26,6 +26,7 @@ namespace Look {
 	static constexpr float STAGGER_S = 0.20f;		// Between a segment and the next one a cell further from the hut.
 	static constexpr float MAX_DELAY_S = 6.0f;		// The far segments of a very long span appear together after this.
 	static constexpr int MAX_CELLS = 8192;			// Records kept at once.
+	static constexpr float WRECK_CLEAR_S = 1.6f;	// The wreck under a narrow elevated bridge sinks away in this time once its segment stands.
 }
 
 // Seconds before a segment `distance` cells from the hut appears, the restored segment nearest the hut being `first` cells from it.
