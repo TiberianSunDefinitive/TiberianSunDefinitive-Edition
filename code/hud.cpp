@@ -2668,6 +2668,12 @@ void Draw_Clock_Glyph(float cx, float cy, int kind, unsigned ground, unsigned rg
 }
 
 
+char const * Wind_Label(int direction)
+{
+	static constexpr char const * names[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+	return names[direction];
+}
+
 /// <summary>
 /// The weather word for the clock piece in upper case; an environment event by its own name.
 /// </summary>
@@ -2690,7 +2696,7 @@ void Weather_Label(char * text, int size, int word, int event)
 /// its icon just before it (queue/w2/hudrefresh-2530-r3.md H8): wxicon, -1 for none; it keeps its size and room.
 /// </summary>
 /// <returns>bool; Does the weather word scroll (then the piece is repainted on a short clock)?</returns>
-bool Paint_Clock(HudPieceStruct & piece, char const * match, char const * world, int sky, char const * weather, char const * local, int moon, int wxicon)
+bool Paint_Clock(HudPieceStruct & piece, char const * match, char const * world, int sky, char const * weather, char const * local, int moon, int wxicon, int wind)
 {
 	Begin_Piece(piece, SHELL_PANEL);
 	float const pad = 14.0f;
@@ -2714,10 +2720,24 @@ bool Paint_Clock(HudPieceStruct & piece, char const * match, char const * world,
 	bool const two = has_world || has_word;
 
 	// The match timer, with the stopwatch; alone it sits in the middle of the head.
-	float const msize = Fit_Number(*_Canvas, match, SHELL_FONT_MONO, 22.0f, 16.0f, room);
+	float const msize = Fit_Number(*_Canvas, match, SHELL_FONT_MONO, 22.0f, 16.0f, room - (has_word ? 26.0f : 0.0f));
 	float const y1 = two ? piece.Y + 5.0f : piece.Y + (piece.H - msize * 1.2f) * 0.5f;
 	Draw_Clock_Glyph(glyphx, y1 + msize * 0.62f, 0, SHELL_PANEL, SHELL_SOFT);
 	Number(*_Canvas, textx, y1, match, SHELL_FONT_MONO, msize, SHELL_WHITE, SHELL_ALIGN_LEFT);
+	if (has_word) {
+		float const cx = split - 22.0f;
+		float const cy = piece.Y + 17.0f;
+		float const angle = wind * 0.78539816f;
+		float const dx = sinf(angle);
+		float const dy = -cosf(angle);
+		_Canvas->Ellipse_Outline(cx, cy, 11.0f, 11.0f, 1.5f, SHELL_MUTED);
+		float const tipx = cx + dx * 7.5f;
+		float const tipy = cy + dy * 7.5f;
+		_Canvas->Line(cx - dx * 7.0f, cy - dy * 7.0f, tipx, tipy, 2.5f, SHELL_AMBER);
+		for (float side : {-5.0f, 5.0f}) {
+			_Canvas->Line(tipx, tipy, cx + dx - dy * side, cy + dy + dx * side, 2.5f, SHELL_AMBER);
+		}
+	}
 	if (!two) {
 		End_Piece(piece);
 		return(false);
@@ -8641,6 +8661,9 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 				// The weather is the game clock's: its forecast is told here.
 				WeatherWord::Readout sky;
 				if (IonStormClass::Weather_Readout(sky) && sky.Now != WeatherWord::WORD_NONE) {
+					stats += (stats.empty() ? "" : "  -  ");
+					stats += "WIND TO ";
+					stats += Wind_Label(IonStormClass::Sim_Wind_Direction());
 					if (sky.Next != WeatherWord::WORD_NONE) {
 						char eta[32];
 						WeatherWord::Format_Eta(eta, sizeof(eta), sky.NextSeconds);
@@ -13872,6 +13895,8 @@ void Hud_Draw(bool complete, bool listchanged)
 	key = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)gameseconds), local.wHour), local.wMinute);
 	key = Hash_Add(Hash_Add(key, (unsigned)(daymins + 1)), _ClockScrolls ? (unsigned)(now / 100u) : 0u);
 	key = Hash_Add(Hash_Add(key, (unsigned)sky.Now * 256u + (unsigned)sky.Event), (unsigned)(moon + 1));
+	int const direction = IonStormClass::Sim_Wind_Direction();
+	key = Hash_Add(key, direction);
 	if (!_Pieces[PIECE_CLOCK].IsValid || key != _Pieces[PIECE_CLOCK].Key) {
 		_Pieces[PIECE_CLOCK].Key = key;
 		char match[32];
@@ -13886,7 +13911,7 @@ void Hud_Draw(bool complete, bool listchanged)
 		sprintf(clock, "%02d:%02d", local.wHour, local.wMinute);
 		char weather[40];
 		Weather_Label(weather, sizeof(weather), sky.Now, sky.Event);
-		_ClockScrolls = Paint_Clock(_Pieces[PIECE_CLOCK], match, world, glyph, weather, clock, moon, HudHead::Weather_Icon(sky.Now));
+		_ClockScrolls = Paint_Clock(_Pieces[PIECE_CLOCK], match, world, glyph, weather, clock, moon, HudHead::Weather_Icon(sky.Now), direction);
 	}
 
 	if (spectate == 0) {

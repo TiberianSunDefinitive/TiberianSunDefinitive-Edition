@@ -150,7 +150,8 @@ class IonStormClass
 		static void Render_Surface_State(float & wet, float & rain, float & snow, float & dust);	// Render-only: surfaces' wetness, falling rain, snow dusting, dust film 0..1.
 		static float Render_Dust_Level(void);					// Render-only: GPU dust storm haze 0 .. 1.
 		static bool Render_Is_Blizzard(void);					// Render-only: the storm channel draws as a blizzard (snow theater).
-		static void Render_Wind(float & east, float & north);	// Render-only: unit wind (map axes) all cosmetic drift follows; west -> east by default.
+		static int Sim_Wind_Direction();	// Nearest map facing the wind blows toward.
+		static void Render_Wind(float & east, float & north);
 		static int Render_Env(void);							// Render-only: the environment (atmosphere.h Atmosphere::Env).
 		static float Render_Wind_Storm(void);					// Render-only: light wind storm 0..1 with its gusts (a pure function of Frame, weather seed and [Weather] WindStorms); 0 most of the time.
 		static void Bench_Set_Atmosphere(char const * env, char const * kind, int level, int hour, int mode);	// Bench only (viewdiag.cpp): force environment, pinned event, level 0..100, hour and atmosphere mode.

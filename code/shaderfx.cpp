@@ -12879,7 +12879,10 @@ bool ShaderFX::Particle_Cloud(ParticleClass const & particle)
 			// A chain of gas stages (formation, cloud, dissipation) is one cloud: only the first stage thickens
 			// in and only the last thins out and erodes.
 			bool const last = particle.Class->NextParticle == PARTICLE_NONE;
-			fade = Gas_Follows_Another(particle.Class) ? 1.0f : std::min(1.0f, age / LT::GAS_HD_FADE_IN);
+			// RemainingEC can start above MaxEC and stay there for the entire formation animation.
+			float const stage = static_cast<float>(particle.StateAI) / std::max(1, static_cast<int>(particle.Class->EndStateAI));
+			float const growth = particle.Class->DeleteOnStateLimit ? std::max(age, stage) : age;
+			fade = active || Gas_Follows_Another(particle.Class) ? 1.0f : std::min(1.0f, growth / LT::GAS_HD_FADE_IN);
 			if (last) {
 				fade *= std::min(1.0f, left / 0.35f);
 				erosion = std::clamp(1.0f - left / LT::GAS_HD_THIN, 0.0f, 1.0f);
@@ -12895,7 +12898,7 @@ bool ShaderFX::Particle_Cloud(ParticleClass const & particle)
 		s.R = r;
 		s.G = g;
 		s.B = b;
-		s.A = LT::GAS_A * fade * (behaves == BEHAVIOR_WEAKGAS ? 0.7f : 1.0f);
+		s.A = LT::GAS_A * fade * (behaves == BEHAVIOR_WEAKGAS ? 0.7f : (hd ? 1.5f : 1.0f));
 		Soil_Light(s);
 		float const sun[3] = { s.P[0], s.P[1], s.P[3] };
 		if (hd) {

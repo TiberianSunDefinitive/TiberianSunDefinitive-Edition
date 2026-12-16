@@ -79,6 +79,9 @@
 #include "paveplan.h"
 #include "ramp.hh"
 #include "vein.h"
+#include "particle.h"
+#include "partsys.h"
+#include "ptype.h"
 #include "astar.h"
 #include "isotype.h"
 #include "moveprev.h"
@@ -513,6 +516,8 @@ int _ArmedFrame = -1;
 int _ShotLag = 6;
 int _DrawEvery = 1;
 int _VeinholeKill = 0;
+int _VeinholeWake = 0;
+bool _WeatherTrace = false;
 // Bench only: VeinCensus=<N> logs every veinhole's growth records and vein cells every N frames; VeinDump=<N> logs
 // the cells round each veinhole every N frames.
 int _VeinCensus = 0;
@@ -1072,6 +1077,8 @@ void Viewdiag_Configure(INIClass const & ini)
 	_EdgeOverscroll = std::clamp(ini.Get_Int("Benchmark", "EdgeOverscroll", 0), 0, 512);
 	_ShotLag = std::clamp(ini.Get_Int("Benchmark", "ShotLag", 6), 1, 6);
 	_DrawEvery = std::clamp(ini.Get_Int("Benchmark", "DrawEvery", 1), 1, 4);
+	_WeatherTrace = ini.Get_Bool("Benchmark", "WeatherTrace", false);
+	_VeinholeWake = ini.Get_Int("Benchmark", "VeinholeWake", 0);
 	_VeinholeKill = ini.Get_Int("Benchmark", "VeinholeKill", 0);
 	_VeinCensus = std::max(0, ini.Get_Int("Benchmark", "VeinCensus", 0));
 	_VeinDump = ini.Get_Int("Benchmark", "VeinDump", 0);
@@ -2417,6 +2424,31 @@ void Viewdiag_Tick(void)
 					}
 					DebugString("[VEINDUMP] %d %d%s\n", i, dy, line);
 				}
+			}
+		}
+	}
+	if (_WeatherTrace) {
+		DebugString("[WXTRACE] frame=%d wind=%d type=%d precip=%d rain=%d dust=%d ion=%d storm=%d light=%d\n",
+			(int)Frame, IonStormClass::Sim_Wind_Direction(), (int)IonStormClass::Get_Weather(),
+			IonStormClass::Weather_Precip_Level(), IonStormClass::Sim_Rain_Level(), IonStormClass::Sim_Dust_Level(),
+			IonStormClass::Weather_Ion_Level(), IonStormClass::Weather_Storm_Level(), IonStormClass::Weather_Daylight());
+		if (GasSystem != nullptr) {
+			auto const & clouds = GasSystem->Particles();
+			for (int i = 0; i < clouds.Count(); ++i) {
+				auto const & p = *clouds[i];
+				if (p.Class->BehavesLike != BEHAVIOR_GAS) continue;
+				DebugString("[GASTRACE] frame=%d id=%d pos=%d,%d,%d drift=%d,%d effect=%d damage=%d\n",
+					(int)Frame, (int)p.Fetch_ID(), p.PositionCoord.X, p.PositionCoord.Y, p.PositionCoord.Z,
+					p.GasDrift.X, p.GasDrift.Y, p.Class->WindEffect, p.Class->Damage);
+			}
+		}
+	}
+	if (_VeinholeWake > 0 && Frame == _VeinholeWake) {
+		for (int i = 0; i < VeinholeMonsterClass::VeinholeMonsters.Count(); ++i) {
+			VeinholeMonsterClass * m = VeinholeMonsterClass::VeinholeMonsters[i];
+			if (m && !m->IsDead && m->Strength > 1) {
+				int damage = 1;
+				m->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false);
 			}
 		}
 	}
