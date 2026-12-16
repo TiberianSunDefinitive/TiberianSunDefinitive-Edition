@@ -394,12 +394,13 @@ test('A campaign spawn writes the game its own state and nothing more', () => {
 		'Session.CampaignCDifficulty = (DiffType)SpawnConfig.CampaignCDifficulty;',
 		'Scen->Campaign = (CampaignType)SpawnConfig.CampaignID;',
 		'new (&Environment) EnvironmentClass;',
-		'Environment.Globals[index] = SpawnConfig.GlobalFlags[index];',
+		'Environment.Globals[index] = SpawnConfig.GlobalFlags[index] ? 1 : 0;',
 	], 'a campaign launch lands in the game’s own state');
 
 	assertOrdered(functionBody(source('code/init.cpp'), 'bool Select_Game(bool )'), [
 		'Spawner_Is_Active() ? Scen->Campaign : CAMPAIGN_NONE',
-		'Scen->Set_Global_To(index, Environment.Globals[index]);',
+		'if (Spawner_Is_Active() && Session.Type == GAME_NORMAL)',
+		'Scen->Set_Global_Number(index, Environment.Globals[index]);',
 	], 'a spawned mission is named by the file and starts with the flags it carried');
 });
 
