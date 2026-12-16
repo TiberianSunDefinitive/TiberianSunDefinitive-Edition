@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "ion.h"
+#include "weatherwind.h"
 
 #include "accessoptions.h"
 #include "atmosphere.h"
@@ -287,26 +288,8 @@ static int _TintAppliedG = 0;
 static int _TintAppliedB = 0;
 
 
-static inline unsigned Weather_Hash(unsigned a, unsigned b, unsigned c)
-{
-	unsigned h = a * 0x9E3779B1u;
-	h ^= (b + 0x7F4A7C15u) * 0x85EBCA77u;
-	h ^= (c + 0x165667B1u) * 0xC2B2AE3Du;
-	h ^= h >> 15;
-	h *= 0x2C1B3C6Du;
-	h ^= h >> 12;
-	h *= 0x297A2D39u;
-	h ^= h >> 15;
-	return h;
-}
-
-
-/// Integer smoothstep, 0..1024 in and out.
-static inline int Weather_Smooth(int x)
-{
-	x = std::clamp(x, 0, 1024);
-	return static_cast<int>((static_cast<long long>(x) * x * (3072 - 2 * x)) >> 20);
-}
+using WeatherWind::Weather_Hash;
+using WeatherWind::Weather_Smooth;
 
 
 /// Round to the nearest multiple of three (keeps tint relights coarse).
@@ -3887,24 +3870,23 @@ float IonStormClass::Render_Dust_Level(void)
 }
 
 
-/// <summary>
-/// Render-only: the one wind every cosmetic drift follows (cloud shadows, dust banks, combat
-/// smoke; the rain slant already leans down-right, i.e. east). A unit vector in map axes
-/// (east, north) the wind blows toward. The prevailing wind runs along the map's east-west axis,
-/// from the west toward the east (screen up-left -> down-right). A scenario's [General]
-/// WindDirection, which also steers the simulation's smoke and gas particles (particle.cpp),
-/// wins when set, so the cosmetic drift never contradicts the sim's. Nothing here feeds back.
-/// </summary>
+static int Wind_Heading()
+{
+	int const base = Rule ? static_cast<int>(Rule->WindDirection) : -1;
+	bool const active = Scen && !ScenarioInit && !Scen->IsReadingScenario && Weather_Active();
+	return WeatherWind::Heading(base, active ? Weather_Seed() : 0, active ? Frame : 0, 90 * TICKS_PER_SECOND);
+}
+
+int IonStormClass::Sim_Wind_Direction()
+{
+	return WeatherWind::Facing(Wind_Heading());
+}
+
 void IonStormClass::Render_Wind(float & east, float & north)
 {
-	static const float dir_east[8]  = { 0.0f,  0.70710678f, 1.0f,  0.70710678f,  0.0f, -0.70710678f, -1.0f, -0.70710678f };
-	static const float dir_north[8] = { 1.0f,  0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f,  0.0f,  0.70710678f };
-	int dir = (Rule != NULL) ? static_cast<int>(Rule->WindDirection) : -1;
-	if (dir < 0 || dir > 7) {
-		dir = 2;	// FACING_E: blowing from the west toward the east.
-	}
-	east = dir_east[dir];
-	north = dir_north[dir];
+	float const angle = static_cast<float>(Wind_Heading()) * (6.28318530718f / 8192.0f);
+	east = std::sin(angle);
+	north = std::cos(angle);
 }
 
 

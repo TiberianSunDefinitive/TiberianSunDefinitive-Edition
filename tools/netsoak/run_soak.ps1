@@ -9,6 +9,7 @@
   Optional parts:
     -Loss/-Delay/-Jitter/-Reorder/-Blackout/-Cut  put tools\netsoak\relay.py between the copies
     -InjectEvery N                            each copy gives an order about every N frames ([Soak] in SPAWN.INI)
+    -WeatherTrace -VeinholeWake N            record weather and check existing gas across a wind shift (Seismic, N=530)
     -UnitCount N                              starting units per house (default 0)
     -FriendlyFire no                          writes FriendlyFire=no into every copy's SPAWN.INI (the lobby option off)
     -Allies '0-1;0-3'                         allies the seats of the pairs (seat numbers from 0: humans first, then the computers)
@@ -66,6 +67,8 @@ param(
     [int]$WindowWidth = 960,    # the copies' window size
     [int]$WindowHeight = 540,
     [string]$SettingsExtra = '',  # extra SPAWN.INI [Settings] lines: "UIGameMode=SoleSurvivor,Crates=yes"
+    [switch]$WeatherTrace,
+    [int]$VeinholeWake = 0,
     [switch]$DryRun
 )
 
@@ -191,6 +194,8 @@ for ($i = 0; $i -lt $Instances; $i++) {
         for ($k = 0; $k -lt $allied[$seat].Count; $k++) { $text += "`r`n$($ordinals[$k])=$($allied[$seat][$k])" }
     }
     $text += "`r`n[Benchmark]`r`nBenchmarkFrames=$Frames`r`nFrameChecksum=yes`r`nBackground=$(if ($AudioMode -eq 'key') { 'yes' } else { 'no' })`r`n"
+    if ($WeatherTrace) { $text += "WeatherTrace=yes`r`n" }
+    if ($VeinholeWake -gt 0) { $text += "VeinholeWake=$VeinholeWake`r`n" }
     $text += "[Soak]`r`nInjectEvery=$InjectEvery`r`nInjectSeed=$($Seed + $i)`r`n"
     if ($InjectFriendlyFire) { $text += "InjectFriendlyFire=yes`r`n" }
     Set-Content -Path (Join-Path $userDir 'SPAWN.INI') -Value $text -Encoding ASCII
@@ -288,6 +293,10 @@ if ($logs.Count -lt 2) { Write-Warning "[$Label] fewer than two logs; nothing to
 Write-Host "[$Label] comparing frame checksums"
 & py -I (Join-Path $ToolDir 'compare_fcrc.py') @logs
 $compareExit = $LASTEXITCODE
+if ($compareExit -eq 0 -and $WeatherTrace -and $VeinholeWake -gt 0) {
+    & py -I (Join-Path $ToolDir 'compare_weather.py') --frames $Frames @logs
+    $compareExit = $LASTEXITCODE
+}
 
 # Packet bundling, from the copies' own NETBUNDLE lines (the last one of each copy) and the relay's counts.
 foreach ($d in $dirs) {
@@ -315,5 +324,5 @@ if ($syncLogs.Count -ge 2) {
     Write-Host "[$Label] out-of-sync reports found; running syncdiff"
     & py -I (Join-Path $RepoDir 'tools\syncdiff\syncdiff.py') @($syncLogs.FullName)
 }
-Write-Host "[$Label] compare_fcrc exit $compareExit; results under $Run"
+Write-Host "[$Label] comparison exit $compareExit; results under $Run"
 exit $compareExit

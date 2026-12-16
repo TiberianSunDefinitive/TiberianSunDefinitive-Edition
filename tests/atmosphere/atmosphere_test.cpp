@@ -10,6 +10,7 @@
 // Atmosphere (atmosphere.h): the per-environment tables and the schedule.
 
 #include "atmosphere.h"
+#include "weatherwind.h"
 #include "atmosfeatures.h"
 #include "transientmath.h"
 
@@ -707,6 +708,27 @@ void Test_Features(void)
 
 int main()
 {
+	using WeatherWind::Heading;
+	using WeatherWind::Facing;
+	Check(Facing(Heading(-1, 0, 0, 900)) == 2 && Facing(Heading(8, 0, 0, 900)) == 2, "Invalid map wind defaults east");
+	Check(Facing(7680) == 0 && Facing(7679) == 7, "Wind rounds across north");
+	bool valid = true;
+	bool varied = false;
+	for (int base = 0; base < 8; ++base) {
+		int previous = Heading(base, 42, 0, 900);
+		valid &= Facing(previous) == base;
+		for (int frame = 1; frame <= 18000; ++frame) {
+			int const heading = Heading(base, 42, frame, 900);
+			int const delta = std::abs(heading - previous);
+			valid &= heading >= 0 && heading < 8192 && std::min(delta, 8192 - delta) <= 10;
+			varied |= heading != Heading(base, 43, frame, 900);
+			if (frame % 900 == 0) {
+				valid &= Facing(heading) != Facing(Heading(base, 42, frame - 900, 900));
+			}
+			previous = heading;
+		}
+	}
+	Check(valid && varied, "Seeded wind turns smoothly and changes facing each period");
 	Test_Features();
 	Test_Tables();
 	Test_Distinct();

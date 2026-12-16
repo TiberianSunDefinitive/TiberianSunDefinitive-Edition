@@ -970,7 +970,8 @@ enum VisualPuffKind : uint8_t {
 	VPUFF_EXHAUST = 1,
 	VPUFF_ROTOR_RING = 2,
 	VPUFF_WATER_RIPPLE = 3,
-	VPUFF_CLOD = 4			// A clod of earth: falls under gravity, drawn small and dark like dust.
+	VPUFF_CLOD = 4,			// A clod of earth: falls under gravity, drawn small and dark like dust.
+	VPUFF_MUZZLE = 5
 };
 
 struct VisualPuffEntry {
@@ -1722,6 +1723,8 @@ void GroundMarkSystem::Update(void)
 		return;
 	}
 	_LastGroundMarkUpdateFrame = Frame;
+	float east, north;
+	IonStormClass::Render_Wind(east, north);
 
 	for (int i = 0; i < MAX_MARKS; i++) {
 		GroundMarkEntry & m = Marks[i];
@@ -1739,6 +1742,11 @@ void GroundMarkSystem::Update(void)
 		if (p.RemainingFrames <= 0) {
 			p.Active = false;
 			continue;
+		}
+		if (p.Kind == VPUFF_EXHAUST) {
+			float const drift = 2.4f * std::min(1.0f, (p.InitialLifetime - p.RemainingFrames) / 8.0f);
+			p.X += drift * east;
+			p.Y -= drift * north;
 		}
 		p.X += p.VelX;
 		p.Y += p.VelY;
@@ -2012,7 +2020,7 @@ void GroundMarkSystem::Render_Particles(Rect const & cliprect)
 		int idx = (_VisualPuffHead + step) % MAX_VISUAL_PUFFS;
 		VisualPuffEntry const & p = _VisualPuffs[idx];
 		if (!p.Active || p.RemainingFrames <= 0 || p.InitialLifetime <= 0) continue;
-		if (p.Kind != VPUFF_DUST && p.Kind != VPUFF_EXHAUST && p.Kind != VPUFF_CLOD) continue;
+		if (p.Kind != VPUFF_DUST && p.Kind != VPUFF_EXHAUST && p.Kind != VPUFF_MUZZLE && p.Kind != VPUFF_CLOD) continue;
 
 		Coord c(static_cast<int>(p.X), static_cast<int>(p.Y), static_cast<int>(p.Z));
 		if (!Vfx_Is_Cell_Actively_Visible(c.As_Cell())) continue;
@@ -2375,13 +2383,13 @@ void Spawn_Vehicle_Exhaust(TechnoClass * vehicle, Coord const & coord, Dir256 fa
 		p.VelY = static_cast<float>(-std::sin(rear_rad)) * (accelerating_or_turning ? 1.1f : 0.6f) + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.14f;
 		p.VelZ = (accelerating_or_turning ? 2.2f : 1.5f) + static_cast<float>(Vfx_Visual_Random(6)) * 0.12f;
 		p.StartRadius = heavy ? 2.0f : 1.5f;
-		p.EndRadius = heavy ? (accelerating_or_turning ? 7.5f : 5.8f) : 4.5f;
+		p.EndRadius = heavy ? (accelerating_or_turning ? 9.0f : 7.0f) : 5.0f;
 
 		int soot = (heavy ? (accelerating_or_turning ? 36 : 52) : 74) + Vfx_Visual_Random(14);
 		p.R = static_cast<uint8_t>(soot);
 		p.G = static_cast<uint8_t>(soot + 2);
 		p.B = static_cast<uint8_t>(soot + 5);
-		p.MaxAlpha = static_cast<uint8_t>(heavy ? (accelerating_or_turning ? 118 : 82) : 56);
+		p.MaxAlpha = static_cast<uint8_t>(heavy ? (accelerating_or_turning ? 146 : 106) : 68);
 
 		int16_t life = static_cast<int16_t>((heavy ? 34 : 22) + Vfx_Visual_Random(10));
 		p.InitialLifetime = life;
@@ -2522,7 +2530,7 @@ void Spawn_Muzzle_Particulates(Coord const & coord, Dir256 facing, bool heavy)
 			p.RemainingFrames = life;
 		}
 
-		p.Kind = VPUFF_EXHAUST;
+		p.Kind = VPUFF_MUZZLE;
 		p.Active = true;
 		Vfx_Push_Puff(p);
 	}

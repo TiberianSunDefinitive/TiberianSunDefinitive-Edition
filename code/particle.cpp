@@ -11,6 +11,7 @@
 #include "always.h"
 
 #include "particle.h"
+#include "ion.h"
 
 #include "_alpha.h"
 #include "_convert.h"
@@ -775,8 +776,9 @@ void ParticleClass::Smoke_Motion_AI(void)
 {
 	Coord coord = Get_Coord();
 
-	if (Class->WindEffect > 0 && (Frame % (10 / Class->WindEffect)) == 0) {
-		coord += Coord(SmokeWindX[Rule->WindDirection], SmokeWindY[Rule->WindDirection]);
+	if (Class->WindEffect > 0 && (Frame % std::max(1, 10 / Class->WindEffect)) == 0) {
+		int const direction = IonStormClass::Sim_Wind_Direction();
+		coord += Coord(SmokeWindX[direction], SmokeWindY[direction]);
 	}
 
 	if ((unsigned)Frame % 2 != 0) {
@@ -817,13 +819,19 @@ void ParticleClass::Gas_Motion_AI(void)
 	int wind_effect = Class->WindEffect;
 
 	Point2D wind;
-	wind.X = GasWindX[Rule->WindDirection] * wind_effect;
-	wind.Y = GasWindY[Rule->WindDirection] * wind_effect;
+	int const direction = IonStormClass::Sim_Wind_Direction();
+	wind.X = GasWindX[direction] * wind_effect;
+	wind.Y = GasWindY[direction] * wind_effect;
 
 	coord.X += wind.X;
 	coord.Y += wind.Y;
 	coord.Z += (int)Speed;
 	coord += GasDrift;
+	if (!Map.In_Radar(coord.As_Cell())) {
+		IsToDie = true;
+		return;
+	}
+	coord.Z = std::max(coord.Z, Map.Get_Height_GL(coord) + 5);
 
 	if (Map[previous_coord].IsUnderBridge) {
 		int height = Map.Get_Height_GL(previous_coord) + BRIDGE_LEPTON_HEIGHT;
@@ -876,16 +884,14 @@ void ParticleClass::Motion_AI(void)
 {
 	switch (Class->BehavesLike)
 	{
-		case PSYS_BEHAVIOR_GAS:
+		case BEHAVIOR_GAS:
 			Gas_Motion_AI();
 			break;
-		case PSYS_BEHAVIOR_SMOKE:
+		case BEHAVIOR_SMOKE:
+		case BEHAVIOR_WEAKGAS:
 			Smoke_Motion_AI();
 			break;
-		case PSYS_BEHAVIOR_WEAKGAS:
-			Smoke_Motion_AI();
-			break;
-		case PSYS_BEHAVIOR_FIRE:
+		case BEHAVIOR_FIRE:
 			Fire_Motion_AI();
 			break;
 		default:
