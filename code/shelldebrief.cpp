@@ -313,7 +313,7 @@ void DebriefScreenClass::Calculate(void)
 	total += remain;
 	Preserved = total > 0 ? (float)remain / total : 0.0f;
 
-	Credits = PlayerPtr->Available_Money();
+	Credits = PlayerPtr->Own_Money();
 	Initial = PlayerPtr->Control.InitialCredits;
 	Harvested = (long)PlayerPtr->HarvestedCredits;
 	Spent = (long)PlayerPtr->CreditsSpent;
@@ -569,7 +569,6 @@ void DebriefScreenClass::Render_Banner(ShellCanvasClass & canvas, float x, float
 	unsigned ink = Won ? SHELL_BLACK : SHELL_WHITE;
 	canvas.Fill(x, y, w, h, block);
 	if (!Won) {
-		canvas.Frame(x, y, w, h, 2.0f, SHELL_RULE);
 		canvas.Fill(x, y, 12.0f, h, SHELL_RED);
 	}
 
@@ -653,7 +652,7 @@ void DebriefScreenClass::Render_Economy(ShellCanvasClass & canvas, float x, floa
 	float ly = ty + 214.0f;
 	float rowh = (y + h - 20.0f - ly) / 3.0f;
 	for (auto const & line : lines) {
-		canvas.Fill(x + 40.0f, ly, w - 80.0f, 2.0f, 0x15181C);
+		Shell_Row_Rule(canvas, x + 40.0f, ly, w - 80.0f);
 		canvas.Text(x + 40.0f, ly + rowh / 2.0f - 12.0f, line.Label, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 		Digits(canvas, x + w - 40.0f, ly + rowh / 2.0f - 18.0f, Number((long)(line.Value * grow)).c_str(), SHELL_FONT_MONO, 32.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 		ly += rowh;
@@ -679,7 +678,6 @@ void DebriefScreenClass::Render_Forces(ShellCanvasClass & canvas, float x, float
 	canvas.Text(x + col + mid / 2.0f, ty + 26.0f, "VS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.2f);
 	canvas.Fill(rx + 32.0f, ty + 24.0f, 12.0f, 28.0f, theme.Hostile);
 	canvas.Text(rx + 32.0f + 36.0f, ty + 22.0f, theme.Enemy, SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
-	canvas.Fill(x, ty + headh, w, 2.0f, SHELL_RULE);
 
 	if (Rows.empty()) return;
 	float ry = ty + headh + 2.0f;
@@ -704,7 +702,7 @@ void DebriefScreenClass::Render_Forces(ShellCanvasClass & canvas, float x, float
 
 		ry += rowh;
 		if (index + 1 < Rows.size()) {
-			canvas.Fill(x, ry - 2.0f, w, 2.0f, 0x15181C);
+			Shell_Row_Rule(canvas, x + 32.0f, ry - 2.0f, w - 64.0f);
 		}
 	}
 }

@@ -71,6 +71,15 @@ class INIClass {
 		*/
 		int Load(FileClass & file, bool keepcomments = false);
 		int Load(Straw & file, bool keepcomments = false);
+
+		/*
+		**	A reader for the files that [$Include] and [$Inherit] name. It fills the text of
+		**	the file and returns false when the file cannot be found. Without one those sections
+		**	are reported and skipped.
+		*/
+		using IncludeReader = bool (*)(char const * name, std::string & text);
+		static void Set_Include_Reader(IncludeReader reader);
+
 		int Save(FileClass & file) const;
 		int Save(Pipe & file) const;
 		void Copy_From(INIClass const & source);
@@ -224,7 +233,10 @@ class INIClass {
 		std::unordered_map<std::string, INISection *, INIStringHash, std::equal_to<>> SectionIndex;
 
 	protected:
+		// Reads the text alone. The caller applies Resolve_File_Directives once it has finished
+		// with the database as the file itself gave it.
 		int Load(Straw & file, bool keepcomments, char const * source);
+		void Resolve_File_Directives(int depth = 0);
 
 		// The outcome of reading a numeric value: the entry is absent, it is present but does
 		// not hold the numbers asked for, or every number was read.
@@ -242,6 +254,9 @@ class INIClass {
 		INISection & Find_Or_Add_Section(std::string_view name, INICommentBlock prefix = INICommentBlock());
 		INIEntry & Store_Entry(INISection & section, std::string_view entry, std::string_view value);
 		void Remove_Entry(INISection & section, INIEntry & entry);
+		std::vector<std::string> Take_Directive_Files(char const * section);
+		void Lay_File(std::string const & name, bool is_base, int depth);
+		INIEntry * Find_Inherited_Entry(INISection const & section, char const * entry, std::vector<INISection const *> & visited) const;
 
 		// The comment lines that trailed the last section of the file, or the whole of a file
 		// that held no sections at all. Save writes them back out after everything else, so

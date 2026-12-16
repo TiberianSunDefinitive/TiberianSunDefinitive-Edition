@@ -323,6 +323,29 @@ inline ShellFocusPaletteType Holo_Focus_Palette(HoloPaletteType const & pal)
 // lists' popup fill so the page under it does not show through. Draws nothing on a flat page.
 void Shell_Modal_Backing(ShellCanvasClass & canvas, float x, float y, float w, float h);
 
+// The pages' open look (queue/w2/wave-3600.md, unbox-3608): nothing is outlined; translucent grounds hold a group
+// together, and one faint line parts the rows of a list or group.
+int const SHELL_QUIET_REST = ShellSkin::QUIET_REST;
+int const SHELL_QUIET_HOVER = ShellSkin::QUIET_HOVER;
+// The grounds: a group's or list's, and a control's on top of it.
+void Shell_Open_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h);
+void Shell_Quiet_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h, bool hover = false);
+// A text entry's ground: there at rest, with the accent bar while typed in.
+void Shell_Entry_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h, bool editing, bool hover);
+// The solid ground of a list or tip over the page, lighter than the page so that it stands off without an outline.
+void Shell_Popup_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h);
+// A player's colour as text on that ground, lightened if it is too dark to read there.
+unsigned Shell_Popup_Ink(ShellCanvasClass & canvas, unsigned color);
+// The accent bar at the left edge of a control the keyboard is on.
+void Shell_Key_Bar(ShellCanvasClass & canvas, float x, float y, float h);
+// The line between two rows of a list or group.
+void Shell_Row_Rule(ShellCanvasClass & canvas, float x, float y, float w);
+// A tab of a row of tabs: the focus mark when on, otherwise a control's ground.
+ShellFocusInkType Shell_Open_Tab(ShellCanvasClass & canvas, float x, float y, float w, float h, bool on, bool hover);
+// One cell of a list whose rows stand gap apart, as part of one column: the ground (or the focus mark) runs to the
+// middle of the gaps beside it. y and h are the row's own.
+ShellFocusInkType Shell_Open_Cell(ShellCanvasClass & canvas, float x, float y, float w, float h, float gap, bool first, bool last, bool focus, bool hover);
+
 // Can the v2 dialogs be drawn right now? Before the display and fonts are up they cannot.
 bool Shell_Dialogs_Available(void);
 
@@ -409,10 +432,26 @@ class ShellScreenClass
 
 		// Registers a hover tip over an area, during Render; an empty text registers nothing.
 		void Tip(float x, float y, float w, float h, char const * text);
+		// For a window drawn over the page: the tips of the page under it no longer show.
+		void Clear_Tips(void) {Tips.clear();}
+		std::vector<ShellTipType> const & Page_Tips(void) const {return(Tips);}
+		std::vector<ShellHitType> const & Page_Hits(void) const {return(Hits);}
+		ShellTipType const * Find_Tip(float x, float y) const;
+		// Test only: the pointer rests on a hit from the next Step on, as Shot_Click puts it there, without a click.
+		bool Shot_Point(int id, int arg);
+		// Where the tip's box of size w by h goes, inside bounds of bw by bh: beside the mouse unless a screen says otherwise.
+		virtual void Place_Tip(ShellTipType const & tip, float w, float h, float bw, float bh, float & x, float & y) const;
+		// The tip's lines as Draw_Tip wraps them, and the size of its box.
+		static std::vector<std::string> Tip_Lines(ShellCanvasClass & canvas, char const * text, float & w, float & h);
 		bool Is_Hover(int id, int arg) const {return(HoverId == id && HoverArg == arg);}
 		bool Is_Hover_Id(int id) const {return(HoverId == id);}
 
 		void Header(ShellCanvasClass & canvas, char const * title, char const * code, std::vector<ShellTileType> const & tiles);
+		// The mission selection's header (menu stage 2, readings 65, 71, 97): the side's emblem in place of the game logo,
+		// the title beside it on its middle, no EVA / CABAL tile; code (may be null) follows the title on its line.
+		void Header_Emblem(ShellCanvasClass & canvas, char const * title, bool nod, char const * code, std::vector<ShellTileType> const & tiles);
+		float Header_Tiles_X(std::vector<ShellTileType> const & tiles) const;
+		void Header_Tiles(ShellCanvasClass & canvas, std::vector<ShellTileType> const & tiles);
 		void Panel(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		float Panel_Head(ShellCanvasClass & canvas, float x, float y, float w, char const * code, char const * title, unsigned bar);
 		void Button(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * label, int id, int arg, bool primary, bool enabled = true);
@@ -498,7 +537,6 @@ class ShellScreenClass
 		bool Pump(void);
 		bool Repeats(int code) const;
 		ShellHitType const * Find_Hit(float x, float y) const;
-		ShellTipType const * Find_Tip(float x, float y) const;
 		void Draw_Tip(ShellCanvasClass & canvas);
 		void Draw_Dropdown(ShellCanvasClass & canvas);
 		void Set_Dropdown_Scroll_Fraction(float fraction);

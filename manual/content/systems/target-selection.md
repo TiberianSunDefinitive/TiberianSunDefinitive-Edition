@@ -284,10 +284,12 @@ A second, house-wide set of coefficients exists behind a flag that is meant to b
 
 Both effectiveness terms, and every range test in the gauntlet, use the weapon each side would choose against the other. Each of the two slots is scored as its warhead's `Verses` percentage against the target's armor multiplied by `1000`, doubled when the target is within that slot's range, and zeroed when the slot cannot fire at that moment — no line of fire, an illegal target, or still reloading. The higher score wins and a tie takes the primary. A target that is not an object at all is treated as armor class `none`.
 
+An object with a [`Webby=yes`](/keys/webby/) warhead in either slot skips that comparison. It uses the web only against infantry that is not allied with it, not [`IsWebImmune=yes`](/keys/iswebimmune/) and not already immobilized, and the other slot against everything else, a ground cell included.
+
 The primary slot is not always [`Primary`](/keys/primary/). An elite object substitutes its [`Elite`](/keys/elite/) weapon into that slot, and a building resolves the slot through its plugged-in upgrades before either; [the elite weapon](/systems/veterancy/#the-elite-weapon) covers both substitutions. Everything on this page that reads "primary weapon" means the weapon that slot resolves to.
 
 :::danger[A web primary with no secondary reads an empty weapon slot]
-When the primary's warhead is `Webby=yes` and the secondary slot is empty, weapon choice returns the secondary slot for every target the web weapon could otherwise fire at but cannot web — every vehicle and building, a landed aircraft, and every [`IsWebImmune=yes`](/keys/iswebimmune/) or immobilized infantry. Scoring tolerates the empty slot and falls back to `GuardRange` for the range term, but the retaliation check reads that slot's warhead without testing whether the slot is filled, so such an object fails as soon as it is damaged by anything it cannot web. Give any object with a web primary a secondary weapon.
+When the primary's warhead is `Webby=yes` and the secondary slot is empty, weapon choice returns the secondary slot for every target the web weapon could otherwise fire at but cannot web — every ground cell, vehicle and building, a landed aircraft, and every allied, [`IsWebImmune=yes`](/keys/iswebimmune/) or immobilized infantry. Scoring tolerates the empty slot and falls back to `GuardRange` for the range term, but the retaliation check reads that slot's warhead without testing whether the slot is filled, so such an object fails as soon as it is damaged by anything it cannot web. Give any object with a web primary a secondary weapon.
 :::
 
 ## Picking the winner

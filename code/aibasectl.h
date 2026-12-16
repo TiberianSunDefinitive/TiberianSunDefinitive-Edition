@@ -27,6 +27,11 @@ namespace AIBaseControl
 	/// Does Stage 9B run for this house?
 	bool Runs(HouseClass const * house);
 
+	/// Is this computer house held to the storage rule of a human house (stored Tiberium up to Capacity)? True when Runs(),
+	/// and for every computer house that defends in a Horde Defence match. Such a house also builds its own silos
+	/// (House_AI). Classic seats in a skirmish keep the original direct pay.
+	bool Bound_By_Storage(HouseClass const * house);
+
 	/// Per-frame house tick (throttled internally: engineer watch every 5 frames, base management every 15 frames).
 	void House_AI(HouseClass * house);
 

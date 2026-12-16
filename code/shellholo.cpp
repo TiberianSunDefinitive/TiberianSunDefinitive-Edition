@@ -24,6 +24,7 @@
 #include "gscreen.h"
 #include "shellmenu.h"
 #include "shellscreen.h"
+#include "shellsetup.h"
 #include "surface.h"
 #include "video.h"
 #include "bgfxbackend.h"
@@ -34,6 +35,7 @@
 #include "holotext.h"
 #include "holotour.h"
 #include "shellblend.h"
+#include "wdtchallengectl.h"
 #include "worlddom.h"
 
 #include <windows.h>
@@ -673,15 +675,12 @@ int Shell_Scheme_Side(int tourside)
 
 void Holo_Load_Territories(WDTTourType const & tour, std::vector<HoloTour::LogEntryType> const & log, HoloTerritoryType * terr)
 {
-	static char const * const keys[3] = {"NA", "EU", "AS"};
 	int owners[HoloTour::SLOTS] = {};
 	for (int x = 0; x < HoloTour::SLOTS && x < WDT_TOUR_SLOTS; x++) owners[x] = tour.Territory[x].Owner;
 	for (int x = 0; x < HOLO_TERRITORIES && x < WDT_TOUR_SLOTS; x++) {
 		WDTTourTerritoryType const & t = tour.Territory[x];
 		HoloTerritoryType & h = terr[x];
-		char tag[16];
-		snprintf(tag, sizeof(tag), "%s %02d", keys[std::clamp(x / WDT_TOUR_SLICE, 0, 2)], x % WDT_TOUR_SLICE);
-		h.Tag = tag;
+		h.Tag = WDT_Slot_Tag(x);
 		h.Name = t.Name;
 		h.Profile = t.Profile;
 		int const lean = t.Owner == HoloTour::CONTESTED ? HoloTour::Lean(x, owners, t.AdjacentCount, t.Adjacent, log) : 0;
@@ -1350,6 +1349,8 @@ void HoloShellClass::Step_Globe(double dt, HoloDome::LayoutType const & target, 
 	GlobeClip.Y = HoloAnim::Approach(GlobeClip.Y, target.Clip.Y, 6.0, dt);
 	GlobeClip.W = HoloAnim::Approach(GlobeClip.W, target.Clip.W, 6.0, dt);
 	GlobeClip.H = HoloAnim::Approach(GlobeClip.H, target.Clip.H, 6.0, dt);
+	GlobeHit = target.Hit;
+	GlobeGround = target.Ground;
 	Globe.Lon = HoloAnim::Approach_Angle(Globe.Lon, TLon, 2.6, dt);
 	Globe.Lat = HoloAnim::Approach(Globe.Lat, TLat, 2.6, dt);
 	Globe.Dome = true;
@@ -1383,7 +1384,7 @@ void HoloShellClass::Rotate(double dx, double dy)
 
 int HoloShellClass::Pick(double x, double y) const
 {
-	return(HoloDome::Pick(Globe, GlobeClip, x, y, Ids.empty() ? nullptr : Ids.data(), 4096, 2048));
+	return(HoloDome::Pick(Globe, GlobeHit, x, y, Ids.empty() ? nullptr : Ids.data(), 4096, 2048));
 }
 
 
@@ -1427,7 +1428,7 @@ void HoloShellClass::Fill_Globe(int beam)
 	f.CY = (float)(Globe.CY * 0.5);
 	f.R = (float)(Globe.R * 0.5);
 	f.Clip = {(float)(GlobeClip.X * 0.5), (float)(GlobeClip.Y * 0.5), (float)(GlobeClip.W * 0.5), (float)(GlobeClip.H * 0.5)};
-	f.Ground = {f.Clip.X - 1.0f, f.Clip.Y - 1.0f, f.Clip.W + 2.0f, f.Clip.H + 2.0f};
+	f.Ground = GlobeGround ? HoloRectType{f.Clip.X - 1.0f, f.Clip.Y - 1.0f, f.Clip.W + 2.0f, f.Clip.H + 2.0f} : HoloRectType{0.0f, 0.0f, 0.0f, 0.0f};
 	for (int i = 0; i < 9; i++) f.M[i] = (float)Globe.M[i];
 	for (int i = 0; i < 3; i++) f.Apex[i] = (float)Globe.Apex[i];
 	f.Mono = (float)MonoMix;
@@ -1508,9 +1509,13 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 	RectType const & c = GlobeClip;
 	DomeType const & d = Globe;
 
-	// The canvas is the clip grown up and right for the menu's callout, which leaves the clip.
+	// The canvas is the clip grown up and right for the menu's callout, which leaves the clip, and kept on the screen.
 	float const scale = Frame.Scale > 0.0f ? Frame.Scale : 1.0f;
-	HoloRectType area = {(float)c.X, (float)c.Y - 200.0f, (float)c.W + 440.0f, (float)c.H + 200.0f};
+	float const ax0 = std::max(0.0f, (float)c.X);
+	float const ay0 = std::max(0.0f, (float)c.Y - 200.0f);
+	float const ax1 = std::min((float)SHELL_DESIGN_WIDTH, (float)(c.X + c.W) + 440.0f);
+	float const ay1 = std::min((float)SHELL_DESIGN_HEIGHT, (float)(c.Y + c.H));
+	HoloRectType area = {ax0, ay0, std::max(0.0f, ax1 - ax0), std::max(0.0f, ay1 - ay0)};
 	int const x0 = (int)std::floor(Frame.OffX + area.X * scale);
 	int const y0 = (int)std::floor(Frame.OffY + area.Y * scale);
 	int const x1 = (int)std::ceil(Frame.OffX + (area.X + area.W) * scale);
@@ -1546,11 +1551,40 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 	// The satellites keep the preview's raw colours (decision 29); orbits and plumb lines stay tone mapped.
 	static unsigned const bar_rgb = 0x00F5C8;
 	static unsigned const sat_rgb = 0xF4F6F5;
-	double const orbit[2][3] = {{28.0, 24.0, 0.16}, {-28.0, 114.0, 0.145}};
-	for (int pi = 0; pi < 2; pi++) {
-		double const inc = orbit[pi][0] * DEG, yw = orbit[pi][1] * DEG, cy = std::cos(yw), sy = std::sin(yw);
+	if (hud.Menu) {
+		for (int ring = 0; ring < 3; ++ring) {
+			double const radius = 1.62 + 0.24 * ring;
+			unsigned const ink = Globe_Orbit_Rgb(ring, nod, orbit_rgb);
+			PointType prev = Deck_Point(d, 0, 0, radius);
+			for (int deg = 1; deg <= 360; ++deg) {
+				double const x = std::sin(deg * DEG), z = std::cos(deg * DEG);
+				auto at = [&](double r) { return Deck_Point(d, x * r, 0, z * r); };
+				PointType const p = at(radius);
+				if (prev.Visible && p.Visible) o.Line((float)prev.X, (float)prev.Y, (float)p.X, (float)p.Y, px, ink, A8(ring == 2 ? .26 : .30));
+				prev = p;
+				if (!p.Visible || !ring || deg % (ring == 1 ? 10 : 5)) continue;
+				bool const major = ring == 2 && deg % 30 == 0;
+				PointType const tick = at(radius + (ring == 1 ? .025 : major ? .0432 : .018));
+				if (tick.Visible) o.Line((float)p.X, (float)p.Y, (float)tick.X, (float)tick.Y, px, ink, A8(.32));
+				if (major) {
+					PointType const num = at(2.17);
+					char label[8];
+					std::snprintf(label, sizeof(label), "%03d", deg % 360);
+					if (num.Visible) text(num.X, num.Y + 6, label, SHELL_FONT_MONO, 17.0f, Kh(0xA8CEBA, nod), .50, SHELL_ALIGN_CENTER);
+				}
+			}
+		}
+	}
+	struct Track { double Inclination, Yaw, Rate, Radius, Start; int Count; };
+	static constexpr Track tracks[] = {
+		{28, 24, .16, 1.24, 0, 1}, {-28, 114, .145, 1.24, 0, 4},
+		{9, -32, .095, 1.66, .922, 1}, {64, 30, -.06, 2.06, 3.51, 1}
+	};
+	for (int pi = 0; pi < 4; pi++) {
+		Track const & track = tracks[pi];
+		double const inc = track.Inclination * DEG, yw = track.Yaw * DEG, cy = std::cos(yw), sy = std::sin(yw);
 		auto op = [&](double u, double w[3]) {
-			double const ox = std::cos(u) * 1.24, oy = std::sin(u) * std::sin(inc) * 1.24, oz = std::sin(u) * std::cos(inc) * 1.24;
+			double const ox = std::cos(u) * track.Radius, oy = std::sin(u) * std::sin(inc) * track.Radius, oz = std::sin(u) * std::cos(inc) * track.Radius;
 			w[0] = ox * cy + oz * sy;
 			w[1] = oy;
 			w[2] = -ox * sy + oz * cy;
@@ -1565,7 +1599,7 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 				double a[3], b[3];
 				op(i / 240.0 * 2.0 * PI, a);
 				op((i + 1) / 240.0 * 2.0 * PI, b);
-				bool draw = i % 20 != 19 && a[1] >= -0.001 && b[1] >= -0.001;
+				bool draw = (pi < 2 ? i % 20 != 19 : i % (pi == 2 ? 2 : 3) == 0) && a[1] >= -0.001 && b[1] >= -0.001;
 				PointType p, q;
 				if (draw) {
 					p = Deck_Point(d, a[0], a[1], a[2]);
@@ -1585,33 +1619,59 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 			}
 			flush();
 		}
-		static char const * const nodes[2] = {"ASC", "DSC"};
-		for (int n = 0; n < 2; n++) {
+		for (int n = 0; pi < 2 && n < 2; n++) {
 			double w[3];
 			op(n * PI, w);
 			PointType const p = Deck_Point(d, w[0], 0.002, w[2]);
 			o.Frame((float)p.X - 5.0f, (float)p.Y - 5.0f, 10.0f, 10.0f, px, Kc(0x74BC94, nod), A8(0.46));
-			char label[8];
-			std::snprintf(label, sizeof(label), "%s-%c", nodes[n], "AB"[pi]);
-			text(p.X, p.Y - 5 * px, label, SHELL_FONT_MONO, 15.0f, Kh(0x96C6AC, nod), 0.56, SHELL_ALIGN_CENTER);
 		}
-		for (int s = 0; s < 4; s++) {
+		for (int s = 0; s < track.Count; s++) {
 			double w[3];
-			op(s / 4.0 * 2.0 * PI + pi * 0.42 + t * orbit[pi][2], w);
+			op(track.Start + s * PI / 2 + t * track.Rate, w);
 			if (w[1] < 0.006) continue;
 			PointType const p = Deck_Point(d, w[0], w[1], w[2]);
 			PointType const g = Deck_Point(d, w[0], 0.001, w[2]);
-			double const al = p.Visible ? 1.0 : 0.37;
+			double const al = (p.Visible ? 1.0 : 0.37) * (hud.ContactDown && pi < 2 ? .37 : 1.0);
 			double const h = d.R * 0.035 * std::fabs(std::cos(t * 1.4 + pi * 4 + s));
 			double const r = std::max(2.5 * px, d.R * 0.015);
 			o.Line((float)p.X, (float)p.Y, (float)g.X, (float)g.Y, dev, Globe_Plumb_Rgb(nod, plumb_rgb), A8(0.34 * al));
-			if (h > 0.0) o.Line((float)(p.X - h), (float)p.Y, (float)(p.X + h), (float)p.Y, dev, Globe_Bar_Rgb(nod, bar_rgb), A8(al));
-			float const dia[8] = {(float)p.X, (float)(p.Y - r), (float)(p.X + r), (float)p.Y, (float)p.X, (float)(p.Y + r), (float)(p.X - r), (float)p.Y};
-			o.Polygon(dia, 4, Globe_Sat_Rgb(nod, sat_rgb), A8(al));
-			char label[8];
-			std::snprintf(label, sizeof(label), "SV-%c%d", "AB"[pi], s + 1);
-			text(p.X + 6 * px, p.Y + 2.5 * px, label, SHELL_FONT_MONO, 15.6f, Globe_Label_Rgb(nod, 0xE8F0F4), 0.78 * al);
+			float const x = (float)p.X, y = (float)p.Y;
+			unsigned const ink = Globe_Sat_Rgb(nod, sat_rgb);
+			char const * label;
+			if (pi == 3) {
+				o.Frame(x - 13, y - 13, 26, 26, px, ink, A8(al));
+				o.Line(x - 8, y - 8, x + 8, y + 8, px, ink, A8(al));
+				o.Line(x + 8, y - 8, x - 8, y + 8, px, ink, A8(al));
+				label = "UNIDENTIFIED OBJECT";
+			} else if (pi == 2) {
+				for (int i = 0; i < 24; ++i) {
+					double const a = i * PI / 12, b = (i + 1) * PI / 12;
+					auto dx = [](double v) { return (float)std::cos(v); };
+					auto dy = [](double v) { return (float)std::sin(v); };
+					o.Line(x + 10 * dx(a), y + 10 * dy(a), x + 10 * dx(b), y + 10 * dy(b), px, ink, A8(al));
+					if (i % 6 == 0) o.Line(x + 6 * dx(a), y + 6 * dy(a), x + 16 * dx(a), y + 16 * dy(a), px, ink, A8(al));
+				}
+				label = "KODIAK";
+			} else {
+				if (h > 0.0) o.Line((float)(p.X - h), y, (float)(p.X + h), y, dev, Globe_Bar_Rgb(nod, bar_rgb), A8(al));
+				float const dia[8] = {x, (float)(p.Y - r), (float)(p.X + r), y, x, (float)(p.Y + r), (float)(p.X - r), y};
+				o.Polygon(dia, 4, ink, A8(al));
+				if (pi == 0) label = nod ? "PHILADELPHIA" : hud.ContactDown ? "PHILADELPHIA \xC2\xB7 CONTACT DOWN" : "GDSS PHILADELPHIA";
+				else if (hud.ContactDown && s != 0) continue;
+				else label = nod ? "GDI RELAY" : hud.ContactDown ? "SATELLITES DOWN" : "COMSAT";
+			}
+			text(p.X + (pi < 2 ? 6 : 10) * px, p.Y + 2.5 * px, label, SHELL_FONT_MONO, 15.6f, Globe_Label_Rgb(nod, 0xE8F0F4), .78 * al);
 		}
+	}
+	double ion[3];
+	View_Vector(d, 0, 0, ion);
+	if (ion[1] * A[1] + ion[2] * A[2] >= 0) {
+		float const x = (float)(d.CX + 1.30 * d.R * ion[0]), y = (float)(d.CY - 1.30 * d.R * ion[1]);
+		double const al = (ion[2] < 0 && 1.69 * (1 - ion[2] * ion[2]) < 1 ? .37 : 1.0) * (hud.ContactDown ? .37 : 1.0);
+		unsigned const ink = Globe_Orbit_Rgb(0, nod, orbit_rgb);
+		o.Fill(x - 6, y - 6, 12, 12, ink, A8(al));
+		o.Frame(x - 11, y - 11, 22, 22, px, ink, A8(al));
+		text(x + 18, y + 6, nod ? "GDI ION CANNON" : "ION CANNON", SHELL_FONT_MONO, 15.6f, Globe_Label_Rgb(nod, 0xE8F0F4), .78 * al);
 	}
 
 	// City data nodes, lit as the deck sweep passes their bearing.
@@ -1658,22 +1718,23 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 	}
 
 	if (hud.Menu) {
-		// Telemetry column (Gemini lines 4035-4047), under the feed windows, and the readout block.
-		double const tx = c.X + 36 * px, ty = c.Y + 352 * px;
+		// Telemetry column (Gemini lines 4035-4047) at the card strip's left edge, and the readout block right-aligned to
+		// the page's right edge above the limb (stage 2 proposal 1.3).
+		double const tx = 736 * px, ty = 180 * px;
 		for (int r = 0; r < 17; r++) {
 			char line[12];
 			Telemetry_Line(r, t, line);
 			text(tx, ty + r * 13 * px, line, SHELL_FONT_MONO, 17.0f, Kh(0x74A88E, nod), 0.30);
 		}
-		double const rx = c.X + c.W - 232 * px, ry = c.Y + 212 * px;
+		double const rx = 1840 * px, ry = 150 * px;
 		double const deg = std::fmod(sw / DEG, 360.0);
 		char line[64];
 		std::snprintf(line, sizeof(line), "SWEEP %05.1f\xC2\xB0", deg);
-		text(rx, ry, line, SHELL_FONT_MONO, 17.0f, Kh(0xA8CEBA, nod), 0.58);
+		text(rx, ry, line, SHELL_FONT_MONO, 17.0f, Kh(0xA8CEBA, nod), 0.58, SHELL_ALIGN_RIGHT);
 		std::snprintf(line, sizeof(line), "LAT %.2f \xC2\xB7 LON %.2f", d.Lat, d.Lon);
-		text(rx, ry + 13 * px, line, SHELL_FONT_MONO, 17.0f, Kh(0x74A88E, nod), 0.5);
+		text(rx, ry + 13 * px, line, SHELL_FONT_MONO, 17.0f, Kh(0x74A88E, nod), 0.5, SHELL_ALIGN_RIGHT);
 		std::snprintf(line, sizeof(line), "TRK %02d \xC2\xB7 LINK %.1f%%", trk, 96.0 + Hash(std::floor(t)) * 3.9);
-		text(rx, ry + 26 * px, line, SHELL_FONT_MONO, 17.0f, Kh(0x74A88E, nod), 0.5);
+		text(rx, ry + 26 * px, line, SHELL_FONT_MONO, 17.0f, Kh(0x74A88E, nod), 0.5, SHELL_ALIGN_RIGHT);
 	}
 
 	// Contested reticles.
@@ -1744,18 +1805,21 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 	if (hud.Menu && hot_slot >= 0 && hot_slot == hud.Spot) {
 		HoloTerritoryType const & ter = Terr[hot_slot];
 		PointType const & p = hot_point;
-		double const lx = p.X + 70 * px, ly = p.Y - 70 * px;
-		o.Line((float)(p.X + 10 * px), (float)(p.Y - 10 * px), (float)lx, (float)ly, px, 0xECEEF0, A8(0.75));
-		o.Line((float)lx, (float)ly, (float)(lx + 22 * px), (float)ly, px, 0xECEEF0, A8(0.75));
 		std::string a = ter.Tag + " \xC2\xB7 " + ter.Profile;
 		std::string b = ter.Name;
 		for (char & ch : a) ch = (char)toupper((unsigned char)ch);
 		for (char & ch : b) ch = (char)toupper((unsigned char)ch);
 		float const w = std::max(o.Measure(a.c_str(), SHELL_FONT_MONO, 18.0f), o.Measure(b.c_str(), SHELL_FONT_DISPLAY, 26.0f)) + 26 * px;
-		o.Fill((float)(lx + 22 * px), (float)(ly - 22 * px), w, 44 * px, 0x050607, A8(0.9));
-		o.Fill((float)(lx + 22 * px), (float)(ly - 22 * px), 3 * px, 44 * px, ter.Code == 3 ? 0x63D297 : 0x8B6EFF);
-		text(lx + 36 * px, ly - 9 * px + 18.0 * 0.35, a.c_str(), SHELL_FONT_MONO, 18.0f, 0x7F8D89, 1.0);
-		text(lx + 36 * px, ly + 9 * px + 26.0 * 0.35, b.c_str(), SHELL_FONT_DISPLAY, 26.0f, 0xF4F6F5, 1.0);
+		// Up and right of the reticle; up and left where the box would cross the page's right edge (stage 2 proposal 1.3).
+		double const side = Callout_Side(p.X, w);
+		double const lx = p.X + side * 70 * px, ly = p.Y - 70 * px;
+		double const bx = side > 0.0 ? lx + 22 * px : lx - 22 * px - w;
+		o.Line((float)(p.X + side * 10 * px), (float)(p.Y - 10 * px), (float)lx, (float)ly, px, 0xECEEF0, A8(0.75));
+		o.Line((float)lx, (float)ly, (float)(lx + side * 22 * px), (float)ly, px, 0xECEEF0, A8(0.75));
+		o.Fill((float)bx, (float)(ly - 22 * px), w, 44 * px, 0x050607, A8(0.9));
+		o.Fill((float)bx, (float)(ly - 22 * px), 3 * px, 44 * px, ter.Code == 3 ? 0x63D297 : 0x8B6EFF);
+		text(bx + 14 * px, ly - 9 * px + 18.0 * 0.35, a.c_str(), SHELL_FONT_MONO, 18.0f, 0x7F8D89, 1.0);
+		text(bx + 14 * px, ly + 9 * px + 26.0 * 0.35, b.c_str(), SHELL_FONT_DISPLAY, 26.0f, 0xF4F6F5, 1.0);
 	}
 
 	o.Sync();
@@ -1809,9 +1873,13 @@ struct HoloShotType {
 	bool PagesR = false;
 	bool AchBadges = false;
 	bool Hdr = false;
+	bool Options = false;
+	bool Open = false;
 	bool Match = false;
 	bool Briefing = false;
 	bool Globe = false;
+	bool World = false;
+	bool WorldBattle = false;
 	int Score = 0;		// s3001w 1, s3001l 2: mission one is won or lost with its score card shown
 };
 
@@ -1837,8 +1905,12 @@ HoloShotType & Holo_Shot(void)
 		shot.PagesR = _stricmp(buffer, "p2r") == 0;
 		shot.AchBadges = _stricmp(buffer, "ach") == 0;
 		shot.Hdr = _stricmp(buffer, "hdr") == 0;
+		shot.Options = _stricmp(buffer, "options") == 0;
+		shot.Open = _stricmp(buffer, "unbox") == 0;
 		shot.Match = _stricmp(buffer, "p2cmatch") == 0;
 		shot.Globe = _stricmp(buffer, "s3001g") == 0;
+		shot.World = _stricmp(buffer, "w3300") == 0;
+		shot.WorldBattle = _stricmp(buffer, "w3300b") == 0;
 		shot.Score = _stricmp(buffer, "s3001w") == 0 ? 1 : (_stricmp(buffer, "s3001l") == 0 ? 2 : 0);
 		shot.Briefing = _stricmp(buffer, "s3001") == 0 || shot.Score != 0;
 	}
@@ -1921,6 +1993,18 @@ bool Holo_Shot_Hdr(void)
 }
 
 
+bool Holo_Shot_Options(void)
+{
+	return(Holo_Shot().Options);
+}
+
+
+bool Holo_Shot_Open(void)
+{
+	return(Holo_Shot().Open);
+}
+
+
 bool Holo_Shot_Match(void)
 {
 	return(Holo_Shot().Match);
@@ -1929,6 +2013,10 @@ bool Holo_Shot_Match(void)
 
 void Holo_Shot_Match_Tick(void)
 {
+	if (Holo_Shot().WorldBattle) {
+		Holo_Shot_World_Battle_Tick();
+		return;
+	}
 	if (!Holo_Shot().Match) return;
 	// Called once per pass of the game's main loop. The first is the first game frame after the hand-over; a still of
 	// it and of the 60th pass are taken, then the run ends (nothing of the match needs keeping).
@@ -1970,6 +2058,48 @@ int Holo_Shot_Score(void)
 bool Holo_Shot_Globe(void)
 {
 	return(Holo_Shot().Globe);
+}
+
+
+bool Holo_Shot_World(void)
+{
+	return(Holo_Shot().World);
+}
+
+
+bool Holo_Shot_World_Battle(void)
+{
+	return(Holo_Shot().WorldBattle);
+}
+
+
+void Holo_Shot_World_Battle_Tick(void)
+{
+	// Called once per pass of the game's main loop from the first frame of the tour battle: stills of the first frame,
+	// of the 75th (the challenge named on the message line at frame 30) and of the 300th, the challenge's facts at the
+	// 300th (WDT_Challenge_Probe), then the run ends.
+	static int _passes = 0;
+	_passes++;
+	char const * const folder = Holo_Shot_Folder();
+	auto still = [&](char const * name) {
+		if (folder == nullptr) return;
+		std::string const path = std::string(folder) + "\\" + name + ".png";
+		bool const asked = Backend_Request_Screenshot_Report(path.c_str(), name);
+		DebugString("HoloShot: tour battle: %s asked (%s)\n", name, asked ? "ok" : "FAILED");
+	};
+	if (_passes == 1) {
+		DebugString("HoloShot: tour battle: first game frame (tour battle: %s)\n", Session.IsWDT ? "yes" : "NO");
+		still("w3300b_battle_first_frame");
+	} else if (_passes == 75) {
+		still("w3300b_battle_frame75");
+	} else if (_passes == 300) {
+		WDT_Challenge_Probe();
+		still("w3300b_battle_frame300");
+	} else if (_passes == 306) {
+		bool const written = Backend_Wait_Screenshots(5000);
+		DebugString("HoloShot: tour battle: stills %s; the run ends\n", written ? "saved" : "FAILED");
+		ExitProcess(0);
+	}
 }
 
 
@@ -2034,6 +2164,7 @@ void Holo_Shot_Briefing_Tick(void)
 			score == 2 ? "lost" : "won");
 		Scen->IsSkipScore = false;
 		Session.SkipScoreScreen = false;
+		Shell_Options_Match_Shoot();
 		if (score == 2) {
 			PlayerPtr->Flag_To_Lose();
 		} else {

@@ -554,10 +554,6 @@ fixed_exclusions:
       - { file: code/hud.cpp, function: Hud_Input, expression: KN_ESC }
       - { file: code/hud.cpp, function: Hud_Input, expression: KN_LMOUSE }
       - { file: code/hud.cpp, function: Hud_Input, expression: KN_RMOUSE }
-      - { file: code/hud.cpp, function: Hud_Input, expression: KN_0 }
-      - { file: code/hud.cpp, function: Hud_Input, expression: KN_1 }
-      - { file: code/hud.cpp, function: Hud_Input, expression: KN_9 }
-      - { file: code/hud.cpp, function: Hud_Input, expression: KN_0+KN_1 }
       - { file: code/hud.cpp, function: Hud_Input, expression: KN_RLSE_BIT+KN_LMOUSE }
       - { file: code/hud.cpp, function: Hud_Input, expression: KN_RLSE_BIT+KN_RMOUSE }
       - { file: code/hud.cpp, function: Hud_Input, expression: KN_PGDN }
@@ -575,6 +571,27 @@ fixed_exclusions:
     reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
   - site: { file: code/hud.cpp, function: Hud_Input, expression: KN_NONE }
     reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - sites:
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_RLSE_BIT }
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_SHIFT_BIT+KN_CTRL_BIT+KN_ALT_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - sites:
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_LMOUSE }
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_RMOUSE }
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_ESC }
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_0 }
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_1 }
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_9 }
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_0+KN_1 }
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_RETURN }
+      - { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_DELETE }
+    reason: Keys read while a wheel is open (Escape backs out; in the taunt and quick reply arches 1 to 9 and 0 send the first ten lines; in the beacon ring Enter opens the label line and Delete removes the beacon, or cancels it while it is being placed); they belong to the wheel.
+  - sites:
+      - { file: code/hud.cpp, function: Wheel_Opened, expression: KN_LMOUSE }
+      - { file: code/hud.cpp, function: Wheel_Input_Tick, expression: KN_LMOUSE }
+    reason: The state of the left button that holds an open wheel, read to take the mouse capture and to notice a lost release; not a binding.
   - site: { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_NONE }
     reason: Input sentinel meaning no key was pressed, not a control.
   - site: { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_RLSE_BIT }
@@ -772,6 +789,17 @@ fixed_exclusions:
       - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F1 }
       - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F2 }
       - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F3 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F4 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F5 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F6 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F7 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F8 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F9 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F10 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F11 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_F12 }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_PRIOR }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_NEXT }
       - { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: VK_SPACE }
     reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
   - sites:
@@ -780,6 +808,7 @@ fixed_exclusions:
     reason: Pointer-button state read by a shell screen; not a keyboard binding.
   - sites:
       - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Holo_Shoot, expression: VK_ESCAPE }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Holo_Shoot_Tabs, expression: VK_RETURN }
       - { file: code/shellsetup.cpp, function: OptionsScreenClass::Holo_Shoot, expression: VK_RBUTTON }
       - { file: code/shellsetup.cpp, function: OptionsScreenClass::Holo_Shoot, expression: VK_ESCAPE }
       - { file: code/shellsetup.cpp, function: OptionsScreenClass::Holo_Off_Shoot, expression: VK_ESCAPE }
@@ -847,6 +876,10 @@ fixed_exclusions:
       - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_DOWN }
       - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_PRIOR }
       - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_NEXT }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_LEFT }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_RIGHT }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_SPACE }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_DELETE }
     reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
   - sites:
       - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_NEXT }

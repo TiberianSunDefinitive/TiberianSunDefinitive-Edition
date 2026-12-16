@@ -49,8 +49,10 @@
 #include "globals.h"
 #include "house.h"
 #include "incdec.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "scenvars.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "team.h"
@@ -124,7 +126,32 @@ static const struct {
 	{"Credits below...","Triggers when the house (for this trigger) credit total is below this specified amount."},
 	{"Paralyzed", "Triggers when a object is paralyzed under EMP effect or web."},
 	{"Enemy In Spotlight... (repeating)", "Triggers when an enemy unit enters the spotlight cast by the attached building. Unlike the other spotlight event, this one is re-tested every time the trigger is polled instead of staying satisfied once it has fired."},
-	{"Limped", "Triggers when a object has been limped by a limpet drone."}
+	{"Limped", "Triggers when a object has been limped by a limpet drone."},
+	{"Global compares with constant...", "Triggers when, for the global variable, a comparison with a given number holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal, 6 bitwise and, 7 bitwise or, 8 bitwise xor."},
+	{"Global compares with global...", "Triggers when, for the global variable, a comparison with the number a global holds holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal, 6 bitwise and, 7 bitwise or, 8 bitwise xor."},
+	{"Global compares with local...", "Triggers when, for the global variable, a comparison with the number a local holds holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal, 6 bitwise and, 7 bitwise or, 8 bitwise xor."},
+	{"Global equals constant...", "Triggers when, for the global variable, the number it holds equals a given number."},
+	{"Global equals global...", "Triggers when, for the global variable, the number it holds equals the number a global holds."},
+	{"Global equals local...", "Triggers when, for the global variable, the number it holds equals the number a local holds."},
+	{"Global is greater than constant...", "Triggers when, for the global variable, the number it holds is greater than a given number."},
+	{"Global is greater than global...", "Triggers when, for the global variable, the number it holds is greater than the number a global holds."},
+	{"Global is greater than local...", "Triggers when, for the global variable, the number it holds is greater than the number a local holds."},
+	{"Global is less than constant...", "Triggers when, for the global variable, the number it holds is less than a given number."},
+	{"Global is less than global...", "Triggers when, for the global variable, the number it holds is less than the number a global holds."},
+	{"Global is less than local...", "Triggers when, for the global variable, the number it holds is less than the number a local holds."},
+	{"Local compares with constant...", "Triggers when, for the local variable, a comparison with a given number holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal, 6 bitwise and, 7 bitwise or, 8 bitwise xor."},
+	{"Local compares with global...", "Triggers when, for the local variable, a comparison with the number a global holds holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal, 6 bitwise and, 7 bitwise or, 8 bitwise xor."},
+	{"Local compares with local...", "Triggers when, for the local variable, a comparison with the number a local holds holds. Comparisons: 0 greater, 1 less, 2 equal, 3 not equal, 4 greater or equal, 5 less or equal, 6 bitwise and, 7 bitwise or, 8 bitwise xor."},
+	{"Local equals constant...", "Triggers when, for the local variable, the number it holds equals a given number."},
+	{"Local equals global...", "Triggers when, for the local variable, the number it holds equals the number a global holds."},
+	{"Local equals local...", "Triggers when, for the local variable, the number it holds equals the number a local holds."},
+	{"Local is greater than constant...", "Triggers when, for the local variable, the number it holds is greater than a given number."},
+	{"Local is greater than global...", "Triggers when, for the local variable, the number it holds is greater than the number a global holds."},
+	{"Local is greater than local...", "Triggers when, for the local variable, the number it holds is greater than the number a local holds."},
+	{"Local is less than constant...", "Triggers when, for the local variable, the number it holds is less than a given number."},
+	{"Local is less than global...", "Triggers when, for the local variable, the number it holds is less than the number a global holds."},
+	{"Local is less than local...", "Triggers when, for the local variable, the number it holds is less than the number a local holds."},
+	{"Building does not exist...", "Triggers when the house (for this trigger) has none of the specified building standing."}
 };
 #endif
 
@@ -139,7 +166,9 @@ TEventClass::TEventClass(void) :
 	HeapID(-1),
 	Next(NULL),
 	Event(TEVENT_NONE),
-	Team(NULL)
+	Team(NULL),
+	Data2(0),
+	Data3(0)
 {
 	Events.Add(this);
 	HeapID = Events.ID(this);
@@ -162,6 +191,59 @@ TEventClass::~TEventClass(void)
 	EventActionPtrTracker.Delete(this);
 	AbstractTypePtrTracker.Delete(this);
 	Events.Delete(this);
+}
+
+
+static_assert(TEVENT_LIMPED == 55 && TEVENT_GLOBAL_COMPARE_CONSTANT == 56 && TEVENT_LOCAL_LESS_LOCAL == 79 && TEVENT_BUILDINGS_DOES_NOT_EXIST == 80, "the Vinifera trigger event numbers");
+
+static int const HOUSE_ANY_HUMAN = -4;
+
+
+/// <summary>
+/// Is this one of the Vinifera events that compare a global or local variable?
+/// </summary>
+bool TEventClass::Is_Variable_Event(void) const
+{
+	return(Event >= TEVENT_GLOBAL_COMPARE_CONSTANT && Event <= TEVENT_LOCAL_LESS_LOCAL);
+}
+
+
+/// <summary>
+/// Whether the comparison this variable event makes holds now. The events run in fixed groups of
+/// three (the operand is a constant, a global or a local) inside groups of four (compare, equals,
+/// greater, less), and the first twelve are for globals and the next twelve for locals.
+/// </summary>
+bool TEventClass::Variable_Event_Holds(void) const
+{
+	int const index = (int)Event - (int)TEVENT_GLOBAL_COMPARE_CONSTANT;
+	bool const is_local = index >= 12;
+	int const group = (index % 12) / 3;
+	int const operand_kind = index % 3;
+
+	int value = 0;
+	if (!(is_local ? Scen->Fetch_Local_Number(Data.Value, value) : Scen->Fetch_Global_Number(Data.Value, value))) {
+		return(false);
+	}
+
+	int comparison = ScenVars::CMP_EQUAL;
+	int operand_param = Data2;
+	if (group == 0) {
+		comparison = Data2;
+		operand_param = Data3;
+	} else if (group == 2) {
+		comparison = ScenVars::CMP_GREATER;
+	} else if (group == 3) {
+		comparison = ScenVars::CMP_LESS;
+	}
+
+	int operand = operand_param;
+	if (operand_kind == 1 && !Scen->Fetch_Global_Number(operand_param, operand)) {
+		return(false);
+	}
+	if (operand_kind == 2 && !Scen->Fetch_Local_Number(operand_param, operand)) {
+		return(false);
+	}
+	return(ScenVars::Compare(comparison, value, operand));
 }
 
 
@@ -200,6 +282,10 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	**	global flags are triggered only when the appropriate condition
 	**	is true.
 	*/
+	if (Is_Variable_Event()) {
+		return(Variable_Event_Holds());
+	}
+
 	switch (Event) {
 		case TEVENT_AMBIENT_LESS_THAN:
 			return(Scen->CurrentAmbientLight <= Data.Value);
@@ -290,7 +376,12 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	if (Event == TEVENT_PLAYER_ENTERED || Event == TEVENT_CROSS_HORIZONTAL || Event == TEVENT_CROSS_VERTICAL || Event == TEVENT_ENTERS_ZONE) {
 		if (event != Event) return(false);
 		if (!object) return(false);
-		if (Data.House != HOUSE_NONE) {
+		if ((int)Data.House == HOUSE_ANY_HUMAN) {
+			// A house of -4 is any human player, so one trigger answers every player of a multiplayer map.
+			int const owner_id = (int)object->Owner();
+			HouseClass * entered_by = (owner_id >= 0 && owner_id < Houses.Count()) ? Houses[owner_id] : NULL;
+			if (entered_by == NULL || !entered_by->Is_Human_Player()) return(false);
+		} else if (Data.House != HOUSE_NONE) {
 			HouseClass * owner = House_From_HousesType(Data.House);
 			if (owner == NULL || object->Owner() != owner->HeapID) return(false);
 		}
@@ -372,6 +463,14 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 			*/
 			case TEVENT_BUILDING_EXISTS:
 				if (house->BQuantity.Value(Data.Structure) == 0) return(false);
+				tripped = true;
+				break;
+
+			/*
+			**	Verify that none of the structure stands. One still under construction does not count.
+			*/
+			case TEVENT_BUILDINGS_DOES_NOT_EXIST:
+				if (house->ABQuantity.Value(Data.Structure) > 0) return(false);
 				tripped = true;
 				break;
 
@@ -496,7 +595,13 @@ void TEventClass::Build_INI_Entry(char * ptr) const
 	int code = 0;
 	int val = Data.Value;
 	NeedType need = Event_Needs(Event);
-	if (Team != NULL) {
+	if (need == NEED_VARIABLE_OPERAND) {
+		ptr += strlen(ptr);
+		wsprintf(ptr, "%d,3,%d,%d", Event, val, Data2);
+	} else if (need == NEED_VARIABLE_COMPARISON) {
+		ptr += strlen(ptr);
+		wsprintf(ptr, "%d,4,%d,%d,%d", Event, val, Data2, Data3);
+	} else if (Team != NULL) {
 		code = 1;
 		ptr += strlen(ptr);
 		wsprintf(ptr, "%d,%d,%s", Event, code, (char const *)Team->IniName);
@@ -538,6 +643,19 @@ void TEventClass::Read_INI(void)
 		case 1:
 			Team = TeamTypeClass::From_Name(text);
 			break;
+
+		// The Vinifera codes for two and three parameters (NeedTwoArgs and NeedThreeArgs).
+		case 3:
+		case 4: {
+			Data.Value = val;
+			char const * second = strtok(NULL, ",");
+			Data2 = second != NULL ? atoi(second) : 0;
+			if (code == 4) {
+				char const * third = strtok(NULL, ",");
+				Data3 = third != NULL ? atoi(third) : 0;
+			}
+			break;
+		}
 	}
 }
 
@@ -593,7 +711,36 @@ NeedType Event_Needs(TEventType event)
 		case TEVENT_LOCAL_CLEAR:
 			return(NEED_LOCAL);
 
+		case TEVENT_GLOBAL_EQUALS_CONSTANT:
+		case TEVENT_GLOBAL_EQUALS_GLOBAL:
+		case TEVENT_GLOBAL_EQUALS_LOCAL:
+		case TEVENT_GLOBAL_GREATER_CONSTANT:
+		case TEVENT_GLOBAL_GREATER_GLOBAL:
+		case TEVENT_GLOBAL_GREATER_LOCAL:
+		case TEVENT_GLOBAL_LESS_CONSTANT:
+		case TEVENT_GLOBAL_LESS_GLOBAL:
+		case TEVENT_GLOBAL_LESS_LOCAL:
+		case TEVENT_LOCAL_EQUALS_CONSTANT:
+		case TEVENT_LOCAL_EQUALS_GLOBAL:
+		case TEVENT_LOCAL_EQUALS_LOCAL:
+		case TEVENT_LOCAL_GREATER_CONSTANT:
+		case TEVENT_LOCAL_GREATER_GLOBAL:
+		case TEVENT_LOCAL_GREATER_LOCAL:
+		case TEVENT_LOCAL_LESS_CONSTANT:
+		case TEVENT_LOCAL_LESS_GLOBAL:
+		case TEVENT_LOCAL_LESS_LOCAL:
+			return(NEED_VARIABLE_OPERAND);
+
+		case TEVENT_GLOBAL_COMPARE_CONSTANT:
+		case TEVENT_GLOBAL_COMPARE_GLOBAL:
+		case TEVENT_GLOBAL_COMPARE_LOCAL:
+		case TEVENT_LOCAL_COMPARE_CONSTANT:
+		case TEVENT_LOCAL_COMPARE_GLOBAL:
+		case TEVENT_LOCAL_COMPARE_LOCAL:
+			return(NEED_VARIABLE_COMPARISON);
+
 		case TEVENT_BUILDING_EXISTS:
+		case TEVENT_BUILDINGS_DOES_NOT_EXIST:
 		case TEVENT_BUILD:
 			return(NEED_STRUCTURE);
 
@@ -639,7 +786,7 @@ TEventType Event_From_Name (char const * name)
 {
 	if (name) {
 		for (TEventType i = TEVENT_NONE; i < TEVENT_COUNT; ++i) {
-			if (!stricmp(name, _EventText[i].Name)) {
+			if (_EventText[i].Name != NULL && !stricmp(name, _EventText[i].Name)) {
 				return(i);
 			}
 		}
@@ -754,6 +901,7 @@ AttachType Attaches_To(TEventType event)
 		case TEVENT_LOW_POWER:
 		case TEVENT_EVAC_CIVILIAN:
 		case TEVENT_BUILDING_EXISTS:
+		case TEVENT_BUILDINGS_DOES_NOT_EXIST:
 		case TEVENT_BUILD:
 		case TEVENT_BUILD_UNIT:
 		case TEVENT_BUILD_INFANTRY:
@@ -790,6 +938,30 @@ AttachType Attaches_To(TEventType event)
 		case TEVENT_AMBIENT_GREATER_THAN:
 		case TEVENT_LEAVES_MAP:
 		case TEVENT_PICKUP_CRATE_ANY:
+		case TEVENT_GLOBAL_COMPARE_CONSTANT:
+		case TEVENT_GLOBAL_COMPARE_GLOBAL:
+		case TEVENT_GLOBAL_COMPARE_LOCAL:
+		case TEVENT_GLOBAL_EQUALS_CONSTANT:
+		case TEVENT_GLOBAL_EQUALS_GLOBAL:
+		case TEVENT_GLOBAL_EQUALS_LOCAL:
+		case TEVENT_GLOBAL_GREATER_CONSTANT:
+		case TEVENT_GLOBAL_GREATER_GLOBAL:
+		case TEVENT_GLOBAL_GREATER_LOCAL:
+		case TEVENT_GLOBAL_LESS_CONSTANT:
+		case TEVENT_GLOBAL_LESS_GLOBAL:
+		case TEVENT_GLOBAL_LESS_LOCAL:
+		case TEVENT_LOCAL_COMPARE_CONSTANT:
+		case TEVENT_LOCAL_COMPARE_GLOBAL:
+		case TEVENT_LOCAL_COMPARE_LOCAL:
+		case TEVENT_LOCAL_EQUALS_CONSTANT:
+		case TEVENT_LOCAL_EQUALS_GLOBAL:
+		case TEVENT_LOCAL_EQUALS_LOCAL:
+		case TEVENT_LOCAL_GREATER_CONSTANT:
+		case TEVENT_LOCAL_GREATER_GLOBAL:
+		case TEVENT_LOCAL_GREATER_LOCAL:
+		case TEVENT_LOCAL_LESS_CONSTANT:
+		case TEVENT_LOCAL_LESS_GLOBAL:
+		case TEVENT_LOCAL_LESS_LOCAL:
 			attach = AttachType(attach | ATTACH_GENERAL);
 			break;
 
@@ -836,6 +1008,10 @@ void TEventClass::Compute_CRC(CRCEngine & crc) const
 	crc(Event);
 	if (Team != NULL) crc(Team->Fetch_ID());
 	crc((int)Data.Value);
+	if (Data2 != 0 || Data3 != 0) {
+		crc(Data2);
+		crc(Data3);
+	}
 }
 
 
@@ -872,6 +1048,14 @@ void TEventClass::Serialize(SaveStreamClass & stream)
 	 * a plain scalar and none holds a pointer, so the union travels as its raw image.
 	 */
 	stream.Serialize_Bytes(&Data, sizeof(Data));
+
+	if (stream.Version() >= SaveStamps::Parity3_Keys) {
+		stream.Serialize(Data2);
+		stream.Serialize(Data3);
+	} else {
+		Data2 = 0;
+		Data3 = 0;
+	}
 }
 
 

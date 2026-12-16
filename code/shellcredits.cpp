@@ -27,8 +27,6 @@
 
 namespace {
 
-unsigned const SHELL_SEPARATOR = 0x15181C;
-
 // What a click or the wheel lands on.
 enum CreditsHitType {
 	HIT_BACK = 1,
@@ -860,16 +858,11 @@ void CreditsScreenClass::Render_Tabs(ShellCanvasClass & canvas)
 			ShellFocusInkType const mark = Shell_Focus(canvas, x, TABS_Y, w, TABS_H);
 			ink = mark.Ink;
 			soft = mark.InkSoft;
-			Shell_Focus_Frame(canvas, x, TABS_Y, w, TABS_H, 2.0f, mark);
 		} else {
-			canvas.Fill(x, TABS_Y, w, TABS_H, hover ? SHELL_PANEL2 : SHELL_PANEL);
-			canvas.Frame(x, TABS_Y, w, TABS_H, 2.0f, hover ? SHELL_RULE2 : SHELL_RULE);
+			Shell_Quiet_Ground(canvas, x, TABS_Y, w, TABS_H, hover);
 		}
 		canvas.Fill(x, TABS_Y, 8.0f, TABS_H, roll.Accent);
 
-		char code[8];
-		snprintf(code, sizeof(code), "%02d", index + 1);
-		canvas.Text(x + 36.0f, TABS_Y + 22.0f, code, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_LEFT, 0.12f);
 		canvas.Text(x + 36.0f, TABS_Y + 54.0f, roll.Name, SHELL_FONT_DISPLAY, 34.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
 
 		char detail[64];
@@ -878,7 +871,7 @@ void CreditsScreenClass::Render_Tabs(ShellCanvasClass & canvas)
 
 		// How far through its roll the open tab is, along its foot.
 		if (selected) {
-			canvas.Fill(x, TABS_Y + TABS_H - 8.0f, w, 8.0f, SHELL_SOFT);
+			Shell_Quiet_Ground(canvas, x, TABS_Y + TABS_H - 8.0f, w, 8.0f, true);
 			canvas.Fill(x, TABS_Y + TABS_H - 8.0f, w * Progress(), 8.0f, roll.Accent);
 		}
 		Hit(x, TABS_Y, w, TABS_H, HIT_TAB, index);
@@ -1011,8 +1004,7 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 	Digits(canvas, sx + sw, py - 4.0f, percent, SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 	float by = py + 52.0f;
 	bool seekhover = Is_Hover(HIT_SEEK, 0);
-	canvas.Fill(sx, by, sw, 14.0f, SHELL_BLACK);
-	canvas.Frame(sx, by, sw, 14.0f, 2.0f, seekhover ? SHELL_RULE2 : SHELL_RULE);
+	canvas.Fill(sx, by, sw, 14.0f, SHELL_RULE);
 	float span = Scroll_Max() - Scroll_Min();
 	if (span > 0.0f) {
 		for (int index : roll.Sections) {
@@ -1039,10 +1031,8 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 			// The chosen pace's block is the focus mark (item 9).
 			ShellFocusInkType const mark = Shell_Focus(canvas, segx, segy, segw, 72.0f);
 			ink = mark.Ink;
-			Shell_Focus_Frame(canvas, segx, segy, segw, 72.0f, 2.0f, mark);
 		} else {
-			canvas.Fill(segx, segy, segw, 72.0f, hover ? SHELL_PANEL2 : SHELL_BLACK);
-			canvas.Frame(segx, segy, segw, 72.0f, 2.0f, hover ? SHELL_SOFT : SHELL_RULE2);
+			Shell_Quiet_Ground(canvas, segx, segy, segw, 72.0f, hover);
 		}
 		canvas.Text(segx + segw / 2.0f, segy + 20.0f, SPEED_LABELS[index], SHELL_FONT_MONO, 28.0f, ink, SHELL_ALIGN_CENTER, 0.08f);
 		Hit(segx, segy, segw, 72.0f, HIT_SPEED, index);
@@ -1056,7 +1046,7 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 
 	// Every section of the roll, the one showing marked; a click jumps to it.
 	float ly = ky + 96.0f + 40.0f;
-	canvas.Fill(x, ly - 20.0f, w, 2.0f, SHELL_SEPARATOR);
+	Shell_Row_Rule(canvas, sx, ly - 20.0f, sw);
 	canvas.Text(sx, ly, "SECTIONS", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	float listy = ly + 40.0f;
 	float rowh = 60.0f;
@@ -1082,10 +1072,7 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 		if (active) {
 			canvas.Fill(x + 2.0f, ry, 6.0f, rowh - 4.0f, roll.Accent);
 		}
-		char number[8];
-		snprintf(number, sizeof(number), "%02d", index + 1);
-		canvas.Text(sx, ry + 16.0f, number, SHELL_FONT_MONO, 20.0f, active ? roll.Accent : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
-		Fit_Line(canvas, sx + 60.0f, ry + 12.0f, sw - 70.0f, Shell_Upper(roll.Rows[roll.Sections[index]].Left.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 26.0f, active || hover ? SHELL_WHITE : SHELL_SOFT);
+		Fit_Line(canvas, sx, ry + 12.0f, sw - 10.0f, Shell_Upper(roll.Rows[roll.Sections[index]].Left.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 26.0f, active || hover ? SHELL_WHITE : SHELL_SOFT);
 		Hit(x, ry, w, rowh, HIT_SECTION, index);
 	}
 }

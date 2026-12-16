@@ -57,6 +57,7 @@ bool Phase2_Optimisations = true;
 #include "blight.h"
 #include "buildplan.h"
 #include "building.h"
+#include "cliffjump.h"
 #include "bullet.h"
 #include "cloak.h"
 #include "empulse.h"
@@ -406,6 +407,8 @@ void LogicClass::AI(void)
 	EMPulseClass::Update_All();
 	Map.Terrain_Deformation_AI();
 	Proximity_Mines_AI();
+	Landmines_AI();
+	CliffJump::Update();
 
 	/*
 	**	AI for all sentient objects is processed.

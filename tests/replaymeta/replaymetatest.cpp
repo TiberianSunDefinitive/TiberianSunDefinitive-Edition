@@ -66,7 +66,7 @@ namespace
 		in.Players.push_back(human);
 
 		ReplayMeta::SeatData bot;
-		bot.Name = "Confessor Drakov";
+		bot.Name = "Brother Drakov";
 		bot.House = 1;
 		bot.Color = 1;
 		bot.ID = 1;

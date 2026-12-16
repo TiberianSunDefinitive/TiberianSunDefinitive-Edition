@@ -17,9 +17,11 @@
 #include "building.h"
 #include "buildgrid.h"
 #include "builtype.h"
+#include "bullettype.h"
 #include "ccini.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cheats.h"
 #include "command.h"
 #include "conquer.h"
 #include "convert.h"
@@ -27,6 +29,7 @@
 #include "dbgprint.h"
 #include "dropspikes.h"
 #include "event.h"
+#include "explored.h"
 #include "gamemode.h"
 #include "globals.h"
 #include "hordewave.h"
@@ -51,6 +54,7 @@
 #include "unittype.h"
 #include "voc.h"
 #include "vox.h"
+#include "warhead.h"
 #include "weapon.h"
 
 #include <algorithm>
@@ -83,6 +87,8 @@ namespace
 	constexpr int ROUTES_TRACKED = 512;	// The soldier table of SaveStamps::Horde_Routes saves.
 	constexpr int OLD_TRACKED = 256;	// The soldier table of saves before SaveStamps::Horde_Routes.
 	constexpr int MAX_REROUTES = 4;		// Path searches for stuck units in one once-a-second pass.
+	constexpr int MARCH_STOP_MIN = 4;	// Leashed engineers and medics halt this many cells from the structure they march on,
+	constexpr int MARCH_STOP_MAX = 12;	// or at the first clear cell further out, and count as there within the larger one.
 	constexpr int DESIGN_CAP = 30;		// The band table is written for this many levels.
 	constexpr int SAVE_FORMAT = 0x000221;
 	constexpr int SAVE_FORMAT_RECORD = 0x000222;	// Adds HordeStateType::OutLevel.
@@ -138,6 +144,7 @@ namespace
 		int LivingCapPerPlayer;
 		int LivingCapMax;
 		int TargetSwitchCells;
+		int LeashCells;			// Two or more defending houses: a horde unit leaves its march only for a target this close.
 		long long NoTargetMs;
 		long long StuckMs;
 		int StuckCells;
@@ -237,7 +244,7 @@ namespace
 		int House = -1;					// HeapID of the horde's house.
 		int Phase = HORDE_PHASE_NONE;
 		int Level = 0;					// The level walking in, or the last one cleared.
-		long long PhaseEndMs = 0;		// The modes' clock when the build-up or rest ends; in continuous play also when the next level starts.
+		long long PhaseEndMs = 0;		// Game time (Now_Ms) when the build-up or rest ends; in continuous play also when the next level starts.
 		int Difficulty = DIFF_NORMAL;	// 0 Easy, 1 Normal, 2 Hard.
 		int PlayersTenths = 10;
 		int KindCount = 0;
@@ -265,7 +272,7 @@ namespace
 		int TrackId[MAX_TRACKED] = {};
 		int TrackKind[MAX_TRACKED] = {};
 		int TrackRank[MAX_TRACKED] = {};	// 0 rookie, 1 veteran, 2 elite.
-		int TrackOrder[MAX_TRACKED] = {};	// 0 hunting, 1 marching on the group's target, 2 breaking a wall.
+		int TrackOrder[MAX_TRACKED] = {};	// 0 hunting, 1 marching on the group's target, 2 breaking a wall, 3 off the march within the leash.
 		int TrackShield[MAX_TRACKED] = {};
 		long long TrackEnteredMs[MAX_TRACKED] = {};
 		int TrackSampleX[MAX_TRACKED] = {};
@@ -315,8 +322,44 @@ namespace
 		int VTrackStrikes[MAX_VTRACKED] = {};
 		int VRequeued = 0;					// Stuck vehicles sent again from the map edge this level.
 		int VBusy = 0;						// Vehicles put back in the queue this level because every route cell was taken.
+		/*
+		 * Two or more defending houses (Leashed): the target each tracked soldier and vehicle had in
+		 * range at its last stuck sample, by object ID, and that target's strength then. For an engineer
+		 * or an unarmed soldier the ID is of the structure it goes for (Support_AI). Not saved: a load
+		 * clears them, which restarts each unit's stuck clock and has such a soldier choose its
+		 * structure again. In the sync check while leashed.
+		 */
+		int TrackHoldId[MAX_TRACKED] = {};
+		int TrackHoldHp[MAX_TRACKED] = {};
+		int VTrackHoldId[MAX_VTRACKED] = {};
+		int VTrackHoldHp[MAX_VTRACKED] = {};
 	};
 	HordeStateType State;
+
+	/*
+	 * The mode's clock: game time, frames at 15 a second, so every timer of the mode follows the
+	 * game speed and stops with the game. The other modes keep the modes' clock (GameModes::Clock_Ms).
+	 */
+	long long Now_Ms(void)
+	{
+		return(HordeWave::Game_Ms(Frame, TICKS_PER_SECOND));
+	}
+
+	// Moves every time of the match state by delta ms; an idle mark of -1 (busy) stays.
+	void Shift_Times(long long delta)
+	{
+		State.PhaseEndMs += delta;
+		State.NextGroupMs += delta;
+		for (int t = 0; t < MAX_TRACKED; t++) {
+			State.TrackEnteredMs[t] += delta;
+			State.TrackSampleMs[t] += delta;
+			State.TrackIdleMs[t] = HordeWave::Shift_Mark(State.TrackIdleMs[t], delta);
+		}
+		for (long long & due : State.AirDueMs) due += delta;
+		State.VNextMs += delta;
+		for (long long & sample : State.VTrackSampleMs) sample += delta;
+		State.RaidNextMs += delta;
+	}
 
 	// The level that wins this match, 0 in Endless; a match saved before the setup existed plays LevelCap.
 	int Match_Cap(void)
@@ -439,6 +482,7 @@ namespace
 		Config.LivingCapPerPlayer = std::clamp(ini.Get_Int(SECTION, "LivingCapPerPlayer", 80), 0, MAX_TRACKED);
 		Config.LivingCapMax = std::clamp(ini.Get_Int(SECTION, "LivingCapMax", 1100), 1, MAX_TRACKED);
 		Config.TargetSwitchCells = std::clamp(ini.Get_Int(SECTION, "TargetSwitchCells", 10), 0, 100);
+		Config.LeashCells = std::clamp(ini.Get_Int(SECTION, "LeashCells", 10), 1, 100);
 		Config.NoTargetMs = std::clamp(ini.Get_Int(SECTION, "NoTargetSeconds", 10), 1, 600) * 1000LL;
 		Config.StuckMs = std::clamp(ini.Get_Int(SECTION, "StuckSeconds", 40), 5, 3600) * 1000LL;
 		Config.StuckCells = std::clamp(ini.Get_Int(SECTION, "StuckCells", 3), 0, 100);
@@ -548,6 +592,20 @@ namespace
 	bool Is_Player(HouseClass const * house)
 	{
 		return(house != NULL && !house->IsObserver && !house->IsDefeated && !house->Class->IsMultiplayPassive && house->HeapID != State.House);
+	}
+
+	/*
+	 * Two or more defending houses still in: horde units keep to their march and leave it only for
+	 * a target within LeashCells (Leash_AI), and engineers and medics go by Support_AI. With one,
+	 * the mode plays as before (all hunt the map).
+	 */
+	bool Leashed(void)
+	{
+		int players = 0;
+		for (int index = 0; index < Houses.Count() && players < 2; index++) {
+			if (Is_Player(Houses[index])) players++;
+		}
+		return(players >= 2);
 	}
 
 	int Queued(void)
@@ -1162,7 +1220,10 @@ namespace
 			State.DropY[h] = arrive.Y;
 			if (Config.RevealCells > 0) {
 				for (int other = 0; other < Houses.Count(); other++) {
-					if (Is_Player(Houses[other])) Map.Sight_From(Map[arrive].Cell_Coord(), Config.RevealCells, Houses[other]);
+					if (Is_Player(Houses[other])) {
+						Map.Sight_From(Map[arrive].Cell_Coord(), Config.RevealCells, Houses[other]);
+						Explored::Note_Reveal(Houses[other], Map[arrive].Cell_Coord(), Config.RevealCells);
+					}
 				}
 			}
 		}
@@ -1221,7 +1282,10 @@ namespace
 			Cell const look = Inward(entry, Config.RevealCells / 2 + 1);
 			if (Config.RevealCells > 0 && Map.In_Radar(look)) {
 				for (int index = 0; index < Houses.Count(); index++) {
-					if (Is_Player(Houses[index])) Map.Sight_From(Map[look].Cell_Coord(), Config.RevealCells, Houses[index]);
+					if (Is_Player(Houses[index])) {
+						Map.Sight_From(Map[look].Cell_Coord(), Config.RevealCells, Houses[index]);
+						Explored::Note_Reveal(Houses[index], Map[look].Cell_Coord(), Config.RevealCells);
+					}
 				}
 			}
 		}
@@ -1253,9 +1317,20 @@ namespace
 		return(-1);
 	}
 
-	// The nearest player structure over the grid from a cell: the first met by the walk; NULL when none is reached.
-	BuildingClass * Nearest_Structure(DropSpikes::GridType const & grid, Cell const & from)
+	// Whether a horde engineer that gets into a player structure takes it.
+	bool Engineer_Takes(BuildingClass const * building)
 	{
+		return(building->Class->Is_Captureable_Here() && !Cheats::Spares(building));
+	}
+
+	/*
+	 * The nearest player structure over the grid from a cell: the first met by the walk; NULL when
+	 * none is reached. For an engineer only those it takes count, and the one with the ID but, which
+	 * it could not get into, only when no other is reached.
+	 */
+	BuildingClass * Nearest_Structure(DropSpikes::GridType const & grid, Cell const & from, bool engineer = false, int but = 0)
+	{
+		BuildingClass * last = NULL;
 		int const origin = Open_Origin(grid, from);
 		if (origin < 0) return(NULL);
 		static int const dx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
@@ -1269,8 +1344,10 @@ namespace
 			int const x = at % grid.Width;
 			int const y = at / grid.Width;
 			BuildingClass * building = Map[Cell(x, y)].Cell_Building();
-			if (building != NULL && building->IsActive && !building->IsInLimbo && building->Strength > 0 && Is_Player(building->House)) {
-				return(building);
+			if (building != NULL && building->IsActive && !building->IsInLimbo && building->Strength > 0 && Is_Player(building->House)
+				&& (!engineer || Engineer_Takes(building))) {
+				if (!engineer || building->Fetch_ID() != but) return(building);
+				last = building;
 			}
 			for (int dir = 0; dir < 8; dir++) {
 				int const nx = x + dx[dir];
@@ -1285,7 +1362,7 @@ namespace
 				queue.push_back(next);
 			}
 		}
-		return(NULL);
+		return(last);
 	}
 
 	// The nearest player structure a group walks to from its entry.
@@ -1430,6 +1507,8 @@ namespace
 		State.TrackSampleMs[to] = State.TrackSampleMs[from];
 		State.TrackIdleMs[to] = State.TrackIdleMs[from];
 		State.TrackStrikes[to] = State.TrackStrikes[from];
+		State.TrackHoldId[to] = State.TrackHoldId[from];
+		State.TrackHoldHp[to] = State.TrackHoldHp[from];
 	}
 
 	int Track(InfantryClass const * soldier, int kind, int rank, int order, bool shielded, long long now)
@@ -1448,21 +1527,42 @@ namespace
 		State.TrackSampleMs[t] = now;
 		State.TrackIdleMs[t] = -1;
 		State.TrackStrikes[t] = 0;
+		State.TrackHoldId[t] = 0;
+		State.TrackHoldHp[t] = 0;
 		return(t);
 	}
 
-	// A soldier just placed: it marches on its group's target, or hunts when it cannot attack one.
+	BuildingClass * Nearest_Defender_Structure(Cell const & from);
+	void Support_AI(InfantryClass * soldier, int & goal_id);
+
+	// An engineer or a soldier without a weapon that does damage (a medic): it attacks no structure.
+	bool Is_Support(InfantryClass const * soldier)
+	{
+		return(soldier->Class->IsEngineer || soldier->Combat_Damage() <= 0);
+	}
+
+	/*
+	 * A soldier just placed: it marches on its group's target, or hunts when it cannot attack one.
+	 * Leashed, an engineer or a medic does not hunt but goes by Support_AI.
+	 */
 	void Enter_Soldier(InfantryClass * soldier, int kind, int rank, BuildingClass * target, long long now)
 	{
-		bool const march = target != NULL && soldier->Combat_Damage() > 0 && !soldier->Class->IsEngineer;
+		bool const leashed = Leashed();
+		if (target == NULL && leashed) target = Nearest_Defender_Structure(soldier->Center_Coord().As_Cell());
+		bool const support = leashed && Is_Support(soldier);
+		bool const march = target != NULL && !Is_Support(soldier);
 		if (march) {
 			soldier->Assign_Target(target);
 			soldier->Assign_Mission(MISSION_ATTACK);
 		} else {
-			soldier->Assign_Mission(MISSION_HUNT);
+			soldier->Assign_Mission(support ? MISSION_GUARD : MISSION_HUNT);
 		}
 		soldier->Commence();
-		Track(soldier, kind, rank, march ? 1 : 0, true, now);
+		int const t = Track(soldier, kind, rank, march ? 1 : 0, true, now);
+		if (support && t >= 0) {
+			if (target != NULL && !soldier->Class->IsEngineer) State.TrackHoldId[t] = target->Fetch_ID();
+			Support_AI(soldier, State.TrackHoldId[t]);
+		}
 		State.Living++;
 	}
 
@@ -1513,14 +1613,315 @@ namespace
 			&& Map.In_Local_Radar(Cell(cell.X, cell.Y - cells)) && Map.In_Local_Radar(Cell(cell.X, cell.Y + cells)));
 	}
 
+	// The nearest standing player structure to a cell in a straight line, walls aside; NULL when none is.
+	BuildingClass * Nearest_Defender_Structure(Cell const & from)
+	{
+		BuildingClass * best = NULL;
+		long long best_d = -1;
+		for (int index = 0; index < Buildings.Count(); index++) {
+			BuildingClass * building = Buildings[index];
+			if (building == NULL || !building->IsActive || building->IsInLimbo || building->Strength <= 0 || !Is_Player(building->House)) continue;
+			if (building->Class->IsWall || building->Class->IsInvisibleInGame) continue;
+			Cell const at = building->Center_Coord().As_Cell();
+			long long const d = (long long)(at.X - from.X) * (at.X - from.X) + (long long)(at.Y - from.Y) * (at.Y - from.Y);
+			if (best_d < 0 || d < best_d) {
+				best_d = d;
+				best = building;
+			}
+		}
+		return(best);
+	}
+
+	// A player unit or structure and its cell, read once per pass.
+	struct PlayerObjectType {
+		TechnoClass * Object;
+		Cell At;
+	};
+
+	// Every player unit and structure on the map, in Technos order.
+	std::vector<PlayerObjectType> Player_Objects(void)
+	{
+		std::vector<PlayerObjectType> objects;
+		for (int index = 0; index < Technos.Count(); index++) {
+			TechnoClass * techno = Technos[index];
+			if (techno != NULL && techno->IsActive && !techno->IsInLimbo && techno->Strength > 0 && Is_Player(techno->House)) {
+				objects.push_back(PlayerObjectType{techno, techno->Center_Coord().As_Cell()});
+			}
+		}
+		return(objects);
+	}
+
+	/*
+	 * The best player object within LeashCells of a horde unit, scored by the engine's own target
+	 * choice (Evaluate_Object) among those its weapon can hurt; the nearer on a tie. NULL when none is.
+	 */
+	TechnoClass * Leash_Target(FootClass const * hunter, std::vector<PlayerObjectType> const & objects)
+	{
+		Cell const from = hunter->Center_Coord().As_Cell();
+		int const mask = (1 << RTTI_INFANTRY) | (1 << RTTI_UNIT) | (1 << RTTI_BUILDING) | (1 << RTTI_AIRCRAFT);
+		int const range = (Config.LeashCells + 1) * CELL_LEPTON * 3 / 2;
+		TechnoClass * best = NULL;
+		int best_value = 0;
+		int best_cells = 0;
+		for (PlayerObjectType const & object : objects) {
+			int const cells = HordeWave::Cells_Apart(from.X, from.Y, object.At.X, object.At.Y);
+			if (cells > Config.LeashCells) continue;
+			TechnoClass * target = object.Object;
+			WeaponTypeClass const * weapon = hunter->Get_Class_Weapon_Data(hunter->What_Weapon_Should_I_Use(target))->Weapon;
+			if (weapon == NULL || weapon->WarheadPtr == NULL || weapon->Bullet == NULL) continue;
+			if (weapon->WarheadPtr->Modifier[target->Class_Of()->Armor] <= 0) continue;
+			if (target->In_Air() ? !weapon->Bullet->IsAntiAircraft : !weapon->Bullet->IsAntiGround) continue;
+			int value = 0;
+			if (!hunter->Evaluate_Object(THREAT_NORMAL, mask, range, target, value)) continue;
+			if (best == NULL || value > best_value || (value == best_value && cells < best_cells)) {
+				best = target;
+				best_value = value;
+				best_cells = cells;
+			}
+		}
+		return(best);
+	}
+
+	/*
+	 * Once a second, with two or more defending houses (Leashed), for an armed horde soldier or a
+	 * vehicle. Off its march (diverted), it goes back to it (Restore_Mission) once its target is gone
+	 * or beyond the leash, unless that target shoots at it. On its march with no structure to attack
+	 * (none given, destroyed, or a unit beyond the leash in its place), it is sent at the nearest
+	 * player structure. On its march, it leaves it for the best player object within the leash;
+	 * Override_Mission keeps the march, which the engine restores when that target dies. Returns
+	 * whether the unit is off its march.
+	 */
+	bool Leash_AI(FootClass * hunter, bool diverted, std::vector<PlayerObjectType> const & objects)
+	{
+		Cell const cell = hunter->Center_Coord().As_Cell();
+		auto keeps = [&](TechnoClass const * target) {
+			Cell const at = target->Center_Coord().As_Cell();
+			return(HordeWave::Keeps_Target(true, HordeWave::Cells_Apart(cell.X, cell.Y, at.X, at.Y), Config.LeashCells,
+				target->TarCom == (AbstractClass const *)hunter));
+		};
+		TechnoClass const * target = hunter->TarCom != NULL ? hunter->TarCom->As_TechnoClass() : NULL;
+		if (diverted) {
+			if (target != NULL && keeps(target)) return(true);
+			hunter->Assign_Target(NULL);
+			hunter->Restore_Mission();
+			target = hunter->TarCom != NULL ? hunter->TarCom->As_TechnoClass() : NULL;
+		}
+		bool const stray = target != NULL && target->RTTI != RTTI_BUILDING && !keeps(target);
+		if (hunter->TarCom == NULL || stray || hunter->Get_Mission() != MISSION_ATTACK) {
+			BuildingClass * structure = Nearest_Defender_Structure(cell);
+			if (structure == NULL) return(false);
+			hunter->Assign_Destination(NULL);
+			hunter->Assign_Target(structure);
+			hunter->Assign_Mission(MISSION_ATTACK);
+		}
+		TechnoClass * pick = Leash_Target(hunter, objects);
+		if (pick == NULL || (AbstractClass *)pick == hunter->TarCom) return(false);
+		hunter->Override_Mission(MISSION_ATTACK, pick, NULL);
+		return(true);
+	}
+
+	/*
+	 * The structure a leashed engineer or unarmed soldier goes for; NULL when no player has one. An
+	 * engineer wants the nearest to itself that it takes and can walk into (zone, the same test as
+	 * the hunt's; can_take tells that it is one), then the nearest it takes, then any; everybody else
+	 * the nearest. The one it went for before (goal_id) stays while no better kind is to be had.
+	 */
+	BuildingClass * Support_Goal(InfantryClass const * soldier, int goal_id, bool & can_take)
+	{
+		Cell const from = soldier->Center_Coord().As_Cell();
+		bool const engineer = soldier->Class->IsEngineer;
+		MZoneType const mzone = soldier->Class->MZone;
+		int const zone = engineer ? Map.Get_Cell_Zone(from, mzone, true) : -1;
+		BuildingClass * best = NULL;
+		HordeWave::GoalType best_goal;
+		for (int index = 0; index < Buildings.Count(); index++) {
+			BuildingClass * building = Buildings[index];
+			if (building == NULL || !building->IsActive || building->IsInLimbo || building->Strength <= 0 || !Is_Player(building->House)) continue;
+			if (building->Class->IsWall || building->Class->IsInvisibleInGame) continue;
+			Cell const at = building->Center_Coord().As_Cell();
+			HordeWave::GoalType goal;
+			if (engineer && Engineer_Takes(building)) {
+				goal.Rank = Map.Get_Cell_Zone(at, mzone, building->IsOnBridge) == zone ? 2 : 1;
+			}
+			goal.Held = building->Fetch_ID() == goal_id;
+			goal.Distance = (long long)(at.X - from.X) * (at.X - from.X) + (long long)(at.Y - from.Y) * (at.Y - from.Y);
+			if (best == NULL || HordeWave::Better_Goal(goal, best_goal)) {
+				best = building;
+				best_goal = goal;
+			}
+		}
+		can_take = best != NULL && best_goal.Rank == 2;
+		return(best);
+	}
+
+	// The clear cell nearest to a soldier on the innermost ring round a structure that has one, in its
+	// own zone when there is any (a soldier outside the visible map may stand in another); CELL_NONE when none is.
+	Cell March_Stop(InfantryClass const * soldier, Cell const & goal)
+	{
+		Cell const from = soldier->Center_Coord().As_Cell();
+		int const zone = Map.Get_Cell_Zone(from, soldier->Class->MZone, true);
+		Cell any = CELL_NONE;
+		for (int ring = MARCH_STOP_MIN; ring <= MARCH_STOP_MAX; ring++) {
+			Cell best = CELL_NONE;
+			Cell other = CELL_NONE;
+			long long best_d = -1;
+			long long other_d = -1;
+			for (int dy = -ring; dy <= ring; dy++) {
+				for (int dx = -ring; dx <= ring; dx++) {
+					if (std::max(std::abs(dx), std::abs(dy)) != ring) continue;
+					Cell const cell(goal.X + dx, goal.Y + dy);
+					if (!Map.In_Local_Radar(cell) || Map[cell].Cell_Building() != NULL || !Map[cell].Is_Clear_To_Move(soldier->Class->Speed, true, true)) continue;
+					long long const d = (long long)(cell.X - from.X) * (cell.X - from.X) + (long long)(cell.Y - from.Y) * (cell.Y - from.Y);
+					bool const same = Map.Get_Cell_Zone(cell, soldier->Class->MZone, true) == zone;
+					Cell & pick = same ? best : other;
+					long long & pick_d = same ? best_d : other_d;
+					if (pick_d < 0 || d < pick_d) {
+						pick_d = d;
+						pick = cell;
+					}
+				}
+			}
+			if (best_d >= 0) return(best);
+			if (any == CELL_NONE) any = other;
+		}
+		return(any);
+	}
+
+	// Whether a horde medic may treat an object: a wounded soldier of the horde on the ground.
+	bool Wounded(InfantryClass const * medic, InfantryClass const * patient)
+	{
+		return(patient != medic && patient->House == medic->House && patient->IsActive && !patient->IsInLimbo && patient->Strength > 0
+			&& patient->HealthRatio < Rule->ConditionGreen && !patient->In_Air());
+	}
+
+	// The nearest wounded horde soldier within LeashCells of a medic that the engine lets it treat; NULL when none is.
+	InfantryClass * Leash_Patient(InfantryClass const * medic)
+	{
+		Cell const from = medic->Center_Coord().As_Cell();
+		int const zone = Map.Get_Cell_Zone(from, medic->Class->MZone, true);
+		InfantryClass * best = NULL;
+		int best_cells = 0;
+		for (int index = 0; index < Infantry.Count(); index++) {
+			InfantryClass * patient = Infantry[index];
+			if (patient == NULL || !Wounded(medic, patient)) continue;
+			Cell const at = patient->Center_Coord().As_Cell();
+			int const cells = HordeWave::Cells_Apart(from.X, from.Y, at.X, at.Y);
+			if (cells > Config.LeashCells || (best != NULL && cells >= best_cells)) continue;
+			int value = 0;
+			if (!medic->Evaluate_Object(ThreatType(THREAT_INFANTRY | THREAT_ALLIES), 1 << RTTI_INFANTRY, -1, patient, value, zone)) continue;
+			best = patient;
+			best_cells = cells;
+		}
+		return(best);
+	}
+
+	/*
+	 * Once a second, with two or more defending houses (Leashed), for an engineer or an unarmed horde
+	 * soldier, in place of the hunt over the whole map. A medic treats a wounded horde soldier within
+	 * LeashCells. Otherwise an engineer sets out to take the nearest structure it can (Support_Goal);
+	 * a medic, or an engineer that can get into none, marches on its group's structure, or the nearest
+	 * one once that is gone, and halts short of it. goal_id holds the structure by object ID.
+	 */
+	void Support_AI(InfantryClass * soldier, int & goal_id)
+	{
+		Cell const cell = soldier->Center_Coord().As_Cell();
+		if (soldier->Combat_Damage() < 0) {
+			InfantryClass const * treated = soldier->TarCom != NULL ? ((AbstractClass *)soldier->TarCom)->As_InfantryClass() : NULL;
+			if (treated != NULL && Wounded(soldier, treated) && soldier->Get_Mission() == MISSION_ATTACK) {
+				Cell const at = treated->Center_Coord().As_Cell();
+				if (HordeWave::Cells_Apart(cell.X, cell.Y, at.X, at.Y) <= Config.LeashCells) return;
+			}
+			InfantryClass * patient = Leash_Patient(soldier);
+			if (patient != NULL) {
+				soldier->Assign_Destination(NULL);
+				soldier->Assign_Target(patient);
+				soldier->Assign_Mission(MISSION_ATTACK);
+				return;
+			}
+		}
+
+		bool can_take = false;
+		BuildingClass * goal = Support_Goal(soldier, goal_id, can_take);
+		if (goal == NULL) return;
+		bool const same = goal->Fetch_ID() == goal_id;
+		goal_id = goal->Fetch_ID();
+		MissionType const mission = soldier->Get_Mission();
+		if (can_take) {
+			if (mission == MISSION_CAPTURE && soldier->TarCom == (AbstractClass *)goal && soldier->NavCom == (AbstractClass *)goal) return;
+			soldier->Assign_Target(goal);
+			soldier->Assign_Destination(goal);
+			soldier->Assign_Mission(MISSION_CAPTURE);
+			return;
+		}
+		if (soldier->TarCom != NULL) soldier->Assign_Target(NULL);
+		if (same && mission == MISSION_MOVE && soldier->NavCom != NULL) return;
+		Cell const to = goal->Center_Coord().As_Cell();
+		if (HordeWave::Cells_Apart(cell.X, cell.Y, to.X, to.Y) > MARCH_STOP_MAX) {
+			Cell const stop = March_Stop(soldier, to);
+			if (stop != CELL_NONE) {
+				soldier->Assign_Mission(MISSION_MOVE);
+				soldier->Assign_Destination(&Map[stop]);
+				return;
+			}
+		}
+		if (mission != MISSION_GUARD && mission != MISSION_GUARD_AREA) soldier->Assign_Mission(MISSION_GUARD);
+	}
+
+	/*
+	 * Whether a leashed medic is at work, in range of a wounded soldier who fights: its stuck clock
+	 * starts again. That soldier has a stuck clock of his own, so this too comes to an end; two medics
+	 * treating each other do not count.
+	 */
+	bool Treats(InfantryClass const * soldier)
+	{
+		InfantryClass const * patient = soldier->TarCom != NULL ? ((AbstractClass *)soldier->TarCom)->As_InfantryClass() : NULL;
+		return(soldier->Combat_Damage() < 0 && patient != NULL && Wounded(soldier, patient) && !Is_Support(patient));
+	}
+
+	// What keeps a leashed engineer or unarmed soldier whose group still has armed soldiers (HordeWave::Group_Keeps).
+	HordeWave::GroupKeepType Group_Keeps(InfantryClass const * soldier, int goal_id)
+	{
+		bool can_take = false;
+		BuildingClass const * goal = Support_Goal(soldier, goal_id, can_take);
+		Cell const cell = soldier->Center_Coord().As_Cell();
+		Cell const at = goal != NULL ? goal->Center_Coord().As_Cell() : cell;
+		bool const there = goal != NULL && HordeWave::Cells_Apart(cell.X, cell.Y, at.X, at.Y) <= MARCH_STOP_MAX;
+		return(HordeWave::Group_Keeps(true, can_take, there));
+	}
+
+	/*
+	 * Leashed, a tracked unit in range of its target: whether its stuck clock starts again (another
+	 * target, or the one held weaker than at the last sample), noting the target and its strength
+	 * when it does. A unit keeps a target inside the leash for good, so one it does not weaken
+	 * (repairs keep up) is no progress: the stuck rule sends it on and, stuck again, removes it, so
+	 * a level always ends. Reaching a target does not clear the strikes here, or two repaired
+	 * structures could trade a unit for ever.
+	 */
+	bool Hold(FootClass const * unit, int & held_id, int & held_hp)
+	{
+		TechnoClass const * target = unit->TarCom->As_TechnoClass();
+		if (target == NULL) return(true);
+		if (!HordeWave::Hold_Renews(held_id, held_hp, target->Fetch_ID(), target->Strength)) return(false);
+		held_id = target->Fetch_ID();
+		held_hp = target->Strength;
+		return(true);
+	}
+
 	/*
 	 * Once a second during a level (plan sections 9 and 10), in the order soldiers were first
 	 * seen: drops the dead, ends spawn shields, turns marchers near a player object to hunting,
 	 * sends soldiers idle for NoTargetSeconds at the wall or structure towards the nearest yard.
 	 * A soldier that has moved fewer than StuckCells in StuckSeconds while out of reach of its
-	 * target is sent again by another route: at the nearest player structure it can walk to, or,
-	 * when it can walk to none, back to the queue to come by air or at an open segment within the
-	 * level's allowances. Stuck again, or past the allowances, it is removed, so a level always ends.
+	 * target (leashed: or in reach of one it does not weaken, Hold) is sent again by another
+	 * route: at the nearest player structure it can walk to, or, when it can walk to none, back to
+	 * the queue to come by air or at an open segment within the level's allowances. Stuck again,
+	 * or past the allowances, it is removed, so a level always ends. Leashed, an engineer's clock
+	 * runs whenever it stands still and a second stall in its life removes it, so two structures it
+	 * cannot get into do not trade it for ever; a medic's runs whenever it stands and treats nobody
+	 * who fights (Treats). While an armed soldier of its group (Make_Soldier) lives, a medic, or an
+	 * engineer with nothing to take, is not removed, and its clock runs only until it is sent on once
+	 * when it stands short of the structure it marches on (Group_Keeps); the armed soldiers' own
+	 * clocks bring that to an end.
 	 */
 	void Track_AI(HouseClass * horde, long long now)
 	{
@@ -1551,6 +1952,16 @@ namespace
 
 		std::vector<Cell> spots;
 		bool spots_made = false;
+		bool const leashed = Leashed();
+		std::vector<PlayerObjectType> objects;
+		std::vector<int> fighting;	// The groups with an armed soldier left.
+		if (leashed) {
+			objects = Player_Objects();
+			for (int t = 0; t < State.TrackedCount; t++) {
+				if (found[t] != NULL && !Is_Support(found[t])) fighting.push_back(found[t]->Group);
+			}
+			std::sort(fighting.begin(), fighting.end());
+		}
 		std::vector<unsigned char> reach;
 		bool reach_made = false;
 		bool grid_fresh = false;
@@ -1567,17 +1978,26 @@ namespace
 				State.TrackShield[t] = 0;
 			}
 
-			if (soldier->TarCom != NULL && soldier->In_Range(soldier->TarCom)) {
+			bool const in_range = soldier->TarCom != NULL && soldier->In_Range(soldier->TarCom);
+			bool const support = leashed && Is_Support(soldier);
+			HordeWave::GroupKeepType const keeps = support && std::binary_search(fighting.begin(), fighting.end(), soldier->Group)
+				? Group_Keeps(soldier, State.TrackHoldId[t]) : HordeWave::GROUP_KEEPS_NOT;
+			if (in_range && (!leashed || (support ? Treats(soldier) : Hold(soldier, State.TrackHoldId[t], State.TrackHoldHp[t])))) {
 				State.TrackSampleX[t] = cell.X;
 				State.TrackSampleY[t] = cell.Y;
 				State.TrackSampleMs[t] = now;
-				State.TrackStrikes[t] = 0;
+				if (!leashed) State.TrackStrikes[t] = 0;
+			} else if (HordeWave::Group_Restarts(keeps, State.TrackStrikes[t])) {
+				State.TrackSampleX[t] = cell.X;
+				State.TrackSampleY[t] = cell.Y;
+				State.TrackSampleMs[t] = now;
+				if (keeps == HordeWave::GROUP_KEEPS_THERE) State.TrackStrikes[t] = 0;
 			} else if (now - State.TrackSampleMs[t] >= Config.StuckMs) {
 				int const moved = std::max(std::abs(cell.X - State.TrackSampleX[t]), std::abs(cell.Y - State.TrackSampleY[t]));
 				int const kind = State.TrackKind[t];
 				bool deferred = false;
 				if (moved >= Config.StuckCells) {
-					State.TrackStrikes[t] = 0;
+					if (!support || !soldier->Class->IsEngineer) State.TrackStrikes[t] = 0;
 				} else if (State.TrackStrikes[t] == 0 && searches >= MAX_REROUTES) {
 					deferred = true;	// Looked at in the next pass.
 				} else {
@@ -1586,7 +2006,7 @@ namespace
 						DropSpikes::GridType const & grid = Speed_Grid(SPEED_FOOT, !grid_fresh);
 						grid_fresh = true;
 						searches++;
-						target = Nearest_Structure(grid, cell);
+						target = Nearest_Structure(grid, cell, support && soldier->Class->IsEngineer, support ? State.TrackHoldId[t] : 0);
 					}
 					bool const armed = soldier->Combat_Damage() > 0;
 					bool const known = kind >= 0 && kind < State.KindCount;
@@ -1598,11 +2018,16 @@ namespace
 						if (armed && !soldier->Class->IsEngineer) {
 							soldier->Override_Mission(MISSION_ATTACK, target, NULL);
 							State.TrackOrder[t] = 1;
+						} else if (support) {
+							State.TrackHoldId[t] = target->Fetch_ID();	// Support_AI below sends it there.
+							State.TrackOrder[t] = 0;
 						} else {
 							soldier->Assign_Mission(MISSION_HUNT);
 							State.TrackOrder[t] = 0;
 						}
 						rerouted++;
+					} else if (keeps != HordeWave::GROUP_KEEPS_NOT) {
+						State.TrackStrikes[t] = 1;	// It can walk to no structure: it waits where it stands.
 					} else {
 						/*
 						 * Sent again: one cut off from every base (a bridge fell) comes by air, within its
@@ -1641,7 +2066,13 @@ namespace
 				}
 			}
 
-			if (State.TrackOrder[t] == 1) {
+			if (support) {
+				State.TrackOrder[t] = 0;
+				Support_AI(soldier, State.TrackHoldId[t]);
+			} else if (leashed && State.TrackOrder[t] != 2) {
+				bool const diverted = State.TrackOrder[t] == 3 && soldier->Has_Suspended_Mission();
+				State.TrackOrder[t] = Leash_AI(soldier, diverted, objects) ? 3 : 1;
+			} else if (State.TrackOrder[t] == 1) {
 				bool close_by = false;
 				if (soldier->TarCom != NULL) {
 					if (!spots_made) {
@@ -1675,7 +2106,7 @@ namespace
 				State.TrackIdleMs[t] = now;
 			} else if (now - State.TrackIdleMs[t] >= Config.NoTargetMs) {
 				State.TrackIdleMs[t] = -1;
-				AbstractClass * breach = soldier->Combat_Damage() > 0 ? Breach_Target(soldier, cell) : NULL;
+				AbstractClass * breach = !support && soldier->Combat_Damage() > 0 ? Breach_Target(soldier, cell) : NULL;
 				if (breach != NULL) {
 					soldier->Override_Mission(MISSION_ATTACK, breach, NULL);
 					State.TrackOrder[t] = 2;
@@ -1753,9 +2184,10 @@ namespace
 	/*
 	 * One soldier of the queue, created and not placed: kind and veterancy drawn from what is
 	 * left, so a level's order is a shuffle of its mix. It leaves the queue even when it cannot
-	 * be created, so a level always ends.
+	 * be created, so a level always ends. group is -1 for the first soldier of a group and names the
+	 * group after that: leashed, each carries it as its team number, which the horde has no other use for.
 	 */
-	InfantryClass * Make_Soldier(HouseClass * horde, int pool, int & kind, int & rank)
+	InfantryClass * Make_Soldier(HouseClass * horde, int pool, int & kind, int & rank, int & group)
 	{
 		int const left = Queued();
 		if (left <= 0) return(NULL);
@@ -1778,15 +2210,17 @@ namespace
 		if (veteran) soldier->Veterancy.Set_Veteran(true);
 		soldier->IsTeamRecruitable = false;
 		soldier->IsAutocreateRecruitable = false;
+		if (group < 0) group = soldier->Fetch_ID();
+		if (Leashed()) soldier->Group = group;
 		return(soldier);
 	}
 
 	// One soldier of the queue put on the map at the entry. One that cannot be placed is dropped.
-	void Spawn_One(HouseClass * horde, Cell const & entry, BuildingClass * target, long long now, int pool)
+	void Spawn_One(HouseClass * horde, Cell const & entry, BuildingClass * target, long long now, int pool, int & group)
 	{
 		int kind = -1;
 		int rank = 0;
-		InfantryClass * soldier = Make_Soldier(horde, pool, kind, rank);
+		InfantryClass * soldier = Make_Soldier(horde, pool, kind, rank, group);
 		if (soldier == NULL) return;
 		if (!Place_Soldier(soldier, entry)) {
 			delete soldier;
@@ -1839,9 +2273,10 @@ namespace
 			Cell const entry(State.EntryX[at], State.EntryY[at]);
 			int const size = Draw_Group_Size();
 			BuildingClass * target = NULL;
+			int group = -1;
 			for (int n = 0; n < size && Land_Left() > 0 && State.Living < cap; n++) {
 				if (n == 0) target = Group_Target(entry);
-				Spawn_One(horde, entry, target, now, POOL_LAND);
+				Spawn_One(horde, entry, target, now, POOL_LAND, group);
 			}
 		}
 		State.NextGroupMs = now + HordeWave::Group_Ms(Config.GroupMs, Config.Difficulty.GroupTimePct[Difficulty_Index()]);
@@ -1997,11 +2432,12 @@ namespace
 					int const size = std::min({State.AirShip[h], Config.DropGroup, cap - State.Living});
 					FootClass * cargo[40] = {};
 					int loaded = 0;
+					int group = -1;
 					for (int n = 0; n < size; n++) {
 						int kind = -1;
 						int rank = 0;
 						State.AirShip[h]--;
-						InfantryClass * soldier = Make_Soldier(horde, POOL_SHIP, kind, rank);
+						InfantryClass * soldier = Make_Soldier(horde, POOL_SHIP, kind, rank, group);
 						if (soldier != NULL) cargo[loaded++] = soldier;
 					}
 					if (loaded > 0 && GameModes::Launch_Loaned_Dropship(horde, ship_type, cargo, loaded, landing)) {
@@ -2023,17 +2459,19 @@ namespace
 				}
 				BuildingClass * target = Yard_Of(house);
 				int const size = Draw_Group_Size();
+				int group = -1;
 				for (int n = 0; n < size && State.AirFly[h] > 0 && State.Living < cap; n++) {
 					State.AirFly[h]--;
-					Spawn_One(horde, entry, target, now, POOL_FLY);
+					Spawn_One(horde, entry, target, now, POOL_FLY, group);
 				}
 			}
 		}
 	}
 
-	// Idle horde soldiers go back to hunting.
+	// Idle horde soldiers go back to hunting; leashed, nobody hunts and Track_AI sends each on.
 	void Hunt_AI(HouseClass * horde)
 	{
+		if (Leashed()) return;
 		for (int index = 0; index < Infantry.Count(); index++) {
 			InfantryClass * soldier = Infantry[index];
 			if (soldier == NULL || soldier->House != horde || !soldier->IsActive || soldier->IsInLimbo || soldier->Strength <= 0) continue;
@@ -2166,6 +2604,8 @@ namespace
 		State.VTrackSampleY[t] = cell.Y;
 		State.VTrackSampleMs[t] = now;
 		State.VTrackStrikes[t] = 0;
+		State.VTrackHoldId[t] = 0;
+		State.VTrackHoldHp[t] = 0;
 	}
 
 	/*
@@ -2213,7 +2653,13 @@ namespace
 				DebugString("Horde Defence: no border cell lets a %s in; it is dropped\n", UnitTypes[type]->Name());
 				continue;
 			}
-			vehicle->Assign_Mission(MISSION_HUNT);
+			BuildingClass * structure = Leashed() ? Nearest_Defender_Structure(vehicle->Center_Coord().As_Cell()) : NULL;
+			if (structure != NULL) {
+				vehicle->Assign_Target(structure);
+				vehicle->Assign_Mission(MISSION_ATTACK);
+			} else {
+				vehicle->Assign_Mission(MISSION_HUNT);
+			}
 			vehicle->Commence();
 			Track_Vehicle(vehicle, now);
 			State.VLiving++;
@@ -2223,9 +2669,10 @@ namespace
 	/*
 	 * Once a second during a level, in the order vehicles were first seen: drops the dead and puts an
 	 * idle vehicle back on the hunt. One that has moved fewer than StuckCells in StuckSeconds while
-	 * out of reach of its target is sent again by another route: at the nearest player structure it
-	 * can drive to, or, when it can drive to none, back to the queue to come in again at the map edge
-	 * (at most the level's vehicle count of times). Stuck again, it is removed, so a level always ends.
+	 * out of reach of its target (leashed: or in reach of one it does not weaken, Hold) is sent
+	 * again by another route: at the nearest player structure it can drive to, or, when it can
+	 * drive to none, back to the queue to come in again at the map edge (at most the level's
+	 * vehicle count of times). Stuck again, it is removed, so a level always ends.
 	 */
 	void Vehicle_Track_AI(HouseClass * horde, long long now)
 	{
@@ -2247,15 +2694,19 @@ namespace
 		}
 		bool fresh[SPEED_COUNT] = {};
 		int searches = 0;
+		bool const leashed = Leashed();
+		std::vector<PlayerObjectType> objects;
+		if (leashed) objects = Player_Objects();
 		for (int t = 0; t < State.VTrackedCount; t++) {
 			UnitClass * vehicle = found[t];
 			if (vehicle == NULL) continue;
 			Cell const cell = vehicle->Center_Coord().As_Cell();
-			if (vehicle->TarCom != NULL && vehicle->In_Range(vehicle->TarCom)) {
+			bool const in_range = vehicle->TarCom != NULL && vehicle->In_Range(vehicle->TarCom);
+			if (in_range && (!leashed || Hold(vehicle, State.VTrackHoldId[t], State.VTrackHoldHp[t]))) {
 				State.VTrackSampleX[t] = cell.X;
 				State.VTrackSampleY[t] = cell.Y;
 				State.VTrackSampleMs[t] = now;
-				State.VTrackStrikes[t] = 0;
+				if (!leashed) State.VTrackStrikes[t] = 0;
 			} else if (now - State.VTrackSampleMs[t] >= Config.StuckMs) {
 				int const moved = std::max(std::abs(cell.X - State.VTrackSampleX[t]), std::abs(cell.Y - State.VTrackSampleY[t]));
 				if (moved >= Config.StuckCells) {
@@ -2282,7 +2733,13 @@ namespace
 							cell.X, cell.Y, target->House->HeapID);
 						State.VTrackStrikes[t] = 1;
 						vehicle->Assign_Destination(NULL);
-						vehicle->Override_Mission(MISSION_ATTACK, target, NULL);
+						if (leashed) {
+							// Leash_AI reads a suspended mission as a vehicle off its march.
+							vehicle->Assign_Target(target);
+							vehicle->Assign_Mission(MISSION_ATTACK);
+						} else {
+							vehicle->Override_Mission(MISSION_ATTACK, target, NULL);
+						}
 					} else {
 						if (step == HordeWave::STUCK_RESEND) {
 							State.VRequeued++;
@@ -2301,7 +2758,9 @@ namespace
 				State.VTrackSampleMs[t] = now;
 			}
 			MissionType const mission = vehicle->Get_Mission();
-			if (mission != MISSION_HUNT && mission != MISSION_ATTACK && mission != MISSION_MOVE) {
+			if (leashed) {
+				Leash_AI(vehicle, vehicle->Has_Suspended_Mission(), objects);
+			} else if (mission != MISSION_HUNT && mission != MISSION_ATTACK && mission != MISSION_MOVE) {
 				vehicle->Assign_Mission(MISSION_HUNT);
 			}
 		}
@@ -2314,6 +2773,8 @@ namespace
 				State.VTrackSampleY[kept] = State.VTrackSampleY[t];
 				State.VTrackSampleMs[kept] = State.VTrackSampleMs[t];
 				State.VTrackStrikes[kept] = State.VTrackStrikes[t];
+				State.VTrackHoldId[kept] = State.VTrackHoldId[t];
+				State.VTrackHoldHp[kept] = State.VTrackHoldHp[t];
 			}
 			kept++;
 		}
@@ -3012,7 +3473,7 @@ void Horde::Start_Match(void)
 		}
 	}
 	State.Phase = HORDE_PHASE_BUILDUP;
-	State.PhaseEndMs = GameModes::Clock_Ms() + Config.BuildupMs;
+	State.PhaseEndMs = Now_Ms() + Config.BuildupMs;
 
 	// Whatever the lobby's credits, nobody starts richer than the cap (0 is no cap).
 	for (int index = 0; index < Houses.Count(); index++) {
@@ -3070,7 +3531,7 @@ void Horde::AI(void)
 		return;
 	}
 
-	long long const now = GameModes::Clock_Ms();
+	long long const now = Now_Ms();
 	bool const look = Frame % TICKS_PER_SECOND == 0;
 	if (look) {
 		Record_Out();
@@ -3218,6 +3679,17 @@ unsigned Horde::CRC(void)
 	mix(Config.ShieldCells);
 	mix(Config.StuckCells);
 	mix(Config.TargetSwitchCells);
+	if (Leashed()) {
+		mix(Config.LeashCells);
+		for (int t = 0; t < State.TrackedCount; t++) {
+			mix(State.TrackHoldId[t]);
+			mix(State.TrackHoldHp[t]);
+		}
+		for (int t = 0; t < State.VTrackedCount; t++) {
+			mix(State.VTrackHoldId[t]);
+			mix(State.VTrackHoldHp[t]);
+		}
+	}
 	auto mix_name = [&](char const * name) {
 		for (char const * at = name; *at != '\0'; at++) {
 			mix(std::toupper((unsigned char)*at));
@@ -3312,6 +3784,16 @@ void Horde::Serialize(SaveStreamClass & stream)
 		}
 		return;
 	}
+
+	/*
+	 * A save holds the times on the modes' clock, as saves did before Horde ran on game time, so a
+	 * match saved by an older build goes on with the time it had left. Game time and the modes'
+	 * clock are both restored before this runs (Frame, GameModes::Serialize).
+	 */
+	long long const to_saved = GameModes::Clock_Ms() - Now_Ms();
+	bool const saving = !stream.Is_Loading() && State.Phase != HORDE_PHASE_NONE;
+	if (saving) Shift_Times(to_saved);
+
 	stream.Serialize(State.House);
 	stream.Serialize(State.Phase);
 	stream.Serialize(State.Level);
@@ -3441,6 +3923,13 @@ void Horde::Serialize(SaveStreamClass & stream)
 		State.TrackedCount = std::clamp(State.TrackedCount, 0, std::min(tracked, MAX_TRACKED));
 		Config.Loaded = false;
 		Walk = HordeWalkType{};
+		std::fill(std::begin(State.TrackHoldId), std::end(State.TrackHoldId), 0);
+		std::fill(std::begin(State.TrackHoldHp), std::end(State.TrackHoldHp), 0);
+		std::fill(std::begin(State.VTrackHoldId), std::end(State.VTrackHoldId), 0);
+		std::fill(std::begin(State.VTrackHoldHp), std::end(State.VTrackHoldHp), 0);
+		if (State.Phase != HORDE_PHASE_NONE) Shift_Times(-to_saved);
+	} else if (saving) {
+		Shift_Times(-to_saved);
 	}
 }
 
@@ -3453,7 +3942,7 @@ bool Horde::Status(HordeStatusType & status)
 		return(false);
 	}
 	Load_Config();
-	long long const now = GameModes::Clock_Ms();
+	long long const now = Now_Ms();
 	status.Phase = State.Phase;
 	status.Level = State.Level;
 	status.Cap = Match_Cap();
@@ -3542,7 +4031,7 @@ bool Horde::Shields(ObjectClass const * object)
 		return(false);
 	}
 	Load_Config();
-	return(GameModes::Clock_Ms() - State.TrackEnteredMs[t] < Config.ShieldMs);
+	return(Now_Ms() - State.TrackEnteredMs[t] < Config.ShieldMs);
 }
 
 

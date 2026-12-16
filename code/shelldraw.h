@@ -100,7 +100,8 @@ class ShellCanvasClass
 		void Line(float x1, float y1, float x2, float y2, float thickness, unsigned rgb, int alpha = 255, bool dashed = false);
 		void Polygon(float const * xy, int count, unsigned rgb, int alpha = 255);
 		void Polygon_Any(float const * xy, int count, unsigned rgb, int alpha = 255);
-		void Polyline(float const * xy, int count, float thickness, unsigned rgb, int alpha = 255, bool closed = false);
+		// round: round joints and ends, for small icons; otherwise the joints are mitred and the ends are square.
+		void Polyline(float const * xy, int count, float thickness, unsigned rgb, int alpha = 255, bool closed = false, bool round = false);
 		void Ellipse(float cx, float cy, float rx, float ry, unsigned rgb, int alpha = 255);
 		void Ellipse_Outline(float cx, float cy, float rx, float ry, float thickness, unsigned rgb, int alpha = 255);
 		void Arc(float cx, float cy, float rx, float ry, float startdeg, float sweepdeg, float thickness, unsigned rgb, int alpha = 255);

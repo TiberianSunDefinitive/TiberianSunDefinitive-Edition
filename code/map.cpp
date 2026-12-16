@@ -97,6 +97,7 @@
 #include "lzopipe.h"
 #include "lzostraw.h"
 #include "mapgen.h"
+#include "narrowhigh.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "partsys.h"
@@ -126,9 +127,11 @@
 #include "simcache.h"
 
 #include "cliffcollapse.h"
+#include "halfcliff.h"
 
 #include <algorithm>
 #include <new>
+#include <vector>
 #include <utility>
 
 Cell const MapClass::RadiusOffset[] = {
@@ -926,7 +929,9 @@ void MapClass::Set_Map_Dimensions(Rect const & rect, bool reset_cells, int cell_
 		while (cptr != NULL) {
 			if (cptr->IsBridgeDeck && cptr->BridgeDeckCell == NULL) {
 				FacingType facing = cptr->IsBridgeEastWest ? FACING_N : FACING_E;
-				if (cptr->Overlay == OVERLAY_BRIDGE1 || cptr->Overlay == OVERLAY_BRIDGE2) {
+				if (Overlay_Is_Narrow_High_Bridge(cptr->Overlay)) {
+					cptr->Set_Under_Bridge(High_Bridge_Facing(cptr->Overlay), true, High_Bridge_Lanes(cptr->Overlay));
+				} else if (cptr->Overlay == OVERLAY_BRIDGE1 || cptr->Overlay == OVERLAY_BRIDGE2) {
 					cptr->Set_Under_Bridge(facing);
 				} else {
 					cptr->Set_Under_Rail_Bridge(facing);
@@ -1115,6 +1120,18 @@ void MapClass::Sight_From(Coord const & xcoord, int sightrange, HouseClass * hou
 		ptr2--;
 	}
 
+	// Of the ground a full cliff would hide from below, a half cliff hides only a share (halfcliff.h).
+	bool const half_sight = byheight && Rule->IsRevealByHeight && Rule->HalfCliffSight < 100
+		&& (IsometricTileTypeClass::HalfCliffSet != ISOTILE_INVALID || IsometricTileTypeClass::HalfCliffRamps != ISOTILE_INVALID);
+	auto const half_face = [](int x, int y) {
+		Cell const at((short)x, (short)y);
+		return(Map.In_Radar(at) && Map[at].Is_Half_Cliff_Rock());
+	};
+	auto const on_top = [cell_height](int x, int y) {
+		Cell const at((short)x, (short)y);
+		return(Map.In_Radar(at) && Map[at].Height >= cell_height + HalfCliff::LEVELS);
+	};
+
 	/*
 	**	Process all offsets required for the desired scan.
 	*/
@@ -1149,6 +1166,23 @@ void MapClass::Sight_From(Coord const & xcoord, int sightrange, HouseClass * hou
 			}
 		} else {
 			ok = true;
+		}
+		if (ok && half_sight) {
+			// The shroud lies on the ground plane, so this place shows the cell that is drawn over it: one cell
+			// down the screen for each two levels it stands up. The face of a half cliff is drawn from its low
+			// cells and stays in sight; the ground on top is what the rule keeps back.
+			for (int above = HalfCliff::LEVELS; above <= 3; above++) {
+				int const rows = HalfCliff::Rows_Up_Screen(cell_height + above);
+				Cell const shown = newcell + Cell((short)rows, (short)rows);
+				if (In_Radar(shown) && Map[shown].Height == cell_height + above) {
+					int edgex = 0;
+					int edgey = 0;
+					if (HalfCliff::Find_Edge(realcell.X, realcell.Y, shown.X, shown.Y, half_face, on_top, edgex, edgey)
+						&& HalfCliff::Sight_Withheld(cell_height, Map[shown].Height, Distance(Cell((short)edgex, (short)edgey), realcell), Distance(shown, realcell), sightrange, Rule->HalfCliffSight)) {
+						ok = false;
+					}
+				}
+			}
 		}
 
 		if (ok) {
@@ -2221,6 +2255,43 @@ int MapClass::Write_Binary_5(Pipe & pipe)
 }
 
 
+
+// The cells of a map being read that name a tile of the half cliff sets this theatre holds no piece for (halfcliff.h).
+// Such a cell is counted and, once the reader is through, made plain clear ground: its tile number is past the
+// theatre's tiles or names a tile without an image, and its sub-tile belongs to a piece that is not there. The radar
+// colour and the drawing code read a tile's image and sub-tile without asking whether they exist.
+struct LostHalfCliff
+{
+	int Cliff = 0;
+	int Ramp = 0;
+	std::vector<CellClass *> Cells;
+
+	void Count(CellClass * cell)
+	{
+		HalfCliff::Role const role = HalfCliff::Lost_Role(int(cell->ITType), int(IsometricTileTypeClass::HalfCliffSet), IsometricTileTypeClass::HalfCliffSetCount,
+			int(IsometricTileTypeClass::HalfCliffRamps), IsometricTileTypeClass::HalfCliffRampsCount);
+		if (role == HalfCliff::Role::CLIFF) Cliff++;
+		if (role == HalfCliff::Role::RAMP) Ramp++;
+		if (role != HalfCliff::Role::NONE) {
+			Cells.push_back(cell);
+		}
+	}
+
+	void Report(void)
+	{
+		for (CellClass * cell : Cells) {
+			cell->ITType = ISOTILE_NONE;
+			cell->SubTile = 0;
+		}
+		if (Cliff > 0 || Ramp > 0) {
+			DebugString("[HALFCLIFF] ERROR the map holds %d cells of the half cliff set (tiles %d..%d) and %d of its ramp set (tiles %d..%d) that this theatre holds no piece for (%s not loaded at those numbers, or shorter): the cells are read as clear ground\n",
+				Cliff, HalfCliff::CLIFF_FIRST_TILE, HalfCliff::CLIFF_FIRST_TILE + HalfCliff::CLIFF_TILES - 1,
+				Ramp, HalfCliff::RAMP_FIRST_TILE, HalfCliff::FIXED_END - 1,
+				Cliff > 0 && Ramp > 0 ? "the two sets" : Cliff > 0 ? "HalfCliffSet" : "HalfCliffRamps");
+		}
+	}
+};
+
 /***********************************************************************************************
  * MapClass::Read_Binary -- Reads the binary data from the straw specified.                    *
  *                                                                                             *
@@ -2237,6 +2308,7 @@ int MapClass::Write_Binary_5(Pipe & pipe)
  *=============================================================================================*/
 bool MapClass::Read_Binary_1(Straw & straw)
 {
+	LostHalfCliff lost_half;
 	LCWStraw decomp(LCWStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
@@ -2248,6 +2320,7 @@ bool MapClass::Read_Binary_1(Straw & straw)
 			cellptr->ITType = ISOTILE_NONE;
 			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType)/2);
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
+			lost_half.Count(cellptr);
 		} else {
 			decomp.Get(&BlubCell.ITType, sizeof(BlubCell.ITType)/2);
 		}
@@ -2272,6 +2345,7 @@ bool MapClass::Read_Binary_1(Straw & straw)
 	}
 
 	new (&BlubCell) CellClass;
+	lost_half.Report();
 	return(true);
 }
 
@@ -2285,6 +2359,7 @@ bool MapClass::Read_Binary_1(Straw & straw)
 /// <returns>bool; Was the map read? This routine always succeeds.</returns>
 bool MapClass::Read_Binary_2(Straw & straw)
 {
+	LostHalfCliff lost_half;
 	LCWStraw decomp(LCWStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
@@ -2297,6 +2372,7 @@ bool MapClass::Read_Binary_2(Straw & straw)
 			cellptr->ITType = ISOTILE_NONE;
 			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType));
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
+			lost_half.Count(cellptr);
 			decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
 			decomp.Get(&cellptr->Height, sizeof(cellptr->Height));
 		} else {
@@ -2307,6 +2383,7 @@ bool MapClass::Read_Binary_2(Straw & straw)
 		decomp.Get(&cell, sizeof(cell));
 	}
 	new (&BlubCell) CellClass;
+	lost_half.Report();
 	return(true);
 }
 
@@ -2320,6 +2397,7 @@ bool MapClass::Read_Binary_2(Straw & straw)
 /// <returns>bool; Was the map read? This routine always succeeds.</returns>
 bool MapClass::Read_Binary_3(Straw & straw)
 {
+	LostHalfCliff lost_half;
 	Cell cell;
 	straw.Get(&cell, sizeof(cell));
 
@@ -2329,6 +2407,7 @@ bool MapClass::Read_Binary_3(Straw & straw)
 			cellptr->ITType = ISOTILE_NONE;
 			straw.Get(&cellptr->ITType, sizeof(cellptr->ITType));
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
+			lost_half.Count(cellptr);
 			straw.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
 			straw.Get(&cellptr->Height, sizeof(cellptr->Height));
 		} else {
@@ -2339,6 +2418,7 @@ bool MapClass::Read_Binary_3(Straw & straw)
 		straw.Get(&cell, sizeof(cell));
 	}
 	new (&BlubCell) CellClass;
+	lost_half.Report();
 	return(true);
 }
 
@@ -2353,6 +2433,7 @@ bool MapClass::Read_Binary_3(Straw & straw)
 /// terminator, in which case the cells read before that point are still in place.</returns>
 bool MapClass::Read_Binary_4(Straw & straw)
 {
+	LostHalfCliff lost_half;
 	LZOStraw decomp(LZOStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
@@ -2371,6 +2452,7 @@ bool MapClass::Read_Binary_4(Straw & straw)
 			cellptr->ITType = ISOTILE_NONE;
 			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType));
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
+			lost_half.Count(cellptr);
 			decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
 			decomp.Get(&cellptr->Height, sizeof(cellptr->Height));
 		} else {
@@ -2379,6 +2461,7 @@ bool MapClass::Read_Binary_4(Straw & straw)
 		}
 	}
 	new (&BlubCell) CellClass;
+	lost_half.Report();
 	return(terminated && !decomp.Is_Damaged());
 }
 
@@ -2401,6 +2484,7 @@ bool MapClass::Read_Binary_5(Straw & straw)
 	// block it did carry decompressed.
 	bool terminated = false;
 	Cell cell;
+	LostHalfCliff lost_half;
 
 	while (decomp.Get(&cell, sizeof(cell)) == sizeof(cell)) {
 		if (cell == CELL_NONE) {
@@ -2412,6 +2496,7 @@ bool MapClass::Read_Binary_5(Straw & straw)
 			cellptr->ITType = ISOTILE_NONE;
 			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType));
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
+			lost_half.Count(cellptr);
 			decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
 			decomp.Get(&cellptr->Height, sizeof(cellptr->Height));
 			decomp.Get(&cellptr->IsIceGrowthAllowed, sizeof(cellptr->IsIceGrowthAllowed));
@@ -2421,6 +2506,7 @@ bool MapClass::Read_Binary_5(Straw & straw)
 		}
 	}
 	new (&BlubCell) CellClass;
+	lost_half.Report();
 	return(terminated && !decomp.Is_Damaged());
 }
 
@@ -3335,7 +3421,7 @@ int MapClass::Get_Cell_Zone(Cell const & cell, MZoneType mzone, bool bridge)
 				while (cptr->IsUnderBridge) {
 					cptr = &cptr->Adjacent_Cell(facing);
 				}
-				if ((cptr->Is_Tile_Bridge() || cptr->Is_Tile_Train_Bridge()) && cptr->Land_Type() != LAND_ROCK) {
+				if (cptr->Is_Tile_High_Bridge() && cptr->Land_Type() != LAND_ROCK) {
 					p = &connection.To;
 				} else {
 					p = &connection.From;
@@ -3581,6 +3667,16 @@ void MapClass::Compute_Zone_Connections(void)
 	CellClass * cptr = Iterate();
 
 	while (cptr != NULL) {
+
+		NarrowHigh::SpanStruct span;
+		if (NarrowHigh::Span_From(*cptr, span)) {
+			ZoneConnectionClass con;
+			con.From = span.From;
+			con.To = span.To;
+			con.IsPassable = span.IsWhole;
+			con.Type = 0;
+			ZoneConnections.Add(con);
+		}
 
 		if (!cptr->Is_Tile_Bridge() && !cptr->Is_Tile_Train_Bridge()) {
 
@@ -5668,6 +5764,10 @@ bool MapClass::Destroy_Bridge_Near(Cell const & cell)
 void MapClass::Repair_Bridge(Cell const & cell)
 {
 	DamageBridgeRepairScope const build_order(cell);	// GPU world view: segments come in outward from the hut (render record only).
+
+	if (Repair_Narrow_Bridge(cell)) {
+		return;
+	}
 
 	/*
 	 * Scan the 5x5 block of cells around the supplied cell looking for a low
@@ -7942,6 +8042,23 @@ bool MapClass::Ice_Growth_AI(void)
 
 
 /// <summary>
+/// Breaks the ice at a cell open after a delay, when a falling bridge piece lands on it.
+/// The wait is kept with the cracked ice, so it is saved and runs alike on every machine. Cells without ice are left alone.
+/// </summary>
+/// <param name="cell">The cell the piece lands on.</param>
+/// <param name="delay">Game frames until it lands.</param>
+void MapClass::Break_Ice_Later(Cell const & cell, int delay)
+{
+	if (Scen->Theater != THEATER_SNOW || Map[cell].Is_Tile_Water() || !Is_Tile_Water_Ice(Map[cell].ITType)) {
+		return;
+	}
+	CrackedIceStruct landing(-(Frame + std::max(1, delay)));
+	landing.CellID = cell;
+	CrackedIce.Add(landing);
+}
+
+
+/// <summary>
 /// Handles the refreezing of cracked ice.
 /// This routine is called once per game frame. Ice that was cracked by something crossing
 /// it heals back to solid after IceSolidifyDelay has passed, taking any cracked neighbors
@@ -7952,6 +8069,29 @@ void MapClass::Ice_Solidification_AI(void)
 	if (Scen->Theater != THEATER_SNOW) {
 		CrackedIce.Clear();
 		return;
+	}
+
+	/*
+	 * Bridge pieces landing on the ice now: it gives way at once, whatever stands on it goes under.
+	 */
+	bool broke = false;
+	for (int i = CrackedIce.Count() - 1; i >= 0; i--) {
+		if (CrackedIce[i].SolidifyFrame < 0 && Frame >= -CrackedIce[i].SolidifyFrame) {
+			Cell const cell = CrackedIce[i].CellID;
+			CrackedIce.Delete_Index(i);
+			if (!Map[cell].Is_Tile_Water() && Is_Tile_Water_Ice(Map[cell].ITType)) {
+				if (!broke) {
+					DirtyIceCells.Clear();
+				}
+				Rect dirty = Map[cell].Cell_Render_Rect();
+				dirty.Y -= TacticalRect.Y;
+				broke = Break_Ice(&Map[cell], NULL) || broke;
+				TacticalMap->Register_Dirty_Area(dirty);
+			}
+		}
+	}
+	if (broke) {
+		Recalc_Ice_Cells();
 	}
 
 	if (CrackedIce.Count() && Scen->IsIceGrowth) {
@@ -7968,7 +8108,7 @@ void MapClass::Ice_Solidification_AI(void)
 			int solidify_frame = CrackedIce[i].SolidifyFrame;
 			CellClass * cellptr = &Map[cracked_cell];
 
-			if (solidify_frame < Frame) {
+			if (solidify_frame >= 0 && solidify_frame < Frame) {
 				if (cellptr->ITType > ice1 && cellptr->ITType < ice1 + ICE_EDGE || cellptr->ITType > ice2 && cellptr->ITType < ice2 + ICE_EDGE || cellptr->ITType > ice3 && cellptr->ITType < ice3 + ICE_EDGE) {
 					Map[cracked_cell].ITType = Pick_Ice_Tile_Set();
 					for (int facing = FACING_FIRST; facing < FACING_COUNT; facing += FACING_90) {
@@ -8098,6 +8238,8 @@ bool MapClass::Is_Tile_Shore(IsometricTileType tile)
 bool MapClass::Is_Tile_Cliff(IsometricTileType tile, int subtile)
 {
 	if (IS_TILE_IN_SET(CliffSet, CLIFF_COUNT)) return(true);
+	if (IsometricTileTypeClass::HalfCliffSet != ISOTILE_INVALID && IS_TILE_IN_SET(HalfCliffSet, IsometricTileTypeClass::HalfCliffSetCount)) return(true);
+	if (IsometricTileTypeClass::HalfCliffRamps != ISOTILE_INVALID && IS_TILE_IN_SET(HalfCliffRamps, IsometricTileTypeClass::HalfCliffRampsCount)) return(true);
 
 	if (IS_TILE_IN_SET(WaterfallEast, WATERFALL_EAST_COUNT)) {
 		if (tile == IsometricTileTypeClass::WaterfallEast || tile == IsometricTileTypeClass::WaterfallEast + WATERFALL_EAST_COUNT-1) {
@@ -9242,17 +9384,17 @@ void MapClass::Area_Reduce_Tiberium(Cell const & cell)
 /// <param name="cell">The low bridge cell whose neighbors are examined.</param>
 /// <returns>Returns with a four bit code describing the bridge pieces to the east and
 /// west.</returns>
-static bool Is_Low_Bridge_In_Span(Cell const & probe, bool narrow, bool ew)
+static bool Is_Low_Bridge_In_Span(Cell const & probe, LowBridgeFamily family, bool ew)
 {
 	if (!Map.Is_Valid(probe)) {
 		return(false);
 	}
-	return(LowBridge::Same_Span_Overlay(Map[probe].Overlay, narrow, ew));
+	return(LowBridge::Same_Span_Overlay(Map[probe].Overlay, family, ew));
 }
 
-static Cell Low_Bridge_Anchor_Cell(Cell const & cell, bool narrow, bool ew)
+static Cell Low_Bridge_Anchor_Cell(Cell const & cell, LowBridgeFamily family, bool ew)
 {
-	LowBridge::Coord const anchor = LowBridge::Anchor_Cell(cell.X, cell.Y, narrow, ew,
+	LowBridge::Coord const anchor = LowBridge::Anchor_Cell(cell.X, cell.Y, family, ew,
 		[](int px, int py, unsigned char & data) -> OverlayType {
 			Cell const probe(px, py);
 			if (!Map.Is_Valid(probe)) {
@@ -9265,10 +9407,10 @@ static Cell Low_Bridge_Anchor_Cell(Cell const & cell, bool narrow, bool ew)
 	return(Cell(anchor.X, anchor.Y));
 }
 
-static void Collect_Low_Bridge_Lanes(Cell const & anchor, bool narrow, bool ew, CellClass * out_cells[3], int & out_count)
+static void Collect_Low_Bridge_Lanes(Cell const & anchor, LowBridgeFamily family, bool ew, CellClass * out_cells[3], int & out_count)
 {
 	int dx[3], dy[3];
-	LowBridge::Lane_Offsets(narrow, ew, out_count, dx, dy);
+	LowBridge::Lane_Offsets(family, ew, out_count, dx, dy);
 	for (int i = 0; i < out_count; i++) {
 		out_cells[i] = &Map[Cell(anchor.X + dx[i], anchor.Y + dy[i])];
 	}
@@ -9293,20 +9435,20 @@ static Rect Union_Low_Bridge_Render_Rect(CellClass * const lanes[3], int count)
 static void Find_Low_Bridge_Span_Bounds(Cell const & cell, bool ew, Cell & out_start, Cell & out_end)
 {
 	OverlayType const ref = Map[cell].Overlay;
-	bool const narrow = Overlay_Is_Narrow_Low_Bridge(ref);
+	LowBridgeFamily const family = Low_Bridge_Family(ref);
 	FacingType const neg_dir = ew ? FACING_W : FACING_N;
 	FacingType const pos_dir = ew ? FACING_E : FACING_S;
 
 	Cell tmp = cell;
 	do {
 		tmp = Adjacent_Cell(tmp, neg_dir);
-	} while (Is_Low_Bridge_In_Span(tmp, narrow, ew));
+	} while (Is_Low_Bridge_In_Span(tmp, family, ew));
 	out_start = Adjacent_Cell(tmp, pos_dir);
 
 	tmp = cell;
 	do {
 		tmp = Adjacent_Cell(tmp, pos_dir);
-	} while (Is_Low_Bridge_In_Span(tmp, narrow, ew));
+	} while (Is_Low_Bridge_In_Span(tmp, family, ew));
 	out_end = Adjacent_Cell(tmp, neg_dir);
 }
 
@@ -9316,18 +9458,18 @@ static void Repair_Low_Bridge_Line(Cell const & anchor, bool ew);
 static int Low_Bridge_Neighbor_Mask(Cell const & cell, bool ew)
 {
 	OverlayType const ref = Map[cell].Overlay;
-	bool const narrow = Overlay_Is_Narrow_Low_Bridge(ref);
+	LowBridgeFamily const family = Low_Bridge_Family(ref);
 	Cell const neg_cell = cell + (ew ? Cell(-1, 0) : Cell(0, -1));
 	Cell const pos_cell = cell + (ew ? Cell(1, 0) : Cell(0, 1));
-	int const pid_neg = Is_Low_Bridge_In_Span(neg_cell, narrow, ew) ? Low_Bridge_Piece_Index(Map[neg_cell].Overlay) : 0;
-	int const pid_pos = Is_Low_Bridge_In_Span(pos_cell, narrow, ew) ? Low_Bridge_Piece_Index(Map[pos_cell].Overlay) : 0;
+	int const pid_neg = Is_Low_Bridge_In_Span(neg_cell, family, ew) ? Low_Bridge_Piece_Index(Map[neg_cell].Overlay) : 0;
+	int const pid_pos = Is_Low_Bridge_In_Span(pos_cell, family, ew) ? Low_Bridge_Piece_Index(Map[pos_cell].Overlay) : 0;
 	return(LowBridge::Neighbor_Mask(pid_neg, pid_pos, ew));
 }
 
 bool MapClass::Damage_Low_Bridge_Span(Cell const & anchor, bool ew)
 {
 	OverlayType const otype = Map[anchor].Overlay;
-	bool const narrow = Overlay_Is_Narrow_Low_Bridge(otype);
+	LowBridgeFamily const family = Low_Bridge_Family(otype);
 	int const pid = Low_Bridge_Piece_Index(otype);
 	int new_pid = 0;
 	int neighbor_mode = 0;
@@ -9338,19 +9480,22 @@ bool MapClass::Damage_Low_Bridge_Span(Cell const & anchor, bool ew)
 
 	CellClass * lanes[3] = {NULL, NULL, NULL};
 	int count = 0;
-	Collect_Low_Bridge_Lanes(anchor, narrow, ew, lanes, count);
+	Collect_Low_Bridge_Lanes(anchor, family, ew, lanes, count);
 
 	Rect draw_rect = Union_Low_Bridge_Render_Rect(lanes, count);
 	int const gap_idx = ew ? 27 : 28;
 	Cell const step = ew ? Cell(1, 0) : Cell(0, 1);
+	int const width = Low_Bridge_Family_Width(family);
+	int const first_lane = (ew ? anchor.Y : anchor.X) - (family == LowBridgeFamily::Wide ? 1 : 0);
 	Rect recalc_rect = didwork
-		? (narrow
-			? (ew ? Rect(anchor.X - 1, anchor.Y, 3, 2) : Rect(anchor.X, anchor.Y - 1, 2, 3))
-			: Rect(anchor.X - 1, anchor.Y - 1, 3, 3))
+		? (ew ? Rect(anchor.X - 1, first_lane, 3, width) : Rect(first_lane, anchor.Y - 1, width, 3))
 		: Rect(0, 0, 0, 0);
 
-	OverlayType const new_overlay = Low_Bridge_Piece_Overlay(narrow, new_pid);
+	OverlayType const new_overlay = Low_Bridge_Piece_Overlay(family, new_pid);
 	for (int i = 0; i < count; ++i) {
+		if (new_pid == gap_idx) {
+			NarrowHigh::Low_Piece_Falls(*lanes[i]);
+		}
 		lanes[i]->Overlay = new_overlay;
 		if (new_pid == gap_idx) {
 			Map.Radar_Background(lanes[i]->CellID);
@@ -9417,7 +9562,7 @@ static void Damage_Low_Bridge_Piece_Span(Cell const & anchor, bool ew)
 		return;
 	}
 	OverlayType const current = Map[anchor].Overlay;
-	bool const narrow = Overlay_Is_Narrow_Low_Bridge(current);
+	LowBridgeFamily const family = Low_Bridge_Family(current);
 	if ((ew ? Low_Bridge_Is_EW(current) : Low_Bridge_Is_NS(current)) == false) {
 		return;
 	}
@@ -9431,12 +9576,15 @@ static void Damage_Low_Bridge_Piece_Span(Cell const & anchor, bool ew)
 
 	CellClass * lanes[3] = {NULL, NULL, NULL};
 	int count = 0;
-	Collect_Low_Bridge_Lanes(anchor, narrow, ew, lanes, count);
+	Collect_Low_Bridge_Lanes(anchor, family, ew, lanes, count);
 	Rect draw_rect = Union_Low_Bridge_Render_Rect(lanes, count);
 
-	OverlayType const new_overlay = Low_Bridge_Piece_Overlay(narrow, new_pid);
+	OverlayType const new_overlay = Low_Bridge_Piece_Overlay(family, new_pid);
 	int const gap_idx = ew ? 27 : 28;
 	for (int i = 0; i < count; ++i) {
+		if (new_pid == gap_idx) {
+			NarrowHigh::Low_Piece_Falls(*lanes[i]);
+		}
 		lanes[i]->Overlay = new_overlay;
 		if (new_pid == gap_idx) {
 			Map.Radar_Background(lanes[i]->CellID);
@@ -9462,7 +9610,7 @@ static void Repair_Low_Bridge_Line(Cell const & anchor, bool ew)
 	if (!Overlay_Is_Any_Low_Bridge(Map[anchor].Overlay)) {
 		return;
 	}
-	bool const narrow = Overlay_Is_Narrow_Low_Bridge(Map[anchor].Overlay);
+	LowBridgeFamily const family = Low_Bridge_Family(Map[anchor].Overlay);
 	Cell cellnum = anchor;
 	bool changed = false;
 
@@ -9472,7 +9620,7 @@ static void Repair_Low_Bridge_Line(Cell const & anchor, bool ew)
 		} else {
 			cellnum.Y--;
 		}
-	} while (Is_Low_Bridge_In_Span(cellnum, narrow, ew));
+	} while (Is_Low_Bridge_In_Span(cellnum, family, ew));
 	if (ew) {
 		cellnum.X++;
 	} else {
@@ -9485,7 +9633,7 @@ static void Repair_Low_Bridge_Line(Cell const & anchor, bool ew)
 	do {
 		CellClass * lanes[3] = {NULL, NULL, NULL};
 		int count = 0;
-		Collect_Low_Bridge_Lanes(cellnum, narrow, ew, lanes, count);
+		Collect_Low_Bridge_Lanes(cellnum, family, ew, lanes, count);
 
 		Rect draw_rect = Union_Low_Bridge_Render_Rect(lanes, count);
 		OverlayType const otype = lanes[0]->Overlay;
@@ -9496,13 +9644,15 @@ static void Repair_Low_Bridge_Line(Cell const & anchor, bool ew)
 		int const variant = is_damaged_span ? (int)Pick_Random_UInt(0, 3) : 0;
 		int const new_pid = LowBridge::Repair_Piece_Next(pid, ew, variant);
 		if (is_damaged_span) {
+			int const width = Low_Bridge_Family_Width(family);
+			int const first_lane = (ew ? cellnum.Y : cellnum.X) - (family == LowBridgeFamily::Wide ? 1 : 0);
 			recalc_rect = Union(recalc_rect, ew
-				? (narrow ? Rect(cellnum.X, cellnum.Y, 1, 2) : Rect(cellnum.X, cellnum.Y - 1, 1, 3))
-				: (narrow ? Rect(cellnum.X, cellnum.Y, 2, 1) : Rect(cellnum.X - 1, cellnum.Y, 3, 1)));
+				? Rect(cellnum.X, first_lane, 1, width)
+				: Rect(first_lane, cellnum.Y, width, 1));
 			changed = true;
 		}
 
-		OverlayType const newtype = Low_Bridge_Piece_Overlay(narrow, new_pid);
+		OverlayType const newtype = Low_Bridge_Piece_Overlay(family, new_pid);
 		if (newtype != OVERLAY_NONE && newtype != otype) {
 			for (int i = 0; i < count; ++i) {
 				lanes[i]->Overlay = newtype;
@@ -9530,7 +9680,7 @@ static void Repair_Low_Bridge_Line(Cell const & anchor, bool ew)
 		} else {
 			cellnum.Y++;
 		}
-	} while (Is_Low_Bridge_In_Span(cellnum, narrow, ew));
+	} while (Is_Low_Bridge_In_Span(cellnum, family, ew));
 
 	if (changed) {
 		Map.Zone_Reset();
@@ -9563,7 +9713,7 @@ int MapClass::Get_Low_Bridge_NS_Neighbor_Mask(Cell const & cell)
 
 /// <summary>
 /// Damages the low bridge that this cell belongs to.
-/// Handles both 3-lane concrete (LOBRDG) and 2-lane narrow wood (NLOBRDG) low bridges.
+/// Handles the 3-lane (LOBRDG), 2-lane (NLOBRDG) and 1-lane (OLOBRDG) low bridges.
 /// </summary>
 /// <param name="cell">The cell that was hit.</param>
 /// <returns>bool; Was the bridge destroyed by this hit?</returns>
@@ -9573,19 +9723,19 @@ bool MapClass::Damage_Low_Bridge(Cell const & cell)
 	if (!Overlay_Is_Any_Low_Bridge(otype)) {
 		return(false);
 	}
-	bool const narrow = Overlay_Is_Narrow_Low_Bridge(otype);
+	LowBridgeFamily const family = Low_Bridge_Family(otype);
 	if (Low_Bridge_Is_EW(otype)) {
-		return(Damage_Low_Bridge_EW(Low_Bridge_Anchor_Cell(cell, narrow, true)));
+		return(Damage_Low_Bridge_EW(Low_Bridge_Anchor_Cell(cell, family, true)));
 	}
 	if (Low_Bridge_Is_NS(otype)) {
-		return(Damage_Low_Bridge_NS(Low_Bridge_Anchor_Cell(cell, narrow, false)));
+		return(Damage_Low_Bridge_NS(Low_Bridge_Anchor_Cell(cell, family, false)));
 	}
 	return(false);
 }
 
 
 /// <summary>
-/// Damages the span of an east-west low bridge (center cell for 3-lane, lane 0 anchor for 2-lane).
+/// Damages the span of an east-west low bridge (center cell for 3-lane, lane 0 anchor for 2-lane and 1-lane).
 /// </summary>
 bool MapClass::Damage_Low_Bridge_EW(Cell const & cell)
 {
@@ -9594,7 +9744,7 @@ bool MapClass::Damage_Low_Bridge_EW(Cell const & cell)
 
 
 /// <summary>
-/// Damages the span of a north-south low bridge (center cell for 3-lane, lane 0 anchor for 2-lane).
+/// Damages the span of a north-south low bridge (center cell for 3-lane, lane 0 anchor for 2-lane and 1-lane).
 /// </summary>
 bool MapClass::Damage_Low_Bridge_NS(Cell const & cell)
 {
@@ -9629,11 +9779,11 @@ void MapClass::Repair_Low_Bridge_Span(Cell const & cell)
 	if (!Overlay_Is_Any_Low_Bridge(overlay)) {
 		return;
 	}
-	bool const narrow = Overlay_Is_Narrow_Low_Bridge(overlay);
+	LowBridgeFamily const family = Low_Bridge_Family(overlay);
 	if (Low_Bridge_Is_EW(overlay)) {
-		Repair_Low_Bridge_EW(Low_Bridge_Anchor_Cell(cell, narrow, true));
+		Repair_Low_Bridge_EW(Low_Bridge_Anchor_Cell(cell, family, true));
 	} else if (Low_Bridge_Is_NS(overlay)) {
-		Repair_Low_Bridge_NS(Low_Bridge_Anchor_Cell(cell, narrow, false));
+		Repair_Low_Bridge_NS(Low_Bridge_Anchor_Cell(cell, family, false));
 	}
 }
 
@@ -9657,7 +9807,7 @@ void MapClass::Repair_Low_Bridge_NS(Cell const & cell)
 
 
 /// <summary>
-/// Tests whether the cell's overlay is any low bridge variant (wide LOBRDG01..28 or narrow NLOBRDG01..28).
+/// Tests whether the cell's overlay is any low bridge variant (LOBRDG01..28, NLOBRDG01..28 or OLOBRDG01..28).
 /// </summary>
 /// <param name="cell">The cell to test.</param>
 /// <returns>True if the cell holds a low bridge overlay; false otherwise.</returns>
@@ -10436,6 +10586,22 @@ void MapClass::Register_Subzone_Zone_Connections(int subzone)
 }
 
 
+/*
+ * The cell beside an end of a narrow elevated span that its second lane reaches. The truss has only the one lane, so it
+ * answers with the end itself.
+ */
+static Cell Narrow_Bridge_Other_Lane(CellClass const & anchor, Cell const & end)
+{
+	int lanes = 0;
+	NarrowHigh::PieceType const piece = NarrowHigh::Piece(anchor, &lanes);
+	if (lanes != 2) {
+		return(end);
+	}
+	bool const north_south = (piece == NarrowHigh::PIECE_NORTH || piece == NarrowHigh::PIECE_PIER_NS);
+	return(Adjacent_Cell(end, north_south ? FACING_W : FACING_N));
+}
+
+
 /// <summary>
 /// Records the subzone links a bridge or tunnel makes at one subzone level.
 /// A subzone rebuild only links cells that touch, so a span has to be stitched in by hand.
@@ -10458,7 +10624,10 @@ void MapClass::Register_Zone_Connection_Entries(ZoneConnectionClass & connection
 
 	CellClass * cell1ptr = &Map[from];
 
-	if (!cell1ptr->Is_Tile_Bridge() && !cell1ptr->Is_Tile_Train_Bridge()) {
+	if (connection.Type == 0 && cell1ptr->Is_Tile_Narrow_Bridge()) {
+		enter1 = enter2 = Narrow_Bridge_Other_Lane(*cell1ptr, from);
+		newcell1 = newcell2 = Narrow_Bridge_Other_Lane(*cell1ptr, to);
+	} else if (!cell1ptr->Is_Tile_Bridge() && !cell1ptr->Is_Tile_Train_Bridge()) {
 
 		FacingType enter_dir = cell1ptr->Get_Tunnel()->EnterDir;
 		enter1 = Adjacent_Cell(from, (FacingType)(enter_dir + FACING_90));
@@ -10574,7 +10743,7 @@ Cell MapClass::Get_Bridge_Zone_Connection_Cell(CellClass * cptr, bool isbridge)
 			while (cptr->IsUnderBridge) {
 				cptr = &cptr->Adjacent_Cell(facing);
 			}
-			if ((cptr->Is_Tile_Bridge() || cptr->Is_Tile_Train_Bridge()) && cptr->Land_Type() != LAND_ROCK) {
+			if (cptr->Is_Tile_High_Bridge() && cptr->Land_Type() != LAND_ROCK) {
 				return(ncell + zcon->To);
 			} else {
 				return(ncell + zcon->From);
@@ -10616,7 +10785,7 @@ Cell MapClass::Get_Zone_Connection_Destination(Cell const & cell, Cell const & r
 			while (cptr->IsUnderBridge) {
 				cptr = &cptr->Adjacent_Cell(facing);
 			}
-			if ((cptr->Is_Tile_Bridge() || cptr->Is_Tile_Train_Bridge()) && cptr->Land_Type() != LAND_ROCK) {
+			if (cptr->Is_Tile_High_Bridge() && cptr->Land_Type() != LAND_ROCK) {
 				return(zcon->To);
 			} else {
 				return(zcon->From);
@@ -10664,7 +10833,7 @@ Cell MapClass::Find_Bridge_Span_End_Cell(Cell const & cell, Cell const & referen
 
 		if (fcell->IsUnderBridge) {
 			fcell = &fcell->Adjacent_Cell(fwd);
-			if (!fcell->IsUnderBridge && (fcell->Is_Tile_Bridge() || fcell->Is_Tile_Train_Bridge()) && fcell->Land_Type() != LAND_ROCK) {
+			if (!fcell->IsUnderBridge && fcell->Is_Tile_High_Bridge() && fcell->Land_Type() != LAND_ROCK) {
 				fresult = fcell->CellID;
 			}
 		}
@@ -10674,7 +10843,7 @@ Cell MapClass::Find_Bridge_Span_End_Cell(Cell const & cell, Cell const & referen
 			if (bcell->IsUnderBridge) {
 				continue;
 			}
-			if ((bcell->Is_Tile_Bridge() || bcell->Is_Tile_Train_Bridge()) && bcell->Land_Type() != LAND_ROCK) {
+			if (bcell->Is_Tile_High_Bridge() && bcell->Land_Type() != LAND_ROCK) {
 				bresult = bcell->CellID;
 			}
 			if (bcell->IsUnderBridge) {
@@ -10739,13 +10908,13 @@ Cell MapClass::Find_Bridge_End_Cell_For_Subzone(Cell const & cell, int subzone_l
 	while (true) {
 		if (cptr1->IsUnderBridge) {
 			cptr1 = &cptr1->Adjacent_Cell(facing);
-			if (!cptr1->IsUnderBridge && (cptr1->Is_Tile_Bridge() || cptr1->Is_Tile_Train_Bridge()) && cptr1->Land_Type() != LAND_ROCK) {
+			if (!cptr1->IsUnderBridge && cptr1->Is_Tile_High_Bridge() && cptr1->Land_Type() != LAND_ROCK) {
 				bridge_start = cptr1->CellID;
 			}
 		}
 		if (cptr2->IsUnderBridge) {
 			cptr2 = &cptr2->Adjacent_Cell(reverse);
-			if (!cptr2->IsUnderBridge && (cptr2->Is_Tile_Bridge() || cptr2->Is_Tile_Train_Bridge()) && cptr2->Land_Type() != LAND_ROCK) {
+			if (!cptr2->IsUnderBridge && cptr2->Is_Tile_High_Bridge() && cptr2->Land_Type() != LAND_ROCK) {
 				bridge_end = cptr2->CellID;
 			}
 		}
@@ -11110,7 +11279,10 @@ void MapClass::Unregister_Subzone_Connection(ZoneConnectionClass * connection)
 	Cell to_adj1 = none;
 	Cell to_adj2 = none;
 
-	if (from_cptr->Is_Tile_Bridge() || from_cptr->Is_Tile_Train_Bridge()) {
+	if (from_cptr->Is_Tile_Narrow_Bridge()) {
+		from_adj1 = from_adj2 = Narrow_Bridge_Other_Lane(*from_cptr, from);
+		to_adj1 = to_adj2 = Narrow_Bridge_Other_Lane(*from_cptr, to);
+	} else if (from_cptr->Is_Tile_Bridge() || from_cptr->Is_Tile_Train_Bridge()) {
 		bool is_bridge = from_cptr->Is_Tile_Bridge();
 		int tile = from_cptr->ITType;
 		int bridgeset = is_bridge ? IsometricTileTypeClass::BridgeSet : IsometricTileTypeClass::TrainBridgeSet;
@@ -11187,7 +11359,10 @@ void MapClass::Register_Subzone_Connection(ZoneConnectionClass * connection)
 	Cell to_adj1;
 	Cell to_adj2 = CELL_NONE;
 
-	if (from_cptr->Is_Tile_Bridge() || from_cptr->Is_Tile_Train_Bridge()) {
+	if (from_cptr->Is_Tile_Narrow_Bridge()) {
+		from_adj1 = from_adj2 = Narrow_Bridge_Other_Lane(*from_cptr, from);
+		to_adj1 = to_adj2 = Narrow_Bridge_Other_Lane(*from_cptr, to);
+	} else if (from_cptr->Is_Tile_Bridge() || from_cptr->Is_Tile_Train_Bridge()) {
 		bool is_bridge = from_cptr->Is_Tile_Bridge();
 		int tile = from_cptr->ITType;
 		int bridgeset = is_bridge ? IsometricTileTypeClass::BridgeSet : IsometricTileTypeClass::TrainBridgeSet;
@@ -11952,6 +12127,17 @@ void MapClass::Set_WasUnderBridge_Flags(void)
 		if (con->Type == 0 && !con->IsPassable) {
 
 			/*
+			 * The narrow bridges cover fewer cells across: the deck row and those on its far side.
+			 */
+			int first = -2;
+			int last = 1;
+			int lanes = 0;
+			if (NarrowHigh::Piece(Map[con->From], &lanes) != NarrowHigh::PIECE_NONE) {
+				first = -lanes;
+				last = 0;
+			}
+
+			/*
 			 * A vertical connection (the bridge runs north/south) steps along the
 			 * Y axis. The cells that are flagged run perpendicular along the X axis.
 			 */
@@ -11960,7 +12146,7 @@ void MapClass::Set_WasUnderBridge_Flags(void)
 				Cell cell = Adjacent_Cell(con->From, facing);
 				for (; cell != con->To; cell = Adjacent_Cell(cell, facing)) {
 					if (!Map[cell].IsUnderBridge) {
-						for (int offset = -2; offset <= 1; offset++) {
+						for (int offset = first; offset <= last; offset++) {
 							CellClass & cptr = Map[cell + Cell(offset, 0)];
 							cptr.IsBridgeEastWest = false;
 							cptr.WasUnderBridge = true;
@@ -11977,7 +12163,7 @@ void MapClass::Set_WasUnderBridge_Flags(void)
 				Cell cell = Adjacent_Cell(con->From, facing);
 				for (; cell != con->To; cell = Adjacent_Cell(cell, facing)) {
 					if (!Map[cell].IsUnderBridge) {
-						for (int offset = -2; offset <= 1; offset++) {
+						for (int offset = first; offset <= last; offset++) {
 							CellClass & cptr = Map[cell + Cell(0, offset)];
 							cptr.IsBridgeEastWest = true;
 							cptr.WasUnderBridge = true;
@@ -12119,6 +12305,8 @@ bool MapClass::Damage_Bridge(Cell const & cell)
 
 	if (Overlay_Is_Standing_Low_Bridge(cptr->Overlay)) {
 		result = Damage_Low_Bridge(cell);
+	} else if (cptr->Is_Narrow_Bridge_Target()) {
+		result = Damage_Narrow_Bridge(cell);
 	} else {
 		IsometricTileType ittype = IsometricTileType(cptr->ITType - IsometricTileTypeClass::BridgeSet + 1);
 		CellClass * bcptr = cptr->Get_Bridge_Deck_CellClass();
@@ -12189,6 +12377,10 @@ bool MapClass::Can_Repair_Bridge(Cell const & cell)
 		FACING_NONE, FACING_NONE, FACING_NONE, FACING_NONE, FACING_NONE, FACING_NONE, FACING_NONE, FACING_NONE
 	};
 
+	if (Repair_Narrow_Bridge(cell, true)) {
+		return(true);
+	}
+
 	bool found = false;
 	CellClass * cellptr = NULL;
 	int offset = -1;
@@ -12249,11 +12441,11 @@ bool MapClass::Can_Repair_Bridge(Cell const & cell)
 		}
 	} else if (cellptr != NULL) {
 
-		bool const narrow = Overlay_Is_Narrow_Low_Bridge(cellptr->Overlay);
+		LowBridgeFamily const family = Low_Bridge_Family(cellptr->Overlay);
 		if (Low_Bridge_Is_EW(cellptr->Overlay)) {
 
 			for (Cell walk = cellptr->CellID; ; walk.X--) {
-				if (!Is_Low_Bridge_In_Span(walk, narrow, true)) {
+				if (!Is_Low_Bridge_In_Span(walk, family, true)) {
 					break;
 				}
 				int const pid = Low_Bridge_Piece_Index(Map[walk].Overlay);
@@ -12263,7 +12455,7 @@ bool MapClass::Can_Repair_Bridge(Cell const & cell)
 			}
 
 			for (Cell scan = cellptr->CellID; ; scan.X++) {
-				if (!Is_Low_Bridge_In_Span(scan, narrow, true)) {
+				if (!Is_Low_Bridge_In_Span(scan, family, true)) {
 					break;
 				}
 				int const pid = Low_Bridge_Piece_Index(Map[scan].Overlay);
@@ -12275,7 +12467,7 @@ bool MapClass::Can_Repair_Bridge(Cell const & cell)
 		} else if (Low_Bridge_Is_NS(cellptr->Overlay)) {
 
 			for (Cell scan = cellptr->CellID; ; scan.Y++) {
-				if (!Is_Low_Bridge_In_Span(scan, narrow, false)) {
+				if (!Is_Low_Bridge_In_Span(scan, family, false)) {
 					break;
 				}
 				int const pid = Low_Bridge_Piece_Index(Map[scan].Overlay);
@@ -12285,7 +12477,7 @@ bool MapClass::Can_Repair_Bridge(Cell const & cell)
 			}
 
 			for (Cell walk = cellptr->CellID; ; walk.Y--) {
-				if (!Is_Low_Bridge_In_Span(walk, narrow, false)) {
+				if (!Is_Low_Bridge_In_Span(walk, family, false)) {
 					break;
 				}
 				int const pid = Low_Bridge_Piece_Index(Map[walk].Overlay);

@@ -458,7 +458,7 @@ struct RetroFactsType
 	PlayStatsType Stats;
 	int WdtSide = 0;
 	int WdtCycle = 0;
-	unsigned char WdtOwners[60];
+	unsigned char WdtOwners[WDT_TOUR_SLOTS];	// The whole tour record; the achievements read the first two theatres.
 };
 
 
@@ -548,14 +548,7 @@ void Read_Wdt_Facts(RetroFactsType & facts)
 	facts.WdtCycle = ini.Get_Int("Tour", "CycleID", 0);
 
 	std::string owners = ini.Get_String("Tour", "Owners");
-	int count = 0;
-	char const * cursor = owners.c_str();
-	while (*cursor != '\0' && count < 60) {
-		while (*cursor == ' ' || *cursor == ',') cursor++;
-		if (*cursor == '\0') break;
-		facts.WdtOwners[count++] = (unsigned char)std::clamp(atoi(cursor), 0, 255);
-		while (*cursor != '\0' && *cursor != ',') cursor++;
-	}
+	WDT_Parse_Owner_List(owners.c_str(), facts.WdtOwners, WDT_TOUR_SLOTS);
 }
 
 

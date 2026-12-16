@@ -183,6 +183,7 @@ SessionClass::SessionClass(void)
 	Options.MultipleQueues=true;
 	Options.ShrinkingZone=true;
 	Options.FriendlyFire=true;
+	Options.SharedCredits=false;
 	Options.MCVRedeploy=false;
 	Options.CoachMode = false;
 	Options.AITakeover = true;
@@ -556,6 +557,7 @@ static void Load_Host_Rules(SessionClass & session)
 	flag("SupportPowers", session.Options.SupportPowers);
 	flag("MultipleQueues", session.Options.MultipleQueues);
 	flag("FriendlyFire", session.Options.FriendlyFire);
+	flag("SharedCredits", session.Options.SharedCredits);
 	flag("MCVRedeploy", session.Options.MCVRedeploy);
 	flag("Bridges", session.Options.BridgeDestruction);
 	flag("CoachMode", session.Options.CoachMode);
@@ -593,6 +595,7 @@ static void Store_Host_Rules(SessionClass const & session)
 	ConfigINI.Put_Bool("HostGame", "SupportPowers", session.Options.SupportPowers);
 	ConfigINI.Put_Bool("HostGame", "MultipleQueues", session.Options.MultipleQueues);
 	ConfigINI.Put_Bool("HostGame", "FriendlyFire", session.Options.FriendlyFire);
+	ConfigINI.Put_Bool("HostGame", "SharedCredits", session.Options.SharedCredits);
 	ConfigINI.Put_Bool("HostGame", "MCVRedeploy", session.Options.MCVRedeploy);
 	ConfigINI.Put_Bool("HostGame", "Bridges", session.Options.BridgeDestruction);
 	ConfigINI.Put_Bool("HostGame", "CoachMode", session.Options.CoachMode);
@@ -731,6 +734,7 @@ bool SessionClass::Log_To_File(FILE *out)
 	fprintf(out,"Options.MultipleQueues = %d\n", Options.MultipleQueues);
 	fprintf(out,"Options.ShrinkingZone = %d\n", Options.ShrinkingZone);
 	fprintf(out,"Options.FriendlyFire = %d\n", Options.FriendlyFire);
+	fprintf(out,"Options.SharedCredits = %d\n", Options.SharedCredits);
 	fprintf(out,"ObiWan = %d\n", ObiWan);
 	fprintf(out,"AIOnly = %d\n", AIOnly);
 
@@ -1645,6 +1649,12 @@ void GameOptionsType::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IonStorms);
 	} else if (stream.Is_Loading()) {
 		IonStorms = -1;
+	}
+	// A save from before the option loads with every house on its own credits.
+	if (stream.Version() >= SaveStamps::Shared_Credits) {
+		stream.Serialize(SharedCredits);
+	} else if (stream.Is_Loading()) {
+		SharedCredits = false;
 	}
 }
 

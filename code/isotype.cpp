@@ -42,8 +42,10 @@
 #include "gputerrain.h"
 #include "isotile.h"
 #include "latgensets.h"
+#include "halfcliff.h"
 #include "lightcon.h"
 #include "mixfile.h"
+#include "narrowhigh.h"
 #include "palette.h"
 #include "rawfile.h"
 #include "rules.h"
@@ -181,7 +183,13 @@ IsometricTileType IsometricTileTypeClass::HeightBase;
 IsometricTileType IsometricTileTypeClass::BlackTile;
 IsometricTileType IsometricTileTypeClass::BridgeSet;
 IsometricTileType IsometricTileTypeClass::TrainBridgeSet;
+IsometricTileType IsometricTileTypeClass::NarrowBridgeSet = ISOTILE_INVALID;
 IsometricTileType IsometricTileTypeClass::CliffSet;
+IsometricTileType IsometricTileTypeClass::HalfCliffSet;
+IsometricTileType IsometricTileTypeClass::HalfCliffRamps;
+int IsometricTileTypeClass::HalfCliffSetCount = 0;
+int IsometricTileTypeClass::HalfCliffRampsCount = 0;
+unsigned int IsometricTileTypeClass::TheaterDigest = 0;
 IsometricTileType IsometricTileTypeClass::ShorePieces;
 IsometricTileType IsometricTileTypeClass::WaterSet;
 IsometricTileType IsometricTileTypeClass::Ice1Set;
@@ -545,6 +553,12 @@ IsometricTileType IsometricTileTypeClass::Fixup_Tile_Type(IsometricTileType curr
 	if (current_type == ISOTILE_NONE) {
 		return(new_type);
 	}
+	// A tile of the half cliff sets keeps its number: maps name it by the fixed numbering (halfcliff.h), which no
+	// LastTilesInSet insert before it moves.
+	if (HalfCliff::Lost_Role(int(current_type), int(HalfCliffSet), HalfCliffSetCount, int(HalfCliffRamps), HalfCliffRampsCount) == HalfCliff::Role::NONE
+		&& HalfCliff::Role_Of_Tile(int(current_type)) != HalfCliff::Role::NONE) {
+		return(new_type);
+	}
 
 	for (int i = 0; i < TileInsertTypes.Count(); i++) {
 		TileInsertType *tileinsert = TileInsertTypes[i];
@@ -797,6 +811,25 @@ static bool Tile_File_Available(char const * path)
 	return(Find_Loose_Tile_Path(path) != nullptr);
 }
 
+
+
+// Tile numbers that hold no tile: the room kept before the sets read at fixed numbers (halfcliff.h).
+struct EmptyTileRun {
+	int First;
+	int Count;
+};
+static std::vector<EmptyTileRun> EmptyTileRuns;
+
+
+static bool Is_Empty_Tile(int tile)
+{
+	for (EmptyTileRun const & run : EmptyTileRuns) {
+		if (tile >= run.First && tile < run.First + run.Count) {
+			return(true);
+		}
+	}
+	return(false);
+}
 
 
 /// The first of the stock transition pieces of a plain ground tile, or -1 when the theatre has none for it.
@@ -1072,7 +1105,10 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	IsometricTileType _BlackTile = (IsometricTileType)ini.Get_Int("General", "BlackTile", ISOTILE_INVALID);
 	IsometricTileType _BridgeSet = (IsometricTileType)ini.Get_Int("General", "BridgeSet", ISOTILE_INVALID);
 	IsometricTileType _TrainBridgeSet = (IsometricTileType)ini.Get_Int("General", "TrainBridgeSet", ISOTILE_INVALID);
+	IsometricTileType _NarrowBridgeSet = (IsometricTileType)ini.Get_Int("General", "NarrowBridgeSet", ISOTILE_INVALID);
 	IsometricTileType _CliffSet = (IsometricTileType)ini.Get_Int("General", "CliffSet", ISOTILE_INVALID);
+	IsometricTileType _HalfCliffSet = (IsometricTileType)ini.Get_Int("General", "HalfCliffSet", ISOTILE_INVALID);
+	IsometricTileType _HalfCliffRamps = (IsometricTileType)ini.Get_Int("General", "HalfCliffRamps", ISOTILE_INVALID);
 	IsometricTileType _ShorePieces = (IsometricTileType)ini.Get_Int("General", "ShorePieces", ISOTILE_INVALID);
 	IsometricTileType _WaterSet = (IsometricTileType)ini.Get_Int("General", "WaterSet", ISOTILE_INVALID);
 	IsometricTileType _Ice1Set = (IsometricTileType)ini.Get_Int("General", "Ice1Set", ISOTILE_INVALID);
@@ -1129,7 +1165,13 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	BlackTile = ISOTILE_INVALID;
 	BridgeSet = ISOTILE_INVALID;
 	TrainBridgeSet = ISOTILE_INVALID;
+	NarrowBridgeSet = ISOTILE_INVALID;
 	CliffSet = ISOTILE_INVALID;
+	HalfCliffSet = ISOTILE_INVALID;
+	HalfCliffRamps = ISOTILE_INVALID;
+	HalfCliffSetCount = 0;
+	HalfCliffRampsCount = 0;
+	EmptyTileRuns.clear();
 	ShorePieces = ISOTILE_INVALID;
 	WaterSet = ISOTILE_INVALID;
 	Ice1Set = ISOTILE_INVALID;
@@ -1187,7 +1229,8 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	std::vector<TileSetRange> tile_set_lookup;
 	callback_timer = 4;
 
-	while (true) {
+	// Reads the section of set number setid and makes its tiles from heapid on. False when there is no such section.
+	auto read_set = [&]() -> bool {
 		if (callback_timer == 0) {
 			Call_Back();
 			callback_timer = 4;
@@ -1197,12 +1240,12 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		sprintf(section, "TileSet%04d", setid);
 		int tiles_in_set = ini.Get_Int(section, "TilesInSet", -1);
 		if (tiles_in_set == -1) {
-			break;
+			return(false);
 		}
 		if (tiles_in_set < 0) {
 			DebugString("Tile set section %s has invalid TilesInSet value %d; ending the contiguous tile-set load.\n",
 				section, tiles_in_set);
-			break;
+			return(false);
 		}
 
 		int const current_set_base_id = heapid;
@@ -1225,7 +1268,16 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		if (setid == _BlackTile) BlackTile = (IsometricTileType)heapid;
 		if (setid == _BridgeSet) BridgeSet = (IsometricTileType)heapid;
 		if (setid == _TrainBridgeSet) TrainBridgeSet = (IsometricTileType)heapid;
+		if (setid == _NarrowBridgeSet && tiles_in_set == NarrowHigh::SET_COUNT) NarrowBridgeSet = (IsometricTileType)heapid;
 		if (setid == _CliffSet) CliffSet = (IsometricTileType)heapid;
+		if (setid == _HalfCliffSet) {
+			HalfCliffSet = (IsometricTileType)heapid;
+			HalfCliffSetCount = HalfCliff::Loaded_Count(tiles_in_set, HalfCliff::CLIFF_TILES);
+		}
+		if (setid == _HalfCliffRamps) {
+			HalfCliffRamps = (IsometricTileType)heapid;
+			HalfCliffRampsCount = HalfCliff::Loaded_Count(tiles_in_set, HalfCliff::FIXED_END - HalfCliff::RAMP_FIRST_TILE);
+		}
 		if (setid == _ShorePieces) ShorePieces = (IsometricTileType)heapid;
 		if (setid == _WaterSet) WaterSet = (IsometricTileType)heapid;
 		if (setid == _Ice1Set) Ice1Set = (IsometricTileType)heapid;
@@ -1292,7 +1344,12 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 
 		bool is_shadow_caster = ini.Get_Bool(section, "ShadowCaster", false);
 		if (is_shadow_caster) {
-			ShadowCasterTiles[shadow_casters++] = (IsometricTileType)heapid;
+			if (shadow_casters < (int)ARRAY_SIZE(ShadowCasterTiles)) {
+				ShadowCasterTiles[shadow_casters++] = (IsometricTileType)heapid;
+			} else {
+				DebugString("Tile set section %s is marked ShadowCaster past the %d sets the game keeps; its shadow shapes are not used.\n",
+					section, (int)ARRAY_SIZE(ShadowCasterTiles));
+			}
 		}
 		int shadow_tiles = 0;
 		if (is_shadow_caster) {
@@ -1474,6 +1531,9 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 			}
 		}
 		setid++;
+		return(true);
+	};
+	while (read_set()) {
 	}
 
 	Append_Generated_Sets(theater, ini, from_ccfile, setid, heapid, [&](int base, int count) {
@@ -1481,6 +1541,126 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	}, [&](int set) {
 		return((set >= 0 && static_cast<std::size_t>(set) < tile_set_lookup.size() && tile_set_lookup[set].Count > 0) ? tile_set_lookup[set].BaseID : -1);
 	});
+
+	/*
+	 * Half cliffs and narrow bridges use fixed tile numbers (halfcliff.h) whatever the theatre and LATGEN.INI hold before
+	 * them. The numbers between are empty sets and tiles without an image.
+	 */
+	struct FixedSet {
+		char const * Key;
+		IsometricTileType Wanted;
+		IsometricTileType * Role;
+		int FirstTile;
+		int Room;
+	};
+	FixedSet const fixed_sets[] = {
+		{ "HalfCliffSet", _HalfCliffSet, &HalfCliffSet, HalfCliff::CLIFF_FIRST_TILE, HalfCliff::CLIFF_TILES },
+		{ "HalfCliffRamps", _HalfCliffRamps, &HalfCliffRamps, HalfCliff::RAMP_FIRST_TILE, HalfCliff::FIXED_END - HalfCliff::RAMP_FIRST_TILE },
+		{ "NarrowBridgeSet", _NarrowBridgeSet, &NarrowBridgeSet, HalfCliff::FIXED_END, NarrowHigh::SET_COUNT },
+	};
+	for (FixedSet const & fixed : fixed_sets) {
+		if (fixed.Wanted == ISOTILE_INVALID) {
+			continue;
+		}
+		if (*fixed.Role != ISOTILE_INVALID) {
+			if (fixed.Role == &NarrowBridgeSet) continue;
+			DebugString("[HALFCLIFF] %s%s: %s=%d was read in the theatre's own run of sets, first tile %d; maps expect it at %d\n",
+				int(*fixed.Role) != fixed.FirstTile ? "ERROR " : "", Theaters[theater].Name, fixed.Key, int(fixed.Wanted), int(*fixed.Role), fixed.FirstTile);
+			continue;
+		}
+		char section[64];
+		sprintf(section, "TileSet%04d", int(fixed.Wanted));
+		int const tiles_in_set = ini.Get_Int(section, "TilesInSet", -1);
+		HalfCliff::Placement const place = HalfCliff::Place(setid, heapid, int(fixed.Wanted), fixed.FirstTile, tiles_in_set, fixed.Room);
+		if (place.Result != HalfCliff::Fit::OK) {
+			DebugString("[HALFCLIFF] ERROR %s: %s=%d not loaded: %s (theatre holds %d sets and %d tiles, [%s] TilesInSet=%d, fixed first tile %d)\n",
+				Theaters[theater].Name, fixed.Key, int(fixed.Wanted), HalfCliff::Fit_Text(place.Result), setid, heapid, section, tiles_in_set, fixed.FirstTile);
+			continue;
+		}
+		if (place.EmptyTiles > 0) {
+			int const first = heapid;
+			EmptyTileRuns.push_back({ first, place.EmptyTiles });
+			for (int n = 0; n < place.EmptyTiles; n++) {
+				IsometricTileTypeClass * const empty = new IsometricTileTypeClass((IsometricTileType)heapid++, 3, 0, "HCNONE", false);
+				empty->IsAllowToPlace = false;
+				empty->IsFileLoaded = true;
+				empty->TileSetBaseID = first;
+				empty->PreviewTiles.Clear();
+			}
+		}
+		for (int n = 0; n < place.EmptySets; n++) {
+			tile_set_lookup.push_back({ heapid, 0 });
+			setid++;
+		}
+		int const first = heapid;
+		int const set_number = setid;
+		if (!read_set()) {
+			continue;
+		}
+		int missing = 0;
+		for (int n = first; n < heapid; n++) {
+			if (from_ccfile && IsometricTileTypes[n]->Filename[0] == '\0') {
+				missing++;
+			}
+		}
+		DebugString("[HALFCLIFF] %s: %s set %d tiles %d..%d, after %d empty sets and %d empty tiles\n",
+			Theaters[theater].Name, fixed.Key, set_number, first, heapid - 1, place.EmptySets, place.EmptyTiles);
+		if (missing > 0) {
+			DebugString("[HALFCLIFF] ERROR %s: %d of the %d tile files of set %d are missing; those pieces have no image and no land type\n",
+				Theaters[theater].Name, missing, heapid - first, set_number);
+		}
+	}
+
+	/*
+	 * What two machines must share to play this theatre together: the control file, where the half cliff sets
+	 * landed, and the bytes of their tile files with every lettered alternate (halfcliff.h).
+	 */
+	{
+		unsigned int digest = HalfCliff::Fold_Number(HalfCliff::DIGEST_SEED, (unsigned int)ini.Get_Fresh_Unique_ID());
+		int files = 0;
+		int absent = 0;
+		std::vector<unsigned char> bytes;
+		for (FixedSet const & fixed : fixed_sets) {
+			digest = HalfCliff::Fold_Number(digest, (unsigned int)int(*fixed.Role));
+			if (*fixed.Role == ISOTILE_INVALID) {
+				continue;
+			}
+			char section[64];
+			sprintf(section, "TileSet%04d", int(fixed.Wanted));
+			char stem[64];
+			ini.Get_String(section, "FileName", "TILE", stem, sizeof(stem));
+			int const count = ini.Get_Int(section, "TilesInSet", 0);
+			for (int n = 0; n < count; n++) {
+				for (int letter = 0; letter <= 26; letter++) {
+					char tile_name[128];
+					if (letter == 0) {
+						sprintf(tile_name, "%s%02d", stem, n + 1);
+					} else {
+						sprintf(tile_name, "%s%02d%c", stem, n + 1, 'a' + letter - 1);
+					}
+					char file_path[512];
+					_makepath(file_path, NULL, NULL, tile_name, Theaters[theater].Suffix);
+					CCFileClass file(file_path);
+					if (!file.Is_Available()) {
+						if (letter == 0) {
+							digest = HalfCliff::Fold_Number(digest, HalfCliff::DIGEST_NO_FILE);
+							absent++;
+						}
+						break;
+					}
+					long const size = file.Size();
+					bytes.resize(size > 0 ? (std::size_t)size : 0);
+					if (size > 0) {
+						file.Read(bytes.data(), size);
+					}
+					digest = HalfCliff::Fold_File(digest, bytes.data(), bytes.size());
+					files++;
+				}
+			}
+		}
+		TheaterDigest = digest;
+		DebugString("[HALFCLIFF] %s: theatre digest %08X (control file, %d half cliff tile files, %d absent)\n", Theaters[theater].Name, digest, files, absent);
+	}
 
 	for (j = 0; j < IsometricTileTypes.Count(); ++j) {
 		IsometricTileTypeClass * isotype = IsometricTileTypes[j];
@@ -1670,6 +1850,9 @@ int IsometricTileTypeClass::Load_Tile_Data(bool invalidate, void * mix_streams_p
 {
 	int size = 0;
 	bool const had_image = (ImageData != NULL);
+	if (Is_Empty_Tile(HeapID)) {
+		return(0);
+	}
 	if (LatGen_Owns_Tile(HeapID)) {
 		// A generated tile has no file: its image is made from two plain tiles and a mask. A placeholder has none.
 		std::vector<uint8_t> generated;

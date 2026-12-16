@@ -371,6 +371,28 @@
    "note": "Game rules file."
   },
   {
+   "path": "TEMPERAT.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Theatre tile definitions for half cliffs and narrow bridges."
+  },
+  {
+   "path": "SNOW.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Theatre tile definitions for half cliffs and narrow bridges."
+  },
+  {
    "path": "AIFS.INI",
    "type": "file",
    "class": "required",

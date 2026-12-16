@@ -1286,6 +1286,9 @@ namespace ShaderFX {
 	// InfantryClass::Draw_It / DropPodLocomotionClass: records active descending pods and touchdown flashes.
 	void Drop_Pod_Track(InfantryClass const & pod);
 	void Drop_Pod_Land(Coord const & coord);
+	// leapfx.cpp: a low ring of dust and bent air round a vehicle leaping off or coming down at 'at'. size as an
+	// explosion's (1 = 100 px art), strength 0..1 of the wall's height, dust and bend.
+	void Leap_Front(Coord const & at, float size, float strength);
 	// hoverfx.cpp Draw_Ground_Effect, GPU world view: the air cushion drawn here (true) at view
 	// pixel (vx, vy) with the caller's own water / moving / facing / strength.
 	// radius_scale shrinks the patch (the amphibious wake draws it from Render, not from hover code).

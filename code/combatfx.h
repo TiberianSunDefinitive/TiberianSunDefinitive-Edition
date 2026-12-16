@@ -49,6 +49,12 @@ namespace CombatFX
 	void Blast(Coord const & coord, int damage, WarheadTypeClass const * warhead);
 
 	/*
+	 * A vehicle comes down hard on its undercarriage (leapfx.cpp): metal sparks scraped forward along its heading, in
+	 * radians.
+	 */
+	void Crash(Coord const & coord, float heading, float power);
+
+	/*
 	 * Advances the pool to the current game frame, emits trails and damage smoke, and draws
 	 * everything into the composite. Called once per drawn frame from the tactical
 	 * foreground pass; tactical_rect is the tactical view on the composite.

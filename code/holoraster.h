@@ -9,10 +9,12 @@
 
 // The holotable globe's map data: the coarsest level of Shell\EARTHVEC.BIN and the tour's
 // territory rings from Shell\WDTMAP_V2.TXT, simplified as the menu preview's prep.py does, and
-// the equirectangular territory id raster the dome shader and the picking read.
+// the equirectangular territory id raster the dome shader and the picking read (16 bits a cell: slot + 1).
 // Raster row 0 is the south pole (v = lat / 180 + .5), as the preview's textures are sampled.
 
 #pragma once
+
+#include "wdttour.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,8 +28,8 @@
 
 namespace HoloRaster {
 
-int const TOUR_SLICE = 30;
-int const TOUR_REGIONS = 90;
+int const TOUR_SLICE = WDT_TOUR_SLICE;
+int const TOUR_REGIONS = WDT_TOUR_SLOTS;
 
 // A ring or line as (lat, lon) pairs in degrees.
 using PathType = std::vector<double>;
@@ -169,7 +171,8 @@ inline bool Parse_Earth_Vec(uint8_t const * bytes, size_t size, EarthType & eart
 
 
 // WDTMAP_V2.TXT: "territory <Continent> <n> <lat> <lon>" and "ring <Continent> <n> lat lon ...".
-// Rings are simplified to 0.03 degree as prep.py does. Slots are continent * 30 + n.
+// Rings are simplified to 0.03 degree as prep.py does. Slots are theatre * 30 + n, the theatre by its
+// token in wdttour.h's table.
 inline int Parse_Wdt_Map(std::string const & text, std::vector<TerritoryType> & out)
 {
 	out.assign(TOUR_REGIONS, TerritoryType());
@@ -183,7 +186,7 @@ inline int Parse_Wdt_Map(std::string const & text, std::vector<TerritoryType> & 
 		char word[32] = "", continent[32] = "";
 		int index = 0, used = 0;
 		if (std::sscanf(line.c_str(), "%31s %31s %d%n", word, continent, &index, &used) != 3) continue;
-		int part = std::strcmp(continent, "NorthAmerica") == 0 ? 0 : std::strcmp(continent, "Europe") == 0 ? 1 : std::strcmp(continent, "Asia") == 0 ? 2 : -1;
+		int part = WDT_Token_Part(continent);
 		if (part < 0 || index < 0 || index >= TOUR_SLICE) continue;
 		TerritoryType & t = out[(size_t)part * TOUR_SLICE + index];
 		char const * cursor = line.c_str() + used;
@@ -218,13 +221,13 @@ inline int Parse_Wdt_Map(std::string const & text, std::vector<TerritoryType> & 
 
 
 // The preview's buildIds(): slot + 1 per pixel by even-odd scanline fill, 0 where none.
-inline std::vector<uint8_t> Build_Ids(std::vector<TerritoryType> const & territories, int width, int height)
+inline std::vector<uint16_t> Build_Ids(std::vector<TerritoryType> const & territories, int width, int height)
 {
-	std::vector<uint8_t> ids((size_t)width * height, 0);
+	std::vector<uint16_t> ids((size_t)width * height, 0);
 	struct EdgeType {double X0, Y0, X1, Y1;};
 	std::vector<EdgeType> edges;
 	std::vector<double> xs;
-	for (size_t slot = 0; slot < territories.size() && slot < 255; slot++) {
+	for (size_t slot = 0; slot < territories.size() && slot < 65535; slot++) {
 		edges.clear();
 		double y0 = 1e9, y1 = -1e9;
 		for (PathType const & r : territories[slot].Rings) {
@@ -251,7 +254,7 @@ inline std::vector<uint8_t> Build_Ids(std::vector<TerritoryType> const & territo
 			for (size_t k = 0; k + 1 < xs.size(); k += 2) {
 				// JavaScript Math.round: halves round up.
 				int a0 = std::max(0, (int)std::floor(xs[k] + 0.5)), a1 = std::min(width, (int)std::floor(xs[k + 1] + 0.5));
-				if (a1 > a0) std::fill(ids.begin() + (size_t)y * width + a0, ids.begin() + (size_t)y * width + a1, (uint8_t)(slot + 1));
+				if (a1 > a0) std::fill(ids.begin() + (size_t)y * width + a0, ids.begin() + (size_t)y * width + a1, (uint16_t)(slot + 1));
 			}
 		}
 	}

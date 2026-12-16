@@ -154,7 +154,7 @@ void Undo_Deform(void)
 /// Can this cell's terrain be reshaped by the generator?
 /// This routine is the map generator's counterpart to Can_Deform_Cell. A cell beyond the playable
 /// area, one that is occupied or carries an overlay, one the generator has already declared
-/// inviolate, or one whose tile type is not morphable is left as it stands.
+/// inviolate, one a half plateau stands on or beside, or one whose tile type is not morphable is left as it stands.
 /// </summary>
 /// <param name="cellptr">Pointer to the cell to examine.</param>
 /// <returns>bool; May the cell be reshaped?</returns>
@@ -168,7 +168,8 @@ bool Can_Deform_Cell_RMG(CellClass * cellptr, bool)
 		return(false);
 	}
 
-	if (MapRegionClass::Get_Cell_Data(cellptr->Fetch_CellID()).Inviolate) {
+	MapRegionClass::CellData const & data = MapRegionClass::Get_Cell_Data(cellptr->Fetch_CellID());
+	if (data.Inviolate || data.HillFlat) {
 		return(false);
 	}
 

@@ -16,12 +16,15 @@
 #include "_tactica.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "aivision.h"
 #include "building.h"
 #include "builtype.h"
+#include "bullettype.h"
 #include "cell.h"
 #include "dbgprint.h"
 #include "factory.h"
 #include "fly.h"
+#include "event.h"
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
@@ -31,6 +34,7 @@
 #include "ini.h"
 #include "inline.h"
 #include "observerview.h"
+#include "queue.h"
 #include "rules.h"
 #include "saveload.h"
 #include "scenario.h"
@@ -40,6 +44,7 @@
 #include "tactical.h"
 #include "unit.h"
 #include "unittype.h"
+#include "weapon.h"
 
 #include <algorithm>
 #include <climits>
@@ -106,12 +111,16 @@ struct HuntOrder
 std::vector<HuntOrder> _Hunts;
 
 // Again<n>=goIndex:toX:toY:frame (bench only): the Go<goIndex> unit gets a new move order to the cell at frame, as a
-// repeated click would give it.
+// repeated click would give it. A fifth field changes the order: 1 queues the cell as a player's queue-move click does,
+// 2 sends the unit to the structure at the cell as a player's enter click does, 3 damages that structure, turns its repair on
+// and empties the local house's credits, 4 gives the house 2000 credits, 5 clicks the unit to the cell ten times, 6 tells
+// it to deploy as the player's Deploy command does, and 7 hurts it down to a fifth of its strength.
 struct AgainOrder
 {
-	int Go, ToX, ToY, Frame;
+	int Go, ToX, ToY, Frame, Kind;
 };
 std::vector<AgainOrder> _Agains;
+Cell _RepairWatch = CELL_NONE;
 
 // Stand<n>, StandRing<n> and StandFar<n> (benchplay.h): one stand-in placement each, fired once on its frame.
 enum class StandKind { AT, RING, CORNER, PROBE };
@@ -140,6 +149,21 @@ std::vector<Intruder> _Inside;
 int _WatchKilled = 0;
 int _WatchEscaped = 0;
 int _WatchEntered = 0;
+
+// Site<n>=TYPE:house:x:y:frame (bench only): a finished building of the house with that heap ID, placed on its frame as a
+// map's own at the first level site near x,y. An upgrade type is installed on that house's host building nearest x,y.
+struct SiteOrder
+{
+	char Type[32];
+	int House, X, Y, Frame;
+};
+std::vector<SiteOrder> _Sites;
+bool _DefLog = false;	// DefLog=yes: one line whenever an armed structure's target changes, every house (log only).
+std::vector<std::pair<int, int>> _DefTargets;
+// SiteFire=x:y:toX:toY:frame: the local house's armed structure nearest x,y is ordered to attack the structure nearest
+// toX,toY, by the event a click sends.
+int _SiteFire[5] = { -1, -1, -1, -1, -1 };
+int _AirLogEvery = 0;	// AirLog=n: every n frames, each anti-aircraft structure and the airborne enemies near it (log only).
 
 
 void Read_Orders(INIClass const & ini, char const * prefix, std::vector<PlayOrder> & orders)
@@ -276,7 +300,7 @@ bool Stand_Start(Cell & start)
 
 // A building of the type, finished and placed as a map's own, at the first site of a fixed ring search around want.
 // A wall takes any free cell; a larger building wants level ground (Level_Site).
-BuildingClass * Stand_Building(BuildingTypeClass * type, Cell const & want, int reach)
+BuildingClass * Stand_Building(BuildingTypeClass * type, Cell const & want, int reach, HouseClass * house)
 {
 	int const width = type->Width();
 	int const height = type->Height();
@@ -301,7 +325,7 @@ BuildingClass * Stand_Building(BuildingTypeClass * type, Cell const & want, int 
 				}
 				if (!vacant) continue;
 				ScenarioInit++;
-				BuildingClass * building = (BuildingClass *)type->Create_One_Of(PlayerPtr);
+				BuildingClass * building = (BuildingClass *)type->Create_One_Of(house);
 				if (building != NULL && !building->Unlimbo(Coord(at, 0), DIR_N)) {
 					delete building;
 					building = NULL;
@@ -398,7 +422,7 @@ void Stand_Run(StandOrder const & order)
 			for (int dx = -r; dx <= r; dx++) {
 				if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
 				Cell const at(start.X + dx, start.Y + dy);
-				if (Map.In_Local_Radar(at) && Map[at].Is_Clear_To_Build(SPEED_TRACK) && Stand_Building(btype, at, 0) != NULL) {
+				if (Map.In_Local_Radar(at) && Map[at].Is_Clear_To_Build(SPEED_TRACK) && Stand_Building(btype, at, 0, PlayerPtr) != NULL) {
 					placed++;
 				}
 			}
@@ -409,7 +433,7 @@ void Stand_Run(StandOrder const & order)
 	}
 	Cell const want = order.Kind == StandKind::CORNER ? Stand_Far_Cell(start, order.DX) : Cell(start.X + order.DX, start.Y + order.DY);
 	if (btype != NULL) {
-		BuildingClass * const building = Stand_Building(btype, want, 8);
+		BuildingClass * const building = Stand_Building(btype, want, 8, PlayerPtr);
 		Cell const at = building != NULL ? building->Center_Coord().As_Cell() : want;
 		DebugString("[BENCHPLAY] frame=%d stand %s%s at %d,%d (start %d,%d, want %d,%d): %s\n", (int)Frame, order.Type,
 			order.Kind == StandKind::CORNER ? " far" : "", (int)at.X, (int)at.Y, (int)start.X, (int)start.Y, (int)want.X, (int)want.Y,
@@ -489,6 +513,136 @@ void Stand_Watch(void)
 }
 
 
+void Site_Run(SiteOrder const & order)
+{
+	HouseClass * house = order.House >= 0 && order.House < Houses.Count() ? Houses[order.House] : NULL;
+	StructType const structure = BuildingTypeClass::From_Name(order.Type);
+	Cell const want(order.X, order.Y);
+	if (house == NULL || structure == STRUCT_NONE) {
+		DebugString("[BENCHPLAY] frame=%d site %s of house %d: no such house or type\n", (int)Frame, order.Type, order.House);
+		return;
+	}
+	BuildingTypeClass * const btype = BuildingTypes[(int)structure];
+	if (btype->PowersUpBuilding.empty()) {
+		BuildingClass * const building = Stand_Building(btype, want, 8, house);
+		Cell const at = building != NULL ? building->Center_Coord().As_Cell() : want;
+		DebugString("[BENCHPLAY] frame=%d site %s #%d of house %d at %d,%d (want %d,%d): %s\n", (int)Frame, order.Type,
+			building != NULL ? building->Fetch_ID() : -1, order.House, (int)at.X, (int)at.Y, (int)want.X, (int)want.Y,
+			building != NULL ? "made" : "not made");
+		return;
+	}
+	BuildingClass * host = NULL;
+	int best = INT_MAX;
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass * building = Buildings[index];
+		if (building == NULL || building->IsInLimbo || building->House != house || stricmp(building->Class->IniName, btype->PowersUpBuilding) != 0) continue;
+		int const distance = Distance(building->Center_Coord().As_Cell(), want);
+		if (distance < best) {
+			best = distance;
+			host = building;
+		}
+	}
+	bool made = false;
+	if (host != NULL) {
+		ScenarioInit++;
+		BuildingClass * upgrade = (BuildingClass *)btype->Create_One_Of(house);
+		made = upgrade != NULL && upgrade->Unlimbo(host->Center_Coord(), DIR_N);
+		if (upgrade != NULL && !made) {
+			delete upgrade;
+		}
+		ScenarioInit--;
+	}
+	Cell const at = host != NULL ? host->Center_Coord().As_Cell() : want;
+	DebugString("[BENCHPLAY] frame=%d site %s on %s #%d of house %d at %d,%d: %s\n", (int)Frame, order.Type, (char const *)btype->PowersUpBuilding,
+		host != NULL ? host->Fetch_ID() : -1, order.House, (int)at.X, (int)at.Y, made ? "made" : "not made");
+}
+
+
+// The DefLog look: reads game state only and writes the log.
+void Log_Defence_Targets(void)
+{
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass const * building = Buildings[index];
+		if (building == NULL || building->IsInLimbo || building->House == NULL || !building->Is_Weapon_Equipped()) continue;
+		int const id = building->Fetch_ID();
+		int const aim = building->TarCom != NULL ? building->TarCom->Fetch_ID() : -1;
+		auto entry = std::find_if(_DefTargets.begin(), _DefTargets.end(), [id](std::pair<int, int> const & known) { return(known.first == id); });
+		if (entry == _DefTargets.end()) {
+			entry = _DefTargets.insert(_DefTargets.end(), { id, -1 });
+		}
+		if (entry->second == aim) continue;
+		entry->second = aim;
+		Cell const at = building->Center_Coord().As_Cell();
+		ObjectClass const * target = building->TarCom != NULL ? building->TarCom->As_ObjectClass() : NULL;
+		Cell const there = building->TarCom != NULL ? building->TarCom->Center_Coord().As_Cell() : Cell(-1, -1);
+		DebugString("[BENCHPLAY] frame=%d defence %s #%d house=%d human=%d at=%d,%d target=%s #%d at=%d,%d ordered=%d\n", (int)Frame,
+			building->Class->Name(), id, (int)building->House->HeapID, (int)building->House->Is_Human_Player(), (int)at.X, (int)at.Y,
+			target != NULL ? target->Class_Of()->Name() : "none", aim, (int)there.X, (int)there.Y, (int)building->IsTargetOrdered);
+	}
+}
+
+
+void Site_Fire(void)
+{
+	BuildingClass * shooter = NULL;
+	BuildingClass * target = NULL;
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass * building = Buildings[index];
+		if (building == NULL || building->IsInLimbo) continue;
+		Cell const at = building->Center_Coord().As_Cell();
+		if (building->House == PlayerPtr && building->Is_Weapon_Equipped()
+			&& (shooter == NULL || Distance(at, Cell(_SiteFire[0], _SiteFire[1])) < Distance(shooter->Center_Coord().As_Cell(), Cell(_SiteFire[0], _SiteFire[1])))) {
+			shooter = building;
+		}
+		if (building->House != PlayerPtr
+			&& (target == NULL || Distance(at, Cell(_SiteFire[2], _SiteFire[3])) < Distance(target->Center_Coord().As_Cell(), Cell(_SiteFire[2], _SiteFire[3])))) {
+			target = building;
+		}
+	}
+	if (shooter == NULL || target == NULL) return;
+	DebugString("[BENCHPLAY] frame=%d order %s #%d attacks %s #%d\n", (int)Frame, shooter->Class->Name(), shooter->Fetch_ID(), target->Class->Name(), target->Fetch_ID());
+	shooter->Player_Assign_Mission(MISSION_ATTACK, target);
+}
+
+
+// The AirLog look: reads game state only and writes the log.
+void Log_Air_Defence(void)
+{
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass const * building = Buildings[index];
+		if (building == NULL || building->IsInLimbo || building->House == NULL || building->House->Class->IsMultiplayPassive) continue;
+		WeaponTypeClass const * weapon = building->PrimaryWeapon;
+		if (weapon == NULL || weapon->Bullet == NULL || !weapon->Bullet->IsAntiAircraft) continue;
+		Cell const at = building->Center_Coord().As_Cell();
+		Cell const aim = building->TarCom != NULL ? building->TarCom->Center_Coord().As_Cell() : Cell(-1, -1);
+		DebugString("[BENCHPLAY] frame=%d airdef %s #%d house=%d human=%d at=%d,%d powered=%d weapon_on=%d mission=%d target=%d,%d sight=%d range=%d\n",
+			(int)Frame, building->Class->Name(), building->Fetch_ID(), (int)building->House->HeapID, (int)building->House->Is_Human_Player(),
+			(int)at.X, (int)at.Y, (int)building->Is_Powered_On(), (int)building->Is_Weapon_Powered_On(0), (int)building->Get_Mission(),
+			(int)aim.X, (int)aim.Y, building->Look_Range(), building->Weapon_Range(0));
+		ThreatType method = ThreatType(THREAT_NORMAL | weapon->Allowed_Threats() | THREAT_RANGE);
+		if (building->House->Is_Human_Player()) {
+			method = ThreatType(method & ~THREAT_BUILDINGS);
+		}
+		int const mask = (1 << RTTI_AIRCRAFT) | (1 << RTTI_INFANTRY);
+		for (int other = 0; other < Technos.Count(); other++) {
+			TechnoClass * techno = Technos[other];
+			if (techno == NULL || techno->IsInLimbo || techno->RTTI == RTTI_BUILDING || techno->House == NULL || building->House->Is_Ally(techno)) continue;
+			bool const jumper = techno->RTTI == RTTI_INFANTRY && ((InfantryClass const *)techno)->Class->IsJumpJet;
+			if (!techno->In_Air() && !jumper && techno->RTTI != RTTI_AIRCRAFT) continue;
+			int const distance = building->Distance_To(techno);
+			if (distance > 20 * CELL_LEPTON) continue;
+			int value = 0;
+			bool const eval = building->Evaluate_Object(method, mask, building->Threat_Range(0), techno, value);
+			Cell const there = techno->Center_Coord().As_Cell();
+			DebugString("[BENCHPLAY]   air %s #%d house=%d at=%d,%d dist=%d agl=%d inair=%d onground=%d layer=%d inrange=%d canfire=%d eval=%d known=%d strength=%d\n",
+				techno->Class_Of()->Name(), techno->Fetch_ID(), (int)techno->House->HeapID, (int)there.X, (int)there.Y, distance, techno->HeightAGL,
+				(int)techno->In_Air(), (int)techno->On_Ground(), (int)techno->In_Which_Layer(), (int)building->In_Range(techno, 0),
+				(int)building->Can_Fire(techno, 0), (int)eval, (int)AIVision::Is_Known(techno, building->House), techno->Strength);
+		}
+	}
+}
+
+
 void Log_State(void)
 {
 	for (int index = 0; index < Technos.Count(); index++) {
@@ -535,6 +689,14 @@ void Log_State(void)
 		DebugString("[BENCHPLAY] frame=%d craft %s #%d at=%d,%d cell=%d,%d local=%d mission=%d status=%d ammo=%d target=%d,%d\n", (int)Frame,
 			craft->Class->Name(), craft->Fetch_ID(), at.X, at.Y, (int)at.As_Cell().X, (int)at.As_Cell().Y, (int)Map.In_Local_Radar(at.As_Cell()),
 			(int)craft->Get_Mission(), craft->Status, craft->Ammo, (int)aim.X, (int)aim.Y);
+	}
+	for (int index = 0; index < Units.Count(); index++) {
+		UnitClass const * unit = Units[index];
+		if (unit == NULL || unit->IsInLimbo || !SuperClass::Is_Support_Loaner(unit)) continue;
+		Cell const at = unit->Center_Coord().As_Cell();
+		DebugString("[BENCHPLAY] frame=%d transport %s #%d cell=%d,%d agl=%d layer=%d mission=%d status=%d aboard=%d facing=%d\n", (int)Frame,
+			unit->Class->Name(), unit->Fetch_ID(), (int)at.X, (int)at.Y, unit->HeightAGL, (int)unit->In_Which_Layer(),
+			(int)unit->Get_Mission(), unit->Status, unit->Cargo.How_Many(), (int)unit->PrimaryFacing.Current().As_Dir256());
 	}
 	for (int index = 0; index < Units.Count(); index++) {
 		UnitClass const * unit = Units[index];
@@ -597,7 +759,7 @@ void Benchplay_Configure(INIClass const & ini)
 		std::snprintf(key, sizeof(key), "Again%d", index);
 		ini.Get_String("Benchmark", key, "", text, sizeof(text));
 		AgainOrder order = {};
-		if (text[0] != '\0' && std::sscanf(text, "%d:%d:%d:%d", &order.Go, &order.ToX, &order.ToY, &order.Frame) == 4) {
+		if (text[0] != '\0' && std::sscanf(text, "%d:%d:%d:%d:%d", &order.Go, &order.ToX, &order.ToY, &order.Frame, &order.Kind) >= 4) {
 			_Agains.push_back(order);
 		}
 	}
@@ -637,6 +799,25 @@ void Benchplay_Configure(INIClass const & ini)
 	_WatchEscaped = 0;
 	_WatchEntered = 0;
 	_LogEvery = std::max(0, ini.Get_Int("Benchmark", "PlayLog", 0));
+	_AirLogEvery = std::max(0, ini.Get_Int("Benchmark", "AirLog", 0));
+	_DefLog = ini.Get_Bool("Benchmark", "DefLog", false);
+	_DefTargets.clear();
+	char fire[64] = {};
+	ini.Get_String("Benchmark", "SiteFire", "", fire, sizeof(fire));
+	if (std::sscanf(fire, "%d:%d:%d:%d:%d", &_SiteFire[0], &_SiteFire[1], &_SiteFire[2], &_SiteFire[3], &_SiteFire[4]) != 5) {
+		_SiteFire[4] = -1;
+	}
+	_Sites.clear();
+	for (int index = 0; index < 16; index++) {
+		char key[32];
+		char text[96];
+		std::snprintf(key, sizeof(key), "Site%d", index);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		SiteOrder order = {};
+		if (text[0] != '\0' && std::sscanf(text, "%31[^:]:%d:%d:%d:%d", order.Type, &order.House, &order.X, &order.Y, &order.Frame) == 5) {
+			_Sites.push_back(order);
+		}
+	}
 	_AIWatch = ini.Get_Bool("Benchmark", "AIWatch", false);
 	_HtolTest = ini.Get_Bool("Benchmark", "HtolTest", false);
 	_HtolStage = 0;
@@ -1247,17 +1428,87 @@ void Benchplay_Tick(void)
 		chaser->Assign_Destination(NULL);
 	}
 	for (AgainOrder const & order : _Agains) {
+		int const since = (int)Frame - order.Frame;
+		if (order.Kind == 5 && since > 0 && since < 10 * 8 && since % 8 == 0 && order.Go >= 0 && order.Go < (int)_Goes.size()) {
+			FootClass * walker = _Goes[order.Go].Unit;
+			if (walker != NULL && walker->IsActive && !walker->IsInLimbo) {
+				walker->Active_Click_With(ACTION_MOVE, Cell(order.ToX, order.ToY), false);
+			}
+			continue;
+		}
 		if ((int)Frame != order.Frame || order.Go < 0 || order.Go >= (int)_Goes.size()) continue;
 		FootClass * unit = _Goes[order.Go].Unit;
 		if (unit == NULL || !unit->IsActive || unit->IsInLimbo) continue;
 		Cell const want(order.ToX, order.ToY);
+		BuildingClass * const there = Map[want].Cell_Building();
+		if (order.Kind == 1 || (order.Kind == 2 && there != NULL)) {
+			TargetClass none((AbstractClass *)NULL);
+			TargetClass dest(order.Kind == 1 ? (AbstractClass *)&Map[want] : (AbstractClass *)there);
+			bool const enter = order.Kind == 2;
+			DebugString("[BENCHPLAY] frame=%d %s %s #%d to %d,%d action=%d dock_busy=%d\n", (int)Frame, enter ? "enter" : "queue", unit->TClass->Name(),
+				unit->Fetch_ID(), (int)want.X, (int)want.Y, enter ? (int)unit->What_Action(there, false) : -1, there != NULL ? (int)there->In_Radio_Contact() : -1);
+			Queue_Mission(TargetClass(unit), enter ? MISSION_ENTER : MISSION_QMOVE, none, dest);
+			continue;
+		}
+		if (order.Kind == 3 && there != NULL) {
+			there->Strength = std::max(1, there->Class->MaxStrength / 2);
+			there->IsRepairing = true;
+			PlayerPtr->Spend_Money(PlayerPtr->Available_Money());
+			_RepairWatch = want;
+			continue;
+		}
+		if (order.Kind == 4) {
+			PlayerPtr->Refund_Money(2000);
+			continue;
+		}
+		if (order.Kind == 5) {
+			unit->Active_Click_With(ACTION_MOVE, want, false);
+			continue;
+		}
+		if (order.Kind == 6) {
+			bool const can = unit->Can_Attack_Now() && unit->Can_Deploy_Now();
+			DebugString("[BENCHPLAY] frame=%d deploy %s #%d can=%d\n", (int)Frame, unit->TClass->Name(), unit->Fetch_ID(), (int)can);
+			if (can) {
+				OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::DEPLOY, TargetClass(unit)));
+			}
+			continue;
+		}
+		if (order.Kind == 7) {
+			int damage = unit->Strength - std::max(1, unit->TClass->MaxStrength / 5);
+			unit->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
+			DebugString("[BENCHPLAY] frame=%d hurt %s #%d strength=%d prone=%d\n", (int)Frame, unit->TClass->Name(), unit->Fetch_ID(), unit->Strength,
+				unit->RTTI == RTTI_INFANTRY ? (int)((InfantryClass *)unit)->IsProne : -1);
+			continue;
+		}
+		if (order.Kind != 0) continue;
 		DebugString("[BENCHPLAY] frame=%d again %s #%d ordered %d,%d land=%d\n", (int)Frame, unit->TClass->Name(), unit->Fetch_ID(),
 			(int)want.X, (int)want.Y, (int)Map[want].Land_Type());
 		unit->Assign_Mission(MISSION_MOVE);
 		unit->Assign_Destination(&Map[want]);
 	}
+	if (_RepairWatch != CELL_NONE && PlayerPtr != NULL && (int)Frame % 15 == 0) {
+		BuildingClass const * const building = Map[_RepairWatch].Cell_Building();
+		if (building != NULL) {
+			DebugString("[BENCHPLAY] frame=%d repair %s strength=%d repairing=%d held=%d money=%d\n", (int)Frame, building->Class->Name(),
+				building->Strength, (int)building->IsRepairing, (int)building->Holds_Unpaid_Repair(), (int)PlayerPtr->Available_Money());
+		}
+	}
 	if (_LogEvery > 0 && (int)Frame % _LogEvery == 0) {
 		Log_State();
+	}
+	for (SiteOrder const & order : _Sites) {
+		if ((int)Frame == order.Frame) {
+			Site_Run(order);
+		}
+	}
+	if ((int)Frame == _SiteFire[4]) {
+		Site_Fire();
+	}
+	if (_DefLog) {
+		Log_Defence_Targets();
+	}
+	if (_AirLogEvery > 0 && (int)Frame % _AirLogEvery == 0) {
+		Log_Air_Defence();
 	}
 	Standplayer_Tick();
 	if (_HtolTest) {

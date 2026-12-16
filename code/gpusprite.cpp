@@ -250,11 +250,17 @@ void GpuSprite_Set_Weathering_State(WeatheringState const & state)
 	_WxCurrent.no_snow = state.active && state.no_snow;
 }
 
-static bool _DeckCurrent = false;
+static uint8_t _DeckCurrent = 0;
+static bool _MirrorOnly = false;		// GpuSprite_Set_Mirror_Only.
 
-void GpuSprite_Set_Deck(bool on)
+void GpuSprite_Set_Deck(int kind)
 {
-	_DeckCurrent = on;
+	_DeckCurrent = uint8_t(kind);
+}
+
+void GpuSprite_Set_Mirror_Only(bool on)
+{
+	_MirrorOnly = on;
 }
 
 WeatheringState GpuSprite_Get_Weathering(void)
@@ -807,7 +813,8 @@ struct SpriteRecord
 	float WxHeat = 0.0f;
 	bool WxFlatPad = false;
 	bool WxNoSnow = false;
-	bool Deck = false;							// A bridge deck (GpuSprite_Set_Deck).
+	uint8_t Deck = 0;							// A bridge deck (GpuSprite_Set_Deck).
+	bool MirrorOnly = false;					// Drawn only into the mirror target, as it is (GpuSprite_Set_Mirror_Only).
 
 	// Show hidden objects (GpuSprite_Set_Hidden_Outline): the outline code (0 none), see _HiddenCode.
 	float HiddenCode = 0.0f;
@@ -2902,6 +2909,16 @@ int Emit_Fx(float * data, SpriteRecord const & rec, int image_w, int image_h, bo
 }
 
 
+/// The four corners from base on, drawn into the mirror target alone.
+void Emit_Mirror_Only(uint32_t base)
+{
+	if (_Mode == 1) {
+		uint32_t const quad[6] = { base, base + 1, base + 2, base, base + 2, base + 3 };
+		_MirrorIndices.insert(_MirrorIndices.end(), quad, quad + 6);
+	}
+}
+
+
 /// The record's quad again, upside down about its mirror row, when it is an opaque image without a depth of its own.
 void Emit_Mirror(SpriteRecord const & rec, int blend, bool own_depth, float x0, float y0, float x1, float y1, float lx0, float ly0, float lx1, float ly1, float id)
 {
@@ -3086,6 +3103,10 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 	_Vertices.push_back({ x0, y1, lx0, ly1, id, 0.0f });
 	}
 
+	if (rec.MirrorOnly) {
+		Emit_Mirror_Only(base);
+		return true;
+	}
 	Emit_Hidden_Outline(rec, data, entry.W, entry.H, rec.TcBlend);
 	if (!rec.GhostOnly) {
 		if (_CollectWorldItems) {
@@ -3442,6 +3463,10 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	_Vertices.push_back({ x0, y1, lx0, ly1, id, 0.0f });
 	}
 
+	if (rec.MirrorOnly) {
+		Emit_Mirror_Only(base);
+		return true;
+	}
 	Emit_Hidden_Outline(rec, data, rec.ImageW, rec.ImageH, rec.Mode.Blend);
 	if (rec.GhostOnly) {
 		return true;
@@ -3623,7 +3648,8 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 		rec.WxFlatPad = _WxCurrent.flat_pad;
 		rec.WxNoSnow = _WxCurrent.no_snow;
 	}
-	rec.Deck = _DeckCurrent && !rec.Ui && (&surface == CompositeSurface || &surface == TileSurface);
+	rec.Deck = (!rec.Ui && (&surface == CompositeSurface || &surface == TileSurface)) ? _DeckCurrent : uint8_t(0);
+	rec.MirrorOnly = _MirrorOnly && !rec.Ui;
 	if (_HiddenCode > 0.0f && !rec.Ui && &surface == CompositeSurface) {
 		rec.HiddenCode = _HiddenCode;	// Show hidden objects: outline where the world hides it.
 	}
@@ -5593,6 +5619,9 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 					state = (state & ~BGFX_STATE_BLEND_MASK) | BGFX_STATE_WRITE_A
 						| BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_SRC_ALPHA, BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_SRC_ALPHA);
 					blend_rgba = 0xffffff00u | ((GpuTerrain_Pave_Wet() > 0.0f) ? uint32_t(GpuSurfaceLook::PAVE_MARK * 255.0f + 0.5f) : 0u);
+					if (batch.Deck == 2) {
+						blend_rgba = 0xffffff00u | uint32_t(GpuLightLook::SPAN_MARK);	// A steel truss: no road for the lamps, and no slab for the mirror to search.
+					}
 				}
 				bgfx::setState(state, blend_rgba);
 				bind_draw(false, false, batch.DepthPass, unit_on, GPU_SPRITE_MAT_COLOUR, batch.StartIndex, batch.IndexCount);

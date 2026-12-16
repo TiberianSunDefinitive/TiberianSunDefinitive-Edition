@@ -37,6 +37,7 @@
 #include "ftimer.h"
 #include "random.h"
 #include "rgb.h"
+#include "savestamps.h"
 #include "special.h"
 #include "stimer.h"
 #include "timer.h"
@@ -86,6 +87,8 @@ class ScenarioClass {
 		bool Fetch_Global_Value(char const * variable_name, bool & value);
 		bool Set_Global_To(int global, bool value);
 		bool Set_Global_To(char const * variable_name, bool value);
+		bool Fetch_Global_Number(int global, int & number);
+		void Set_Global_Number(int global, int number);
 		int Global_From_Name(char const * variable_name);
 		bool Read_Global_INI(CCINIClass const & ini);
 
@@ -94,6 +97,8 @@ class ScenarioClass {
 		bool Fetch_Local_Value(char const * variable_name, bool & value);
 		bool Set_Local_To(int index, bool value);
 		bool Set_Local_To(char const * variable_name, bool value);
+		bool Fetch_Local_Number(int index, int & number);
+		void Set_Local_Number(int index, int number);
 		int First_Unused_Local(void) const;
 		int Local_From_Name(char const * variable_name);
 		bool Read_Local_INI(CCINIClass const & ini);
@@ -326,12 +331,23 @@ class ScenarioClass {
 			char VariableName[40];
 			bool Value;
 
+			/*
+			 * The number the Vinifera trigger actions keep in the variable. Value is true exactly
+			 * when it is not zero, and the older set and clear actions store one and zero.
+			 */
+			int Number;
+
 			// Carries the scenario flag to or from a save game.
 			template<typename S>
 			void Serialize(S & stream)
 			{
 				stream.Serialize(VariableName);
 				stream.Serialize(Value);
+				if (stream.Version() >= SaveStamps::Parity3_Keys) {
+					stream.Serialize(Number);
+				} else {
+					Number = Value ? 1 : 0;
+				}
 			}
 		};
 

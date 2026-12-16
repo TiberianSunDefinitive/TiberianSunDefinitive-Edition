@@ -39,6 +39,14 @@ namespace AIArmyControl
 	/// Does the army of the team's house hold the team now (the raid not counted)? Those teams count as one under the cap.
 	bool Gathers(TeamClass const * team);
 
+	/// Is the team in the army of its house that still gathers at home, before it ever left? Never a raid, a defence team or
+	/// a team not yet full (those wait for every member, so none may be taken from them).
+	bool Gathers_Home(TeamClass const * team);
+
+	/// Takes a unit out of a team for which Gathers_Home holds, for another job of the house: out of the team and the army's
+	/// list at once. False, and nothing done, for any other unit and for the last ground unit of its team.
+	bool Release_Unit(FootClass * foot);
+
 	/// The house's factory may build the army's sensor now: true with its UnitTypes index (AIScoutControl::Build_Request).
 	bool Sensor_Request(HouseClass * house, int & type);
 

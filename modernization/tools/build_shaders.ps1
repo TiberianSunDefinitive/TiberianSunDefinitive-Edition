@@ -114,6 +114,8 @@ $Shaders = @(
 	@{ Name = 'fs_ws_xbrz';      Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
 	@{ Name = 'fs_ws_hqx';       Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
 	@{ Name = 'fs_present_hdr10'; Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
+	@{ Name = 'fs_zoommask';     Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
+	@{ Name = 'fs_zoomdetail';   Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
 	@{ Name = 'vs_cfx';          Type = 'vertex';   Varying = 'varying_cfx.def.sc' },
 	@{ Name = 'fs_cfx';          Type = 'fragment'; Varying = 'varying_cfx.def.sc' },
 	@{ Name = 'fs_vqa_decode';   Type = 'fragment'; Varying = 'varying_gpupost.def.sc'; Optional = $true },

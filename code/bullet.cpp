@@ -661,7 +661,7 @@ void BulletClass::AI(void)
 		if (distance <= half_speed || (HeightAGL <= 0 && !passes_ground)) {
 			forced = true;
 			impact = IMPACT_NORMAL;
-			if ((HeightAGL > 0 || passes_ground) && !Class->IsAirburst) {
+			if ((HeightAGL > 0 || passes_ground) && !Class->IsAirburst && target_coord != COORD_NONE) {
 				coord = target_coord;
 			}
 		}

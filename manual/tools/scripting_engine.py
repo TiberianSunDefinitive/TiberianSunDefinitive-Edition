@@ -136,6 +136,29 @@ NEED_PARAMETERS = {
         {"name": "House", "type": "house"},
         {"name": "Credits", "type": "integer"},
     ],
+    "NEED_VARIABLE_OPERAND": [
+        {"name": "Variable", "type": "integer"},
+        {"name": "Operand", "type": "integer"},
+    ],
+    "NEED_VARIABLE_COMPARISON": [
+        {"name": "Variable", "type": "integer"},
+        {"name": "Comparison", "type": "integer"},
+        {"name": "Operand", "type": "integer"},
+    ],
+    "NEED_VARIABLE_OPERATION": [
+        {"name": "Variable", "type": "integer"},
+        {"name": "Operation", "type": "integer"},
+        {"name": "Operand", "type": "integer"},
+    ],
+    "NEED_VARIABLE_RANGE": [
+        {"name": "Variable", "type": "integer"},
+        {"name": "Lowest", "type": "integer"},
+        {"name": "Highest", "type": "integer"},
+    ],
+    "NEED_HOUSE_MODIFIER": [
+        {"name": "Modifier", "type": "integer"},
+        {"name": "Percentage points", "type": "integer"},
+    ],
     "NEED_STRUCTURE_PLACEMENT": [
         {"name": "House", "type": "house"},
         {"name": "Building type", "type": "building-type"},
@@ -183,12 +206,16 @@ ACTION_EXAMPLE_LAYOUTS = {
     "NEED_TEAM_AND_TIME": (4, "Team", None, "Duration"),
     "NEED_THEME": (0, "Theme", None, None),
     "NEED_TRIGGER": (2, "Trigger", None, None),
+    "NEED_HOUSE_MODIFIER": (0, "Modifier", ("Percentage points", None, None, None), None),
+    "NEED_VARIABLE_OPERATION": (0, "Variable", ("Operation", "Operand", None, None), None),
+    "NEED_VARIABLE_RANGE": (0, "Variable", ("Lowest", "Highest", None, None), None),
     "NEED_WAYPOINT": (0, None, None, "Waypoint"),
     "NEED_WEAPON_AND_LOCATION": (0, "Weapon", None, "Waypoint"),
 }
 
 # Event tuple: (serialized need code, payload). Only team references use the
-# named-object representation; every other event stores a numeric value.
+# named-object representation; every other event stores a numeric value, and the
+# variable events store two or three (codes 3 and 4).
 EVENT_EXAMPLE_LAYOUTS = {
     "NEED_AIRCRAFT": (0, "Aircraft type"),
     "NEED_GLOBAL": (0, "Global variable"),
@@ -200,6 +227,8 @@ EVENT_EXAMPLE_LAYOUTS = {
     "NEED_STRUCTURE": (0, "Building type"),
     "NEED_TEAM": (1, "Team"),
     "NEED_UNIT": (0, "Unit type"),
+    "NEED_VARIABLE_COMPARISON": (4, ("Variable", "Comparison", "Operand")),
+    "NEED_VARIABLE_OPERAND": (3, ("Variable", "Operand")),
     "NEED_WAYPOINT": (0, "Waypoint"),
 }
 
@@ -221,7 +250,8 @@ def ini_example(kind, index, need):
     if need not in EVENT_EXAMPLE_LAYOUTS:
         raise ValueError(f"event {index}: no INI example layout for {need}")
     code, payload = EVENT_EXAMPLE_LAYOUTS[need]
-    fields = ["1", str(index), str(code), placeholder(payload) or "0"]
+    payloads = payload if isinstance(payload, tuple) else (payload,)
+    fields = ["1", str(index), str(code), *(placeholder(name) or "0" for name in payloads)]
     return {"section": "[Events]", "line": "<TriggerID>=" + ",".join(fields)}
 
 

@@ -64,20 +64,20 @@ struct Grid
 		return(Cells[static_cast<std::size_t>(y * W + x)]);
 	}
 
-	void Stamp_Bridge(LowBridge::Box const & b, bool narrow, bool ew)
+	void Stamp_Bridge(LowBridge::Box const & b, LowBridgeFamily family, bool ew)
 	{
 		if (ew) {
 			for (int y = b.Y; y < b.Y + b.Height; y++) {
 				for (int x = b.X; x < b.X + b.Width; x++) {
 					int const pid = (x == b.X) ? 21 : (x == b.X + b.Width - 1) ? 19 : (1 + (x % 4));
-					At(x, y).Overlay = Low_Bridge_Piece_Overlay(narrow, pid);
+					At(x, y).Overlay = Low_Bridge_Piece_Overlay(family, pid);
 				}
 			}
 		} else {
 			for (int y = b.Y; y < b.Y + b.Height; y++) {
 				for (int x = b.X; x < b.X + b.Width; x++) {
 					int const pid = (y == b.Y) ? 23 : (y == b.Y + b.Height - 1) ? 25 : (10 + (y % 4));
-					At(x, y).Overlay = Low_Bridge_Piece_Overlay(narrow, pid);
+					At(x, y).Overlay = Low_Bridge_Piece_Overlay(family, pid);
 				}
 			}
 		}
@@ -111,7 +111,7 @@ void Test_Wide_And_Narrow_Linkage()
 	// Wide 3-lane EW bridge: x = 8..12 (width 5 >= 3), y = 10..12 (height 3).
 	Grid g(24, 24);
 	LowBridge::Box const wide_ew{8, 10, 5, 3};
-	g.Stamp_Bridge(wide_ew, false, true);
+	g.Stamp_Bridge(wide_ew, LowBridgeFamily::Wide, true);
 
 	Check(!g.Linked(3, 3, &wide_ew), "open-ground town site with no nearby bridge rejected");
 	Check(!g.Linked(8, 10, &wide_ew), "cell on the bridge deck itself rejected");
@@ -136,17 +136,24 @@ void Test_Wide_And_Narrow_Linkage()
 	// Wide 3-lane NS bridge: x = 10..12 (width 3), y = 6..10 (height 5).
 	Grid g_ns(24, 24);
 	LowBridge::Box const wide_ns{10, 6, 3, 5};
-	g_ns.Stamp_Bridge(wide_ns, false, false);
+	g_ns.Stamp_Bridge(wide_ns, LowBridgeFamily::Wide, false);
 	Check(g_ns.Linked(14, 6, &wide_ns), "2-cell east bank cell (x = b.X + 4) linked to wide NS bridge");
 	Check(!g_ns.Linked(15, 6, &wide_ns), "old +1 fallback overflow cell (x = b.X + 5, dist 3) rejected");
 
 	// Narrow 2-lane EW bridge: x = 6..9 (width 4 >= 3), y = 12..13 (height 2).
 	Grid gn(24, 24);
 	LowBridge::Box const narrow_ew{6, 12, 4, 2};
-	gn.Stamp_Bridge(narrow_ew, true, true);
+	gn.Stamp_Bridge(narrow_ew, LowBridgeFamily::Narrow, true);
 	Check(gn.Linked(5, 11, &narrow_ew), "bank cell beside narrow 2-lane EW bridge linked");
 	Check(gn.Linked(4, 15, &narrow_ew), "2-cell corner cell (4, 15) within 5x5 of (6, 13) linked");
 	Check(!gn.Linked(4, 16, &narrow_ew), "cell 3 steps south of narrow bridge rejected");
+
+	// 1-lane NS bridge: x = 12 (width 1), y = 6..10 (height 5).
+	Grid go(24, 24);
+	LowBridge::Box const single_ns{12, 6, 1, 5};
+	go.Stamp_Bridge(single_ns, LowBridgeFamily::Single, false);
+	Check(go.Linked(14, 7, &single_ns) && go.Linked(10, 7, &single_ns), "bank cells two steps either side of a 1-lane NS bridge linked");
+	Check(!go.Linked(15, 7, &single_ns), "cell 3 steps east of a 1-lane bridge rejected");
 }
 
 void Test_Non_Destroyable_And_Ambiguous_Spans()
@@ -154,15 +161,15 @@ void Test_Non_Destroyable_And_Ambiguous_Spans()
 	// Abutment-only 2-cell bridge (pieces 21 and 19 only, no middle water deck): not destroyable.
 	Grid g_short(24, 24);
 	LowBridge::Box const abut_only{10, 10, 2, 3};
-	g_short.Stamp_Bridge(abut_only, false, true);
+	g_short.Stamp_Bridge(abut_only, LowBridgeFamily::Wide, true);
 	Check(!g_short.Linked(10, 9, &abut_only), "abutment-only 2-cell bridge (no destroyable middle deck) rejected");
 
 	// Two separate destroyable bridges both visible inside one 5x5 repair window: rejected as ambiguous.
 	Grid g_two(24, 24);
 	LowBridge::Box const b1{4, 8, 4, 2};
 	LowBridge::Box const b2{4, 12, 4, 2};
-	g_two.Stamp_Bridge(b1, true, true);
-	g_two.Stamp_Bridge(b2, true, true);
+	g_two.Stamp_Bridge(b1, LowBridgeFamily::Narrow, true);
+	g_two.Stamp_Bridge(b2, LowBridgeFamily::Narrow, true);
 	Check(!g_two.Linked(5, 10, &b1), "site touching a second bridge in its 5x5 window rejected for target b1");
 	Check(!g_two.Linked(5, 10, nullptr), "site straddling two separate bridges in 5x5 rejected in audit");
 	Check(g_two.Linked(5, 7, &b1), "outer bank cell seeing only b1 accepted");

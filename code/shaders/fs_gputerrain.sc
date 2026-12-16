@@ -77,11 +77,13 @@ uniform vec4 u_edgeFade;
  *   [15] fall rain boost, field on, flow cycle (1/15 s), flow field on
  */
 uniform vec4 u_water[16];
-// The hour on water: [0] the sky's colour over noon's (1 at noon), the moon's share of the low light's path at full
-// night (times its lit share); [1] the sun's or moon's colour over noon's, the share of it in the broad sheen;
-// [2] the low light's path: strength, sharpness, how low the sun stands 0 .. 1, unused; [3] the tint the colour table gives
-// the art (the scenario's tint, luma 1), unused.
-uniform vec4 u_waterSky[4];
+// The hour on water: [0] the sky's colour over noon's (1 at noon), what the weather leaves of the glint;
+// [1] the sun's or moon's colour over noon's, the share of it in the broad sheen; [2] the low light's path: strength,
+// sharpness, how low the sun stands 0 .. 1 (grass reads it), how strong the sun's or moon's path is now; [3] the tint the
+// colour table gives the art (the scenario's tint, luma 1), the sparkles' gain. waterglint.h: [4] the sun's direction and
+// [5] the path's, each with its spread; [6] the part of the view shown: left, top (view px), 2 / width, 2 / height;
+// [7] the light path's direction on it, its band strength, the path's reflection on level water.
+uniform vec4 u_waterSky[8];
 /*
  * Wet pavement (gputerrain.h GpuSurfaceLook PAVE_*, docs/gpu_weather_surfaces.md section 2).
  * v_texcoord2.w = the paved code (above every water code) on a paved diamond while surfaces are
@@ -2731,13 +2733,25 @@ void main()
 		rgb += sky * (lit * wshore * (fres * 7.8 * u_water[6].y + u_water[6].z * sheen * sheen_tint) * (1.0 - u_sea[4].z * wsea));
 		// Sun sparkles: only the steepest facets of the small waves catch it (moves with them). They take the
 		// hour's sun colour; at night the moon leaves fainter ones, by its lit share.
-		float glint = pow(clamp(dot(refl, vec3(-0.501, -0.751, 0.431)), 0.0, 1.0), u_water[7].y);
-		rgb += vec3(1.0, 0.97, 0.90) * u_waterSky[1].xyz * (glint * u_water[7].x * lit * day * wshore * (1.0 - u_sea[4].y * wsea));
+		// Cloud and rough water both dull the light: the stronger of the two counts.
+		float clear_sky = min(u_waterSky[0].w, 1.0 - u_sea[4].y * wsea);
+		float glint = pow(clamp(dot(refl, u_waterSky[4].xyz) * u_waterSky[4].w + 1.0 - u_waterSky[4].w, 0.0, 1.0), u_water[7].y);
+		rgb += vec3(1.0, 0.97, 0.90) * u_waterSky[1].xyz * (glint * u_waterSky[3].w * u_water[7].x * lit * day * wshore * clear_sky);
 		// The low light's path: a broad glitter on the facets turned to a low sun or to the moon, none at noon.
-		float low = max(u_waterSky[2].z * day, u_waterSky[0].w * (1.0 - day));
+		float low = u_waterSky[2].w;
 		if (low > 0.002) {
-			float path = pow(clamp(dot(refl, vec3(-0.501, -0.751, 0.431)), 0.0, 1.0), u_waterSky[2].y);
-			rgb += vec3(1.0, 0.97, 0.90) * u_waterSky[1].xyz * (path * u_waterSky[2].x * low * lit * wshore * (1.0 - u_sea[4].y * wsea));
+			float path = pow(clamp(dot(refl, u_waterSky[5].xyz) * u_waterSky[5].w + 1.0 - u_waterSky[5].w, 0.0, 1.0), u_waterSky[2].y);
+			/*
+			 * The facets gather into a wide soft band toward the light (waterglint.h Band_Weight), its sides broken by the
+			 * waves. It belongs to the part of the view shown, and weighs only what a facet has over level water, so still
+			 * water shows no stripe.
+			 */
+			vec2 vp = (wpx - u_water[0].yz + 0.5 - u_waterSky[6].xy) * u_waterSky[6].zw - 1.0;
+			float along = dot(vp, u_waterSky[7].xy);
+			float across = vp.x * u_waterSky[7].y - vp.y * u_waterSky[7].x + nrm.x - nrm.y;
+			float band = exp(-1.1 * across * across) * smoothstep(-1.3, 0.9, along) - 0.5;
+			path += max(path - u_waterSky[7].w, 0.0) * u_waterSky[7].z * band;
+			rgb += vec3(1.0, 0.97, 0.90) * u_waterSky[1].xyz * (path * u_waterSky[2].x * low * lit * wshore * clear_sky);
 		}
 
 		// 4. Shore foam: two soft broken lines lapping in and out along the shore distance,

@@ -553,6 +553,24 @@ namespace AIArmy
 		return(std::find(army.Teams.begin(), army.Teams.end(), key) != army.Teams.end());
 	}
 
+	/// Is the team in an army that still gathers at home for the first time? Not one that came home again: its teams left.
+	inline bool Gathers_Home(Army const & army, int key)
+	{
+		return(army.Phase == PHASE_HOME && army.Left < 0 && Holds(army, key));
+	}
+
+	/// Takes a unit that left its team off the army's list. False when the army did not have it.
+	inline bool Drop_Unit(Army & army, int id)
+	{
+		for (auto unit = army.Units.begin(); unit != army.Units.end(); ++unit) {
+			if (unit->Id == id) {
+				army.Units.erase(unit);
+				return(true);
+			}
+		}
+		return(false);
+	}
+
 	/// Keeps an arrived army for the summary (the oldest goes when the list is full).
 	inline void Add_Done(Record & record, Done const & done)
 	{

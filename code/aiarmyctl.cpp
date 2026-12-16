@@ -1973,6 +1973,32 @@ bool AIArmyControl::Gathers(TeamClass const * team)
 }
 
 
+bool AIArmyControl::Gathers_Home(TeamClass const * team)
+{
+	if (team == NULL || team->AttackKey < 0 || team->House == NULL || !Runs(team->House)) {
+		return(false);
+	}
+	return(AIArmy::Gathers_Home(State_Of(team->House)->Record.Now, team->AttackKey));
+}
+
+
+bool AIArmyControl::Release_Unit(FootClass * foot)
+{
+	if (!Breathing(foot) || !Gathers_Home(foot->Team) || Ground_Count(foot->Team) < 2) {
+		return(false);
+	}
+	TeamClass * team = foot->Team;
+	HouseState & state = *State_Of(team->House);
+	// The team was full when it joined and counts as launched, so it neither recruits nor waits for another in its place.
+	team->Remove(foot);
+	foot->Assign_Destination(NULL);	// no longer to the rally point
+	AIArmy::Drop_Unit(Edit(state).Now, foot->ID);
+	AI_Log(team->House, "ARMYUNITOUT army=%d team=%s key=%d unit=%s id=%d team_left=%d army_left=%d", state.Record.Now.Id, team->Class->Name(),
+		team->AttackKey, foot->TClass->Name(), foot->ID, team->Total, (int)state.Record.Now.Units.size());
+	return(true);
+}
+
+
 bool AIArmyControl::Holds(TeamClass const * team)
 {
 	if (team == NULL || team->AttackKey < 0 || team->House == NULL || !Runs(team->House)) {

@@ -155,6 +155,7 @@ namespace
 				break;
 			case EventClass::ARCHIVE:
 			case EventClass::REVERSE_MOVE:
+			case EventClass::CLIFF_JUMP:
 				whom = &event.Data.NavCom.Whom;
 				break;
 			case EventClass::MEGAMISSION:

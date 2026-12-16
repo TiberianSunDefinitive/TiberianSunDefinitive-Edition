@@ -1147,6 +1147,13 @@ bool AIDefend::Attacks_Locked(HouseClass const * house)
 }
 
 
+bool AIDefend::Incident_Open(HouseClass const * house)
+{
+	HouseState const * state = State_Of(house);
+	return(state != NULL && state->Record.Open && !Expired(state->Record, Frame, Values_Now()));
+}
+
+
 bool AIDefend::Is_Defending(FootClass const * foot)
 {
 	HouseState const * state = State_Of(foot->House);

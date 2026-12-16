@@ -15,6 +15,7 @@
 #include "gamemode.h"
 #include "horde.h"
 #include "house.h"
+#include "houstype.h"
 #include "_rules.h"
 #include "rules.h"
 #include "session.h"
@@ -86,6 +87,11 @@ bool AIFix::New_Faction_Tools(HouseClass const * house)
 	return(house != NULL && AISeat::Attack_Runs(Facts_Of(house), Rule->Tactics.FactionTools));
 }
 // --- tactics-2441 ---
+
+bool AIFix::Horde_Defender(HouseClass const * house)
+{
+	return(house != NULL && house->Class != NULL && !house->Class->IsMultiplayPassive && AISeat::Horde_Defender(Facts_Of(house)));
+}
 
 int AIFix::Initial_Seat(int forced)
 {

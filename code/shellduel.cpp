@@ -313,8 +313,7 @@ void DuelScreenClass::Render(ShellCanvasClass & canvas)
 	canvas.Text(SHELL_DESIGN_WIDTH / 2.0f + 120.0f, 140.0f, score, SHELL_FONT_DISPLAY, 150.0f, SIDE_COLOR[SIDE_CABAL], SHELL_ALIGN_LEFT);
 	canvas.Text(SHELL_DESIGN_WIDTH / 2.0f, 186.0f, "FIRST TO 9", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.2f);
 
-	canvas.Fill(fx, fy, FIELD_W, FIELD_H, SHELL_PANEL, 200);
-	canvas.Frame(fx, fy, FIELD_W, FIELD_H, 4.0f, SHELL_RULE2);
+	Shell_Open_Ground(canvas, fx, fy, FIELD_W, FIELD_H);
 	canvas.Line(fx + FIELD_W / 2.0f, fy + 12.0f, fx + FIELD_W / 2.0f, fy + FIELD_H - 12.0f, 6.0f, SHELL_RULE2, 255, true);
 
 	for (int side = 0; side < 2; side++) {

@@ -57,6 +57,9 @@ struct DaylightLookType
 	float FogRgb[3] = {0.74f, 0.76f, 0.78f};
 	float Heat = 0.0f;				// Midday heat over sand, 0 .. 1.
 	float Ion = 0.0f;				// Ion storm, 0 .. 1.
+	float LowSun = 0.0f;			// How low the sun stands by the hour alone, 0 (09:00 to 15:00, night, and without the hour table) .. 1 (06:00, 18:00).
+	int MoonPhase = 4;				// Tonight's phase (lunar.h); full when no cycle runs.
+	float Cover = 0.0f;				// How much of the sun or moon the weather hides, 0 clear .. 1 heavy cloud, rain, snow, dust, fog or ion storm.
 	float Grade = 0.0f;				// Share of the environment's own light colour (atmosphere.h) in SkyRel and SunRel, 0 .. 1.
 };
 
@@ -142,6 +145,7 @@ class IonStormClass
 		static float Render_Fair_Cloud_Tile_Scale(void);		// Render-only: their texture repeat, times the overcast layer's.
 		static void Render_Fair_Cloud_Cover(float & core, float & edge);	// Render-only: ground share under patch cores / edges.
 		static float Render_Cloud_Cover(void);					// Render-only: the director's cloud cover 0..1 (the sky cloud layer gives way to it).
+		static bool Render_Atmosphere_On(void);					// Render-only: off only in a bench run (Bench_Set_Atmosphere).
 		static bool Render_Is_Mutated(void);					// Render-only: the map wears the Mutated look (atmosphere.h ENV_MUTATED).
 		static void Render_Surface_State(float & wet, float & rain, float & snow, float & dust);	// Render-only: surfaces' wetness, falling rain, snow dusting, dust film 0..1.
 		static float Render_Dust_Level(void);					// Render-only: GPU dust storm haze 0 .. 1.
@@ -149,7 +153,7 @@ class IonStormClass
 		static void Render_Wind(float & east, float & north);	// Render-only: unit wind (map axes) all cosmetic drift follows; west -> east by default.
 		static int Render_Env(void);							// Render-only: the environment (atmosphere.h Atmosphere::Env).
 		static float Render_Wind_Storm(void);					// Render-only: light wind storm 0..1 with its gusts (a pure function of Frame, weather seed and [Weather] WindStorms); 0 most of the time.
-		static void Bench_Set_Atmosphere(char const * env, char const * kind, int level, int hour, int mode);	// Bench only (viewdiag.cpp): force environment, pinned event, level 0..100, hour and Weather option.
+		static void Bench_Set_Atmosphere(char const * env, char const * kind, int level, int hour, int mode);	// Bench only (viewdiag.cpp): force environment, pinned event, level 0..100, hour and atmosphere mode.
 		static void Bench_Set_Moon(int phase);							// Bench only (viewdiag.cpp): force tonight's moon phase (lunar.h).
 		static void Bench_Force_Flash(int frame);						// Bench only (viewdiag.cpp): start the pinned event's sky flash at this game frame.
 		static void Bench_Harmless_Bolt(Cell cell, unsigned seed);		// Bench only (viewdiag.cpp): fire a render-only harmless lightning strike at cell.

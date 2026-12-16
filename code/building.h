@@ -275,8 +275,11 @@ class BuildingClass : public TechnoClass
 		*/
 		bool HasOpened;
 
-		/// Unused
-		bool UnusedBuildingBool1;
+		/*
+		**	The current target was given by a human's order (outside the campaign), so the structure does not leave
+		**	it for another by itself (DefenceTarget::Looks_Again). Any other change of target clears it.
+		*/
+		bool IsTargetOrdered;
 
 		/*
 		 * A rival's spy has hijacked the Ion Cannon of this Upgrade Center (RuleGate::Spy_Ion_Hijack):
@@ -305,6 +308,7 @@ class BuildingClass : public TechnoClass
 		**	specifically stops the repair process.
 		*/
 		bool IsRepairing;
+		bool Holds_Unpaid_Repair(void) const;
 
 		/*
 		 * If this building's type has buildup animation data, then this flag will be true. A
@@ -525,6 +529,7 @@ class BuildingClass : public TechnoClass
 		int Garrison_Entry_Type(TechnoClass const * occupant) const;	// 0 = refused, 1 = enter, 2 = assault (clear enemy occupants)
 		bool Is_Garrison_Firing(void) const;
 		int Garrison_Fire_AI(void);
+		void Look_For_Better_Target(void);
 		void Garrison_Credit_Kill(int points, HouseClass const * victim_house);
 		void Draw_Garrison_Look(Point2D const & point, Rect const & cliprect) const;
 		using TechnoClass::In_Range;
@@ -656,6 +661,7 @@ class BuildingClass : public TechnoClass
 void Adjust_House_Power(HouseClass * house);
 BuildingClass * Find_Unit_Repair_Facility(HouseClass * house, TechnoClass * obj);
 void Proximity_Mines_AI(void);
+void Landmines_AI(void);
 bool Pave_Cell(BuildingTypeClass const * type, HouseClass * house, Cell const & cell);
 
 /*

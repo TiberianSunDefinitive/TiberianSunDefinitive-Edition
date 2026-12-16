@@ -68,6 +68,7 @@ inline bool Hud_Cameo_Dimensions_Valid(int width, int height)
 		&& height <= static_cast<int>(HUD_CAMEO_MAX_DIM));
 }
 
+class Cell;
 class CommandClass;
 struct VQHandle;
 
@@ -170,6 +171,9 @@ void Hud_Log_Message(char const * text, int color);
 /// Does for the Nth superweapon card (from one) what a click on it does; the Superweapon1 to 4 commands call this.
 void Hud_Super_Activate(int number);
 
+// Is this point of the screen on a super weapon's card?
+bool Hud_Super_Card_At(Point2D const & point);
+
 /// Copies the badge a build card of this type would show (linked: the factory the card follows, or NULL) and returns
 /// true when the card is locked. The bench hooks read it; it draws nothing.
 bool Hud_Card_Badge(int rtti, int id, class FactoryClass * linked, char * badge, int size);
@@ -180,8 +184,38 @@ void Hud_Log_Toggle(void);
 /// Opens the chat panel (the message log with its entry line) if it is shut.
 void Hud_Chat_Open(void);
 
-/// Opens or closes the taunt menu; the TauntMenu command calls this.
+/// Opens or closes the taunts' arch on the command bar; the TauntMenu command calls this. The press or the key that
+/// opened it holds it: moving to a line and letting go sends it, letting go without moving leaves it open for a click.
 void Hud_Taunt_Toggle(void);
+
+/// Opens or closes the arch of gifts of credits on the command bar; the GiveCredits command calls this, as above.
+void Hud_Give_Toggle(void);
+
+/// The window procedure asks this before the tactical map acts on a mouse press (scroll.cpp): true when the press
+/// belongs to an open wheel, which then gets it from the input queue instead.
+bool Hud_Wheel_Takes_Press(Point2D const & screen, bool left);
+
+/// The slot of the local player's beacon whose ring is open on it, or -1; beacon.cpp leaves its name plate out then.
+int Hud_Wheel_Beacon_Slot(void);
+
+/// Is a wheel (taunts, quick replies or the beacon's ring) open?
+bool Hud_Wheel_Is_Open(void);
+
+/// Closes an open wheel without sending anything, and drops a press the gate is waiting for.
+void Hud_Wheel_Close(void);
+
+/// The window lost the focus (winstub.cpp Focus_Loss): an open wheel closes, sending nothing, at its next input or
+/// draw. In a skirmish the loop neither reads input nor draws while the window is in the background, so the wheel
+/// cannot see the loss itself, and the click that brings the window back must not pick in it.
+void Hud_Wheel_Focus_Lost(void);
+
+/// The radar's left press in beacon placement mode (radar.cpp, after its own tests have found the cell): opens the
+/// beacon wheel for that cell and returns true, so that the press is the wheel's.
+bool Hud_Wheel_Radar_Press(Cell const & cell, Point2D const & screen);
+
+/// The capture demo of the wheels ([Benchmark] WheelDemo, viewdiag.cpp): runs one step of a script (taunt,
+/// taunt-cool, chat, beacon, beacon-corner, beacon-label; with +n, n support power cards are shown) through the functions the mouse and the bar use.
+void Hud_Wheel_Demo(char const * script, int step);
 
 /// Orbital Drop: opens or closes the dropship bay drawer; the DropshipBay command calls this.
 void Hud_Drop_Bay_Toggle(void);

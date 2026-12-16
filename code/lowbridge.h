@@ -15,9 +15,9 @@
 #include <cstdlib>
 
 /*
- * Shared pure-logic helpers for 3-lane (LOBRDG01..28, E1..4) and 2-lane narrow wood
- * (NLOBRDG01..28, NLOBRDGE1..4) low bridge indexing, damage/repair transitions, and
- * crossing geometry. Consumed directly by map.cpp, mapgen.cpp, and tests/narrowbridge.
+ * Shared pure-logic helpers for 3-lane (LOBRDG01..28, E1..4), 2-lane wood (NLOBRDG01..28,
+ * NLOBRDGE1..4) and 1-lane wood (OLOBRDG01..28, OLOBRDGE1..4) low bridge indexing,
+ * damage/repair transitions, and crossing geometry. Consumed directly by map.cpp, mapgen.cpp, and tests/narrowbridge.
  */
 namespace LowBridge {
 
@@ -33,12 +33,16 @@ struct Box {
 	int Height;
 };
 
-/// Returns the transverse lane offsets (from anchor cell) for wide (3-lane) vs narrow (2-lane) spans.
-inline void Lane_Offsets(bool narrow, bool ew, int & out_count, int out_dx[3], int out_dy[3])
+/// Returns the transverse lane offsets (from anchor cell) for a span of the family.
+inline void Lane_Offsets(LowBridgeFamily family, bool ew, int & out_count, int out_dx[3], int out_dy[3])
 {
 	int const cx = ew ? 0 : 1;
 	int const cy = ew ? 1 : 0;
-	if (narrow) {
+	if (family == LowBridgeFamily::Single) {
+		out_count = 1;
+		out_dx[0] = out_dx[1] = out_dx[2] = 0;
+		out_dy[0] = out_dy[1] = out_dy[2] = 0;
+	} else if (family == LowBridgeFamily::Narrow) {
 		out_count = 2;
 		out_dx[0] = 0;  out_dy[0] = 0;
 		out_dx[1] = cx; out_dy[1] = cy;
@@ -51,27 +55,31 @@ inline void Lane_Offsets(bool narrow, bool ew, int & out_count, int out_dx[3], i
 	}
 }
 
-/// Checks whether a cell's overlay belongs to the same bridge family (wide vs narrow) and orientation (EW vs NS).
-inline bool Same_Span_Overlay(OverlayType otype, bool narrow, bool ew)
+/// Checks whether a cell's overlay belongs to the same bridge family and orientation (EW vs NS).
+inline bool Same_Span_Overlay(OverlayType otype, LowBridgeFamily family, bool ew)
 {
 	return(Overlay_Is_Any_Low_Bridge(otype) &&
-		Overlay_Is_Narrow_Low_Bridge(otype) == narrow &&
+		Low_Bridge_Family(otype) == family &&
 		(ew ? Low_Bridge_Is_EW(otype) : Low_Bridge_Is_NS(otype)));
 }
 
-/// Resolves the canonical span anchor (center lane for 3-lane wide, lane 0 for 2-lane narrow).
+/// Resolves the canonical span anchor (center lane for 3-lane wide, lane 0 for the 2-lane and 1-lane families).
 template <typename ProbeFn>
-inline Coord Anchor_Cell(int x, int y, bool narrow, bool ew, ProbeFn && get_ov_data)
+inline Coord Anchor_Cell(int x, int y, LowBridgeFamily family, bool ew, ProbeFn && get_ov_data)
 {
 	int const cx = ew ? 0 : 1;
 	int const cy = ew ? 1 : 0;
 	auto same_at = [&](int px, int py) -> bool {
 		unsigned char dummy = 0;
 		OverlayType const ov = get_ov_data(px, py, dummy);
-		return(Same_Span_Overlay(ov, narrow, ew));
+		return(Same_Span_Overlay(ov, family, ew));
 	};
 
-	if (narrow) {
+	// A 1-lane piece is its own anchor: whatever stands beside it is another bridge.
+	if (family == LowBridgeFamily::Single) {
+		return(Coord{x, y});
+	}
+	if (family == LowBridgeFamily::Narrow) {
 		unsigned char data = 0;
 		(void)get_ov_data(x, y, data);
 		if (data == 0 && same_at(x + cx, y + cy)) {
@@ -260,7 +268,7 @@ inline bool Can_Repair_Low_From_Hut(int hut_x, int hut_y, InBoundsFn && in_bound
 		return(false);
 	}
 
-	bool const narrow = Overlay_Is_Narrow_Low_Bridge(found_ov);
+	LowBridgeFamily const family = Low_Bridge_Family(found_ov);
 	bool const ew = Low_Bridge_Is_EW(found_ov);
 	if (!ew && !Low_Bridge_Is_NS(found_ov)) {
 		return(false);
@@ -273,7 +281,7 @@ inline bool Can_Repair_Low_From_Hut(int hut_x, int hut_y, InBoundsFn && in_bound
 		int wy = found_y;
 		while (in_bounds(wx, wy)) {
 			OverlayType const ov = get_overlay(wx, wy);
-			if (!Same_Span_Overlay(ov, narrow, ew)) {
+			if (!Same_Span_Overlay(ov, family, ew)) {
 				break;
 			}
 			int const pid = Low_Bridge_Piece_Index(ov);
@@ -287,7 +295,8 @@ inline bool Can_Repair_Low_From_Hut(int hut_x, int hut_y, InBoundsFn && in_bound
 	return(false);
 }
 
-/// Evaluates whether a 2-lane (NLOBRDG) crossing fits starting at (start_x, start_y) in cardinal direction (dir_x, dir_y),
+/// Evaluates whether a crossing of `lanes` cells across (2 for NLOBRDG, 1 for OLOBRDG) fits starting
+/// at (start_x, start_y) in cardinal direction (dir_x, dir_y),
 /// returning lead shore cells before water, water gap count, bridge box, horizontal flag, and CABHUT search boxes.
 template <typename InBoundsFn, typename CellInfoFn>
 inline bool Plan_Narrow_Crossing(
@@ -295,6 +304,7 @@ inline bool Plan_Narrow_Crossing(
 	int start_y,
 	int dir_x,
 	int dir_y,
+	int lanes,
 	InBoundsFn && in_bounds,
 	CellInfoFn && cell_info,
 	int & out_lead_clear,
@@ -305,12 +315,13 @@ inline bool Plan_Narrow_Crossing(
 	Box & out_hut_far)
 {
 	// Must be strictly orthogonal cardinal unit step.
-	if ((std::abs(dir_x) + std::abs(dir_y)) != 1 || !in_bounds(start_x, start_y)) {
+	if (lanes < 1 || lanes > 2 || (std::abs(dir_x) + std::abs(dir_y)) != 1 || !in_bounds(start_x, start_y)) {
 		return(false);
 	}
 	bool const horizontal = (dir_x != 0);
-	int const cx = horizontal ? 0 : 1;
-	int const cy = horizontal ? 1 : 0;
+	// Step to the far lane: none for a 1-lane crossing, which probes its only lane twice.
+	int const cx = horizontal ? 0 : lanes - 1;
+	int const cy = horizontal ? lanes - 1 : 0;
 
 	auto probe_clear_flat = [&](int px, int py, int req_h, bool & is_clear, bool & is_water, bool & blocked) {
 		is_clear = false;
@@ -407,13 +418,13 @@ inline bool Plan_Narrow_Crossing(
 	int const y0 = std::min(near_y, far_y);
 	int const y1 = std::max(near_y, far_y);
 	Box const bridge = horizontal
-		? Box{x0, y0, x1 - x0 + 1, 2}
-		: Box{x0, y0, 2, y1 - y0 + 1};
+		? Box{x0, y0, x1 - x0 + 1, lanes}
+		: Box{x0, y0, lanes, y1 - y0 + 1};
 
 	// Lateral 1-cell isolation check so parallel bridges never collide.
 	int const span_len = horizontal ? bridge.Width : bridge.Height;
 	for (int s = 0; s < span_len; s++) {
-		for (int lat = -1; lat <= 2; lat += 3) {
+		for (int lat = -1; lat <= lanes; lat += lanes + 1) {
 			int const lx = horizontal ? (bridge.X + s) : (bridge.X + lat);
 			int const ly = horizontal ? (bridge.Y + lat) : (bridge.Y + s);
 			if (!in_bounds(lx, ly)) {
@@ -434,11 +445,11 @@ inline bool Plan_Narrow_Crossing(
 	out_bridge = bridge;
 	out_horizontal = horizontal;
 	if (horizontal) {
-		out_hut_near = Box{bridge.X - 2, bridge.Y - 2, 4, 5};
-		out_hut_far = Box{bridge.X + bridge.Width - 3, bridge.Y - 2, 4, 5};
+		out_hut_near = Box{bridge.X - 2, bridge.Y - 2, 4, lanes + 3};
+		out_hut_far = Box{bridge.X + bridge.Width - 3, bridge.Y - 2, 4, lanes + 3};
 	} else {
-		out_hut_near = Box{bridge.X - 2, bridge.Y - 2, 5, 4};
-		out_hut_far = Box{bridge.X - 2, bridge.Y + bridge.Height - 3, 5, 4};
+		out_hut_near = Box{bridge.X - 2, bridge.Y - 2, lanes + 3, 4};
+		out_hut_far = Box{bridge.X - 2, bridge.Y + bridge.Height - 3, lanes + 3, 4};
 	}
 	return(true);
 }

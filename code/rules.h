@@ -46,6 +46,7 @@
 // --- base-2442 ---
 #include "aibase.h"
 #include "aichatter.h"
+#include "aiveinthreat.h"	// aifair-3602
 // --- base-2442 end ---
 #include "ccini.h"
 #include "face.h"
@@ -139,6 +140,10 @@ struct AIOverhaulRules
 	int HarvestClear = 12;		// AIHarvestClear=: cells the shooter must be from where it hit a harvester to have left.
 	int HarvestEscort = 2;		// AIHarvestEscort=: units a raided harvester draws as its escort.
 	int DefenceHurt = 50;		// AIDefenceHurt=: percent of its damage a defender's weapon must do to the attacker's armour to answer.
+
+	// aifair-3602: a veinhole whose veins harm the house is attacked (aiveinthreat.h, run by AIOpportunity).
+	bool Veinhole = true;		// AINewVeinhole=: the answer to a veinhole at all.
+	AIVeinThreat::Values Vein;	// AIVeinLosses=, AIVeinDamage=, AIVeinBaseCells=, AIVeinRouteHits=, AIVeinForce=, AIVeinForceMin=, AIVeinGiveUp=, AIVeinRetry=.
 };
 
 /*
@@ -482,6 +487,12 @@ class RulesClass
 		 * trigger that is already enabled, and its running countdown, alone.
 		 */
 		bool EnableTriggerKeepsTimer;
+
+		/*
+		 * Is a person's building repair held, rather than cancelled, while the owner cannot pay for
+		 * its next step (PauseRepairs=)?
+		 */
+		bool PauseRepairs;
 
 		/*
 		 * AIAntiAirSecondWeapon (Definitive rules, with the AI fixes): the computer rates an object
@@ -2439,6 +2450,13 @@ class RulesClass
 		bool WallsBlockSight;
 		bool SensorArrayReveal;
 		int SensorArrayAccuracy;
+
+		/*
+		 * HalfCliffSight ([General], percent, 50): of the ground a full cliff would hide from a looker
+		 * below, the share that stays in sight at a half cliff (halfcliff.h). 100 hides nothing, 0 hides all
+		 * of it. Reset and re-read like the keys above.
+		 */
+		int HalfCliffSight;
 
 		/*
 		 * TertiaryWeapons: a vehicle may carry a third weapon (Tertiary=) with its own rearm timer

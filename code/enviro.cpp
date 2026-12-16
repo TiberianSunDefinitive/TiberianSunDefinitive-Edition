@@ -17,6 +17,7 @@
 
 #include "globals.h"
 #include "house.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 
@@ -37,7 +38,7 @@ EnvironmentClass::EnvironmentClass(void):
 	Stage(0)
 {
 	for (int i = 0; i < 50; i++) {
-		Globals[i] = false;
+		Globals[i] = 0;
 	}
 }
 
@@ -61,7 +62,7 @@ EnvironmentClass::~EnvironmentClass(void)
 void EnvironmentClass::Store(void)
 {
 	for (int i = 0; i < 50; i++) {
-		Globals[i] = Scen->GlobalFlags[i].Value;
+		Globals[i] = Scen->GlobalFlags[i].Number;
 	}
 
 	CarryOverMoney = PlayerPtr->Available_Money();
@@ -80,7 +81,7 @@ void EnvironmentClass::Store(void)
 void EnvironmentClass::Restore(void)
 {
 	for (int i = 0; i < 50; i++) {
-		Scen->Set_Global_To(i, Globals[i]);
+		Scen->Set_Global_Number(i, Globals[i]);
 	}
 
 	int cap = Scen->CarryOverCap;
@@ -137,9 +138,21 @@ HRESULT EnvironmentClass::Save(IStream * stream)
 /// <param name="stream">The stream carrying the members.</param>
 void EnvironmentClass::Serialize(SaveStreamClass & stream)
 {
-	stream.Serialize(Globals);
+	// The flags keep their old place in the record; the numbers follow at its end.
+	bool flags[ARRAY_SIZE(Globals)];
+	for (int i = 0; i < ARRAY_SIZE(Globals); i++) {
+		flags[i] = (Globals[i] != 0);
+	}
+	stream.Serialize(flags);
 	stream.Serialize(CarryOverMoney);
 	stream.Serialize(MissionTimer);
 	stream.Serialize(Difficulty);
 	stream.Serialize(Stage);
+	if (stream.Version() >= SaveStamps::Parity3_Keys) {
+		stream.Serialize(Globals);
+	} else {
+		for (int i = 0; i < ARRAY_SIZE(Globals); i++) {
+			Globals[i] = flags[i] ? 1 : 0;
+		}
+	}
 }

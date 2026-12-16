@@ -360,6 +360,15 @@ void AI_Log_Status(HouseClass * house)
 		if (Benchplay_AI_Watch()) {
 			AI_Log(house, "SPARE credits=%d spare=%d idle=%d factories_u=%d factories_i=%d", house->Available_Money(), spare, idle ? 1 : 0,
 				house->UnitFactories, house->InfantryFactories);
+			int silos = 0;
+			for (int i = 0; i < Buildings.Count(); i++) {
+				BuildingClass const * b = Buildings[i];
+				if (b->House == house && !b->IsInLimbo && b->Class->Capacity > 0 && !b->Class->IsRefinery) {
+					silos++;
+				}
+			}
+			AI_Log(house, "STORE capacity=%d stored=%d credits=%d silos=%d bound=%d", house->Capacity, house->Tiberium.Get_Total_Amount(),
+				house->Credits, silos, AIBaseControl::Bound_By_Storage(house) ? 1 : 0);
 		}
 	}
 	if (house == NULL || house->Is_Human_Player() || house->IsObserver || house->IsDefeated) {

@@ -35,7 +35,6 @@ namespace {
 
 unsigned const FACTION_GDI = SHELL_AMBER;
 unsigned const FACTION_NOD = SHELL_RED;
-unsigned const SHELL_SEPARATOR = 0x15181C;
 
 enum DossierHitType {
 	HIT_BACK = 1,
@@ -273,15 +272,10 @@ int CommanderDossierScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 			ShellFocusInkType const mark = Shell_Focus(canvas, x, y, w, h);
 			ink = mark.Ink;
 			soft = mark.InkSoft;
-			Shell_Focus_Frame(canvas, x, y, w, h, 2.0f, mark);
 		} else {
-			canvas.Fill(x, y, w, h, hover ? SHELL_PANEL2 : SHELL_PANEL);
-			canvas.Frame(x, y, w, h, 2.0f, hover ? SHELL_RULE2 : SHELL_RULE);
+			Shell_Quiet_Ground(canvas, x, y, w, h, hover);
 		}
 
-		char code[8];
-		std::snprintf(code, sizeof(code), "%02d", tab + 1);
-		canvas.Text(x + 28.0f, y + 20.0f, code, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_LEFT, 0.12f);
 		canvas.Text(x + 28.0f, y + 50.0f, Tab_Name(tab), SHELL_FONT_DISPLAY, 32.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
 
 		char matches[48];
@@ -324,7 +318,7 @@ void CommanderDossierScreenClass::Render_Habits_Panel(ShellCanvasClass & canvas,
 	AIProfile::Values const values = Rule != nullptr ? Rule->Profile : AIProfile::Values{};
 	AIProfile::Expectations const exp = AIProfile::Derive_Expectations(habits, 2, values);
 	std::string const note = AIProfile::Format_Setup_Line(exp, Options.RememberHabits, values.ShowExpects, SelectedCommander >= 0);
-	canvas.Fill(x + 32.0f, y + h - 78.0f, w - 64.0f, 2.0f, SHELL_RULE);
+	Shell_Row_Rule(canvas, x + 32.0f, y + h - 78.0f, w - 64.0f);
 	Fit_Line(canvas, x + 32.0f, y + h - 54.0f, w - 64.0f, note.c_str(), SHELL_FONT_MONO, 21.0f,
 		Options.RememberHabits ? SHELL_SOFT : SHELL_AMBER, SHELL_ALIGN_LEFT, 0.06f);
 }
@@ -431,10 +425,10 @@ void CommanderDossierScreenClass::Render_Roster_Panel(ShellCanvasClass & canvas,
 		float const ry = listy + row * rowh;
 
 		if (selected || hover) {
-			canvas.Fill(x + 12.0f, ry + 2.0f, w - 24.0f, rowh - 4.0f, selected ? SHELL_PANEL2 : 0x13171C);
-			canvas.Frame(x + 12.0f, ry + 2.0f, w - 24.0f, rowh - 4.0f, 2.0f, selected ? (nod ? FACTION_NOD : FACTION_GDI) : SHELL_RULE2);
+			Shell_Quiet_Ground(canvas, x + 12.0f, ry + 2.0f, w - 24.0f, rowh - 4.0f, selected);
+			if (selected) canvas.Fill(x + 12.0f, ry + 2.0f, ShellSkin::FOCUS_BAR, rowh - 4.0f, nod ? FACTION_NOD : FACTION_GDI);
 		} else if (row > 0) {
-			canvas.Fill(x + 24.0f, ry, w - 48.0f, 2.0f, SHELL_SEPARATOR);
+			Shell_Row_Rule(canvas, x + 24.0f, ry, w - 48.0f);
 		}
 
 		canvas.Fill(lx, ry + 18.0f, 70.0f, 30.0f, nod ? FACTION_NOD : FACTION_GDI);
@@ -545,4 +539,17 @@ bool Shell_Commander_Dossier_Screen(void)
 	CommanderDossierScreenClass screen;
 	screen.Run();
 	return(true);
+}
+
+
+void Shell_Commander_Holo_Shoot(char const * folder, char const * scheme)
+{
+	CommanderDossierScreenClass screen;
+	screen.Holo_Shot_Page(folder, "commander", scheme, [](ShellScreenClass & shown, void *) {
+		shown.Shot_Click(HIT_CMD_ROW, 1, VK_LBUTTON);
+		shown.Shot_Hover(HIT_CMD_ROW, 3);
+	}, nullptr, "chosen");
+	char path[MAX_PATH];
+	snprintf(path, sizeof(path), "%s/p2_commander_%s_flat_1920x1080.bmp", folder, scheme);
+	screen.Snapshot(path, 1920, 1080);
 }

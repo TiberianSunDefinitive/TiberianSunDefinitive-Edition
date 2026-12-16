@@ -20,12 +20,15 @@
 #include "foot.h"
 #include "dbgprint.h"
 #include "globals.h"
+#include "hover.h"
 #include "ilocos.h"
 #include "inline.h"
+#include "leapfx.h"
 #include "matrix3d.h"
 #include "rulegate.h"
 #include "rules.h"
 #include "savestream.h"
+#include "unit.h"
 #include "unittype.h"
 
 #include "layer.hh"
@@ -81,14 +84,43 @@ void LeapLocomotionClass::Launch(Coord const & to)
 	To = to;
 	To.Z = Map.Get_Height_GL(To) + to_agl;
 
-	int const dx = std::abs(To.X - From.X);
-	int const dy = std::abs(To.Y - From.Y);
-	int const ground = std::max(dx, dy) + std::min(dx, dy) / 2;
-	Ticks = CliffLeap::Duration(ground, To.Z - From.Z);
-	Apex = CliffLeap::Apex(To.Z - From.Z, LEVEL_LEPTON_H);
+	CliffLeap::Flight const flight = CliffLeap::Plan(Is_Spring() ? CliffLeap::STYLE_SPRING : CliffLeap::STYLE_DROP,
+		To.X - From.X, To.Y - From.Y, To.Z - From.Z, LEVEL_LEPTON_H);
+	Ticks = flight.Ticks();
+	Apex = flight.Apex;
 	Tick = 0;
 
 	LinkedTo->PrimaryFacing.Set_Desired(Direction(From, To));
+}
+
+
+bool LeapLocomotionClass::Is_Spring(void) const
+{
+	return(LinkedTo->RTTI == RTTI_UNIT && static_cast<UnitTypeClass const *>(LinkedTo->TClass)->IsCliffLeapUp);
+}
+
+
+/// <summary>
+/// The timeline of the leap in progress. A leap loaded from a save made before leaps had a run-up or crouch has
+/// another length, and flies on as the plain arc it was.
+/// </summary>
+CliffLeap::Flight LeapLocomotionClass::Flight_Plan(void) const
+{
+	int const ground_delta = Map.Get_Height_GL(To) - Map.Get_Height_GL(From);
+	CliffLeap::Style const style = CliffLeap::Is_Side_Step(ground_delta, LEVEL_LEPTON_H) ? CliffLeap::STYLE_HOP
+		: (Is_Spring() ? CliffLeap::STYLE_SPRING : CliffLeap::STYLE_DROP);
+	CliffLeap::Flight const flight = CliffLeap::Plan(style, To.X - From.X, To.Y - From.Y, To.Z - From.Z, LEVEL_LEPTON_H);
+	if (flight.Ticks() != Ticks || flight.Apex != Apex) {
+		return(CliffLeap::Flight{0, Ticks, Apex, 0, 0});
+	}
+	return(flight);
+}
+
+
+Coord LeapLocomotionClass::Coord_At(CliffLeap::Flight const & flight, int tick) const
+{
+	CliffLeap::Point const at = CliffLeap::Position(flight, {From.X, From.Y, From.Z}, {To.X, To.Y, To.Z}, tick);
+	return(Coord(at.X, at.Y, at.Z));
 }
 
 
@@ -178,10 +210,8 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 
 	Tick++;
 
-	Coord coord;
-	coord.X = CliffLeap::Lerp(From.X, To.X, Tick, Ticks);
-	coord.Y = CliffLeap::Lerp(From.Y, To.Y, Tick, Ticks);
-	coord.Z = CliffLeap::Arc_Z(From.Z, To.Z, Apex, Tick, Ticks);
+	CliffLeap::Flight const flight = Flight_Plan();
+	Coord const coord = Coord_At(flight, Tick);
 
 	if (coord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
 		LinkedTo->Mark(MARK_UP);
@@ -194,10 +224,20 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 		LinkedTo->IsDown = down;
 	}
 
-	if (Tick >= Ticks) {
-		int const ground_delta = Map.Get_Height_GL(To) - Map.Get_Height_GL(From);
-		bool const is_side_step = CliffLeap::Is_Side_Step(ground_delta, LEVEL_LEPTON_H);
+	int const ground_delta = Map.Get_Height_GL(To) - Map.Get_Height_GL(From);
+	bool const is_side_step = CliffLeap::Is_Side_Step(ground_delta, LEVEL_LEPTON_H);
+	if (!is_side_step && LinkedTo->RTTI == RTTI_UNIT) {
+		UnitClass const & unit = *static_cast<UnitClass const *>(LinkedTo);
+		LeapFX::Progress(unit, Is_Spring(), Tick, flight.Lead, flight.Air);
+		if (Tick == flight.Lead + 1) {
+			LeapFX::Takeoff(unit, Is_Spring(), Coord_At(flight, flight.Lead));
+		}
+		if (Tick >= Ticks) {
+			LeapFX::Landed(unit, Is_Spring(), coord, std::max(From.Z, To.Z) + Apex / 4 - To.Z);
+		}
+	}
 
+	if (Tick >= Ticks) {
 		if (!is_side_step) {
 			Hurt_On_Landing();
 			// A trigger sprung by the damage may have removed the vehicle.
@@ -221,10 +261,9 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 				To = Map[beside].Cell_Coord();
 				To.Z = Map.Get_Height_GL(To) + Target_Hover_AGL();
 				LinkedTo->Path[0] = FACING_NONE;
-				int const dx = std::abs(To.X - From.X);
-				int const dy = std::abs(To.Y - From.Y);
-				Ticks = CliffLeap::Duration(std::max(dx, dy) + std::min(dx, dy) / 2, To.Z - From.Z);
-				Apex = LEVEL_LEPTON_H / 2;
+				CliffLeap::Flight const hop = CliffLeap::Plan(CliffLeap::STYLE_HOP, To.X - From.X, To.Y - From.Y, To.Z - From.Z, LEVEL_LEPTON_H);
+				Ticks = hop.Ticks();
+				Apex = hop.Apex;
 				Tick = 0;
 				return(true);
 			}
@@ -243,6 +282,13 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 /// </summary>
 void LeapLocomotionClass::Hurt_On_Landing(void)
 {
+	// A soldier who jumped off a cliff (cliffjump.h) does not survive it.
+	if (LinkedTo->RTTI == RTTI_INFANTRY) {
+		DebugString("[CLIFFJUMP] frame=%d %s #%d hits the ground\n", (int)Frame, LinkedTo->TClass->Name(), LinkedTo->Fetch_ID());
+		int damage = LinkedTo->Strength;
+		LinkedTo->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
+		return;
+	}
 	if (!RuleGate::Cliff_Leap_Rules() || LinkedTo->RTTI != RTTI_UNIT) {
 		return;
 	}
@@ -351,6 +397,17 @@ void LeapLocomotionClass::Land(void)
 		if (LinkedTo->RouteQueue.Count() == 0 && LinkedTo->NavCom != NULL) {
 			LinkedTo->Assign_Destination(NULL);
 		}
+	} else if (RuleGate::Cliff_Leap_Rules() && !Is_Spring() && LinkedTo->NavCom != NULL) {
+		/*
+		**	A vehicle that crashes down keeps only a part of its speed and picks up the rest at its own acceleration.
+		*/
+		if (Is_Hover_Piggyback()) {
+			if (Piggybacker->Is_Powered()) {
+				static_cast<HoverLocomotionClass *>(Piggybacker.GetInterfacePtr())->Set_Throttle(CliffLeap::CRASH_THROTTLE);
+			}
+		} else {
+			LinkedTo->Set_Speed(CliffLeap::CRASH_THROTTLE);
+		}
 	}
 }
 
@@ -375,12 +432,13 @@ Matrix3D STDMETHODCALLTYPE LeapLocomotionClass::Draw_Matrix(int * key)
 		*key = -1;
 	}
 
-	int const before = CliffLeap::Arc_Z(From.Z, To.Z, Apex, Tick - 1, Ticks);
-	int const after = CliffLeap::Arc_Z(From.Z, To.Z, Apex, Tick + 1, Ticks);
-	int const dx = std::abs(To.X - From.X);
-	int const dy = std::abs(To.Y - From.Y);
-	float const run = (float)(2 * (std::max(dx, dy) + std::min(dx, dy) / 2)) / (float)Ticks;
-	float angle = std::atan2((float)(after - before), std::max(run, 1.0f));
+	CliffLeap::Flight const flight = Flight_Plan();
+	Coord const before = Coord_At(flight, Tick - 1);
+	Coord const after = Coord_At(flight, Tick + 1);
+	int const dx = std::abs(after.X - before.X);
+	int const dy = std::abs(after.Y - before.Y);
+	float const run = (float)(std::max(dx, dy) + std::min(dx, dy) / 2);
+	float angle = std::atan2((float)(after.Z - before.Z), std::max(run, 1.0f));
 	angle = std::clamp(angle, -0.6f, 0.6f);
 
 	Matrix3D pitch(true);

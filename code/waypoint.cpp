@@ -17,6 +17,7 @@
 #include "sun.h"
 #include "tracker.h"
 #include "vector.h"
+#include "waypointname.h"
 
 
 DynamicVectorClass<WaypointPathClass *> WaypointPaths;
@@ -25,7 +26,7 @@ DynamicVectorClass<WaypointPathClass *> WaypointPaths;
 /// <summary>
 /// Converts a waypoint number into its display name.
 /// This routine builds the short letter label that the scenario data and the map editor
-/// use to identify a waypoint -- "A" through "Z", and then two letter labels beyond that.
+/// use to identify a waypoint -- "A" through "Z", then "AA" through "ZZ", and so on.
 /// </summary>
 /// <param name="wp">The waypoint number to convert, or -1 for no waypoint.</param>
 /// <returns>Returns with a pointer to the name, or an empty string if there is no
@@ -34,22 +35,9 @@ DynamicVectorClass<WaypointPathClass *> WaypointPaths;
 /// again.</remarks>
 const char *Waypoint_To_Name(WAYPOINT wp)
 {
-	static char _string[4];
+	static char _string[8];
 
-	if (wp == -1) {
-		_string[0] = '\0';
-		return(_string);
-	}
-
-	const int num_chars = ('Z' - 'A') + 1;
-
-	if (wp < num_chars) {
-
-		wsprintf(_string, "%c", wp + 'A');
-		return(_string);
-	}
-
-	wsprintf(_string, "%c%c", (wp / num_chars) + ('A' - 1), (wp % num_chars) + 'A');
+	lstrcpyn(_string, WaypointName::From_Number(wp).c_str(), sizeof(_string));
 	return(_string);
 }
 
@@ -64,20 +52,7 @@ const char *Waypoint_To_Name(WAYPOINT wp)
 /// a waypoint label at all.</returns>
 WAYPOINT Waypoint_From_Name(const char *string)
 {
-	WAYPOINT wp = -1;
-
-	const int num_chars = ('Z' - 'A') + 1;
-
-	if (isalpha(string[0])) {
-
-		wp = toupper(string[0]) - 'A';
-
-		if (isalpha(string[1])) {
-			wp = toupper(string[1]) + (wp * num_chars) - ('A' - num_chars);
-		}
-	}
-
-	return(wp);
+	return(WaypointName::To_Number(string));
 }
 
 

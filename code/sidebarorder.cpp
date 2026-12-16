@@ -16,6 +16,7 @@
 #include "builtype.h"
 #include "category.hh"
 #include "ccini.h"
+#include "gamemode.h"
 #include "house.h"
 #include "houstype.h"
 #include "infatype.h"
@@ -205,15 +206,12 @@ char const * Sidebar_Own_Counterpart(TechnoTypeClass const * type, HouseClass co
 }
 
 
-bool Sidebar_Counterpart_Needed(TechnoTypeClass const * type, HouseClass const * house)
+static bool Is_Structure_Prerequisite(TechnoTypeClass const * type)
 {
-	if (type == NULL || house == NULL || type->Fetch_RTTI() != RTTI_BUILDINGTYPE) {
+	if (type->Fetch_RTTI() != RTTI_BUILDINGTYPE) {
 		return(false);
 	}
 	int const id = type->Fetch_Heap_ID();
-	if (house->ABQuantity.Value(id) > 0) {
-		return(false);
-	}
 	auto names = [id](TechnoTypeClass const * other) {
 		return(other != NULL && other->Level != -1 && !other->IsUnbuildable && In_List(other->Prerequisite, id));
 	};
@@ -230,6 +228,16 @@ bool Sidebar_Counterpart_Needed(TechnoTypeClass const * type, HouseClass const *
 		if (names(AircraftTypes[i])) return(true);
 	}
 	return(false);
+}
+
+
+bool Sidebar_Counterpart_May_Hide(TechnoTypeClass const * type)
+{
+	if (type == NULL) {
+		return(false);
+	}
+	bool const is_factory = type->Fetch_RTTI() == RTTI_BUILDINGTYPE && ((BuildingTypeClass const *)type)->ToBuild != RTTI_NONE;
+	return(BuildOrder::May_Hide(GameModes::Active().DualFaction, is_factory, Is_Structure_Prerequisite(type)));
 }
 
 

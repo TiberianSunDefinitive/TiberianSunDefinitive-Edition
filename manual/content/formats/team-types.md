@@ -22,6 +22,8 @@ source_files:
 
 OpenTS loads `AI.INI`, then `AIFS.INI` when Firestorm is enabled, then the map-local definitions.
 
+A [change team](/mapping/missions/tmission-teamchange/) line names a team by its place in that combined list, so a team added to `AI.INI` or `AIFS.INI` would shift every map team after it. List the added IDs in a `[TeamTypesAfterMap]` section of the same file as well, one `<TeamType ID>=yes` line each. Those teams are then read after the map's own, and one the map also defines keeps the map's version.
+
 ```ini title="AI.INI, AIFS.INI, or map file"
 [TeamTypes]
 0=MyAttackTeam ; example TeamType

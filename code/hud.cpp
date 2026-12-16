@@ -19,6 +19,7 @@
 #include "_bench.h"
 #include "_convert.h"
 #include "accessoptions.h"
+#include "barfit.h"
 #include "clockface.h"
 #include "lunar.h"
 #include "weatherword.h"
@@ -67,9 +68,11 @@
 #include "house.h"
 #include "vidscale.h"
 #include "logocolor.h"
+#include "hudcardname.h"
 #include "hudhead.h"
 #include "hudicons.h"
 #include "hudskin.h"
+#include "hudsuperpack.h"
 #include "shellskin.h"
 #include "netlatency.h"
 #include "wallcost.h"
@@ -111,6 +114,7 @@
 #include "shellmissions.h"
 #include "sidebar.h"
 #include "spawner.h"
+#include "startdelivery.h"
 #include "speechcaptions.h"
 #include "stimer.h"
 #include "super.h"
@@ -118,6 +122,13 @@
 #include "unit.h"
 #include "unittype.h"
 #include "taunt.h"
+#include "tauntline.h"
+#include "teamfunds.h"
+#include "radialmenu.h"
+#include "hudicon.h"
+#include "quickreply.h"
+#include "overlayhost.h"
+#include "win.h"
 #include "suprtype.h"
 #include "surface.h"
 #include "tab.h"
@@ -129,6 +140,7 @@
 #include "voc.h"
 #include "vox.h"
 #include "vqa.h"
+#include "vqoption.h"
 #include "weapon.h"
 
 #include "bench.hh"
@@ -346,6 +358,7 @@ int const _TabGlyph[HUD_TABS] = {GLYPH_TAB_STRUCTURES, GLYPH_TAB_DEFENCES, GLYPH
 /// </summary>
 void Tx_Dim(void);
 void Emit_Hud_Popup_Plate(int x, int y, int width, int height);
+void Emit_Hud_Popup_Disc(float cx, float cy, float radius, float hole, bool half);
 
 
 class HudOverlayClass : public GadgetClass
@@ -358,7 +371,15 @@ class HudOverlayClass : public GadgetClass
 			IsListed(false),
 			IsDimming(false),
 			IsFirst(false),
-			UsePopupPlate(false)
+			UsePopupPlate(false),
+			IsKeyed(false),
+			PlateX(0.0f),
+			PlateY(0.0f),
+			PlateRadius(0.0f),
+			PlateHole(0.0f),
+			PlateHalf(false),
+			EdgeCount(0),
+			EdgeColor(0)
 		{
 			IsDisabled = (flags == 0);
 		}
@@ -374,14 +395,23 @@ class HudOverlayClass : public GadgetClass
 				if (IsDimming) {
 					Tx_Dim();
 				}
-				bool const keyed = UsePopupPlate && AccessOptions.HudPopupBackground < 100;
-				if (keyed) {
+				bool const plate = UsePopupPlate && AccessOptions.HudPopupBackground < 100;
+				bool const keyed = plate || PlateRadius > 0.0f || IsKeyed;
+				if (plate && PlateRadius > 0.0f) {
+					Emit_Hud_Popup_Disc(X + PlateX, Y + PlateY, PlateRadius, PlateHole, PlateHalf);
+				} else if (plate) {
 					Emit_Hud_Popup_Plate(X, Y, Width, Height);
 				}
 				CompositeSurface->Blit_From(Rect(X, Y, Width, Height), *Image, Rect(0, 0, Width, Height), keyed);
+				for (int edge = 0; edge < EdgeCount; edge++) {
+					CompositeSurface->Fill_Rect(Edges[edge], EdgeColor);
+				}
 			}
 			return(GadgetClass::Draw_Me(forced));
 		}
+
+		// Does it take mouse presses (a panel), rather than only show a picture (a readout)?
+		bool Takes_Clicks(void) const {return(!IsDisabled && Flags != 0);}
 
 		DSurface * Image;
 		bool IsArmed;
@@ -389,6 +419,16 @@ class HudOverlayClass : public GadgetClass
 		bool IsDimming;				// Is the battlefield dimmed behind the picture?
 		bool IsFirst;				// Does it go ahead of the tactical map in the button list, so that it gets the clicks?
 		bool UsePopupPlate;			// Draw semi-transparent backdrop behind foreground elements when HudPopupBackground < 100.
+		bool IsKeyed;				// Always blitted keyed, so that the picture's gaps show the battlefield.
+		float PlateX;				// With PlateRadius above 0 the plate is a disc of that radius centred here (relative to X, Y),
+		float PlateY;				// and the picture is always blitted keyed.
+		float PlateRadius;
+		float PlateHole;			// The disc's open middle, 0 for none.
+		bool PlateHalf;				// Only the half above the centre.
+		static int const EDGE_MAX = 5;
+		Rect Edges[EDGE_MAX];		// Solid bars drawn after the picture, on the screen: the arch's outline along the command bar.
+		int EdgeCount;
+		int EdgeColor;
 };
 
 
@@ -461,6 +501,7 @@ int _LastGather = -1000;
 enum HudBarType {
 	BAR_OPTIONS,
 	BAR_DIPLOMACY,
+	BAR_GIVE,
 	BAR_CHAT,
 	BAR_TAUNT,
 	BAR_SELECTION,
@@ -491,6 +532,7 @@ struct HudBarStruct
 HudBarStruct const _BarDefs[BAR_COUNT] = {
 	{"Options", "Options", GLYPH_GEAR},
 	{"Diplomacy", "ToggleAlliance", GLYPH_FLAGS},
+	{"Give credits", "GiveCredits", -1},			// Drawn from the arch's icons (Paint_Bar_Button).
 	{"Chat", "ChatLog", GLYPH_CHAT},
 	{"Taunts", "TauntMenu", GLYPH_TAUNT},
 	{"", NULL, -1},
@@ -513,7 +555,6 @@ char const * const _ModeCommands[HUD_MODES_DEFINED] = {"ToggleRepair", "ToggleSe
 class HudOverlayClass;
 int _BarHeight = 0;
 int _BarWidth = 0;
-bool _BarHasLabels = true;
 ShellCanvasClass * _BarCanvas = nullptr;
 HudPieceStruct _BarPieces[BAR_COUNT];
 CommandClass const * _BarCommands[BAR_COUNT];
@@ -531,7 +572,11 @@ int _TipMinus = 0;
 int _SelFrame = -1000;
 bool _SelIsScrolling = false;		// The selection's name is too long even at its smallest, and scrolls.
 bool _BarHasOrders = false;			// Were the order mode buttons laid out (Definitive rules)?
-bool _TauntIsOn = false;
+bool Wheel_Taunt_Is_Open(void);			// The arch is open on the Taunts or the Chat button, which is then lit.
+bool Wheel_Chat_Is_Open(void);
+bool Wheel_Give_Is_Open(void);
+bool Give_Available(void);
+bool Quick_Chat_Available(void);
 float const HUD_POWER_CAUTION = 0.9f;		// Drain at or above this share of the output turns the power box to caution.
 
 /*
@@ -658,11 +703,12 @@ bool Mode_Chip(int mode, char * key, bool & applies)
 int _SuperPressed = -1;
 
 /*
-**	The superweapon cards: a strip of small cards above the command bar, one for each
-**	superweapon the local player owns, numbered in the order they were gained.
+**	The superweapon cards: a block of cards at the centre of the battlefield's left edge, one
+**	for each superweapon the local player owns, in the order they were gained (hudsuperpack.h).
 */
-int const HUD_SUPER_MAX = 8;
+int const HUD_SUPER_MAX = HudSuperPack::MAX;
 int const HUD_SUPER_HIT = 1000;		// Added to PIECE_COUNT to name a card as the thing the mouse is over.
+int const HUD_SUPER_TARGET = HUD_SUPER_MAX;		// Super_Hit's answer for the reveal button.
 
 enum {
 	HSUP_CHARGING,
@@ -707,11 +753,16 @@ struct HudSuperStruct
 
 HudSuperStruct _Supers[HUD_SUPER_MAX];
 Rect _SuperRects[HUD_SUPER_MAX];
+int _SuperDemo = 0;									// The capture demo shows this many weapons that the house does not own.
 int _SuperCount = 0;
 std::vector<int> _SuperOrder;						// Superweapon ids in the order the player gained them.
 std::unordered_map<int, unsigned> _SuperReadyAt;	// When each last became ready, for the flash.
 std::unordered_map<int, bool> _SuperWasReady;		// Has the ready flash already run for this charge?
 std::unordered_map<int, int> _SuperLevel;			// Level last shown per weapon, for the level notice.
+HudSuperPack::Place _SuperPlaces[HUD_SUPER_MAX];	// Shown or hidden, grid slot and key number of each card.
+std::unordered_map<int, HudSuperPack::Slide> _SuperSlides;	// Each weapon's card motion.
+bool _SuperOpen = false;							// Are the hidden cards revealed?
+Rect _SuperTarget;									// The reveal button on the screen; empty when not drawn.
 unsigned long long _SuperKey = 0;
 DSurface * _SuperImage = nullptr;
 
@@ -1433,6 +1484,79 @@ void Emit_Hud_Popup_Plate(int x, int y, int width, int height)
 		float const vy1 = (zy - (float)TacticalRect.Y) + (float)(inside.Y + inside.Height - full.Y) * sy;
 		GpuPost_Add_Overlay_Rect(vx0, vy0, vx1, vy1,
 			rgb.Get_Red() / 255.0f, rgb.Get_Green() / 255.0f, rgb.Get_Blue() / 255.0f, (float)opacity / 100.0f);
+	}
+}
+
+
+/// <summary>
+/// The round form of Emit_Hud_Popup_Plate, for the wheels: a disc, a ring (hole above 0) or the upper half of one, of
+/// the popup plate colour and opacity; on the CPU one row of the chord at a time, on the GPU a strip of quads mapped
+/// like the rectangle.
+/// </summary>
+void Emit_Hud_Popup_Disc(float cx, float cy, float radius, float hole, bool half)
+{
+	int const opacity = std::clamp(AccessOptions.HudPopupBackground, 0, 100);
+	if (opacity <= 0 || CompositeSurface == NULL || radius <= 0.0f) {
+		return;
+	}
+	unsigned const panel = (Hud_Skin() != nullptr) ? Hud_Skin()->PopupFill : SHELL_PANEL;
+	RGBClass const rgb((unsigned char)((panel >> 16) & 0xFFu), (unsigned char)((panel >> 8) & 0xFFu), (unsigned char)(panel & 0xFFu));
+	if (!GpuSprite_Skip_Cpu) {
+		Rect const clip = CompositeSurface->Get_Rect();
+		int const top = (int)floorf(cy - radius);
+		int const bottom = (int)ceilf(half ? cy : cy + radius);
+		auto span = [&](float from, float to, int y) {
+			int const x0 = (int)floorf(from + 0.5f);
+			int const x1 = (int)floorf(to + 0.5f);
+			Rect const row = Intersect(Rect(x0, y, x1 - x0, 1), clip);
+			if (row.Is_Valid()) {
+				CompositeSurface->Fill_Rect_Trans(row, rgb, (unsigned)opacity);
+			}
+		};
+		for (int y = top; y < bottom; y++) {
+			float const dy = (y + 0.5f) - cy;
+			float const room = radius * radius - dy * dy;
+			if (room <= 0.0f) {
+				continue;
+			}
+			float const reach = sqrtf(room);
+			float const open = hole * hole - dy * dy;
+			if (open > 0.0f) {
+				float const gap = sqrtf(open);
+				span(cx - reach, cx - gap, y);
+				span(cx + gap, cx + reach, y);
+			} else {
+				span(cx - reach, cx + reach, y);
+			}
+		}
+		return;
+	}
+	Rect const & full = Tactical_Screen_Rect();
+	float zx = 0.0f, zy = 0.0f, zw = 0.0f, zh = 0.0f;
+	Camera_Zoom_Shown(zx, zy, zw, zh);
+	float const sx = (full.Width > 0 && zw > 0.0f) ? (zw / (float)full.Width) : 1.0f;
+	float const sy = (full.Height > 0 && zh > 0.0f) ? (zh / (float)full.Height) : 1.0f;
+	auto view_x = [&](float x) {return((zx - (float)TacticalRect.X) + (x - full.X) * sx);};
+	auto view_y = [&](float y) {return((zy - (float)TacticalRect.Y) + (y - full.Y) * sy);};
+	float const r = rgb.Get_Red() / 255.0f;
+	float const g = rgb.Get_Green() / 255.0f;
+	float const b = rgb.Get_Blue() / 255.0f;
+	float const a = (float)opacity / 100.0f;
+	int const segments = half ? 24 : 48;
+	float const first = half ? -90.0f : 0.0f;
+	float const step = 7.5f;
+	float px, py, qx, qy;
+	RadialMenu::Point_At(cx, cy, radius, first, px, py);
+	RadialMenu::Point_At(cx, cy, hole, first, qx, qy);
+	for (int segment = 1; segment <= segments; segment++) {
+		float nx, ny, mx, my;
+		RadialMenu::Point_At(cx, cy, radius, first + segment * step, nx, ny);
+		RadialMenu::Point_At(cx, cy, hole, first + segment * step, mx, my);
+		GpuPost_Add_Overlay_Quad(view_x(qx), view_y(qy), view_x(px), view_y(py), view_x(nx), view_y(ny), view_x(mx), view_y(my), r, g, b, a);
+		px = nx;
+		py = ny;
+		qx = mx;
+		qy = my;
 	}
 }
 
@@ -2419,10 +2543,21 @@ void End_Piece(HudPieceStruct & piece)
 
 
 /// <summary>
-/// The sidebar head of a spectator: the eye and OBS in grey, and while a house is watched, its
-/// name in its colour under a smaller OBS.
+/// The last word of a computer's name, for the places too narrow for a commander's title: titles repeat from one
+/// commander to the next. The whole name when it has one word or the last is shorter than three letters.
 /// </summary>
-void Paint_Brand_Spectator(HudPieceStruct & piece, char const * name, unsigned colour, HouseClass const * watched)
+char const * Commander_Surname(char const * name)
+{
+	char const * const last = strrchr(name, ' ');
+	return((last != nullptr && strlen(last + 1) >= 3) ? last + 1 : name);
+}
+
+
+/// <summary>
+/// The sidebar head of a spectator: the eye and OBS in grey, and while a house is watched, its
+/// name in its colour under a smaller OBS; a computer's head also says so, with how it plays.
+/// </summary>
+void Paint_Brand_Spectator(HudPieceStruct & piece, char const * name, char const * play, unsigned colour, HouseClass const * watched)
 {
 	Begin_Piece(piece, SHELL_PANEL);
 	uint32_t const tint = Logo_Tint(watched);
@@ -2435,12 +2570,27 @@ void Paint_Brand_Spectator(HudPieceStruct & piece, char const * name, unsigned c
 		float const sz = Fit_Size(*_Canvas, label, SHELL_FONT_DISPLAY, 26.0f, 16.0f, piece.W - 58.0f, 0.10f);
 		_Canvas->Text(piece.X + 56.0f, piece.Y + 28.0f - sz * 0.74f, label, SHELL_FONT_DISPLAY, sz, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.10f);
 	} else {
-		_Canvas->Text(piece.X + 56.0f, piece.Y + 4.0f, "OBS", SHELL_FONT_MONO, 16.0f, HUD_OBSERVER_GREY_TEXT, SHELL_ALIGN_LEFT, 0.14f);
-		_Canvas->Fill(piece.X + 56.0f, piece.Y + 33.0f, 12.0f, 12.0f, colour);
+		bool const computer = *play != '\0';
+		float const namey = computer ? 16.0f : 28.0f;
+		if (computer) {
+			char const * label = "OBS " SHELL_DOT " COMPUTER";
+			float const room = piece.W - 56.0f;
+			float const labelsize = Fit_Size(*_Canvas, label, SHELL_FONT_MONO, 16.0f, 11.0f, room);
+			_Canvas->Text(piece.X + 56.0f, piece.Y, label, SHELL_FONT_MONO, labelsize, HUD_OBSERVER_GREY_TEXT);
+			float const playsize = Fit_Size(*_Canvas, play, SHELL_FONT_BODY, 14.0f, 9.0f, room);
+			std::string const line = Ellipsis(*_Canvas, play, SHELL_FONT_BODY, playsize, room);
+			_Canvas->Text(piece.X + 56.0f, piece.Y + 39.0f, line.c_str(), SHELL_FONT_BODY, playsize, HUD_OBSERVER_GREY_TEXT);
+		} else {
+			_Canvas->Text(piece.X + 56.0f, piece.Y + 4.0f, "OBS", SHELL_FONT_MONO, 16.0f, HUD_OBSERVER_GREY_TEXT, SHELL_ALIGN_LEFT, 0.14f);
+		}
+		_Canvas->Fill(piece.X + 56.0f, piece.Y + namey + 5.0f, 12.0f, 12.0f, colour);
 		float const room = piece.W - 76.0f;
-		float size = Fit_Size(*_Canvas, name, SHELL_FONT_DISPLAY, 22.0f, 14.0f, room);
+		if (computer && _Canvas->Measure(name, SHELL_FONT_DISPLAY, 14.0f) > room) {
+			name = Commander_Surname(name);
+		}
+		float size = Fit_Size(*_Canvas, name, SHELL_FONT_DISPLAY, 22.0f, computer ? 12.0f : 14.0f, room);
 		std::string shown = Ellipsis(*_Canvas, name, SHELL_FONT_DISPLAY, size, room);
-		_Canvas->Text(piece.X + 74.0f, piece.Y + 28.0f + (22.0f - size) * 0.5f, shown.c_str(), SHELL_FONT_DISPLAY, size, colour);
+		_Canvas->Text(piece.X + 74.0f, piece.Y + namey + (22.0f - size) * 0.5f, shown.c_str(), SHELL_FONT_DISPLAY, size, colour);
 	}
 	End_Piece(piece);
 }
@@ -2841,7 +2991,7 @@ void Paint_Radar_Head(HudPieceStruct & piece, bool online, bool lowpower)
 /// that a bright scan line opens or closes. Presentation only: the phase comes from the render
 /// clock and the noise from a local generator, never the simulation's random numbers.
 /// </summary>
-void Draw_Transmission_Ground(ShellCanvasClass & canvas, float x, float y, float fw, float fh, float, float elapsed_s, unsigned grid_col);
+void Draw_Transmission_Ground(ShellCanvasClass & canvas, float x, float y, float fw, float fh, float, float elapsed_s, unsigned grid_col, bool clip_to_brackets = false);
 
 
 /// <summary>
@@ -3059,27 +3209,17 @@ void Paint_Radar_Offline(HudPieceStruct & piece, unsigned phase, unsigned now, R
 	}
 	if (look == RadarFx::LOOK_OFFLINE) {
 		/*
-		**	No radar: one face for both sides, the transmission window's end screen with the house's emblem, and the
-		**	cause as a small caption (queue/w2/hudrefresh-2530.md H3, -r4.md H9). The grid and corner ticks take the
-		**	emblem's colour (-r5.md H10).
+		**	No radar: one face for both sides, the transmission window's end screen with the house's emblem and no
+		**	caption for any cause (port-6102). The grid is clipped to the rectangle the corner brackets span; the brackets
+		**	and the emblem take the emblem's colour (-r5.md H10).
 		*/
 		_Canvas->Set_Transform(1.0f, 0.0f, 0.0f);
-		Draw_Transmission_Ground(*_Canvas, (float)left, (float)top, (float)(right - left), (float)(bottom - top), 1.0f, (float)now * 0.001f, grid_col);
+		Draw_Transmission_Ground(*_Canvas, (float)left, (float)top, (float)(right - left), (float)(bottom - top), 1.0f, (float)now * 0.001f, grid_col, true);
 		_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
-		float const cx = piece.X + piece.W / 2.0f;
-		char const * reason = RadarFx::Cause_Text(cause);
-		char const * shown = (reason != nullptr && reason[0] != '\0') ? reason : "NO SIGNAL";
-		// LOW POWER in the lighter red of its tile (queue/w2/hudrefresh-2530-r3.md H7): about 5:1 on the caption's black
-		// in both schemes and both colour modes, where the palette's red base gave 3.6:1. Not a key: the skin keeps it.
-		unsigned const ink = (cause == RadarFx::CAUSE_LOW_POWER) ? HudSkin::LOW_POWER_FILL : ((cause == RadarFx::CAUSE_JAMMED) ? SHELL_SOFT : SHELL_MUTED);
-		float const size = 18.0f;
-		float const capw = _Canvas->Measure(shown, SHELL_FONT_MONO, size, 0.10f) + 24.0f;
+		(void)cause;
 
-		// The emblem: steady, over the grid and under the caption.
+		// The emblem: steady, over the grid, centred.
 		Draw_Radar_Emblem(piece, house, capy, grid_col);
-
-		_Canvas->Fill(cx - capw * 0.5f, capy, capw, caph, SHELL_BLACK);
-		_Canvas->Text(cx, capy + 5.0f, shown, SHELL_FONT_MONO, size, ink, SHELL_ALIGN_CENTER, 0.10f);
 	}
 	End_Piece(piece);
 }
@@ -3141,7 +3281,7 @@ void Paint_Tab(HudPieceStruct & piece, int tab, bool active, bool flash, bool re
 }
 
 
-void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, unsigned marquee, int pulse)
+void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, int pulse)
 {
 	if (card.State == CARD_EMPTY) {
 		Begin_Piece(piece, SHELL_PANEL);
@@ -3238,40 +3378,38 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 
 	/*
 	**	The name is shown when the player has sidebar text turned on (the game's own
-	**	option). It is never cut short: it is shrunk to fit, and beyond that it scrolls.
+	**	option), in capitals and right-aligned. It stands on one line, or on two when it is
+	**	too wide; it never scrolls.
 	*/
 	unsigned ink = off ? SHELL_MUTED : SHELL_WHITE;
 	float inner = piece.W - 16.0f;
-	float size = Fit_Size(*_Canvas, card.Name, SHELL_FONT_BODY_BOLD, 20.0f, 16.0f, inner);
-	float width = _Canvas->Measure(card.Name, SHELL_FONT_BODY_BOLD, size);
-	if (!Map.IsCameoText) {
-		// No captions: the name is in the tooltip.
-	} else if (width <= inner) {
-		_Canvas->Text(piece.X + piece.W / 2.0f, texttop + (22.0f - size) * 0.5f, card.Name, SHELL_FONT_BODY_BOLD, size, ink, SHELL_ALIGN_CENTER);
-	} else {
-		float rate = hover ? 6.0f : 3.0f;
-		float shift = Marquee_Shift(marquee * rate, width - inner, 20.0f * rate);
-		_Canvas->Set_Clip(piece.X + 8.0f, texttop, inner, 24.0f);
-		_Canvas->Text(piece.X + 8.0f - shift, texttop + (22.0f - size) * 0.5f, card.Name, SHELL_FONT_BODY_BOLD, size, ink);
-		_Canvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
-	}
+	if (Map.IsCameoText) {
+		ShellCanvasClass & canvas = *_Canvas;
+		HudCardName::Layout name = HudCardName::Lay_Out(card.Name, inner, [&canvas](char const * text, float size) {
+			return(canvas.Measure(text, SHELL_FONT_BODY_BOLD, size));
+		});
+		float const right = piece.X + piece.W - 8.0f;
+		canvas.Set_Clip(piece.X + 8.0f, texttop - 2.0f, inner, 28.0f);
+		if (name.Second.empty()) {
+			canvas.Text(right, texttop + (22.0f - name.Size) * 0.5f, name.First.c_str(), SHELL_FONT_BODY_BOLD, name.Size, ink, SHELL_ALIGN_RIGHT);
+		} else {
+			float const pitch = name.Size * 0.9f;
+			canvas.Text(right, texttop - 2.0f, name.First.c_str(), SHELL_FONT_BODY_BOLD, name.Size, ink, SHELL_ALIGN_RIGHT);
+			canvas.Text(right, texttop - 2.0f + pitch, name.Second.c_str(), SHELL_FONT_BODY_BOLD, name.Size, ink, SHELL_ALIGN_RIGHT);
+		}
+		canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	}	// Without captions the name is in the tooltip.
 
 	/*
-	**	Cost on the cameo's lower left, the number queued on its lower right, each on
-	**	its own dark plate so that it reads over any art. The type size follows the
-	**	cameo's width (24 at 128 units), so both plates always fit side by side.
+	**	The number queued on the cameo's lower right, on a dark plate so that it reads over
+	**	any art. The type size follows the cameo's width (24 at 128 units). The price is not
+	**	on the card: it is in the tooltip.
 	*/
 	char text[32];
 	float const chipfont = std::clamp(cameow / 128.0f * 24.0f, 14.0f, 24.0f);
 	float const chippad = chipfont / 3.0f;
 	float const chiph = chipfont * 1.42f;
 	float chiptop = cameobottom - chiph;
-	if (card.Type != RTTI_SPECIAL) {
-		sprintf(text, "%d", card.Cost);
-		float chipw = _Canvas->Measure(text, SHELL_FONT_MONO, chipfont) + chippad * 2.0f;
-		_Canvas->Fill(cameoleft, chiptop, chipw, chiph, SHELL_BLACK);
-		_Canvas->Text(cameoleft + chippad, chiptop + chipfont / 12.0f, text, SHELL_FONT_MONO, chipfont, off ? SHELL_MUTED : accenttext);
-	}
 	if (card.Count > 0) {
 		sprintf(text, "x%d", card.Count);
 		float chipw = _Canvas->Measure(text, SHELL_FONT_MONO, chipfont) + chippad * 2.0f;
@@ -3280,13 +3418,11 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 	}
 
 	/*
-	**	The state, spelled out and large in the middle of the cameo: the percentage while
-	**	building or charging, HOLD beside a pause mark, READY pulsing. Lesser states (LOCK,
+	**	The state, spelled out and large in the middle of the cameo: HOLD beside a pause mark, READY pulsing. Lesser states (LOCK,
 	**	BUSY, a special's own wording) keep the small badge in the corner.
 	*/
 	float midx = piece.X + piece.W / 2.0f;
 	float midy = cameotop + cameoh / 2.0f;
-	bool wordy = (card.State == CARD_CHARGING && strchr(card.Badge, '%') == NULL);
 	if (card.State == CARD_READY) {
 		unsigned plate = (pulse >= 3) ? SHELL_WHITE : accent;
 		float size = Fit_Size(*_Canvas, "READY", SHELL_FONT_DISPLAY, std::min(34.0f, cameoh * 0.36f), 12.0f, piece.W - 36.0f, 0.08f);
@@ -3294,32 +3430,19 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 		float plateh = size * 1.3f + 14.0f;
 		_Canvas->Fill(midx - platew / 2.0f, midy - plateh / 2.0f, platew, plateh, plate);
 		_Canvas->Text(midx, midy - size * 0.66f, "READY", SHELL_FONT_DISPLAY, size, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.08f);
-	} else if (progress && !wordy) {
-		char big[16];
-		if (card.State == CARD_HOLD) {
-			strcpy(big, "HOLD");
-		} else {
-			sprintf(big, "%d%%", percent);
-		}
-		bool hold = (card.State == CARD_HOLD);
+	} else if (card.State == CARD_HOLD) {
+		// HOLD beside a pause mark. There is no percentage plate while building: the curtain, line and foot bar show it.
 		float bigmax = std::min(40.0f, cameoh * 0.42f);
-		float size = hold ? Fit_Size(*_Canvas, big, SHELL_FONT_DISPLAY, bigmax, 12.0f, piece.W - 70.0f) : Fit_Number(*_Canvas, "100%", SHELL_FONT_DISPLAY, bigmax, 12.0f, piece.W - 40.0f);
-		float textw = hold ? _Canvas->Measure(big, SHELL_FONT_DISPLAY, size) : Number_Width(*_Canvas, "100%", SHELL_FONT_DISPLAY, size);
-		float mark = (card.State == CARD_HOLD) ? 30.0f : 0.0f;
+		float size = Fit_Size(*_Canvas, "HOLD", SHELL_FONT_DISPLAY, bigmax, 12.0f, piece.W - 70.0f);
+		float textw = _Canvas->Measure("HOLD", SHELL_FONT_DISPLAY, size);
+		float mark = 30.0f;
 		float platew = textw + mark + 24.0f;
 		float plateh = size * 1.3f + 12.0f;
 		float left = midx - platew / 2.0f;
 		_Canvas->Fill(left, midy - plateh / 2.0f, platew, plateh, SHELL_BLACK, 215);
-		if (card.State == CARD_HOLD) {
-			_Canvas->Fill(left + 12.0f, midy - size * 0.45f, 7.0f, size * 0.9f, SHELL_WHITE);
-			_Canvas->Fill(left + 25.0f, midy - size * 0.45f, 7.0f, size * 0.9f, SHELL_WHITE);
-		}
-		if (hold) {
-			_Canvas->Text(left + 12.0f + mark, midy - size * 0.66f, big, SHELL_FONT_DISPLAY, size, SHELL_WHITE);
-		} else {
-			// Right-aligned inside a plate that never changes size, so the % sign stays put.
-			Number(*_Canvas, left + 12.0f + textw, midy - size * 0.66f, big, SHELL_FONT_DISPLAY, size, accenttext, SHELL_ALIGN_RIGHT);
-		}
+		_Canvas->Fill(left + 12.0f, midy - size * 0.45f, 7.0f, size * 0.9f, SHELL_WHITE);
+		_Canvas->Fill(left + 25.0f, midy - size * 0.45f, 7.0f, size * 0.9f, SHELL_WHITE);
+		_Canvas->Text(left + 12.0f + mark, midy - size * 0.66f, "HOLD", SHELL_FONT_DISPLAY, size, SHELL_WHITE);
 	} else if (card.Badge[0] != '\0') {
 		unsigned badgeink = (card.State == CARD_CHARGING) ? accenttext : SHELL_MUTED;
 		float badgesize = Fit_Size(*_Canvas, card.Badge, SHELL_FONT_MONO, chipfont, 16.0f, piece.W - 24.0f, 0.06f);
@@ -3681,6 +3804,7 @@ void Paint_Pager(HudPieceStruct & piece, int page, int pages, int hoverpart)
 struct HudWatchRowStruct
 {
 	char Name[48];
+	char Play[48];			// A computer's level and style (Computer_Play); empty for a human.
 	unsigned Colour;
 	bool IsNod;
 	bool IsDefeated;
@@ -3740,7 +3864,8 @@ float House_List_Pitch(HudPieceStruct const & piece, int count)
 
 /// <summary>
 /// The list a spectator watching no house sees where the build controls would be: one row per
-/// house in its colour, the one under the pointer framed in white.
+/// house in its colour, the one under the pointer framed in white. A computer's row says so
+/// under its name, with its level and style.
 /// </summary>
 void Paint_House_List(HudPieceStruct & piece, HudWatchRowStruct const * rows, int count, int hover)
 {
@@ -3760,7 +3885,14 @@ void Paint_House_List(HudPieceStruct & piece, HudWatchRowStruct const * rows, in
 		float const room = piece.W - 28.0f - sidew - 24.0f;
 		float size = Fit_Size(*_Canvas, row.Name, SHELL_FONT_DISPLAY, std::min(28.0f, rowh * 0.44f), 16.0f, room);
 		std::string shown = Ellipsis(*_Canvas, row.Name, SHELL_FONT_DISPLAY, size, room);
-		_Canvas->Text(x + 28.0f, y + (rowh - size * 1.2f) * 0.5f, shown.c_str(), SHELL_FONT_DISPLAY, size, row.IsDefeated ? SHELL_MUTED : SHELL_WHITE);
+		float nameh = size * 1.2f;
+		if (row.Play[0] != '\0') {
+			std::string const play = std::string("COMPUTER " SHELL_DOT " ") + row.Play;
+			float const playsize = Fit_Size(*_Canvas, play.c_str(), SHELL_FONT_MONO, std::min(16.0f, rowh * 0.25f), 11.0f, room);
+			nameh += playsize * 1.2f + 3.0f;
+			_Canvas->Text(x + 28.0f, y + (rowh + nameh) * 0.5f - playsize * 1.2f, play.c_str(), SHELL_FONT_MONO, playsize, row.IsDefeated ? SHELL_MUTED : SHELL_SOFT);
+		}
+		_Canvas->Text(x + 28.0f, y + (rowh - nameh) * 0.5f, shown.c_str(), SHELL_FONT_DISPLAY, size, row.IsDefeated ? SHELL_MUTED : SHELL_WHITE);
 		_Canvas->Text(x + piece.W - 16.0f, y + (rowh - 22.0f) * 0.5f, side, SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 		_Canvas->Frame(x, y, piece.W, rowh, 2.0f, (hover == index) ? SHELL_WHITE : SHELL_RULE);
 	}
@@ -3794,7 +3926,7 @@ void Paint_House_Bar(HudPieceStruct & piece, HudWatchRowStruct const * rows, int
 		float const x = House_Bar_X(piece, layout, index);
 		float const y = House_Bar_Y(piece, layout, index);
 		char abbrev[4] = {};
-		strncpy(abbrev, row.Name, 3);
+		strncpy(abbrev, row.Play[0] != '\0' ? Commander_Surname(row.Name) : row.Name, 3);
 		if (row.IsCurrent) {
 			_Canvas->Fill(x, y, cellw, cellh, row.Colour);
 		} else {
@@ -3807,6 +3939,22 @@ void Paint_House_Bar(HudPieceStruct & piece, HudWatchRowStruct const * rows, int
 		_Canvas->Frame(x, y, cellw, cellh, 2.0f, (row.IsCurrent || hover == index + 1) ? SHELL_WHITE : HUD_SHEET_FRAME);
 	}
 	End_Piece(piece);
+}
+
+
+/// <summary>
+/// A computer's level and the style it plays in match setup's words, for a spectator's sidebar.
+/// Empty for a human and for the horde, which no commander leads.
+/// </summary>
+std::string Computer_Play(HouseClass const * house)
+{
+	if (house->IsHuman || Horde::Is_Horde(house)) {
+		return(std::string());
+	}
+	char text[48];
+	snprintf(text, sizeof(text), "%s " SHELL_DOT " %s", Computer_Level_Name(Computer_Level(house->Difficulty)), AIPersonality::Of(house).Name);
+	Upper(text);
+	return(text);
 }
 
 
@@ -3824,6 +3972,7 @@ int Watch_Rows(HudWatchRowStruct * rows, HouseClass ** houses = nullptr)
 		memset(&row, 0, sizeof(row));
 		strncpy(row.Name, (char const *)list[index]->IniName, sizeof(row.Name) - 1);
 		Upper(row.Name);
+		snprintf(row.Play, sizeof(row.Play), "%s", Computer_Play(list[index]).c_str());
 		row.Colour = House_Accent(list[index]);
 		row.IsNod = House_Is_Nod(list[index]);
 		row.IsDefeated = list[index]->IsDefeated;
@@ -3844,6 +3993,7 @@ unsigned long long Watch_Rows_Key(HudWatchRowStruct const * rows, int count)
 	unsigned long long key = 1469598103934665603ULL;
 	for (int index = 0; index < count; index++) {
 		key = Hash_Text(key, rows[index].Name);
+		key = Hash_Text(key, rows[index].Play);
 		key = Hash_Add(key, rows[index].Colour);
 		key = Hash_Add(key, (rows[index].IsNod ? 1u : 0u) | (rows[index].IsDefeated ? 2u : 0u) | (rows[index].IsCurrent ? 4u : 0u));
 	}
@@ -4227,7 +4377,9 @@ bool Bar_Is_On(int index)
 {
 	switch (index) {
 		case BAR_BEACON:	return(Beacon_Is_Placing());
-		case BAR_TAUNT:		return(_TauntIsOn);
+		case BAR_TAUNT:		return(Wheel_Taunt_Is_Open());
+		case BAR_CHAT:		return(Wheel_Chat_Is_Open());
+		case BAR_GIVE:		return(Wheel_Give_Is_Open());
 		case BAR_ATTACKMOVE:	return(Order_Attack_Move());
 		case BAR_REVERSE:		return(Order_Reverse_Move());
 		case BAR_GUARD:
@@ -4293,6 +4445,8 @@ bool Bar_Is_Enabled(int index)
 			return(selected && Session.Type != GAME_NORMAL);
 		case BAR_TAUNT:
 			return(Taunt_Available());
+		case BAR_GIVE:
+			return(Give_Available());
 		case BAR_GUARD:
 		case BAR_STOP:
 		case BAR_SCATTER:
@@ -4367,45 +4521,27 @@ void Bar_Layout(void)
 	}
 
 	/*
-	**	Functional groups separated by 24 u (with a 2 u SHELL_RULE2 rule centred in the gap):
-	**	System & comm | Selection + SelectType | Commands | Move modes | Segmented Stances | Toggles | flex void | Right-anchored Teams.
+	**	Functional groups, each drawn as a tab standing on the bottom edge, 40 u apart with no rules between:
+	**	Options | System & comm | Selection + SelectType | Commands | Move modes | Segmented Stances | Toggles | flex void | Right-anchored Teams.
 	*/
 	float const top = 12.0f;
 	float const high = 72.0f;
 	float const selw = 420.0f;
-	float const groupgap = 24.0f;
+	float const groupgap = BarFit::GroupGap;
 	float const btngap = 8.0f;
 	float const designw = floorf(_BarWidth / _Scale);
+	float const designh = floorf(_BarHeight / _Scale);
 	float widths[BAR_COUNT];
 	_BarHasOrders = Order_Modes_Available();
-	for (int pass = 0; pass < 2; pass++) {
-		_BarHasLabels = (pass == 0);
-		for (int index = 0; index < BAR_COUNT; index++) {
-			if (index == BAR_SELECTION) {
-				widths[index] = selw;
-			} else if (Bar_Is_Order_Mode(index) && !_BarHasOrders) {
-				widths[index] = 0.0f;
-			} else if (_BarHasLabels && index == BAR_OPTIONS) {
-				widths[index] = floorf(40.0f + 40.0f + 14.0f + _BarCanvas->Measure(_BarDefs[index].Label, SHELL_FONT_BODY_BOLD, 24.0f) + 0.5f);
-			} else {
-				widths[index] = 72.0f;
-			}
-		}
-		float left_needed = 24.0f
-			+ widths[BAR_OPTIONS] + btngap + widths[BAR_DIPLOMACY] + btngap + widths[BAR_CHAT] + btngap + widths[BAR_TAUNT] + btngap + widths[BAR_BEACON]
-			+ groupgap + widths[BAR_SELECTION] + btngap + widths[BAR_SELECTTYPE] + groupgap;
-		if (_BarHasOrders) {
-			left_needed += (widths[BAR_STOP] + btngap + widths[BAR_SCATTER] + btngap + widths[BAR_DEPLOY])
-				+ groupgap + (widths[BAR_ATTACKMOVE] + btngap + widths[BAR_REVERSE])
-				+ groupgap + (widths[BAR_AGGRESSIVE] + widths[BAR_GUARD] + widths[BAR_HOLDGROUND] + widths[BAR_HOLDFIRE])
-				+ groupgap + (widths[BAR_SCOUT] + btngap + widths[BAR_PRONE]);
+	for (int index = 0; index < BAR_COUNT; index++) {
+		if (index == BAR_SELECTION) {
+			widths[index] = selw;
+		} else if (Bar_Is_Order_Mode(index) && !_BarHasOrders) {
+			widths[index] = 0.0f;
+		} else if (index == BAR_OPTIONS) {
+			widths[index] = BarFit::OptionsSize;
 		} else {
-			left_needed += widths[BAR_GUARD] + btngap + widths[BAR_STOP] + btngap + widths[BAR_SCATTER] + btngap + widths[BAR_DEPLOY];
-		}
-		float const teams_min = HUD_TEAMS * 52.0f + 6.0f * (HUD_TEAMS - 1);
-		float const right_needed = 24.0f + teams_min + 16.0f;
-		if (left_needed + right_needed <= designw) {
-			break;
+			widths[index] = 72.0f;
 		}
 	}
 
@@ -4417,74 +4553,88 @@ void Bar_Layout(void)
 		_BarPieces[index].IsValid = false;
 	}
 
-	std::vector<float> rules;
+	std::vector<std::pair<float, float>> tabs;
 	float x = 24.0f;
+	float group_left = x;
+	float last_right = x;
 	auto place_btn = [&](int idx, float after_gap) {
 		_BarPieces[idx].X = x;
 		_BarPieces[idx].Y = top;
 		_BarPieces[idx].W = widths[idx];
 		_BarPieces[idx].H = high;
 		_BarPieces[idx].IsValid = false;
+		last_right = x + widths[idx];
 		x += widths[idx] + after_gap;
 	};
+	auto close_group = [&]() {
+		tabs.push_back(std::make_pair(group_left, last_right));
+	};
 	auto end_group = [&]() {
-		rules.push_back(x - btngap + 11.0f);
-		x = x - btngap + groupgap;
+		close_group();
+		x = last_right + groupgap;
+		group_left = x;
 	};
 
-	// 1. System & comm: Options, Diplomacy, Chat, Taunt, Beacon
+	// 1. Options, alone, 72 x 72 u without a label
 	place_btn(BAR_OPTIONS, btngap);
+	end_group();
+
+	// 2. System & comm: Diplomacy, Give credits, Chat, Taunt, Beacon
 	place_btn(BAR_DIPLOMACY, btngap);
+	place_btn(BAR_GIVE, btngap);
 	place_btn(BAR_CHAT, btngap);
 	place_btn(BAR_TAUNT, btngap);
 	place_btn(BAR_BEACON, btngap);
 	end_group();
 
-	// 2. Selection: SEL readout + Select Type
+	// 3. Selection: SEL readout + Select Type
 	place_btn(BAR_SELECTION, btngap);
 	place_btn(BAR_SELECTTYPE, btngap);
 	end_group();
 
 	if (_BarHasOrders) {
-		// 3. One-shot commands: Stop, Scatter, Deploy
+		// 4. One-shot commands: Stop, Scatter, Deploy
 		place_btn(BAR_STOP, btngap);
 		place_btn(BAR_SCATTER, btngap);
 		place_btn(BAR_DEPLOY, btngap);
 		end_group();
 
-		// 4. Armed move modes: Attack-move, Reverse
+		// 5. Armed move modes: Attack-move, Reverse
 		place_btn(BAR_ATTACKMOVE, btngap);
 		place_btn(BAR_REVERSE, btngap);
 		end_group();
 
-		// 5. Joined 4-cell segmented Stance control (0 u internal gap): Aggressive, Guard, Hold ground, Hold fire
+		// 6. Joined 4-cell segmented Stance control (0 u internal gap): Aggressive, Guard, Hold ground, Hold fire
 		place_btn(BAR_AGGRESSIVE, 0.0f);
 		place_btn(BAR_GUARD, 0.0f);
 		place_btn(BAR_HOLDGROUND, 0.0f);
 		place_btn(BAR_HOLDFIRE, btngap);
 		end_group();
 
-		// 6. Behaviour toggles: Scout, Prone
+		// 7. Behaviour toggles: Scout, Prone
 		place_btn(BAR_SCOUT, btngap);
 		place_btn(BAR_PRONE, 0.0f);
+		close_group();
 	} else {
 		// Classic orders: Guard, Stop, Scatter, Deploy
 		place_btn(BAR_GUARD, btngap);
 		place_btn(BAR_STOP, btngap);
 		place_btn(BAR_SCATTER, btngap);
 		place_btn(BAR_DEPLOY, 0.0f);
+		close_group();
 	}
 
-	float const left_end = x;
+	float const left_end = last_right;
 
 	// Right-anchored Control Groups 1..9 at the right edge.
 	{
 		float const gapw = 6.0f;
 		float const right_limit = designw - 24.0f;
-		float const room = std::max(0.0f, right_limit - (left_end + 16.0f));
-		float const cell = std::clamp(floorf((room - gapw * (HUD_TEAMS - 1)) / HUD_TEAMS), 36.0f, HUD_TEAM_WIDTH);
+		float const room = std::max(0.0f, right_limit - (left_end + groupgap));
+		float const cell = BarFit::Team_Cell(room, HUD_TEAMS, gapw, 36.0f, HUD_TEAM_WIDTH);
 		float const rowwidth = cell * HUD_TEAMS + gapw * (HUD_TEAMS - 1);
-		float tx = std::max(left_end + 12.0f, right_limit - rowwidth);
+		float tx = BarFit::Teams_Left(left_end, right_limit, rowwidth);
+		tabs.push_back(std::make_pair(tx, tx + rowwidth));
 		for (int team = 0; team < HUD_TEAMS; team++) {
 			_TeamPieces[team].X = tx;
 			_TeamPieces[team].Y = top;
@@ -4501,8 +4651,14 @@ void Bar_Layout(void)
 	_BarCanvas->Clear(HudSkin::Map(_BarCanvas->Get_Skin(), SHELL_PANEL));
 	_BarCanvas->Set_Transform(_Scale, 0.0f, 0.0f);
 	_BarCanvas->Fill(0.0f, 0.0f, designw, 2.0f, SHELL_RULE);
-	for (float rx : rules) {
-		_BarCanvas->Fill(rx, 24.0f, 2.0f, 48.0f, SHELL_RULE2);
+	for (std::pair<float, float> const & tab : tabs) {
+		// A tab: GRID ground, 2 u RULE edge, open at the foot, top-right corner cut.
+		float fill[10];
+		float edge[10];
+		BarFit::Tab_Points(tab.first, tab.second, designh, fill);
+		BarFit::Tab_Edge_Points(tab.first, tab.second, designh, edge);
+		_BarCanvas->Polygon_Any(fill, 5, SHELL_GRID);
+		_BarCanvas->Polyline(edge, 5, 2.0f, SHELL_RULE);
 	}
 	_BarCanvas->Sync();
 	Copy_Canvas(*_BarCanvas, 0, 0, _BarWidth, _BarHeight, *_BarGadget.Image, 0, 0);
@@ -4529,6 +4685,22 @@ unsigned Bar_Cooldown_Steps(int index)
 }
 
 
+/// <summary>
+/// Cuts the top-right corner of a bar cell: 12 u at 45 degrees, in the tab's ground, with the cell's frame
+/// colour along the cut edge (none for a cell without a frame).
+/// </summary>
+void Bar_Notch(HudPieceStruct const & piece, bool framed, unsigned frame)
+{
+	float const cut = BarFit::ButtonCut;
+	float const right = piece.X + piece.W;
+	float const triangle[6] = {right - cut, piece.Y, right, piece.Y, right, piece.Y + cut};
+	_BarCanvas->Polygon_Any(triangle, 3, SHELL_GRID);
+	if (framed) {
+		_BarCanvas->Line(right - cut, piece.Y + 1.0f, right - 1.0f, piece.Y + cut, 2.0f, frame);
+	}
+}
+
+
 void Paint_Bar_Button(int index, bool on, bool enabled, bool hover, bool partial = false)
 {
 	HudPieceStruct & piece = _BarPieces[index];
@@ -4536,22 +4708,35 @@ void Paint_Bar_Button(int index, bool on, bool enabled, bool hover, bool partial
 		piece.IsValid = true;
 		return;
 	}
-	bool const labelled = _BarHasLabels && index == BAR_OPTIONS;
 	bool const segmented = _BarHasOrders && (index == BAR_AGGRESSIVE || index == BAR_GUARD || index == BAR_HOLDGROUND || index == BAR_HOLDFIRE);
 	int const ink_alpha = enabled ? 255 : HUD_DISABLED_ALPHA;
 	unsigned const ink = !enabled ? SHELL_MUTED : (on ? Accent_Text() : SHELL_WHITE);
 	_BarCanvas->Set_Transform(_Scale, 0.0f, 0.0f);
 	_BarCanvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+	if (index == BAR_OPTIONS) {
+		// Alone in its group: a SOFT square with a BLACK gear, no frame, no label, notched.
+		unsigned const ground = (hover && enabled) ? SHELL_WHITE : SHELL_SOFT;
+		float const gear = piece.H * 0.6f;
+		_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, ground);
+		Draw_Glyph(*_BarCanvas, GLYPH_GEAR, piece.X + (piece.W - gear) / 2.0f, piece.Y + (piece.H - gear) / 2.0f, gear, enabled ? SHELL_BLACK : SHELL_MUTED, ground, ink_alpha);
+		Bar_Notch(piece, false, 0);
+		Bar_End_Piece(piece);
+		return;
+	}
 	_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, on ? SHELL_PANEL2 : SHELL_PANEL);
-	if (_BarDefs[index].Glyph == GLYPH_GEAR) {
-		float const gear = 72.0f * 0.6f;
-		float const gearx = labelled ? piece.X + 40.0f - gear / 2.0f : piece.X + (piece.W - gear) / 2.0f;
-		Draw_Glyph(*_BarCanvas, GLYPH_GEAR, gearx, piece.Y + (piece.H - gear) / 2.0f, gear, ink, on ? SHELL_PANEL2 : SHELL_PANEL, ink_alpha);
+	if (on && (index == BAR_TAUNT || index == BAR_CHAT || index == BAR_GIVE)) {
+		_BarCanvas->Fill(piece.X, piece.Y, piece.W, piece.H, Accent(), 51);		// The button the open arch stands on.
+	}
+	if (index == BAR_GIVE) {
+		// Dimmed by mixing the ink into the panel, as Draw_Glyph does.
+		auto mix = [ink_alpha](int shift) -> unsigned {
+			int const from = (int)((SHELL_PANEL >> shift) & 0xFF);
+			int const to = (int)((SHELL_MUTED >> shift) & 0xFF);
+			return((unsigned)((to * ink_alpha + from * (255 - ink_alpha)) / 255) << shift);
+		};
+		Hud_Icon_Draw(*_BarCanvas, HudIcon::Find("coin"), piece.X + piece.W / 2.0f, piece.Y + piece.H / 2.0f, 1.8f, enabled ? ink : (mix(16) | mix(8) | mix(0)));
 	} else {
 		Draw_Icon(*_BarCanvas, _BarDefs[index].Glyph, piece.X, piece.Y, piece.W, piece.H, ink, on ? SHELL_PANEL2 : SHELL_PANEL, 0.6f, ink_alpha);
-	}
-	if (labelled) {
-		_BarCanvas->Text(piece.X + 74.0f, piece.Y + 19.0f, _BarDefs[index].Label, SHELL_FONT_BODY_BOLD, 24.0f, ink, SHELL_ALIGN_LEFT, 0.0f, ink_alpha);
 	}
 	if (on) {
 		_BarCanvas->Fill(piece.X, piece.Y + piece.H - 6.0f, piece.W, 6.0f, Accent());
@@ -4570,9 +4755,11 @@ void Paint_Bar_Button(int index, bool on, bool enabled, bool hover, bool partial
 	{
 		std::string chip = Options.ShowKeyHints ? Command_Key(Bar_Command(index)) : std::string();
 		if (!chip.empty() && chip.size() <= 3) {
+			// A notched cell keeps its chip clear of the cut corner.
+			float const inset = (!segmented || index == BAR_HOLDFIRE) ? BarFit::ButtonCut + 4.0f : 4.0f;
 			float chipw = _BarCanvas->Measure(chip.c_str(), SHELL_FONT_MONO, 16.0f) + 10.0f;
-			_BarCanvas->Fill(piece.X + piece.W - chipw - 4.0f, piece.Y + 4.0f, chipw, 22.0f, SHELL_PANEL2);
-			_BarCanvas->Text(piece.X + piece.W - chipw / 2.0f - 4.0f, piece.Y + 5.0f, chip.c_str(), SHELL_FONT_MONO, 16.0f, enabled ? Accent_Text() : SHELL_MUTED, SHELL_ALIGN_CENTER, 0.0f, ink_alpha);
+			_BarCanvas->Fill(piece.X + piece.W - chipw - inset, piece.Y + 4.0f, chipw, 22.0f, SHELL_PANEL2);
+			_BarCanvas->Text(piece.X + piece.W - chipw / 2.0f - inset, piece.Y + 5.0f, chip.c_str(), SHELL_FONT_MONO, 16.0f, enabled ? Accent_Text() : SHELL_MUTED, SHELL_ALIGN_CENTER, 0.0f, ink_alpha);
 		}
 	}
 	if (segmented) {
@@ -4590,9 +4777,14 @@ void Paint_Bar_Button(int index, bool on, bool enabled, bool hover, bool partial
 		if (on || (hover && enabled)) {
 			_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, on ? Accent_Edge() : SHELL_WHITE);
 		}
+		if (index == BAR_HOLDFIRE) {
+			// Only the strip's outer right end is notched.
+			Bar_Notch(piece, true, (on || (hover && enabled)) ? (on ? Accent_Edge() : SHELL_WHITE) : outer);
+		}
 	} else {
 		unsigned const border = on ? Accent_Edge() : ((hover && enabled) ? SHELL_WHITE : (enabled ? SHELL_RULE2 : SHELL_RULE));
 		_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, border);
+		Bar_Notch(piece, true, border);
 	}
 	Bar_End_Piece(piece);
 }
@@ -4767,7 +4959,9 @@ void Paint_Team(int team, bool hover, bool flash)
 		char label[8];
 		sprintf(label, "%d", team + 1);
 		Number(*_BarCanvas, piece.X + piece.W * 0.5f, piece.Y + (piece.H - 26.0f) * 0.5f, label, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, HUD_DISABLED_ALPHA);
-		_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, hover ? SHELL_MUTED : SHELL_RULE);
+		unsigned const ghost = hover ? SHELL_MUTED : SHELL_RULE;
+		_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, ghost);
+		Bar_Notch(piece, true, ghost);
 		Bar_End_Piece(piece);
 		return;
 	}
@@ -4800,7 +4994,9 @@ void Paint_Team(int team, bool hover, bool flash)
 	unsigned health = Health_Ink(entry.Worst);
 	_BarCanvas->Fill(piece.X, piece.Y + piece.H - 8.0f, piece.W, 8.0f, SHELL_BLACK);
 	_BarCanvas->Fill(piece.X, piece.Y + piece.H - 8.0f, piece.W * entry.Health / 100.0f, 8.0f, flash ? SHELL_WHITE : health);
-	_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, flash ? SHELL_RED : (entry.IsSelected ? Accent_Edge() : (hover ? SHELL_WHITE : SHELL_RULE)));
+	unsigned const border = flash ? SHELL_RED : (entry.IsSelected ? Accent_Edge() : (hover ? SHELL_WHITE : SHELL_RULE));
+	_BarCanvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, border);
+	Bar_Notch(piece, true, border);
 	Bar_End_Piece(piece);
 }
 
@@ -4815,6 +5011,10 @@ char const * Bar_Reason(int bar)
 		case BAR_DIPLOMACY:
 			if (Session.Type == GAME_NORMAL) return("There is no diplomacy in the campaign.");
 			return("Select a unit or structure of the side to ally with first.");
+		case BAR_GIVE:
+			if (Session.Type == GAME_NORMAL) return("Credits can be given in skirmish and network games only.");
+			if (TeamFunds::Is_Shared()) return("Allies share their credits in this match: there is nothing to give.");
+			return("You have no ally to give credits to.");
 		case BAR_GUARD:
 		case BAR_STOP:
 		case BAR_SCATTER:
@@ -5253,8 +5453,8 @@ void Update_Score(void)
 			for (int h = 0; h < (int)ARRAY_SIZE(house->UnitsKilled); h++) {
 				kills += house->UnitsKilled[h] + house->BuildingsKilled[h];
 			}
-			int values[6] = {kills, house->UnitsLost + house->BuildingsLost, house->CurUnits + house->CurInfantry + house->CurAircraft,
-				house->CurBuildings, house->Available_Money(), Shell_Score_Army(rows[row])};
+			int values[6] = {kills, house->UnitsLost + house->BuildingsLost, house->CurUnits + house->CurInfantry + house->CurAircraft - StartDelivery::Carriers_Of(house),
+				house->CurBuildings, house->Own_Money(), Shell_Score_Army(rows[row])};
 			for (int column = 0; column < 6; column++) {
 				// Kills and losses are public, as on the old score list; a rival's live strength is not.
 				if ((column >= 2 && !open) || values[column] < 0) {
@@ -5821,7 +6021,9 @@ bool Update_Drop(void)
 			parts.push_back({text, SHELL_AMBER});
 		}
 	}
-	Paint_Strip(_HillGadget, _DropKey, _DropImage, "ORBITAL DROP", parts, -1.0f, 0, std::string(), false, Strip_Top(nullptr));
+	std::string title(GameModes::Active().Name);
+	for (char & letter : title) letter = (char)toupper((unsigned char)letter);
+	Paint_Strip(_HillGadget, _DropKey, _DropImage, title.c_str(), parts, -1.0f, 0, std::string(), false, Strip_Top(nullptr));
 	return(true);
 }
 
@@ -6681,7 +6883,8 @@ void Bay_Credits(char * text, int credits, char const * suffix)
 
 
 // The orbital station still in the Shell folder that the bay's picture box shows.
-char const * const HUD_BAY_PHOTO = "GDSS_PHILADELPHIA.PNG";
+char const * const HUD_BAY_PHOTOS[2] = {"GDSS_PHILADELPHIA.PNG", "TUNNEL_ENTRANCE.PNG"};	// GDI, Nod.
+int _BayPhotoSide = -1;				// The side the values below are for.
 int _BayPhotoState = 0;				// 0 not looked for yet, 1 found, -1 missing.
 int _BayPhotoW = 0;
 int _BayPhotoH = 0;
@@ -6702,34 +6905,155 @@ unsigned Bay_Noise(unsigned value)
 }
 
 
+// The bay panel is the local player's: GDI loads dropships, Nod loads Montauks.
+bool Bay_Is_Nod(void)
+{
+	return(PlayerPtr != NULL && PlayerPtr->ActLike == HOUSE_BAD);
+}
+
+
+char const * Bay_Title(void)
+{
+	return(Bay_Is_Nod() ? "TUNNEL ENTRANCE" : "DROPSHIP BAY");
+}
+
+
+char const * Bay_Photo(void)
+{
+	return(HUD_BAY_PHOTOS[Bay_Is_Nod() ? 1 : 0]);
+}
+
+
 bool Bay_Photo_Ready(void)
 {
+	int const side = Bay_Is_Nod() ? 1 : 0;
+	if (_BayPhotoSide != side) {
+		_BayPhotoSide = side;
+		_BayPhotoState = 0;
+	}
 	if (_BayPhotoState == 0) {
 		int width = 0;
 		int height = 0;
-		bool const found = Shell_Image_Size(HUD_BAY_PHOTO, width, height) && width >= 64 && height >= 64;
+		bool const found = Shell_Image_Size(Bay_Photo(), width, height) && width >= 64 && height >= 64;
 		_BayPhotoState = found ? 1 : -1;
 		_BayPhotoW = width;
 		_BayPhotoH = height;
 		if (!found) {
-			DebugString("HUD: Shell\\%s is not available; the bay panel shows the original bay art\n", HUD_BAY_PHOTO);
+			DebugString("HUD: Shell\\%s is not available; the bay panel shows the original bay art\n", Bay_Photo());
 		}
 	}
 	return(_BayPhotoState > 0);
 }
 
 
+/*
+**	Nod's panel plays the Nod flag, silent and over and over, in place of a still. It decodes to a
+**	surface of its own, so a transmission can play beside it. When the movie is missing the still shows.
+*/
+char const * const HUD_BAY_FLAG = "NOD_FLAG.VQA";
+VQHandle * _BayFeed = nullptr;
+DSurface * _BayFeedWork = nullptr;
+bool _BayFeedMissing = false;
+unsigned _BayFeedLast = 0;			// When the movie last gave a frame.
+unsigned _BayFeedFrames = 0;		// Frames shown so far; part of what the picture box compares.
+int _BayFeedW = 0;
+int _BayFeedH = 0;
+std::vector<uint32_t> _BayFeedPixels;
+
+
+void Bay_Feed_Stop(void)
+{
+	if (_BayFeed != nullptr) {
+		Movie_Destroy(_BayFeed);
+		delete _BayFeed;
+		_BayFeed = nullptr;
+	}
+}
+
+
+void Bay_Feed_Start(void)
+{
+	if (_BayFeedWork == nullptr) {
+		_BayFeedWork = new DSurface(640, 480);
+	}
+	bool const muted = Get_Option(OPTION_NO_AUDIO);
+	Set_Option(OPTION_NO_AUDIO);
+	_BayFeed = _BayFeedWork->Bytes_Per_Pixel() == 2 ? Movie_Create(HUD_BAY_FLAG, _BayFeedWork, Rect(0, 0, 0, 0), Rect(0, 0, 0, 0), 0, false) : nullptr;
+	if (!muted) {
+		Clear_Option(OPTION_NO_AUDIO);
+	}
+	if (_BayFeed != nullptr && (_BayFeed->VQA->Get_VQA_Width() > _BayFeedWork->Get_Width() || _BayFeed->VQA->Get_VQA_Height() > _BayFeedWork->Get_Height())) {
+		Bay_Feed_Stop();
+	}
+	if (_BayFeed == nullptr) {
+		_BayFeedMissing = true;
+		DebugString("HUD: %s cannot be played; the bay panel shows its still\n", HUD_BAY_FLAG);
+		return;
+	}
+	_BayFeedLast = timeGetTime();
+}
+
+
+/// <summary>
+/// Moves the flag on when its next frame is due and starts it again at the end.
+/// </summary>
+/// <returns>bool; Is there a frame of it to show?</returns>
+bool Bay_Feed(void)
+{
+	if (!Bay_Is_Nod() || _BayFeedMissing) {
+		return(false);
+	}
+	if (_BayFeed == nullptr) {
+		Bay_Feed_Start();
+		if (_BayFeed == nullptr) {
+			return(!_BayFeedPixels.empty());
+		}
+	}
+	bool finished = false;
+	if (Movie_Advance_Frame(_BayFeed, finished)) {
+		_BayFeedLast = timeGetTime();
+		Rect const source = _BayFeed->InitialRect;
+		uint8_t const * base = (uint8_t const *)_BayFeedWork->Lock();
+		if (base != nullptr) {
+			int const stride = _BayFeedWork->Stride();
+			bool const is565 = Shell_Surface_Is_565();
+			_BayFeedW = source.Width;
+			_BayFeedH = source.Height;
+			_BayFeedPixels.resize((size_t)_BayFeedW * _BayFeedH);
+			for (int y = 0; y < _BayFeedH; y++) {
+				uint16_t const * row = (uint16_t const *)(base + (size_t)(source.Y + y) * stride) + source.X;
+				uint32_t * out = &_BayFeedPixels[(size_t)y * _BayFeedW];
+				for (int x = 0; x < _BayFeedW; x++) {
+					unsigned const p = row[x];
+					unsigned const r = is565 ? (p >> 11) & 0x1F : (p >> 10) & 0x1F;
+					unsigned const g = is565 ? (p >> 5) & 0x3F : ((p >> 5) & 0x1F) << 1;
+					unsigned const b = p & 0x1F;
+					out[x] = 0xFF000000u | (((r << 3) | (r >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((b << 3) | (b >> 2));
+				}
+			}
+			_BayFeedWork->Unlock();
+			_BayFeedFrames++;
+		}
+	} else if (finished || (GameInFocus && timeGetTime() - _BayFeedLast > 1500)) {
+		// The last frame stays up until the new pass gives its first.
+		Bay_Feed_Stop();
+	}
+	return(!_BayFeedPixels.empty());
+}
+
+
 /// <summary>
 /// Draws the bay's picture box (design units x, y, w, h; the panel is panelw by panelh) into the
-/// overlay canvas: the GDSS Philadelphia still drifting slowly behind faint scanlines and a rare
-/// line of static, or the original bay art when the still is missing, with the station caption
+/// overlay canvas: GDI's GDSS Philadelphia still drifting slowly, or Nod's waving flag, behind faint
+/// scanlines and a rare line of static, or the original bay art when the picture is missing, with the station caption
 /// and link tag on top and the landing zone readout below. Unless force is set it draws nothing
 /// while the picture has not moved since it was last drawn.
 /// </summary>
 /// <returns>bool; Was the box drawn? drawn then holds its device rectangle.</returns>
 bool Bay_Picture(float x, float y, float w, float h, float panelw, float panelh, DropStatusType const & status, bool force, Rect & drawn)
 {
-	bool const photo = Bay_Photo_Ready();
+	bool const feed = Bay_Feed();
+	bool const photo = feed || Bay_Photo_Ready();
 	float const s = _Scale;
 	int const bx = (int)floorf(x * s);
 	int const by = (int)floorf(y * s);
@@ -6742,7 +7066,17 @@ bool Bay_Picture(float x, float y, float w, float h, float panelw, float panelh,
 	int shiftx = 0;
 	int shifty = 0;
 	unsigned burst = 0;
-	if (photo) {
+	if (feed) {
+		// The movie fills the box and is cut to it evenly.
+		pich = bh;
+		picw = (int)((long long)pich * _BayFeedW / _BayFeedH);
+		if (picw < bw) {
+			picw = bw;
+			pich = (int)((long long)picw * _BayFeedH / _BayFeedW);
+		}
+		shiftx = (picw - bw) / 2;
+		shifty = (pich - bh) / 2;
+	} else if (photo) {
 		// The still is a little larger than the box and the view drifts over it, never settling.
 		pich = (int)(bh * 1.12f + 0.5f);
 		picw = (int)((long long)pich * _BayPhotoW / _BayPhotoH);
@@ -6753,6 +7087,8 @@ bool Bay_Picture(float x, float y, float w, float h, float panelw, float panelh,
 		float const turn = 6.2831853f;
 		shiftx = (int)((picw - bw) * (0.5f - 0.5f * cosf(turn * (ms % 52000u) / 52000.0f)) + 0.5f);
 		shifty = (int)((pich - bh) * (0.5f - 0.5f * cosf(turn * (ms % 34000u) / 34000.0f + 1.0f)) + 0.5f);
+	}
+	if (photo) {
 		// Once in about eight seconds the picture breaks up for three tenths of a second.
 		unsigned const at = tick % 80;
 		unsigned const start = Bay_Noise((tick / 80) * 7919u + 1u) % 70u;
@@ -6761,7 +7097,7 @@ bool Bay_Picture(float x, float y, float w, float h, float panelw, float panelh,
 		}
 	}
 	bool const blink = photo && ((tick / 5) & 1) != 0;
-	unsigned const key = ((unsigned)shiftx * 73856093u) ^ ((unsigned)shifty * 19349663u) ^ burst ^ (blink ? 0x9E3779B9u : 0u);
+	unsigned const key = ((unsigned)shiftx * 73856093u) ^ ((unsigned)shifty * 19349663u) ^ burst ^ (blink ? 0x9E3779B9u : 0u) ^ (feed ? _BayFeedFrames * 83492791u : 0u);
 	if (!force && key == _BayPicKey) {
 		return(false);
 	}
@@ -6772,8 +7108,11 @@ bool Bay_Picture(float x, float y, float w, float h, float panelw, float panelh,
 	char text[64];
 	_Over->Set_Clip(x, y, w, h);
 	_Over->Fill(x, y, w, h, SHELL_GRID);
+	if (feed) {
+		_Over->Draw_Pixels(_BayFeedPixels.data(), _BayFeedW, _BayFeedH, (float)(bx - shiftx) / s, (float)(by - shifty) / s, (float)picw / s, (float)pich / s);
+	}
 	if (photo) {
-		_Over->Draw_Image(HUD_BAY_PHOTO, (float)(bx - shiftx) / s, (float)(by - shifty) / s, (float)picw / s, (float)pich / s);
+		if (!feed) _Over->Draw_Image(Bay_Photo(), (float)(bx - shiftx) / s, (float)(by - shifty) / s, (float)picw / s, (float)pich / s);
 		_Over->Sync();
 		int const pitch = _Over->Get_Width();
 		int const x0 = std::max(bx, 0);
@@ -6838,7 +7177,7 @@ bool Bay_Picture(float x, float y, float w, float h, float panelw, float panelh,
 		char const * tag = status.NoBay ? "NO BAY" : (status.Hold ? "WAVE HELD" : "LINK OK");
 		float const tagw = _Over->Measure(tag, SHELL_FONT_MONO, 16.0f);
 		_Over->Text(x + w - 12.0f, y + 9.0f, tag, SHELL_FONT_MONO, 16.0f, linkink, SHELL_ALIGN_RIGHT);
-		Bay_Text(x + 36.0f, y + 5.0f, w - 36.0f - tagw - 28.0f, "GDSS PHILADELPHIA", SHELL_FONT_MONO, 20.0f, SHELL_WHITE);
+		Bay_Text(x + 36.0f, y + 5.0f, w - 36.0f - tagw - 28.0f, Bay_Is_Nod() ? "TUNNEL NETWORK" : "GDSS PHILADELPHIA", SHELL_FONT_MONO, 20.0f, SHELL_WHITE);
 	} else {
 		HudBayArtStruct const * art = Bay_Art(status.Ships);
 		if (art != nullptr) {
@@ -6975,7 +7314,7 @@ void Bay_Act(int hit, bool right)
 	} else if (hit >= BAY_HIT_CARGO && hit < BAY_HIT_CARGO + _BayCount) {
 		DropCargoInfoType entry{};
 		_BayCursor = hit - BAY_HIT_CARGO;
-		ok = GameModes::Drop_Catalog_Entry(_BayCursor, entry) && GameModes::Drop_Can_Load(PlayerPtr, _BayShip, entry.Type) == DROP_REFUSE_NONE;
+		ok = GameModes::Drop_Catalog_Entry(PlayerPtr, _BayCursor, entry) && GameModes::Drop_Can_Load(PlayerPtr, _BayShip, entry.Type) == DROP_REFUSE_NONE;
 		if (ok) Bay_Send(DROP_OP_ADD, _BayShip, 0, entry.Type);
 	} else {
 		return;
@@ -6991,7 +7330,7 @@ void Bay_Act(int hit, bool right)
 /// </summary>
 bool Bay_Click(unsigned flags)
 {
-	if (_BayBox.Width <= 0 || Keyboard == NULL || _TauntIsOn) {
+	if (_BayBox.Width <= 0 || Keyboard == NULL || Hud_Wheel_Is_Open()) {
 		return(false);
 	}
 	if ((flags & (GadgetClass::LEFTPRESS|GadgetClass::RIGHTPRESS)) == 0) {
@@ -7016,7 +7355,7 @@ bool Bay_Click(unsigned flags)
 /// </summary>
 bool Bay_Keyboard(KeyNumType input)
 {
-	if (_BayBox.Width <= 0 || !_BayFocus || PlayerPtr == NULL || input == KN_NONE || (input & KN_RLSE_BIT) != 0 || _LogIsOn || _TauntIsOn || Session.Messages.Is_Edit()) {
+	if (_BayBox.Width <= 0 || !_BayFocus || PlayerPtr == NULL || input == KN_NONE || (input & KN_RLSE_BIT) != 0 || _LogIsOn || Hud_Wheel_Is_Open() || Session.Messages.Is_Edit()) {
 		return(false);
 	}
 	KeyNumType const plain = KeyNumType(input & ~KN_RLSE_BIT);
@@ -7077,7 +7416,7 @@ bool Bay_Keyboard(KeyNumType input)
 			Bay_Act(BAY_HIT_LAUNCH, false);
 			break;
 		default:
-			if (code >= (KN_1 & 0xFF) && code <= (KN_9 & 0xFF) && code - (KN_1 & 0xFF) < GameModes::Drop_Preset_Count()) {
+			if (code >= (KN_1 & 0xFF) && code <= (KN_9 & 0xFF) && code - (KN_1 & 0xFF) < GameModes::Drop_Preset_Count(PlayerPtr)) {
 				Bay_Act(BAY_HIT_PRESET + code - (KN_1 & 0xFF), false);
 				break;
 			}
@@ -7176,7 +7515,7 @@ void Bay_Tab(DropStatusType const & status)
 		float const tonsw = _Over->Measure(tons, SHELL_FONT_MONO, 20.0f);
 		_Over->Text(right, 20.0f, tons, SHELL_FONT_MONO, 20.0f, status.Hold || status.Locked ? SHELL_AMBER : Accent_Text(), SHELL_ALIGN_RIGHT);
 		right -= tonsw + 12.0f;
-		Bay_Text(22.0f, 16.0f, right - 22.0f, "DROPSHIP BAY", SHELL_FONT_DISPLAY, 26.0f, SHELL_WHITE);
+		Bay_Text(22.0f, 16.0f, right - 22.0f, Bay_Title(), SHELL_FONT_DISPLAY, 26.0f, SHELL_WHITE);
 		_Over->Frame(0.0f, 0.0f, w, h, 2.0f, hover ? Accent_Edge() : SHELL_RULE2);
 		_Over->Clear_Clip();
 		_Over->Sync();
@@ -7202,10 +7541,10 @@ void Bay_Panel(DropStatusType const & status)
 	float const W = HUD_BAY_W;
 	float const pad = 24.0f;
 	float const maxh = Tactical_Screen_Rect().Height / _Scale - 32.0f;
-	_BayCount = GameModes::Drop_Catalog_Count();
+	_BayCount = GameModes::Drop_Catalog_Count(PlayerPtr);
 	_BayCursor = std::clamp(_BayCursor, 0, std::max(0, _BayCount - 1));
 	_BayShip = std::clamp(_BayShip, 0, 1);
-	int const presets = std::min(GameModes::Drop_Preset_Count(), 8);
+	int const presets = std::min(GameModes::Drop_Preset_Count(PlayerPtr), 8);
 
 	// Layout, in design units from the panel's top left.
 	float const headh = 64.0f;
@@ -7291,7 +7630,7 @@ void Bay_Panel(DropStatusType const & status)
 	std::vector<DropCargoInfoType> entries((size_t)_BayCount);
 	std::vector<int> refuse((size_t)_BayCount);
 	for (int index = 0; index < _BayCount; index++) {
-		GameModes::Drop_Catalog_Entry(index, entries[index]);
+		GameModes::Drop_Catalog_Entry(PlayerPtr, index, entries[index]);
 		refuse[index] = GameModes::Drop_Can_Load(PlayerPtr, _BayShip, entries[index].Type);
 	}
 	int const money = PlayerPtr->Available_Money();
@@ -7341,9 +7680,9 @@ void Bay_Panel(DropStatusType const & status)
 
 		// Title band.
 		_Over->Fill(0.0f, 0.0f, W, headh, accent);
-		Draw_Glyph(*_Over, GLYPH_GDI, 16.0f, 10.0f, 44.0f, SHELL_BLACK, accent);
-		float const titlew = _Over->Measure("DROPSHIP BAY", SHELL_FONT_DISPLAY, 34.0f);
-		_Over->Text(72.0f, 12.0f, "DROPSHIP BAY", SHELL_FONT_DISPLAY, 34.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.06f);
+		Draw_Glyph(*_Over, Bay_Is_Nod() ? GLYPH_NOD : GLYPH_GDI, 16.0f, 10.0f, 44.0f, SHELL_BLACK, accent);
+		float const titlew = _Over->Measure(Bay_Title(), SHELL_FONT_DISPLAY, 34.0f);
+		_Over->Text(72.0f, 12.0f, Bay_Title(), SHELL_FONT_DISPLAY, 34.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.06f);
 		sprintf(text, "WAVE %d " SHELL_DOT " TIER %d " SHELL_DOT " %d SHIP%s " SHELL_DOT " %dT EACH", status.NextWave, status.Tier, status.Ships, status.Ships == 1 ? "" : "S", status.Capacity);
 		float const headright = prematch ? W - pad : W - headh - 12.0f;
 		float const headroom = headright - (72.0f + titlew + 32.0f);
@@ -7421,7 +7760,7 @@ void Bay_Panel(DropStatusType const & status)
 			bool const over = hover == BAY_HIT_PRESET + preset;
 			_Over->Fill(px, py, chipw, chiph, over ? SHELL_PANEL2 : SHELL_PANEL);
 			_Over->Frame(px, py, chipw, chiph, 2.0f, over ? Accent_Edge() : SHELL_RULE);
-			sprintf(text, "%d %s", preset + 1, GameModes::Drop_Preset_Name(preset));
+			sprintf(text, "%d %s", preset + 1, GameModes::Drop_Preset_Name(PlayerPtr, preset));
 			Bay_Text(px + 10.0f, py + 10.0f, chipw - 20.0f, text, SHELL_FONT_MONO, 18.0f, status.Locked ? SHELL_RULE2 : SHELL_SOFT);
 		}
 
@@ -7550,7 +7889,7 @@ void Bay_Panel(DropStatusType const & status)
 				snprintf(text, sizeof(text), "CLICK TO UNLOAD %s FROM SHIP %d FOR A FULL REFUND", name, ship + 1);
 			}
 		} else if (subject >= BAY_HIT_PRESET && subject < BAY_HIT_PRESET + presets) {
-			snprintf(text, sizeof(text), "EMPTY SHIP %d AND LOAD %s (WHAT FITS, IS ALLOWED AND IS AFFORDABLE)", _BayShip + 1, GameModes::Drop_Preset_Name(subject - BAY_HIT_PRESET));
+			snprintf(text, sizeof(text), "EMPTY SHIP %d AND LOAD %s (WHAT FITS, IS ALLOWED AND IS AFFORDABLE)", _BayShip + 1, GameModes::Drop_Preset_Name(PlayerPtr, subject - BAY_HIT_PRESET));
 		} else if (subject == BAY_HIT_HOLD) {
 			strcpy(text, "KEEP THE WAVE AT THE BAY WHEN IT IS DUE, TO SAVE UP FOR A BIGGER ONE");
 		} else if (subject == BAY_HIT_AUTO) {
@@ -7615,7 +7954,7 @@ void Bay_Panel(DropStatusType const & status)
 		_Over->Clear_Clip();
 		_Over->Sync();
 		Copy_Canvas(*_Over, 0, 0, width, height, *_BayGadget.Image, 0, 0);
-	} else if (Bay_Photo_Ready()) {
+	} else if (Bay_Is_Nod() || Bay_Photo_Ready()) {
 		// Only the picture box moves while the rest of the panel stands still.
 		Rect picture;
 		_Over->Set_Transform(_Scale, 0.0f, 0.0f);
@@ -7653,6 +7992,7 @@ void Update_Bay(void)
 		_BayWasPrematch = false;
 		_BayReadySent = false;
 		_BayKey = 0;
+		Bay_Feed_Stop();
 		return;
 	}
 	if (_BayWasPrematch && !status.Prematch) {
@@ -7680,6 +8020,7 @@ void Update_Bay(void)
 		}
 	} else {
 		_BayFocus = false;
+		Bay_Feed_Stop();
 		Bay_Tab(status);
 	}
 }
@@ -8048,9 +8389,10 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 		}
 		HudSuperStruct const & entry = _Supers[index];
 		title = entry.Name;
+		int const number = _SuperPlaces[index].Key;
 		char cmdname[24];
-		sprintf(cmdname, "Superweapon%d", index + 1);
-		key = (index < 4) ? Command_Key(Find_Command(cmdname)) : std::string();
+		sprintf(cmdname, "Superweapon%d", number);
+		key = (number >= 1 && number <= HudSuperPack::KEYS) ? Command_Key(Find_Command(cmdname)) : std::string();
 		if (entry.State == HSUP_HOLD) {
 			stats = "ON HOLD";
 		} else if (entry.State == HSUP_ACTIVE) {
@@ -8150,7 +8492,12 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 		}
 		if (bar == BAR_CHAT) {
 			std::string chatkey = Command_Key(Find_Command("ChatToAll"));
-			if (!chatkey.empty()) {
+			if (Quick_Chat_Available()) {
+				body = "Quick replies: hold, move to one and let go, or click and pick. LOG opens the chat panel.";
+				if (!chatkey.empty()) {
+					body += " " + chatkey + " types a line.";
+				}
+			} else if (!chatkey.empty()) {
 				body += " " + chatkey + " types a line to everyone without opening it.";
 			}
 		}
@@ -8259,6 +8606,10 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 		}
 		title = (char const *)houses[index]->IniName;
 		stats = houses[index]->IsDefeated ? "DEFEATED" : "WATCH";
+		std::string const play = Computer_Play(houses[index]);
+		if (!play.empty()) {
+			stats = "COMPUTER " SHELL_DOT " " + play + "  -  " + stats;
+		}
 		return(true);
 	}
 	HouseClass const * readout = Observer_View_Spectating() ? Observer_View_House() : PlayerPtr;
@@ -8270,6 +8621,11 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 				return(true);
 			}
 			body = "Funds available, and the income from harvesting over the last minute of play.";
+			if (TeamFunds::Is_Shared()) {
+				sprintf(text, "%s OF THEM YOUR OWN", TeamFunds::Sum_Text(readout->Own_Money()).c_str());
+				stats = text;
+				body = "The funds you share with your allies. What you buy is paid from your own first. Your income from harvesting over the last minute of play is below.";
+			}
 			return(true);
 		case PIECE_POWER:
 			title = "Power";
@@ -8493,14 +8849,58 @@ void Super_Level_Notice(int id, int level)
 
 
 /// <summary>
-/// Keeps the super weapon and support power buttons: a compact button for each one the player
-/// owns, over the battlefield just above the command bar at the left. Each shows the weapon's
-/// logo alone; the part still to charge is shaded clockwise from the top, a paused weapon is
-/// dimmed with an amber (on hold) or red (no power) edge, a ready one has the accent edge and
-/// flashes for four seconds. A weapon that costs credits shows the cost at the lower left, and a
-/// support power with levels shows them as pips at the lower right.
-/// The name and the state are in the tooltip. Drawn again only when a charge step, the state,
-/// the flash step, the cost or the hover changes.
+/// Fills one icon of the set turned a quarter: clockwise when right is set, else counter-clockwise.
+/// </summary>
+void Draw_Glyph_Turned(ShellCanvasClass & canvas, int glyph, bool right, float x, float y, float size, unsigned rgb, unsigned ground)
+{
+	if (glyph < 0 || glyph >= GLYPH_COUNT) return;
+	ShellSkin::SkinType const * const skin = canvas.Get_Skin();
+	unsigned ink = rgb;
+	unsigned back = ground;
+	if (skin != nullptr) {
+		int ignore = 255;
+		skin->Map(ShellSkin::FILL, ink, ignore);
+		ignore = 255;
+		skin->Map(ShellSkin::FILL, back, ignore);
+	}
+	canvas.Set_Skin(nullptr);
+	HudIconEntry const & icon = HudIcons[glyph];
+	float const scale = size / 48.0f;
+	auto turn = [&](float gx, float gy, float & sx, float & sy) {
+		sx = x + (right ? 48.0f - gy : gy) * scale;
+		sy = y + (right ? gx : 48.0f - gx) * scale;
+	};
+	float work[64];
+	for (int index = 0; index < icon.Count; index++) {
+		HudIconElement const & element = HudIconElements[icon.First + index];
+		float const * at = HudIconPoints + element.Start * 2;
+		unsigned const colour = element.Cut ? back : ink;
+		if (element.Kind == HUD_ICON_CIRCLE) {
+			float cx;
+			float cy;
+			turn(at[0], at[1], cx, cy);
+			canvas.Ellipse(cx, cy, at[2] * scale, at[2] * scale, colour);
+			continue;
+		}
+		int const count = std::min((int)element.Count, 32);
+		for (int point = 0; point < count; point++) {
+			turn(at[point * 2], at[point * 2 + 1], work[point * 2], work[point * 2 + 1]);
+		}
+		canvas.Polygon_Any(work, count, colour);
+	}
+	canvas.Set_Skin(skin);
+}
+
+
+/// <summary>
+/// Keeps the super weapon and support power cards: a block of cards at the centre of the
+/// battlefield's left edge, four to a row, the second row above the first, so that a card never
+/// moves when a later one comes or goes and none lies under the arch that opens on the command
+/// bar. Collapsed (the default) only the READY cards and the one being aimed are shown, packed
+/// from the left; the reveal button beside them shows the rest and counts the hidden ones. Each
+/// card shows the weapon's logo under a state header with the key number that fires it, a
+/// charge foot, the cost and the level pips. Drawn again only when a charge step, the state, the
+/// flash step, the cost, the hover or a card's place on the screen changes.
 /// </summary>
 void Update_Super(void)
 {
@@ -8516,18 +8916,22 @@ void Update_Super(void)
 	**	Weapons are numbered in the order they appear; one that goes is dropped from the list.
 	*/
 	unsigned now = timeGetTime();
+	auto present = [](int id) {
+		SuperClass const * super = ((unsigned)id < (unsigned)PlayerPtr->SuperWeapon.Count()) ? PlayerPtr->SuperWeapon[id] : NULL;
+		return(super != NULL && (super->Is_Present() || id < _SuperDemo));
+	};
 	for (size_t at = 0; at < _SuperOrder.size();) {
 		int id = _SuperOrder[at];
-		if ((unsigned)id >= (unsigned)PlayerPtr->SuperWeapon.Count() || PlayerPtr->SuperWeapon[id] == NULL || !PlayerPtr->SuperWeapon[id]->Is_Present()) {
+		if (!present(id)) {
 			_SuperOrder.erase(_SuperOrder.begin() + at);
 			_SuperWasReady.erase(id);
+			_SuperSlides.erase(id);
 		} else {
 			at++;
 		}
 	}
 	for (int id = 0; id < PlayerPtr->SuperWeapon.Count(); id++) {
-		SuperClass * super = PlayerPtr->SuperWeapon[id];
-		if (super != NULL && super->Is_Present() && std::find(_SuperOrder.begin(), _SuperOrder.end(), id) == _SuperOrder.end()) {
+		if (present(id) && std::find(_SuperOrder.begin(), _SuperOrder.end(), id) == _SuperOrder.end()) {
 			_SuperOrder.push_back(id);
 		}
 	}
@@ -8592,21 +8996,61 @@ void Update_Super(void)
 		return;
 	}
 
-	// Option B (D1 + D2): 128 x 124 u compact footprint (24 u header H at y 0..24, 128 x 96 cameo C at y 24..120, 4 u linear charge foot F at y 120..124, 4 u READY/ACTIVE frame).
-	float const cw = 128.0f;
-	float const ch = 124.0f;
+	// Each card 128 x 124 u: a 24 u header, the 128 x 96 cameo, a 4 u charge foot; a 4 u frame when READY or ACTIVE.
+	float const cw = HudSuperPack::CARD_W;
+	float const ch = HudSuperPack::CARD_H;
 	float const hh = 24.0f;
-	float const gap = 8.0f;
-	int room = (int)((Tactical_Screen_Rect().Width - 32.0f * _Scale) / ((cw + gap) * _Scale));
-	count = std::min(count, std::max(room, 0));
-	if (count <= 0) {
+	float const block_top = HudSuperPack::Block_Top(count);
+	float const blockh = HudSuperPack::Block_Height(HudSuperPack::Rows(count));
+	Rect const & area = Tactical_Screen_Rect();
+	int const bottom = (_BarGadget.Width > 0) ? _BarGadget.Y : CompositeSurface->Get_Height();
+	int left = area.X + (int)(HudSuperPack::TARGET_X * _Scale);
+	int top = area.Y + area.Height / 2 + (int)floorf(block_top * _Scale);
+	if (_BayBox.Width > 0) {
+		// Orbital Drop's bay stands at the same edge: the block goes below its tab, or beside its open panel.
+		if (_BayBox.Height <= (int)ceilf(HUD_BAY_TAB_H * _Scale)) {
+			top = std::max(top, _BayBox.Y + _BayBox.Height + (int)(12.0f * _Scale));
+		} else {
+			left = std::max(left, _BayBox.X + _BayBox.Width + (int)(12.0f * _Scale));
+		}
+	}
+	int const height = (int)ceilf(blockh * _Scale);
+	top = std::min(top, bottom - height);
+	if (top < area.Y) {
 		Super_Log(0, nullptr);
 		return;
 	}
-	float boxw = count * cw + (count - 1) * gap;
-	int width = (int)ceilf(boxw * _Scale);
-	int height = (int)ceilf(ch * _Scale);
-	if (!Ready_Overlay(_SuperGadget, width, height)) {
+
+	/*
+	**	Collapsed, only the READY cards and the one being aimed are shown, packed from the left;
+	**	the others wait in the edge. Every change of a card's place slides it there.
+	*/
+	HudSuperPack::Card packs[HUD_SUPER_MAX];
+	for (int index = 0; index < count; index++) {
+		packs[index].Ready = (_Supers[index].State == HSUP_READY);
+		packs[index].Aimed = (Map.IsTargettingMode == _Supers[index].ID);
+	}
+	int const hidden = HudSuperPack::Pack(packs, count, _SuperOpen, _SuperPlaces);
+	bool const instant = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
+	float cardx[HUD_SUPER_MAX];
+	float cardy[HUD_SUPER_MAX];
+	bool visible[HUD_SUPER_MAX];
+	bool moving = false;
+	float right = HudSuperPack::TARGET_X + HudSuperPack::TARGET_W;
+	for (int index = 0; index < count; index++) {
+		HudSuperPack::Box const rest = HudSuperPack::Rest_Box(_SuperPlaces[index], count);
+		HudSuperPack::Slide & slide = _SuperSlides[_Supers[index].ID];
+		slide.Aim(rest.X, rest.Y, now, instant);
+		slide.At(now, cardx[index], cardy[index]);
+		moving = moving || slide.Is_Moving(now);
+		visible[index] = cardx[index] + cw > HudSuperPack::CARDS_X + 0.5f;
+		if (visible[index]) {
+			right = std::max(right, cardx[index] + cw);
+		}
+	}
+	bool const counted = hidden > 0 && (!_SuperOpen || moving);
+	int const width = (int)ceilf((right - HudSuperPack::TARGET_X) * _Scale);
+	if (!Ready_Overlay(_SuperGadget, width, height) || !Popup_Ready(width, height)) {
 		return;
 	}
 	if (_SuperGadget.Image != _SuperImage) {
@@ -8614,23 +9058,29 @@ void Update_Super(void)
 		_SuperKey = 0;
 	}
 
+	// The gadget's corner in design units: x from the battlefield's left, y from its centre.
+	auto pixel_x = [&](float x) {return(floorf((x - HudSuperPack::TARGET_X) * _Scale + 0.5f));};
+	auto pixel_y = [&](float y) {return(floorf((y - block_top) * _Scale + 0.5f));};
 	unsigned accent = Accent();
+	bool const target_hover = (_Hover == PIECE_COUNT + HUD_SUPER_HIT + HUD_SUPER_TARGET);
 	unsigned long long key = 1469598103934665603ULL;
 	key = Hash_Add(key, (unsigned)count);
 	key = Hash_Add(key, accent);
-	key = Hash_Add(key, (unsigned)width);
+	key = Hash_Add(key, (unsigned)(width * 65536 + height));
+	key = Hash_Add(key, (unsigned)(_SuperOpen ? 1 : 0) + (target_hover ? 2u : 0u) + (counted ? 4u : 0u));
+	key = Hash_Add(key, (unsigned)hidden);
 	bool flashes[HUD_SUPER_MAX];
 	std::string chips[HUD_SUPER_MAX];
-	_Over->Set_Transform(_Scale, 0.0f, 0.0f);
 	for (int index = 0; index < count; index++) {
 		HudSuperStruct const & entry = _Supers[index];
+		int const number = _SuperPlaces[index].Key;
 		bool flash = entry.State == HSUP_READY && (int)(_SuperReadyAt[entry.ID] + 4000 - now) > 0 && ((now / 180) & 1) == 0;
 		flashes[index] = flash;
 		bool hover = (_Hover == PIECE_COUNT + HUD_SUPER_HIT + index);
 		chips[index].clear();
-		if (index < 4 && Options.ShowKeyHints) {
+		if (number >= 1 && number <= HudSuperPack::KEYS && Options.ShowKeyHints) {
 			char cmdname[24];
-			sprintf(cmdname, "Superweapon%d", index + 1);
+			sprintf(cmdname, "Superweapon%d", number);
 			chips[index] = Command_Key(Find_Command(cmdname));
 			size_t at = chips[index].find("SHIFT+");
 			if (at != std::string::npos) chips[index].replace(at, 6, "SH+");
@@ -8650,145 +9100,214 @@ void Update_Super(void)
 		key = Hash_Text(key, entry.Stem);
 		key = Hash_Add(key, flash ? 1u : 0u);
 		key = Hash_Add(key, hover ? 1u : 0u);
+		key = Hash_Add(key, packs[index].Aimed ? 1u : 0u);
+		key = Hash_Add(key, (unsigned)number);
+		key = Hash_Add(key, visible[index] ? 1u : 0u);
+		key = Hash_Add(key, (unsigned)(int)pixel_x(cardx[index]));
+		key = Hash_Add(key, (unsigned)(int)pixel_y(cardy[index]));
 		key = Hash_Text(key, chips[index].c_str());
 	}
 
 	if (key != _SuperKey) {
 		_SuperKey = key;
 		unsigned const text = Accent_Text();
-		_Over->Set_Clip(0.0f, 0.0f, boxw, ch);
-		_Over->Fill(0.0f, 0.0f, boxw, ch, SHELL_PANEL);
-		for (int index = 0; index < count; index++) {
-			HudSuperStruct const & entry = _Supers[index];
-			bool const hover = (_Hover == PIECE_COUNT + HUD_SUPER_HIT + index);
-			bool const flash = flashes[index];
-			float const x = index * (cw + gap);
-			bool const ready = entry.State == HSUP_READY;
-			bool const active = entry.State == HSUP_ACTIVE;
-			bool const offline = entry.State == HSUP_OFFLINE;
-			bool const hold = entry.State == HSUP_HOLD;
-			bool const funds = entry.State == HSUP_FUNDS;
-			bool const dimmed = hold || offline || funds;
-			_Over->Fill(x, 0.0f, cw, ch, SHELL_PANEL);
-
-			// H (0, 0, 128 x 24): dedicated state / countdown header above the cameo (no art covered).
-			unsigned const head_fill = flash ? SHELL_WHITE : (ready ? accent : (active ? SHELL_AMBER : SHELL_PANEL2));
-			_Over->Fill(x, 0.0f, cw, hh, head_fill);
-
-			// C (0, 24, 128 x 96): full unobstructed integer 128 x 96 cameo, zero radial pie wipe, key chip moved to header.
-			float const cy = hh;
-			float const cameo_h = 96.0f;
-			HudCameoStruct const * cameo = Fetch_Cameo(entry.Stem, entry.Cameo);
-			if (cameo != nullptr) {
-				float drawh = cameo_h;
-				float draww = drawh * cameo->Width / std::max(1, cameo->Height);
-				if (draww > cw) {
-					draww = cw;
-					drawh = draww * cameo->Height / std::max(1, cameo->Width);
+		ShellCanvasClass * const paint = _PopupCanvas;
+		paint->Clear_Clip();
+		paint->Clear_Transparent();
+		/*
+		**	The cards that the collapsed form hides first, the READY and aimed ones last, so that a
+		**	moving card passes under them. Each is drawn around its own corner and clipped at the
+		**	cards' left edge; the gaps stay clear and show the battlefield.
+		*/
+		for (int pass = 0; pass < 2; pass++) {
+			for (int index = 0; index < count; index++) {
+				if (!visible[index] || (packs[index].Ready || packs[index].Aimed) != (pass == 1)) {
+					continue;
 				}
-				Draw_Cameo(*_Over, *cameo, dimmed, x + (cw - draww) * 0.5f, cy + (cameo_h - drawh) * 0.5f, draww, drawh);
-			} else {
-				float const glyph = 64.0f;
-				Draw_Super_Glyph(*_Over, entry.Kind, x + (cw - glyph) * 0.5f, cy + (cameo_h - glyph) * 0.5f, glyph, offline ? SHELL_RED : (active ? SHELL_AMBER : (ready ? text : SHELL_WHITE)));
-			}
+				float const x = 0.0f;
+				paint->Set_Transform(_Scale, pixel_x(cardx[index]), pixel_y(cardy[index]));
+				// In whole pixels, so that the edge stands still while cards slide past it.
+				float const clip_left = std::clamp((pixel_x(HudSuperPack::CARDS_X) - pixel_x(cardx[index]) + 0.01f) / _Scale, 0.0f, cw);
+				auto card_clip = [&]() {paint->Set_Clip(clip_left, 0.0f, cw - clip_left, ch);};
+				card_clip();
+				HudSuperStruct const & entry = _Supers[index];
+				bool const hover = (_Hover == PIECE_COUNT + HUD_SUPER_HIT + index);
+				bool const aimed = packs[index].Aimed;
+				int const number = _SuperPlaces[index].Key;
+				bool const flash = flashes[index];
+				bool const ready = entry.State == HSUP_READY;
+				bool const active = entry.State == HSUP_ACTIVE;
+				bool const offline = entry.State == HSUP_OFFLINE;
+				bool const hold = entry.State == HSUP_HOLD;
+				bool const funds = entry.State == HSUP_FUNDS;
+				bool const dimmed = hold || offline || funds;
+				paint->Fill(x, 0.0f, cw, ch, SHELL_PANEL);
 
-			// On-hold 45-degree hatch strictly clipped to C (y 24..120).
-			if (hold) {
-				_Over->Set_Clip(x, cy, cw, cameo_h);
-				for (float offset = -cameo_h; offset < cw; offset += 22.0f) {
-					_Over->Line(x + offset, cy + cameo_h, x + offset + cameo_h, cy, 5.0f, SHELL_WHITE, 70);
+				// H (0, 0, 128 x 24): dedicated state / countdown header above the cameo (no art covered).
+				unsigned const head_fill = flash ? SHELL_WHITE : (ready ? accent : (active ? SHELL_AMBER : SHELL_PANEL2));
+				paint->Fill(x, 0.0f, cw, hh, head_fill);
+
+				// C (0, 24, 128 x 96): full unobstructed integer 128 x 96 cameo, zero radial pie wipe, key chip moved to header.
+				float const cy = hh;
+				float const cameo_h = 96.0f;
+				HudCameoStruct const * cameo = Fetch_Cameo(entry.Stem, entry.Cameo);
+				if (cameo != nullptr) {
+					float drawh = cameo_h;
+					float draww = drawh * cameo->Width / std::max(1, cameo->Height);
+					if (draww > cw) {
+						draww = cw;
+						drawh = draww * cameo->Height / std::max(1, cameo->Width);
+					}
+					Draw_Cameo(*paint, *cameo, dimmed, x + (cw - draww) * 0.5f, cy + (cameo_h - drawh) * 0.5f, draww, drawh);
+				} else {
+					float const glyph = 64.0f;
+					Draw_Super_Glyph(*paint, entry.Kind, x + (cw - glyph) * 0.5f, cy + (cameo_h - glyph) * 0.5f, glyph, offline ? SHELL_RED : (active ? SHELL_AMBER : (ready ? text : SHELL_WHITE)));
 				}
-				_Over->Set_Clip(0.0f, 0.0f, boxw, ch);
-			}
 
-			// Cost chip on C lower-left (x 2, y 94, h 26, Plex Mono 18) and support level pips on C lower-right (right x 126, bottom y 118).
-			if (entry.Cost > 0) {
-				char cost[16];
-				sprintf(cost, "%d", entry.Cost);
-				float const size = 18.0f;
-				float const chipw = _Over->Measure(cost, SHELL_FONT_MONO, size) + 10.0f;
-				float const chiph = 26.0f;
-				_Over->Fill(x + 2.0f, 94.0f, chipw, chiph, SHELL_BLACK, 215);
-				_Over->Text(x + 7.0f, 96.0f, cost, SHELL_FONT_MONO, size, (entry.Short || funds) ? SHELL_RED : text);
-			}
-			if (entry.Levels > 0) {
-				float const platew = entry.Levels * 10.0f + (entry.Levels - 1) * 4.0f + 8.0f;
-				float const plateh = 18.0f;
-				Draw_Super_Pips(*_Over, x + 126.0f - platew, 118.0f - plateh, entry.Level, entry.Levels, ready ? text : SHELL_WHITE);
-			}
-
-			// F (0, 120, 128 x 4): linear charge / active drain foot.
-			float const foot_y = cy + cameo_h;
-			float const fraction = (ready || funds) ? 1.0f : std::clamp((float)entry.Stage / (float)FactoryClass::STEP_COUNT, 0.0f, 1.0f);
-			_Over->Fill(x, foot_y, cw, 4.0f, SHELL_BLACK);
-			float const barw = cw * fraction;
-			if (hold) {
-				for (float dx = 0.0f; dx < barw; dx += 14.0f) {
-					_Over->Fill(x + dx, foot_y, std::min(8.0f, barw - dx), 4.0f, SHELL_MUTED);
+				// On-hold 45-degree hatch strictly clipped to C (y 24..120).
+				if (hold) {
+					paint->Set_Clip(std::max(x, clip_left), cy, cw - clip_left, cameo_h);
+					for (float offset = -cameo_h; offset < cw; offset += 22.0f) {
+						paint->Line(x + offset, cy + cameo_h, x + offset + cameo_h, cy, 5.0f, SHELL_WHITE, 70);
+					}
+					card_clip();
 				}
-			} else if (barw > 0.0f) {
-				unsigned const foot_ink = flash ? SHELL_WHITE : (ready ? accent : (active ? SHELL_AMBER : (offline ? SHELL_RED : (funds ? SHELL_MUTED : accent))));
-				_Over->Fill(x, foot_y, barw, 4.0f, foot_ink);
-			}
 
-			// Outer frame: 4 u on READY / flash / ACTIVE (D2), 2 u otherwise — drawn before header text so 4 u top stroke never clips header glyphs.
-			float const edge_w = (ready || active) ? 4.0f : 2.0f;
-			unsigned const edge = flash ? SHELL_WHITE : (ready ? accent : (active ? SHELL_AMBER : (hover ? SHELL_WHITE : (offline ? SHELL_RED : (hold ? SHELL_AMBER : (funds ? SHELL_MUTED : SHELL_RULE))))));
-			_Over->Frame(x, 0.0f, cw, ch, edge_w, edge);
+				// Cost chip on C lower-left (x 2, y 94, h 26, Plex Mono 18) and support level pips on C lower-right (right x 126, bottom y 118).
+				if (entry.Cost > 0) {
+					char cost[16];
+					sprintf(cost, "%d", entry.Cost);
+					float const size = 18.0f;
+					float const chipw = paint->Measure(cost, SHELL_FONT_MONO, size) + 10.0f;
+					float const chiph = 26.0f;
+					paint->Fill(x + 2.0f, 94.0f, chipw, chiph, SHELL_BLACK, 215);
+					paint->Text(x + 7.0f, 96.0f, cost, SHELL_FONT_MONO, size, (entry.Short || funds) ? SHELL_RED : text);
+				}
+				if (entry.Levels > 0) {
+					float const platew = entry.Levels * 10.0f + (entry.Levels - 1) * 4.0f + 8.0f;
+					float const plateh = 18.0f;
+					Draw_Super_Pips(*paint, x + 126.0f - platew, 118.0f - plateh, entry.Level, entry.Levels, ready ? text : SHELL_WHITE);
+				}
 
-			if (ready) {
-				float const sz = Fit_Size(*_Over, "READY", SHELL_FONT_DISPLAY, 15.0f, 11.0f, cw - 12.0f, 0.08f);
-				_Over->Text(x + cw * 0.5f, hh * 0.5f - sz * 0.72f, "READY", SHELL_FONT_DISPLAY, sz, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.08f);
-			} else if (active) {
-				int const clamped_s = std::clamp(entry.Seconds, 0, 99 * 60 + 59);
-				char timer[16];
-				sprintf(timer, "%02d:%02d", clamped_s / 60, clamped_s % 60);
-				Number(*_Over, x + 6.0f, 2.0f, timer, SHELL_FONT_MONO, 18.0f, SHELL_BLACK, SHELL_ALIGN_LEFT);
-				float const badge_max = cw - 72.0f;
-				float const badge_sz = Fit_Size(*_Over, "ACTIVE", SHELL_FONT_MONO, 15.0f, 11.0f, badge_max, 0.04f);
-				_Over->Text(x + 122.0f, 2.0f + (18.0f - badge_sz) * 0.5f, "ACTIVE", SHELL_FONT_MONO, badge_sz, SHELL_BLACK, SHELL_ALIGN_RIGHT, 0.04f);
-			} else if (offline) {
-				bool const storm = (entry.Reason == HSUP_REASON_ION_STORM);
-				char const * word = storm ? "ION STORM" : "LOW POWER";
-				unsigned const word_ink = storm ? SHELL_SOFT : SHELL_RED;
-				float track = 0.04f;
-				float wsize = Fit_Size(*_Over, word, SHELL_FONT_MONO, 18.0f, 16.0f, cw - 8.0f, track);
-				if (_Over->Measure(word, SHELL_FONT_MONO, wsize, track) > cw - 8.0f) track = 0.0f;
-				_Over->Text(x + cw * 0.5f, 2.0f, word, SHELL_FONT_MONO, wsize, word_ink, SHELL_ALIGN_CENTER, track);
-			} else if (hold) {
-				_Over->Fill(x + 6.0f, 7.0f, 4.0f, 12.0f, SHELL_AMBER);
-				_Over->Fill(x + 13.0f, 7.0f, 4.0f, 12.0f, SHELL_AMBER);
-				float track = 0.04f;
-				float wsize = Fit_Size(*_Over, "ON HOLD", SHELL_FONT_MONO, 18.0f, 16.0f, cw - 26.0f, track);
-				if (_Over->Measure("ON HOLD", SHELL_FONT_MONO, wsize, track) > cw - 26.0f) track = 0.0f;
-				_Over->Text(x + 22.0f, 2.0f, "ON HOLD", SHELL_FONT_MONO, wsize, SHELL_AMBER, SHELL_ALIGN_LEFT, track);
-			} else if (funds) {
-				float track = 0.04f;
-				float wsize = Fit_Size(*_Over, "NO FUNDS", SHELL_FONT_MONO, 18.0f, 16.0f, cw - 8.0f, track);
-				if (_Over->Measure("NO FUNDS", SHELL_FONT_MONO, wsize, track) > cw - 8.0f) track = 0.0f;
-				_Over->Text(x + cw * 0.5f, 2.0f, "NO FUNDS", SHELL_FONT_MONO, wsize, SHELL_SOFT, SHELL_ALIGN_CENTER, track);
-			} else {
-				int const clamped_s = std::clamp(entry.Seconds, 0, 99 * 60 + 59);
-				char timer[16];
-				sprintf(timer, "%02d:%02d", clamped_s / 60, clamped_s % 60);
-				Number(*_Over, x + 6.0f, 2.0f, timer, SHELL_FONT_MONO, 18.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
+				// F (0, 120, 128 x 4): linear charge / active drain foot.
+				float const foot_y = cy + cameo_h;
+				float const fraction = (ready || funds) ? 1.0f : std::clamp((float)entry.Stage / (float)FactoryClass::STEP_COUNT, 0.0f, 1.0f);
+				paint->Fill(x, foot_y, cw, 4.0f, SHELL_BLACK);
+				float const barw = cw * fraction;
+				if (hold) {
+					for (float dx = 0.0f; dx < barw; dx += 14.0f) {
+						paint->Fill(x + dx, foot_y, std::min(8.0f, barw - dx), 4.0f, SHELL_MUTED);
+					}
+				} else if (barw > 0.0f) {
+					unsigned const foot_ink = flash ? SHELL_WHITE : (ready ? accent : (active ? SHELL_AMBER : (offline ? SHELL_RED : (funds ? SHELL_MUTED : accent))));
+					paint->Fill(x, foot_y, barw, 4.0f, foot_ink);
+				}
+
+				// Outer frame: 4 u on READY / flash / ACTIVE, 2 u otherwise, drawn before the header text so the 4 u top never clips it.
+				// The card being aimed has the hover's white edge.
+				float const edge_w = (ready || active) ? 4.0f : 2.0f;
+				unsigned const edge = flash ? SHELL_WHITE : (ready ? accent : (active ? SHELL_AMBER : ((hover || aimed) ? SHELL_WHITE : (offline ? SHELL_RED : (hold ? SHELL_AMBER : (funds ? SHELL_MUTED : SHELL_RULE))))));
+				paint->Frame(x, 0.0f, cw, ch, edge_w, edge);
+
+				// The key number: the hint chip of the Superweapon key that fires the card, else the number alone.
 				char slot_txt[16];
-				char const * right_slot = !chips[index].empty() ? chips[index].c_str() : (snprintf(slot_txt, sizeof(slot_txt), "%d", index + 1), slot_txt);
+				char const * const right_slot = !chips[index].empty() ? chips[index].c_str() : ((number > 0) ? (snprintf(slot_txt, sizeof(slot_txt), "%d", number), slot_txt) : nullptr);
 				float const slot_max = cw - 72.0f;
-				float const slot_sz = Fit_Size(*_Over, right_slot, SHELL_FONT_MONO, 16.0f, 11.0f, slot_max);
-				std::string const slot_shown = Ellipsis(*_Over, right_slot, SHELL_FONT_MONO, slot_sz, slot_max);
-				_Over->Text(x + 122.0f, 2.0f + (18.0f - slot_sz) * 0.5f, slot_shown.c_str(), SHELL_FONT_MONO, slot_sz, SHELL_MUTED, SHELL_ALIGN_RIGHT);
+				if (ready) {
+					float const sz = Fit_Size(*paint, "READY", SHELL_FONT_DISPLAY, 15.0f, 11.0f, cw - 12.0f, 0.08f);
+					paint->Text(x + cw * 0.5f, hh * 0.5f - sz * 0.72f, "READY", SHELL_FONT_DISPLAY, sz, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.08f);
+					if (right_slot != nullptr) {
+						float const slot_sz = Fit_Size(*paint, right_slot, SHELL_FONT_MONO, 16.0f, 11.0f, slot_max);
+						std::string const slot_shown = Ellipsis(*paint, right_slot, SHELL_FONT_MONO, slot_sz, slot_max);
+						paint->Text(x + 122.0f, 2.0f + (18.0f - slot_sz) * 0.5f, slot_shown.c_str(), SHELL_FONT_MONO, slot_sz, SHELL_BLACK, SHELL_ALIGN_RIGHT);
+					}
+				} else if (active) {
+					int const clamped_s = std::clamp(entry.Seconds, 0, 99 * 60 + 59);
+					char timer[16];
+					sprintf(timer, "%02d:%02d", clamped_s / 60, clamped_s % 60);
+					Number(*paint, x + 6.0f, 2.0f, timer, SHELL_FONT_MONO, 18.0f, SHELL_BLACK, SHELL_ALIGN_LEFT);
+					float const badge_max = cw - 72.0f;
+					float const badge_sz = Fit_Size(*paint, "ACTIVE", SHELL_FONT_MONO, 15.0f, 11.0f, badge_max, 0.04f);
+					paint->Text(x + 122.0f, 2.0f + (18.0f - badge_sz) * 0.5f, "ACTIVE", SHELL_FONT_MONO, badge_sz, SHELL_BLACK, SHELL_ALIGN_RIGHT, 0.04f);
+				} else if (offline) {
+					bool const storm = (entry.Reason == HSUP_REASON_ION_STORM);
+					char const * word = storm ? "ION STORM" : "LOW POWER";
+					unsigned const word_ink = storm ? SHELL_SOFT : SHELL_RED;
+					float track = 0.04f;
+					float wsize = Fit_Size(*paint, word, SHELL_FONT_MONO, 18.0f, 16.0f, cw - 8.0f, track);
+					if (paint->Measure(word, SHELL_FONT_MONO, wsize, track) > cw - 8.0f) track = 0.0f;
+					paint->Text(x + cw * 0.5f, 2.0f, word, SHELL_FONT_MONO, wsize, word_ink, SHELL_ALIGN_CENTER, track);
+				} else if (hold) {
+					paint->Fill(x + 6.0f, 7.0f, 4.0f, 12.0f, SHELL_AMBER);
+					paint->Fill(x + 13.0f, 7.0f, 4.0f, 12.0f, SHELL_AMBER);
+					float track = 0.04f;
+					float wsize = Fit_Size(*paint, "ON HOLD", SHELL_FONT_MONO, 18.0f, 16.0f, cw - 26.0f, track);
+					if (paint->Measure("ON HOLD", SHELL_FONT_MONO, wsize, track) > cw - 26.0f) track = 0.0f;
+					paint->Text(x + 22.0f, 2.0f, "ON HOLD", SHELL_FONT_MONO, wsize, SHELL_AMBER, SHELL_ALIGN_LEFT, track);
+				} else if (funds) {
+					float track = 0.04f;
+					float wsize = Fit_Size(*paint, "NO FUNDS", SHELL_FONT_MONO, 18.0f, 16.0f, cw - 8.0f, track);
+					if (paint->Measure("NO FUNDS", SHELL_FONT_MONO, wsize, track) > cw - 8.0f) track = 0.0f;
+					paint->Text(x + cw * 0.5f, 2.0f, "NO FUNDS", SHELL_FONT_MONO, wsize, SHELL_SOFT, SHELL_ALIGN_CENTER, track);
+				} else {
+					int const clamped_s = std::clamp(entry.Seconds, 0, 99 * 60 + 59);
+					char timer[16];
+					sprintf(timer, "%02d:%02d", clamped_s / 60, clamped_s % 60);
+					Number(*paint, x + 6.0f, 2.0f, timer, SHELL_FONT_MONO, 18.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
+					if (right_slot != nullptr) {
+						float const slot_sz = Fit_Size(*paint, right_slot, SHELL_FONT_MONO, 16.0f, 11.0f, slot_max);
+						std::string const slot_shown = Ellipsis(*paint, right_slot, SHELL_FONT_MONO, slot_sz, slot_max);
+						paint->Text(x + 122.0f, 2.0f + (18.0f - slot_sz) * 0.5f, slot_shown.c_str(), SHELL_FONT_MONO, slot_sz, SHELL_MUTED, SHELL_ALIGN_RIGHT);
+					}
+				}
 			}
 		}
-		_Over->Clear_Clip();
-		_Over->Sync();
-		Copy_Canvas(*_Over, 0, 0, width, height, *_SuperGadget.Image, 0, 0);
+
+		/*
+		**	The reveal button and the count of hidden cards, one target as tall as a card: the arrow
+		**	points the way the cards will move. Lit while the cards are revealed.
+		*/
+		{
+			HudSuperPack::Box const box = HudSuperPack::Target_Box();
+			float const tw = box.W;
+			float const th = box.H;
+			float const notch = 12.0f;
+			float const upper = th - HudSuperPack::COUNT_H;
+			paint->Set_Transform(_Scale, 0.0f, pixel_y(box.Y));
+			paint->Clear_Clip();
+			unsigned const ground = _SuperOpen ? SHELL_PANEL2 : SHELL_PANEL;
+			float const shape[10] = {0.0f, 0.0f, tw - notch, 0.0f, tw, notch, tw, th, 0.0f, th};
+			paint->Polygon_Any(shape, 5, ground);
+			unsigned const ink = _SuperOpen ? text : (target_hover ? SHELL_WHITE : SHELL_SOFT);
+			float const arrow = 44.0f;
+			Draw_Glyph_Turned(*paint, GLYPH_UP, !_SuperOpen, (tw - arrow) * 0.5f, (upper - arrow) * 0.5f + 2.0f, arrow, ink, ground);
+			if (counted) {
+				paint->Fill(8.0f, upper - 1.0f, tw - 16.0f, 2.0f, SHELL_RULE2);
+				for (int line = 0; line < 3; line++) {
+					paint->Fill(16.0f, upper + 8.0f + line * 5.0f, tw - 32.0f, 2.0f, SHELL_MUTED);
+				}
+				char many[8];
+				snprintf(many, sizeof(many), "%d", hidden);
+				Number(*paint, tw * 0.5f, upper + 26.0f, many, SHELL_FONT_MONO, 24.0f, SHELL_SOFT, SHELL_ALIGN_CENTER);
+			}
+			if (_SuperOpen) {
+				paint->Fill(0.0f, th - 6.0f, tw, 6.0f, accent);
+			}
+			unsigned const rim = _SuperOpen ? Accent_Edge() : (target_hover ? SHELL_WHITE : SHELL_RULE2);
+			paint->Fill(0.0f, 0.0f, tw - notch, 2.0f, rim);
+			paint->Fill(0.0f, 0.0f, 2.0f, th, rim);
+			paint->Fill(0.0f, th - 2.0f, tw, 2.0f, rim);
+			paint->Fill(tw - 2.0f, notch, 2.0f, th - notch, rim);
+			float const band[8] = {tw - notch - 2.8f, 0.0f, tw - notch, 0.0f, tw, notch, tw, notch + 2.8f};
+			paint->Polygon_Any(band, 4, rim);
+		}
+		paint->Clear_Clip();
+		paint->Set_Transform(_Scale, 0.0f, 0.0f);
+		paint->Sync();
+		Copy_Alpha_Keyed_Canvas(*paint, width, height, *_SuperGadget.Image, 100);
 	}
 
-	int bottom = (_BarGadget.Width > 0) ? _BarGadget.Y : CompositeSurface->Get_Height();
-	int left = Tactical_Screen_Rect().X + (int)(16.0f * _Scale);
-	int top = bottom - height - (int)(12.0f * _Scale);
-	if (top < Tactical_Screen_Rect().Y || left + width > CompositeSurface->Get_Width()) {
+	if (left + width > CompositeSurface->Get_Width() || top + height > CompositeSurface->Get_Height()) {
 		Super_Log(count, nullptr);
 		return;
 	}
@@ -8796,23 +9315,41 @@ void Update_Super(void)
 	_SuperGadget.Y = top;
 	_SuperGadget.Width = width;
 	_SuperGadget.Height = height;
+	_SuperGadget.IsKeyed = true;
 	_SuperGadget.IsArmed = true;
+	float const clip_x = (float)left + (HudSuperPack::CARDS_X - HudSuperPack::TARGET_X) * _Scale;
 	for (int index = 0; index < count; index++) {
-		_SuperRects[index] = Rect(left + (int)(index * (cw + gap) * _Scale), top, (int)(cw * _Scale), height);
+		// A hidden card takes no clicks; a card still sliding out takes them on its part past the clip.
+		if (!_SuperPlaces[index].Shown || !visible[index]) {
+			_SuperRects[index] = Rect(0, 0, 0, 0);
+			continue;
+		}
+		int const x0 = left + (int)pixel_x(cardx[index]);
+		int const x1 = left + (int)pixel_x(cardx[index] + cw);
+		int const from = std::max(x0, (int)ceilf(clip_x));
+		_SuperRects[index] = Rect(from, top + (int)pixel_y(cardy[index]), std::max(0, x1 - from), (int)(ch * _Scale));
 	}
+	HudSuperPack::Box const box = HudSuperPack::Target_Box();
+	_SuperTarget = Rect(left, top + (int)pixel_y(box.Y), (int)ceilf(box.W * _Scale), (int)ceilf(box.H * _Scale));
 	Super_Log(count, &_SuperGadget);
 	_SuperCount = count;
 }
 
 
 /// <summary>
-/// Finds the superweapon card under a point of the screen, or -1.
+/// Finds what of the support power block is under a point of the screen: a card's place in the
+/// list, HUD_SUPER_TARGET for the reveal button, or -1. Hidden cards are not found.
 /// </summary>
 int Super_Hit(Point2D const & xy)
 {
+	auto within = [&](Rect const & rect) {
+		return(xy.X >= rect.X && xy.X < rect.X + rect.Width && xy.Y >= rect.Y && xy.Y < rect.Y + rect.Height);
+	};
+	if (_SuperCount > 0 && within(_SuperTarget)) {
+		return(HUD_SUPER_TARGET);
+	}
 	for (int index = 0; index < _SuperCount; index++) {
-		Rect const & rect = _SuperRects[index];
-		if (xy.X >= rect.X && xy.X < rect.X + rect.Width && xy.Y >= rect.Y && xy.Y < rect.Y + rect.Height) {
+		if (within(_SuperRects[index])) {
 			return(index);
 		}
 	}
@@ -8824,7 +9361,8 @@ int Super_Hit(Point2D const & xy)
 /// The superweapon cards' own click handler, run from the button list ahead of the tactical
 /// map so that nothing under a card ever sees the click. A left press only notes the card;
 /// the weapon is armed when the click is let go (see Hud_Input). A right press cancels
-/// targeting. Both buttons' presses and releases over a card are taken.
+/// targeting. A left press on the reveal button shows or hides the cards that are not ready.
+/// Both buttons' presses and releases over a card or the button are taken.
 /// </summary>
 bool Super_Click(unsigned flags)
 {
@@ -8836,6 +9374,13 @@ bool Super_Click(unsigned flags)
 	int index = Super_Hit(xy);
 	if (index < 0) {
 		return(false);
+	}
+	if (index == HUD_SUPER_TARGET) {
+		if (flags & GadgetClass::LEFTPRESS) {
+			_SuperOpen = !_SuperOpen;
+			_SuperKey = 0;
+		}
+		return(true);
 	}
 	if (flags & GadgetClass::LEFTPRESS) {
 		_SuperPressed = index;
@@ -9018,7 +9563,7 @@ void Update_Cmds(void)
 	_CmdGadget.Height = 0;
 	_CmdCount = 0;
 	_CmdShownCount = 0;
-	if (!GameActive || !ScenarioActive || Debug_Map || PlayerPtr == NULL || CompositeSurface == NULL || !_IsLaidOut || _TauntIsOn || _LogIsOn) {
+	if (!GameActive || !ScenarioActive || Debug_Map || PlayerPtr == NULL || CompositeSurface == NULL || !_IsLaidOut || _LogIsOn) {
 		_CmdKey = 0;
 		return;
 	}
@@ -9100,259 +9645,1456 @@ void Update_Cmds(void)
 }
 
 
-/// <summary>
-/// The taunt menu's panel: where it is on the screen, and how it is laid out.
-/// </summary>
-float const HUD_TAUNT_W = 1100.0f;
-float const HUD_TAUNT_HEAD = 76.0f;
-float const HUD_TAUNT_ROW = 64.0f;
-HudClickClass _TauntGadget;					// Takes every click while the menu is open.
-HudOverlayClass _TauntView;					// Carries the panel's picture.
-unsigned long long _TauntKey = 0;
-DSurface * _TauntImage = nullptr;
-Rect _TauntBox(0, 0, 0, 0);
-int const HUD_TAUNT_MUTE = 1000;			// The row number Taunt_Row gives the mute row.
-int _TauntCount = 0;						// How many taunts the side has.
-int _TauntVisible = 0;						// How many rows fit the panel.
-int _TauntScroll = 0;						// The first taunt shown.
+/*
+**	The wheel (radialmenu.h): a menu over the battlefield, used either by holding the press that opened it, moving to a
+**	wedge and letting go, or by clicking. For taunts and quick replies it is an arch standing on the command bar, always
+**	in the same place, outlined together with the bar's edge and the button it belongs to: two rows of slots, and in its
+**	centre the words and a few small buttons ("chips"). The beacon wheel is a ring with an open middle; it holds ten fixed wedges (beaconmsg.h): eight ready-made messages, Type...
+**	and Remove (Cancel while the beacon is being placed); it opens where a press in beacon placement mode lands, or on
+**	one of the player's own beacons. While a wheel is open it takes every mouse press and release: the window procedure
+**	keeps the map out (Hud_Wheel_Takes_Press, scroll.cpp) and _WheelGadget, at the head of the button list, keeps out
+**	the radar, the sidebar and the command bar; only a click beside an arch left open, on a HUD panel, closes it and
+**	goes on to the panel. The game runs on. It sends only events that exist (a taunt is Taunt_Send, a beacon the beacon
+**	events of beacon.cpp) and ordinary chat.
+**
+**	A press that opens a beacon wheel is decided in the window procedure, where the map would otherwise take it: the
+**	gate writes a ticket (the press's point and the beacon it is for), and the press, when it comes through the input
+**	queue to _WheelGadget, opens the wheel the ticket names. While a ticket waits every press is kept from the map.
+*/
+HudClickClass _WheelGadget;				// Full screen; takes the clicks while a wheel is open, and releases held back.
+HudOverlayClass _WheelView;				// Carries the wheel's picture; last in the list, so drawn over the other readouts.
+DSurface * _WheelImage = nullptr;
+unsigned long long _WheelKey = 0;
+RadialMenu::GestureType _Gesture;
+RadialMenu::SwallowType _Swallow;
+RadialMenu::KindType _WheelKind = RadialMenu::KIND_TAUNT;
+RadialMenu::WheelGeomType _WheelGeom{};
+int _WheelPage = 0;
+bool _WheelCaptured = false;			// The wheel holds the mouse capture while its left press is down.
+bool _WheelBarPress = false;			// True only while the Taunts bar button's command runs from its left press.
+Point2D _WheelPress(0, 0);				// Where that press was.
+int _WheelKeyPress = 0;					// The key (low byte) pressed in this input frame, for a command run from it.
+std::vector<int> _WheelOrder;			// The arch's lines (taunts of the table, or quick replies) in display order.
+std::vector<int> _WheelCats;			// The category of each line in display order.
+std::vector<int> _WheelLines;			// For each wedge of the page: its line, -1 for More.
+int _ReplyScope = -1;					// Whom quick replies go to: 1 the allies, 0 everyone, -1 not chosen this match.
+std::vector<RadialMenu::ChoiceType> _WheelChoices;
+int _GiveTo = -1;						// The gifts' arch: the heap index of the ally it gives to.
+BeaconWheelType _WheelBeacon{};			// The beacon wheel's beacon (beacon.h).
+bool _WheelFocusLost = false;			// The window lost the focus since the wheel opened (Hud_Wheel_Focus_Lost).
+float _WheelScale = 0.0f;				// The HUD scale and the battlefield view the wheel was laid out for: a
+Rect _WheelArea(0, 0, 0, 0);			// relayout that changes either closes it (its geometry is in old pixels).
+bool _WheelDoubleGuard = false;			// No left press yet since a beacon wheel opened (Wheel_Double_Click).
+Point2D _WheelOpenAt(0, 0);				// That wheel's opening press, and the gesture clock then.
+unsigned _WheelOpenMs = 0;
 
-
-/// <summary>
-/// Which row of the taunt menu a point is over: 0 to 7 a taunt, 8 the mute row, -1 the panel
-/// itself, -2 outside it.
-/// </summary>
-int Taunt_Row(Point2D const & xy)
+// A press the window procedure gave a beacon wheel, waiting for the input queue to bring it to _WheelGadget.
+struct WheelTicketType
 {
-	if (_TauntBox.Width <= 0 || xy.X < _TauntBox.X || xy.X >= _TauntBox.X + _TauntBox.Width || xy.Y < _TauntBox.Y || xy.Y >= _TauntBox.Y + _TauntBox.Height) {
-		return(-2);
-	}
-	float y = (xy.Y - _TauntBox.Y) / _Scale - HUD_TAUNT_HEAD;
-	if (y < 0.0f) return(-1);
-	int row = (int)(y / HUD_TAUNT_ROW);
-	if (row < _TauntVisible) {
-		return(_TauntScroll + row < _TauntCount ? _TauntScroll + row : -1);
-	}
-	return(row == std::max(_TauntVisible, 1) ? HUD_TAUNT_MUTE : -1);
+	bool Live;
+	Point2D At;							// The press, in composite pixels (the queue carries the same point).
+	unsigned Ms;
+	BeaconWheelType Beacon;
+};
+WheelTicketType _WheelTicket{};
+unsigned const WHEEL_TICKET_MS = 2000;	// A ticket whose press never comes lapses after this.
+
+// The capture demo ([Benchmark] WheelDemo, viewdiag.cpp): a pointer of its own and no device polling.
+bool _WheelDemo = false;
+Point2D _WheelDemoAt(0, 0);
+
+bool Hud_Panel_At(Point2D const & point);
+
+// The arch's chips, in design units from the middle of its foot. Hit and drawn from these.
+struct WheelChipType
+{
+	float X;
+	float Y;
+	float W;
+	float H;
+	char const * Text;
+};
+
+enum ChatChipType {
+	CHIP_ALLIES,
+	CHIP_ALL,
+	CHIP_TYPE,
+	CHIP_LOG,
+
+	CHAT_CHIPS
+};
+
+WheelChipType const _ChatChips[CHAT_CHIPS] = {
+	{-210.0f, -84.0f, 206.0f, 68.0f, "ALLIES"},
+	{4.0f, -84.0f, 206.0f, 68.0f, "ALL"},
+	{-210.0f, -160.0f, 206.0f, 68.0f, "TYPE..."},
+	{4.0f, -160.0f, 206.0f, 68.0f, "LOG"},
+};
+WheelChipType const _TauntChips[] = {
+	{-196.0f, -84.0f, 392.0f, 68.0f, ""},		// The mute switch; its text says how it stands.
+};
+WheelChipType const _GiveChips[] = {
+	{-196.0f, -84.0f, 392.0f, 68.0f, "NEXT ALLY"},		// Only with more than one to give to.
+};
+float const WHEEL_OUTLINE = 5.0f;				// The accent outline of an arch, the bar's edge under it, and a ring.
+unsigned const WHEEL_RULE = 0x46545B;			// The thin rules between the slots and the rows.
+
+
+bool Wheel_Taunt_Is_Open(void)
+{
+	return(_Gesture.Is_Open() && _WheelKind == RadialMenu::KIND_TAUNT);
+}
+
+
+bool Wheel_Chat_Is_Open(void)
+{
+	return(_Gesture.Is_Open() && _WheelKind == RadialMenu::KIND_CHAT);
+}
+
+
+bool Wheel_Give_Is_Open(void)
+{
+	return(_Gesture.Is_Open() && _WheelKind == RadialMenu::KIND_GIVE);
+}
+
+
+bool Wheel_Is_Arch(void)
+{
+	return(RadialMenu::Is_Arch_Kind(_WheelKind));
 }
 
 
 /// <summary>
-/// The taunt menu's click handler. Everything is taken while the menu is open: a click on a
-/// taunt sends it, the mute row flips the setting, and a click outside the panel or a right
-/// click closes it.
+/// The next house after this heap index, going round, that the player may give credits to; NULL when there is none.
+/// The search ends with the house at the index itself.
 /// </summary>
-bool Taunt_Click(unsigned flags)
+HouseClass const * Give_Next_Ally(int after)
 {
-	if (!_TauntIsOn || Keyboard == NULL) {
-		return(false);
-	}
-	bool pressed = (flags & (GadgetClass::LEFTPRESS|GadgetClass::LEFTRELEASE|GadgetClass::RIGHTPRESS|GadgetClass::RIGHTRELEASE)) != 0;
-	if (!pressed) {
-		return(false);
-	}
-	if (flags & GadgetClass::RIGHTPRESS) {
-		_TauntIsOn = false;
-	} else if (flags & GadgetClass::LEFTPRESS) {
-		int row = Taunt_Row(Point2D(Keyboard->MouseQX, Keyboard->MouseQY));
-		if (row == -2) {
-			_TauntIsOn = false;
-		} else if (row >= 0 && row < _TauntCount) {
-			if (Taunt_Cooldown_Ms() == 0) {
-				Taunt_Send(row);
-				_TauntIsOn = false;
-			} else {
-				Sound_Effect(Rule->ScoldSound);
-			}
-		} else if (row == HUD_TAUNT_MUTE) {
-			Taunt_Set_Muted(!Taunt_Is_Muted());
+	int const count = Houses.Count();
+	for (int step = 1; step <= count; step++) {
+		HouseClass const * house = Houses[(std::max(after, -1) + step) % count];
+		if (house != NULL && TeamFunds::Can_Give(PlayerPtr, house)) {
+			return(house);
 		}
+	}
+	return(NULL);
+}
+
+
+bool Give_Available(void)
+{
+	return(GameActive && !Session.Play && PlayerPtr != NULL && !PlayerPtr->IsObserver && !PlayerPtr->IsDefeated && Give_Next_Ally(-1) != NULL);
+}
+
+
+HouseClass const * Give_Receiver(void)
+{
+	return((_GiveTo >= 0 && _GiveTo < Houses.Count()) ? Houses[_GiveTo] : NULL);
+}
+
+
+// Greys the gifts the player cannot afford at the moment.
+void Give_Refresh_Choices(void)
+{
+	int const money = PlayerPtr->Own_Money();
+	for (size_t wedge = 0; wedge < _WheelChoices.size(); wedge++) {
+		_WheelChoices[wedge].Enabled = TeamFunds::Offer_Sum(_WheelLines[wedge], money) > 0;
+	}
+}
+
+
+// Quick replies are for a player in a skirmish or network match; everyone else gets the chat panel from the button.
+bool Quick_Chat_Available(void)
+{
+	return(GameActive && Session.Type != GAME_NORMAL && !Session.Play && PlayerPtr != NULL && !PlayerPtr->IsObserver && !PlayerPtr->IsDefeated);
+}
+
+
+// Do quick replies go to the allies? Until the player picks, they do when there is another person among them.
+bool Reply_To_Allies(void)
+{
+	if (_ReplyScope < 0 && PlayerPtr != NULL) {
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass const * house = Houses[index];
+			if (house != NULL && house != PlayerPtr && house->IsHuman && !house->IsDefeated && !house->IsObserver && PlayerPtr->Is_Ally(house)) {
+				return(true);
+			}
+		}
+	}
+	return(_ReplyScope == 1);
+}
+
+
+/// <summary>
+/// Says a line as the player: over the network as the chat hotkeys do, and in a game with nobody else to hear it,
+/// straight to the log as the player's own message.
+/// </summary>
+void Chat_Say(char const * words, bool allies)
+{
+	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+		ChatScopeType scope = ChatScopeType::Everyone;
+		if (PlayerPtr->IsObserver) {
+			scope = ChatScopeType::Observers;
+		} else if (allies && !Session.ObiWan) {
+			scope = ChatScopeType::Allies;
+		}
+		Session.MessageScope = scope;
+		Session.MessageTarget = -1;
+		Session.MessageAddress = IPXAddressClass();
+		Chat_Send(words);
+	} else {
+		Chat_Show(PlayerPtr, ChatScopeType::Everyone, NULL, words);
+		Chat_Speech_Own(words);
+	}
+}
+
+
+Point2D Wheel_Pointer(void)
+{
+	if (_WheelDemo) {
+		return(_WheelDemoAt);
+	}
+	return(Hud_Pointer());
+}
+
+
+bool Wheel_Is_Beacon(void)
+{
+	return(_WheelKind == RadialMenu::KIND_BEACON_PLACE || _WheelKind == RadialMenu::KIND_BEACON_LABEL);
+}
+
+
+bool Wheel_Ticket_Waiting(void)
+{
+	return(_WheelTicket.Live && timeGetTime() - _WheelTicket.Ms < WHEEL_TICKET_MS);
+}
+
+
+void Wheel_Release_Capture(void)
+{
+	if (_WheelCaptured) {
+		_WheelCaptured = false;
+		if (GetCapture() == MainWindow) {
+			ReleaseCapture();
+		}
+	}
+}
+
+
+/// <summary>
+/// Closes the wheel without sending anything. A left press that still holds it has its release held back.
+/// </summary>
+void Wheel_Close_Now(char const * why)
+{
+	if (!_Gesture.Is_Open()) {
+		return;
+	}
+	if (_Gesture.Is_Down() && _Gesture.Control == RadialMenu::CONTROL_LEFT) {
+		_Swallow.Taken(true);
+	}
+	_Gesture.Close();
+	Wheel_Release_Capture();
+	_WheelKey = 0;
+	_WheelPage = 0;
+	_WheelView.Width = 0;
+	_WheelView.Height = 0;
+	DebugString("[WHEEL] closed (%s)\n", why);
+}
+
+
+/// <summary>
+/// The wedges of the arch's page: a line each, and More when there are more lines than the arch has slots.
+/// </summary>
+void Wheel_Arch_Page(void)
+{
+	RadialMenu::PageType const page = RadialMenu::Page_Of((int)_WheelOrder.size(), _WheelPage);
+	_WheelLines.clear();
+	_WheelChoices.clear();
+	std::vector<int> cats;
+	for (int wedge = 0; wedge < page.Count; wedge++) {
+		_WheelLines.push_back(_WheelOrder[(size_t)(page.First + wedge)]);
+		_WheelChoices.push_back(RadialMenu::ChoiceType{RadialMenu::CHOICE_LINE, true});
+		cats.push_back(_WheelCats[(size_t)(page.First + wedge)]);
+	}
+	if (page.More) {
+		_WheelLines.push_back(-1);
+		_WheelChoices.push_back(RadialMenu::ChoiceType{RadialMenu::CHOICE_MORE, true});
+		cats.push_back(-1);
+	}
+	_WheelGeom.Wedges = page.Wedges;
+	_WheelGeom.Inner = RadialMenu::Inner_Count(cats);
+	_WheelKey = 0;
+}
+
+
+/// <summary>
+/// Reads the local side's taunts (taunt.cpp's side, so the lines shown are the lines Taunt_Send sends) into display
+/// order: the categories in the order they first appear in the table, the lines of each in table order.
+/// </summary>
+void Wheel_Taunt_Build(void)
+{
+	int const count = Taunt_Count(Taunt_Local_Is_Nod());
+	std::vector<std::string> names;
+	std::vector<int> cats;
+	for (int line = 0; line < count; line++) {
+		char name[32];
+		Taunt_Category(line, name, sizeof(name));
+		int id = -1;
+		for (size_t known = 0; known < names.size(); known++) {
+			if (_stricmp(names[known].c_str(), name) == 0) {
+				id = (int)known;
+			}
+		}
+		if (id < 0) {
+			id = (int)names.size();
+			names.push_back(name);
+		}
+		cats.push_back(id);
+	}
+	_WheelOrder = RadialMenu::Display_Order(cats);
+	for (int line : _WheelOrder) {
+		_WheelCats.push_back(cats[(size_t)line]);
+	}
+}
+
+
+/// <summary>
+/// After a wheel opens: the map drops a press it took (a press on the command bar can resolve to a cell, and the map
+/// would act on its release under the wheel), the wheel goes back to the head of the button list, and a left press
+/// that holds it takes the mouse capture so that its release reaches the game off the window.
+/// </summary>
+void Wheel_Opened(void)
+{
+	Map.Abort_Drag_Select();
+	if (_Gesture.Is_Down() && _Gesture.Control == RadialMenu::CONTROL_LEFT && Keyboard != NULL && Keyboard->Down(KN_LMOUSE)) {
+		SetCapture(MainWindow);
+		_WheelCaptured = true;
+	}
+	if (_WheelGadget.IsListed) {
+		Map.Add_First_Button(_WheelGadget);
+	}
+	_WheelKey = 0;
+	_WheelFocusLost = false;
+	_WheelScale = _Scale;
+	_WheelArea = Tactical_Screen_Rect();
+	_WheelDoubleGuard = false;
+}
+
+
+/// <summary>
+/// The screen rectangle of a command bar button; empty when the bar or the button is not laid out.
+/// </summary>
+Rect Bar_Button_Rect(int index)
+{
+	HudPieceStruct const & piece = _BarPieces[index];
+	if (_BarGadget.Width <= 0 || piece.W <= 0.0f) {
+		return(Rect(0, 0, 0, 0));
+	}
+	Rect rect = Piece_Rect(piece);
+	rect.Y += _BarGadget.Y;
+	return(rect);
+}
+
+
+/// <summary>
+/// Opens the arch of taunts or of quick replies. It always stands at the same place, at the left end of the command
+/// bar, whether its button or a key opened it. Dragged open from the button, a direction past its edge still picks.
+/// </summary>
+void Wheel_Open_Arch(RadialMenu::KindType kind, RadialMenu::ControlType control, int key, Point2D const & press)
+{
+	bool const chat = (kind == RadialMenu::KIND_CHAT);
+	bool const give = (kind == RadialMenu::KIND_GIVE);
+	if (!Hud_Active() || !_IsLaidOut || !(give ? Give_Available() : (chat ? Quick_Chat_Available() : Taunt_Available()))) {
+		return;
+	}
+	Wheel_Close_Now("another wheel");
+	Rect const & area = Tactical_Screen_Rect();
+	RadialMenu::LayoutType const layout = RadialMenu::Arch_Layout(_Scale);
+	Rect const origin = Bar_Button_Rect(give ? BAR_GIVE : (chat ? BAR_CHAT : BAR_TAUNT));
+	float cx, cy;
+	RadialMenu::Arch_Centre(layout, (float)area.X, (_BarGadget.Width > 0) ? (float)_BarGadget.Y : (float)(area.Y + area.Height), cx, cy);
+	_LogIsOn = false;
+	_WheelKind = kind;
+	_WheelPage = 0;
+	_WheelGeom.CX = floorf(cx + 0.5f);
+	_WheelGeom.CY = floorf(cy + 0.5f);
+	_WheelGeom.Layout = layout;
+	_WheelGeom.Arch = true;
+	_WheelGeom.Origin = RadialMenu::BoxType{(float)origin.X, (float)origin.Y, (float)origin.Width, (float)origin.Height};
+	if (give) {
+		// The owner of what is selected, else the ally of the last gift, else the first one.
+		HouseClass const * chosen = (CurrentObject.Count() > 0) ? CurrentObject[0]->Owner_HouseClass() : NULL;
+		if (!TeamFunds::Can_Give(PlayerPtr, chosen)) {
+			chosen = TeamFunds::Can_Give(PlayerPtr, Give_Receiver()) ? Give_Receiver() : Give_Next_Ally(-1);
+		}
+		_GiveTo = chosen->HeapID;
+	}
+	_WheelGeom.ChipCount = give ? (Give_Next_Ally(_GiveTo)->HeapID != _GiveTo ? 1 : 0) : (chat ? (int)CHAT_CHIPS : 1);
+	for (int chip = 0; chip < _WheelGeom.ChipCount; chip++) {
+		WheelChipType const & def = give ? _GiveChips[chip] : (chat ? _ChatChips[chip] : _TauntChips[chip]);
+		_WheelGeom.Chips[chip] = RadialMenu::BoxType{_WheelGeom.CX + def.X * _Scale, _WheelGeom.CY + def.Y * _Scale, def.W * _Scale, def.H * _Scale};
+	}
+	_WheelOrder.clear();
+	_WheelCats.clear();
+	if (chat) {
+		for (int reply = 0; reply < QUICK_REPLY_COUNT; reply++) {
+			_WheelOrder.push_back(reply);
+			_WheelCats.push_back(0);
+		}
+	} else if (give) {
+		for (int offer = 0; offer < TeamFunds::OFFER_COUNT; offer++) {
+			_WheelOrder.push_back(offer);
+			_WheelCats.push_back(0);
+		}
+	} else {
+		Wheel_Taunt_Build();
+	}
+	Wheel_Arch_Page();
+	if (give) {
+		Give_Refresh_Choices();
+	}
+	_Gesture.Open(control, key, (float)press.X, (float)press.Y, timeGetTime(), control == RadialMenu::CONTROL_LEFT);
+	Wheel_Opened();
+	DebugString("[WHEEL] %s open, %s, %d lines, %d inside, centre %d,%d\n", give ? "give" : (chat ? "chat" : "taunt"),
+		control == RadialMenu::CONTROL_LEFT ? "left press" : (control == RadialMenu::CONTROL_KEY ? "key" : "click"),
+		(int)_WheelOrder.size(), _WheelGeom.Inner, (int)_WheelGeom.CX, (int)_WheelGeom.CY);
+}
+
+
+/// <summary>
+/// Runs what a left press on a command bar button does. The Taunts and Give credits buttons' press opens their arch
+/// and holds it (Hud_Taunt_Toggle, Hud_Give_Toggle), the Chat button's the quick replies; where there are none, or with the chat panel open, the
+/// Chat button runs its command.
+/// </summary>
+void Bar_Run(int bar, CommandClass const * command, Point2D const & press)
+{
+	if (bar == BAR_CHAT && !_LogIsOn && Quick_Chat_Available()) {
+		Wheel_Open_Arch(RadialMenu::KIND_CHAT, RadialMenu::CONTROL_LEFT, 0, press);
+		return;
+	}
+	_WheelBarPress = (bar == BAR_TAUNT || bar == BAR_GIVE);
+	_WheelPress = press;
+	command->Execute();
+	_WheelBarPress = false;
+}
+
+
+/// <summary>
+/// The beacon wheel's ten wedges (beaconmsg.h): the messages, Type... and Remove (Cancel in a PLACE wheel).
+/// </summary>
+void Wheel_Beacon_Choices(void)
+{
+	_WheelLines.clear();
+	_WheelChoices.clear();
+	for (int wedge = 0; wedge < BeaconMessage::COUNT; wedge++) {
+		BeaconMessage::KindType const kind = BeaconMessage::Message(wedge).Kind;
+		RadialMenu::ChoiceKind const choice = (kind == BeaconMessage::KIND_TYPE) ? RadialMenu::CHOICE_TYPE
+			: ((kind == BeaconMessage::KIND_REMOVE) ? RadialMenu::CHOICE_REMOVE : RadialMenu::CHOICE_MESSAGE);
+		_WheelLines.push_back(wedge);
+		_WheelChoices.push_back(RadialMenu::ChoiceType{choice, true});
+	}
+	_WheelGeom.Wedges = BeaconMessage::COUNT;
+	_WheelKey = 0;
+}
+
+
+/// <summary>
+/// Opens a beacon wheel for a press that came through the input queue. A PLACE wheel is centred on the press and held
+/// by it: moving to a message and letting go places the beacon with it, letting go without moving places a plain
+/// beacon and leaves the wheel open on it. A LABEL wheel (a press on one of the player's own beacons) opens on the
+/// marker in click mode and the press's release is held back. Either is clamped whole into the battlefield view. A
+/// press refused as a placing click was before (the limit, a cell off the radar) opens nothing.
+/// </summary>
+void Wheel_Open_Beacon(BeaconWheelType const & beacon, Point2D const & press)
+{
+	if (!Hud_Active() || !_IsLaidOut) {
+		return;
+	}
+	Wheel_Close_Now("another wheel");
+	BeaconWheelType wheel = beacon;
+	if (!Beacon_Wheel_Begin(wheel)) {
+		Map.Abort_Drag_Select();
+		_Swallow.Taken(true);
+		DebugString("[WHEEL] beacon refused\n");
+		return;
+	}
+	Rect const & area = Tactical_Screen_Rect();
+	RadialMenu::LayoutType const layout = RadialMenu::Beacon_Layout(_Scale);
+	RadialMenu::BoxType box{(float)area.X, (float)area.Y, (float)area.Width, (float)area.Height};
+	float cx = (float)press.X;
+	float cy = (float)press.Y;
+	Point2D anchor;
+	if (wheel.Label && Beacon_Wheel_Anchor(wheel, anchor)) {
+		cx = (float)anchor.X;
+		cy = (float)anchor.Y;
+	}
+	// The ring stands clear of the power cards at the left edge, where it would reach them.
+	float clear_x = cx;
+	float clear_y = cy;
+	RadialMenu::Clamp_Centre(layout, box, clear_x, clear_y);
+	if (_SuperCount > 0 && _SuperGadget.Width > 0) {
+		// The block's drawn extent: the reveal button and every card shown.
+		Rect const block(_SuperGadget.X, _SuperGadget.Y, _SuperGadget.Width, _SuperGadget.Height);
+		float const room = RadialMenu::Plate_Radius(layout);
+		if (clear_y + room > block.Y && clear_y - room < block.Y + block.Height) {
+			float const inset = (float)(block.X + block.Width) - box.X;
+			box.X += inset;
+			box.W -= inset;
+		}
+	}
+	RadialMenu::Clamp_Centre(layout, box, cx, cy);
+	_WheelBeacon = wheel;
+	_WheelKind = wheel.Label ? RadialMenu::KIND_BEACON_LABEL : RadialMenu::KIND_BEACON_PLACE;
+	_WheelPage = 0;
+	_WheelGeom.CX = floorf(cx + 0.5f);
+	_WheelGeom.CY = floorf(cy + 0.5f);
+	_WheelGeom.Layout = layout;
+	_WheelGeom.Arch = false;
+	_WheelGeom.Inner = 0;
+	_WheelGeom.ChipCount = 0;
+	_WheelGeom.Origin = RadialMenu::BoxType{0.0f, 0.0f, 0.0f, 0.0f};
+	Wheel_Beacon_Choices();
+	unsigned const now = timeGetTime();		// Presentation only: the gesture's clock.
+	if (wheel.Label) {
+		_Gesture.Open_Clicked(now);
+		_Swallow.Taken(true);
+	} else {
+		bool const flick = RadialMenu::Is_Flick(_WheelGeom.CX, _WheelGeom.CY, (float)press.X, (float)press.Y);
+		_Gesture.Open(RadialMenu::CONTROL_LEFT, 0, (float)press.X, (float)press.Y, now, flick);
+	}
+	Wheel_Opened();
+	_WheelDoubleGuard = true;
+	_WheelOpenAt = press;
+	_WheelOpenMs = now;
+	DebugString("[WHEEL] beacon %s open, slot %d, cell %d,%d, press %d,%d, centre %d,%d\n", wheel.Label ? "label" : "place", wheel.Slot,
+		(int)wheel.Where.X, (int)wheel.Where.Y, press.X, press.Y, (int)_WheelGeom.CX, (int)_WheelGeom.CY);
+}
+
+
+/// <summary>
+/// Sends a line of the arch that was open: a taunt of the table, or a quick reply as ordinary chat.
+/// </summary>
+void Wheel_Send_Line(int line)
+{
+	if (line < 0) {
+		return;
+	}
+	if (_WheelKind == RadialMenu::KIND_CHAT) {
+		if (line < QUICK_REPLY_COUNT) {
+			DebugString("[WHEEL] reply %d to %s\n", line + 1, Reply_To_Allies() ? "allies" : "all");
+			Chat_Say(QuickReplies.Reply[line].Words, Reply_To_Allies());
+		}
+		return;
+	}
+	if (_WheelKind == RadialMenu::KIND_GIVE) {
+		int const sum = TeamFunds::Offer_Sum(line, PlayerPtr->Own_Money());
+		DebugString("[WHEEL] give %d to house %d\n", sum, _GiveTo);
+		TeamFunds::Send_Gift(Give_Receiver(), sum);
+		return;
+	}
+	DebugString("[WHEEL] taunt pick %d\n", line + 1);
+	Taunt_Send(line);
+}
+
+
+/// <summary>
+/// Presses one of the small buttons in the arch's centre: the taunts' mute switch, or for quick replies whom they go
+/// to, the line to type in and the chat panel. The last two close the arch.
+/// </summary>
+void Wheel_Press_Chip(int chip)
+{
+	_WheelKey = 0;
+	if (_WheelKind == RadialMenu::KIND_TAUNT) {
+		Taunt_Set_Muted(!Taunt_Is_Muted());
+		return;
+	}
+	if (_WheelKind == RadialMenu::KIND_GIVE) {
+		if (HouseClass const * next = Give_Next_Ally(_GiveTo)) {
+			_GiveTo = next->HeapID;
+		}
+		return;
+	}
+	switch (chip) {
+		case CHIP_ALLIES:
+		case CHIP_ALL:
+			_ReplyScope = (chip == CHIP_ALLIES) ? 1 : 0;
+			break;
+
+		case CHIP_TYPE: {
+			CommandClass const * command = Find_Command(Reply_To_Allies() ? "ChatToAllies" : "ChatToAll");
+			Wheel_Close_Now("type a line");
+			if (command != NULL) {
+				command->Execute();
+			}
+			break;
+		}
+
+		case CHIP_LOG:
+			Wheel_Close_Now("chat panel");
+			Hud_Chat_Open();
+			break;
+	}
+}
+
+
+/// <summary>
+/// Carries out what a gesture event means for the open wheel (RadialMenu::Decide).
+/// </summary>
+void Wheel_Apply(RadialMenu::GestureEventType const & ev)
+{
+	if (ev.Kind == RadialMenu::EV_NONE || !_Gesture.Is_Open()) {
+		return;
+	}
+	bool const cooling = (_WheelKind == RadialMenu::KIND_TAUNT) && Taunt_Cooldown_Ms() > 0;
+	RadialMenu::OutcomeType const outcome = RadialMenu::Decide(_WheelKind, ev, _WheelChoices.data(), (int)_WheelChoices.size(), cooling);
+	int const wedge = (ev.Target.Kind == RadialMenu::TARGET_WEDGE) ? ev.Target.Wedge : -1;
+	switch (outcome) {
+		case RadialMenu::OUT_NONE:
+		case RadialMenu::OUT_TO_OPEN:
+			break;
+
+		case RadialMenu::OUT_SEND: {
+			int const line = (wedge >= 0 && wedge < (int)_WheelLines.size()) ? _WheelLines[(size_t)wedge] : -1;
+			Wheel_Close_Now("sent");
+			Wheel_Send_Line(line);
+			break;
+		}
+
+		case RadialMenu::OUT_SCOLD:
+		case RadialMenu::OUT_SCOLD_CLOSE:
+			DebugString("[WHEEL] scold cooldown\n");
+			Sound_Effect(Rule->ScoldSound);
+			if (outcome == RadialMenu::OUT_SCOLD_CLOSE) {
+				Wheel_Close_Now("cooling");
+			}
+			break;
+
+		case RadialMenu::OUT_PAGE:
+			_WheelPage++;
+			Wheel_Arch_Page();
+			break;
+
+		case RadialMenu::OUT_CHIP:
+			Wheel_Press_Chip(ev.Target.Wedge);
+			break;
+
+		case RadialMenu::OUT_PLACE_PLAIN_TO_LABEL: {
+			// A click: the beacon goes up at once, as a click always placed it, and the wheel stays open on it.
+			int const slot = Beacon_Wheel_Place(_WheelBeacon, NULL);
+			DebugString("[WHEEL] beacon placed plain, slot %d\n", slot);
+			if (slot < 0) {
+				Wheel_Close_Now("refused");
+				break;
+			}
+			_WheelBeacon.Label = true;
+			_WheelBeacon.Slot = slot;
+			_WheelKind = RadialMenu::KIND_BEACON_LABEL;
+			_WheelKey = 0;
+			break;
+		}
+
+		case RadialMenu::OUT_PLACE_MESSAGE:
+		case RadialMenu::OUT_PLACE_TYPE:
+		case RadialMenu::OUT_PLACE_PLAIN: {
+			BeaconWheelType const beacon = _WheelBeacon;
+			char const * const words = (outcome == RadialMenu::OUT_PLACE_MESSAGE && wedge >= 0) ? BeaconMessage::Message(wedge).Words : NULL;
+			Wheel_Close_Now("placed");
+			int const slot = Beacon_Wheel_Place(beacon, words);
+			DebugString("[WHEEL] beacon placed, slot %d, message \"%s\"\n", slot, (words != NULL) ? words : "");
+			if (slot >= 0 && outcome == RadialMenu::OUT_PLACE_TYPE) {
+				Beacon_Wheel_Type(slot);
+			}
+			break;
+		}
+
+		case RadialMenu::OUT_LABEL:
+		case RadialMenu::OUT_TYPE:
+		case RadialMenu::OUT_REMOVE: {
+			int const slot = _WheelBeacon.Slot;
+			Wheel_Close_Now(outcome == RadialMenu::OUT_REMOVE ? "removed" : "labelled");
+			Beacon_Wheel_End_Placement();
+			if (outcome == RadialMenu::OUT_LABEL && wedge >= 0) {
+				DebugString("[WHEEL] beacon label, slot %d, message \"%s\"\n", slot, BeaconMessage::Message(wedge).Words);
+				Beacon_Wheel_Set_Label(slot, BeaconMessage::Message(wedge).Words);
+			} else if (outcome == RadialMenu::OUT_TYPE) {
+				Beacon_Wheel_Type(slot);
+			} else if (outcome == RadialMenu::OUT_REMOVE) {
+				DebugString("[WHEEL] beacon remove, slot %d\n", slot);
+				Beacon_Wheel_Remove(slot);
+			}
+			break;
+		}
+
+		case RadialMenu::OUT_CLOSE_END_PLACEMENT:
+			Wheel_Close_Now("backed out, placement ends");
+			Beacon_Wheel_End_Placement();
+			break;
+
+		default:
+			Wheel_Close_Now(ev.Kind == RadialMenu::EV_LOST ? "lost" : "backed out");
+			break;
+	}
+	if (!_Gesture.Is_Down()) {
+		Wheel_Release_Capture();
+	}
+}
+
+
+bool Wheel_May_Stay(void);
+
+
+/// <summary>
+/// Is this press, beside an arch that was left open, on one of the HUD's own controls (the command bar, the sidebar,
+/// a support power card or another panel)? It then closes the arch and goes on to the control.
+/// </summary>
+bool Wheel_Passes_Press(Point2D const & at)
+{
+	if (!Wheel_Is_Arch() || _Gesture.Phase != RadialMenu::PHASE_OPEN
+		|| RadialMenu::Hit(_WheelGeom, (float)at.X, (float)at.Y, false, false).Kind != RadialMenu::TARGET_OUTSIDE) {
+		return(false);
+	}
+	return(Bar_Hit(at) != -2 || (Map.IsSidebarActive && at.X >= SidebarRect.X) || Hud_Panel_At(at));
+}
+
+
+/// <summary>
+/// Is this left press the second press of a double click whose first press opened the beacon wheel? The window
+/// turns a double click into a press and a release in the queue, and the press would land on whatever wedge lies
+/// under the opening press (the marker's plate, or a press near a screen edge that moved the wheel inward). Only the
+/// first left press after the opening one is asked, within the system's double-click time and rectangle. The time is
+/// the gesture's clock of the last input poll, so no clock is read here.
+/// </summary>
+bool Wheel_Double_Click(Point2D const & at)
+{
+	if (!_WheelDoubleGuard || _WheelKind != RadialMenu::KIND_BEACON_LABEL) {
+		return(false);
+	}
+	int const dx = std::abs(at.X - _WheelOpenAt.X);
+	int const dy = std::abs(at.Y - _WheelOpenAt.Y);
+	return(dx <= GetSystemMetrics(SM_CXDOUBLECLK) && dy <= GetSystemMetrics(SM_CYDOUBLECLK)
+		&& _Gesture.LastTickMs - _WheelOpenMs <= (unsigned)GetDoubleClickTime());
+}
+
+
+/// <summary>
+/// A mouse press or release for the wheel (the gadget's handler, from the queued event). Returns true when it is
+/// taken: every press and release while a wheel is open, and a release held back after one closed. A wheel that may no
+/// longer stay (the input lock, the focus lost, a relayout, ...: Wheel_May_Stay) closes here first, before a press or a
+/// release can pick in it, and the event is held back.
+/// </summary>
+bool Wheel_Mouse(unsigned flags, Point2D const & at)
+{
+	bool const left_press = (flags & GadgetClass::LEFTPRESS) != 0;
+	bool const right_press = (flags & GadgetClass::RIGHTPRESS) != 0;
+	bool const left_release = (flags & GadgetClass::LEFTRELEASE) != 0;
+	bool const right_release = (flags & GadgetClass::RIGHTRELEASE) != 0;
+	if (left_press) {
+		_Swallow.Press(true);
+	}
+	if (right_press) {
+		_Swallow.Press(false);
+	}
+	if (!_Gesture.Is_Open()) {
+		if (left_press && Wheel_Ticket_Waiting() && at.X == _WheelTicket.At.X && at.Y == _WheelTicket.At.Y) {
+			_WheelTicket.Live = false;
+			Wheel_Open_Beacon(_WheelTicket.Beacon, at);
+			return(true);
+		}
+		if (left_release && _Swallow.Release(true)) {
+			return(true);
+		}
+		if (right_release && _Swallow.Release(false)) {
+			return(true);
+		}
+		return(false);
+	}
+
+	if (!Wheel_May_Stay()) {
+		if (left_press || right_press) {
+			_Swallow.Taken(left_press);
+		}
+		Wheel_Close_Now("closing condition");
+		if (left_release || right_release) {
+			_Swallow.Release(left_release);
+		}
+		return(true);
+	}
+
+	float const x = (float)at.X;
+	float const y = (float)at.Y;
+	if (left_press && Wheel_Passes_Press(at)) {
+		Wheel_Close_Now("another control");
+		return(false);
+	}
+	if (left_press) {
+		bool const second = Wheel_Double_Click(at);
+		_WheelDoubleGuard = false;
+		_Swallow.Taken(true);
+		if (second) {
+			DebugString("[WHEEL] double click's second press held back\n");
+			return(true);
+		}
+		Wheel_Apply(_Gesture.Left_Press(_WheelGeom, x, y, _Scale));
+	} else if (right_press) {
+		_Swallow.Taken(false);
+		Wheel_Apply(_Gesture.Right_Press());
+	} else if (left_release) {
+		if (!_Swallow.Release(true) && _Gesture.Is_Down() && _Gesture.Control == RadialMenu::CONTROL_LEFT) {
+			Wheel_Apply(_Gesture.Release(_WheelGeom, x, y, _Scale));
+		}
+	} else if (right_release) {
+		_Swallow.Release(false);
+	}
+	return(true);
+}
+
+
+bool Wheel_Click(unsigned flags)
+{
+	if (Keyboard == NULL) {
+		return(false);
+	}
+	return(Wheel_Mouse(flags, Point2D(Keyboard->MouseQX, Keyboard->MouseQY)));
+}
+
+
+/// <summary>
+/// The keys of an open wheel: the release of the key that holds it, Escape, and in an arch 1 to 9 and 0 for the first
+/// ten taunts of the table, the first ten quick replies or the gifts (eaten with Ctrl, Shift or Alt held, so a team key cannot slip through). Every other
+/// key goes on to the hotkeys. Returns true when the key was taken.
+/// </summary>
+bool Wheel_Keyboard(KeyNumType input)
+{
+	if (!_Gesture.Is_Open() || input == KN_NONE) {
+		return(false);
+	}
+	int const code = (int)(input & 0xFF);
+	if (code == KN_LMOUSE || code == KN_RMOUSE) {
+		return(false);
+	}
+	bool const released = (input & KN_RLSE_BIT) != 0;
+	if (released) {
+		if (_Gesture.Is_Down() && _Gesture.Control == RadialMenu::CONTROL_KEY && code == _Gesture.Key) {
+			Point2D const at = Wheel_Pointer();
+			Wheel_Apply(_Gesture.Release(_WheelGeom, (float)at.X, (float)at.Y, _Scale));
+			return(true);
+		}
+		return(false);
+	}
+	if (code == KN_ESC) {
+		Wheel_Apply(_Gesture.Escape());
+		return(true);
+	}
+	// In the beacon wheel Enter is Type... and Delete is Remove (Cancel while placing), today's keys for a beacon.
+	if (Wheel_Is_Beacon() && (code == (KN_RETURN & 0xFF) || code == (KN_DELETE & 0xFF)) && (input & (KN_SHIFT_BIT|KN_CTRL_BIT|KN_ALT_BIT)) == 0) {
+		int const wedge = (code == (KN_RETURN & 0xFF)) ? BeaconMessage::TYPE : BeaconMessage::REMOVE;
+		RadialMenu::GestureEventKind const kind = (_WheelKind == RadialMenu::KIND_BEACON_PLACE) ? RadialMenu::EV_HOLD_RELEASE : RadialMenu::EV_CLICK;
+		Wheel_Apply(RadialMenu::GestureEventType{kind, RadialMenu::TargetType{RadialMenu::TARGET_WEDGE, wedge}});
+		return(true);
+	}
+	if (Wheel_Is_Arch() && ((code >= KN_1 && code <= KN_9) || code == KN_0)) {
+		if ((input & (KN_SHIFT_BIT|KN_CTRL_BIT|KN_ALT_BIT)) == 0) {
+			int const pick = (code == KN_0) ? 9 : code - KN_1;
+			if (pick < (int)_WheelOrder.size()) {
+				bool const broke = (_WheelKind == RadialMenu::KIND_GIVE && TeamFunds::Offer_Sum(pick, PlayerPtr->Own_Money()) <= 0);
+				if (broke || (_WheelKind == RadialMenu::KIND_TAUNT && Taunt_Cooldown_Ms() > 0)) {
+					DebugString("[WHEEL] scold %s\n", broke ? "credits" : "cooldown");
+					Sound_Effect(Rule->ScoldSound);
+				} else {
+					Wheel_Close_Now("sent");
+					Wheel_Send_Line(pick);
+				}
+			}
+		}
+		return(true);
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// A ticket whose press is no longer in the input queue will not be met: drop it, so the gate stops keeping presses
+/// from the map. The window procedure queues the press in the same message that wrote the ticket, so an empty queue
+/// means the press was taken or flushed (a load, a dialog). Not in the capture demo, which feeds its presses itself.
+/// </summary>
+void Wheel_Ticket_Check(void)
+{
+	if (_WheelTicket.Live && !_WheelDemo && Keyboard != NULL && Keyboard->Check() == 0) {
+		_WheelTicket.Live = false;
+		DebugString("[WHEEL] ticket dropped, its press is gone\n");
+	}
+}
+
+
+/// <summary>
+/// The wheel's part of each input poll: the gesture's clock (a release that went missing closes the wheel without a
+/// pick), the pointer's movement (a press becomes a hold), the mouse wheel (turns a paged arch) and the cursor.
+/// </summary>
+void Wheel_Input_Tick(void)
+{
+	if (!_Gesture.Is_Open()) {
+		Wheel_Ticket_Check();
+		return;
+	}
+	if (!Wheel_May_Stay()) {
+		Wheel_Close_Now("closing condition");
+		return;
+	}
+	// A key that holds the wheel is not polled: with [Options] HoldKeyboard the keyboard hook keeps Ctrl, Alt and
+	// function-key combinations (the default Ctrl+T among them) from Windows and posts them to the queue, so the
+	// device never reads such a key as down (keyhold.cpp, keyholdrule.cpp). Its release comes through the queue
+	// (Wheel_Keyboard); a left press stands for it, and Escape, a right click or a lost focus close the wheel.
+	bool const polling = !Spawner_Frame_Checksum() && Keyboard != NULL && !_WheelDemo && _Gesture.Control != RadialMenu::CONTROL_KEY;
+	bool down = true;
+	bool empty = true;
+	if (polling && _Gesture.Is_Down()) {
+		down = Keyboard->Down(KeyNumType(_Gesture.Control == RadialMenu::CONTROL_KEY ? _Gesture.Key : (int)KN_LMOUSE)) != 0;
+		empty = Keyboard->Check() == 0;
+	}
+	RadialMenu::GestureEventType const ev = _Gesture.Tick(timeGetTime(), down, empty, polling);
+	if (ev.Kind == RadialMenu::EV_LOST) {
+		Wheel_Apply(ev);
+		return;
+	}
+	Point2D const at = Wheel_Pointer();
+	_Gesture.Move((float)at.X, (float)at.Y, _Scale);
+	int const turn = Game_Window_Take_Wheel();
+	if (turn != 0 && Wheel_Is_Arch() && RadialMenu::Page_Count((int)_WheelOrder.size()) > 1) {
+		int const pages = RadialMenu::Page_Count((int)_WheelOrder.size());
+		_WheelPage = (_WheelPage + ((turn > 0) ? pages - 1 : 1)) % pages;
+		Wheel_Arch_Page();
+	}
+	Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
+}
+
+
+/// <summary>
+/// Should the open wheel stay open? It closes, sending nothing, when the match ends, a dialog, an overlay or another
+/// HUD panel opens, the window loses focus, the input lock takes the HUD, the player is defeated or an observer, its
+/// content is no longer available, or input stopped reaching it.
+/// </summary>
+bool Wheel_May_Stay(void)
+{
+	if (!GameActive || !ScenarioActive || Debug_Map || _BannerIsOn || SpecialDialog != SDLG_NONE || !GameInFocus || Overlay_Is_Active()) {
+		return(false);
+	}
+	if ((Scen != NULL && Scen->IsInputLocked) || PlayerPtr == NULL || PlayerPtr->IsObserver || PlayerPtr->IsDefeated) {
+		return(false);
+	}
+	if (_LogIsOn || _BayIsOpen || _TxIsModal || _ScoreIsOn || Session.Messages.Is_Edit()) {
+		return(false);
+	}
+	if (!Hud_Active() || !_IsLaidOut || CompositeSurface == NULL || _Gesture.Is_Stale(timeGetTime())) {
+		return(false);
+	}
+	if (_WheelFocusLost || _Scale != _WheelScale || Tactical_Screen_Rect() != _WheelArea) {
+		return(false);
+	}
+	if (_WheelKind == RadialMenu::KIND_TAUNT && !Taunt_Available()) {
+		return(false);
+	}
+	if (_WheelKind == RadialMenu::KIND_CHAT && !Quick_Chat_Available()) {
+		return(false);
+	}
+	if (_WheelKind == RadialMenu::KIND_GIVE && (!Give_Available() || !TeamFunds::Can_Give(PlayerPtr, Give_Receiver()))) {
+		return(false);
+	}
+	if (Wheel_Is_Beacon() && !Beacon_Wheel_Valid(_WheelBeacon)) {
+		return(false);
 	}
 	return(true);
 }
 
 
 /// <summary>
-/// Opens or closes the taunt menu.
+/// The window procedure asks this before the map sees a mouse press. While a wheel is open, or a ticket waits, it
+/// takes every press, so the map never acts on one meant for the wheel; the queued press then reaches the wheel's
+/// gadget. Otherwise a left press on the battlefield that no HUD panel covers is taken when it opens a beacon wheel
+/// (Beacon_Takes_Press); the gate writes the ticket that the queued press will open the wheel with.
 /// </summary>
-void Taunt_Toggle(void)
+bool Wheel_Takes_Press(Point2D const & screen, bool left)
 {
-	if (!Hud_Active() || !Taunt_Available()) {
-		_TauntIsOn = false;
-		return;
+	if (Spawner_Frame_Checksum() || !Hud_Active() || !_IsLaidOut || (Scen != NULL && Scen->IsInputLocked) || SpecialDialog != SDLG_NONE) {
+		return(false);
 	}
-	_TauntIsOn = !_TauntIsOn;
-	_TauntScroll = 0;
-	_TauntKey = 0;
-	_LogIsOn = false;
+	if (_Gesture.Is_Open() || Wheel_Ticket_Waiting()) {
+		return(true);
+	}
+	BeaconWheelType beacon{};
+	if (left && Tactical_Screen_Rect().Is_Point_Within(screen) && !Hud_Panel_At(screen) && Beacon_Takes_Press(screen, beacon)) {
+		_WheelTicket.Live = true;
+		_WheelTicket.At = screen;
+		_WheelTicket.Ms = timeGetTime();
+		_WheelTicket.Beacon = beacon;
+		return(true);
+	}
+	return(false);
 }
 
 
 /// <summary>
-/// Keeps the taunt menu: a panel over the battlefield listing the taunts of the player's side
-/// (EVA for GDI, CABAL for Nod) with their numbers, voice categories, words and keys, greyed
-/// with a countdown while a taunt was sent too lately, and a row to mute other players'
-/// taunts. A list taller than the panel scrolls with the wheel. It is drawn again only when
-/// something it shows changes.
+/// Draws one line of text centred on a point, with a dark shadow when the popup plate is faint.
 /// </summary>
-void Update_Taunt(void)
+void Wheel_Text(ShellCanvasClass & canvas, float x, float cy, char const * text, ShellFontType font, float size, unsigned rgb, bool shadow, float tracking = 0.0f)
 {
-	_TauntGadget.Width = 0;
-	_TauntGadget.Height = 0;
-	_TauntView.Width = 0;
-	_TauntView.Height = 0;
-	_TauntBox = Rect(0, 0, 0, 0);
-	if (_TauntIsOn && (!Taunt_Available() || !GameActive || Debug_Map || CompositeSurface == NULL)) {
-		_TauntIsOn = false;
+	float const y = cy - size * 0.675f;
+	if (shadow) {
+		canvas.Text(x + 1.5f, y + 1.5f, text, font, size, 0x050709, SHELL_ALIGN_CENTER, tracking, 210);
 	}
-	if (!_TauntIsOn) {
-		_TauntKey = 0;
+	canvas.Text(x, y, text, font, size, rgb, SHELL_ALIGN_CENTER, tracking);
+}
+
+
+/// <summary>
+/// Paints one slot of the arch: its icon over its label, which takes two rows when it is long.
+/// </summary>
+void Wheel_Paint_Slot(ShellCanvasClass & canvas, RadialMenu::SectorType const & sector, bool outer, int icon, std::string const & label, unsigned ink, unsigned icon_ink, bool shadow)
+{
+	float const mid = (sector.A0 + sector.A1) / 2.0f;
+	float const radius = (sector.R1 + sector.R2) / 2.0f;
+	float x, y;
+	RadialMenu::Point_At(0.0f, 0.0f, radius, mid, x, y);
+
+	// The slot is as wide as its chord where it stands at the top, and as its depth where it lies at an end.
+	float const lean = mid * (RadialMenu::PI_F / 180.0f);
+	float const chord = 2.0f * radius * sinf((sector.A1 - sector.A0) * 0.5f * (RadialMenu::PI_F / 180.0f));
+	float const room = chord * fabsf(cosf(lean)) + (sector.R2 - sector.R1) * fabsf(sinf(lean)) - 28.0f;
+
+	std::string rows[2];
+	int const count = RadialMenu::Split_Label(label, rows[0], rows[1]);
+	float size = (count > 1) ? (outer ? 32.0f : 28.0f) : (outer ? 38.0f : 33.0f);
+	for (int row = 0; row < count; row++) {
+		size = std::min(size, Fit_Size(canvas, rows[row].c_str(), SHELL_FONT_BODY_BOLD, size, 20.0f, room));
+	}
+	float const scale = outer ? 3.5f : 2.6f;
+	float const icon_y = y - (outer ? 32.0f : 26.0f) - (count > 1 ? 6.0f : 0.0f);
+	if (shadow) {
+		Hud_Icon_Draw(canvas, icon, x + 2.0f, icon_y + 2.0f, scale, 0x050709);
+	}
+	Hud_Icon_Draw(canvas, icon, x, icon_y, scale, icon_ink);
+	float text_y = y + (outer ? 37.0f : 29.0f) - (count > 1 ? 4.0f : 0.0f);
+	for (int row = 0; row < count; row++) {
+		if (canvas.Measure(rows[row].c_str(), SHELL_FONT_BODY_BOLD, size) > room) {
+			rows[row] = Ellipsis(canvas, rows[row].c_str(), SHELL_FONT_BODY_BOLD, size, room);
+		}
+		Wheel_Text(canvas, x, text_y, rows[row].c_str(), SHELL_FONT_BODY_BOLD, size, ink, shadow);
+		text_y += size * 1.05f;
+	}
+}
+
+
+/// <summary>
+/// The icon and label of one of the arch's slots: a reply's own, or the taunt's tag ("label|icon", tauntline.h). A
+/// taunt without a tag shows its first words and the speech bubble.
+/// </summary>
+void Wheel_Slot_Content(int line, int & icon, std::string & label)
+{
+	if (line < 0) {
+		icon = HudIcon::Find("go");
+		label = "More";
 		return;
 	}
-	bool nod = Player_Is_Nod();
-	_TauntCount = Taunt_Count(nod);
-	float const maxh = Tactical_Screen_Rect().Height / _Scale - 40.0f;
-	int fit = (int)((maxh - HUD_TAUNT_HEAD - HUD_TAUNT_ROW - 20.0f) / HUD_TAUNT_ROW);
-	_TauntVisible = std::max(0, std::min(_TauntCount, fit));
-	_TauntScroll = std::clamp(_TauntScroll, 0, std::max(0, _TauntCount - _TauntVisible));
-	float const boxh = HUD_TAUNT_HEAD + HUD_TAUNT_ROW * (std::max(_TauntVisible, 1) + 1) + 20.0f;
-	int width = (int)ceilf(HUD_TAUNT_W * _Scale);
-	int height = (int)ceilf(boxh * _Scale);
-	if (width > Tactical_Screen_Rect().Width || height > Tactical_Screen_Rect().Height || !Ready_Overlay(_TauntView, width, height)) {
+	if (_WheelKind == RadialMenu::KIND_CHAT) {
+		icon = HudIcon::Find(QuickReplies.Reply[line].Icon);
+		label = QuickReplies.Reply[line].Words;
 		return;
 	}
-	if (_TauntView.Image != _TauntImage) {
-		_TauntImage = _TauntView.Image;
-		_TauntKey = 0;
+	if (_WheelKind == RadialMenu::KIND_GIVE) {
+		TeamFunds::OfferType const & offer = TeamFunds::Offers[line];
+		icon = HudIcon::Find("coin");
+		label = (offer.Percent > 0) ? std::string(offer.Label) : TeamFunds::Sum_Text(offer.Credits);
+		return;
 	}
-	int x = Tactical_Screen_Rect().X + (Tactical_Screen_Rect().Width - width) / 2;
-	int y = Tactical_Screen_Rect().Y + (Tactical_Screen_Rect().Height - height) / 2;
-	_TauntBox = Rect(x, y, width, height);
-
-	unsigned wait = Taunt_Cooldown_Ms();
-	bool muted = Taunt_Is_Muted();
-	Point2D mouse = Hud_Pointer();
-	int hover = Taunt_Row(mouse);
-
-	struct TauntRowStruct {
-		char Text[100];
-		char Category[16];
-		std::string Key;
-	};
-	std::vector<TauntRowStruct> rows(_TauntVisible);
-	unsigned long long hash = 1469598103934665603ULL;
-	hash = Hash_Add(hash, (unsigned)width);
-	hash = Hash_Add(hash, Accent());
-	hash = Hash_Add(hash, (unsigned)((wait + 999) / 1000));
-	hash = Hash_Add(hash, muted ? 1u : 0u);
-	hash = Hash_Add(hash, (unsigned)(hover + 3));
-	hash = Hash_Add(hash, (unsigned)(_TauntScroll * 64 + _TauntCount));
-	_Over->Set_Transform(_Scale, 0.0f, 0.0f);
-	bool scrolls = false;
-	float const textroom = HUD_TAUNT_W - 24.0f - 64.0f - 150.0f - 190.0f;
-	for (int row = 0; row < _TauntVisible; row++) {
-		int index = _TauntScroll + row;
-		Taunt_Text(index, rows[row].Text, sizeof(rows[row].Text));
-		Taunt_Category(index, rows[row].Category, sizeof(rows[row].Category));
-		Upper(rows[row].Category);
-		if (index < TAUNT_COUNT) {
-			char name[16];
-			sprintf(name, "Taunt%d", index + 1);
-			rows[row].Key = Command_Key(Find_Command(name));
-		}
-		hash = Hash_Text(hash, rows[row].Text);
-		hash = Hash_Text(hash, rows[row].Category);
-		hash = Hash_Text(hash, rows[row].Key.c_str());
-		if (_Over->Measure(rows[row].Text, SHELL_FONT_BODY, 26.0f) > textroom) {
-			scrolls = true;
+	char tag[40];
+	Taunt_Tag(line, tag, sizeof(tag));
+	label = TauntLine::Tag_Part(tag, 0);
+	icon = HudIcon::Find(TauntLine::Tag_Part(tag, 1).c_str());
+	if (label.empty()) {
+		char words[100];
+		Taunt_Text(line, words, sizeof(words));
+		label = words;
+		if (label.size() > 20) {
+			size_t const gap = label.rfind(' ', 20);
+			label = label.substr(0, gap == std::string::npos ? 20 : gap) + "...";
 		}
 	}
-	if (scrolls) {
-		hash = Hash_Add(hash, timeGetTime() / 100);
+}
+
+
+/// <summary>
+/// Paints the arch around (0, 0), the middle of its foot on the bar's top edge, in design units on the alpha popup
+/// canvas: an inner and an outer row of slots, the chips and the words in the centre, and one accent outline.
+/// </summary>
+void Wheel_Paint_Arch(ShellCanvasClass & canvas, RadialMenu::TargetType const & pointed, bool opaque, bool shadow, unsigned wait)
+{
+	RadialMenu::LayoutType const d = RadialMenu::Arch_Layout(1.0f);
+	unsigned const accent = Accent();
+	bool const chat = (_WheelKind == RadialMenu::KIND_CHAT);
+	bool const give = (_WheelKind == RadialMenu::KIND_GIVE);
+	bool const cooling = wait > 0;
+	int const wedges = (int)_WheelChoices.size();
+	int const pointed_wedge = (pointed.Kind == RadialMenu::TARGET_WEDGE) ? pointed.Wedge : -1;
+	static float pts[2 * 200];
+
+	if (opaque) {
+		canvas.Pie(0.0f, 0.0f, d.OuterR, d.OuterR, 180.0f, 180.0f, SHELL_PANEL);
 	}
-	if (hash != _TauntKey) {
-		_TauntKey = hash;
-		unsigned accent = Accent();
-		float const boxw = HUD_TAUNT_W;
-		_Over->Set_Clip(0.0f, 0.0f, boxw, boxh);
-		_Over->Fill(0.0f, 0.0f, boxw, boxh, SHELL_PANEL);
-		_Over->Fill(0.0f, 0.0f, boxw, HUD_TAUNT_HEAD, accent);
-		Draw_Glyph(*_Over, nod ? GLYPH_NOD : GLYPH_GDI, 18.0f, 14.0f, 48.0f, SHELL_BLACK, accent);
-		_Over->Text(82.0f, 20.0f, nod ? "CABAL" : "EVA", SHELL_FONT_DISPLAY, 38.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.08f);
-		char state[48];
-		if (_TauntCount <= 0) {
-			strcpy(state, "NO VOICE DATA");
-		} else if (wait > 0) {
-			sprintf(state, "NEXT IN %u S", (wait + 999) / 1000);
-		} else if (_TauntCount > _TauntVisible) {
-			strcpy(state, "CLICK OR PRESS A NUMBER  -  WHEEL SCROLLS");
+	RadialMenu::WheelGeomType unit = _WheelGeom;
+	unit.Layout = d;
+	for (int wedge = 0; wedge < wedges; wedge++) {
+		RadialMenu::SectorType const sector = RadialMenu::Wedge_Sector(unit, wedge);
+		bool const lit = (wedge == pointed_wedge);
+		bool const grey = (cooling && _WheelChoices[(size_t)wedge].Kind == RadialMenu::CHOICE_LINE) || !_WheelChoices[(size_t)wedge].Enabled;
+		if (lit) {
+			int const n = RadialMenu::Sector_Points(0.0f, 0.0f, sector.R1, sector.R2, sector.A0, sector.A1, 3.0f, pts, 200);
+			canvas.Polygon_Any(pts, n, grey ? 0x59636A : accent);
+		}
+		int icon = -1;
+		std::string label;
+		Wheel_Slot_Content(_WheelLines[(size_t)wedge], icon, label);
+		unsigned const ink = lit ? (grey ? SHELL_WHITE : SHELL_BLACK) : (grey ? SHELL_MUTED : SHELL_WHITE);
+		unsigned const icon_ink = lit ? ink : (grey ? SHELL_MUTED : accent);
+		Wheel_Paint_Slot(canvas, sector, wedge >= _WheelGeom.Inner, icon, label, ink, icon_ink, shadow && !lit);
+	}
+
+	// Thin rules between the slots and the rows, then the one outline that the bar's edge carries on.
+	for (int wedge = 0; wedge < wedges; wedge++) {
+		RadialMenu::SectorType const sector = RadialMenu::Wedge_Sector(unit, wedge);
+		if (sector.A0 <= -89.9f) {
+			continue;
+		}
+		float x0, y0, x1, y1;
+		RadialMenu::Point_At(0.0f, 0.0f, sector.R1, sector.A0, x0, y0);
+		RadialMenu::Point_At(0.0f, 0.0f, sector.R2, sector.A0, x1, y1);
+		canvas.Line(x0, y0, x1, y1, 3.0f, WHEEL_RULE);
+	}
+	canvas.Arc(0.0f, 0.0f, d.CentreR, d.CentreR, 180.0f, 180.0f, 3.0f, WHEEL_RULE);
+	if (_WheelGeom.Inner > 0 && _WheelGeom.Inner < wedges) {
+		canvas.Arc(0.0f, 0.0f, d.BandR, d.BandR, 180.0f, 180.0f, 3.0f, WHEEL_RULE);
+	}
+	canvas.Arc(0.0f, 0.0f, d.OuterR, d.OuterR, 180.0f, 180.0f, WHEEL_OUTLINE, accent);
+
+	// The chips.
+	int const chip_alpha = opaque ? 255 : 230;
+	for (int chip = 0; chip < _WheelGeom.ChipCount; chip++) {
+		WheelChipType const & def = give ? _GiveChips[chip] : (chat ? _ChatChips[chip] : _TauntChips[chip]);
+		bool const hot = pointed.Kind == RadialMenu::TARGET_CHIP && pointed.Wedge == chip;
+		bool on = false;
+		char const * text = def.Text;
+		if (give) {
+			on = false;
+		} else if (!chat) {
+			on = Taunt_Is_Muted();
+			text = on ? "OTHERS: MUTED" : "OTHERS: HEARD";
+		} else if (chip == CHIP_ALLIES || chip == CHIP_ALL) {
+			on = (Reply_To_Allies() == (chip == CHIP_ALLIES));
+		}
+		canvas.Fill(def.X, def.Y, def.W, def.H, on ? accent : 0x1B252A, on ? 255 : chip_alpha);
+		canvas.Frame(def.X, def.Y, def.W, def.H, hot ? 4.0f : 2.0f, hot ? SHELL_WHITE : 0x46545B);
+		Wheel_Text(canvas, def.X + def.W / 2.0f, def.Y + def.H / 2.0f, text, SHELL_FONT_MONO, 26.0f, on ? SHELL_BLACK : SHELL_WHITE, false, 0.06f);
+	}
+
+	// The words above the chips: whom a reply or a gift goes to, or the pointed taunt in full.
+	if (chat) {
+		Wheel_Text(canvas, 0.0f, -202.0f, Reply_To_Allies() ? "SAY TO ALLIES" : "SAY TO ALL", SHELL_FONT_MONO, 27.0f, Accent_Text(), shadow, 0.06f);
+		return;
+	}
+	int const line = (pointed_wedge >= 0 && pointed_wedge < wedges) ? _WheelLines[(size_t)pointed_wedge] : -1;
+	char head[64] = "TAUNT";
+	char words[100] = "Pick a line";
+	HouseClass const * const to = give ? Give_Receiver() : NULL;
+	std::string const play = (to != NULL) ? Computer_Play(to) : std::string();
+	if (give) {
+		int const sum = (line >= 0) ? TeamFunds::Offer_Sum(line, PlayerPtr->Own_Money()) : 0;
+		if (sum > 0) {
+			snprintf(head, sizeof(head), "GIVE %s TO", TeamFunds::Sum_Text(sum).c_str());
 		} else {
-			strcpy(state, "CLICK OR PRESS A NUMBER");
+			strcpy(head, line >= 0 ? "NOT ENOUGH CREDITS" : "GIVE CREDITS TO");
 		}
-		_Over->Text(boxw - 24.0f, 24.0f, state, SHELL_FONT_MONO, 24.0f, SHELL_BLACK, SHELL_ALIGN_RIGHT, 0.06f);
-		if (_TauntCount <= 0) {
-			_Over->Text(boxw / 2.0f, HUD_TAUNT_HEAD + 16.0f, "No taunt voice data installed", SHELL_FONT_BODY_BOLD, 28.0f, SHELL_MUTED, SHELL_ALIGN_CENTER);
+		snprintf(words, sizeof(words), "%s", to != NULL ? (char const *)to->IniName : "");
+	} else if (line >= 0) {
+		char category[32];
+		Taunt_Category(line, category, sizeof(category));
+		Upper(category);
+		snprintf(head, sizeof(head), "%s / %s", Taunt_Local_Is_Nod() ? "CABAL" : "EVA", category);
+		Taunt_Text(line, words, sizeof(words));
+	} else if (pointed_wedge >= 0) {
+		int const pages = RadialMenu::Page_Count((int)_WheelOrder.size());
+		strcpy(head, "MORE");
+		snprintf(words, sizeof(words), "Page %d of %d", (_WheelPage % pages) + 1, pages);
+	} else if (cooling) {
+		words[0] = '\0';
+	}
+	if (cooling) {
+		snprintf(head, sizeof(head), "NEXT IN %u S", (wait + 999) / 1000);
+	}
+	float size = 34.0f;
+	std::vector<std::string> wrapped;
+	for (;;) {
+		wrapped.clear();
+		Wrap_Text(canvas, words, SHELL_FONT_BODY_BOLD, size, give ? 340.0f : 430.0f, wrapped);
+		if (size <= 24.0f || wrapped.size() <= (give ? 1u : (size > 30.0f ? 2u : 3u))) {
+			break;
 		}
-		for (int row = 0; row < _TauntVisible; row++) {
-			int index = _TauntScroll + row;
-			float top = HUD_TAUNT_HEAD + row * HUD_TAUNT_ROW;
-			if (hover == index && wait == 0) {
-				_Over->Fill(0.0f, top, boxw, HUD_TAUNT_ROW, SHELL_PANEL2);
+		size -= 1.0f;
+	}
+	// A computer ally's level and style take the line under its name.
+	if (!play.empty()) {
+		float const playsize = Fit_Size(canvas, play.c_str(), SHELL_FONT_MONO, 21.0f, 14.0f, 400.0f);
+		Wheel_Text(canvas, 0.0f, -94.0f, play.c_str(), SHELL_FONT_MONO, playsize, SHELL_WHITE, shadow);
+	}
+	float y = (play.empty() ? -104.0f : -124.0f) - size * 0.6f - (float)(wrapped.empty() ? 0 : wrapped.size() - 1) * size * 1.2f;
+	Wheel_Text(canvas, 0.0f, (words[0] == '\0') ? -140.0f : y - size * 0.6f - 20.0f, head, SHELL_FONT_MONO, 25.0f, Accent_Text(), shadow, 0.06f);
+	if (words[0] != '\0') {
+		for (std::string const & row : wrapped) {
+			float x = 0.0f;
+			if (to != NULL && &row == &wrapped.front()) {
+				// The ally's colour, in a square before the name.
+				float const box = size * 0.6f;
+				float const wide = canvas.Measure(row.c_str(), SHELL_FONT_BODY_BOLD, size);
+				x = box * 0.75f;
+				canvas.Fill(x - wide * 0.5f - box * 1.5f, y - box * 0.5f, box, box, Watch_Colour(to));
 			}
-			_Over->Fill(14.0f, top + HUD_TAUNT_ROW - 2.0f, boxw - 28.0f, 2.0f, SHELL_RULE);
-			unsigned ink = wait > 0 ? SHELL_RULE2 : SHELL_WHITE;
-			char number[8];
-			sprintf(number, "%d", index + 1);
-			_Over->Fill(24.0f, top + 12.0f, 40.0f, 40.0f, wait > 0 ? SHELL_PANEL2 : accent);
-			_Over->Text(44.0f, top + 14.0f, number, SHELL_FONT_MONO, index + 1 >= 10 ? 22.0f : 28.0f, wait > 0 ? SHELL_MUTED : SHELL_BLACK, SHELL_ALIGN_CENTER);
-			// The voice category chip.
-			float catw = 130.0f;
-			_Over->Frame(80.0f, top + 14.0f, catw, 36.0f, 2.0f, wait > 0 ? SHELL_RULE : SHELL_MUTED);
-			float catsize = Fit_Size(*_Over, rows[row].Category, SHELL_FONT_MONO, 20.0f, 12.0f, catw - 12.0f);
-			_Over->Text(80.0f + catw / 2.0f, top + 18.0f, rows[row].Category, SHELL_FONT_MONO, catsize, wait > 0 ? SHELL_RULE2 : Accent_Text(), SHELL_ALIGN_CENTER);
-			float textx = 80.0f + catw + 16.0f;
-			float size = 26.0f;
-			float top2 = top + (HUD_TAUNT_ROW - size * 1.35f) / 2.0f;
-			if (_Over->Measure(rows[row].Text, SHELL_FONT_BODY, size) <= textroom) {
-				_Over->Text(textx, top2, rows[row].Text, SHELL_FONT_BODY, size, ink);
-			} else {
-				Scroll_Text(*_Over, textx, top2, textroom, size * 1.5f, rows[row].Text, SHELL_FONT_BODY, size, ink, 0.0f, 0.0f, boxw, boxh);
-			}
-			if (!rows[row].Key.empty()) {
-				float chipw = _Over->Measure(rows[row].Key.c_str(), SHELL_FONT_MONO, 22.0f) + 20.0f;
-				_Over->Frame(boxw - 24.0f - chipw, top + 14.0f, chipw, 36.0f, 2.0f, SHELL_RULE2);
-				_Over->Text(boxw - 24.0f - chipw / 2.0f, top + 18.0f, rows[row].Key.c_str(), SHELL_FONT_MONO, 22.0f, ink, SHELL_ALIGN_CENTER);
-			}
+			Wheel_Text(canvas, x, y, row.c_str(), SHELL_FONT_BODY_BOLD, size, SHELL_WHITE, shadow);
+			y += size * 1.2f;
 		}
-		if (_TauntCount > _TauntVisible && _TauntVisible > 0) {
-			// A scroll thumb down the right edge.
-			float trackh = _TauntVisible * HUD_TAUNT_ROW;
-			float thumbh = std::max(24.0f, trackh * _TauntVisible / _TauntCount);
-			float thumby = HUD_TAUNT_HEAD + (trackh - thumbh) * _TauntScroll / std::max(1, _TauntCount - _TauntVisible);
-			_Over->Fill(boxw - 8.0f, thumby, 5.0f, thumbh, SHELL_MUTED);
+	}
+}
+
+
+/// <summary>
+/// Draws a beacon message's glyph (beaconmsg.h) on the canvas, centred on a point; unit is the size of one of the
+/// glyph's 20 box units.
+/// </summary>
+void Wheel_Beacon_Glyph(ShellCanvasClass & canvas, int glyph, float cx, float cy, float unit, float thickness, unsigned rgb)
+{
+	BeaconMessage::GlyphType const shape = BeaconMessage::Glyph(glyph);
+	for (int index = 0; index < shape.Count; index++) {
+		BeaconMessage::StrokeType const & stroke = shape.Strokes[index];
+		if (stroke.Kind == 'C') {
+			canvas.Ellipse_Outline(cx + stroke.A * unit, cy + stroke.B * unit, stroke.C * unit, stroke.C * unit, thickness, rgb);
+		} else {
+			canvas.Line(cx + stroke.A * unit, cy + stroke.B * unit, cx + stroke.C * unit, cy + stroke.D * unit, thickness, rgb);
 		}
-		float mutetop = HUD_TAUNT_HEAD + std::max(_TauntVisible, 1) * HUD_TAUNT_ROW;
-		if (hover == HUD_TAUNT_MUTE) {
-			_Over->Fill(0.0f, mutetop, boxw, HUD_TAUNT_ROW, SHELL_PANEL2);
+	}
+}
+
+
+/// <summary>
+/// Paints the beacon's ring around (0, 0) in design units on the alpha popup canvas: ten wedges, each a glyph and a
+/// short name, the first centred on the top, around an open middle through which the spot shows. (ax, ay) is the
+/// beacon's point relative to the centre when the ring was moved off it (anchored).
+/// </summary>
+void Wheel_Paint_Beacon(ShellCanvasClass & canvas, RadialMenu::TargetType const & pointed, bool opaque, bool shadow, bool anchored, float ax, float ay)
+{
+	RadialMenu::LayoutType const d = RadialMenu::Beacon_Layout(1.0f);
+	unsigned const accent = Accent();
+	bool const placing = (_WheelKind == RadialMenu::KIND_BEACON_PLACE);
+	int const wedges = BeaconMessage::COUNT;
+	int const pointed_wedge = (pointed.Kind == RadialMenu::TARGET_WEDGE) ? pointed.Wedge : -1;
+	float const label_r = 290.0f;
+	static float pts[2 * 200];
+
+	// The leader from the beacon's point to the ring's middle, left out where it would run behind the wedges.
+	if (anchored) {
+		float const reach = sqrtf(ax * ax + ay * ay);
+		if (reach > d.OuterR) {
+			canvas.Line(ax, ay, ax / reach * d.OuterR, ay / reach * d.OuterR, 4.0f, accent, 255, true);
 		}
-		float msize = 26.0f;
-		_Over->Text(24.0f, mutetop + (HUD_TAUNT_ROW - msize * 1.35f) / 2.0f, "Mute taunts from other players", SHELL_FONT_BODY_BOLD, msize, SHELL_WHITE);
-		_Over->Frame(boxw - 24.0f - 110.0f, mutetop + 12.0f, 110.0f, 40.0f, 2.0f, muted ? SHELL_RED : SHELL_GREEN);
-		_Over->Text(boxw - 24.0f - 55.0f, mutetop + 16.0f, muted ? "MUTED" : "ON", SHELL_FONT_MONO, 24.0f, muted ? SHELL_RED : SHELL_GREEN, SHELL_ALIGN_CENTER);
-		_Over->Frame(0.0f, 0.0f, boxw, boxh, 3.0f, Accent_Line());
-		_Over->Clear_Clip();
-		_Over->Sync();
-		Copy_Canvas(*_Over, 0, 0, width, height, *_TauntView.Image, 0, 0);
+		float const inside = std::min(reach, d.CentreR);
+		canvas.Line(ax / reach * inside, ay / reach * inside, 0.0f, 0.0f, 4.0f, accent, 255, true);
 	}
 
-	_TauntView.X = x;
-	_TauntView.Y = y;
-	_TauntView.Width = width;
-	_TauntView.Height = height;
-	_TauntView.IsArmed = true;
-	_TauntGadget.X = 0;
-	_TauntGadget.Y = 0;
-	_TauntGadget.Width = CompositeSurface->Get_Width();
-	_TauntGadget.Height = CompositeSurface->Get_Height();
+	RadialMenu::WheelGeomType unit = _WheelGeom;
+	unit.Layout = d;
+	float const chord = 2.0f * label_r * sinf(RadialMenu::PI_F / wedges) - 12.0f;
+	for (int wedge = 0; wedge < wedges; wedge++) {
+		RadialMenu::SectorType const sector = RadialMenu::Wedge_Sector(unit, wedge);
+		bool const lit = (wedge == pointed_wedge);
+		bool const remove = (wedge == BeaconMessage::REMOVE);
+		if (lit || opaque) {
+			int const n = RadialMenu::Sector_Points(0.0f, 0.0f, sector.R1, sector.R2, sector.A0, sector.A1, 4.0f, pts, 200);
+			canvas.Polygon_Any(pts, n, lit ? (remove ? SHELL_RED : accent) : SHELL_PANEL);
+		}
+		unsigned const ink = lit ? SHELL_BLACK : SHELL_WHITE;
+		unsigned const glyph_ink = lit ? SHELL_BLACK : (remove ? SHELL_RED : accent);
+		float x, y;
+		RadialMenu::Point_At(0.0f, 0.0f, label_r, RadialMenu::Wedge_Mid(wedge, wedges), x, y);
+		if (shadow && !lit) {
+			Wheel_Beacon_Glyph(canvas, wedge, x + 2.0f, y - 26.0f, 2.6f, 5.0f, 0x050709);
+		}
+		Wheel_Beacon_Glyph(canvas, wedge, x, y - 28.0f, 2.6f, 5.0f, glyph_ink);
+		char const * const name = (remove && placing) ? "Cancel" : BeaconMessage::Message(wedge).Tag;
+		float const size = Fit_Size(canvas, name, SHELL_FONT_BODY_BOLD, 33.0f, 20.0f, chord);
+		Wheel_Text(canvas, x, y + 26.0f, name, SHELL_FONT_BODY_BOLD, size, ink, shadow && !lit);
+	}
+	for (int wedge = 0; wedge < wedges; wedge++) {
+		RadialMenu::SectorType const sector = RadialMenu::Wedge_Sector(unit, wedge);
+		float x0, y0, x1, y1;
+		RadialMenu::Point_At(0.0f, 0.0f, sector.R1, sector.A0, x0, y0);
+		RadialMenu::Point_At(0.0f, 0.0f, sector.R2, sector.A0, x1, y1);
+		canvas.Line(x0, y0, x1, y1, 3.0f, WHEEL_RULE);
+	}
+	bool const centre_lit = pointed.Kind == RadialMenu::TARGET_CENTRE;
+	canvas.Ellipse_Outline(0.0f, 0.0f, d.OuterR, d.OuterR, WHEEL_OUTLINE, accent);
+	canvas.Ellipse_Outline(0.0f, 0.0f, d.CentreR, d.CentreR, 3.0f, centre_lit ? SHELL_WHITE : accent);
+
+	// What letting go or clicking in the middle does, on a chip of its own: the middle has no plate.
+	float const keep_w = placing ? 148.0f : 100.0f;
+	canvas.Fill(-keep_w / 2.0f, 74.0f, keep_w, 44.0f, 0x1B252A, 230);
+	canvas.Frame(-keep_w / 2.0f, 74.0f, keep_w, 44.0f, centre_lit ? 4.0f : 2.0f, centre_lit ? SHELL_WHITE : WHEEL_RULE);
+	Wheel_Text(canvas, 0.0f, 96.0f, placing ? "No label" : "Keep", SHELL_FONT_BODY_BOLD, 29.0f, SHELL_WHITE, false);
+
+	if (placing) {
+		canvas.Line(ax - 22.0f, ay, ax + 22.0f, ay, 5.0f, SHELL_WHITE);
+		canvas.Line(ax, ay - 22.0f, ax, ay + 22.0f, 5.0f, SHELL_WHITE);
+	}
+}
+
+/// <summary>
+/// Keeps the open wheel: closes it when it may not stay, and otherwise draws it on a popup plate of its shape (one that
+/// honours the popup background setting) where it was opened, an arch with its outline carried on along the command
+/// bar's top edge and round the button it belongs to. It is drawn again only when what it shows changes.
+/// </summary>
+void Update_Wheel(void)
+{
+	_WheelView.Width = 0;
+	_WheelView.Height = 0;
+	_WheelView.PlateRadius = 0.0f;
+	_WheelView.EdgeCount = 0;
+	if (CompositeSurface != NULL && _IsLaidOut) {
+		_WheelGadget.X = 0;
+		_WheelGadget.Y = 0;
+		_WheelGadget.Width = CompositeSurface->Get_Width();
+		_WheelGadget.Height = CompositeSurface->Get_Height();
+	} else {
+		_WheelGadget.Width = 0;
+		_WheelGadget.Height = 0;
+	}
+	if (!_Gesture.Is_Open()) {
+		_WheelKey = 0;
+		return;
+	}
+	if (!Wheel_May_Stay()) {
+		Wheel_Close_Now("closing condition");
+		return;
+	}
+	Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
+
+	RadialMenu::LayoutType const & layout = _WheelGeom.Layout;
+	RadialMenu::BoxType const plate = RadialMenu::Plate_Box(layout, _WheelGeom.CX, _WheelGeom.CY, _WheelGeom.Arch);
+	float left = plate.X;
+	float top = plate.Y;
+	float right = plate.X + plate.W;
+	float bottom = plate.Y + plate.H;
+	// A beacon wheel shifted off its point is tied to it by a dashed line; a PLACE wheel marks the point with a cross.
+	Point2D anchor(0, 0);
+	bool const anchored = Wheel_Is_Beacon() && Beacon_Wheel_Anchor(_WheelBeacon, anchor)
+		&& (fabsf(anchor.X - _WheelGeom.CX) > 1.0f || fabsf(anchor.Y - _WheelGeom.CY) > 1.0f);
+	if (anchored) {
+		float const reach = 28.0f * _Scale;
+		left = std::min(left, anchor.X - reach);
+		top = std::min(top, anchor.Y - reach);
+		right = std::max(right, anchor.X + reach);
+		bottom = std::max(bottom, anchor.Y + reach);
+	}
+	int const boxx = (int)floorf(left) - 2;
+	int const boxy = (int)floorf(top) - 2;
+	int const width = (int)ceilf(right) + 2 - boxx;
+	int const height = (int)ceilf(bottom) + (_WheelGeom.Arch ? 0 : 2) - boxy;		// The arch ends where the bar begins.
+	if (!Ready_Overlay(_WheelView, width, height) || !Popup_Ready(width, height)) {
+		return;
+	}
+	if (_WheelView.Image != _WheelImage) {
+		_WheelImage = _WheelView.Image;
+		_WheelKey = 0;
+	}
+
+	bool const opaque = AccessOptions.HudPopupBackground >= 100;
+	bool const shadow = AccessOptions.HudPopupBackground < 50;
+	unsigned const wait = (_WheelKind == RadialMenu::KIND_TAUNT) ? Taunt_Cooldown_Ms() : 0u;
+	if (_WheelKind == RadialMenu::KIND_GIVE) {
+		Give_Refresh_Choices();
+	}
+	bool const muted = Taunt_Is_Muted();
+	Point2D const at = Wheel_Pointer();
+	RadialMenu::TargetType const pointed = _Gesture.Pointed(_WheelGeom, (float)at.X, (float)at.Y);
+
+	unsigned long long key = 1469598103934665603ULL;
+	key = Hash_Add(key, (unsigned)_WheelKind);
+	key = Hash_Add(key, _Gesture.Phase == RadialMenu::PHASE_OPEN ? 1u : 0u);
+	key = Hash_Add(key, (unsigned)pointed.Kind * 4096u + (unsigned)(pointed.Wedge + 1));
+	key = Hash_Add(key, (unsigned)_WheelPage);
+	key = Hash_Add(key, (wait + 999) / 1000);
+	key = Hash_Add(key, muted ? 1u : 0u);
+	key = Hash_Add(key, (_WheelKind == RadialMenu::KIND_CHAT && Reply_To_Allies()) ? 1u : 0u);
+	key = Hash_Add(key, (unsigned)AccessOptions.HudPopupBackground);
+	key = Hash_Add(key, Accent());
+	key = Hash_Add(key, (unsigned long long)(_Scale * 10000.0f));
+	key = Hash_Add(key, (unsigned)(boxx * 65536 + boxy));
+	key = Hash_Add(key, (unsigned)(width * 65536 + height));
+	key = Hash_Add(key, Player_Is_Nod() ? 1u : 0u);
+	key = Hash_Add(key, Taunt_Local_Is_Nod() ? 1u : 0u);
+	key = Hash_Add(key, (unsigned)_WheelOrder.size());
+	if (_WheelKind == RadialMenu::KIND_GIVE) {
+		key = Hash_Add(key, (unsigned)_GiveTo);
+		key = Hash_Add(key, (unsigned)PlayerPtr->Own_Money());
+	}
+	if (Wheel_Is_Beacon()) {
+		key = Hash_Add(key, anchored ? (unsigned)(anchor.X * 65536 + anchor.Y) : 0xFFFFFFFFu);
+		key = Hash_Add(key, (unsigned)(_WheelBeacon.Slot + 1));
+		key = Hash_Text(key, _WheelBeacon.Label ? Beacon_Wheel_Label(_WheelBeacon.Slot) : "");
+	}
+	if (key != _WheelKey) {
+		_WheelKey = key;
+		ShellCanvasClass & canvas = *_PopupCanvas;
+		canvas.Clear_Transparent();
+		float const ox = _WheelGeom.CX - boxx;
+		float const oy = _WheelGeom.CY - boxy;
+		canvas.Set_Transform(_Scale, ox, oy);
+		canvas.Set_Clip(-ox / _Scale, -oy / _Scale, width / _Scale, height / _Scale);
+		if (Wheel_Is_Beacon()) {
+			Wheel_Paint_Beacon(canvas, pointed, opaque, shadow, anchored, anchored ? (anchor.X - _WheelGeom.CX) / _Scale : 0.0f, anchored ? (anchor.Y - _WheelGeom.CY) / _Scale : 0.0f);
+		} else {
+			Wheel_Paint_Arch(canvas, pointed, opaque, shadow, wait);
+		}
+		canvas.Clear_Clip();
+		canvas.Sync();
+		Copy_Alpha_Keyed_Canvas(canvas, width, height, *_WheelView.Image, opaque ? 100 : AccessOptions.HudPopupBackground);
+	}
+
+	_WheelView.X = boxx;
+	_WheelView.Y = boxy;
+	_WheelView.Width = width;
+	_WheelView.Height = height;
+	_WheelView.UsePopupPlate = true;
+	_WheelView.PlateX = _WheelGeom.CX - boxx;
+	_WheelView.PlateY = _WheelGeom.CY - boxy;
+	_WheelView.PlateRadius = RadialMenu::Plate_Radius(layout);
+	_WheelView.PlateHole = _WheelGeom.Arch ? 0.0f : layout.CentreR;
+	_WheelView.PlateHalf = _WheelGeom.Arch;
+	if (_WheelGeom.Arch && _BarGadget.Width > 0) {
+		unsigned const accent = Accent();
+		int const line = std::max(2, (int)(WHEEL_OUTLINE * _Scale + 0.5f));
+		int const bar = (int)_WheelGeom.CY;
+		RadialMenu::BoxType const & button = _WheelGeom.Origin;
+		_WheelView.EdgeColor = DSurface::Build_Hicolor_Pixel((accent >> 16) & 0xFF, (accent >> 8) & 0xFF, accent & 0xFF);
+		if (button.W > 0.0f) {
+			int const x0 = (int)button.X;
+			int const x1 = (int)(button.X + button.W);
+			int const y1 = (int)(button.Y + button.H);
+			_WheelView.Edges[0] = Rect(_BarGadget.X, bar, x0 - _BarGadget.X, line);
+			_WheelView.Edges[1] = Rect(x1, bar, _BarGadget.X + _BarGadget.Width - x1, line);
+			_WheelView.Edges[2] = Rect(x0, bar, line, y1 - bar);
+			_WheelView.Edges[3] = Rect(x1 - line, bar, line, y1 - bar);
+			_WheelView.Edges[4] = Rect(x0, y1 - line, x1 - x0, line);
+			_WheelView.EdgeCount = 5;
+		} else {
+			_WheelView.Edges[0] = Rect(_BarGadget.X, bar, _BarGadget.Width, line);
+			_WheelView.EdgeCount = 1;
+		}
+	}
+	_WheelView.IsArmed = true;
 }
 
 
@@ -9545,7 +11287,7 @@ void Update_Horde_Arrows(void)
 	if (_MsgWidth > 0 && _MsgHeight > 0) {
 		keepout.push_back(Rect(Tactical_Screen_Rect().X, Tactical_Screen_Rect().Y, margin * 2 + _MsgWidth, striptop + _MsgHeight - Tactical_Screen_Rect().Y));
 	}
-	// The super weapon cards and the selection command panel sit above the bar, bottom left and right.
+	// The super weapon cards stand at the left edge, the selection command panel above the bar at the right.
 	for (HudClickClass const * gadget : {&_SuperGadget, &_CmdGadget}) {
 		if (gadget->Width > 0 && gadget->Height > 0) keepout.push_back(Rect(gadget->X, gadget->Y, gadget->Width, gadget->Height));
 	}
@@ -9713,11 +11455,8 @@ void Update_Say_Caption(void)
 	int bottom = (_BarGadget.Width > 0) ? _BarGadget.Y : CompositeSurface->Get_Height();
 	bottom = std::min(bottom, Tactical_Screen_Rect().Y + Tactical_Screen_Rect().Height);
 	int y = bottom - _SayBlock.Height - (int)(16.0f * _Scale);
-	HudOverlayClass const * below[] = {&_SuperGadget, &_CmdGadget};
-	for (HudOverlayClass const * gadget : below) {
-		if (gadget->Width > 0 && gadget->X < x + _SayBlock.Width && gadget->X + gadget->Width > x && gadget->Y < y + _SayBlock.Height && gadget->Y + gadget->Height > y) {
-			y = gadget->Y - _SayBlock.Height - (int)(8.0f * _Scale);
-		}
+	if (_CmdGadget.Width > 0 && _CmdGadget.X < x + _SayBlock.Width && _CmdGadget.X + _CmdGadget.Width > x && _CmdGadget.Y < y + _SayBlock.Height && _CmdGadget.Y + _CmdGadget.Height > y) {
+		y = _CmdGadget.Y - _SayBlock.Height - (int)(8.0f * _Scale);
 	}
 	if (y < Tactical_Screen_Rect().Y) {
 		return;
@@ -9866,13 +11605,13 @@ void Update_Tip(void)
 		x = SidebarRect.X - width - (int)(24.0f * _Scale);
 		y = Tactical_Screen_Rect().Y + (int)(96.0f * _Scale);
 	} else if (_Hover >= PIECE_COUNT + HUD_SUPER_HIT) {
-		// A superweapon card's tooltip sits above the card.
+		// A superweapon card's tooltip sits beside the card.
 		int over = _Hover - PIECE_COUNT - HUD_SUPER_HIT;
 		if (over < 0 || over >= _SuperCount) {
 			return;
 		}
-		x = std::clamp(_SuperRects[over].X, 0, std::max(0, CompositeSurface != NULL ? CompositeSurface->Get_Width() - width : 0));
-		y = _SuperRects[over].Y - height - (int)(12.0f * _Scale);
+		x = _SuperRects[over].X + _SuperRects[over].Width + (int)(12.0f * _Scale);
+		y = std::clamp(_SuperRects[over].Y, 0, std::max(0, _BarGadget.Y - height - (int)(12.0f * _Scale)));
 	} else if (_Hover >= PIECE_COUNT) {
 		// A bar button's tooltip sits above the bar.
 		int over = _Hover - PIECE_COUNT;
@@ -10235,12 +11974,18 @@ void Tx_Load_End_Logo(void)
 /// device pixels into x, y, fw, fh: the caller sets a transform of one unit to the pixel. Seconds drive the motion.
 /// Presentation only.
 /// </summary>
-void Draw_Transmission_Ground(ShellCanvasClass & canvas, float x, float y, float fw, float fh, float, float elapsed_s, unsigned grid_col)
+void Draw_Transmission_Ground(ShellCanvasClass & canvas, float x, float y, float fw, float fh, float, float elapsed_s, unsigned grid_col, bool clip_to_brackets)
 {
 	canvas.Fill(x, y, fw, fh, 0x050709);
 	float const cx = x + fw * 0.5f;
 	float const cy = y + fh * 0.5f;
 	float const line_w = std::max(1.0f, _Scale * 0.8f);
+	float const m = std::max(10.0f, std::min(fw, fh) * 0.04f);
+	if (clip_to_brackets) {
+		// The grid stays inside the rectangle the corner brackets span (port-6102); the clip is restored below,
+		// before the brackets.
+		canvas.Set_Clip(x + m, y + m, fw - 2.0f * m, fh - 2.0f * m);
+	}
 	// Subtle drifting background technical grid.
 	float const bg_step = std::max(24.0f, fh / 10.0f);
 	float const drift_x = fmodf(elapsed_s * 10.0f, bg_step);
@@ -10281,7 +12026,9 @@ void Draw_Transmission_Ground(ShellCanvasClass & canvas, float x, float y, float
 	// Horizon accent line and pulsing corner reticle ticks.
 	float const pulse = 0.85f + 0.15f * sinf(elapsed_s * 2.4f);
 	canvas.Line(x, cy, x + fw, cy, std::max(1.0f, line_w * 1.4f), grid_col, (int)(118.0f * pulse));
-	float const m = std::max(10.0f, std::min(fw, fh) * 0.04f);
+	if (clip_to_brackets) {
+		canvas.Set_Clip(x, y, fw, fh);
+	}
 	float const tick = std::max(16.0f, std::min(fw, fh) * 0.07f);
 	float const tw = std::max(1.5f, line_w * 1.6f);
 	int const ta = (int)(155.0f * pulse);
@@ -10721,6 +12468,244 @@ void Tx_Dim(void)
 }	// namespace
 
 
+bool Hud_Wheel_Is_Open(void)
+{
+	return(_Gesture.Is_Open());
+}
+
+
+void Hud_Wheel_Close(void)
+{
+	_WheelTicket.Live = false;
+	Wheel_Close_Now("backed out");
+}
+
+
+void Hud_Wheel_Focus_Lost(void)
+{
+	_WheelTicket.Live = false;
+	if (_Gesture.Is_Open()) {
+		_WheelFocusLost = true;
+	}
+}
+
+
+bool Hud_Wheel_Takes_Press(Point2D const & screen, bool left)
+{
+	return(Wheel_Takes_Press(screen, left));
+}
+
+
+int Hud_Wheel_Beacon_Slot(void)
+{
+	return((_Gesture.Is_Open() && _WheelKind == RadialMenu::KIND_BEACON_LABEL) ? _WheelBeacon.Slot : -1);
+}
+
+
+bool Hud_Wheel_Radar_Press(Cell const & cell, Point2D const & screen)
+{
+	if (Spawner_Frame_Checksum() || !Hud_Active() || !_IsLaidOut || (Scen != NULL && Scen->IsInputLocked) || SpecialDialog != SDLG_NONE) {
+		return(false);
+	}
+	if (_Gesture.Is_Open() || !Beacon_Is_Placing() || cell == CELL_NONE || Map.PendingObjectPtr != NULL || Map.PendingObject != NULL || Beacon_Chat_Is_Open()) {
+		return(false);
+	}
+	BeaconWheelType beacon{};
+	beacon.Label = false;
+	beacon.Slot = -1;
+	beacon.Where = cell;
+	beacon.HasCell = false;
+	Wheel_Open_Beacon(beacon, screen);
+	return(true);
+}
+
+
+/// <summary>
+/// The capture demo ([Benchmark] WheelDemo, viewdiag.cpp) drives the wheels through the functions the mouse and the
+/// bar use: a press goes through the gate (Wheel_Takes_Press) and then the gadget's handler (Wheel_Mouse), the
+/// Taunts button through the bar's own command. The demo has a pointer of its own and the device is never polled;
+/// nothing here touches the real cursor. step counts game frames (below 0 only the cards are set up) from the demo's first frame. A script's name may end
+/// in +n: the HUD then shows n support power cards, whatever the house owns.
+/// </summary>
+void Hud_Wheel_Demo(char const * name, int step)
+{
+	if (name == NULL || !Hud_Active() || !_IsLaidOut || PlayerPtr == NULL) {
+		return;
+	}
+	std::string text = name;
+	size_t const plus = text.find('+');
+	if (plus != std::string::npos) {
+		_SuperDemo = std::clamp(atoi(text.c_str() + plus + 1), 0, HUD_SUPER_MAX);
+		text.resize(plus);
+	}
+	char const * const script = text.c_str();
+	_WheelDemo = true;
+	Rect const & area = Tactical_Screen_Rect();
+	Point2D const middle(area.X + area.Width / 2, area.Y + area.Height / 2);
+	auto press = [](Point2D const & at) {
+		_WheelDemoAt = at;
+		if (!_Gesture.Is_Open()) {
+			Wheel_Takes_Press(at, true);
+		}
+		Wheel_Mouse(GadgetClass::LEFTPRESS, at);
+	};
+	auto release = [](Point2D const & at) {
+		_WheelDemoAt = at;
+		Wheel_Mouse(GadgetClass::LEFTRELEASE, at);
+	};
+	auto click = [&](Point2D const & at) {
+		press(at);
+		release(at);
+	};
+	auto wedge_point = [](int wedge, float fraction) -> Point2D {
+		RadialMenu::SectorType const sector = RadialMenu::Wedge_Sector(_WheelGeom, wedge);
+		float x, y;
+		RadialMenu::Point_At(_WheelGeom.CX, _WheelGeom.CY, sector.R1 + (sector.R2 - sector.R1) * fraction, (sector.A0 + sector.A1) / 2.0f, x, y);
+		return(Point2D((int)floorf(x + 0.5f), (int)floorf(y + 0.5f)));
+	};
+	auto press_bar = [](int bar) {
+		CommandClass const * command = Bar_Command(bar);
+		Rect const button = Bar_Button_Rect(bar);
+		if (command == NULL || !Bar_Is_Enabled(bar) || button.Width <= 0) {
+			DebugString("[WHEELDEMO] bar button %d not available\n", bar);
+			return;
+		}
+		_WheelDemoAt = Point2D(button.X + button.Width / 2, button.Y + button.Height / 2);
+		Bar_Run(bar, command, _WheelDemoAt);
+	};
+	auto taunt_wedge_of_line = [](int line) -> int {
+		for (size_t wedge = 0; wedge < _WheelLines.size(); wedge++) {
+			if (_WheelLines[wedge] == line) {
+				return((int)wedge);
+			}
+		}
+		return(0);
+	};
+
+	if (_stricmp(script, "taunt") == 0) {
+		// Open from the Taunts button, hold, move to the third slot of the outer row, release: sent.
+		if (step == 0) {
+			press_bar(BAR_TAUNT);
+		} else if (step == 2 && Wheel_Taunt_Is_Open()) {
+			_WheelDemoAt = wedge_point(_WheelGeom.Inner + 2, 0.5f);
+		} else if (step == 6) {
+			release(_WheelDemoAt);
+		}
+	} else if (_stricmp(script, "give") == 0) {
+		// Open the gifts from their button, hold, move to 1,000, release: given. Then click them open again and pick Half.
+		if (step == 0) {
+			press_bar(BAR_GIVE);
+		} else if (step == 2 && Wheel_Give_Is_Open()) {
+			_WheelDemoAt = wedge_point(1, 0.5f);
+		} else if (step == 10) {
+			release(_WheelDemoAt);
+		} else if (step == 30) {
+			press_bar(BAR_GIVE);
+			release(_WheelDemoAt);
+		} else if (step == 32 && Wheel_Give_Is_Open() && _WheelGeom.ChipCount > 0) {
+			RadialMenu::BoxType const & chip = _WheelGeom.Chips[0];
+			click(Point2D((int)(chip.X + chip.W / 2.0f), (int)(chip.Y + chip.H / 2.0f)));
+		} else if (step == 34 && Wheel_Give_Is_Open()) {
+			_WheelDemoAt = wedge_point(5, 0.5f);
+		} else if (step == 44 && Wheel_Give_Is_Open()) {
+			click(_WheelDemoAt);
+		}
+	} else if (_stricmp(script, "pool") == 0) {
+		// Spend 1,500 more than the player holds, with and without the rule "Shared credits"; the log shows every purse.
+		if (step == 0 || step == 1) {
+			if (step == 1) {
+				PlayerPtr->Spend_Money(PlayerPtr->Own_Money() + 1500);
+			}
+			for (int index = 0; index < Houses.Count(); index++) {
+				if (Houses[index] != NULL && !Houses[index]->Class->IsMultiplayPassive) {
+					DebugString("[POOL] step %d house %d holds %d, can spend %d, ally %d\n", step, index, Houses[index]->Stored_Money(),
+						Houses[index]->Available_Money(), TeamFunds::Is_Team(TeamFunds::Pair_Of(PlayerPtr, Houses[index])) ? 1 : 0);
+				}
+			}
+		}
+	} else if (_stricmp(script, "chat") == 0) {
+		// Open the quick replies from the Chat button, hold, move to Need help, release: said. Then click them open again,
+		// switch whom they go to, and pick Yes.
+		if (step == 0) {
+			press_bar(BAR_CHAT);
+		} else if (step == 2 && Wheel_Chat_Is_Open()) {
+			_WheelDemoAt = wedge_point(6, 0.5f);
+		} else if (step == 6) {
+			release(_WheelDemoAt);
+		} else if (step == 12) {
+			press_bar(BAR_CHAT);
+			release(_WheelDemoAt);
+		} else if (step == 14 && Wheel_Chat_Is_Open()) {
+			RadialMenu::BoxType const & chip = _WheelGeom.Chips[Reply_To_Allies() ? CHIP_ALL : CHIP_ALLIES];
+			click(Point2D((int)(chip.X + chip.W / 2.0f), (int)(chip.Y + chip.H / 2.0f)));
+		} else if (step == 20 && Wheel_Chat_Is_Open()) {
+			click(wedge_point(0, 0.5f));
+		}
+	} else if (_stricmp(script, "taunt-cool") == 0) {
+		// Send one by clicks, open again, point at a line while the cooldown runs, then click it: scolded.
+		if (step == 0) {
+			press_bar(BAR_TAUNT);
+			release(_WheelDemoAt);
+		} else if (step == 2 && Wheel_Taunt_Is_Open()) {
+			click(wedge_point(taunt_wedge_of_line(0), 0.5f));
+		} else if (step == 4) {
+			press_bar(BAR_TAUNT);
+			release(_WheelDemoAt);
+		} else if (step == 5 && Wheel_Taunt_Is_Open()) {
+			_WheelDemoAt = wedge_point(taunt_wedge_of_line(2), 0.5f);
+		} else if (step == 14 && Wheel_Taunt_Is_Open()) {
+			click(_WheelDemoAt);
+		}
+	} else if (_stricmp(script, "beacon") == 0) {
+		// Placement on, press at the middle of the battlefield, hold, move to Defend here, release: placed with it.
+		if (step == 0) {
+			if (!Beacon_Is_Placing()) {
+				Beacon_Toggle_Placement();
+			}
+			press(middle);
+		} else if (step == 2 && _Gesture.Is_Open()) {
+			_WheelDemoAt = wedge_point(1, 0.55f);
+		} else if (step == 6) {
+			release(_WheelDemoAt);
+		} else if (step == 8) {
+			_WheelDemoAt = Point2D(area.X + area.Width - 40, area.Y + 40);
+		}
+	} else if (_stricmp(script, "beacon-corner") == 0) {
+		// Placement on, press near the battlefield's left edge at half height (the very corner is off the map at the
+		// start position and is refused like a placing click there; the wheel is moved in and tied to the point),
+		// release without moving: a plain beacon and its LABEL wheel; then a click on Remove.
+		int const inset = (int)floorf(60.0f * _Scale + 0.5f);
+		Point2D const corner(area.X + inset, area.Y + area.Height / 2);
+		if (step == 0) {
+			if (!Beacon_Is_Placing()) {
+				Beacon_Toggle_Placement();
+			}
+			press(corner);
+		} else if (step == 5) {
+			release(corner);
+		} else if (step == 7 && _Gesture.Is_Open()) {
+			_WheelDemoAt = wedge_point(0, 0.55f);
+		} else if (step == 12 && _Gesture.Is_Open()) {
+			click(wedge_point(BeaconMessage::REMOVE, 0.55f));
+		}
+	} else if (_stricmp(script, "beacon-label") == 0) {
+		// A click places a plain beacon; its wheel stays open; a click on Attack here labels it.
+		if (step == 0) {
+			if (!Beacon_Is_Placing()) {
+				Beacon_Toggle_Placement();
+			}
+			click(Point2D(middle.X - area.Width / 5, middle.Y));
+		} else if (step == 3 && _Gesture.Is_Open()) {
+			_WheelDemoAt = wedge_point(0, 0.55f);
+		} else if (step == 6 && _Gesture.Is_Open()) {
+			click(_WheelDemoAt);
+		} else if (step == 8) {
+			_WheelDemoAt = Point2D(area.X + area.Width - 40, area.Y + 40);
+		}
+	}
+}
+
+
 /// <summary>
 /// Finds a command by its unique name.
 /// </summary>
@@ -11139,20 +13124,57 @@ void Hud_Layout(void)
 }
 
 
+namespace {
+
+/// <summary>
+/// Every gadget of the HUD's battlefield readouts and panels, in the order they join the button list.
+/// </summary>
+std::vector<HudOverlayClass *> Hud_Gadget_List(void)
+{
+	std::vector<HudOverlayClass *> gadgets = {&_BarGadget, &_TimerGadget, &_ScoreGadget, &_BannerGadget, &_SuperGadget, &_CmdGadget, &_LogGadget, &_LogClick, &_TxGadget, &_WatchGadget, &_HillGadget, &_TimedGadget, &_BayGadget, &_AchGadget, &_SayGadget, &_HordeVoteGadget, &_TipGadget};
+	for (HudOverlayClass & arrow : _HordeArrows) {
+		gadgets.push_back(&arrow);
+	}
+	gadgets.push_back(&_WheelView);
+	gadgets.push_back(&_WheelGadget);		// The last IsFirst gadget, so the head of the list.
+	return(gadgets);
+}
+
+
+/// <summary>
+/// Is a HUD panel that takes clicks under this point of the screen? A press there is the panel's, not the beacon
+/// wheel's. Readouts that only show a picture do not count, nor do the wheel's own gadgets.
+/// </summary>
+bool Hud_Panel_At(Point2D const & point)
+{
+	for (HudOverlayClass const * gadget : Hud_Gadget_List()) {
+		if (gadget == &_WheelGadget || gadget == &_WheelView || !gadget->IsListed || !gadget->Takes_Clicks() || gadget->Width <= 0 || gadget->Height <= 0) {
+			continue;
+		}
+		if (point.X >= gadget->X && point.X < gadget->X + gadget->Width && point.Y >= gadget->Y && point.Y < gadget->Y + gadget->Height) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+}	// namespace
+
+
 void Hud_Activate(bool on)
 {
 	if (!Hud_Active()) {
 		return;
 	}
 	_SuperGadget.Handler = Super_Click;
-	_TauntGadget.Handler = Taunt_Click;
+	_WheelGadget.Handler = Wheel_Click;
 	_LogClick.Handler = Log_Click;
 	_CmdGadget.Handler = Cmd_Click;
 	_BayGadget.Handler = Bay_Click;
 	_HordeVoteGadget.Handler = Horde_Vote_Click;
-	std::vector<HudOverlayClass *> gadgets = {&_BarGadget, &_TimerGadget, &_ScoreGadget, &_BannerGadget, &_SuperGadget, &_CmdGadget, &_LogGadget, &_LogClick, &_TauntView, &_TauntGadget, &_TxGadget, &_WatchGadget, &_HillGadget, &_TimedGadget, &_BayGadget, &_AchGadget, &_SayGadget, &_HordeVoteGadget, &_TipGadget};
-	for (HudOverlayClass & arrow : _HordeArrows) {
-		gadgets.push_back(&arrow);
+	std::vector<HudOverlayClass *> const gadgets = Hud_Gadget_List();
+	if (!on) {
+		Wheel_Close_Now("HUD off");
 	}
 	for (HudOverlayClass * gadget : gadgets) {
 		if (on) {
@@ -11189,7 +13211,7 @@ void Hud_Log_Toggle(void)
 	_LogIsOn = !_LogIsOn;
 	_LogScroll = 0;
 	_LogKey = 0;
-	_TauntIsOn = false;
+	Hud_Wheel_Close();
 }
 
 
@@ -11205,11 +13227,43 @@ void Hud_Chat_Open(void)
 
 
 /// <summary>
-/// Opens or closes the taunt menu; the TauntMenu command calls this.
+/// Opens or closes the taunts' arch; the TauntMenu command calls this. Run from the Taunts button's press, or from a
+/// key, that press holds it; otherwise it opens in click mode.
 /// </summary>
 void Hud_Taunt_Toggle(void)
 {
-	Taunt_Toggle();
+	if (Wheel_Taunt_Is_Open()) {
+		Wheel_Close_Now("toggled");
+		return;
+	}
+	if (!Hud_Active() || !Taunt_Available()) {
+		return;
+	}
+	if (_WheelBarPress) {
+		Wheel_Open_Arch(RadialMenu::KIND_TAUNT, RadialMenu::CONTROL_LEFT, 0, _WheelPress);
+	} else {
+		Wheel_Open_Arch(RadialMenu::KIND_TAUNT, _WheelKeyPress != 0 ? RadialMenu::CONTROL_KEY : RadialMenu::CONTROL_NONE, _WheelKeyPress, Wheel_Pointer());
+	}
+}
+
+
+/// <summary>
+/// Opens or closes the arch of gifts of credits; the GiveCredits command calls this. Held open as the taunts' arch is.
+/// </summary>
+void Hud_Give_Toggle(void)
+{
+	if (Wheel_Give_Is_Open()) {
+		Wheel_Close_Now("toggled");
+		return;
+	}
+	if (!Hud_Active() || !Give_Available()) {
+		return;
+	}
+	if (_WheelBarPress) {
+		Wheel_Open_Arch(RadialMenu::KIND_GIVE, RadialMenu::CONTROL_LEFT, 0, _WheelPress);
+	} else {
+		Wheel_Open_Arch(RadialMenu::KIND_GIVE, _WheelKeyPress != 0 ? RadialMenu::CONTROL_KEY : RadialMenu::CONTROL_NONE, _WheelKeyPress, Wheel_Pointer());
+	}
 }
 
 
@@ -11229,26 +13283,46 @@ void Hud_Drop_Bay_Toggle(void)
 
 
 /// <summary>
-/// Does for the Nth superweapon (counted as the cards are, from one) what a click on its card
-/// does: starts targeting, or cancels it if that weapon is already being aimed.
+/// Is this point of the screen on a super weapon's card?
+/// </summary>
+bool Hud_Super_Card_At(Point2D const & point)
+{
+	return(Hud_Active() && Super_Hit(point) >= 0);
+}
+
+
+/// <summary>
+/// Does for the Nth superweapon (counted among the cards shown, from one, as their key numbers
+/// read) what a click on its card does: starts targeting, or cancels it if that weapon is
+/// already being aimed. A hidden card is never fired.
 /// </summary>
 void Hud_Super_Activate(int number)
 {
 	if (!GameActive || !ScenarioActive || PlayerPtr == NULL || number < 1) {
 		return;
 	}
-	std::vector<int> order = _SuperOrder;
-	if (order.empty()) {
-		for (int id = 0; id < PlayerPtr->SuperWeapon.Count(); id++) {
-			if (PlayerPtr->SuperWeapon[id] != NULL && PlayerPtr->SuperWeapon[id]->Is_Present()) {
-				order.push_back(id);
+	int id = -1;
+	if (_SuperCount > 0) {
+		int const index = HudSuperPack::Key_To_Index(_SuperPlaces, _SuperCount, number);
+		if (index < 0) {
+			return;
+		}
+		id = _Supers[index].ID;
+	} else {
+		// No cards laid out yet: count the weapons present, as the cards would list them revealed.
+		std::vector<int> order = _SuperOrder;
+		if (order.empty()) {
+			for (int at = 0; at < PlayerPtr->SuperWeapon.Count(); at++) {
+				if (PlayerPtr->SuperWeapon[at] != NULL && PlayerPtr->SuperWeapon[at]->Is_Present()) {
+					order.push_back(at);
+				}
 			}
 		}
+		if (number > (int)order.size() || number > HUD_SUPER_MAX) {
+			return;
+		}
+		id = order[number - 1];
 	}
-	if (number > (int)order.size() || number > HUD_SUPER_MAX) {
-		return;
-	}
-	int id = order[number - 1];
 	if ((unsigned)id >= (unsigned)PlayerPtr->SuperWeapon.Count() || PlayerPtr->SuperWeapon[id] == NULL) {
 		return;
 	}
@@ -11257,6 +13331,7 @@ void Hud_Super_Activate(int number)
 		return;
 	}
 	SidebarClass::StripClass::SelectClass::Item_Action(RTTI_SPECIAL, id, NULL, GadgetClass::LEFTPRESS);
+	Map.AimGuard.Clear();	// Picked with a key: the next click is meant for the map.
 }
 
 
@@ -11298,8 +13373,7 @@ void Hud_Invalidate(void)
 	_Log.clear();
 	_SuperKey = 0;
 	_SuperPressed = -1;
-	_TauntIsOn = false;
-	_TauntKey = 0;
+	Hud_Wheel_Close();
 	_CmdKey = 0;
 	_CmdCount = 0;
 	_CmdShownCount = 0;
@@ -11307,39 +13381,27 @@ void Hud_Invalidate(void)
 	_SuperReadyAt.clear();
 	_SuperWasReady.clear();
 	_SuperLevel.clear();
+	_SuperSlides.clear();
+	_SuperOpen = false;
 	_SuperCount = 0;
 	_LogIsOn = false;
 	_LogScroll = 0;
 	_LogKey = 0;
 	_LogEdit.clear();
 	_LogScope = 0;
+	_ReplyScope = -1;
 }
 
 
 /// <summary>
-/// Sends the line typed in the chat panel: over the network as the chat hotkeys do, and in a
-/// game with nobody else to hear it, straight to the log as the player's own message.
+/// Sends the line typed in the chat panel (Chat_Say).
 /// </summary>
-void Log_Send(bool network)
+void Log_Send(void)
 {
 	if (_LogEdit.empty() || PlayerPtr == NULL) {
 		return;
 	}
-	if (network) {
-		ChatScopeType scope = ChatScopeType::Everyone;
-		if (PlayerPtr->IsObserver) {
-			scope = ChatScopeType::Observers;
-		} else if (_LogScope == 1 && !Session.ObiWan) {
-			scope = ChatScopeType::Allies;
-		}
-		Session.MessageScope = scope;
-		Session.MessageTarget = -1;
-		Session.MessageAddress = IPXAddressClass();
-		Chat_Send(_LogEdit.c_str());
-	} else {
-		Chat_Show(PlayerPtr, ChatScopeType::Everyone, NULL, _LogEdit.c_str());
-		Chat_Speech_Own(_LogEdit.c_str());
-	}
+	Chat_Say(_LogEdit.c_str(), _LogScope == 1);
 	_LogEdit.clear();
 	_LogScroll = 0;
 }
@@ -11356,12 +13418,21 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	if (!Hud_Active() || !_IsLaidOut) {
 		return;
 	}
+
+	// The wheel first, so that no other panel's Escape or digit sees a key meant for it.
+	int const keycode = (int)(input & 0xFF);
+	bool const keypress = input != KN_NONE && (input & KN_RLSE_BIT) == 0 && keycode != KN_LMOUSE && keycode != KN_RMOUSE;
+	_WheelKeyPress = keypress ? keycode : 0;
+	Wheel_Input_Tick();
+	if (!(Scen != NULL && Scen->IsInputLocked) && Wheel_Keyboard(input)) {
+		input = KN_NONE;
+	}
 	/*
 	**	Escape skips a transmission that is playing over a running (network) game. Once it has
 	**	ended and only its emblem is held, the key closes the window quietly and does its usual job.
 	*/
 	if (!_TxIsModal && _TxGadget.Width > 0 && (input & 0xFF) == KN_ESC && (input & KN_RLSE_BIT) == 0
-		&& !_LogIsOn && !_TauntIsOn && !Session.Messages.Is_Edit()) {
+		&& !_LogIsOn && !Hud_Wheel_Is_Open() && !Session.Messages.Is_Edit()) {
 		if (_TxEndHolding) {
 			_TxHasWindow = false;
 			Tx_Close();
@@ -11410,46 +13481,18 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	}
 
 	/*
-	**	The taunt menu: 1 to 8 send that taunt, Escape closes it.
-	*/
-	if (_TauntIsOn) {
-		bool pressed = (input != KN_NONE) && (input & KN_RLSE_BIT) == 0;
-		int code = (int)(input & 0xFF);
-		if (!Taunt_Available()) {
-			_TauntIsOn = false;
-		} else if (pressed && code == KN_ESC) {
-			_TauntIsOn = false;
-			input = KN_NONE;
-		} else if (pressed && (input & (KN_SHIFT_BIT|KN_CTRL_BIT|KN_ALT_BIT)) == 0 && ((code >= KN_1 && code <= KN_9) || code == KN_0)) {
-			// 1 to 9 pick taunts 1 to 9 and 0 the tenth; the rest are clicked.
-			int pick = (code == KN_0) ? 9 : code - KN_1;
-			if (pick < _TauntCount && Taunt_Cooldown_Ms() == 0) {
-				Taunt_Send(pick);
-				_TauntIsOn = false;
-			}
-			input = KN_NONE;
-		}
-		if (_TauntIsOn) {
-			int wheel = Game_Window_Take_Wheel();
-			if (wheel != 0) {
-				_TauntScroll = std::clamp(_TauntScroll + ((wheel > 0) ? -1 : 1), 0, std::max(0, _TauntCount - _TauntVisible));
-				_TauntKey = 0;
-			}
-		}
-	}
-
-	/*
 	**	Grid keys: a free letter chosen for each place in the build grid acts as a left-click
 	**	on that card (Shift as the engine's Shift-click). Not while typing, with Ctrl or Alt
 	**	held, or while a panel is open.
 	*/
-	if (!(Scen != NULL && Scen->IsInputLocked) && input != KN_NONE && (input & KN_RLSE_BIT) == 0 && Map.IsSidebarActive && Grid_Keys_On() && !Observer_View_Spectating() && !_LogIsOn && !_TauntIsOn && !Session.Messages.Is_Edit() && (input & (KN_CTRL_BIT|KN_ALT_BIT)) == 0) {
+	if (!(Scen != NULL && Scen->IsInputLocked) && input != KN_NONE && (input & KN_RLSE_BIT) == 0 && Map.IsSidebarActive && Grid_Keys_On() && !Observer_View_Spectating() && !_LogIsOn && !Hud_Wheel_Is_Open() && !Session.Messages.Is_Edit() && (input & (KN_CTRL_BIT|KN_ALT_BIT)) == 0) {
 		int code = (int)(input & 0xFF);
 		if (!HotkeyCommands.Is_Present((int)input)) {
 			for (int slot = 0; slot < HUD_CARDS; slot++) {
 				if (_GridCode[slot] != 0 && _GridCode[slot] == code && _Cards[slot].State != CARD_EMPTY) {
 					HudCardStruct const & card = _Cards[slot];
 					SidebarClass::StripClass::SelectClass::Item_Action(card.Type, card.ID, card.Factory, GadgetClass::LEFTPRESS);
+					Map.AimGuard.Clear();
 					_LastGather = -1000;
 					input = KN_NONE;
 					break;
@@ -11486,7 +13529,7 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 				bool network = (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET);
 				KeyASCIIType ascii = (KeyASCIIType)(Keyboard->To_ASCII(input) & 0x00ff);
 				if (code == (KN_RETURN & 0xFF)) {
-					Log_Send(network);
+					Log_Send();
 				} else if (code == (KN_BACKSPACE & 0xFF)) {
 					if (!_LogEdit.empty()) {
 						_LogEdit.pop_back();
@@ -11509,7 +13552,7 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	}
 
 	// Escape takes a spectator back from a watched house to none.
-	if (Spectate_Mode() == 2 && !_LogIsOn && !_TauntIsOn && !Session.Messages.Is_Edit() && (input & 0xFF) == KN_ESC && (input & (KN_RLSE_BIT|KN_SHIFT_BIT|KN_CTRL_BIT|KN_ALT_BIT)) == 0) {
+	if (Spectate_Mode() == 2 && !_LogIsOn && !Hud_Wheel_Is_Open() && !Session.Messages.Is_Edit() && (input & 0xFF) == KN_ESC && (input & (KN_RLSE_BIT|KN_SHIFT_BIT|KN_CTRL_BIT|KN_ALT_BIT)) == 0) {
 		Observer_View_Watch(NULL);
 		input = KN_NONE;
 	}
@@ -11584,7 +13627,7 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 		if (bar >= 0 && bar != BAR_SELECTION && press && leftbutton) {
 			CommandClass const * command = Bar_Command(bar);
 			if (command != NULL && Bar_Is_Enabled(bar)) {
-				command->Execute();
+				Bar_Run(bar, command, (Keyboard != NULL) ? Point2D(Keyboard->MouseQX, Keyboard->MouseQY) : pointer);
 			} else {
 				Sound_Effect(Rule->ScoldSound);
 			}
@@ -11779,17 +13822,19 @@ void Hud_Draw(bool complete, bool listchanged)
 		strncpy(watchname, (char const *)watched->IniName, sizeof(watchname) - 1);
 		Upper(watchname);
 	}
+	std::string const watchplay = (watched != NULL) ? Computer_Play(watched) : std::string();
 
 	/*
 	**	Brand, clocks, credits, power, radar state.
 	*/
 	unsigned const watchcolour = (watched != NULL) ? House_Accent(watched) : sideaccent;
 	key = Hash_Text(Hash_Add(Hash_Add(Hash_Add(seed, accent), (unsigned)spectate), watchcolour), watchname);
+	key = Hash_Text(key, watchplay.c_str());
 	key = Hash_Add(key, Logo_Tint(spectate != 0 ? (HouseClass const *)watched : PlayerPtr));
 	if (!_Pieces[PIECE_BRAND].IsValid || key != _Pieces[PIECE_BRAND].Key) {
 		_Pieces[PIECE_BRAND].Key = key;
 		if (spectate != 0 && _Pieces[PIECE_BRAND].W > 0.0f) {
-			Paint_Brand_Spectator(_Pieces[PIECE_BRAND], watchname, watchcolour, watched);
+			Paint_Brand_Spectator(_Pieces[PIECE_BRAND], watchname, watchplay.c_str(), watchcolour, watched);
 		} else {
 			_Pieces[PIECE_BRAND].IsValid = true;
 		}
@@ -12017,16 +14062,12 @@ void Hud_Draw(bool complete, bool listchanged)
 	if (listchanged || complete || Frame - _LastGather >= 6 || Frame < _LastGather) {
 		Gather();
 	}
-	unsigned marquee = now / 60;
 	_PaintHouse = watched;		// A watched house's production is shown in its colour; nothing on it is clickable.
 	for (int slot = 0; slot < _Rows * HUD_COLUMNS && spectate != 1; slot++) {
 		HudPieceStruct & piece = _Pieces[PIECE_CARD + slot];
 		bool hover = (_Hover == PIECE_CARD + slot) && spectate == 0;
 		key = Hash_Add(Hash_Add(Hash_Add(Card_Key(_Cards[slot]), hover ? 1u : 0u), sideaccent), Map.IsCameoText ? 1u : 0u);
 		key = Hash_Add(key, Options.ShowKeyHints ? (unsigned)_GridChip[slot][0] : 0u);
-		if (Map.IsCameoText && _Cards[slot].State != CARD_EMPTY && strlen(_Cards[slot].Name) > 8 && _Canvas->Measure(_Cards[slot].Name, SHELL_FONT_BODY_BOLD, 16.0f) > _Pieces[PIECE_CARD + slot].W - 16.0f) {
-			key = Hash_Add(key, hover ? marquee : marquee / 2);		// A name too long even at its smallest scrolls.
-		}
 		int pulse = 0;
 		if (_Cards[slot].State == CARD_READY) {
 			pulse = (int)((now / 180) % 6);		// A ready card pulses; only it is redrawn for that.
@@ -12034,7 +14075,7 @@ void Hud_Draw(bool complete, bool listchanged)
 		}
 		if (!piece.IsValid || key != piece.Key) {
 			piece.Key = key;
-			Paint_Card(piece, _Cards[slot], hover, marquee, pulse);
+			Paint_Card(piece, _Cards[slot], hover, pulse);
 		}
 	}
 	for (int slot = 0; slot < HUD_QUEUE && spectate != 1; slot++) {
@@ -12099,7 +14140,7 @@ void Hud_Draw(bool complete, bool listchanged)
 	Update_Bay();
 	Update_Banner();
 	Update_Log();
-	Update_Taunt();
+	Update_Wheel();
 	Update_Tip();
 	prof_updates.Stop(FrameProf::S_Hud_Update);
 
@@ -12709,7 +14750,7 @@ void Hud_Log_Message(char const * text, int color)
 
 void Hud_Run_Selection_Action(int action)
 {
-	if (_LogIsOn || _TauntIsOn || Session.Messages.Is_Edit() || PlayerPtr == NULL || PlayerPtr->IsObserver) {
+	if (_LogIsOn || Hud_Wheel_Is_Open() || Session.Messages.Is_Edit() || PlayerPtr == NULL || PlayerPtr->IsObserver) {
 		return;
 	}
 	if (action < CMD_HARVEST || action >= CMD_COUNT) {
@@ -12729,7 +14770,7 @@ void Hud_Run_Selection_Action(int action)
 
 void Hud_Scoreboard_Toggle(void)
 {
-	if (_LogIsOn || _TauntIsOn || Session.Messages.Is_Edit()) {
+	if (_LogIsOn || Hud_Wheel_Is_Open() || Session.Messages.Is_Edit()) {
 		return;
 	}
 	if (Hud_Active() && Session.Type != GAME_NORMAL) {

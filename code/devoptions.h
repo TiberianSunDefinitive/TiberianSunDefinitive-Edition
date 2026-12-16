@@ -55,6 +55,7 @@ struct DevOptionsType
 	bool InfantryAnimLog = false;
 	int InfantryAnimLogFrames = 300;
 	bool HtolDemo = false;
+	bool CliffJump = true;	// Soldiers clicked off a cliff ten times jump (cliffjump.h): whether this machine counts the clicks. Off only in Developer mode.
 	int NetBenchProfile = 0;
 	float Look[DEVLOOK_COUNT] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 	int WorldScaler = 0;	// The zoomed battlefield's experimental filter (WorldFilter::Scaler, worldfilter.h); [Developer] WorldScaler by name.

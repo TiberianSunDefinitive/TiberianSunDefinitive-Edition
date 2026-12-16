@@ -779,6 +779,8 @@ BEGIN
                     BS_AUTOCHECKBOX,174,157,100,10
     CONTROL         "Friendly Fire",IDC_FRIENDLY_FIRE,"Button",
                     BS_AUTOCHECKBOX,174,169,100,10
+    CONTROL         "Shared Credits",IDC_SHARED_CREDITS,"Button",
+                    BS_AUTOCHECKBOX,174,181,100,10
 END
 
 IDD_MPLAYER_GUEST DIALOGEX 0, 0, 426, 240
@@ -854,6 +856,8 @@ BEGIN
                     BS_AUTOCHECKBOX | WS_DISABLED,174,157,100,10
     CONTROL         "Friendly Fire",IDC_FRIENDLY_FIRE,"Button",
                     BS_AUTOCHECKBOX | WS_DISABLED,174,169,100,10
+    CONTROL         "Shared Credits",IDC_SHARED_CREDITS,"Button",
+                    BS_AUTOCHECKBOX | WS_DISABLED,174,181,100,10
 END
 
 IDD_MPLAYER_GAME_LIST DIALOG DISCARDABLE  0, 0, 426, 240

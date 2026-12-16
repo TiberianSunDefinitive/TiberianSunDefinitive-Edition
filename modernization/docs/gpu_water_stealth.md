@@ -499,6 +499,27 @@ recorded near lights at night) and every other record take none.
 **Limits.** Infantry are not tagged. Wrecks and sinking units keep their row clip. A second world view would read the same
 map-space field. The bed colour is one per theatre/environment, not the colour of the nearest bank.
 
+### 3.20 The glint follows the clock (glint-5201, 2026-12-15)
+
+`waterglint.h` (pure, tests/waterglint) gives the light's place and strength; `tactical.cpp` fills it from `Render_Daylight_Look`
+(LowSun, MoonPhase, Cover) and `gputerrain.cpp` sends it in `u_waterSky[0].w`, `[2].w`, `[3].w` and `[4]` to `[7]`.
+
+- Direction: at 12:00 the old fixed vector (-0.501, -0.751, 0.431). It turns clockwise by SWING 13 degrees and sinks by up to
+  DROP 6 degrees over ARC_HOURS 7 either side. The moon takes the same arc over its twelve hours.
+- Moon: rises at 06:00 + 3 h x phase, fades over MOON_FADE 1.5 h at both ends, and shows only between the end of the sun's
+  path (19:00) and its return (05:00). Strength is still MOON_GLINT x lit share x night.
+- Level water: the mirror term is `d * Spread + 1 - Spread`, with Spread set so that level water reflects what it did at the
+  old direction (about 0.08 of the peak). Gain (at most 1) takes back the facets that come nearer as the light turns. The
+  sparkles have their own Spread and Gain, which hold their number near noon's. Calm waves carry at most 1.2 x (path) and
+  1.3 x (sparkles) the old mean; the peak cannot exceed the old one except by the band below.
+- Light path: a weight of about 0.72 to 1.26 over the part of the view shown (BAND, BAND_MEAN, BAND_NARROW), wide and soft toward
+  the light, its sides shifted by the wave normal. It acts only on what a facet reflects above level water. The terrain pass
+  redraws the whole view every frame, so the term has no seams; it follows `Camera_Zoom_Shown`.
+- Weather: Cover = 1 - 0.8 x the strongest of cloud, precipitation, dust, ion storm, fog (without an environment's standing
+  haze) and the atmosphere's rain and dust. The shader takes the smaller of Cover and the sea state's dulling, not both. The
+  low sun's path no longer takes the weather through the shadow length, so heavy weather at dawn and dusk leaves a fifth.
+- Without the hourly clock: the old direction and strength, no band, no weather term. `u_waterSky[2].z` is still the old LowSun; grass reads it.
+
 ## Wake sprites in the GPU view
 
 

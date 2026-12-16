@@ -253,8 +253,8 @@ stem,voice,speaker,text
 00-I636,CABAL,CABAL,Drop delayed. Insufficient funds.
 00-I637,EVA,EVA,Dropship bay destroyed.
 00-I637,CABAL,CABAL,Dropship bay destroyed.
-00-I638,EVA,EVA,Warning: funds stolen.
-00-I638,CABAL,CABAL,Warning: funds stolen.
+00-I638,EVA,EVA,Credits stolen.
+00-I638,CABAL,CABAL,Credits stolen.
 00-I639,EVA,EVA,Power grid sabotaged.
 00-I639,CABAL,CABAL,Power grid sabotaged.
 00-I640,EVA,EVA,Radar offline. Security breach.
@@ -385,8 +385,8 @@ stem,voice,speaker,text
 00-I703,CABAL,CABAL,No dropship bay. Capture a drop zone.
 00-I704,EVA,EVA,Landing zone set.
 00-I704,CABAL,CABAL,Landing zone set.
-00-I705,EVA,EVA,Enemy funds acquired.
-00-I705,CABAL,CABAL,Enemy funds acquired.
+00-I705,EVA,EVA,Enemy credits stolen.
+00-I705,CABAL,CABAL,Enemy credits stolen.
 00-I706,EVA,EVA,Enemy forces approaching.
 00-I706,CABAL,CABAL,Enemy forces approaching.
 00-I707,EVA,EVA,Level cleared.
@@ -885,3 +885,29 @@ stem,voice,speaker,text
 99-N460,CABAL,CABAL,"Ha, ha, ha, ha, ha, ha."
 99-N464,CABAL,CABAL,"Activating defense protocol, Defender, now."
 99-N466,CABAL,CABAL,"Miscalculation in enemy capability, compensation initiated."
+00-I718,EVA,EVA,Colonel Traynor was defeated.
+00-I718,CABAL,CABAL,Colonel Traynor was defeated.
+00-I719,EVA,EVA,Commander Mercer was defeated.
+00-I719,CABAL,CABAL,Commander Mercer was defeated.
+00-I720,EVA,EVA,Major Novak was defeated.
+00-I720,CABAL,CABAL,Major Novak was defeated.
+00-I721,EVA,EVA,Colonel Sundiata was defeated.
+00-I721,CABAL,CABAL,Colonel Sundiata was defeated.
+00-I722,EVA,EVA,Lieutenant Colonel Reyes was defeated.
+00-I722,CABAL,CABAL,Lieutenant Colonel Reyes was defeated.
+00-I723,EVA,EVA,Commander Halvorsen was defeated.
+00-I723,CABAL,CABAL,Commander Halvorsen was defeated.
+00-I724,EVA,EVA,Brother Malachi was defeated.
+00-I724,CABAL,CABAL,Brother Malachi was defeated.
+00-I725,EVA,EVA,Sister Vesper was defeated.
+00-I725,CABAL,CABAL,Sister Vesper was defeated.
+00-I726,EVA,EVA,Brother Drakov was defeated.
+00-I726,CABAL,CABAL,Brother Drakov was defeated.
+00-I727,EVA,EVA,Commander Gideon was defeated.
+00-I727,CABAL,CABAL,Commander Gideon was defeated.
+00-I728,EVA,EVA,Sub-Commander Kael was defeated.
+00-I728,CABAL,CABAL,Sub-Commander Kael was defeated.
+00-I729,EVA,EVA,General Moros was defeated.
+00-I729,CABAL,CABAL,General Moros was defeated.
+00-I730,EVA,EVA,Computer was defeated.
+00-I730,CABAL,CABAL,Computer was defeated.

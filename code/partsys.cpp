@@ -28,6 +28,7 @@
 #include "goptions.h"
 #include "gpupost.h"
 #include "gpusprite.h"
+#include "gputerrain.h"
 #include "house.h"
 #include "inline.h"
 #include "ion.h"
@@ -1188,6 +1189,31 @@ static void Vfx_Gpu_Update_Shade(void)
 	NightShade::Scale(IonStormClass::Render_Night_Headroom(false), tint, _GpuShade);
 }
 
+/*
+ * The depth of the ground (or the bridge deck) under the mark being drawn, at a view row: terrain art that stands in
+ * front of the mark -- a bridge pier, a cliff, a head -- hides it, as it hides a unit. Rows further down the screen
+ * are nearer, one step a pixel.
+ */
+static float _MarkDepth = GPU_FX_NO_DEPTH;
+static float _MarkRow = 0.0f;
+
+static float Vfx_Mark_Depth(float row)
+{
+	return((_MarkDepth == GPU_FX_NO_DEPTH) ? GPU_FX_NO_DEPTH : _MarkDepth - (row - _MarkRow));
+}
+
+static void Vfx_Set_Mark_Depth(Coord const & at, Point2D const & view, bool on_bridge, float margin)
+{
+	Cell const cell = at.As_Cell();
+	int stored = 0;
+	_MarkRow = static_cast<float>(view.Y);
+	if (!on_bridge && GpuTerrain_Ground_Depth(cell.X, cell.Y, view.X, view.Y, &stored)) {
+		_MarkDepth = static_cast<float>(stored) - margin;
+	} else {
+		_MarkDepth = 32768.0f - _MarkRow - static_cast<float>(Tactical::Z_Lepton_To_Pixel(at.Z)) - margin;
+	}
+}
+
 static void Vfx_Gpu_Groove(float sx, float sy, float ex, float ey, float a, float wall = 1.0f)
 {
 	float const dev = Dev_Look(DEVLOOK_RELIEF);
@@ -1218,11 +1244,11 @@ static void Vfx_Gpu_Groove(float sx, float sy, float ex, float ey, float a, floa
 	nx *= wall;
 	ny *= wall;
 	float const * const sh = _GpuShade;
-	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + nx, sy + ny, ex + nx, ey + ny, 0.5f, 0.05f * sh[0], 0.045f * sh[1], 0.04f * sh[2], dark, dark);
+	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + nx, sy + ny, ex + nx, ey + ny, 0.5f, 0.05f * sh[0], 0.045f * sh[1], 0.04f * sh[2], dark, dark, Vfx_Mark_Depth(sy + ny), Vfx_Mark_Depth(ey + ny));
 	if (snow) {
-		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.97f * sh[0], 0.98f * sh[1], 1.0f * sh[2], light, light);
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.97f * sh[0], 0.98f * sh[1], 1.0f * sh[2], light, light, Vfx_Mark_Depth(sy - ny), Vfx_Mark_Depth(ey - ny));
 	} else {
-		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.80f * sh[0], 0.74f * sh[1], 0.62f * sh[2], light, light);
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.80f * sh[0], 0.74f * sh[1], 0.62f * sh[2], light, light, Vfx_Mark_Depth(sy - ny), Vfx_Mark_Depth(ey - ny));
 	}
 }
 
@@ -1246,13 +1272,13 @@ static void Vfx_Gpu_Segment(float ox, float oy, int x0, int y0, int x1, int y1, 
 	float const a = static_cast<float>(std::min(alpha_256, 256)) / 256.0f;
 	Vfx_Gpu_Groove(sx, sy, ex, ey, a);
 	float const * const sh = _GpuShade;
-	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, 0.5f, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, a, a);
+	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, 0.5f, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, a, a, Vfx_Mark_Depth(sy), Vfx_Mark_Depth(ey));
 	if (thick) {
 		// The edge pixel below (shallow) or to the right (steep) at five eighths.
 		float const ea = static_cast<float>(std::min((alpha_256 * 5) >> 3, 256)) / 256.0f;
 		float const offx = (adx >= ady) ? 0.0f : 1.0f;
 		float const offy = (adx >= ady) ? 1.0f : 0.0f;
-		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + offx, sy + offy, ex + offx, ey + offy, 0.5f, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, ea, ea);
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + offx, sy + offy, ex + offx, ey + offy, 0.5f, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, ea, ea, Vfx_Mark_Depth(sy + offy), Vfx_Mark_Depth(ey + offy));
 	}
 }
 
@@ -1273,7 +1299,7 @@ static void Vfx_Gpu_Band(float ox, float oy, float x0, float y0, float x1, float
 	float const fill = a * std::clamp(1.15f - 0.3f * half, 0.7f, 1.0f);
 	Vfx_Gpu_Groove(sx, sy, ex, ey, a, half);
 	float const * const sh = _GpuShade;
-	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, half, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, fill, fill);
+	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, half, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, fill, fill, Vfx_Mark_Depth(sy), Vfx_Mark_Depth(ey));
 }
 
 static void Vfx_Gpu_Iso_Ring(float ox, float oy, int cx, int cy, int rx, int ry, int r, int g, int b, int alpha_256)
@@ -1282,8 +1308,8 @@ static void Vfx_Gpu_Iso_Ring(float ox, float oy, int cx, int cy, int rx, int ry,
 	float const x = static_cast<float>(cx) - ox + 0.5f;
 	float const y = static_cast<float>(cy) - oy + 0.5f;
 	// The rim, and the pixel row below it at half strength.
-	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y, static_cast<float>(rx), static_cast<float>(ry), r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(alpha_256, 256)) / 256.0f);
-	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y + 1.0f, static_cast<float>(rx), static_cast<float>(ry), r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(alpha_256 >> 1, 256)) / 256.0f);
+	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y, static_cast<float>(rx), static_cast<float>(ry), r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(alpha_256, 256)) / 256.0f, _MarkDepth);
+	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y + 1.0f, static_cast<float>(rx), static_cast<float>(ry), r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(alpha_256 >> 1, 256)) / 256.0f, _MarkDepth);
 }
 
 static void Vfx_Gpu_Soft_Puff(float ox, float oy, int cx, int cy, int rad, int r, int g, int b, int peak_alpha_256)
@@ -1373,7 +1399,7 @@ static void Vfx_Gpu_Mech_Print(float ox, float oy, float cx, float cy, float rad
 			float const * const sh = _GpuShade;
 			float const fa = static_cast<float>(std::min(a, 256)) / 256.0f;
 			GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, x0 - ox + 0.5f, y0 - oy + 0.5f, x0 + ex - ox + 0.5f, y0 + ey - oy + 0.5f, std::max(half, 0.5f),
-				r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, fa, fa);
+				r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, fa, fa, Vfx_Mark_Depth(y0 - oy), Vfx_Mark_Depth(y0 + ey - oy));
 		}
 	}
 }
@@ -1783,6 +1809,7 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 
 		Point2D center_px;
 		if (!TacticalMap->Coord_To_Pixel(m.Location, center_px)) continue;
+		if (gpu) Vfx_Set_Mark_Depth(m.Location, center_px, on_bridge, 6.0f);
 
 		if (m.Type == GROUND_MARK_TRACK) {
 			int max_alpha = on_bridge ? 52 : (snow_theater ? 92 : 84);
@@ -1934,6 +1961,8 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 		int alpha = static_cast<int>(static_cast<float>(p.MaxAlpha) * (1.0f - t));
 
 		if (gpu) {
+			// The ring has one depth, so its margin covers the half that lies nearer than its middle.
+			Vfx_Set_Mark_Depth(c, px, false, static_cast<float>(ry) + 6.0f);
 			Vfx_Gpu_Iso_Ring(gox, goy, px.X + cliprect.X, px.Y + cliprect.Y, rx, ry, p.R, p.G, p.B, alpha);
 			continue;
 		}
@@ -2224,6 +2253,78 @@ void Spawn_Dig_Effects(Coord const & coord, bool light)
 		p.B = static_cast<uint8_t>(std::clamp(static_cast<int>(earth_b) + tone, 0, 255));
 		p.MaxAlpha = 220;
 		int16_t life = static_cast<int16_t>(14 + Vfx_Visual_Random(5));
+		p.InitialLifetime = life;
+		p.RemainingFrames = life;
+		p.Kind = VPUFF_CLOD;
+		p.Active = true;
+		Vfx_Push_Puff(p);
+	}
+}
+
+
+void Spawn_Leap_Dust(Coord const & coord, float heading, float bias, int puffs, int clods, float power)
+{
+	Cell const cell = coord.As_Cell();
+	if (!Map.In_Radar(cell)) return;
+
+	LandType const land = Map[cell].Land_Type();
+	if (land == LAND_WATER) return;
+
+	bool const snow = (Scen != NULL && Scen->Theater == THEATER_SNOW) || land == LAND_ICE;
+	bool const paved = (land == LAND_ROAD || land == LAND_ROCK || land == LAND_RAILROAD || land == LAND_WALL);
+	int const dust[3] = { snow ? 216 : 168, snow ? 228 : 148, snow ? 240 : 114 };
+	int const earth[3] = { snow ? 190 : 122, snow ? 196 : 98, snow ? 204 : 70 };
+	if (paved) {
+		puffs = (puffs + 1) / 2;
+		clods = 0;
+	}
+	float const ground_z = static_cast<float>(Map.Get_Height_GL(coord));
+	float const ahead_x = std::cos(heading) * bias;
+	float const ahead_y = -std::sin(heading) * bias;
+
+	for (int i = 0; i < puffs; i++) {
+		float const ang = (static_cast<float>(i) + static_cast<float>(Vfx_Visual_Random(64)) / 64.0f) * 6.2831853f / static_cast<float>(puffs);
+		float const pace = (6.5f + static_cast<float>(Vfx_Visual_Random(16)) * 0.3f) * (0.6f + 0.4f * power);
+		float const dir_x = std::cos(ang) + ahead_x;
+		float const dir_y = std::sin(ang) + ahead_y;
+		VisualPuffEntry p = {};
+		p.X = static_cast<float>(coord.X) + dir_x * 26.0f;
+		p.Y = static_cast<float>(coord.Y) + dir_y * 26.0f;
+		p.Z = ground_z + 5.0f;
+		p.VelX = dir_x * pace;
+		p.VelY = dir_y * pace;
+		p.VelZ = 0.6f + static_cast<float>(Vfx_Visual_Random(8)) * 0.1f;
+		p.StartRadius = 4.0f;
+		p.EndRadius = 8.0f + 5.0f * power + static_cast<float>(Vfx_Visual_Random(4));
+		int const tone = Vfx_Visual_Random(19) - 9;
+		p.R = static_cast<uint8_t>(std::clamp(dust[0] + tone, 0, 255));
+		p.G = static_cast<uint8_t>(std::clamp(dust[1] + tone, 0, 255));
+		p.B = static_cast<uint8_t>(std::clamp(dust[2] + tone, 0, 255));
+		p.MaxAlpha = static_cast<uint8_t>(std::clamp(static_cast<int>(165.0f * (0.5f + 0.5f * power)), 60, 190));
+		int16_t const life = static_cast<int16_t>(22 + static_cast<int>(8.0f * power) + Vfx_Visual_Random(8));
+		p.InitialLifetime = life;
+		p.RemainingFrames = life;
+		p.Kind = VPUFF_DUST;
+		p.Active = true;
+		Vfx_Push_Puff(p);
+	}
+
+	for (int i = 0; i < clods; i++) {
+		VisualPuffEntry p = {};
+		p.X = static_cast<float>(coord.X + Vfx_Visual_Random(49) - 24);
+		p.Y = static_cast<float>(coord.Y + Vfx_Visual_Random(49) - 24);
+		p.Z = ground_z + 5.0f;
+		p.VelX = static_cast<float>(Vfx_Visual_Random(25) - 12) + ahead_x * 12.0f;
+		p.VelY = static_cast<float>(Vfx_Visual_Random(25) - 12) + ahead_y * 12.0f;
+		p.VelZ = (15.0f + static_cast<float>(Vfx_Visual_Random(10))) * (0.6f + 0.4f * power);
+		p.StartRadius = 2.6f;
+		p.EndRadius = 1.8f;
+		int const tone = Vfx_Visual_Random(21) - 10;
+		p.R = static_cast<uint8_t>(std::clamp(earth[0] + tone, 0, 255));
+		p.G = static_cast<uint8_t>(std::clamp(earth[1] + tone, 0, 255));
+		p.B = static_cast<uint8_t>(std::clamp(earth[2] + tone, 0, 255));
+		p.MaxAlpha = 240;
+		int16_t const life = static_cast<int16_t>(14 + Vfx_Visual_Random(5));
 		p.InitialLifetime = life;
 		p.RemainingFrames = life;
 		p.Kind = VPUFF_CLOD;

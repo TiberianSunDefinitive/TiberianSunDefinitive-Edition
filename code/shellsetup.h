@@ -33,10 +33,16 @@ bool Shell_Options_Setup(void);
 
 // Test only (-SHELLSHOT=): writes v2 Options Developer & Test/Bench modal snapshots.
 void Shell_Options_Shoot(char const * folder);
+// Test only (HoloShot, HoloShotSet=options): every page of Options on the holotable, then the options saved.
+void Shell_Options_Holo_Shoot(char const * folder);
 // Test only (HoloShot, HoloShotSet=p1): the pilot pages on the holotable (queue/w2/holopages-2520.md).
 void Shell_Pages_Holo_Shoot(char const * folder, char const * scheme);
 // Test only (HoloShot, HoloShotSet=p1): the holotable turned off on the Options page; it is released afterwards.
 void Shell_Pages_Holo_Off_Shoot(char const * folder);
+// Test only (HoloShot, HoloShotSet=unbox): Options and Skirmish with their hovered, open and typed-in states.
+void Shell_Pages_Open_Shoot(char const * folder, char const * scheme, bool options);
+// Test only (HoloShot, HoloShotSet=s3001w/s3001l): Options as the player opens it over a running match.
+void Shell_Options_Match_Shoot(void);
 // Test only (HoloShot, HoloShotSet=r6): Options and Skirmish with their focus marks (queue/w2/holoshell-2500-r6.md).
 void Shell_Pages_Round6_Shoot(char const * folder, char const * scheme);
 

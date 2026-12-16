@@ -17,9 +17,10 @@
 #include "shellsetup.h"
 
 #include "accessoptions.h"
+#include "hudicon.h"
+#include "quickreply.h"
 #include "announceduck.h"
 #include "addon.h"
-#include "atmosfeatures.h"
 
 #include "_keyboar.h"
 #include "_map.h"
@@ -55,22 +56,24 @@
 #include "houstype.h"
 #include "init.h"
 #include "keyboard.h"
-#include "lamppost.h"
 #include "language/language.h"
 #include "mainopt.h"
 #include "mapgen.h"
+#include "maptabs.h"
 #include "modemaps.h"
 #include "mplayer.h"
 #include "mpload.h"
 #include "msgloop.h"
 #include "netshare.h"
 #include "ownrdraw.h"
+#include "optionchoice.h"
 #include "overlayhost.h"
 #include "playercolors.h"
 #include "preview.h"
 #include "queue.h"
 #include "rules.h"
 #include "scenario.h"
+#include "scaledmodes.h"
 #include "seatlimit.h"
 #include "session.h"
 #include "shellcncnet.h"
@@ -130,6 +133,7 @@ int const SLOT_CLOSED = -1;
 int const MIN_MONEY = 2500;
 int const MONEY_STEP = 250;
 int const MAP_ROW_H = 64;
+float const MAP_PANEL_H = 880.0f;
 
 char const * const TeamName[5] = {EN_DASH, "A", "B", "C", "D"};
 
@@ -150,6 +154,8 @@ enum SkirmishHitType {
 	SK_SLOT_COLOR,
 	SK_SLOT_STYLE,
 	SK_RANDOM,
+	SK_TAB,			// The tabs over the map list; arg is MapTabs::TabType.
+	SK_NEW_MAP,
 	SK_GEN_CYCLE,
 	SK_GEN_SEED,
 	SK_GEN_REROLL,
@@ -295,19 +301,20 @@ enum SkirmishRuleType {
 	SKR_SUPPORTPOWERS,
 	SKR_BUILDQUEUES,
 	SKR_FRIENDLYFIRE,
+	SKR_SHAREDCREDITS,
 
 	SKR_COUNT
 };
 
 char const * const RuleName[SKR_COUNT] = {
 	"Bases", "Crates", "Fog of war", "Shroud", "Destroyable bridges", "MCV redeploy", "Short game", "Multi-engineer",
-	"Harvester truce", "Alliances", "Active weather", "Support powers", "Multiple build queues", "Friendly fire"
+	"Harvester truce", "Alliances", "Active weather", "Support powers", "Multiple build queues", "Friendly fire", "Shared credits"
 };
 
 // A mode names the rules it fixes in the same order the screen lists them.
 static_assert((int)SKR_COUNT == (int)MODERULE_COUNT && (int)SKR_BASES == (int)MODERULE_BASES && (int)SKR_SHROUD == (int)MODERULE_SHROUD
 	&& (int)SKR_SHORT == (int)MODERULE_SHORT && (int)SKR_TRUCE == (int)MODERULE_TRUCE && (int)SKR_ALLIES == (int)MODERULE_ALLIES && (int)SKR_WEATHER == (int)MODERULE_WEATHER && (int)SKR_SUPPORTPOWERS == (int)MODERULE_SUPPORTPOWERS
-	&& (int)SKR_BUILDQUEUES == (int)MODERULE_BUILDQUEUES && (int)SKR_FRIENDLYFIRE == (int)MODERULE_FRIENDLYFIRE,
+	&& (int)SKR_BUILDQUEUES == (int)MODERULE_BUILDQUEUES && (int)SKR_FRIENDLYFIRE == (int)MODERULE_FRIENDLYFIRE && (int)SKR_SHAREDCREDITS == (int)MODERULE_SHAREDCREDITS,
 	"the skirmish rule list and the mode rule list must stay in step");
 
 struct SlotType
@@ -347,6 +354,8 @@ class SkirmishScreenClass : public ShellScreenClass
 		// Test only (HoloShotSet=p2cmatch): the page as opened, a still of it, then START clicked through Step; returns
 		// what Run would have (1 when the match starts).
 		int Holo_Match_Shoot(char const * folder);
+		void Holo_Shoot_Open(char const * folder, char const * scheme);
+		void Holo_Shoot_Tabs(char const * folder, char const * scheme);
 		// The holotable menu's "play last setup": the saved setup started without showing the screen.
 		bool Quick_Start(void) {return(Start_Game());}
 
@@ -366,6 +375,23 @@ class SkirmishScreenClass : public ShellScreenClass
 		void Render_Players(ShellCanvasClass & canvas, float x, float y, float w);
 		void Render_Seat_Columns(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Generator(ShellCanvasClass & canvas, float x, float y, float w, float h);
+
+		void Render_Map_Filters(ShellCanvasClass & canvas, float x, float y, float w);
+		void Render_Random_Tab(ShellCanvasClass & canvas, float x, float y, float w);
+		void Open_Tab(int tab);
+		void Clear_Map(void);
+		void Restore_Random_Map(void);
+		void New_Map(void);
+		void Reroll_Seed(void);
+		std::string Gen_Failed_Text(void) const;
+		int Chosen_Saved(void) const;
+		int Listed_Pick(char const * wanted, bool filtered = true);
+		bool Mode_Takes(int index);
+		std::string Mode_Refusal(bool offered, int players) const;
+		std::string Random_Refusal(void) const;
+		bool Mode_Has_Random(void) const;
+		int Built_Random(void);
+		void Remember_Listed(void);
 
 		int Random_Index(void) const;
 		void Enter_Generator(void);
@@ -460,12 +486,7 @@ class SkirmishScreenClass : public ShellScreenClass
 		bool GenFailed;						// The last build could not place every start.
 		int GenShownSeed;					// The seed of the generated map this screen built, or -1.
 
-		// The map picked before the generator opened, and whether the player has since had a map
-		// built (on request, or live after a change), saved or loaded; if not, closing the generator
-		// picks that map again. GenChanged: a setting was changed since the generator opened.
-		int GenPrevMap;
-		bool GenKeep;
-		bool GenChanged;
+		bool GenChanged;					// A setting was changed since the map on show was built.
 
 		// A seed being typed into the seed field, and where that field's right arrow begins.
 		bool SeedEditing;
@@ -482,6 +503,9 @@ class SkirmishScreenClass : public ShellScreenClass
 		std::string LoadedSaved;			// The saved map the generator last built, until its settings change.
 		std::vector<int> MapKinds;
 		int KindFilter;
+		int Tab;							// MapTabs::TabType; Select_Map keeps it in step with the map.
+		int TabFocus;						// What the keyboard is on in the random map tab (MapTabs::FocusType).
+		bool RandomBuilt;					// The generated map in the list is one this page may show.
 		bool GameFirestorm;					// The match is played as Firestorm rather than Tiberian Sun alone.
 
 		// The name being typed for a map about to be saved.
@@ -504,6 +528,9 @@ static_assert(RMGSpeed::SIZES == MAPSIZE_COUNT, "the live preview gate keeps one
 
 // The map picked last time, so returning to the screen lands on it again.
 std::string LastSkirmishMap;
+
+// The same for the ready-made maps alone: what the maps tab goes back to.
+std::string LastListedMap;
 
 
 SkirmishScreenClass::SkirmishScreenClass(void) :
@@ -534,8 +561,6 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	GenLastFrame(0),
 	GenFailed(false),
 	GenShownSeed(-1),
-	GenPrevMap(-1),
-	GenKeep(false),
 	GenChanged(false),
 	SeedEditing(false),
 	SeedText(),
@@ -544,6 +569,9 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	LoadedSaved(),
 	MapKinds(),
 	KindFilter(MAPKIND_ANY),
+	Tab(MapTabs::TAB_MAPS),
+	TabFocus(MapTabs::FOCUS_NONE),
+	RandomBuilt(false),
 	GameFirestorm(Addon_Enabled(ADDON_FIRESTORM)),
 	Naming(false),
 	SaveName(),
@@ -607,6 +635,7 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	Rules[SKR_SUPPORTPOWERS] = Session.Options.SupportPowers;
 	Rules[SKR_BUILDQUEUES] = Session.Options.MultipleQueues;
 	Rules[SKR_FRIENDLYFIRE] = Session.Options.FriendlyFire;
+	Rules[SKR_SHAREDCREDITS] = Session.Options.SharedCredits;
 	Rules[SKR_BRIDGES] = Session.Options.BridgeDestruction;
 	Rules[SKR_REDEPLOY] = Session.Options.MCVRedeploy;
 	Rules[SKR_SHORT] = Session.Options.ShortGame;
@@ -633,6 +662,7 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	GameFirestorm = Addon_Enabled(ADDON_FIRESTORM);
 
 	memset(Waypoints, 0, sizeof(Waypoints));
+	Restore_Random_Map();
 	MapCounts.assign(Session.Scenarios.Count(), -1);
 	MapKinds.assign(Session.Scenarios.Count(), -1);
 	Read_Firestorm_Maps();
@@ -641,20 +671,12 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	Clear_Vector(&Session.Players);
 	Clear_Vector(&Session.Computers);
 
-	std::string const & remembered = LastSkirmishMap;
-	int first = -1;
-	for (int index = 0; index < Session.Scenarios.Count(); index++) {
-		if (!GameModes::Offers_Map(Session.Options.GameMode, Session.Scenarios[index])) continue;
-		if (first < 0) first = index;
-		if (!remembered.empty() && stricmp(Session.Scenarios[index]->Get_Filename(), remembered.c_str()) == 0) {
-			first = index;
-		}
-	}
+	// The map picked last time if the mode takes it, else the first one it takes.
+	int const random = stricmp(LastSkirmishMap.c_str(), RANDOM_MAP_FILE_NAME) == 0 ? Built_Random() : -1;
+	int const first = random >= 0 ? random : Listed_Pick(LastSkirmishMap.c_str(), false);
 	Build_Visible();
-	if (first >= 0 && Session.Scenarios.Count() > 0) {
-		Select_Map(first);
-		Scroll_To_Selection();
-	}
+	Select_Map(first);
+	Scroll_To_Selection();
 
 	// Drawn on the holotable when it is up (queue/w2/holopages-2520.md); the same page flat otherwise.
 	Use_Holotable();
@@ -761,21 +783,20 @@ void SkirmishScreenClass::Mode_Changed(void)
 			RandomMapGen.SeedData.NumPlayers = MAX_START_POSITIONS;
 			// The generated map was built for more players than the settings now say.
 			GenStale = true;
+			GenChanged = true;
 			GenShownKey.clear();
 			LoadedSaved.clear();
 		}
 	}
 
 	Build_Visible();
-	bool const offered = MapIndex >= 0 && MapIndex < Session.Scenarios.Count() && GameModes::Offers_Map(Session.Options.GameMode, Session.Scenarios[MapIndex]);
-	if ((mode.MapMaxPlayers > 0 && MapIndex >= 0 && Map_Count(MapIndex) > mode.MapMaxPlayers) || (MapIndex >= 0 && !offered)) {
-		for (int index : Visible) {
-			if (index >= 0) {
-				Select_Map(index);
-				break;
-			}
-		}
-	} else if (MapIndex >= 0 && MapIndex < Session.Scenarios.Count() && stricmp(Session.Scenarios[MapIndex]->Get_Filename(), RANDOM_MAP_FILE_NAME) != 0) {
+	if (MapIndex >= 0 && !Mode_Takes(MapIndex)) {
+		Clear_Map();
+		Select_Map(Listed_Pick(""));
+	} else if (MapIndex < 0) {
+		// Nothing was selected; the new mode may take what the one before refused.
+		Select_Map(Tab == MapTabs::TAB_RANDOM ? Built_Random() : Listed_Pick(""));
+	} else if (MapIndex != Random_Index()) {
 		// The preview follows the mode: a mode that changes the map shows its own version.
 		Select_Map(MapIndex);
 	}
@@ -810,7 +831,7 @@ bool SkirmishScreenClass::Matches_Filter(int index) const
 {
 	// Saved generated maps sit in the list as negative entries: -2 is the first of them.
 	int kind = index <= -2 ? MAPKIND_GENERATED : (index < (int)MapKinds.size() ? MapKinds[index] : -1);
-	if (KindFilter != MAPKIND_ANY && kind != KindFilter) {
+	if (index >= 0 && KindFilter != MAPKIND_ANY && kind != KindFilter) {
 		return(false);
 	}
 	int count = index <= -2 ? SavedMaps[-2 - index].Players : MapCounts[index];
@@ -823,6 +844,10 @@ bool SkirmishScreenClass::Matches_Filter(int index) const
 	// Mode map filter: handles Horde map lists and dedicated / waypoint-free Sole Survivor maps.
 	if (!GameModes::Offers_Map(Session.Options.GameMode, index >= 0 ? Session.Scenarios[index] : nullptr)) {
 		return(false);
+	}
+	// The player count filter belongs to the maps tab, like the one for where a map comes from.
+	if (index <= -2) {
+		return(true);
 	}
 	if (Is_Sole_Survivor_Active()) {
 		if (Filter == 0) {
@@ -846,6 +871,19 @@ bool SkirmishScreenClass::Matches_Filter(int index) const
 }
 
 
+// Where a tab's list begins in the map panel, and how many rows of it fit.
+static float Map_List_Top(int tab)
+{
+	return(tab == MapTabs::TAB_RANDOM ? 552.0f : 164.0f);
+}
+
+
+static int Map_List_Rows(int tab)
+{
+	return(std::max(1, (int)((MAP_PANEL_H - 8.0f - Map_List_Top(tab)) / MAP_ROW_H)));
+}
+
+
 void SkirmishScreenClass::Build_Visible(void)
 {
 	Visible.clear();
@@ -856,22 +894,23 @@ void SkirmishScreenClass::Build_Visible(void)
 	}
 	for (int index = 0; index < Session.Scenarios.Count(); index++) {
 		if (MapKinds[index] < 0) Map_Kind(index);
-		if (Matches_Filter(index) && stricmp(Session.Scenarios[index]->Get_Filename(), RANDOM_MAP_FILE_NAME) != 0) {
+		if (Tab == MapTabs::TAB_MAPS && Matches_Filter(index) && stricmp(Session.Scenarios[index]->Get_Filename(), RANDOM_MAP_FILE_NAME) != 0) {
 			Visible.push_back(index);
 		}
 	}
 	for (int saved = 0; saved < (int)SavedMaps.size(); saved++) {
-		if (Matches_Filter(-2 - saved)) {
+		if (Tab == MapTabs::TAB_RANDOM && Matches_Filter(-2 - saved)) {
 			Visible.push_back(-2 - saved);
 		}
 	}
+	ListRows = Map_List_Rows(Tab);
 	Scroll = std::clamp(Scroll, 0, std::max(0, (int)Visible.size() - ListRows));
 }
 
 
 void SkirmishScreenClass::Scroll_To_Selection(void)
 {
-	auto found = std::find(Visible.begin(), Visible.end(), MapIndex);
+	auto found = std::find(Visible.begin(), Visible.end(), Tab == MapTabs::TAB_RANDOM ? Chosen_Saved() : MapIndex);
 	if (found == Visible.end()) {
 		return;
 	}
@@ -882,6 +921,166 @@ void SkirmishScreenClass::Scroll_To_Selection(void)
 		Scroll = row - ListRows + 1;
 	}
 	Scroll = std::clamp(Scroll, 0, std::max(0, (int)Visible.size() - ListRows));
+}
+
+
+// The ready-made map of that file name if the mode takes it and the list holds it, else the first one listed, else the first
+// one the mode takes, or -1. Without filtered the player's own filters are passed over for the named one: they narrow the
+// list, not what is selected.
+int SkirmishScreenClass::Listed_Pick(char const * wanted, bool filtered)
+{
+	int listed = -1;
+	int taken = -1;
+	for (int index = 0; index < Session.Scenarios.Count(); index++) {
+		char const * const filename = Session.Scenarios[index]->Get_Filename();
+		if (stricmp(filename, RANDOM_MAP_FILE_NAME) == 0) continue;
+		bool const match = index < (int)MapCounts.size() && Matches_Filter(index);
+		bool const named = (match || !filtered) && stricmp(filename, wanted) == 0;
+		// Asking the mode may read the map's file, so only a map that would be used is asked about.
+		if (!named && (listed >= 0 || (taken >= 0 && !match))) continue;
+		if (!Mode_Takes(index)) continue;
+		if (named) return(index);
+		if (match) listed = index;
+		if (taken < 0) taken = index;
+	}
+	return(MapTabs::Fallback(listed, taken));
+}
+
+
+// Does the mode in force take this map?
+bool SkirmishScreenClass::Mode_Takes(int index)
+{
+	int const mode = Session.Options.GameMode;
+	if (index < 0 || index >= Session.Scenarios.Count() || !GameModes::Offers_Map(mode, Session.Scenarios[index])) return(false);
+	// Counting the seats reads the file, which also tells a map made for Sole Survivor; so the mode is asked again.
+	int const players = Map_Count(index);
+	return(MapTabs::Takes(GameModes::Offers_Map(mode, Session.Scenarios[index]), GameModes::At(mode).MapMaxPlayers, players));
+}
+
+
+// What PLAY would say of such a map in this mode; empty when the mode takes it.
+std::string SkirmishScreenClass::Mode_Refusal(bool offered, int players) const
+{
+	GameModeType const & mode = GameModes::At(Session.Options.GameMode);
+	if (MapTabs::Takes(offered, mode.MapMaxPlayers, players)) return(std::string());
+	std::string const name = Shell_Upper(mode.Name);
+	SkirmishStartRules::TeamCheckInput check = {};
+	check.TotalPlayers = check.MaxPlayers = 1;
+	check.MapMaxPlayers = mode.MapMaxPlayers;
+	check.MapPlayerCount = players;
+	check.MapOfferedByMode = offered;
+	check.ModeNameUpper = name.c_str();
+	return(SkirmishStartRules::Validate(check));
+}
+
+
+// Why the mode would refuse a random map of the present settings; empty when it would not.
+std::string SkirmishScreenClass::Random_Refusal(void) const
+{
+	return(Mode_Refusal(Mode_Has_Random(), RandomMapGen.SeedData.NumPlayers));
+}
+
+
+// Are random maps played in this mode at all? Horde Defence has its own maps only.
+bool SkirmishScreenClass::Mode_Has_Random(void) const
+{
+	return(GameModes::Offers_Map(Session.Options.GameMode, RANDOM_MAP_FILE_NAME));
+}
+
+
+// The generated map's number if one is built that the mode takes, else -1.
+int SkirmishScreenClass::Built_Random(void)
+{
+	int const random = RandomBuilt ? Random_Index() : -1;
+	return(Mode_Takes(random) ? random : -1);
+}
+
+
+// The random map tab was left with nothing selected: the setup remembers the map the maps tab goes back to.
+void SkirmishScreenClass::Remember_Listed(void)
+{
+	int const pick = Listed_Pick(LastListedMap.c_str(), false);
+	if (pick >= 0) LastSkirmishMap = Session.Scenarios[pick]->Get_Filename();
+}
+
+
+// No map picked: the seats get the full table and PLAY waits.
+void SkirmishScreenClass::Clear_Map(void)
+{
+	MapIndex = -1;
+	PreviewPixels.clear();
+	PreviewWidth = PreviewHeight = 0;
+	memset(Waypoints, 0, sizeof(Waypoints));
+}
+
+
+// Opens a tab over the map list and selects what stands on it (maptabs.h). Nothing is built by that.
+void SkirmishScreenClass::Open_Tab(int tab)
+{
+	if (tab == Tab || tab < 0 || tab >= MapTabs::TAB_COUNT) return;
+	int const pick = MapTabs::Pick(tab, MapIndex, Built_Random(), Listed_Pick(LastListedMap.c_str(), false), Listed_Pick(""));
+	Tab = tab;
+	TabFocus = MapTabs::FOCUS_NONE;
+	Scroll = 0;
+	Status.clear();
+	StatusError = false;
+	Clear_Map();
+	Build_Visible();
+	Select_Map(pick);
+	Scroll_To_Selection();
+}
+
+
+// The session lists the generated map only while the game runs. Its working file is still there after a restart, so a
+// setup that was left with it gets it back; GenChanged says whether the remembered settings have moved on since.
+void SkirmishScreenClass::Restore_Random_Map(void)
+{
+	if (!CCFileClass(RANDOM_MAP_FILE_NAME).Is_Available()) return;
+	MapSeedClass & seed = RandomMapGen.SeedData;
+	MapSeedClass set;
+	set.Copy_Settings(seed);
+	char * digest = CalcRandomMapDigest();
+	std::string const wanted = digest;
+	delete [] digest;
+	bool const read = seed.Load_File(RANDOM_MAP_FILE_NAME);
+	digest = CalcRandomMapDigest();
+	std::string const held = digest;
+	delete [] digest;
+	std::string const name = seed.MapDescription;
+	int const heldseed = seed.Seed;
+	seed.Copy_Settings(set);
+
+	RandomBuilt = MapTabs::Built(read, stricmp(LastSkirmishMap.c_str(), RANDOM_MAP_FILE_NAME) == 0, wanted == held);
+	GenChanged = wanted != held;
+	if (RandomBuilt) GenShownSeed = heldseed;
+	if (RandomBuilt && Random_Index() < 0) {
+		Session.Scenarios.Add(new MultiMission(RANDOM_MAP_FILE_NAME, name.c_str(), held.c_str()));
+	}
+}
+
+
+void SkirmishScreenClass::Reroll_Seed(void)
+{
+	RandomMapGen.SeedData.Seed = MapTabs::Fresh_Seed(GetTickCount(), RandomMapGen.SeedData.Seed);
+}
+
+
+// Another map of the same settings: a fresh seed, built at once.
+void SkirmishScreenClass::New_Map(void)
+{
+	MapSeedClass & seed = RandomMapGen.SeedData;
+	std::string const refusal = Random_Refusal();
+	if (!refusal.empty()) {
+		Status = refusal;
+		StatusError = true;
+		return;
+	}
+	Reroll_Seed();
+	// A saved map's name does not pass on to the next one.
+	strncpy(seed.MapDescription, Fetch_String(TXT_RANDOM_MAP_DESCRIPTION), sizeof(seed.MapDescription) - 1);
+	seed.MapDescription[sizeof(seed.MapDescription) - 1] = '\0';
+	Gen_Apply_Rules();
+	Generate("new");
 }
 
 
@@ -904,6 +1103,13 @@ void SkirmishScreenClass::Select_Map(int index)
 	MapIndex = index;
 	Session.Options.ScenarioIndex = index;
 	LastSkirmishMap = filename;
+	int const tab = MapTabs::Tab_Of(index, Random_Index());
+	if (tab == MapTabs::TAB_MAPS) LastListedMap = filename;
+	if (tab != Tab) {
+		Tab = tab;
+		TabFocus = MapTabs::FOCUS_NONE;
+		Build_Visible();
+	}
 	Status.clear();
 	StatusError = false;
 
@@ -1177,6 +1383,7 @@ bool SkirmishScreenClass::Tick(DWORD now)
 		// Settings put back to those of the map on show need no build.
 		if (GenStale && !GenShownKey.empty() && MapIndex >= 0 && MapIndex == Random_Index() && Gen_Settings_Key() == GenShownKey) {
 			GenStale = false;
+			GenChanged = false;
 			Dirty = true;
 			return(true);
 		}
@@ -1200,7 +1407,7 @@ void SkirmishScreenClass::Render(ShellCanvasClass & canvas)
 	snprintf(buffer, sizeof(buffer), Observing ? "%d / %d + OBS" : "%d / %d", Open_Slots(), Map_Max());
 	std::vector<ShellTileType> tiles = {
 		{"PLAYERS", buffer, SHELL_WHITE, SHELL_BLACK},
-		{"STATUS", StatusError ? "CHECK SETUP" : "READY", StatusError ? SHELL_RED : SHELL_GREEN, SHELL_BLACK},
+		{"STATUS", StatusError ? "CHECK SETUP" : (MapIndex < 0 ? "NO MAP" : "READY"), StatusError ? SHELL_RED : (MapIndex < 0 ? SHELL_AMBER : SHELL_GREEN), SHELL_BLACK},
 	};
 	std::string code = std::string("SKR 01 ") + DOT + " SETUP " + DOT + " COMMANDER " + Shell_Upper(Name.c_str());
 	Header(canvas, "SKIRMISH", code.c_str(), tiles);
@@ -1209,7 +1416,7 @@ void SkirmishScreenClass::Render(ShellCanvasClass & canvas)
 
 	// The three panels share one height, taken from what the rules panel needs: the table of
 	// players starts below it, and the whole stack ends above the buttons at the foot.
-	float height = 880.0f;
+	float height = MAP_PANEL_H;
 	Render_Maps(canvas, SHELL_MARGIN, top, 820.0f, height);
 	Render_Preview(canvas, SHELL_MARGIN + 844.0f, top, 1180.0f, height);
 	Render_Rules(canvas, SHELL_MARGIN + 2048.0f, top, SHELL_CONTENT_W - 2048.0f, height);
@@ -1218,13 +1425,15 @@ void SkirmishScreenClass::Render(ShellCanvasClass & canvas)
 	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "MAIN MENU", SK_BACK, 0, false);
 	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, "PLAY", SK_PLAY, 0, true, MapIndex >= 0);
 	// While the generator is open its messages show in its own status slot only.
-	if (!Status.empty() && !GenMode) {
+	// A failed build is told in the random map tab.
+	if (!Status.empty() && !GenMode && !(GenFailed && Tab == MapTabs::TAB_RANDOM && Status == Gen_Failed_Text())) {
 		canvas.Text(SHELL_MARGIN + SHELL_CONTENT_W - 600.0f, SHELL_FOOT_Y + 38.0f, Status.c_str(), SHELL_FONT_MONO, 26.0f, StatusError ? SHELL_RED : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 	}
 
 	// The random map generator opens as a window of its own over the setup: the map it makes
-	// on the left, its settings on the right.
+	// on the left, its settings on the right. A window hides the tips of what lies under it.
 	if (GenMode) {
+		Clear_Tips();
 		Darken_Page(canvas, 170);
 		Hit(0.0f, 0.0f, (float)SHELL_DESIGN_WIDTH, (float)SHELL_DESIGN_HEIGHT, SK_GEN_BLOCK, 0);
 		float bw = 3000.0f;
@@ -1236,36 +1445,41 @@ void SkirmishScreenClass::Render(ShellCanvasClass & canvas)
 		Render_Preview(canvas, bx, by, pw, bh);
 		Render_Generator(canvas, bx + pw + 24.0f, by, bw - pw - 24.0f, bh);
 		if (Naming) {
+			Clear_Tips();
 			Render_Name_Prompt(canvas);
 		}
 	}
 
 	if (Deleting) {
+		Clear_Tips();
 		Render_Delete_Prompt(canvas);
 	}
 }
 
 
-void SkirmishScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float y, float w, float h)
+static void Map_Row_Hover(ShellCanvasClass & canvas, float x, float y, float w)
 {
-	Panel(canvas, x, y, w, h);
+	Shell_Quiet_Ground(canvas, x, y, w, MAP_ROW_H - 4.0f);
+}
 
-	// Where the maps come from, on the left; how many players they seat, on the right.
+
+// The maps tab's filters: where the maps come from, on the left; how many players they seat, on the right.
+void SkirmishScreenClass::Render_Map_Filters(ShellCanvasClass & canvas, float x, float y, float w)
+{
 	float kx = x + 16.0f;
 	for (int kind = 0; kind < MAPKIND_COUNT; kind++) {
+		if (kind == MAPKIND_GENERATED) continue;
 		float kw = std::max(56.0f, canvas.Measure(MapKindTag[kind], SHELL_FONT_MONO, 20.0f) + 24.0f);
 		bool on = KindFilter == kind;
 		bool hover = Is_Hover(SK_KIND, kind);
 		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
 		if (on) {
-			mark = Shell_Focus(canvas, kx, y + 12.0f, kw, 48.0f);
-		} else {
-			canvas.Fill(kx, y + 12.0f, kw, 48.0f, SHELL_BLACK);
+			mark = Shell_Focus(canvas, kx, y, kw, 48.0f);
+		} else if (hover) {
+			Shell_Quiet_Ground(canvas, kx, y, kw, 48.0f, true);
 		}
-		if (!on) mark.Border = hover ? (Holo_Drawing(canvas) ? SHELL_SOFT : SHELL_WHITE) : SHELL_RULE;
-		Shell_Focus_Frame(canvas, kx, y + 12.0f, kw, 48.0f, 2.0f, mark);
-		canvas.Text(kx + kw / 2.0f, y + 24.0f, MapKindTag[kind], SHELL_FONT_MONO, 20.0f, on ? mark.Ink : SHELL_WHITE, SHELL_ALIGN_CENTER);
-		Hit(kx, y + 12.0f, kw, 48.0f, SK_KIND, kind, SHELL_HIT_BUTTON);
+		canvas.Text(kx + kw / 2.0f, y + 12.0f, MapKindTag[kind], SHELL_FONT_MONO, 20.0f, on ? mark.Ink : SHELL_WHITE, SHELL_ALIGN_CENTER);
+		Hit(kx, y, kw, 48.0f, SK_KIND, kind, SHELL_HIT_BUTTON);
 		kx += kw + 6.0f;
 	}
 
@@ -1282,42 +1496,92 @@ void SkirmishScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float 
 		bool hover = Is_Hover(SK_FILTER, index);
 		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
 		if (on) {
-			mark = Shell_Focus(canvas, fx, y + 12.0f, fw, 48.0f);
-		} else {
-			canvas.Fill(fx, y + 12.0f, fw, 48.0f, SHELL_BLACK);
+			mark = Shell_Focus(canvas, fx, y, fw, 48.0f);
+		} else if (hover) {
+			Shell_Quiet_Ground(canvas, fx, y, fw, 48.0f, true);
 		}
-		if (!on) mark.Border = hover ? (Holo_Drawing(canvas) ? SHELL_SOFT : SHELL_WHITE) : SHELL_RULE;
-		Shell_Focus_Frame(canvas, fx, y + 12.0f, fw, 48.0f, 2.0f, mark);
-		canvas.Text(fx + fw / 2.0f, y + 22.0f, filters[index], SHELL_FONT_MONO, 22.0f, on ? mark.Ink : SHELL_WHITE, SHELL_ALIGN_CENTER);
-		Hit(fx, y + 12.0f, fw, 48.0f, SK_FILTER, index, SHELL_HIT_BUTTON);
+		canvas.Text(fx + fw / 2.0f, y + 10.0f, filters[index], SHELL_FONT_MONO, 22.0f, on ? mark.Ink : SHELL_WHITE, SHELL_ALIGN_CENTER);
+		Hit(fx, y, fw, 48.0f, SK_FILTER, index, SHELL_HIT_BUTTON);
 		fx -= 6.0f;
 	}
-	canvas.Fill(x, y + 72.0f, w, 2.0f, SHELL_RULE);
+}
 
-	float listy = y + 82.0f;
 
-	// The generator sits pinned above the list, whatever the filter.
-	{
-		float rowx = x + 8.0f;
-		float roww = w - 40.0f;
-		bool selected = GenMode || (MapIndex >= 0 && MapIndex == Random_Index());
-		bool hover = Is_Hover(SK_RANDOM, 0);
-		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
-		if (selected) {
-			mark = Shell_Focus(canvas, rowx, listy, roww, MAP_ROW_H - 4.0f);
-		} else if (hover) {
-			canvas.Fill(rowx, listy, roww, MAP_ROW_H - 4.0f, SHELL_PANEL2);
-		}
-		canvas.Fill(rowx + 20.0f, listy + 18.0f, 24.0f, 24.0f, SHELL_GREEN);
-		canvas.Text(rowx + 64.0f, listy + 13.0f, "Random map", SHELL_FONT_BODY_BOLD, 28.0f, selected ? mark.Ink : SHELL_WHITE);
-		canvas.Text(rowx + roww - 20.0f, listy + 16.0f, "GENERATE", SHELL_FONT_MONO, 22.0f, selected ? (mark.BarW > 0.0f ? mark.Accent : mark.InkSoft) : SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.12f);
-		Hit(rowx, listy, roww, MAP_ROW_H - 4.0f, SK_RANDOM, 0, SHELL_HIT_BUTTON);
-		listy += MAP_ROW_H + 4.0f;
-		canvas.Fill(x + 24.0f, listy - 4.0f, w - 48.0f, 2.0f, SHELL_RULE);
-		listy += 6.0f;
+// The random map tab over its list: what the generator is set to, its window, a new map, and how the last build went.
+void SkirmishScreenClass::Render_Random_Tab(ShellCanvasClass & canvas, float x, float y, float w)
+{
+	MapSeedClass const & seed = RandomMapGen.SeedData;
+	int biome = std::clamp(seed.Biome, 0, BIOME_COUNT - 1);
+	if (biome == BIOME_MUTATED && !Addon_Enabled(ADDON_FIRESTORM)) biome = BIOME_TEMPERATE;
+	std::string const size = std::string(Fetch_String(SizeText[std::clamp(seed.Width, 0, MAPSIZE_COUNT - 1)])) + " " SHELL_TIMES " "
+		+ Fetch_String(SizeText[std::clamp(seed.Height, 0, MAPSIZE_COUNT - 1)]);
+	struct {
+		char const * Label;
+		std::string Value;
+	} const rows[] = {
+		{"Environment", Fetch_String(BiomeText[biome])},
+		{"Size", size},
+		{"Players", std::to_string(std::clamp(seed.NumPlayers, 2, MapSeedClass::Player_Limit()))},
+		{"Seed", seed.Seed >= 0 ? std::to_string(seed.Seed) : std::string(EN_DASH)},
+	};
+	for (auto const & row : rows) {
+		canvas.Text(x + 28.0f, y + 13.0f, row.Label, SHELL_FONT_BODY, 28.0f, SHELL_MUTED);
+		canvas.Text(x + w - 52.0f, y + 13.0f, row.Value.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+		Shell_Row_Rule(canvas, x + 24.0f, y + MAP_ROW_H - 3.0f, w - 72.0f);
+		y += MAP_ROW_H;
 	}
+
+	y += 20.0f;
+	float const bw = (w - 64.0f - 16.0f) / 2.0f;
+	float const bh = 84.0f;
+	float const bx[2] = {x + 32.0f, x + 32.0f + bw + 16.0f};
+	bool const offered = Mode_Has_Random();
+	std::string const refusal = Random_Refusal();
+	Button(canvas, bx[0], y, bw, bh, "SETTINGS", SK_RANDOM, 0, false, offered && !Generating);
+	Tip(bx[0], y, bw, bh, "Opens the generator's window: the land, the size, the players, the seed and the rest");
+	Button(canvas, bx[1], y, bw, bh, "NEW MAP", SK_NEW_MAP, 0, true, offered && !Generating);
+	Tip(bx[1], y, bw, bh, "Builds another map with these settings and a new seed");
+	if (TabFocus == MapTabs::FOCUS_SETTINGS || TabFocus == MapTabs::FOCUS_NEW_MAP) {
+		Shell_Key_Bar(canvas, bx[TabFocus == MapTabs::FOCUS_NEW_MAP ? 1 : 0], y, bh);
+	}
+
+	y += bh + 14.0f;
+	if (Generating) {
+		std::string const said = std::string(Gen_Progress_Text()) + "  " + std::to_string(RMGProgressPercent) + "%";
+		canvas.Text(x + 32.0f, y, said.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.14f);
+	} else if (!refusal.empty()) {
+		Fit_Line(canvas, x + 32.0f, y, w - 64.0f, refusal.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.14f);
+	} else if (GenFailed) {
+		Fit_Line(canvas, x + 32.0f, y, w - 64.0f, Gen_Failed_Text().c_str(), SHELL_FONT_MONO, 20.0f, SHELL_RED, SHELL_ALIGN_LEFT, 0.14f);
+	}
+	canvas.Text(x + 28.0f, y + 40.0f, "SAVED RANDOM MAPS", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+}
+
+
+void SkirmishScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float y, float w, float h)
+{
+	Panel(canvas, x, y, w, h);
+
+	bool const random_tab = Tab == MapTabs::TAB_RANDOM;
+	char const * const tabs[MapTabs::TAB_COUNT] = {"MAPS", "RANDOM MAP"};
+	float const tabw = (w - 32.0f - 8.0f) / MapTabs::TAB_COUNT;
+	for (int tab = 0; tab < MapTabs::TAB_COUNT; tab++) {
+		float const tx = x + 16.0f + tab * (tabw + 8.0f);
+		bool const on = Tab == tab;
+		bool const hover = Is_Hover(SK_TAB, tab);
+		ShellFocusInkType const mark = Shell_Open_Tab(canvas, tx, y + 12.0f, tabw, 76.0f, on, hover);
+		canvas.Text(tx + tabw / 2.0f, y + 34.0f, tabs[tab], SHELL_FONT_DISPLAY, 28.0f, on ? mark.Ink : (hover ? SHELL_WHITE : SHELL_MUTED), SHELL_ALIGN_CENTER, 0.1f);
+		Hit(tx, y + 12.0f, tabw, 76.0f, SK_TAB, tab, SHELL_HIT_BUTTON);
+	}
+	if (random_tab) {
+		Render_Random_Tab(canvas, x, y + 100.0f, w);
+	} else {
+		Render_Map_Filters(canvas, x, y + 100.0f, w);
+	}
+
+	bool const ss_active = Is_Sole_Survivor_Active();
+	float const listy = y + Map_List_Top(Tab);
 	float listh = y + h - 8.0f - listy;
-	ListRows = std::max(1, (int)(listh / MAP_ROW_H));
 	Scroll = std::clamp(Scroll, 0, std::max(0, (int)Visible.size() - ListRows));
 	Hit(x, listy, w, listh, SK_MAP_LIST, 0);
 
@@ -1326,17 +1590,22 @@ void SkirmishScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float 
 	for (int row = 0; row < ListRows && Scroll + row < (int)Visible.size(); row++) {
 		int index = Visible[Scroll + row];
 		float ry = listy + row * MAP_ROW_H;
+		if (row + 1 < ListRows && Scroll + row + 1 < (int)Visible.size()) {
+			Shell_Row_Rule(canvas, x + 24.0f, ry + MAP_ROW_H - 3.0f, w - 72.0f);
+		}
 		if (index <= -2) {
 			// A saved generated map: picking it builds it again.
 			SavedMapType const & saved = SavedMaps[-2 - index];
-			bool chosen = !GenMode && !GenStale && MapIndex >= 0 && MapIndex == Random_Index() && LoadedSaved == saved.File;
-			bool over = Is_Hover(SK_SAVED, -2 - index);
+			bool chosen = !GenMode && Chosen_Saved() == index;
+			bool const keyed = TabFocus == MapTabs::FOCUS_SAVED + Scroll + row;
+			bool over = Is_Hover(SK_SAVED, -2 - index) || keyed;
 			ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
 			if (chosen) {
 				mark = Shell_Focus(canvas, rowx, ry, roww, MAP_ROW_H - 4.0f);
 			} else if (over) {
-				canvas.Fill(rowx, ry, roww, MAP_ROW_H - 4.0f, SHELL_PANEL2);
+				Map_Row_Hover(canvas, rowx, ry, roww);
 			}
+			if (keyed) Shell_Key_Bar(canvas, rowx, ry, MAP_ROW_H - 4.0f);
 			char seats[16];
 			snprintf(seats, sizeof(seats), "%dP", saved.Players);
 			canvas.Text(rowx + roww - 76.0f, ry + 16.0f, seats, SHELL_FONT_MONO, 24.0f, chosen ? (mark.BarW > 0.0f ? mark.Accent : mark.InkSoft) : SHELL_MUTED, SHELL_ALIGN_RIGHT);
@@ -1348,7 +1617,7 @@ void SkirmishScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float 
 			bool crossover = Is_Hover(SK_SAVED_DELETE, -2 - index);
 			float cx = rowx + roww - 44.0f;
 			float cy = ry + (MAP_ROW_H - 4.0f) / 2.0f;
-			unsigned crossink = crossover ? SHELL_RED : (chosen ? mark.InkSoft : SHELL_MUTED);
+			unsigned crossink = crossover ? SHELL_RED : (chosen ? (mark.BarW > 0.0f ? mark.Accent : mark.InkSoft) : SHELL_MUTED);
 			float line1[] = {cx - 10.0f, cy - 10.0f, cx + 10.0f, cy + 10.0f};
 			float line2[] = {cx - 10.0f, cy + 10.0f, cx + 10.0f, cy - 10.0f};
 			canvas.Polyline(line1, 2, crossover ? 5.0f : 3.0f, crossink);
@@ -1362,7 +1631,7 @@ void SkirmishScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float 
 		if (selected) {
 			mark = Shell_Focus(canvas, rowx, ry, roww, MAP_ROW_H - 4.0f);
 		} else if (hover) {
-			canvas.Fill(rowx, ry, roww, MAP_ROW_H - 4.0f, SHELL_PANEL2);
+			Map_Row_Hover(canvas, rowx, ry, roww);
 		}
 		unsigned ink = selected ? mark.Ink : SHELL_WHITE;
 		unsigned sub = selected ? mark.InkSoft : SHELL_MUTED;
@@ -1386,7 +1655,8 @@ void SkirmishScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float 
 	}
 
 	if (Visible.empty()) {
-		canvas.Text(x + w / 2.0f, listy + 60.0f, CountCursor < (int)MapCounts.size() ? "INDEXING MAPS" ELLIPSIS : "NO MAPS FOR THIS SIZE", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
+		char const * const none = random_tab ? (SavedMaps.empty() ? "NONE SAVED YET" : "NO SAVED MAPS FOR THIS MODE") : (CountCursor < (int)MapCounts.size() ? "INDEXING MAPS" ELLIPSIS : "NO MAPS FOR THIS SIZE");
+		canvas.Text(x + w / 2.0f, listy + 60.0f, none, SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 	}
 
 	// The scroll bar doubles as a track to jump through a long list.
@@ -1411,18 +1681,6 @@ void SkirmishScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, flo
 	float areay = y + 24.0f;
 	float areaw = w - 48.0f;
 	float areah = h - infoh - 48.0f;
-
-	// Corner ticks frame the image like a viewfinder.
-	float tick = 36.0f;
-	float frame[][4] = {
-		{areax, areay, areax + tick, areay}, {areax, areay, areax, areay + tick},
-		{areax + areaw, areay, areax + areaw - tick, areay}, {areax + areaw, areay, areax + areaw, areay + tick},
-		{areax, areay + areah, areax + tick, areay + areah}, {areax, areay + areah, areax, areay + areah - tick},
-		{areax + areaw, areay + areah, areax + areaw - tick, areay + areah}, {areax + areaw, areay + areah, areax + areaw, areay + areah - tick},
-	};
-	for (auto const & line : frame) {
-		canvas.Line(line[0], line[1], line[2], line[3], 3.0f, SHELL_WHITE);
-	}
 
 	float imagex = areax + 24.0f;
 	float imagey = areay + 24.0f;
@@ -1456,6 +1714,16 @@ void SkirmishScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, flo
 	} else if (GenMode && !randomshown) {
 		canvas.Text(imagex + imagew / 2.0f, imagey + imageh / 2.0f - 40.0f, "NO MAP GENERATED YET", SHELL_FONT_DISPLAY, 32.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
 		canvas.Text(imagex + imagew / 2.0f, imagey + imageh / 2.0f + 20.0f, "SET IT UP ON THE RIGHT, THEN GENERATE", SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_CENTER, 0.14f);
+	} else if (Tab == MapTabs::TAB_RANDOM && !randomshown) {
+		// Nothing selected: none is built, the build failed, or the mode refuses the one there is.
+		bool const refused = RandomBuilt && Random_Index() >= 0 && !Mode_Takes(Random_Index());
+		std::string const refusal = Random_Refusal();
+		char const * const way = !refusal.empty() ? refusal.c_str() : (GenFailed ? "PRESS NEW MAP TO TRY ANOTHER SEED"
+			: (SavedMaps.empty() ? "PRESS NEW MAP TO BUILD ONE" : "PRESS NEW MAP, OR PICK A SAVED ONE"));
+		char const * const head = !Mode_Has_Random() ? "NO RANDOM MAPS IN THIS MODE" : (GenFailed ? "THE MAP COULD NOT BE BUILT"
+			: (refused ? "TOO LARGE FOR THIS MODE" : "NO RANDOM MAP BUILT YET"));
+		canvas.Text(imagex + imagew / 2.0f, imagey + imageh / 2.0f - 40.0f, head, SHELL_FONT_DISPLAY, 32.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
+		canvas.Text(imagex + imagew / 2.0f, imagey + imageh / 2.0f + 20.0f, way, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 	} else if (!PreviewPixels.empty()) {
 		float scale = std::min(imagew / PreviewWidth, imageh / PreviewHeight);
 		float dw = PreviewWidth * scale;
@@ -1463,7 +1731,6 @@ void SkirmishScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, flo
 		float dx = imagex + (imagew - dw) / 2.0f;
 		float dy = imagey + (imageh - dh) / 2.0f;
 		canvas.Draw_Pixels(PreviewPixels.data(), PreviewWidth, PreviewHeight, dx, dy, dw, dh);
-		canvas.Frame(dx, dy, dw, dh, 2.0f, SHELL_RULE2);
 
 		// Start positions, with the seat that claimed each one in its color.
 		// Sole Survivor uses seeded free-spread placement rather than fixed numbered waypoints.
@@ -1480,8 +1747,10 @@ void SkirmishScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, flo
 			if (owner >= 0 && Slots[owner].Color >= 0) {
 				fill = Shell_Colorref_To_RGB(PlayerColorTable[Slots[owner].Color]);
 			}
-			canvas.Fill(px - 18.0f, py - 18.0f, 36.0f, 36.0f, fill, owner >= 0 ? 255 : 200);
-			canvas.Frame(px - 18.0f, py - 18.0f, 36.0f, 36.0f, 3.0f, SHELL_WHITE);
+			// Filled, on a dark patch so it reads on any ground: a claimed start in its seat's colour, a free one white.
+			float const r = owner >= 0 ? 14.0f : 10.0f;
+			Shell_Popup_Ground(canvas, px - 18.0f, py - 18.0f, 36.0f, 36.0f);
+			canvas.Fill(px - r, py - r, r * 2.0f, r * 2.0f, owner >= 0 ? fill : SHELL_WHITE);
 			char label[8];
 			if (owner >= 0) {
 				snprintf(label, sizeof(label), "P%d", owner + 1);
@@ -1494,16 +1763,17 @@ void SkirmishScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, flo
 	} else {
 		canvas.Text(imagex + imagew / 2.0f, imagey + imageh / 2.0f - 20.0f, MapIndex >= 0 ? "NO PREVIEW" : "SELECT A MAP", SHELL_FONT_DISPLAY, 32.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
 	}
-	if (!Generating && GenMode && randomshown && GenStale) {
+	// On the page itself PLAY takes the map in the picture, so the note says which one that is.
+	if (!Generating && randomshown && (GenMode ? GenStale : (GenFailed || GenChanged))) {
 		char const * note = GenFailed ? "NOT BUILT " DOT " TRY ANOTHER SEED" : "SETTINGS CHANGED " DOT " GENERATE TO UPDATE";
+		if (!GenMode) note = GenFailed ? "NOT BUILT " DOT " THIS IS THE MAP BEFORE IT" : "BUILT BEFORE THE SETTINGS CHANGED";
 		float nw = canvas.Measure(note, SHELL_FONT_MONO, 20.0f, 0.12f) + 32.0f;
 		canvas.Fill(imagex + (imagew - nw) / 2.0f, imagey, nw, 44.0f, SHELL_AMBER);
 		canvas.Text(imagex + imagew / 2.0f, imagey + 10.0f, note, SHELL_FONT_MONO, 20.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
 	}
 
 	float infoy = y + h - infoh;
-	canvas.Fill(x, infoy, w, 2.0f, SHELL_RULE);
-	if (GenMode && !randomshown) {
+	if ((GenMode || Tab == MapTabs::TAB_RANDOM) && !randomshown) {
 		canvas.Text(x + 32.0f, infoy + 38.0f, "RANDOM MAP", SHELL_FONT_DISPLAY, 30.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
 	} else if (MapIndex >= 0) {
 		Marquee(canvas, x + 32.0f, infoy + 38.0f, w - 400.0f, Session.Scenarios[MapIndex]->Description(), SHELL_FONT_DISPLAY, 30.0f, SHELL_WHITE, 0.06f);
@@ -1553,33 +1823,37 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 	// What kind of match this is, and the game it is played as, lead the rules they shape.
 	GameModeType const & mode = GameModes::At(Session.Options.GameMode);
 	float const pickw = 240.0f;
-	canvas.Text(x + 32.0f, row + 14.0f, "Mode", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
+	canvas.Text(x + 32.0f, row + 8.0f, "Mode", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
 	Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, mode.Name, SK_MODE, 0, GameModes::Count() > 1);
 	Tip(x + 32.0f, row, w - 64.0f, 56.0f, mode.Summary);
 	row += pickpitch;
-	canvas.Text(x + 32.0f, row + 14.0f, "Game", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
+	canvas.Text(x + 32.0f, row + 8.0f, "Game", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
 	Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, GameFirestorm ? "Firestorm" : "Tiberian Sun", SK_GAME, 0, Addon_Installed(ADDON_FIRESTORM));
 	row += pickpitch;
 	bool const timed = GameModes::Takes_Time_Limit(Session.Options.GameMode);
 	std::string const limit = timed ? TimeLimit::Label(GameModes::Time_Limit(Session.Options.GameMode, Session.Options.TimeLimit)) : std::string("Mode's own");
-	canvas.Text(x + 32.0f, row + 14.0f, "Time limit", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
+	canvas.Text(x + 32.0f, row + 8.0f, "Time limit", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
 	Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, limit.c_str(), SK_TIMELIMIT, 0, timed);
 	row += pickpitch;
 	if (hordepicks > 0) {
 		char const * const hordelabels[3] = {"Horde", "Levels", "Teams"};
 		for (int field = Horde::SETUP_DIFFICULTY; field <= Horde::SETUP_TEAMS; field++) {
-			canvas.Text(x + 32.0f, row + 14.0f, hordelabels[field], SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
+			canvas.Text(x + 32.0f, row + 8.0f, hordelabels[field], SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
 			Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, Horde::Setup_Text(Session.Options.GameMode, Session.Options.HordeSetup, field), SK_HORDE, field);
 			row += pickpitch;
 		}
 	}
 
 	if (zonepicks > 0) {
-		canvas.Text(x + 32.0f, row + 14.0f, "Shrinking zone", SHELL_FONT_BODY, 30.0f, zone_offered ? SHELL_WHITE : SHELL_MUTED);
+		canvas.Text(x + 32.0f, row + 8.0f, "Shrinking zone", SHELL_FONT_BODY, 30.0f, zone_offered ? SHELL_WHITE : SHELL_MUTED);
 		Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, zone_offered ? (Session.Options.ShrinkingZone ? "On" : "Off") : "Last Standing only", SK_ZONE, 0, zone_offered);
 		row += pickpitch;
 	}
 
+	// A hairline under each picker (the last one's parts the pickers from the sliders).
+	for (float at = row - (3 + hordepicks + zonepicks) * pickpitch; at < row - 1.0f; at += pickpitch) {
+		Shell_Row_Rule(canvas, x + 32.0f, at + (pickpitch + 56.0f) / 2.0f - 1.0f, w - 64.0f);
+	}
 	row += 4.0f;
 
 	char buffer[64];
@@ -1616,11 +1890,12 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 		canvas.Text(x + 32.0f, row + 8.0f, sliders[index].Label, SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
 		Slider(canvas, x + 32.0f + labelw, row + 26.0f, w - 64.0f - labelw - valuew, sliders[index].Fraction, SK_SLIDER, index);
 		canvas.Text(x + w - 32.0f, row + 10.0f, sliders[index].Value.c_str(), SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+		if (index + 1 < SKS_COUNT) Shell_Row_Rule(canvas, x + 32.0f, row + 25.0f + sliderpitch / 2.0f, w - 64.0f);
 		row += sliderpitch;
 	}
 
 	row += 6.0f;
-	canvas.Fill(x + 32.0f, row, w - 64.0f, 2.0f, SHELL_RULE);
+	Shell_Row_Rule(canvas, x + 32.0f, row, w - 64.0f);
 	row += 20.0f;
 
 	// A rule the mode fixes shows the mode's value and cannot be changed.
@@ -1637,7 +1912,7 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 		}
 	}
 
-	// Ion storms takes the next place after the rules (with thirteen rules, below Active weather).
+	// Ion storms takes the next place after the rules (with fifteen rules, a row of its own).
 	{
 		bool enabled = false;
 		bool const on = Ion_Storms_Value(enabled);
@@ -1682,7 +1957,6 @@ void SkirmishScreenClass::Render_Players(ShellCanvasClass & canvas, float x, flo
 		bool const lock = forced >= 0 && &column == &columns[2];
 		canvas.Text(x + column.X + 32.0f, y + 20.0f, lock ? forcedtitle.c_str() : column.Title, SHELL_FONT_MONO, 22.0f, lock ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	}
-	canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
 
 	int count = Map_Count(MapIndex);
 	if (count <= 0) count = 8;
@@ -1694,7 +1968,7 @@ void SkirmishScreenClass::Render_Players(ShellCanvasClass & canvas, float x, flo
 		float ch = rowh - 16.0f;
 		bool open = entry.Status != SLOT_CLOSED;
 		if (slot > 0) {
-			canvas.Fill(x + 24.0f, ry, w - 48.0f, 2.0f, 0x15181C);
+			Shell_Row_Rule(canvas, x + 24.0f, ry, w - 48.0f);
 		}
 
 		char number[8];
@@ -1706,8 +1980,7 @@ void SkirmishScreenClass::Render_Players(ShellCanvasClass & canvas, float x, flo
 		float pw = columns[1].W - 32.0f;
 		if (entry.Status == SLOT_HUMAN) {
 			bool hover = Is_Hover(SK_SLOT_NAME, slot);
-			canvas.Fill(px, cy, pw, ch, Editing ? SHELL_PANEL2 : (hover ? SHELL_PANEL2 : SHELL_PANEL));
-			canvas.Frame(px, cy, pw, ch, 2.0f, Editing ? SHELL_GREEN : (hover ? SHELL_SOFT : SHELL_RULE));
+			Shell_Entry_Ground(canvas, px, cy, pw, ch, Editing, hover);
 			float tw = canvas.Text(px + 24.0f, cy + ch / 2.0f - 18.0f, Name.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, SHELL_WHITE);
 			if (Editing && (GetTickCount() / 500) % 2 == 0) {
 				canvas.Fill(px + 28.0f + tw, cy + 12.0f, 3.0f, ch - 24.0f, SHELL_GREEN);
@@ -1807,8 +2080,6 @@ void SkirmishScreenClass::Render_Seat_Columns(ShellCanvasClass & canvas, float x
 			canvas.Text(hx + column.X + 24.0f, y + 20.0f, lock ? forcedtitle.c_str() : column.Title, SHELL_FONT_MONO, 20.0f, lock ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 		}
 	}
-	canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
-	canvas.Fill(x + cw + gap / 2.0f - 1.0f, y + 12.0f, 2.0f, h - 24.0f, SHELL_RULE);
 
 	bool const coop = GameModes::At(Session.Options.GameMode).Horde && !Horde::Setup_Versus(Session.Options.GameMode, Session.Options.HordeSetup);
 	bool const teams = !coop && (GameModes::At(Session.Options.GameMode).Teams != MODETEAMS_NONE || Horde::Setup_Versus(Session.Options.GameMode, Session.Options.HordeSetup));
@@ -1821,7 +2092,7 @@ void SkirmishScreenClass::Render_Seat_Columns(ShellCanvasClass & canvas, float x
 		float const ch = rowh - 12.0f;
 		bool const open = entry.Status != SLOT_CLOSED;
 		if (slot % per > 0) {
-			canvas.Fill(hx + 16.0f, ry, cw - 32.0f, 2.0f, 0x15181C);
+			Shell_Row_Rule(canvas, hx + 16.0f, ry, cw - 32.0f);
 		}
 
 		char number[8];
@@ -1832,8 +2103,7 @@ void SkirmishScreenClass::Render_Seat_Columns(ShellCanvasClass & canvas, float x
 		float const pw = columns[1].W - 16.0f;
 		if (entry.Status == SLOT_HUMAN) {
 			bool hover = Is_Hover(SK_SLOT_NAME, slot);
-			canvas.Fill(px, cy, pw, ch, Editing || hover ? SHELL_PANEL2 : SHELL_PANEL);
-			canvas.Frame(px, cy, pw, ch, 2.0f, Editing ? SHELL_GREEN : (hover ? SHELL_SOFT : SHELL_RULE));
+			Shell_Entry_Ground(canvas, px, cy, pw, ch, Editing, hover);
 			// While typed in, the caret follows the fitted text; otherwise the name fits (on the holotable: never cut).
 			float tw = 0.0f;
 			if (Editing) {
@@ -1973,6 +2243,251 @@ void SkirmishScreenClass::Holo_Shoot_Round6(char const * folder, char const * sc
 // Test only (HoloShot, HoloShotSet=p1; queue/w2/holopages-2520.md, step 3): the page on the holotable as it opens
 // (mid crossfade and settled), a map row under the pointer with a seat's colour list open, a flat still, and the
 // time a pass takes. Stills only at 1920x1080 and below; the time at any size.
+void SkirmishScreenClass::Holo_Shoot_Open(char const * folder, char const * scheme)
+{
+	HoloShellClass & holo = HoloShellClass::Get();
+	holo.Freeze(Holo_Shot_Clock());
+	Begin();
+	Holo_Shot_Passes(72);
+	auto still = [&](char const * what) {
+		Dirty = true;
+		Holo_Shot_Passes(6, true);
+		char name[64];
+		snprintf(name, sizeof(name), "%s_%s", what, scheme);
+		Holo_Shot_Still(folder, name);
+	};
+	still("skirmish");
+	char path[MAX_PATH];
+	snprintf(path, sizeof(path), "%s/flat_skirmish_%s.bmp", folder, scheme);
+	Snapshot(path, 3840, 2160);
+	Shot_Hover(SK_PLAY, 0);
+	Click(SK_SLOT_COLOR, 0, 1);
+	still("skirmish_list");
+	Close_Dropdown();
+	// Claimed starts in every seat's colour.
+	SlotType const kept[2] = {Slots[0], Slots[1]};
+	Slots[0].Start = 0;
+	Slots[1].Start = 1;
+	Shot_Hover(SK_SLOT_NAME, 0);
+	still("skirmish_starts");
+	Slots[0] = kept[0];
+	Slots[1] = kept[1];
+	Shot_Hover(-1, -1);
+	Holo_Shot_Passes(3, true);
+	End();
+}
+
+
+// Test only (HoloShot, HoloShotSet=unbox): the two tabs over the map list, worked by clicks, keys and the wheel with real
+// builds, and a still of each state. It leaves the setup on a generated map, which the next page opens with.
+void SkirmishScreenClass::Holo_Shoot_Tabs(char const * folder, char const * scheme)
+{
+	HoloShellClass & holo = HoloShellClass::Get();
+	holo.Freeze(Holo_Shot_Clock());
+	Begin();
+	Holo_Shot_Passes(12);
+	bool const focus = GameInFocus;
+	GameInFocus = true;
+	auto still = [&](char const * what) {
+		MouseX = MouseY = 0.0f;
+		Dirty = true;
+		Holo_Shot_Passes(6, true);
+		char name[64];
+		snprintf(name, sizeof(name), "tabs_%s_%s", what, scheme);
+		Holo_Shot_Still(folder, name);
+	};
+	auto check = [&](char const * what, bool ok) {
+		DebugString("MapTabs: tab %d, map %d of random %d, seed %d, shown %d, failed %d\n", Tab, MapIndex, Random_Index(), RandomMapGen.SeedData.Seed, GenShownSeed, GenFailed ? 1 : 0);
+		Holo_Input_Check("maptabs", scheme, what, ok);
+	};
+	// A state set here and not by a click or key has no hits on the page before it is drawn.
+	auto drawn = [&](void) {
+		Dirty = true;
+		Holo_Shot_Passes(2, true);
+	};
+	MapSeedClass & seed = RandomMapGen.SeedData;
+	seed.Biome = BIOME_TEMPERATE;
+	seed.Width = seed.Height = 1;
+	seed.NumPlayers = 4;
+	seed.Symmetry = SYMMETRY_ROT180;
+	seed.WaterAmount = seed.Hills = seed.Cliffs = seed.Vegetation = 40;
+	seed.Tiberium = seed.TiberiumLayout = seed.Accessibility = 50;
+	seed.Seed = 4821;
+
+	Shot_Key(VK_DOWN);
+	int const listed = MapIndex;
+	still("maps");
+	Session.Options.GameMode = std::max(0, GameModes::Find("SoleSurvivor"));
+	Mode_Changed();
+	still("maps_sole");
+	Session.Options.GameMode = std::max(0, GameModes::Find("Battle"));
+	Mode_Changed();
+
+	check("a click on Random map with none built selects nothing", Shot_Click(SK_TAB, MapTabs::TAB_RANDOM) == -1 && Tab == MapTabs::TAB_RANDOM && MapIndex == -1);
+	check("and Enter starts no match", Shot_Key(VK_RETURN) == -1 && MapIndex == -1);
+	Shot_Hover(-1, -1);
+	still("random_none");
+	Shot_Key(VK_LEFT);
+	check("the left arrow goes back to the listed map", Tab == MapTabs::TAB_MAPS && MapIndex == listed);
+	Wheel(SK_TAB, MapTabs::TAB_MAPS, -1);
+	check("the wheel over the tabs opens Random map", Tab == MapTabs::TAB_RANDOM && MapIndex == -1);
+	drawn();
+
+	// One seed in a few finds no room for its starts with these settings; the player presses again, and so does this.
+	auto new_map = [&](void) {
+		for (int press = 0; press < 6 && (press == 0 || GenFailed); press++) {
+			Shot_Click(SK_NEW_MAP, 0);
+			drawn();
+		}
+	};
+	char const * const names[3] = {"Frozen Delta", "Two Rivers", "Long Valley"};
+	int seeds[3] = {};
+	for (int map = 0; map < 3; map++) {
+		int const before = seed.Seed;
+		new_map();
+		check("a click on NEW MAP builds and selects a map of another seed", !GenFailed && MapIndex >= 0 && MapIndex == Random_Index()
+			&& seed.Seed != before && GenShownSeed == seed.Seed);
+		seeds[map] = seed.Seed;
+		Save_Generated(names[map]);
+		drawn();
+	}
+	Status.clear();
+	Shot_Hover(-1, -1);
+	still("random_built");
+
+	// The frame a build draws, at 43 %; the build itself is over before a still could be read back.
+	Generating = true;
+	RMGProgressPercent = 43;
+	still("random_building");
+	Generating = false;
+	drawn();
+
+	int saved = -1;
+	for (int index = 0; index < (int)SavedMaps.size(); index++) {
+		if (SavedMaps[index].Name == names[0]) saved = index;
+	}
+	check("a click on a saved map builds it again", Shot_Click(SK_SAVED, saved) == -1 && seed.Seed == seeds[0] && Chosen_Saved() == -2 - saved);
+	Shot_Click(SK_TAB, MapTabs::TAB_MAPS);
+	check("a click on Maps goes back to the listed map", Tab == MapTabs::TAB_MAPS && MapIndex == listed);
+	Shot_Key(VK_RIGHT);
+	check("the right arrow brings the saved map back", Tab == MapTabs::TAB_RANDOM && MapIndex == Random_Index() && Chosen_Saved() == -2 - saved);
+	Shot_Key(VK_DOWN);
+	Shot_Key(VK_DOWN);
+	check("two arrows down mark NEW MAP", TabFocus == MapTabs::FOCUS_NEW_MAP);
+	int const before = seed.Seed;
+	for (int press = 0; press < 6 && (press == 0 || GenFailed); press++) Shot_Key(VK_RETURN);
+	check("Enter there builds a map of another seed", seed.Seed != before && GenShownSeed == seed.Seed && TabFocus == MapTabs::FOCUS_NEW_MAP);
+	Shot_Key(VK_DOWN);
+	Shot_Hover(-1, -1);
+	still("random_keys");
+	check("Enter on the marked saved map builds it", Shot_Key(VK_RETURN) == -1 && Chosen_Saved() == Visible[0] && TabFocus == MapTabs::FOCUS_NONE);
+	check("a click on SETTINGS opens the window", Shot_Click(SK_RANDOM, 0) == -1 && GenMode);
+	Shot_Key(VK_ESCAPE);
+	check("escape closes it and the map stays", !GenMode && Tab == MapTabs::TAB_RANDOM && MapIndex == Random_Index());
+
+	// A seed these settings have no room for the starts on.
+	int const shown = GenShownSeed;
+	seed.Seed = 35685;
+	Generate("new");
+	check("a failed build keeps the map before it", GenFailed && MapIndex == Random_Index() && GenShownSeed == shown);
+	Shot_Hover(-1, -1);
+	still("random_failed");
+	new_map();
+	check("NEW MAP after a failed build clears the message", !GenFailed && Status.empty() && MapIndex == Random_Index());
+
+	// Modes that refuse the generated map: Horde Defence takes its own maps only, Duel none for more than four.
+	auto mode = [&](char const * id) {
+		Session.Options.GameMode = std::max(0, GameModes::Find(id));
+		Mode_Changed();
+		drawn();
+	};
+	mode("HordeDefence");
+	check("Horde leads from the generated map to one of its own", Tab == MapTabs::TAB_MAPS && Mode_Takes(MapIndex));
+	Shot_Key(VK_RIGHT);
+	check("its Random map tab selects nothing", Tab == MapTabs::TAB_RANDOM && MapIndex == -1);
+	Shot_Hover(-1, -1);
+	still("random_horde");
+	int const hordeseed = seed.Seed;
+	Shot_Click(SK_NEW_MAP, 0);
+	Shot_Key(VK_DOWN);
+	Shot_Key(VK_RETURN);
+	bool const closed = !GenMode;
+	Shot_Key(VK_DOWN);
+	Shot_Key(VK_RETURN);
+	check("SETTINGS and NEW MAP do nothing there, by click or key", closed && !GenMode && seed.Seed == hordeseed && MapIndex == -1);
+	mode("Battle");
+	check("Battle takes the generated map up again", Tab == MapTabs::TAB_RANDOM && MapIndex >= 0 && MapIndex == Random_Index());
+	KindFilter = MAPKIND_CUSTOM;
+	mode("HordeDefence");
+	check("Horde gets one of its maps with all of them filtered out", Tab == MapTabs::TAB_MAPS && Mode_Takes(MapIndex));
+	KindFilter = MAPKIND_ANY;
+	mode("Battle");
+	Shot_Key(VK_RIGHT);
+	check("the tab has its own number of rows before it is drawn", ListRows == Map_List_Rows(MapTabs::TAB_RANDOM));
+
+	mode("Duel");
+	check("Duel keeps the generated map for four", MapIndex >= 0 && MapIndex == Random_Index());
+	seed.NumPlayers = 6;
+	int const duelseed = seed.Seed;
+	Shot_Click(SK_NEW_MAP, 0);
+	check("NEW MAP for six is refused and builds nothing", seed.Seed == duelseed && StatusError && Status == Random_Refusal());
+	Shot_Click(SK_RANDOM, 0);
+	drawn();
+	for (int press = 0; press < 12 && (press == 0 || GenFailed); press++) {
+		Reroll_Seed();
+		Generate("button");
+	}
+	bool const large = !GenFailed && Map_Count(MapIndex) == 6;
+	Shot_Key(VK_ESCAPE);
+	check("closing the window on a map for six selects nothing and says why", large && !GenMode && MapIndex == -1 && StatusError && !Status.empty());
+	check("and the setup remembers a listed map", stricmp(LastSkirmishMap.c_str(), RANDOM_MAP_FILE_NAME) != 0);
+	Shot_Hover(-1, -1);
+	still("random_duel");
+	mode("Battle");
+	check("Battle takes the map for six", MapIndex >= 0 && MapIndex == Random_Index() && Map_Count(MapIndex) == 6);
+
+	// The hover texts of the page do not come through the windows over it.
+	for (int button : {(int)SK_RANDOM, (int)SK_SAVED_DELETE}) {
+		Shot_Hover(-1, -1);
+		drawn();
+		float x = 0.0f;
+		float y = 0.0f;
+		for (ShellHitType const & hit : Page_Hits()) {
+			if (hit.Id == SK_RANDOM) {
+				x = hit.X + hit.W / 2.0f;
+				y = hit.Y + hit.H / 2.0f;
+			}
+		}
+		bool const before_window = Find_Tip(x, y) != nullptr;
+		Shot_Click(button, 0);
+		drawn();
+		check("a window hides the hover texts of the page", before_window && (GenMode || Deleting) && Find_Tip(x, y) == nullptr);
+		Shot_Key(VK_ESCAPE);
+		drawn();
+	}
+
+	// The other game: what was built is gone, and the setup must not come back to it.
+	bool const firestorm = GameFirestorm;
+	Set_Game(!firestorm);
+	check("the other game on this tab remembers a listed map", Tab == MapTabs::TAB_RANDOM && MapIndex == -1
+		&& stricmp(LastSkirmishMap.c_str(), RANDOM_MAP_FILE_NAME) != 0);
+	Set_Game(firestorm);
+	drawn();
+	seed.NumPlayers = 4;
+	new_map();
+	check("and NEW MAP builds again", !GenFailed && MapIndex >= 0 && MapIndex == Random_Index());
+
+	int const count = (int)SavedMaps.size();
+	Shot_Click(SK_SAVED_DELETE, 0);
+	check("the cross asks before it deletes", Deleting && (int)SavedMaps.size() == count);
+	check("a click on DELETE takes the saved map away", Shot_Click(SK_DEL_CONFIRM, 0) == -1 && (int)SavedMaps.size() == count - 1 && (int)Visible.size() == count - 1);
+	Save_Setup();
+	GameInFocus = focus;
+	Holo_Shot_Passes(3, true);
+	End();
+}
+
+
 int SkirmishScreenClass::Holo_Match_Shoot(char const * folder)
 {
 	bool const focus = GameInFocus;
@@ -2117,9 +2632,17 @@ void SkirmishScreenClass::Drag(int id, int arg, float fraction)
 void SkirmishScreenClass::Wheel(int id, int arg, int steps)
 {
 	switch (id) {
+		case SK_TAB:
+			Open_Tab(steps > 0 ? MapTabs::TAB_MAPS : MapTabs::TAB_RANDOM);
+			break;
+
 		case SK_MAP:
 		case SK_MAP_LIST:
 		case SK_SCROLL:
+		case SK_SAVED:
+		case SK_SAVED_DELETE:
+		case SK_RANDOM:
+		case SK_NEW_MAP:
 			Scroll = std::clamp(Scroll - steps * 3, 0, std::max(0, (int)Visible.size() - ListRows));
 			break;
 
@@ -2207,6 +2730,7 @@ int SkirmishScreenClass::Click(int id, int arg, int direction)
 	if (SeedEditing && id != SK_GEN_SEED) {
 		SeedEditing = false;
 	}
+	TabFocus = MapTabs::FOCUS_NONE;
 
 	switch (id) {
 		case SK_BACK:
@@ -2227,8 +2751,16 @@ int SkirmishScreenClass::Click(int id, int arg, int direction)
 			Select_Map(arg);
 			break;
 
+		case SK_TAB:
+			Open_Tab(arg);
+			break;
+
 		case SK_RANDOM:
 			Enter_Generator();
+			break;
+
+		case SK_NEW_MAP:
+			New_Map();
 			break;
 
 		case SK_KIND:
@@ -2271,7 +2803,7 @@ int SkirmishScreenClass::Click(int id, int arg, int direction)
 			break;
 
 		case SK_GEN_REROLL:
-			RandomMapGen.SeedData.Seed = (int)((GetTickCount() * 2654435761u) >> 16) & 0xFFFF;
+			Reroll_Seed();
 			Gen_Apply_Rules();
 			break;
 
@@ -2493,15 +3025,55 @@ int SkirmishScreenClass::Key(int code, int key)
 			Remember_Profile();
 			return(0);
 
+		case VK_LEFT:
+		case VK_RIGHT: {
+			int const tab = code == VK_LEFT ? MapTabs::TAB_MAPS : MapTabs::TAB_RANDOM;
+			if (!GenMode && tab != Tab) {
+				Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+				Open_Tab(tab);
+			}
+			break;
+		}
+
 		case VK_RETURN:
+		case VK_SPACE: {
+			// What the keyboard is on in the random map tab comes first; otherwise Enter plays.
+			int const focus = GenMode ? MapTabs::FOCUS_NONE : TabFocus;
+			if (focus == MapTabs::FOCUS_NONE) {
+				if (code == VK_SPACE) break;
+				Shell_Play_Sound(SHELL_SFX_SELECT);
+				return(Start_Game() ? 1 : -1);
+			}
 			Shell_Play_Sound(SHELL_SFX_SELECT);
-			return(Start_Game() ? 1 : -1);
+			if (focus >= MapTabs::FOCUS_SAVED) {
+				// Picked: the next Enter plays it.
+				if (focus - MapTabs::FOCUS_SAVED < (int)Visible.size()) Click(SK_SAVED, -2 - Visible[focus - MapTabs::FOCUS_SAVED], 1);
+			} else {
+				Click(focus == MapTabs::FOCUS_SETTINGS ? SK_RANDOM : SK_NEW_MAP, 0, 1);
+				TabFocus = focus;
+			}
+			break;
+		}
+
+		case VK_DELETE:
+			if (!GenMode && TabFocus >= MapTabs::FOCUS_SAVED && TabFocus - MapTabs::FOCUS_SAVED < (int)Visible.size()) {
+				Request_Delete(-2 - Visible[TabFocus - MapTabs::FOCUS_SAVED]);
+			}
+			break;
 
 		case VK_UP:
 		case VK_DOWN: {
-			// The arrows step through the ready-made maps; a saved generated map is built only
-			// when it is picked, which takes a moment. The list is hidden under the generator.
+			// The arrows step through the ready-made maps; on the random map tab they only move the mark, as a saved
+			// map is built when it is picked, which takes a moment. The list is hidden under the generator.
 			if (GenMode) {
+				break;
+			}
+			if (Tab == MapTabs::TAB_RANDOM) {
+				int const focus = MapTabs::Step_Focus(TabFocus, code == VK_DOWN ? 1 : -1, (int)Visible.size());
+				if (focus != TabFocus) Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+				TabFocus = focus;
+				int const row = focus - MapTabs::FOCUS_SAVED;
+				if (row >= 0) Scroll = std::clamp(Scroll, row - ListRows + 1, row);
 				break;
 			}
 			auto found = std::find(Visible.begin(), Visible.end(), MapIndex);
@@ -2875,8 +3447,8 @@ bool SkirmishScreenClass::Start_Game(void)
 		bot->Player.SpawnChoice = mode.SoleSurvivor ? -1 : entry.Start;
 		seat_teams[seated] = entry.Team;
 
-		char const * dname = (entry.Status == DIFF_EASY) ? "Easy Enemy" : ((entry.Status == DIFF_HARD) ? "Brutal Enemy" : "Medium Enemy");
-		sprintf(bot->Name, "%s %d", dname, slot);
+		// The match start gives the seat its commander's name (AIProfileControl::Match_Start).
+		snprintf(bot->Name, sizeof(bot->Name), "%s", Fetch_String(TXT_COMPUTER));
 		bot->Player.ProcessTime = -1;
 		bot->Player.IsObserver = false;
 		Session.Computers.Add(bot);
@@ -2923,6 +3495,7 @@ bool SkirmishScreenClass::Start_Game(void)
 	Session.Options.SupportPowers = Rules[SKR_SUPPORTPOWERS];
 	Session.Options.MultipleQueues = Rules[SKR_BUILDQUEUES];
 	Session.Options.FriendlyFire = Rules[SKR_FRIENDLYFIRE];
+	Session.Options.SharedCredits = Rules[SKR_SHAREDCREDITS];
 	Session.Options.BridgeDestruction = Rules[SKR_BRIDGES];
 	Session.Options.MCVRedeploy = Rules[SKR_REDEPLOY];
 	Session.Options.ShortGame = Rules[SKR_SHORT];
@@ -2995,23 +3568,19 @@ void SkirmishScreenClass::Set_Game(bool firestorm)
 	}
 	Build_Visible();
 
-	int pick = -1;
-	for (int index : Visible) {
-		if (index < 0) continue;
-		if (pick < 0) pick = index;
-		if (stricmp(Session.Scenarios[index]->Get_Filename(), keep.c_str()) == 0) {
-			pick = index;
-			break;
-		}
-	}
-	if (pick >= 0) {
-		Select_Map(pick);
+	if (Tab == MapTabs::TAB_MAPS) {
+		Select_Map(Listed_Pick(keep.c_str()));
 		Scroll_To_Selection();
+	} else {
+		Remember_Listed();
 	}
 
 	// A generated map went with the old list, and what the generator may use differs between
 	// the games, so it starts over.
+	RandomBuilt = false;
 	GenStale = true;
+	GenFailed = false;
+	GenChanged = false;
 	GenShownKey.clear();
 	if (GenMode) {
 		Gen_Apply_Rules();
@@ -3032,10 +3601,12 @@ int SkirmishScreenClass::Random_Index(void) const
 
 void SkirmishScreenClass::Enter_Generator(void)
 {
+	if (!Mode_Has_Random()) {
+		Status = Random_Refusal();
+		StatusError = true;
+		return;
+	}
 	GenMode = true;
-	GenPrevMap = MapIndex;
-	GenKeep = false;
-	GenChanged = false;
 	SeedEditing = false;
 	Status.clear();
 	StatusError = false;
@@ -3059,11 +3630,9 @@ void SkirmishScreenClass::Enter_Generator(void)
 
 
 /*
-**	Closes the generator. The generated map stays picked only after a build the player asked for
-**	(GENERATE, PLAY, a load), a live build of settings they changed, or a save; otherwise, even
-**	with settings changed but not yet built, the map picked before comes back. Either way the
-**	seats are fitted to the map now, since the generator's own builds leave them alone. The
-**	generator's messages close with it.
+**	Closes the generator. The map it last built stays picked, and the seats are fitted to it now,
+**	since the generator's own builds leave them alone. The generator's messages close with it.
+**	A map the mode refuses is not kept, and the page says why.
 */
 void SkirmishScreenClass::Leave_Generator(void)
 {
@@ -3071,10 +3640,13 @@ void SkirmishScreenClass::Leave_Generator(void)
 	SeedEditing = false;
 	Status.clear();
 	StatusError = false;
-	if (!GenKeep && GenPrevMap >= 0 && GenPrevMap < Session.Scenarios.Count() && GenPrevMap != Random_Index()) {
-		Select_Map(GenPrevMap);
-		Scroll_To_Selection();
-	} else if (MapIndex >= 0) {
+	if (MapIndex >= 0 && !Mode_Takes(MapIndex)) {
+		Status = Mode_Refusal(Mode_Has_Random(), Map_Count(MapIndex));
+		StatusError = true;
+		Clear_Map();
+		Remember_Listed();
+	}
+	if (MapIndex >= 0) {
 		Fit_Starts_To_Map();
 		Enforce_Slot_Limit();
 	}
@@ -3131,7 +3703,6 @@ void SkirmishScreenClass::Gen_Apply_Rules(void)
 	seed.Fixup_Settings();
 	GenStale = true;
 	GenFailed = false;
-	// A change alone does not keep the generated map on CLOSE; the build that follows it does.
 	GenChanged = true;
 	LoadedSaved.clear();
 	// A message about the map before the change no longer applies.
@@ -3292,7 +3863,7 @@ void SkirmishScreenClass::Generation_Frame(void)
 **	dialog and the map picker did between them.
 */
 // Returns false when no start layout was found; the map is then not saved and stays not built.
-// 'why' names what started the build for the log: live, button, play or load.
+// 'why' names what started the build for the log: live, button, play, load or new.
 bool SkirmishScreenClass::Generate(char const * why)
 {
 	MapSeedClass & seed = RandomMapGen.SeedData;
@@ -3324,11 +3895,6 @@ bool SkirmishScreenClass::Generate(char const * why)
 	while (PeekMessage(&pending, NULL, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE)) {}
 	while (PeekMessage(&pending, NULL, WM_LBUTTONDOWN, WM_MOUSELAST, PM_REMOVE)) {}
 	Keyboard->Clear();
-	// A map built on request, or built live from settings the player changed, is kept on CLOSE.
-	// The automatic build when the generator opens is not; neither is a build that failed.
-	if (built && (why == nullptr || strcmp(why, "live") != 0 || GenChanged)) {
-		GenKeep = true;
-	}
 
 	int const took = (int)std::max<DWORD>(1, GetTickCount() - began);
 	GenSpeed.Record(seed.Width, seed.Height, took, RMGCacheHit);
@@ -3338,9 +3904,7 @@ bool SkirmishScreenClass::Generate(char const * why)
 		GenStale = true;
 		GenFailed = true;
 		GenShownKey.clear();
-		char failed[96];
-		snprintf(failed, sizeof(failed), "ONLY %d OF %d STARTS FIT " EN_DASH " TRY ANOTHER SEED", RandomMapGen.StartsPlaced, seed.Start_Count());
-		Status = failed;
+		Status = Gen_Failed_Text();
 		StatusError = true;
 		Dirty = true;
 		return(false);
@@ -3362,13 +3926,34 @@ bool SkirmishScreenClass::Generate(char const * why)
 	}
 	delete [] digest;
 
+	RandomBuilt = true;
 	GenStale = false;
 	GenFailed = false;
+	GenChanged = false;
 	GenShownKey = Gen_Settings_Key();
 	GenShownSeed = seed.Seed;
 	Select_Map(index);
 	Dirty = true;
 	return(true);
+}
+
+
+std::string SkirmishScreenClass::Gen_Failed_Text(void) const
+{
+	char failed[96];
+	snprintf(failed, sizeof(failed), "ONLY %d OF %d STARTS FIT " EN_DASH " TRY ANOTHER SEED", RandomMapGen.StartsPlaced, RandomMapGen.SeedData.Start_Count());
+	return(failed);
+}
+
+
+// The saved map on show as the list numbers it (-2 for the first), or -1 when the map on show is not one of them.
+int SkirmishScreenClass::Chosen_Saved(void) const
+{
+	if (GenStale || LoadedSaved.empty() || MapIndex < 0 || MapIndex != Random_Index()) return(-1);
+	for (int saved = 0; saved < (int)SavedMaps.size(); saved++) {
+		if (SavedMaps[saved].File == LoadedSaved) return(-2 - saved);
+	}
+	return(-1);
 }
 
 
@@ -3418,7 +4003,6 @@ void SkirmishScreenClass::Save_Generated(char const * name)
 	std::string const unique = RMGSaveName::Unique(name, others);
 	name = unique.c_str();
 
-	GenKeep = true;
 	if (seed.Save_File(file.c_str(), name)) {
 		strncpy(seed.MapDescription, name, sizeof(seed.MapDescription) - 1);
 		seed.MapDescription[sizeof(seed.MapDescription) - 1] = '\0';
@@ -3595,7 +4179,6 @@ void SkirmishScreenClass::Render_Kind_Tag(ShellCanvasClass & canvas, float right
 	bool const accent = mark != nullptr && mark->BarW > 0.0f;
 	if (mark != nullptr) ink = accent ? mark->Accent : mark->Ink;
 	float tw = canvas.Measure(tag, SHELL_FONT_MONO, 18.0f, 0.1f) + 20.0f;
-	canvas.Frame(right - tw, y, tw, 32.0f, 2.0f, mark != nullptr && !accent ? mark->InkSoft : ink);
 	canvas.Text(right - tw / 2.0f, y + 6.0f, tag, SHELL_FONT_MONO, 18.0f, ink, SHELL_ALIGN_CENTER, 0.1f);
 }
 
@@ -3616,8 +4199,7 @@ void SkirmishScreenClass::Render_Name_Prompt(ShellCanvasClass & canvas)
 	Panel_Head(canvas, bx, by, bw, "SAV", "SAVE GENERATED MAP", SHELL_GREEN);
 	canvas.Text(bx + 60.0f, by + 130.0f, "MAP NAME", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	float fy = by + 166.0f;
-	canvas.Fill(bx + 60.0f, fy, bw - 120.0f, 84.0f, SHELL_BLACK);
-	canvas.Frame(bx + 60.0f, fy, bw - 120.0f, 84.0f, 2.0f, SHELL_WHITE);
+	Shell_Entry_Ground(canvas, bx + 60.0f, fy, bw - 120.0f, 84.0f, true, false);
 	float tw = Fit_Field(canvas, bx + 84.0f, fy + 20.0f, bw - 180.0f, SaveName.c_str(), SHELL_FONT_BODY, 34.0f, SHELL_WHITE);
 	if ((GetTickCount() / 500) % 2 == 0) {
 		canvas.Fill(bx + 88.0f + tw, fy + 18.0f, 3.0f, 48.0f, SHELL_WHITE);
@@ -3683,8 +4265,7 @@ void SkirmishScreenClass::Render_Generator(ShellCanvasClass & canvas, float x, f
 	SeedArrowX = x + 32.0f + seedw - SHELL_CYCLER_ARROW;
 	if (SeedEditing) {
 		// The seed being typed, in a field like the map name's; Enter puts it in force.
-		canvas.Fill(x + 32.0f, sy + 26.0f, seedw, 58.0f, SHELL_BLACK);
-		canvas.Frame(x + 32.0f, sy + 26.0f, seedw, 58.0f, 2.0f, SHELL_WHITE);
+		Shell_Entry_Ground(canvas, x + 32.0f, sy + 26.0f, seedw, 58.0f, true, false);
 		float tw = canvas.Text(x + 32.0f + SHELL_CYCLER_ARROW, sy + 26.0f + 11.0f, SeedText.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
 		canvas.Fill(x + 32.0f + SHELL_CYCLER_ARROW + tw + 4.0f, sy + 26.0f + 10.0f, 3.0f, 38.0f, SHELL_WHITE);
 		Hit(x + 32.0f, sy + 26.0f, seedw, 58.0f, SK_GEN_SEED, 0);
@@ -3834,6 +4415,10 @@ enum OptionHitType {
 	OP_NET_TOGGLE,
 	OP_NET_GAME,
 	OP_EDIT,
+	OP_REPLIES_OPEN,		// The quick replies (quickreply.h).
+	OP_REPLIES_CLOSE,
+	OP_REPLIES_ICON,
+	OP_REPLIES_RESET,
 	OP_ACCESS_PAGE,
 	OP_VIDEO_PAGE,
 	OP_DEV_PAGE,
@@ -3857,8 +4442,6 @@ enum OptionSettingType {
 	OS_VECTOR_CURSOR,
 	OS_CLICKSCHEME,
 	OS_AUTOSAVE,
-	OS_AUTOSAVE_MINUTES,
-	OS_DAMAGEBARS,
 	OS_HDINDICATORS,
 	OS_KEYHINTS,
 	OS_HOLOSHELL,
@@ -3877,7 +4460,6 @@ enum OptionSettingType {
 	OS_HIDDEN_OBJECTS,
 	OS_NIGHT_LIGHTS,
 	OS_SMOOTH_STRUCT,
-	OS_SUN_SHADING,
 	OS_BLEND_GROUND,
 	OS_GROUND_VARIATION,
 	OS_GRASS_BLADES,
@@ -3891,23 +4473,16 @@ enum OptionSettingType {
 	OS_VOXEL_SMOOTH,
 	OS_SMOOTH_TURNING,
 	OS_IDLE_ANIM,
-	OS_ATMOSPHERE,
-	OS_SKY_CLOUDS,
 	OS_STRETCH,
 	OS_DETAIL,
 	OS_SHROUD_FEATHER,
-	OS_SHROUD_BORDER,
-	OS_SHROUD_HAZE,
 	OS_MUSIC,
 	OS_SOUND,
 	OS_VOICE,
 	OS_FX_INCOME,
-	OS_SHUFFLE,
-	OS_REPEAT,
 	OS_FADE,
 	OS_ANNOUNCER,
 	OS_ANNOUNCER_DUCK,
-	OS_ANNOUNCER_DUCK_AMOUNT,
 	OS_UNIT_VOICES,
 	OS_IDLE_CHATTER,
 	OS_CHATTER_LEVEL,
@@ -3934,9 +4509,7 @@ enum OptionSettingType {
 	OS_NET_JOINQUIT,
 	OS_NET_HOSTSOUND,
 	OS_NET_ONLYVERSION,
-	OS_NET_PINGUNOFFICIAL,
 	OS_NET_RELAYMODE,
-	OS_NET_PROTOCOL,
 	OS_NET_MESSAGES,
 	OS_XWIS_REMEMBER,
 	OS_XWIS_UNFINISHED,
@@ -3948,6 +4521,7 @@ enum OptionSettingType {
 	OS_DEV_STATS,
 	OS_DEV_ANIMLOG,
 	OS_DEV_HTOL,
+	OS_DEV_CLIFFJUMP,
 	OS_DEV_BENCH_PROFILE,
 	OS_DEV_BENCH_RUN,
 	OS_DEV_RESET,
@@ -3982,20 +4556,6 @@ enum OptionSettingType {
 	OS_ACCESS_TTS_ENGINE,
 	OS_ACCESS_TTS_LANGUAGES,
 	OS_ACCESS_TTS_PITCH,
-	OS_HEADLIGHT_BEAMS,
-	OS_LAMP_COLOR,
-	OS_SINKING_TURRETS,
-	OS_CONTACT_SHADOWS,
-	OS_ISO_SORT,
-	OS_ATMOS_HAZE,		// The eight atmosphere options, in AtmosFeatures::Option order (atmosfeatures.h).
-	OS_ATMOS_MIST,
-	OS_ATMOS_SAND,
-	OS_ATMOS_RELIEF,
-	OS_ATMOS_PATCHES,
-	OS_ATMOS_GLOW,
-	OS_ATMOS_DEW,
-	OS_ATMOS_DUST,
-	OS_SUN_SHADING_STRENGTH,
 	OS_LOW_POWER_INTERFERENCE,
 	OS_RENDER_FPS,
 	OS_HDR_OUTPUT,
@@ -4006,7 +4566,176 @@ enum OptionSettingType {
 	OS_HOLD_KEYBOARD,
 };
 
-char const HOLD_KEYBOARD_TIP[] = "While the game is in front, Ctrl, Alt, function and Windows-key shortcuts stay in the game; Alt+Tab, Win+L, Ctrl+Alt+Del and accessibility keys still work";
+// The Developer page's sliders: what each one scales.
+static char const * Dev_Look_Tip(int group)
+{
+	switch (group) {
+		case DEVLOOK_SUN:				return("Contrast between the sides of the land and structures that face the sun or moon and those that do not.");
+		case DEVLOOK_LIGHTS:			return("Brightness of lamps, light towers and structure lights, and of the light they throw on the ground.");
+		case DEVLOOK_VEHICLE_LIGHTS:	return("Brightness of the headlights and taillights of vehicles and the lights infantry carry.");
+		case DEVLOOK_SHADOWS:			return("Darkness of the shadows that units, structures and ground throw away from lamps and other lights.");
+		case DEVLOOK_RELIEF:			return("How much bumps and grooves stand out on the ground, structures and vehicles.");
+		case DEVLOOK_BLOOM:				return("Softness and size of the shine around bright spots and lit parts of structures.");
+		case DEVLOOK_FIRE:				return("Light that fires, firestorm walls and laser fences throw on what is near them.");
+		case DEVLOOK_TIBERIUM:			return("Brightness of tiberium fields, silos and tiberium creatures.");
+		case DEVLOOK_WATER:				return("Strength of waves, foam, light patterns and mirror images on water.");
+		case DEVLOOK_COMBAT:			return("Brightness of beams, tracers, muzzle flashes and hits.");
+		case DEVLOOK_WEATHER:			return("Strength of rain, snow, dust, lightning and cloud shadows, and of the tint they give the map.");
+		case DEVLOOK_SHROUD:			return("Width of the fade at the edge of unexplored ground, and the haze over ground out of sight.");
+		case DEVLOOK_IDLE_RATE:			return("How often standing vehicles make a small movement.");
+		case DEVLOOK_DAMAGE:			return("Strength of scorch and bullet marks, sparks of badly hurt units, blood stains and repair sparks.");
+		case DEVLOOK_FLAMES:			return("Size and strength of drawn fires with their embers, smoke and light.");
+		case DEVLOOK_BURROW:			return("Amount of cracks, thrown earth and dust where units dive underground or come up.");
+		case DEVLOOK_STRUCTURE_FX:		return("Strength of moving details on structures: radar dishes, steam, the refinery flare and collapse smoke.");
+		case DEVLOOK_DAYLIGHT:			return("How much the hour changes colours, sunlight and shadows.");
+		case DEVLOOK_HAZE:				return("Thickness of fog, the haze over tiberium and the shimmer of midday heat.");
+		case DEVLOOK_ION_STORM:			return("Strength of the picture disturbance and the shine on metal during an ion storm.");
+		case DEVLOOK_GROUND_VARIATION:	return("How far the large lighter and warmer patches differ from the plain ground around them.");
+		case DEVLOOK_BUILDING_LAMPS:	return("Light that a structure's own lamps throw on its walls and the ground around it.");
+		case DEVLOOK_GARRISON:			return("Strength of the flashes, tracers and door dust of structures held by infantry.");
+		default:						break;
+	}
+	return(nullptr);
+}
+
+
+/// A row's hover text: one sentence or two on what the setting changes for the player, two lines of the box at most.
+static char const * Option_Tip(int setting)
+{
+	if (setting >= OS_DEV_LOOK && setting <= OS_DEV_LOOK_LAST) return(Dev_Look_Tip(setting - OS_DEV_LOOK));
+	switch (setting) {
+		// Game
+		case OS_GAMESPEED:			return("How fast everything in a match happens. In a network match the change counts for all players.");
+		case OS_AUTOUPGRADE:		return("A finished upgrade, such as a power turbine, goes onto a structure with room for it without a click.");
+		case OS_CAMPAIGNQUEUES:		return("In campaign missions each factory builds on its own, so two war factories work on two vehicles at once.");
+		case OS_FSMAP:				return("Shows the map where you pick the next mission after each Firestorm mission you win. Off goes straight on.");
+		case OS_REMEMBER_HABITS:	return("Computer opponents in single-player skirmishes prepare for the attacks you used in earlier matches. Needs the Definitive rules.");
+		case OS_AI_CHATTER:			return("Computer opponents write short remarks in the chat during skirmishes. Needs the Definitive rules.");
+		case OS_AUTOSAVE:			return("Saves a single-player match by itself each time this much time has passed.");
+
+		// Video
+		case OS_RESOLUTION:			return("How many pixels the game draws. After APPLY the old mode comes back in 12 seconds unless you keep the new one.");
+		case OS_FULLSCREEN:			return("On fills the whole screen, off runs the game in a window. Takes effect the next time the game starts.");
+		case OS_VSYNC:				return("Shows frames in step with the monitor, so the picture does not tear when it moves.");
+		case OS_RENDER_FPS:			return("The most frames drawn each second. Monitor follows your screen; a lower number saves power.");
+		case OS_SCALEMODE:			return("How the picture is enlarged to fit the screen: Linear is soft, Nearest is blocky, Pixel art is in between.");
+		case OS_INTEGER:			return("Enlarges the picture only by whole steps, so every pixel is the same size. Can leave black borders.");
+		case OS_STRETCH:			return("Only matters when the screen is exactly as large as a cutscene. Any other screen enlarges cutscenes to fit anyway.");
+		case OS_HDR_OUTPUT:			return("Sends a picture with brighter highlights to an HDR screen. Auto does so when HDR is on in Windows.");
+		case OS_HDR_PAPER_WHITE:	return("How bright plain white is in HDR. Menus and the sidebar are always shown at this brightness.");
+		case OS_HDR_PEAK:			return("How bright glows, snow and pale ground may become in HDR. Off keeps them as they look without HDR.");
+		case OS_SHROUD_FEATHER:		return("How gradually explored ground fades into the black of unexplored ground.");
+		case OS_DETAIL:				return("Lower settings leave out some animations and draw fewer sparks, less smoke and simpler lasers.");
+		case OS_REFLECTIONS:		return("Water, wet ground and ice mirror what stands behind them.");
+		case OS_WATER_DEPTH:		return("Shows the ground under shallow water and vehicles standing in it. Can slow the game at 4K.");
+		case OS_NIGHT_LIGHTS:		return("Structures have lit windows and glowing lamps when it is dark.");
+		case OS_LOW_POWER_INTERFERENCE:	return("While your base is short of power, the screen shows faint lines and static and you hear a hum.");
+		case OS_BLEND_GROUND:		return("Softens the visible seams between neighbouring pieces of ground.");
+		case OS_GROUND_VARIATION:	return("Gives plain ground large lighter and warmer patches, so it looks less uniform.");
+		case OS_GRASS_BLADES:		return("Grass that sways in the wind and bends where units pass. Only on Temperate maps with the Modern HD look.");
+		case OS_SMOOTH_STRUCT:		return("Structures, effects and walking units move fluidly instead of in visible steps.");
+		case OS_VOXEL_SMOOTH:		return("Gives vehicles and aircraft clean edges instead of jagged ones.");
+		case OS_SMOOTH_TURNING:		return("Vehicles turn through every angle instead of jumping from one direction to the next.");
+		case OS_IDLE_ANIM:			return("Units that stand still move a little now and then. Subtle leaves out the showy movements.");
+		case OS_DAMAGE_DETAIL:		return("Damaged units, structures and ground show marks and sparks, and repairs can be seen at work.");
+		case OS_BUILDING_COLLAPSE:	return("A destroyed structure sinks into its own dust cloud instead of vanishing.");
+		case OS_COLLAPSE_STYLE:		return("Crush folds the walls floor by floor, Fall drops them outward and Classic sinks the structure in slabs.");
+		case OS_VEHICLE_DESTRUCTION:	return("Destroyed vehicles throw off turrets and scrap, or spark and buckle, instead of vanishing.");
+		case OS_IMPACT_SPARKS:		return("Sparks and electric arcs fly off vehicles and structures hit by lasers, railguns and cannons.");
+
+		// Audio
+		case OS_MUSIC:				return("How loud the music plays, in the menus and in matches.");
+		case OS_SOUND:				return("How loud weapons, explosions, clicks and the other sounds of the game are.");
+		case OS_VOICE:				return("How loud EVA, CABAL and the answers of your units are.");
+		case OS_FX_WEAPONS:			return("How loud shots and launches are compared with the other effects.");
+		case OS_FX_EXPLOSIONS:		return("How loud blasts and hits are compared with the other effects.");
+		case OS_FX_OTHER:			return("How loud effects are that are neither weapons nor explosions.");
+		case OS_FX_INCOME:			return("How loud the ticking is while your credits count up or down.");
+		case OS_ANNOUNCER:			return("EVA and CABAL report more events than in the original game.");
+		case OS_ANNOUNCER_DUCK:		return("How much quieter music and other sounds get while EVA or CABAL speaks and during video messages.");
+		case OS_UNIT_VOICES:		return("Your units speak more often, such as when they open fire or come under fire.");
+		case OS_IDLE_CHATTER:		return("Units with nothing to do talk among themselves and remark on enemies they see.");
+		case OS_CHATTER_LEVEL:		return("How loud units are when they speak without being asked. Their answers to orders are not affected.");
+		case OS_BUILDING_SELECT:	return("Clicking one of your structures plays a short sound that belongs to it.");
+		case OS_FADE:				return("The music fades from one track into the next instead of stopping in between.");
+		case OS_ION_RADIO:			return("During an ion storm, music and voices crackle and drop out like a bad radio link.");
+		case OS_AMBIENT:			return("Adds quiet background sounds to the battlefield: engines, wind, machinery and water.");
+		case OS_AMBIENTLEVEL:		return("How loud all background sounds are together. The rows below set each kind.");
+		case OS_AMB_VEHICLES:		return("How loud the engines of vehicles near the view are.");
+		case OS_AMB_INFANTRY:		return("How loud footsteps and jump jets near the view are.");
+		case OS_AMB_AIRCRAFT:		return("How loud the engines of aircraft near the view are.");
+		case OS_AMB_WEATHER:		return("How loud wind, rain and storms are, and events such as a falling bridge.");
+		case OS_AMB_BASE:			return("How loud the machinery of structures near the view is.");
+		case OS_AMB_ENVIRONMENT:	return("How loud water, tiberium fields and tiberium creatures near the view are.");
+
+		// Interface
+		case OS_CAMEOTEXT:			return("Writes the name under each build picture in the sidebar.");
+		case OS_TOOLTIPS:			return("Explains sidebar pictures and buttons when the pointer rests on them in a match. Menus always do.");
+		case OS_KEYHINTS:			return("Shows on each button in a match which key presses it.");
+		case OS_ACCESS_HUDCOLOUR:	return("Side draws the match display in the colours of GDI or Nod. House uses your own colour for its highlights.");
+		case OS_ACCESS_HOUSELOGOS:	return("The GDI and Nod emblems in a match take your own colour.");
+		case OS_ACCESS_POPUP_BG:	return("How dark the plate behind chat messages and super weapon timers is. At 0% there is none.");
+		case OS_HOLOSHELL:			return("Shows the main menu and the World Domination Tour on a lit 3D table. Off shows them as flat screens.");
+		case OS_ACCESS_HEALTHBARS:	return("Selected units always show one. The wider choices add damaged ones, or everything you can see.");
+		case OS_HDINDICATORS:		return("Draws selection boxes and health bars sharp instead of with the original's large pixels.");
+		case OS_HIDDEN_OBJECTS:		return("Outlines units that stand behind structures or hills, and friendly units in tunnels.");
+		case OS_ACTIONLINES:		return("Draws a line from selected units to the place they move to or the target they attack.");
+		case OS_TARGETLASERS:		return("Titans and some other units show a short red beam when they fire. Units of computer players never do.");
+
+		// Controls
+		case OS_ACCESS_GRIDKEYS:	return("Gives each build picture in the sidebar a letter key, so you can order it without the mouse.");
+		case OS_HOLD_KEYBOARD:		return("Windows-key shortcuts and the like do not pull you out of the game. Alt+Tab, Win+L and Ctrl+Alt+Del still work.");
+		case OS_CLICKSCHEME:		return("Classic selects and gives orders with the left button. Modern gives orders with the right button.");
+		case OS_MOVE_PREVIEW:		return("Hold the order button to see where each unit of the group will stand.");
+		case OS_BOX_HARVESTERS:		return("Dragging a box over your units leaves the harvesters out of the group.");
+		case OS_SCROLLRATE:			return("How fast the view moves over the map.");
+		case OS_EDGESCROLL:			return("The view moves when the pointer touches the edge of the screen.");
+		case OS_COASTING:			return("On, the view keeps moving for as long as you hold a right-button drag. Off, it moves only with the mouse.");
+		case OS_CAMERA_ZOOM:		return("The mouse wheel brings the battlefield closer or moves it back.");
+		case OS_CAMERA_ZOOM_START:	return("How close the view is when a match begins. Auto is 1.5x on 4K screens and 1x on smaller ones.");
+		case OS_VECTOR_CURSOR:		return("Draws the pointer sharp at every size instead of using the original pictures.");
+
+		// Accessibility
+		case OS_ACCESS_CURSOR:		return("How large the mouse pointer is. Auto chooses by the size of your screen.");
+		case OS_ACCESS_TEXTBG:		return("Puts a black plate behind the messages in a match, so they are easier to read over the map.");
+		case OS_ACCESS_FLASHES:		return("Reduced softens the bright flashes of explosions, lightning and other effects.");
+		case OS_ACCESS_SHAKE:		return("The view shakes when something large explodes or collapses.");
+		case OS_ACCESS_SCANLINES:	return("Thin dark lines over the videos in menus and briefings, like on an old screen.");
+		case OS_ACCESS_STATIC:		return("Bursts of static when one menu video follows another. Reduced only dims the picture for a moment.");
+		case OS_ACCESS_CAPTION_CUTSCENE:	return("Shows as text what is said in cutscenes and in video messages during a match.");
+		case OS_ACCESS_CAPTION_ANNOUNCER:	return("Shows as text what EVA and CABAL say in a match.");
+		case OS_ACCESS_CAPTION_SIZE:	return("How large the text of the captions is.");
+		case OS_ACCESS_CAPTION_BG:	return("How dark the plate behind the captions is.");
+		case OS_ACCESS_CAPTION_SPEAKERS:	return("Puts the name of whoever is speaking before each caption, with a colour of their own if you like.");
+		case OS_ACCESS_TTS:			return("A computer voice speaks the chat messages you receive.");
+		case OS_ACCESS_TTS_FROM:	return("Whose messages the voice speaks.");
+		case OS_ACCESS_TTS_OWN:		return("The voice also speaks the messages you send.");
+		case OS_ACCESS_TTS_NAMES:	return("Each spoken message begins with who wrote it.");
+		case OS_ACCESS_TTS_ENGINE:	return("The program that does the speaking. Automatic uses Piper if it is installed, otherwise Windows.");
+		case OS_ACCESS_TTS_VOICE:	return("The voice that reads the chat. Automatic picks one that speaks the game's language.");
+		case OS_ACCESS_TTS_LANGUAGES:	return("Whether the row above offers only voices for the game's language or every voice on this computer.");
+		case OS_ACCESS_TTS_RATE:	return("How fast the voice speaks.");
+		case OS_ACCESS_TTS_PITCH:	return("How high or low the voice sounds. Only the voices of Windows can change this.");
+		case OS_ACCESS_TTS_VOLUME:	return("How loud the voice is.");
+		case OS_ACCESS_TTS_TEST:	return("Speaks a sample sentence with the settings above.");
+
+		// Online
+		case OS_NET_RELAYMODE:		return("The server that passes on the traffic of games you host: the closest one, or one you pick.");
+		case OS_NET_MESSAGES:		return("Who can write to you privately in the CnCNet lobby.");
+		case OS_DISCORD_STATUS:		return("Your Discord profile shows what you are playing.");
+		case OS_DISCORD_INVITES:	return("Discord friends can join your online or local network room from your profile. Needs Discord status.");
+
+		// Developer
+		case OS_DEV_STATS:			return("Writes frame times and graphics card figures over the picture.");
+		case OS_DEV_ANIMLOG:		return("Notes soldiers whose animation has stopped moving in the debug log.");
+		case OS_DEV_HTOL:			return("Skirmishes with the Definitive rules get the runway aircraft and their airstrip. This changes play, not only looks.");
+		case OS_DEV_CLIFFJUMP:		return("Ten clicks in a row on the ground below a cliff send your soldier over its edge to his death. Off: he never jumps.");
+		case OS_DEV_BENCH_PROFILE:	return("The kind of network connection the test below imitates, from a clean one to one that drops out.");
+		case OS_WORLD_SHARPEN:		return("Makes the zoomed-in battlefield crisper. Menus and the sidebar stay as they are.");
+		default:					break;
+	}
+	return(nullptr);
+}
 
 /*
  * The Accessibility page is laid out from this table (docs: modernization/docs/accessibility.md).
@@ -4106,11 +4835,11 @@ struct CheatRowType {
 };
 
 CheatRowType const CheatRows[] = {
-	{OS_CHEAT_GOD, CHEAT_GOD_MODE, "God mode", "Your units and buildings take no damage"},
-	{OS_CHEAT_MONEY, CHEAT_MONEYBAGS, "Moneybags", "Infinite credits: spending never lowers your balance"},
-	{OS_CHEAT_TECH, CHEAT_SOCIAL_ENGINEERING, "Social Engineering", "Both sides' build trees at top tech level, no prerequisites"},
-	{OS_CHEAT_SUPER, CHEAT_MANIFEST_DESTINY, "Manifest Destiny", "Your super weapons recharge at once"},
-	{OS_CHEAT_SEE, CHEAT_SEE_EVERYTHING, "I can see everything", "No shroud"},
+	{OS_CHEAT_GOD, CHEAT_GOD_MODE, "God mode", "Your units and structures take no damage"},
+	{OS_CHEAT_MONEY, CHEAT_MONEYBAGS, "Moneybags", "Spending never lowers your credits"},
+	{OS_CHEAT_TECH, CHEAT_SOCIAL_ENGINEERING, "Social Engineering", "You can build everything both sides have, without anything else first"},
+	{OS_CHEAT_SUPER, CHEAT_MANIFEST_DESTINY, "Manifest Destiny", "Your super weapons are ready again at once"},
+	{OS_CHEAT_SEE, CHEAT_SEE_EVERYTHING, "I can see everything", "The whole map is open to your view"},
 };
 
 /*
@@ -4144,7 +4873,6 @@ static float * Ambient_Setting(int setting)
 		case OS_FX_OTHER:		return(&Options.EffectsOther);
 		case OS_FX_INCOME:		return(&Options.EffectsIncome);
 		case OS_CHATTER_LEVEL:	return(&Options.ChatterVolume);
-		case OS_ANNOUNCER_DUCK_AMOUNT:	return(&Options.AnnouncerDuckAmount);
 		default:				break;
 	}
 	return(&Options.AmbientVolume);
@@ -4158,28 +4886,10 @@ static void Set_Ambient(int setting, float value)
 
 DWORD const CONFIRM_MS = 12000;
 
-char const SKY_CLOUDS_TIP[] = "Thin high cloud drifting over the battlefield, mostly see-through";
-
-// The Video section's pages: display and world, animation and visibility, atmosphere.
-int const VIDEO_PAGES = 3;
+// The Video section's pages: display and world, animation and destruction.
+int const VIDEO_PAGES = 2;
 int const DEV_PAGES = 2;	// The Developer section: the scales and tools, then the experimental zoom filters.
 
-// The atmosphere rows of the third Video page, in AtmosFeatures::Option order: the air options in the left column, the
-// ground options in the right.
-static char const * const ATMOS_LABEL[AtmosFeatures::OPT_COUNT] = {
-	"Haze", "Dawn mist", "Sand drift", "Ground relief", "Ground patches", "Tiberium glow by day", "Dew at dawn", "Dust by day"
-};
-static char const * const ATMOS_TIP[AtmosFeatures::OPT_COUNT] = {
-	"A thin standing haze in the air: blue-grey on Temperate maps, warm on Desert maps",
-	"Low mist banks lying over the ground at dawn and at night. Temperate maps",
-	"Fine sand skittering along the ground with the gusts. Desert maps",
-	"Sunlit ground warmer and shade cooler, in the map's own colours, as on Mutated maps. Temperate and Desert maps",
-	"Large still patches of damp ground (Temperate) or sun-bleached ground (Desert)",
-	"Tiberium glows by day as well as by night, as on Mutated maps. Temperate and Desert maps",
-	"Dew darkens the ground, grass and roads at dawn and dries by mid morning. Temperate maps; ground and roads in Modern HD only",
-	"A film of dust on the ground, roads, vehicles and structures by day. Desert maps, Modern HD",
-};
-static_assert(OS_ATMOS_DUST - OS_ATMOS_HAZE + 1 == AtmosFeatures::OPT_COUNT, "one row per atmosphere option");
 
 
 class OptionsScreenClass : public ShellScreenClass
@@ -4190,11 +4900,13 @@ class OptionsScreenClass : public ShellScreenClass
 		void Holo_Shoot(char const * folder, char const * scheme);
 		void Holo_Off_Shoot(char const * folder);
 		void Holo_Shoot_Round6(char const * folder, char const * scheme);
+		void Holo_Shoot_Sections(char const * folder);
+		void Holo_Shoot_Open(char const * folder);
+		void Match_Shoot(void);
 
 		void Shoot_Water_Depth(char const * folder);
 		void Commit(void);
 		void Shoot_Dev(char const * folder);
-		void Shoot_Video(char const * folder);
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
@@ -4204,10 +4916,17 @@ class OptionsScreenClass : public ShellScreenClass
 		virtual void Release(int id, int arg) override;
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual bool Tick(DWORD now) override;
+		virtual void Place_Tip(ShellTipType const & tip, float w, float h, float bw, float bh, float & x, float & y) const override;
 
 	private:
+		std::vector<ShellTip::Box> Kept;	// What a tip must not cover, gathered as the page is drawn.
+		void Row_Tip(float x, float y, float w, char const * text, float height = 100.0f);
+		void Log_Tips(char const * page, int lines);
 		float Group(ShellCanvasClass & canvas, float x, float y, float w, char const * code, char const * title, unsigned bar, int rows, float row_height = 100.0f);
 		float Row(ShellCanvasClass & canvas, float x, float y, float w, char const * label);
+		void Row_Rule(ShellCanvasClass & canvas, float x, float y, float w);
+		void Row_Hover(ShellCanvasClass & canvas, float x, float y, float w, float height, bool hover);
+		float GroupEnd = 0.0f;		// the bottom of the rows of the group being drawn (Group)
 		void Row_Slider(ShellCanvasClass & canvas, float x, float & y, float w, char const * label, float fraction, int setting, char const * value, bool enabled = true, float height = 100.0f);
 		void Row_Toggle(ShellCanvasClass & canvas, float x, float & y, float w, char const * label, bool on, int setting, char const * chip = nullptr, bool enabled = true, float height = 100.0f);
 		void Row_Cycler(ShellCanvasClass & canvas, float x, float & y, float w, char const * label, char const * value, int setting, bool enabled = true, float height = 100.0f);
@@ -4265,7 +4984,12 @@ class OptionsScreenClass : public ShellScreenClass
 		void Run_Dev_Bench(bool run_ctest);
 		void Copy_Dev_Bench_Report(void);
 
-		// A field being typed in: 0 none, 1 the player's name, 2 the LAN lobby port, 3 the LAN match port.
+		bool RepliesOpen;
+		void Render_Replies(ShellCanvasClass & canvas);
+
+		// A field being typed in: 0 none, 1 the player's name, 2 the LAN lobby port, 3 the LAN match port,
+		// EDIT_REPLY + n the words of quick reply n.
+		static int const EDIT_REPLY = 10;
 		int EditField;
 		std::string EditText;
 		void Commit_Edit(void);
@@ -4324,6 +5048,7 @@ OptionsScreenClass::OptionsScreenClass(bool ingame) :
 	DevBenchScroll(0),
 	DevBenchRows(12),
 	DevBenchReport(),
+	RepliesOpen(false),
 	EditField(0),
 	EditText(),
 	Confirming(false),
@@ -4578,24 +5303,13 @@ static std::string Format_Playlist_Title(ThemeType theme, std::string & tag_out)
 static char const * Playlist_Artist(ThemeType theme);
 
 
-static char const * Repeat_Mode_Name(int mode)
-{
-	switch (mode) {
-		case THEME_REPEAT_OFF: return("Off");
-		case THEME_REPEAT_ONE: return("One track");
-		default: return("All tracks");
-	}
-}
-
-
 void OptionsScreenClass::Draw_Player_Bar(ShellCanvasClass & canvas, float x, float y, float w, float h, bool compact)
 {
 	char buffer[128];
 	ThemeType playing = Theme.What_Is_Playing();
 	bool is_playing_now = (playing != THEME_NONE && Theme.Is_Available(playing) && Theme.Still_Playing());
 
-	canvas.Fill(x, y, w, h, SHELL_PANEL2);
-	canvas.Frame(x, y, w, h, 2.0f, is_playing_now ? SHELL_GREEN : SHELL_RULE);
+	Shell_Quiet_Ground(canvas, x, y, w, h);
 	if (is_playing_now) {
 		canvas.Fill(x, y, 6.0f, h, SHELL_GREEN);
 	}
@@ -4658,8 +5372,7 @@ void OptionsScreenClass::Draw_Player_Bar(ShellCanvasClass & canvas, float x, flo
 
 		bool shuffle_on = Options.IsScoreShuffle;
 		bool hov_shuffle = Is_Hover(OP_PLAYLIST_SHUFFLE, 0);
-		canvas.Fill(shuffle_x, btn_y, btn_w, btn_h, hov_shuffle ? SHELL_PANEL2 : SHELL_PANEL);
-		canvas.Frame(shuffle_x, btn_y, btn_w, btn_h, 2.0f, shuffle_on ? SHELL_GREEN : (hov_shuffle ? SHELL_WHITE : SHELL_RULE2));
+		if (hov_shuffle) canvas.Fill(shuffle_x, btn_y, btn_w, btn_h, SHELL_RULE2);
 		unsigned ic_shuffle = shuffle_on ? SHELL_GREEN : (hov_shuffle ? SHELL_WHITE : SHELL_SOFT);
 		canvas.Line(shuffle_x + 13.0f, btn_y + 17.0f, shuffle_x + 39.0f, btn_y + 35.0f, 3.0f, ic_shuffle);
 		canvas.Line(shuffle_x + 13.0f, btn_y + 35.0f, shuffle_x + 39.0f, btn_y + 17.0f, 3.0f, ic_shuffle);
@@ -4668,16 +5381,16 @@ void OptionsScreenClass::Draw_Player_Bar(ShellCanvasClass & canvas, float x, flo
 		Hit(shuffle_x, btn_y, btn_w, btn_h, OP_PLAYLIST_SHUFFLE, 0, SHELL_HIT_BUTTON);
 
 		bool hov_prev = Is_Hover(OP_PLAYLIST_PREV, 0);
-		canvas.Fill(prev_x, btn_y, btn_w, btn_h, hov_prev ? SHELL_PANEL2 : SHELL_PANEL);
-		canvas.Frame(prev_x, btn_y, btn_w, btn_h, 2.0f, hov_prev ? SHELL_WHITE : SHELL_RULE2);
+		if (hov_prev) canvas.Fill(prev_x, btn_y, btn_w, btn_h, SHELL_RULE2);
 		unsigned ic_prev = hov_prev ? SHELL_WHITE : SHELL_SOFT;
 		canvas.Fill(prev_x + 17.0f, btn_y + 15.0f, 4.0f, 22.0f, ic_prev);
 		draw_tri(prev_x + 23.0f, btn_y + 15.0f, 16.0f, 22.0f, false, ic_prev);
 		Hit(prev_x, btn_y, btn_w, btn_h, OP_PLAYLIST_PREV, 0, SHELL_HIT_BUTTON);
 
 		bool hov_play = Is_Hover(OP_PLAYLIST_PLAYPAUSE, 0);
-		canvas.Fill(play_x, btn_y, btn_w, btn_h, is_playing_now ? (hov_play ? SHELL_WHITE : SHELL_GREEN) : (hov_play ? SHELL_PANEL2 : SHELL_PANEL));
-		canvas.Frame(play_x, btn_y, btn_w, btn_h, 2.0f, is_playing_now ? SHELL_GREEN : (hov_play ? SHELL_WHITE : SHELL_RULE2));
+		if (is_playing_now || hov_play) {
+			canvas.Fill(play_x, btn_y, btn_w, btn_h, is_playing_now ? (hov_play ? SHELL_WHITE : SHELL_GREEN) : SHELL_RULE2);
+		}
 		unsigned ic_play = is_playing_now ? SHELL_BLACK : (hov_play ? SHELL_WHITE : SHELL_SOFT);
 		if (is_playing_now) {
 			canvas.Fill(play_x + 19.0f, btn_y + 15.0f, 6.0f, 22.0f, ic_play);
@@ -4688,8 +5401,7 @@ void OptionsScreenClass::Draw_Player_Bar(ShellCanvasClass & canvas, float x, flo
 		Hit(play_x, btn_y, btn_w, btn_h, OP_PLAYLIST_PLAYPAUSE, 0, SHELL_HIT_BUTTON);
 
 		bool hov_next = Is_Hover(OP_PLAYLIST_NEXT, 0);
-		canvas.Fill(next_x, btn_y, btn_w, btn_h, hov_next ? SHELL_PANEL2 : SHELL_PANEL);
-		canvas.Frame(next_x, btn_y, btn_w, btn_h, 2.0f, hov_next ? SHELL_WHITE : SHELL_RULE2);
+		if (hov_next) canvas.Fill(next_x, btn_y, btn_w, btn_h, SHELL_RULE2);
 		unsigned ic_next = hov_next ? SHELL_WHITE : SHELL_SOFT;
 		draw_tri(next_x + 18.0f, btn_y + 15.0f, 16.0f, 22.0f, true, ic_next);
 		canvas.Fill(next_x + 36.0f, btn_y + 15.0f, 4.0f, 22.0f, ic_next);
@@ -4697,11 +5409,10 @@ void OptionsScreenClass::Draw_Player_Bar(ShellCanvasClass & canvas, float x, flo
 
 		int repeat = Options.ScoreRepeatMode;
 		bool hov_repeat = Is_Hover(OP_PLAYLIST_REPEAT, 0);
-		canvas.Fill(repeat_x, btn_y, btn_w, btn_h, hov_repeat ? SHELL_PANEL2 : SHELL_PANEL);
-		canvas.Frame(repeat_x, btn_y, btn_w, btn_h, 2.0f, repeat != THEME_REPEAT_OFF ? SHELL_GREEN : (hov_repeat ? SHELL_WHITE : SHELL_RULE2));
+		if (hov_repeat) canvas.Fill(repeat_x, btn_y, btn_w, btn_h, SHELL_RULE2);
 		unsigned ic_repeat = repeat != THEME_REPEAT_OFF ? SHELL_GREEN : (hov_repeat ? SHELL_WHITE : SHELL_SOFT);
 		canvas.Frame(repeat_x + 13.0f, btn_y + 16.0f, 32.0f, 21.0f, 3.0f, ic_repeat);
-		canvas.Fill(repeat_x + 30.0f, btn_y + 14.0f, 8.0f, 7.0f, hov_repeat ? SHELL_PANEL2 : SHELL_PANEL);
+		canvas.Fill(repeat_x + 30.0f, btn_y + 14.0f, 8.0f, 7.0f, hov_repeat ? SHELL_RULE2 : SHELL_PANEL2);
 		draw_tri(repeat_x + 30.0f, btn_y + 11.0f, 8.0f, 13.0f, true, ic_repeat);
 		if (repeat == THEME_REPEAT_ONE) {
 			canvas.Text(repeat_x + 29.0f, btn_y + 18.0f, "1", SHELL_FONT_MONO, 15.0f, ic_repeat, SHELL_ALIGN_CENTER);
@@ -4762,11 +5473,49 @@ void OptionsScreenClass::Commit(void)
 }
 
 
+/// A setting's hover text over its whole row.
+void OptionsScreenClass::Row_Tip(float x, float y, float w, char const * text, float height)
+{
+	Tip(x + 32.0f, y, w - 64.0f, height, text);
+}
+
+
+// Every row of these pages has a tip, so a tip beside the mouse would always lie on another row.
+void OptionsScreenClass::Place_Tip(ShellTipType const & tip, float w, float h, float bw, float bh, float & x, float & y) const
+{
+	(void)bw;
+	(void)bh;
+	// Right of the BACK and PAGE buttons; a message there keeps its room at the right end.
+	float const left = SHELL_MARGIN + 2.0f * (440.0f + 24.0f);
+	float const right = SHELL_MARGIN + SHELL_CONTENT_W - (Status.empty() ? 0.0f : 900.0f);
+	ShellTip::Place_Clear({tip.X, tip.Y, tip.W, tip.H}, w, h, Kept, {left, SHELL_FOOT_Y, right - left, SHELL_FOOT_H}, x, y);
+}
+
+
 float OptionsScreenClass::Group(ShellCanvasClass & canvas, float x, float y, float w, char const * code, char const * title, unsigned bar, int rows, float row_height)
 {
 	float h = 70.0f + 24.0f + rows * row_height;
+	Kept.push_back({x, y, w, h});
 	Panel(canvas, x, y, w, h);
+	GroupEnd = y + h - 16.0f;
 	return(Panel_Head(canvas, x, y, w, code, title, bar) + 8.0f);
+}
+
+
+// The line under a row; none is drawn under a group's last row.
+void OptionsScreenClass::Row_Rule(ShellCanvasClass & canvas, float x, float y, float w)
+{
+	if (y > GroupEnd - 6.0f) return;
+	Shell_Row_Rule(canvas, x, y, w);
+}
+
+
+// The ground of the row under the pointer.
+void OptionsScreenClass::Row_Hover(ShellCanvasClass & canvas, float x, float y, float w, float height, bool hover)
+{
+	if (hover) {
+		Shell_Quiet_Ground(canvas, x, y - 1.0f, w, height);
+	}
 }
 
 
@@ -4779,36 +5528,41 @@ float OptionsScreenClass::Row(ShellCanvasClass & canvas, float x, float y, float
 
 void OptionsScreenClass::Row_Slider(ShellCanvasClass & canvas, float x, float & y, float w, char const * label, float fraction, int setting, char const * value, bool enabled, float height)
 {
+	Row_Hover(canvas, x, y, w, height, enabled && Is_Hover(OP_SETTING, setting));
 	Row(canvas, x, y, w, label);
+	Row_Tip(x, y, w, Option_Tip(setting), height);
 	float sx = x + 520.0f;
 	float sw = w - 520.0f - 240.0f;
 	Slider(canvas, sx, y + height * 0.5f, sw, fraction, OP_SETTING, setting, enabled);
 	canvas.Text(x + w - 32.0f, y + height * 0.32f, value, SHELL_FONT_MONO, 26.0f, enabled ? SHELL_WHITE : SHELL_RULE2, SHELL_ALIGN_RIGHT);
-	canvas.Fill(x + 32.0f, y + height - 2.0f, w - 64.0f, 2.0f, 0x15181C);
+	Row_Rule(canvas, x + 32.0f, y + height - 2.0f, w - 64.0f);
 	y += height;
 }
 
 
 void OptionsScreenClass::Row_Toggle(ShellCanvasClass & canvas, float x, float & y, float w, char const * label, bool on, int setting, char const * chip, bool enabled, float height)
 {
+	Row_Hover(canvas, x, y, w, height, enabled && Is_Hover(OP_SETTING, setting));
 	Row(canvas, x, y, w, label);
+	Row_Tip(x, y, w, Option_Tip(setting), height);
 	if (chip != nullptr) {
 		float cw = canvas.Measure(chip, SHELL_FONT_MONO, 20.0f, 0.12f) + 28.0f;
 		float cx = x + w - 32.0f - 96.0f - 140.0f - cw;
-		canvas.Frame(cx, y + 30.0f, cw, 40.0f, 2.0f, SHELL_AMBER);
 		canvas.Text(cx + 14.0f, y + 38.0f, chip, SHELL_FONT_MONO, 20.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.12f);
 	}
 	Toggle(canvas, x + w - 32.0f - 96.0f, y + (height - 48.0f) * 0.5f, on, OP_SETTING, setting, enabled);
-	canvas.Fill(x + 32.0f, y + height - 2.0f, w - 64.0f, 2.0f, 0x15181C);
+	Row_Rule(canvas, x + 32.0f, y + height - 2.0f, w - 64.0f);
 	y += height;
 }
 
 
 void OptionsScreenClass::Row_Cycler(ShellCanvasClass & canvas, float x, float & y, float w, char const * label, char const * value, int setting, bool enabled, float height)
 {
+	Row_Hover(canvas, x, y, w, height, enabled && Is_Hover(OP_SETTING, setting));
 	Row(canvas, x, y, w, label);
+	Row_Tip(x, y, w, Option_Tip(setting), height);
 	Cycler(canvas, x + 520.0f, y + (height - 64.0f) * 0.5f, w - 520.0f - 32.0f, 64.0f, value, OP_SETTING, setting, enabled);
-	canvas.Fill(x + 32.0f, y + height - 2.0f, w - 64.0f, 2.0f, 0x15181C);
+	Row_Rule(canvas, x + 32.0f, y + height - 2.0f, w - 64.0f);
 	y += height;
 }
 
@@ -4816,10 +5570,11 @@ void OptionsScreenClass::Row_Cycler(ShellCanvasClass & canvas, float x, float & 
 // A cheat's toggle; what it does is the row's hover tip.
 void OptionsScreenClass::Row_Cheat(ShellCanvasClass & canvas, float x, float & y, float w, CheatRowType const & row, bool on, bool enabled)
 {
+	Row_Hover(canvas, x, y, w, 100.0f, enabled && Is_Hover(OP_SETTING, row.Setting));
 	canvas.Text(x + 32.0f, y + 30.0f, row.Label, SHELL_FONT_BODY, 30.0f, enabled || on ? SHELL_WHITE : SHELL_MUTED);
-	Tip(x + 32.0f, y, w - 64.0f, 100.0f, row.Note);
+	Row_Tip(x, y, w, (std::string(row.Note) + (InGame ? ". Set from the main menu before a match." : ". Counts from your next skirmish or mission, which is then unrated.")).c_str());
 	Toggle(canvas, x + w - 32.0f - 96.0f, y + 26.0f, on, OP_SETTING, row.Setting, enabled);
-	canvas.Fill(x + 32.0f, y + 98.0f, w - 64.0f, 2.0f, 0x15181C);
+	Row_Rule(canvas, x + 32.0f, y + 98.0f, w - 64.0f);
 	y += 100.0f;
 }
 
@@ -4828,8 +5583,9 @@ void OptionsScreenClass::Row_Cheat(ShellCanvasClass & canvas, float x, float & y
 void OptionsScreenClass::Row_Pointer(ShellCanvasClass & canvas, float x, float & y, float w, char const * label, int section)
 {
 	Row(canvas, x, y, w, label);
+	Row_Tip(x, y, w, "This setting is on the Interface page. The button takes you there.");
 	Button(canvas, x + w - 32.0f - 360.0f, y + 18.0f, 360.0f, 64.0f, OptionPageNames[section], OP_NAV, section, false);
-	canvas.Fill(x + 32.0f, y + 98.0f, w - 64.0f, 2.0f, 0x15181C);
+	Row_Rule(canvas, x + 32.0f, y + 98.0f, w - 64.0f);
 	y += 100.0f;
 }
 
@@ -4838,12 +5594,14 @@ void OptionsScreenClass::Row_Pointer(ShellCanvasClass & canvas, float x, float &
 void OptionsScreenClass::Row_Edit(ShellCanvasClass & canvas, float x, float & y, float w, char const * label, int field, std::string const & value)
 {
 	Row(canvas, x, y, w, label);
+	Row_Tip(x, y, w, field == 1 ? "How other players see you: 1 to 16 letters and numbers, not starting with a number."
+		: (field == 2 ? "Network port for finding games on the local network. Everyone must use the same one."
+		: "Network port your local matches run on. It must differ from the lobby port."));
 	bool editing = EditField == field;
 	bool hover = Is_Hover(OP_EDIT, field);
 	float bw = 520.0f;
 	float bx = x + w - 32.0f - bw;
-	canvas.Fill(bx, y + 18.0f, bw, 64.0f, editing || hover ? SHELL_PANEL2 : SHELL_PANEL);
-	canvas.Frame(bx, y + 18.0f, bw, 64.0f, 2.0f, editing ? SHELL_GREEN : (hover ? SHELL_SOFT : SHELL_RULE));
+	Shell_Entry_Ground(canvas, bx, y + 18.0f, bw, 64.0f, editing, hover);
 	std::string shown = editing ? EditText : (value.empty() ? std::string("Not set") : value);
 	float tw = canvas.Text(bx + 24.0f, y + 32.0f, shown.c_str(), field == 1 ? SHELL_FONT_BODY_BOLD : SHELL_FONT_MONO, 28.0f, value.empty() && !editing ? SHELL_MUTED : SHELL_WHITE);
 	if (editing && (GetTickCount() / 500) % 2 == 0) {
@@ -4855,7 +5613,7 @@ void OptionsScreenClass::Row_Edit(ShellCanvasClass & canvas, float x, float & y,
 		canvas.Text(bx + bw - 20.0f, y + 40.0f, "ENTER TO SET", SHELL_FONT_MONO, 18.0f, SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.12f);
 	}
 	Hit(bx, y + 18.0f, bw, 64.0f, OP_EDIT, field, SHELL_HIT_BUTTON);
-	canvas.Fill(x + 32.0f, y + 98.0f, w - 64.0f, 2.0f, 0x15181C);
+	Row_Rule(canvas, x + 32.0f, y + 98.0f, w - 64.0f);
 	y += 100.0f;
 }
 
@@ -4967,6 +5725,7 @@ void OptionsScreenClass::Draw_Access_Group(ShellCanvasClass & canvas, int group,
 			// that is not the voice the Voice row names (a chosen Piper voice after Piper stopped working).
 			float const bw = 240.0f;
 			Row(canvas, x, y, w, "Test voice");
+			Row_Tip(x, y, w, Option_Tip(OS_ACCESS_TTS_TEST));
 			std::string note;
 			if (resolved.empty()) {
 				if (voices > 0) note = "Try another engine or All languages";
@@ -4975,7 +5734,7 @@ void OptionsScreenClass::Draw_Access_Group(ShellCanvasClass & canvas, int group,
 			}
 			Marquee(canvas, x + 520.0f, y + 36.0f, w - 520.0f - bw - 32.0f - 24.0f, note.c_str(), SHELL_FONT_MONO, 22.0f, resolved.empty() ? SHELL_AMBER : SHELL_MUTED);
 			Button(canvas, x + w - 32.0f - bw, y + 18.0f, bw, 64.0f, "TEST", OP_SETTING, OS_ACCESS_TTS_TEST, false, voices > 0 && !resolved.empty());
-			canvas.Fill(x + 32.0f, y + 98.0f, w - 64.0f, 2.0f, 0x15181C);
+			Row_Rule(canvas, x + 32.0f, y + 98.0f, w - 64.0f);
 			y += 100.0f;
 			break;
 		}
@@ -4990,6 +5749,11 @@ void OptionsScreenClass::Commit_Edit(void)
 {
 	int field = EditField;
 	EditField = 0;
+	if (field >= EDIT_REPLY) {
+		QuickReplies.Set_Words(field - EDIT_REPLY, EditText);
+		Options.Save_Settings();
+		return;
+	}
 	CnCNetSettingsType & net = CnCNet_Settings();
 	if (field == 1) {
 		std::string name;
@@ -5018,6 +5782,63 @@ void OptionsScreenClass::Commit_Edit(void)
 		CnCNet_Save_Settings();
 	}
 	Status.clear();
+}
+
+
+/// <summary>
+/// The quick reply page over the options: each of the arch's eleven replies (quickreply.h) with its icon, which a click
+/// changes, and its words, which are typed in place. Emptied words give the default back.
+/// </summary>
+void OptionsScreenClass::Render_Replies(ShellCanvasClass & canvas)
+{
+	Darken_Page(canvas, 170);
+	float const rowh = 92.0f;
+	float const bw = 1500.0f;
+	float const bh = 70.0f + 88.0f + QUICK_REPLY_COUNT * rowh + 132.0f;
+	float const bx = (SHELL_DESIGN_WIDTH - bw) / 2.0f;
+	float const by = (SHELL_DESIGN_HEIGHT - bh) / 2.0f;
+	Kept.push_back({bx, by, bw, bh});
+	Hit(0.0f, 0.0f, (float)SHELL_DESIGN_WIDTH, (float)SHELL_DESIGN_HEIGHT, -2, 0);
+	Modal_Backing(canvas, bx, by, bw, bh);
+	Panel(canvas, bx, by, bw, bh);
+	Panel_Head(canvas, bx, by, bw, "MSG", "QUICK REPLIES", SHELL_GREEN);
+	canvas.Text(bx + 36.0f, by + 96.0f, "The lines behind the Chat button, in the order they stand. Click an icon to change it.", SHELL_FONT_BODY, 26.0f, SHELL_SOFT);
+
+	float y = by + 70.0f + 88.0f;
+	for (int index = 0; index < QUICK_REPLY_COUNT; index++, y += rowh) {
+		QuickReplyType const & reply = QuickReplies.Reply[index];
+		float const h = 72.0f;
+		char number[8];
+		snprintf(number, sizeof(number), "%d", index + 1);
+		canvas.Text(bx + 84.0f, y + 20.0f, number, SHELL_FONT_MONO, 26.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT);
+
+		float const ix = bx + 116.0f;
+		bool const over = Is_Hover(OP_REPLIES_ICON, index);
+		Shell_Quiet_Ground(canvas, ix, y, 96.0f, h, over);
+		Hud_Icon_Draw(canvas, HudIcon::Find(reply.Icon), ix + 48.0f, y + h / 2.0f, 2.3f, over ? SHELL_WHITE : SHELL_AMBER);
+		Hit(ix, y, 96.0f, h, OP_REPLIES_ICON, index, SHELL_HIT_BUTTON);
+		Tip(ix, y, 96.0f, h, "Click: next icon. Right-click: the one before.");
+
+		int const field = EDIT_REPLY + index;
+		bool const editing = (EditField == field);
+		bool const hover = Is_Hover(OP_EDIT, field);
+		float const fx = ix + 116.0f;
+		float const fw = bx + bw - 36.0f - fx;
+		Shell_Entry_Ground(canvas, fx, y, fw, h, editing, hover);
+		float const tw = canvas.Text(fx + 24.0f, y + 16.0f, editing ? EditText.c_str() : reply.Words, SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE);
+		if (editing) {
+			if ((GetTickCount() / 500) % 2 == 0) {
+				canvas.Fill(fx + 28.0f + (EditText.empty() ? 0.0f : tw), y + 16.0f, 3.0f, 42.0f, SHELL_GREEN);
+			}
+			canvas.Text(fx + fw - 20.0f, y + 26.0f, "ENTER TO SET", SHELL_FONT_MONO, 18.0f, SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.12f);
+		} else {
+			Icon(canvas, SHELL_ICON_EDIT, fx + fw - 34.0f, y + h / 2.0f, 14.0f, hover ? SHELL_WHITE : SHELL_MUTED);
+		}
+		Hit(fx, y, fw, h, OP_EDIT, field, SHELL_HIT_BUTTON);
+	}
+
+	Button(canvas, bx + 36.0f, by + bh - 100.0f, 520.0f, 68.0f, "BACK TO DEFAULTS", OP_REPLIES_RESET, 0, false, !QuickReplies.Is_Default());
+	Button(canvas, bx + bw - 36.0f - 280.0f, by + bh - 100.0f, 280.0f, 68.0f, "CLOSE", OP_REPLIES_CLOSE, 0, true);
 }
 
 
@@ -5202,9 +6023,6 @@ void OptionsScreenClass::Run_Dev_Bench(bool run_ctest)
 }
 
 
-char const WATER_DEPTH_TIP[] = "See the ground under shallow water and vehicles sitting in it";
-
-
 /// <summary>
 /// Test only (-SHELLSHOT=): Video page 1 at 3840x2160 with the Water depth row on and off, and once with its hover tip.
 /// </summary>
@@ -5226,7 +6044,7 @@ void OptionsScreenClass::Shoot_Water_Depth(char const * folder)
 	}
 	Options.WaterDepth = depth;
 	snprintf(path, sizeof(path), "%s/options_video1_waterdepth_tip_3840x2160.bmp", folder);
-	Snapshot(path, 3840, 2160, WATER_DEPTH_TIP);
+	Snapshot(path, 3840, 2160, Option_Tip(OS_WATER_DEPTH));
 	Section = section;
 	VideoPage = page;
 }
@@ -5251,13 +6069,6 @@ void OptionsScreenClass::Shoot_Dev(char const * folder)
 	snprintf(path, sizeof(path), "%s/options_video2_1920x1080.bmp", folder);
 	Snapshot(path, 1920, 1080);
 
-	// The atmosphere page of the Video section, with and without a hover text.
-	Section = OPS_VIDEO;
-	VideoPage = 2;
-	snprintf(path, sizeof(path), "%s/options_atmosphere_1920x1080.bmp", folder);
-	Snapshot(path, 1920, 1080);
-	snprintf(path, sizeof(path), "%s/options_atmosphere_tip_1920x1080.bmp", folder);
-	Snapshot(path, 1920, 1080, ATMOS_TIP[AtmosFeatures::OPT_DEW]);
 	VideoPage = 0;
 
 	Section = OPS_DEVELOPER;
@@ -5331,14 +6142,15 @@ void OptionsScreenClass::Render_Dev_Zoom(ShellCanvasClass & canvas, float cx, fl
 	float y = Group(canvas, cx, SHELL_BODY_Y, cw, "ZMF", "EXPERIMENTAL ZOOM FILTERS", SHELL_AMBER, 2);
 	Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, WorldFilter::Info(scaler).Tip);
 	Row_Cycler(canvas, cx, y, cw, "> Experimental", WorldFilter::Info(scaler).Label, OS_WORLD_SCALER);
-	Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Contrast-adaptive sharpening of the zoomed battlefield; the interface is not sharpened");
 	snprintf(buffer, sizeof(buffer), DevOptions.WorldSharpen <= 0 ? "Off" : "%d%%", DevOptions.WorldSharpen);
 	Row_Slider(canvas, cx, y, cw, "Zoom sharpening", DevOptions.WorldSharpen / 100.0f, OS_WORLD_SHARPEN, buffer);
 	canvas.Text(cx + 32.0f, y + 56.0f, "Both act only while the camera zoom magnifies the battlefield, and only in Developer mode.", SHELL_FONT_BODY, 24.0f, SHELL_MUTED);
+	Kept.push_back({cx, y + 50.0f, cw, 44.0f});
 
 	// The demo: Off and the filter shown, the same piece of the same scene, each at its true size at 3840x2160.
 	float const pane_row = 600.0f;
 	y = Group(canvas, c2, SHELL_BODY_Y, cw, "DMO", "FILTER DEMO", SHELL_BLUE, 1, pane_row);
+	Row_Tip(c2, y, cw, "The same piece of a zoomed-in match without and with the filter chosen on the left.", pane_row);
 	// Always the chosen filter (the cycler commits each value it shows); with None chosen, only the unfiltered sample.
 	{
 		canvas.Text(c2 + 32.0f, y + 24.0f, WorldFilter::Info(scaler).Label, SHELL_FONT_DISPLAY, 34.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
@@ -5358,7 +6170,7 @@ void OptionsScreenClass::Render_Dev_Zoom(ShellCanvasClass & canvas, float cx, fl
 			} else {
 				char file[64];
 				WorldFilter::Demo_File(shown[side], file, sizeof(file));
-				canvas.Frame(sx, pic_y, slot_w, slot_h, 2.0f, SHELL_RULE);
+				Shell_Quiet_Ground(canvas, sx, pic_y, slot_w, slot_h);
 				snprintf(buffer, sizeof(buffer), "Shell\\%s missing", file);
 				canvas.Text(sx + 24.0f, pic_y + 24.0f, buffer, SHELL_FONT_MONO, 20.0f, SHELL_MUTED);
 			}
@@ -5367,34 +6179,6 @@ void OptionsScreenClass::Render_Dev_Zoom(ShellCanvasClass & canvas, float cx, fl
 		}
 	}
 	Render_Dev_Page_Button(canvas);
-}
-
-
-/// <summary>
-/// Test only (-SHELLSHOT=): Video page 1 at 3840x2160 with the Sky clouds row at each value, and once with its hover tip.
-/// </summary>
-void OptionsScreenClass::Shoot_Video(char const * folder)
-{
-	if (folder == nullptr || folder[0] == '\0') {
-		return;
-	}
-	int const section = Section;
-	int const page = VideoPage;
-	int const sky = Options.SkyClouds;
-	Section = OPS_VIDEO;
-	VideoPage = 0;
-	char const * const names[] = {"off", "faint", "light"};
-	char path[MAX_PATH];
-	for (int level = 0; level < 3; level++) {
-		Options.SkyClouds = level;
-		snprintf(path, sizeof(path), "%s/options_video1_sky_%s_3840x2160.bmp", folder, names[level]);
-		Snapshot(path, 3840, 2160);
-	}
-	Options.SkyClouds = sky;
-	snprintf(path, sizeof(path), "%s/options_video1_sky_tip_3840x2160.bmp", folder);
-	Snapshot(path, 3840, 2160, SKY_CLOUDS_TIP);
-	Section = section;
-	VideoPage = page;
 }
 
 
@@ -5464,6 +6248,12 @@ void OptionsScreenClass::Holo_Shoot(char const * folder, char const * scheme)
 		snprintf(name, sizeof(name), "p1_options_%s_interface", scheme);
 		Holo_Shot_Still(folder, name);
 		Shot_Hover(-1, -1);
+		RepliesOpen = true;
+		Dirty = true;
+		Holo_Shot_Passes(10);
+		snprintf(name, sizeof(name), "p1_options_%s_replies", scheme);
+		Holo_Shot_Still(folder, name);
+		RepliesOpen = false;
 		Section = OPS_GAME;
 		char path[MAX_PATH];
 		snprintf(path, sizeof(path), "%s/p1_options_flat_1920x1080.bmp", folder);
@@ -5512,6 +6302,20 @@ void OptionsScreenClass::Holo_Shoot(char const * folder, char const * scheme)
 		bool const popup_stepped = AccessOptions.HudPopupBackground == std::clamp(popup_before - 5, 0, 100);
 		Change(OS_ACCESS_POPUP_BG, 1);
 		Holo_Input_Check("options", scheme, "Pop-up background slider steps cleanly", popup_stepped && AccessOptions.HudPopupBackground == popup_before);
+		QuickRepliesType const replies = QuickReplies;
+		QuickReplies.Reset();
+		Holo_Input_Check("options", scheme, "click on the quick replies' EDIT button", Shot_Click(OP_REPLIES_OPEN, 0) == -1 && RepliesOpen);
+		Holo_Input_Check("options", scheme, "click on a reply's icon changes it", Shot_Click(OP_REPLIES_ICON, 0) == -1 && !QuickReplies.Is_Default());
+		Holo_Input_Check("options", scheme, "right click changes it back", Shot_Click(OP_REPLIES_ICON, 0, VK_RBUTTON) == -1 && QuickReplies.Is_Default());
+		Holo_Input_Check("options", scheme, "click on a reply's words edits them", Shot_Click(OP_EDIT, EDIT_REPLY) == -1 && EditField == EDIT_REPLY);
+		Shot_Key('A');
+		Shot_Key(VK_RETURN);
+		Holo_Input_Check("options", scheme, "a typed letter is kept, the page stays open", EditField < EDIT_REPLY && strlen(QuickReplies.Reply[0].Words) == 4 && RepliesOpen);
+		Holo_Input_Check("options", scheme, "click on Back to defaults", Shot_Click(OP_REPLIES_RESET, 0) == -1 && QuickReplies.Is_Default());
+		Shot_Key(VK_ESCAPE);
+		Holo_Input_Check("options", scheme, "escape closes the quick replies", !RepliesOpen && Section == OPS_INTERFACE);
+		QuickReplies = replies;
+		Options.Save_Settings();
 		bool const holo_on = Options.HoloShell;
 		Holo_Input_Check("options", scheme, "click on the Holotable menu toggle", Shot_Click(OP_SETTING, OS_HOLOSHELL) == -1 && Options.HoloShell != holo_on);
 		Holo_Input_Check("options", scheme, "click on it again", Shot_Click(OP_SETTING, OS_HOLOSHELL) == -1 && Options.HoloShell == holo_on);
@@ -5547,6 +6351,148 @@ void OptionsScreenClass::Holo_Shoot_Round6(char const * folder, char const * sch
 	Section = OPS_GAME;
 	Holo_Shot_Passes(3, true);
 	End();
+}
+
+
+// Test only (HoloShot, HoloShotSet=options): a still of every page of every section at the run's own size.
+void OptionsScreenClass::Holo_Shoot_Sections(char const * folder)
+{
+	HoloShellClass & holo = HoloShellClass::Get();
+	holo.Freeze(Holo_Shot_Clock());
+	Begin();
+	Holo_Shot_Passes(72);
+	for (int section : Sections) {
+		Section = section;
+		int pages = 1;
+		if (section == OPS_ACCESS) Access_Layout(pages);
+		if (section == OPS_VIDEO) pages = VIDEO_PAGES;
+		if (section == OPS_DEVELOPER) pages = DEV_PAGES;
+		for (int page = 0; page < pages; page++) {
+			(section == OPS_ACCESS ? AccessPage : (section == OPS_VIDEO ? VideoPage : DevPage)) = page;
+			Dirty = true;
+			Holo_Shot_Passes(6, true);
+			char name[64];
+			snprintf(name, sizeof(name), "options_%s_%d", OptionPageNames[section], page + 1);
+			Holo_Shot_Still(folder, name);
+			Log_Tips(name, 2);
+		}
+		DevPage = 0;
+	}
+	// The hover box as a resting pointer brings it up, through Step: a full page's top, middle and bottom rows on both
+	// sides, a short page's, and the row of the owner's picture's page.
+	bool const focus = GameInFocus;
+	GameInFocus = true;
+	struct {int Section; int Page; int Setting; char const * Name;} const tips[] = {
+		{OPS_AUDIO, 0, OS_MUSIC, "top"}, {OPS_AUDIO, 0, OS_FX_OTHER, "middle"}, {OPS_AUDIO, 0, OS_BUILDING_SELECT, "bottom"},
+		{OPS_AUDIO, 0, OS_AMB_ENVIRONMENT, "right_bottom"}, {OPS_INTERFACE, 0, OS_ACCESS_HUDCOLOUR, "short_page"},
+		{OPS_VIDEO, 1, OS_COLLAPSE_STYLE, "video2"}, {OPS_DEVELOPER, 0, OS_DEV_LOOK + DEVLOOK_SUN, "dev"},
+	};
+	for (auto const & tip : tips) {
+		Section = tip.Section;
+		VideoPage = tip.Page;
+		Dirty = true;
+		Holo_Shot_Passes(6, true);
+		Shot_Point(OP_SETTING, tip.Setting);
+		Step();		// Leaves the row before, whose text goes.
+		for (int pass = 0; pass < 300 && !Tip_Shown(); pass++) {
+			Step();
+			Sleep(10);
+		}
+		Dirty = true;
+		Holo_Shot_Passes(6, true);
+		char name[64];
+		snprintf(name, sizeof(name), "tip_%s", tip.Name);
+		Holo_Shot_Still(folder, name);
+	}
+	GameInFocus = focus;
+	End();
+}
+
+
+// Test only (HoloShot, HoloShotSet=unbox): Video and Controls at rest, Video with a value row under the pointer, the
+// playlist window, the Online page (its text entries) and a flat still of Video.
+void OptionsScreenClass::Holo_Shoot_Open(char const * folder)
+{
+	HoloShellClass & holo = HoloShellClass::Get();
+	holo.Freeze(Holo_Shot_Clock());
+	Begin();
+	Holo_Shot_Passes(72);
+	auto still = [&](char const * what) {
+		Dirty = true;
+		Holo_Shot_Passes(6, true);
+		Holo_Shot_Still(folder, what);
+	};
+	VideoPage = 0;
+	Section = OPS_VIDEO;
+	still("options_video");
+	char path[MAX_PATH];
+	snprintf(path, sizeof(path), "%s/flat_options_video.bmp", folder);
+	Snapshot(path, 3840, 2160);
+	Shot_Hover(OP_SETTING, OS_RENDER_FPS);
+	still("options_video_hover");
+	Shot_Hover(OP_NAV, OPS_AUDIO);
+	Section = OPS_CONTROLS;
+	still("options_controls_hover");
+	Shot_Hover(-1, -1);
+	still("options_controls");
+	Section = OPS_INTERFACE;
+	RepliesOpen = true;
+	EditField = EDIT_REPLY + 2;
+	EditText = QuickReplies.Reply[2].Words;
+	Shot_Hover(OP_REPLIES_ICON, 4);
+	still("options_replies");
+	EditField = 0;
+	RepliesOpen = false;
+	Shot_Hover(-1, -1);
+	Section = OPS_ONLINE;
+	still("options_online");
+	Section = OPS_AUDIO;
+	PlaylistOpen = true;
+	still("options_playlist");
+	PlaylistOpen = false;
+	Section = OPS_GAME;
+	Holo_Shot_Passes(3, true);
+	End();
+}
+
+
+// Test only: what a page's tips come to: how many rows have one, how many take more lines than allowed or lie over
+// anything the page shows, wherever the mouse is.
+void OptionsScreenClass::Log_Tips(char const * page, int lines)
+{
+	ShellCanvasClass canvas;
+	canvas.Resize(64, 64);
+	int longest = 0;
+	int covers = 0;
+	int outside = 0;
+	int foot = 0;
+	int bare = 0;
+	for (ShellHitType const & hit : Page_Hits()) {
+		if (hit.X >= SHELL_MARGIN + 640.0f && hit.Y >= SHELL_BODY_Y && hit.Y < SHELL_FOOT_Y && Find_Tip(hit.X + hit.W / 2.0f, hit.Y + hit.H / 2.0f) == nullptr) {
+			bare++;
+			DebugString("OptionTips: %s: no tip on control %d/%d\n", page, hit.Id, hit.Arg);
+		}
+	}
+	for (ShellTipType const & tip : Page_Tips()) {
+		float w = 0.0f;
+		float h = 0.0f;
+		float x = 0.0f;
+		float y = 0.0f;
+		int const count = (int)Tip_Lines(canvas, tip.Text.c_str(), w, h).size();
+		longest = std::max(longest, count);
+		if (count > lines) DebugString("OptionTips: %s: %d lines: %s\n", page, count, tip.Text.c_str());
+		Place_Tip(tip, w, h, (float)SHELL_DESIGN_WIDTH, (float)SHELL_DESIGN_HEIGHT, x, y);
+		for (ShellTip::Box const & box : Kept) {
+			if (ShellTip::Overlaps({x, y, w, h}, box)) covers++;
+		}
+		for (ShellTip::Box const & button : {ShellTip::Box{SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H}, ShellTip::Box{SHELL_MARGIN + 464.0f, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H}}) {
+			if (ShellTip::Overlaps({x, y, w, h}, button)) covers++;
+		}
+		if (x < 0.0f || y < 0.0f || x + w > SHELL_DESIGN_WIDTH || y + h > SHELL_DESIGN_HEIGHT) outside++;
+		if (y >= SHELL_FOOT_Y) foot++;
+	}
+	DebugString("OptionTips: %s: %d tips, longest %d lines, %d cover something, %d leave the page, %d at the foot, %d controls without\n",
+		page, (int)Page_Tips().size(), longest, covers, outside, foot, bare);
 }
 
 
@@ -5615,7 +6561,7 @@ void OptionsScreenClass::Shoot_Controls(char const * folder)
 	}
 	Options.HoldKeyboard = true;
 	snprintf(path, sizeof(path), "%s/options_controls_hold_tip_3840x2160.bmp", folder);
-	Snapshot(path, 3840, 2160, HOLD_KEYBOARD_TIP);
+	Snapshot(path, 3840, 2160, Option_Tip(OS_HOLD_KEYBOARD));
 	Options.HoldKeyboard = hold;
 	DevBenchOpen = bench;
 	Section = section;
@@ -5624,6 +6570,7 @@ void OptionsScreenClass::Shoot_Controls(char const * folder)
 
 void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 {
+	Kept.clear();
 	char resolution[32];
 	snprintf(resolution, sizeof(resolution), "%d" "\xC3\x97" "%d", Options.ScreenWidth, Options.ScreenHeight);
 	std::vector<ShellTileType> tiles = {
@@ -5642,22 +6589,11 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 		char const * const * sections = OptionPageNames;
 		bool on = index == Section;
 		bool hover = Is_Hover(OP_NAV, index);
-		// The selected section's tab is the focus mark (item 9); on the holotable the others stand on the menu's
-		// row ground (the flat page leaves them open).
-		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
-		if (on) {
-			mark = Shell_Focus(canvas, SHELL_MARGIN, ny, 600.0f, 120.0f);
-		} else if (Holo_Drawing(canvas)) {
-			canvas.Fill(SHELL_MARGIN, ny, 600.0f, 120.0f, hover ? SHELL_PANEL2 : SHELL_BLACK);
-		}
-		// Hover stays weaker than the mark: on the holotable the scheme's hover border (the skin's soft stroke).
-		if (!on) mark.Border = hover ? (Holo_Drawing(canvas) ? SHELL_SOFT : SHELL_WHITE) : SHELL_RULE;
-		Shell_Focus_Frame(canvas, SHELL_MARGIN, ny, 600.0f, 120.0f, 2.0f, mark);
-		char code[8];
-		snprintf(code, sizeof(code), "%02d", at + 1);
-		canvas.Text(SHELL_MARGIN + 32.0f, ny + 44.0f, code, SHELL_FONT_MONO, 26.0f, on ? mark.Accent : SHELL_MUTED);
+		// The selected section is the focus mark (item 9); the list is one column.
+		ShellFocusInkType const mark = Shell_Open_Cell(canvas, SHELL_MARGIN, ny, 600.0f, 120.0f, 12.0f, at == 0, at + 1 == (int)Sections.size(), on, hover);
 		canvas.Text(SHELL_MARGIN + 116.0f, ny + 38.0f, sections[index], SHELL_FONT_DISPLAY, 34.0f, on ? mark.Ink : SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
 		Hit(SHELL_MARGIN, ny, 600.0f, 120.0f, OP_NAV, index, SHELL_HIT_BUTTON);
+		Kept.push_back({SHELL_MARGIN, ny, 600.0f, 120.0f});
 		if (index == OPS_DEVELOPER) {
 			Tip(SHELL_MARGIN, ny, 600.0f, 120.0f, "Shown with Developer=yes under [Debug] in SUN.INI; saved under [Developer]");
 		}
@@ -5678,15 +6614,16 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Toggle(canvas, cx, y, cw, "Auto-place upgrades", Options.AutoAssignUpgrades, OS_AUTOUPGRADE);
 			Row_Toggle(canvas, cx, y, cw, "Campaign queue per factory", Options.CampaignBuildQueues, OS_CAMPAIGNQUEUES);
 			Row_Toggle(canvas, cx, y, cw, "Firestorm mission map", Options.FirestormMissionMap, OS_FSMAP);
-			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Single-player skirmish computers remember seen attack habits across matches. Never used in campaign, network, or replays.");
 			Row_Toggle(canvas, cx, y, cw, "Computers remember your habits", Options.RememberHabits, OS_REMEMBER_HABITS);
-			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Computer commanders send occasional text-only taunts and callouts during skirmishes.");
 			Row_Toggle(canvas, cx, y, cw, "AI text chatter", Options.AIChatter, OS_AI_CHATTER);
 
-			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "SAV", "SAVING", SHELL_BLUE, 2);
-			Row_Toggle(canvas, cx, y, cw, "Auto-save", Options.AutoSave, OS_AUTOSAVE);
-			snprintf(buffer, sizeof(buffer), "%d real min", Options.AutoSaveMinutes);
-			Row_Cycler(canvas, cx, y, cw, "Auto-save every", buffer, OS_AUTOSAVE_MINUTES, Options.AutoSave);
+			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "SAV", "SAVING", SHELL_BLUE, 1);
+			if (Options.AutoSave) {
+				snprintf(buffer, sizeof(buffer), Options.AutoSaveMinutes == 1 ? "%d minute" : "%d minutes", Options.AutoSaveMinutes);
+			} else {
+				strcpy(buffer, "Off");
+			}
+			Row_Cycler(canvas, cx, y, cw, "Auto-save", buffer, OS_AUTOSAVE);
 
 			// Skirmish and the campaign only; a match a cheat was ever on in stays unrated.
 			char const * refusal = Cheat_Rows_Refusal(InGame);
@@ -5712,24 +6649,39 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			int const pages = VIDEO_PAGES;
 			VideoPage = std::clamp(VideoPage, 0, pages - 1);
 			if (VideoPage == 0) {
-				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "DSP", "DISPLAY", SHELL_WHITE, 6);
+				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "DSP", "DISPLAY", SHELL_WHITE, 7);
 				bool pending = !InGame && ModeIndex >= 0 && (Modes[ModeIndex * 2] != Options.ScreenWidth || Modes[ModeIndex * 2 + 1] != Options.ScreenHeight);
 				if (InGame) {
 					snprintf(buffer, sizeof(buffer), "%d " "\xC3\x97" " %d", Options.ScreenWidth, Options.ScreenHeight);
 				} else if (ModeIndex >= 0) {
-					snprintf(buffer, sizeof(buffer), "%d " "\xC3\x97" " %d%s", Modes[ModeIndex * 2], Modes[ModeIndex * 2 + 1], pending ? "  (PENDING)" : "");
+					DEVMODE desktop = {};
+					desktop.dmSize = sizeof(desktop);
+					int const scale = EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &desktop)
+						? ScaledModes::Scale_Of(Modes[ModeIndex * 2], Modes[ModeIndex * 2 + 1], (int)desktop.dmPelsWidth, (int)desktop.dmPelsHeight) : 0;
+					char times[16] = "";
+					if (scale > 0) {
+						snprintf(times, sizeof(times), "  (%dx)", scale);
+					}
+					snprintf(buffer, sizeof(buffer), "%d " "\xC3\x97" " %d%s%s", Modes[ModeIndex * 2], Modes[ModeIndex * 2 + 1], times, pending ? "  (PENDING)" : "");
 				} else {
 					snprintf(buffer, sizeof(buffer), "%d " "\xC3\x97" " %d", Options.ScreenWidth, Options.ScreenHeight);
 				}
 				float rowy = y;
 				Row(canvas, cx, rowy, cw, InGame ? "Resolution (in menu)" : "Resolution");
+				Row_Tip(cx, rowy, cw, InGame ? "Can be changed from the main menu only, not during a match." : Option_Tip(OS_RESOLUTION));
 				float applyw = 220.0f;
 				Cycler(canvas, cx + 520.0f, rowy + 18.0f, cw - 520.0f - 32.0f - applyw - 16.0f, 64.0f, buffer, OP_SETTING, OS_RESOLUTION, !InGame && !Modes.empty());
 				Button(canvas, cx + cw - 32.0f - applyw, rowy + 18.0f, applyw, 64.0f, "APPLY", OP_APPLY_MODE, 0, pending, pending);
-				canvas.Fill(cx + 32.0f, rowy + 98.0f, cw - 64.0f, 2.0f, 0x15181C);
+				Row_Rule(canvas, cx + 32.0f, rowy + 98.0f, cw - 64.0f);
 				y += 100.0f;
 				Row_Toggle(canvas, cx, y, cw, "Fullscreen", Options.Fullscreen, OS_FULLSCREEN, "ON RESTART");
 				Row_Toggle(canvas, cx, y, cw, "VSync", Options.VSync, OS_VSYNC);
+				if (Options.RenderFPS <= 0) {
+					strcpy(buffer, "Monitor");
+				} else {
+					snprintf(buffer, sizeof(buffer), "%d FPS", Options.RenderFPS);
+				}
+				Row_Cycler(canvas, cx, y, cw, "Frame rate cap", buffer, OS_RENDER_FPS);
 				char const * filter = "Linear";
 				if (Options.ScaleMode == VIDEO_SCALE_PIXELART) filter = "Pixel art";
 				if (Options.ScaleMode == VIDEO_SCALE_NEAREST) filter = "Nearest";
@@ -5737,108 +6689,16 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				Row_Toggle(canvas, cx, y, cw, "Integer scaling", Options.IntegerScaling, OS_INTEGER);
 				Row_Toggle(canvas, cx, y, cw, "Stretch movies", Options.StretchMovies, OS_STRETCH);
 
-				y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "SHD", "SHROUD", SHELL_BLUE, 3);
-				float const feather = std::clamp(Options.ShroudFeatherWidth, MapBounds::SHROUD_FEATHER_MIN, MapBounds::SHROUD_FEATHER_MAX);
-				snprintf(buffer, sizeof(buffer), "%.1f", feather);
-				Row_Slider(canvas, cx, y, cw, "Soft edge width", (feather - MapBounds::SHROUD_FEATHER_MIN) / (MapBounds::SHROUD_FEATHER_MAX - MapBounds::SHROUD_FEATHER_MIN), OS_SHROUD_FEATHER, buffer);
-				float const border = std::clamp(Options.ShroudBorderWidth, 0.0f, 5.0f);
-				snprintf(buffer, sizeof(buffer), border <= 0.05f ? "Off" : "%.1f", border);
-				Row_Slider(canvas, cx, y, cw, "Map border fade", border / 5.0f, OS_SHROUD_BORDER, buffer);
-				float const haze = std::clamp(Options.ShroudHaze, 0.0f, 2.0f);
-				snprintf(buffer, sizeof(buffer), "%.0f%%", haze * 100.0f);
-				Row_Slider(canvas, cx, y, cw, "Shroud haze", haze / 2.0f, OS_SHROUD_HAZE, buffer);
-
-				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 14);
-				char const * const detail[] = {"Low", "Medium", "High"};
-				int level = std::clamp(Options.DetailLevel, 0, OptionsClass::MAX_DETAIL_SETTING - 1);
-				Row_Slider(canvas, c2, y, cw, "Detail", level / (float)(OptionsClass::MAX_DETAIL_SETTING - 1), OS_DETAIL, detail[level]);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Water, wet ground and ice mirror what stands behind them");
-				Row_Toggle(canvas, c2, y, cw, "Water reflections", Options.Reflections, OS_REFLECTIONS);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, WATER_DEPTH_TIP);
-				Row_Toggle(canvas, c2, y, cw, "Water depth", Options.WaterDepth, OS_WATER_DEPTH);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Directional sunlight shading and cast shadows on cliffs and structures");
-				Row_Toggle(canvas, c2, y, cw, "Sun shading & shadows", Options.SunShading, OS_SUN_SHADING);
-				float const sun_str = std::clamp(Options.SunShadingStrength, 0.0f, 2.0f);
-				snprintf(buffer, sizeof(buffer), "%.0f%%", sun_str * 100.0f);
-				Row_Slider(canvas, c2, y, cw, "Sun shading strength", sun_str / 2.0f, OS_SUN_SHADING_STRENGTH, buffer, Options.SunShading);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Dust, spores, mist and flurries of the map's weather, and spray mist where waterfalls land");
-				char const * const atmosphere[] = {"Off", "Light", "Varied", "Heavy"};
-				Row_Cycler(canvas, c2, y, cw, "Weather", atmosphere[std::clamp(Options.AtmosphereMode, 0, 3)], OS_ATMOSPHERE);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, SKY_CLOUDS_TIP);
-				char const * const sky[] = {"Off", "Faint", "Light"};
-				Row_Cycler(canvas, c2, y, cw, "Sky clouds", sky[std::clamp(Options.SkyClouds, 0, 2)], OS_SKY_CLOUDS);
-				Row_Toggle(canvas, c2, y, cw, "Building lights at night", Options.BuildingNightLights, OS_NIGHT_LIGHTS);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "A soft glow on the ground from vehicle headlights at night");
-				Row_Toggle(canvas, c2, y, cw, "Headlight beams", Options.HeadlightBeams, OS_HEADLIGHT_BEAMS);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Subtle CRT scanlines, screen static and electrical hum while base power is low");
-				Row_Toggle(canvas, c2, y, cw, "Low-power interference", Options.LowPowerInterference, OS_LOW_POWER_INTERFERENCE);
-				Row_Toggle(canvas, c2, y, cw, "Blend ground tiles", Options.BlendGround, OS_BLEND_GROUND);
-				Row_Toggle(canvas, c2, y, cw, "Ground variation", Options.GroundVariation, OS_GROUND_VARIATION);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Grass in tufts with short blades that sway in the wind and flatten where units pass. Temperate maps, Modern HD");
-				Row_Toggle(canvas, c2, y, cw, "Grass blades", Options.GrassBlades, OS_GRASS_BLADES);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Draw ground-layer objects in isometric screen-depth order instead of list order");
-				Row_Toggle(canvas, c2, y, cw, "Isometric depth sort", Options.IsoSort, OS_ISO_SORT);
-			} else if (VideoPage == 2) {
-				// The atmosphere of Temperate and Desert maps (atmosfeatures.h): one row per option, all on by default.
-				int const air = 3;
-				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "AIR", "ATMOSPHERE: AIR", SHELL_BLUE, air);
-				for (int i = 0; i < air; i++) {
-					Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, ATMOS_TIP[i]);
-					Row_Toggle(canvas, cx, y, cw, ATMOS_LABEL[i], (Options.AtmosFeatures & AtmosFeatures::Bit(static_cast<AtmosFeatures::Option>(i))) != 0, OS_ATMOS_HAZE + i);
-				}
-				y = Group(canvas, c2, SHELL_BODY_Y, cw, "GND", "ATMOSPHERE: GROUND", SHELL_BLUE, AtmosFeatures::OPT_COUNT - air);
-				for (int i = air; i < AtmosFeatures::OPT_COUNT; i++) {
-					Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, ATMOS_TIP[i]);
-					Row_Toggle(canvas, c2, y, cw, ATMOS_LABEL[i], (Options.AtmosFeatures & AtmosFeatures::Bit(static_cast<AtmosFeatures::Option>(i))) != 0, OS_ATMOS_HAZE + i);
-				}
-			} else {
-				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "ANI", "ANIMATION AND DESTRUCTION", SHELL_BLUE, 9);
-				Row_Toggle(canvas, cx, y, cw, "Smooth animation", Options.SmoothStructureAnims, OS_SMOOTH_STRUCT);
-				Row_Toggle(canvas, cx, y, cw, "Smooth vehicles", Options.VoxelSupersample, OS_VOXEL_SMOOTH);
-				Row_Toggle(canvas, cx, y, cw, "Smooth turning", Options.SmoothTurning, OS_SMOOTH_TURNING);
-				char const * const idle[] = {"Off", "Subtle", "All"};
-				Row_Cycler(canvas, cx, y, cw, "Vehicle idle animations", idle[std::clamp(Options.VehicleIdleAnimations, 0, 2)], OS_IDLE_ANIM);
-				Row_Toggle(canvas, cx, y, cw, "Damage detail", Options.DamageDetail, OS_DAMAGE_DETAIL);
-				Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "A destroyed structure sinks into its footprint in a cloud of dust instead of vanishing");
-				Row_Toggle(canvas, cx, y, cw, "Building collapse", Options.BuildingCollapse, OS_BUILDING_COLLAPSE);
-				Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "How a destroyed structure breaks: Crush folds its walls floor by floor, Fall drops walls outward, Classic sinks it in slabs");
-				char const * const collapse[] = {"Classic", "Crush", "Fall"};
-				Row_Cycler(canvas, cx, y, cw, "Collapse style", collapse[std::clamp(Options.CollapseStyle, 0, 2)], OS_COLLAPSE_STYLE, Options.BuildingCollapse);
-				Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Destroyed vehicles heave, blow off turrets and scrap, or spark and buckle instead of vanishing");
-				Row_Toggle(canvas, cx, y, cw, "Vehicle destruction", Options.VehicleDestruction, OS_VEHICLE_DESTRUCTION);
-				Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Sparks and electric arcs fly off vehicles and structures hit by lasers, railguns and cannons");
-				char const * const sparks[] = {"Off", "Normal", "Strong"};
-				Row_Cycler(canvas, cx, y, cw, "Impact sparks", sparks[std::clamp(Options.ImpactSparks, 0, 2)], OS_IMPACT_SPARKS);
-
-				y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "LMP", "LIGHTS AND STRUCTURES", SHELL_BLUE, 3);
-				Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Color of lamp post light pools in GPU view. Default uses each lamp post's own color");
-				Row_Cycler(canvas, cx, y, cw, "Lamp post color", LampPost::Option_Name(Options.LampPostColor), OS_LAMP_COLOR);
-				Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Idle Nod laser turrets lower into their base and rise when an enemy comes near. Looks only: they fire as before");
-				Row_Toggle(canvas, cx, y, cw, "Sinking laser turrets", Options.SinkingLaserTurrets, OS_SINKING_TURRETS);
-				Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Soft darkening of the ground at cliff bases, walls and structures");
-				char const * const contact[] = {"Off", "Low", "High"};
-				Row_Cycler(canvas, cx, y, cw, "Contact shadows", contact[std::clamp(Options.ContactShadows, 0, 2)], OS_CONTACT_SHADOWS);
-
-				y = Group(canvas, c2, SHELL_BODY_Y, cw, "VIS", "VISIBILITY AND PERFORMANCE", SHELL_GREEN, 2);
-				Row_Toggle(canvas, c2, y, cw, "Show hidden objects", Options.ShowHiddenObjects, OS_HIDDEN_OBJECTS);
-				if (Options.RenderFPS <= 0) {
-					strcpy(buffer, "Monitor");
-				} else {
-					snprintf(buffer, sizeof(buffer), "%d FPS", Options.RenderFPS);
-				}
-				Row_Cycler(canvas, c2, y, cw, "Frame rate cap", buffer, OS_RENDER_FPS);
-
 				// HDR10 output: the rows say what the game is sending and what Windows reports for the display.
 				VideoHdrStatus const hdr = Video_Hdr_Status();
-				y = Group(canvas, c2, y + OPTIONS_NEXT_GROUP, cw, "HDR", "HIGH DYNAMIC RANGE", SHELL_AMBER, 3);
+				y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "HDR", "HIGH DYNAMIC RANGE", SHELL_AMBER, 3);
 				char const * const hdr_modes[] = {"Auto", "On", "Off"};
 				if (!hdr.Available) {
 					snprintf(buffer, sizeof(buffer), "%s (not with this renderer)", hdr_modes[std::clamp(Options.HdrOutput, 0, 2)]);
 				} else {
 					snprintf(buffer, sizeof(buffer), "%s (%s)", hdr_modes[std::clamp(Options.HdrOutput, 0, 2)], hdr.Active ? "HDR10" : "SDR");
 				}
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "HDR10 output. Auto follows Windows' HDR setting for this display. Off sends SDR, which Windows shows at its own SDR content brightness");
-				Row_Cycler(canvas, c2, y, cw, "HDR output", buffer, OS_HDR_OUTPUT, hdr.Available);
+				Row_Cycler(canvas, cx, y, cw, "HDR output", buffer, OS_HDR_OUTPUT, hdr.Available);
 				if (Options.HdrPaperWhite > 0) {
 					snprintf(buffer, sizeof(buffer), "%d nits", Options.HdrPaperWhite);
 				} else if (hdr.SystemWhite > 0.0f) {
@@ -5846,8 +6706,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				} else {
 					strcpy(buffer, "Windows");
 				}
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Brightness of white in HDR10. The interface is always shown at this level");
-				Row_Cycler(canvas, c2, y, cw, "Paper white", buffer, OS_HDR_PAPER_WHITE, hdr.Active);
+				Row_Cycler(canvas, cx, y, cw, "Paper white", buffer, OS_HDR_PAPER_WHITE, hdr.Active);
 				if (Options.HdrPeakBrightness < 0) {
 					strcpy(buffer, "Off");
 				} else if (Options.HdrPeakBrightness > 0) {
@@ -5857,8 +6716,40 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				} else {
 					strcpy(buffer, "Display");
 				}
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Default Display: bright world pixels (snow, pale ground, glows) rise to this. Off keeps the SDR look");
-				Row_Cycler(canvas, c2, y, cw, "Peak brightness", buffer, OS_HDR_PEAK, hdr.Active);
+				Row_Cycler(canvas, cx, y, cw, "Peak brightness", buffer, OS_HDR_PEAK, hdr.Active);
+
+				y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "SHD", "SHROUD", SHELL_BLUE, 1);
+				float const feather = std::clamp(Options.ShroudFeatherWidth, MapBounds::SHROUD_FEATHER_MIN, MapBounds::SHROUD_FEATHER_MAX);
+				snprintf(buffer, sizeof(buffer), "%.1f", feather);
+				Row_Slider(canvas, cx, y, cw, "Soft edge width", (feather - MapBounds::SHROUD_FEATHER_MIN) / (MapBounds::SHROUD_FEATHER_MAX - MapBounds::SHROUD_FEATHER_MIN), OS_SHROUD_FEATHER, buffer);
+
+				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 8);
+				char const * const detail[] = {"Low", "Medium", "High"};
+				int level = std::clamp(Options.DetailLevel, 0, OptionsClass::MAX_DETAIL_SETTING - 1);
+				Row_Slider(canvas, c2, y, cw, "Detail", level / (float)(OptionsClass::MAX_DETAIL_SETTING - 1), OS_DETAIL, detail[level]);
+				Row_Toggle(canvas, c2, y, cw, "Water reflections", Options.Reflections, OS_REFLECTIONS);
+				Row_Toggle(canvas, c2, y, cw, "Water depth", Options.WaterDepth, OS_WATER_DEPTH);
+				Row_Toggle(canvas, c2, y, cw, "Building lights at night", Options.BuildingNightLights, OS_NIGHT_LIGHTS);
+				Row_Toggle(canvas, c2, y, cw, "Low-power interference", Options.LowPowerInterference, OS_LOW_POWER_INTERFERENCE);
+				Row_Toggle(canvas, c2, y, cw, "Blend ground tiles", Options.BlendGround, OS_BLEND_GROUND);
+				Row_Toggle(canvas, c2, y, cw, "Ground variation", Options.GroundVariation, OS_GROUND_VARIATION);
+				Row_Toggle(canvas, c2, y, cw, "Grass blades", Options.GrassBlades, OS_GRASS_BLADES);
+			} else {
+				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "ANI", "ANIMATION", SHELL_BLUE, 4);
+				Row_Toggle(canvas, cx, y, cw, "Smooth animation", Options.SmoothStructureAnims, OS_SMOOTH_STRUCT);
+				Row_Toggle(canvas, cx, y, cw, "Smooth vehicles", Options.VoxelSupersample, OS_VOXEL_SMOOTH);
+				Row_Toggle(canvas, cx, y, cw, "Smooth turning", Options.SmoothTurning, OS_SMOOTH_TURNING);
+				char const * const idle[] = {"Off", "Subtle", "All"};
+				Row_Cycler(canvas, cx, y, cw, "Vehicle idle animations", idle[std::clamp(Options.VehicleIdleAnimations, 0, 2)], OS_IDLE_ANIM);
+
+				y = Group(canvas, c2, SHELL_BODY_Y, cw, "DST", "DESTRUCTION", SHELL_AMBER, 5);
+				Row_Toggle(canvas, c2, y, cw, "Damage detail", Options.DamageDetail, OS_DAMAGE_DETAIL);
+				Row_Toggle(canvas, c2, y, cw, "Building collapse", Options.BuildingCollapse, OS_BUILDING_COLLAPSE);
+				char const * const collapse[] = {"Classic", "Crush", "Fall"};
+				Row_Cycler(canvas, c2, y, cw, "Collapse style", collapse[std::clamp(Options.CollapseStyle, 0, 2)], OS_COLLAPSE_STYLE, Options.BuildingCollapse);
+				Row_Toggle(canvas, c2, y, cw, "Vehicle destruction", Options.VehicleDestruction, OS_VEHICLE_DESTRUCTION);
+				char const * const sparks[] = {"Off", "Normal", "Strong"};
+				Row_Cycler(canvas, c2, y, cw, "Impact sparks", sparks[std::clamp(Options.ImpactSparks, 0, 2)], OS_IMPACT_SPARKS);
 			}
 			snprintf(buffer, sizeof(buffer), "PAGE %d / %d", VideoPage + 1, pages);
 			Button(canvas, SHELL_MARGIN + 440.0f + 24.0f, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, buffer, OP_VIDEO_PAGE, 0, false);
@@ -5867,7 +6758,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 
 		case OPS_AUDIO: {
 			bool audio = Audio_Available();
-			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "LVL", "LEVELS", SHELL_AMBER, 4);
+			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "LVL", "LEVELS", SHELL_AMBER, 3);
 			int music = (int)std::lround(Options.ScoreVolume * 10.0f);
 			int sound = (int)std::lround(Options.SoundVolume * 10.0f);
 			int voice = (int)std::lround(Options.VoiceVolume * 10.0f);
@@ -5877,13 +6768,12 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Slider(canvas, cx, y, cw, "Effects", sound / 10.0f, OS_SOUND, audio ? buffer : "NO DEVICE", audio);
 			snprintf(buffer, sizeof(buffer), "%d%%", voice * 10);
 			Row_Slider(canvas, cx, y, cw, "EVA and units", voice / 10.0f, OS_VOICE, audio ? buffer : "NO DEVICE", audio);
-			snprintf(buffer, sizeof(buffer), "%d%%", (int)std::lround(Options.EffectsIncome * 100.0f));
-			Row_Slider(canvas, cx, y, cw, "Income tick", Options.EffectsIncome, OS_FX_INCOME, audio ? buffer : "NO DEVICE", audio);
 
 			// Levels of the game's own world sounds by kind, on top of the Effects level.
-			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "MIX", "EFFECTS MIX", SHELL_BLUE, 3);
+			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "MIX", "EFFECTS MIX", SHELL_BLUE, 4);
 			struct { char const * Label; int Setting; } const mix_rows[] = {
-				{"Weapons", OS_FX_WEAPONS}, {"Explosions and impacts", OS_FX_EXPLOSIONS}, {"Other effects", OS_FX_OTHER}
+				{"Weapons", OS_FX_WEAPONS}, {"Explosions and impacts", OS_FX_EXPLOSIONS}, {"Other effects", OS_FX_OTHER},
+				{"Income tick", OS_FX_INCOME}
 			};
 			for (auto const & row : mix_rows) {
 				float const value = *Ambient_Setting(row.Setting);
@@ -5891,40 +6781,34 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				Row_Slider(canvas, cx, y, cw, row.Label, value, row.Setting, audio ? buffer : "NO DEVICE", audio);
 			}
 
-			// Seven rows of 72 end at 1906 of the 1920 the column may use (LEVELS 340-834, MIX 874-1268, VOX 1308-1906).
-			float const vox_row = 72.0f;
-			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "VOX", "VOICES", SHELL_AMBER, 7, vox_row);
+			// Six rows of 84 end at 1906 of the 1920 the column may use (LEVELS 340-734, MIX 774-1268, VOX 1308-1906).
+			float const vox_row = 84.0f;
+			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "VOX", "VOICES", SHELL_AMBER, 6, vox_row);
 			Row_Toggle(canvas, cx, y, cw, "New announcer lines", Options.IsExtendedAnnouncer, OS_ANNOUNCER, nullptr, audio, vox_row);
-			Tip(cx + 32.0f, y, cw - 64.0f, vox_row, "Music, effects and ambience dip while EVA or CABAL is heard; game sound dips during transmissions and radar movies");
-			Row_Toggle(canvas, cx, y, cw, "Duck for announcer", Options.IsAnnouncerDuck, OS_ANNOUNCER_DUCK, nullptr, audio, vox_row);
-			float const duck = std::clamp(Options.AnnouncerDuckAmount, 0.0f, 1.0f);
-			snprintf(buffer, sizeof(buffer), duck <= 0.0f ? "NONE" : "%.1f DB", duck * AnnounceDuck::Tuning().DepthDb);
-			Tip(cx + 32.0f, y, cw - 64.0f, vox_row, "How far the sound dips under EVA or CABAL, and during transmissions and radar movies");
-			Row_Slider(canvas, cx, y, cw, "Duck amount", duck, OS_ANNOUNCER_DUCK_AMOUNT, audio ? buffer : "NO DEVICE", audio && Options.IsAnnouncerDuck, vox_row);
+			float const duck = OptionChoice::Duck_Level(Options.IsAnnouncerDuck, Options.AnnouncerDuckAmount);
+			snprintf(buffer, sizeof(buffer), duck <= 0.0f ? "Off" : "%.1f DB", duck * AnnounceDuck::Tuning().DepthDb);
+			Row_Slider(canvas, cx, y, cw, "Duck for announcer", duck, OS_ANNOUNCER_DUCK, audio ? buffer : "NO DEVICE", audio, vox_row);
 			Row_Toggle(canvas, cx, y, cw, "Extended unit voices", Options.IsExtendedUnitVoices, OS_UNIT_VOICES, nullptr, audio, vox_row);
 			Row_Toggle(canvas, cx, y, cw, "Idle chatter", Options.IsIdleChatter, OS_IDLE_CHATTER, nullptr, audio, vox_row);
 			snprintf(buffer, sizeof(buffer), "%d%%", (int)std::lround(Options.ChatterVolume * 100.0f));
 			Row_Slider(canvas, cx, y, cw, "Chatter level", Options.ChatterVolume, OS_CHATTER_LEVEL, audio ? buffer : "NO DEVICE", audio && (Options.IsExtendedUnitVoices || Options.IsIdleChatter), vox_row);
 			Row_Toggle(canvas, cx, y, cw, "Building select sounds", Options.IsBuildingSelectSounds, OS_BUILDING_SELECT, nullptr, audio, vox_row);
 
-			y = Group(canvas, c2, SHELL_BODY_Y, cw, "MUS", "MUSIC", SHELL_GREEN, 7);
+			y = Group(canvas, c2, SHELL_BODY_Y, cw, "MUS", "MUSIC", SHELL_GREEN, 5);
+			Row_Tip(c2, y, cw, "The track playing now, with buttons for shuffle, back, play, next and repeat. Click along the bar to jump.", 192.0f);
 			Draw_Player_Bar(canvas, c2 + 16.0f, y + 8.0f, cw - 32.0f, 184.0f, true);
 			y += 200.0f;
-			Row_Toggle(canvas, c2, y, cw, "Shuffle", Options.IsScoreShuffle, OS_SHUFFLE, nullptr, audio);
-			Row_Cycler(canvas, c2, y, cw, "Repeat", Repeat_Mode_Name(Options.ScoreRepeatMode), OS_REPEAT, audio);
 			Row_Toggle(canvas, c2, y, cw, "Fade between tracks", Options.IsScoreFade, OS_FADE, nullptr, audio);
 			Row_Toggle(canvas, c2, y, cw, "Ion storm interference", Options.IsIonStormRadio, OS_ION_RADIO, nullptr, audio);
 			Row(canvas, c2, y, cw, "Playlist");
+			Row_Tip(c2, y, cw, "Opens the list of tracks, where each can be switched on or off and tried out.");
 			snprintf(buffer, sizeof(buffer), "%d / %d active", (int)Tracks.size(), (int)AllTracks.size());
 			canvas.Text(c2 + cw - 244.0f, y + 32.0f, buffer, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.06f);
 			Button(canvas, c2 + cw - 32.0f - 190.0f, y + 18.0f, 190.0f, 64.0f, "EDIT", OP_PLAYLIST_OPEN, 0, false);
 			y += 100.0f;
 
-			// Eight rows of 78 end at 1892 of the 1920 the column may use (MUSIC 340-1134, AMB 1174-1892).
-			float const amb_y = y + OPTIONS_NEXT_GROUP;
-			float const amb_row = 78.0f;
-			y = Group(canvas, c2, amb_y, cw, "AMB", "AMBIENT", SHELL_BLUE, 8, amb_row);
-			Row_Toggle(canvas, c2, y, cw, "Ambient sounds", Options.IsAmbient, OS_AMBIENT, nullptr, audio, amb_row);
+			y = Group(canvas, c2, y + OPTIONS_NEXT_GROUP, cw, "AMB", "AMBIENT", SHELL_BLUE, 8);
+			Row_Toggle(canvas, c2, y, cw, "Ambient sounds", Options.IsAmbient, OS_AMBIENT, nullptr, audio);
 			struct { char const * Label; int Setting; } const ambient_rows[] = {
 				{"Overall level", OS_AMBIENTLEVEL}, {"Vehicles", OS_AMB_VEHICLES}, {"Infantry", OS_AMB_INFANTRY},
 				{"Aircraft", OS_AMB_AIRCRAFT}, {"Weather and events", OS_AMB_WEATHER}, {"Base", OS_AMB_BASE},
@@ -5933,53 +6817,52 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			for (auto const & row : ambient_rows) {
 				float const value = *Ambient_Setting(row.Setting);
 				snprintf(buffer, sizeof(buffer), "%d%%", (int)std::lround(value * 100.0f));
-				Row_Slider(canvas, c2, y, cw, row.Label, value, row.Setting, audio ? buffer : "NO DEVICE", audio && Options.IsAmbient, amb_row);
+				Row_Slider(canvas, c2, y, cw, row.Label, value, row.Setting, audio ? buffer : "NO DEVICE", audio && Options.IsAmbient);
 			}
 			break;
 		}
 
 		case OPS_INTERFACE: {
 			char buffer[32];
-			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "HUD", "TEXT AND HINTS", SHELL_AMBER, 7);
+			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "HUD", "TEXT AND HINTS", SHELL_AMBER, 8);
 			Row_Toggle(canvas, cx, y, cw, "Sidebar captions", Options.SidebarCameoText, OS_CAMEOTEXT);
 			Row_Toggle(canvas, cx, y, cw, "Tooltips", Options.ToolTips, OS_TOOLTIPS);
 			Row_Toggle(canvas, cx, y, cw, "Show shortcut hints", Options.ShowKeyHints, OS_KEYHINTS);
-			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Side: the HUD in your side's colours. House: its accent in your house colour.");
 			Row_Cycler(canvas, cx, y, cw, "HUD colours", AccessOptions.HudHouseColour ? "House" : "Side", OS_ACCESS_HUDCOLOUR);
 			Row_Toggle(canvas, cx, y, cw, "House-colour logos", AccessOptions.HouseLogos, OS_ACCESS_HOUSELOGOS);
 			snprintf(buffer, sizeof(buffer), "%d%%", std::clamp(AccessOptions.HudPopupBackground, 0, 100));
-			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Opacity of the dark backdrop behind in-game chat messages and superweapon timers (0% off to 100% solid).");
 			Row_Slider(canvas, cx, y, cw, "Pop-up background", std::clamp(AccessOptions.HudPopupBackground, 0, 100) / 100.0f, OS_ACCESS_POPUP_BG, buffer);
-			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Draws the main menu and the World Domination Tour on the GPU holotable. Off: the flat menu of 26.12.13.");
 			Row_Toggle(canvas, cx, y, cw, "Holotable menu", Options.HoloShell, OS_HOLOSHELL);
+			Row(canvas, cx, y, cw, "Quick replies");
+			Row_Tip(cx, y, cw, "The ready-made lines behind the Chat button in a match. Here you change their words and icons.");
+			Button(canvas, cx + cw - 32.0f - 360.0f, y + 18.0f, 360.0f, 64.0f, "EDIT", OP_REPLIES_OPEN, 0, false);
+			Row_Rule(canvas, cx + 32.0f, y + 98.0f, cw - 64.0f);
+			y += 100.0f;
 
-			y = Group(canvas, c2, SHELL_BODY_Y, cw, "UNT", "UNITS", SHELL_GREEN, 6);
-			char const * const bars[] = {"Default", "Damaged", "All visible"};
-			Row_Cycler(canvas, c2, y, cw, "Health bars", bars[std::clamp(AccessOptions.HealthBars, 0, 2)], OS_ACCESS_HEALTHBARS);
-			// Health bars at Damaged or All visible already shows these bars, whatever the toggle holds.
-			bool const covered = AccessOptions.HealthBars >= ACCESS_BARS_DAMAGED;
-			Row_Toggle(canvas, c2, y, cw, "Damaged unit health bars", Options.DamagedHealthBars || covered, OS_DAMAGEBARS, nullptr, !covered);
+			y = Group(canvas, c2, SHELL_BODY_Y, cw, "UNT", "UNITS", SHELL_GREEN, 5);
+			char const * const bars[OptionChoice::BARS_COUNT] = {"Selected only", "Damaged vehicles", "Damaged units and structures", "All visible"};
+			Row_Cycler(canvas, c2, y, cw, "Health bars", bars[OptionChoice::Bars_Choice(AccessOptions.HealthBars, Options.DamagedHealthBars)], OS_ACCESS_HEALTHBARS);
 			Row_Toggle(canvas, c2, y, cw, "HD unit indicators", Options.HdUnitIndicators, OS_HDINDICATORS);
+			Row_Toggle(canvas, c2, y, cw, "Show hidden objects", Options.ShowHiddenObjects, OS_HIDDEN_OBJECTS);
 			Row_Toggle(canvas, c2, y, cw, "Target lines", Options.ActionLines, OS_ACTIONLINES);
-			Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Draw the brief red targeting laser from equipped units such as Titans when firing");
 			Row_Toggle(canvas, c2, y, cw, "Targeting lasers", Options.TargetLasers, OS_TARGETLASERS);
-			Row_Toggle(canvas, c2, y, cw, "Box select skips harvesters", Options.BoxSelectSkipsHarvesters, OS_BOX_HARVESTERS);
 			break;
 		}
 
 		case OPS_CONTROLS: {
 			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "KEY", "KEYBOARD", SHELL_BLUE, 3);
 			Row(canvas, cx, y, cw, "Hotkeys");
+			Row_Tip(cx, y, cw, "Opens the list of commands, where each can be given another key.");
 			Button(canvas, cx + cw - 32.0f - 360.0f, y + 18.0f, 360.0f, 64.0f, "EDIT", OP_HOTKEYS, 0, false);
+			Row_Rule(canvas, cx + 32.0f, y + 98.0f, cw - 64.0f);
 			y += 100.0f;
 			Row_Toggle(canvas, cx, y, cw, "Build grid keys", AccessOptions.HudGridKeys, OS_ACCESS_GRIDKEYS);
-			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, HOLD_KEYBOARD_TIP);
 			Row_Toggle(canvas, cx, y, cw, "Hold the keyboard", Options.HoldKeyboard, OS_HOLD_KEYBOARD);
 
-			y = Group(canvas, c2, SHELL_BODY_Y, cw, "MSE", "MOUSE", SHELL_GREEN, 8);
+			y = Group(canvas, c2, SHELL_BODY_Y, cw, "MSE", "MOUSE", SHELL_GREEN, 9);
 			Row_Cycler(canvas, c2, y, cw, "Click scheme", Options.ClickScheme == OptionsClass::CLICK_SCHEME_MODERN ? "Modern" : "Classic", OS_CLICKSCHEME);
-			Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Hold the order button to see where the group will go");
 			Row_Toggle(canvas, c2, y, cw, "Move preview", Options.MovePreview, OS_MOVE_PREVIEW);
+			Row_Toggle(canvas, c2, y, cw, "Box select skips harvesters", Options.BoxSelectSkipsHarvesters, OS_BOX_HARVESTERS);
 			int scroll = (OptionsClass::MAX_SCROLL_SETTING - 1) - Options.ScrollRate;
 			snprintf(buffer, sizeof(buffer), "%d", scroll + 1);
 			Row_Slider(canvas, c2, y, cw, "Scroll speed", scroll / 6.0f, OS_SCROLLRATE, buffer);
@@ -6024,18 +6907,20 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			std::vector<CnCNetToggleType> const & toggles = CnCNet_Toggles();
 			int online = 0;
 			int lobby = 0;
-			// Discord has its own dedicated panel below on this page.
-			auto discord_row = [](CnCNetToggleType const & toggle) {
-				return(toggle.Value == &CnCNetSettingsType::DiscordStatus || toggle.Value == &CnCNetSettingsType::DiscordInvites);
+			// Discord has its own dedicated panel below on this page; PingUnofficialRelays is a SUN.INI key only here.
+			auto left_out = [](CnCNetToggleType const & toggle) {
+				return(toggle.Value == &CnCNetSettingsType::DiscordStatus || toggle.Value == &CnCNetSettingsType::DiscordInvites
+					|| toggle.Value == &CnCNetSettingsType::PingUnofficial);
 			};
-			for (CnCNetToggleType const & toggle : toggles) if (!discord_row(toggle)) (toggle.Lobby ? lobby : online)++;
+			for (CnCNetToggleType const & toggle : toggles) if (!left_out(toggle)) (toggle.Lobby ? lobby : online)++;
 
-			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "CNC", "CNCNET", SHELL_GREEN, online + 3);
+			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "CNC", "CNCNET", SHELL_GREEN, online + 2);
 			for (int index = 0; index < (int)toggles.size(); index++) {
-				if (toggles[index].Lobby || discord_row(toggles[index])) continue;
+				if (toggles[index].Lobby || left_out(toggles[index])) continue;
 				Row(canvas, cx, y, cw, toggles[index].Label);
+				Row_Tip(cx, y, cw, toggles[index].Note);
 				Toggle(canvas, cx + cw - 32.0f - 96.0f, y + 26.0f, net.*(toggles[index].Value), OP_NET_TOGGLE, index, toggles[index].Available);
-				canvas.Fill(cx + 32.0f, y + 98.0f, cw - 64.0f, 2.0f, 0x15181C);
+				Row_Rule(canvas, cx + 32.0f, y + 98.0f, cw - 64.0f);
 				y += 100.0f;
 			}
 			char const * const modes[2] = {"Closest relay", "A relay I choose"};
@@ -6043,22 +6928,20 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row(canvas, cx, y, cw, "Chosen relay");
 			std::string relay = net.Relay.empty() ? std::string("Not set") : net.Relay;
 			canvas.Text(cx + cw - 32.0f, y + 32.0f, relay.c_str(), SHELL_FONT_MONO, 22.0f, net.Relay.empty() ? SHELL_MUTED : SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.06f);
-			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Pick a relay in the CnCNet lobby's settings");
+			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "The relay your games use when the row above says A relay I choose. Pick it in the CnCNet lobby's settings.");
 			y += 100.0f;
-			char const * const protocols[2] = {"V3 static", "V2 legacy"};
-			Row_Cycler(canvas, cx, y, cw, "Relay protocol", protocols[net.RelayVersion == 2 ? 1 : 0], OS_NET_PROTOCOL);
 
 			// Other games' rooms, listed beside this game's.
 			std::vector<CnCNetOtherGameType> const & games = CnCNet_Other_Games();
-			int gamerows = ((int)games.size() + 2) / 2;
+			int gamerows = ((int)games.size() + 1) / 2;
 			float gy = y + OPTIONS_NEXT_GROUP;
 			Panel(canvas, cx, gy, cw, 70.0f + 40.0f + gamerows * 76.0f);
+			Kept.push_back({cx, gy, cw, 70.0f + 40.0f + gamerows * 76.0f});
 			y = Panel_Head(canvas, cx, gy, cw, "GMS", "SHOW GAME ROOMS FROM", SHELL_AMBER) + 24.0f;
 			float colw = (cw - 64.0f) / 2.0f;
-			Checkbox(canvas, cx + 32.0f, y, colw - 20.0f, "Tiberian Sun", true, OP_NET_GAME, -1);
 			for (int index = 0; index < (int)games.size(); index++) {
-				int slot = index + 1;
-				Checkbox(canvas, cx + 32.0f + (slot % 2) * colw, y + (slot / 2) * 76.0f, colw - 20.0f, games[index].Name, net.Shows_Game(games[index].Code), OP_NET_GAME, index);
+				Tip(cx + 32.0f + (index % 2) * colw, y + (index / 2) * 76.0f, colw - 20.0f, 64.0f, (std::string("Also lists the rooms of ") + games[index].Name + " in the CnCNet lobby.").c_str());
+				Checkbox(canvas, cx + 32.0f + (index % 2) * colw, y + (index / 2) * 76.0f, colw - 20.0f, games[index].Name, net.Shows_Game(games[index].Code), OP_NET_GAME, index);
 			}
 
 			float const lby_row = 80.0f;
@@ -6066,8 +6949,9 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			for (int index = 0; index < (int)toggles.size(); index++) {
 				if (!toggles[index].Lobby) continue;
 				canvas.Text(c2 + 32.0f, y + (lby_row - 30.0f) * 0.5f, toggles[index].Label, SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
+				Row_Tip(c2, y, cw, toggles[index].Note, lby_row);
 				Toggle(canvas, c2 + cw - 32.0f - 96.0f, y + (lby_row - 48.0f) * 0.5f, net.*(toggles[index].Value), OP_NET_TOGGLE, index, toggles[index].Available);
-				canvas.Fill(c2 + 32.0f, y + lby_row - 2.0f, cw - 64.0f, 2.0f, 0x15181C);
+				Row_Rule(canvas, c2 + 32.0f, y + lby_row - 2.0f, cw - 64.0f);
 				y += lby_row;
 			}
 			Row_Cycler(canvas, c2, y, cw, "Private messages from", CnCNet_Message_Rule(net.AllowMessages), OS_NET_MESSAGES, true, lby_row);
@@ -6084,9 +6968,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			int const dsc_rows = 2 + (bridge ? 2 : 0) + (hostile != nullptr ? 1 : 0);
 			float const dsc_row = (hostile != nullptr) ? 92.0f : 100.0f;
 			y = Group(canvas, c2, y + OPTIONS_NEXT_GROUP, cw, "DSC", "DISCORD", SHELL_BLUE, dsc_rows, dsc_row);
-			Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, "Shows what you are playing on your Discord profile, in every mode. Discord's overlay is switched on in Discord's own settings");
 			Row_Toggle(canvas, c2, y, cw, "Discord status", discord.Status && Discord_Available, OS_DISCORD_STATUS, nullptr, Discord_Available, dsc_row);
-			Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, "Lets Discord friends join your online or local network room from your profile. Needs Discord status");
 			Row_Toggle(canvas, c2, y, cw, "Discord invites", discord.Status && discord.Invites && Discord_Available, OS_DISCORD_INVITES, nullptr, discord.Status && Discord_Available, dsc_row);
 			if (bridge) {
 				DiscordSocialLogic::AuthStateType const & auth = DiscordSocial::Auth_State();
@@ -6098,11 +6980,11 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 					acct_label = "Connected: " + auth.Display_Or_User();
 				}
 				Fit_Line(canvas, c2 + 32.0f, y + (dsc_row - 30.0f) * 0.5f, cw - 540.0f, acct_label.c_str(), SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
-				Tip(c2 + 32.0f, y, cw - 520.0f, dsc_row, "Connect your Discord account to invite Discord friends in rooms, sync room chat, and use Discord matchmaking");
+				Row_Tip(c2, y, cw, "Lets you invite Discord friends to rooms, share the room's chat with Discord and find matches through it.", dsc_row);
 				char const * btn_text = busy ? "CONNECTING" ELLIPSIS : (auth.Connected ? "DISCONNECT" : "CONNECT DISCORD");
 				bool const btn_enabled = !busy && (auth.Connected || (discord.Status && Discord_Available));
 				Button(canvas, c2 + cw - 32.0f - 440.0f, y + (dsc_row - 64.0f) * 0.5f, 440.0f, 64.0f, btn_text, OP_DISCORD_AUTH, auth.Connected ? 0 : 1, !auth.Connected && !busy, btn_enabled);
-				canvas.Fill(c2 + 32.0f, y + dsc_row - 2.0f, cw - 64.0f, 2.0f, 0x15181C);
+				Row_Rule(canvas, c2 + 32.0f, y + dsc_row - 2.0f, cw - 64.0f);
 				y += dsc_row;
 
 				std::string const status_line = auth.Status_Line(true);
@@ -6112,8 +6994,10 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				Fit_Line(canvas, c2 + 32.0f, y + 46.0f, cw - 64.0f, status_line.c_str(), SHELL_FONT_BODY, 24.0f, status_color);
 				if (!auth.LastError.empty()) {
 					Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, auth.LastError.c_str());
+				} else {
+					Row_Tip(c2, y, cw, "Whether the game is connected to your Discord account right now.", dsc_row);
 				}
-				canvas.Fill(c2 + 32.0f, y + dsc_row - 2.0f, cw - 64.0f, 2.0f, 0x15181C);
+				Row_Rule(canvas, c2 + 32.0f, y + dsc_row - 2.0f, cw - 64.0f);
 				y += dsc_row;
 			}
 			if (hostile != nullptr) {
@@ -6125,8 +7009,8 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 					? "Legacy 16-bit color mode was automatically cleared -- restart Game.exe for 32-bit color"
 					: "Clear Properties -> Compatibility on Game.exe to enable Discord overlay";
 				Fit_Line(canvas, c2 + 52.0f, y + 48.0f, cw - 88.0f, fix_msg, SHELL_FONT_BODY, 22.0f, SHELL_SOFT);
-				Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, "Windows compatibility shims such as 16-bit color or Run as Administrator prevent Discord's overlay from attaching to Game.exe");
-				canvas.Fill(c2 + 32.0f, y + dsc_row - 2.0f, cw - 64.0f, 2.0f, 0x15181C);
+				Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, "A Windows compatibility setting on the game keeps Discord's overlay from showing in matches.");
+				Row_Rule(canvas, c2 + 32.0f, y + dsc_row - 2.0f, cw - 64.0f);
 				y += dsc_row;
 			}
 			break;
@@ -6149,13 +7033,15 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "LGT", "LIGHT AND SHADING", SHELL_AMBER, (int)std::size(light_rows), light_row);
 			for (int group : light_rows) look_row(cx, y, group, light_row);
 
-			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "DBG", "TOOLS", SHELL_WHITE, 4);
+			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "DBG", "TOOLS", SHELL_WHITE, 5);
 			Row_Toggle(canvas, cx, y, cw, "Frame stats overlay", DevOptions.FrameStats, OS_DEV_STATS);
 			Row_Toggle(canvas, cx, y, cw, "Log stuck infantry animations", DevOptions.InfantryAnimLog, OS_DEV_ANIMLOG, "Log");
 			Row_Toggle(canvas, cx, y, cw, "HTOL demo", DevOptions.HtolDemo, OS_DEV_HTOL);
+			Row_Toggle(canvas, cx, y, cw, "Soldiers jump off cliffs", DevOptions.CliffJump, OS_DEV_CLIFFJUMP);
 			Row(canvas, cx, y, cw, "Every scale to 100%");
+			Row_Tip(cx, y, cw, "Puts every slider on this page back to the normal look.");
 			Button(canvas, cx + cw - 32.0f - 360.0f, y + 18.0f, 360.0f, 64.0f, "RESET ALL", OP_SETTING, OS_DEV_RESET, false);
-			canvas.Fill(cx + 32.0f, y + 98.0f, cw - 64.0f, 2.0f, 0x15181C);
+			Row_Rule(canvas, cx + 32.0f, y + 98.0f, cw - 64.0f);
 			y += 100.0f;
 
 			y = Group(canvas, c2, SHELL_BODY_Y, cw, "FX", "EFFECTS", SHELL_BLUE, (int)std::size(effect_rows), 94.0f);
@@ -6164,6 +7050,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			float const ben_y = y + OPTIONS_NEXT_GROUP;
 			y = Group(canvas, c2, ben_y, cw, "BEN", "TEST & NET BENCHMARK", SHELL_GREEN, 2);
 			Row_Cycler(canvas, c2, y, cw, "Net profile", DevSuite::Profile_Label(DevOptions.NetBenchProfile), OS_DEV_BENCH_PROFILE);
+			Row_Tip(c2, y, cw, "Runs the game's own checks and the simulated network matches, then shows a report and saves it in the Debug folder.");
 			Row(canvas, c2, y, cw, DevBenchHasReport ? "Suite & net bench (ready)" : "In-process suite & net bench");
 			if (DevBenchHasReport) {
 				Button(canvas, c2 + cw - 32.0f - 260.0f - 16.0f - 260.0f, y + 18.0f, 260.0f, 64.0f, "VIEW REPORT", OP_DEV_BENCH_VIEW, 0, false);
@@ -6171,9 +7058,8 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			} else {
 				Button(canvas, c2 + cw - 32.0f - 360.0f, y + 18.0f, 360.0f, 64.0f, "RUN SUITE", OP_SETTING, OS_DEV_BENCH_RUN, true);
 			}
-			canvas.Fill(c2 + 32.0f, y + 98.0f, cw - 64.0f, 2.0f, 0x15181C);
+			Row_Rule(canvas, c2 + 32.0f, y + 98.0f, cw - 64.0f);
 			y += 100.0f;
-			Tip(c2, ben_y, cw, 294.0f, "Runs deterministic subsystem checks and lockstep UDP/ping simulation; writes Debug\\DEVBENCH_REPORT.TXT");
 			Render_Dev_Page_Button(canvas);
 			break;
 		}
@@ -6184,12 +7070,23 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 		canvas.Text(SHELL_MARGIN + SHELL_CONTENT_W, SHELL_FOOT_Y + 38.0f, Status.c_str(), SHELL_FONT_MONO, 26.0f, SHELL_RED, SHELL_ALIGN_RIGHT, 0.12f);
 	}
 
+	// A window over the page: only its own rows have tips, and they go under it.
+	if (PlaylistOpen || DevBenchOpen || Confirming || RepliesOpen) {
+		Clear_Tips();
+		Kept.clear();
+	}
+
+	if (RepliesOpen) {
+		Render_Replies(canvas);
+	}
+
 	if (PlaylistOpen) {
 		Darken_Page(canvas, 170);
 		float bw = 1860.0f;
 		float bh = 1120.0f;
 		float bx = (SHELL_DESIGN_WIDTH - bw) / 2.0f;
 		float by = (SHELL_DESIGN_HEIGHT - bh) / 2.0f;
+		Kept.push_back({bx, by, bw, bh});
 		Hit(0.0f, 0.0f, (float)SHELL_DESIGN_WIDTH, (float)SHELL_DESIGN_HEIGHT, -2, 0);
 		Modal_Backing(canvas, bx, by, bw, bh);
 		Panel(canvas, bx, by, bw, bh);
@@ -6211,8 +7108,11 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			bool active = (PlaylistFilter == f);
 			bool hover = Is_Hover(OP_PLAYLIST_FILTER, f);
 			unsigned accent = filter_colors[f];
-			canvas.Fill(fx, fy, fw, 52.0f, active ? accent : (hover ? SHELL_PANEL2 : SHELL_PANEL));
-			canvas.Frame(fx, fy, fw, 52.0f, 2.0f, active ? accent : (hover ? SHELL_SOFT : SHELL_RULE));
+			if (active) {
+				canvas.Fill(fx, fy, fw, 52.0f, accent);
+			} else if (hover) {
+				Shell_Quiet_Ground(canvas, fx, fy, fw, 52.0f, true);
+			}
 			if (!active) {
 				canvas.Fill(fx, fy + 48.0f, fw, 4.0f, accent);
 			}
@@ -6252,7 +7152,6 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 		canvas.Text(col_tag_x, heady, "TAG", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 		canvas.Text(col_time_x, heady, "TIME", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 		canvas.Text(toggle_x + 48.0f, heady, "PLAYLIST", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
-		canvas.Fill(row_left, heady + 28.0f, roww, 2.0f, SHELL_RULE);
 
 		float listy = heady + 36.0f;
 		float listh = bh - (listy - by) - 116.0f;
@@ -6293,14 +7192,15 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				canvas.Text(row_left + 18.0f, ry + 17.0f, section_titles[item.Category], SHELL_FONT_MONO, 24.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.12f);
 				snprintf(buffer, sizeof(buffer), "%d / %d ACTIVE", cat_active, cat_total);
 				canvas.Text(row_left + roww - 16.0f, ry + 19.0f, buffer, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.08f);
-				canvas.Fill(row_left, ry + rowh - 4.0f, roww, 2.0f, SHELL_RULE);
+				Shell_Row_Rule(canvas, row_left, ry + rowh - 4.0f, roww);
 				continue;
 			}
 
 			ThemeType theme = item.Theme;
 			bool on = Theme.Is_Enabled(theme);
 			bool is_playing = (theme == playing_row);
-			canvas.Fill(row_left, ry, roww, rowh - 4.0f, is_playing ? SHELL_PANEL2 : SHELL_PANEL);
+			if (is_playing || Is_Hover(OP_PLAYLIST_PLAY, theme)) Shell_Quiet_Ground(canvas, row_left, ry, roww, rowh - 4.0f);
+			Shell_Row_Rule(canvas, row_left, ry + rowh - 4.0f, roww);
 			if (is_playing) {
 				canvas.Fill(row_left, ry, 6.0f, rowh - 4.0f, SHELL_GREEN);
 			}
@@ -6342,7 +7242,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			canvas.Text(col_time_x, ry + 18.0f, buffer, SHELL_FONT_MONO, 22.0f, on ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.06f);
 
 			Hit(row_left, ry, (toggle_x - 104.0f) - row_left, rowh - 4.0f, OP_PLAYLIST_PLAY, theme, SHELL_HIT_BUTTON);
-			Tip(row_left, ry, (toggle_x - 104.0f) - row_left, rowh - 4.0f, "Click to preview the track");
+			Tip(row_left, ry, (toggle_x - 104.0f) - row_left, rowh - 4.0f, "Click to hear the track.");
 			Toggle(canvas, toggle_x, ry + 8.0f, on, OP_PLAYLIST_TOGGLE, theme, true);
 		}
 
@@ -6374,7 +7274,6 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 
 		float sy = by + 98.0f;
 		canvas.Fill(bx + 32.0f, sy, bw - 64.0f, 92.0f, SHELL_PANEL2);
-		canvas.Frame(bx + 32.0f, sy, bw - 64.0f, 92.0f, 2.0f, DevBenchReport.AllPassed ? SHELL_GREEN : SHELL_RED);
 		canvas.Fill(bx + 48.0f, sy + 18.0f, 140.0f, 56.0f, DevBenchReport.AllPassed ? SHELL_GREEN : SHELL_RED);
 		canvas.Text(bx + 118.0f, sy + 29.0f, DevBenchReport.AllPassed ? "PASS" : "FAIL", SHELL_FONT_DISPLAY, 30.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
 
@@ -6521,26 +7420,9 @@ static void Set_Dev_Look(int setting, float value)
 }
 
 
-static void Set_Shroud_Slider(int setting, float fraction, int wheel_steps, bool by_wheel)
+static void Set_Shroud_Feather(float width)
 {
-	switch (setting) {
-		case OS_SHROUD_FEATHER: {
-			int const steps = (int)std::lround((MapBounds::SHROUD_FEATHER_MAX - MapBounds::SHROUD_FEATHER_MIN) * 10.0f);
-			float v = by_wheel ? Options.ShroudFeatherWidth + wheel_steps * 0.1f : MapBounds::SHROUD_FEATHER_MIN + std::lround(fraction * steps) * 0.1f;
-			Options.ShroudFeatherWidth = std::clamp(v, MapBounds::SHROUD_FEATHER_MIN, MapBounds::SHROUD_FEATHER_MAX);
-			break;
-		}
-		case OS_SHROUD_BORDER: {
-			float v = by_wheel ? Options.ShroudBorderWidth + wheel_steps * 0.1f : std::lround(fraction * 50.0f) * 0.1f;
-			Options.ShroudBorderWidth = std::clamp(v, 0.0f, 5.0f);
-			break;
-		}
-		case OS_SHROUD_HAZE: {
-			float v = by_wheel ? Options.ShroudHaze + wheel_steps * 0.05f : std::lround(fraction * 40.0f) * 0.05f;
-			Options.ShroudHaze = std::clamp(v, 0.0f, 2.0f);
-			break;
-		}
-	}
+	Options.ShroudFeatherWidth = std::clamp(width, MapBounds::SHROUD_FEATHER_MIN, MapBounds::SHROUD_FEATHER_MAX);
 	ShroudFX_Configure(Options.ShroudFeatherWidth, Options.ShroudBorderWidth, Options.ShroudHaze);
 }
 
@@ -6585,15 +7467,10 @@ void OptionsScreenClass::Drag(int id, int arg, float fraction)
 			break;
 		}
 		case OS_SHROUD_FEATHER:
-		case OS_SHROUD_BORDER:
-		case OS_SHROUD_HAZE:
-			Set_Shroud_Slider(arg, fraction, 0, false);
+			Set_Shroud_Feather(MapBounds::SHROUD_FEATHER_MIN + std::lround(fraction * std::lround((MapBounds::SHROUD_FEATHER_MAX - MapBounds::SHROUD_FEATHER_MIN) * 10.0f)) * 0.1f);
 			break;
 		case OS_WORLD_SHARPEN:
 			DevOptions.WorldSharpen = WorldFilter::Clamp_Sharpen((int)std::lround(fraction * (100.0f / WorldFilter::SHARPEN_STEP)) * WorldFilter::SHARPEN_STEP);
-			break;
-		case OS_SUN_SHADING_STRENGTH:
-			Options.SunShadingStrength = std::clamp(static_cast<float>(std::lround(fraction * 40.0f)) * 0.05f, 0.0f, 2.0f);
 			break;
 		case OS_MUSIC:
 		case OS_SOUND:
@@ -6612,8 +7489,10 @@ void OptionsScreenClass::Drag(int id, int arg, float fraction)
 		case OS_FX_OTHER:
 		case OS_FX_INCOME:
 		case OS_CHATTER_LEVEL:
-		case OS_ANNOUNCER_DUCK_AMOUNT:
 			Set_Ambient(arg, fraction);
+			break;
+		case OS_ANNOUNCER_DUCK:
+			OptionChoice::Set_Duck(fraction, Options.IsAnnouncerDuck, Options.AnnouncerDuckAmount);
 			break;
 		case OS_ACCESS_TTS_RATE:
 			AccessOptions.ChatSpeechRate = std::clamp((int)std::lround(fraction * 20.0f) - 10, -10, 10);
@@ -6683,15 +7562,10 @@ void OptionsScreenClass::Wheel(int id, int arg, int steps)
 			break;
 		}
 		case OS_SHROUD_FEATHER:
-		case OS_SHROUD_BORDER:
-		case OS_SHROUD_HAZE:
-			Set_Shroud_Slider(arg, 0.0f, steps, true);
+			Set_Shroud_Feather(Options.ShroudFeatherWidth + steps * 0.1f);
 			break;
 		case OS_WORLD_SHARPEN:
 			DevOptions.WorldSharpen = WorldFilter::Clamp_Sharpen(DevOptions.WorldSharpen + steps * WorldFilter::SHARPEN_STEP);
-			break;
-		case OS_SUN_SHADING_STRENGTH:
-			Options.SunShadingStrength = std::clamp(Options.SunShadingStrength + steps * 0.05f, 0.0f, 2.0f);
 			break;
 		case OS_MUSIC:
 			Set_Level(arg, (int)std::lround(Options.ScoreVolume * 10.0f) + steps, false);
@@ -6714,8 +7588,10 @@ void OptionsScreenClass::Wheel(int id, int arg, int steps)
 		case OS_FX_OTHER:
 		case OS_FX_INCOME:
 		case OS_CHATTER_LEVEL:
-		case OS_ANNOUNCER_DUCK_AMOUNT:
 			Set_Ambient(arg, *Ambient_Setting(arg) + steps * 0.05f);
+			break;
+		case OS_ANNOUNCER_DUCK:
+			Change(arg, steps);
 			break;
 		case OS_ACCESS_TTS_RATE:
 			AccessOptions.ChatSpeechRate = std::clamp(AccessOptions.ChatSpeechRate + steps, -10, 10);
@@ -6734,20 +7610,16 @@ void OptionsScreenClass::Wheel(int id, int arg, int steps)
 		case OS_SCALEMODE:
 		case OS_WORLD_SCALER:
 		case OS_IDLE_ANIM:
-		case OS_CONTACT_SHADOWS:
 		case OS_COLLAPSE_STYLE:
 		case OS_IMPACT_SPARKS:
-		case OS_ATMOSPHERE:
-		case OS_SKY_CLOUDS:
 		case OS_CLICKSCHEME:
 		case OS_CAMERA_ZOOM_START:
 		case OS_RENDER_FPS:
 		case OS_HDR_OUTPUT:
 		case OS_HDR_PAPER_WHITE:
 		case OS_HDR_PEAK:
-		case OS_AUTOSAVE_MINUTES:
+		case OS_AUTOSAVE:
 		case OS_NET_RELAYMODE:
-		case OS_NET_PROTOCOL:
 		case OS_NET_MESSAGES:
 		case OS_ACCESS_CURSOR:
 		case OS_ACCESS_HUDCOLOUR:
@@ -6786,6 +7658,10 @@ void OptionsScreenClass::Change(int setting, int direction)
 
 		case OS_DEV_HTOL:
 			DevOptions.HtolDemo = !DevOptions.HtolDemo;
+			break;
+
+		case OS_DEV_CLIFFJUMP:
+			DevOptions.CliffJump = !DevOptions.CliffJump;
 			break;
 
 		case OS_DEV_RESET:
@@ -6833,24 +7709,9 @@ void OptionsScreenClass::Change(int setting, int direction)
 			break;
 
 		case OS_AUTOSAVE:
-			Options.AutoSave = !Options.AutoSave;
+			OptionChoice::Set_AutoSave(OptionChoice::Step(OptionChoice::AutoSave_Choice(Options.AutoSave, Options.AutoSaveMinutes), direction, OptionChoice::AUTOSAVE_COUNT),
+				Options.AutoSave, Options.AutoSaveMinutes);
 			Options.Apply_AutoSave();
-			break;
-
-		case OS_AUTOSAVE_MINUTES: {
-			// A few sensible intervals; one set by hand in the file counts as the nearest.
-			int const choices[] = {2, 5, 10, 15};
-			int at = 0;
-			for (int index = 0; index < 4; index++) {
-				if (std::abs(choices[index] - Options.AutoSaveMinutes) < std::abs(choices[at] - Options.AutoSaveMinutes)) at = index;
-			}
-			Options.AutoSaveMinutes = choices[(at + (direction < 0 ? -1 : 1) + 4) % 4];
-			Options.Apply_AutoSave();
-			break;
-		}
-
-		case OS_DAMAGEBARS:
-			Options.DamagedHealthBars = !Options.DamagedHealthBars;
 			break;
 
 		case OS_HDINDICATORS:
@@ -6937,18 +7798,6 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.BuildingNightLights = !Options.BuildingNightLights;	// Render-only; read each frame by tactical.cpp.
 			break;
 
-		case OS_HEADLIGHT_BEAMS:
-			Options.HeadlightBeams = !Options.HeadlightBeams;	// Render-only; read each frame by tactical.cpp.
-			break;
-
-		case OS_LAMP_COLOR:
-			Options.LampPostColor = (Options.LampPostColor + (direction < 0 ? LampPost::OPTION_COUNT - 1 : 1)) % LampPost::OPTION_COUNT;	// Render-only; read each frame by tactical.cpp.
-			break;
-
-		case OS_SINKING_TURRETS:
-			Options.SinkingLaserTurrets = !Options.SinkingLaserTurrets;	// Render-only; read each frame by turretsink.cpp.
-			break;
-
 		case OS_DISCORD_STATUS:
 		case OS_DISCORD_INVITES: {
 			DiscordSettingsType const & discord = Discord_Settings();
@@ -6963,14 +7812,6 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.SmoothStructureAnims = !Options.SmoothStructureAnims;	// Render-only; read each frame by anim.cpp.
 			break;
 
-		case OS_SUN_SHADING:
-			Options.SunShading = !Options.SunShading;	// Render-only; read each frame by tactical.cpp.
-			break;
-
-		case OS_SUN_SHADING_STRENGTH:
-			Options.SunShadingStrength = std::clamp(Options.SunShadingStrength + (direction < 0 ? -0.05f : 0.05f), 0.0f, 2.0f);
-			break;
-
 		case OS_WORLD_SCALER:
 			DevOptions.WorldScaler = WorldFilter::Next(DevOptions.WorldScaler, direction);	// Read at each present (video.cpp Zoom_Send).
 			break;
@@ -6981,22 +7822,6 @@ void OptionsScreenClass::Change(int setting, int direction)
 
 		case OS_LOW_POWER_INTERFERENCE:
 			Options.LowPowerInterference = !Options.LowPowerInterference;
-			break;
-
-		case OS_ISO_SORT:
-			Options.IsoSort = !Options.IsoSort;
-			break;
-
-		case OS_ATMOS_HAZE:
-		case OS_ATMOS_MIST:
-		case OS_ATMOS_SAND:
-		case OS_ATMOS_RELIEF:
-		case OS_ATMOS_PATCHES:
-		case OS_ATMOS_GLOW:
-		case OS_ATMOS_DEW:
-		case OS_ATMOS_DUST:
-			// Render-only (atmosfeatures.h); read each frame by ion.cpp.
-			Options.AtmosFeatures ^= AtmosFeatures::Bit(static_cast<AtmosFeatures::Option>(setting - OS_ATMOS_HAZE));
 			break;
 
 		case OS_RENDER_FPS: {
@@ -7071,20 +7896,8 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.VoxelSupersample = !Options.VoxelSupersample;	// Render-only; read each frame by gpuvoxel.cpp.
 			break;
 
-		case OS_ATMOSPHERE:
-			Options.AtmosphereMode = ((std::clamp(Options.AtmosphereMode, 0, 3) + direction) % 4 + 4) % 4;	// Render-only (atmosphere.h).
-			break;
-
-		case OS_SKY_CLOUDS:
-			Options.SkyClouds = ((std::clamp(Options.SkyClouds, 0, 2) + direction) % 3 + 3) % 3;	// Render-only (skyclouds.h).
-			break;
-
 		case OS_IDLE_ANIM:
 			Options.VehicleIdleAnimations = ((std::clamp(Options.VehicleIdleAnimations, 0, 2) + direction) % 3 + 3) % 3;	// Render-only (idleanim.h).
-			break;
-
-		case OS_CONTACT_SHADOWS:
-			Options.ContactShadows = ((std::clamp(Options.ContactShadows, 0, 2) + direction) % 3 + 3) % 3;	// Render-only (gputerrain.cpp).
 			break;
 
 		case OS_IMPACT_SPARKS:
@@ -7093,14 +7906,6 @@ void OptionsScreenClass::Change(int setting, int direction)
 
 		case OS_STRETCH:
 			Options.StretchMovies = !Options.StretchMovies;
-			break;
-
-		case OS_SHUFFLE:
-			Options.Set_Shuffle(!Options.IsScoreShuffle);
-			break;
-
-		case OS_REPEAT:
-			Options.Set_Repeat_Mode(((Options.ScoreRepeatMode + (direction < 0 ? -1 : 1)) % THEME_REPEAT_COUNT + THEME_REPEAT_COUNT) % THEME_REPEAT_COUNT);
 			break;
 
 		case OS_FADE:
@@ -7117,7 +7922,8 @@ void OptionsScreenClass::Change(int setting, int direction)
 			break;
 
 		case OS_ANNOUNCER_DUCK:
-			Options.IsAnnouncerDuck = !Options.IsAnnouncerDuck;
+			OptionChoice::Set_Duck(OptionChoice::Duck_Level(Options.IsAnnouncerDuck, Options.AnnouncerDuckAmount) + direction * 0.05f,
+				Options.IsAnnouncerDuck, Options.AnnouncerDuckAmount);
 			break;
 
 		case OS_UNIT_VOICES:
@@ -7191,7 +7997,8 @@ void OptionsScreenClass::Change(int setting, int direction)
 			break;
 
 		case OS_ACCESS_HEALTHBARS:
-			AccessOptions.HealthBars = (AccessOptions.HealthBars + (direction < 0 ? 2 : 1)) % 3;
+			OptionChoice::Set_Bars(OptionChoice::Step(OptionChoice::Bars_Choice(AccessOptions.HealthBars, Options.DamagedHealthBars), direction, OptionChoice::BARS_COUNT),
+				AccessOptions.HealthBars, Options.DamagedHealthBars);
 			break;
 
 		case OS_ACCESS_GRIDKEYS:
@@ -7316,9 +8123,7 @@ void OptionsScreenClass::Change(int setting, int direction)
 		case OS_NET_JOINQUIT:
 		case OS_NET_HOSTSOUND:
 		case OS_NET_ONLYVERSION:
-		case OS_NET_PINGUNOFFICIAL:
 		case OS_NET_RELAYMODE:
-		case OS_NET_PROTOCOL:
 		case OS_NET_MESSAGES: {
 			CnCNetSettingsType & net = CnCNet_Settings();
 			switch (setting) {
@@ -7326,9 +8131,7 @@ void OptionsScreenClass::Change(int setting, int direction)
 				case OS_NET_JOINQUIT: net.JoinQuitMessages = !net.JoinQuitMessages; break;
 				case OS_NET_HOSTSOUND: net.HostedSound = !net.HostedSound; break;
 				case OS_NET_ONLYVERSION: net.OnlyThisVersion = !net.OnlyThisVersion; break;
-				case OS_NET_PINGUNOFFICIAL: net.PingUnofficial = !net.PingUnofficial; break;
 				case OS_NET_RELAYMODE: net.RelayMode = net.RelayMode != 0 ? 0 : 1; break;
-				case OS_NET_PROTOCOL: net.RelayVersion = net.RelayVersion == 2 ? 3 : 2; break;
 				case OS_NET_MESSAGES: net.AllowMessages = (net.AllowMessages + (direction < 0 ? CNCNET_MESSAGE_RULES - 1 : 1)) % CNCNET_MESSAGE_RULES; break;
 			}
 			CnCNet_Save_Settings();
@@ -7460,7 +8263,7 @@ int OptionsScreenClass::Click(int id, int arg, int direction)
 		case OP_EDIT:
 			if (EditField != arg) {
 				EditField = arg;
-				EditText = arg == 1 ? std::string(Session.Handle) : std::to_string(arg == 2 ? CnCNet_Settings().LanLobbyPort : CnCNet_Settings().LanGamePort);
+				EditText = arg >= EDIT_REPLY ? std::string(QuickReplies.Reply[arg - EDIT_REPLY].Words) : arg == 1 ? std::string(Session.Handle) : std::to_string(arg == 2 ? CnCNet_Settings().LanLobbyPort : CnCNet_Settings().LanGamePort);
 			}
 			break;
 
@@ -7507,6 +8310,24 @@ int OptionsScreenClass::Click(int id, int arg, int direction)
 			if (!InGame) Enter_Play_Display_Mode();
 			OwnerDraw::Capture_Mouse();
 			Keyboard->Clear();
+			break;
+
+		case OP_REPLIES_OPEN:
+			RepliesOpen = true;
+			break;
+
+		case OP_REPLIES_CLOSE:
+			RepliesOpen = false;
+			break;
+
+		case OP_REPLIES_ICON:
+			QuickReplies.Next_Icon(arg, direction);
+			Options.Save_Settings();
+			break;
+
+		case OP_REPLIES_RESET:
+			QuickReplies.Reset();
+			Options.Save_Settings();
 			break;
 
 		case OP_PLAYLIST_OPEN:
@@ -7686,11 +8507,30 @@ int OptionsScreenClass::Key(int code, int key)
 			case VK_BACK:
 				if (!EditText.empty()) EditText.pop_back();
 				return(-1);
+			case VK_TAB:
+				if (EditField >= EDIT_REPLY) {
+					int const next = (EditField - EDIT_REPLY + 1) % QUICK_REPLY_COUNT;
+					Commit_Edit();
+					EditField = EDIT_REPLY + next;
+					EditText = QuickReplies.Reply[next].Words;
+				}
+				return(-1);
 		}
 		char ch = Keyboard->To_ASCII((KeyNumType)key);
+		if (EditField >= EDIT_REPLY) {
+			if (Quick_Reply_Char(ch) && (int)EditText.size() < QUICK_REPLY_WORDS) EditText.push_back(ch);
+			return(-1);
+		}
 		bool allowed = EditField == 1 ? (isalnum((unsigned char)ch) || (ch != 0 && strchr("[]\\`_^{|}-", ch) != nullptr)) : isdigit((unsigned char)ch) != 0;
 		size_t limit = EditField == 1 ? 16 : 5;
 		if (allowed && EditText.size() < limit) EditText.push_back(ch);
+		return(-1);
+	}
+
+	if (RepliesOpen) {
+		if (code == VK_ESCAPE || code == VK_RETURN) {
+			RepliesOpen = false;
+		}
 		return(-1);
 	}
 
@@ -7823,6 +8663,11 @@ void Shell_Prefetch_Display_Modes(void)
 			}
 			delete [] modes;
 		}
+		DEVMODE desktop = {};
+		desktop.dmSize = sizeof(desktop);
+		if (EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &desktop)) {
+			ScaledModes::Add(list, (int)desktop.dmPelsWidth, (int)desktop.dmPelsHeight);
+		}
 		return(list);
 	}).share();
 }
@@ -7856,6 +8701,17 @@ bool Shell_Options_Setup(void)
 	Options.Save_Settings();
 	Enter_Menu_Display_Mode();
 	return(true);
+}
+
+
+void Shell_Options_Holo_Shoot(char const * folder)
+{
+	{
+		OptionsScreenClass screen(false);
+		screen.Holo_Shoot_Sections(folder);
+		screen.Commit();
+	}
+	Options.Save_Settings();
 }
 
 
@@ -7896,6 +8752,61 @@ void Shell_Pages_Round6_Shoot(char const * folder, char const * scheme)
 }
 
 
+// Test only (HoloShot, HoloShotSet=s3001w/s3001l): Options as opened over the match, and its Video page.
+void OptionsScreenClass::Match_Shoot(void)
+{
+	bool const focus = GameInFocus;
+	GameInFocus = true;
+	Begin();
+	for (int section : {Section, (int)OPS_VIDEO}) {
+		Section = section;
+		Dirty = true;
+		Step();
+		char name[64];
+		snprintf(name, sizeof(name), "match_options_%s", OptionPageNames[section]);
+		Holo_Shot_Page_Still(*this, Holo_Page(), name);
+	}
+	End();
+	GameInFocus = focus;
+}
+
+
+void Shell_Options_Match_Shoot(void)
+{
+	OptionsScreenClass screen(true);
+	screen.Match_Shoot();
+}
+
+
+// Test only (HoloShot, HoloShotSet=unbox): Options, the map tabs and the CnCNet pages (GDI only), and Skirmish. The second
+// scheme's Skirmish opens as after a restart: the generated map is gone from the session's list.
+void Shell_Pages_Open_Shoot(char const * folder, char const * scheme, bool options)
+{
+	if (options) {
+		OptionsScreenClass screen(false);
+		screen.Holo_Shoot_Open(folder);
+	}
+	if (!options) {
+		Session.Read_Scenario_Descriptions();
+	}
+	{
+		SkirmishScreenClass screen;
+		screen.Holo_Shoot_Open(folder, scheme);
+	}
+	if (options) {
+		{
+			SkirmishScreenClass screen;
+			screen.Holo_Shoot_Tabs(folder, scheme);
+		}
+		Shell_CnCNet_Holo_Shoot(folder, scheme);
+	}
+	if (MultiplayerMapPreview != NULL) {
+		delete MultiplayerMapPreview;
+		MultiplayerMapPreview = NULL;
+	}
+}
+
+
 // Test only (HoloShot, HoloShotSet=p1): the holotable turned off on the Options page (the last of the set: the
 // holotable is released).
 void Shell_Pages_Holo_Off_Shoot(char const * folder)
@@ -7912,7 +8823,6 @@ void Shell_Pages_Holo_Off_Shoot(char const * folder)
 void Shell_Options_Shoot(char const * folder)
 {
 	OptionsScreenClass screen(false);
-	screen.Shoot_Video(folder);
 	screen.Shoot_Dev(folder);
 }
 

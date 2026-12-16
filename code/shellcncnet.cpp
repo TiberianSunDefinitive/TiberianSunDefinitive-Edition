@@ -937,13 +937,14 @@ enum RoomCheckType {
 	RC_FIRESTORM,
 	RC_BUILDQUEUES,
 	RC_FRIENDLYFIRE,
+	RC_SHAREDCREDITS,
 
 	RC_COUNT
 };
 
 char const * const RoomCheckName[RC_COUNT] = {
 	"Bases", "Crates", "Short game", "Fog of war", "Destroyable bridges", "MCV redeploy",
-	"Multi-engineer", "Alliances", "Harvester truce", "Build off ally", "Firestorm", "Multiple build queues", "Friendly fire"
+	"Multi-engineer", "Alliances", "Harvester truce", "Build off ally", "Firestorm", "Multiple build queues", "Friendly fire", "Shared credits"
 };
 
 enum RoomDropType {
@@ -1074,11 +1075,13 @@ class CnCNetClientClass
 		DWORD OnlineSince;
 		std::string Toast;		// A private message or invitation to show for a moment.
 		DWORD ToastAt = 0;
+		void Raise_Toast(std::string const & text) { Toast = text; ToastAt = GetTickCount(); }
 		void Keep_Alive(bool on) {Link->KeepAlive = on;}
 		void Sync_Other_Games(void);
 		void Set_Tunnel(TunnelType const & tunnel);
 		bool Pick_Tunnel(void);
 		std::vector<TunnelType> Tunnel_List(void);
+		void Shot_Tunnels(std::vector<TunnelType> const & tunnels) {TunnelJob->Tunnels = tunnels;}	// test only: HoloShotSet=p2a
 		bool Tunnels_Ready(void) const {return(TunnelJob->Done);}
 		void Refresh_Tunnels(void);
 		std::map<std::string, CnCNetGameType> Games;
@@ -2172,8 +2175,7 @@ void CnCNetClientClass::Handle(std::string const & raw)
 				std::string name = parts.size() >= 2 && !parts[1].empty() ? parts[1] : std::string("a game");
 				Add_Log(SHELL_AMBER, from + " invited you to " + name + ". It is in the game list.");
 				if (!Settings.NoMessagePopups) {
-					Toast = from + " invited you to " + name;
-					ToastAt = GetTickCount();
+					Raise_Toast(from + " invited you to " + name);
 				}
 			} else if (inroom) {
 				Handle_Room_Command(from, body);
@@ -2197,8 +2199,7 @@ void CnCNetClientClass::Handle(std::string const & raw)
 			Add_Log(SHELL_AMBER, "[from " + from + "] " + text);
 			if (Room == ROOM_IN || Room == ROOM_STARTING) Room_Log(SHELL_AMBER, "[from " + from + "] " + text);
 			if (!Settings.NoMessagePopups) {
-				Toast = from + ": " + text;
-				ToastAt = GetTickCount();
+				Raise_Toast(from + ": " + text);
 				Sound_Effect(VocClass::From_Name("Notify"), 0.5f);
 			}
 		} else if (command == "PRIVMSG" && Chat_Lobby_Index(target) >= 0) {
@@ -2861,6 +2862,7 @@ bool CnCNetClientClass::Check_Forced(int check, bool & value) const
 		case RC_TRUCE: rule = MODERULE_TRUCE; break;
 		case RC_BUILDQUEUES: rule = MODERULE_BUILDQUEUES; break;
 		case RC_FRIENDLYFIRE: rule = MODERULE_FRIENDLYFIRE; break;
+		case RC_SHAREDCREDITS: rule = MODERULE_SHAREDCREDITS; break;
 	}
 	return(rule >= 0 && GameModes::Is_Forced(Mode, rule, value));
 }
@@ -3114,6 +3116,7 @@ bool CnCNetClientClass::Write_Spawn(std::string & fault)
 	fprintf(file, "Firestorm=%s\n", yes(Checks[RC_FIRESTORM]));
 	fprintf(file, "MultipleQueues=%s\n", yes(Checks[RC_BUILDQUEUES]));
 	fprintf(file, "FriendlyFire=%s\n", yes(Checks[RC_FRIENDLYFIRE]));
+	fprintf(file, "SharedCredits=%s\n", yes(Checks[RC_SHAREDCREDITS]));
 	fprintf(file, "Credits=%d\n", CreditSteps[std::clamp(Drops[RD_CREDITS], 0, CreditStepCount - 1)]);
 	fprintf(file, "UnitCount=%d\n", Drops[RD_UNITS]);
 	fprintf(file, "TechLevel=%d\n", Drops[RD_TECH]);
@@ -3266,7 +3269,6 @@ enum CnCNetHitType {
 	CH_RELAY_REFRESH,
 	CH_RELAY_SCROLL,
 	CH_ROOM_RELAY,
-	CH_SET_PROTOCOL,
 	CH_SET_MESSAGES,
 	CH_SET_GAME,
 	CH_USER,
@@ -3918,9 +3920,7 @@ void CnCNetScreenClass::Render_Discord_Requests(ShellCanvasClass & canvas)
 	float ty = 230.0f;
 	// On the holotable the page's scrolling lines are put on the page first, so this box covers them.
 	if (Holo_Drawing(canvas)) PageMarquees.Flush(canvas);
-	Shell_Modal_Backing(canvas, tx, ty, tw, 130.0f);
-	canvas.Fill(tx, ty, tw, 130.0f, SHELL_PANEL2);
-	canvas.Frame(tx, ty, tw, 130.0f, 2.0f, SHELL_AMBER);
+	Shell_Popup_Ground(canvas, tx, ty, tw, 130.0f);
 	canvas.Fill(tx, ty, 12.0f, 130.0f, SHELL_AMBER);
 	Fit_Line(canvas, tx + 50.0f, ty + 46.0f, tw - 760.0f, (name + " WANTS TO JOIN FROM DISCORD").c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
 	Button(canvas, tx + tw - 700.0f, ty + 15.0f, 320.0f, 100.0f, "REFUSE", CH_DISCORD_REFUSE, 0, false);
@@ -4022,9 +4022,46 @@ void CnCNetScreenClass::Holo_Shoot(char const * folder, char const * scheme)
 		CnCNetScreenClass & self = static_cast<CnCNetScreenClass &>(screen);
 		// A game chosen (the focus mark) with its facts in the right-hand panel, and a filter turned on.
 		self.Selected = "Host2";
+		self.Chat = "Anyone for a second round";
 		self.Shot_Hover(CH_GAME_FILTER, 0);
+		self.Client->Raise_Toast("Moderator: the next cup starts on Saturday");
 	}, nullptr, "selected");
+	Client->ToastAt = 0;
 	if (Lan) return;
+	// The windows over the lobby, with a field being typed in.
+	TunnelType relay;
+	relay.Address = "192.0.2.1";
+	std::vector<TunnelType> relays;
+	for (int index = 0; index < 5; index++) {
+		relay.Port = 50000 + index;
+		relay.Name = "Relay " + std::to_string(index + 1);
+		relay.Country = "Testland";
+		relay.Official = index == 0;
+		relay.Clients = 12 * index;
+		relay.MaxClients = 200;
+		relay.Ping = 30 + index * 45;
+		relay.Version = index % 2 == 0 ? 3 : 2;
+		relays.push_back(relay);
+	}
+	client.Shot_Tunnels(relays);
+	client.Steps = {"Connecting to CnCNet" SHELL_ELLIPSIS, "Signed in as Commander1.", "Joined the Tiberian Sun lobby. Connected."};
+	Holo_Shot_Page(folder, "cncnet", scheme, [](ShellScreenClass & screen, void *) {
+		static_cast<CnCNetScreenClass &>(screen).Overlay = OVERLAY_CONNECTION;
+	}, nullptr, "connection");
+	Holo_Shot_Page(folder, "cncnet", scheme, [](ShellScreenClass & screen, void *) {
+		static_cast<CnCNetScreenClass &>(screen).Overlay = OVERLAY_RELAY;
+	}, nullptr, "relays");
+	Holo_Shot_Page(folder, "cncnet", scheme, [](ShellScreenClass & screen, void *) {
+		CnCNetScreenClass & self = static_cast<CnCNetScreenClass &>(screen);
+		self.Overlay = OVERLAY_CREATE;
+		self.Field = FIELD_ROOM_NAME;
+		self.CreateName = "Commander1's game";
+	}, nullptr, "create");
+	Field = FIELD_CHAT;
+	Holo_Shot_Page(folder, "cncnet", scheme, [](ShellScreenClass & screen, void *) {
+		static_cast<CnCNetScreenClass &>(screen).Overlay = OVERLAY_SETTINGS;
+	}, nullptr, "settings");
+	Overlay = OVERLAY_NONE;
 
 	// A room this player hosts, with the first seat's colour list open.
 	client.RoomHost = "Commander1";
@@ -4097,9 +4134,7 @@ void CnCNetScreenClass::Render(ShellCanvasClass & canvas)
 		float ty = 110.0f;
 		// On the holotable the page's scrolling lines are put on the page first, so this box covers them.
 		if (Holo_Drawing(canvas)) PageMarquees.Flush(canvas);
-		Shell_Modal_Backing(canvas, tx, ty, tw, 100.0f);
-		canvas.Fill(tx, ty, tw, 100.0f, SHELL_PANEL2);
-		canvas.Frame(tx, ty, tw, 100.0f, 2.0f, SHELL_AMBER);
+		Shell_Popup_Ground(canvas, tx, ty, tw, 100.0f);
 		canvas.Fill(tx, ty, 12.0f, 100.0f, SHELL_AMBER);
 		Icon(canvas, SHELL_ICON_PERSON, tx + 60.0f, ty + 50.0f, 18.0f, SHELL_AMBER);
 		Marquee(canvas, tx + 100.0f, ty + 32.0f, tw - 140.0f, Client->Toast.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
@@ -4129,8 +4164,7 @@ void CnCNetScreenClass::Render_Chat(ShellCanvasClass & canvas, float x, float y,
 	}
 	bool online = Client->State == CNC_ONLINE;
 	bool active = online && Field == FIELD_CHAT && Overlay == OVERLAY_NONE;
-	canvas.Fill(x + 24.0f, inputy, w - 48.0f, inputh, SHELL_PANEL2);
-	canvas.Frame(x + 24.0f, inputy, w - 48.0f, inputh, 2.0f, active ? SHELL_GREEN : SHELL_RULE);
+	Shell_Entry_Ground(canvas, x + 24.0f, inputy, w - 48.0f, inputh, active, Is_Hover(CH_CHAT, 0));
 	if (Chat.empty()) {
 		canvas.Text(x + 52.0f, inputy + 24.0f, online ? "TYPE TO CHAT " SHELL_DOT " ENTER SENDS" : "CHAT OPENS ONCE CONNECTED", SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
 	}
@@ -4228,6 +4262,7 @@ void CnCNetScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 		} else if (hover) {
 			canvas.Fill(gx + 12.0f, y, gw - 24.0f, rowh - 8.0f, SHELL_PANEL2);
 		}
+		if (row + 1 < GameRows && GameScroll + row + 1 < (int)games.size()) Shell_Row_Rule(canvas, gx + 40.0f, y + rowh - 5.0f, gw - 80.0f);
 		unsigned ink = selected ? mark.Ink : (ours ? SHELL_WHITE : SHELL_MUTED);
 		unsigned sub = selected ? mark.InkSoft : SHELL_MUTED;
 
@@ -4404,8 +4439,7 @@ void CnCNetScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 	{
 		float nw = 620.0f;
 		bool hover = Is_Hover(CH_NAME, 0);
-		canvas.Fill(bx, SHELL_FOOT_Y, nw, SHELL_FOOT_H, hover ? SHELL_PANEL2 : SHELL_PANEL);
-		canvas.Frame(bx, SHELL_FOOT_Y, nw, SHELL_FOOT_H, 2.0f, hover ? SHELL_SOFT : SHELL_RULE);
+		Shell_Quiet_Ground(canvas, bx, SHELL_FOOT_Y, nw, SHELL_FOOT_H, hover);
 		canvas.Text(bx + 28.0f, SHELL_FOOT_Y + 18.0f, "YOUR NAME", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 		Marquee(canvas, bx + 28.0f, SHELL_FOOT_Y + 50.0f, nw - 110.0f, client.Nick.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE);
 		Icon(canvas, SHELL_ICON_EDIT, bx + nw - 46.0f, SHELL_FOOT_Y + SHELL_FOOT_H / 2.0f, 16.0f, hover ? SHELL_WHITE : SHELL_MUTED);
@@ -4659,7 +4693,7 @@ void CnCNetScreenClass::Game_Columns(float x, float w, float * colx, float * col
 
 
 /*
-**	A small labelled box that is either on or off. It moves x on past itself, ready for the
+**	A small labelled chip that is either on or off. It moves x on past itself, ready for the
 **	next one.
 */
 bool CnCNetScreenClass::Filter_Chip(ShellCanvasClass & canvas, float & x, float y, float h, char const * label, bool on, int id, int arg)
@@ -4667,14 +4701,7 @@ bool CnCNetScreenClass::Filter_Chip(ShellCanvasClass & canvas, float & x, float 
 	float cw = canvas.Measure(label, SHELL_FONT_MONO, 20.0f, 0.12f) + 48.0f;
 	bool hover = Is_Hover(id, arg);
 	// A filter that is on wears the focus mark (queue/w2/holopages-2520.md item 9).
-	ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
-	if (on) {
-		mark = Shell_Focus(canvas, x, y, cw, h);
-	} else {
-		canvas.Fill(x, y, cw, h, hover ? SHELL_PANEL2 : SHELL_BLACK);
-	}
-	if (!on) mark.Border = hover ? (Holo_Drawing(canvas) ? SHELL_SOFT : SHELL_WHITE) : SHELL_RULE;
-	Shell_Focus_Frame(canvas, x, y, cw, h, 2.0f, mark);
+	ShellFocusInkType const mark = Shell_Open_Tab(canvas, x, y, cw, h, on, hover);
 	canvas.Text(x + cw / 2.0f, y + h / 2.0f - 12.0f, label, SHELL_FONT_MONO, 20.0f, on ? mark.Ink : (hover ? SHELL_WHITE : SHELL_SOFT), SHELL_ALIGN_CENTER, 0.12f);
 	Hit(x, y, cw, h, id, arg);
 	x += cw + 10.0f;
@@ -4697,8 +4724,7 @@ float CnCNetScreenClass::Render_Game_Filters(ShellCanvasClass & canvas, float x,
 	float sh = 60.0f;
 	bool active = Field == FIELD_SEARCH && Overlay == OVERLAY_NONE;
 	bool over = Is_Hover(CH_GAME_SEARCH, 0);
-	canvas.Fill(sx, y, sw, sh, SHELL_PANEL2);
-	canvas.Frame(sx, y, sw, sh, 2.0f, active ? SHELL_GREEN : (over ? SHELL_SOFT : SHELL_RULE));
+	Shell_Entry_Ground(canvas, sx, y, sw, sh, active, over);
 	if (Search.empty()) {
 		canvas.Text(sx + 24.0f, y + 20.0f, active ? "NAME, HOST OR MAP" : "SEARCH GAMES", SHELL_FONT_MONO, 20.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
 	}
@@ -4760,7 +4786,6 @@ float CnCNetScreenClass::Render_Game_Filters(ShellCanvasClass & canvas, float x,
 
 	// The column headings: a click sorts by the column, another turns the order round, and a
 	// third goes back to joinable games first.
-	canvas.Fill(x + 12.0f, y, w - 24.0f, 2.0f, SHELL_RULE);
 	float headh = 48.0f;
 	float colx[GSORT_COUNT];
 	float colw[GSORT_COUNT];
@@ -4785,7 +4810,7 @@ float CnCNetScreenClass::Render_Game_Filters(ShellCanvasClass & canvas, float x,
 		Hit(colx[column] - 12.0f, y + 2.0f, colw[column] + 24.0f, headh, CH_GAME_SORT, column);
 	}
 	y += headh + 2.0f;
-	canvas.Fill(x + 12.0f, y, w - 24.0f, 2.0f, SHELL_RULE);
+	Shell_Row_Rule(canvas, x + 40.0f, y, w - 80.0f);
 	return(y + 10.0f);
 }
 
@@ -4852,7 +4877,6 @@ void CnCNetScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float
 		float dx = ax + (aw - dw) / 2.0f;
 		float dy = ay + (ah - dh) / 2.0f;
 		canvas.Draw_Pixels(PreviewPixels.data(), PreviewWidth, PreviewHeight, dx, dy, dw, dh);
-		canvas.Frame(dx, dy, dw, dh, 2.0f, SHELL_RULE2);
 
 		// The start positions, each in the colour of the player who has claimed it. A click
 		// claims a free one for this player, or gives back the one they hold.
@@ -4870,14 +4894,20 @@ void CnCNetScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float
 			bool mine = holder >= 0 && holder == me;
 			bool pickable = open && me >= 0 && (holder < 0 || mine);
 			bool hover = pickable && Is_Hover(CH_START_PICK, index);
-			float r = 22.0f;
+			float const r = 22.0f;
+			float const patch = r + 3.0f;
 			char label[8];
 			snprintf(label, sizeof(label), "%d", index + 1);
 			if (holder >= 0) {
 				RoomPlayerType const & player = client.Players[holder];
 				unsigned color = player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, PlayerColors::COUNT - 1)]) : SHELL_WHITE;
-				canvas.Fill(wx - r, wy - r, r * 2.0f, r * 2.0f, color);
-				canvas.Frame(wx - r - 3.0f, wy - r - 3.0f, r * 2.0f + 6.0f, r * 2.0f + 6.0f, 3.0f, mine ? SHELL_WHITE : SHELL_BLACK);
+				// The colour on a larger patch, so it keeps an edge on any ground: white under this player's own, else dark.
+				if (mine) {
+					canvas.Fill(wx - patch, wy - patch, patch * 2.0f, patch * 2.0f, SHELL_WHITE);
+				} else {
+					Shell_Popup_Ground(canvas, wx - patch, wy - patch, patch * 2.0f, patch * 2.0f);
+				}
+				canvas.Fill(wx - r + 1.0f, wy - r + 1.0f, r * 2.0f - 2.0f, r * 2.0f - 2.0f, color);
 				canvas.Text(wx, wy - 15.0f, label, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_CENTER);
 				std::string name = player.AI ? std::string("AI") : player.Name;
 				// On the holotable the name is never cut: it shrinks, then scrolls in its label (Fit_Line).
@@ -4886,15 +4916,19 @@ void CnCNetScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float
 				float tw = std::min(canvas.Measure(name.c_str(), SHELL_FONT_MONO, 18.0f, 0.08f), 220.0f) + 20.0f;
 				float tx = std::clamp(wx - tw / 2.0f, dx, dx + dw - tw);
 				float ty = wy + r + 8.0f > dy + dh - 34.0f ? wy - r - 42.0f : wy + r + 8.0f;
-				canvas.Fill(tx, ty, tw, 32.0f, SHELL_BLACK, 210);
+				Shell_Popup_Ground(canvas, tx, ty, tw, 32.0f);
+				unsigned const nameink = Shell_Popup_Ink(canvas, color);
 				if (holo) {
-					Fit_Line(canvas, tx + 10.0f, ty + 6.0f, tw - 20.0f, name.c_str(), SHELL_FONT_MONO, 18.0f, color, SHELL_ALIGN_LEFT, 0.08f);
+					Fit_Line(canvas, tx + 10.0f, ty + 6.0f, tw - 20.0f, name.c_str(), SHELL_FONT_MONO, 18.0f, nameink, SHELL_ALIGN_LEFT, 0.08f);
 				} else {
-					canvas.Text(tx + 10.0f, ty + 6.0f, name.c_str(), SHELL_FONT_MONO, 18.0f, color, SHELL_ALIGN_LEFT, 0.08f);
+					canvas.Text(tx + 10.0f, ty + 6.0f, name.c_str(), SHELL_FONT_MONO, 18.0f, nameink, SHELL_ALIGN_LEFT, 0.08f);
 				}
 			} else {
-				canvas.Fill(wx - r, wy - r, r * 2.0f, r * 2.0f, hover ? SHELL_WHITE : SHELL_BLACK, hover ? 255 : 200);
-				canvas.Frame(wx - r, wy - r, r * 2.0f, r * 2.0f, 3.0f, SHELL_WHITE);
+				if (hover) {
+					canvas.Fill(wx - patch, wy - patch, patch * 2.0f, patch * 2.0f, SHELL_WHITE);
+				} else {
+					Shell_Popup_Ground(canvas, wx - patch, wy - patch, patch * 2.0f, patch * 2.0f);
+				}
 				canvas.Text(wx, wy - 15.0f, label, SHELL_FONT_MONO, 22.0f, hover ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_CENTER);
 			}
 			if (pickable) {
@@ -4904,7 +4938,6 @@ void CnCNetScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float
 	} else {
 		canvas.Text(ax + aw / 2.0f, ay + ah / 2.0f - 20.0f, missing ? "YOU DO NOT HAVE THIS MAP" : "NO PREVIEW", SHELL_FONT_DISPLAY, 28.0f, missing ? SHELL_RED : SHELL_MUTED, SHELL_ALIGN_CENTER, 0.1f);
 	}
-	canvas.Fill(x, y + h - infoh, w, 2.0f, SHELL_RULE);
 	std::string const name = Client->MapName.empty() ? std::string("NO MAP YET") : Shell_From_Ansi(Client->MapName.c_str());
 	if (Client->MapName.empty()) {
 		canvas.Text(x + 32.0f, y + h - infoh + 34.0f, name.c_str(), SHELL_FONT_DISPLAY, 28.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.06f);
@@ -4980,6 +5013,7 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 			} else if (Is_Hover(CH_MAP, index)) {
 				canvas.Fill(lx + 12.0f, ry, lw - 48.0f, rowh - 4.0f, SHELL_PANEL2);
 			}
+			if (row + 1 < MapRows && MapScroll + row + 1 < count) Shell_Row_Rule(canvas, lx + 24.0f, ry + rowh - 3.0f, lw - 72.0f);
 			Fit_Line(canvas, lx + 32.0f, ry + 12.0f, lw - 100.0f, Shell_From_Ansi(Session.Scenarios[index]->Description()).c_str(), SHELL_FONT_BODY, 26.0f,
 				selected ? mark.Ink : SHELL_WHITE);
 			Hit(lx + 12.0f, ry, lw - 48.0f, rowh - 4.0f, CH_MAP, index);
@@ -5019,6 +5053,7 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 		RoomPlayerType const & player = client.Players[index];
 		float ry = sy + index * rowh;
 		float ch = rowh - 16.0f;
+		if (index > 0) Shell_Row_Rule(canvas, mx + 24.0f, ry - 9.0f, mw - 48.0f);
 		auto cycle = [&](float cx, float cy, float cw, float chh, char const * value, int id, int arg, bool enabled, unsigned swatch = 0xFFFFFFFF) {
 			if (tight) {
 				Compact_Cycler(canvas, cx, cy, cw, chh, value, id, arg, enabled, swatch);
@@ -5098,6 +5133,7 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 				canvas.Text(rx + rw - 32.0f, ry + 16.0f, Shell_Upper(pickvalues[pick].c_str()).c_str(), SHELL_FONT_MONO, 22.0f,
 					missing[pick] ? SHELL_RED : SHELL_WHITE, SHELL_ALIGN_RIGHT);
 			}
+			Shell_Row_Rule(canvas, rx + 32.0f, ry + 62.0f, rw - 64.0f);
 			ry += 70.0f;
 		}
 		if (GameModes::At(client.Mode).Horde) {
@@ -5110,6 +5146,7 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 				} else {
 					canvas.Text(rx + rw - 32.0f, ry + 16.0f, Shell_Upper(value).c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 				}
+				Shell_Row_Rule(canvas, rx + 32.0f, ry + 62.0f, rw - 64.0f);
 				ry += 70.0f;
 			}
 		}
@@ -5121,9 +5158,13 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 		} else {
 			canvas.Text(rx + rw - 32.0f, ry + 16.0f, drops[drop].c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 		}
+		Shell_Row_Rule(canvas, rx + 32.0f, ry + 62.0f, rw - 64.0f);
 		ry += 70.0f;
 	}
 	ry += 10.0f;
+	// The rows move closer together when they would not all fit at the usual pitch, as in the LAN lobby.
+	int const checkrows = RC_COUNT - 1;		// Firestorm is picked above.
+	float const checkpitch = std::clamp((top + height - 56.0f - ry) / (checkrows - 1), 42.0f, 58.0f);
 	for (int check = 0; check < RC_COUNT; check++) {
 		// The game is picked above, with the mode.
 		if (check == RC_FIRESTORM) continue;
@@ -5136,7 +5177,7 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 			canvas.Text(rx + 32.0f, ry + 4.0f, RoomCheckName[check], SHELL_FONT_BODY, 26.0f, SHELL_SOFT);
 			canvas.Text(rx + rw - 32.0f, ry + 6.0f, client.Checks[check] ? "ON" : "OFF", SHELL_FONT_MONO, 22.0f, client.Checks[check] ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_RIGHT);
 		}
-		ry += 58.0f;
+		ry += checkpitch;
 	}
 
 	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "LEAVE", CH_LEAVE, 0, false, open);
@@ -5221,8 +5262,7 @@ void CnCNetScreenClass::Render_Connection(ShellCanvasClass & canvas)
 	float ly = by + 260.0f;
 	float lw = bw - 120.0f;
 	float lh = bh - 260.0f - 190.0f;
-	canvas.Fill(lx, ly, lw, lh, SHELL_PANEL2);
-	canvas.Frame(lx, ly, lw, lh, 2.0f, SHELL_RULE);
+	Shell_Quiet_Ground(canvas, lx, ly, lw, lh);
 	float rowh = 44.0f;
 	int fit = (int)((lh - 32.0f) / rowh);
 	int first = std::max(0, (int)client.Steps.size() - fit);
@@ -5268,6 +5308,7 @@ void CnCNetScreenClass::Render_Settings(ShellCanvasClass & canvas)
 	for (int index = 0; index < (int)toggles.size(); index++) {
 		CnCNetToggleType const & row = toggles[index];
 		if (Lan && row.Online) continue;
+		if (row.Value == &CnCNetSettingsType::PingUnofficial) continue;		// A SUN.INI key only, as the relay protocol is.
 		Checkbox(canvas, bx + 70.0f, y, 1080.0f, row.Label, Settings.*(row.Value), CH_SET_TOGGLE, index, row.Available);
 		canvas.Text(bx + 132.0f, y + 48.0f, row.Note, SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
 		y += 108.0f;
@@ -5293,13 +5334,10 @@ void CnCNetScreenClass::Render_Settings(ShellCanvasClass & canvas)
 			Button(canvas, cx + 600.0f, cy + 150.0f, 340.0f, 80.0f, "CHOOSE", CH_SET_CHOOSE, 0, false, Client->Tunnels_Ready());
 		}
 
-		canvas.Text(cx, cy + 290.0f, "RELAY PROTOCOL", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-		char const * const protocols[2] = {"V3 static (recommended)", "V2 legacy"};
-		Cycler(canvas, cx, cy + 326.0f, 940.0f, 72.0f, protocols[Settings.RelayVersion == 2 ? 1 : 0], CH_SET_PROTOCOL, 0);
 		std::vector<std::string> notes = Shell_Wrap(canvas,
 			"Everyone in a game uses the host's relay. The CnCNet client's dynamic V3 mode, which picks a relay for each pair of players, and direct P2P connections are not in this build yet.",
 			SHELL_FONT_BODY, 22.0f, 940.0f);
-		float ny = cy + 420.0f;
+		float ny = cy + 290.0f;
 		for (std::string const & line : notes) {
 			canvas.Text(cx, ny, line.c_str(), SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
 			ny += 34.0f;
@@ -5373,6 +5411,7 @@ void CnCNetScreenClass::Render_Relays(ShellCanvasClass & canvas)
 		} else if (Is_Hover(CH_RELAY_PICK, index)) {
 			canvas.Fill(bx + 24.0f, ry, bw - 48.0f, rowh - 6.0f, SHELL_PANEL2);
 		}
+		if (row + 1 < rows && index + 1 < (int)tunnels.size()) Shell_Row_Rule(canvas, bx + 56.0f, ry + rowh - 4.0f, bw - 112.0f);
 		unsigned ink = selected ? mark.Ink : SHELL_WHITE;
 		Icon(canvas, tunnel.Official ? SHELL_ICON_SHIELD : SHELL_ICON_NONE, bx + 56.0f, ry + rowh / 2.0f - 3.0f, 12.0f, selected ? mark.Ink : SHELL_GREEN);
 		Fit_Line(canvas, bx + 80.0f, ry + 14.0f, 940.0f, tunnel.Name.c_str(), SHELL_FONT_BODY, 26.0f, ink);
@@ -5468,8 +5507,8 @@ void CnCNetScreenClass::Render_Overlay(ShellCanvasClass & canvas)
 					DiscordSocialLogic::FriendInfoType const & f = friends[index];
 					float ry = listy + row * rowh;
 					bool hover = Is_Hover(CH_DISCORD_INVITE_SEND, index);
-					canvas.Fill(bx + 36.0f, ry, bw - 72.0f, rowh - 8.0f, hover ? SHELL_PANEL2 : SHELL_PANEL);
-					canvas.Frame(bx + 36.0f, ry, bw - 72.0f, rowh - 8.0f, 2.0f, hover ? SHELL_SOFT : SHELL_RULE);
+					if (hover) Shell_Quiet_Ground(canvas, bx + 36.0f, ry, bw - 72.0f, rowh - 8.0f, true);
+					if (row + 1 < rows && index + 1 < (int)friends.size()) Shell_Row_Rule(canvas, bx + 60.0f, ry + rowh - 5.0f, bw - 120.0f);
 
 					unsigned dot_color = f.InGame ? SHELL_GREEN : (f.Online() ? SHELL_BLUE : SHELL_MUTED);
 					canvas.Fill(bx + 60.0f, ry + (rowh - 8.0f) * 0.5f - 7.0f, 14.0f, 14.0f, dot_color);
@@ -5523,8 +5562,7 @@ void CnCNetScreenClass::Render_Overlay(ShellCanvasClass & canvas)
 	auto field = [&](float y, char const * label, std::string const & text, FieldType which, int id, bool secret) {
 		canvas.Text(bx + 60.0f, y, label, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 		bool active = Field == which;
-		canvas.Fill(bx + 60.0f, y + 32.0f, bw - 120.0f, 80.0f, SHELL_PANEL2);
-		canvas.Frame(bx + 60.0f, y + 32.0f, bw - 120.0f, 80.0f, 2.0f, active ? SHELL_GREEN : SHELL_RULE);
+		Shell_Entry_Ground(canvas, bx + 60.0f, y + 32.0f, bw - 120.0f, 80.0f, active, Is_Hover(id, 0));
 		std::string shown = secret ? std::string(text.size(), '*') : text;
 		float tw = Holo_Drawing(canvas) ? Fit_Field(canvas, bx + 88.0f, y + 52.0f, bw - 176.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE)
 			: canvas.Text(bx + 88.0f, y + 52.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
@@ -5721,7 +5759,6 @@ int CnCNetScreenClass::Click(int id, int arg, int direction)
 					bool & value = Settings.*(toggles[arg].Value);
 					value = !value;
 					Save_Settings();
-					if (toggles[arg].Value == &CnCNetSettingsType::PingUnofficial) client.Refresh_Tunnels();
 					if (toggles[arg].Value == &CnCNetSettingsType::DiscordStatus || toggles[arg].Value == &CnCNetSettingsType::DiscordInvites) {
 						DiscordShown.clear();
 						Discord_Refresh();
@@ -5745,13 +5782,6 @@ int CnCNetScreenClass::Click(int id, int arg, int direction)
 			}
 			case CH_SET_RELAYMODE:
 				Settings.RelayMode = 1 - Settings.RelayMode;
-				Save_Settings();
-				if (client.Room == ROOM_NONE) {
-					client.Pick_Tunnel();
-				}
-				break;
-			case CH_SET_PROTOCOL:
-				Settings.RelayVersion = Settings.RelayVersion == 2 ? 3 : 2;
 				Save_Settings();
 				if (client.Room == ROOM_NONE) {
 					client.Pick_Tunnel();

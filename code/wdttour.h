@@ -11,32 +11,174 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <string>
 #include <utility>
 #include <vector>
 
-// The World Domination Tour's theatres. The tour record numbers its slots by theatre: North
-// America 0 to 29, Europe 30 to 59, East Asia 60 to 89.
-#define WDT_TOUR_SLICE 30
-#define WDT_TOUR_CONTINENTS 3
-#define WDT_TOUR_SLOTS (WDT_TOUR_SLICE * WDT_TOUR_CONTINENTS)
+// One theatre of the World Domination Tour.
+struct WDTTheatreType
+{
+	char const * Token;		// WDTMAP_V2.TXT's continent word, WDTRULES.INI's [Maps] value and section prefix.
+	char const * Name;		// As text and the news write it.
+	char const * Upper;		// As the screen's headings write it.
+	char const * Code;		// Two letters, as in the territory tag "NA 07".
+	int MapId;				// The [Maps] number in WDTRULES.INI.
+	float MarkLat;			// Where a small world map marks the theatre (the main menu's tour view), in degrees.
+	float MarkLon;
+};
+
+// The tour's theatres in record order. A theatre's slots are its position times WDT_TOUR_SLICE
+// plus the territory's index, so entries are only ever added at the end. Map id 2 is not used: the
+// legacy WDTHist.ini numbered Europe 2.
+inline constexpr WDTTheatreType WDT_THEATRES[] = {
+	{"NorthAmerica", "North America", "NORTH AMERICA", "NA", 0, 40.0f, -98.0f},
+	{"Europe", "Europe", "EUROPE", "EU", 1, 50.0f, 15.0f},
+	{"Asia", "East Asia", "EAST ASIA", "AS", 3, 33.0f, 113.0f},
+	{"Arctic", "Arctic", "ARCTIC", "AR", 4, 72.0f, -40.0f},
+	{"LatinAmerica", "Latin America", "LATIN AMERICA", "LA", 5, -15.0f, -60.0f},
+	{"NorthAfrica", "North Africa", "NORTH AFRICA", "NF", 6, 20.0f, 0.0f},
+	{"Africa", "Sub-Saharan Africa", "SUB-SAHARAN AFRICA", "AF", 7, -12.0f, 25.0f},
+	{"MiddleEast", "Middle East", "MIDDLE EAST", "ME", 8, 25.0f, 45.0f},
+	{"CentralAsia", "Central Asia", "CENTRAL ASIA", "CA", 9, 50.0f, 62.0f},
+	{"Russia", "Russia", "RUSSIA", "RU", 10, 64.0f, 90.0f},
+	{"SouthAsia", "South Asia", "SOUTH ASIA", "SA", 11, 15.0f, 80.0f},
+	{"Oceania", "Oceania", "OCEANIA", "OC", 12, -25.0f, 135.0f},
+};
+
+inline constexpr int WDT_TOUR_SLICE = 30;
+inline constexpr int WDT_TOUR_CONTINENTS = (int)(sizeof(WDT_THEATRES) / sizeof(WDT_THEATRES[0]));
+inline constexpr int WDT_TOUR_SLOTS = WDT_TOUR_SLICE * WDT_TOUR_CONTINENTS;
+
+// The theatres the original tour and the first expansion shipped, whose 90 territory names are compiled in.
+inline constexpr int WDT_TOUR_COMPILED_THEATRES = 3;
 
 // The continent number WDTMAP.INI and WDTRULES.INI give East Asia. 2 is taken: the legacy
 // WDTHist.ini used it for Europe.
 int const WDT_ASIA_MAP_ID = 3;
 
 
-// The rule-file continent of tour theatre `part`.
-inline int WDT_Part_Map(int part)
+// Theatre `part`, clamped into the table.
+inline WDTTheatreType const & WDT_Theatre(int part)
 {
-	return(part == 2 ? WDT_ASIA_MAP_ID : part);
+	return(WDT_THEATRES[part < 0 ? 0 : (part >= WDT_TOUR_CONTINENTS ? WDT_TOUR_CONTINENTS - 1 : part)]);
 }
 
 
-// The tour theatre of rule-file continent `map_id`.
+// The theatre of tour slot `slot`, clamped into the table.
+inline WDTTheatreType const & WDT_Slot_Theatre(int slot)
+{
+	return(WDT_Theatre(slot < 0 ? 0 : slot / WDT_TOUR_SLICE));
+}
+
+
+// The rule-file continent of tour theatre `part`.
+inline int WDT_Part_Map(int part)
+{
+	return(WDT_Theatre(part).MapId);
+}
+
+
+// The tour theatre of rule-file continent `map_id`; the legacy map 2 is Europe, and an unknown number North America.
 inline int WDT_Map_Part(int map_id)
 {
-	if (map_id == WDT_ASIA_MAP_ID) return(2);
-	return((map_id == 1 || map_id == 2) ? 1 : 0);
+	if (map_id == 2) return(1);
+	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
+		if (WDT_THEATRES[part].MapId == map_id) return(part);
+	}
+	return(0);
+}
+
+
+inline bool WDT_Same_Word(char const * a, char const * b)
+{
+	if (a == nullptr || b == nullptr) return(false);
+	for (; *a != '\0' && *b != '\0'; a++, b++) {
+		char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
+		char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b - 'A' + 'a') : *b;
+		if (ca != cb) return(false);
+	}
+	return(*a == '\0' && *b == '\0');
+}
+
+
+// The theatre whose token (WDTMAP_V2.TXT, WDTRULES.INI) or two-letter code this is, in any case; -1 for none.
+inline int WDT_Token_Part(char const * word)
+{
+	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
+		if (WDT_Same_Word(word, WDT_THEATRES[part].Token) || WDT_Same_Word(word, WDT_THEATRES[part].Code)) return(part);
+	}
+	return(-1);
+}
+
+
+// The theatre's name as a file-name word: lower case, other characters as '_' ("sub_saharan_africa").
+inline std::string WDT_Theatre_File_Name(int part)
+{
+	std::string out;
+	for (char const * c = WDT_Theatre(part).Name; *c != '\0'; c++) {
+		if (*c >= 'A' && *c <= 'Z') out += (char)(*c - 'A' + 'a');
+		else if ((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9')) out += *c;
+		else out += '_';
+	}
+	return(out);
+}
+
+
+// The tag the screen gives a territory: the theatre's code and the index inside it ("AR 07").
+inline std::string WDT_Slot_Tag(int slot)
+{
+	char text[16];
+	std::snprintf(text, sizeof(text), "%s %02d", WDT_Slot_Theatre(slot).Code, slot < 0 ? 0 : slot % WDT_TOUR_SLICE);
+	return(text);
+}
+
+
+// The name a territory of a theatre without compiled names shows when WDTRULES.INI gives none
+// ("Arctic 07"); the compiled theatres keep their own.
+inline std::string WDT_Fallback_Territory_Name(int slot)
+{
+	char text[40];
+	std::snprintf(text, sizeof(text), "%s %02d", WDT_Slot_Theatre(slot).Name, slot < 0 ? 0 : slot % WDT_TOUR_SLICE);
+	return(text);
+}
+
+
+inline double WDT_Wrap_Longitude(double degrees)
+{
+	degrees = std::fmod(degrees + 180.0, 360.0);
+	if (degrees < 0.0) degrees += 360.0;
+	return(degrees - 180.0);
+}
+
+
+// `lon` moved a whole turn where that brings it within half a turn of `ref`.
+inline double WDT_Unwrap_Longitude(double lon, double ref)
+{
+	return(ref + WDT_Wrap_Longitude(lon - ref));
+}
+
+
+/// <summary>
+/// The middle of `count` longitudes, in [-180, 180): each is taken within half a turn of their mean
+/// direction before it is averaged, so a theatre across the antimeridian (Oceania, Russia's Chukotka)
+/// is met in its own middle rather than on the far side of the world. Longitudes all within half a
+/// turn of one another give their plain mean.
+/// </summary>
+inline double WDT_Mean_Longitude(double const * lons, int count)
+{
+	if (lons == nullptr || count <= 0) return(0.0);
+	double const degree = 3.14159265358979323846 / 180.0;
+	double x = 0.0;
+	double y = 0.0;
+	for (int i = 0; i < count; i++) {
+		x += std::cos(lons[i] * degree);
+		y += std::sin(lons[i] * degree);
+	}
+	double const ref = (x == 0.0 && y == 0.0) ? lons[0] : std::atan2(y, x) / degree;
+	double sum = 0.0;
+	for (int i = 0; i < count; i++) sum += WDT_Unwrap_Longitude(lons[i], ref) - ref;
+	return(WDT_Wrap_Longitude(ref + sum / count));
 }
 
 
@@ -199,4 +341,87 @@ inline int WDT_Parse_Owner_List(char const * text, unsigned char * owners, int m
 		while (*cursor != '\0' && *cursor != ',') cursor++;
 	}
 	return(count);
+}
+
+
+// The owners list as the tour record writes it: comma-separated, no spaces.
+inline std::string WDT_Format_Owner_List(unsigned char const * owners, int count)
+{
+	std::string out;
+	for (int i = 0; owners != nullptr && i < count; i++) {
+		if (i) out += ',';
+		out += std::to_string((unsigned)owners[i]);
+	}
+	return(out);
+}
+
+
+// [Benchmark] RMGBenchWDT= (spawner.cpp): "all", "new" (the theatres after the compiled three), or a
+// comma-separated list of slots, slot ranges ("90-119") and theatre tokens or codes ("Arctic", "OC");
+// an "f:" prefix asks for the fallback seeds. Fills `slots` in the order given, at most
+// WDT_TOUR_SLOTS of them; entries that name no slot are skipped. Returns whether "f:" was given.
+inline bool WDT_Parse_Bench_List(std::string const & text, std::vector<int> & slots)
+{
+	slots.clear();
+	size_t at = 0;
+	bool const fallback = text.size() >= 2 && (text[0] == 'f' || text[0] == 'F') && text[1] == ':';
+	if (fallback) at = 2;
+	auto add_range = [&slots](int first, int last) {
+		for (int slot = first; slot <= last && (int)slots.size() < WDT_TOUR_SLOTS; slot++) {
+			if (slot >= 0 && slot < WDT_TOUR_SLOTS) slots.push_back(slot);
+		}
+	};
+	while (at <= text.size() && (int)slots.size() < WDT_TOUR_SLOTS) {
+		size_t end = text.find(',', at);
+		if (end == std::string::npos) end = text.size();
+		std::string entry = text.substr(at, end - at);
+		at = end + 1;
+		while (!entry.empty() && entry.front() == ' ') entry.erase(entry.begin());
+		while (!entry.empty() && entry.back() == ' ') entry.pop_back();
+		if (entry.empty()) {
+			if (end == text.size()) break;
+			continue;
+		}
+		if (WDT_Same_Word(entry.c_str(), "all")) {
+			add_range(0, WDT_TOUR_SLOTS - 1);
+		} else if (WDT_Same_Word(entry.c_str(), "new")) {
+			add_range(WDT_TOUR_COMPILED_THEATRES * WDT_TOUR_SLICE, WDT_TOUR_SLOTS - 1);
+		} else if (entry[0] >= '0' && entry[0] <= '9') {
+			int first = 0;
+			size_t i = 0;
+			while (i < entry.size() && entry[i] >= '0' && entry[i] <= '9' && first < 100000) first = first * 10 + (entry[i++] - '0');
+			int last = first;
+			if (i < entry.size() && entry[i] == '-') {
+				last = 0;
+				i++;
+				size_t const digits = i;
+				while (i < entry.size() && entry[i] >= '0' && entry[i] <= '9' && last < 100000) last = last * 10 + (entry[i++] - '0');
+				if (i == digits) last = -1;
+			}
+			if (i == entry.size()) add_range(first, last);
+		} else {
+			int const part = WDT_Token_Part(entry.c_str());
+			if (part >= 0) add_range(part * WDT_TOUR_SLICE, part * WDT_TOUR_SLICE + WDT_TOUR_SLICE - 1);
+		}
+		if (end == text.size()) break;
+	}
+	return(fallback);
+}
+
+
+// The WDTMAP.INI [VoiceOvers] Status line the tour opens with for a side holding `owned` of the
+// tour's territories. The thresholds count one theatre of 30, as the original tour had, and are
+// scaled to the whole tour; `mega` is set for the Mega variants.
+inline char const * WDT_Launch_Status(int owned, int win, int lose, int mega_win, int mega_lose, bool & mega)
+{
+	mega = false;
+	if (owned <= lose * WDT_TOUR_CONTINENTS) {
+		mega = owned <= mega_lose * WDT_TOUR_CONTINENTS;
+		return("StatusLose");
+	}
+	if (owned >= win * WDT_TOUR_CONTINENTS) {
+		mega = owned >= mega_win * WDT_TOUR_CONTINENTS;
+		return("StatusWin");
+	}
+	return("StatusDraw");
 }

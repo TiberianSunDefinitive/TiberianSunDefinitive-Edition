@@ -1,15 +1,15 @@
 # Publish a release to the private GitHub repository
 
-One command makes ONE new commit on the staging repository (`C:/Westwood/SUN-dist/_github-staging`, remote `origin` =
-`TiberianSunDefinitive/26.11.25`) and, with `-Push`, pushes it:
+One command makes ONE new commit on the staging repository (`F:/SUN-DEV/dist/_github-staging`, remote `origin` =
+`TiberianSunDefinitive/TiberianSunDefinitive-Edition`) and, with `-Push`, pushes it:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File C:/Westwood/SUN-dev/modernization/tools/publish/sync_published.ps1 `
-    -Engine <engine commit or branch> -Subject "Release 26.11.26" -Push
+powershell -ExecutionPolicy Bypass -File F:/SUN-DEV/modernization/tools/publish/sync_published.ps1 `
+    -Engine <engine commit or branch> -Subject "Release 26.12.16" -Push
 ```
 
-Leave out `-Push` to look at the commit first (`git -C C:/Westwood/SUN-dist/_github-staging show --stat`), then push
-it by hand with `git -C C:/Westwood/SUN-dist/_github-staging push origin main` (plain push, never forced).
+Leave out `-Push` to look at the commit first (`git -C F:/SUN-DEV/dist/_github-staging show --stat`), then push
+it by hand with `git -C F:/SUN-DEV/dist/_github-staging push origin main` (plain push, never forced).
 
 ## What the tree of the commit is
 

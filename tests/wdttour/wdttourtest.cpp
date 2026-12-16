@@ -28,21 +28,54 @@ static int Failures = 0;
 
 static void Test_Theatres(void)
 {
-	CHECK(WDT_TOUR_CONTINENTS == 3);
-	CHECK(WDT_TOUR_SLOTS == 90);
+	CHECK(WDT_TOUR_CONTINENTS == 12);
+	CHECK(WDT_TOUR_SLOTS == 360);
 
-	// Every theatre maps to its own rule-file continent and back.
+	// Every theatre maps to its own rule-file continent and back, by its token and by its code, and
+	// every token, code and map id is its own.
 	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
+		WDTTheatreType const & t = WDT_THEATRES[part];
 		CHECK(WDT_Map_Part(WDT_Part_Map(part)) == part);
+		CHECK(WDT_Part_Map(part) == (part < 2 ? part : part + 1));
+		CHECK(WDT_Token_Part(t.Token) == part);
+		CHECK(WDT_Token_Part(t.Code) == part);
+		CHECK(std::strlen(t.Code) == 2 && std::strlen(t.Name) <= 18 && std::strlen(t.Upper) == std::strlen(t.Name));
+		for (size_t i = 0; t.Name[i] != '\0'; i++) {
+			CHECK(t.Upper[i] == ((t.Name[i] >= 'a' && t.Name[i] <= 'z') ? t.Name[i] - 'a' + 'A' : t.Name[i]));
+		}
+		for (int other = 0; other < part; other++) {
+			CHECK(std::strcmp(WDT_THEATRES[other].Token, t.Token) != 0);
+			CHECK(std::strcmp(WDT_THEATRES[other].Code, t.Code) != 0);
+			CHECK(WDT_THEATRES[other].MapId != t.MapId);
+		}
+		CHECK(t.MapId != 2);
 	}
 	CHECK(WDT_Part_Map(0) == 0);
 	CHECK(WDT_Part_Map(1) == 1);
 	CHECK(WDT_Part_Map(2) == WDT_ASIA_MAP_ID);
+	CHECK(WDT_Part_Map(11) == 12);
 
-	// The legacy record's map 2 is still Europe; East Asia has its own number.
+	// The legacy record's map 2 is still Europe; East Asia has its own number; an unknown number is North America.
 	CHECK(WDT_Map_Part(2) == 1);
 	CHECK(WDT_Map_Part(WDT_ASIA_MAP_ID) == 2);
 	CHECK(WDT_ASIA_MAP_ID != 2);
+	CHECK(WDT_Map_Part(13) == 0 && WDT_Map_Part(-1) == 0);
+
+	// The tokens as WDTMAP_V2.TXT and WDTRULES.INI write them, in any case; nothing else matches.
+	char const * const tokens[] = {"NorthAmerica", "Europe", "Asia", "Arctic", "LatinAmerica", "NorthAfrica", "Africa", "MiddleEast", "CentralAsia", "Russia", "SouthAsia", "Oceania"};
+	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) CHECK(WDT_Token_Part(tokens[part]) == part);
+	CHECK(WDT_Token_Part("northamerica") == 0 && WDT_Token_Part("OCEANIA") == 11 && WDT_Token_Part("oc") == 11);
+	CHECK(WDT_Token_Part("Mars") == -1 && WDT_Token_Part("") == -1 && WDT_Token_Part(nullptr) == -1 && WDT_Token_Part("Asi") == -1 && WDT_Token_Part("Asias") == -1);
+
+	// Slots, tags, file names and the names of territories without compiled names.
+	CHECK(WDT_Slot_Theatre(0).MapId == 0 && WDT_Slot_Theatre(89).MapId == 3 && WDT_Slot_Theatre(90).MapId == 4);
+	CHECK(WDT_Slot_Theatre(359).MapId == 12 && WDT_Slot_Theatre(360).MapId == 12 && WDT_Slot_Theatre(-5).MapId == 0);
+	CHECK(WDT_Slot_Tag(7) == "NA 07" && WDT_Slot_Tag(97) == "AR 07" && WDT_Slot_Tag(359) == "OC 29" && WDT_Slot_Tag(285) == "RU 15");
+	CHECK(WDT_Theatre_File_Name(0) == "north_america" && WDT_Theatre_File_Name(1) == "europe" && WDT_Theatre_File_Name(2) == "east_asia");
+	CHECK(WDT_Theatre_File_Name(6) == "sub_saharan_africa");
+	CHECK(WDT_Fallback_Territory_Name(97) == "Arctic 07" && WDT_Fallback_Territory_Name(359) == "Oceania 29");
+	CHECK(WDT_Fallback_Territory_Name(6 * 30 + 29).size() < 40);
+	CHECK(std::strcmp(WDT_Theatre(6).Upper, "SUB-SAHARAN AFRICA") == 0 && std::strcmp(WDT_Theatre(99).Code, "OC") == 0);
 }
 
 
@@ -76,7 +109,7 @@ static void Test_Owner_Lists(void)
 	}
 	CHECK(untouched);
 
-	// A full record of 90 fills every slot, spaces and the unvisited marker included.
+	// A full record fills every slot, spaces and the unvisited marker included.
 	std::string full;
 	for (int i = 0; i < WDT_TOUR_SLOTS; i++) {
 		full += (i == 0 ? "" : ", ") + std::string(i >= 60 ? "255" : "1");
@@ -91,6 +124,63 @@ static void Test_Owner_Lists(void)
 
 	CHECK(WDT_Parse_Owner_List("", all, WDT_TOUR_SLOTS) == 0);
 	CHECK(WDT_Parse_Owner_List(nullptr, all, WDT_TOUR_SLOTS) == 0);
+
+	// A record of today's 90 values loads into the world tour: the nine new theatres stay unvisited.
+	std::string ninety;
+	for (int i = 0; i < 90; i++) ninety += (i == 0 ? "" : ",") + std::to_string(i % 3);
+	std::memset(all, 255, sizeof(all));
+	CHECK(WDT_Parse_Owner_List(ninety.c_str(), all, WDT_TOUR_SLOTS) == 90);
+	CHECK(all[89] == 2 && all[90] == 255 && all[359] == 255);
+
+	// The world tour's 360 values go out and come back, the last theatre included.
+	for (int i = 0; i < WDT_TOUR_SLOTS; i++) all[i] = (unsigned char)(i >= 300 ? 255 : i % 3);
+	std::string const written = WDT_Format_Owner_List(all, WDT_TOUR_SLOTS);
+	CHECK(written.find(' ') == std::string::npos && written.size() > 512);
+	unsigned char back[WDT_TOUR_SLOTS];
+	std::memset(back, 7, sizeof(back));
+	CHECK(WDT_Parse_Owner_List(written.c_str(), back, WDT_TOUR_SLOTS) == WDT_TOUR_SLOTS);
+	CHECK(std::memcmp(all, back, sizeof(all)) == 0);
+	CHECK(WDT_Format_Owner_List(all, 3) == "0,1,2");
+	CHECK(WDT_Format_Owner_List(nullptr, 3).empty());
+}
+
+
+static void Test_Bench_List(void)
+{
+	std::vector<int> slots;
+	CHECK(!WDT_Parse_Bench_List("all", slots));
+	CHECK((int)slots.size() == WDT_TOUR_SLOTS && slots.front() == 0 && slots.back() == 359);
+	CHECK(WDT_Parse_Bench_List("f:all", slots) && (int)slots.size() == WDT_TOUR_SLOTS);
+	CHECK(!WDT_Parse_Bench_List("new", slots));
+	CHECK(slots.size() == 270 && slots.front() == 90 && slots.back() == 359);
+
+	// The old forms: a list, and a list with the fallback seeds.
+	CHECK(WDT_Parse_Bench_List("f:3,41", slots) && slots.size() == 2 && slots[0] == 3 && slots[1] == 41);
+	CHECK(!WDT_Parse_Bench_List("3, 41 ,300", slots) && slots.size() == 3 && slots[2] == 300);
+
+	// Ranges, theatres by token and by code, in the order given; what names no slot is skipped.
+	CHECK(!WDT_Parse_Bench_List("88-91,Oceania,ar", slots));
+	CHECK(slots.size() == 4 + 30 + 30);
+	CHECK(slots[0] == 88 && slots[3] == 91 && slots[4] == 330 && slots[33] == 359 && slots[34] == 90 && slots[63] == 119);
+	CHECK(!WDT_Parse_Bench_List("360,999,-4,Mars,12x,5-,,7", slots) && slots.size() == 1 && slots[0] == 7);
+	CHECK(!WDT_Parse_Bench_List("", slots) && slots.empty());
+
+	// At most one tour's worth.
+	CHECK(!WDT_Parse_Bench_List("all,all", slots) && (int)slots.size() == WDT_TOUR_SLOTS);
+}
+
+
+static void Test_Launch_Status(void)
+{
+	// WDTMAP.INI's thresholds count 30 territories: 17 win, 9 lose, 22 and 4 for the Mega lines.
+	bool mega = true;
+	CHECK(std::strcmp(WDT_Launch_Status(13 * WDT_TOUR_CONTINENTS, 17, 9, 22, 4, mega), "StatusDraw") == 0 && !mega);
+	CHECK(std::strcmp(WDT_Launch_Status(17 * WDT_TOUR_CONTINENTS, 17, 9, 22, 4, mega), "StatusWin") == 0 && !mega);
+	CHECK(std::strcmp(WDT_Launch_Status(22 * WDT_TOUR_CONTINENTS, 17, 9, 22, 4, mega), "StatusWin") == 0 && mega);
+	CHECK(std::strcmp(WDT_Launch_Status(9 * WDT_TOUR_CONTINENTS, 17, 9, 22, 4, mega), "StatusLose") == 0 && !mega);
+	CHECK(std::strcmp(WDT_Launch_Status(4 * WDT_TOUR_CONTINENTS, 17, 9, 22, 4, mega), "StatusLose") == 0 && mega);
+	CHECK(std::strcmp(WDT_Launch_Status(9 * WDT_TOUR_CONTINENTS + 1, 17, 9, 22, 4, mega), "StatusDraw") == 0);
+	CHECK(std::strcmp(WDT_Launch_Status(WDT_TOUR_SLOTS, 17, 9, 22, 4, mega), "StatusWin") == 0 && mega);
 }
 
 
@@ -249,14 +339,41 @@ static void Test_Simplify_Ring(void)
 }
 
 
+// A theatre's middle: plain longitudes give their mean; a theatre across the antimeridian is met in its own middle.
+static void Test_Mean_Longitude(void)
+{
+	double const americas[] = {-125.0, -100.0, -65.0};
+	CHECK(std::fabs(WDT_Mean_Longitude(americas, 3) - (-96.6666666667)) < 1e-6);
+	double const oceania[] = {115.0, 135.0, 150.0, 174.0, 178.0, -179.0, -157.0};
+	double const mean = WDT_Mean_Longitude(oceania, 7);
+	CHECK(std::fabs(mean - (115.0 + 135.0 + 150.0 + 174.0 + 178.0 + 181.0 + 203.0) / 7.0) < 1e-6);
+	double const russia[] = {21.0, 40.0, 60.0, 90.0, 130.0, 160.0, -175.0};
+	CHECK(std::fabs(WDT_Mean_Longitude(russia, 7) - (21.0 + 40.0 + 60.0 + 90.0 + 130.0 + 160.0 + 185.0) / 7.0) < 1e-6);
+	double const edge[] = {179.0, -179.0};
+	CHECK(std::fabs(std::fabs(WDT_Mean_Longitude(edge, 2)) - 180.0) < 1e-6);
+	CHECK(WDT_Mean_Longitude(nullptr, 0) == 0.0);
+	CHECK(std::fabs(WDT_Unwrap_Longitude(-175.0, 160.0) - 185.0) < 1e-9);
+	CHECK(std::fabs(WDT_Unwrap_Longitude(20.0, -175.0) - (-340.0)) < 1e-9);
+	CHECK(std::fabs(WDT_Wrap_Longitude(540.0) - (-180.0)) < 1e-9 && std::fabs(WDT_Wrap_Longitude(-190.0) - 170.0) < 1e-9);
+	// Every theatre's mark lies on the map.
+	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
+		CHECK(WDT_THEATRES[part].MarkLat > -60.0f && WDT_THEATRES[part].MarkLat < 80.0f);
+		CHECK(WDT_THEATRES[part].MarkLon >= -180.0f && WDT_THEATRES[part].MarkLon <= 180.0f);
+	}
+}
+
+
 int main(void)
 {
 	Test_Theatres();
 	Test_Territory_Lines();
 	Test_Owner_Lists();
+	Test_Bench_List();
+	Test_Launch_Status();
 	Test_Grid_Offset();
 	Test_Frame_Bounds();
 	Test_Simplify_Ring();
+	Test_Mean_Longitude();
 	if (Failures != 0) {
 		std::printf("%d check(s) failed\n", Failures);
 		return(1);

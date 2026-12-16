@@ -7,8 +7,9 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-// The paddle-and-ball rules of the main menu duel.
+// The paddle-and-ball rules of the main menu duel, and the clicks on the holotable menu that open it.
 
+#include "holocolumn.h"
 #include "menuduel.h"
 
 #include <cstdio>
@@ -112,6 +113,28 @@ int main()
 		top = std::max(top, std::sqrt(fast.VelX * fast.VelX + fast.VelY * fast.VelY));
 	}
 	Check(top > SERVE_SPEED * 1.2f && top <= MAX_SPEED + 0.5f, "the ball speeds up in a rally and never passes its top speed");
+
+	// Ten clicks in a row open the duel, each within 1.5 s of the last; a slower click starts the count again.
+	int clicks = 0;
+	uint32_t last = 0;
+	uint32_t now = 0xFFFFF000u;	// across the tick count's wrap
+	for (int i = 0; i < 9; i++) {
+		clicks = Count_Click(clicks, last, now);
+		last = now;
+		now += 1400;
+	}
+	Check(clicks == 9, "nine quick clicks do not open the duel");
+	Check(Count_Click(clicks, last, now) == OPEN_CLICKS, "the tenth quick click opens the duel");
+	Check(Count_Click(clicks, last, last + OPEN_GAP_MS + 1) == 1, "a click after more than 1.5 s starts the count again");
+	Check(Count_Click(0, last, last + 10) == 1, "the first click counts one");
+
+	HoloColumn::RectType const hit = HoloColumn::Stack_Cell(HoloColumn::DUEL_CELL);
+	HoloColumn::RectType const stack = HoloColumn::Stack_Rect();
+	HoloColumn::RectType const profile = HoloColumn::Stack_Cell(HoloColumn::CELL_PROFILE);
+	Check(HoloColumn::DUEL_CELL == HoloColumn::CELL_ANNOUNCER, "the duel is hit on the announcer cell");
+	Check(hit.X == 2261.0f && hit.Y == 96.0f && hit.W == 256.0f && hit.H == 112.0f, "the announcer cell is 1130.5-1258.5 x 48-104 CSS");
+	Check(hit.X >= stack.X && hit.X + hit.W <= stack.X + stack.W, "the duel's hit lies inside the profile stack");
+	Check(hit.X + hit.W <= profile.X, "the duel's hit does not overlap the profile picker's cell");
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

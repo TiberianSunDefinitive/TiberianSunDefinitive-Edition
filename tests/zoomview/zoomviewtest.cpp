@@ -143,6 +143,50 @@ int main()
 		Check(back == 50.0, "scrolling back from the edge moves the view at once");
 	}
 
+	// One notch is one whole factor, a starting zoom between two of them leaves for the next, the ends hold.
+	{
+		Check(ZoomView::Step_Stop(1.0f, 1, 1.0f, 4.0f) == 2.0f && ZoomView::Step_Stop(3.0f, -1, 1.0f, 4.0f) == 2.0f, "a notch moves one whole factor");
+		Check(ZoomView::Step_Stop(1.5f, 1, 1.0f, 4.0f) == 2.0f && ZoomView::Step_Stop(1.5f, -1, 1.0f, 4.0f) == 1.0f, "from 1.5x a notch lands on 2x or 1x");
+		Check(ZoomView::Step_Stop(4.0f, 1, 1.0f, 4.0f) == 4.0f && ZoomView::Step_Stop(1.0f, -3, 1.0f, 4.0f) == 1.0f, "the ends hold");
+		float pending = 0.0f;
+		int steps = 0;
+		for (int i = 0; i < 20; i++) {
+			steps += ZoomView::Take_Steps(pending, 0.1f);
+		}
+		Check(steps == 2, "twenty tenths of a notch are two notches");
+		ZoomView::Take_Steps(pending, 0.9f);
+		Check(ZoomView::Take_Steps(pending, -0.5f) == 0 && pending == -0.5f, "turning back drops what was left over");
+	}
+
+	// The glide arrives exactly, never passes the goal from rest, and does not slow at a stop it runs through.
+	{
+		for (double dt : {1.0 / 240.0, 1.0 / 60.0, 1.0 / 50.0}) {
+			ZoomView::Glide glide;
+			float shown = 1.0f;
+			float last = 1.0f;
+			bool rising = true;
+			double time = 0.0;
+			while (shown != 2.0f && time < 2.0) {
+				shown = ZoomView::Glide_To(glide, shown, 2.0f, dt);
+				rising = rising && shown >= last && shown <= 2.0f;
+				last = shown;
+				time += dt;
+			}
+			Check(rising && shown == 2.0f && time < 0.55, "1x to 2x glides up and arrives within 0.55 s");
+		}
+		ZoomView::Glide slow;
+		ZoomView::Glide usual;
+		Check(ZoomView::Glide_To(slow, 4.0f, 1.0f, 0.2) == ZoomView::Glide_To(usual, 4.0f, 1.0f, ZoomView::GLIDE_FRAME), "a slow frame does not make the glide leap");
+		ZoomView::Glide glide;
+		float shown = 1.0f;
+		for (int i = 0; i < 12; i++) {
+			shown = ZoomView::Glide_To(glide, shown, 2.0f, 1.0 / 60.0);
+		}
+		double const speed = glide.Speed;
+		ZoomView::Glide_To(glide, shown, 3.0f, 1.0 / 60.0);
+		Check(speed > 0.0 && glide.Speed > speed, "a second notch on the way carries the speed on");
+	}
+
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

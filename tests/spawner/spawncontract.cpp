@@ -721,8 +721,13 @@ int main(void)
 			"\n"
 			"[HouseHandicaps]\n"
 			"Multi2=6\n";
-		Check(Judge(easy_difficulty, sizeof(easy_difficulty) - 1, 2, 8, fault),
-			"a difficulty easier than the game holds is played, not refused");
+		Check(!Judge(easy_difficulty, sizeof(easy_difficulty) - 1, 2, 8, fault),
+			"a computer level above Hard is refused, not played as the easiest");
+		for (char level = '0'; level <= '3'; level++) {
+			std::string text(easy_difficulty);
+			text[text.size() - 2] = level;
+			Check(Judge(text.c_str(), (int)text.size(), 2, 8, fault) == (level <= '2'), "levels 0 to 2 play and 3 is refused");
+		}
 
 		Check(SpawnerConfigClass::Playable_Handicap(-1) == -1 && SpawnerConfigClass::Playable_Handicap(0) == 0 &&
 			SpawnerConfigClass::Playable_Handicap(2) == 2 && SpawnerConfigClass::Playable_Handicap(3) == 2 &&

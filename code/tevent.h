@@ -101,6 +101,13 @@ class TEventClass : public AbstractClass
 			int	Value;						// Used for other events that need data.
 		} Data;
 
+		/*
+		 * The second and third parameters of the Vinifera events that take two or three
+		 * (the variable comparisons); Data.Value holds the first.
+		 */
+		int Data2;
+		int Data3;
+
 		TEventClass(void);
 		virtual ~TEventClass(void) override;
 
@@ -116,6 +123,8 @@ class TEventClass : public AbstractClass
 		virtual RTTIType Fetch_RTTI(void) const override {return(RTTI_EVENT);}
 		virtual int Fetch_Heap_ID(void) const override {return(HeapID);};
 
+		bool Is_Variable_Event(void) const;
+		bool Variable_Event_Holds(void) const;
 		bool Is_Time_Based(void) const;
 		bool Is_To_Flag_As_Tripped(void) const;
 

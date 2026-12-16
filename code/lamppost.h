@@ -13,20 +13,17 @@
 #include <cctype>
 
 /*
- * Pure color presets and per-post / global option resolution for light posts (GALITE).
+ * Pure color presets and per-post resolution for light posts (GALITE).
  * Compiled standalone by tests/lamppost without engine headers.
  *
  * Color indices 0..7 cycle per-post via clicking a selected GALITE or pressing Deploy
  * (EventClass::LIGHT_MODE):
- *   0 = Default (follows Options.LampPostColor or the building's rules tint)
+ *   0 = Default (the building's rules tint)
  *   1 = Cool White, 2 = Amber, 3 = Red, 4 = Green, 5 = Blue, 6 = Cyan, 7 = Purple
- * Global option [Video] LampPostColor additionally allows 8 = Faction (the owning house color).
  */
 namespace LampPost {
 
 	constexpr int CYCLIC_PRESET_COUNT = 8;
-	constexpr int OPTION_COUNT = 9;
-	constexpr int OPTION_FACTION = 8;
 	// Fits inside a 1x1 cell half-width (128 leptons) so only the post pole/head sprite is dimmed.
 	constexpr float PANEL_OWN_RADIUS = 96.0f;
 
@@ -64,22 +61,6 @@ namespace LampPost {
 		return((current + 1) % CYCLIC_PRESET_COUNT);
 	}
 
-	// Display label for Options -> Visuals -> Lamp post color (0..8).
-	inline char const * Option_Name(int color)
-	{
-		switch (color) {
-			case 1: return("Cool White");
-			case 2: return("Amber");
-			case 3: return("Red");
-			case 4: return("Green");
-			case 5: return("Blue");
-			case 6: return("Cyan");
-			case 7: return("Purple");
-			case 8: return("Faction");
-			default: return("Default");
-		}
-	}
-
 	// Hover tooltip suffix word when a lamp has a custom color set, else nullptr for Default (0).
 	inline char const * State_Word(int color)
 	{
@@ -110,36 +91,18 @@ namespace LampPost {
 		}
 	}
 
-	// Resolves normalized [0..1] RGB tint from a post's custom color, global option, faction color,
-	// or rules tint fallback. A per-post override (1..7) takes precedence over the global option.
+	// Resolves normalized [0..1] RGB tint from a post's custom color (1..7), or its rules tint.
 	inline void Resolve_Tint(
 		int building_color,
-		int global_option,
 		float rules_r,
 		float rules_g,
 		float rules_b,
-		int house_r,
-		int house_g,
-		int house_b,
 		float & out_r,
 		float & out_g,
 		float & out_b)
 	{
 		if (building_color >= 1 && building_color < CYCLIC_PRESET_COUNT) {
 			Preset_RGB(building_color, out_r, out_g, out_b);
-			return;
-		}
-
-		if (global_option == OPTION_FACTION) {
-			int const hm = std::max({house_r, house_g, house_b, 0});
-			if (hm > 0) {
-				out_r = static_cast<float>(house_r) / static_cast<float>(hm);
-				out_g = static_cast<float>(house_g) / static_cast<float>(hm);
-				out_b = static_cast<float>(house_b) / static_cast<float>(hm);
-				return;
-			}
-		} else if (global_option >= 1 && global_option < CYCLIC_PRESET_COUNT) {
-			Preset_RGB(global_option, out_r, out_g, out_b);
 			return;
 		}
 

@@ -292,6 +292,7 @@ int SpawnerConfigClass::Session_Identity_CRC(void) const
 	crc(SupportPowers);
 	crc(MultipleQueues);
 	crc(FriendlyFire);
+	crc(SharedCredits);
 	crc(MCVRedeploy);
 	crc(Seed);
 	crc(TechLevel);
@@ -446,7 +447,13 @@ bool SpawnerConfigClass::Is_Playable(int countries, int colors, std::string & fa
 				index + 1, slot.Color, colors));
 		}
 
-		if (slot.Handicap < -1 || slot.Handicap > 6) {
+		// Some clients number computer levels above Hard 3 to 6. The game has no such levels, and the old reading made them the easiest.
+		if (slot.Handicap > DIFF_HARD) {
+			return(Fault(fault, "Seat %d is given difficulty %d, and the game has 0, 1 and 2.",
+				index + 1, slot.Handicap));
+		}
+
+		if (slot.Handicap < -1) {
 			return(Fault(fault, "Seat %d is given difficulty %d, which names none.",
 				index + 1, slot.Handicap));
 		}
@@ -573,6 +580,7 @@ void SpawnerConfigClass::Read_INI(INIClass const & ini)
 	SupportPowers = ini.Get_Bool(SETTINGS, "SupportPowers", SupportPowers);
 	MultipleQueues = ini.Get_Bool(SETTINGS, "MultipleQueues", MultipleQueues);
 	FriendlyFire = ini.Get_Bool(SETTINGS, "FriendlyFire", FriendlyFire);
+	SharedCredits = ini.Get_Bool(SETTINGS, "SharedCredits", SharedCredits);
 	MCVRedeploy = ini.Get_Bool(SETTINGS, "MCVRedeploy", MCVRedeploy);
 	Seed = ini.Get_Int(SETTINGS, "Seed", Seed);
 	TechLevel = ini.Get_Int(SETTINGS, "TechLevel", TechLevel);

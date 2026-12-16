@@ -70,6 +70,7 @@
 #include "collapsefx.h"
 #include "structfx.h"
 #include "hitsparks.h"
+#include "leapfx.h"
 #include "shaderfx.h"
 #include "spritefx.h"
 #include "cmdstats.h"
@@ -159,11 +160,13 @@
 #include "waypoint.h"
 #include "weapon.h"
 #include "worlddom.h"
+#include "wdtchallengectl.h"
 
 #include "objheaps.hh"
 #include "syncprint.h"
 
 #include "gamemode.h"
+#include "halfcliff.h"
 
 #include <algorithm>
 #include <string>
@@ -627,7 +630,72 @@ static unsigned int const SaveFormat_DepotLine = 0x00024A;
  */
 static unsigned int const SaveFormat_BulletLaunchGround = 0x00024B;
 
-static_assert(SaveFormat_BulletLaunchGround == SaveStamps::Newest && SaveFormat_BulletLaunchGround == SaveStamps::Bullet_Launch_Ground, "the newest stamp constant and savestamps.h must agree");
+/*
+ * The upstream issue keys: waypoints past 100 (scenario.cpp), match tallies (house.cpp), PauseRepairs= (rules.cpp), the
+ * order voices and the burrow speeds (techtype.cpp).
+ */
+static unsigned int const SaveFormat_IssueKeys = 0x00024C;
+
+/*
+ * The trigger variables: the numbers of the globals and locals (scenario.h), the globals carried to the next mission
+ * (enviro.cpp) and the further event parameters (tevent.cpp). The rank sight keys (techtype.cpp).
+ */
+static unsigned int const SaveFormat_Parity3Keys = 0x00024D;
+
+/*
+ * Land mines laid on foot: the mines a soldier carries (infantry.cpp), the mine keys of his type (infatype.cpp) and of a
+ * structure type (builtype.cpp).
+ */
+static unsigned int const SaveFormat_FootMines = 0x00024E;
+
+/*
+ * The delivered match start (startdelivery.cpp).
+ */
+static unsigned int const SaveFormat_StartDelivery = 0x00024F;
+
+/*
+ * Orbital Drop's tunnelling transports on their way (gamemode.cpp).
+ */
+static unsigned int const SaveFormat_DropDiggers = 0x000250;
+
+/*
+ * The match option "Shared credits" is saved with the session. An older save loads with it off.
+ */
+static unsigned int const SaveFormat_SharedCredits = 0x000251;
+
+/*
+ * The transports that bring Sole Survivor's players back (startdelivery.cpp).
+ */
+static unsigned int const SaveFormat_SurvivorCarriers = 0x000252;
+
+/*
+ * FootClass::CurrentTube and TechnoClass::SightIncrease are four bytes each (foot.cpp, techno.cpp).
+ */
+static unsigned int const SaveFormat_WideTubeSight = 0x000253;
+
+/*
+ * TechnoTypeClass::Size, SizeLimit and IsVehicleTransport (techtype.cpp). An older save loads with 1, 1 and no.
+ */
+static unsigned int const SaveFormat_PassengerSize = 0x000254;
+
+static_assert(SaveFormat_PassengerSize == SaveStamps::Newest && SaveFormat_PassengerSize == SaveStamps::Passenger_Size, "the newest stamp constant and savestamps.h must agree");
+static_assert(SaveFormat_WideTubeSight + 1 == SaveFormat_PassengerSize, "stamps are consecutive");
+static_assert(SaveFormat_WideTubeSight == SaveStamps::Wide_Tube_Sight, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_SurvivorCarriers + 1 == SaveFormat_WideTubeSight, "stamps are consecutive");
+static_assert(SaveFormat_SurvivorCarriers == SaveStamps::Survivor_Carriers, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_SharedCredits + 1 == SaveFormat_SurvivorCarriers, "stamps are consecutive");
+static_assert(SaveFormat_SharedCredits == SaveStamps::Shared_Credits, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_DropDiggers + 1 == SaveFormat_SharedCredits, "stamps are consecutive");
+static_assert(SaveFormat_DropDiggers == SaveStamps::Drop_Diggers, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_StartDelivery + 1 == SaveFormat_DropDiggers, "stamps are consecutive");
+static_assert(SaveFormat_StartDelivery == SaveStamps::Start_Delivery, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_FootMines + 1 == SaveFormat_StartDelivery, "stamps are consecutive");
+static_assert(SaveFormat_FootMines == SaveStamps::Foot_Mines, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_Parity3Keys + 1 == SaveFormat_FootMines, "stamps are consecutive");
+static_assert(SaveFormat_Parity3Keys == SaveStamps::Parity3_Keys, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_IssueKeys + 1 == SaveFormat_Parity3Keys, "stamps are consecutive");
+static_assert(SaveFormat_BulletLaunchGround + 1 == SaveFormat_IssueKeys, "stamps are consecutive");
+static_assert(SaveFormat_BulletLaunchGround == SaveStamps::Bullet_Launch_Ground, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_DepotLine + 1 == SaveFormat_BulletLaunchGround, "stamps are consecutive");
 static_assert(SaveFormat_DepotLine == SaveStamps::Depot_Line, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_AIAttack + 1 == SaveFormat_DepotLine, "stamps are consecutive");
@@ -676,6 +744,12 @@ static_assert(SaveFormat_Rulesets == SaveStamps::Run_First, "savestamps.h starts
  * release number is date based and has no say in it.
  */
 unsigned int ExpectedGameVersion = SaveStamps::Newest;
+
+/*
+ * Pointers to the scratch cell that stands for every location outside the map are saved and
+ * loaded under this identity, which no address can take. The cell has no record of its own.
+ */
+static constexpr uintptr_t BlubCellID = UINTPTR_MAX;
 
 /*
  * OpenTS 0.1.0 packed stamp. 0.2.0 reads those saves by skipping members added after 0.1.0.
@@ -1682,6 +1756,7 @@ static bool Get_All(IStream *stream, bool save_net)
 		Rule->WallsBlockSight = false;
 		Rule->SensorArrayReveal = false;
 		Rule->SensorArrayAccuracy = 0;
+		Rule->HalfCliffSight = HalfCliff::SIGHT_PERCENT_DEFAULT;
 		Rule->TertiaryWeapons = false;
 		for (int pass = 0; pass < (overlay ? 2 : 1); pass++) {
 			CCINIClass const & ini = (pass == 0) ? *RuleINI : modeini;
@@ -1722,6 +1797,7 @@ static bool Get_All(IStream *stream, bool save_net)
 			Rule->WallsBlockSight = ini.Get_Bool("General", "WallsBlockSight", Rule->WallsBlockSight);
 			Rule->SensorArrayReveal = ini.Get_Bool("General", "SensorArrayReveal", Rule->SensorArrayReveal);
 			Rule->SensorArrayAccuracy = std::clamp(ini.Get_Int("General", "SensorArrayAccuracy", Rule->SensorArrayAccuracy), 0, 100);
+			Rule->HalfCliffSight = std::clamp(ini.Get_Int("General", "HalfCliffSight", Rule->HalfCliffSight), 0, 100);
 			Rule->TertiaryWeapons = ini.Get_Bool("General", "TertiaryWeapons", Rule->TertiaryWeapons);
 		}
 		for (int index = 0; index < UnitTypes.Count(); index++) {
@@ -1794,6 +1870,8 @@ bool Save_Game(const char *file_name, char const * descr)
 	WCHAR name[MAX_PATH];
 
 	DebugString("\nSAVING GAME [%s - %s]\n", file_name, descr);
+
+	Swizzler.Assign_ID(&BlubCell, BlubCellID);
 
 	MultiByteToWideChar(0,0, Saved_Game_Name(file_name).c_str(), -1, name, sizeof(name)/sizeof(WCHAR));
 
@@ -2103,6 +2181,7 @@ bool Load_Game(const char *file_name)
 		}
 	}
 
+	Swizzle_Here_I_Am(BlubCellID, &BlubCell);
 	if (!Swizzler.Resolve()) {
 		DebugString("\t***** FAILED! (pointers left unresolved)\n");
 		return(false);
@@ -2143,6 +2222,7 @@ bool Load_Game(const char *file_name)
 		Retire_Excavators();
 	}
 	Achievements_Match_Loaded();
+	WDT_Challenge_Match_Loaded();
 
 	// The next mission of a resumed campaign is played at the pair the save carries.
 	Session.CampaignDifficulty = Scen->Difficulty;
@@ -2250,6 +2330,7 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 		WallRise::Clear();	// Sections rising when the game was saved load standing (wallrise.h).
 		CollapseFX::Clear();	// Structures collapsing when the game was saved are not saved (collapsefx.h).
 		StructFX::Clear();	// Upgrades settling when the game was saved load in place (structfx.h).
+		LeapFX::Clear();	// Cliff leaps drawn in progress (leapfx.h).
 		HitSparks::Clear();	// Impact sparks in flight are not saved (hitsparks.h).
 		ShaderFX::Crate_Clear();	// Crate appear/disappear/capture visual state is render-only.
 		SpriteFx_Crate_Clear();

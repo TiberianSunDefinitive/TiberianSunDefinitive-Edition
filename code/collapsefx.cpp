@@ -1830,10 +1830,10 @@ bool Add_Anim_Part(Collapse & c, BuildingClass const & building, AnimClass const
 		part.Drawer = DRAWER_OBJECT;
 		part.Light = type->IsUseNormalLight
 			? NORMAL_LIGHT
-			: (GpuSprite_Light_Frame() ? building.Apparent_Brightness(Map[c.At].Display_Tile_Brightness()) : static_cast<int>(anim.AlternativeBrightness));
+			: (GpuSprite_Light_Frame() ? building.Apparent_Brightness(Map[c.At].Display_Object_Brightness()) : static_cast<int>(anim.AlternativeBrightness));
 	} else {
 		part.Drawer = DRAWER_ANIM;
-		part.Light = type->IsUseNormalLight ? NORMAL_LIGHT : Map[anim.Render_Coord().As_Cell()].Display_Tile_Brightness();
+		part.Light = type->IsUseNormalLight ? NORMAL_LIGHT : Map[anim.Render_Coord().As_Cell()].Display_Object_Brightness();
 	}
 	if (!Read_Profile(part)) {
 		return false;
@@ -1867,7 +1867,7 @@ void Add_Voxel_Turret(Collapse & c, BuildingClass const & building)
 		return;
 	}
 	Point2D const at = type.AnimData[BANIM_TURRET].Location + Point2D(0, sink.TurretDrop);
-	int const light = building.Apparent_Brightness(Map[c.At].Display_Tile_Brightness());
+	int const light = building.Apparent_Brightness(Map[c.At].Display_Object_Brightness());
 	WeaponDataStruct const * weapon = building.Get_Class_Weapon_Data(0);
 	if (type.IsTurretAnimAVoxel) {
 		int const zadjust = type.AnimData[BANIM_TURRET].ZAdjust;
@@ -2174,7 +2174,7 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 			return;
 		}
 	}
-	int const brightness = IonStormClass::Night_Object_Brightness(Map[c.At].Display_Tile_Brightness() + type.ExtraLight);
+	int const brightness = IonStormClass::Night_Object_Brightness(Map[c.At].Display_Object_Brightness() + type.ExtraLight);
 	Part & body = c.Parts[0];
 	body.Shape = shape;
 	body.Frame = (shapenum < shape->Get_Count() / 2) ? shapenum : shape->Get_Count() / 2;
@@ -2206,7 +2206,7 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 			if (damaged && type.IsDamagedDoor) {
 				frame += type.DoorStages;
 			}
-			door = Add_Object_Part(c, type.DoorAnim, frame, -5, ZGRAD_GROUND, false, IonStormClass::Night_Object_Brightness(Map[c.At].Display_Tile_Brightness()), false);
+			door = Add_Object_Part(c, type.DoorAnim, frame, -5, ZGRAD_GROUND, false, IonStormClass::Night_Object_Brightness(Map[c.At].Display_Object_Brightness()), false);
 		}
 	}
 	// Every animation standing on it or laid round it at its own offset: a radar dish, lights, turbines and the other
@@ -4059,9 +4059,9 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 	if (((!unit.IsOnBridge && unit.HeightAGL >= BRIDGE_LEPTON_HEIGHT) || (unit.IsOnBridge && unit.HeightAGL >= 0))
 		&& (cellptr.IsUnderBridge && ((cellptr.IsBridgeEastWest && cellptr.Adjacent_Cell(FACING_N).IsUnderBridge)
 			|| (!cellptr.IsBridgeEastWest && cellptr.Adjacent_Cell(FACING_W).IsUnderBridge)))) {
-		bright = Map[d.At].Display_Tile_Brightness() + (4 * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
+		bright = Map[d.At].Display_Object_Brightness() + (4 * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
 	} else {
-		bright = Map[d.At].Display_Tile_Brightness() + (Map[d.At].IsOvershadowed ? -500 : 0);
+		bright = Map[d.At].Display_Object_Brightness() + (Map[d.At].IsOvershadowed ? -500 : 0);
 	}
 	bright += Rule->ExtraUnitLight;
 	d.Brightness = unit.Apparent_Brightness(bright);
@@ -4391,7 +4391,7 @@ void CollapseFX::Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeCl
 	d.MovingAtDeath = true;
 	d.SpeedNorm = 1.0f;
 
-	int const cell_bright = Map.In_Radar(d.At) ? Map[d.At].Display_Tile_Brightness() : NORMAL_LIGHT;
+	int const cell_bright = Map.In_Radar(d.At) ? Map[d.At].Display_Object_Brightness() : NORMAL_LIGHT;
 	d.Brightness = std::clamp(cell_bright + Rule->ExtraAircraftLight, 150, 2000);
 	if (aircraft.Locomotion != nullptr) {
 		d.HullMatrix = aircraft.Locomotion->Draw_Matrix(nullptr);

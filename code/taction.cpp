@@ -81,6 +81,7 @@
 #include "savestream.h"
 #include "savestamps.h"
 #include "scenario.h"
+#include "scenvars.h"
 #include "session.h"
 #include "sun.h"
 #include "super.h"
@@ -108,8 +109,11 @@
 #include "draw.hh"
 #include "need.hh"
 
+#include <algorithm>
 #include <cstdio>
 #include <limits>
+
+#include <vector>
 
 DynamicVectorClass<TActionClass *> Actions;
 
@@ -237,7 +241,28 @@ static const struct {
 	{"Delete Attached Objects", "Removes every object attached to this trigger from the map silently, without destroying it."},
 	{"All Assign Mission...", "Gives every infantry, vehicle and aircraft of the trigger's house the specified mission."},
 	{"Make Ally (One-Way)...", "Cause this trigger's house to ally with the specified house, without the reverse alliance."},
-	{"Make Enemy (One-Way)...", "Cause this trigger's house to declare war on the specified house."}
+	{"Make Enemy (One-Way)...", "Cause this trigger's house to declare war on the specified house."},
+	{"Modify global by constant...", "Applies an operation to a global variable with a given number. Operations: 0 assign, 1 add, 2 subtract, 3 multiply, 4 divide, 5 modulo, 6 negate, 7 shift left, 8 shift right, 9 not, 10 xor, 11 or, 12 and, 13 maximum, 14 minimum."},
+	{"Modify global by global...", "Applies an operation to a global variable with the number another global holds."},
+	{"Modify global by local...", "Applies an operation to a global variable with the number a local holds."},
+	{"Increment global...", "Adds one to a global variable."},
+	{"Decrement global...", "Takes one from a global variable."},
+	{"Modify local by constant...", "Applies an operation to a local variable with a given number. The operations are those of Modify global by constant."},
+	{"Modify local by global...", "Applies an operation to a local variable with the number a global holds."},
+	{"Modify local by local...", "Applies an operation to a local variable with the number another local holds."},
+	{"Increment local...", "Adds one to a local variable."},
+	{"Decrement local...", "Takes one from a local variable."},
+	{"Random number to global...", "Stores a random whole number between two bounds in a global variable."},
+	{"Random number to local...", "Stores a random whole number between two bounds in a local variable."},
+	{"Print global...", "Shows the number a global variable holds as a message."},
+	{"Print local...", "Shows the number a local variable holds as a message."},
+	{"Enable templated text (unsupported)", "Numbered as in Vinifera. This action does nothing."},
+	{"Disable templated text (unsupported)", "Numbered as in Vinifera. This action does nothing."},
+	{"Adjust house modifier...", "Changes a modifier of the trigger's house by percentage points. Modifiers: 0 firepower, 1 armor, 2 ground speed, 3 air speed, 4 rate of fire, 5 cost, 6 build time."},
+	{"Apply Iron Curtain (unsupported)", "Numbered as in Vinifera. This action does nothing."},
+	{"Stop sounds at (unsupported)", "Numbered as in Vinifera. This action does nothing."},
+	{"Attach sound (unsupported)", "Numbered as in Vinifera. This action does nothing."},
+	{"Detach sound (unsupported)", "Numbered as in Vinifera. This action does nothing."}
 };
 #endif
 
@@ -694,6 +719,30 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		INVOKE(ALL_ASSIGN_MISSION);
 		INVOKE(MAKE_ALLY_ONE_WAY);
 		INVOKE(MAKE_ENEMY_ONE_WAY);
+		INVOKE(MODIFY_GLOBAL_CONSTANT);
+		INVOKE(MODIFY_GLOBAL_GLOBAL);
+		INVOKE(MODIFY_GLOBAL_LOCAL);
+		INVOKE(INCREMENT_GLOBAL);
+		INVOKE(DECREMENT_GLOBAL);
+		INVOKE(MODIFY_LOCAL_CONSTANT);
+		INVOKE(MODIFY_LOCAL_GLOBAL);
+		INVOKE(MODIFY_LOCAL_LOCAL);
+		INVOKE(INCREMENT_LOCAL);
+		INVOKE(DECREMENT_LOCAL);
+		INVOKE(RANDOM_TO_GLOBAL);
+		INVOKE(RANDOM_TO_LOCAL);
+		INVOKE(PRINT_GLOBAL);
+		INVOKE(PRINT_LOCAL);
+		INVOKE(ADJUST_HOUSE_MODIFIER);
+
+		case TACTION_ENABLE_TEMPLATED_TEXT:
+		case TACTION_DISABLE_TEMPLATED_TEXT:
+		case TACTION_APPLY_IRON_CURTAIN:
+		case TACTION_STOP_SOUNDS_AT:
+		case TACTION_ATTACH_SOUND:
+		case TACTION_DETACH_SOUND:
+			success = TAction_Unsupported();
+			break;
 
 		/*
 		**	Do no action at all.
@@ -1510,18 +1559,16 @@ bool TActionClass::TAction_PLAY_SOUND(HouseClass * , ObjectClass * , TriggerClas
 /// </summary>
 bool TActionClass::TAction_PLAY_SOUND_RANDOM(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
-	Cell list[100];
-	int count = 0;
+	std::vector<Cell> list;
 
 	for (int index = 0; index < WAYPT_COUNT; index++) {
 		if (Scen->Is_Valid_Waypoint(index)) {
-			list[count++] = Scen->Get_Waypoint_Cell(index);
-			if (count == ARRAY_SIZE(list)) break;
+			list.push_back(Scen->Get_Waypoint_Cell(index));
 		}
 	}
 
-	if (count > 0) {
-		Sound_Effect(Data.Sound, Coord(list[Random_Pick(0, count - 1)]));
+	if (!list.empty()) {
+		Sound_Effect(Data.Sound, Coord(list[Random_Pick(0, (int)list.size() - 1)]));
 	}
 	return(true);
 }
@@ -2795,6 +2842,174 @@ bool TActionClass::TAction_MAKE_ENEMY_ONE_WAY(HouseClass * house, ObjectClass * 
 	return(true);
 }
 
+static_assert(TACTION_MAKE_ENEMY_ONE_WAY == 118 && TACTION_MODIFY_GLOBAL_CONSTANT == 119 && TACTION_DETACH_SOUND == 139, "the Vinifera trigger action numbers");
+
+
+/// <summary>
+/// Applies the operation named by P2 to the global or local named by P1. The operand (P3) is a
+/// number, or the number held by a global or a local, as the action's kind says.
+/// </summary>
+bool TActionClass::Modify_Variable(bool is_global, int operand_kind)
+{
+	int current = 0;
+	if (!(is_global ? Scen->Fetch_Global_Number(Data.Value, current) : Scen->Fetch_Local_Number(Data.Value, current))) {
+		return(false);
+	}
+	int operand = TriggerRect.Y;
+	if (operand_kind == 1 && !Scen->Fetch_Global_Number(TriggerRect.Y, operand)) {
+		return(false);
+	}
+	if (operand_kind == 2 && !Scen->Fetch_Local_Number(TriggerRect.Y, operand)) {
+		return(false);
+	}
+	int const result = ScenVars::Apply(TriggerRect.X, current, operand);
+	if (is_global) {
+		Scen->Set_Global_Number(Data.Value, result);
+	} else {
+		Scen->Set_Local_Number(Data.Value, result);
+	}
+	return(true);
+}
+
+
+bool TActionClass::TAction_MODIFY_GLOBAL_CONSTANT(HouseClass *, ObjectClass *, TriggerClass *, Cell const &) {return(Modify_Variable(true, 0));}
+bool TActionClass::TAction_MODIFY_GLOBAL_GLOBAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &) {return(Modify_Variable(true, 1));}
+bool TActionClass::TAction_MODIFY_GLOBAL_LOCAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &) {return(Modify_Variable(true, 2));}
+bool TActionClass::TAction_MODIFY_LOCAL_CONSTANT(HouseClass *, ObjectClass *, TriggerClass *, Cell const &) {return(Modify_Variable(false, 0));}
+bool TActionClass::TAction_MODIFY_LOCAL_GLOBAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &) {return(Modify_Variable(false, 1));}
+bool TActionClass::TAction_MODIFY_LOCAL_LOCAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &) {return(Modify_Variable(false, 2));}
+
+
+bool TActionClass::TAction_INCREMENT_GLOBAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	int number = 0;
+	if (!Scen->Fetch_Global_Number(Data.Value, number)) return(false);
+	Scen->Set_Global_Number(Data.Value, ScenVars::Apply(ScenVars::OP_ADD, number, 1));
+	return(true);
+}
+
+
+bool TActionClass::TAction_DECREMENT_GLOBAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	int number = 0;
+	if (!Scen->Fetch_Global_Number(Data.Value, number)) return(false);
+	Scen->Set_Global_Number(Data.Value, ScenVars::Apply(ScenVars::OP_SUBTRACT, number, 1));
+	return(true);
+}
+
+
+bool TActionClass::TAction_INCREMENT_LOCAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	int number = 0;
+	if (!Scen->Fetch_Local_Number(Data.Value, number)) return(false);
+	Scen->Set_Local_Number(Data.Value, ScenVars::Apply(ScenVars::OP_ADD, number, 1));
+	return(true);
+}
+
+
+bool TActionClass::TAction_DECREMENT_LOCAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	int number = 0;
+	if (!Scen->Fetch_Local_Number(Data.Value, number)) return(false);
+	Scen->Set_Local_Number(Data.Value, ScenVars::Apply(ScenVars::OP_SUBTRACT, number, 1));
+	return(true);
+}
+
+
+// Two draws of the synchronised random numbers fill a whole word, so any range can be picked from.
+// Random_Pick itself never returns when the range is wider than a signed number holds.
+static unsigned int Variable_Roll(void)
+{
+	unsigned int const high = (unsigned int)Random_Pick(0, 0xFFFF);
+	unsigned int const low = (unsigned int)Random_Pick(0, 0xFFFF);
+	return((high << 16) | low);
+}
+
+
+bool TActionClass::TAction_RANDOM_TO_GLOBAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	int number = 0;
+	if (!Scen->Fetch_Global_Number(Data.Value, number)) return(false);
+	Scen->Set_Global_Number(Data.Value, ScenVars::Pick_Between(TriggerRect.X, TriggerRect.Y, Variable_Roll()));
+	return(true);
+}
+
+
+bool TActionClass::TAction_RANDOM_TO_LOCAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	int number = 0;
+	if (!Scen->Fetch_Local_Number(Data.Value, number)) return(false);
+	Scen->Set_Local_Number(Data.Value, ScenVars::Pick_Between(TriggerRect.X, TriggerRect.Y, Variable_Roll()));
+	return(true);
+}
+
+
+static void Print_Number(int number)
+{
+	char text[32];
+	std::snprintf(text, sizeof(text), "%d", number);
+	Session.Messages.Add_Message(NULL, 0, text, 0, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), Rule->MessageDelay * TICKS_PER_MINUTE);
+}
+
+
+bool TActionClass::TAction_PRINT_GLOBAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	int number = 0;
+	if (!Scen->Fetch_Global_Number(Data.Value, number)) return(false);
+	Print_Number(number);
+	return(true);
+}
+
+
+bool TActionClass::TAction_PRINT_LOCAL(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	int number = 0;
+	if (!Scen->Fetch_Local_Number(Data.Value, number)) return(false);
+	Print_Number(number);
+	return(true);
+}
+
+
+/// <summary>
+/// Changes one of the trigger house's modifiers (P1: 0 firepower, 1 armor, 2 ground speed, 3 air
+/// speed, 4 rate of fire, 5 cost, 6 build time) by P2 percentage points, down to one percent.
+/// </summary>
+bool TActionClass::TAction_ADJUST_HOUSE_MODIFIER(HouseClass * house, ObjectClass *, TriggerClass *, Cell const &)
+{
+	if (house == NULL) {
+		return(false);
+	}
+	double * const modifiers[] = {
+		&house->FirepowerBias,
+		&house->ArmorBias,
+		&house->GroundspeedBias,
+		&house->AirspeedBias,
+		&house->ROFBias,
+		&house->CostBias,
+		&house->BuildSpeedBias
+	};
+	if (Data.Value < 0 || Data.Value >= ARRAY_SIZE(modifiers)) {
+		return(false);
+	}
+
+	// Armor is divided by its modifier, so none may reach zero.
+	double & modifier = *modifiers[Data.Value];
+	modifier = std::max(modifier + TriggerRect.X / 100.0, 0.01);
+	return(true);
+}
+
+
+/// <summary>
+/// A Vinifera action that is numbered here but not carried out: templated text, the Iron Curtain
+/// and the attached sounds.
+/// </summary>
+bool TActionClass::TAction_Unsupported(void)
+{
+	MissionTrace::Log("  action %d is not supported", (int)Action);
+	return(false);
+}
+
+
 #ifdef _DEBUG
 /***********************************************************************************************
  * Action_From_Name -- retrieves ActionType for given name                                     *
@@ -2818,7 +3033,7 @@ TActionType Action_From_Name (char const * name)
 	}
 
 	for (TActionType i = TACTION_NONE; i < TACTION_COUNT; ++i) {
-		if (!stricmp(name, _ActionText[i].Name)) {
+		if (_ActionText[i].Name != NULL && !stricmp(name, _ActionText[i].Name)) {
 			return(i);
 		}
 	}
@@ -3014,6 +3229,31 @@ NeedType Action_Needs(TActionType action)
 
 		case TACTION_ALL_ASSIGN_MISSION:
 			return(NEED_MISSION);
+
+		case TACTION_MODIFY_GLOBAL_CONSTANT:
+		case TACTION_MODIFY_GLOBAL_GLOBAL:
+		case TACTION_MODIFY_GLOBAL_LOCAL:
+		case TACTION_MODIFY_LOCAL_CONSTANT:
+		case TACTION_MODIFY_LOCAL_GLOBAL:
+		case TACTION_MODIFY_LOCAL_LOCAL:
+			return(NEED_VARIABLE_OPERATION);
+
+		case TACTION_RANDOM_TO_GLOBAL:
+		case TACTION_RANDOM_TO_LOCAL:
+			return(NEED_VARIABLE_RANGE);
+
+		case TACTION_INCREMENT_GLOBAL:
+		case TACTION_DECREMENT_GLOBAL:
+		case TACTION_PRINT_GLOBAL:
+			return(NEED_GLOBAL);
+
+		case TACTION_INCREMENT_LOCAL:
+		case TACTION_DECREMENT_LOCAL:
+		case TACTION_PRINT_LOCAL:
+			return(NEED_LOCAL);
+
+		case TACTION_ADJUST_HOUSE_MODIFIER:
+			return(NEED_HOUSE_MODIFIER);
 
 		default:
 			break;

@@ -53,6 +53,13 @@ AutoCrush:
   "TechnoTypeClass::IsAutoCrush": {verdict: distinct}
   "RulesClass::IQCrush": {verdict: distinct}
 
+Bay:
+  "OrbitalDrop::None":
+    verdict: distinct
+    note: >-
+      read again from the OrbitalDropNod section for the Nod side, where the default
+      is NATUNL; in the OrbitalDrop section it is GADROP
+
 BehavesLike:
   "ParticleTypeClass::buffer": {verdict: distinct}
   "ParticleSystemTypeClass::buffer": {verdict: distinct}
@@ -68,6 +75,13 @@ BounceSound:
 Bright:
   "WeaponTypeClass::IsBright": {verdict: distinct}
   "WarheadTypeClass::IsBright": {verdict: distinct}
+
+Catalog:
+  "OrbitalDrop::None":
+    verdict: distinct
+    note: >-
+      read again from the OrbitalDropNod section for the Nod side, which has its
+      own default list
 
 Color:
   "BulletTypeClass::Color": {verdict: distinct}
@@ -111,10 +125,21 @@ DetailLevel:
   "AnimTypeClass::DetailLevel": {verdict: distinct}
   "OptionsClass::DetailLevel": {verdict: distinct}
 
+Dropship:
+  "OrbitalDrop::None":
+    verdict: distinct
+    note: >-
+      read again from the OrbitalDropNod section for the Nod side, where the default
+      is MNTK; in the OrbitalDrop section it is DSHP
+
 Elasticity:
   "AnimTypeClass::Elasticity": {verdict: distinct}
   "BulletTypeClass::Elasticity": {verdict: distinct}
   "VoxelAnimTypeClass::Elasticity": {verdict: distinct}
+
+Enabled:
+  "StartDelivery::Config": {verdict: distinct}
+  "TiberiumFlora::s": {verdict: distinct}
 
 Engineer:
   "InfantryTypeClass::IsEngineer": {verdict: distinct}
@@ -306,6 +331,10 @@ Strength:
     verdict: distinct
     specializes: "ObjectTypeClass::MaxStrength"
 
+SurfaceFrames:
+  "OrbitalDrop::None": {verdict: distinct}
+  "StartDelivery::None": {verdict: distinct}
+
 TechLevel:
   "TechnoTypeClass::Level": {verdict: distinct}
   "TeamTypeClass::TechLevel": {verdict: distinct}
@@ -341,6 +370,11 @@ TiberiumGrows:
 TiberiumHeal:
   "TechnoTypeClass::IsTiberiumHeal": {verdict: distinct}
   "RulesClass::TiberiumHeal": {verdict: distinct}
+
+TilesInSet:
+  "IsometricTileTypeClass::tiles_in_set":
+    verdict: distinct
+    absorbs: ["IsometricTileTypeClass::count"]
 
 TrailerAnim:
   "AnimTypeClass::TrailerAnim": {verdict: distinct}

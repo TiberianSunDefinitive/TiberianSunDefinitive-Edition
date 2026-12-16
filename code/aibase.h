@@ -736,6 +736,24 @@ namespace AIBase
 	}
 
 	// -------------------------------------------------------------------------
+	// 7. Storage: a "new" computer, and any defending in Horde Defence, keeps the human storage rule
+	//    (HouseClass::Harvested) and builds silos
+	// -------------------------------------------------------------------------
+
+	constexpr int SILO_FREE_LOADS = 2;	// a silo is queued while room is left for fewer than this many full loads
+	constexpr int SILO_MAX = 10;		// no more silos than this standing
+
+	/// True when the house should queue a storage building now: it has storage (a refinery), room for fewer than
+	/// SILO_FREE_LOADS full harvester loads, fewer than SILO_MAX silos standing, and none already on the way.
+	constexpr bool Wants_Silo(int capacity, int stored, int load, int silos, bool pending)
+	{
+		if (pending || capacity <= 0 || load <= 0 || silos >= SILO_MAX) {
+			return(false);
+		}
+		return(capacity - stored < SILO_FREE_LOADS * load);
+	}
+
+	// -------------------------------------------------------------------------
 	// Serialization & Digest (AIMemory tag BASE)
 	// -------------------------------------------------------------------------
 

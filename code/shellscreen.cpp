@@ -25,6 +25,7 @@
 #include "keyboard.h"
 #include "msgloop.h"
 #include "netshare.h"
+#include "opsmapdress.h"
 #include "overlayhost.h"
 #include "playercolors.h"
 #include "goptions.h"
@@ -710,7 +711,7 @@ void ShellScreenClass::Holo_Shot_Page(char const * folder, char const * page, ch
 }
 
 
-int ShellScreenClass::Shot_Click(int id, int arg, int button)
+bool ShellScreenClass::Shot_Point(int id, int arg)
 {
 	ShellHitType const * found = nullptr;
 	for (auto it = Hits.rbegin(); it != Hits.rend() && found == nullptr; ++it) {
@@ -718,11 +719,20 @@ int ShellScreenClass::Shot_Click(int id, int arg, int button)
 	}
 	if (found == nullptr) {
 		DebugString("HoloInput: no hit %d/%d to click\n", id, arg);
-		return(-2);
+		return(false);
 	}
 	ShotPointer = true;
 	ShotX = found->X + found->W / 2.0f;
 	ShotY = found->Y + found->H / 2.0f;
+	return(true);
+}
+
+
+int ShellScreenClass::Shot_Click(int id, int arg, int button)
+{
+	if (!Shot_Point(id, arg)) {
+		return(-2);
+	}
 	// The pointer arrives first (hover), then the button goes down and up.
 	int result = Step();
 	if (result == -1) {
@@ -850,8 +860,89 @@ void Shell_Focus_Frame(ShellCanvasClass & canvas, float x, float y, float w, flo
 void Shell_Modal_Backing(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
 	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
-		canvas.Fill(x, y, w, h, skin->PopupFill, skin->PopupAlpha);
+		canvas.Fill(x, y, w, h, skin->PopupFill);
+		// Without its outline the window stands off from the page by a lighter ground.
+		Shell_Quiet_Ground(canvas, x, y, w, h);
 	}
+}
+
+
+void Shell_Open_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h)
+{
+	// The flat panel colour is all but the backdrop's; without an outline the flat page takes the next one up.
+	canvas.Fill(x, y, w, h, canvas.Get_Skin() != nullptr ? SHELL_PANEL : SHELL_GRID);
+}
+
+
+void Shell_Quiet_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h, bool hover)
+{
+	canvas.Fill(x, y, w, h, SHELL_RULE, hover ? SHELL_QUIET_HOVER : SHELL_QUIET_REST);
+}
+
+
+void Shell_Entry_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h, bool editing, bool hover)
+{
+	Shell_Quiet_Ground(canvas, x, y, w, h, editing || hover);
+	if (editing) {
+		canvas.Fill(x, y, ShellSkin::FOCUS_BAR, h, SHELL_GREEN);
+	}
+}
+
+
+void Shell_Popup_Ground(ShellCanvasClass & canvas, float x, float y, float w, float h)
+{
+	canvas.Fill(x, y, w, h, canvas.Get_Skin() != nullptr ? canvas.Get_Skin()->PopupFill : SHELL_BLACK);
+	Shell_Quiet_Ground(canvas, x, y, w, h, true);
+}
+
+
+unsigned Shell_Popup_Ink(ShellCanvasClass & canvas, unsigned color)
+{
+	ShellSkin::SkinType const * const skin = canvas.Get_Skin();
+	unsigned rule = SHELL_RULE;
+	int alpha = SHELL_QUIET_HOVER;
+	if (skin != nullptr) skin->Map(ShellSkin::FILL, rule, alpha);
+	return(ShellSkin::Lighten(color, ShellSkin::Blend(skin != nullptr ? skin->PopupFill : SHELL_BLACK, rule, alpha)));
+}
+
+
+void Shell_Key_Bar(ShellCanvasClass & canvas, float x, float y, float h)
+{
+	canvas.Fill(x, y, ShellSkin::FOCUS_BAR, h, SHELL_GREEN);
+}
+
+
+void Shell_Row_Rule(ShellCanvasClass & canvas, float x, float y, float w)
+{
+	canvas.Fill(x, y, w, 2.0f, SHELL_RULE, 150);
+}
+
+
+ShellFocusInkType Shell_Open_Tab(ShellCanvasClass & canvas, float x, float y, float w, float h, bool on, bool hover)
+{
+	if (on) {
+		return(Shell_Focus(canvas, x, y, w, h));
+	}
+	Shell_Quiet_Ground(canvas, x, y, w, h, hover);
+	return(ShellFocusInkType {SHELL_WHITE, SHELL_MUTED, SHELL_RULE});
+}
+
+
+ShellFocusInkType Shell_Open_Cell(ShellCanvasClass & canvas, float x, float y, float w, float h, float gap, bool first, bool last, bool focus, bool hover)
+{
+	float const top = first ? y : y - gap / 2.0f;
+	float const bottom = last ? y + h : y + h + gap / 2.0f;
+	ShellFocusInkType mark = {SHELL_WHITE, SHELL_MUTED, SHELL_RULE};
+	if (focus) {
+		mark = Shell_Focus(canvas, x, top, w, bottom - top);
+	} else {
+		Shell_Open_Ground(canvas, x, top, w, bottom - top);
+		if (hover) Shell_Quiet_Ground(canvas, x, top, w, bottom - top);
+	}
+	if (!last) {
+		Shell_Row_Rule(canvas, x, bottom - 2.0f, w);
+	}
+	return(mark);
 }
 
 
@@ -982,8 +1073,32 @@ ShellTipType const * ShellScreenClass::Find_Tip(float x, float y) const
 }
 
 
+void ShellScreenClass::Place_Tip(ShellTipType const & tip, float w, float h, float bw, float bh, float & x, float & y) const
+{
+	(void)tip;
+	ShellTip::Place(MouseX, MouseY, w, h, bw, bh, x, y);
+}
+
+
+float const TIP_SIZE = 26.0f;
+float const TIP_PITCH = 38.0f;
+float const TIP_PAD = 20.0f;
+
+std::vector<std::string> ShellScreenClass::Tip_Lines(ShellCanvasClass & canvas, char const * text, float & w, float & h)
+{
+	std::vector<std::string> const lines = Shell_Wrap(canvas, text, SHELL_FONT_BODY, TIP_SIZE, 1000.0f);
+	float width = 0.0f;
+	for (std::string const & line : lines) {
+		width = std::max(width, canvas.Measure(line.c_str(), SHELL_FONT_BODY, TIP_SIZE));
+	}
+	w = width + TIP_PAD * 2.0f;
+	h = lines.size() * TIP_PITCH + TIP_PAD * 2.0f - (TIP_PITCH - TIP_SIZE);
+	return(lines);
+}
+
+
 /// <summary>
-/// Draws the tip the mouse rests on, wrapped to a few lines in a framed box beside the mouse,
+/// Draws the tip the mouse rests on, wrapped to a few lines in a box where Place_Tip puts it,
 /// inside the screen or the dialog's box.
 /// </summary>
 void ShellScreenClass::Draw_Tip(ShellCanvasClass & canvas)
@@ -992,34 +1107,20 @@ void ShellScreenClass::Draw_Tip(ShellCanvasClass & canvas)
 	if (tip == nullptr || tip->Text != TipHover.Text) {
 		return;
 	}
-	float const size = 26.0f;
-	float const pitch = 38.0f;
-	float const pad = 20.0f;
-	std::vector<std::string> const lines = Shell_Wrap(canvas, tip->Text.c_str(), SHELL_FONT_BODY, size, 1000.0f);
+	float w = 0.0f;
+	float h = 0.0f;
+	std::vector<std::string> const lines = Tip_Lines(canvas, tip->Text.c_str(), w, h);
 	if (lines.empty()) {
 		return;
 	}
-	float width = 0.0f;
-	for (std::string const & line : lines) {
-		width = std::max(width, canvas.Measure(line.c_str(), SHELL_FONT_BODY, size));
-	}
-	float const w = width + pad * 2.0f;
-	float const h = lines.size() * pitch + pad * 2.0f - (pitch - size);
 	float const bw = Box_Width() > 0.0f ? Box_Width() : (float)SHELL_DESIGN_WIDTH;
 	float const bh = Box_Height() > 0.0f ? Box_Height() : (float)SHELL_DESIGN_HEIGHT;
 	float x = 0.0f;
 	float y = 0.0f;
-	ShellTip::Place(MouseX, MouseY, w, h, bw, bh, x, y);
-	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
-		// On the holotable: the preview's #tip box.
-		canvas.Fill(x, y, w, h, skin->PopupFill, skin->PopupAlpha);
-		canvas.Frame(x, y, w, h, 2.0f, skin->PopupBorder, skin->PopupBorderAlpha);
-	} else {
-		canvas.Fill(x, y, w, h, SHELL_PANEL2);
-		canvas.Frame(x, y, w, h, 2.0f, SHELL_SOFT);
-	}
+	Place_Tip(*tip, w, h, bw, bh, x, y);
+	Shell_Popup_Ground(canvas, x, y, w, h);
 	for (size_t index = 0; index < lines.size(); index++) {
-		canvas.Text(x + pad, y + pad + index * pitch, lines[index].c_str(), SHELL_FONT_BODY, size, SHELL_WHITE);
+		canvas.Text(x + TIP_PAD, y + TIP_PAD + index * TIP_PITCH, lines[index].c_str(), SHELL_FONT_BODY, TIP_SIZE, SHELL_WHITE);
 	}
 }
 
@@ -1531,8 +1632,7 @@ void ShellScreenClass::Header(ShellCanvasClass & canvas, char const * title, cha
 {
 	Shell_Draw_Brand(canvas);
 
-	float width = 300.0f;
-	float x = SHELL_DESIGN_WIDTH - SHELL_MARGIN - (width * tiles.size() + 12.0f * (tiles.size() - 1));
+	float x = Header_Tiles_X(tiles);
 	// On the holotable the mark follows the page's scheme, as the menu's does (queue/w2/holopages-2520.md, P3); a page
 	// about a side wears that side's scheme through Holo_Page_Nod.
 	bool const nodlogo = Holo_Drawing(canvas) ? Holo_Page_Nod() : Header_Nod();
@@ -1540,8 +1640,62 @@ void ShellScreenClass::Header(ShellCanvasClass & canvas, char const * title, cha
 	Hit(x - 12.0f - 300.0f, 96.0f, 300.0f, 104.0f, SHELL_LOGO_HIT, nodlogo ? 1 : 0);
 	if (Shell_Logo_Speaking()) Animating = true;
 	Shell_Draw_Version(canvas);
+	Header_Tiles(canvas, tiles);
+
+	float titlewidth = canvas.Text(SHELL_MARGIN, SHELL_TITLE_Y, title, SHELL_FONT_DISPLAY, 44.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
+	canvas.Text(SHELL_MARGIN + titlewidth + 32.0f, SHELL_TITLE_Y + 16.0f, code, SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
+}
+
+
+void ShellScreenClass::Header_Emblem(ShellCanvasClass & canvas, char const * title, bool nod, char const * code, std::vector<ShellTileType> const & tiles)
+{
+	// The emblem at the game logo's place and height, its own width (GDI.PNG is square, NOD.PNG wider).
+	char const * const emblem = nod ? "NOD.PNG" : "GDI.PNG";
+	float const h = OpsMapDress::OPS_EMBLEM_H;
+	float w = h;
+	int iw = 0;
+	int ih = 0;
+	if (Shell_Image_Size(emblem, iw, ih) && iw > 0 && ih > 0) {
+		w = h * iw / ih;
+		canvas.Draw_Image(emblem, OpsMapDress::OPS_EMBLEM_X, OpsMapDress::OPS_EMBLEM_Y, w, h);
+	} else {
+		Holo_Draw_Mark(canvas, nod ? HOLO_MARK_NOD : HOLO_MARK_GDI, OpsMapDress::OPS_EMBLEM_X, OpsMapDress::OPS_EMBLEM_Y, h, nod ? SHELL_RED : SHELL_AMBER);
+	}
+
+	float const right = Header_Tiles_X(tiles) - 12.0f;
+	Shell_Draw_EVA_Tile(canvas, right, nod);
+	Hit(right - 300.0f, 96.0f, 300.0f, 104.0f, SHELL_LOGO_HIT, nod ? 1 : 0);
+	if (Shell_Logo_Speaking()) Animating = true;
+	Shell_Draw_Version(canvas);
+	Header_Tiles(canvas, tiles);
+
+	float const size = 44.0f;
+	OpsMapDress::TitleType const at = OpsMapDress::Title_Beside(OpsMapDress::OPS_EMBLEM_X, OpsMapDress::OPS_EMBLEM_Y, w, h, size);
+	float const top = Holo_Css_Text(at.Top, size);
+	float titlewidth = canvas.Text(at.X, top, title, SHELL_FONT_DISPLAY, size, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
+	if (code != nullptr && code[0] != '\0') {
+		canvas.Text(at.X + titlewidth + 32.0f, top + 16.0f, code, SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
+	}
+}
+
+
+// The header's tiles end at the right margin; this is where the first starts.
+float ShellScreenClass::Header_Tiles_X(std::vector<ShellTileType> const & tiles) const
+{
+	float const width = 300.0f;
+	return(SHELL_DESIGN_WIDTH - SHELL_MARGIN - (width * tiles.size() + 12.0f * (tiles.size() - 1)));
+}
+
+
+void ShellScreenClass::Header_Tiles(ShellCanvasClass & canvas, std::vector<ShellTileType> const & tiles)
+{
+	float const width = 300.0f;
+	float x = Header_Tiles_X(tiles);
 	for (ShellTileType const & tile : tiles) {
 		canvas.Fill(x, 96.0f, width, 104.0f, tile.Background);
+		if (tile.Hit >= 0 && Is_Hover(tile.Hit, 0)) {
+			canvas.Fill(x, 96.0f, width, 104.0f, tile.Background == SHELL_WHITE ? SHELL_GREEN : SHELL_WHITE, 70);
+		}
 		canvas.Text(x + 18.0f, 110.0f, tile.Code, SHELL_FONT_MONO, 20.0f, tile.Ink, SHELL_ALIGN_LEFT, 0.14f);
 		float valuex = x + 18.0f;
 		if (tile.Icon != SHELL_ICON_NONE) {
@@ -1550,23 +1704,16 @@ void ShellScreenClass::Header(ShellCanvasClass & canvas, char const * title, cha
 		}
 		Marquee(canvas, valuex, 152.0f, x + width - 18.0f - valuex, tile.Value.c_str(), SHELL_FONT_DISPLAY, 26.0f, tile.Ink);
 		if (tile.Hit >= 0) {
-			if (Is_Hover(tile.Hit, 0)) {
-				canvas.Frame(x, 96.0f, width, 104.0f, 4.0f, SHELL_WHITE);
-			}
 			Hit(x, 96.0f, width, 104.0f, tile.Hit, 0, SHELL_HIT_BUTTON);
 		}
 		x += width + 12.0f;
 	}
-
-	float titlewidth = canvas.Text(SHELL_MARGIN, SHELL_TITLE_Y, title, SHELL_FONT_DISPLAY, 44.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Text(SHELL_MARGIN + titlewidth + 32.0f, SHELL_TITLE_Y + 16.0f, code, SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
 }
 
 
 void ShellScreenClass::Panel(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
-	canvas.Fill(x, y, w, h, SHELL_PANEL);
-	canvas.Frame(x, y, w, h, 2.0f, SHELL_RULE);
+	Shell_Open_Ground(canvas, x, y, w, h);
 }
 
 
@@ -1576,7 +1723,6 @@ float ShellScreenClass::Panel_Head(ShellCanvasClass & canvas, float x, float y, 
 	canvas.Fill(x, y, codewidth, 68.0f, bar);
 	canvas.Text(x + 24.0f, y + 20.0f, code, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
 	canvas.Text(x + codewidth + 24.0f, y + 20.0f, title, SHELL_FONT_DISPLAY, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.1f);
-	canvas.Fill(x, y + 68.0f, w, 2.0f, SHELL_RULE);
 	return(y + 70.0f);
 }
 
@@ -1584,38 +1730,21 @@ float ShellScreenClass::Panel_Head(ShellCanvasClass & canvas, float x, float y, 
 void ShellScreenClass::Button(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * label, int id, int arg, bool primary, bool enabled)
 {
 	bool hover = enabled && Is_Hover(id, arg);
-	unsigned background = primary ? (hover ? SHELL_GREEN : SHELL_WHITE) : (hover ? SHELL_WHITE : SHELL_BLACK);
-	unsigned ink = primary || hover ? SHELL_BLACK : SHELL_WHITE;
-	unsigned border = enabled ? (primary || hover ? background : SHELL_RULE2) : SHELL_RULE;
-	if (!enabled) {
-		background = SHELL_PANEL;
-		ink = SHELL_RULE2;
-	}
 	bool const holo = Holo_Drawing(canvas);
-	ShellFocusInkType focus = {ink, ink, border};
-	bool marked = false;
-	if (holo && enabled && (primary || hover)) {
-		// On the holotable (decision 32): a primary button is a call to action, its accent bar along the bottom; a
-		// hovered one is the focused button, its bar on the left. A hovered primary button's border turns the accent.
-		focus = Shell_Focus(canvas, x, y, w, h, ShellFocusPaletteType(), primary);
-		ink = focus.Ink;
-		border = primary && hover ? focus.Accent : focus.Border;
-		focus.Border = border;
-		marked = true;
-	} else if (enabled && background == SHELL_WHITE) {
-		// The white block of a primary or hovered button is the focus mark (item 9).
-		focus = Shell_Focus(canvas, x, y, w, h);
-		ink = focus.Ink;
-		border = focus.Border;
+	unsigned ink = !enabled ? SHELL_RULE2 : (primary || hover ? SHELL_BLACK : SHELL_WHITE);
+	// A quiet ground, and the focus mark under the pointer; a primary button is a call to action (on the holotable,
+	// decision 32, its accent bar runs along the bottom) and takes a second coat of the accent when hovered.
+	if (!enabled) {
+		canvas.Fill(x, y, w, h, SHELL_RULE, SHELL_QUIET_REST / 2);
+	} else if (primary && hover && !holo) {
+		canvas.Fill(x, y, w, h, SHELL_GREEN);
+	} else if (primary || hover) {
+		ink = Shell_Focus(canvas, x, y, w, h, ShellFocusPaletteType(), holo && primary).Ink;
+		if (primary && hover) canvas.Fill(x, y, w, h, SHELL_GREEN, ShellSkin::FOCUS_TINT_ALPHA);
 	} else {
-		canvas.Fill(x, y, w, h, background);
+		Shell_Quiet_Ground(canvas, x, y, w, h);
 	}
-	if (marked) {
-		Shell_Focus_Frame(canvas, x, y, w, h, 2.0f, focus);
-	} else {
-		canvas.Frame(x, y, w, h, 2.0f, border);
-	}
-	if (Holo_Drawing(canvas)) {
+	if (holo) {
 		// On the holotable a label is never cut or squeezed past its floor: it shrinks, then scrolls (decision 31).
 		Fit_Line(canvas, x + w / 2.0f, y + h / 2.0f - 32.0f * 0.5625f, w - 32.0f, label, SHELL_FONT_DISPLAY, 32.0f, ink, SHELL_ALIGN_CENTER, 0.12f);
 	} else {
@@ -1654,11 +1783,13 @@ void ShellScreenClass::Slider(ShellCanvasClass & canvas, float x, float y, float
 void ShellScreenClass::Toggle(ShellCanvasClass & canvas, float x, float y, bool on, int id, int arg, bool enabled)
 {
 	bool hover = enabled && Is_Hover(id, arg);
-	unsigned frame = !enabled ? SHELL_RULE : (on ? SHELL_WHITE : (hover ? SHELL_SOFT : SHELL_RULE2));
-	canvas.Fill(x, y, 96.0f, 48.0f, on && enabled ? SHELL_WHITE : SHELL_BLACK);
-	canvas.Frame(x, y, 96.0f, 48.0f, 2.0f, frame);
-	// A disabled toggle has a black track, so its knob must not be black when it is on.
-	canvas.Fill(on ? x + 52.0f : x + 6.0f, y + 6.0f, 38.0f, 36.0f, !enabled ? (on ? SHELL_RULE2 : SHELL_RULE) : (on ? SHELL_BLACK : SHELL_MUTED));
+	// Filled shapes: on is the white track, off a grey one with a light knob, disabled a faint one with a dim knob.
+	if (!enabled) {
+		Shell_Quiet_Ground(canvas, x, y, 96.0f, 48.0f);
+	} else {
+		canvas.Fill(x, y, 96.0f, 48.0f, on ? SHELL_WHITE : SHELL_RULE2);
+	}
+	canvas.Fill(on ? x + 52.0f : x + 6.0f, y + 6.0f, 38.0f, 36.0f, !enabled ? SHELL_RULE2 : (on ? SHELL_BLACK : (hover ? SHELL_WHITE : SHELL_MUTED)));
 	canvas.Text(x - 20.0f, y + 10.0f, on ? "ON" : "OFF", SHELL_FONT_MONO, 24.0f, enabled ? SHELL_MUTED : SHELL_RULE2, SHELL_ALIGN_RIGHT, 0.1f);
 	if (enabled) {
 		Hit(x - 100.0f, y - 8.0f, 204.0f, 64.0f, id, arg, SHELL_HIT_TOGGLE | (on ? SHELL_HIT_STATE_ON : 0));
@@ -1669,13 +1800,11 @@ void ShellScreenClass::Toggle(ShellCanvasClass & canvas, float x, float y, bool 
 void ShellScreenClass::Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch)
 {
 	bool hover = enabled && Is_Hover(id, arg);
-	canvas.Fill(x, y, w, h, hover ? SHELL_PANEL2 : SHELL_PANEL);
-	canvas.Frame(x, y, w, h, 2.0f, hover ? SHELL_SOFT : SHELL_RULE);
+	if (hover) Shell_Quiet_Ground(canvas, x, y, w, h, true);
 	unsigned ink = enabled ? SHELL_WHITE : SHELL_RULE2;
 	float textx = x + SHELL_CYCLER_ARROW;
 	if (swatch != 0xFFFFFFFF) {
 		canvas.Fill(textx, y + (h - 36.0f) / 2.0f, 36.0f, 36.0f, swatch);
-		canvas.Frame(textx, y + (h - 36.0f) / 2.0f, 36.0f, 36.0f, 2.0f, SHELL_RULE2);
 		textx += 56.0f;
 	}
 	Marquee(canvas, textx, y + h / 2.0f - 18.0f, x + w - SHELL_CYCLER_ARROW - textx, value, SHELL_FONT_BODY, 28.0f, ink);
@@ -1692,14 +1821,12 @@ void ShellScreenClass::Compact_Cycler(ShellCanvasClass & canvas, float x, float 
 {
 	float const arrow = 40.0f;
 	bool hover = enabled && Is_Hover(id, arg);
-	canvas.Fill(x, y, w, h, hover ? SHELL_PANEL2 : SHELL_PANEL);
-	canvas.Frame(x, y, w, h, 2.0f, hover ? SHELL_SOFT : SHELL_RULE);
+	if (hover) Shell_Quiet_Ground(canvas, x, y, w, h, true);
 	unsigned ink = enabled ? SHELL_WHITE : SHELL_RULE2;
 	float textx = x + arrow;
 	if (swatch != 0xFFFFFFFF) {
 		float const box = std::min(30.0f, h - 12.0f);
 		canvas.Fill(textx, y + (h - box) / 2.0f, box, box, swatch);
-		canvas.Frame(textx, y + (h - box) / 2.0f, box, box, 2.0f, SHELL_RULE2);
 		textx += box + 12.0f;
 	}
 	Marquee(canvas, textx, y + h / 2.0f - 15.0f, x + w - arrow - textx, value, SHELL_FONT_BODY, 24.0f, ink);
@@ -1739,14 +1866,12 @@ void ShellScreenClass::Dropdown(ShellCanvasClass & canvas, float x, float y, flo
 	bool const compact = (w < 210.0f || h < 54.0f);
 	float const pad_l = compact ? 14.0f : 20.0f;
 	float const chevron_w = compact ? 36.0f : 48.0f;
-	canvas.Fill(x, y, w, h, open || hover ? SHELL_PANEL2 : SHELL_PANEL);
-	canvas.Frame(x, y, w, h, 2.0f, open ? SHELL_WHITE : (hover ? SHELL_SOFT : SHELL_RULE));
+	if (open || hover) Shell_Quiet_Ground(canvas, x, y, w, h, true);
 	unsigned const ink = enabled ? SHELL_WHITE : SHELL_RULE2;
 	float textx = x + pad_l;
 	if (swatch != 0xFFFFFFFF) {
 		float const box = compact ? std::min(28.0f, h - 14.0f) : std::min(34.0f, h - 16.0f);
 		canvas.Fill(textx, y + (h - box) / 2.0f, box, box, swatch);
-		canvas.Frame(textx, y + (h - box) / 2.0f, box, box, 2.0f, SHELL_RULE2);
 		textx += box + (compact ? 10.0f : 16.0f);
 	}
 	float const fontsize = compact ? 24.0f : 28.0f;
@@ -1911,15 +2036,7 @@ void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
 		(int)DropdownState.Options.size(), DropdownState.Scroll, view_w, view_h);
 	DropdownState.Scroll = lp.Scroll;
 
-	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
-		// On the holotable: the preview's #tip box, so the list reads over the translucent page.
-		canvas.Fill(lp.X, lp.Y, lp.W, lp.H, skin->PopupFill, skin->PopupAlpha);
-		canvas.Frame(lp.X, lp.Y, lp.W, lp.H, 2.0f, skin->PopupBorder, skin->PopupBorderAlpha);
-	} else {
-		canvas.Fill(lp.X - 4.0f, lp.Y - 4.0f, lp.W + 8.0f, lp.H + 8.0f, SHELL_BLACK, 180);
-		canvas.Fill(lp.X, lp.Y, lp.W, lp.H, SHELL_BLACK, 250);
-		canvas.Frame(lp.X, lp.Y, lp.W, lp.H, 2.0f, SHELL_WHITE);
-	}
+	Shell_Popup_Ground(canvas, lp.X, lp.Y, lp.W, lp.H);
 
 	Hit(-4000.0f, -4000.0f, 12000.0f, 10000.0f, SHELL_DROPDOWN_DISMISS_HIT, 0, SHELL_HIT_BACK);
 	Hit(lp.X, lp.Y, lp.W, lp.H, SHELL_DROPDOWN_PANEL_HIT, 0, SHELL_HIT_PLAIN);
@@ -1939,10 +2056,9 @@ void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
 		bool const selected = (opt.Value == DropdownState.SelectedValue);
 		bool const hovered = !opt.Disabled && Is_Hover(SHELL_DROPDOWN_ITEM_HIT, idx);
 
-		if (selected || hovered) {
-			canvas.Fill(rx, ry, rw, lp.RowH - 2.0f, SHELL_PANEL2);
-		}
+		if (hovered) canvas.Fill(rx, ry, rw, lp.RowH - 2.0f, SHELL_RULE2);
 		if (selected) {
+			canvas.Fill(rx, ry, rw, lp.RowH - 2.0f, SHELL_GREEN, ShellSkin::FOCUS_TINT_ALPHA);
 			canvas.Fill(rx, ry, 4.0f, lp.RowH - 2.0f, SHELL_GREEN);
 		}
 
@@ -1951,20 +2067,18 @@ void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
 		if (opt.Swatch != 0xFFFFFFFF) {
 			if (opt.Disabled) {
 				canvas.Fill(sx, sy, sw, sw, opt.Swatch, 75);
-				canvas.Frame(sx, sy, sw, sw, 2.0f, SHELL_RULE);
-				canvas.Line(sx + 3.0f, sy + sw - 3.0f, sx + sw - 3.0f, sy + 3.0f, 2.0f, SHELL_RULE2);
+				canvas.Line(sx + 3.0f, sy + sw - 3.0f, sx + sw - 3.0f, sy + 3.0f, 3.0f, SHELL_MUTED);
 			} else {
 				canvas.Fill(sx, sy, sw, sw, opt.Swatch);
-				canvas.Frame(sx, sy, sw, sw, 2.0f, selected || hovered ? SHELL_WHITE : SHELL_RULE2);
 			}
 		} else {
-			canvas.Fill(sx, sy, sw, sw, SHELL_PANEL);
-			canvas.Frame(sx, sy, sw, sw, 2.0f, opt.Disabled ? SHELL_RULE : SHELL_MUTED);
+			canvas.Fill(sx, sy, sw, sw, SHELL_PANEL2);
 		}
 
 		float const tx = sx + sw + 14.0f;
 		float const right_pad = selected ? 34.0f : 10.0f;
-		unsigned const ink = opt.Disabled ? SHELL_RULE2 : (selected || hovered ? SHELL_WHITE : SHELL_SOFT);
+		// The list's ground is lighter than the page's, so a taken entry is written in the muted grey, not the disabled ink.
+		unsigned const ink = opt.Disabled ? SHELL_MUTED : (selected || hovered ? SHELL_WHITE : SHELL_SOFT);
 		Marquee(canvas, tx, ry + (lp.RowH - 2.0f) * 0.5f - fontsize * 0.56f, std::max(40.0f, rx + rw - right_pad - tx), opt.Label.c_str(), SHELL_FONT_BODY, fontsize, ink);
 
 		if (selected) {
@@ -1993,11 +2107,14 @@ void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
 void ShellScreenClass::Checkbox(ShellCanvasClass & canvas, float x, float y, float w, char const * label, bool on, int id, int arg, bool enabled)
 {
 	bool hover = enabled && Is_Hover(id, arg);
-	canvas.Fill(x, y, 44.0f, 44.0f, on && enabled ? SHELL_WHITE : SHELL_BLACK);
-	canvas.Frame(x, y, 44.0f, 44.0f, 2.0f, !enabled ? SHELL_RULE : (on || hover ? SHELL_WHITE : SHELL_RULE2));
+	if (!enabled) {
+		Shell_Quiet_Ground(canvas, x, y, 44.0f, 44.0f);
+	} else {
+		canvas.Fill(x, y, 44.0f, 44.0f, on ? SHELL_WHITE : (hover ? SHELL_MUTED : SHELL_RULE2));
+	}
 	if (on) {
 		float tick[] = {x + 9.0f, y + 23.0f, x + 19.0f, y + 33.0f, x + 36.0f, y + 11.0f};
-		canvas.Polyline(tick, 3, 5.0f, enabled ? SHELL_BLACK : SHELL_RULE2);
+		canvas.Polyline(tick, 3, 5.0f, enabled ? SHELL_BLACK : SHELL_MUTED);
 	}
 	canvas.Text(x + 68.0f, y + 4.0f, label, SHELL_FONT_BODY, 28.0f, !enabled ? SHELL_RULE2 : (hover ? SHELL_WHITE : SHELL_SOFT));
 	if (enabled) {

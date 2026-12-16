@@ -73,6 +73,8 @@ namespace AIFix
 	bool New_Retreat(HouseClass const * house);
 	bool New_Faction_Tools(HouseClass const * house);
 	// --- tactics-2441 ---
+	// A computer house that defends in a Horde Defence match, classic or new; not the horde's own house.
+	bool Horde_Defender(HouseClass const * house);
 	// The seat value for a computer house made now, or for a house a computer takes over; forced is a harness force
 	// (AISeat::FORCE_NONE for none).
 	int Initial_Seat(int forced);

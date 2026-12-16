@@ -1,0 +1,41 @@
+{
+  "_note": "World Domination Tour: which land belongs to which theatre (wave 3300, lane wdtworld-3300). Parts 0 to 2 are the original content and are never rebuilt: their lines in WDTMAP_V2.TXT stay byte for byte. Parts 3 to 11 are built from Natural Earth admin-1 provinces like East Asia. 'countries' are adm0_a3 codes taken whole; 'provinces' are [adm0_a3, admin-1 name] pairs for countries that lie in more than one theatre. A new theatre takes a province only where no original theatre already covers it. Land not listed anywhere is outside the tour (see 'outside').",
+  "slice": 30,
+  "theatres": [
+    {"part": 0, "id": 0, "token": "NorthAmerica", "name": "North America", "code": "NA", "source": "original"},
+    {"part": 1, "id": 1, "token": "Europe", "name": "Europe", "code": "EU", "source": "original", "legacy_ids": [2]},
+    {"part": 2, "id": 3, "token": "Asia", "name": "East Asia", "code": "AS", "source": "original"},
+    {"part": 3, "id": 4, "token": "Arctic", "name": "Arctic", "code": "AR", "source": "provinces",
+      "countries": ["CAN", "GRL", "ISL", "FRO", "SPM"],
+      "provinces": [["USA", "Alaska"], ["NOR", "Svalbard"]]},
+    {"part": 4, "id": 5, "token": "LatinAmerica", "name": "Latin America", "code": "LA", "source": "provinces",
+      "countries": ["MEX", "GTM", "BLZ", "SLV", "HND", "NIC", "CRI", "PAN", "CUB", "JAM", "HTI", "DOM", "PRI", "BHS", "TCA", "CYM", "VIR", "VGB", "AIA", "ATG", "BLM", "MAF", "SXM", "KNA", "MSR", "DMA", "LCA", "VCT", "BRB", "GRD", "TTO", "ABW", "CUW", "USG", "COL", "VEN", "GUY", "SUR", "ECU", "PER", "BOL", "BRA", "BRI", "PRY", "URY", "ARG", "CHL", "SPI", "FLK"],
+      "provinces": [["FRA", "Guyane française"], ["FRA", "Guadeloupe"], ["FRA", "Martinique"], ["NLD", "Bonaire"], ["NLD", "St. Eustatius"], ["NLD", "Saba"]]},
+    {"part": 5, "id": 6, "token": "NorthAfrica", "name": "North Africa", "code": "NF", "source": "provinces",
+      "countries": ["MAR", "SAH", "DZA", "TUN", "LBY", "EGY", "BRT", "MRT", "MLI", "NER", "TCD", "SDN"],
+      "provinces": [["ESP", "Santa Cruz de Tenerife"], ["ESP", "Las Palmas"], ["PRT", "Madeira"]]},
+    {"part": 6, "id": 7, "token": "Africa", "name": "Sub-Saharan Africa", "code": "AF", "source": "provinces",
+      "countries": ["SEN", "GMB", "GNB", "GIN", "SLE", "LBR", "CIV", "GHA", "TGO", "BEN", "BFA", "NGA", "CPV", "CMR", "CAF", "SDS", "ETH", "ERI", "DJI", "SOM", "SOL", "KEN", "UGA", "RWA", "BDI", "COD", "COG", "GAB", "GNQ", "STP", "AGO", "ZMB", "MWI", "MOZ", "ZWE", "NAM", "BWA", "ZAF", "LSO", "SWZ", "MDG", "TZA", "COM", "MUS", "SYC"],
+      "provinces": [["FRA", "La Réunion"], ["FRA", "Mayotte"]]},
+    {"part": 7, "id": 8, "token": "MiddleEast", "name": "Middle East", "code": "ME", "source": "provinces",
+      "countries": ["SAU", "YEM", "OMN", "ARE", "QAT", "BHR", "KWT", "IRQ", "IRN", "SYR", "LBN", "ISR", "PSX", "JOR", "CYP", "CYN", "CNM", "ESB", "WSB", "GEO", "ARM", "AZE"],
+      "provinces": []},
+    {"part": 8, "id": 9, "token": "CentralAsia", "name": "Central Asia", "code": "CA", "source": "provinces",
+      "countries": ["KAZ", "KAB", "UZB", "TKM", "KGZ", "TJK", "AFG", "MNG"],
+      "provinces": []},
+    {"part": 9, "id": 10, "token": "Russia", "name": "Russia", "code": "RU", "source": "provinces",
+      "countries": ["RUS"],
+      "provinces": []},
+    {"part": 10, "id": 11, "token": "SouthAsia", "name": "South Asia", "code": "SA", "source": "provinces",
+      "countries": ["IND", "PAK", "KAS", "BGD", "NPL", "BTN", "LKA", "MDV", "MMR", "THA", "LAO", "VNM", "KHM", "MYS", "SGP", "BRN", "IDN", "TLS", "PHL"],
+      "provinces": []},
+    {"part": 11, "id": 12, "token": "Oceania", "name": "Oceania", "code": "OC", "source": "provinces",
+      "countries": ["AUS", "NZL", "PNG", "SLB", "VUT", "NCL", "FJI", "WSM", "TON", "PYF", "COK", "NIU", "KIR", "TUV", "NRU", "MHL", "FSM", "PLW", "GUM", "MNP", "ASM", "WLF", "NFK", "CSI", "ATC"],
+      "provinces": [["USA", "Hawaii"]]}
+  ],
+  "outside": {
+    "_note": "Deliberately not part of any theatre: Antarctica and the sub-Antarctic islands, mid-ocean specks, and the scraps the original European and North American maps left out. The check tool must not report these as unassigned land.",
+    "countries": ["ATA", "ATF", "HMD", "SGS", "BMU", "SHN", "IOT", "IOA", "PCN", "UMI", "CLP", "BJN", "SER", "SCR", "PGA", "MLT", "ALD", "GGY"],
+    "provinces": [["PRT", "Azores"], ["NOR", "Bouvet Island"], ["AUS", "Macquarie Island"]]
+  }
+}

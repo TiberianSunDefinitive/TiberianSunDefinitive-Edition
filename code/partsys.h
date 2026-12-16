@@ -77,6 +77,9 @@ class GroundMarkSystem {
 void Spawn_Vehicle_Dust(TechnoClass * vehicle, Coord const & coord, Dir256 facing, double speed);
 // Render only: dust and clods of earth thrown up over levelled ground; light gives a single puff.
 void Spawn_Dig_Effects(Coord const & coord, bool light = false);
+// Render only: dust and clods kicked up by a cliff leap. heading is the vehicle's, in radians; bias throws the dust
+// ahead of it (1), behind it (-1) or all round (0).
+void Spawn_Leap_Dust(Coord const & coord, float heading, float bias, int puffs, int clods, float power);
 void Spawn_Vehicle_Exhaust(TechnoClass * vehicle, Coord const & coord, Dir256 facing, bool accelerating_or_turning);
 void Spawn_Rotor_Wash(Coord const & ground_coord, bool over_water, int strength_pct = 100);
 void Spawn_Muzzle_Particulates(Coord const & coord, Dir256 facing, bool heavy);

@@ -240,6 +240,147 @@ static bool Spawner_Refuse(char const * fault, ...)
 }
 
 
+// Bench only: builds one random map, reporting an access violation instead of ending the process.
+static bool Spawner_RMG_Sweep_Build(bool & built)
+{
+	__try {
+		built = Do_Random_Map(NULL, MapGen_Call_Back);
+	} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+		built = false;
+		return(false);
+	}
+	return(true);
+}
+
+
+static unsigned Spawner_RMG_Sweep_Hash(unsigned value)
+{
+	value += 0x9E3779B9u;
+	value = (value ^ (value >> 16)) * 0x85EBCA6Bu;
+	value = (value ^ (value >> 13)) * 0xC2B2AE35u;
+	return(value ^ (value >> 16));
+}
+
+
+/// <summary>
+/// Bench only (SPAWN.INI [Benchmark] RMGSweep=first:count): builds the random maps of cases first to
+/// first+count-1 without the screen. Case n draws every generator setting the skirmish panel offers
+/// from a fixed hash of n, extremes included (a fifth of the cases play Sole Survivor, up to 16
+/// starts); cases -1 and -2 are the settings of the two generator crashes of 2026-12-13, and cases
+/// from 100000 on walk the extremes of players, map size, water, symmetry and cliffs. Each case
+/// logs a "[RMGSWEEP] begin" line with its settings before the build and an "[RMGSWEEP] end" line
+/// after it, so a case that hangs or ends the process is the one with no end line. A built case
+/// then logs its vein cells and its checksum with the vein frames masked (RMG_Log_Vein_Cells).
+/// </summary>
+static void Spawner_RMG_Sweep(int first, int count)
+{
+	static int const _water[] = {0, 10, 21, 30, 45, 62, 80, 100};
+	static int const _slider[] = {0, 1, 25, 50, 75, 99, 100};
+	int const mode_before = Session.Options.GameMode;
+	int sole_mode = -1;
+	for (int mode = 0; mode < GameModes::Count(); mode++) {
+		if (GameModes::At(mode).SoleSurvivor) {
+			sole_mode = mode;
+			break;
+		}
+	}
+
+	for (int n = first; n < first + count; n++) {
+		MapSeedClass & data = RandomMapGen.SeedData;
+		bool sole = false;
+		if (n == -1) {
+			// 22:08:32, mapgen.cpp:7322.
+			data.Biome = 1; data.Hills = 75; data.Time = 2; data.WaterAmount = 62; data.NumPlayers = 4;
+			data.Tiberium = 98; data.TiberiumLayout = 90; data.Vegetation = 88; data.Cities = 34;
+			data.Width = 3; data.Height = 0; data.Accessibility = 71; data.Cliffs = 46; data.Seed = 1338;
+			data.TiberiumWildlife = 0; data.VeinholeMonsters = 0; data.TechStructures = 3; data.Symmetry = 2;
+			data.UseTechStructures = true; data.UseIonStorms = false; data.UseBlueTiberium = true; data.UseTransitions = false;
+		} else if (n == -2) {
+			// 22:06:35, mapgen.cpp:7297.
+			data.Biome = 2; data.Hills = 69; data.Time = 1; data.WaterAmount = 100; data.NumPlayers = 2;
+			data.Tiberium = 1; data.TiberiumLayout = 100; data.Vegetation = 59; data.Cities = 41;
+			data.Width = 3; data.Height = 0; data.Accessibility = 100; data.Cliffs = 84; data.Seed = 62639;
+			data.TiberiumWildlife = 30; data.VeinholeMonsters = 0; data.TechStructures = 4; data.Symmetry = 1;
+			data.UseTechStructures = true; data.UseIonStorms = true; data.UseBlueTiberium = true; data.UseTransitions = false;
+		} else if (n >= 100000) {
+			// Extremes: 2, 8 or 16 (Sole Survivor) starts x smallest or largest map x no or most water x each symmetry x no or most cliffs, 72 per seed.
+			int const combo = (n - 100000) % 72;
+			static int const _players[] = {2, 8, 16};
+			sole = combo % 3 == 2 && sole_mode >= 0;
+			data.NumPlayers = _players[combo % 3];
+			data.Width = data.Height = ((combo / 3) % 2) * 3;
+			data.WaterAmount = ((combo / 6) % 2) * 100;
+			data.Symmetry = (combo / 12) % 3;
+			data.Cliffs = ((combo / 36) % 2) * 100;
+			data.Seed = (int)(Spawner_RMG_Sweep_Hash((unsigned)((n - 100000) / 72)) % 65536);
+			data.Biome = BIOME_TEMPERATE;
+			data.Hills = data.Accessibility = data.Tiberium = data.TiberiumLayout = data.Vegetation = data.Cities = 50;
+			data.Time = TIME_OF_DAY_AFTERNOON;
+			data.TiberiumWildlife = 0; data.VeinholeMonsters = 0; data.TechStructures = 4;
+			data.UseTechStructures = true; data.UseIonStorms = false; data.UseBlueTiberium = true; data.UseTransitions = true;
+		} else {
+			unsigned h = Spawner_RMG_Sweep_Hash((unsigned)n);
+			auto next = [&h](unsigned range) { h = Spawner_RMG_Sweep_Hash(h); return((int)(h % range)); };
+			sole = sole_mode >= 0 && next(5) == 0;
+			data.Biome = n % BIOME_COUNT;
+			data.Seed = next(65536);
+			data.NumPlayers = sole ? 2 + next(15) : 2 + next(7);
+			data.Width = next(4);
+			data.Height = next(4);
+			data.WaterAmount = _water[next(ARRAY_SIZE(_water))];
+			data.Cliffs = _slider[next(ARRAY_SIZE(_slider))];
+			data.Hills = _slider[next(ARRAY_SIZE(_slider))];
+			data.Accessibility = _slider[next(ARRAY_SIZE(_slider))];
+			data.Tiberium = std::max(1, _slider[next(ARRAY_SIZE(_slider))]);
+			data.TiberiumLayout = _slider[next(ARRAY_SIZE(_slider))];
+			data.Vegetation = _slider[next(ARRAY_SIZE(_slider))];
+			data.Cities = _slider[next(ARRAY_SIZE(_slider))];
+			data.Time = next(TIME_OF_DAY_COUNT);
+			data.Symmetry = next(3);
+			data.TiberiumWildlife = _slider[next(ARRAY_SIZE(_slider))];
+			data.VeinholeMonsters = next(6);
+			data.TechStructures = 1 + next(8);
+			data.UseTechStructures = next(2) != 0;
+			data.UseIonStorms = next(2) != 0;
+			data.UseBlueTiberium = next(2) != 0;
+			data.UseTransitions = next(2) != 0;
+		}
+		Session.Options.GameMode = sole ? sole_mode : mode_before;
+		data.Fixup_Settings();
+
+		DebugString("[RMGSWEEP] begin n=%d seed=%d biome=%d size=%d,%d players=%d sole=%d water=%d cliffs=%d hills=%d access=%d tib=%d layout=%d veg=%d cities=%d time=%d sym=%d wild=%d veinmon=%d tech=%d/%d ion=%d blue=%d trans=%d\n",
+			n, data.Seed, data.Biome, data.Width, data.Height, data.NumPlayers, sole ? 1 : 0, data.WaterAmount, data.Cliffs, data.Hills,
+			data.Accessibility, data.Tiberium, data.TiberiumLayout, data.Vegetation, data.Cities, data.Time, data.Symmetry,
+			data.TiberiumWildlife, data.VeinholeMonsters, data.UseTechStructures ? 1 : 0, data.TechStructures,
+			data.UseIonStorms ? 1 : 0, data.UseBlueTiberium ? 1 : 0, data.UseTransitions ? 1 : 0);
+
+		int const scenario_init = ScenarioInit;
+		RMGBenchNoCache = true;
+		RMGQuietProgress = true;
+		RMGProgressPercent = 0;
+		unsigned const began = Spawner_Render_Clock_Ms();
+		bool built = false;
+		bool const survived = Spawner_RMG_Sweep_Build(built);
+		unsigned const took = Spawner_Render_Clock_Ms() - began;
+		RMGQuietProgress = false;
+		RMGBenchNoCache = false;
+		if (!survived) {
+			ScenarioInit = scenario_init;
+			RandomMapGen.Cleanup();
+		}
+
+		unsigned long long const checksum = built ? RMG_Map_Checksum() : 0ull;
+		DebugString("[RMGSWEEP] end n=%d result=%s starts=%d/%d ms=%u map=%016llX\n",
+			n, !survived ? "crashed" : (built ? "built" : "failed"), RandomMapGen.StartsPlaced, data.Start_Count(), took, checksum);
+		if (built) {
+			RMG_Log_Vein_Cells(n);
+		}
+	}
+	Session.Options.GameMode = mode_before;
+	DebugString("[RMGSWEEP] done first=%d count=%d\n", first, count);
+}
+
+
 /// <summary>
 /// Bench only (SPAWN.INI [Benchmark] RMGBench): builds the random maps listed, as the skirmish
 /// screen's generator does, and logs one "[RMGBENCH]" line for each with its build time and a
@@ -247,28 +388,21 @@ static bool Spawner_Refuse(char const * fault, ...)
 /// separated by '/', at most 20: seed:biome:width:height:players[:flags]. Flag 'c' lets the entry
 /// be served from the rmcache (to time a hit), flag 'f' forgets what the generator kept from the
 /// map before, so the entry is built from a fresh start, flag 's' builds it with Sole Survivor as
-/// the game mode (whose player limit is up to 16). The other settings are fixed middling
+/// the game mode (whose player limit is up to 16), flag 'm' writes it to RMGBench<n>.map. The other settings are fixed middling
 /// values, as a player might leave them.
 /// RMGBenchWDT=all builds every tour territory once from its fixed seed and settings, as the tour
 /// deploys it (WDT_Bench_Territory), and logs one "[RMGBENCH] wdt=" line for each with whether
 /// every start fitted; RMGBenchWDT=f:3,41 builds the territories listed with the fallback seeds.
+/// Entries may also be ranges (90-119), theatre tokens or codes (Arctic, OC), or "new" for every
+/// theatre after the first three (WDT_Parse_Bench_List).
 /// </summary>
 /// <returns>bool; Was a bench asked for (and run)?</returns>
 static bool Spawner_RMG_Bench(CCINIClass const & ini)
 {
-	char text[512] = {};
-	ini.Get_String("Benchmark", "RMGBenchWDT", "", text, sizeof(text));
-	if (text[0] != '\0') {
-		bool const fallback = text[0] == 'f' || text[0] == 'F';
+	std::string const wdt = ini.Get_String("Benchmark", "RMGBenchWDT");
+	if (!wdt.empty()) {
 		std::vector<int> territories;
-		if (stricmp(text, "all") == 0) {
-			for (int territory = 0; territory < WDT_TOUR_SLOTS; territory++) territories.push_back(territory);
-		} else {
-			char * next = nullptr;
-			for (char * entry = strtok_s(text + (fallback ? 2 : 0), ",", &next); entry != nullptr && (int)territories.size() < WDT_TOUR_SLOTS; entry = strtok_s(nullptr, ",", &next)) {
-				territories.push_back(atoi(entry));
-			}
-		}
+		bool const fallback = WDT_Parse_Bench_List(wdt, territories);
 		int failed = 0;
 		for (int territory : territories) {
 			RMGBenchNoCache = true;
@@ -286,6 +420,17 @@ static bool Spawner_RMG_Bench(CCINIClass const & ini)
 				result.Built ? 1 : 0, RandomMapGen.StartsPlaced, huts.Huts, huts.Linked, huts.Unlinked, took, result.Checksum);
 		}
 		DebugString("[RMGBENCH] done wdt=%d failed=%d fallback=%d\n", (int)territories.size(), failed, fallback ? 1 : 0);
+		return(true);
+	}
+
+	char text[512] = {};
+	ini.Get_String("Benchmark", "RMGSweep", "", text, sizeof(text));
+	if (text[0] != '\0') {
+		int first = 0;
+		int count = 0;
+		if (sscanf_s(text, "%d:%d", &first, &count) == 2) {
+			Spawner_RMG_Sweep(first, count);
+		}
 		return(true);
 	}
 
@@ -350,11 +495,21 @@ static bool Spawner_RMG_Bench(CCINIClass const & ini)
 		RMGBenchNoCache = false;
 
 		unsigned long long const checksum = (!built || RMGCacheHit) ? 0ull : RMG_Map_Checksum();
+		// Flag 'm': leaves the map beside the game as RMGBENCH<n>.MAP.
+		if (built && !RMGCacheHit && strchr(flags, 'm') != nullptr) {
+			char mapname[32];
+			snprintf(mapname, sizeof(mapname), "RMGBENCH%d.MAP", count);
+			Write_Scenario_INI(mapname, true);
+		}
 		RMGHutAudit const huts = (!built || RMGCacheHit) ? RMGHutAudit{} : RMG_Audit_Bridge_Huts(strchr(flags, 'h') != nullptr);
 		DebugString("[RMGBENCH] n=%d seed=%d biome=%d size=%d,%d players=%d set=%d starts=%d mode=%s flags=%s built=%d hit=%d huts=%d linked=%d unlinked=%d rt=%d ms=%u map=%016llX\n",
 			count, seed, biome, width, height, players, data.NumPlayers, RMGCacheHit ? data.Start_Count() : RandomMapGen.StartsPlaced,
 			GameModes::Active().ID, flags, built ? 1 : 0, RMGCacheHit ? 1 : 0,
 			huts.Huts, huts.Linked, huts.Unlinked, huts.RoundTripOk, took, checksum);
+		if (built && !RMGCacheHit && strchr(flags, 'm') != nullptr) {
+			std::string const name = "RMGBench" + std::to_string(count) + ".map";
+			Write_Scenario_INI(name.c_str(), true);
+		}
 		Session.Options.GameMode = mode_before;
 	}
 	DebugString("[RMGBENCH] done entries=%d\n", count);
@@ -533,6 +688,7 @@ static void Spawner_Bind_Options(void)
 	Session.Options.SupportPowers = SpawnConfig.SupportPowers;
 	Session.Options.MultipleQueues = SpawnConfig.MultipleQueues;
 	Session.Options.FriendlyFire = SpawnConfig.FriendlyFire;
+	Session.Options.SharedCredits = SpawnConfig.SharedCredits;
 	// SPAWN.INI has no key for it, and a value left by a skirmish or an older save would fail the match hash.
 	Session.Options.ShrinkingZone = true;
 	Session.Options.MCVRedeploy = SpawnConfig.MCVRedeploy;
@@ -779,7 +935,7 @@ static bool Spawner_Setup_Campaign(void)
 	// A fresh launch carries nothing over, so the file's flags replace an earlier mission's.
 	new (&Environment) EnvironmentClass;
 	for (int index = 0; index < SpawnerConfigClass::GLOBAL_FLAG_COUNT; index++) {
-		Environment.Globals[index] = SpawnConfig.GlobalFlags[index];
+		Environment.Globals[index] = SpawnConfig.GlobalFlags[index] ? 1 : 0;
 	}
 
 	std::snprintf(Scen->ScenarioName, sizeof(Scen->ScenarioName), "%s", SpawnConfig.ScenarioName.c_str());

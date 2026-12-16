@@ -81,6 +81,8 @@ namespace
 			case EventClass::PAVE_PLAN:
 			case EventClass::LIGHT_MODE:
 			case EventClass::UPGRADE_SELL:
+			case EventClass::CLIFF_JUMP:
+			case EventClass::DONATE:
 				return(true);
 
 			default:
@@ -112,6 +114,7 @@ namespace
 				return(true);
 
 			case EventClass::REVERSE_MOVE:
+			case EventClass::CLIFF_JUMP:
 				key = Hash_Bytes(key, &event.Data.NavCom.Where, sizeof(event.Data.NavCom.Where));
 				return(true);
 

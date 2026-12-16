@@ -51,6 +51,10 @@ namespace AIMemory
 		// The house's part of the frame check: a value kept up to date as the record changes (cheap to ask every
 		// frame) that is a function of the record's contents alone, 0 when it is empty.
 		uint32_t (*Digest)(HouseClass const * house);
+
+		// A record of human houses (explored.h): a load reads it for them, and it stays out of the frame check while
+		// empty, so that a match without one (a campaign mission) checks as it did before.
+		bool Humans = false;
 	};
 
 	/// Adds a record kind. Call from a static initialiser or at start-up, before any match. Records are written,

@@ -33,6 +33,7 @@
 #include "aipersonality.h"
 #include "ailearnctl.h"	// learn-2431
 #include "aiprofilectl.h"	// profile-2440
+#include "wdtchallengectl.h"
 #include "computerlevel.h"
 #include "shellachieve.h"
 #include "shelldraw.h"
@@ -348,7 +349,7 @@ void Shell_Score_Sample(void)
 			for (int other = 0; other < Houses.Count() && other < (int)Match.Houses.size(); other++) {
 				standing += Takes_Part(Houses[other]) && !Match.Houses[other].Defeated ? 1 : 0;
 			}
-			int const reserve = AIProfileControl::Has_Active_Memory() ? 2 : 1;
+			int const reserve = (AIProfileControl::Has_Active_Memory() ? 2 : 1) + (WDT_Challenge_In_Play() ? 1 : 0);
 			for (; track.Adapted < adapts && (int)Match.Moments.size() + standing + reserve < MOMENTS_MAX; track.Adapted++) {
 				char text[128];
 				if (AILearnControl::Adapt_Text(house, track.Adapted, text, (int)sizeof(text))) {
@@ -702,6 +703,11 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 		if (!prof_note.empty() && (int)Match.Moments.size() + 1 < MOMENTS_MAX) {
 			Note(Seconds, PlayerPtr != nullptr ? (int)PlayerPtr->HeapID : -1, Shell_From_Ansi(prof_note.c_str()));
 		}
+		std::string challenge_head;
+		std::string challenge_rest;
+		if (WDT_Challenge_Score_Note(challenge_head, challenge_rest) && (int)Match.Moments.size() + 1 < MOMENTS_MAX) {
+			Note(Seconds, PlayerPtr != nullptr ? (int)PlayerPtr->HeapID : -1, challenge_head + " " SHELL_EN_DASH " " + challenge_rest);
+		}
 		Note(Seconds, -1, "Battle ends " SHELL_EN_DASH " " + Shell_From_Ansi(Result.Headline.c_str()));
 	}
 
@@ -857,7 +863,6 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 	unsigned ink = lit ? SHELL_BLACK : SHELL_WHITE;
 	if (!lit && Holo_Drawing(canvas)) {
 		canvas.Fill(x, y, bw, h, SHELL_PANEL2);
-		canvas.Frame(x, y, bw, h, 2.0f, SHELL_RULE);
 	} else {
 		canvas.Fill(x, y, bw, h, block);
 	}
@@ -894,8 +899,9 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 		for (int winner : Result.Winners) {
 			for (ScoreSideType const & side : Sides) {
 				if (side.House == winner) {
-					canvas.Fill(cx, y + h - 20.0f - 56.0f, 36.0f, 36.0f, side.Color);
-					canvas.Frame(cx, y + h - 20.0f - 56.0f, 36.0f, 36.0f, 2.0f, ink);
+					// On a dark patch: the block has a side's colour too.
+					Shell_Popup_Ground(canvas, cx, y + h - 20.0f - 56.0f, 36.0f, 36.0f);
+					canvas.Fill(cx + 4.0f, y + h - 20.0f - 52.0f, 28.0f, 28.0f, side.Color);
 				}
 			}
 			cx += 52.0f;
@@ -910,7 +916,6 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 			if (side.House == Result.Winners[0]) {
 				float const cx = x + bw - 32.0f - vw - 44.0f;
 				canvas.Fill(cx, y + h - 24.0f - 38.0f, 28.0f, 28.0f, side.Color);
-				canvas.Frame(cx, y + h - 24.0f - 38.0f, 28.0f, 28.0f, 2.0f, SHELL_WHITE);
 				break;
 			}
 		}
@@ -962,7 +967,6 @@ void ScoreScreenClass::Render_Duel(ShellCanvasClass & canvas, float x, float y, 
 	canvas.Fill(rx + 32.0f + badge + 24.0f, y + 40.0f, 12.0f, 12.0f, right.Color);
 	Fit_Line(canvas, rx + 32.0f + badge + 60.0f, y + 26.0f, col - badge - 140.0f, right.Name.c_str(), SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
 	canvas.Text(rx + 32.0f + badge + 60.0f, y + 82.0f, right.Detail.c_str(), SHELL_FONT_MONO, 22.0f, right.Winner ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
 
 	// The tallies, the score row given more room than the rest.
 	float units = 0.0f;
@@ -992,7 +996,7 @@ void ScoreScreenClass::Render_Duel(ShellCanvasClass & canvas, float x, float y, 
 
 		ry += rh;
 		if (index + 1 < (*Shown).size()) {
-			canvas.Fill(x, ry - 2.0f, w, 2.0f, 0x15181C);
+			Shell_Row_Rule(canvas, x + 32.0f, ry - 2.0f, w - 64.0f);
 		}
 	}
 }
@@ -1020,7 +1024,6 @@ void ScoreScreenClass::Render_Table(ShellCanvasClass & canvas, float x, float y,
 		std::string detail = side.Faction + " " SHELL_DOT " " + (side.Tag.empty() ? std::string() : side.Tag + " " SHELL_DOT " ") + (side.Winner ? "WINNER" : "DEFEATED");
 		Fit_Line(canvas, cx + 40.0f, y + 76.0f, col - 56.0f, detail.c_str(), SHELL_FONT_MONO, 20.0f, side.Winner ? side.FactionColor : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
 	}
-	canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
 
 	float units = 0.0f;
 	for (RowType const & row : (*Shown)) units += row.Major ? 1.6f : 1.0f;
@@ -1047,7 +1050,7 @@ void ScoreScreenClass::Render_Table(ShellCanvasClass & canvas, float x, float y,
 		}
 		ry += rh;
 		if (index + 1 < (*Shown).size()) {
-			canvas.Fill(x, ry - 2.0f, w, 2.0f, 0x15181C);
+			Shell_Row_Rule(canvas, x + 32.0f, ry - 2.0f, w - 64.0f);
 		}
 	}
 }
@@ -1091,7 +1094,6 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 		canvas.Text(col_kills, y + 24.0f, "KILLS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 		canvas.Text(col_losses, y + 24.0f, "LOSSES", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 		canvas.Text(bar_right, y + 24.0f, "SCORE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-		canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
 
 		int const rows = std::max((int)ranked.size(), 1);
 		float const rowh = std::min(112.0f, (h - headh - 8.0f) / (float)rows);
@@ -1142,7 +1144,7 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 			Digits(canvas, bar_right, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 
 			if (pos + 1 < (int)ranked.size()) {
-				canvas.Fill(x + 24.0f, ry + rowh - 2.0f, w - 48.0f, 2.0f, 0x15181C);
+				Shell_Row_Rule(canvas, x + 24.0f, ry + rowh - 2.0f, w - 48.0f);
 			}
 		}
 	} else {
@@ -1164,7 +1166,6 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 		canvas.Text(col_kills, y + 24.0f, "KILLS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 		canvas.Text(col_losses, y + 24.0f, "LOSSES", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 		canvas.Text(col_score, y + 24.0f, "SCORE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-		canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
 
 		int const rows = std::max((int)ranked.size(), 1);
 		float const rowh = std::min(112.0f, (h - headh - 8.0f) / (float)rows);
@@ -1200,7 +1201,7 @@ void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, fl
 			Digits(canvas, col_score, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 
 			if (pos + 1 < (int)ranked.size()) {
-				canvas.Fill(x + 24.0f, ry + rowh - 2.0f, w - 48.0f, 2.0f, 0x15181C);
+				Shell_Row_Rule(canvas, x + 24.0f, ry + rowh - 2.0f, w - 48.0f);
 			}
 		}
 	}

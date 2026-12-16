@@ -348,10 +348,8 @@ void Render_Tooltip(ShellCanvasClass & canvas, float x, float y, char const * ke
 	float keyw = std::max(52.0f, canvas.Measure(key, SHELL_FONT_MONO, 24.0f) + 28.0f);
 	float width = 18.0f + label + 16.0f + keyw + 18.0f;
 	x = std::min(x, SHELL_DESIGN_WIDTH - SHELL_MARGIN - width);
-	canvas.Fill(x, y, width, 64.0f, SHELL_PANEL2);
-	canvas.Frame(x, y, width, 64.0f, 2.0f, SHELL_WHITE);
+	Shell_Popup_Ground(canvas, x, y, width, 64.0f);
 	canvas.Text(x + 18.0f, y + 20.0f, "HOTKEY", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Frame(x + 18.0f + label + 16.0f, y + 10.0f, keyw, 44.0f, 2.0f, SHELL_WHITE);
 	canvas.Text(x + 18.0f + label + 16.0f + keyw / 2.0f, y + 18.0f, key, SHELL_FONT_MONO, 24.0f, SHELL_WHITE, SHELL_ALIGN_CENTER);
 }
 
@@ -567,7 +565,7 @@ void AchievementsScreenClass::Render(ShellCanvasClass & canvas)
 	float backx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
 	Button(canvas, backx, by, 560.0f, 96.0f, "BACK", HIT_BACK, 0, true);
 
-	// Hotkeys beyond the ones the tabs show are given as tooltips, drawn last so nothing covers them.
+	// Hotkeys are given as tooltips, drawn last so nothing covers them.
 	if (Is_Hover(HIT_BACK, 0)) {
 		Render_Tooltip(canvas, backx + 120.0f, by - 76.0f, "ESC");
 	}
@@ -581,7 +579,6 @@ void AchievementsScreenClass::Render(ShellCanvasClass & canvas)
 // The ten categories and All as a grid of tabs, and the status filter in the place left over.
 void AchievementsScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 {
-	static char const * const _keys[TAB_COUNT] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-"};
 	float const w = (SHELL_CONTENT_W - TAB_GAP * (TAB_COLUMNS - 1)) / TAB_COLUMNS;
 	for (int tab = 0; tab < TAB_COUNT; tab++) {
 		float x = SHELL_MARGIN + (tab % TAB_COLUMNS) * (w + TAB_GAP);
@@ -595,10 +592,8 @@ void AchievementsScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 			ShellFocusInkType const mark = Shell_Focus(canvas, x, ty, w, TAB_H);
 			ink = mark.Ink;
 			soft = mark.InkSoft;
-			Shell_Focus_Frame(canvas, x, ty, w, TAB_H, 2.0f, mark);
 		} else {
-			canvas.Fill(x, ty, w, TAB_H, hover ? SHELL_PANEL2 : SHELL_PANEL);
-			canvas.Frame(x, ty, w, TAB_H, 2.0f, hover ? SHELL_RULE2 : SHELL_RULE);
+			Shell_Quiet_Ground(canvas, x, ty, w, TAB_H, hover);
 		}
 
 		int unlocked = 0;
@@ -610,20 +605,15 @@ void AchievementsScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 			total = Achievements_Category_Count(tab - 1, &unlocked);
 		}
 
-		// The key that jumps to the tab, as a hint.
-		float const cap = 40.0f;
-		canvas.Frame(x + 16.0f, ty + (TAB_H - cap) / 2.0f - 2.0f, cap, cap, 2.0f, soft);
-		canvas.Text(x + 16.0f + cap / 2.0f, ty + (TAB_H - cap) / 2.0f + 6.0f, _keys[tab], SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_CENTER);
-
 		char count[24];
 		snprintf(count, sizeof(count), "%d/%d", unlocked, total);
 		float const cw = canvas.Measure(count, SHELL_FONT_MONO, 22.0f, 0.06f);
 		canvas.Text(x + w - 20.0f, ty + 22.0f, count, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_RIGHT, 0.06f);
 		char const * label = tab == 0 ? "ALL" : Achievements_Category_Short(tab - 1);
-		float const lx = x + 16.0f + cap + 16.0f;
+		float const lx = x + 72.0f;
 		Fit_Line(canvas, lx, ty + 20.0f, x + w - 20.0f - cw - 16.0f - lx, label, SHELL_FONT_DISPLAY, 26.0f, ink, SHELL_ALIGN_LEFT, 0.06f);
-		if (total > 0) {
-			canvas.Fill(x, ty + TAB_H - 6.0f, w, 6.0f, selected ? SHELL_SOFT : SHELL_RULE);
+		if (unlocked > 0 && total > 0) {
+			Shell_Quiet_Ground(canvas, x, ty + TAB_H - 6.0f, w, 6.0f, true);
 			canvas.Fill(x, ty + TAB_H - 6.0f, w * unlocked / total, 6.0f, SHELL_GREEN);
 		}
 		Hit(x, ty, w, TAB_H, HIT_TAB, tab);
@@ -726,15 +716,12 @@ void AchievementsScreenClass::Render_Card(ShellCanvasClass & canvas, float x, fl
 	bool const sealed = def->Hidden && !done;
 
 	// On the holotable a sealed card stands on the rows' translucent ground, not an opaque face.
-	canvas.Fill(x, y, w, h, done ? SHELL_PANEL2 : (sealed ? (Holo_Drawing(canvas) ? SHELL_BLACK : HIDDEN_FACE) : SHELL_PANEL));
-	if (sealed && !hover) {
-		canvas.Line(x + 1.0f, y + 1.0f, x + w - 1.0f, y + 1.0f, 2.0f, SHELL_RULE, 255, true);
-		canvas.Line(x + 1.0f, y + h - 1.0f, x + w - 1.0f, y + h - 1.0f, 2.0f, SHELL_RULE, 255, true);
-		canvas.Line(x + 1.0f, y + 1.0f, x + 1.0f, y + h - 1.0f, 2.0f, SHELL_RULE, 255, true);
-		canvas.Line(x + w - 1.0f, y + 1.0f, x + w - 1.0f, y + h - 1.0f, 2.0f, SHELL_RULE, 255, true);
+	if (done || sealed) {
+		canvas.Fill(x, y, w, h, done ? SHELL_PANEL2 : (Holo_Drawing(canvas) ? SHELL_BLACK : HIDDEN_FACE));
 	} else {
-		canvas.Frame(x, y, w, h, 2.0f, hover ? SHELL_WHITE : (done ? SHELL_RULE2 : SHELL_RULE));
+		Shell_Open_Ground(canvas, x, y, w, h);
 	}
+	if (hover) Shell_Quiet_Ground(canvas, x, y, w, h);
 	if (done) {
 		canvas.Fill(x, y, 6.0f, h, SHELL_GREEN);
 	}
@@ -847,8 +834,7 @@ void Shell_Draw_Earned_Panel(ShellCanvasClass & canvas, float x, float y, float 
 	if (ids.empty()) {
 		return;
 	}
-	canvas.Fill(x, y, w, h, SHELL_PANEL);
-	canvas.Frame(x, y, w, h, 2.0f, SHELL_RULE);
+	Shell_Open_Ground(canvas, x, y, w, h);
 
 	// The head, as the other panels of the screen have it.
 	float const headh = 56.0f;
@@ -860,7 +846,6 @@ void Shell_Draw_Earned_Panel(ShellCanvasClass & canvas, float x, float y, float 
 	char count[16];
 	snprintf(count, sizeof(count), "%d", (int)ids.size());
 	canvas.Text(x + w - 24.0f, y + 16.0f, count, SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.06f);
-	canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
 
 	// As many as fit side by side, the last place saying how many more there are.
 	float const slotw = 440.0f;

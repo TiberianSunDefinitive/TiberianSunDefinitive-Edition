@@ -23,7 +23,8 @@
  * most once per gesture and never exceeds the shown zoom, so the drawn view always holds the part
  * shown, which sits at a fractional offset inside it. The presenter magnifies that part over the
  * whole area as the last step of the scene: point sampled at a whole factor on whole pixels, sharp
- * bilinear otherwise. The interface over the battlefield (messages, tooltips, the HUD readouts)
+ * bilinear otherwise. The wheel and keys rest only on whole factors, so the blended picture shows
+ * only while the zoom moves (and at a starting zoom between two of them). The interface over the battlefield (messages, tooltips, the HUD readouts)
  * stays native on every display path (video.h Video_Ui_Screen_Layer), and layout that belongs to
  * the screen rather than the view (sidebar, tab strip, radar button, tooltips, the message area,
  * the HUD readouts in hud.cpp) reads Tactical_Screen_Rect.
@@ -49,8 +50,7 @@ float Camera_Zoom(void);
 // The zoom the shown zoom is easing towards.
 float Camera_Zoom_Target(void);
 
-// Moves the target by notches of 2^(1/4) each (fractions allowed), or one whole step with the
-// option off. The battlefield point under the mouse stays put when it is over the tactical area and
+// Moves the target by one stop (1x, 2x, 3x, 4x) per notch; fractions of a notch add up. The battlefield point under the mouse stays put when it is over the tactical area and
 // at_mouse is set; otherwise the centre of the view does.
 void Camera_Zoom_Step(float notches, bool at_mouse);
 

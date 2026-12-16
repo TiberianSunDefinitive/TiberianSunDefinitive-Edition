@@ -121,6 +121,7 @@ class SpawnerConfigClass
 		bool SupportPowers = true;
 		bool MultipleQueues = true;
 		bool FriendlyFire = true;	// FriendlyFire=no turns away damage between a house and its allies and itself.
+		bool SharedCredits = false;	// SharedCredits=yes lets allies spend from one pool of credits.
 		bool MCVRedeploy = true;
 		int Seed = 0;
 		int TechLevel = 10;

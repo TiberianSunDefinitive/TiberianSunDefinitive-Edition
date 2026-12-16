@@ -140,12 +140,14 @@ bool GpuShell_Has_Layer(int layer);
 void GpuShell_Drop_Layer(int layer);
 
 // The globe's textures: base (R land, G coast and lines, B territory edges; row 0 south), the id
-// raster (slot + 1), the 128-texel state row (r = owner code x 40, g = highlight), the corona
-// energies. Base and ids are kept on the CPU too, and restored after a device reset.
+// raster (slot + 1, 16 bits: RG8 low byte first), the state row of GPUSHELL_STATE_TEXELS (texel
+// slot + 1: r = owner code x 40, g = highlight), the corona energies. Base and ids are kept on the
+// CPU too, and restored after a device reset.
+int const GPUSHELL_STATE_TEXELS = 512;
 void GpuShell_Set_Base(uint32_t const * rgba, int width, int height);
-void GpuShell_Set_Ids(uint8_t const * ids, int width, int height);
+void GpuShell_Set_Ids(uint16_t const * ids, int width, int height);
 bool GpuShell_Has_Base(void);
-void GpuShell_Set_State(uint8_t const rgba[128 * 4]);
+void GpuShell_Set_State(uint8_t const rgba[GPUSHELL_STATE_TEXELS * 4]);
 void GpuShell_Set_Corona(float const energy[180]);
 
 // Frees every texture and CPU copy; programs stay.

@@ -240,6 +240,11 @@ void Test_Counterparts(void)
 	list = {"GAWEAP", "GARADR", "MCV"};
 	Check(!Is_Hidden(pairs, "GAWEAP", true, on_list), "the other side's type shows while the own one is not buildable");
 	Check(!Is_Hidden({}, "GAWEAP", true, on_list), "an empty table (Classic, CnCNet) hides nothing");
+
+	Check(May_Hide(false, false, false), "a captured yard's duplicate wall may be hidden");
+	Check(!May_Hide(false, true, false), "a factory of the other side is never hidden");
+	Check(!May_Hide(false, false, true), "a prerequisite of the other side is never hidden");
+	Check(!May_Hide(true, false, false), "nothing is hidden when every player has both tech trees");
 }
 
 }

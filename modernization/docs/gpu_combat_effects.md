@@ -995,3 +995,7 @@ Measured on terrace.map (five trees lit at once, about 200 strength each): dry, 
 about 6 points per tree per 400 frames; at `Intensity=50` they are out between frames 2140 and 2540; at
 `Intensity=100` between 1340 and 1740, with half the damage. Dry and with no fire burning, a 900-frame run gives the
 same frame checksums as 26.11.27.
+
+## Lingering contrails (2026-12-14, branch contrail-3200, not merged)
+
+`Draw_Contrails` (shaderfx.cpp, shape kind 32, `GpuCfx_Corners`) draws a pair of trails per aircraft from points laid in the world. `ShaderFxLook::Vapour` holds where each hull sheds them (measured on the stock voxels), colour, night share, crowd dimming, drift and depth clearance; `code/contrail.h` holds life (`LIFE_TICKS` 210), spread, meander, the speed gate and the push of an aircraft flying through (`Stir`, `STIR_REACH`, `STIR_PUSH`). Each point is drawn as a piece of ribbon while fresh and as a loose puff once old, torn or folded (`Contrail::Loose`). The trail follows the body's lift over tall structures (airclear.h) and is cleared with the scenario and on load. Cost with 100 aircraft in view at 4K: about 2.2 ms of CPU a frame (alternating runs, 2026-12-14). Known limit: a trail tints an aircraft passing in front of it, because aircraft bodies write no world depth. Bench: `[Benchmark] ContrailOff=yes`, `DriveCross=<x>`. Scene: `F:/SUN-DEV/work/_scratch/contrail-3200/run.sh`.

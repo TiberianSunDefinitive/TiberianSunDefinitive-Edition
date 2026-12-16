@@ -9,16 +9,74 @@
 
 #pragma once
 
-// Where the camera zoom puts the shown part of the view while a gesture runs, and the pull of a right-button
+// The stops of the camera zoom and the glide between them, where it puts the shown part of the view while a gesture runs, and the pull of a right-button
 // scroll drag under a zoom. Pure: no engine types. Presentation and input only.
 
 #include "mapbounds.h"
 
 #include <algorithm>
+#include <cmath>
 
 
 namespace ZoomView
 {
+	// The zoom a number of stops away from a target. The stops are the whole factors, where the picture is point
+	// sampled; from a target between two of them (a starting zoom of 1.5x) the first step lands on the next one.
+	inline float Step_Stop(float target, int steps, float low, float high)
+	{
+		float const nearest = std::round(target);
+		float const at = std::fabs(target - nearest) < 0.001f ? nearest : (steps > 0 ? std::floor(target) : std::ceil(target));
+		return(std::clamp(at + float(steps), low, high));
+	}
+
+
+	// Whole steps out of wheel notches that may come in fractions. What is left over waits in `pending`; turning
+	// the wheel back drops it.
+	inline int Take_Steps(float & pending, float notches)
+	{
+		if (pending * notches < 0.0f) {
+			pending = 0.0f;
+		}
+		pending += notches;
+		int const steps = int(pending + (pending < 0.0f ? -0.001f : 0.001f));
+		pending -= float(steps);
+		return(steps);
+	}
+
+
+	// The glide of the shown zoom, in log2 space: a critically damped spring. It keeps its speed when the target
+	// moves on, so a spin of the wheel runs through the stops in one movement.
+	struct Glide
+	{
+		double Speed = 0.0;		// Doublings per second.
+	};
+
+	inline double const GLIDE_RATE = 20.0;		// Per second; one stop from 1x to 2x takes just under half a second.
+	inline double const GLIDE_DONE = 0.0015;	// Closer than this, in doublings, is there: two pixels at the edge of a 4K view.
+
+
+	// The longest time one frame moves the glide. The frame that draws the larger view of a zoom out takes longer;
+	// the glide waits for it instead of leaping to catch up.
+	inline double const GLIDE_FRAME = 0.02;
+
+
+	// The shown zoom after a frame of dt seconds.
+	inline float Glide_To(Glide & glide, float shown, float goal, double dt)
+	{
+		dt = std::min(dt, GLIDE_FRAME);
+		double const away = std::log2(double(shown) / double(goal));
+		double const pull = glide.Speed + GLIDE_RATE * away;
+		double const decay = std::exp(-GLIDE_RATE * dt);
+		double const now = (away + pull * dt) * decay;
+		glide.Speed = (glide.Speed - GLIDE_RATE * pull * dt) * decay;
+		if (std::fabs(now) < GLIDE_DONE && std::fabs(glide.Speed) < GLIDE_DONE * GLIDE_RATE * 2.0) {
+			glide.Speed = 0.0;
+			return(goal);
+		}
+		return(float(double(goal) * std::exp2(now)));
+	}
+
+
 	// One axis of a zoom gesture: the map pixel held under a point of the tactical area.
 	struct Anchor
 	{

@@ -1354,8 +1354,9 @@ registered_commands:
   route_id: tauntmenu
   kind: registered
   title: Taunt menu
-  description: 'Opens the taunt menu: pick one of eight taunts with the mouse or the keys 1 to 8. Skirmish
-    and network games only.'
+  description: 'Opens the taunts on the command bar: hold the key, point at a taunt and let go to send
+    it, or tap the key and click one. The keys 1 to 9 and 0 send the first ten. Skirmish and network games
+    only.'
   category: Chat
   audience: player
   availability:
@@ -1365,6 +1366,23 @@ registered_commands:
   _provenance:
     source: code/init.cpp
     class: TauntMenuCommandClass
+    guard: null
+- id: GiveCredits
+  route_id: givecredits
+  kind: registered
+  title: Give credits
+  description: 'Opens the gifts of credits on the command bar: hold the key, point at a sum and let go
+    to give it to an ally, or tap the key and click one. With something of an ally''s selected, the gift
+    is for that ally. Skirmish and network games only.'
+  category: Control
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: GiveCreditsCommandClass
     guard: null
 - id: ChatLog
   route_id: chatlog
@@ -1386,8 +1404,8 @@ registered_commands:
   route_id: superweapon1
   kind: registered
   title: Superweapon 1
-  description: 'Aims superweapon 1, counted as the cards over the command bar are: the same as clicking
-    its card. Pressing it again cancels.'
+  description: 'Aims superweapon 1, counted among the cards shown at the left of the battlefield, as the
+    number on its card: the same as clicking it. Pressing it again cancels.'
   category: Interface
   audience: player
   availability:
@@ -1402,8 +1420,8 @@ registered_commands:
   route_id: superweapon2
   kind: registered
   title: Superweapon 2
-  description: 'Aims superweapon 2, counted as the cards over the command bar are: the same as clicking
-    its card. Pressing it again cancels.'
+  description: 'Aims superweapon 2, counted among the cards shown at the left of the battlefield, as the
+    number on its card: the same as clicking it. Pressing it again cancels.'
   category: Interface
   audience: player
   availability:
@@ -1418,8 +1436,8 @@ registered_commands:
   route_id: superweapon3
   kind: registered
   title: Superweapon 3
-  description: 'Aims superweapon 3, counted as the cards over the command bar are: the same as clicking
-    its card. Pressing it again cancels.'
+  description: 'Aims superweapon 3, counted among the cards shown at the left of the battlefield, as the
+    number on its card: the same as clicking it. Pressing it again cancels.'
   category: Interface
   audience: player
   availability:
@@ -1434,8 +1452,8 @@ registered_commands:
   route_id: superweapon4
   kind: registered
   title: Superweapon 4
-  description: 'Aims superweapon 4, counted as the cards over the command bar are: the same as clicking
-    its card. Pressing it again cancels.'
+  description: 'Aims superweapon 4, counted among the cards shown at the left of the battlefield, as the
+    number on its card: the same as clicking it. Pressing it again cancels.'
   category: Interface
   audience: player
   availability:
@@ -1784,9 +1802,9 @@ registered_commands:
   route_id: placebeacon
   kind: registered
   title: Place beacon
-  description: Click the map or the radar to leave a beacon only you and your allies can see, then type
-    an optional label. Up to three. To remove one, click it and press Delete, or right-click it in beacon
-    mode.
+  description: 'Press on the map or the radar to leave a beacon only you and your allies can see: hold,
+    point at a message and let go, or click and then click a message or Type... for your own words. Up
+    to three. Click one of your beacons to relabel or remove it; Enter and Delete still work.'
   category: Interface
   audience: player
   availability:
@@ -1801,8 +1819,8 @@ registered_commands:
   route_id: setdropzone
   kind: registered
   title: Set dropship landing zone
-  description: 'Orbital Drop: click open ground you have explored to land your next dropship waves there,
-    at least six cells from any enemy bay. Click your own bay to land them at the bay again.'
+  description: 'Reinforcements: click open ground you have explored to bring your next waves in there,
+    at least six cells from any enemy bay or tunnel entrance. Click your own to bring them in there again.'
   category: Interface
   audience: player
   availability:
@@ -1817,8 +1835,8 @@ registered_commands:
   route_id: dropshipbay
   kind: registered
   title: Dropship bay
-  description: 'Orbital Drop: open or close the dropship bay, where you choose the units your next dropship
-    waves carry.'
+  description: 'Reinforcements: open or close the dropship bay or tunnel entrance, where you choose the
+    units your next waves carry.'
   category: Interface
   audience: player
   availability:

@@ -437,7 +437,7 @@ class TechnoClass :	public RadioClass,
 		 * bonus is derived from its height each time it looks, and a bonus that has grown since
 		 * the last look forces a full reveal rather than an incremental one.
 		 */
-		char SightIncrease;
+		int SightIncrease;
 
 		/*
 		 * These flags control whether this object may be drafted into a team. Both are true by
@@ -623,6 +623,7 @@ class TechnoClass :	public RadioClass,
 		virtual bool Select(void) override;
 		virtual void Response_Select(void);
 		virtual void Response_Move(void);
+		bool Response_Order(MissionType mission);
 		virtual void Response_Attack(void);
 		virtual void Player_Assign_Mission(MissionType order, AbstractClass * target=NULL, AbstractClass * destination=NULL);
 		Coord Predict_Target_Coord(void) const;
@@ -633,6 +634,9 @@ class TechnoClass :	public RadioClass,
 		double Area_Modify(Cell const & cell) const;
 		void Base_Is_Attacked(TechnoClass const * enemy);
 		void Kill_Cargo(TechnoClass * source);
+		bool Carries_Vehicles(void) const;
+		bool Can_Fit_Passenger(ObjectClass const * passenger) const;
+		bool Has_Docking_Room(ObjectClass const * passenger) const;
 		virtual void Record_The_Kill(TechnoClass * source) override;
 		virtual void Reduce_Ammunition(void);
 		virtual bool Target_Something_Nearby(Coord const & coord, ThreatType threat=THREAT_NORMAL);
@@ -668,6 +672,9 @@ class TechnoClass :	public RadioClass,
 		bool Evaluate_Cell(ThreatType method, int mask, Cell const & cell, int range, TechnoClass const ** object, int & value, int zone=0) const;
 		bool Evaluate_Object(ThreatType method, int mask, int range, TechnoClass const * object, int & value, int zone=-1, Coord const & coord=COORD_NONE) const;
 		int Evaluate_Just_Cell(Cell const & cell) const;
+
+		// Is the object one of those a defence shoots at before any other structure (defencetarget.h)?
+		static bool Is_First_Defence_Target(TechnoClass const * object);
 
 		void Assign_Archive_Target(AbstractClass * target);
 		AbstractClass * Fetch_Archive_Target(void) const { return(ArchivedTarget); }
@@ -749,6 +756,7 @@ class TechnoClass :	public RadioClass,
 		virtual bool Enter_Idle_Mode(bool initial=false, bool = true);
 		virtual void Look(bool incremental=false, bool dontmap=false) override;
 		virtual int Look_Range(void) const;
+		int Rank_Sight_Range(void) const;
 		void Discover_Seen_Objects(int sight_range);
 		void Revealed_If_Seen_By_Player(void);
 		virtual void Radar_Track(void);

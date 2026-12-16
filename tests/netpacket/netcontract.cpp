@@ -156,7 +156,12 @@ void Test_Event_Contract(void)
 	Check(EventClass::STANCE_SET == 51 && EventClass::DROP_REPORT == 52 && EventClass::DROP_QUERY == 53 && EventClass::DROP_NEED == 54
 		&& EventClass::DROP_RELAY == 55, "the drop agreement events follow the highest event in use");
 	Check(EventClass::LIGHT_MODE == 56, "the Light Tower mode order follows them");
-	Check(EventClass::UPGRADE_SELL == 57 && EventClass::LAST_EVENT == 58, "the one-upgrade sale order follows the Light Tower mode order");
+	Check(EventClass::UPGRADE_SELL == 57 && EventClass::CLIFF_JUMP == 58 && EventClass::DONATE == 59 && EventClass::LAST_EVENT == 60,
+		"the one-upgrade sale order follows the Light Tower mode order, then the cliff jump and the gift of credits");
+	Check(EventClass::EventLength[EventClass::DONATE] == sizeof(std::declval<EventClass>().Data.Gift) && std::strcmp(EventClass::EventNames[EventClass::DONATE], "DONATE") == 0,
+		"the gift carries the receiver and the credits, and is named in the event table");
+	Check(EventClass::EventLength[EventClass::CLIFF_JUMP] == sizeof(std::declval<EventClass>().Data.NavCom), "the cliff jump carries the soldier and the landing cell");
+	Check(std::strcmp(EventClass::EventNames[EventClass::CLIFF_JUMP], "CLIFF_JUMP") == 0, "the cliff jump is named in the event table");
 	Check(EventClass::EventLength[EventClass::UPGRADE_SELL] == sizeof(std::declval<EventClass>().Data.UpgradeSell),
 		"the one-upgrade sale order carries the host and the upgrade type");
 	Check(std::strcmp(EventClass::EventNames[EventClass::UPGRADE_SELL], "UPGRADE_SELL") == 0, "the one-upgrade sale order is named in the event table");

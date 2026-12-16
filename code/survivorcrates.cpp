@@ -25,6 +25,7 @@
 #include "msglist.h"
 #include "rules.h"
 #include "session.h"
+#include "startdelivery.h"
 #include "super.h"
 #include "suprtype.h"
 #include "techno.h"
@@ -85,7 +86,7 @@ bool Is_Target(TechnoClass const * techno, HouseClass const * house)
 {
 	if (techno == NULL || !techno->IsActive || techno->IsInLimbo || techno->House == NULL) return(false);
 	if (techno->House->IsDefeated || techno->House->Class->IsMultiplayPassive) return(false);
-	if (house->Is_Ally(techno->House) || techno->Cloak == CLOAKED) return(false);
+	if (house->Is_Ally(techno->House) || techno->Cloak == CLOAKED || StartDelivery::Is_Carrier(techno)) return(false);
 	if (techno->RTTI == RTTI_BUILDING && ((BuildingClass const *)techno)->Class->IsIndestructible) return(false);
 	if (AIFix::Super_Weapons_Need_Vision() && !AIVision::Is_Known(techno, house)) return(false);
 	return(true);

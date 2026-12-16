@@ -15,6 +15,7 @@
 #include "_rules.h"
 #include "aidefend.h"
 #include "aircraft.h"
+#include "anim.h"
 #include "airctype.h"
 #include "benchplay.h"
 #include "ccfile.h"
@@ -40,10 +41,13 @@
 #include "mixfile.h"
 #include "opents_build.h"
 #include "rulesmatch.h"
+#include "isotype.h"
 #include "shroudart.h"
 #include "modeavailability.h"
 #include "musicalchairs.h"
 #include "savestream.h"
+#include "savestamps.h"
+#include "startdelivery.h"
 #include "tacitus.h"
 #include "trucestatuslogic.h"
 #include "unit.h"
@@ -78,7 +82,7 @@ namespace
 	char const * const RuleKeys[MODERULE_COUNT] = {
 		"Force.Bases", "Force.Crates", "Force.Fog", "Force.Shroud", "Force.Bridges", "Force.MCVRedeploy",
 		"Force.ShortGame", "Force.MultiEngineer", "Force.HarvesterTruce", "Force.Allies", "Force.Weather", "Force.SupportPowers",
-		"Force.MultipleQueues", "Force.FriendlyFire"
+		"Force.MultipleQueues", "Force.FriendlyFire", "Force.SharedCredits"
 	};
 
 	// Tacitus Fragments is disabled: set to true to offer it again (MODES.INI still holds the mode).
@@ -250,6 +254,7 @@ namespace
 			case MODERULE_SUPPORTPOWERS: return(&options.SupportPowers);
 			case MODERULE_BUILDQUEUES: return(&options.MultipleQueues);
 			case MODERULE_FRIENDLYFIRE: return(&options.FriendlyFire);
+			case MODERULE_SHAREDCREDITS: return(&options.SharedCredits);
 			case MODERULE_BRIDGES: return(&options.BridgeDestruction);
 			case MODERULE_REDEPLOY: return(&options.MCVRedeploy);
 			case MODERULE_SHORT: return(&options.ShortGame);
@@ -666,6 +671,18 @@ unsigned int Rulesets::Match_Hash(unsigned int map_digest)
 			hash = RulesMatch::Fold(hash, (unsigned int)htol_ini.Get_Unique_ID());
 		}
 	}
+	// The spike's rules go over the base ones in every Definitive match, and the mode's own rules files go over those.
+	if (Is_Definitive()) {
+		CCFileClass spike("TSPIKE.INI");
+		CCINIClass spike_ini;
+		if (spike.Is_Available() && spike_ini.Load(spike, false)) {
+			hash = RulesMatch::Fold(hash, (unsigned int)spike_ini.Get_Unique_ID());
+		}
+	}
+	CCINIClass overlay_ini;
+	if (GameModes::Rules_Overlay(overlay_ini)) {
+		hash = RulesMatch::Fold(hash, (unsigned int)overlay_ini.Get_Unique_ID());
+	}
 	// The shrinking zone's settings live in the mode's overlay and its lobby row is not a rule: both must agree.
 	if (unsigned const zone = ZoneMode::Config_Digest()) {
 		hash = RulesMatch::Fold(hash, zone);
@@ -674,8 +691,14 @@ unsigned int Rulesets::Match_Hash(unsigned int map_digest)
 	if (Session.Type != GAME_NORMAL && !Session.Options.FriendlyFire) {
 		hash = RulesMatch::Fold_Text(hash, "FriendlyFire=no");
 	}
+	if (Session.Type != GAME_NORMAL && Session.Options.SharedCredits) {
+		hash = RulesMatch::Fold_Text(hash, "SharedCredits=yes");
+	}
 	hash = RulesMatch::Fold(hash, map_digest);
 	hash = RulesMatch::Fold(hash, ShroudArt::Digest());
+	// The theatre's control file numbers the tiles a map stores, and the half cliff sets' tile files carry the
+	// land type that makes them a wall: two machines that differ in either would play on different ground.
+	hash = RulesMatch::Fold(hash, IsometricTileTypeClass::Theater_Digest());
 
 	// A development build shares its release number with the commits around it; its commit name
 	// keeps two of them apart, and the digest of its uncommitted changes separates a modified
@@ -820,6 +843,9 @@ bool GameModes::Truce_Active(void)
 	// Real minutes of play on the modes' clock (see Advance_Clock).
 	if (Session.Type == GAME_NORMAL) {
 		return(false);
+	}
+	if (StartDelivery::Is_Active()) {
+		return(true);
 	}
 	int minutes = Active().TruceMinutes;
 	return(minutes > 0 && ClockMs < Minutes_Ms(minutes));
@@ -1347,7 +1373,8 @@ namespace
 
 	int Alive_Of(HouseClass const * house)
 	{
-		return(house->CurUnits + house->CurInfantry + house->CurAircraft);
+		// The transport that brings a survivor is not one.
+		return(house->CurUnits + house->CurInfantry + house->CurAircraft - StartDelivery::Carriers_Of(house));
 	}
 
 	/*
@@ -1356,9 +1383,9 @@ namespace
 	 */
 	Cell Respawn_Cell(HouseClass const * house)
 	{
-		std::vector<Cell> enemies;
+		std::vector<Cell> enemies = StartDelivery::Carried_Enemies(house);
 		auto collect_enemy = [&](FootClass const * foot) {
-			if (foot == NULL || foot->IsInLimbo || foot->Strength <= 0 || Same_Team(house, foot->House) || !Takes_Part(foot->House)) return;
+			if (foot == NULL || foot->IsInLimbo || foot->Strength <= 0 || Same_Team(house, foot->House) || !Takes_Part(foot->House) || StartDelivery::Is_Carrier(foot)) return;
 			enemies.push_back(foot->Center_Coord().As_Cell());
 		};
 		for (int u = 0; u < Units.Count(); u++) collect_enemy(Units[u]);
@@ -1456,10 +1483,16 @@ namespace
 					continue;
 				}
 				if (due == 0) {
-					due = Frame + (unsigned)(mode.RespawnSeconds * TICKS_PER_SECOND);
-					continue;
+					int const wait = mode.RespawnSeconds * TICKS_PER_SECOND;
+					bool const carried = StartDelivery::Brings_Back();
+					due = Frame + (unsigned)(carried ? std::max(wait, StartDelivery::Carry_Frames()) : wait);
+					if (!carried) continue;
 				}
-				if (Frame >= due && GameModes::Spawn_Survivor(house, Respawn_Cell(house)) != NULL) {
+				// The transport is called as late as it can be, so that the place is chosen from where the enemies are now.
+				if (Frame < due && Frame + StartDelivery::Carry_Frames() >= due && StartDelivery::Brings_Back() && !StartDelivery::Is_Carrying(house)) {
+					StartDelivery::Carry_Back(house, Respawn_Cell(house), (int)due);
+				}
+				if (Frame >= due && (StartDelivery::Is_Carrying(house) ? GameModes::Land_Survivor(house) : GameModes::Spawn_Survivor(house, Respawn_Cell(house))) != NULL) {
 					due = 0;
 					std::snprintf(text, sizeof(text), "%s is back in the fight.", (char const *)house->IniName);
 					Announce(text);
@@ -1533,7 +1566,7 @@ namespace
 	void Survivor_House_AI(HouseClass * house)
 	{
 		auto drive = [&](FootClass * foot) {
-			if (foot->House != house || foot->IsInLimbo || foot->Strength <= 0 || foot->Team != NULL) return;
+			if (foot->House != house || foot->IsInLimbo || foot->Strength <= 0 || foot->Team != NULL || StartDelivery::Is_Carrier(foot)) return;
 			if (ZoneMode::Steer(foot)) return;
 			Cell at = foot->Center_Coord().As_Cell();
 			bool hurt = foot->Get_Health_Ratio() < 0.5;
@@ -1570,26 +1603,41 @@ namespace
 	constexpr int DROP_TIERS = 3;
 	constexpr int DROP_SHIPS = 2;
 	constexpr int DROP_PRESET_MAX = 8;
+	constexpr int DROP_SIDES = 2;			// 0 GDI, 1 Nod.
 	char const * const DROP_SECTION = "OrbitalDrop";
+	char const * const DROP_SIDE_SECTION[DROP_SIDES] = {DROP_SECTION, "OrbitalDropNod"};
 
 	typedef std::vector<TechnoTypeClass const *> DropManifestType;
 
-	// A unit the bays know: its weight, and for one the bay screens offer, when and how many.
+	// A unit the bays know: its weight, and for one a side's bay screen offers, when and how many.
 	struct DropCargoType
 	{
 		TechnoTypeClass const * Type;
 		int Tons;
 		int Tier;
 		int MaxAlive;
-		bool Listed;
+		bool Listed[DROP_SIDES];
+	};
+
+	// What one side plays the mode with: the building its waves come to, what carries them and what they bring.
+	struct DropSideType
+	{
+		char Bay[32];
+		char Ship[32];
+		BuildingTypeClass const * BayType;		// GDI's where the ruleset lacks this side's.
+		DropManifestType Manifest[DROP_TIERS][2];
+		DropManifestType Light;
+		std::vector<TechnoTypeClass const *> Catalog;	// In the bay screen's order.
+		int Presets;
+		char PresetName[DROP_PRESET_MAX][24];
+		DropManifestType Preset[DROP_PRESET_MAX];
 	};
 
 	struct DropConfigType
 	{
 		bool Loaded;
 		int Mode;
-		char Bay[32];
-		char Ship[32];
+		DropSideType Side[DROP_SIDES];
 		int Capacity;				// Tons one dropship carries.
 		int Stipend;				// Paid per intact bay every StipendMs.
 		int StipendMs;
@@ -1610,12 +1658,13 @@ namespace
 		int SpikeMaxPath;
 		int SpikeSpacing;			// Cells between any two spikes along either axis.
 		int ContestedSpacing;		// Cells a contested spike keeps from every other spike.
-		DropManifestType Manifest[DROP_TIERS][2];
-		DropManifestType Light;
-		std::vector<DropCargoType> Cargo;	// Listed ones first, in the catalog's order.
-		int Presets;
-		char PresetName[DROP_PRESET_MAX][24];
-		DropManifestType Preset[DROP_PRESET_MAX];
+		std::vector<DropCargoType> Cargo;
+		// A tunnelling transport has no flight, so it keeps a dropship's times: frames from the launch until the first
+		// unit is out, for each ten cells flown on top, and between one unit and the next.
+		int FlightBase;
+		int FlightPerTen;
+		int UnloadFrames;
+		int SurfaceFrames;			// What it takes itself from starting up until its first unit is out.
 	};
 	DropConfigType DropConfig{};
 
@@ -1646,6 +1695,25 @@ namespace
 	long long DropZoneClock = 0;
 	long long DropStipendClock = 0;
 
+	// A tunnelling transport on its way: it stays off the map, with its cargo aboard, until it is time to come up.
+	struct DropDiggerType
+	{
+		int Id;
+		Cell Landing;
+		int SurfaceAt;				// Frame it starts to come up.
+	};
+	std::vector<DropDiggerType> DropDiggers;
+
+	int Side_Of(HouseClass const * house)
+	{
+		return(house != NULL && house->ActLike == HOUSE_BAD ? 1 : 0);
+	}
+
+	DropSideType const & Side_Config(HouseClass const * house)
+	{
+		return(DropConfig.Side[Side_Of(house)]);
+	}
+
 	TechnoTypeClass const * Cargo_Type(char const * name)
 	{
 		InfantryType infantry = InfantryTypeClass::From_Name(name);
@@ -1670,6 +1738,8 @@ namespace
 			{"SMECH", 2}, {"LIMPET", 2}, {"APC", 2}, {"LPST", 2},
 			{"MMCH", 3}, {"HVR", 3}, {"JUGG", 3}, {"MOBILEMP", 3},
 			{"SONIC", 4}, {"HMEC", 6},
+			{"E3", 1}, {"CYC2", 1}, {"CYBORG", 2}, {"BGGY", 2}, {"BIKE", 2}, {"SAPC", 2},
+			{"TTNK", 3}, {"SUBTANK", 3}, {"ART2", 3}, {"REPAIR", 3}, {"REAPER", 3}, {"STNK", 3},
 		};
 		for (auto const & entry : table) {
 			if (stricmp(entry.Name, name) == 0) return(entry.Tons);
@@ -1727,17 +1797,12 @@ namespace
 		}
 	}
 
-	void Read_Manifest(CCINIClass const & ini, char const * key, char const * fallback, DropManifestType & out)
-	{
-		Read_Manifest(ini, DROP_SECTION, key, fallback, out);
-	}
-
 	/*
-	 * The units the bay screens offer, in order, with the first wave tier that may carry each
+	 * The units a side's bay screen offers, in order, with the first wave tier that may carry each
 	 * and how many a house may have at once (the design's weight classes and tiers). Types the
 	 * ruleset lacks are left out, so Firestorm units vanish from a Tiberian Sun match.
 	 */
-	void Read_Catalog(CCINIClass const & ini)
+	void Read_Catalog(CCINIClass const & ini, int side)
 	{
 		static struct {
 			char const * Name;
@@ -1746,12 +1811,20 @@ namespace
 		} const defaults[] = {
 			{"JUMPJET", 2, 0}, {"APC", 2, 0}, {"LPST", 2, 0}, {"HVR", 2, 0}, {"JUGG", 2, 0}, {"MOBILEMP", 2, 0},
 			{"GHOST", 3, 1}, {"SONIC", 3, 0}, {"HMEC", 3, 1},
+			{"BIKE", 2, 0}, {"SAPC", 2, 0}, {"SUBTANK", 2, 0}, {"ART2", 2, 0}, {"REPAIR", 2, 0}, {"REAPER", 2, 0},
+			{"STNK", 3, 0}, {"CYC2", 3, 1},
 		};
+		static char const * const catalogs[DROP_SIDES] = {
+			"E1,E2,MEDIC,ENGINEER,JUMPJET,GHOST,SMECH,LIMPET,APC,LPST,MMCH,HVR,JUGG,MOBILEMP,SONIC,HMEC",
+			"E1,E3,ENGINEER,CYBORG,CYC2,BGGY,BIKE,LIMPET,SAPC,TTNK,SUBTANK,ART2,REPAIR,REAPER,STNK",
+		};
+		DropSideType & roster = DropConfig.Side[side];
+		char const * const section = DROP_SIDE_SECTION[side];
 		char list[512];
-		ini.Get_String(DROP_SECTION, "Catalog", "E1,E2,MEDIC,ENGINEER,JUMPJET,GHOST,SMECH,LIMPET,APC,LPST,MMCH,HVR,JUGG,MOBILEMP,SONIC,HMEC", list, sizeof(list));
+		ini.Get_String(section, "Catalog", catalogs[side], list, sizeof(list));
 		for (char * name = std::strtok(list, ", \t"); name != NULL; name = std::strtok(NULL, ", \t")) {
 			TechnoTypeClass const * type = Cargo_Type(name);
-			if (type == NULL || Cargo_Entry(type) != NULL) {
+			if (type == NULL || std::find(roster.Catalog.begin(), roster.Catalog.end(), type) != roster.Catalog.end()) {
 				continue;
 			}
 			int tier = 1;
@@ -1765,29 +1838,33 @@ namespace
 			DropCargoType & entry = Know_Cargo(ini, name, type);
 			entry.Tier = std::clamp(ini.Get_Int("DropshipTiers", name, tier), 1, DROP_TIERS);
 			entry.MaxAlive = std::clamp(ini.Get_Int("DropshipLimits", name, alive), 0, 99);
-			entry.Listed = true;
+			entry.Listed[side] = true;
+			roster.Catalog.push_back(type);
 		}
 
-		static char const * const preset_names[] = {"RIFLE SQUAD", "WOLVERINE PACK", "TITAN LANCE", "HOVER STRIKE", "SIEGE", "MAMMOTH"};
-		static char const * const preset_lists[] = {
-			"E1,E1,E1,E1,E2,E2,MEDIC,ENGINEER", "SMECH,SMECH,SMECH,E2,E2", "MMCH,MMCH,SMECH",
-			"HVR,HVR,SMECH", "SONIC,MMCH,E1", "HMEC,SMECH",
+		static char const * const preset_names[DROP_SIDES][6] = {
+			{"RIFLE SQUAD", "WOLVERINE PACK", "TITAN LANCE", "HOVER STRIKE", "SIEGE", "MAMMOTH"},
+			{"ROCKET SQUAD", "BUGGY PACK", "TICK TANK LANCE", "CYCLE RAID", "SIEGE", "STEALTH STRIKE"},
 		};
-		DropConfig.Presets = 1;
-		std::strcpy(DropConfig.PresetName[0], "STANDARD");
+		static char const * const preset_lists[DROP_SIDES][6] = {
+			{"E1,E1,E1,E1,E2,E2,MEDIC,ENGINEER", "SMECH,SMECH,SMECH,E2,E2", "MMCH,MMCH,SMECH", "HVR,HVR,SMECH", "SONIC,MMCH,E1", "HMEC,SMECH"},
+			{"E1,E1,E1,E1,E3,E3,E3,ENGINEER", "BGGY,BGGY,BGGY,E3,E3", "TTNK,TTNK,BGGY", "BIKE,BIKE,BIKE,BIKE", "ART2,TTNK,E3,E1", "STNK,STNK,BIKE"},
+		};
+		roster.Presets = 1;
+		std::strcpy(roster.PresetName[0], "STANDARD");
 		for (int index = 0; index + 1 < DROP_PRESET_MAX; index++) {
 			char key[24];
 			char name[24];
 			std::snprintf(key, sizeof(key), "PresetName%d", index + 1);
-			ini.Get_String(DROP_SECTION, key, index < (int)ARRAY_SIZE(preset_names) ? preset_names[index] : "", name, sizeof(name));
+			ini.Get_String(section, key, index < (int)ARRAY_SIZE(preset_names[side]) ? preset_names[side][index] : "", name, sizeof(name));
 			std::snprintf(key, sizeof(key), "Preset%d", index + 1);
-			DropManifestType & preset = DropConfig.Preset[DropConfig.Presets];
-			Read_Manifest(ini, DROP_SECTION, key, index < (int)ARRAY_SIZE(preset_lists) ? preset_lists[index] : "", preset);
+			DropManifestType & preset = roster.Preset[roster.Presets];
+			Read_Manifest(ini, section, key, index < (int)ARRAY_SIZE(preset_lists[side]) ? preset_lists[side][index] : "", preset);
 			if (name[0] == '\0' || preset.empty()) {
 				continue;
 			}
-			std::snprintf(DropConfig.PresetName[DropConfig.Presets], sizeof(DropConfig.PresetName[0]), "%s", name);
-			DropConfig.Presets++;
+			std::snprintf(roster.PresetName[roster.Presets], sizeof(roster.PresetName[0]), "%s", name);
+			roster.Presets++;
 		}
 	}
 
@@ -1827,8 +1904,6 @@ namespace
 		// A missing overlay leaves every value at its default.
 		CCINIClass ini;
 		GameModes::Rules_Overlay(ini);
-		ini.Get_String(DROP_SECTION, "Bay", "GADROP", DropConfig.Bay, sizeof(DropConfig.Bay));
-		ini.Get_String(DROP_SECTION, "Dropship", "DSHP", DropConfig.Ship, sizeof(DropConfig.Ship));
 		DropConfig.Capacity = std::clamp(ini.Get_Int(DROP_SECTION, "Capacity", 8), 1, 32);
 		DropConfig.Stipend = std::clamp(ini.Get_Int(DROP_SECTION, "Stipend", 200), 0, 10000);
 		DropConfig.StipendMs = std::clamp(ini.Get_Int(DROP_SECTION, "StipendSeconds", 10), 1, 600) * 1000;
@@ -1849,57 +1924,95 @@ namespace
 		DropConfig.SpikeMaxPath = std::clamp(ini.Get_Int(DROP_SECTION, "SpikeMaxPath", 14), DropConfig.SpikeMinPath, 60);
 		DropConfig.SpikeSpacing = std::clamp(ini.Get_Int(DROP_SECTION, "SpikeSpacing", 4), 2, 20);
 		DropConfig.ContestedSpacing = std::clamp(ini.Get_Int(DROP_SECTION, "ContestedSpikeSpacing", 8), 2, 40);
+		DropConfig.FlightBase = std::clamp(ini.Get_Int(DROP_SECTION, "FlightBase", 135), 0, 1000);
+		DropConfig.FlightPerTen = std::clamp(ini.Get_Int(DROP_SECTION, "FlightPerTenCells", 46), 0, 1000);
+		DropConfig.SurfaceFrames = std::clamp(ini.Get_Int(DROP_SECTION, "SurfaceFrames", 130), 0, 1000);
+		DropConfig.UnloadFrames = std::clamp(ini.Get_Int(DROP_SECTION, "UnloadFrames", 33), 1, 300);
 		DropConfig.Cargo.clear();
-		Read_Catalog(ini);
 
+		static char const * const bays[DROP_SIDES] = {"GADROP", "NATUNL"};
+		static char const * const ships[DROP_SIDES] = {"DSHP", "MNTK"};
 		static char const * const keys[DROP_TIERS][2] = {{"Tier1A", "Tier1B"}, {"Tier2A", "Tier2B"}, {"Tier3A", "Tier3B"}};
-		static char const * const fallbacks[DROP_TIERS][2] = {
-			{"E1,E1,E1,E2,E2,ENGINEER,SMECH", "MMCH,SMECH,E1,E1,MEDIC"},
-			{"MMCH,HVR,SMECH", "MMCH,SMECH,E2,E2,E1"},
-			{"SONIC,MMCH,E1", "HVR,MMCH,SMECH"},
+		static char const * const fallbacks[DROP_SIDES][DROP_TIERS][2] = {
+			{
+				{"E1,E1,E1,E2,E2,ENGINEER,SMECH", "MMCH,SMECH,E1,E1,MEDIC"},
+				{"MMCH,HVR,SMECH", "MMCH,SMECH,E2,E2,E1"},
+				{"SONIC,MMCH,E1", "HVR,MMCH,SMECH"},
+			},
+			{
+				{"E1,E1,E1,E1,E3,ENGINEER,BGGY", "TTNK,BGGY,CYBORG,E1"},
+				{"TTNK,SUBTANK,BIKE", "TTNK,BGGY,E3,E1,E1"},
+				{"STNK,TTNK,E3,E1", "ART2,TTNK,E3,E1"},
+			},
 		};
-		for (int tier = 0; tier < DROP_TIERS; tier++) {
-			for (int ship = 0; ship < 2; ship++) {
-				Read_Manifest(ini, keys[tier][ship], fallbacks[tier][ship], DropConfig.Manifest[tier][ship]);
+		static char const * const lights[DROP_SIDES] = {"E1,E1,E1,E1,E2,E2,SMECH", "E1,E1,E1,E1,E1,E3,BGGY"};
+		for (int side = 0; side < DROP_SIDES; side++) {
+			DropSideType & roster = DropConfig.Side[side];
+			char const * const section = DROP_SIDE_SECTION[side];
+			roster = DropSideType{};
+			ini.Get_String(section, "Bay", bays[side], roster.Bay, sizeof(roster.Bay));
+			ini.Get_String(section, "Dropship", ships[side], roster.Ship, sizeof(roster.Ship));
+			StructType const bay = BuildingTypeClass::From_Name(roster.Bay);
+			roster.BayType = bay != STRUCT_NONE ? BuildingTypes[bay] : DropConfig.Side[0].BayType;
+			Read_Catalog(ini, side);
+			for (int tier = 0; tier < DROP_TIERS; tier++) {
+				for (int ship = 0; ship < 2; ship++) {
+					Read_Manifest(ini, section, keys[tier][ship], fallbacks[side][tier][ship], roster.Manifest[tier][ship]);
+				}
 			}
+			Read_Manifest(ini, section, "Light", lights[side], roster.Light);
 		}
-		Read_Manifest(ini, "Light", "E1,E1,E1,E1,E2,E2,SMECH", DropConfig.Light);
 	}
 
-	BuildingTypeClass const * Bay_Type(void)
+	BuildingTypeClass const * Bay_Type(int side)
 	{
 		Load_Drop_Config();
-		StructType id = BuildingTypeClass::From_Name(DropConfig.Bay);
-		return(id == STRUCT_NONE ? NULL : BuildingTypes[id]);
+		return(DropConfig.Side[side].BayType);
 	}
 
+	// What flies GDI's waves in, and every other mode's deliveries.
 	AircraftTypeClass const * Ship_Type(void)
 	{
 		Load_Drop_Config();
-		AircraftType id = AircraftTypeClass::From_Name(DropConfig.Ship);
+		AircraftType id = AircraftTypeClass::From_Name(DropConfig.Side[0].Ship);
 		return(id == AIRCRAFT_NONE ? NULL : AircraftTypes[id]);
 	}
 
-	bool Is_Bay(BuildingClass const * building, BuildingTypeClass const * type)
+	TechnoTypeClass const * Transport_Type(HouseClass const * house)
 	{
-		return(building != NULL && type != NULL && building->Class == type && !building->IsInLimbo && building->Strength > 0);
+		char const * const name = Side_Config(house).Ship;
+		UnitType const unit = UnitTypeClass::From_Name(name);
+		if (unit != UNIT_NONE) {
+			return(UnitTypes[unit]);
+		}
+		AircraftType const craft = AircraftTypeClass::From_Name(name);
+		return(craft != AIRCRAFT_NONE ? (TechnoTypeClass const *)AircraftTypes[craft] : (TechnoTypeClass const *)Ship_Type());
+	}
+
+	bool Is_Bay_Type(BuildingTypeClass const * type)
+	{
+		return(type != NULL && (type == Bay_Type(0) || type == Bay_Type(1)));
+	}
+
+	// An intact bay of either side: a captured one serves its new owner.
+	bool Is_Bay(BuildingClass const * building)
+	{
+		return(building != NULL && Is_Bay_Type(building->Class) && !building->IsInLimbo && building->Strength > 0);
 	}
 
 	int Bays_Of(HouseClass const * house)
 	{
-		BuildingTypeClass const * type = Bay_Type();
 		int count = 0;
 		for (int index = 0; index < Buildings.Count(); index++) {
-			if (Is_Bay(Buildings[index], type) && Buildings[index]->House == house) count++;
+			if (Is_Bay(Buildings[index]) && Buildings[index]->House == house) count++;
 		}
 		return(count);
 	}
 
 	BuildingClass * First_Bay(HouseClass const * house)
 	{
-		BuildingTypeClass const * type = Bay_Type();
 		for (int index = 0; index < Buildings.Count(); index++) {
-			if (Is_Bay(Buildings[index], type) && Buildings[index]->House == house) return(Buildings[index]);
+			if (Is_Bay(Buildings[index]) && Buildings[index]->House == house) return(Buildings[index]);
 		}
 		return(NULL);
 	}
@@ -1970,7 +2083,7 @@ namespace
 	 * landing zone with an exit neighbour that no other dropship is bound for or occupying,
 	 * kept well apart from sibling ships so disembarking cargo does not block the next ship.
 	 */
-	Cell Landing_Cell(Cell const & want, DynamicVectorClass<Cell> const & taken, HouseClass const * house = NULL, AircraftClass const * ignore = NULL)
+	Cell Landing_Cell(Cell const & want, DynamicVectorClass<Cell> const & taken, HouseClass const * house = NULL, FootClass const * ignore = NULL)
 	{
 		std::vector<DropLZ::CellCoord> reserved;
 		reserved.reserve((size_t)taken.Count() + (size_t)Aircraft.Count());
@@ -1990,7 +2103,20 @@ namespace
 				reserved.push_back(DropLZ::CellCoord{ pos.X, pos.Y });
 			}
 		}
+		for (DropDiggerType const & digger : DropDiggers) {
+			reserved.push_back(DropLZ::CellCoord{ digger.Landing.X, digger.Landing.Y });
+		}
+		for (int index = 0; index < Units.Count(); index++) {
+			UnitClass const * other = Units[index];
+			if (other != NULL && other != ignore && other->IsALoaner && other->Class->IsDropship && !other->IsInLimbo && other->Strength > 0) {
+				Cell const pos = other->PositionCoord.As_Cell();
+				reserved.push_back(DropLZ::CellCoord{ pos.X, pos.Y });
+			}
+		}
 
+		// Both sides land by one rule, so neither has ground the other cannot use: where a Montauk can come up if
+		// there is any such cell within reach, else any open cell.
+		bool dirt = GameModes::Is_Drop_Active();
 		auto probe = [&](int x, int y) -> DropLZ::CellStatus {
 			Cell const cell(x, y);
 			if (!Map.In_Playable_Radar(cell)) {
@@ -1998,6 +2124,7 @@ namespace
 			}
 			CellClass const & cptr = Map[cell];
 			if (cptr.Cell_Building() != NULL ||
+				(dirt && !cptr.Can_Burrow_Here()) ||
 				!cptr.Is_Clear_To_Move(SPEED_TRACK, true, true) ||
 				!cptr.Is_Clear_To_Move(SPEED_WINGED, true, true)) {
 				return(DropLZ::CELL_IMPASSABLE);
@@ -2037,6 +2164,12 @@ namespace
 		if (DropLZ::Find_Best_LZ(DropLZ::CellCoord{ want.X, want.Y }, reserved, DropLZ::MAX_SEARCH_RADIUS, house != NULL, probe, picked)) {
 			return(Cell(picked.X, picked.Y));
 		}
+		if (dirt) {
+			dirt = false;
+			if (DropLZ::Find_Best_LZ(DropLZ::CellCoord{ want.X, want.Y }, reserved, DropLZ::MAX_SEARCH_RADIUS, house != NULL, probe, picked)) {
+				return(Cell(picked.X, picked.Y));
+			}
+		}
 		return(want);
 	}
 
@@ -2065,6 +2198,22 @@ namespace
 		return(last);
 	}
 
+	// The hold is a stack: loaded last to first so they leave in the manifest's order.
+	void Load_Hold(FootClass * ship, DropManifestType const & cargo)
+	{
+		for (int index = (int)cargo.size() - 1; index >= 0; index--) {
+			ScenarioInit++;
+			FootClass * passenger = (FootClass *)cargo[index]->Create_One_Of(ship->House);
+			ScenarioInit--;
+			if (passenger == NULL) {
+				continue;
+			}
+			ship->House->Apply_Granted_Veterancy(passenger);
+			ship->Cargo.Attach(passenger);
+			passenger->IsInTransport = true;
+		}
+	}
+
 	// Sends one loaned dropship with the listed cargo from beyond the map edge to the landing cell.
 	bool Launch_Dropship(HouseClass * house, AircraftTypeClass const * type, DropManifestType const & cargo, Cell const & landing)
 	{
@@ -2075,19 +2224,7 @@ namespace
 			return(false);
 		}
 		ship->IsALoaner = true;
-
-		// The hold is a stack: loaded last to first so they leave in the manifest's order.
-		for (int index = (int)cargo.size() - 1; index >= 0; index--) {
-			ScenarioInit++;
-			FootClass * passenger = (FootClass *)cargo[index]->Create_One_Of(house);
-			ScenarioInit--;
-			if (passenger == NULL) {
-				continue;
-			}
-			house->Apply_Granted_Veterancy(passenger);
-			ship->Cargo.Attach(passenger);
-			passenger->IsInTransport = true;
-		}
+		Load_Hold(ship, cargo);
 
 		Cell const entry = Off_Map_Cell(landing);
 		ScenarioInit++;
@@ -2102,6 +2239,38 @@ namespace
 		ship->Assign_Destination(&Map[landing]);
 		ship->Commence();
 		return(true);
+	}
+
+	// Frames from the launch of a dropship to the cell until its first unit is out. A tunnelling transport takes as long.
+	int Flight_Frames(Cell const & landing)
+	{
+		Coord const from(Off_Map_Cell(landing));
+		Coord const to(landing);
+		int const cells = Point2D(from).Distance_To(Point2D(to)) / CELL_LEPTON;
+		return(DropConfig.FlightBase + cells * DropConfig.FlightPerTen / 10);
+	}
+
+	// Sends one loaned tunnelling transport with the listed cargo. It is made and loaded now, and stays off the map
+	// until it comes up (Drop_Diggers_AI) in time to stand there when a dropship sent now would.
+	bool Launch_Digger(HouseClass * house, UnitTypeClass const * type, DropManifestType const & cargo, Cell const & landing)
+	{
+		ScenarioInit++;
+		UnitClass * digger = (UnitClass *)type->Create_One_Of(house);
+		ScenarioInit--;
+		if (digger == NULL) {
+			return(false);
+		}
+		digger->IsALoaner = true;
+		digger->IsTeamRecruitable = false;
+		Load_Hold(digger, cargo);
+		DropDiggers.push_back({(int)digger->Fetch_ID(), landing, (int)Frame + std::max(0, Flight_Frames(landing) - DropConfig.SurfaceFrames)});
+		return(true);
+	}
+
+	bool Launch_Transport(HouseClass * house, TechnoTypeClass const * type, DropManifestType const & cargo, Cell const & landing)
+	{
+		return(type->RTTI == RTTI_UNITTYPE ? Launch_Digger(house, (UnitTypeClass const *)type, cargo, landing)
+			: Launch_Dropship(house, (AircraftTypeClass const *)type, cargo, landing));
 	}
 
 	int Manifest_Cost(DropManifestType const & cargo, HouseClass * house)
@@ -2214,7 +2383,7 @@ namespace
 		int const wave = state.Wave + 1;
 		if (bay == NULL) {
 			plan.Ships = 1;
-			plan.Cargo[0] = DropConfig.Light;
+			plan.Cargo[0] = Side_Config(house).Light;
 			plan.LZ = CELL_NONE;
 			for (int zone = 0; zone < DropZoneTotal; zone++) {
 				if (Team_Holds(house, zone)) {
@@ -2237,8 +2406,8 @@ namespace
 				plan.Cargo[ship] = Load_Manifest(state.Load[first + ship]);
 			}
 		} else if (state.Auto) {
-			plan.Cargo[0] = DropConfig.Manifest[tier][0];
-			plan.Cargo[1] = DropConfig.Manifest[tier][1];
+			plan.Cargo[0] = Side_Config(house).Manifest[tier][0];
+			plan.Cargo[1] = Side_Config(house).Manifest[tier][1];
 			if (Computer_Wants_Engineer(house)) {
 				Lead_With(plan.Cargo[0], Rule->Engineer);
 			}
@@ -2261,7 +2430,7 @@ namespace
 	 */
 	bool Dispatch_Wave(HouseClass * house, DropHouseType & state, GameModeType const & mode)
 	{
-		AircraftTypeClass const * ship_type = Ship_Type();
+		TechnoTypeClass const * ship_type = Transport_Type(house);
 		if (ship_type == NULL) {
 			return(false);
 		}
@@ -2313,14 +2482,14 @@ namespace
 			if (cargo[ship].empty()) continue;
 			Cell landing = Landing_Cell(plan.LZ, taken, house);
 			taken.Add(landing);
-			if (!Launch_Dropship(house, ship_type, cargo[ship], landing)) {
+			if (!Launch_Transport(house, ship_type, cargo[ship], landing)) {
 				house->Refund_Money(paid);
 			}
 		}
 
 		if (house == PlayerPtr) {
 			char text[96];
-			std::snprintf(text, sizeof(text), "Dropship wave %d inbound.", state.Wave);
+			std::snprintf(text, sizeof(text), ship_type->RTTI == RTTI_UNITTYPE ? "Montauk wave %d inbound." : "Dropship wave %d inbound.", state.Wave);
 			Announce(text);
 			Speak(Extended_Voice_Or(VOX_DROP_WAVE_INBOUND, VOX_REINFORCEMENTS));
 		}
@@ -2491,6 +2660,60 @@ namespace
 		}
 	}
 
+	// Brings the tunnelling transports up when they are due. Once up, a loaner with cargo unloads and an empty one
+	// digs itself in and leaves, by the same idle handling as a support power's (UnitClass::Enter_Idle_Mode).
+	void Drop_Diggers_AI(void)
+	{
+		for (size_t index = 0; index < DropDiggers.size(); ) {
+			if ((int)Frame < DropDiggers[index].SurfaceAt) {
+				index++;
+				continue;
+			}
+			DropDiggerType const due = DropDiggers[index];
+			DropDiggers.erase(DropDiggers.begin() + index);
+			UnitClass * digger = NULL;
+			for (int at = 0; at < Units.Count() && digger == NULL; at++) {
+				if (Units[at] != NULL && Units[at]->Fetch_ID() == due.Id) digger = Units[at];
+			}
+			if (digger == NULL || !digger->IsInLimbo) {
+				continue;		// Its house was defeated meanwhile.
+			}
+			// Whatever moved onto the cell since the launch, it comes up beside it.
+			DynamicVectorClass<Cell> none;
+			Cell const landing = Landing_Cell(due.Landing, none, digger->House, digger);
+			bool placed = false;
+			if (Map[landing].Can_Burrow_Here()) {
+				Coord const ground = Map[landing].Cell_Coord();
+				ScenarioInit++;
+				placed = digger->Unlimbo(ground - Coord(0, 0, 400), DIR_S);
+				ScenarioInit--;
+				if (placed) {
+					digger->PositionCoord += Coord(0, 0, -CELL_LEPTON - digger->Height);
+					digger->Assign_Destination(&Map[landing]);
+					digger->Set_Speed(1);
+					digger->Locomotion->Move_To(landing.As_Coord());
+					digger->Assign_Mission(MISSION_MOVE);
+					digger->Commence();
+					new AnimClass(Rule->Dig, ground);
+				}
+			}
+			if (!placed) {
+				// No ground here it can break through: the units come out of the tunnel without it.
+				DebugString("Orbital Drop: no ground for %s's transport at %d,%d, its cargo comes out on foot\n", (char const *)digger->House->IniName, (int)landing.X, (int)landing.Y);
+				while (digger->Cargo.Is_Something_Attached()) {
+					FootClass * passenger = digger->Cargo.Detach_Object();
+					if (passenger == NULL) break;
+					passenger->IsInTransport = false;
+					if (!Scan_Place_Object(passenger, landing)) {
+						digger->House->Refund_Money(passenger->TClass->Cost_Of(digger->House));
+						delete passenger;
+					}
+				}
+				delete digger;
+			}
+		}
+	}
+
 	/*
 	 * A computer garrisons each zone its team does not hold yet with a few units that have
 	 * nothing else to do, sends the rest hunting, and keeps engineers on the spikes. Zones are
@@ -2564,8 +2787,8 @@ namespace
 			return;
 		}
 		char text[192];
-		std::snprintf(text, sizeof(text), "Orbital Drop: defend your %s. Your waves land at it and it pays %d credits every %d seconds%s.",
-			bay->Class->Full_Name(), DropConfig.Stipend, DropConfig.StipendMs / 1000,
+		std::snprintf(text, sizeof(text), "%s: defend your %s. Your waves land at it and it pays %d credits every %d seconds%s.",
+			GameModes::Active().Name, bay->Class->Full_Name(), DropConfig.Stipend, DropConfig.StipendMs / 1000,
 			DropConfig.StipendNeedsSpike ? " while you hold a Tiberium Spike" : "");
 		Announce(text);
 		Submit_Radar_Event(RADAREVENT_DROPZONE, bay->Center_Coord().As_Cell());
@@ -2612,6 +2835,7 @@ namespace
 		if (Frame == 2) {
 			Announce_Bay();
 		}
+		Drop_Diggers_AI();
 		if (Prematch_AI()) {
 			if (Frame % 5 == 0) {
 				Drop_Ships_AI(Ship_Type());
@@ -2642,6 +2866,7 @@ namespace
 			DropZoneHolderId[zone] = -1;
 			DropZoneContest[zone] = false;
 		}
+		DropDiggers.clear();
 		DropZoneTotal = 0;
 		DropZoneClock = 0;
 		DropStipendClock = 0;
@@ -3050,7 +3275,8 @@ namespace
 }
 
 
-TechnoClass * GameModes::Spawn_Survivor(HouseClass * house, Cell const & where)
+// Makes a house's survivor, not yet on the map.
+static TechnoClass * Make_Survivor(HouseClass * house)
 {
 	// The house's own side first (Ghost Stalker for GDI, Cyborg Commando for Nod); the other list
 	// only if the ruleset has nothing for its own.
@@ -3075,21 +3301,40 @@ TechnoClass * GameModes::Spawn_Survivor(HouseClass * house, Cell const & where)
 		}
 
 		TechnoTypeClass const * type = choices.Count() == 1 ? choices[0] : choices[Random_Pick(0, choices.Count() - 1)];
-		ObjectClass * obj = type->Create_One_Of(house);
-		if (obj == NULL) {
-			return(NULL);
-		}
-		if (!Scan_Place_Object(obj, where, 1, 32)) {
-			delete obj;
-			return(NULL);
-		}
-
-		TechnoClass * techno = (TechnoClass *)obj;
-		techno->Set_Mission(house->Is_Human_Player() ? MISSION_GUARD : MISSION_HUNT);
-		return(techno);
+		return((TechnoClass *)type->Create_One_Of(house));
 	}
 	DebugString("Sole Survivor: no roster type could be placed for %s\n", (char const *)house->IniName);
 	return(NULL);
+}
+
+
+TechnoClass * GameModes::Spawn_Survivor(HouseClass * house, Cell const & where)
+{
+	TechnoClass * techno = Make_Survivor(house);
+	if (techno == NULL) {
+		return(NULL);
+	}
+	if (!Scan_Place_Object(techno, where, 1, 32)) {
+		delete techno;
+		return(NULL);
+	}
+	techno->Set_Mission(house->Is_Human_Player() ? MISSION_GUARD : MISSION_HUNT);
+	return(techno);
+}
+
+
+TechnoClass * GameModes::Land_Survivor(HouseClass * house)
+{
+	TechnoClass * techno = Make_Survivor(house);
+	if (techno == NULL) {
+		return(NULL);
+	}
+	if (!StartDelivery::Let_Out_Carried((FootClass *)techno)) {
+		delete techno;
+		return(NULL);
+	}
+	techno->Set_Mission(house->Is_Human_Player() ? MISSION_GUARD : MISSION_HUNT);
+	return(techno);
 }
 
 
@@ -3500,9 +3745,9 @@ bool GameModes::Is_Drop_Active(void)
 
 bool GameModes::Place_Drop_Bay(HouseClass * house, Cell const & start)
 {
-	BuildingTypeClass * type = (BuildingTypeClass *)Bay_Type();
+	BuildingTypeClass * type = (BuildingTypeClass *)Bay_Type(Side_Of(house));
 	if (type == NULL || house == NULL) {
-		DebugString("Orbital Drop: no dropship bay type (%s) in the rules\n", DropConfig.Bay);
+		DebugString("Orbital Drop: no dropship bay type (%s) in the rules\n", DropConfig.Side[Side_Of(house)].Bay);
 		return(false);
 	}
 
@@ -3598,7 +3843,6 @@ void GameModes::Place_Drop_Spikes(int per_player)
 	}
 
 	// Each house walks from its bay apron, or from its start without a bay; houses in order.
-	BuildingTypeClass const * bay_type = Bay_Type();
 	std::vector<HouseClass *> houses;
 	std::vector<int> origins;
 	std::vector<Cell> aprons;
@@ -3608,7 +3852,7 @@ void GameModes::Place_Drop_Spikes(int per_player)
 		BuildingClass const * bay = First_Bay(house);
 		Cell const from = bay != NULL ? Bay_Apron(bay) : house->Center.As_Cell();
 		for (int b = 0; b < Buildings.Count(); b++) {
-			if (Is_Bay(Buildings[b], bay_type) && Buildings[b]->House == house) aprons.push_back(Bay_Apron(Buildings[b]));
+			if (Is_Bay(Buildings[b]) && Buildings[b]->House == house) aprons.push_back(Bay_Apron(Buildings[b]));
 		}
 		int origin = -1;
 		for (int radius = 0; radius <= 4 && origin < 0; radius++) {
@@ -3841,16 +4085,26 @@ void GameModes::Start_Drop_Match(void)
 
 bool GameModes::Is_Drop_Bay_Type(BuildingTypeClass const * type)
 {
-	return(type != NULL && Is_Drop_Active() && type == Bay_Type());
+	return(type != NULL && Is_Drop_Active() && Is_Bay_Type(type));
+}
+
+
+int GameModes::Drop_Unload_Frames(void)
+{
+	if (!Is_Drop_Active()) {
+		return(0);
+	}
+	Load_Drop_Config();
+	return(DropConfig.UnloadFrames);
 }
 
 
 bool GameModes::Is_Near_Own_Bay(HouseClass const * house, Cell const & cell)
 {
-	BuildingTypeClass const * type = Bay_Type();
 	for (int index = 0; index < Buildings.Count(); index++) {
 		BuildingClass const * bay = Buildings[index];
-		if (!Is_Bay(bay, type) || bay->House != house) continue;
+		if (!Is_Bay(bay) || bay->House != house) continue;
+		BuildingTypeClass const * const type = bay->Class;
 		Cell const corner = bay->PositionCoord.As_Cell();
 		if (cell.X >= corner.X - 1 && cell.X <= corner.X + type->Width() && cell.Y >= corner.Y - 1 && cell.Y <= corner.Y + type->Height()) {
 			return(true);
@@ -3906,10 +4160,9 @@ bool GameModes::Drop_LZ_Is_Legal(HouseClass const * house, Cell const & cell)
 	if (!Is_Drop_Active() || house == NULL || !Ground_Is_Open(cell)) {
 		return(false);
 	}
-	BuildingTypeClass const * type = Bay_Type();
 	for (int index = 0; index < Buildings.Count(); index++) {
 		BuildingClass const * bay = Buildings[index];
-		if (Is_Bay(bay, type) && !house->Is_Ally(bay->House) && Distance(cell, bay->Center_Coord().As_Cell()) < DropConfig.ForwardBayDistance) {
+		if (Is_Bay(bay) && !house->Is_Ally(bay->House) && Distance(cell, bay->Center_Coord().As_Cell()) < DropConfig.ForwardBayDistance) {
 			return(false);
 		}
 	}
@@ -4035,6 +4288,12 @@ unsigned GameModes::Drop_CRC(void)
 	mix(DropStipendClock);
 	mix(DropPrematch ? 1 : 0);
 	mix(DropPrematchEndMs);
+	for (DropDiggerType const & digger : DropDiggers) {
+		mix(digger.Id);
+		mix(digger.Landing.X);
+		mix(digger.Landing.Y);
+		mix(digger.SurfaceAt);
+	}
 	return(crc);
 }
 
@@ -4056,7 +4315,7 @@ int GameModes::Drop_Can_Load(HouseClass const * house, int ship, TechnoTypeClass
 		return(DROP_REFUSE_LOCKED);
 	}
 	DropCargoType const * entry = Cargo_Entry(type);
-	if (type == NULL || entry == NULL || !entry->Listed) {
+	if (type == NULL || entry == NULL || !entry->Listed[Side_Of(house)]) {
 		return(DROP_REFUSE_UNKNOWN);
 	}
 	if (entry->Tier > Tier_Of(state->Wave + 1)) {
@@ -4175,12 +4434,12 @@ void GameModes::Drop_Manifest_Event(HouseClass * house, int value)
 			break;
 
 		case DROP_OP_PRESET:
-			if (!any_ship || !editable || arg >= DropConfig.Presets) break;
+			if (!any_ship || !editable || arg >= Side_Config(house).Presets) break;
 			Unload_Ship(house, *state, ship);
 			if (arg == 0) {
-				Buy_List(house, *state, ship, DropConfig.Manifest[Tier_Of(state->Wave + 1) - 1][ship]);
+				Buy_List(house, *state, ship, Side_Config(house).Manifest[Tier_Of(state->Wave + 1) - 1][ship]);
 			} else {
-				Buy_List(house, *state, ship, DropConfig.Preset[arg]);
+				Buy_List(house, *state, ship, Side_Config(house).Preset[arg]);
 			}
 			break;
 
@@ -4213,29 +4472,26 @@ void GameModes::Drop_Manifest_Event(HouseClass * house, int value)
 }
 
 
-int GameModes::Drop_Catalog_Count(void)
+int GameModes::Drop_Catalog_Count(HouseClass const * house)
 {
 	Load_Drop_Config();
-	int count = 0;
-	for (DropCargoType const & entry : DropConfig.Cargo) {
-		if (entry.Listed) count++;
-	}
-	return(count);
+	return((int)Side_Config(house).Catalog.size());
 }
 
 
-bool GameModes::Drop_Catalog_Entry(int index, DropCargoInfoType & entry)
+bool GameModes::Drop_Catalog_Entry(HouseClass const * house, int index, DropCargoInfoType & entry)
 {
 	Load_Drop_Config();
-	for (DropCargoType const & cargo : DropConfig.Cargo) {
-		if (!cargo.Listed || index-- > 0) continue;
-		entry.Type = cargo.Type;
-		entry.Tons = cargo.Tons;
-		entry.Tier = cargo.Tier;
-		entry.MaxAlive = cargo.MaxAlive;
-		return(true);
+	std::vector<TechnoTypeClass const *> const & catalog = Side_Config(house).Catalog;
+	DropCargoType const * cargo = (index >= 0 && index < (int)catalog.size()) ? Cargo_Entry(catalog[index]) : NULL;
+	if (cargo == NULL) {
+		return(false);
 	}
-	return(false);
+	entry.Type = cargo->Type;
+	entry.Tons = cargo->Tons;
+	entry.Tier = cargo->Tier;
+	entry.MaxAlive = cargo->MaxAlive;
+	return(true);
 }
 
 
@@ -4278,17 +4534,18 @@ bool GameModes::Drop_Last_Ship(HouseClass const * house, int ship, DropBayShipTy
 }
 
 
-int GameModes::Drop_Preset_Count(void)
+int GameModes::Drop_Preset_Count(HouseClass const * house)
 {
 	Load_Drop_Config();
-	return(DropConfig.Presets);
+	return(Side_Config(house).Presets);
 }
 
 
-char const * GameModes::Drop_Preset_Name(int preset)
+char const * GameModes::Drop_Preset_Name(HouseClass const * house, int preset)
 {
 	Load_Drop_Config();
-	return(preset >= 0 && preset < DropConfig.Presets ? DropConfig.PresetName[preset] : "");
+	DropSideType const & roster = Side_Config(house);
+	return(preset >= 0 && preset < roster.Presets ? roster.PresetName[preset] : "");
 }
 
 
@@ -4483,6 +4740,7 @@ void GameModes::Reset(void)
 	Horde::Reset();
 	MusicalChairs::Reset();
 	Tacitus::Reset();
+	StartDelivery::Reset();
 }
 
 
@@ -4647,6 +4905,24 @@ void GameModes::Serialize(SaveStreamClass & stream)
 
 	// The shrinking zone (save format 0x00023B). An older save loads with the zone off.
 	ZoneMode::Serialize(stream);
+
+	// The delivered start (SaveStamps::Start_Delivery). An older save loads with none.
+	StartDelivery::Serialize(stream);
+
+	// Orbital Drop's transports underground (SaveStamps::Drop_Diggers). An older save has none.
+	if (stream.Version() >= SaveStamps::Drop_Diggers) {
+		int count = (int)DropDiggers.size();
+		stream.Serialize(count);
+		DropDiggers.resize((size_t)std::clamp(count, 0, 1024));
+		for (DropDiggerType & digger : DropDiggers) {
+			stream.Serialize(digger.Id);
+			stream.Serialize(digger.Landing.X);
+			stream.Serialize(digger.Landing.Y);
+			stream.Serialize(digger.SurfaceAt);
+		}
+	} else if (stream.Is_Loading()) {
+		DropDiggers.clear();
+	}
 }
 
 
@@ -4656,18 +4932,26 @@ void GameModes::AI(void)
 		return;
 	}
 
+	// While the starting armies are being delivered the modes' clock stands still and no rule of a mode runs.
+	StartDelivery::AI();
+	bool const opening = StartDelivery::Is_Active();
+
 	long long const before = ClockMs;
-	Advance_Clock();
+	if (opening) {
+		ClockWallSet = false;
+	} else {
+		Advance_Clock();
+	}
 
 	GameModeType const & mode = Active();
 	if (mode.TruceMinutes > 0) {
 		Truce_AI(mode.TruceMinutes, before, ClockMs);
 	}
 	// A match decided on time keeps no other rule deciding after it.
-	if (mode.HoldMinutes > 0 && !TimedDecided) {
+	if (mode.HoldMinutes > 0 && !TimedDecided && !opening) {
 		Hill_AI(mode);
 	}
-	if (mode.SoleSurvivor && !TimedDecided) {
+	if (mode.SoleSurvivor && !TimedDecided && !opening) {
 		Survivor_AI(mode);
 		ZoneMode::AI();
 	}
@@ -4683,10 +4967,10 @@ void GameModes::AI(void)
 	if (mode.MusicalChairs) {
 		MusicalChairs::AI();
 	}
-	if (mode.TacitusFragments) {
+	if (mode.TacitusFragments && !opening) {
 		Tacitus::AI();
 	}
-	if (TimedLimitMs > 0) {
+	if (TimedLimitMs > 0 && !opening) {
 		Timed_AI(before);
 	}
 
@@ -4720,6 +5004,9 @@ void GameModes::AI(void)
 		}
 	}
 
+	if (opening) {
+		return;
+	}
 	if (!mode.DualFaction && !mode.DerrickEconomy && mode.HoldMinutes <= 0 && !mode.SoleSurvivor && !mode.DropshipMode && !mode.DiscArena) {
 		return;
 	}

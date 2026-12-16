@@ -106,6 +106,7 @@
 #include "weapon.h"
 #include "xpipe.h"
 #include "xstraw.h"
+#include "ccfile.h"
 
 #include <algorithm>
 
@@ -172,6 +173,21 @@ char const * const ActionName[ACTION_COUNT] = {
 };
 
 
+// Reads a file named by $Include or $Inherit from the game folder or any loaded mix file.
+static bool Read_Included_File(char const * name, std::string & text)
+{
+	CCFileClass file(name);
+	if (!file.Is_Available()) {
+		return(false);
+	}
+	int const size = file.Size();
+	text.resize(size > 0 ? size : 0);
+	return(size > 0 && file.Read(text.data(), size) == size);
+}
+
+static bool const _IncludeReaderInstalled = (INIClass::Set_Include_Reader(Read_Included_File), true);
+
+
 /***********************************************************************************************
  * CCINIClass::Load -- Load the INI database from the file specified.                          *
  *                                                                                             *
@@ -211,7 +227,25 @@ int CCINIClass::Load(FileClass & file, bool withdigest, bool loadcomments)
 int CCINIClass::Load_Verified(Straw & file, bool withdigest, bool loadcomments, char const * source)
 {
 	int ok = BASECLASS::Load(file, loadcomments, source);
+	if (ok) {
+		ok = Verify_Digest(withdigest, ok);
 
+		// The digest covers the file's own text, so the files it names are read after the check.
+		if (!loadcomments) {
+			Resolve_File_Directives();
+		}
+	}
+	Invalidate_Message_Digest();
+	return(ok);
+}
+
+
+/// <summary>
+/// Checks the message digest that the file just loaded carries, when asked, and removes it.
+/// </summary>
+/// <returns>The load result, or 2 if a digest was asked for but was missing or did not match.</returns>
+int CCINIClass::Verify_Digest(bool withdigest, int ok)
+{
 	Invalidate_Message_Digest();
 	if (ok && withdigest) {
 

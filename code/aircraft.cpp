@@ -99,6 +99,7 @@
 #include "savestamps.h"
 
 #include "_convert.h"
+#include "_keyboar.h"
 #include "_map.h"
 #include "_rtti.h"
 #include "_rules.h"
@@ -118,6 +119,7 @@
 #include "bullet.h"
 #include "bullettype.h"
 #include "ccrand.h"
+#include "carryallrules.h"
 #include "cell.h"
 #include "dbgprint.h"
 #include "draw.h"
@@ -131,6 +133,8 @@
 #include "house.h"
 #include "horde.h"
 #include "hoverhold.h"
+#include "htol.h"
+#include "hud.h"
 #include "spritefx.h"
 #include "houstype.h"
 #include "incdec.h"
@@ -142,6 +146,7 @@
 #include "mono.h"
 #include "particle.h"
 #include "partsys.h"
+#include "passengersize.h"
 #include "psystype.h"
 #include "queue.h"
 #include "renderinterp.h"
@@ -151,6 +156,7 @@
 #include "session.h"
 #include "simcache.h"
 #include "shaderfx.h"
+#include "startdelivery.h"
 #include "stimer.h"
 #include "suprtype.h"
 #include "super.h"
@@ -1126,7 +1132,7 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		}
 
 		brightness *= (HeightAGL / (2 * LEVEL_LEPTON_H));
-		int newbrightness = brightness + Map[coord].Display_Tile_Brightness() + Rule->ExtraAircraftLight;
+		int newbrightness = brightness + Map[coord].Display_Object_Brightness() + Rule->ExtraAircraftLight;
 
 		/*
 		**	Actually draw the root body of the unit.
@@ -2006,6 +2012,10 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
  *=============================================================================================*/
 int AircraftClass::Do_MISSION_RETREAT(void)
 {
+	if (StartDelivery::Is_Held(this)) {
+		return(1);
+	}
+
 	/*
 	 * A support power's aircraft flies off the nearest map edge, where the edge check deletes it.
 	 * Without a margin past that edge it is removed where it is.
@@ -2437,6 +2447,10 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 		IDLE,
 		LAND
 	};
+	if ((Status == FLY_TO_LZ || Status == LAND) && Passes_Queued_Point()) {
+		Status = VALIDATE_LZ;
+		return(1);
+	}
 	switch (Status) {
 
 		/*
@@ -2445,6 +2459,11 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 		case VALIDATE_LZ:
 			if (NavCom == NULL) {
 				Enter_Idle_Mode();
+			} else if (Has_Queued_Flight()) {
+				// A point flown past on the way to the next one needs no landing spot.
+				HTOLWantsDock = false;
+				WaterHoverTicks = 0;
+				Status = TAKE_OFF;
 			} else if (Class->IsHTOL) {
 				HTOLWantsDock = false;
 				WaterHoverTicks = 0;
@@ -2551,8 +2570,8 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 					Coord const nav_coord = NavCom->Destination_Coord();
 					int const dist2d = Point2D(PositionCoord).Distance_To(Point2D(nav_coord));
 					int const approach_dist = std::max(Class->SlowdownDistance, CELL_LEPTON * 4);
-					bool const lz_blocked = (dist2d <= approach_dist && !Cell_Seems_Ok(nav_coord.As_Cell(), false))
-						|| (WaterHoverTicks == 0 && (Team == NULL || !Team->Is_Leaving_Map()) && dist2d <= CELL_LEPTON * 2 && !Is_LZ_Clear(NavCom));
+					bool const lz_blocked = !Has_Queued_Flight() && ((dist2d <= approach_dist && !Cell_Seems_Ok(nav_coord.As_Cell(), false))
+						|| (WaterHoverTicks == 0 && (Team == NULL || !Team->Is_Leaving_Map()) && dist2d <= CELL_LEPTON * 2 && !Is_LZ_Clear(NavCom)));
 					if (lz_blocked) {
 						bool scattered_ally = false;
 						bool friendly_only = false;
@@ -2605,8 +2624,8 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 					Coord const nav_coord = NavCom->Destination_Coord();
 					int const dist2d = Point2D(PositionCoord).Distance_To(Point2D(nav_coord));
 					int const approach_dist = std::max(Class->SlowdownDistance, CELL_LEPTON * 4);
-					bool const lz_blocked = (dist2d <= approach_dist && !Cell_Seems_Ok(nav_coord.As_Cell(), false))
-						|| (WaterHoverTicks == 0 && (Team == NULL || !Team->Is_Leaving_Map()) && dist2d <= CELL_LEPTON * 2 && !Is_LZ_Clear(NavCom));
+					bool const lz_blocked = !Has_Queued_Flight() && ((dist2d <= approach_dist && !Cell_Seems_Ok(nav_coord.As_Cell(), false))
+						|| (WaterHoverTicks == 0 && (Team == NULL || !Team->Is_Leaving_Map()) && dist2d <= CELL_LEPTON * 2 && !Is_LZ_Clear(NavCom)));
 					if (lz_blocked) {
 						bool scattered_ally = false;
 						bool friendly_only = false;
@@ -2758,7 +2777,10 @@ int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 					break;
 				}
 			}
-			Assign_Destination(New_LZ(NavCom));
+			// A point flown past on the way to the next one needs no landing spot.
+			if (!Has_Queued_Flight() || !Is_Target_Cell(NavCom)) {
+				Assign_Destination(New_LZ(NavCom));
+			}
 			if (Team != NULL) {
 				Team->Assign_Mission_Target(NavCom);
 			}
@@ -2785,6 +2807,12 @@ int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 		**	Fly toward target.
 		*/
 		case FLY_TO_LZ:
+			if (Passes_Queued_Point()) {
+				IsReadyToCommence = true;
+				Status = VALIDATE_LZ;
+				return(1);
+			}
+
 			switch (CarryallRules::Evaluate_Pickup_Contact(
 				NavCom != NULL,
 				NavCom != NULL && Is_Target_Cell(NavCom),
@@ -2814,7 +2842,7 @@ int AircraftClass::Do_MISSION_MOVE_Carryall(void)
 					break;
 			}
 
-			if (Is_Target_Cell(NavCom) && !Is_LZ_Clear(NavCom)) {
+			if (!Has_Queued_Flight() && Is_Target_Cell(NavCom) && !Is_LZ_Clear(NavCom)) {
 				Status = VALIDATE_LZ;
 				return(1);
 			}
@@ -3071,6 +3099,15 @@ bool AircraftClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 		if (CurrentMission == MISSION_PATROL) {
 			Status = 0;
 			IsLockedStraight = false;
+		}
+		return(false);
+	}
+
+	// A craft with queued points left flies on instead of resting.
+	if (!initial && Fly_To_Next_Queued()) {
+		Assign_Mission(MISSION_MOVE);
+		if (Ready_To_Commence()) {
+			Commence();
 		}
 		return(false);
 	}
@@ -3359,13 +3396,115 @@ void AircraftClass::Player_Assign_Mission(MissionType mission, AbstractClass * t
 	if (AllowVoice) {
 		if (mission == MISSION_ATTACK) {
 			Response_Attack();
-		} else {
+		} else if (!Response_Order(mission)) {
 			Response_Move();
 		}
+	}
+	if (mission == MISSION_MOVE && (Keyboard->Down(Options.KeyQueueMove1) || Keyboard->Down(Options.KeyQueueMove2) || Hud_Queue_Move())) {
+		mission = MISSION_QMOVE;
+		target = NULL;
 	}
 	TargetClass dest(destination);
 	TargetClass targ(target);
 	Queue_Mission(TargetClass(this), mission, targ, dest);
+}
+
+
+/// <summary>
+/// Takes a player's queued move order.
+/// A craft already flying a move keeps it and adds the point to its route; any other starts on the point at once.
+/// </summary>
+/// <param name="destination">The point to add.</param>
+void AircraftClass::Queue_Flight(AbstractClass * destination)
+{
+	MissionType const order = (MissionQueue != MISSION_NONE) ? MissionQueue : CurrentMission;
+
+	if (order == MISSION_MOVE && (NavCom != NULL || NavQueue.Count() > 0)) {
+		Assign_Target(NULL);
+		Queue_Navigation_List(destination);
+		return;
+	}
+
+	Assign_Mission(MISSION_MOVE);
+	Clear_Navigation_List();
+	Assign_Target(NULL);
+	Assign_Destination(destination);
+}
+
+
+/// <summary>
+/// Does a player's craft have points left to fly to? A computer's craft uses the list for its guard post instead.
+/// </summary>
+bool AircraftClass::Has_Queued_Flight(void) const
+{
+	return(Team == NULL && NavQueue.Count() > 0 && House->Is_Human_Player());
+}
+
+
+/// <summary>
+/// Makes the next queued point that can be flown to the destination.
+/// </summary>
+/// <returns>bool; Does the craft have a new destination?</returns>
+bool AircraftClass::Fly_To_Next_Queued(void)
+{
+	if (!Has_Queued_Flight()) {
+		return(false);
+	}
+
+	// Assign_Destination refuses a target in the air, so each entry is tried once.
+	for (int tries = NavQueue.Count(); tries > 0; tries--) {
+		NavCom = NULL;	// Set directly: clearing it through Assign_Destination would stop the craft in the air.
+		Handle_Navigation_List();
+		if (NavCom != NULL) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Turns the craft toward its next queued point once it is over the present one.
+/// </summary>
+/// <returns>bool; Did the craft take up the next point?</returns>
+bool AircraftClass::Passes_Queued_Point(void)
+{
+	if (!Has_Queued_Flight() || NavCom == NULL || CurrentPath != PATH_NONE || MissionQueue != MISSION_NONE) {
+		return(false);
+	}
+
+	// A carryall sent to a vehicle lifts it before it flies on.
+	if (Class->IsCarryall && NavCom->RTTI == RTTI_UNIT && !Has_Toted_Vehicle()) {
+		return(false);
+	}
+
+	int const reach = Class->IsHTOL ? HTOL::ORBIT_RADIUS_LEPTONS : CELL_LEPTON;
+	if (::Distance(Point2D(Center_Coord()), Point2D(NavCom->Center_Coord())) > reach) {
+		return(false);
+	}
+	return(Fly_To_Next_Queued());
+}
+
+
+/// <summary>
+/// Reports whether a building is a helipad, airstrip or depot that would take this craft but now serves another.
+/// The automatic dock search does not ask this; it keeps to free docks.
+/// </summary>
+bool AircraftClass::Is_Busy_Dock_For_Me(BuildingClass const * building) const
+{
+	if (building == NULL || !building->In_Radio_Contact() || building->Contact_With_Whom() == this || Cargo.Is_Something_Attached() || building->Cargo.Is_Something_Attached()) {
+		return(false);
+	}
+	if (!building->House->Is_Ally(this) || !building->IsOn || building->StunDuration > 0
+		|| building->Mission == MISSION_CONSTRUCTION || building->Mission == MISSION_DECONSTRUCTION || building->BState == BSTATE_CONSTRUCTION) {
+		return(false);
+	}
+	if (building->Class->IsCanUnitRepair) {
+		return(true);
+	}
+	bool const listed = Class->Dock.Is_In_List(building->Class);
+	return((building->Class->IsHelipad && CarryallRules::Can_Dock_Helipad(true, Class->IsHTOL, listed))
+		|| (building->Class->IsAirstrip && CarryallRules::Can_Dock_Airstrip(true, Class->IsHTOL, listed)));
 }
 
 
@@ -3417,6 +3556,11 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 
 	if (action == ACTION_ATTACK && PrimaryWeapon == NULL) {
 		action = ACTION_NONE;
+	}
+
+	// A dock that serves somebody else still takes the order: the craft waits its turn or goes to another pad.
+	if (House->Is_Player_Control() && (action == ACTION_SELECT || action == ACTION_MOVE) && target->RTTI == RTTI_BUILDING && Is_Busy_Dock_For_Me((BuildingClass const *)target)) {
+		action = ACTION_ENTER;
 	}
 
 	/*
@@ -4164,7 +4308,7 @@ RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageT
 		**	entered the transport.
 		*/
 		case RADIO_IM_IN:
-			if (Cargo.How_Many() == Class->Max_Passengers()) {
+			if (PassengerSize::Hold_Full(Cargo.Total_Size(), Class->Max_Passengers())) {
 				Door.Close_Door(Class->DeployTime);
 			}
 
@@ -4182,7 +4326,7 @@ RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageT
 		**	to the impatient unit.
 		*/
 		case RADIO_DOCKING:
-			if (Class->Max_Passengers() > 0 && Cargo.How_Many() < Class->Max_Passengers()) {
+			if (Class->Max_Passengers() > 0 && Has_Docking_Room(from)) {
 				BASECLASS::Receive_Message(from, message, param);
 
 				if (!Locomotion->Is_Moving()) {
@@ -4217,9 +4361,11 @@ RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageT
 		*/
 		case RADIO_CAN_LOAD:
 			if (Class->Max_Passengers() == 0 || from == NULL || !House->Is_Ally(from)) return(RADIO_STATIC);
+			// An aircraft takes no vehicles aboard this way; see TechnoClass::Carries_Vehicles.
+			if (from->RTTI == RTTI_UNIT && !Carries_Vehicles()) return(RADIO_STATIC);
 			// A transport tethered to a pad or to what it carries takes no passengers.
 			if (IsTethered || (Contact_With_Whom() != NULL && Contact_With_Whom()->RTTI == RTTI_BUILDING)) return(RADIO_NEGATIVE);
-			if (Cargo.How_Many() < Class->Max_Passengers()) {
+			if (Can_Fit_Passenger(from)) {
 				return(RADIO_ROGER);
 			}
 			return(RADIO_NEGATIVE);
@@ -5533,6 +5679,11 @@ void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 			if (dest->What_Am_I() == RTTI_BUILDING && (Mission == MISSION_ENTER || MissionQueue == MISSION_ENTER)) {
 				BuildingClass * destination = (BuildingClass *)dest;
 
+				// A person's order to a busy dock ends the craft's own dock contact, so the search below can place it.
+				if (House->Is_Human_Player() && Contact_With_Whom() != destination && In_Radio_Contact() && Is_Busy_Dock_For_Me(destination)) {
+					Transmit_Message(RADIO_OVER_OUT);
+				}
+
 				if (!In_Radio_Contact()) {
 
 					/*
@@ -5567,6 +5718,10 @@ void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 								mission = MISSION_ENTER;
 							} else {
 								dest = Good_LZ();
+								// A person's craft asks for this pad again until it comes free, as a vehicle does at a depot.
+								if (House->Is_Human_Player() && Team == NULL) {
+									NearbyObject = destination;
+								}
 							}
 							Assign_Mission(mission);
 							if (Ready_To_Commence()) {
@@ -5698,7 +5853,7 @@ LayerType AircraftClass::In_Which_Layer(void) const
 
 int AircraftClass::Look_Range(void) const
 {
-	int sight_range = Class->SightRange;
+	int sight_range = Rank_Sight_Range();
 	if (HeightAGL == 0) {
 		sight_range = 1;
 	}
@@ -5726,7 +5881,7 @@ void AircraftClass::Look(bool incremental, bool dont_map)
 {
 	assert(!IsInLimbo);
 
-	int sight_range = Class->SightRange;
+	int sight_range = Rank_Sight_Range();
 	if (HeightAGL == 0) {
 		sight_range = 1;
 	}

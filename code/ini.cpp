@@ -154,7 +154,11 @@ bool INIClass::Clear(char const * section, char const * entry)
 int INIClass::Load(FileClass & file, bool keepcomments)
 {
 	FileStraw fs(file);
-	return(Load(fs, keepcomments, file.File_Name()));
+	int const ok = Load(fs, keepcomments, file.File_Name());
+	if (ok && !keepcomments) {
+		Resolve_File_Directives();
+	}
+	return(ok);
 }
 
 
@@ -259,8 +263,8 @@ void INIClass::Merge_From(INIClass const & source, char const * source_name)
 {
 	if (source_name != NULL && source_name[0] != '\0') {
 		SourceNames.emplace_back(source_name);
-	} else if (source.SourceNames.size() > 1 && !source.SourceNames.back().empty()) {
-		SourceNames.push_back(source.SourceNames.back());
+	} else if (source.LoadGeneration > 0 && !source.SourceNames[source.LoadGeneration].empty()) {
+		SourceNames.push_back(source.SourceNames[source.LoadGeneration]);
 	} else {
 		SourceNames.emplace_back("");
 	}
@@ -297,7 +301,11 @@ void INIClass::Merge_From(INIClass const & source, char const * source_name)
  *=============================================================================================*/
 int INIClass::Load(Straw & file, bool keepcomments)
 {
-	return(Load(file, keepcomments, NULL));
+	int const ok = Load(file, keepcomments, NULL);
+	if (ok && !keepcomments) {
+		Resolve_File_Directives();
+	}
+	return(ok);
 }
 
 
@@ -454,6 +462,124 @@ int INIClass::Load(Straw & ffile, bool keepcomments, char const * source)
 		TailComment = std::move(pending);
 	}
 	return(true);
+}
+
+
+static INIClass::IncludeReader _IncludeReader = NULL;
+
+// How many included files may be open inside one another. Only a loop of files reaches the limit.
+static int const MAX_INCLUDE_DEPTH = 8;
+
+
+void INIClass::Set_Include_Reader(IncludeReader reader)
+{
+	_IncludeReader = reader;
+}
+
+
+/// <summary>
+/// Returns the file names listed in a [$Include] or [$Inherit] section that the file just read
+/// supplied, in the order listed, and removes the section so that it is never applied twice.
+/// </summary>
+/// <remarks>
+/// A name listed twice is returned once. Only a bare file name is accepted: a map can come from
+/// another player, and it has no business reading outside the game's own files.
+/// </remarks>
+std::vector<std::string> INIClass::Take_Directive_Files(char const * section)
+{
+	std::vector<std::string> files;
+	INISection * secptr = Find_Section(section);
+	if (secptr == NULL) {
+		return(files);
+	}
+	for (std::unique_ptr<INIEntry> const & entry : secptr->EntryList) {
+		if (entry->Generation != LoadGeneration) {
+			continue;
+		}
+		if (entry->Value.find_first_of("/\\:") != std::string::npos) {
+			DebugString("INI: %s names %s, which is not a plain file name; it is skipped.\n", SourceNames[LoadGeneration].c_str(), entry->Value.c_str());
+			continue;
+		}
+		if (std::find(files.begin(), files.end(), entry->Value) == files.end()) {
+			files.push_back(entry->Value);
+		}
+	}
+	Clear(section);
+	return(files);
+}
+
+
+/// <summary>
+/// Reads one file named by a directive and stores its values in this database. A file that
+/// cannot be read is reported and skipped.
+/// </summary>
+/// <param name="is_base">Does the file lie under this one? It then replaces only what earlier
+/// layers gave. Otherwise it replaces anything.</param>
+/// <param name="depth">How many files are being read that led to the one naming it.</param>
+void INIClass::Lay_File(std::string const & name, bool is_base, int depth)
+{
+	std::string text;
+	if (!_IncludeReader(name.c_str(), text)) {
+		DebugString("INI: %s names %s, which cannot be read.\n", SourceNames[LoadGeneration].c_str(), name.c_str());
+		return;
+	}
+
+	INIClass loaded;
+	BufferStraw straw(text.data(), (int)text.size());
+	if (!loaded.Load(straw, false, name.c_str())) {
+		return;
+	}
+	loaded.Resolve_File_Directives(depth + 1);
+
+	// The values are filed under the name of the file they came from, for the diagnostics.
+	SourceNames.push_back(name);
+	unsigned const generation = (unsigned)(SourceNames.size() - 1);
+
+	for (std::unique_ptr<INISection> const & source : loaded.SectionList) {
+		// A digest covers the file it stands in and nothing else.
+		if (source->EntryList.empty() || source->Section == "Digest") {
+			continue;
+		}
+		INISection & target = Find_Or_Add_Section(source->Section);
+		for (std::unique_ptr<INIEntry> const & entry : source->EntryList) {
+			// This file's own values carry the load's generation, and those of a file laid
+			// before this one a later generation still.
+			INIEntry const * existing = target.Find_Entry(entry->Entry.c_str());
+			if (is_base && existing != NULL && existing->Generation >= LoadGeneration) {
+				continue;
+			}
+			Store_Entry(target, entry->Entry, entry->Value).Generation = generation;
+		}
+	}
+}
+
+
+/// <summary>
+/// Applies the [$Inherit] and [$Include] sections of the file just read. An inherited file is a
+/// base under this file: its values replace earlier layers but never this file's own, nor those
+/// of a file inherited before it. An included file is read as if pasted in at the end, so its
+/// values replace this file's.
+/// </summary>
+/// <param name="depth">How many files are being read that led to this one.</param>
+void INIClass::Resolve_File_Directives(int depth)
+{
+	std::vector<std::string> const inherit = Take_Directive_Files("$Inherit");
+	std::vector<std::string> const include = Take_Directive_Files("$Include");
+	if (inherit.empty() && include.empty()) {
+		return;
+	}
+	if (_IncludeReader == NULL || depth >= MAX_INCLUDE_DEPTH) {
+		DebugString("INI: the files that %s includes are skipped; %s.\n", SourceNames[LoadGeneration].c_str(),
+			_IncludeReader == NULL ? "no reader is installed" : "they include one another");
+		return;
+	}
+
+	for (std::string const & name : inherit) {
+		Lay_File(name, true, depth);
+	}
+	for (std::string const & name : include) {
+		Lay_File(name, false, depth);
+	}
 }
 
 
@@ -686,7 +812,49 @@ INIClass::INIEntry * INIClass::Find_Entry(char const * section, char const * ent
 {
 	INISection * secptr = Find_Section(section);
 	if (secptr != NULL) {
-		return(secptr->Find_Entry(entry));
+		INIEntry * found = secptr->Find_Entry(entry);
+		if (found != NULL) {
+			return(found);
+		}
+		std::vector<INISection const *> visited;
+		return(Find_Inherited_Entry(*secptr, entry, visited));
+	}
+	return(NULL);
+}
+
+
+/// <summary>
+/// Looks an entry up in the parent sections named by the section's $Inherits= key. The parents
+/// are searched left to right, each with its own parents before the next.
+/// </summary>
+/// <param name="visited">The sections searched so far. None is searched twice, which also ends a
+/// loop of sections that inherit one another.</param>
+INIClass::INIEntry * INIClass::Find_Inherited_Entry(INISection const & section, char const * entry, std::vector<INISection const *> & visited) const
+{
+	INIEntry const * parents = section.Find_Entry("$Inherits");
+	if (parents == NULL) {
+		return(NULL);
+	}
+	visited.push_back(&section);
+
+	std::string_view list = parents->Value;
+	while (!list.empty()) {
+		size_t const comma = list.find(',');
+		std::string name(list.substr(0, comma));
+		list = (comma == std::string_view::npos) ? std::string_view() : list.substr(comma + 1);
+		strtrim(name.data());
+
+		INISection const * parent = Find_Section(name.c_str());
+		if (parent == NULL || std::find(visited.begin(), visited.end(), parent) != visited.end()) {
+			continue;
+		}
+		INIEntry * found = parent->Find_Entry(entry);
+		if (found == NULL) {
+			found = Find_Inherited_Entry(*parent, entry, visited);
+		}
+		if (found != NULL) {
+			return(found);
+		}
 	}
 	return(NULL);
 }

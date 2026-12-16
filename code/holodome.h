@@ -25,7 +25,11 @@ namespace HoloDome {
 
 double const PI = 3.14159265358979323846;
 double const DEG = PI / 180.0;
-double const TAU_DEG = 54.7356;         // camera elevation asin(1/sqrt 3), template.html:263
+// The dome's tilt (stage 2 pose `pose-r3`, R5 pose correction): TAU = acos(tan 28) = 57.879 deg, so the deck's
+// ellipse ratio cos TAU equals the backdrop lattice's slope LATTICE_SLOPE (tan 28) and the deck lies in the
+// lattice's plane: deck circles are circles of the lattice's floor, the deck's 45-deg lines run along the
+// lattice's two families (menu-reconcile/stage2/src/js/20-globe.js P.TAU_R3). Was 54.7356 (asin(1/sqrt 3)).
+double const TAU_DEG = 57.878972841838;
 double const DOME_OFFSET_DEG = 42.0;    // latitude lift of the half dome, DOFF
 double const SWEEP_RATE = 0.85;         // radians per second, FS sweep and data nodes
 int const CORONA_NEEDLES = 180;
@@ -36,7 +40,9 @@ struct RectType {
 
 struct LayoutType {
 	double CX, CY, R;
-	RectType Clip;
+	RectType Clip;				// the drawing is cut here
+	RectType Hit = {};			// the globe takes clicks only here
+	bool Ground = true;			// the #vpbg box behind the clip
 };
 
 struct DomeType {
@@ -53,15 +59,27 @@ struct PointType {
 };
 
 
-// The menu viewport: clip (721,171 1118x628 CSS), centre x 1280, radius (628-92)/2.24, cy at .58.
+// The menu's planet (stage 2 proposal 3.1): centre on card 3's axis (1421.5 CSS), deck line on the W3N bar's top
+// edge (772), limb top at the logo band's bottom (R 646). It is cut only by the screen, with no ground box, and
+// takes clicks only right of the menu column (720-1920 CSS).
 inline LayoutType Layout_Menu(void)
 {
 	LayoutType l;
-	l.Clip = {1442.0, 342.0, 2236.0, 1256.0};
-	l.CX = 2560.0;
-	l.R = 2.0 * (628.0 - 92.0) / 2.24;
-	l.CY = 2.0 * (171.0 + 0.58 * 628.0);
+	l.Clip = {0.0, 0.0, 3840.0, 2160.0};
+	l.Hit = {1440.0, 0.0, 2400.0, 2160.0};
+	l.Ground = false;
+	l.CX = 2.0 * 1421.5;
+	l.CY = 2.0 * 772.0;
+	l.R = 2.0 * 646.0;
 	return(l);
+}
+
+
+// Which way the menu's call-out box of the given width leaves its reticle: 1 right, -1 left where it would cross the
+// page's right edge (1840 CSS).
+inline double Callout_Side(double x, double width)
+{
+	return(x + 2.0 * (70.0 + 22.0) + width > 2.0 * 1840.0 ? -1.0 : 1.0);
 }
 
 
@@ -75,6 +93,7 @@ inline LayoutType Layout_Tour(double zoom)
 	l.CX = 1400.0;
 	l.R = 2.0 * r;
 	l.CY = 2.0 * (622.0 * (1.0 - w) + (555.0 + r * std::sin((TAU_DEG - DOME_OFFSET_DEG) * DEG)) * w);
+	l.Hit = l.Clip;
 	return(l);
 }
 
@@ -143,10 +162,10 @@ inline bool Unproject_LatLon(DomeType const & d, double sx, double sy, double & 
 }
 
 
-// -2 off the globe or outside the clip, -1 on the globe with no territory, else the territory slot.
-inline int Pick(DomeType const & d, RectType const & clip, double sx, double sy, uint8_t const * ids, int width, int height)
+// -2 off the globe or outside the hit area (the layout's Hit), -1 on the globe with no territory, else the territory slot.
+inline int Pick(DomeType const & d, RectType const & hit, double sx, double sy, uint16_t const * ids, int width, int height)
 {
-	if (sx < clip.X || sy < clip.Y || sx > clip.X + clip.W || sy > clip.Y + clip.H) return(-2);
+	if (sx < hit.X || sy < hit.Y || sx > hit.X + hit.W || sy > hit.Y + hit.H) return(-2);
 	double lat, lon;
 	if (!Unproject_LatLon(d, sx, sy, lat, lon)) return(-2);
 	if (ids == nullptr || width <= 0 || height <= 0) return(-1);
@@ -314,7 +333,7 @@ inline void Telemetry_Line(int row, double t, char out[12])
 // Gemini's background lattice (gemini-exact-css.md section 2, Gemini lines 3803-3874; decision 20):
 // two families of lines at +-28 degrees on the 1920 x 1080 css stage, pitchY = clamp(1080 * .068, 54, 108).
 double const LATTICE_PITCH_Y = 73.44;
-double const LATTICE_SLOPE = 0.53170943166147877;		// tan 28 deg
+double const LATTICE_SLOPE = 0.53170943166147877;		// tan 28 deg; = cos TAU_DEG (the dome stands on the lattice)
 inline double Lattice_Pitch_X(void) {return(LATTICE_PITCH_Y / LATTICE_SLOPE);}
 
 // The lattice's travel in css px before wrapping: driftX = now * 18 + mouse x * 16 + globe yaw * 22,

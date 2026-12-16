@@ -25,8 +25,10 @@ class HouseClass;
  * The table is Taunts\TAUNTS.INI, with a [GDI] and a [NOD] section of "n=category,file,text"
  * lines; the recordings are the PCM WAV files beside it (16 bit, 22050 Hz, mono). Any number
  * of taunts per side up to 255 may be listed. The number of a taunt is its place in the list,
- * so every machine in a match must carry the same table and files. Commands "Taunt1" to
- * "Taunt8" send the first eight of the player's side; the taunt menu reaches the rest.
+ * so every machine in a match must carry the same table and files. A line may end in
+ * "|label|icon", what the taunt's slot in the arch shows ("|Defeat|skull", tauntline.h and
+ * hudicon.h); neither is part of the fingerprint. Commands "Taunt1" to "Taunt8" send the first eight
+ * of the player's side; the taunt wheel (hud.cpp) reaches every one.
  *
  * A taunt travels as one event (EventClass::TAUNT) holding its number and a 16 bit
  * fingerprint of the sender's table, so it reaches every machine on the same frame and a
@@ -75,14 +77,17 @@ bool Taunt_Play_Random_Voice(bool nod);
 void Taunt_Category(int index, char * buffer, int size);
 
 /*
- * For the taunt menu (hud.cpp). Taunt_Available: may the local player taunt now? Taunt_Text:
- * the words of taunt number index for the local player's side. Taunt_Cooldown_Ms: how long
- * until the next taunt may be sent, 0 if one may. Taunt_Is_Muted / Taunt_Set_Muted: other
- * players' taunts hidden and silenced, as SUN.INI [Options] Taunts=no; setting it also writes
- * the file.
+ * For the taunt wheel (hud.cpp). Taunt_Available: may the local player taunt now? Taunt_Text:
+ * the words of taunt number index for the local player's side; Taunt_Tag: its short label
+ * and, after a '|', the name of its icon, empty for none. Taunt_Local_Is_Nod: does the local player use the Nod
+ * (CABAL) lines, which are the ones Taunt_Send sends? Taunt_Cooldown_Ms: how long until the
+ * next taunt may be sent, 0 if one may. Taunt_Is_Muted / Taunt_Set_Muted: other players'
+ * taunts hidden and silenced, as SUN.INI [Options] Taunts=no; setting it also writes the file.
  */
 bool Taunt_Available(void);
 void Taunt_Text(int index, char * buffer, int size);
+void Taunt_Tag(int index, char * buffer, int size);
+bool Taunt_Local_Is_Nod(void);
 
 /*
  * Reads a PCM WAV (8 or 16 bit, mono or stereo) or a game AUD from the game folder or a mix

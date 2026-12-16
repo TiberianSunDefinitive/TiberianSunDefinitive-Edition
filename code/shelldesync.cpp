@@ -136,7 +136,6 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 	float const rowh = compact ? listh / (float)View.Players.size() : 80.0f;
 	float const listy = top + 40.0f;
 	canvas.Fill(lx, listy, lw, listh, SHELL_BLACK, 160);
-	canvas.Frame(lx, listy, lw, listh, 2.0f, SHELL_RULE);
 	float const namesize = compact ? std::min(32.0f, rowh * 0.6f) : 32.0f;
 	float const statesize = compact ? std::min(22.0f, rowh * 0.45f) : 22.0f;
 	for (size_t index = 0; index < View.Players.size(); index++) {
@@ -154,6 +153,7 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 			state = "LEFT";
 			icon = SHELL_ICON_OFFLINE;
 		}
+		if (index > 0) Shell_Row_Rule(canvas, lx + 24.0f, ry - 1.0f, lw - 48.0f);
 		Icon(canvas, icon, lx + 44.0f, ry + rowh / 2.0f, compact ? 11.0f : 15.0f, ink);
 		std::string name = Fit(canvas, player.Name.c_str(), SHELL_FONT_BODY, namesize, lw - 520.0f);
 		float nw = canvas.Text(lx + 90.0f, ry + (rowh - namesize * 1.25f) / 2.0f, name.c_str(), SHELL_FONT_BODY, namesize, SHELL_WHITE);
@@ -199,7 +199,6 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 	float const logy = cy + 36.0f;
 	float const logrow = 40.0f;
 	canvas.Fill(lx, logy, cw, logrow * CHAT_ROWS + 16.0f, SHELL_BLACK, 160);
-	canvas.Frame(lx, logy, cw, logrow * CHAT_ROWS + 16.0f, 2.0f, SHELL_RULE);
 	std::vector<std::string> lines;
 	for (std::string const & entry : View.Chat) {
 		for (std::string const & line : Shell_Wrap(canvas, Shell_From_Ansi(entry.c_str()).c_str(), SHELL_FONT_BODY, 28.0f, cw - 60.0f)) {
@@ -212,8 +211,7 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 	}
 
 	float const iy = logy + logrow * CHAT_ROWS + 16.0f + 20.0f;
-	canvas.Fill(lx, iy, cw, 76.0f, SHELL_PANEL2);
-	canvas.Frame(lx, iy, cw, 76.0f, 2.0f, SHELL_GREEN);
+	Shell_Entry_Ground(canvas, lx, iy, cw, 76.0f, true, false);
 	Hit(lx, iy, cw, 76.0f, HIT_CHAT, 0);
 	if (Input.empty()) {
 		canvas.Text(lx + 28.0f, iy + 20.0f, "TYPE A MESSAGE AND PRESS ENTER", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);

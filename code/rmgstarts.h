@@ -101,4 +101,15 @@ namespace RMGStarts
 	{
 		return((int)(((unsigned)seed + (unsigned)attempt * 7919u) & 0xFFFFu));
 	}
+
+	// How many times a map whose starts do not all fit is laid out again on fresh terrain before the generator gives up.
+	constexpr int TERRAIN_RETRIES = 4;
+
+	// The seed the terrain of build 'retry' is laid out from: the map's seed itself for the first build, so a map that
+	// builds at once is the map it always was; then the seed plus 65536 per retry, which no seed of the panel's range
+	// 0-65535 reaches. Unsigned arithmetic wraps alike on every machine.
+	constexpr unsigned Terrain_Seed(int seed, int retry)
+	{
+		return((unsigned)seed + (unsigned)(retry < 0 ? 0 : retry) * 65536u);
+	}
 }

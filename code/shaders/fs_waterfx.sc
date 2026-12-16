@@ -325,6 +325,14 @@ float Deck_At(vec2 p, float raw)
 	return (r.z > 0.5 && abs(r.x - raw) < 1.5) ? 1.0 : 0.0;
 }
 
+// 1 where view pixel p shows a steel truss bridge (gpulight.h SPAN_MARK) that hides what stands at lift raw on or behind it from the water below it.
+float Refl_Truss(vec2 p, float raw, float base)
+{
+	float a = texture2DLod(s_wfColor, (p + 0.5) / u_wfView.zw, 0.0).a;
+	vec3 r = Refl_Raw(p);
+	return (abs(a * 255.0 - 6.0) < 0.5 && r.z > 0.5 && r.x > base + DECK_CLEAR * u_wfProj.w && r.x <= raw + 24.0) ? 1.0 : 0.0;
+}
+
 // 1 where view pixel q shows a unit lit per object (Refl_Kind 0, no depth of its own) or a vehicle lit per pixel (its own depth).
 float Refl_Unit(vec2 q)
 {
@@ -364,7 +372,8 @@ float Refl_Deck_Under(vec2 q, float raw)
 	float pa = texture2DLod(s_wfColor, (p + 0.5) / u_wfView.zw, 0.0).a;
 	float pk = Refl_Kind_Geom(p, Refl_Raw(p).y);
 	bool own_depth = pa > 5.5 / 255.0 && abs(pa - u_wfRefl4.z) < 0.6 / 255.0;
-	return (Deck_At(p, raw) > 0.5 && pk > 0.5 && pk < 3.5 && !own_depth) ? p.y : -1.0;
+	bool truss = abs(pa * 255.0 - 6.0) < 0.5;		// A steel truss has no slab to show (Refl_Truss).
+	return (Deck_At(p, raw) > 0.5 && pk > 0.5 && pk < 3.5 && !own_depth && !truss) ? p.y : -1.0;
 }
 
 /*
@@ -1111,6 +1120,21 @@ void main()
 										hit_r1 = r0;
 										hit_rk1 = rk0;
 										hit_mode = 2.0;
+									}
+								}
+								// The same on a steel truss, which the search does not take: its image is a picture of its own (the mirror copies).
+								BRANCH
+								if (hit_mode > 0.5 && hit_mode < 1.5) {
+									LOOP
+									for (int dt = 1; dt <= 8; ++dt) {
+										vec2 pt = vec2(q1.x, q1.y + float(dt) * 4.0);
+										if (pt.y >= u_wfView.w - 2.0) {
+											break;
+										}
+										if (Refl_Truss(pt, r1.x, base) > 0.5) {
+											hit_found = false;
+											break;
+										}
 									}
 								}
 #endif

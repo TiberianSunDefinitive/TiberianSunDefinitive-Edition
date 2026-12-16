@@ -1094,7 +1094,8 @@ int BuildingTypeClass::Flush_For_Placement(Cell const & cell, HouseClass * house
 
 			if (Map.In_Radar(newcell)) {
 				CellClass & cptr = Map[newcell];
-				if (cptr.Overlay != OVERLAY_NONE && (this != Rule->WallTower || cptr.Overlay != OVERLAY_BRICK_WALL)) {
+				// An upgrade goes onto its host, whatever lies under that: the test of the host below still applies.
+				if (cptr.Overlay != OVERLAY_NONE && PowersUpBuilding.empty() && (this != Rule->WallTower || cptr.Overlay != OVERLAY_BRICK_WALL)) {
 					return(2);
 				}
 				ObjectClass * occupier = cptr.Cell_Occupier();
@@ -1411,6 +1412,9 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		RunwayThresholdOffset = ini.Get_Int(Name(), "RunwayThresholdOffset", RunwayThresholdOffset);
 		RunwayDockOffset = ini.Get_Point(Name(), "RunwayDockOffset", RunwayDockOffset);
 		IsLimpetMine = ini.Get_Bool(Name(), "IsLimpetMine", IsLimpetMine);
+		IsLandmine = ini.Get_Bool(Name(), "Landmine", IsLandmine);
+		LandmineRange = std::max(0, (int)ini.Get_Lepton(Name(), "LandmineRange", LandmineRange));
+		LandmineDamage = std::max(0, ini.Get_Int(Name(), "LandmineDamage", LandmineDamage));
 		IsMobileWar = ini.Get_Bool(Name(), "IsMobileWar", IsMobileWar);
 		IsMobileStealth = ini.Get_Bool(Name(), "IsMobileStealth", IsMobileStealth);
 		IsJuggernaut = ini.Get_Bool(Name(), "IsJuggernaut", IsJuggernaut);
@@ -1899,7 +1903,8 @@ Coord const BuildingTypeClass::Coord_Fixup(Coord const & coord) const
 /// <returns>bool; Is the placement legal?</returns>
 bool BuildingTypeClass::Legal_Placement(Cell const & pos, HouseClass * house) const
 {
-	if (IsCanPlaceAnywhere) {
+	// The soldier laying a mine has tested the ground himself (InfantryClass::Can_Lay_Mine).
+	if (IsCanPlaceAnywhere || IsLandmine) {
 		return(true);
 	}
 	return(BASECLASS::Legal_Placement(pos, house));
@@ -2002,6 +2007,10 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsArmory);
 	crc(GrantsVeterancy);
 	crc(IsIndestructible);
+	if (IsLandmine) {
+		crc(LandmineRange);
+		crc(LandmineDamage);
+	}
 	crc(IsProximityMine);
 	crc(ProximityMineRange);
 	crc(ProximityMineEMPRadius);
@@ -2224,6 +2233,13 @@ void BuildingTypeClass::Serialize(SaveStreamClass & stream)
 		RunwayFacing = DIR_S;
 		RunwayThresholdOffset = -160;
 		RunwayDockOffset = Point2D(0, 0);
+	}
+	if (stream.Version() >= SaveStamps::Foot_Mines) {
+		stream.Serialize(IsLandmine);
+		stream.Serialize(LandmineRange);
+		stream.Serialize(LandmineDamage);
+	} else if (stream.Is_Loading()) {
+		IsLandmine = false;
 	}
 }
 

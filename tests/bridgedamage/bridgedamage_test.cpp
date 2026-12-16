@@ -58,8 +58,10 @@ int main()
 
 	Check(Parse_Low_Bridge_Index("LOBRDG01") == 1 && Parse_Low_Bridge_Index("NLOBRDG27") == 27 && Parse_Low_Bridge_Index("LOBRDGE1") == 0,
 		"low bridge index parser handles LOBRDG/NLOBRDG and rejects shore ends");
-	Check(Parse_Low_Bridge_End_Index("LOBRDGE3") == 3 && Parse_Low_Bridge_End_Index("NLOBRDGE4") == 4,
-		"low bridge shore end parser decodes LOBRDGE/NLOBRDGE1..4");
+	Check(Parse_Low_Bridge_End_Index("LOBRDGE3") == 3 && Parse_Low_Bridge_End_Index("NLOBRDGE4") == 4 &&
+		Parse_Low_Bridge_Index("OLOBRDG16") == 16 && Parse_Low_Bridge_End_Index("OLOBRDGE2") == 2 &&
+		Classify_Bridge_Names("OLOBRDG16") == BRIDGE_STYLE_LOW,
+		"low bridge shore end parser decodes LOBRDGE/NLOBRDGE/OLOBRDGE1..4");
 	Check(Is_Low_Bridge_Gap_Index(27) && Is_Low_Bridge_Gap_Index(28) && !Is_Low_Bridge_Gap_Index(7),
 		"low bridge gap check identifies 27 (EW) and 28 (NS)");
 	Check(Low_Bridge_Axis(3) == BRIDGE_AXIS_EW && Low_Bridge_Axis(14) == BRIDGE_AXIS_NS,

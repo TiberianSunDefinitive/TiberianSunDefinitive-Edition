@@ -89,6 +89,7 @@
 #include "timer.h"
 #include "tracker.h"
 #include "moveprev.h"
+#include "wdtchallengectl.h"
 
 #include "bench.hh"
 #include "special.hh"
@@ -681,6 +682,7 @@ bool Main_Loop(void)
 		Frame++;
 		Shell_Score_Sample();
 		Achievements_Match_Sample();
+		WDT_Challenge_Sample();
 		Play_Stats_Arm();
 
 		// Render-only record of where everything ended up; the simulation never reads it.

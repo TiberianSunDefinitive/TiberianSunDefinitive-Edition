@@ -106,6 +106,7 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "chasemomentum.h"
+#include "cliffjump.h"
 #include "cliffleap.h"
 #include "cloakrules.h"
 #include "convert.h"
@@ -131,6 +132,7 @@
 #include "ordermode.h"
 #include "overlay.h"
 #include "rulegate.h"
+#include "startdelivery.h"
 #include "tibavoid.h"
 #include "partsys.h"
 #include "revent.h"
@@ -2019,7 +2021,8 @@ void FootClass::Approach_Target(void)
 				**	spot could be found right now (the target moved, or the way is long). The unit
 				**	closes in as best it can and tries again on the next pass.
 				*/
-				bool keep_order = Keeps_Player_Attack();
+				// So does a vehicle a "new" computer sent at a veinhole, or it would stand beside the hole without firing.
+				bool keep_order = Keeps_Player_Attack() || AIOpportunity::On_Vein_Errand(this);
 				if (!keep_order) {
 					Assign_Target(NULL);
 				}
@@ -2601,6 +2604,9 @@ bool FootClass::Active_Click_With(ActionType action, Cell const & cell, bool is_
 			Cell moveto = Move_Order(cell, false);
 			if (moveto != CELL_NONE) {
 				// The reverse latch (ordermode.h) turns the move into a reverse order for the units that can take one.
+				if (!is_waypoint && RTTI == RTTI_INFANTRY && CliffJump::Click((InfantryClass *)this, cell)) {
+					break;	// Told often enough to go down, he goes the short way (cliffjump.h).
+				}
 				if (!is_waypoint && Order_Reverse_Move() && Order_Can_Reverse(this)) {
 					Order_Send_Reverse(this, &Map[moveto]);
 				} else {
@@ -3149,6 +3155,22 @@ int FootClass::Do_MISSION_ENTER(void)
 			}
 			return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 		}
+	}
+
+	// A barracks visit holds none either: the soldier walks in until it has nothing left to give him.
+	if (contact == NULL && RTTI == RTTI_INFANTRY && NavCom != NULL && NavCom->RTTI == RTTI_BUILDING && ((InfantryClass *)this)->Is_Visited_Barracks((BuildingClass *)NavCom)) {
+		if (!((InfantryClass *)this)->Wants_Barracks((BuildingClass *)NavCom)) {
+			bool const inside = Get_Cell_Ptr()->Cell_Building() == NavCom;
+			Assign_Destination(NULL);
+			Assign_Mission(MISSION_GUARD);
+			Commence();
+			if (inside) {
+				Scatter(COORD_NONE, true, true);	// Not left standing in the doorway.
+			}
+		} else if (!Locomotion->Is_Moving()) {
+			Assign_Destination(NavCom);
+		}
+		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 	}
 
 	// Commandeering holds no radio contact, like a garrison: InfantryClass::Per_Cell_Process climbs in on arrival.
@@ -4054,6 +4076,11 @@ bool FootClass::Is_Recruitable(HouseClass const * house) const
 		return(false);
 	}
 
+	// Nor is a vehicle of a "new" computer on its way to a veinhole: escorts and scouts ask here, TeamClass::Can_Add asks too.
+	if (AIOpportunity::On_Vein_Errand(this)) {
+		return(false);
+	}
+
 	/*
 	**	It was not disqualified for general team recruitment, so return that
 	**	it is available.
@@ -4113,8 +4140,26 @@ int FootClass::Do_MISSION_RETREAT(void)
 		TRAVELLING
 	};
 
+	if (StartDelivery::Is_Held(this)) {
+		return(1);
+	}
+
 	// An emptied support power drop vehicle that tunnels burrows where it stands and is removed.
 	if (RTTI == RTTI_UNIT && TClass->MZone == MZONE_SUBTERANNEAN && SuperClass::Is_Support_Loaner(this) && !Cargo.Is_Something_Attached()) {
+
+		// IsDropship= on a tunneller: it digs itself in nose first and is removed once it is under the ground.
+		if (TClass->IsDropship) {
+			if (In_Which_Layer() != LAYER_UNDERGROUND) {
+				if (!Locomotion->Is_Moving()) {
+					Cell const ahead = Adjacent_Cell(PositionCell, PrimaryFacing.Current().As_Dir8());
+					Locomotion->Move_To(Map[ahead].Cell_Coord());
+				}
+				return(1);
+			}
+			Stun();
+			Delete_Me();
+			return(1);
+		}
 		Sound_Effect(Rule->DigSound, Center_Coord());
 		new AnimClass(Rule->Dig, Center_Coord());
 		Stun();
@@ -4488,7 +4533,16 @@ void FootClass::Serialize(SaveStreamClass & stream)
 	}
 
 	stream.Serialize(HeadToCoord);
-	stream.Serialize(CurrentTube);
+	// One byte in the saves before the stamp, which is why a map's later tunnels went wrong.
+	if (stream.Version() >= SaveStamps::Wide_Tube_Sight) {
+		stream.Serialize(CurrentTube);
+	} else {
+		signed char narrow = (signed char)CurrentTube;
+		stream.Serialize(narrow);
+		if (stream.Is_Loading()) {
+			CurrentTube = narrow;
+		}
+	}
 	stream.Serialize(CurrentTubeDir);
 	stream.Serialize(NextWaypoint);
 	stream.Serialize(IsToScatter);
@@ -6287,6 +6341,43 @@ ActionType FootClass::What_Action(ObjectClass const * target, bool disallow_forc
 	}
 
 	return(action);
+}
+
+
+/// <summary>
+/// Resolves the action for pointing this object at a possible transport: ACTION_ENTER if it
+/// would be taken aboard, ACTION_NO_ENTER if it would be refused, and the incoming action
+/// unchanged if the object is not a transport this one could board.
+/// </summary>
+/// <param name="object">The object under the cursor.</param>
+/// <param name="action">The action decided so far.</param>
+ActionType FootClass::Transport_Enter_Action(ObjectClass const * object, ActionType action) const
+{
+	if (object == NULL || object == this) return(action);
+	if (!House->Is_Ally(object) || !House->Is_Player_Control()) return(action);
+	if (::Dynamic_Cast<TechnoClass const *>(object) == NULL) return(action);
+
+	TechnoTypeClass const * tclass = object->TClass;
+	if (tclass == NULL || tclass->Max_Passengers() <= 0) return(action);
+
+	// A moving transport, or one on a team whose script forbids loading, takes nobody.
+	if (object->Is_Foot()) {
+		FootClass const * foot = (FootClass const *)object;
+		if ((foot->Team != NULL && !foot->Team->Class->IsLoadable) || foot->Locomotion->Is_Moving()) {
+			return(ACTION_NO_ENTER);
+		}
+	}
+
+	switch (const_cast<FootClass *>(this)->Transmit_Message(RADIO_CAN_LOAD, (TechnoClass *)object)) {
+		case RADIO_ROGER:
+			return(ACTION_ENTER);
+
+		case RADIO_NEGATIVE:
+			return(ACTION_NO_ENTER);
+
+		default:
+			return(action);
+	}
 }
 
 

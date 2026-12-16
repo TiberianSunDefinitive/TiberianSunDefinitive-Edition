@@ -478,7 +478,7 @@ void Draw_Fogged_Objects(Rect const & rect)
 
 						int brightness = NORMAL_LIGHT;
 						if (!anim->IsUseNormalLight) {
-							brightness = Map[(Coord)*position].Display_Tile_Brightness();
+							brightness = Map[(Coord)*position].Display_Object_Brightness();
 						}
 
 						ConvertClass * animconvert;

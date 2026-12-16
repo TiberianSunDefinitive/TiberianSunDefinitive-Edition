@@ -122,6 +122,12 @@ public:
 		 */
 		bool Inviolate;
 
+		/*
+		 * If a half-height plateau stands on or beside this cell, then this flag will be true and the
+		 * hill height walk leaves the ground level here.
+		 */
+		bool HillFlat;
+
 		bool TilePlaced;             /// Has this cell been flagged to contain a tile?
 		bool Forested;               /// Has this cell been considered for placing trees?
 
@@ -530,8 +536,11 @@ class MapGeneratorClass
 		/*
 		 * Top-level generation and housekeeping.
 		 */
-		// Returns false when no start layout could be found for every player.
+		// Returns false when no start layout could be found for every player, on the map's own terrain or on
+		// any of the RMGStarts::TERRAIN_RETRIES fresh terrains after it.
 		bool Generate_Random_Map(bool full_init, HWND dialog);
+		// One build on the terrain laid out from terrain_seed (RMGStarts::Terrain_Seed).
+		bool Build_Random_Map(bool full_init, HWND dialog, unsigned terrain_seed);
 		void Init_Map(bool full_init);
 		void Cleanup(void);
 		void Update_Progress(int percent_progress);
@@ -732,7 +741,7 @@ inline bool My_In_Radar(Cell const &cell)
 bool Do_Random_Map(HWND, bool (*callback)());
 
 // Raise whenever the generator's output for a given seed changes, so cached previews of generated maps are rebuilt.
-int const RMG_OUTPUT_REVISION = 7;
+int const RMG_OUTPUT_REVISION = 10;
 
 // Generates the map RandomMapGen.SeedData describes and writes its full-colour preview with start
 // markers to path (MapPreviewClass::Write_Raw). Nothing else is written; RandMap.img and the rmcache stay as they were.
@@ -753,6 +762,10 @@ extern bool RMGBenchNoCache;
 // that two builds give the same map.
 unsigned long long RMG_Map_Checksum(void);
 
+// Bench only (RMGSweep): logs the vein cells of the map in Map with their OverlayData, and the map's
+// RMG_Map_Checksum with every vein cell's OverlayData set to 0, so two builds can be compared apart from the vein frames.
+void RMG_Log_Vein_Cells(int case_number);
+
 struct RMGHutAudit
 {
 	int Huts = 0;
@@ -763,6 +776,10 @@ struct RMGHutAudit
 
 // Bench only ([Benchmark] RMGBench, spawner.cpp): checks every placed bridge repair hut on Map.
 RMGHutAudit RMG_Audit_Bridge_Huts(bool test_repair_round_trip);
+
+// The generator's half-height plateaus (rmghalfcliff.cpp): placing them, and a check of the finished map.
+void RMG_Generate_Half_Cliffs(unsigned terrain_seed);
+void RMG_Audit_Half_Cliffs(void);
 
 // Does the generator fold ION.INI into this map? The lobby's ion storm rule and the settings decide it together.
 bool RMG_Ion_Storms_Applied(MapSeedClass const & seed);

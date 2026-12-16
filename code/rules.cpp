@@ -92,6 +92,7 @@
 #include "side.h"
 #include "sidebarorder.h"
 #include "smudtype.h"
+#include "startdelivery.h"
 #include "stimer.h"
 #include "sun.h"
 #include "suprtype.h"
@@ -106,6 +107,7 @@
 #include "vector.h"
 #include "warhead.h"
 #include "weapon.h"
+#include "halfcliff.h"
 
 #include "bench.hh"
 
@@ -403,6 +405,7 @@ RulesClass::RulesClass(void) :
 	WallsBlockSight(false),
 	SensorArrayReveal(false),
 	SensorArrayAccuracy(0),
+	HalfCliffSight(HalfCliff::SIGHT_PERCENT_DEFAULT),
 	TertiaryWeapons(false),
 	MovieTime(.25),
 	TiberiumShortScan(6 * CELL_LEPTON),
@@ -494,6 +497,7 @@ RulesClass::RulesClass(void) :
 	AircraftFogReveal(6),
 	HeldUnitTimeout(60),
 	EnableTriggerKeepsTimer(true),
+	PauseRepairs(true),
 	AIAntiAirSecondWeapon(true),
 	ChargeThroughLowPower(true),
 	PrerequisitesRevoke(true),
@@ -849,6 +853,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	EngineerCaptureLevel = EngineerMulti::DEFAULT_CAPTURE_LEVEL;
 	EngineerDamage = EngineerMulti::DEFAULT_DAMAGE;
 	EnableTriggerKeepsTimer = true;
+	PauseRepairs = true;
 	AIAntiAirSecondWeapon = true;
 	ChargeThroughLowPower = true;
 	PrerequisitesRevoke = true;
@@ -880,6 +885,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	WallsBlockSight = false;
 	SensorArrayReveal = false;
 	SensorArrayAccuracy = 0;
+	HalfCliffSight = HalfCliff::SIGHT_PERCENT_DEFAULT;
 	TertiaryWeapons = false;
 	NightAccuracyPenalty = 0;
 	ProneHoldDetection = 100;
@@ -1376,6 +1382,8 @@ bool RulesClass::General(CCINIClass const & ini)
 {
 	static char const * const GENERAL = "General";
 
+	StartDelivery::Read_INI(ini);
+
 	if (ini.Is_Present(GENERAL)) {
 		LargeVisceroid = TGet_Class(ini, GENERAL, "LargeVisceroid", LargeVisceroid);
 		SmallVisceroid = TGet_Class(ini, GENERAL, "SmallVisceroid", SmallVisceroid);
@@ -1393,6 +1401,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		AircraftFogReveal = ini.Get_Int(GENERAL, "AircraftFogReveal", AircraftFogReveal);
 		HeldUnitTimeout = std::max(0, ini.Get_Int(GENERAL, "HeldUnitTimeout", HeldUnitTimeout));
 		EnableTriggerKeepsTimer = ini.Get_Bool(GENERAL, "EnableTriggerKeepsTimer", EnableTriggerKeepsTimer);
+		PauseRepairs = ini.Get_Bool(GENERAL, "PauseRepairs", PauseRepairs);
 		AIAntiAirSecondWeapon = ini.Get_Bool(GENERAL, "AIAntiAirSecondWeapon", AIAntiAirSecondWeapon);
 		ChargeThroughLowPower = ini.Get_Bool(GENERAL, "ChargeThroughLowPower", ChargeThroughLowPower);
 		PrerequisitesRevoke = ini.Get_Bool(GENERAL, "PrerequisitesRevoke", PrerequisitesRevoke);
@@ -1681,6 +1690,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		WallsBlockSight = ini.Get_Bool(GENERAL, "WallsBlockSight", WallsBlockSight);
 		SensorArrayReveal = ini.Get_Bool(GENERAL, "SensorArrayReveal", SensorArrayReveal);
 		SensorArrayAccuracy = std::clamp(ini.Get_Int(GENERAL, "SensorArrayAccuracy", SensorArrayAccuracy), 0, 100);
+		HalfCliffSight = std::clamp(ini.Get_Int(GENERAL, "HalfCliffSight", HalfCliffSight), 0, 100);
 		TertiaryWeapons = ini.Get_Bool(GENERAL, "TertiaryWeapons", TertiaryWeapons);
 		MaxWaypointPathLength = ini.Get_Int(GENERAL, "MaxWaypointPathLength", MaxWaypointPathLength);
 		TreeStrength = ini.Get_Int(GENERAL, "TreeStrength", TreeStrength);
@@ -2206,6 +2216,16 @@ bool RulesClass::AI(CCINIClass const & ini)
 		AIOverhaul.HarvestClear = ini.Get_Int(AI, "AIHarvestClear", AIOverhaul.HarvestClear);
 		AIOverhaul.HarvestEscort = ini.Get_Int(AI, "AIHarvestEscort", AIOverhaul.HarvestEscort);
 		AIOverhaul.DefenceHurt = ini.Get_Int(AI, "AIDefenceHurt", AIOverhaul.DefenceHurt);
+		// aifair-3602: the answer to a veinhole (AIVeinThreat::Values in aiveinthreat.h).
+		AIOverhaul.Veinhole = ini.Get_Bool(AI, "AINewVeinhole", AIOverhaul.Veinhole);
+		AIOverhaul.Vein.Losses = ini.Get_Int(AI, "AIVeinLosses", AIOverhaul.Vein.Losses);
+		AIOverhaul.Vein.Damage = ini.Get_Int(AI, "AIVeinDamage", AIOverhaul.Vein.Damage);
+		AIOverhaul.Vein.BaseCells = ini.Get_Int(AI, "AIVeinBaseCells", AIOverhaul.Vein.BaseCells);
+		AIOverhaul.Vein.RouteHits = ini.Get_Int(AI, "AIVeinRouteHits", AIOverhaul.Vein.RouteHits);
+		AIOverhaul.Vein.Force = ini.Get_Int(AI, "AIVeinForce", AIOverhaul.Vein.Force);
+		AIOverhaul.Vein.ForceMin = ini.Get_Int(AI, "AIVeinForceMin", AIOverhaul.Vein.ForceMin);
+		AIOverhaul.Vein.GiveUp = ini.Get_Int(AI, "AIVeinGiveUp", AIOverhaul.Vein.GiveUp);
+		AIOverhaul.Vein.Retry = ini.Get_Int(AI, "AIVeinRetry", AIOverhaul.Vein.Retry);
 
 		// Stage 3, bigger and sooner attacks (AIAttack::Values in aiattack.h); no INI file sets these.
 		AIOverhaul.Attack = ini.Get_Bool(AI, "AINewAttack", AIOverhaul.Attack);
@@ -3316,6 +3336,11 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(HarvesterUnderAttackThrottleTime);
 	} else if (stream.Is_Loading()) {
 		HarvesterUnderAttackThrottleTime = 0.0;
+	}
+	if (stream.Version() >= SaveStamps::Issue_Keys) {
+		stream.Serialize(PauseRepairs);
+	} else if (stream.Is_Loading()) {
+		PauseRepairs = true;
 	}
 }
 

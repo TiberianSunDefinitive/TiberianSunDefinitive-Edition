@@ -35,8 +35,9 @@
 
 
 static float _Shown = 1.0f;			// Eased every frame; the presenter and the mouse mapping read it.
-static float _Target = 1.0f;		// Where _Shown is heading: _Raw snapped to a whole factor when close.
-static float _Raw = 1.0f;			// The target as the steps left it, so fine wheel deltas add up past a snap.
+static float _Target = 1.0f;		// Where _Shown is heading: a whole factor, or the starting zoom.
+static float _Pending = 0.0f;		// Wheel travel short of a whole notch, from a fine wheel or a touchpad.
+static ZoomView::Glide _Glide;
 static float _ViewZoom = 1.0f;		// What TacticalRect is sized for; never above _Shown.
 static float _OffsetX = 0.0f;		// The shown part's top left inside the drawn view, view pixels.
 static float _OffsetY = 0.0f;
@@ -57,9 +58,6 @@ static int _PlacedHeight = 0;
 
 static std::chrono::steady_clock::time_point _LastTick;
 static bool _Ticked = false;
-
-static float const ZOOM_EASE_SECONDS = 0.070f;	// Time constant of the approach, in log space.
-static float const ZOOM_SNAP = 0.03f;			// A target this close to 1, 2, 3 or 4 becomes it.
 
 
 bool Observer_Zoom_Is_Resizing(void)
@@ -219,7 +217,8 @@ void Observer_Zoom_Reset(void)
 {
 	_Shown = 1.0f;
 	_Target = 1.0f;
-	_Raw = 1.0f;
+	_Pending = 0.0f;
+	_Glide = ZoomView::Glide();
 	_ViewZoom = 1.0f;
 	_OffsetX = 0.0f;
 	_OffsetY = 0.0f;
@@ -279,14 +278,11 @@ void Camera_Zoom_Step(float notches, bool at_mouse)
 	if (notches == 0.0f || !Camera_Zoom_Takes_Input()) {
 		return;
 	}
-	if (Options.CameraZoom) {
-		_Raw = std::clamp(_Raw * std::exp2(notches / 4.0f), CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
-		float const whole = std::round(_Raw);
-		_Target = std::fabs(_Raw - whole) <= ZOOM_SNAP * whole ? whole : _Raw;
-	} else {
-		_Target = std::clamp(std::round(_Target) + (notches > 0.0f ? 1.0f : -1.0f), CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
-		_Raw = _Target;
+	int const steps = ZoomView::Take_Steps(_Pending, notches);
+	if (steps == 0) {
+		return;
 	}
+	_Target = ZoomView::Step_Stop(_Target, steps, CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
 	Capture_Anchor(at_mouse);
 }
 
@@ -296,7 +292,7 @@ void Camera_Zoom_Reset_View(void)
 	if (!Camera_Zoom_Takes_Input()) {
 		return;
 	}
-	_Raw = CAMERA_ZOOM_MIN;
+	_Pending = 0.0f;
 	_Target = CAMERA_ZOOM_MIN;
 	Capture_Anchor(false);
 }
@@ -335,7 +331,8 @@ void Observer_Zoom_Apply(void)
 		bool const was = _Shown != 1.0f || _ViewZoom != 1.0f || _OffsetX != 0.0f || _OffsetY != 0.0f;
 		_Shown = 1.0f;
 		_Target = 1.0f;
-		_Raw = 1.0f;
+		_Pending = 0.0f;
+		_Glide = ZoomView::Glide();
 		_ViewZoom = 1.0f;
 		_OffsetX = 0.0f;
 		_OffsetY = 0.0f;
@@ -354,8 +351,7 @@ void Observer_Zoom_Apply(void)
 	bool const held = Zoom_Held();
 	if (_StartPending) {
 		_StartPending = false;
-		_Raw = Start_Zoom();
-		_Target = _Raw;
+		_Target = Start_Zoom();
 		// A loaded game brings the view origin of the size it was saved at; the anchor needs this view's.
 		TacticalMap->Set_Tactical_Position(TacticalMap->Get_Tactical_Position());
 		Capture_Anchor(false);
@@ -367,7 +363,6 @@ void Observer_Zoom_Apply(void)
 	}
 	if (!smooth) {
 		_Target = std::round(_Target);
-		_Raw = _Target;
 	}
 
 	float const goal = held ? 1.0f : _Target;
@@ -375,11 +370,9 @@ void Observer_Zoom_Apply(void)
 	if (!smooth || held || _Shown == goal) {
 		// A scripted zoom must not stack on the camera zoom, so the hold takes effect at once.
 		_Shown = goal;
+		_Glide = ZoomView::Glide();
 	} else {
-		float const from = std::log(_Shown);
-		float const to = std::log(goal);
-		float const step = from + (to - from) * (1.0f - std::exp(-dt / ZOOM_EASE_SECONDS));
-		_Shown = std::fabs(to - step) < 0.002f ? goal : std::exp(step);
+		_Shown = std::clamp(ZoomView::Glide_To(_Glide, _Shown, goal, dt), CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
 	}
 	bool const settled = _Shown == goal;
 

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "cliffleap.h"
 #include "ipiggy.h"
 #include "loco.h"
 
@@ -57,6 +58,9 @@ class LeapLocomotionClass : public LocomotionClass, public IPiggyback
 	private:
 		bool Is_Hover_Piggyback(void);
 		int Target_Hover_AGL(void);
+		bool Is_Spring(void) const;
+		CliffLeap::Flight Flight_Plan(void) const;
+		Coord Coord_At(CliffLeap::Flight const & flight, int tick) const;
 		void Land(void);
 		void Hurt_On_Landing(void);
 		bool Is_Landing_Blocked(Cell const & cell) const;

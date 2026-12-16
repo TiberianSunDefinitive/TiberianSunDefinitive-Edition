@@ -851,7 +851,9 @@ void main()
 	// fs_gputerrain.sc snow_open): that is ground lit as the ice cells beside it, with no water glints.
 	float pave_mark = (raw_mark > 4.5 / 255.0 && raw_mark < 5.5 / 255.0) ? 1.0 : 0.0;
 	float ice_mark = (raw_mark > 3.5 / 255.0 && raw_mark < 4.5 / 255.0) ? 1.0 : 0.0;
-	float mark = (water_mark > 0.5 || pave_mark > 0.5 || ice_mark > 0.5) ? 0.0 : raw_mark;
+	// Nor the mark of a steel truss bridge (6/255, gpulight.h SPAN_MARK).
+	float span_mark = (raw_mark > 5.5 / 255.0 && raw_mark < 6.5 / 255.0) ? 1.0 : 0.0;
+	float mark = (water_mark > 0.5 || pave_mark > 0.5 || ice_mark > 0.5 || span_mark > 0.5) ? 0.0 : raw_mark;
 	float flash = step(0.5, u_wlMode.x);
 	bool spot_style = flash < 0.5 && u_wlVox[1].w > 0.5;		// Light blending Spotlight or Light map: head- and fire lights take the tower pool's shape and blend.
 	float open_share = 1.0 - mark;

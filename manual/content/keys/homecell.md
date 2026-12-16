@@ -16,6 +16,4 @@ Despite the name, the value is a waypoint number rather than a cell number: it s
 
 A waypoint that the scenario never placed is given the middle of the playable area instead, so a map with no home waypoint still opens somewhere sensible. When global flag `0` is set as the mission loads, [`AltHomeCell`](/keys/althomecell/) is used in its place.
 
-:::danger[A waypoint number outside 0 to 100 is written outside the waypoint table]
-The table holds waypoints `0` through `100`. The check that decides whether the home waypoint was placed rejects a number outside that range correctly, but the repair that follows then stores the fallback cell at that same out-of-range position, and the view is read back from it. Both accesses land outside the table and corrupt whatever the scenario keeps beside it.
-:::
+A scenario holds waypoints `0` through `32766`. A number outside that range names no waypoint, so the repair has nowhere to store its cell and the view has no home to open on.

@@ -1221,6 +1221,7 @@
 #define IDC_SUPPORT_POWERS              1723
 #define IDC_MULTIPLE_QUEUES             1724
 #define IDC_FRIENDLY_FIRE               1725
+#define IDC_SHARED_CREDITS              1726
 
 // Next default values for new objects
 //

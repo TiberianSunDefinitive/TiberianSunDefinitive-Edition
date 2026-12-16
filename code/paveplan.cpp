@@ -461,6 +461,7 @@ void PavePlan::Build(HouseClass * house, BuildingTypeClass const * type, Cell co
 			CellClass const & cellref = Map[cell];
 			grid.Level[i] = cellref.Height + RampCorners::First(cellref.Ramp);
 			grid.CellHeight[i] = cellref.Height;
+			grid.HalfCliff[i] = cellref.Is_Half_Cliff_Rock() ? 1 : 0;
 			bool const free = free_cell(px, py) && free_cell(px - 1, py) && free_cell(px, py - 1) && free_cell(px - 1, py - 1);
 			grid.State[i] = free ? PaveLevel::FREE : PaveLevel::FIXED;
 		}

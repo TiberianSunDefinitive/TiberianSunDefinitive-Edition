@@ -106,6 +106,17 @@ static void Check_Scheme(ShellSkin::SchemeType const & scheme)
 	skin.Map(STROKE, rgb, alpha);
 	CHECK(rgb == scheme.Rule2 && alpha == 255);
 
+	// A taken entry of an open list, in the muted grey, reads no worse than the 3.3:1 it had on the boxed list's ground,
+	// and stays weaker than a free one.
+	CHECK(Contrast(scheme.Muted, List_Ground(scheme)) >= 3.3);
+	CHECK(Contrast(scheme.Soft, List_Ground(scheme)) > 1.5 * Contrast(scheme.Muted, List_Ground(scheme)));
+
+	// A player's colour as text on that ground: a dark one is lightened until it reads, a light one is left alone.
+	for (unsigned ink : {0x0000C0u, 0x202020u, 0xA00000u, 0x7A4A20u, 0x005800u}) {
+		CHECK(Contrast(Lighten(ink, List_Ground(scheme)), List_Ground(scheme)) >= 4.5);
+	}
+	CHECK(Lighten(0xE8D040, List_Ground(scheme)) == 0xE8D040);
+
 	// The accent: the scheme's green, the Nod scheme's orange; amber is GDI's amber in both (decision 19).
 	rgb = SHELL_GREEN; alpha = 255;
 	skin.Map(FILL, rgb, alpha);

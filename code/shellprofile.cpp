@@ -102,7 +102,6 @@ class ProfileScreenClass : public ShellScreenClass
 			Scroll = std::clamp(Scroll, 0, std::max(0, count - Rows));
 
 			canvas.Fill(listx, listy, listw, Rows * rowh, SHELL_BLACK, 160);
-			canvas.Frame(listx, listy, listw, Rows * rowh, 2.0f, SHELL_RULE);
 			Hit(listx, listy, listw, Rows * rowh, 3, 0);
 
 			for (int row = 0; row < Rows && Scroll + row < count; row++) {
@@ -118,6 +117,7 @@ class ProfileScreenClass : public ShellScreenClass
 				} else if (hover) {
 					canvas.Fill(listx + 4.0f, ry + 4.0f, listw - 8.0f, rowh - 8.0f, SHELL_PANEL2);
 				}
+				if (row + 1 < Rows && index + 1 < count) Shell_Row_Rule(canvas, listx + 32.0f, ry + rowh - 1.0f, listw - 64.0f);
 				Fit_Line(canvas, listx + 32.0f, ry + 18.0f, listw - 360.0f, Shell_From_Ansi(Names[index].c_str()).c_str(), SHELL_FONT_BODY, 32.0f, ink);
 				if (active) {
 					canvas.Text(listx + listw - 32.0f, ry + 24.0f, "ACTIVE", SHELL_FONT_MONO, 22.0f, selected ? ink : SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.14f);
@@ -127,8 +127,7 @@ class ProfileScreenClass : public ShellScreenClass
 
 			float ey = listy + Rows * rowh + 40.0f;
 			canvas.Text(listx, ey, "NEW PROFILE", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-			canvas.Fill(listx, ey + 32.0f, listw, 80.0f, SHELL_PANEL2);
-			canvas.Frame(listx, ey + 32.0f, listw, 80.0f, 2.0f, SHELL_GREEN);
+			Shell_Entry_Ground(canvas, listx, ey + 32.0f, listw, 80.0f, true, false);
 			// On the holotable the name being typed is fitted to its field (never cut; its end shows); flat as before.
 			std::string const typed = Shell_From_Ansi(Text.c_str());
 			float tw = Holo_Drawing(canvas) ? Fit_Field(canvas, listx + 28.0f, ey + 52.0f, listw - 64.0f, typed.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE)

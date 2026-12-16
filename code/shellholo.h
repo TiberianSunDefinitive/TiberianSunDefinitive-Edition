@@ -18,6 +18,7 @@
 #include "holodome.h"
 #include "shelldraw.h"
 #include "shellskin.h"
+#include "wdttour.h"
 
 #include <cstdint>
 #include <future>
@@ -193,7 +194,8 @@ enum ShellSchemeSourceType {
 // (2 GDI, 3 or 5 Nod, 0 not chosen).
 int Shell_Scheme_Side(int tourside);
 
-int const HOLO_TERRITORIES = 90;
+int const HOLO_TERRITORIES = WDT_TOUR_SLOTS;
+static_assert(HOLO_TERRITORIES < GPUSHELL_STATE_TEXELS, "the state texture holds one texel per territory after texel 0");
 
 // One tour territory as the globe shows it. Code is the state texture's owner code: 0 none,
 // 1 GDI, 2 Nod, 3 contested leaning GDI, 4 contested leaning Nod (template.html:460).
@@ -221,6 +223,7 @@ struct HoloTweenType {
 
 // What the HUD canvas (layer L4) draws this pass besides the dome's own furniture.
 struct HoloHudType {
+	bool ContactDown = false;
 	bool Menu = true;		// telemetry column and readouts (the main menu)
 	bool Nod = false;
 	int Spot = -1;			// the menu's spotlit front territory: hot reticle and callout
@@ -238,7 +241,7 @@ struct HoloHudType {
 struct HoloGlobeDataType {
 	bool Ok = false;
 	std::vector<uint32_t> Base;
-	std::vector<uint8_t> Ids;
+	std::vector<uint16_t> Ids;
 	bool Placed[HOLO_TERRITORIES] = {};
 	double Lat[HOLO_TERRITORIES] = {};
 	double Lon[HOLO_TERRITORIES] = {};
@@ -388,13 +391,15 @@ class HoloShellClass
 		bool GlobeStarted;
 		bool GlobeReady;
 		unsigned GlobeGeneration;
-		std::vector<uint8_t> Ids;
+		std::vector<uint16_t> Ids;
 		HoloTerritoryType Terr[HOLO_TERRITORIES];
-		uint8_t State[128 * 4];
+		uint8_t State[GPUSHELL_STATE_TEXELS * 4];
 		int Selected;
 		int Hot;
 		HoloDome::DomeType Globe;
 		HoloDome::RectType GlobeClip;
+		HoloDome::RectType GlobeHit = {};
+		bool GlobeGround = true;
 		bool GlobePlaced;
 		double TLat;
 		double TLon;
@@ -451,6 +456,12 @@ bool Holo_Shot_Ach_Badges(void);
 // Test only: [Benchmark] HoloShotSet=hdr: the main menu with each row focused, 4 s of the focus stepping through the
 // rows, and the HDR output row stepped to Off and back to Auto (queue/w2/wave-3000.md, hdrmenu-3002).
 bool Holo_Shot_Hdr(void);
+// Test only: [Benchmark] HoloShotSet=options (queue/w2/wave-3600.md, options-3607): every page of Options on the
+// holotable at the run's own size, then the options saved as leaving the screen saves them.
+bool Holo_Shot_Options(void);
+// Test only: [Benchmark] HoloShotSet=unbox (queue/w2/wave-3600.md, unbox-3608): Options, Skirmish and the campaign page
+// with their hovered, open and claimed states.
+bool Holo_Shot_Open(void);
 // Test only: [Benchmark] HoloShotSet=p2cmatch: the match hand-over from Skirmish (part 2 group C): the menu opens the
 // skirmish setup on the holotable, START is clicked through Step, and Holo_Shot_Match_Tick (each pass of the game's
 // main loop) takes the first game frame and the 60th, then ends the run.
@@ -470,6 +481,16 @@ int Holo_Shot_Score(void);
 // Test only: [Benchmark] HoloShotSet=s3001g captures the main menu globe (monochrome and WDT row) and the tour globe
 // in both GDI and Nod schemes.
 bool Holo_Shot_Globe(void);
+// Test only: [Benchmark] HoloShotSet=w3300 captures the main menu's WDT row and the tour at global scale: the opening
+// view, every theatre on its card, a contested territory of the last theatre in both schemes and the side choice,
+// with the dome's hit-test of every theatre and pass times in the log.
+bool Holo_Shot_World(void);
+// Test only: [Benchmark] HoloShotSet=w3300b: one tour battle started as the player would: the menu opens the tour, the
+// first contested territory of the last theatre is deployed (WdtScreenClass::Shot_Deploy), and
+// Holo_Shot_World_Battle_Tick (each pass of the game's main loop, through Holo_Shot_Match_Tick) takes the first frame,
+// the 75th and the 300th, logs the challenge's facts at the 300th and ends the run. The record must have its side chosen.
+bool Holo_Shot_World_Battle(void);
+void Holo_Shot_World_Battle_Tick(void);
 // Test only (s3001): a still of a page as it stands, named <name>.png in the HoloShot folder; on the holotable through
 // Holo_Shot_Still, flat as the 16-bit surface (<name>.bmp).
 void Holo_Shot_Page_Still(ShellScreenClass & screen, bool holo, char const * name);

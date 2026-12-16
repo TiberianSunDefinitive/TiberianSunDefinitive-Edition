@@ -34,7 +34,8 @@ from gcommon import read_shp, shp_frame_rgba_mask, write_png, pal_from_bytes  # 
 
 GAME = os.path.normpath(_GAME)
 MOD = os.path.join(os.path.normpath(_DEV), "modernization")
-SOURCES = [os.path.join(os.path.normpath(_DEV), "game-src", "PCACHE"), GAME]     # Project art: the packed source first, then a loose copy.
+SOURCES = [os.path.join(os.path.normpath(_DEV), "game-src", "PCACHE"), GAME,     # Project art: the packed source first, then a loose copy.
+           os.path.join(os.path.normpath(_DEV), "modernization", "graphics", "onelane_bridge", "stage", "PCACHE")]     # OLOBRDG before its release step.
 ANIM_GFX = os.path.join(MOD, "graphics", "anims")
 MIX_INDEX = os.path.join(MOD, "tools", "mix", "index.pkl")
 OUT_GFX = os.path.join(MOD, "graphics_loose")
@@ -45,7 +46,7 @@ PACK = os.path.join(GAME, "MatMaps", "LOOSE.MATP")
 matbake.PARAMS["buildings_noem"] = dict(matbake.PARAMS["buildings"], no_emissive=True)
 # Tunnel roofs (TUNTOP01..04): dirt/rock/snow terrain props using ISO palette, no fake emissive glow.
 matbake.PARAMS["objects_noem"] = dict(matbake.PARAMS["objects"], no_emissive=True)
-# Narrow 2-lane wood low bridges (NLOBRDG01..28, NLOBRDGE1..4): matte wood & stone overlays, no emissive glow.
+# Wood low bridges of 2 lanes (NLOBRDG01..28, NLOBRDGE1..4) and 1 lane (OLOBRDG, the same numbers): matte wood & stone overlays, no emissive glow.
 matbake.PARAMS["overlays_noem"] = dict(matbake.PARAMS["overlays"], no_emissive=True)
 _MIX_STORE = None
 
@@ -191,6 +192,14 @@ def jobs():
     for idx in range(1, 5):
         for ext in ("TEM", "SNO"):
             add("NLOBRDGE%d.%s" % (idx, ext), "overlays", "NLOBRDGE%d" % idx,
+                "ISOSNO.PAL" if ext == "SNO" else "ISOTEM.PAL", "overlays_noem")
+    for idx in range(1, 29):
+        for ext in ("TEM", "SNO"):
+            add("OLOBRDG%02d.%s" % (idx, ext), "overlays", "OLOBRDG%02d" % idx,
+                "ISOSNO.PAL" if ext == "SNO" else "ISOTEM.PAL", "overlays_noem")
+    for idx in range(1, 5):
+        for ext in ("TEM", "SNO"):
+            add("OLOBRDGE%d.%s" % (idx, ext), "overlays", "OLOBRDGE%d" % idx,
                 "ISOSNO.PAL" if ext == "SNO" else "ISOTEM.PAL", "overlays_noem")
     return out
 

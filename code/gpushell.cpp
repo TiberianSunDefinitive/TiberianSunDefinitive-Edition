@@ -106,10 +106,10 @@ bgfx::TextureHandle _WhiteTex = BGFX_INVALID_HANDLE;
 std::vector<uint32_t> _Base;
 int _BaseW = 0;
 int _BaseH = 0;
-std::vector<uint8_t> _Ids;
+std::vector<uint16_t> _Ids;
 int _IdsW = 0;
 int _IdsH = 0;
-uint8_t _State[128 * 4] = {};
+uint8_t _State[GPUSHELL_STATE_TEXELS * 4] = {};
 uint8_t _Corona[180] = {};
 
 HoloFrameType _Frame;
@@ -207,17 +207,18 @@ void Upload_Ids(void)
 {
 	Destroy(_IdsTex);
 	if (_Ids.empty()) return;
-	_IdsTex = bgfx::createTexture2D((uint16_t)_IdsW, (uint16_t)_IdsH, false, 1, bgfx::TextureFormat::R8,
-		BGFX_SAMPLER_POINT | BGFX_SAMPLER_V_CLAMP, bgfx::copy(_Ids.data(), (uint32_t)_Ids.size()));
+	// Little-endian uint16 is RG8 with the low byte in R.
+	_IdsTex = bgfx::createTexture2D((uint16_t)_IdsW, (uint16_t)_IdsH, false, 1, bgfx::TextureFormat::RG8,
+		BGFX_SAMPLER_POINT | BGFX_SAMPLER_V_CLAMP, bgfx::copy(_Ids.data(), (uint32_t)(_Ids.size() * 2)));
 }
 
 
 void Upload_State(void)
 {
 	if (!bgfx::isValid(_StateTex)) {
-		_StateTex = bgfx::createTexture2D(128, 1, false, 1, bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
+		_StateTex = bgfx::createTexture2D(GPUSHELL_STATE_TEXELS, 1, false, 1, bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
 	}
-	bgfx::updateTexture2D(_StateTex, 0, 0, 0, 0, 128, 1, bgfx::copy(_State, sizeof(_State)));
+	bgfx::updateTexture2D(_StateTex, 0, 0, 0, 0, GPUSHELL_STATE_TEXELS, 1, bgfx::copy(_State, sizeof(_State)));
 }
 
 
@@ -513,7 +514,7 @@ void GpuShell_Set_Base(uint32_t const * rgba, int width, int height)
 }
 
 
-void GpuShell_Set_Ids(uint8_t const * ids, int width, int height)
+void GpuShell_Set_Ids(uint16_t const * ids, int width, int height)
 {
 	_Ids.assign(ids, ids + (size_t)width * height);
 	_IdsW = width;
@@ -528,7 +529,7 @@ bool GpuShell_Has_Base(void)
 }
 
 
-void GpuShell_Set_State(uint8_t const rgba[128 * 4])
+void GpuShell_Set_State(uint8_t const rgba[GPUSHELL_STATE_TEXELS * 4])
 {
 	if (std::memcmp(_State, rgba, sizeof(_State)) == 0 && bgfx::isValid(_StateTex)) return;
 	std::memcpy(_State, rgba, sizeof(_State));

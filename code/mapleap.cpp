@@ -129,7 +129,7 @@ int MapClass::Cliff_Leap_Link_Count(void)
 				// Terrain only: what stands on a cell is judged when a route asks, through its movement zone.
 				CellClass const & cptr = (*this)[cell];
 				LandType const land = cptr.Land_Type();
-				bool const landing = cptr.Ramp == 0 && !cptr.IsUnderBridge && !cptr.Is_Tile_Bridge() && !cptr.Is_Tile_Train_Bridge()
+				bool const landing = cptr.Ramp == 0 && !cptr.IsUnderBridge && !cptr.Is_Tile_High_Bridge()
 					&& cptr.Tube == TUBE_NONE && land != LAND_ROCK && land != LAND_TUNNEL
 					&& land != LAND_RAILROAD;
 				return(CliffLeap::Probe{true, landing, (int)cptr.Height});

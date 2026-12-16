@@ -148,6 +148,14 @@ struct BridgeTest
 };
 std::vector<BridgeTest> _BridgeTests;
 
+// Bench only: [Benchmark] BridgeBlast<n>=x:y:frame:strength:levels[:shots] sets off an HE blast over the cell, that many levels above its ground, once a frame. Changes the simulation
+// of that run.
+struct BridgeBlast
+{
+	int X, Y, Frame, Strength, Levels, Shots;
+};
+std::vector<BridgeBlast> _BridgeBlasts;
+
 // Bench only: [Benchmark] Attack<n>=TYPE:x:y:targetX:targetY:frame (n up to 63) makes a vehicle, soldier or structure of that type for the local house at cell x,y, a
 // vehicle facing the target cell, and at that frame orders it to fire on the target cell, again every 40 frames. Changes the simulation of that run.
 // HitBld<n> has the same fields but fires on the structure standing on the target cell, as a player's attack order does.
@@ -444,6 +452,14 @@ int _DriveFromX = 0;
 int _DriveFromY = 0;
 char _DriveType[96] = {};
 std::vector<UnitClass *> _Driven;
+std::vector<InfantryClass *> _DrivenInf;
+std::vector<int> _DrivenInfCell;
+// Bench only: [Benchmark] CellProbe=x:y,x:y,... logs, at frame CellProbeFrame (default 30) and then every CellProbeEvery
+// frames (0 = once), each cell's tile, height, ramp, land type, passability, whether a structure may stand on it,
+// whether the local player has it mapped, and the object on it. Reads only.
+std::vector<Cell> _CellProbe;
+int _CellProbeFrame = 30;
+int _CellProbeEvery = 0;
 std::vector<int> _DrivenCell;
 bool _Revealed = false;
 bool _ForceSelect = false;
@@ -487,6 +503,9 @@ struct HudDemoConfig
 	BuildingClass * BldOff = NULL;
 };
 HudDemoConfig _HudDemo;
+// Bench only: [Benchmark] WheelDemo=<script>:<frame> drives the HUD wheels from that frame on (hud.h Hud_Wheel_Demo); the ten frames before it only show the power cards a script asks for.
+char _WheelDemoScript[32] = "";
+int _WheelDemoFrame = -1;
 int _SelectEvery = 1;
 float _Zoom = 1.0f;
 size_t _Next = 0;
@@ -500,6 +519,9 @@ int _VeinCensus = 0;
 int _VeinDump = 0;
 // Bench only: DefeatProbe=<frame> defeats the first computer house then, and 60 frames later resigns and defeats the next one.
 int _DefeatProbe = 0;
+// Bench only: DefeatProbeName=<name>|<name> renames the first and the second probed house; DefeatProbeHuman=yes counts both as human.
+static char _DefeatProbeName[2][32] = {};
+static bool _DefeatProbeHuman = false;
 // Bench only: BridgeHit=<frame>:<x>:<y> damages the bridge at that cell until a span falls; BridgeRepair=<frame> repairs it from that cell.
 int _BridgeHitFrame = 0;
 int _BridgeHitX = 0;
@@ -1024,6 +1046,25 @@ void Viewdiag_Configure(INIClass const & ini)
 	_DriveFromX = ini.Get_Int("Benchmark", "DriveFromX", 0);
 	_DriveFromY = ini.Get_Int("Benchmark", "DriveFromY", 0);
 	ini.Get_String("Benchmark", "DriveType", "", _DriveType, sizeof(_DriveType));
+	_CellProbe.clear();
+	{
+		char probe[1024];
+		ini.Get_String("Benchmark", "CellProbe", "", probe, sizeof(probe));
+		for (char const * at = probe; *at != 0;) {
+			int x = 0;
+			int y = 0;
+			if (sscanf(at, "%d:%d", &x, &y) == 2) {
+				_CellProbe.push_back(Cell((short)x, (short)y));
+			}
+			at = strchr(at, ',');
+			if (at == NULL) {
+				break;
+			}
+			at++;
+		}
+	}
+	_CellProbeFrame = ini.Get_Int("Benchmark", "CellProbeFrame", 30);
+	_CellProbeEvery = std::max(0, ini.Get_Int("Benchmark", "CellProbeEvery", 0));
 	_EdgeDebug = std::clamp(ini.Get_Int("Benchmark", "EdgeDebug", 0), 0, 9);
 	_ContactDebug = std::clamp(ini.Get_Int("Benchmark", "ContactDebug", 0), 0, 4);
 	_ReflectDebug = std::clamp(ini.Get_Int("Benchmark", "ReflectDebug", 0), 0, 3);
@@ -1035,6 +1076,15 @@ void Viewdiag_Configure(INIClass const & ini)
 	_VeinCensus = std::max(0, ini.Get_Int("Benchmark", "VeinCensus", 0));
 	_VeinDump = ini.Get_Int("Benchmark", "VeinDump", 0);
 	_DefeatProbe = ini.Get_Int("Benchmark", "DefeatProbe", 0);
+	{
+		char names[64] = "";
+		ini.Get_String("Benchmark", "DefeatProbeName", "", names, sizeof(names));
+		char const * split = std::strchr(names, '|');
+		size_t const first = split != NULL ? (size_t)(split - names) : std::strlen(names);
+		std::snprintf(_DefeatProbeName[0], sizeof(_DefeatProbeName[0]), "%.*s", (int)first, names);
+		std::snprintf(_DefeatProbeName[1], sizeof(_DefeatProbeName[1]), "%s", split != NULL ? split + 1 : "");
+		_DefeatProbeHuman = ini.Get_Bool("Benchmark", "DefeatProbeHuman", false);
+	}
 	{
 		char hit[64] = "";
 		ini.Get_String("Benchmark", "BridgeHit", "", hit, sizeof(hit));
@@ -1179,6 +1229,18 @@ void Viewdiag_Configure(INIClass const & ini)
 			_HudDemo.HitFrame = hf;
 		}
 	}
+	_WheelDemoScript[0] = '\0';
+	_WheelDemoFrame = -1;
+	{
+		char wtxt[64];
+		ini.Get_String("Benchmark", "WheelDemo", "", wtxt, sizeof(wtxt));
+		char const * colon = strrchr(wtxt, ':');
+		if (colon != NULL && colon > wtxt && (size_t)(colon - wtxt) < sizeof(_WheelDemoScript)) {
+			memcpy(_WheelDemoScript, wtxt, (size_t)(colon - wtxt));
+			_WheelDemoScript[colon - wtxt] = '\0';
+			_WheelDemoFrame = atoi(colon + 1);
+		}
+	}
 	_SelectEvery = std::max(1, ini.Get_Int("Benchmark", "SelectEvery", 1));
 	Backend_Set_Screenshot_Full(ini.Get_Bool("Benchmark", "ShotFull", false));
 	_Zoom = std::max(1.0f, std::min(4.0f, (float)ini.Get_Int("Benchmark", "Zoom", 1)));
@@ -1194,6 +1256,18 @@ void Viewdiag_Configure(INIClass const & ini)
 		t.AimY = -1;
 		if (text[0] != 0 && sscanf(text, "%d:%d:%d:%d:%d:%d", &t.HutX, &t.HutY, &t.DestroyFrame, &t.RepairFrame, &t.AimX, &t.AimY) >= 4) {
 			_BridgeTests.push_back(t);
+		}
+	}
+	_BridgeBlasts.clear();
+	for (int i = 0; i < 8; i++) {
+		char key[32];
+		char text[96];
+		snprintf(key, sizeof(key), "BridgeBlast%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		BridgeBlast t = {};
+		t.Shots = 1;
+		if (text[0] != 0 && sscanf(text, "%d:%d:%d:%d:%d:%d", &t.X, &t.Y, &t.Frame, &t.Strength, &t.Levels, &t.Shots) >= 5) {
+			_BridgeBlasts.push_back(t);
 		}
 	}
 	_BldEvents.clear();
@@ -2150,6 +2224,11 @@ void Viewdiag_Tick(void)
 		God_Probe_Check();
 	}
 	MovePreview::Bench_Tick();
+	static int wheel_demo_seen = -1;
+	if (_WheelDemoScript[0] != '\0' && _WheelDemoFrame >= 0 && (int)Frame >= _WheelDemoFrame - 10 && (int)Frame != wheel_demo_seen) {
+		wheel_demo_seen = (int)Frame;
+		Hud_Wheel_Demo(_WheelDemoScript, (int)Frame - _WheelDemoFrame);
+	}
 	if (_ScrollPath && TacticalMap != NULL && Frame >= 2) {
 		// A fixed path around the starting view: the camera is presentation state, not simulation state.
 		if (!_ScrollStarted) {
@@ -2167,7 +2246,7 @@ void Viewdiag_Tick(void)
 	}
 	if (_Zoom > 1.0f && TacticalMap != NULL && Frame >= 3 && Frame <= 90 && Camera_Zoom_Target() < _Zoom - 0.01f) {
 		// Asked again while the target is short of it: the start of a match puts the zoom back to its starting value.
-		Camera_Zoom_Step(4.0f * std::log2(_Zoom / Camera_Zoom_Target()), false);
+		Camera_Zoom_Step(1.0f, false);
 		DebugString("[VIEWDIAG] zoom asked=%.2f takes_input=%d target=%.2f\n", _Zoom, (int)Camera_Zoom_Takes_Input(), Camera_Zoom_Target());
 	}
 	if (_BannerFrame >= 0 && TacticalMap != NULL && Frame >= _BannerFrame && Frame <= _BannerFrame + 300) {
@@ -2355,7 +2434,13 @@ void Viewdiag_Tick(void)
 		for (int i = 0; i < Houses.Count(); i++) {
 			HouseClass * house = Houses[i];
 			if (house == NULL || house == PlayerPtr || house->IsDefeated || house->Is_Human_Player() || house->Class->IsMultiplayPassive || !house->Class->IsMultiplay) continue;
-			DebugString("[VIEWDIAG] defeat_probe frame=%d house=%s resign=%d\n", (int)Frame, (char const *)house->IniName, (int)resign);
+			if (_DefeatProbeName[resign ? 1 : 0][0] != '\0') {
+				house->IniName = _DefeatProbeName[resign ? 1 : 0];
+			}
+			if (_DefeatProbeHuman) {
+				house->IsHuman = true;
+			}
+			DebugString("[VIEWDIAG] defeat_probe frame=%d house=%s resign=%d human=%d\n", (int)Frame, (char const *)house->IniName, (int)resign, (int)house->Is_Human_Player());
 			if (resign) Speech_Note_Resign(house);
 			house->MPlayer_Defeated();
 			break;
@@ -2621,8 +2706,28 @@ void Viewdiag_Tick(void)
 			DebugString("[VIEWDIAG] bridge test: destroy near %d,%d -> %d\n", t.HutX, t.HutY, (int)down);
 		}
 		if (Frame == t.RepairFrame) {
-			Map.Repair_Bridge(hut);
+			bool train = false;		// As an engineer chooses (infantry.cpp).
+			for (int y = -2; y < 3; y++) {
+				for (int x = -2; x < 3; x++) {
+					train |= Map[hut + Cell(x, y)].Is_Tile_Train_Bridge();
+				}
+			}
+			if (train) {
+				Map.Repair_Train_Bridge(hut);
+			} else {
+				Map.Repair_Bridge(hut);
+			}
 			DebugString("[VIEWDIAG] bridge test: repair at %d,%d\n", t.HutX, t.HutY);
+		}
+	}
+	for (BridgeBlast const & t : _BridgeBlasts) {
+		if (Frame >= t.Frame && Frame < t.Frame + t.Shots) {
+			Cell const cell(t.X, t.Y);
+			CellClass const * deck = Map[cell].Get_Bridge_Deck_CellClass();
+			int const before = deck != NULL ? (int)deck->OverlayData : -1;
+			Explosion_Damage(Coord(cell, LEVEL_LEPTON_H * (Map[cell].Height + t.Levels)), t.Strength, NULL, WarheadTypeClass::From_Name("HE"));
+			deck = Map[cell].Get_Bridge_Deck_CellClass();
+			DebugString("[VIEWDIAG] bridge blast %d,%d levels=%d frame=%d deck %d -> %d\n", t.X, t.Y, t.Levels, (int)Frame, before, deck != NULL ? (int)deck->OverlayData : -1);
 		}
 	}
 	for (PlaceTest & t : _PlaceTests) {
@@ -3943,6 +4048,8 @@ void Viewdiag_Tick(void)
 						DebugString("[VIEWDIAG] drive made %s at %d,%d\n", _DriveType, (int)cell.X, (int)cell.Y);
 						inf->Assign_Mission(MISSION_MOVE);
 						inf->Assign_Destination(&Map[Cell(_DriveX, _DriveY)]);
+						_DrivenInf.push_back(inf);
+						_DrivenInfCell.push_back(-1);
 						made++;
 					} else if (inf != NULL) {
 						delete inf;
@@ -4002,6 +4109,49 @@ void Viewdiag_Tick(void)
 				DebugString("[VIEWDIAG] driven %d frame=%d cell=%d,%d strength=%d ramp=%d veins=%d\n", (int)n, (int)Frame, (int)at.X, (int)at.Y,
 					drv->Strength, (int)here.Ramp, here.Overlay == OVERLAY_VEINS ? (int)here.OverlayData : -1);
 			}
+		}
+	}
+	for (size_t n = 0; n < _DrivenInf.size(); n++) {
+		InfantryClass * const inf = _DrivenInf[n];
+		if (inf == NULL) {
+			continue;
+		}
+		bool alive = false;
+		for (int index = 0; index < Infantry.Count(); index++) {
+			if (Infantry[index] == inf && inf->IsActive && !inf->IsInLimbo) {
+				alive = true;
+				break;
+			}
+		}
+		if (!alive) {
+			_DrivenInf[n] = NULL;
+			DebugString("[VIEWDIAG] driven soldier %d frame=%d gone\n", (int)n, (int)Frame);
+			continue;
+		}
+		Coord const where = inf->Center_Coord();
+		Cell const at = where.As_Cell();
+		int const code = (int)at.X * 1000 + (int)at.Y;
+		// On a rock cell of the half cliff sets every frame is logged, with the place inside the cell (0..255 each
+		// way), so a soldier that clips a corner can be told from one that walks through.
+		bool const on_rock = Map[at].Is_Half_Cliff_Rock();
+		if (code != _DrivenInfCell[n] || on_rock) {
+			_DrivenInfCell[n] = code;
+			DebugString("[VIEWDIAG] driven soldier %d frame=%d cell=%d,%d ramp=%d height=%d in_cell=%d,%d z=%d halfrock=%d\n", (int)n, (int)Frame, (int)at.X, (int)at.Y,
+				(int)Map[at].Ramp, (int)Map[at].Height, (int)(where.X % CELL_LEPTON), (int)(where.Y % CELL_LEPTON), (int)where.Z, on_rock ? 1 : 0);
+		}
+	}
+	if (!_CellProbe.empty() && Frame >= _CellProbeFrame && (Frame == _CellProbeFrame || (_CellProbeEvery > 0 && (Frame - _CellProbeFrame) % _CellProbeEvery == 0))) {
+		for (Cell const & at : _CellProbe) {
+			if (!Map.In_Radar(at)) {
+				DebugString("[VIEWDIAG] cellprobe frame=%d cell=%d,%d off the map\n", (int)Frame, (int)at.X, (int)at.Y);
+				continue;
+			}
+			CellClass const & here = Map[at];
+			TechnoClass const * const techno = here.Cell_Techno();
+			DebugString("[VIEWDIAG] cellprobe frame=%d cell=%d,%d tile=%d sub=%d height=%d ramp=%d land=%d passable=%d build=%d mapped=%d visible=%d halfrock=%d behindhalf=%d techno=%s\n",
+				(int)Frame, (int)at.X, (int)at.Y, (int)here.ITType, (int)here.SubTile, (int)here.Height, (int)here.Ramp, (int)here.Land_Type(), (int)here.Passability,
+				here.Is_Clear_To_Build() ? 1 : 0, here.IsMapped ? 1 : 0, here.IsVisible ? 1 : 0, here.Is_Half_Cliff_Rock() ? 1 : 0, here.Is_Behind_Half_Cliff() ? 1 : 0,
+				techno != NULL ? techno->Class_Of()->Name() : "none");
 		}
 	}
 	if (_Shots.empty() || TacticalMap == NULL) {

@@ -46,6 +46,8 @@
 
 #include "event.h"
 
+#include "aircraft.h"
+
 #include "_map.h"
 #include "_rules.h"
 #include "anim.h"
@@ -53,6 +55,7 @@
 #include "building.h"
 #include "blight.h"
 #include "cell.h"
+#include "cliffjump.h"
 #include "cheats.h"
 #include "conquer.h"
 #include "coord.h"
@@ -74,9 +77,11 @@
 #include "savemgr.h"
 #include "scenario.h"
 #include "session.h"
+#include "startdelivery.h"
 #include "stats.h"
 #include "surface.h"
 #include "taunt.h"
+#include "teamfunds.h"
 #include "techno.h"
 #include "unit.h"
 #include "unittype.h"
@@ -199,6 +204,7 @@ namespace {
 
 			case EventClass::ARCHIVE:
 			case EventClass::REVERSE_MOVE:
+			case EventClass::CLIFF_JUMP:
 				return(event.Data.NavCom.Whom.As_Techno());
 
 			case EventClass::PRONE_HOLD:
@@ -747,6 +753,9 @@ void EventClass::Execute(void)
 			}
 		}
 	}
+	if (StartDelivery::Refuses_Event(Type)) {
+		return;
+	}
 	CommandStats::Count(house, *this);
 	HouseClass * hptr = NULL;
 	const char *str = NULL;
@@ -1082,7 +1091,11 @@ void EventClass::Execute(void)
 				*/
 				bool q = (Data.MegaMission.Mission == MISSION_QMOVE);
 
-				techno->Assign_Mission((MissionType)Data.MegaMission.Mission);
+				// A craft keeps the move it is flying, so a queued point must not start its mission over.
+				AircraftClass * const queued_craft = (q && techno->RTTI == RTTI_AIRCRAFT) ? static_cast<AircraftClass *>(techno) : NULL;
+				if (queued_craft == NULL) {
+					techno->Assign_Mission((MissionType)Data.MegaMission.Mission);
+				}
 
 				FootClass * foot = dynamic_cast<FootClass *>(techno); /// Note, not As_FootClass(), that uses Abstract to Foot, this is Techno to Foot
 				if (foot != NULL) {
@@ -1102,6 +1115,9 @@ void EventClass::Execute(void)
 				**	movement destination is immediately set to this new location.
 				*/
 				if (Data.MegaMission.Mission == MISSION_GUARD_AREA && techno->Is_Foot()) {
+					if (techno->RTTI == RTTI_AIRCRAFT) {
+						foot->Clear_Navigation_List();
+					}
 					techno->Assign_Target(NULL);
 					techno->Assign_Destination(Data.MegaMission.Target.As_Abstract());
 					techno->ArchiveTarget = Data.MegaMission.Target.As_Abstract();
@@ -1119,13 +1135,18 @@ void EventClass::Execute(void)
 					if (foot != NULL) {
 						foot->ArchiveTarget = NULL;
 					}
-					if (q && foot != NULL) {
+					if (queued_craft != NULL) {
+						queued_craft->Queue_Flight(Data.MegaMission.Destination.As_Abstract());
+					} else if (q && foot != NULL) {
 						foot->Queue_Navigation_List(Data.MegaMission.Destination.As_Abstract());
 					} else {
 						if (foot != NULL) {
 							foot->Clear_Navigation_List();
 						}
 						techno->Assign_Target(Data.MegaMission.Target.As_Abstract());
+						if (techno->RTTI == RTTI_BUILDING && Session.Type != GAME_NORMAL && techno->House->Is_Human_Player()) {
+							((BuildingClass *)techno)->IsTargetOrdered = techno->TarCom != NULL && Data.MegaMission.Mission == MISSION_ATTACK;
+						}
 						techno->Assign_Destination(Data.MegaMission.Destination.As_Abstract());
 					}
 				}
@@ -1524,6 +1545,20 @@ void EventClass::Execute(void)
 			break;
 		}
 
+		// The cliff jump (cliffjump.h): only the sender's own soldier, and only off the edge he stands at.
+		case CLIFF_JUMP: {
+			InfantryClass * infantry = dynamic_cast<InfantryClass *>(Data.NavCom.Whom.As_Techno());
+			CellClass * cell = Data.NavCom.Where.As_Cell();
+			if (infantry == NULL || cell == NULL || !infantry->IsActive || infantry->House == NULL) {
+				break;
+			}
+			if (infantry->House != house && !(Session.Type == GAME_NORMAL && infantry->House->Is_Player_Control())) {
+				break;
+			}
+			CliffJump::Jump(infantry, cell->CellID);
+			break;
+		}
+
 		// The Prone order (proneorder.h): holds the sender's soldier down or releases it.
 		case PRONE_HOLD: {
 			if (!RuleGate::Prone_Order()) {
@@ -1614,6 +1649,11 @@ void EventClass::Execute(void)
 		// One upgrade sold off its host, which is kept (upgradesell.h); refused orders never sell the host.
 		case UPGRADE_SELL:
 			UpgradeSell::Execute(house, Data.UpgradeSell.Whom.As_Techno(), Data.UpgradeSell.Upgrade);
+			break;
+
+		// A gift of credits to an ally (teamfunds.h).
+		case DONATE:
+			TeamFunds::Gift_Event(house, Data.Gift.To, Data.Gift.Credits);
 			break;
 
 		/*

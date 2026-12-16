@@ -237,15 +237,27 @@ namespace AIProfile {
 		static char const * const nod[DEFAULT_COMMANDERS_PER_SIDE] = {
 			"Brother Malachi",
 			"Sister Vesper",
-			"Confessor Drakov",
+			"Brother Drakov",
 			"Cdr. Gideon",
 			"Sub-Cdr. Kael",
-			"Legate Moros"
+			"Gen. Moros"
 		};
 		if (index < 0 || index >= DEFAULT_COMMANDERS_PER_SIDE) {
 			return("");
 		}
 		return(side == SIDE_NOD_IDX ? nod[index] : gdi[index]);
+	}
+
+	/// Gives the current name for one a dossier saved before two Nod commanders were retitled; other names pass unchanged.
+	inline std::string Retitled_Commander_Name(std::string const & saved)
+	{
+		if (saved == "Confessor Drakov") {
+			return("Brother Drakov");
+		}
+		if (saved == "Legate Moros") {
+			return("Gen. Moros");
+		}
+		return(saved);
 	}
 
 	inline std::string Trim_Text(std::string const & text)

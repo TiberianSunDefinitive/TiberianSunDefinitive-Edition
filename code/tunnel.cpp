@@ -15,6 +15,7 @@
 #include "_rules.h"
 #include "_tactica.h"
 #include "anim.h"
+#include "burrowspeed.h"
 #include "cell.h"
 #include "combat.h"
 #include "coord.h"
@@ -374,8 +375,9 @@ void TunnelLocomotionClass::Process_Descending(void)
 void TunnelLocomotionClass::Process_Tunneling(void)
 {
 	Coord coord = LinkedTo->PositionCoord;
+	int const step = BurrowSpeed::Step(LinkedTo->TClass->BurrowTravelSpeed, LinkedTo->TClass->BurrowSpeedModifier, LinkedTo->TClass->MaxSpeed);
 
-	if (Point2D(DestinationCoord).Distance_To(coord) < 20) {
+	if (Point2D(DestinationCoord).Distance_To(coord) < step + 1) {
 
 		coord = DestinationCoord;
 		coord.Z = -CELL_LEPTON;
@@ -406,7 +408,7 @@ void TunnelLocomotionClass::Process_Tunneling(void)
 		}
 
 	} else {
-		coord = Move_Coord(coord, DirType().Direction(coord, DestinationCoord), 19);
+		coord = Move_Coord(coord, DirType().Direction(coord, DestinationCoord), step);
 	}
 
 	LinkedTo->PositionCoord = coord;

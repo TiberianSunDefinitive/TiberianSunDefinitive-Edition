@@ -38,10 +38,10 @@ enum Env {
 	ENV_COUNT
 };
 
-// The Weather option on the Video page.
+// How much of the atmosphere is drawn: always Varied in the game; a bench run may force another (ShotWx).
 enum Mode {
 	MODE_OFF = 0,
-	MODE_LIGHT,		// Default: the thin dusting, and rare mild events.
+	MODE_LIGHT,		// The thin dusting, and rare mild events.
 	MODE_VARIED,	// The whole range of the environment.
 	MODE_HEAVY,		// Frequent, stronger events and a denser dusting.
 	MODE_COUNT

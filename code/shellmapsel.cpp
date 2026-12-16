@@ -35,6 +35,7 @@
 #include "houstype.h"
 #include "ini.h"
 #include "mixfile.h"
+#include "opsmapdress.h"
 #include "_keyboar.h"
 #include "conquer.h"
 #include "keyboard.h"
@@ -184,9 +185,6 @@ struct SideThemeType
 	unsigned Accent;
 	char const * Side;
 	char const * Title;
-	char const * Source;
-	char const * ListCode;
-	char const * List;
 	char const * LogCode;
 	char const * Log;
 	char const * Plotting;
@@ -197,15 +195,13 @@ struct SideThemeType
 
 // Dressed like the briefing that follows: GDI's EVA operations map, Nod's CABAL directive.
 // The third is Nod's map once CABAL has turned on the Brotherhood (Firestorm, from Nod mission 5).
+// The code line under the title and the list's head are gone (menu stage 2, readings 67 and 71).
 SideThemeType const _Themes[3] = {
-	{SHELL_AMBER, "GDI", "OPERATIONS MAP", "GDI COMMAND " SHELL_DOT " EVA STRATEGIC UPLINK",
-		"OPS", "AVAILABLE OPERATIONS", "LOG", "CAMPAIGN RECORD",
+	{SHELL_AMBER, "GDI", "OPERATIONS MAP", "LOG", "CAMPAIGN RECORD",
 		"PLOTTING COURSE" SHELL_ELLIPSIS, "SELECT THE NEXT OPERATION", "PROCEED", "EVA"},
-	{SHELL_RED, "NOD", "DIRECTIVE MAP", "BROTHERHOOD OF NOD " SHELL_DOT " CABAL RELAY",
-		"TGT", "CHOOSE YOUR TARGET", "REC", "THE PATH SO FAR",
+	{SHELL_RED, "NOD", "DIRECTIVE MAP", "REC", "THE PATH SO FAR",
 		"CABAL IS CALCULATING" SHELL_ELLIPSIS, "CHOOSE THE PATH OF NOD", "EXECUTE", "CABAL"},
-	{SHELL_RED, "NOD", "DIRECTIVE MAP", "BROTHERHOOD OF NOD " SHELL_DOT " FIELD RELAY",
-		"TGT", "CHOOSE YOUR TARGET", "REC", "THE PATH SO FAR",
+	{SHELL_RED, "NOD", "DIRECTIVE MAP", "REC", "THE PATH SO FAR",
 		"PLOTTING COURSE" SHELL_ELLIPSIS, "CHOOSE THE PATH OF NOD", "EXECUTE", "BROTHERHOOD"},
 };
 
@@ -1045,6 +1041,8 @@ class EarthViewClass : public ShellScreenClass
 		// The raster codes of the territory regions to draw as chosen and hovered, and where the
 		// territory sweep spreads from.
 		virtual void Earth_Focus(int & chosen, int & hovered, double & origin_lat, double & origin_lon) const = 0;
+		// The hatching of a region on offer: green, flat or on the holotable (palette given).
+		virtual unsigned Earth_Target_Ink(bool holo, HoloPaletteType const & pal) const {return(holo ? pal.Green : SHELL_GREEN);}
 
 		void Load_Earth_Maps(void);
 		bool Project(CameraType const & camera, double lat, double lon, float & x, float & y) const;
@@ -1114,9 +1112,10 @@ class MapSelectScreenClass : public EarthViewClass
 	private:
 		DWORD TickNow = 0;			// the time the last Tick was given
 		DWORD LandedAt = 0;			// test only: when Poll first found the flight landed
-		// The colour of the regions on offer: SHELL_GREEN flat; on the holotable the palette's green in both schemes,
-		// as the Earth's hatching (decision 26 of queue/w2/holoshell-2500-r3.md keeps the orange off territory).
+		// The colour of the regions on offer: GDI's green (SHELL_GREEN flat, the palette's on the holotable, decision 26 of
+		// queue/w2/holoshell-2500-r3.md keeps the orange off territory), Nod's purple (menu stage 2, reading 66).
 		unsigned Target_Ink(ShellCanvasClass const & canvas) const;
+		virtual unsigned Earth_Target_Ink(bool holo, HoloPaletteType const & pal) const override;
 		enum {
 			HIT_CHOICE = 1,
 			HIT_MARKER,
@@ -1162,7 +1161,6 @@ class MapSelectScreenClass : public EarthViewClass
 		DWORD PlotTime;
 		CameraType From;
 		CameraType To;
-		double Bump;
 		bool Landed;
 		int Revealed;
 		DWORD LastFrame;
@@ -1202,7 +1200,6 @@ MapSelectScreenClass::MapSelectScreenClass(ScenarioClass * scenario, MapChoice &
 	PlotTime(0),
 	From(),
 	To(),
-	Bump(0.0),
 	Landed(false),
 	Revealed(0),
 	LastFrame(0),
@@ -1538,8 +1535,17 @@ void MapSelectScreenClass::Start_Flight(bool sound)
 	Focus = -1;
 
 	std::vector<PlaceType const *> targets;
-	for (ChoiceType const & choice : Choices) targets.push_back(&choice.Where);
-	if (!Trail.empty()) targets.push_back(&Trail.back());
+	double nearest = -1.0;
+	for (ChoiceType const & choice : Choices) {
+		targets.push_back(&choice.Where);
+		if (!Trail.empty()) {
+			double const d = Arc_Degrees(Trail.back().Lat, Trail.back().Lon, choice.Where.Lat, choice.Where.Lon);
+			if (nearest < 0.0 || d < nearest) nearest = d;
+		}
+	}
+	// The mission just won is framed with the choices, unless this stage frames its choices alone (GDI18, reading 63).
+	char const * const stage = PathLabels.empty() ? nullptr : PathLabels.back().c_str();
+	if (!Trail.empty() && OpsMapDress::Frame_Keeps_Last(stage, nearest)) targets.push_back(&Trail.back());
 	To = Frame(targets);
 
 	if (!Trail.empty()) {
@@ -1552,10 +1558,9 @@ void MapSelectScreenClass::Start_Flight(bool sound)
 	}
 	Clamp_Camera(From);
 
-	// A long flight climbs away from the ground on the way, like a camera pulling back.
+	// One calm turn, longer for a longer way, without pulling back on the way (menu stage 2, reading 56).
 	double distance = Arc_Degrees(From.Lat, From.Lon, To.Lat, To.Lon);
-	Bump = std::clamp(distance / 55.0, 0.0, 1.3);
-	FlightTime = (DWORD)(1300.0 + 1500.0 * std::min(distance / 100.0, 1.0));
+	FlightTime = (DWORD)std::lround(1000.0 * OpsMapDress::Flight_Seconds(distance, From.Zoom, To.Zoom));
 	PlotTime = 520 + 200 * (DWORD)Choices.size();
 	if (sound) Play_Sound("Overlay");
 }
@@ -1611,10 +1616,10 @@ CameraType MapSelectScreenClass::Camera_At(DWORD elapsed) const
 	if (elapsed <= HoldTime) return(From);
 	if (elapsed >= HoldTime + FlightTime) return(To);
 
-	double e = Ease((elapsed - HoldTime) / (double)FlightTime);
+	double e = OpsMapDress::Sine((elapsed - HoldTime) / (double)FlightTime);
 	CameraType camera;
 	Slerp(From.Lat, From.Lon, To.Lat, To.Lon, e, camera.Lat, camera.Lon);
-	double zoom = log(From.Zoom) + (log(To.Zoom) - log(From.Zoom)) * e - Bump * sin(PI * e);
+	double zoom = log(From.Zoom) + (log(To.Zoom) - log(From.Zoom)) * e;
 	camera.Zoom = exp(zoom);
 	Clamp_Camera(camera);
 	return(camera);
@@ -1789,7 +1794,15 @@ int MapSelectScreenClass::Poll(void)
 
 unsigned MapSelectScreenClass::Target_Ink(ShellCanvasClass const & canvas) const
 {
-	return(Holo_Drawing(canvas) ? Holo_Palette(Holo_Page_Nod()).Green : SHELL_GREEN);
+	bool const holo = Holo_Drawing(canvas);
+	return(Earth_Target_Ink(holo, Holo_Palette(holo && Holo_Page_Nod())));
+}
+
+
+unsigned MapSelectScreenClass::Earth_Target_Ink(bool holo, HoloPaletteType const & pal) const
+{
+	if (!GDI) return(OpsMapDress::NOD_TARGET_INK);
+	return(holo ? pal.Green : SHELL_GREEN);
 }
 
 
@@ -2447,8 +2460,8 @@ void EarthViewClass::Draw_Earth(ShellCanvasClass & canvas, CameraType const & ca
 		memcpy(job.Ocean, ocean, sizeof(ocean));
 		memcpy(job.Land, land, sizeof(land));
 		memcpy(job.Ink, ink, sizeof(ink));
-		// Amber for GDI, red for Nod, green hatching for a region on offer: the flat palette's, or on the holotable
-		// the holotable palette's (GDI amber and the green in both schemes, decisions 19 and 26).
+		// Amber for GDI, red for Nod, the screen's hatching for a region on offer (Earth_Target_Ink): the flat palette's,
+		// or on the holotable the holotable palette's (GDI amber, decision 19).
 		auto put = [](int * out, unsigned rgb) {out[0] = (rgb >> 16) & 0xFF; out[1] = (rgb >> 8) & 0xFF; out[2] = rgb & 0xFF;};
 		job.Clear = clear;
 		if (clear) {
@@ -2456,11 +2469,11 @@ void EarthViewClass::Draw_Earth(ShellCanvasClass & canvas, CameraType const & ca
 			put(job.Ocean, 0x000000);
 			put(job.Gdi, pal.Gdi);
 			put(job.Nod, pal.Red);
-			put(job.Target, pal.Green);
+			put(job.Target, Earth_Target_Ink(true, pal));
 		} else {
 			put(job.Gdi, SHELL_AMBER);
 			put(job.Nod, SHELL_RED);
-			put(job.Target, SHELL_GREEN);
+			put(job.Target, Earth_Target_Ink(false, Holo_Palette(false)));
 		}
 
 		job.Was = Territory.Any && radius < 1e8 ? &Territory.Old : nullptr;
@@ -2933,8 +2946,7 @@ void MapSelectScreenClass::Draw_Brief(ShellCanvasClass & canvas, DWORD now)
 	float tagw = canvas.Measure(voice, SHELL_FONT_MONO, 22.0f, 0.16f) + 40.0f;
 	canvas.Fill(x + 34.0f, y + 22.0f, tagw, 44.0f, Dress.Accent);
 	canvas.Text(x + 54.0f, y + 32.0f, voice, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
-	std::string head = std::string(Dress.Side) + " " + choice.Code + "  " SHELL_DOT "  " + Shell_Upper(choice.Where.Name.c_str());
-	Fit_Line(canvas, x + 34.0f + tagw + 24.0f, y + 32.0f, w - tagw - 100.0f, head.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.14f);
+	// No caption beside the voice: it repeated the focused row's code and name (menu stage 2, reading 67).
 
 	// Typed at about forty characters a second, whole UTF-8 characters at a time.
 	size_t shown = (size_t)((now - FocusSince) / 25);
@@ -2970,12 +2982,13 @@ void MapSelectScreenClass::Draw_List(ShellCanvasClass & canvas, DWORD elapsed)
 	float top = SHELL_BODY_Y;
 	float bottom = MAP_BOTTOM;
 
-	// The operations on offer.
+	// The operations on offer. No head over them and no mission line in a row: the head repeated the screen's title and
+	// the line the briefing (menu stage 2, readings 58 and 67). The rows keep their place under the head's strip.
 	int count = (int)Choices.size();
-	float rowh = std::min(270.0f, (bottom - top - 520.0f) / std::max(count, 1));
+	float rowh = std::min(OpsMapDress::LIST_ROW_MAX, (bottom - top - 520.0f) / std::max(count, 1));
 	float listh = 70.0f + rowh * count + 24.0f;
 	Panel(canvas, LIST_X, top, LIST_W, listh);
-	float y = Panel_Head(canvas, LIST_X, top, LIST_W, Dress.ListCode, Dress.List, accent) + 12.0f;
+	float y = top + 70.0f + 12.0f;
 	DWORD plot = HoldTime + FlightTime;
 	for (int index = 0; index < count; index++) {
 		ChoiceType const & choice = Choices[index];
@@ -3005,24 +3018,6 @@ void MapSelectScreenClass::Draw_List(ShellCanvasClass & canvas, DWORD elapsed)
 		if (!shown) where = Dress.Plotting;
 		Fit_Line(canvas, tx + tw, y + 18.0f, tw - 300.0f, where.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 		Marquee(canvas, tx, y + 58.0f, tw, Shell_Upper(choice.Where.Name.c_str()).c_str(), SHELL_FONT_DISPLAY, 34.0f, chosen ? SHELL_WHITE : SHELL_SOFT, 0.06f);
-
-		float liney = y + 112.0f;
-		int fit = std::max(0, (int)((y + rh - 16.0f - liney) / 36.0f));
-		std::vector<std::string> lines = Shell_Wrap(canvas, choice.Where.Line.c_str(), SHELL_FONT_BODY, 25.0f, tw);
-		for (int line = 0; line < (int)lines.size() && line < fit; line++) {
-			std::string text = lines[line];
-			if (line + 1 == fit && (int)lines.size() > fit && Holo_Drawing(canvas)) {
-				// On the holotable nothing is cut (decision 31): the last line holds the rest and scrolls.
-				for (int rest = line + 1; rest < (int)lines.size(); rest++) text += " " + lines[rest];
-				Fit_Line(canvas, tx, liney + line * 36.0f, tw, text.c_str(), SHELL_FONT_BODY, 25.0f, chosen ? SHELL_SOFT : SHELL_MUTED);
-				break;
-			}
-			if (line + 1 == fit && (int)lines.size() > fit) {
-				text = Fit(canvas, (text + SHELL_ELLIPSIS " ").c_str(), SHELL_FONT_BODY, 25.0f, tw - 40.0f) ;
-				if (text.find(SHELL_ELLIPSIS) == std::string::npos) text += SHELL_ELLIPSIS;
-			}
-			canvas.Text(tx, liney + line * 36.0f, text.c_str(), SHELL_FONT_BODY, 25.0f, chosen ? SHELL_SOFT : SHELL_MUTED);
-		}
 		y += rowh;
 	}
 
@@ -3078,9 +3073,8 @@ void MapSelectScreenClass::Render(ShellCanvasClass & canvas)
 		{"CHOICES", next, SHELL_WHITE, SHELL_BLACK},
 		{"POSITION", Format_Position(camera.Lat, camera.Lon), Landed ? SHELL_GREEN : accent, SHELL_BLACK, Landed ? SHELL_ICON_ONLINE : SHELL_ICON_BUSY},
 	};
-	char code[96];
-	snprintf(code, sizeof(code), "%s " SHELL_DOT " OPERATION %02d " SHELL_DOT " %s", Dress.Side, std::max(Scen != nullptr ? Scen->Scenario + 1 : 1, 1), Dress.Source);
-	Header(canvas, Dress.Title, code, tiles);
+	// The campaign side's emblem with the title beside it; no code line under it.
+	Header_Emblem(canvas, Dress.Title, !GDI, nullptr, tiles);
 
 	Draw_List(canvas, elapsed);
 
@@ -3373,7 +3367,7 @@ std::string Shell_Campaign_Predecessor(bool nod, char const * scenario_name)
 }
 
 
-// The World Domination Tour map. One Earth shows both continents: the territory fill, outlines,
+// The World Domination Tour map. One Earth shows every theatre: the territory fill, outlines,
 // reticles, list and typography are the campaign mission selection's, and the contested
 // territories take the place of its missions on offer.
 namespace {
@@ -3434,7 +3428,7 @@ int Load_Wdt_Geo(WdtGeoType * geo)
 		int index = 0;
 		int used = 0;
 		if (sscanf(line.c_str(), "%31s %31s %d%n", word, continent, &index, &used) != 3) continue;
-		int part = _stricmp(continent, "NorthAmerica") == 0 ? 0 : (_stricmp(continent, "Europe") == 0 ? 1 : (_stricmp(continent, "Asia") == 0 ? 2 : -1));
+		int part = WDT_Token_Part(continent);
 		if (part < 0 || index < 0 || index >= WDT_TOUR_SLICE) continue;
 		WdtGeoType & region = geo[part * WDT_TOUR_SLICE + index];
 		char const * cursor = line.c_str() + used;
@@ -3489,6 +3483,11 @@ class WdtScreenClass : public EarthViewClass
 		bool Is_Holo(void) const {return(Holo);}
 		// Test only (HoloShot): a still of each holotable state of the tour.
 		void Holo_Shoot(char const * folder);
+		// Test only (HoloShot w3300): the dome's pick at each placed reticle of a theatre, as the mouse would find it.
+		void Holo_Probe_Hits(int part);
+		// Test only (HoloShot w3300b): the first contested territory of the last theatre deployed as DEPLOY does;
+		// returns what Run would (1 when the battlefield was built).
+		int Shot_Deploy(void);
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
@@ -3522,7 +3521,7 @@ class WdtScreenClass : public EarthViewClass
 		// The holotable (brief items 13-16): the tour drawn on the GPU dome when it can be.
 		bool Holo;
 		double HoloZoom;					// 1.0 - 2.4 (template.html:268, 734)
-		int HoloTheatre;					// the theatre card in use, 0 NA, 1 EU, 2 AS
+		int HoloTheatre;					// the theatre card in use, a part of WDT_THEATRES
 		int HoloHover;						// the territory under the cursor on the globe, -1 none
 		int InfoRegion;						// a held territory clicked on the globe: INFO shows it, -1 none
 		bool GlobeDrag;
@@ -3567,12 +3566,19 @@ class WdtScreenClass : public EarthViewClass
 		CameraType Frame_All(void) const;
 		CameraType Frame_Selection(void) const;
 		void Region_Centre(int region, double & lat, double & lon) const;
+		bool Theatre_Centre(int part, double & lat, double & lon) const;
+		int View_Theatre(void) const;
+		bool Preview_Wanted(int region) const;
 		void Fly_To(CameraType const & target);
 		void Go_Overview(void);
 		unsigned Accent(void) const {return(Tour.Side == 3 ? SHELL_RED : (Tour.Side == 2 ? SHELL_AMBER : SHELL_WHITE));}
 		char const * Continent(int region) const;
 		std::string Code(int region) const;
+		std::string Opponent_Line(int region) const;
+		std::string Challenge_Line(int region) const;
+		int Challenges_Met(int part) const;
 		void Build_Territory(void);
+		int Front_Code(int region) const;
 		void Draw_Borders(ShellCanvasClass & canvas, bool chosen_only);
 		void Equal_Ring(std::vector<float> const & ring, float const * box, int region, std::vector<double> & yk);
 		void Draw_Map_Base(ShellCanvasClass & canvas);
@@ -3599,7 +3605,7 @@ class WdtScreenClass : public EarthViewClass
 		WdtGeoType Geo[WDT_TOUR_SLOTS];
 		bool HaveMap;
 		CameraType View;
-		CameraType Home;					// The framing of both continents.
+		CameraType Home;					// The framing of the whole tour.
 		CameraType FlyFrom;
 		CameraType FlyTo;
 		DWORD FlyStart;
@@ -3684,10 +3690,12 @@ class WdtScreenClass : public EarthViewClass
 		void Probe_Voices(void);
 		// Test only (-SHELLSHOT=): makes the battlefield preview of the contested territory at a place in the list, as hovering it would.
 		bool Make_Front_Preview(int index);
-		// Test only (-SHELLSHOT=): the place in the contested list of the first territory of a theatre, or -1.
+		// The place in the contested list of the first territory of a theatre, or -1.
 		int Front_Index_In(int part) const;
 		// Test only (-SHELLSHOT=): points the mouse at each reticle of a theatre in the view last drawn and logs the territory it hits.
 		void Probe_Hits(int part);
+		// Test only (-SHELLSHOT=): the middle of a theatre on the map, false when none of it is on the map.
+		bool Theatre_Middle(int part, double & lat, double & lon) const {return(Theatre_Centre(part, lat, lon));}
 		// Test only (-SHELLSHOT=): draws the view as it stands the given number of times at a display size,
 		// between two log lines whose timestamps give the time taken.
 		void Time_Frames(char const * name, int width, int height, int frames, bool full_borders);
@@ -3786,8 +3794,8 @@ WdtScreenClass::WdtScreenClass(bool holo) :
 	for (int region = 0; region < WDT_REGIONS; region++) {
 		PreviewReady[region] = PreviewPaths[region][0] != '\0' && GetFileAttributesA(PreviewPaths[region]) != INVALID_FILE_ATTRIBUTES;
 	}
-	// The tour's world in Equal Earth on 11E, the middle of the tour (124.7W to 145.8E): the edge meridian runs
-	// through the Bering Strait and crosses no territory.
+	// The tour's world in Equal Earth on 11E: the edge meridian runs through the Bering Strait; the few rings across
+	// it (the Aleutians, St. Lawrence Island) Equal_Ring draws on both edges.
 	EqualMode = 1;
 	EqualMeridian = 11.0;
 	HaveMap = Load_Wdt_Geo(Geo) > 0;
@@ -3821,8 +3829,7 @@ WdtScreenClass::~WdtScreenClass(void)
 
 char const * WdtScreenClass::Continent(int region) const
 {
-	char const * const names[WDT_TOUR_CONTINENTS] = {"NORTH AMERICA", "EUROPE", "EAST ASIA"};
-	return(names[std::clamp(region / WDT_TOUR_SLICE, 0, WDT_TOUR_CONTINENTS - 1)]);
+	return(WDT_Slot_Theatre(region).Upper);
 }
 
 
@@ -3843,21 +3850,10 @@ void WdtScreenClass::Queue_Launch_Voices(void)
 	int const side = Tour.Side == 3 ? 3 : 2;
 	std::string prefix = side == 3 ? "NOD" : "GDI";
 
-	// The thresholds count one continent of 30 territories; the unified tour holds every theatre's.
 	int const owned = Counts[side == 3 ? 2 : 1];
-	int const win = WDT_TOUR_CONTINENTS * ini.Get_Int(section, "WinningThreshold", 17);
-	int const lose = WDT_TOUR_CONTINENTS * ini.Get_Int(section, "LosingThreshold", 9);
-	int const mega_win = WDT_TOUR_CONTINENTS * ini.Get_Int(section, "MegaWinningThreshold", 22);
-	int const mega_lose = WDT_TOUR_CONTINENTS * ini.Get_Int(section, "MegaLosingThreshold", 4);
-	std::string status = "StatusDraw";
 	bool mega = false;
-	if (owned <= lose) {
-		status = "StatusLose";
-		mega = owned <= mega_lose;
-	} else if (owned >= win) {
-		status = "StatusWin";
-		mega = owned >= mega_win;
-	}
+	std::string const status = WDT_Launch_Status(owned, ini.Get_Int(section, "WinningThreshold", 17), ini.Get_Int(section, "LosingThreshold", 9),
+		ini.Get_Int(section, "MegaWinningThreshold", 22), ini.Get_Int(section, "MegaLosingThreshold", 4), mega);
 
 	// A presentation pick, not the simulation's random numbers.
 	auto pick = [&](std::string const & entry) -> bool {
@@ -4038,16 +4034,55 @@ void WdtScreenClass::Reload(void)
 
 std::string WdtScreenClass::Code(int region) const
 {
-	char text[16];
-	char const * const codes[WDT_TOUR_CONTINENTS] = {"NA", "EU", "AS"};
-	snprintf(text, sizeof(text), "%s %02d", codes[std::clamp(region / WDT_TOUR_SLICE, 0, WDT_TOUR_CONTINENTS - 1)], region % WDT_TOUR_SLICE);
-	return(text);
+	return(WDT_Slot_Tag(region));
 }
 
 
-// Frames every territory of every theatre inside the map band left of the list, so the North
-// Atlantic sits in the middle. Three theatres span about 270 degrees of longitude, more than
-// ZOOM_MIN shows there, so this framing alone may zoom out further (WDT_Frame_Bounds).
+// The enemy commanders and style a battle there meets on the tour's side: "OPPOSED BY BROTHER MALACHI . RUSHER".
+std::string WdtScreenClass::Opponent_Line(int region) const
+{
+	if (region < 0 || region >= WDT_TOUR_SLOTS) {
+		return(std::string());
+	}
+	WDTTourTerritoryType const & info = Tour.Territory[region];
+	char const * names = Tour.Side == 3 ? info.Opponents[1] : (Tour.Side == 2 ? info.Opponents[0] : "");
+	std::string line = names[0] != '\0' ? std::string("OPPOSED BY ") + names : std::string();
+	if (info.Style[0] != '\0') {
+		line += line.empty() ? std::string("ENEMY STYLE ") : std::string(" " SHELL_DOT " ");
+		line += info.Style;
+	}
+	return(Shell_Upper(line.c_str()));
+}
+
+
+// The battle's challenge (wdtchallenge.h): "CHALLENGE . LOSE NO STRUCTURE", ". MET" once met this cycle.
+std::string WdtScreenClass::Challenge_Line(int region) const
+{
+	if (region < 0 || region >= WDT_TOUR_SLOTS || Tour.Territory[region].Challenge[0] == '\0') {
+		return(std::string());
+	}
+	WDTTourTerritoryType const & info = Tour.Territory[region];
+	return(std::string("CHALLENGE " SHELL_DOT " ") + info.Challenge + (info.ChallengeMet ? " " SHELL_DOT " MET" : ""));
+}
+
+
+// Challenges met this cycle in one theatre, or in the whole tour (part -1).
+int WdtScreenClass::Challenges_Met(int part) const
+{
+	if (part < 0) {
+		return(Tour.ChallengesMet);
+	}
+	int met = 0;
+	for (int i = 0; i < WDT_TOUR_SLICE && part * WDT_TOUR_SLICE + i < WDT_TOUR_SLOTS; i++) {
+		met += Tour.Territory[part * WDT_TOUR_SLICE + i].ChallengeMet ? 1 : 0;
+	}
+	return(met);
+}
+
+
+// Frames every territory of every theatre inside the map band left of the list. In the plate carree
+// (test only) the tour spans the whole world, more than ZOOM_MIN shows, so this framing alone may
+// zoom out further (WDT_Frame_Bounds).
 CameraType WdtScreenClass::Frame_All(void) const
 {
 	if (EqualMode != 0) {
@@ -4097,40 +4132,69 @@ void WdtScreenClass::Region_Centre(int region, double & lat, double & lon) const
 		lon = Geo[region].Lon;
 		return;
 	}
-	double latmin = 90.0, latmax = -90.0, lonmin = 180.0, lonmax = -180.0;
+	// A territory cut at the antimeridian has rings at both edges: its longitudes are taken near its first point.
+	double latmin = 90.0, latmax = -90.0, lonmin = 1e9, lonmax = -1e9;
+	double const ref = Geo[region].Rings.empty() || Geo[region].Rings[0].size() < 2 ? 0.0 : Geo[region].Rings[0][1];
 	for (std::vector<float> const & ring : Geo[region].Rings) {
 		for (size_t i = 0; i + 1 < ring.size(); i += 2) {
+			double const east = WDT_Unwrap_Longitude(ring[i + 1], ref);
 			latmin = std::min(latmin, (double)ring[i]);
 			latmax = std::max(latmax, (double)ring[i]);
-			lonmin = std::min(lonmin, (double)ring[i + 1]);
-			lonmax = std::max(lonmax, (double)ring[i + 1]);
+			lonmin = std::min(lonmin, east);
+			lonmax = std::max(lonmax, east);
 		}
 	}
 	lat = latmax < latmin ? Home.Lat : (latmin + latmax) / 2.0;
-	lon = latmax < latmin ? Home.Lon : (lonmin + lonmax) / 2.0;
+	lon = latmax < latmin ? Home.Lon : WDT_Wrap_Longitude((lonmin + lonmax) / 2.0);
 }
 
 
-// A gentle zoom centred between the selected territory and the middle of its continent. The zoom
-// is eased back until a contested territory of the other continent is still on the map.
+// The middle of a theatre's territories (WDT_Mean_Longitude, so one across the antimeridian is met in its own
+// middle); false when none of them is on the map.
+bool WdtScreenClass::Theatre_Centre(int part, double & lat, double & lon) const
+{
+	double lats[WDT_TOUR_SLICE];
+	double lons[WDT_TOUR_SLICE];
+	int n = 0;
+	for (int region = part * WDT_TOUR_SLICE; region < (part + 1) * WDT_TOUR_SLICE && region < WDT_REGIONS; region++) {
+		if (!Geo[region].Placed && Geo[region].Rings.empty()) continue;
+		Region_Centre(region, lats[n], lons[n]);
+		n++;
+	}
+	if (n == 0) return(false);
+	double sum = 0.0;
+	for (int i = 0; i < n; i++) sum += lats[i];
+	lat = sum / n;
+	lon = WDT_Mean_Longitude(lons, n);
+	return(true);
+}
+
+
+// A gentle zoom centred between the selected territory and the middle of its theatre. The zoom
+// is eased back until a contested territory of another theatre is still on the map.
 CameraType WdtScreenClass::Frame_Selection(void) const
 {
 	if (Selected < 0) return(Home);
 	int region = Front[Selected];
 	int first = region / WDT_TOUR_SLICE * WDT_TOUR_SLICE;
-	double latmin = 90.0, latmax = -90.0, lonmin = 180.0, lonmax = -180.0;
+	double lat, lon;
+	Region_Centre(region, lat, lon);
+	// The theatre's longitudes are taken within half a turn of its middle, so one across the antimeridian keeps one box.
+	double clat = 0.0;
+	double ref = lon;
+	Theatre_Centre(first / WDT_TOUR_SLICE, clat, ref);
+	double latmin = 90.0, latmax = -90.0, lonmin = 1e9, lonmax = -1e9;
 	for (int other = first; other < first + WDT_TOUR_SLICE && other < WDT_REGIONS; other++) {
 		for (std::vector<float> const & ring : Geo[other].Rings) {
 			for (size_t i = 0; i + 1 < ring.size(); i += 2) {
+				double const east = WDT_Unwrap_Longitude(ring[i + 1], ref);
 				latmin = std::min(latmin, (double)ring[i]);
 				latmax = std::max(latmax, (double)ring[i]);
-				lonmin = std::min(lonmin, (double)ring[i + 1]);
-				lonmax = std::max(lonmax, (double)ring[i + 1]);
+				lonmin = std::min(lonmin, east);
+				lonmax = std::max(lonmax, east);
 			}
 		}
 	}
-	double lat, lon;
-	Region_Centre(region, lat, lon);
 	CameraType camera = Home;
 	if (latmax >= latmin) {
 		camera.Lat = (lat + (latmin + latmax) / 2.0) / 2.0;
@@ -4195,7 +4259,8 @@ void WdtScreenClass::Go_Overview(void)
 }
 
 
-// Lays the whole tour onto one raster: GDI ground 1, Nod ground 2, and each contested territory its own code from 3.
+// Lays the whole tour onto one raster: GDI ground 1, Nod ground 2, and each contested territory its own code, 3 plus
+// its place in Front (Front_Code), which an 8-bit cell holds for any slot of the tour.
 void WdtScreenClass::Build_Territory(void)
 {
 	GeoStageType stage;
@@ -4208,8 +4273,8 @@ void WdtScreenClass::Build_Territory(void)
 			stage.Rings.push_back(std::move(ring));
 		}
 	}
-	// Three theatres span most of the northern hemisphere; a finer grid keeps the coasts as sharp as one continent's.
-	Size_Grid(Territory.New, &stage, 6000.0);
+	// The tour spans the whole world: 8000 cells across keep the three-theatre tour's 0.045-degree cell and its coasts.
+	Size_Grid(Territory.New, &stage, 8000.0);
 	if (Territory.New.Empty()) return;
 
 	std::vector<GeoRingType const *> gdi;
@@ -4223,15 +4288,27 @@ void WdtScreenClass::Build_Territory(void)
 	}
 	Rasterize(Territory.New, gdi, 1);
 	Rasterize(Territory.New, nod, 2);
-	for (int region : Front) Rasterize(Territory.New, own[region], (uint8_t)(3 + region));
+	for (int region : Front) {
+		int const code = Front_Code(region);
+		if (code >= 0) Rasterize(Territory.New, own[region], (uint8_t)code);
+	}
 	Territory.Any = true;
+}
+
+
+// The hold raster's code of a contested territory; -1 when it is not on the front or lies past what a cell holds.
+int WdtScreenClass::Front_Code(int region) const
+{
+	auto const at = std::find(Front.begin(), Front.end(), region);
+	int const code = 3 + (int)(at - Front.begin());
+	return(at != Front.end() && code < OLD_TARGET ? code : -1);
 }
 
 
 void WdtScreenClass::Earth_Focus(int & chosen, int & hovered, double & origin_lat, double & origin_lon) const
 {
-	chosen = Selected >= 0 ? 3 + Front[Selected] : -1;
-	hovered = HoverRegion >= 0 && Tour.Territory[HoverRegion].Owner == 0 ? 3 + HoverRegion : -1;
+	chosen = Selected >= 0 && Selected < (int)Front.size() ? Front_Code(Front[Selected]) : -1;
+	hovered = HoverRegion >= 0 && HoverRegion < WDT_REGIONS && Tour.Territory[HoverRegion].Owner == 0 ? Front_Code(HoverRegion) : -1;
 	origin_lat = 0.0;
 	origin_lon = 0.0;
 }
@@ -4316,7 +4393,23 @@ int WdtScreenClass::Deploy(void)
 }
 
 
-// The territory being looked at comes first, then the contested ones, then the rest of the tour.
+// The theatre the screen looks at: the theatre card in use, or on the flat map the selection's; -1 for the whole tour.
+int WdtScreenClass::View_Theatre(void) const
+{
+	if (Holo) return(HoloTheatre);
+	return(Selected >= 0 && Selected < (int)Front.size() ? Front[Selected] / WDT_TOUR_SLICE : -1);
+}
+
+
+// The background pass makes the contested territories' battlefields and those of the theatre in view; a held
+// territory elsewhere is made when it is looked at.
+bool WdtScreenClass::Preview_Wanted(int region) const
+{
+	return(Tour.Territory[region].Owner == 0 || region / WDT_TOUR_SLICE == View_Theatre());
+}
+
+
+// The territory being looked at comes first, then the contested ones, then the rest of the theatre in view.
 int WdtScreenClass::Next_Preview(void) const
 {
 	auto missing = [this](int region) {return(region >= 0 && PreviewPaths[region][0] != '\0' && !PreviewReady[region]);};
@@ -4326,7 +4419,7 @@ int WdtScreenClass::Next_Preview(void) const
 		if (missing(region)) return(region);
 	}
 	for (int region = 0; region < WDT_REGIONS; region++) {
-		if (missing(region)) return(region);
+		if (missing(region) && Preview_Wanted(region)) return(region);
 	}
 	return(-1);
 }
@@ -4336,7 +4429,7 @@ int WdtScreenClass::Previews_Left(void) const
 {
 	int left = 0;
 	for (int region = 0; region < WDT_REGIONS; region++) {
-		if (PreviewPaths[region][0] != '\0' && !PreviewReady[region]) left++;
+		if (PreviewPaths[region][0] != '\0' && !PreviewReady[region] && Preview_Wanted(region)) left++;
 	}
 	return(left);
 }
@@ -4718,8 +4811,24 @@ int WdtScreenClass::Key(int code, int)
 		case VK_F1:
 		case VK_F2:
 		case VK_F3:
-			// The theatres on F1 F2 F3, so 1-9 keep picking front rows (brief 9 item 7, owner question 2).
-			if (Holo) Holo_Theatre(code - VK_F1);
+		case VK_F4:
+		case VK_F5:
+		case VK_F6:
+		case VK_F7:
+		case VK_F8:
+		case VK_F9:
+		case VK_F10:
+		case VK_F11:
+		case VK_F12:
+			// The theatres on the function keys in table order, so 1-9 keep picking front rows (brief 9 item 7, owner
+			// question 2).
+			if (Holo && code - VK_F1 < WDT_TOUR_CONTINENTS) Holo_Theatre(code - VK_F1);
+			return(-1);
+
+		case VK_PRIOR:
+		case VK_NEXT:
+			// The previous and the next theatre, round the table.
+			if (Holo) Holo_Theatre((HoloTheatre + (code == VK_NEXT ? 1 : WDT_TOUR_CONTINENTS - 1)) % WDT_TOUR_CONTINENTS);
 			return(-1);
 
 		case 'R':
@@ -5167,7 +5276,7 @@ void WdtScreenClass::Draw_Sides(ShellCanvasClass & canvas, float x, float y, flo
 	struct SideType {unsigned Ink; char const * Name; char const * Line; int Hit;};
 	SideType const sides[2] = {
 		{SHELL_AMBER, "GDI", "Hold the line for the Global Defense Initiative. The side stays for the whole tour.", HIT_GDI},
-		{SHELL_RED, "BROTHERHOOD OF NOD", "Spread the Brotherhood across both continents. The side stays for the whole tour.", HIT_NOD},
+		{SHELL_RED, "BROTHERHOOD OF NOD", "Spread the Brotherhood across every theatre. The side stays for the whole tour.", HIT_NOD},
 	};
 	for (SideType const & side : sides) {
 		float rx = x + 16.0f;
@@ -5231,6 +5340,16 @@ void WdtScreenClass::Draw_Inspector(ShellCanvasClass & canvas, float x, float y,
 			canvas.Text(tx, ry, Fit(canvas, Shell_Upper(info.Profile).c_str(), SHELL_FONT_MONO, 22.0f, tw, 0.14f).c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.14f);
 			ry += 40.0f;
 		}
+		std::string const opposed = Opponent_Line(region);
+		if (!opposed.empty()) {
+			canvas.Text(tx, ry, Fit(canvas, opposed.c_str(), SHELL_FONT_MONO, 20.0f, tw, 0.14f).c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			ry += 36.0f;
+		}
+		std::string const challenge = Challenge_Line(region);
+		if (!challenge.empty()) {
+			canvas.Text(tx, ry, Fit(canvas, challenge.c_str(), SHELL_FONT_MONO, 20.0f, tw, 0.14f).c_str(), SHELL_FONT_MONO, 20.0f, info.ChallengeMet ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			ry += 36.0f;
+		}
 		if (info.Summary[0] != '\0') {
 			std::vector<std::string> lines = Shell_Wrap(canvas, info.Summary, SHELL_FONT_BODY, 26.0f, tw);
 			for (int line = 0; line < (int)lines.size() && line < 3; line++) {
@@ -5257,9 +5376,13 @@ void WdtScreenClass::Draw_Inspector(ShellCanvasClass & canvas, float x, float y,
 		ry = Draw_Pills(canvas, tx, ry, tw, pills) + 24.0f;
 	}
 
-	// The battlefield takes the room left; the continent subtotals close up beneath it, or give way when it is short.
-	float totalsh = 150.0f;
+	// The battlefield takes the room left; the theatre subtotals close up beneath it, or give way when it is short.
+	float totalsh = 38.0f + 56.0f * (WDT_TOUR_CONTINENTS - 1);
 	float gap = 56.0f;
+	if (region < 0 && ry + totalsh - 10.0f >= y + h) {
+		totalsh = 24.0f + 36.0f * WDT_TOUR_CONTINENTS;
+		gap = 36.0f;
+	}
 	if (region >= 0) {
 		float room = y + h - 24.0f - ry;
 		float minimum = 240.0f;
@@ -5286,7 +5409,7 @@ void WdtScreenClass::Draw_Inspector(ShellCanvasClass & canvas, float x, float y,
 		for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
 			char line[128];
 			canvas.Text(tx, sy + part * gap, Continent(part * WDT_TOUR_SLICE), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-			snprintf(line, sizeof(line), "GDI %d   NOD %d   FRONT %d", PartCounts[part][1], PartCounts[part][2], PartCounts[part][0]);
+			snprintf(line, sizeof(line), "GDI %d   NOD %d   FRONT %d   CH %d", PartCounts[part][1], PartCounts[part][2], PartCounts[part][0], Challenges_Met(part));
 			canvas.Text(tx + tw, sy + part * gap, line, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.14f);
 		}
 	}
@@ -5420,9 +5543,10 @@ void WdtScreenClass::Render(ShellCanvasClass & canvas)
 		{"NOD", nod, SHELL_RED, SHELL_BLACK},
 		{"FRONT", front, SHELL_WHITE, SHELL_BLACK},
 	};
-	char code[96];
-	snprintf(code, sizeof(code), "TOUR " SHELL_DOT " CYCLE %d " SHELL_DOT " %d TERRITORIES", Tour.CycleID, WDT_TOUR_SLOTS);
-	Header(canvas, "WORLD DOMINATION TOUR", code, tiles);
+	char code[128];
+	snprintf(code, sizeof(code), "TOUR " SHELL_DOT " CYCLE %d " SHELL_DOT " %d TERRITORIES " SHELL_DOT " %d CHALLENGES MET", Tour.CycleID, WDT_TOUR_SLOTS, Challenges_Met(-1));
+	// The side's emblem in place of the game logo, the title beside it (menu stage 2, readings 65, 80, 97).
+	Header_Emblem(canvas, "WORLD DOMINATION TOUR", Header_Nod(), code, tiles);
 
 	float top = SHELL_BODY_Y;
 	float available = MAP_BOTTOM - top;
@@ -5456,9 +5580,6 @@ void WdtScreenClass::Render(ShellCanvasClass & canvas)
 //---------------------------------------------------------------------------------------
 
 namespace {
-
-char const * const HoloTheatreNames[WDT_TOUR_CONTINENTS] = {"NORTH AMERICA", "EUROPE", "EAST ASIA"};
-char const * const HoloTheatreKeys[WDT_TOUR_CONTINENTS] = {"NA", "EU", "AS"};
 
 float const TOUR_CLIP_X = 160.0f;
 float const TOUR_CLIP_Y = 300.0f;
@@ -5523,22 +5644,16 @@ void WdtScreenClass::Holo_Aim(int region)
 }
 
 
-// A theatre card or F1-F3: the dome turns to the middle of the theatre (template.html:663).
+// A theatre card, F1-F12 or Page Up/Down: the dome turns to the middle of the theatre (template.html:663), and
+// the FRONT list scrolls to the theatre's first contested territory.
 void WdtScreenClass::Holo_Theatre(int theatre)
 {
 	HoloTheatre = std::clamp(theatre, 0, WDT_TOUR_CONTINENTS - 1);
 	double lat = 0.0;
 	double lon = 0.0;
-	int n = 0;
-	for (int region = HoloTheatre * WDT_TOUR_SLICE; region < (HoloTheatre + 1) * WDT_TOUR_SLICE; region++) {
-		double a = 0.0;
-		double b = 0.0;
-		Region_Centre(region, a, b);
-		lat += a;
-		lon += b;
-		n++;
-	}
-	if (n > 0) HoloShellClass::Get().Aim(lat / n, lon / n);
+	if (Theatre_Centre(HoloTheatre, lat, lon)) HoloShellClass::Get().Aim(lat, lon);
+	int const first = Front_Index_In(HoloTheatre);
+	if (first >= 0) Scroll = std::clamp(first, 0, std::max(0, (int)Front.size() - std::max(1, RowsShown)));
 	Dirty = true;
 }
 
@@ -5777,15 +5892,24 @@ void WdtScreenClass::Render_Holo(ShellCanvasClass & canvas)
 	// The globe's hit first, so every control sits on top of it.
 	Hit(TOUR_CLIP_X, TOUR_CLIP_Y, TOUR_CLIP_W, TOUR_CLIP_H, HIT_GLOBE, 0);
 
+	// The scheme's emblem in place of the game logo, the title 16 css right of it on its middle, the cycle line under the
+	// title at its old distance (menu stage 2, readings 65 and 80).
+	char const * const emblem = nod ? "NOD.PNG" : "GDI.PNG";
+	float const eh = OpsMapDress::TOUR_EMBLEM_H;
+	float ew = eh;
 	int iw = 0;
 	int ih = 0;
-	if (Shell_Image_Size("TSDEF.PNG", iw, ih) && ih > 0) {
-		canvas.Draw_Image("TSDEF.PNG", 160.0f, 44.0f, 208.0f * iw / ih, 208.0f);
+	if (Shell_Image_Size(emblem, iw, ih) && iw > 0 && ih > 0) {
+		ew = eh * iw / ih;
+		canvas.Draw_Image(emblem, OpsMapDress::TOUR_EMBLEM_X, OpsMapDress::TOUR_EMBLEM_Y, ew, eh);
+	} else {
+		Holo_Draw_Mark(canvas, nod ? HOLO_MARK_NOD : HOLO_MARK_GDI, OpsMapDress::TOUR_EMBLEM_X, OpsMapDress::TOUR_EMBLEM_Y, eh, nod ? pal.Red : pal.Gdi);
 	}
-	canvas.Text(572.0f, Holo_Css_Text(104.0f, 44.0f), "WORLD DOMINATION TOUR", SHELL_FONT_DISPLAY, 44.0f, pal.White, SHELL_ALIGN_LEFT, 0.08f);
-	char sub[96];
-	snprintf(sub, sizeof(sub), "TOUR " SHELL_DOT " CYCLE %d " SHELL_DOT " %d TERRITORIES", Tour.CycleID, WDT_TOUR_SLOTS);
-	canvas.Text(572.0f, Holo_Css_Text(104.0f + 44.0f * 1.25f + 16.0f, 20.0f), sub, SHELL_FONT_MONO, 20.0f, pal.Muted, SHELL_ALIGN_LEFT, 0.2f);
+	OpsMapDress::TitleType const title = OpsMapDress::Title_Beside(OpsMapDress::TOUR_EMBLEM_X, OpsMapDress::TOUR_EMBLEM_Y, ew, eh, 44.0f);
+	canvas.Text(title.X, Holo_Css_Text(title.Top, 44.0f), "WORLD DOMINATION TOUR", SHELL_FONT_DISPLAY, 44.0f, pal.White, SHELL_ALIGN_LEFT, 0.08f);
+	char sub[128];
+	snprintf(sub, sizeof(sub), "TOUR " SHELL_DOT " CYCLE %d " SHELL_DOT " %d TERRITORIES " SHELL_DOT " %d CHALLENGES MET", Tour.CycleID, WDT_TOUR_SLOTS, Challenges_Met(-1));
+	canvas.Text(title.X, Holo_Css_Text(title.Top + 44.0f * 1.25f + 16.0f, 20.0f), sub, SHELL_FONT_MONO, 20.0f, pal.Muted, SHELL_ALIGN_LEFT, 0.2f);
 	Holo_Status(canvas, pal, nod);
 	// The build line (decision 28) in the menu's footer-link style, right-aligned to the page's right edge, in the
 	// bottom margin under the footer buttons (they end at SHELL_FOOT_Y + 8 + SHELL_FOOT_H = 2060): its line box
@@ -5874,18 +5998,25 @@ void WdtScreenClass::Holo_Status(ShellCanvasClass & canvas, HoloPaletteType cons
 }
 
 
-// .thc: one card per theatre, its key, its strip and its counts (template.html:131-137, 671).
+// .thc: one card per theatre, its key, its strip and its counts (template.html:131-137, 671). When the cards do
+// not all fit above the legend, only the theatre in view keeps its counts; the others show the key and the strip.
 void WdtScreenClass::Holo_Theatres(ShellCanvasClass & canvas, HoloPaletteType const & pal)
 {
-	static char const * const keys[WDT_TOUR_CONTINENTS] = {"F1", "F2", "F3"};
 	int owners[HoloTour::SLOTS] = {};
 	for (int region = 0; region < WDT_TOUR_SLOTS && region < HoloTour::SLOTS; region++) owners[region] = Tour.Territory[region].Owner;
 	float y = 340.0f;
 	float const x = 160.0f;
 	float const w = 432.0f;
-	float const h = 136.0f;
+	float const full = 136.0f;
+	float const gap = 16.0f;
+	// The legend's top (Render_Holo: bottom 1912, its line and padding), less a gap.
+	float const room = 2160.0f - 248.0f - (19.0f * 1.3f + 28.0f) - gap - y;
+	bool const compact = WDT_TOUR_CONTINENTS * (full + gap) - gap > room;
 	for (int t = 0; t < WDT_TOUR_CONTINENTS; t++) {
 		bool const on = t == HoloTheatre;
+		bool const brief = compact && !on;
+		float const h = brief ? 80.0f : full;
+		float const top = brief ? 12.0f : 18.0f;
 		bool const hover = Is_Hover(HIT_THEATRE, t);
 		// The chosen theatre is a selected tab: the focus mark (decision 32), its key cap in the accent.
 		ShellFocusInkType mark = {pal.White, pal.Muted, hover ? Holo_Hi(pal, pal.Rule2) : pal.Rule};
@@ -5894,16 +6025,23 @@ void WdtScreenClass::Holo_Theatres(ShellCanvasClass & canvas, HoloPaletteType co
 		if (on) mark = Shell_Focus(canvas, x, y, w, h, Holo_Focus_Palette(pal));
 		Shell_Focus_Frame(canvas, x, y, w, h, 2.0f, mark);
 		// The key cap on the dark card: a highlight (decision 26).
-		float const kw = Holo_Chip(canvas, x + 22.0f, y + 18.0f, keys[t], 20.0f, 14.0f, 6.0f, mark.Accent, on ? mark.Accent : Holo_Hi(pal, pal.Rule2), 0, 0, 0.08f, false);
-		canvas.Text(x + 22.0f + kw + 16.0f, Holo_Css_Text(y + 18.0f + 2.0f + 6.0f, 20.0f), HoloTheatreNames[t], SHELL_FONT_MONO, 20.0f, pal.White, SHELL_ALIGN_LEFT, 0.14f);
+		char key[8];
+		snprintf(key, sizeof(key), "F%d", t + 1);
+		float const kw = Holo_Chip(canvas, x + 22.0f, y + top, key, 20.0f, 14.0f, 6.0f, mark.Accent, on ? mark.Accent : Holo_Hi(pal, pal.Rule2), 0, 0, 0.08f, false);
+		canvas.Text(x + 22.0f + kw + 16.0f, Holo_Css_Text(y + top + 2.0f + 6.0f, 20.0f), WDT_Theatre(t).Upper, SHELL_FONT_MONO, 20.0f, pal.White, SHELL_ALIGN_LEFT, 0.14f);
+		char challenges[16];
+		snprintf(challenges, sizeof(challenges), "CH %d", Challenges_Met(t));
+		canvas.Text(x + w - 22.0f, Holo_Css_Text(y + top + 2.0f + 6.0f, 18.0f), challenges, SHELL_FONT_MONO, 18.0f, pal.Muted, SHELL_ALIGN_RIGHT, 0.12f);
 		HoloTour::CountsType const c = HoloTour::Counts(owners, t);
-		float const sy = y + 18.0f + 42.0f + 16.0f;
-		Holo_Force(canvas, pal, x + 22.0f, sy, w - 44.0f, 10.0f, c, 2.0f);
-		char line[64];
-		snprintf(line, sizeof(line), "GDI %d " SHELL_DOT " FRONT %d " SHELL_DOT " NOD %d", c.Gdi, c.Front, c.Nod);
-		Holo_Number(canvas, x + 22.0f, Holo_Css_Text(sy + 10.0f + 12.0f, 18.0f), line, SHELL_FONT_MONO, 18.0f, pal.Muted, SHELL_ALIGN_LEFT, 0.12f);
+		float const sy = y + top + 42.0f + (brief ? 8.0f : 16.0f);
+		Holo_Force(canvas, pal, x + 22.0f, sy, w - 44.0f, brief ? 6.0f : 10.0f, c, 2.0f);
+		if (!brief) {
+			char line[64];
+			snprintf(line, sizeof(line), "GDI %d " SHELL_DOT " FRONT %d " SHELL_DOT " NOD %d", c.Gdi, c.Front, c.Nod);
+			Holo_Number(canvas, x + 22.0f, Holo_Css_Text(sy + 10.0f + 12.0f, 18.0f), line, SHELL_FONT_MONO, 18.0f, pal.Muted, SHELL_ALIGN_LEFT, 0.12f);
+		}
 		Hit(x, y, w, h, HIT_THEATRE, t);
-		y += h + 16.0f;
+		y += h + gap;
 	}
 }
 
@@ -5996,7 +6134,7 @@ void WdtScreenClass::Holo_Info(ShellCanvasClass & canvas, HoloPaletteType const 
 		float by = Holo_Panel(canvas, pal, x, y, w, h, "SIDE", pal.White, "Choose your side") + 32.0f;
 		struct {unsigned Ink; char const * Name; char const * Line; int Hit; int Side;} const sides[2] = {
 			{pal.Gdi, "GDI", "Hold the line for the Global Defense Initiative. The side stays for the whole tour.", HIT_GDI, 2},
-			{0xC62828, "BROTHERHOOD OF NOD", "Spread the Brotherhood across the three theatres. The side stays for the whole tour.", HIT_NOD, 3},
+			{0xC62828, "BROTHERHOOD OF NOD", "Spread the Brotherhood across every theatre. The side stays for the whole tour.", HIT_NOD, 3},
 		};
 		for (auto const & side : sides) {
 			float const sh = 360.0f;
@@ -6034,6 +6172,16 @@ void WdtScreenClass::Holo_Info(ShellCanvasClass & canvas, HoloPaletteType const 
 		if (info.Profile[0] != '\0') {
 			Holo_Tour_Line(canvas, bx, Holo_Css_Text(by, 20.0f), bw, Shell_Upper(info.Profile).c_str(), SHELL_FONT_MONO, 20.0f, HoloText::FLOOR_MONO, pal.White, 0.16f);
 			by += 20.0f * 1.3f + 16.0f;
+		}
+		std::string const opposed = Opponent_Line(region);
+		if (!opposed.empty()) {
+			Holo_Tour_Line(canvas, bx, Holo_Css_Text(by, 19.0f), bw, opposed.c_str(), SHELL_FONT_MONO, 19.0f, HoloText::FLOOR_MONO, pal.Soft, 0.14f);
+			by += 19.0f * 1.3f + 16.0f;
+		}
+		std::string const challenge = Challenge_Line(region);
+		if (!challenge.empty()) {
+			Holo_Tour_Line(canvas, bx, Holo_Css_Text(by, 19.0f), bw, challenge.c_str(), SHELL_FONT_MONO, 19.0f, HoloText::FLOOR_MONO, info.ChallengeMet ? pal.White : pal.Soft, 0.14f);
+			by += 19.0f * 1.3f + 16.0f;
 		}
 		if (info.Summary[0] != '\0') {
 			by += Holo_Tour_Wrap(canvas, bx, by, bw, info.Summary, SHELL_FONT_BODY, 28.0f, 3, 38.0f / 28.0f, pal.Soft);
@@ -6095,7 +6243,10 @@ void WdtScreenClass::Holo_Info(ShellCanvasClass & canvas, HoloPaletteType const 
 			}
 			body += ".";
 		}
-		body += " " + side_name(e.Winner) + " now holds " + std::to_string(e.Winner == HoloTour::GDI ? c.Gdi : c.Nod) + " of 90 territories.";
+		body += " " + side_name(e.Winner) + " now holds " + std::to_string(e.Winner == HoloTour::GDI ? c.Gdi : c.Nod) + " of " + std::to_string(WDT_TOUR_SLOTS) + " territories.";
+		if (Tour.Territory[e.Slot].ChallengeMet && e.Winner == (Tour.Side == 3 ? HoloTour::NOD : HoloTour::GDI)) {
+			body += " Challenge met.";
+		}
 	} else {
 		headline = "The tour opens on " + std::to_string(c.Front) + " fronts";
 		body = "Each side holds " + (c.Gdi == c.Nod ? std::to_string(c.Gdi) : std::to_string(c.Gdi) + " and " + std::to_string(c.Nod)) + " territories. Choose a contested territory to deploy.";
@@ -6117,14 +6268,20 @@ void WdtScreenClass::Holo_Info(ShellCanvasClass & canvas, HoloPaletteType const 
 		if (e.Slot < 0 || e.Slot >= WDT_TOUR_SLOTS) continue;
 		row(Code(e.Slot).c_str(), Shell_Upper(Tour.Territory[e.Slot].Name) + " TAKEN BY " + side_name(e.Winner));
 	}
-	for (int t = 0; t < WDT_TOUR_CONTINENTS; t++) {
+	// One row per theatre while they all fit; else the theatre in view first and the next ones round the table, as
+	// many as fit.
+	float const rowh = 19.0f * 1.3f + 28.0f;
+	bool const all = by + rowh * WDT_TOUR_CONTINENTS <= bottom;
+	for (int i = 0; i < WDT_TOUR_CONTINENTS; i++) {
+		int const t = all ? i : (HoloTheatre + i) % WDT_TOUR_CONTINENTS;
+		if (!all && by + rowh > bottom) break;
 		std::string list;
 		for (int region : Front) {
 			if (region / WDT_TOUR_SLICE != t) continue;
 			if (!list.empty()) list += " " SHELL_DOT " ";
 			list += Shell_Upper(Tour.Territory[region].Name);
 		}
-		row(HoloTheatreKeys[t], list.empty() ? std::string("FRONT CLOSED") : list);
+		row(WDT_Theatre(t).Code, list.empty() ? std::string("FRONT CLOSED") : list);
 	}
 }
 
@@ -6177,6 +6334,8 @@ void WdtScreenClass::Holo_Footer(ShellCanvasClass & canvas, HoloPaletteType cons
 	canvas.Frame(x, y, statusw, h, 2.0f, pal.Rule);
 	Icon(canvas, warn ? SHELL_ICON_WARNING : (ready ? SHELL_ICON_ONLINE : SHELL_ICON_WAITING), x + 50.0f, y + h / 2.0f, 15.0f, warn ? pal.Amber : (ready ? pal.Green : pal.Muted));
 
+	char theatre_keys[24];
+	snprintf(theatre_keys, sizeof(theatre_keys), "F1" SHELL_EN_DASH "F%d", WDT_TOUR_CONTINENTS);
 	char const * key = nullptr;
 	if (Is_Hover_Id(HIT_BACK)) key = "ESC";
 	else if (Is_Hover_Id(HIT_DEPLOY)) key = "ENTER";
@@ -6185,7 +6344,7 @@ void WdtScreenClass::Holo_Footer(ShellCanvasClass & canvas, HoloPaletteType cons
 	else if (Is_Hover_Id(HIT_NEW_TOUR)) key = "R";
 	else if (Is_Hover_Id(HIT_CHANGE_SIDE)) key = "C";
 	else if (Is_Hover_Id(HIT_DIFFICULTY)) key = "D";
-	else if (Is_Hover_Id(HIT_THEATRE)) key = "F1" SHELL_EN_DASH "F3";
+	else if (Is_Hover_Id(HIT_THEATRE)) key = theatre_keys;
 	else if (Is_Hover_Id(HIT_ROW)) key = "1" SHELL_EN_DASH "9";
 	float keyw = 0.0f;
 	float const ty = Holo_Css_Text(y + (h - 20.0f * 1.3f) / 2.0f, 20.0f);
@@ -6209,6 +6368,9 @@ void WdtScreenClass::Holo_Footer(ShellCanvasClass & canvas, HoloPaletteType cons
 	x += newtourw + gap;
 	Holo_Button(canvas, pal, x, deployw, "DEPLOY", HIT_DEPLOY, true, ready);
 }
+
+
+static double Test_Clock_Ms(void);
 
 
 // Test only (HoloShot): the tour's holotable states at a frozen clock, then the screen closes.
@@ -6235,6 +6397,53 @@ void WdtScreenClass::Holo_Shoot(char const * folder)
 		bool const written = Backend_Wait_Screenshots(5000);
 		DebugString("HoloShot: %s %s\n", name, asked && written ? "saved" : "FAILED");
 	};
+	// Wave 3300: the tour at global scale. The opening view, every theatre on its card (the dome's hit-test of each
+	// in the log), a contested territory of the last theatre in both schemes, the side choice; pass times of the
+	// opening view and of the last theatre, the page drawn anew each pass and not.
+	if (Holo_Shot_World()) {
+		auto timed = [&](char const * name, bool page) {
+			double const t0 = Test_Clock_Ms();
+			for (int pass = 0; pass < 60; pass++) {
+				if (page) Dirty = true;
+				Windows_Message_Handler();
+				Redraw_Holo_Screen(true);
+			}
+			DebugString("HoloShot: %s %s passes %.2f ms each\n", name, page ? "page" : "still", (Test_Clock_Ms() - t0) / 60.0);
+		};
+		shoot("w3300_open", 123);
+		timed("w3300_open", false);
+		timed("w3300_open", true);
+		HoloZoom = 1.0;
+		for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
+			Holo_Theatre(part);
+			std::string const name = "w3300_theatre_" + WDT_Theatre_File_Name(part);
+			shoot(name.c_str(), 123);
+			Holo_Probe_Hits(part);
+		}
+		std::string const last = "w3300_theatre_" + WDT_Theatre_File_Name(WDT_TOUR_CONTINENTS - 1);
+		timed(last.c_str(), false);
+		timed(last.c_str(), true);
+		HoloZoom = 1.4;
+		int const index = Front_Index_In(WDT_TOUR_CONTINENTS - 1);
+		if (index >= 0) {
+			Select(index);
+			shoot(("w3300_selected_" + WDT_Theatre_File_Name(WDT_TOUR_CONTINENTS - 1) + "_gdi").c_str(), 123);
+			DebugString("HoloShot: %s for GDI: %s\n", Tour.Territory[Front[index]].Name, Opponent_Line(Front[index]).c_str());
+			DebugString("HoloShot: %s %s; %d met this cycle\n", Tour.Territory[Front[index]].Name, Challenge_Line(Front[index]).c_str(), Challenges_Met(-1));
+			Tour.Side = 3;
+			shoot(("w3300_selected_" + WDT_Theatre_File_Name(WDT_TOUR_CONTINENTS - 1) + "_nod").c_str(), 123);
+			DebugString("HoloShot: %s for Nod: %s\n", Tour.Territory[Front[index]].Name, Opponent_Line(Front[index]).c_str());
+			Tour.Side = 2;
+		}
+		Selected = -1;
+		InfoRegion = -1;
+		HoverRegion = -1;
+		Tour.SideConfirmed = false;
+		shoot("w3300_choose", 123);
+		Tour.SideConfirmed = true;
+		End();
+		return;
+	}
 	if (Holo_Shot_Globe()) {
 		if (!Front.empty()) Select(0);
 		Tour.Side = 2;
@@ -6281,7 +6490,7 @@ void WdtScreenClass::Holo_Shoot(char const * folder)
 		timed("r5_tour_nod_dispatch", true);
 		// A status line longer than its box (test only: nothing in the tour's own lines overflows at this profile), so the
 		// tour's scrolling path is seen and timed: shrunk to its floor, scrolling in its sprite, its count in digit cells.
-		Status = "TEST ONLY " SHELL_DOT " PREPARING BATTLEFIELD PREVIEWS FOR EVERY FRONT TERRITORY OF THE THREE THEATRES " SHELL_DOT " 12 LEFT " SHELL_DOT " ESC TO STOP";
+		Status = "TEST ONLY " SHELL_DOT " PREPARING BATTLEFIELD PREVIEWS FOR EVERY FRONT TERRITORY OF EVERY THEATRE " SHELL_DOT " 12 LEFT " SHELL_DOT " ESC TO STOP";
 		shoot("r5_tour_nod_scroll", 123);
 		timed("r5_tour_nod_scroll", false);
 		shoot("r5_tour_nod_scroll_b", 123, 2.0);
@@ -6351,6 +6560,28 @@ void WdtScreenClass::Holo_Shoot(char const * folder)
 }
 
 
+void WdtScreenClass::Holo_Probe_Hits(int part)
+{
+	HoloShellClass const & holo = HoloShellClass::Get();
+	int hits = 0;
+	int placed = 0;
+	int hidden = 0;
+	for (int region = part * WDT_TOUR_SLICE; region < (part + 1) * WDT_TOUR_SLICE && region < HOLO_TERRITORIES; region++) {
+		HoloTerritoryType const & t = holo.Territory(region);
+		if (!t.Placed) continue;
+		placed++;
+		HoloDome::PointType const p = HoloDome::Project(holo.Dome(), t.Lat, t.Lon);
+		int const hit = p.Visible ? holo.Pick(p.X, p.Y) : -2;
+		if (hit == -2) hidden++;
+		if (hit == region) hits++;
+		DebugString("WDT: holo hit-test %s reticle at %.0f,%.0f -> %s\n", Code(region).c_str(), p.X, p.Y,
+			hit >= 0 ? Code(hit).c_str() : (hit == -1 ? "no territory" : "off the dome"));
+	}
+	DebugString("WDT: holo hit-test %s: %d of %d reticles hit their own territory, %d off the dome or its clip\n", Continent(part * WDT_TOUR_SLICE),
+		hits, placed, hidden);
+}
+
+
 void WdtScreenClass::Shoot(char const * path, double lat, double lon, double zoom, int select, int width, int height)
 {
 	Tour.Side = 2;
@@ -6371,6 +6602,23 @@ void WdtScreenClass::Shoot(char const * path, double lat, double lon, double zoo
 	Flying = false;
 	Dirty = true;
 	Snapshot(path, width, height);
+}
+
+
+int WdtScreenClass::Shot_Deploy(void)
+{
+	Begin();
+	int result = -1;
+	int const index = Front_Index_In(WDT_TOUR_CONTINENTS - 1);
+	if (Choosing() || index < 0) {
+		DebugString("HoloShot: tour battle: nothing to deploy (side %s, contested in the last theatre %d)\n", Choosing() ? "not chosen" : "chosen", index);
+	} else {
+		Select(index);
+		DebugString("HoloShot: tour battle: deploying territory %d, %s\n", Front[index], Tour.Territory[Front[index]].Name);
+		result = Deploy();
+	}
+	End();
+	return(result);
 }
 
 
@@ -6822,7 +7070,9 @@ void Shell_WDT_Holo_Shoot(char const * folder)
 	if (!CCFileClass("WDTMAP.INI").Is_Available() && CCFileClass("WDT.MIX").Is_Available()) {
 		mapmix = std::make_unique<MFCD>("WDT.MIX", &FastKey);
 	}
+	double const t0 = Test_Clock_Ms();
 	WdtScreenClass screen;
+	DebugString("HoloShot: the tour screen was built in %.1f ms\n", Test_Clock_Ms() - t0);
 	if (!screen.Is_Holo()) {
 		DebugString("HoloShot: the tour is not on the holotable; no tour stills\n");
 		return;
@@ -6879,11 +7129,20 @@ void Shell_WDT_Shoot(char const * folder)
 		if (strcmp(view.Name, "wdt_europe") == 0) screen.Probe_Hits(1);
 		if (strcmp(view.Name, "wdt_east_asia") == 0) screen.Probe_Hits(2);
 	}
+	// The theatres after the compiled three, each framed on its middle 100 degrees across.
+	for (int part = WDT_TOUR_COMPILED_THEATRES; part < WDT_TOUR_CONTINENTS && !lite; part++) {
+		double lat = 0.0;
+		double lon = 0.0;
+		if (!screen.Theatre_Middle(part, lat, lon)) continue;
+		char path[MAX_PATH];
+		snprintf(path, sizeof(path), "%s/wdt_%s.bmp", folder, WDT_Theatre_File_Name(part).c_str());
+		screen.Shoot(path, lat, lon, 3840.0 / 100.0, -1, 3840, 2160);
+		screen.Probe_Hits(part);
+	}
 
 	// The whole-tour view the screen opens on, and the first contested territory of each theatre chosen with its
 	// battlefield and the tour's totals in the inspector, at 4K and at 1080p. At each, the mouse at every reticle of
 	// every theatre, and at random points of the map band against the outlines' own latitudes and longitudes.
-	char const * const theatres[WDT_TOUR_CONTINENTS] = {"north_america", "europe", "east_asia"};
 	int const sizes[2][2] = {{3840, 2160}, {1920, 1080}};
 	for (auto const & size : sizes) {
 		char path[MAX_PATH];
@@ -6902,11 +7161,11 @@ void Shell_WDT_Shoot(char const * folder)
 			if (index == 0) {
 				snprintf(path, sizeof(path), "%s/wdt_selected_%dx%d.bmp", folder, size[0], size[1]);
 			} else {
-				snprintf(path, sizeof(path), "%s/wdt_selected_%s_%dx%d.bmp", folder, theatres[part], size[0], size[1]);
+				snprintf(path, sizeof(path), "%s/wdt_selected_%s_%dx%d.bmp", folder, WDT_Theatre_File_Name(part).c_str(), size[0], size[1]);
 			}
 			screen.Shoot(path, -100.0, 0.0, 0.0, index, size[0], size[1]);
 			char name[64];
-			snprintf(name, sizeof(name), "selected_%s", theatres[part]);
+			snprintf(name, sizeof(name), "selected_%s", WDT_Theatre_File_Name(part).c_str());
 			for (int other = 0; other < WDT_TOUR_CONTINENTS; other++) screen.Probe_View(name, other, size[0], size[1]);
 			if (size[0] == 3840 && full) screen.Probe_Agreement(name, 4000);
 		}
@@ -6928,13 +7187,13 @@ void Shell_WDT_Shoot(char const * folder)
 		for (int part = 0; part < WDT_TOUR_CONTINENTS; part += 2) {
 			int const index = screen.Front_Index_In(part);
 			if (index < 0) continue;
-			snprintf(path, sizeof(path), "%s/q1_%s_selected_%s.bmp", folder, mode.Name, theatres[part]);
+			snprintf(path, sizeof(path), "%s/q1_%s_selected_%s.bmp", folder, mode.Name, WDT_Theatre_File_Name(part).c_str());
 			screen.Shoot(path, -100.0, 0.0, 0.0, index, 3840, 2160);
 			for (double fraction : {0.25, 0.5, 0.75}) {
-				snprintf(path, sizeof(path), "%s/q1_%s_flight%02d_%s.bmp", folder, mode.Name, (int)(fraction * 100.0), theatres[part]);
+				snprintf(path, sizeof(path), "%s/q1_%s_flight%02d_%s.bmp", folder, mode.Name, (int)(fraction * 100.0), WDT_Theatre_File_Name(part).c_str());
 				screen.Shoot_Flight(path, index, fraction, fraction == 0.5 ? 3840 : 640, fraction == 0.5 ? 2160 : 360);
 				char name[64];
-				snprintf(name, sizeof(name), "flight%02d_%s", (int)(fraction * 100.0), theatres[part]);
+				snprintf(name, sizeof(name), "flight%02d_%s", (int)(fraction * 100.0), WDT_Theatre_File_Name(part).c_str());
 				screen.Probe_Agreement(name, 4000);
 			}
 		}
@@ -7040,7 +7299,7 @@ int Shell_WDT_Screen(void)
 		if (front_select) {
 			screen.Select_First_Front();
 		}
-		result = screen.Run();
+		result = Holo_Shot_World_Battle() ? screen.Shot_Deploy() : screen.Run();
 	}
 	if (result != 1) {
 		Theme.Play_Song(Fetch_Main_Menu_Theme());

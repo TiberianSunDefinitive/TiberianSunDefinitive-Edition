@@ -166,6 +166,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		virtual bool Active_Click_With(ActionType action, ObjectClass * object, bool) override;
 		virtual bool Active_Click_With(ActionType action, Cell const & cell, bool) override;
 		virtual void Player_Assign_Mission(MissionType mission, AbstractClass * target=NULL, AbstractClass * destination=NULL) override;
+		void Queue_Flight(AbstractClass * destination);
 
 		/*
 		**	Combat related.
@@ -278,6 +279,10 @@ class AircraftClass : public FootClass, public IFlyControl
 		void Log_Cant_Fire(char const * state);
 
 		int Do_MISSION_MOVE_Carryall(void);
+		bool Has_Queued_Flight(void) const;
+		bool Fly_To_Next_Queued(void);
+		bool Passes_Queued_Point(void);
+		bool Is_Busy_Dock_For_Me(BuildingClass const * building) const;
 		int Do_MISSION_MOVE_Normal(void);
 
 		/*

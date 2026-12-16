@@ -616,14 +616,7 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 						bool const usable = on || !Owner->ListLocked;
 						bool const hover = usable && !on && Is_Hover(5, tab);
 						float const tx = listx + tab * (tabw + 16.0f);
-						ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
-						if (on) {
-							mark = Shell_Focus(canvas, tx, listy, tabw, tabh);
-						} else {
-							canvas.Fill(tx, listy, tabw, tabh, hover ? SHELL_PANEL2 : SHELL_BLACK, 160);
-						}
-						if (!on) mark.Border = hover ? (Holo_Drawing(canvas) ? SHELL_SOFT : SHELL_WHITE) : SHELL_RULE;
-						Shell_Focus_Frame(canvas, tx, listy, tabw, tabh, 2.0f, mark);
+						ShellFocusInkType const mark = Shell_Open_Tab(canvas, tx, listy, tabw, tabh, on, hover);
 						unsigned const ink = on ? mark.Ink : (usable ? SHELL_WHITE : SHELL_RULE2);
 						canvas.Text(tx + 28.0f, listy + 22.0f, names[tab], SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
 						char count[16];
@@ -645,7 +638,6 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 				Scroll = std::clamp(Scroll, 0, std::max(0, count - Rows));
 
 				canvas.Fill(listx, listy, listw, Rows * rowh, SHELL_BLACK, 160);
-				canvas.Frame(listx, listy, listw, Rows * rowh, 2.0f, SHELL_RULE);
 				Hit(listx, listy, listw, Rows * rowh, 3, 0);
 
 				for (int row = 0; row < Rows && Scroll + row < count; row++) {
@@ -660,6 +652,7 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					} else if (hover) {
 						canvas.Fill(listx + 4.0f, ry + 4.0f, listw - 40.0f, rowh - 8.0f, SHELL_PANEL2);
 					}
+					if (row + 1 < Rows && index + 1 < count) Shell_Row_Rule(canvas, listx + 32.0f, ry + rowh - 1.0f, listw - 92.0f);
 					unsigned ink = selected ? mark.Ink : (entry->Valid ? SHELL_WHITE : SHELL_MUTED);
 					unsigned sub = selected ? mark.InkSoft : SHELL_MUTED;
 
@@ -714,7 +707,6 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					float tx = listx + listw + 24.0f;
 					float th = Rows * rowh;
 					canvas.Fill(tx, listy, thumbw, th, SHELL_BLACK, 160);
-					canvas.Frame(tx, listy, thumbw, th, 2.0f, SHELL_RULE);
 					canvas.Text(tx + 28.0f, listy + 20.0f, "BATTLEFIELD", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 
 					std::string wanted;
@@ -747,8 +739,7 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 				if (Owner->Style == LoadOptionsClass::SAVE) {
 					float ey = bottom + 20.0f;
 					canvas.Text(listx, ey, "DESCRIPTION", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-					canvas.Fill(listx, ey + 32.0f, listw, 80.0f, SHELL_PANEL2);
-					canvas.Frame(listx, ey + 32.0f, listw, 80.0f, 2.0f, SHELL_GREEN);
+					Shell_Entry_Ground(canvas, listx, ey + 32.0f, listw, 80.0f, true, false);
 					float tw = canvas.Text(listx + 28.0f, ey + 52.0f, From_Ansi(Text.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE);
 					if ((GetTickCount() / 500) % 2 == 0) {
 						canvas.Fill(listx + 32.0f + tw, ey + 50.0f, 3.0f, 44.0f, SHELL_GREEN);
@@ -1117,7 +1108,7 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 
 	if (HoloShotFolder != NULL) {
 		FileScreenClass screen(this);
-		screen.Holo_Shot_Page(HoloShotFolder, "load", HoloShotScheme, [](ShellScreenClass & shown, void *) {
+		screen.Holo_Shot_Page(HoloShotFolder, Style == SAVE ? "save" : "load", HoloShotScheme, [](ShellScreenClass & shown, void *) {
 			shown.Shot_Key(VK_TAB);
 		}, nullptr, "tab");
 		Clear_List();
@@ -1181,10 +1172,10 @@ void LoadOptionsClass::Shoot_Lists(char const * folder)
 }
 
 
-void LoadOptionsClass::Holo_Shoot(char const * folder, char const * scheme)
+void LoadOptionsClass::Holo_Shoot(char const * folder, char const * scheme, LoadStyleType style)
 {
 	LoadOptionsClass list;
-	list.Style = LOAD;
+	list.Style = style;
 	list.HoloShotFolder = folder;
 	list.HoloShotScheme = scheme;
 	bool result = false;
@@ -1276,7 +1267,7 @@ void VersionDialogClass::Render(ShellCanvasClass & canvas)
 		} else {
 			canvas.Text(340.0f, y + 20.0f, e.Value.c_str(), SHELL_FONT_BODY, 32.0f, i == 0 ? SHELL_AMBER : SHELL_WHITE);
 		}
-		canvas.Fill(64.0f, y + 92.0f, WIDTH - 128.0f, 2.0f, 0x15181C);
+		if (i + 1 < Entries.size()) Shell_Row_Rule(canvas, 64.0f, y + 92.0f, WIDTH - 128.0f);
 		y += 94.0f;
 	}
 

@@ -55,6 +55,43 @@ SwizzleManagerClass::SwizzleManagerClass(void)
 
 
 /// <summary>
+/// Saves every pointer to an object that has no record of its own under a fixed identity.
+/// </summary>
+/// <param name="pointer">The object that pointers in the save may name.</param>
+/// <param name="id">The identity to save those pointers under. It must be a value no address
+/// can take, and the load must announce it through Here_I_Am.</param>
+/// <remarks>The assignment is kept until it is made again with another identity.</remarks>
+void SwizzleManagerClass::Assign_ID(void const * pointer, uintptr_t id)
+{
+	for (SwizzlePointerClass & fixed : FixedTable) {
+		if (fixed.Pointer == pointer) {
+			fixed.ID = id;
+			return;
+		}
+	}
+	FixedTable.emplace_back(id, (void *)pointer);
+}
+
+
+/// <summary>
+/// Fetches the identity a pointer is saved under.
+/// That is the address the object occupies, unless the object was assigned a fixed identity.
+/// </summary>
+/// <param name="pointer">The pointer being written, which may be null.</param>
+/// <returns>Returns with the identity to write in the pointer's place, or zero for a null
+/// pointer.</returns>
+uintptr_t SwizzleManagerClass::ID_Of(void const * pointer) const
+{
+	for (SwizzlePointerClass const & fixed : FixedTable) {
+		if (fixed.Pointer == pointer) {
+			return(fixed.ID);
+		}
+	}
+	return((uintptr_t)pointer);
+}
+
+
+/// <summary>
 /// Registers a saved pointer to be resolved later.
 /// The load code calls this routine for every pointer it reads back, since the value on
 /// disk is a swizzle ID rather than an address. The request is remembered and the pointer

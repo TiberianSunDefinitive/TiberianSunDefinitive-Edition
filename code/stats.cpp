@@ -505,7 +505,7 @@ void Send_Statistics_Packet(void)
 		**	Player end credits.
 		*/
 		field_player_credits[3] = '0' + (char)house;
-		stats.Add_Field (field_player_credits, (int)player->Available_Money());
+		stats.Add_Field (field_player_credits, (int)player->Own_Money());
 
 		/*
 		**	Number of each unit/building type built

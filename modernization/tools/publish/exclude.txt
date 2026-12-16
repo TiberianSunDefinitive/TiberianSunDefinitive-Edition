@@ -21,3 +21,10 @@ modernization/docs/hd_art_pipeline.md
 modernization/tools/building_upscale/*
 modernization/tools/terrain_hd/*
 modernization/tools/graphics/cameo_render/icons2210_take.py
+# Local artwork helpers containing personal references
+modernization/tools/garrison_art/emblem_demo.py
+modernization/tools/garrison_art/flag_demo.py
+modernization/tools/garrison_art/take.py
+modernization/tools/garrison_art/snowfix/last_01_03/v.py
+modernization/tools/nod_tunnel/family_ref.py
+modernization/tools/nod_tunnel/take.py

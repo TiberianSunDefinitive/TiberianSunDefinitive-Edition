@@ -230,6 +230,8 @@ class MapClass: public GScreenClass
 		bool Destroy_Train_Bridge_Span(Cell const & cell, FacingType dir, Rect * dirty);
 		void Destroy_Train_Bridge_Connections(Cell const & cell);
 		bool Damage_High_Bridge(Cell const & cell);
+		bool Damage_Narrow_Bridge(Cell const & cell);
+		bool Repair_Narrow_Bridge(Cell const & cell, bool check = false);
 		bool Destroy_High_Bridge_Span(Cell const & cell, FacingType dir, Rect * dirty);
 		void Destroy_High_Bridge_Connections(Cell const & cell);
 		void Spring_Bridge_Destruction_Triggers(Cell cell1, Cell cell2);
@@ -274,6 +276,7 @@ class MapClass: public GScreenClass
 		static bool Is_Tile_Water_Ice(IsometricTileType tile);
 		bool Ice_Growth_AI(void);
 		void Ice_Solidification_AI(void);
+		void Break_Ice_Later(Cell const & cell, int delay);
 		void Recalc_Ice_Cells(void);
 
 		/*
@@ -487,7 +490,8 @@ class MapClass: public GScreenClass
 
 		/*
 		 * Tracks a cracked ice cell awaiting re-solidification. SolidifyFrame is the
-		 * game frame at which the cell turns back into full ice.
+		 * game frame at which the cell turns back into full ice. A negative one marks ice a fallen
+		 * bridge piece is about to land on: it breaks open at that game frame, the sign taken off.
 		 */
 		struct CrackedIceStruct
 		{

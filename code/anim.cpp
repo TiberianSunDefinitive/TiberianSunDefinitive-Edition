@@ -55,6 +55,7 @@
 
 #include "anim.h"
 #include "veinslope.h"
+#include "aiopportunity.h"
 #include "framesmooth.h"
 
 #include "_bench.h"
@@ -920,7 +921,7 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 						convert = bld_conv;
 					}
 					if (!Class->IsUseNormalLight) {
-						brightness = bld->Apparent_Brightness(bld->Get_Cell_Ptr()->Display_Tile_Brightness());
+						brightness = bld->Apparent_Brightness(bld->Get_Cell_Ptr()->Display_Object_Brightness());
 					}
 				} else if (!Class->IsUseNormalLight) {
 					brightness = AlternativeBrightness;
@@ -943,7 +944,7 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 					}
 				}
 				if (!Class->IsUseNormalLight) {
-					brightness = Map[Render_Coord().As_Cell()].Display_Tile_Brightness();
+					brightness = Map[Render_Coord().As_Cell()].Display_Object_Brightness();
 				}
 			}
 
@@ -1958,7 +1959,9 @@ void AnimClass::Vein_Attack_AI(void)
 			int damage = Rule->VeinDamage;
 			TechnoClass * tech = Dynamic_Cast<TechnoClass *>(optr);
 			if (tech != NULL && !tech->TClass->IsImmuneToVeins && !tech->Has_Ability(ABILITY_VEIN_PROOF) && tech->Strength > 0 && tech->IsActive && tech->HeightAGL <= 5) {
-				tech->Take_Damage(damage, 0, Rule->VeinholeWarhead);
+				HouseClass * owner = tech->House;
+				ResultType const result = tech->Take_Damage(damage, 0, Rule->VeinholeWarhead);
+				AIOpportunity::Vein_Harm(owner, cellptr->CellID, damage, result == RESULT_DESTROYED);	// aifair-3602: a computer answers a harmful veinhole
 			}
 			optr = next;
 		}

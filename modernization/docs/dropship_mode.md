@@ -170,3 +170,7 @@ Credits, income and spikes (b31): with the lobby at 10,000 credits the bay panel
 ## Dropship effects (b30-dropship-fx)
 
 On the GPU world view the dropship now has engine plumes and heat shimmer, a cooling vapour trail along its flight path, a ground blast and dust bursts at touchdown and lift-off, and a ground light under the engines at night. Render-only, on by default, no option. The values, rules and limits are in `gpu_combat_effects.md`, section "Dropship engines, vapour trail and landing dust". The classic view is unchanged.
+
+## Nod's side (2026-12-15, 26.12.17)
+
+The mode is shown as **Reinforcements** (id `OrbitalDrop`). `ForceSide` is gone: GDI has the Dropship Bay and dropships, Nod the Tunnel Entrance `NATUNL` and Montauks `MNTK`, with equal figures. Nod's lists are in `[OrbitalDropNod]` of DROPSHIP.INI. A Montauk wave stays off the map until it is time to come up, so that its first unit is out when a dropship's to the same spot would be. See `_triage/progress-montauk-4201.md`.

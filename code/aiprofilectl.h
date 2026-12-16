@@ -34,7 +34,8 @@ namespace AIProfileControl
 	// Maps a HouseTypes index (or -1 for Random) to AIProfile::SIDE_GDI_IDX / SIDE_NOD_IDX / SIDE_UNKNOWN_IDX.
 	int Side_Index_From_House_Type(int house_type_index);
 
-	// Armed exclusively by SkirmishScreenClass::Start_Game when starting a real skirmish from setup.
+	// Armed when a real skirmish is seated from setup (SkirmishScreenClass) or a tour battle (WDT_Seat_Bots); a choice
+	// per Session.Computers seat: a roster index, CMD_CHOICE_AUTO or CMD_CHOICE_GENERIC.
 	void Arm_Skirmish_Setup(int player_side_choice, std::vector<int> const & computer_choices);
 	void Disarm_Skirmish_Setup(void);
 

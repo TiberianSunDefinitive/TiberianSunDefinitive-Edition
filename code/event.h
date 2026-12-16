@@ -132,6 +132,8 @@ class EventClass
 
 			LIGHT_MODE,			// Set a Light Tower's mode (Data.Stance.Whom, IsOn = the mode; spotlight.h). Refused outside the Definitive rules.
 			UPGRADE_SELL,		// Sell one upgrade off its host and keep the host (Data.UpgradeSell; upgradesell.h). Refused unless [General] UpgradeSell= is on.
+			CLIFF_JUMP,			// Jump a soldier off the cliff he stands at (Data.NavCom.Whom, Where = the landing cell; cliffjump.h).
+			DONATE,				// Give credits to an ally (Data.Gift; teamfunds.h).
 
 			LAST_EVENT,			// one past the last event
 		};
@@ -254,6 +256,12 @@ class EventClass
 				xTargetClass	Whom;
 				short			Upgrade;
 			} UpgradeSell;
+
+			// DONATE (teamfunds.h): the house that receives, by heap index, and the credits.
+			struct {
+				int				To;
+				int				Credits;
+			} Gift;
 
 			/*
 			**	This structure is used for FRAMEINFO, FRAMESYNC, and RESPONSE_TIME

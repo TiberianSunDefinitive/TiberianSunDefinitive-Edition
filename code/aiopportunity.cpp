@@ -15,8 +15,13 @@
 #include "_map.h"
 #include "_rules.h"
 #include "astar.h"
+#include "aiarmyctl.h"
+#include "aidefend.h"
 #include "aifix.h"
+#include "ailog.h"
 #include "aipersonality.h"
+#include "aitacticsctl.h"
+#include "aiveinthreat.h"
 #include "aivision.h"
 #include "building.h"
 #include "ccrand.h"
@@ -35,11 +40,19 @@
 #include "session.h"
 #include "techno.h"
 #include "techtype.h"
+#include "team.h"
 #include "unit.h"
+#include "_weapon.h"
+#include "bullettype.h"
 #include "unittype.h"
+#include "vein.h"
+#include "warhead.h"
+#include "weapon.h"
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <vector>
 
@@ -75,10 +88,17 @@ namespace
 		return(Styles[index]);
 	}
 
+	// aifair-3602: veinholes one house keeps a record of, and how often it looks.
+	constexpr int MAX_HOLES = 8;
+	constexpr int VEIN_PERIOD = 150;
+	constexpr int CH_VEIN_WAIT = 28;	// AI_Log_Changed channel of the VEINHOLE_WAIT line
+
 	struct HouseStateType {
 		int NextCliff = 0;
 		Cell CliffCell = Cell(0, 0);
 		int CliffStarted = 0;
+		int NextVein = 0;
+		AIVeinThreat::Threat Veins[MAX_HOLES];
 	};
 	HouseStateType State[SLOTS];
 
@@ -396,6 +416,330 @@ namespace
 	}
 
 	/*
+	**	---- Veinholes (aifair-3602) ------------------------------------------------------
+	*/
+
+	bool Veins_Run(HouseClass const * house)
+	{
+		return(house != NULL && Session.Type != GAME_NORMAL && Rule->AIOverhaul.Veinhole && !house->IsDefeated && AIFix::New_Attack(house));
+	}
+
+	bool Full_Veins(Cell const & cell)
+	{
+		if (!Map.In_Radar(cell)) {
+			return(false);
+		}
+		CellClass const & cptr = Map[cell];
+		return(cptr.Overlay == OVERLAY_VEINS && cptr.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN);
+	}
+
+	/// The standing veinhole whose patch the cell is part of, or NULL (VeinholeMonsterClass::Get_Vein_Owner_At, the living only).
+	VeinholeMonsterClass * Hole_Owning(Cell const & cell)
+	{
+		int const index = Map_Cell_Index(cell);
+		if (index < 0 || index >= Map_Cell_Count()) {
+			return(NULL);
+		}
+		for (int i = VeinholeMonsterClass::VeinholeMonsters.Count() - 1; i >= 0; i--) {
+			VeinholeMonsterClass * hole = VeinholeMonsterClass::VeinholeMonsters[i];
+			if (hole != NULL && !hole->IsDead && hole->Strength > 0 && hole->GrowthState != NULL && hole->GrowthState[index]) {
+				return(hole);
+			}
+		}
+		return(NULL);
+	}
+
+	VeinholeMonsterClass * Standing_Hole(AIVeinThreat::Threat const & threat)
+	{
+		VeinholeMonsterClass * hole = VeinholeMonsterClass::Get_Monster_At(Cell(threat.HoleX, threat.HoleY));
+		if (hole == NULL || hole->IsDead || hole->Strength <= 0) {
+			return(NULL);
+		}
+		return(hole);
+	}
+
+	/// The house's record of the hole; a free one is taken when add is set (NULL when all are in use).
+	AIVeinThreat::Threat * Threat_Of(HouseStateType & state, Cell const & hole, bool add)
+	{
+		AIVeinThreat::Threat * free = NULL;
+		for (int i = 0; i < MAX_HOLES; i++) {
+			AIVeinThreat::Threat & threat = state.Veins[i];
+			if (threat.HoleX == (int)hole.X && threat.HoleY == (int)hole.Y) {
+				return(&threat);
+			}
+			if (free == NULL && AIVeinThreat::Is_Empty(threat)) {
+				free = &threat;
+			}
+		}
+		if (!add || free == NULL) {
+			return(NULL);
+		}
+		*free = AIVeinThreat::Threat();
+		free->HoleX = hole.X;
+		free->HoleY = hole.Y;
+		return(free);
+	}
+
+	/// The damage the unit's weapon for the hole does against the hole's armour (its Attack times the warhead's modifier
+	/// in whole percents), 0 when it cannot hurt the hole or does not fire direct (arcing artillery).
+	int Hole_Damage(FootClass const * foot, VeinholeMonsterClass * hole)
+	{
+		if (!foot->Is_Weapon_Equipped() || foot->Combat_Damage() <= 0) {
+			return(0);
+		}
+		WeaponDataStruct const * data = foot->Get_Class_Weapon_Data(foot->What_Weapon_Should_I_Use(hole));
+		if (data == NULL || data->Weapon == NULL || data->Weapon->WarheadPtr == NULL || data->Weapon->Bullet == NULL
+				|| !AIVeinThreat::Fires_Direct(data->Weapon->Bullet->IsAntiGround, data->Weapon->Bullet->IsArcing)) {
+			return(0);
+		}
+		ObjectTypeClass const * type = hole->Class_Of();
+		if (type == NULL || (int)type->Armor < 0 || (int)type->Armor >= ARMOR_COUNT) {
+			return(0);
+		}
+		int const percent = (int)std::lround(data->Weapon->WarheadPtr->Modifier[type->Armor] * 100.0);
+		return(AIVeinThreat::Damage_Score(percent, data->Weapon->Attack));
+	}
+
+	/// Can the unit get to a cell beside the hole on its own ground?
+	bool Reaches_Hole(FootClass const * foot, Cell const & hole)
+	{
+		MZoneType const mzone = foot->TClass->MZone;
+		int const zone = Map.Get_Cell_Zone(foot->Center_Coord().As_Cell(), mzone, foot->IsOnBridge);
+		if (zone < 0) {
+			return(false);
+		}
+		for (int y = -3; y <= 3; y++) {
+			for (int x = -3; x <= 3; x++) {
+				Cell spot(hole.X + x, hole.Y + y);
+				if ((x != 0 || y != 0) && Map.In_Radar(spot) && Map.Get_Cell_Zone(spot, mzone, false) == zone) {
+					return(true);
+				}
+			}
+		}
+		return(false);
+	}
+
+	struct VeinPick {
+		UnitClass * Unit;
+		AIVeinThreat::Pick Order;
+	};
+
+	/// In contact with a structure other than the War Factory it is leaving (there the order waits until it is out,
+	/// UnitClass::Per_Cell_Process): under repair.
+	bool Is_Docked(UnitClass const * unit)
+	{
+		BuildingClass const * contact = dynamic_cast<BuildingClass const *>(unit->Contact_With_Whom());
+		return(contact != NULL && !contact->Class->IsWeaponsFactory);
+	}
+
+	/// A vehicle of an attack team that still gathers at home, with nothing else on its hands: it may be on its way to the
+	/// rally point, but does not fight, dock, carry anybody or stand under an order of the tactics code.
+	bool Is_Gathering(UnitClass const * unit)
+	{
+		return(unit->IsActive && !unit->IsInLimbo && unit->Strength > 0 && unit->Team != NULL && AIArmyControl::Gathers_Home(unit->Team)
+			&& unit->TarCom == NULL && !unit->In_Radio_Contact() && !unit->Cargo.Is_Something_Attached()
+			&& !AITacticsControl::Holds_Unit(unit->House, unit));
+	}
+
+	/// The house's vehicles free to go for the hole: idle (in no team, not held as an escort or after a retreat) or, with gathering set, those of the attack teams
+	/// still gathering at home (all but the last ground unit of each team, so the team still leaves); not out defending, with a direct-fire weapon that
+	/// hurts it and able to get there; like the attack teams, no deploy-to-fire artillery and nothing that deploys into a
+	/// structure. Most damage against the hole first. Foot soldiers stay home: the hole's gas (warhead Gas, 200 % against
+	/// no armour) kills them at its edge.
+	void Vein_Picks(HouseClass * house, VeinholeMonsterClass * hole, bool gathering, std::vector<VeinPick> & picks)
+	{
+		for (int index = 0; index < Units.Count(); index++) {
+			UnitClass * unit = Units[index];
+			if (unit == NULL || unit->House != house || unit->Class->IsToHarvest || unit->Class->IsToVeinHarvest || Rule->Is_Base_Unit(unit->Class)) {
+				continue;
+			}
+			if (!AIVeinThreat::May_Go(unit->Class->IsDeployToFire, unit->Class->DeploysInto != NULL)) {
+				continue;
+			}
+			if (!(gathering ? Is_Gathering(unit) : Is_Idle(unit) && unit->IsTeamRecruitable && !Is_Docked(unit)) || AIDefend::Is_Defending(unit)) {
+				continue;
+			}
+			if (!AIVeinThreat::Is_Fit(unit->Strength, (int)unit->Class->MaxStrength, Rule->Tactics.RetreatHealthPct)) {
+				continue;
+			}
+			int const damage = Hole_Damage(unit, hole);
+			if (damage <= 0 || !Reaches_Hole(unit, hole->CellID)) {
+				continue;
+			}
+			VeinPick pick;
+			pick.Unit = unit;
+			pick.Order.Damage = damage;
+			pick.Order.Immune = (unit->Class->IsImmuneToVeins || unit->Has_Ability(ABILITY_VEIN_PROOF)) ? 1 : 0;
+			pick.Order.Cells = Cell_Distance(unit->Center_Coord().As_Cell(), hole->CellID);
+			pick.Order.Id = (int)unit->ID;
+			picks.push_back(pick);
+		}
+		std::sort(picks.begin(), picks.end(), [](VeinPick const & a, VeinPick const & b) {
+			return(AIVeinThreat::Goes_Before(a.Order, b.Order));
+		});
+		if (gathering) {
+			std::vector<VeinPick> give;
+			for (VeinPick const & pick : picks) {
+				TeamClass const * team = pick.Unit->Team;
+				int left = 0;
+				for (FootClass const * foot = team->Member; foot != NULL; foot = foot->Member) {
+					left += foot->IsActive && !foot->IsInLimbo && foot->Strength > 0 && foot->RTTI != RTTI_AIRCRAFT ? 1 : 0;
+				}
+				for (VeinPick const & given : give) {
+					left -= given.Unit->Team == team ? 1 : 0;
+				}
+				if (left > 1) {
+					give.push_back(pick);
+				}
+			}
+			picks.swap(give);
+		}
+	}
+
+	void Think_Veins(HouseClass * house, HouseStateType & state)
+	{
+		AIVeinThreat::Values const & values = Rule->AIOverhaul.Vein;
+
+		/*
+		**	A hole that is gone takes its record with it.
+		*/
+		for (int i = 0; i < MAX_HOLES; i++) {
+			AIVeinThreat::Threat & threat = state.Veins[i];
+			if (!AIVeinThreat::Is_Empty(threat) && Standing_Hole(threat) == NULL) {
+				if (threat.Sent >= 0) {
+					AI_Log(house, "VEINHOLE_GONE hole=%d,%d after=%d", threat.HoleX, threat.HoleY, (int)Frame - threat.Sent);
+				}
+				threat = AIVeinThreat::Threat();
+			}
+			threat.Reached = false;
+		}
+
+		/*
+		**	Have the veins reached the base, or the ground the harvesters work?
+		*/
+		Cell const home = Home_Cell(house);
+		if (home != Cell(0, 0) && values.BaseCells > 0) {
+			for (int y = -values.BaseCells; y <= values.BaseCells; y++) {
+				for (int x = -values.BaseCells; x <= values.BaseCells; x++) {
+					Cell cell(home.X + x, home.Y + y);
+					if (!Full_Veins(cell)) {
+						continue;
+					}
+					VeinholeMonsterClass * hole = Hole_Owning(cell);
+					AIVeinThreat::Threat * threat = (hole != NULL) ? Threat_Of(state, hole->CellID, true) : NULL;
+					if (threat != NULL) {
+						threat->Reached = true;
+					}
+				}
+			}
+		}
+		if (values.RouteHits > 0) {
+			bool hit[MAX_HOLES] = {};
+			for (int index = 0; index < Units.Count(); index++) {
+				UnitClass const * unit = Units[index];
+				if (unit == NULL || unit->House != house || !unit->Class->IsToHarvest || unit->IsInLimbo || !unit->IsActive) {
+					continue;
+				}
+				Cell const here = unit->Center_Coord().As_Cell();
+				for (int y = -1; y <= 1; y++) {
+					for (int x = -1; x <= 1; x++) {
+						Cell cell(here.X + x, here.Y + y);
+						if (!Full_Veins(cell)) {
+							continue;
+						}
+						VeinholeMonsterClass * hole = Hole_Owning(cell);
+						AIVeinThreat::Threat * threat = (hole != NULL) ? Threat_Of(state, hole->CellID, true) : NULL;
+						if (threat != NULL) {
+							hit[threat - state.Veins] = true;
+						}
+					}
+				}
+			}
+			for (int i = 0; i < MAX_HOLES; i++) {
+				if (hit[i]) {
+					state.Veins[i].RouteHits++;
+				}
+			}
+		}
+
+		/*
+		**	One answer a look: a force at the first hole that calls for one, never while the base is under attack.
+		*/
+		for (int i = 0; i < MAX_HOLES; i++) {
+			AIVeinThreat::Threat & threat = state.Veins[i];
+			if (AIVeinThreat::Rearm(threat, Frame, values)) {
+				VeinholeMonsterClass const * standing = Standing_Hole(threat);
+				AI_Log(house, "VEINHOLE_GIVEUP hole=%d,%d strength=%d", threat.HoleX, threat.HoleY, standing != NULL ? standing->Strength : 0);
+				// The force's time is over: whoever has not got into range by now is free for other work.
+				for (int index = 0; index < Units.Count(); index++) {
+					UnitClass * unit = Units[index];
+					if (unit != NULL && unit->House == house && unit->IsActive && !unit->IsInLimbo && AIOpportunity::On_Vein_Errand(unit)
+						&& unit->TarCom == standing && !unit->In_Range(unit->TarCom, unit->What_Weapon_Should_I_Use(unit->TarCom))) {
+						unit->Assign_Target(NULL);
+						unit->Assign_Destination(NULL);
+						unit->Enter_Idle_Mode();
+					}
+				}
+			}
+			if (!AIVeinThreat::Is_Threat(threat, values, (int)Frame)) {
+				continue;
+			}
+			VeinholeMonsterClass * hole = Standing_Hole(threat);
+			if (hole == NULL) {
+				continue;
+			}
+			if (AIDefend::Incident_Open(house)) {
+				if (AI_Log_Changed(house, CH_VEIN_WAIT, 1)) {
+					AI_Log(house, "VEINHOLE_WAIT hole=%d,%d why=defence", threat.HoleX, threat.HoleY);
+				}
+				return;
+			}
+			std::vector<VeinPick> picks;
+			Vein_Picks(house, hole, false, picks);
+			int const idle = (int)picks.size();
+			int gathering = 0;
+			int drawn = 0;
+			if (idle < values.ForceMin) {
+				// Too few idle ones: the teams still gathering at home make up the least force, the best of theirs first.
+				std::vector<VeinPick> held;
+				Vein_Picks(house, hole, true, held);
+				gathering = (int)held.size();
+				int const draw = AIVeinThreat::Draw_Size(idle, gathering, values);
+				for (int k = 0; k < draw; k++) {
+					if (AIArmyControl::Release_Unit(held[k].Unit)) {
+						picks.push_back(held[k]);
+						drawn++;
+					}
+				}
+			}
+			int const able = (int)picks.size();
+			int const send = AIVeinThreat::Force_Size(able, values);
+			if (send <= 0) {
+				if (AI_Log_Changed(house, CH_VEIN_WAIT, 2 + able + gathering * 100)) {
+					AI_Log(house, "VEINHOLE_WAIT hole=%d,%d why=no_force able=%d gathering=%d need=%d tried=%d", threat.HoleX, threat.HoleY, able, gathering,
+						values.ForceMin, threat.Tried ? 1 : 0);
+				}
+				continue;
+			}
+			char units[200] = "";
+			int used = 0;
+			for (int k = 0; k < send; k++) {
+				picks[k].Unit->Assign_Mission(MISSION_ATTACK);
+				picks[k].Unit->Assign_Target(hole);
+				if (used < (int)sizeof(units) - 40) {
+					used += std::snprintf(units + used, sizeof(units) - used, "%s%s#%d", k > 0 ? "," : "", picks[k].Unit->Class->Name(), picks[k].Order.Id);
+				}
+			}
+			AI_Log_Changed(house, CH_VEIN_WAIT, 0);
+			AI_Log(house, "VEINHOLE_SEND hole=%d,%d strength=%d damage=%d losses=%d route=%d base=%d tried=%d able=%d from_teams=%d sent=%d units=%s",
+				threat.HoleX, threat.HoleY, hole->Strength, threat.Damage, threat.Losses, threat.RouteHits, threat.Reached ? 1 : 0,
+				threat.Tried ? 1 : 0, able, drawn, send, units);
+			AIVeinThreat::Mark_Sent(threat, Frame);
+			return;
+		}
+	}
+
+	/*
 	**	---- Abilities ---------------------------------------------------------------------
 	*/
 
@@ -476,6 +820,49 @@ void AIOpportunity::Update(HouseClass * house)
 			Think_Cliffs(house, state, home, enemy);
 		}
 	}
+
+	// aifair-3602: a veinhole whose veins harm the house.
+	if (state.NextVein == 0) {
+		state.NextVein = state.NextCliff;	// not before the opening minutes, as the cliffs
+	}
+	if (Veins_Run(house) && Frame >= state.NextVein) {
+		state.NextVein = Frame + VEIN_PERIOD;
+		Think_Veins(house, state);
+	}
+}
+
+
+void AIOpportunity::Vein_Harm(HouseClass * house, Cell const & cell, int damage, bool destroyed)
+{
+	if (!Veins_Run(house)) {
+		return;
+	}
+	int slot = (int)house->HeapID;
+	if (slot < 0 || slot >= SLOTS) {
+		return;
+	}
+	VeinholeMonsterClass * hole = Hole_Owning(cell);
+	if (hole == NULL) {
+		return;
+	}
+	AIVeinThreat::Threat * threat = Threat_Of(State[slot], hole->CellID, true);
+	if (threat != NULL) {
+		AIVeinThreat::Note_Harm(*threat, damage, destroyed);
+	}
+}
+
+
+bool AIOpportunity::On_Vein_Errand(FootClass const * foot)
+{
+	return(foot != NULL && foot->RTTI == RTTI_UNIT && foot->Team == NULL && foot->TarCom != NULL && foot->TarCom->RTTI == RTTI_VEINHOLEMONSTER
+		&& Veins_Run(foot->House));
+}
+
+
+void AIOpportunity::Reset(void)
+{
+	Reset_All();
+	LastFrame = 0;
 }
 
 

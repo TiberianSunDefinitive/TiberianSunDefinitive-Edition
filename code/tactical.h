@@ -186,6 +186,7 @@ class Tactical : public AbstractClass
 		void Start_Rubber_Band(Point2D const & point);
 		void Modify_Rubber_Band(Point2D const & point);
 		void Select_Rubber_Band(void (*select_callback)(ObjectClass * object));
+		bool Rubber_Band_Holds_Unit(void) const;
 		void End_Rubber_Band(void);
 		void Draw_Rubber_Band(void);
 

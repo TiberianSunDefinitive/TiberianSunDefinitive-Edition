@@ -47,7 +47,7 @@ namespace RMGHut
 	}
 
 	// Traces the connected low-bridge span containing (bx, by), verifies every slice keeps all
-	// transverse lanes intact (3 for wide LOBRDG, 2 for narrow NLOBRDG) and includes at least
+	// transverse lanes intact (3 for LOBRDG, 2 for NLOBRDG, 1 for OLOBRDG) and includes at least
 	// one destroyable middle deck slice, and returns the span's bounding box.
 	template <typename InBoundsFn, typename GetOverlayFn>
 	inline bool Span_Box_And_Destroyable(
@@ -64,7 +64,7 @@ namespace RMGHut
 		if (!Overlay_Is_Any_Low_Bridge(ref)) {
 			return(false);
 		}
-		bool const narrow = Overlay_Is_Narrow_Low_Bridge(ref);
+		LowBridgeFamily const family = Low_Bridge_Family(ref);
 		bool const ew = Low_Bridge_Is_EW(ref);
 		if (!ew && !Low_Bridge_Is_NS(ref)) {
 			return(false);
@@ -74,12 +74,12 @@ namespace RMGHut
 		int const sy = ew ? 0 : 1;
 		int const cx = ew ? 0 : 1;
 		int const cy = ew ? 1 : 0;
-		int const need_lanes = narrow ? 2 : 3;
+		int const need_lanes = Low_Bridge_Family_Width(family);
 
 		int lane0_x = bx;
 		int lane0_y = by;
-		while (in_bounds(lane0_x - cx, lane0_y - cy)
-			&& LowBridge::Same_Span_Overlay(get_overlay(lane0_x - cx, lane0_y - cy), narrow, ew)) {
+		while (need_lanes > 1 && in_bounds(lane0_x - cx, lane0_y - cy)
+			&& LowBridge::Same_Span_Overlay(get_overlay(lane0_x - cx, lane0_y - cy), family, ew)) {
 			lane0_x -= cx;
 			lane0_y -= cy;
 		}
@@ -87,7 +87,7 @@ namespace RMGHut
 		int start_x = lane0_x;
 		int start_y = lane0_y;
 		while (in_bounds(start_x - sx, start_y - sy)
-			&& LowBridge::Same_Span_Overlay(get_overlay(start_x - sx, start_y - sy), narrow, ew)) {
+			&& LowBridge::Same_Span_Overlay(get_overlay(start_x - sx, start_y - sy), family, ew)) {
 			start_x -= sx;
 			start_y -= sy;
 		}
@@ -96,10 +96,10 @@ namespace RMGHut
 		bool has_destroyable = false;
 		int wx = start_x;
 		int wy = start_y;
-		while (in_bounds(wx, wy) && LowBridge::Same_Span_Overlay(get_overlay(wx, wy), narrow, ew)) {
+		while (in_bounds(wx, wy) && LowBridge::Same_Span_Overlay(get_overlay(wx, wy), family, ew)) {
 			int lanes = 0;
 			while (lanes < need_lanes && in_bounds(wx + lanes * cx, wy + lanes * cy)
-				&& LowBridge::Same_Span_Overlay(get_overlay(wx + lanes * cx, wy + lanes * cy), narrow, ew)) {
+				&& LowBridge::Same_Span_Overlay(get_overlay(wx + lanes * cx, wy + lanes * cy), family, ew)) {
 				if (Piece_Is_Destroyable_Deck(get_overlay(wx + lanes * cx, wy + lanes * cy))) {
 					has_destroyable = true;
 				}

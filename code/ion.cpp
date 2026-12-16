@@ -261,6 +261,8 @@ static float _WindStormPeak = 0.0f;		// Render_Wind_Storm_Peak, set by each Rend
 static int _AtmoEnvRequest = -1;							// [Weather] Environment=, or -1.
 static int _AtmoBiome = -1;									// [RandomMap] Biome= of a generated map, or -1.
 static Atmosphere::Kind _AtmoPinKind = Atmosphere::KIND_NONE;	// [Weather] Atmosphere=
+// How much of the environment's own atmosphere is drawn; only a bench run changes it (Bench_Set_Atmosphere).
+static int _AtmoMode = Atmosphere::MODE_VARIED;
 static float _AtmoPinLevel = 0.6f;							// [Weather] AtmosphereLevel= 0..100.
 static int _MoonBench = -1;									// Bench only: the moon phase a viewdiag shot forces, or -1.
 static int _LunarLogged = -1;								// Debug log only: the moon phase last logged for the night accuracy penalty.
@@ -2491,7 +2493,7 @@ void IonStormClass::Weather_Read_Scenario_INI(CCINIClass const & ini)
 
 /// <summary>
 /// Bench only (SPAWN.INI [Benchmark] ShotWx<n>, viewdiag.cpp): forces the environment, a pinned
-/// atmosphere event and its level (0..100), the hour of day and the Weather option for the
+/// atmosphere event and its level (0..100), the hour of day and the atmosphere mode for the
 /// frames that follow. A name of "Auto", a kind of "Keep", a level, hour or mode below 0 leaves
 /// that part alone. Render-only; nothing here is reachable outside a -SPAWN benchmark launch.
 /// </summary>
@@ -2511,7 +2513,7 @@ void IonStormClass::Bench_Set_Atmosphere(char const * env, char const * kind, in
 		_StartHour = std::clamp(hour, 0, 23);
 	}
 	if (mode >= 0) {
-		Options.AtmosphereMode = std::clamp(mode, 0, 3);
+		_AtmoMode = std::clamp(mode, 0, 3);
 	}
 	_AtmoEpoch++;
 }
@@ -3247,7 +3249,7 @@ float IonStormClass::Render_Fair_Cloud_Shadow(void)
 
 /*
  * The environment atmosphere (atmosphere.h) as it is this frame: the schedule for the map's
- * environment and the Weather option, with what the director's own precipitation, dust storm or ion
+ * environment and the atmosphere mode, with what the director's own precipitation, dust storm or ion
  * storm leaves of it. Render-only; derived from Frame, the weather seed and the scenario.
  */
 /// The map's mutated content (mutatedmap.h), counted once per scenario read or load. Render-only; empty while
@@ -3334,18 +3336,10 @@ static Atmosphere::Env Atmo_Sim_Env(void)
 }
 
 
-/// The atmosphere options of Temperate and Desert switched on in the options (atmosfeatures.h, SUN.INI [Video]
-/// Atmos*), read live so that a row takes effect at once. Weather Off is applied by AtmosFeatures::Active_Mask. Render-only.
-static unsigned Atmos_Feature_Mask(void)
-{
-	return Options.AtmosFeatures & AtmosFeatures::ALL_MASK;
-}
-
-
-/// The options in force now: none with Weather Off. Render-only.
+/// The atmosphere options of Temperate and Desert in force now (atmosfeatures.h). Render-only.
 static unsigned Atmos_Feature_Active(void)
 {
-	return AtmosFeatures::Active_Mask(Atmos_Feature_Mask(), Options.AtmosphereMode);
+	return AtmosFeatures::Active_Mask(AtmosFeatures::ALL_MASK, _AtmoMode);
 }
 
 
@@ -3372,10 +3366,10 @@ static Atmosphere::State const & Atmo_State(void)
 		key_frame = -2;
 		return state;
 	}
-	int const mode = std::clamp(Options.AtmosphereMode, 0, 3);
+	int const mode = _AtmoMode;
 	Atmosphere::Env const env = Atmo_Env();
 	unsigned const seed = Weather_Seed();
-	unsigned const features = Atmos_Feature_Active();	// A row changed while the game is paused shows at once.
+	unsigned const features = Atmos_Feature_Active();
 	if (key_frame != Frame || key_mode != mode || key_env != static_cast<int>(env) || key_seed != seed || key_epoch != _AtmoEpoch
 		|| key_features != features) {
 		Atmosphere::Clock clock;
@@ -3685,10 +3679,12 @@ void IonStormClass::Render_Daylight_Look(DaylightLookType & look)
 		look.ShadowDark = std::min(look.ShadowDark * (1.0f + 0.18f * grade.GradeMix), 0.72f);
 	}
 	look.ShadowStretch = mix(a.Stretch, b.Stretch);
+	look.LowSun = hourly ? std::clamp((look.ShadowStretch - 1.0f) / 0.3f, 0.0f, 1.0f) : 0.0f;
 	look.Moon = hourly ? static_cast<float>(Render_Night_Level()) / 1024.0f : 0.0f;
 	if (hourly) {
 		// The moon's phase colours and weights the night's key light: silver and firm at a full moon, starlight blue and faint at a new one.
-		look.MoonLight = Lunar::Lit(Weather_Moon_Phase(Frame));
+		look.MoonPhase = Weather_Moon_Phase(Frame);
+		look.MoonLight = Lunar::Lit(look.MoonPhase);
 		float tint[3];
 		Lunar::Tint(look.MoonLight, tint);
 		for (int k = 0; k < 3; k++) {
@@ -3726,6 +3722,7 @@ void IonStormClass::Render_Daylight_Look(DaylightLookType & look)
 
 	// The standing haze dims the sun by half as much as a fog of the same veil, so a haze that is always there leaves units readable.
 	float const fog_k = std::min(std::max(fog - 0.5f * atmo.HazeFog, 0.0f) / WEATHER_FOG_PINNED, 1.0f);
+	look.Cover = std::clamp(std::max({c, p, ion, d, (fog - atmo.HazeFog) / WEATHER_FOG_PINNED, atmo.SeaRain, atmo.SeaDust}), 0.0f, 1.0f);
 	look.SunStrength *= 1.0f - atmo.Dim;
 	look.SunStrength *= (1.0f - 0.65f * c) * (1.0f - 0.55f * p) * (1.0f - 0.2f * ion) * (1.0f - 0.5f * d) * (1.0f - 0.8f * fog_k);
 	look.ShadowDark *= (1.0f - 0.55f * c) * (1.0f - 0.4f * p) * (1.0f - 0.2f * ion) * (1.0f - 0.5f * d) * (1.0f - 0.7f * fog_k);
@@ -3836,6 +3833,12 @@ void IonStormClass::Render_Surface_State(float & wet, float & rain, float & snow
 		wet = std::max(wet, AtmosFeatures::Dew_Wet(features, Atmo_Env(), hour));
 		dust = std::max(dust, AtmosFeatures::Dust_Film(features, Atmo_Env(), hour));
 	}
+}
+
+
+bool IonStormClass::Render_Atmosphere_On(void)
+{
+	return(_AtmoMode != Atmosphere::MODE_OFF);
 }
 
 
@@ -4825,12 +4828,12 @@ static void Atmo_World_Bolt(Rect const & tactical_rect, unsigned seed, int bolts
 
 /// <summary>
 /// Updates and draws the atmosphere particles of the GPU weather layer, and the dry flashes of its
-/// lightning. Draws nothing when the Weather option is Off.
+/// lightning. Draws nothing with the atmosphere off.
 /// </summary>
 static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigned int now, Rect const & tactical_rect)
 {
 	using namespace Atmosphere;
-	if (Options.AtmosphereMode <= 0) {
+	if (_AtmoMode <= 0) {
 		for (int i = 0; i < _AtmoSpan.End; i++) _Atmo[i].Live = false;
 		_AtmoSpan.Reset();
 		_DevilAlive = false;
@@ -5627,7 +5630,7 @@ float IonStormClass::Render_Tiberium_Share(bool added)
 
 /// The open-ground part of the Dew and Dust options: the levels Render_Surface_State gives roads and sprites from the
 /// options alone, without the weather's own wetness and dust (rain and dust storms do not reach open ground). Zero with
-/// Weather Off, on Mutated and snow, and outside the options' hours. Render-only.
+/// the atmosphere off, on Mutated and snow, and outside the options' hours. Render-only.
 void IonStormClass::Render_Ground_Film(float & dew, float & dust)
 {
 	dew = dust = 0.0f;
@@ -5668,7 +5671,7 @@ static void Weather_Mutated_Light(DaylightLookType const & look)
 		AtmosFeatures::Ground_Params(Atmos_Feature_Active(), Atmo_Env(), day_mix, Weather_Seed(), Atmo_State().StormKeep, ground);
 	}
 	GpuPost_Fx_Scene_Ground(ground);
-	if (Options.AtmosphereMode <= 0 || Atmo_Env() != Atmosphere::ENV_MUTATED) {
+	if (_AtmoMode <= 0 || Atmo_Env() != Atmosphere::ENV_MUTATED) {
 		last_s = -1.0;
 		GpuPost_Fx_Scene_Mutated(params);
 		return;
@@ -6060,7 +6063,7 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 		float const oy = static_cast<float>(tactical_rect.Y);
 
 		// No visibility mask here: the GPU drops test their own cell, and the depth calibration its own points.
-		if (drops || spores || Options.AtmosphereMode > 0) {
+		if (drops || spores || _AtmoMode > 0) {
 			FrameProf::Scope prof_depth(FrameProf::S_Wx_Depth);
 			Weather_Calibrate_Depth(w, h, tactical_rect, now);
 		}

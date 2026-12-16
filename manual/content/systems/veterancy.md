@@ -139,7 +139,7 @@ The eighteen accepted tokens are matched without regard to letter case, and the 
 | `FIREPOWER` | Weapon damage is multiplied by [`VeteranCombat`](/keys/veterancombat/) plus one. |
 | `SCATTER` | The object scatters from incoming fire even when the owner's units would otherwise hold position. |
 | `ROF` | Reload delay is divided by [`VeteranROF`](/keys/veteranrof/) plus one. |
-| `SIGHT` | Sight range is multiplied by [`VeteranSight`](/keys/veteransight/) plus one. |
+| `SIGHT` | Sight range is multiplied by [`VeteranSight`](/keys/veteransight/#scope-global-rules) plus one. |
 | `CLOAK` | The object cloaks and recloaks without [`Cloakable=yes`](/keys/cloakable/), and stays cloaked while immobilized. |
 | `TIBERIUM_PROOF` | Infantry take no damage from standing in Tiberium, as with [`TiberiumProof=yes`](/keys/tiberiumproof/). |
 | `VEIN_PROOF` | Veins do not damage the object, as with [`ImmuneToVeins=yes`](/keys/immunetoveins/). |
@@ -177,7 +177,7 @@ Each figure is fetched at the moment the statistic is needed, and each states a 
 | --- | --- |
 | [`VeteranCombat`](/keys/veterancombat/) | Damage is multiplied by the value plus one, after the house and object firepower biases. |
 | [`VeteranSpeed`](/keys/veteranspeed/) | Speed is multiplied by the value plus one, after the house ground-speed bias. |
-| [`VeteranSight`](/keys/veteransight/) | Sight range is multiplied by the value plus one. |
+| [`VeteranSight`](/keys/veteransight/#scope-global-rules) | Sight range is multiplied by the value plus one. |
 | [`VeteranArmor`](/keys/veteranarmor/) | Incoming damage is divided by the value plus one. |
 | [`VeteranROF`](/keys/veteranrof/) | Reload delay is divided by the value plus one. |
 

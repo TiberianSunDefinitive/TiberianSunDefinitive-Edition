@@ -684,7 +684,7 @@ enum VoxType {
 /* 00-I635  */	VOX_DROP_ZONE_CONTESTED,			// drop zone contested
 /* 00-I636  */	VOX_DROP_WAVE_DELAYED,				// drop delayed, insufficient funds
 /* 00-I637  */	VOX_DROP_BAY_LOST,					// dropship bay destroyed
-/* 00-I638  */	VOX_SPY_FUNDS_STOLEN,				// warning: funds stolen
+/* 00-I638  */	VOX_SPY_FUNDS_STOLEN,				// credits stolen
 /* 00-I639  */	VOX_SPY_POWER_SABOTAGED,			// power grid sabotaged
 /* 00-I640  */	VOX_SPY_RADAR_OFFLINE,				// radar offline, security breach
 /* 00-I641  */	VOX_CHEAT_UNRATED,					// cheats active, match unrated
@@ -751,7 +751,7 @@ enum VoxType {
 /* 00-I702  */	VOX_ACHIEVEMENT_UNLOCKED,			// achievement unlocked
 /* 00-I703  */	VOX_DROP_NO_BAY_NO_ZONE,			// no dropship bay, capture a drop zone
 /* 00-I704  */	VOX_DROP_LZ_SET,					// landing zone set
-/* 00-I705  */	VOX_SPY_FUNDS_ACQUIRED,				// enemy funds acquired
+/* 00-I705  */	VOX_SPY_FUNDS_ACQUIRED,				// enemy credits stolen
 /* 00-I706  */	VOX_HORDE_APPROACHING,				// enemy forces approaching
 /* 00-I707  */	VOX_HORDE_LEVEL_CLEARED,			// level cleared
 /* 00-I708  */	VOX_HORDE_TECH_UP,					// technology upgraded
@@ -764,6 +764,19 @@ enum VoxType {
 /* 00-I715  */	VOX_RALLY_POINT_SET,				// rally point set
 /* 00-I716  */	VOX_ION_STORM_ACTIVE,				// ion storm in progress, aircraft grounded
 /* 00-I717  */	VOX_ION_STORM_CLEAR,				// ion storm has passed
+/* 00-I718  */	VOX_DEFEATED_GDI_TRAYNOR,			// colonel traynor was defeated
+/* 00-I719  */	VOX_DEFEATED_GDI_MERCER,			// commander mercer was defeated
+/* 00-I720  */	VOX_DEFEATED_GDI_NOVAK,				// major novak was defeated
+/* 00-I721  */	VOX_DEFEATED_GDI_SUNDIATA,			// colonel sundiata was defeated
+/* 00-I722  */	VOX_DEFEATED_GDI_REYES,				// lieutenant colonel reyes was defeated
+/* 00-I723  */	VOX_DEFEATED_GDI_HALVORSEN,			// commander halvorsen was defeated
+/* 00-I724  */	VOX_DEFEATED_NOD_MALACHI,			// brother malachi was defeated
+/* 00-I725  */	VOX_DEFEATED_NOD_VESPER,			// sister vesper was defeated
+/* 00-I726  */	VOX_DEFEATED_NOD_DRAKOV,			// brother drakov was defeated
+/* 00-I727  */	VOX_DEFEATED_NOD_GIDEON,			// commander gideon was defeated
+/* 00-I728  */	VOX_DEFEATED_NOD_KAEL,				// sub-commander kael was defeated
+/* 00-I729  */	VOX_DEFEATED_NOD_MOROS,				// general moros was defeated
+/* 00-I730  */	VOX_COMPUTER_WAS_DEFEATED,			// computer was defeated
 
 	VOX_COUNT,
 	VOX_FIRST=0,

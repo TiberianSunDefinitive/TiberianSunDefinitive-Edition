@@ -7,7 +7,7 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-// Verifies 2-lane narrow low wood bridges (NLOBRDG01..28, NLOBRDGE1..4):
+// Verifies the 2-lane (NLOBRDG01..28, NLOBRDGE1..4) and 1-lane (OLOBRDG01..28, OLOBRDGE1..4) low wood bridges:
 // - OverlayType enum slots & predicate helpers
 // - 2-lane (0..1) placement & isolation vs 3-lane (0..2)
 // - Combat damage, collapse (27/28 gaps), and CABHUT repair round-trip
@@ -89,11 +89,11 @@ struct TestGrid {
 		if (!In_Bounds(x, y)) return(false);
 		OverlayType const otype = At(x, y).Overlay;
 		if (!Overlay_Is_Any_Low_Bridge(otype)) return(false);
-		bool const narrow = Overlay_Is_Narrow_Low_Bridge(otype);
+		LowBridgeFamily const family = Low_Bridge_Family(otype);
 		bool const ew = Low_Bridge_Is_EW(otype);
 		if (!ew && !Low_Bridge_Is_NS(otype)) return(false);
 
-		LowBridge::Coord const anchor = LowBridge::Anchor_Cell(x, y, narrow, ew,
+		LowBridge::Coord const anchor = LowBridge::Anchor_Cell(x, y, family, ew,
 			[&](int px, int py, unsigned char & data) -> OverlayType {
 				if (!In_Bounds(px, py)) {
 					data = 0;
@@ -112,8 +112,8 @@ struct TestGrid {
 		}
 
 		int dx[3], dy[3], count = 0;
-		LowBridge::Lane_Offsets(narrow, ew, count, dx, dy);
-		OverlayType const new_ov = Low_Bridge_Piece_Overlay(narrow, new_pid);
+		LowBridge::Lane_Offsets(family, ew, count, dx, dy);
+		OverlayType const new_ov = Low_Bridge_Piece_Overlay(family, new_pid);
 		for (int i = 0; i < count; i++) {
 			if (In_Bounds(anchor.X + dx[i], anchor.Y + dy[i])) {
 				At(anchor.X + dx[i], anchor.Y + dy[i]).Overlay = new_ov;
@@ -123,25 +123,25 @@ struct TestGrid {
 		int const step_x = ew ? 1 : 0;
 		int const step_y = ew ? 0 : 1;
 		if (neighbor_mode & 1) {
-			Update_Neighbor_Piece(anchor.X - step_x, anchor.Y - step_y, narrow, ew);
+			Update_Neighbor_Piece(anchor.X - step_x, anchor.Y - step_y, family, ew);
 		}
 		if (neighbor_mode & 2) {
-			Update_Neighbor_Piece(anchor.X + step_x, anchor.Y + step_y, narrow, ew);
+			Update_Neighbor_Piece(anchor.X + step_x, anchor.Y + step_y, family, ew);
 		}
 		return(destroyed);
 	}
 
-	void Update_Neighbor_Piece(int ax, int ay, bool narrow, bool ew)
+	void Update_Neighbor_Piece(int ax, int ay, LowBridgeFamily family, bool ew)
 	{
-		if (!In_Bounds(ax, ay) || !LowBridge::Same_Span_Overlay(At(ax, ay).Overlay, narrow, ew)) {
+		if (!In_Bounds(ax, ay) || !LowBridge::Same_Span_Overlay(At(ax, ay).Overlay, family, ew)) {
 			return;
 		}
 		int const cur_pid = Low_Bridge_Piece_Index(At(ax, ay).Overlay);
 		int const step_x = ew ? 1 : 0;
 		int const step_y = ew ? 0 : 1;
-		int const pid_neg = (In_Bounds(ax - step_x, ay - step_y) && LowBridge::Same_Span_Overlay(At(ax - step_x, ay - step_y).Overlay, narrow, ew))
+		int const pid_neg = (In_Bounds(ax - step_x, ay - step_y) && LowBridge::Same_Span_Overlay(At(ax - step_x, ay - step_y).Overlay, family, ew))
 			? Low_Bridge_Piece_Index(At(ax - step_x, ay - step_y).Overlay) : 0;
-		int const pid_pos = (In_Bounds(ax + step_x, ay + step_y) && LowBridge::Same_Span_Overlay(At(ax + step_x, ay + step_y).Overlay, narrow, ew))
+		int const pid_pos = (In_Bounds(ax + step_x, ay + step_y) && LowBridge::Same_Span_Overlay(At(ax + step_x, ay + step_y).Overlay, family, ew))
 			? Low_Bridge_Piece_Index(At(ax + step_x, ay + step_y).Overlay) : 0;
 		int const mask = LowBridge::Neighbor_Mask(pid_neg, pid_pos, ew);
 		int const new_pid = LowBridge::Damage_Piece_Next(cur_pid, mask, ew);
@@ -149,8 +149,8 @@ struct TestGrid {
 			return;
 		}
 		int dx[3], dy[3], count = 0;
-		LowBridge::Lane_Offsets(narrow, ew, count, dx, dy);
-		OverlayType const new_ov = Low_Bridge_Piece_Overlay(narrow, new_pid);
+		LowBridge::Lane_Offsets(family, ew, count, dx, dy);
+		OverlayType const new_ov = Low_Bridge_Piece_Overlay(family, new_pid);
 		for (int i = 0; i < count; i++) {
 			if (In_Bounds(ax + dx[i], ay + dy[i])) {
 				At(ax + dx[i], ay + dy[i]).Overlay = new_ov;
@@ -179,9 +179,9 @@ struct TestGrid {
 		if (bx < 0) return(false);
 
 		OverlayType const ov = At(bx, by).Overlay;
-		bool const narrow = Overlay_Is_Narrow_Low_Bridge(ov);
+		LowBridgeFamily const family = Low_Bridge_Family(ov);
 		bool const ew = Low_Bridge_Is_EW(ov);
-		LowBridge::Coord const anchor = LowBridge::Anchor_Cell(bx, by, narrow, ew,
+		LowBridge::Coord const anchor = LowBridge::Anchor_Cell(bx, by, family, ew,
 			[&](int px, int py, unsigned char & data) -> OverlayType {
 				if (!In_Bounds(px, py)) { data = 0; return(OVERLAY_NONE); }
 				data = At(px, py).OverlayData;
@@ -192,18 +192,18 @@ struct TestGrid {
 		int const step_y = ew ? 0 : 1;
 		int wx = anchor.X;
 		int wy = anchor.Y;
-		while (In_Bounds(wx - step_x, wy - step_y) && LowBridge::Same_Span_Overlay(At(wx - step_x, wy - step_y).Overlay, narrow, ew)) {
+		while (In_Bounds(wx - step_x, wy - step_y) && LowBridge::Same_Span_Overlay(At(wx - step_x, wy - step_y).Overlay, family, ew)) {
 			wx -= step_x;
 			wy -= step_y;
 		}
 		uint32_t rng = 0x12345678u;
-		while (In_Bounds(wx, wy) && LowBridge::Same_Span_Overlay(At(wx, wy).Overlay, narrow, ew)) {
+		while (In_Bounds(wx, wy) && LowBridge::Same_Span_Overlay(At(wx, wy).Overlay, family, ew)) {
 			rng = rng * 1664525u + 1013904223u;
 			int const pid = Low_Bridge_Piece_Index(At(wx, wy).Overlay);
 			int const new_pid = LowBridge::Repair_Piece_Next(pid, ew, static_cast<int>((rng >> 16) & 3));
-			OverlayType const new_ov = Low_Bridge_Piece_Overlay(narrow, new_pid);
+			OverlayType const new_ov = Low_Bridge_Piece_Overlay(family, new_pid);
 			int dx[3], dy[3], count = 0;
-			LowBridge::Lane_Offsets(narrow, ew, count, dx, dy);
+			LowBridge::Lane_Offsets(family, ew, count, dx, dy);
 			for (int i = 0; i < count; i++) {
 				if (In_Bounds(wx + dx[i], wy + dy[i])) {
 					At(wx + dx[i], wy + dy[i]).Overlay = new_ov;
@@ -274,12 +274,18 @@ void Test_Slots_And_Predicates()
 	Check(static_cast<int>(OVERLAY_NARROW_LOWBRIDGE_28) == 207, "OVERLAY_NARROW_LOWBRIDGE_28 ends at 207");
 	Check(static_cast<int>(OVERLAY_NARROW_LOWBRIDGE_E1) == 208, "OVERLAY_NARROW_LOWBRIDGE_E1 starts at 208");
 	Check(static_cast<int>(OVERLAY_NARROW_LOWBRIDGE_E4) == 211, "OVERLAY_NARROW_LOWBRIDGE_E4 ends at 211");
-	Check(static_cast<int>(OVERLAY_COUNT) == 212 && static_cast<int>(OVERLAY_COUNT) <= 254, "OVERLAY_COUNT == 212 fits inside 1-byte OverlayPack serialization");
+	Check(static_cast<int>(OVERLAY_SINGLE_LOWBRIDGE_01) == 212 && static_cast<int>(OVERLAY_SINGLE_LOWBRIDGE_28) == 239 &&
+		static_cast<int>(OVERLAY_SINGLE_LOWBRIDGE_E4) == 243, "OLOBRDG01..28 and OLOBRDGE1..4 take slots 212..243");
+	Check(static_cast<int>(OVERLAY_COUNT) == 248 && static_cast<int>(OVERLAY_COUNT) <= 254, "OVERLAY_COUNT == 248 fits inside 1-byte OverlayPack serialization");
 
 	bool predicates_ok = true;
 	for (int i = 1; i <= 28; i++) {
-		OverlayType const w = Low_Bridge_Piece_Overlay(false, i);
-		OverlayType const n = Low_Bridge_Piece_Overlay(true, i);
+		OverlayType const w = Low_Bridge_Piece_Overlay(LowBridgeFamily::Wide, i);
+		OverlayType const n = Low_Bridge_Piece_Overlay(LowBridgeFamily::Narrow, i);
+		OverlayType const o = Low_Bridge_Piece_Overlay(LowBridgeFamily::Single, i);
+		if (!Overlay_Is_Single_Low_Bridge(o) || Overlay_Is_Narrow_Low_Bridge(o) || Overlay_Is_Wide_Low_Bridge(o) || !Overlay_Is_Any_Low_Bridge(o)) predicates_ok = false;
+		if (Low_Bridge_Span_Width(o) != 1 || Low_Bridge_Piece_Index(o) != i || Low_Bridge_Is_EW(o) != Low_Bridge_Is_EW(n)) predicates_ok = false;
+		if (Overlay_Same_Low_Bridge_Family(o, n) || Overlay_Is_Standing_Low_Bridge(o) != (i <= 26)) predicates_ok = false;
 		if (!Overlay_Is_Wide_Low_Bridge(w) || Overlay_Is_Narrow_Low_Bridge(w) || !Overlay_Is_Any_Low_Bridge(w)) predicates_ok = false;
 		if (!Overlay_Is_Narrow_Low_Bridge(n) || Overlay_Is_Wide_Low_Bridge(n) || !Overlay_Is_Any_Low_Bridge(n)) predicates_ok = false;
 		if (Low_Bridge_Span_Width(w) != 3 || Low_Bridge_Span_Width(n) != 2) predicates_ok = false;
@@ -292,10 +298,13 @@ void Test_Slots_And_Predicates()
 		if (DamageLook::Low_Bridge_Look(Low_Bridge_Piece_Index(n)).Stage != DamageLook::Low_Bridge_Look(i).Stage) predicates_ok = false;
 		if (BridgeBuild::Low_Piece_Comes_In(i) != (i == 27 || i == 28)) predicates_ok = false;
 	}
-	Check(predicates_ok, "all 28 narrow/wide low bridge predicates, span widths, axis & DamageLook/BridgeBuild agree");
+	Check(predicates_ok, "all 28 wide/2-lane/1-lane low bridge predicates, span widths, axis & DamageLook/BridgeBuild agree");
 
 	Check(Low_Bridge_Span_Width(OVERLAY_NARROW_LOWBRIDGE_E1) == 2 && Low_Bridge_Span_Width(OVERLAY_LOWBRIDGE_FAKE_END1) == 3, "fake-end span width distinguishes 2-lane vs 3-lane");
 	Check(Low_Bridge_Span_Width(OVERLAY_CRATE) == 0 && !Overlay_Is_Any_Low_Bridge(OVERLAY_NARROW_LOWBRIDGE_E1), "non-bridge and fake-end overlays excluded cleanly");
+	Check(Low_Bridge_Span_Width(OVERLAY_SINGLE_LOWBRIDGE_E1) == 1 && Low_Bridge_End_Index(OVERLAY_SINGLE_LOWBRIDGE_E4) == 4 &&
+		Low_Bridge_End_Index(OVERLAY_NARROW_LOWBRIDGE_E2) == 2 && Low_Bridge_End_Index(OVERLAY_LOWBRIDGE_FAKE_END3) == 3 &&
+		Low_Bridge_End_Index(OVERLAY_SINGLE_LOWBRIDGE_28) == 0, "shore end helpers of the three families decode");
 }
 
 void Test_2Lane_Vs_3Lane_And_Repair_RoundTrip()
@@ -391,12 +400,58 @@ void Test_2Lane_Vs_3Lane_And_Repair_RoundTrip()
 		"NS 2-lane CABHUT repair restores intact passable bridge across both lanes");
 }
 
+void Test_1Lane_Bridge()
+{
+	// A 1-lane bridge in each axis, with another 1-lane bridge touching the east-west one on each side.
+	for (int axis = 0; axis < 2; axis++) {
+		bool const ew = (axis == 0);
+		TestGrid g(32, 32);
+		auto cell = [&](int along, int across) -> TestCell & { return(ew ? g.At(along, across) : g.At(across, along)); };
+		auto put = [&](int across) {
+			for (int i = 5; i <= 9; i++) {
+				int const pid = ew ? ((i == 5) ? 21 : (i == 9) ? 19 : 1 + (i % 4)) : ((i == 5) ? 23 : (i == 9) ? 25 : 10 + (i % 4));
+				g.Set_Bridge_Cell(ew ? i : across, ew ? across : i, Low_Bridge_Piece_Overlay(LowBridgeFamily::Single, pid), 0);
+			}
+		};
+		put(9);
+		put(10);
+		put(11);
+		int const damaged = ew ? 7 : 16;
+		int const gap = ew ? 27 : 28;
+		auto pid_at = [&](int along, int across) { return(Low_Bridge_Piece_Index(cell(along, across).Overlay)); };
+		bool const d1 = ew ? g.Hit_Low_Bridge(7, 10) : g.Hit_Low_Bridge(10, 7);
+		Check(!d1 && pid_at(7, 10) == damaged, "first hit on a 1-lane bridge damages its one cell");
+		bool const d2 = ew ? g.Hit_Low_Bridge(7, 10) : g.Hit_Low_Bridge(10, 7);
+		Check(d2 && pid_at(7, 10) == gap && !Overlay_Is_Standing_Low_Bridge(cell(7, 10).Overlay), "second hit opens the gap");
+		Check(pid_at(6, 10) == (ew ? 9 : 17) && pid_at(8, 10) == (ew ? 8 : 18), "the pieces either side of the gap become broken ends");
+		bool beside_ok = true;
+		for (int i = 5; i <= 9; i++) {
+			int const pid = ew ? ((i == 5) ? 21 : (i == 9) ? 19 : 1 + (i % 4)) : ((i == 5) ? 23 : (i == 9) ? 25 : 10 + (i % 4));
+			if (pid_at(i, 9) != pid || pid_at(i, 11) != pid) beside_ok = false;
+		}
+		Check(beside_ok, "touching parallel 1-lane bridges keep every piece");
+	}
+
+	TestGrid g(32, 32);
+	for (int x = 5; x <= 9; x++) {
+		g.Set_Bridge_Cell(x, 10, Low_Bridge_Piece_Overlay(LowBridgeFamily::Single, (x == 5) ? 21 : (x == 9) ? 19 : 2), 0);
+	}
+	g.Hit_Low_Bridge(7, 10);
+	g.Hit_Low_Bridge(7, 10);
+	bool repaired = g.Repair_From_Hut(4, 12);
+	for (int x = 5; x <= 9; x++) {
+		if (!Overlay_Is_Single_Low_Bridge(g.At(x, 10).Overlay) || !Overlay_Is_Standing_Low_Bridge(g.At(x, 10).Overlay)) repaired = false;
+		if (g.At(x, 9).Overlay != OVERLAY_NONE || g.At(x, 11).Overlay != OVERLAY_NONE) repaired = false;
+	}
+	Check(repaired, "hut repair restores a 1-lane bridge and writes no cell beside it");
+}
+
 void Test_Mapgen_Dirt_Road_Crossings()
 {
-	auto run_plan = [](TestGrid const & g, int sx, int sy, int dx, int dy, int & out_lead, int & out_wlen,
+	auto run_plan = [](TestGrid const & g, int sx, int sy, int dx, int dy, int lanes, int & out_lead, int & out_wlen,
 		LowBridge::Box & out_b, bool & out_h, LowBridge::Box & hut_near, LowBridge::Box & hut_far) {
 		return(LowBridge::Plan_Narrow_Crossing(
-			sx, sy, dx, dy,
+			sx, sy, dx, dy, lanes,
 			[&](int px, int py) { return(g.In_Bounds(px, py)); },
 			[&](int px, int py, int & h, OverlayType & ov, bool & ic, bool & iw, bool & occ, bool & cl, bool & br, bool & inv) {
 				TestCell const & c = g.At(px, py);
@@ -417,7 +472,7 @@ void Test_Mapgen_Dirt_Road_Crossings()
 	int lead = 0, wlen = 0;
 	bool horiz = false;
 	LowBridge::Box b{}, h_near{}, h_far{};
-	bool const ew_ok = run_plan(mg, 6, 10, 1, 0, lead, wlen, b, horiz, h_near, h_far);
+	bool const ew_ok = run_plan(mg, 6, 10, 1, 0, 2, lead, wlen, b, horiz, h_near, h_far);
 	Check(ew_ok && horiz && lead == 3 && wlen == 4 && b.X == 8 && b.Y == 10 && b.Width == 6 && b.Height == 2,
 		"mapgen plans 2-lane EW narrow bridge (width=6, lanes=2) across 4-cell river");
 
@@ -443,7 +498,7 @@ void Test_Mapgen_Dirt_Road_Crossings()
 			mg_ns.At(x, y).Water = true;
 		}
 	}
-	bool const ns_ok = run_plan(mg_ns, 15, 19, 0, -1, lead, wlen, b, horiz, h_near, h_far);
+	bool const ns_ok = run_plan(mg_ns, 15, 19, 0, -1, 2, lead, wlen, b, horiz, h_near, h_far);
 	Check(ns_ok && !horiz && lead == 3 && wlen == 3 && b.X == 15 && b.Y == 13 && b.Width == 2 && b.Height == 5,
 		"mapgen plans 2-lane NS narrow bridge (lanes=2, height=5) northward across 3-cell river");
 	Check(hut_box_within_2(h_near, b) && hut_box_within_2(h_far, b),
@@ -451,12 +506,29 @@ void Test_Mapgen_Dirt_Road_Crossings()
 
 	// Reject parallel adjacent bridge within 1 cell laterally & reject height mismatch & reject >12-cell river
 	mg.At(9, 12).Overlay = OVERLAY_LOWBRIDGE_01;
-	Check(!run_plan(mg, 6, 10, 1, 0, lead, wlen, b, horiz, h_near, h_far),
+	Check(!run_plan(mg, 6, 10, 1, 0, 2, lead, wlen, b, horiz, h_near, h_far),
 		"mapgen rejects 2-lane crossing bordering an existing low bridge");
 	mg.At(9, 12).Overlay = OVERLAY_NONE;
 	mg.At(13, 10).Height = 2;
-	Check(!run_plan(mg, 6, 10, 1, 0, lead, wlen, b, horiz, h_near, h_far),
+	Check(!run_plan(mg, 6, 10, 1, 0, 2, lead, wlen, b, horiz, h_near, h_far),
 		"mapgen rejects crossing with mismatched bank elevation");
+
+	// Uneven banks: the far bank of the second lane lies one cell further, so only one lane fits.
+	TestGrid step(32, 32);
+	for (int y = 0; y < 32; y++) {
+		for (int x = 9; x <= (y == 11 ? 13 : 12); x++) {
+			step.At(x, y).Clear = false;
+			step.At(x, y).Water = true;
+		}
+	}
+	Check(!run_plan(step, 6, 10, 1, 0, 2, lead, wlen, b, horiz, h_near, h_far), "mapgen rejects 2-lane crossing between uneven banks");
+	Check(run_plan(step, 6, 10, 1, 0, 1, lead, wlen, b, horiz, h_near, h_far) && b.X == 8 && b.Y == 10 && b.Width == 6 && b.Height == 1,
+		"mapgen plans a 1-lane crossing on the first lane of uneven banks");
+	Check(hut_box_within_2(h_near, b) && hut_box_within_2(h_far, b), "1-lane CABHUT search boxes stay within reach of the bridge");
+	Check(run_plan(step, 6, 11, 1, 0, 1, lead, wlen, b, horiz, h_near, h_far) && b.Y == 11 && b.Width == 7 && b.Height == 1,
+		"mapgen plans a 1-lane crossing on the second lane of uneven banks");
+	step.At(9, 11).Overlay = OVERLAY_NARROW_LOWBRIDGE_01;
+	Check(!run_plan(step, 6, 10, 1, 0, 1, lead, wlen, b, horiz, h_near, h_far), "mapgen rejects a 1-lane crossing touching another low bridge");
 
 	// Source check: wide paved crossings stay on LOBRDG while rural roads call narrow crossing helper under Definitive guard.
 	std::filesystem::path const mapgen_src = std::filesystem::path(OPENTS_SOURCE_DIR) / "code" / "mapgen.cpp";
@@ -464,7 +536,7 @@ void Test_Mapgen_Dirt_Road_Crossings()
 	Check(!src.empty()
 		&& src.find("Map[Cell(x, y)].Overlay = OVERLAY_LOWBRIDGE_21;") != std::string::npos
 		&& src.find("Bridge_Rural_Road_Water_Crossings") != std::string::npos
-		&& src.find("OVERLAY_NARROW_LOWBRIDGE_21") != std::string::npos
+		&& src.find("Low_Bridge_Piece_Overlay(family, 21)") != std::string::npos
 		&& src.find("Rulesets::Is_Definitive()") != std::string::npos,
 		"mapgen.cpp keeps wide paved crossings on LOBRDG and gates NLOBRDG dirt-road bridges cleanly");
 }
@@ -527,63 +599,56 @@ void Test_Ini_And_Asset_Contracts()
 	Check(ov_list.size() == 180 && ov_list.back() == "CRATE", "rules.ini loads 180 stock overlays ending with CRATE (179)");
 
 	for (auto const & kv : y_ord["OVERLAYTYPES"]) ov_list.push_back(Upper(kv.second));
-	Check(ov_list.size() == static_cast<size_t>(OVERLAY_COUNT),
-		"merged rules.ini + YRPARITY.INI overlay list matches C++ OVERLAY_COUNT (212)");
-
-	bool names_match = (ov_list.size() == static_cast<size_t>(OVERLAY_COUNT));
-	bool ini_flags_ok = true;
-	for (int i = 1; i <= 28 && names_match; i++) {
-		char buf[16];
-		std::snprintf(buf, sizeof(buf), "NLOBRDG%02d", i);
-		size_t const slot = static_cast<size_t>(OVERLAY_NARROW_LOWBRIDGE_01) + (i - 1);
-		if (ov_list[slot] != buf) names_match = false;
-		auto it = y_map.find(buf);
-		if (it == y_map.end()) { ini_flags_ok = false; break; }
-		auto const & sec = it->second;
-		if (sec.at("LAND") != "Road" || sec.at("THEATER") != "yes" || sec.at("DEMANDLOAD") != "true") ini_flags_ok = false;
-		if (i <= 26) {
-			if (sec.at("NOUSETILELANDTYPE") != "true" || sec.at("RADARINVISIBLE") != "false") ini_flags_ok = false;
-		} else {
-			if (sec.at("NOUSETILELANDTYPE") != "false" || sec.at("RADARINVISIBLE") != "true") ini_flags_ok = false;
-		}
+	// The 1-lane set is added to the game data at its release step; data without it still has the 2-lane set right.
+	bool const has_single = (ov_list.size() != static_cast<size_t>(OVERLAY_SINGLE_LOWBRIDGE_01));
+	Check(ov_list.size() == static_cast<size_t>(OVERLAY_COUNT) || !has_single,
+		"merged rules.ini + YRPARITY.INI overlay list matches C++ OVERLAY_COUNT");
+	if (!has_single) {
+		std::printf("%-72s %s\n", "game data without the OLOBRDG set, its contract scan", "skipped");
 	}
-	for (int i = 1; i <= 4 && names_match; i++) {
-		char buf[16];
-		std::snprintf(buf, sizeof(buf), "NLOBRDGE%d", i);
-		size_t const slot = static_cast<size_t>(OVERLAY_NARROW_LOWBRIDGE_E1) + (i - 1);
-		if (ov_list[slot] != buf) names_match = false;
-		auto it = y_map.find(buf);
-		if (it == y_map.end()) { ini_flags_ok = false; break; }
-		auto const & sec = it->second;
-		if (sec.at("LAND") != "Road" || sec.at("THEATER") != "yes" || sec.at("DEMANDLOAD") != "true") ini_flags_ok = false;
-	}
-	Check(names_match, "YRPARITY.INI [OverlayTypes] indices align 1:1 with C++ enum slots 180..211");
-	Check(ini_flags_ok, "NLOBRDG01..28 and NLOBRDGE1..4 flags match standing/gap rules & art headers");
 
-	if (std::filesystem::exists(pcache_dir)) {
+	struct FamilyData { char const * Stem; LowBridgeFamily Family; OverlayType FirstEnd; };
+	FamilyData const families[2] = {
+		{"NLOBRDG", LowBridgeFamily::Narrow, OVERLAY_NARROW_LOWBRIDGE_E1},
+		{"OLOBRDG", LowBridgeFamily::Single, OVERLAY_SINGLE_LOWBRIDGE_E1},
+	};
+	for (int f = 0; f < (has_single ? 2 : 1); f++) {
+		bool names_match = (ov_list.size() >= static_cast<size_t>(families[f].FirstEnd) + 4);
+		bool ini_flags_ok = true;
 		int ok_shps = 0;
-		char const * theaters[2] = {"TEM", "SNO"};
-		for (int t = 0; t < 2; t++) {
-			for (int i = 1; i <= 28; i++) {
-				char fname[32];
-				std::snprintf(fname, sizeof(fname), "NLOBRDG%02d.%s", i, theaters[t]);
-				std::ifstream f(pcache_dir / fname, std::ios::binary);
-				uint16_t hdr[4] = {};
-				if (f.read(reinterpret_cast<char *>(hdr), sizeof(hdr)) && hdr[0] == 0 && hdr[1] == 144 && hdr[2] == 96 && hdr[3] == 6) {
-					ok_shps++;
-				}
+		for (int i = 1; i <= 32 && names_match; i++) {
+			bool const end = (i > 28);
+			char buf[16];
+			if (end) {
+				std::snprintf(buf, sizeof(buf), "%sE%d", families[f].Stem, i - 28);
+			} else {
+				std::snprintf(buf, sizeof(buf), "%s%02d", families[f].Stem, i);
 			}
-			for (int i = 1; i <= 4; i++) {
-				char fname[32];
-				std::snprintf(fname, sizeof(fname), "NLOBRDGE%d.%s", i, theaters[t]);
-				std::ifstream f(pcache_dir / fname, std::ios::binary);
+			size_t const slot = end ? static_cast<size_t>(families[f].FirstEnd) + (i - 29)
+				: static_cast<size_t>(Low_Bridge_Piece_Overlay(families[f].Family, i));
+			if (ov_list[slot] != buf) names_match = false;
+			auto it = y_map.find(buf);
+			if (it == y_map.end()) { ini_flags_ok = false; break; }
+			auto const & sec = it->second;
+			if (sec.at("LAND") != "Road" || sec.at("THEATER") != "yes" || sec.at("DEMANDLOAD") != "true") ini_flags_ok = false;
+			if (!end) {
+				bool const stands = (i <= 26);
+				if (sec.at("NOUSETILELANDTYPE") != (stands ? "true" : "false") || sec.at("RADARINVISIBLE") != (stands ? "false" : "true")) ini_flags_ok = false;
+			}
+			for (char const * theater : {"TEM", "SNO"}) {
+				std::ifstream shp(pcache_dir / (std::string(buf) + "." + theater), std::ios::binary);
 				uint16_t hdr[4] = {};
-				if (f.read(reinterpret_cast<char *>(hdr), sizeof(hdr)) && hdr[0] == 0 && hdr[1] == 144 && hdr[2] == 96 && hdr[3] == 2) {
+				if (shp.read(reinterpret_cast<char *>(hdr), sizeof(hdr)) && hdr[0] == 0 && hdr[1] == 144 && hdr[2] == 96 && hdr[3] == (end ? 2 : 6)) {
 					ok_shps++;
 				}
 			}
 		}
-		Check(ok_shps == 64, "PCACHE holds all 64 NLOBRDG*.{TEM,SNO} SHPs with valid 144x96 headers");
+		std::printf("%s\n", families[f].Stem);
+		Check(names_match, "YRPARITY.INI [OverlayTypes] order matches the C++ enum slots");
+		Check(ini_flags_ok, "piece and shore end flags match the standing and gap rules");
+		if (std::filesystem::exists(pcache_dir)) {
+			Check(ok_shps == 64, "PCACHE holds all 64 SHPs of the family with valid 144x96 headers");
+		}
 	}
 }
 
@@ -593,6 +658,7 @@ int main()
 {
 	Test_Slots_And_Predicates();
 	Test_2Lane_Vs_3Lane_And_Repair_RoundTrip();
+	Test_1Lane_Bridge();
 	Test_Mapgen_Dirt_Road_Crossings();
 	Test_Ini_And_Asset_Contracts();
 	return(Failures == 0 ? 0 : 1);

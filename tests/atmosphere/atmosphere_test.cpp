@@ -701,18 +701,6 @@ void Test_Features(void)
 	// One hour for every option: the drawn world's (look.Hour = u * 24 / 65536, noon without a day clock).
 	Check(Feature_Hour(false, 0) == 12.0f && Feature_Hour(true, 0) == 0.0f && Feature_Hour(true, 16384) == 6.0f
 		&& Feature_Hour(true, 49152) == 18.0f, "the options' hour is the drawn world's");
-
-	// The [Video] keys: each option's own, round trip, a missing key keeps the default.
-	std::map<std::string, bool> ini;
-	Save_Mask(Bit(OPT_HAZE) | Bit(OPT_DEW), [&ini](char const * key, bool on) { ini[key] = on; });
-	unsigned const back = Load_Mask(all, [&ini](char const * key, bool on) {
-		auto const at = ini.find(key);
-		return at == ini.end() ? on : at->second;
-	});
-	Check(ini.size() == OPT_COUNT && ini.count("AtmosHaze") == 1 && ini.count("AtmosSandDrift") == 1 && ini.count("AtmosTiberiumGlow") == 1
-		&& back == (Bit(OPT_HAZE) | Bit(OPT_DEW)), "the eight [Video] keys round-trip");
-	unsigned const fresh = Load_Mask(all, [](char const *, bool on) { return on; });
-	Check(fresh == all, "with no keys in SUN.INI every option is on");
 }
 
 }	// namespace

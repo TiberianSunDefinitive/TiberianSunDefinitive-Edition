@@ -268,8 +268,8 @@ enum BridgeStyle {
 	BRIDGE_STYLE_NONE = 0,
 	BRIDGE_STYLE_HIGH = 1,		// Concrete high bridges (BRIDGE1/2, BRIDGB1/2) -> MATERIAL_DECK
 	BRIDGE_STYLE_RAIL = 2,		// Steel train bridges (RAIL_BRIDGE1/2 / RAILBRDG1/2) -> MATERIAL_STEEL
-	BRIDGE_STYLE_LOW = 3,		// Wooden low bridges (LOBRDG*, NLOBRDG*, LOWBRIDGE) -> MATERIAL_WOOD
-	BRIDGE_STYLE_LOW_END = 4	// Wooden low bridge shore ends (LOBRDGE1..4, NLOBRDGE*) -> MATERIAL_WOOD
+	BRIDGE_STYLE_LOW = 3,		// Wooden low bridges (LOBRDG*, NLOBRDG*, OLOBRDG*, LOWBRIDGE) -> MATERIAL_WOOD
+	BRIDGE_STYLE_LOW_END = 4	// Wooden low bridge shore ends (LOBRDGE1..4, NLOBRDGE*, OLOBRDGE*) -> MATERIAL_WOOD
 };
 
 enum BridgeAxis : uint8_t {
@@ -327,7 +327,7 @@ inline char const * Find_Prefix_NoCase(char const * text, char const * prefix)
 
 }	// namespace detail
 
-// Parses a numbered low-bridge piece suffix (`LOBRDG01..28` or `NLOBRDG01..28`); returns 1..28 or 0.
+// Parses a numbered low-bridge piece suffix (`LOBRDG01..28`, `NLOBRDG01..28` or `OLOBRDG01..28`); returns 1..28 or 0.
 inline int Parse_Low_Bridge_Index(char const * name)
 {
 	if (name == nullptr) {
@@ -350,7 +350,7 @@ inline int Parse_Low_Bridge_Index(char const * name)
 	return (val >= 1 && val <= 28) ? val : 0;
 }
 
-// Parses a low-bridge shore end suffix (`LOBRDGE1..4` or `NLOBRDGE1..4`); returns 1..4 or 0.
+// Parses a low-bridge shore end suffix (`LOBRDGE1..4`, `NLOBRDGE1..4` or `OLOBRDGE1..4`); returns 1..4 or 0.
 inline int Parse_Low_Bridge_End_Index(char const * name)
 {
 	if (name == nullptr) {
@@ -382,7 +382,7 @@ inline BridgeAxis Low_Bridge_Axis(int index)
 	return BRIDGE_AXIS_NONE;
 }
 
-// Classifies an overlay by INI/graphic name alone (supports BRIDGE*, BRIDGB*, RAILBRDG*, LOBRDG*, NLOBRDG*).
+// Classifies an overlay by INI/graphic name alone (supports BRIDGE*, BRIDGB*, RAILBRDG*, LOBRDG*, NLOBRDG*, OLOBRDG*).
 inline BridgeStyle Classify_Bridge_Names(char const * ini_name, char const * graphic_name = nullptr)
 {
 	auto has = [&](char const * pat) {

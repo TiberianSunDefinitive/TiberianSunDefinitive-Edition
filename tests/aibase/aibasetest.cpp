@@ -28,6 +28,21 @@ namespace
 
 	#define EXPECT(expr) Check((expr), #expr, __LINE__)
 
+	void Test_Silo_Need(void)
+	{
+		// A refinery's 80 bails with 28-bail loads: a silo is wanted once fewer than two loads (56) fit.
+		EXPECT(!AIBase::Wants_Silo(80, 0, 28, 0, false));
+		EXPECT(!AIBase::Wants_Silo(80, 24, 28, 0, false));
+		EXPECT(AIBase::Wants_Silo(80, 25, 28, 0, false));
+		EXPECT(AIBase::Wants_Silo(80, 80, 28, 0, false));
+		// One already on the way, no storage at all, or the cap reached: none.
+		EXPECT(!AIBase::Wants_Silo(80, 80, 28, 0, true));
+		EXPECT(!AIBase::Wants_Silo(0, 0, 28, 0, false));
+		EXPECT(!AIBase::Wants_Silo(80, 80, 0, 0, false));
+		EXPECT(!AIBase::Wants_Silo(1280, 1280, 28, AIBase::SILO_MAX, false));
+		EXPECT(AIBase::Wants_Silo(1160, 1160, 28, AIBase::SILO_MAX - 1, false));
+	}
+
 	void Test_Low_Power_Interrupt(void)
 	{
 		AIBase::Values v;
@@ -374,6 +389,7 @@ int main(void)
 	Test_Layout_And_Paving();
 	Test_Field_Creep_And_Second_Base();
 	Test_Memory_Serialization_And_Digest();
+	Test_Silo_Need();
 
 	std::printf("aibase: %d checks, %d failures\n", Checks, Failures);
 	return(Failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE);

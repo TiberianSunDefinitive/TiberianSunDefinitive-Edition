@@ -68,9 +68,10 @@
 
 /*
  * Stage 8 (profile-2440): Commander profiles.
- * - Pre-match (Match_Start): reads COMMANDERS.INI once if armed from skirmish setup and all single-player standard
- *   skirmish guards pass; writes whole-number Expectations, MatchId, and commander identity into each participating
- *   hostile "new" computer house's AIMemory PROF record.
+ * - Pre-match (Match_Start): names the computers of every skirmish and network match after commanders. Reads
+ *   COMMANDERS.INI once if armed from skirmish setup and all single-player standard skirmish guards pass; writes
+ *   whole-number Expectations, MatchId, and commander identity into each participating hostile "new" computer house's
+ *   AIMemory PROF record.
  * - In-match (House_AI, Note_Kill, Pick_Weight): reads and writes PROF only (never disk, Options, wall clock, or
  *   PlayerPtr). Whole-number arithmetic, 0 random draws, fixed array order.
  * - Post-match (Match_End): pools what participating new computer houses saw of the human player and updates
@@ -93,7 +94,7 @@ namespace
 
 	HouseState States[AIVision::HOUSE_SLOTS];
 
-	// Armed exclusively by SkirmishScreenClass::Start_Game; consumed at the start of the scenario.
+	// Armed by the skirmish setup's seating and the tour's (WDT_Seat_Bots); consumed at the start of the scenario.
 	bool ArmedFromSetup = false;
 	int ArmedPlayerSideChoice = AIProfile::SIDE_UNKNOWN_IDX;
 	std::vector<int> ArmedComputerChoices;
@@ -704,7 +705,7 @@ void AIProfileControl::Load_Dossier(AIProfile::Dossier & out)
 			AIProfile::CommanderRecord & cmd = out.Commanders[side][i];
 			std::string const saved_name = ini.Get_String(sec, "Name");
 			if (!saved_name.empty() && ((side == 0 && gdi_csv == NULL) || (side == 1 && nod_csv == NULL))) {
-				cmd.Name = saved_name;
+				cmd.Name = AIProfile::Retitled_Commander_Name(saved_name);
 			}
 			cmd.Wins = std::max(0, ini.Get_Int(sec, "Wins", 0));
 			cmd.Losses = std::max(0, ini.Get_Int(sec, "Losses", 0));
@@ -846,7 +847,8 @@ bool AIProfileControl::Session_Allows_Memory(void)
 	if (Rule == NULL || !Rule->Profile.Enabled || !AIFix::Active() || !Options.RememberHabits) {
 		return(false);
 	}
-	if (Session.Type != GAME_SKIRMISH || Session.IsWDT || Session.Play || Session.Observe || Session.AIOnly) {
+	// A World Domination Tour battle is a local skirmish and counts like one.
+	if (Session.Type != GAME_SKIRMISH || Session.Play || Session.Observe || Session.AIOnly) {
 		return(false);
 	}
 	if (Spawner_Is_Active() || Spawner_Is_Requested() || Spawner_Benchmark_Frames() > 0
@@ -938,23 +940,18 @@ void AIProfileControl::Match_Start(char const * scenario_name)
 		return;
 	}
 
-	if (!was_armed || Session.Type != GAME_SKIRMISH || Session.IsWDT || Rule == NULL || !AIFix::Active()) {
+	if (Session.Type == GAME_NORMAL || Rule == NULL || !AIFix::Active()) {
 		return;
 	}
-	if (Spawner_Is_Active() || Spawner_Is_Requested() || Spawner_Benchmark_Frames() > 0
-		|| Spawner_Frame_Checksum() || Spawner_Background()) {
-		return;
-	}
-	GameModeType const & active_mode = GameModes::Active();
-	if (active_mode.SoleSurvivor || active_mode.Horde || active_mode.DiscArena || active_mode.DropshipMode) {
-		return;
-	}
+	// Every machine of a network match picks the names itself, so nothing local (PlayerPtr, the map's file name, the
+	// dossier) may enter the pick there.
+	bool const shared = Session.Type != GAME_SKIRMISH;
 
 	int human_count = 0;
 	std::vector<HouseClass *> bots;
 	std::vector<int> bot_choices;
 	uint32_t seat_sig = 2166136261u;
-	if (PlayerPtr != NULL) {
+	if (!shared && PlayerPtr != NULL) {
 		seat_sig = (seat_sig ^ (uint32_t)(PlayerPtr->SpawnWaypoint + 31)) * 16777619u;
 	}
 
@@ -968,17 +965,20 @@ void AIProfileControl::Match_Start(char const * scenario_name)
 			continue;
 		}
 		int choice = AIProfile::CMD_CHOICE_AUTO;
+		bool named = false;
 		for (int c = 0; c < Session.Computers.Count(); c++) {
 			NodeNameType const * node = Session.Computers[c];
 			if (node != NULL && node->Player.ID == (int)h->HeapID) {
 				if (c < (int)setup_choices.size()) {
 					choice = setup_choices[(size_t)c];
 				}
+				// A launch file may name its computer seats itself (DifficultyBasedAINames).
+				named = !was_armed && Spawner_Is_Active() && node->Name[0] != '\0';
 				break;
 			}
 		}
 		bots.push_back(h);
-		bot_choices.push_back(choice);
+		bot_choices.push_back(named ? AIProfile::CMD_CHOICE_GENERIC : choice);
 		seat_sig = (seat_sig ^ (uint32_t)((int)h->HeapID + 17)) * 16777619u;
 		seat_sig = (seat_sig ^ (uint32_t)(Side_Of_House(h) + 3)) * 16777619u;
 		seat_sig = (seat_sig ^ (uint32_t)((int)h->Difficulty + 5)) * 16777619u;
@@ -988,7 +988,7 @@ void AIProfileControl::Match_Start(char const * scenario_name)
 	if (bots.empty()) {
 		return;
 	}
-	bool const memory_active = Session_Allows_Memory() && (Options.CheatFlags & CHEAT_ALL) == 0
+	bool const memory_active = was_armed && Session_Allows_Memory() && (Options.CheatFlags & CHEAT_ALL) == 0
 		&& human_count == 1 && PlayerPtr != NULL && PlayerPtr->IsHuman && PlayerPtr->Is_Human_Player() && !PlayerPtr->IsObserver;
 	if (!Rule->Profile.CommanderNames && !memory_active) {
 		return;
@@ -1002,7 +1002,7 @@ void AIProfileControl::Match_Start(char const * scenario_name)
 		Init_Roster_Only(dossier);
 	}
 
-	int const resolved_player_side = (PlayerPtr != NULL && !PlayerPtr->IsObserver) ? Side_Of_House(PlayerPtr) : AIProfile::SIDE_UNKNOWN_IDX;
+	int const resolved_player_side = (!shared && PlayerPtr != NULL && !PlayerPtr->IsObserver) ? Side_Of_House(PlayerPtr) : AIProfile::SIDE_UNKNOWN_IDX;
 	// Before the match starts, a Random player seat hides which faction the player rolled from the computer's expectations.
 	int const pre_match_player_side = (setup_player_side == AIProfile::SIDE_GDI_IDX || setup_player_side == AIProfile::SIDE_NOD_IDX)
 		? setup_player_side
@@ -1010,7 +1010,7 @@ void AIProfileControl::Match_Start(char const * scenario_name)
 
 	uint32_t const scen_seed = ScenarioMapDigest ^ ((uint32_t)Seed * 2654435761u);
 	uint64_t const match_id = AIProfile::Generate_Match_Id(
-		dossier, scenario_name != NULL ? scenario_name : "", scen_seed, resolved_player_side, (int)bots.size(), seat_sig);
+		dossier, (!shared && scenario_name != NULL) ? scenario_name : "", scen_seed, resolved_player_side, (int)bots.size(), seat_sig);
 
 	unsigned used_mask[AIProfile::SIDES] = {};
 	for (size_t idx = 0; idx < bots.size(); idx++) {

@@ -32,6 +32,18 @@ int main()
 	CHECK(ambient[2].Text == "Philadelphia station reports all sectors green");
 	CHECK(ambient[4].Key == "RELIEF");
 
+	CHECK(Reveal(0) == 0 && Reveal(.425) == .5 && Reveal(1) == 1);
+	OrbitStatus orbit;
+	orbit.Record("", true, true);
+	CHECK(!orbit.Down);
+	orbit.Record("2026-12-12 01:02:03", true, true);
+	orbit.Record("2026-12-11 02:00:00", false, true);
+	CHECK(orbit.Down && Ambient(orbit.Down)[2].Text.find("Philadelphia down") != std::string::npos);
+	orbit.Record("2026-12-13 02:00:00", true, false);
+	CHECK(!orbit.Down);
+	orbit.Record("2026-12-14 02:00:00", false, true);
+	CHECK(!orbit.Down);
+
 	// Front line format (template.html:639).
 	ItemType const f = Front_Line("NORTH AMERICA", "Great Plains", "GDI");
 	CHECK(f.Key == "FRONT");
