@@ -28,3 +28,6 @@ modernization/tools/garrison_art/take.py
 modernization/tools/garrison_art/snowfix/last_01_03/v.py
 modernization/tools/nod_tunnel/family_ref.py
 modernization/tools/nod_tunnel/take.py
+# Local observer HUD design references contain captured game artwork.
+modernization/docs/observer-hud.html
+modernization/docs/observer-hud.md

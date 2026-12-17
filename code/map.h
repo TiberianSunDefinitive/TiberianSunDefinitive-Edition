@@ -276,7 +276,7 @@ class MapClass: public GScreenClass
 		static bool Is_Tile_Water_Ice(IsometricTileType tile);
 		bool Ice_Growth_AI(void);
 		void Ice_Solidification_AI(void);
-		void Break_Ice_Later(Cell const & cell, int delay);
+		void Schedule_Bridge_Impact(Cell const & cell, int delay);
 		void Recalc_Ice_Cells(void);
 
 		/*
@@ -488,11 +488,7 @@ class MapClass: public GScreenClass
 		*/
 		int TotalValue;
 
-		/*
-		 * Tracks a cracked ice cell awaiting re-solidification. SolidifyFrame is the
-		 * game frame at which the cell turns back into full ice. A negative one marks ice a fallen
-		 * bridge piece is about to land on: it breaks open at that game frame, the sign taken off.
-		 */
+		// Negative frames schedule bridge impacts on any terrain, positive frames schedule refreezing.
 		struct CrackedIceStruct
 		{
 			CrackedIceStruct(int solidify_frame = 0) : CellID(0,0), SolidifyFrame(solidify_frame) {}
@@ -535,11 +531,6 @@ class MapClass: public GScreenClass
 		Cell DeformCell;
 		int DeformFrame;
 
-		/*
-		 * These are the ice cells that are currently cracked, each one waiting for the frame
-		 * at which it may freeze over again. Only the cells on this list have to be revisited
-		 * as the ice recovers, rather than every cell of the playfield.
-		 */
 		DynamicVectorClass<CrackedIceStruct> CrackedIce;
 
 	public:

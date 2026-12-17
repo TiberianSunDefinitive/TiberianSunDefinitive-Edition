@@ -130,6 +130,7 @@
 #include "logic.h"
 #include "mixfile.h"
 #include "narrowhigh.h"
+#include "bridgeimpact.h"
 #include "objecttint.h"
 #include "overlay.h"
 #include "overtype.h"
@@ -1539,24 +1540,22 @@ void CellClass::Recalc_Attributes(int cell_height)
 
 /// <summary>
 /// Destroys the bridge deck passing over this cell.
-/// Anything standing on the deck is killed outright and anything hanging beneath it is turned
-/// loose to fall, then the cell is queued up for the map to knock the span down. Debris and an
-/// explosion usually accompany the collapse. The narrow elevated bridges throw what they are made of:
-/// the one-lane truss always metal, the two-lane concrete deck none.
+/// Elevated pieces hit the ground later, while a raised terrain tile carries its occupants down immediately.
 /// </summary>
-/// <param name="lanes">Lanes of the bridge: 3 for the stock bridges.</param>
-/// <remarks>Nothing happens at all while the map editor is running.</remarks>
-void CellClass::Destroy_Bridge(int lanes)
+void CellClass::Destroy_Bridge(BridgePart part, int lanes)
 {
 	if (!Debug_Map) {
-		ObjectClass * occupier = Cell_Occupier();
-		while (occupier != NULL) {
-			ObjectClass * next = occupier->Next;
-			occupier->Take_Damage(occupier->Strength, 0, Rule->C4Warhead, NULL, true, true);
-			occupier = next;
+		if (part == BridgePart::Middle) {
+			ObjectClass * occupier = Cell_Occupier();
+			while (occupier != nullptr) {
+				ObjectClass * next = occupier->Next;
+				int damage = occupier->Strength;
+				occupier->Take_Damage(damage, 0, Rule->C4Warhead, nullptr, true, true);
+				occupier = next;
+			}
 		}
 
-		occupier = Cell_Occupier(true);
+		ObjectClass * occupier = Cell_Occupier(true);
 		while (occupier != NULL) {
 			ObjectClass * next = occupier->Next;
 			occupier->Fall_From_Height();
@@ -1564,6 +1563,15 @@ void CellClass::Destroy_Bridge(int lanes)
 		}
 
 		Map.PendingBridgeCells.Add(CellID);
+		if (part == BridgePart::Edge) {
+			return;
+		}
+		for (int i = Map.PendingBridgeCells.Count() - 2; i >= 0; --i) {
+			Cell const other = Map.PendingBridgeCells[i];
+			if (BridgeImpact::Same_Blast_Group(CellID.X, CellID.Y, other.X, other.Y)) {
+				return;
+			}
+		}
 		Ambience::Event(Ambience::EVENT_COLLAPSE, Cell_Coord());	// Sound only; queues, touches no game state.
 
 		if (Rule->BridgeExplosions.Count() > 0 && Random_Double(0.0, 1.0) < 0.95) {
@@ -1626,7 +1634,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state, int lanes)
 		OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		OverlayData = 0;
-		Destroy_Bridge(lanes);
+		Destroy_Bridge(BridgePart::Deck, lanes);
 	}
 	Map.Radar_Background(CellID);
 
@@ -1647,7 +1655,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state, int lanes)
 		across1->OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		across1->OverlayData = 0;
-		across1->Destroy_Bridge(lanes);
+		across1->Destroy_Bridge(BridgePart::Edge, lanes);
 	}
 	Map.Radar_Background(across1->CellID);
 
@@ -1678,7 +1686,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state, int lanes)
 		across2->OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		across2->OverlayData = 0;
-		across2->Destroy_Bridge(lanes);
+		across2->Destroy_Bridge(BridgePart::Edge, lanes);
 	}
 	Map.Radar_Background(across2->CellID);
 
@@ -1714,7 +1722,7 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state, int lanes)
 		back->OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		back->OverlayData = 0;
-		back->Destroy_Bridge(lanes);
+		back->Destroy_Bridge(BridgePart::Edge, lanes);
 	}
 	Map.Radar_Background(back->CellID);
 
@@ -1774,7 +1782,7 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 		OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		OverlayData = 0;
-		Destroy_Bridge();
+		Destroy_Bridge(BridgePart::Deck);
 	}
 	Map.Radar_Background(CellID);
 
@@ -1795,7 +1803,7 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 		across1->OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		across1->OverlayData = 0;
-		across1->Destroy_Bridge();
+		across1->Destroy_Bridge(BridgePart::Edge);
 	}
 	Map.Radar_Background(across1->CellID);
 
@@ -1816,7 +1824,7 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 		across2->OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		across2->OverlayData = 0;
-		across2->Destroy_Bridge();
+		across2->Destroy_Bridge(BridgePart::Edge);
 	}
 	Map.Radar_Background(across2->CellID);
 
@@ -1845,7 +1853,7 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 		back->OverlayData = (facing != FACING_N) ? OVERLAYDATA_BRIDGE_NS_FULL1 : OVERLAYDATA_BRIDGE_EW_FULL1;
 	} else {
 		back->OverlayData = 0;
-		back->Destroy_Bridge();
+		back->Destroy_Bridge(BridgePart::Edge);
 	}
 	Map.Radar_Background(back->CellID);
 
