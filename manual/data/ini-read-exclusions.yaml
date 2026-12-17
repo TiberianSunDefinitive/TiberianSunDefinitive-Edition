@@ -712,7 +712,7 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, CursorDump, DepotTest, DrawEvery, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonShow, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinCensus, VeinDump, VeinholeKill, WallSlope, Zoom]
+    keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, CursorDump, DepotTest, DrawEvery, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonShow, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinCensus, VeinDump, VeinholeKill, VeinholeWake, WallSlope, WeatherTrace, Zoom]
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
 

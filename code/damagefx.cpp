@@ -25,6 +25,7 @@
 #include "bridgebuild.h"
 #include "goptions.h"
 #include "narrowhigh.h"
+#include "bridgeimpact.h"
 #include "overtype.h"
 #include "overlay.hh"
 #include "isotype.h"
@@ -1185,8 +1186,35 @@ struct FallenPiece {
 	bool End;
 	bool Water;		// It comes down on water: a splash, no dust or lumps.
 	bool Low = false;	// A wooden low bridge: it lies on the ground already.
+	int SplashCount = 1;
+	Coord SplashCentre;
 };
 std::vector<FallenPiece> _FallenPieces;
+
+
+void Add_Fallen_Piece(FallenPiece piece)
+{
+	piece.SplashCentre = piece.Deck;
+	if (piece.Water) {
+		for (FallenPiece & group : _FallenPieces) {
+			if (!group.Water || group.Started != piece.Started || group.Low != piece.Low ||
+				group.Ground != piece.Ground) {
+				continue;
+			}
+			int const dx = piece.Deck.X - group.SplashCentre.X;
+			int const dy = piece.Deck.Y - group.SplashCentre.Y;
+			if (!BridgeImpact::Share_Splash(group.SplashCount, std::abs(dx) + std::abs(dy), CELL_LEPTON, std::abs(group.Delay - piece.Delay))) {
+				continue;
+			}
+			++group.SplashCount;
+			group.SplashCentre.X += dx / group.SplashCount;
+			group.SplashCentre.Y += dy / group.SplashCount;
+			piece.SplashCount = 0;
+			break;
+		}
+	}
+	_FallenPieces.push_back(piece);
+}
 
 
 void Draw_Fallen_Pieces(float now, float alpha, float dev)
@@ -1219,7 +1247,11 @@ void Draw_Fallen_Pieces(float now, float alpha, float dev)
 		}
 
 		// Water: the rings run out from where the piece went under.
-		if (piece.Water && landed >= 0.0f) {
+		if (piece.Water) {
+			ground.X = piece.SplashCentre.X;
+			ground.Y = piece.SplashCentre.Y;
+		}
+		if (piece.Water && piece.SplashCount && landed >= 0.0f) {
 			for (int k = 0; k < 3; k++) {
 				unsigned const ks = Mix(piece.Seed, 200u + static_cast<unsigned>(k));
 				float const u = (landed - 5.0f * static_cast<float>(k)) / 34.0f;
@@ -1231,7 +1263,7 @@ void Draw_Fallen_Pieces(float now, float alpha, float dev)
 				c.Y += static_cast<int>((Hash(ks, 2u) - 0.5f) * 120.0f);
 				float cx, cy;
 				Project(c, cx, cy);
-				float const rx = 22.0f + 10.0f * Hash(ks, 3u);
+				float const rx = 22.0f + 10.0f * Hash(ks, 3u) + 10.0f * (piece.SplashCount - 1);
 				GpuCfxShape s;
 				s.List = GPU_CFX_GROUND;
 				s.Blend = GPU_CFX_ALPHA;
@@ -1250,8 +1282,8 @@ void Draw_Fallen_Pieces(float now, float alpha, float dev)
 		}
 
 		// Lumps thrown up from the landing: pale concrete, or a few dark pieces of plate. From water, drops of spray.
-		if (landed >= 0.0f) {
-			int const lumps = piece.Water ? (piece.Low ? 7 : 14) : piece.Steel ? 4 : piece.Low ? 6 : 12;
+		if (landed >= 0.0f && piece.SplashCount) {
+			int const lumps = piece.Water ? (piece.Low ? 7 : 14) + 3 * (piece.SplashCount - 1) : piece.Steel ? 4 : piece.Low ? 6 : 12;
 			for (int k = 0; k < lumps; k++) {
 				unsigned const ks = Mix(piece.Seed, 120u + static_cast<unsigned>(k));
 				float const ang = TWO_PI * Hash(ks, 1u);
@@ -2551,7 +2583,7 @@ void DamageFX::Span_Piece_Fell(Cell const & cell, bool steel, float delay, bool 
 	int const ground = deck.Z;
 	deck.Z += BRIDGE_LEPTON_HEIGHT;
 	unsigned const seed = static_cast<unsigned>(cell.X) * 73856093u ^ static_cast<unsigned>(cell.Y) * 19349663u ^ static_cast<unsigned>(Frame) * 83492791u;
-	_FallenPieces.push_back({ deck, ground, Frame, delay, seed, steel, end, NarrowHigh::Sinks_At(Map[cell]) });
+	Add_Fallen_Piece({ deck, ground, Frame, delay, seed, steel, end, NarrowHigh::Sinks_At(Map[cell]) });
 }
 
 
@@ -2562,7 +2594,7 @@ void DamageFX::Low_Piece_Fell(Cell const & cell)
 	}
 	Coord const at = Deck_Centre(Map[cell], false);
 	unsigned const seed = static_cast<unsigned>(cell.X) * 73856093u ^ static_cast<unsigned>(cell.Y) * 19349663u ^ static_cast<unsigned>(Frame) * 83492791u;
-	_FallenPieces.push_back({ at, at.Z, Frame, 0.0f, seed, false, false, NarrowHigh::Sinks_At(Map[cell]), true });
+	Add_Fallen_Piece({ at, at.Z, Frame, 0.0f, seed, false, false, NarrowHigh::Sinks_At(Map[cell]), true });
 }
 
 

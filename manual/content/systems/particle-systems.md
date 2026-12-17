@@ -205,7 +205,7 @@ The same division applies one level down, on the ParticleType. [`MaxEC`](/keys/m
 
 Two entries above are worth reading twice. `Normalized` recomputes the interval between animation states as the particle is created, but only a `Fire` particle reads the recomputed figure — on every other behavior the setting is stored and the authored [`StateAIAdvance`](/keys/stateaiadvance/) is what runs. And a `Web` particle does read its warhead, but always applies it at zero damage, so its own [`Damage`](/keys/damage/#scope-particletype) figure changes nothing.
 
-Two things outside the section reach only part of the set. [`WindDirection`](/keys/winddirection/) picks one fixed offset for the whole map, and `Gas`, `WeakGas` and `Smoke` particles are the only ones that take it, with [`WindEffect`](/keys/windeffect/) scaling how often or how far. The vertical pull of [`Gravity`](/keys/gravity/) reaches `Gas`, `WeakGas` and `Spark` particles alone.
+Two things outside the section reach only part of the set. [`WindDirection`](/keys/winddirection/) sets the prevailing direction for the map, and `Gas`, `WeakGas` and `Smoke` particles are the only ones that take it, with [`WindEffect`](/keys/windeffect/) scaling how often or how far. The vertical pull of [`Gravity`](/keys/gravity/) reaches `Gas`, `WeakGas` and `Spark` particles alone.
 
 ## Systems that no attachment holds
 

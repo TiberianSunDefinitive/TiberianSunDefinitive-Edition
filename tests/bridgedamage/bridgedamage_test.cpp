@@ -10,6 +10,7 @@
 // Bridge damage accumulation, warhead weighting, neighbor spread, material routing, and repair reset tests.
 
 #include "damagelook.h"
+#include "bridgeimpact.h"
 
 #include <cmath>
 #include <cstdio>
@@ -192,6 +193,18 @@ int main()
 	}
 	Check(table->Count() <= BridgeAccumTable::MAX_ENTRIES && table->Count() == BridgeAccumTable::MAX_ENTRIES,
 		"bounded accumulation table caps active entries cleanly at MAX_BRIDGE_SEGMENTS");
+
+	Check(BridgeImpact::Damage(true, 30, 100) == 30, "infantry lose their remaining health");
+	Check(BridgeImpact::Damage(false, 400, 400) == 300 && BridgeImpact::Damage(false, 100, 400) == 300 &&
+		BridgeImpact::Damage(false, 801, 801) == 601, "vehicle impact scales with maximum strength and rounds up");
+	Check(BridgeImpact::Landing_Frame(12, true, 0) == 12 && BridgeImpact::Landing_Frame(12, true, 2) == 14 &&
+		BridgeImpact::Landing_Frame(12, false, 2) == 16, "contact follows the staggered fall on the first whole frame");
+	Check(BridgeImpact::Same_Blast_Group(30, 31, 32, 32) && !BridgeImpact::Same_Blast_Group(30, 31, 33, 31),
+		"blast groups cover three cells along the deck");
+
+	Check(BridgeImpact::Share_Splash(1, 256, 256, 2.0f) && BridgeImpact::Share_Splash(2, 384, 256, 4.0f) &&
+		!BridgeImpact::Share_Splash(3, 256, 256, 0.0f) && !BridgeImpact::Share_Splash(1, 512, 256, 0.0f) &&
+		!BridgeImpact::Share_Splash(1, 256, 256, 5.0f), "only nearby landings within four frames share a splash, up to three pieces");
 
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;

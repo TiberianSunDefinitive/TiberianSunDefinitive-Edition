@@ -19,6 +19,13 @@
 #include "session.h"
 
 
+static int _Inspected = -1;
+
+int Observer_Inspected_ID()
+{
+	return _Inspected;
+}
+
 static HouseClass const * _Watched = nullptr;
 
 
@@ -57,6 +64,7 @@ HouseClass * Observer_View_House(void)
 
 void Observer_View_Watch(HouseClass const * house)
 {
+	_Inspected = -1;
 	if (!Observer_View_Spectating()) {
 		_Watched = nullptr;
 		return;
@@ -72,6 +80,7 @@ void Observer_View_Left_Click(ObjectClass const * object)
 	if (!Observer_View_Spectating()) {
 		return;
 	}
+	_Inspected = -1;
 	if (object == NULL) {
 		_Watched = nullptr;
 		return;
@@ -80,6 +89,7 @@ void Observer_View_Left_Click(ObjectClass const * object)
 		HouseClass const * owner = object->Owner_HouseClass();
 		if (Observer_View_Is_Watchable(owner)) {
 			_Watched = owner;
+			_Inspected = object->ID;
 		}
 	}
 }
@@ -99,5 +109,7 @@ int Observer_View_Houses(HouseClass ** out, int max)
 
 void Observer_View_Reset(void)
 {
+	_Inspected = -1;
+	Observer_Hud_Reset();
 	_Watched = nullptr;
 }

@@ -98,6 +98,7 @@
 #include "lzostraw.h"
 #include "mapgen.h"
 #include "narrowhigh.h"
+#include "bridgeimpact.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "partsys.h"
@@ -583,6 +584,7 @@ void MapClass::Init_Clear(void)
 	//Call_Back();
 	DeformCell = CELL_NONE;
 	DeformMask = 0;
+	CrackedIce.Clear();
 	for (int index = 0; index < ARRAY_SIZE(Crates); index++) {
 		Crates[index].Init();
 	}
@@ -8042,44 +8044,43 @@ bool MapClass::Ice_Growth_AI(void)
 
 
 /// <summary>
-/// Breaks the ice at a cell open after a delay, when a falling bridge piece lands on it.
-/// The wait is kept with the cracked ice, so it is saved and runs alike on every machine. Cells without ice are left alone.
+/// Queues a landing in the saved ice timer list, where negative frames denote bridge impacts.
 /// </summary>
-/// <param name="cell">The cell the piece lands on.</param>
-/// <param name="delay">Game frames until it lands.</param>
-void MapClass::Break_Ice_Later(Cell const & cell, int delay)
+void MapClass::Schedule_Bridge_Impact(Cell const & cell, int delay)
 {
-	if (Scen->Theater != THEATER_SNOW || Map[cell].Is_Tile_Water() || !Is_Tile_Water_Ice(Map[cell].ITType)) {
-		return;
-	}
 	CrackedIceStruct landing(-(Frame + std::max(1, delay)));
 	landing.CellID = cell;
 	CrackedIce.Add(landing);
 }
 
 
-/// <summary>
-/// Handles the refreezing of cracked ice.
-/// This routine is called once per game frame. Ice that was cracked by something crossing
-/// it heals back to solid after IceSolidifyDelay has passed, taking any cracked neighbors
-/// along with it. Away from the snow theater there is no ice to look after.
-/// </summary>
+static void Bridge_Impact(CellClass & cell)
+{
+	for (ObjectClass * object = cell.Cell_Occupier(); object != nullptr;) {
+		ObjectClass * target = object;
+		object = object->Next;
+		if ((target->RTTI != RTTI_INFANTRY && target->RTTI != RTTI_UNIT) || !target->IsActive ||
+			target->IsInLimbo || target->IsFalling || target->IsOnBridge || target->Strength <= 0 ||
+			target->HeightAGL < -LEVEL_LEPTON_H || target->HeightAGL >= LEVEL_LEPTON_H) {
+			continue;
+		}
+		int damage = BridgeImpact::Damage(target->RTTI == RTTI_INFANTRY, target->Strength, target->Class_Of()->MaxStrength);
+		target->Take_Damage(damage, 0, Rule->C4Warhead, nullptr, true, true);
+	}
+}
+
+
 void MapClass::Ice_Solidification_AI(void)
 {
-	if (Scen->Theater != THEATER_SNOW) {
-		CrackedIce.Clear();
-		return;
-	}
-
-	/*
-	 * Bridge pieces landing on the ice now: it gives way at once, whatever stands on it goes under.
-	 */
 	bool broke = false;
 	for (int i = CrackedIce.Count() - 1; i >= 0; i--) {
 		if (CrackedIce[i].SolidifyFrame < 0 && Frame >= -CrackedIce[i].SolidifyFrame) {
 			Cell const cell = CrackedIce[i].CellID;
 			CrackedIce.Delete_Index(i);
-			if (!Map[cell].Is_Tile_Water() && Is_Tile_Water_Ice(Map[cell].ITType)) {
+			if (Map[cell].WasUnderBridge) {
+				Bridge_Impact(Map[cell]);
+			}
+			if (Scen->Theater == THEATER_SNOW && !Map[cell].Is_Tile_Water() && Is_Tile_Water_Ice(Map[cell].ITType)) {
 				if (!broke) {
 					DirtyIceCells.Clear();
 				}
@@ -8094,7 +8095,7 @@ void MapClass::Ice_Solidification_AI(void)
 		Recalc_Ice_Cells();
 	}
 
-	if (CrackedIce.Count() && Scen->IsIceGrowth) {
+	if (Scen->Theater == THEATER_SNOW && CrackedIce.Count() && Scen->IsIceGrowth) {
 		IsometricTileType ice1 = IsometricTileTypeClass::Ice1Set;
 		IsometricTileType ice2 = IsometricTileTypeClass::Ice2Set;
 		IsometricTileType ice3 = IsometricTileTypeClass::Ice3Set;

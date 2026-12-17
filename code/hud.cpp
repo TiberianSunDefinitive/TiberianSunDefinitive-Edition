@@ -216,6 +216,7 @@ enum HudPieceType {
 	PIECE_PAGER = PIECE_QUEUE + HUD_QUEUE,
 	PIECE_HOUSELIST,		// A spectator watching no house: the houses to pick from, in place of the build controls.
 	PIECE_HOUSEBAR,			// A spectator watching a house: the switcher, in place of the mode buttons.
+	PIECE_ACTIVITY,
 	PIECE_QTAB,				// The build queue tabs above the grid (buildqueue.h), laid out only with that rule on.
 
 	PIECE_COUNT = PIECE_QTAB + BuildQueue::MAX
@@ -615,7 +616,6 @@ HudOverlayClass _TipGadget;
 unsigned long long _TimerKey = 0;
 unsigned long long _TipKey = 0;
 unsigned _TimerFlashUntil = 0;
-bool _ClockScrolls = false;				// Does the head's weather word scroll (Paint_Clock)? Then it is repainted every 100 ms.
 float _ClockSplitX = 150.0f;			// Where the match timer ends and the local time begins, in design units; set by Paint_Clock.
 
 /*
@@ -959,7 +959,7 @@ HouseClass const * _PaintHouse = nullptr;
 /// </summary>
 unsigned Accent(void)
 {
-	if (_PaintHouse != nullptr) {
+	if (_PaintHouse != nullptr && !Observer_View_Spectating()) {
 		return(Accent_For(_PaintHouse));
 	}
 	if (Observer_View_Spectating()) {
@@ -2331,6 +2331,9 @@ int Spectate_Mode(void)
 }
 
 
+int _WatchPage = 0;
+int _WatchPages = 1;
+int _WatchCategory = -1;
 int _WatchTabs = 0;			// The watched house's tabs: bit n building on tab n, bit n + 8 something ready.
 
 
@@ -2404,6 +2407,19 @@ void Gather_Watched(HouseClass * house)
 	}
 
 	int const slots = std::min(_Rows * HUD_COLUMNS, HUD_CARDS);
+	if (_WatchCategory != Map.ActiveTab) {
+		_WatchCategory = Map.ActiveTab;
+		_WatchPage = 0;
+	}
+	int total = 0;
+	for (auto list : {&working, &waiting}) {
+		for (auto const & card : *list) {
+			if (SidebarClass::Tab_For_Type(card.Type, card.ID) == Map.ActiveTab) ++total;
+		}
+	}
+	_WatchPages = std::max(1, (total + slots - 1) / std::max(1, slots));
+	_WatchPage = std::min(_WatchPage, _WatchPages - 1);
+	int skip = _WatchPage * slots;
 	int filled = 0;
 	int queued = 0;
 	for (int pass = 0; pass < 2; pass++) {
@@ -2411,7 +2427,7 @@ void Gather_Watched(HouseClass * house)
 			int const tab = SidebarClass::Tab_For_Type(card.Type, card.ID);
 			if (card.State == CARD_BUILDING || card.State == CARD_HOLD) _WatchTabs |= (1 << tab);
 			if (card.State == CARD_READY) _WatchTabs |= (1 << (tab + 8));
-			if (tab == Map.ActiveTab && filled < slots) {
+			if (tab == Map.ActiveTab && skip-- <= 0 && filled < slots) {
 				_Cards[filled++] = card;
 			}
 			if (queued < HUD_QUEUE) {
@@ -2599,12 +2615,12 @@ void Paint_Brand_Spectator(HudPieceStruct & piece, char const * name, char const
 /// <summary>
 /// A readout with nothing to read: a spectator's credits or power while no house is watched.
 /// </summary>
-void Paint_Off(HudPieceStruct & piece, char const * label)
+void Paint_Overview(HudPieceStruct & piece, char const * label, int value)
 {
 	Begin_Piece(piece, SHELL_PANEL);
 	_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, SHELL_PANEL2);
-	_Canvas->Text(piece.X + 16.0f, piece.Y + 12.0f, label, SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
-	_Canvas->Text(piece.X + piece.W - 16.0f, piece.Y + piece.H - 48.0f, "--", SHELL_FONT_DISPLAY, 30.0f, SHELL_RULE2, SHELL_ALIGN_RIGHT);
+	_Canvas->Text(piece.X + 16.0f, piece.Y + (piece.H - 26) / 2, label, SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.14f);
+	_Canvas->Text(piece.X + piece.W - 16.0f, piece.Y + (piece.H - 38) / 2, std::to_string(value).c_str(), SHELL_FONT_DISPLAY, 32.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 	End_Piece(piece);
 }
 
@@ -2687,93 +2703,48 @@ void Weather_Label(char * text, int size, int word, int event)
 }
 
 
-/// <summary>
-/// Draws the clock piece (queue/w2/hudrefresh-2530-r2.md H6): the match timer, the game clock with its sun or moon and
-/// the weather word, all at once on the left; the computer's clock under LOCAL on the right, apart behind a rule (the
-/// weather never sits on the computer clock's side). Without a day and night cycle there is no game clock, and without a
-/// weather readout no word: the rest is laid out without them. Digits sit in cells; the weather word shrinks first,
-/// then the game clock's digits, and a word that still does not fit scrolls (HudHead::Fit_Row_Two). The weather word has
-/// its icon just before it (queue/w2/hudrefresh-2530-r3.md H8): wxicon, -1 for none; it keeps its size and room.
-/// </summary>
-/// <returns>bool; Does the weather word scroll (then the piece is repainted on a short clock)?</returns>
-bool Paint_Clock(HudPieceStruct & piece, char const * match, char const * world, int sky, char const * weather, char const * local, int moon, int wxicon, int wind)
+void Paint_Clock(HudPieceStruct & piece, char const * match, char const * world, int sky, char const * weather, char const * local, int moon, int wxicon, int wind)
 {
 	Begin_Piece(piece, SHELL_PANEL);
-	float const pad = 14.0f;
-	float const right = piece.X + piece.W - pad;
-	float const localsize = 20.0f;
-	float const labelsize = 12.0f;
-	float const labeltrack = 0.12f;
-	float const localw = Number_Width(*_Canvas, local, SHELL_FONT_MONO, localsize);
-	float const labelw = _Canvas->Measure("LOCAL", SHELL_FONT_MONO, labelsize, labeltrack);
-	_Canvas->Text(right, piece.Y + 7.0f, "LOCAL", SHELL_FONT_MONO, labelsize, SHELL_MUTED, SHELL_ALIGN_RIGHT, labeltrack);
-	Number(*_Canvas, right, piece.Y + 24.0f, local, SHELL_FONT_MONO, localsize, SHELL_SOFT, SHELL_ALIGN_RIGHT);
-	float const split = right - std::max(localw, labelw) - 12.0f;
-	_ClockSplitX = split;
-	_Canvas->Fill(split, piece.Y + 10.0f, 2.0f, 36.0f, SHELL_RULE);
-
-	float const glyphx = piece.X + pad + 8.0f;
-	float const textx = piece.X + pad + 22.0f;
-	float const room = split - 12.0f - textx;
-	bool const has_world = (world != nullptr && world[0] != '\0');
-	bool const has_word = (weather != nullptr && weather[0] != '\0');
-	bool const two = has_world || has_word;
-
-	// The match timer, with the stopwatch; alone it sits in the middle of the head.
-	float const msize = Fit_Number(*_Canvas, match, SHELL_FONT_MONO, 22.0f, 16.0f, room - (has_word ? 26.0f : 0.0f));
-	float const y1 = two ? piece.Y + 5.0f : piece.Y + (piece.H - msize * 1.2f) * 0.5f;
-	Draw_Clock_Glyph(glyphx, y1 + msize * 0.62f, 0, SHELL_PANEL, SHELL_SOFT);
-	Number(*_Canvas, textx, y1, match, SHELL_FONT_MONO, msize, SHELL_WHITE, SHELL_ALIGN_LEFT);
-	if (has_word) {
-		float const cx = split - 22.0f;
-		float const cy = piece.Y + 17.0f;
+	float right = piece.X + piece.W - 10;
+	_ClockSplitX = right - (_HeadSpectator ? 62 : 115);
+	float y = piece.Y + (piece.H - 20) * 0.5f;
+	Draw_Clock_Glyph(piece.X + 13, y + 10, 0, SHELL_PANEL, SHELL_MUTED);
+	Number(*_Canvas, piece.X + 28, y, match, SHELL_FONT_MONO, 16, SHELL_MUTED, SHELL_ALIGN_LEFT);
+	if (*weather) {
+		float const cx = _ClockSplitX - 16.0f;
+		float const cy = y + 10.0f;
 		float const angle = wind * 0.78539816f;
 		float const dx = sinf(angle);
 		float const dy = -cosf(angle);
-		_Canvas->Ellipse_Outline(cx, cy, 11.0f, 11.0f, 1.5f, SHELL_MUTED);
-		float const tipx = cx + dx * 7.5f;
-		float const tipy = cy + dy * 7.5f;
-		_Canvas->Line(cx - dx * 7.0f, cy - dy * 7.0f, tipx, tipy, 2.5f, SHELL_AMBER);
-		for (float side : {-5.0f, 5.0f}) {
-			_Canvas->Line(tipx, tipy, cx + dx - dy * side, cy + dy + dx * side, 2.5f, SHELL_AMBER);
+		_Canvas->Ellipse_Outline(cx, cy, 10.0f, 10.0f, 1.5f, SHELL_MUTED);
+		float const tipx = cx + dx * 7.0f;
+		float const tipy = cy + dy * 7.0f;
+		_Canvas->Line(cx - dx * 6.0f, cy - dy * 6.0f, tipx, tipy, 2.0f, SHELL_AMBER);
+		for (float side : {-4.0f, 4.0f}) {
+			_Canvas->Line(tipx, tipy, cx + dx - dy * side, cy + dy + dx * side, 2.0f, SHELL_AMBER);
 		}
 	}
-	if (!two) {
-		End_Piece(piece);
-		return(false);
-	}
-
-	// The game clock with the sun or the moon, then the weather word.
-	auto world_width = [&](float size) {return(Number_Width(*_Canvas, world, SHELL_FONT_MONO, size));};
-	auto word_width = [&](float size, float track) {return(_Canvas->Measure(weather, SHELL_FONT_MONO, size, track));};
-	float const left = has_world ? textx : piece.X + pad;
-	bool const has_icon = has_word && wxicon >= 0 && wxicon < GLYPH_COUNT;
-	HudHead::RowTwoType const row = HudHead::Fit_Row_Two(world_width, word_width, has_world, has_word, split - 12.0f - left,
-		has_icon ? HudHead::ICON_SLOT : 0.0f);
-	float const y2 = piece.Y + 30.0f;
-	if (has_world) {
-		Draw_Clock_Glyph(glyphx, y2 + row.WorldSize * 0.62f, sky, SHELL_PANEL, SHELL_SOFT, moon);
-		Number(*_Canvas, left, y2, world, SHELL_FONT_MONO, row.WorldSize, SHELL_WHITE, SHELL_ALIGN_LEFT);
-	}
-	if (has_word) {
-		float const ref = has_world ? row.WorldSize : HudHead::WORLD_SIZE;
-		if (has_icon) {
-			// On the centre line of the stopwatch and the sun or moon, at their height (HudHead::ICON_BOX).
-			float const line = y2 + ref * 0.62f;
-			Draw_Glyph(*_Canvas, wxicon, left + row.IconX - HudHead::ICON_INSET, line - HudHead::ICON_BOX * 0.5f + HudHead::ICON_DROP,
-				HudHead::ICON_BOX, SHELL_SOFT, SHELL_PANEL);
-		}
-		float const wy = y2 + (ref - row.WordSize) * 0.7f;
-		float const wx = left + row.WordX;
-		if (row.Scrolls) {
-			Scroll_Text(*_Canvas, wx, wy, split - 12.0f - wx, row.WordSize * 1.4f, weather, SHELL_FONT_MONO, row.WordSize, SHELL_SOFT,
-				piece.X, piece.Y, piece.W, piece.H);
-		} else {
-			_Canvas->Text(wx, wy, weather, SHELL_FONT_MONO, row.WordSize, SHELL_SOFT, SHELL_ALIGN_LEFT, row.WordTrack);
-		}
-	}
+	_Canvas->Fill(_ClockSplitX, y + 2, 2, 16, SHELL_RULE);
+	if (!_HeadSpectator) _Canvas->Text(_ClockSplitX + 10, y, "LOCAL", SHELL_FONT_MONO, 16, SHELL_MUTED);
+	Number(*_Canvas, right, y, local, SHELL_FONT_MONO, 16, SHELL_MUTED, SHELL_ALIGN_RIGHT);
 	End_Piece(piece);
-	return(row.Scrolls);
+
+	auto & strip = _Pieces[PIECE_RADARHEAD];
+	Begin_Piece(strip, SHELL_PANEL);
+	_Canvas->Frame(strip.X, strip.Y, strip.W, strip.H + 2, 2, SHELL_RULE);
+	if (*world) {
+		Draw_Clock_Glyph(strip.X + 18, strip.Y + 18, sky, SHELL_PANEL, SHELL_SOFT, moon);
+		Number(*_Canvas, strip.X + 32, strip.Y + 5, world, SHELL_FONT_MONO, 20, SHELL_WHITE, SHELL_ALIGN_LEFT);
+	}
+	if (*weather) {
+		auto word = Ellipsis(*_Canvas, weather, SHELL_FONT_MONO, 16, 248);
+		float end = strip.X + strip.W - 12;
+		float left = end - _Canvas->Measure(word.c_str(), SHELL_FONT_MONO, 16);
+		if (wxicon >= 0 && wxicon < GLYPH_COUNT) Draw_Glyph(*_Canvas, wxicon, left - 32, strip.Y + 5, 26, SHELL_SOFT, SHELL_PANEL);
+		_Canvas->Text(end, strip.Y + 8, word.c_str(), SHELL_FONT_MONO, 16, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+	}
+	End_Piece(strip);
 }
 
 
@@ -2835,60 +2806,69 @@ void Draw_Power_Figure(ShellCanvasClass & canvas, float x, float y, int plus, in
 }
 
 
-/// <summary>
-/// The Tiberium storage gauge along the bottom of the credits box: a bar and "stored/capacity",
-/// amber from 80 percent, red and the word FULL when no more fits. Nothing without storage.
-/// </summary>
+struct StorageBlock
+{
+	int Stored;
+	int Capacity;
+};
+
+std::vector<StorageBlock> _StorageBlocks;
+
+unsigned long long Storage_Key(HouseClass const * house, unsigned long long key)
+{
+	_StorageBlocks.clear();
+	if (!house || house->Capacity <= 0) return key;
+	for (int i = 0; i < Buildings.Count(); ++i) {
+		auto b = Buildings[i];
+		if (!b || b->House != house || !b->IsDown || b->IsInLimbo || b->Class->Capacity <= 0) continue;
+		int value = b->Storage.Get_Total_Amount();
+		_StorageBlocks.push_back({value, b->Class->Capacity});
+		key = Hash_Add(Hash_Add(key, value), b->Class->Capacity);
+	}
+	return key;
+}
+
 void Draw_Storage(HudPieceStruct & piece, int stored, int capacity)
 {
-	if (capacity <= 0) {
-		return;
+	if (capacity <= 0) return;
+	float x = piece.X + piece.W - 92, y = piece.Y + 4;
+	_Canvas->Fill(x, y, 84, 72, SHELL_BLACK);
+	_Canvas->Fill(x - 112, y + 52, 100, 20, SHELL_BLACK);
+	std::string label = stored >= capacity ? "FULL" : std::to_string(stored) + "/" + std::to_string(capacity);
+	auto colour = [](int load, int cap) {
+		return load >= cap ? SHELL_RED : 5LL * load >= 4LL * cap ? SHELL_AMBER : SHELL_SOFT;
+	};
+	_Canvas->Text(x - 62, y + 1 + 52, label.c_str(), SHELL_FONT_MONO, Fit_Size(*_Canvas, label.c_str(), SHELL_FONT_MONO, 16, 10, 96), colour(stored, capacity), SHELL_ALIGN_CENTER);
+	int group = 1;
+	int count = (int)_StorageBlocks.size();
+	while (count > group * 9) group *= 2;
+	for (int i = 0; i < count; i += group) {
+		int load = 0, cap = 0;
+		for (int j = i; j < std::min(count, i + group); ++j) {
+			load += _StorageBlocks[j].Stored;
+			cap += _StorageBlocks[j].Capacity;
+		}
+		float bx = x + 8 + (i / group % 3) * 24;
+		float by = y + 52 - (i / group / 3) * 17;
+		float height = 14 * std::clamp(float(load) / cap, 0.0f, 1.0f);
+		_Canvas->Fill(bx, by, 20, 14, SHELL_PANEL2);
+		if (height > 0) _Canvas->Fill(bx, by + 14 - height, 20, height, colour(load, cap));
 	}
-	stored = std::clamp(stored, 0, capacity);
-	bool const full = stored >= capacity;
-	bool const high = !full && (long long)stored * 100 >= (long long)capacity * 80;
-	unsigned const fill = full ? SHELL_RED : (high ? SHELL_AMBER : SHELL_SOFT);
-	char text[32];
-	if (full) {
-		strcpy(text, "FULL");
-	} else {
-		sprintf(text, "%d/%d", stored, capacity);
-	}
-	float const plate_top = piece.Y + piece.H - 20.0f;
-	_Canvas->Fill(piece.X, plate_top, piece.W, 20.0f, SHELL_BLACK);
-	float const size = 16.0f;
-	float const right = piece.X + piece.W - 10.0f;
-	float const textw = full ? _Canvas->Measure(text, SHELL_FONT_MONO, size) : Number_Width(*_Canvas, text, SHELL_FONT_MONO, size);
-	if (full) {
-		_Canvas->Text(right, plate_top + 1.0f, text, SHELL_FONT_MONO, size, SHELL_RED, SHELL_ALIGN_RIGHT);
-	} else {
-		Number(*_Canvas, right, plate_top + 1.0f, text, SHELL_FONT_MONO, size, SHELL_SOFT, SHELL_ALIGN_RIGHT);
-	}
-	float const barx = piece.X + 10.0f;
-	float const barw = std::max(20.0f, right - textw - 10.0f - barx);
-	_Canvas->Fill(barx, plate_top + 7.0f, barw, 6.0f, SHELL_PANEL2);
-	_Canvas->Fill(barx, plate_top + 7.0f, barw * (float)stored / (float)capacity, 6.0f, fill);
+	if (group > 1) _Canvas->Text(x + 42, y, ("x" + std::to_string(group)).c_str(), SHELL_FONT_MONO, 14, SHELL_SOFT, SHELL_ALIGN_CENTER);
 }
 
 
 void Paint_Credits(HudPieceStruct & piece, int credits, int income, bool observer, int stored, int capacity)
 {
-	unsigned accent = Accent();
-	Begin_Piece(piece, accent);
+	bool warning = !observer && credits < 100;
+	bool invert = warning && Player_Is_Nod() && !_HeadSpectator;
+	unsigned ground = invert ? SHELL_PANEL : warning ? (credits ? SHELL_RED : HudSkin::LOW_POWER_FILL) : Accent();
+	unsigned ink = invert ? HudSkin::LOW_POWER_FILL : SHELL_BLACK;
+	Begin_Piece(piece, ground);
 	char text[48];
-	_Canvas->Text(piece.X + 14.0f, piece.Y + 12.0f, observer ? "OBS" : "CR", SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.14f);
-	if (!observer) {
-		if (income < 0) {
-			strcpy(text, "--/MIN");
-		} else {
-			sprintf(text, "+%d/MIN", income);
-		}
-		Number(*_Canvas, piece.X + piece.W - 14.0f, piece.Y + 12.0f, text, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_RIGHT);
-	}
-
-	/*
-	**	The figure with thousands separated.
-	*/
+	if (income < 0) strcpy(text, "--/MIN");
+	else sprintf(text, "+%d/MIN", income);
+	Number(*_Canvas, piece.X + 14, piece.Y + 47, text, SHELL_FONT_MONO, 18, ink, SHELL_ALIGN_LEFT);
 	char digits[24];
 	sprintf(digits, "%d", std::max(credits, 0));
 	int length = (int)strlen(digits);
@@ -2900,73 +2880,40 @@ void Paint_Credits(HudPieceStruct & piece, int credits, int income, bool observe
 		text[out++] = digits[index];
 	}
 	text[out] = '\0';
-	float const lift = (capacity > 0) ? 20.0f : 0.0f;
-	float size = Fit_Number(*_Canvas, text, SHELL_FONT_DISPLAY, capacity > 0 ? 34.0f : 42.0f, 24.0f, piece.W - 28.0f);
-	Number(*_Canvas, piece.X + piece.W - 14.0f, piece.Y + piece.H - 12.0f - lift - size * 1.15f, text, SHELL_FONT_DISPLAY, size, SHELL_BLACK, SHELL_ALIGN_RIGHT);
+	float size = Fit_Number(*_Canvas, text, SHELL_FONT_DISPLAY, 34, 16, capacity ? 282 : 380);
+	Number(*_Canvas, piece.X + 14, piece.Y + 3, text, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_LEFT);
 	Draw_Storage(piece, stored, capacity);
 	End_Piece(piece);
 }
 
 
-void Paint_Power(HudPieceStruct & piece, int output, int drain, bool beat)
+void Paint_Power(HudPieceStruct & piece, int output, int drain, unsigned phase)
 {
-	/*
-	**	Three states, none of them left to colour alone. Normal is green. Caution, when the
-	**	drain has come within HUD_POWER_CAUTION of the output, is amber with a warning triangle.
-	**	Low power (drain above output) is steady red with black ink, pulsing its 4 u frame. Its red is the palette's
-	**	red lifted (HudSkin::LOW_POWER_FILL) so that the ink keeps 4.97:1 in both schemes and both accent modes.
-	*/
 	bool low = drain > output;
-	bool caution = !low && output > 0 && (float)drain >= HUD_POWER_CAUTION * (float)output;
-	unsigned fill = low ? HudSkin::LOW_POWER_FILL : (caution ? SHELL_AMBER : SHELL_GREEN);
-	if (output <= 0 && drain <= 0) {
-		fill = SHELL_PANEL2;
-		low = false;
-		caution = false;
-	}
-	unsigned ink = (fill == SHELL_PANEL2) ? SHELL_MUTED : SHELL_BLACK;
-	Begin_Piece(piece, fill);
-	char const * label = low ? "LOW POWER" : "PWR";
-	float labelx = piece.X + 14.0f;
-	if (caution) {
-		float const tx = piece.X + 14.0f;
-		float const ty = piece.Y + 10.0f;
-		float triangle[6] = {tx + 14.0f, ty, tx + 28.0f, ty + 24.0f, tx, ty + 24.0f};
-		_Canvas->Polygon_Any(triangle, 3, SHELL_BLACK);
-		_Canvas->Line(tx + 14.0f, ty + 8.0f, tx + 14.0f, ty + 16.0f, 3.0f, fill);
-		_Canvas->Ellipse(tx + 14.0f, ty + 20.0f, 2.0f, 2.0f, fill);
-		labelx += 40.0f;
-	}
-	float labelsize = Fit_Size(*_Canvas, label, SHELL_FONT_MONO, 22.0f, 18.0f, piece.W - 28.0f - (labelx - piece.X - 14.0f), 0.1f);
-	_Canvas->Text(labelx, piece.Y + 12.0f, label, SHELL_FONT_MONO, labelsize, ink, SHELL_ALIGN_LEFT, 0.1f);
-	char text[32];
-	sprintf(text, "%d/%d", output, drain);
-	float size = Fit_Number(*_Canvas, text, SHELL_FONT_MONO, 26.0f, 20.0f, piece.W - 28.0f);
-	Number(*_Canvas, piece.X + piece.W - 14.0f, piece.Y + piece.H - 28.0f - size * 1.15f, text, SHELL_FONT_MONO, size, ink, SHELL_ALIGN_RIGHT);
-
-	// 20 u SHELL_BLACK foot plate matching CR's storage foot, carrying a dashed load/capacity bar without duplicate numbers.
-	float const plate_top = piece.Y + piece.H - 20.0f;
-	_Canvas->Fill(piece.X, plate_top, piece.W, 20.0f, SHELL_BLACK);
-	{
-		int const dashes = 11;
-		float const dash_w = 10.0f;
-		float const dash_gap = 3.0f;
-		float const bar_x = piece.X + 14.0f;
-		float const bar_y = plate_top + 7.0f;
-		float const bar_w = dashes * dash_w + (dashes - 1) * dash_gap;
-		float const load = (output <= 0) ? (drain > 0 ? 1.0f : 0.0f) : std::clamp((float)drain / (float)output, 0.0f, 1.0f);
-		unsigned const bar_fill = low ? SHELL_RED : (caution ? SHELL_AMBER : SHELL_GREEN);
-		float const lit_end = bar_x + bar_w * load;
-		for (int i = 0; i < dashes; i++) {
-			float const dx = bar_x + i * (dash_w + dash_gap);
-			_Canvas->Fill(dx, bar_y, dash_w, 6.0f, SHELL_PANEL2);
-			if ((output > 0 || drain > 0) && lit_end > dx) {
-				_Canvas->Fill(dx, bar_y, std::min(dash_w, lit_end - dx), 6.0f, bar_fill);
+	bool status = low && phase >= 36;
+	bool lit = status && phase == 36;
+	unsigned ink = lit ? SHELL_BLACK : low ? HudSkin::LOW_POWER_FILL :
+		output == 0 ? SHELL_MUTED : drain >= HUD_POWER_CAUTION * output ? SHELL_AMBER : SHELL_GREEN;
+	float x = piece.X, y = piece.Y;
+	Begin_Piece(piece, lit ? HudSkin::LOW_POWER_FILL : SHELL_BLACK);
+	_Canvas->Frame(x, y, piece.W, piece.H, 2, SHELL_RULE);
+	Draw_Glyph(*_Canvas, GLYPH_POWER, x + 8, y + 8, 28, ink, lit ? HudSkin::LOW_POWER_FILL : SHELL_BLACK);
+	if (status) {
+		_Canvas->Text(x + 44, y + 6, "LOW POWER", SHELL_FONT_MONO, 26, ink);
+	} else {
+		float scale = 36.0f / (400.0f + output + drain);
+		int marker = std::clamp(int(output * scale), 0, 35);
+		for (int i = 0; i < 36; ++i) {
+			unsigned colour = SHELL_PANEL2;
+			if (i < int(phase) && i < int((output + drain) * scale)) {
+				colour = i < drain * scale ? SHELL_RED : i < (drain + 100) * scale ? SHELL_AMBER : SHELL_GREEN;
 			}
+			_Canvas->Fill(x + 44 + 6 * i, y + 14, 4, 16, colour);
 		}
-	}
-	if (low) {
-		_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 4.0f, beat ? SHELL_WHITE : SHELL_RED);
+		if (!low && phase >= 36 && output) _Canvas->Fill(x + 44 + 6 * marker, y + 8, 4, 28, SHELL_WHITE);
+		char text[32];
+		snprintf(text, sizeof(text), "%d/%d", output, drain);
+		Number(*_Canvas, x + piece.W - 12, y + 9, text, SHELL_FONT_MONO, Fit_Number(*_Canvas, text, SHELL_FONT_MONO, 22, 12, 130), ink, SHELL_ALIGN_RIGHT);
 	}
 	End_Piece(piece);
 }
@@ -2989,19 +2936,6 @@ RadarFx::Cause Radar_Down_Cause(void)
 		}
 	}
 	return(RadarFx::Cause_Of(jammed, has, PlayerPtr->Power < PlayerPtr->Drain));
-}
-
-
-void Paint_Radar_Head(HudPieceStruct & piece, bool online, bool lowpower)
-{
-	Begin_Piece(piece, SHELL_PANEL);
-	_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H + 2.0f, 2.0f, SHELL_RULE);
-	_Canvas->Text(piece.X + 12.0f, piece.Y + 6.0f, "RADAR", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	// OFFLINE for low power in the caption's lighter red (queue/w2/hudrefresh-2530-r5.md H12); not a key, so the same in
-	// both schemes and both colour modes.
-	unsigned const state_ink = online ? SHELL_GREEN : (lowpower ? HudSkin::LOW_POWER_FILL : SHELL_MUTED);
-	_Canvas->Text(piece.X + piece.W - 14.0f, piece.Y + 6.0f, online ? "ONLINE" : "OFFLINE", SHELL_FONT_MONO, 22.0f, state_ink, SHELL_ALIGN_RIGHT, 0.14f);
-	End_Piece(piece);
 }
 
 
@@ -3255,7 +3189,29 @@ void Paint_Mode(HudPieceStruct & piece, int mode, bool on, bool enabled, bool ho
 	unsigned border = on ? Accent_Edge() : ((hover && enabled) ? SHELL_WHITE : (enabled ? SHELL_RULE2 : SHELL_RULE));
 	unsigned ink = !enabled ? SHELL_MUTED : (on ? Accent_Text() : SHELL_WHITE);
 	_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, border);
-	Draw_Icon(*_Canvas, _ModeGlyph[mode], piece.X, piece.Y, piece.W, piece.H, ink, SHELL_PANEL, 0.55f, enabled ? 255 : HUD_DISABLED_ALPHA);
+	if (mode == MODE_WAYPOINT) {
+		float x = piece.X + piece.W / 2 - 24, y = piece.Y + piece.H / 2 - 24;
+		auto shape = [&](std::initializer_list<float> points) {
+			float p[18] = {};
+			int n = 0;
+			for (float f : points) {
+				p[n] = f + (n % 2 ? y : x);
+				++n;
+			}
+			_Canvas->Polygon_Any(p, n / 2, ink);
+		};
+		for (auto point : {Point2D(8,40), Point2D(25,40), Point2D(14,29), Point2D(31,29)}) {
+			float a = float(point.X), b = float(point.Y);
+			shape({a - 4,b, a,b - 4, a + 4,b, a,b + 4});
+		}
+		_Canvas->Line(x + 14.5f, y + 40, x + 18.5f, y + 40, 3, ink);
+		_Canvas->Line(x + 18, y + 33, x + 21, y + 36, 3, ink);
+		_Canvas->Line(x + 20.5f, y + 29, x + 24.5f, y + 29, 3, ink);
+		shape({29.5f,4, 32.5f,4, 32.5f,27, 29.5f,27});
+		shape({32.5f,5.5f, 36,5.5f, 37.5f,7, 44,7, 40.5f,12, 44,17, 37.5f,17, 36,15.5f, 32.5f,15.5f});
+	} else {
+		Draw_Icon(*_Canvas, _ModeGlyph[mode], piece.X, piece.Y, piece.W, piece.H, ink, SHELL_PANEL, 0.48f, enabled ? 255 : HUD_DISABLED_ALPHA);
+	}
 	if (on) {
 		_Canvas->Fill(piece.X, piece.Y + piece.H - 6.0f, piece.W, 6.0f, Accent());
 	}
@@ -3286,9 +3242,11 @@ void Paint_Tab(HudPieceStruct & piece, int tab, bool active, bool flash, bool re
 		_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.0f, (flash || hover) ? SHELL_WHITE : SHELL_RULE);
 	}
 	Draw_Glyph(*_Canvas, _TabGlyph[tab], piece.X + (piece.W - HUD_TAB_ICON) / 2.0f, piece.Y + (piece.H - HUD_TAB_ICON) / 2.0f, HUD_TAB_ICON, ink, ground);
-	if (ready) {
-		_Canvas->Fill(piece.X + piece.W - 20.0f, piece.Y + 6.0f, 14.0f, 14.0f, active ? SHELL_BLACK : accent);
-	}
+	float right = piece.X + piece.W;
+	float cut[] = {right - 16, piece.Y, right, piece.Y, right, piece.Y + 16};
+	_Canvas->Polygon_Any(cut, 3, SHELL_PANEL);
+	if (!active) _Canvas->Line(right - 16, piece.Y + 1, right - 1, piece.Y + 16, 2, SHELL_RULE);
+	if (ready) _Canvas->Line(right - 30, piece.Y + 6, right - 6, piece.Y + 30, 7, active ? SHELL_BLACK : accent);
 	if (Options.ShowKeyHints) {
 		std::string chip = Command_Key(Find_Command(_TabCommands[tab]));
 		if (!chip.empty() && chip.size() <= 4) {
@@ -3405,7 +3363,24 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 	float inner = piece.W - 16.0f;
 	if (Map.IsCameoText) {
 		ShellCanvasClass & canvas = *_Canvas;
-		HudCardName::Layout name = HudCardName::Lay_Out(card.Name, inner, [&canvas](char const * text, float size) {
+		char const * caption = card.Name;
+		if (card.Type == RTTI_INFANTRYTYPE || card.Type == RTTI_UNITTYPE) {
+			static constexpr std::pair<char const *, char const *> names[] = {
+				{"E1", "LIGHT INF"}, {"E2", "DISC THROWER"}, {"JUMPJET", "JUMPJET"}, {"GHOST", "GHOST"},
+				{"APC", "APC"}, {"LPST", "SENSOR"}, {"MCV", "MCV"}, {"SMECH", "WOLVERINE"},
+				{"MMCH", "TITAN"}, {"HVR", "HOVER MLRS"}, {"SONIC", "DISRUPTOR"}, {"HMEC", "MAMMOTH II"},
+				{"JUGG", "JUGGERNAUT"}, {"LIMPET", "LIMPET"}, {"E3", "ROCKET INF"}, {"WEEDGUY", "CHEM SPRAY"},
+				{"CHAMSPY", "SPY"}, {"SAPC", "SUB APC"}, {"NLPST", "SENSOR"}, {"REPAIR", "REPAIR VEH"},
+				{"NMCV", "MCV"}, {"BGGY", "BUGGY"}, {"BIKE", "CYCLE"}, {"TTNK", "TICK TANK"},
+				{"REAPER", "REAPER"}, {"SUBTANK", "DEVIL'S TONGUE"}, {"STNK", "STEALTH TANK"}, {"ART2", "ARTILLERY"}
+			};
+			if (auto type = Fetch_Techno_Type(card.Type, card.ID)) {
+				for (auto [id, label] : names) {
+					if (strcmp(type->Name(), id) == 0) caption = label;
+				}
+			}
+		}
+		HudCardName::Layout name = HudCardName::Lay_Out(caption, inner, [&canvas](char const * text, float size) {
 			return(canvas.Measure(text, SHELL_FONT_BODY_BOLD, size));
 		});
 		float const right = piece.X + piece.W - 8.0f;
@@ -3463,7 +3438,7 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 		_Canvas->Fill(left + 12.0f, midy - size * 0.45f, 7.0f, size * 0.9f, SHELL_WHITE);
 		_Canvas->Fill(left + 25.0f, midy - size * 0.45f, 7.0f, size * 0.9f, SHELL_WHITE);
 		_Canvas->Text(left + 12.0f + mark, midy - size * 0.66f, "HOLD", SHELL_FONT_DISPLAY, size, SHELL_WHITE);
-	} else if (card.Badge[0] != '\0') {
+	} else if (card.Badge[0] && !strchr(card.Badge, '%')) {
 		unsigned badgeink = (card.State == CARD_CHARGING) ? accenttext : SHELL_MUTED;
 		float badgesize = Fit_Size(*_Canvas, card.Badge, SHELL_FONT_MONO, chipfont, 16.0f, piece.W - 24.0f, 0.06f);
 		float badgewidth = _Canvas->Measure(card.Badge, SHELL_FONT_MONO, badgesize, 0.06f) + 18.0f;
@@ -3831,7 +3806,7 @@ struct HudWatchRowStruct
 	bool IsCurrent;
 };
 
-float const HUD_WATCH_TOP = 56.0f;			// The first row of the house list, below its heading.
+float const HUD_WATCH_TOP = 72.0f;			// The first row of the house list, below its heading.
 float const HUD_WATCH_ROW = 64.0f;
 float const HUD_WATCH_PITCH = 72.0f;
 float const HUD_WATCH_GAP = 6.0f;			// Between the switcher's cells.
@@ -3871,60 +3846,268 @@ float House_Bar_Y(HudPieceStruct const & piece, HouseBarLayoutStruct const & lay
 	return(piece.Y + (index / layout.PerRow) * (layout.CellH + HUD_WATCH_GAP));
 }
 
-/*
-**	The house list's row pitch: 72 as always, closer only if the rows would not fit the piece
-**	(sixteen rows of 72 do fit the 1624 the list has below the radar).
-*/
+struct ObserverEvent
+{
+	int Slot;
+	int Tick;
+	int Seconds;
+	std::string Text;
+	Coord Position;
+	bool Located;
+	int Count;
+};
+
+struct ObserverStats
+{
+	HouseClass * House = nullptr;
+	int Value[4] = {};
+	int Units = 0;
+	int PowerLoss = -1;
+	bool Out = false;
+	unsigned Harvest[HUD_INCOME_RING] = {};
+	int Seconds[HUD_INCOME_RING] = {};
+	int LastSecond = -1;
+};
+
+struct ObserverPanel
+{
+	ObserverStats Stats[HUD_WATCH_HOUSES];
+	int Count = 0;
+	int Alive = 0;
+	int Metric = 0;
+	int Sample = -100;
+	int Offset = 0;
+	int Filter = -1;
+	int Revision = 0;
+	int Timer = 0;
+	std::vector<std::string> Timers;
+	int Focus = -1;
+	std::string Inspect;
+	std::vector<ObserverEvent> Events;
+	Point2D Back;
+	bool HasBack = false;
+};
+
+ObserverPanel _Observer;
+enum ObserverButton { OBS_ALL, OBS_PREV, OBS_NEXT, OBS_INFO, OBS_OLDER, OBS_LIVE, OBS_NEWER, OBS_BACK, OBS_COUNT };
+HudPieceStruct _ObserverButtons[OBS_COUNT];
+
+void Observer_Event(HouseClass const * house, std::string const & text, Coord const * where = nullptr)
+{
+	auto & panel = _Observer;
+	for (int slot = 0; slot < panel.Count; ++slot) {
+		if (panel.Stats[slot].House != house) continue;
+		auto & events = panel.Events;
+		if (where) {
+			for (auto & event : events) {
+				if (Frame - event.Tick > 5 * TICKS_PER_SECOND) break;
+				if (event.Slot != slot || event.Text != text || !event.Located) continue;
+				int dx = (event.Position.X - where->X) / 256;
+				int dy = (event.Position.Y - where->Y) / 256;
+				if (dx * dx + dy * dy > 36) continue;
+				if (text != "FIGHTING") {
+					++event.Count;
+					++panel.Revision;
+				}
+				return;
+			}
+		}
+		events.insert(events.begin(), {slot, Frame, Scen ? int(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0, text, where ? *where : Coord(0, 0, 0), where != nullptr, 1});
+		if (events.size() > 100) events.pop_back();
+		if (panel.Offset > 0 && (panel.Filter < 0 || panel.Filter == slot)) {
+			int count = 0;
+			for (auto const & entry : events) {
+				if (panel.Filter < 0 || entry.Slot == panel.Filter) ++count;
+			}
+			panel.Offset = std::min(panel.Offset + 1, count - 1);
+		}
+		++panel.Revision;
+		return;
+	}
+}
+
+bool Observer_Harvester(TechnoClass const * object)
+{
+	if (object->Fetch_RTTI() != RTTI_UNIT) return false;
+	auto const & type = static_cast<UnitClass const *>(object)->Class;
+	return type->IsToHarvest || type->IsToVeinHarvest;
+}
+
+void Observer_Sample()
+{
+	auto & panel = _Observer;
+	if (Frame >= panel.Sample && Frame - panel.Sample < 5) return;
+	panel.Sample = Frame;
+	HouseClass * houses[HUD_WATCH_HOUSES];
+	panel.Count = Observer_View_Houses(houses, HUD_WATCH_HOUSES);
+	panel.Alive = 0;
+	panel.Focus = -1;
+	panel.Inspect.clear();
+	for (int i = 0; i < panel.Count; ++i) {
+		auto & stat = panel.Stats[i];
+		auto house = houses[i];
+		if (house != stat.House) {
+			stat = {};
+			stat.House = house;
+			stat.Out = house->IsDefeated;
+		}
+		if (house == Observer_View_House()) panel.Focus = i;
+		if (!stat.Out && house->IsDefeated) Observer_Event(house, "ELIMINATED");
+		stat.Out = house->IsDefeated;
+		if (!stat.Out) ++panel.Alive;
+		if (house->Drain > house->Power) {
+			if (stat.PowerLoss == -1) stat.PowerLoss = Frame;
+			if (stat.PowerLoss >= 0 && Frame - stat.PowerLoss >= 3 * TICKS_PER_SECOND) {
+				Observer_Event(house, "LOW POWER");
+				stat.PowerLoss = -2;
+			}
+		} else {
+			if (stat.PowerLoss == -2 && !stat.Out) Observer_Event(house, "POWER RESTORED");
+			stat.PowerLoss = -1;
+		}
+		stat.Value[0] = stat.Value[3] = stat.Units = 0;
+		stat.Value[1] = house->Available_Money();
+		int second = Frame / TICKS_PER_SECOND;
+		if (stat.LastSecond != second) {
+			stat.LastSecond = second;
+			int last = second % HUD_INCOME_RING;
+			stat.Harvest[last] = house->HarvestedCredits;
+			stat.Seconds[last] = second + 1;
+			stat.Value[2] = -1;
+			for (int age = 60; age >= 5; --age) {
+				int first = (last + HUD_INCOME_RING - age) % HUD_INCOME_RING;
+				if (second >= age && stat.Seconds[first] == second - age + 1) {
+					long long gain = (long long)stat.Harvest[last] - stat.Harvest[first];
+					stat.Value[2] = int(std::max(0LL, gain) * 60 / age);
+					break;
+				}
+			}
+		}
+	}
+	for (int n = 0; n < Technos.Count(); ++n) {
+		auto object = Technos[n];
+		if (!object || object->IsInLimbo || object->Strength <= 0 || !object->House) continue;
+		if (Observer_Inspected_ID() >= 0 && object->ID == Observer_Inspected_ID() && object->House == Observer_View_House()) {
+			panel.Inspect = std::string(object->Techno_Type_Class()->Full_Name()) + "  " + std::to_string(int(object->Get_Health_Ratio() * 100 + 0.5)) + "%";
+			if (object->Veterancy.Is_Elite()) panel.Inspect += " ELITE";
+			else if (object->Veterancy.Is_Veteran()) panel.Inspect += " VETERAN";
+		}
+		if (object->Fetch_RTTI() == RTTI_BUILDING) continue;
+		for (int i = 0; i < panel.Count; ++i) {
+			auto & stat = panel.Stats[i];
+			if (object->House != stat.House) continue;
+			if (Observer_Harvester(object)) ++stat.Value[3];
+			else if (object->Get_Primary_Weapon()) {
+				++stat.Units;
+				stat.Value[0] += object->Techno_Type_Class()->Cost_Of(object->House);
+			}
+			break;
+		}
+	}
+}
+
 float House_List_Pitch(HudPieceStruct const & piece, int count)
 {
-	float const room = piece.H - HUD_WATCH_TOP - 40.0f;
+	float const room = piece.H - HUD_WATCH_TOP - 16.0f;
+	if (count > 0 && count <= 8) return 126;
 	return(count > 0 ? std::min(HUD_WATCH_PITCH, room / count) : HUD_WATCH_PITCH);
 }
 
 
-/// <summary>
-/// The list a spectator watching no house sees where the build controls would be: one row per
-/// house in its colour, the one under the pointer framed in white. A computer's row says so
-/// under its name, with its level and style.
-/// </summary>
 void Paint_House_List(HudPieceStruct & piece, HudWatchRowStruct const * rows, int count, int hover)
 {
 	Begin_Piece(piece, SHELL_PANEL);
-	_Canvas->Text(piece.X + 4.0f, piece.Y + 8.0f, "WATCH A HOUSE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	_Canvas->Fill(piece.X, piece.Y + 40.0f, piece.W, 2.0f, SHELL_RULE);
-	float const pitch = House_List_Pitch(piece, count);
-	float const rowh = HUD_WATCH_ROW - (HUD_WATCH_PITCH - pitch);
-	for (int index = 0; index < count; index++) {
-		HudWatchRowStruct const & row = rows[index];
-		float const x = piece.X;
-		float const y = piece.Y + HUD_WATCH_TOP + index * pitch;
-		_Canvas->Fill(x, y, piece.W, rowh, SHELL_PANEL2);
-		_Canvas->Fill(x, y, 10.0f, rowh, row.Colour, row.IsDefeated ? 110 : 255);
-		char const * side = row.IsDefeated ? "OUT" : (row.IsNod ? "NOD" : "GDI");
-		float const sidew = _Canvas->Measure(side, SHELL_FONT_MONO, 18.0f, 0.14f);
-		float const room = piece.W - 28.0f - sidew - 24.0f;
-		float size = Fit_Size(*_Canvas, row.Name, SHELL_FONT_DISPLAY, std::min(28.0f, rowh * 0.44f), 16.0f, room);
-		std::string shown = Ellipsis(*_Canvas, row.Name, SHELL_FONT_DISPLAY, size, room);
-		float nameh = size * 1.2f;
-		if (row.Play[0] != '\0') {
-			std::string const play = std::string("COMPUTER " SHELL_DOT " ") + row.Play;
-			float const playsize = Fit_Size(*_Canvas, play.c_str(), SHELL_FONT_MONO, std::min(16.0f, rowh * 0.25f), 11.0f, room);
-			nameh += playsize * 1.2f + 3.0f;
-			_Canvas->Text(x + 28.0f, y + (rowh + nameh) * 0.5f - playsize * 1.2f, play.c_str(), SHELL_FONT_MONO, playsize, row.IsDefeated ? SHELL_MUTED : SHELL_SOFT);
-		}
-		_Canvas->Text(x + 28.0f, y + (rowh - nameh) * 0.5f, shown.c_str(), SHELL_FONT_DISPLAY, size, row.IsDefeated ? SHELL_MUTED : SHELL_WHITE);
-		_Canvas->Text(x + piece.W - 16.0f, y + (rowh - 22.0f) * 0.5f, side, SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-		_Canvas->Frame(x, y, piece.W, rowh, 2.0f, (hover == index) ? SHELL_WHITE : SHELL_RULE);
+	auto & panel = _Observer;
+	char const * labels[] = {"ARMY", "CR", "+/MIN", "HARV"};
+	float width = piece.W / 4;
+	for (int i = 0; i < 4; ++i) {
+		float x = piece.X + width * i;
+		bool on = panel.Metric == i;
+		_Canvas->Fill(x, piece.Y, width - 4, 60, on ? HUD_OBSERVER_GREY_TEXT : SHELL_PANEL2);
+		_Canvas->Text(x + width / 2, piece.Y + 16, labels[i], SHELL_FONT_MONO, 22, on ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_CENTER);
 	}
-	float const below = piece.Y + HUD_WATCH_TOP + std::max(count, 1) * pitch + 8.0f;
-	if (count == 0) {
-		_Canvas->Text(piece.X + 4.0f, piece.Y + HUD_WATCH_TOP + 8.0f, "NO HOUSES", SHELL_FONT_MONO, 20.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
-	} else {
-		_Canvas->Text(piece.X + 4.0f, below, "OR CLICK ONE OF ITS UNITS", SHELL_FONT_MONO, 18.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
+	int peak = 1;
+	for (int i = 0; i < count; ++i) {
+		if (!rows[i].IsDefeated) peak = std::max(peak, panel.Stats[i].Value[panel.Metric]);
+	}
+	float pitch = House_List_Pitch(piece, count);
+	for (int i = 0; i < count; ++i) {
+		auto & row = rows[i];
+		float x = piece.X, y = piece.Y + HUD_WATCH_TOP + i * pitch;
+		int value = panel.Stats[i].Value[panel.Metric];
+		auto ink = row.IsDefeated ? SHELL_MUTED : SHELL_WHITE;
+		_Canvas->Fill(x, y, piece.W, pitch - 8, SHELL_PANEL2);
+		_Canvas->Fill(x, y, 7, pitch - 8, row.Colour);
+		_Canvas->Text(x + 16, y + 16, std::to_string(i + 1).c_str(), SHELL_FONT_MONO, 22, ink);
+		auto name = Ellipsis(*_Canvas, row.Name, SHELL_FONT_BODY_BOLD, 23, 174);
+		_Canvas->Text(x + 54, y + 15, name.c_str(), SHELL_FONT_BODY_BOLD, 23, ink);
+		_Canvas->Text(x + 236, y + 18, row.IsNod ? "NOD" : "GDI", SHELL_FONT_MONO, 18, SHELL_SOFT);
+		std::string label = row.IsDefeated ? "OUT" : value < 0 ? "--" : std::to_string(value);
+		_Canvas->Text(x + piece.W - 10, y + 16, label.c_str(), SHELL_FONT_MONO, Fit_Size(*_Canvas, label.c_str(), SHELL_FONT_MONO, 22, 14, 110), ink, SHELL_ALIGN_RIGHT);
+		if (!row.IsDefeated && value > 0) _Canvas->Fill(x, y + pitch - 12, piece.W * value / peak, 4, row.Colour);
+		if (count <= 8 && !row.IsDefeated) {
+			auto & stat = panel.Stats[i];
+			char extra[96];
+			snprintf(extra, sizeof(extra), "%d CR     %d HARV     %d UNITS", stat.Value[1], stat.Value[3], stat.Units);
+			_Canvas->Text(x + 16, y + 54, extra, SHELL_FONT_MONO, Fit_Size(*_Canvas, extra, SHELL_FONT_MONO, 19, 12, 380), SHELL_SOFT);
+			bool low = stat.House && stat.House->Power < stat.House->Drain;
+			snprintf(extra, sizeof(extra), "%s    %s", low ? "LOW POWER" : "POWER OK", row.Play);
+			auto state = Ellipsis(*_Canvas, extra, SHELL_FONT_MONO, 17, 380);
+			_Canvas->Text(x + 16, y + 83, state.c_str(), SHELL_FONT_MONO, 17, low ? SHELL_AMBER : SHELL_MUTED);
+		}
+		if (hover == i) _Canvas->Frame(x, y, piece.W, pitch - 8, 2, SHELL_WHITE);
 	}
 	End_Piece(piece);
 }
 
+int Observer_Index(int offset)
+{
+	for (int i = 0; i < (int)_Observer.Events.size(); ++i) {
+		if (_Observer.Filter >= 0 && _Observer.Events[i].Slot != _Observer.Filter) continue;
+		if (offset-- == 0) return i;
+	}
+	return -1;
+}
+
+void Paint_Activity(HudPieceStruct & piece)
+{
+	Begin_Piece(piece, SHELL_PANEL);
+	_Canvas->Text(piece.X + 6, piece.Y + 8, "ACTIVITY", SHELL_FONT_MONO, 22, SHELL_SOFT);
+	_Canvas->Text(piece.X + piece.W - 8, piece.Y + 8, _Observer.Filter < 0 ? "ALL" : "WATCHED", SHELL_FONT_MONO, 22, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+	int lines = 3;
+	if (!_Observer.Timers.empty()) {
+		lines = 2;
+		auto & timers = _Observer.Timers;
+		auto text = timers[_Observer.Timer % timers.size()];
+		if (timers.size() > 1) text += "  >";
+		auto label = Ellipsis(*_Canvas, text.c_str(), SHELL_FONT_MONO, 21, piece.W - 16);
+		_Canvas->Fill(piece.X, piece.Y + 194, piece.W, 66, SHELL_PANEL2);
+		_Canvas->Text(piece.X + 8, piece.Y + 214, label.c_str(), SHELL_FONT_MONO, 21, SHELL_AMBER);
+	}
+	if (Observer_Index(_Observer.Offset) < 0) {
+		_Canvas->Text(piece.X + 6, piece.Y + 60, "NO RECENT EVENTS", SHELL_FONT_MONO, 19, SHELL_MUTED);
+	}
+	for (int i = 0; i < lines; ++i) {
+		int index = Observer_Index(_Observer.Offset + i);
+		if (index < 0) break;
+		auto & event = _Observer.Events[index];
+		if (event.Slot >= _Observer.Count) continue;
+		auto house = _Observer.Stats[event.Slot].House;
+		float x = piece.X, y = piece.Y + 50 + i * 72;
+		_Canvas->Fill(x, y, piece.W, 66, SHELL_PANEL2);
+		_Canvas->Fill(x, y, 7, 66, House_Accent(house));
+		char label[96];
+		int seconds = event.Seconds;
+		snprintf(label, sizeof(label), "%02d:%02d  P%d  %s", seconds / 60, seconds % 60, event.Slot + 1, (char const *)house->IniName);
+		auto title = Ellipsis(*_Canvas, label, SHELL_FONT_MONO, 20, piece.W - 28);
+		_Canvas->Text(x + 16, y + 3, title.c_str(), SHELL_FONT_MONO, 20, SHELL_SOFT);
+		std::string line = (event.Located ? "> " : "") + event.Text;
+		if (event.Count > 1) line += " x" + std::to_string(event.Count);
+		auto shown = Ellipsis(*_Canvas, line.c_str(), SHELL_FONT_BODY_BOLD, 23, piece.W - 24);
+		_Canvas->Text(x + 16, y + 30, shown.c_str(), SHELL_FONT_BODY_BOLD, 23, SHELL_WHITE);
+	}
+	End_Piece(piece);
+}
 
 /// <summary>
 /// The switcher a spectator watching a house sees in place of the mode buttons: the eye, which
@@ -3946,9 +4129,9 @@ void Paint_House_Bar(HudPieceStruct & piece, HudWatchRowStruct const * rows, int
 		float const x = House_Bar_X(piece, layout, index);
 		float const y = House_Bar_Y(piece, layout, index);
 		char abbrev[4] = {};
-		strncpy(abbrev, row.Play[0] != '\0' ? Commander_Surname(row.Name) : row.Name, 3);
+		snprintf(abbrev, sizeof(abbrev), "%d", index + 1);
 		if (row.IsCurrent) {
-			_Canvas->Fill(x, y, cellw, cellh, row.Colour);
+			_Canvas->Fill(x, y, cellw, cellh, HUD_OBSERVER_GREY_TEXT);
 		} else {
 			_Canvas->Fill(x, y, cellw, cellh, SHELL_PANEL2);
 			_Canvas->Fill(x, y + cellh - strip, cellw, strip, row.Colour, row.IsDefeated ? 110 : 255);
@@ -4031,6 +4214,10 @@ void Paint_Base(void)
 	_Canvas->Clear(HudSkin::Map(_Canvas->Get_Skin(), SHELL_PANEL));
 	_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
 	_Canvas->Fill(0.0f, 0.0f, 2.0f, HUD_DESIGN_HEIGHT, SHELL_RULE);
+	if (Spectate_Mode() != 1) {
+		_Canvas->Fill(16, 726, 408, 8, SHELL_RULE2);
+		_Canvas->Frame(16, 734, 408, 1280, 2, SHELL_RULE);
+	}
 	HudPieceStruct const & radar = _Pieces[PIECE_RADAR];
 	_Canvas->Frame(radar.X - 2.0f, radar.Y - 2.0f, radar.W + 4.0f, radar.H + 4.0f, 2.0f, SHELL_RULE);
 	_Canvas->Sync();
@@ -4089,6 +4276,7 @@ int Income_Per_Minute(HouseClass const * house)
 /// </summary>
 bool Piece_Shown(int index, int spectate)
 {
+	if (index == PIECE_ACTIVITY) return spectate != 0;
 	if (index >= PIECE_QTAB) {
 		return(spectate == 0 && _QueueRow);
 	}
@@ -4123,7 +4311,10 @@ int Hit_Test(Point2D const & xy, int & part)
 		HudPieceStruct const & piece = _Pieces[index];
 		if (!Piece_Shown(index, spectate)) continue;
 		if (x >= piece.X && x < piece.X + piece.W && y >= piece.Y && y < piece.Y + piece.H) {
-			if (index == PIECE_HOUSELIST) {
+			if (index == PIECE_ACTIVITY) {
+				part = y < piece.Y + 50 ? 0 : 1 + int((y - piece.Y - 50) / 72);
+			} else if (index == PIECE_HOUSELIST) {
+				if (y < piece.Y + 60) part = -1 - int((x - piece.X) * 4 / piece.W);
 				HouseClass * houses[HUD_WATCH_HOUSES];
 				int const count = Observer_View_Houses(houses, HUD_WATCH_HOUSES);
 				float const pitch = House_List_Pitch(piece, count);
@@ -4153,7 +4344,7 @@ int Hit_Test(Point2D const & xy, int & part)
 					part = 1;
 				}
 			} else if (index == PIECE_PAGER) {
-				if (Page_Count() <= 1) {
+				if ((spectate ? _WatchPages : Page_Count()) <= 1) {
 					return(-1);
 				}
 				if (x < piece.X + 96.0f) {
@@ -4666,6 +4857,23 @@ void Bar_Layout(void)
 		}
 	}
 
+	if (_HeadSpectator) {
+		tabs.clear();
+		for (auto & item : _BarPieces) item = {};
+		for (auto & item : _TeamPieces) item = {};
+		x = group_left = 24;
+		place_btn(BAR_OPTIONS, btngap);
+		place_btn(BAR_CHAT, btngap);
+		end_group();
+		float const unit = std::min(184.0f, (designw - x - 180) / 9);
+		for (int i = 0; i < OBS_COUNT; ++i) {
+			float w = i == OBS_INFO ? designw - x - 4 * (unit + btngap) - groupgap - 24 : unit;
+			_ObserverButtons[i] = {x, top, w, high, 0, false};
+			last_right = x + w;
+			x = last_right + btngap;
+			if (i == OBS_NEXT || i == OBS_INFO || i == OBS_BACK) end_group();
+		}
+	}
 	_BarCanvas->Reset_Transform();
 	_BarCanvas->Clear_Clip();
 	_BarCanvas->Clear(HudSkin::Map(_BarCanvas->Get_Skin(), SHELL_PANEL));
@@ -5066,6 +5274,84 @@ char const * Bar_Reason(int bar)
 }
 
 
+void Observer_Click(float x)
+{
+	auto & panel = _Observer;
+	for (int i = 0; i < OBS_COUNT; ++i) {
+		auto const & button = _ObserverButtons[i];
+		if (x < button.X || x >= button.X + button.W) continue;
+		switch (i) {
+			case OBS_ALL: Observer_View_Watch(nullptr); break;
+			case OBS_PREV:
+			case OBS_NEXT: {
+				int next = panel.Focus;
+				if (next < 0 && i == OBS_PREV) next = 0;
+				for (int j = 0; j < panel.Count; ++j) {
+					next = (next + panel.Count + (i == OBS_PREV ? -1 : 1)) % panel.Count;
+					if (!panel.Stats[next].Out) {
+						Observer_View_Watch(panel.Stats[next].House);
+						break;
+					}
+				}
+				break;
+			}
+			case OBS_OLDER:
+				if (Observer_Index(panel.Offset + 1) >= 0) ++panel.Offset;
+				break;
+			case OBS_LIVE: panel.Offset = 0; break;
+			case OBS_NEWER: panel.Offset = std::max(0, panel.Offset - 1); break;
+			case OBS_BACK:
+				if (panel.HasBack && TacticalMap) TacticalMap->Set_Tactical_Position(panel.Back);
+				panel.HasBack = false;
+				break;
+		}
+		return;
+	}
+}
+
+void Paint_Observer_Bar()
+{
+	for (int i : {BAR_OPTIONS, BAR_CHAT}) {
+		auto & piece = _BarPieces[i];
+		bool hover = _Hover == PIECE_COUNT + i;
+		bool enabled = Bar_Is_Enabled(i);
+		unsigned key = hover + 2 * enabled;
+		if (!piece.IsValid || piece.Key != key) {
+			piece.Key = key;
+			Paint_Bar_Button(i, false, enabled, hover);
+		}
+	}
+	auto & panel = _Observer;
+	std::string info = "ALL HOUSES";
+	if (panel.Focus >= 0) {
+		auto & stat = panel.Stats[panel.Focus];
+		info = "P" + std::to_string(panel.Focus + 1) + "  " + (char const *)stat.House->IniName + "    ";
+		info += panel.Inspect.empty() ? std::to_string(stat.Units) + " UNITS    " + std::to_string(stat.Value[3]) + " HARV" : panel.Inspect;
+	}
+	int latest = Observer_Index(panel.Offset);
+	if (latest >= 0) {
+		auto & event = panel.Events[latest];
+		info += "      /      P" + std::to_string(event.Slot + 1) + "  " + event.Text;
+	}
+	char const * labels[] = {"OVERVIEW", "< PREV", "NEXT >", info.c_str(), "< OLDER", "LIVE", "NEWER >", "BACK"};
+	for (int i = 0; i < OBS_COUNT; ++i) {
+		auto & piece = _ObserverButtons[i];
+		bool active = (i == OBS_ALL && panel.Focus < 0) || (i == OBS_LIVE && !panel.Offset);
+		bool dim = (i == OBS_BACK && !panel.HasBack) || (i == OBS_NEWER && !panel.Offset) || (i == OBS_OLDER && Observer_Index(panel.Offset + 1) < 0);
+		auto key = Hash_Text(active + 2 * dim, labels[i]);
+		if (piece.IsValid && piece.Key == key) continue;
+		piece.Key = key;
+		auto & canvas = *_BarCanvas;
+		canvas.Set_Transform(_Scale, 0, 0);
+		canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
+		canvas.Fill(piece.X, piece.Y, piece.W, piece.H, active ? HUD_OBSERVER_GREY_TEXT : SHELL_PANEL);
+		auto shown = Ellipsis(canvas, labels[i], SHELL_FONT_MONO, 24, piece.W - 14);
+		canvas.Text(piece.X + piece.W / 2, piece.Y + 21, shown.c_str(), SHELL_FONT_MONO, 24, active ? SHELL_BLACK : dim ? SHELL_MUTED : SHELL_WHITE, SHELL_ALIGN_CENTER);
+		Bar_Notch(piece, false, 0);
+		Bar_End_Piece(piece);
+	}
+}
+
 /// <summary>
 /// Brings the command bar up to date. Like the sidebar's pieces, a button is drawn again
 /// only when what it shows changes; the bar's picture is then copied onto the composite by
@@ -5085,6 +5371,16 @@ void Update_Bar(void)
 		if (_BarHeight <= 0) {
 			return;
 		}
+	}
+
+	_BarGadget.X = 0;
+	_BarGadget.Y = CompositeSurface->Get_Height() - _BarHeight;
+	_BarGadget.Width = std::min(_BarWidth, CompositeSurface->Get_Width());
+	_BarGadget.Height = _BarHeight;
+	_BarGadget.IsArmed = true;
+	if (_HeadSpectator) {
+		Paint_Observer_Bar();
+		return;
 	}
 
 	/*
@@ -5210,11 +5506,7 @@ void Update_Bar(void)
 		}
 	}
 
-	_BarGadget.X = 0;
-	_BarGadget.Y = CompositeSurface->Get_Height() - _BarHeight;
-	_BarGadget.Width = std::min(_BarWidth, CompositeSurface->Get_Width());
-	_BarGadget.Height = _BarHeight;
-	_BarGadget.IsArmed = true;
+
 }
 
 
@@ -5617,8 +5909,9 @@ void Update_Watch(void)
 		bool const is_ally = !PlayerPtr->IsObserver && PlayerPtr->Is_Ally(house) && house->Is_Ally(PlayerPtr);
 		if (_WatchSeeded && was == 1 && is == 2 && house != PlayerPtr && seeall && !is_ally) {
 			char text[128];
+			if (Observer_View_Spectating()) Observer_Event(house, std::string(SuperWeaponTypes[row.ID]->Full_Name()) + " READY");
 			sprintf(text, "%s %s READY", (char const *)house->IniName, SuperWeaponTypes[row.ID]->Full_Name());
-			Session.Messages.Add_Message(NULL, 0, text, house->Scheme, TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
+			if (!Observer_View_Spectating()) Session.Messages.Add_Message(NULL, 0, text, house->Scheme, TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
 			Map.Flag_To_Redraw(GS_REDRAW_ALL);
 			VoxType ready = VOX_NONE;
 			switch (SuperWeaponTypes[row.ID]->Type) {
@@ -5635,6 +5928,10 @@ void Update_Watch(void)
 	_WatchSeeded = true;
 
 	if (rows.empty()) {
+		if (!_Observer.Timers.empty()) {
+			_Observer.Timers.clear();
+			++_Observer.Revision;
+		}
 		_WatchKey = 0;
 		return;
 	}
@@ -5656,6 +5953,25 @@ void Update_Watch(void)
 		if (a.House != b.House) return(a.House < b.House);
 		return(a.ID < b.ID);
 	});
+
+	if (Observer_View_Spectating()) {
+		std::vector<std::string> timers;
+		for (auto const & row : rows) {
+			for (int i = 0; i < _Observer.Count; ++i) {
+				if (_Observer.Stats[i].House != Houses[row.House]) continue;
+				char clock[24];
+				Format_Clock(clock, row.Seconds, "");
+				char const * state = row.State == 1 ? "READY" : row.State == 2 ? "HOLD" : row.State == 3 ? "OFFLINE" : row.State == 4 ? "ACTIVE" : clock;
+				timers.push_back("P" + std::to_string(i + 1) + " " + state + "  " + SuperWeaponTypes[row.ID]->Full_Name());
+				break;
+			}
+		}
+		if (_Observer.Timers != timers) {
+			_Observer.Timers.swap(timers);
+			++_Observer.Revision;
+		}
+		return;
+	}
 
 	int const maxrows = 8;
 	int shown = std::min((int)rows.size(), maxrows);
@@ -8655,8 +8971,9 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 			}
 			body = "Low power slows production and shuts down defences and radar.";
 			return(true);
+		case PIECE_RADARHEAD:
 		case PIECE_CLOCK:
-			if (part == 1) {
+			if (part == 1 || piece == PIECE_RADARHEAD) {
 				title = "Match time, game clock and weather";
 				// The weather is the game clock's: its forecast is told here.
 				WeatherWord::Readout sky;
@@ -13031,25 +13348,26 @@ void Hud_Layout(void)
 		Set_Piece(PIECE_CLOCK, 184.0f, 12.0f, 240.0f, 56.0f);
 	} else {
 		Set_Piece(PIECE_BRAND, 0.0f, 0.0f, 0.0f, 0.0f);
-		Set_Piece(PIECE_CLOCK, left, 12.0f, inner, 56.0f);
+		Set_Piece(PIECE_CLOCK, left, 10, inner, 28);
 	}
-	Set_Piece(PIECE_CREDITS, left, 76.0f, 232.0f, 112.0f);
-	Set_Piece(PIECE_POWER, 256.0f, 76.0f, 168.0f, 112.0f);
-	Set_Piece(PIECE_RADARHEAD, left, 200.0f, inner, 36.0f);
-	Set_Piece(PIECE_RADAR, left + 2.0f, 238.0f, inner - 4.0f, 270.0f);
-	/*
-	**	Mode buttons keep the approved 76 x 78 shape and align directly on the 4 build tab centres (64, 168, 272, 376).
-	*/
-	float const modew = 76.0f;
-	float const modeh = 78.0f;
-	float const modetop = 520.0f;
+	if (_HeadSpectator) {
+		Set_Piece(PIECE_CREDITS, left, 70, inner, 80);
+		Set_Piece(PIECE_POWER, left, 152, inner, 40);
+	} else {
+		Set_Piece(PIECE_CREDITS, left, 48, inner, 80);
+		Set_Piece(PIECE_POWER, left, 136, inner, 44);
+	}
+	Set_Piece(PIECE_RADARHEAD, left, 192, inner, 36);
+	Set_Piece(PIECE_RADAR, left + 2, 230, inner - 4, 270);
+	float const modew = inner / HUD_MODES;
+	float const modeh = 100;
+	float const modetop = 500;
 	float const tabw = 96.0f;
-	float const tabh = 115.0f;
+	float const tabh = 116.0f;
 	float const tabgap = 8.0f;
-	float const tabtop = 606.0f;
+	float const tabtop = 610.0f;
 	for (int index = 0; index < HUD_MODES; index++) {
-		float const tab_cx = left + index * (tabw + tabgap) + tabw * 0.5f;
-		Set_Piece(PIECE_MODE + index, floorf(tab_cx - modew * 0.5f), modetop, modew, modeh);
+		Set_Piece(PIECE_MODE + index, left + index * modew, modetop, modew, modeh);
 	}
 	for (int index = 0; index < HUD_TABS; index++) {
 		Set_Piece(PIECE_TAB + index, left + index * (tabw + tabgap), tabtop, tabw, tabh);
@@ -13060,13 +13378,13 @@ void Hud_Layout(void)
 	float const qtabw = 63.0f;
 	for (int index = 0; index < BuildQueue::MAX; index++) {
 		if (index < _QueueRows * HUD_QTAB_COLS) {
-			Set_Piece(PIECE_QTAB + index, left + (index % HUD_QTAB_COLS) * (qtabw + 6.0f), 727.0f + (index / HUD_QTAB_COLS) * (qtabh + 6.0f), qtabw, qtabh);
+			Set_Piece(PIECE_QTAB + index, left + (index % HUD_QTAB_COLS) * (qtabw + 6.0f), 738.0f + (index / HUD_QTAB_COLS) * (qtabh + 6.0f), qtabw, qtabh);
 		} else {
 			Set_Piece(PIECE_QTAB + index, 0.0f, 0.0f, 0.0f, 0.0f);
 		}
 	}
-	float const gridtop = 729.0f + _QueueRows * (qtabh + 6.0f);
-	float const gridbottom = 2008.0f;
+	float const gridtop = 738.0f + (_HeadSpectator ? 0 : _QueueRows) * (qtabh + 6.0f);
+	float const gridbottom = _HeadSpectator ? 1728.0f : 2008.0f;
 	// Cards are as tall as the cameo plus the foot (and caption), rounded to whole design units.
 	float const cardw = 132.0f;
 	float const fitratio = (cardw - 4.0f) * _Scale / 64.0f;
@@ -13097,7 +13415,8 @@ void Hud_Layout(void)
 		Set_Piece(PIECE_QUEUE + index, left + index * (queuew + 6.0f), 2020.0f, queuew, 64.0f);
 	}
 	Set_Piece(PIECE_PAGER, left, 2096.0f, inner, 48.0f);
-	Set_Piece(PIECE_HOUSELIST, left, modetop, inner, 2096.0f + 48.0f - modetop);
+	Set_Piece(PIECE_HOUSELIST, left, modetop, inner, 1728.0f - modetop);
+	Set_Piece(PIECE_ACTIVITY, left, 1734, inner, 270);
 	Set_Piece(PIECE_HOUSEBAR, left, modetop, inner, modeh);
 	_IsLaidOut = true;
 
@@ -13182,6 +13501,24 @@ bool Hud_Panel_At(Point2D const & point)
 }
 
 }	// namespace
+
+void Observer_Hud_Reset()
+{
+	_Observer = {};
+}
+
+void Observer_Hud_Damage(TechnoClass const * object, bool destroyed)
+{
+	Coord const where = object->Center_Coord();
+	char const * text = "FIGHTING";
+	if (destroyed) {
+		if (Observer_Harvester(object)) text = "HARVESTER LOST";
+		else if (object->Fetch_RTTI() == RTTI_BUILDING) text = "BUILDING LOST";
+		else text = "UNIT LOST";
+	}
+	Observer_Event(object->House, text, &where);
+}
+
 
 
 void Hud_Activate(bool on)
@@ -13623,6 +13960,11 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	**	A click on the command bar runs the button's command, the one its hotkey runs.
 	*/
 	if (bar != -2) {
+		if (Observer_View_Spectating() && bar != BAR_OPTIONS && bar != BAR_CHAT) {
+			if (press && leftbutton) Observer_Click(pointer.X / _Scale);
+			input = KN_NONE;
+			return;
+		}
 		if (bar >= BAR_COUNT && bar < BAR_COUNT + HUD_TEAMS) {
 
 			/*
@@ -13663,7 +14005,28 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 	}
 
 	bool const spectating = Observer_View_Spectating();
-	if (hit == PIECE_HOUSELIST || hit == PIECE_HOUSEBAR) {
+	if (hit == PIECE_ACTIVITY && spectating) {
+		if (press && leftbutton) {
+			if (part == 3 && !_Observer.Timers.empty()) {
+				_Observer.Timer = (_Observer.Timer + 1) % (int)_Observer.Timers.size();
+				++_Observer.Revision;
+			} else if (!part) {
+				_Observer.Filter = _Observer.Filter < 0 ? _Observer.Focus : -1;
+				_Observer.Offset = 0;
+			} else {
+				int index = Observer_Index(_Observer.Offset + part - 1);
+				if (TacticalMap && index >= 0 && _Observer.Events[index].Located) {
+					_Observer.Back = TacticalMap->Get_Tactical_Position();
+					_Observer.HasBack = true;
+					Map.Set_Tactical_Position(_Observer.Events[index].Position);
+				}
+			}
+		}
+		input = KN_NONE;
+	} else if (hit == PIECE_HOUSELIST || hit == PIECE_HOUSEBAR) {
+		if (hit == PIECE_HOUSELIST && press && leftbutton && part < 0) {
+			_Observer.Metric = std::clamp(-part - 1, 0, 3);
+		}
 
 		/*
 		**	A spectator's houses: a row or cell watches that house, the switcher's eye goes
@@ -13741,7 +14104,10 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 		}
 		input = KN_NONE;
 	} else if (hit == PIECE_PAGER) {
-		if (press && leftbutton && part != 0 && !spectating) {
+		if (press && leftbutton && part && spectating) {
+			_WatchPage = std::clamp(_WatchPage + part, 0, _WatchPages - 1);
+			_LastGather = -1000;
+		} else if (press && leftbutton && part != 0) {
 			if (!Turn_Page(part < 0)) {
 				Sound_Effect(Rule->ScoldSound);
 			}
@@ -13830,12 +14196,21 @@ void Hud_Draw(bool complete, bool listchanged)
 	*/
 	int const spectate = Spectate_Mode();
 	HouseClass * const watched = (spectate == 2) ? Observer_View_House() : NULL;
-	unsigned const sideaccent = (watched != NULL) ? Accent_For(watched) : accent;
+	unsigned const sideaccent = accent;
+	if (spectate) {
+		if ((_Observer.Focus < 0 && watched) || (_Observer.Focus >= 0 && _Observer.Stats[_Observer.Focus].House != watched)) {
+			_Observer.Filter = -1;
+			_Observer.Offset = 0;
+			_Observer.Sample = -100;
+		}
+		Observer_Sample();
+	}
 	{
 		static unsigned long long _shown = 0;
 		unsigned long long const shown = Hash_Add(Hash_Add(seed, (unsigned)spectate), (unsigned long long)(uintptr_t)watched);
 		if (shown != _shown) {
 			_shown = shown;
+			_WatchPage = 0;
 			Paint_Base();
 			_LastGather = -1000;
 		}
@@ -13893,7 +14268,7 @@ void Hud_Draw(bool complete, bool listchanged)
 		IonStormClass::Moon_Phase(moon);
 	}
 	key = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)gameseconds), local.wHour), local.wMinute);
-	key = Hash_Add(Hash_Add(key, (unsigned)(daymins + 1)), _ClockScrolls ? (unsigned)(now / 100u) : 0u);
+	key = Hash_Add(key, (unsigned)(daymins + 1));
 	key = Hash_Add(Hash_Add(key, (unsigned)sky.Now * 256u + (unsigned)sky.Event), (unsigned)(moon + 1));
 	int const direction = IonStormClass::Sim_Wind_Direction();
 	key = Hash_Add(key, direction);
@@ -13911,7 +14286,7 @@ void Hud_Draw(bool complete, bool listchanged)
 		sprintf(clock, "%02d:%02d", local.wHour, local.wMinute);
 		char weather[40];
 		Weather_Label(weather, sizeof(weather), sky.Now, sky.Event);
-		_ClockScrolls = Paint_Clock(_Pieces[PIECE_CLOCK], match, world, glyph, weather, clock, moon, HudHead::Weather_Icon(sky.Now), direction);
+		Paint_Clock(_Pieces[PIECE_CLOCK], match, world, glyph, weather, clock, moon, HudHead::Weather_Icon(sky.Now), direction);
 	}
 
 	if (spectate == 0) {
@@ -13921,45 +14296,56 @@ void Hud_Draw(bool complete, bool listchanged)
 		int stored = (PlayerPtr != NULL) ? PlayerPtr->Tiberium.Get_Total_Amount() : 0;
 		int capacity = (PlayerPtr != NULL) ? PlayerPtr->Capacity : 0;
 		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)credits), (unsigned)income), observer ? 1u : 0u), accent), (unsigned)stored), (unsigned)capacity);
+		key = Storage_Key(PlayerPtr, key);
 		if (!_Pieces[PIECE_CREDITS].IsValid || (key != _Pieces[PIECE_CREDITS].Key && (complete || (Frame & 1) == 0 || credits == Map.Credits.Credits))) {
 			_Pieces[PIECE_CREDITS].Key = key;
 			Paint_Credits(_Pieces[PIECE_CREDITS], credits, income, observer, stored, capacity);
 		}
 	} else if (watched != NULL) {
 		int credits = watched->Available_Money();
-		int income = Income_Per_Minute(watched);
+		int income = _Observer.Focus >= 0 ? _Observer.Stats[_Observer.Focus].Value[2] : -1;
 		int stored = watched->Tiberium.Get_Total_Amount();
 		int capacity = watched->Capacity;
 		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)credits), (unsigned)income), sideaccent), (unsigned)stored), (unsigned)capacity);
+		key = Storage_Key(watched, key);
 		if (!_Pieces[PIECE_CREDITS].IsValid || key != _Pieces[PIECE_CREDITS].Key) {
 			_Pieces[PIECE_CREDITS].Key = key;
 			_PaintHouse = watched;
 			Paint_Credits(_Pieces[PIECE_CREDITS], credits, income, false, stored, capacity);
 			_PaintHouse = nullptr;
 		}
-	} else if (!_Pieces[PIECE_CREDITS].IsValid) {
-		Paint_Off(_Pieces[PIECE_CREDITS], "CR");
+	} else {
+		auto & tile = _Pieces[PIECE_CREDITS];
+		if (!tile.IsValid || tile.Key != (unsigned)_Observer.Count) {
+			tile.Key = _Observer.Count;
+			Paint_Overview(tile, "PLAYERS", _Observer.Count);
+		}
 	}
 
 	if (spectate != 1) {
 		HouseClass const * powered = (watched != NULL) ? watched : PlayerPtr;
 		int output = (powered != NULL) ? powered->Power : 0;
 		int drain = (powered != NULL) ? powered->Drain : 0;
-		bool powerbeat = (drain > output) && ((now / 600) & 1) == 0;
-		key = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)output), (unsigned)drain), powerbeat ? 1u : 0u);
+		static unsigned changed = 0;
+		static bool previous = false;
+		bool low = drain > output;
+		if (!_Pieces[PIECE_POWER].IsValid) changed = now - (low ? 400 : 480);
+		else if (low != previous) changed = now;
+		previous = low;
+		unsigned elapsed = now - changed;
+		unsigned phase = low ? (elapsed < 400 ? 35 - elapsed * 36 / 400 : 36 + ((elapsed - 400) / 600) % 2)
+			: (elapsed < 480 ? elapsed * 36 / 480 : 36);
+		key = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)output), (unsigned)drain), phase);
 		if (!_Pieces[PIECE_POWER].IsValid || key != _Pieces[PIECE_POWER].Key) {
 			_Pieces[PIECE_POWER].Key = key;
-			Paint_Power(_Pieces[PIECE_POWER], output, drain, powerbeat);
+			Paint_Power(_Pieces[PIECE_POWER], output, drain, phase);
 		}
-	} else if (!_Pieces[PIECE_POWER].IsValid) {
-		Paint_Off(_Pieces[PIECE_POWER], "PWR");
-	}
-
-	bool const radar_lowpower = !online && (spectate != 1) && (Radar_Down_Cause() == RadarFx::CAUSE_LOW_POWER);
-	key = Hash_Add(Hash_Add(seed, online ? 1u : 0u), radar_lowpower ? 1u : 0u);
-	if (!_Pieces[PIECE_RADARHEAD].IsValid || key != _Pieces[PIECE_RADARHEAD].Key) {
-		_Pieces[PIECE_RADARHEAD].Key = key;
-		Paint_Radar_Head(_Pieces[PIECE_RADARHEAD], online, radar_lowpower);
+	} else {
+		auto & tile = _Pieces[PIECE_POWER];
+		if (!tile.IsValid || tile.Key != (unsigned)_Observer.Alive) {
+			tile.Key = _Observer.Alive;
+			Paint_Overview(tile, "ALIVE", _Observer.Alive);
+		}
 	}
 
 	/*
@@ -13996,7 +14382,24 @@ void Hud_Draw(bool complete, bool listchanged)
 		int const index = (spectate == 1) ? PIECE_HOUSELIST : PIECE_HOUSEBAR;
 		HudPieceStruct & piece = _Pieces[index];
 		int const hover = (_Hover == index) ? _HoverPart - 1 : -1;
+		auto & feed = _Pieces[PIECE_ACTIVITY];
+		key = Hash_Add(Hash_Add(Hash_Add(seed, _Observer.Revision), _Observer.Offset), _Observer.Filter + 1);
+		if (!feed.IsValid || feed.Key != key) {
+			feed.Key = key;
+			Paint_Activity(feed);
+		}
 		key = Hash_Add(Watch_Rows_Key(rows, count), (unsigned)(hover + 2));
+		if (spectate == 1) {
+			key = Hash_Add(key, _Observer.Metric);
+			for (int i = 0; i < count; ++i) {
+				auto & stat = _Observer.Stats[i];
+				key = Hash_Add(key, stat.Value[_Observer.Metric]);
+				if (count <= 8) {
+					key = Hash_Add(Hash_Add(Hash_Add(key, stat.Units), stat.Value[1]), stat.Value[3]);
+					key = Hash_Add(key, stat.House && stat.House->Power < stat.House->Drain);
+				}
+			}
+		}
 		if (!piece.IsValid || key != piece.Key) {
 			piece.Key = key;
 			if (spectate == 1) {
@@ -14115,8 +14518,8 @@ void Hud_Draw(bool complete, bool listchanged)
 	_PaintHouse = nullptr;
 
 	if (spectate != 1) {
-		int page = (spectate == 0) ? Page_Number() : 1;
-		int pages = (spectate == 0) ? Page_Count() : 1;
+		int page = (spectate == 0) ? Page_Number() : _WatchPage + 1;
+		int pages = (spectate == 0) ? Page_Count() : _WatchPages;
 		int pagerhover = (spectate == 0 && _Hover == PIECE_PAGER) ? _HoverPart : 0;
 		key = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)page), (unsigned)pages), (unsigned)(pagerhover + 2));
 		if (!_Pieces[PIECE_PAGER].IsValid || key != _Pieces[PIECE_PAGER].Key) {

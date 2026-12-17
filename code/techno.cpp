@@ -129,6 +129,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "observerview.h"
 #include "aiattackctl.h"
 #include "aidefend.h"
 #include "aidefence.h"
@@ -6206,6 +6207,9 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		result = RESULT_DESTROYED;
 	}
 
+	if (damage > 0 && source != nullptr && source->House != House && Observer_View_Spectating()) {
+		Observer_Hud_Damage(this, result == RESULT_DESTROYED);
+	}
 	switch (result) {
 		case RESULT_DESTROYED:
 
