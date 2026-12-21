@@ -38,6 +38,8 @@ CampaignClass::CampaignClass(char const * name) :
 	Campaigns.Add(this);
 
 	ScenarioName[0] = '\0';
+	IntroMovie[0] = '\0';
+	Side[0] = '\0';
 	strcpy(Description, GivenName);
 }
 
@@ -89,6 +91,8 @@ bool CampaignClass::Read_INI(CCINIClass const & ini)
 		strupr(ScenarioName);
 		ini.Get_String(IniName, "Description", Description, Description, sizeof(Description));
 		RequiredAddon = ini.Get_Int(IniName, "RequiredAddon", RequiredAddon);
+		ini.Get_String(IniName, "IntroMovie", IntroMovie, IntroMovie, sizeof(IntroMovie));
+		ini.Get_String(IniName, "Side", Side, Side, sizeof(Side));
 		return(true);
 	}
 	return(false);

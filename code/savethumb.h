@@ -34,3 +34,6 @@ void Save_Thumbnail_Delete(char const * save_file);
 
 /// Loads a save's thumbnail into a preview, ready for the picker to draw.
 bool Save_Thumbnail_Read(char const * save_file, MapPreviewClass & preview);
+
+/// Reads up to max_bytes of raw OPV1 RGB565 surface bytes as uppercase hex (empty if missing/invalid).
+std::string Save_Thumbnail_Read_Hex(char const * save_file, size_t max_bytes = 256);

@@ -84,11 +84,19 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "placementgate.h"
 
 #include "display.h"
+#include "actioncursorreg.h"
+#include "engcursor.h"
+#include "gamemode.h"
+#include "init.h"
+#include "mouse.h"
 #include "shroudsync.h"
 #include "simcache.h"
 #include "wallsight.h"
+#include "weapon.h"
+#include "weaponcursor.h"
 
 #include "_alpha.h"
 #include "_astar.h"
@@ -126,6 +134,7 @@
 #include "dbgprint.h"
 #include "dsurface.h"
 #include "effects.h"
+#include "engineerdispatch.h"
 #include "foot.h"
 #include "globals.h"
 #include "goptions.h"
@@ -134,6 +143,7 @@
 #include "hud.h"
 #include "hudaudiologic.h"
 #include "incdec.h"
+#include "infantry.h"
 #include "infatype.h"
 #include "inline.h"
 #include "isotype.h"
@@ -145,6 +155,7 @@
 #include "overtype.h"
 #include "palette.h"
 #include "queue.h"
+#include "rulegate.h"
 #include "rules.h"
 #include "savestream.h"
 #include "session.h"
@@ -488,6 +499,20 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
  *   06/03/1994 JLB : Created.                                                                 *
  *   06/26/1995 JLB : Puts placement cursor into static buffer.                                *
  *=============================================================================================*/
+void DisplayClass::Cancel_Pending_Placement(void)
+{
+	if (PendingObjectPtr && PendingObjectPtr->Is_Techno()) {
+		BuildPlan::Cursor_Put_Away();	// A wall that planned is handed back (buildplan.h).
+	}
+	BuildPlan::Clear();
+	PavePlan::Clear();
+	PendingObjectPtr = NULL;
+	PendingObject = NULL;
+	PendingHouse = HOUSE_NONE;
+	Set_Cursor_Shape(NULL);
+}
+
+
 void DisplayClass::Set_Cursor_Shape(Cell const * list)
 {
 	if (CursorSize) {
@@ -604,7 +629,7 @@ bool DisplayClass::Passes_Proximity_Check(ObjectTypeClass const * object, Houses
 				// A garrisoned civilian structure is held, not built, so it never extends the
 				// occupier's base; under the Definitive rules neither do walls (wallreach.h).
 				BuildingClass * newbase = cellptr->Cell_Building();
-				bool const base_there = newbase != NULL && newbase->House->HeapID == house && BuildPlan::Is_Base_Structure(newbase);
+				bool const base_there = newbase != NULL && house >= 0 && house < Houses.Count() && BuildPlan::Is_Build_Anchor_For(newbase, Houses[house]);
 				if (WallReach::Is_Source(building->IsWall, cellptr->Owner == house, base_there, walls_not_base)) {
 					retval = true;
 				}
@@ -1062,7 +1087,7 @@ static void Sync_Mapped_Layer_Neighbors(DisplayClass * disp, Cell const & cell, 
 
 		if (frame == -1) {
 			if (!is_mapped) {
-				if (!ShroudFX_Replaces_Edges()) {
+				if (!Rulesets::Is_Definitive()) {
 					(disp->*recurse)(c, house);
 				}
 			} else {
@@ -1100,7 +1125,7 @@ static void Sync_Mapped_Layer_Neighbors(DisplayClass * disp, Cell const & cell, 
 			}
 		} else {
 			if (frame != -2 && !is_mapped) {
-				if (!ShroudFX_Replaces_Edges()) {
+				if (!Rulesets::Is_Definitive()) {
 					(disp->*recurse)(c, house);
 				}
 			} else if (frame >= 0) {
@@ -1989,13 +2014,8 @@ void DisplayClass::Mouse_Right_Release(Point2D const & point)
 		return;
 	}
 
-	if (PendingObjectPtr && PendingObjectPtr->Is_Techno()) {
-		//PendingObjectPtr->Transmit_Message(RADIO_OVER_OUT);
-		BuildPlan::Cursor_Put_Away();	// A wall that planned is handed back (buildplan.h).
-		PendingObjectPtr = NULL;
-		PendingObject = NULL;
-		PendingHouse = HOUSE_NONE;
-		Set_Cursor_Shape(NULL);
+	if (PendingObject != NULL) {
+		Cancel_Pending_Placement();
 	} else {
 		if (IsRepairMode) {
 			Repair_Mode_Control(0);
@@ -2053,7 +2073,12 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 
 	// While a team beacon is being placed the cursor is the placement marker (beacon.h).
 	if (Beacon_Is_Placing() || Drop_LZ_Is_Placing()) {
-		Set_Default_Mouse(MOUSE_PLACE_WAYPOINT, wsmall);
+		int const beacon_aid = MouseClass::ActionRegistry.Find_By_Name("PlaceBeacon");
+		if (beacon_aid >= 0 && MouseClass::ActionRegistry.Is_Overridden(beacon_aid)) {
+			Set_Default_Mouse_ID(MouseClass::ActionRegistry.Cursor_For(beacon_aid, shadow && object == NULL), wsmall);
+		} else {
+			Set_Default_Mouse(MOUSE_PLACE_WAYPOINT, wsmall);
+		}
 		return;
 	}
 
@@ -2122,7 +2147,11 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 	}
 
 	if (attack_move) {
-		Set_Default_Mouse(MOUSE_ATTACK_WAYPOINT, wsmall);
+		if (MouseClass::ActionRegistry.Is_Overridden(static_cast<int>(ACTION_ATTACK_WAYPOINT))) {
+			Set_Default_Mouse_ID(MouseClass::ActionRegistry.Cursor_For(static_cast<int>(ACTION_ATTACK_WAYPOINT), shadow && object == NULL), wsmall);
+		} else {
+			Set_Default_Mouse(MOUSE_ATTACK_WAYPOINT, wsmall);
+		}
 		return;
 	}
 
@@ -2131,6 +2160,14 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 	**	ground keeps its ordinary action.
 	*/
 	if (shadow && object == NULL) {
+		if (waypoint_action == ACTION_NOMOVE && CurrentObject.Count() && CurrentObject[0]->Is_Techno() && ((TechnoClass *)CurrentObject[0])->TClass->IsMoveToShroud) {
+			Set_Default_Mouse_ID(MouseClass::ActionRegistry.Cursor_For(static_cast<int>(ACTION_MOVE), true), wsmall);
+			return;
+		}
+		if (MouseClass::ActionRegistry.Is_Overridden(static_cast<int>(waypoint_action))) {
+			Set_Default_Mouse_ID(MouseClass::ActionRegistry.Cursor_For(static_cast<int>(waypoint_action), true), wsmall);
+			return;
+		}
 		switch (waypoint_action) {
 			case ACTION_TOTE:
 				Set_Default_Mouse(MOUSE_NO_TOTE, wsmall);
@@ -2142,7 +2179,7 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 				break;
 
 			case ACTION_DAMAGE:
-				Set_Default_Mouse(MOUSE_NORMAL, wsmall);
+				Set_Default_Mouse(EngCursor::Resolve_Damage_Entry_Cursor(true), wsmall);
 				break;
 
 			case ACTION_GREPAIR:
@@ -2269,6 +2306,28 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 				break;
 		}
 	} else {
+		if (waypoint_action == ACTION_ATTACK) {
+			bool const single_attacker = (CurrentObject.Count() == 1);
+			ObjectClass * const lead = single_attacker ? CurrentObject[0] : (CurrentObject.Count() > 0 ? Best_Selected_Object() : NULL);
+			TechnoClass * const techno = (lead != NULL && lead->Is_Techno()) ? static_cast<TechnoClass *>(lead) : NULL;
+			int const weapon_idx = (techno != NULL && target != NULL) ? techno->What_Weapon_Should_I_Use(target) : 0;
+			WeaponDataStruct const * const wdata = (techno != NULL) ? techno->Get_Class_Weapon_Data(weapon_idx) : NULL;
+			WeaponTypeClass const * const wptr = (wdata != NULL) ? wdata->Weapon : NULL;
+			bool const in_range = (single_attacker && techno != NULL && target != NULL && techno->In_Range(target, weapon_idx));
+			int const cursor_id = WeaponCursor::Resolve_Attack_Cursor(
+				single_attacker,
+				in_range,
+				false,
+				wptr != NULL ? wptr->CursorAttackName.c_str() : "",
+				wptr != NULL ? wptr->CursorStayAttackName.c_str() : "",
+				MouseClass::ActionRegistry);
+			Set_Default_Mouse_ID(cursor_id, wsmall);
+			return;
+		}
+		if (MouseClass::ActionRegistry.Is_Overridden(static_cast<int>(waypoint_action))) {
+			Set_Default_Mouse_ID(MouseClass::ActionRegistry.Cursor_For(static_cast<int>(waypoint_action), false), wsmall);
+			return;
+		}
 
 		/*
 		**	Change the mouse shape according to the default action that will occur
@@ -2322,6 +2381,10 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 
 			case ACTION_SABOTAGE:
 				Set_Default_Mouse(MOUSE_DEMOLITIONS, wsmall);
+				break;
+
+			case ACTION_DAMAGE:
+				Set_Default_Mouse(EngCursor::Resolve_Damage_Entry_Cursor(false), wsmall);
 				break;
 
 			case ACTION_ENTER:
@@ -2527,25 +2590,30 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 
 	if (PendingObjectPtr) {
 
-		if (PendingObject->RTTI == RTTI_BUILDINGTYPE) {
-			ProximityCheck = Passes_Proximity_Check(PendingObject, PendingHouse, CursorSize, ZoneCell+ZoneOffset);
-		}
-
-		if (PendingObject->RTTI == RTTI_BUILDINGTYPE && object != NULL && object->RTTI == RTTI_BUILDING) {
-			BuildingClass *building = (BuildingClass *)object;
-			if (building->Can_Upgrade((const BuildingTypeClass *)PendingObject, PlayerPtr)) {
-				ProximityCheck = true;
+		Cell const place_cell = cell + ZoneOffset;
+		bool proximity_ok = true;
+		bool upgrade_ok = false;
+		if (PendingObject != NULL && PendingObject->RTTI == RTTI_BUILDINGTYPE) {
+			proximity_ok = Passes_Proximity_Check(PendingObject, PendingHouse, CursorSize, place_cell);
+			if (object != NULL && object->RTTI == RTTI_BUILDING) {
+				BuildingClass *building = (BuildingClass *)object;
+				if (building->Can_Upgrade((const BuildingTypeClass *)PendingObject, PlayerPtr)) {
+					upgrade_ok = true;
+				}
 			}
 		}
+		bool const shroud_ok = Passes_Shroud_Check(PendingObject, PendingHouse, CursorSize, place_cell);
+		ProximityCheck = proximity_ok || upgrade_ok;
+		ShroudCheck = shroud_ok;
 
 		// A wall cursor's drag, Ctrl gesture or refused click may send a wall plan instead (buildplan.h).
-		if (BuildPlan::Mouse_Release(cell + ZoneOffset)) {
+		if (BuildPlan::Mouse_Release(place_cell)) {
 			IsTentative = false;
 			return;
 		}
 
 		// A pavement drag paints the rectangle instead (paveplan.h).
-		if (PavePlan::Mouse_Release(cell + ZoneOffset)) {
+		if (PavePlan::Mouse_Release(place_cell)) {
 			IsTentative = false;
 			return;
 		}
@@ -2553,12 +2621,12 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		/*
 		**	Try to place the pending object onto the map.
 		*/
-		if (ProximityCheck && ShroudCheck) {
+		if (PlacementGate::Can_Emit_Place_Event(proximity_ok, upgrade_ok, shroud_ok)) {
 			RTTIType rtti = PendingObjectPtr->RTTI;
 			if (rtti == RTTI_BUILDING) {
 				rtti = HouseClass::Building_Place_RTTI(((BuildingClass *)PendingObjectPtr)->Class);
 			}
-			OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PLACE, rtti, cell + ZoneOffset));
+			OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PLACE, rtti, place_cell));
 			BuildPlan::Place_Sent();
 		} else {
 			Speak(VOX_DEPLOY);
@@ -2570,7 +2638,8 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			TacticalMap->IsToRedraw = true;
 
 			// An empty box keeps the selection: a click that slid a few pixels draws one.
-			if (!Keyboard->Down(KN_LSHIFT) && TacticalMap->Rubber_Band_Holds_Unit()) {
+			bool const add = Keyboard != NULL && (Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2));
+			if (!add && TacticalMap->Rubber_Band_Holds_Unit()) {
 				Unselect_All();
 			}
 
@@ -2714,6 +2783,16 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 				// GDI and Nod versions of a support power share an action; the armed weapon decides.
 				if (stype != NULL && IsTargettingMode != SUPER_NONE && (unsigned)IsTargettingMode < (unsigned)SuperWeaponTypes.Count() && SuperWeaponTypes[IsTargettingMode]->Action == action) {
 					stype = SuperWeaponTypes[IsTargettingMode];
+				}
+				if (IsTargettingMode != SUPER_NONE && (unsigned)IsTargettingMode < (unsigned)SuperWeaponTypes.Count()) {
+					SuperWeaponTypeClass * armed = SuperWeaponTypes[IsTargettingMode];
+					if (armed->Type == SUPER_EM_PULSE) {
+						if (!armed->Can_Target_EM_Pulse(cell, object)) {
+							stype = NULL;
+						} else if (armed->Action == ACTION_NONE && action == ACTION_EMPULSE) {
+							stype = armed;
+						}
+					}
 				}
 				if (stype != NULL) {
 					if (IsTargettingMode != SUPER_NONE && AimGuard.Is_Stray((unsigned)GetMessageTime(), GetDoubleClickTime())) {
@@ -2923,14 +3002,15 @@ void DisplayClass::Compute_Start_Pos(void)
 	*/
 	if (num != 0) {
 		coord /= num;
+	}
 
-		/*
-		**	Skirmish / multiplayer: centre the view on the start itself rather than on the
-		**	average of every starting unit. Prefer the player's construction yard (or MCV),
-		**	else the start waypoint cell recorded in Create_Units. The average stays as the
-		**	fallback. (Local display state only; the view is not part of the sync.)
-		*/
-		if (Session.Type != GAME_NORMAL && !PlayerPtr->IsObserver) {
+	if (Session.Type != GAME_NORMAL && PlayerPtr != NULL) {
+		if (PlayerPtr->IsObserver) {
+			if (num == 0) {
+				coord = PlayerPtr->Center;
+			}
+		} else {
+			// Skirmish / multiplayer: centre on the start itself even while StartDelivery holds units in limbo.
 			Coord start = COORD_NONE;
 			for (int i = 0; i < Technos.Count() && start == COORD_NONE; i++) {
 				TechnoClass * tech = Technos[i];
@@ -2950,16 +3030,16 @@ void DisplayClass::Compute_Start_Pos(void)
 					}
 				}
 			}
-			if (start == COORD_NONE && PlayerPtr->Center != Coord(0,0,0)) {
+			if (start == COORD_NONE && PlayerPtr->Center != COORD_NONE && PlayerPtr->Center != Coord(0,0,0)) {
 				start = PlayerPtr->Center;
 			}
 			if (start != COORD_NONE) {
 				coord = start;
 			}
 		}
-		coord.Z = Map.Get_Height_GL(coord);
-	} else if (PlayerPtr->IsObserver) {
-		coord = PlayerPtr->Center;
+	}
+
+	if (coord != Coord(0,0,0)) {
 		coord.Z = Map.Get_Height_GL(coord);
 	}
 
@@ -2972,6 +3052,9 @@ void DisplayClass::Compute_Start_Pos(void)
 
 	if (TacticalMap != NULL) {
 		TacticalMap->Set_Tactical_Position(coord);
+		if (coord != Coord(0,0,0)) {
+			Observer_Zoom_Set_Start_Focus(TacticalMap->Coord_To_Pixel_Absolute(coord));
+		}
 	}
 }
 
@@ -3361,7 +3444,7 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 		int fog = TacticalMap->Cell_Shadow(cptr->Fetch_CellID(), true);
 
 		if (fog == -2 && cptr->FogFrame != -2) {
-			if (!ShroudFX_Replaces_Edges()) {
+			if (!Rulesets::Is_Definitive()) {
 				Fog_Cell(c);
 			} else if (cptr->IsFogMapped && cptr->FogFrame >= -1) {
 				// The soft shroud fogs an isolated explored cell in place, without the classic cascade.
@@ -4330,6 +4413,55 @@ void DisplayClass::Serialize(SaveStreamClass & stream)
 }
 
 
+static EngineerDispatch::BuildingFacts Build_Engineer_Dispatch_Facts(
+	BuildingClass const * bldg,
+	InfantryClass const * lead_engineer,
+	int inbound_engineers)
+{
+	EngineerDispatch::BuildingFacts facts;
+	if (bldg == NULL || lead_engineer == NULL || PlayerPtr == NULL) {
+		return(facts);
+	}
+	if (!bldg->IsActive || bldg->IsInLimbo || bldg->Strength <= 0 || bldg->Class == NULL || bldg->Mission == MISSION_DECONSTRUCTION) {
+		return(facts);
+	}
+	if (GameModes::Truce_Between(PlayerPtr, bldg)) {
+		return(facts);
+	}
+	ActionType const act = lead_engineer->What_Action(bldg);
+	if (act != ACTION_CAPTURE && act != ACTION_GREPAIR && act != ACTION_DAMAGE) {
+		return(facts);
+	}
+
+	Cell const center = bldg->Center_Coord().As_Cell();
+	facts.Valid = true;
+	facts.Visible = bldg->IsOwnedByPlayer
+		|| PlayerPtr->Is_Ally(bldg)
+		|| (bldg->IsDiscoveredByPlayer && !bldg->IsFogged && Map.In_Radar(center) && Map[center].IsMapped);
+	facts.BridgeRepairHut = bldg->Class->IsBridgeRepairHut;
+	facts.BridgeBroken = facts.BridgeRepairHut && Map.Can_Repair_Bridge(bldg->Center_Coord());
+	facts.Allied = PlayerPtr->Is_Ally(bldg);
+	facts.CapturableAlly = bldg->Is_Engineer_Capturable_Ally(PlayerPtr);
+	facts.PassiveOwner = bldg->House != NULL && bldg->House->Class != NULL && bldg->House->Class->IsMultiplayPassive;
+	facts.Insignificant = bldg->Class->IsInsignificant;
+	facts.TechBuilding = bldg->Class->IsTechBuilding;
+	facts.Repairable = bldg->Class->IsRepairable || bldg->Class->IsMobileWar;
+	facts.Capturable = bldg->Class->Is_Captureable_Here() && !Cheats::Spares(bldg);
+	facts.Indestructible = bldg->Class->IsIndestructible;
+	facts.MultiEngineerRule = (Session.Type != GAME_NORMAL && Session.Options.CrapEngineers);
+	facts.Strength = bldg->Strength;
+	facts.MaxStrength = bldg->Class->MaxStrength;
+	facts.CaptureLevel = (float)Rule->EngineerCaptureLevel;
+	facts.EngineerDamage = (float)Rule->EngineerDamage;
+	facts.Cost = bldg->Class->Raw_Cost();
+	facts.InboundEngineers = inbound_engineers;
+	facts.X = center.X;
+	facts.Y = center.Y;
+	facts.Zone = Map.Get_Cell_Zone(center, MZONE_NORMAL, bldg->IsOnBridge);
+	return(facts);
+}
+
+
 /// <summary>
 /// Performs the player's order upon the currently selected objects.
 /// This routine is called when the player clicks on the tactical map while something is
@@ -4371,6 +4503,109 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 	}
 
 	if (object != NULL) {
+		std::vector<bool> engineer_handled;
+		if (RuleGate::Smart_Engineer_Dispatch()
+			&& waypoint == NULL
+			&& object->RTTI == RTTI_BUILDING
+			&& PlayerPtr != NULL
+			&& !GameModes::Truce_Between(PlayerPtr, object)) {
+			BuildingClass * clicked_bldg = (BuildingClass *)object;
+			std::vector<InfantryClass *> selected_engineers;
+			std::vector<int> selected_current_indices;
+			for (index = 0; index < CurrentObject.Count(); index++) {
+				InfantryClass * inf = dynamic_cast<InfantryClass *>(CurrentObject[index]);
+				if (inf == NULL || !inf->IsActive || inf->IsInLimbo || inf->Strength <= 0) {
+					continue;
+				}
+				if (inf->Class == NULL || !inf->Class->IsEngineer || inf->Owner_HouseClass() != PlayerPtr || !inf->Can_Player_Move()) {
+					continue;
+				}
+				ActionType const eng_click = inf->What_Action(clicked_bldg);
+				if (eng_click == ACTION_CAPTURE || eng_click == ACTION_GREPAIR || eng_click == ACTION_DAMAGE) {
+					selected_engineers.push_back(inf);
+					selected_current_indices.push_back(index);
+				}
+			}
+
+			if (selected_engineers.size() >= 2) {
+				InfantryClass const * lead_eng = selected_engineers[0];
+				EngineerDispatch::BuildingFacts const clicked_facts = Build_Engineer_Dispatch_Facts(clicked_bldg, lead_eng, 0);
+				EngineerDispatch::TargetSlot const clicked_slot = EngineerDispatch::Evaluate_Target(clicked_facts, 0, true);
+				if (clicked_slot.Kind != EngineerDispatch::TASK_NONE) {
+					std::vector<BuildingClass *> target_buildings;
+					target_buildings.push_back(clicked_bldg);
+
+					std::vector<EngineerDispatch::TargetSlot> sibling_slots;
+					for (int bi = 0; bi < Buildings.Count(); bi++) {
+						BuildingClass * cand = Buildings[bi];
+						if (cand == NULL || cand == clicked_bldg || !cand->IsActive || cand->IsInLimbo || cand->Strength <= 0) {
+							continue;
+						}
+						Cell const cand_cell = cand->Center_Coord().As_Cell();
+						if (EngineerDispatch::Octile_Cell_Distance(clicked_slot.X, clicked_slot.Y, cand_cell.X, cand_cell.Y) > EngineerDispatch::CLUSTER_RADIUS_CELLS) {
+							continue;
+						}
+						int inbound = 0;
+						for (int ii = 0; ii < Infantry.Count(); ii++) {
+							InfantryClass const * other = Infantry[ii];
+							if (other == NULL || !other->IsActive || other->IsInLimbo || other->Strength <= 0) {
+								continue;
+							}
+							if (other->IsSelected || other->Owner_HouseClass() != PlayerPtr || other->Class == NULL || !other->Class->IsEngineer) {
+								continue;
+							}
+							if (other->Mission == MISSION_CAPTURE && (other->NavCom == cand || other->TarCom == cand)) {
+								inbound++;
+							}
+						}
+						EngineerDispatch::BuildingFacts const sib_facts = Build_Engineer_Dispatch_Facts(cand, lead_eng, inbound);
+						int const bldg_idx = (int)target_buildings.size();
+						EngineerDispatch::TargetSlot const sib_slot = EngineerDispatch::Evaluate_Target(sib_facts, bldg_idx, false);
+						if (EngineerDispatch::Sibling_Matches_Clicked(clicked_slot, clicked_facts, sib_slot, sib_facts)) {
+							target_buildings.push_back(cand);
+							sibling_slots.push_back(sib_slot);
+						}
+					}
+
+					std::vector<EngineerDispatch::EngineerSample> samples;
+					samples.reserve(selected_engineers.size());
+					for (InfantryClass const * eng : selected_engineers) {
+						Cell const eng_cell = eng->Get_Coord().As_Cell();
+						EngineerDispatch::EngineerSample sample;
+						sample.X = eng_cell.X;
+						sample.Y = eng_cell.Y;
+						sample.Zone = Map.Get_Cell_Zone(eng_cell, MZONE_NORMAL, eng->IsOnBridge);
+						sample.AlreadyOnClicked = (eng->Mission == MISSION_CAPTURE && (eng->NavCom == clicked_bldg || eng->TarCom == clicked_bldg));
+						samples.push_back(sample);
+					}
+
+					std::vector<EngineerDispatch::Assignment> const plan = EngineerDispatch::Plan_Assignments(
+						samples.data(),
+						(int)samples.size(),
+						clicked_slot,
+						sibling_slots.empty() ? nullptr : sibling_slots.data(),
+						(int)sibling_slots.size());
+
+					engineer_handled.assign((size_t)CurrentObject.Count(), false);
+					for (int sel_idx : selected_current_indices) {
+						engineer_handled[(size_t)sel_idx] = true;
+					}
+					for (EngineerDispatch::Assignment const & item : plan) {
+						if (item.EngineerIndex < 0 || item.EngineerIndex >= (int)selected_engineers.size()) {
+							continue;
+						}
+						if (item.BuildingIndex < 0 || item.BuildingIndex >= (int)target_buildings.size()) {
+							continue;
+						}
+						InfantryClass * eng = selected_engineers[(size_t)item.EngineerIndex];
+						BuildingClass * dest_bldg = target_buildings[(size_t)item.BuildingIndex];
+						eng->Active_Click_With(eng->What_Action(dest_bldg), dest_bldg, false);
+						AllowVoice = false;
+					}
+				}
+			}
+		}
+
 		bool group_attacks = false;
 		if (Rule->HealerEscort && !GameModes::Truce_Between(PlayerPtr, object)) {
 			for (index = 0; index < CurrentObject.Count() && !group_attacks; index++) {
@@ -4382,6 +4617,9 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 		}
 
 		for (index = 0; index < CurrentObject.Count(); index++) {
+			if (!engineer_handled.empty() && engineer_handled[(size_t)index]) {
+				continue;
+			}
 			ObjectClass * tobject = CurrentObject[index];
 			ActionType click = tobject->What_Action(object);
 			// No attacking, capturing or entering another player's things during a truce (gamemode.h).
@@ -4429,6 +4667,18 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 				}
 			}
 
+			bool const patrol_advance = waypoint == NULL && (attack_move || action == ACTION_PATROL_WAYPOINT);
+			bool group_patrols = false;
+			if (Rule->HealerEscort && patrol_advance) {
+				for (index = 0; index < movers.Count() && !group_patrols; index++) {
+					FootClass const * foot = dynamic_cast<FootClass const *>(movers[index]);
+					if (foot != NULL && !foot->Is_Escort_Healer() && foot->RTTI != RTTI_AIRCRAFT
+						&& (!attack_move || Order_Can_Attack_Move(foot))) {
+						group_patrols = true;
+					}
+				}
+			}
+
 			MovePreview::Plan plan;
 			if (!MovePreview::Take_Shown_Plan(movers, cell, plan)) {
 				MovePreview::Build_Plan(movers, cell, plan);
@@ -4437,7 +4687,11 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 			bool voiced = false;
 			for (MovePreview::Order const & order : plan.Orders) {
 				ObjectClass * mover = order.Object;
-				if (order.Anchor) {
+				FootClass * healer = group_patrols ? dynamic_cast<FootClass *>(mover) : NULL;
+				if (healer != NULL && healer->Is_Escort_Healer() && healer->Can_Player_Move()) {
+					Cell const dest = order.Anchor ? cell : order.Target;
+					healer->Player_Assign_Mission(MISSION_GUARD_AREA, healer, &Map[dest]);
+				} else if (order.Anchor) {
 					mover->Active_Click_With(mover->What_Action(cell), cell, false);
 				} else {
 					if (!order.Follower) {
@@ -4530,6 +4784,15 @@ void DisplayClass::Abort_Drag_Select(void)
 {
 	if (TacticalMap != NULL) {
 		TacticalMap->End_Rubber_Band();
+	}
+
+	BuildPlan::Abort_Drag();
+	PavePlan::Abort_Drag();
+
+	if (DraggedWaypoint != NULL) {
+		DraggedWaypoint->Location = DraggedWaypointCoord;
+		DraggedWaypoint = NULL;
+		Show_Mouse();
 	}
 
 	IsRubberBand = false;

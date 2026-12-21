@@ -49,6 +49,7 @@ class LayerClass : public DynamicVectorClass<ObjectClass *>
 		void Sort(void);
 		bool Submit(ObjectClass const * object, bool sort=false);
 		int Sorted_Add(ObjectClass const * const object);
+		int Remove_Nulls(void);
 
 
 		void Init(void) {Clear();};

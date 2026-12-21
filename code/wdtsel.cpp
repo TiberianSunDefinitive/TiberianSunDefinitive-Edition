@@ -57,7 +57,7 @@ Selection::Selection(Campaign * campaign, bool vq_anim) :
 	MSEngine(),
 	TourCampaign(campaign),
 	SelectedConflict(),
-	VoicePlayer(campaign->PlayerFaction),
+	VoicePlayer((campaign->PlayerFaction == 3 || campaign->PlayerFaction == 5) ? 3 : 2),
 	Brokeout(false),
 	LastPoint(-1, -1),
 	StartTick(campaign->Properties.Get_Current_Tick()),
@@ -256,7 +256,7 @@ void Selection::Init_Regions(INIClass const & ini, const char * section, bool vq
 	char territory_name[64];
 	sprintf(territory_name, "%s%s", region_prefix, faction_prefix);
 
-	WorldMap.Add_Territory(territory_name, ini, section, TourCampaign->PlayerFaction, *this, TerritoryDrawer, &Anims, Position);
+	WorldMap.Add_Territory(territory_name, ini, section, is_nod ? 3 : 2, *this, TerritoryDrawer, &Anims, Position);
 
 	char background_name[64];
 	sprintf(background_name, "%sBack.PCX", region_prefix);

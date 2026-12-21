@@ -52,8 +52,11 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "animcreate.h"
 
 #include "anim.h"
+#include "animext.h"
+#include "animstyle.h"
 #include "veinslope.h"
 #include "aiopportunity.h"
 #include "framesmooth.h"
@@ -88,8 +91,11 @@
 #include "lightcon.h"
 #include "overlay.h"
 #include "overtype.h"
+#include "partsys.h"
+#include "ptype.h"
 #include "raindouse.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "scheme.h"
@@ -262,7 +268,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	OwnerHouse(HOUSE_NONE),
 	AlternativeDrawer(NULL),
 	AlternativeBrightness(NORMAL_LIGHT),
-	ZAdjust(zadjust),
+	ZAdjust(AnimStyle::Resolve_ZAdjust(zadjust, (type != NULL) ? type->ZAdjust : 0)),
 	YSortAdjust(0),
 	FlamingGuyCoords(COORD_NONE),
 	FlamingGuyRetries(0),
@@ -282,8 +288,17 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	Delay(timedelay),
 	Accum(1),
 	TranslucencyLevel(0),
-	ShapeFlags(flags)
+	ShapeFlags(flags),
+	DamageStage(),
+	MiddleFrameZeroFired(false),
+	LastMiddleEventFrame(-1)
 {
+	if (!AnimCreate::Has_Valid_Type(Class)) {
+		IsActive = false;
+		IsToDelete = true;
+		return;
+	}
+
 	Create_ID();
 	Sync_Record_Anim(*this, coord, _ReturnAddress());
 	Anims.Add(this);
@@ -292,7 +307,8 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	YSortAdjust = Class->YSortAdjust;
 
 	if (Class->Stages == -1) {
-		Class->Stages = ((ShapeSet *)Class->Get_Image_Data())->Get_Count();
+		ShapeSet const * shape = (ShapeSet const *)Class->Get_Image_Data();
+		Class->Stages = (shape != NULL) ? AnimStyle::Usable_Frame_Count(shape->Get_Count(), Class->IsShadow) : 0;
 	}
 	if (Class->LoopEnd == -1) {
 		Class->LoopEnd = Class->Stages;
@@ -311,7 +327,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 
 	Set_Stage(0);
 
-	if (!Class->IsGroundLayer) {
+	if (AnimStyle::Uses_Flight_Level(Class->IsGroundLayer, Class->Layer)) {
 		Height = Rule->FlightLevel;
 	} else {
 		HeightAGL = 0;
@@ -365,6 +381,8 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	loop = std::max(loop, 1) * Class->Loops;
 	Loops = loop;
 	Loops = std::max<int>(Loops, 1);
+	DamageStage.Set_Stage(0);
+	DamageStage.Set_Rate(AnimExt::Effective_Damage_Delay(Class->DamageRate, Fetch_Rate()));
 
 	/*
 	**	If the animation starts immediately, then play the associated sound effect now.
@@ -401,7 +419,10 @@ AnimClass::AnimClass(void) :
 	IsBuildingAnim(false),
 	IsBouncing(false),
 	IsAttachedToCell(false),
-	IsToDeleteOnOverpass(false)
+	IsToDeleteOnOverpass(false),
+	DamageStage(),
+	MiddleFrameZeroFired(false),
+	LastMiddleEventFrame(-1)
 {
 	Anims.Add(this);
 	IsActive = true;
@@ -462,7 +483,9 @@ AnimClass::~AnimClass(void)
 
 	AbstractTypePtrTracker.Delete(this);
 
-	Class->Free_Image();
+	if (AnimCreate::Has_Valid_Type(Class)) {
+		Class->Free_Image();
+	}
 
 	xObject = NULL;
 	BuildingOwner = NULL;
@@ -1065,6 +1088,12 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 					bool const flat_drop = dropping && !flat_fade && drop_opacity < 1.0f && SpriteFx_Tag_Frame_Blend(drop_opacity);
 					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, flat_zadjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2 + drop_depth, ZGRAD_GROUND, brightness);
 					SpriteFx_Clear(flat_fade || flat_drop);
+					if (!IsBouncing) {
+						int const shadow_frame = AnimStyle::Shadow_Frame_Index(shapenum, shapefile->Get_Count(), Class->IsShadow, Class->IsTiled, Class->IsFlamingGuy);
+						if (shadow_frame >= 0) {
+							Draw_Shape(*LogicalSurface, *convert, shapefile, shadow_frame, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2 + drop_depth, ZGRAD_90DEG, brightness);
+						}
+					}
 				} else {
 					bool const dish_fade = dish_frame_b >= 0 && SpriteFx_Tag_Frame_Fade(dish_share, *shapefile, dish_frame_b);
 					// GPU world view: the Tiberium a silo holds glows as Tiberium on the ground does (spritefx.cpp).
@@ -1073,6 +1102,12 @@ void AnimClass::Draw_It(Point2D const & anim_point, Rect const & cliprect) const
 					bool const drop_fx = dropping && !dish_fade && !fill_fx && drop_opacity < 1.0f && SpriteFx_Tag_Frame_Blend(drop_opacity);
 					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2 + drop_depth, ZGRAD_90DEG, brightness);
 					SpriteFx_Clear(dish_fade || fill_fx || drop_fx);
+					if (!IsBouncing) {
+						int const shadow_frame = AnimStyle::Shadow_Frame_Index(shapenum, shapefile->Get_Count(), Class->IsShadow, Class->IsTiled, Class->IsFlamingGuy);
+						if (shadow_frame >= 0) {
+							Draw_Shape(*LogicalSurface, *convert, shapefile, shadow_frame, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2 + drop_depth, ZGRAD_90DEG, brightness);
+						}
+					}
 				}
 				SpriteFx_Clear(fall_fx);
 			}
@@ -1211,6 +1246,14 @@ void AnimClass::AI(void)
 		BASECLASS::AI();
 	}
 
+	if (IsActive && Class != NULL && Class->IsHideIfNoTiberium) {
+		Cell const cell = Center_Coord().As_Cell();
+		CellClass const * const cptr = Map.In_Local_Radar(cell) ? &Map[cell] : NULL;
+		if (AnimExt::Should_Hide_For_Tiberium(true, cptr != NULL, cptr != NULL ? cptr->Tiberium_Value() : 0)) {
+			IsInvisible = true;
+		}
+	}
+
 	if (IsBouncing) {
 		BounceResultType bounce_result = Bounce_AI();
 		if (bounce_result == BOUNCE_SETTLED || bounce_result == BOUNCE_IMPACT) {
@@ -1226,10 +1269,29 @@ void AnimClass::AI(void)
 				}
 			} else {
 				if (Class->ExpireAnim != NULL) {
+					bool blue_shard = false;
+					if (Class->IsTiberium && AlternativeDrawer != NULL) {
+						for (int t = 0; t < Tiberiums.Count(); ++t) {
+							TiberiumClass const * tptr = Tiberiums[t];
+							if (Is_Blue_Tiberium_Type(tptr)
+								&& tptr->Color >= 0 && tptr->Color < ColorSchemes.Count()
+								&& ColorSchemes[tptr->Color] != NULL
+								&& ColorSchemes[tptr->Color]->Converter == AlternativeDrawer) {
+								blue_shard = true;
+								break;
+							}
+						}
+					}
+					Coord const impact_coord = Bounce.Get_Bounce_Coord();
+					if (blue_shard) {
+						Blue_Tiberium_Lighting(impact_coord, std::max(static_cast<int>(Class->Damage), 40), 0.90f, false);
+					}
 					Vector3 bouncecoord = Bounce.MyCoord;
 					new AnimClass(Class->ExpireAnim, Coord(bouncecoord.X, bouncecoord.Y, bouncecoord.Z), 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), -30);
-					Explosion_Damage(Bounce.Get_Bounce_Coord(), Class->Damage, NULL, Class->Warhead);
-					Combat_Lighting(Bounce.Get_Bounce_Coord(), Class->Damage, Class->Warhead);
+					Explosion_Damage(impact_coord, Class->Damage, NULL, Class->Warhead);
+					if (!blue_shard) {
+						Combat_Lighting(impact_coord, Class->Damage, Class->Warhead);
+					}
 				}
 				if (Class->ExpireSound != VOC_NONE) {
 					Sound_Effect(Class->ExpireSound, Center_Coord(), WORLD_EXPLOSION);
@@ -1266,7 +1328,14 @@ void AnimClass::AI(void)
 						for (int y = -Class->TiberiumSpreadRadius; y <= Class->TiberiumSpreadRadius; y++) {
 							if ((int)std::sqrt((double)x * (double)x + (double)y * (double)y) <= Class->TiberiumSpreadRadius) {
 								CellClass * cellptr = &Map[Adjacent_Cell(Cell(coord), FacingType(x))];
-								if (cellptr->Can_Tiberium_Germinate(NULL) && Class->TiberiumSpawnType != NULL) {
+								TiberiumClass const * spawn_tib = NULL;
+								if (Class->TiberiumSpawnType != NULL) {
+									TiberiumType const tib_id = Which_Tiberium_Type(Class->TiberiumSpawnType->HeapID);
+									if (tib_id != TIBERIUM_NONE && tib_id >= 0 && tib_id < Tiberiums.Count()) {
+										spawn_tib = Tiberiums[tib_id];
+									}
+								}
+								if (Class->TiberiumSpawnType != NULL && cellptr->Can_Tiberium_Germinate(spawn_tib)) {
 									new OverlayClass(OverlayTypes[Class->TiberiumSpawnType->HeapID + Random_Pick(0, 3)], cellptr->Fetch_CellID());
 									cellptr->OverlayData = Random_Pick(0, 2);
 									if (cellptr->Tiberium_Type_Here() != TIBERIUM_NONE) {
@@ -1339,7 +1408,8 @@ void AnimClass::AI(void)
 		}
 
 		if (Class->Stages == -1) {
-			Class->Stages = ((ShapeSet const *)Class->Get_Image_Data())->Get_Count();
+			ShapeSet const * shape = (ShapeSet const *)Class->Get_Image_Data();
+			Class->Stages = (shape != NULL) ? AnimStyle::Usable_Frame_Count(shape->Get_Count(), Class->IsShadow) : 0;
 		}
 		if (Class->LoopEnd == -1) {
 			Class->LoopEnd = Class->Stages;
@@ -1353,41 +1423,20 @@ void AnimClass::AI(void)
 		*/
 		Mark(MARK_CHANGE);
 
+		if (!IsDisabled && Class->DamageRate >= 0 && DamageStage.Graphic_Logic()) {
+			Apply_Periodic_Damage();
+			if (!IsActive) {
+				return;
+			}
+		}
+
 		if (!IsDisabled && StageClass::Graphic_Logic()) {
 			int stage = Fetch_Stage();
 
-			/*
-			**	If this animation is attached to another object and it is a
-			**	damaging kind of animation, then do the damage to the other
-			**	object.
-			*/
-			if (Class->Damage > 0 && !IsBouncing) {
-				double damage_step = Class->Damage;
-				if (Is_Rain_Dousable(Class)) {
-					damage_step *= RainDouse::Damage_Scale(IonStormClass::Sim_Rain_Level()) / 1024.0;
-				}
-				if (Is_Target_Terrain(xObject)) {
-					Accum += damage_step * 5;
-				} else {
-					Accum += damage_step;
-				}
-
-				if (Accum >= 1 && !IsInert) {
-
-					/*
-					**	Administer the damage. If the object was destroyed by this anim,
-					**	then the attached damaging anim is also destroyed.
-					*/
-					int damage = Accum;
-					Accum -= damage;
-					if (strcmp(Class->IniName, "INVISO") == 0) {
-						Explosion_Damage(Center_Coord(), damage, NULL, Rule->C4Warhead);
-					} else {
-						Explosion_Damage(Center_Coord(), damage, NULL, (Class->Warhead != NULL) ? Class->Warhead : Rule->FlameDamage2);
-					}
-					if (!IsActive) {
-						return;
-					}
+			if (Class->DamageRate < 0) {
+				Apply_Periodic_Damage();
+				if (!IsActive) {
+					return;
 				}
 			}
 
@@ -1396,8 +1445,28 @@ void AnimClass::AI(void)
 			**	action required. This masks craters and scorch marks, so that they appear
 			**	naturally rather than "popping" into existence while in plain sight.
 			*/
-			if (Class->Biggest && Class->Start+stage == Class->Biggest && !IsBouncing) {
-				Middle();
+			if (!Class->HasExplicitMiddleFrames) {
+				if (Class->Biggest && Class->Start + stage == Class->Biggest && !IsBouncing) {
+					Middle(Class->Biggest);
+				}
+			} else {
+				int const current_frame = Class->Start + stage;
+				ShapeSet const * const shape = (ShapeSet const *)Get_Image_Data();
+				int const usable = (shape != NULL) ? AnimStyle::Usable_Frame_Count(shape->Get_Count(), Class->IsShadow) : 0;
+				std::vector<int> raw;
+				raw.reserve(Class->MiddleFrames.Count());
+				for (int i = 0; i < Class->MiddleFrames.Count(); i++) {
+					raw.push_back(Class->MiddleFrames[i]);
+				}
+				std::vector<int> const resolved = AnimExt::Resolve_Middle_Frames(raw, usable);
+				bool const fire = AnimExt::Should_Fire_Step_Middle(true, resolved, Class->Biggest, current_frame, LastMiddleEventFrame, IsBouncing);
+				LastMiddleEventFrame = AnimExt::Updated_Last_Middle_Frame(current_frame, LastMiddleEventFrame, fire);
+				if (fire) {
+					Middle(current_frame);
+					if (!IsActive) {
+						return;
+					}
+				}
 			}
 
 			if (Class->IsPingPong) {
@@ -1441,12 +1510,18 @@ void AnimClass::AI(void)
 					**	animation isn't technically over. It metamorphoses into the
 					**	new form.
 					*/
+					Spawn_Configured_Anims(Class->EndAnims, Class->EndAnimsCount, Class->EndAnimsMinimum, Class->EndAnimsMaximum, Class->EndAnimsDelay);
+					if (!IsActive) {
+						return;
+					}
+
 					if (Class->ChainTo != NULL) {
 
 						Class = (AnimTypeClass *)Class->ChainTo;
 
 						if (Class->Stages == -1) {
-							Class->Stages = ((ShapeSet const *)Class->Get_Image_Data())->Get_Count();
+							ShapeSet const * shape = (ShapeSet const *)Class->Get_Image_Data();
+							Class->Stages = (shape != NULL) ? AnimStyle::Usable_Frame_Count(shape->Get_Count(), Class->IsShadow) : 0;
 						}
 						if (Class->LoopEnd == -1) {
 							Class->LoopEnd = Class->Stages;
@@ -1465,6 +1540,8 @@ void AnimClass::AI(void)
 							Set_Rate(delay);
 						}
 						Set_Stage(Class->Start);
+						DamageStage.Set_Stage(0);
+						DamageStage.Set_Rate(AnimExt::Effective_Damage_Delay(Class->DamageRate, Fetch_Rate()));
 						Start();
 					} else {
 						Delete_Me();
@@ -1566,10 +1643,10 @@ void AnimClass::Attach_To(ObjectClass * obj)
  *=============================================================================================*/
 LayerType AnimClass::In_Which_Layer(void) const
 {
-	if (xObject != NULL || (Class != NULL && Class->IsGroundLayer)) {
-		return(LAYER_GROUND);
-	}
-	return(LAYER_AIR);
+	return(AnimStyle::Resolve_Layer(
+		xObject != NULL,
+		Class != NULL && Class->IsGroundLayer,
+		Class != NULL ? Class->Layer : LAYER_NONE));
 }
 
 
@@ -1590,9 +1667,73 @@ LayerType AnimClass::In_Which_Layer(void) const
  * HISTORY:                                                                                    *
  *   06/30/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
+void AnimClass::Apply_Periodic_Damage(void)
+{
+	if (Class->Damage > 0 && !IsBouncing) {
+		double damage_step = Class->Damage;
+		if (Is_Rain_Dousable(Class)) {
+			damage_step *= RainDouse::Damage_Scale(IonStormClass::Sim_Rain_Level()) / 1024.0;
+		}
+		if (Is_Target_Terrain(xObject)) {
+			Accum += damage_step * 5;
+		} else {
+			Accum += damage_step;
+		}
+
+		if (Accum >= 1 && !IsInert) {
+			int damage = Accum;
+			Accum -= damage;
+			if (strcmp(Class->IniName, "INVISO") == 0) {
+				Explosion_Damage(Center_Coord(), damage, NULL, Rule->C4Warhead);
+			} else {
+				Explosion_Damage(Center_Coord(), damage, NULL, (Class->Warhead != NULL) ? Class->Warhead : Rule->FlameDamage2);
+			}
+		}
+	}
+}
+
+
+void AnimClass::Spawn_Configured_Anims(
+	TypeList<AnimTypeClass const *> const & animlist,
+	TypeList<int> const & countlist,
+	TypeList<int> const & minlist,
+	TypeList<int> const & maxlist,
+	TypeList<int> const & delaylist)
+{
+	if (animlist.Count() <= 0) {
+		return;
+	}
+	int const parent_rate = Fetch_Rate();
+	Coord const origin = Center_Coord();
+	for (int index = 0; index < animlist.Count(); index++) {
+		AnimTypeClass const * const animtype = animlist[index];
+		if (animtype == NULL) {
+			continue;
+		}
+		int const explicit_count = AnimExt::List_Value_Or(index, countlist.Count(), [&](int i) { return countlist[i]; }, 1);
+		int const min_count = AnimExt::List_Value_Or(index, minlist.Count(), [&](int i) { return minlist[i]; }, 1);
+		int const max_count = AnimExt::List_Value_Or(index, maxlist.Count(), [&](int i) { return maxlist[i]; }, 1);
+		int const count = AnimExt::Resolve_Child_Count(
+			countlist.Count() > 0,
+			explicit_count,
+			min_count,
+			max_count,
+			[](int lo, int hi) { return Random_Pick(lo, hi); });
+		int const raw_delay = AnimExt::List_Value_Or(index, delaylist.Count(), [&](int i) { return delaylist[i]; }, 0);
+		int const delay = AnimExt::Resolve_Child_Delay(raw_delay, parent_rate);
+		for (int i = 0; i < count; i++) {
+			new AnimClass(animtype, origin, delay);
+		}
+	}
+}
+
+
 void AnimClass::Start(void)
 {
 	Mark(MARK_CHANGE);
+
+	MiddleFrameZeroFired = false;
+	LastMiddleEventFrame = -1;
 
 	if (!IsInert && Class->Sound != VOC_NONE) {
 
@@ -1607,8 +1748,28 @@ void AnimClass::Start(void)
 	**	perform this action now. Subsequent checks against this stage value starts with the
 	**	second frame of the animation.
 	*/
-	if (!Class->Biggest) {
-		Middle();
+	if (!Class->HasExplicitMiddleFrames) {
+		if (!Class->Biggest) {
+			Middle(Class->Biggest);
+		}
+	} else {
+		ShapeSet const * const shape = (ShapeSet const *)Get_Image_Data();
+		int const usable = (shape != NULL) ? AnimStyle::Usable_Frame_Count(shape->Get_Count(), Class->IsShadow) : 0;
+		std::vector<int> raw;
+		raw.reserve(Class->MiddleFrames.Count());
+		for (int i = 0; i < Class->MiddleFrames.Count(); i++) {
+			raw.push_back(Class->MiddleFrames[i]);
+		}
+		std::vector<int> const resolved = AnimExt::Resolve_Middle_Frames(raw, usable);
+		if (AnimExt::Should_Fire_Start_Middle(true, resolved, Class->Biggest, MiddleFrameZeroFired)) {
+			MiddleFrameZeroFired = true;
+			LastMiddleEventFrame = 0;
+			Middle(0);
+		}
+	}
+
+	if (!IsActive) {
+		return;
 	}
 
 	if (!IsInert && Class->IsTiberiumChainReaction) {
@@ -1617,9 +1778,14 @@ void AnimClass::Start(void)
 
 		if (tib != TIBERIUM_NONE) {
 			TiberiumClass * tiberium = Tiberiums[tib];
+			bool const is_blue = Is_Blue_Tiberium_Type(tiberium);
 			cptr->Reduce_Tiberium(cptr->OverlayData + 1);
 
-			if (tiberium->Debris.Count() > 0 && (abs(Scen->RandomNumber) % 3) == 0) {
+			if (is_blue) {
+				Blue_Tiberium_Lighting(PositionCoord, Rule->TiberiumExplosionDamage, 1.15f, false);
+			}
+
+			if (tiberium->Debris.Count() > 0 && (is_blue || (abs(Scen->RandomNumber) % 3) == 0)) {
 				AnimClass * debris = new AnimClass(tiberium->Debris[Random_Pick(0, tiberium->Debris.Count()-1)], Center_Coord() + Coord(0, 0, 10));
 				debris->AlternativeDrawer = ColorSchemes[tiberium->Color]->Converter;
 				debris->AlternativeBrightness = cptr->Brightness;
@@ -1631,6 +1797,10 @@ void AnimClass::Start(void)
 			Map.Update_Cell_Zone(cptr->CellID);
 			Map.Update_Cell_Subzones(cptr->CellID);
 		}
+	}
+
+	if (IsActive) {
+		Spawn_Configured_Anims(Class->StartAnims, Class->StartAnimsCount, Class->StartAnimsMinimum, Class->StartAnimsMaximum, Class->StartAnimsDelay);
 	}
 }
 
@@ -1652,8 +1822,15 @@ void AnimClass::Start(void)
  *   06/30/1995 JLB : Created.                                                                 *
  *   10/17/1995 JLB : Ion camera added.                                                        *
  *=============================================================================================*/
-void AnimClass::Middle(void)
+void AnimClass::Middle(int event_frame)
 {
+	if (AnimExt::Should_Trigger_Middle_Explosion(Class->ExplosionDamage, Class->Warhead != NULL)) {
+		Explosion_Damage(Center_Coord(), Class->ExplosionDamage, NULL, Class->Warhead, true);
+		if (!IsActive) {
+			return;
+		}
+	}
+
 	Cell cell = Center_Coord().As_Cell();
 	CellClass * cellptr = &Map[cell];
 
@@ -1662,8 +1839,22 @@ void AnimClass::Middle(void)
 
 	ShapeSet const * shapefile = (ShapeSet const *)Get_Image_Data();
 	if (shapefile != NULL) {
-		width = shapefile->Get_Rect(Class->Biggest).Width;
-		height = shapefile->Get_Rect(Class->Biggest).Height;
+		int const rect_frame = AnimExt::Resolve_Middle_Rect_Frame(Class->HasExplicitMiddleFrames, event_frame, Class->Biggest, shapefile->Get_Count());
+		if (rect_frame >= 0) {
+			width = shapefile->Get_Rect(rect_frame).Width;
+			height = shapefile->Get_Rect(rect_frame).Height;
+		}
+	}
+
+	if (AnimExt::Should_Spawn_Middle_Particles(
+			GasSystem != NULL,
+			Class->SpawnsParticle != NULL,
+			Class->SpawnsParticle != NULL && AnimExt::Is_Gas_System_Compatible_Behavior(Class->SpawnsParticle->BehavesLike, BEHAVIOR_GAS, BEHAVIOR_WEAKGAS, BEHAVIOR_SMOKE),
+			Class->NumParticles)) {
+		Coord const spawn_coord = Center_Coord() + Coord(Class->SpawnsParticleOffset.X, Class->SpawnsParticleOffset.Y, Class->SpawnsParticleOffset.Z);
+		for (int i = 0; i < Class->NumParticles; i++) {
+			GasSystem->Spawn_Particle(Class->SpawnsParticle, spawn_coord);
+		}
 	}
 
 	if (HeightAGL < 30) {
@@ -1690,7 +1881,8 @@ void AnimClass::Middle(void)
 			**	If there already is a crater in the cell, then just expand the
 			**	crater.
 			*/
-			SmudgeTypeClass::Crater_The_Ground(Center_Coord(), width, height);
+			AnimExt::CraterParams const crater = AnimExt::Resolve_Crater_Params(Class->IsForceBigCraters, width, height);
+			SmudgeTypeClass::Crater_The_Ground(Center_Coord(), crater.Width, crater.Height, crater.Large);
 		}
 	}
 
@@ -1720,6 +1912,8 @@ void AnimClass::Middle(void)
 			}
 		}
 	}
+
+	Spawn_Configured_Anims(Class->MiddleAnims, Class->MiddleAnimsCount, Class->MiddleAnimsMinimum, Class->MiddleAnimsMaximum, Class->MiddleAnimsDelay);
 }
 
 
@@ -1849,6 +2043,15 @@ void AnimClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsBrandNew);
 	stream.Serialize(IsInvisible);
 	stream.Serialize(IsDisabled);
+	if (stream.Version() >= SaveStamps::Anim_And_Visual_Options) {
+		stream.Serialize(DamageStage);
+		stream.Serialize(MiddleFrameZeroFired);
+		stream.Serialize(LastMiddleEventFrame);
+	} else if (stream.Is_Loading()) {
+		DamageStage = StageClass();
+		MiddleFrameZeroFired = false;
+		LastMiddleEventFrame = -1;
+	}
 }
 
 
@@ -1891,6 +2094,16 @@ void AnimClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsBrandNew);
 	crc(IsInvisible);
 	crc(IsDisabled);
+	if (Class != NULL && Class->DamageRate >= 0) {
+		crc(DamageStage.Fetch_Stage());
+		crc(DamageStage.Fetch_Timer());
+		crc(DamageStage.Fetch_Rate());
+		crc(DamageStage.Fetch_Step());
+	}
+	if (Class != NULL && Class->HasExplicitMiddleFrames) {
+		crc(MiddleFrameZeroFired);
+		crc(LastMiddleEventFrame);
+	}
 }
 
 
@@ -2225,6 +2438,16 @@ void AnimClass::Post_Load_Game(void)
 				TiberiumClass * tptr = Tiberiums[tib];
 				if (tptr != NULL) {
 					anim->AlternativeDrawer = ColorSchemes[tptr->Color]->Converter;
+				}
+			}
+		} else if (anim->Class->IsTiberium && anim->IsBouncing && anim->AlternativeDrawer == NULL) {
+			for (int t = 0; t < Tiberiums.Count(); ++t) {
+				TiberiumClass const * tptr = Tiberiums[t];
+				if (Is_Blue_Tiberium_Type(tptr)
+					&& tptr->Color >= 0 && tptr->Color < ColorSchemes.Count()
+					&& ColorSchemes[tptr->Color] != NULL) {
+					anim->AlternativeDrawer = ColorSchemes[tptr->Color]->Converter;
+					break;
 				}
 			}
 		}

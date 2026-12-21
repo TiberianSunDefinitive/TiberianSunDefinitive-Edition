@@ -2661,18 +2661,20 @@ long Load_CBF0(VQAHandleP *vqap, unsigned long iffsize)
 {
 	VQALoader *loader;
 	VQACBNode *curcb;
+	unsigned long long padsize;
 
 	/* Dereference commonly used data members for quicker access. */
 	loader = &vqap->Loader;
 	curcb = loader->CurCB;
+	padsize = VQA_Pad_Size(iffsize);
 
-	if (!VQA_Chunk_Fits(PADSIZE(iffsize), vqap->Max_CB_Size)) {
+	if (!VQA_Chunk_Fits(padsize, vqap->Max_CB_Size)) {
 		return(VQAERR_READ);
 	}
 
 	/* Read into the start of the buffer */
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, curcb->Buffer,
-			PADSIZE(iffsize))) {
+			(unsigned long)padsize)) {
 
 		return(VQAERR_READ);
 	}
@@ -2723,23 +2725,23 @@ long Load_CBFZ(VQAHandleP *vqap, unsigned long iffsize)
 	VQALoader     *loader;
 	VQACBNode     *curcb;
 	void          *buffer;
-	unsigned long padsize;
+	unsigned long long padsize;
 	unsigned long lcwoffset;
 
 	/* Dereference commonly used data members for quicker access. */
 	loader = &vqap->Loader;
 	curcb = loader->CurCB;
-	padsize = PADSIZE(iffsize);
+	padsize = VQA_Pad_Size(iffsize);
 
 	if (!VQA_Chunk_Fits(padsize, vqap->Max_CB_Size)) {
 		return(VQAERR_READ);
 	}
 
 	/* Load the codebook into the end of the buffer. */
-	lcwoffset = vqap->Max_CB_Size - padsize;
+	lcwoffset = vqap->Max_CB_Size - (unsigned long)padsize;
 	buffer = curcb->Buffer + lcwoffset;
 
-	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, padsize)) {
+	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, (unsigned long)padsize)) {
 		return(VQAERR_READ);
 	}
 
@@ -2807,14 +2809,15 @@ long Load_CBP0(VQAHandleP *vqap, unsigned long iffsize)
 		loader->CBSize = VQA_GetCodebookSize(vqap, loader->CurFrameNum);
 	}
 
-	if (!VQA_Chunk_Fits((unsigned long long)loader->PartialCBSize + PADSIZE(iffsize), vqap->Max_CB_Size)) {
+	unsigned long long const padsize = VQA_Pad_Size(iffsize);
+	if (!VQA_Chunk_Fits((unsigned long long)loader->PartialCBSize + padsize, vqap->Max_CB_Size)) {
 		return(VQAERR_READ);
 	}
 
 	/* Read the partial codebook into the next position in the buffer. */
 	buffer = curcb->Buffer + loader->PartialCBSize;
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer,
-			PADSIZE(iffsize))) {
+			(unsigned long)padsize)) {
 
 		return(VQAERR_READ);
 	}
@@ -2890,18 +2893,22 @@ long Load_CBPZ(VQAHandleP *vqap, unsigned long iffsize)
 	VQALoader     *loader;
 	VQACBNode     *curcb;
 	void          *buffer;
-	unsigned long padsize;
+	unsigned long long padsize;
 	VQAHeader     *header;
 	long          groupsize;
 	int cbfull;
 
 	/* Dereference commonly used data members for quicker access */
-	padsize = PADSIZE(iffsize);
+	padsize = VQA_Pad_Size(iffsize);
 	config = &vqap->Config;
 	loader = &vqap->Loader;
 	header = &vqap->Header;
 	groupsize = header->Groupsize;
 	curcb = loader->CurCB;
+
+	if (!VQA_Chunk_Fits(padsize, vqap->Max_CB_Size)) {
+		return(VQAERR_READ);
+	}
 
 	/* Attempt to compute the LCW offset into the codebook buffer by
 	 * multiplying the size of this chunk by the # frames/group, and adding
@@ -2909,7 +2916,12 @@ long Load_CBPZ(VQAHandleP *vqap, unsigned long iffsize)
 	 */
 	if (loader->PartialCBSize == 0) {
 		if (groupsize != 0) {
-			loader->CBSize = PADSIZE(groupsize) + groupsize * padsize;
+			unsigned long long const group_pad = VQA_Pad_Size((unsigned long)groupsize);
+			unsigned long long const total_cb = group_pad + (unsigned long long)groupsize * padsize;
+			if (!VQA_Chunk_Fits(total_cb, vqap->Max_CB_Size)) {
+				return(VQAERR_READ);
+			}
+			loader->CBSize = (unsigned long)total_cb;
 		} else {
 			loader->CBSize = VQA_GetCodebookSize(vqap, loader->CurFrameNum);
 		}
@@ -2931,7 +2943,7 @@ long Load_CBPZ(VQAHandleP *vqap, unsigned long iffsize)
 	/* Read the partial codebook into the next position in the buffer. */
 	buffer = ((curcb->Buffer + curcb->CBOffset) + loader->PartialCBSize);
 
-	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, padsize)) {
+	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, (unsigned long)padsize)) {
 		return(VQAERR_READ);
 	}
 
@@ -3007,18 +3019,20 @@ long Load_CPL0(VQAHandleP *vqap, unsigned long iffsize)
 {
 	VQADrawer *drawer;
 	VQAFrameNode *curframe;
+	unsigned long long padsize;
 
 	/* Dereference commonly used data members for quicker access. */
 	drawer = &vqap->Drawer;
 	curframe = vqap->Loader.CurFrame;
+	padsize = VQA_Pad_Size(iffsize);
 
-	if (!VQA_Chunk_Fits(PADSIZE(iffsize), vqap->Max_Pal_Size)) {
+	if (!VQA_Chunk_Fits(padsize, vqap->Max_Pal_Size)) {
 		return(VQAERR_READ);
 	}
 
 	/* Read the palette into the palette buffer */
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, curframe->Palette,
-			PADSIZE(iffsize))) {
+			(unsigned long)padsize)) {
 
 		return(VQAERR_READ);
 	}
@@ -3064,12 +3078,12 @@ long Load_CPLZ(VQAHandleP *vqap, unsigned long iffsize)
 	VQADrawer *drawer;
 	VQAFrameNode  *curframe;
 	void          *buffer;
-	unsigned long padsize;
+	unsigned long long padsize;
 	unsigned long lcwoffset;
 
 	/* Dereference commonly used data members for quicker access. */
 	curframe = vqap->Loader.CurFrame;
-	padsize = PADSIZE(iffsize);
+	padsize = VQA_Pad_Size(iffsize);
 	drawer = &vqap->Drawer;
 
  	if (!VQA_Chunk_Fits(padsize, vqap->Max_Pal_Size)) {
@@ -3077,10 +3091,10 @@ long Load_CPLZ(VQAHandleP *vqap, unsigned long iffsize)
 	}
 
  	/* Read the palette into the end of the palette buffer. */
-	lcwoffset = vqap->Max_Pal_Size - padsize;
+	lcwoffset = vqap->Max_Pal_Size - (unsigned long)padsize;
 	buffer = curframe->Palette + lcwoffset;
 
-	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, padsize)) {
+	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, (unsigned long)padsize)) {
 		return(VQAERR_READ);
 	}
 
@@ -3130,17 +3144,19 @@ long Load_CPLZ(VQAHandleP *vqap, unsigned long iffsize)
 long Load_VPT0(VQAHandleP *vqap, unsigned long iffsize)
 {
 	VQAFrameNode *curframe;
+	unsigned long long padsize;
 
 	/* Dereference commonly used data members for quicker access. */
 	curframe = vqap->Loader.CurFrame;
+	padsize = VQA_Pad_Size(iffsize);
 
-	if (!VQA_Chunk_Fits(PADSIZE(iffsize), vqap->Max_Ptr_Size)) {
+	if (!VQA_Chunk_Fits(padsize, vqap->Max_Ptr_Size)) {
 		return(VQAERR_READ);
 	}
 
 	/* Read the pointers into start of the pointer buffer. */
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, curframe->Pointers,
-			PADSIZE(iffsize))) {
+			(unsigned long)padsize)) {
 
 		return(VQAERR_READ);
 	}
@@ -3180,21 +3196,21 @@ long Load_VPTZ(VQAHandleP *vqap, unsigned long iffsize)
 {
 	VQAFrameNode  *curframe;
 	void          *buffer;
-	unsigned long padsize;
+	unsigned long long padsize;
 	unsigned long lcwoffset;
 
 	/* Dereference commonly used data members for quicker access. */
 	curframe = vqap->Loader.CurFrame;
-	padsize = PADSIZE(iffsize);
+	padsize = VQA_Pad_Size(iffsize);
 	if (!VQA_Chunk_Fits(padsize, vqap->Max_Ptr_Size)) {
 		return(VQAERR_READ);
 	}
-	lcwoffset = vqap->Max_Ptr_Size - padsize;
+	lcwoffset = vqap->Max_Ptr_Size - (unsigned long)padsize;
 
 	/* Read the pointers into end of the pointer buffer. */
 	buffer = curframe->Pointers + lcwoffset;
 
-	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, padsize)) {
+	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, buffer, (unsigned long)padsize)) {
 		return(VQAERR_READ);
 	}
 

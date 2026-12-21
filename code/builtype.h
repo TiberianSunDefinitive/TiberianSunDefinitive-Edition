@@ -290,12 +290,9 @@ class BuildingTypeClass : public TechnoTypeClass
 		 * deploying or packing itself back up.
 		 */
 		ShapeSet const * DeployingAnim;
-
-		/*
-		 * This is the shape data drawn over a factory's doorway while it unloads, so that
-		 * whatever is passing through appears to be moving through the door.
-		 */
 		ShapeSet const * UnderDoorAnim;
+		ShapeSet const * RoofDeployingAnim;
+		ShapeSet const * UnderRoofDoorAnim;
 
 		/*
 		 * This is the shape data for a factory's door, animated open and shut as the building
@@ -481,6 +478,12 @@ class BuildingTypeClass : public TechnoTypeClass
 		 * friendly approaches and closes again after the GateCloseDelay.
 		 */
 		bool IsGate;
+
+		bool IsBarGate;
+		bool IsExclusiveFactory;
+
+		// EligibleForAllyBuilding= tri-state (-1 unset, 0 no, 1 yes).
+		int8_t EligibleForAllyBuilding;
 
 		/*
 		 * If this building is a surface to air missile launcher, then this flag will be true.

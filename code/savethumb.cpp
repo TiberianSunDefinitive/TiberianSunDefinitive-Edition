@@ -15,7 +15,10 @@
 #include "gamedirs.h"
 #include "preview.h"
 
+#include <cstdio>
+#include <cstring>
 #include <string>
+#include <vector>
 
 /*
  * Four times the original preview density: crisp in the main-menu archive monitor and load
@@ -67,4 +70,34 @@ bool Save_Thumbnail_Read(char const * save_file, MapPreviewClass & preview)
 	if (save_file == NULL || *save_file == '\0') return(false);
 
 	return(preview.Read_Raw(Save_Thumbnail_Name(save_file).c_str()));
+}
+
+
+std::string Save_Thumbnail_Read_Hex(char const * save_file, size_t max_bytes)
+{
+	if (save_file == NULL || *save_file == '\0' || max_bytes == 0) return(std::string());
+	std::string const path = Save_Thumbnail_Name(save_file);
+	FILE * file = fopen(path.c_str(), "rb");
+	if (file == nullptr) return(std::string());
+	char magic[4] = {};
+	if (fread(magic, 1, 4, file) != 4 || memcmp(magic, "OPV1", 4) != 0) {
+		fclose(file);
+		return(std::string());
+	}
+	if (fseek(file, 108, SEEK_SET) != 0) {
+		fclose(file);
+		return(std::string());
+	}
+	std::vector<unsigned char> buf(max_bytes);
+	size_t const got = fread(buf.data(), 1, max_bytes, file);
+	fclose(file);
+	if (got == 0) return(std::string());
+	static char const HEX[] = "0123456789ABCDEF";
+	std::string out;
+	out.reserve(got * 2);
+	for (size_t i = 0; i < got; i++) {
+		out.push_back(HEX[(buf[i] >> 4) & 0x0F]);
+		out.push_back(HEX[buf[i] & 0x0F]);
+	}
+	return(out);
 }

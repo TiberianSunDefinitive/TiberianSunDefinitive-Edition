@@ -15,10 +15,7 @@
 
 #include <cstdlib>
 
-#define ZBUFFER_COLOR  0xFFFF
 #define ZBUFFER_BPP    2		/// Bytes per depth entry (16 bit surface).
-
-unsigned short ZBuffer::DiscardWord = ZBUFFER_COLOR;
 
 
 /// <summary>
@@ -369,6 +366,7 @@ uintptr_t ZBuffer::Get_Buffer_Offset(Point2D pos)
 	}
 
 	if (pos.X < 0 || pos.Y < 0 || pos.X >= BufferWidth || pos.Y >= BufferHeight) {
+		DiscardWord = ZBUFFER_COLOR;
 		return((uintptr_t)&DiscardWord);
 	}
 

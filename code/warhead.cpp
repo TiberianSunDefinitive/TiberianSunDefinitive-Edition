@@ -39,16 +39,21 @@
 #include "always.h"
 
 #include "warhead.h"
+#include "warheadfx.h"
 
+#include "_rules.h"
 #include "_warhead.h"
 #include "animtype.h"
 #include "ccini.h"
 #include "ccrand.h"
+#include "combatspread.h"
 #include "findmake.h"
 #include "gamemode.h"
 #include "globals.h"
 #include "partsys.h"
+#include "rules.h"
 #include "psystype.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "session.h"
 #include "stimer.h"
@@ -131,7 +136,23 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 	BuildingModifier(1.0),
 	TerrainModifier(1.0),
 	AffectsAllies(true),
-	IsWallAbsoluteDestroyer(false)
+	IsWallAbsoluteDestroyer(false),
+	CellSpread(-1.0),
+	PercentAtMax(1.0),
+	IsSnapToCellCenter(false),
+	IsVolumetric(false),
+	ScorchChance(0.0),
+	ScorchPercentAtMax(1.0),
+	CraterChance(0.0),
+	CraterPercentAtMax(1.0),
+	CellAnimChance(0.0),
+	CellAnimPercentAtMax(1.0),
+	CellAnim(),
+	CombatLightSize(0.0),
+	ShakeXlo(0),
+	ShakeXhi(0),
+	ShakeYlo(0),
+	ShakeYhi(0)
 {
 	Create_ID();
 
@@ -141,6 +162,7 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 	for (int armor = ARMOR_FIRST; armor < ARMOR_COUNT; armor++) {
 		Modifier[armor] = 1;
 	}
+	ArmorData.Reset_Builtins(Modifier);
 }
 
 
@@ -220,6 +242,39 @@ bool WarheadTypeClass::Read_INI(CCINIClass const & ini)
 		MinDamage = std::max(-1, ini.Get_Int(Name(), "MinDamage", MinDamage));
 		AffectsAllies = ini.Get_Bool(Name(), "AffectsAllies", AffectsAllies);
 		IsWallAbsoluteDestroyer = ini.Get_Bool(Name(), "WallAbsoluteDestroyer", IsWallAbsoluteDestroyer);
+		CellSpread = CombatSpread::Sanitize_Cell_Spread(ini.Get_Float(Name(), "CellSpread", CellSpread));
+		IsSnapToCellCenter = ini.Get_Bool(Name(), "SnapToCellCenter", IsSnapToCellCenter);
+		IsVolumetric = ini.Get_Bool(Name(), "Volumetric", IsVolumetric);
+		{
+			char pctbuf[32];
+			if (ini.Get_String(Name(), "PercentAtMax", "", pctbuf, sizeof(pctbuf)) > 0) {
+				PercentAtMax = CombatSpread::Sanitize_Percent_At_Max(_Parse_Percentage(pctbuf));
+			}
+			if (ini.Get_String(Name(), "ScorchChance", "", pctbuf, sizeof(pctbuf)) > 0) {
+				ScorchChance = CombatSpread::Sanitize_Chance(_Parse_Percentage(pctbuf));
+			}
+			if (ini.Get_String(Name(), "ScorchPercentAtMax", "", pctbuf, sizeof(pctbuf)) > 0) {
+				ScorchPercentAtMax = CombatSpread::Sanitize_Percent_At_Max(_Parse_Percentage(pctbuf));
+			}
+			if (ini.Get_String(Name(), "CraterChance", "", pctbuf, sizeof(pctbuf)) > 0) {
+				CraterChance = CombatSpread::Sanitize_Chance(_Parse_Percentage(pctbuf));
+			}
+			if (ini.Get_String(Name(), "CraterPercentAtMax", "", pctbuf, sizeof(pctbuf)) > 0) {
+				CraterPercentAtMax = CombatSpread::Sanitize_Percent_At_Max(_Parse_Percentage(pctbuf));
+			}
+			if (ini.Get_String(Name(), "CellAnimChance", "", pctbuf, sizeof(pctbuf)) > 0) {
+				CellAnimChance = CombatSpread::Sanitize_Chance(_Parse_Percentage(pctbuf));
+			}
+			if (ini.Get_String(Name(), "CellAnimPercentAtMax", "", pctbuf, sizeof(pctbuf)) > 0) {
+				CellAnimPercentAtMax = CombatSpread::Sanitize_Percent_At_Max(_Parse_Percentage(pctbuf));
+			}
+		}
+		CellAnim = TGet_TypeList<AnimTypeClass>(ini, Name(), "CellAnim", CellAnim);
+		CombatLightSize = WarheadFX::Sanitize_Light_Size(ini.Get_Float(Name(), "CombatLightSize", CombatLightSize));
+		ShakeXlo = ini.Get_Int(Name(), "ShakeXlo", ShakeXlo);
+		ShakeXhi = ini.Get_Int(Name(), "ShakeXhi", ShakeXhi);
+		ShakeYlo = ini.Get_Int(Name(), "ShakeYlo", ShakeYlo);
+		ShakeYhi = ini.Get_Int(Name(), "ShakeYhi", ShakeYhi);
 		{
 			// The modifiers read like Verses= entries, so a percentage or a plain fraction works.
 			struct { char const * key; double * value; } const modifiers[] = {
@@ -234,17 +289,113 @@ bool WarheadTypeClass::Read_INI(CCINIClass const & ini)
 			}
 		}
 
-		char buffer[128];
-		if (ini.Get_String(Name(), "Verses", "100%%,100%%,100%%,100%%,100%%", buffer, sizeof(buffer))) {
-			char * aval = strtok(buffer, ",");
-			for (int armor = ARMOR_FIRST; armor < ARMOR_COUNT && aval != NULL; armor++) {
-				double percent = _Parse_Percentage(aval);
-				Modifier[armor] = percent;
-				aval = strtok(NULL, ",");
+		auto split_csv = [](std::string const & line) -> std::vector<std::string> {
+			std::vector<std::string> out;
+			size_t pos = 0;
+			while (pos <= line.size()) {
+				size_t const comma = line.find(',', pos);
+				std::string_view part = (comma == std::string::npos)
+					? std::string_view(line).substr(pos)
+					: std::string_view(line).substr(pos, comma - pos);
+				part = ArmorRegistry::Trim_Ascii(part);
+				out.emplace_back(part);
+				if (comma == std::string::npos) {
+					break;
+				}
+				pos = comma + 1;
+			}
+			return(out);
+		};
+
+		int const armor_count = (Rule != NULL) ? Rule->ArmorTypes.Count() : ARMOR_COUNT;
+		ArmorData.Ensure_Size(armor_count);
+
+		if (ini.Is_Present(Name(), "Verses")) {
+			std::string const verses_raw = ini.Get_String(Name(), "Verses", "");
+			std::vector<std::string> const tokens = split_csv(verses_raw);
+			for (int armor = 0; armor < armor_count && armor < static_cast<int>(tokens.size()); ++armor) {
+				if (!tokens[static_cast<size_t>(armor)].empty()) {
+					double const parsed = ArmorRegistry::Parse_Modifier_Token(tokens[static_cast<size_t>(armor)].c_str(), ArmorData.Entries[static_cast<size_t>(armor)].Modifier);
+					ArmorData.Entries[static_cast<size_t>(armor)].Modifier = parsed;
+					ArmorData.Entries[static_cast<size_t>(armor)].HasModifier = true;
+				}
+			}
+		} else {
+			for (int armor = 0; armor < ARMOR_COUNT; ++armor) {
+				if (!ArmorData.Entries[static_cast<size_t>(armor)].HasModifier) {
+					ArmorData.Entries[static_cast<size_t>(armor)].Modifier = Modifier[armor];
+				}
 			}
 		}
 
-		IsOrganic = (Modifier[ARMOR_STEEL] == 0);
+		if (ini.Is_Present(Name(), "ForceFire")) {
+			std::vector<std::string> const tokens = split_csv(ini.Get_String(Name(), "ForceFire", ""));
+			for (int armor = 0; armor < armor_count && armor < static_cast<int>(tokens.size()); ++armor) {
+				if (!tokens[static_cast<size_t>(armor)].empty()) {
+					auto & e = ArmorData.Entries[static_cast<size_t>(armor)];
+					e.ForceFire = ArmorRegistry::Parse_Bool_Token(tokens[static_cast<size_t>(armor)].c_str(), e.ForceFire);
+					e.HasForceFire = true;
+				}
+			}
+		}
+		if (ini.Is_Present(Name(), "Retaliate")) {
+			std::vector<std::string> const tokens = split_csv(ini.Get_String(Name(), "Retaliate", ""));
+			for (int armor = 0; armor < armor_count && armor < static_cast<int>(tokens.size()); ++armor) {
+				if (!tokens[static_cast<size_t>(armor)].empty()) {
+					auto & e = ArmorData.Entries[static_cast<size_t>(armor)];
+					e.Retaliate = ArmorRegistry::Parse_Bool_Token(tokens[static_cast<size_t>(armor)].c_str(), e.Retaliate);
+					e.HasRetaliate = true;
+				}
+			}
+		}
+		if (ini.Is_Present(Name(), "PassiveAcquire")) {
+			std::vector<std::string> const tokens = split_csv(ini.Get_String(Name(), "PassiveAcquire", ""));
+			for (int armor = 0; armor < armor_count && armor < static_cast<int>(tokens.size()); ++armor) {
+				if (!tokens[static_cast<size_t>(armor)].empty()) {
+					auto & e = ArmorData.Entries[static_cast<size_t>(armor)];
+					e.PassiveAcquire = ArmorRegistry::Parse_Bool_Token(tokens[static_cast<size_t>(armor)].c_str(), e.PassiveAcquire);
+					e.HasPassiveAcquire = true;
+				}
+			}
+		}
+
+		if (Rule != NULL) {
+			for (int armor = 0; armor < armor_count; ++armor) {
+				std::string const & aname = Rule->ArmorTypes.Entries[static_cast<size_t>(armor)].Name;
+				auto & e = ArmorData.Entries[static_cast<size_t>(armor)];
+				std::string const mkey = "Modifier." + aname;
+				if (ini.Is_Present(Name(), mkey.c_str())) {
+					std::string const val = ini.Get_String(Name(), mkey.c_str(), "");
+					e.Modifier = ArmorRegistry::Parse_Modifier_Token(val.c_str(), e.Modifier);
+					e.HasModifier = true;
+				}
+				std::string const fkey = "ForceFire." + aname;
+				if (ini.Is_Present(Name(), fkey.c_str())) {
+					e.ForceFire = ini.Get_Bool(Name(), fkey.c_str(), e.ForceFire);
+					e.HasForceFire = true;
+				}
+				std::string const rkey = "Retaliate." + aname;
+				if (ini.Is_Present(Name(), rkey.c_str())) {
+					e.Retaliate = ini.Get_Bool(Name(), rkey.c_str(), e.Retaliate);
+					e.HasRetaliate = true;
+				}
+				std::string const pkey = "PassiveAcquire." + aname;
+				if (ini.Is_Present(Name(), pkey.c_str())) {
+					e.PassiveAcquire = ini.Get_Bool(Name(), pkey.c_str(), e.PassiveAcquire);
+					e.HasPassiveAcquire = true;
+				}
+			}
+			ArmorRegistry::Resolve_Inheritance(Rule->ArmorTypes, ArmorData);
+		}
+
+		for (int armor = ARMOR_FIRST; armor < ARMOR_COUNT; ++armor) {
+			Modifier[armor] = ArmorData.Entries[static_cast<size_t>(armor)].Modifier;
+		}
+
+		if (ini.Is_Present(Name(), "Organic")) {
+			ExplicitOrganic = ini.Get_Bool(Name(), "Organic", ExplicitOrganic.value_or(false));
+		}
+		IsOrganic = ArmorRegistry::Effective_Organic(ExplicitOrganic, Modifier[ARMOR_STEEL]);
 
 		if (Session.Type != GAME_NORMAL && strcmp(Name(), "ARTYHE") == 0) {
 			ProneDamage = .3;
@@ -253,6 +404,10 @@ bool WarheadTypeClass::Read_INI(CCINIClass const & ini)
 			Modifier[ARMOR_ALUMINUM] = .68;
 			Modifier[ARMOR_STEEL] = .35;
 			Modifier[ARMOR_CONCRETE] = .35;
+			for (int armor = ARMOR_FIRST; armor < ARMOR_COUNT; ++armor) {
+				ArmorData.Entries[static_cast<size_t>(armor)].Modifier = Modifier[armor];
+				ArmorData.Entries[static_cast<size_t>(armor)].HasModifier = true;
+			}
 		}
 
 		return(true);
@@ -282,6 +437,18 @@ void WarheadTypeClass::Read_Garrison_Damage(CCINIClass const & ini)
 void WarheadTypeClass::Read_Visceroid_Chance(CCINIClass const & ini)
 {
 	VisceroidChance = std::clamp(ini.Get_Int(Name(), "VisceroidChance", VisceroidChance), 0, 100);
+}
+
+
+void WarheadTypeClass::Read_Local_Presentation(CCINIClass const & ini)
+{
+	if (ini.Is_Present(Name())) {
+		CombatLightSize = WarheadFX::Sanitize_Light_Size(ini.Get_Float(Name(), "CombatLightSize", CombatLightSize));
+		ShakeXlo = ini.Get_Int(Name(), "ShakeXlo", ShakeXlo);
+		ShakeXhi = ini.Get_Int(Name(), "ShakeXhi", ShakeXhi);
+		ShakeYlo = ini.Get_Int(Name(), "ShakeYlo", ShakeYlo);
+		ShakeYhi = ini.Get_Int(Name(), "ShakeYhi", ShakeYhi);
+	}
 }
 
 
@@ -353,8 +520,37 @@ void WarheadTypeClass::Compute_CRC(CRCEngine &crc) const
 		crc(AffectsAllies);
 		crc(IsWallAbsoluteDestroyer);
 	}
+	if (CellSpread != -1.0 || PercentAtMax != 1.0 || IsSnapToCellCenter || IsVolumetric
+		|| ScorchChance != 0.0 || ScorchPercentAtMax != 1.0
+		|| CraterChance != 0.0 || CraterPercentAtMax != 1.0
+		|| CellAnimChance != 0.0 || CellAnimPercentAtMax != 1.0
+		|| CellAnim.Count() > 0) {
+		crc(CellSpread);
+		crc(PercentAtMax);
+		crc(IsSnapToCellCenter);
+		crc(IsVolumetric);
+		crc(ScorchChance);
+		crc(ScorchPercentAtMax);
+		crc(CraterChance);
+		crc(CraterPercentAtMax);
+		crc(CellAnimChance);
+		crc(CellAnimPercentAtMax);
+		crc(CellAnim.Count());
+	}
 	for (int armor = ARMOR_FIRST; armor < ARMOR_COUNT; armor++) {
 		crc(Modifier[armor]);
+	}
+	if (static_cast<int>(ArmorData.Entries.size()) > ARMOR_COUNT || ArmorData.Has_NonDefault_Permissions() || ExplicitOrganic.has_value()) {
+		crc(static_cast<int>(ArmorData.Entries.size()));
+		for (auto const & entry : ArmorData.Entries) {
+			crc(entry.Modifier);
+			crc(entry.ForceFire);
+			crc(entry.Retaliate);
+			crc(entry.PassiveAcquire);
+		}
+		if (ExplicitOrganic.has_value()) {
+			crc(*ExplicitOrganic);
+		}
 	}
 
 	crc(ExplosionSet.Count());
@@ -436,6 +632,62 @@ void WarheadTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(AffectsAllies);
 		stream.Serialize(IsWallAbsoluteDestroyer);
 	}
+	if (stream.Version() >= SaveStamps::Combat_Options) {
+		stream.Serialize(CellSpread);
+		stream.Serialize(PercentAtMax);
+		stream.Serialize(IsSnapToCellCenter);
+		stream.Serialize(IsVolumetric);
+		stream.Serialize(ScorchChance);
+		stream.Serialize(ScorchPercentAtMax);
+		stream.Serialize(CraterChance);
+		stream.Serialize(CraterPercentAtMax);
+		stream.Serialize(CellAnimChance);
+		stream.Serialize(CellAnimPercentAtMax);
+		stream.Serialize(CellAnim);
+	} else if (stream.Is_Loading()) {
+		CellSpread = -1.0;
+		PercentAtMax = 1.0;
+		IsSnapToCellCenter = false;
+		IsVolumetric = false;
+		ScorchChance = 0.0;
+		ScorchPercentAtMax = 1.0;
+		CraterChance = 0.0;
+		CraterPercentAtMax = 1.0;
+		CellAnimChance = 0.0;
+		CellAnimPercentAtMax = 1.0;
+		CellAnim.Clear();
+	}
+	if (stream.Version() >= SaveStamps::Armor_And_Eva_Registries) {
+		int count = static_cast<int>(ArmorData.Entries.size());
+		stream.Serialize(count);
+		if (stream.Is_Loading()) {
+			if (count < ARMOR_COUNT || count > 1024) {
+				ArmorData.Reset_Builtins(Modifier);
+			} else {
+				ArmorData.Entries.resize(static_cast<size_t>(count));
+			}
+		}
+		for (auto & entry : ArmorData.Entries) {
+			stream.Serialize(entry.Modifier);
+			stream.Serialize(entry.ForceFire);
+			stream.Serialize(entry.Retaliate);
+			stream.Serialize(entry.PassiveAcquire);
+			stream.Serialize(entry.HasModifier);
+			stream.Serialize(entry.HasForceFire);
+			stream.Serialize(entry.HasRetaliate);
+			stream.Serialize(entry.HasPassiveAcquire);
+		}
+		bool has_org = ExplicitOrganic.has_value();
+		bool org_val = ExplicitOrganic.value_or(false);
+		stream.Serialize(has_org);
+		stream.Serialize(org_val);
+		if (stream.Is_Loading()) {
+			ExplicitOrganic = has_org ? std::optional<bool>(org_val) : std::nullopt;
+		}
+	} else if (stream.Is_Loading()) {
+		ArmorData.Reset_Builtins(Modifier);
+		ExplicitOrganic.reset();
+	}
 }
 
 
@@ -498,6 +750,7 @@ void WarheadTypeClass::Detach(AbstractClass const * target, bool all)
 		Particle = NULL;
 	}
 	ExplosionSet.Delete((AnimTypeClass *)target);
+	CellAnim.Delete((AnimTypeClass *)target);
 }
 
 

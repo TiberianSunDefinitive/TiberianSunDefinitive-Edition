@@ -11,6 +11,7 @@
 
 #include "netbench.h"
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -59,7 +60,26 @@ namespace DevSuite
 		std::string FormattedText;
 	};
 
+	struct ProgressInfo
+	{
+		int CompletedSteps = 0;
+		int TotalSteps = 0;
+		int ContractsDone = 0;
+		int ContractsTotal = 0;
+		int SimsDone = 0;
+		int SimsTotal = 0;
+		int PassedSoFar = 0;
+		int FailedSoFar = 0;
+		bool RunningCTest = false;
+		bool ItemFinished = false;
+		bool ItemPassed = true;
+		double ItemElapsedMs = 0.0;
+		char const * Stage = "";
+		char const * CurrentItem = "";
+	};
+
 	using NowMsFn = double (*)(void * user);
+	using ProgressFn = void (*)(ProgressInfo const & info, void * user);
 
 	struct RunConfig
 	{
@@ -75,6 +95,9 @@ namespace DevSuite
 		char const * BuildConfigName = nullptr;
 		NowMsFn NowMs = nullptr;
 		void * NowMsUser = nullptr;
+		ProgressFn OnProgress = nullptr;
+		void * ProgressUser = nullptr;
+		std::atomic<bool> const * CancelFlag = nullptr;
 	};
 
 	void Set_Cli_Request(int profile_filter, bool run_ctest);

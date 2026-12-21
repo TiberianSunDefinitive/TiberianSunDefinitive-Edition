@@ -157,8 +157,11 @@ ADAPTER_UNITS = [
      {"file": "rules.ini", "group": "Musical Chairs"}),
     ("tacitus.cpp", "TacitusFragments", [":Load_Config"],
      {"file": "rules.ini", "group": "Tacitus fragments"}),
-    ("tibflora.cpp", "TiberiumFlora", [":Read_Settings"],
-     {"file": "rules.ini", "group": "Tiberium flora"}),
+    ("tibflora.cpp", "TiberiumFlora", [":Read_Settings", ":Table"],
+     {"file": "rules.ini", "group": "Tiberium flora",
+      "section_vars": {
+          "type->Name()": section_selectors.identifier("object-type"),
+      }}),
     ("zonemode.cpp", "ZoneMode", [":Load_Section"],
      {"file": "rules.ini", "group": "Shrinking Zone"}),
     ("tiberium.cpp", "TiberiumClass", ["Process"],
@@ -221,6 +224,12 @@ ADAPTER_UNITS = [
     ("tactical.cpp", "Headlamp", [":Headlamp_Place"],
      {"file": "art.ini", "group": "vehicle and infantry lamps",
       "section_vars": {"section": section_selectors.image()}}),
+    ("hud.cpp", "Hud", [":Cameo_Stem_For_House"],
+     {"file": "art.ini", "group": "TechnoType",
+      "section_vars": {"obj->Graphic_Name()": section_selectors.image()}}),
+    ("sidebar.cpp", "Sidebar", [":Sidebar_Cameo_For_House"],
+     {"file": "art.ini", "group": "TechnoType",
+      "section_vars": {"obj->Graphic_Name()": section_selectors.image()}}),
 ]
 
 

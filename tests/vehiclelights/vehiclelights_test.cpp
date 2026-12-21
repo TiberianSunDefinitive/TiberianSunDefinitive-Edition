@@ -10,6 +10,7 @@
 // Verifies regenerated vehicle/infantry/aircraft light tables, structure placed lamps, and game-clock easing.
 
 #include "gameclock.h"
+#include "headlightlook.h"
 #include "structlamps_data.h"
 #include "vehiclelamps_data.h"
 #include "vehiclelights_data.h"
@@ -125,7 +126,7 @@ int main()
 		Check(ld != nullptr && (ld->Flags & VLF_AIRCRAFT) != 0 && ld->HeadFwd > 0 && ld->HeadHalf > 0 && ld->TailBack > 0, msg);
 	}
 
-	char const * const structures[] = { "GAAIRS", "GADROP", "GARADR", "NALASR", "NAGATE_A", "NAGATE_B" };
+	char const * const structures[] = { "GAAIRS", "GADROP", "NATUNL", "GARADR", "NALASR", "NAGATE_A", "NAGATE_B" };
 	for (char const * image : structures) {
 		char msg[128];
 		std::snprintf(msg, sizeof(msg), "StructurePlacedLamps defines lights for %s", image);
@@ -155,6 +156,58 @@ int main()
 	float const rem_coarse = 1.0f - k_coarse;
 	float const rem_fine4 = std::pow(1.0f - k_fine, 4.0f);
 	Check(std::fabs(rem_coarse - rem_fine4) < 1.0e-5f, "GameClock::Ease_Factor is frame-rate independent");
+
+	// HeadlightLook optics, posture, color, fault, and weather-shaft checks.
+	HeadlightLook::HeadlightProfile const p_civ = HeadlightLook::Classify_Unit("CAR", false, false, false, false, true, false);
+	HeadlightLook::HeadlightProfile const p_gdi = HeadlightLook::Classify_Unit("4TNK", false, false, false, true, true, false);
+	HeadlightLook::HeadlightProfile const p_inf = HeadlightLook::Classify_Unit("E1", true, false, false, false, false, false);
+	HeadlightLook::HeadlightProfile const p_cyb = HeadlightLook::Classify_Unit("CYBORG", true, false, false, false, false, true);
+	HeadlightLook::HeadlightProfile const p_spy = HeadlightLook::Classify_Unit("GHOST", true, false, false, false, false, false);
+	Check(p_civ.Archetype == HeadlightLook::BeamArchetype::Civilian && !p_civ.Tight && p_civ.B < p_gdi.B, "Classify_Unit gives civilian tungsten wider & warmer than armor");
+	Check(p_gdi.Archetype == HeadlightLook::BeamArchetype::HeavyArmor && p_gdi.Tight, "Classify_Unit marks heavy armor as tight halogen beam");
+	Check(p_inf.Archetype == HeadlightLook::BeamArchetype::Infantry && p_inf.B > p_inf.R && p_inf.StandingHeight < 70.0f && p_inf.ProneHeight < 25.0f, "Classify_Unit gives infantry cool short tactical lamp with prone drop");
+	Check(p_cyb.Archetype == HeadlightLook::BeamArchetype::Cyborg && p_cyb.R > 0.9f && p_cyb.G < 0.35f && p_cyb.B < 0.30f, "Classify_Unit gives cyborgs crimson optic beam");
+	Check(p_spy.OffWhenProne && p_spy.StrengthScale < 0.6f, "Classify_Unit dims infiltrators and suppresses lamp when prone");
+
+	float const sl_a = HeadlightLook::Staggered_Level(0.20f, 0.20f, 0.35f, 1u);
+	float const sl_b = HeadlightLook::Staggered_Level(0.20f, 0.20f, 0.35f, 250u);
+	Check(sl_a == HeadlightLook::Staggered_Level(0.20f, 0.20f, 0.35f, 1u) && sl_a >= 0.0f && sl_b <= 1.0f && sl_b > sl_a, "Staggered_Level is deterministic and staggers convoy turn-on");
+
+	float fr = 0.0f, fg = 0.0f, fb = 0.0f;
+	HeadlightLook::Filament_Color(1.0f, 0.94f, 0.78f, 0.22f, true, fr, fg, fb);
+	Check(fr == 1.0f && fg < 0.94f && fb < 0.78f && (fb / 0.78f) < (fg / 0.94f), "Filament_Color warms green/blue more when dimmed");
+
+	Check(HeadlightLook::Emp_Factor(true, 0.50f, 0.0f, 7u, false) == 0.0f, "Emp_Factor blacks out lamps while stunned past sputter");
+	float const emp_calm_mid = HeadlightLook::Emp_Factor(true, 0.125f, 0.0f, 7u, true);
+	float const emp_rec_mid = HeadlightLook::Emp_Factor(false, 0.0f, 0.25f, 7u, false);
+	Check(emp_calm_mid > 0.45f && emp_calm_mid < 0.55f && emp_rec_mid > 0.1f && emp_rec_mid < 0.6f && HeadlightLook::Emp_Factor(false, 0.0f, 1.0f, 7u, false) == 1.0f, "Emp_Factor smoothly fades under calm mode and warms up after recovery");
+
+	HeadlightLook::DamageLightState const d_ok = HeadlightLook::Damage_State(0.9, 0.5, 0.25, true, 10u, 1.0, 0.0f, false);
+	HeadlightLook::DamageLightState const d_red_even = HeadlightLook::Damage_State(0.1, 0.5, 0.25, true, 10u, 1.0, 0.0f, false);
+	HeadlightLook::DamageLightState const d_red_odd = HeadlightLook::Damage_State(0.1, 0.5, 0.25, true, 11u, 1.0, 0.0f, false);
+	HeadlightLook::DamageLightState const d_red_single = HeadlightLook::Damage_State(0.1, 0.5, 0.25, false, 11u, 1.0, 0.0f, false);
+	HeadlightLook::DamageLightState const d_red_calm = HeadlightLook::Damage_State(0.1, 0.5, 0.25, true, 11u, 1.0, 0.0f, true);
+	Check(d_ok.BlownSide == 0 && d_ok.FlickerMul == 1.0f, "Damage_State leaves healthy lamps intact");
+	Check(d_red_even.BlownSide == -1 && d_red_odd.BlownSide == 1 && d_red_single.BlownSide == 0, "Damage_State blows one side on red paired vehicles only");
+	Check(d_red_even.ReachMul < 0.8f && d_red_calm.FlickerMul >= 0.65f, "Damage_State shortens reach on blown lamp and eases flicker when calm");
+
+	HeadlightLook::PitchResult const pitch_up = HeadlightLook::Slope_And_Rock_Pitch(0.18f, 40.0f, 0.0f, 20.0f, 0.0f);
+	HeadlightLook::PitchResult const pitch_dn = HeadlightLook::Slope_And_Rock_Pitch(0.18f, 0.0f, 40.0f, 20.0f, 0.0f);
+	Check(pitch_up.Slope < pitch_dn.Slope && pitch_up.ReachScale > pitch_dn.ReachScale, "Slope_And_Rock_Pitch tilts uphill longer and downhill shorter");
+
+	float const fg_toward = HeadlightLook::Facing_Flare_Gain(0.7071f, 0.7071f, false);
+	float const fg_away = HeadlightLook::Facing_Flare_Gain(-0.7071f, -0.7071f, false);
+	float const fg_tail_away = HeadlightLook::Facing_Flare_Gain(0.7071f, 0.7071f, true);
+	Check(fg_toward > 0.99f && fg_away < 0.01f && fg_tail_away < 0.01f, "Facing_Flare_Gain shows flares toward camera and hides rear-facing");
+
+	Check(HeadlightLook::Storm_Shaft_Alpha(0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f) == 0.0f, "Storm_Shaft_Alpha is zero in clear weather");
+	Check(HeadlightLook::Storm_Shaft_Alpha(0.9f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f) > HeadlightLook::Storm_Shaft_Alpha(0.9f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f), "Storm_Shaft_Alpha illuminates rain with forward scattering boost");
+
+	float const near_center = HeadlightLook::Dual_Lobe_Weight(0.0f, 36.0f, 40.0f, 0.28f, 20.0f, true);
+	float const near_peak = HeadlightLook::Dual_Lobe_Weight(40.0f, 36.0f, 40.0f, 0.28f, 20.0f, true);
+	float const far_center = HeadlightLook::Dual_Lobe_Weight(0.0f, 36.0f, 40.0f, 0.28f, 400.0f, true);
+	float const far_edge = HeadlightLook::Dual_Lobe_Weight(40.0f, 36.0f, 40.0f, 0.28f, 400.0f, true);
+	Check(near_peak > near_center * 1.4f && far_center >= far_edge, "Dual_Lobe_Weight shows twin bumper peaks merging downrange");
 
 	std::printf("%s\n", Failures == 0 ? "all checks passed" : "CHECKS FAILED");
 	return(Failures == 0 ? 0 : 1);

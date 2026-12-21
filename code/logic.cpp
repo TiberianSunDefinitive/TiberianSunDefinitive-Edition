@@ -58,6 +58,8 @@ bool Phase2_Optimisations = true;
 #include "buildplan.h"
 #include "building.h"
 #include "cliffjump.h"
+#include "ebolt.h"
+#include "kamikazetracker.h"
 #include "bullet.h"
 #include "cloak.h"
 #include "empulse.h"
@@ -396,6 +398,8 @@ void LogicClass::AI(void)
 
 	SpotLightClass::Update_All();
 	LaserDrawClass::Update_All();
+	EBoltDrawClass::Update_All();
+	KamikazeTracker::AI();
 	IonStormClass::AI();
 	StealthEngineClass::AI();
 	if (Frame <= 1) {

@@ -17,3 +17,8 @@ inline bool Alert_List_Shows(bool is_support_power, bool show_in_alert_list)
 {
 	return(!is_support_power && show_in_alert_list);
 }
+
+inline bool Alert_List_Shows(bool is_support_power, bool show_in_alert_list, bool show_timer)
+{
+	return(!is_support_power && show_in_alert_list && show_timer);
+}

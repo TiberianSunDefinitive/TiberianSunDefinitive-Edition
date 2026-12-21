@@ -196,10 +196,10 @@ inline KindInfo const * Kinds()
 			{"Acid shower",    STYLE_RAIN,        {0.86f, 0.98f, 0.34f},    false, 3400, 0.8f, 560,   0.5f, 0.80f, 2,  1.0f, 0.15f, {0.26f, 0.32f, 0.16f}, 0, 3.0f,  0.0f, 0.55f, 0.0f, 0.15f, {3.4f, 0, 0, {0, 0, 0}, 0.15f, 0, 0, {0.80f, 0.95f, 0.50f}}},
 			{"Spindrift",      STYLE_WIND_STREAK, {0.86f, 0.93f, 1.00f},    false, 6000, 0.8f, 330,   1.0f, 0.80f, 3,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.5f, 0.0f, 0.0f, 0.45f},
 			{"Ice fog",        STYLE_BANK,        {0.97f, 0.86f, 0.92f},    false, 340,  150.0f, 0,   0.4f, 0.38f, 14, 1.0f, 0.12f, {0.97f, 0.86f, 0.92f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
-			{"Whiteout",       STYLE_FLAKE,       {0.98f, 0.94f, 0.85f},    false, 20000, 1.1f, 70,    2.0f, 1.00f, 5,  1.0f, 0.50f, {0.97f, 0.92f, 0.84f}, 0, 0,    0.8f, 0.0f, 0.0f, 0.80f, {4.4f, 0, 0.50f, {0.55f, 0.64f, 0.80f}, 0}},
+			{"Whiteout",       STYLE_FLAKE,       {0.76f, 0.82f, 0.87f},    false, 20000, 1.1f, 70,    2.0f, 1.00f, 5,  1.0f, 0.50f, {0.76f, 0.82f, 0.87f}, 0, 0,    0.8f, 0.0f, 0.0f, 0.80f, {4.4f, 0, 0.50f, {0.55f, 0.64f, 0.80f}, 0}},
 			{"Heat shimmer",   STYLE_GLINT,       {1.00f, 0.92f, 0.68f},    true,  420,  0.9f, 0,     0.0f, 0.70f, 3,  1.0f, 0.10f, {1.00f, 0.84f, 0.52f}, 2.4f, 0, 0.0f, 0.0f, 0.0f, 0.00f},
 			{"Dust devil",     STYLE_DEVIL,       {0.90f, 0.72f, 0.46f},    false, 4500, 2.2f, 70,    0.7f, 0.85f, 4,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.2f, 0.0f, 0.2f, 0.25f},
-			{"Ochre storm",    STYLE_WIND_STREAK, {0.82f, 0.58f, 0.30f},    false, 6000, 0.8f, 420,   1.0f, 0.75f, 3,  1.0f, 0.45f, {0.75f, 0.50f, 0.25f}, 0, 0,    0.6f, 0.0f, 0.5f, 0.70f},
+			{"Ochre storm",    STYLE_WIND_STREAK, {0.82f, 0.58f, 0.30f},    false, 3200, 0.8f, 420,   1.0f, 0.32f, 3,  1.0f, 0.45f, {0.75f, 0.50f, 0.25f}, 0, 0,    0.6f, 0.0f, 0.5f, 0.70f},
 			{"Dry lightning",  STYLE_NONE,        {0.95f, 0.72f, 1.00f},    false, 0,    0,    0,     0.0f, 0.00f, 10, 1.0f, 0.04f, {0.70f, 0.58f, 0.46f}, 0, 7.0f,  0.2f, 0.0f, 0.0f, 0.15f, {0, 0, 0, {0, 0, 0}, 0.20f, 0, 0, {0.96f, 0.80f, 1.00f}}},
 			{"Sleet",          STYLE_RAIN,        {0.50f, 0.68f, 0.86f},    false, 3800, 0.6f, 380,   0.7f, 0.70f, 2,  1.0f, 0.12f, {0.45f, 0.56f, 0.58f}, 0, 0,    0.0f, 0.30f, 0.0f, 0.10f, {1.0f, 2.5f, 0, {0, 0, 0}, 0}},
 			{"Wet snow",       STYLE_FLAKE,       {0.68f, 0.80f, 0.78f},    false, 8000, 1.7f, 55,    0.5f, 0.90f, 6,  1.0f, 0.14f, {0.46f, 0.58f, 0.52f}, 0, 0,    0.0f, 0.15f, 0.0f, 0.05f, {0.7f, 0, 0, {0, 0, 0}, 0}},
@@ -209,7 +209,7 @@ inline KindInfo const * Kinds()
 			{"Ion charge",     STYLE_MOTE,        {0.55f, 0.62f, 1.00f},    true,  160,  1.1f, -4,    0.6f, 0.60f, 12, 2.0f, 0.03f, {0.52f, 0.50f, 0.86f}, 0, 6.0f,  0.0f, 0.0f, 0.0f, 0.06f, {0, 0, 0, {0, 0, 0}, 0.20f, 0, 0, {0.64f, 0.95f, 0.78f}}},
 			{"Tiberium haze",  STYLE_MOTE,        {0.40f, 0.82f, 0.44f},    true,  160,  1.4f, -3,    0.5f, 0.40f, 14, 1.4f, 0.30f, {0.30f, 0.56f, 0.34f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.02f},
 			{"Rain",           STYLE_RAIN,        {0.67f, 0.73f, 0.83f},    false, 4100, 0.55f, 520,  0.4f, 0.50f, 2,  1.0f, 0.10f, {0.44f, 0.49f, 0.57f}, 0, 0,    0.0f, 0.45f, 0.0f, 0.12f, {0, 0, 0, {0, 0, 0}, 0, 0.12f}},
-			{"Sand drift",     STYLE_WIND_STREAK, {0.96f, 0.86f, 0.66f},    false, 8000, 0.9f, 260,   1.0f, 0.80f, 3,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {1.6f, 0, 0, {0, 0, 0}, 0}},
+			{"Sand drift",     STYLE_WIND_STREAK, {0.76f, 0.66f, 0.48f},    false, 2600, 0.9f, 260,   1.0f, 0.26f, 3,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {1.6f, 0, 0, {0, 0, 0}, 0}},
 		};
 	return table;
 }
@@ -503,9 +503,9 @@ inline Profile const & Get_Profile(Env env)
 			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
 			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0}},
 			1.4f, 1.5f, 0.15f, 0.8f, 0.0f, {1.0f, 1.0f, 1.0f},
-				{1.08f, 1.00f, 0.94f}, {0.97f, 0.98f, 1.05f}, {1.0f, 0.10f, 1.0f, 1.0f}, 0.0f,
-				{1.20f, 1.02f, 0.76f}, {1.30f, 1.00f, 0.62f}, 0.0f,
-				{1.00f, 1.00f, 1.00f}, {1.18f, 1.00f, 0.76f}},
+				{1.02f, 1.00f, 0.97f}, {0.97f, 0.98f, 1.05f}, {1.0f, 0.10f, 1.0f, 1.0f}, 0.0f,
+				{0.92f, 0.98f, 1.12f}, {0.86f, 0.95f, 1.15f}, 0.0f,
+				{1.00f, 1.00f, 1.00f}, {0.92f, 0.97f, 1.08f}},
 		// Taiga: cold forest. Sheltered and damp, thin flurries, valley mist, sleet and heavy wet snow; no drifting motes.
 		{"Taiga", {{KIND_FLURRY, 0.14f}, {KIND_NONE, 0.0f}}, 300.0f, 0.60f,
 			{{KIND_VALLEY_MIST, {3.0f, 1.0f, 2.5f, 2.0f}, 0.40f, 0.90f, 120, 240},
@@ -515,7 +515,7 @@ inline Profile const & Get_Profile(Env env)
 			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
 			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0}},
 			0.6f, 0.7f, 0.30f, 0.9f, 0.08f, {0.42f, 0.74f, 0.66f},
-				{0.84f, 1.08f, 1.04f}, {0.72f, 1.14f, 1.06f}, {1.0f, 0.90f, 1.0f, 1.0f}, 0.0f,
+				{0.94f, 1.02f, 1.02f}, {0.72f, 1.14f, 1.06f}, {1.0f, 0.90f, 1.0f, 1.0f}, 0.0f,
 				{0.62f, 1.12f, 1.00f}, {0.50f, 1.18f, 1.00f}, 0.0f,
 				{0.96f, 1.03f, 0.96f}, {0.95f, 1.18f, 0.84f}},
 		// Temperate: green dawn mist, acid drizzle, rare thunder; no standing dusting and no drifting motes.
@@ -923,6 +923,81 @@ inline State Apply_Storm(State s, float storm_events, float storm_dust)
 	s.DustLevel[0] *= d;
 	s.DustLevel[1] *= d;
 	return s;
+}
+
+// Concrete rain/snow/dust/wind/cloud-floor contributions from an active atmosphere event.
+struct WeatherInputs {
+	float Rain = 0.0f;
+	float Snow = 0.0f;
+	float Dust = 0.0f;
+	float Wind = 0.0f;
+	float CloudFloor = 0.0f;
+	bool Blizzard = false;
+};
+
+inline WeatherInputs Event_Weather_Inputs(State const & st)
+{
+	WeatherInputs out;
+	out.Wind = std::clamp(std::max(st.Wind, st.SeaWind), 0.0f, 1.0f);
+	out.Rain = std::clamp(st.SeaRain, 0.0f, 1.0f);
+	out.Dust = std::clamp(st.SeaDust, 0.0f, 1.0f);
+	float const lv = std::clamp(st.EventLevel, 0.0f, 1.0f);
+	if (lv <= 0.01f) {
+		return out;
+	}
+	switch (st.Event) {
+		case KIND_RAIN:
+			out.Rain = std::max(out.Rain, 0.70f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.75f * lv);
+			break;
+		case KIND_ACID_DRIZZLE:
+			out.Rain = std::max(out.Rain, 0.35f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.55f * lv);
+			break;
+		case KIND_ACID_SHOWER:
+			out.Rain = std::max(out.Rain, 0.85f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.85f * lv);
+			break;
+		case KIND_SLEET:
+			out.Rain = std::max(out.Rain, 0.55f * lv);
+			out.Snow = std::max(out.Snow, 0.35f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.70f * lv);
+			break;
+		case KIND_WET_SNOW:
+			out.Snow = std::max(out.Snow, 0.80f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.75f * lv);
+			break;
+		case KIND_FLURRY:
+			out.Snow = std::max(out.Snow, 0.35f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.45f * lv);
+			break;
+		case KIND_SPINDRIFT:
+			out.Snow = std::max(out.Snow, 0.45f * lv);
+			out.Wind = std::max(out.Wind, 0.55f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.45f * lv);
+			break;
+		case KIND_WHITEOUT:
+			out.Snow = std::max(out.Snow, 0.95f * lv);
+			out.Dust = std::max(out.Dust, 0.85f * lv);
+			out.Wind = std::max(out.Wind, 0.85f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.90f * lv);
+			out.Blizzard = lv > 0.15f;
+			break;
+		case KIND_OCHRE_STORM:
+			out.Dust = std::max(out.Dust, 0.85f * lv);
+			out.Wind = std::max(out.Wind, 0.75f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.35f * lv);
+			break;
+		case KIND_GROUND_MIST:
+		case KIND_ICE_FOG:
+		case KIND_VALLEY_MIST:
+		case KIND_TIB_HAZE:
+			out.CloudFloor = std::max(out.CloudFloor, 0.25f * lv);
+			break;
+		default:
+			break;
+	}
+	return out;
 }
 
 }	// namespace Atmosphere

@@ -691,8 +691,11 @@ bool Decrypt_Serial(char * buffer)
  *=============================================================================================*/
 bool Net2Remote_Connect(void)
 {
-	RulesID = RulesClass::Get_Rule_Unique_ID();
-	RulesClass::Load_Art_INI();
+	for (int i = 0; i < Session.Computers.Count(); i++) {
+		delete Session.Computers[i];
+	}
+	Session.Computers.Clear();
+	RulesID = (int)Rulesets::Lobby_Hash();
 	ArtID = RulesClass::Get_Art_Unique_ID();
 	AIID = RulesClass::Get_AI_Unique_ID();
 	Decrypt_Serial(SerialNumber);
@@ -1024,7 +1027,8 @@ bool Net2Remote_Connect(void)
 		 * map. Every seat, observers too, still needs one of the game's houses.
 		 */
 		int waypoints = RandomMapWaypointCount(Session.Options.ScenarioIndex);
-		int const ai_players = (int)SendDlgItemMessage(game_list_dialog, IDC_AIPLAYERS, TBM_GETPOS, 0, 0);
+		HWND const host_window = WS_Find_Dialog(IDD_MPLAYER_HOST);
+		int const ai_players = host_window != NULL ? (int)SendDlgItemMessage(host_window, IDC_AIPLAYERS, TBM_GETPOS, 0, 0) : 0;
 		int playing = ai_players;
 		for (int i = 0; i < Session.Players.Count(); i++) {
 			if (Session.Players[i]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
@@ -3153,7 +3157,7 @@ static void Get_Join_Responses(void)
 				DebugString("RuleINI ID = %lX\n", RuleINI->Get_Unique_ID());
 				DebugString("FSRuleINI = %lX\n", FSRuleINI.Get_Unique_ID());
 				if (Session.GPacket.PlayerInfo.CheatCheck != RulesID) { match = false; }
-				if (Session.GPacket.PlayerInfo.AICheatCheck != RulesClass::Get_AI_Unique_ID()) { match = false; }
+				if (Session.GPacket.PlayerInfo.AICheatCheck != AIID) { match = false; }
 				if (Session.GPacket.PlayerInfo.ArtCheatCheck != ArtID) { match = false; }
 				if (Session.GPacket.PlayerInfo.BuildNumber != Network_Build_Id()) { match = false; }
 			}

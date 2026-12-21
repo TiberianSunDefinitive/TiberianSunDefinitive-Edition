@@ -61,7 +61,9 @@
 #include "lcwstraw.h"
 #include "lightcon.h"
 #include "overtype.h"
+#include "overlaypack.h"
 #include "rulegate.h"
+#include <vector>
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
@@ -419,39 +421,48 @@ bool OverlayClass::Mark(MarkType mark)
 void OverlayClass::Read_INI(CCINIClass const & ini)
 {
 	if (NewINIFormat > 1) {
+		size_t const cell_count = static_cast<size_t>(MAP_CELL_W) * static_cast<size_t>(MAP_CELL_H);
+		bool const extended = OverlayPack::Is_Extended_Format(NewINIFormat);
+		std::vector<unsigned char> scratch(OverlayPack::Required_Scratch_Bytes(cell_count, NewINIFormat), 0);
 
-		BSurface temp_surface(640, 400, 2);
-		temp_surface.Fill(0);
-
-		int len = ini.Get_UUBlock("OverlayPack", temp_surface.Lock(), temp_surface.Get_Width() * temp_surface.Get_Height() * temp_surface.Bytes_Per_Pixel());
+		int len = ini.Get_UUBlock("OverlayPack", scratch.data(), static_cast<int>(scratch.size()));
 
 		if (len > 0) {
-			BufferStraw bpipe(temp_surface.Lock(), len);
+			BufferStraw bpipe(scratch.data(), len);
 			LCWStraw uncomp(LCWStraw::DECOMPRESS);
 			uncomp.Get_From(&bpipe);
 
-			for (int y = 0; y < MAP_CELL_H; y++) {
+			bool truncated = false;
+			int invalid_count = 0;
+			for (int y = 0; y < MAP_CELL_H && !truncated; y++) {
 				for (int x = 0; x < MAP_CELL_W; x++) {
 					Cell cell(x, y);
+					int classid = OVERLAY_NONE;
+					bool invalid = false;
 
-					OverlayType classid = OVERLAY_NONE;
-
-					uncomp.Get(&(char&)classid, sizeof(char));
-					if (classid != OVERLAY_NONE) {
-						classid = OverlayType(classid & 0x00FF);
+					if (extended) {
+						uint8_t raw[2] = {OverlayPack::EMPTY_BYTE, OverlayPack::EMPTY_BYTE};
+						if (uncomp.Get(raw, sizeof(raw)) != static_cast<int>(sizeof(raw))) {
+							truncated = true;
+							break;
+						}
+						classid = OverlayPack::Decode_Cell_16(raw, OverlayTypes.Count(), invalid);
+					} else {
+						uint8_t raw = OverlayPack::EMPTY_BYTE;
+						if (uncomp.Get(&raw, 1) != 1) {
+							truncated = true;
+							break;
+						}
+						classid = OverlayPack::Decode_Cell_8(raw, OverlayTypes.Count(), invalid);
 					}
 
-					if (classid != OVERLAY_NONE && (OverlayTypes[classid]->Get_Image_Data() != NULL || OverlayTypes[classid]->CellAnim)) {
+					if (invalid) {
+						invalid_count++;
+						continue;
+					}
 
-						/*
-						**	Don't allow placement of crates in the multiplayer scenarios.
-						*/
+					if (classid != OVERLAY_NONE && OverlayTypes[classid] != NULL && (OverlayTypes[classid]->Get_Image_Data() != NULL || OverlayTypes[classid]->CellAnim)) {
 						if (Session.Type == GAME_NORMAL || !OverlayTypes[classid]->IsCrate || (RuleGate::Map_Crates_Kept() && Rule->MapCratesKept)) {
-
-							/*
-							**	Don't allow placement of overlays on the top or bottom rows of
-							**	the map.
-							*/
 							if (Map.In_Radar(cell)) {
 								unsigned char old_overlay_data = (&Map[cell])->OverlayData;
 								new OverlayClass(OverlayTypes[classid], cell);
@@ -464,22 +475,31 @@ void OverlayClass::Read_INI(CCINIClass const & ini)
 					}
 				}
 			}
-			temp_surface.Unlock();
+			if (truncated) {
+				DebugString("OverlayClass::Read_INI: OverlayPack stream truncated (format %d).\n", NewINIFormat);
+			}
+			if (invalid_count > 0) {
+				DebugString("OverlayClass::Read_INI: skipped %d out-of-range overlay entries.\n", invalid_count);
+			}
 		}
-		temp_surface.Unlock();
 
-		len = ini.Get_UUBlock("OverlayDataPack", temp_surface.Lock(), temp_surface.Get_Width() * temp_surface.Get_Height());
+		std::fill(scratch.begin(), scratch.end(), static_cast<unsigned char>(0));
+		len = ini.Get_UUBlock("OverlayDataPack", scratch.data(), static_cast<int>(scratch.size()));
 
 		if (len > 0) {
-			BufferStraw databpipe(temp_surface.Lock(), len);
+			BufferStraw databpipe(scratch.data(), len);
 			LCWStraw datauncomp(LCWStraw::DECOMPRESS);
 			datauncomp.Get_From(&databpipe);
 
-			for (int y = 0; y < MAP_CELL_H; y++) {
+			bool truncated = false;
+			for (int y = 0; y < MAP_CELL_H && !truncated; y++) {
 				for (int x = 0; x < MAP_CELL_W; x++) {
 					Cell cell(x, y);
 					unsigned char overlay_data = 0;
-					datauncomp.Get(&(char &)overlay_data, sizeof(char));
+					if (datauncomp.Get(&overlay_data, 1) != 1) {
+						truncated = true;
+						break;
+					}
 
 					if (Map.In_Radar(cell)) {
 						CellClass *cellptr = &Map[cell];
@@ -487,9 +507,10 @@ void OverlayClass::Read_INI(CCINIClass const & ini)
 					}
 				}
 			}
-			temp_surface.Unlock();
+			if (truncated) {
+				DebugString("OverlayClass::Read_INI: OverlayDataPack stream truncated.\n");
+			}
 		}
-		temp_surface.Unlock();
 	}
 	Process_Deferred_Deletion();
 }
@@ -509,7 +530,21 @@ void OverlayClass::Write_INI(CCINIClass & ini)
 	ini.Clear(INI_NAME);
 	ini.Clear("OverlayPack");
 
-	BufferPipe bpipe(AlternateSurface->Lock(), AlternateSurface->Get_Width() * AlternateSurface->Get_Height());
+	int max_overlay_id = -1;
+	for (int y = 0; y < MAP_CELL_H; y++) {
+		for (int x = 0; x < MAP_CELL_W; x++) {
+			int const ov = static_cast<int>(Map[Cell(x, y)].Overlay);
+			if (ov > max_overlay_id) {
+				max_overlay_id = ov;
+			}
+		}
+	}
+	int const write_format = OverlayPack::Choose_Write_Format(NewINIFormat, max_overlay_id);
+	bool const extended = OverlayPack::Is_Extended_Format(write_format);
+	size_t const cell_count = static_cast<size_t>(MAP_CELL_W) * static_cast<size_t>(MAP_CELL_H);
+	std::vector<unsigned char> outbuf(OverlayPack::Required_Scratch_Bytes(cell_count, write_format), 0);
+
+	BufferPipe bpipe(outbuf.data(), static_cast<int>(outbuf.size()));
 	LCWPipe comppipe(LCWPipe::COMPRESS);
 
 	comppipe.Put_To(&bpipe);
@@ -518,18 +553,25 @@ void OverlayClass::Write_INI(CCINIClass & ini)
 	int y;
 	for (y = 0; y < MAP_CELL_H; y++) {
 		for (int x = 0; x < MAP_CELL_W; x++) {
-			total += comppipe.Put(&(char&)(Map[Cell(x, y)].Overlay), sizeof(char));
+			int const ov = static_cast<int>(Map[Cell(x, y)].Overlay);
+			if (extended) {
+				uint8_t raw[2];
+				OverlayPack::Encode_Cell_16(ov, raw);
+				total += comppipe.Put(raw, sizeof(raw));
+			} else {
+				uint8_t raw = OverlayPack::Encode_Cell_8(ov);
+				total += comppipe.Put(&raw, 1);
+			}
 		}
 	}
 	if (total) {
-		ini.Put_UUBlock("OverlayPack", AlternateSurface->Lock(), total);
-		AlternateSurface->Unlock();
+		ini.Put_UUBlock("OverlayPack", outbuf.data(), total);
 	}
-	AlternateSurface->Unlock();
 
 	ini.Clear("OverlayDataPack");
 
-	BufferPipe databpipe(AlternateSurface->Lock(), AlternateSurface->Get_Width() * AlternateSurface->Get_Height());
+	std::fill(outbuf.begin(), outbuf.end(), static_cast<unsigned char>(0));
+	BufferPipe databpipe(outbuf.data(), static_cast<int>(outbuf.size()));
 	LCWPipe datacomppipe(LCWPipe::COMPRESS);
 
 	datacomppipe.Put_To(&databpipe);
@@ -541,10 +583,8 @@ void OverlayClass::Write_INI(CCINIClass & ini)
 		}
 	}
 	if (total) {
-		ini.Put_UUBlock("OverlayDataPack", AlternateSurface->Lock(), total);
-		AlternateSurface->Unlock();
+		ini.Put_UUBlock("OverlayDataPack", outbuf.data(), total);
 	}
-	AlternateSurface->Unlock();
 
 }
 
@@ -646,6 +686,9 @@ TiberiumType Which_Tiberium_Type(OverlayType overlay)
 		if (otype->IsTiberium) {
 			for (int index = 0; index < Tiberiums.Count(); index++) {
 				TiberiumClass const * tiberium = Tiberiums[index];
+				if (tiberium == NULL || tiberium->Overlay == NULL) {
+					continue;
+				}
 
 				if (overlay >= tiberium->Overlay->HeapID && overlay < tiberium->Overlay->HeapID + tiberium->Variety) {
 					return(TiberiumType(tiberium->HeapID));

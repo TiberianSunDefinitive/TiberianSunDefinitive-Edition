@@ -265,6 +265,8 @@ static float _DustUV2[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 static bool _DustLayer2Valid = false;
 static float _DustStrength = 0.0f;
 static bool _DustBlizzard = false;		// The storm haze is a blizzard white-out (snow theater).
+static float _DustDaylight = 1.0f;		// 0 night .. 1 day, so veils stay lit by the scene.
+static bool _HdrSnow = false;			// True during snow theatre tactical frames (softer HDR expansion).
 static int _CloudFreshPresents = 0;
 static bool _CloudHeld = false;
 static bgfx::TextureHandle _DustTexture = BGFX_INVALID_HANDLE;
@@ -380,6 +382,7 @@ static bgfx::FrameBufferHandle _ZoomPopupTarget = BGFX_INVALID_HANDLE;
 static int _WfScaler = 0;
 static int _WfSharpen = 0;
 static bool _WfDebug = false;
+static bool _WfGliding = false;
 static double _WfOriginX = 0.0;
 static double _WfOriginY = 0.0;
 static bool _WfMarked = false;	// Submit_World_Interface marked the interface in the scene's alpha this present.
@@ -1320,19 +1323,6 @@ static void Submit_Quad(bgfx::ViewId view, bgfx::TextureHandle texture, float x,
 
 
 /// <summary>
-/// Creates the tileable cloud texture on first use. The embedded noise is "white = cloud";
-/// the texture stores light transmission (white = clear sky), shaped so that roughly half of
-/// the map is under cloud with soft edges. Alpha is opaque: the shader multiplies it by the
-/// vertex colour, whose alpha carries the overlay strength.
-/// </summary>
-static float Cloud_Smootherstep(float t)
-{
-	t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-	return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
-}
-
-
-/// <summary>
 /// Builds a seamless multi-octave Gaussian-blurred cloud density field in [0, 1] across CLOUD_NOISE_SIZE.
 /// </summary>
 static void Build_Soft_Cloud_Field(std::vector<float> & out, int blur_passes = 2)
@@ -1382,6 +1372,12 @@ static void Build_Soft_Cloud_Field(std::vector<float> & out, int blur_passes = 2
 }
 
 
+/// <summary>
+/// Creates the tileable cloud texture on first use. The embedded noise is "white = cloud";
+/// the texture stores light transmission (white = clear sky), shaped so that roughly half of
+/// the map is under cloud with soft edges. Alpha is opaque: the shader multiplies it by the
+/// vertex colour, whose alpha carries the overlay strength.
+/// </summary>
 static bool Ensure_Cloud_Texture(void)
 {
 	if (bgfx::isValid(_CloudTexture)) {
@@ -1644,15 +1640,17 @@ static void Submit_Cloud_Overlay(bgfx::ViewId view, int destx, int desty, int de
 			if (!veil_shown) {
 				continue;
 			}
+			float const veil_day = std::clamp(0.18f + 0.82f * _DustDaylight, 0.18f, 1.0f);
+			float const vb = _OverlayBrightness * veil_day;
 			if (_DustBlizzard) {
 				// White-out: two incommensurate drifting banks of blown snow to avoid visible tiling.
 				const uint64_t whiteout = BGFX_STATE_WRITE_RGB
 					| BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA);
 				Submit_Overlay_Quad(view, _DustTexture, _DustUV,
-					Pack_Colour(0.88f * _OverlayBrightness, 0.92f * _OverlayBrightness, 0.98f * _OverlayBrightness, (_DustLayer2Valid ? 0.20f : 0.34f) * d), whiteout, x0, y0, x1, y1, veil_piece);
+					Pack_Colour(0.76f * vb, 0.80f * vb, 0.86f * vb, (_DustLayer2Valid ? 0.20f : 0.34f) * d), whiteout, x0, y0, x1, y1, veil_piece);
 				if (_DustLayer2Valid) {
 					Submit_Overlay_Quad(view, _DustTexture, _DustUV2,
-						Pack_Colour(0.90f * _OverlayBrightness, 0.94f * _OverlayBrightness, 0.99f * _OverlayBrightness, 0.17f * d), whiteout, x0, y0, x1, y1, veil_piece);
+						Pack_Colour(0.76f * vb, 0.80f * vb, 0.86f * vb, 0.17f * d), whiteout, x0, y0, x1, y1, veil_piece);
 				}
 				continue;
 			}
@@ -1662,10 +1660,10 @@ static void Submit_Cloud_Overlay(bgfx::ViewId view, int destx, int desty, int de
 			const uint64_t veil = BGFX_STATE_WRITE_RGB
 				| BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA);
 			Submit_Overlay_Quad(view, _DustTexture, _DustUV,
-				Pack_Colour(0.80f * _OverlayBrightness, 0.66f * _OverlayBrightness, 0.46f * _OverlayBrightness, (_DustLayer2Valid ? 0.16f : 0.28f) * d), veil, x0, y0, x1, y1, veil_piece);
+				Pack_Colour(0.80f * vb, 0.66f * vb, 0.46f * vb, (_DustLayer2Valid ? 0.16f : 0.28f) * d), veil, x0, y0, x1, y1, veil_piece);
 			if (_DustLayer2Valid) {
 				Submit_Overlay_Quad(view, _DustTexture, _DustUV2,
-					Pack_Colour(0.83f * _OverlayBrightness, 0.69f * _OverlayBrightness, 0.49f * _OverlayBrightness, 0.14f * d), veil, x0, y0, x1, y1, veil_piece);
+					Pack_Colour(0.83f * vb, 0.69f * vb, 0.49f * vb, 0.14f * d), veil, x0, y0, x1, y1, veil_piece);
 			}
 		}
 	}
@@ -1709,6 +1707,18 @@ void Backend_Set_Fair_Clouds(float const * uv, float strength, float core, float
 void Backend_Set_Storm_Blizzard(bool blizzard)
 {
 	_DustBlizzard = blizzard;
+}
+
+
+void Backend_Set_Storm_Daylight(float scale)
+{
+	_DustDaylight = std::clamp(scale, 0.0f, 1.0f);
+}
+
+
+void Backend_Set_Hdr_Snow(bool snow)
+{
+	_HdrSnow = snow;
 }
 
 
@@ -2892,8 +2902,9 @@ void Backend_Set_World_Filter(int scaler, int sharpen_percent, bool debug)
 }
 
 
-void Backend_Set_World_Filter_Origin(double map_x, double map_y)
+void Backend_Set_World_Filter_Origin(double map_x, double map_y, bool gliding)
 {
+	_WfGliding = gliding;
 	_WfOriginX = map_x;
 	_WfOriginY = map_y;
 }
@@ -3300,7 +3311,7 @@ static void Submit_World_Filter(bgfx::TextureHandle scene, float zx, float zy, b
 	}
 	// Every experimental filter samples from an origin moved forward so it lands on a whole screen pixel
 	// (worldfilter.h Snap_Shift): scrolling then moves its picture by whole pixels.
-	bool const snap = WorldFilter::Snaps_Origin(_WfScaler);
+	bool const snap = WorldFilter::Snaps_Origin(_WfScaler, _WfGliding);
 	float const shift_x = snap ? (float)WorldFilter::Snap_Shift(_WfOriginX, zx) : 0.0f;
 	float const shift_y = snap ? (float)WorldFilter::Snap_Shift(_WfOriginY, zy) : 0.0f;
 	float const geom0[4] = { _ZoomSrc[0], _ZoomSrc[1], zx, zy };
@@ -4735,7 +4746,9 @@ static void Submit_Hdr10_Encode(void)
 	if (!bgfx::isValid(_HdrUniform)) {
 		_HdrUniform = bgfx::createUniform("u_hdr", bgfx::UniformType::Vec4);
 	}
-	float const params[4] = { _HdrPaper / HdrEncode::PQ_MAX_NITS, _HdrPeak / _HdrPaper, HdrEncode::KNEE, 0.0f };
+	float const eff_peak = HdrEncode::Effective_Peak(_HdrPaper, _HdrPeak, _HdrSnow);
+	float const eff_knee = HdrEncode::Effective_Knee(_HdrSnow);
+	float const params[4] = { _HdrPaper / HdrEncode::PQ_MAX_NITS, eff_peak / _HdrPaper, eff_knee, 0.0f };
 	bgfx::setUniform(_HdrUniform, params);
 	// Lightning flashes (hdrencode.h Expand_Flashed): the pre-flash copy and the map to it, on presents with a flash.
 	if (!bgfx::isValid(_HdrFlashUniform)) {

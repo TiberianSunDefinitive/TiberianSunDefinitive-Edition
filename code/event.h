@@ -130,10 +130,11 @@ class EventClass
 			DROP_NEED,			// Private packet, never queued: a machine asks for the dropped player's commands it lacks (Data.DropCutoff).
 			DROP_RELAY,			// Private packet followed by one command of the dropped player, sent by a machine that holds it (netpacket.h).
 
-			LIGHT_MODE,			// Set a Light Tower's mode (Data.Stance.Whom, IsOn = the mode; spotlight.h). Refused outside the Definitive rules.
+			LIGHT_MODE,			// Set a Light Tower's mode (spotlight.h) or a Light Post's color (lamppost.h) (Data.Stance.Whom, IsOn).
 			UPGRADE_SELL,		// Sell one upgrade off its host and keep the host (Data.UpgradeSell; upgradesell.h). Refused unless [General] UpgradeSell= is on.
 			CLIFF_JUMP,			// Jump a soldier off the cliff he stands at (Data.NavCom.Whom, Where = the landing cell; cliffjump.h).
 			DONATE,				// Give credits to an ally (Data.Gift; teamfunds.h).
+			EJECT_PASSENGER,	// Disembark a specific passenger from a transport or garrison (Data.NavCom.Whom, Where = passenger; passengerroster.h).
 
 			LAST_EVENT,			// one past the last event
 		};

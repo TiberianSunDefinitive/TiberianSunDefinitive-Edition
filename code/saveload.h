@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "runidentity.h"
 #include <cstdio>
 
 struct IStream;
@@ -25,6 +26,7 @@ int Load_Misc_Values(IStream * stream);
 int Save_Misc_Values(IStream * stream);
 bool Get_Savefile_Info(char const * name, SaveVersionInfo * info);
 bool Savefile_Is_Unrated(char const * name);	// Was the save made in a match that used cheats (cheats.h)?
+bool Savefile_Is_WDT(char const * name);		// Was the save made during a World Domination Tour battle?
 bool Save_Game(const char *file_name, char const * descr);
 bool Load_Game(const char *file_name);
 bool Reconcile_Players(void);
@@ -37,5 +39,12 @@ void Add_Heap_Fingerprints(struct SyncFingerprint & print);
  * members. The stamp is a counter of its own and does not follow the release number.
  */
 bool Is_Compatible_Save_Version(unsigned int version);
+
+RunIdentity::Id Active_Playthrough_Run_Id(void);
+bool Has_Active_Playthrough_Run(void);
+void Begin_New_Playthrough_Run(void);
+void Clear_Active_Playthrough_Run(void);
+bool Allow_Save_Run_Identity(SaveVersionInfo const & info, bool multiplayer_list = false);
+bool Can_Load_Savefile_In_Current_Context(char const * file_name, bool multiplayer_list = false);
 
 extern unsigned int ExpectedGameVersion;

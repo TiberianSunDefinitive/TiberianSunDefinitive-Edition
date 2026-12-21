@@ -314,6 +314,12 @@ class TActionClass : public AbstractClass
 		bool TAction_PRINT_GLOBAL(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_PRINT_LOCAL(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_ADJUST_HOUSE_MODIFIER(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
+		bool TAction_ENABLE_TEMPLATED_TEXT(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
+		bool TAction_DISABLE_TEMPLATED_TEXT(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
+		bool TAction_STOP_SOUNDS_AT(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
+		bool TAction_ATTACH_SOUND(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
+		bool TAction_DETACH_SOUND(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
+		bool TAction_APPLY_IRON_CURTAIN(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_Unsupported(void);
 		bool Modify_Variable(bool is_global, int operand_kind);
 };

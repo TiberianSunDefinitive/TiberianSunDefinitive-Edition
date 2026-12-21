@@ -273,6 +273,219 @@ int main()
 		Check(gone, "when the heap has sunk every roof and wall piece is below the ground line");
 	}
 
+	// COLLAPSE_TOPPLE: upper block moves rigidly as one piece before impact, then scatters within Margin.
+	{
+		Box tb;
+		tb.X0 = 0.0f; tb.Y0 = 0.0f; tb.X1 = CELL; tb.Y1 = CELL;
+		tb.Zpx = 0.1f; tb.Seed = 42u; tb.Variant = VARIANT_CRUSH;
+		tb.Mode = CollapseMath::COLLAPSE_TOPPLE;
+		Segment(nullptr, 0, 0, 260.0f, tb);
+		Panel tp[MAX_PANELS];
+		int const tm = Build(tb, tp);
+		Check(Is_Rigid_Topple(tb), "tall structure in COLLAPSE_TOPPLE uses rigid topple mode");
+		Move(tb, Topple_Impact_Time(tb) - 0.15f, tp, tm, 0.0f);
+		Aff3 ref_m = Identity();
+		bool has_ref = false;
+		bool unity = true;
+		int upper_count = 0;
+		for (int i = 0; i < tm; i++) {
+			if (!Is_Topple_Upper_Panel(tb, tp[i])) {
+				continue;
+			}
+			upper_count++;
+			if (!has_ref) {
+				ref_m = tp[i].M;
+				has_ref = true;
+			} else {
+				for (int r = 0; r < 3; r++) {
+					for (int c = 0; c < 4; c++) {
+						unity = unity && std::fabs(tp[i].M.m[r][c] - ref_m.m[r][c]) < 1e-4f;
+					}
+				}
+			}
+		}
+		Check(upper_count >= 2 && unity, "topple: upper panels share one rigid transform before impact");
+		Move(tb, Topple_Impact_Time(tb) + 0.35f, tp, tm, 0.0f);
+		float reach = 0.0f;
+		for (int i = 0; i < tm; i++) {
+			if (!Is_Topple_Upper_Panel(tb, tp[i]) || tp[i].Face == F_SPIRE_L || tp[i].Face == F_SPIRE_R) {
+				continue;
+			}
+			for (int k = 0; k < tp[i].N; k++) {
+				float mv[3];
+				Apply(tp[i].M, tp[i].P[k], mv);
+				reach = std::max(reach, std::max(mv[0] - tb.X1, mv[1] - tb.Y1));
+			}
+		}
+		Check(reach <= Margin(tb) + 25.0f, "topple: post-impact scatter stays near the wide margin");
+		Aff3 const imp_m = Topple_Upper_Motion(tb, Topple_Impact_Time(tb));
+		float const top_mid[3] = { 0.5f * (tb.X0 + tb.X1), 0.5f * (tb.Y0 + tb.Y1), tb.MaxTall };
+		float const back_spire[3] = { tb.X0, tb.Y0, tb.MaxTall };
+		float top_mv[3], back_mv[3];
+		Apply(imp_m, top_mid, top_mv);
+		Apply(imp_m, back_spire, back_mv);
+		Check(top_mv[2] < tb.MaxTall * 0.55f && back_mv[2] < tb.MaxTall * 0.55f,
+			"topple: tower top and back spire corner drop downward at impact without catapulting");
+	}
+
+	// COLLAPSE_IMPLODE: roof slabs drop ahead of outer walls and tilt inward.
+	{
+		Box ib = b;
+		ib.Variant = VARIANT_CRUSH;
+		ib.Mode = CollapseMath::COLLAPSE_IMPLODE;
+		Panel ip[MAX_PANELS];
+		int const im = Build(ib, ip);
+		Move(ib, 0.50f, ip, im, 0.0f);
+		float roof_drop = 0.0f;
+		float wall_move = 0.0f;
+		for (int i = 0; i < im; i++) {
+			if (ip[i].Face == F_ROOF) {
+				roof_drop = std::max(roof_drop, -ip[i].M.m[2][3]);
+			} else if ((ip[i].Face == F_WALL_L || ip[i].Face == F_WALL_R) && ip[i].Row >= 1) {
+				wall_move = std::max(wall_move, std::fabs(1.0f - ip[i].M.m[2][2]));
+			}
+		}
+		Check(roof_drop > 1.0f && wall_move < 0.05f, "implode: roof slabs begin dropping ahead of outer walls");
+	}
+
+	// COLLAPSE_BLOWOUT: roof slabs heave briefly upward before dropping and outer walls stay inside Margin.
+	{
+		Box bb = b;
+		bb.Variant = VARIANT_CRUSH;
+		bb.Mode = CollapseMath::COLLAPSE_BLOWOUT;
+		Panel bp[MAX_PANELS];
+		int const bm = Build(bb, bp);
+		Move(bb, 0.14f, bp, bm, 0.0f);
+		float max_heave = 0.0f;
+		for (int i = 0; i < bm; i++) {
+			if (bp[i].Face == F_ROOF) {
+				float mv[3];
+				Apply(bp[i].M, bp[i].P[0], mv);
+				max_heave = std::max(max_heave, mv[2] - bp[i].P[0][2]);
+			}
+		}
+		Move(bb, 1.35f, bp, bm, 0.0f);
+		float max_out = 0.0f;
+		for (int i = 0; i < bm; i++) {
+			if (bp[i].Face == F_WALL_L || bp[i].Face == F_WALL_R) {
+				for (int k = 0; k < bp[i].N; k++) {
+					float mv[3];
+					Apply(bp[i].M, bp[i].P[k], mv);
+					max_out = std::max(max_out, std::max(mv[0] - bb.X1, mv[1] - bb.Y1));
+				}
+			}
+		}
+		Check(max_heave > 10.0f && max_out <= Margin(bb), "blowout: roof heaves upward early and outward walls stay inside margin");
+	}
+
+	// Panel_Light_Scale: ~1.0 at rest, smooth across rotation, bounded in [0.25, 1.32].
+	{
+		Box lb = b;
+		lb.Variant = VARIANT_FALL;
+		Panel lp[MAX_PANELS];
+		int const lm = Build(lb, lp);
+		float const sun[3] = { 0.5f, -0.3f, 0.8f };
+		Move(lb, 0.0f, lp, lm, 0.0f);
+		bool rest_ok = true;
+		for (int i = 0; i < lm; i++) {
+			if (lp[i].Face == F_WALL_R || lp[i].Face == F_ROOF) {
+				float const s = Panel_Light_Scale(lb, lp[i], sun, 0.0f);
+				rest_ok = rest_ok && s >= 0.84f && s <= 1.05f;
+			}
+		}
+		bool bounds_ok = true;
+		bool smooth_ok = true;
+		float prev_s = -1.0f;
+		for (float t = 0.0f; t <= 2.5f; t += 0.05f) {
+			Move(lb, t, lp, lm, 0.0f);
+			for (int i = 0; i < lm; i++) {
+				if (lp[i].Face == F_WALL_R && lp[i].Blk == 0 && lp[i].Row == 1 && lp[i].Col == 0) {
+					float const s = Panel_Light_Scale(lb, lp[i], sun, 0.0f);
+					bounds_ok = bounds_ok && s >= 0.25f && s <= 1.32f;
+					if (prev_s >= 0.0f) {
+						smooth_ok = smooth_ok && std::fabs(s - prev_s) < 0.22f;
+					}
+					prev_s = s;
+				}
+			}
+		}
+		Check(rest_ok && bounds_ok && smooth_ok, "panel relighting stays near 1 at rest, smooth during fall, and bounded");
+	}
+
+	// Build_Core: inset strictly inside outer box and gone once sunk.
+	{
+		Panel cp[MAX_BLOCKS * 3];
+		int const cm = Build_Core(b, 0.5f, 0.0f, cp, MAX_BLOCKS * 3);
+		bool inset_ok = cm > 0;
+		for (int i = 0; i < cm; i++) {
+			for (int k = 0; k < cp[i].N; k++) {
+				inset_ok = inset_ok && cp[i].P[k][0] > b.X0 && cp[i].P[k][0] < b.X1
+					&& cp[i].P[k][1] > b.Y0 && cp[i].P[k][1] < b.Y1;
+			}
+		}
+		int const cm_gone = Build_Core(b, Sink_Start(b) + SINK_S, b.MaxTall * 2.0f, cp, MAX_BLOCKS * 3);
+		Check(inset_ok && cm_gone == 0, "interior core sits strictly inside the shell and vanishes when sunk");
+
+		Box ib;
+		ib.X0 = 0.0f; ib.Y0 = 0.0f; ib.X1 = 2.0f * CELL; ib.Y1 = CELL;
+		ib.Zpx = 0.1f; ib.Seed = 77u; ib.Variant = VARIANT_CRUSH;
+		ib.Mode = CollapseMath::COLLAPSE_IMPLODE;
+		ib.Blocks = 2;
+		ib.Tall[0] = 120.0f; ib.Tall[1] = 280.0f;
+		ib.MaxTall = 280.0f;
+		ib.Left[0] = Left_Edge(ib); ib.Right[0] = 0.5f * (Left_Edge(ib) + Right_Edge(ib));
+		ib.Left[1] = ib.Right[0]; ib.Right[1] = Right_Edge(ib);
+		Panel icp[MAX_BLOCKS * 3];
+		int const icm = Build_Core(ib, 0.65f, 0.0f, icp, MAX_BLOCKS * 3);
+		bool strip_ok = icm > 0;
+		for (int i = 0; i < icm; i++) {
+			Poly const r = Region(ib, icp[i]);
+			strip_ok = strip_ok && r.n >= 3 && Area(r) >= 0.01f;
+			for (int k = 0; k < r.n; k++) {
+				strip_ok = strip_ok && r.v[k].x >= ib.Left[icp[i].Blk] - 0.1f && r.v[k].x <= ib.Right[icp[i].Blk] + 0.1f;
+			}
+			for (int k = 0; k < icp[i].N; k++) {
+				float mv[3];
+				Apply(icp[i].M, icp[i].P[k], mv);
+				strip_ok = strip_ok && mv[2] < 0.55f * ib.Tall[icp[i].Blk];
+			}
+		}
+		Check(strip_ok, "implode core clips strictly to each block strip and drops ahead of roof");
+	}
+
+	// Shadow_Transform: identity at rest, retracts monotonically, returns false once collapsed.
+	{
+		float A[4];
+		V2 B;
+		bool const ok1 = Shadow_Transform(b, 1.0f, 0.0f, 0.0f, 0.0f, A, B);
+		bool const id_ok = ok1 && std::fabs(A[0] - 1.0f) < 1e-3f && std::fabs(A[3] - 1.0f) < 1e-3f
+			&& std::fabs(A[1]) < 1e-3f && std::fabs(A[2]) < 1e-3f && std::fabs(B.x) < 1e-2f && std::fabs(B.y) < 1e-2f;
+		float A2[4], A3[4];
+		V2 B2, B3;
+		bool const ok2 = Shadow_Transform(b, 0.5f, 0.0f, 0.0f, 0.0f, A2, B2);
+		bool const ok3 = Shadow_Transform(b, 0.2f, 0.5f, 0.0f, 0.0f, A3, B3);
+		bool const retract = ok2 && ok3 && (A2[0] < A[0]) && (A3[0] < A2[0]);
+		bool const off = !Shadow_Transform(b, 0.02f, 0.0f, 0.0f, 0.0f, A, B);
+		Check(id_ok && retract && off, "shadow transform is identity at rest, retracts as height falls, and hides at floor");
+	}
+
+	// Impact_Pulse: 0 before impact, peaks right after impact, decays to 0, deterministic per seed.
+	{
+		Box tb;
+		tb.X0 = 0.0f; tb.Y0 = 0.0f; tb.X1 = CELL; tb.Y1 = CELL;
+		tb.Zpx = 0.1f; tb.Seed = 42u; tb.Variant = VARIANT_CRUSH;
+		tb.Mode = CollapseMath::COLLAPSE_TOPPLE;
+		Segment(nullptr, 0, 0, 260.0f, tb);
+		float wx1 = 0.0f, wy1 = 0.0f, wx2 = 0.0f, wy2 = 0.0f;
+		float const t_imp = Topple_Impact_Time(tb);
+		float const p_pre = Impact_Pulse(tb, t_imp - 0.10f, wx1, wy1);
+		float const p_peak = Impact_Pulse(tb, t_imp + 0.06f, wx1, wy1);
+		float const p_peak2 = Impact_Pulse(tb, t_imp + 0.06f, wx2, wy2);
+		float const p_end = Impact_Pulse(tb, t_imp + 0.70f, wx2, wy2);
+		Check(p_pre == 0.0f && p_peak > 0.5f && p_peak == p_peak2 && wx1 == wx2 && wy1 == wy2 && p_end == 0.0f,
+			"impact pulse is zero before impact, peaks deterministically after impact, and decays to zero");
+	}
+
 	std::printf("%s\n", Failures == 0 ? "All collapse surface checks passed." : "Collapse surface checks FAILED.");
 	return Failures == 0 ? 0 : 1;
 }

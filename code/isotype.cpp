@@ -48,6 +48,9 @@
 #include "narrowhigh.h"
 #include "palette.h"
 #include "rawfile.h"
+#include "rmgveinhole.h"
+#include "savestamps.h"
+#include "tileallowlist.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
@@ -187,6 +190,7 @@ IsometricTileType IsometricTileTypeClass::NarrowBridgeSet = ISOTILE_INVALID;
 IsometricTileType IsometricTileTypeClass::CliffSet;
 IsometricTileType IsometricTileTypeClass::HalfCliffSet;
 IsometricTileType IsometricTileTypeClass::HalfCliffRamps;
+bool IsometricTileTypeClass::IsGenerateVeinholesInRMG = true;
 int IsometricTileTypeClass::HalfCliffSetCount = 0;
 int IsometricTileTypeClass::HalfCliffRampsCount = 0;
 unsigned int IsometricTileTypeClass::TheaterDigest = 0;
@@ -283,6 +287,10 @@ IsometricTileTypeClass::IsometricTileTypeClass(IsometricTileType type, int unkno
 	//Filename(),
 	IsAllowBurrowing(true),
 	IsAllowTiberium(false),
+	IsAllowVeins(true),
+	IsWaterTunnel(false),
+	AllowedTiberiumsRaw(),
+	AllowedSmudgesRaw(),
 	UseCount(0)
 {
 	AbstractTypePtrTracker.Add(this);
@@ -922,6 +930,21 @@ static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool fr
 			family.Morphable = ini.Get_Bool(section, "Morphable", false);
 			family.AllowTiberium = ini.Get_Bool(section, "AllowTiberium", false);
 			family.AllowBurrowing = ini.Get_Bool(section, "AllowBurrowing", true);
+			family.AllowVeins = ini.Get_Bool(section, "AllowVeins", true);
+			family.WaterTunnel = ini.Get_Bool(section, "WaterTunnel", false);
+			{
+				char list_buf[512];
+				if (ini.Get_String(section, "AllowedTiberiums", "", list_buf, sizeof(list_buf)) > 0) {
+					family.AllowedTiberiumsRaw = TileAllowlist::Normalize_List(list_buf);
+				} else {
+					family.AllowedTiberiumsRaw.clear();
+				}
+				if (ini.Get_String(section, "AllowedSmudges", "", list_buf, sizeof(list_buf)) > 0) {
+					family.AllowedSmudgesRaw = TileAllowlist::Normalize_List(list_buf);
+				} else {
+					family.AllowedSmudgesRaw.clear();
+				}
+			}
 			family.SetNumber = setid;
 			family.First = heapid;
 			add_set(heapid, family.Count);
@@ -936,6 +959,10 @@ static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool fr
 				tile->IsMorphable = family.Morphable;
 				tile->IsAllowTiberium = family.AllowTiberium;
 				tile->IsAllowBurrowing = family.AllowBurrowing;
+				tile->IsAllowVeins = family.AllowVeins;
+				tile->IsWaterTunnel = family.WaterTunnel;
+				tile->AllowedTiberiumsRaw = family.AllowedTiberiumsRaw;
+				tile->AllowedSmudgesRaw = family.AllowedSmudgesRaw;
 				tile->ImageData = NULL;
 				tile->IsFileLoaded = true;
 				char file_path[512];
@@ -958,6 +985,21 @@ static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool fr
 		family.Morphable = ini.Get_Bool(section, "Morphable", false);
 		family.AllowTiberium = ini.Get_Bool(section, "AllowTiberium", false);
 		family.AllowBurrowing = ini.Get_Bool(section, "AllowBurrowing", true);
+		family.AllowVeins = ini.Get_Bool(section, "AllowVeins", true);
+		family.WaterTunnel = ini.Get_Bool(section, "WaterTunnel", false);
+		{
+			char list_buf[512];
+			if (ini.Get_String(section, "AllowedTiberiums", "", list_buf, sizeof(list_buf)) > 0) {
+				family.AllowedTiberiumsRaw = TileAllowlist::Normalize_List(list_buf);
+			} else {
+				family.AllowedTiberiumsRaw.clear();
+			}
+			if (ini.Get_String(section, "AllowedSmudges", "", list_buf, sizeof(list_buf)) > 0) {
+				family.AllowedSmudgesRaw = TileAllowlist::Normalize_List(list_buf);
+			} else {
+				family.AllowedSmudgesRaw.clear();
+			}
+		}
 		family.SetNumber = setid;
 		family.First = heapid;
 		add_set(heapid, LatGen::CASES);
@@ -972,6 +1014,10 @@ static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool fr
 			tile->IsMorphable = family.Morphable;
 			tile->IsAllowTiberium = family.AllowTiberium;
 			tile->IsAllowBurrowing = family.AllowBurrowing;
+			tile->IsAllowVeins = family.AllowVeins;
+			tile->IsWaterTunnel = family.WaterTunnel;
+			tile->AllowedTiberiumsRaw = family.AllowedTiberiumsRaw;
+			tile->AllowedSmudgesRaw = family.AllowedSmudgesRaw;
 			tile->ImageData = NULL;
 			tile->IsFileLoaded = true;
 			char file_path[512];
@@ -1147,6 +1193,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	IsometricTileType _WaterToSwampLat = (IsometricTileType)ini.Get_Int("General", "WaterToSwampLat", ISOTILE_INVALID);
 	IsometricTileType _BlueMoldTile = (IsometricTileType)ini.Get_Int("General", "BlueMoldTile", ISOTILE_INVALID);
 	IsometricTileType _ClearToBlueMoldLat = (IsometricTileType)ini.Get_Int("General", "ClearToBlueMoldLat", ISOTILE_INVALID);
+	IsGenerateVeinholesInRMG = ini.Get_Bool("General", "IsGenerateVeinholesInRMG", RMGVeinhole::Default_For_Theater((int)theater, (int)THEATER_TEMPERATE));
 
 	RampStart = ISOTILE_INVALID;
 	RampSmooth = ISOTILE_INVALID;
@@ -1338,6 +1385,19 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		bool _AllowToPlace = ini.Get_Bool(section, "AllowToPlace", true);
 		bool _AllowBurrowing = ini.Get_Bool(section, "AllowBurrowing", true);
 		bool _AllowTiberium = ini.Get_Bool(section, "AllowTiberium", false);
+		bool _AllowVeins = ini.Get_Bool(section, "AllowVeins", true);
+		bool _WaterTunnel = ini.Get_Bool(section, "WaterTunnel", false);
+		std::string _AllowedTiberiumsRaw;
+		std::string _AllowedSmudgesRaw;
+		{
+			char list_buf[512];
+			if (ini.Get_String(section, "AllowedTiberiums", "", list_buf, sizeof(list_buf)) > 0) {
+				_AllowedTiberiumsRaw = TileAllowlist::Normalize_List(list_buf);
+			}
+			if (ini.Get_String(section, "AllowedSmudges", "", list_buf, sizeof(list_buf)) > 0) {
+				_AllowedSmudgesRaw = TileAllowlist::Normalize_List(list_buf);
+			}
+		}
 		bool _RequiredForRMG = ini.Get_Bool(section, "RequiredForRMG", false);
 		IsometricTileType _ToSnowTheater = (IsometricTileType)ini.Get_Int(section, "ToSnowTheater", ISOTILE_INVALID);
 		IsometricTileType _ToTemperateTheater = (IsometricTileType)ini.Get_Int(section, "ToTemperateTheater", ISOTILE_INVALID);
@@ -1404,6 +1464,10 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					tile->IsAllowToPlace = _AllowToPlace;
 					tile->IsAllowBurrowing = _AllowBurrowing;
 					tile->IsAllowTiberium = _AllowTiberium;
+					tile->IsAllowVeins = _AllowVeins;
+					tile->IsWaterTunnel = _WaterTunnel;
+					tile->AllowedTiberiumsRaw = _AllowedTiberiumsRaw;
+					tile->AllowedSmudgesRaw = _AllowedSmudgesRaw;
 					tile->IsRequiredForRMG = _RequiredForRMG;
 					tile->ImageData = NULL;
 					tile->ToSnowTheater = _ToSnowTheater;
@@ -1491,6 +1555,10 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					tile->IsAllowToPlace = _AllowToPlace;
 					tile->IsAllowBurrowing = _AllowBurrowing;
 					tile->IsAllowTiberium = _AllowTiberium;
+					tile->IsAllowVeins = _AllowVeins;
+					tile->IsWaterTunnel = _WaterTunnel;
+					tile->AllowedTiberiumsRaw = _AllowedTiberiumsRaw;
+					tile->AllowedSmudgesRaw = _AllowedSmudgesRaw;
 					tile->IsRequiredForRMG = _RequiredForRMG;
 					if (from_ccfile) {
 						tile->IsFileLoaded = true;
@@ -1640,18 +1708,28 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					}
 					char file_path[512];
 					_makepath(file_path, NULL, NULL, tile_name, Theaters[theater].Suffix);
-					CCFileClass file(file_path);
-					if (!file.Is_Available()) {
-						if (letter == 0) {
-							digest = HalfCliff::Fold_Number(digest, HalfCliff::DIGEST_NO_FILE);
-							absent++;
+					std::string const * loose = Find_Loose_Tile_Path(file_path);
+					if (loose != nullptr) {
+						RawFileClass raw(loose->c_str());
+						long const size = raw.Size();
+						bytes.resize(size > 0 ? (std::size_t)size : 0);
+						if (size > 0) {
+							raw.Read(bytes.data(), size);
 						}
-						break;
-					}
-					long const size = file.Size();
-					bytes.resize(size > 0 ? (std::size_t)size : 0);
-					if (size > 0) {
-						file.Read(bytes.data(), size);
+					} else {
+						CCFileClass file(file_path);
+						if (!file.Is_Available()) {
+							if (letter == 0) {
+								digest = HalfCliff::Fold_Number(digest, HalfCliff::DIGEST_NO_FILE);
+								absent++;
+							}
+							break;
+						}
+						long const size = file.Size();
+						bytes.resize(size > 0 ? (std::size_t)size : 0);
+						if (size > 0) {
+							file.Read(bytes.data(), size);
+						}
 					}
 					digest = HalfCliff::Fold_File(digest, bytes.data(), bytes.size());
 					files++;
@@ -3489,6 +3567,24 @@ void IsometricTileTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Height);
 	crc(Unused2);
 	crc(NumTileTypesInSet);
+	if (!IsAllowVeins) {
+		crc(IsAllowVeins);
+	}
+	if (IsWaterTunnel) {
+		crc(IsWaterTunnel);
+	}
+	if (!AllowedTiberiumsRaw.empty()) {
+		crc(static_cast<int>(AllowedTiberiumsRaw.size()));
+		for (char c : AllowedTiberiumsRaw) {
+			crc(c);
+		}
+	}
+	if (!AllowedSmudgesRaw.empty()) {
+		crc(static_cast<int>(AllowedSmudgesRaw.size()));
+		for (char c : AllowedSmudgesRaw) {
+			crc(c);
+		}
+	}
 }
 
 
@@ -3544,6 +3640,17 @@ void IsometricTileTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsAllowBurrowing);
 	stream.Serialize(IsAllowTiberium);
 	stream.Serialize(UseCount);
+	if (stream.Version() >= SaveStamps::Terrain_And_Tiberium_Options) {
+		stream.Serialize(IsAllowVeins);
+		stream.Serialize(IsWaterTunnel);
+		stream.Serialize(AllowedTiberiumsRaw);
+		stream.Serialize(AllowedSmudgesRaw);
+	} else if (stream.Is_Loading()) {
+		IsAllowVeins = true;
+		IsWaterTunnel = false;
+		AllowedTiberiumsRaw.clear();
+		AllowedSmudgesRaw.clear();
+	}
 }
 
 

@@ -25,3 +25,7 @@ Before the first wave the bay opens in the middle of the battlefield and the mat
 ## Opening truce timer
 
 In game modes with an opening ceasefire (such as Siege), the top-edge strip in the hill-tracker slot shows `CEASEFIRE` alongside the remaining `M:SS` countdown and a progress bar (turning amber at `1:00` or below and flashing red/white inside the final 10 seconds), then flashes `WEAPONS FREE` for 8 seconds after the truce ends before hiding.
+
+## Passenger roster
+
+Selecting one or more player-controlled transports, commandeered vehicles, or occupied civilian structures with passengers aboard opens a roster strip directly above the selection readout (`PASSENGERS`, `GARRISON`, or `DRIVER`) listing occupants in boarding order with each passenger's cameo, veterancy chevron, health bar, and capacity count. Left-clicking a passenger card disembarks that individual passenger once the host is on clear ground (and reverts a civilian structure to neutral when its last occupant leaves); holding `Shift` while left-clicking disembarks all ready passengers of the clicked unit type.

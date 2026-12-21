@@ -47,6 +47,7 @@
 #include "conquer.h"
 #include "data.h"
 #include "gamedirs.h"
+#include "saveload.h"
 #include "savethumb.h"
 #include "globals.h"
 #include "houstype.h"
@@ -723,6 +724,7 @@ void LoadOptionsClass::Fill_List(HWND window)
 
 	ListCounts[0] = 0;
 	ListCounts[1] = 0;
+	ListCounts[2] = 0;
 	fdata = NULL;
 	for (WIN32_FIND_DATAA & record : found) {
 		if (fdata == NULL) {
@@ -734,8 +736,8 @@ void LoadOptionsClass::Fill_List(HWND window)
 		*/
 		if (Read_File(fdata, &record) == true) {
 			bool const campaign = fdata->Type == GAME_NORMAL;
-			ListCounts[campaign ? 0 : 1]++;
-			if (Save_List_Shows(ListKind, campaign)) {
+			ListCounts[campaign ? 0 : (fdata->IsWDT ? 2 : 1)]++;
+			if (Save_List_Shows(ListKind, campaign, fdata->IsWDT)) {
 				Files.Add(fdata);
 				fdata = NULL;
 			}
@@ -867,7 +869,7 @@ bool LoadOptionsClass::Files_Present(SaveListKind kind)
 			continue;
 		}
 		FileEntryClass entry;
-		if (Read_File(&entry, &find_data) && Save_List_Shows(kind, entry.Type == GAME_NORMAL)) {
+		if (Read_File(&entry, &find_data) && Save_List_Shows(kind, entry.Type == GAME_NORMAL, entry.IsWDT)) {
 			files_found = true;
 			break;
 		}
@@ -899,7 +901,7 @@ int LoadOptionsClass::Count_Files(SaveListKind kind, FILETIME * newest)
 			continue;
 		}
 		FileEntryClass entry;
-		if (Read_File(&entry, &find_data) && Save_List_Shows(kind, entry.Type == GAME_NORMAL)) {
+		if (Read_File(&entry, &find_data) && Save_List_Shows(kind, entry.Type == GAME_NORMAL, entry.IsWDT)) {
 			count++;
 			if (newest != NULL && CompareFileTime(&find_data.ftLastWriteTime, newest) > 0) {
 				*newest = find_data.ftLastWriteTime;
@@ -935,7 +937,7 @@ bool LoadOptionsClass::Newest_File(SaveListKind kind, std::string & file, std::s
 			continue;
 		}
 		FileEntryClass entry;
-		if (Read_File(&entry, &find_data) && Save_List_Shows(kind, entry.Type == GAME_NORMAL)
+		if (Read_File(&entry, &find_data) && Save_List_Shows(kind, entry.Type == GAME_NORMAL, entry.IsWDT)
 			&& (file.empty() || CompareFileTime(&find_data.ftLastWriteTime, &best) > 0)) {
 			best = find_data.ftLastWriteTime;
 			file = entry.Filename;
@@ -989,9 +991,24 @@ int __cdecl LoadOptionsClass::Compare(const void * p1, const void * p2)
 /// <returns>bool; Was the game loaded?</returns>
 bool LoadOptionsClass::Load_File(const char * file_name)
 {
+	if (!Can_Load_Savefile_In_Current_Context(file_name, false)) {
+		return(false);
+	}
 	ScenarioActive = false;
 	TacticalActive = false;
 	return(Load_Game(file_name));
+}
+
+
+bool LoadOptionsClass::Allow_Run_Identity(SaveVersionInfo const & info) const
+{
+	return(Allow_Save_Run_Identity(info, false));
+}
+
+
+bool MultiplayerLoadOptionsClass::Allow_Run_Identity(SaveVersionInfo const & info) const
+{
+	return(Allow_Save_Run_Identity(info, true));
 }
 
 
@@ -1051,12 +1068,15 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 		return(false);
 	}
 
-	wsprintf(fdata->Descr, "%s", savever.Get_Scenario_Description());
+	if (!Allow_Run_Identity(savever)) {
+		return(false);
+	}
+
+	std::snprintf(fdata->Descr, sizeof(fdata->Descr), "%s", savever.Get_Scenario_Description());
 	if (savever.Get_Internal_Version() != ExpectedGameVersion) {
 		char marked[sizeof(fdata->Descr)];
-		wsprintf(marked, "(old) %s", fdata->Descr);
-		strncpy(fdata->Descr, marked, sizeof(fdata->Descr) - 1);
-		fdata->Descr[sizeof(fdata->Descr) - 1] = '\0';
+		std::snprintf(marked, sizeof(marked), "(old) %s", fdata->Descr);
+		std::snprintf(fdata->Descr, sizeof(fdata->Descr), "%s", marked);
 	}
 
 	fdata->Valid = ok;
@@ -1064,6 +1084,7 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 	fdata->Num = savever.Get_Campaign_Number();
 	fdata->Type = (GameType)savever.Get_Game_Type();
 	fdata->Unrated = Savefile_Is_Unrated(ff->cFileName);
+	fdata->IsWDT = Savefile_Is_WDT(ff->cFileName);
 	strcpy(fdata->Filename, ff->cFileName);
 	strcpy(fdata->PlayerName, savever.Get_Player_House());
 	if (strlen(fdata->Filename) == 0) {

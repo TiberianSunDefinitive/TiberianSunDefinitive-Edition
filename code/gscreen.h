@@ -116,6 +116,8 @@ class GScreenClass
 		*/
 		virtual void Set_Default_Mouse(MouseType mouse, bool wsmall) = 0;
 		virtual bool Override_Mouse_Shape(MouseType mouse, bool wsmall) = 0;
+		virtual void Set_Default_Mouse_ID(int cursor_id, bool wsmall = false) { Set_Default_Mouse(static_cast<MouseType>(cursor_id), wsmall); }
+		virtual bool Override_Mouse_ID(int cursor_id, bool wsmall = false) { return Override_Mouse_Shape(static_cast<MouseType>(cursor_id), wsmall); }
 		virtual void Revert_Mouse_Shape(void) = 0;
 		virtual void Mouse_Small(bool wsmall) = 0;
 

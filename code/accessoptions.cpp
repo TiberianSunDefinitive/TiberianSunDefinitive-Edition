@@ -44,7 +44,7 @@ void AccessOptionsType::Load(INIClass const & ini)
 {
 	std::string text = ini.Get_String(SECTION, "ReduceFlashes", "Full");
 	ReduceFlashes = Same(text, "Reduced") ? ACCESS_FLASHES_REDUCED : ACCESS_FLASHES_FULL;
-	ScreenShake = ini.Get_Bool(SECTION, "ScreenShake", true);
+	ScreenShake = ini.Get_Bool(SECTION, "ScreenShake", false);
 	text = ini.Get_String(SECTION, "MenuStatic", "Full");
 	MenuStaticReduced = Same(text, "Reduced");
 

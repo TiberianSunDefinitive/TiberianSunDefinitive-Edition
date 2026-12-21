@@ -15,6 +15,13 @@
 
 #include "techtype.h"
 
+#include "areaguardescort.h"
+#include "buildtimemult.h"
+#include "crewcount.h"
+#include "factoryfilter.h"
+#include "housefilter.h"
+#include "jumpjetconfig.h"
+
 #include "_map.h"
 #include "_mixfile.h"
 #include "_rules.h"
@@ -26,14 +33,19 @@
 #include "cell.h"
 #include "combat.h"
 #include "conquer.h"
+#include "dbgprint.h"
 #include "deployedvehicle.h"
 #include "findmake.h"
 #include "globals.h"
+#include "houstype.h"
 #include "ilocos.h"
+#include "locomotoraliases.h"
 #include "infatype.h"
 #include "mixfile.h"
 #include "_pk.h"
+#include "airctype.h"
 #include "paveplan.h"
+#include "pipstyle.h"
 #include "psystype.h"
 #include "rules.h"
 #include "savestream.h"
@@ -44,6 +56,7 @@
 #include "unittype.h"
 #include "vanimtype.h"
 #include "savestamps.h"
+#include "walkrate.h"
 #include "weapon.h"
 #include "tertiary.h"
 
@@ -53,6 +66,39 @@
 #include <algorithm>
 #include <climits>
 #include <new.h>
+
+
+static CLSID Parse_Locomotor_CLSID(char const * buffer, CLSID defvalue)
+{
+	if (buffer == NULL || buffer[0] == '\0') {
+		return(defvalue);
+	}
+	wchar_t olestr[128] = {};
+	MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, buffer, -1, olestr, ARRAY_SIZE(olestr));
+	CLSID parsed = CLSID_NULL;
+	if (SUCCEEDED(CLSIDFromString(olestr, &parsed))) {
+		return(parsed);
+	}
+	switch (LocomotorAliases::Resolve_Alias(buffer)) {
+		case LocomotorAliases::LocomotorKind::Drive: return(CLSID_DriveLocomotion);
+		case LocomotorAliases::LocomotorKind::Wheeled: return(CLSID_WheeledLocomotion);
+		case LocomotorAliases::LocomotorKind::Hover: return(CLSID_HoverLocomotion);
+		case LocomotorAliases::LocomotorKind::Tunnel: return(CLSID_TunnelLocomotion);
+		case LocomotorAliases::LocomotorKind::Walk: return(CLSID_WalkLocomotion);
+		case LocomotorAliases::LocomotorKind::Ballistic: return(CLSID_BallisticLocomotion);
+		case LocomotorAliases::LocomotorKind::Flyer: return(CLSID_FlyerLocomotion);
+		case LocomotorAliases::LocomotorKind::Teleport: return(CLSID_TeleportLocomotion);
+		case LocomotorAliases::LocomotorKind::Mech: return(CLSID_MechLocomotion);
+		case LocomotorAliases::LocomotorKind::Jumpjet: return(CLSID_JumpjetLocomotion);
+		case LocomotorAliases::LocomotorKind::Levitate: return(CLSID_LevitateLocomotion);
+		case LocomotorAliases::LocomotorKind::Leap: return(CLSID_LeapLocomotion);
+		case LocomotorAliases::LocomotorKind::Ship: return(CLSID_ShipLocomotion);
+		case LocomotorAliases::LocomotorKind::Rocket: return(CLSID_RocketLocomotion);
+		case LocomotorAliases::LocomotorKind::None:
+		default:
+			return(defvalue);
+	}
+}
 
 
 /***************************************************************************
@@ -176,6 +222,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	FireAngle(8),
 	PipScale(PIPSCALE_NONE),
 	PipWrap(0),
+	SpecialPipIndex(-1),
+	MaxPips(std::nullopt),
+	IdleRate(0),
 	Dock(),
 	DeploysInto(NULL),
 	UndeploysInto(NULL),
@@ -248,12 +297,23 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	IsDecloakToFire(true),
 	IsImmuneToEMP(),
 	IsDontScore(false),
+	IsOpportunityFire(false),
+	IsIronCurtainPriorityTarget(false),
 	Soylent(-1),
 	CloakSound(VOC_NONE),
 	UncloakSound(VOC_NONE),
 	EnterTransportSound(VOC_NONE),
 	LeaveTransportSound(VOC_NONE),
 	IsSpawned(false),
+	IsFilterFromBandBoxSelection(false),
+	Spawns(NULL),
+	SpawnsNumber(0),
+	SpawnRegenRate(SpawnManager::DEFAULT_SPAWN_REGEN_RATE),
+	SpawnReloadRate(SpawnManager::DEFAULT_SPAWN_RELOAD_RATE),
+	MaxRandomSpawnOffset(0),
+	SecondSpawnOffset(0, 0, 0),
+	HasCameoSortOrder(false),
+	CameoSortOrder(0),
 	CanShakeScreen(true),
 	BurrowTravelSpeed(-1),
 	BurrowSpeedModifier(-1.0),
@@ -262,7 +322,23 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	ShakeScreenMinX(DestructionShake::DEFAULT_MIN_X),
 	ShakeScreenMaxX(DestructionShake::DEFAULT_MAX_X),
 	ShakeScreenMinY(DestructionShake::DEFAULT_MIN_Y),
-	ShakeScreenMaxY(DestructionShake::DEFAULT_MAX_Y)
+	ShakeScreenMaxY(DestructionShake::DEFAULT_MAX_Y),
+	EscortRange(AreaGuardEscort::UNSET),
+	AbandonTargetEscortRange(AreaGuardEscort::UNSET),
+	JumpjetTurnRate(JumpjetConfig::UNSET_INT),
+	JumpjetSpeed(JumpjetConfig::UNSET_INT),
+	JumpjetClimb(JumpjetConfig::UNSET_DOUBLE),
+	JumpjetCruiseHeight(JumpjetConfig::UNSET_INT),
+	JumpjetAcceleration(JumpjetConfig::UNSET_DOUBLE),
+	JumpjetWobblesPerSecond(JumpjetConfig::UNSET_DOUBLE),
+	JumpjetWobbleDeviation(JumpjetConfig::UNSET_INT),
+	JumpjetCloakDetectionRadius(JumpjetConfig::UNSET_INT),
+	IsJumpjetNoWobbles(false),
+	CrewCount(CrewCount::DEFAULT_COUNT),
+	BuiltAt(),
+	BuildTimeMultiplier(BuildTimeMult::DEFAULT_MULTIPLIER),
+	RequiredHouses(),
+	ForbiddenHouses()
 {
 	IsSentient = true;
 
@@ -560,7 +636,8 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 
 		IsTypeImmune = ini.Get_Bool(Name(), "TypeImmune", IsTypeImmune);
 		IsDetectDisguise = ini.Get_Bool(Name(), "DetectDisguise", IsDetectDisguise);
-		WalkRate = ini.Get_Int(Name(), "WalkRate", WalkRate);
+		WalkRate = WalkRateLogic::Sanitize_Walk_Rate(ini.Get_Int(Name(), "WalkRate", WalkRate), WalkRate);
+		IdleRate = ini.Get_Int(Name(), "IdleRate", IdleRate);
 		IsMoveToShroud = ini.Get_Bool(Name(), "MoveToShroud", IsMoveToShroud);
 		IsTrain = ini.Get_Bool(Name(), "IsTrain", IsTrain);
 		IsDoubleOwned = ini.Get_Bool(Name(), "DoubleOwned", IsDoubleOwned);
@@ -596,7 +673,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		}
 
 		PitchSpeed = ini.Get_Float(Name(), "PitchSpeed", PitchSpeed);
-		Locomotor = ini.Get_CLSID(IniName, "Locomotor", Locomotor);
+		{
+			char loco_buf[128] = {};
+			if (ini.Get_String(IniName, "Locomotor", "", loco_buf, sizeof(loco_buf))) {
+				Locomotor = Parse_Locomotor_CLSID(loco_buf, Locomotor);
+			}
+		}
 		CloakingSpeed = ini.Get_Int(Name(), "CloakingSpeed", CloakingSpeed);
 		ThreatAvoidanceCoefficient = ini.Get_Float(Name(), "ThreatAvoidanceCoefficient", ThreatAvoidanceCoefficient);
 		SlowdownDistance = ini.Get_Int(Name(), "SlowdownDistance", SlowdownDistance);
@@ -645,6 +727,10 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		IsScanner = ini.Get_Bool(Name(), "Sensors", IsScanner);
 		PipScale = ini.Get_PipScaleType(Name(), "PipScale", PipScale);
 		PipWrap = std::max(0, ini.Get_Int(Name(), "PipWrap", PipWrap));
+		SpecialPipIndex = ini.Get_Int(Name(), "SpecialPipIndex", SpecialPipIndex);
+		if (ini.Is_Present(Name(), "MaxPips")) {
+			MaxPips = PipStyle::Parse_Type_Max_Pips(ini.Get_Int(Name(), "MaxPips", -1));
+		}
 		Prerequisite = ini.Get_BuildingType_List(ini, IniName, "Prerequisite", Prerequisite);
 		SightRange = ini.Get_Int(Name(), "Sight", SightRange);
 		Level = ini.Get_Int(Name(), "TechLevel", Level);
@@ -679,6 +765,50 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		Size = ini.Get_Int(Name(), "Size", Size);
 		SizeLimit = ini.Get_Int(Name(), "SizeLimit", SizeLimit);
 		IsVehicleTransport = ini.Get_Bool(Name(), "IsVehicleTransport", IsVehicleTransport);
+		EscortRange = AreaGuardEscort::Cells_To_Leptons(ini.Get_Int(Name(), "EscortRange", AreaGuardEscort::Leptons_To_Cells(EscortRange)));
+		AbandonTargetEscortRange = AreaGuardEscort::Cells_To_Leptons(ini.Get_Int(Name(), "AbandonTargetEscortRange", AreaGuardEscort::Leptons_To_Cells(AbandonTargetEscortRange)));
+		JumpjetTurnRate = ini.Get_Int(Name(), "JumpjetTurnRate", JumpjetTurnRate);
+		JumpjetSpeed = ini.Get_Int(Name(), "JumpjetSpeed", JumpjetSpeed);
+		JumpjetClimb = ini.Get_Float(Name(), "JumpjetClimb", JumpjetClimb);
+		JumpjetCruiseHeight = ini.Get_Int(Name(), "JumpjetCruiseHeight", JumpjetCruiseHeight);
+		JumpjetAcceleration = ini.Get_Float(Name(), "JumpjetAcceleration", JumpjetAcceleration);
+		JumpjetWobblesPerSecond = ini.Get_Float(Name(), "JumpjetWobblesPerSecond", JumpjetWobblesPerSecond);
+		JumpjetWobbleDeviation = ini.Get_Int(Name(), "JumpjetWobbleDeviation", JumpjetWobbleDeviation);
+		JumpjetCloakDetectionRadius = ini.Get_Int(Name(), "JumpjetCloakDetectionRadius", JumpjetCloakDetectionRadius);
+		IsJumpjetNoWobbles = ini.Get_Bool(Name(), "JumpjetNoWobbles", IsJumpjetNoWobbles);
+		CrewCount = CrewCount::Sanitize(ini.Get_Int(Name(), "CrewCount", CrewCount));
+		BuiltAt = TGet_TypeList<BuildingTypeClass>(ini, Name(), "BuiltAt", BuiltAt);
+		BuildTimeMultiplier = BuildTimeMult::Sanitize(ini.Get_Float(Name(), "BuildTimeMultiplier", BuildTimeMultiplier));
+		if (ini.Is_Present(Name(), "RequiredHouses")) {
+			char house_buf[512];
+			RequiredHouses.Clear();
+			if (ini.Get_String(Name(), "RequiredHouses", "", house_buf, sizeof(house_buf)) > 0) {
+				for (char * tok = strtok(house_buf, ","); tok != NULL; tok = strtok(NULL, ",")) {
+					while (*tok == ' ' || *tok == '\t') tok++;
+					char * end = tok + strlen(tok);
+					while (end > tok && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+					HousesType const h = HouseTypeClass::From_Name(tok);
+					if (h != HOUSE_NONE) {
+						RequiredHouses.Add((int)h);
+					}
+				}
+			}
+		}
+		if (ini.Is_Present(Name(), "ForbiddenHouses")) {
+			char house_buf[512];
+			ForbiddenHouses.Clear();
+			if (ini.Get_String(Name(), "ForbiddenHouses", "", house_buf, sizeof(house_buf)) > 0) {
+				for (char * tok = strtok(house_buf, ","); tok != NULL; tok = strtok(NULL, ",")) {
+					while (*tok == ' ' || *tok == '\t') tok++;
+					char * end = tok + strlen(tok);
+					while (end > tok && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+					HousesType const h = HouseTypeClass::From_Name(tok);
+					if (h != HOUSE_NONE) {
+						ForbiddenHouses.Add((int)h);
+					}
+				}
+			}
+		}
 		FireAngle = ini.Get_Int(Name(), "FireAngle", FireAngle);
 		DeployTime = ini.Get_Float(Name(), "DeployTime", DeployTime);
 		IsDisableable = ini.Get_Bool(Name(), "Disableable", IsDisableable);
@@ -714,7 +844,46 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 			IsImmuneToEMP = ini.Get_Bool(Name(), "ImmuneToEMP", IsImmuneToEMP.value_or(false));
 		}
 		IsDontScore = ini.Get_Bool(Name(), "DontScore", IsDontScore);
+		IsFilterFromBandBoxSelection = ini.Get_Bool(Name(), "FilterFromBandBoxSelection", IsFilterFromBandBoxSelection);
+		IsOpportunityFire = ini.Get_Bool(Name(), "OpportunityFire", IsOpportunityFire);
+		IsIronCurtainPriorityTarget = ini.Get_Bool(Name(), "IronCurtainPriorityTarget", IsIronCurtainPriorityTarget);
 		IsSpawned = ini.Get_Bool(Name(), "Spawned", IsSpawned);
+		if (ini.Is_Present(Name(), "CameoSortOrder")) {
+			HasCameoSortOrder = true;
+			CameoSortOrder = ini.Get_Int(Name(), "CameoSortOrder", CameoSortOrder);
+		}
+		Spawns = TGet_Class(ini, Name(), "Spawns", Spawns);
+		SpawnsNumber = ini.Get_Int(Name(), "SpawnsNumber", SpawnsNumber);
+		SpawnRegenRate = ini.Get_Int(Name(), "SpawnRegenRate", SpawnRegenRate);
+		SpawnReloadRate = ini.Get_Int(Name(), "SpawnReloadRate", SpawnReloadRate);
+		MaxRandomSpawnOffset = ini.Get_Int(Name(), "MaxRandomSpawnOffset", MaxRandomSpawnOffset);
+		{
+			SpawnManager::Config raw_spawn{};
+			raw_spawn.HasSpawnType = (Spawns != NULL);
+			raw_spawn.SpawnCount = SpawnsNumber;
+			raw_spawn.RegenRate = SpawnRegenRate;
+			raw_spawn.ReloadRate = SpawnReloadRate;
+			raw_spawn.MaxRandomOffset = MaxRandomSpawnOffset;
+			SpawnManager::ValidatedConfig const validated = SpawnManager::Validate_Config(raw_spawn);
+			if (validated.WarnMissingType) {
+				DebugString("Spawner warning [%s]: SpawnsNumber=%d without valid Spawns= aircraft type.\n", Name(), SpawnsNumber);
+			}
+			if (validated.WarnNonPositiveCount) {
+				DebugString("Spawner warning [%s]: SpawnsNumber=%d must be positive.\n", Name(), SpawnsNumber);
+			}
+			if (validated.WarnCountClamped) {
+				DebugString("Spawner warning [%s]: SpawnsNumber=%d clamped to %d.\n", Name(), SpawnsNumber, SpawnManager::MAX_SPAWN_COUNT);
+			}
+			if (validated.WarnBadRegen) {
+				DebugString("Spawner warning [%s]: SpawnRegenRate=%d replaced with default %d.\n", Name(), SpawnRegenRate, SpawnManager::DEFAULT_SPAWN_REGEN_RATE);
+			}
+			if (validated.WarnBadReload) {
+				DebugString("Spawner warning [%s]: SpawnReloadRate=%d replaced with default %d.\n", Name(), SpawnReloadRate, SpawnManager::DEFAULT_SPAWN_RELOAD_RATE);
+			}
+			if (validated.WarnNegativeOffset) {
+				DebugString("Spawner warning [%s]: MaxRandomSpawnOffset=%d clamped to 0.\n", Name(), MaxRandomSpawnOffset);
+			}
+		}
 		Soylent = ini.Get_Int(Name(), "Soylent", Soylent);
 		CloakSound = ini.Get_VocType(Name(), "CloakSound", CloakSound);
 		UncloakSound = ini.Get_VocType(Name(), "UncloakSound", UncloakSound);
@@ -781,8 +950,13 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		Weapons[3].FireFLH = ArtINI.Get_Point(Graphic_Name(), "TertiaryFireFLH", Weapons[3].FireFLH);
 		Weapons[3].BarrelLength = ArtINI.Get_Int(Graphic_Name(), "TBarrelLength", Weapons[3].BarrelLength);
 		Weapons[3].BarrelThickness = ArtINI.Get_Int(Graphic_Name(), "TBarrelThickness", Weapons[3].BarrelThickness);
+		SecondSpawnOffset = ArtINI.Get_Point(Graphic_Name(), "SecondSpawnOffset", SecondSpawnOffset);
 
 		TurretNotExportedOnGround = ArtINI.Get_Bool(Graphic_Name(), "TurretNotExportedOnGround", TurretNotExportedOnGround);
+		IdleRate = ArtINI.Get_Int(Graphic_Name(), "IdleRate", IdleRate);
+		if (ArtINI.Is_Present(Graphic_Name(), "WalkRate")) {
+			WalkRate = WalkRateLogic::Apply_Art_Override(WalkRate, true, ArtINI.Get_Int(Graphic_Name(), "WalkRate", WalkRate));
+		}
 
 		/*
 		**	Check to see what zone this object should recognize.
@@ -881,26 +1055,45 @@ bool TechnoTypeClass::Legal_Placement(Cell const & pos, HouseClass * house) cons
 /// <returns>Returns with the maximum pip count, or zero if this object type shows none.</returns>
 int TechnoTypeClass::Max_Pips(void) const
 {
-	switch (PipScale) {
-		case PIPSCALE_POWER:
-			return(10);
-
-		case PIPSCALE_AMMO:
-			if (PipWrap > 0) {
-				return(std::max(0, MaxAmmo));
-			}
-			return(std::min(MaxAmmo, 5));
-
-		case PIPSCALE_TIBERIUM:
-			return(5);
-
-		case PIPSCALE_PASSENGERS:
-			return(std::min(MaxPassengers, 5));
-
-		case PIPSCALE_CHARGE:
-			return(8);
+	if (Spawns != NULL && SpawnsNumber > 0 && MaxPips < 0 && PipScale == PIPSCALE_NONE && MaxPassengers == 0) {
+		return(std::min(SpawnsNumber, SpawnManager::MAX_SPAWN_COUNT));
 	}
-	return(0);
+	PipStyle::GlobalMaxPips const & global = (Rule != nullptr) ? Rule->MaxPips : PipStyle::DEFAULT_GLOBAL_MAX_PIPS;
+	return(PipStyle::Resolve_Techno_Max_Pips(PipScale, MaxPips, global, MaxAmmo, MaxPassengers, PipWrap));
+}
+
+
+void TechnoTypeClass::Read_Local_Pips(CCINIClass const & ini)
+{
+	if (ini.Is_Present(Name())) {
+		SpecialPipIndex = ini.Get_Int(Name(), "SpecialPipIndex", SpecialPipIndex);
+		if (ini.Is_Present(Name(), "MaxPips")) {
+			MaxPips = PipStyle::Parse_Type_Max_Pips(ini.Get_Int(Name(), "MaxPips", -1));
+		}
+	}
+}
+
+
+void TechnoTypeClass::Read_Local_Idle_Rules(CCINIClass const & ini)
+{
+	if (ini.Is_Present(Name())) {
+		IdleRate = ini.Get_Int(Name(), "IdleRate", IdleRate);
+	}
+}
+
+
+void TechnoTypeClass::Read_Local_Idle_Art(CCINIClass const & art_ini)
+{
+	if (art_ini.Is_Present(Graphic_Name())) {
+		IdleRate = art_ini.Get_Int(Graphic_Name(), "IdleRate", IdleRate);
+	}
+}
+
+
+void TechnoTypeClass::Read_Local_Band_Filter(CCINIClass const & ini)
+{
+	if (ini.Is_Present(Name())) {
+	}
 }
 
 
@@ -1072,26 +1265,33 @@ bool TechnoTypeClass::In_Range(Coord const & coord, AbstractClass * target, Weap
 /// Artwork is never written to a save game, so the shape and the sidebar cameo are
 /// re-fetched from the mix files once the members have been read.
 /// </summary>
+void TechnoTypeClass::Reload_Cameo(void)
+{
+	char buffer[256];
+	char fname[_MAX_PATH];
+
+	ArtINI.Get_String((const char *)GraphicName, "Cameo", "XXICON", buffer, sizeof(buffer));
+	if (stricmp(buffer, "XXICON") == 0) {
+		ArtINI.Get_String((const char *)IniName, "Cameo", "XXICON", buffer, sizeof(buffer));
+	}
+	if (stricmp(buffer, "XXICON") == 0 && !CameoFilename.empty()) {
+		_makepath(fname, NULL, NULL, (const char *)CameoFilename, ".SHP");
+	} else {
+		_makepath(fname, NULL, NULL, buffer, ".SHP");
+	}
+	CameoData = Retrieve_Cameo(fname);
+}
+
+
 void TechnoTypeClass::Post_Load(void)
 {
 	BASECLASS::Post_Load();
 
-		char buffer[256];
-		char fname[_MAX_PATH];
+	char fname[_MAX_PATH];
 
-		_makepath(fname, NULL, NULL, (const char *)GraphicName, ".SHP");
-		ImageData = (What_Am_I() == RTTI_BUILDINGTYPE) ? MFCD::Retrieve(fname) : MFCD::Retrieve_Or_Loose(fname);
-
-		ArtINI.Get_String((const char *)GraphicName, "Cameo", "XXICON", buffer, sizeof(buffer));
-		if (stricmp(buffer, "XXICON") == 0) {
-			ArtINI.Get_String((const char *)IniName, "Cameo", "XXICON", buffer, sizeof(buffer));
-		}
-		if (stricmp(buffer, "XXICON") == 0 && !CameoFilename.empty()) {
-			_makepath(fname, NULL, NULL, (const char *)CameoFilename, ".SHP");
-		} else {
-			_makepath(fname, NULL, NULL, buffer, ".SHP");
-		}
-		CameoData = Retrieve_Cameo(fname);
+	_makepath(fname, NULL, NULL, (const char *)GraphicName, ".SHP");
+	ImageData = (What_Am_I() == RTTI_BUILDINGTYPE) ? MFCD::Retrieve(fname) : MFCD::Retrieve_Or_Loose(fname);
+	Reload_Cameo();
 }
 
 
@@ -1278,6 +1478,43 @@ void TechnoTypeClass::Serialize(SaveStreamClass & stream)
 		ShakeScreenMinY = DestructionShake::DEFAULT_MIN_Y;
 		ShakeScreenMaxY = DestructionShake::DEFAULT_MAX_Y;
 	}
+	if (stream.Version() >= SaveStamps::Combat_And_Trigger_Refinements) {
+		stream.Serialize(IsOpportunityFire);
+	} else if (stream.Is_Loading()) {
+		IsOpportunityFire = false;
+	}
+	if (stream.Version() >= SaveStamps::IronCurtain_Side_Ambient_And_RunId) {
+		stream.Serialize(IsIronCurtainPriorityTarget);
+	} else if (stream.Is_Loading()) {
+		IsIronCurtainPriorityTarget = false;
+	}
+	if (stream.Version() >= SaveStamps::Aircraft_Spawner_Lifecycle) {
+		stream.Serialize(Spawns);
+		stream.Serialize(SpawnsNumber);
+		stream.Serialize(SpawnRegenRate);
+		stream.Serialize(SpawnReloadRate);
+		stream.Serialize(MaxRandomSpawnOffset);
+	} else if (stream.Is_Loading()) {
+		Spawns = NULL;
+		SpawnsNumber = 0;
+		SpawnRegenRate = SpawnManager::DEFAULT_SPAWN_REGEN_RATE;
+		SpawnReloadRate = SpawnManager::DEFAULT_SPAWN_RELOAD_RATE;
+		MaxRandomSpawnOffset = 0;
+	}
+	if (stream.Version() >= SaveStamps::Rocket_Spawner_And_Reveal) {
+		stream.Serialize(SecondSpawnOffset.X);
+		stream.Serialize(SecondSpawnOffset.Y);
+		stream.Serialize(SecondSpawnOffset.Z);
+	} else if (stream.Is_Loading()) {
+		SecondSpawnOffset = Point3D(0, 0, 0);
+	}
+	if (stream.Version() >= SaveStamps::AllyBuild_Sort_And_Silo_Phases) {
+		stream.Serialize(HasCameoSortOrder);
+		stream.Serialize(CameoSortOrder);
+	} else if (stream.Is_Loading()) {
+		HasCameoSortOrder = false;
+		CameoSortOrder = 0;
+	}
 	if (stream.Version() >= SaveStamps::Issue_Keys) {
 		stream.Serialize(VoiceCapture);
 		stream.Serialize(VoiceEnter);
@@ -1298,6 +1535,76 @@ void TechnoTypeClass::Serialize(SaveStreamClass & stream)
 		Size = 1;
 		SizeLimit = 1;
 		IsVehicleTransport = false;
+	}
+	if (stream.Version() >= SaveStamps::Band_Box_Filter) {
+		stream.Serialize(IsFilterFromBandBoxSelection);
+	} else if (stream.Is_Loading()) {
+		IsFilterFromBandBoxSelection = false;
+	}
+	if (stream.Version() >= SaveStamps::Unit_And_Economy_Options) {
+		stream.Serialize(EscortRange);
+		stream.Serialize(AbandonTargetEscortRange);
+		stream.Serialize(JumpjetTurnRate);
+		stream.Serialize(JumpjetSpeed);
+		stream.Serialize(JumpjetClimb);
+		stream.Serialize(JumpjetCruiseHeight);
+		stream.Serialize(JumpjetAcceleration);
+		stream.Serialize(JumpjetWobblesPerSecond);
+		stream.Serialize(JumpjetWobbleDeviation);
+		stream.Serialize(JumpjetCloakDetectionRadius);
+		stream.Serialize(IsJumpjetNoWobbles);
+		stream.Serialize(CrewCount);
+		if (stream.Is_Loading()) {
+			CrewCount = CrewCount::Sanitize(CrewCount);
+		}
+	} else if (stream.Is_Loading()) {
+		EscortRange = AreaGuardEscort::UNSET;
+		AbandonTargetEscortRange = AreaGuardEscort::UNSET;
+		JumpjetTurnRate = JumpjetConfig::UNSET_INT;
+		JumpjetSpeed = JumpjetConfig::UNSET_INT;
+		JumpjetClimb = JumpjetConfig::UNSET_DOUBLE;
+		JumpjetCruiseHeight = JumpjetConfig::UNSET_INT;
+		JumpjetAcceleration = JumpjetConfig::UNSET_DOUBLE;
+		JumpjetWobblesPerSecond = JumpjetConfig::UNSET_DOUBLE;
+		JumpjetWobbleDeviation = JumpjetConfig::UNSET_INT;
+		JumpjetCloakDetectionRadius = JumpjetConfig::UNSET_INT;
+		IsJumpjetNoWobbles = false;
+		CrewCount = CrewCount::DEFAULT_COUNT;
+	}
+	if (stream.Version() >= SaveStamps::Production_And_Trigger_Options) {
+		stream.Serialize(BuiltAt);
+		stream.Serialize(BuildTimeMultiplier);
+		stream.Serialize(RequiredHouses);
+		stream.Serialize(ForbiddenHouses);
+		if (stream.Is_Loading()) {
+			BuildTimeMultiplier = BuildTimeMult::Sanitize(BuildTimeMultiplier);
+		}
+	} else if (stream.Is_Loading()) {
+		BuiltAt.Clear();
+		BuildTimeMultiplier = BuildTimeMult::DEFAULT_MULTIPLIER;
+		RequiredHouses.Clear();
+		ForbiddenHouses.Clear();
+	}
+	if (stream.Version() >= SaveStamps::Audit_State_And_CRC) {
+		stream.Serialize(IsOccupier);
+		stream.Serialize(OccupyWeapon);
+		stream.Serialize(EliteOccupyWeapon);
+		stream.Serialize(IsAssaulter);
+		stream.Serialize(IFVMode);
+		stream.Serialize(IsGunner);
+		stream.Serialize(TurretCount);
+		stream.Serialize(IsOpenTopped);
+		stream.Serialize(OpenToppedRangeBonus);
+	} else if (stream.Is_Loading()) {
+		IsOccupier = false;
+		OccupyWeapon = nullptr;
+		EliteOccupyWeapon = nullptr;
+		IsAssaulter = false;
+		IFVMode = 0;
+		IsGunner = false;
+		TurretCount = 1;
+		IsOpenTopped = false;
+		OpenToppedRangeBonus = 0;
 	}
 }
 
@@ -1419,6 +1726,24 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	if (IsSpawned) {
 		crc(IsSpawned);
 	}
+	if (IsFilterFromBandBoxSelection) {
+		crc(IsFilterFromBandBoxSelection);
+	}
+	if (Spawns != NULL || SpawnsNumber != 0) {
+		crc(Spawns != NULL ? Spawns->Fetch_ID() : -1);
+		crc(SpawnsNumber);
+		crc(SpawnRegenRate);
+		crc(SpawnReloadRate);
+		crc(MaxRandomSpawnOffset);
+	}
+	if (SecondSpawnOffset.X != 0 || SecondSpawnOffset.Y != 0 || SecondSpawnOffset.Z != 0) {
+		crc(SecondSpawnOffset.X);
+		crc(SecondSpawnOffset.Y);
+		crc(SecondSpawnOffset.Z);
+	}
+	if (IsOpportunityFire) {
+		crc(IsOpportunityFire);
+	}
 	if (Has_Destruction_Shake_Keys()) {
 		crc(CanShakeScreen);
 		crc(ShakeScreenMinX);
@@ -1426,6 +1751,114 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 		crc(ShakeScreenMinY);
 		crc(ShakeScreenMaxY);
 	}
+	if (EscortRange != AreaGuardEscort::UNSET) {
+		crc(EscortRange);
+	}
+	if (AbandonTargetEscortRange != AreaGuardEscort::UNSET) {
+		crc(AbandonTargetEscortRange);
+	}
+	if (JumpjetTurnRate != JumpjetConfig::UNSET_INT) {
+		crc(JumpjetTurnRate);
+	}
+	if (JumpjetSpeed != JumpjetConfig::UNSET_INT) {
+		crc(JumpjetSpeed);
+	}
+	if (JumpjetClimb != JumpjetConfig::UNSET_DOUBLE) {
+		crc(JumpjetClimb);
+	}
+	if (JumpjetCruiseHeight != JumpjetConfig::UNSET_INT) {
+		crc(JumpjetCruiseHeight);
+	}
+	if (JumpjetAcceleration != JumpjetConfig::UNSET_DOUBLE) {
+		crc(JumpjetAcceleration);
+	}
+	if (JumpjetWobblesPerSecond != JumpjetConfig::UNSET_DOUBLE) {
+		crc(JumpjetWobblesPerSecond);
+	}
+	if (JumpjetWobbleDeviation != JumpjetConfig::UNSET_INT) {
+		crc(JumpjetWobbleDeviation);
+	}
+	if (JumpjetCloakDetectionRadius != JumpjetConfig::UNSET_INT) {
+		crc(JumpjetCloakDetectionRadius);
+	}
+	if (IsJumpjetNoWobbles) {
+		crc(IsJumpjetNoWobbles);
+	}
+	if (CrewCount != CrewCount::DEFAULT_COUNT) {
+		crc(CrewCount);
+	}
+	if (BuiltAt.Count() > 0) {
+		crc(BuiltAt.Count());
+		for (int i = 0; i < BuiltAt.Count(); i++) {
+			crc(BuiltAt[i] != NULL ? BuiltAt[i]->Fetch_Heap_ID() : -1);
+		}
+	}
+	if (BuildTimeMultiplier != BuildTimeMult::DEFAULT_MULTIPLIER) {
+		crc(BuildTimeMultiplier);
+	}
+	if (RequiredHouses.Count() > 0) {
+		crc(RequiredHouses.Count());
+		for (int i = 0; i < RequiredHouses.Count(); i++) {
+			crc(RequiredHouses[i]);
+		}
+	}
+	if (ForbiddenHouses.Count() > 0) {
+		crc(ForbiddenHouses.Count());
+		for (int i = 0; i < ForbiddenHouses.Count(); i++) {
+			crc(ForbiddenHouses[i]);
+		}
+	}
+	crc(IsOccupier);
+	crc(OccupyWeapon != nullptr ? OccupyWeapon->Fetch_ID() : -1);
+	crc(EliteOccupyWeapon != nullptr ? EliteOccupyWeapon->Fetch_ID() : -1);
+	crc(IsAssaulter);
+	crc(IFVMode);
+	crc(IsGunner);
+	crc(TurretCount);
+	crc(IsOpenTopped);
+	crc(OpenToppedRangeBonus);
+}
+
+void TechnoTypeClass::Detach(AbstractClass const * target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (Spawns == target) {
+		Spawns = NULL;
+	}
+	if (OccupyWeapon == target) {
+		OccupyWeapon = nullptr;
+	}
+	if (EliteOccupyWeapon == target) {
+		EliteOccupyWeapon = nullptr;
+	}
+	if (all) {
+		for (int i = BuiltAt.Count() - 1; i >= 0; i--) {
+			if (BuiltAt[i] == target) {
+				BuiltAt.Delete_Index(i);
+			}
+		}
+	}
+}
+
+bool TechnoTypeClass::Is_Allowed_At_Factory(BuildingTypeClass const * factory) const
+{
+	if (factory == NULL) {
+		return(false);
+	}
+	return(FactoryFilter::Allows_Factory(
+		factory->IsExclusiveFactory,
+		BuiltAt.Count() > 0,
+		BuiltAt.Is_In_List(factory)));
+}
+
+bool TechnoTypeClass::Is_Allowed_For_House(HousesType act_like) const
+{
+	return(HouseFilter::Is_House_Allowed(
+		(int)act_like,
+		RequiredHouses.Count() > 0 ? &RequiredHouses[0] : NULL,
+		RequiredHouses.Count(),
+		ForbiddenHouses.Count() > 0 ? &ForbiddenHouses[0] : NULL,
+		ForbiddenHouses.Count()));
 }
 
 

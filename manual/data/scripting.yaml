@@ -1887,20 +1887,23 @@ trigger_actions:
 - id: TACTION_ENABLE_TEMPLATED_TEXT
   kind: trigger-action
   index: 133
-  editor_name: Enable templated text (unsupported)
-  editor_description: Numbered as in Vinifera. This action does nothing.
-  need: NEED_NONE
-  parameters: []
+  editor_name: Enable templated text...
+  editor_description: Displays a persistent line of tutorial text with variable placeholders ({{g_name}},
+    {{l_name}}).
+  need: NEED_NUMBER
+  parameters:
+  - name: Number
+    type: integer
   ini_example:
     section: '[Actions]'
-    line: <TriggerID>=1,133,0,0,0,0,0,0,
+    line: <TriggerID>=1,133,0,<Number>,0,0,0,0,
   attaches_to: null
   status: generated
 - id: TACTION_DISABLE_TEMPLATED_TEXT
   kind: trigger-action
   index: 134
-  editor_name: Disable templated text (unsupported)
-  editor_description: Numbered as in Vinifera. This action does nothing.
+  editor_name: Disable templated text
+  editor_description: Clears the persistent templated text line.
   need: NEED_NONE
   parameters: []
   ini_example:
@@ -1930,42 +1933,48 @@ trigger_actions:
   index: 136
   editor_name: Apply Iron Curtain (unsupported)
   editor_description: Numbered as in Vinifera. This action does nothing.
-  need: NEED_NONE
-  parameters: []
+  need: NEED_BOOL
+  parameters:
+  - name: Boolean
+    type: boolean
   ini_example:
     section: '[Actions]'
-    line: <TriggerID>=1,136,0,0,0,0,0,0,
+    line: <TriggerID>=1,136,0,<Boolean>,0,0,0,0,
   attaches_to: null
   status: generated
 - id: TACTION_STOP_SOUNDS_AT
   kind: trigger-action
   index: 137
-  editor_name: Stop sounds at (unsupported)
-  editor_description: Numbered as in Vinifera. This action does nothing.
-  need: NEED_NONE
-  parameters: []
+  editor_name: Stop sounds at...
+  editor_description: Stops tracked trigger sounds attached to objects or started at the specified waypoint.
+  need: NEED_WAYPOINT
+  parameters:
+  - name: Waypoint
+    type: waypoint
   ini_example:
     section: '[Actions]'
-    line: <TriggerID>=1,137,0,0,0,0,0,0,
+    line: <TriggerID>=1,137,0,0,0,0,0,0,<Waypoint>
   attaches_to: null
   status: generated
 - id: TACTION_ATTACH_SOUND
   kind: trigger-action
   index: 138
-  editor_name: Attach sound (unsupported)
-  editor_description: Numbered as in Vinifera. This action does nothing.
-  need: NEED_NONE
-  parameters: []
+  editor_name: Attach sound...
+  editor_description: Attaches a sound effect to every active placed object bound to this trigger.
+  need: NEED_SOUND
+  parameters:
+  - name: Sound
+    type: sound
   ini_example:
     section: '[Actions]'
-    line: <TriggerID>=1,138,0,0,0,0,0,0,
+    line: <TriggerID>=1,138,0,<Sound>,0,0,0,0,
   attaches_to: null
   status: generated
 - id: TACTION_DETACH_SOUND
   kind: trigger-action
   index: 139
-  editor_name: Detach sound (unsupported)
-  editor_description: Numbered as in Vinifera. This action does nothing.
+  editor_name: Detach sound
+  editor_description: Stops and detaches trigger sounds from objects bound to this trigger.
   need: NEED_NONE
   parameters: []
   ini_example:

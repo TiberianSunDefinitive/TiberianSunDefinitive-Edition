@@ -1,5 +1,6 @@
 #include "mp4movie.h"
 
+#include "audioengine.h"
 #include "dsaudio.h"
 #include "dsurface.h"
 #include "gamedirs.h"
@@ -19,11 +20,28 @@ bool Get_Option(int) { return(false); }
 int DSurface::Get_Primary_Color_Mode(void) { return(_TestColorMode); }
 
 DSAudio Audio;
-DSAudio::DSAudio(void) : SoundObject(NULL), PrimaryBufferPtr(NULL), SoundTimerHandle(0), TimerResolution(0), AudioDone(true), PrimaryBuffFormat(NULL), PrimaryBufferDesc(NULL) {}
+DSAudio::DSAudio(void) : AudioInitialized(false), SoundTimerHandle(0), TimerResolution(0), AudioDone(true) {}
 DSAudio::~DSAudio(void) {}
 bool DSAudio::Lock_Mutex(void) { return(true); }
 void DSAudio::Unlock_Mutex(void) {}
+bool Audio_Available(void) { return(false); }
 int Convert_HMI_To_Direct_Sound_Volume(int) { return(0); }
+
+namespace AudioEngine {
+	bool Is_Available(void) { return false; }
+	PcmStream * Create_Stream(Bus, PcmFormat, int, int, int) { return nullptr; }
+	void Destroy_Stream(PcmStream *) {}
+	int Stream_Write(PcmStream *, void const *, int) { return 0; }
+	int Stream_Available_Write_Bytes(PcmStream const *) { return 0; }
+	int Stream_Buffered_Bytes(PcmStream const *) { return 0; }
+	uint64_t Stream_Played_Bytes(PcmStream const *) { return 0; }
+	void Stream_Mark_Eof(PcmStream *) {}
+	bool Stream_Is_Finished(PcmStream const *) { return true; }
+	void Stream_Set_Volume(PcmStream *, float) {}
+	bool Stream_Start(PcmStream *) { return false; }
+	void Stream_Stop(PcmStream *) {}
+	void Stream_Reset(PcmStream *) {}
+}
 
 namespace {
 

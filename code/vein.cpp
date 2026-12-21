@@ -51,16 +51,114 @@
 #include "tiberium.h"
 #include "tracker.h"
 #include "vector.h"
+#include "veinslope.h"
 
 #include "ramp.hh"
 
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 DynamicVectorClass<VeinholeMonsterClass *> VeinholeMonsterClass::VeinholeMonsters;
 
 void const * VeinholeMonsterClass::MonsterShape = NULL;
 static bool * GlobalGrowthState = NULL;
+
+
+static int Pit_Rim_Height(Cell const & center)
+{
+	int const base_height = Map[center].Height;
+	for (int dir = 0; dir < 4; ++dir) {
+		Cell const adj(center.X + VeinSlope::CARDINAL_DX[dir], center.Y + VeinSlope::CARDINAL_DY[dir]);
+		if (Map.Is_Valid(adj) && Map[adj].Ramp != RAMP_NONE) {
+			return base_height + 1;
+		}
+	}
+	return base_height;
+}
+
+
+static void Compute_Monster_Slope_Depths(VeinholeMonsterClass const & monster, int rim_height, int max_reach, std::vector<int> & depths)
+{
+	int const cell_count = Map_Cell_Count();
+	auto in_patch = [&](int x, int y) {
+		Cell const c(x, y);
+		if (!Map.Is_Valid(c)) {
+			return false;
+		}
+		int const idx = Map_Cell_Index(c);
+		return idx >= 0 && idx < cell_count && monster.GrowthState != NULL && monster.GrowthState[idx] && Map[c].Overlay == OVERLAY_VEINS;
+	};
+	auto index_of = [](int x, int y) { return Map_Cell_Index(Cell(x, y)); };
+	auto ramp_at = [](int x, int y) { return int(Map[Cell(x, y)].Ramp); };
+	auto height_at = [](int x, int y) { return int(Map[Cell(x, y)].Height); };
+	VeinSlope::Compute_Slope_Depths(monster.CellID.X, monster.CellID.Y, rim_height, max_reach, cell_count, in_patch, index_of, ramp_at, height_at, depths);
+}
+
+
+static int Resolve_Monster_Cell_Depth(VeinholeMonsterClass const & monster, Cell const & cell, int rim_height, std::vector<int> const & depths)
+{
+	int const cell_count = Map_Cell_Count();
+	auto is_valid = [](int x, int y) { return Map.Is_Valid(Cell(x, y)); };
+	auto index_of = [](int x, int y) { return Map_Cell_Index(Cell(x, y)); };
+	auto ramp_at = [](int x, int y) { return int(Map[Cell(x, y)].Ramp); };
+	auto height_at = [](int x, int y) { return int(Map[Cell(x, y)].Height); };
+	return VeinSlope::Resolve_Cell_Slope_Depth(cell.X, cell.Y, monster.CellID.X, monster.CellID.Y, rim_height, cell_count, depths, is_valid, index_of, ramp_at, height_at);
+}
+
+
+static bool Has_Unclaimed_Growable_Neighbor(Cell const & cell, int cell_depth, int max_reach)
+{
+	int const cell_count = Map_Cell_Count();
+	CellClass & src = Map[cell];
+	for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing = (FacingType)(facing + FACING_90)) {
+		Cell const adjacent = src.Adjacent_Cell(facing).CellID;
+		if (!Map.In_Local_Radar(adjacent)) {
+			continue;
+		}
+		CellClass & adj_cell = Map[adjacent];
+		if (abs(adj_cell.Height - src.Height) >= 2) {
+			continue;
+		}
+		int const cindex = Map_Cell_Index(adjacent);
+		if (cindex < 0 || cindex >= cell_count) {
+			continue;
+		}
+		if (adj_cell.Can_Place_Veins() && !GlobalGrowthState[cindex] && VeinSlope::Can_Spread_To(cell_depth, src.Height, adj_cell.Ramp, adj_cell.Height, max_reach)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+static void Propagate_Monster_Slope_Depth(VeinholeMonsterClass & monster, Cell const & start, int start_depth, int max_reach, std::vector<int> & depths)
+{
+	int const cell_count = Map_Cell_Count();
+	auto in_patch = [&](int x, int y) {
+		Cell const c(x, y);
+		if (!Map.Is_Valid(c)) {
+			return false;
+		}
+		int const idx = Map_Cell_Index(c);
+		return idx >= 0 && idx < cell_count && monster.GrowthState != NULL && monster.GrowthState[idx] && Map[c].Overlay == OVERLAY_VEINS;
+	};
+	auto index_of = [](int x, int y) { return Map_Cell_Index(Cell(x, y)); };
+	auto ramp_at = [](int x, int y) { return int(Map[Cell(x, y)].Ramp); };
+	auto height_at = [](int x, int y) { return int(Map[Cell(x, y)].Height); };
+	auto on_improved = [&](int nx, int ny, int nd) {
+		Cell c(nx, ny);
+		CellClass const & cc = Map[c];
+		if (cc.Overlay == OVERLAY_VEINS && cc.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN && monster.GrowthCount < Rule->MaxVeinholeGrowth) {
+			if (Has_Unclaimed_Growable_Neighbor(c, nd, max_reach) && !monster.GrowthQueue->Contains(CellNode(c))) {
+				monster.GrowthNodes[monster.GrowthCount].Element = c;
+				monster.GrowthNodes[monster.GrowthCount].Score = float(Frame / 50 + abs(Scen->RandomNumber() % 50) + 1);
+				monster.GrowthQueue->Insert(monster.GrowthNodes[monster.GrowthCount++]);
+			}
+		}
+	};
+	VeinSlope::Propagate_Improved_Depths(start.X, start.Y, start_depth, max_reach, cell_count, depths, in_patch, index_of, ramp_at, height_at, on_improved);
+}
 
 
 /// <summary>
@@ -148,6 +246,7 @@ VeinholeMonsterClass::VeinholeMonsterClass(Cell const & cell) :
 					CliffFX::Soil_End(*cellptr);
 				}
 			}
+			Map.Cliff_Leap_Reset();
 		}
 
 		Control.Set_Rate(4);
@@ -607,48 +706,83 @@ void VeinholeMonsterClass::Grow(void)
 		int index = 0;
 		int count = (abs(Scen->RandomNumber) % _mod) + 1;
 
+		int const slope_limit = Rule->VeinholeSlopeReach;
+		int rim_height = 0;
+		std::vector<int> slope_depths;
+		if (slope_limit >= 0) {
+			rim_height = Pit_Rim_Height(CellID);
+			Compute_Monster_Slope_Depths(*this, rim_height, slope_limit, slope_depths);
+		}
+
 		CellNode * node = GrowthQueue->Extract_Min();
 
 		while (index < count && node != NULL) {
-			CellClass & cell = Map[node->Element];
+			Cell const cur_cell = node->Element;
+			int const cur_index = Map_Cell_Index(cur_cell);
+			CellClass & cell = Map[cur_cell];
 
-			if (cell.OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN) {
-				cell.Place_Veins();
+			int cell_depth = VeinSlope::SLOPE_DEPTH_UNREACHABLE;
+			bool allowed = true;
+			if (slope_limit >= 0) {
+				cell_depth = Resolve_Monster_Cell_Depth(*this, cur_cell, rim_height, slope_depths);
+				allowed = VeinSlope::Within_Slope_Reach(cell_depth, slope_limit);
+				if (!allowed && cell.Overlay != OVERLAY_VEINS && cur_index >= 0 && cur_index < Map_Cell_Count()) {
+					GrowthState[cur_index] = false;
+					GlobalGrowthState[cur_index] = false;
+				}
+			}
+
+			if (allowed) {
+				if (cell.OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN) {
+					cell.Place_Veins(NULL, cell_depth, slope_limit);
+					if (cell.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
+						VeinCount++;
+					}
+				}
+
+				if (cell.Overlay == OVERLAY_VEINS) {
+					if (cur_index >= 0 && cur_index < Map_Cell_Count()) {
+						GrowthState[cur_index] = true;
+					}
+					if (slope_limit >= 0) {
+						Propagate_Monster_Slope_Depth(*this, cur_cell, cell_depth, slope_limit, slope_depths);
+					}
+				}
+
 				if (cell.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
-					VeinCount++;
-				}
-			}
-
-			if (cell.Overlay == OVERLAY_VEINS) {
-				int cindex = Map_Cell_Index(node->Element);
-				if (cindex >= 0 && cindex < Map_Cell_Count()) {
-					GrowthState[cindex] = true;
-				}
-			}
-
-			if (cell.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
-				/// Not Facing_Add -- its mask would wrap the last facing and never end.
-				for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing = (FacingType)(facing + FACING_90)) {
-					Cell adjacent = Map[node->Element].Adjacent_Cell(facing).CellID;
-					if (Map.In_Local_Radar(adjacent)) {
-						CellClass & adj_cell = Map[adjacent];
-						if (abs(adj_cell.Height - cell.Height) < 2) {
-							int cindex = Map_Cell_Index(adjacent);
-							if (cindex >= 0 && cindex < Map_Cell_Count()) {
-								if (adj_cell.Can_Place_Veins() && !GlobalGrowthState[cindex] && GrowthCount < Rule->MaxVeinholeGrowth) {
-									float score;
-									if (organic) {
-										int dist = Point2D(adjacent.X, adjacent.Y).Distance_To(Point2D(CellID.X, CellID.Y));
-										score = float(Frame + (dist * 2) + abs(Scen->RandomNumber() % 20) + 1);
-									} else {
-										score = float(Frame / 50 + abs(Scen->RandomNumber() % 50) + 1);
+					/// Not Facing_Add -- its mask would wrap the last facing and never end.
+					for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing = (FacingType)(facing + FACING_90)) {
+						Cell adjacent = Map[cur_cell].Adjacent_Cell(facing).CellID;
+						if (Map.In_Local_Radar(adjacent)) {
+							CellClass & adj_cell = Map[adjacent];
+							if (abs(adj_cell.Height - cell.Height) < 2) {
+								int cindex = Map_Cell_Index(adjacent);
+								if (cindex >= 0 && cindex < Map_Cell_Count()) {
+									int next_depth = VeinSlope::SLOPE_DEPTH_UNREACHABLE;
+									if (slope_limit >= 0) {
+										next_depth = VeinSlope::Next_Slope_Depth(cell_depth, cell.Height, adj_cell.Ramp, adj_cell.Height);
+										if (!VeinSlope::Within_Slope_Reach(next_depth, slope_limit)) {
+											continue;
+										}
 									}
-									GrowthNodes[GrowthCount].Element = adjacent;
-									GrowthNodes[GrowthCount].Score = score;
-									GlobalGrowthState[cindex] = true;
-									GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
+									if (adj_cell.Can_Place_Veins() && !GlobalGrowthState[cindex] && GrowthCount < Rule->MaxVeinholeGrowth) {
+										float score;
+										if (organic) {
+											int dist = Point2D(adjacent.X, adjacent.Y).Distance_To(Point2D(CellID.X, CellID.Y));
+											score = float(Frame + (dist * 2) + abs(Scen->RandomNumber() % 20) + 1);
+										} else {
+											score = float(Frame / 50 + abs(Scen->RandomNumber() % 50) + 1);
+										}
+										GrowthNodes[GrowthCount].Element = adjacent;
+										GrowthNodes[GrowthCount].Score = score;
+										GlobalGrowthState[cindex] = true;
+										GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
+									}
+									GrowthState[cindex] = true;
+									if (slope_limit >= 0 && adj_cell.Overlay == OVERLAY_VEINS) {
+										Propagate_Monster_Slope_Depth(*this, adjacent, next_depth, slope_limit, slope_depths);
+									}
 								}
-								GrowthState[cindex] = true;
 							}
 						}
 					}
@@ -776,6 +910,9 @@ void VeinholeMonsterClass::Build_Growth_Queue(void)
 		GrowthState[i] = false;
 	}
 
+	int const slope_limit = Rule->VeinholeSlopeReach;
+	std::vector<Cell> candidates;
+
 	for (int y = -2; y <= 2; y++) {
 		for (int x = -2; x <= 2; x++) {
 			CellClass * cellptr = &Map[CellID + Cell(x, y)];
@@ -790,7 +927,9 @@ void VeinholeMonsterClass::Build_Growth_Queue(void)
 						VeinCount++;
 					}
 					if (cellptr->OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN || cellptr->OverlayData > OVERLAYDATA_FIRST_SOLID_VEIN + 3) {
-						if (GrowthCount < Rule->MaxVeinholeGrowth) {
+						if (slope_limit >= 0) {
+							candidates.push_back(cellptr->CellID);
+						} else if (GrowthCount < Rule->MaxVeinholeGrowth) {
 							GrowthNodes[GrowthCount].Element = cellptr->CellID;
 							GrowthNodes[GrowthCount].Score = 0;
 							GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
@@ -813,7 +952,12 @@ void VeinholeMonsterClass::Build_Growth_Queue(void)
 				if ((adjacent->OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN && adjacent->OverlayData < (OVERLAYDATA_FIRST_SOLID_VEIN + 5)) || !adjacent->Can_Place_Veins()) {
 					cells.Add(adjacent->CellID);
 				} else {
-					if (GrowthCount < Rule->MaxVeinholeGrowth) {
+					if (slope_limit >= 0) {
+						candidates.push_back(adjacent->CellID);
+						if (adjacent->OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
+							cells.Add(adjacent->CellID);
+						}
+					} else if (GrowthCount < Rule->MaxVeinholeGrowth) {
 						GrowthNodes[GrowthCount].Element = adjacent->CellID;
 						GrowthNodes[GrowthCount].Score = 0;
 						GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
@@ -830,6 +974,23 @@ void VeinholeMonsterClass::Build_Growth_Queue(void)
 				if (adjacent->OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
 					VeinCount++;
 				}
+			}
+		}
+	}
+
+	if (slope_limit >= 0) {
+		int const rim_height = Pit_Rim_Height(CellID);
+		std::vector<int> slope_depths;
+		Compute_Monster_Slope_Depths(*this, rim_height, slope_limit, slope_depths);
+		for (Cell const & cand : candidates) {
+			if (GrowthCount >= Rule->MaxVeinholeGrowth) {
+				break;
+			}
+			int const depth = Resolve_Monster_Cell_Depth(*this, cand, rim_height, slope_depths);
+			if (VeinSlope::Within_Slope_Reach(depth, slope_limit)) {
+				GrowthNodes[GrowthCount].Element = cand;
+				GrowthNodes[GrowthCount].Score = 0;
+				GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
 			}
 		}
 	}
@@ -1187,7 +1348,16 @@ void VeinholeMonsterClass::Reduce_Veins_At(CellClass * cellptr)
 				GrowthState[cindex] = false;
 				GlobalGrowthState[cindex] = false;
 			} else if (!IsDead) {
-				if (GrowthCount < Rule->MaxVeinholeGrowth) {
+				bool allow_requeue = true;
+				int const slope_limit = Rule->VeinholeSlopeReach;
+				if (slope_limit >= 0) {
+					int const rim_height = Pit_Rim_Height(CellID);
+					std::vector<int> slope_depths;
+					Compute_Monster_Slope_Depths(*this, rim_height, slope_limit, slope_depths);
+					int const depth = Resolve_Monster_Cell_Depth(*this, cell, rim_height, slope_depths);
+					allow_requeue = VeinSlope::Within_Slope_Reach(depth, slope_limit);
+				}
+				if (allow_requeue && GrowthCount < Rule->MaxVeinholeGrowth) {
 					GrowthNodes[GrowthCount].Element = cell;
 					float score = float(Frame / 50 + abs(Scen->RandomNumber() % 50) + 1);
 					GrowthNodes[GrowthCount].Score = score;

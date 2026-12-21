@@ -1286,16 +1286,35 @@ static void Vfx_Gpu_Segment(float ox, float oy, int x0, int y0, int x1, int y1, 
 /*
  * One contact strip of a vehicle track: a band from (x0, y0) to (x1, y1) in composite pixels, half pixels either side
  * of that line, with its groove walls on the band's edges. A band wider than a line is pressed earth rather than a
- * stroke, so its middle is drawn up to 30% lighter than a one pixel mark.
+ * stroke, so its middle is drawn up to 30% lighter than a one pixel mark. Joined ends trim half a pixel so consecutive
+ * segments meet across GpuPost_Fx_Line's 1px end fade without doubling opacity.
  */
-static void Vfx_Gpu_Band(float ox, float oy, float x0, float y0, float x1, float y1, float half, int r, int g, int b, int alpha_256)
+static void Vfx_Gpu_Band(float ox, float oy, float x0, float y0, float x1, float y1, float half, int r, int g, int b, int alpha_256, bool join_start = false, bool join_end = false)
 {
 	if (alpha_256 <= 0) return;
 	half = std::max(half, 0.5f);
-	float const sx = x0 - ox + 0.5f;
-	float const sy = y0 - oy + 0.5f;
-	float const ex = x1 - ox + 0.5f;
-	float const ey = y1 - oy + 0.5f;
+	float sx = x0 - ox + 0.5f;
+	float sy = y0 - oy + 0.5f;
+	float ex = x1 - ox + 0.5f;
+	float ey = y1 - oy + 0.5f;
+	if (join_start || join_end) {
+		float const dx = ex - sx;
+		float const dy = ey - sy;
+		float const len = std::sqrt(dx * dx + dy * dy);
+		if (len <= 0.1f) return;
+		float const max_trim = std::max(0.0f, len - 0.25f) * 0.5f;
+		float const trim = std::min(0.5f, max_trim);
+		float const ux = dx / len;
+		float const uy = dy / len;
+		if (join_start) {
+			sx += ux * trim;
+			sy += uy * trim;
+		}
+		if (join_end) {
+			ex -= ux * trim;
+			ey -= uy * trim;
+		}
+	}
 	float const a = static_cast<float>(std::min(alpha_256, 256)) / 256.0f;
 	float const fill = a * std::clamp(1.15f - 0.3f * half, 0.7f, 1.0f);
 	Vfx_Gpu_Groove(sx, sy, ex, ey, a, half);
@@ -1407,6 +1426,26 @@ static void Vfx_Gpu_Mech_Print(float ox, float oy, float cx, float cy, float rad
 
 // Gauges measured so far, by voxel body; each client measures its own model files.
 static std::unordered_map<VoxelLibrary const *, TrackGauge> _TrackGauges;
+
+struct TrackPrevState {
+	Coord Location;
+	Dir256 Facing;
+	int LastFrame;
+	int Slot;
+	unsigned int Serial;
+	bool OnBridge;
+	bool HasSlot;
+};
+
+static std::unordered_map<int, TrackPrevState> _TrackPrev;
+static unsigned int _NextTrackSerial = 0;
+
+static constexpr float TRACK_MIN_SEG_LEPTONS = 40.0f;
+static constexpr float TRACK_TURN_SEG_LEPTONS = 16.0f;
+static constexpr int TRACK_TURN_STEP_DIR256 = 10;
+static constexpr float TRACK_MAX_CHAIN_LEPTONS = 192.0f;
+static constexpr int TRACK_MAX_CHAIN_GAP_FRAMES = 10;
+static constexpr int TRACK_MAX_TURN_DIR256 = 64;
 
 /*
  * Finds where a voxel body meets the ground: the lowest voxel of every column (first animation frame applied), the
@@ -1590,6 +1629,8 @@ void GroundMarkSystem::Clear(void)
 	std::memset(_VisualPuffs, 0, sizeof(_VisualPuffs));
 	_VisualPuffHead = 0;
 	_TrackGauges.clear();
+	_TrackPrev.clear();
+	_NextTrackSerial = 0;
 }
 
 
@@ -1610,12 +1651,15 @@ TrackGauge GroundMarkSystem::Track_Gauge(TechnoClass const * vehicle)
 }
 
 
-void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime)
+void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime, int vehicle_id)
 {
 	if (lifetime <= 0) return;
 
 	Cell cell = coord.As_Cell();
-	if (!Map.In_Radar(cell)) return;
+	if (!Map.In_Radar(cell)) {
+		if (vehicle_id >= 0) _TrackPrev.erase(vehicle_id);
+		return;
+	}
 
 	CellClass const * cellptr = &Map[cell];
 	int ground_z = Map.Get_Height_GL(coord);
@@ -1624,25 +1668,97 @@ void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge 
 	if (!on_bridge) {
 		LandType land = cellptr->Land_Type();
 		if (land == LAND_WATER || land == LAND_TUNNEL || cellptr->Is_Tile_Cliff()) {
+			if (vehicle_id >= 0) _TrackPrev.erase(vehicle_id);
 			return;
 		}
 	}
 
-	GroundMarkEntry & entry = Marks[Head];
-	entry.Location = coord;
+	Coord stamped = coord;
 	if (!on_bridge) {
-		entry.Location.Z = ground_z;
+		stamped.Z = ground_z;
 	}
+
+	if (vehicle_id < 0) {
+		GroundMarkEntry & entry = Marks[Head];
+		entry.Location = stamped;
+		entry.StartLocation = stamped;
+		entry.Facing = facing;
+		entry.StartFacing = facing;
+		entry.Serial = ++_NextTrackSerial;
+		if (entry.Serial == 0) entry.Serial = ++_NextTrackSerial;
+		entry.Type = GROUND_MARK_TRACK;
+		entry.InitialLifetime = lifetime;
+		entry.RemainingFrames = lifetime;
+		entry.Width = gauge.Contact;
+		entry.Gauge = gauge;
+		entry.LeftFoot = false;
+		entry.HasSegment = false;
+		entry.JoinedFrom = false;
+		entry.JoinedTo = false;
+		entry.Active = true;
+		Head = (Head + 1) % MAX_MARKS;
+		return;
+	}
+
+	auto const found = _TrackPrev.find(vehicle_id);
+	if (found == _TrackPrev.end()) {
+		_TrackPrev.emplace(vehicle_id, TrackPrevState{ stamped, facing, Frame, -1, 0, on_bridge, false });
+		return;
+	}
+
+	TrackPrevState & prev = found->second;
+	int const frame_gap = Frame - prev.LastFrame;
+	float const dx = static_cast<float>(stamped.X - prev.Location.X);
+	float const dy = static_cast<float>(stamped.Y - prev.Location.Y);
+	float const dist_sq = dx * dx + dy * dy;
+	int const turn = std::abs(static_cast<int>(static_cast<signed char>(static_cast<unsigned char>(facing - prev.Facing))));
+
+	if (frame_gap < 0 || frame_gap > TRACK_MAX_CHAIN_GAP_FRAMES ||
+	    prev.OnBridge != on_bridge ||
+	    dist_sq > TRACK_MAX_CHAIN_LEPTONS * TRACK_MAX_CHAIN_LEPTONS ||
+	    turn > TRACK_MAX_TURN_DIR256) {
+		prev = TrackPrevState{ stamped, facing, Frame, -1, 0, on_bridge, false };
+		return;
+	}
+
+	prev.LastFrame = Frame;
+	float const min_dist = (turn >= TRACK_TURN_STEP_DIR256) ? TRACK_TURN_SEG_LEPTONS : TRACK_MIN_SEG_LEPTONS;
+	if (dist_sq < min_dist * min_dist) {
+		return;
+	}
+
+	int const slot = Head;
+	unsigned int serial = ++_NextTrackSerial;
+	if (serial == 0) serial = ++_NextTrackSerial;
+
+	bool joined_from = false;
+	if (prev.HasSlot && prev.Slot >= 0 && prev.Slot < MAX_MARKS) {
+		GroundMarkEntry & prev_entry = Marks[prev.Slot];
+		if (prev_entry.Active && prev_entry.Type == GROUND_MARK_TRACK && prev_entry.Serial == prev.Serial) {
+			prev_entry.JoinedTo = true;
+			joined_from = true;
+		}
+	}
+
+	GroundMarkEntry & entry = Marks[slot];
+	entry.Location = stamped;
+	entry.StartLocation = prev.Location;
 	entry.Facing = facing;
+	entry.StartFacing = prev.Facing;
+	entry.Serial = serial;
 	entry.Type = GROUND_MARK_TRACK;
 	entry.InitialLifetime = lifetime;
 	entry.RemainingFrames = lifetime;
 	entry.Width = gauge.Contact;
 	entry.Gauge = gauge;
 	entry.LeftFoot = false;
+	entry.HasSegment = true;
+	entry.JoinedFrom = joined_from;
+	entry.JoinedTo = false;
 	entry.Active = true;
 
 	Head = (Head + 1) % MAX_MARKS;
+	prev = TrackPrevState{ stamped, facing, Frame, slot, serial, on_bridge, true };
 }
 
 
@@ -1700,14 +1816,20 @@ void GroundMarkSystem::Add_Footprint(Coord const & coord, Dir256 facing, bool le
 
 	GroundMarkEntry & entry = Marks[Head];
 	entry.Location = coord;
+	entry.StartLocation = coord;
 	entry.Location.Z = ground_z;
 	entry.Facing = facing;
+	entry.StartFacing = facing;
+	entry.Serial = 0;
 	entry.Type = GROUND_MARK_FOOTPRINT;
 	entry.InitialLifetime = lifetime;
 	entry.RemainingFrames = lifetime;
 	entry.Width = std::clamp(size, 3, 28);
 	entry.Gauge = TrackGauge{};
 	entry.LeftFoot = left_foot;
+	entry.HasSegment = false;
+	entry.JoinedFrom = false;
+	entry.JoinedTo = false;
 	entry.Active = true;
 
 	Head = (Head + 1) % MAX_MARKS;
@@ -1827,6 +1949,71 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 			int alpha = (max_alpha * m.RemainingFrames) / m.InitialLifetime;
 			if (alpha <= 2) continue;
 
+			int const strips = (m.Gauge.Left == m.Gauge.Right) ? 1 : 2;
+			if (m.HasSegment) {
+				Point2D start_px;
+				if (!TacticalMap->Coord_To_Pixel(m.StartLocation, start_px)) continue;
+				float const dgx = static_cast<float>(m.Location.X - m.StartLocation.X);
+				float const dgy = static_cast<float>(m.Location.Y - m.StartLocation.Y);
+				float const g_len = std::sqrt(dgx * dgx + dgy * dgy);
+				if (g_len < 0.5f) continue;
+
+				double const start_rad = DirType(m.StartFacing).As_Radian();
+				float const lx0 = static_cast<float>(-std::sin(start_rad));
+				float const ly0 = static_cast<float>(-std::cos(start_rad));
+				float left0_x, left0_y;
+				Vfx_Ground_To_Screen(lx0, ly0, left0_x, left0_y);
+
+				double const end_rad = DirType(m.Facing).As_Radian();
+				float const lx1 = static_cast<float>(-std::sin(end_rad));
+				float const ly1 = static_cast<float>(-std::cos(end_rad));
+				float left1_x, left1_y;
+				Vfx_Ground_To_Screen(lx1, ly1, left1_x, left1_y);
+
+				float seg_sx, seg_sy, norm_sx, norm_sy;
+				Vfx_Ground_To_Screen(dgx, dgy, seg_sx, seg_sy);
+				Vfx_Ground_To_Screen(dgy / g_len, -dgx / g_len, norm_sx, norm_sy);
+				float const seg_len = std::sqrt(seg_sx * seg_sx + seg_sy * seg_sy);
+				float const band = (seg_len > 0.0f) ? std::abs(seg_sx * norm_sy - seg_sy * norm_sx) / seg_len * m.Gauge.Contact : 1.0f;
+
+				float const cx0 = static_cast<float>(start_px.X + cliprect.X);
+				float const cy0 = static_cast<float>(start_px.Y + cliprect.Y);
+				float const cx1 = static_cast<float>(center_px.X + cliprect.X);
+				float const cy1 = static_cast<float>(center_px.Y + cliprect.Y);
+				if (gpu) {
+					for (int side = 0; side < strips; side++) {
+						float const off = static_cast<float>(side == 0 ? m.Gauge.Left : m.Gauge.Right);
+						Vfx_Gpu_Band(gox, goy,
+							cx0 + left0_x * off, cy0 + left0_y * off,
+							cx1 + left1_x * off, cy1 + left1_y * off,
+							band * 0.5f, track_r, track_g, track_b, alpha, m.JoinedFrom, m.JoinedTo);
+					}
+					continue;
+				}
+				int const lines = std::clamp(static_cast<int>(band + 0.5f), 1, 6);
+				int minx = INT_MAX;
+				int miny = INT_MAX;
+				int maxx = INT_MIN;
+				int maxy = INT_MIN;
+				for (int side = 0; side < strips; side++) {
+					float const off = static_cast<float>(side == 0 ? m.Gauge.Left : m.Gauge.Right);
+					for (int i = 0; i < lines; i++) {
+						float const o = off + m.Gauge.Contact * ((i + 0.5f) / lines - 0.5f);
+						int const x0 = static_cast<int>(std::lround(cx0 + left0_x * o));
+						int const y0 = static_cast<int>(std::lround(cy0 + left0_y * o));
+						int const x1 = static_cast<int>(std::lround(cx1 + left1_x * o));
+						int const y1 = static_cast<int>(std::lround(cy1 + left1_y * o));
+						Vfx_Draw_Blended_Segment(buffer, stride, clip, x0, y0, x1, y1, track_r, track_g, track_b, alpha, false);
+						minx = std::min({minx, x0, x1});
+						miny = std::min({miny, y0, y1});
+						maxx = std::max({maxx, x0, x1});
+						maxy = std::max({maxy, y0, y1});
+					}
+				}
+				CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(minx - 2, miny - 2, maxx - minx + 5, maxy - miny + 5)));
+				continue;
+			}
+
 			/*
 			 * Each contact strip is a band along the facing, as wide as the strip, both laid out on the ground in
 			 * leptons and carried to the screen by the 2:1 projection, so the marks keep the vehicle's own gauge at
@@ -1843,7 +2030,6 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 			float const band = (half_len > 0.0f) ? std::abs(half_x * left_y - half_y * left_x) / half_len * m.Gauge.Contact : 1.0f;
 			float const cx = static_cast<float>(center_px.X + cliprect.X);
 			float const cy = static_cast<float>(center_px.Y + cliprect.Y);
-			int const strips = (m.Gauge.Left == m.Gauge.Right) ? 1 : 2;
 			if (gpu) {
 				for (int side = 0; side < strips; side++) {
 					float const off = static_cast<float>(side == 0 ? m.Gauge.Left : m.Gauge.Right);

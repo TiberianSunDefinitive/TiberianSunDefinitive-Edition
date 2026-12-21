@@ -10,6 +10,7 @@
 // Atmosphere (atmosphere.h): the per-environment tables and the schedule.
 
 #include "atmosphere.h"
+#include "gaslook.h"
 #include "weatherwind.h"
 #include "atmosfeatures.h"
 #include "transientmath.h"
@@ -336,7 +337,7 @@ void Test_Round2(void)
 {
 	// Round 2 (critic of the first runtime shots): visible events, a bank style for mists, per-environment light.
 	KindInfo const & whiteout = Info(KIND_WHITEOUT);
-	Check(whiteout.Fog >= 0.45f && whiteout.FogRgb[0] > whiteout.FogRgb[2] && whiteout.Look.Len > 0.0f, "a whiteout is a warm white veil of wind-driven streaks");
+	Check(whiteout.Fog >= 0.45f && whiteout.FogRgb[2] >= whiteout.FogRgb[0] && whiteout.Look.Len > 0.0f, "a whiteout is a cool muted veil of wind-driven streaks");
 	bool banks = true;
 	Kind const mists[] = {KIND_ICE_FOG, KIND_VALLEY_MIST, KIND_GROUND_MIST, KIND_TIB_GAS};
 	for (Kind k : mists) {
@@ -351,7 +352,7 @@ void Test_Round2(void)
 	State const mut_noon = Evaluate(ENV_MUTATED, MODE_LIGHT, 100, 7u, day, Override());
 	State const tun_noon = Evaluate(ENV_TUNDRA, MODE_LIGHT, 100, 7u, day, Override());
 	Check(mut_noon.GradeMix > 0.9f && mut_noon.GradeSun[0] > mut_noon.GradeSun[2] + 0.4f && mut_noon.GradeSky[2] > mut_noon.GradeSky[1] && mut_noon.GradeSky[1] >= mut_noon.GradeSky[0] && mut_noon.Desat >= 0.24f && mut_noon.HazeFog > 0.02f && mut_noon.HazeFog <= 0.06f, "mutated land is graded rust-amber in the light and cool slate in the shade, bleached and thinly hazed");
-	Check(tun_noon.GradeSun[0] > tun_noon.GradeSun[2] && tun_noon.Desat == 0.0f, "the tundra's light leans warm, not grey");
+	Check(tun_noon.Desat == 0.0f && tun_noon.GradeSun[0] <= 1.05f && tun_noon.GradeSun[2] >= 0.95f, "the tundra stays clean and cool-neutral without amber blowout");
 	bool desert_night_warm = true;
 	for (int f = 0; f < 40500; f += 337) {
 		State const s = Evaluate(ENV_DESERT, MODE_LIGHT, f, 7u, day, Override());
@@ -704,6 +705,69 @@ void Test_Features(void)
 		&& Feature_Hour(true, 49152) == 18.0f, "the options' hour is the drawn world's");
 }
 
+void Test_Gas_Look(void)
+{
+	using GasLook::Evaluate;
+	using GasLook::Weights;
+
+	Weights const f0 = Evaluate(true, false, false, false, 0.0f, 1.0f, 1.0f);
+	Weights const f1 = Evaluate(true, false, false, false, 0.18f, 1.0f, 1.0f);
+	Weights const f2 = Evaluate(true, false, false, false, 1.0f, 1.0f, 1.0f);
+	Check(f0.CoreAlpha < f1.CoreAlpha && f1.CoreAlpha >= 0.99f && f0.FloorScale < f2.FloorScale && f2.Erosion == 0.0f,
+		"gas formation ramps core quickly, spreads floor skirt, and keeps zero erosion");
+
+	Weights const act = Evaluate(false, false, true, false, 0.5f, 0.5f, 1.0f);
+	Check(act.FloorAlpha == 1.0f && act.CoreAlpha > 0.8f && act.Shimmer == 1.0f && act.MoteShare == 1.0f && act.Erosion == 0.0f,
+		"gas active stage runs full skirt, core, shimmer, and motes");
+
+	Weights const d_mid = Evaluate(false, true, false, false, 0.65f, 0.35f, 1.0f);
+	Weights const d_late = Evaluate(false, true, false, false, 0.85f, 0.15f, 1.0f);
+	Check(d_mid.CoreAlpha <= 0.001f && d_mid.FloorAlpha > 0.5f && d_late.Erosion > d_mid.Erosion,
+		"gas dissipation collapses core before floor miasma and increases erosion");
+
+	Weights const d_dmg = Evaluate(false, true, true, false, 0.95f, 0.05f, 1.0f);
+	Check(d_dmg.FloorAlpha >= 0.45f && d_dmg.Erosion <= 0.30f,
+		"active damaging gas keeps minimum floor alpha and caps erosion");
+
+	Weights const weak = Evaluate(false, false, false, true, 0.5f, 0.5f, 1.0f);
+	Check(weak.FloorAlpha < act.FloorAlpha && weak.CoreAlpha < act.CoreAlpha * 0.5f && weak.Shimmer < 0.5f && weak.MoteShare < 0.5f,
+		"weak gas attenuates skirt, core, shimmer, and motes");
+
+	Weights const day = Evaluate(false, false, false, false, 0.5f, 0.5f, 1.0f);
+	Weights const night = Evaluate(false, false, false, false, 0.5f, 0.5f, 0.35f);
+	Check(day.Darkness == 0.0f && night.Darkness > 0.8f,
+		"gas night seam glow stays off in daylight and rises strongly at night");
+}
+
+void Test_Event_Weather_Inputs(void)
+{
+	State s;
+	s.Event = KIND_NONE;
+	s.EventLevel = 1.0f;
+	WeatherInputs wi = Event_Weather_Inputs(s);
+	Check(wi.Rain == 0.0f && wi.Snow == 0.0f && wi.Dust == 0.0f && !wi.Blizzard, "Event_Weather_Inputs is empty for KIND_NONE");
+
+	s.Event = KIND_RAIN; s.EventLevel = 0.8f;
+	wi = Event_Weather_Inputs(s);
+	Check(wi.Rain > 0.5f && wi.CloudFloor > 0.5f && !wi.Blizzard, "KIND_RAIN feeds rain and cloud floor");
+
+	s.Event = KIND_ACID_SHOWER; s.EventLevel = 1.0f;
+	wi = Event_Weather_Inputs(s);
+	Check(wi.Rain > 0.8f && wi.CloudFloor > 0.8f, "KIND_ACID_SHOWER feeds heavy rain and cloud floor");
+
+	s.Event = KIND_WHITEOUT; s.EventLevel = 0.9f;
+	wi = Event_Weather_Inputs(s);
+	Check(wi.Snow > 0.8f && wi.Dust > 0.7f && wi.Wind > 0.7f && wi.Blizzard, "KIND_WHITEOUT feeds snow, dust, wind, and blizzard");
+
+	s.Event = KIND_OCHRE_STORM; s.EventLevel = 0.8f;
+	wi = Event_Weather_Inputs(s);
+	Check(wi.Dust > 0.6f && wi.Wind > 0.5f && wi.Rain == 0.0f, "KIND_OCHRE_STORM feeds dust and wind without rain");
+
+	s.Event = KIND_GROUND_MIST; s.EventLevel = 0.8f;
+	wi = Event_Weather_Inputs(s);
+	Check(wi.CloudFloor > 0.1f && wi.Rain == 0.0f && wi.Dust == 0.0f, "KIND_GROUND_MIST adds light cloud floor only");
+}
+
 }	// namespace
 
 int main()
@@ -714,21 +778,39 @@ int main()
 	Check(Facing(7680) == 0 && Facing(7679) == 7, "Wind rounds across north");
 	bool valid = true;
 	bool varied = false;
+	bool changed = false;
 	for (int base = 0; base < 8; ++base) {
 		int previous = Heading(base, 42, 0, 900);
 		valid &= Facing(previous) == base;
 		for (int frame = 1; frame <= 18000; ++frame) {
 			int const heading = Heading(base, 42, frame, 900);
 			int const delta = std::abs(heading - previous);
-			valid &= heading >= 0 && heading < 8192 && std::min(delta, 8192 - delta) <= 10;
-			varied |= heading != Heading(base, 43, frame, 900);
-			if (frame % 900 == 0) {
-				valid &= Facing(heading) != Facing(Heading(base, 42, frame - 900, 900));
+			int const from_base = std::abs(heading - base * 1024);
+			valid &= heading >= 0 && heading < 8192 && std::min(delta, 8192 - delta) <= 8;
+			valid &= std::min(from_base, 8192 - from_base) <= 2048;
+			int const mod = frame % 900;
+			if (mod <= 675) {
+				valid &= heading == Heading(base, 42, frame - mod, 900);
 			}
+			varied |= heading != Heading(base, 43, frame, 900);
+			changed |= Facing(heading) != base;
 			previous = heading;
 		}
 	}
-	Check(valid && varied, "Seeded wind turns smoothly and changes facing each period");
+	Check(valid && varied && changed, "Seeded wind holds steady, stays within 2 octants, and shifts smoothly");
+	bool slow_ok = true;
+	int prev_slow = Heading(2, 42, 0, 3600);
+	for (int frame = 1; frame <= 14400; ++frame) {
+		int const heading = Heading(2, 42, frame, 3600);
+		int const delta = std::abs(heading - prev_slow);
+		slow_ok &= std::min(delta, 8192 - delta) <= 2;
+		int const mod = frame % 3600;
+		if (mod <= 2700) {
+			slow_ok &= heading == Heading(2, 42, frame - mod, 3600);
+		}
+		prev_slow = heading;
+	}
+	Check(slow_ok, "240s period wind holds 75% and steps <= 2 units per frame");
 	Test_Features();
 	Test_Tables();
 	Test_Distinct();
@@ -744,6 +826,8 @@ int main()
 	Test_Budget();
 	Test_Banks();
 	Test_Clustered_Shroud_And_Zoom_Invariance();
+	Test_Gas_Look();
+	Test_Event_Weather_Inputs();
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;
 }

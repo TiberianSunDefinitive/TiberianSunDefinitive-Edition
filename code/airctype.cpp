@@ -92,6 +92,7 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 	IsFireWhileMoving(true),
 	IsHoverInPlace(false),
 	IsHTOL(false),
+	IsMissileSpawn(false),
 	CurleyShuffleOverride(-1),
 	ReloadRateOverride(-1.0),
 	HeapID(AIRCRAFT_NONE)
@@ -281,6 +282,7 @@ bool AircraftTypeClass::Read_INI(CCINIClass const & ini)
 		IsFireWhileMoving = ini.Get_Bool(Name(), "FireWhileMoving", IsFireWhileMoving);
 		IsHoverInPlace = ini.Get_Bool(Name(), "HoverInPlace", IsHoverInPlace);
 		IsHTOL = ini.Get_Bool(Name(), "HTOL", IsHTOL);
+		IsMissileSpawn = ini.Get_Bool(Name(), "MissileSpawn", IsMissileSpawn);
 		if (ini.Is_Present(Name(), "CurleyShuffle")) {
 			CurleyShuffleOverride = ini.Get_Bool(Name(), "CurleyShuffle", false) ? 1 : 0;
 		}
@@ -319,6 +321,9 @@ void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 	}
 	if (IsHTOL) {
 		crc(IsHTOL);
+	}
+	if (IsMissileSpawn) {
+		crc(IsMissileSpawn);
 	}
 }
 
@@ -384,6 +389,11 @@ void AircraftTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IsHTOL);
 	} else if (stream.Is_Loading()) {
 		IsHTOL = false;
+	}
+	if (stream.Version() >= SaveStamps::Rocket_Spawner_And_Reveal) {
+		stream.Serialize(IsMissileSpawn);
+	} else if (stream.Is_Loading()) {
+		IsMissileSpawn = false;
 	}
 }
 

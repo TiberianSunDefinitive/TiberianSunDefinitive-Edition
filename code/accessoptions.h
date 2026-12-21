@@ -63,7 +63,7 @@ struct AccessOptionsType
 {
 	// Motion and flashes.
 	int ReduceFlashes = ACCESS_FLASHES_FULL;
-	bool ScreenShake = true;
+	bool ScreenShake = false;
 	bool MenuStaticReduced = false;		// With [Options] MenuNoise on, the cut is a dim and fade, not static.
 
 	// Vision and HUD.

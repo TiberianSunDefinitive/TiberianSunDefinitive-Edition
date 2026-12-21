@@ -57,6 +57,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "aaproximity.h"
 #include "aircraft.h"
 #include "anim.h"
 #include "building.h"
@@ -65,6 +66,7 @@
 #include "cell.h"
 #include "combat.h"
 #include "combatfx.h"
+#include "conquer.h"
 #include "convert.h"
 #include "defenceresponse.h"
 #include "draw.h"
@@ -76,6 +78,7 @@
 #include "infantry.h"
 #include "inline.h"
 #include "ion.h"
+#include "weathersurface.h"
 #include "lightcon.h"
 #include "map.h"
 #include "missile.h"
@@ -87,12 +90,15 @@
 #include "scheme.h"
 #include "shaderfx.h"
 #include "shotline.h"
+#include "simcache.h"
 #include "stimer.h"
 #include "sun.h"
 #include "syncrechook.h"
 #include "tactical.h"
 #include "techno.h"
+#include "torpedo.h"
 #include "tracker.h"
+#include "trailercadence.h"
 #include "unit.h"
 #include "voxdrsys.h"
 #include "warhead.h"
@@ -126,7 +132,7 @@ Coord BulletClass::NightImpactOffset(0, 0, 0);
 /// Exempt: homing (ROT > 0), dropped bombs, beam/stream weapons (sonic, fire, spark, railgun)
 /// and weapons with Range under two cells.
 /// </summary>
-Coord BulletClass::Night_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeClass const & btype)
+Coord BulletClass::Night_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeClass const & btype, Cell const * target_cell)
 {
 	Coord const none(0, 0, 0);
 	if (Rule == NULL || Scen == NULL || weapon == NULL) return none;
@@ -135,8 +141,16 @@ Coord BulletClass::Night_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeCl
 	if (weapon->IsSonic || weapon->UseFireParticles || weapon->UseSparkParticles || weapon->IsRailgun) return none;
 	if (weapon->Range < CELL_LEPTON * 2) return none;
 
-	int const dark = IonStormClass::Sim_Night_Penalty();
+	int dark = IonStormClass::Sim_Night_Penalty();
 	if (dark <= 0) return none;
+	if (target_cell != nullptr && Rule->LightCountersNightPenalty > 0 && Rulesets::Is_Definitive() && Map.Is_Valid(*target_cell)) {
+		int const amb_boost = std::max(0, static_cast<int>(Map[*target_cell].Ambient));
+		int const light_boost = std::clamp((amb_boost * 1024) / NORMAL_LIGHT, 0, 1024);
+		if (light_boost > 0) {
+			dark = WeatherSurface::Night_Light_Relief(dark, light_boost, Rule->LightCountersNightPenalty);
+			if (dark <= 0) return none;
+		}
+	}
 	int const f = (dark * Rule->NightAccuracyPenalty) / 100;
 	int const n = Rule->NightScatterMax;
 
@@ -544,12 +558,10 @@ void BulletClass::AI(void)
 	 * Projectiles that leave a trail behind them drop one puff of it every
 	 * third frame.
 	 */
-	if (Class->Trailer != NULL) {
-		if (!(Frame % 3)) {
-			AnimClass * trailer = new AnimClass(Class->Trailer, coord, 1, 1);
-			if (trailer != NULL && (IsHoverRocket || ShaderFX::Tracks_Bullet_Trailer(*this))) {
-				trailer->Mark_Gpu_Trailer();
-			}
+	if (TrailerCadence::Should_Spawn_Trailer(Class->Trailer != NULL, Class->SpawnDelay, (int)Frame)) {
+		AnimClass * trailer = new AnimClass(Class->Trailer, coord, 1, 1);
+		if (trailer != NULL && (IsHoverRocket || ShaderFX::Tracks_Bullet_Trailer(*this))) {
+			trailer->Mark_Gpu_Trailer();
 		}
 	}
 
@@ -1388,14 +1400,58 @@ bool BulletClass::Is_Forced_To_Explode(Coord & coord) const
 		return(true);
 	}
 
+	if (Class->IsTorpedo) {
+		TechnoClass * const celltechno = cellptr->Cell_Techno();
+		int const subcell_dist = Torpedo::Subcell_Center_Distance_2D(coord.X, coord.Y, CELL_LEPTON_W, CELL_LEPTON_H);
+		bool const is_ally = (celltechno != NULL && Payback != NULL && Payback->House != NULL && Payback->House->Is_Ally(celltechno));
+		int const techno_dist = (celltechno != NULL) ? Distance(celltechno) : INT_MAX;
+		Torpedo::ForcedDetonationResult const torpedo = Torpedo::Evaluate_Forced_Explosion(
+			true,
+			cellptr->Land_Type() == LAND_WATER,
+			cellptr->Is_Bridge_Here(),
+			subcell_dist,
+			celltechno != NULL,
+			is_ally,
+			celltechno != NULL && celltechno == TarCom,
+			celltechno != NULL && celltechno->Fetch_RTTI() == RTTI_BUILDING,
+			techno_dist,
+			CELL_LEPTON_W);
+		if (torpedo.Explode) {
+			if (torpedo.Snap == Torpedo::DetonationSnap::CellCenter) {
+				if (cellptr->Is_Bridge_Here() && celltechno == NULL) {
+					coord = Coord_Snap(coord);
+				} else if (celltechno != NULL && celltechno->Fetch_RTTI() == RTTI_BUILDING) {
+					coord = cellptr->Center_Coord();
+				} else {
+					coord = Coord_Snap(coord);
+				}
+			} else if (torpedo.Snap == Torpedo::DetonationSnap::TargetCoord && celltechno != NULL) {
+				coord = celltechno->Target_Coord();
+			}
+			return(true);
+		}
+	}
+
 	/*
 	**	Bullets are generally more effective when they are fired at aircraft.
 	*/
-	if (Class->IsAntiAircraft && TarCom != NULL &&
-		(TarCom->RTTI == RTTI_AIRCRAFT || (TarCom->RTTI == RTTI_INFANTRY && ((InfantryClass *)TarCom)->Is_JumpJet()) && ((InfantryClass *)TarCom)->HeightAGL > 0) &&
-		Distance(TarCom) < CELL_LEPTON / 2) {
-
-		return(true);
+	if (Class->IsAntiAircraft && TarCom != NULL) {
+		ObjectClass const * const target_obj = TarCom->As_ObjectClass();
+		int const target_height_agl = (target_obj != NULL) ? target_obj->HeightAGL : 0;
+		bool const target_is_flying_inf = (TarCom->RTTI == RTTI_INFANTRY && SimCache::Is_Flying_Capable_Infantry(static_cast<InfantryClass const *>(TarCom)));
+		bool const target_is_flying_unit = (TarCom->RTTI == RTTI_UNIT && SimCache::Is_Flying_Capable_Unit(static_cast<UnitClass const *>(TarCom)));
+		if (AAProximity::Should_Explode_Near_Target(
+				Class->IsAntiAircraft,
+				true,
+				TarCom->RTTI == RTTI_AIRCRAFT,
+				target_is_flying_inf,
+				target_is_flying_unit,
+				target_height_agl,
+				TarCom->In_Air(),
+				Distance(TarCom),
+				CELL_LEPTON)) {
+			return(true);
+		}
 	}
 
 	/*
@@ -1565,6 +1621,10 @@ void BulletClass::Detonate(Coord const & coord)
 		|| _stricmp(Warhead->IniName, "RPG") == 0);
 	if (IsBright || bright_warhead) {
 		Combat_Lighting(blast_coord, Strength, Warhead, true);
+	}
+
+	if (Warhead != NULL) {
+		Shake_For_Warhead(Warhead);
 	}
 
 	// Cosmetic layers (sparks, dust, splash, ring, smoke column); render-side pool, no sim state.

@@ -36,10 +36,43 @@
 #include "always.h"
 
 #include "data.h"
+#include "ccfile.h"
+#include "langoverride.h"
 
+#include <cstdio>
+#include <cstring>
 #include <new.h>
+#include <string>
+#include <string_view>
 
 HINSTANCE LanguageResources;
+
+namespace {
+
+LangOverride::StringTable _LangOverrides;
+bool _LangOverridesLoaded = false;
+
+void Ensure_Language_Ini_Overrides(void)
+{
+	if (_LangOverridesLoaded) {
+		return;
+	}
+	_LangOverridesLoaded = true;
+	CCFileClass file("language.ini");
+	if (file.Is_Available() && file.Open(FileClass::READ)) {
+		int const size = file.Size();
+		if (size > 0 && size <= 16 * 1024 * 1024) {
+			std::string buf(static_cast<std::size_t>(size), '\0');
+			int const got = file.Read(buf.data(), size);
+			if (got > 0) {
+				_LangOverrides.Parse_Ini_Text(std::string_view(buf.data(), static_cast<std::size_t>(got)));
+			}
+		}
+		file.Close();
+	}
+}
+
+}
 
 /***********************************************************************************************
  * Load_Alloc_Data -- Allocates a buffer and loads the file into it.                           *
@@ -246,6 +279,12 @@ char const * Fetch_String(int id)
 	_buffers[oldest].ID = id;
 	_buffers[oldest].TimeStamp = _time;
 
+	Ensure_Language_Ini_Overrides();
+	if (char const * ov = _LangOverrides.Lookup_Id(id)) {
+		std::snprintf(stringptr, sizeof(_buffers[oldest].String), "%s", ov);
+		return(stringptr);
+	}
+
 	if (LanguageResources == NULL) {
 		Init_Language_Resources(false);
 	}
@@ -341,6 +380,7 @@ void * Hires_Load(FileClass & file)
 /// <returns>bool; Are the language resources available?</returns>
 bool Init_Language_Resources(bool show_error)
 {
+	Ensure_Language_Ini_Overrides();
 	if (LanguageResources == NULL) {
 
 		LanguageResources = LoadLibrary("Language.dll");

@@ -1,37 +1,114 @@
 <#
   Unified visual, campaign stability, and stress test suite for OpenTS.
   Runs all domain stress scenarios inside run_isolated.ps1 (never touching the install folder or owner desktop):
-    1. devbench    : In-engine 32-contract & 6-net-sim matrix (LIGHT/VFX, WEATHER, DENSITY, MOVEMENT, NET/SYNC)
+    1. devbench    : In-engine 35-contract & 13-net-sim matrix (6 lockstep + 7 hybrid rollback profiles)
     2. shell       : V2 shell UI & Developer report modal screenshots (-SHELLSHOT)
     3. lighting    : Night GALITE + GASPOT + Crate Appear/Capture/Disappear shader FX + Dawn Ground Mist + live Player HUD
     4. lightstress : Extreme Night GPU Light Arena (168 multi-tint GALITE posts + 24 sweeping GASPOT shadow cones + 40 night vehicles)
     5. structures  : 210+ multi-faction structure & base-defense fortress (slanted bars, damage ghosts, Firestorm, turrets, C4 collapses)
     6. weather     : Heavy Rain Thunderstorm (HarmlessStrike), Ion Storm (IonStrike), Firestorm Mutated Red-Zone grade + Gaussian clouds
     7. density     : ~3,024-unit 4-army combined-arms warzone (Phase 1 convoy convergence -> Phase 2 all-out artillery/sonic/flame/missile combat)
-    8. campaign    : All 4 campaigns (GDI1A, NOD1A, FSGDI01, FSNOD01) with live mid-mission Save_Game -> Load_Game round-trip verification
+    8. campaign         : All 4 campaigns (GDI1A, NOD1A, FSGDI01, FSNOD01) with live mid-mission Save_Game -> Load_Game round-trip verification
+    9. combined_arms    : Scrolling + FogOfWar + Water/Bridges/Tunnels/Air/Subterranean/Stealth/Superweapons/EMP on arivruns.map
+   10. biomes_filters   : Snow Blizzard, Desert Dust + fast Day/Night glide relights, and Zoom Scaler filters (Lanczos2, xBRZ + VisualModeToggle, HQ4x)
+   11. renderers        : Multi-backend GPU parity & timing sweep across D3D11 (1), D3D12 (2), and Vulkan (3)
+   12. combat_saveload  : Heavy mid-battle Save/Load round-trip with active MassBattle, CombinedArms, aircraft, projectiles, and Firestorm
+   13. rollback_density : Live 2P+2AI networked MassBattle stress soak with HeapFill (HybridRollback when supported by exe, else Lockstep)
+   14. soak_4p_heapfill : Live 4P+2AI networked soak with 4 distinct HeapFill patterns, 10% loss/jitter/reorder, MassBattle, and mid-battle player drop
 #>
 param(
     [string]$Exe = '',
     [string]$ScratchRoot = '',
     [string]$Label = 'stress_suite',
     [string]$OutDir = '',
-    [string[]]$Suites = @('devbench', 'shell', 'lighting', 'lightstress', 'structures', 'weather', 'density', 'campaign'),
+    [string]$SoakScript = '',
+    [string]$DataDir = '',
+    [string[]]$Suites = @('devbench', 'shell', 'lighting', 'lightstress', 'structures', 'weather', 'density', 'campaign', 'combined_arms', 'biomes_filters', 'renderers', 'combat_saveload', 'rollback_density', 'soak_4p_heapfill'),
+    [int[]]$Renderers = @(1, 2, 3),
+    [double]$MinAvgFps = 0,          # optional regression gate: fail a bench step if avgfps < MinAvgFps (0 = disabled)
+    [double]$MaxP99Ms = 0,           # optional regression gate: fail a bench step if max_p99ms > MaxP99Ms (0 = disabled)
+    [double]$MaxVmemMb = 0,          # optional regression gate: fail a bench step if max_vmem_mb > MaxVmemMb (0 = disabled)
+    [string]$ReferenceDir = '',      # optional golden shot root (<ReferenceDir>\<step_suffix>_shots) for compare_shots.py
+    [double]$ShotMaxPixels = 0.5,    # max differing % of pixels when -ReferenceDir is provided
+    [int]$ShotTolerance = 2,         # per-channel tolerance when -ReferenceDir is provided
     [int]$TimeoutSec = 360
 )
 $ErrorActionPreference = 'Stop'
 $BenchDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $BenchDir '..\paths.ps1')
-if (-not $Exe) { $Exe = Join-Path $SunEngine 'build-x64\bin\Release\Game.exe' }
+if (-not $Exe) {
+    $runOutExe = Join-Path $SunEngine 'RunOut\Game.exe'
+    $Exe = if (Test-Path -LiteralPath $runOutExe) { $runOutExe } else { Join-Path $SunEngine 'build-x64\bin\Release\Game.exe' }
+}
 if (-not $ScratchRoot) { $ScratchRoot = Join-Path $SunWork '_scratch\stress_iso' }
 $Runner = Join-Path $BenchDir 'run_isolated.ps1'
 if (-not (Test-Path $Exe)) { throw "Executable not found: $Exe" }
 $Exe = (Resolve-Path $Exe).Path
+$exeDir = Split-Path -Parent $Exe
+$resolvedSoak = $SoakScript
+if (-not $resolvedSoak) {
+    foreach ($rel in '..\tools\netsoak\run_soak.ps1', '..\..\..\tools\netsoak\run_soak.ps1') {
+        $cand = Join-Path $exeDir $rel
+        if (Test-Path -LiteralPath $cand) { $resolvedSoak = (Resolve-Path -LiteralPath $cand).Path; break }
+    }
+}
+if (-not $resolvedSoak) { $resolvedSoak = Join-Path $SunEngine 'tools\netsoak\run_soak.ps1' }
+$resolvedData = if ($DataDir) { (Resolve-Path -LiteralPath $DataDir).Path } else { $SunGame }
 
 $ResultsDir = Join-Path $BenchDir 'results'
 if (-not $OutDir) { $OutDir = Join-Path $ResultsDir $Label }
 New-Item -ItemType Directory -Force -Path $OutDir, $ScratchRoot | Out-Null
 
+$CompareShotsPy = Join-Path $SunEngine 'tools\gpubench\compare_shots.py'
+$ExeHasRollback = $false
+try {
+    $exeBytes = [System.IO.File]::ReadAllBytes($Exe)
+    $needle = [System.Text.Encoding]::ASCII.GetBytes('HybridRollback')
+    for ($i = 0; $i -le ($exeBytes.Length - $needle.Length); $i++) {
+        if ($exeBytes[$i] -eq $needle[0]) {
+            $match = $true
+            for ($j = 1; $j -lt $needle.Length; $j++) {
+                if ($exeBytes[$i + $j] -ne $needle[$j]) { $match = $false; break }
+            }
+            if ($match) { $ExeHasRollback = $true; break }
+        }
+    }
+} catch {}
+
 Add-Type -AssemblyName System.Drawing
+
+function Test-BenchGates {
+    param([string]$RunLabel, [object]$StepResult, [string]$ShotSubDir = '', [string]$RefSubName = '')
+    $txtPath = Join-Path $ResultsDir "$RunLabel.txt"
+    if ($StepResult.Exit -eq 0 -and (Test-Path -LiteralPath $txtPath)) {
+        $sumLine = Select-String -Path $txtPath -Pattern '^BENCH_SUMMARY ' | Select-Object -Last 1
+        if ($sumLine) {
+            $l = $sumLine.Line
+            if ($MinAvgFps -gt 0 -and $l -match 'avgfps=([\d.]+)' -and [double]$Matches[1] -lt $MinAvgFps) {
+                Write-Warning "[$RunLabel] GATE FAIL: avgfps=$($Matches[1]) < MinAvgFps=$MinAvgFps"
+                $StepResult.Exit = 3
+            }
+            if ($MaxP99Ms -gt 0 -and $l -match 'max_p99ms=([\d.]+)' -and [double]$Matches[1] -gt $MaxP99Ms) {
+                Write-Warning "[$RunLabel] GATE FAIL: max_p99ms=$($Matches[1]) > MaxP99Ms=$MaxP99Ms"
+                $StepResult.Exit = 3
+            }
+            if ($MaxVmemMb -gt 0 -and $l -match 'vmem_mb=([\d.]+)' -and [double]$Matches[1] -gt $MaxVmemMb) {
+                Write-Warning "[$RunLabel] GATE FAIL: vmem_mb=$($Matches[1]) > MaxVmemMb=$MaxVmemMb"
+                $StepResult.Exit = 3
+            }
+        }
+    }
+    if ($StepResult.Exit -eq 0 -and $ReferenceDir -and $ShotSubDir -and (Test-Path -LiteralPath $ShotSubDir) -and (Test-Path -LiteralPath $CompareShotsPy)) {
+        $refFolder = Join-Path $ReferenceDir $RefSubName
+        if (Test-Path -LiteralPath $refFolder) {
+            & py -I $CompareShotsPy $ShotSubDir --reference $refFolder --tolerance $ShotTolerance --pixels $ShotMaxPixels | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "[$RunLabel] SHOT DIFF GATE FAIL against $refFolder"
+                $StepResult.Exit = 4
+            }
+        }
+    }
+}
 
 function Convert-BmpSet {
     param([string]$SrcDir, [hashtable]$RenameMap, [string]$DestDir)
@@ -74,7 +151,7 @@ function Invoke-IsoStep {
 }
 
 $summary = @()
-$wanted = @($Suites | ForEach-Object { $_.ToLowerInvariant() })
+$wanted = @($Suites | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
 
 # 1. In-engine DevSuite (32/32 contracts + 6 net benches)
 if ($wanted -contains 'devbench') {
@@ -156,6 +233,7 @@ if ($wanted -contains 'lighting') {
         '-WeatherIni', 'DayNight=yes,StartHour=22,Environment=Temperate',
         '-BenchExtra', $benchExtra
     )
+    Test-BenchGates -RunLabel $runLabel -StepResult $r -ShotSubDir $shotSubDir -RefSubName 'lighting_shots'
     $summary += $r
     Convert-BmpSet -SrcDir $shotSubDir -RenameMap @{
         'VIEWDIAG_0' = 'crate_appear_night.png'
@@ -203,6 +281,7 @@ if ($wanted -contains 'lighting') {
         '-WeatherIni', 'DayNight=yes,StartHour=23,Environment=Temperate',
         '-BenchExtra', $lampExtra
     )
+    Test-BenchGates -RunLabel $lampLabel -StepResult $rLamp -ShotSubDir $lampShots -RefSubName 'lampposts_shots'
     $summary += $rLamp
     Convert-BmpSet -SrcDir $lampShots -RenameMap @{
         'VIEWDIAG_0' = 'lighting_galite_tinting_night.png'
@@ -243,6 +322,7 @@ if ($wanted -contains 'lightstress') {
         '-WeatherIni', 'DayNight=yes,StartHour=23,Environment=Temperate',
         '-BenchExtra', $lsExtra
     )
+    Test-BenchGates -RunLabel $lsLabel -StepResult $rLs -ShotSubDir $lsShots -RefSubName 'lightstress_shots'
     $summary += $rLs
     Convert-BmpSet -SrcDir $lsShots -RenameMap @{
         'VIEWDIAG_0' = 'lightstress_night_arena.png'
@@ -282,6 +362,20 @@ if ($wanted -contains 'structures') {
         '-WeatherIni', 'DayNight=yes,StartHour=15,Environment=Temperate',
         '-BenchExtra', $stExtra
     )
+    $stLogPath = Join-Path $ResultsDir "$stLabel.log"
+    if ($rSt.Exit -eq 0 -and (Test-Path -LiteralPath $stLogPath)) {
+        $stTick = Select-String -Path $stLogPath -Pattern '\[VIEWDIAG\] struct_stress_tick .* power_off=(\d+) .* pwr_out=(\d+) pwr_drain=(\d+)' | Select-Object -Last 1
+        if ($stTick) {
+            $pOff = [int]$stTick.Matches[0].Groups[1].Value
+            $pOut = [int]$stTick.Matches[0].Groups[2].Value
+            $pDrn = [int]$stTick.Matches[0].Groups[3].Value
+            if ($pOut -lt $pDrn -or $pOff -le 0) {
+                Write-Warning "[$stLabel] StructStress power check failed (pwr_out=$pOut pwr_drain=$pDrn power_off=$pOff)"
+                $rSt.Exit = 2
+            }
+        }
+    }
+    Test-BenchGates -RunLabel $stLabel -StepResult $rSt -ShotSubDir $stShots -RefSubName 'structures_shots'
     $summary += $rSt
     Convert-BmpSet -SrcDir $stShots -RenameMap @{
         'VIEWDIAG_0' = 'structures_fortress_bars.png'
@@ -314,6 +408,7 @@ if ($wanted -contains 'weather') {
         '-WeatherIni', 'DayNight=yes,StartHour=21,Environment=Temperate,Type=Rain,Intensity=90',
         '-BenchExtra', 'RevealAll=yes,ShotFull=yes,ShotLag=1,HarmlessStrike0=166:112:189'
     )
+    Test-BenchGates -RunLabel $rainLabel -StepResult $rRain -ShotSubDir $rainShots -RefSubName 'weather_rain_shots'
     $summary += $rRain
     Convert-BmpSet -SrcDir $rainShots -RenameMap @{
         'VIEWDIAG_0' = 'weather_thunderstorm_bolt.png'
@@ -342,6 +437,7 @@ if ($wanted -contains 'weather') {
         '-WeatherIni', 'DayNight=yes,StartHour=21,Environment=Temperate,Type=IonStorm,Intensity=100',
         '-BenchExtra', 'RevealAll=yes,ShotFull=yes,ShotLag=1,IonStrike0=158:115:189,IonStrike1=151:114:189'
     )
+    Test-BenchGates -RunLabel $ionLabel -StepResult $rIon -ShotSubDir $ionShots -RefSubName 'weather_ion_shots'
     $summary += $rIon
     Convert-BmpSet -SrcDir $ionShots -RenameMap @{
         'VIEWDIAG_0' = 'weather_ion_storm_strike.png'
@@ -370,6 +466,7 @@ if ($wanted -contains 'weather') {
         '-WeatherIni', 'DayNight=yes,StartHour=10,Environment=Auto,Type=Auto',
         '-BenchExtra', 'RevealAll=yes,ShotFull=yes,ShotLag=1'
     )
+    Test-BenchGates -RunLabel $mutLabel -StepResult $rMut -ShotSubDir $mutShots -RefSubName 'weather_mutated_shots'
     $summary += $rMut
     Convert-BmpSet -SrcDir $mutShots -RenameMap @{
         'VIEWDIAG_0' = 'weather_mutated_tiers_head.png'
@@ -398,6 +495,7 @@ if ($wanted -contains 'weather') {
         '-WeatherIni', 'DayNight=yes,StartHour=10,Environment=Auto,Type=Auto',
         '-BenchExtra', 'RevealAll=yes,ShotFull=yes,ShotLag=1'
     )
+    Test-BenchGates -RunLabel $mut2Label -StepResult $rMut2 -ShotSubDir $mut2Shots -RefSubName 'weather_mutated_lworld_shots'
     $summary += $rMut2
     Convert-BmpSet -SrcDir $mut2Shots -RenameMap @{
         'VIEWDIAG_0' = 'weather_mutated_1lworld7_head.png'
@@ -431,6 +529,7 @@ if ($wanted -contains 'density') {
         '-WeatherIni', 'DayNight=yes,StartHour=16,Environment=Temperate',
         '-BenchExtra', 'RevealAll=yes,ShotFull=yes,ShotLag=1,MassBattle=720:84:112:14:15'
     )
+    Test-BenchGates -RunLabel $densLabel -StepResult $rDens -ShotSubDir $densShots -RefSubName 'density_shots'
     $summary += $rDens
     Convert-BmpSet -SrcDir $densShots -RenameMap @{
         'VIEWDIAG_0' = 'density_crowd_convoy.png'
@@ -481,11 +580,352 @@ if ($wanted -contains 'campaign') {
                 $rCamp.Exit = 2
             }
         }
+        Test-BenchGates -RunLabel $cLabel -StepResult $rCamp -ShotSubDir $cShots -RefSubName "${cStep}_shots"
         $summary += $rCamp
         Convert-BmpSet -SrcDir $cShots -RenameMap @{
             'VIEWDIAG_0' = "campaign_$($m.Key)_postload.png"
         } -DestDir $OutDir | Out-Null
     }
+}
+
+# 9. Combined-Arms Multi-Domain Stress (Scrolling + FogOfWar + Water/Bridges/Tunnels/Air/Subterranean/Stealth/Superweapons/EMP)
+if ($wanted -contains 'combined_arms') {
+    $caLabel = "${Label}_combined_arms"
+    $caGame = Join-Path $ScratchRoot $caLabel
+    $caShots = Join-Path $ResultsDir "${caLabel}_shots"
+    if (Test-Path $caShots) { Remove-Item $caShots -Recurse -Force -ErrorAction SilentlyContinue }
+    $caExtra = @(
+        'ShotFull=yes',
+        'ShotLag=1',
+        'CombinedArms=147:125:22:15',
+        'BridgeTest0=146:83:140:260'
+    ) -join ','
+    $rCa = Invoke-IsoStep 'combined_arms' @(
+        '-Kind', 'bench',
+        '-Exe', $Exe,
+        '-Label', $caLabel,
+        '-TimeoutSec', "$TimeoutSec",
+        '-GameDir', $caGame,
+        '-Map', 'arivruns.map',
+        '-Seed', '1',
+        '-AIPlayers', '3',
+        '-UnitCount', '12',
+        '-FogOfWar', 'yes',
+        '-ScrollPath',
+        '-ScrollSpeed', '8',
+        '-Frames', '420',
+        '-RenderWidth', '1920',
+        '-RenderHeight', '1080',
+        '-IniSet', 'Video/WindowWidth=1920,Video/WindowHeight=1080',
+        '-Player',
+        '-Shots',
+        '-ShotFrames', '115,215,310',
+        '-WeatherIni', 'DayNight=yes,StartHour=14,Environment=Temperate',
+        '-BenchExtra', $caExtra
+    )
+    $caLogPath = Join-Path $ResultsDir "$caLabel.log"
+    if ($rCa.Exit -eq 0 -and (Test-Path -LiteralPath $caLogPath)) {
+        $caSpawned = Select-String -Path $caLogPath -Pattern '\[VIEWDIAG\] combined_arms_spawned ' -Quiet
+        $caTick = Select-String -Path $caLogPath -Pattern '\[VIEWDIAG\] combined_arms_tick ' -Quiet
+        if (-not ($caSpawned -and $caTick)) {
+            Write-Warning "[$caLabel] CombinedArms telemetry missing (spawned=$caSpawned tick=$caTick)"
+            $rCa.Exit = 2
+        }
+    }
+    Test-BenchGates -RunLabel $caLabel -StepResult $rCa -ShotSubDir $caShots -RefSubName 'combined_arms_shots'
+    $summary += $rCa
+    Convert-BmpSet -SrcDir $caShots -RenameMap @{
+        'VIEWDIAG_0' = 'combined_arms_emp_air.png'
+        'VIEWDIAG_1' = 'combined_arms_ion_water.png'
+        'VIEWDIAG_2' = 'combined_arms_cluster_bridge.png'
+    } -DestDir $OutDir | Out-Null
+}
+
+# 10. Biomes, Fast Day/Night Relight Glide & Developer Zoom Scaler Filters (+ VisualModeToggle)
+if ($wanted -contains 'biomes_filters') {
+    # 10a. Snow Blizzard + Scroll
+    $snLabel = "${Label}_biomes_snow"
+    $snGame = Join-Path $ScratchRoot $snLabel
+    $snShots = Join-Path $ResultsDir "${snLabel}_shots"
+    if (Test-Path $snShots) { Remove-Item $snShots -Recurse -Force -ErrorAction SilentlyContinue }
+    $rSn = Invoke-IsoStep 'biomes_snow' @(
+        '-Kind', 'bench',
+        '-Exe', $Exe,
+        '-Label', $snLabel,
+        '-TimeoutSec', "$TimeoutSec",
+        '-GameDir', $snGame,
+        '-Map', 'permfrst.map',
+        '-Seed', '1',
+        '-AIPlayers', '1',
+        '-UnitCount', '14',
+        '-ScrollPath',
+        '-ScrollSpeed', '6',
+        '-Frames', '180',
+        '-RenderWidth', '1920',
+        '-RenderHeight', '1080',
+        '-Shots',
+        '-ShotFrames', '150',
+        '-WeatherIni', 'DayNight=yes,StartHour=14,Environment=Tundra,Type=Blizzard,Intensity=100',
+        '-BenchExtra', 'RevealAll=yes,ShotFull=yes,ShotLag=1'
+    )
+    Test-BenchGates -RunLabel $snLabel -StepResult $rSn -ShotSubDir $snShots -RefSubName 'biomes_snow_shots'
+    $summary += $rSn
+    Convert-BmpSet -SrcDir $snShots -RenameMap @{ 'VIEWDIAG_0' = 'biomes_snow_blizzard.png' } -DestDir $OutDir | Out-Null
+
+    # 10b. Desert Dust Storm + Fast Day/Night Relight Glide (DayLength=4 min from dawn hour 5)
+    $dsLabel = "${Label}_biomes_desert_glide"
+    $dsGame = Join-Path $ScratchRoot $dsLabel
+    $dsShots = Join-Path $ResultsDir "${dsLabel}_shots"
+    if (Test-Path $dsShots) { Remove-Item $dsShots -Recurse -Force -ErrorAction SilentlyContinue }
+    $rDs = Invoke-IsoStep 'biomes_desert_glide' @(
+        '-Kind', 'bench',
+        '-Exe', $Exe,
+        '-Label', $dsLabel,
+        '-TimeoutSec', "$TimeoutSec",
+        '-GameDir', $dsGame,
+        '-Map', 'g_canyon.map',
+        '-Seed', '1',
+        '-AIPlayers', '1',
+        '-UnitCount', '14',
+        '-ScrollPath',
+        '-ScrollSpeed', '6',
+        '-Frames', '300',
+        '-RenderWidth', '1920',
+        '-RenderHeight', '1080',
+        '-Shots',
+        '-ShotFrames', '80,260',
+        '-WeatherIni', 'DayNight=yes,StartHour=5,DayLength=4,Environment=Desert,Type=DustStorm,Intensity=95',
+        '-BenchExtra', 'RevealAll=yes,ShotFull=yes,ShotLag=1'
+    )
+    Test-BenchGates -RunLabel $dsLabel -StepResult $rDs -ShotSubDir $dsShots -RefSubName 'biomes_desert_shots'
+    $summary += $rDs
+    Convert-BmpSet -SrcDir $dsShots -RenameMap @{
+        'VIEWDIAG_0' = 'biomes_desert_dawn.png'
+        'VIEWDIAG_1' = 'biomes_desert_day_glide.png'
+    } -DestDir $OutDir | Out-Null
+
+    # 10c. Representative Zoom Scaler Shader Families (Lanczos2, xBRZ + VisualModeToggle, HQ4x)
+    $zoomCases = @(
+        @{ Key = 'lanczos2'; Scaler = 'Lanczos2'; Extra = 'RevealAll=yes,ShotFull=yes,ShotLag=1,Zoom=2' },
+        @{ Key = 'xbrz';     Scaler = 'xBRZ';     Extra = 'RevealAll=yes,ShotFull=yes,ShotLag=1,Zoom=2,VisualModeToggle=75' },
+        @{ Key = 'hq4x';     Scaler = 'HQ4x';     Extra = 'RevealAll=yes,ShotFull=yes,ShotLag=1,Zoom=2' }
+    )
+    foreach ($zc in $zoomCases) {
+        $zStep = "zoom_$($zc.Key)"
+        $zLabel = "${Label}_$zStep"
+        $zGame = Join-Path $ScratchRoot $zLabel
+        $zShots = Join-Path $ResultsDir "${zLabel}_shots"
+        if (Test-Path $zShots) { Remove-Item $zShots -Recurse -Force -ErrorAction SilentlyContinue }
+        $rZ = Invoke-IsoStep $zStep @(
+            '-Kind', 'bench',
+            '-Exe', $Exe,
+            '-Label', $zLabel,
+            '-TimeoutSec', "$TimeoutSec",
+            '-GameDir', $zGame,
+            '-Map', 'terrace.map',
+            '-Seed', '1',
+            '-AIPlayers', '1',
+            '-UnitCount', '20',
+            '-Frames', '130',
+            '-RenderWidth', '1920',
+            '-RenderHeight', '1080',
+            '-IniSet', "Video/WindowWidth=1920,Video/WindowHeight=1080,Debug/Developer=yes,Developer/WorldScaler=$($zc.Scaler),Developer/WorldSharpen=35",
+            '-Player',
+            '-Shots',
+            '-ShotFrames', '60,110',
+            '-ShotViews', '84:112,84:112',
+            '-WeatherIni', 'DayNight=yes,StartHour=15,Environment=Temperate',
+            '-BenchExtra', $zc.Extra
+        )
+        Test-BenchGates -RunLabel $zLabel -StepResult $rZ -ShotSubDir $zShots -RefSubName "${zStep}_shots"
+        $summary += $rZ
+        Convert-BmpSet -SrcDir $zShots -RenameMap @{
+            'VIEWDIAG_0' = "zoom_$($zc.Key)_before.png"
+            'VIEWDIAG_1' = "zoom_$($zc.Key)_after.png"
+        } -DestDir $OutDir | Out-Null
+    }
+}
+
+# 11. Multi-Backend Renderer Parity & GPU Timing Matrix (D3D11=1, D3D12=2, Vulkan=3)
+if ($wanted -contains 'renderers') {
+    $rendererNames = @{ 0 = 'auto'; 1 = 'd3d11'; 2 = 'd3d12'; 3 = 'vulkan'; 4 = 'opengl' }
+    foreach ($rid in $Renderers) {
+        $rName = if ($rendererNames.ContainsKey($rid)) { $rendererNames[$rid] } else { "r$rid" }
+        $rStep = "renderer_$rName"
+        $rLabel = "${Label}_$rStep"
+        $rGame = Join-Path $ScratchRoot $rLabel
+        $rShots = Join-Path $ResultsDir "${rLabel}_shots"
+        if (Test-Path $rShots) { Remove-Item $rShots -Recurse -Force -ErrorAction SilentlyContinue }
+        $rRend = Invoke-IsoStep $rStep @(
+            '-Kind', 'bench',
+            '-Exe', $Exe,
+            '-Label', $rLabel,
+            '-TimeoutSec', "$TimeoutSec",
+            '-GameDir', $rGame,
+            '-Map', 'terrace.map',
+            '-Seed', '1',
+            '-AIPlayers', '2',
+            '-UnitCount', '18',
+            '-ScrollPath',
+            '-ScrollSpeed', '6',
+            '-Renderer', "$rid",
+            '-Frames', '160',
+            '-RenderWidth', '1920',
+            '-RenderHeight', '1080',
+            '-IniSet', 'Video/WindowWidth=1920,Video/WindowHeight=1080',
+            '-Player',
+            '-Shots',
+            '-ShotFrames', '130',
+            '-ShotViews', '84:112',
+            '-WeatherIni', 'DayNight=yes,StartHour=21,Environment=Temperate',
+            '-BenchExtra', 'RevealAll=yes,ShotFull=yes,ShotLag=1,LightStress=40:6:84:112:18:10'
+        )
+        Test-BenchGates -RunLabel $rLabel -StepResult $rRend -ShotSubDir $rShots -RefSubName "${rStep}_shots"
+        $summary += $rRend
+        Convert-BmpSet -SrcDir $rShots -RenameMap @{ 'VIEWDIAG_0' = "renderer_${rName}.png" } -DestDir $OutDir | Out-Null
+    }
+}
+
+# 12. Heavy Mid-Battle Save/Load Round-Trip (MassBattle + CombinedArms + Aircraft + Projectiles + Firestorm)
+if ($wanted -contains 'combat_saveload') {
+    $csLabel = "${Label}_combat_saveload"
+    $csGame = Join-Path $ScratchRoot $csLabel
+    $csShots = Join-Path $ResultsDir "${csLabel}_shots"
+    if (Test-Path $csShots) { Remove-Item $csShots -Recurse -Force -ErrorAction SilentlyContinue }
+    $csExtra = @(
+        'RevealAll=yes',
+        'ShotFull=yes',
+        'ShotLag=1',
+        'MassBattle=120:84:112:14:15',
+        'CombinedArms=84:112:18:20',
+        'ForceFirestorm=yes',
+        'SaveLoadFrame=100:125'
+    ) -join ','
+    $rCs = Invoke-IsoStep 'combat_saveload' @(
+        '-Kind', 'bench',
+        '-Exe', $Exe,
+        '-Label', $csLabel,
+        '-TimeoutSec', "$TimeoutSec",
+        '-GameDir', $csGame,
+        '-Map', 'terrace.map',
+        '-Seed', '1',
+        '-AIPlayers', '3',
+        '-UnitCount', '12',
+        '-Frames', '180',
+        '-RenderWidth', '1920',
+        '-RenderHeight', '1080',
+        '-IniSet', 'Video/WindowWidth=1920,Video/WindowHeight=1080',
+        '-Player',
+        '-Shots',
+        '-ShotFrames', '95,155',
+        '-ShotViews', '84:112,84:112',
+        '-WeatherIni', 'DayNight=yes,StartHour=16,Environment=Temperate',
+        '-BenchExtra', $csExtra
+    )
+    $csLogPath = Join-Path $ResultsDir "$csLabel.log"
+    if ($rCs.Exit -eq 0 -and (Test-Path -LiteralPath $csLogPath)) {
+        $saveMatch = Select-String -Path $csLogPath -Pattern '\[VIEWDIAG\] saveload_save frame=(\d+) .* ok=1 units=(\d+) inf=(\d+) bld=(\d+) air=(\d+)' | Select-Object -Last 1
+        $loadMatch = Select-String -Path $csLogPath -Pattern '\[VIEWDIAG\] saveload_load ask_frame=\d+ restored_frame=(\d+) .* ok=1 units=(\d+) inf=(\d+) bld=(\d+) air=(\d+)' | Select-Object -Last 1
+        $postOk = Select-String -Path $csLogPath -Pattern '\[VIEWDIAG\] saveload_post ' -Quiet
+        $doneOk = Select-String -Path $csLogPath -Pattern 'BENCH_DONE' -Quiet
+        $countsOk = $false
+        if ($saveMatch -and $loadMatch) {
+            $sg = $saveMatch.Matches[0].Groups; $lg = $loadMatch.Matches[0].Groups
+            $countsOk = ($sg[1].Value -eq $lg[1].Value) -and ($sg[2].Value -eq $lg[2].Value) -and ($sg[3].Value -eq $lg[3].Value) -and ($sg[4].Value -eq $lg[4].Value) -and ($sg[5].Value -eq $lg[5].Value)
+        }
+        if (-not ($saveMatch -and $loadMatch -and $countsOk -and $postOk -and $doneOk)) {
+            Write-Warning "[$csLabel] Mid-battle Save/Load check failed (save=$([bool]$saveMatch) load=$([bool]$loadMatch) countsMatch=$countsOk post=$postOk done=$doneOk)"
+            $rCs.Exit = 2
+        }
+    }
+    Test-BenchGates -RunLabel $csLabel -StepResult $rCs -ShotSubDir $csShots -RefSubName 'combat_saveload_shots'
+    $summary += $rCs
+    Convert-BmpSet -SrcDir $csShots -RenameMap @{
+        'VIEWDIAG_0' = 'combat_saveload_presave.png'
+        'VIEWDIAG_1' = 'combat_saveload_postload.png'
+    } -DestDir $OutDir | Out-Null
+}
+
+# 13. Live Networked MassBattle Stress Soak (2P+2AI + HeapFill; HybridRollback when supported by exe, else Lockstep)
+if ($wanted -contains 'rollback_density') {
+    $rbLabel = "${Label}_rollback_density"
+    $soakRoot = Join-Path $ScratchRoot 'soak'
+    $rbArgs = @(
+        '-Kind', 'soak',
+        '-SoakScript', $resolvedSoak,
+        '-Exe', $Exe,
+        '-Label', $rbLabel,
+        '-TimeoutSec', "$TimeoutSec",
+        '-ResultsDir', $ResultsDir,
+        '-WorkRoot', $soakRoot,
+        '-GameDir', $resolvedData,
+        '-Instances', '2',
+        '-AIPlayers', '2',
+        '-Map', 'terrace.map',
+        '-Seed', '1',
+        '-UnitCount', '36',
+        '-Frames', '300',
+        '-Delay', '50',
+        '-Jitter', '15',
+        '-Loss', '5',
+        '-InjectEvery', '25',
+        '-HeapFill', 'CD,00',
+        '-MassBattle', '240:84:112:14:15',
+        '-BenchExtra', 'RevealAll=yes',
+        '-Renderer', '1',
+        '-WindowWidth', '640',
+        '-WindowHeight', '480',
+        '-RenderWidth', '640',
+        '-RenderHeight', '480'
+    )
+    if ($ExeHasRollback) {
+        $rbArgs += @('-NetcodeMode', 'HybridRollback', '-InjectRich', '-RequireRollbacks')
+    }
+    $rRb = Invoke-IsoStep 'rollback_density' $rbArgs
+    $summary += $rRb
+}
+
+# 14. 4-Player Full-Mesh HeapFill Determinism + Loss/Jitter/Reorder + MassBattle + Mid-Battle Drop Soak
+if ($wanted -contains 'soak_4p_heapfill') {
+    $s4Label = "${Label}_soak_4p_heapfill"
+    $soakRoot = Join-Path $ScratchRoot 'soak'
+    $s4Args = @(
+        '-Kind', 'soak',
+        '-SoakScript', $resolvedSoak,
+        '-Exe', $Exe,
+        '-Label', $s4Label,
+        '-TimeoutSec', "$TimeoutSec",
+        '-ResultsDir', $ResultsDir,
+        '-WorkRoot', $soakRoot,
+        '-GameDir', $resolvedData,
+        '-Instances', '4',
+        '-AIPlayers', '2',
+        '-Map', 'terrace.map',
+        '-Seed', '77',
+        '-UnitCount', '16',
+        '-Frames', '360',
+        '-Delay', '60',
+        '-Jitter', '20',
+        '-Loss', '10',
+        '-Reorder', '5',
+        '-InjectEvery', '25',
+        '-HeapFill', 'CD,00,AB,5A',
+        '-DropInstance', '3',
+        '-DropAfterSec', '45',
+        '-ReconnectTicks', '300',
+        '-MassBattle', '60:84:112:14:15',
+        '-BenchExtra', 'RevealAll=yes',
+        '-Renderer', '1',
+        '-WindowWidth', '640',
+        '-WindowHeight', '480',
+        '-RenderWidth', '640',
+        '-RenderHeight', '480'
+    )
+    if ($ExeHasRollback) {
+        $s4Args += @('-NetcodeMode', 'HybridRollback', '-InjectRich')
+    }
+    $rS4 = Invoke-IsoStep 'soak_4p_heapfill' $s4Args
+    $summary += $rS4
 }
 
 # Aggregate results & bench telemetry
@@ -509,8 +949,42 @@ foreach ($benchLog in Get-ChildItem $ResultsDir -Filter "${Label}_*.log" -ErrorA
     if ($bline) {
         $reportLines += "  $($benchLog.Name): $($bline.Line.Trim())"
     }
-    foreach ($sline in Select-String -Path $benchLog.FullName -Pattern '\[VIEWDIAG\] (saveload_save|saveload_load|saveload_post|struct_stress_spawned|struct_stress_tick|light_stress_spawned|light_stress_tick|mass_battle_spawned|mass_battle_tick)' | Select-Object -Last 3) {
+    $txtPeer = [System.IO.Path]::ChangeExtension($benchLog.FullName, '.txt')
+    if (Test-Path -LiteralPath $txtPeer) {
+        $sumPeer = Select-String -Path $txtPeer -Pattern '^BENCH_SUMMARY ' | Select-Object -Last 1
+        if ($sumPeer) {
+            $reportLines += "    $($sumPeer.Line.Trim())"
+        }
+        $rendLine = Select-String -Path $txtPeer -Pattern 'Video: renderer is' | Select-Object -Last 1
+        if ($rendLine) {
+            $reportLines += "    $($rendLine.Line.Trim())"
+        }
+    }
+    foreach ($sline in Select-String -Path $benchLog.FullName -Pattern '\[VIEWDIAG\] (saveload_save|saveload_load|saveload_post|struct_stress_spawned|struct_stress_tick|light_stress_spawned|light_stress_tick|mass_battle_spawned|mass_battle_tick|combined_arms_spawned|combined_arms_super|combined_arms_tick)' | Select-Object -Last 4) {
         $reportLines += "    $($sline.Line.Trim())"
+    }
+    $nline = Select-String -Path $benchLog.FullName -Pattern 'NETROLLBACK ' | Select-Object -Last 1
+    if ($nline) {
+        $reportLines += "    $($nline.Line.Trim())"
+    }
+}
+foreach ($soakSuffix in 'rollback_density', 'soak_4p_heapfill') {
+    $soakDir = Join-Path (Join-Path $ScratchRoot 'soak') "${Label}_${soakSuffix}"
+    if (Test-Path -LiteralPath $soakDir) {
+        foreach ($instLog in Get-ChildItem $soakDir -Filter 'inst*.log' -ErrorAction SilentlyContinue | Sort-Object Name) {
+            $nline = Select-String -Path $instLog.FullName -Pattern 'NETROLLBACK ' | Select-Object -Last 1
+            if ($nline) {
+                $reportLines += "  ${Label}_${soakSuffix}/$($instLog.Name): $($nline.Line.Trim())"
+            }
+            $dline = Select-String -Path $instLog.FullName -Pattern 'Drop agreement:' | Select-Object -Last 1
+            if ($dline) {
+                $reportLines += "    ${soakSuffix}/$($instLog.Name): $($dline.Line.Trim())"
+            }
+            $mline = Select-String -Path $instLog.FullName -Pattern '\[VIEWDIAG\] (mass_battle_spawned|mass_battle_tick)' | Select-Object -Last 1
+            if ($mline) {
+                $reportLines += "    ${soakSuffix}/$($instLog.Name): $($mline.Line.Trim())"
+            }
+        }
     }
 }
 

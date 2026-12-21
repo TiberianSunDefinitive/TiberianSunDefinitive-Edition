@@ -88,6 +88,37 @@ namespace VeteranLogic
 	}
 
 	/// <summary>
+	/// The rank shown as a cameo overlay for an object's experience: 2 elite, 1 veteran,
+	/// 0 for rookie, below-rookie, or NaN (no overlay).
+	/// </summary>
+	inline int Cameo_Rank_Of(double experience)
+	{
+		if (Is_Elite(experience)) return 2;
+		if (Is_Veteran(experience)) return 1;
+		return 0;
+	}
+
+	/// <summary>
+	/// The rank a production cameo shows from the house's granted veterancy (such as captured
+	/// Armories). Buildings and untrainable types never receive granted veterancy.
+	/// </summary>
+	inline int Production_Cameo_Rank(bool is_building, bool trainable, int granted_rank)
+	{
+		if (is_building || !trainable || granted_rank <= 0) return 0;
+		return std::min(granted_rank, 2);
+	}
+
+	/// <summary>
+	/// Folds a represented member's cameo rank into a selection or control-group summary
+	/// (start at -1). Keeps the lowest rank shared across all represented members.
+	/// </summary>
+	inline int Combine_Selection_Rank(int current, int member_rank)
+	{
+		member_rank = std::clamp(member_rank, 0, 2);
+		return (current < 0) ? member_rank : std::min(current, member_rank);
+	}
+
+	/// <summary>
 	/// Whether a match plays with rank bonuses: the rules' [General] RankBonuses= and the mode's
 	/// (MODES.INI RankBonuses=, no in Horde Defence) must both say yes.
 	/// </summary>

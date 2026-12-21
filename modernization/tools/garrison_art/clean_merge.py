@@ -15,7 +15,8 @@ import dealias as DA
 K = 4
 OPT = {'CITY22_T0': dict(take=[(318, 332, 340, 357)],         # board across the small corner window
                          cut=[(180, 267, 188, 274)]),
-       'CITY16_T0': dict(take=[(195, 168, 248, 230), (190, 298, 265, 395), (408, 312, 456, 366), (500, 432, 600, 512), (298, 388, 342, 432), (386, 438, 406, 464)], cut=[(346, 436, 356, 447)])}   # boards and dug-out windows on the lattice strips, crates, wire loop, last sandbags at the foot (wave 3800 pods run)         # pale crumb at the left eaves tip: 3 texels high, outside the opened outline (owner, 2026-12-15 night)
+       'CITY16_T0': dict(take=[(195, 168, 248, 230), (190, 298, 265, 395), (408, 312, 456, 366), (500, 432, 600, 512), (298, 388, 342, 432), (386, 438, 406, 464)], cut=[(346, 436, 356, 447)]),
+       'CITY11_T0': dict(take=[(400, 296, 424, 342), (455, 290, 495, 326)])}   # left wood plank tips and corrugated sheet strip left between mask lobes
 
 
 def over(m, bg=110.):
@@ -73,7 +74,7 @@ def prop_mask(old, acc, new, spr, opt):
     d = differ(over(old), over(new)); c = differ(chroma(over(old)), chroma(over(new)))   # colour tells brown wood from grey slate where brightness does not
     quiet = spr & oa & ~ndi.binary_dilation(acc > 12, iterations=20); ys = np.nonzero(spr.any(1))[0]; quiet[int(ys[0] + (ys[-1] - ys[0]) * .5):] = False
     n99, n999 = np.percentile(d[quiet], [99, 99.9]); cn = np.percentile(c[quiet], 99.9)      # how much Gemini redrew what it should have left alone
-    hi, lo, ch = max(14, 2 * n999), max(5, n99), max(3.2, 1.3 * cn)
+    hi, lo, ch = min(30., max(14., 2 * n999)), min(8., max(5., n99)), min(28., max(3.2, 1.3 * cn))  # cap outliers from thin/collapsed roof edges
     near = ndi.binary_dilation(spr, iterations=6)
     paint = ndi.binary_dilation(acc > 12, iterations=2)
     gone = drop_small(ndi.binary_opening(oa & ~na, iterations=1), 12) | drop_small(oa & ~na & ~near, 4)

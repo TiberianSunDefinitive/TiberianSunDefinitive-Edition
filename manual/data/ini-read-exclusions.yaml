@@ -277,13 +277,6 @@ site_exclusions:
     classification: excluded
     reason: Preview dimensions describe generated compressed map artwork and are not an authored setting.
 
-  - path: code/techtype.cpp
-    function: TechnoTypeClass::Post_Load
-    keys: [Cameo]
-    classification: duplicate
-    canonical_key: Cameo
-    reason: Save-game restoration re-reads the same Cameo art setting already extracted from the type reader.
-
   # The map digest is written into the tail of a map file by the editor and read
   # back only to check that two players hold the same scenario. Its entry name is
   # the numeral 1, which is why no rule could name it until the key-name contract
@@ -407,6 +400,12 @@ site_exclusions:
     keys: [SearchPaths]
     classification: excluded
     reason: The folder list belongs to the deployment file that describes where a distribution keeps its own files, and is documented as part of that format rather than as game data.
+
+  - path: code/gamedirs.cpp
+    function: Init_Search_Folders
+    keys: [ProjectName, ProjectVersion]
+    classification: excluded
+    reason: Display branding fields belong to the deployment file OPENTS.INI and are documented as part of that format rather than as game data.
 
   - path: code/spawnerconfig.cpp
     function: SpawnerConfigClass::Read_Slots
@@ -704,12 +703,6 @@ site_exclusions:
     reason: Tuning switches for text-only skirmish AI chatter cooldowns and per-house caps; no INI file sets them and they are not supported settings yet.
   # --- chatter-15b end ---
 
-  - path: code/spawner.cpp
-    function: Spawner_Prepare
-    keys: [AIMode]
-    classification: excluded
-    reason: Test-harness switch that forces a computer seat "new" or "classic" (also AIMode1 to AIMode16, one per seat) for measuring the computer player; it is not a supported setting.
-
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
     keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, CursorDump, DepotTest, DrawEvery, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonShow, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinCensus, VeinDump, VeinholeKill, VeinholeWake, WallSlope, WeatherTrace, Zoom]
@@ -1006,6 +999,13 @@ site_exclusions:
     keys: [VeinsGrowOnSlopes]
     classification: duplicate
     canonical_key: VeinsGrowOnSlopes
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [VeinholeSlopeReach]
+    classification: duplicate
+    canonical_key: VeinholeSlopeReach
     reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
 
   - path: code/saveload.cpp
@@ -1443,7 +1443,7 @@ site_exclusions:
 
   - path: code/isotype.cpp
     function: Append_Generated_Sets
-    keys: [AllowBurrowing, AllowTiberium, Morphable, RampBase, TilesInSet]
+    keys: [AllowBurrowing, AllowTiberium, AllowVeins, AllowedSmudges, AllowedTiberiums, Morphable, RampBase, TilesInSet, WaterTunnel]
     classification: excluded
     reason: A generated tile set takes these flags from the theatre tile set of its ground (a slope set from the theatre's ramp set, named by RampBase), whose section the catalog already holds; the section is chosen by number at run time.
 
@@ -1530,3 +1530,460 @@ site_exclusions:
     keys: [Log]
     classification: excluded
     reason: The game writes this record itself to keep a player's progress or last choices (the tour's log), so it is not an authored setting.
+
+  - path: code/vanimtype.cpp
+    function: VoxelAnimTypeClass::Read_Stop_Sound
+    keys: [StopSound]
+    classification: duplicate
+    canonical_key: StopSound
+    reason: Save-game restoration re-reads the same StopSound setting extracted from VoxelAnimTypeClass::Read_INI.
+
+  - path: code/weapon.cpp
+    function: WeaponTypeClass::Read_Single_Burst_Report
+    keys: [SingleBurstReport]
+    classification: duplicate
+    canonical_key: SingleBurstReport
+    reason: Save-game restoration re-reads the same SingleBurstReport setting extracted from WeaponTypeClass::Read_INI.
+
+  - path: code/techtype.cpp
+    function: TechnoTypeClass::Read_Local_Pips
+    keys: [SpecialPipIndex]
+    classification: duplicate
+    canonical_key: SpecialPipIndex
+    reason: Save-game restoration re-reads the same SpecialPipIndex setting extracted from TechnoTypeClass::Read_INI.
+
+  - path: code/techtype.cpp
+    function: TechnoTypeClass::Read_Local_Pips
+    keys: [MaxPips]
+    classification: duplicate
+    canonical_key: MaxPips
+    reason: Save-game restoration re-reads the same per-type MaxPips setting extracted from TechnoTypeClass::Read_INI.
+
+  - path: code/rules.cpp
+    function: RulesClass::Read_Local_Audio_Visual
+    keys: [MaxPips]
+    classification: duplicate
+    canonical_key: MaxPips
+    reason: Save-game restoration re-reads the same global MaxPips setting extracted from RulesClass::Audio_Visual_Rules.
+
+  - path: code/rules.cpp
+    function: RulesClass::Read_Local_Audio_Visual
+    keys: [VoxelLightAzimuth]
+    classification: duplicate
+    canonical_key: VoxelLightAzimuth
+    reason: Save-game restoration re-reads the same VoxelLightAzimuth setting extracted from RulesClass::Audio_Visual_Rules.
+
+  - path: code/rules.cpp
+    function: RulesClass::Read_Local_Audio_Visual
+    keys: [VoxelLightElevation]
+    classification: duplicate
+    canonical_key: VoxelLightElevation
+    reason: Save-game restoration re-reads the same VoxelLightElevation setting extracted from RulesClass::Audio_Visual_Rules.
+
+  - path: code/rules.cpp
+    function: RulesClass::Read_Local_Audio_Visual
+    keys: [VoxelShadowOffset]
+    classification: duplicate
+    canonical_key: VoxelShadowOffset
+    reason: Save-game restoration re-reads the same VoxelShadowOffset setting extracted from RulesClass::Audio_Visual_Rules.
+
+  - path: code/warhead.cpp
+    function: WarheadTypeClass::Read_Local_Presentation
+    keys: [CombatLightSize]
+    classification: duplicate
+    canonical_key: CombatLightSize
+    reason: Save-game restoration re-reads the same CombatLightSize setting extracted from WarheadTypeClass::Read_INI.
+
+  - path: code/warhead.cpp
+    function: WarheadTypeClass::Read_Local_Presentation
+    keys: [ShakeXlo]
+    classification: duplicate
+    canonical_key: ShakeXlo
+    reason: Save-game restoration re-reads the same ShakeXlo setting extracted from WarheadTypeClass::Read_INI.
+
+  - path: code/warhead.cpp
+    function: WarheadTypeClass::Read_Local_Presentation
+    keys: [ShakeXhi]
+    classification: duplicate
+    canonical_key: ShakeXhi
+    reason: Save-game restoration re-reads the same ShakeXhi setting extracted from WarheadTypeClass::Read_INI.
+
+  - path: code/warhead.cpp
+    function: WarheadTypeClass::Read_Local_Presentation
+    keys: [ShakeYlo]
+    classification: duplicate
+    canonical_key: ShakeYlo
+    reason: Save-game restoration re-reads the same ShakeYlo setting extracted from WarheadTypeClass::Read_INI.
+
+  - path: code/warhead.cpp
+    function: WarheadTypeClass::Read_Local_Presentation
+    keys: [ShakeYhi]
+    classification: duplicate
+    canonical_key: ShakeYhi
+    reason: Save-game restoration re-reads the same ShakeYhi setting extracted from WarheadTypeClass::Read_INI.
+
+  - path: code/tiberium.cpp
+    function: TiberiumClass::Read_Local_Pips
+    keys: [PipIndex]
+    classification: duplicate
+    canonical_key: PipIndex
+    reason: Save-game restoration re-reads the same PipIndex setting extracted from TiberiumClass::Read_INI.
+
+  - path: code/tiberium.cpp
+    function: TiberiumClass::Read_Local_Pips
+    keys: [PipDrawOrder]
+    classification: duplicate
+    canonical_key: PipDrawOrder
+    reason: Save-game restoration re-reads the same PipDrawOrder setting extracted from TiberiumClass::Read_INI.
+
+  - path: code/rules.cpp
+    function: RulesClass::Read_Local_Audio_Visual
+    keys: [WeedPipIndex]
+    classification: duplicate
+    canonical_key: WeedPipIndex
+    reason: Save-game restoration re-reads the same WeedPipIndex setting extracted from RulesClass::Audio_Visual_Rules.
+
+  - path: code/animtype.cpp
+    function: AnimTypeClass::Read_Local_Presentation
+    keys: [ZAdjust]
+    classification: duplicate
+    canonical_key: ZAdjust
+    reason: Save-game restoration re-reads the same ZAdjust setting extracted from AnimTypeClass::Read_INI.
+
+  - path: code/suprtype.cpp
+    function: SuperWeaponTypeClass::Read_Local_Presentation
+    keys: [ActionOutOfRange]
+    classification: duplicate
+    canonical_key: ActionOutOfRange
+    reason: Save-game restoration re-reads the same ActionOutOfRange setting extracted from SuperWeaponTypeClass::Read_INI.
+
+  - path: code/techtype.cpp
+    function: TechnoTypeClass::Read_Local_Idle_Rules
+    keys: [IdleRate]
+    classification: duplicate
+    canonical_key: IdleRate
+    reason: Save-game restoration re-reads the same RULES.INI IdleRate setting extracted from TechnoTypeClass::Read_INI.
+
+  - path: code/techtype.cpp
+    function: TechnoTypeClass::Read_Local_Idle_Art
+    keys: [IdleRate]
+    classification: duplicate
+    canonical_key: IdleRate
+    reason: Save-game restoration re-reads the same ART.INI IdleRate override extracted from TechnoTypeClass::Read_INI.
+
+  - path: code/unittype.cpp
+    function: UnitTypeClass::Read_Local_Idle_Art
+    keys: [StartIdleFrame]
+    classification: duplicate
+    canonical_key: StartIdleFrame
+    reason: Save-game restoration re-reads the same StartIdleFrame setting extracted from UnitTypeClass::Read_INI.
+
+  - path: code/unittype.cpp
+    function: UnitTypeClass::Read_Local_Idle_Art
+    keys: [IdleFrames]
+    classification: duplicate
+    canonical_key: IdleFrames
+    reason: Save-game restoration re-reads the same IdleFrames setting extracted from UnitTypeClass::Read_INI.
+
+  - path: code/animtype.cpp
+    function: AnimTypeClass::Read_Local_Presentation
+    keys: [Layer]
+    classification: duplicate
+    canonical_key: Layer
+    reason: Save-game restoration re-reads the same Layer setting extracted from AnimTypeClass::Read_INI.
+
+  - path: code/animtype.cpp
+    function: AnimTypeClass::Read_Local_Presentation
+    keys: [Shadow]
+    classification: duplicate
+    canonical_key: Shadow
+    reason: Save-game restoration re-reads the same Shadow setting extracted from AnimTypeClass::Read_INI.
+
+  - path: code/suprtype.cpp
+    function: SuperWeaponTypeClass::Read_Local_Presentation
+    keys: [ShowTimer]
+    classification: duplicate
+    canonical_key: ShowTimer
+    reason: Save-game restoration re-reads the same ShowTimer setting extracted from SuperWeaponTypeClass::Read_INI.
+
+  - path: code/unittype.cpp
+    function: UnitTypeClass::Read_Local_Idle_Art
+    keys: [WakeAnim]
+    classification: duplicate
+    canonical_key: WakeAnim
+    reason: Save-game restoration re-reads the same WakeAnim setting extracted from UnitTypeClass::Read_INI.
+
+  - path: code/unittype.cpp
+    function: UnitTypeClass::Read_Local_Idle_Art
+    keys: [WakeAnimRate]
+    classification: duplicate
+    canonical_key: WakeAnimRate
+    reason: Save-game restoration re-reads the same WakeAnimRate setting extracted from UnitTypeClass::Read_INI.
+
+  - path: code/unittype.cpp
+    function: UnitTypeClass::Read_Local_Idle_Art
+    keys: [IdleWakeAnim]
+    classification: duplicate
+    canonical_key: IdleWakeAnim
+    reason: Save-game restoration re-reads the same IdleWakeAnim setting extracted from UnitTypeClass::Read_INI.
+
+  - path: code/unittype.cpp
+    function: UnitTypeClass::Read_Local_Idle_Art
+    keys: [HideWakeWhenCloaked]
+    classification: duplicate
+    canonical_key: HideWakeWhenCloaked
+    reason: Save-game restoration re-reads the same HideWakeWhenCloaked setting extracted from UnitTypeClass::Read_INI.
+
+  - path: code/objtype.cpp
+    function: ObjectTypeClass::Read_Local_Water_Alt
+    keys: [WaterAlt, NoSpawnAlt]
+    classification: duplicate
+    canonical_key: WaterAlt
+    reason: Save-game restoration re-reads the same WaterAlt and NoSpawnAlt settings extracted from ObjectTypeClass::Read_INI.
+
+  - path: code/weapon.cpp
+    function: WeaponTypeClass::Read_Local_Electric_Bolt
+    keys: [IsElectricBolt, EBoltSegmentCount, EBoltLifetime, EBoltIterations, EBoltDeviation, EBoltColor1, EBoltColor2, EBoltColor3]
+    classification: duplicate
+    canonical_key: IsElectricBolt
+    reason: Save-game restoration re-reads the same electric bolt settings extracted from WeaponTypeClass::Read_INI.
+
+  - path: code/uicontrol.cpp
+    function: Read_Side_Color_Overrides
+    keys: [UIColor, ToolTipColor, ToolTipBorderColor, ToolTipBackgroundColor, HoverHighlightColor]
+    classification: duplicate
+    canonical_key: UIColor
+    reason: Per-side override sections in UI.INI re-read the same color keys extracted from [Ingame] in UIControlsClass::Read_INI.
+
+  - path: code/scenario.cpp
+    function: Pick_Load_Background_Name
+    keys: [Player]
+    classification: duplicate
+    canonical_key: Player
+    reason: Loading-screen selection peeks at [Basic] Player before the full scenario reader parses it.
+
+  - path: code/weapon.cpp
+    function: WeaponTypeClass::Read_Local_Attack_Cursors
+    keys: [CursorAttack, CursorStayAttack]
+    classification: duplicate
+    canonical_key: CursorAttack
+    reason: Save-game restoration re-reads the same CursorAttack and CursorStayAttack settings extracted from WeaponTypeClass::Read_INI.
+
+  - path: code/rules.cpp
+    function: RulesClass::Read_Armor_Types
+    keys: [Modifier, ForceFire, Retaliate, PassiveAcquire, BaseArmor]
+    classification: excluded
+    reason: Per-armor registry settings read from dynamic sections listed under [ArmorTypes], rather than a flat class reader.
+
+  - path: code/vox.cpp
+    function: Init_Eva_Registry
+    keys: [Priority, Delay, Volume, FShift, Sound, Text, Category, Control]
+    classification: excluded
+    reason: Custom announcement settings read from [Defaults] and dynamic entry sections in EVA.INI, rather than a flat class reader.
+
+  - path: code/rules.cpp
+    function: RulesClass::Read_Rocket_Types
+    keys: [PauseFrames, TiltFrames, PitchInitial, PitchFinal, TurnRate, RaiseRate, Acceleration, Altitude, Damage, EliteDamage, BodyLength, LazyCurve, CruiseMissile, CloseEnoughFactor, Type, Warhead, EliteWarhead, TakeoffAnim, TrailAnim, TrailSpawnDelay, TrailAppearDelay, Inaccuracy]
+    classification: excluded
+    reason: Per-rocket settings read from dynamic sections listed under [RocketTypes], rather than a flat class reader.
+
+  - path: code/init.cpp
+    function: Refresh_Retiring_Techno_Cameo
+    keys: [Cameo]
+    classification: duplicate
+    canonical_key: Cameo
+    reason: Cameo refresh re-reads the same Cameo art setting extracted from the type reader.
+
+  - path: code/restate.cpp
+    function: RestateMission::Init
+    keys: [Briefing]
+    classification: duplicate
+    canonical_key: Briefing
+    reason: Mission briefing dialog re-reads the same Briefing lookup extracted from Read_Scenario_INI.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [TechBuilding]
+    classification: duplicate
+    canonical_key: TechBuilding
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [Indestructible]
+    classification: duplicate
+    canonical_key: Indestructible
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [LegalTarget]
+    classification: duplicate
+    canonical_key: LegalTarget
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [Nominal]
+    classification: duplicate
+    canonical_key: Nominal
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [AvoidTiberium]
+    classification: duplicate
+    canonical_key: AvoidTiberium
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [TiberiumPathCost]
+    classification: duplicate
+    canonical_key: TiberiumPathCost
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [WindGasDriftScale]
+    classification: duplicate
+    canonical_key: WindGasDriftScale
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [RainGasWashoutPercent]
+    classification: duplicate
+    canonical_key: RainGasWashoutPercent
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [MudWheelSpeedPercent]
+    classification: duplicate
+    canonical_key: MudWheelSpeedPercent
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [BlizzardOffroadSpeedPercent]
+    classification: duplicate
+    canonical_key: BlizzardOffroadSpeedPercent
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [LightCountersNightPenalty]
+    classification: duplicate
+    canonical_key: LightCountersNightPenalty
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [HeavyRainSightPercent]
+    classification: duplicate
+    canonical_key: HeavyRainSightPercent
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [NightSightPercent]
+    classification: duplicate
+    canonical_key: NightSightPercent
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [BlizzardAirPenaltyPercent]
+    classification: duplicate
+    canonical_key: BlizzardAirPenaltyPercent
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [WindBallisticDrift]
+    classification: duplicate
+    canonical_key: WindBallisticDrift
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [IonStormAutoRTBAI]
+    classification: duplicate
+    canonical_key: IonStormAutoRTBAI
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [IonStormTiberiumGrowthPercent]
+    classification: duplicate
+    canonical_key: IonStormTiberiumGrowthPercent
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [DryLightningTreeFire]
+    classification: duplicate
+    canonical_key: DryLightningTreeFire
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SeesOverWalls]
+    classification: duplicate
+    canonical_key: SeesOverWalls
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/shellholo.cpp
+    function: Holo_Shot
+    keys: [HudTrialTag]
+    classification: excluded
+    reason: Benchmark harness tag for HUD screenshot captures; it is not an authored setting.
+
+  - path: code/shellload.cpp
+    function: LoadScreenClass::Refresh_Briefing
+    keys: [Briefing]
+    classification: duplicate
+    canonical_key: Briefing
+    reason: Mission briefing dialog re-reads the same Briefing lookup extracted from Read_Scenario_INI.
+
+  - path: code/spawnerconfig.cpp
+    function: SpawnerConfigClass::Read_INI
+    keys: [AIMode]
+    classification: excluded
+    reason: Test-harness switch that forces computer seats between new and classic AI (including AIMode1 to AIMode16); it is not a supported setting.
+
+  - path: code/suprtype.cpp
+    function: Super_Read_Alert_List_Flags
+    keys: [ShowInAlertList]
+    classification: duplicate
+    canonical_key: ShowInAlertList
+    reason: Save-game restoration re-reads the same ShowInAlertList flag extracted from SuperWeaponTypeClass::Read_INI.
+
+  - path: code/techtype.cpp
+    function: TechnoTypeClass::Reload_Cameo
+    keys: [Cameo]
+    classification: duplicate
+    canonical_key: Cameo
+    reason: Cameo refresh re-reads the same Cameo art setting extracted from the type reader.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [CombinedArms]
+    classification: excluded
+    reason: Benchmark harness switch for combined-arms test captures; it is not an authored setting.
+
+
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Reread_Mission_Capture
+    keys: [Capturable]
+    classification: duplicate
+    canonical_key: Capturable
+    reason: Mission load re-reads the same Capturable flag extracted from BuildingTypeClass::Read_INI.
+
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Post_Read_Tile_Fixup
+    keys: [ToTile]
+    classification: duplicate
+    canonical_key: ToTile
+    reason: Post-read tile fixup re-reads the same ToTile setting extracted from BuildingTypeClass::Read_INI.

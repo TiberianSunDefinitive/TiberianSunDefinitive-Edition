@@ -32,7 +32,6 @@
 #pragma once
 
 //#define	HMI_DRIVER	TRUE
-#include "dsound.h"
 #include "soscomp.h"
 
 /*
@@ -42,6 +41,6 @@
 #define	MAX_SFX		32
 
 /*
-**	Size of secondary DirectSound ring buffer (128 KB gives ~743 ms at 44.1 kHz 16-bit stereo).
+**	Size of per-slot streaming ring buffer (128 KB gives ~743 ms at 44.1 kHz 16-bit stereo).
 */
 #define	SECONDARY_BUFFER_SIZE		(1024*128)

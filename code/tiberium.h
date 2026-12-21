@@ -49,6 +49,7 @@ class TiberiumClass : public AbstractTypeClass
 		virtual void Compute_CRC(CRCEngine & crc) const override;
 		virtual int Fetch_Heap_ID(void) const override { return(HeapID); }
 		virtual bool Read_INI(CCINIClass const & ini) override;
+		void Read_Local_Pips(CCINIClass const & ini);
 
 		static bool Process(CCINIClass const & ini);
 
@@ -162,6 +163,17 @@ class TiberiumClass : public AbstractTypeClass
 		 * tiberium cannot take root on a slope at all.
 		 */
 		int RampVariety;
+
+		// Presentation-only storage pip frame and draw order (not saved or CRC'd).
+		int PipIndex;
+		int PipDrawOrder;
+
+		bool IsTiberiumHeal;
+		int HealAmount;
+		int SpreadMax;
+		int GrowthMax;
+		int MinSpreadStage;
+		int SpreadSpawnStage;
 
 		/*
 		 * This is the number of records handed out of the SpreadNodes pool so far. The pool is

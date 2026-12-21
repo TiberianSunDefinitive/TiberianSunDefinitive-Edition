@@ -27,13 +27,15 @@ SaveVersionInfo::SaveVersionInfo(void) :
 	Version(0),
 	CampaignNumber(-1),
 	ScenarioNumber(0),
-	GameType(GAME_NORMAL)
+	GameType(GAME_NORMAL),
+	HasRunID(false)
 {
 	ScenarioDescription[0] = '\0';
 	PlayerHouse[0] = '\0';
 	UnknownString[0] = '\0';
 	PlayerName[0] = '\0';
 	ExecutableName[0] = '\0';
+	RunID[0] = '\0';
 
 	StartTime.dwLowDateTime = 0;
 	StartTime.dwHighDateTime = 0;
@@ -317,6 +319,31 @@ int SaveVersionInfo::Get_Game_Type(void)
 }
 
 
+void SaveVersionInfo::Set_Run_ID(char const * id)
+{
+	if (id == NULL || id[0] == '\0') {
+		RunID[0] = '\0';
+		HasRunID = false;
+		return;
+	}
+	strncpy(RunID, id, ARRAY_SIZE(RunID) - 1);
+	RunID[ARRAY_SIZE(RunID) - 1] = '\0';
+	HasRunID = true;
+}
+
+
+char const * SaveVersionInfo::Get_Run_ID(void) const
+{
+	return(RunID);
+}
+
+
+bool SaveVersionInfo::Has_Run_ID(void) const
+{
+	return(HasRunID);
+}
+
+
 /// <summary>
 /// Saves the version information into a save file.
 /// This routine is called while a save game is being written. It records every value into
@@ -332,6 +359,9 @@ HRESULT SaveVersionInfo::Save(IStorage *storage)
 	}
 
 	DebugString("Attempting to obtain PropertySetStorage interface\n");
+
+	HasRunID = false;
+	RunID[0] = '\0';
 
 	IPropertySetStoragePtr storageset;
 	HRESULT res;
@@ -406,6 +436,13 @@ HRESULT SaveVersionInfo::Save(IStorage *storage)
 			return(res);
 		}
 
+		if (RunID[0] != '\0') {
+			res = Save_String_Set(storageset, PIDSI_RUN_ID, RunID);
+			if (FAILED(res)) {
+				return(res);
+			}
+		}
+
 	} else {
 		DebugString("\t***** FAILED!\n");
 	}
@@ -477,6 +514,13 @@ HRESULT SaveVersionInfo::Save(IStorage *storage)
 		return(res);
 	}
 
+	if (RunID[0] != '\0') {
+		res = Save_String(storage, PIDSI_RUN_ID, RunID);
+		if (FAILED(res)) {
+			return(res);
+		}
+	}
+
 	return(S_OK);
 }
 
@@ -496,6 +540,9 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 	if (storage == NULL) {
 		return(E_POINTER);
 	}
+
+	HasRunID = false;
+	RunID[0] = '\0';
 
 	IPropertySetStoragePtr storageset;
 	HRESULT res;
@@ -561,6 +608,12 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 		res = Load_Int_Set(storageset, PIDSI_GAME_TYPE, &GameType);
 		if (FAILED(res)) {
 			return(res);
+		}
+
+		buf[0] = '\0';
+		if (Load_String_Set(storageset, PIDSI_RUN_ID, buf) == S_OK) {
+			Set_Run_ID(buf);
+			HasRunID = true;
 		}
 
 	} else {
@@ -629,6 +682,12 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 		res = Load_Int(storage, PIDSI_GAME_TYPE, &GameType);
 		if (FAILED(res)) {
 			return(res);
+		}
+
+		buf[0] = '\0';
+		if (SUCCEEDED(Load_String(storage, PIDSI_RUN_ID, buf))) {
+			Set_Run_ID(buf);
+			HasRunID = true;
 		}
 	}
 
@@ -1099,6 +1158,7 @@ const WCHAR *Stream_Name_From_ID(int id)
 		{PIDSI_SCENARIO_NUM,	L"Scenario Number"},
 		{PIDSI_CAMPAIGN_NUM,	L"Campaign"},
 		{PIDSI_GAME_TYPE,		L"GameType"},
+		{PIDSI_RUN_ID,			L"Run Identity"},
 	};
 
 	for (int i = 0; i < ARRAY_SIZE(_ids); i++) {

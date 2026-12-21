@@ -121,7 +121,7 @@ namespace
 
 void Explored::Update(HouseClass const * house)
 {
-	if (!Is_Kept_For(house) || !AIVision::Active()) {
+	if (!Is_Kept_For(house) || !ScenarioActive || ScenarioInit) {
 		return;
 	}
 	int const slot = Slot_Of(house);

@@ -871,7 +871,7 @@ namespace
 		if (weapon == NULL || weapon->WarheadPtr == NULL || armor < 0 || armor >= ARMOR_COUNT) {
 			return(0);
 		}
-		return(std::max(0, (int)std::lround(weapon->WarheadPtr->Modifier[armor] * 100.0)));
+		return(std::max(0, (int)std::lround(weapon->WarheadPtr->Armor_Modifier(static_cast<ArmorType>(armor)) * 100.0)));
 	}
 
 	// The shooter's damage to the target per frame, in thousandths of a hit point.

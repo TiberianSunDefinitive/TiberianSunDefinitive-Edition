@@ -76,7 +76,8 @@ inline void Build(CellIn const * cells, int n, int cx0, int cy0, int cx1, int cy
 	int const fh = (wy1 - wy0 + 1) * SUB;
 	float const far_away = 1.0e6f;
 	std::vector<float> d(size_t(fw) * size_t(fh), 0.0f);
-	std::vector<int16_t> lev(size_t(fw) * size_t(fh), -1000);	// The water's height on water texels, -1000 on banks.
+	std::vector<int16_t> lev(size_t(fw) * size_t(fh), -1000);		// The water's height on water texels, -1000 on banks.
+	std::vector<int16_t> bank_lev(size_t(fw) * size_t(fh), -1000);	// Bank elevation on non-water texels, -1000 on water.
 	for (int cy = wy0; cy <= wy1; ++cy) {
 		for (int cx = wx0; cx <= wx1; ++cx) {
 			CellIn const & c = cells[size_t(cx) + size_t(cy) * size_t(n)];
@@ -88,6 +89,7 @@ inline void Build(CellIn const * cells, int n, int cx0, int cy0, int cx1, int cy
 						lev[f] = c.Height;
 					} else {
 						d[f] = c.Head;
+						bank_lev[f] = c.Height;
 					}
 				}
 			}
@@ -106,6 +108,10 @@ inline void Build(CellIn const * cells, int n, int cx0, int cy0, int cx1, int cy
 			return;
 		}
 		if (lev[b] != -1000 && lev[b] != lev[a]) {
+			d[a] = std::min(d[a], STEEP + step);
+			return;
+		}
+		if (lev[b] == -1000 && bank_lev[b] != -1000 && std::abs(int(bank_lev[b]) - int(lev[a])) >= 2) {
 			d[a] = std::min(d[a], STEEP + step);
 			return;
 		}

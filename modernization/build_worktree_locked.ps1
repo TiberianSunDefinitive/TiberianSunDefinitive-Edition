@@ -25,6 +25,7 @@ if (-not (Test-Path "$wt\code\CMakeLists.txt")) { Write-Output "Not an engine ch
 $m = New-Object System.Threading.Mutex($false, 'Global\OpenTSBuildLock')
 $held = $false
 $madeJunction = $false
+$madeJunctions = [System.Collections.Generic.List[string]]::new()
 $link = "$wt\thirdparty\bgfx.cmake"
 try {
     try { $held = $m.WaitOne([TimeSpan]::FromMinutes(120)) } catch [System.Threading.AbandonedMutexException] { $held = $true }
@@ -42,6 +43,40 @@ try {
         & cmd /c mklink /J "$link" "$main\thirdparty\bgfx.cmake" | Out-Null
         if (-not (Test-Path "$link\CMakeLists.txt")) { Write-Output 'BGFX JUNCTION: FAILED'; exit 6 }
         $madeJunction = $true
+    }
+
+    # Additional submodules (SDL, miniaudio, doctest) when declared in .gitmodules and empty/missing.
+    $gitmodulesText = if (Test-Path "$wt\.gitmodules") { Get-Content "$wt\.gitmodules" -Raw } else { '' }
+    foreach ($sub in @('SDL', 'miniaudio', 'doctest')) {
+        if ($gitmodulesText -notmatch [regex]::Escape("thirdparty/$sub")) { continue }
+        $subLink = "$wt\thirdparty\$sub"
+        $needSubJunction = $true
+        if (Test-Path $subLink) {
+            $item = Get-Item $subLink -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $needSubJunction = $false }
+            elseif (@(Get-ChildItem $subLink -Force).Count -gt 0) { $needSubJunction = $false }
+            else { Remove-Item $subLink -Force }
+        }
+        if ($needSubJunction) {
+            $mainSub = "$main\thirdparty\$sub"
+            $upstreamSub = "$SunWorktrees\upstream326\thirdparty\$sub"
+            $mainHasExpected = (Test-Path $mainSub) -and @(Get-ChildItem $mainSub -Force).Count -gt 0
+            if ($sub -eq 'miniaudio' -and $mainHasExpected -and -not (Test-Path "$mainSub\extras\stb_vorbis.c")) {
+                $mainHasExpected = $false
+            }
+            $subTarget = if ($mainHasExpected) {
+                $mainSub
+            } elseif ((Test-Path $upstreamSub) -and @(Get-ChildItem $upstreamSub -Force).Count -gt 0) {
+                $upstreamSub
+            } else {
+                $null
+            }
+            if ($subTarget) {
+                & cmd /c mklink /J "$subLink" "$subTarget" | Out-Null
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path $subLink)) { Write-Output "SUBMODULE JUNCTION ($sub): FAILED"; exit 6 }
+                $madeJunctions.Add($subLink)
+            }
+        }
     }
 
     # Shader headers: borrow the main checkout's when the worktree has none.
@@ -83,6 +118,10 @@ finally {
     if ($madeJunction) {
         & cmd /c rmdir "$link" | Out-Null
         if (-not (Test-Path $link)) { New-Item -ItemType Directory -Path $link | Out-Null }
+    }
+    foreach ($j in $madeJunctions) {
+        & cmd /c rmdir "$j" | Out-Null
+        if (-not (Test-Path $j)) { New-Item -ItemType Directory -Path $j | Out-Null }
     }
     if ($held) { $m.ReleaseMutex() | Out-Null }
     $m.Dispose()

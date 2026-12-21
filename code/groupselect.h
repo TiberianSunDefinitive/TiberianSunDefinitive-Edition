@@ -9,28 +9,76 @@
 
 #pragma once
 
-// Which harvesters a drag box or select-all-in-view leaves out (Options.BoxSelectSkipsHarvesters).
+#include <cstddef>
+#include <vector>
+
+// Pure band-box selection filtering policy (Options.FilterBandBoxSelection and Options.BoxSelectSkipsHarvesters).
 namespace GroupSelect
 {
-	// A harvester or Weed Eater stays out of a sweep that also holds another selectable unit. A sweep of
-	// harvesters alone selects them.
-	constexpr bool Skips_Harvester(bool option_on, bool is_harvester, bool sweep_has_other_unit)
+	enum class Kind { NOT_SELECTABLE, FILTERED, UNFILTERED };
+
+	constexpr bool Is_Filtered(bool filter_band_box, bool type_filtered, bool skip_harvesters, bool is_harvester)
 	{
-		return(option_on && is_harvester && sweep_has_other_unit);
+		return((filter_band_box && type_filtered) || (skip_harvesters && is_harvester));
 	}
 
-	enum class Kind { NOT_SELECTABLE, HARVESTER, OTHER_UNIT };
+	constexpr bool Skips_Filtered(bool alt_held, bool has_existing_selection, bool existing_has_filtered, bool sweep_has_unfiltered)
+	{
+		if (alt_held) {
+			return(false);
+		}
+		if (has_existing_selection) {
+			return(!existing_has_filtered);
+		}
+		return(sweep_has_unfiltered);
+	}
 
-	// Does the sweep hold a selectable unit that is not a harvester? Every entry is looked at, so the order the
-	// objects were drawn in decides nothing. kind_of(entry) says what an entry is.
+	// Walks every entry so draw order cannot decide whether the sweep contains an unfiltered object.
 	template <typename Range, typename KindOf>
-	bool Sweep_Has_Other_Unit(Range const & range, KindOf kind_of)
+	bool Sweep_Has_Unfiltered(Range const & range, KindOf kind_of)
 	{
 		for (auto const & entry : range) {
-			if (kind_of(entry) == Kind::OTHER_UNIT) {
+			if (kind_of(entry) == Kind::UNFILTERED) {
 				return(true);
 			}
 		}
 		return(false);
+	}
+
+	// Selects eligible candidates in order with voice muted (letting triggers run), then restores voice
+	// and acknowledges the first newly selected candidate that still passes can_acknowledge.
+	template <typename Range, typename IsEntryFiltered, typename TrySelect, typename CanAcknowledge, typename Acknowledge, typename SetVoice>
+	void Run_Band_Selection(
+		Range & candidates,
+		bool skip_filtered,
+		IsEntryFiltered is_entry_filtered,
+		TrySelect try_select,
+		CanAcknowledge can_acknowledge,
+		Acknowledge acknowledge,
+		SetVoice set_voice)
+	{
+		struct RestoreVoice {
+			SetVoice & Set;
+			~RestoreVoice() { Set(true); }
+		} restore{set_voice};
+
+		std::vector<std::size_t> newly_selected;
+		for (std::size_t i = 0; i < candidates.size(); i++) {
+			if (skip_filtered && is_entry_filtered(candidates[i])) {
+				continue;
+			}
+			set_voice(false);
+			if (try_select(candidates[i])) {
+				newly_selected.push_back(i);
+			}
+		}
+
+		set_voice(true);
+		for (std::size_t idx : newly_selected) {
+			if (can_acknowledge(candidates[idx])) {
+				acknowledge(candidates[idx]);
+				break;
+			}
+		}
 	}
 }

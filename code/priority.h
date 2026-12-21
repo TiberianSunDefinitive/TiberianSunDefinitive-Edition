@@ -40,6 +40,7 @@ class PriorityQueueClass
 		T * Extract_Min(void);
 		T * Replace_Root(T & node);
 		bool Remove_Matching(T const & item);
+		bool Contains(T const & item) const;
 		void Heapify(int index);
 
 		int Count(void) const { return(ActiveCount); }
@@ -215,6 +216,18 @@ inline bool PriorityQueueClass <T>::Remove_Matching(T const & item)
 	}
 
 	DebugString("Exiting Remove_Matching\n");
+	return(false);
+}
+
+
+template <typename T>
+inline bool PriorityQueueClass<T>::Contains(T const & item) const
+{
+	for (int index = 1; index <= ActiveCount; index++) {
+		if (Heap[index]->Element == item.Element) {
+			return(true);
+		}
+	}
 	return(false);
 }
 

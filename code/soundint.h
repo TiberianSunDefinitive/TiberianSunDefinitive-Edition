@@ -37,6 +37,7 @@
 #include "sound.h"
 
 class FileClass;
+namespace AudioEngine { class PcmStream; }
 
 /*
 **	Defines for true and false.  These are included because we do not allow
@@ -111,9 +112,9 @@ struct SampleTrackerType {
 	void const *Original;
 
 	/*
-	**	These are pointers to the double buffers.
+	**	Streaming PCM voice on the unified AudioEngine graph.
 	*/
-	LPDIRECTSOUNDBUFFER PlayBuffer;
+	AudioEngine::PcmStream *PlayBuffer;
 
 	/*
 	**	Variable to keep track of the playback rate of this buffer

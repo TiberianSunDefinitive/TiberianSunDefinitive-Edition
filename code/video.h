@@ -50,6 +50,8 @@ void Video_Set_Playfield_Present(bool playfield);
 bool Video_Get_Playfield_Present(void);
 void Video_Present(void);
 void Video_Present_If_Dirty(void);
+class Surface;
+void Video_Present_Surface_Now(Surface * surface);
 void Video_Present_Playfield(void);
 void Video_Present_Playfield_If_Dirty(void);
 void Video_Present_Keepalive(void);
@@ -130,7 +132,7 @@ void Video_Ui_Scope_Close(void);
 // pixels inside the drawn view, that is magnified over the full one; equal sizes turn it off.
 void Video_Set_Tactical_Zoom(float shownx, float showny, float shownwidth, float shownheight, int fullx, int fully, int fullwidth, int fullheight);
 // The shown part's top left in absolute map pixels, for the world filter's still scroll (worldfilter.h).
-void Video_Set_Tactical_Zoom_Origin(double map_x, double map_y);
+void Video_Set_Tactical_Zoom_Origin(double map_x, double map_y, bool gliding);
 // A new match or load: the zoom is off until published again, and the held zoomed frame is forgotten.
 void Video_Reset_Tactical_Zoom(void);
 // Marks the interface scope drawn over the finished battlefield (buttons, messages, tooltip):

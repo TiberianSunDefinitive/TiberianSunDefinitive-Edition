@@ -49,9 +49,11 @@
 #include "animtype.h"
 #include "bullettype.h"
 #include "combat.h"
+#include "eboltstyle.h"
 #include "findmake.h"
 #include "globals.h"
 #include "incdec.h"
+#include "rules.h"
 #include "psystype.h"
 #include "rules.h"
 #include "savestream.h"
@@ -60,6 +62,7 @@
 #include "swizzle.h"
 #include "tracker.h"
 #include "warhead.h"
+#include "weaponcursor.h"
 
 #include <cstring>
 
@@ -90,6 +93,17 @@ WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 	IsOmniFire(false),
 	IsSuicide(false),
 	IsDeleteOnSuicide(false),
+	IsSingleBurstReport(false),
+	IsSpawner(false),
+	IsRevealOnFire(false),
+	IsElectricBolt(false),
+	EBoltSegmentCount(EBoltStyle::DEFAULT_SEGMENT_COUNT),
+	EBoltLifetime(EBoltStyle::DEFAULT_LIFETIME),
+	EBoltIterations(EBoltStyle::DEFAULT_ITERATIONS),
+	EBoltDeviation(EBoltStyle::DEFAULT_DEVIATION),
+	EBoltColor1(EBoltStyle::DEFAULT_COLOR1.R, EBoltStyle::DEFAULT_COLOR1.G, EBoltStyle::DEFAULT_COLOR1.B),
+	EBoltColor2(EBoltStyle::DEFAULT_COLOR2.R, EBoltStyle::DEFAULT_COLOR2.G, EBoltStyle::DEFAULT_COLOR2.B),
+	EBoltColor3(EBoltStyle::DEFAULT_COLOR3.R, EBoltStyle::DEFAULT_COLOR3.G, EBoltStyle::DEFAULT_COLOR3.B),
 	Burst(1),
 	Bullet(NULL),
 	Attack(0),
@@ -191,6 +205,7 @@ bool WeaponTypeClass::Read_INI(CCINIClass const & ini)
 		MinimumRange = ini.Get_Lepton(IniName, "MinimumRange", MinimumRange);
 
 		Sound = ini.Get_VocType_List(ini, IniName, "Report", Sound);
+		IsSingleBurstReport = ini.Get_Bool(IniName, "SingleBurstReport", IsSingleBurstReport);
 		Anim = TGet_TypeList<AnimTypeClass>(ini, IniName, "Anim", Anim);
 
 		IsCamera = ini.Get_Bool(IniName, "Camera", IsCamera);
@@ -208,10 +223,32 @@ bool WeaponTypeClass::Read_INI(CCINIClass const & ini)
 		LaserOuterSpread = ini.Get_RGBClass(IniName, "LaserOuterSpread", LaserOuterSpread);
 		LaserDuration = ini.Get_Int(IniName, "LaserDuration", LaserDuration);
 		IsBigLaser = ini.Get_Bool(IniName, "IsBigLaser", IsBigLaser);
+		IsElectricBolt = ini.Get_Bool(IniName, "IsElectricBolt", IsElectricBolt);
+		EBoltSegmentCount = EBoltStyle::Clamp_Segment_Count(ini.Get_Int(IniName, "EBoltSegmentCount", EBoltSegmentCount));
+		EBoltLifetime = EBoltStyle::Clamp_Lifetime(ini.Get_Int(IniName, "EBoltLifetime", EBoltLifetime));
+		EBoltIterations = EBoltStyle::Clamp_Iterations(ini.Get_Int(IniName, "EBoltIterations", EBoltIterations));
+		EBoltDeviation = EBoltStyle::Clamp_Deviation(static_cast<float>(ini.Get_Float(IniName, "EBoltDeviation", EBoltDeviation)));
+		EBoltColor1 = ini.Get_RGBClass(IniName, "EBoltColor1", EBoltColor1);
+		EBoltColor2 = ini.Get_RGBClass(IniName, "EBoltColor2", EBoltColor2);
+		EBoltColor3 = ini.Get_RGBClass(IniName, "EBoltColor3", EBoltColor3);
+
+		char cursor_buf[128];
+		if (ini.Is_Present(IniName, "CursorAttack")) {
+			cursor_buf[0] = '\0';
+			ini.Get_String(IniName, "CursorAttack", "", cursor_buf, sizeof(cursor_buf));
+			CursorAttackName = WeaponCursor::Trim_Action_Name(cursor_buf);
+		}
+		if (ini.Is_Present(IniName, "CursorStayAttack")) {
+			cursor_buf[0] = '\0';
+			ini.Get_String(IniName, "CursorStayAttack", "", cursor_buf, sizeof(cursor_buf));
+			CursorStayAttackName = WeaponCursor::Trim_Action_Name(cursor_buf);
+		}
 
 		IsBright = ini.Get_Bool(IniName, "Bright", IsBright);
 		IsIonSensitive = ini.Get_Bool(IniName, "IonSensitive", IsIonSensitive);
 		IsOmniFire = ini.Get_Bool(IniName, "OmniFire", IsOmniFire);
+		IsSpawner = ini.Get_Bool(IniName, "Spawner", IsSpawner);
+		IsRevealOnFire = ini.Get_Bool(IniName, "RevealOnFire", IsRevealOnFire);
 		IsSuicide = ini.Get_Bool(IniName, "Suicide", IsSuicide);
 		IsDeleteOnSuicide = ini.Get_Bool(IniName, "DeleteOnSuicide", IsDeleteOnSuicide);
 
@@ -235,6 +272,47 @@ bool WeaponTypeClass::Read_INI(CCINIClass const & ini)
 		return(true);
 	}
 	return(false);
+}
+
+
+void WeaponTypeClass::Read_Single_Burst_Report(CCINIClass const & ini)
+{
+	if (ini.Is_Present(IniName)) {
+		IsSingleBurstReport = ini.Get_Bool(IniName, "SingleBurstReport", IsSingleBurstReport);
+	}
+}
+
+
+void WeaponTypeClass::Read_Local_Electric_Bolt(CCINIClass const & ini)
+{
+	if (ini.Is_Present(IniName)) {
+		IsElectricBolt = ini.Get_Bool(IniName, "IsElectricBolt", IsElectricBolt);
+		EBoltSegmentCount = EBoltStyle::Clamp_Segment_Count(ini.Get_Int(IniName, "EBoltSegmentCount", EBoltSegmentCount));
+		EBoltLifetime = EBoltStyle::Clamp_Lifetime(ini.Get_Int(IniName, "EBoltLifetime", EBoltLifetime));
+		EBoltIterations = EBoltStyle::Clamp_Iterations(ini.Get_Int(IniName, "EBoltIterations", EBoltIterations));
+		EBoltDeviation = EBoltStyle::Clamp_Deviation(static_cast<float>(ini.Get_Float(IniName, "EBoltDeviation", EBoltDeviation)));
+		EBoltColor1 = ini.Get_RGBClass(IniName, "EBoltColor1", EBoltColor1);
+		EBoltColor2 = ini.Get_RGBClass(IniName, "EBoltColor2", EBoltColor2);
+		EBoltColor3 = ini.Get_RGBClass(IniName, "EBoltColor3", EBoltColor3);
+	}
+}
+
+
+void WeaponTypeClass::Read_Local_Attack_Cursors(CCINIClass const & ini)
+{
+	if (ini.Is_Present(IniName)) {
+		char cursor_buf[128];
+		if (ini.Is_Present(IniName, "CursorAttack")) {
+			cursor_buf[0] = '\0';
+			ini.Get_String(IniName, "CursorAttack", "", cursor_buf, sizeof(cursor_buf));
+			CursorAttackName = WeaponCursor::Trim_Action_Name(cursor_buf);
+		}
+		if (ini.Is_Present(IniName, "CursorStayAttack")) {
+			cursor_buf[0] = '\0';
+			ini.Get_String(IniName, "CursorStayAttack", "", cursor_buf, sizeof(cursor_buf));
+			CursorStayAttackName = WeaponCursor::Trim_Action_Name(cursor_buf);
+		}
+	}
 }
 
 
@@ -277,6 +355,14 @@ ArmorType Armor_From_Name(char const * name)
 {
 	if (!name) return(ARMOR_NONE);
 
+	if (Rule != NULL) {
+		int const found = Rule->ArmorTypes.Find(name);
+		if (found >= 0) {
+			return(static_cast<ArmorType>(found));
+		}
+		return(ARMOR_NONE);
+	}
+
 	for (ArmorType index = ARMOR_FIRST; index < ARMOR_COUNT; index++) {
 		if (stricmp(ArmorName[index], name) == 0) {
 			return(index);
@@ -284,6 +370,18 @@ ArmorType Armor_From_Name(char const * name)
 	}
 
 	return(ARMOR_NONE);
+}
+
+
+char const * Armor_Name_From_Type(ArmorType armor)
+{
+	if (Rule != NULL) {
+		return(Rule->ArmorTypes.Name_Of(static_cast<int>(armor)));
+	}
+	if (armor >= ARMOR_FIRST && armor < ARMOR_COUNT) {
+		return(ArmorName[armor]);
+	}
+	return("none");
 }
 
 
@@ -372,6 +470,12 @@ void WeaponTypeClass::Compute_CRC(CRCEngine &crc) const
 		crc(IsSuicide);
 		crc(IsDeleteOnSuicide);
 	}
+	if (IsSpawner) {
+		crc(IsSpawner);
+	}
+	if (IsRevealOnFire) {
+		crc(IsRevealOnFire);
+	}
 }
 
 
@@ -433,6 +537,16 @@ void WeaponTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IsOmniFire);
 		stream.Serialize(IsSuicide);
 		stream.Serialize(IsDeleteOnSuicide);
+	}
+	if (stream.Version() >= SaveStamps::Aircraft_Spawner_Lifecycle) {
+		stream.Serialize(IsSpawner);
+	} else if (stream.Is_Loading()) {
+		IsSpawner = false;
+	}
+	if (stream.Version() >= SaveStamps::Rocket_Spawner_And_Reveal) {
+		stream.Serialize(IsRevealOnFire);
+	} else if (stream.Is_Loading()) {
+		IsRevealOnFire = false;
 	}
 }
 

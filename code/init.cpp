@@ -57,11 +57,15 @@
 #include "always.h"
 
 #include "aiprofilectl.h"
+#include "archivestartup.h"
+#include "menutheme.h"
 #include "msgbox.h"
 #include "replaymeta.h"
 #include "winstub.h"
 
 #include "init.h"
+
+static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 
 #include "_bench.h"
 #include "_command.h"
@@ -97,6 +101,7 @@
 #include "devsuite.h"
 #include "dropmode.h"
 #include "horde.h"
+#include "modkeys.h"
 #include "ordermode.h"
 #include "scoutorder.h"
 #include "proneorder.h"
@@ -122,11 +127,13 @@
 #include "spatialaudio.h"
 #include "dsurface.h"
 #include "egos.h"
+#include "ebolt.h"
 #include "empulse.h"
 #include "enviro.h"
 #include "except.h"
 #include "expand.h"
 #include "factory.h"
+#include "fileerrorlog.h"
 #include "fog.h"
 #include "gamedirs.h"
 #include "gamedlg.h"
@@ -143,6 +150,7 @@
 #include "ipxmgr.h"
 #include "keyboard.h"
 #include "language/language.h"
+#include "langrulesload.h"
 #include "laser.h"
 #include "light.h"
 #include "lightcon.h"
@@ -151,10 +159,12 @@
 #include "mainloop.h"
 #include "mainopt.h"
 #include "mixfile.h"
+#include "mixmountorder.h"
 #include "misc.h"
 #include "mono.h"
 #include "mouse.h"
 #include "movie.h"
+#include "speechmounts.h"
 #include "mplayer.h"
 #include "msgbox.h"
 #include "netdlg.h"
@@ -185,6 +195,7 @@
 #include "shapeset.h"
 #include "shelldialogs.h"
 #include "shellload.h"
+#include "shellholo.h"
 #include "shellmenu.h"
 #include "shellsetup.h"
 #include "shellscreen.h"
@@ -193,6 +204,7 @@
 #include "viewdiag.h"
 #include "side.h"
 #include "sidebar.h"
+#include "sidebartabcmd.h"
 #include "skirmish.h"
 #include "smudtype.h"
 #include "stimer.h"
@@ -271,6 +283,7 @@ struct ChooseCampaignStruct {
 static void Play_Intro(bool sequenced=false);
 static void Init_Color_Remaps(void);
 static void Init_Heaps(void);
+static bool _NewMenuSettingsPrepared = false;
 static bool Init_Expansion_Files(void);
 static bool Init_One_Time_Systems(void);
 static bool Init_Fonts(void);
@@ -452,6 +465,10 @@ int Init_Game(int , char * [])
 	DebugString("Reading Game Settings\n");
 	Options.Load_Settings();
 	SaveManager.Autosave.Set_Interval(Options.AutoSaveInterval);
+	// Start building the holotable globe immediately in parallel with bulk data loading.
+	if (!Spawner_Is_Requested() && Shell_Menu_Wanted() && Shell_Holo_Available()) {
+		HoloShellClass::Get().Start_Globe();
+	}
 
 	/*
 	**	Initialize the animation system.
@@ -500,7 +517,9 @@ int Init_Game(int , char * [])
 		}
 	}
 
-	Draw_Menu_Background();
+	if (!Spawner_Is_Requested() && !(Shell_Menu_Wanted() && Shell_Holo_Available())) {
+		Draw_Menu_Background();
+	}
 	Call_Back();
 
 	/*
@@ -541,6 +560,8 @@ int Init_Game(int , char * [])
 	if (!UIControls.Read_INI_File("UI.INI", true)) {
 		DebugString("UI.INI not found, using the defaults.\n");
 	}
+	MouseClass::Read_Mouse_INI_File("MOUSE.INI", true);
+	MouseClass::Read_Action_INI_File("ACTION.INI", true);
 
 	/*
 	**
@@ -555,6 +576,7 @@ int Init_Game(int , char * [])
 
 	Free_Vocs();
 	Init_Vocs(voc_ini);
+	Init_Eva_Registry();
 
 	/*
 	**
@@ -1189,15 +1211,16 @@ static bool Init_Rules(void)
 	Session.Options.AIDifficulty = DIFF_NORMAL;
 
 	CCFileClass lang_file("LANGRULE.INI");
-
-	if (lang_file.Is_Available() == true) {
+	bool const lang_available = lang_file.Is_Available() == true;
+	if (lang_available) {
 		CCINIClass lang_ini;
-
-		if (lang_ini.Load(lang_file, true) > 1) {
-			return(false);
+		int const load_result = lang_ini.Load(lang_file, LangRulesLoad::USE_DIGEST_CHECK);
+		LangRulesLoad::Outcome const outcome = LangRulesLoad::Evaluate_Load(lang_available, load_result);
+		if (LangRulesLoad::Should_Apply(outcome)) {
+			Rule->Addition(lang_ini);
+		} else {
+			DebugString("Init_Rules: ignoring malformed LANGRULE.INI (Load=%d)\n", load_result);
 		}
-
-		Rule->Addition(lang_ini);
 	}
 
 	for (int index = 0; index < Rules.Count(); index++) {
@@ -1266,7 +1289,9 @@ restart:
 	**	[Re]set any globals that need it, in preparation for a new scenario
 	*/
 	GameActive = true;
+	Clear_Active_Playthrough_Run();
 	PlayerPtr = NULL;
+	UIControls.Clear_Side_Overrides();
 	DoList.clear();
 	OutList.clear();
 	Frame = 0;
@@ -1339,7 +1364,7 @@ restart:
 		/*
 		**	Menu selection processing loop
 		*/
-		Theme.Play_Song(Fetch_Main_Menu_Theme());
+		Theme.Play_Song(Fetch_Menu_Theme(selection == SEL_MULTIPLAYER_GAME));
 
 		/*
 		**	If we're playing back a recording, load all pertinent values & skip
@@ -1460,11 +1485,14 @@ restart:
 				**	SEL_MULTIPLAYER_GAME: set 'Session.Type' to network play.
 				*/
 				case SEL_MULTIPLAYER_GAME: {
-						Session.Read_MultiPlayer_Settings();
+						if (!_NewMenuSettingsPrepared) {
+							Session.Read_MultiPlayer_Settings();
 
-						for (int house = 0; house < HouseTypes.Count(); house++) {
-							HouseTypes[house]->Read_INI(*RuleINI);
+							for (int house = 0; house < HouseTypes.Count(); house++) {
+								HouseTypes[house]->Read_INI(*RuleINI);
+							}
 						}
+						_NewMenuSettingsPrepared = false;
 
 						Session.Suspended = 0;
 
@@ -1516,15 +1544,6 @@ restart:
 						*/
 						case GAME_IPX: {
 							Cheat_Disable();
-							Session.Read_MultiPlayer_Settings();
-
-							/*
-							**	Fetch the house attribute override values.
-							*/
-							for (int house = 0; house < HouseTypes.Count(); house++) {
-								HouseTypes[house]->Read_INI(*RuleINI);
-							}
-
 							Session.Type = GAME_IPX;
 							Session.CommProtocol = COMM_PROTOCOL_MULTI_E_COMP;
 
@@ -1558,7 +1577,7 @@ restart:
 					if (Debug_Flag) {
 						Play_Intro(Debug_Flag);
 					} else {
-						Choose_Side();
+						Play_Menu_Intros();
 						Clear_Option(OPTION_PLAY_FROM_MIXFILE);
 						Play_Movie("SIZZLE1.VQA");
 						Set_Option(OPTION_PLAY_FROM_MIXFILE);
@@ -1984,6 +2003,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 #ifdef _DEBUG
 		Debug_Playtest = true;
 		Debug_Flag = true;
+		FileErrorLog::Set_Diagnostic_Flags(Debug_Console, Debug_Flag);
 #endif
 
 		switch (ob) {
@@ -2197,6 +2217,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 					 */
 					case 'C':
 						Debug_Console = true;
+						FileErrorLog::Set_Diagnostic_Flags(Debug_Console, Debug_Flag);
 						Debug_Init_Console();
 						break;
 
@@ -2642,32 +2663,39 @@ static bool Add_CC_Expansion_Mix(const char *name)
 /// This routine brings in the loose expansion archives and the cached ones, which is how
 /// added content gets to override what the game ships with.
 /// </summary>
-static void Init_Expand_Mixfiles(void)
+static bool Is_Expand_Mix_Mounted(char const * name)
 {
-	int index;
-	char name[64];
-	MFCD * expand;
-
-	for (index = 99; index >= 0; index--) {
-		sprintf(name, "EXPAND%02d.MIX", index);
-		// Searched for as a loose file wherever the game's files are kept, but never
-		// inside another archive.
-		if (CDFileClass(name).Is_Available()) {
-			expand = new MFCD(name, &FastKey);
-
-			ExpandMix.Add(expand);
-			DebugStringNoPrefix(" %s", name);
+	if (name == NULL || name[0] == '\0') {
+		return(false);
+	}
+	for (int i = 0; i < ExpandMix.Count(); i++) {
+		if (ExpandMix[i] != NULL && ExpandMix[i]->Filename != NULL && _stricmp(ExpandMix[i]->Filename, name) == 0) {
+			return(true);
 		}
 	}
+	return(false);
+}
 
-	for (index = 99; index >= 0; index--) {
-		sprintf(name, "ECACHE%02d.MIX", index);
-		if (CCFileClass(name).Is_Available()) {
-			expand = new MFCD(name, &FastKey);
 
+static void Init_Expand_Mixfiles(void)
+{
+	std::vector<MixMountOrder::ArchiveSpec> const specs = MixMountOrder::Expand_Archive_Order(
+		[](char const * name, bool loose_only) {
+			return loose_only ? CDFileClass(name).Is_Available() : CCFileClass(name).Is_Available();
+		});
+	for (MixMountOrder::ArchiveSpec const & spec : specs) {
+		if (Is_Expand_Mix_Mounted(spec.Name.c_str())) {
+			continue;
+		}
+		MFCD * expand = new MFCD(spec.Name.c_str(), &FastKey);
+		if (expand != NULL && expand->Is_Valid()) {
 			ExpandMix.Add(expand);
-			DebugStringNoPrefix(" %s", name);
-			expand->Cache();
+			DebugStringNoPrefix(" %s", spec.Name.c_str());
+			if (spec.Cache) {
+				expand->Cache();
+			}
+		} else {
+			delete expand;
 		}
 	}
 }
@@ -2752,10 +2780,21 @@ static bool Init_Bootstrap_Mixfiles(void)
 	*/
 	DebugStringNoPrefix(" CACHE.MIX");
 
-	CacheMix = new MFCD("CACHE.MIX", &FastKey);
-
-	if (MFCD::Cache("CACHE.MIX") == false) {
-		return(false);
+	if (CCFileClass("CACHE.MIX").Is_Available()) {
+		CacheMix = new MFCD("CACHE.MIX", &FastKey);
+		if (CacheMix == NULL || !CacheMix->Is_Valid() || MFCD::Cache("CACHE.MIX") == false) {
+			DebugString("Startup failed: corrupt or uncacheable archive CACHE.MIX\n");
+			return(false);
+		}
+	} else {
+		bool const cache_replacements = CCFileClass("UNITSNO.PAL").Is_Available() &&
+			CCFileClass("TEMPERAT.PAL").Is_Available() &&
+			CCFileClass("WAYPOINT.PAL").Is_Available();
+		if (ArchiveStartup::Evaluate(ArchiveStartup::ArchiveRole::BootstrapCache, ArchiveStartup::ArchivePresence::Missing, cache_replacements) != ArchiveStartup::Decision::Allow) {
+			DebugString("Startup failed: missing CACHE.MIX and required palette resources\n");
+			return(false);
+		}
+		DebugString("Optional bootstrap fallback active: CACHE.MIX absent with required palettes present\n");
 	}
 
 	DebugStringNoPrefix(" CACHE.MIX");
@@ -2785,18 +2824,38 @@ static bool Init_Bootstrap_Mixfiles(void)
  *=============================================================================================*/
 static bool Init_Secondary_Mixfiles(void)
 {
+	for (std::string const & opt_name : MixMountOrder::Optional_Secondary_Archives()) {
+		if (!Is_Expand_Mix_Mounted(opt_name.c_str()) && CCFileClass(opt_name.c_str()).Is_Available()) {
+			MFCD * opt_mix = new MFCD(opt_name.c_str(), &FastKey);
+			if (opt_mix != NULL && opt_mix->Is_Valid()) {
+				ExpandMix.Add(opt_mix);
+				DebugStringNoPrefix(" %s", opt_name.c_str());
+				opt_mix->Cache();
+			} else {
+				delete opt_mix;
+			}
+		}
+	}
+
 	/*
 	**	Inform the file system of the various MIX files.
 	*/
 	if (CCFileClass("CONQUER.MIX").Is_Available()) {
 		ConquerMix = new MFCD("CONQUER.MIX", &FastKey);
+		if (ConquerMix == NULL || !ConquerMix->Is_Valid()) {
+			DebugString("Startup failed: corrupt archive CONQUER.MIX\n");
+			return(false);
+		}
+	} else {
+		bool const conquer_replacements = CCFileClass("RULES.INI").Is_Available() && CCFileClass("MOUSE.SHA").Is_Available();
+		if (ArchiveStartup::Evaluate(ArchiveStartup::ArchiveRole::ConquerCore, ArchiveStartup::ArchivePresence::Missing, conquer_replacements) != ArchiveStartup::Decision::Allow) {
+			DebugString("Startup failed: missing CONQUER.MIX and required core resources\n");
+			return(false);
+		}
+		DebugString("Optional archive fallback active: CONQUER.MIX absent with core resources present\n");
 	}
 
 	DebugStringNoPrefix(" CONQUER.MIX");
-
-	if (ConquerMix == NULL) {
-		return(false);
-	}
 
 	MFCD * mix;
 
@@ -2832,40 +2891,55 @@ static bool Init_Secondary_Mixfiles(void)
 
 #endif
 
+	bool const audio_active = (Audio_Available() && !Debug_Quiet);
 	if (Addon_Installed(ADDON_FIRESTORM) == true) {
 		if (CCFileClass("SOUNDS01.MIX").Is_Available()) {
 			Sounds01Mix = new MFCD("SOUNDS01.MIX", &FastKey);
+			if (Sounds01Mix == NULL || !Sounds01Mix->Is_Valid()) {
+				DebugString("Startup failed: corrupt archive SOUNDS01.MIX\n");
+				return(false);
+			}
+		} else {
+			bool const sound01_replacements = CCFileClass("SOUND01.INI").Is_Available();
+			if (ArchiveStartup::Evaluate(ArchiveStartup::ArchiveRole::SoundsExpansion, ArchiveStartup::ArchivePresence::Missing, sound01_replacements, audio_active) != ArchiveStartup::Decision::Allow) {
+				DebugString("Startup failed: missing SOUNDS01.MIX and required expansion sound resources\n");
+				return(false);
+			}
 		}
 
 		DebugStringNoPrefix(" SOUNDS01.MIX");
-
-		if (Sounds01Mix == NULL) {
-			return(false);
-		}
 	}
 
 	if (CCFileClass("SOUNDS.MIX").Is_Available()) {
 		SoundsMix = new MFCD("SOUNDS.MIX", &FastKey);
+		if (SoundsMix == NULL || !SoundsMix->Is_Valid()) {
+			DebugString("Startup failed: corrupt archive SOUNDS.MIX\n");
+			return(false);
+		}
+	} else {
+		bool const sound_replacements = CCFileClass("SOUND.INI").Is_Available();
+		if (ArchiveStartup::Evaluate(ArchiveStartup::ArchiveRole::SoundsBase, ArchiveStartup::ArchivePresence::Missing, sound_replacements, audio_active) != ArchiveStartup::Decision::Allow) {
+			DebugString("Startup failed: missing SOUNDS.MIX and required sound resources\n");
+			return(false);
+		}
 	}
 
 	DebugStringNoPrefix(" SOUNDS.MIX");
-
-	if (SoundsMix == NULL) {
-		return(false);
-	}
 
 	/*
 	**	Register the score mixfile.
 	*/
 	if (CCFileClass("SCORES.MIX").Is_Available()) {
 		ScoresMix = new MFCD("SCORES.MIX", &FastKey);
+		if (ScoresMix == NULL || !ScoresMix->Is_Valid()) {
+			DebugString("Startup failed: corrupt archive SCORES.MIX\n");
+			return(false);
+		}
+	} else {
+		(void)ArchiveStartup::Evaluate(ArchiveStartup::ArchiveRole::ScoresBase, ArchiveStartup::ArchivePresence::Missing, false, audio_active);
 	}
 
 	DebugStringNoPrefix(" SCORES.MIX");
-
-	if (ScoresMix == NULL) {
-		return(false);
-	}
 
 	if (CCFileClass("SCORES01.MIX").Is_Available()) {
 		Scores01Mix = new MFCD("SCORES01.MIX", &FastKey);
@@ -2874,7 +2948,9 @@ static bool Init_Secondary_Mixfiles(void)
 	DebugStringNoPrefix(" SCORES01.MIX");
 
 	ScoresPresent = true;
-	Theme.Scan();
+	if (Theme.Max_Themes() > 0) {
+		Theme.Scan();
+	}
 
 	{
 		std::vector<std::string> const movies = Search_Files("MOVIES*.MIX");
@@ -2885,17 +2961,26 @@ static bool Init_Secondary_Mixfiles(void)
 
 			if (index == 0) {
 				MoviesMix = new MFCD(found, &FastKey);
+				if (MoviesMix == NULL || !MoviesMix->Is_Valid()) {
+					DebugString("Startup failed: corrupt archive %s\n", found);
+					return(false);
+				}
 				continue;
 			}
 
 			mix = new MFCD(found, &FastKey);
+			if (mix == NULL || !mix->Is_Valid()) {
+				DebugString("Startup failed: corrupt archive %s\n", found);
+				delete mix;
+				return(false);
+			}
 
 			MoviesMixLocal.Add(mix);
 		}
 	}
 
 	if (MoviesMix == NULL) {
-		return(false);
+		(void)ArchiveStartup::Evaluate(ArchiveStartup::ArchiveRole::MoviesBase, ArchiveStartup::ArchivePresence::Missing, false, audio_active);
 	}
 
 	return(true);
@@ -3156,8 +3241,17 @@ static bool Init_Bulk_Data(void)
 	/*
 	**	Cache the main game data. This operation can take a very long time.
 	*/
-	if (ConquerMix == NULL || !ConquerMix->Cache()) {
-		return(false);
+	if (ConquerMix != NULL) {
+		if (!ConquerMix->Cache()) {
+			DebugString("Startup failed: corrupt or uncacheable archive CONQUER.MIX\n");
+			return(false);
+		}
+	} else {
+		bool const conquer_replacements = CCFileClass("RULES.INI").Is_Available() && CCFileClass("MOUSE.SHA").Is_Available();
+		if (ArchiveStartup::Evaluate(ArchiveStartup::ArchiveRole::ConquerCore, ArchiveStartup::ArchivePresence::Missing, conquer_replacements) != ArchiveStartup::Decision::Allow) {
+			DebugString("Startup failed: missing CONQUER.MIX and required core resources\n");
+			return(false);
+		}
 	}
 
 	if (Audio_Available() && !Debug_Quiet) {
@@ -6435,6 +6529,9 @@ class DeleteWaypointCommandClass : public CommandClass
 		}
 
 		virtual void Execute(void) const {
+			if (Beacon_Delete_Selected()) {
+				return;
+			}
 			WaypointClass * waypoint = Map.DraggedWaypoint;
 			bool held = (waypoint != NULL);
 
@@ -6555,6 +6652,101 @@ class SidebarTab4CommandClass : public CommandClass
 		}
 		virtual void Execute(void) const {
 			Map.Set_Active_Tab(3);
+		}
+};
+
+
+class StructureTabCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("StructureTab");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Structure tab");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Selects the Structures category tab and enters placement for a completed building when ready.");
+		}
+		virtual void Execute(void) const {
+			Map.Set_Active_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Structure));
+			if (PlayerPtr == NULL) {
+				return;
+			}
+			FactoryClass * factory = PlayerPtr->Fetch_Factory(RTTI_BUILDING);
+			TechnoClass * pending = (factory != NULL && factory->Has_Completed()) ? factory->Get_Object() : NULL;
+			bool const is_building = (pending != NULL && pending->RTTI == RTTI_BUILDING);
+			BuildingClass * builder = is_building ? pending->Who_Can_Build_Me(false, false) : NULL;
+			if (SidebarTabCmd::Should_Start_Structure_Placement(is_building, Map.PendingObjectPtr == pending, builder != NULL, false)) {
+				Map.IsTargettingMode = SUPER_NONE;
+				PlayerPtr->Manual_Place(builder, (BuildingClass *)pending);
+			}
+		}
+};
+
+
+class InfantryTabCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("InfantryTab");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Infantry tab");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Selects the Infantry category tab.");
+		}
+		virtual void Execute(void) const {
+			Map.Set_Active_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Infantry));
+		}
+};
+
+
+class UnitTabCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("UnitTab");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Unit tab");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Selects the Unit category tab.");
+		}
+		virtual void Execute(void) const {
+			Map.Set_Active_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Unit));
+		}
+};
+
+
+class SpecialTabCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("SpecialTab");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Special tab");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Selects the Special category tab without firing a super weapon.");
+		}
+		virtual void Execute(void) const {
+			Map.Set_Active_Tab(SidebarTabCmd::Tab_Index_For(SidebarTabCmd::Category::Special));
 		}
 };
 
@@ -6704,6 +6896,52 @@ class PowerObjectCommandClass : public CommandClass
 		}
 		virtual void Execute(void) const {
 			Hud_Run_Selection_Action(8);
+		}
+};
+
+
+class HotkeyHelpCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("HotkeyHelp");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Hotkey Help");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Displays a read-only reference of commands and their current key bindings.");
+		}
+		virtual void Execute(void) const {
+			if (ScenarioActive) {
+				SpecialDialog = SDLG_HOTKEY_HELP;
+			} else {
+				Shell_Hotkey_Help();
+			}
+		}
+};
+
+
+class ToggleSuperTimersCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("ToggleSuperTimers");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Toggle Super Timers");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Show or hide tactical super weapon timers outside campaign missions.");
+		}
+		virtual void Execute(void) const {
+			Hud_Toggle_Super_Timers();
 		}
 };
 
@@ -7044,6 +7282,12 @@ static void Init_Commands(void)
 	AllCommands.Add(new SellObjectCommandClass);
 	AllCommands.Add(new PrimaryObjectCommandClass);
 	AllCommands.Add(new PowerObjectCommandClass);
+	AllCommands.Add(new HotkeyHelpCommandClass);
+	AllCommands.Add(new ToggleSuperTimersCommandClass);
+	AllCommands.Add(new StructureTabCommandClass);
+	AllCommands.Add(new InfantryTabCommandClass);
+	AllCommands.Add(new UnitTabCommandClass);
+	AllCommands.Add(new SpecialTabCommandClass);
 
 	Init_Hotkeys();
 }
@@ -7084,6 +7328,13 @@ bool Init_Hotkeys(void)
 				} else if (entry != NULL) {
 					unbound.insert(entry);
 				}
+			} else if (entry != NULL) {
+				ModKeys::Apply_Named_Entry(
+					entry, id,
+					Options.KeyForceMove1, Options.KeyForceMove2,
+					Options.KeyForceAttack1, Options.KeyForceAttack2,
+					Options.KeySelect1, Options.KeySelect2,
+					Options.KeyQueueMove1, Options.KeyQueueMove2);
 			}
 		}
 
@@ -7334,6 +7585,7 @@ void Delete_All_Objects(void)
 	Process_Deferred_Deletion();
 
 	LaserDrawClass::All_Clear();
+	EBoltDrawClass::All_Clear();
 
 	while (AbstractTypes.Count()) {
 		delete AbstractTypes[0];
@@ -7891,7 +8143,7 @@ bool Prep_For_Side(SideType side)
 {
 	char name[64];
 	int const side_count = std::max<int>(Sides.Count(), (int)SIDE_COUNT);
-	if (side == SIDE_NONE || (int)side < 0 || (int)side >= side_count) {
+	if (!SpeechMounts::Is_Valid_Side((int)side, side_count)) {
 		return(false);
 	}
 
@@ -7985,7 +8237,7 @@ bool Prep_For_Side(SideType side)
 	}
 
 	Stop_Speaking();
-	Theme.Stop();
+	Theme.Stop(false);
 	if (Audio_Available()) {
 		Audio.Stop_Effects();
 	}
@@ -8034,6 +8286,13 @@ bool Prep_For_Side(SideType side)
 
 	// A side archive may carry its own copy of the file.
 	UIControls.Read_INI_File("UI.INI", true);
+	char const * active_side = (side >= 0 && side < Sides.Count() && Sides[side] != NULL)
+		? static_cast<char const *>(Sides[side]->IniName)
+		: ((side == SIDE_GDI) ? "GDI" : ((side == SIDE_NOD) ? "Nod" : ""));
+	UIControls.Apply_Side_Colors(active_side);
+	MouseClass::Read_Mouse_INI_File("MOUSE.INI", true);
+	MouseClass::Read_Action_INI_File("ACTION.INI", true);
+	Theme.Scan();
 
 	Map.Init_For_House();
 
@@ -8057,7 +8316,7 @@ bool Prep_Speech_For_Side(SideType side)
 	char name[64];
 
 	int const side_count = std::max<int>(Sides.Count(), (int)SIDE_COUNT);
-	if (side == SIDE_NONE || (int)side < 0 || (int)side >= side_count) {
+	if (!SpeechMounts::Is_Valid_Side((int)side, side_count)) {
 		return(false);
 	}
 
@@ -8096,14 +8355,20 @@ bool Prep_Speech_For_Side(SideType side)
 		}
 	}
 
-	sprintf(name, "SPEECH%02d.MIX", id);
-	DebugString("     Initilizing %s\n", name);
-	if (!CCFileClass(name).Is_Available()) {
-		// Fall back to standard GDI (1) or Nod (2) speech if faction has no separate mix
-		id = (side == SIDE_NOD) ? 2 : 1;
-		sprintf(name, "SPEECH%02d.MIX", id);
-	}
-	if (CCFileClass(name).Is_Available()) {
+	char own_name[64];
+	char fallback_name[64];
+	sprintf(own_name, "SPEECH%02d.MIX", id);
+	int const fallback_id = (side == SIDE_NOD) ? 2 : 1;
+	sprintf(fallback_name, "SPEECH%02d.MIX", fallback_id);
+	DebugString("     Initilizing %s\n", own_name);
+	SpeechMounts::Plan const plan = SpeechMounts::Build_Mount_Plan(
+		(int)side,
+		side == SIDE_NOD,
+		CCFileClass(own_name).Is_Available(),
+		CCFileClass("SPEECH.MIX").Is_Available(),
+		CCFileClass(fallback_name).Is_Available());
+	if (plan.MountNumbered) {
+		sprintf(name, "SPEECH%02d.MIX", plan.NumberedId);
 		MFCD * mix = new MFCD(name, &FastKey);
 		if (mix != NULL && mix->Is_Valid()) {
 			SpeechMix = mix;
@@ -8111,8 +8376,7 @@ bool Prep_Speech_For_Side(SideType side)
 			delete mix;
 		}
 	}
-
-	if (CCFileClass("SPEECH.MIX").Is_Available()) {
+	if (plan.MountGeneric) {
 		MFCD * mix = new MFCD("SPEECH.MIX", &FastKey);
 		if (mix != NULL && mix->Is_Valid()) {
 			ExpandSpeechMix.Add(mix);
@@ -8131,22 +8395,32 @@ bool Prep_Speech_For_Side(SideType side)
 /// </summary>
 /// <returns>Returns with the theme to play, favoring the expansion's own music whenever the
 /// expansion is installed.</returns>
-ThemeType Fetch_Main_Menu_Theme(void)
+static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer)
 {
-	// Renegade's menu score leads the front end whenever it has been installed.
-	if (CCFileClass("Music\\RENMENU.WAV").Is_Available() || CCFileClass("RENMENU.WAV").Is_Available()) {
+	bool const has_renegade = CCFileClass("Music\\RENMENU.WAV").Is_Available() || CCFileClass("RENMENU.WAV").Is_Available();
+	MenuTheme::Choice const choice = MenuTheme::Pick(
+		has_renegade,
+		Addon_Installed(ADDON_FIRESTORM),
+		Addon_Enabled(ADDON_FIRESTORM),
+		returning_to_multiplayer);
+	if (choice == MenuTheme::Choice::Renegade) {
 		ThemeType theme = Theme.From_Name("RENMENU");
 		if (theme != THEME_NONE) {
 			return(theme);
 		}
 	}
-	if (Addon_Installed(ADDON_FIRESTORM)) {
+	if (choice == MenuTheme::Choice::Firestorm) {
 		ThemeType theme = Theme.From_Name("FSMENU");
 		if (theme != THEME_NONE) {
 			return(theme);
 		}
 	}
 	return(Theme.From_Name("INTRO"));
+}
+
+ThemeType Fetch_Main_Menu_Theme(void)
+{
+	return(Fetch_Menu_Theme(false));
 }
 
 
@@ -8223,6 +8497,7 @@ int New_Main_Menu(void)
 {
 	NewMenuClass * newmenu = Get_New_Menu();
 
+	_NewMenuSettingsPrepared = false;
 	Session.Type = GAME_NORMAL;
 	Session.IsWDT = false;
 	// Only a World Domination territory forbids MCVs or superweapons; any other game starts with both.
@@ -8284,7 +8559,10 @@ int New_Main_Menu(void)
 			HouseTypes[i]->Read_INI(*RuleINI);
 		}
 		Session.Suspended = false;
-		Session.Read_Scenario_Descriptions();
+		if (Session.Scenarios.Count() == 0) {
+			Session.Read_Scenario_Descriptions();
+		}
+		_NewMenuSettingsPrepared = true;
 		if (Session.IsWDT && !WDT_Accept_Battlefield()) {
 			Session.Type = GAME_NORMAL;
 			Session.IsWDT = false;

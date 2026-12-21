@@ -54,6 +54,10 @@ enum ShellFontType {
 	SHELL_FONT_MONO,
 	SHELL_FONT_BODY,
 	SHELL_FONT_BODY_BOLD,
+	SHELL_FONT_HUD_NUM,
+	SHELL_FONT_HUD_LABEL,
+	SHELL_FONT_HUD_MED,
+	SHELL_FONT_HUD_BODY,
 
 	SHELL_FONT_COUNT
 };
@@ -96,12 +100,36 @@ class ShellCanvasClass
 		void Clear(unsigned rgb);
 		void Clear_Transparent(void);
 		void Fill(float x, float y, float width, float height, unsigned rgb, int alpha = 255);
+		void Fill_Linear_Gradient(float x, float y, float width, float height, unsigned rgb0, int alpha0, unsigned rgb1, int alpha1, bool vertical = false, float power = 1.0f);
+		void Fill_Radial_Gradient(float cx, float cy, float rx, float ry, unsigned rgb, int alpha_center, int alpha_mid, float mid_stop, int alpha_edge = 0);
+		void Fill_Linear_Polygon(float const * xy, int count, float x0, float y0, float x1, float y1, unsigned rgb0, unsigned rgb_mid, float mid_stop, unsigned rgb1, int alpha = 255);
 		void Frame(float x, float y, float width, float height, float thickness, unsigned rgb, int alpha = 255);
 		void Line(float x1, float y1, float x2, float y2, float thickness, unsigned rgb, int alpha = 255, bool dashed = false);
 		void Polygon(float const * xy, int count, unsigned rgb, int alpha = 255);
 		void Polygon_Any(float const * xy, int count, unsigned rgb, int alpha = 255);
 		// round: round joints and ends, for small icons; otherwise the joints are mitred and the ends are square.
 		void Polyline(float const * xy, int count, float thickness, unsigned rgb, int alpha = 255, bool closed = false, bool round = false);
+		// Even-odd multi-ring globe region clipped to the dome limb, with optional caution stripes and outer glow.
+		void Draw_Globe_Region(
+			std::vector<std::vector<float>> const & rings,
+			float dome_cx, float dome_cy, float dome_r, float dome_ratio,
+			unsigned fill_rgb, int fill_alpha,
+			unsigned stripe_bar_rgb, float pin_x, float pin_y,
+			unsigned edge_rgb, int edge_alpha, float stroke_width,
+			bool glow = false, float opacity = 1.0f);
+		// Exact MenuStudio FieldHUD reticon & radar receiver vector layers (projector.mjs, hud.template.html).
+		void Set_Octagon_Clip(float x, float y, float w, float h, float cut);
+		void Set_Octagon_Clip_Intersect(float x, float y, float w, float h, float cut, float rx, float ry, float rw, float rh);
+		void Clip_Row_Span(int row, int & x0, int & x1) const;
+		int Get_Clip_Top(void) const {return(ClipTop);}
+		int Get_Clip_Bottom(void) const {return(ClipBottom);}
+		void Draw_Radar_Receiver_Svg(float cx, float cy, float unit, unsigned house_rgb, unsigned rotor_rgb, float opacity);
+		void Draw_Radar_Graticule_Svg(float cx, float cy, float unit, unsigned green_rgb, unsigned accent_rgb, float opacity);
+		void Draw_Radar_Surround_Svg(float cx, float cy, float unit, unsigned main_rgb, unsigned rim_rgb);
+		void Draw_Gdi_Projection_Grid(float x, float y, float w, float h, unsigned rgb, float opacity);
+		// Sculpted MenuStudio reticon medal (medals.js): folded ribbed ribbon, turned metal bezel, rotating split-disc inlay, embossed glyph.
+		void Draw_Sculpted_Medal(float cx, float cy, float radius, int tier, unsigned ribbon_rgb, char const * glyph,
+			float spin_deg = 0.0f, bool large = false, int edition = 0, bool locked = false);
 		void Ellipse(float cx, float cy, float rx, float ry, unsigned rgb, int alpha = 255);
 		void Ellipse_Outline(float cx, float cy, float rx, float ry, float thickness, unsigned rgb, int alpha = 255);
 		void Arc(float cx, float cy, float rx, float ry, float startdeg, float sweepdeg, float thickness, unsigned rgb, int alpha = 255);
@@ -115,7 +143,13 @@ class ShellCanvasClass
 		// device pixel and enlarging repeats pixels, so a picture is never blurred or aliased.
 		void Draw_Pixels(uint32_t const * pixels, int width, int height, float x, float y, float dstwidth, float dstheight, int alpha = 255, bool area = false);
 		// A tint other than 0xFFFFFFFF recolours the picture's coloured pixels to that colour (logocolor.h).
-		bool Draw_Image(char const * name, float x, float y, float width, float height, int alpha = 255, uint32_t tint = 0xFFFFFFFFu);
+		bool Draw_Image(char const * name, float x, float y, float width, float height, int alpha = 255, uint32_t tint = 0xFFFFFFFFu, bool grayscale = false);
+		// Draws a pixel source rectangle (sx, sy, sw, sh) of a cached Shell image into design space (x, y, width, height).
+		bool Draw_Image_Slice(char const * name, float sx, float sy, float sw, float sh, float x, float y, float width, float height, int alpha = 255, uint32_t tint = 0xFFFFFFFFu, bool grayscale = false);
+		// Multiplies a Shell image slice's RGB channels by rgb and alpha by alpha/255 (for white masks & shadows).
+		bool Draw_Image_Slice_Mask(char const * name, float sx, float sy, float sw, float sh, float x, float y, float width, float height, unsigned rgb, int alpha = 255);
+		// Tiles a cached Shell image across design space (x, y, width, height) at design-unit cell size (tile_w, tile_h).
+		bool Tile_Image(char const * name, float x, float y, float width, float height, float tile_w, float tile_h, int alpha = 255);
 		void Darken(int alpha);
 
 		// Limits drawing to a rectangle in design units until the clip is cleared.
@@ -170,6 +204,12 @@ class ShellCanvasClass
 		int ClipTop;
 		int ClipRight;
 		int ClipBottom;
+		// Optional 45-degree octagonal clip in device pixels, enforced by direct-pixel writers as well as GDI+.
+		float OctX0;
+		float OctY0;
+		float OctX1;
+		float OctY1;
+		float OctCut;
 };
 
 // Where the drawing time has gone since the last call: milliseconds and calls by kind.
@@ -433,3 +473,6 @@ void Shell_Draw_Grid_Masked_16(
 	float scroll_x,
 	float scroll_y
 );
+
+// Resolves a shell/font asset path: checks <exe_dir>\<relative_path> first, then <Data_Directory_Name()>\<relative_path>.
+bool Shell_Resolve_File(wchar_t const * relative_path, wchar_t * out_path, int out_chars);

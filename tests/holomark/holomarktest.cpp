@@ -55,6 +55,15 @@ int main()
 	for (char const * d : W3N_PATHS) CHECK(Parse_Path(d, subs) && !subs.empty());
 	for (ShapeType const & s : GDI_SHAPES) CHECK(Parse_Path(s.D, subs) && !subs.empty());
 	for (ShapeType const & s : NOD_SHAPES) CHECK(Parse_Path(s.D, subs) && !subs.empty());
+	for (ShapeType const & s : CABAL_SHAPES) {
+		CHECK(Parse_Path(s.D, subs) && !subs.empty());
+		for (SubpathType const & sp : subs) {
+			CHECK(!sp.Points.empty());
+			for (PointType const & p : sp.Points) {
+				CHECK(p.X >= -1.0 && p.X <= CABAL_VIEW_W + 1.0 && p.Y >= -1.0 && p.Y <= CABAL_VIEW_H + 1.0);
+			}
+		}
+	}
 	for (char const * d : GDI_CUT_POLYGONS) CHECK(Parse_Path(d, subs) && subs.size() == 1);
 	for (CutLineType const & l : GDI_CUT_LINES) CHECK(Parse_Path(l.D, subs) && !subs[0].Closed);
 	CHECK(!Parse_Path("M0,0 X1,1", subs));

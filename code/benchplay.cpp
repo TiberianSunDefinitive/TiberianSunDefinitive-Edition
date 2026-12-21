@@ -38,6 +38,7 @@
 #include "rules.h"
 #include "saveload.h"
 #include "scenario.h"
+#include "session.h"
 #include "standplayer.h"
 #include "super.h"
 #include "suprtype.h"
@@ -72,6 +73,7 @@ int _RowReach = 0;		// RowReach=n: a colour row moves a thing up to n cells down
 int _LogEvery = 0;
 bool _AIWatch = false;		// AIWatch=yes: the decision log's measurement lines (ailog.h); log only.
 bool _HtolTest = false;
+int _SaveLoad[4] = { -1, -1, -1, -1 };	// SaveLoad<n>=frame (bench only): save and reload the game on that frame, then find the Go units again by ID.
 int _HtolStage = 0;
 int _HtolTimer = 0;
 int _HtolMaxRoll = 0;
@@ -818,8 +820,14 @@ void Benchplay_Configure(INIClass const & ini)
 			_Sites.push_back(order);
 		}
 	}
+	_RepairWatch = CELL_NONE;
 	_AIWatch = ini.Get_Bool("Benchmark", "AIWatch", false);
 	_HtolTest = ini.Get_Bool("Benchmark", "HtolTest", false);
+	for (int index = 0; index < 4; index++) {
+		char key[32];
+		std::snprintf(key, sizeof(key), "SaveLoad%d", index);
+		_SaveLoad[index] = ini.Get_Int("Benchmark", key, -1);
+	}
 	_HtolStage = 0;
 	_HtolTimer = 0;
 	_HtolMaxRoll = 0;
@@ -1207,6 +1215,23 @@ static void Step_Htol_Bench(void)
 
 void Benchplay_Tick(void)
 {
+	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+		return;
+	}
+	for (int & at : _SaveLoad) {
+		if (at < 0 || (int)Frame != at) continue;
+		at = -1;
+		bool const saved = Save_Game("BENCHPLAY.SAV", "Bench save");
+		bool const loaded = saved && Load_Game("BENCHPLAY.SAV");
+		int found = 0;
+		for (GoOrder & order : _Goes) {
+			order.Unit = NULL;
+			for (int i = 0; i < Units.Count() && order.Unit == NULL; i++) if (Units[i]->Fetch_ID() == order.UnitId) order.Unit = Units[i];
+			for (int i = 0; i < Infantry.Count() && order.Unit == NULL; i++) if (Infantry[i]->Fetch_ID() == order.UnitId) order.Unit = Infantry[i];
+			found += order.Unit != NULL;
+		}
+		DebugString("[BENCHPLAY] frame=%d saveload saved=%d loaded=%d units found %d of %d\n", (int)Frame, (int)saved, (int)loaded, found, (int)_Goes.size());
+	}
 	if (PlayerPtr != NULL && (int)Frame == _StandDeploy) {
 		for (int index = 0; index < Units.Count(); index++) {
 			UnitClass * unit = Units[index];
@@ -1255,13 +1280,20 @@ void Benchplay_Tick(void)
 		}
 		DebugString("[BENCHPLAY] frame=%d super %s at %d,%d local=%d plantable=%d of 13\n", (int)Frame, order.Type, order.X, order.Y,
 			(int)Map.In_Local_Radar(Cell(order.X, order.Y)), open);
+		Cell const super_cell(order.X, order.Y);
+		if (!Map.In_Radar(super_cell)) {
+			continue;
+		}
 		SuperClass * const super = PlayerPtr->SuperWeapon[(int)type];
+		if (super == NULL) {
+			continue;
+		}
 		if (!super->Is_Ready() && (super->Class->Type == SUPER_ION_CANNON || super->Class->Type == SUPER_EM_PULSE)) {
 			// An Ion Cannon or EMP order fires on its frame, as if the weapon had finished charging (bench only).
 			super->Enable();
 			super->Forced_Charge(false);
 		}
-		super->Place(Cell(order.X, order.Y), false);
+		super->Place(super_cell, false);
 	}
 	for (PlayOrder const & order : _Foes) {
 		if ((int)Frame != order.Frame) continue;
@@ -1285,6 +1317,9 @@ void Benchplay_Tick(void)
 				DebugString("[BENCHPLAY] made %s at %d,%d\n", order.Type, (int)at.X, (int)at.Y);
 			}
 		}
+		if (order.Unit != NULL && Units.ID(order.Unit) < 0) {
+			order.Unit = NULL;
+		}
 		if (order.Unit != NULL && (int)Frame == order.Frame && order.Unit->IsActive && !order.Unit->IsInLimbo) {
 			DebugString("[BENCHPLAY] frame=%d deploy %s\n", (int)Frame, order.Type);
 			order.Unit->Assign_Mission(MISSION_UNLOAD);
@@ -1304,7 +1339,9 @@ void Benchplay_Tick(void)
 		// The rows are a still life: every computer house allies with every other house, so nothing fights.
 		for (int index = 0; index < Houses.Count(); index++) {
 			for (int other = 0; other < Houses.Count(); other++) {
-				if (index != other && !Houses[index]->IsHuman && !Houses[index]->Is_Ally(Houses[other])) Houses[index]->Make_Ally(Houses[other]);
+				if (index != other && Houses[index] != NULL && Houses[other] != NULL && !Houses[index]->IsHuman && !Houses[index]->Is_Ally(Houses[other])) {
+					Houses[index]->Make_Ally(Houses[other]);
+				}
 			}
 		}
 
@@ -1440,6 +1477,7 @@ void Benchplay_Tick(void)
 		FootClass * unit = _Goes[order.Go].Unit;
 		if (unit == NULL || !unit->IsActive || unit->IsInLimbo) continue;
 		Cell const want(order.ToX, order.ToY);
+		if (!Map.In_Radar(want)) continue;
 		BuildingClass * const there = Map[want].Cell_Building();
 		if (order.Kind == 1 || (order.Kind == 2 && there != NULL)) {
 			TargetClass none((AbstractClass *)NULL);
@@ -1450,14 +1488,14 @@ void Benchplay_Tick(void)
 			Queue_Mission(TargetClass(unit), enter ? MISSION_ENTER : MISSION_QMOVE, none, dest);
 			continue;
 		}
-		if (order.Kind == 3 && there != NULL) {
+		if (order.Kind == 3 && there != NULL && PlayerPtr != NULL) {
 			there->Strength = std::max(1, there->Class->MaxStrength / 2);
 			there->IsRepairing = true;
 			PlayerPtr->Spend_Money(PlayerPtr->Available_Money());
 			_RepairWatch = want;
 			continue;
 		}
-		if (order.Kind == 4) {
+		if (order.Kind == 4 && PlayerPtr != NULL) {
 			PlayerPtr->Refund_Money(2000);
 			continue;
 		}
@@ -1465,7 +1503,7 @@ void Benchplay_Tick(void)
 			unit->Active_Click_With(ACTION_MOVE, want, false);
 			continue;
 		}
-		if (order.Kind == 6) {
+		if (order.Kind == 6 && PlayerPtr != NULL) {
 			bool const can = unit->Can_Attack_Now() && unit->Can_Deploy_Now();
 			DebugString("[BENCHPLAY] frame=%d deploy %s #%d can=%d\n", (int)Frame, unit->TClass->Name(), unit->Fetch_ID(), (int)can);
 			if (can) {
@@ -1475,7 +1513,9 @@ void Benchplay_Tick(void)
 		}
 		if (order.Kind == 7) {
 			int damage = unit->Strength - std::max(1, unit->TClass->MaxStrength / 5);
-			unit->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
+			if (damage > 0) {
+				unit->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
+			}
 			DebugString("[BENCHPLAY] frame=%d hurt %s #%d strength=%d prone=%d\n", (int)Frame, unit->TClass->Name(), unit->Fetch_ID(), unit->Strength,
 				unit->RTTI == RTTI_INFANTRY ? (int)((InfantryClass *)unit)->IsProne : -1);
 			continue;

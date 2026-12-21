@@ -26,6 +26,7 @@ class AutosaveClass
 		enum class KindType {
 			Campaign,
 			Skirmish,
+			Wdt,
 		};
 
 		// A slot count of zero turns the single-player ring off while leaving frame-based saves active.
@@ -37,9 +38,10 @@ class AutosaveClass
 		int Interval(void) const {return(IntervalFrames);}
 
 		// Slots are counted from zero; one the ring does not hold starts the ring over.
-		void Seed_Slots(int campaign, int skirmish);
+		void Seed_Slots(int campaign, int skirmish, int wdt = 0);
 		int Campaign_Slot(void) const {return(CampaignSlot);}
 		int Skirmish_Slot(void) const {return(SkirmishSlot);}
+		int Wdt_Slot(void) const {return(WdtSlot);}
 
 		// Single-player saves count real time. The interval is the one in frames read at the nominal
 		// game speed of FRAMES_PER_MINUTE, converted to milliseconds, so it does not follow the game speed.
@@ -76,6 +78,7 @@ class AutosaveClass
 		bool IsArmed = false;
 		int CampaignSlot = 0;
 		int SkirmishSlot = 0;
+		int WdtSlot = 0;
 };
 
 // The file a quick save of one kind of game is written under and read back from.
@@ -96,25 +99,27 @@ class QuickSaveTieClass
 
 	private:
 		unsigned Match = 0;
-		unsigned SavedIn[2] = {0, 0};
+		unsigned SavedIn[3] = {0, 0, 0};
 };
 
-// The two lists the save and load menus split single-player saves into: the campaign's, and every
-// other kind (skirmish, World Domination). All lists both, for lists that are not split.
+// The lists the save and load menus split single-player saves into: campaign, skirmish, and
+// World Domination Tour. All lists every kind, for lists that are not split.
 enum class SaveListKind {
 	All,
 	Campaign,
 	Skirmish,
+	Wdt,
 };
 
-bool Save_List_Shows(SaveListKind list, bool campaign_save);
+bool Save_List_Shows(SaveListKind list, bool campaign_save, bool wdt_save = false);
 
 /*
  * The list a save or load menu opens on. A menu that asked for one gets it; in a game the list is
  * the kind being played; at the main menu it is the kind of the newest save, or the campaign's
  * when there is none.
  */
-SaveListKind Save_List_Opening(SaveListKind asked, bool in_game, bool campaign_game, bool have_newest, bool newest_is_campaign);
+SaveListKind Save_List_Opening(SaveListKind asked, bool in_game, bool campaign_game, bool have_newest, bool newest_is_campaign,
+	bool wdt_game = false, bool newest_is_wdt = false);
 
 // Multiplayer saves are numbered from zero in the pattern the client lists, a thousand at most.
 constexpr int MULTIPLAYER_SAVE_SLOTS = 1000;

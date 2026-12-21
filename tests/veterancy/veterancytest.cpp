@@ -157,6 +157,27 @@ static void Rank_Bonus_Tests()
 	Check(armory(true, false, 1) == 1 && armory(true, false, 2) == 2 && armory(true, false, 3) == 2, "Horde Defence (the mode's RankBonuses=no): one veteran, two elite (26.12.12)");
 	Check(Granted_Cap(true, 2, -1) == 2 && Granted_Cap(false, 2, -1) == 2 && Granted_Cap(true, 1, 3) == 3 && Granted_Cap(false, 1, 3) == 1, "unset bonus cap keeps GrantedVeterancyCap; set, it applies only while on");
 	Check(Granted_Cap(true, Granted_Cap(true, 2, 3), 3) == 3 && Granted_Cap(false, Granted_Cap(false, 2, 3), 3) == 2, "a second fold changes nothing");
+
+	// Cameo rank overlay decisions: experience mapping, production grants, and multi-unit selection aggregation.
+	double const nan = std::numeric_limits<double>::quiet_NaN();
+	Check(Cameo_Rank_Of(-0.25) == 0 && Cameo_Rank_Of(0.0) == 0 && Cameo_Rank_Of(0.99) == 0 && Cameo_Rank_Of(nan) == 0, "cameo rank: rookie, below-rookie and NaN show no overlay");
+	Check(Cameo_Rank_Of(1.0) == 1 && Cameo_Rank_Of(1.99) == 1, "cameo rank: veteran experience shows rank 1");
+	Check(Cameo_Rank_Of(2.0) == 2 && Cameo_Rank_Of(5.0) == 2, "cameo rank: elite experience shows rank 2");
+
+	Check(Production_Cameo_Rank(false, true, 0) == 0 && Production_Cameo_Rank(false, true, 1) == 1 && Production_Cameo_Rank(false, true, 2) == 2 && Production_Cameo_Rank(false, true, 4) == 2, "production cameo: trainable unit reflects Armory granted rank up to elite");
+	Check(Production_Cameo_Rank(true, true, 2) == 0 && Production_Cameo_Rank(true, false, 2) == 0, "production cameo: buildings never show granted veterancy");
+	Check(Production_Cameo_Rank(false, false, 1) == 0 && Production_Cameo_Rank(false, false, 2) == 0, "production cameo: untrainable units never show granted veterancy");
+	Check(Production_Cameo_Rank(false, true, -1) == 0, "production cameo: negative granted rank clamps to none");
+
+	int sel = -1;
+	sel = Combine_Selection_Rank(sel, 2);
+	Check(sel == 2, "selection cameo: single elite unit shows elite");
+	sel = Combine_Selection_Rank(sel, 2);
+	Check(sel == 2, "selection cameo: homogeneous elite group keeps elite");
+	sel = Combine_Selection_Rank(sel, 1);
+	Check(sel == 1, "selection cameo: elite + veteran group shows veteran");
+	sel = Combine_Selection_Rank(sel, 0);
+	Check(sel == 0, "selection cameo: any rookie clears the shared rank overlay");
 }
 
 int main()

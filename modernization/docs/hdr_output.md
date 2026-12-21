@@ -1,9 +1,10 @@
 # HDR10 output
 
-Owner item 21 (wave 2100, lane hdr-2115). Code: `code/bgfxbackend.cpp` (Hdr_Update, Submit_Hdr10_Encode,
-Hdr_Take_Screenshot, Hdr_Probe), `code/hdrencode.h` (settings and maths, tested by `tests/hdrencode`),
-`code/hdrdisplay.cpp` (display query), `code/shaders/fs_present_hdr10.sc`, the bgfx Direct3D 12 patch in
-`thirdparty/CMakeLists.txt`, rows on Options, Video, page 2.
+Owner item 21 (wave 2100, lane hdr-2115), extended with Vulkan HDR10 in lane recouple-6200. Code: `code/bgfxbackend.cpp`
+(Hdr_Update, Submit_Hdr10_Encode, Hdr_Take_Screenshot, Hdr_Probe), `code/hdrencode.h` (settings and maths, tested by
+`tests/hdrencode`), `code/renderchoice.h` (`Hdr_Renderer_Eligible`, `Sanitize_Hdr_Metadata`, and `HdrProbeWatchdog`, tested by `tests/vkhdr`),
+`code/hdrdisplay.cpp` (display query), `code/shaders/fs_present_hdr10.sc`, the bgfx Direct3D 12 and Vulkan patches in
+`thirdparty/CMakeLists.txt`, rows on Options, Video, page 1.
 
 ## Settings (`SUN.INI` `[Video]`)
 
@@ -18,14 +19,27 @@ after a switch to HDR10, and in the frame of every screenshot. Each probe is log
 each HDR10 screenshot also writes the SDR frame's alpha (the interface coverage the encode reads) to `HDRMASK_<n>.BIN`
 in the user folder. Without the key no probe runs (a capture costs a GPU sync and a pass over the buffer).
 
-HDR10 is offered on Direct3D 11 and 12 only. bgfx's Vulkan renderer always asks for sRGB non-linear and OpenGL has no
-colour-space control.
+HDR10 is offered on Direct3D 11, Direct3D 12, and Vulkan (when bgfx reports `BGFX_CAPS_HDR10` and `RGB10A2` back-buffer
+support via `RenderChoice::Hdr_Renderer_Eligible`). OpenGL has no colour-space control.
 
 ## How it works
 
-- bgfx picks the swap-chain colour space from the back-buffer format alone (`Dxgi::updateHdr10`, `src/dxgi.cpp`):
-  `R10G10B10A2_UNORM` gets `RGB_FULL_G2084_NONE_P2020`, BGRA8 gets `RGB_FULL_G22_NONE_P709`, and it sets HDR10
-  metadata from the containing output. The engine switches with `bgfx::reset(..., TextureFormat::RGB10A2 or BGRA8)`.
+- On Direct3D 11 and 12, bgfx picks the swap-chain colour space from the back-buffer format alone (`Dxgi::updateHdr10`,
+  `src/dxgi.cpp`): `R10G10B10A2_UNORM` gets `RGB_FULL_G2084_NONE_P2020`, BGRA8 gets `RGB_FULL_G22_NONE_P709`, and it
+  sets HDR10 metadata from the containing output.
+- On Vulkan, `thirdparty/CMakeLists.txt` patches `renderer_vk.h` and `renderer_vk.cpp` so bgfx enables
+  `VK_EXT_swapchain_colorspace` and `VK_EXT_hdr_metadata` when supported, sets `BGFX_CAPS_HDR10`, picks
+  `VK_FORMAT_A2B10G10R10_UNORM_PACK32` with `VK_COLOR_SPACE_HDR10_ST2084_EXT` when `BGFX_RESET_HDR10` is set (or
+  `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR` otherwise), and applies `vkSetHdrMetadataEXT` with ST 2086 BT.2020 primaries and
+  0.001 nit minimum luminance. `Hdr_Update` passes live `DisplayPeak`/`_HdrPeak`/`FullFrameNits` (sanitized via
+  `RenderChoice::Sanitize_Hdr_Metadata`, defaulting to 1000 / `maxLuminance` / 400 nits when unavailable) through
+  `opents_vk_set_hdr_metadata` into `vkSetHdrMetadataEXT` before swapchain creation and on live updates.
+- `Hdr_Update`, `Backend_Set_VSync`, and `Backend_On_Resize` pass `BGFX_RESET_HDR10` with `TextureFormat::RGB10A2`
+  while HDR10 is active (and clear `BGFX_RESET_HDR10` with `BGRA8` on fallback or SDR), so VSync switches and window
+  resizes preserve the 10-bit HDR10 swap chain.
+- Back-buffer probe timeout: `RenderChoice::HdrProbeWatchdog` guards `_HdrProbeQueued` with a 16-frame timeout
+  (`DEFAULT_TIMEOUT_FRAMES`), clearing the guard if the `hdr-probe` read-back callback does not arrive so an unreadable
+  swap chain cannot stall `Hdr_Update`.
 - bgfx's Direct3D 12 renderer builds back-buffer pipelines for `R8G8B8A8_UNORM` and leaves the format out of the
   pipeline hash. `thirdparty/CMakeLists.txt` builds a patched copy of `renderer_d3d12.cpp` (the submodule is not
   touched): back-buffer pipelines use the HDR format and hash it, and a format change drops the last-pipeline
@@ -113,10 +127,14 @@ colour-space control.
 ## Log lines
 
 - `HDR: display \\.\DISPLAYn colour space ..., peak ... nits, full frame ... nits, SDR white ... nits`
-- `HDR: output HDR10 (setting ...): swap chain R10G10B10A2_UNORM, colour space RGB_FULL_G2084_NONE_P2020 ...` or
+- `HDR: output HDR10 (setting ...): swap chain R10G10B10A2_UNORM, colour space RGB_FULL_G2084_NONE_P2020 ...`
+  (or `VK_FORMAT_A2B10G10R10_UNORM_PACK32, colour space VK_COLOR_SPACE_HDR10_ST2084_EXT` on Vulkan) or
   `HDR: output SDR (...): swap chain B8G8R8A8_UNORM, colour space RGB_FULL_G22_NONE_P709`
+  (or `VK_FORMAT_B8G8R8A8_UNORM, colour space VK_COLOR_SPACE_SRGB_NONLINEAR_KHR` on Vulkan)
+- `HDR: updated Vulkan HDR10 metadata (max N nits, maxCLL N nits, maxFALL N nits)` when live metadata changes on Vulkan.
 - `HDR: back-buffer probe N: format RGB10A2 ...` with `[Debug] HdrProbeDump=yes` only: a read-back of the real
   swap-chain buffer with its format, the centre pixel and the brightest pixel in nits.
+- `HDR: back-buffer probe timed out after 16 frames; releasing probe guard` if a probe does not complete within 16 presents.
 - `HDR: the HDR10 encode pass cannot run ...; output back to SDR ...` on a fall-back.
 - `HDR: encode pass (view 27) GPU time over N frames ...` once per switch when the view profiler runs.
 

@@ -2970,6 +2970,10 @@ void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool first_time)
 				Assign_Mission_Target(candidate->Greatest_Threat(THREAT_POWER, candidate->PositionCoord, Class->OnlyTargetHouseEnemy));
 				break;
 
+			case QUARRY_HARVESTERS_ONLY:
+				Assign_Mission_Target(candidate->Greatest_Threat(THREAT_HARVESTERS, candidate->PositionCoord, Class->OnlyTargetHouseEnemy));
+				break;
+
 			default:
 				break;
 		}

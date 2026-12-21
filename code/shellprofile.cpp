@@ -49,7 +49,6 @@ bool Switch_To(char const * name)
 		return(false);
 	}
 
-	Profiles.Overlay_Options(ConfigINI);
 	Options.Load_Settings();
 	Session.Read_MultiPlayer_Settings();
 	Init_Hotkeys();
@@ -70,6 +69,7 @@ class ProfileScreenClass : public ShellScreenClass
 			Message()
 		{
 			Use_Backdrop(170);
+			Use_MenuStudio_Skin();
 
 			std::sort(Names.begin(), Names.end(), [](std::string const & a, std::string const & b) {
 				return(_stricmp(a.c_str(), b.c_str()) < 0);
@@ -92,6 +92,9 @@ class ProfileScreenClass : public ShellScreenClass
 			float w = Box_Width();
 			float h = Box_Height();
 			Panel(canvas, 0.0f, 0.0f, w, h);
+			unsigned const trim = Holo_Page_Nod() ? 0xFF371Eu : 0xFFAD55u;
+			canvas.Fill(0.0f, 0.0f, w, 3.0f, trim);
+			canvas.Fill(0.0f, h - 3.0f, w, 3.0f, trim);
 			Panel_Head(canvas, 0.0f, 0.0f, w, "PRF", "PLAYER PROFILES", SHELL_AMBER);
 
 			float listx = 60.0f;
@@ -124,6 +127,13 @@ class ProfileScreenClass : public ShellScreenClass
 				}
 				Hit(listx + 4.0f, ry + 4.0f, listw - 8.0f, rowh - 8.0f, 2, index);
 			}
+			if (count > Rows) {
+				float const trackh = Rows * rowh;
+				float const thumb = std::max(48.0f, trackh * Rows / (float)count);
+				float const ty = listy + (trackh - thumb) * (Scroll / (float)std::max(1, count - Rows));
+				canvas.Fill(listx + listw - 16.0f, listy, 8.0f, trackh, SHELL_RULE);
+				canvas.Fill(listx + listw - 16.0f, ty, 8.0f, thumb, SHELL_SOFT);
+			}
 
 			float ey = listy + Rows * rowh + 40.0f;
 			canvas.Text(listx, ey, "NEW PROFILE", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
@@ -140,6 +150,22 @@ class ProfileScreenClass : public ShellScreenClass
 			}
 			if (!Message.empty()) {
 				canvas.Text(listx, ey + 128.0f, Message.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_RED, SHELL_ALIGN_LEFT, 0.1f);
+			}
+
+			// Inline MenuStudio theme / faction switcher (AUTO / UNASSIGNED / GDI / NOD).
+			float const th_y = ey + 174.0f;
+			canvas.Text(listx, th_y, "MENU THEME", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			static char const * const _tnames[4] = {"AUTO", "NEUTRAL", "GDI", "NOD"};
+			float const tw_btn = (listw - 36.0f) * 0.25f;
+			for (int t = 0; t < 4; t++) {
+				float const bx = listx + (float)t * (tw_btn + 12.0f);
+				bool const on = (std::clamp(Options.ShellTheme, 0, 3) == t);
+				bool const hv = Is_Hover(4, t);
+				unsigned const col = (t == 3) ? 0xFF371Eu : (t == 2 ? 0xFFAD55u : SHELL_GREEN);
+				canvas.Fill(bx, th_y + 32.0f, tw_btn, 64.0f, on ? col : SHELL_PANEL2, on ? 68 : (hv ? 160 : 120));
+				canvas.Fill(bx, th_y + 32.0f, tw_btn, 2.0f, on ? col : (hv ? SHELL_WHITE : SHELL_RULE));
+				canvas.Text(bx + tw_btn * 0.5f, th_y + 48.0f, _tnames[t], SHELL_FONT_MONO, 22.0f, on ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_CENTER, 0.12f);
+				Hit(bx, th_y + 32.0f, tw_btn, 64.0f, 4, t, SHELL_HIT_BUTTON);
 			}
 
 			float bw = 440.0f;
@@ -163,6 +189,12 @@ class ProfileScreenClass : public ShellScreenClass
 
 		virtual int Click(int id, int arg, int direction) override
 		{
+			if (id == 4 && arg >= 0 && arg <= 3) {
+				Options.ShellTheme = arg;
+				Options.Save_Settings();
+				HoloShellClass::Get().Set_Scheme_Theme(Shell_Resolve_Theme_Option(Options.ShellTheme, 0));
+				return(-1);
+			}
 			if (id == 2) {
 				Selected = arg;
 				Message.clear();

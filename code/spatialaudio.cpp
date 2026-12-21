@@ -10,19 +10,20 @@
 
 #include "spatialaudio.h"
 
+#include "_map.h"
 #include "_rect.h"
 #include "_tactica.h"
 #include "_weapon.h"
 #include "ccfile.h"
 #include "ccini.h"
 #include "audiolog.h"
+#include "audioengine.h"
 #include "spawner.h"
 #include "unitchatter.h"
 #include "theme.h"
 #include "dbgprint.h"
 #include "globals.h"
 #include "goptions.h"
-#include "ionradio.h"
 #include "observerzoom.h"
 #include "tactical.h"
 #include "vector.h"
@@ -32,6 +33,7 @@
 #include "miniaudio.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -49,31 +51,52 @@ SpatialAudio Spatial;
 
 namespace {
 
-// The ion storm stage on the radio voice bus (ionradio.h): processes the mixed bus in place.
-struct IonRadioNode {
+// Allocation-free smooth per-sample low-pass + optional headphone crossfeed + dual dry/wet send.
+struct SmoothLpfSendNode {
 	ma_node_base Base;
-	IonRadioState State;
-	ma_uint32 Rate = 44100;
-	ma_uint32 Channels = 2;
+	AudioDsp::SmoothLpfState Lpf;
+	AudioDsp::HeadphoneCrossfeedState Crossfeed;
+	std::atomic<float> CutTargetHz{18000.0f};
+	std::atomic<float> PanHint{0.0f};
+	std::atomic<float> WetSend{0.0f};
+	bool DualOut = false;
+	bool Flat = false;
 };
 
-
-static void Ion_Radio_Node_Process(ma_node * node, float const ** frames_in, ma_uint32 * frame_count_in, float ** frames_out, ma_uint32 * frame_count_out)
+static void Smooth_Lpf_Send_Process(ma_node * node, float const ** frames_in, ma_uint32 * frame_count_in, float ** frames_out, ma_uint32 * frame_count_out)
 {
 	(void)frame_count_in;
-	IonRadioNode * radio = reinterpret_cast<IonRadioNode *>(node);
+	SmoothLpfSendNode * n = reinterpret_cast<SmoothLpfSendNode *>(node);
 	ma_uint32 const frames = *frame_count_out;
-	if (frames_out[0] != frames_in[0]) {
-		std::memcpy(frames_out[0], frames_in[0], sizeof(float) * frames * radio->Channels);
+	ma_uint32 const ch = AudioEngine::ENGINE_CHANNELS;
+	if (frames_in == nullptr || frames_in[0] == nullptr) {
+		std::memset(frames_out[0], 0, sizeof(float) * frames * ch);
+		if (n->DualOut && frames_out[1] != nullptr) {
+			std::memset(frames_out[1], 0, sizeof(float) * frames * ch);
+		}
+		return;
 	}
-	float intensity = 0.0f;
-	float crackle = 0.0f;
-	Ion_Radio_Game_Level(intensity, crackle);
-	Ion_Radio_Process(radio->State, ION_RADIO_VOICE, frames_out[0], (int)frames, (int)radio->Channels, (int)radio->Rate, intensity, crackle);
+	if (frames_out[0] != frames_in[0]) {
+		std::memcpy(frames_out[0], frames_in[0], sizeof(float) * frames * ch);
+	}
+	n->Lpf.Set_Target(n->CutTargetHz.load(std::memory_order_relaxed));
+	n->Lpf.Process(frames_out[0], (int)frames, (int)ch, (int)AudioEngine::ENGINE_SAMPLE_RATE);
+	if (!n->Flat && AudioEngine::Get_Headphone_Crossfeed()) {
+		n->Crossfeed.Process(frames_out[0], (int)frames, (int)ch, (int)AudioEngine::ENGINE_SAMPLE_RATE, true, n->PanHint.load(std::memory_order_relaxed));
+	}
+	if (n->DualOut && frames_out[1] != nullptr) {
+		float const wet = n->WetSend.load(std::memory_order_relaxed);
+		size_t const samples = static_cast<size_t>(frames) * static_cast<size_t>(ch);
+		float * dst = frames_out[1];
+		float const * src = frames_out[0];
+		for (size_t i = 0; i < samples; ++i) {
+			dst[i] = src[i] * wet;
+		}
+	}
 }
 
-
-static ma_node_vtable IonRadioNodeVtable = { Ion_Radio_Node_Process, NULL, 1, 1, 0 };
+static ma_node_vtable g_SmoothLpfSingleVtable = { Smooth_Lpf_Send_Process, NULL, 1, 1, 0 };
+static ma_node_vtable g_SmoothLpfDualVtable = { Smooth_Lpf_Send_Process, NULL, 1, 2, 0 };
 
 
 // A decoded voice line: mono 16-bit at its own rate. Emitters playing it hold a reference.
@@ -114,7 +137,8 @@ struct Profile {
 	float EchoLevel = 0.3f;			// Level of the repeat against the sound.
 	bool NoMuffle = false;			// Not dulled by the weather (the weather's own sounds).
 	bool Flat = false;				// Not placed anywhere: no distance, no pan (a weather bed).
-	int Bus = 0;					// 0 = the ambient layer, 1 = the game's own sound effects, 2 = voices.
+	bool IsEnvBed = false;			// Profile name starts with ENV_ (ducked during heavy combat).
+	int Bus = 0;					// 0 = ambient, 1 = world effects, 2 = voices, 3 = UI.
 	int Limit = 0;					// Most of this sound playing at once (0 = no limit).
 };
 
@@ -127,6 +151,8 @@ struct Emitter {
 	int Prof = -1;
 	int Pick = 0;					// Which of the profile's samples this emitter plays.
 	Coord Pos;
+	Coord LastPos;
+	bool HasLastPos = false;
 	float Intensity = 1.0f;
 	SpatialAudio::SourceFn Src = NULL;
 	void * User = NULL;
@@ -135,13 +161,14 @@ struct Emitter {
 	float MixPitch = 1.0f;			// Caller's pitch multiplier (Set_Mix).
 	float Audibility = 0.0f;
 	float Gain = 0.0f;
-	float LastDist = -1.0f;			// Distance from view centre last update, in half-widths.
+	float LastDist = -1.0f;
 	float DopplerPitch = 1.0f;
 	float PanX = 0.0f;
 	float PanY = 0.0f;
+	float FlatPan = 0.0f;
 	long long StopAt = 0;			// Engine milliseconds at which a fading emitter is released.
 	long long Started = 0;			// Engine milliseconds at which it was started.
-	int StartDelay = 0;				// Milliseconds its sound waits once made real (a report's start jitter).
+	int StartDelay = 0;				// Milliseconds its sound waits once made real (report jitter / propagation).
 	int LengthMs = 0;				// A one-shot's sample length once made real (0 = not known).
 	long long SliceEnd = 0;			// Engine milliseconds at which a sliced one-shot is faded out (0 = plays through).
 	bool Sustained = false;			// A [WorldLoop] fire loop, kept alive by the gun's shots.
@@ -150,18 +177,20 @@ struct Emitter {
 	int ShotFrame = -1;				// Sustained: game frame whose volley last played the entry's shot sample.
 	float MixCut = 1.0f;			// Multiplier on the low-pass (an echo is duller than its sound).
 	float CutTarget = 18000.0f;		// Low-pass wanted this update.
-	float CutNow = 18000.0f;		// Low-pass the filter is set to.
-	bool HasLpf = false;
+	float CutNow = 18000.0f;
+	float WetSendTarget = 0.0f;
+	bool HasSmooth = false;
 	bool HasHpf = false;
 	bool HasShelf = false;
 	ma_sound Snd;
-	ma_lpf_node Lpf;				// Sound -> [high-pass] -> [low shelf] -> low-pass -> group.
+	SmoothLpfSendNode SmoothNode;	// Sound -> [high-pass] -> [low shelf] -> smooth LPF/xfeed/dry+wet -> buses.
 	ma_hpf_node Hpf;
 	ma_loshelf_node Shelf;
-	std::shared_ptr<VoiceSample> Voice;	// A voice line plays from this instead of a profile sample.
+	std::shared_ptr<VoiceSample> Voice;
 	ma_audio_buffer_ref VoiceRef;
 	bool HasRef = false;
-	bool Radio = false;				// A voice heard over the radio: it plays on the radio bus.
+	bool Radio = false;
+	bool Comms = false;
 };
 
 /*
@@ -201,10 +230,7 @@ bool OrbitSource(void *, Coord & coord, float & intensity);
 
 
 struct SpatialAudio::Impl {
-	ma_engine Engine;
-	ma_sound_group Group;
-	bool EngineOk = false;
-	bool GroupOk = false;
+	ma_engine * Engine = NULL;
 	bool Suspended = false;
 
 	std::vector<Profile> Profiles;
@@ -218,21 +244,16 @@ struct SpatialAudio::Impl {
 	std::string TestProfile;
 	int TestHandle = SpatialAudio::INVALID_EMITTER;
 
-	long long Now(void) { return((long long)ma_engine_get_time_in_milliseconds(&Engine)); }
+	long long Now(void) { return(Engine ? (long long)ma_engine_get_time_in_milliseconds(Engine) : 0LL); }
 
 	float Muffle = 0.0f;			// 0..1: how far the weather is dulling everything.
 	float Master = 1.0f;			// Overall level of everything played here, under the effects volume.
 	float DuckAmbient = 1.0f;		// Announcer duck (Set_Duck) on the ambient, effects and voice buses.
 	float DuckWorld = 1.0f;
 	float DuckVoice = 1.0f;
-	float StackScale[3] = { 1.0f, 1.0f, 1.0f };	// What each bus is currently scaled by to stay within its budget.
+	float CombatActivity = 0.0f;	// 0..1 recent combat activity for subtle Env_* ducking.
+	float StackScale[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 
-	/*
-	**	Voice lines (unit chatter) play on a bus of their own whose level the caller sets. Their
-	**	decoded samples are cached up to VOICE_CACHE_BYTES and released when not playing.
-	*/
-	ma_sound_group VoiceGroup;
-	bool VoiceOk = false;
 	float VoiceLevel = 1.0f;
 	std::unordered_map<std::string, std::shared_ptr<VoiceSample>> Voices;
 	std::unordered_set<std::string> VoiceFailed;
@@ -241,33 +262,14 @@ struct SpatialAudio::Impl {
 	std::shared_ptr<VoiceSample> Load_Voice(std::string const & key);
 	int Voice_Profile(bool placed);
 	int Ui_Effect_Profile(void);
-	int Start_Wav(SpatialAudio & owner, char const * file, int prof, Coord const * at, float gain, bool radio);
+	int Start_Wav(SpatialAudio & owner, char const * file, int prof, Coord const * at, float gain, bool radio, bool comms_filter, float flat_pan, float pitch = 1.0f, bool loop = false);
 
-	// Radio voices take the voice bus's level through a group of their own, then the ion storm stage.
-	ma_sound_group RadioGroup;
-	IonRadioNode RadioNode;
-	bool RadioOk = false;
-	void Build_Radio_Bus(void);
-
-	/*
-	**	The game's own sound effects ([World] in SPATIAL.INI) play on a bus of their own: they
-	**	answer to the effects volume only, never to the ambient level, and have their own budget.
-	*/
-	ma_sound_group WorldGroup;
-	bool WorldOk = false;
-	bool WorldOn = true;			// Divert the game's positional effects through here?
+	bool WorldOn = true;
 	float WorldLevel = 1.0f;
-	float WorldNearCut = 7000.0f;	// Low-pass (Hz) of an effect at the middle of the view; a gunshot is never point-blank.
-	float WorldSpread = 0.2f;		// How far an effect is spread over both ears rather than placed as a point.
-	float WorldReverb = 0.2f;		// Level of the outdoor tail returned to the mix (0 = none).
+	float WorldNearCut = 7000.0f;
+	float WorldSpread = 0.2f;
+	float WorldReverb = 0.2f;
 	float WorldBudget = 3.0f;
-	// Shared early-reflection tail on the effects bus: splitter -> high-pass -> two delays -> low-pass.
-	ma_splitter_node WetSplit;
-	ma_hpf_node WetHpf;
-	ma_delay_node WetDelayA;
-	ma_delay_node WetDelayB;
-	ma_lpf_node WetLpf;
-	bool WetOk = false;
 	float WorldRange = 1850.0f;		// Pixels past the view edge at which an effect is out of earshot.
 	int WorldSame = 6;				// Most of one effect playing at once.
 	std::unordered_map<std::string, std::pair<float, int>> WorldSounds;	// Name -> level, limit.
@@ -315,17 +317,31 @@ struct SpatialAudio::Impl {
 	bool Make_Real(Emitter & e);
 	void Make_Virtual(Emitter & e);
 	int Find(int handle) const;
-	void Build_World_Tail(void);
+	AudioEngine::Bus Bus_Enum_For(Emitter const & e) const;
 };
 
 
 int SpatialAudio::Impl::Find(int handle) const
 {
 	if (handle < 0) return(-1);
-	int index = handle & 0xFF;
+	int index = handle & 0x3FF;
 	if (index >= SpatialAudio::MAX_EMITTERS) return(-1);
 	Emitter const & e = Emitters[index];
-	return((e.Used && e.Gen == (unsigned)(handle >> 8)) ? index : -1);
+	return((e.Used && e.Gen == (unsigned)(handle >> 10)) ? index : -1);
+}
+
+
+AudioEngine::Bus SpatialAudio::Impl::Bus_Enum_For(Emitter const & e) const
+{
+	Profile const & p = Profiles[e.Prof];
+	if (p.Bus == 3) return AudioEngine::BUS_UI;
+	if (p.Bus == 2) {
+		if (e.Comms && Options.IsRadioVoiceFilter) return AudioEngine::BUS_COMMS_VOICE;
+		if (e.Radio) return AudioEngine::BUS_RADIO_VOICE;
+		return AudioEngine::BUS_VOICE;
+	}
+	if (p.Bus == 1) return AudioEngine::BUS_WORLD_DRY;
+	return AudioEngine::BUS_AMBIENT;
 }
 
 
@@ -362,7 +378,7 @@ bool SpatialAudio::Impl::Load_Sample(std::string const & sample)
 			if (file.Read(data.data(), size) == size) {
 				SampleData.push_back(std::move(data));
 				std::vector<unsigned char> const & stored = SampleData.back();
-				ok = ma_resource_manager_register_encoded_data(ma_engine_get_resource_manager(&Engine), key.c_str(), stored.data(), stored.size()) == MA_SUCCESS;
+				ok = ma_resource_manager_register_encoded_data(ma_engine_get_resource_manager(Engine), key.c_str(), stored.data(), stored.size()) == MA_SUCCESS;
 			}
 		}
 		file.Close();
@@ -379,6 +395,8 @@ bool SpatialAudio::Impl::Load_Sample(std::string const & sample)
 /// </summary>
 void SpatialAudio::Impl::Release(Emitter & e)
 {
+	ma_sound_stop(&e.Snd);
+	ma_node_detach_all_output_buses(&e.Snd);
 	ma_sound_uninit(&e.Snd);
 	if (e.HasHpf) {
 		ma_hpf_node_uninit(&e.Hpf, NULL);
@@ -388,9 +406,9 @@ void SpatialAudio::Impl::Release(Emitter & e)
 		ma_loshelf_node_uninit(&e.Shelf, NULL);
 		e.HasShelf = false;
 	}
-	if (e.HasLpf) {
-		ma_lpf_node_uninit(&e.Lpf, NULL);
-		e.HasLpf = false;
+	if (e.HasSmooth) {
+		ma_node_uninit(&e.SmoothNode.Base, NULL);
+		e.HasSmooth = false;
 	}
 	if (e.HasRef) {
 		ma_audio_buffer_ref_uninit(&e.VoiceRef);
@@ -509,7 +527,7 @@ int SpatialAudio::Impl::Ui_Effect_Profile(void)
 	Profile p;
 	p.Name = key;
 	p.Loop = false;
-	p.Bus = 1;
+	p.Bus = 3;
 	p.VolumeMin = 1.0f;
 	p.PitchJitter = 0.0f;
 	p.Doppler = 0.0f;
@@ -527,7 +545,7 @@ int SpatialAudio::Impl::Ui_Effect_Profile(void)
 }
 
 
-int SpatialAudio::Impl::Start_Wav(SpatialAudio & owner, char const * file, int prof, Coord const * at, float gain, bool radio)
+int SpatialAudio::Impl::Start_Wav(SpatialAudio & owner, char const * file, int prof, Coord const * at, float gain, bool radio, bool comms_filter, float flat_pan, float pitch, bool loop)
 {
 	if (file == NULL || file[0] == '\0') return(SpatialAudio::INVALID_EMITTER);
 	std::shared_ptr<VoiceSample> sample = Load_Voice(Upper(file));
@@ -537,25 +555,28 @@ int SpatialAudio::Impl::Start_Wav(SpatialAudio & owner, char const * file, int p
 	int const index = Find(handle);
 	if (index < 0) return(SpatialAudio::INVALID_EMITTER);
 	Emitter & e = Emitters[index];
-	e.OneShot = true;
+	e.OneShot = !loop;
 	e.Voice = sample;
 	e.Radio = radio;
+	e.Comms = comms_filter;
+	e.FlatPan = std::clamp(flat_pan, -1.0f, 1.0f);
 	e.MixGain = std::clamp(gain, 0.0f, 4.0f);
+	e.MixPitch = std::clamp(pitch, 0.25f, 4.0f);
 	return(handle);
 }
 
 
-int SpatialAudio::Play_Voice(char const * file, Coord const * at, float gain, bool radio)
+int SpatialAudio::Play_Voice(char const * file, Coord const * at, float gain, bool radio, bool comms_filter, float flat_pan)
 {
-	if (!Ready || !P->VoiceOk) return(INVALID_EMITTER);
-	return(P->Start_Wav(*this, file, P->Voice_Profile(at != NULL), at, gain, radio));
+	if (!Ready || AudioEngine::Bus_Group(AudioEngine::BUS_VOICE) == NULL) return(INVALID_EMITTER);
+	return(P->Start_Wav(*this, file, P->Voice_Profile(at != NULL), at, gain, radio, comms_filter, flat_pan));
 }
 
 
-int SpatialAudio::Play_Ui_Wav(char const * file, float gain)
+int SpatialAudio::Play_Ui_Wav(char const * file, float gain, float pitch, bool loop)
 {
-	if (!Ready || !P->WorldOk) return(INVALID_EMITTER);
-	return(P->Start_Wav(*this, file, P->Ui_Effect_Profile(), NULL, gain, false));
+	if (!Ready || AudioEngine::Bus_Group(AudioEngine::BUS_UI) == NULL) return(INVALID_EMITTER);
+	return(P->Start_Wav(*this, file, P->Ui_Effect_Profile(), NULL, gain, false, false, 0.0f, pitch, loop));
 }
 
 
@@ -633,7 +654,7 @@ bool SpatialAudio::Impl::Load_Aud(std::string const & key, void const * data)
 			if (sound && pcm.size() > 16) {
 				AudData.push_back(std::move(pcm));
 				std::vector<short> const & stored = AudData.back();
-				ok = ma_resource_manager_register_decoded_data(ma_engine_get_resource_manager(&Engine), key.c_str(), stored.data(), (ma_uint64)stored.size(), ma_format_s16, 1, header.Rate) == MA_SUCCESS;
+				ok = ma_resource_manager_register_decoded_data(ma_engine_get_resource_manager(Engine), key.c_str(), stored.data(), (ma_uint64)stored.size(), ma_format_s16, 1, header.Rate) == MA_SUCCESS;
 			}
 		}
 	}
@@ -654,9 +675,13 @@ bool SpatialAudio::Impl::Load_Aud(std::string const & key, void const * data)
 /// <param name="priority">The sound's priority rating from the sound list.</param>
 /// <returns>True if the sound was dealt with here (played, or found to be out of earshot or
 /// one too many of the same); false if the caller should play it the old way.</returns>
-bool SpatialAudio::Play_World(char const * name, void const * aud, Coord const & coord, float volume, int priority, char const * context, bool ambient)
+bool SpatialAudio::Play_World(char const * name, void const * aud, Coord const & coord, float volume, int priority, char const * context, bool ambient, bool is_explosion)
 {
-	if (!Ready || !P->WorldOk || !P->WorldOn || name == NULL || aud == NULL) return(false);
+	if (!Ready || AudioEngine::Bus_Group(AudioEngine::BUS_WORLD_DRY) == NULL || !P->WorldOn || name == NULL || aud == NULL) return(false);
+
+	if (!ambient) {
+		P->CombatActivity = std::min(1.0f, P->CombatActivity + (is_explosion ? 0.25f : 0.08f));
+	}
 
 	/*
 	**	A sound shared by several weapons can be swapped for one of them alone: the entry
@@ -742,6 +767,20 @@ bool SpatialAudio::Play_World(char const * name, void const * aud, Coord const &
 		P->Emitters[index].OneShot = true;
 		P->Emitters[index].MixGain = std::clamp(volume, 0.0f, 4.0f);
 		P->Vary_Report(index);
+		if (is_explosion && TacticalMap != NULL && TacticalRect.Width > 0 && TacticalRect.Height > 0) {
+			Point2D pixel;
+			TacticalMap->Coord_To_Pixel(coord, pixel);
+			float sx = 0.0f, sy = 0.0f, w = 640.0f, h = 400.0f;
+			Camera_Zoom_Shown(sx, sy, w, h);
+			sx -= (float)TacticalRect.X;
+			sy -= (float)TacticalRect.Y;
+			float const px = (float)pixel.X - sx;
+			float const py = (float)pixel.Y - sy;
+			float const dx = (px < 0.0f) ? -px : ((px > w) ? px - w : 0.0f);
+			float const dy = (py < 0.0f) ? -py : ((py > h) ? py - h : 0.0f);
+			float const outside = std::sqrt(dx * dx + dy * dy);
+			P->Emitters[index].StartDelay += AudioDsp::Propagation_Delay_Ms(outside, P->WorldRange, 380);
+		}
 	}
 	return(true);
 }
@@ -776,7 +815,7 @@ bool SpatialAudio::Impl::Make_Room(SpatialAudio & owner, int prof, bool shared_s
 		if (!same) continue;
 		copies[count].AgeMs = now - e.Started - e.StartDelay;
 		copies[count].Level = (e.Audibility > 0.0f) ? e.Audibility : Profiles[other].Volume * e.MixGain;
-		handles[count] = (int)((e.Gen << 8) | (unsigned)i);
+		handles[count] = (int)((e.Gen << 10) | (unsigned)i);
 		count++;
 	}
 
@@ -1027,20 +1066,17 @@ void SpatialAudio::Impl::Free_Emitter(int index)
 bool SpatialAudio::Impl::Make_Real(Emitter & e)
 {
 	Profile const & p = Profiles[e.Prof];
-	ma_sound_group * bus = (p.Bus == 1 && WorldOk) ? &WorldGroup : &Group;
+	AudioEngine::Bus const bus_enum = Bus_Enum_For(e);
+	ma_sound * bus = AudioEngine::Bus_Group(bus_enum);
+	if (bus == NULL) return(false);
+
 	if (e.Voice != nullptr) {
-		if (p.Bus == 1) {
-			if (!WorldOk) return(false);
-		} else {
-			if (!VoiceOk) return(false);
-			bus = (e.Radio && RadioOk) ? &RadioGroup : &VoiceGroup;
-		}
 		if (ma_audio_buffer_ref_init(ma_format_s16, 1, e.Voice->Pcm.data(), (ma_uint64)e.Voice->Pcm.size(), &e.VoiceRef) != MA_SUCCESS) {
 			return(false);
 		}
 		e.VoiceRef.sampleRate = e.Voice->Rate;
 		e.HasRef = true;
-		if (ma_sound_init_from_data_source(&Engine, &e.VoiceRef, 0, bus, &e.Snd) != MA_SUCCESS) {
+		if (ma_sound_init_from_data_source(Engine, &e.VoiceRef, 0, bus, &e.Snd) != MA_SUCCESS) {
 			ma_audio_buffer_ref_uninit(&e.VoiceRef);
 			e.HasRef = false;
 			return(false);
@@ -1049,30 +1085,20 @@ bool SpatialAudio::Impl::Make_Real(Emitter & e)
 		std::string const & sample = (e.Pick >= 0 && e.Pick < (int)p.Samples.size()) ? p.Samples[e.Pick] : p.Sample;
 		if (!Load_Sample(sample)) return(false);
 		std::string key = Upper(sample);
-		if (ma_sound_init_from_file(&Engine, key.c_str(), MA_SOUND_FLAG_DECODE, bus, NULL, &e.Snd) != MA_SUCCESS) {
+		if (ma_sound_init_from_file(Engine, key.c_str(), MA_SOUND_FLAG_DECODE, bus, NULL, &e.Snd) != MA_SUCCESS) {
 			return(false);
 		}
 	}
-	/*
-	**	Placement is worked out by the update (level, tone and left/right pan from where the
-	**	sound sits in the game window), so the engine's own 3D spatializer is not used.
-	*/
 	ma_sound_set_spatialization_enabled(&e.Snd, MA_FALSE);
 	ma_sound_set_looping(&e.Snd, (p.Loop && !e.OneShot) ? MA_TRUE : MA_FALSE);
 	ma_sound_set_volume(&e.Snd, 0.0f);
-	/*
-	**	A loop starts at a random point, so that several emitters of the same sample never
-	**	play in step with each other (which sounds hollow and phasey).
-	*/
+
 	if (p.Loop && !e.OneShot) {
 		ma_uint64 frames = 0;
 		if (ma_sound_get_length_in_pcm_frames(&e.Snd, &frames) == MA_SUCCESS && frames > 64) {
 			ma_sound_seek_to_pcm_frame(&e.Snd, (ma_uint64)(Rand01() * (float)(frames - 1)));
 		}
 	}
-	/*
-	**	A sliced one-shot plays a short piece from somewhere in the sample and is then faded.
-	*/
 	e.SliceEnd = 0;
 	if (e.OneShot && p.Slice > 0) {
 		ma_uint64 frames = 0;
@@ -1081,27 +1107,36 @@ bool SpatialAudio::Impl::Make_Real(Emitter & e)
 		}
 		e.SliceEnd = Now() + p.Slice;
 	}
-	/*
-	**	The sound plays through its own small chain of filters on the way to the group:
-	**	an optional high-pass and low shelf from the profile, then a low-pass that the update
-	**	closes down with distance and weather. If a filter cannot be made the sound simply
-	**	plays without it.
-	*/
 	{
-		ma_node_graph * graph = ma_engine_get_node_graph(&Engine);
-		ma_uint32 const channels = ma_engine_get_channels(&Engine);
-		ma_uint32 const rate = ma_engine_get_sample_rate(&Engine);
+		ma_node_graph * graph = ma_engine_get_node_graph(Engine);
+		ma_uint32 const channels = AudioEngine::ENGINE_CHANNELS;
+		ma_uint32 const rate = AudioEngine::ENGINE_SAMPLE_RATE;
 		ma_node * next = (ma_node *)bus;
-		e.HasLpf = false;
+		e.HasSmooth = false;
 		e.HasHpf = false;
 		e.HasShelf = false;
 
-		ma_lpf_node_config lpf = ma_lpf_node_config_init(channels, rate, 18000.0, 2);
-		if (ma_lpf_node_init(graph, &lpf, NULL, &e.Lpf) == MA_SUCCESS) {
-			e.HasLpf = true;
-			e.CutNow = 18000.0f;
-			ma_node_attach_output_bus(&e.Lpf, 0, next, 0);
-			next = (ma_node *)&e.Lpf;
+		bool const dual = (p.Bus == 1 && !p.Flat && AudioEngine::Bus_Group(AudioEngine::BUS_WORLD_WET) != NULL);
+		ma_uint32 in_ch[1] = { channels };
+		ma_uint32 out_ch[2] = { channels, channels };
+		ma_node_config sm_cfg = ma_node_config_init();
+		sm_cfg.vtable = dual ? &g_SmoothLpfDualVtable : &g_SmoothLpfSingleVtable;
+		sm_cfg.pInputChannels = in_ch;
+		sm_cfg.pOutputChannels = out_ch;
+		e.SmoothNode.Lpf.Reset(e.CutTarget);
+		e.SmoothNode.Crossfeed.Reset();
+		e.SmoothNode.CutTargetHz.store(e.CutTarget, std::memory_order_relaxed);
+		e.SmoothNode.PanHint.store(e.PanX, std::memory_order_relaxed);
+		e.SmoothNode.WetSend.store(e.WetSendTarget, std::memory_order_relaxed);
+		e.SmoothNode.DualOut = dual;
+		e.SmoothNode.Flat = p.Flat;
+		if (ma_node_init(graph, &sm_cfg, NULL, &e.SmoothNode.Base) == MA_SUCCESS) {
+			e.HasSmooth = true;
+			ma_node_attach_output_bus(&e.SmoothNode.Base, 0, next, 0);
+			if (dual) {
+				ma_node_attach_output_bus(&e.SmoothNode.Base, 1, AudioEngine::Bus_Group(AudioEngine::BUS_WORLD_WET), 0);
+			}
+			next = (ma_node *)&e.SmoothNode.Base;
 		}
 		if (p.Bass != 0.0f) {
 			ma_loshelf_node_config shelf = ma_loshelf_node_config_init(channels, rate, p.Bass, 0.707, 160.0);
@@ -1123,7 +1158,7 @@ bool SpatialAudio::Impl::Make_Real(Emitter & e)
 	}
 
 	if (p.FadeIn > 0) ma_sound_set_fade_in_milliseconds(&e.Snd, 0.0f, 1.0f, (ma_uint64)p.FadeIn);
-	if (e.StartDelay > 0) ma_sound_set_start_time_in_milliseconds(&e.Snd, ma_engine_get_time_in_milliseconds(&Engine) + (ma_uint64)e.StartDelay);
+	if (e.StartDelay > 0) ma_sound_set_start_time_in_milliseconds(&e.Snd, ma_engine_get_time_in_milliseconds(Engine) + (ma_uint64)e.StartDelay);
 	float seconds = 0.0f;
 	if (e.OneShot && ma_sound_get_length_in_seconds(&e.Snd, &seconds) == MA_SUCCESS) e.LengthMs = (int)(seconds * 1000.0f);
 	if (ma_sound_start(&e.Snd) != MA_SUCCESS) {
@@ -1141,128 +1176,24 @@ void SpatialAudio::Impl::Make_Virtual(Emitter & e)
 }
 
 
-/// <summary>
-/// Routes the effects bus to the output both directly and through the shared outdoor tail.
-/// If any node cannot be made the bus stays connected straight to the output.
-/// </summary>
-void SpatialAudio::Impl::Build_World_Tail(void)
-{
-	ma_node_graph * graph = ma_engine_get_node_graph(&Engine);
-	ma_uint32 const channels = ma_engine_get_channels(&Engine);
-	ma_uint32 const rate = ma_engine_get_sample_rate(&Engine);
-
-	ma_splitter_node_config split = ma_splitter_node_config_init(channels);
-	if (ma_splitter_node_init(graph, &split, NULL, &WetSplit) != MA_SUCCESS) return;
-
-	ma_hpf_node_config hpf = ma_hpf_node_config_init(channels, rate, 180.0, 2);
-	ma_delay_node_config delayA = ma_delay_node_config_init(channels, rate, rate * 41 / 1000, 0.35f);
-	// miniaudio's dry scales the input fed into the delay line, so it must stay 1; delayStart drops the undelayed copy.
-	delayA.delay.wet = 0.7f;
-	delayA.delay.delayStart = MA_TRUE;
-	ma_delay_node_config delayB = ma_delay_node_config_init(channels, rate, rate * 97 / 1000, 0.3f);
-	delayB.delay.wet = 0.6f;
-	delayB.delay.dry = 1.0f;
-	ma_lpf_node_config lpf = ma_lpf_node_config_init(channels, rate, 3200.0, 2);
-
-	bool ok = ma_hpf_node_init(graph, &hpf, NULL, &WetHpf) == MA_SUCCESS;
-	if (!ok) {
-		ma_splitter_node_uninit(&WetSplit, NULL);
-		return;
-	}
-	if (ma_delay_node_init(graph, &delayA, NULL, &WetDelayA) != MA_SUCCESS) {
-		ma_hpf_node_uninit(&WetHpf, NULL);
-		ma_splitter_node_uninit(&WetSplit, NULL);
-		return;
-	}
-	if (ma_delay_node_init(graph, &delayB, NULL, &WetDelayB) != MA_SUCCESS) {
-		ma_delay_node_uninit(&WetDelayA, NULL);
-		ma_hpf_node_uninit(&WetHpf, NULL);
-		ma_splitter_node_uninit(&WetSplit, NULL);
-		return;
-	}
-	if (ma_lpf_node_init(graph, &lpf, NULL, &WetLpf) != MA_SUCCESS) {
-		ma_delay_node_uninit(&WetDelayB, NULL);
-		ma_delay_node_uninit(&WetDelayA, NULL);
-		ma_hpf_node_uninit(&WetHpf, NULL);
-		ma_splitter_node_uninit(&WetSplit, NULL);
-		return;
-	}
-
-	ma_node * const end = ma_node_graph_get_endpoint(graph);
-	ma_node_attach_output_bus(&WorldGroup, 0, &WetSplit, 0);
-	ma_node_attach_output_bus(&WetSplit, 0, end, 0);
-	ma_node_attach_output_bus(&WetSplit, 1, &WetHpf, 0);
-	ma_node_attach_output_bus(&WetHpf, 0, &WetDelayA, 0);
-	ma_node_attach_output_bus(&WetDelayA, 0, &WetDelayB, 0);
-	ma_node_attach_output_bus(&WetDelayB, 0, &WetLpf, 0);
-	ma_node_attach_output_bus(&WetLpf, 0, end, 0);
-	ma_node_set_output_bus_volume(&WetLpf, 0, WorldReverb);
-	WetOk = true;
-}
-
-
-/// <summary>
-/// Routes a second voice group through the ion storm stage to the output. If either cannot be made,
-/// radio voices play on the plain voice bus.
-/// </summary>
-void SpatialAudio::Impl::Build_Radio_Bus(void)
-{
-	ma_node_graph * graph = ma_engine_get_node_graph(&Engine);
-	RadioNode.Channels = ma_engine_get_channels(&Engine);
-	RadioNode.Rate = ma_engine_get_sample_rate(&Engine);
-	RadioNode.State.Reset(Ion_Radio_Seed(0x5A17u));
-	RadioNode.State.LineLeft = 1;
-
-	ma_uint32 const channels = RadioNode.Channels;
-	ma_node_config config = ma_node_config_init();
-	config.vtable = &IonRadioNodeVtable;
-	config.pInputChannels = &channels;
-	config.pOutputChannels = &channels;
-	if (ma_node_init(graph, &config, NULL, &RadioNode.Base) != MA_SUCCESS) return;
-	if (ma_sound_group_init(&Engine, 0, NULL, &RadioGroup) != MA_SUCCESS) {
-		ma_node_uninit(&RadioNode.Base, NULL);
-		return;
-	}
-	ma_node_attach_output_bus(&RadioNode.Base, 0, ma_node_graph_get_endpoint(graph), 0);
-	ma_node_attach_output_bus(&RadioGroup, 0, &RadioNode.Base, 0);
-	RadioOk = true;
-}
-
-
 bool SpatialAudio::Init(bool no_device)
 {
 	if (Ready) return(true);
 
+	if (!AudioEngine::Is_Initialized()) {
+		if (!AudioEngine::Init(no_device)) {
+			DebugString("SPATIAL: AudioEngine failed to start\n");
+			return(false);
+		}
+	}
+
 	P = new Impl;
-	ma_engine_config config = ma_engine_config_init();
-	config.channels = 2;
-	config.listenerCount = 1;
-	config.gainSmoothTimeInMilliseconds = 25;
-	if (no_device) {
-		config.noDevice = MA_TRUE;
-		config.sampleRate = 48000;
-	}
-	if (ma_engine_init(&config, &P->Engine) != MA_SUCCESS) {
-		DebugString("SPATIAL: audio engine failed to start\n");
-		delete P;
-		P = NULL;
-		return(false);
-	}
-	P->EngineOk = true;
-	if (ma_sound_group_init(&P->Engine, 0, NULL, &P->Group) == MA_SUCCESS) P->GroupOk = true;
-	if (ma_sound_group_init(&P->Engine, 0, NULL, &P->WorldGroup) == MA_SUCCESS) P->WorldOk = true;
-	if (P->WorldOk) P->Build_World_Tail();
-	if (ma_sound_group_init(&P->Engine, 0, NULL, &P->VoiceGroup) == MA_SUCCESS) P->VoiceOk = true;
-	if (P->VoiceOk) P->Build_Radio_Bus();
-
-	ma_engine_listener_set_position(&P->Engine, 0, 0.0f, 0.0f, 0.0f);
-	ma_engine_listener_set_direction(&P->Engine, 0, 0.0f, 0.0f, -1.0f);
-	ma_engine_listener_set_world_up(&P->Engine, 0, 0.0f, 1.0f, 0.0f);
-
+	P->Engine = AudioEngine::Engine();
 	P->LastUpdate = std::chrono::steady_clock::now();
 	Ready = true;
+	Apply_Mix_Preset();
 	Load_Profiles();
-	DebugString("SPATIAL: audio engine started, %d profiles\n", (int)P->Profiles.size());
+	DebugString("SPATIAL: attached to AudioEngine, %d profiles\n", (int)P->Profiles.size());
 	return(true);
 }
 
@@ -1274,23 +1205,6 @@ void SpatialAudio::Shutdown(void)
 	for (int i = 0; i < MAX_EMITTERS; i++) {
 		if (P->Emitters[i].Used) P->Free_Emitter(i);
 	}
-	if (P->WorldOk) ma_sound_group_uninit(&P->WorldGroup);
-	if (P->RadioOk) {
-		ma_sound_group_uninit(&P->RadioGroup);
-		ma_node_uninit(&P->RadioNode.Base, NULL);
-		P->RadioOk = false;
-	}
-	if (P->VoiceOk) ma_sound_group_uninit(&P->VoiceGroup);
-	if (P->WetOk) {
-		ma_lpf_node_uninit(&P->WetLpf, NULL);
-		ma_delay_node_uninit(&P->WetDelayB, NULL);
-		ma_delay_node_uninit(&P->WetDelayA, NULL);
-		ma_hpf_node_uninit(&P->WetHpf, NULL);
-		ma_splitter_node_uninit(&P->WetSplit, NULL);
-		P->WetOk = false;
-	}
-	if (P->GroupOk) ma_sound_group_uninit(&P->Group);
-	if (P->EngineOk) ma_engine_uninit(&P->Engine);
 	delete P;
 	P = NULL;
 	RealVoices = 0;
@@ -1340,7 +1254,6 @@ int SpatialAudio::Load_Profiles(void)
 	P->WorldNearCut = std::clamp((float)ini.Get_Float(W, "NearCut", P->WorldNearCut), 500.0f, 18000.0f);
 	P->WorldSpread = std::clamp((float)ini.Get_Float(W, "Spread", P->WorldSpread), 0.0f, 1.0f);
 	P->WorldReverb = std::clamp((float)ini.Get_Float(W, "Reverb", P->WorldReverb), 0.0f, 1.0f);
-	if (P->WetOk) ma_node_set_output_bus_volume(&P->WetLpf, 0, P->WorldReverb);
 	P->WorldBudget = std::clamp((float)ini.Get_Float(W, "Budget", P->WorldBudget), 0.05f, 50.0f);
 	P->WorldRange = std::clamp((float)ini.Get_Float(W, "Range", P->WorldRange), 100.0f, 20000.0f);
 	P->WorldSame = std::clamp(ini.Get_Int(W, "SameSound", P->WorldSame), 0, 64);
@@ -1466,7 +1379,8 @@ int SpatialAudio::Load_Profiles(void)
 		p.EchoLevel = std::clamp((float)ini.Get_Float(s, "EchoLevel", p.EchoLevel), 0.0f, 1.0f);
 		p.NoMuffle = ini.Get_Bool(s, "NoMuffle", p.NoMuffle);
 		p.Flat = ini.Get_Bool(s, "Flat", p.Flat);
-		if (ini.Get_Bool(s, "Effect", false)) p.Bus = 1;	// Heard at the Effects volume, with the game's own sounds.
+		p.IsEnvBed = (Upper(p.Name).rfind("ENV_", 0) == 0);
+		if (ini.Get_Bool(s, "Effect", false)) p.Bus = 1;
 		P->ProfileIndex[Upper(p.Name)] = (int)P->Profiles.size();
 		P->Profiles.push_back(p);
 	}
@@ -1488,10 +1402,12 @@ int SpatialAudio::Start(char const * profile, Coord const & coord, SourceFn sour
 		e.Real = false;
 		e.Stopping = false;
 		e.OneShot = !p.Loop;
-		e.Gen = (P->NextGen++) & 0x7FFFFF;
+		e.Gen = (P->NextGen++) & 0x1FFFFF;
 		e.Prof = found->second;
 		e.Pick = p.Samples.empty() ? 0 : std::min((int)(Rand01() * (float)p.Samples.size()), (int)p.Samples.size() - 1);
 		e.Pos = coord;
+		e.LastPos = coord;
+		e.HasLastPos = false;
 		e.Intensity = 1.0f;
 		e.Src = source;
 		e.User = user;
@@ -1502,6 +1418,7 @@ int SpatialAudio::Start(char const * profile, Coord const & coord, SourceFn sour
 		e.Gain = 0.0f;
 		e.LastDist = -1.0f;
 		e.DopplerPitch = 1.0f;
+		e.FlatPan = 0.0f;
 		e.StopAt = 0;
 		e.Started = P->Now();
 		e.StartDelay = 0;
@@ -1512,9 +1429,12 @@ int SpatialAudio::Start(char const * profile, Coord const & coord, SourceFn sour
 		e.LastFire = 0;
 		e.MixCut = 1.0f;
 		e.CutTarget = 18000.0f;
+		e.WetSendTarget = 0.0f;
 		e.Voice.reset();
+		e.Radio = false;
+		e.Comms = false;
 		LiveEmitters++;
-		int const handle = (int)((e.Gen << 8) | (unsigned)i);
+		int const handle = (int)((e.Gen << 10) | (unsigned)i);
 		/*
 		**	A one-shot that asks for an echo gets a single quieter, duller repeat a moment later.
 		*/
@@ -1538,10 +1458,48 @@ int SpatialAudio::Play_Once(char const * profile, Coord const & coord, float int
 {
 	int handle = Start(profile, coord);
 	if (handle != INVALID_EMITTER) {
-		P->Emitters[handle & 0xFF].Intensity = intensity;
-		P->Emitters[handle & 0xFF].OneShot = true;
+		P->Emitters[handle & 0x3FF].Intensity = intensity;
+		P->Emitters[handle & 0x3FF].OneShot = true;
 	}
 	return(handle);
+}
+
+
+int SpatialAudio::Play_Once_Delayed(char const * profile, Coord const & coord, int delay_ms, float intensity)
+{
+	int handle = Play_Once(profile, coord, intensity);
+	if (handle != INVALID_EMITTER) {
+		P->Emitters[handle & 0x3FF].StartDelay = std::max(0, delay_ms);
+	}
+	return(handle);
+}
+
+
+void SpatialAudio::Trigger_Concussion(Coord const & at, float strength)
+{
+	if (!Ready || !Options.IsSuperweaponConcussion) return;
+	float gain = 1.0f, pan = 0.0f;
+	if (!Place(at, gain, pan)) return;
+	float const s = std::clamp(strength * (0.35f + 0.65f * gain), 0.0f, 1.0f);
+	AudioEngine::Trigger_Concussion(s);
+}
+
+
+void SpatialAudio::Set_Acoustic_Space(AudioDsp::AcousticSpace space, float cave_mix)
+{
+	if (!Ready) return;
+	AudioEngine::Set_Acoustic_Space(space, cave_mix);
+}
+
+
+void SpatialAudio::Apply_Mix_Preset(void)
+{
+	AudioDsp::MixPreset const preset = static_cast<AudioDsp::MixPreset>(std::clamp(Options.AudioMixPreset, 0, static_cast<int>(AudioDsp::MIX_COUNT) - 1));
+	AudioEngine::Set_Mix_Preset(preset);
+	AudioEngine::Set_Reverb_Enabled(Options.IsAcousticReverb);
+	AudioEngine::Set_Comms_Enabled(Options.IsRadioVoiceFilter);
+	bool const xfeed = Options.IsHeadphoneCrossfeed || AudioDsp::Preset_Params(preset).CrossfeedOn;
+	AudioEngine::Set_Headphone_Crossfeed(xfeed);
 }
 
 
@@ -1652,10 +1610,7 @@ bool SpatialAudio::Is_Active(int handle) const
 
 void SpatialAudio::Suspend(void)
 {
-	if (Ready && !P->Suspended) {
-		ma_engine_stop(&P->Engine);
-		P->Suspended = true;
-	}
+	if (Ready) P->Suspended = true;
 }
 
 
@@ -1692,6 +1647,7 @@ bool OrbitSource(void *, Coord & coord, float & intensity)
 void SpatialAudio::Update(void)
 {
 	if (!Ready) return;
+	AudioEngine::Update();
 
 	std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
 	float dt = std::chrono::duration<float>(now - P->LastUpdate).count();
@@ -1700,21 +1656,29 @@ void SpatialAudio::Update(void)
 	dt = std::min(dt, 0.25f);
 
 	if (P->Suspended) {
-		ma_engine_start(&P->Engine);
 		P->Suspended = false;
 	}
-	if (P->GroupOk) ma_sound_group_set_volume(&P->Group, std::clamp(Options.SoundVolume, 0.0f, 1.0f) * P->Master * P->DuckAmbient);
-	if (P->WorldOk) ma_sound_group_set_volume(&P->WorldGroup, std::clamp(Options.SoundVolume, 0.0f, 1.0f) * P->WorldLevel * P->DuckWorld);
-	if (P->VoiceOk) ma_sound_group_set_volume(&P->VoiceGroup, P->VoiceLevel * P->DuckVoice);
-	if (P->RadioOk) ma_sound_group_set_volume(&P->RadioGroup, P->VoiceLevel * P->DuckVoice);
+	P->CombatActivity *= std::exp(-dt / 3.0f);
+	if (P->CombatActivity < 0.001f) P->CombatActivity = 0.0f;
+
+	float const sfx_vol = std::clamp(Options.SoundVolume, 0.0f, 1.0f);
+	AudioEngine::Set_Bus_Volume(AudioEngine::BUS_AMBIENT, sfx_vol * P->Master * P->DuckAmbient * AudioEngine::Get_Ambience_Scale());
+	AudioEngine::Set_Bus_Volume(AudioEngine::BUS_WORLD_DRY, sfx_vol * P->WorldLevel * P->DuckWorld);
+	AudioEngine::Set_Bus_Volume(AudioEngine::BUS_WORLD_WET, sfx_vol * P->WorldLevel * P->DuckWorld);
+	AudioEngine::Set_Bus_Volume(AudioEngine::BUS_VOICE, P->VoiceLevel * P->DuckVoice);
+	AudioEngine::Set_Bus_Volume(AudioEngine::BUS_RADIO_VOICE, P->VoiceLevel * P->DuckVoice);
+	AudioEngine::Set_Bus_Volume(AudioEngine::BUS_COMMS_VOICE, P->VoiceLevel * P->DuckVoice);
+	AudioEngine::Set_Bus_Volume(AudioEngine::BUS_UI, sfx_vol);
 
 	bool view = (TacticalMap != NULL && TacticalRect.Width > 0 && TacticalRect.Height > 0);
 	float sx = 0.0f;
 	float sy = 0.0f;
 	float w = 640.0f;
 	float h = 400.0f;
+	Coord focus;
 	if (view) {
 		Shown_View(sx, sy, w, h);
+		focus = TacticalMap->Pixel_To_Coord(Point2D((int)(sx + w * 0.5f), (int)(sy + h * 0.5f)));
 	}
 	float const closer = Zoom_Closer(P->ZoomCloser);
 
@@ -1764,18 +1728,18 @@ void SpatialAudio::Update(void)
 			continue;
 		}
 		if (e.OneShot && e.Real && e.SliceEnd != 0 && ms >= e.SliceEnd) {
-			Stop((int)((e.Gen << 8) | (unsigned)i));
+			Stop((int)((e.Gen << 10) | (unsigned)i));
 			continue;
 		}
 		if (e.Sustained && (Frame > e.HoldFrame || ms - e.LastFire > SUSTAIN_PAUSE_MS)) {
-			Stop((int)((e.Gen << 8) | (unsigned)i));
+			Stop((int)((e.Gen << 10) | (unsigned)i));
 			continue;
 		}
 		if (e.Src != NULL) {
 			Coord c = e.Pos;
 			float intensity = e.Intensity;
 			if (!e.Src(e.User, c, intensity)) {
-				Stop((int)((e.Gen << 8) | (unsigned)i));
+				Stop((int)((e.Gen << 10) | (unsigned)i));
 				continue;
 			}
 			e.Pos = c;
@@ -1796,23 +1760,18 @@ void SpatialAudio::Update(void)
 		float dy = (py < 0.0f) ? -py : ((py > h) ? py - h : 0.0f);
 		float outside = std::sqrt(dx * dx + dy * dy);
 
-		float nx = (px - w * 0.5f) / (w * 0.5f);
 		float ny = (py - h * 0.5f) / (h * 0.5f);
 
-		/*
-		**	The listener is the player looking at the game window: at its middle (a little
-		**	below, as the camera looks in from the south) and some way above the ground. So
-		**	nothing is ever right beside the ear: a sound at the middle of the view is already
-		**	at the camera's height away, and it falls off with its distance from there, across
-		**	the view and on past its edges, down to nothing at the end of the profile's range.
-		**	Distances are in half-widths of the part of the view on screen, and a camera zoom
-		**	brings the listener down with it (ZoomCloser). A flat profile (a weather bed) is not
-		**	placed anywhere and is heard evenly.
-		*/
+		int const agl = (!p.Flat && Map.In_Radar(e.Pos)) ? std::max(0, static_cast<int>(e.Pos.Z) - static_cast<int>(Map.Get_Height_GL(e.Pos))) : 0;
+		float height_boost = 0.0f;
+		float cut_mult = 1.0f;
+		AudioDsp::Elevation_Adjust(agl, height_boost, cut_mult);
+
 		float const half = w * 0.5f;
 		float const ux = (px - half) / half;
 		float const uy = (py - h * 0.5f * (1.0f + P->ListenerY)) / half;
-		float const reach = std::sqrt(ux * ux + uy * uy + P->Height * P->Height) / closer;
+		float const eff_h = P->Height + height_boost;
+		float const reach = std::sqrt(ux * ux + uy * uy + eff_h * eff_h) / closer;
 		float gain = 0.0f;
 		if (p.Flat) {
 			gain = 1.0f;
@@ -1822,32 +1781,33 @@ void SpatialAudio::Update(void)
 			gain = (1.0f - t * t) / (1.0f + away * away);
 		}
 
-		/*
-		**	A moving emitter shifts pitch a little as it comes toward or goes away from the
-		**	middle of the view. The shift is smoothed, since the distance only changes in steps.
-		*/
-		float dist = std::sqrt(nx * nx + ny * ny);
-		if (e.LastDist >= 0.0f && p.Doppler != 0.0f) {
-			float rate = (dist - e.LastDist) / dt;
-			float target = 1.0f - std::clamp(rate * p.Doppler, -0.05f, 0.05f);
-			e.DopplerPitch = Lerp(e.DopplerPitch, target, 0.3f);
+		// World-space Doppler: stationary units never pitch-bend when scrolling or zooming the camera.
+		if (e.HasLastPos && p.Doppler != 0.0f && !p.Flat && dt > 0.001f) {
+			float const vx = static_cast<float>(e.Pos.X - e.LastPos.X) / dt;
+			float const vy = static_cast<float>(e.Pos.Y - e.LastPos.Y) / dt;
+			float const to_x = static_cast<float>(focus.X - e.Pos.X);
+			float const to_y = static_cast<float>(focus.Y - e.Pos.Y);
+			float const target = AudioDsp::World_Doppler_Pitch(vx, vy, to_x, to_y, p.Doppler * 12.0f, 0.08f);
+			e.DopplerPitch = Lerp(e.DopplerPitch, target, 0.25f);
 		}
-		e.LastDist = dist;
+		e.LastPos = e.Pos;
+		e.HasLastPos = true;
 
-		e.PanX = p.Flat ? 0.0f : std::clamp(ux * P->PanWidth, -1.0f, 1.0f);
+		e.PanX = p.Flat ? e.FlatPan : std::clamp(ux * P->PanWidth, -1.0f, 1.0f);
 		e.PanY = std::clamp(ny, -3.0f, 3.0f);
 		e.Gain = gain;
-		e.Audibility = gain * Lerp(p.VolumeMin, 1.0f, e.Intensity) * p.Volume * e.MixGain;
+		float env_duck = 1.0f;
+		if (p.IsEnvBed && P->CombatActivity > 0.001f) {
+			env_duck = AudioDsp::Db_To_Gain(AudioEngine::Get_Biome_Duck_Db() * P->CombatActivity);
+		}
+		e.Audibility = gain * Lerp(p.VolumeMin, 1.0f, e.Intensity) * p.Volume * e.MixGain * env_duck;
 
-		/*
-		**	Tone: a sound closes down as it gets farther past the edge of the view, and
-		**	everything but the weather itself is dulled while a storm is blowing.
-		*/
 		float const nearCut = (p.Bus == 1) ? std::min(P->NearCut, P->WorldNearCut) : P->NearCut;
-		float cut = p.Flat ? 18000.0f : Lerp(nearCut, P->FarCut, std::min(reach / P->FarDist, 1.0f));
+		float cut = p.Flat ? 18000.0f : Lerp(nearCut, P->FarCut, std::min(reach / P->FarDist, 1.0f)) * cut_mult;
 		if (p.Cutoff > 0.0f) cut = std::min(cut, p.Cutoff);
 		if (!p.NoMuffle) cut *= Lerp(1.0f, 0.15f, P->Muffle);
 		e.CutTarget = std::clamp(cut * e.MixCut, 200.0f, 18000.0f);
+		e.WetSendTarget = (p.Bus == 1 && !p.Flat) ? (std::clamp(reach / P->FarDist, 0.12f, 0.85f) * P->WorldReverb) : 0.0f;
 
 		if (e.Audibility >= 0.004f) {
 			order.push_back(i);
@@ -1876,23 +1836,20 @@ void SpatialAudio::Update(void)
 	**	levels add up to more than the budget, all of them are brought down in proportion.
 	**	A crowded screen is then busier, not louder.
 	*/
-	auto bus_of = [this](Emitter const & e) { return(std::clamp(P->Profiles[e.Prof].Bus, 0, 2)); };
-	float total[3] = { 0.0f, 0.0f, 0.0f };
+	auto bus_of = [this](Emitter const & e) { return(std::clamp(P->Profiles[e.Prof].Bus, 0, 3)); };
+	float total[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	float world_squares = 0.0f;
 	for (size_t rank = 0; rank < order.size() && rank < (size_t)MAX_REAL_VOICES; rank++) {
 		Emitter const & e = P->Emitters[order[rank]];
 		total[bus_of(e)] += e.Audibility;
 		if (bus_of(e) == 1) {
-			// A report past its first moments is mostly decayed tail and is weighed as such.
 			float const weight = e.OneShot ? WorldShots::Age_Weight(ms - e.Started - e.StartDelay, e.LengthMs) : 1.0f;
 			WorldShots::Accumulate(world_squares, e.Audibility, weight);
 		}
 	}
-	// Voices are few and already held to one at a time by their caller, so their budget is loose.
-	float const budget[3] = { P->Budget, P->WorldBudget, 4.0f };
-	for (int bus = 0; bus < 3; bus++) {
+	float const budget[4] = { P->Budget, P->WorldBudget, 4.0f, 4.0f };
+	for (int bus = 0; bus < 4; bus++) {
 		if (bus == 1) {
-			// Effects add in power, so a bigger fight is held level at the ceiling instead of turned down past it.
 			float const want = WorldShots::Wanted_Scale(std::sqrt(world_squares), WorldShots::Loudness_Ceiling(budget[bus]));
 			P->StackScale[bus] = WorldShots::Step_Scale(P->StackScale[bus], want);
 			continue;
@@ -1915,10 +1872,11 @@ void SpatialAudio::Update(void)
 		float pitch = Lerp(p.PitchMin, p.PitchMax, e.Intensity) * e.Jitter * e.DopplerPitch * e.MixPitch;
 		ma_sound_set_volume(&e.Snd, std::min(e.Audibility * P->StackScale[bus_of(e)], 2.0f));
 		ma_sound_set_pitch(&e.Snd, std::clamp(pitch, 0.25f, 4.0f));
-		ma_sound_set_pan(&e.Snd, std::clamp(e.PanX * (1.0f - p.Spread), -1.0f, 1.0f));
-		if (e.HasLpf && std::fabs(e.CutTarget - e.CutNow) > e.CutNow * 0.06f) {
-			ma_lpf_config cfg = ma_lpf_config_init(ma_format_f32, ma_engine_get_channels(&P->Engine), ma_engine_get_sample_rate(&P->Engine), e.CutTarget, 2);
-			if (ma_lpf_node_reinit(&cfg, &e.Lpf) == MA_SUCCESS) e.CutNow = e.CutTarget;
+		ma_sound_set_pan(&e.Snd, p.Flat ? std::clamp(e.FlatPan, -1.0f, 1.0f) : std::clamp(e.PanX * (1.0f - p.Spread), -1.0f, 1.0f));
+		if (e.HasSmooth) {
+			e.SmoothNode.CutTargetHz.store(e.CutTarget, std::memory_order_relaxed);
+			e.SmoothNode.PanHint.store(e.PanX, std::memory_order_relaxed);
+			e.SmoothNode.WetSend.store(e.WetSendTarget, std::memory_order_relaxed);
 		}
 	}
 

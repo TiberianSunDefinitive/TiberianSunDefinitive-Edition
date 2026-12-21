@@ -26,6 +26,7 @@
 #include "dbgprint.h"
 #include "data.h"
 #include "globals.h"
+#include "goptions.h"
 #include "houstype.h"
 #include "keyboard.h"
 #include "language/language.h"
@@ -159,6 +160,12 @@ class LoadScreenClass : public ShellScreenClass
 		// Shown again during the mission from the game menu: already loaded, and Resume
 		// returns to the battle.
 		bool Restate = false;
+		void Enable_Restate(void)
+		{
+			Restate = true;
+			Use_Backdrop(165);
+			Use_MenuStudio_Skin();
+		}
 
 		// A loaded briefing that can be left for where the player came from: the footer button's
 		// label, what Esc is said to do, and whether the player left that way.
@@ -170,6 +177,11 @@ class LoadScreenClass : public ShellScreenClass
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual bool Modal_Backdrop_Rect(int & x, int & y, int & w, int & h) const override
+		{
+			if (!Restate) return(ShellScreenClass::Modal_Backdrop_Rect(x, y, w, h));
+			return(Design_Rect_To_Backdrop(SHELL_MARGIN - 24.0f, 72.0f, SHELL_CONTENT_W + 48.0f, SHELL_FOOT_Y + SHELL_FOOT_H - 48.0f, x, y, w, h));
+		}
 		virtual int Click(int id, int, int) override;
 		virtual int Key(int code, int) override;
 		virtual bool Tick(DWORD now) override;
@@ -177,7 +189,15 @@ class LoadScreenClass : public ShellScreenClass
 		virtual int Poll(void) override;
 		virtual bool Header_Nod(void) const override {return(Briefing && !GDI);}
 		// The briefing is about a side and wears its scheme on the holotable, as the mission record does.
+		virtual ShellThemeMode Holo_Page_Theme(void) const override {return(Briefing ? (GDI ? SHELL_THEME_GDI : SHELL_THEME_NOD) : HoloShellClass::Get().Scheme_Theme());}
 		virtual bool Holo_Page_Nod(void) const override {return(Briefing && !GDI);}
+		virtual void Holo_Frame(double dt) override
+		{
+			ShellScreenClass::Holo_Frame(dt);
+			if (Holo_Page() && Briefing && BriefingSpinActive) {
+				HoloShellClass::Get().Add_Spinning_Emblem(15, !GDI, BriefingSpinX, BriefingSpinY, BriefingSpinSize, true, 0.92f);
+			}
+		}
 
 	private:
 		enum {BRIEF_BEGIN = 1, BRIEF_REPLAY = 2, BRIEF_BACK = 3};
@@ -205,6 +225,10 @@ class LoadScreenClass : public ShellScreenClass
 
 		bool Loaded;
 		bool GDI;
+		bool BriefingSpinActive = false;
+		float BriefingSpinX = 0.0f;
+		float BriefingSpinY = 0.0f;
+		float BriefingSpinSize = 0.0f;
 		std::string FileName;
 		std::string Objectives;
 		std::vector<uint32_t> StillPixels;
@@ -278,11 +302,9 @@ LoadScreenClass::LoadScreenClass(char const * filename, bool briefing, bool holo
 		Watched_Still(StillPixels, StillWidth, StillHeight)
 			|| Movie_Still_Get(_BriefMovie.c_str(), StillPixels, StillWidth, StillHeight)
 			|| Movie_Still_Get(_IntroMovie.c_str(), StillPixels, StillWidth, StillHeight);
-		// The briefing takes the menu's new look (queue/w2/wave-3000.md, shellstyle-3001): the holotable is built
-		// again here, after the menu let it go, and let go once more when the briefing ends (Leave_Holotable).
-		if (holo) {
-			Use_Holotable();
-		}
+	}
+	if (holo) {
+		Use_Holotable();
 	}
 }
 
@@ -765,9 +787,17 @@ bool LoadScreenClass::Tick(DWORD)
 
 void LoadScreenClass::Render_Briefing(ShellCanvasClass & canvas, double overall, char const * percent)
 {
+	BriefingSpinActive = false;
 	if (!Loaded) Refresh_Briefing();
 	BriefThemeType const & theme = _Themes[GDI ? 0 : 1];
 	unsigned accent = theme.Accent;
+	if (Restate) {
+		float const fx = SHELL_MARGIN - 24.0f, fy = 72.0f, fw = SHELL_CONTENT_W + 48.0f, fh = SHELL_FOOT_Y + SHELL_FOOT_H - 48.0f;
+		Shell_Modal_Backing(canvas, fx, fy, fw, fh);
+		unsigned const trim = GDI ? 0xFFAD55u : 0xFF371Eu;
+		canvas.Fill(fx, fy, fw, 3.0f, trim);
+		canvas.Fill(fx, fy + fh - 3.0f, fw, 3.0f, trim);
+	}
 
 	char tech[16] = SHELL_EN_DASH;
 	if (TechLevel >= 0) snprintf(tech, sizeof(tech), "%d", TechLevel);
@@ -801,8 +831,11 @@ void LoadScreenClass::Render_Briefing(ShellCanvasClass & canvas, double overall,
 		float dh = StillHeight * scale;
 		canvas.Set_Clip(sx, sy, sw, sah);
 		canvas.Draw_Pixels(StillPixels.data(), StillWidth, StillHeight, sx + (sw - dw) / 2.0f, sy + (sah - dh) / 2.0f, dw, dh);
+		if (Holo_Drawing(canvas) && Options.MenuScanlines) {
+			for (float j = sy; j < sy + sah; j += 8.0f) canvas.Fill(sx, j, sw, 2.5f, 0x000000u, 40);
+		}
 		canvas.Clear_Clip();
-		canvas.Fill(sx, sy + sah - 150.0f, sw, 150.0f, SHELL_BLACK, 170);
+		canvas.Fill_Linear_Gradient(sx, sy + sah - 210.0f, sw, 210.0f, 0x020506u, 0, 0x020506u, 224, true, 1.25f);
 	} else {
 		canvas.Fill(sx, sy, sw, sah, SHELL_PANEL);
 		canvas.Text(sx + sw / 2.0f, sy + sah / 2.0f - 60.0f, "NO BRIEFING FOOTAGE", SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_CENTER, 0.16f);
@@ -813,12 +846,26 @@ void LoadScreenClass::Render_Briefing(ShellCanvasClass & canvas, double overall,
 	canvas.Fill(sx, sy, sw, 8.0f, accent);
 	canvas.Fill(sx, sy + 8.0f, sw, 64.0f, SHELL_BLACK, 150);
 	canvas.Text(sx + 40.0f, sy + 26.0f, theme.Source, SHELL_FONT_MONO, 20.0f, accent, SHELL_ALIGN_LEFT, 0.16f);
-	int logow = 0;
-	int logoh = 0;
-	if (Shell_Image_Size(theme.Logo, logow, logoh) && logow > 0 && logoh > 0) {
-		float box = 200.0f;
-		float scale = std::min(box / logow, box / logoh);
-		canvas.Draw_Image(theme.Logo, sx + sw - 40.0f - logow * scale, sy + 104.0f, logow * scale, logoh * scale, 220);
+	if (Shell_Has_Spin_Emblem(!GDI)) {
+		float const side = 200.0f;
+		float const ex = sx + sw - 40.0f - side;
+		float const ey = sy + 104.0f;
+		if (Holo_Drawing(canvas)) {
+			BriefingSpinActive = true;
+			BriefingSpinX = ex;
+			BriefingSpinY = ey;
+			BriefingSpinSize = side;
+		} else {
+			Shell_Draw_Spin_Emblem(canvas, !GDI, ex, ey, side, 0.0, false, 220);
+		}
+	} else {
+		int logow = 0;
+		int logoh = 0;
+		if (Shell_Image_Size(theme.Logo, logow, logoh) && logow > 0 && logoh > 0) {
+			float box = 200.0f;
+			float scale = std::min(box / logow, box / logoh);
+			canvas.Draw_Image(theme.Logo, sx + sw - 40.0f - logow * scale, sy + 104.0f, logow * scale, logoh * scale, 220);
+		}
 	}
 	canvas.Fill(sx, sy + sah - 150.0f, 12.0f, 150.0f, accent);
 	canvas.Text(sx + 40.0f, sy + sah - 132.0f, "OPERATION", SHELL_FONT_MONO, 20.0f, accent, SHELL_ALIGN_LEFT, 0.16f);
@@ -923,7 +970,7 @@ bool Shell_Load_Screen_Begin(char const * filename)
 	}
 	bool briefing = _BriefingNext && Session.Type == GAME_NORMAL;
 	_BriefingNext = false;
-	Screen.reset(new LoadScreenClass(filename, briefing, briefing));
+	Screen.reset(new LoadScreenClass(filename, briefing, briefing || Shell_Holo_Available()));
 	if (briefing) {
 		Screen->BackLabel = _BackLabel;
 		Screen->BackHint = _BackHint;
@@ -1024,7 +1071,7 @@ bool Shell_Restate_Mission(void)
 	ScenarioActive = false;
 	{
 		LoadScreenClass screen(Scen->ScenarioName, true);
-		screen.Restate = true;
+		screen.Enable_Restate();
 		while (screen.Wait_Ready() == 2) {
 			screen.Feed_Stop();
 			ThemeType theme = Theme.What_Is_Playing();
@@ -1073,11 +1120,23 @@ namespace {
 class TransitionScreenClass : public ShellScreenClass
 {
 	public:
-		TransitionScreenClass(char const * line) : Line(line != nullptr ? line : "") {}
+		TransitionScreenClass(char const * line) : Line(line != nullptr ? line : "")
+		{
+			if (Shell_Holo_Available()) {
+				Use_Holotable();
+			}
+		}
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override
 		{
+			if (Holo_Drawing(canvas)) {
+				float cx = SHELL_DESIGN_WIDTH / 2.0f;
+				float cy = SHELL_DESIGN_HEIGHT / 2.0f;
+				Icon(canvas, SHELL_ICON_BUSY, cx, cy - 52.0f, 26.0f, SHELL_AMBER);
+				canvas.Text(cx, cy + 16.0f, Line.c_str(), SHELL_FONT_MONO, 24.0f, SHELL_SOFT, SHELL_ALIGN_CENTER, 0.22f);
+				return;
+			}
 			std::vector<ShellTileType> tiles = {
 				{"STATUS", "STANDBY", SHELL_AMBER, SHELL_BLACK, SHELL_ICON_BUSY},
 			};

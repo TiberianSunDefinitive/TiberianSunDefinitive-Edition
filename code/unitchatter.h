@@ -39,6 +39,9 @@ namespace UnitChatter {
 	/// Silences every line and forgets every unit; CHATTER.INI is read again on next use.
 	void Reset(void);
 
+	/// True if CHATTER.INI loaded at least one voice set whose WAV file actually exists on disk or in a MIX.
+	bool Has_Audio_Samples(void);
+
 	/// Plays a command response from the unit's extended voice when the option is on and its
 	/// type has one. Returns true if the response was dealt with here (a line played, or one
 	/// was dropped because another started a moment ago); false if the caller should play the

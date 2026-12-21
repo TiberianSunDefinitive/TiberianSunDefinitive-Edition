@@ -12,6 +12,7 @@
  ******************************************************************************/
 
 #include	"vqaplayp.h"
+#include	<limits.h>
 #include	<stdio.h>
 #include	<stdlib.h>
 #include	<string.h>
@@ -240,7 +241,14 @@ STATIC long AllocBuffers(VQAHandleP *vqap)
 
 	/* One entry per block for the colour mode 4 command stream check. */
 	if (header->ColorMode == 4 && header->BlockWidth != 0 && header->BlockHeight != 0) {
-		long const blocks = (long)(header->ImageWidth / header->BlockWidth) * (long)(header->ImageHeight / header->BlockHeight);
+		unsigned long long const blocks_u64 =
+			(unsigned long long)(header->ImageWidth / header->BlockWidth) *
+			(unsigned long long)(header->ImageHeight / header->BlockHeight);
+		if (blocks_u64 == 0 || blocks_u64 > (unsigned long long)(LONG_MAX / (long)sizeof(unsigned short))) {
+			FreeBuffers(vqap);
+			return(VQAERR_NOMEM);
+		}
+		long const blocks = (long)blocks_u64;
 
 		vqap->RawEntries = (unsigned short *)config->MemoryHandler((VQAHandle *)vqap, VQAMEM_ALLOC, NULL, blocks * (long)sizeof(unsigned short));
 		vqap->RawMasked = (unsigned char *)config->MemoryHandler((VQAHandle *)vqap, VQAMEM_ALLOC, NULL, blocks);

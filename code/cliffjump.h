@@ -51,6 +51,9 @@ namespace CliffJump {
 		return(tally.Count);
 	}
 
+	// Clears pending local click/walk state.
+	void Clear(void);
+
 	// The local player clicked this soldier to the cell. True when he takes the jump instead of the order.
 	bool Click(InfantryClass * infantry, Cell const & cell);
 

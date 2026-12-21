@@ -133,6 +133,7 @@
 
 #include "aichatterctl.h"
 #include "aiarmyctl.h"
+#include "prereqgroups.h"
 #include "aiattackctl.h"
 #include "aidefend.h"
 #include "aieconomy.h"
@@ -148,10 +149,17 @@
 // --- base-2442 ---
 #include "aibasectl.h"
 // --- base-2442 end ---
+#include "upgradepreq.h"
 #include "buildplan.h"
 #include "paveplan.h"
 #include "startdelivery.h"
+#include "aiharvcount.h"
+#include "ironcurtain.h"
+#include "playernormal.h"
 #include "techpower.h"
+#include "tibstorage.h"
+#include "walltarget.h"
+#include "unittransform.h"
 #include "savestamps.h"
 #include "ailog.h"
 #include "aipersonality.h"
@@ -351,6 +359,7 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	DestroyedBuildings(NULL),
 	CapturedBuildings(NULL),
 	TotalCrates(NULL),
+	IronCurtainRechargeRemaining(0),
 	AircraftFactories(0),
 	InfantryFactories(0),
 	UnitFactories(0),
@@ -697,6 +706,28 @@ void HouseClass::One_Time(void)
 }
 
 
+void HouseClass::Reset_Match_Decided_Frame(void)
+{
+	_MatchDecidedFrame = -1;
+}
+
+
+int HouseClass::Match_Decided_Frame(void)
+{
+	return(_MatchDecidedFrame);
+}
+
+
+void HouseClass::Serialize_Match_Decided_Frame(SaveStreamClass & stream)
+{
+	if (stream.Version() >= SaveStamps::Audit_State_And_CRC) {
+		stream.Serialize(_MatchDecidedFrame);
+	} else if (stream.Is_Loading()) {
+		_MatchDecidedFrame = -1;
+	}
+}
+
+
 /***********************************************************************************************
  * HouseClass::Assign_Handicap -- Assigns the specified handicap rating to the house.          *
  *                                                                                             *
@@ -718,28 +749,31 @@ DiffType HouseClass::Assign_Handicap(DiffType handicap)
 {
 	DiffType old = Difficulty;
 	Difficulty = handicap;
+	DifficultyClass const & diff = PlayerNormal::Uses_Player_Normal(Rule->IsHasPlayerNormal, handicap == DIFF_NORMAL, Is_Human_Player())
+		? Rule->PlayerNormal
+		: Rule->Diff[handicap];
 
 	if (Session.Type != GAME_NORMAL) {
 		HouseTypeClass const * hptr = Class;
-		FirepowerBias = hptr->FirepowerBias * Rule->Diff[handicap].FirepowerBias;
-		GroundspeedBias = hptr->GroundspeedBias * Rule->Diff[handicap].GroundspeedBias * Rule->GameSpeedBias;
-		AirspeedBias = hptr->AirspeedBias * Rule->Diff[handicap].AirspeedBias * Rule->GameSpeedBias;
-		ArmorBias = hptr->ArmorBias * Rule->Diff[handicap].ArmorBias;
-		ROFBias = hptr->ROFBias * Rule->Diff[handicap].ROFBias;
-		CostBias = hptr->CostBias * Rule->Diff[handicap].CostBias;
-		RepairDelay = Rule->Diff[handicap].RepairDelay;
-		BuildDelay = Rule->Diff[handicap].BuildDelay;
-		BuildSpeedBias = hptr->BuildSpeedBias * Rule->Diff[handicap].BuildSpeedBias * Rule->GameSpeedBias;
+		FirepowerBias = hptr->FirepowerBias * diff.FirepowerBias;
+		GroundspeedBias = hptr->GroundspeedBias * diff.GroundspeedBias * Rule->GameSpeedBias;
+		AirspeedBias = hptr->AirspeedBias * diff.AirspeedBias * Rule->GameSpeedBias;
+		ArmorBias = hptr->ArmorBias * diff.ArmorBias;
+		ROFBias = hptr->ROFBias * diff.ROFBias;
+		CostBias = hptr->CostBias * diff.CostBias;
+		RepairDelay = diff.RepairDelay;
+		BuildDelay = diff.BuildDelay;
+		BuildSpeedBias = hptr->BuildSpeedBias * diff.BuildSpeedBias * Rule->GameSpeedBias;
 	} else {
-		FirepowerBias = Rule->Diff[handicap].FirepowerBias;
-		GroundspeedBias = Rule->Diff[handicap].GroundspeedBias * Rule->GameSpeedBias;
-		AirspeedBias = Rule->Diff[handicap].AirspeedBias * Rule->GameSpeedBias;
-		ArmorBias = Rule->Diff[handicap].ArmorBias;
-		ROFBias = Rule->Diff[handicap].ROFBias;
-		CostBias = Rule->Diff[handicap].CostBias;
-		RepairDelay = Rule->Diff[handicap].RepairDelay;
-		BuildDelay = Rule->Diff[handicap].BuildDelay;
-		BuildSpeedBias = Rule->Diff[handicap].BuildSpeedBias * Rule->GameSpeedBias;
+		FirepowerBias = diff.FirepowerBias;
+		GroundspeedBias = diff.GroundspeedBias * Rule->GameSpeedBias;
+		AirspeedBias = diff.AirspeedBias * Rule->GameSpeedBias;
+		ArmorBias = diff.ArmorBias;
+		ROFBias = diff.ROFBias;
+		CostBias = diff.CostBias;
+		RepairDelay = diff.RepairDelay;
+		BuildDelay = diff.BuildDelay;
+		BuildSpeedBias = diff.BuildSpeedBias * Rule->GameSpeedBias;
 	}
 
 	TeamTime = 175 * HeapID + AIPersonality::Team_Delay(this, Rule->TeamDelays[handicap]);
@@ -1002,7 +1036,7 @@ static bool Match_Allows_Superweapons(void)
 static bool Match_Allows_Super(SuperWeaponTypeClass const * type)
 {
 	if (type->IsSupportPower) {
-		return(Session.Type == GAME_NORMAL || Session.Options.SupportPowers);
+		return(Session.Type != GAME_NORMAL && Session.Options.SupportPowers);
 	}
 	return(Match_Allows_Superweapons());
 }
@@ -1079,6 +1113,7 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 		**	of who requests it.
 		*/
 		if (((TechnoTypeClass const *)type)->Level == -1) return(0);
+		if (!((TechnoTypeClass const *)type)->Is_Allowed_For_House(ActLike)) return(0);
 
 		TypeList<int> pre = ((TechnoTypeClass const *)type)->Prerequisite;
 
@@ -1147,7 +1182,8 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 						BuildingClass * conyard = ConYards[i];
 						if (!conyard->IsInLimbo && conyard->IsOn) {
 							if (conyard->Mission != MISSION_DECONSTRUCTION && conyard->MissionQueue != MISSION_DECONSTRUCTION) {
-								if (conyard->ActLike != HOUSE_NONE && (any_yard || ((1 << conyard->ActLike) & own) != 0)) {
+								if (conyard->ActLike != HOUSE_NONE && (any_yard || ((1 << conyard->ActLike) & own) != 0)
+									&& ((TechnoTypeClass const *)type)->Is_Allowed_At_Factory(conyard->Class)) {
 									found = true;
 									break;
 								}
@@ -1166,10 +1202,13 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 			if (utype->BuildLimit <= 0) {
 				return(PUQuantity.Value(type->Fetch_Heap_ID()) < abs(utype->BuildLimit));
 			}
-			int count = UQuantity.Value(type->Fetch_Heap_ID());
-			if (utype->DeploysInto != NULL) {
-				count += BQuantity.Value(utype->DeploysInto->Fetch_Heap_ID());
-			}
+			int count = UnitTransform::Effective_Build_Count(
+				UQuantity.Value(type->Fetch_Heap_ID()),
+				utype->DeploysInto != NULL,
+				(utype->DeploysInto != NULL) ? BQuantity.Value(utype->DeploysInto->Fetch_Heap_ID()) : 0,
+				utype->TransformsInto != NULL,
+				utype->TransformsInto == utype,
+				(utype->TransformsInto != NULL) ? UQuantity.Value(utype->TransformsInto->Fetch_Heap_ID()) : 0);
 			if (count < utype->BuildLimit) {
 				return(1);
 			}
@@ -1311,6 +1350,9 @@ bool HouseClass::AI_Can_Produce(TechnoTypeClass const * type, bool include_in_pr
 		if (type->What_Am_I() == RTTI_AIRCRAFTTYPE && b->Class->IsAirstrip != ((AircraftTypeClass const *)type)->IsHTOL) {
 			continue;
 		}
+		if (!type->Is_Allowed_At_Factory(b->Class)) {
+			continue;
+		}
 		return(true);
 	}
 	return(false);
@@ -1334,71 +1376,108 @@ bool HouseClass::Prerequisites_Met(TechnoTypeClass const * type) const
 		pre.Clear();
 	}
 
-	auto const count = [this](int building) { return(ABQuantity.Value(building)); };
+	auto const has_building_or_upgrade = [this](int building) -> bool {
+		if (building < 0 || building >= BuildingTypes.Count()) {
+			return(false);
+		}
+		BuildingTypeClass * btype = BuildingTypes[building];
+		if (btype == NULL) {
+			return(false);
+		}
+		if (!btype->PowersUpBuilding.empty()) {
+			return(Has_Installed_Upgrade(btype));
+		}
+		return(ABQuantity.Value(building) > 0);
+	};
+	auto const group_met = [&has_building_or_upgrade](TypeList<int> const & list) -> bool {
+		return(list.Count() > 0 && PrereqGroups::Is_Group_Satisfied(&list[0], list.Count(), has_building_or_upgrade));
+	};
 	for (int i = 0; i < pre.Count(); i++) {
 		switch (pre[i]) {
 			case STRUCT_G_POWER:
-				if (!TechPower::Group_Held(Rule->PrerequisitePower, count)) return(false);
+				if (!group_met(Rule->PrerequisitePower)) return(false);
 				break;
 
 			case STRUCT_G_FACTORY:
-				if (!TechPower::Group_Held(Rule->PrerequisiteFactory, count)) return(false);
+				if (!group_met(Rule->PrerequisiteFactory)) return(false);
 				break;
 
 			case STRUCT_G_BARRACKS:
-				if (!TechPower::Group_Held(Rule->PrerequisiteBarracks, count)) return(false);
+				if (!group_met(Rule->PrerequisiteBarracks)) return(false);
 				break;
 
 			case STRUCT_G_RADAR:
-				if (!TechPower::Group_Held(Rule->PrerequisiteRadar, count)) return(false);
+				if (!group_met(Rule->PrerequisiteRadar)) return(false);
 				break;
 
 			case STRUCT_G_TECH:
-				if (!TechPower::Group_Held(Rule->PrerequisiteTech, count)) return(false);
+				if (!group_met(Rule->PrerequisiteTech)) return(false);
 				break;
 
 			case STRUCT_G_GDIFACTORY:
-				if (!TechPower::Group_Held(Rule->PrerequisiteGDIFactory, count)) return(false);
+				if (!group_met(Rule->PrerequisiteGDIFactory)) return(false);
 				break;
 
 			case STRUCT_G_NODFACTORY:
-				if (!TechPower::Group_Held(Rule->PrerequisiteNodFactory, count)) return(false);
+				if (!group_met(Rule->PrerequisiteNodFactory)) return(false);
 				break;
 
 			default: {
+				if (PrereqGroups::Is_Custom_Group(pre[i])) {
+					int const gidx = PrereqGroups::Decode_Custom_Group(pre[i]);
+					if (gidx < 0 || gidx >= static_cast<int>(Rule->CustomPrerequisiteGroups.size())) {
+						return(false);
+					}
+					auto const & members = Rule->CustomPrerequisiteGroups[static_cast<size_t>(gidx)].Buildings;
+					if (!PrereqGroups::Is_Group_Satisfied(members.empty() ? nullptr : members.data(), static_cast<int>(members.size()), has_building_or_upgrade)) {
+						return(false);
+					}
+					break;
+				}
 				BuildingTypeClass * btype = BuildingTypes[pre[i]];
 				if (AIFix::Barred_Prerequisites_Met() && GameModes::Is_Barred(btype) && !Horde::Is_Barred(btype)) {
 					break;
 				}
 				if (!btype->PowersUpBuilding.empty()) {
-					BuildingClass * bptr;
-					bool found = false;
-					for (int j = Buildings.Count() - 1; j >= 0; j--) {
-						bptr = Buildings[j];
-						if (!bptr->IsInLimbo && bptr->House == this && bptr->IsOn) {
-							if (bptr->Mission != MISSION_DECONSTRUCTION && bptr->MissionQueue != MISSION_DECONSTRUCTION) {
-								found = true;
-								break;
-							}
-						}
+					if (!Has_Installed_Upgrade(btype)) {
+						return(false);
 					}
-					if (found) {
-						for (int k = 0; k < ARRAY_SIZE(bptr->Upgrades); k++) {
-							if (bptr->Upgrades[k] == btype) {
-								goto breakout;
-							}
-						}
-					}
-					return(false);
+				} else {
+					// Tech_Prerequisite_Met: owning the type, or any Mutant Hovel for a hovel prerequisite.
+					if (ABQuantity.Value(pre[i]) == 0 && !Tech_Prerequisite_Met(this, btype)) return(false);
 				}
-				// Tech_Prerequisite_Met: owning the type, or any Mutant Hovel for a hovel prerequisite.
-				if (ABQuantity.Value(pre[i]) == 0 && !Tech_Prerequisite_Met(this, btype)) return(false);
-				breakout:;
 			}
 			break;
 		}
 	}
 	return(true);
+}
+
+
+bool HouseClass::Has_Installed_Upgrade(BuildingTypeClass const * upgrade) const
+{
+	if (upgrade == NULL) {
+		return(false);
+	}
+	for (int j = Buildings.Count() - 1; j >= 0; j--) {
+		BuildingClass const * bptr = Buildings[j];
+		if (bptr == NULL) {
+			continue;
+		}
+		if (!UpgradePreq::Is_Eligible_Host(
+				bptr->IsInLimbo,
+				bptr->House == this,
+				bptr->IsOn,
+				bptr->Mission == MISSION_DECONSTRUCTION || bptr->MissionQueue == MISSION_DECONSTRUCTION)) {
+			continue;
+		}
+		for (int k = 0; k < ARRAY_SIZE(bptr->Upgrades); k++) {
+			if (bptr->Upgrades[k] == upgrade) {
+				return(true);
+			}
+		}
+	}
+	return(false);
 }
 
 
@@ -1539,6 +1618,7 @@ void HouseClass::AI(void)
 	}
 
 	Held_Production_AI();
+	IronCurtainRechargeRemaining = IronCurtain::Tick_Timer(IronCurtainRechargeRemaining);
 
 	/*
 	**	Computer controlled houses only know what their units and buildings can see.
@@ -1794,7 +1874,7 @@ void HouseClass::AI(void)
 		//	Presentation only: when both warnings are due they take turns, so low cash cannot
 		//	keep the silo warning from ever playing.
 		static bool _silo_turn = false;
-		bool silos_full = (Capacity - Tiberium.Get_Total_Amount()) < 30 && Capacity > 50;
+		bool silos_full = TiberiumStorage::Should_Warn_Silos_Needed(Rule->IsTiberiumStorage, Capacity, Tiberium.Get_Total_Amount());
 		if (SpeakMaxedDelay == 0 && Available_Money() < 100 && UnitFactories+BuildingFactories+InfantryFactories > 0 && !(silos_full && _silo_turn)) {
 			Speak(VOX_NO_CASH);
 			Map.Flash_Money();
@@ -1804,7 +1884,7 @@ void HouseClass::AI(void)
 
 		if (SpeakMaxedDelay == 0/* && IsMaxedOut*/) {
 			//IsMaxedOut = false;
-			if ((Capacity - Tiberium.Get_Total_Amount()) < 30/*0*/ && Capacity > 50/*0*/ /*&& (ActiveBScan & (STRUCTF_REFINERY | STRUCTF_CONST))*/) {
+			if (TiberiumStorage::Should_Warn_Silos_Needed(Rule->IsTiberiumStorage, Capacity, Tiberium.Get_Total_Amount()) /*&& (ActiveBScan & (STRUCTF_REFINERY | STRUCTF_CONST))*/) {
 				Speak(VOX_NEED_MO_CAPACITY);
 				SpeakMaxedDelay = Options.Normalize_Delay(int(TICKS_PER_MINUTE * Rule->SpeakDelay));
 				_silo_turn = false;
@@ -2246,13 +2326,16 @@ void HouseClass::Attacked(BuildingClass * source)
  *=============================================================================================*/
 void HouseClass::Harvested(int tiberium, TiberiumType slot)
 {
+	if (slot < 0 || slot >= Tiberiums.Count() || Tiberiums[slot] == NULL) {
+		return;
+	}
 	PointTotal += tiberium * 5;
 	HarvestedCredits += tiberium * Tiberiums[slot]->CreditValue;
 
 	// A classic skirmish computer is paid outright, as in the original; a "new" one, and any that defends in
 	// Horde Defence, keeps the human storage rule.
-	if (Session.Type != GAME_NORMAL && !IsHuman && !AIBaseControl::Bound_By_Storage(this)) {
-		Credits += tiberium * Tiberiums[slot]->CreditValue;
+	if (TiberiumStorage::Pays_Directly(Rule->IsTiberiumStorage, Session.Type == GAME_NORMAL, IsHuman, AIBaseControl::Bound_By_Storage(this))) {
+		Credits = TiberiumStorage::Add_Credits(Credits, tiberium, Tiberiums[slot]->CreditValue);
 	} else {
 		int oldcap = Capacity;
 		int oldtib = Tiberium.Get_Total_Amount();
@@ -2375,7 +2458,8 @@ int HouseClass::Take_Money(int money)
 							}
 							int amount = b->Storage.Decrease_Amount(1, slot);
 							Tiberium.Decrease_Amount(amount, slot);
-							int value = amount * Tiberiums[slot]->CreditValue;
+							int const unit_value = (slot >= 0 && slot < Tiberiums.Count() && Tiberiums[slot] != NULL) ? Tiberiums[slot]->CreditValue : 0;
+							int value = amount * unit_value;
 							deficit -= value;
 							money += value;
 							if (deficit < 0) {
@@ -2479,7 +2563,7 @@ void HouseClass::Silo_Redraw_Check(int oldtib, int oldcap)
 bool HouseClass::Is_Ally(HousesType house) const
 {
 	if (house == HeapID) return(true);
-	if (house != HOUSE_NONE) {
+	if (WallTarget::Can_House_Bit_Test(static_cast<int>(house))) {
 		return(((1<<house) & Allies) != 0);
 	}
 	return(false);
@@ -4048,10 +4132,11 @@ void HouseClass::MPlayer_Defeated(void)
 	**	- Tally up scores for this game
 	*/
 	bool const sole_survivor = (Session.Type != GAME_NORMAL && GameModes::Active().SoleSurvivor);
+	bool const spectate = sole_survivor || Session.Type == GAME_SKIRMISH;
 	bool game_over = Session.AIOnly
 		? (raw_alive == 0 || (num_alive == 1 && foe_fell))
-		: (sole_survivor ? (raw_alive <= 1 || num_alive <= 1) : (num_alive == 1 || num_humans == 0));
-	if (!game_over && PlayerPtr == this && sole_survivor) {
+		: (spectate ? (raw_alive <= 1 || num_alive <= 1) : (num_alive == 1 || num_humans == 0));
+	if (!game_over && PlayerPtr == this && spectate) {
 		Session.Messages.Add_Message(NULL, 0, "Eliminated - spectating remaining combatants (press ESC to leave).", Scheme,
 			TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
 	}
@@ -5346,12 +5431,12 @@ int HouseClass::AI_Unit(void)
 
 	int harv = AUQuantity.Value(Rule->HarvesterUnit[0]->HeapID);
 	int ref = ABQuantity.Value(Rule->BuildRefinery[0]->HeapID);
-	int mult;
-	if (Session.Type == GAME_NORMAL || Difficulty == DIFF_HARD) {
-		mult = 1;
-	} else {
-		mult = 2;
-	}
+	int const mult = AIHarvCount::Multiplier(
+		Session.Type == GAME_NORMAL,
+		Rule->IsAIOneHarvesterInSingleplayer,
+		Difficulty,
+		Rule->HarvestersPerRefinery.Count() > 0 ? &Rule->HarvestersPerRefinery[0] : NULL,
+		Rule->HarvestersPerRefinery.Count());
 
 	/*
 	**	A computer controlled house will try to build a replacement
@@ -7730,6 +7815,9 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	}
 	crc(Power);
 	crc(Drain);
+	if (IronCurtainRechargeRemaining != 0) {
+		crc(IronCurtainRechargeRemaining);
+	}
 	crc(SpyRadarBlackoutEnd);
 	crc(SpyPowerBlackoutEnd);
 	crc(IsThreatNodeBuilt);
@@ -7996,6 +8084,53 @@ void HouseClass::Serialize(SaveStreamClass & stream)
 			}
 		}
 	}
+	if (stream.Version() >= SaveStamps::Extended_Vars_Prereqs_And_Bridges) {
+		std::vector<int> crate_totals;
+		if (!stream.Is_Loading() && TotalCrates != NULL) {
+			crate_totals.assign(TotalCrates->Get_All_Totals(), TotalCrates->Get_All_Totals() + TotalCrates->Get_Unit_Count());
+		}
+		stream.Serialize(crate_totals);
+		if (stream.Is_Loading()) {
+			delete TotalCrates;
+			TotalCrates = NULL;
+			if (!crate_totals.empty()) {
+				TotalCrates = new UnitTrackerClass((int)crate_totals.size());
+				std::copy(crate_totals.begin(), crate_totals.end(), TotalCrates->Get_All_Totals());
+			}
+		}
+	}
+	if (stream.Version() >= SaveStamps::IronCurtain_Side_Ambient_And_RunId) {
+		stream.Serialize(IronCurtainRechargeRemaining);
+	} else if (stream.Is_Loading()) {
+		IronCurtainRechargeRemaining = 0;
+	}
+}
+
+bool HouseClass::Owns_Iron_Curtain_Building(void) const
+{
+	if (Rule == NULL || Rule->IronCurtains.Count() == 0) {
+		return(false);
+	}
+	for (int i = 0; i < Buildings.Count(); ++i) {
+		BuildingClass const * b = Buildings[i];
+		if (b == NULL || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || b->House != this || b->Is_Immobilized()) {
+			continue;
+		}
+		if (Rule->IronCurtains.ID(b->Class) != -1) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+bool HouseClass::Has_Iron_Curtain_Ready(bool forced) const
+{
+	return(IronCurtain::Can_House_Activate(IronCurtainRechargeRemaining, Power_Fraction() >= 1.0, Owns_Iron_Curtain_Building(), forced));
+}
+
+void HouseClass::Restart_Iron_Curtain_Recharge(void)
+{
+	IronCurtainRechargeRemaining = (Rule != NULL && Rule->IronCurtainRechargeTime > 0) ? Rule->IronCurtainRechargeTime : 0;
 }
 
 
@@ -8325,6 +8460,30 @@ bool HouseClass::AI_Has_Prerequisites(TechnoTypeClass const * type, DynamicVecto
 			}
 
 		} else {
+
+			if (PrereqGroups::Is_Custom_Group(type->Prerequisite[i])) {
+				int const gidx = PrereqGroups::Decode_Custom_Group(type->Prerequisite[i]);
+				if (gidx < 0 || gidx >= static_cast<int>(Rule->CustomPrerequisiteGroups.size())) {
+					return(false);
+				}
+				auto const & members = Rule->CustomPrerequisiteGroups[static_cast<size_t>(gidx)].Buildings;
+				bool found = false;
+				for (int bldg : members) {
+					for (int j = 0; j < ownedcount; j++) {
+						if (owned[j] != NULL && owned[j]->HeapID == bldg) {
+							found = true;
+							break;
+						}
+					}
+					if (found) {
+						break;
+					}
+				}
+				if (!found) {
+					return(false);
+				}
+				continue;
+			}
 
 			if (type->Prerequisite[i] == -1) {
 				continue;
@@ -10111,6 +10270,12 @@ void HouseClass::Update_Factories(RTTIType rtti)
 				}
 				if (DefenseFactory->Object != NULL) {
 					if (DefenseFactory->Object->TClass->Who_Can_Build_Me(true, false, true, this) == NULL || !Keeps_Prerequisites(DefenseFactory->Object->TClass)) {
+						if (PlayerPtr == this && (Map.PendingObjectPtr == DefenseFactory->Object || Map.PendingObject == DefenseFactory->Object->TClass)) {
+							Map.Cancel_Pending_Placement();
+							Map.SidebarClass::IsToRedraw = true;
+							Map.IsToBlitSidebar = true;
+							Map.Flag_To_Redraw();
+						}
 						DefenseFactory->Abandon();
 						DefenseFactory->Resume_Queue();
 					} else if (DefenseFactory->Object->TClass->Who_Can_Build_Me(true, true, true, this) == NULL) {
@@ -10122,6 +10287,10 @@ void HouseClass::Update_Factories(RTTIType rtti)
 					} else if (DefenseFactory->IsSuspended && !DefenseFactory->IsOnHold) {
 						DefenseFactory->Start(false);
 					}
+				}
+				if (DefenseFactory != NULL && DefenseFactory->Object == NULL && DefenseFactory->QueuedObjects.Count() == 0) {
+					delete DefenseFactory;
+					DefenseFactory = NULL;
 				}
 			}
 			factory = BuildingFactory;
@@ -10149,6 +10318,14 @@ void HouseClass::Update_Factories(RTTIType rtti)
 		}
 		if (factory->Object != NULL) {
 			if (factory->Object->TClass->Who_Can_Build_Me(true, false, true, this) == NULL || !Keeps_Prerequisites(factory->Object->TClass)) {
+				if (PlayerPtr == this && (Map.PendingObjectPtr == factory->Object || Map.PendingObject == factory->Object->TClass)) {
+					Map.Cancel_Pending_Placement();
+					Map.SidebarClass::IsToRedraw = true;
+					Map.IsToBlitSidebar = true;
+					Map.Flag_To_Redraw();
+					Map.Column[0].Flag_To_Redraw();
+					Map.Column[1].Flag_To_Redraw();
+				}
 				factory->Abandon();
 				factory->Resume_Queue();
 			} else {
@@ -10951,7 +11128,7 @@ void HouseClass::Update_Present_Super_Weapons(void)
 			if (SuperWeapon[s]->Is_Present() && ((SuperWeapon[s]->NeedsBuilding && !SuperWeapon[s]->Is_One_Time()) || IsDefeated)) {
 				bool present = false;
 				bool enabled = false;
-				if (!IsDefeated && !House_Forbids_Super(this, SuperWeapon[s]->Class)) {
+				if (!IsDefeated && !House_Forbids_Super(this, SuperWeapon[s]->Class) && Match_Allows_Super(SuperWeapon[s]->Class)) {
 					for (int j = 0; j < Buildings.Count(); j++) {
 						BuildingClass * b = Buildings[j];
 						if (!b->IsInLimbo && b->IsActive && b->House->Fetch_ID() == Fetch_ID()) {
@@ -11095,7 +11272,15 @@ bool HouseClass::Is_Build_Limited(TechnoTypeClass const * type) const
 				}
 			}
 			if (type->BuildLimit > 0) {
-				if (queued + UQuantity.Value(type->Fetch_Heap_ID()) >= type->BuildLimit) {
+				UnitTypeClass const * const utype = (UnitTypeClass const *)type;
+				int const count = UnitTransform::Effective_Build_Count(
+					UQuantity.Value(type->Fetch_Heap_ID()),
+					false,
+					0,
+					utype->DeploysInto == NULL && utype->TransformsInto != NULL,
+					utype->TransformsInto == utype,
+					(utype->TransformsInto != NULL) ? UQuantity.Value(utype->TransformsInto->Fetch_Heap_ID()) : 0);
+				if (queued + count >= type->BuildLimit) {
 					return(true);
 				}
 			}

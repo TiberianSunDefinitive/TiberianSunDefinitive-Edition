@@ -192,6 +192,7 @@ class ObjectClass : public AbstractClass
 		 * keeps a double submission or a double removal from corrupting the logic list.
 		 */
 		bool IsSubmittedToLayer;
+		bool TypeAmbientStarted;
 
 		/*
 		**	The coordinate location of the unit. For vehicles, this is the center

@@ -40,7 +40,7 @@ param(
     [switch]$ScrollPath,
     [int]$ScrollSpeed = 6,
     [switch]$Fullscreen,
-    [int]$Renderer = -1,        # SUN.INI [Video] Renderer for this run: 0 auto, 1 Direct3D 11, 2 Direct3D 12; -1 keeps the install's
+    [int]$Renderer = -1,        # SUN.INI [Video] Renderer for this run: 0 auto, 1 Direct3D 11, 2 Direct3D 12, 3 Vulkan, 4 OpenGL; -1 keeps the install's
     [int]$RenderWidth = 0,      # SUN.INI [Video] ScreenWidth/ScreenHeight for this run; 0 keeps the install's
     [int]$RenderHeight = 0,
     [string]$IniSet = '',       # extra scratch SUN.INI lines: "Key=value,Key2=value2", or "Section/Key=value"
@@ -51,6 +51,8 @@ param(
     [string]$Credits = '',     # credits for every house (scratch SPAWN.INI)
     [string]$UnitCount = '',   # starting units per house (scratch SPAWN.INI)
     [string]$ShortGame = '',   # "no" writes ShortGame=no (a house with any unit is still alive)
+    [string]$FogOfWar = '',    # "yes" enables FogOfWar=yes in scratch SPAWN.INI (default "no")
+    [string]$SettingsExtra = '', # extra SPAWN.INI [Settings] lines: "Crates=yes,IonStorms=yes"
     [switch]$Player,           # the local house plays instead of observing: build queues, power-off and repair icons are the player's
     [string]$CampaignScenario = '', # e.g. GDI1A.MAP, NOD1A.MAP, FSGDI01.MAP, FSNOD01.MAP (launches single-player campaign from MIX)
     [int]$CampaignID = -1,
@@ -260,6 +262,11 @@ if ($Credits) { $spawn = $spawn -replace '(?m)^Credits=10000', ('Credits=' + $Cr
 if ($UnitCount) { $spawn = $spawn -replace '(?m)^UnitCount=0', ('UnitCount=' + $UnitCount) }
 if ($Player) { $spawn = $spawn -replace '(?m)^Multi1=yes', 'Multi1=no' }
 if ($ShortGame) { $spawn = $spawn -replace '(?m)^ShortGame=yes', ('ShortGame=' + $ShortGame) }
+if ($FogOfWar) { $spawn = $spawn -replace '(?m)^FogOfWar=no', ('FogOfWar=' + $FogOfWar) }
+if ($SettingsExtra) {
+    $extraSet = (($SettingsExtra -split ',' | Where-Object { $_ }) -join "`r`n")
+    $spawn = $spawn -replace '(?m)^AutoSaveGame=0', ("AutoSaveGame=0`r`n" + $extraSet)
+}
 Set-Content -Path $SpawnIni -Value $spawn -Encoding ASCII
 Get-ChildItem (Join-Path $User 'Debug') -Filter 'DEBUG_*.LOG' -ErrorAction SilentlyContinue | Remove-Item -Force
 
@@ -291,11 +298,9 @@ $log = Get-ChildItem -Path $User, $GameDir -Recurse -Filter 'DEBUG_*.LOG' -Error
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $log) { throw "[$Label] no debug log written since launch" }
 
-$lines = Get-Content $log.FullName | Where-Object { $_ -match 'BENCH |FCRC |SIMCRC |VIEWDIAG\] (shot|saveload_|struct_stress_|light_stress_|mass_battle_)|\[CAMPAIGNPROBE\]|BENCH_DONE|BENCH_ABORTED|\[Spawner\]|Game loop finished|Adding event' }
+$lines = Get-Content $log.FullName | Where-Object { $_ -match 'BENCH |FCRC |SIMCRC |VIEWDIAG\] (shot|saveload_|struct_stress_|light_stress_|mass_battle_|combined_arms_)|\[CAMPAIGNPROBE\]|BENCH_DONE|BENCH_ABORTED|\[Spawner\]|Game loop finished|Adding event|Video: (renderer is|requested renderer)' }
 Copy-Item $log.FullName (Join-Path $ResultsDir "$Label.log") -Force
 $out = Join-Path $ResultsDir "$Label.txt"
-@("# label=$Label exe=$Exe frames=$Frames map=$Map seed=$Seed checksum=$checksum log=$($log.Name)") + $lines |
-    Set-Content -Path $out -Encoding ASCII
 
 function Get-Median([double[]]$v) {
     if (-not $v -or $v.Count -eq 0) { return [double]::NaN }
@@ -303,13 +308,36 @@ function Get-Median([double[]]$v) {
     if ($n % 2) { return $s[[int][math]::Floor($n / 2)] } else { return ($s[$n / 2 - 1] + $s[$n / 2]) / 2 }
 }
 
+function Get-MaxVal([double[]]$v) {
+    if (-not $v -or $v.Count -eq 0) { return [double]::NaN }
+    return ($v | Measure-Object -Maximum).Maximum
+}
+
+function Get-SumVal([double[]]$v) {
+    if (-not $v -or $v.Count -eq 0) { return 0.0 }
+    return ($v | Measure-Object -Sum).Sum
+}
+
 $bench = @($lines | Where-Object { $_ -match 'BENCH gscreen=' })
-$fields = 'gscreen', 'tactical', 'objects', 'blit', 'shroud'
+$intFields = 'gscreen', 'tactical', 'objects', 'blit', 'shroud', 'findpath', 'ai', 'upload', 'submit', 'cupload_kb'
+$floatFields = 'framems', 'p99ms', 'gpu', 'relightms'
 $summary = [ordered]@{ label = $Label; bench_lines = $bench.Count }
-foreach ($k in $fields) {
+foreach ($k in $intFields) {
     $vals = @(foreach ($b in $bench) { if ($b -match "\b$k=(\d+)") { [double]$Matches[1] } })
     $summary["median_$k"] = Get-Median $vals
 }
+foreach ($k in $floatFields) {
+    $vals = @(foreach ($b in $bench) { if ($b -match "\b$k=([\d.]+)") { [double]$Matches[1] } })
+    $summary["median_$k"] = Get-Median $vals
+    if ($k -eq 'p99ms' -or $k -eq 'relightms') {
+        $summary["max_$k"] = Get-MaxVal $vals
+    }
+}
+$vmemVals = @(foreach ($b in $bench) { if ($b -match '\bvmem=(\d+)MB') { [double]$Matches[1] } })
+$summary['max_vmem_mb'] = Get-MaxVal $vmemVals
+$cfullVals = @(foreach ($b in $bench) { if ($b -match '\bcfull=(\d+)') { [double]$Matches[1] } })
+$summary['total_cfull'] = [int](Get-SumVal $cfullVals)
+
 $done = $lines | Where-Object { $_ -match 'BENCH_DONE' } | Select-Object -Last 1
 $summary.avgfps = if ($done -match 'avgfps=([\d.]+)') { [double]$Matches[1] } else { [double]::NaN }
 $summary.simcrc_lines = @($lines | Where-Object { $_ -match 'SIMCRC ' }).Count
@@ -318,6 +346,15 @@ $summary.shot_images = if ($ShotDir) { @(Get-ChildItem $ShotDir -Filter 'VIEWDIA
 $summary.shot_dir = $ShotDir
 $summary.completed = [bool]$done
 $summary.result_file = $out
+
+$fmt = { param($x) if ([double]::IsNaN($x)) { 'n/a' } else { '{0:0.##}' -f $x } }
+$summaryLine = ("BENCH_SUMMARY avgfps={0} framems={1} p99ms={2} max_p99ms={3} gpu={4} vmem_mb={5} findpath={6} ai={7} relightms={8} cupload_kb={9} cfull={10}" -f
+    (& $fmt $summary.avgfps), (& $fmt $summary.median_framems), (& $fmt $summary.median_p99ms), (& $fmt $summary.max_p99ms),
+    (& $fmt $summary.median_gpu), (& $fmt $summary.max_vmem_mb), (& $fmt $summary.median_findpath), (& $fmt $summary.median_ai),
+    (& $fmt $summary.max_relightms), (& $fmt $summary.median_cupload_kb), $summary.total_cfull)
+
+@("# label=$Label exe=$Exe frames=$Frames map=$Map seed=$Seed checksum=$checksum log=$($log.Name)") + $lines + @($summaryLine) |
+    Set-Content -Path $out -Encoding ASCII
 
 [pscustomobject]$summary | Format-List
 if (-not $done) { Write-Warning "[$Label] BENCH_DONE not found: run did not complete cleanly." }

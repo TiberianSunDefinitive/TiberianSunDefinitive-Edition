@@ -475,6 +475,29 @@ int main(void)
 		Check(one.Session_Identity_CRC() != twelve.Session_Identity_CRC(),
 			"shroud setting moves the identity");
 
+		char const aimode_all[] =
+			"[Settings]\n"
+			"Scenario=spawnmap.ini\n"
+			"[Benchmark]\n"
+			"AIMode=classic\n";
+		char const aimode_one[] =
+			"[Settings]\n"
+			"Scenario=spawnmap.ini\n"
+			"[Benchmark]\n"
+			"AIMode2=new\n";
+		char const aimode_none[] =
+			"[Settings]\n"
+			"Scenario=spawnmap.ini\n";
+		SpawnerConfigClass ai_none = Read(aimode_none, sizeof(aimode_none) - 1);
+		SpawnerConfigClass ai_all = Read(aimode_all, sizeof(aimode_all) - 1);
+		SpawnerConfigClass ai_one = Read(aimode_one, sizeof(aimode_one) - 1);
+		Check(ai_all.SeatAIForce[0] == 0 && ai_all.SeatAIForce[15] == 0 &&
+			ai_none.Session_Identity_CRC() != ai_all.Session_Identity_CRC(),
+			"benchmark AIMode populates SeatAIForce and moves identity");
+		Check(ai_one.SeatAIForce[0] == -1 && ai_one.SeatAIForce[1] == 1 &&
+			ai_none.Session_Identity_CRC() != ai_one.Session_Identity_CRC(),
+			"benchmark AIMode2 populates seat 2 and moves identity");
+
 		/*
 		 * A resume is a match of its own: the saved game decides everything the fields above
 		 * would otherwise have decided, so which save is being resumed is part of the identity.
@@ -1067,6 +1090,22 @@ int main(void)
 
 		Check(!Judge(_Skirmish, sizeof(_Skirmish) - 1, 0, 8, fault),
 			"a match is refused rather than read against countries the rules never declared");
+	}
+
+	{
+		char const int_flags[] =
+			"[GlobalFlags]\n"
+			"GlobalFlag0=-12\n"
+			"GlobalFlag1=yes\n"
+			"GlobalFlag499=77\n";
+		SpawnerConfigClass cfg = Read(int_flags, sizeof(int_flags) - 1);
+		Check(cfg.GlobalFlagValues[0] == -12 && cfg.GlobalFlags[0], "signed negative flag stored and reflected in legacy bool");
+		Check(cfg.GlobalFlagValues[1] == 1 && cfg.GlobalFlags[1], "boolean yes flag stored as 1");
+		Check(cfg.GlobalFlagValues[499] == 77, "extended slot 499 integer value read");
+
+		SpawnerConfigClass diff_cfg = Read(int_flags, sizeof(int_flags) - 1);
+		diff_cfg.GlobalFlagValues[499] = 78;
+		Check(cfg.Session_Identity_CRC() != diff_cfg.Session_Identity_CRC(), "extended integer flag moves session identity");
 	}
 
 	std::printf("\n%s\n", Failures == 0 ? "PASSED" : "FAILED");

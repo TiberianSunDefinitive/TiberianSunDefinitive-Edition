@@ -33,7 +33,7 @@ void Test_Target(void)
 	Check(Target(calm) == 0.0f, "no weather gives exactly 0");
 	Inputs wind;
 	wind.Wind = 1.0f;
-	Check(Target(wind) == 1.0f, "a full wind storm gives 1");
+	Check(std::fabs(Target(wind) - WIND_WEIGHT) < 1.0e-6f, "full wind alone gives its weight");
 	Inputs rain;
 	rain.Rain = 1.0f;
 	Check(std::fabs(Target(rain) - RAIN_WEIGHT) < 1.0e-6f, "full rain alone gives its weight");

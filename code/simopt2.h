@@ -406,6 +406,13 @@ namespace SimOpt2
 			}
 		}
 
+		void Append_Unique_If_Valid(T item)
+		{
+			if (Valid && std::find(Items.begin(), Items.end(), item) == Items.end()) {
+				Items.push_back(item);
+			}
+		}
+
 		// Removes the first matching occurrence while preserving exact relative order,
 		// matching DynamicVectorClass<T>::Delete semantics bit-for-bit.
 		void Remove_First_If_Valid(T item)

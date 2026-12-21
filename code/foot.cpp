@@ -82,6 +82,9 @@
 #include <climits>
 
 #include "foot.h"
+#include "harvrefinery.h"
+#include "unitidle.h"
+#include "walkrate.h"
 
 #include "_astar.h"
 #include "_bench.h"
@@ -98,11 +101,16 @@
 #include "actionline.h"
 #include "aiopportunity.h"
 #include "aircraft.h"
+#include "areaguardescort.h"
+#include "opportunityfire.h"
+#include "tiberium.h"
+#include "tiberiumheal.h"
 #include "anim.h"
 #include "astar.h"
 #include "bench.h"
 #include "building.h"
 #include "builtype.h"
+#include "bullettype.h"
 #include "ccrand.h"
 #include "cell.h"
 #include "chasemomentum.h"
@@ -115,6 +123,9 @@
 #include "gamemode.h"
 #include "harvkind.h"
 #include "harvwait.h"
+#include "healertriage.h"
+#include "healersupport.h"
+#include <vector>
 #include "goptions.h"
 #include "house.h"
 #include "hud.h"
@@ -123,6 +134,7 @@
 #include "infatype.h"
 #include "inline.h"
 #include "ion.h"
+#include "weathersurface.h"
 #include "ipiggy.h"
 #include "leap.h"
 #include "loco.h"
@@ -214,6 +226,7 @@ FootClass::FootClass(HouseClass * house) :
 	WaypointTargetCell(0,0),
 	ThreatAvoidanceCoefficient(0),
 	TotalFramesWalked(0),
+	IdleFrameCounter(0),
 	LastPathingCell(0,0),
 	LastAdjacencyCell(0,0),
 	LastTubeCoord(0,0,0),
@@ -789,7 +802,8 @@ int FootClass::Do_MISSION_MOVE(void)
 		return(1);
 	}
 
-	if (TarCom == NULL && !House->Is_Human_Player() && (Team == NULL || !Team->Class->IsSuicide)) {
+	bool const is_suicide = (Team != NULL && Team->Class->IsSuicide);
+	if (TarCom == NULL && ((!House->Is_Human_Player() && !is_suicide) || OpportunityFire::Allows_Scan(TClass->IsOpportunityFire, TarCom != NULL, TClass->IsCanPassiveAcquire, is_suicide))) {
 		Target_Something_Nearby(Get_Coord(), THREAT_RANGE);
 	}
 
@@ -832,7 +846,7 @@ int FootClass::Do_MISSION_PATROL(void)
 				return(ROUTE_FIRE_SCAN_DELAY);
 			}
 
-			AbstractClass * target = Greatest_Threat(THREAT_AREA, Get_Coord(), false);
+			AbstractClass * target = TClass->IsCanPassiveAcquire ? Greatest_Threat(THREAT_AREA, Get_Coord(), false) : NULL;
 			ObjectClass * optr = (target != NULL) ? target->As_ObjectClass() : NULL;
 			int primary = What_Weapon_Should_I_Use(optr);
 
@@ -919,7 +933,7 @@ int FootClass::Do_MISSION_PATROL(void)
 			 * The target is gone or out of reach. Scan for another threat from
 			 * the patrol cell before giving up the engagement.
 			 */
-			if (TarCom == NULL) {
+			if (TarCom == NULL && TClass->IsCanPassiveAcquire) {
 				AbstractClass * target = Greatest_Threat(THREAT_AREA, PatrolCell->Center_Coord(), false);
 				ObjectClass * scanptr = target->As_ObjectClass();
 				int scanweapon = What_Weapon_Should_I_Use(scanptr);
@@ -955,7 +969,7 @@ int FootClass::Do_MISSION_PATROL(void)
 		}
 
 		case PATROL_RETURN: {
-			AbstractClass * target = Greatest_Threat(THREAT_AREA, PatrolCell->Center_Coord(), false);
+			AbstractClass * target = TClass->IsCanPassiveAcquire ? Greatest_Threat(THREAT_AREA, PatrolCell->Center_Coord(), false) : NULL;
 			ObjectClass * optr = target->As_ObjectClass();
 			int primary = What_Weapon_Should_I_Use(optr);
 
@@ -1015,7 +1029,7 @@ int FootClass::Do_MISSION_CAPTURE(void)
 	/*
 	**	If there is a valid TarCom but the NavCom isn't set, then set the NavCom accordingly.
 	*/
-	if (Is_Target_Building(TarCom) && NavCom == NULL && inf != NULL && (inf->Class->IsBomber || inf->Has_Ability(ABILITY_C4) || inf->Class->IsEngineer)) {
+	if (Is_Target_Building(TarCom) && NavCom == NULL && (Is_Renovator() || (inf != NULL && (inf->Class->IsBomber || inf->Has_Ability(ABILITY_C4))))) {
 		Assign_Destination(TarCom);
 	}
 
@@ -1234,92 +1248,139 @@ bool FootClass::Is_Escort_Healer(void) const
 
 bool FootClass::Can_Treat(TechnoClass const * object) const
 {
-	if (object == NULL || object == this || !object->IsActive || object->IsInLimbo || object->Strength <= 0) {
+	if (!Can_Heal_Target(object)) {
 		return(false);
 	}
-	if (RTTI == RTTI_INFANTRY) {
-		return(object->RTTI == RTTI_INFANTRY);
+	if (object->In_Air()) {
+		WeaponTypeClass const * weapon = PrimaryWeapon;
+		if (weapon == NULL || weapon->Bullet == NULL || !weapon->Bullet->IsAntiAircraft) {
+			return(false);
+		}
 	}
-	return(object->RTTI == RTTI_UNIT && object->Considered_Vehicle() && object->Not_Underground());
+	return(true);
+}
+
+
+namespace
+{
+	HealerTriage::Patient Build_Escort_Patient(FootClass const * healer, FootClass const * candidate)
+	{
+		HealerTriage::Patient p;
+		p.Strength = candidate->Strength;
+		p.MaxStrength = std::max(1, (int)candidate->TClass->MaxStrength);
+		p.DistanceLeptons = healer->Distance(candidate);
+		p.WeaponRangeLeptons = std::max(healer->Weapon_Range(0), healer->Weapon_Range(1));
+		p.Cost = candidate->TClass->Raw_Cost();
+		p.VeteranRank = candidate->Veterancy.Is_Elite() ? 2 : (candidate->Veterancy.Is_Veteran() ? 1 : 0);
+		p.IsConditionRed = candidate->HealthRatio <= Rule->ConditionRed;
+		p.IsConditionYellow = candidate->HealthRatio <= Rule->ConditionYellow;
+		p.Engaged = candidate->TarCom != NULL;
+		if (!healer->Is_Tiberium_Friendly()) {
+			CellClass const & cell = Map[candidate->Center_Coord()];
+			p.OnDamagingHazard = cell.Tiberium_Type_Here() != TIBERIUM_NONE;
+		}
+		return(p);
+	}
 }
 
 
 /// <summary>
-/// One pass of a healer escorting the group it was ordered in with (EscortGroupFrame).
-/// Treats the group member it can help that is nearest and most hurt, otherwise holds a post
-/// ESCORT_BACK_CELLS behind the group's centre on the side away from what the group is
-/// fighting. Members are visited in Feet order and every value comes from synced state.
+/// One pass of a healer escorting the cohort it was ordered in with (EscortGroupFrame).
+/// Triages wounded cohort members and nearby allies with emergency ConditionRed preemption,
+/// otherwise holds a post ESCORT_BACK_CELLS behind the cohort opposite the threat centroid
+/// (or trailing behind the march destination while advancing).
 /// </summary>
-/// <returns>Delay to the next pass, or 0 once no member is left or the group is idle and whole.</returns>
+/// <returns>Delay to the next pass, or 0 once no member is left or the cohort is idle and whole.</returns>
 int FootClass::Escort_Group_AI(void)
 {
-	long long sum_x = 0;
-	long long sum_y = 0;
-	int count = 0;
+	std::vector<HealerTriage::MemberSample> samples;
 	bool engaged = false;
-	bool has_threat = false;
-	Coord threat;
-	FootClass * patient = NULL;
-	int best_cost = 0;
-	bool keep_patient = false;
+	FootClass * best_patient = NULL;
+	HealerTriage::Patient best_info;
+	int best_score = 0;
+	FootClass * current_patient = NULL;
+	HealerTriage::Patient current_info;
+	int current_score = 0;
 	int const reach = ESCORT_REACH_CELLS * CELL_LEPTON;
 
 	for (int index = 0; index < Feet.Count(); index++) {
 		FootClass * foot = Feet[index];
-		if (foot == this || foot->House != House || foot->AttackOrderFrame != EscortGroupFrame || foot->RTTI == RTTI_AIRCRAFT) {
+		if (foot == this || foot->House != House || foot->RTTI == RTTI_AIRCRAFT) {
 			continue;
 		}
 		if (!foot->IsActive || foot->IsInLimbo || foot->Strength <= 0) {
 			continue;
 		}
 
-		Coord const center = foot->Center_Coord();
-		sum_x += center.X;
-		sum_y += center.Y;
-		count++;
-
-		if (foot->TarCom != NULL || foot->NavCom != NULL) {
-			engaged = true;
-		}
-		if (!has_threat && foot->TarCom != NULL) {
-			threat = foot->TarCom->Center_Coord();
-			has_threat = true;
-		}
-
-		// A patient given up as out of reach is left alone, or the healer would walk back to the same cliff edge every pass.
-		if (Can_Treat(foot) && foot->HealthRatio < Rule->ConditionGreen && !Recently_Unreachable(foot)) {
-			if (foot == TarCom) {
-				keep_patient = true;
+		bool const in_cohort = (foot->EscortCohort == EscortGroupFrame || foot->AttackOrderFrame == EscortGroupFrame);
+		if (in_cohort) {
+			Coord const center = foot->Center_Coord();
+			HealerTriage::MemberSample sample;
+			sample.Position = {center.X, center.Y};
+			if (foot->TarCom != NULL) {
+				Coord const tcoord = foot->TarCom->Center_Coord();
+				sample.HasThreat = true;
+				sample.Threat = {tcoord.X, tcoord.Y};
+				engaged = true;
 			}
-			int const distance = Distance(foot);
-			if (distance <= reach) {
-				int const cost = distance + (foot->Strength * 4 * CELL_LEPTON) / std::max(1, (int)foot->TClass->MaxStrength);
-				if (patient == NULL || cost < best_cost) {
-					patient = foot;
-					best_cost = cost;
+			if (foot->NavCom != NULL) {
+				Coord const ncoord = foot->NavCom->Center_Coord();
+				sample.HasHeading = true;
+				sample.Heading = {ncoord.X, ncoord.Y};
+				engaged = true;
+			}
+			samples.push_back(sample);
+		}
+
+		if ((in_cohort || Distance(foot) <= reach) && Can_Treat(foot) && foot->HealthRatio < Rule->ConditionGreen && !Recently_Unreachable(foot)) {
+			HealerTriage::Patient const info = Build_Escort_Patient(this, foot);
+			if (info.DistanceLeptons <= reach || foot == TarCom) {
+				int const score = HealerTriage::Patient_Score(info);
+				if (foot == TarCom) {
+					current_patient = foot;
+					current_info = info;
+					current_score = score;
+				}
+				if (best_patient == NULL || score > best_score) {
+					best_patient = foot;
+					best_info = info;
+					best_score = score;
 				}
 			}
 		}
 	}
 
-	if (count == 0) {
+	if (samples.empty()) {
 		return(0);
 	}
 
 	int const delay = std::max(1, Current_Mission_Control().Normal_Delay());
-
-	if (keep_patient) {
-		Approach_Target();
-		return(delay);
+	FootClass * chosen = best_patient;
+	if (current_patient != NULL) {
+		bool const preempt = (best_patient != NULL && best_patient != current_patient
+			&& HealerTriage::Should_Preempt(current_info, current_score, best_info, best_score));
+		if (!preempt) {
+			chosen = current_patient;
+		}
 	}
-	if (patient != NULL) {
+
+	if (chosen != NULL) {
 		if (EscortPost != Cell(0, 0) && NavCom == &Map[EscortPost]) {
 			Assign_Destination(NULL);
 		}
-		Assign_Target(patient);
-		Approach_Target();
+		if (TarCom != chosen) {
+			Assign_Target(chosen);
+		}
+		if (In_Range(chosen, What_Weapon_Should_I_Use(chosen)) && HeightAGL >= 0 && !TClass->IsSubterranean) {
+			if (NavCom != NULL) {
+				Assign_Destination(NULL);
+			}
+		} else {
+			Approach_Target();
+		}
 		return(delay);
 	}
+
 	if (TarCom != NULL) {
 		Assign_Target(NULL);
 	}
@@ -1327,22 +1388,17 @@ int FootClass::Escort_Group_AI(void)
 		return(0);
 	}
 
-	Coord center((int)(sum_x / count), (int)(sum_y / count), 0);
-	Coord post = center;
-	if (has_threat) {
-		long long const dx = threat.X - center.X;
-		long long const dy = threat.Y - center.Y;
-		int const length = ::Distance(center, Coord(threat.X, threat.Y, 0));
-		if (length > 0) {
-			long long const back = ESCORT_BACK_CELLS * CELL_LEPTON;
-			post.X = (int)(center.X - dx * back / length);
-			post.Y = (int)(center.Y - dy * back / length);
-		}
-	}
+	Coord const my_coord = Center_Coord();
+	HealerTriage::Point const post_pt = HealerTriage::Compute_Escort_Post(
+		{my_coord.X, my_coord.Y},
+		samples.data(),
+		(int)samples.size(),
+		ESCORT_BACK_CELLS * CELL_LEPTON);
+	Coord post(post_pt.X, post_pt.Y, 0);
 
 	Cell want = post.As_Cell();
 	if (!Map.In_Radar(want)) {
-		want = center.As_Cell();
+		want = Coord(samples[0].Position.X, samples[0].Position.Y, 0).As_Cell();
 	}
 	Cell const here = PositionCoord.As_Cell();
 	if (EscortPost == Cell(0, 0) || ::Distance(EscortPost, want) > ESCORT_REPOST_CELLS) {
@@ -1353,6 +1409,126 @@ int FootClass::Escort_Group_AI(void)
 
 	CellClass * postcell = &Map[EscortPost];
 	ArchiveTarget = postcell;
+	if (NavCom != postcell) {
+		Assign_Destination(::Distance(here, EscortPost) > 1 ? postcell : NULL);
+	}
+	return(delay);
+}
+
+
+int FootClass::Escort_Leader_AI(FootClass * leader)
+{
+	if (leader == NULL || leader == this || !leader->IsActive || leader->IsInLimbo || leader->Strength <= 0
+		|| !House->Is_Ally(leader->House) || leader->RTTI == RTTI_AIRCRAFT) {
+		return(0);
+	}
+
+	int const reach = ESCORT_REACH_CELLS * CELL_LEPTON;
+	std::vector<HealerTriage::MemberSample> samples;
+	Coord const lcoord = leader->Center_Coord();
+	HealerTriage::MemberSample lead_sample;
+	lead_sample.Position = {lcoord.X, lcoord.Y};
+	if (leader->TarCom != NULL) {
+		Coord const tcoord = leader->TarCom->Center_Coord();
+		lead_sample.HasThreat = true;
+		lead_sample.Threat = {tcoord.X, tcoord.Y};
+	}
+	if (leader->NavCom != NULL) {
+		Coord const ncoord = leader->NavCom->Center_Coord();
+		lead_sample.HasHeading = true;
+		lead_sample.Heading = {ncoord.X, ncoord.Y};
+	}
+	samples.push_back(lead_sample);
+
+	FootClass * best_patient = NULL;
+	HealerTriage::Patient best_info;
+	int best_score = 0;
+	FootClass * current_patient = NULL;
+	HealerTriage::Patient current_info;
+	int current_score = 0;
+
+	for (int index = 0; index < Feet.Count(); index++) {
+		FootClass * foot = Feet[index];
+		if (foot == this || !foot->IsActive || foot->IsInLimbo || foot->Strength <= 0 || !House->Is_Ally(foot->House)) {
+			continue;
+		}
+		if (foot != leader && leader->Distance(foot) > reach && Distance(foot) > reach) {
+			continue;
+		}
+		if (foot != leader && foot->TarCom != NULL && foot->RTTI != RTTI_AIRCRAFT) {
+			Coord const fcoord = foot->Center_Coord();
+			Coord const tcoord = foot->TarCom->Center_Coord();
+			HealerTriage::MemberSample ally_sample;
+			ally_sample.Position = {fcoord.X, fcoord.Y};
+			ally_sample.HasThreat = true;
+			ally_sample.Threat = {tcoord.X, tcoord.Y};
+			samples.push_back(ally_sample);
+		}
+		if (Can_Treat(foot) && foot->HealthRatio < Rule->ConditionGreen && !Recently_Unreachable(foot)) {
+			HealerTriage::Patient const info = Build_Escort_Patient(this, foot);
+			int const score = HealerTriage::Patient_Score(info);
+			if (foot == TarCom) {
+				current_patient = foot;
+				current_info = info;
+				current_score = score;
+			}
+			if (best_patient == NULL || score > best_score) {
+				best_patient = foot;
+				best_info = info;
+				best_score = score;
+			}
+		}
+	}
+
+	int const delay = std::max(1, Current_Mission_Control().Normal_Delay());
+	FootClass * chosen = best_patient;
+	if (current_patient != NULL) {
+		bool const preempt = (best_patient != NULL && best_patient != current_patient
+			&& HealerTriage::Should_Preempt(current_info, current_score, best_info, best_score));
+		if (!preempt) {
+			chosen = current_patient;
+		}
+	}
+
+	if (chosen != NULL) {
+		if (EscortPost != Cell(0, 0) && NavCom == &Map[EscortPost]) {
+			Assign_Destination(NULL);
+		}
+		if (TarCom != chosen) {
+			Assign_Target(chosen);
+		}
+		if (In_Range(chosen, What_Weapon_Should_I_Use(chosen)) && HeightAGL >= 0 && !TClass->IsSubterranean) {
+			if (NavCom != NULL) {
+				Assign_Destination(NULL);
+			}
+		} else {
+			Approach_Target();
+		}
+		return(delay);
+	}
+
+	if (TarCom != NULL) {
+		Assign_Target(NULL);
+	}
+
+	Coord const my_coord = Center_Coord();
+	HealerTriage::Point const post_pt = HealerTriage::Compute_Escort_Post(
+		{my_coord.X, my_coord.Y},
+		samples.data(),
+		(int)samples.size(),
+		ESCORT_BACK_CELLS * CELL_LEPTON);
+	Cell want = Coord(post_pt.X, post_pt.Y, 0).As_Cell();
+	if (!Map.In_Radar(want)) {
+		want = lcoord.As_Cell();
+	}
+	Cell const here = PositionCoord.As_Cell();
+	if (EscortPost == Cell(0, 0) || ::Distance(EscortPost, want) > ESCORT_REPOST_CELLS) {
+		int const zone = Map.Get_Cell_Zone(here, TClass->MZone, IsOnBridge);
+		Cell const nearby = Map.Nearby_Location(want, TClass->Speed, zone, TClass->MZone);
+		EscortPost = (nearby != CELL_NONE) ? nearby : here;
+	}
+
+	CellClass * postcell = &Map[EscortPost];
 	if (NavCom != postcell) {
 		Assign_Destination(::Distance(here, EscortPost) > 1 ? postcell : NULL);
 	}
@@ -1429,7 +1605,8 @@ int FootClass::Do_MISSION_GUARD(void)
 	// GuardLeash (rules.h); King of the Hill needs the post for its hill holders in every ruleset.
 	// An aggressive unit always keeps a post: it hunts what it sees and walks back to it afterwards.
 	bool const aggressive = RTTI != RTTI_AIRCRAFT && !In_Air() && Stance::Hunts_In_Sight(Stance);
-	if (RTTI != RTTI_AIRCRAFT && !In_Air() && (Rule->GuardLeash || GameModes::Is_Hill_Active() || aggressive)) {
+	bool const healer_guard = RTTI != RTTI_AIRCRAFT && !In_Air() && !Stance::Stays_Put(Stance) && Heal_Kind() != HealerTriage::KIND_NONE;
+	if (RTTI != RTTI_AIRCRAFT && !In_Air() && (Rule->GuardLeash || GameModes::Is_Hill_Active() || aggressive || healer_guard)) {
 		Cell here = PositionCoord.As_Cell();
 		if (Status == 0 || GuardOrigin == Cell(0, 0)) {
 			GuardOrigin = here;
@@ -1458,6 +1635,8 @@ int FootClass::Do_MISSION_GUARD(void)
 		int reach = std::max(Weapon_Range(0), Weapon_Range(1)) / CELL_LEPTON;
 		if (aggressive) {
 			reach = std::max(reach, (int)TClass->SightRange);
+		} else if (healer_guard) {
+			reach = std::max(reach, Rule->HealerGuardRange);
 		}
 		int leash = std::max((int)GUARD_LEASH_CELLS, reach + 4);
 
@@ -1495,12 +1674,17 @@ int FootClass::Do_MISSION_GUARD(void)
 		}
 	} else if (TarCom == NULL || RTTI != RTTI_AIRCRAFT || House->Is_Human_Player()) {
 		// Walking back to the post, it only fires at what is in range, so it is not turned round at the leash.
-		bool const returning = aggressive && GuardOrigin != Cell(0, 0) && NavCom != NULL && NavCom == &Map[GuardOrigin];
+		bool const returning = (aggressive || healer_guard) && GuardOrigin != Cell(0, 0) && NavCom != NULL && NavCom == &Map[GuardOrigin];
 		if (!Target_Something_Nearby(PositionCoord, (aggressive && !returning) ? THREAT_AREA : THREAT_RANGE)) {
 			Random_Animate();
-		} else if (aggressive && !returning && TarCom != NULL && !In_Range(TarCom, What_Weapon_Should_I_Use(TarCom))) {
-			Approach_Target();
-			return(Current_Mission_Control().Normal_Delay());
+		} else if ((aggressive || healer_guard) && !returning && TarCom != NULL) {
+			if (!In_Range(TarCom, What_Weapon_Should_I_Use(TarCom))) {
+				Approach_Target();
+				return(Current_Mission_Control().Normal_Delay());
+			}
+			if (healer_guard && NavCom != NULL && NavCom != &Map[GuardOrigin] && HeightAGL >= 0 && !TClass->IsSubterranean) {
+				Assign_Destination(NULL);
+			}
 		}
 	}
 
@@ -1565,7 +1749,7 @@ int FootClass::Do_MISSION_HUNT(void)
 		}
 	} else {
 		InfantryClass * infantry = RTTI == RTTI_INFANTRY ? (InfantryClass *)this : NULL;
-		if (infantry != NULL && infantry->Class->IsEngineer && !infantry->Class->IsBomber && !infantry->Has_Ability(ABILITY_C4)) {
+		if (Is_Renovator() && (infantry == NULL || (!infantry->Class->IsBomber && !infantry->Has_Ability(ABILITY_C4)))) {
 			Assign_Destination(TarCom);
 			Assign_Mission(MISSION_CAPTURE);
 			if (Ready_To_Commence()) {
@@ -2083,6 +2267,20 @@ int FootClass::Do_MISSION_GUARD_AREA(void)
 		ArchiveTarget = &Map[PositionCoord.As_Cell()];
 	}
 
+	if (Rule->HealerEscort && Is_Escort_Healer() && ArchiveTarget != NULL && ArchiveTarget != this) {
+		FootClass * escort_leader = dynamic_cast<FootClass *>(ArchiveTarget);
+		if (escort_leader != NULL && escort_leader->RTTI != RTTI_AIRCRAFT) {
+			int const delay = Escort_Leader_AI(escort_leader);
+			if (delay > 0) {
+				return(delay);
+			}
+			EscortPost = Cell(0, 0);
+			Assign_Target(NULL);
+			Assign_Destination(NULL);
+			ArchiveTarget = &Map[PositionCoord.As_Cell()];
+		}
+	}
+
 	if (!House->Is_Human_Player()) {
 		/*
 		**	The navigation queue only needs to be processed if there is
@@ -2174,8 +2372,22 @@ int FootClass::Do_MISSION_GUARD_AREA(void)
 	}
 
 	if (ArchiveTarget != NULL) {
-		if (!holding && !IsFiring && NavCom == NULL && Distance(ArchiveTarget) > maxrange) {
+		AreaGuardEscort::Decision const escort = AreaGuardEscort::Evaluate(
+			Is_Target_Cell(ArchiveTarget),
+			holding,
+			IsFiring,
+			NavCom != NULL,
+			TarCom != NULL,
+			Distance(ArchiveTarget),
+			maxrange,
+			TClass->EscortRange,
+			Rule->EscortRange,
+			TClass->AbandonTargetEscortRange,
+			Rule->AbandonTargetEscortRange);
+		if (escort.ClearTarget) {
 			Assign_Target(NULL);
+		}
+		if (escort.ReturnToArchive) {
 			Assign_Destination(ArchiveTarget);
 		}
 
@@ -2519,7 +2731,36 @@ bool FootClass::Active_Click_With(ActionType action, ObjectClass * object, bool 
 		case ACTION_ATTACK_SUPPORT: {
 				WeaponDataStruct const * wdata = Get_Class_Weapon_Data(0);
 				bool heals = (wdata != 0 && wdata->Weapon != 0 && wdata->Weapon->Attack < 0);
-				Player_Assign_Mission(heals ? MISSION_GUARD_AREA : MISSION_GUARD, this, NULL);
+				if (heals) {
+					std::vector<HealerSupport::Candidate> candidates;
+					candidates.reserve(static_cast<std::size_t>(CurrentObject.Count()));
+					for (int i = 0; i < CurrentObject.Count(); ++i) {
+						ObjectClass * obj = CurrentObject[i];
+						HealerSupport::Candidate cand;
+						if (obj != NULL) {
+							TechnoClass const * tech = obj->Is_Techno() ? static_cast<TechnoClass const *>(obj) : NULL;
+							Coord const c = obj->Center_Coord();
+							cand.ObjectId = obj->Fetch_ID();
+							cand.X = c.X;
+							cand.Y = c.Y;
+							cand.IsSelf = (obj == this);
+							cand.IsActive = obj->IsActive;
+							cand.IsDown = obj->IsDown;
+							cand.InLimbo = obj->IsInLimbo;
+							cand.SameHouse = (tech != NULL && tech->House == House);
+							cand.IsBuilding = (obj->RTTI == RTTI_BUILDING);
+							cand.IsWeaponEquipped = (tech != NULL && tech->Is_Weapon_Equipped());
+							cand.CombatDamage = (tech != NULL) ? tech->Combat_Damage() : 0;
+						}
+						candidates.push_back(cand);
+					}
+					Coord const self_coord = Center_Coord();
+					int const chosen = HealerSupport::Select_Guard_Target_Index(self_coord.X, self_coord.Y, candidates);
+					AbstractClass * guard_target = (chosen >= 0) ? static_cast<AbstractClass *>(CurrentObject[chosen]) : static_cast<AbstractClass *>(this);
+					Player_Assign_Mission(MISSION_GUARD_AREA, guard_target, NULL);
+				} else {
+					Player_Assign_Mission(MISSION_GUARD, this, NULL);
+				}
 			}
 			return(true);
 
@@ -3447,6 +3688,8 @@ void FootClass::Death_Announcement(TechnoClass const * ) const
 				line = VOX_HARVESTER_LOST;
 			} else if (Rule->Is_Base_Unit(type)) {
 				line = VOX_MCV_LOST;
+			} else if (type->IsEngineer) {
+				line = VOX_ENGINEER_LOST;
 			}
 		} else if (RTTI == RTTI_INFANTRY && static_cast<InfantryClass const *>(this)->Class->IsEngineer) {
 			line = VOX_ENGINEER_LOST;
@@ -4267,14 +4510,19 @@ void FootClass::AI(void)
 
 		if (TClass->IsTiberiumHeal || Has_Ability(ABILITY_TIBERIUM_HEAL)) {
 			if (Strength > 0 && HealthRatio < Rule->ConditionGreen) {
-				if (Map[Center_Coord()].Land_Type() == LAND_TIBERIUM) {
-					if ((Frame % int(Rule->TiberiumHeal * TICKS_PER_MINUTE)) == 0) {
-						int step = TClass->Repair_Step();
-						step = std::max(step, 1);
-						Strength += step;
-						if (HealthRatio > Rule->ConditionGreen) {
-							Strength = Techno_Type_Class()->MaxStrength;
-						}
+				CellClass const & cell = Map[Center_Coord()];
+				if (cell.Land_Type() == LAND_TIBERIUM) {
+					TiberiumType const tib_type = cell.Tiberium_Type_Here();
+					bool tib_allows = true;
+					int tib_amount = TiberiumHeal::USE_DEFAULT_STEP;
+					if (tib_type != TIBERIUM_NONE && tib_type < Tiberiums.Count() && Tiberiums[tib_type] != NULL) {
+						tib_allows = Tiberiums[tib_type]->IsTiberiumHeal;
+						tib_amount = Tiberiums[tib_type]->HealAmount;
+					}
+					int const step = TiberiumHeal::Effective_Heal_Step(tib_allows, tib_amount, TClass->Repair_Step());
+					int const interval = int(Rule->TiberiumHeal * TICKS_PER_MINUTE);
+					if (step > 0 && TiberiumHeal::Is_Heal_Tick((int)Frame, interval)) {
+						Strength = TiberiumHeal::Apply_Heal_Step(Strength, Techno_Type_Class()->MaxStrength, step);
 					}
 				}
 			}
@@ -4285,7 +4533,8 @@ void FootClass::AI(void)
 			if (!IsActive) {
 				return;
 			}
-			if (Locomotion->Is_Moving_Now() && (Frame % TClass->WalkRate) == 0) {
+			int const walk_rate = WalkRateLogic::Sanitize_Walk_Rate(TClass->WalkRate, 1);
+			if (Locomotion->Is_Moving_Now() && (Frame % walk_rate) == 0) {
 				/*
 				**	A reversing walker runs its cycle backwards from the frame it shows, so the legs never jump
 				**	when reversing starts or ends, and at ReverseSpeed of the beats, so the feet keep pace with
@@ -4293,9 +4542,11 @@ void FootClass::AI(void)
 				*/
 				if (!IsReverseDriving) {
 					TotalFramesWalked++;
-				} else if (ReverseMove::Walk_Beat_Steps(Frame / TClass->WalkRate, Rule->ReverseSpeed)) {
+				} else if (ReverseMove::Walk_Beat_Steps(Frame / walk_rate, Rule->ReverseSpeed)) {
 					TotalFramesWalked--;
 				}
+			} else if (UnitIdle::Should_Advance(TClass->IdleRate, Locomotion->Is_Moving_Now(), static_cast<unsigned int>(Frame))) {
+				IdleFrameCounter++;
 			}
 		}
 
@@ -4431,6 +4682,21 @@ int FootClass::Current_Speed(void)
 	}
 	if (Tacitus::Is_Carrier(this)) {
 		speed = Tacitus::Carrier_Speed(speed);
+	}
+	if (speed > 0 && RTTI == RTTI_INFANTRY && HeightAGL == 0 && !IsOnBridge && Rule != NULL
+		&& Rulesets::Is_Definitive() && IonStormClass::Weather_Is_Active()) {
+		Cell const cur_cell = PositionCoord.As_Cell();
+		if (Map.Is_Valid(cur_cell)) {
+			LandType const land = Map[cur_cell].Land_Type();
+			if (land != LAND_ROAD && land != LAND_WATER) {
+				int const mud_pm = WeatherSurface::Mud_Speed_Permille(IonStormClass::Sim_Wetness(), Rule->MudWheelSpeedPercent);
+				int const snow_pm = WeatherSurface::Snow_Speed_Permille(IonStormClass::Sim_Snow_Cover(), Rule->BlizzardOffroadSpeedPercent);
+				int const traction_pm = std::min(mud_pm, snow_pm);
+				if (traction_pm < 1000) {
+					speed = std::max(1, (speed * traction_pm) / 1000);
+				}
+			}
+		}
 	}
 	return(speed);
 }
@@ -4611,6 +4877,14 @@ void FootClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		Stance = STANCE_GUARD;
 	}
+	if (stream.Version() >= SaveStamps::Healer_Escort_Cohort) {
+		stream.Serialize(EscortCohort);
+	} else if (stream.Is_Loading()) {
+		EscortCohort = -1;
+	}
+	if (stream.Is_Loading()) {
+		OrderGroupFrame = -1;
+	}
 }
 
 
@@ -4688,7 +4962,7 @@ bool FootClass::Can_Cliff_Leap(void) const
 	}
 	UnitTypeClass const * type = static_cast<UnitTypeClass const *>(TClass);
 	return(type->IsCliffLeap && type->CliffLeapLevels > 0 && !type->IsTrain
-		&& (type->Locomotor == CLSID_DriveLocomotion || type->Locomotor == CLSID_HoverLocomotion || type->Locomotor == CLSID_WheeledLocomotion));
+		&& (type->Locomotor == CLSID_DriveLocomotion || type->Locomotor == CLSID_HoverLocomotion || Is_Wheeled_Locomotion(type->Locomotor)));
 }
 
 
@@ -4930,6 +5204,7 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 	crc(ApproachUnreachableFrame);
 	crc(AttackOrderFrame);
 	crc(EscortGroupFrame);
+	if (EscortCohort >= 0) crc(EscortCohort);
 
 	// Added only while set, so a unit that never reverses leaves the check as it was.
 	if (ReverseCell != NULL) crc(ReverseCell->Fetch_ID());
@@ -4939,6 +5214,13 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 		crc(DefencePost.Y);
 	}
 	if (Stance != STANCE_GUARD) crc((int)Stance);
+	if (Locomotion != NULL) {
+		IPersistPtr loco(Locomotion);
+		CLSID loco_id{};
+		if (loco != NULL && SUCCEEDED(loco->GetClassID(&loco_id)) && loco_id == CLSID_LeapLocomotion) {
+			static_cast<LeapLocomotionClass const *>(static_cast<ILocomotion *>(Locomotion))->Compute_CRC(crc);
+		}
+	}
 }
 
 
@@ -5567,13 +5849,28 @@ Cell FootClass::Search_For_Tiberium(int rad, bool allow_weighted)
 			**	Perform a ring search outward from the center.
 			*/
 			Cell cell(0,0);
-			int bestvalue = -1;
+			bool has_refinery = false;
+			Cell ref_cell = CELL_NONE;
+			if (Rule->IsHarvesterPreferLastRefinery && RTTI == RTTI_UNIT) {
+				BuildingClass const * last_ref = ((UnitClass const *)this)->LastRefinery;
+				if (HarvRefinery::Can_Use_Refinery(
+					Rule->IsHarvesterPreferLastRefinery,
+					last_ref != NULL,
+					last_ref != NULL && last_ref->IsActive,
+					last_ref != NULL && last_ref->IsInLimbo)) {
+					has_refinery = true;
+					ref_cell = last_ref->Center_Coord().As_Cell();
+				}
+			}
+			bool has_best = false;
+			int bestvalue = 0;
 			for (int radius = 1; radius < rad; radius++) {
 				for (int x = -radius; x <= radius; x++) {
 					cell = center + Cell(x, -radius);
 					if (Tiberium_Check(cell)) {
-						int value = Map[cell].Tiberium_Value();
-						if (value > bestvalue) {
+						int value = HarvRefinery::Score_Candidate(Map[cell].Tiberium_Value(), has_refinery, has_refinery ? ::Distance(cell, ref_cell) : 0);
+						if (HarvRefinery::Is_Better_Candidate(value, bestvalue, has_best)) {
+							has_best = true;
 							bestvalue = value;
 							bestcell = cell;
 						}
@@ -5581,8 +5878,9 @@ Cell FootClass::Search_For_Tiberium(int rad, bool allow_weighted)
 
 					cell = center + Cell(x, +radius);
 					if (Tiberium_Check(cell)) {
-						int value = Map[cell].Tiberium_Value();
-						if (value > bestvalue) {
+						int value = HarvRefinery::Score_Candidate(Map[cell].Tiberium_Value(), has_refinery, has_refinery ? ::Distance(cell, ref_cell) : 0);
+						if (HarvRefinery::Is_Better_Candidate(value, bestvalue, has_best)) {
+							has_best = true;
 							bestvalue = value;
 							bestcell = cell;
 						}
@@ -5590,8 +5888,9 @@ Cell FootClass::Search_For_Tiberium(int rad, bool allow_weighted)
 
 					cell = center + Cell(-radius, x);
 					if (Tiberium_Check(cell)) {
-						int value = Map[cell].Tiberium_Value();
-						if (value > bestvalue) {
+						int value = HarvRefinery::Score_Candidate(Map[cell].Tiberium_Value(), has_refinery, has_refinery ? ::Distance(cell, ref_cell) : 0);
+						if (HarvRefinery::Is_Better_Candidate(value, bestvalue, has_best)) {
+							has_best = true;
 							bestvalue = value;
 							bestcell = cell;
 						}
@@ -5599,14 +5898,15 @@ Cell FootClass::Search_For_Tiberium(int rad, bool allow_weighted)
 
 					cell = center + Cell(+radius, x);
 					if (Tiberium_Check(cell)) {
-						int value = Map[cell].Tiberium_Value();
-						if (value > bestvalue) {
+						int value = HarvRefinery::Score_Candidate(Map[cell].Tiberium_Value(), has_refinery, has_refinery ? ::Distance(cell, ref_cell) : 0);
+						if (HarvRefinery::Is_Better_Candidate(value, bestvalue, has_best)) {
+							has_best = true;
 							bestvalue = value;
 							bestcell = cell;
 						}
 					}
 				}
-				if (bestvalue != -1) break;
+				if (has_best) break;
 			}
 		}
 		return(bestcell);

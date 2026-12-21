@@ -44,6 +44,7 @@
 
 #include "winstub.h"
 #include "buildid.h"
+#include "gamedirs.h"
 #include "savestamps.h"
 
 #include "_keyboar.h"
@@ -59,16 +60,19 @@
 #include "dsaudio.h"
 #include "dsurface.h"
 #include "except.h"
+#include "gadget.h"
 #include "gamewindow.h"
 #include "globals.h"
 #include "goptions.h"
 #include "hud.h"
+#include "imagefallback.h"
 #include "misc.h"
 #include "movie.h"
 #include "msgroute.h"
 #include "overlayhost.h"
 #include "nativewindow.hh"
 #include "pcx.h"
+#include "pngsurface.h"
 #include "queue.h"
 #include "resource.h"
 #include "session.h"
@@ -166,7 +170,14 @@ void Focus_Overlay_Left(void)
 void Focus_Loss(void)
 {
 	DebugString("Focus_Loss()\n");
+	if (GameActive && MouseCursor != NULL) {
+		Map.Abort_Drag_Select();
+	}
+	GadgetClass::Clear_Stuck();
 	Hud_Wheel_Focus_Lost();
+	if (Keyboard != NULL) {
+		Keyboard->Clear_Buffer();
+	}
 	if (!Overlay_Foreground_Is_Discord()) {
 		Suspend_Focus_Audio();
 	} else {
@@ -178,6 +189,12 @@ void Focus_Loss(void)
 		_MouseCaptured = MouseCursor->Is_Captured() || held_for_overlay;
 		DebugString("Focus_Loss(): _MouseCaptured = %s\n", _MouseCaptured ? "true" : "false");
 		MouseCursor->Release_Mouse();
+	}
+	if (!Spawner_Background()) {
+		ClipCursor(NULL);
+		if (GetCapture() == MainWindow) {
+			ReleaseCapture();
+		}
 	}
 }
 
@@ -432,6 +449,19 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			}
 			return(0);
 
+		case WM_CANCELMODE:
+			if (hwnd == MainWindow && !Spawner_Background()) {
+				if (GameActive && MouseCursor != NULL) {
+					Map.Abort_Drag_Select();
+				}
+				GadgetClass::Clear_Stuck();
+				Hud_Wheel_Focus_Lost();
+				if (GetCapture() == MainWindow) {
+					ReleaseCapture();
+				}
+			}
+			break;
+
 		case WM_RBUTTONUP:
 			if (!Spawner_Frame_Checksum() && !Overlay_Is_Active()) {
 				Game_Window_On_Right_Mouse_Up();
@@ -587,7 +617,7 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 	wndclass.hInstance     = instance ;
 	wndclass.hIcon         = LoadIcon (instance, MAKEINTRESOURCE(CC_ICON)) ;
 	wndclass.hCursor       = LoadCursor(ProgramInstance, MAKEINTRESOURCE(CC_CURSOR));
-	wndclass.hbrBackground = NULL;
+	wndclass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
 	wndclass.lpszMenuName  = NULL;	///WINDOW_NAME
 	wndclass.lpszClassName = WINDOW_NAME;
 
@@ -602,6 +632,8 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 	 * windows, so clipping their regions out of the main window would leave holes where
 	 * they sit.
 	 */
+	std::string const window_title = Deployment_Window_Title();
+
 	if (WindowedMode || Spawner_Background()) {
 		int clientwidth = (Options.WindowWidth > 0) ? Options.WindowWidth : width;
 		int clientheight = (Options.WindowHeight > 0) ? Options.WindowHeight : height;
@@ -610,7 +642,7 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 		MainWindow = CreateWindowEx (
 								Spawner_Background() ? (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) : 0,
 								WINDOW_NAME,
-								WINDOW_NAME,
+								window_title.c_str(),
 								WS_OVERLAPPEDWINDOW,
 								0,
 								0,
@@ -647,7 +679,7 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 		MainWindow = CreateWindowEx (
 								0,
 								WINDOW_NAME,
-								WINDOW_NAME,
+								window_title.c_str(),
 								WS_POPUP,
 								0,
 								0,
@@ -694,9 +726,20 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 /// <param name="palette">The palette to load the picture's colors into.</param>
 void Load_Title_Screen(char const * name, Surface * surface, PaletteClass * palette)
 {
-	Surface *load_buffer;
-	CCFileClass file(name);
-	load_buffer = Read_PCX_File (file, palette);
+	if (name == NULL || surface == NULL) {
+		return;
+	}
+	auto load_png = [](std::string_view png_name) -> Surface * {
+		std::string const path(png_name);
+		CCFileClass png_file(path.c_str());
+		return(Read_PNG_Surface(png_file));
+	};
+	auto load_pcx = [palette](std::string_view pcx_name) -> Surface * {
+		std::string const path(pcx_name);
+		CCFileClass file(path.c_str());
+		return(Read_PCX_File(file, palette));
+	};
+	Surface * load_buffer = ImageFallback::Resolve_Image(ImageFallback::CallerKind::TitleScreen, name, load_png, load_pcx);
 
 	if (load_buffer) {
 		Point2D point;

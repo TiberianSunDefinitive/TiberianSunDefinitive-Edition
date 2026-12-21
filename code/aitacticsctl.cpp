@@ -213,7 +213,7 @@ namespace
 			return(false);
 		}
 		if (type->IsSupportPower) {
-			return(Session.Type == GAME_NORMAL || Session.Options.SupportPowers);
+			return(Session.Type != GAME_NORMAL && Session.Options.SupportPowers);
 		}
 		return(Session.Type == GAME_NORMAL || Session.Options.AllowSuperweapons);
 	}

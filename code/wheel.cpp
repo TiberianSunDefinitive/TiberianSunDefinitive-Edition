@@ -23,6 +23,7 @@
 #include "overtype.h"
 #include "reversemove.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "tube.hh"
 #include "unit.h"
@@ -43,16 +44,31 @@ namespace
 	constexpr int SHARP_TURN = 0x4000;			// Turns wider than 90 degrees are not driven as a curve.
 	constexpr int STANDING_TURN = 0x2000;		// A standing turn wider than 45 degrees uses a three-point turn.
 	constexpr int REBUILD_RADIUS = 160;			// A curve rebuilt part way along a step turns no tighter than this at its end.
+	constexpr int PASS_TURN = 0x6000;			// Corners up to 135 degrees are driven through on an arc.
+	constexpr int HOOK_TURN = 0x5000;			// A move starting 112.5 degrees or more off the hull may back into its first cell...
+	constexpr int HOOK_EXIT = 0x3000;			// ...when the route then turns no more than 67.5 degrees off that step's line.
+	constexpr int TURN_SLACK = 0x0200;			// A hull this close to a turn limit counts as within it.
+	constexpr int U_TURN_BEHIND = 0x6000;		// A first step within 45 degrees of straight behind may become a U-turn...
+	constexpr int U_TURN_FLOOR_Q8 = 96;		// A U-turn's hairpin may slow to under 40% speed.
+	constexpr int U_TURN_AIM = 0x0800;			// ...when the hull points within 11.25 degrees of one of the eight directions.
+	constexpr int TINY_TURN = 0x0B00;			// Facing changes below about 15 degrees keep the stock turn.
+	constexpr int AIM_ARRIVAL = 0x3000;			// A stop may arrive up to 67.5 degrees off its step to face a target.
+	constexpr int CAR_PIVOT_RADIUS = 28;		// A car pivots about its front axle.
 
 	CarPath::Vec2 To_Vec(Coord const & coord)
 	{
 		return(CarPath::Vec2{coord.X, coord.Y});
 	}
 
-	int Corner_Frac_Q8(int radius)
+	Coord Cell_Centre_Coord(Coord const & coord)
+	{
+		return(Coord((coord.X / CELL_LEPTON_W) * CELL_LEPTON_W + CELL_LEPTON_W / 2, (coord.Y / CELL_LEPTON_H) * CELL_LEPTON_H + CELL_LEPTON_H / 2, coord.Z));
+	}
+
+	int Corner_Frac_Q8(int radius, int floor_q8 = CORNER_FLOOR_Q8)
 	{
 		std::int64_t const frac = CarPath::Isqrt(std::int64_t(std::max(0, radius)) * 65536 / FULL_SPEED_RADIUS);
-		return(static_cast<int>(std::clamp<std::int64_t>(frac, CORNER_FLOOR_Q8, 256)));
+		return(static_cast<int>(std::clamp<std::int64_t>(frac, floor_q8, 256)));
 	}
 }
 
@@ -69,8 +85,19 @@ void WheeledLocomotionClass::Clear_Transient_Turn_State(void)
 	CarOwnsTrack = false;
 	AutoReverseCell = NULL;
 	InTurn = false;
+	Kind = TurnKind::THREE_POINT;
 	TurnLeg = 0;
 	TurnDistance = 0;
+	PivotTick = 0;
+	PivotTicks = 0;
+	PivotRadius = 0;
+	SegToCentre = true;
+	SegDestNone = false;
+	LastStep = FACING_NONE;
+	Hook = false;
+	UTurnSteps = 0;
+	UTurnArrive16 = 0;
+	UTurnCross = FACING_NONE;
 }
 
 
@@ -88,7 +115,58 @@ HRESULT STDMETHODCALLTYPE WheeledLocomotionClass::GetClassID(CLSID * retval)
 void WheeledLocomotionClass::Serialize(SaveStreamClass & stream)
 {
 	BASECLASS::Serialize(stream);
-	if (stream.Is_Loading()) {
+	auto serialize_curve = [&stream](CarPath::Curve & curve) {
+		for (int i = 0; i < 4; i++) {
+			stream.Serialize(curve.P[i].X);
+			stream.Serialize(curve.P[i].Y);
+		}
+		stream.Serialize(curve.Order);
+		stream.Serialize(curve.Reverse);
+		stream.Serialize(curve.Length);
+		for (int i = 0; i <= CarPath::LUT_STEPS; i++) {
+			stream.Serialize(curve.Lut[i]);
+		}
+	};
+	if (stream.Version() >= SaveStamps::Audit_State_And_CRC) {
+		for (int i = 0; i < 2; i++) {
+			serialize_curve(Seg.Leg[i]);
+		}
+		stream.Serialize(Seg.Count);
+		stream.Serialize(Seg.Length);
+		stream.Serialize(Seg.From_Cell.X);
+		stream.Serialize(Seg.From_Cell.Y);
+		stream.Serialize(Seg.To_Cell.X);
+		stream.Serialize(Seg.To_Cell.Y);
+		stream.Serialize(SegOrigin.X);
+		stream.Serialize(SegOrigin.Y);
+		stream.Serialize(SegDistance);
+		stream.Serialize(SegSpeedRem);
+		stream.Serialize(HasSeg);
+		stream.Serialize(SegHeadTo);
+		stream.Serialize(SegNext);
+		stream.Serialize(SegReverse);
+		stream.Serialize(SegStarted);
+		stream.Serialize(CarOwnsTrack);
+		stream.Serialize(SegToCentre);
+		stream.Serialize(SegDestNone);
+		stream.Serialize(LastStep);
+		stream.Serialize(Hook);
+		stream.Serialize(HookHull16);
+		stream.Serialize(UTurnSteps);
+		stream.Serialize(UTurnArrive16);
+		stream.Serialize(UTurnCross);
+		for (int i = 0; i < 3; i++) {
+			serialize_curve(Turn.Leg[i]);
+		}
+		stream.Serialize(Turn.Count);
+		stream.Serialize(Kind);
+		Cell auto_rev_cell = (AutoReverseCell != nullptr) ? AutoReverseCell->CellID : CELL_NONE;
+		stream.Serialize(auto_rev_cell);
+		if (stream.Is_Loading()) {
+			AutoReverseCell = (auto_rev_cell != CELL_NONE && Map.In_Radar(auto_rev_cell)) ? &Map[auto_rev_cell] : nullptr;
+			InMoveStart = false;
+		}
+	} else if (stream.Is_Loading()) {
 		Clear_Transient_Turn_State();
 
 		// A straight step saved part way along is finished as a car step, rebuilt from where the car stands.
@@ -134,22 +212,14 @@ void STDMETHODCALLTYPE WheeledLocomotionClass::Do_Turn(DirType coord)
 		int const want16 = coord.As_Int() & 0xFFFF;
 
 		if (Use_Car_Turning()) {
-			// Only a turn a move order needs is driven; aiming a fixed gun keeps the stock turn so combat timing is unchanged.
-			if (InMoveStart && std::abs(CarPath::Delta16(cur16, want16)) > STANDING_TURN) {
+			int const delta = CarPath::Delta16(cur16, want16);
+			if (InMoveStart && Can_Back_And_Fill() && std::abs(delta) > STANDING_TURN) {
 				Coord const centre = LinkedTo->PositionCoord;
 				CarPath::ThreePointTurn const turn = CarPath::Plan_Fitted_Three_Point_Turn(To_Vec(centre), cur16, want16);
-
-				// The short track only books the vehicle's own cell; the three-point turn itself is drawn from carpath.h.
-				int track_index = -1;
-				for (int i = 0; i < FACING_COUNT && track_index < 0; i++) {
-					int const idx = WheeledTurn::Short_Track_Control_Index(cur_face, static_cast<FacingType>(i));
-					if (TrackControl[idx].StartTrack != 0) {
-						track_index = idx;
-					}
-				}
-				if (turn.Count > 0 && track_index >= 0) {
-					if (Start_Short_Track(track_index, centre)) {
+				if (turn.Count > 0) {
+					if (Book_Own_Cell(centre)) {
 						Turn = turn;
+						Kind = TurnKind::THREE_POINT;
 						TurnLeg = 0;
 						TurnDistance = 0;
 						TurnTarget16 = want16;
@@ -160,6 +230,16 @@ void STDMETHODCALLTYPE WheeledLocomotionClass::Do_Turn(DirType coord)
 					if (!LinkedTo->IsActive) {
 						return;
 					}
+				}
+			}
+
+			// Every other turn on the spot (aiming a fixed gun, a script, a motorcycle) pivots in the stock turn time.
+			if (std::abs(delta) > TINY_TURN) {
+				if (Start_Pivot(want16)) {
+					return;
+				}
+				if (!LinkedTo->IsActive) {
+					return;
 				}
 			}
 		} else {
@@ -179,6 +259,92 @@ void STDMETHODCALLTYPE WheeledLocomotionClass::Do_Turn(DirType coord)
 	}
 
 	BASECLASS::Do_Turn(coord);
+}
+
+
+/*
+ * A facing set straight on a stationary car's hull (a fixed gun aiming, a script, an unload) is
+ * driven as a pivot instead of a turn on the spot. When the pivot cannot be booked the stock turn
+ * carries on.
+ */
+boolean STDMETHODCALLTYPE WheeledLocomotionClass::Process(void)
+{
+	if (TrackNumber == -1 && !InMoveStart && LinkedTo != NULL && LinkedTo->IsActive && !LinkedTo->IsInLimbo
+		&& LinkedTo->PrimaryFacing.Is_Rotating() && LinkedTo->StunDuration <= 0 && Use_Car_Turning()) {
+		int const cur16 = LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF;
+		int const want16 = LinkedTo->PrimaryFacing.Desired().As_Int() & 0xFFFF;
+
+		// The whole turn decides, not what is left of it: the stock turn may already have stepped once.
+		if (std::abs(static_cast<short>(LinkedTo->PrimaryFacing.Turn_Arc())) > TINY_TURN && cur16 != want16) {
+			LocomotorHold hold(this);
+			Start_Pivot(want16);
+			if (!Is_Still_Owned() || LinkedTo == NULL || !LinkedTo->IsActive) {
+				return(false);
+			}
+		}
+	}
+	return(BASECLASS::Process());
+}
+
+
+bool WheeledLocomotionClass::Can_Back_And_Fill(void) const
+{
+	return(true);
+}
+
+
+int WheeledLocomotionClass::Pivot_Radius(void) const
+{
+	return(CAR_PIVOT_RADIUS);
+}
+
+
+// Books the vehicle's own cell with a short track, which the car-mode turns then drive themselves.
+bool WheeledLocomotionClass::Book_Own_Cell(Coord const & centre)
+{
+	FacingType const cur_face = LinkedTo->PrimaryFacing.Current().As_Dir8();
+	for (int i = 0; i < FACING_COUNT; i++) {
+		int const idx = WheeledTurn::Short_Track_Control_Index(cur_face, static_cast<FacingType>(i));
+		if (TrackControl[idx].StartTrack != 0) {
+			return(Start_Short_Track(idx, centre));
+		}
+	}
+	return(false);
+}
+
+
+bool WheeledLocomotionClass::Start_Pivot(int want16)
+{
+	int const cur16 = LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF;
+	int const delta = CarPath::Delta16(cur16, want16);
+	if (delta == 0 || !Book_Own_Cell(LinkedTo->PositionCoord)) {
+		return(false);
+	}
+	Kind = TurnKind::PIVOT;
+	PivotFrom16 = cur16;
+	PivotTicks = CarPath::Pivot_Ticks(delta, LinkedTo->TClass->ROT);
+	PivotTick = 0;
+	Coord const cell_centre = Cell_Centre_Coord(LinkedTo->PositionCoord);
+	int const room_x = CarPath::HALF_CELL - 4 - std::abs(LinkedTo->PositionCoord.X - cell_centre.X);
+	int const room_y = CarPath::HALF_CELL - 4 - std::abs(LinkedTo->PositionCoord.Y - cell_centre.Y);
+	PivotRadius = std::clamp(Pivot_Radius(), 0, std::max(0, std::min(room_x, room_y)));
+	TurnTarget16 = want16;
+	InTurn = true;
+	LinkedTo->PrimaryFacing.Set(DirType(cur16));
+	return(true);
+}
+
+
+bool WheeledLocomotionClass::Drive_Pivot(bool just_started)
+{
+	if (!just_started) {
+		PivotTick++;
+	}
+	if (PivotTick < PivotTicks) {
+		int const t = (PivotTick * CarPath::T_ONE) / std::max(1, PivotTicks);
+		return(!Move_To_Pose(CarPath::Pivot_Pose(To_Vec(HeadToCoord), PivotFrom16, TurnTarget16, t, PivotRadius), false));
+	}
+	return(Finish_Turn());
 }
 
 
@@ -240,10 +406,40 @@ void WheeledLocomotionClass::On_Track_Cleared(void)
 bool WheeledLocomotionClass::Should_Snap_Turn_Before_Move(DirType body) const
 {
 	if (Use_Car_Turning()) {
+		// A little slack, so a hull a few units past a right angle after a curve still drives on.
 		int const cur16 = LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF;
-		return(std::abs(CarPath::Delta16(cur16, body.As_Int() & 0xFFFF)) > SHARP_TURN);
+		return(std::abs(CarPath::Delta16(cur16, body.As_Int() & 0xFFFF)) > SHARP_TURN + TURN_SLACK && !Hook_Fits(body));
 	}
 	return(BASECLASS::Should_Snap_Turn_Before_Move(body));
+}
+
+
+/*
+ * A move that starts far behind the hull, when the route then bends gently away, backs into its first
+ * cell lined up with that step and drives on forward from there (a reverse hook), instead of turning
+ * round on the spot first. A route that carries straight on backwards still needs a three-point turn:
+ * one cell of reversing leaves no room to swing round.
+ */
+bool WheeledLocomotionClass::Hook_Fits(DirType body) const
+{
+	if (!Can_Back_And_Fill() || LinkedTo->Is_Reversing() || LinkedTo->TClass->IsTrain || LinkedTo->RTTI != RTTI_UNIT
+		|| !static_cast<UnitClass const *>(LinkedTo)->Class->IsReverse) {
+		return(false);
+	}
+	FacingType const step = LinkedTo->Path[0];
+	if (step < FACING_FIRST || step >= FACING_COUNT || Map[Adjacent_Cell(LinkedTo->Get_Cell(), step)].Tube != TUBE_NONE) {
+		return(false);
+	}
+	int const cur16 = LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF;
+	int const step16 = WheeledTurn::Facing8_To_Dir16(step);
+	if (std::abs(CarPath::Delta16(cur16, body.As_Int() & 0xFFFF)) < HOOK_TURN) {
+		return(false);
+	}
+	FacingType const next = LinkedTo->Path[1];
+	if (next < FACING_FIRST || next >= FACING_COUNT) {
+		return(next != FACING_COUNT);
+	}
+	return(std::abs(CarPath::Delta16(CarPath::Wrap16(step16 + 0x8000), WheeledTurn::Facing8_To_Dir16(next))) <= HOOK_EXIT);
 }
 
 
@@ -277,6 +473,9 @@ void WheeledLocomotionClass::Before_Reverse_Decision(void)
 
 bool WheeledLocomotionClass::Auto_Reverse_Fits(void) const
 {
+	if (!Can_Back_And_Fill()) {
+		return(false);
+	}
 	if (LinkedTo->NavCom == NULL || LinkedTo->NavCom->RTTI != RTTI_CELL) {
 		return(false);
 	}
@@ -313,7 +512,103 @@ bool WheeledLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, b
 	bool const result = BASECLASS::Start_Of_Move(stop_processing, retry, true);
 	InMoveStart = was_in_move_start;
 	CarOwnsTrack = (TrackNumber != -1 && !IsOnShortTrack);
+	if (!CarOwnsTrack || LinkedTo == NULL || !LinkedTo->IsActive) {
+		return(result);
+	}
+
+	// A step begun from a pass point off the centre still heads for the next centre.
+	if (HeadToCoord != COORD_NONE) {
+		HeadToCoord = Cell_Centre_Coord(HeadToCoord);
+	}
+
+	// A forward step far behind the hull was let through by Should_Snap_Turn_Before_Move as a reverse hook.
+	int const hull16 = LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF;
+	FacingType const step = static_cast<FacingType>(std::clamp(TrackNumber / FACING_COUNT, 0, FACING_COUNT - 1));
+	int const step16 = WheeledTurn::Facing8_To_Dir16(step);
+	if (Can_Back_And_Fill() && !LinkedTo->IsReverseDriving && std::abs(CarPath::Delta16(hull16, step16)) >= HOOK_TURN) {
+		LinkedTo->IsReverseDriving = true;
+		Hook = true;
+		HookHull16 = CarPath::Wrap16(step16 + 0x8000);
+		HasSeg = false;
+	}
 	return(result);
+}
+
+
+/*
+ * Runs once the path is known and the first step chosen, before the cell is booked: a first step
+ * straight behind becomes the first step of a forward U-turn.
+ */
+bool WheeledLocomotionClass::Handle_Pre_Move_Turn(bool & stop_processing, bool retry, bool force_straight, FacingType & facing, Coord & dest, bool & out_result)
+{
+	if (Use_Car_Turning() && TrackNumber == -1 && facing == LinkedTo->Path[0] && Try_U_Turn()) {
+		facing = LinkedTo->Path[0];
+		dest = Adjacent_Cell(LinkedTo->PositionCoord, facing);
+	}
+	return(BASECLASS::Handle_Pre_Move_Turn(stop_processing, retry, force_straight, facing, dest, out_result));
+}
+
+
+/*
+ * A route whose first step lies straight behind the hull is begun as a forward U-turn instead: one
+ * step out to a free cell beside the hull and one step diagonally back onto the route, both driven
+ * as curves. Returns whether the path was changed. Without a free cell beside, or when a reverse
+ * hook fits, the path is left alone and the stock decision (hook, three-point turn, pivot) applies.
+ */
+bool WheeledLocomotionClass::Try_U_Turn(void)
+{
+	FacingType const back = LinkedTo->Path[0];
+	if (back < FACING_FIRST || back >= FACING_COUNT || DestinationCoord == COORD_NONE) {
+		return(false);
+	}
+	if (LinkedTo->Is_Reversing() || LinkedTo->IsOnBridge || LinkedTo->TClass->IsTrain || LinkedTo->StunDuration > 0) {
+		return(false);
+	}
+	int const hull16 = LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF;
+	FacingType const hull8 = WheeledTurn::Dir16_To_Facing8(hull16);
+	int const back16 = WheeledTurn::Facing8_To_Dir16(back);
+	if (std::abs(CarPath::Delta16(hull16, WheeledTurn::Facing8_To_Dir16(hull8))) > U_TURN_AIM
+		|| std::abs(CarPath::Delta16(hull16, back16)) < U_TURN_BEHIND || Hook_Fits(DirType(back16))) {
+		return(false);
+	}
+
+	Cell const here = LinkedTo->Get_Cell();
+	Cell const target = Adjacent_Cell(here, back);
+	int const step_side = ((hull8 & 1) == 0) ? 2 : 1;
+	for (int side : { -step_side, step_side }) {
+		FacingType const out = WheeledTurn::Wrap_Facing_Step(hull8, side);
+		Cell const beside = Adjacent_Cell(here, out);
+		int const dx = target.X - beside.X;
+		int const dy = target.Y - beside.Y;
+		FacingType cross = FACING_NONE;
+		for (int f = FACING_FIRST; f < FACING_COUNT; f++) {
+			if (WheeledTurn::Facing_Offset_X(static_cast<FacingType>(f)) == dx && WheeledTurn::Facing_Offset_Y(static_cast<FacingType>(f)) == dy) {
+				cross = static_cast<FacingType>(f);
+			}
+		}
+		if (cross == FACING_NONE || !Map.In_Local_Radar(beside)) {
+			continue;
+		}
+		CellClass * cellptr = &Map[beside];
+		if (cellptr->Tube != TUBE_NONE || cellptr->IsUnderBridge
+			|| LinkedTo->Can_Enter_Cell(cellptr, out, LinkedTo->Get_Cell_Height()) != MOVE_OK) {
+			continue;
+		}
+
+		// The two new steps replace the first one; the tail beyond the array is planned again later.
+		int const count = ARRAY_SIZE(LinkedTo->Path);
+		for (int i = count - 1; i >= 2; i--) {
+			LinkedTo->Path[i] = LinkedTo->Path[i - 1];
+		}
+		LinkedTo->Path[0] = out;
+		LinkedTo->Path[1] = cross;
+		LinkedTo->Path[count - 1] = FACING_NONE;
+		UTurnSteps = 2;
+		UTurnCross = cross;
+		UTurnArrive16 = CarPath::Wrap16(WheeledTurn::Facing8_To_Dir16(out) + (side > 0 ? 0x4000 : -0x4000));
+		return(true);
+	}
+	return(false);
 }
 
 
@@ -335,7 +630,34 @@ bool WheeledLocomotionClass::Must_Stop_At_Head_To(int hull_arrive16) const
 	if (next < FACING_FIRST || next >= FACING_COUNT) {
 		return(DestinationCoord == COORD_NONE || DestinationCoord.As_Cell() == HeadToCoord.As_Cell());
 	}
+
+	// Changing between reverse and forward gear needs a stop.
+	bool const next_reverse = LinkedTo->Is_Reversing() && LinkedTo->ReverseCell != NULL;
+	if (LinkedTo->IsReverseDriving != next_reverse) {
+		return(true);
+	}
 	return(std::abs(CarPath::Delta16(hull_arrive16, Next_Hull16(next))) > SHARP_TURN);
+}
+
+
+// The heading toward the target a stopping fixed gun should arrive facing, if it has one.
+bool WheeledLocomotionClass::Fixed_Gun_Target_Heading(int & heading16) const
+{
+	if (LinkedTo->TarCom == NULL || LinkedTo->RTTI != RTTI_UNIT || LinkedTo->IsReverseDriving) {
+		return(false);
+	}
+	UnitTypeClass const * type = static_cast<UnitClass const *>(LinkedTo)->Class;
+	if (type->IsTurretEquipped && !type->IsLockTurret) {
+		return(false);
+	}
+	Coord const target = LinkedTo->TarCom->Center_Coord();
+	int const dx = target.X - HeadToCoord.X;
+	int const dy = target.Y - HeadToCoord.Y;
+	if (dx == 0 && dy == 0) {
+		return(false);
+	}
+	heading16 = CarPath::Heading_Of(dx, dy);
+	return(true);
 }
 
 
@@ -356,37 +678,72 @@ void WheeledLocomotionClass::Build_Segment(void)
 			to.X - WheeledTurn::Facing_Offset_X(facing) * CarPath::CELL,
 			to.Y - WheeledTurn::Facing_Offset_Y(facing) * CarPath::CELL};
 	}
-	// The arrival heading belongs to the step, so a rebuild part way along keeps the one it had.
-	CarPath::Vec2 const step_from = SegOrigin;
-	int const step16 = CarPath::Heading_Of(to.X - step_from.X, to.Y - step_from.Y, travel16);
+
+	// The geometry belongs to the step (cell to cell), so a rebuild part way along keeps the target it had.
+	CarPath::Vec2 const prev = CarPath::Cell_Centre_Of(SegOrigin);
+	int const step16 = CarPath::Heading_Of(to.X - prev.X, to.Y - prev.Y, travel16);
+	FacingType const step_face = static_cast<FacingType>(std::clamp(TrackNumber / FACING_COUNT, 0, FACING_COUNT - 1));
 
 	FacingType const next = LinkedTo->Path[0];
 	bool const has_next = next >= FACING_FIRST && next < FACING_COUNT;
 	CarPath::Vec2 const after = has_next ? To_Vec(Adjacent_Cell(HeadToCoord, next)) : to;
-	int arrive16 = CarPath::Arrival_Heading(step_from, to, has_next, after);
+	FacingType const next2 = has_next ? LinkedTo->Path[1] : FACING_NONE;
+	bool const prev_corner = LastStep < FACING_FIRST || LastStep >= FACING_COUNT || LastStep != step_face;
+	bool const next_corner = next2 >= FACING_FIRST && next2 < FACING_COUNT && next2 != next;
+	CarPath::Pose const pass = CarPath::Pass_Pose(prev, to, has_next, after, prev_corner, next_corner, PASS_TURN);
+	CarPath::Vec2 target = pass.At;
+	int arrive16 = pass.Heading16;
+	if (UTurnSteps == 2) {
+		if (has_next && next == UTurnCross && !reverse) {
+			target = CarPath::Along(to, CarPath::Wrap16(step16 + 0x8000), 32);
+			arrive16 = UTurnArrive16;
+		} else {
+			UTurnSteps = 0;
+		}
+	}
 
-	// A car that has to stop for a sharp turn arrives pointing along its step rather than half-turned.
+	// A car that has to stop arrives on the centre pointing along its step, or toward the target of a fixed gun.
 	int const hull_arrive16 = reverse ? CarPath::Wrap16(arrive16 + 0x8000) : arrive16;
-	if (has_next && Must_Stop_At_Head_To(hull_arrive16)) {
+	bool const stop = Hook || Must_Stop_At_Head_To(hull_arrive16) || DestinationCoord == COORD_NONE;
+	if (stop) {
+		target = to;
 		arrive16 = step16;
+		int aim16 = 0;
+		if (Hook) {
+			arrive16 = CarPath::Wrap16(HookHull16 + 0x8000);
+		} else if (!SegStarted && Fixed_Gun_Target_Heading(aim16)) {
+			// Only a step planned from its start has the room to swing toward a target on the way in.
+			arrive16 = CarPath::Wrap16(step16 + std::clamp(CarPath::Delta16(step16, aim16), -AIM_ARRIVAL, AIM_ARRIVAL));
+		}
 	}
 
 	/*
 	 * A rebuild late in a step has little room left, so the arrival heading stays close to the line to
-	 * the centre: whatever turning is left is done on the next step instead of as an S-bend here.
+	 * the target: whatever turning is left is done on the next step instead of as an S-bend here.
 	 */
 	if (SegStarted) {
-		int const chord = CarPath::Length(to.X - from.X, to.Y - from.Y);
-		int const chord16 = CarPath::Heading_Of(to.X - from.X, to.Y - from.Y, travel16);
+		if (target != to) {
+			int const pass_chord = CarPath::Length(target.X - from.X, target.Y - from.Y);
+			int const pass_chord16 = CarPath::Heading_Of(target.X - from.X, target.Y - from.Y, travel16);
+			int const pass_limit = (pass_chord * 10430) / (2 * REBUILD_RADIUS);
+			if (pass_chord < 64 || std::abs(CarPath::Delta16(travel16, pass_chord16)) > pass_limit) {
+				target = to;
+				arrive16 = CarPath::Arrival_Heading(prev, to, has_next, after);
+			}
+		}
+		int const chord = CarPath::Length(target.X - from.X, target.Y - from.Y);
+		int const chord16 = CarPath::Heading_Of(target.X - from.X, target.Y - from.Y, travel16);
 		int const limit = (chord * 10430) / REBUILD_RADIUS;
 		arrive16 = CarPath::Wrap16(chord16 + std::clamp(CarPath::Delta16(chord16, arrive16), -limit, limit));
 	}
 
-	Seg = CarPath::Plan_Segment(from, travel16, to, arrive16, reverse);
+	Seg = CarPath::Plan_Segment(from, travel16, target, arrive16, reverse);
 	SegDistance = 0;
 	SegHeadTo = HeadToCoord;
 	SegNext = next;
 	SegReverse = reverse;
+	SegToCentre = (target == to);
+	SegDestNone = (DestinationCoord == COORD_NONE);
 	HasSeg = true;
 }
 
@@ -402,11 +759,13 @@ int WheeledLocomotionClass::Allowed_Speed_Q8(void) const
 	int const end_room = Seg.Length - SegDistance;
 
 	for (int ahead = 0; ahead <= STOP_DISTANCE && SegDistance + ahead <= Seg.Length; ahead += LOOKAHEAD_STEP) {
-		std::int64_t const corner = Corner_Frac_Q8(CarPath::Radius_At(Seg, SegDistance + ahead));
+		// A U-turn may still slow down to U_TURN_FLOOR_Q8 on tighter bends such as diagonal U-turns.
+		int const radius = CarPath::Radius_At(Seg, SegDistance + ahead);
+		std::int64_t const corner = (UTurnSteps > 0) ? Corner_Frac_Q8(radius, U_TURN_FLOOR_Q8) : Corner_Frac_Q8(radius);
 		std::int64_t const reach = corner * corner + (std::int64_t(ahead) * 65536) / STOP_DISTANCE;
 		best = std::min(best, reach);
 	}
-	if (Must_Stop_At_Head_To(hull_arrive16) || DestinationCoord == COORD_NONE) {
+	if (SegToCentre && (Must_Stop_At_Head_To(hull_arrive16) || DestinationCoord == COORD_NONE || Hook)) {
 		best = std::min<std::int64_t>(best, (std::int64_t(std::max(0, end_room)) * 65536) / STOP_DISTANCE);
 
 		// The last few leptons are covered at a third of what is left per tick, so the car settles instead of stopping dead.
@@ -526,7 +885,7 @@ bool WheeledLocomotionClass::Finish_Segment(int leftover)
 		LinkedTo->PositionCoord = HeadToCoord;
 		LinkedTo->HeightAGL = 0;
 		LinkedTo->Mark(MARK_DOWN);
-	} else {
+	} else if (SegToCentre) {
 		bool const down = LinkedTo->IsDown;
 		LinkedTo->IsDown = false;
 		LinkedTo->PositionCoord = HeadToCoord;
@@ -534,7 +893,15 @@ bool WheeledLocomotionClass::Finish_Segment(int leftover)
 		LinkedTo->IsDown = down;
 	}
 
+	// A step that ended on a pass point leaves the car there, inside the head-to cell.
 	Stop_Driver();
+	if (TrackNumber >= 0 && TrackNumber < FACING_COUNT * FACING_COUNT) {
+		LastStep = static_cast<FacingType>(TrackNumber / FACING_COUNT);
+	}
+	Hook = false;
+	if (UTurnSteps > 0) {
+		UTurnSteps--;
+	}
 	TrackNumber = -1;
 	TrackIndex = 0;
 	IsOnShortTrack = false;
@@ -557,11 +924,9 @@ bool WheeledLocomotionClass::Finish_Segment(int leftover)
 	}
 
 	LinkedTo->Per_Cell_Process(PCP_END);
-	if (LinkedTo != NULL) {
-		LinkedTo->IsReverseDriving = false;
-	}
 	if (!Is_Still_Owned()) return(true);
 	if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(true);
+	LinkedTo->IsReverseDriving = false;
 
 	if (arrived) {
 		LinkedTo->ReverseCell = NULL;
@@ -606,6 +971,12 @@ bool WheeledLocomotionClass::Drive_Three_Point_Turn(bool just_started)
 	}
 
 	// The turn is over: settle exactly on the centre and the wanted heading, then end like a stock short track.
+	return(Finish_Turn());
+}
+
+
+bool WheeledLocomotionClass::Finish_Turn(void)
+{
 	CarPath::Pose done;
 	done.At = To_Vec(HeadToCoord);
 	done.Heading16 = TurnTarget16;
@@ -639,6 +1010,14 @@ bool WheeledLocomotionClass::Drive_Three_Point_Turn(bool just_started)
  */
 bool WheeledLocomotionClass::Settle_Short_Track(void)
 {
+	if (HeadToCoord != COORD_NONE && HeadToCoord.As_Cell() == LinkedTo->PositionCoord.As_Cell()) {
+		CarPath::Pose done;
+		done.At = To_Vec(HeadToCoord);
+		done.Heading16 = LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF;
+		if (!Move_To_Pose(done, false)) {
+			return(true);
+		}
+	}
 	LinkedTo->IsOccupyingCell = true;
 	LinkedTo->IsToPathAroundBlockage = false;
 	Stop_Driver();
@@ -674,7 +1053,10 @@ bool WheeledLocomotionClass::While_Moving(bool just_started)
 	}
 
 	if (car_turn) {
-		return(InTurn ? Drive_Three_Point_Turn(just_started) : Settle_Short_Track());
+		if (!InTurn) {
+			return(Settle_Short_Track());
+		}
+		return(Kind == TurnKind::PIVOT ? Drive_Pivot(just_started) : Drive_Three_Point_Turn(just_started));
 	}
 
 	FacingType const next = LinkedTo->Path[0];
@@ -684,7 +1066,8 @@ bool WheeledLocomotionClass::While_Moving(bool just_started)
 	}
 
 	// A new order changes the step after the head-to cell; the curve is rebuilt from where the car is.
-	if (!HasSeg || SegHeadTo != HeadToCoord || SegNext != next || SegReverse != LinkedTo->IsReverseDriving) {
+	if (!HasSeg || SegHeadTo != HeadToCoord || SegNext != next || SegReverse != LinkedTo->IsReverseDriving
+		|| SegDestNone != (DestinationCoord == COORD_NONE)) {
 		Build_Segment();
 	}
 

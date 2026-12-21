@@ -102,6 +102,9 @@ void Hud_Activate(bool on);
 /// Opens the sidebar tab of the one own factory building the player has selected, in either sidebar.
 void Hud_Follow_Factory_Selection(void);
 
+/// Toggles tactical super-weapon recharge timers outside campaign missions.
+void Hud_Toggle_Super_Timers(void);
+
 /// Sends a production command (BuildQueue::CommandType) to every queue of the selected factory group (buildqueue.h). False when no group applies.
 bool Hud_Mirror_Send(int command, int otype, int oid, int copies, bool all);
 
@@ -219,3 +222,8 @@ void Hud_Wheel_Demo(char const * script, int step);
 
 /// Orbital Drop: opens or closes the dropship bay drawer; the DropshipBay command calls this.
 void Hud_Drop_Bay_Toggle(void);
+
+/// Test only (HoloShotSet=hudtrial): displays n demo support power cards without owning their buildings.
+void Hud_Set_Trial_Demo(int super_count);
+/// Test only (HoloShotSet=hudtrial): forces offline radar cause (-1 = live engine state, 1 = NO_RADAR, 2 = LOW_POWER, 3 = JAMMED).
+void Hud_Set_Trial_Radar_Cause(int cause);

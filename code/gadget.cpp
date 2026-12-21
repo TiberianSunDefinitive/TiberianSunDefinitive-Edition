@@ -736,6 +736,16 @@ void GadgetClass::Sticky_Process(unsigned flags)
 }
 
 
+void GadgetClass::Clear_Stuck(void)
+{
+	if (StuckOn != NULL) {
+		GadgetClass * const prev = StuckOn;
+		StuckOn = NULL;
+		prev->Flag_To_Redraw();
+	}
+}
+
+
 /***********************************************************************************************
  * GadgetClass::Set_Focus -- Sets focus to this gadget.                                        *
  *                                                                                             *

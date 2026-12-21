@@ -18,11 +18,13 @@ class CellClass;
 /*
 **	Wheeled ground vehicle locomotion (CLSID_WheeledLocomotion).
 **	With car mode on (Definitive ruleset, across campaign, skirmish, and multiplayer), the
-**	vehicle still reserves and enters one cell at a time and stops on cell centres, but drives
-**	a curve from its actual position and heading to each next centre (carpath.h) instead of the
-**	stock point tracks. Turns over 90 degrees become a short reverse or a three-point turn in its
-**	own cell. Without car mode (Classic and CnCNet rulesets) it behaves as DriveLocomotionClass
-**	and turns on the spot with the stock three-point short tracks.
+**	vehicle still reserves and enters one cell at a time, but drives curves from its actual
+**	position and heading (carpath.h) instead of the stock point tracks: through a cell it does not
+**	stop in it follows an arc across the corner, and it stops only on cell centres. A sharp turn at
+**	a move start becomes a reverse hook or a three-point turn, and a facing set on the stationary
+**	hull (aiming a fixed gun) becomes a pivot about its front wheels lasting the stock turn time.
+**	Without car mode (Classic and CnCNet rulesets) it behaves as DriveLocomotionClass and turns on
+**	the spot with the stock three-point short tracks.
 **	Shares the exact serialized state layout of DriveLocomotionClass.
 */
 class WheeledLocomotionClass : public DriveLocomotionClass
@@ -37,6 +39,7 @@ class WheeledLocomotionClass : public DriveLocomotionClass
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
+		virtual boolean STDMETHODCALLTYPE Process(void) override;
 		virtual void STDMETHODCALLTYPE Do_Turn(DirType coord) override;
 		virtual void STDMETHODCALLTYPE Stop_Moving(void) override;
 		virtual void STDMETHODCALLTYPE Force_Track(int track, Coord coord) override;
@@ -53,10 +56,30 @@ class WheeledLocomotionClass : public DriveLocomotionClass
 		virtual bool Should_Snap_Turn_Before_Move(DirType body) const override;
 		virtual bool While_Moving(bool just_started = false) override;
 		virtual bool Start_Of_Move(bool & stop_processing, bool retry = true, bool force_straight = false) override;
+		virtual bool Handle_Pre_Move_Turn(bool & stop_processing, bool retry, bool force_straight, FacingType & facing, Coord & dest, bool & out_result) override;
 		virtual void Before_Reverse_Decision(void) override;
 
+		// Whether the vehicle may back up on its own: reverse hooks, three-point turns, automatic reversing.
+		virtual bool Can_Back_And_Fill(void) const;
+
+		// Distance in leptons from the centre to the point a turn on the spot pivots about.
+		virtual int Pivot_Radius(void) const;
+
 	private:
+		enum class TurnKind : unsigned char
+		{
+			THREE_POINT,
+			PIVOT
+		};
+
 		void Clear_Transient_Turn_State(void);
+		bool Book_Own_Cell(Coord const & centre);
+		bool Start_Pivot(int want16);
+		bool Drive_Pivot(bool just_started);
+		bool Finish_Turn(void);
+		bool Hook_Fits(DirType body) const;
+		bool Try_U_Turn(void);
+		bool Fixed_Gun_Target_Heading(int & heading16) const;
 		void Build_Segment(void);
 		bool Must_Stop_At_Head_To(int arrive16) const;
 		int Allowed_Speed_Q8(void) const;
@@ -84,10 +107,23 @@ class WheeledLocomotionClass : public DriveLocomotionClass
 		bool CarOwnsTrack = false;		// The current step was started in car mode and is driven to its end that way.
 		CellClass * AutoReverseCell = nullptr;	// The ReverseCell this class set, not one from a reverse-move order.
 		bool InMoveStart = false;			// Inside Start_Of_Move, so a Do_Turn call is a turn the move needs.
+		bool SegToCentre = true;			// The current segment ends on the head-to centre rather than a pass point.
+		bool SegDestNone = false;			// DestinationCoord was COORD_NONE when the segment was built.
+		FacingType LastStep = FACING_NONE;	// Facing of the step completed before this one, if known.
+		bool Hook = false;					// This reverse step is the first half of a reverse hook.
+		int HookHull16 = 0;					// Hull heading the reverse hook ends on.
+		int UTurnSteps = 0;					// Steps of a U-turn still to drive.
+		int UTurnArrive16 = 0;				// Exit heading at the side cell of a forward U-turn.
+		FacingType UTurnCross = FACING_NONE;	// Second step of the U-turn (replan cancels it if changed).
 
 		CarPath::ThreePointTurn Turn;
+		TurnKind Kind = TurnKind::THREE_POINT;
 		int TurnLeg = 0;
 		int TurnDistance = 0;
 		int TurnTarget16 = 0;
+		int PivotFrom16 = 0;
+		int PivotTicks = 0;
+		int PivotTick = 0;
+		int PivotRadius = 0;
 		bool InTurn = false;
 };

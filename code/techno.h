@@ -43,12 +43,15 @@
 #include "matrix3d.h"
 #include "point.h"
 #include "radio.h"
+#include "spawnmanager.h"
 #include "stage.h"
 #include "stbuffer.h"
 #include "storage.h"
 #include "techtype.h" /// This class uses TechnoTypeClass members inline, so the full definition is needed.
 #include "timer.h"
 #include "veteran.h"
+
+#include <vector>
 
 #include "cloak.hh"
 #include "detected.hh"
@@ -61,6 +64,7 @@
 #include "zgrad.hh"
 
 
+class AircraftClass;
 class ConvertClass;
 class ParticleSystemClass;
 class WaveClass;
@@ -419,6 +423,47 @@ class TechnoClass :	public RadioClass,
 		*/
 		int VoiceSeed = -1;
 
+		// Remaining frames of Iron Curtain damage protection.
+		int IronCurtainFrames = 0;
+
+		bool Is_Iron_Curtained(void) const {return(IronCurtainFrames > 0);}
+		void Apply_Iron_Curtain(int duration_frames, bool play_sound = true);
+
+		struct SpawnNode {
+			AircraftClass * Aircraft = NULL;
+			SpawnManager::NodeStatus Status = SpawnManager::NodeStatus::Idle;
+			int Timer = 0;
+		};
+
+		std::vector<SpawnNode> SpawnNodes;
+		AbstractClass * SpawnTarget = NULL;
+		int SpawnLaunchCooldown = 0;
+		bool SpawnInitialized = false;
+
+		bool Has_Spawner(void) const
+		{
+			return(!SpawnNodes.empty() || (TClass != NULL && TClass->Spawns != NULL && TClass->SpawnsNumber > 0));
+		}
+
+		int Spawn_Docked_Count(void) const
+		{
+			if (!SpawnInitialized && TClass != NULL && TClass->Spawns != NULL && TClass->SpawnsNumber > 0) {
+				return(std::min(TClass->SpawnsNumber, SpawnManager::MAX_SPAWN_COUNT));
+			}
+			int docked = 0;
+			for (SpawnNode const & node : SpawnNodes) {
+				if (SpawnManager::Is_Docked(node.Status)) {
+					++docked;
+				}
+			}
+			return(docked);
+		}
+
+		void Init_Spawner(void);
+		void Spawner_AI(void);
+		void Stop_Spawner(void);
+		void Release_Spawner_Aircraft(bool destroy_limbo);
+
 		/*
 		**	Some game objects can be of the "lemon" variety. This means that they take damage
 		**	even when everything is ok. This adds a little variety to the game.
@@ -548,6 +593,8 @@ class TechnoClass :	public RadioClass,
 
 		virtual int How_Many_Survivors(void) const;
 		virtual void Scatter_Incoming_Infantry(void) const;
+		bool Has_Passenger(FootClass const * passenger) const;
+		virtual bool Eject_Passenger(FootClass * passenger);
 		int What_Weapon_Should_I_Use(AbstractClass * target) const;
 		virtual int Get_Collateral_Damage(void) const;
 		virtual int Get_Z_Adjust(void) const;
@@ -596,6 +643,15 @@ class TechnoClass :	public RadioClass,
 		/// Does the primary weapon heal Tiberium-friendly objects it would otherwise damage (warhead TiberiumFriendlyHeal)?
 		bool Is_Tiberium_Healer(void) const;
 
+		/// HealerTriage::Kind mask of what this unit's negative-damage weapon treats (0 when not a dedicated healer).
+		unsigned char Heal_Kind(int which = -1) const;
+
+		/// Can this unit's negative-damage weapon treat the target right now?
+		bool Can_Heal_Target(TechnoClass const * target, int which = -1) const;
+
+		/// Deterministic triage priority score for an injured friendly patient.
+		int Patient_Triage_Score(TechnoClass const * target, Coord const & from = COORD_NONE) const;
+
 		Cell Nearby_Location(TechnoClass const * from=NULL) const;
 		//bool Is_Visible_On_Radar(void) const;
 		int Anti_Air(void) const;
@@ -639,6 +695,7 @@ class TechnoClass :	public RadioClass,
 		bool Has_Docking_Room(ObjectClass const * passenger) const;
 		virtual void Record_The_Kill(TechnoClass * source) override;
 		virtual void Reduce_Ammunition(void);
+		bool Can_Retain_Auto_Target(bool require_range) const;
 		virtual bool Target_Something_Nearby(Coord const & coord, ThreatType threat=THREAT_NORMAL);
 		void Tertiary_AI(void);
 		bool Has_Independent_Tertiary(void) const;

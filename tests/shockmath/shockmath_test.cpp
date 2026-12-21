@@ -66,6 +66,69 @@ int main()
 	Check(Reach(Ring_K(0.62f, titan)) < 0.7f * Reach(0.62f), "a Titan hit's front is well under its old size");
 	Check(Reach(Ring_K(0.77f, artillery)) == Reach(0.77f), "an artillery shell's front is unchanged");
 
+	// Asymmetric non-radial blast contour, azimuthal breakup lobes, and slope interaction.
+	bool seam_ok = true;
+	bool mean_ok = true;
+	bool non_circular = true;
+	bool broken_hoop = true;
+	bool erodes_with_age = true;
+	for (int s = 0; s < 8; ++s) {
+		float const seed = 0.07f + 0.12f * static_cast<float>(s);
+		if (std::fabs(Azimuth_Warp(0.0f, seed, 0.5f) - Azimuth_Warp(TWO_PI, seed, 0.5f)) > 1e-4f ||
+			std::fabs(Lobe_Energy(0.0f, seed, 0.5f) - Lobe_Energy(TWO_PI, seed, 0.5f)) > 1e-4f) {
+			seam_ok = false;
+		}
+		float sum_warp = 0.0f;
+		float min_warp = 10.0f;
+		float max_warp = 0.0f;
+		int active_early = 0;
+		int active_late = 0;
+		int gaps_early = 0;
+		float max_lobe = 0.0f;
+		constexpr int N = 64;
+		for (int i = 0; i < N; ++i) {
+			float const phi = TWO_PI * static_cast<float>(i) / static_cast<float>(N);
+			float const w = Azimuth_Warp(phi, seed, 0.65f);
+			sum_warp += w;
+			min_warp = std::fmin(min_warp, w);
+			max_warp = std::fmax(max_warp, w);
+			float const e0 = Lobe_Energy(phi, seed, 0.15f);
+			float const e1 = Lobe_Energy(phi, seed, 0.80f);
+			if (e0 > 0.05f) {
+				active_early++;
+			} else {
+				gaps_early++;
+			}
+			if (e1 > 0.05f) {
+				active_late++;
+			}
+			max_lobe = std::fmax(max_lobe, e0);
+		}
+		float const mean_warp = sum_warp / static_cast<float>(N);
+		if (std::fabs(mean_warp - 1.0f) > 0.02f) {
+			mean_ok = false;
+		}
+		if (max_warp - min_warp < 0.14f) {
+			non_circular = false;
+		}
+		if (gaps_early < 6 || max_lobe < 0.65f) {
+			broken_hoop = false;
+		}
+		if (!(active_late < active_early)) {
+			erodes_with_age = false;
+		}
+	}
+	Check(seam_ok, "azimuthal warp and lobe energy wrap seamlessly across 0 / 2*pi");
+	Check(mean_ok, "anisotropic blast warp preserves mean front reach across seeds");
+	Check(non_circular, "anisotropic blast contour breaks circular symmetry across all seeds");
+	Check(broken_hoop, "lobe channeling leaves genuine zero-energy vent breaks around the perimeter");
+	Check(erodes_with_age, "expanding shockwaves progressively break into narrower dissipating arcs");
+
+	Check(Slope_Reach_Scale(0, 104) < 0.85f && Slope_Reach_Scale(0, -104) > 1.03f, "uphill slopes retard ground shock reach while downhill spills further");
+	Check(Slope_Pileup(0, 104) > 1.15f && Slope_Pileup(0, -104) < 0.95f, "ascending slopes pile up shock front height while descending thins it");
+	Check(Skirt_Thickness_Px(6.0f, 1.0f, 0.1f) <= 6.0f * 0.63f && Skirt_Thickness_Px(120.0f, 1.2f, 0.8f) > 20.0f,
+		"rolling shock shell keeps substantial limb thickness without inverting small radii");
+
 	std::printf("%s\n", Failures == 0 ? "All shock front checks passed." : "Some shock front checks FAILED.");
 	return Failures == 0 ? 0 : 1;
 }

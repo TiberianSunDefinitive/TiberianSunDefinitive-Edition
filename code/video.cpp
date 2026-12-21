@@ -33,6 +33,7 @@
 #include "gpupost.h"
 #include "gpushell.h"
 #include "gpusprite.h"
+#include "gscreen.h"
 #include "gputerrain.h"
 #include "misc.h"
 #include "movies.h"
@@ -886,10 +887,10 @@ void Video_Set_Tactical_Zoom(float shownx, float showny, float shownwidth, float
 }
 
 
-void Video_Set_Tactical_Zoom_Origin(double map_x, double map_y)
+void Video_Set_Tactical_Zoom_Origin(double map_x, double map_y, bool gliding)
 {
 	if (_Initialized) {
-		Backend_Set_World_Filter_Origin(map_x, map_y);
+		Backend_Set_World_Filter_Origin(map_x, map_y, gliding);
 	}
 }
 
@@ -1467,6 +1468,16 @@ static void Present_Current_If_Due(bool require_dirty, unsigned int interval_ms)
 void Video_Present_If_Dirty(void)
 {
 	Present_Current_If_Due(true, _PresentInterval);
+}
+
+
+void Video_Present_Surface_Now(Surface * surface)
+{
+	if (!_Initialized || surface == NULL) {
+		return;
+	}
+	Update_Visible_Surface(surface);
+	Video_Present();
 }
 
 

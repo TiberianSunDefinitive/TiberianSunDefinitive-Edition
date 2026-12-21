@@ -2298,6 +2298,97 @@ registered_commands:
     source: code/init.cpp
     class: PowerObjectCommandClass
     guard: null
+- id: HotkeyHelp
+  route_id: hotkeyhelp
+  kind: registered
+  title: Hotkey Help
+  description: Displays a read-only reference of commands and their current key bindings.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: HotkeyHelpCommandClass
+    guard: null
+- id: ToggleSuperTimers
+  route_id: togglesupertimers
+  kind: registered
+  title: Toggle Super Timers
+  description: Show or hide tactical super weapon timers outside campaign missions.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: ToggleSuperTimersCommandClass
+    guard: null
+- id: StructureTab
+  route_id: structuretab
+  kind: registered
+  title: Structure tab
+  description: Selects the Structures category tab and enters placement for a completed building when
+    ready.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: StructureTabCommandClass
+    guard: null
+- id: InfantryTab
+  route_id: infantrytab
+  kind: registered
+  title: Infantry tab
+  description: Selects the Infantry category tab.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: InfantryTabCommandClass
+    guard: null
+- id: UnitTab
+  route_id: unittab
+  kind: registered
+  title: Unit tab
+  description: Selects the Unit category tab.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: UnitTabCommandClass
+    guard: null
+- id: SpecialTab
+  route_id: specialtab
+  kind: registered
+  title: Special tab
+  description: Selects the Special category tab without firing a super weapon.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: SpecialTabCommandClass
+    guard: null
 fixed_controls:
 - id: fixed:multiplayer-message
   route_id: fixed-multiplayer-message
@@ -2598,6 +2689,32 @@ fixed_controls:
   context: Sidebar cameo click
   _provenance:
     source: code/sidebar.cpp
+    guard: null
+- id: fixed:ctrl-cancel-five
+  route_id: fixed-ctrl-cancel-five
+  kind: fixed
+  title: Cancel up to five queued items
+  description: Cancels up to five queued or held copies of a sidebar type while Ctrl is held on a right-click.
+  audience: player
+  availability: *id001
+  bindings:
+  - Ctrl
+  context: Sidebar cameo click
+  _provenance:
+    source: code/sidebar.cpp
+    guard: null
+- id: fixed:alt-bandbox-filter-bypass
+  route_id: fixed-alt-bandbox-filter-bypass
+  kind: fixed
+  title: Bypass band-box selection filter
+  description: Includes types marked FilterFromBandBoxSelection in a drag-box selection while Alt is held.
+  audience: player
+  availability: *id001
+  bindings:
+  - Alt
+  context: Releasing a tactical-map drag-selection box
+  _provenance:
+    source: code/tactical.cpp
     guard: null
 - id: fixed:alt-remove-pavement
   route_id: fixed-alt-remove-pavement

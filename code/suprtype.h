@@ -51,6 +51,8 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		virtual bool Read_INI(CCINIClass const & ini) override;
 
 		virtual ActionType What_Action(Cell const & cell, ObjectClass * object);
+		bool Can_Target_EM_Pulse(Cell const & cell, ObjectClass const * object) const;
+		void Read_Local_Presentation(CCINIClass const & ini);
 		bool Is_Valid_Target(Cell const & cell, ObjectClass const * object, HouseClass const * house, bool seen = false) const;
 		int Support_Refusal(Cell const & cell, HouseClass const * house, bool seen = false) const;
 		int Cursor_Refusal(Cell const & cell) const;
@@ -88,6 +90,9 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		VoxType VoxImpatient;
 		VoxType VoxSuspend;
 		VoxType MissileLaunchedVoice;
+		std::string MissileLaunchedVoiceName;
+		bool HasCameoSortOrder;
+		int CameoSortOrder;
 
 		/*
 		 * This is how long the super weapon takes to charge, expressed in game frames (the
@@ -114,6 +119,9 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		 * the cursor shown over the map and is how the click finds its way back here.
 		 */
 		ActionType Action;
+
+		// Presentation-only out-of-range cursor action (not saved or CRC'd).
+		ActionType ActionOutOfRange;
 
 		/*
 		 * Pointer to a building type that must also be standing before this super weapon is
@@ -161,6 +169,8 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		 * a load reads it from the rules again (Super_Read_Alert_List_Flags).
 		 */
 		bool IsInAlertList;
+		// Presentation-only ShowTimer= flag (not saved or CRC'd; restored from rules).
+		bool IsShowTimer;
 		bool Shows_In_Alert_List(void) const;
 
 		/*

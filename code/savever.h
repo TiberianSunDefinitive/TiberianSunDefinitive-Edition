@@ -29,6 +29,7 @@ enum {
 	PIDSI_SCENARIO_NUM = 100,
 	PIDSI_CAMPAIGN_NUM,
 	PIDSI_GAME_TYPE,
+	PIDSI_RUN_ID = 103,
 };
 
 class SaveVersionInfo
@@ -74,6 +75,10 @@ class SaveVersionInfo
 
 		void Set_Game_Type(int id);
 		int Get_Game_Type(void);
+
+		void Set_Run_ID(char const * id);
+		char const * Get_Run_ID(void) const;
+		bool Has_Run_ID(void) const;
 
 		HRESULT Save(IStorage *storage);
 		HRESULT Load(IStorage *storage);
@@ -153,6 +158,10 @@ class SaveVersionInfo
 		FILETIME StartTime;
 		FILETIME PlayTime;
 		FILETIME LastSaveTime;
+
+		// Playthrough run identity string (empty when absent).
+		char RunID[64];
+		bool HasRunID;
 
 		/*
 		 * This is the kind of session the save was made in, and the one it is restored into.

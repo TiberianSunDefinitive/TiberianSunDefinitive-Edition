@@ -48,6 +48,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "scenvarstore.h"
 
 #include "trigtype.h"
 
@@ -270,38 +271,41 @@ bool TriggerTypeClass::Is_Enabled_At(DiffType difficulty) const
 /// <returns>bool; Does one of this trigger's events watch that global variable?</returns>
 bool TriggerTypeClass::Is_Linked_To_Global(int global) const
 {
-	bool found = false;
+	static_assert(TEVENT_GLOBAL_SET == ScenVarStore::EV_GLOBAL_SET, "TEVENT_GLOBAL_SET must match ScenVarStore");
+	static_assert(TEVENT_GLOBAL_CLEAR == ScenVarStore::EV_GLOBAL_CLEAR, "TEVENT_GLOBAL_CLEAR must match ScenVarStore");
+	static_assert(TEVENT_LOCAL_SET == ScenVarStore::EV_LOCAL_SET, "TEVENT_LOCAL_SET must match ScenVarStore");
+	static_assert(TEVENT_LOCAL_CLEAR == ScenVarStore::EV_LOCAL_CLEAR, "TEVENT_LOCAL_CLEAR must match ScenVarStore");
+	static_assert(TEVENT_GLOBAL_COMPARE_CONSTANT == ScenVarStore::EV_COMPARE_FIRST, "compare first must match ScenVarStore");
+	static_assert(TEVENT_LOCAL_LESS_LOCAL == ScenVarStore::EV_COMPARE_LAST, "compare last must match ScenVarStore");
+
 	TEventClass * event = FirstEvent;
 	while (event != NULL) {
-		if ((event->Event == TEVENT_GLOBAL_SET || event->Event == TEVENT_GLOBAL_CLEAR) && event->Data.Value == global) {
-			found = true;
-			break;
+		if (ScenVarStore::Event_Links_Global((int)event->Event, event->Data.Value, event->Data2, event->Data3, global)) {
+			return(true);
 		}
 		event = event->Next;
 	}
-	return(found);
+	return(false);
 }
 
 
 /// <summary>
 /// Is this trigger tied to the specified local variable?
-/// A trigger can watch for a local variable being set or cleared. This routine checks
-/// the trigger's whole event list for either kind of watch on the variable given.
+/// A trigger can watch for a local variable being set, cleared, or compared. This routine
+/// checks the trigger's whole event list for any watch on the variable given.
 /// </summary>
 /// <param name="local">The local variable number to check for.</param>
 /// <returns>bool; Does one of this trigger's events watch that local variable?</returns>
 bool TriggerTypeClass::Is_Linked_To_Local(int local) const
 {
-	bool found = false;
 	TEventClass * event = FirstEvent;
 	while (event != NULL) {
-		if ((event->Event == TEVENT_LOCAL_SET || event->Event == TEVENT_LOCAL_CLEAR) && event->Data.Value == local) {
-			found = true;
-			break;
+		if (ScenVarStore::Event_Links_Local((int)event->Event, event->Data.Value, event->Data2, event->Data3, local)) {
+			return(true);
 		}
 		event = event->Next;
 	}
-	return(found);
+	return(false);
 }
 
 

@@ -78,6 +78,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_uicontrol.h"
 #include "announceduckgame.h"
 #include "beacon.h"
 #include "zonedraw.h"
@@ -112,6 +113,7 @@
 #include "rules.h"
 #include "savestream.h"
 #include "scheme.h"
+#include "uicontrol.h"
 #include "shroudproxy.h"
 #include "spydisguise.h"
 #include "tactical.h"
@@ -887,8 +889,9 @@ void RadarClass::Draw_Names(void)
 
 	y = RadY + RadOffY+(2);
 
-	Fancy_Text_Print(TXT_NAME_COLON, *SidebarSurface, SidebarSurface->Get_Rect(), Point2D(RadX + RadOffX, y), Fetch_Scheme_By_Name(DEFAULT_GADGET_SCHEME), TBLACK, TextPrintType(TPF_EFNT | TPF_NOSHADOW));
-	Fancy_Text_Print(TXT_KILLS_COLON, *SidebarSurface, SidebarSurface->Get_Rect(), Point2D(RadX + RadOffX + RadIWidth - 2, y), Fetch_Scheme_By_Name(DEFAULT_GADGET_SCHEME), TBLACK, TextPrintType(TPF_RIGHT | TPF_EFNT | TPF_NOSHADOW));
+	ColorScheme * const header_scheme = UIControls.Resolve_UI_Scheme(Fetch_Scheme_By_Name(DEFAULT_GADGET_SCHEME));
+	Fancy_Text_Print(TXT_NAME_COLON, *SidebarSurface, SidebarSurface->Get_Rect(), Point2D(RadX + RadOffX, y), header_scheme, TBLACK, TextPrintType(TPF_EFNT | TPF_NOSHADOW));
+	Fancy_Text_Print(TXT_KILLS_COLON, *SidebarSurface, SidebarSurface->Get_Rect(), Point2D(RadX + RadOffX + RadIWidth - 2, y), header_scheme, TBLACK, TextPrintType(TPF_RIGHT | TPF_EFNT | TPF_NOSHADOW));
 	y += 6+1;
 
 	SidebarSurface->Draw_Line(Point2D(RadX + RadOffX, y), Point2D(RadX + RadOffX + RadIWidth - 1, y), SidebarDrawer->Convert_Pixel(LTGREY));

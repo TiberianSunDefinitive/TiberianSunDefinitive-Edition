@@ -26,6 +26,7 @@
 #include "rulegate.h"
 #include "savestamps.h"
 #include "savestream.h"
+#include "emprange.h"
 #include "scanwave.h"
 #include "startdelivery.h"
 #include "super.h"
@@ -147,11 +148,15 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	VoxImpatient(VOX_NONE),
 	VoxSuspend(VOX_NONE),
 	MissileLaunchedVoice(VOX_MISSILE_LAUNCH_DETECTED),
+	MissileLaunchedVoiceName(),
+	HasCameoSortOrder(false),
+	CameoSortOrder(0),
 	Type(SUPER_NONE),
 	Weapon(NULL),
 	RechargeTime(4500),
 	CameoData(NULL),
 	Action(ACTION_NONE),
+	ActionOutOfRange(ACTION_NONE),
 	AuxBuilding(NULL),
 	SidebarImage(),
 	UseChargeDrain(false),
@@ -160,6 +165,7 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	Cost(0),
 	IsSupportPower(false),
 	IsInAlertList(true),
+	IsShowTimer(true),
 	Aircraft(NULL),
 	AircraftCount(1),
 	Transport(NULL),
@@ -278,10 +284,22 @@ void SuperWeaponTypeClass::Serialize(SaveStreamClass & stream)
 	if (stream.Version() >= SaveStamps::Wave_2000) {
 		stream.Serialize(MissileLaunchedVoice);
 	}
+	if (stream.Version() >= SaveStamps::Armor_And_Eva_Registries) {
+		stream.Serialize(MissileLaunchedVoiceName);
+	} else if (stream.Is_Loading()) {
+		MissileLaunchedVoiceName.clear();
+	}
 	if (stream.Version() >= SaveStamps::Scan_Wave) {
 		stream.Serialize(RevealWaveFrames);
 		stream.Serialize(RevealWaveMs);
 		stream.Serialize(RevealWaveLook);
+	}
+	if (stream.Version() >= SaveStamps::AllyBuild_Sort_And_Silo_Phases) {
+		stream.Serialize(HasCameoSortOrder);
+		stream.Serialize(CameoSortOrder);
+	} else if (stream.Is_Loading()) {
+		HasCameoSortOrder = false;
+		CameoSortOrder = 0;
 	}
 }
 
@@ -362,12 +380,20 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		VoxCharging = ini.Get_VoxType(IniName, "ChargingVoice", VoxCharging);
 		VoxImpatient = ini.Get_VoxType(IniName, "ImpatientVoice", VoxImpatient);
 		VoxSuspend = ini.Get_VoxType(IniName, "SuspendVoice", VoxSuspend);
-		if (ini.Is_Present(Name(), "MissileLaunchedVoice")) {
-			std::string const voice = ini.Get_String(Name(), "MissileLaunchedVoice", "");
-			MissileLaunchedVoice = Vox_From_Name(voice.c_str());
+		if (ini.Is_Present(IniName, "MissileLaunchedVoice")) {
+			std::string const voice = ini.Get_String(IniName, "MissileLaunchedVoice", "");
+			std::string_view const trimmed = EvaRegistry::Trim_Ascii(voice);
+			if (trimmed.empty() || EvaRegistry::Equals_Ignore_Case(trimmed, "none") || EvaRegistry::Equals_Ignore_Case(trimmed, "<none>")) {
+				MissileLaunchedVoiceName = "none";
+				MissileLaunchedVoice = VOX_NONE;
+			} else {
+				MissileLaunchedVoiceName.assign(trimmed);
+				MissileLaunchedVoice = Vox_From_Name(MissileLaunchedVoiceName.c_str());
+			}
 		}
 
 		Action = ini.Get_ActionType(IniName, "Action", Action);
+		ActionOutOfRange = ini.Get_ActionType(IniName, "ActionOutOfRange", ActionOutOfRange);
 		IsPowered = ini.Get_Bool(IniName, "IsPowered", IsPowered);
 
 		char buffer[40];
@@ -384,15 +410,21 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		Cost = std::max(0, ini.Get_Int(IniName, "Cost", Cost));
 		IsSupportPower = ini.Get_Bool(IniName, "SupportPower", IsSupportPower);
 		IsInAlertList = ini.Get_Bool(IniName, "ShowInAlertList", IsInAlertList);
+		IsShowTimer = ini.Get_Bool(IniName, "ShowTimer", IsShowTimer);
 		Aircraft = Techno_Type_Named(ini, IniName, "Aircraft", Aircraft);
 		AircraftCount = std::clamp(ini.Get_Int(IniName, "AircraftCount", AircraftCount), 1, 10);
 		Transport = Techno_Type_Named(ini, IniName, "Transport", Transport);
 		Payload = ini.Get_TechnoType_List(IniName, "Payload", Payload);
 		RevealRadius = std::clamp(ini.Get_Int(IniName, "RevealRadius", RevealRadius), 0, 10);
+		bool const has_wave_seconds = ini.Is_Present(IniName, "RevealWaveSeconds");
+		bool const has_wave_frames = ini.Is_Present(IniName, "RevealWaveFrames");
 		{
 			char seconds[32] = {};
 			ini.Get_String(IniName, "RevealWaveSeconds", "", seconds, sizeof(seconds));
 			RevealWaveMs = std::clamp(ScanWave::Parse_Ms(seconds, RevealWaveMs), 0, ScanWave::MS_MAX);
+		}
+		if (has_wave_seconds && !has_wave_frames) {
+			RevealWaveFrames = ScanWave::FRAMES_UNSET;
 		}
 		RevealWaveFrames = ini.Get_Int(IniName, "RevealWaveFrames", RevealWaveFrames);
 		RevealWaveFrames = (RevealWaveFrames < 0) ? ScanWave::FRAMES_UNSET : std::min(RevealWaveFrames, ScanWave::FRAMES_MAX);
@@ -403,6 +435,10 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		}
 		IsBuildingTarget = ini.Get_Bool(IniName, "TargetBuildingsOnly", IsBuildingTarget);
 		IsShroudTarget = ini.Get_Bool(IniName, "AllowShroudTarget", IsShroudTarget);
+		if (ini.Is_Present(IniName, "CameoSortOrder")) {
+			HasCameoSortOrder = true;
+			CameoSortOrder = ini.Get_Int(IniName, "CameoSortOrder", CameoSortOrder);
+		}
 		LaunchSound = ini.Get_VocType(IniName, "LaunchSound", LaunchSound);
 		ArriveSound = ini.Get_VocType(IniName, "ArriveSound", ArriveSound);
 		EffectSound = ini.Get_VocType(IniName, "EffectSound", EffectSound);
@@ -434,7 +470,7 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 /// </summary>
 bool SuperWeaponTypeClass::Shows_In_Alert_List(void) const
 {
-	return(Alert_List_Shows(IsSupportPower, IsInAlertList));
+	return(Alert_List_Shows(IsSupportPower, IsInAlertList, IsShowTimer));
 }
 
 
@@ -446,6 +482,15 @@ void Super_Read_Alert_List_Flags(CCINIClass const & ini)
 	for (int index = 0; index < SuperWeaponTypes.Count(); index++) {
 		SuperWeaponTypeClass * type = SuperWeaponTypes[index];
 		type->IsInAlertList = ini.Get_Bool(type->IniName, "ShowInAlertList", true);
+	}
+}
+
+
+void SuperWeaponTypeClass::Read_Local_Presentation(CCINIClass const & ini)
+{
+	if (ini.Is_Present(IniName)) {
+		ActionOutOfRange = ini.Get_ActionType(IniName, "ActionOutOfRange", ActionOutOfRange);
+		IsShowTimer = ini.Get_Bool(IniName, "ShowTimer", IsShowTimer);
 	}
 }
 
@@ -780,17 +825,9 @@ bool SuperWeaponTypeClass::Is_Support_Aircraft(TechnoTypeClass const * type)
 /// target.</param>
 /// <returns>Returns with the action to perform, which the caller turns into a mouse
 /// shape.</returns>
-ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * object)
+bool SuperWeaponTypeClass::Can_Target_EM_Pulse(Cell const & cell, ObjectClass const * object) const
 {
-	if (IsSupportPower) {
-		return(Cursor_Refusal(cell) == SupportCheck::REFUSE_NONE ? Action : ACTION_SUPPORT_NO);
-	}
-
-	if (Type != SUPER_EM_PULSE) {
-		return(Action);
-	}
-
-	AbstractClass * target;
+	AbstractClass const * target;
 	Cell target_cell;
 
 	if (object != NULL) {
@@ -815,16 +852,28 @@ ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * ob
 	}
 
 	if (cannon == NULL) {
-		return(ACTION_EMPULSE_RANGE);
+		return(false);
 	}
 
-	WeaponTypeClass *weap = cannon->Get_Class_Weapon_Data()->Weapon;
-	int range = weap->Range / CELL_LEPTON;
-	Cell cannon_cell = cannon->PositionCell;
-	Cell dist(target_cell - cannon_cell);
-	if (dist.X * dist.X + dist.Y * dist.Y < range * range) {
-		return(ACTION_EMPULSE);
+	WeaponTypeClass * weap = cannon->Get_Class_Weapon_Data()->Weapon;
+	if (weap == NULL) {
+		return(false);
+	}
+	int const range = weap->Range / CELL_LEPTON;
+	Cell const dist(target_cell - cannon->PositionCell);
+	return(EmpRange::Is_In_Range(dist.X, dist.Y, range));
+}
+
+
+ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * object)
+{
+	if (IsSupportPower) {
+		return(Cursor_Refusal(cell) == SupportCheck::REFUSE_NONE ? Action : ACTION_SUPPORT_NO);
 	}
 
-	return(ACTION_EMPULSE_RANGE);
+	if (Type != SUPER_EM_PULSE) {
+		return(Action);
+	}
+
+	return(EmpRange::Resolve_Action(Can_Target_EM_Pulse(cell, object), Action, ActionOutOfRange));
 }

@@ -170,6 +170,15 @@ class XwisScreenClass : public ShellScreenClass
 		bool Tick(DWORD now) override;
 		int Poll(void) override {return(Launched ? 2 : -1);}
 		bool Text_Active(void) const override {return(true);}
+		void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_RELAYS, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
 
 	private:
 		void Render_Sign_In(ShellCanvasClass & canvas);
@@ -594,7 +603,7 @@ void XwisScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 			if (selected || joined) {
 				mark = Shell_Focus(canvas, lx + 12.0f, y - 6.0f, lw - 24.0f, 56.0f);
 			} else if (hover) {
-				canvas.Fill(lx + 12.0f, y - 6.0f, lw - 24.0f, 56.0f, SHELL_PANEL2);
+				Shell_Quiet_Ground(canvas, lx + 12.0f, y - 6.0f, lw - 24.0f, 56.0f, false);
 			}
 			if (count > 1) Shell_Row_Rule(canvas, lx + 40.0f, y - 9.0f, lw - 80.0f);
 			unsigned ink = (selected || joined) ? mark.Ink : SHELL_WHITE;
@@ -1013,7 +1022,7 @@ void Xwis_Save_Settings(void)
 	// The options screen keeps its own copy of the settings file; saving it with theirs avoids undoing their changes.
 	Profiles.Store_Options(ConfigINI);
 	CCFileClass file(CONFIG_FILE_NAME);
-	ConfigINI.Save(file, false);
+	ConfigINI.Save_Host_Preserving_Directives(file, false);
 }
 
 

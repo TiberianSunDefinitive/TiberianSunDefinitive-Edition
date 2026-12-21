@@ -34,6 +34,7 @@
 
 #include "foot.h"
 
+class AnimClass;
 class Surface;
 class InfantryClass;
 
@@ -119,6 +120,9 @@ class UnitClass : public FootClass
 		 */
 		unsigned Charge;
 
+		// Presentation-only idle wake animation attached while stationary on water (not saved or CRC'd).
+		AnimClass * IdleWake;
+
 		/*
 		 * This is the frame counter that runs the death animation of a vehicle whose artwork
 		 * provides one, and it holds -1 until the vehicle is destroyed. The wreck then
@@ -133,6 +137,9 @@ class UnitClass : public FootClass
 		 * the save slot of the former unused field, so the save layout is unchanged.
 		 */
 		int HarvesterDockID;
+
+		// Last refinery where this harvester docked or unloaded; used when HarvesterPreferLastRefinery is on.
+		BuildingClass * LastRefinery;
 
 		/*
 		 * The house a soldier commandeered this civilian vehicle from, which takes it back when
@@ -219,6 +226,7 @@ class UnitClass : public FootClass
 		bool Can_Be_Commandeered_By(InfantryClass const * infantry) const;
 		void Commandeer(InfantryClass * driver);
 		void Release_Commandeer(void);
+		virtual bool Eject_Passenger(FootClass * passenger) override;
 		void Lend_To(HouseClass * newowner);
 		bool Is_Route_Broken(Cell const & from, Cell const & to) const;
 		AbstractClass * Plan_Route(AbstractClass const & object) const;
@@ -250,6 +258,7 @@ class UnitClass : public FootClass
 		virtual ActionType What_Action(ObjectClass const *, bool disallow_force = false) const override;
 		virtual bool Active_Click_With(ActionType action, ObjectClass * object, bool) override;
 		virtual bool Active_Click_With(ActionType , Cell const &, bool) override;
+		virtual bool Is_Renovator(void) const override;
 
 		/*
 		**	Combat related.

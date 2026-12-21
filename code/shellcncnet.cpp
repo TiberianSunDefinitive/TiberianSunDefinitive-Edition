@@ -250,7 +250,7 @@ void Save_Settings(void)
 	// file behind that copy's back would be undone by the next options save.
 	Profiles.Store_Options(ConfigINI);
 	CCFileClass file(CONFIG_FILE_NAME);
-	ConfigINI.Save(file, false);
+	ConfigINI.Save_Host_Preserving_Directives(file, false);
 }
 
 
@@ -3384,6 +3384,15 @@ class CnCNetScreenClass : public ShellScreenClass
 		virtual bool Tick(DWORD now) override;
 		virtual int Poll(void) override;
 		virtual bool Text_Active(void) const override {return(true);}
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_RELAYS, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
 
 	private:
 		void Connect(bool start);
@@ -4194,9 +4203,9 @@ void CnCNetScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 		{Lan ? "LAN" : "CNCNET", linkvalue, statecolor, SHELL_BLACK, stateicon, CH_STATUS},
 	};
 	if (Lan) {
-		Header(canvas, "LAN", "LAN 01 " SHELL_DOT " GAMES ON YOUR NETWORK", tiles);
+		Header(canvas, "LAN", "", tiles);
 	} else {
-		Header(canvas, "CNCNET", "CNC 01 " SHELL_DOT " TIBERIAN SUN ONLINE", tiles);
+		Header(canvas, "CNCNET", "", tiles);
 	}
 
 	float top = SHELL_BODY_Y;
@@ -4260,7 +4269,7 @@ void CnCNetScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 		if (selected) {
 			mark = Shell_Focus(canvas, gx + 12.0f, y, gw - 24.0f, rowh - 8.0f);
 		} else if (hover) {
-			canvas.Fill(gx + 12.0f, y, gw - 24.0f, rowh - 8.0f, SHELL_PANEL2);
+			Shell_Quiet_Ground(canvas, gx + 12.0f, y, gw - 24.0f, rowh - 8.0f, false);
 		}
 		if (row + 1 < GameRows && GameScroll + row + 1 < (int)games.size()) Shell_Row_Rule(canvas, gx + 40.0f, y + rowh - 5.0f, gw - 80.0f);
 		unsigned ink = selected ? mark.Ink : (ours ? SHELL_WHITE : SHELL_MUTED);
@@ -4878,6 +4887,18 @@ void CnCNetScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float
 		float dy = ay + (ah - dh) / 2.0f;
 		canvas.Draw_Pixels(PreviewPixels.data(), PreviewWidth, PreviewHeight, dx, dy, dw, dh);
 
+		// Corner viewfinder L-brackets (#E5E9CE) over map preview.
+		if (Holo_Drawing(canvas)) {
+			for (int ix : {-1, 1}) {
+				for (int iy : {-1, 1}) {
+					float const cx_b = ix > 0 ? dx + dw + 8.0f : dx - 8.0f;
+					float const cy_b = iy > 0 ? dy + dh + 8.0f : dy - 8.0f;
+					float const br[6] = {cx_b - ix * 44.0f, cy_b, cx_b, cy_b, cx_b, cy_b - iy * 32.0f};
+					canvas.Polyline(br, 3, 3.8f, 0xE5E9CEu);
+				}
+			}
+		}
+
 		// The start positions, each in the colour of the player who has claimed it. A click
 		// claims a free one for this player, or gives back the one they hold.
 		CnCNetClientClass const & client = *Client;
@@ -4901,14 +4922,19 @@ void CnCNetScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float
 			if (holder >= 0) {
 				RoomPlayerType const & player = client.Players[holder];
 				unsigned color = player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, PlayerColors::COUNT - 1)]) : SHELL_WHITE;
-				// The colour on a larger patch, so it keeps an edge on any ground: white under this player's own, else dark.
-				if (mine) {
-					canvas.Fill(wx - patch, wy - patch, patch * 2.0f, patch * 2.0f, SHELL_WHITE);
+				if (Holo_Drawing(canvas)) {
+					canvas.Ellipse(wx, wy, patch, patch, 0x010605u, 224);
+					canvas.Ellipse_Outline(wx, wy, r, r, mine ? 4.5f : 3.2f, mine ? SHELL_WHITE : color);
+					canvas.Text(wx, wy - 12.0f, label, SHELL_FONT_MONO, 22.0f, color, SHELL_ALIGN_CENTER);
 				} else {
-					Shell_Popup_Ground(canvas, wx - patch, wy - patch, patch * 2.0f, patch * 2.0f);
+					if (mine) {
+						canvas.Fill(wx - patch, wy - patch, patch * 2.0f, patch * 2.0f, SHELL_WHITE);
+					} else {
+						Shell_Popup_Ground(canvas, wx - patch, wy - patch, patch * 2.0f, patch * 2.0f);
+					}
+					canvas.Fill(wx - r + 1.0f, wy - r + 1.0f, r * 2.0f - 2.0f, r * 2.0f - 2.0f, color);
+					canvas.Text(wx, wy - 15.0f, label, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_CENTER);
 				}
-				canvas.Fill(wx - r + 1.0f, wy - r + 1.0f, r * 2.0f - 2.0f, r * 2.0f - 2.0f, color);
-				canvas.Text(wx, wy - 15.0f, label, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_CENTER);
 				std::string name = player.AI ? std::string("AI") : player.Name;
 				// On the holotable the name is never cut: it shrinks, then scrolls in its label (Fit_Line).
 				bool const holo = Holo_Drawing(canvas);
@@ -5011,7 +5037,7 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 			if (selected) {
 				mark = Shell_Focus(canvas, lx + 12.0f, ry, lw - 48.0f, rowh - 4.0f);
 			} else if (Is_Hover(CH_MAP, index)) {
-				canvas.Fill(lx + 12.0f, ry, lw - 48.0f, rowh - 4.0f, SHELL_PANEL2);
+				Shell_Quiet_Ground(canvas, lx + 12.0f, ry, lw - 48.0f, rowh - 4.0f, false);
 			}
 			if (row + 1 < MapRows && MapScroll + row + 1 < count) Shell_Row_Rule(canvas, lx + 24.0f, ry + rowh - 3.0f, lw - 72.0f);
 			Fit_Line(canvas, lx + 32.0f, ry + 12.0f, lw - 100.0f, Shell_From_Ansi(Session.Scenarios[index]->Description()).c_str(), SHELL_FONT_BODY, 26.0f,

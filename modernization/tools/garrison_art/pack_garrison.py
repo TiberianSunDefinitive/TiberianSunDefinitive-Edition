@@ -261,7 +261,10 @@ def hints():
 def analyse(key):
     m, acc, j = load(key)
     luma = m[..., :3] @ np.array([.299, .587, .114], np.float32)
-    cloth, cand = find_cloth(key, acc, luma, hints().get(key))
+    h = hints()
+    if key in h and h[key] is None:
+        return m, acc, j, luma, None, []
+    cloth, cand = find_cloth(key, acc, luma, h.get(key))
     return m, acc, j, luma, cloth, cand
 
 

@@ -102,6 +102,16 @@ int main(void)
 	std::filesystem::create_directories(temp_dir, ec);
 	std::string const temp_dir_str = temp_dir.string();
 
+	struct ProgressTracker {
+		int Calls = 0;
+		int FinishedItems = 0;
+		int LastCompleted = 0;
+		int LastTotal = 0;
+		bool SawContracts = false;
+		bool SawSims = false;
+		bool SawFinalizing = false;
+	} tracker;
+
 	DevSuite::RunConfig cfg;
 	cfg.ProfileFilter = 0;
 	cfg.RunContracts = true;
@@ -113,11 +123,27 @@ int main(void)
 	cfg.ReportDirOverride = temp_dir_str.c_str();
 	cfg.NowMs = Test_Now_Ms;
 	cfg.NowMsUser = nullptr;
+	cfg.OnProgress = [](DevSuite::ProgressInfo const & info, void * user) {
+		auto * t = static_cast<ProgressTracker *>(user);
+		t->Calls++;
+		if (info.ItemFinished) t->FinishedItems++;
+		t->LastCompleted = info.CompletedSteps;
+		t->LastTotal = info.TotalSteps;
+		if (info.Stage != nullptr) {
+			if (std::string(info.Stage) == "CONTRACTS") t->SawContracts = true;
+			else if (std::string(info.Stage) == "NET/PING SIM") t->SawSims = true;
+			else if (std::string(info.Stage) == "FINALIZING") t->SawFinalizing = true;
+		}
+	};
+	cfg.ProgressUser = &tracker;
 
 	DevSuite::Report const report = DevSuite::Run(cfg);
 	std::fwrite(report.FormattedText.data(), 1, report.FormattedText.size(), stdout);
 
 	Check(report.AllPassed, "DevSuite::Run overall pass");
+	Check(tracker.SawContracts && tracker.SawSims && tracker.SawFinalizing, "DevSuite progress stages reported");
+	Check(tracker.FinishedItems == 32 + NetBench::PROFILE_COUNT && tracker.LastCompleted == tracker.LastTotal && tracker.LastTotal == 32 + NetBench::PROFILE_COUNT,
+		"DevSuite progress step counts match completed contracts + sims");
 	Check(report.ContractTotal == 32 && report.ContractPassed == report.ContractTotal, "all 32 contract checks passed");
 	{
 		int vfx = 0, wx = 0, dens = 0, mov = 0, net = 0;

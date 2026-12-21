@@ -17,6 +17,7 @@ EXTERN_C const IID LIBID_LocomotionLibrary;
 
 EXTERN_C const CLSID CLSID_DriveLocomotion;
 EXTERN_C const CLSID CLSID_WheeledLocomotion;
+EXTERN_C const CLSID CLSID_MotorcycleLocomotion;
 EXTERN_C const CLSID CLSID_HoverLocomotion;
 EXTERN_C const CLSID CLSID_TunnelLocomotion;
 EXTERN_C const CLSID CLSID_WalkLocomotion;
@@ -28,3 +29,12 @@ EXTERN_C const CLSID CLSID_JumpjetLocomotion;
 EXTERN_C const CLSID CLSID_LevitateLocomotion;
 EXTERN_C const CLSID CLSID_LeapLocomotion;
 EXTERN_C const CLSID CLSID_ShipLocomotion;
+EXTERN_C const CLSID CLSID_RocketLocomotion;
+
+#ifdef __cplusplus
+// The car-mode wheeled locomotors: Wheeled and its Motorcycle subclass.
+inline bool Is_Wheeled_Locomotion(CLSID const & clsid)
+{
+	return(clsid == CLSID_WheeledLocomotion || clsid == CLSID_MotorcycleLocomotion);
+}
+#endif

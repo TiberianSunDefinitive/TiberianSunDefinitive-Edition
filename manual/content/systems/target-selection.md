@@ -176,7 +176,7 @@ Infantry make the most changes, in this order:
 - A human-owned armed infantry drops buildings; a computer-owned `C4=yes` infantry, or one carrying the `C4` ability, puts them back.
 - A [`Thief=yes`](/keys/thief/) infantry adds capturable buildings and Tiberium processors.
 
-Two more rewrites apply to any object. A healer has its whole request replaced by infantry plus allies if it is an infantry, or vehicles plus allies if it is a vehicle. An engineer, whoever owns it, has infantry and vehicles struck out.
+Two more rewrites apply to any object. A healer has its whole request replaced by allies plus the categories its negative-damage warhead affects — infantry when its `Verses` against `none` armor is above zero, and vehicles when its `Verses` against `heavy` armor is above zero, falling back to the healer's own kind when neither applies. An engineer, whoever owns it, has infantry and vehicles struck out.
 
 ## Why a candidate is rejected
 
@@ -190,7 +190,7 @@ Every candidate the scan offers runs this gauntlet in order, and the first row t
 | Its current mission sets [`NoThreat=yes`](/keys/nothreat/) | |
 | It sits more than 20 leptons below ground level | A lepton is the engine's internal distance unit; 256 of them make one cell |
 | It is in a different [movement zone](/glossary/#movement-zone) | The cell is tested on a ring scan and the candidate on a full-map scan; neither test runs for a range-limited request, nor for a building or an aircraft |
-| It is an ally | Unless this object heals or is an engineer and the ally is below full strength; a berzerk infantry — a [`Cyborg=yes`](/keys/cyborg/) type sent out of its mind by damage under [`BerzerkAllowed=yes`](/keys/berzerkallowed/), after which it attacks whatever is near it — ignores allegiance entirely. A healing vehicle additionally rejects an airborne ally, an ally standing in a building's cell, and any ally that is not a vehicle |
+| It is an ally | Unless this object heals or is an engineer and the ally is below full strength; a berzerk infantry — a [`Cyborg=yes`](/keys/cyborg/) type sent out of its mind by damage under [`BerzerkAllowed=yes`](/keys/berzerkallowed/), after which it attacks whatever is near it — ignores allegiance entirely. A mechanical healer additionally rejects an airborne ally, an ally standing in a building's cell, and any ally that is not a vehicle, while an organic healer accepts allied infantry alone |
 | Harvester immunity is on and its type is listed in [`HarvesterUnit`](/keys/harvesterunit/) | From the multiplayer harvester truce, or from a scenario's [`HarvesterImmune`](/keys/harvesterimmune/) setting |
 | It is beyond the scan radius | Or, when the scan uses weapon range, out of range of the weapon chosen against it |
 | Campaign games only, and only when the scanning house is under player control: the candidate is not the player's, has never been discovered by the player, and is not an aircraft | A computer house's campaign scan never applies this filter |

@@ -25,6 +25,7 @@
 #include "inline.h"
 #include "queue.h"
 #include "scenario.h"
+#include "session.h"
 #include "standplay.h"
 #include "target.h"
 #include "techno.h"
@@ -635,6 +636,9 @@ void Standplayer_Configure(INIClass const & ini)
 
 void Standplayer_Tick(void)
 {
+	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+		return;
+	}
 	if (_Preset == Preset::NONE || PlayerPtr == NULL || PlayerPtr->IsObserver) {
 		return;
 	}

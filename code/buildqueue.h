@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <algorithm>
+
 /*
  * The lobby rule "Multiple build queues" (RuleGate::Build_Queues): a human house gets one build
  * queue per production building of a kind, each with its own factory. These are the rules the
@@ -381,7 +383,7 @@ namespace BuildQueue
 		switch (command) {
 			case COMMAND_PRODUCE:	return(copies);
 			case COMMAND_SUSPEND:	return(building ? 1 : 0);
-			case COMMAND_ABANDON:	return(total > 0 ? (all ? total : 1) : 0);
+			case COMMAND_ABANDON:	return(total > 0 ? (all ? total : std::min(total, std::max(1, copies))) : 0);
 			case COMMAND_PLACE:		return(completed ? 1 : 0);
 		}
 		return(0);

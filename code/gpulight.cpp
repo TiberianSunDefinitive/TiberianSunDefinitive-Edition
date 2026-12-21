@@ -307,8 +307,8 @@ void Light_Rect(GpuWorldLight const & l, int & x0, int & y0, int & x1, int & y1)
 		float const len = std::max(l.Reach, 1.0f);
 		float const px = -l.DirY;
 		float const py = l.DirX;
-		float const w0 = l.BeamW0;
-		float const w1 = l.BeamW0 + l.BeamSpread * len;
+		float const w0 = l.BeamW0 + l.BeamHalf;
+		float const w1 = l.BeamW0 + l.BeamHalf + l.BeamSpread * len;
 		float const v = std::max(len * 0.5f, std::fabs(l.LampZ - l.Z) + 280.0f);
 		float const vy = v * _View.ZPixPerLepton;
 		float const back = std::min(0.0f, l.Start - 48.0f);
@@ -397,7 +397,9 @@ void Write_Light(float * dst, GpuWorldLight const & l)
 		{ l.ScreenX, l.ScreenY, l.ScreenR, (l.Kind == GPU_LIGHT_POINT) ? l.ShadowOff : 0.0f }
 	};
 	if (l.Kind == GPU_LIGHT_POOL) {
-		t[0][0] = (l.BeamW0 > 0.0f) ? l.BeamW0 : 36.0f;
+		float const w0_i = std::floor(std::clamp((l.BeamW0 > 0.0f) ? l.BeamW0 : 36.0f, 8.0f, 250.0f) + 0.5f);
+		float const half_i = std::floor(std::clamp(l.BeamHalf, 0.0f, 127.0f) + 0.5f);
+		t[0][0] = w0_i + half_i * (1.0f / 256.0f);
 		t[0][1] = (l.BeamSpread > 0.0f) ? l.BeamSpread : 0.25f;
 		t[2][0] = l.LampX;
 		t[2][1] = l.LampY;

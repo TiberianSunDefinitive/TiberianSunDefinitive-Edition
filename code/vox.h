@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "evaregistry.h"
 #include "vox.hh"
 
 #include <algorithm>
@@ -20,6 +21,13 @@
 #include <cstring>
 
 void Speak(VoxType voice, bool now=false);
+void Speak_By_Name(char const * name, bool now=false);
+void Init_Eva_Registry(void);
+EvaRegistry::Registry const & Get_Eva_Registry(void);
+int Eva_Resolve_Name(char const * name);
+char const * Eva_Entry_Name(int id);
+class SaveStreamClass;
+void Serialize_Eva_Registry(SaveStreamClass & stream);
 void Speak_AI(void);
 void Stop_Speaking(void);
 bool Is_Speaking(void);

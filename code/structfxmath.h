@@ -65,7 +65,10 @@ namespace StructFxMath
 
 	// The looks put to the owner: 0 the first drop (low and quick: the cubic Drop_Pose above, on game seconds), 1 higher
 	// and longer (26.12.14's default), 2 highest and longest, 3 look 1's height and length fading in all the way down,
-	// 4 look 1's height in 0.6 s (the default since the owner found look 1 too slow).
+	// 4 look 1's height over stock Component Tower readiness (14 game ticks = AA_Delay, game seconds) fading in quickly
+	// and dropping right away (the default).
+	int const DROP_READY_TICKS = 14;
+	float const DROP_READY_S = static_cast<float>(DROP_READY_TICKS) / 15.0f;
 	int const DROP_LOOK_COUNT = 5;
 	int const DROP_LOOK_DEFAULT = 4;
 	inline DropLook const DROP_LOOKS[DROP_LOOK_COUNT] = {
@@ -73,7 +76,7 @@ namespace StructFxMath
 		{ 1.4f, 96.0f, 0.18f, 0.30f, true },
 		{ 2.2f, 160.0f, 0.15f, 0.30f, true },
 		{ 1.4f, 96.0f, 0.60f, 0.0f, true },
-		{ 0.6f, 96.0f, 0.25f, 0.15f, true },
+		{ DROP_READY_S, 96.0f, 0.14f, 0.04f, false },
 	};
 
 	/*
@@ -102,18 +105,20 @@ namespace StructFxMath
 	}
 
 	// The pose t seconds (Drop_Clock) after the upgrade was installed, in look 'look', at strength 0 .. 2.
-	inline DropPose Drop_Pose_Look(float t, float strength, int look)
+	// seconds_override > 0 lets callers match a live ruleset tick count instead of the static look duration.
+	inline DropPose Drop_Pose_Look(float t, float strength, int look, float seconds_override)
 	{
 		int const index = Drop_Look_Index(look);
 		if (index == 0) {
 			return(Drop_Pose(t, strength));
 		}
 		DropLook const & l = DROP_LOOKS[index];
+		float const dur = (seconds_override > 0.0f) ? seconds_override : l.Seconds;
 		DropPose pose;
-		if (!(strength > 0.0f) || !(t < l.Seconds) || t < 0.0f) {
+		if (!(strength > 0.0f) || !(t < dur) || t < 0.0f) {
 			return(pose);
 		}
-		float const u = std::clamp(t / l.Seconds, 0.0f, 1.0f);
+		float const u = std::clamp(t / dur, 0.0f, 1.0f);
 		pose.Active = true;
 		float const f = std::clamp(u / l.FadeShare, 0.0f, 1.0f);
 		pose.Opacity = f * f * (3.0f - 2.0f * f);
@@ -121,6 +126,11 @@ namespace StructFxMath
 		float const lowered = d * d * (3.0f - 2.0f * d);
 		pose.LiftPx = l.LiftPx * std::min(strength, 2.0f) * (1.0f - lowered);
 		return(pose);
+	}
+
+	inline DropPose Drop_Pose_Look(float t, float strength, int look)
+	{
+		return(Drop_Pose_Look(t, strength, look, 0.0f));
 	}
 
 
@@ -469,5 +479,68 @@ namespace StructFxMath
 		o.Y = -side;
 		o.Z = static_cast<int>(std::lround(-vent.Dy * 256.0f / 30.0f));
 		return(o);
+	}
+
+	// Localized sparking when a dropped upgrade visually seats onto its structure.
+	float const CONNECT_SPARK_S = 0.34f;
+	float const CONNECT_FLASH_S = 0.11f;
+	int const CONNECT_SPARK_COUNT = 8;
+	float const CONNECT_SPARK_GRAVITY = 240.0f;
+	float const CONNECT_SPARK_TAIL_S = 0.032f;
+
+	struct ConnectSpark
+	{
+		bool Live = false;
+		float HeadX = 0.0f, HeadY = 0.0f;
+		float TailX = 0.0f, TailY = 0.0f;
+		float Left = 0.0f;
+	};
+
+	inline float Spark_Hash(unsigned seed, unsigned salt)
+	{
+		unsigned h = seed * 0x9E3779B1u ^ (salt + 0x7F4A7C15u) * 0x85EBCA77u;
+		h ^= h >> 15;
+		h *= 0x2C1B3C6Du;
+		h ^= h >> 12;
+		h *= 0x297A2D39u;
+		h ^= h >> 15;
+		return(static_cast<float>(h >> 8) / 16777216.0f);
+	}
+
+	inline float Connect_Flash(float dt)
+	{
+		if (dt < 0.0f || dt >= CONNECT_FLASH_S) {
+			return(0.0f);
+		}
+		float const u = dt / CONNECT_FLASH_S;
+		return(std::min(1.0f, dt / 0.015f) * (1.0f - u) * (1.0f - u));
+	}
+
+	inline ConnectSpark Connect_Spark(unsigned seed, int i, float dt, float span_px)
+	{
+		ConnectSpark out;
+		if (dt < 0.0f || dt >= CONNECT_SPARK_S || i < 0 || i >= CONNECT_SPARK_COUNT) {
+			return(out);
+		}
+		unsigned const salt = static_cast<unsigned>(i) * 16u;
+		float const delay = 0.05f * Spark_Hash(seed, salt + 1u);
+		float const life = 0.16f + 0.12f * Spark_Hash(seed, salt + 2u);
+		float const age = dt - delay;
+		if (age < 0.0f || age >= life) {
+			return(out);
+		}
+		float const side = ((i & 1) == 0) ? -1.0f : 1.0f;
+		float const ox = side * span_px * (0.30f + 0.70f * Spark_Hash(seed, salt + 3u));
+		float const oy = (Spark_Hash(seed, salt + 4u) * 2.0f - 1.0f) * 1.5f;
+		float const vx = side * (16.0f + 28.0f * Spark_Hash(seed, salt + 5u)) + (Spark_Hash(seed, salt + 6u) * 2.0f - 1.0f) * 5.0f;
+		float const vy = -(20.0f + 32.0f * Spark_Hash(seed, salt + 7u));
+		float const tail_age = std::max(0.0f, age - CONNECT_SPARK_TAIL_S);
+		out.Live = true;
+		out.HeadX = ox + vx * age;
+		out.HeadY = oy + vy * age + 0.5f * CONNECT_SPARK_GRAVITY * age * age;
+		out.TailX = ox + vx * tail_age;
+		out.TailY = oy + vy * tail_age + 0.5f * CONNECT_SPARK_GRAVITY * tail_age * tail_age;
+		out.Left = 1.0f - age / life;
+		return(out);
 	}
 }

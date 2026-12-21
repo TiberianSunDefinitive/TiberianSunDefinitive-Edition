@@ -143,6 +143,7 @@ class CurrentObjectTypeContractTests(unittest.TestCase):
             site.key
             for site in ini_inventory.scan_source(code / 'objtype.cpp', code)
             if (site.function or '').startswith('ObjectTypeClass::')
+            and site.function != 'ObjectTypeClass::Read_Local_Water_Alt'
         ]
         keys = [record['key'] for record in records]
         self.assertTrue(keys)

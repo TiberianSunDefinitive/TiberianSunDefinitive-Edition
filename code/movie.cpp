@@ -170,6 +170,15 @@ static DSurface * Prepare_Offscreen_Surface(VQHandle * vqa)
 }	// namespace
 
 
+bool Movie_Is_Available(char const * name)
+{
+	if (name == NULL || name[0] == '\0') {
+		return(false);
+	}
+	return(Movie_File_Available(name));
+}
+
+
 bool Movie_Parity_Wanted(void)
 {
 	static int setting = -1;
@@ -234,13 +243,16 @@ void Movie_Parity_Frame_Done(Surface & surface, Rect const & rect)
 
 void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool stretch, bool clrscrn_before)
 {
-	if (Viewdiag_Skip_Movies() && !_ParityListRun) {
-		DebugString("[VIEWDIAG] skip_movie name=%s\n", name != NULL ? name : "");
+	// Outside a campaign, movies play only when the launch file asked for them.
+	if (Session.Type != GAME_NORMAL && !Session.PlayMovies) {
 		return;
 	}
 
-	// Outside a campaign, movies play only when the launch file asked for them.
-	if (Session.Type != GAME_NORMAL && !Session.PlayMovies) {
+	// Opened ahead of the local skip and file tests so the other machines count this movie even if skipped or missing here.
+	MovieSkip::Playback playback(name);
+
+	if (Viewdiag_Skip_Movies() && !_ParityListRun) {
+		DebugString("[VIEWDIAG] skip_movie name=%s\n", name != NULL ? name : "");
 		return;
 	}
 
@@ -254,9 +266,6 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 			return;
 		}
 	}
-
-	// Opened ahead of the file test so the other machines count this movie even if it is missing here.
-	MovieSkip::Playback playback(name);
 
 	if (!Movie_File_Available(name)) {
 		DebugString("Movie %s is not available.\n", name);
@@ -281,7 +290,7 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 
 		DSurface * offscreen = Prepare_Offscreen_Surface(vqa);
 
-		bool dostretch = (stretch == true && (Options.StretchMovies == true || VisibleRect.Width != vqa->InitialRect.Width || VisibleRect.Height != vqa->InitialRect.Height));
+		bool dostretch = (stretch == true && Options.StretchMovies == true);
 
 		if (DSurface::AllowStretchBlits == true && dostretch == true && vqa->InitialRect.Is_Valid()) {
 			vqa->StretchRect = Video_Calculate_FMV_Rect(vqa->InitialRect.Width, vqa->InitialRect.Height, VisibleRect.Width, VisibleRect.Height);

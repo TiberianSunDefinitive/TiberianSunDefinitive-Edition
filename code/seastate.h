@@ -20,7 +20,7 @@
 namespace SeaState {
 
 // How strongly each weather input raises the target (a full input gives this much).
-constexpr float WIND_WEIGHT = 1.0f;		// The wind storm's gust level (IonStormClass::Render_Wind_Storm).
+constexpr float WIND_WEIGHT = 0.45f;		// The wind storm's gust level (IonStormClass::Render_Wind_Storm).
 constexpr float RAIN_WEIGHT = 0.55f;	// Falling rain: a downpour alone is a rough, not a stormy, sea.
 constexpr float ION_WEIGHT = 0.9f;		// An ion storm at full strength.
 constexpr float DUST_WEIGHT = 0.5f;		// A dust storm is wind that the wind storm gives way to.
@@ -31,7 +31,7 @@ constexpr float FALL_FRAMES = 150.0f;
 constexpr float JUMP_FRAMES = 120.0f;	// A clock jump of this many frames or more (or backwards) restarts at the target.
 
 // The wave clock runs this much faster at full sea state (extra clock frames per frame).
-constexpr float TIME_GAIN = 0.9f;
+constexpr float TIME_GAIN = 0.38f;
 constexpr float TIME_WRAP = 1000000.0f;	// Extra clock wraps here, as the water clock itself does.
 
 struct Inputs

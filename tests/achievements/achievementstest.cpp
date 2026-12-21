@@ -206,15 +206,16 @@ void Test_Multiplayer_Fifty_Wins_Past_Ring_Buffer(void)
 void Test_Tour_Of_Duty_Offered_Modes_And_Retired_Filter(void)
 {
 	std::vector<std::string> const offered_16 = {
-		"Battle", "TimedBattle", "FreeForAll", "TeamAlliance", "Duel",
+		"Battle", "FreeForAll", "TeamAlliance", "Duel",
 		"MeatGrinder", "Siege", "UnholyAlliance", "Megawealth", "LandRush",
 		"KingOfTheHill", "SoleSurvivor", "SoleSurvivorDeathmatch",
-		"OrbitalDrop", "DiscArena", "HordeDefence"
+		"OrbitalDrop", "DiscArena", "HordeDefence", "HordeContinuous"
 	};
 
 	Check((int)offered_16.size() == 16, "MODES.INI offers 16 skirmish/MP modes");
 	Check(!AchievementsLogic::Is_Offered_Mode_Id("SNIPERARENA", offered_16), "SNIPERARENA is rejected as retired mode");
 	Check(!AchievementsLogic::Is_Offered_Mode_Id("TACITUSFRAGMENTS", offered_16), "TACITUSFRAGMENTS is rejected as unoffered mode");
+	Check(!AchievementsLogic::Is_Offered_Mode_Id("TIMEDBATTLE", offered_16), "TIMEDBATTLE is rejected as retired mode");
 
 	std::vector<std::string> legacy_set = offered_16;
 	legacy_set.push_back("SNIPERARENA");

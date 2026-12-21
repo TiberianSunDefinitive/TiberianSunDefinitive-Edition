@@ -423,7 +423,7 @@ void DesyncDialogClass::Build_View(ShellDesyncViewType & view) const
 	std::int64_t const now = Monotonic_Milliseconds();
 	view.Host = IsHostDialog;
 	// The saves are looked for now and then, not on every pass of the loop.
-	if (now - LoadCheckedAt >= 2000) {
+	if (LoadCheckedAt == INT64_MIN || now - LoadCheckedAt >= 2000) {
 		LoadCheckedAt = now;
 		LoadFilesPresent = MultiplayerLoadOptionsClass().Files_Present();
 	}

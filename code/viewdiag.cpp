@@ -246,8 +246,10 @@ struct StructStressTest
 	int Frame = 12;
 	int InitialBld = 0;
 	int Collapsed = 0;
+	bool PowerOffApplied = false;
 	std::vector<BuildingClass *> Placed;
 	std::vector<BuildingClass *> Sacrificial;
+	std::vector<BuildingClass *> ToTurnOff;
 };
 StructStressTest _StructStress;
 
@@ -267,6 +269,29 @@ struct LightStressTest
 	std::vector<BuildingClass *> SpotTowers;
 };
 LightStressTest _LightStress;
+
+// Bench only: [Benchmark] CombinedArms=cx:cy:radius:frame spawns a multi-domain stress battle around (cx,cy):
+// aircraft + AA/helipads + Jumpjets, Hover/amphibious squads across water, subterranean APCs/Devil's Tongues + tunnel traffic,
+// Stealth Generator + Stealth Tanks + Mobile Sensor cloak/reveal churn, and mid-run EMP/Ion/Cluster superweapon strikes.
+struct CombinedArmsTest
+{
+	bool Enabled = false;
+	bool Spawned = false;
+	bool EmpFired = false;
+	bool IonFired = false;
+	bool MultiFired = false;
+	int CX = 0;
+	int CY = 0;
+	int Radius = 24;
+	int Frame = 15;
+	int PeakAir = 0;
+	int PeakSub = 0;
+	int PeakHover = 0;
+	int PeakCloaked = 0;
+	int PeakStunned = 0;
+	int PeakTunnel = 0;
+};
+CombinedArmsTest _CombinedArms;
 
 // Bench only: [Benchmark] SaveLoadFrame=save_frame:load_frame performs an unattended mid-mission Save_Game -> Load_Game round-trip.
 // A save_frame of 0 saves nothing and loads the _BENCH_CAMP.SAV an earlier run left in the user folder (a load forward in time).
@@ -1399,6 +1424,19 @@ void Viewdiag_Configure(INIClass const & ini)
 			_LightStress.Frame = std::max(5, fr);
 		}
 	}
+	_CombinedArms = {};
+	{
+		char text[96];
+		ini.Get_String("Benchmark", "CombinedArms", "", text, sizeof(text));
+		int cx = 0, cy = 0, rad = 24, fr = 15;
+		if (text[0] != 0 && sscanf(text, "%d:%d:%d:%d", &cx, &cy, &rad, &fr) >= 2) {
+			_CombinedArms.Enabled = (cx > 0 && cy > 0);
+			_CombinedArms.CX = cx;
+			_CombinedArms.CY = cy;
+			_CombinedArms.Radius = std::clamp(rad, 10, 72);
+			_CombinedArms.Frame = std::max(5, fr);
+		}
+	}
 	_FaceTests.clear();
 	for (int i = 0; i < 16; i++) {
 		char key[32];
@@ -2428,10 +2466,11 @@ void Viewdiag_Tick(void)
 		}
 	}
 	if (_WeatherTrace) {
-		DebugString("[WXTRACE] frame=%d wind=%d type=%d precip=%d rain=%d dust=%d ion=%d storm=%d light=%d\n",
+		DebugString("[WXTRACE] frame=%d wind=%d type=%d precip=%d rain=%d dust=%d ion=%d storm=%d light=%d windspd=%d gashalf=%d\n",
 			(int)Frame, IonStormClass::Sim_Wind_Direction(), (int)IonStormClass::Get_Weather(),
 			IonStormClass::Weather_Precip_Level(), IonStormClass::Sim_Rain_Level(), IonStormClass::Sim_Dust_Level(),
-			IonStormClass::Weather_Ion_Level(), IonStormClass::Weather_Storm_Level(), IonStormClass::Weather_Daylight());
+			IonStormClass::Weather_Ion_Level(), IonStormClass::Weather_Storm_Level(), IonStormClass::Weather_Daylight(),
+			IonStormClass::Sim_Wind_Speed(), ParticleClass::Sim_Gas_Wind_Half_Step());
 		if (GasSystem != nullptr) {
 			auto const & clouds = GasSystem->Particles();
 			for (int i = 0; i < clouds.Count(); ++i) {
@@ -3276,7 +3315,8 @@ void Viewdiag_Tick(void)
 				PlayerPtr->Make_Enemy(enemy);
 				enemy->Make_Enemy(PlayerPtr);
 			}
-			static char const * const power_types[] = { "NAAPWR", "GAPOWR", "NAPOWR", "GAPLUG" };
+			// GAPLUG is an upgrade center (drains power); use actual power plants so the fortress stays energized.
+			static char const * const power_types[] = { "NAAPWR", "NAAPWR", "GAPOWR", "NAPOWR" };
 			static char const * const base_types[] = {
 				"GAPILE", "NAHAND", "GAWEAP", "NAWEAP", "GAREFN", "GASILO", "GASILO",
 				"GARADR", "NARADR", "GATECH", "NATECH", "GAHPAD", "GADEPT",
@@ -3284,7 +3324,7 @@ void Viewdiag_Tick(void)
 				"GASPOT", "GALITE", "GAFIRE", "GALASR", "NALASR"
 			};
 			int placed_total = 0, placed_pwr = 0, placed_prod = 0, placed_def = 0, placed_wall = 0;
-			int const want_power = std::max(24, _StructStress.Count / 6);
+			int const want_power = std::max(28, _StructStress.Count / 5);
 			auto try_place_bld = [&](HouseClass * owner, char const * bname, Cell c) -> BuildingClass * {
 				StructType const sid = BuildingTypeClass::From_Name(bname);
 				if (sid == STRUCT_NONE || !Map.In_Radar(c) || Map[c].Cell_Building() != NULL || Map[c].Cell_Techno() != NULL) return NULL;
@@ -3351,11 +3391,34 @@ void Viewdiag_Tick(void)
 								_StructStress.Sacrificial.push_back(b);
 							}
 						}
-						if (owner == PlayerPtr && (placed_total % 11) == 3 && b->Class->Drain > 0 && !b->Class->IsConstructionYard && b->Class->Get_Weapon(0) == NULL) {
-							b->IsOn = false;
+						if (owner == PlayerPtr && (placed_total % 11) == 3 && (b->Class->Drain > 0 || b->Class->IsPowered) && !b->Class->IsConstructionYard && (b->Class->Get_Weapon(0) == NULL || b->Class->Get_Weapon(0)->Weapon == NULL)) {
+							_StructStress.ToTurnOff.push_back(b);
 						}
 					}
 				}
+			}
+			// Top up outer-ring Advanced Power Plants so both houses have surplus power and Firestorm/defenses stay online.
+			auto ensure_surplus_power = [&](HouseClass * owner, int margin) {
+				if (owner == NULL) return;
+				owner->Recalc_Power_Drain();
+				for (int ring = _StructStress.Radius + 2; ring <= _StructStress.Radius + 36 && owner->Power_Output() < owner->Power_Drain() + margin; ring += 3) {
+					for (int dy = -ring; dy <= ring && owner->Power_Output() < owner->Power_Drain() + margin; dy += 3) {
+						for (int dx = -ring; dx <= ring && owner->Power_Output() < owner->Power_Drain() + margin; dx += 3) {
+							if (std::max(std::abs(dx), std::abs(dy)) < ring - 2) continue;
+							BuildingClass * const bp = try_place_bld(owner, "NAAPWR", Cell(_StructStress.CX + dx, _StructStress.CY + dy));
+							if (bp != NULL) {
+								_StructStress.Placed.push_back(bp);
+								placed_total++;
+								placed_pwr++;
+								owner->Recalc_Power_Drain();
+							}
+						}
+					}
+				}
+			};
+			ensure_surplus_power(PlayerPtr, 600);
+			if (enemy != NULL) {
+				ensure_surplus_power(enemy, 400);
 			}
 			PlayerPtr->Recalc_Power_Drain();
 			PlayerPtr->Activate_Firestorm();
@@ -3388,6 +3451,29 @@ void Viewdiag_Tick(void)
 			DebugString("[VIEWDIAG] struct_stress_spawned frame=%d target=%d placed=%d (power=%d prod=%d def=%d wall=%d) total_bld=%d pwr_out=%d pwr_drain=%d\n",
 				(int)Frame, _StructStress.Count, placed_total, placed_pwr, placed_prod, placed_def, placed_wall,
 				Buildings.Count(), PlayerPtr->Power_Output(), PlayerPtr->Power_Drain());
+		}
+		if (_StructStress.Spawned && !_StructStress.PowerOffApplied && Frame >= _StructStress.Frame + 5) {
+			_StructStress.PowerOffApplied = true;
+			int turned_off = 0;
+			for (BuildingClass * const b : _StructStress.ToTurnOff) {
+				if (b != NULL && b->IsActive && !b->IsInLimbo && b->Strength > 0 && b->IsOn) {
+					b->Turn_Off(true);
+					if (!b->IsOn) turned_off++;
+				}
+			}
+			// Fallback: if none of the modulo picks stayed off, toggle up to 8 draining non-defense player buildings off.
+			for (int i = 0; i < Buildings.Count() && turned_off < 8; i++) {
+				BuildingClass * const b = Buildings[i];
+				if (b == NULL || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || b->House != PlayerPtr || !b->IsOn) continue;
+				if ((b->Class->Drain > 0 || b->Class->IsPowered) && !b->Class->IsConstructionYard && (b->Class->Get_Weapon(0) == NULL || b->Class->Get_Weapon(0)->Weapon == NULL)) {
+					b->Turn_Off(true);
+					if (!b->IsOn) turned_off++;
+				}
+			}
+			if (PlayerPtr != NULL) {
+				PlayerPtr->Recalc_Power_Drain();
+				PlayerPtr->Activate_Firestorm();
+			}
 		}
 		if (_StructStress.Spawned && Frame > _StructStress.Frame && (Frame - _StructStress.Frame) % 25 == 0) {
 			// Periodically detonate up to 2 wounded sacrificial structures to exercise CollapseFX debris, craters, and power recalculation.
@@ -3541,18 +3627,254 @@ void Viewdiag_Tick(void)
 				(int)Frame, Buildings.Count(), powered_lamps, powered_spots, Units.Count(), Bullets.Count(), Anims.Count());
 		}
 	}
+	if (_CombinedArms.Enabled) {
+		if (!_CombinedArms.Spawned && Frame == _CombinedArms.Frame && PlayerPtr != NULL) {
+			_CombinedArms.Spawned = true;
+			HouseClass * enemy = NULL;
+			for (int h = 0; h < Houses.Count(); h++) {
+				HouseClass * const hc = Houses[h];
+				if (hc != NULL && hc != PlayerPtr && !hc->IsObserver && hc->Class != NULL && !hc->Class->IsMultiplayPassive && !hc->IsDefeated) {
+					enemy = hc;
+					break;
+				}
+			}
+			if (enemy != NULL) {
+				PlayerPtr->Make_Enemy(enemy);
+				enemy->Make_Enemy(PlayerPtr);
+			}
+			auto place_ca_bld = [&](HouseClass * owner, char const * bname, int bx, int by, int max_ring) -> BuildingClass * {
+				StructType const sid = BuildingTypeClass::From_Name(bname);
+				if (sid == STRUCT_NONE || owner == NULL) return NULL;
+				for (int ring = 0; ring <= max_ring; ring++) {
+					for (int dy = -ring; dy <= ring; dy += 2) {
+						for (int dx = -ring; dx <= ring; dx += 2) {
+							if (ring > 0 && std::max(std::abs(dx), std::abs(dy)) < ring - 1) continue;
+							Cell const c(bx + dx, by + dy);
+							if (!Map.In_Radar(c) || Map[c].Cell_Building() != NULL || Map[c].Cell_Techno() != NULL) continue;
+							BuildingClass * b = (BuildingClass *)BuildingTypes[(int)sid]->Create_One_Of(owner);
+							if (b != NULL && b->Unlimbo(Coord(c), DIR_N)) {
+								return b;
+							}
+							delete b;
+						}
+					}
+				}
+				return NULL;
+			};
+			auto spawn_ca_unit = [&](HouseClass * owner, char const * uname, int ux, int uy, int max_ring, Dir256 dir, Cell const & dest, bool hunt) -> UnitClass * {
+				UnitType const uid = UnitTypeClass::From_Name(uname);
+				if (uid == UNIT_NONE || owner == NULL) return NULL;
+				for (int ring = 0; ring <= max_ring; ring++) {
+					for (int dy = -ring; dy <= ring; dy++) {
+						for (int dx = -ring; dx <= ring; dx++) {
+							if (std::max(std::abs(dx), std::abs(dy)) != ring) continue;
+							Cell const c(ux + dx, uy + dy);
+							if (!Map.In_Radar(c) || Map[c].Cell_Building() != NULL || Map[c].Cell_Techno() != NULL) continue;
+							UnitClass * u = (UnitClass *)UnitTypes[(int)uid]->Create_One_Of(owner);
+							if (u != NULL && u->Unlimbo(Map[c].Cell_Coord(), dir)) {
+								if (hunt) {
+									u->Assign_Mission(MISSION_HUNT);
+								} else if (Map.In_Radar(dest)) {
+									u->Assign_Mission(MISSION_MOVE);
+									u->Assign_Destination(&Map[dest]);
+								}
+								u->Commence();
+								return u;
+							}
+							delete u;
+						}
+					}
+				}
+				return NULL;
+			};
+			auto spawn_ca_air = [&](HouseClass * owner, char const * aname, int ax, int ay, int max_ring, Dir256 dir, Cell const & target) -> AircraftClass * {
+				AircraftType const aid = AircraftTypeClass::From_Name(aname);
+				if (aid == AIRCRAFT_NONE || owner == NULL) return NULL;
+				for (int ring = 0; ring <= max_ring; ring++) {
+					for (int dy = -ring; dy <= ring; dy += 2) {
+						for (int dx = -ring; dx <= ring; dx += 2) {
+							if (ring > 0 && std::max(std::abs(dx), std::abs(dy)) < ring - 1) continue;
+							Cell const c(ax + dx, ay + dy);
+							if (!Map.In_Radar(c)) continue;
+							AircraftClass * a = (AircraftClass *)AircraftTypes[(int)aid]->Create_One_Of(owner);
+							Coord spawn_coord = Map[c].Cell_Coord();
+							spawn_coord.Z = Map.Get_Height_GL(spawn_coord) + Rule->FlightLevel;
+							if (a != NULL && a->Unlimbo(spawn_coord, dir)) {
+								a->Assign_Mission(MISSION_HUNT);
+								if (Map.In_Radar(target)) {
+									a->Assign_Destination(&Map[target]);
+								}
+								a->Commence();
+								return a;
+							}
+							delete a;
+						}
+					}
+				}
+				return NULL;
+			};
+			int const wx = _CombinedArms.CX - _CombinedArms.Radius;
+			int const wy = _CombinedArms.CY - _CombinedArms.Radius / 2;
+			int const ex = _CombinedArms.CX + _CombinedArms.Radius;
+			int const ey = _CombinedArms.CY + _CombinedArms.Radius / 2;
+			Cell const east_target(ex, ey);
+			Cell const west_target(wx, wy);
+			Cell const mid_target(_CombinedArms.CX, _CombinedArms.CY);
+			int made_bld = 0, made_air = 0, made_hover = 0, made_sub = 0, made_stealth = 0, made_ground = 0, made_jj = 0;
+			// Powered forward outposts: Helipads, AA defenses (SAM + Rocket Towers), EMP Cannon, Stealth Generator, Power.
+			for (int i = 0; i < 6; i++) {
+				if (place_ca_bld(PlayerPtr, "NAAPWR", wx - 6, wy - 6 + i * 3, 12) != NULL) made_bld++;
+				if (enemy != NULL && place_ca_bld(enemy, "NAAPWR", ex + 6, ey - 6 + i * 3, 12) != NULL) made_bld++;
+			}
+			for (int i = 0; i < 4; i++) {
+				if (place_ca_bld(PlayerPtr, "GAHPAD", wx - 2, wy - 4 + i * 3, 12) != NULL) made_bld++;
+				if (place_ca_bld(PlayerPtr, "GAROCK", wx + 4, wy - 6 + i * 4, 12) != NULL) made_bld++;
+				if (enemy != NULL && place_ca_bld(enemy, "NASAM", ex - 4, ey - 6 + i * 4, 12) != NULL) made_bld++;
+			}
+			if (place_ca_bld(PlayerPtr, "GAEMP", wx, wy + 2, 14) != NULL) made_bld++;
+			if (enemy != NULL) {
+				if (place_ca_bld(enemy, "NASTLH", ex - 2, ey, 14) != NULL) made_bld++;
+				if (place_ca_bld(enemy, "NAOBEL", ex - 5, ey - 2, 14) != NULL) made_bld++;
+			}
+			PlayerPtr->Recalc_Power_Drain();
+			if (enemy != NULL) enemy->Recalc_Power_Drain();
+
+			// Air Wing: Orca Fighters, Orca Bombers, Banshees, Harpies.
+			static char const * const gdi_air[] = { "ORCA", "ORCAB", "ORCA", "ORCAB" };
+			static char const * const nod_air[] = { "SCRIN", "APACHE", "SCRIN", "APACHE" };
+			for (int i = 0; i < 12; i++) {
+				if (spawn_ca_air(PlayerPtr, gdi_air[i % 4], wx + (i % 4) * 3, wy - 8 + (i / 4) * 5, 10, DIR_SE, east_target) != NULL) made_air++;
+				if (enemy != NULL && spawn_ca_air(enemy, nod_air[i % 4], ex - (i % 4) * 3, ey - 8 + (i / 4) * 5, 10, DIR_NW, west_target) != NULL) made_air++;
+			}
+			// Jumpjet infantry flying across rivers & cliffs.
+			InfantryType const jj_id = InfantryTypeClass::From_Name("JUMPJET");
+			if (jj_id != INFANTRY_NONE) {
+				for (int i = 0; i < 16; i++) {
+					Cell const jc(wx + 2 + (i % 4) * 2, wy - 4 + (i / 4) * 2);
+					if (!Map.In_Radar(jc)) continue;
+					InfantryClass * jj = (InfantryClass *)InfantryTypes[(int)jj_id]->Create_One_Of(PlayerPtr);
+					if (jj != NULL && jj->Unlimbo(Map[jc].Cell_Coord(), DIR_SE)) {
+						jj->Assign_Mission(MISSION_HUNT);
+						jj->Commence();
+						made_jj++;
+					} else {
+						delete jj;
+					}
+				}
+			}
+			// Amphibious Hover MLRS squads crossing water & engaging.
+			for (int i = 0; i < 16; i++) {
+				if (spawn_ca_unit(PlayerPtr, "HVR", _CombinedArms.CX - 14, _CombinedArms.CY - 12 + i * 2, 14, DIR_SE, east_target, (i % 2) == 0) != NULL) made_hover++;
+				if (enemy != NULL && spawn_ca_unit(enemy, "HVR", _CombinedArms.CX + 14, _CombinedArms.CY - 12 + i * 2, 14, DIR_NW, west_target, (i % 2) == 0) != NULL) made_hover++;
+			}
+			// Subterranean APCs & Devil's Tongues burrowing to distant objectives + Stealth Tanks + Mobile Sensor.
+			for (int i = 0; i < 10; i++) {
+				char const * const stype = (i % 2 == 0) ? "DLTN" : "SAPC";
+				if (enemy != NULL && spawn_ca_unit(enemy, stype, ex - 2, ey - 10 + i * 2, 14, DIR_NW, west_target, false) != NULL) made_sub++;
+				if (spawn_ca_unit(PlayerPtr, "SENSOR", wx + 4, wy - 4 + (i % 4) * 3, 14, DIR_SE, east_target, false) != NULL && i < 4) made_stealth++;
+			}
+			for (int i = 0; i < 12; i++) {
+				if (enemy != NULL && spawn_ca_unit(enemy, "STNK", ex - 6, ey - 12 + i * 2, 14, DIR_NW, mid_target, true) != NULL) made_stealth++;
+			}
+			// Ground & Tunnel Convoy: route units right across the central tunnel / bridge corridor.
+			static char const * const ground_mix[] = { "MMCH", "SONIC", "TTNK", "BGGY", "SMECH", "JUGG" };
+			for (int i = 0; i < 24; i++) {
+				if (spawn_ca_unit(PlayerPtr, ground_mix[i % 6], _CombinedArms.CX - 2, _CombinedArms.CY - 14 + (i % 6) * 2, 12, DIR_S, Cell(_CombinedArms.CX, _CombinedArms.CY + 24), (i % 3) == 0) != NULL) made_ground++;
+				if (enemy != NULL && spawn_ca_unit(enemy, ground_mix[(i + 2) % 6], _CombinedArms.CX + 2, _CombinedArms.CY + 24 - (i % 6) * 2, 12, DIR_N, Cell(_CombinedArms.CX, _CombinedArms.CY - 14), (i % 3) == 0) != NULL) made_ground++;
+			}
+			DebugString("[VIEWDIAG] combined_arms_spawned frame=%d bld=%d air=%d jj=%d hover=%d sub=%d stealth=%d ground=%d\n",
+				(int)Frame, made_bld, made_air, made_jj, made_hover, made_sub, made_stealth, made_ground);
+		}
+		if (_CombinedArms.Spawned && PlayerPtr != NULL) {
+			auto pick_live_foe_cell = [&](Cell const & fallback) -> Cell {
+				for (int i = 0; i < Units.Count(); i++) {
+					UnitClass const * const u = Units[i];
+					if (u != NULL && u->IsActive && !u->IsInLimbo && u->Strength > 0 && u->House != NULL && !PlayerPtr->Is_Ally(u->House) && u->Get_Height_AGL() >= 0) {
+						return u->Get_Cell();
+					}
+				}
+				for (int i = 0; i < Buildings.Count(); i++) {
+					BuildingClass const * const b = Buildings[i];
+					if (b != NULL && b->IsActive && !b->IsInLimbo && b->Strength > 0 && b->House != NULL && !PlayerPtr->Is_Ally(b->House)) {
+						return b->Center_Coord().As_Cell();
+					}
+				}
+				return fallback;
+			};
+			auto fire_super = [&](SuperWeaponType stype, Cell const & at, char const * tag) {
+				if (stype == SUPER_NONE || (int)stype >= PlayerPtr->SuperWeapon.Count()) return;
+				SuperClass * const sup = PlayerPtr->SuperWeapon[(int)stype];
+				if (sup == NULL || !Map.In_Radar(at)) return;
+				sup->Enable();
+				sup->Forced_Charge(false);
+				sup->Place(at, false);
+				DebugString("[VIEWDIAG] combined_arms_super frame=%d kind=%s at=%d,%d\n", (int)Frame, tag, (int)at.X, (int)at.Y);
+			};
+			if (!_CombinedArms.EmpFired && Frame >= _CombinedArms.Frame + 90) {
+				_CombinedArms.EmpFired = true;
+				fire_super(SUPER_EM_PULSE, pick_live_foe_cell(Cell(_CombinedArms.CX + _CombinedArms.Radius / 2, _CombinedArms.CY + _CombinedArms.Radius / 4)), "EMP");
+			}
+			if (!_CombinedArms.IonFired && Frame >= _CombinedArms.Frame + 180) {
+				_CombinedArms.IonFired = true;
+				fire_super(SUPER_ION_CANNON, pick_live_foe_cell(Cell(_CombinedArms.CX + _CombinedArms.Radius - 2, _CombinedArms.CY + _CombinedArms.Radius / 2)), "ION");
+			}
+			if (!_CombinedArms.MultiFired && Frame >= _CombinedArms.Frame + 260) {
+				_CombinedArms.MultiFired = true;
+				fire_super(SUPER_MULTI_MISSILE, pick_live_foe_cell(Cell(_CombinedArms.CX, _CombinedArms.CY)), "MULTI");
+			}
+			if (Frame > _CombinedArms.Frame && (Frame - _CombinedArms.Frame) % 45 == 0) {
+				int live_air = 0, live_hover = 0, live_sub = 0, live_cloaked = 0, live_stunned = 0, in_tunnel = 0;
+				for (int i = 0; i < Aircraft.Count(); i++) {
+					AircraftClass * const a = Aircraft[i];
+					if (a == NULL || !a->IsActive || a->IsInLimbo || a->Strength <= 0) continue;
+					live_air++;
+					if (a->Get_Mission() == MISSION_GUARD || a->Get_Mission() == MISSION_NONE) {
+						a->Assign_Mission(MISSION_HUNT);
+						a->Commence();
+					}
+				}
+				for (int i = 0; i < Units.Count(); i++) {
+					UnitClass * const u = Units[i];
+					if (u == NULL || !u->IsActive || u->IsInLimbo || u->Strength <= 0) continue;
+					if (u->Class->Speed == SPEED_HOVER) live_hover++;
+					if (u->Get_Height_AGL() < 0) live_sub++;
+					if (u->CurrentTube >= 0) in_tunnel++;
+					if (u->Cloak != UNCLOAKED) live_cloaked++;
+					if (u->StunDuration > 0) live_stunned++;
+				}
+				for (int i = 0; i < Buildings.Count(); i++) {
+					BuildingClass const * const b = Buildings[i];
+					if (b == NULL || !b->IsActive || b->IsInLimbo || b->Strength <= 0) continue;
+					if (b->Cloak != UNCLOAKED) live_cloaked++;
+					if (b->StunDuration > 0) live_stunned++;
+				}
+				_CombinedArms.PeakAir = std::max(_CombinedArms.PeakAir, live_air);
+				_CombinedArms.PeakSub = std::max(_CombinedArms.PeakSub, live_sub);
+				_CombinedArms.PeakHover = std::max(_CombinedArms.PeakHover, live_hover);
+				_CombinedArms.PeakCloaked = std::max(_CombinedArms.PeakCloaked, live_cloaked);
+				_CombinedArms.PeakStunned = std::max(_CombinedArms.PeakStunned, live_stunned);
+				_CombinedArms.PeakTunnel = std::max(_CombinedArms.PeakTunnel, in_tunnel);
+				DebugString("[VIEWDIAG] combined_arms_tick frame=%d air=%d(pk=%d) hover=%d(pk=%d) sub=%d(pk=%d) tunnel=%d(pk=%d) cloaked=%d(pk=%d) stunned=%d(pk=%d) bullets=%d anims=%d\n",
+					(int)Frame, live_air, _CombinedArms.PeakAir, live_hover, _CombinedArms.PeakHover,
+					live_sub, _CombinedArms.PeakSub, in_tunnel, _CombinedArms.PeakTunnel,
+					live_cloaked, _CombinedArms.PeakCloaked, live_stunned, _CombinedArms.PeakStunned,
+					Bullets.Count(), Anims.Count());
+			}
+		}
+	}
 	Depot_Test_Tick();
 	if (_SaveLoad.SaveFrame > 0 && !_SaveLoad.SaveDone && Frame == _SaveLoad.SaveFrame && PlayerPtr != NULL) {
 		_SaveLoad.SaveDone = true;
 		int const pre_u = Units.Count();
 		int const pre_i = Infantry.Count();
 		int const pre_b = Buildings.Count();
+		int const pre_a = Aircraft.Count();
 		int const pre_tm = Teams.Count();
 		int const pre_tr = Triggers.Count();
 		bool const ok = Save_Game("_BENCH_CAMP.SAV", "Benchmark Campaign Stability Probe");
 		Random2Class save_rng = Scen->RandomNumber;
-		DebugString("[VIEWDIAG] saveload_save frame=%d scen=%s ok=%d units=%d inf=%d bld=%d teams=%d triggers=%d bullets=%d rng=%08x\n",
-			(int)Frame, Scen != NULL ? Scen->ScenarioName : "", (int)ok, pre_u, pre_i, pre_b, pre_tm, pre_tr, Bullets.Count(), (unsigned)save_rng());
+		DebugString("[VIEWDIAG] saveload_save frame=%d scen=%s ok=%d units=%d inf=%d bld=%d air=%d teams=%d triggers=%d bullets=%d rng=%08x\n",
+			(int)Frame, Scen != NULL ? Scen->ScenarioName : "", (int)ok, pre_u, pre_i, pre_b, pre_a, pre_tm, pre_tr, Bullets.Count(), (unsigned)save_rng());
 		Log_Voice_Seeds("save");
 	}
 	if (_SaveLoad.LoadFrame > 0 && (_SaveLoad.SaveDone || _SaveLoad.SaveFrame == 0) && !_SaveLoad.LoadDone && Frame == _SaveLoad.LoadFrame) {
@@ -3570,16 +3892,16 @@ void Viewdiag_Tick(void)
 			}
 		}
 		Random2Class load_rng = Scen->RandomNumber;
-		DebugString("[VIEWDIAG] saveload_load ask_frame=%d restored_frame=%d scen=%s ok=%d units=%d inf=%d bld=%d teams=%d triggers=%d bullets=%d rng=%08x\n",
+		DebugString("[VIEWDIAG] saveload_load ask_frame=%d restored_frame=%d scen=%s ok=%d units=%d inf=%d bld=%d air=%d teams=%d triggers=%d bullets=%d rng=%08x\n",
 			ask_frame, (int)Frame, Scen != NULL ? Scen->ScenarioName : "", (int)ok,
-			Units.Count(), Infantry.Count(), Buildings.Count(), Teams.Count(), Triggers.Count(), Bullets.Count(), (unsigned)load_rng());
+			Units.Count(), Infantry.Count(), Buildings.Count(), Aircraft.Count(), Teams.Count(), Triggers.Count(), Bullets.Count(), (unsigned)load_rng());
 		Log_Voice_Seeds("load");
 	}
 	if (_SaveLoad.LoadDone && !_SaveLoad.PostLogged && Frame >= _SaveLoad.LoadFrame + 20) {
 		_SaveLoad.PostLogged = true;
-		DebugString("[VIEWDIAG] saveload_post frame=%d scen=%s units=%d inf=%d bld=%d teams=%d triggers=%d bullets=%d anims=%d\n",
+		DebugString("[VIEWDIAG] saveload_post frame=%d scen=%s units=%d inf=%d bld=%d air=%d teams=%d triggers=%d bullets=%d anims=%d\n",
 			(int)Frame, Scen != NULL ? Scen->ScenarioName : "",
-			Units.Count(), Infantry.Count(), Buildings.Count(), Teams.Count(), Triggers.Count(), Bullets.Count(), Anims.Count());
+			Units.Count(), Infantry.Count(), Buildings.Count(), Aircraft.Count(), Teams.Count(), Triggers.Count(), Bullets.Count(), Anims.Count());
 	}
 	if (_CrateDemo.Enabled) {
 		if (!_CrateDemo.Resolved && Frame >= 5) {

@@ -79,11 +79,12 @@ bgfx::ProgramHandle _LayerProg = BGFX_INVALID_HANDLE;
 
 enum {
 	U_FRAME, U_TIME, U_DOME, U_CLIP, U_APEX, U_INV0, U_INV1, U_INV2, U_GROUND, U_PAGE, U_LATTICE,
-	U_GROUND_IN, U_GROUND_OUT, U_RULE, U_PULSE_COL, U_DRIFT, U_BLUR, U_STREAK, U_COUNT
+	U_GROUND_IN, U_GROUND_OUT, U_RULE, U_PULSE_COL, U_DRIFT, U_BLUR, U_STREAK, U_STUDIO, U_STUDIO2, U_COUNT
 };
 char const * const UNIFORM_NAMES[U_COUNT] = {
 	"u_hsFrame", "u_hsTime", "u_hsDome", "u_hsClip", "u_hsApex", "u_hsInv0", "u_hsInv1", "u_hsInv2", "u_hsGround",
-	"u_hsPage", "u_hsLattice", "u_hsGroundIn", "u_hsGroundOut", "u_hsRule", "u_hsPulseCol", "u_hsDrift", "u_hsBlur", "u_hsStreak"
+	"u_hsPage", "u_hsLattice", "u_hsGroundIn", "u_hsGroundOut", "u_hsRule", "u_hsPulseCol", "u_hsDrift", "u_hsBlur", "u_hsStreak",
+	"u_hsStudio", "u_hsStudio2"
 };
 bgfx::UniformHandle _Uniforms[U_COUNT];
 bgfx::UniformHandle _PulseUniform = BGFX_INVALID_HANDLE;
@@ -92,6 +93,7 @@ bgfx::UniformHandle _BaseSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _IdsSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _StateSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _CoronaSampler = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _SatSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _LayerSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _UvSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _LayerInfoUniform = BGFX_INVALID_HANDLE;
@@ -101,6 +103,7 @@ bgfx::TextureHandle _BaseTex = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _IdsTex = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _StateTex = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _CoronaTex = BGFX_INVALID_HANDLE;
+bgfx::TextureHandle _SatTex = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _WhiteTex = BGFX_INVALID_HANDLE;
 
 std::vector<uint32_t> _Base;
@@ -109,6 +112,9 @@ int _BaseH = 0;
 std::vector<uint16_t> _Ids;
 int _IdsW = 0;
 int _IdsH = 0;
+std::vector<uint32_t> _Sat;
+int _SatW = 0;
+int _SatH = 0;
 uint8_t _State[GPUSHELL_STATE_TEXELS * 4] = {};
 uint8_t _Corona[180] = {};
 
@@ -189,7 +195,71 @@ void Destroy_Textures(void)
 	Destroy(_IdsTex);
 	Destroy(_StateTex);
 	Destroy(_CoronaTex);
+	Destroy(_SatTex);
 	Destroy(_WhiteTex);
+}
+
+
+static std::vector<uint32_t> Build_Mips_BGRA8(std::vector<uint32_t> const & base, int w, int h)
+{
+	std::vector<uint32_t> out;
+	size_t total = 0;
+	int mw = w, mh = h;
+	for (;;) {
+		total += (size_t)mw * (size_t)mh;
+		if (mw == 1 && mh == 1) break;
+		mw = std::max(1, mw >> 1);
+		mh = std::max(1, mh >> 1);
+	}
+	out.reserve(total);
+	out.insert(out.end(), base.begin(), base.end());
+	size_t prev_off = 0;
+	int pw = w, ph = h;
+	while (pw > 1 || ph > 1) {
+		int const nw = std::max(1, pw >> 1);
+		int const nh = std::max(1, ph >> 1);
+		size_t const cur_off = out.size();
+		out.resize(cur_off + (size_t)nw * (size_t)nh);
+		uint32_t const * src = out.data() + prev_off;
+		uint32_t * dst = out.data() + cur_off;
+		for (int y = 0; y < nh; y++) {
+			int const y0 = std::min(ph - 1, y * 2);
+			int const y1 = std::min(ph - 1, y0 + 1);
+			for (int x = 0; x < nw; x++) {
+				int const x0 = std::min(pw - 1, x * 2);
+				int const x1 = std::min(pw - 1, x0 + 1);
+				uint32_t const p00 = src[(size_t)y0 * pw + x0];
+				uint32_t const p10 = src[(size_t)y0 * pw + x1];
+				uint32_t const p01 = src[(size_t)y1 * pw + x0];
+				uint32_t const p11 = src[(size_t)y1 * pw + x1];
+				uint32_t acc = 0;
+				for (int shift = 0; shift <= 24; shift += 8) {
+					unsigned const sum = ((p00 >> shift) & 255u) + ((p10 >> shift) & 255u) + ((p01 >> shift) & 255u) + ((p11 >> shift) & 255u) + 2u;
+					acc |= (sum >> 2) << shift;
+				}
+				dst[(size_t)y * nw + x] = acc;
+			}
+		}
+		prev_off = cur_off;
+		pw = nw;
+		ph = nh;
+	}
+	return(out);
+}
+
+void Upload_Sat(void)
+{
+	Destroy(_SatTex);
+	if (_Sat.empty() || _SatW <= 0 || _SatH <= 0) return;
+	bool const pot = (_SatW & (_SatW - 1)) == 0 && (_SatH & (_SatH - 1)) == 0;
+	if (pot) {
+		std::vector<uint32_t> mips = Build_Mips_BGRA8(_Sat, _SatW, _SatH);
+		_SatTex = bgfx::createTexture2D((uint16_t)_SatW, (uint16_t)_SatH, true, 1, bgfx::TextureFormat::BGRA8,
+			BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_ANISOTROPIC | BGFX_SAMPLER_MAG_ANISOTROPIC, bgfx::copy(mips.data(), (uint32_t)(mips.size() * 4)));
+	} else {
+		_SatTex = bgfx::createTexture2D((uint16_t)_SatW, (uint16_t)_SatH, false, 1, bgfx::TextureFormat::BGRA8,
+			BGFX_SAMPLER_V_CLAMP, bgfx::copy(_Sat.data(), (uint32_t)(_Sat.size() * 4)));
+	}
 }
 
 
@@ -198,8 +268,15 @@ void Upload_Base(void)
 	Destroy(_BaseTex);
 	if (_Base.empty()) return;
 	// 0xAARRGGBB little-endian is BGRA8 in memory.
-	_BaseTex = bgfx::createTexture2D((uint16_t)_BaseW, (uint16_t)_BaseH, false, 1, bgfx::TextureFormat::BGRA8,
-		BGFX_SAMPLER_V_CLAMP, bgfx::copy(_Base.data(), (uint32_t)(_Base.size() * 4)));
+	bool const pot = (_BaseW & (_BaseW - 1)) == 0 && (_BaseH & (_BaseH - 1)) == 0;
+	if (pot) {
+		std::vector<uint32_t> mips = Build_Mips_BGRA8(_Base, _BaseW, _BaseH);
+		_BaseTex = bgfx::createTexture2D((uint16_t)_BaseW, (uint16_t)_BaseH, true, 1, bgfx::TextureFormat::BGRA8,
+			BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_ANISOTROPIC | BGFX_SAMPLER_MAG_ANISOTROPIC, bgfx::copy(mips.data(), (uint32_t)(mips.size() * 4)));
+	} else {
+		_BaseTex = bgfx::createTexture2D((uint16_t)_BaseW, (uint16_t)_BaseH, false, 1, bgfx::TextureFormat::BGRA8,
+			BGFX_SAMPLER_V_CLAMP, bgfx::copy(_Base.data(), (uint32_t)(_Base.size() * 4)));
+	}
 }
 
 
@@ -237,6 +314,7 @@ void Restore_Globe(void)
 	Upload_Ids();
 	Upload_State();
 	Upload_Corona();
+	Upload_Sat();
 	uint32_t const white = 0xFFFFFFFFu;
 	_WhiteTex = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::BGRA8, BGFX_SAMPLER_POINT, bgfx::copy(&white, 4));
 }
@@ -313,6 +391,7 @@ bool GpuShell_Init(void)
 		_IdsSampler = bgfx::createUniform("s_hsIds", bgfx::UniformType::Sampler);
 		_StateSampler = bgfx::createUniform("s_hsState", bgfx::UniformType::Sampler);
 		_CoronaSampler = bgfx::createUniform("s_hsCorona", bgfx::UniformType::Sampler);
+		_SatSampler = bgfx::createUniform("s_hsSat", bgfx::UniformType::Sampler);
 		_LayerSampler = bgfx::createUniform("s_slTex", bgfx::UniformType::Sampler);
 		_UvSampler = bgfx::createUniform("s_slUv", bgfx::UniformType::Sampler);
 		_LayerInfoUniform = bgfx::createUniform("u_slInfo", bgfx::UniformType::Vec4);
@@ -354,6 +433,7 @@ void GpuShell_Shutdown(void)
 	Destroy(_IdsSampler);
 	Destroy(_StateSampler);
 	Destroy(_CoronaSampler);
+	Destroy(_SatSampler);
 	Destroy(_LayerSampler);
 	Destroy(_UvSampler);
 	Destroy(_LayerInfoUniform);
@@ -546,6 +626,28 @@ void GpuShell_Set_Corona(float const energy[180])
 }
 
 
+void GpuShell_Set_Sat(uint32_t const * rgba, int width, int height)
+{
+	if (rgba == nullptr || width <= 0 || height <= 0) {
+		_Sat.clear();
+		_Sat.shrink_to_fit();
+		_SatW = _SatH = 0;
+		Destroy(_SatTex);
+		return;
+	}
+	_Sat.assign(rgba, rgba + (size_t)width * height);
+	_SatW = width;
+	_SatH = height;
+	if (_Ready) Upload_Sat();
+}
+
+
+bool GpuShell_Has_Sat(void)
+{
+	return(bgfx::isValid(_SatTex));
+}
+
+
 void GpuShell_Release(void)
 {
 	_Frame = HoloFrameType();
@@ -553,7 +655,9 @@ void GpuShell_Release(void)
 	_Base.shrink_to_fit();
 	_Ids.clear();
 	_Ids.shrink_to_fit();
-	_BaseW = _BaseH = _IdsW = _IdsH = 0;
+	_Sat.clear();
+	_Sat.shrink_to_fit();
+	_BaseW = _BaseH = _IdsW = _IdsH = _SatW = _SatH = 0;
 	Destroy(_CoverTex);
 	_CoverW = _CoverH = 0;
 	_CoverWanted = false;
@@ -725,6 +829,8 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 		Set_Vec(U_DRIFT, f.Drift[0], f.Drift[1], f.Streaks ? 1.0f : 0.0f, blur ? f.BlurSigma : 0.0f);
 		Set_Vec(U_BLUR, f.Blur.X, f.Blur.Y, f.Blur.X + f.Blur.W, f.Blur.Y + f.Blur.H);
 		Set_Vec(U_STREAK, f.Streak[0], f.Streak[1], f.Streak[2], f.Streak[3]);
+		Set_Vec(U_STUDIO, f.Neutral, f.Tiberium, f.RotorAngle, f.DimGlobe);
+		Set_Vec(U_STUDIO2, f.ScanAlpha, f.MapNod, f.MapNeutral, GpuShell_Has_Sat() ? 1.0f : 0.0f);
 		float pulses[HOLO_MAX_PULSES][4] = {};
 		float alphas[8] = {};
 		for (int i = 0; i < f.PulseCount; i++) {
@@ -738,6 +844,7 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 		bgfx::setTexture(1, _IdsSampler, bgfx::isValid(_IdsTex) ? _IdsTex : white, BGFX_SAMPLER_POINT | BGFX_SAMPLER_V_CLAMP);
 		bgfx::setTexture(2, _StateSampler, _StateTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
 		bgfx::setTexture(3, _CoronaSampler, _CoronaTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
+		bgfx::setTexture(4, _SatSampler, bgfx::isValid(_SatTex) ? _SatTex : white, BGFX_SAMPLER_V_CLAMP);
 		bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
 		bgfx::submit(view, _DomeProg);
 	}
@@ -756,7 +863,8 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 		float mode = 0.0f;
 		// The texture's size (for the feed's minification) and, for NV12, its colour space.
 		float info[4] = {1.0f, 1.0f, 0.0f, 0.0f};
-		if (d.Kind == HOLO_DRAW_TEXTURE || d.Kind == HOLO_DRAW_FEED) {
+		float qu0 = d.U0, qv0 = d.V0, qu1 = d.U1, qv1 = d.V1;
+		if (d.Kind == HOLO_DRAW_TEXTURE || d.Kind == HOLO_DRAW_FEED || d.Kind == HOLO_DRAW_ARCHIVE_CARD) {
 			if (d.Layer < 0 || d.Layer >= HOLO_LAYER_COUNT || !bgfx::isValid(_Layers[d.Layer].Tex)) continue;
 			LayerTex const & l = _Layers[d.Layer];
 			tex = l.Tex;
@@ -772,6 +880,11 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 					info[2] = l.Bt709 ? 1.0f : 0.0f;
 					info[3] = l.Full ? 1.0f : 0.0f;
 				}
+			} else if (d.Kind == HOLO_DRAW_ARCHIVE_CARD) {
+				mode = 6.0f;
+				sampler = BGFX_SAMPLER_UVW_CLAMP;
+				info[2] = (d.Argb != 0u) ? 1.0f : 0.0f;
+				info[3] = std::max(2.0f, 8.0f * f.Scale);
 			}
 		} else if (d.Kind == HOLO_DRAW_CROSSFADE) {
 			if (d.Layer < 0 || d.Layer >= HOLO_LAYER_COUNT || !bgfx::isValid(_Layers[d.Layer].Tex)) continue;
@@ -783,6 +896,20 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 			info[1] = (float)l.Height;
 			mode = 5.0f;
 			a = d.Opacity < 0.0f ? 0.0f : (d.Opacity > 1.0f ? 1.0f : d.Opacity);
+		} else if (d.Kind == HOLO_DRAW_RADIAL) {
+			mode = 7.0f;
+			qu0 = 0.0f;
+			qv0 = 0.0f;
+			qu1 = 1.0f;
+			qv1 = 1.0f;
+			info[0] = d.U0;
+			info[1] = d.V0;
+			info[2] = d.U1;
+			info[3] = d.V1;
+			r = ((d.Argb >> 16) & 0xFF) / 255.0f;
+			g = ((d.Argb >> 8) & 0xFF) / 255.0f;
+			b = (d.Argb & 0xFF) / 255.0f;
+			a = d.Opacity;
 		} else if (d.Kind == HOLO_DRAW_FILL) {
 			mode = 1.0f;
 			a = ((d.Argb >> 24) / 255.0f) * d.Opacity;
@@ -792,7 +919,7 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 		} else {
 			mode = 2.0f;
 		}
-		if (!Quad(std::round(x0), std::round(y0), std::round(x1), std::round(y1), d.U0, d.V0, d.U1, d.V1, mode, d.Rect.H * 0.5f, r, g, b, a)) break;
+		if (!Quad(std::round(x0), std::round(y0), std::round(x1), std::round(y1), qu0, qv0, qu1, qv1, mode, d.Rect.H * 0.5f, r, g, b, a)) break;
 		bgfx::setUniform(_LayerInfoUniform, info);
 		bgfx::setTexture(0, _LayerSampler, tex, (uint32_t)sampler);
 		bgfx::setTexture(1, _UvSampler, uv, (uint32_t)sampler);

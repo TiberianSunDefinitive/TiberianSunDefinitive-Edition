@@ -14,6 +14,8 @@
 #include "loco.h"
 
 
+class CRCEngine;
+
 /*
  * Carries a CliffLeap= vehicle up or down a cliff on a whole-number arc (cliffleap.h). It is borrowed for the one
  * leap, like the drop pod, and hands the vehicle's own locomotor back on landing.
@@ -29,6 +31,7 @@ class LeapLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
+		void Compute_CRC(CRCEngine & crc) const;
 
 		virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, LPVOID * ppvObject) override;
 		virtual ULONG STDMETHODCALLTYPE AddRef(void) override {return(BASECLASS::AddRef());}

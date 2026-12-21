@@ -75,6 +75,20 @@ inline LayoutType Layout_Menu(void)
 }
 
 
+// MenuStudio/Globe enlarged hemisphere pose (renderer.js:3: X=1470, Y=597, R=700 CSS -> 2x design units).
+inline LayoutType Layout_Studio(void)
+{
+	LayoutType l;
+	l.Clip = {0.0, 0.0, 3840.0, 2160.0};
+	l.Hit = {1440.0, 0.0, 2400.0, 2160.0};
+	l.Ground = false;
+	l.CX = 2.0 * 1470.0;
+	l.CY = 2.0 * 597.0;
+	l.R = 2.0 * 700.0;
+	return(l);
+}
+
+
 // Which way the menu's call-out box of the given width leaves its reticle: 1 right, -1 left where it would cross the
 // page's right edge (1840 CSS).
 inline double Callout_Side(double x, double width)

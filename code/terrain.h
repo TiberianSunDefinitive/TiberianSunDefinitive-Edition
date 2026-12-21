@@ -36,6 +36,8 @@
 #include "stage.h"
 #include "terrtype.h"
 
+class LightSourceClass;
+
 
 /****************************************************************************
 **	Each type of terrain has certain pieces of static information associated
@@ -165,6 +167,10 @@ class TerrainClass : public ObjectClass, public StageClass
 		 * the current scroll position from it rather than converting the coordinate again.
 		 */
 		Point2D RenderPixelPos;
+
+		LightSourceClass * LightSource;
+
+		void Destroy_Light_Source(void);
 
 		/*
 		 * This is the name of the scenario INI section that lists the terrain objects to

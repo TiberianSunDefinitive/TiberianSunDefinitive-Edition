@@ -70,6 +70,7 @@
 #include "mixfile.h"
 #include "overlay.h"
 #include "resource.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "shapeset.h"
@@ -122,7 +123,8 @@ OverlayTypeClass::OverlayTypeClass(char const * ininame) :
 	IsOverrides(false),
 	CellAnim(NULL),
 	IsDrawFlat(true),
-	IsARock(false)
+	IsARock(false),
+	IsWaterTunnel(false)
 {
 	Create_ID();
 
@@ -375,6 +377,7 @@ bool OverlayTypeClass::Read_INI(CCINIClass const & ini)
 		IsChainReaction = ini.Get_Bool(IniName, "ChainReaction", IsChainReaction);
 		IsDrawFlat = ini.Get_Bool(IniName, "DrawFlat", IsDrawFlat);
 		IsARock = ini.Get_Bool(IniName, "IsARock", IsARock);
+		IsWaterTunnel = ini.Get_Bool(IniName, "WaterTunnel", IsWaterTunnel);
 
 		return(true);
 	}
@@ -423,6 +426,9 @@ void OverlayTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsCrate);
 	crc(IsCrateTrigger);
 	crc(IsExplosive);
+	if (IsWaterTunnel) {
+		crc(IsWaterTunnel);
+	}
 }
 
 
@@ -480,6 +486,11 @@ void OverlayTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsOverrides);
 	stream.Serialize(IsDrawFlat);
 	stream.Serialize(IsARock);
+	if (stream.Version() >= SaveStamps::Terrain_And_Tiberium_Options) {
+		stream.Serialize(IsWaterTunnel);
+	} else if (stream.Is_Loading()) {
+		IsWaterTunnel = false;
+	}
 }
 
 

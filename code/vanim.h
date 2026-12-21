@@ -43,6 +43,7 @@ class VoxelAnimClass : public ObjectClass, public BounceClass
 		virtual bool Render(Rect &cliprect, bool forced, bool extras_only) const override;
 		virtual void Draw_It(Point2D const &point, Rect const &cliprect) const override;
 		virtual void AI(void) override;
+		virtual void Delete_Me(void) override;
 		virtual LayerType In_Which_Layer(void) const override;
 		virtual ObjectTypeClass const * Class_Of(void) const override;
 		virtual Cell const * Occupy_List(bool placement=false) const override;

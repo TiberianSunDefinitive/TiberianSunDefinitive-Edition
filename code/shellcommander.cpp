@@ -76,6 +76,17 @@ class CommanderDossierScreenClass : public ShellScreenClass
 		virtual int Key(int code, int key) override;
 		virtual void Wheel(int id, int arg, int steps) override;
 
+	protected:
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
+
 	private:
 		struct RosterItem
 		{
@@ -493,7 +504,7 @@ void CommanderDossierScreenClass::Render(ShellCanvasClass & canvas)
 	char matches[32];
 	std::snprintf(matches, sizeof(matches), "%d", Data.Overall.Matches);
 
-	Header(canvas, "COMMANDER DOSSIER", "CMD 08", {
+	Header(canvas, "COMMANDER DOSSIER", "", {
 		{"PROFILE", profile, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON},
 		{"MEMORY", Options.RememberHabits ? "ACTIVE" : "OFF IN OPTIONS", Options.RememberHabits ? SHELL_GREEN : SHELL_AMBER, SHELL_BLACK},
 		{"SKIRMISHES", matches, SHELL_PANEL2, SHELL_WHITE},
@@ -514,13 +525,16 @@ void CommanderDossierScreenClass::Render(ShellCanvasClass & canvas)
 	Render_Mix_Panel(canvas, SHELL_MARGIN, top + upper_h + gap, left_w, lower_h);
 	Render_Roster_Panel(canvas, right_x, top, right_w, bottom - top);
 
-	float const by = SHELL_DESIGN_HEIGHT - 80.0f - 96.0f;
-	float const backx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
-	Button(canvas, backx, by, 560.0f, 96.0f, "BACK", HIT_BACK, 0, true);
-	Button(canvas, SHELL_MARGIN, by, 560.0f, 96.0f, "RESET MEMORY [R]", HIT_RESET_OPEN, 0, false);
-	canvas.Text(SHELL_MARGIN + 600.0f, by + 34.0f,
-		"COMMANDERS.INI " SHELL_DOT " SINGLE-PLAYER SKIRMISH ONLY " SHELL_DOT " SEEN HABITS ONLY",
-		SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
+	bool const holo = Holo_Drawing(canvas);
+	float const by = SHELL_FOOT_Y;
+	float const rightx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
+	Button(canvas, holo ? SHELL_MARGIN : rightx, by, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
+	Button(canvas, holo ? rightx : SHELL_MARGIN, by, 560.0f, SHELL_FOOT_H, holo ? "RESET MEMORY" : "RESET MEMORY [R]", HIT_RESET_OPEN, 0, false);
+	if (!holo) {
+		canvas.Text(SHELL_MARGIN + 600.0f, by + 34.0f,
+			"COMMANDERS.INI " SHELL_DOT " SINGLE-PLAYER SKIRMISH ONLY " SHELL_DOT " SEEN HABITS ONLY",
+			SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
+	}
 
 	if (ConfirmReset) {
 		Render_Reset_Prompt(canvas);

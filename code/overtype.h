@@ -147,13 +147,8 @@ class OverlayTypeClass: public ObjectTypeClass
 		 * given a vertical gradient so that objects sort correctly against it.
 		 */
 		bool IsDrawFlat;
-
-		/*
-		 * If this overlay is a rock formation, then this flag will be true. Rocks skip the
-		 * vertical lift given to other upright overlays, and a unit on a ramp beside one takes
-		 * a depth adjustment of its own so that it does not sink into the rock.
-		 */
 		bool IsARock;
+		bool IsWaterTunnel;
 
 		//----------------------------------------------------------
 		OverlayTypeClass(char const * ininame = NULL);

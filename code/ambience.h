@@ -52,4 +52,15 @@ namespace Ambience {
 	/// layer toggle, silent unless the place is near the view and not under shroud or fog, and
 	/// rate-limited against nearby herd sounds (lifesound.h). Reads and changes nothing in the simulation.
 	void Lifeform_Sound(VocClass & voc, Coord const & at, char const * context = NULL);
+
+	/// Audio-visual foley hooks (presentation-only, gated by Options.IsFoleyDestruction & visibility).
+	void On_Building_Collapse(Coord const & at, int mode, int effect, int material, int size_kind, bool c4_kill);
+	void On_Vehicle_Death(Coord const & at, int archetype, int env, int warhead, bool turret_blowoff);
+	void On_Aircraft_Crash_Start(unsigned unit_id, Coord const & at);
+	void On_Aircraft_Crash_Move(unsigned unit_id, Coord const & at);
+	void On_Aircraft_Crash_Impact(unsigned unit_id, Coord const & at, int env);
+	void On_Hit_Impact(Coord const & at, int impact_kind, float gain = 1.0f);
+	void On_Vehicle_Idle_Move(Coord const & at, bool heavy);
+	void Note_Visible_Combat(Coord const & at, float weight);
+	void Lightning_At(Coord const & at);
 }

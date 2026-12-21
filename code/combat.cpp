@@ -35,6 +35,8 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "animcreate.h"
+#include "bridgehealth.h"
 
 #include "combat.h"
 
@@ -51,6 +53,7 @@
 #include "cell.h"
 #include "cliffcollapse.h"
 #include "combatfx.h"
+#include "warheadfx.h"
 #include "dbgprint.h"
 #include "damagefx.h"
 #include "shaderfx.h"
@@ -65,14 +68,19 @@
 #include "mouse.h"
 #include "overtype.h"
 #include "light.h"
+#include "lightcon.h"
 #include "ovrlight.h"
 #include "gamemode.h"
 #include "house.h"
 #include "particle.h"
 #include "partsys.h"
 #include "psystype.h"
+#include "bluetibmath.h"
+#include "rulegate.h"
 #include "rules.h"
 #include "scenario.h"
+#include "scheme.h"
+#include "smudtype.h"
 #include "stimer.h"
 #include "suprtype.h"
 #include "tactical.h"
@@ -88,7 +96,10 @@
 #include "mph.hh"
 
 #include "damagekeys.h"
+#include "blastheight.h"
+#include "combatspread.h"
 #include "hitsparks.h"
+#include "icedamage.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -139,7 +150,19 @@ int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor,
 		return(0);
 	}
 
-	int modified = damage * warhead->Modifier[armor];
+	if (CombatSpread::Use_Cell_Spread(warhead->CellSpread)) {
+		return(CombatSpread::Apply_Cell_Spread_Damage(
+			damage,
+			warhead->CellSpread,
+			warhead->PercentAtMax,
+			warhead->Armor_Modifier(armor),
+			distance,
+			CELL_LEPTON_W,
+			DamageKeys::Minimum_Damage(warhead->MinDamage, Rule->MinDamage),
+			Rule->MaxDamage));
+	}
+
+	int modified = static_cast<int>(damage * warhead->Armor_Modifier(armor));
 	damage = (Rule->MinDamage > 0) ? 1 : 0;
 	if (modified) {
 		damage = modified;
@@ -177,6 +200,60 @@ int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor,
 /// <summary>
 /// Handles the chain reaction of a tiberium field.
 /// This routine is called when a cell of chain reactive growth is disturbed. The tiberium
+bool Is_Blue_Tiberium_Type(TiberiumClass const * tptr)
+{
+	if (tptr == nullptr) {
+		return false;
+	}
+	char const * scheme_name = nullptr;
+	if (tptr->Color >= 0 && tptr->Color < ColorSchemes.Count() && ColorSchemes[tptr->Color] != nullptr) {
+		scheme_name = ColorSchemes[tptr->Color]->Name;
+	}
+	return BlueTibMath::Is_Blue_Tiberium(tptr->HeapID, scheme_name);
+}
+
+
+void Spawn_Tiberium_Crystal_Shards(TiberiumClass const * tptr, Coord const & coord, int brightness, int count)
+{
+	if (tptr == nullptr || tptr->Debris.Count() <= 0 || count <= 0) {
+		return;
+	}
+	ConvertClass * drawer = nullptr;
+	if (tptr->Color >= 0 && tptr->Color < ColorSchemes.Count() && ColorSchemes[tptr->Color] != nullptr) {
+		drawer = ColorSchemes[tptr->Color]->Converter;
+	}
+	for (int i = 0; i < count; ++i) {
+		AnimTypeClass const * shard_type = tptr->Debris[Random_Pick(0, tptr->Debris.Count() - 1)];
+		if (shard_type == nullptr) {
+			continue;
+		}
+		Coord const spawn = coord + Coord(Random_Pick(-24, 24), Random_Pick(-24, 24), 14);
+		AnimClass * debris = new AnimClass(shard_type, spawn);
+		if (debris != nullptr) {
+			if (drawer != nullptr) {
+				debris->AlternativeDrawer = drawer;
+			}
+			debris->AlternativeBrightness = brightness;
+		}
+	}
+}
+
+
+void Blue_Tiberium_Lighting(Coord const & coord, int damage, float visual_scale, bool harvester)
+{
+	CombatFX::Blast(coord, damage, Rule->C4Warhead);
+	ShaderFX::Blue_Tiberium_Blast_Note(coord, visual_scale, harvester);
+
+	int const scaled = std::max(damage, 60) * 64;
+	int const size = std::clamp(scaled >> 8, harvester ? 38 : 26, 63);
+	new SpotLightClass(coord, size);
+	LightSourceClass::Register_Explosion_Light(coord, size * (harvester ? 4 : 3), 360, 1080, 1580, harvester ? 9 : 6);
+}
+
+
+/// <summary>
+/// Sets off a chain reaction in the tiberium at the cell specified.
+/// Explosive growth such as Cruentus or Vinifera can be touched off by combat. Half of what sits
 /// there goes up, damaging whatever is standing in the blast, and the neighboring growth
 /// is set off in turn so that the reaction ripples across the field.
 /// </summary>
@@ -186,22 +263,78 @@ void Chain_Reaction_Damage(Cell const & cell)
 	CellClass * cellptr = &Map[cell];
 	TiberiumType tiberium = cellptr->Tiberium_Type_Here();
 
-	TiberiumClass * tptr;
-	if (tiberium != TIBERIUM_NONE) {
-		tptr = Tiberiums[tiberium];
-	} else {
-		tptr = NULL;
+	TiberiumClass * tptr = (tiberium != TIBERIUM_NONE) ? Tiberiums[tiberium] : NULL;
+	OverlayTypeClass * optr = (cellptr->Overlay != OVERLAY_NONE) ? OverlayTypes[cellptr->Overlay] : NULL;
+
+	if (tptr == NULL || optr == NULL || !optr->IsChainReaction) {
+		return;
 	}
 
-	OverlayTypeClass * optr;
-	if (cellptr->Overlay != OVERLAY_NONE) {
-		optr = OverlayTypes[cellptr->Overlay];
-	} else {
-		optr = NULL;
+	bool const is_blue = Is_Blue_Tiberium_Type(tptr);
+	if (RuleGate::Blue_Tiberium_Explosions() && is_blue) {
+		BlueTibMath::CellDetonationSpec const spec = BlueTibMath::Evaluate_Cell_Detonation(
+			cellptr->OverlayData, tptr->FrameCount, tptr->Power, Rule->TiberiumExplosionDamage);
+		if (!spec.CanDetonate || !Percent_Chance(spec.TriggerChancePercent)) {
+			return;
+		}
+
+		Coord const coord = cellptr->Cell_Coord();
+		int const cell_brightness = cellptr->Brightness;
+		bool const was_full = (tptr->FrameCount > 1 && cellptr->OverlayData >= OVERLAYDATA_TIBERIUM_MAX);
+
+		cellptr->Reduce_Tiberium(spec.ConsumedLevels);
+		cellptr->Register_For_Redraw();
+
+		float const vscale = spec.ClearsCell ? 1.35f : (0.95f + 0.04f * static_cast<float>(spec.ConsumedLevels));
+		Blue_Tiberium_Lighting(coord, spec.BlastDamage, vscale, false);
+
+		AnimTypeClass const * anim = Combat_Anim(4 * spec.BlastDamage, Rule->C4Warhead, cellptr->Land_Type(), coord);
+		if (anim != NULL) {
+			new AnimClass(anim, coord);
+		}
+
+		int shards = spec.GuaranteedShards;
+		if (Percent_Chance(spec.ExtraShardChancePercent)) {
+			shards++;
+		}
+		Spawn_Tiberium_Crystal_Shards(tptr, coord, cell_brightness, shards);
+
+		Explosion_Damage(coord, spec.BlastDamage, 0, Rule->C4Warhead, false);
+
+		AnimType const inviso_id = AnimTypeClass::From_Name("INVISO");
+		if (inviso_id != ANIM_NONE) {
+			for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+				Coord adjacent = Adjacent_Coord_With_Height(coord, dir);
+				adjacent.Z = Map[adjacent].Get_Height();
+
+				CellClass * adjacent_ptr = &Map[adjacent];
+				TiberiumType const adj_tib = adjacent_ptr->Tiberium_Type_Here();
+				if (adj_tib == TIBERIUM_NONE || adjacent_ptr->Overlay == OVERLAY_NONE) {
+					continue;
+				}
+				TiberiumClass const * adj_tptr = Tiberiums[adj_tib];
+				OverlayTypeClass const * adj_optr = OverlayTypes[adjacent_ptr->Overlay];
+				if (adj_tptr == NULL || adj_optr == NULL || !adj_optr->IsChainReaction) {
+					continue;
+				}
+				bool const adj_blue = Is_Blue_Tiberium_Type(adj_tptr);
+				if (BlueTibMath::Can_Neighbor_Propagate(adjacent_ptr->OverlayData, adj_tptr->FrameCount, adj_blue)
+					&& Percent_Chance(spec.NeighborChancePercent)) {
+					int const delay = adj_blue
+						? Random_Pick(spec.NeighborDelayMinTicks, spec.NeighborDelayMaxTicks)
+						: Random_Pick(TICKS_PER_SECOND, 8 * TICKS_PER_SECOND);
+					new AnimClass(AnimTypes[inviso_id], adjacent, delay);
+				}
+			}
+		}
+
+		if (was_full && cellptr->Overlay != OVERLAY_NONE) {
+			tptr->Queue_Growth(cell);
+		}
+		return;
 	}
 
-	if (tptr != NULL && optr != NULL && optr->IsChainReaction && cellptr->OverlayData > 1) {
-
+	if (cellptr->OverlayData > 1) {
 		Coord coord = cellptr->Cell_Coord();
 		if (Percent_Chance(5 * cellptr->OverlayData > 0 ? 5 * cellptr->OverlayData : 0)) {
 			int amount = cellptr->OverlayData / 2;
@@ -213,20 +346,27 @@ void Chain_Reaction_Damage(Cell const & cell)
 			cellptr->OverlayData -= amount;
 			cellptr->Register_For_Redraw();
 
+			if (is_blue) {
+				Blue_Tiberium_Lighting(coord, damage, 1.0f, false);
+			}
 			AnimTypeClass const * anim = Combat_Anim(4 * damage, Rule->C4Warhead, cellptr->Land_Type(), coord);
 			if (anim != NULL) {
 				new AnimClass(anim, coord);
 			}
 			Explosion_Damage(coord, damage, 0, Rule->C4Warhead, false);
 
-			for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++){
+			AnimType const inviso_id = AnimTypeClass::From_Name("INVISO");
+			if (inviso_id != ANIM_NONE) {
+				for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++){
+					Coord adjacent = Adjacent_Coord_With_Height(coord, dir);
+					adjacent.Z = Map[adjacent].Get_Height();
 
-				Coord adjacent = Adjacent_Coord_With_Height(coord, dir);
-				adjacent.Z = Map[adjacent].Get_Height();
-
-				CellClass * adjacent_ptr = &Map[adjacent];
-				if (adjacent_ptr->Tiberium_Type_Here() != TIBERIUM_NONE && adjacent_ptr->OverlayData > 2 && Percent_Chance(80)) {
-					new AnimClass(AnimTypes[AnimTypeClass::From_Name("INVISO")], adjacent, Random_Pick(TICKS_PER_SECOND, 8 * TICKS_PER_SECOND));
+					CellClass * adjacent_ptr = &Map[adjacent];
+					if (adjacent_ptr->Tiberium_Type_Here() != TIBERIUM_NONE && adjacent_ptr->OverlayData > 2 && Percent_Chance(80)) {
+						if (AnimTypeClass const * anim = AnimCreate::Resolve_Indexed(inviso_id, AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count())) {
+							new AnimClass(anim, adjacent, Random_Pick(TICKS_PER_SECOND, 8 * TICKS_PER_SECOND));
+						}
+					}
 				}
 			}
 
@@ -253,6 +393,82 @@ inline static int Explosion_Distance(Coord const & coord1, Coord const & coord2)
 		z2 = coord1.Z;
 	}
 	return(Coord(coord1.X - coord2.X, coord1.Y - coord2.Y, z1 - z2).Length());
+}
+
+
+static void Apply_Cell_Overlay_Damage(
+	Cell const & target_cell,
+	Coord const & fx_coord,
+	int strength,
+	TechnoClass * source,
+	WarheadTypeClass const * warhead,
+	bool dochainreaction,
+	bool can_damage_bridge)
+{
+	CellClass * const cellptr = &Map[target_cell];
+	if (cellptr->Overlay == OVERLAY_NONE) {
+		return;
+	}
+	OverlayTypeClass const * const optr = OverlayTypes[cellptr->Overlay];
+
+	if (optr->IsChainReaction && (!optr->IsTiberium || warhead->IsTiberiumDestroyer) && dochainreaction) {
+		Achievements_Note_Hazard(fx_coord, source, ACH_HAZARD_CHAIN);
+		Chain_Reaction_Damage(target_cell);
+		cellptr->Reduce_Tiberium(strength / 10);
+	}
+
+	if (optr->IsWall || (Overlay_Is_Any_Low_Bridge(cellptr->Overlay) && can_damage_bridge)) {
+		DamageFX::Cell_Hit(fx_coord, strength, warhead);	// Render-only scorch on the piece.
+	}
+
+	if (optr->IsWall && (warhead->IsWallDestroyer || (warhead->IsWoodDestroyer && optr->Armor == ARMOR_WOOD))) {
+		cellptr->Reduce_Wall(warhead->IsWallAbsoluteDestroyer ? -1 : strength);
+	}
+
+	if (cellptr->Overlay == OVERLAY_NONE) {
+		TechnoClass::Remove_Target(cellptr);
+	}
+}
+
+
+static void Apply_Cell_Smudges_And_Anims(
+	Cell const & target_cell,
+	int cell_range,
+	int cell_dist,
+	WarheadTypeClass const * warhead)
+{
+	double const scorch_chance = CombatSpread::Effective_Cell_Chance(warhead->ScorchChance, cell_range, cell_dist, warhead->ScorchPercentAtMax);
+	double const crater_chance = CombatSpread::Effective_Cell_Chance(warhead->CraterChance, cell_range, cell_dist, warhead->CraterPercentAtMax);
+	double const anim_chance = CombatSpread::Effective_Cell_Chance(warhead->CellAnimChance, cell_range, cell_dist, warhead->CellAnimPercentAtMax);
+	int const custom_anim_count = warhead->CellAnim.Count();
+	int const anim_count = (custom_anim_count > 0) ? custom_anim_count : Rule->OnFire.Count();
+
+	CombatSpread::CellEffectOutcome const outcome = CombatSpread::Evaluate_Cell_Effects(
+		scorch_chance,
+		crater_chance,
+		anim_chance,
+		anim_count > 0,
+		[](double prob) { return Probability_Of(prob); });
+
+	if (!outcome.SpawnScorch && !outcome.SpawnCrater && !outcome.SpawnAnim) {
+		return;
+	}
+
+	Coord cell_coord = target_cell.As_Coord();
+	cell_coord.Z = Map.Get_Height_GL(cell_coord);
+
+	if (outcome.SpawnScorch) {
+		SmudgeTypeClass::Scorch_The_Ground(cell_coord, 100, 100, false);
+	} else if (outcome.SpawnCrater) {
+		SmudgeTypeClass::Crater_The_Ground(cell_coord, 100, 100, false);
+	}
+	if (outcome.SpawnAnim) {
+		int const index = Random_Pick(0, anim_count - 1);
+		AnimTypeClass const * const anim = (custom_anim_count > 0) ? warhead->CellAnim[index] : Rule->OnFire[index];
+		if (anim != NULL) {
+			new AnimClass(anim, cell_coord);
+		}
+	}
 }
 
 
@@ -313,12 +529,19 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 
 	if (!strength && !warhead->IsWebby) return;
 
-	range = CELL_LEPTON_W + (CELL_LEPTON_W >> 1);
-	cell = coord.As_Cell();
+	Coord damage_coord = coord;
+	if (warhead->IsSnapToCellCenter) {
+		CombatSpread::Snap_XY_To_Cell_Center(damage_coord.X, damage_coord.Y, CELL_LEPTON_W, CELL_LEPTON_H);
+	}
+	bool const use_cell_spread = CombatSpread::Use_Cell_Spread(warhead->CellSpread);
+	range = CombatSpread::Range_Leptons(warhead->CellSpread, CELL_LEPTON_W);
+	int const cell_radius = use_cell_spread ? CombatSpread::Search_Cell_Radius(range, CELL_LEPTON_W) : 1;
+	int const air_limit = use_cell_spread ? std::max(CELL_LEPTON_W, range * 2 + CELL_LEPTON_W) : CELL_LEPTON_W;
+	cell = damage_coord.As_Cell();
 
 	CellClass * cellptr = &Map[cell];
 
-	if (Map.Get_Height_GL(cell) < coord.Z) {
+	if (CombatSpread::Should_Collect_Airborne(warhead->IsVolumetric, Map.Get_Height_GL(cell), damage_coord.Z)) {
 		extern bool Phase2_Optimisations;
 		int index;
 
@@ -328,11 +551,11 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 
 				if (aircraft->IsActive && aircraft->IsDown && aircraft->Strength > 0) {
 					Coord const pos = aircraft->PositionCoord;
-					if (std::abs(coord.X - pos.X) < CELL_LEPTON_W
-						&& std::abs(coord.Y - pos.Y) < CELL_LEPTON_W
-						&& std::abs(coord.Z - pos.Z) < CELL_LEPTON_W) {
-						distance = coord.Distance_To(pos);
-						if (distance < CELL_LEPTON_W) {
+					if (std::abs(damage_coord.X - pos.X) < air_limit
+						&& std::abs(damage_coord.Y - pos.Y) < air_limit
+						&& std::abs(damage_coord.Z - pos.Z) < air_limit) {
+						distance = damage_coord.Distance_To(pos);
+						if (distance < air_limit) {
 							objects.Delete(aircraft);
 							objects.Add(aircraft);
 						}
@@ -344,13 +567,13 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 			for (size_t jj_idx = 0; jj_idx < jumpjets.size(); jj_idx++) {
 				InfantryClass * infantry = jumpjets[jj_idx];
 
-				if (infantry->IsActive && infantry->Class->IsJumpJet && infantry->IsDown && infantry->Strength > 0) {
+				if (infantry->IsActive && SimCache::Is_Flying_Capable_Infantry(infantry) && infantry->IsDown && infantry->Strength > 0) {
 					Coord const pos = infantry->PositionCoord;
-					if (std::abs(coord.X - pos.X) < CELL_LEPTON_W
-						&& std::abs(coord.Y - pos.Y) < CELL_LEPTON_W
-						&& std::abs(coord.Z - pos.Z) < CELL_LEPTON_W) {
-						distance = coord.Distance_To(pos);
-						if (distance < CELL_LEPTON_W) {
+					if (std::abs(damage_coord.X - pos.X) < air_limit
+						&& std::abs(damage_coord.Y - pos.Y) < air_limit
+						&& std::abs(damage_coord.Z - pos.Z) < air_limit) {
+						distance = damage_coord.Distance_To(pos);
+						if (distance < air_limit) {
 							objects.Delete(infantry);
 							objects.Add(infantry);
 						}
@@ -364,11 +587,11 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 
 				if (unit->IsActive && SimCache::Is_Flying_Capable_Unit(unit) && unit->IsDown && unit->Strength > 0) {
 					Coord const pos = unit->PositionCoord;
-					if (std::abs(coord.X - pos.X) < CELL_LEPTON_W
-						&& std::abs(coord.Y - pos.Y) < CELL_LEPTON_W
-						&& std::abs(coord.Z - pos.Z) < CELL_LEPTON_W) {
-						distance = coord.Distance_To(pos);
-						if (distance < CELL_LEPTON_W) {
+					if (std::abs(damage_coord.X - pos.X) < air_limit
+						&& std::abs(damage_coord.Y - pos.Y) < air_limit
+						&& std::abs(damage_coord.Z - pos.Z) < air_limit) {
+						distance = damage_coord.Distance_To(pos);
+						if (distance < air_limit) {
 							objects.Delete(unit);
 							objects.Add(unit);
 						}
@@ -381,8 +604,8 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 
 				if (aircraft->IsActive) {
 					if (aircraft->IsDown && aircraft->Strength > 0) {
-						distance = coord.Distance_To(aircraft->PositionCoord);
-						if (distance < CELL_LEPTON_W) {
+						distance = damage_coord.Distance_To(aircraft->PositionCoord);
+						if (distance < air_limit) {
 							objects.Delete(aircraft);
 							objects.Add(aircraft);
 						}
@@ -393,10 +616,10 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 			for (index = 0; index < Infantry.Count(); index++) {
 				InfantryClass * infantry = Infantry[index];
 
-				if (infantry->IsActive && infantry->Class->IsJumpJet) {
+				if (infantry->IsActive && SimCache::Is_Flying_Capable_Infantry(infantry)) {
 					if (infantry->IsDown && infantry->Strength > 0) {
-						distance = coord.Distance_To(infantry->PositionCoord);
-						if (distance < CELL_LEPTON_W) {
+						distance = damage_coord.Distance_To(infantry->PositionCoord);
+						if (distance < air_limit) {
 							objects.Delete(infantry);
 							objects.Add(infantry);
 						}
@@ -407,11 +630,10 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 			for (index = 0; index < Units.Count(); index++) {
 				UnitClass * unit = Units[index];
 
-				bool const flies = unit->Class->IsJellyfish || unit->Class->Locomotor == CLSID_JumpjetLocomotion || unit->Class->Locomotor == CLSID_FlyerLocomotion || unit->Class->Locomotor == CLSID_LevitateLocomotion;
-				if (unit->IsActive && flies) {
+				if (unit->IsActive && SimCache::Is_Flying_Capable_Unit(unit)) {
 					if (unit->IsDown && unit->Strength > 0) {
-						distance = coord.Distance_To(unit->PositionCoord);
-						if (distance < CELL_LEPTON_W) {
+						distance = damage_coord.Distance_To(unit->PositionCoord);
+						if (distance < air_limit) {
 							objects.Delete(unit);
 							objects.Add(unit);
 						}
@@ -429,7 +651,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	}
 	ObjectClass *impacto;
 	bool isbridge = false;
-	if (cptr->IsUnderBridge && coord.Z > Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT / 2) {
+	if (cptr->IsUnderBridge && damage_coord.Z > Map.Get_Height_GL(damage_coord) + BRIDGE_LEPTON_HEIGHT / 2) {
 		impacto = cptr->Cell_Bridge_Occupier();
 		isbridge = true;
 		if (can_damage_bridge) {
@@ -444,39 +666,68 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	**	assessed upon them. The units can be lifted from
 	**	the cell data directly.
 	*/
-	for (FacingType i = FACING_NONE; i < FACING_COUNT; i++) {
+	if (use_cell_spread) {
+		for (int dy = -cell_radius; dy <= cell_radius; dy++) {
+			for (int dx = -cell_radius; dx <= cell_radius; dx++) {
+				Cell const newcell(cell.X + dx, cell.Y + dy);
+				if (!Map.In_Local_Radar(newcell)) {
+					continue;
+				}
+				cptr = &Map[newcell];
+				object = cptr->Cell_Occupier(isbridge);
+				while (object) {
+					if (object != source) {
+						if (object->RTTI != RTTI_UNIT || !Scen->Special.IsHarvesterImmune || !Rule->HarvesterUnit.Is_In_List((UnitTypeClass *)object->Class_Of())) {
+							objects.Delete(object);
+							objects.Add(object);
+						}
+					}
+					object = object->Next;
+				}
 
-		/*
-		**	Fetch a pointer to the cell to examine. This is either
-		**	an adjacent cell or the center cell. Damage never spills
-		**	further than one cell away.
-		*/
-		if (i != FACING_NONE) {
-			cptr = &Map[cell].Adjacent_Cell(i);
-		}
-
-		/*
-		**	Add all objects in this cell to the list of objects to possibly apply
-		**	damage to. The list stops building when the object pointer list becomes
-		**	full.  Do not include overlapping objects; selection state can affect
-		**	the overlappers, and this causes multiplayer games to go out of sync.
-		*/
-		object = cptr->Cell_Occupier(isbridge);
-		while (object) {
-			if (object != source) {
-				if (object->RTTI != RTTI_UNIT || !Scen->Special.IsHarvesterImmune || !Rule->HarvesterUnit.Is_In_List((UnitTypeClass *)object->Class_Of())) {
-					objects.Delete(object);
-					objects.Add(object);
+				if (cptr->Overlay != OVERLAY_NONE && OverlayTypes[cptr->Overlay]->IsVeinholeMonster) {
+					VeinholeMonsterClass * veinhole = VeinholeMonsterClass::Get_Monster_At(newcell);
+					if (veinhole != NULL) {
+						objects.Add(veinhole);
+					}
 				}
 			}
-			object = object->Next;
 		}
+	} else {
+		for (FacingType i = FACING_NONE; i < FACING_COUNT; i++) {
 
-		if (cptr->Overlay != OVERLAY_NONE) {
-			if (OverlayTypes[cptr->Overlay]->IsVeinholeMonster) {
-				VeinholeMonsterClass * veinhole = VeinholeMonsterClass::Get_Monster_At(cell);
-				if (veinhole != NULL) {
-					objects.Add(veinhole);
+			/*
+			**	Fetch a pointer to the cell to examine. This is either
+			**	an adjacent cell or the center cell. Damage never spills
+			**	further than one cell away.
+			*/
+			if (i != FACING_NONE) {
+				cptr = &Map[cell].Adjacent_Cell(i);
+			}
+
+			/*
+			**	Add all objects in this cell to the list of objects to possibly apply
+			**	damage to. The list stops building when the object pointer list becomes
+			**	full.  Do not include overlapping objects; selection state can affect
+			**	the overlappers, and this causes multiplayer games to go out of sync.
+			*/
+			object = cptr->Cell_Occupier(isbridge);
+			while (object) {
+				if (object != source) {
+					if (object->RTTI != RTTI_UNIT || !Scen->Special.IsHarvesterImmune || !Rule->HarvesterUnit.Is_In_List((UnitTypeClass *)object->Class_Of())) {
+						objects.Delete(object);
+						objects.Add(object);
+					}
+				}
+				object = object->Next;
+			}
+
+			if (cptr->Overlay != OVERLAY_NONE) {
+				if (OverlayTypes[cptr->Overlay]->IsVeinholeMonster) {
+					VeinholeMonsterClass * veinhole = VeinholeMonsterClass::Get_Monster_At(cell);
+					if (veinhole != NULL) {
+						objects.Add(veinhole);
+					}
 				}
 			}
 		}
@@ -493,14 +744,34 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		object->IsToDamage = false;
 		if (object->IsActive && (object->RTTI != RTTI_BUILDING || !((BuildingClass *)object)->Class->IsInvisibleInGame)) {
 			if (object->RTTI == RTTI_BUILDING && impacto == object) {
-				distance = 0;
-			} else {
-				distance = Explosion_Distance(coord, object->Target_Coord());
-				if (object->RTTI == RTTI_AIRCRAFT) {
-					distance /= 2;
+				BuildingClass const * bldg = static_cast<BuildingClass const *>(object);
+				int const bldg_height = (bldg->Class != NULL) ? bldg->Class->Lepton_Dimensions().Z : 0;
+				distance = BlastHeight::Direct_Building_Distance(damage_coord.Z, bldg->PositionCoord.Z, bldg_height, LEVEL_LEPTON_H);
+			} else if (object->RTTI == RTTI_BUILDING && use_cell_spread) {
+				BuildingClass const * bldg = static_cast<BuildingClass const *>(object);
+				Cell const * list = bldg->Occupy_List();
+				int count = 0;
+				while (list != NULL && list[count] != REFRESH_EOL) {
+					count++;
 				}
+				distance = CombatSpread::Nearest_Occupied_Cell_Distance(
+					count,
+					[&](int idx) {
+						Coord cell_coord = Cell(bldg->PositionCell + list[idx]).As_Coord();
+						cell_coord.Z = bldg->PositionCoord.Z;
+						return Explosion_Distance(damage_coord, cell_coord);
+					},
+					Explosion_Distance(damage_coord, object->Target_Coord()));
+			} else {
+				distance = Explosion_Distance(damage_coord, object->Target_Coord());
+				distance = CombatSpread::Scale_Aircraft_Distance(
+					distance,
+					object->RTTI == RTTI_AIRCRAFT,
+					object->In_Air(),
+					Rule->AircraftExplosionHalfDistanceAirborneOnly);
 			}
-			if (object->Strength > 0 && object->IsDown && !object->IsInLimbo && distance < range
+			if (object->Strength > 0 && object->IsDown && !object->IsInLimbo
+				&& CombatSpread::Within_Explosion_Range(distance, range, use_cell_spread, Rule->ExplosionEdgeInclusive)
 				&& !DamageKeys::Spares_Ally(warhead->AffectsAllies, source != NULL && source->House != NULL, !warhead->AffectsAllies && source != NULL && source->House != NULL && source->House->Is_Ally(object))) {
 				int const scaled = strength * warhead->DamageScale;
 				int damage = scaled;
@@ -551,27 +822,26 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	**	If there is a wall present at this location, it may be destroyed. Check to
 	**	make sure that the warhead is of the kind that can destroy walls.
 	*/
-	bool const near_ground = std::abs(coord.Z - Map.Get_Height_GL(coord)) < LEVEL_LEPTON_H;
+	bool const near_ground = std::abs(damage_coord.Z - Map.Get_Height_GL(damage_coord)) < LEVEL_LEPTON_H;
 	cellptr = &Map[cell];
-	if (near_ground && cellptr->Overlay != OVERLAY_NONE) {
-		OverlayTypeClass const * optr = OverlayTypes[cellptr->Overlay];
-
-		if (optr->IsChainReaction && (!optr->IsTiberium || warhead->IsTiberiumDestroyer) && dochainreaction) {
-			Achievements_Note_Hazard(coord, source, ACH_HAZARD_CHAIN);
-			Chain_Reaction_Damage(cell);
-			cellptr->Reduce_Tiberium(strength / 10);
-		}
-
-		if (optr->IsWall || (Overlay_Is_Any_Low_Bridge(cellptr->Overlay) && can_damage_bridge)) {
-			DamageFX::Cell_Hit(coord, strength, warhead);	// Render-only scorch on the piece.
-		}
-
-		if (optr->IsWall && (warhead->IsWallDestroyer || (warhead->IsWoodDestroyer && optr->Armor == ARMOR_WOOD))) {
-			cellptr->Reduce_Wall(warhead->IsWallAbsoluteDestroyer ? -1 : strength);
-		}
-
-		if (cellptr->Overlay == OVERLAY_NONE) {
-			TechnoClass::Remove_Target(cellptr);
+	if (near_ground) {
+		if (use_cell_spread) {
+			for (int dy = -cell_radius; dy <= cell_radius; dy++) {
+				for (int dx = -cell_radius; dx <= cell_radius; dx++) {
+					Cell const newcell(cell.X + dx, cell.Y + dy);
+					if (!Map.In_Local_Radar(newcell)) {
+						continue;
+					}
+					int const cell_dist = newcell.As_Coord().Distance_To(cell.As_Coord());
+					if (cell_dist <= range) {
+						Apply_Cell_Overlay_Damage(newcell, newcell == cell ? coord : newcell.As_Coord(), strength, source, warhead, dochainreaction, can_damage_bridge);
+						Apply_Cell_Smudges_And_Anims(newcell, range, cell_dist, warhead);
+					}
+				}
+			}
+		} else {
+			Apply_Cell_Overlay_Damage(cell, coord, strength, source, warhead, dochainreaction, can_damage_bridge);
+			Apply_Cell_Smudges_And_Anims(cell, 0, 0, warhead);
 		}
 	}
 
@@ -580,6 +850,15 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	**	combat damage.
 	*/
 	bool ion_cannon = warhead == Rule->IonCannonWarhead;
+	auto bridge_hit_triggers = [&](CellClass * target_cell) -> bool {
+		if (!Rule->IsUseBridgeHealth || target_cell == NULL) {
+			return(ion_cannon || Random_Pick(1, Rule->BridgeStrength) < strength);
+		}
+		double const mod = (Rule->BridgeArmor >= ARMOR_FIRST) ? warhead->Armor_Modifier(Rule->BridgeArmor) : 1.0;
+		BridgeHealth::HitOutcome const outcome = BridgeHealth::Apply_Hit(target_cell->BridgeHealth, Rule->BridgeStrength, strength, mod, ion_cannon);
+		target_cell->BridgeHealth = outcome.RemainingHealth;
+		return(outcome.TriggerDamageStep);
+	};
 	if (Scen->Special.IsDestroyBridges && warhead->IsWallDestroyer) {
 
 		IsometricTileType ittype1 = IsometricTileType(cellptr->ITType - IsometricTileTypeClass::BridgeSet + 1);
@@ -591,7 +870,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 			ittype1 == IsometricTileTypeClass::BridgeMiddle2 + 0 || ittype1 == IsometricTileTypeClass::BridgeMiddle2 + 1 ||
 			ittype1 == IsometricTileTypeClass::BridgeMiddle2 + 2 || ittype1 == IsometricTileTypeClass::BridgeMiddle2 + 3) {
 			if (!cellptr->IsUnderBridge || coord.Z <= BRIDGE_LEPTON_HEIGHT + LEVEL_LEPTON_H * (cellptr->Height + 1) && coord.Z > BRIDGE_LEPTON_HEIGHT + LEVEL_LEPTON_H * (cellptr->Height - 2)) {
-				if (warhead->IsWallDestroyer && (warhead == Rule->IonCannonWarhead || Random_Pick(1, Rule->BridgeStrength) < strength)) {
+				if (warhead->IsWallDestroyer && bridge_hit_triggers(cellptr)) {
 					bool bridge_damaged = false;
 					int tries=4;
 					do {
@@ -621,7 +900,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 			ittype2 == IsometricTileTypeClass::BridgeMiddle2 + 0 || ittype2 == IsometricTileTypeClass::BridgeMiddle2 + 1 ||
 			ittype2 == IsometricTileTypeClass::BridgeMiddle2 + 2 || ittype2 == IsometricTileTypeClass::BridgeMiddle2 + 3) {
 			if (!cellptr->IsUnderBridge || coord.Z <= BRIDGE_LEPTON_HEIGHT + LEVEL_LEPTON_H * (cellptr->Height + 1) && coord.Z > BRIDGE_LEPTON_HEIGHT + LEVEL_LEPTON_H * (cellptr->Height - 2)) {
-				if (warhead->IsWallDestroyer && (warhead == Rule->IonCannonWarhead || Random_Pick(1, Rule->BridgeStrength) < strength)) {
+				if (warhead->IsWallDestroyer && bridge_hit_triggers(cellptr)) {
 					bool bridge_damaged = false;
 					int tries=4;
 					do {
@@ -644,7 +923,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		}
 
 		if (near_ground && Overlay_Is_Standing_Low_Bridge(cellptr->Overlay)) {
-			if (warhead == Rule->IonCannonWarhead || Random_Pick(1, Rule->BridgeStrength) < strength) {
+			if (bridge_hit_triggers(cellptr)) {
 				bool destroyed = Map.Damage_Low_Bridge(cell);
 				Map.Damage_Low_Bridge(cell);
 				if (destroyed) {
@@ -680,7 +959,9 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		for (int f = 0; f < ARRAY_SIZE(_part_facings); f++) {
 			Coord adjacent = Adjacent_Coord_With_Height(coord, _part_facings[f]);
 			if (Map[adjacent].Overlay != OVERLAY_NONE && OverlayTypes[Map[adjacent].Overlay]->IsExplosive) {
-				new AnimClass(AnimTypes[AnimTypeClass::From_Name("FIRE3")], adjacent, Random_Pick(1, 3) + 3);
+				if (AnimTypeClass const * anim = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("FIRE3"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count())) {
+					new AnimClass(anim, adjacent, Random_Pick(1, 3) + 3);
+				}
 			}
 		}
 	}
@@ -711,11 +992,14 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		}
 	}
 
-	if (near_ground && (warhead->IsWallDestroyer || warhead->IsFire) && !(Map[coord].IsUnderBridge && coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(coord))) {
-		Map.DirtyIceCells.Clear();
-		if (Map.Crack_Ice(cellptr, NULL)) {
-			Map.Recalc_Ice_Cells();
-			Achievements_Note_Hazard(coord, source, ACH_HAZARD_ICE);
+	bool const on_high_bridge = (Map[damage_coord].IsUnderBridge && damage_coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(damage_coord));
+	if (IceDamage::Can_Explosion_Attempt_Crack(Scen->IsIceDestruction, near_ground, warhead->IsWallDestroyer || warhead->IsFire, on_high_bridge)) {
+		if (!IceDamage::Needs_Strength_Roll(Rule->IceStrength) || IceDamage::Roll_Cracks_Ice(Rule->IceStrength, strength, Random_Pick(0, Rule->IceStrength))) {
+			Map.DirtyIceCells.Clear();
+			if (Map.Crack_Ice(cellptr, NULL)) {
+				Map.Recalc_Ice_Cells();
+				Achievements_Note_Hazard(coord, source, ACH_HAZARD_ICE);
+			}
 		}
 	}
 }
@@ -800,13 +1084,7 @@ void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, 
 	bool const ion_wh = (warhead != NULL && warhead == Rule->IonCannonWarhead);
 	bool const c4_wh = (warhead != NULL && warhead == Rule->C4Warhead);
 	if (forced || ion_wh || c4_wh || (warhead != NULL && (warhead->IsBright || warhead->IsEMEffect))) {
-		damage *= 64;
-		int size = damage >> 8;
-		if (size >= 63) {
-			size = 63;
-		} else if (size <= 21) {
-			size = 21;
-		}
+		int const size = WarheadFX::Flash_Size(damage, (warhead != NULL) ? warhead->CombatLightSize : 0.0);
 
 		new SpotLightClass(coord, size);
 

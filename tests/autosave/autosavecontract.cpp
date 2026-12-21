@@ -242,6 +242,25 @@ int main(void)
 			"the archive opens on the kind of the newest save");
 		Check(Save_List_Opening(SaveListKind::All, false, false, false, false) == SaveListKind::Campaign,
 			"with no saves the archive opens on the campaign list");
+
+		// WDT saves keep their own autosave/quicksave ring, tie, list filter, and opening tab.
+		AutosaveClass wdt_ring;
+		Check(Next_Name(wdt_ring, KindType::Wdt) == "AUTOSAVE_WDT1.SAV",
+			"the first WDT autosave uses AUTOSAVE_WDT1.SAV");
+		Check(Quick_Save_File_Name(KindType::Wdt) == "QUICKSAVE_WDT.SAV",
+			"the WDT quick save uses QUICKSAVE_WDT.SAV");
+		QuickSaveTieClass wdt_tie;
+		wdt_tie.Begin_Match();
+		wdt_tie.Saved(KindType::Wdt);
+		Check(wdt_tie.Can_Load(KindType::Wdt) && !wdt_tie.Can_Load(KindType::Skirmish) && !wdt_tie.Can_Load(KindType::Campaign),
+			"WDT quick save tie is isolated from campaign and skirmish");
+		Check(Save_List_Shows(SaveListKind::Wdt, false, true) && !Save_List_Shows(SaveListKind::Wdt, false, false)
+			&& !Save_List_Shows(SaveListKind::Wdt, true, false) && !Save_List_Shows(SaveListKind::Skirmish, false, true),
+			"WDT saves show only under the WDT tab (and All)");
+		Check(Save_List_Opening(SaveListKind::All, true, false, false, false, true, false) == SaveListKind::Wdt,
+			"in a WDT match the save menu opens on the WDT tab");
+		Check(Save_List_Opening(SaveListKind::All, false, false, true, false, false, true) == SaveListKind::Wdt,
+			"when the newest save is WDT the archive opens on the WDT tab");
 	}
 
 	/*

@@ -550,6 +550,9 @@ void Taunt_Set_Muted(bool muted)
 	ConfigINI.Put_Bool("Options", "Taunts", !muted);
 	char path[MAX_PATH * 2];
 	DWORD length = GetModuleFileNameA(NULL, path, MAX_PATH);
+	if (length == 0 || length >= MAX_PATH) {
+		return;
+	}
 	while (length > 0 && path[length - 1] != '\\' && path[length - 1] != '/') {
 		length--;
 	}
@@ -596,6 +599,14 @@ bool Taunt_Keyboard(KeyNumType input)
 /// </summary>
 /// <param name="house">The house that sent the taunt.</param>
 /// <param name="value">The event's value: fingerprint in the high half, taunt number in the low.</param>
+void Taunt_Clear(void)
+{
+	_LastFrame.clear();
+	_HasSent = false;
+	_LastSentTime = 0;
+}
+
+
 void Taunt_Execute_Event(HouseClass const * house, int value)
 {
 	unsigned const check = ((unsigned)value >> 16) & 0xFFFFu;
@@ -611,8 +622,11 @@ void Taunt_Execute_Event(HouseClass const * house, int value)
 	if ((int)_LastFrame.size() <= id) {
 		_LastFrame.resize((size_t)id + 1, -TAUNT_MIN_FRAMES);
 	}
-	// The frame counter runs backwards only when a new match starts.
-	if (Frame >= _LastFrame[(size_t)id] && Frame - _LastFrame[(size_t)id] < TAUNT_MIN_FRAMES) {
+	// Reset receive throttles when Frame moves backwards at the start of a new match.
+	if (Frame < _LastFrame[(size_t)id]) {
+		Taunt_Clear();
+		_LastFrame.resize((size_t)id + 1, -TAUNT_MIN_FRAMES);
+	} else if (Frame - _LastFrame[(size_t)id] < TAUNT_MIN_FRAMES) {
 		return;
 	}
 	_LastFrame[(size_t)id] = Frame;
@@ -624,7 +638,7 @@ void Taunt_Execute_Event(HouseClass const * house, int value)
 	Load_Table();
 	int const side = Side_Of(house);
 	char line[TAUNT_TEXT_MAX + 32];
-	if ((check != 0 && check != _TableCheck) || index >= (int)_Table[side].size()) {
+	if (check != _TableCheck || index >= (int)_Table[side].size()) {
 		std::snprintf(line, sizeof(line), "[%s] voice taunt", _VoiceNames[side]);
 		Chat_Show(house, ChatScopeType::Everyone, NULL, line);
 		return;

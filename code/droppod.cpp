@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "animcreate.h"
 
 #include "droppod.h"
 
@@ -123,7 +124,9 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 
 		if (!linked->Unlimbo(coord, DIR_N)) {
 			Explosion_Damage(coord, 100, LinkedTo, Rule->C4Warhead);
-			new AnimClass(Combat_Anim(100, Rule->C4Warhead, LAND_CLEAR, coord), coord, 0, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD), Get_Explosion_Z(coord));
+			if (AnimTypeClass const * anim = Combat_Anim(100, Rule->C4Warhead, LAND_CLEAR, coord)) {
+				new AnimClass(anim, coord, 0, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD), Get_Explosion_Z(coord));
+			}
 			linked->Delete_Me();
 		} else {
 			new AnimClass(Rule->DropPod[Direction % Rule->DropPod.Count()], coord);
@@ -141,8 +144,10 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 
 		if (weapon != NULL) {
 			if (Frame % 6 == 0) {
-				if (AnimClass * smoke = new AnimClass(AnimTypes[AnimTypeClass::From_Name("SMOKEY")], smoke_coord)) {
-					smoke->Mark_Gpu_Trailer();
+				if (AnimTypeClass const * smoke_type = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("SMOKEY"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count())) {
+					if (AnimClass * smoke = new AnimClass(smoke_type, smoke_coord)) {
+						smoke->Mark_Gpu_Trailer();
+					}
 				}
 			}
 			if (Frame % 3 == 0) {
@@ -150,7 +155,9 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 					Coord scattered_coord = Coord_Scatter(DestinationCoord, CELL_LEPTON / 3, false);
 					Sound_Effect((VocType)weapon->Sound.Pick(NonCriticalRandomNumber), coord, WORLD_WEAPON, weapon->Name());
 					Explosion_Damage(scattered_coord, 2 * weapon->Attack, LinkedTo, weapon->WarheadPtr);
-					new AnimClass(Combat_Anim(2 * weapon->Attack, weapon->WarheadPtr, LAND_CLEAR, scattered_coord), scattered_coord, 0, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD), Get_Explosion_Z(scattered_coord));
+					if (AnimTypeClass const * anim = Combat_Anim(2 * weapon->Attack, weapon->WarheadPtr, LAND_CLEAR, scattered_coord)) {
+						new AnimClass(anim, scattered_coord, 0, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD), Get_Explosion_Z(scattered_coord));
+					}
 				}
 			}
 		}

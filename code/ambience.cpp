@@ -12,9 +12,13 @@
 
 #include "_infantr.h"
 #include "aircraft.h"
+#include "atmosphere.h"
+#include "audioengine.h"
 #include "building.h"
 #include "builtype.h"
+#include "collapsefx.h"
 #include "factory.h"
+#include "fxaudio.h"
 #include "airctype.h"
 #include "_map.h"
 #include "_rect.h"
@@ -45,6 +49,7 @@
 #include "overtype.h"
 #include "reversemove.h"
 #include "scenario.h"
+#include "shellscreen.h"
 #include "spatialaudio.h"
 #include "tactical.h"
 #include "terrain.h"
@@ -58,6 +63,7 @@
 #include "vein.h"
 #include "vox.h"
 #include "voc.h"
+#include "amphibfxmath.h"
 #include "watersplash.h"
 
 #include <algorithm>
@@ -216,6 +222,7 @@ struct WaterEntry {
 	bool InWater = false;
 	long Seen = 0;
 	unsigned long LastSplashMs = 0;
+	Coord LastPos = COORD_NONE;
 };
 // Keyed by packed (RTTI << 32 | ID) rather than pointer to stay deterministic / SimLint-clean.
 std::unordered_map<uint64_t, WaterEntry> _WaterEntries;
@@ -231,9 +238,20 @@ VoiceMap _Base;						// Buildings that are doing something.
 VoiceMap _Monsters;					// The low idle of veinhole monsters near the view.
 int _BaseVoices = 3;				// Most buildings heard at once.
 int _LowPower = -1;					// Whether the player was short of power when last looked at (-1 = not yet).
-int _LowPowerHumHandle = -1;
-int _LowPowerHumVol = -1;
-std::vector<uint8_t> _LowPowerHumAud;
+int _LowPowerLoop = SpatialAudio::INVALID_EMITTER;
+int _BattleBedHandle = SpatialAudio::INVALID_EMITTER;
+FxAudio::ImpactLimiter _ImpactLimiter;
+FxAudio::BattleBedState _BattleBed;
+std::unordered_map<unsigned, int> _CrashLoops;
+std::unordered_map<unsigned, int> _FireVoices;
+std::unordered_map<unsigned, int> _EnvTreeExtra;
+Coord _ThunderCoord;
+bool _HasThunderCoord = false;
+unsigned long _LastIdleMoveMs = 0;
+unsigned long _LastRuinsCreakMs = 0;
+unsigned long _LastTurretServoMs = 0;
+unsigned long _LastBattleMs = 0;
+float _CaveShare = 0.0f;
 
 unsigned long Wall_Ms(void)
 {
@@ -580,7 +598,13 @@ int Surface_At(Coord const & at, bool on_bridge)
 	CellClass const & cell = Map[at];
 	if (Overlay_Is_Any_Low_Bridge(cell.Overlay)) return(SURF_WOOD);
 	if (cell.Overlay == OVERLAY_VEINS || cell.Land_Type() == LAND_WEEDS) return(SURF_VEIN);
-	return(Land_Surface(cell.Land_Type()));
+	int const surf = Land_Surface(cell.Land_Type());
+	if ((surf == SURF_GRASS || surf == SURF_DIRT) && Spatial.Has_Profile("Step_Mud")) {
+		float wet = 0.0f, rain = 0.0f, snow = 0.0f, dust = 0.0f;
+		IonStormClass::Render_Surface_State(wet, rain, snow, dust);
+		if (wet > 0.55f) return(SURF_MUD);
+	}
+	return(surf);
 }
 
 
@@ -614,6 +638,29 @@ void Silence(VoiceMap & voices)
 }
 
 
+void Stop_Handle_Map(std::unordered_map<unsigned, int> & voices)
+{
+	for (auto & v : voices) {
+		if (v.second != SpatialAudio::INVALID_EMITTER) Spatial.Stop(v.second);
+	}
+	voices.clear();
+}
+
+
+void Stop_Extra_Voices(void)
+{
+	Stop_Handle_Map(_CrashLoops);
+	Stop_Handle_Map(_FireVoices);
+	Stop_Handle_Map(_EnvTreeExtra);
+	if (_BattleBedHandle != SpatialAudio::INVALID_EMITTER) {
+		Spatial.Stop(_BattleBedHandle);
+		_BattleBedHandle = SpatialAudio::INVALID_EMITTER;
+	}
+	_HasThunderCoord = false;
+	_CaveShare = 0.0f;
+}
+
+
 void Silence_All(void)
 {
 	Silence(_Engines);
@@ -628,6 +675,7 @@ void Silence_All(void)
 	Silence(_EnvSounds);
 	Silence(_EnvLayers);
 	Silence(_EnvDetails);
+	Stop_Extra_Voices();
 	for (auto & family : _EnvVoice) {
 		for (EnvSound::Voice & voice : family) voice = EnvSound::Voice();
 	}
@@ -638,7 +686,8 @@ void Silence_All(void)
 bool Any_Voices(void)
 {
 	return(!_Engines.empty() || !_Grounds.empty() || !_Troops.empty() || !_AirEngines.empty() || !_Columns.empty() || !_Jets.empty() || !_Weather.empty() || !_Base.empty()
-		|| !_Monsters.empty() || !_EnvSounds.empty() || !_EnvLayers.empty() || !_EnvDetails.empty());
+		|| !_Monsters.empty() || !_EnvSounds.empty() || !_EnvLayers.empty() || !_EnvDetails.empty()
+		|| !_CrashLoops.empty() || !_FireVoices.empty() || !_EnvTreeExtra.empty() || _BattleBedHandle != SpatialAudio::INVALID_EMITTER);
 }
 
 
@@ -771,6 +820,12 @@ int Walker_For(AircraftClass const *) { return(-1); }
 int Walk_Cycle(UnitClass const * u) { int frames = u->Class->WalkFrames; return(frames > 1 ? frames : 16); }
 int Walk_Cycle(AircraftClass const *) { return(16); }
 
+bool Turret_Rotating(UnitClass const * u) { return(u->Class->IsTurretEquipped && u->SecondaryFacing.Is_Rotating()); }
+bool Turret_Rotating(AircraftClass const *) { return(false); }
+
+bool Is_Heavy_Turret(UnitClass const * u) { return(u->Class->MaxStrength >= 450); }
+bool Is_Heavy_Turret(AircraftClass const *) { return(false); }
+
 
 /// <summary>
 /// Vehicles and aircraft: an engine loop per group that follows speed and settles on the
@@ -812,6 +867,11 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 		Outside_View(at, dx, dy);
 		bool const on_screen = (dx <= 0.0f && dy <= 0.0f);
 		bool const in_reach = (dx <= (float)_ScreenMargin && dy <= (float)_ScreenMargin);
+
+		if (on_screen && !under && Options.IsFoleyDestruction && Turret_Rotating(u) && now_ms - _LastTurretServoMs >= 650ul) {
+			Play(Is_Heavy_Turret(u) ? "Turret_ServoHeavy" : "Turret_ServoLight", at, master * side * 0.45f, 1.0f);
+			_LastTurretServoMs = now_ms;
+		}
 
 		bool const under_way = UnitActivity::Under_Way(u);
 
@@ -1188,7 +1248,11 @@ void Scan_Infantry(long frame, unsigned long now_ms, float master)
 			if (!crowded) {
 				if ((int)chosen.size() >= _IdleVoices) continue;
 				chosen.push_back(spot.Pos);
-				Play(spot.Def->Idle, spot.Pos, master * spot.Side * spot.Def->Gain * _IdleLevel, 1.0f);
+				float idle_gain = master * spot.Side * spot.Def->Gain * _IdleLevel;
+				if (spot.Def->Idle.compare(0, 9, "Idle_Inf_") == 0) {
+					idle_gain *= (0.35f + 0.65f * EnvSound::Zoom_Detail_Gain(Camera_Zoom()));
+				}
+				Play(spot.Def->Idle, spot.Pos, idle_gain, 1.0f);
 				_LastIdleAt = now_ms;
 			}
 			_Steps[spot.Unit].IdleNext = now_ms + (unsigned long)_IdleMinGapMs + (unsigned long)(Idle_Rand() * (float)(_IdleMaxGapMs - _IdleMinGapMs));
@@ -1247,6 +1311,8 @@ void Scan_Base(unsigned long now_ms, float master)
 		Outside_View(at, dx, dy);
 		if (dx > (float)_StepMargin || dy > (float)_StepMargin) continue;
 
+		bool const own = (b->House == PlayerPtr);
+		bool const ally = own || (b->House != NULL && PlayerPtr->Is_Ally(b->House));
 		int id = 0;
 		char const * profile = NULL;
 		float interest = 0.0f;
@@ -1256,13 +1322,18 @@ void Scan_Base(unsigned long now_ms, float master)
 			id = 2; profile = "Base_Factory"; interest = 2.5f;
 		} else if (Is_Powered_Damage_Source(b)) {
 			id = 3; profile = "Base_Damage"; interest = 2.0f;
+		} else if (b->Class->IsCloakGenerator && b->Is_Powered_On() && ally) {
+			id = 5; profile = "Base_StealthHum"; interest = 1.6f;
 		} else if (b->Class->Power > 0 && b->Is_Powered_On()) {
 			id = 4; profile = "Base_Power"; interest = 1.0f;
+		} else if (Options.IsFoleyDestruction && b->HealthRatio < 0.75f && Camera_Zoom() >= 1.15f
+				&& b->House != NULL && b->House->Class != NULL && b->House->Class->IsMultiplayPassive
+				&& now_ms - _LastRuinsCreakMs >= 7000ul) {
+			Play("Env_RuinsCreak", at, master * 0.40f, 1.0f);
+			_LastRuinsCreakMs = now_ms;
 		}
 		if (profile == NULL) continue;
 
-		bool const own = (b->House == PlayerPtr);
-		bool const ally = own || (b->House != NULL && PlayerPtr->Is_Ally(b->House));
 		Site s;
 		s.Owner = b;
 		s.Id = id;
@@ -1333,25 +1404,57 @@ void Scan_Weather(unsigned long now_ms, float master)
 	/*
 	**	The map owners of the bed voices; any distinct addresses will do.
 	*/
-	static char _owners[3];
+	static char _owners[7];
 
+	int const env_id = IonStormClass::Render_Env();
+	AudioDsp::AcousticSpace space = AudioDsp::SPACE_TEMPERATE;
+	if (env_id == Atmosphere::ENV_TUNDRA || env_id == Atmosphere::ENV_TAIGA) {
+		space = AudioDsp::SPACE_SNOW;
+	} else if (env_id == Atmosphere::ENV_DESERT) {
+		space = AudioDsp::SPACE_DESERT;
+	}
+	Spatial.Set_Acoustic_Space(space, _CaveShare);
+
+	int atmo_kind = Atmosphere::KIND_NONE;
+	float atmo_level = 0.0f;
+	IonStormClass::Render_Atmo_Event(atmo_kind, atmo_level);
+
+	float atmo_rain = 0.0f, atmo_snow = 0.0f, atmo_dust = 0.0f, atmo_wind = 0.0f;
+	bool atmo_blizzard = false;
+	IonStormClass::Render_Atmo_Weather(atmo_rain, atmo_snow, atmo_dust, atmo_wind, atmo_blizzard);
 	Begin(_Weather);
 	float const precip = std::clamp(IonStormClass::Weather_Precip_Level() / 1024.0f, 0.0f, 1.0f);
-	if (IonStormClass::Get_Weather() == WEATHER_RAIN && precip > 0.05f) {
-		Sustain(_Weather, &_owners[0], 1, "Rain_Bed", centre, precip, gain, 1.0f);
+	float const dir_rain = (!IonStormClass::Render_Is_Blizzard() && (IonStormClass::Get_Weather() == WEATHER_RAIN || IonStormClass::Get_Weather() == WEATHER_ION_STORM)) ? precip : 0.0f;
+	float const rain_bed = std::max(dir_rain, atmo_rain);
+	if (rain_bed > 0.05f) {
+		Sustain(_Weather, &_owners[0], 1, "Rain_Bed", centre, rain_bed, gain, 1.0f);
 	}
 	float const dust = std::clamp(IonStormClass::Render_Dust_Level(), 0.0f, 1.0f);
 	// The light wind storm shares the wind bed, swelling and dying with the gusts (no muffling); the louder of the two
 	// drives it, so the bed never drops when a dust storm takes over.
 	float const wind = std::clamp(IonStormClass::Render_Wind_Storm(), 0.0f, 1.0f);
-	float const bed = std::max(dust, wind * 0.8f);
+	float const bed = std::max({ dust, atmo_dust, wind * 0.8f, atmo_wind * 0.75f });
 	if (bed > 0.05f) {
-		bool const blizzard = dust > 0.05f && IonStormClass::Render_Is_Blizzard();
+		bool const blizzard = (dust > 0.05f && IonStormClass::Render_Is_Blizzard()) || atmo_blizzard;
 		Sustain(_Weather, &_owners[1], blizzard ? 3 : 2, blizzard ? "Blizzard_Bed" : "Wind_Bed", centre, bed, gain, 1.0f);
 	}
 	bool const ion = IonStormClass::Is_Ion_Storm_Active();
 	if (ion) {
 		Sustain(_Weather, &_owners[2], 4, "Ion_Bed", centre, 1.0f, gain, 1.0f);
+	}
+	if (atmo_kind == Atmosphere::KIND_DUST_DEVIL && atmo_level > 0.05f) {
+		Coord devil_pos = centre;
+		IonStormClass::Render_Dust_Devil_Coord(devil_pos);
+		Sustain(_Weather, &_owners[3], 10, "Weather_DustDevil", devil_pos, atmo_level, gain, 1.0f);
+	}
+	if ((atmo_kind == Atmosphere::KIND_ACID_DRIZZLE || atmo_kind == Atmosphere::KIND_ACID_SHOWER) && atmo_level > 0.05f) {
+		Sustain(_Weather, &_owners[4], 11, "Weather_AcidSizzle", centre, atmo_level, gain * 0.85f, 1.0f);
+	}
+	if (atmo_kind == Atmosphere::KIND_SLEET && atmo_level > 0.05f) {
+		Sustain(_Weather, &_owners[5], 12, "Weather_Sleet", centre, atmo_level, gain * 0.85f, 1.0f);
+	}
+	if (atmo_kind == Atmosphere::KIND_ION_CHARGE && atmo_level > 0.05f) {
+		Sustain(_Weather, &_owners[6], 13, "Weather_IonCharge", centre, atmo_level, gain * 0.80f, 1.0f);
 	}
 	Sweep(_Weather);
 	Spatial.Set_Muffle(dust * _MuffleMax);
@@ -1364,13 +1467,25 @@ void Scan_Weather(unsigned long now_ms, float master)
 	if (_FlashSeen < 0 || serial < _FlashSeen) _FlashSeen = serial;
 	if (serial != _FlashSeen) {
 		_FlashSeen = serial;
-		if (ion) Play("Ion_Crackle", centre, gain, 1.0f);
+		if (ion) {
+			Play("Ion_Crackle", centre, gain, 1.0f);
+		} else if (atmo_kind == Atmosphere::KIND_DRY_LIGHTNING) {
+			Play("Weather_DryThunder", _HasThunderCoord ? _ThunderCoord : centre, gain, 1.0f);
+		}
 		_WeatherSeed = _WeatherSeed * 1664525u + 1013904223u;
-		_ThunderAt = now_ms + 500 + (_WeatherSeed >> 16) % 1500;
+		unsigned long delay_ms = 1200ul + (_WeatherSeed >> 16) % 1300ul;
+		if (_HasThunderCoord) {
+			long const dx = _ThunderCoord.X - centre.X;
+			long const dy = _ThunderCoord.Y - centre.Y;
+			float const cells = std::sqrt(static_cast<float>(dx * dx + dy * dy)) / static_cast<float>(CELL_LEPTON);
+			delay_ms = static_cast<unsigned long>(std::clamp(350.0f + cells * 55.0f, 350.0f, 2800.0f));
+		}
+		_ThunderAt = now_ms + delay_ms;
 	}
 	if (_ThunderAt != 0 && now_ms >= _ThunderAt) {
 		_ThunderAt = 0;
-		Play("Thunder_Roll", centre, gain, 1.0f);
+		Play("Thunder_Roll", _HasThunderCoord ? _ThunderCoord : centre, gain, 1.0f);
+		_HasThunderCoord = false;
 	}
 }
 
@@ -1673,7 +1788,32 @@ void Scan_Environment(unsigned long now_ms, float master)
 	bool const ion = IonStormClass::Is_Ion_Storm_Active();
 	float const zoom_detail = EnvSound::Zoom_Detail_Gain(Camera_Zoom());
 	bool const daytime = Env_Is_Daytime();
+	DaylightLookType look;
+	IonStormClass::Render_Daylight_Look(look);
+	FxAudio::DaylightWeights const dw = FxAudio::Daylight_Weights(look.Hour, look.LowSun, look.Moon);
+	float const wind_mod = 0.85f + 0.35f * std::clamp(IonStormClass::Render_Wind_Storm(), 0.0f, 1.0f);
+	float env_atmo_rain = 0.0f, env_atmo_snow = 0.0f, env_atmo_dust = 0.0f, env_atmo_wind = 0.0f;
+	bool env_atmo_bliz = false;
+	IonStormClass::Render_Atmo_Weather(env_atmo_rain, env_atmo_snow, env_atmo_dust, env_atmo_wind, env_atmo_bliz);
+	float const env_rain = std::max(IonStormClass::Render_Is_Blizzard() ? 0.0f : (IonStormClass::Weather_Precip_Level() / 1024.0f), env_atmo_rain);
+	float const env_dust = std::max(IonStormClass::Render_Dust_Level(), env_atmo_dust);
+	float const storm_quiet = 1.0f - std::clamp(std::max({ env_rain, env_dust, ion ? 1.0f : 0.0f, IonStormClass::Render_Wind_Storm() * 0.7f }), 0.0f, 0.90f);
 	float const step = dt / std::max(_EnvTuning.FadeSeconds, 0.01f);
+	float cave_total = 0.0f;
+	uint32_t kept_tree_extra = 0u;
+	unsigned tree_slot = 0u;
+	auto sustain_tree_extra = [&](unsigned key, char const * prof, Coord const & pos, float g) {
+		if (g <= 0.01f || !Spatial.Has_Profile(prof)) return;
+		if (key < 32u) kept_tree_extra |= (1u << key);
+		int & h = _EnvTreeExtra[key];
+		if (!Spatial.Is_Active(h)) {
+			h = Spatial.Start(prof, pos);
+		}
+		if (h != SpatialAudio::INVALID_EMITTER) {
+			Spatial.Move(h, pos, 1.0f);
+			Spatial.Set_Mix(h, g, 1.0f);
+		}
+	};
 	static std::vector<EnvSound::Source> sources;
 	Begin(_EnvSounds);
 	Begin(_EnvLayers);
@@ -1690,17 +1830,32 @@ void Scan_Environment(unsigned long now_ms, float master)
 			if (voice.Kind == EnvSound::KIND_NONE || voice.Level <= 0.0f) continue;
 			Coord const at = Env_Coord(voice.X, voice.Y);
 			float const intensity = (f == EnvSound::FAMILY_TIBERIUM) ? voice.Ripe : 1.0f;
+			if (voice.Kind == EnvSound::KIND_CAVE) {
+				cave_total += voice.Weight;
+			}
 
 			char const * profile = _EnvProfile[voice.Kind];
 			int sustain_id = voice.Kind;
 			float bed_gain = family * voice.Level;
 			if (voice.Kind == EnvSound::KIND_TREES) {
-				profile = daytime ? "Env_TreesDay" : "Env_TreesNight";
-				sustain_id = voice.Kind * 2 + (daytime ? 0 : 1);
-				bed_gain *= (0.55f + 0.45f * zoom_detail);
+				float const tree_base = family * voice.Level * (0.55f + 0.45f * zoom_detail) * wind_mod;
+				if (dw.DayTrees > 0.02f) {
+					Sustain(_EnvSounds, &voice, voice.Kind * 2, "Env_TreesDay", at, intensity, tree_base * dw.DayTrees * storm_quiet, 1.0f);
+				}
+				if (tree_slot < 16u) {
+					if (dw.NightTrees > 0.02f) {
+						sustain_tree_extra(tree_slot * 2u, "Env_TreesNight", at, tree_base * dw.NightTrees);
+					}
+					if (dw.DawnBirds > 0.05f) {
+						sustain_tree_extra(tree_slot * 2u + 1u, "Env_DawnBirds", at, tree_base * dw.DawnBirds * 0.75f * storm_quiet);
+					}
+					++tree_slot;
+				}
+				continue;
 			} else if (voice.Kind == EnvSound::KIND_ICE || voice.Kind == EnvSound::KIND_SAND) {
 				bed_gain *= (0.25f + 0.75f * zoom_detail);
 			}
+			bed_gain *= dw.NightHush;
 			Sustain(_EnvSounds, &voice, sustain_id, profile, at, intensity, bed_gain, 1.0f);
 
 			// A long coast adds the surf; a large vein field, a few flies.
@@ -1720,7 +1875,8 @@ void Scan_Environment(unsigned long now_ms, float master)
 			}
 			EnvSound::Approach(voice.Layer, layer_target, step);
 			if (layer != NULL && voice.Layer > 0.0f) {
-				Sustain(_EnvLayers, &voice, voice.Kind, layer, at, 1.0f, family * voice.Layer * layer_level, 1.0f);
+				float const layer_quiet = (voice.Kind == EnvSound::KIND_VEIN) ? storm_quiet : 1.0f;
+				Sustain(_EnvLayers, &voice, voice.Kind, layer, at, 1.0f, family * voice.Layer * layer_level * layer_quiet, 1.0f);
 			}
 
 			// Zoomed-in detail layers: Geiger scintillation on Tiberium, toxic radiation on swamp/mold, coastal gulls by day.
@@ -1730,7 +1886,7 @@ void Scan_Environment(unsigned long now_ms, float master)
 				} else if (voice.Kind == EnvSound::KIND_SWAMP || voice.Kind == EnvSound::KIND_MOLD) {
 					Sustain(_EnvDetails, &voice, voice.Kind, "Env_ChemRad", at, 1.0f, family * voice.Level * zoom_detail * _EnvChemRadLevel, 1.0f);
 				} else if (voice.Kind == EnvSound::KIND_SHORE && daytime && voice.Weight >= (float)_EnvSurfCells * 0.75f) {
-					Sustain(_EnvDetails, &voice, voice.Kind, "Env_Gulls", at, 1.0f, family * voice.Level * zoom_detail * _EnvGullsLevel, 1.0f);
+					Sustain(_EnvDetails, &voice, voice.Kind, "Env_Gulls", at, 1.0f, family * voice.Level * zoom_detail * _EnvGullsLevel * storm_quiet, 1.0f);
 				}
 			}
 		}
@@ -1738,6 +1894,75 @@ void Scan_Environment(unsigned long now_ms, float master)
 	Sweep(_EnvSounds);
 	Sweep(_EnvLayers);
 	Sweep(_EnvDetails);
+	_CaveShare = std::clamp(cave_total / 12.0f, 0.0f, 1.0f);
+	for (auto it = _EnvTreeExtra.begin(); it != _EnvTreeExtra.end(); ) {
+		if (it->first >= 32u || (kept_tree_extra & (1u << it->first)) == 0u) {
+			if (it->second != SpatialAudio::INVALID_EMITTER) Spatial.Stop(it->second);
+			it = _EnvTreeExtra.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+
+void Scan_Fires(float master)
+{
+	if (!Options.IsFoleyDestruction || master <= 0.0f) {
+		Stop_Handle_Map(_FireVoices);
+		return;
+	}
+	Coord coords[4];
+	bool large[4];
+	int const n = CollapseFX::Collect_Smoldering_Fires(coords, large, 4);
+	for (int i = 0; i < n; i++) {
+		char const * prof = large[i] ? "Fire_Wreck" : "Fire_Small";
+		if (!Spatial.Has_Profile(prof)) continue;
+		unsigned const key = static_cast<unsigned>(i);
+		int & h = _FireVoices[key];
+		if (!Spatial.Is_Active(h)) {
+			h = Spatial.Start(prof, coords[i]);
+		}
+		if (h != SpatialAudio::INVALID_EMITTER) {
+			Spatial.Move(h, coords[i], 1.0f);
+			Spatial.Set_Mix(h, master * (large[i] ? 0.75f : 0.55f), 1.0f);
+		}
+	}
+	for (auto it = _FireVoices.begin(); it != _FireVoices.end(); ) {
+		if (static_cast<int>(it->first) >= n) {
+			if (it->second != SpatialAudio::INVALID_EMITTER) Spatial.Stop(it->second);
+			it = _FireVoices.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+
+void Scan_Battle_Bed(unsigned long now_ms, float master)
+{
+	float const dt = (_LastBattleMs == 0ul) ? 0.1f : std::clamp((now_ms - _LastBattleMs) / 1000.0f, 0.0f, 0.5f);
+	_LastBattleMs = now_ms;
+	_BattleBed.Step(dt);
+	if (!Options.IsFoleyDestruction || master <= 0.0f || _BattleBed.Intensity <= 0.08f || !Spatial.Has_Profile("Battle_Distant")) {
+		if (_BattleBedHandle != SpatialAudio::INVALID_EMITTER) {
+			Spatial.Stop(_BattleBedHandle);
+			_BattleBedHandle = SpatialAudio::INVALID_EMITTER;
+		}
+		return;
+	}
+	Rect const shown = Camera_Zoom_Shown_Rect();
+	Coord const centre = TacticalMap->Pixel_To_Coord(Point2D(shown.X - TacticalRect.X + shown.Width / 2, shown.Y - TacticalRect.Y + shown.Height / 2));
+	Coord pos = centre;
+	pos.X += static_cast<int>(std::lround(_BattleBed.DirX * 900.0f));
+	pos.Y += static_cast<int>(std::lround(_BattleBed.DirY * 900.0f));
+	if (!Spatial.Is_Active(_BattleBedHandle)) {
+		_BattleBedHandle = Spatial.Start("Battle_Distant", pos);
+	}
+	if (_BattleBedHandle != SpatialAudio::INVALID_EMITTER) {
+		Spatial.Move(_BattleBedHandle, pos, _BattleBed.Intensity);
+		Spatial.Set_Mix(_BattleBedHandle, master * _BattleBed.Intensity * 0.65f, 1.0f);
+	}
 }
 
 
@@ -1775,48 +2000,11 @@ void Ambience::Event(EventType kind, Coord const & at)
 
 void Stop_Low_Power_Hum(void)
 {
-	if (_LowPowerHumHandle != -1) {
-		if (Audio_Available()) Audio.Stop_Sample(_LowPowerHumHandle);
-		_LowPowerHumHandle = -1;
-		_LowPowerHumVol = -1;
+	if (_LowPowerLoop != SpatialAudio::INVALID_EMITTER) {
+		if (Spatial.Available()) Spatial.Stop(_LowPowerLoop);
+		_LowPowerLoop = SpatialAudio::INVALID_EMITTER;
 	}
-}
-
-
-void Ensure_Low_Power_Hum_Aud(void)
-{
-	if (!_LowPowerHumAud.empty()) return;
-	int constexpr rate = 22050;
-	int constexpr samples = 33075;	// 1.5 seconds of 16-bit mono PCM (< secondary buffer whole-sample threshold).
-	int constexpr pcm_bytes = samples * 2;
-	_LowPowerHumAud.resize(sizeof(AUDHeaderType) + pcm_bytes);
-	AUDHeaderType header;
-	header.Rate = (unsigned short)rate;
-	header.Size = pcm_bytes;
-	header.UncompSize = pcm_bytes;
-	header.Flags = AUD_FLAG_16BIT;
-	header.Compression = SCOMP_NONE;
-	std::memcpy(_LowPowerHumAud.data(), &header, sizeof(header));
-	int16_t * pcm = reinterpret_cast<int16_t *>(_LowPowerHumAud.data() + sizeof(header));
-	uint32_t rng = 0x51A71C01u;
-	float lp = 0.0f;
-	float const two_pi = 6.283185307f;
-	int constexpr fade = 550;	// ~25 ms edge taper so repeats never click.
-	for (int i = 0; i < samples; i++) {
-		rng = rng * 1664525u + 1013904223u;
-		float const white = (static_cast<float>(rng >> 16) / 32767.5f) - 1.0f;
-		lp = lp * 0.84f + white * 0.16f;
-		float const t = static_cast<float>(i) / static_cast<float>(rate);
-		float const hum = std::sin(two_pi * 60.0f * t) * 0.65f + std::sin(two_pi * 120.0f * t) * 0.35f;
-		float env = 1.0f;
-		if (i < fade) {
-			env = static_cast<float>(i) / static_cast<float>(fade);
-		} else if (i > samples - fade) {
-			env = static_cast<float>(samples - i) / static_cast<float>(fade);
-		}
-		float const signal = (hum * 420.0f + lp * 780.0f) * env;
-		pcm[i] = static_cast<int16_t>(std::clamp(signal, -32767.0f, 32767.0f));
-	}
+	AudioEngine::Set_Brownout(0.0f);
 }
 
 
@@ -1840,24 +2028,60 @@ void Update_Water_Entries(long frame, unsigned long now_ms)
 		}
 		int const max_agl = is_unit ? BRIDGE_LEPTON_HEIGHT : LEVEL_LEPTON_H;
 		bool const low_surface = !obj->IsOnBridge && !obj->IsFalling && (obj->HeightAGL < max_agl);
-		bool const in_water = low_surface && (Surface_At(pos, obj->IsOnBridge) == SURF_WATER);
+		bool const is_amphib = is_unit && obj->RTTI == RTTI_UNIT
+			&& static_cast<UnitClass const *>(obj)->Class != NULL
+			&& static_cast<UnitClass const *>(obj)->Class->Speed == SPEED_AMPHIBIOUS;
+		Coord splash_pos = pos;
+		bool in_water = low_surface && (Surface_At(pos, obj->IsOnBridge) == SURF_WATER);
+		if (low_surface && is_amphib) {
+			UnitClass const * u = static_cast<UnitClass const *>(obj);
+			AmphibFXMath::HullAxes const axes = AmphibFXMath::Axes_From_Heading(static_cast<float>(u->PrimaryFacing.Current().As_Radian()));
+			float const sign = u->IsReverseDriving ? -1.0f : 1.0f;
+			Coord lead = pos;
+			lead.X += static_cast<int>(std::lround(axes.Forward.X * sign * AmphibFXMath::HALF_LEN_LEPTONS));
+			lead.Y += static_cast<int>(std::lround(axes.Forward.Y * sign * AmphibFXMath::HALF_LEN_LEPTONS));
+			if (Map.In_Radar(lead) && Surface_At(lead, obj->IsOnBridge) == SURF_WATER) {
+				if (!in_water) {
+					splash_pos = lead;
+				}
+				in_water = true;
+			}
+		}
 		uint64_t const key = (static_cast<uint64_t>(obj->RTTI) << 32) | static_cast<uint64_t>(static_cast<uint32_t>(obj->ID));
 		auto it = _WaterEntries.find(key);
 		if (it == _WaterEntries.end()) {
-			_WaterEntries.emplace(key, WaterEntry{ in_water, frame, 0ul });
+			_WaterEntries.emplace(key, WaterEntry{ in_water, frame, 0ul, pos });
 			return;
 		}
-		if (!it->second.InWater && in_water) {
+		bool const entered = !it->second.InWater && in_water;
+		bool const exited_amphib = is_amphib && it->second.InWater && !in_water;
+		if (entered || exited_amphib) {
 			if (now_ms - it->second.LastSplashMs >= 1200ul
-				&& !Map.Is_Shrouded_Apparent(pos) && !Map.Is_Fogged_Apparent(pos)
+				&& !Map.Is_Shrouded_Apparent(splash_pos) && !Map.Is_Fogged_Apparent(splash_pos)
 				&& obj->Visual_Character() == VISUAL_NORMAL) {
-				unsigned const sidx = (static_cast<unsigned>(obj->ID) * 29u + static_cast<unsigned>(frame) * 7u + static_cast<unsigned>(pos.X) + static_cast<unsigned>(pos.Y) * 3u) % 3u;
-				Sound_Effect(splash_vocs[sidx], pos);
+				unsigned const sidx = (static_cast<unsigned>(obj->ID) * 29u + static_cast<unsigned>(frame) * 7u + static_cast<unsigned>(splash_pos.X) + static_cast<unsigned>(splash_pos.Y) * 3u) % 3u;
+				VocType const voc = splash_vocs[sidx];
+				VocClass * v = (is_amphib && voc != VOC_NONE) ? VocClass_From_Name(Voc_Name(voc)) : NULL;
+				if (v != NULL && Options.EffectsOther > 0.0f) {
+					long const df = std::max(1L, frame - it->second.Seen);
+					Coord d = pos - it->second.LastPos;
+					d.Z = 0;
+					float const speed_lpt = static_cast<float>(d.Length()) / static_cast<float>(df);
+					float const speed_k = std::clamp(speed_lpt / AmphibFXMath::REF_SPEED_LPT, 0.0f, 1.25f);
+					float const gain = entered ? (0.70f + 0.35f * speed_k) : (0.42f + 0.30f * speed_k);
+					float const trim = Options.EffectsOther * gain;
+					if (!v->Play_World(splash_pos, trim)) {
+						v->Play_World_Fallback(splash_pos, trim);
+					}
+				} else {
+					Sound_Effect(voc, splash_pos);
+				}
 				it->second.LastSplashMs = now_ms;
 			}
 		}
 		it->second.InWater = in_water;
 		it->second.Seen = frame;
+		it->second.LastPos = pos;
 	};
 
 	for (int i = 0; i < Units.Count(); i++) {
@@ -1879,25 +2103,24 @@ void Update_Water_Entries(long frame, unsigned long now_ms)
 void Update_Low_Power_Audio(bool active, bool paused)
 {
 	Theme.Set_Low_Power_Hold(active);
-	if (!active || paused || !Options.LowPowerInterference || !Audio_Available() || Debug_Quiet || Options.SoundVolume <= 0.0f) {
-		Stop_Low_Power_Hum();
-		return;
-	}
-	int const vol = std::clamp(static_cast<int>(std::lround(38.0f * std::clamp(Options.SoundVolume, 0.0f, 1.0f))), 0, 255);
-	if (vol <= 0) {
-		Stop_Low_Power_Hum();
-		return;
-	}
-	if (_LowPowerHumHandle != -1 && Audio.Sample_Status(_LowPowerHumHandle)) {
-		if (_LowPowerHumVol != vol) {
-			Audio.Set_Sample_Volume(_LowPowerHumAud.data(), vol);
-			_LowPowerHumVol = vol;
+	bool const want = active && !paused && Options.LowPowerInterference && Spatial.Available() && !Debug_Quiet && Options.SoundVolume > 0.0f;
+	AudioEngine::Set_Brownout(want ? 1.0f : 0.0f);
+	if (!want || !Spatial.Has_Profile("Base_LowPower")) {
+		if (_LowPowerLoop != SpatialAudio::INVALID_EMITTER && Spatial.Available()) {
+			Spatial.Stop(_LowPowerLoop);
+			_LowPowerLoop = SpatialAudio::INVALID_EMITTER;
 		}
 		return;
 	}
-	Ensure_Low_Power_Hum_Aud();
-	_LowPowerHumHandle = Audio.Play_Sample(_LowPowerHumAud.data(), 64, vol);
-	_LowPowerHumVol = (_LowPowerHumHandle != -1) ? vol : -1;
+	Rect const shown = Camera_Zoom_Shown_Rect();
+	Coord const centre = TacticalMap->Pixel_To_Coord(Point2D(shown.X - TacticalRect.X + shown.Width / 2, shown.Y - TacticalRect.Y + shown.Height / 2));
+	if (!Spatial.Is_Active(_LowPowerLoop)) {
+		_LowPowerLoop = Spatial.Start("Base_LowPower", centre);
+	}
+	if (_LowPowerLoop != SpatialAudio::INVALID_EMITTER) {
+		Spatial.Move(_LowPowerLoop, centre, 1.0f);
+		Spatial.Set_Mix(_LowPowerLoop, 0.35f * std::clamp(Options.SoundVolume, 0.0f, 1.0f), 1.0f);
+	}
 }
 
 
@@ -1907,6 +2130,12 @@ void Ambience::Reset(void)
 	_LowPower = -1;
 	_FlashSeen = -1;
 	_ThunderAt = 0;
+	_ImpactLimiter.Reset();
+	_BattleBed.Reset();
+	_LastIdleMoveMs = 0;
+	_LastRuinsCreakMs = 0;
+	_LastTurretServoMs = 0;
+	_LastBattleMs = 0;
 	Stop_Low_Power_Hum();
 	Theme.Clear_Low_Power_Hold();
 	if (Spatial.Available()) Silence_All();
@@ -1934,6 +2163,8 @@ void Ambience::End_Match(bool cut_voice)
 	if (cut_voice) Stop_Speaking();
 	Reset();
 	Stop_Low_Power_Hum();
+	AudioEngine::Set_Brownout(0.0f);
+	Shell_Update_Holo_Hum(false);
 	Theme.Clear_Low_Power_Hold();
 	UnitChatter::Reset();
 	Radar_Movie_Volume_Reset();
@@ -2001,6 +2232,7 @@ void Ambience::Update(void)
 	bool const low_power = in_match && PlayerPtr->Drain > 0 && PlayerPtr->Power < PlayerPtr->Drain;
 	Update_Low_Power_Audio(low_power, paused);
 	if (in_match && !paused) {
+		Shell_Update_Holo_Hum(false);
 		Update_Water_Entries(frame, now_ms);
 	}
 
@@ -2045,4 +2277,137 @@ void Ambience::Update(void)
 	if (_BaseVoices > 0) Scan_Base(now_ms, std::clamp(Options.AmbientBase, 0.0f, 1.0f));
 	Scan_Environment(now_ms, std::clamp(Options.AmbientEnvironment, 0.0f, 1.0f));
 	Scan_Monsters(std::clamp(Options.AmbientEnvironment, 0.0f, 1.0f));
+	Scan_Fires(std::clamp(Options.AmbientWeather, 0.0f, 1.0f));
+	Scan_Battle_Bed(now_ms, std::clamp(Options.AmbientWeather, 0.0f, 1.0f));
+}
+
+
+namespace {
+void Play_Cue_List(FxAudio::CueList const & list, Coord const & at, float gain_scale)
+{
+	for (int i = 0; i < list.Count; i++) {
+		FxAudio::Cue const & cue = list.Items[static_cast<std::size_t>(i)];
+		if (cue.Profile == nullptr || !Spatial.Has_Profile(cue.Profile)) continue;
+		int const h = Spatial.Play_Once_Delayed(cue.Profile, at, cue.DelayMs, 1.0f);
+		if (h != SpatialAudio::INVALID_EMITTER) {
+			Spatial.Set_Mix(h, cue.Gain * gain_scale, cue.Pitch);
+		}
+		if (cue.Concussion > 0.0f) {
+			Spatial.Trigger_Concussion(at, cue.Concussion);
+		}
+	}
+}
+}
+
+
+void Ambience::On_Building_Collapse(Coord const & at, int mode, int effect, int material, int size_kind, bool c4_kill)
+{
+	Theme.Note_Combat_Event(0.35f);
+	if (!Options.IsFoleyDestruction || !Spatial.Available() || Debug_Quiet || Options.SoundVolume <= 0.0f) return;
+	FxAudio::CueList const cues = FxAudio::Plan_Building_Collapse(mode, effect, material, size_kind, c4_kill);
+	Play_Cue_List(cues, at, std::clamp(Options.EffectsExplosions, 0.0f, 1.0f));
+}
+
+
+void Ambience::On_Vehicle_Death(Coord const & at, int archetype, int env, int warhead, bool turret_blowoff)
+{
+	Theme.Note_Combat_Event(0.20f);
+	if (!Options.IsFoleyDestruction || !Spatial.Available() || Debug_Quiet || Options.SoundVolume <= 0.0f) return;
+	FxAudio::CueList const cues = FxAudio::Plan_Vehicle_Death(archetype, env, warhead, turret_blowoff);
+	Play_Cue_List(cues, at, std::clamp(Options.EffectsExplosions, 0.0f, 1.0f));
+}
+
+
+void Ambience::On_Aircraft_Crash_Start(unsigned unit_id, Coord const & at)
+{
+	if (!Options.IsFoleyDestruction || !Spatial.Available() || Debug_Quiet || Options.SoundVolume <= 0.0f) return;
+	if (!Spatial.Has_Profile("Air_SpiralWhine")) return;
+	auto it = _CrashLoops.find(unit_id);
+	if (it != _CrashLoops.end() && it->second != SpatialAudio::INVALID_EMITTER) {
+		Spatial.Stop(it->second);
+	}
+	int const h = Spatial.Start("Air_SpiralWhine", at);
+	if (h != SpatialAudio::INVALID_EMITTER) {
+		Spatial.Set_Mix(h, 0.85f * std::clamp(Options.EffectsOther, 0.0f, 1.0f), 1.0f);
+		_CrashLoops[unit_id] = h;
+	}
+}
+
+
+void Ambience::On_Aircraft_Crash_Move(unsigned unit_id, Coord const & at)
+{
+	auto it = _CrashLoops.find(unit_id);
+	if (it == _CrashLoops.end()) return;
+	if (Spatial.Is_Active(it->second)) {
+		Spatial.Move(it->second, at, 1.0f);
+	}
+}
+
+
+void Ambience::On_Aircraft_Crash_Impact(unsigned unit_id, Coord const & at, int env)
+{
+	auto it = _CrashLoops.find(unit_id);
+	if (it != _CrashLoops.end()) {
+		if (it->second != SpatialAudio::INVALID_EMITTER && Spatial.Available()) {
+			Spatial.Stop(it->second);
+		}
+		_CrashLoops.erase(it);
+	}
+	Theme.Note_Combat_Event(0.25f);
+	if (!Options.IsFoleyDestruction || !Spatial.Available() || Debug_Quiet || Options.SoundVolume <= 0.0f) return;
+	FxAudio::CueList const cues = FxAudio::Plan_Aircraft_Impact(env);
+	Play_Cue_List(cues, at, std::clamp(Options.EffectsExplosions, 0.0f, 1.0f));
+}
+
+
+void Ambience::On_Hit_Impact(Coord const & at, int impact_kind, float gain)
+{
+	if (!Options.IsFoleyDestruction || !Spatial.Available() || Debug_Quiet || Options.SoundVolume <= 0.0f) return;
+	if (impact_kind < 0 || impact_kind >= FxAudio::IMP_COUNT) return;
+	FxAudio::ImpactKind const kind = static_cast<FxAudio::ImpactKind>(impact_kind);
+	if (!_ImpactLimiter.Allow(kind, at.X, at.Y, static_cast<uint32_t>(Wall_Ms()))) return;
+	char const * prof = FxAudio::Impact_Profile(kind);
+	if (prof == nullptr || !Spatial.Has_Profile(prof)) return;
+	int const h = Spatial.Play_Once(prof, at, 1.0f);
+	if (h != SpatialAudio::INVALID_EMITTER) {
+		Spatial.Set_Mix(h, gain * std::clamp(Options.EffectsExplosions, 0.0f, 1.0f) * 0.72f, 1.0f);
+	}
+}
+
+
+void Ambience::On_Vehicle_Idle_Move(Coord const & at, bool heavy)
+{
+	if (!Options.IsFoleyDestruction || !Options.IsAmbient || !Spatial.Available() || Debug_Quiet || Options.SoundVolume <= 0.0f) return;
+	unsigned long const now_ms = Wall_Ms();
+	if (now_ms - _LastIdleMoveMs < 450ul) return;
+	char const * prof = heavy ? "Idle_TW_Mammoth" : "Turret_ServoLight";
+	if (!Spatial.Has_Profile(prof)) return;
+	Play(prof, at, std::clamp(Options.AmbientVehicles, 0.0f, 1.0f) * 0.35f, 1.0f);
+	_LastIdleMoveMs = now_ms;
+}
+
+
+void Ambience::Note_Visible_Combat(Coord const & at, float weight)
+{
+	Theme.Note_Combat_Event(weight * 0.5f);
+	if (TacticalMap == NULL || !Spatial.Available() || TacticalRect.Width <= 0 || TacticalRect.Height <= 0) return;
+	float dx = 0.0f, dy = 0.0f;
+	Outside_View(at, dx, dy);
+	if (dx > 0.0f || dy > 0.0f) {
+		Rect const shown = Camera_Zoom_Shown_Rect();
+		Coord const centre = TacticalMap->Pixel_To_Coord(Point2D(shown.X - TacticalRect.X + shown.Width / 2, shown.Y - TacticalRect.Y + shown.Height / 2));
+		_BattleBed.Add(static_cast<float>(at.X - centre.X), static_cast<float>(at.Y - centre.Y), weight);
+	} else if (Options.IsFoleyDestruction && weight <= 0.15f && Camera_Zoom() >= 1.25f && !Debug_Quiet && Options.SoundVolume > 0.0f
+			&& _ImpactLimiter.Allow(FxAudio::IMP_BRASS, at.X, at.Y, static_cast<uint32_t>(Wall_Ms()), 90u, 180u, 512)) {
+		if (Spatial.Has_Profile("Shell_Brass")) {
+			Play("Shell_Brass", at, std::clamp(Options.EffectsOther, 0.0f, 1.0f) * 0.40f, 1.0f);
+		}
+	}
+}
+
+
+void Ambience::Lightning_At(Coord const & at)
+{
+	_ThunderCoord = at;
+	_HasThunderCoord = true;
 }

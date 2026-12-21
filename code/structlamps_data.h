@@ -31,6 +31,9 @@ struct StructurePlacedLamp
 };
 
 static StructurePlacedLamp const StructurePlacedLamps[] = {
+	{ "NATUNL", 0, 8, 1.0f, 0.33f, 0.10f, 0.85f, 0, 1, 0.0f },
+	{ "NATUNL", -49, 22, 1.0f, 0.12f, 0.06f, 0.5f, 0, 1, 0.0f },
+	{ "NATUNL", -2, 45, 1.0f, 0.12f, 0.06f, 0.5f, 0, 1, 0.0f },
 	{ "NAPULS", -8, 16, 1.0f, 0.15f, 0.10f, 0.8f, 0, 1 },		// EMP Cannon: red crater dome.
 	{ "NASAM", -5, 16, 1.0f, 0.15f, 0.10f, 0.6f, 0, 1 },		// SAM Site: red rim of the hatch.
 	{ "NAGATE_A", 20, 19, 1.0f, 0.15f, 0.10f, 0.6f, 0, 0 },	// Nod gate, closed: red emblem.

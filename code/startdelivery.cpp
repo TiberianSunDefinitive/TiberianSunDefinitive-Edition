@@ -394,11 +394,16 @@ namespace
 	{
 		for (CarrierType & carrier : Carriers) {
 			if (carrier.Ship.Sent) continue;
+			if (carrier.Ship.House < 0 || carrier.Ship.House >= Houses.Count() || Houses[carrier.Ship.House] == NULL) {
+				carrier.Ship.Sent = true;
+				continue;
+			}
 			HouseClass * house = Houses[carrier.Ship.House];
 			TechnoTypeClass const * type = Transport_Type(house);
 			bool const flies = type != NULL && type->RTTI == RTTI_AIRCRAFTTYPE;
-			int const down = carrier.Due - Config.Timing.HatchOpen;
-			if ((int)Frame < down - (flies ? Config.Timing.TouchDown : Config.SurfaceFrames)) continue;
+			StartTimetable::Timing const & timing = Plan.TouchDown > 0 ? Plan : Config.Timing;
+			int const down = carrier.Due - timing.HatchOpen;
+			if ((int)Frame < down - (flies ? timing.TouchDown : Config.SurfaceFrames)) continue;
 			if (house->IsDefeated) {
 				carrier.Ship.Sent = true;
 			} else {
@@ -607,7 +612,7 @@ void StartDelivery::AI(void)
 
 bool StartDelivery::Is_Active(void)
 {
-	return(Active);
+	return(Active && Session.Type != GAME_NORMAL);
 }
 
 
@@ -638,13 +643,13 @@ bool StartDelivery::Is_Held(FootClass const * foot)
 
 bool StartDelivery::Is_Shielded(HouseClass const * house)
 {
-	return(Active && house != NULL && !house->Class->IsMultiplayPassive);
+	return(Active && Session.Type != GAME_NORMAL && house != NULL && !house->Class->IsMultiplayPassive);
 }
 
 
 bool StartDelivery::Refuses_Event(int type)
 {
-	if (!Active) {
+	if (!Active || Session.Type == GAME_NORMAL) {
 		return(false);
 	}
 	switch (type) {
@@ -673,6 +678,7 @@ bool StartDelivery::Refuses_Event(int type)
 		case EventClass::STANCE_SET:
 		case EventClass::LIGHT_MODE:
 		case EventClass::UPGRADE_SELL:
+		case EventClass::EJECT_PASSENGER:
 			return(true);
 
 		default:
@@ -689,7 +695,8 @@ bool StartDelivery::Brings_Back(void)
 
 int StartDelivery::Carry_Frames(void)
 {
-	return(Config.Timing.TouchDown + Config.Timing.HatchOpen);
+	StartTimetable::Timing const & timing = Plan.TouchDown > 0 ? Plan : Config.Timing;
+	return(timing.TouchDown + timing.HatchOpen);
 }
 
 
@@ -775,7 +782,16 @@ bool StartDelivery::Has_State(void)
 
 unsigned StartDelivery::CRC(void)
 {
-	unsigned value = (unsigned)(ReleaseAt * 31 + NextSeat);
+	unsigned value = (unsigned)(Active ? 1 : 0);
+	value = value * 33u + (unsigned)StartFrame;
+	value = value * 33u + (unsigned)ReleaseAt;
+	value = value * 33u + (unsigned)MostSeats;
+	value = value * 33u + (unsigned)NextSeat;
+	value = value * 33u + (unsigned)Plan.TouchDown;
+	value = value * 33u + (unsigned)Plan.HatchOpen;
+	value = value * 33u + (unsigned)Plan.SeatGap;
+	value = value * 33u + (unsigned)Plan.Settle;
+	value = value * 33u + (unsigned)Plan.GatherLimit;
 	for (SeatType const & seat : Seats) {
 		value = value * 33u + (unsigned)(seat.Id * 2 + (seat.Out ? 1 : 0));
 	}
@@ -814,8 +830,13 @@ void StartDelivery::Serialize(SaveStreamClass & stream)
 	stream.Serialize(seats);
 	stream.Serialize(ships);
 	if (stream.Is_Loading()) {
-		Seats.assign(std::clamp(seats, 0, 4096), SeatType{});
-		Ships.assign(std::clamp(ships, 0, 256), ShipType{});
+		if (seats < 0 || seats > 4096 || ships < 0 || ships > 256) {
+			stream.Fail();
+			Reset();
+			return;
+		}
+		Seats.assign((size_t)seats, SeatType{});
+		Ships.assign((size_t)ships, ShipType{});
 	}
 	for (SeatType & seat : Seats) {
 		stream.Serialize(seat.House);
@@ -840,7 +861,12 @@ void StartDelivery::Serialize(SaveStreamClass & stream)
 		int carriers = (int)Carriers.size();
 		stream.Serialize(carriers);
 		if (stream.Is_Loading()) {
-			Carriers.assign(std::clamp(carriers, 0, 256), CarrierType{});
+			if (carriers < 0 || carriers > 256) {
+				stream.Fail();
+				Reset();
+				return;
+			}
+			Carriers.assign((size_t)carriers, CarrierType{});
 		}
 		for (CarrierType & carrier : Carriers) {
 			stream.Serialize(carrier.Ship.House);

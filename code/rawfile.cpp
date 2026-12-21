@@ -50,6 +50,7 @@
 #include "always.h"
 
 #include "rawfile.h"
+#include "fileerrorlog.h"
 
 #include <cstddef>
 #include <cstdio>
@@ -109,8 +110,9 @@ RawFileClass::~RawFileClass(void)
  * HISTORY:                                                                                    *
  *   10/17/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
-void RawFileClass::Error(int , int , char const * )
+void RawFileClass::Error(int error, int , char const * filename)
 {
+	FileErrorLog::Log(error, filename != NULL ? filename : Filename);
 }
 
 
@@ -256,6 +258,7 @@ int RawFileClass::Open(int rights)
 	/*
 	**	Repetitively try to open the file. Abort if a fatal error condition occurs.
 	*/
+	bool valid_rights = true;
 	for (;;) {
 
 		/*
@@ -268,6 +271,7 @@ int RawFileClass::Open(int rights)
 			**	an invalid access code.
 			*/
 			default:
+				valid_rights = false;
 				break;
 
 			case READ:
@@ -288,6 +292,11 @@ int RawFileClass::Open(int rights)
 				break;
 		}
 
+		// Capture before Seek can overwrite the thread's last error on biased files.
+		DWORD const open_error = (Handle == NULL_HANDLE)
+			? (valid_rights ? GetLastError() : ERROR_INVALID_PARAMETER)
+			: ERROR_SUCCESS;
+
 		/*
 		**	Biased files must be positioned past the bias start position.
 		*/
@@ -301,6 +310,8 @@ int RawFileClass::Open(int rights)
 		**	are fatal.
 		*/
 		if (Handle == NULL_HANDLE) {
+			FileErrorLog::ScopedWin32Domain const win32_error_domain;
+			Error(static_cast<int>(open_error), false, Filename);
 			return(false);
 
 //			Error(GetLastError(), false, Filename);
@@ -368,6 +379,7 @@ bool RawFileClass::Is_Available(int forced)
 	**	Since the file could be opened, then close it and return that the file exists.
 	*/
 	if (!CloseHandle(Handle)) {
+		FileErrorLog::ScopedWin32Domain const win32_error_domain;
 		Error(GetLastError(), false, Filename);
 	}
 	Handle = NULL_HANDLE;
@@ -403,6 +415,7 @@ void RawFileClass::Close(void)
 		**	call the error routine.
 		*/
 		if (!CloseHandle(Handle)) {
+			FileErrorLog::ScopedWin32Domain const win32_error_domain;
 			Error(GetLastError(), false, Filename);
 		}
 
@@ -473,8 +486,9 @@ int RawFileClass::Read(void * buffer, int size)
 			buffer = (char *)buffer + bytesread;
 			size -= bytesread;
 			total += bytesread;
+			FileErrorLog::ScopedWin32Domain const win32_error_domain;
 			Error(GetLastError(), true, Filename);
-			continue;
+			break;
 		}
 		buffer = (char *)buffer + bytesread;
 		size -= bytesread;
@@ -528,6 +542,7 @@ int RawFileClass::Write(void const * buffer, int size)
 	}
 
 	if (!WriteFile(Handle, buffer, size, &(DWORD &)byteswritten, NULL)) {
+		FileErrorLog::ScopedWin32Domain const win32_error_domain;
 		Error(GetLastError(), false, Filename);
 	}
 
@@ -667,6 +682,7 @@ int RawFileClass::Size(void)
 		**	If there was in internal error, then call the error function.
 		*/
 		if (size == 0xFFFFFFFF) {
+			FileErrorLog::ScopedWin32Domain const win32_error_domain;
 			Error(GetLastError(), false, Filename);
 		}
 
@@ -779,6 +795,7 @@ int RawFileClass::Delete(void)
 		}
 
 		if (!DeleteFile(Filename)) {
+			FileErrorLog::ScopedWin32Domain const win32_error_domain;
 			Error(GetLastError(), false, Filename);
 			return(false);
 		}
@@ -946,6 +963,7 @@ int RawFileClass::Raw_Seek(int pos, int dir)
 	**	If there was an error in the seek, then bail with an error condition.
 	*/
 	if (pos == 0xFFFFFFFF) {
+		FileErrorLog::ScopedWin32Domain const win32_error_domain;
 		Error(GetLastError(), false, Filename);
 		return(0);
 	}

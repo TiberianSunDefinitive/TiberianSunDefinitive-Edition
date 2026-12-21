@@ -9,6 +9,7 @@
 
 #include "always.h"
 #include "idleanim.h"
+#include "ambience.h"
 #include "_map.h"
 #include "_rules.h"
 #include "_tactica.h"
@@ -372,6 +373,18 @@ namespace
 		entry.Lane = character ? _Lanes.Take(start + Info(anim).Duration) : -1;
 	}
 
+	void Notify_Start(UnitClass const & unit, int anim)
+	{
+		if (anim == IDLE_NONE || !Options.IsFoleyDestruction || unit.Class == nullptr) {
+			return;
+		}
+		Coord const at = unit.Center_Coord();
+		if (Map.In_Radar(at) && !Map.Is_Shrouded_Apparent(at) && !Map.Is_Fogged_Apparent(at) && unit.Visual_Character() == VISUAL_NORMAL) {
+			bool const heavy = (unit.Class->WalkFrames > 0 || unit.Class->MaxStrength >= 450);
+			Ambience::On_Vehicle_Idle_Move(at, heavy);
+		}
+	}
+
 
 	void End(Entry & entry)
 	{
@@ -405,6 +418,7 @@ namespace
 				entry.LastSubtleSlot = k;
 				int const anim = list[(int)(((k % n) + n) % n)];
 				Begin(entry, anim, start, Anim_Seed(id, k), false);
+				Notify_Start(unit, anim);
 			}
 			return;
 		}
@@ -424,6 +438,7 @@ namespace
 				entry.LastCharacterSlot = slot.Index;
 				uint32_t const seed = Anim_Seed(id, slot.Index);
 				Begin(entry, type.Character[(seed >> 4) % (uint32_t)type.CharacterCount], slot.Start, seed, true);
+				Notify_Start(unit, entry.Anim);
 				return;
 			}
 		}
@@ -438,6 +453,7 @@ namespace
 				entry.LastSubtleSlot = slot.Index;
 				uint32_t const seed = Anim_Seed(id, slot.Index);
 				Begin(entry, type.Subtle[(seed >> 4) % (uint32_t)type.SubtleCount], slot.Start, seed, false);
+				Notify_Start(unit, entry.Anim);
 			}
 		}
 	}

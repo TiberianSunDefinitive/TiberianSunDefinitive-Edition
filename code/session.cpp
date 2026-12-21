@@ -184,6 +184,7 @@ SessionClass::SessionClass(void)
 	Options.ShrinkingZone=true;
 	Options.FriendlyFire=true;
 	Options.SharedCredits=false;
+	Options.BuildOffAlly=false;
 	Options.MCVRedeploy=false;
 	Options.CoachMode = false;
 	Options.AITakeover = true;
@@ -779,7 +780,7 @@ void SessionClass::Write_MultiPlayer_Settings(void)
 		Profiles.Store_Options(ConfigINI);
 
 		// Write the INI data out to a file.
-		ConfigINI.Save(file, false);
+		ConfigINI.Save_Host_Preserving_Directives(file, false);
 	}
 }
 
@@ -1593,6 +1594,10 @@ void GameOptionsType::Serialize(SaveStreamClass & stream)
 		stream.Serialize(CoachMode);
 		stream.Serialize(AITakeover);
 		stream.Serialize(Shroud);
+	} else if (stream.Is_Loading()) {
+		CoachMode = false;
+		AITakeover = true;
+		Shroud = true;
 	}
 
 	// The mode travels by name, so a reordered MODES.INI still finds it; one that has gone
@@ -1620,12 +1625,16 @@ void GameOptionsType::Serialize(SaveStreamClass & stream)
 		AllowSuperweapons = true;
 	}
 	stream.Serialize(ScenarioDescription);
-	// An older save keeps whatever Weather this session already had.
+	// Older saves omit Weather and SupportPowers and load their default enabled values.
 	if (stream.Version() >= 0x00020B) {
 		stream.Serialize(Weather);
+	} else if (stream.Is_Loading()) {
+		Weather = true;
 	}
 	if (stream.Version() >= 0x00021B) {
 		stream.Serialize(SupportPowers);
+	} else if (stream.Is_Loading()) {
+		SupportPowers = true;
 	}
 	if (stream.Version() >= 0x000229) {
 		stream.Serialize(MultipleQueues);
@@ -1655,6 +1664,11 @@ void GameOptionsType::Serialize(SaveStreamClass & stream)
 		stream.Serialize(SharedCredits);
 	} else if (stream.Is_Loading()) {
 		SharedCredits = false;
+	}
+	if (stream.Version() >= SaveStamps::AllyBuild_Sort_And_Silo_Phases) {
+		stream.Serialize(BuildOffAlly);
+	} else if (stream.Is_Loading()) {
+		BuildOffAlly = false;
 	}
 }
 

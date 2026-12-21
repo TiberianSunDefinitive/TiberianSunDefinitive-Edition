@@ -30,6 +30,7 @@
 #include "ion.h"
 #include "moverecovery.h"
 #include "overtype.h"
+#include "harvesterexit.h"
 #include "rules.h"
 #include "savestream.h"
 #include "tube.h"
@@ -673,6 +674,9 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 					} else {
 						Stop_Moving();
 						LinkedTo->Assign_Destination(NULL);
+						if (LinkedTo != NULL && LinkedTo->IsActive && !LinkedTo->IsInLimbo && LinkedTo->IsTethered) {
+							LinkedTo->Per_Cell_Process(PCP_END);
+						}
 					}
 					return(MOVE_NO);
 				}
@@ -693,7 +697,7 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 
 		case MOVE_OK:
 			LinkedTo->Per_Cell_Process(PCP_END);
-			if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(MOVE_NO);
+			if (LinkedTo == NULL || HarvesterExit::Should_Abort_Hover_Step_After_PCP(LinkedTo->IsActive, LinkedTo->IsInLimbo, LinkedTo->IsFalling, HeadToCoord == COORD_NONE)) return(MOVE_NO);
 			if (LinkedTo->IsLocked) {
 				LinkedTo->Set_Occupy_Bit(HeadToCoord);
 			}

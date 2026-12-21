@@ -81,6 +81,7 @@ class MissionClass : public ObjectClass
 #endif
 
 		void Shorten_Mission_Timer(void) {Timer = 0;}
+		void Set_Mission_Timer(int ticks) { Timer = (ticks > 0) ? ticks : 0; }
 		virtual MissionType Get_Mission(void) const override;
 		virtual void  Assign_Mission(MissionType mission) override;
 		virtual bool Commence(void);

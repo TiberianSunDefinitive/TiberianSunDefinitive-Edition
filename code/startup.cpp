@@ -34,6 +34,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "audioengine.h"
 
 #include "mainthread.h"
 
@@ -49,6 +50,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_uicontrol.h"
 #include "_winfix.h"
 #include "_zbuffer.h"
 #include "aircraft.h"
@@ -76,6 +78,7 @@
 #include "discordrpc.h"
 #include "dllver.h"
 #include "drive.h"
+#include "motorcycle.h"
 #include "wheel.h"
 #include "droppod.h"
 #include "dsaudio.h"
@@ -126,6 +129,7 @@
 #include "script.h"
 #include "session.h"
 #include "shapeset.h"
+#include "rocketloco.h"
 #include "ship.h"
 #include "side.h"
 #include "sidebar.h"
@@ -138,6 +142,7 @@
 #include "surface.h"
 #include "tactical.h"
 #include "taction.h"
+#include "uicontrol.h"
 #include "tag.h"
 #include "tagtype.h"
 #include "taskforc.h"
@@ -151,6 +156,7 @@
 #include "tiberium.h"
 #include "trigger.h"
 #include "trigsound.h"
+#include "templatedtext.h"
 #include "trigtype.h"
 #include "trim.h"
 #include "tube.h"
@@ -347,6 +353,7 @@ static bool RegisterClasses(void)
 	REGISTER_CLASS(HouseClass, CLSID_HouseClass);
 	REGISTER_CLASS(DriveLocomotionClass, CLSID_DriveLocomotion);
 	REGISTER_CLASS(WheeledLocomotionClass, CLSID_WheeledLocomotion);
+	REGISTER_CLASS(MotorcycleLocomotionClass, CLSID_MotorcycleLocomotion);
 	REGISTER_CLASS(JumpjetLocomotionClass, CLSID_JumpjetLocomotion);
 	REGISTER_CLASS(HoverLocomotionClass, CLSID_HoverLocomotion);
 	REGISTER_CLASS(TunnelLocomotionClass, CLSID_TunnelLocomotion);
@@ -358,6 +365,7 @@ static bool RegisterClasses(void)
 	REGISTER_CLASS(LevitateLocomotionClass, CLSID_LevitateLocomotion);
 	REGISTER_CLASS(LeapLocomotionClass, CLSID_LeapLocomotion);
 	REGISTER_CLASS(ShipLocomotionClass, CLSID_ShipLocomotion);
+	REGISTER_CLASS(RocketLocomotionClass, CLSID_RocketLocomotion);
 	REGISTER_CLASS(BulletClass, CLSID_BulletClass);
 	REGISTER_CLASS(FactoryClass, CLSID_FactoryClass);
 	REGISTER_CLASS(WarheadTypeClass, CLSID_WarheadTypeClass);
@@ -749,11 +757,15 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		// A background test run opens no audio device at all: the game then runs as it does on a
 		// machine with none (no sound, movies on their own timer), and the simulation does not read audio.
 		if (!Spawner_Background()) {
+			AudioEngine::Init(false);
 			Audio.Init(MainWindow, 16, 0, 22050);
 			Spatial.Init();
 		} else {
 			DebugString("Background mode: audio device not opened\n");
-			if (Spawner_Audio_Log()) Spatial.Init(true);
+			if (Spawner_Audio_Log()) {
+				AudioEngine::Init(true);
+				Spatial.Init(true);
+			}
 		}
 
 		int drawablewidth = 0;
@@ -816,7 +828,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 
 			// Left closed, so that saving opens it for writing itself.
 			cfile->Close();
-			ConfigINI.Save(*cfile, false);
+			ConfigINI.Save_Host_Preserving_Directives(*cfile, false);
 		}
 
 		cfile->Close();
@@ -838,6 +850,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		Chat_Speech_Shutdown();
 		Spatial.Shutdown();
 		Audio.End();
+		AudioEngine::Shutdown();
 
 		/*
 		**	Post a message to our message handler to tell it to clean up.
@@ -897,6 +910,7 @@ void __cdecl Prog_End(void)
 
 	Session.Free_Scenario_Descriptions();
 
+	UIControls.Release_Color_Scheme_References();
 	while (ColorSchemes.Count()) {
 		delete ColorSchemes[0];
 	}
@@ -904,6 +918,7 @@ void __cdecl Prog_End(void)
 
 	TutorialText.Clear();
 	TrigSound::Clear();
+	TemplatedText::Clear();
 
 	Delete_All_Objects();
 

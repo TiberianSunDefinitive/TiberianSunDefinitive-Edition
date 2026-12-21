@@ -22,11 +22,15 @@
 class WarheadTypeClass;
 class AnimTypeClass;
 class TechnoClass;
+class TiberiumClass;
 class Coord;
 class DirType;
 
 int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor, int distance);
 void Chain_Reaction_Damage(Cell const & cell);
+bool Is_Blue_Tiberium_Type(TiberiumClass const * tptr);
+void Spawn_Tiberium_Crystal_Shards(TiberiumClass const * tptr, Coord const & coord, int brightness, int count);
+void Blue_Tiberium_Lighting(Coord const & coord, int damage, float visual_scale=1.0f, bool harvester=false);
 void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, WarheadTypeClass const * warhead, bool dochainreaction=true);
 AnimTypeClass const * Combat_Anim(int damage, WarheadTypeClass const * warhead, LandType land, Coord const & coord);
 void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, bool forced=false);

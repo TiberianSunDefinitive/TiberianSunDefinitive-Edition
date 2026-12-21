@@ -76,6 +76,7 @@
 #include "always.h"
 
 #include "queue.h"
+#include "localoptions.h"
 #include "mainthread.h"
 #include "startdelivery.h"
 #include "vox.h"
@@ -128,6 +129,7 @@
 #include "horde.h"
 #include "musicalchairs.h"
 #include "tacitus.h"
+#include "kamikazetracker.h"
 #include "zonemode.h"
 #include "buildplan.h"
 #include "getcpu.h"
@@ -495,11 +497,17 @@ bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, 
  *=========================================================================*/
 bool Queue_Options(void)
 {
-	if (PlayerPtr->IsToWin || PlayerPtr->IsToLose || PlayerPtr->IsToDie) {
+	if (!LocalOptions::Can_Open_Options(
+		PlayerPtr != NULL,
+		PlayerPtr != NULL && PlayerPtr->IsToWin,
+		PlayerPtr != NULL && PlayerPtr->IsToLose,
+		PlayerPtr != NULL && PlayerPtr->IsToDie,
+		Session.Play,
+		SpecialDialog != SDLG_NONE)) {
 		return(false);
 	}
 
-	OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::OPTIONS));
+	SpecialDialog = SDLG_OPTIONS;
 	return(true);
 
 }		/* end of Queue_Options */
@@ -4570,6 +4578,7 @@ static int Execute_DoList(int max_houses, HousesType base_house,
 			DoList[j].Frame = NewMaxAheadFrame2;
 		}
 	}
+	DropLog.Reschedule_Window(NewMaxAheadFrame1, NewMaxAheadFrame2, NewMaxAheadFrame2);
 #endif
 
 	//------------------------------------------------------------------------
@@ -5178,6 +5187,12 @@ static void Compute_Game_CRC(void)
 	Add_CRC(&GameCRC, Scen->RandomNumber);
 
 	// Orbital Drop keeps wave clocks, landing zones and zone holders outside the objects.
+	if (Session.Type != GAME_NORMAL) {
+		Add_CRC(&GameCRC, (int)GameModes::Core_CRC());
+	}
+	if (HouseClass::Match_Decided_Frame() >= 0) {
+		Add_CRC(&GameCRC, HouseClass::Match_Decided_Frame());
+	}
 	if (GameModes::Is_Drop_Active()) {
 		Add_CRC(&GameCRC, (int)GameModes::Drop_CRC());
 	}
@@ -5198,6 +5213,11 @@ static void Compute_Game_CRC(void)
 	}
 	if (Tacitus::Is_Active()) {
 		Add_CRC(&GameCRC, (int)Tacitus::CRC());
+	}
+	if (!KamikazeTracker::Is_Empty()) {
+		CRCEngine kamikaze_crc;
+		KamikazeTracker::Compute_CRC(kamikaze_crc);
+		Add_CRC(&GameCRC, (int)kamikaze_crc());
 	}
 	// Sole Survivor's shrinking zone: the boundary, the clocks and every object's time outside. Nothing in any other match.
 	if (ZoneMode::Is_Active()) {
@@ -5238,6 +5258,9 @@ static void Compute_Game_CRC(void)
 		credits = SyncParts::Mix(credits, (unsigned int)i);
 		credits = SyncParts::Mix(credits, (unsigned int)housep->Credits);
 		for (int slot = 0; slot < 4; slot++) {
+			credits = SyncParts::Mix(credits, (unsigned int)housep->Tiberium.Get_Amount(slot));
+		}
+		for (int slot = 4; slot < Tiberiums.Count(); slot++) {
 			credits = SyncParts::Mix(credits, (unsigned int)housep->Tiberium.Get_Amount(slot));
 		}
 		power = SyncParts::Mix(power, (unsigned int)i);

@@ -15,8 +15,9 @@
 
 #include "vqaplay.h"
 
-#include <dsound.h>
 #include <windows.h>
+
+namespace AudioEngine { class PcmStream; }
 
 struct AhandleInitParams
 {
@@ -57,9 +58,7 @@ struct Ahandle {
 	void * AudioBuf[MAX_BUFFERS];
 	unsigned long AudioBufSize[MAX_BUFFERS];
 	UINT TimerHandle;
-	DSBUFFERDESC BufferDesc;
-	WAVEFORMATEX DsBuffFormat;
-	LPDIRECTSOUNDBUFFER SecondaryBufferPtr;
+	AudioEngine::PcmStream * Stream;
 	unsigned long SecondaryBufferSize;
 	unsigned long ChunksMovedToAudioBuffer;
 	unsigned long LastChunkPosition;

@@ -27,8 +27,10 @@
 #include "mph.hh"
 #include "mzone.hh"
 #include "pip.hh"
+#include "spawnmanager.h"
 #include "speed.hh"
 
+class AircraftTypeClass;
 class VoxelAnimTypeClass;
 class UnitTypeClass;
 class ParticleSystemTypeClass;
@@ -215,6 +217,17 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		/// If positive, ammo pips wrap after this many slots using higher-tier pip colors or frames.
 		int PipWrap;
+
+		// Frame in PIPS.SHP drawn in the special insignia slot (-1 uses default medic behavior).
+		int SpecialPipIndex;
+
+		// Optional per-type pip row cap (unset uses [AudioVisual] MaxPips or building width cap).
+		std::optional<int> MaxPips;
+
+		// Presentation-only stationary animation cadence (not saved or CRC'd; ArtINI overrides RULES.INI).
+		int IdleRate;
+
+		// Presentation/input flag excluding this type from mixed band-box selections (not saved or CRC'd).
 
 		/*
 		 * These are the building types this object docks with for service, listed in order of
@@ -756,6 +769,8 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool IsDecloakToFire;
 		std::optional<bool> IsImmuneToEMP;
 		bool IsDontScore;
+		bool IsOpportunityFire;
+		bool IsIronCurtainPriorityTarget;
 		int Soylent;
 
 		/*
@@ -769,6 +784,18 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		/// Spawned= (such as aircraft-carrier drones): its loss is silent to the player.
 		bool IsSpawned;
+
+		// FilterFromBandBoxSelection= (groupselect.h): held out of mixed drag-box selections.
+		bool IsFilterFromBandBoxSelection;
+		// Aircraft spawner settings read from the unit's rules section.
+		AircraftTypeClass * Spawns;
+		int SpawnsNumber;
+		int SpawnRegenRate;
+		int SpawnReloadRate;
+		int MaxRandomSpawnOffset;
+		Point3D SecondSpawnOffset;
+		bool HasCameoSortOrder;
+		int CameoSortOrder;
 
 		/// <summary>
 		/// Whether any parity key differs from its default, so the type checksum stays unchanged for rules that set none.
@@ -808,6 +835,27 @@ class TechnoTypeClass : public ObjectTypeClass
 		int ShakeScreenMinY;
 		int ShakeScreenMaxY;
 
+		int EscortRange;
+		int AbandonTargetEscortRange;
+		int JumpjetTurnRate;
+		int JumpjetSpeed;
+		double JumpjetClimb;
+		int JumpjetCruiseHeight;
+		double JumpjetAcceleration;
+		double JumpjetWobblesPerSecond;
+		int JumpjetWobbleDeviation;
+		int JumpjetCloakDetectionRadius;
+		bool IsJumpjetNoWobbles;
+		int CrewCount;
+
+		TypeList<BuildingTypeClass const *> BuiltAt;
+		double BuildTimeMultiplier;
+		TypeList<int> RequiredHouses;
+		TypeList<int> ForbiddenHouses;
+
+		bool Is_Allowed_At_Factory(BuildingTypeClass const * factory) const;
+		bool Is_Allowed_For_House(HousesType act_like) const;
+
 		/// <summary>
 		/// Whether any destruction shake key differs from its default, preserving stock type checksums when omitted.
 		/// </summary>
@@ -819,7 +867,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		virtual ~TechnoTypeClass() override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
+		virtual void Detach(AbstractClass const * target, bool all = true) override;
 		virtual void Post_Load(void) override;
+		void Reload_Cameo(void);
 
 		virtual void Compute_CRC(CRCEngine & crc) const override;
 		bool Is_Two_Shooter(void) const;
@@ -838,6 +888,10 @@ class TechnoTypeClass : public ObjectTypeClass
 		virtual int Max_Pips(void) const override;
 		bool In_Range(Coord const & coord, AbstractClass * target, WeaponTypeClass * weapon) const;
 		virtual bool Read_INI(CCINIClass const & ini) override;
+		void Read_Local_Pips(CCINIClass const & ini);
+		void Read_Local_Idle_Rules(CCINIClass const & ini);
+		void Read_Local_Idle_Art(CCINIClass const & art_ini);
+		void Read_Local_Band_Filter(CCINIClass const & ini);
 
 		WeaponDataStruct const * Get_Weapon(int which) const;
 		void Set_Weapon(WeaponDataStruct const & weapon, int which);

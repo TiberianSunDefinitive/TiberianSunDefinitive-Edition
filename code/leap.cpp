@@ -17,6 +17,7 @@
 #include "animtype.h"
 #include "cell.h"
 #include "cliffleap.h"
+#include "crc.h"
 #include "foot.h"
 #include "dbgprint.h"
 #include "globals.h"
@@ -106,7 +107,7 @@ bool LeapLocomotionClass::Is_Spring(void) const
 /// </summary>
 CliffLeap::Flight LeapLocomotionClass::Flight_Plan(void) const
 {
-	int const ground_delta = Map.Get_Height_GL(To) - Map.Get_Height_GL(From);
+	int const ground_delta = To.Z - From.Z;
 	CliffLeap::Style const style = CliffLeap::Is_Side_Step(ground_delta, LEVEL_LEPTON_H) ? CliffLeap::STYLE_HOP
 		: (Is_Spring() ? CliffLeap::STYLE_SPRING : CliffLeap::STYLE_DROP);
 	CliffLeap::Flight const flight = CliffLeap::Plan(style, To.X - From.X, To.Y - From.Y, To.Z - From.Z, LEVEL_LEPTON_H);
@@ -200,6 +201,7 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 	if (LinkedTo == NULL || Ticks <= 0 || Tick >= Ticks) {
 		return(false);
 	}
+	LocomotorHold hold(this);
 
 	/*
 	**	Turn to face the landing before leaving the ground.
@@ -223,8 +225,11 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 		LinkedTo->PositionCoord = coord;
 		LinkedTo->IsDown = down;
 	}
+	if (!Is_Still_Owned() || LinkedTo == NULL || !LinkedTo->IsActive) {
+		return(false);
+	}
 
-	int const ground_delta = Map.Get_Height_GL(To) - Map.Get_Height_GL(From);
+	int const ground_delta = To.Z - From.Z;
 	bool const is_side_step = CliffLeap::Is_Side_Step(ground_delta, LEVEL_LEPTON_H);
 	if (!is_side_step && LinkedTo->RTTI == RTTI_UNIT) {
 		UnitClass const & unit = *static_cast<UnitClass const *>(LinkedTo);
@@ -240,8 +245,8 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 	if (Tick >= Ticks) {
 		if (!is_side_step) {
 			Hurt_On_Landing();
-			// A trigger sprung by the damage may have removed the vehicle.
-			if (!LinkedTo->IsActive) {
+			// A trigger sprung by the damage may have removed the vehicle or replaced its locomotor.
+			if (!Is_Still_Owned() || LinkedTo == NULL || !LinkedTo->IsActive) {
 				return(false);
 			}
 		}
@@ -378,7 +383,9 @@ void LeapLocomotionClass::Land(void)
 			LinkedTo->Fetch_ID(), (int)where.As_Cell().X, (int)where.As_Cell().Y, count);
 	}
 	for (int i = 0; i < count; i++) {
-		others[i]->Scatter(COORD_NONE, true, true);
+		if (others[i]->IsActive && !others[i]->IsInLimbo) {
+			others[i]->Scatter(COORD_NONE, true, true);
+		}
 	}
 
 	/*
@@ -437,9 +444,15 @@ Matrix3D STDMETHODCALLTYPE LeapLocomotionClass::Draw_Matrix(int * key)
 	Coord const after = Coord_At(flight, Tick + 1);
 	int const dx = std::abs(after.X - before.X);
 	int const dy = std::abs(after.Y - before.Y);
-	float const run = (float)(std::max(dx, dy) + std::min(dx, dy) / 2);
-	float angle = std::atan2((float)(after.Z - before.Z), std::max(run, 1.0f));
-	angle = std::clamp(angle, -0.6f, 0.6f);
+	int const run_int = std::max(std::max(dx, dy) + std::min(dx, dy) / 2, 1);
+	float angle;
+	if (key == NULL) {
+		// Integer slope quantization keeps Turret_Coord free of libm atan2 variance.
+		int const deg = std::clamp((after.Z - before.Z) * 45 / run_int, -34, 34);
+		angle = static_cast<float>(deg) * (3.14159265f / 180.0f);
+	} else {
+		angle = std::clamp(std::atan2(static_cast<float>(after.Z - before.Z), static_cast<float>(run_int)), -0.6f, 0.6f);
+	}
 
 	Matrix3D pitch(true);
 	pitch.Rotate_Y(-angle);
@@ -486,6 +499,20 @@ void LeapLocomotionClass::Serialize(SaveStreamClass & stream)
 			OleLoadFromStream(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker);
 		}
 	}
+}
+
+
+void LeapLocomotionClass::Compute_CRC(CRCEngine & crc) const
+{
+	crc(From.X);
+	crc(From.Y);
+	crc(From.Z);
+	crc(To.X);
+	crc(To.Y);
+	crc(To.Z);
+	crc(Tick);
+	crc(Ticks);
+	crc(Apex);
 }
 
 

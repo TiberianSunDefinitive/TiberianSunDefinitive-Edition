@@ -177,4 +177,7 @@ namespace UpgradeSell {
 		return(1.0f + depth * smooth);
 	}
 
+	/// Clears bench-only hover state.
+	void Clear(void);
+
 }

@@ -41,6 +41,7 @@
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
+#include "allybuild.h"
 #include "smartdeform.h"
 #include "surface.h"
 #include "tactical.h"
@@ -160,7 +161,7 @@ namespace
 	bool Is_Base_Source(CellClass const & cellref, HouseClass const * house)
 	{
 		BuildingClass const * building = cellref.Cell_Building();
-		return(building != NULL && building->House == house && BuildPlan::Is_Base_Structure(building));
+		return(building != NULL && BuildPlan::Is_Build_Anchor_For(building, house));
 	}
 
 
@@ -298,10 +299,10 @@ namespace
 		std::vector<Cell> feet;
 		for (int index = 0; index < Buildings.Count(); index++) {
 			BuildingClass const * building = Buildings[index];
-			if (building == NULL || building->House != house || building->IsInLimbo || building->Class == NULL) {
+			if (building == NULL || building->IsInLimbo || building->Class == NULL) {
 				continue;
 			}
-			if (!BuildPlan::Is_Base_Structure(building)) {
+			if (!BuildPlan::Is_Build_Anchor_For(building, house)) {
 				continue;
 			}
 			Cell const * occupy = building->Occupy_List();
@@ -1234,6 +1235,26 @@ bool BuildPlan::Is_Base_Structure(BuildingClass const * building)
 }
 
 
+bool BuildPlan::Is_Build_Anchor_For(BuildingClass const * building, HouseClass const * house)
+{
+	if (building == NULL || building->Class == NULL || building->House == NULL || house == NULL) {
+		return(false);
+	}
+	bool const same_house = (building->House == house);
+	bool const is_base_struct = Is_Base_Structure(building);
+	bool const mutual_ally = !same_house && house->Is_Ally(building->House) && building->House->Is_Ally(house);
+	return(AllyBuild::Can_Build_Off_Structure(
+		same_house,
+		is_base_struct,
+		Session.Type != GAME_NORMAL && Session.Options.BuildOffAlly,
+		mutual_ally,
+		building->Class->IsConstructionYard,
+		building->Class->IsBase,
+		building->Class->CanBeOccupied,
+		AllyBuild::From_Raw(building->Class->EligibleForAllyBuilding)));
+}
+
+
 /// <summary>
 /// The WALL_PLAN event: queues the cells of the plan that can take a wall for the house; with
 /// WALLPLAN_CANCEL clears its queue; with WALLPLAN_HOLD, _RESUME or _CANCEL_TYPE holds, releases
@@ -1396,7 +1417,15 @@ void BuildPlan::Serialize(SaveStreamClass & stream)
 
 bool BuildPlan::Is_Active(void)
 {
-	return(!_Jobs.empty() || !_Deferred.empty());
+	if (!_Jobs.empty() || !_Deferred.empty()) {
+		return(true);
+	}
+	for (int next : _NextBuild) {
+		if (next > Frame) {
+			return(true);
+		}
+	}
+	return(false);
 }
 
 
@@ -1542,6 +1571,13 @@ bool BuildPlan::Cancel_Drag(void)
 		return(true);
 	}
 	return(false);
+}
+
+
+void BuildPlan::Abort_Drag(void)
+{
+	_Dragging = false;
+	_CtrlAtPress = false;
 }
 
 

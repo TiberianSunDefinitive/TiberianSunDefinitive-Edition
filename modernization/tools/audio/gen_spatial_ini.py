@@ -72,6 +72,12 @@ WORLD_SWAP = [
     ("GATEDWN1@TransportLeave", ["door_open_hydrolic", "elev_doortech1"]),
     ("GATEUP1@CarryallPickup", ["mgiantpist", "door_open_hydrolic"]),
     ("GATEDWN1@CarryallDrop", ["door_open_hydrolic", "metal_thunk_03"]),
+    # Preserved live user tuning entries:
+    ("120MMF@120mm", 0.55, ["r1219_tank_light_fire"]),
+    ("120MMF@90mm", 0.55, ["tank_medium_fire"]),
+    ("RKETINF1@BAZOOKA", 0.41, ["rocket_launcher_fire"]),
+    ("RKETINF1@UCRocketLauncher", 0.41, ["rocket_launcher_fire"]),
+    ("RKETINF1@UCRocketLauncherE", 0.41, ["rocket_launcher_fire"]),
 ]
 
 # Rapid-fire weapons heard as one sustained loop while they keep firing: (sound, loop sample,
@@ -80,6 +86,7 @@ WORLD_SWAP = [
 WORLD_LOOP = [
     ("CHAINGN1@VulcanTower", "minigun_loop", 10, 0.7, "minigun_fire", 0.8),   # Component Tower Vulcan (Definitive ROF 6: 7-9 frames): barrel spin plus the rounds
     ("CHAINGN1@RaiderCannon", "buggygun_loop", 8, 0.7),  # Nod Attack Buggy (Definitive ROF 3: 3-5 frames); make_buggy_loop.py
+    ("LASTUR1@LaserFire2", "laserchaingun_fire", 10, 0.42),  # Preserved live user Laser Tower loop
 ]
 
 # type: (loop sample, start sample, stop sample, pitch, priority)
@@ -151,12 +158,12 @@ UNDER = {"SAPC": "Rumble", "SUBTANK": "Rumble"}
 
 # Walkers: type -> (step profile, pitch, level, accent profile)
 WALKERS = {
-    "SMECH": ("Step_Heavy", 1.25, 0.8, ""),
-    "MMCH": ("Step_Heavy", 0.80, 1.0, "Accent_Brake"),
-    "JUGG": ("Step_Heavy", 0.65, 1.1, "Accent_Brake"),
-    "HMEC": ("Step_Heavy", 0.50, 1.3, "Accent_Hydraulic"),
-    "DEFENDER": ("Step_Heavy", 0.50, 1.3, "Accent_Hydraulic"),
-    "REAPER": ("Step_CyborgHeavyDrive", 0.95, 0.85, "Step_Cyborg"),
+    "SMECH": ("Step_TW_Avatar", 1.25, 0.85, "Accent_TW_AvatarGear"),
+    "MMCH": ("Step_TW_Jugg", 0.90, 1.00, "Accent_TW_JuggServo"),
+    "JUGG": ("Step_TW_Jugg", 0.78, 1.15, "Accent_TW_JuggServo"),
+    "HMEC": ("Step_TW_Tripod", 0.72, 1.30, "Accent_Hydraulic"),
+    "DEFENDER": ("Step_TW_Tripod", 0.72, 1.30, "Accent_Hydraulic"),
+    "REAPER": ("Step_TW_Tripod", 0.95, 0.90, "Accent_TW_AvatarGear"),
 }
 
 # Keys every environment bed shares (a second to fade in or out, steady pitch, no Doppler); env() lets a
@@ -229,6 +236,56 @@ NAMED = {
     "Env_Ice": ("wndcold_loop", True, 0.55, env("HighPass=120", "Cutoff=5000", "Spread=0.7", "Range=650", "Priority=14")),
     "Env_Sand": ("wnddes_loop", True, 0.55, env("HighPass=120", "Cutoff=4500", "Spread=0.7", "Range=650", "Priority=14")),
     "Env_Gulls": ("ambgull_loop", True, 0.58, env("HighPass=250", "Spread=0.6", "Range=550", "Priority=17")),
+    # TW mechs
+    "Step_TW_Avatar": (["tw_avatar_step_a", "tw_avatar_step_b", "tw_avatar_step_c", "tw_avatar_step_d", "tw_avatar_step_e", "tw_avatar_step_f"], False, 0.95, ["Bass=3", "EchoMs=140", "EchoLevel=0.22", "VolumeMin=1.0", "PitchJitter=0.06", "Range=360", "Falloff=175", "Doppler=0", "Priority=34", "FadeIn=0", "FadeOut=90"]),
+    "Step_TW_Jugg": (["tw_juggernaut_step_a", "tw_juggernaut_step_b", "tw_juggernaut_step_c", "tw_juggernaut_step_d", "tw_juggernaut_step_e", "tw_juggernaut_step_f"], False, 1.0, ["Bass=4", "EchoMs=160", "EchoLevel=0.25", "VolumeMin=1.0", "PitchJitter=0.05", "Range=400", "Falloff=190", "Doppler=0", "Priority=36", "FadeIn=0", "FadeOut=100"]),
+    "Step_TW_Tripod": (["tw_tripod_step_a", "tw_tripod_step_b", "tw_tripod_step_c", "tw_tripod_step_d", "tw_tripod_step_e", "tw_tripod_step_f"], False, 1.0, ["Bass=4", "EchoMs=180", "EchoLevel=0.25", "VolumeMin=1.0", "PitchJitter=0.05", "Range=440", "Falloff=210", "Doppler=0", "Priority=38", "FadeIn=0", "FadeOut=110"]),
+    "Accent_TW_AvatarGear": (["tw_avatar_gear_a", "tw_avatar_gear_b", "tw_avatar_gear_c", "tw_avatar_gear_d"], False, 0.72, ["HighPass=90", "VolumeMin=1.0", "PitchJitter=0.05", "Range=320", "Falloff=155", "Doppler=0", "Priority=30", "FadeIn=0", "FadeOut=90"]),
+    "Accent_TW_JuggServo": (["tw_juggernaut_servo_a", "tw_juggernaut_servo_b", "tw_juggernaut_servo_c", "tw_juggernaut_servo_d"], False, 0.75, ["HighPass=80", "VolumeMin=1.0", "PitchJitter=0.05", "Range=340", "Falloff=165", "Doppler=0", "Priority=31", "FadeIn=0", "FadeOut=90"]),
+    "Idle_TW_Avatar": (["tw_avatar_idle_a", "tw_avatar_idle_b", "tw_avatar_idle_c", "tw_avatar_idle_d"], False, 0.50, ["Bass=2", "Cutoff=4200", "VolumeMin=1.0", "PitchJitter=0.04", "Range=320", "Falloff=155", "Doppler=0", "Priority=28", "FadeIn=30", "FadeOut=140"]),
+    "Idle_TW_Mammoth": (["tw_mammoth_idle_a", "tw_mammoth_idle_b", "tw_mammoth_idle_c", "tw_mammoth_idle_d"], False, 0.50, ["Bass=3", "Cutoff=3600", "VolumeMin=1.0", "PitchJitter=0.04", "Range=350", "Falloff=170", "Doppler=0", "Priority=28", "FadeIn=30", "FadeOut=140"]),
+    # destruction, impacts, fires, cook-offs
+    "Collapse_Stone": ("bldg_collapse_stone", False, 1.0, ["Effect=yes", "Bass=4", "EchoMs=320", "EchoLevel=0.35", "VolumeMin=1.0", "PitchJitter=0.05", "Range=1100", "Falloff=420", "Doppler=0", "Priority=62", "FadeIn=0", "FadeOut=320"]),
+    "Collapse_Metal": ("bldg_collapse_metal", False, 0.95, ["Effect=yes", "Bass=3", "EchoMs=280", "EchoLevel=0.30", "VolumeMin=1.0", "PitchJitter=0.05", "Range=1050", "Falloff=400", "Doppler=0", "Priority=61", "FadeIn=0", "FadeOut=300"]),
+    "Rubble_Settle": ("bldg_rubble_settle", False, 0.65, ["Effect=yes", "Cutoff=6000", "VolumeMin=1.0", "PitchJitter=0.08", "Range=850", "Falloff=340", "Doppler=0", "Priority=48", "FadeIn=20", "FadeOut=240"]),
+    "Topple_Creak": ("bldg_topple_creak", False, 0.72, ["Effect=yes", "HighPass=120", "VolumeMin=1.0", "PitchJitter=0.06", "Range=800", "Falloff=320", "Doppler=0", "Priority=52", "FadeIn=20", "FadeOut=220"]),
+    "Veh_HullBuckle": ("veh_hull_buckle", False, 0.80, ["Effect=yes", "Bass=3", "VolumeMin=1.0", "PitchJitter=0.08", "Range=750", "Falloff=300", "Doppler=0", "Priority=54", "FadeIn=0", "FadeOut=180"]),
+    "Veh_TurretPop": ("veh_turret_pop", False, 0.88, ["Effect=yes", "Bass=3", "EchoMs=220", "EchoLevel=0.28", "VolumeMin=1.0", "PitchJitter=0.06", "Range=900", "Falloff=360", "Doppler=0", "Priority=56", "FadeIn=0", "FadeOut=220"]),
+    "Air_SpiralWhine": ("air_spiral_whine", True, 0.78, ["Effect=yes", "VolumeMin=1.0", "PitchMin=0.90", "PitchMax=1.28", "PitchJitter=0.05", "Range=1100", "Falloff=380", "Doppler=0.04", "Priority=58", "FadeIn=80", "FadeOut=160"]),
+    "Air_CrashGround": ("air_crash_ground", False, 1.0, ["Effect=yes", "Bass=4", "EchoMs=320", "EchoLevel=0.35", "VolumeMin=1.0", "PitchJitter=0.05", "Range=1200", "Falloff=440", "Doppler=0", "Priority=64", "FadeIn=0", "FadeOut=320"]),
+    "Air_CrashWater": ("air_crash_water", False, 0.95, ["Effect=yes", "Bass=3", "EchoMs=260", "EchoLevel=0.28", "VolumeMin=1.0", "PitchJitter=0.06", "Range=1050", "Falloff=400", "Doppler=0", "Priority=60", "FadeIn=0", "FadeOut=280"]),
+    "Fire_Small": ("fire_small_loop", True, 0.45, ["HighPass=180", "Cutoff=7000", "VolumeMin=1.0", "PitchJitter=0.04", "Range=420", "Falloff=180", "Doppler=0", "Priority=28", "FadeIn=500", "FadeOut=800"]),
+    "Fire_Wreck": ("fire_wreck_loop", True, 0.58, ["Bass=2", "Cutoff=6500", "VolumeMin=1.0", "PitchJitter=0.04", "Range=520", "Falloff=220", "Doppler=0", "Priority=32", "FadeIn=400", "FadeOut=900"]),
+    "Cookoff_Elec": (["elec_cookoff_a", "elec_cookoff_b"], False, 0.65, ["Effect=yes", "HighPass=160", "VolumeMin=1.0", "PitchJitter=0.08", "Range=700", "Falloff=280", "Doppler=0", "Priority=46", "FadeIn=0", "FadeOut=150"]),
+    "Cookoff_Tib": ("tib_cookoff", False, 0.72, ["Effect=yes", "Bass=2", "VolumeMin=1.0", "PitchJitter=0.06", "Range=750", "Falloff=300", "Doppler=0", "Priority=48", "FadeIn=0", "FadeOut=200"]),
+    "Imp_Metal": (["imp_metal_1", "imp_metal_2", "imp_metal_3"], False, 0.55, ["Effect=yes", "VolumeMin=1.0", "PitchJitter=0.08", "Range=650", "Falloff=260", "Doppler=0", "Priority=44", "FadeIn=0", "FadeOut=90", "Limit=4"]),
+    "Imp_Concrete": (["imp_concrete_1", "imp_concrete_2"], False, 0.52, ["Effect=yes", "VolumeMin=1.0", "PitchJitter=0.08", "Range=600", "Falloff=240", "Doppler=0", "Priority=42", "FadeIn=0", "FadeOut=90", "Limit=4"]),
+    "Imp_Laser": (["imp_laser_sizzle_1", "imp_laser_sizzle_2"], False, 0.48, ["Effect=yes", "HighPass=240", "VolumeMin=1.0", "PitchJitter=0.07", "Range=600", "Falloff=240", "Doppler=0", "Priority=43", "FadeIn=0", "FadeOut=100", "Limit=4"]),
+    "Imp_Emp": ("imp_emp_crack", False, 0.62, ["Effect=yes", "HighPass=160", "VolumeMin=1.0", "PitchJitter=0.06", "Range=720", "Falloff=290", "Doppler=0", "Priority=48", "FadeIn=0", "FadeOut=130", "Limit=3"]),
+    "Imp_Dirt": ("imp_dirt_thud", False, 0.48, ["Effect=yes", "Cutoff=4500", "VolumeMin=1.0", "PitchJitter=0.08", "Range=550", "Falloff=220", "Doppler=0", "Priority=40", "FadeIn=0", "FadeOut=80", "Limit=4"]),
+    "Shell_Brass": (["shell_brass_1", "shell_brass_2"], False, 0.28, ["Effect=yes", "HighPass=1100", "VolumeMin=1.0", "PitchJitter=0.10", "Range=340", "Falloff=140", "Doppler=0", "Priority=28", "FadeIn=0", "FadeOut=60", "Limit=3"]),
+    # mechanical, base, stealth, low-power
+    "Turret_ServoLight": ("turret_servo_light", False, 0.38, ["Slice=280", "HighPass=120", "VolumeMin=1.0", "PitchJitter=0.06", "Range=400", "Falloff=175", "Doppler=0", "Priority=32", "FadeIn=15", "FadeOut=90"]),
+    "Turret_ServoHeavy": ("turret_servo_heavy", False, 0.44, ["Slice=360", "HighPass=80", "VolumeMin=1.0", "PitchJitter=0.05", "Range=460", "Falloff=200", "Doppler=0", "Priority=34", "FadeIn=20", "FadeOut=110"]),
+    "Deploy_Hydraulic": ("deploy_hydraulic", False, 0.58, ["Effect=yes", "VolumeMin=1.0", "PitchJitter=0.05", "Range=600", "Falloff=240", "Doppler=0", "Priority=44", "FadeIn=0", "FadeOut=120"]),
+    "Base_StealthHum": ("stealth_hum_loop", True, 0.42, ["HighPass=100", "Cutoff=5000", "Spread=0.4", "VolumeMin=1.0", "PitchJitter=0.02", "Range=460", "Falloff=200", "Doppler=0", "Priority=32", "FadeIn=500", "FadeOut=700"]),
+    "Base_LowPower": ("lowpower_hum_loop", True, 0.38, ["Cutoff=2200", "VolumeMin=1.0", "PitchJitter=0", "Range=4000", "Falloff=4000", "Doppler=0", "Priority=36", "FadeIn=600", "FadeOut=800", "Flat=yes", "NoMuffle=yes"]),
+    # atmosphere, ecology & distant battle
+    "Weather_DustDevil": ("atmo_dustdevil_loop", True, 0.65, ["Cutoff=3800", "Spread=0.35", "VolumeMin=0.4", "PitchJitter=0.03", "Range=900", "Falloff=320", "Doppler=0.02", "Priority=38", "FadeIn=600", "FadeOut=800", "NoMuffle=yes"]),
+    "Weather_AcidSizzle": ("atmo_acid_sizzle_loop", True, 0.40, ["HighPass=600", "Cutoff=7000", "VolumeMin=0.4", "PitchJitter=0", "Range=4000", "Falloff=4000", "Doppler=0", "Priority=28", "FadeIn=1500", "FadeOut=1800", "Flat=yes", "NoMuffle=yes"]),
+    "Weather_Sleet": ("atmo_sleet_loop", True, 0.46, ["HighPass=300", "VolumeMin=0.4", "PitchJitter=0", "Range=4000", "Falloff=4000", "Doppler=0", "Priority=30", "FadeIn=1500", "FadeOut=2000", "Flat=yes", "NoMuffle=yes"]),
+    "Weather_IonCharge": ("atmo_ion_charge_loop", True, 0.36, ["HighPass=120", "Cutoff=4200", "VolumeMin=0.5", "PitchJitter=0", "Range=4000", "Falloff=4000", "Doppler=0", "Priority=30", "FadeIn=1500", "FadeOut=2000", "Flat=yes", "NoMuffle=yes"]),
+    "Weather_DryThunder": (["atmo_dry_thunder_1", "atmo_dry_thunder_2"], False, 0.50, ["Cutoff=3600", "EchoMs=450", "EchoLevel=0.32", "VolumeMin=1.0", "PitchJitter=0.06", "Range=4000", "Falloff=4000", "Doppler=0", "Priority=36", "FadeIn=0", "FadeOut=400", "Flat=yes", "NoMuffle=yes"]),
+    "Env_DawnBirds": ("env_dawn_birds_loop", True, 0.44, env("HighPass=320", "Spread=0.6", "Range=620", "Priority=17")),
+    "Env_RuinsCreak": (["env_ruins_creak_1", "env_ruins_creak_2"], False, 0.42, ["HighPass=140", "Cutoff=4800", "VolumeMin=1.0", "PitchJitter=0.08", "Range=480", "Falloff=220", "Doppler=0", "Priority=20", "FadeIn=30", "FadeOut=180"]),
+    "Battle_Distant": ("battle_distant_loop", True, 0.42, ["Cutoff=1400", "Spread=0.65", "VolumeMin=0.25", "PitchJitter=0", "Range=4000", "Falloff=4000", "Doppler=0", "Priority=26", "FadeIn=1200", "FadeOut=1800", "Flat=yes", "NoMuffle=yes"]),
+    # infantry micro-idles
+    "Idle_Inf_Bolt": (["idle_inf_bolt", "idle_inf_load"], False, 0.34, ["HighPass=250", "VolumeMin=1.0", "PitchJitter=0.06", "Range=260", "Falloff=120", "Doppler=0", "Priority=20", "FadeIn=0", "FadeOut=80"]),
+    "Idle_Inf_Radio": ("idle_inf_radio", False, 0.34, ["HighPass=300", "Cutoff=4200", "VolumeMin=1.0", "PitchJitter=0.05", "Range=260", "Falloff=120", "Doppler=0", "Priority=20", "FadeIn=0", "FadeOut=80"]),
+    "Idle_Inf_Medic": ("idle_inf_medic", False, 0.34, ["HighPass=250", "VolumeMin=1.0", "PitchJitter=0.04", "Range=260", "Falloff=120", "Doppler=0", "Priority=20", "FadeIn=0", "FadeOut=80"]),
+    "Idle_Inf_Mutant": ("idle_inf_mutant", False, 0.32, ["Cutoff=3600", "VolumeMin=1.0", "PitchJitter=0.07", "Range=260", "Falloff=120", "Doppler=0", "Priority=20", "FadeIn=20", "FadeOut=120"]),
+    "Idle_Inf_Static": ("idle_inf_static", False, 0.28, ["HighPass=320", "Cutoff=4200", "VolumeMin=1.0", "PitchJitter=0.05", "Range=260", "Falloff=120", "Doppler=0", "Priority=20", "FadeIn=0", "FadeOut=80"]),
+    "Idle_Inf_Servo": ("idle_inf_servo", False, 0.32, ["HighPass=180", "VolumeMin=1.0", "PitchJitter=0.05", "Range=260", "Falloff=120", "Doppler=0", "Priority=20", "FadeIn=0", "FadeOut=80"]),
 }
 
 # Surfaces with no single-step recording in Renegade: a step is cut at playback from the
@@ -274,14 +331,34 @@ ROLL = {"Grass": "grassroll", "Dirt": "dirtroll", "Mud": "mudroll", "Concrete": 
         "Metal": "metalroll", "Wood": "woodroll", "Snow": "snowroll", "Ice": "iceroll", "Water": "waterroll",
         "Tiberium": "tiberiumroll", "Sand": "sandroll", "Vein": "mudroll"}
 
-# Infantry whose steps differ: type -> (fixed step profile or "", pitch, level)
+# Infantry whose steps or micro-idles differ: type -> (fixed step profile or "", pitch, level, accent, idle)
 INFANTRY = {
+    "E1": ("", 1.0, 1.0, "", "Idle_Inf_Bolt"),
+    "E2": ("", 1.0, 1.0, "", "Idle_Inf_Bolt"),
+    "E3": ("", 1.0, 1.0, "", "Idle_Inf_Bolt"),
+    "SHOK": ("", 1.0, 1.0, "", "Idle_Inf_Static"),
+    "MEDIC": ("", 1.0, 1.0, "", "Idle_Inf_Medic"),
+    "ENGINEER": ("", 1.0, 1.0, "", "Idle_Inf_Radio"),
+    "SPY": ("", 1.0, 0.9, "", "Idle_Inf_Radio"),
+    "GHOST": ("", 1.0, 0.9, "", "Idle_Inf_Bolt"),
+    "JUMPJET": ("", 1.0, 1.0, "", "Idle_Inf_Servo"),
+    "SNIPER": ("", 1.0, 0.95, "", "Idle_Inf_Bolt"),
+    "RMBO": ("", 1.0, 1.0, "", "Idle_Inf_Bolt"),
+    "TRATOS": ("", 1.0, 0.9, "", "Idle_Inf_Mutant"),
+    "UMAGON": ("", 1.0, 0.95, "", "Idle_Inf_Mutant"),
+    "MUTANT": ("", 1.0, 1.0, "", "Idle_Inf_Mutant"),
+    "MWMN": ("", 1.0, 1.0, "", "Idle_Inf_Mutant"),
+    "HIJACKER": ("", 1.0, 0.95, "", "Idle_Inf_Radio"),
+    "MHIJACKER": ("", 1.0, 0.95, "", "Idle_Inf_Mutant"),
+    "CHAMSPY": ("", 1.0, 0.85, "", "Idle_Inf_Static"),
+    "FLAMER": ("", 1.0, 1.0, "", "Idle_Inf_Servo"),
+    "TIBTROOP": ("", 1.0, 1.0, "", "Idle_Inf_Static"),
     "CYBORG": ("Step_CyborgDrive", 0.90, 1.0, "Step_Cyborg", "Idle_Cyborg"),
     "HUEY": ("Step_CyborgDrive", 0.90, 1.0, "Step_Cyborg", "Idle_Cyborg"),
     "CYC2": ("Step_CyborgHeavyDrive", 0.78, 1.15, "Step_Heavy", "Idle_CyborgHeavy"),
     "DOGGIE": ("", 1.30, 0.8),
     "CIV1": ("", 1.0, 0.7), "CIV2": ("", 1.0, 0.7), "CIV3": ("", 1.0, 0.7),
-    "CIV4": ("", 1.0, 0.7), "CIV5": ("", 1.0, 0.7), "CIV6": ("", 1.0, 0.7), "CTECH": ("", 1.0, 0.7),
+    "CIV4": ("", 1.0, 0.7), "CIV5": ("", 1.0, 0.7), "CIV6": ("", 1.0, 0.7), "CTECH": ("", 1.0, 0.7, "", "Idle_Inf_Radio"),
 }
 FIXED_STEPS = {"Step_Cyborg": "stpmthw", "Step_Heavy": "metal_thunk_0"}
 
@@ -393,10 +470,13 @@ def main(argv=None):
     w("; Optional ,shot sample,ShotLevel: that sample plays once at the gun on each volley, over the loop.")
     w("; Delete a line for per-shot reports.")
     for ts, sample, hold, scale, *shot in WORLD_LOOP:
-        if sample not in mean:
+        if sample in mean:
+            level = max(0.25, min(1.25, 10 ** ((WORLD_DB - mean[sample]) / 20.0))) * scale
+        elif ts == "LASTUR1@LaserFire2":
+            level = scale
+        else:
             print("WorldLoop: no sample for", ts)
             continue
-        level = max(0.25, min(1.25, 10 ** ((WORLD_DB - mean[sample]) / 20.0))) * scale
         line = "%s=%.2f,%s,%d" % (ts, level, sample, hold)
         if shot and shot[0] in mean:
             line += ",%s,%.2f" % (shot[0], max(0.25, min(1.25, 10 ** ((WORLD_DB - mean[shot[0]]) / 20.0))) * shot[1])
@@ -409,7 +489,6 @@ def main(argv=None):
     w("ScreenMargin=500     ; pixels past the view edge beyond which nothing is started")
     w("GroupStep=0.2        ; level gained per doubling of a group's size")
     w("GroupMax=1.6         ; ceiling for a group's level")
-    w("SpeechDuck=0.5       ; level while EVA or a unit is speaking")
     w("EnemyLevel=0.8       ; level of visible units that are not yours or an ally's")
     w("OneShotGap=400       ; milliseconds between start/stop sounds")
     w("StepVoices=4         ; most infantry groups heard stepping at once (0 turns steps off)")
@@ -474,15 +553,23 @@ def main(argv=None):
     w("EnvGullsLevel=0.50   ; zoomed-in daytime coastal seagulls over long shores")
     w("EnvFlora=FONA        ; terrain type name prefixes heard as Tiberium flora (besides blossom trees)")
     w("")
+    # Preserved live user vehicle overrides:
+    USER_OVERRIDES = {
+        "BUS": ("User_Eng_BUS", ["Sample=humveeloop1,truck_idle", "Volume=0.193", "VolumeMin=0.45", "PitchMin=0.92", "PitchMax=1.22", "PitchJitter=0.03", "Range=700", "Falloff=260", "Priority=50", "FadeIn=350", "FadeOut=600", "HighPass=100"]),
+        "TRNSPORT": ("User_Eng_TRNSPORT", ["Sample=orca_loop", "Volume=0.170", "VolumeMin=0.35", "PitchMin=0.85", "PitchMax=1.30", "PitchJitter=0.03", "Range=900", "Falloff=320", "Priority=65", "FadeIn=350", "FadeOut=600"]),
+        "FIREHAWK": ("User_Eng_FIREHAWK", ["Sample=aircraft_jet_a10_loop_1", "Volume=0.288", "VolumeMin=0.35", "PitchMin=0.85", "PitchMax=1.30", "PitchJitter=0.03", "Range=900", "Falloff=320", "Priority=62", "FadeIn=350", "FadeOut=600"]),
+    }
+
     w("[Units]")
     w("; TYPE=LoopProfile,StartProfile,StopProfile,Pitch")
     for name, (loop, start, stop, pitch, prio) in UNITS.items():
         if loop not in mean:
             continue
         kind = KIND[name] if name in KIND else ("W" if name in WHEELED else "T")
-        w("%s=Eng_%s,%s,%s,%.2f,%s,%s" % (name, loop, ("Shot_" + start) if start in mean else "",
-                                          ("Shot_" + stop) if stop in mean else "", pitch, kind,
-                                          UNDER.get(name, "")))
+        eng_prof = USER_OVERRIDES[name][0] if name in USER_OVERRIDES else ("Eng_" + loop)
+        w("%s=%s,%s,%s,%.2f,%s,%s" % (name, eng_prof, ("Shot_" + start) if start in mean else "",
+                                      ("Shot_" + stop) if stop in mean else "", pitch, kind,
+                                      UNDER.get(name, "")))
     w("")
     w("[Walkers]")
     w("; TYPE=StepProfile,Pitch,Level,AccentProfile   (heard by their footfalls, not an engine)")
@@ -556,6 +643,8 @@ def main(argv=None):
         w("%d=Shot_%s" % (n, s)); n += 1
     for prof, names, loop, volume, keys in surface_profiles:
         w("%d=%s" % (n, prof)); n += 1
+    for uname, _ in USER_OVERRIDES.values():
+        w("%d=%s" % (n, uname)); n += 1
     w("")
     w("; Keys (all optional; defaults shown):")
     w(";   Sample=<profile name>   Loop=yes        Volume=1.0     VolumeMin=0.4")
@@ -601,12 +690,17 @@ def main(argv=None):
         w("Volume=%.3f" % volume)
         for k in keys:
             w(k)
+    for uname, ukeys in USER_OVERRIDES.values():
+        w("")
+        w("[%s]" % uname)
+        for k in ukeys:
+            w(k)
     longest = max(len(l) for l in out)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", encoding="ascii", newline="\r\n") as f:
         f.write("\n".join(out) + "\n")
     print("wrote:", out_path)
-    print("profiles:", len(loops) + len(shots) + len(surface_profiles), "units:", len(UNITS),
+    print("profiles:", len(loops) + len(shots) + len(surface_profiles) + len(USER_OVERRIDES), "units:", len(UNITS),
           "infantry overrides:", len(INFANTRY), "longest line:", longest)
 
 

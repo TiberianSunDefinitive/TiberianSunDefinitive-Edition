@@ -161,6 +161,7 @@
 #include "tube.hh"
 #include "tunneltraffic.h"
 #include "unit.h"
+#include "unittype.h"
 #include "visceroidchance.h"
 #include "vox.h"
 #include "warhead.h"
@@ -910,6 +911,23 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			TechnoClass * tech = cellptr->Cell_Building();
 
 			if (tech != NULL && (tech == NavCom || tech == TarCom)) {
+				if (RuleGate::Smart_Engineer_Dispatch() && Class->IsEngineer && tech->RTTI == RTTI_BUILDING && (House->Is_Player_Control() || tech->Tag == NULL)) {
+					BuildingClass * bldg = (BuildingClass *)tech;
+					bool const no_bridge_work = bldg->Class->IsBridgeRepairHut && !Map.Can_Repair_Bridge(bldg->Center_Coord());
+					bool const no_repair_work = !bldg->Class->IsBridgeRepairHut
+						&& House->Is_Ally(bldg)
+						&& !bldg->Is_Engineer_Capturable_Ally(House)
+						&& bldg->HealthRatio >= Rule->ConditionGreen;
+					if (no_bridge_work || no_repair_work) {
+						Assign_Target(NULL);
+						Assign_Destination(NULL);
+						Enter_Idle_Mode();
+						Scatter(COORD_NONE, true, true);
+						BEnd(BENCH_PCP);
+						return;
+					}
+				}
+
 				if (tech->Tag) {
 					tech->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
 				}
@@ -937,6 +955,11 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 						for (int i = Infantry.Count() - 1; i >= 0; i--) {
 							Infantry[i]->Detach(tech, false);
 						}
+						for (int i = Units.Count() - 1; i >= 0; i--) {
+							if (Units[i] != NULL && Units[i]->Class->IsEngineer) {
+								Units[i]->Detach(tech, false);
+							}
+						}
 						tech->Scatter_Incoming_Infantry();
 					}
 
@@ -948,6 +971,9 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 						&& ((BuildingClass const *)tech)->Is_Engineer_Capturable_Ally(House);
 					if (House->Is_Ally(tech) && !capture_ally) {
 						tech->Renovate();
+						if (RuleGate::Smart_Engineer_Dispatch()) {
+							tech->Scatter_Incoming_Infantry();
+						}
 					} else {
 						if (Cheats::Spares(tech)) {
 							Assign_Target(NULL);
@@ -2132,6 +2158,7 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 							case RTTI_TERRAIN:
 #ifdef OBSOLETE
 								if (((TerrainClass *)obj)->Class->Armor == ARMOR_WOOD &&
+										Class->PrimaryWeapon != NULL && Class->PrimaryWeapon->WarheadPtr != NULL &&
 										Class->PrimaryWeapon->WarheadPtr->IsWoodDestroyer) {
 
 									if (retval < MOVE_DESTROYABLE) retval = MOVE_DESTROYABLE;
@@ -2267,9 +2294,9 @@ FireErrorType InfantryClass::Can_Fire(AbstractClass * target, int which) const
 	**	If a medic is shooting at a healed target, let's declare the target
 	**	illegal so he won't be constantly healing healed infantrymen.
 	*/
-	if (Combat_Damage() < 0) {
-		InfantryClass * targ = target->As_InfantryClass();
-		if (targ == NULL || targ->HealthRatio >= Rule->ConditionGreen) {
+	if (Combat_Damage(which) < 0) {
+		TechnoClass const * targ = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)target);
+		if (!Can_Heal_Target(targ, which) || targ->HealthRatio >= Rule->ConditionGreen) {
 			return(FIRE_ILLEGAL);
 		}
 	}
@@ -2936,7 +2963,7 @@ AbstractClass * InfantryClass::Greatest_Threat(ThreatType threat, Coord const & 
 	**	Organic weapon types don't consider anything but infantry to be a threat. Such
 	**	weapon types would be the dog jaw and the medic first aid kit.
 	*/
-	if (Is_Weapon_Equipped() && PrimaryWeapon->WarheadPtr->IsOrganic) {
+	if (Is_Weapon_Equipped() && PrimaryWeapon != NULL && PrimaryWeapon->WarheadPtr != NULL && PrimaryWeapon->WarheadPtr->IsOrganic) {
 		threat = ThreatType(threat & ~(THREAT_BUILDINGS|THREAT_VEHICLES|THREAT_BOATS|THREAT_AIR));
 	}
 
@@ -4034,12 +4061,8 @@ void InfantryClass::Firing_AI(void)
 			switch (Can_Fire(TarCom, primary)) {
 				case FIRE_ILLEGAL:
 					if (Combat_Damage(primary) < 0) {
-						ObjectClass * targ = dynamic_cast<ObjectClass *>(TarCom);
-						if (Is_Target_Infantry(targ)) {
-							if (targ->HealthRatio >= Rule->ConditionGreen) {
-								Assign_Target(NULL);
-							}
-						} else {
+						TechnoClass const * targ = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)TarCom);
+						if (!Can_Heal_Target(targ, primary) || targ->HealthRatio >= Rule->ConditionGreen) {
 							Assign_Target(NULL);
 						}
 					} else if (Is_Tiberium_Healer()) {
@@ -4665,7 +4688,7 @@ bool InfantryClass::Lay_Mine(void)
 		return(false);
 	}
 	BuildingClass * mine = new BuildingClass(Class->MineType, House);
-	mine->Assign_Mission(MISSION_CONSTRUCTION);
+	mine->Assign_Mission(MISSION_GUARD);
 	if (!mine->Unlimbo(Coord(PositionCoord.As_Cell()))) {
 		mine->Delete_Me();
 		return(false);
@@ -4680,33 +4703,17 @@ bool InfantryClass::Lay_Mine(void)
 
 
 /// <summary>
-/// Deploying a mine layer: he stops, crouches for a second and leaves a mine behind.
+/// Deploying a mine layer: lay a mine once the soldier stops.
 /// </summary>
 int InfantryClass::Do_MISSION_UNLOAD(void)
 {
 	if (!Is_Mine_Layer()) {
 		return(BASECLASS::Do_MISSION_UNLOAD());
 	}
-	enum {
-		CROUCH,
-		LAY
-	};
 	if (Locomotion->Is_Moving()) {
 		return(1);
 	}
-	if (Status == CROUCH && Can_Lay_Mine()) {
-		if (!IsProne) {
-			Do_Action(DO_LIE_DOWN);
-		}
-		Status = LAY;
-		return(TICKS_PER_SECOND);
-	}
-	if (Status == LAY) {
-		Lay_Mine();
-		if (IsProne && Fear < FEAR_ANXIOUS) {
-			Do_Action(DO_GET_UP);
-		}
-	}
+	Lay_Mine();
 	Assign_Mission(MISSION_GUARD);
 	return(1);
 }
@@ -5188,7 +5195,7 @@ int InfantryClass::Do_MISSION_MOVE(void)
 
 			// A shot the target's armour takes at 0% (FSNOD02's toxin soldiers against GDI) only starts a fight.
 			bool const harmless = weapon != NULL && weapon->WarheadPtr != NULL && TarCom->Is_Techno()
-				&& weapon->WarheadPtr->Modifier[((TechnoClass *)TarCom)->TClass->Armor] == 0;
+				&& weapon->WarheadPtr->Armor_Modifier(((TechnoClass *)TarCom)->TClass->Armor) == 0;
 			if (harmless || !In_Range(TarCom, which)) {
 				Assign_Target(NULL);
 			} else if (Arm == 0) {

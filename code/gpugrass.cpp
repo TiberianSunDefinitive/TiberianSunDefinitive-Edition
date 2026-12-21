@@ -370,6 +370,16 @@ void GpuGrass_Prepare(float const * instances, uint32_t count, bool on)
 }
 
 
+void GpuGrass_Stamp_Burrow(int lepton_x, int lepton_y, float radius_cells)
+{
+	if (!_Ready || _Field.empty() || radius_cells <= 0.0f) {
+		return;
+	}
+	Coord const at(lepton_x, lepton_y, 0);
+	Stamp(at, radius_cells, RenderInterp::Game_Seconds());
+}
+
+
 void GpuGrass_Submit(GpuGrassFrame const & f)
 {
 	uint32_t const count = uint32_t(_Blades.size() / INSTANCE_FLOATS);
@@ -426,6 +436,7 @@ void GpuGrass_Submit(GpuGrassFrame const & f)
 void GpuGrass_Init(void) {}
 void GpuGrass_Shutdown(void) {}
 void GpuGrass_Prepare(float const *, uint32_t, bool) {}
+void GpuGrass_Stamp_Burrow(int, int, float) {}
 void GpuGrass_Submit(GpuGrassFrame const &) {}
 
 #endif

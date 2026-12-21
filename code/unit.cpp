@@ -97,8 +97,13 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "omnifireturret.h"
+#include "opportunityfire.h"
+#include "walltarget.h"
 
 #include "unit.h"
+#include "unitidle.h"
+#include "wakeanim.h"
 
 #include "_bench.h"
 #include "_convert.h"
@@ -116,6 +121,7 @@
 #include "aiknowctl.h"	// know-2430
 #include "aiopportunity.h"
 #include "airclear.h"
+#include "amphibfx.h"
 #include "rulegate.h"
 #include "aibasectl.h"
 #include "aircraft.h"
@@ -136,13 +142,21 @@
 #include "combat.h"
 #include "commandeerpick.h"
 #include "conquer.h"
+#include "crewcount.h"
 #include "deployedvehicle.h"
+#include "deploytag.h"
 #include "draw.h"
+#include "engineermulti.h"
 #include "fog.h"
 #include "gpusprite.h"
 #include "gpuvoxel.h"
 #include "voxdrsys.h"
+#include "voxelalt.h"
 #include "depotwait.h"
+#include "bluetibmath.h"
+#include "harvesterexit.h"
+#include "harvesterretry.h"
+#include "harvscatter.h"
 #include "harvwait.h"
 #include "harvwarn.h"
 #include "house.h"
@@ -191,10 +205,13 @@
 #include "teamtype.h"
 #include "tertiary.h"
 #include "tiberium.h"
+#include "tibstorage.h"
 #include "tracker.h"
 #include "tube.h"
 #include "tunneltraffic.h"
 #include "unitactivity.h"
+#include "unitengineer.h"
+#include "unittransform.h"
 #include "unittype.h"
 #include "voc.h"
 #include "vox.h"
@@ -216,6 +233,9 @@
 #include "renderinterp.h"
 #include "spawner.h"
 #include "wheelspin.h"
+#include "bodylean.h"
+#include "wheel.h"
+#include "wheelturn.h"
 
 #include <algorithm>
 #include <cmath>
@@ -228,6 +248,36 @@
 static bool Is_Uncrushable_Here(ObjectClass const * object)
 {
 	return(Horde::Is_Uncrushable(object) || Cheats::Spares(object));
+}
+
+
+// Render-only lean of a car-mode wheeled vehicle in a turn (bodylean.h); 0 when it does not apply.
+static float Body_Lean(UnitClass const & unit)
+{
+	if (!Options.SmoothTurning || Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999 || Spawner_Frame_Checksum()) {
+		return(0.0f);
+	}
+	if (!Is_Wheeled_Locomotion(unit.Class->Locomotor) || !WheeledLocomotionClass::Car_Mode_Allowed()) {
+		return(0.0f);
+	}
+	if (unit.HeightAGL > 0 || unit.IsFalling || unit.IsSinking || unit.CurrentTube >= 0 || unit.IsInLimbo) {
+		return(0.0f);
+	}
+	double speed = 0.0;
+	double yaw16 = 0.0;
+	if (!RenderInterp::Turn_Motion(&unit, speed, yaw16)) {
+		return(0.0f);
+	}
+
+	// Backing up swings the hull the other way for the same heading change.
+	if (unit.IsReverseDriving) {
+		yaw16 = -yaw16;
+	}
+	double const max_speed = WheeledTurn::Car_Max_Step_Leptons(unit.Get_Max_Speed());
+	float const roll = BodyLean::Roll(speed, yaw16, max_speed, unit.Class->Locomotor == CLSID_MotorcycleLocomotion);
+
+	// A lean too small to see would only cost the unit its cached pose.
+	return(std::fabs(roll) < 0.003f ? 0.0f : roll);
 }
 
 
@@ -275,7 +325,9 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 	FiringSyncDelay(-1),
 	VisceroidFacing(FACING_NONE),
 	DeathCounter(-1),
+	IdleWake(NULL),
 	HarvesterDockID(0),
+	LastRefinery(NULL),
 	CommandeeredFrom(HOUSE_NONE),
 	DepotLineFrame(0),
 	FollowingMe(NULL),
@@ -336,6 +388,13 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
  *=============================================================================================*/
 UnitClass::~UnitClass(void)
 {
+	if (IdleWake != NULL) {
+		if (IdleWake->IsActive) {
+			IdleWake->Delete_Me();
+		}
+		IdleWake = NULL;
+	}
+
 	if (GameActive && Class != NULL) {
 
 		if (House->Can_Build(Class, false, false) == -1) {
@@ -599,6 +658,43 @@ void UnitClass::AI(void)
 	}
 	BASECLASS::AI();
 
+	if (Class != NULL && (Class->IdleWakeAnim != NULL || IdleWake != NULL)) {
+		bool const want_idle = WakeAnim::Should_Show_Idle_Wake(
+			IsActive, IsInLimbo, Locomotion != NULL && Locomotion->Is_Moving_Now(),
+			IsOnBridge, !IsInLimbo && Get_Cell_Ptr()->Land_Type() == LAND_WATER,
+			Cloak == CLOAKED || Cloak == CLOAKING, Class->HideWakeWhenCloaked,
+			Class->IdleWakeAnim != NULL, HeightAGL);
+		if (want_idle) {
+			if (IdleWake != NULL && (!IdleWake->IsActive || IdleWake->Class != Class->IdleWakeAnim)) {
+				if (IdleWake->IsActive) {
+					IdleWake->Delete_Me();
+				}
+				IdleWake = NULL;
+			}
+			if (IdleWake == NULL) {
+				for (int i = 0; i < Anims.Count(); i++) {
+					AnimClass * existing = Anims[i];
+					if (existing != NULL && existing->IsActive && existing->xObject == this && existing->Class == Class->IdleWakeAnim) {
+						IdleWake = existing;
+						break;
+					}
+				}
+				if (IdleWake == NULL) {
+					AnimClass * created = new AnimClass(Class->IdleWakeAnim, PositionCoord);
+					if (created != NULL) {
+						created->Attach_To(this);
+						IdleWake = created;
+					}
+				}
+			}
+		} else if (IdleWake != NULL) {
+			if (IdleWake->IsActive) {
+				IdleWake->Delete_Me();
+			}
+			IdleWake = NULL;
+		}
+	}
+
 	if (Class != NULL && (Class->IsGunner || Class->IFVMode != 0 || Class->IniName == "FV")) {
 		Update_Gunner_Weapon();
 	}
@@ -769,8 +865,14 @@ void UnitClass::Rotation_AI(void)
 {
 	// A locked turret (LockTurret=yes) is drawn over the hull and turns only with it; it aims as a vehicle without a turret does.
 	bool const free_turret = Class->IsTurretEquipped && !Class->IsLockTurret;
+	bool omni_target_weapon = false;
+	if (TarCom != NULL) {
+		int const widx = What_Weapon_Should_I_Use(TarCom);
+		WeaponDataStruct const * const wd = Class->Get_Weapon(widx);
+		omni_target_weapon = (wd != NULL && wd->Weapon != NULL && wd->Weapon->IsOmniFire);
+	}
 
-	if (TarCom != NULL && !IsRotating) {
+	if (TarCom != NULL && !IsRotating && OmniFireTurret::Should_Rotate_For_Target(omni_target_weapon)) {
 		DirType dir = Direction(TarCom);
 
 		if (free_turret) {
@@ -809,7 +911,7 @@ void UnitClass::Rotation_AI(void)
 					IsRotating = SecondaryFacing.Is_Rotating();
 				}
 			} else {
-				if (TarCom == NULL) {
+				if (!OmniFireTurret::Should_Hold_Turret_On_Target(TarCom != NULL, omni_target_weapon)) {
 					// A reversing unit keeps its turret over the hull, toward what it backs away from.
 					if (NavCom == NULL || Is_Reversing()) {
 						SecondaryFacing.Set_Desired(PrimaryFacing.Current());
@@ -981,10 +1083,8 @@ void UnitClass::Firing_AI(void)
 		switch (ok) {
 			case FIRE_ILLEGAL:
 				if (Combat_Damage(primary) < 0) {
-					ObjectClass * obj = dynamic_cast<ObjectClass*>(TarCom);
-					if (obj == NULL || obj->RTTI != RTTI_UNIT) {
-						Assign_Target(NULL);
-					} else if (obj->HealthRatio >= Rule->ConditionGreen) {
+					TechnoClass const * obj = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)TarCom);
+					if (!Can_Heal_Target(obj, primary) || obj->HealthRatio >= Rule->ConditionGreen) {
 						Assign_Target(NULL);
 					}
 				}
@@ -1027,7 +1127,12 @@ void UnitClass::Firing_AI(void)
 			case FIRE_FACING:
 				if (Class->IsLockTurret || !Class->IsTurretEquipped) {
 					if (NavCom == NULL && !Locomotion->Is_Moving()) {
-						PrimaryFacing.Set_Desired(Direction(TarCom));
+						// A car-mode wheeled vehicle drives the turn (a pivot about its front wheels) from this tick on.
+						if (Is_Wheeled_Locomotion(Class->Locomotor) && WheeledLocomotionClass::Car_Mode_Allowed()) {
+							Locomotion->Do_Turn(Direction(TarCom));
+						} else {
+							PrimaryFacing.Set_Desired(Direction(TarCom));
+						}
 						SecondaryFacing.Set_Desired(PrimaryFacing.Desired());
 					} else if (Is_Reversing() || Fires_On_Route()) {
 						// A fixed gun on a reverse or a route never turns to its target, so one that left the arc is dropped for another.
@@ -1197,7 +1302,7 @@ void UnitClass::Jellyfish_AI(void)
 									}
 
 									if (!visceroid && !invisible && !House->Is_Ally(techno)) {
-										int damage = weapon->Attack * warhead->Modifier[techno->TClass->Armor];
+										int damage = static_cast<int>(weapon->Attack * warhead->Armor_Modifier(techno->TClass->Armor));
 										techno->Take_Damage(damage, 0, warhead, this);
 										attacked = true;
 									}
@@ -1732,29 +1837,47 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 
 			if (make_infiltrator) {
 				i = new InfantryClass(InfantryTypes[EnteredByInfType], House);
-			}
-
-			if (make_crew) {
-				InfantryTypeClass const * crew = Crew_Type();
-				if (crew) {
-					i = new InfantryClass(crew, House);
+				if (i != NULL) {
+					i->IsOnBridge = IsOnBridge;
+					if (i->Unlimbo(PositionCoord, DIR_N)) {
+						i->Strength = Random_Pick(5, (int)i->Class->MaxStrength/2);
+						i->Scatter(COORD_NONE, true);
+						if (!House->Is_Human_Player()) {
+							i->Assign_Mission(MISSION_HUNT);
+						} else {
+							i->Assign_Mission(MISSION_GUARD);
+						}
+						if (select) i->Select();
+						if (Tag != NULL && Tag->Is_To_Inherit()) i->Attach_Tag(Tag);
+					} else {
+						delete i;
+					}
 				}
 			}
 
-			if (i != NULL) {
-				i->IsOnBridge = IsOnBridge;
-				if (i->Unlimbo(PositionCoord, DIR_N)) {
-					i->Strength = Random_Pick(5, (int)i->Class->MaxStrength/2);
-					i->Scatter(COORD_NONE, true);
-					if (!House->Is_Human_Player()) {
-						i->Assign_Mission(MISSION_HUNT);
-					} else {
-						i->Assign_Mission(MISSION_GUARD);
+			if (make_crew) {
+				int const survivor_count = How_Many_Survivors();
+				for (int c = 0; c < survivor_count; c++) {
+					InfantryTypeClass const * crew = Crew_Type();
+					if (crew != NULL) {
+						InfantryClass * survivor = new InfantryClass(crew, House);
+						if (survivor != NULL) {
+							survivor->IsOnBridge = IsOnBridge;
+							if (survivor->Unlimbo(PositionCoord, DIR_N)) {
+								survivor->Strength = Random_Pick(5, (int)survivor->Class->MaxStrength/2);
+								survivor->Scatter(COORD_NONE, true);
+								if (!House->Is_Human_Player()) {
+									survivor->Assign_Mission(MISSION_HUNT);
+								} else {
+									survivor->Assign_Mission(MISSION_GUARD);
+								}
+								if (select) survivor->Select();
+								if (Tag != NULL && Tag->Is_To_Inherit()) survivor->Attach_Tag(Tag);
+							} else {
+								delete survivor;
+							}
+						}
 					}
-					if (select) i->Select();
-					if (Tag != NULL && Tag->Is_To_Inherit()) i->Attach_Tag(Tag);
-				} else {
-					delete i;
 				}
 			}
 
@@ -1781,6 +1904,10 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 		}
 
 	} else {
+
+		if (UnitEngineer::Should_AI_Hunt_When_Damaged(House->Is_Human_Player(), Class->IsEngineer, Mission == MISSION_GUARD || Mission == MISSION_GUARD_AREA)) {
+			Assign_Mission(MISSION_HUNT);
+		}
 
 		if (res != RESULT_NONE && source != NULL) {
 			if (Class->IsToHarvest && House == PlayerPtr) {
@@ -1866,6 +1993,17 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
  *=============================================================================================*/
 bool UnitClass::Active_Click_With(ActionType action, ObjectClass * object, bool is_waypoint)
 {
+	if (Class->IsEngineer) {
+		action = What_Action(object, is_waypoint);
+		if (UnitEngineer::Maps_Click_To_Capture(true, action == ACTION_GREPAIR, action == ACTION_DAMAGE, action == ACTION_CAPTURE)) {
+			action = ACTION_CAPTURE;
+		}
+		if (object == this && action == ACTION_NOMOVE) {
+			return(false);
+		}
+		return(BASECLASS::Active_Click_With(action, object, is_waypoint));
+	}
+
 	if (action != What_Action(object, is_waypoint)) {
 		action = What_Action(object, is_waypoint);
 		switch (action) {
@@ -1925,6 +2063,9 @@ bool UnitClass::Active_Click_With(ActionType action, ObjectClass * object, bool 
  *=============================================================================================*/
 bool UnitClass::Active_Click_With(ActionType action, Cell const & cell, bool is_waypoint)
 {
+	if (Class->IsEngineer && action == ACTION_GREPAIR) {
+		action = ACTION_CAPTURE;
+	}
 	return(BASECLASS::Active_Click_With(action, cell, is_waypoint));
 }
 
@@ -2009,10 +2150,11 @@ bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 
 	Handle_Navigation_List();
 	if (NavCom != NULL) {
-		order = MISSION_MOVE;
+		order = (Class->IsEngineer && Mission == MISSION_CAPTURE) ? MISSION_CAPTURE : MISSION_MOVE;
 	} else {
-
-		if (!Class->IsMobileEMP || Mission != MISSION_UNLOAD) {
+		if (Class->IsEngineer && TarCom != NULL && Mission == MISSION_CAPTURE) {
+			order = MISSION_CAPTURE;
+		} else if (!Class->IsMobileEMP || Mission != MISSION_UNLOAD) {
 			if (!Is_Weapon_Equipped()) {
 				if (Class->IsToHarvest || Class->IsToVeinHarvest) {
 					if (!In_Radio_Contact() && Mission != MISSION_HARVEST && MissionQueue != MISSION_HARVEST) {
@@ -2037,7 +2179,7 @@ bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 					} else if (IsALoaner && Team == NULL && SuperWeaponTypeClass::Is_Support_Aircraft(Class)) {
 						order = MISSION_RETREAT;
 					} else {
-						if (!IsDeploying && (CurrentMission != MISSION_UNLOAD || Class->DeploysInto == NULL) && CurrentMission != MISSION_GUARD_AREA) {
+						if (!IsDeploying && (CurrentMission != MISSION_UNLOAD || (Class->DeploysInto == NULL && Class->TransformsInto == NULL)) && CurrentMission != MISSION_GUARD_AREA) {
 							order = MISSION_GUARD;
 							Assign_Target(NULL);
 							Assign_Destination(NULL);
@@ -2053,7 +2195,7 @@ bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 				}
 
 				// The end of a track calls for idle (FootClass::Is_Docked_For_Repair) just as a player's deploy order given on the move starts, and the guard order below would replace it; a deploy that was tried and refused still ends in guard.
-				if (RuleGate::Deploy_Survives_Halt() && House->Is_Human_Player() && Class->DeploysInto != NULL
+				if (RuleGate::Deploy_Survives_Halt() && House->Is_Human_Player() && (Class->DeploysInto != NULL || Class->TransformsInto != NULL)
 					&& (MissionQueue == MISSION_UNLOAD || (CurrentMission == MISSION_UNLOAD && (Status < 2 || IsDeploying)))) {
 					return(res);
 				}
@@ -2327,6 +2469,12 @@ bool UnitClass::Try_To_Deploy(void)
 					**	the owner house's flag home cell (since the house's FlagHome is
 					**	presumably 0 at this point).
 					*/
+					if (DeployTag::Transfer_Before_Stun(Rule->IsPersistTagsOnAIDeploy) && Tag != NULL) {
+						building->Attach_Tag(Tag);
+						Tag->AttachCount--;
+						Tag = NULL;
+					}
+
 					Stun();
 
 					if (Tag != NULL) {
@@ -2344,6 +2492,89 @@ bool UnitClass::Try_To_Deploy(void)
 					**	back to normal "just sitting there" mode and await further instructions.
 					*/
 					delete building;
+				}
+			}
+			Locomotion->Mark_All_Occupation_Bits(MARK_DOWN);
+			Mark(MARK_DOWN);
+			IsDeploying = false;
+		} else if (UnitTransform::Uses_Transform(Class->DeploysInto != NULL, Class->TransformsInto != NULL) && Can_Deploy_Now()) {
+			bool const selected = IsSelected;
+			AbstractClass * const prev_target = TarCom;
+			Coord const pos = PositionCoord;
+			Dir256 const dir = PrimaryFacing.Current().As_Dir256();
+
+			Mark(MARK_UP);
+			Locomotion->Mark_All_Occupation_Bits(MARK_UP);
+			UnitClass * newunit = static_cast<UnitClass *>(Class->TransformsInto->Create_One_Of(House));
+			if (newunit != NULL) {
+				newunit->ActLike = ActLike;
+				newunit->Group = Group;
+				newunit->Veterancy = Veterancy;
+				newunit->LimpetType = LimpetType;
+				newunit->LimpetSpeedFactor = LimpetSpeedFactor;
+				newunit->ArmorBias = ArmorBias;
+				newunit->FirepowerBias = FirepowerBias;
+				newunit->SpeedBias = SpeedBias;
+				newunit->StunDuration = StunDuration;
+				newunit->VoiceSeed = DeployedVehicle::Carry_Voice_Seed(VoiceSeed, ID);
+				newunit->EnteredByInfType = EnteredByInfType;
+				newunit->IsOnBridge = IsOnBridge;
+				newunit->Ammo = UnitTransform::Transferred_Ammo(Ammo, newunit->Class->MaxAmmo);
+				newunit->Strength = UnitTransform::Transferred_Strength(HealthRatio, newunit->Class->MaxStrength);
+				newunit->PositionCoord = pos;
+				newunit->PrimaryFacing.Set(PrimaryFacing.Current());
+				newunit->PrimaryFacing.Set_Desired(PrimaryFacing.Desired());
+				newunit->SecondaryFacing.Set(SecondaryFacing.Current());
+				newunit->SecondaryFacing.Set_Desired(SecondaryFacing.Desired());
+				newunit->BarrelPitch.Set(BarrelPitch.Current());
+				newunit->BarrelPitch.Set_Desired(BarrelPitch.Desired());
+
+				if (newunit->Unlimbo(pos, dir)) {
+					Transmit_Message(RADIO_OVER_OUT);
+					newunit->PrimaryFacing.Set(PrimaryFacing.Current());
+					newunit->PrimaryFacing.Set_Desired(PrimaryFacing.Desired());
+					newunit->SecondaryFacing.Set(SecondaryFacing.Current());
+					newunit->SecondaryFacing.Set_Desired(SecondaryFacing.Desired());
+					newunit->BarrelPitch.Set(BarrelPitch.Current());
+					newunit->BarrelPitch.Set_Desired(BarrelPitch.Desired());
+
+					for (int i = 0; i < Technos.Count(); i++) {
+						TechnoClass * techno = Technos[i];
+						if (techno->TarCom == this && techno->IsActive && techno != this && techno != newunit) {
+							techno->Assign_Target(newunit);
+						}
+					}
+
+					if (selected && newunit->House->Is_Player_Control()) {
+						newunit->Select();
+					}
+
+					if (prev_target != NULL && newunit->Is_Weapon_Equipped()) {
+						ObjectClass const * const tobj = prev_target->As_ObjectClass();
+						bool const target_active = (tobj != NULL) ? tobj->IsActive : (prev_target->RTTI == RTTI_CELL);
+						bool const target_limbo = (tobj != NULL) ? tobj->IsInLimbo : false;
+						int const w = newunit->What_Weapon_Should_I_Use(prev_target);
+						bool const legal = target_active && !target_limbo
+							&& newunit->Get_Class_Weapon_Data(w)->Weapon != NULL
+							&& newunit->Can_Fire(prev_target, w) != FIRE_ILLEGAL;
+						if (UnitTransform::Should_Carry_Target(true, target_active, target_limbo, true, legal)) {
+							newunit->Assign_Target(prev_target);
+							newunit->Assign_Mission(MISSION_ATTACK);
+							newunit->Commence();
+						}
+					}
+
+					if (Tag != NULL) {
+						newunit->Attach_Tag(Tag);
+						Tag->AttachCount--;
+						Tag = NULL;
+					}
+
+					Stun();
+					Delete_Me();
+					return(true);
+				} else {
+					delete newunit;
 				}
 			}
 			Locomotion->Mark_All_Occupation_Bits(MARK_DOWN);
@@ -2415,6 +2646,104 @@ void UnitClass::Per_Cell_Process(PCPType why)
 						BEnd(BENCH_PCP);
 						return;
 					}
+				}
+			}
+		}
+
+		if (Class->IsEngineer) {
+			BuildingClass * tech = Map[cell].Cell_Building();
+			if (tech != NULL && (tech == NavCom || tech == TarCom)) {
+				if (tech->Tag) {
+					tech->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
+				}
+
+				bool const capture_ally = tech->Is_Engineer_Capturable_Ally(House);
+				bool const is_capturable = tech->Class->Is_Captureable_Here();
+				bool const multi_damage = EngineerMulti::Should_Damage(
+					Session.Type != GAME_NORMAL && Session.Options.CrapEngineers,
+					tech->Class->IsIndestructible,
+					tech->HealthRatio,
+					Rule->EngineerCaptureLevel);
+				UnitEngineer::EntryPlan const plan = UnitEngineer::Resolve_Entry(
+					tech->Class->IsBridgeRepairHut,
+					House->Is_Ally(tech),
+					capture_ally,
+					Cheats::Spares(tech),
+					multi_damage,
+					is_capturable);
+
+				if (plan.RepairBridge) {
+					if (House->Is_Player_Control()) {
+						Speak(VOX_BRIDGE_REPAIRED);
+					}
+					bool train = false;
+					for (int y = -2; y < 3; y++) {
+						for (int x = -2; x < 3; x++) {
+							Cell check_cell = (Cell)Cell(PositionCell + Cell(x, y));
+							IsometricTileType ittype = Map[check_cell].ITType;
+							if (ittype >= IsometricTileTypeClass::TrainBridgeSet && ittype < IsometricTileTypeClass::TrainBridgeSet + TRAIN_BRIDGE_COUNT) {
+								train = true;
+							}
+						}
+					}
+					if (train) {
+						Map.Repair_Train_Bridge(PositionCell);
+					} else {
+						Map.Repair_Bridge(PositionCell);
+					}
+					for (int i = Infantry.Count() - 1; i >= 0; i--) {
+						Infantry[i]->Detach(tech, false);
+					}
+					for (int i = Units.Count() - 1; i >= 0; i--) {
+						if (Units[i] != NULL && Units[i]->Class->IsEngineer) {
+							Units[i]->Detach(tech, false);
+						}
+					}
+					tech->Scatter_Incoming_Infantry();
+				}
+
+				switch (plan.BuildingAction) {
+					case UnitEngineer::EntryOutcome::Renovate:
+						tech->Renovate();
+						break;
+
+					case UnitEngineer::EntryOutcome::SparedAbort:
+						Assign_Target(NULL);
+						Assign_Destination(NULL);
+						Enter_Idle_Mode();
+						tech->Scatter_Incoming_Infantry();
+						BEnd(BENCH_PCP);
+						return;
+
+					case UnitEngineer::EntryOutcome::MultiEngineerDamage: {
+						int damage = EngineerMulti::Damage_Amount(tech->Strength, tech->TClass->MaxStrength, Rule->EngineerCaptureLevel, Rule->EngineerDamage);
+						tech->Take_Damage(damage, 0, Rule->C4Warhead, this, true);
+						break;
+					}
+
+					case UnitEngineer::EntryOutcome::Capture:
+						if (tech->Tag) {
+							tech->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
+						}
+						tech->House->IsThieved = true;
+						if (Tag && Tag->Is_To_Inherit()) {
+							tech->Attach_Tag(Tag);
+						}
+						tech->Captured(House);
+						tech->Scatter_Incoming_Infantry();
+						break;
+
+					default:
+						break;
+				}
+
+				if (plan.ConsumeUnit) {
+					if (Tag) {
+						Tag->Spring(TEVENT_DESTROYED_ANY, this);
+					}
+					Delete_Me();
+					BEnd(BENCH_PCP);
+					return;
 				}
 			}
 		}
@@ -2512,7 +2841,7 @@ void UnitClass::Per_Cell_Process(PCPType why)
 				) &&
 				Mission != MISSION_UNLOAD) {
 
-			bool arrived = NavCom == NULL;
+			bool arrived = NavCom == NULL || (!Locomotion->Is_Moving() && Map[(Coord const &)PositionCoord].Cell_Building() != Contact_With_Whom());
 			if (Is_Target_Cell(NavCom)) {
 				CellClass *cptr = static_cast<CellClass *>(NavCom);
 				if (cptr->CellID == PositionCoord.As_Cell()) {
@@ -2530,22 +2859,38 @@ void UnitClass::Per_Cell_Process(PCPType why)
 				if (arrived || contact == NULL || contact->RTTI != RTTI_BUILDING || !static_cast<BuildingClass *>(contact)->Class->IsWeaponsFactory || Map[(Coord const &)PositionCoord].Cell_Building() != contact) {
 					RadioMessageType response = Transmit_Message(RADIO_UNLOADED);
 					BuildingClass * exitfactory = dynamic_cast<BuildingClass *>(contact);
-					if (response != RADIO_NEGATIVE && Rule->IsHarvesterAutoSeek && Class->IsToHarvest &&
-						House->Is_Human_Player() && exitfactory != NULL && exitfactory->Class->IsWeaponsFactory) {
+					if (HarvesterExit::Should_Auto_Harvest_On_Factory_Exit(
+							response != RADIO_NEGATIVE,
+							Rule->IsHarvesterAutoSeek,
+							Class->IsToHarvest,
+							Class->IsToVeinHarvest,
+							House->Is_Human_Player(),
+							exitfactory != NULL && exitfactory->Class->IsWeaponsFactory)) {
 
 						/*
 						**	Red Alert 2 style: a freshly built harvester goes straight to work for
-						**	the player too. A rally point on Tiberium becomes the field it works;
+						**	the player too. A rally point on matching resource becomes its target;
 						**	any other rally point is ignored.
 						*/
 						AbstractClass * rally = ArchiveTarget;
 						ArchiveTarget = NULL;
 						NavQueue.Clear();
-						if (rally != NULL && Is_Target_Cell(rally) && rally != &BlubCell &&
-							static_cast<CellClass *>(rally)->Land_Type() == LAND_TIBERIUM) {
-							Set_Harvest_Field(static_cast<CellClass *>(rally)->CellID);
+						AbstractClass * harvest_dest = NULL;
+						if (rally != NULL && Is_Target_Cell(rally) && rally != &BlubCell) {
+							CellClass * rally_cell = static_cast<CellClass *>(rally);
+							if (HarvesterExit::Matches_Resource_Rally(
+									Class->IsToHarvest,
+									Class->IsToVeinHarvest,
+									rally_cell->Land_Type() == LAND_TIBERIUM,
+									rally_cell->Land_Type() == LAND_WEEDS)) {
+								if (Class->IsToHarvest) {
+									Set_Harvest_Field(rally_cell->CellID);
+								} else {
+									harvest_dest = rally;
+								}
+							}
 						}
-						Assign_Destination(NULL);
+						Assign_Destination(harvest_dest);
 						Assign_Mission(MISSION_HARVEST);
 						Commence();
 					} else if (response == RADIO_RUN_AWAY) {
@@ -2706,7 +3051,9 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			if (cellptr->Cell_Building() != NULL) {
 				Scatter(COORD_NONE, true, true);
 			} else {
-				new AnimClass(Combat_Anim(Strength, Rule->C4Warhead, land, PositionCoord), PositionCoord, 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(PositionCoord));
+				if (AnimTypeClass const * anim = Combat_Anim(Strength, Rule->C4Warhead, land, PositionCoord)) {
+					new AnimClass(anim, PositionCoord, 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(PositionCoord));
+				}
 				int damage = Strength;
 				Combat_Lighting(Center_Coord(), damage, Rule->C4Warhead, false);
 				Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
@@ -3056,6 +3403,14 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	// Idle animation (idleanim.h), render-only: the slide moves body and shadow, the lift only the body.
 	IdleAnim::DrawPose idle = IdleAnim::Pose_For(*this);
 	LeapFX::Pose(*this, idle);
+	float amphib_z_vox = 0.0f;
+	bool use_water_hull = false;
+	AmphibFX::Pose(*this, idle, amphib_z_vox, use_water_hull);
+	float const lean = Body_Lean(*this);
+	if (lean != 0.0f) {
+		idle.Roll += lean;
+		idle.Rotates = true;
+	}
 	xdrawpoint += Point2D(idle.SlideX, idle.SlideY);
 	DirType const turret_dir(SecondaryFacing.Current().As_Int() + idle.TurretFacing);
 
@@ -3193,7 +3548,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			VoxelTc::Begin_Compose();	/// GPU world view, true colour: a new composition (voxtc.h).
 		}
 
-		if (UseVoxelCache && !idle.Rotates && !(IsSinking && Options.VehicleDestruction)) {
+		if (UseVoxelCache && !idle.Rotates && amphib_z_vox == 0.0f && !(IsSinking && Options.VehicleDestruction)) {
 			key = 0;
 		} else {
 			key = -1;
@@ -3206,6 +3561,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			key = (wheel_variant >= 0 ? wheel_variant : frame) | (key << 5);
 		}
 
+		if (amphib_z_vox != 0.0f) {
+			main_matrix.Translate_Z(amphib_z_vox);
+		}
 		if (idle.Rotates) {
 			main_matrix.Rotate_Z(idle.BodyYaw);
 			main_matrix.Rotate_Y(-idle.Pitch);
@@ -3222,8 +3580,24 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 		UnitCompositeDirtyRect = RECT_NONE;
 
-		if (strcmp(Class->IniName, "APC") == 0 && Map[Get_Coord()].Land_Type() == LAND_WATER && !IsOnBridge && HeightAGL < LEVEL_LEPTON_H) {
+		bool const use_nospawn_alt = VoxelAlt::Should_Use_NoSpawn_Model(
+			Class->IsNoSpawnAlt,
+			Class->NoSpawnVoxel.VoxLib != NULL && Class->NoSpawnVoxel.MotLib != NULL,
+			Has_Spawner(),
+			Spawn_Docked_Count());
+		bool const use_water_alt = VoxelAlt::Should_Use_Water_Model(
+			Class->IsWaterAlt,
+			Class->WaterVoxel.VoxLib != NULL && Class->WaterVoxel.MotLib != NULL,
+			Map[Get_Coord()].Land_Type() == LAND_WATER,
+			IsOnBridge,
+			HeightAGL,
+			LEVEL_LEPTON_H);
+		if (use_nospawn_alt) {
+			Draw_Voxel(Class->NoSpawnVoxel, frame, -1, NULL, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
+		} else if (use_water_hull) {
 			Draw_Voxel(Class->AuxVoxel, frame, -1, NULL, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
+		} else if (use_water_alt) {
+			Draw_Voxel(Class->WaterVoxel, frame, -1, NULL, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
 		} else {
 			Draw_Voxel(*hull, frame, key, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
 		}
@@ -3573,6 +3947,18 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 					deathframe = lastframe;
 				}
 				shapenum = deathframe + StartDeathFrame;
+			} else if (Class->IdleRate > 0) {
+				int const custom_idle = UnitIdle::Select_Frame(
+					Class->StartIdleFrame, Class->IdleFrames,
+					Class->StartWalkFrame, Class->WalkFrames,
+					shapenum, IdleFrameCounter, shapefile->Get_Count());
+				if (custom_idle >= 0) {
+					shapenum = custom_idle;
+				} else if (Class->StandingFrames == 0) {
+					shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames;
+				} else {
+					shapenum = Class->StartStandFrame + shapenum * Class->StandingFrames;
+				}
 			} else if (IsOccupyingCell) {
 				int const idle_frame = idle.Walk_Frame(Class->WalkFrames);
 				if (idle_frame >= 0) {
@@ -3796,7 +4182,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 
 		BASECLASS::Draw_It(raw_point, cliprect);
 
-		if (Options.TargetLasers && TargetingLaserTimer != 0) {
+		if (Options.TargetLasers && TargetingLaserTimer != 0 && House != NULL && House->Is_Player_Control()) {
 			Draw_Target_Laser();
 		}
 	}
@@ -3965,6 +4351,68 @@ void UnitClass::Clear_Unload_Cells(void)
 			}
 		}
 	}
+}
+
+
+bool UnitClass::Eject_Passenger(FootClass * passenger)
+{
+	if (passenger == NULL || Class == NULL || (Class->Max_Passengers() <= 0 && CommandeeredFrom == HOUSE_NONE)) {
+		return(false);
+	}
+	if (!IsActive || IsInLimbo || Strength <= 0 || IsTethered || !Not_Underground() || In_Air() || IsALoaner || SuperClass::Is_Support_Loaner(this)) {
+		return(false);
+	}
+	if (!Has_Passenger(passenger)) {
+		return(false);
+	}
+
+	bool const moving = (Locomotion != NULL && Locomotion->Is_Moving());
+	Cell const head_cell = moving ? Destination_Coord().As_Cell() : CELL_NONE;
+	FacingType const toface = (FacingType)(DirType((DirType(DIR_S) - DirType(1)).As_Int()) + PrimaryFacing.Current()).Round_To_8();
+	FacingType nextface = toface;
+	bool placed = false;
+	Cell newcell = CELL_NONE;
+
+	Cargo.Detach(passenger);
+	for (FacingType face = FACING_N; face < FACING_COUNT; face++, nextface++) {
+		FacingType const newface = Facing_Add(nextface, FACING_0);
+		newcell = Adjacent_Cell(PositionCell, newface);
+		if (!Map.In_Radar(newcell) || Map[newcell].IsUnderBridge || (moving && newcell == head_cell)) {
+			continue;
+		}
+		if (passenger->Can_Enter_Cell(&Map[newcell], newface, Get_Cell_Height()) == MOVE_OK) {
+			ScenarioInit++;
+			Coord coord = newcell.As_Coord();
+			if (passenger->RTTI == RTTI_INFANTRY || !Class->IsVehicleTransport) {
+				coord = Map.Closest_Free_Spot(coord);
+			} else {
+				coord.Z = Map.Get_Height_GL(coord);
+			}
+			placed = passenger->Unlimbo(coord, DirType(newface).As_Dir256());
+			ScenarioInit--;
+			if (placed) {
+				break;
+			}
+		}
+	}
+
+	if (!placed) {
+		Cargo.Attach(passenger);
+		passenger->Hidden();
+		return(false);
+	}
+
+	TechnoClass::Play_Transport_Sound(this, false);
+	passenger->Assign_Mission(MISSION_MOVE);
+	passenger->Assign_Destination(&Map[newcell]);
+	if (Team != NULL) {
+		Team->Add(passenger);
+	}
+	Update_Gunner_Weapon();
+	if (CommandeeredFrom != HOUSE_NONE && !Cargo.Is_Something_Attached()) {
+		Release_Commandeer();
+	}
+	return(true);
 }
 
 
@@ -4152,6 +4600,9 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			if (Class->IsToHarvest) {
 				building = Map[Adjacent_Cell(PositionCell, FACING_W)].Cell_Building();
 				if (building != NULL) {
+					if (building->Class->IsRefinery) {
+						LastRefinery = building;
+					}
 					building->Begin_Anim(BANIM_PRE_PRODUCTION, false);
 				}
 			}
@@ -4247,6 +4698,9 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							}
 						}
 						if (dumped) {
+							if (building != NULL && building->Class->IsRefinery) {
+								LastRefinery = building;
+							}
 							Set_Stage(0);
 						}
 						if (!dumped) {
@@ -4272,7 +4726,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			}
 		}
 		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
-	} else if (Class->DeploysInto != NULL) {
+	} else if (Class->DeploysInto != NULL || Class->TransformsInto != NULL) {
 		/// derives from RA's UNIT_MCV
 		switch (Status) {
 			case 0:
@@ -5280,7 +5734,7 @@ static bool Harvester_Heading_To_Tiberium(UnitClass const * unit)
 /// </summary>
 static bool Harvester_Waits_For(HouseClass const * house)
 {
-	return(house->Is_Human_Player() || AIBaseControl::Bound_By_Storage(house));
+	return(TiberiumStorage::Harvester_Waits_For_Storage(Rule->IsTiberiumStorage, house->Is_Human_Player(), AIBaseControl::Bound_By_Storage(house)));
 }
 
 
@@ -5442,6 +5896,20 @@ bool UnitClass::Harvester_No_Route(Cell const & cell)
  *   06/21/1995 JLB : Force guard mode if no Tiberium found.                                   *
  *   09/28/1995 JLB : Aborts harvesting if there are no more refineries.                       *
  *=============================================================================================*/
+static bool Has_Active_Matching_Dock(UnitClass const * unit)
+{
+	if (unit == NULL || unit->House == NULL || unit->Class == NULL) {
+		return(false);
+	}
+	for (int i = 0; i < unit->Class->Dock.Count(); i++) {
+		if (unit->House->ABQuantity.Value(unit->Class->Dock[i]->HeapID) > 0) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
 int UnitClass::Do_MISSION_HARVEST(void)
 {
 	int i;
@@ -5467,6 +5935,10 @@ int UnitClass::Do_MISSION_HARVEST(void)
 
 	// A "new" computer's harvester that fled a raid waits at home until the shooter has gone (aidefend.h).
 	if (AIDefend::Harvester_Held(this)) return(TICKS_PER_SECOND);
+
+	if (OpportunityFire::Allows_Scan(TClass->IsOpportunityFire, TarCom != NULL, TClass->IsCanPassiveAcquire, Team != NULL && Team->Class->IsSuicide)) {
+		Target_Something_Nearby(Get_Coord(), THREAT_RANGE);
+	}
 
 	/*
 	**	If there are no more refineries, then drop into guard mode.
@@ -5545,6 +6017,9 @@ int UnitClass::Do_MISSION_HARVEST(void)
 					ok = Goto_Tiberium(Rule->TiberiumLongScan / CELL_LEPTON_W, hastarget);
 				}
 				if (ok) {
+					if (HarvesterRetry::Should_Clear_Tiberium_Short(ok, Class->IsToHarvest)) {
+						House->IsTiberiumShort = false;
+					}
 					if (Rule->IsHarvesterAutoSeek) {
 						IsUseless = false;
 					}
@@ -5570,7 +6045,11 @@ int UnitClass::Do_MISSION_HARVEST(void)
 						*/
 						if (ArchiveTarget != NULL) {
 							Assign_Destination(ArchiveTarget);
-						} else if (Rule->IsHarvesterAutoSeek && Class->IsToHarvest && Tiberium_Load() > 0) {
+						} else if (HarvesterRetry::Should_Deliver_Partial_Load(
+								Rule->IsHarvesterAutoSeek,
+								Class->IsToHarvest,
+								Class->IsToVeinHarvest,
+								Class->IsToHarvest ? Tiberium_Load() : Weed_Load())) {
 
 							/*
 							**	Nothing left to harvest anywhere: deliver the partial load
@@ -5767,7 +6246,11 @@ int UnitClass::Do_MISSION_HARVEST(void)
 		**	no where to go.
 		*/
 		case GOINGTOIDLE:
-			if (Rule->IsHarvesterAutoSeek && Class->IsToHarvest) {
+			if (HarvesterRetry::Should_Retry_From_Idle(
+					Rule->IsHarvesterAutoSeek,
+					Class->IsToHarvest,
+					Class->IsToVeinHarvest,
+					Has_Active_Matching_Dock(this))) {
 
 				/*
 				**	Red Alert 2 style: an out-of-work harvester never gives up. It clears the
@@ -6086,10 +6569,14 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 					if (retval < MOVE_FRIENDLY_DESTROYABLE) retval = MOVE_FRIENDLY_DESTROYABLE;
 				}
 			} else {
-				if (Is_Weapon_Equipped()) {
+				if (Is_Weapon_Equipped() && PrimaryWeapon != NULL) {
 					WarheadTypeClass const * whead = PrimaryWeapon->WarheadPtr;
 
-					if (whead->IsWallDestroyer || (whead->IsWoodDestroyer && optr->Armor == ARMOR_WOOD)) {
+					if (WallTarget::Can_Destroy_Wall(
+						whead != NULL,
+						whead != NULL && whead->IsWallDestroyer,
+						whead != NULL && whead->IsWoodDestroyer,
+						optr->Armor == ARMOR_WOOD)) {
 						if (House->Is_Ally(cellptr->Owner)) {
 							if (retval < MOVE_FRIENDLY_DESTROYABLE) retval = MOVE_FRIENDLY_DESTROYABLE;
 						} else {
@@ -6121,6 +6608,20 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 			*/
 			if (obj == Contact_With_Whom() && (IsTethered || (obj->RTTI == RTTI_BUILDING && ((BuildingClass *)obj)->Class->IsCanUnitRepair))) {
 				return(MOVE_OK);
+			}
+
+			if (Class->IsEngineer && (Mission == MISSION_ENTER || Mission == MISSION_CAPTURE || Mission == MISSION_GUARD_AREA || Mission == MISSION_PATROL || Mission == MISSION_GUARD)) {
+				bool const is_target_obj = (obj == NavCom || &Map[(Coord const &)obj->PositionCoord] == NavCom || obj == TarCom);
+				if (is_target_obj && obj->RTTI == RTTI_BUILDING) {
+					bool const water_blocked = (water_only && cellptr->Land_Type() != LAND_WATER);
+					bool const land_blocked = (!IsTethered && !bridge && Ground[cellptr->Land_Type()].Cost[Class->Speed] == 0);
+					return(UnitEngineer::Allows_Enter_Target_Building(true, true, true, water_blocked, land_blocked) ? MOVE_OK : MOVE_NO);
+				}
+				BuildingClass * bldg = cellptr->Cell_Building();
+				if (bldg != NULL && obj != bldg && (bldg == NavCom || &Map[bldg->Center_Coord()] == NavCom || bldg == TarCom)) {
+					obj = obj->Next;
+					continue;
+				}
 			}
 
 			if (Class->IsSmallVisceroid && obj->RTTI == RTTI_UNIT && ((UnitClass *)obj)->Class->IsSmallVisceroid) {
@@ -6375,7 +6876,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 				**	this vehicle should avoid the cell altogether.
 				*/
 				if (!Class->IsCrusher && !Has_Ability(ABILITY_CRUSHER)) {
-					if (Class->IsTrain || (PrimaryWeapon != NULL && PrimaryWeapon->Bullet->IsAntiGround)) {
+					if (Class->IsTrain || (PrimaryWeapon != NULL && PrimaryWeapon->Bullet != NULL && PrimaryWeapon->Bullet->IsAntiGround)) {
 						retval = MOVE_DESTROYABLE;
 					} else {
 						return(MOVE_NO);
@@ -6429,6 +6930,59 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_force) const
 {
 	ActionType action = BASECLASS::What_Action(object, disallow_force);
+
+	if (Class->IsEngineer && object->RTTI == RTTI_BUILDING && House->Is_Player_Control()) {
+		BuildingClass const * bldg = (BuildingClass const *)object;
+		bool const capturable_ally = bldg->Is_Engineer_Capturable_Ally(House);
+		bool reachable = true;
+		if ((!House->Is_Ally(bldg) || capturable_ally) && !bldg->Class->IsBridgeRepairHut && bldg->Class->Is_Captureable_Here()) {
+			Cell bcell = bldg->Center_Coord().As_Cell();
+			int targzone = Map.Get_Cell_Zone(Get_Target_Cell(), Class->MZone, IsOnBridge);
+			Cell const * list = bldg->Class->Occupy_List(false);
+			reachable = false;
+			while (*list != REFRESH_EOL && !reachable) {
+				Cell newcell = bcell + *list++;
+				for (FacingType i = FACING_N; i < FACING_COUNT; i++) {
+					Cell adjcell = Adjacent_Cell(newcell, i);
+					if (Map.Get_Cell_Zone(adjcell, Class->MZone, false) == targzone) {
+						reachable = true;
+						break;
+					}
+				}
+			}
+		}
+		UnitEngineer::BuildingCursorInput const cur_in = {
+			true,
+			true,
+			true,
+			bldg->Considered_Vehicle(),
+			bldg->Class->IsMobileWar,
+			bldg->Class->IsRepairable,
+			bldg->Class->IsBridgeRepairHut,
+			bldg->Class->IsBridgeRepairHut && Map.Can_Repair_Bridge(bldg->Center_Coord()),
+			House->Is_Ally(bldg),
+			capturable_ally,
+			bldg->HealthRatio == Rule->ConditionGreen,
+			bldg->Class->Is_Captureable_Here(),
+			Cheats::Spares(bldg),
+			EngineerMulti::Should_Damage(Session.Type != GAME_NORMAL && Session.Options.CrapEngineers, bldg->Class->IsIndestructible, bldg->HealthRatio, Rule->EngineerCaptureLevel),
+			reachable
+		};
+		switch (UnitEngineer::Building_Cursor(cur_in)) {
+			case UnitEngineer::CursorKind::GRepair:
+				return(ACTION_GREPAIR);
+			case UnitEngineer::CursorKind::NoGRepair:
+				return(ACTION_NO_GREPAIR);
+			case UnitEngineer::CursorKind::Damage:
+				return(ACTION_DAMAGE);
+			case UnitEngineer::CursorKind::Capture:
+				return(ACTION_CAPTURE);
+			case UnitEngineer::CursorKind::None:
+				return(ACTION_NONE);
+			default:
+				break;
+		}
+	}
 
 	/*
 	**	If the unit doesn't have a weapon, but can crush the object, then consider
@@ -6499,7 +7053,18 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 					}
 				}
 			} else {
-				if (Class->IsMobileEMP) {
+				UnitTransform::CursorResult const xform = UnitTransform::Self_Action(
+					Class->DeploysInto != NULL,
+					Class->TransformsInto != NULL,
+					Class->IsTransformRequiresFullCharge,
+					Charge,
+					Class->MaxCharge,
+					Is_Immobilized());
+				if (xform == UnitTransform::CursorResult::NoDeploy) {
+					action = ACTION_NO_DEPLOY;
+				} else if (xform == UnitTransform::CursorResult::Deploy) {
+					action = ACTION_SELF;
+				} else if (Class->IsMobileEMP) {
 					if (Charge < Class->MaxCharge) {
 						action = ACTION_NO_DEPLOY;
 					}
@@ -6557,16 +7122,19 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 
 	if (Combat_Damage() < 0 && House->Is_Player_Control()) {
 		if (House->Is_Ally(object)) {
-			if (object->Considered_Vehicle() && object != this && object->Not_Underground()) {
-				if ( object->RTTI != RTTI_AIRCRAFT || Map[object->Center_Coord()].Cell_Building() == NULL) {
-					if (object->HealthRatio < Rule->ConditionGreen) {
-						action = ACTION_GREPAIR;
-					}
+			TechnoClass const * patient = Dynamic_Cast<TechnoClass const *>(object);
+			if (Can_Heal_Target(patient)) {
+				if (patient->HealthRatio < Rule->ConditionGreen) {
+					action = (patient->RTTI == RTTI_INFANTRY) ? ACTION_HEAL : ACTION_GREPAIR;
+				} else if (action != ACTION_GUARD_AREA && action != ACTION_MOVE && action != ACTION_TOGGLE_SELECT) {
+					action = ACTION_SELECT;
 				}
-			} else if ( object->RTTI != RTTI_BUILDING && action != ACTION_TOGGLE_SELECT ) {
+			} else if (object == this) {
+				action = ACTION_GUARD_AREA;
+			} else if (object->RTTI != RTTI_BUILDING && action != ACTION_GUARD_AREA && action != ACTION_MOVE && action != ACTION_TOGGLE_SELECT) {
 				action = ACTION_SELECT;
 			}
-		} else {
+		} else if (action != ACTION_MOVE && action != ACTION_TOGGLE_SELECT) {
 			action = ACTION_ATTACK_SUPPORT;
 		}
 	}
@@ -6576,7 +7144,7 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 	**	is asked, so that the cursor over any other object stays as it was.
 	*/
 	if (action != ACTION_NO_ENTER && action != ACTION_ATTACK &&
-		action != ACTION_GREPAIR && action != ACTION_GUARD_AREA &&
+		action != ACTION_GREPAIR && action != ACTION_HEAL && action != ACTION_GUARD_AREA &&
 		techno != NULL && techno->Carries_Vehicles()) {
 
 		action = Transport_Enter_Action(object, action);
@@ -6643,6 +7211,31 @@ ActionType UnitClass::What_Action(Cell const & cell, bool check_fog, bool disall
 			if (fogged->CanDraw && fogged->RTTI == RTTI_OVERLAY) {
 				overlay = fogged->Overlay;
 			}
+		}
+	}
+
+	if (Class->IsEngineer && check_fog && Scen->Special.IsFogOfWar && cellptr->FoggedObjects != NULL) {
+		FoggedObjectClass * fogged_obj = NULL;
+		BuildingTypeClass const * fogged_building = NULL;
+		for (int i = 0; i < cellptr->FoggedObjects->Count(); i++) {
+			FoggedObjectClass * entry = (*cellptr->FoggedObjects)[i];
+			if (entry->CanDraw && entry->RTTI == RTTI_BUILDING) {
+				fogged_obj = entry;
+				fogged_building = (BuildingTypeClass const *)entry->Records[0].TypeClass;
+				break;
+			}
+		}
+		if (fogged_building != NULL) {
+			UnitEngineer::CursorKind const kind = UnitEngineer::Fogged_Building_Cursor(
+				true,
+				true,
+				House->Is_Player_Control(),
+				fogged_building->IsBridgeRepairHut,
+				fogged_building->IsBridgeRepairHut && Map.Can_Repair_Bridge(fogged_obj->Center_Coord()),
+				fogged_building->IsRepairable);
+			if (kind == UnitEngineer::CursorKind::GRepair) return(ACTION_GREPAIR);
+			if (kind == UnitEngineer::CursorKind::NoGRepair) return(ACTION_NO_GREPAIR);
+			if (kind == UnitEngineer::CursorKind::Capture) return(ACTION_CAPTURE);
 		}
 	}
 
@@ -7181,15 +7774,18 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which) const
 	}
 
 	if (fire == FIRE_OK) {
-		if (IsTethered && Contact_With_Whom()->RTTI == RTTI_BUILDING) {
+		if (IsTethered && Contact_With_Whom() != NULL && Contact_With_Whom()->RTTI == RTTI_BUILDING) {
 			return(FIRE_CANT);
 		}
 
 		WeaponTypeClass const * weapon = Get_Class_Weapon_Data(which)->Weapon;
+		if (weapon == NULL || weapon->Bullet == NULL) {
+			return(FIRE_CANT);
+		}
 
-		if (Combat_Damage() < 0) {
+		if (Combat_Damage(which) < 0) {
 			TechnoClass const * techno = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)target);
-			if (techno == NULL || !techno->Considered_Vehicle() || techno->HealthRatio >= Rule->ConditionGreen) {
+			if (!Can_Heal_Target(techno, which) || techno->HealthRatio >= Rule->ConditionGreen) {
 				return(FIRE_ILLEGAL);
 			}
 		}
@@ -7228,6 +7824,8 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which) const
 			// ReverseFireArc: a fixed gun that reverses or fires from its route covers the octant its hull points into.
 			if ((!Class->IsTurretEquipped || Class->IsLockTurret) && (Is_Reversing() || Fires_On_Route())) {
 				rot = DirType(ReverseMove::Fixed_Gun_Arc(rot.Facing, ReverseMove::Arc_From_Degrees(Rule->ReverseFireArc)));
+			} else if (Rule->HealerEscort && Combat_Damage(which) < 0 && (!Class->IsTurretEquipped || Class->IsLockTurret)) {
+				rot = DIR_STEP_16;
 			}
 			if (rot < (turret - Direction(target))) {
 				return(FIRE_FACING);
@@ -7237,7 +7835,7 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which) const
 
 		}
 
-		FireErrorType locomotion_fire = Locomotion->Can_Fire();
+		FireErrorType locomotion_fire = (Locomotion != NULL) ? Locomotion->Can_Fire() : FIRE_CANT;
 		if (locomotion_fire != FIRE_OK) {
 			return(locomotion_fire);
 		}
@@ -7394,7 +7992,7 @@ void UnitClass::Approach_Target(void)
 		**	to drive over the infantry instead of firing on it.
 		*/
 		TechnoClass * target = Dynamic_Cast<TechnoClass *>(TarCom);
-		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && Distance(TarCom) < Rule->CrushDistance && target && ((TechnoTypeClass const *)(target->Class_Of()))->IsCrushable && !Is_Uncrushable_Here(target) && (Class->IsAutoCrush || !House->Is_Human_Player())) {
+		if (Combat_Damage() >= 0 && (Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && Distance(TarCom) < Rule->CrushDistance && target && !House->Is_Ally(target) && ((TechnoTypeClass const *)(target->Class_Of()))->IsCrushable && !Is_Uncrushable_Here(target) && (Class->IsAutoCrush || !House->Is_Human_Player())) {
 			Assign_Destination(TarCom);
 			return;
 		}
@@ -7651,7 +8249,7 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 		IPersistPtr persist(Locomotion);
 		CLSID clsid;
 		persist->GetClassID(&clsid);
-		if (clsid == CLSID_DriveLocomotion || clsid == CLSID_WheeledLocomotion) {
+		if (clsid == CLSID_DriveLocomotion || Is_Wheeled_Locomotion(clsid)) {
 			NavQueue.Add_Head(target);
 			RouteQueue.Clear();
 			CellClass * tcell = Get_Target_Cell_Ptr();
@@ -7822,7 +8420,10 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	BuildingClass * wf = (BuildingClass *)Contact_With_Whom();
 	if (wf != NULL && wf->Fetch_RTTI() == RTTI_BUILDING && wf->Class->IsWeaponsFactory) {
 		Cell exitcell = wf->Factory_Exit_Cell(this);
-		if (target != &Map[exitcell]) {
+		if (target != &Map[exitcell] && !HarvesterExit::Should_Allow_Clear_Factory_Nav(
+				target == NULL,
+				PositionCell == exitcell,
+				Map[(Coord const &)PositionCoord].Cell_Building() != wf)) {
 			NavQueue.Clear();
 			RouteQueue.Clear();
 			if (target != NULL) {
@@ -8352,6 +8953,12 @@ void UnitClass::Scatter(Coord const & threat, bool forced, bool nokidding)
 bool UnitClass::Limbo(void)
 {
 	if (BASECLASS::Limbo()) {
+		if (IdleWake != NULL) {
+			if (IdleWake->IsActive) {
+				IdleWake->Delete_Me();
+			}
+			IdleWake = NULL;
+		}
 		if (Flagged != HOUSE_NONE) {
 			Houses[Flagged]->Flag_Attach(Get_Cell());
 			Flagged = HOUSE_NONE;
@@ -8540,6 +9147,11 @@ void UnitClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		DepotLineFrame = 0;
 	}
+	if (stream.Version() >= SaveStamps::Storage_And_Harvester_Refinery) {
+		stream.Serialize(LastRefinery);
+	} else if (stream.Is_Loading()) {
+		LastRefinery = NULL;
+	}
 }
 
 
@@ -8606,6 +9218,12 @@ void UnitClass::Compute_CRC(CRCEngine & crc) const
 void UnitClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
+	if (IdleWake == target) {
+		IdleWake = NULL;
+	}
+	if (LastRefinery == target) {
+		LastRefinery = NULL;
+	}
 	if (FollowingMe == target && (all || !RuleGate::Train_Cars_Follow_Route())) {
 		FollowingMe = NULL;
 	}
@@ -8658,7 +9276,17 @@ void UnitClass::Record_The_Kill(TechnoClass * source)
  *=============================================================================================*/
 int UnitClass::Do_MISSION_ATTACK(void)
 {
+	if (Class->IsEngineer && TarCom != NULL && TarCom->RTTI == RTTI_BUILDING) {
+		Assign_Destination(TarCom);
+		Assign_Mission(MISSION_CAPTURE);
+		return(1);
+	}
 	return(BASECLASS::Do_MISSION_ATTACK());
+}
+
+bool UnitClass::Is_Renovator(void) const
+{
+	return(Class->IsEngineer);
 }
 
 
@@ -9110,7 +9738,7 @@ bool UnitClass::Can_Be_Commandeered_By(InfantryClass const * infantry) const
 	vehicle.Driven = CommandeeredFrom != HOUSE_NONE;
 	vehicle.Occupants = Cargo.How_Many();
 	vehicle.OnMap = IsActive && !IsInLimbo && Strength > 0 && !IsTethered;
-	vehicle.SelfDeploys = Class->DeploysInto != NULL || Class->IsMobileEMP || Class->IsToHarvest || Class->IsToVeinHarvest;
+	vehicle.SelfDeploys = Class->DeploysInto != NULL || Class->TransformsInto != NULL || Class->IsMobileEMP || Class->IsToHarvest || Class->IsToVeinHarvest;
 
 	return(CommandeerPick::Check(driver, vehicle) == CommandeerPick::COMMANDEER_OK);
 }
@@ -9255,28 +9883,138 @@ void UnitClass::Explode(void)
 			}
 		}
 
+		bool const can_tib_explode = Storage.Get_Total_Amount() > 0 && Rule->IsExplosiveHarvester && !Scen->Special.IsHarvesterImmune;
+		int amounts[BlueTibMath::MAX_SLOTS] {};
+		int powers[BlueTibMath::MAX_SLOTS] {};
+		bool blue_flags[BlueTibMath::MAX_SLOTS] {};
+		int const tib_count = std::min(Tiberiums.Count(), BlueTibMath::MAX_SLOTS);
+		TiberiumClass const * primary_blue_tib = nullptr;
+		int best_blue_amt = 0;
+
+		if (can_tib_explode) {
+			for (int i = 0; i < tib_count; ++i) {
+				amounts[i] = Storage.Get_Amount(i);
+				powers[i] = (Tiberiums[i] != nullptr) ? Tiberiums[i]->Power : 0;
+				blue_flags[i] = Is_Blue_Tiberium_Type(Tiberiums[i]);
+				if (blue_flags[i] && amounts[i] > best_blue_amt) {
+					best_blue_amt = amounts[i];
+					primary_blue_tib = Tiberiums[i];
+				}
+			}
+		}
+
+		BlueTibMath::HarvesterBlastPlan const hplan = can_tib_explode
+			? BlueTibMath::Evaluate_Harvester_Load(amounts, powers, blue_flags, tib_count, Class->Capacity)
+			: BlueTibMath::HarvesterBlastPlan {};
+		bool const definitive_blue_harv = can_tib_explode && RuleGate::Blue_Tiberium_Explosions() && hplan.HasBlueLoad;
+
+		if (definitive_blue_harv) {
+			AnimType const twlt100 = AnimTypeClass::From_Name("TWLT100");
+			AnimType const twlt070 = AnimTypeClass::From_Name("TWLT070");
+			if (twlt100 != ANIM_NONE) {
+				anim = AnimTypes[twlt100];
+			} else if (twlt070 != ANIM_NONE) {
+				anim = AnimTypes[twlt070];
+			}
+			Blue_Tiberium_Lighting(PositionCoord, hplan.EffectiveBlastPower, hplan.VisualScale, true);
+		} else if (can_tib_explode && hplan.HasBlueLoad) {
+			Blue_Tiberium_Lighting(PositionCoord, hplan.TotalPower, hplan.VisualScale, true);
+		}
+
 		new AnimClass(anim, PositionCoord);
 
 		/*
 		**	Harvesters explode with a force equal to the amount of
 		**	Tiberium they are carrying.
 		*/
-		if (Storage.Get_Total_Amount() > 0 && Rule->IsExplosiveHarvester && !Scen->Special.IsHarvesterImmune) {
-			int power = 0;
-			for (int i = 0; i < Tiberiums.Count(); i++) {
-				power += Storage.Get_Amount(i) * Tiberiums[i]->Power;
+		if (can_tib_explode) {
+			if (definitive_blue_harv) {
+				Wide_Area_Damage(PositionCoord, hplan.BlastRadiusLeptons, hplan.EffectiveBlastPower, this, Rule->C4Warhead);
+
+				Spawn_Tiberium_Crystal_Shards(primary_blue_tib, PositionCoord + Coord(0, 0, 14), Map[PositionCoord].Brightness, hplan.ShardCount);
+
+				static int const _ring_dx[8] = { 0, 181, 256, 181, 0, -181, -256, -181 };
+				static int const _ring_dy[8] = { -256, -181, 0, 181, 256, 181, 0, -181 };
+				AnimType const sec_big = AnimTypeClass::From_Name("TWLT070");
+				AnimType const sec_med = AnimTypeClass::From_Name("TWLT050");
+				int const start_dir = Random_Pick(0, 7);
+				for (int s = 0; s < hplan.SecondaryBlastCount; ++s) {
+					int const dir = (start_dir + (s * 8) / std::max(1, hplan.SecondaryBlastCount)) & 7;
+					int const reach_pct = Random_Pick(70, 165);
+					Coord sec_pos(
+						PositionCoord.X + (_ring_dx[dir] * reach_pct) / 100 + Random_Pick(-36, 36),
+						PositionCoord.Y + (_ring_dy[dir] * reach_pct) / 100 + Random_Pick(-36, 36),
+						0);
+					if (!Map.In_Radar(sec_pos.As_Cell())) {
+						continue;
+					}
+					sec_pos.Z = Map.Get_Height_GL(sec_pos);
+					AnimType const chosen = ((s & 1) == 0 && sec_big != ANIM_NONE) ? sec_big : sec_med;
+					if (chosen != ANIM_NONE) {
+						new AnimClass(AnimTypes[chosen], sec_pos, Random_Pick(3, 14));
+					}
+				}
+
+				// Re-seed spilled cargo wiped by the primary blast and set staggered fuses on half of the blue patches.
+				static FacingType const _scatter_facing[] = {
+					FACING_NONE, FACING_E, FACING_NW, FACING_NE, FACING_S, FACING_SE, FACING_N, FACING_SW, FACING_W
+				};
+				HarvScatter::Plan const splan = HarvScatter::Build_Plan(amounts, tib_count, Class->Capacity);
+				Cell const center = Center_Coord().As_Cell();
+				int const scount = std::min(splan.Count, static_cast<int>(ARRAY_SIZE(_scatter_facing)));
+				Cell placed_blue[HarvScatter::MAX_CELLS] {};
+				int placed_blue_count = 0;
+
+				for (int index = 0; index < scount; ++index) {
+					int const slot = splan.Cells[index];
+					if (slot < 0 || slot >= tib_count || Tiberiums[slot] == nullptr) {
+						continue;
+					}
+					Cell const scell = Adjacent_Cell(center, _scatter_facing[index]);
+					if (!Map.In_Radar(scell)) {
+						continue;
+					}
+					CellClass * cellptr = &Map[scell];
+					bool const slot_blue = blue_flags[slot];
+					int const stage = (Tiberiums[slot]->FrameCount <= 1)
+						? 0
+						: (slot_blue ? Random_Pick(2, 4) : Random_Pick(0, 2));
+					if (cellptr->Tiberium_Type_Here() == TIBERIUM_NONE) {
+						if (cellptr->Place_Tiberium(static_cast<TiberiumType>(slot), stage) && slot_blue) {
+							placed_blue[placed_blue_count++] = scell;
+						}
+					} else if (slot_blue && Is_Blue_Tiberium_Type(Tiberiums[cellptr->Tiberium_Type_Here()])) {
+						placed_blue[placed_blue_count++] = scell;
+					}
+				}
+
+				int const ignite_count = BlueTibMath::Ignited_Scatter_Cells(placed_blue_count);
+				AnimType const inviso_id = AnimTypeClass::From_Name("INVISO");
+				if (inviso_id != ANIM_NONE && ignite_count > 0) {
+					for (int k = 0; k < ignite_count; ++k) {
+						Coord fuse_coord = Map[placed_blue[k]].Cell_Coord();
+						fuse_coord.Z = Map[fuse_coord].Get_Height();
+						new AnimClass(AnimTypes[inviso_id], fuse_coord, Random_Pick(6, 20));
+					}
+				}
+			} else {
+				Wide_Area_Damage(PositionCoord, CELL_LEPTON * 1.5, hplan.TotalPower, this, Rule->C4Warhead);
 			}
-			Wide_Area_Damage(PositionCoord, CELL_LEPTON * 1.5, power, this, Rule->C4Warhead);
 		}
 
 		/*
 		**	Very strong units that have an explosion will also rock the
 		**	screen when they are destroyed.
 		*/
-		if (Rule->ShakeScreen / 2 > 0 && Class->MaxStrength > Rule->ShakeScreen) {
-			int shakes = Class->MaxStrength / (Rule->ShakeScreen / 2) + 3;
-			shakes = std::min(shakes, 6);
-			Shake_The_Screen(shakes, Class);
+		int const blue_shakes = definitive_blue_harv ? hplan.ScreenShake : 0;
+		if (Rule->ShakeScreen / 2 > 0 && (Class->MaxStrength > Rule->ShakeScreen || blue_shakes > 0)) {
+			int shakes = (Class->MaxStrength > Rule->ShakeScreen)
+				? std::min(Class->MaxStrength / (Rule->ShakeScreen / 2) + 3, 6)
+				: 0;
+			shakes = std::max(shakes, blue_shakes);
+			if (shakes > 0) {
+				Shake_The_Screen(shakes, Class);
+			}
 		}
 	}
 }

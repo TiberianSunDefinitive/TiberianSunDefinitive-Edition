@@ -154,16 +154,39 @@ namespace BuildOrder
 		int Cost = 0;
 		int Kind = 0;		// The type's list (RTTI): units before aircraft when the rest ties.
 		int Index = 0;		// Position in the rules type list.
+		bool HasExplicitSortOrder = false;
+		int ExplicitSortOrder = 0;
 	};
 
 
-	// Role group, then tech level, then cost, then rules order.
+	// Explicit CameoSortOrder first, then role group, tech level, cost, kind, and rules order.
 	inline bool Less(Key const & a, Key const & b)
 	{
+		if (a.HasExplicitSortOrder != b.HasExplicitSortOrder) return(a.HasExplicitSortOrder);
+		if (a.HasExplicitSortOrder && a.ExplicitSortOrder != b.ExplicitSortOrder) return(a.ExplicitSortOrder < b.ExplicitSortOrder);
 		if (a.Group != b.Group) return(a.Group < b.Group);
 		if (a.TechLevel != b.TechLevel) return(a.TechLevel < b.TechLevel);
 		if (a.Cost != b.Cost) return(a.Cost < b.Cost);
 		if (a.Kind != b.Kind) return(a.Kind < b.Kind);
+		return(a.Index < b.Index);
+	}
+
+
+	struct SuperKey
+	{
+		bool HasExplicitSortOrder = false;
+		int ExplicitSortOrder = 0;
+		int RechargeTime = 0;
+		int Index = 0;
+	};
+
+
+	// Explicit CameoSortOrder first, then optional recharge time, then rules order.
+	inline bool Super_Less(SuperKey const & a, SuperKey const & b, bool sort_by_recharge)
+	{
+		if (a.HasExplicitSortOrder != b.HasExplicitSortOrder) return(a.HasExplicitSortOrder);
+		if (a.HasExplicitSortOrder && a.ExplicitSortOrder != b.ExplicitSortOrder) return(a.ExplicitSortOrder < b.ExplicitSortOrder);
+		if (sort_by_recharge && a.RechargeTime != b.RechargeTime) return(a.RechargeTime < b.RechargeTime);
 		return(a.Index < b.Index);
 	}
 

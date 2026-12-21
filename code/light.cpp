@@ -386,9 +386,8 @@ void LightSourceClass::Recalculate_Affected_Cells(bool defer)
 
 /// <summary>
 /// Handles the lighting work that has been put off until later.
-/// Each call finishes as many queued cells as the budget allows, preferring
-/// cells in the current tactical view, so a sweeping lighting change appears
-/// as it is finished rather than all at once after a delay.
+/// Each call finishes as many queued cells as the budget allows in queue order,
+/// so a sweeping lighting change appears steadily and stays identical on every peer.
 /// </summary>
 /// <param name="cell_budget">The number of queued cells this routine may finish before yielding.</param>
 /// <param name="force">Should the whole queue be finished regardless of the budget?</param>
@@ -403,20 +402,6 @@ void LightSourceClass::Process_Lighting(int cell_budget, bool force)
 	// Advance continuous smooth ambient transitions, dynamic lights, and weather states
 	if (!force) {
 		Update_Lighting_System();
-	}
-
-	if (!force && TacticalMap != NULL && PendingCells.Count() > cell_budget) {
-		int write = PendingCells.Count() - 1;
-		for (int i = write; i >= 0; i--) {
-			if (TacticalMap->Is_Cell_Visible(PendingCells[i]->CellID)) {
-				if (i != write) {
-					PendingCellClass * tmp = PendingCells[i];
-					PendingCells[i] = PendingCells[write];
-					PendingCells[write] = tmp;
-				}
-				write--;
-			}
-		}
 	}
 
 	int remaining = cell_budget;
@@ -726,7 +711,7 @@ void LightSourceClass::Trigger_Lightning_Flash(float intensity)
 /// </summary>
 void LightSourceClass::Update_Lighting_System(void)
 {
-	if (Frame > 0 && LastLightingUpdateFrame == Frame) {
+	if (LastLightingUpdateFrame == Frame) {
 		return;
 	}
 	LastLightingUpdateFrame = Frame;
@@ -799,11 +784,12 @@ void LightSourceClass::Update_Lighting_System(void)
 			 * the scenario tint, so it is used here as the base and never written.
 			 */
 			float const base_ambient = static_cast<float>(Scen->CurrentAmbientLight);
+			float weather_ambient = base_ambient;
 			float mod_r = 1.0f, mod_g = 1.0f, mod_b = 1.0f;
 			Calculate_Weather_Illumination(
 				static_cast<int>(CurrentWeather),
 				base_ambient,
-				TargetAmbient,
+				weather_ambient,
 				mod_r,
 				mod_g,
 				mod_b,

@@ -17,21 +17,20 @@
  * Sky clouds: a thin layer of high cloud between the player's eye and the battlefield, largely see-through, drawn by
  * the GPU world view as one alpha-blended quad of a tiling wisp texture (bgfxbackend.cpp Submit_Sky_Clouds). The layer
  * lies on the isometric ground plane like the cloud shadows (tactical.cpp), drifts downwind on the game clock, moves
- * faster than the ground when the view scrolls and grows faster than the ground with the camera zoom, so it reads as
- * nearer to the eye. It yields to the weather that already owns the sky (overcast, rain, dust storms, fog, the ion
+ * faster than the ground when the view scrolls and scales with the ground during zoom. It yields to the weather that already owns the sky (overcast, rain, dust storms, fog, the ion
  * storm), is cut back on Mutated maps and is barely there at night.
  *
  * Render-only: nothing here reaches the simulation.
  */
 namespace SkyClouds
 {
-	constexpr float OPACITY = 0.28f;		// Opacity of a wisp's core at noon, clear sky, 1x.
+	constexpr float OPACITY = 0.28f;		// Opacity of a wisp's core at noon, partial cover, 1x.
 
 	constexpr double TILE_ALONG = 3000.0;	// Ground px per texture repeat along the wind (wisps stretched downwind) ...
 	constexpr double TILE_ACROSS = 1400.0;	// ... and across it.
 	constexpr double WIND = 18.0;			// Ground px per game second downwind (the low cloud shadows move 6).
 	constexpr double PARALLAX = 0.35;		// Extra share of a scroll the layer moves past the ground.
-	constexpr float ZOOM_GROWTH = 0.4f;		// The layer grows zoom^this times more than the ground.
+	constexpr float ZOOM_GROWTH = 0.0f;		// The layer grows zoom^this times more than the ground.
 	constexpr float ZOOM_THIN = 0.35f;		// Opacity falls as 1 / (1 + this * (zoom - 1)): the camera sinks toward the layer.
 	constexpr float NIGHT_KEEP = 0.15f;		// Share of the opacity left at full night.
 	constexpr float MUTATED_KEEP = 0.55f;	// Share left on Mutated maps, whose own light and storm clouds lead.
@@ -75,6 +74,7 @@ namespace SkyClouds
 		}
 		a *= 1.0f - (1.0f - NIGHT_KEEP) * std::clamp(in.Night, 0.0f, 1.0f);
 		// The overcast layer's own shadows take over as the cover closes; rain, dust and the ion storm own the sky outright.
+		a *= Smooth(0.0f, 0.35f, in.Cover);
 		a *= 1.0f - 0.85f * Smooth(0.15f, 0.8f, in.Cover);
 		a *= 1.0f - std::max({std::clamp(in.Ion, 0.0f, 1.0f), std::clamp(in.Dust, 0.0f, 1.0f), Smooth(0.0f, 0.6f, in.Precip)});
 		a *= 1.0f - 0.8f * Smooth(0.0f, 0.3f, in.Fog);
@@ -134,6 +134,94 @@ namespace SkyClouds
 		// At the centre the layer is where the scroll and the clock put it; around it, it is spread wider by the zoom growth.
 		double const uc = (along0 + along_dx * centre_x + along_dy * centre_y - seconds * WIND) / TILE_ALONG + 0.61;
 		double const vc = (across0 + across_dx * centre_x + across_dy * centre_y) / TILE_ACROSS + 0.27;
+		double const grow = Zoom_Growth(zoom);
+		double const du_dx = along_dx / (TILE_ALONG * grow);
+		double const du_dy = along_dy / (TILE_ALONG * grow);
+		double const dv_dx = across_dx / (TILE_ACROSS * grow);
+		double const dv_dy = across_dy / (TILE_ACROSS * grow);
+		double const u0 = uc - du_dx * centre_x - du_dy * centre_y;
+		double const v0 = vc - dv_dx * centre_x - dv_dy * centre_y;
+		out[0] = static_cast<float>(u0 - std::floor(u0));
+		out[1] = static_cast<float>(du_dx);
+		out[2] = static_cast<float>(du_dy);
+		out[3] = static_cast<float>(v0 - std::floor(v0));
+		out[4] = static_cast<float>(dv_dx);
+		out[5] = static_cast<float>(dv_dy);
+	}
+
+	// Integrated ground-plane UV offset so wind direction turns curve clouds smoothly with zero pivot snap.
+	struct DriftState
+	{
+		double OffA = 0.0;
+		double OffB = 0.0;
+		double LastSec = -1.0;
+		bool Init = false;
+	};
+
+	inline void Step_Drift(DriftState & st, double seconds, float wind_east, float wind_north, double speed)
+	{
+		if (!st.Init || seconds < st.LastSec || seconds - st.LastSec > 2.0) {
+			if (!st.Init || seconds < st.LastSec) {
+				st.OffA = 0.0;
+				st.OffB = 0.0;
+			}
+			st.LastSec = seconds;
+			st.Init = true;
+			return;
+		}
+		double const dt = seconds - st.LastSec;
+		st.OffA += static_cast<double>(wind_east) * speed * dt;
+		st.OffB += static_cast<double>(-wind_north) * speed * dt;
+		st.LastSec = seconds;
+	}
+
+	inline void Layer_Uv_Integrated(double tac_x, double tac_y, DriftState const & drift, float wind_east, float wind_north, float zoom,
+		double centre_x, double centre_y, float out[6], double parallax = PARALLAX, double shown_x = 0.0, double shown_y = 0.0)
+	{
+		(void)wind_east;
+		(void)wind_north;
+		double const px = tac_x * (1.0 + parallax) + shown_x * parallax;
+		double const py = tac_y * (1.0 + parallax) + shown_y * parallax;
+		double const a0 = (px + 2.0 * py) * 0.5;
+		double const b0 = (2.0 * py - px) * 0.5;
+		double const along_dx = 0.5;
+		double const along_dy = 1.0;
+		double const across_dx = -0.5;
+		double const across_dy = 1.0;
+
+		double const uc = (a0 + along_dx * centre_x + along_dy * centre_y - drift.OffA) / TILE_ALONG + 0.61;
+		double const vc = (b0 + across_dx * centre_x + across_dy * centre_y - drift.OffB) / TILE_ACROSS + 0.27;
+		double const grow = Zoom_Growth(zoom);
+		double const du_dx = along_dx / (TILE_ALONG * grow);
+		double const du_dy = along_dy / (TILE_ALONG * grow);
+		double const dv_dx = across_dx / (TILE_ACROSS * grow);
+		double const dv_dy = across_dy / (TILE_ACROSS * grow);
+		out[0] = static_cast<float>(uc - du_dx * centre_x - du_dy * centre_y);
+		out[1] = static_cast<float>(du_dx);
+		out[2] = static_cast<float>(du_dy);
+		out[3] = static_cast<float>(vc - dv_dx * centre_x - dv_dy * centre_y);
+		out[4] = static_cast<float>(dv_dx);
+		out[5] = static_cast<float>(dv_dy);
+	}
+
+	inline void Layer_Uv_Drift(double tac_x, double tac_y, double drift_along, double drift_across, float base_east, float base_north, float zoom,
+		double centre_x, double centre_y, float out[6], double parallax = PARALLAX, double shown_x = 0.0, double shown_y = 0.0)
+	{
+		double const px = tac_x * (1.0 + parallax) + shown_x * parallax;
+		double const py = tac_y * (1.0 + parallax) + shown_y * parallax;
+		double const a0 = (px + 2.0 * py) * 0.5;
+		double const b0 = (2.0 * py - px) * 0.5;
+		double const wa = static_cast<double>(base_east);
+		double const wb = -static_cast<double>(base_north);
+		double const along0 = a0 * wa + b0 * wb;
+		double const across0 = b0 * wa - a0 * wb;
+		double const along_dx = 0.5 * (wa - wb);
+		double const along_dy = wa + wb;
+		double const across_dx = -0.5 * (wa + wb);
+		double const across_dy = wa - wb;
+
+		double const uc = (along0 + along_dx * centre_x + along_dy * centre_y - drift_along) / TILE_ALONG + 0.61;
+		double const vc = (across0 + across_dx * centre_x + across_dy * centre_y - drift_across) / TILE_ACROSS + 0.27;
 		double const grow = Zoom_Growth(zoom);
 		double const du_dx = along_dx / (TILE_ALONG * grow);
 		double const du_dy = along_dy / (TILE_ALONG * grow);

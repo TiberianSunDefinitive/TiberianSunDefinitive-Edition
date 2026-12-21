@@ -18,7 +18,6 @@
 #include "objtype.h"
 #include "quat.h"
 #include "renderinterp.h"
-#include "spawner.h"
 #include "techno.h"
 #include "turnsmooth.h"
 #include "voxel.h"
@@ -143,22 +142,7 @@ void Init_Voxel_Matrices(void)
 	ScreenSlopeQuaternions[19].Make_Identity();
 	ScreenSlopeQuaternions[20].Make_Identity();
 
-	for (int i = 0; i < ARRAY_SIZE(LightDirectionVectors); i++) {
-		Matrix3D direction_matrix;
-		direction_matrix.Make_Identity();
-		float theta = i * (float)(2 * pi / 256);
-		direction_matrix.Rotate_Z(theta);
-
-		Vector3 & direction_vec = LightDirectionVectors[i];
-		Vector3 & tilt_vec = LightTiltVectors[i];
-
-		direction_vec = direction_matrix * Vector3(1, 0, 0);
-
-		tilt_vec = Vector3::Cross_Product(direction_vec, Vector3(0, 0, 1));
-
-		Matrix3D tilt_matrix(tilt_vec, VoxelLightAngle);
-		direction_vec = tilt_matrix * direction_vec;
-	}
+	Refresh_Voxel_Light_Vectors();
 
 	SlopeMatrices[0].Make_Identity();
 
@@ -359,6 +343,28 @@ Vector3 Get_Light_Vector(Dir256 dir, int)
 void Clear_Voxel_Indexes(void)
 {
 	ObjectTypeClass::Clear_Voxel_Indexes();
+}
+
+
+void Refresh_Voxel_Light_Vectors(void)
+{
+	const double pi = 3.1415;
+	for (int i = 0; i < ARRAY_SIZE(LightDirectionVectors); i++) {
+		Matrix3D direction_matrix;
+		direction_matrix.Make_Identity();
+		float theta = i * (float)(2 * pi / 256);
+		direction_matrix.Rotate_Z(theta);
+
+		Vector3 & direction_vec = LightDirectionVectors[i];
+		Vector3 & tilt_vec = LightTiltVectors[i];
+
+		direction_vec = direction_matrix * Vector3(1, 0, 0);
+
+		tilt_vec = Vector3::Cross_Product(direction_vec, Vector3(0, 0, 1));
+
+		Matrix3D tilt_matrix(tilt_vec, VoxelLightAngle);
+		direction_vec = tilt_matrix * direction_vec;
+	}
 }
 
 

@@ -47,6 +47,16 @@ int const WALK_TIME = 600;
 
 std::vector<Jumper> _Jumpers;
 bool _Sending = false;
+int _LastFrame = -1;
+
+void Check_Frame(void)
+{
+	int const now = (int)Frame;
+	if (_LastFrame >= 0 && now < _LastFrame) {
+		CliffJump::Clear();
+	}
+	_LastFrame = now;
+}
 
 
 bool Can_Jump(InfantryClass const * infantry)
@@ -107,8 +117,17 @@ InfantryClass * Soldier(Jumper const & jumper)
 }
 
 
+void CliffJump::Clear(void)
+{
+	_Jumpers.clear();
+	_Sending = false;
+	_LastFrame = -1;
+}
+
+
 bool CliffJump::Click(InfantryClass * infantry, Cell const & cell)
 {
+	Check_Frame();
 	if (DevOptions.Enabled && !DevOptions.CliffJump) {
 		_Jumpers.clear();
 		return(false);
@@ -187,13 +206,14 @@ void CliffJump::Other_Order(TechnoClass const * techno, bool is_move)
 
 void CliffJump::Update(void)
 {
+	Check_Frame();
 	for (size_t index = 0; index < _Jumpers.size();) {
 		Jumper & jumper = _Jumpers[index];
 		InfantryClass * infantry = Soldier(jumper);
 		int const now = (int)Frame;
 		bool const counting = jumper.Tally.Count > 0 && now >= jumper.Tally.Frame && now - jumper.Tally.Frame <= CLICK_GAP;
 		bool const walking = jumper.IsWalking && now <= jumper.Deadline && jumper.Deadline - now <= WALK_TIME;
-		bool keep = infantry != NULL && PlayerPtr != NULL && Can_Jump(infantry) && (counting || walking);
+		bool keep = infantry != NULL && PlayerPtr != NULL && infantry->House == PlayerPtr && infantry->Locomotion != NULL && Can_Jump(infantry) && (counting || walking);
 		if (keep && walking && !infantry->Locomotion->Is_Moving() && infantry->PositionCoord.As_Cell() == jumper.Edge) {
 			OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::CLIFF_JUMP, TargetClass(infantry), TargetClass(&Map[jumper.Landing])));
 			keep = false;
@@ -209,7 +229,7 @@ void CliffJump::Update(void)
 
 bool CliffJump::Jump(InfantryClass * infantry, Cell const & landing)
 {
-	if (!Can_Jump(infantry) || infantry->Is_Cliff_Leaping() || infantry->Locomotion->Is_Moving()) {
+	if (infantry == NULL || infantry->Locomotion == NULL || !Can_Jump(infantry) || infantry->Is_Cliff_Leaping() || infantry->Locomotion->Is_Moving()) {
 		return(false);
 	}
 	int count = 0;

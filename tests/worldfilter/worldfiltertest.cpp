@@ -126,6 +126,7 @@ int main()
 		vehicles = vehicles && Vehicles_Only(i) == (i == SCALER_CATMULL_ROM_VEHICLES || i == SCALER_LANCZOS2_VEHICLES);
 		sharpening = sharpening && Takes_Sharpening(i) == (Family_Of(i) == FAMILY_BASIC);
 		snaps = snaps && (i == SCALER_NONE || Snaps_Origin(i));
+		Check(!Snaps_Origin(i, true), "zoom glides preserve the overlay origin");
 	}
 	Check(vehicles, "only the two vehicle variants are limited to voxel vehicles");
 	Check(sharpening && !Takes_Sharpening(SCALER_XBR) && Takes_Sharpening(SCALER_NONE), "the sharpening goes with Off, Pixel AA and the kernels only");

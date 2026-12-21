@@ -365,6 +365,9 @@ namespace GameModes
 	/// Disc Arena: a value of the mode's match state for the game's sync check.
 	unsigned Arena_CRC(void);
 
+	/// Shared mode clock, King of the Hill, Sole Survivor respawn, and loaded drop/arena config checksum.
+	unsigned Core_CRC(void);
+
 	// Disc Arena display queries for the HUD; none changes the match.
 	bool Arena_Status(HouseClass const * house, ArenaStatusType & status);
 	int Arena_Table(ArenaRowType * rows, int max);	// Teams leader first; returns the count.

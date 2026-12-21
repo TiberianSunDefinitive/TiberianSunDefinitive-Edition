@@ -11,6 +11,7 @@
 
 #include "shellachieve.h"
 
+#include "accessoptions.h"
 #include "achicons.h"
 #include "achievements.h"
 #include "keyboard.h"
@@ -379,6 +380,15 @@ class AchievementsScreenClass : public ShellScreenClass
 		virtual void Drag(int id, int arg, float fraction) override;
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual int Abandoned(void) override {return(0);}
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
 
 	private:
 		void Select_Tab(int tab);
@@ -395,6 +405,7 @@ class AchievementsScreenClass : public ShellScreenClass
 		int Filter;
 		int Scroll;
 		int TotalRows;
+		int Selected = -1;
 		float TrackH;
 		float ThumbH;
 		std::string Notice;
@@ -465,6 +476,9 @@ int AchievementsScreenClass::Click(int id, int arg, int direction)
 			return(-1);
 		case HIT_FILTER:
 			Set_Filter(Filter + (direction < 0 ? -1 : 1));
+			return(-1);
+		case HIT_CARD:
+			Selected = arg;
 			return(-1);
 	}
 	return(-1);
@@ -544,7 +558,7 @@ void AchievementsScreenClass::Render(ShellCanvasClass & canvas)
 
 	std::string profile = Shell_Upper(Shell_From_Ansi(Profiles.Name().c_str()).c_str());
 	if (profile.empty()) profile = SHELL_EN_DASH;
-	Header(canvas, "ACHIEVEMENTS", "ACH 07", {
+	Header(canvas, "ACHIEVEMENTS", "", {
 		{"PROFILE", profile, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON},
 	});
 
@@ -561,9 +575,10 @@ void AchievementsScreenClass::Render(ShellCanvasClass & canvas)
 	float const top = strip + STRIP_H + 24.0f;
 	Render_Grid(canvas, top, GRID_BOTTOM - top);
 
-	float by = SHELL_DESIGN_HEIGHT - 80.0f - 96.0f;
-	float backx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
-	Button(canvas, backx, by, 560.0f, 96.0f, "BACK", HIT_BACK, 0, true);
+	bool const holo = Holo_Drawing(canvas);
+	float const by = SHELL_FOOT_Y;
+	float const backx = holo ? SHELL_MARGIN : (SHELL_MARGIN + SHELL_CONTENT_W - 560.0f);
+	Button(canvas, backx, by, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
 
 	// Hotkeys are given as tooltips, drawn last so nothing covers them.
 	if (Is_Hover(HIT_BACK, 0)) {
@@ -662,12 +677,17 @@ void AchievementsScreenClass::Render_Summary(ShellCanvasClass & canvas, float y,
 
 void AchievementsScreenClass::Render_Grid(ShellCanvasClass & canvas, float y, float h)
 {
-	float const gridw = SHELL_CONTENT_W - SCROLL_GUTTER;
-	float const cardw = (gridw - CARD_GAP * (COLUMNS - 1)) / COLUMNS;
+	bool const holo = Holo_Drawing(canvas);
+	float const hero_w = holo ? 700.0f : 0.0f;
+	float const hero_gap = holo ? 28.0f : 0.0f;
+	float const area_w = SHELL_CONTENT_W - hero_w - hero_gap;
+	float const gridw = area_w - SCROLL_GUTTER;
+	int const cols = holo ? 2 : COLUMNS;
+	float const cardw = (gridw - CARD_GAP * (cols - 1)) / cols;
 	float const cardh = (h - CARD_GAP * (ROWS - 1)) / ROWS;
 
 	std::vector<int> shown = Visible();
-	TotalRows = ((int)shown.size() + COLUMNS - 1) / COLUMNS;
+	TotalRows = ((int)shown.size() + cols - 1) / cols;
 	Scroll = std::clamp(Scroll, 0, std::max(0, TotalRows - ROWS));
 
 	if (Achievements_Count() == 0) {
@@ -677,25 +697,36 @@ void AchievementsScreenClass::Render_Grid(ShellCanvasClass & canvas, float y, fl
 	}
 	if (shown.empty()) {
 		char const * empty = Filter == FILTER_DONE ? "NOTHING UNLOCKED HERE YET" : (Filter == FILTER_OPEN ? "EVERYTHING HERE IS UNLOCKED" : "NO ACHIEVEMENTS IN THIS CATEGORY");
-		canvas.Text(SHELL_MARGIN + SHELL_CONTENT_W / 2.0f, y + h / 2.0f - 20.0f, empty,
+		canvas.Text(SHELL_MARGIN + area_w / 2.0f, y + h / 2.0f - 20.0f, empty,
 			SHELL_FONT_MONO, 26.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 		return;
 	}
 
+	bool sel_in_shown = false;
+	for (int idx : shown) {
+		if (idx == Selected) { sel_in_shown = true; break; }
+	}
+	if (!sel_in_shown) {
+		Selected = shown.front();
+		for (int idx : shown) {
+			if (Achievements_Progress(idx).Unlocked) { Selected = idx; break; }
+		}
+	}
+
 	for (int row = 0; row < ROWS; row++) {
-		for (int column = 0; column < COLUMNS; column++) {
-			int slot = (Scroll + row) * COLUMNS + column;
+		for (int column = 0; column < cols; column++) {
+			int slot = (Scroll + row) * cols + column;
 			if (slot >= (int)shown.size()) continue;
 			float x = SHELL_MARGIN + column * (cardw + CARD_GAP);
 			float cy = y + row * (cardh + CARD_GAP);
 			int index = shown[slot];
 			Hit(x, cy, cardw, cardh, HIT_CARD, index);
-			Render_Card(canvas, x, cy, cardw, cardh, index, Is_Hover(HIT_CARD, index));
+			Render_Card(canvas, x, cy, cardw, cardh, index, Is_Hover(HIT_CARD, index) || (holo && index == Selected));
 		}
 	}
 
 	if (TotalRows > ROWS) {
-		float tx = SHELL_MARGIN + SHELL_CONTENT_W - 14.0f;
+		float tx = SHELL_MARGIN + area_w - 14.0f;
 		canvas.Fill(tx, y, 12.0f, h, SHELL_PANEL2);
 		float thumb = std::max(60.0f, h * ROWS / TotalRows);
 		TrackH = h;
@@ -703,6 +734,46 @@ void AchievementsScreenClass::Render_Grid(ShellCanvasClass & canvas, float y, fl
 		float at = y + (h - thumb) * Scroll / std::max(1, TotalRows - ROWS);
 		canvas.Fill(tx, at, 12.0f, thumb, Is_Hover_Id(HIT_SCROLL) ? SHELL_SOFT : SHELL_MUTED);
 		Hit(tx - 20.0f, y, 40.0f, h, HIT_SCROLL, 0, SHELL_HIT_DRAG);
+	}
+
+	if (holo && Selected >= 0) {
+		AchievementDefType const * def = Achievements_Def(Selected);
+		if (def != nullptr) {
+			AchievementProgressType const prog = Achievements_Progress(Selected);
+			bool const done = prog.Unlocked;
+			bool const sealed = def->Hidden && !done;
+			float const hx = SHELL_MARGIN + area_w + hero_gap;
+			float const hw = hero_w;
+			unsigned const gold_trim = Holo_Page_Nod() ? 0xFF371Eu : 0xFFAD55u;
+			canvas.Fill(hx, y, hw, h, 0x05090Bu, 186);
+			canvas.Fill_Radial_Gradient(hx + hw * 0.5f, y + 360.0f, 340.0f, 340.0f, done ? Tier_Color(def->Tier) : 0x31413Cu, done ? 46 : 26, 12, 0.58f, 0);
+			canvas.Fill(hx, y, hw, 3.0f, gold_trim);
+			canvas.Fill(hx, y + h - 3.0f, hw, 3.0f, gold_trim);
+			static unsigned const _ribbons[10] = {0xCC9428u, 0xBA251Eu, 0x7651ABu, 0x408364u, 0x476895u, 0x7A9D4Au, 0x218D96u, 0xAC612Fu, 0x618963u, 0x973C45u};
+			int const medal_tier = (def->Tier == ACH_TIER_GOLD) ? 2 : (def->Tier == ACH_TIER_SILVER ? 1 : (def->Tier == ACH_TIER_BRONZE ? 0 : 3));
+			unsigned const ribbon = _ribbons[std::abs((int)def->Category) % 10];
+			float const spin = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL) ? (float)std::fmod(HoloShellClass::Get().Now() * 14.0, 360.0) : 0.0f;
+			canvas.Draw_Sculpted_Medal(hx + hw * 0.5f, y + 368.0f, 168.0f, done ? medal_tier : 3, done ? ribbon : 0x2A3236u,
+				sealed ? "LOCK" : def->Glyph.c_str(), spin, true, 0, !done);
+			std::string const tag = sealed ? "HIDDEN COMMENDATION" : Tag_Text(*def);
+			canvas.Text(hx + hw * 0.5f, y + 610.0f, tag.c_str(), SHELL_FONT_MONO, 22.0f, done ? Tier_Color(def->Tier) : SHELL_MUTED, SHELL_ALIGN_CENTER, 0.16f);
+			char const * title = sealed ? "CLASSIFIED" : def->Name.c_str();
+			float tsz = 38.0f;
+			while (tsz > 22.0f && canvas.Measure(title, SHELL_FONT_DISPLAY, tsz, 0.04f) > hw - 96.0f) tsz -= 2.0f;
+			canvas.Text(hx + hw * 0.5f, y + 660.0f + (38.0f - tsz) * 0.5f, title, SHELL_FONT_DISPLAY, tsz, done ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_CENTER, 0.04f);
+			canvas.Fill(hx + 72.0f, y + 732.0f, hw - 144.0f, 2.0f, SHELL_RULE);
+			char const * desc = sealed ? "Conditions sealed until field observation." : def->Description.c_str();
+			std::vector<std::string> const lines = Shell_Wrap(canvas, desc, SHELL_FONT_BODY, 28.0f, hw - 104.0f);
+			for (size_t li = 0; li < lines.size() && li < 6; li++) {
+				canvas.Text(hx + hw * 0.5f, y + 768.0f + (float)li * 42.0f, lines[li].c_str(), SHELL_FONT_BODY, 28.0f, done ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_CENTER);
+			}
+			std::string const status = Status_Text(*def, prog, sealed);
+			canvas.Text(hx + hw * 0.5f, y + h - 104.0f, status.c_str(), SHELL_FONT_MONO, 26.0f, done ? SHELL_GREEN : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.10f);
+			if (def->Counter && !sealed && !done) {
+				canvas.Fill(hx + 72.0f, y + h - 54.0f, hw - 144.0f, 12.0f, SHELL_BLACK);
+				canvas.Fill(hx + 72.0f, y + h - 54.0f, (hw - 144.0f) * std::min(1.0f, prog.Progress / (float)std::max(1, def->Goal)), 12.0f, SHELL_BLUE);
+			}
+		}
 	}
 }
 
@@ -733,8 +804,10 @@ void AchievementsScreenClass::Render_Card(ShellCanvasClass & canvas, float x, fl
 	float const dy = y + (h - GAUGE_H) / 2.0f;
 	if (done) {
 		Shell_Draw_Achievement_Badge(canvas, index, dx, dy, r);
+	} else if (Holo_Drawing(canvas)) {
+		canvas.Draw_Sculpted_Medal(dx, dy, r, 3, 0x2A3236u, sealed ? "LOCK" : def->Glyph.c_str(), 0.0f, false, 0, true);
 	} else {
-		unsigned const face = sealed ? (Holo_Drawing(canvas) ? SHELL_BLACK : HIDDEN_FACE) : LOCKED_FACE;
+		unsigned const face = sealed ? HIDDEN_FACE : LOCKED_FACE;
 		Draw_Plate(canvas, dx, dy, r, face);
 		Draw_Glyph(canvas, sealed ? std::string("LOCK") : def->Glyph, dx, dy, r * 0.58f, LOCKED_INK, face);
 	}
@@ -801,6 +874,13 @@ void Shell_Draw_Achievement_Badge(ShellCanvasClass & canvas, int index, float cx
 {
 	AchievementDefType const * def = Achievements_Def(index);
 	if (def == nullptr) {
+		return;
+	}
+	if (canvas.Get_Skin() != nullptr) {
+		static unsigned const _ribbons[10] = {0xCC9428u, 0xBA251Eu, 0x7651ABu, 0x408364u, 0x476895u, 0x7A9D4Au, 0x218D96u, 0xAC612Fu, 0x618963u, 0x973C45u};
+		int const medal_tier = (def->Tier == ACH_TIER_GOLD) ? 2 : (def->Tier == ACH_TIER_SILVER ? 1 : (def->Tier == ACH_TIER_BRONZE ? 0 : 3));
+		unsigned const ribbon = _ribbons[std::abs((int)def->Category) % 10];
+		canvas.Draw_Sculpted_Medal(cx, cy, r, medal_tier, ribbon, def->Glyph.c_str(), 0.0f, r >= 64.0f, 0, false);
 		return;
 	}
 	Draw_Plate(canvas, cx, cy, r, Tier_Color(def->Tier));

@@ -194,9 +194,10 @@ namespace WorldFilter
 
 	// The sampling origin is snapped to whole screen pixels (Snap_Shift) for every experimental filter, so
 	// none of them crawls while the view scrolls at a fractional zoom; Off keeps today's sampling exactly.
-	inline bool Snaps_Origin(int scaler)
+	// While zoom changes, keep the same sampling origin as the unfiltered overlays.
+	inline bool Snaps_Origin(int scaler, bool gliding = false)
 	{
-		return(scaler > SCALER_NONE && scaler < SCALER_COUNT);
+		return(!gliding && scaler > SCALER_NONE && scaler < SCALER_COUNT);
 	}
 
 	// Sharpening strength in percent, kept to the slider's range and steps.

@@ -79,3 +79,17 @@ inline void Set_Voxel_Light_Angle(float angle)
 	VoxelLightSource = mtx * Vector3(-1, 0, 0);
 	VoxelShadowLightVector = Vector3(-6 * VoxelLightSource.X, 0, 0);
 }
+
+inline void Set_Voxel_Light_Direction(float azimuth_rad, float elevation_rad, float shadow_offset)
+{
+	Matrix3D mtx(true);
+	VoxelLightAngle = elevation_rad;
+	if (azimuth_rad != 0.0f) {
+		mtx.Rotate_Z(azimuth_rad);
+	}
+	mtx.Rotate_Y(elevation_rad);
+	VoxelLightSource = mtx * Vector3(-1, 0, 0);
+	float const sx = (shadow_offset == 0.0f || VoxelLightSource.X == 0.0f) ? 0.0f : (-shadow_offset * VoxelLightSource.X);
+	float const sy = (shadow_offset == 0.0f || VoxelLightSource.Y == 0.0f) ? 0.0f : (-shadow_offset * VoxelLightSource.Y);
+	VoxelShadowLightVector = Vector3(sx, sy, 0);
+}

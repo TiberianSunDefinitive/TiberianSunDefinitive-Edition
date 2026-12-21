@@ -162,6 +162,7 @@ class DisplayClass: public MapClass
 		virtual void Put_Place_Back(TechnoClass * ) {}; // Affects 'pending' system.
 		void Cursor_Mark(Cell const & pos, bool on);
 		void Set_Cursor_Shape(Cell const * list);
+		void Cancel_Pending_Placement(void);
 		Cell Set_Cursor_Pos(Cell const & pos = CELL_NONE);
 		Cell Get_Occupy_Dimensions(Cell const *list) const;
 

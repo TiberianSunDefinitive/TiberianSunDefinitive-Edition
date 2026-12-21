@@ -13,6 +13,8 @@
 #include "language/language.h"
 #include "wdtnet.h"
 
+#include <cstring>
+
 using namespace WorldDominationTour;
 
 
@@ -180,11 +182,17 @@ int NumberOfPlayersGameOption::Get_Display_Priority(const WDTTerritory * territo
 /// <param name="len">The maximum number of characters that may be appended.</param>
 void NumberOfPlayersGameOption::Get_String(const WDTTerritory * territory, char * str, int len)
 {
+	if (territory == NULL || str == NULL || len <= 0) {
+		return;
+	}
 	if (!Is_User_Modifiable(territory)) {
 		int stringid = territory->NumPlayers == 4 ? TXT_WDT_FOUR_PLAYER_ONLY : TXT_WDT_TWO_PLAYER_ONLY;
 		if (stringid != TXT_NONE) {
 			WDT_Game_Option_Append_Comma(str, len);
-			strncat(str, Fetch_String(stringid), len);
+			std::size_t const used = std::strlen(str);
+			if (used + 1 < (std::size_t)len) {
+				std::strncat(str, Fetch_String(stringid), (std::size_t)len - used - 1);
+			}
 		}
 	}
 }

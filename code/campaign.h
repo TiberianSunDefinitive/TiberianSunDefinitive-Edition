@@ -65,6 +65,12 @@ class CampaignClass : public AbstractTypeClass
 		 * available.
 		 */
 		int RequiredAddon;
+
+		// Presentation-only custom campaign intro movie name (not saved or CRC'd).
+		char IntroMovie[_MAX_FNAME + _MAX_EXT];
+
+		// Presentation-only loading screen side or house override (not saved or CRC'd).
+		char Side[32];
 };
 
 void Read_Battle_INI(CCINIClass const & ini);

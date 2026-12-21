@@ -222,6 +222,7 @@ class CellClass : public AbstractClass
 		 * sequence still repaints the deck.
 		 */
 		unsigned char LastBridgeDrawRedraws;
+		int BridgeHealth;
 
 		/*
 		 * If ice is permitted to form over this cell, then this flag will be true. It is
@@ -594,7 +595,7 @@ class CellClass : public AbstractClass
 		void Redraw_Veins(void);
 		// frames: where the random part of each vein frame comes from; NULL (every match-time caller) is the
 		// scenario's synchronised generator. The map generator passes a generator seeded from the map.
-		void Place_Veins(Random2Class * frames = NULL);
+		void Place_Veins(Random2Class * frames = NULL, int slope_depth = -1, int max_slope_depth = -1);
 		void Trigger_Veins(void);
 
 		bool Is_Tile_Water(void) const;
@@ -679,7 +680,7 @@ class CellClass : public AbstractClass
 		**	Maintenance calculation support.
 		*/
 		bool Grow_Tiberium(void);
-		bool Spread_Tiberium(bool forced=false);
+		bool Spread_Tiberium(bool forced=false, int stage_override=-1);
 		int Tiberium_Adjust(bool pregame=false);
 		void Set_Wall_Owner(void);
 		void Wall_Update(bool justneighbors=false);

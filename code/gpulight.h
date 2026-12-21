@@ -94,7 +94,8 @@ enum {
 	GPU_LIGHT_SOFT = 128,		// POINT: a broad glow (Tiberium): a smooth bell over the distance on the light's own level, read from the pixel's screen row, not from the sprite's depth key that steps once per cell.
 	GPU_LIGHT_OWN_FALLOFF = 256,	// POINT: keeps its own (1 - d^2)^2 falloff under the spotlight styles instead of the tower pool's flat top; the blend is still the pool's (fires).
 	GPU_LIGHT_DIFFUSE = 512,	// POINT: an alpha image drawn as light (TSTLAMP's ALPHATST): its cone with a smooth edge (alphalight.h Diffuse_Profile), multiplying the colour the other lights made.
-	GPU_LIGHT_OWN_BODY = 1024	// POINT: a structure's light on its own body only (ownbodylight.h; ScreenX, ScreenY: its building's key), in screen space from the pixel (X, Y, Z) projects to, by the baked normals. With GPU_LIGHT_LAMP it blends as lamp light.
+	GPU_LIGHT_OWN_BODY = 1024,	// POINT: a structure's light on its own body only (ownbodylight.h; ScreenX, ScreenY: its building's key), in screen space from the pixel (X, Y, Z) projects to, by the baked normals. With GPU_LIGHT_LAMP it blends as lamp light.
+	GPU_LIGHT_POOL_TIGHT = 2048	// POOL: tight armored/tactical beam profile (sharper central hotspot, narrower spill).
 };
 
 /*
@@ -352,6 +353,7 @@ struct GpuWorldLight {
 	float Start = 0.0f;					// POOL: no light nearer the lamp than this along the beam (its lower edge meets the ground).
 	float BeamW0 = 0.0f;				// POOL: unified tapered ground beam half-width at the lamp (leptons; > 0 enables tapered beam).
 	float BeamSpread = 0.0f;			// POOL: unified tapered ground beam half-width growth per lepton along the beam.
+	float BeamHalf = 0.0f;				// POOL: pair half-spacing between left and right headlamps (leptons; 0 = single lamp).
 	float ScreenX = 0.0f, ScreenY = 0.0f, ScreenR = 0.0f;	// FLASH list: the old glow (view pixels) for marked pixels.
 	// GPU_LIGHT_SHADOW: POINT: the shadow source stands at (X, Y, ShadowZ); POOL: at the lamp.
 	// No occluder within Clear leptons (ground distance) of the source counts (its own structure).

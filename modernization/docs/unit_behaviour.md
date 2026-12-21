@@ -7,48 +7,57 @@ chem sprayer's heal is in [chem_heal.md](chem_heal.md).
 ## Healers escort an attacking group
 
 A healer is a foot unit (infantry or vehicle) whose weapon does negative damage: `TechnoClass::Combat_Damage() < 0`.
-In the shipped rules that is the Medic (`[MEDIC] Primary=Heal`, `Damage=-50`) and the Mobile Repair Vehicle
-(`Primary=RepairBullet`, `Damage=-50`). The chem sprayer is not a healer by this test; its weapon does positive
-damage and heals only through its warhead.
+What it treats comes from its healing warhead (`HealerTriage::Classify` in `code/healertriage.h`): organic warheads
+(`Verses` > 0 against `none`, such as `[MEDIC]` and a Medic-loaded `[FV]` IFV) treat infantry, and mechanical warheads
+(`Verses` > 0 against `heavy`, such as `[REPAIR]` and an Engineer-loaded `[FV]` IFV) treat vehicles and landed or
+low-loaded aircraft off buildings. The chem sprayer is not a dedicated escort healer; its weapon does positive damage
+and heals Tiberium-friendly allies through its warhead.
 
 ### Before
 
 `InfantryClass::What_Action` and `UnitClass::What_Action` return `ACTION_ATTACK_SUPPORT` for a healer over an enemy.
 `FootClass::Active_Click_With` turns that into `MISSION_GUARD_AREA` on the healer itself, so in a mixed selection
 ordered onto an enemy the attackers left and the healers stayed where they were, treating only units that came
-within their guard scan.
+within their guard scan. On Attack-Move or Patrol, healers received a plain `MISSION_MOVE` to the destination cell
+and drove ahead of fighting units. Guarding medics also never approached wounded soldiers beyond weapon range within
+`HealerGuardRange`.
 
 ### Now
 
-When the player clicks an enemy (attack or force-fire on an object) and at least one selected unit that is not a
-healer gets `ACTION_ATTACK` for it, each selected healer that would have got `ACTION_ATTACK_SUPPORT` is sent a
-`MEGAMISSION` event with `MISSION_GUARD_AREA`, target = itself (as before) and destination = the enemy. No new
-event type.
+When the player orders a mixed selection containing both non-healer ground units and healers to attack an enemy, or
+issues an Attack-Move or non-waypoint Patrol on open ground, each selected healer is sent a `MEGAMISSION` event with
+`MISSION_GUARD_AREA`, target = itself and destination = the enemy or target cell. No new event type.
 
 On every peer, when the event executes:
 
-- Every `MEGAMISSION` sets `FootClass::AttackOrderFrame` to the current frame for `MISSION_ATTACK`, -1 for any
-  other mission, and clears any escort on that unit.
-- A healer's guard-area event with a destination sets `EscortGroupFrame` to the current frame.
-- The healer's group is every foot unit of its house, other than aircraft, whose `AttackOrderFrame` equals its
-  `EscortGroupFrame`, so exactly the units whose attack orders from the same click ran on that frame. Membership
-  is read when the mission runs, after all events of the frame, so the order of events within the click does not
-  matter. A member leaves the group when its owner gives it any other order.
+- Non-healer ground units ordered to `MISSION_ATTACK`, `MISSION_PATROL`, or `MISSION_MOVE` record `OrderGroupFrame`
+  and, when paired with a healer escorting on the same frame, latch `FootClass::EscortCohort` to that frame. Subsequent
+  combat re-micro orders (`MISSION_ATTACK`, `MISSION_PATROL`, `MISSION_MOVE`, `REVERSE_MOVE`) keep `EscortCohort` intact
+  until the unit enters a transport or building or joins a newer escort, so focusing targets or kiting no longer orphans
+  the healer.
+- A healer `Ctrl+Alt` area-guarding an allied ground unit (`ArchiveTarget` = that unit) runs `FootClass::Escort_Leader_AI`,
+  shadowing `ESCORT_BACK_CELLS` behind the unit persistently even while it pauses and triaging injured allies within
+  `ESCORT_REACH_CELLS`.
+- Stationary guarding healers (`MISSION_GUARD`) approach patients acquired within `HealerGuardRange`, stop as soon as the
+  patient is within weapon range, and return to `GuardOrigin` once all nearby allies are whole.
 
-Each guard-area pass of an escorting healer (`FootClass::Escort_Group_AI`, called at the top of
-`FootClass::Do_MISSION_GUARD_AREA`, every `Normal_Delay` of the guard-area mission):
+Each guard-area pass of an escorting healer (`FootClass::Escort_Group_AI` / `Escort_Leader_AI`), and stationary scans
+under `HealerEscort` (`TechnoClass::Evaluate_Cell` / `Evaluate_Object` / `Target_Something_Nearby`), use
+`HealerTriage::Patient_Score` and `HealerTriage::Should_Preempt`:
 
-1. Scans `Feet` in order for group members, summing their positions.
-2. Picks a patient among members it can treat (a medic: infantry; a repair vehicle: vehicles that are
-   `Considered_Vehicle` and above ground) with health below `ConditionGreen` and within `ESCORT_REACH_CELLS` (8)
-   cells of the healer. Cost = distance in leptons + `4 * 256 * Strength / MaxStrength`, so a unit near death
-   counts as up to 4 cells nearer. Lowest cost wins; ties go to the first in `Feet` order. A patient it is already
-   treating is kept until healed, so it does not switch every pass.
-3. With no patient, it drops its target and holds a post: the group's centre moved `ESCORT_BACK_CELLS` (3) cells
-   away from the target of the first member that has one. The post is snapped to a reachable cell in the
-   healer's movement zone (`Map.Nearby_Location`) and is only moved when the wanted spot is more than
-   `ESCORT_REPOST_CELLS` (2) cells from the current post, so it does not jitter. The healer walks there when more
-   than one cell away. With no member targeting anything, the post follows the group's centre.
+1. Multi-occupant cells evaluate every occupant and return the highest-scoring patient instead of stopping at the first
+   injured ally.
+2. Patients are scored deterministically in integers by missing-health permille, `ConditionRed` and `ConditionYellow`
+   urgency, active combat (`TarCom != NULL`), unit cost, veterancy rank, weapon-range reach, distance, and a hazard
+   penalty when approaching a patient on Tiberium would hurt a non-`TiberiumProof` healer.
+3. Hysteresis keeps the current patient against minor score differences, while `Should_Preempt` switches immediately when
+   another reachable ally drops into `ConditionRed` (or critical engaged `ConditionYellow`) while the current patient is
+   safe.
+4. Escort posts stand `ESCORT_BACK_CELLS` (3) cells behind the cohort centroid (filtering distant outliers beyond 18 cells
+   when a nearer cluster exists) opposite the centroid of all active threats, or trailing behind the march destination
+   while advancing unengaged.
+5. Fixed-hull mechanical repairers (`[REPAIR]`) use a `DIR_STEP_16` (`22.5` degree) welding cone under `HealerEscort`, and
+   `YRPARITY.INI` sets `[RepairBullet]` (`Range=2.6`, `ROF=23`, `Damage=-15`) and `[Heal]` (`ROF=31`, `Damage=-20`).
 
 The escort ends, and the healer guards where it stands as it did before, when:
 

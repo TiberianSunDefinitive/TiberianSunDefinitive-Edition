@@ -1051,7 +1051,39 @@ namespace DevSuite
 		}
 
 
-		ExternalCTestResult Execute_External_CTest(RunConfig const & cfg)
+		void Emit_Progress(RunConfig const & cfg, ProgressInfo const & info)
+		{
+			if (cfg.OnProgress != nullptr) {
+				cfg.OnProgress(info, cfg.ProgressUser);
+			}
+		}
+
+
+		bool Is_Cancelled(RunConfig const & cfg)
+		{
+			return(cfg.CancelFlag != nullptr && cfg.CancelFlag->load(std::memory_order_relaxed));
+		}
+
+
+		std::string Extract_Last_NonEmpty_Line(std::string const & text)
+		{
+			std::size_t end = text.size();
+			while (end > 0 && (text[end - 1] == '\r' || text[end - 1] == '\n' || text[end - 1] == ' ' || text[end - 1] == '\t')) {
+				end--;
+			}
+			if (end == 0) {
+				return(std::string());
+			}
+			std::size_t start = text.rfind('\n', end - 1);
+			start = (start == std::string::npos) ? 0 : (start + 1);
+			while (start < end && (text[start] == ' ' || text[start] == '\t' || text[start] == '\r')) {
+				start++;
+			}
+			return(text.substr(start, end - start));
+		}
+
+
+		ExternalCTestResult Execute_External_CTest(RunConfig const & cfg, ProgressInfo * progress = nullptr)
 		{
 			ExternalCTestResult out;
 			out.BuildDir = Find_CTest_Build_Dir(cfg.ExeDirOverride);
@@ -1119,6 +1151,21 @@ namespace DevSuite
 			}
 			SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
 
+			if (Is_Cancelled(cfg)) {
+				out.Executed = false;
+				out.Passed = false;
+				out.StatusLine = "External CTest: cancelled";
+				return(out);
+			}
+
+			if (progress != nullptr) {
+				progress->RunningCTest = true;
+				progress->ItemFinished = false;
+				progress->Stage = "EXTERNAL CTEST";
+				progress->CurrentItem = "Launching ctest...";
+				Emit_Progress(cfg, *progress);
+			}
+
 			STARTUPINFOA si{};
 			si.cb = sizeof(si);
 			si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
@@ -1152,10 +1199,13 @@ namespace DevSuite
 			}
 
 			std::string captured;
+			std::string last_reported_line;
 			bool timed_out = false;
+			bool cancelled = false;
 			int poll_guard = 0;
 			while (true) {
 				DWORD avail = 0;
+				bool got_bytes = false;
 				while (PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
 					char chunk[4096];
 					DWORD got = 0;
@@ -1163,6 +1213,26 @@ namespace DevSuite
 						break;
 					}
 					captured.append(chunk, got);
+					got_bytes = true;
+				}
+
+				if (progress != nullptr && (got_bytes || (poll_guard % 10) == 0)) {
+					std::string const latest = Extract_Last_NonEmpty_Line(captured);
+					if (!latest.empty() && latest != last_reported_line) {
+						last_reported_line = latest;
+					}
+					progress->RunningCTest = true;
+					progress->ItemFinished = false;
+					progress->Stage = "EXTERNAL CTEST";
+					progress->CurrentItem = last_reported_line.empty() ? "Running ctest..." : last_reported_line.c_str();
+					Emit_Progress(cfg, *progress);
+				}
+
+				if (Is_Cancelled(cfg)) {
+					cancelled = true;
+					TerminateProcess(pi.hProcess, 1);
+					WaitForSingleObject(pi.hProcess, 1000);
+					break;
 				}
 
 				DWORD const wait_res = WaitForSingleObject(pi.hProcess, 25);
@@ -1196,7 +1266,7 @@ namespace DevSuite
 
 			out.Executed = true;
 			out.ElapsedMs = std::max(0.0, Read_Host_Ms(cfg) - t0);
-			out.Passed = (!timed_out && exit_code == 0);
+			out.Passed = (!timed_out && !cancelled && exit_code == 0);
 
 			// Extract summary line (e.g. "100% tests passed, 0 tests failed out of 241").
 			std::istringstream iss(captured);
@@ -1233,7 +1303,9 @@ namespace DevSuite
 				out.OutputTail += tail_lines[i];
 			}
 
-			if (timed_out) {
+			if (cancelled) {
+				out.StatusLine = "External CTest: cancelled";
+			} else if (timed_out) {
 				out.StatusLine = "External CTest: TIMED OUT after 180s";
 			} else if (!summary.empty()) {
 				out.StatusLine = "External CTest: " + summary;
@@ -1527,39 +1599,84 @@ namespace DevSuite
 			return(report);
 		}
 
+		struct ContractEntry {
+			char const * Name;
+			ContractCheckResult (*Fn)(RunConfig const &);
+		};
+		static ContractEntry const contract_checks[] = {
+			{"CrateMath", Check_CrateMath},
+			{"SunShadow", Check_SunShadow},
+			{"LampPost", Check_LampPost},
+			{"Spotlight", Check_Spotlight},
+			{"TibGlow", Check_TibGlow},
+			{"IonAurora", Check_IonAurora},
+			{"VfxBudgets", Check_VfxBudgets},
+			{"Atmosphere", Check_Atmosphere},
+			{"MutatedLook", Check_MutatedLook},
+			{"LunarAndGlide", Check_LunarAndGlide},
+			{"RainDouse", Check_RainDouse},
+			{"WeatherWordSea", Check_WeatherWordSea},
+			{"GroupMoveDensity", Check_GroupMoveDensity},
+			{"UnitIndDensity", Check_UnitIndDensity},
+			{"CombatDensity", Check_CombatDensityAudio},
+			{"WheeledTurn", Check_WheeledTurn},
+			{"CarPath", Check_CarPath},
+			{"NetTiming", Check_NetTiming},
+			{"AdaptiveDelay", Check_AdaptiveDelay},
+			{"NetBundle", Check_NetBundle},
+			{"NetAdmission", Check_NetAdmission},
+			{"NetPacket", Check_NetPacket},
+			{"NetSemantic", Check_NetSemantic},
+			{"NetGlobal", Check_NetGlobal},
+			{"LatencyView", Check_LatencyView},
+			{"ReconnectView", Check_ReconnectView},
+			{"CommandCount", Check_CommandCount},
+			{"DropCut", Check_DropCut},
+			{"RulesMatch", Check_RulesMatch},
+			{"SyncParts", Check_SyncParts},
+			{"SoakPlan", Check_SoakPlan},
+			{"DesyncClass", Check_DesyncClass},
+		};
+
+		int const sims_total = config.RunSimulations
+			? ((config.ProfileFilter >= 1 && config.ProfileFilter <= NetBench::PROFILE_COUNT) ? 1 : NetBench::PROFILE_COUNT)
+			: 0;
+		bool const will_run_ctest = config.RunExternalCTest && config.AllowExternalCTest;
+
+		ProgressInfo progress;
+		progress.ContractsTotal = config.RunContracts ? static_cast<int>(std::size(contract_checks)) : 0;
+		progress.SimsTotal = sims_total;
+		progress.TotalSteps = progress.ContractsTotal + progress.SimsTotal + (will_run_ctest ? 1 : 0);
+		progress.Stage = "STARTING";
+		progress.CurrentItem = "Preparing test suite...";
+		Emit_Progress(config, progress);
+
 		if (config.RunContracts) {
-			report.Contracts.push_back(Check_CrateMath(config));
-			report.Contracts.push_back(Check_SunShadow(config));
-			report.Contracts.push_back(Check_LampPost(config));
-			report.Contracts.push_back(Check_Spotlight(config));
-			report.Contracts.push_back(Check_TibGlow(config));
-			report.Contracts.push_back(Check_IonAurora(config));
-			report.Contracts.push_back(Check_VfxBudgets(config));
-			report.Contracts.push_back(Check_Atmosphere(config));
-			report.Contracts.push_back(Check_MutatedLook(config));
-			report.Contracts.push_back(Check_LunarAndGlide(config));
-			report.Contracts.push_back(Check_RainDouse(config));
-			report.Contracts.push_back(Check_WeatherWordSea(config));
-			report.Contracts.push_back(Check_GroupMoveDensity(config));
-			report.Contracts.push_back(Check_UnitIndDensity(config));
-			report.Contracts.push_back(Check_CombatDensityAudio(config));
-			report.Contracts.push_back(Check_WheeledTurn(config));
-			report.Contracts.push_back(Check_CarPath(config));
-			report.Contracts.push_back(Check_NetTiming(config));
-			report.Contracts.push_back(Check_AdaptiveDelay(config));
-			report.Contracts.push_back(Check_NetBundle(config));
-			report.Contracts.push_back(Check_NetAdmission(config));
-			report.Contracts.push_back(Check_NetPacket(config));
-			report.Contracts.push_back(Check_NetSemantic(config));
-			report.Contracts.push_back(Check_NetGlobal(config));
-			report.Contracts.push_back(Check_LatencyView(config));
-			report.Contracts.push_back(Check_ReconnectView(config));
-			report.Contracts.push_back(Check_CommandCount(config));
-			report.Contracts.push_back(Check_DropCut(config));
-			report.Contracts.push_back(Check_RulesMatch(config));
-			report.Contracts.push_back(Check_SyncParts(config));
-			report.Contracts.push_back(Check_SoakPlan(config));
-			report.Contracts.push_back(Check_DesyncClass(config));
+			report.Contracts.reserve(std::size(contract_checks));
+			for (ContractEntry const & entry : contract_checks) {
+				if (Is_Cancelled(config)) {
+					break;
+				}
+				progress.ItemFinished = false;
+				progress.Stage = "CONTRACTS";
+				progress.CurrentItem = entry.Name;
+				Emit_Progress(config, progress);
+
+				ContractCheckResult res = entry.Fn(config);
+				bool const ok = res.Passed();
+				double const item_ms = res.ElapsedMs;
+				report.Contracts.push_back(std::move(res));
+
+				progress.ContractsDone++;
+				progress.CompletedSteps++;
+				if (ok) progress.PassedSoFar++;
+				else progress.FailedSoFar++;
+				progress.ItemFinished = true;
+				progress.ItemPassed = ok;
+				progress.ItemElapsedMs = item_ms;
+				progress.CurrentItem = report.Contracts.back().Name.c_str();
+				Emit_Progress(config, progress);
+			}
 		}
 
 		for (ContractCheckResult const & c : report.Contracts) {
@@ -1569,8 +1686,38 @@ namespace DevSuite
 			}
 		}
 
-		if (config.RunSimulations) {
-			report.Simulations = NetBench::Run_Matrix(config.ProfileFilter);
+		if (config.RunSimulations && !Is_Cancelled(config)) {
+			int const first_profile = (config.ProfileFilter >= 1 && config.ProfileFilter <= NetBench::PROFILE_COUNT)
+				? (config.ProfileFilter - 1) : 0;
+			int const last_profile = (config.ProfileFilter >= 1 && config.ProfileFilter <= NetBench::PROFILE_COUNT)
+				? (config.ProfileFilter - 1) : (NetBench::PROFILE_COUNT - 1);
+			report.Simulations.reserve(static_cast<std::size_t>(last_profile - first_profile + 1));
+			for (int i = first_profile; i <= last_profile; i++) {
+				if (Is_Cancelled(config)) {
+					break;
+				}
+				NetBench::LinkProfile const profile = NetBench::Default_Profile(static_cast<NetBench::ProfileId>(i));
+				progress.ItemFinished = false;
+				progress.Stage = "NET/PING SIM";
+				progress.CurrentItem = profile.Name;
+				Emit_Progress(config, progress);
+
+				double const sim_t0 = Read_Host_Ms(config);
+				NetBench::ScenarioMetrics metrics = NetBench::Run_Scenario(profile);
+				double const sim_ms = std::max(0.0, Read_Host_Ms(config) - sim_t0);
+				bool const ok = metrics.Passed;
+				report.Simulations.push_back(std::move(metrics));
+
+				progress.SimsDone++;
+				progress.CompletedSteps++;
+				if (ok) progress.PassedSoFar++;
+				else progress.FailedSoFar++;
+				progress.ItemFinished = true;
+				progress.ItemPassed = ok;
+				progress.ItemElapsedMs = sim_ms;
+				progress.CurrentItem = report.Simulations.back().Name.c_str();
+				Emit_Progress(config, progress);
+			}
 		}
 		for (NetBench::ScenarioMetrics const & s : report.Simulations) {
 			report.SimTotal++;
@@ -1579,27 +1726,28 @@ namespace DevSuite
 			}
 		}
 
-		report.CTest = Execute_External_CTest(config);
+		report.CTest = Execute_External_CTest(config, &progress);
+		if (will_run_ctest) {
+			progress.RunningCTest = false;
+			progress.CompletedSteps = std::min(progress.TotalSteps, progress.CompletedSteps + 1);
+			progress.ItemFinished = true;
+			progress.ItemPassed = report.CTest.Passed;
+			progress.ItemElapsedMs = report.CTest.ElapsedMs;
+			progress.Stage = "EXTERNAL CTEST";
+			progress.CurrentItem = report.CTest.StatusLine.c_str();
+			Emit_Progress(config, progress);
+		}
 		report.ElapsedMs = std::max(0.0, Read_Host_Ms(config) - start_ms);
-		report.AllPassed = (report.ContractPassed == report.ContractTotal)
+		report.AllPassed = !Is_Cancelled(config)
+			&& (report.ContractPassed == report.ContractTotal)
 			&& (report.SimPassed == report.SimTotal)
 			&& report.CTest.Passed;
 
-		// Pre-format once before saving to capture report file path if set below.
-		if (config.WriteReportFile) {
-			std::string dir;
-			if (config.ReportDirOverride != nullptr && config.ReportDirOverride[0] != '\0') {
-				dir = config.ReportDirOverride;
-			} else {
-				char const * dbg_dir = Debug_Directory();
-				if (dbg_dir != nullptr) {
-					dir = dbg_dir;
-				}
-			}
-			if (!dir.empty()) {
-				report.ReportFilePath = (std::filesystem::path(dir) / "DEVBENCH_REPORT.TXT").string();
-			}
-		}
+		progress.RunningCTest = false;
+		progress.ItemFinished = false;
+		progress.Stage = "FINALIZING";
+		progress.CurrentItem = "Writing DEVBENCH_REPORT.TXT";
+		Emit_Progress(config, progress);
 
 		report.FormattedText = Format_Report(report);
 		Write_And_Log_Report(report, config);

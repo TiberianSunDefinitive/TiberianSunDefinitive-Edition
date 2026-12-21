@@ -44,9 +44,13 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "simcache.h"
 
 #include "saveload.h"
 #include "savestamps.h"
+#include "sidebarside.h"
+#include <atomic>
+#include <random>
 
 #include "_logic.h"
 #include "_map.h"
@@ -54,6 +58,7 @@
 #include "_rules.h"
 #include "_script.h"
 #include "_tactica.h"
+#include "_uicontrol.h"
 #include "_vanim.h"
 #include "_warhead.h"
 #include "_weapon.h"
@@ -70,6 +75,7 @@
 #include "collapsefx.h"
 #include "structfx.h"
 #include "hitsparks.h"
+#include "amphibfx.h"
 #include "leapfx.h"
 #include "shaderfx.h"
 #include "spritefx.h"
@@ -147,13 +153,17 @@
 #include "tiberium.h"
 #include "trigger.h"
 #include "trigsound.h"
+#include "kamikazetracker.h"
+#include "templatedtext.h"
 #include "trigtype.h"
 #include "tube.h"
+#include "uicontrol.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vanim.h"
 #include "vanimtype.h"
 #include "vein.h"
+#include "veinslope.h"
 #include "vox.h"
 #include "warhead.h"
 #include "wave.h"
@@ -678,7 +688,67 @@ static unsigned int const SaveFormat_WideTubeSight = 0x000253;
  */
 static unsigned int const SaveFormat_PassengerSize = 0x000254;
 
-static_assert(SaveFormat_PassengerSize == SaveStamps::Newest && SaveFormat_PassengerSize == SaveStamps::Passenger_Size, "the newest stamp constant and savestamps.h must agree");
+/*
+ * TechnoTypeClass::IsFilterFromBandBoxSelection (techtype.cpp). An older save loads with it off.
+ */
+static unsigned int const SaveFormat_BandBoxFilter = 0x000255;
+
+/*
+ * FootClass::EscortCohort (foot.cpp). An older save loads with -1.
+ */
+static unsigned int const SaveFormat_HealerEscortCohort = 0x000256;
+
+static unsigned int const SaveFormat_CombatOptions = 0x000257;
+static unsigned int const SaveFormat_AnimAndVisualOptions = 0x000258;
+static unsigned int const SaveFormat_UnitAndEconomyOptions = 0x000259;
+static unsigned int const SaveFormat_ProductionAndTriggerOptions = 0x00025A;
+static unsigned int const SaveFormat_TerrainAndTiberiumOptions = 0x00025B;
+static unsigned int const SaveFormat_CombatAndTriggerRefinements = 0x00025C;
+static unsigned int const SaveFormat_ExtendedVarsPrereqsAndBridges = 0x00025D;
+static unsigned int const SaveFormat_IronCurtainSideAmbientAndRunId = 0x00025E;
+static unsigned int const SaveFormat_ArmorAndEvaRegistries = 0x00025F;
+static unsigned int const SaveFormat_StorageAndHarvesterRefinery = 0x000260;
+static unsigned int const SaveFormat_AircraftSpawnerLifecycle = 0x000261;
+static unsigned int const SaveFormat_RocketSpawnerAndReveal = 0x000262;
+static unsigned int const SaveFormat_AllyBuildSortAndSiloPhases = 0x000263;
+static unsigned int const SaveFormat_ModernQueuesAndStartOptions = 0x000264;
+static unsigned int const SaveFormat_AuditStateAndCRC = 0x000265;
+
+static_assert(SaveFormat_AuditStateAndCRC == SaveStamps::Newest && SaveFormat_AuditStateAndCRC == SaveStamps::Audit_State_And_CRC, "the newest stamp constant and savestamps.h must agree");
+static_assert(SaveFormat_ModernQueuesAndStartOptions + 1 == SaveFormat_AuditStateAndCRC, "stamps are consecutive");
+static_assert(SaveFormat_ModernQueuesAndStartOptions == SaveStamps::Modern_Queues_And_Start_Options, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_AllyBuildSortAndSiloPhases + 1 == SaveFormat_ModernQueuesAndStartOptions, "stamps are consecutive");
+static_assert(SaveFormat_AllyBuildSortAndSiloPhases == SaveStamps::AllyBuild_Sort_And_Silo_Phases, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_RocketSpawnerAndReveal + 1 == SaveFormat_AllyBuildSortAndSiloPhases, "stamps are consecutive");
+static_assert(SaveFormat_RocketSpawnerAndReveal == SaveStamps::Rocket_Spawner_And_Reveal, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_AircraftSpawnerLifecycle + 1 == SaveFormat_RocketSpawnerAndReveal, "stamps are consecutive");
+static_assert(SaveFormat_AircraftSpawnerLifecycle == SaveStamps::Aircraft_Spawner_Lifecycle, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_StorageAndHarvesterRefinery + 1 == SaveFormat_AircraftSpawnerLifecycle, "stamps are consecutive");
+static_assert(SaveFormat_StorageAndHarvesterRefinery == SaveStamps::Storage_And_Harvester_Refinery, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_ArmorAndEvaRegistries + 1 == SaveFormat_StorageAndHarvesterRefinery, "stamps are consecutive");
+static_assert(SaveFormat_ArmorAndEvaRegistries == SaveStamps::Armor_And_Eva_Registries, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_IronCurtainSideAmbientAndRunId + 1 == SaveFormat_ArmorAndEvaRegistries, "stamps are consecutive");
+static_assert(SaveFormat_IronCurtainSideAmbientAndRunId == SaveStamps::IronCurtain_Side_Ambient_And_RunId, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_ExtendedVarsPrereqsAndBridges + 1 == SaveFormat_IronCurtainSideAmbientAndRunId, "stamps are consecutive");
+static_assert(SaveFormat_ExtendedVarsPrereqsAndBridges == SaveStamps::Extended_Vars_Prereqs_And_Bridges, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_CombatAndTriggerRefinements + 1 == SaveFormat_ExtendedVarsPrereqsAndBridges, "stamps are consecutive");
+static_assert(SaveFormat_CombatAndTriggerRefinements == SaveStamps::Combat_And_Trigger_Refinements, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_TerrainAndTiberiumOptions + 1 == SaveFormat_CombatAndTriggerRefinements, "stamps are consecutive");
+static_assert(SaveFormat_TerrainAndTiberiumOptions == SaveStamps::Terrain_And_Tiberium_Options, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_ProductionAndTriggerOptions + 1 == SaveFormat_TerrainAndTiberiumOptions, "stamps are consecutive");
+static_assert(SaveFormat_ProductionAndTriggerOptions == SaveStamps::Production_And_Trigger_Options, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_UnitAndEconomyOptions + 1 == SaveFormat_ProductionAndTriggerOptions, "stamps are consecutive");
+static_assert(SaveFormat_UnitAndEconomyOptions == SaveStamps::Unit_And_Economy_Options, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_AnimAndVisualOptions + 1 == SaveFormat_UnitAndEconomyOptions, "stamps are consecutive");
+static_assert(SaveFormat_AnimAndVisualOptions == SaveStamps::Anim_And_Visual_Options, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_CombatOptions + 1 == SaveFormat_AnimAndVisualOptions, "stamps are consecutive");
+static_assert(SaveFormat_CombatOptions == SaveStamps::Combat_Options, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_HealerEscortCohort + 1 == SaveFormat_CombatOptions, "stamps are consecutive");
+static_assert(SaveFormat_HealerEscortCohort == SaveStamps::Healer_Escort_Cohort, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_BandBoxFilter + 1 == SaveFormat_HealerEscortCohort, "stamps are consecutive");
+static_assert(SaveFormat_BandBoxFilter == SaveStamps::Band_Box_Filter, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_PassengerSize + 1 == SaveFormat_BandBoxFilter, "stamps are consecutive");
+static_assert(SaveFormat_PassengerSize == SaveStamps::Passenger_Size, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_WideTubeSight + 1 == SaveFormat_PassengerSize, "stamps are consecutive");
 static_assert(SaveFormat_WideTubeSight == SaveStamps::Wide_Tube_Sight, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_SurvivorCarriers + 1 == SaveFormat_WideTubeSight, "stamps are consecutive");
@@ -744,6 +814,74 @@ static_assert(SaveFormat_Rulesets == SaveStamps::Run_First, "savestamps.h starts
  * release number is date based and has no say in it.
  */
 unsigned int ExpectedGameVersion = SaveStamps::Newest;
+
+namespace {
+
+RunIdentity::Id ActiveRunId{};
+std::atomic<uint64_t> RunIdCounter{1};
+
+RunIdentity::Id Generate_Fresh_Run_Id(void)
+{
+	std::random_device rd;
+	uint64_t const a = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd()) ^ static_cast<uint64_t>(GetTickCount64());
+	uint64_t const b = (static_cast<uint64_t>(GetCurrentProcessId()) << 32) ^ RunIdCounter.fetch_add(1, std::memory_order_relaxed);
+	return(RunIdentity::Generate_Id(a, b));
+}
+
+RunIdentity::LoadContext Current_Load_Context(GameType save_game_type, bool multiplayer_list)
+{
+	if (multiplayer_list || (save_game_type != GAME_NORMAL && save_game_type != GAME_SKIRMISH)) {
+		return(RunIdentity::LoadContext::Multiplayer);
+	}
+	return(ActiveRunId.Is_Valid() ? RunIdentity::LoadContext::InGame : RunIdentity::LoadContext::MainMenu);
+}
+
+RunIdentity::Decision Evaluate_Save_Run(SaveVersionInfo const & info, bool multiplayer_list, RunIdentity::Id & parsed_id)
+{
+	RunIdentity::ParseState const state = RunIdentity::Classify(info.Has_Run_ID(), info.Get_Run_ID(), parsed_id);
+	RunIdentity::LoadContext const ctx = Current_Load_Context(static_cast<GameType>(const_cast<SaveVersionInfo &>(info).Get_Game_Type()), multiplayer_list);
+	return(RunIdentity::Evaluate_Load(ctx, ActiveRunId, state, parsed_id));
+}
+
+}
+
+RunIdentity::Id Active_Playthrough_Run_Id(void)
+{
+	return(ActiveRunId);
+}
+
+bool Has_Active_Playthrough_Run(void)
+{
+	return(ActiveRunId.Is_Valid());
+}
+
+void Begin_New_Playthrough_Run(void)
+{
+	ActiveRunId = Generate_Fresh_Run_Id();
+}
+
+void Clear_Active_Playthrough_Run(void)
+{
+	ActiveRunId = RunIdentity::Id{};
+}
+
+bool Allow_Save_Run_Identity(SaveVersionInfo const & info, bool multiplayer_list)
+{
+	RunIdentity::Id parsed{};
+	return(RunIdentity::Is_Allowed(Evaluate_Save_Run(info, multiplayer_list, parsed)));
+}
+
+bool Can_Load_Savefile_In_Current_Context(char const * file_name, bool multiplayer_list)
+{
+	SaveVersionInfo info;
+	if (!Get_Savefile_Info(file_name, &info)) {
+		return(false);
+	}
+	if (!Is_Compatible_Save_Version(info.Get_Internal_Version())) {
+		return(false);
+	}
+	return(Allow_Save_Run_Identity(info, multiplayer_list));
+}
 
 /*
  * Pointers to the scratch cell that stands for every location outside the map are saved and
@@ -940,6 +1078,10 @@ static bool Put_All(IStream *stream, int save_net)
 	*/
 	Scen->Save(stream);
 	Environment.Save(stream);
+	{
+		SaveStreamClass eva_stream(stream, SaveStreamClass::MODE_SAVE);
+		Serialize_Eva_Registry(eva_stream);
+	}
 	Rule->Save(stream);
 
 	DebugString("Saving AnimTypes\n");
@@ -1289,8 +1431,18 @@ static bool Get_All(IStream *stream, bool save_net)
 	}
 	Enable_Addon(Scen->RequiredAddOn);
 
-	if (!Prep_For_Side(Scen->IsGDI ? SIDE_GDI : SIDE_NOD)) {
-		return(false);
+	SideType const country_side = Scen->IsGDI ? SIDE_GDI : SIDE_NOD;
+	int const side_count = std::max<int>(Sides.Count(), (int)SIDE_COUNT);
+	SideType ui_side = (Session.Type == GAME_NORMAL)
+		? static_cast<SideType>(SidebarSideLogic::Resolve_Effective_Side(static_cast<int>(Scen->SidebarSide), static_cast<int>(country_side), side_count))
+		: country_side;
+	if (!Prep_For_Side(ui_side)) {
+		int const fallback = SidebarSideLogic::Fallback_On_Stage_Failure(static_cast<int>(ui_side), static_cast<int>(country_side), side_count);
+		if (fallback < 0 || !Prep_For_Side(static_cast<SideType>(fallback))) {
+			return(false);
+		}
+		Scen->SidebarSide = SIDE_NONE;
+		ui_side = static_cast<SideType>(fallback);
 	}
 
 	Rect temp = VisibleRect;
@@ -1307,32 +1459,16 @@ static bool Get_All(IStream *stream, bool save_net)
 
 	Init_Theater(Scen->Theater);
 
-	RulesClass::Load_Art_INI();
+	RulesClass::Apply_Base_Art_Overlays();
 
-	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		CCFileClass artfs("ARTFS.INI");
-		if (artfs.Is_Available() == true) {
-			ArtINI.Load(artfs, false);
+	if (LoadedSaveVersion >= SaveFormat_ArmorAndEvaRegistries) {
+		SaveStreamClass eva_stream(stream, SaveStreamClass::MODE_LOAD);
+		Serialize_Eva_Registry(eva_stream);
+		if (eva_stream.Was_Error()) {
+			DebugString("Get_All: EVA registry load failed\n");
+			return(false);
 		}
 	}
-
-	if (Rulesets::Is_Definitive()) {
-		CCFileClass yr_file("YRPARITY.INI");
-		if (!yr_file.Is_Available()) {
-			yr_file.Set_Name("YRPARITY_COMPLETE.INI");
-		}
-		if (yr_file.Is_Available()) {
-			ArtINI.Load(yr_file, false);
-		}
-	}
-
-	if (Rulesets::Is_Definitive() && Session.Type != GAME_NORMAL) {
-		CCFileClass htol("HTOL.INI");
-		if (htol.Is_Available() == true) {
-			ArtINI.Load(htol, false);
-		}
-	}
-
 	if (!Rule->Load(stream)) {
 		DebugString("Get_All: Rules load failed\n");
 		return(false);
@@ -1564,6 +1700,19 @@ static bool Get_All(IStream *stream, bool save_net)
 
 	// The rest of the match reads the rules the save was played on.
 	Rulesets::Activate();
+	RulesClass::Apply_Match_Art_Overlays();
+	for (int index = 0; index < UnitTypes.Count(); index++) {
+		UnitTypes[index]->Reload_Cameo();
+	}
+	for (int index = 0; index < InfantryTypes.Count(); index++) {
+		InfantryTypes[index]->Reload_Cameo();
+	}
+	for (int index = 0; index < AircraftTypes.Count(); index++) {
+		AircraftTypes[index]->Reload_Cameo();
+	}
+	for (int index = 0; index < BuildingTypes.Count(); index++) {
+		BuildingTypes[index]->Reload_Cameo();
+	}
 
 	// The alert list flag is display only and not saved, so it comes from the rules every time.
 	Super_Read_Alert_List_Flags(*RuleINI);
@@ -1657,7 +1806,7 @@ static bool Get_All(IStream *stream, bool save_net)
 		}
 	}
 	{
-		// The threat sensor keys are display settings and are not saved: take them from the rules.
+		// Threat sensor keys are display settings read from rules; IsUpgradeSellable travels in saves from Audit_State_And_CRC on.
 		CCINIClass modeini;
 		bool const overlay = GameModes::Rules_Overlay(modeini);
 		for (int index = 0; index < BuildingTypes.Count(); index++) {
@@ -1667,10 +1816,14 @@ static bool Get_All(IStream *stream, bool save_net)
 			btype->IsThreatSensorSeesCloaked = false;
 			btype->ThreatSensorRadius = 24;
 			btype->ThreatSensorApproachRange = 0;
+			bool const saved_upgrade_sellable = btype->IsUpgradeSellable;
 			btype->IsUpgradeSellable = false;
 			btype->Read_Threat_Sensor(*RuleINI);
 			if (overlay) {
 				btype->Read_Threat_Sensor(modeini);
+			}
+			if (LoadedSaveVersion >= SaveFormat_AuditStateAndCRC) {
+				btype->IsUpgradeSellable = saved_upgrade_sellable;
 			}
 		}
 	}
@@ -1726,6 +1879,8 @@ static bool Get_All(IStream *stream, bool save_net)
 		Rule->PrerequisitesRevoke = true;
 		Rule->PowerPlantToggle = true;
 		Rule->StopGuardsInPlace = true;
+		Rule->AvoidTiberium = true;
+		Rule->TiberiumPathCost = 3.0f;
 		Rule->MapCratesKept = true;
 		Rule->CrateLifeScale = CrateMath::DEFAULT_LIFE_SCALE;
 		Rule->HeldUnitTimeout = 60;
@@ -1742,8 +1897,21 @@ static bool Get_All(IStream *stream, bool save_net)
 		Rule->SAMTracksWhileTurning = false;
 		Rule->AnticipateGates = false;
 		Rule->VeinsGrowOnSlopes = false;
+		Rule->VeinholeSlopeReach = VeinSlope::SLOPE_REACH_UNLIMITED;
 		Rule->GroupMoveFormation = false;
 		Rule->NightAccuracyPenalty = 0;
+		Rule->WindGasDriftScale = 0;
+		Rule->RainGasWashoutPercent = 0;
+		Rule->MudWheelSpeedPercent = 100;
+		Rule->BlizzardOffroadSpeedPercent = 100;
+		Rule->LightCountersNightPenalty = 0;
+		Rule->HeavyRainSightPercent = 100;
+		Rule->NightSightPercent = 100;
+		Rule->BlizzardAirPenaltyPercent = 0;
+		Rule->WindBallisticDrift = 0;
+		Rule->IonStormAutoRTBAI = false;
+		Rule->IonStormTiberiumGrowthPercent = 100;
+		Rule->DryLightningTreeFire = false;
 		Rule->ProneHoldDetection = 100;
 		Rule->AirToAirDamage = 100;
 		Rule->HarvesterUnloadTime = 0;
@@ -1767,6 +1935,8 @@ static bool Get_All(IStream *stream, bool save_net)
 			Rule->PrerequisitesRevoke = ini.Get_Bool("General", "PrerequisitesRevoke", Rule->PrerequisitesRevoke);
 			Rule->PowerPlantToggle = ini.Get_Bool("General", "PowerPlantToggle", Rule->PowerPlantToggle);
 			Rule->StopGuardsInPlace = ini.Get_Bool("General", "StopGuardsInPlace", Rule->StopGuardsInPlace);
+			Rule->AvoidTiberium = ini.Get_Bool("General", "AvoidTiberium", Rule->AvoidTiberium);
+			Rule->TiberiumPathCost = ini.Get_Float("General", "TiberiumPathCost", Rule->TiberiumPathCost);
 			Rule->MapCratesKept = ini.Get_Bool("General", "MapCratesKept", Rule->MapCratesKept);
 			Rule->CrateLifeScale = CrateMath::Clamp_Life_Scale(ini.Get_Float("CrateRules", "CrateLifeScale", Rule->CrateLifeScale));
 			Rule->HeldUnitTimeout = std::max(0, ini.Get_Int("General", "HeldUnitTimeout", Rule->HeldUnitTimeout));
@@ -1783,8 +1953,21 @@ static bool Get_All(IStream *stream, bool save_net)
 			Rule->SAMTracksWhileTurning = ini.Get_Bool("General", "SAMTracksWhileTurning", Rule->SAMTracksWhileTurning);
 			Rule->AnticipateGates = ini.Get_Bool("General", "AnticipateGates", Rule->AnticipateGates);
 			Rule->VeinsGrowOnSlopes = ini.Get_Bool("General", "VeinsGrowOnSlopes", Rule->VeinsGrowOnSlopes);
+			Rule->VeinholeSlopeReach = VeinSlope::Clamp_Slope_Reach(ini.Get_Int("General", "VeinholeSlopeReach", Rule->VeinholeSlopeReach));
 			Rule->GroupMoveFormation = ini.Get_Bool("General", "GroupMoveFormation", Rule->GroupMoveFormation);
 			Rule->NightAccuracyPenalty = std::clamp(ini.Get_Int("General", "NightAccuracyPenalty", Rule->NightAccuracyPenalty), 0, 400);
+			Rule->WindGasDriftScale = std::clamp(ini.Get_Int("General", "WindGasDriftScale", Rule->WindGasDriftScale), 0, 200);
+			Rule->RainGasWashoutPercent = std::clamp(ini.Get_Int("General", "RainGasWashoutPercent", Rule->RainGasWashoutPercent), 0, 90);
+			Rule->MudWheelSpeedPercent = std::clamp(ini.Get_Int("General", "MudWheelSpeedPercent", Rule->MudWheelSpeedPercent), 40, 100);
+			Rule->BlizzardOffroadSpeedPercent = std::clamp(ini.Get_Int("General", "BlizzardOffroadSpeedPercent", Rule->BlizzardOffroadSpeedPercent), 40, 100);
+			Rule->LightCountersNightPenalty = std::clamp(ini.Get_Int("General", "LightCountersNightPenalty", Rule->LightCountersNightPenalty), 0, 100);
+			Rule->HeavyRainSightPercent = std::clamp(ini.Get_Int("General", "HeavyRainSightPercent", Rule->HeavyRainSightPercent), 50, 100);
+			Rule->NightSightPercent = std::clamp(ini.Get_Int("General", "NightSightPercent", Rule->NightSightPercent), 50, 100);
+			Rule->BlizzardAirPenaltyPercent = std::clamp(ini.Get_Int("General", "BlizzardAirPenaltyPercent", Rule->BlizzardAirPenaltyPercent), 0, 60);
+			Rule->WindBallisticDrift = std::clamp(ini.Get_Int("General", "WindBallisticDrift", Rule->WindBallisticDrift), 0, 200);
+			Rule->IonStormAutoRTBAI = ini.Get_Bool("General", "IonStormAutoRTBAI", Rule->IonStormAutoRTBAI);
+			Rule->IonStormTiberiumGrowthPercent = std::clamp(ini.Get_Int("General", "IonStormTiberiumGrowthPercent", Rule->IonStormTiberiumGrowthPercent), 100, 300);
+			Rule->DryLightningTreeFire = ini.Get_Bool("General", "DryLightningTreeFire", Rule->DryLightningTreeFire);
 			Rule->ProneHoldDetection = std::clamp((int)(ini.Get_Float("General", "ProneHoldDetection", Rule->ProneHoldDetection / 100.0) * 100.0 + 0.5), 0, 100);
 			Rule->AirToAirDamage = std::clamp(ini.Get_Int("CombatDamage", "AirToAirDamage", Rule->AirToAirDamage), 0, 200);
 			Rule->HarvesterUnloadTime = std::max(0, ini.Get_Int("General", "HarvesterUnloadTime", Rule->HarvesterUnloadTime));
@@ -1818,6 +2001,18 @@ static bool Get_All(IStream *stream, bool save_net)
 	if (Session.Type == GAME_NORMAL) {
 		BuildingTypeClass::Reread_Mission_Capture(Scen->ScenarioName);
 	}
+
+	RulesClass::Restore_Local_Presentation(Scen->ScenarioName);
+
+	SideType const player_side = (Session.Type == GAME_NORMAL && Scen->SidebarSide != SIDE_NONE && (int)Scen->SidebarSide >= 0 && (int)Scen->SidebarSide < Sides.Count())
+		? Scen->SidebarSide
+		: ((PlayerPtr != NULL && PlayerPtr->Class != NULL)
+			? PlayerPtr->Class->Side
+			: (Scen->IsGDI ? SIDE_GDI : SIDE_NOD));
+	char const * side_name = (player_side >= 0 && player_side < Sides.Count() && Sides[player_side] != NULL)
+		? static_cast<char const *>(Sides[player_side]->IniName)
+		: (Scen->IsGDI ? "GDI" : "Nod");
+	UIControls.Apply_Side_Colors(side_name);
 
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	RenderInterp::Clear();
@@ -1895,8 +2090,15 @@ bool Save_Game(const char *file_name, char const * descr)
 	**	which may or may not be a HousesType number; so, saving 'house'
 	**	here ensures we can always pull out the house for this file.)
 	*/
+	if (!Has_Active_Playthrough_Run()) {
+		Begin_New_Playthrough_Run();
+	}
+	Scen->RunId = ActiveRunId;
+	std::string const run_hex = RunIdentity::Format(Scen->RunId);
+
 	SaveVersionInfo info;
 	info.Set_Internal_Version(ExpectedGameVersion);
+	info.Set_Run_ID(run_hex.c_str());
 	info.Set_Scenario_Description(descr);
 	info.Set_Version(1);
 	info.Set_Player_House(PlayerPtr->Class->GivenName);
@@ -1960,10 +2162,12 @@ bool Save_Game(const char *file_name, char const * descr)
 	*/
 	{
 		IStreamPtr weather;
-		if (SUCCEEDED(storage->CreateStream(L"WEATHERSEED", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &weather))) {
-			int seed = Seed;
-			weather->Write(&seed, sizeof(seed), NULL);
-			IonStormClass::Weather_Config_Write(weather);
+		int seed = Seed;
+		ULONG written = 0;
+		if (FAILED(storage->CreateStream(L"WEATHERSEED", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &weather))
+			|| FAILED(weather->Write(&seed, sizeof(seed), &written)) || written != sizeof(seed)
+			|| !IonStormClass::Weather_Config_Write(weather)) {
+			DebugString("	***** FAILED to write the weather seed stream\n");
 		}
 	}
 
@@ -1974,8 +2178,8 @@ bool Save_Game(const char *file_name, char const * descr)
 	*/
 	{
 		IStreamPtr beacons;
-		if (SUCCEEDED(storage->CreateStream(L"BEACONS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &beacons))) {
-			Beacon_Save(beacons);
+		if (FAILED(storage->CreateStream(L"BEACONS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &beacons)) || !Beacon_Save(beacons)) {
+			DebugString("	***** FAILED to write the beacons stream\n");
 		}
 	}
 
@@ -2000,6 +2204,28 @@ bool Save_Game(const char *file_name, char const * descr)
 			storage.Release();
 			DeleteFileW(name);
 			return(false);
+		}
+	}
+
+	// Mark saves made during a World Domination Tour battle so load menus can separate and badge them.
+	if (Session.IsWDT) {
+		IStreamPtr wdt;
+		if (SUCCEEDED(storage->CreateStream(L"WDT", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &wdt))) {
+			struct WdtStreamMeta {
+				uint32_t Version;
+				int32_t Territory;
+				int32_t Cycle;
+				int32_t Side;
+			} meta = {1u, -1, 0, 0};
+			int territory = -1, cycle = 0, side = 0;
+			WDT_Active_Battle_Meta(territory, cycle, side);
+			meta.Territory = territory;
+			meta.Cycle = cycle;
+			meta.Side = side;
+			ULONG written_bytes = 0;
+			wdt->Write(&meta, sizeof(meta), &written_bytes);
+		} else {
+			DebugString("\t***** FAILED to write the WDT metadata stream\n");
 		}
 	}
 
@@ -2114,6 +2340,15 @@ bool Load_Game(const char *file_name)
 	if (!Is_Compatible_Save_Version(info.Get_Internal_Version())) {
 		return(false);
 	}
+
+	RunIdentity::Id parsed_run_id{};
+	RunIdentity::Decision const run_decision = Evaluate_Save_Run(info, false, parsed_run_id);
+	if (!RunIdentity::Is_Allowed(run_decision)) {
+		DebugString("Load_Game: refusing %s due to playthrough run identity mismatch\n", file_name);
+		return(false);
+	}
+	RunIdentity::Id const previous_run_id = ActiveRunId;
+
 	LoadedSaveVersion = info.Get_Internal_Version();
 
 	Session.Type = (GameType)info.Get_Game_Type();
@@ -2187,6 +2422,14 @@ bool Load_Game(const char *file_name)
 		return(false);
 	}
 
+	int removed_layer_nulls = 0;
+	for (int layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
+		removed_layer_nulls += Map.Layer[layer].Remove_Nulls();
+	}
+	if (removed_layer_nulls > 0) {
+		SimCache::On_Layers_Invalidated();
+	}
+
 	// The computer houses' memory, once every object is in place. A campaign mission and an older save keep the memory
 	// empty, as Clear_Scenario left it. A computer of an older skirmish save takes the seat it would be made with now
 	// (plan stage 1: an old save loads with an empty search, which starts at the next pass); the rest stay classic.
@@ -2242,6 +2485,9 @@ bool Load_Game(const char *file_name)
 	if (!SaveManager.Quick_Load_In_Progress()) {
 		SaveManager.Quick_Save_Begin_Match();
 	}
+	RunIdentity::Id const next_run_id = RunIdentity::Next_Run_Id(previous_run_id, run_decision, parsed_run_id, Generate_Fresh_Run_Id());
+	ActiveRunId = next_run_id;
+	Scen->RunId = next_run_id;
 	DebugString("LOADING GAME [%s] - Complete\n\n", file_name);
 	return(true);
 }
@@ -2319,6 +2565,7 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 	}
 
 	GameModes::Serialize(stream);
+	HouseClass::Serialize_Match_Decided_Frame(stream);
 
 	if (stream.Version() >= SaveFormat_BuildPlans) {
 		BuildPlan::Serialize(stream);
@@ -2331,6 +2578,7 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 		CollapseFX::Clear();	// Structures collapsing when the game was saved are not saved (collapsefx.h).
 		StructFX::Clear();	// Upgrades settling when the game was saved load in place (structfx.h).
 		LeapFX::Clear();	// Cliff leaps drawn in progress (leapfx.h).
+		AmphibFX::Clear();	// Amphibious shoreline transitions and splashes (amphibfx.h).
 		HitSparks::Clear();	// Impact sparks in flight are not saved (hitsparks.h).
 		ShaderFX::Crate_Clear();	// Crate appear/disappear/capture visual state is render-only.
 		SpriteFx_Crate_Clear();
@@ -2348,6 +2596,14 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		TutorialText.Clear_Overrides();
 		TrigSound::Clear();
+	}
+	if (stream.Version() >= SaveFormat_RocketSpawnerAndReveal) {
+		KamikazeTracker::Serialize(stream);
+	} else if (stream.Is_Loading()) {
+		KamikazeTracker::Clear();
+	}
+	if (stream.Is_Loading()) {
+		TemplatedText::Clear();
 	}
 }
 
@@ -2408,7 +2664,7 @@ bool Get_Savefile_Info(char const * name, SaveVersionInfo * info)
 	// Structured storage goes straight to Windows, so the saved game is named in full first.
 	MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR));
 
-	HRESULT result = StgOpenStorage(wname, NULL, STGM_SHARE_EXCLUSIVE|STGM_READWRITE, NULL, 0, &storage);
+	HRESULT result = StgOpenStorage(wname, NULL, STGM_READ|STGM_SHARE_DENY_WRITE, NULL, 0, &storage);
 	if (FAILED(result)) {
 		return(false);
 	}
@@ -2428,7 +2684,7 @@ bool Savefile_Is_Unrated(char const * name)
 	WCHAR wname[MAX_PATH];
 
 	MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR));
-	if (FAILED(StgOpenStorage(wname, NULL, STGM_SHARE_EXCLUSIVE|STGM_READWRITE, NULL, 0, &storage))) {
+	if (FAILED(StgOpenStorage(wname, NULL, STGM_READ|STGM_SHARE_DENY_WRITE, NULL, 0, &storage))) {
 		return(false);
 	}
 
@@ -2437,6 +2693,21 @@ bool Savefile_Is_Unrated(char const * name)
 		return(false);
 	}
 	return(Cheats::Save_Is_Unrated(cheats));
+}
+
+
+bool Savefile_Is_WDT(char const * name)
+{
+	IStoragePtr storage;
+	WCHAR wname[MAX_PATH];
+
+	MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR));
+	if (FAILED(StgOpenStorage(wname, NULL, STGM_READ|STGM_SHARE_DENY_WRITE, NULL, 0, &storage))) {
+		return(false);
+	}
+
+	IStreamPtr wdt;
+	return(SUCCEEDED(storage->OpenStream(L"WDT", 0, STGM_SHARE_EXCLUSIVE, 0, &wdt)));
 }
 
 

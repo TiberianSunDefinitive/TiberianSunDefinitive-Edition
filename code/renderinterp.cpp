@@ -352,7 +352,7 @@ bool RenderInterp::Lerp(ObjectClass const * object, Coord & coord, unsigned shor
 	if (object->RTTI == RTTI_UNIT) {
 		UnitClass const * unit = static_cast<UnitClass const *>(object);
 		is_wheeled_car = unit->Class != nullptr
-			&& unit->Class->Locomotor == CLSID_WheeledLocomotion
+			&& Is_Wheeled_Locomotion(unit->Class->Locomotor)
 			&& !unit->Class->IsTrain
 			&& unit->CurrentTube < 0
 			&& unit->HeightAGL == 0
@@ -394,6 +394,40 @@ bool RenderInterp::Lerp(ObjectClass const * object, Coord & coord, unsigned shor
 	if (turret != nullptr) {
 		*turret = Lerp_Angle(prev_state.Turret, curr_state.Turret, alpha);
 	}
+	return(true);
+}
+
+
+bool RenderInterp::Turn_Motion(ObjectClass const * object, double & speed, double & yaw16)
+{
+	speed = 0.0;
+	yaw16 = 0.0;
+	if (object == nullptr) {
+		return(false);
+	}
+	auto found = _Entries.find(object->ID);
+	if (found == _Entries.end() || found->second.Object != object) {
+		return(false);
+	}
+
+	// The same tick the frame shows (as Lerp), and up to three ticks before it.
+	InterpEntry const & entry = found->second;
+	long long const hi = static_cast<long long>(_CaptureCount) - static_cast<long long>(std::floor(Behind()));
+	long long const lo = std::max({hi - 3, static_cast<long long>(entry.SnapCapture), static_cast<long long>(_CaptureCount) - (HISTORY - 1)});
+	if (lo >= hi) {
+		return(false);
+	}
+	double distance = 0.0;
+	int turn = 0;
+	for (long long c = lo; c < hi; c++) {
+		InterpState const & a = entry.At(c);
+		InterpState const & b = entry.At(c + 1);
+		distance += std::hypot(double(b.At.X - a.At.X), double(b.At.Y - a.At.Y));
+		turn += static_cast<short>(static_cast<unsigned short>(b.Body - a.Body));
+	}
+	double const ticks = static_cast<double>(hi - lo);
+	speed = distance / ticks;
+	yaw16 = static_cast<double>(turn) / ticks;
 	return(true);
 }
 

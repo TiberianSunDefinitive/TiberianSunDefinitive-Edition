@@ -51,7 +51,8 @@ void main()
 		vec3 t = s0 * (vec3(1.0, 1.0, 1.0) + g * light);
 		vec3 over = max(t - vec3(0.8, 0.8, 0.8), vec3(0.0, 0.0, 0.0));
 		vec3 target = min(t, vec3(0.8, 0.8, 0.8)) + 0.2 * (vec3(1.0, 1.0, 1.0) - exp(-over * 5.0));
-		target = target + (vec3(1.0, 1.0, 1.0) - target) * (light * light * u_hrMode.z);
+		float hot_cap = 1.0 - 0.65 * smoothstep(0.70, 0.95, lum);
+		target = target + (vec3(1.0, 1.0, 1.0) - target) * (light * light * u_hrMode.z * hot_cap);
 		vec3 lit0 = max(target, s0);
 		gl_FragColor = vec4((u_hrTone.w < 0.999) ? (s + u_hrTone.w * (lit0 - s0)) : lit0, 1.0);
 		return;

@@ -32,7 +32,13 @@
 
 #pragma once
 
+class CampaignClass;
+
 void Choose_Side(int side = 0);
 
 // The name of a side's campaign intro (0 GDI, 1 Nod): each disc's own INTRO.VQA, told apart.
 char const * Side_Intro(int side);
+
+char const * Campaign_Intro_Movie(CampaignClass const * campaign);
+void Play_Campaign_Intro(CampaignClass const * campaign);
+void Play_Menu_Intros(void);

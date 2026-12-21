@@ -40,6 +40,7 @@
 #include "tiberium.h"
 #include "tracker.h"
 #include "vanimtype.h"
+#include "vanimsound.h"
 #include "voc.h"
 #include "voxdrsys.h"
 
@@ -272,6 +273,23 @@ void VoxelAnimClass::Init_Clear(void)
 	while (VoxelAnims.Count()) {
 		delete VoxelAnims[0];
 	}
+}
+
+
+void VoxelAnimClass::Delete_Me(void)
+{
+	VoxelAnimSound::RemovalState const state{
+		Class != NULL,
+		IsActive,
+		IsInLimbo,
+		GameActive,
+		ScenarioInit != 0,
+		Class != NULL ? Class->StopSound : VOC_NONE
+	};
+	if (VoxelAnimSound::Should_Play_Stop_Sound(state)) {
+		Sound_Effect(Class->StopSound, Center_Coord());
+	}
+	BASECLASS::Delete_Me();
 }
 
 

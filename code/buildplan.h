@@ -77,6 +77,9 @@ namespace BuildPlan
 	// The structure counts as its house's base for the proximity check of a structure placed near it (wallreach.h).
 	bool Is_Base_Structure(BuildingClass const * building);
 
+	// The structure lets the specified house build adjacent to it (own base or eligible mutual ally).
+	bool Is_Build_Anchor_For(BuildingClass const * building, HouseClass const * house);
+
 	// Simulation.
 	void Wall_Plan_Event(HouseClass * house, int type, int mode, Cell const & from, Cell const & to);
 	bool Units_Block_Only(HouseClass const * house, BuildingTypeClass const * type, Cell const & cell);
@@ -94,6 +97,7 @@ namespace BuildPlan
 	bool Mouse_Release(Cell const & cell);
 	bool Is_Dragging(void);
 	bool Cancel_Drag(void);
+	void Abort_Drag(void);
 	void Cursor_Put_Away(void);
 	void Place_Sent(void);
 	bool Run_Shown(void);

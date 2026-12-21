@@ -319,7 +319,7 @@ void Order_Mode_Clear(void)
 
 bool Order_Can_Hold_Ground(TechnoClass const * techno)
 {
-	if (techno == NULL || !techno->Is_Foot() || techno->RTTI == RTTI_AIRCRAFT || techno->IsInLimbo) {
+	if (techno == NULL || techno->House == NULL || !techno->Is_Foot() || techno->RTTI == RTTI_AIRCRAFT || techno->IsInLimbo) {
 		return(false);
 	}
 	if (!techno->House->Is_Player_Control() || techno->IsALoaner) {

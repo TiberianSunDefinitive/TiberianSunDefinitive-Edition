@@ -119,7 +119,7 @@ class BulletClass : public ObjectClass
 		 * projectiles it parks the offset in NightImpactOffset, which the very next Unlimbo
 		 * consumes and clears, so it never outlives the call and needs no saving.
 		 */
-		static Coord Night_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeClass const & btype);
+		static Coord Night_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeClass const & btype, Cell const * target_cell = nullptr);
 		static Coord NightImpactOffset;
 
 		/*

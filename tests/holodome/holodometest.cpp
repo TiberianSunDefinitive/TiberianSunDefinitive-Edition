@@ -54,6 +54,11 @@ static void Test_Layout(void)
 {
 	HoloDome::LayoutType m = HoloDome::Layout_Menu();
 	CHECK(Near(m.CX, 2843.0, 1e-9) && Near(m.CY, 1544.0, 1e-9) && Near(m.R, 1292.0, 1e-9));
+	HoloDome::LayoutType s = HoloDome::Layout_Studio();
+	CHECK(Near(s.CX, 2940.0, 1e-9) && Near(s.CY, 1194.0, 1e-9) && Near(s.R, 1400.0, 1e-9));
+	CHECK(s.Clip.X == 0.0 && s.Clip.Y == 0.0 && s.Clip.W == 3840.0 && s.Clip.H == 2160.0);
+	CHECK(s.Hit.X == 1440.0 && s.Hit.Y == 0.0 && s.Hit.W == 2400.0 && s.Hit.H == 2160.0);
+	CHECK(!s.Ground);
 	// Drawn over the whole screen with no ground box; clicks only right of the menu column (720-1920 CSS).
 	CHECK(m.Clip.X == 0.0 && m.Clip.Y == 0.0 && m.Clip.W == 3840.0 && m.Clip.H == 2160.0);
 	CHECK(m.Hit.X == 1440.0 && m.Hit.Y == 0.0 && m.Hit.W == 2400.0 && m.Hit.H == 2160.0);

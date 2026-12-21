@@ -11,6 +11,8 @@
 
 #include "mp4movie.h"
 
+#include "audiodsp.h"
+#include "audioengine.h"
 #include "dsaudio.h"
 #include "dsurface.h"
 #include "gamedirs.h"
@@ -175,22 +177,18 @@ struct Mp4MoviePlayer::Impl
 	bool HasAudioStream = false;
 	std::deque<DecodedVideoFrame> VideoQueue;
 
-	// Streaming DirectSound state
+	// Streaming AudioEngine state
 	int Volume = 255;
 	bool AllowAudio = true;
-	IDirectSoundBuffer * AudioBuf = nullptr;
+	AudioEngine::PcmStream * AudioStream = nullptr;
 	DWORD AudioSampleRate = 0;
 	WORD AudioChannels = 0;
 	WORD AudioBits = 16;
 	WORD AudioBlockAlign = 0;
 	DWORD AudioAvgBytesPerSec = 0;
 	DWORD AudioRingBytes = 0;
-	DWORD LastPlayCursor = 0;
-	DWORD WriteCursor = 0;
 	uint64_t AudioBytesPlayed = 0;
-	uint64_t AudioBytesQueued = 0;
 	uint64_t AudioBytesTotal = 0;
-	uint64_t SilenceQueued = 0;
 	bool AudioStarted = false;
 	std::vector<uint8_t> AudioPCM;
 	size_t AudioPCMReadPos = 0;
@@ -220,12 +218,18 @@ struct Mp4MoviePlayer::Impl
 		Cleanup();
 	}
 
+	static float Linear_Gain(int vol)
+	{
+		int const ds = Convert_HMI_To_Direct_Sound_Volume(std::clamp(vol, 0, 255));
+		if (ds <= -10000) return(0.0f);
+		return(std::clamp(AudioDsp::Db_To_Gain(static_cast<float>(ds) / 100.0f), 0.0f, 1.0f));
+	}
+
 	void Release_Audio(void)
 	{
-		if (AudioBuf != nullptr) {
-			AudioBuf->Stop();
-			AudioBuf->Release();
-			AudioBuf = nullptr;
+		if (AudioStream != nullptr) {
+			AudioEngine::Destroy_Stream(AudioStream);
+			AudioStream = nullptr;
 		}
 		AudioStarted = false;
 	}
@@ -267,9 +271,9 @@ struct Mp4MoviePlayer::Impl
 		}
 	}
 
-	bool Init_DirectSound_Buffer(void)
+	bool Init_Audio_Stream(void)
 	{
-		if (!AllowAudio || Get_Option(OPTION_NO_AUDIO) || !Audio_Available() || Direct_Sound_Object() == NULL) {
+		if (!AllowAudio || Get_Option(OPTION_NO_AUDIO) || !Audio_Available() || !AudioEngine::Is_Available()) {
 			return(false);
 		}
 		if (AudioSampleRate == 0 || AudioChannels == 0 || AudioAvgBytesPerSec == 0) {
@@ -281,38 +285,16 @@ struct Mp4MoviePlayer::Impl
 			return(false);
 		}
 
-		WAVEFORMATEX fmt = {};
-		fmt.wFormatTag = WAVE_FORMAT_PCM;
-		fmt.nChannels = AudioChannels;
-		fmt.nSamplesPerSec = AudioSampleRate;
-		fmt.wBitsPerSample = AudioBits;
-		fmt.nBlockAlign = AudioBlockAlign;
-		fmt.nAvgBytesPerSec = AudioAvgBytesPerSec;
-
-		DSBUFFERDESC desc = {};
-		desc.dwSize = sizeof(DSBUFFERDESC);
-		desc.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS;
-		desc.dwBufferBytes = AudioRingBytes;
-		desc.lpwfxFormat = &fmt;
-
-		Audio.Lock_Mutex();
-		HRESULT hr = Direct_Sound_Object()->CreateSoundBuffer(&desc, &AudioBuf, NULL);
-		Audio.Unlock_Mutex();
-		if (FAILED(hr) || AudioBuf == nullptr) {
-			AudioBuf = nullptr;
+		AudioStream = AudioEngine::Create_Stream(
+			AudioEngine::BUS_MOVIE,
+			AudioEngine::PCM_S16,
+			std::clamp<int>(AudioChannels, 1, 2),
+			static_cast<int>(AudioSampleRate),
+			static_cast<int>(AudioRingBytes));
+		if (AudioStream == nullptr) {
 			return(false);
 		}
-
-		void * p1 = nullptr;
-		void * p2 = nullptr;
-		DWORD b1 = 0;
-		DWORD b2 = 0;
-		if (SUCCEEDED(AudioBuf->Lock(0, AudioRingBytes, &p1, &b1, &p2, &b2, 0))) {
-			if (p1 != nullptr && b1 > 0) memset(p1, 0, b1);
-			if (p2 != nullptr && b2 > 0) memset(p2, 0, b2);
-			AudioBuf->Unlock(p1, b1, p2, b2);
-		}
-		AudioBuf->SetVolume(Convert_HMI_To_Direct_Sound_Volume(std::clamp(Volume, 0, 255)));
+		AudioEngine::Stream_Set_Volume(AudioStream, Linear_Gain(Volume));
 		return(true);
 	}
 
@@ -380,7 +362,7 @@ struct Mp4MoviePlayer::Impl
 		VideoEOF = false;
 		AudioEOF = true;
 		HasAudioStream = false;
-		if (AllowAudio && !Get_Option(OPTION_NO_AUDIO) && Audio_Available() && Direct_Sound_Object() != NULL) {
+		if (AllowAudio && !Get_Option(OPTION_NO_AUDIO) && Audio_Available() && AudioEngine::Is_Available()) {
 			if (SUCCEEDED(Reader->SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE))) {
 				ComPtr<IMFMediaType> atype;
 				if (SUCCEEDED(MFCreateMediaType(&atype))) {
@@ -395,7 +377,7 @@ struct Mp4MoviePlayer::Impl
 							AudioBits = (WORD)MFGetAttributeUINT32(cur_atype.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
 							AudioBlockAlign = (WORD)(AudioChannels * (AudioBits / 8));
 							AudioAvgBytesPerSec = AudioSampleRate * AudioBlockAlign;
-							if (AudioBits == 16 && AudioBlockAlign > 0 && Init_DirectSound_Buffer()) {
+							if (AudioBits == 16 && AudioBlockAlign > 0 && Init_Audio_Stream()) {
 								HasAudioStream = true;
 								AudioEOF = false;
 							}
@@ -421,27 +403,13 @@ struct Mp4MoviePlayer::Impl
 
 	void Reset_Audio_Cursors(void)
 	{
-		LastPlayCursor = 0;
-		WriteCursor = 0;
 		AudioBytesPlayed = 0;
-		AudioBytesQueued = 0;
 		AudioBytesTotal = 0;
-		SilenceQueued = 0;
 		AudioStarted = false;
 		AudioPCM.clear();
 		AudioPCMReadPos = 0;
-		if (AudioBuf != nullptr) {
-			AudioBuf->Stop();
-			AudioBuf->SetCurrentPosition(0);
-			void * p1 = nullptr;
-			void * p2 = nullptr;
-			DWORD b1 = 0;
-			DWORD b2 = 0;
-			if (SUCCEEDED(AudioBuf->Lock(0, AudioRingBytes, &p1, &b1, &p2, &b2, 0))) {
-				if (p1 != nullptr && b1 > 0) memset(p1, 0, b1);
-				if (p2 != nullptr && b2 > 0) memset(p2, 0, b2);
-				AudioBuf->Unlock(p1, b1, p2, b2);
-			}
+		if (AudioStream != nullptr) {
+			AudioEngine::Stream_Reset(AudioStream);
 		}
 	}
 
@@ -556,83 +524,44 @@ struct Mp4MoviePlayer::Impl
 
 	void Feed_Ring_Buffer(DWORD target_ahead)
 	{
-		if (AudioBuf == nullptr) {
+		if (AudioStream == nullptr) {
 			return;
 		}
-		uint64_t total_written = AudioBytesQueued + SilenceQueued;
-		uint64_t ahead = (total_written > AudioBytesPlayed) ? (total_written - AudioBytesPlayed) : 0;
-		if (ahead >= target_ahead) {
-			return;
-		}
-		DWORD want = (DWORD)(target_ahead - ahead);
-		want = std::min(want, AudioRingBytes / 2);
-		want -= (want % AudioBlockAlign);
-		if (want == 0) {
-			return;
-		}
-
-		void * p1 = nullptr;
-		void * p2 = nullptr;
-		DWORD b1 = 0;
-		DWORD b2 = 0;
-		HRESULT hr = AudioBuf->Lock(WriteCursor, want, &p1, &b1, &p2, &b2, 0);
-		if (hr == DSERR_BUFFERLOST) {
-			if (SUCCEEDED(AudioBuf->Restore())) {
-				hr = AudioBuf->Lock(WriteCursor, want, &p1, &b1, &p2, &b2, 0);
+		int const buffered = AudioEngine::Stream_Buffered_Bytes(AudioStream);
+		if (buffered < static_cast<int>(target_ahead) && AudioPCMReadPos < AudioPCM.size()) {
+			size_t const avail = AudioPCM.size() - AudioPCMReadPos;
+			int const room = AudioEngine::Stream_Available_Write_Bytes(AudioStream);
+			int const want = std::min<int>(static_cast<int>(avail), room);
+			if (want > 0) {
+				int const wrote = AudioEngine::Stream_Write(AudioStream, AudioPCM.data() + AudioPCMReadPos, want);
+				AudioPCMReadPos += static_cast<size_t>(wrote);
 			}
 		}
-		if (FAILED(hr)) {
-			return;
+		if (AudioEOF && AudioPCMReadPos >= AudioPCM.size()) {
+			AudioEngine::Stream_Mark_Eof(AudioStream);
 		}
-
-		auto fill_seg = [&](void * dst, DWORD bytes) {
-			if (dst == nullptr || bytes == 0) return;
-			size_t avail = AudioPCM.size() - AudioPCMReadPos;
-			size_t copy_n = std::min((size_t)bytes, avail);
-			if (copy_n > 0) {
-				memcpy(dst, AudioPCM.data() + AudioPCMReadPos, copy_n);
-				AudioPCMReadPos += copy_n;
-				AudioBytesQueued += copy_n;
-			}
-			if (copy_n < bytes) {
-				memset((uint8_t *)dst + copy_n, 0, bytes - copy_n);
-				SilenceQueued += (bytes - copy_n);
-			}
-		};
-		fill_seg(p1, b1);
-		fill_seg(p2, b2);
-		AudioBuf->Unlock(p1, b1, p2, b2);
-		WriteCursor = (WriteCursor + b1 + b2) % AudioRingBytes;
 	}
 
 	void Poll_Audio(void)
 	{
-		if (!HasAudioStream || AudioBuf == nullptr) {
+		if (!HasAudioStream || AudioStream == nullptr) {
 			return;
 		}
 		if (AudioStarted) {
-			DWORD play_cur = 0;
-			DWORD write_cur = 0;
-			if (SUCCEEDED(AudioBuf->GetCurrentPosition(&play_cur, &write_cur))) {
-				DWORD delta = (play_cur >= LastPlayCursor)
-					? (play_cur - LastPlayCursor)
-					: (AudioRingBytes - LastPlayCursor + play_cur);
-				AudioBytesPlayed += delta;
-				LastPlayCursor = play_cur;
-			}
+			AudioBytesPlayed = AudioEngine::Stream_Played_Bytes(AudioStream);
 		}
 		Feed_Ring_Buffer(AudioRingBytes / 2);
-		if (AudioEOF && AudioPCMReadPos >= AudioPCM.size() && AudioBytesPlayed >= AudioBytesTotal) {
-			AudioBuf->Stop();
+		if (AudioEOF && AudioPCMReadPos >= AudioPCM.size() && AudioEngine::Stream_Is_Finished(AudioStream)) {
+			AudioEngine::Stream_Stop(AudioStream);
 		}
 	}
 
 	bool Audio_Drained(void) const
 	{
-		if (!HasAudioStream || AudioBuf == nullptr || AudioAvgBytesPerSec == 0) {
+		if (!HasAudioStream || AudioStream == nullptr || AudioAvgBytesPerSec == 0) {
 			return(true);
 		}
-		return(AudioEOF && AudioPCMReadPos >= AudioPCM.size() && AudioBytesPlayed >= AudioBytesTotal);
+		return(AudioEOF && AudioPCMReadPos >= AudioPCM.size() && AudioEngine::Stream_Is_Finished(AudioStream));
 	}
 
 	LONGLONG Master_Clock_Ms(void) const
@@ -643,7 +572,7 @@ struct Mp4MoviePlayer::Impl
 			wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - ClockOrigin).count() - PausedAccumMs;
 			wall_ms = std::max<LONGLONG>(0, wall_ms);
 		}
-		if (HasAudioStream && AudioBuf != nullptr && AudioStarted && AudioAvgBytesPerSec > 0) {
+		if (HasAudioStream && AudioStream != nullptr && AudioStarted && AudioAvgBytesPerSec > 0) {
 			LONGLONG audio_ms = (LONGLONG)((AudioBytesPlayed * 1000ULL) / AudioAvgBytesPerSec);
 			if (!Audio_Drained()) {
 				return(audio_ms);
@@ -760,15 +689,22 @@ void Mp4MoviePlayer::Close(void)
 
 bool Mp4MoviePlayer::Reset(void)
 {
+	return(Seek_To_Frame(0));
+}
+
+
+bool Mp4MoviePlayer::Seek_To_Frame(int frame)
+{
 	if (Pimpl == nullptr || !Pimpl->Reader) {
 		return(false);
 	}
+	int const target_frame = std::max(0, frame);
 	Pimpl->VideoQueue.clear();
 	Pimpl->VideoEOF = false;
 	Pimpl->AudioEOF = !Pimpl->HasAudioStream;
-	Pimpl->CurFrameIndex = 0;
+	Pimpl->CurFrameIndex = target_frame;
 	Pimpl->AnyPresented = false;
-	Pimpl->LastPresentedPtsMs = 0;
+	Pimpl->LastPresentedPtsMs = (target_frame > 0) ? ((LONGLONG)target_frame * 1000LL / std::max(1, Pimpl->Fps)) : 0;
 	Pimpl->PlaybackStarted = false;
 	Pimpl->Paused = false;
 	Pimpl->PausedAccumMs = 0;
@@ -777,7 +713,7 @@ bool Mp4MoviePlayer::Reset(void)
 	PROPVARIANT pos;
 	PropVariantInit(&pos);
 	pos.vt = VT_I8;
-	pos.hVal.QuadPart = 0;
+	pos.hVal.QuadPart = (target_frame > 0) ? (static_cast<LONGLONG>(target_frame) * 10000000LL / std::max(1, Pimpl->Fps)) : 0LL;
 	HRESULT hr = Pimpl->Reader->SetCurrentPosition(NoTimeFormat, pos);
 	PropVariantClear(&pos);
 	Pimpl->Pump_Reader(2, Pimpl->HasAudioStream ? (Pimpl->AudioAvgBytesPerSec / 2) : 0);
@@ -821,8 +757,8 @@ void Mp4MoviePlayer::Set_Volume(int volume)
 		return;
 	}
 	Pimpl->Volume = std::clamp(volume, 0, 255);
-	if (Pimpl->AudioBuf != nullptr) {
-		Pimpl->AudioBuf->SetVolume(Convert_HMI_To_Direct_Sound_Volume(Pimpl->Volume));
+	if (Pimpl->AudioStream != nullptr) {
+		AudioEngine::Stream_Set_Volume(Pimpl->AudioStream, Mp4MoviePlayer::Impl::Linear_Gain(Pimpl->Volume));
 	}
 }
 
@@ -847,17 +783,9 @@ void Mp4MoviePlayer::Pause(void)
 	}
 	Pimpl->Paused = true;
 	Pimpl->PauseOrigin = MovieClock::now();
-	if (Pimpl->AudioBuf != nullptr && Pimpl->AudioStarted) {
-		DWORD play_cur = 0;
-		DWORD write_cur = 0;
-		if (SUCCEEDED(Pimpl->AudioBuf->GetCurrentPosition(&play_cur, &write_cur))) {
-			DWORD delta = (play_cur >= Pimpl->LastPlayCursor)
-				? (play_cur - Pimpl->LastPlayCursor)
-				: (Pimpl->AudioRingBytes - Pimpl->LastPlayCursor + play_cur);
-			Pimpl->AudioBytesPlayed += delta;
-			Pimpl->LastPlayCursor = play_cur;
-		}
-		Pimpl->AudioBuf->Stop();
+	if (Pimpl->AudioStream != nullptr && Pimpl->AudioStarted) {
+		Pimpl->AudioBytesPlayed = AudioEngine::Stream_Played_Bytes(Pimpl->AudioStream);
+		AudioEngine::Stream_Stop(Pimpl->AudioStream);
 	}
 }
 
@@ -872,9 +800,9 @@ void Mp4MoviePlayer::Resume(void)
 			MovieClock::now() - Pimpl->PauseOrigin).count();
 	}
 	Pimpl->Paused = false;
-	if (Pimpl->AudioBuf != nullptr && Pimpl->AudioStarted && !Pimpl->Audio_Drained()) {
-		Pimpl->AudioBuf->SetVolume(Convert_HMI_To_Direct_Sound_Volume(std::clamp(Pimpl->Volume, 0, 255)));
-		Pimpl->AudioBuf->Play(0, 0, DSBPLAY_LOOPING);
+	if (Pimpl->AudioStream != nullptr && Pimpl->AudioStarted && !Pimpl->Audio_Drained()) {
+		AudioEngine::Stream_Set_Volume(Pimpl->AudioStream, Mp4MoviePlayer::Impl::Linear_Gain(Pimpl->Volume));
+		AudioEngine::Stream_Start(Pimpl->AudioStream);
 	}
 }
 
@@ -897,12 +825,10 @@ bool Mp4MoviePlayer::Walk(LockFn lock_cb, UnlockFn unlock_cb, DrawFn draw_cb, vo
 		Pimpl->ClockOrigin = MovieClock::now();
 		Pimpl->PausedAccumMs = 0;
 		Pimpl->Pump_Reader(4, Pimpl->HasAudioStream ? Pimpl->AudioAvgBytesPerSec : 0);
-		if (Pimpl->HasAudioStream && Pimpl->AudioBuf != nullptr) {
+		if (Pimpl->HasAudioStream && Pimpl->AudioStream != nullptr) {
 			Pimpl->Feed_Ring_Buffer(Pimpl->AudioRingBytes / 2);
-			Pimpl->AudioBuf->SetCurrentPosition(0);
-			Pimpl->AudioBuf->SetVolume(Convert_HMI_To_Direct_Sound_Volume(std::clamp(Pimpl->Volume, 0, 255)));
-			Pimpl->LastPlayCursor = 0;
-			Pimpl->AudioStarted = SUCCEEDED(Pimpl->AudioBuf->Play(0, 0, DSBPLAY_LOOPING));
+			AudioEngine::Stream_Set_Volume(Pimpl->AudioStream, Mp4MoviePlayer::Impl::Linear_Gain(Pimpl->Volume));
+			Pimpl->AudioStarted = AudioEngine::Stream_Start(Pimpl->AudioStream);
 		}
 	} else {
 		Pimpl->Pump_Reader(4, Pimpl->HasAudioStream ? (Pimpl->AudioAvgBytesPerSec / 2) : 0);

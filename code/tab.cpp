@@ -47,7 +47,9 @@
 #include "_mixfile.h"
 #include "_rules.h"
 #include "_surface.h"
+#include "_uicontrol.h"
 #include "dialog.h"
+#include "uicontrol.h"
 #include "draw.h"
 #include "goptions.h"
 #include "hud.h"
@@ -149,7 +151,8 @@ void TabClass::Draw_It(bool complete)
 			Draw_Shape(*LogicalSurface, *SidebarDrawer, TabShape, 0, Point2D(sidex, 0), VisibleRect);
 			Draw_Credits_Tab();
 			LogicalSurface->Draw_Line(Point2D(0, tab_height-(1* 2)), Point2D(rightx, tab_height-(1 * 2/*RESFACTOR*/)), TBLACK);
-			Fancy_Text_Print(TXT_TAB_BUTTON_CONTROLS, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(sidex + (EVA_WIDTH/2) * 2/*RESFACTOR*/, 0), ColorSchemes[0], TBLACK, TextPrintType(TPF_USE_GRAD_PAL | TPF_CENTER | TPF_METAL12));
+			ColorScheme * const tab_scheme = UIControls.Resolve_UI_Scheme(ColorSchemes.Count() > 0 ? ColorSchemes[0] : NULL);
+			Fancy_Text_Print(TXT_TAB_BUTTON_CONTROLS, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(sidex + (EVA_WIDTH/2) * 2/*RESFACTOR*/, 0), tab_scheme, TBLACK, TextPrintType(TPF_USE_GRAD_PAL | TPF_CENTER | TPF_METAL12));
 
 			if (LogicalSurface != TileSurface) {
 				TileSurface->Blit_From(Rect(0, 0, TileSurface->Get_Width(), tab_height), *LogicalSurface, Rect(0, 0, TileSurface->Get_Width(), tab_height));
@@ -193,13 +196,14 @@ void TabClass::Draw_Credits_Tab(void)
 		seconds = seconds % 60;
 		minutes = minutes % 60;
 
+		ColorScheme * const tab_scheme = UIControls.Resolve_UI_Scheme(ColorSchemes.Count() > 0 ? ColorSchemes[0] : NULL);
 		if (hours != 0) {
 			Fancy_Text_Print(TXT_TIME_FORMAT_HOURS, *CompositeSurface, CompositeSurface->Get_Rect(),
-				Point2D(Tactical_Screen_Rect().Width - TabShape->Get_Width() / 2, 0), ColorSchemes[0], TBLACK,
+				Point2D(Tactical_Screen_Rect().Width - TabShape->Get_Width() / 2, 0), tab_scheme, TBLACK,
 				TextPrintType(TPF_METAL12 | TPF_CENTER | TPF_USE_GRAD_PAL), hours, minutes, seconds);
 		} else {
 			Fancy_Text_Print(TXT_TIME_FORMAT_NO_HOURS, *CompositeSurface, CompositeSurface->Get_Rect(),
-				Point2D(Tactical_Screen_Rect().Width - TabShape->Get_Width() / 2, 0), ColorSchemes[0], TBLACK,
+				Point2D(Tactical_Screen_Rect().Width - TabShape->Get_Width() / 2, 0), tab_scheme, TBLACK,
 				TextPrintType(TPF_METAL12 | TPF_CENTER | TPF_USE_GRAD_PAL), minutes, seconds);
 		}
 	}
@@ -232,7 +236,8 @@ void TabClass::Hilite_Tab(int tab)
 	}
 
 	Draw_Shape(*LogicalSurface, *SidebarDrawer, TabShape, 1, Point2D(xpos, 0), VisibleRect);
-	Fancy_Text_Print(text, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(xpos + textx, 0), ColorSchemes[0], TBLACK, TextPrintType(TPF_METAL12 | TPF_CENTER | TPF_USE_GRAD_PAL));
+	ColorScheme * const tab_scheme = UIControls.Resolve_UI_Scheme(ColorSchemes.Count() > 0 ? ColorSchemes[0] : NULL);
+	Fancy_Text_Print(text, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(xpos + textx, 0), tab_scheme, TBLACK, TextPrintType(TPF_METAL12 | TPF_CENTER | TPF_USE_GRAD_PAL));
 }
 
 

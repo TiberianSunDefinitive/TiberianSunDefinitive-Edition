@@ -35,7 +35,7 @@ class InfantryClass;
 ///     another after a wait while the veins stay at the base or kill (aiveinthreat.h, AIVein*).
 /// The houses' playing styles (aipersonality.h) set how much cliffs matter. Only what the
 /// house has seen counts (aivision.h); the terrain itself is public knowledge.
-/// Nothing here is saved: after a load the timers and records start over.
+/// Per-house timers and records travel in AIMemory under tag OPPO.
 /// </summary>
 namespace AIOpportunity
 {

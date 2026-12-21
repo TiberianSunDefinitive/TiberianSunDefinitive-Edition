@@ -14,11 +14,15 @@
 #pragma once
 
 #include "objtype.h"
+#include "point.h"
+#include "typelist.h"
 
 #include "anim.hh"
+#include "layer.hh"
 
 class WarheadTypeClass;
 class OverlayTypeClass;
+class ParticleTypeClass;
 
 /****************************************************************************
 **	All the animation objects are controlled by this class. It holds the static
@@ -250,6 +254,40 @@ class AnimTypeClass : public ObjectTypeClass
 		 */
 		int YSortAdjust;
 
+		// Presentation-only default depth offset applied when caller passes 0 (not saved or CRC'd).
+		int ZAdjust;
+
+		// Presentation-only display layer override for unattached animations (not saved or CRC'd).
+		LayerType Layer;
+
+		// Presentation-only flag indicating paired shadow frames occupy the second half (not saved or CRC'd).
+		bool IsShadow;
+
+		int DamageRate;
+		int ExplosionDamage;
+		bool HasExplicitMiddleFrames;
+		TypeList<int> MiddleFrames;
+		bool IsForceBigCraters;
+		bool IsHideIfNoTiberium;
+		ParticleTypeClass * SpawnsParticle;
+		int NumParticles;
+		TPoint3D<int> SpawnsParticleOffset;
+		TypeList<AnimTypeClass const *> StartAnims;
+		TypeList<int> StartAnimsCount;
+		TypeList<int> StartAnimsMinimum;
+		TypeList<int> StartAnimsMaximum;
+		TypeList<int> StartAnimsDelay;
+		TypeList<AnimTypeClass const *> MiddleAnims;
+		TypeList<int> MiddleAnimsCount;
+		TypeList<int> MiddleAnimsMinimum;
+		TypeList<int> MiddleAnimsMaximum;
+		TypeList<int> MiddleAnimsDelay;
+		TypeList<AnimTypeClass const *> EndAnims;
+		TypeList<int> EndAnimsCount;
+		TypeList<int> EndAnimsMinimum;
+		TypeList<int> EndAnimsMaximum;
+		TypeList<int> EndAnimsDelay;
+
 		/*
 		 * This is the number of pixels the animation's artwork is shifted downward by as it
 		 * is drawn. It allows a shape whose art is not centered on its logical position to
@@ -457,6 +495,7 @@ class AnimTypeClass : public ObjectTypeClass
 
 		virtual void Init_Theater(TheaterType theater) override;
 		virtual bool Read_INI(CCINIClass const & ini) override;
+		void Read_Local_Presentation(CCINIClass const & ini);
 
 		virtual bool Create_And_Place(Cell const &, HouseClass * house = NULL) const override {return(false);};
 		virtual ObjectClass * Create_One_Of(HouseClass *) const override {return(NULL);};

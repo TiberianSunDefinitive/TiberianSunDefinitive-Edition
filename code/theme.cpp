@@ -46,6 +46,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "themescan.h"
 
 #include "theme.h"
 
@@ -57,6 +58,7 @@
 #include "globals.h"
 #include "houstype.h"
 #include "incdec.h"
+#include "ion.h"
 #include "goptions.h"
 #include "session.h"
 #include "themeplan.h"
@@ -73,6 +75,12 @@
 /// game and drawing from it here would perturb a stream other code relies on). Seeded from the
 /// performance counter and the tick count so every game starts differently.
 /// </summary>
+static unsigned long Theme_Now_Ms(void)
+{
+	return(GetTickCount());
+}
+
+
 static int Theme_Random(int low, int high)
 {
 	static std::mt19937 engine;
@@ -80,7 +88,7 @@ static int Theme_Random(int low, int high)
 	if (!seeded) {
 		LARGE_INTEGER qpc;
 		QueryPerformanceCounter(&qpc);
-		std::seed_seq seq{ (unsigned)qpc.LowPart, (unsigned)qpc.HighPart, (unsigned)GetTickCount(), (unsigned)GetCurrentProcessId() };
+		std::seed_seq seq{ (unsigned)qpc.LowPart, (unsigned)qpc.HighPart, (unsigned)Theme_Now_Ms(), (unsigned)GetCurrentProcessId() };
 		engine.seed(seq);
 		seeded = true;
 	}
@@ -327,8 +335,17 @@ void ThemeClass::Scan(void)
 				DebugString("Theme::Scan(%d) - %s has no score file, hidden\n", theme, Themes[theme]->Name);
 			}
 		}
+		if (Score >= THEME_FIRST && (Score >= Themes.Count() || Themes[Score] == NULL || !Themes[Score]->Available)) {
+			Score = THEME_NONE;
+		}
+		if (Pending >= THEME_FIRST && (Pending >= Themes.Count() || Themes[Pending] == NULL || !Themes[Pending]->Available)) {
+			Pending = THEME_PICK_ANOTHER;
+		}
 		if (IsShuffle) {
 			Reshuffle_Deck(Score);
+		} else {
+			ShuffleDeck.clear();
+			ShuffleIndex = 0;
 		}
 	}
 }
@@ -391,7 +408,12 @@ ThemeClass::ThemeClass(void) :
 	SuspendFadeTicks(0),
 	LoopCurrent(false),
 	LoopNext(false),
-	ShuffleIndex(0)
+	ShuffleIndex(0),
+	Director(),
+	IonSavedTheme(THEME_NONE),
+	IonSavedFraction(0.0f),
+	LastDirectorMs(0),
+	DirectorSeed(0x6D2B79F5u)
 {
 }
 
@@ -447,6 +469,30 @@ void ThemeClass::AI(void)
 		*/
 		if (Suspended && !SuspendHold && !LowPowerHold) {
 			Resume();
+		}
+		if (!Suspended && !LowPowerHold && ScoresPresent && Volume > 0) {
+			if (Options.IsDynamicMusic && ScenarioActive && GameActive && !Debug_Map && !IonStormClass::Is_Ion_Storm_Active()) {
+				unsigned long const now = Theme_Now_Ms();
+				float const dt = (LastDirectorMs == 0UL) ? 0.0f : std::clamp((float)(now - LastDirectorMs) / 1000.0f, 0.0f, 1.0f);
+				LastDirectorMs = now;
+				MusicDirector::Step(Director, dt);
+				if (Score >= THEME_FIRST && Score < Themes.Count() && Still_Playing() && !LoopCurrent && RepeatMode != THEME_REPEAT_ONE) {
+					MusicDirector::Mood const playing_mood = MusicDirector::Mood_Of_Track(Themes[Score]->Name, Themes[Score]->Fullname);
+					if (MusicDirector::Should_Surge_Crossfade(Director, playing_mood, (float)Play_Elapsed_Seconds())) {
+						std::vector<MusicDirector::Candidate> cands;
+						for (int t = THEME_FIRST; t < Themes.Count(); t++) {
+							if (t != Score && Themes[t] != NULL && Is_Allowed((ThemeType)t)) {
+								cands.push_back(MusicDirector::Candidate{t, MusicDirector::Mood_Of_Track(Themes[t]->Name, Themes[t]->Fullname)});
+							}
+						}
+						int const next = MusicDirector::Pick_Next(cands, MusicDirector::MOOD_COMBAT, ++DirectorSeed);
+						if (next >= THEME_FIRST) {
+							MusicDirector::Mark_Surge(Director);
+							Queue_Song((ThemeType)next);
+						}
+					}
+				}
+			}
 		}
 		if (!Suspended && !LowPowerHold && ScoresPresent && Volume > 0 && (!Still_Playing() || Crossfade_Due())) {
 			if (Pending != THEME_NONE && Pending != THEME_QUIET && !ScenarioInit) {
@@ -552,7 +598,7 @@ bool ThemeClass::Crossfade_Due(void) const
 
 	unsigned long length_ms = (unsigned long)(Themes[Score]->Duration * 60000.0f);
 	unsigned long overlap_ms = (unsigned long)(THEME_CROSSFADE * 1000 / TIMER_SECOND);
-	unsigned long elapsed_ms = GetTickCount() - PlayStartTick;
+	unsigned long elapsed_ms = Theme_Now_Ms() - PlayStartTick;
 	return(elapsed_ms + overlap_ms >= length_ms);
 }
 
@@ -607,6 +653,18 @@ ThemeType ThemeClass::Next_Song(ThemeType theme, bool skip)
 	bool stop_at_end = !skip && RepeatMode == THEME_REPEAT_OFF;
 	bool again = !skip && (RepeatMode == THEME_REPEAT_ONE || (LoopCurrent && theme == Score) || (!IsShuffle && (unsigned)theme < (unsigned)Themes.Count() && Themes[theme]->Repeat));
 	if ((unsigned)theme >= (unsigned)Themes.Count() || !Themes[theme]->Available || !Themes[theme]->Enabled || !again) {
+		if (Options.IsDynamicMusic && ScenarioActive && GameActive && !Debug_Map && !stop_at_end) {
+			std::vector<MusicDirector::Candidate> cands;
+			for (int t = THEME_FIRST; t < Themes.Count(); t++) {
+				if (t != theme && Themes[t] != NULL && Is_Allowed((ThemeType)t)) {
+					cands.push_back(MusicDirector::Candidate{t, MusicDirector::Mood_Of_Track(Themes[t]->Name, Themes[t]->Fullname)});
+				}
+			}
+			int const pick = MusicDirector::Pick_Next(cands, Director.CurrentMood, ++DirectorSeed);
+			if (pick >= THEME_FIRST) {
+				return((ThemeType)pick);
+			}
+		}
 		if (IsShuffle == true) {
 
 			if (stop_at_end && !ShuffleDeck.empty() && ShuffleIndex >= (int)ShuffleDeck.size()) {
@@ -808,7 +866,7 @@ int ThemeClass::Play_Song(ThemeType theme)
 				}
 
 				Score = theme;
-				PlayStartTick = GetTickCount();
+				PlayStartTick = Theme_Now_Ms();
 				if ((unsigned)theme < (unsigned)Themes.Count()) Themes[theme]->FailCount = 0;
 				ListEnded = false;
 				LoopCurrent = LoopNext;
@@ -934,7 +992,7 @@ int ThemeClass::Play_Elapsed_Seconds(void) const
 {
 	if (Current == -1 || !Still_Playing() || (unsigned)Score >= (unsigned)Themes.Count()) return(0);
 	int total = Track_Length(Score);
-	int elapsed = (int)((GetTickCount() - PlayStartTick) / 1000UL);
+	int elapsed = (int)((Theme_Now_Ms() - PlayStartTick) / 1000UL);
 	if (total > 0 && elapsed > total) elapsed = total;
 	return(elapsed);
 }
@@ -945,7 +1003,7 @@ float ThemeClass::Play_Progress(void) const
 	if (Current == -1 || !Still_Playing() || (unsigned)Score >= (unsigned)Themes.Count()) return(0.0f);
 	float length_ms = Themes[Score]->Duration * 60000.0f;
 	if (length_ms <= 0.0f) return(0.0f);
-	float p = (float)(GetTickCount() - PlayStartTick) / length_ms;
+	float p = (float)(Theme_Now_Ms() - PlayStartTick) / length_ms;
 	return(p < 0.0f ? 0.0f : (p > 1.0f ? 1.0f : p));
 }
 
@@ -973,7 +1031,7 @@ bool ThemeClass::Seek_Fraction(float fraction)
 
 	float length_ms = Themes[Score]->Duration * 60000.0f;
 	DWORD offset_ms = (length_ms > 0.0f) ? (DWORD)(fraction * length_ms) : 0;
-	PlayStartTick = GetTickCount() - offset_ms;
+	PlayStartTick = Theme_Now_Ms() - offset_ms;
 	return(true);
 }
 
@@ -999,6 +1057,8 @@ void ThemeClass::Stop(bool fade)
 	**	An explicit stop ends a suspended score for good; it must not come back on resume.
 	*/
 	LowPowerHold = false;
+	MusicDirector::Reset(Director);
+	LastDirectorMs = 0;
 	if (Suspended) {
 		Suspended = false;
 		SuspendHold = false;
@@ -1115,7 +1175,7 @@ void ThemeClass::Resume(bool force)
 
 	DebugString("Theme::Resume(%d) at %d%%\n", Score, (int)(fraction * 100.0f));
 	float length_ms = Themes[Score]->Duration * 60000.0f;
-	PlayStartTick = GetTickCount() - (unsigned long)(length_ms > 0.0f ? fraction * length_ms : 0.0f);
+	PlayStartTick = Theme_Now_Ms() - (unsigned long)(length_ms > 0.0f ? fraction * length_ms : 0.0f);
 }
 
 
@@ -1338,6 +1398,10 @@ bool ThemeClass::Request_Mission_Song(ThemeType theme)
 /// </summary>
 void ThemeClass::Begin_Mission_Music(ThemeType start)
 {
+	MusicDirector::Reset(Director);
+	LastDirectorMs = 0;
+	IonSavedTheme = THEME_NONE;
+	IonSavedFraction = 0.0f;
 	if (start != THEME_NONE && Request_Mission_Song(start)) {
 		return;
 	}
@@ -1385,6 +1449,57 @@ void ThemeClass::Clear_Low_Power_Hold(void)
 	LowPowerHold = false;
 	if (Suspended && !SuspendHold) {
 		Resume(false);
+	}
+}
+
+
+void ThemeClass::Note_Combat_Event(float weight)
+{
+	if (Options.IsDynamicMusic && ScenarioActive && GameActive && !Debug_Map) {
+		MusicDirector::Note_Event(Director, weight);
+	}
+}
+
+
+void ThemeClass::Suspend_For_Ion_Storm(void)
+{
+	if (Current != -1 && Still_Playing() && Score >= THEME_FIRST && Score < Themes.Count()) {
+		IonSavedTheme = Score;
+		IonSavedFraction = Play_Progress();
+		Stop(true);
+	} else {
+		IonSavedTheme = THEME_NONE;
+		IonSavedFraction = 0.0f;
+	}
+}
+
+
+void ThemeClass::Resume_From_Ion_Storm(ThemeType fallback)
+{
+	ThemeType const saved = IonSavedTheme;
+	float const frac = std::clamp(IonSavedFraction, 0.0f, 0.99f);
+	IonSavedTheme = THEME_NONE;
+	IonSavedFraction = 0.0f;
+	if (saved >= THEME_FIRST && saved < Themes.Count() && Is_Available(saved) && Is_Enabled(saved)
+			&& ScoresPresent && Audio_Available() && !Debug_Quiet && Volume > 0) {
+		Stop(false);
+		Audio.StreamLowImpact = true;
+		Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(saved), 1, true, frac);
+		if (Current == -1 && frac > 0.0f) {
+			Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(saved), 1, true);
+		}
+		Audio.StreamLowImpact = false;
+		if (Current != -1) {
+			Audio.Fade_In_Sample(Current, Volume, THEME_CROSSFADE);
+			Score = saved;
+			Pending = THEME_PICK_ANOTHER;
+			float const length_ms = Themes[saved]->Duration * 60000.0f;
+			PlayStartTick = Theme_Now_Ms() - (unsigned long)(length_ms > 0.0f ? frac * length_ms : 0.0f);
+			return;
+		}
+	}
+	if (fallback != THEME_NONE && fallback != THEME_QUIET) {
+		Queue_Song(fallback);
 	}
 }
 

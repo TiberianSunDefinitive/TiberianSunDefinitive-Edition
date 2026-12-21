@@ -11,6 +11,7 @@
 #pragma once
 
 #include "house.hh"
+#include "scenvarstore.h"
 
 #include <array>
 #include <string>
@@ -27,13 +28,14 @@ class SpawnerConfigClass
 	public:
 
 		// Counts changes to what the game makes of a launch file, never the file's own vocabulary.
-		static constexpr int SCHEMA_VERSION = 2;
+		static constexpr int SCHEMA_VERSION = 3;
 
 		// One seat per house a match may hold (Sole Survivor seats sixteen), the numbered start
 		// positions a seat may name, and the fifty scenario flags the engine keeps.
 		static constexpr int SLOT_COUNT = 16;
 		static constexpr int START_POSITIONS = 8;
-		static constexpr int GLOBAL_FLAG_COUNT = 50;
+		static constexpr int GLOBAL_FLAG_COUNT = ScenVarStore::LEGACY_FLAG_COUNT;
+		static constexpr int GLOBAL_VALUE_COUNT = ScenVarStore::EXTENDED_FLAG_COUNT;
 
 		// Resume overrides the rest: a saved game carries its own type, options and houses.
 		enum class LaunchType {
@@ -129,6 +131,7 @@ class SpawnerConfigClass
 		int CampaignDifficulty = 1;
 		int CampaignCDifficulty = 1;
 		std::array<bool, GLOBAL_FLAG_COUNT> GlobalFlags = {};
+		std::array<int, GLOBAL_VALUE_COUNT> GlobalFlagValues = {};
 
 		// Where the machines reach one another, settled by whatever service arranged the match.
 		int TunnelId = 0;
@@ -162,6 +165,7 @@ class SpawnerConfigClass
 
 		// The match's seats, and where in them the machine reading the file sits.
 		std::array<SlotType, SLOT_COUNT> Slots;
+		std::array<int, SLOT_COUNT> SeatAIForce = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 		int HumanCount = 0;
 		int LocalSlot = 0;
 

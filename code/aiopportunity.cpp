@@ -15,10 +15,12 @@
 #include "_map.h"
 #include "_rules.h"
 #include "astar.h"
+#include "aiblock.h"
 #include "aiarmyctl.h"
 #include "aidefend.h"
 #include "aifix.h"
 #include "ailog.h"
+#include "aimemory.h"
 #include "aipersonality.h"
 #include "aitacticsctl.h"
 #include "aiveinthreat.h"
@@ -187,10 +189,12 @@ namespace
 	{
 		CliffsScanned = true;
 		Cliffs.clear();
-		Map.Reset_Iterator();
-		for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
-			if (cptr->Is_Tile_Destroyable_Cliff() && Map.In_Local_Radar(cptr->CellID, false)) {
-				Cliffs.push_back(cptr->CellID);
+		for (int y = 0; y < MAP_CELL_H; y++) {
+			for (int x = 0; x < MAP_CELL_W; x++) {
+				Cell const cell(x, y);
+				if (Map.In_Local_Radar(cell, false) && Map[cell].Is_Tile_Destroyable_Cliff()) {
+					Cliffs.push_back(cell);
+				}
 			}
 		}
 	}
@@ -496,7 +500,7 @@ namespace
 		if (type == NULL || (int)type->Armor < 0 || (int)type->Armor >= ARMOR_COUNT) {
 			return(0);
 		}
-		int const percent = (int)std::lround(data->Weapon->WarheadPtr->Modifier[type->Armor] * 100.0);
+		int const percent = (int)std::lround(data->Weapon->WarheadPtr->Armor_Modifier(type->Armor) * 100.0);
 		return(AIVeinThreat::Damage_Score(percent, data->Weapon->Attack));
 	}
 
@@ -782,6 +786,121 @@ namespace
 		}
 		return(best);
 	}
+	bool Is_Default_State(HouseStateType const & state)
+	{
+		if (state.NextCliff != 0 || state.CliffCell != Cell(0, 0) || state.CliffStarted != 0 || state.NextVein != 0) {
+			return(false);
+		}
+		for (int i = 0; i < MAX_HOLES; i++) {
+			if (!AIVeinThreat::Is_Empty(state.Veins[i])) {
+				return(false);
+			}
+		}
+		return(true);
+	}
+
+	void Write_Oppo_Record(HouseClass const * house, AIBlock::Writer & out)
+	{
+		int const slot = (house != NULL) ? (int)house->HeapID : -1;
+		HouseStateType const empty{};
+		HouseStateType const & state = (slot >= 0 && slot < SLOTS) ? State[slot] : empty;
+		out.Put_Int(state.NextCliff);
+		out.Put_Int(state.CliffCell.X);
+		out.Put_Int(state.CliffCell.Y);
+		out.Put_Int(state.CliffStarted);
+		out.Put_Int(state.NextVein);
+		for (int i = 0; i < MAX_HOLES; i++) {
+			AIVeinThreat::Threat const & v = state.Veins[i];
+			out.Put_Int(v.HoleX);
+			out.Put_Int(v.HoleY);
+			out.Put_Int(v.Damage);
+			out.Put_Int(v.Losses);
+			out.Put_Int(v.RouteHits);
+			out.Put_Int(v.Reached ? 1 : 0);
+			out.Put_Int(v.Tried ? 1 : 0);
+			out.Put_Int(v.RetryAt);
+			out.Put_Int(v.Sent);
+		}
+	}
+
+	void Read_Oppo_Record(HouseClass * house, AIBlock::Reader & in)
+	{
+		int const slot = (house != NULL) ? (int)house->HeapID : -1;
+		if (slot < 0 || slot >= SLOTS) {
+			return;
+		}
+		HouseStateType parsed{};
+		int cx = 0, cy = 0;
+		in.Get_Int(parsed.NextCliff);
+		in.Get_Int(cx);
+		in.Get_Int(cy);
+		parsed.CliffCell = Cell(cx, cy);
+		in.Get_Int(parsed.CliffStarted);
+		in.Get_Int(parsed.NextVein);
+		for (int i = 0; i < MAX_HOLES; i++) {
+			AIVeinThreat::Threat & v = parsed.Veins[i];
+			int reached = 0, tried = 0;
+			in.Get_Int(v.HoleX);
+			in.Get_Int(v.HoleY);
+			in.Get_Int(v.Damage);
+			in.Get_Int(v.Losses);
+			in.Get_Int(v.RouteHits);
+			in.Get_Int(reached);
+			in.Get_Int(tried);
+			in.Get_Int(v.RetryAt);
+			in.Get_Int(v.Sent);
+			v.Reached = (reached != 0);
+			v.Tried = (tried != 0);
+		}
+		if (!in.Failed_()) {
+			State[slot] = parsed;
+			LastFrame = Frame;
+		} else {
+			State[slot] = HouseStateType();
+		}
+	}
+
+	void Clear_Oppo_Record(HouseClass * house)
+	{
+		int const slot = (house != NULL) ? (int)house->HeapID : -1;
+		if (slot >= 0 && slot < SLOTS) {
+			State[slot] = HouseStateType();
+		}
+	}
+
+	uint32_t Digest_Oppo_Record(HouseClass const * house)
+	{
+		int const slot = (house != NULL) ? (int)house->HeapID : -1;
+		if (slot < 0 || slot >= SLOTS || Is_Default_State(State[slot])) {
+			return(0);
+		}
+		HouseStateType const & state = State[slot];
+		uint32_t hash = 2166136261u;
+		auto mix = [&hash](int v) {
+			hash ^= static_cast<uint32_t>(v);
+			hash *= 16777619u;
+		};
+		mix(state.NextCliff);
+		mix(state.CliffCell.X);
+		mix(state.CliffCell.Y);
+		mix(state.CliffStarted);
+		mix(state.NextVein);
+		for (int i = 0; i < MAX_HOLES; i++) {
+			AIVeinThreat::Threat const & v = state.Veins[i];
+			mix(v.HoleX);
+			mix(v.HoleY);
+			mix(v.Damage);
+			mix(v.Losses);
+			mix(v.RouteHits);
+			mix(v.Reached ? 1 : 0);
+			mix(v.Tried ? 1 : 0);
+			mix(v.RetryAt);
+			mix(v.Sent);
+		}
+		return(hash == 0 ? 1u : hash);
+	}
+
+	bool const OppoRegistered = AIMemory::Register({ AIBlock::Tag('O', 'P', 'P', 'O'), Write_Oppo_Record, Read_Oppo_Record, Clear_Oppo_Record, Digest_Oppo_Record });
 }
 
 void AIOpportunity::Update(HouseClass * house)

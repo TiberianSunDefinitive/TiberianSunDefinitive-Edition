@@ -27,6 +27,10 @@ void Set_User_Directory(char const * path);
  */
 std::string Data_Directory_Name(void);
 std::string User_Directory_Name(void);
+std::string const & Deployment_Project_Name(void);
+std::string const & Deployment_Project_Version(void);
+std::string const & Deployment_Saved_Games_Folder(void);
+std::string Deployment_Window_Title(void);
 void Set_Profile_Request(char const * name);
 char const * Profile_Request(void);
 

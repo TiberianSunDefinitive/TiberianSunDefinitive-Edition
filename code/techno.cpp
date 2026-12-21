@@ -129,6 +129,10 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "dontscoretally.h"
+#include "ironcurtain.h"
+#include "walltarget.h"
+#include "zerorangetarget.h"
 #include "observerview.h"
 #include "aiattackctl.h"
 #include "aidefend.h"
@@ -139,8 +143,15 @@
 #include "aitarget.h"
 #include "aivision.h"
 #include "autotarget.h"
+#include "burstsound.h"
+#include "ebolt.h"
+#include "pipstyle.h"
 
 #include "startdelivery.h"
+#include "spawnreveal.h"
+#include "rocketlogic.h"
+#include "rocketloco.h"
+#include "kamikazetracker.h"
 #include "techno.h"
 
 #include "accessoptions.h"
@@ -158,6 +169,11 @@
 #include "actionline.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "airdeploy.h"
+#include "buildtimemult.h"
+#include "crewcount.h"
+#include "harvesterquarry.h"
+#include "unittransform.h"
 #include "anim.h"
 #include "barreltip.h"
 #include "battleoverlay.h"
@@ -174,6 +190,7 @@
 #include "wallcost.h"
 #include "bullet.h"
 #include "bullettype.h"
+#include "torpedo.h"
 #include "ccrand.h"
 #include "cell.h"
 #include "cliffjump.h"
@@ -192,6 +209,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "harvscatter.h"
+#include "healertriage.h"
 #include "savestamps.h"
 #include "simcache.h"
 #include "objective.h"
@@ -214,6 +232,7 @@
 #include "infatype.h"
 #include "inline.h"
 #include "ion.h"
+#include "weathersurface.h"
 #include "isotile.h"
 #include "isotype.h"
 #include "language/language.h"
@@ -254,7 +273,10 @@
 #include "damagekeys.h"
 #include "friendlyfire.h"
 #include "tibmix.h"
+#include "tiberium.h"
 #include "tracker.h"
+#include "pipoffsets.h"
+#include "resourcepips.h"
 #include "uicontrol.h"
 #include "unit.h"
 #include "unitchatter.h"
@@ -380,7 +402,11 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	NearbyObject(NULL),
 	StunDuration(0),
 	LimpetType(0),
-	VoiceSeed(-1)
+	VoiceSeed(-1),
+	IronCurtainFrames(0),
+	SpawnTarget(NULL),
+	SpawnLaunchCooldown(0),
+	SpawnInitialized(false)
 {
 	if (house != NULL) {
 		ActLike = house->ActLike;
@@ -553,7 +579,7 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 		WeaponTypeClass const * wptr = PrimaryWeapon;
 		if (wptr != NULL) {
 			if (wptr->WarheadPtr != NULL) {
-				w1 = wptr->WarheadPtr->Modifier[armor] * 1000;
+				w1 = static_cast<int>(wptr->WarheadPtr->Armor_Modifier(armor) * 1000);
 			}
 			if (In_Range(target, 0)) w1 *= 2;
 		}
@@ -571,7 +597,7 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 		WeaponTypeClass const * wptr = SecondaryWeapon;
 		if (wptr != NULL) {
 			if (wptr->WarheadPtr != NULL) {
-				w2 = wptr->WarheadPtr->Modifier[armor] * 1000;
+				w2 = static_cast<int>(wptr->WarheadPtr->Armor_Modifier(armor) * 1000);
 			}
 		}
 		if (In_Range(target, 1)) w2 *= 2;
@@ -584,10 +610,10 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 		if (tertiary != NULL && tertiary->WarheadPtr != NULL && !tertiary->WarheadPtr->IsWebby) {
 			FireErrorType const ok3 = Can_Fire(target, TertiaryWeapon::Slot);
 			if (ok3 != FIRE_CANT && ok3 != FIRE_ILLEGAL && ok3 != FIRE_REARM) {
-				bool const primary_able = ok1 != FIRE_CANT && ok1 != FIRE_ILLEGAL && PrimaryWeapon != NULL && PrimaryWeapon->WarheadPtr != NULL && PrimaryWeapon->WarheadPtr->Modifier[armor] > 0;
-				bool const secondary_able = ok != FIRE_CANT && ok != FIRE_ILLEGAL && SecondaryWeapon != NULL && SecondaryWeapon->WarheadPtr != NULL && SecondaryWeapon->WarheadPtr->Modifier[armor] > 0;
+				bool const primary_able = ok1 != FIRE_CANT && ok1 != FIRE_ILLEGAL && PrimaryWeapon != NULL && PrimaryWeapon->WarheadPtr != NULL && PrimaryWeapon->WarheadPtr->Armor_Modifier(armor) > 0;
+				bool const secondary_able = ok != FIRE_CANT && ok != FIRE_ILLEGAL && SecondaryWeapon != NULL && SecondaryWeapon->WarheadPtr != NULL && SecondaryWeapon->WarheadPtr->Armor_Modifier(armor) > 0;
 				bool const in_range = In_Range(target, TertiaryWeapon::Slot);
-				int const w3 = TertiaryWeapon::Weight(tertiary->WarheadPtr->Modifier[armor], in_range);
+				int const w3 = TertiaryWeapon::Weight(tertiary->WarheadPtr->Armor_Modifier(armor), in_range);
 				if (TertiaryWeapon::Selected(std::max(w1, w2), w3, in_range, primary_able || secondary_able)) {
 					return(TertiaryWeapon::Slot);
 				}
@@ -632,10 +658,7 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
  *=============================================================================================*/
 int TechnoClass::How_Many_Survivors(void) const
 {
-	if (TClass->IsCrew) {
-		return(1);
-	}
-	return(0);
+	return(CrewCount::Survivor_Count(TClass->IsCrew, TClass->CrewCount));
 }
 
 
@@ -704,6 +727,83 @@ bool TechnoClass::Is_Tiberium_Healer(void) const
 {
 	WeaponTypeClass const * weapon = PrimaryWeapon;
 	return(weapon != NULL && weapon->Attack > 0 && weapon->WarheadPtr != NULL && weapon->WarheadPtr->TiberiumFriendlyHeal > 0);
+}
+
+
+unsigned char TechnoClass::Heal_Kind(int which) const
+{
+	if (Combat_Damage(which) >= 0) {
+		return(HealerTriage::KIND_NONE);
+	}
+	WeaponTypeClass const * weapon = NULL;
+	if (which >= 0) {
+		weapon = Get_Class_Weapon_Data(which)->Weapon;
+	} else {
+		weapon = PrimaryWeapon != NULL ? PrimaryWeapon : SecondaryWeapon;
+	}
+	WarheadTypeClass const * wh = (weapon != NULL) ? weapon->WarheadPtr : NULL;
+	return(HealerTriage::Classify(
+		true,
+		wh != NULL,
+		wh != NULL && wh->Modifier[ARMOR_NONE] > 0.0,
+		wh != NULL && wh->Modifier[ARMOR_STEEL] > 0.0,
+		RTTI == RTTI_INFANTRY));
+}
+
+
+bool TechnoClass::Can_Heal_Target(TechnoClass const * target, int which) const
+{
+	if (target == NULL || target == this || !target->IsActive || target->IsInLimbo || target->Strength <= 0) {
+		return(false);
+	}
+	unsigned char const kind = Heal_Kind(which);
+	if (kind == HealerTriage::KIND_NONE) {
+		return(false);
+	}
+	bool const is_aircraft = (target->RTTI == RTTI_AIRCRAFT);
+	bool const altitude_ok = is_aircraft
+		&& CarryallRules::Allied_Healer_Altitude_OK(target->HeightAGL, static_cast<AircraftClass const *>(target)->Is_Low_Loaded_Carryall());
+	bool const on_building = is_aircraft && Map[target->Center_Coord()].Cell_Building() != NULL;
+	return(HealerTriage::Can_Treat_Kind(
+		kind,
+		target->RTTI == RTTI_INFANTRY,
+		is_aircraft,
+		target->Considered_Vehicle(),
+		target->Not_Underground(),
+		altitude_ok,
+		on_building));
+}
+
+
+namespace
+{
+	HealerTriage::Patient Make_Patient_Info(TechnoClass const * healer, TechnoClass const * target, Coord const & from)
+	{
+		HealerTriage::Patient p;
+		p.Strength = target->Strength;
+		p.MaxStrength = std::max(1, (int)target->TClass->MaxStrength);
+		p.DistanceLeptons = (from != COORD_NONE) ? from.Distance_To(target->Center_Coord()) : healer->Distance_To(target);
+		p.WeaponRangeLeptons = std::max(healer->Weapon_Range(0), healer->Weapon_Range(1));
+		p.Cost = target->TClass->Raw_Cost();
+		p.VeteranRank = target->Veterancy.Is_Elite() ? 2 : (target->Veterancy.Is_Veteran() ? 1 : 0);
+		p.IsConditionRed = target->HealthRatio <= Rule->ConditionRed;
+		p.IsConditionYellow = target->HealthRatio <= Rule->ConditionYellow;
+		p.Engaged = target->TarCom != NULL;
+		if (!healer->Is_Tiberium_Friendly()) {
+			CellClass const & cell = Map[target->Center_Coord()];
+			p.OnDamagingHazard = cell.Tiberium_Type_Here() != TIBERIUM_NONE;
+		}
+		return(p);
+	}
+}
+
+
+int TechnoClass::Patient_Triage_Score(TechnoClass const * target, Coord const & from) const
+{
+	if (target == NULL) {
+		return(0);
+	}
+	return(HealerTriage::Patient_Score(Make_Patient_Info(this, target, from)));
 }
 
 
@@ -944,6 +1044,7 @@ void TechnoClass::Init(void)
 /// </summary>
 TechnoClass::~TechnoClass(void)
 {
+	Release_Spawner_Aircraft(false);
 	AIVision::Forget_Object(this);
 	AIDefend::Forget(this);
 	House=0;
@@ -987,6 +1088,7 @@ int TechnoClass::Time_To_Build_For(TechnoTypeClass const & type, HouseClass cons
 	int val = type.Time_To_Build();
 
 	val *= house.BuildSpeedBias;
+	val = BuildTimeMult::Apply(val, type.BuildTimeMultiplier);
 
 	/*
 	**	Adjust the time to build based on the power output of the owning house.
@@ -1445,6 +1547,50 @@ struct HdObjectScope
 int Hd_Pip(int pip)
 {
 	return (pip >= UNITIND_PIP_EMPTY && pip <= UNITIND_PIP_BLUE) ? pip : UNITIND_PIP_GREEN;
+}
+
+void Draw_Single_Resource_Pip(Point2D const & pos, Rect const & rect, ShapeSet const * pip_shapes, int raw_pip_index)
+{
+	int const frame_count = (pip_shapes != NULL) ? pip_shapes->Get_Count() : 0;
+	ResourcePips::ResolvedPip const resolved = ResourcePips::Resolve_Pip_Frame(raw_pip_index, frame_count, UnitInd_Active());
+	if (resolved.UseHd) {
+		UnitInd_Pip(pos, resolved.Frame);
+	} else if (pip_shapes != NULL && resolved.Frame >= 0) {
+		Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, resolved.Frame, pos, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+	}
+}
+
+void Draw_Resource_Pip_Row(Point2D const & xy, Point2D const & offset, Rect const & rect, ShapeSet const * pip_shapes, int max_pips, StorageClass const & storage, int total_pips, bool is_weeder)
+{
+	if (max_pips <= 0) {
+		return;
+	}
+	int const filled = std::clamp(total_pips, 0, max_pips);
+	int index = 0;
+	if (is_weeder) {
+		int const weed_pip = (Rule != NULL) ? Rule->WeedPipIndex : ResourcePips::DEFAULT_WEED_PIP_INDEX;
+		for (; index < filled; index++) {
+			Draw_Single_Resource_Pip(xy + offset * index, rect, pip_shapes, weed_pip);
+		}
+	} else {
+		ResourcePips::TypeSlot slots[ResourcePips::MAX_STORAGE_SLOTS]{};
+		int const slot_count = std::clamp(std::max(4, Tiberiums.Count()), 4, ResourcePips::MAX_STORAGE_SLOTS);
+		for (int slot = 0; slot < slot_count; slot++) {
+			TiberiumClass const * tib = (slot < Tiberiums.Count()) ? Tiberiums[slot] : NULL;
+			slots[slot].Amount = storage.Get_Amount(slot);
+			slots[slot].PipIndex = (tib != NULL) ? tib->PipIndex : ResourcePips::Default_Pip_Index(slot);
+			slots[slot].DrawOrder = (tib != NULL) ? tib->PipDrawOrder : ResourcePips::Default_Pip_Draw_Order(slot);
+		}
+		ResourcePips::DrawPlan const plan = ResourcePips::Allocate_Pips(slots, slot_count, filled);
+		for (int k = 0; k < plan.SlotCount; k++) {
+			for (int n = 0; n < plan.PipCount[k] && index < max_pips; n++, index++) {
+				Draw_Single_Resource_Pip(xy + offset * index, rect, pip_shapes, plan.PipIndex[k]);
+			}
+		}
+	}
+	for (; index < max_pips; index++) {
+		Draw_Single_Resource_Pip(xy + offset * index, rect, pip_shapes, PIP_EMPTY);
+	}
 }
 
 }
@@ -2037,6 +2183,11 @@ bool TechnoClass::Limbo(void)
 	}
 	bool const limboed = BASECLASS::Limbo();
 	if (limboed) {
+		if (Strength <= 0) {
+			Release_Spawner_Aircraft(true);
+		} else {
+			Stop_Spawner();
+		}
 		SimCache::On_Techno_Limbo(this);
 	}
 	return(limboed);
@@ -2468,20 +2619,15 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 	}
 	if ((RTTI != RTTI_INFANTRY || !((InfantryClass *)this)->IsBerzerk) && ally) {
 		if (Combat_Damage() < 0 || engineer || tiberium_heal) {
-			if (object->HealthRatio == Rule->ConditionGreen) {
+			if (object->HealthRatio >= Rule->ConditionGreen) {
 				BEnd(BENCH_EVAL_OBJECT);
 				return(false);
 			}
-			if (object->RTTI == RTTI_AIRCRAFT && RTTI == RTTI_UNIT) {
-				if (!CarryallRules::Allied_Healer_Altitude_OK(object->HeightAGL, ((AircraftClass const *)object)->Is_Low_Loaded_Carryall())) {
-					BEnd(BENCH_EVAL_OBJECT);
-					return(false);
-				}
-				if (Map[object->Center_Coord()].Cell_Building()) {
-					BEnd(BENCH_EVAL_OBJECT);
-					return(false);
-				}
-			} else if (RTTI == RTTI_UNIT && !object->Considered_Vehicle()) {
+			if (Combat_Damage() < 0 && !Can_Heal_Target(object)) {
+				BEnd(BENCH_EVAL_OBJECT);
+				return(false);
+			}
+			if (Rule->HealerEscort && !engineer && Is_Foot() && static_cast<FootClass const *>(this)->Recently_Unreachable(object)) {
 				BEnd(BENCH_EVAL_OBJECT);
 				return(false);
 			}
@@ -2613,6 +2759,15 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 		return(false);
 	}
 
+	if (ZeroRangeTarget::Should_Skip_Auto_Target(
+			otype == RTTI_BUILDING,
+			object->Considered_Vehicle(),
+			object->PrimaryWeapon != NULL,
+			object->PrimaryWeapon != NULL ? object->PrimaryWeapon->Range : 0)) {
+		BEnd(BENCH_EVAL_OBJECT);
+		return(false);
+	}
+
 	/*
 	**	SPECIAL CASE: Friendly units won't automatically fire on buildings
 	**	if the building is not aggressive. That is, unless it is part of a team. A team
@@ -2668,6 +2823,14 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 			return(false);
 		}
 	}
+	if (method & THREAT_HARVESTERS) {
+		bool const is_unit = (object->RTTI == RTTI_UNIT);
+		bool const is_harv = is_unit && static_cast<UnitClass const *>(object)->Class->IsToHarvest;
+		if (!HarvesterQuarry::Accepts_Target(is_unit, is_harv)) {
+			BEnd(BENCH_EVAL_OBJECT);
+			return(false);
+		}
+	}
 
 	CellClass * cell_this = &Map[Get_Coord()];
 	CellClass * cell_that = &Map[object->Get_Coord()];
@@ -2706,11 +2869,33 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 	}
 
 
+	{
+		int const which = What_Weapon_Should_I_Use(const_cast<TechnoClass *>(object));
+		WeaponTypeClass const * const chosen = (which >= 0) ? Get_Class_Weapon_Data(which)->Weapon : NULL;
+		bool const in_team = Is_Foot() && ((FootClass const *)this)->Team != NULL;
+		if (chosen != NULL && chosen->WarheadPtr != NULL && !chosen->WarheadPtr->Can_Passive_Acquire_Armor(object->TClass->Armor)) {
+			BEnd(BENCH_EVAL_OBJECT);
+			return(false);
+		}
+		if (chosen != NULL && chosen->Bullet != NULL
+			&& !Torpedo::Allows_Auto_Target(chosen->Bullet->IsTorpedo, Map[object->Center_Coord()].Land_Type() == LAND_WATER, in_team)) {
+			BEnd(BENCH_EVAL_OBJECT);
+			return(false);
+		}
+	}
+
 	/*
 	**	If this target value is better than the previously recorded best
 	**	target value then record this target for possible return as the
 	**	best.
 	*/
+	if (Rule->HealerEscort && ally && (RTTI != RTTI_INFANTRY || !((InfantryClass *)this)->IsBerzerk)
+		&& (Combat_Damage() < 0 || tiberium_heal)) {
+		value = Patient_Triage_Score(object, coord);
+		BEnd(BENCH_EVAL_OBJECT);
+		return(value > 0);
+	}
+
 	value = Target_Threat((TechnoClass *)object, coord);
 
 	/*
@@ -2773,7 +2958,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 		if (ranks_targets) {
 			// The weapon the unit would use decides whether the target can be hurt at all.
 			WeaponTypeClass const * const hunt_weapon = Get_Class_Weapon_Data(What_Weapon_Should_I_Use((AbstractClass *)object))->Weapon;
-			bool const can_damage = hunt_weapon != NULL && hunt_weapon->WarheadPtr != NULL && hunt_weapon->WarheadPtr->Modifier[object->Class_Of()->Armor] != 0;
+			bool const can_damage = hunt_weapon != NULL && hunt_weapon->WarheadPtr != NULL && hunt_weapon->WarheadPtr->Armor_Modifier(object->Class_Of()->Armor) != 0;
 			value += Stance::Target_Tier_Bonus(Stance::Target_Tier(object->RTTI == RTTI_UNIT || object->RTTI == RTTI_AIRCRAFT || object->Considered_Vehicle(),
 				object->RTTI == RTTI_INFANTRY, object->RTTI == RTTI_BUILDING && object->PrimaryWeapon != NULL, can_damage));
 		}
@@ -2838,32 +3023,59 @@ bool TechnoClass::Evaluate_Cell(ThreatType method, int mask, Cell const & cell, 
 	}
 
 	ObjectClass const * tentative = cellptr->Cell_Occupier(true);
-	TechnoClass * tech = NULL;
 	if (tentative == NULL) {
 		tentative = cellptr->Cell_Occupier(false);
 	}
 
+	if (Combat_Damage() < 0 || (Rule->HealerEscort && Is_Tiberium_Healer())) {
+		TechnoClass const * best_tech = NULL;
+		int best_val = 0;
+		while (tentative != NULL) {
+			if (tentative != this) {
+				TechnoClass * candidate = Dynamic_Cast<TechnoClass *>((ObjectClass *)tentative);
+				if (candidate != NULL && !Prone_Hold_Hides(this, candidate, range)) {
+					int cand_val = 0;
+					if (Evaluate_Object(method, mask, range, candidate, cand_val) && (best_tech == NULL || cand_val > best_val)) {
+						best_tech = candidate;
+						best_val = cand_val;
+					}
+				}
+			}
+			tentative = tentative->Next;
+		}
+		if (best_tech != NULL) {
+			*object = best_tech;
+			value = best_val;
+			BEnd(BENCH_EVAL_CELL);
+			return(true);
+		}
+		BEnd(BENCH_EVAL_CELL);
+		return(false);
+	}
+
+	TechnoClass * tech = NULL;
 	while (tentative != NULL) {
 		if (tentative != this) {
-			tech = Dynamic_Cast<TechnoClass *>((ObjectClass *)tentative);
+			TechnoClass * candidate = Dynamic_Cast<TechnoClass *>((ObjectClass *)tentative);
 
 			// A soldier the scan cannot notice must not stand in for the others in its cell.
-			if (tech && !Prone_Hold_Hides(this, tech, range)) {
-				bool const ally = LifeformThreat::Counts_As_Ally(House->Is_Ally(tech), Hostile_Lifeform_To(House, tech));
-				if (Combat_Damage() < 0) {
-					if (tech->HealthRatio < Rule->ConditionGreen && ally) break;
-				} else if (Is_Tiberium_Healer() && tech->Is_Tiberium_Friendly()) {
-					if (tech->HealthRatio < Rule->ConditionGreen && ally) break;
+			if (candidate && !Prone_Hold_Hides(this, candidate, range)) {
+				bool const ally = LifeformThreat::Counts_As_Ally(House->Is_Ally(candidate), Hostile_Lifeform_To(House, candidate));
+				if (Is_Tiberium_Healer() && candidate->Is_Tiberium_Friendly()) {
+					if (candidate->HealthRatio < Rule->ConditionGreen && ally) {
+						tech = candidate;
+						break;
+					}
 				} else {
 					if (!ally
-						|| (RTTI == RTTI_INFANTRY
-							&& (((InfantryClass*)this)->IsBerzerk
-							|| (((InfantryClass*)this)->Class->IsEngineer
-								&& CurrentMission == MISSION_GUARD_AREA
-								&& tech->HealthRatio <= Rule->ConditionRed
-								&& tech->RTTI == RTTI_BUILDING
-								&& ((BuildingClass*)tech)->Class->Cost_Of(tech->House) > 0)))) {
+						|| (RTTI == RTTI_INFANTRY && ((InfantryClass*)this)->IsBerzerk)
+						|| (Is_Renovator()
+							&& CurrentMission == MISSION_GUARD_AREA
+							&& candidate->HealthRatio <= Rule->ConditionRed
+							&& candidate->RTTI == RTTI_BUILDING
+							&& ((BuildingClass*)candidate)->Class->Cost_Of(candidate->House) > 0)) {
 
+						tech = candidate;
 						break;
 					}
 				}
@@ -2970,7 +3182,7 @@ int TechnoClass::Evaluate_Just_Cell(Cell const & cell) const
 	/*
 	**	If this is a friendly wall, then don't attack it.
 	*/
-	if (cellptr->Owner == HOUSE_NONE || House->Is_Ally(Houses[cellptr->Owner])) {
+	if (!WallTarget::Owner_Index_Valid((int)cellptr->Owner, Houses.Count()) || Houses[cellptr->Owner] == NULL || House->Is_Ally(Houses[cellptr->Owner])) {
 		BEnd(BENCH_EVAL_WALL);
 		return(0);
 	}
@@ -3053,8 +3265,8 @@ static bool Evaluate_Low_Loaded_Carryall(
 	if (zone != -1 && Map.Get_Cell_Zone(air_cell, self->TClass->MZone, true) != zone) {
 		return(false);
 	}
-	bool const is_healer = self->Combat_Damage() < 0;
-	bool const is_tib_healer = !is_healer && self->Is_Tiberium_Healer();
+	bool const is_healer = (self->Heal_Kind() & HealerTriage::KIND_MECHANICAL) != 0;
+	bool const is_tib_healer = self->Combat_Damage() >= 0 && self->Is_Tiberium_Healer();
 	bool const is_berzerk = self->RTTI == RTTI_INFANTRY && ((InfantryClass const *)self)->IsBerzerk;
 	if (!CarryallRules::Cell_Ally_Enemy_OK(
 		is_healer,
@@ -3148,15 +3360,23 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 	**	Hack for dogs, 'cause they can only consider infantrymen to be a
 	**	threat.  Medics also.
 	*/
-	if (RTTI == RTTI_INFANTRY) {
-		if (Combat_Damage() < 0) {
-			method = ThreatType(THREAT_INFANTRY|THREAT_ALLIES|(method & (THREAT_RANGE|THREAT_AREA)));
-		} else if (((InfantryClass *)this)->Class->IsEngineer) {
-			method = ThreatType(method & ~(THREAT_INFANTRY|THREAT_VEHICLES));
+	unsigned char const heal_kind = Heal_Kind();
+	if (heal_kind != HealerTriage::KIND_NONE) {
+		int heal_threats = THREAT_ALLIES | (method & (THREAT_RANGE | THREAT_AREA));
+		if (heal_kind & HealerTriage::KIND_ORGANIC) {
+			heal_threats |= THREAT_INFANTRY;
 		}
+		if (heal_kind & HealerTriage::KIND_MECHANICAL) {
+			heal_threats |= THREAT_VEHICLES;
+		}
+		method = ThreatType(heal_threats);
+	} else if (RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsEngineer) {
+		method = ThreatType(method & ~(THREAT_INFANTRY | THREAT_VEHICLES));
 	} else if (RTTI == RTTI_UNIT) {
 		if (Combat_Damage() < 0) {
 			method = ThreatType(THREAT_VEHICLES|THREAT_ALLIES|(method & (THREAT_RANGE|THREAT_AREA)));
+		} else if (Is_Renovator()) {
+			method = ThreatType(method & ~(THREAT_INFANTRY|THREAT_VEHICLES));
 		}
 	}
 
@@ -3169,7 +3389,7 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 	if (method & THREAT_AIR) mask |= (1 << RTTI_AIRCRAFT);
 	if (method & (THREAT_BUILDINGS|THREAT_FACTORIES|THREAT_POWER|THREAT_BASE_DEFENSE|THREAT_TIBERIUM|THREAT_CAPTURE)) mask |= (1 << RTTI_BUILDING);
 	if (method & THREAT_INFANTRY) mask |= (1 << RTTI_INFANTRY);
-	if (method & (THREAT_VEHICLES|THREAT_TIBERIUM)) mask |= (1 << RTTI_UNIT);
+	if (method & (THREAT_VEHICLES|THREAT_TIBERIUM|THREAT_HARVESTERS)) mask |= (1 << RTTI_UNIT);
 
 	/*
 	**	Limit area target scans use a method where the actual map cells are
@@ -3195,9 +3415,9 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		**	BG: Miserable hack to get the stupid doctor to actually do area
 		**	guarding.
 		*/
-		if (Combat_Damage() < 0 && CurrentMission == MISSION_GUARD) {
+		if (heal_kind != HealerTriage::KIND_NONE && (CurrentMission == MISSION_GUARD || (CurrentMission == MISSION_GUARD_AREA && TClass->ThreatRange == 0))) {
 			/*
-			**	Medics look for wounded friendly infantry within HealerGuardRange cells
+			**	Healers look for wounded allies within HealerGuardRange cells
 			**	(original 2; the Definitive rules widen it).
 			*/
 			range = CELL_LEPTON * Rule->HealerGuardRange;
@@ -3324,14 +3544,15 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		// Units that rank targets by tier (Aggressive, or Definitive Guard/Hold Ground) scan every ring for the best score.
 		bool const ranks_targets = Is_Foot() && (Stance::Hunts_In_Sight(((FootClass const *)this)->Stance)
 			|| (RTTI != RTTI_AIRCRAFT && Stance::Engages_Buildings(((FootClass const *)this)->Stance, Rulesets::Is_Definitive(), Session.Type == GAME_NORMAL)));
-		bool const keep_best = AIFix::Ring_Scan_Keeps_Best() || ranks_targets;
+		bool const healer_triage = Rule->HealerEscort && (heal_kind != HealerTriage::KIND_NONE || Is_Tiberium_Healer());
+		bool const keep_best = AIFix::Ring_Scan_Keeps_Best() || ranks_targets || healer_triage;
 
 		// A defence's scan outside the campaign keeps structures that are no defence themselves apart and takes one only
 		// when it found nothing else, so the rest are compared as if such structures were not there (defencetarget.h).
 		bool const defence_scan = Session.Type != GAME_NORMAL && RTTI == RTTI_BUILDING && (method & THREAT_RANGE) != 0;
 		DefenceTarget::Spare<TechnoClass> spare;
 
-		bool const can_prune_rings = Phase2_Optimisations && !(method & THREAT_CIVILIANS);
+		bool const can_prune_rings = Phase2_Optimisations && !(method & THREAT_CIVILIANS) && !healer_triage;
 		int ring_effective_mask = 0;
 		int ring_center_slack = 0;
 		int ring_occ_slack = 0;
@@ -3474,7 +3695,7 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 			**	Bail early if a target has already been found and the range is at
 			**	one of the breaking points (i.e., normal range or range * 2).
 			*/
-			if (bestobject != NULL && !ranks_targets) {
+			if (bestobject != NULL && !ranks_targets && !healer_triage) {
 				if (radius == crange/4) {
 					return((ObjectClass *)bestobject);
 				}
@@ -3542,7 +3763,8 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		**	through 16x16 sector buckets, pruning sectors whose proven mathematical upper
 		**	bound cannot beat or tie-break against the best candidate found so far.
 		*/
-		if (Phase2_Optimisations) {
+		bool const healer_hunt_triage = Rule->HealerEscort && (heal_kind != HealerTriage::KIND_NONE || Is_Tiberium_Healer());
+		if (Phase2_Optimisations && !healer_hunt_triage) {
 			SimCache::Ensure_Techno_Sectors();
 
 			bool const in_cells = AIFix::Threat_Distance_In_Cells();
@@ -3781,6 +4003,7 @@ bool TechnoClass::Is_Voxel_Loaded(void) const
  *=============================================================================================*/
 void TechnoClass::AI(void)
 {
+	IronCurtainFrames = IronCurtain::Tick_Timer(IronCurtainFrames);
 	if (Is_Voxel_Loaded()) {
 		Rocking_AI();
 		if (!IsActive) {
@@ -3794,7 +4017,7 @@ void TechnoClass::AI(void)
 		return(techno != NULL && Is_Tiberium_Healer() && techno->Is_Tiberium_Friendly());
 	};
 	if (!House->Is_Human_Player() && TarCom != NULL && House->Is_Ally(TarCom) && Combat_Damage() >= 0 && !tiberium_heal_target()) {
-		if (RTTI != RTTI_AIRCRAFT && (RTTI != RTTI_INFANTRY || !((InfantryClass *)this)->Class->IsEngineer)) {
+		if (RTTI != RTTI_AIRCRAFT && !Is_Renovator()) {
 			Assign_Target(NULL);
 		}
 	}
@@ -3851,6 +4074,10 @@ void TechnoClass::AI(void)
 
 	if (Has_Independent_Tertiary()) {
 		Tertiary_AI();
+	}
+
+	if (TClass != NULL && TClass->Spawns != NULL && TClass->SpawnsNumber > 0) {
+		Spawner_AI();
 	}
 
 	/*
@@ -3921,6 +4148,18 @@ void TechnoClass::AI(void)
 	**	upon an object it can never hit (because it can't reach it), then abort the tarcom
 	*/
 	bool player_attack = Keeps_Player_Attack();
+	bool const exempt_mission = AutoTarget::Is_Exempt_Mission(
+		CurrentMission == MISSION_CAPTURE || MissionQueue == MISSION_CAPTURE,
+		CurrentMission == MISSION_SABOTAGE || MissionQueue == MISSION_SABOTAGE,
+		CurrentMission == MISSION_UNLOAD || MissionQueue == MISSION_UNLOAD);
+	if (AutoTarget::Should_Run_Periodic_Recheck(
+			static_cast<unsigned>(Frame),
+			Fetch_ID(),
+			TarCom != NULL,
+			player_attack,
+			exempt_mission) && !Can_Retain_Auto_Target(false)) {
+		Assign_Target(NULL);
+	}
 	// A vehicle sent at a veinhole while still in its factory stands in no zone yet: it keeps the target until it is out.
 	bool const leaving_factory = RTTI == RTTI_UNIT && In_Radio_Contact() && AIOpportunity::On_Vein_Errand((FootClass const *)this);
 	if (RTTI != RTTI_AIRCRAFT && TarCom != NULL && !Is_In_Team() && !player_attack && !leaving_factory) {
@@ -4295,18 +4534,30 @@ bool TechnoClass::Select(void)
 
 	if (BASECLASS::Select()) {
 
-		/*
-		**	Speak a confirmation of selection.
-		*/
-		if (House->Is_Player_Control() && AllowVoice) {
-			if (Tag != NULL) {
+		if (House != NULL && House->Is_Player_Control()) {
+			TargetClass const self(this);
+			if (!Debug_Map && Tag != NULL) {
 				Tag->Spring(TEVENT_SELECTED, this);
 			}
-			Response_Select();
+			if (AllowVoice && self.As_Techno() == this && IsActive && !IsInLimbo && IsSelected && House != NULL && House->Is_Player_Control()) {
+				Response_Select();
+			}
 		}
 		return(true);
 	}
 	return(false);
+}
+
+
+static bool Is_Spawn_Type_Ion_Sensitive(AircraftTypeClass const * spawns, WeaponTypeClass const * spawner_weapon)
+{
+	bool const spawner_w_ion = (spawner_weapon != NULL && spawner_weapon->IsIonSensitive);
+	bool const spawn_w_ion = (spawns != NULL && spawns->Weapons[0].Weapon != NULL && spawns->Weapons[0].Weapon->IsIonSensitive);
+	bool const loco_ion = (spawns != NULL) && (
+		(spawns->Locomotor == CLSID_FlyerLocomotion && !spawns->IsHunterSeeker && !(spawns->IsDropship && RuleGate::Ion_Storm_Rules())) ||
+		spawns->Locomotor == CLSID_HoverLocomotion ||
+		spawns->Locomotor == CLSID_JumpjetLocomotion);
+	return(SpawnManager::Is_Spawn_Ion_Sensitive(spawner_w_ion, spawn_w_ion, loco_ion));
 }
 
 
@@ -4382,8 +4633,29 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int which) const
 		goto CANT_FIRE;
 	}
 
+	if (techno != NULL && weapon->WarheadPtr != NULL && !weapon->WarheadPtr->Can_Force_Fire_Armor(techno->TClass->Armor)) {
+		return(FIRE_ILLEGAL);
+	}
+
 	if (weapon->IsIonSensitive && IonStormClass::Is_Ion_Storm_Active()) {
 		goto CANT_FIRE;
+	}
+
+	if (weapon->Bullet != NULL && !Torpedo::Can_Fire_At_Land(weapon->Bullet->IsTorpedo, cellptr->Land_Type() == LAND_WATER)) {
+		goto CANT_FIRE;
+	}
+
+	if (weapon->IsSpawner) {
+		bool const has_spawner_cfg = (TClass != NULL && TClass->Spawns != NULL && TClass->SpawnsNumber > 0);
+		if (!SpawnManager::Can_Spawner_Weapon_Fire(
+				true,
+				true,
+				has_spawner_cfg,
+				IonStormClass::Is_Ion_Storm_Active(),
+				has_spawner_cfg && Is_Spawn_Type_Ion_Sensitive(TClass->Spawns, weapon),
+				true)) {
+			goto CANT_FIRE;
+		}
 	}
 
 	other_weapon = Get_Class_Weapon_Data(which == 0 ? 1 : 0)->Weapon;
@@ -4400,15 +4672,15 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int which) const
 	/*
 	**	Can only fire anti-aircraft weapons against aircraft unless the aircraft is
 	**	sitting on the ground.
-	*/
-	if (target->In_Air() && !weapon->Bullet->IsAntiAircraft) {
-		goto CANT_FIRE;
-	}
-
-	/*
 	**	If the object is on the ground, then don't allow firing if it can't fire upon ground objects.
 	*/
-	if (target->On_Ground() && !weapon->Bullet->IsAntiGround) {
+	if (!(weapon->IsSpawner && weapon->Bullet == NULL) && !WallTarget::Can_Fire_At_Layer(
+		weapon != NULL,
+		weapon->Bullet != NULL,
+		weapon->Bullet != NULL && weapon->Bullet->IsAntiAircraft,
+		weapon->Bullet != NULL && weapon->Bullet->IsAntiGround,
+		target->In_Air(),
+		target->On_Ground())) {
 		goto CANT_FIRE;
 	}
 
@@ -4490,6 +4762,7 @@ CANT_FIRE:
  *=============================================================================================*/
 void TechnoClass::Stun(void)
 {
+	Release_Spawner_Aircraft(false);
 	Assign_Target(NULL);
 	Assign_Destination(NULL);
 	Transmit_Message(RADIO_OVER_OUT);
@@ -4550,6 +4823,19 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 	**	Set the unit's targeting computer.
 	*/
 	TarCom = target;
+
+	if (Has_Spawner()) {
+		if (target == NULL) {
+			Stop_Spawner();
+		} else {
+			SpawnTarget = target;
+			for (SpawnNode & node : SpawnNodes) {
+				if (node.Status == SpawnManager::NodeStatus::Attacking && node.Aircraft != NULL && node.Aircraft->IsActive && !node.Aircraft->IsInLimbo) {
+					node.Aircraft->Assign_Target(target);
+				}
+			}
+		}
+	}
 
 	if (target != NULL) {
 		IsBurstResetPending = false;
@@ -4774,11 +5060,44 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	ObjectClass * object;
 	WeaponTypeClass const * weapon = Get_Class_Weapon_Data(which)->Weapon;
 
+	if (weapon != NULL && weapon->IsSpawner) {
+		if (Debug_Map || target == NULL) {
+			return(NULL);
+		}
+		Init_Spawner();
+		SpawnTarget = target;
+		Arm = Rearm_Delay(which);
+		if (ObjectClass * obj = target->As_ObjectClass()) {
+			HouseClass * tgt_owner = obj->Owner_HouseClass();
+			if (SpawnReveal::Should_Reveal_Local_View(
+					true,
+					weapon->IsRevealOnFire,
+					tgt_owner != NULL,
+					tgt_owner != NULL && tgt_owner->Is_Player_Control(),
+					IsOwnedByPlayer,
+					IsDiscoveredByPlayer,
+					Map.Is_Shrouded(Center_Coord()),
+					Map.Is_Fogged(Center_Coord()),
+					RTTI == RTTI_AIRCRAFT)) {
+				Map.Sight_From(Center_Coord(), SpawnReveal::REVEAL_RADIUS, tgt_owner);
+			}
+			if (SpawnReveal::Should_Note_Explored_Shot(
+					true,
+					weapon->IsRevealOnFire,
+					tgt_owner != NULL,
+					tgt_owner != NULL && tgt_owner->Is_Human_Player())) {
+				Explored::Note_Shot(Center_Coord(), tgt_owner);
+			}
+		}
+		Spawner_AI();
+		return(NULL);
+	}
+
 	/*
 	**	If this object doesn't have a weapon, then it is obvious that firing
 	**	cannot ever succeed. Return with failure flag.
 	*/
-	if (weapon == NULL) return(NULL);
+	if (weapon == NULL || weapon->Bullet == NULL) return(NULL);
 
 	BulletTypeClass const & btype = *weapon->Bullet;
 
@@ -4876,8 +5195,14 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		/*
 		**	If this is firing from a moving platform, then the projectile is inaccurate.
 		*/
-		if (Is_Foot() && ((FootClass const *)this)->Locomotion->Is_Moving()) {
-			bullet->IsInaccurate = true;
+		if (Is_Foot()) {
+			FootClass const * foot = static_cast<FootClass const *>(this);
+			bool const stationary_pivot = foot->NavCom == NULL
+				&& foot->Locomotion->Destination() == COORD_NONE
+				&& foot->Locomotion->Head_To_Coord().As_Cell() == foot->PositionCoord.As_Cell();
+			if (foot->Locomotion->Is_Moving() && !stationary_pivot) {
+				bullet->IsInaccurate = true;
+			}
 		}
 
 		Coord turret_coord = Turret_Coord(which);
@@ -4894,7 +5219,8 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		**	aimed off by the offset; an instant-hit shot hands it to Unlimbo as a miss.
 		*/
 		{
-			Coord night_offset = BulletClass::Night_Aim_Offset(weapon, *bullet->Class);
+			Cell const tgt_cell = (target != NULL) ? target->Center_Coord().As_Cell() : Cell(-1, -1);
+			Coord night_offset = BulletClass::Night_Aim_Offset(weapon, *bullet->Class, Map.Is_Valid(tgt_cell) ? &tgt_cell : nullptr);
 
 			/*
 			**	Fire on the move (RA2 style): a ground vehicle shooting while it drives suffers an
@@ -4908,8 +5234,37 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				night_offset.Y += moving_offset.Y;
 			}
 
+			// Blizzard scatter for airborne aircraft firing non-homing weapons.
+			if (RTTI == RTTI_AIRCRAFT && HeightAGL > 0 && bullet->Class->ROT <= 0 && !bullet->Class->IsDropping
+				&& Rule != NULL && Rule->BlizzardAirPenaltyPercent > 0
+				&& Rulesets::Is_Definitive() && IonStormClass::Weather_Is_Active()) {
+				int const bliz = IonStormClass::Sim_Blizzard_Level();
+				if (bliz > 256) {
+					int const reach = std::clamp((Rule->BlizzardAirPenaltyPercent * bliz * 16) / (60 * 1024) * 6, 8, 128);
+					int const dist = Scen->RandomNumber(reach / 4, reach);
+					static int const _bdx[16] = { 1024, 946, 724, 392, 0, -392, -724, -946, -1024, -946, -724, -392, 0, 392, 724, 946 };
+					static int const _bdy[16] = { 0, 392, 724, 946, 1024, 946, 724, 392, 0, -392, -724, -946, -1024, -946, -724, -392 };
+					int const h = Scen->RandomNumber(0, 15);
+					night_offset.X += (_bdx[h] * dist) / 1024;
+					night_offset.Y += (_bdy[h] * dist) / 1024;
+				}
+			}
+
 			night_offset.X = WallSight::Sensor_Aim(this, night_offset.X);
 			night_offset.Y = WallSight::Sensor_Aim(this, night_offset.Y);
+
+			// Crosswind ballistic drift on unguided arcing visible projectiles.
+			if (bullet->Class->IsArcing && bullet->Class->ROT <= 0 && !bullet->Class->IsInvisible
+				&& Rule != NULL && Rule->WindBallisticDrift > 0
+				&& Rulesets::Is_Definitive() && IonStormClass::Weather_Is_Active()) {
+				int const dist_lep = displacement.Length();
+				int const flight_frames = std::clamp(dist_lep / std::max(static_cast<int>(max_speed), 1), 1, 90);
+				int wdx = 0, wdy = 0;
+				WeatherSurface::Wind_Arc_Drift(IonStormClass::Sim_Wind_Direction(), IonStormClass::Sim_Wind_Speed(),
+					flight_frames, Rule->WindBallisticDrift, wdx, wdy);
+				displacement.X += wdx;
+				displacement.Y += wdy;
+			}
 
 			if (night_offset.X != 0 || night_offset.Y != 0) {
 				if (bullet->Class->IsInvisible) {
@@ -5027,6 +5382,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					ParticleSystems[ATTACHED_PARTICLE_RAILGUN] = new ParticleSystemClass(weapon->AttachedParticleSystem, start, NULL, this, end);
 				}
 
+				int const pre_shot_burst_index = BurstIndex;
 				if (which == TertiaryWeapon::Slot) {
 					// A single shot on a timer of its own: the shared burst count stays with the other weapons.
 					int const burst_index = BurstIndex;
@@ -5052,7 +5408,8 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				/*
 				**	Play any sound effect tied to this weapon type.
 				*/
-				if (weapon->Sound.Count() > 0) {
+				if (weapon->Sound.Count() > 0 && BurstSound::Should_Play_Report(
+					weapon->IsSingleBurstReport, weapon->Burst, pre_shot_burst_index, which == TertiaryWeapon::Slot)) {
 					Sound_Effect((VocType)weapon->Sound.Pick(SoundRandomSeed), fire_coord, Ambience::Is_Lifeform(this) ? WORLD_LIFEFORM : WORLD_WEAPON, weapon->Name());
 				}
 				UnitChatter::Note_Fire(this, target);	// Presentation only: records the shot, changes nothing the game reads.
@@ -5139,14 +5496,25 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					Wave = new WaveClass(Fire_Coord(which), target_coord, this, WAVE_SONIC, (TechnoClass *)target);
 				}
 
-				if (Options.TargetLasers && TClass->IsTargetLaser && House->Is_Player_Control()) {
+				if (TClass->IsTargetLaser) {
 					TargetingLaserTimer = UIControls.TargetLaserTime;
 				}
 
 				/*
-				 * Laser zap animation.
+				 * Electric bolt or laser zap animation.
 				 */
-				if (weapon->IsLaser) {
+				if (weapon->IsElectricBolt) {
+					Coord const source = Fire_Coord(which);
+					int zadjust = 0;
+					if (source.Y != Render_Coord().Y) {
+						Point2D const p1 = TacticalMap->Coord_To_Pixel_Absolute(source);
+						Point2D const p2 = TacticalMap->Coord_To_Pixel_Absolute(Render_Coord());
+						zadjust = p1.Y - p2.Y;
+					}
+					ObjectClass * const optr = target->As_ObjectClass();
+					Coord const dest = (optr != NULL) ? optr->Target_Coord() : target->Center_Coord();
+					EBoltDrawClass::Create(source, dest, zadjust, *weapon);
+				} else if (weapon->IsLaser) {
 					BuildingClass * building = dynamic_cast<BuildingClass *>(this);
 					Laser_Zap(target, which, PrimaryWeapon, COORD_NONE);
 					if (building != NULL) {
@@ -5505,23 +5873,33 @@ ActionType TechnoClass::What_Action(Cell const & cell, bool check_fog, bool disa
 	/*
 	**	If firing is possible and legal, then return this action potential.
 	*/
-	if (House->Is_Player_Control() && Get_Class_Weapon_Data(0)->Weapon != NULL) {
+	WeaponTypeClass const * const wptr = Get_Class_Weapon_Data(0)->Weapon;
+	if (House->Is_Player_Control() && wptr != NULL) {
 
 		bool destroyable = Map[cell].Is_Tile_Destroyable_Cliff();
-		if (destroyable) {
-			if (Get_Class_Weapon_Data(0)->Weapon->WarheadPtr->IsFire) {
-				destroyable = false;
-			}
+		if (destroyable && wptr->WarheadPtr != NULL && wptr->WarheadPtr->IsFire) {
+			destroyable = false;
 		}
 
 		if (ctrldown || (optr != NULL && optr->IsLegalTarget) || destroyable || legal) {
-			WarheadTypeClass const * warhead = Get_Class_Weapon_Data(0)->Weapon->WarheadPtr;
-			bool isally = (cellptr->Owner != HOUSE_NONE) && !LifeformThreat::Counts_As_Neutral(Houses[cellptr->Owner]->Is_Ally(House), Houses[cellptr->Owner]->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL, false);
+			WarheadTypeClass const * warhead = wptr->WarheadPtr;
+			bool const owner_valid = WallTarget::Owner_Index_Valid((int)cellptr->Owner, Houses.Count())
+				&& Houses[cellptr->Owner] != NULL && Houses[cellptr->Owner]->Class != NULL;
+			bool isally = owner_valid && !LifeformThreat::Counts_As_Neutral(Houses[cellptr->Owner]->Is_Ally(House), Houses[cellptr->Owner]->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL, false);
 
 			VeinholeMonsterClass * monster = VeinholeMonsterClass::Get_Monster_At(cell);
 			bool isvein = (monster != NULL && !monster->IsDead && monster->Strength > 0);
 
-			if (ctrldown || optr == NULL || isvein || (isally && optr->IsWall && (warhead->IsWallDestroyer || (warhead->IsWoodDestroyer && optr->Armor == ARMOR_WOOD)))) {
+			if (WallTarget::Can_Target_Wall_Cell(
+				ctrldown,
+				optr != NULL,
+				isvein,
+				isally,
+				optr != NULL && optr->IsWall,
+				warhead != NULL,
+				warhead != NULL && warhead->IsWallDestroyer,
+				warhead != NULL && warhead->IsWoodDestroyer,
+				optr != NULL && optr->Armor == ARMOR_WOOD)) {
 				int primary = What_Weapon_Should_I_Use(&Map[cell]);
 				if (Can_Player_Move()) {
 					return(ACTION_ATTACK);
@@ -5632,7 +6010,11 @@ bool TechnoClass::Can_Deploy_Now(void) const
 	if (unit != NULL) {
 		blocked = unit->Is_Immobilized() || unit->CurrentTube >= TUBE_FIRST;
 		bool const carries = unit->Class->Max_Passengers() > 0 || unit->CommandeeredFrom != HOUSE_NONE;
-		if (unit->Class->DeploysInto == NULL && !carries && !unit->Class->IsMobileEMP) {
+		bool const transforms = UnitTransform::Uses_Transform(unit->Class->DeploysInto != NULL, unit->Class->TransformsInto != NULL);
+		if (unit->Class->DeploysInto == NULL && !carries && !transforms && !unit->Class->IsMobileEMP) {
+			blocked = true;
+		}
+		if (transforms && !carries && !UnitTransform::Has_Enough_Charge(unit->Class->IsTransformRequiresFullCharge, unit->Charge, unit->Class->MaxCharge)) {
 			blocked = true;
 		}
 		// A hijacked vehicle that deploys into a building would slip out of a build limit, so it stays a vehicle.
@@ -5666,7 +6048,8 @@ bool TechnoClass::Can_Deploy_Now(void) const
 		}
 	} else {
 		blocked = Is_Immobilized();
-		if (TClass->Max_Passengers() == 0) {
+		bool const air_carryall = (RTTI == RTTI_AIRCRAFT && static_cast<AircraftClass const *>(this)->Class->IsCarryall);
+		if (!AirDeploy::Allows_Aircraft_Can_Deploy_Now(air_carryall, TClass->Max_Passengers())) {
 			blocked = true;
 		}
 	}
@@ -5986,6 +6369,24 @@ bool TechnoClass::Captured(HouseClass * newowner)
 		House = newowner;
 		IsOwnedByPlayer = House->Is_Player_Control();
 
+		SpawnTarget = NULL;
+		for (SpawnNode & node : SpawnNodes) {
+			if (node.Aircraft != NULL) {
+				if (node.Aircraft->IsInLimbo) {
+					node.Aircraft->House = newowner;
+				} else {
+					AircraftClass * air = node.Aircraft;
+					node.Aircraft = NULL;
+					air->SpawnOwner = NULL;
+					air->Assign_Target(NULL);
+					SpawnManager::SlotState slot{node.Status, node.Timer};
+					SpawnManager::Mark_Destroyed(slot, TClass != NULL ? TClass->SpawnRegenRate : SpawnManager::DEFAULT_SPAWN_REGEN_RATE);
+					node.Status = slot.Status;
+					node.Timer = slot.Timer;
+				}
+			}
+		}
+
 		newowner->Tracking_Active_Add(this, true);
 
 		if (!IsInLimbo) {
@@ -6099,6 +6500,31 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	if (damage > 0 && Cheats::Turns_Away(Cheats::Is_On(House, CHEAT_GOD_MODE), damage, forced, source != NULL, source != NULL && source->House == House)) {
 		damage = 0;
 		return(RESULT_NONE);
+	}
+
+	if (IronCurtain::Should_Block_Damage(Is_Iron_Curtained(), damage, forced)) {
+		damage = 0;
+		return(RESULT_NONE);
+	}
+
+	if (!forced && damage > 0 && !Is_Iron_Curtained() && House != NULL && TClass != NULL && TClass->IsIronCurtainPriorityTarget && Rule != NULL) {
+		int preview = (int)(1.0 / (House->ArmorBias * ArmorBias) * (double)damage);
+		if (Has_Ability(ABILITY_STRONGER)) {
+			preview = VeteranLogic::Armor_Damage(preview, Rule->VeteranArmor);
+		}
+		if (preview < 1) {
+			preview = 1;
+		}
+		if (warhead != NULL && Class_Of() != NULL) {
+			preview = Modify_Damage(preview, warhead, Class_Of()->Armor, distance);
+		}
+		bool const house_ready = House->Has_Iron_Curtain_Ready(false);
+		if (IronCurtain::Should_Auto_Protect(true, false, preview, forced, Strength, TClass->MaxStrength, Rule->ConditionYellow, house_ready)) {
+			Apply_Iron_Curtain(Rule->IronCurtainDuration, true);
+			House->Restart_Iron_Curtain_Recharge();
+			damage = 0;
+			return(RESULT_NONE);
+		}
 	}
 
 	/*
@@ -6333,11 +6759,12 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 
 				static FacingType _scatter_facing[] = {FACING_NONE, FACING_E, FACING_NW, FACING_NE, FACING_S, FACING_SE, FACING_N, FACING_SW, FACING_W};
 
-				int carried_amounts[TIBERIUM_COUNT] {};
-				for (int slot = 0; slot < TIBERIUM_COUNT; ++slot) {
+				int carried_amounts[HarvScatter::MAX_SLOTS]{};
+				int const slot_count = std::clamp(Tiberiums.Count(), 0, HarvScatter::MAX_SLOTS);
+				for (int slot = 0; slot < slot_count; ++slot) {
 					carried_amounts[slot] = Storage.Get_Amount(slot);
 				}
-				HarvScatter::Plan const plan = HarvScatter::Build_Plan(carried_amounts, TClass->Capacity);
+				HarvScatter::Plan const plan = HarvScatter::Build_Plan(carried_amounts, slot_count, TClass->Capacity);
 				Cell center = Center_Coord().As_Cell();
 				int const count = std::min(plan.Count, static_cast<int>(ARRAY_SIZE(_scatter_facing)));
 				for (int index = 0; index < count; index++) {
@@ -6572,7 +6999,8 @@ void TechnoClass::Record_The_Kill(TechnoClass * source)
 		}
 	}
 
-	if (!TClass->IsInsignificant) {
+	DontScoreTally::KillAccounting const accounting = DontScoreTally::Evaluate(TClass->IsDontScore);
+	if (!TClass->IsInsignificant && accounting.RecordKillerTally) {
 		Achievements_Note_Kill(this, source);
 	}
 	GameModes::Arena_Note_Kill(this, source);
@@ -6583,22 +7011,24 @@ void TechnoClass::Record_The_Kill(TechnoClass * source)
 		case RTTI_BUILDING:
 			{
 				if (!TClass->IsInsignificant) {
-					if (((BuildingClass *)this)->WhoLastHurtMe != HOUSE_NONE) {
+					if (accounting.RecordVictimLoss && ((BuildingClass *)this)->WhoLastHurtMe != HOUSE_NONE) {
 						House->BuildingsLost++;
 					}
 
-					if (source != NULL) {
-						if (source->House->DestroyedBuildings != NULL) {
-							source->House->DestroyedBuildings->Increment_Unit_Total(((BuildingClass*)this)->Class->HeapID);
-						}
-						int const victim = (int)Owner();
-						if (victim >= 0 && victim < (int)ARRAY_SIZE(source->House->BuildingsKilled)) {
-							source->House->BuildingsKilled[victim]++;
-						}
-					} else if (credited != NULL) {
-						int const victim = (int)Owner();
-						if (victim >= 0 && victim < (int)ARRAY_SIZE(credited->BuildingsKilled)) {
-							credited->BuildingsKilled[victim]++;
+					if (accounting.RecordKillerTally) {
+						if (source != NULL) {
+							if (source->House->DestroyedBuildings != NULL) {
+								source->House->DestroyedBuildings->Increment_Unit_Total(((BuildingClass*)this)->Class->HeapID);
+							}
+							int const victim = (int)Owner();
+							if (victim >= 0 && victim < (int)ARRAY_SIZE(source->House->BuildingsKilled)) {
+								source->House->BuildingsKilled[victim]++;
+							}
+						} else if (credited != NULL) {
+							int const victim = (int)Owner();
+							if (victim >= 0 && victim < (int)ARRAY_SIZE(credited->BuildingsKilled)) {
+								credited->BuildingsKilled[victim]++;
+							}
 						}
 					}
 
@@ -6614,26 +7044,28 @@ void TechnoClass::Record_The_Kill(TechnoClass * source)
 			break;
 
 		case RTTI_AIRCRAFT:
-			if (source != NULL && source->House->DestroyedAircraft != NULL) {
+			if (accounting.RecordKillerTally && source != NULL && source->House->DestroyedAircraft != NULL) {
 				source->House->DestroyedAircraft->Increment_Unit_Total(((AircraftClass*)this)->Class->HeapID);
 				total_recorded++;
 			}
 			//Fall through.....
 		case RTTI_INFANTRY:
-			if (source != NULL && !total_recorded && source->House->DestroyedInfantry != NULL) {
+			if (accounting.RecordKillerTally && source != NULL && !total_recorded && source->House->DestroyedInfantry != NULL) {
 				source->House->DestroyedInfantry->Increment_Unit_Total(((InfantryClass*)this)->Class->HeapID);
 				total_recorded++;
 			}
 			//Fall through.....
 		case RTTI_UNIT:
-			if (source != NULL && !total_recorded && source->House->DestroyedUnits != NULL) {
+			if (accounting.RecordKillerTally && source != NULL && !total_recorded && source->House->DestroyedUnits != NULL) {
 				source->House->DestroyedUnits->Increment_Unit_Total(((UnitClass*)this)->Class->HeapID);
 				total_recorded++;
 			}
 
 
-			House->UnitsLost++;
-			{
+			if (accounting.RecordVictimLoss) {
+				House->UnitsLost++;
+			}
+			if (accounting.RecordKillerTally) {
 				int const victim = (int)Owner();
 				if (source != NULL) {
 					if (victim >= 0 && victim < (int)ARRAY_SIZE(source->House->UnitsKilled)) {
@@ -8364,6 +8796,22 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 		TertiaryTarget = NULL;
 	}
 
+	if (SpawnTarget == target) {
+		Stop_Spawner();
+	}
+
+	for (SpawnNode & node : SpawnNodes) {
+		if (node.Aircraft == target) {
+			node.Aircraft = NULL;
+			if (node.Status != SpawnManager::NodeStatus::Dead) {
+				SpawnManager::SlotState slot{node.Status, node.Timer};
+				SpawnManager::Mark_Destroyed(slot, TClass != NULL ? TClass->SpawnRegenRate : SpawnManager::DEFAULT_SPAWN_REGEN_RATE);
+				node.Status = slot.Status;
+				node.Timer = slot.Timer;
+			}
+		}
+	}
+
 	if (House == target) {
 		House = NULL;
 	}
@@ -8781,7 +9229,7 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 			**	Don't allow a response if it doesn't have a weapon that will affect the
 			**	enemy object.
 			*/
-			if (infantry->Get_Class_Weapon_Data(0)->Weapon->WarheadPtr->Modifier[enemy->TClass->Armor] == 0) {
+			if (infantry->Get_Class_Weapon_Data(0)->Weapon->WarheadPtr->Armor_Modifier(enemy->TClass->Armor) == 0) {
 				continue;
 			}
 			if (air && !Can_Answer_Aircraft(infantry, enemy)) continue;
@@ -8874,7 +9322,7 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 			**	Don't allow a response if it doesn't have a weapon that will affect the
 			**	enemy object.
 			*/
-			if (unit->Get_Class_Weapon_Data(0)->Weapon->WarheadPtr->Modifier[enemy->TClass->Armor] == 0) {
+			if (unit->Get_Class_Weapon_Data(0)->Weapon->WarheadPtr->Armor_Modifier(enemy->TClass->Armor) == 0) {
 				continue;
 			}
 			if (air && !Can_Answer_Aircraft(unit, enemy)) continue;
@@ -9084,7 +9532,8 @@ bool TechnoClass::Is_Allowed_To_Retaliate(TechnoClass const * source, WarheadTyp
 	int which = What_Weapon_Should_I_Use((AbstractClass *)source);
 	WeaponDataStruct const * wdata = Get_Class_Weapon_Data(which);
 	if (wdata->Weapon->WarheadPtr != NULL &&
-		wdata->Weapon->WarheadPtr->Modifier[source->TClass->Armor] == 0) {
+		(wdata->Weapon->WarheadPtr->Armor_Modifier(source->TClass->Armor) == 0 ||
+		 !wdata->Weapon->WarheadPtr->Can_Retaliate_Armor(source->TClass->Armor))) {
 			return(false);
 	}
 
@@ -9450,6 +9899,66 @@ bool TechnoClass::Keeps_Player_Attack(void) const
 }
 
 
+bool TechnoClass::Can_Retain_Auto_Target(bool require_range) const
+{
+	if (TarCom == NULL || Keeps_Player_Attack()) {
+		return(TarCom != NULL);
+	}
+	TechnoClass const * tar_techno = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)TarCom);
+	CellClass const * tar_cell = &Map[TarCom->Center_Coord()];
+
+	bool healed_friendly = false;
+	if (Combat_Damage() < 0) {
+		if (RTTI == RTTI_INFANTRY) {
+			InfantryClass const * targ_inf = TarCom->As_InfantryClass();
+			healed_friendly = (targ_inf == NULL || targ_inf->HealthRatio >= Rule->ConditionGreen);
+		} else if (RTTI == RTTI_UNIT) {
+			healed_friendly = (tar_techno == NULL || !tar_techno->Considered_Vehicle() || tar_techno->HealthRatio >= Rule->ConditionGreen);
+		}
+	}
+	if (!healed_friendly && RTTI == RTTI_INFANTRY && Is_Tiberium_Healer()) {
+		if (tar_techno != NULL && tar_techno->Is_Tiberium_Friendly() && House->Is_Ally(tar_techno) && tar_techno->HealthRatio >= Rule->ConditionGreen) {
+			healed_friendly = true;
+		}
+	}
+
+	auto make_slot = [&](int which) {
+		AutoTarget::SlotState state;
+		WeaponTypeClass const * weapon = Get_Class_Weapon_Data(which)->Weapon;
+		if (weapon != NULL) {
+			state.Equipped = true;
+			if (weapon->Bullet != NULL) {
+				state.AntiAir = weapon->Bullet->IsAntiAircraft;
+				state.AntiGround = weapon->Bullet->IsAntiGround;
+			}
+			state.IonSensitive = weapon->IsIonSensitive;
+			state.InRange = In_Range(TarCom, which);
+		}
+		return state;
+	};
+
+	AutoTarget::TargetContext ctx;
+	ctx.KeepsPlayerAttack = false;
+	ctx.HasTarget = true;
+	ctx.Truce = (tar_techno != NULL && GameModes::Truce_Between(House, tar_techno->House));
+	ctx.UnsensedCloak = (tar_techno != NULL && tar_techno->Visual_Character(true, House) == VISUAL_HIDDEN
+		&& !tar_cell->Is_Sensed(House->HeapID) && tar_techno->House != House
+		&& (Combat_Damage() > 0 || !tar_techno->House->Is_Ally(House)));
+	ctx.HealedFriendly = healed_friendly;
+	ctx.TargetInAir = TarCom->In_Air();
+	ctx.TargetOnGround = TarCom->On_Ground();
+	ctx.IonStormActive = IonStormClass::Is_Ion_Storm_Active();
+	ctx.RequireRange = require_range;
+	ctx.Primary = make_slot(0);
+	ctx.Secondary = make_slot(1);
+	ctx.CheckTertiary = (RTTI == RTTI_UNIT && !TClass->IsTertiaryIndependent);
+	if (ctx.CheckTertiary) {
+		ctx.Tertiary = make_slot(TertiaryWeapon::Slot);
+	}
+	return AutoTarget::Can_Retain_Auto_Target(ctx);
+}
+
+
 /***********************************************************************************************
  * TechnoClass::Target_Something_Nearby -- Handles finding and assigning a nearby target.      *
  *                                                                                             *
@@ -9487,18 +9996,16 @@ bool TechnoClass::Target_Something_Nearby(Coord const & coord, ThreatType threat
 
 		bool healed_friendly = false;
 		if (Combat_Damage() < 0) {
-			if (RTTI == RTTI_INFANTRY) {
-				InfantryClass const * targ_inf = TarCom->As_InfantryClass();
-				healed_friendly = (targ_inf == NULL || targ_inf->HealthRatio >= Rule->ConditionGreen);
-			} else if (RTTI == RTTI_UNIT) {
-				healed_friendly = (tar_techno == NULL || !tar_techno->Considered_Vehicle() || tar_techno->HealthRatio >= Rule->ConditionGreen);
-			}
+			healed_friendly = (!Can_Heal_Target(tar_techno) || tar_techno->HealthRatio >= Rule->ConditionGreen);
 		}
 		if (!healed_friendly && RTTI == RTTI_INFANTRY && Is_Tiberium_Healer()) {
 			if (tar_techno != NULL && tar_techno->Is_Tiberium_Friendly() && House->Is_Ally(tar_techno) && tar_techno->HealthRatio >= Rule->ConditionGreen) {
 				healed_friendly = true;
 			}
 		}
+
+		bool const guard_healer_range = (Heal_Kind() != HealerTriage::KIND_NONE && CurrentMission == MISSION_GUARD
+			&& Distance_To(TarCom) <= CELL_LEPTON * Rule->HealerGuardRange);
 
 		auto make_slot = [&](int which) {
 			AutoTarget::SlotState state;
@@ -9510,7 +10017,7 @@ bool TechnoClass::Target_Something_Nearby(Coord const & coord, ThreatType threat
 					state.AntiGround = weapon->Bullet->IsAntiGround;
 				}
 				state.IonSensitive = weapon->IsIonSensitive;
-				state.InRange = In_Range(TarCom, which);
+				state.InRange = In_Range(TarCom, which) || guard_healer_range;
 			}
 			return state;
 		};
@@ -9535,6 +10042,21 @@ bool TechnoClass::Target_Something_Nearby(Coord const & coord, ThreatType threat
 		}
 		if (!AutoTarget::Can_Retain_Auto_Target(ctx)) {
 			Assign_Target(NULL);
+		} else if (Rule->HealerEscort && tar_techno != NULL && House->Is_Ally(tar_techno)
+			&& (Combat_Damage() < 0 || (Is_Tiberium_Healer() && tar_techno->Is_Tiberium_Friendly()))) {
+			if (Is_Foot() && static_cast<FootClass const *>(this)->Recently_Unreachable(TarCom)) {
+				Assign_Target(NULL);
+			} else if (tar_techno->HealthRatio > Rule->ConditionRed && TClass->IsCanPassiveAcquire) {
+				AbstractClass * candidate = Greatest_Threat(threat, coord, false);
+				TechnoClass const * challenger = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)candidate);
+				if (challenger != NULL && challenger != tar_techno && House->Is_Ally(challenger)) {
+					HealerTriage::Patient const cur_info = Make_Patient_Info(this, tar_techno, coord);
+					HealerTriage::Patient const chal_info = Make_Patient_Info(this, challenger, coord);
+					if (HealerTriage::Should_Preempt(cur_info, HealerTriage::Patient_Score(cur_info), chal_info, HealerTriage::Patient_Score(chal_info))) {
+						Assign_Target(candidate);
+					}
+				}
+			}
 		}
 	}
 
@@ -9569,7 +10091,7 @@ bool TechnoClass::Tertiary_Can_Hit(TechnoClass const * target) const
 	if (weapon == NULL || weapon->WarheadPtr == NULL || target == NULL) {
 		return(false);
 	}
-	if (weapon->WarheadPtr->Modifier[target->Class_Of()->Armor] <= 0) {
+	if (weapon->WarheadPtr->Armor_Modifier(target->Class_Of()->Armor) <= 0) {
 		return(false);
 	}
 	FireErrorType const fire = TechnoClass::Can_Fire((AbstractClass *)target, TertiaryWeapon::Slot);
@@ -9860,14 +10382,16 @@ bool TechnoClass::Enter_Idle_Mode(bool, bool)
 void TechnoClass::Draw_Insignia(Point2D const & bottomleft, Point2D const & center, Rect const & rect) const
 {
 	ShapeSet const * pips1 = (ShapeSet const *)Class_Of()->PipShapes;
-
-	// A weapon that averages negative damage is what marks the object out as a healer.
-	if (RTTI == RTTI_INFANTRY && Combat_Damage() < 0) {
-		Point2D xy = bottomleft + Point2D(-5, 0);
-		if (UnitInd_Active()) {
-			UnitInd_Medic(xy + Point2D(0, -8), 1.0f);
-		} else {
-			Draw_Shape(*LogicalSurface, *NormalDrawer, pips1, PIP_MEDIC, xy+Point2D(0,-8), rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+	int const pip_count = (pips1 != NULL) ? pips1->Get_Count() : 0;
+	PipStyle::SpecialPipChoice const special = PipStyle::Resolve_Special_Pip(
+		TClass->SpecialPipIndex, RTTI == RTTI_INFANTRY, Combat_Damage(), pip_count, UnitInd_Active());
+	if (special.Draw) {
+		Point2D const xy = (RTTI == RTTI_BUILDING) ? (bottomleft + Point2D(6, -1)) : (bottomleft + Point2D(-5, 0));
+		Point2D const draw_pos = xy + UIControls.Special_Pip_Offset(RTTI);
+		if (special.UseHdMedic) {
+			UnitInd_Medic(draw_pos, 1.0f);
+		} else if (pips1 != NULL) {
+			Draw_Shape(*LogicalSurface, *NormalDrawer, pips1, special.Frame, draw_pos, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
 		}
 	}
 
@@ -9882,10 +10406,7 @@ void TechnoClass::Draw_Insignia(Point2D const & bottomleft, Point2D const & cent
 		veterancy_shape = PIP_COUNT;
 	}
 	if (veterancy_shape != PIP_NONE) {
-		Point2D drawpoint = center + Point2D(5, 2);
-		if (RTTI != RTTI_INFANTRY) {
-			drawpoint += Point2D(5, 4);
-		}
+		Point2D drawpoint = center + UIControls.Veterancy_Pip_Offset(RTTI);
 		if (UnitInd_Active()) {
 			UnitInd_Rank(drawpoint, veterancy_shape == PIP_COUNT ? UNITIND_RANK_DUMBASS : (veterancy_shape == PIP_ELITE ? UNITIND_RANK_ELITE : UNITIND_RANK_VETERAN));
 		} else {
@@ -10013,6 +10534,18 @@ void TechnoClass::Draw_Pips(Point2D const & bottomleft, Point2D const & center, 
 			}
 		}
 
+	} else if (Has_Spawner()) {
+		int const total_slots = SpawnInitialized ? static_cast<int>(SpawnNodes.size()) : ((TClass != NULL) ? TClass->SpawnsNumber : 0);
+		SpawnManager::PipDisplay const disp = SpawnManager::Pip_Display(total_slots, Spawn_Docked_Count());
+		for (int index = 0; index < disp.TotalPips; index++) {
+			PipEnum const pip = (index < disp.FilledPips) ? PIP_GREEN : PIP_EMPTY;
+			if (UnitInd_Active()) {
+				UnitInd_Pip(xy + offset * index, Hd_Pip(pip));
+			} else {
+				Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, pip, xy + offset * index, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+			}
+		}
+
 	} else {
 
 		/*
@@ -10050,29 +10583,8 @@ void TechnoClass::Draw_Pips(Point2D const & bottomleft, Point2D const & center, 
 		**
 		*/
 		else if (RTTI == RTTI_BUILDING && TClass->PipScale == PIPSCALE_TIBERIUM) {
-			// A refinery or silo shows its mix as the harvester does: blue pips first, then green.
-			int bluepips = 0;
-			int greenpips = pips;
-			if (!((BuildingClass const *)this)->Class->IsWeeder) {
-				StorageClass const & held = (TClass->Capacity > 0) ? Storage : House->Tiberium;
-				int const green = held.Get_Amount(0);
-				TibMix::Split_Pips(pips, green, held.Get_Total_Amount() - green, bluepips, greenpips);
-			}
-			for (int index = 0; index < Class_Of()->Max_Pips(); index++) {
-				int shape = PIP_EMPTY;
-				if (bluepips > 0) {
-					shape = PIP_BLUE;
-					bluepips--;
-				} else if (greenpips > 0) {
-					shape = PIP_GREEN;
-					greenpips--;
-				}
-				if (UnitInd_Active()) {
-					UnitInd_Pip(xy + offset * index, Hd_Pip(shape));
-				} else {
-					Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, shape, xy + offset * index, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
-				}
-			}
+			StorageClass const & held = (TClass->Capacity > 0) ? Storage : House->Tiberium;
+			Draw_Resource_Pip_Row(xy, offset, rect, pip_shapes, Class_Of()->Max_Pips(), held, pips, ((BuildingClass const *)this)->Class->IsWeeder);
 		}
 
 		/*
@@ -10103,17 +10615,16 @@ void TechnoClass::Draw_Pips(Point2D const & bottomleft, Point2D const & center, 
 	**	number assigned with the <CTRL> key.
 	*/
 	if (Group >= 0 && Group < 10) {
-		int yval = -1;
-		int group = Group+1;
-
-		if (Class_Of()->Max_Pips() || (RTTI == RTTI_INFANTRY && ((InfantryClass const *)this)->Is_Mine_Layer())) yval -= 4;
+		int group = Group + 1;
+		bool const has_pips = Class_Of()->Max_Pips() || (RTTI == RTTI_INFANTRY && ((InfantryClass const *)this)->Is_Mine_Layer()) || Has_Spawner();
 		if (group == 10) group = 0;
 
 		char group_text[12];
 		sprintf(group_text, "%d", group < 10 ? group : 0);
 
-		if (!(UnitInd_Active() && UnitInd_Text(bottomleft + Point2D(-1, yval + 2), group_text, 0xF4F8FC, 9.0f, 1))) {
-			Plain_Text_Print(group_text, *LogicalSurface, rect, bottomleft + Point2D(-4, yval-3), WHITE, TBLACK, TextPrintType(TPF_FULLSHADOW|TPF_EFNT), 0, 1);
+		Point2D const group_offset = UIControls.Group_Number_Offset(RTTI, has_pips);
+		if (!(UnitInd_Active() && UnitInd_Text(bottomleft + PipOffsets::Hd_Group_Text_Offset(group_offset), group_text, 0xF4F8FC, 9.0f, 1))) {
+			Plain_Text_Print(group_text, *LogicalSurface, rect, bottomleft + group_offset, WHITE, TBLACK, TextPrintType(TPF_FULLSHADOW|TPF_EFNT), 0, 1);
 		}
 	}
 }
@@ -10131,26 +10642,10 @@ void TechnoClass::Draw_Load_Pips(Point2D const & bottomleft, Rect const & rect) 
 	ShapeSet const * pip_shapes = (ShapeSet const *)Class_Of()->Pip2Shapes;
 	Point2D const xy = bottomleft + Point2D(-5, 0);
 	Point2D const offset(4, 0);
-	int iron = Storage.Get_Amount(0);
-	int nickel = Storage.Get_Total_Amount() - iron;
-	int greenpips = TClass->Max_Pips() * (double(iron) / TClass->Capacity) + 0.5;
-	int bluepips = TClass->Max_Pips() * (double(nickel) / TClass->Capacity) + 0.5;
-
-	for (int index = 0; index < Class_Of()->Max_Pips(); index++) {
-		int shape = PIP_EMPTY;
-		if (bluepips > 0) {
-			shape = PIP_BLUE;
-			bluepips--;
-		} else if (greenpips > 0) {
-			shape = PIP_GREEN;
-			greenpips--;
-		}
-		if (UnitInd_Active()) {
-			UnitInd_Pip(xy + offset * index, Hd_Pip(shape));
-		} else {
-			Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, shape, xy + offset * index, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
-		}
-	}
+	bool const is_weeder = (RTTI == RTTI_UNIT && ((UnitClass const *)this)->Class->IsToVeinHarvest);
+	int const max_pips = Class_Of()->Max_Pips();
+	int const total_pips = ResourcePips::Compute_Total_Pips(Storage.Get_Total_Amount(), TClass->Capacity, max_pips);
+	Draw_Resource_Pip_Row(xy, offset, rect, pip_shapes, max_pips, Storage, total_pips, is_weeder);
 }
 
 
@@ -10381,9 +10876,16 @@ int TechnoClass::Anti_Air(void) const
 int TechnoClass::Anti_Armor(void) const
 {
 	if (Is_Weapon_Equipped()) {
-		if (!PrimaryWeapon->Bullet->IsAntiGround) return(0);
-
 		WeaponTypeClass const * weapon = PrimaryWeapon;
+		if (!WallTarget::Can_Evaluate_Anti_Value(
+			weapon != NULL,
+			weapon != NULL && weapon->Bullet != NULL,
+			weapon != NULL && weapon->WarheadPtr != NULL,
+			weapon != NULL && weapon->Bullet != NULL && weapon->Bullet->IsAntiGround,
+			weapon != NULL ? weapon->ROF : 0)) {
+			return(0);
+		}
+
 		BulletTypeClass const * bullet = weapon->Bullet;
 		WarheadTypeClass const * warhead = weapon->WarheadPtr;
 		int mrange = std::min(weapon->Range, 4 * CELL_LEPTON);
@@ -10420,9 +10922,16 @@ int TechnoClass::Anti_Armor(void) const
 int TechnoClass::Anti_Infantry(void) const
 {
 	if (Is_Weapon_Equipped()) {
-		if (!PrimaryWeapon->Bullet->IsAntiGround) return(0);
-
 		WeaponTypeClass const * weapon = PrimaryWeapon;
+		if (!WallTarget::Can_Evaluate_Anti_Value(
+			weapon != NULL,
+			weapon != NULL && weapon->Bullet != NULL,
+			weapon != NULL && weapon->WarheadPtr != NULL,
+			weapon != NULL && weapon->Bullet != NULL && weapon->Bullet->IsAntiGround,
+			weapon != NULL ? weapon->ROF : 0)) {
+			return(0);
+		}
+
 		BulletTypeClass const * bullet = weapon->Bullet;
 		WarheadTypeClass const * warhead = weapon->WarheadPtr;
 		int mrange = std::min(weapon->Range, 4 * CELL_LEPTON);
@@ -10957,6 +11466,43 @@ void TechnoClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		VoiceSeed = -1;
 	}
+	if (stream.Version() >= SaveStamps::IronCurtain_Side_Ambient_And_RunId) {
+		stream.Serialize(IronCurtainFrames);
+	} else if (stream.Is_Loading()) {
+		IronCurtainFrames = 0;
+	}
+	if (stream.Version() >= SaveStamps::Aircraft_Spawner_Lifecycle) {
+		stream.Serialize(SpawnInitialized);
+		stream.Serialize(SpawnLaunchCooldown);
+		stream.Serialize(SpawnTarget);
+		int node_count = static_cast<int>(SpawnNodes.size());
+		stream.Serialize(node_count);
+		if (stream.Is_Loading()) {
+			if (node_count < 0 || node_count > SpawnManager::MAX_SPAWN_COUNT) {
+				stream.Fail();
+				return;
+			}
+			SpawnNodes.clear();
+			SpawnNodes.resize(static_cast<size_t>(node_count));
+		}
+		for (int i = 0; i < node_count; ++i) {
+			SpawnNode & node = SpawnNodes[static_cast<size_t>(i)];
+			stream.Serialize(node.Aircraft);
+			uint8_t status_byte = static_cast<uint8_t>(node.Status);
+			stream.Serialize(status_byte);
+			if (stream.Is_Loading()) {
+				node.Status = (status_byte <= static_cast<uint8_t>(SpawnManager::NodeStatus::Dead))
+					? static_cast<SpawnManager::NodeStatus>(status_byte)
+					: SpawnManager::NodeStatus::Dead;
+			}
+			stream.Serialize(node.Timer);
+		}
+	} else if (stream.Is_Loading()) {
+		SpawnNodes.clear();
+		SpawnTarget = NULL;
+		SpawnLaunchCooldown = 0;
+		SpawnInitialized = false;
+	}
 	// ActionLineTimer -- static, shared by every object rather than owned by one.
 	// ActionLines
 	// TalkBubbleType
@@ -11023,6 +11569,273 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 	crc(Unused1);
 	crc(SightIncrease);
 	crc((int)LimpetType);
+	if (IronCurtainFrames != 0) {
+		crc(IronCurtainFrames);
+	}
+	if (Has_Spawner()) {
+		crc(SpawnInitialized);
+		crc(SpawnLaunchCooldown);
+		if (SpawnTarget != NULL) {
+			crc((int)SpawnTarget->Fetch_RTTI());
+			crc(SpawnTarget->Fetch_ID());
+		}
+		crc(static_cast<int>(SpawnNodes.size()));
+		for (SpawnNode const & node : SpawnNodes) {
+			crc(static_cast<int>(node.Status));
+			crc(node.Timer);
+			if (node.Aircraft != NULL) {
+				crc(node.Aircraft->Fetch_ID());
+			}
+		}
+	}
+}
+
+void TechnoClass::Apply_Iron_Curtain(int duration_frames, bool play_sound)
+{
+	IronCurtainFrames = IronCurtain::Activate_Duration(IronCurtainFrames, duration_frames);
+	if (play_sound && Rule != NULL && Rule->IronCurtainSound != VOC_NONE) {
+		Sound_Effect(Rule->IronCurtainSound, Center_Coord());
+	}
+}
+
+void TechnoClass::Init_Spawner(void)
+{
+	if (SpawnInitialized || TClass == NULL) {
+		return;
+	}
+	SpawnManager::Config raw{};
+	raw.HasSpawnType = (TClass->Spawns != NULL);
+	raw.SpawnCount = TClass->SpawnsNumber;
+	raw.RegenRate = TClass->SpawnRegenRate;
+	raw.ReloadRate = TClass->SpawnReloadRate;
+	raw.MaxRandomOffset = TClass->MaxRandomSpawnOffset;
+	SpawnManager::ValidatedConfig const cfg = SpawnManager::Validate_Config(raw);
+	SpawnInitialized = true;
+	if (!cfg.Active) {
+		return;
+	}
+	SpawnNodes.clear();
+	SpawnNodes.resize(static_cast<size_t>(cfg.SpawnCount));
+}
+
+void TechnoClass::Stop_Spawner(void)
+{
+	SpawnTarget = NULL;
+	for (SpawnNode & node : SpawnNodes) {
+		SpawnManager::SlotState slot{node.Status, node.Timer};
+		if (SpawnManager::Recall_On_Stop(slot)) {
+			node.Status = slot.Status;
+			node.Timer = slot.Timer;
+			if (node.Aircraft != NULL && node.Aircraft->IsActive && !node.Aircraft->IsInLimbo) {
+				node.Aircraft->Assign_Target(NULL);
+				node.Aircraft->Assign_Mission(MISSION_MOVE);
+				node.Aircraft->Assign_Destination(this);
+			}
+		}
+	}
+}
+
+void TechnoClass::Release_Spawner_Aircraft(bool destroy_limbo)
+{
+	SpawnTarget = NULL;
+	for (SpawnNode & node : SpawnNodes) {
+		if (AircraftClass * air = node.Aircraft) {
+			node.Aircraft = NULL;
+			air->SpawnOwner = NULL;
+			if (destroy_limbo && air->IsInLimbo) {
+				air->Delete_Me();
+			}
+		}
+		node.Status = SpawnManager::NodeStatus::Dead;
+		node.Timer = 0;
+	}
+}
+
+void TechnoClass::Spawner_AI(void)
+{
+	if (ScenarioInit || !IsActive || IsInLimbo || TClass == NULL || TClass->Spawns == NULL || TClass->SpawnsNumber <= 0) {
+		return;
+	}
+	Init_Spawner();
+	if (SpawnNodes.empty()) {
+		return;
+	}
+	if (SpawnTarget != NULL) {
+		ObjectClass * obj = As_Object(SpawnTarget);
+		if (obj != NULL && (!obj->IsActive || obj->IsInLimbo || obj->Strength <= 0)) {
+			Stop_Spawner();
+		}
+	}
+
+	SpawnManager::Config raw{};
+	raw.HasSpawnType = (TClass->Spawns != NULL);
+	raw.SpawnCount = TClass->SpawnsNumber;
+	raw.RegenRate = TClass->SpawnRegenRate;
+	raw.ReloadRate = TClass->SpawnReloadRate;
+	raw.MaxRandomOffset = TClass->MaxRandomSpawnOffset;
+	SpawnManager::ValidatedConfig const cfg = SpawnManager::Validate_Config(raw);
+	if (!cfg.Active) {
+		return;
+	}
+
+	if (SpawnLaunchCooldown > 0) {
+		--SpawnLaunchCooldown;
+	}
+
+	bool const immobilized = Is_Immobilized();
+	int const node_count = static_cast<int>(SpawnNodes.size());
+	for (int i = 0; i < node_count; ++i) {
+		SpawnNode & node = SpawnNodes[static_cast<size_t>(i)];
+		bool const air_alive = (node.Aircraft != NULL && node.Aircraft->IsActive && node.Aircraft->Strength > 0);
+		bool const air_in_limbo = (air_alive && node.Aircraft->IsInLimbo);
+		bool const air_out_of_ammo = (air_alive && node.Aircraft->Class != NULL && node.Aircraft->Class->MaxAmmo > 0 && node.Aircraft->Ammo <= 0);
+		bool const in_dock = (air_alive && !air_in_limbo && Distance(node.Aircraft) <= SpawnManager::DEFAULT_DOCK_DISTANCE);
+
+		SpawnManager::SlotState slot{node.Status, node.Timer};
+		SpawnManager::SlotAction const action = SpawnManager::Tick_Slot(
+			slot,
+			cfg.RegenRate,
+			cfg.ReloadRate,
+			air_alive,
+			air_in_limbo,
+			SpawnTarget != NULL,
+			air_out_of_ammo,
+			in_dock,
+			immobilized);
+		node.Status = slot.Status;
+		node.Timer = slot.Timer;
+
+		switch (action) {
+			case SpawnManager::SlotAction::MarkedDead:
+				node.Aircraft = NULL;
+				break;
+
+			case SpawnManager::SlotAction::OrderReturn:
+				if (air_alive && !air_in_limbo) {
+					node.Aircraft->Assign_Target(NULL);
+					node.Aircraft->Assign_Mission(MISSION_MOVE);
+					node.Aircraft->Assign_Destination(this);
+				}
+				break;
+
+			case SpawnManager::SlotAction::DockNow:
+				if (air_alive && !air_in_limbo) {
+					node.Aircraft->Assign_Target(NULL);
+					node.Aircraft->Assign_Destination(NULL);
+					node.Aircraft->Limbo();
+				}
+				break;
+
+			case SpawnManager::SlotAction::ReloadComplete:
+				if (air_alive && node.Aircraft->Class != NULL) {
+					node.Aircraft->Ammo = node.Aircraft->Class->MaxAmmo;
+					node.Aircraft->Strength = node.Aircraft->Class->MaxStrength;
+				}
+				break;
+
+			default:
+				break;
+		}
+	}
+
+	if (!SpawnManager::Can_Launch_Now(
+			SpawnTarget != NULL,
+			IsActive,
+			IsInLimbo,
+			immobilized,
+			IonStormClass::Is_Ion_Storm_Active(),
+			Is_Spawn_Type_Ion_Sensitive(TClass->Spawns, PrimaryWeapon),
+			SpawnLaunchCooldown)) {
+		return;
+	}
+
+	bool const is_missile = TClass->Spawns->IsMissileSpawn;
+	FootClass * const self_foot = As_FootClass();
+	bool const owner_moving = (self_foot != NULL && self_foot->Locomotion != NULL && self_foot->Locomotion->Is_Moving());
+	if (!RocketLogic::Can_Launch_Missile_Spawner(owner_moving, is_missile)) {
+		return;
+	}
+
+	int launch_idx = -1;
+	for (int i = 0; i < node_count; ++i) {
+		if (SpawnNodes[static_cast<size_t>(i)].Status == SpawnManager::NodeStatus::Idle) {
+			launch_idx = i;
+			break;
+		}
+	}
+	if (launch_idx < 0) {
+		return;
+	}
+
+	SpawnNode & node = SpawnNodes[static_cast<size_t>(launch_idx)];
+	bool const created = (node.Aircraft == NULL);
+	AircraftClass * air = created ? new AircraftClass(TClass->Spawns, House) : node.Aircraft;
+	if (air == NULL) {
+		return;
+	}
+
+	air->SpawnOwner = this;
+	air->IsALoaner = false;
+	air->IsKamikaze = is_missile;
+	air->Ammo = TClass->Spawns->MaxAmmo;
+	air->Strength = TClass->Spawns->MaxStrength;
+
+	Coord launch_coord = is_missile ? Fire_Coord(0) : Center_Coord();
+	if (is_missile) {
+		RocketLogic::LaunchCoordOffset const alt_off = RocketLogic::Compute_Alternating_Spawn_Offset(
+			launch_idx,
+			PrimaryWeapon != NULL ? PrimaryWeapon->Burst : 1,
+			TClass->SecondSpawnOffset.X,
+			TClass->SecondSpawnOffset.Y,
+			TClass->SecondSpawnOffset.Z);
+		launch_coord.X += alt_off.DX;
+		launch_coord.Y += alt_off.DY;
+		launch_coord.Z += alt_off.DZ;
+	} else {
+		launch_coord.Z += 64;
+	}
+	if (cfg.MaxRandomOffset > 0) {
+		int const rx = Scen->RandomNumber();
+		int const ry = Scen->RandomNumber();
+		SpawnManager::LaunchOffset const off = SpawnManager::Compute_Launch_Offset(cfg.MaxRandomOffset, rx, ry);
+		launch_coord.X += off.DX;
+		launch_coord.Y += off.DY;
+	}
+
+	Coord aim_coord = SpawnTarget->Center_Coord();
+	if (is_missile) {
+		RocketLogic::RocketTypeEntry const * rcfg = (Rule != NULL)
+			? Rule->RocketTypes.Find_For_Aircraft(TClass->Spawns->Name())
+			: NULL;
+		if (rcfg != NULL && rcfg->Inaccuracy > 0) {
+			int const rx = Scen->RandomNumber();
+			int const ry = Scen->RandomNumber();
+			RocketLogic::ScatterOffset const sc = RocketLogic::Compute_Inaccuracy_Offset(rcfg->Inaccuracy, rx, ry);
+			aim_coord.X += sc.DX;
+			aim_coord.Y += sc.DY;
+		}
+	}
+
+	if (air->Unlimbo(launch_coord, PrimaryFacing.Current().As_Dir256())) {
+		node.Aircraft = air;
+		node.Status = SpawnManager::NodeStatus::Attacking;
+		node.Timer = 0;
+		if (is_missile) {
+			if (RocketLocomotionClass * rloco = dynamic_cast<RocketLocomotionClass *>(air->Locomotion.GetInterfacePtr())) {
+				rloco->Set_Elite_Launcher(Veterancy.Is_Elite());
+				rloco->Move_To(aim_coord);
+			}
+			KamikazeTracker::Add(air, SpawnTarget, aim_coord);
+		} else {
+			air->Assign_Mission(MISSION_ATTACK);
+			air->Assign_Target(SpawnTarget);
+			air->Commence();
+		}
+		SpawnLaunchCooldown = SpawnManager::DEFAULT_LAUNCH_COOLDOWN;
+	} else if (created) {
+		air->SpawnOwner = NULL;
+		delete air;
+	}
 }
 
 
@@ -11313,9 +12126,9 @@ double TechnoClass::Target_Threat(TechnoClass * target, Coord const & firing_coo
 			WarheadTypeClass const * target_warhead = target_weapon != NULL ? target_weapon->WarheadPtr : NULL;
 			if (target_warhead != NULL) {
 				if (target->TarCom == (AbstractClass *)this) {
-					threat = -target_effectiveness_coefficient * target_warhead->Modifier[ttype->Armor];
+					threat = -target_effectiveness_coefficient * target_warhead->Armor_Modifier(ttype->Armor);
 				} else {
-					threat = target_effectiveness_coefficient * target_warhead->Modifier[ttype->Armor];
+					threat = target_effectiveness_coefficient * target_warhead->Armor_Modifier(ttype->Armor);
 				}
 			}
 
@@ -11328,7 +12141,7 @@ double TechnoClass::Target_Threat(TechnoClass * target, Coord const & firing_coo
 	}
 
 	if (my_weapon && my_weapon->WarheadPtr) {
-		threat += my_effectiveness_coefficient * my_weapon->WarheadPtr->Modifier[target->Class_Of()->Armor];
+		threat += my_effectiveness_coefficient * my_weapon->WarheadPtr->Armor_Modifier(target->Class_Of()->Armor);
 	}
 
 	threat += target->HealthRatio * target_strength_coefficient;
@@ -11393,6 +12206,16 @@ void TechnoClass::Set_Action_Lines(bool on)
 int TechnoClass::Apparent_Brightness(int brightness) const
 {
 	brightness = IonStormClass::Night_Object_Brightness(brightness);
+	if (IronCurtainFrames > 0 && Rule != NULL) {
+		int const * pulse = Rule->IronCurtainPulseTable.Count() > 0 ? &Rule->IronCurtainPulseTable[0] : nullptr;
+		brightness = IronCurtain::Apply_Pulse_Brightness(
+			brightness,
+			IronCurtainFrames,
+			Rule->IronCurtainFlashRate,
+			Rule->IronCurtainFlashIntensityMultiplier,
+			pulse,
+			Rule->IronCurtainPulseTable.Count());
+	}
 	if (((FlashCount / 2) % 2) == 1) {
 		return(brightness > 1500 ? 500 : 2000);
 	} else {
@@ -11693,6 +12516,29 @@ bool TechnoClass::Move_To_Object_Nearby(void)
 void TechnoClass::Scatter_Incoming_Infantry(void) const
 {
 
+}
+
+
+bool TechnoClass::Has_Passenger(FootClass const * passenger) const
+{
+	if (passenger == NULL) {
+		return(false);
+	}
+	FootClass const * node = Cargo.Attached_Object();
+	for (int guard = 0; node != NULL && guard < 128; guard++) {
+		if (node == passenger) {
+			return(true);
+		}
+		node = (node->Next != NULL && node->Next->Is_Foot()) ? static_cast<FootClass const *>(node->Next) : NULL;
+	}
+	return(false);
+}
+
+
+bool TechnoClass::Eject_Passenger(FootClass * passenger)
+{
+	(void)passenger;
+	return(false);
 }
 
 

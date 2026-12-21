@@ -243,4 +243,24 @@ namespace RuleGate
 	// and buildings right up to the editor box instead of being excluded by height projection;
 	// Classic keeps the stock height-shifted check (MapClass::In_Local_Radar(..., true)).
 	inline bool Flat_North_Play_Bounds(void) { return(Rulesets::Is_Definitive()); }
+
+	// An upgraded Component Tower wakes from its bare guard wait after MissionControl[MISSION_GUARD].AA_Delay()
+	// ticks so attack readiness matches the upgrade drop; the original ruleset keeps the leftover bare-tower
+	// guard sleep timer.
+	inline bool Tower_Upgrade_Ready_Timer(void) { return(Rulesets::Is_Definitive()); }
+
+	// Blue Tiberium cells (including single-stage Cruentus crystals) chain-react faster, higher-odds,
+	// and toss explosive crystal shards; harvesters carrying Blue Tiberium detonate over a wider radius
+	// with crystal shard bursts and secondary perimeter blasts without erasing their own spilled cargo.
+	inline bool Blue_Tiberium_Explosions(void) { return(Rulesets::Is_Definitive()); }
+
+	// Clicking a structure with multiple Engineers selected assigns only the needed quota, fans surplus
+	// Engineers across nearby structures of the same capture or repair kind, and turns redundant incoming
+	// Engineers away once a capture or full repair completes (engineerdispatch.h).
+	inline bool Smart_Engineer_Dispatch(void) { return(Rulesets::Is_Definitive()); }
+
+	// Selected player transports and garrisoned civilian buildings expose an interactive passenger roster
+	// strip above the selection bar that can disembark a specific passenger through EJECT_PASSENGER
+	// (passengerroster.h).
+	inline bool Selective_Passenger_Eject(void) { return(Rulesets::Is_Definitive()); }
 }

@@ -208,8 +208,9 @@ void main()
 		discard;
 	}
 
-	vec3 out_rgb = rgb * (a * max(o, flash));
-	float out_a = o * a;
+	float oc = clamp(o, 0.0, 1.0);
+	vec3 out_rgb = rgb * (a * max(oc, flash));
+	float out_a = oc * a;
 #ifdef WEATHER_BANK
 	if (kind > 8.5 && kind < 9.5) {
 		// Dither 8-bit _SceneTarget output so soft low-alpha fog over dark water has no contour banding.

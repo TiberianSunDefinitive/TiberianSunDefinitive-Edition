@@ -102,8 +102,9 @@ CCFileClass::CCFileClass(void) :
 /// <param name="error">The error number, using the DOSERR.H numbering.</param>
 /// <param name="canretry">Is the caller able to retry, so that this routine may return?</param>
 /// <param name="filename">The file the error refers to, or NULL if it is not known.</param>
-void CCFileClass::Error(int , int , char const * )
+void CCFileClass::Error(int error, int canretry, char const * filename)
 {
+	RawFileClass::Error(error, canretry, filename != NULL ? filename : File_Name());
 }
 
 

@@ -12,6 +12,7 @@
 #include "win.h"
 
 #include "diff.hh"
+#include "scenvarstore.h"
 
 #include <comdef.h>
 
@@ -39,7 +40,7 @@ class EnvironmentClass
 		 * They are handed back to the new scenario as it starts, which is how a campaign
 		 * remembers what the player did in an earlier mission.
 		 */
-		int Globals[50];
+		int Globals[ScenVarStore::EXTENDED_FLAG_COUNT];
 
 		/*
 		 * This is the money the player still had when the previous mission was won. The new

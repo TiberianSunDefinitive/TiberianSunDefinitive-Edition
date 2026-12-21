@@ -38,11 +38,21 @@ function Read-Result([string]$path) {
     }
     $bench = @($lines | Where-Object { $_ -match 'BENCH gscreen=' })
     $med = [ordered]@{}
-    foreach ($k in 'gscreen', 'tactical', 'objects', 'blit', 'shroud') {
+    $intFields = 'gscreen', 'tactical', 'objects', 'blit', 'shroud', 'findpath', 'ai', 'upload', 'submit', 'cupload_kb'
+    foreach ($k in $intFields) {
         $v = @(foreach ($b in $bench) { if ($b -match "\b$k=(\d+)") { [double]$Matches[1] } } ) | Sort-Object
         $n = @($v).Count
         $med[$k] = if ($n -eq 0) { [double]::NaN } elseif ($n % 2) { $v[[int][math]::Floor($n / 2)] } else { ($v[$n / 2 - 1] + $v[$n / 2]) / 2 }
     }
+    foreach ($k in 'framems', 'p99ms', 'gpu', 'relightms') {
+        $v = @(foreach ($b in $bench) { if ($b -match "\b$k=([\d.]+)") { [double]$Matches[1] } } ) | Sort-Object
+        $n = @($v).Count
+        $med[$k] = if ($n -eq 0) { [double]::NaN } elseif ($n % 2) { $v[[int][math]::Floor($n / 2)] } else { ($v[$n / 2 - 1] + $v[$n / 2]) / 2 }
+    }
+    $vmem = @(foreach ($b in $bench) { if ($b -match '\bvmem=(\d+)MB') { [double]$Matches[1] } })
+    $med['max_vmem_mb'] = if ($vmem.Count -gt 0) { ($vmem | Measure-Object -Maximum).Maximum } else { [double]::NaN }
+    $cfull = @(foreach ($b in $bench) { if ($b -match '\bcfull=(\d+)') { [double]$Matches[1] } })
+    $med['total_cfull'] = if ($cfull.Count -gt 0) { ($cfull | Measure-Object -Sum).Sum } else { [double]::NaN }
     $done = $lines | Where-Object { $_ -match 'BENCH_DONE' } | Select-Object -Last 1
     $med['avgfps'] = if ($done -match 'avgfps=([\d.]+)') { [double]$Matches[1] } else { [double]::NaN }
     # A skirmish bench has no lockstep queue and so no SIMCRC lines; the drawn frames' FCRC game= stands in.

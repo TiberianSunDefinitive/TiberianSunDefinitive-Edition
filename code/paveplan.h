@@ -94,6 +94,7 @@ namespace PavePlan
 	void Mouse_Press(Cell const & footprint);
 	bool Mouse_Release(Cell const & footprint);
 	bool Cancel_Drag(void);
+	void Abort_Drag(void);
 	bool Is_Dragging(void);
 	bool Cursor_Cell_Ok(CellClass const & cell);
 	void Draw_Ground(Surface & composite);

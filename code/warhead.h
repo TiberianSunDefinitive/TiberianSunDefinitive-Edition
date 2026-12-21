@@ -33,7 +33,9 @@
 #pragma once
 
 #include "abstype.h"
+#include "armorreg.h"
 #include "typelist.h"
+#include <optional>
 
 #include "armor.hh"
 
@@ -91,6 +93,13 @@ class WarheadTypeClass : public AbstractTypeClass
 		**	defender has. This table is what gives weapons their "character".
 		*/
 		double Modifier[ARMOR_COUNT];
+		ArmorRegistry::WarheadArmorData ArmorData;
+		std::optional<bool> ExplicitOrganic;
+
+		double Armor_Modifier(ArmorType armor) const { return(ArmorRegistry::Modifier_For(ArmorData, Modifier, static_cast<int>(armor))); }
+		bool Can_Force_Fire_Armor(ArmorType armor) const { return(ArmorRegistry::Allows_Force_Fire(ArmorData, static_cast<int>(armor))); }
+		bool Can_Retaliate_Armor(ArmorType armor) const { return(ArmorRegistry::Allows_Retaliate(ArmorData, static_cast<int>(armor))); }
+		bool Can_Passive_Acquire_Armor(ArmorType armor) const { return(ArmorRegistry::Allows_Passive_Acquire(ArmorData, static_cast<int>(armor))); }
 
 		/*
 		 * This is the fraction of the damage that reaches an infantryman who is lying prone,
@@ -298,6 +307,27 @@ class WarheadTypeClass : public AbstractTypeClass
 		 * damage the hit carried (WallAbsoluteDestroyer=).
 		 */
 		bool IsWallAbsoluteDestroyer;
+
+		double CellSpread;
+		double PercentAtMax;
+		bool IsSnapToCellCenter;
+		bool IsVolumetric;
+		double ScorchChance;
+		double ScorchPercentAtMax;
+		double CraterChance;
+		double CraterPercentAtMax;
+		double CellAnimChance;
+		double CellAnimPercentAtMax;
+		TypeList<AnimTypeClass const *> CellAnim;
+
+		// Presentation-only flash and screen-shake overrides (not saved or CRC'd).
+		double CombatLightSize;
+		int ShakeXlo;
+		int ShakeXhi;
+		int ShakeYlo;
+		int ShakeYhi;
+
+		void Read_Local_Presentation(CCINIClass const & ini);
 
 		/// <summary>
 		/// Turns damage counted DamageScale times through the armour chain into the points dealt.

@@ -662,6 +662,10 @@ int Fx_Draw_Ring(FxTarget const & tgt, int cx, int cy, int rx, int inner, int r,
 	int const mid = (inner + 256) / 2;
 	int const half = std::max(8, (256 - inner) / 2);
 	if (tgt.Gpu) {
+		if (GpuCfx_Recording()) {
+			// ShaderFX renders 3D anisotropic shockwaves, EMP bursts, and water ripples on GPU World View frames.
+			return(0);
+		}
 		// Same band on the squared radius, additive (screen) at 8 bits per channel.
 		GpuPost_Fx_Ring(tgt.List, GPU_FX_SCREEN,
 			static_cast<float>(cx - tgt.OriginX) + 0.5f, static_cast<float>(cy - tgt.OriginY) + 0.5f,

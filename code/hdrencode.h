@@ -38,6 +38,22 @@ namespace HdrEncode
 
 	// SDR linear level (of white) above which a world pixel is raised towards the peak.
 	constexpr float KNEE = 0.75f;
+	// Snow theatre keeps diffuse snow below blowout by raising the knee and capping highlight ratio.
+	constexpr float SNOW_KNEE = 0.90f;
+	constexpr float SNOW_MAX_RATIO = 1.45f;
+
+	inline float Effective_Knee(bool snow)
+	{
+		return snow ? SNOW_KNEE : KNEE;
+	}
+
+	inline float Effective_Peak(float paper_white, float peak, bool snow)
+	{
+		if (peak <= paper_white) {
+			return paper_white;
+		}
+		return snow ? std::min(peak, paper_white * SNOW_MAX_RATIO) : peak;
+	}
 
 	constexpr float DEFAULT_PAPER_WHITE = 200.0f;	// When Windows reports no SDR white level.
 	constexpr float DEFAULT_PEAK = 1000.0f;		// When the display reports no peak.
@@ -164,16 +180,18 @@ namespace HdrEncode
 
 	/*
 	 * The level, in units of paper white, a world pixel whose brightest linear channel is m is shown at.
-	 * Below KNEE nothing changes; above it the level rises smoothly (same slope at the knee) to peak at
-	 * m = 1. world is 0 for the interface (never raised) up to 1 for a pixel wholly of the world.
+	 * Below the knee nothing changes; above it the level rises smoothly (same slope at the knee) to the
+	 * effective peak at m = 1. world is 0 for the interface (never raised) up to 1 for a pixel wholly of the world.
 	 */
-	inline float Expand(float m, float world, float paper_white, float peak)
+	inline float Expand(float m, float world, float paper_white, float peak, bool snow = false)
 	{
-		if (m <= KNEE || world <= 0.0f || peak <= paper_white) {
+		float const knee = Effective_Knee(snow);
+		float const eff_peak = Effective_Peak(paper_white, peak, snow);
+		if (m <= knee || world <= 0.0f || eff_peak <= paper_white) {
 			return(m);
 		}
-		float const t = std::min((m - KNEE) / (1.0f - KNEE), 1.0f);
-		return(m + std::clamp(world, 0.0f, 1.0f) * (peak / paper_white - 1.0f) * t * t);
+		float const t = std::min((m - knee) / (1.0f - knee), 1.0f);
+		return(m + std::clamp(world, 0.0f, 1.0f) * (eff_peak / paper_white - 1.0f) * t * t);
 	}
 
 	/*
@@ -186,7 +204,7 @@ namespace HdrEncode
 	 * shroud, a blended edge of the zoom) is never lifted by its brighter past. With m_before == m this is
 	 * Expand.
 	 */
-	inline float Expand_Flashed(float m, float m_before, float world, float paper_white, float peak)
+	inline float Expand_Flashed(float m, float m_before, float world, float paper_white, float peak, bool snow = false)
 	{
 		// m * (Expand(m_before) / m_before), written as m plus a lift that is exactly 0 where world == 0, as
 		// fs_present_hdr10.sc does (a ratio m_before / m_before is not exactly 1 on every GPU).
@@ -194,17 +212,18 @@ namespace HdrEncode
 		if (m_before <= 0.0f) {
 			return(m);
 		}
-		float const lift = Expand(m_before, world, paper_white, peak) - m_before;
-		return(std::max(m, std::min(m + m * lift / m_before, std::max(peak / paper_white, 1.0f))));
+		float const eff_peak = Effective_Peak(paper_white, peak, snow);
+		float const lift = Expand(m_before, world, paper_white, peak, snow) - m_before;
+		return(std::max(m, std::min(m + m * lift / m_before, std::max(eff_peak / paper_white, 1.0f))));
 	}
 
 	// One 8-bit SDR pixel to its three PQ code values (0 to 1), as the encode pass writes them.
-	inline void Encode_Pixel(int r8, int g8, int b8, float world, float paper_white, float peak, float out[3])
+	inline void Encode_Pixel(int r8, int g8, int b8, float world, float paper_white, float peak, float out[3], bool snow = false)
 	{
 		float lin[3] = { Srgb_To_Linear(r8 / 255.0f), Srgb_To_Linear(g8 / 255.0f), Srgb_To_Linear(b8 / 255.0f) };
 		float const m = std::max(lin[0], std::max(lin[1], lin[2]));
 		if (m > 0.0f) {
-			float const scale = Expand(m, world, paper_white, peak) / m;
+			float const scale = Expand(m, world, paper_white, peak, snow) / m;
 			for (float & c : lin) {
 				c *= scale;
 			}

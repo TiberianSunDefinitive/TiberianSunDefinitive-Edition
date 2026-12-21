@@ -44,7 +44,10 @@
 #include "always.h"
 
 #include "taction.h"
+#include "ironcurtain.h"
 #include "missiontrace.h"
+#include "revealshroud.h"
+#include "templatedtext.h"
 
 #include "_keyboar.h"
 #include "_map.h"
@@ -67,6 +70,7 @@
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
+#include "scheme.h"
 #include "incdec.h"
 #include "infantry.h"
 #include "ion.h"
@@ -256,13 +260,13 @@ static const struct {
 	{"Random number to local...", "Stores a random whole number between two bounds in a local variable."},
 	{"Print global...", "Shows the number a global variable holds as a message."},
 	{"Print local...", "Shows the number a local variable holds as a message."},
-	{"Enable templated text (unsupported)", "Numbered as in Vinifera. This action does nothing."},
-	{"Disable templated text (unsupported)", "Numbered as in Vinifera. This action does nothing."},
+	{"Enable templated text...", "Displays a persistent line of tutorial text with variable placeholders ({{g_name}}, {{l_name}})."},
+	{"Disable templated text", "Clears the persistent templated text line."},
 	{"Adjust house modifier...", "Changes a modifier of the trigger's house by percentage points. Modifiers: 0 firepower, 1 armor, 2 ground speed, 3 air speed, 4 rate of fire, 5 cost, 6 build time."},
 	{"Apply Iron Curtain (unsupported)", "Numbered as in Vinifera. This action does nothing."},
-	{"Stop sounds at (unsupported)", "Numbered as in Vinifera. This action does nothing."},
-	{"Attach sound (unsupported)", "Numbered as in Vinifera. This action does nothing."},
-	{"Detach sound (unsupported)", "Numbered as in Vinifera. This action does nothing."}
+	{"Stop sounds at...", "Stops tracked trigger sounds attached to objects or started at the specified waypoint."},
+	{"Attach sound...", "Attaches a sound effect to every active placed object bound to this trigger."},
+	{"Detach sound", "Stops and detaches trigger sounds from objects bound to this trigger."}
 };
 #endif
 
@@ -272,6 +276,9 @@ enum ParamCodeType {
 	PARAM_CODE_TRIGGER,
 	PARAM_CODE_TAG,
 	PARAM_CODE_TEAM_AND_TIME,
+	PARAM_CODE_SPEECH = 5,
+	PARAM_CODE_SOUND = 6,
+	PARAM_CODE_THEME = 7,
 };
 
 
@@ -435,7 +442,18 @@ void TActionClass::Build_INI_Entry(char * ptr) const
 			Waypoint_To_Name(EffectLocation)
 			);
 	}
-	else if (Action == TACTION_TEXT_TRIGGER) {
+	else if (Action == TACTION_PLAY_SPEECH && !TextKey.empty()) {
+		sprintf(ptr, "%d,%d,%s,%d,%d,%d,%d,%s",
+			Action,
+			static_cast<int>(PARAM_CODE_SPEECH),
+			TextKey.c_str(),
+			TriggerRect.X,
+			TriggerRect.Y,
+			TriggerRect.Width,
+			TriggerRect.Height,
+			Waypoint_To_Name(EffectLocation));
+	}
+	else if (Action == TACTION_TEXT_TRIGGER || Action == TACTION_ENABLE_TEMPLATED_TEXT) {
 		std::string const key = !TextKey.empty() ? TextKey : std::to_string(val);
 		sprintf(ptr, "%d,%d,%s,%d,%d,%d,%d,%s",
 			Action,
@@ -483,22 +501,24 @@ void TActionClass::Read_INI(void)
 {
 	Data.Value = 0;
 	TextKey.clear();
-	Action = TActionType(atoi(strtok(NULL, ",")));
-	ParamCodeType code = (ParamCodeType)atoi(strtok(NULL, ","));
+	char * action_tok = strtok(NULL, ",");
+	Action = action_tok != NULL ? TActionType(atoi(action_tok)) : TACTION_NONE;
+	char * code_tok = strtok(NULL, ",");
+	ParamCodeType code = code_tok != NULL ? (ParamCodeType)atoi(code_tok) : PARAM_CODE_OTHER;
 	char * text = strtok(NULL, ",");
-	int val = atoi(text);
+	int val = text != NULL ? atoi(text) : -1;
 	switch (code)
 	{
 		case PARAM_CODE_OTHER:
-			Data.Value = val;
-			if (Action == TACTION_TEXT_TRIGGER && text != NULL) {
+			Data.Value = text != NULL ? val : 0;
+			if ((Action == TACTION_TEXT_TRIGGER || Action == TACTION_ENABLE_TEMPLATED_TEXT) && text != NULL) {
 				TextKey = text;
 			}
 			break;
 
 		case PARAM_CODE_TEAM:
 		case PARAM_CODE_TEAM_AND_TIME:
-			if (val == -1) {
+			if (text == NULL || val == -1) {
 				Team = NULL;
 			} else {
 				if (strlen(text) < 3) {
@@ -510,7 +530,7 @@ void TActionClass::Read_INI(void)
 			break;
 
 		case PARAM_CODE_TRIGGER:
-			if (val == -1) {
+			if (text == NULL || val == -1) {
 				Trigger = NULL;
 			} else {
 				if (strlen(text) < 3) {
@@ -521,7 +541,7 @@ void TActionClass::Read_INI(void)
 			}
 			break;
 		case PARAM_CODE_TAG:
-			if (val == -1) {
+			if (text == NULL || val == -1) {
 				Tag = NULL;
 			} else {
 				if (strlen(text) < 3) {
@@ -531,12 +551,55 @@ void TActionClass::Read_INI(void)
 				}
 			}
 			break;
+
+		case PARAM_CODE_SPEECH: {
+			int const resolved = EvaRegistry::Resolve_Named_Action_Arg(
+				text,
+				[](char const * s) { return(static_cast<int>(Vox_From_Name(s))); },
+				static_cast<int>(VOX_NONE));
+			Data.Speech = static_cast<VoxType>(resolved);
+			if (text != NULL && text[0] != '\0' && !EvaRegistry::Equals_Ignore_Case(EvaRegistry::Trim_Ascii(text), "none") && !EvaRegistry::Equals_Ignore_Case(EvaRegistry::Trim_Ascii(text), "<none>")) {
+				TextKey = std::string(EvaRegistry::Trim_Ascii(text));
+				if (Data.Speech == VOX_NONE) {
+					MissionTrace::Log("TAction: unknown speech name \"%s\".", TextKey.c_str());
+				}
+			}
+			break;
+		}
+
+		case PARAM_CODE_SOUND: {
+			int const resolved = EvaRegistry::Resolve_Named_Action_Arg(
+				text,
+				[](char const * s) { return(static_cast<int>(VocClass::From_Name(s))); },
+				static_cast<int>(VOC_NONE));
+			Data.Sound = static_cast<VocType>(resolved);
+			if (Data.Sound == VOC_NONE && text != NULL && text[0] != '\0' && !EvaRegistry::Equals_Ignore_Case(EvaRegistry::Trim_Ascii(text), "none") && !EvaRegistry::Equals_Ignore_Case(EvaRegistry::Trim_Ascii(text), "<none>")) {
+				MissionTrace::Log("TAction: unknown sound name \"%s\".", text);
+			}
+			break;
+		}
+
+		case PARAM_CODE_THEME: {
+			int const resolved = EvaRegistry::Resolve_Named_Action_Arg(
+				text,
+				[](char const * s) { return(static_cast<int>(Theme.From_Name(s))); },
+				static_cast<int>(THEME_NONE));
+			Data.Theme = static_cast<ThemeType>(resolved);
+			if (Data.Theme == THEME_NONE && text != NULL && text[0] != '\0' && !EvaRegistry::Equals_Ignore_Case(EvaRegistry::Trim_Ascii(text), "none") && !EvaRegistry::Equals_Ignore_Case(EvaRegistry::Trim_Ascii(text), "<none>")) {
+				MissionTrace::Log("TAction: unknown theme name \"%s\".", text);
+			}
+			break;
+		}
 	}
 
-	TriggerRect.X = atoi(strtok(NULL, ","));
-	TriggerRect.Y = atoi(strtok(NULL, ","));
-	TriggerRect.Width = atoi(strtok(NULL, ","));
-	TriggerRect.Height = atoi(strtok(NULL, ","));
+	char * rect_x = strtok(NULL, ",");
+	char * rect_y = strtok(NULL, ",");
+	char * rect_w = strtok(NULL, ",");
+	char * rect_h = strtok(NULL, ",");
+	TriggerRect.X = rect_x != NULL ? atoi(rect_x) : 0;
+	TriggerRect.Y = rect_y != NULL ? atoi(rect_y) : 0;
+	TriggerRect.Width = rect_w != NULL ? atoi(rect_w) : 0;
+	TriggerRect.Height = rect_h != NULL ? atoi(rect_h) : 0;
 	char *temp = strtok(NULL, ",");
 	if (temp != NULL) {
 		if (code == PARAM_CODE_TEAM_AND_TIME) {
@@ -734,15 +797,12 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		INVOKE(PRINT_GLOBAL);
 		INVOKE(PRINT_LOCAL);
 		INVOKE(ADJUST_HOUSE_MODIFIER);
-
-		case TACTION_ENABLE_TEMPLATED_TEXT:
-		case TACTION_DISABLE_TEMPLATED_TEXT:
-		case TACTION_APPLY_IRON_CURTAIN:
-		case TACTION_STOP_SOUNDS_AT:
-		case TACTION_ATTACH_SOUND:
-		case TACTION_DETACH_SOUND:
-			success = TAction_Unsupported();
-			break;
+		INVOKE(ENABLE_TEMPLATED_TEXT);
+		INVOKE(DISABLE_TEMPLATED_TEXT);
+		INVOKE(STOP_SOUNDS_AT);
+		INVOKE(ATTACH_SOUND);
+		INVOKE(DETACH_SOUND);
+		INVOKE(APPLY_IRON_CURTAIN);
 
 		/*
 		**	Do no action at all.
@@ -1251,7 +1311,18 @@ bool TActionClass::TAction_TEXT_TRIGGER(HouseClass * , ObjectClass * , TriggerCl
 	*/
 	std::string const key = !TextKey.empty() ? TextKey : std::to_string(Data.Value);
 	if (TutorialText.Is_Present(key)) {
-		Session.Messages.Add_Message(NULL, 0, TutorialText[key], 0, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), Rule->MessageDelay * TICKS_PER_MINUTE);
+		std::string const text = TemplatedText::Format_One_Shot(TutorialText[key]);
+		int color = 0;
+		if (TriggerRect.X != 0) {
+			int const requested = TriggerRect.X * 2;
+			if (requested >= 0 && requested < ColorSchemes.Count()) {
+				color = requested;
+			} else if (PlayerPtr != NULL && PlayerPtr->Scheme >= 0 && PlayerPtr->Scheme < ColorSchemes.Count()) {
+				color = PlayerPtr->Scheme;
+			}
+		}
+		int const duration = (TriggerRect.Y > 0) ? (TriggerRect.Y * TIMER_SECOND) : (Rule->MessageDelay * TICKS_PER_MINUTE);
+		Session.Messages.Add_Message(NULL, 0, text.c_str(), color, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), duration);
 	}
 	return(true);
 }
@@ -1426,6 +1497,10 @@ bool TActionClass::TAction_REVEAL_ZONE(HouseClass * , ObjectClass * , TriggerCla
 /// </summary>
 bool TActionClass::TAction_REVEAL_ALL(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (!RevealShroud::Reveal_All_Should_Unfog(Data.Value)) {
+		Map.Reveal_The_Map(false);
+		return(true);
+	}
 	if (!PlayerPtr->IsVisionary) {
 		PlayerPtr->IsVisionary = true;
 
@@ -1602,7 +1677,11 @@ bool TActionClass::TAction_PLAY_MUSIC(HouseClass * , ObjectClass * , TriggerClas
 /// </summary>
 bool TActionClass::TAction_PLAY_SPEECH(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
-	Speak(Data.Speech);
+	if (!TextKey.empty()) {
+		Speak_By_Name(TextKey.c_str());
+	} else {
+		Speak(Data.Speech);
+	}
 	return(true);
 }
 
@@ -3003,6 +3082,92 @@ bool TActionClass::TAction_ADJUST_HOUSE_MODIFIER(HouseClass * house, ObjectClass
 /// A Vinifera action that is numbered here but not carried out: templated text, the Iron Curtain
 /// and the attached sounds.
 /// </summary>
+bool TActionClass::TAction_ENABLE_TEMPLATED_TEXT(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	std::string const key = !TextKey.empty() ? TextKey : std::to_string(Data.Value);
+	std::string const text = TutorialText.Is_Present(key) ? std::string(TutorialText[key]) : key;
+	TemplatedText::Enable(text, TriggerRect.X * 2);
+	return(true);
+}
+
+
+bool TActionClass::TAction_DISABLE_TEMPLATED_TEXT(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	TemplatedText::Disable();
+	return(true);
+}
+
+
+bool TActionClass::TAction_STOP_SOUNDS_AT(HouseClass *, ObjectClass *, TriggerClass *, Cell const &)
+{
+	TrigSound::Stop_At(Scen->Get_Waypoint_Cell(EffectLocation), Scen->Get_Waypoint_Coord(EffectLocation));
+	return(true);
+}
+
+
+bool TActionClass::TAction_ATTACH_SOUND(HouseClass *, ObjectClass *, TriggerClass * trig, Cell const &)
+{
+	return(TrigSound::Attach_To_Trigger(trig, Data.Sound));
+}
+
+
+bool TActionClass::TAction_DETACH_SOUND(HouseClass *, ObjectClass *, TriggerClass * trig, Cell const &)
+{
+	return(TrigSound::Detach_From_Trigger(trig));
+}
+
+
+bool TActionClass::TAction_APPLY_IRON_CURTAIN(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const &)
+{
+	bool const forced = (Data.Value != 0);
+	HouseClass * trigger_house = (house != NULL) ? house : ((trig != NULL && trig->Class != NULL) ? trig->Class->House : NULL);
+	IronCurtain::TriggerDecision const decision = IronCurtain::Decide_Trigger_Action(
+		trigger_house != NULL,
+		trigger_house != NULL ? trigger_house->IronCurtainRechargeRemaining : 0,
+		trigger_house != NULL ? (trigger_house->Power_Fraction() >= 1.0) : false,
+		trigger_house != NULL ? trigger_house->Owns_Iron_Curtain_Building() : false,
+		forced);
+	if (decision.Outcome != IronCurtain::TriggerOutcome::Applied) {
+		return(false);
+	}
+
+	if (decision.ShouldRestartRecharge && trigger_house != NULL) {
+		trigger_house->Restart_Iron_Curtain_Recharge();
+	}
+
+	int const duration = (Rule != NULL) ? Rule->IronCurtainDuration : IronCurtain::DEFAULT_DURATION;
+	bool played_sound = false;
+	auto protect_one = [&](ObjectClass * target_obj) {
+		TechnoClass * techno = dynamic_cast<TechnoClass *>(target_obj);
+		if (techno == NULL || !techno->IsActive || techno->IsInLimbo || techno->Strength <= 0) {
+			return;
+		}
+		techno->Apply_Iron_Curtain(duration, !played_sound);
+		played_sound = true;
+	};
+
+	ObjectClass * handled_object = NULL;
+	if (trig != NULL) {
+		for (int index = 0; index < Objects.Count(); ++index) {
+			ObjectClass * candidate = Objects[index];
+			if (candidate != NULL && candidate->IsActive && !candidate->IsInLimbo && candidate->Tag != NULL && candidate->Tag->Is_Trigger_Attached(trig)) {
+				protect_one(candidate);
+				if (candidate == object) {
+					handled_object = candidate;
+				}
+			}
+		}
+	}
+	if (object != NULL && object != handled_object) {
+		protect_one(object);
+	}
+	if (!played_sound && Rule != NULL && Rule->IronCurtainSound != VOC_NONE) {
+		Sound_Effect(Rule->IronCurtainSound);
+	}
+	return(true);
+}
+
+
 bool TActionClass::TAction_Unsupported(void)
 {
 	MissionTrace::Log("  action %d is not supported", (int)Action);
@@ -3105,6 +3270,7 @@ NeedType Action_Needs(TActionType action)
 		case TACTION_TIB_GROWTH:
 		case TACTION_ICE_GROWTH:
 		case TACTION_BASE_BUILDING:
+		case TACTION_APPLY_IRON_CURTAIN:
 			return(NEED_BOOL);
 
 		case TACTION_CREATE_TEAM:
@@ -3141,6 +3307,7 @@ NeedType Action_Needs(TActionType action)
 		case TACTION_ION_CANNON:
 		case TACTION_MULTI_MISSILE:
 		case TACTION_CHEM_MISSILE:
+		case TACTION_STOP_SOUNDS_AT:
 			return(NEED_WAYPOINT);
 
 		case TACTION_PLAY_MUSIC:
@@ -3152,6 +3319,7 @@ NeedType Action_Needs(TActionType action)
 
 		case TACTION_PLAY_SOUND:
 		case TACTION_PLAY_SOUND_RANDOM:
+		case TACTION_ATTACH_SOUND:
 			return(NEED_SOUND);
 
 		case TACTION_PLAY_SPEECH:
@@ -3165,6 +3333,7 @@ NeedType Action_Needs(TActionType action)
 		case TACTION_SUB_TIMER:
 		case TACTION_SET_TIMER:
 		case TACTION_TEXT_TRIGGER:
+		case TACTION_ENABLE_TEMPLATED_TEXT:
 		case TACTION_SET_AMBIENT_LIGHT:
 		case TACTION_SET_AI_TRIGGER_TEAM_RATIO:
 		case TACTION_SET_TEAM_AIRCRAFT_RATIO:
@@ -3302,7 +3471,7 @@ void TActionClass::Serialize(SaveStreamClass & stream)
 	if (stream.Version() >= SaveStamps::Wave_2000) {
 		stream.Serialize(TextKey);
 	} else if (stream.Is_Loading()) {
-		if (Action == TACTION_TEXT_TRIGGER) {
+		if (Action == TACTION_TEXT_TRIGGER || Action == TACTION_ENABLE_TEMPLATED_TEXT) {
 			TextKey = std::to_string(Data.Value);
 		} else {
 			TextKey.clear();

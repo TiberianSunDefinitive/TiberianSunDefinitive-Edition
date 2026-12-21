@@ -182,7 +182,7 @@ bool _FootDrawing = false;
 bool Is_Proximity_Source(CellClass const * cellptr, BuildingTypeClass const * type, HousesType house)
 {
 	BuildingClass * base = cellptr->Cell_Building();
-	bool const base_there = base != NULL && base->House->HeapID == house && BuildPlan::Is_Base_Structure(base);
+	bool const base_there = base != NULL && house >= 0 && house < Houses.Count() && BuildPlan::Is_Build_Anchor_For(base, Houses[house]);
 	return(WallReach::Is_Source(type->IsWall, cellptr->Owner == house, base_there, RuleGate::Walls_Not_Base()));
 }
 

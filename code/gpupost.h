@@ -401,6 +401,10 @@ struct GpuAtmosphere
 	float IonSurgeY = 0.0f;
 	float IonShimmer = 0.0f;				// 1: its fine rays move; 0: they hold still (Reduce flashes).
 	float IonDrift[3] = {0.35f, 0.5f, 1.0f};	// Curtain heading (rad), the sky's warmth, activity (ionaurora.h Drift).
+	float FogHeightMix = 0.0f;				// 0 = flat fog, 0..1 = thicker in valleys, thinner on ridges.
+	float DepthBias = 0.0f;					// World depth calibration bias (matches fs_hdrbloom.sc).
+	float ZPixPerLepton = 0.0f;				// Screen pixels per lepton of height.
+	float FogHeightSpan = 600.0f;			// Height span (leptons) over which valley fog thins out.
 };
 void GpuPost_Fx_Scene_Atmosphere(GpuAtmosphere const & atmosphere);
 // The Mutated environment's moving light for this frame, in the layout of fs_worldfx_scene.sc u_fxMutant (mutatedlook.h).

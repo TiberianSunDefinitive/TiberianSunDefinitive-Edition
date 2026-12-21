@@ -138,15 +138,22 @@ namespace
 		float wet = 0.0f, rain = 0.0f, snow = 0.0f, dust = 0.0f;
 		IonStormClass::Render_Surface_State(wet, rain, snow, dust);
 		float wind_east = 1.0f, wind_north = 0.0f;
-		IonStormClass::Render_Wind(wind_east, wind_north);
-		float const wl = std::sqrt(wind_east * wind_east + wind_north * wind_north);
-		float const wx = (wl > 0.001f) ? wind_east / wl : 1.0f;
-		float const wy = (wl > 0.001f) ? -wind_north / wl : 0.0f;	// Screen axes, as the cloud layers take it.
+		IonStormClass::Render_Base_Wind(wind_east, wind_north);
+		float const gx = wind_east + wind_north;
+		float const gy = wind_east - wind_north;
+		float const wl = std::sqrt(gx * gx + gy * gy);
+		float const wx = (wl > 0.001f) ? gx / wl : 0.70710678f;
+		float const wy = (wl > 0.001f) ? gy / wl : 0.70710678f;	// 2:1 ground-scaled screen axes.
 		float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
 
-		float target = (IonStormClass::Is_Ion_Storm_Active() || IonStormClass::Render_Is_Blizzard()) ? 1.0f : 0.0f;
+		float atmo_rain = 0.0f, atmo_snow = 0.0f, atmo_dust = 0.0f, atmo_wind = 0.0f;
+		bool atmo_blizzard = false;
+		IonStormClass::Render_Atmo_Weather(atmo_rain, atmo_snow, atmo_dust, atmo_wind, atmo_blizzard);
+		float target = IonStormClass::Is_Ion_Storm_Active() ? 1.0f : IonStormClass::Render_Blizzard_Level();
 		target = std::max(target, std::clamp(rain, 0.0f, 1.0f) * 0.6f);
-		target = std::max(target, std::clamp(IonStormClass::Render_Dust_Level(), 0.0f, 1.0f) * 0.8f);
+		target = std::max(target, std::clamp(std::max(IonStormClass::Render_Dust_Level(), atmo_dust), 0.0f, 1.0f) * 0.8f);
+		target = std::max(target, std::clamp(atmo_wind, 0.0f, 1.0f) * 0.65f);
+		target = std::max(target, std::clamp(IonStormClass::Render_Wind_Storm(), 0.0f, 1.0f) * 0.7f);
 		if (classic ? (classic_dc <= 0.0f && _Serial <= 1) : restart) {
 			_Storm = target;
 		} else {
@@ -167,8 +174,8 @@ namespace
 
 		float v[GPU_FX_FRAME_FLOATS] = {};
 		auto put = [&v](int i, float a, float b, float c, float d) { v[i * 4 + 0] = a; v[i * 4 + 1] = b; v[i * 4 + 2] = c; v[i * 4 + 3] = d; };
-		// The light wind storm's gusts reach the trees directly (not through the slow storm easing), so each gust bends them.
-		float const storm = std::max(_Storm, std::clamp(IonStormClass::Render_Wind_Storm(), 0.0f, 1.0f) * 0.7f);
+		// Use smoothed _Storm so trees sway gently through gusts instead of snapping.
+		float const storm = _Storm;
 		float const flutter_speed = GpuFoliageLook::FLUTTER_SPEED / GpuFoliageLook::GAME_FPS * (1.0f + 0.7f * storm);
 		if (restart) {
 			_FlutterClock.Restart(flutter_speed);
@@ -275,12 +282,14 @@ bool SpriteFx_Tag_Foliage(TerrainTypeClass const & type, int cx, int cy)
 	// position is computed there from along = x * wind.x + y * wind.y: we pass x and y packed as two numbers through P0 and P1?
 	// No: the shader gets one number, so the dot product is taken here with the frame's wind.
 	float wind_east = 1.0f, wind_north = 0.0f;
-	IonStormClass::Render_Wind(wind_east, wind_north);
-	float const wl = std::sqrt(wind_east * wind_east + wind_north * wind_north);
-	float const wx = (wl > 0.001f) ? wind_east / wl : 1.0f;
-	float const wy = (wl > 0.001f) ? -wind_north / wl : 0.0f;
+	IonStormClass::Render_Base_Wind(wind_east, wind_north);
+	float const gx = wind_east + wind_north;
+	float const gy = wind_east - wind_north;
+	float const wl = std::sqrt(gx * gx + gy * gy);
+	float const wx = (wl > 0.001f) ? gx / wl : 0.70710678f;
+	float const wy = (wl > 0.001f) ? gy / wl : 0.70710678f;
 	float const sx = float(cx - cy);
-	float const sy = float(cx + cy) * 0.5f;
+	float const sy = float(cx + cy);
 	float const along = sx * wx + sy * wy;
 	float const phase = Hash01(cx, cy) * TWO_PI;
 	float const strength = 1.0f + GpuFoliageLook::VARIATION * (2.0f * Hash01(cy + 7919, cx + 104729) - 1.0f);
@@ -1499,11 +1508,13 @@ namespace
 	float Wind_Along(int cx, int cy)
 	{
 		float wind_east = 1.0f, wind_north = 0.0f;
-		IonStormClass::Render_Wind(wind_east, wind_north);
-		float const wl = std::sqrt(wind_east * wind_east + wind_north * wind_north);
-		float const wx = (wl > 0.001f) ? wind_east / wl : 1.0f;
-		float const wy = (wl > 0.001f) ? -wind_north / wl : 0.0f;
-		return float(cx - cy) * wx + float(cx + cy) * 0.5f * wy;
+		IonStormClass::Render_Base_Wind(wind_east, wind_north);
+		float const gx = wind_east + wind_north;
+		float const gy = wind_east - wind_north;
+		float const wl = std::sqrt(gx * gx + gy * gy);
+		float const wx = (wl > 0.001f) ? gx / wl : 0.70710678f;
+		float const wy = (wl > 0.001f) ? gy / wl : 0.70710678f;
+		return float(cx - cy) * wx + float(cx + cy) * wy;
 	}
 }
 

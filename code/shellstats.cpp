@@ -147,6 +147,15 @@ class StatsScreenClass : public ShellScreenClass
 		virtual int Key(int code, int key) override;
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual int Abandoned(void) override {return(0);}
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
 
 	private:
 		void Select_Tab(int tab);
@@ -292,7 +301,7 @@ void StatsScreenClass::Render(ShellCanvasClass & canvas)
 	AIProfileControl::Load_Dossier(dossier);
 	char cmd_count[32];
 	snprintf(cmd_count, sizeof(cmd_count), "%d SEEN", dossier.Overall.Matches);
-	Header(canvas, "SERVICE RECORD", "STA 06", {
+	Header(canvas, "SERVICE RECORD", "", {
 		{"PROFILE", profile, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON},
 		{"LAST ACTIVE", last, SHELL_PANEL2, SHELL_WHITE},
 		{"COMMANDERS", cmd_count, SHELL_PANEL2, SHELL_WHITE, SHELL_ICON_NONE, HIT_COMMANDERS},
@@ -325,13 +334,20 @@ void StatsScreenClass::Render(ShellCanvasClass & canvas)
 	Render_Recent(canvas, cx, top, cw, bottom - top);
 
 	// The way out.
-	float by = SHELL_DESIGN_HEIGHT - 80.0f - 96.0f;
-	float backx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
-	Button(canvas, backx, by, 560.0f, 96.0f, "BACK", HIT_BACK, 0, true);
-	Button(canvas, backx - 584.0f, by, 560.0f, 96.0f, "ACHIEVEMENTS [A]", HIT_ACHIEVEMENTS, 0, false);
-	Button(canvas, backx - 1168.0f, by, 560.0f, 96.0f, "COMMANDERS [C]", HIT_COMMANDERS, 0, false);
-	canvas.Text(SHELL_MARGIN, by + 34.0f, "RECORD.INI " SHELL_DOT " SAVED AT THE END OF EVERY GAME",
-		SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
+	bool const holo = Holo_Drawing(canvas);
+	float const by = SHELL_FOOT_Y;
+	float const rightx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
+	float const backx = holo ? SHELL_MARGIN : rightx;
+	Button(canvas, backx, by, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
+	if (holo) {
+		Button(canvas, rightx, by, 560.0f, SHELL_FOOT_H, "ACHIEVEMENTS", HIT_ACHIEVEMENTS, 0, false);
+		Button(canvas, rightx - 584.0f, by, 560.0f, SHELL_FOOT_H, "COMMANDERS", HIT_COMMANDERS, 0, false);
+	} else {
+		Button(canvas, rightx - 584.0f, by, 560.0f, SHELL_FOOT_H, "ACHIEVEMENTS [A]", HIT_ACHIEVEMENTS, 0, false);
+		Button(canvas, rightx - 1168.0f, by, 560.0f, SHELL_FOOT_H, "COMMANDERS [C]", HIT_COMMANDERS, 0, false);
+		canvas.Text(SHELL_MARGIN, by + 34.0f, "RECORD.INI " SHELL_DOT " SAVED AT THE END OF EVERY GAME",
+			SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
+	}
 
 	// Hotkeys are shown as tooltips, drawn last so nothing covers them.
 	if (hovered >= 0) {
@@ -369,7 +385,16 @@ int StatsScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 			Shell_Quiet_Ground(canvas, x, y, w, h, hover);
 		}
 
-		canvas.Text(x + 28.0f, y + 54.0f, Play_Stats_Category_Name(tab), SHELL_FONT_DISPLAY, 34.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
+		if (Holo_Drawing(canvas)) {
+			static int const _inst[5] = {5, 4, 17, 18, 6};	// record, crest, lan, world, laurel
+			int const slot = _inst[std::clamp(tab, 0, 4)];
+			float const sx = (float)((slot % 8) * 128);
+			float const sy = (float)((slot / 8) * 128);
+			canvas.Draw_Image_Slice_Mask("MENU_INSTRUMENTS.PNG", sx, sy, 128.0f, 128.0f, x + 22.0f, y + 48.0f, 36.0f, 36.0f, selected ? SHELL_WHITE : (hover ? SHELL_SOFT : SHELL_MUTED), 235);
+			canvas.Text(x + 68.0f, y + 54.0f, Play_Stats_Category_Name(tab), SHELL_FONT_DISPLAY, 32.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
+		} else {
+			canvas.Text(x + 28.0f, y + 54.0f, Play_Stats_Category_Name(tab), SHELL_FONT_DISPLAY, 34.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
+		}
 
 		PlayStatsTotalsType const & totals = Stats.Totals[tab];
 		std::string games = totals.Played == 1 ? std::string("1 GAME") : Number(totals.Played) + " GAMES";
@@ -649,11 +674,22 @@ void StatsScreenClass::Render_Chart(ShellCanvasClass & canvas, float x, float y,
 	std::vector<float> points;
 	int wins = 0;
 	int decided = 0;
+	int hover_idx = -1;
+	float hover_cx = 0.0f;
+	float hover_top = 0.0f;
 	for (int index = 0; index < shown; index++) {
 		PlayStatsMatchType const & match = matches[shown - 1 - index];
 		float cx = start + slot * index + slot / 2.0f;
 		float bar = std::max(gh * std::min(1.0f, match.Seconds / 60.0f / topminutes), 4.0f);
-		canvas.Fill(cx - barw / 2.0f, gy + gh - bar, barw, bar, Result_Color(match.Result), match.Result == STATS_ABORT ? 160 : 230);
+		float const bx0 = cx - barw / 2.0f;
+		float const by0 = gy + gh - bar;
+		bool const over = (MouseX >= bx0 - 4.0f && MouseX <= bx0 + barw + 4.0f && MouseY >= gy && MouseY <= gy + gh);
+		if (over) {
+			hover_idx = index;
+			hover_cx = cx;
+			hover_top = by0;
+		}
+		canvas.Fill(bx0, by0, barw, bar, Result_Color(match.Result), over ? 255 : (match.Result == STATS_ABORT ? 160 : 225));
 		if (match.Result == STATS_WIN || match.Result == STATS_LOSS) {
 			decided++;
 			if (match.Result == STATS_WIN) wins++;
@@ -668,6 +704,16 @@ void StatsScreenClass::Render_Chart(ShellCanvasClass & canvas, float x, float y,
 	}
 	if (points.size() >= 2) {
 		canvas.Ellipse(points[points.size() - 2], points.back(), 9.0f, 9.0f, SHELL_WHITE);
+	}
+	if (hover_idx >= 0) {
+		PlayStatsMatchType const & hm = matches[shown - 1 - hover_idx];
+		char tip[96];
+		snprintf(tip, sizeof(tip), "%s " SHELL_DOT " %s", Result_Label(hm.Result), Clock(hm.Seconds).c_str());
+		float const tw = canvas.Measure(tip, SHELL_FONT_MONO, 20.0f, 0.08f) + 28.0f;
+		float const tx = std::clamp(hover_cx - tw * 0.5f, gx, gx + gw - tw);
+		float const ty = std::max(gy - 48.0f, hover_top - 52.0f);
+		Shell_Popup_Ground(canvas, tx, ty, tw, 40.0f);
+		canvas.Text(tx + tw * 0.5f, ty + 9.0f, tip, SHELL_FONT_MONO, 20.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.08f);
 	}
 }
 

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "ambientsound.h"
 #include "coord.h"
 #include "voc.hh"
 
@@ -19,6 +20,7 @@
 class AbstractClass;
 class ObjectClass;
 class SaveStreamClass;
+class TriggerClass;
 
 
 /// <summary>
@@ -35,6 +37,7 @@ namespace TrigSound
 		Coord Location;
 		VocType Sound = VOC_NONE;
 		int Handle = -1;
+		AmbientSoundLogic::SourceKind Source = AmbientSoundLogic::SourceKind::Trigger;
 	};
 
 	/// Picks the attachment target on a cell: Cell_Building() takes precedence over Cell_Terrain().
@@ -46,6 +49,12 @@ namespace TrigSound
 			return(static_cast<CommonPtr>(building));
 		}
 		return(static_cast<CommonPtr>(terrain));
+	}
+
+	/// Pure validation helper for sound indices against the loaded Vocs table.
+	constexpr bool Is_Valid_Sound_Index(int sound, int voc_count)
+	{
+		return(sound >= 0 && sound < voc_count);
 	}
 
 	/// Pure container managing attached trigger sound handles and lifetimes.
@@ -60,6 +69,16 @@ namespace TrigSound
 			void Record(TargetPtr target, Coord const & location, VocType sound, int handle)
 			{
 				if (Entries.size() >= MAX_ENTRIES) {
+					Entries.erase(Entries.begin());
+				}
+				Entries.push_back(Entry{target, location, sound, handle});
+			}
+
+			template<typename StopFn>
+			void Record(TargetPtr target, Coord const & location, VocType sound, int handle, StopFn && stop_handle)
+			{
+				if (Entries.size() >= MAX_ENTRIES) {
+					stop_handle(Entries.front().Handle);
 					Entries.erase(Entries.begin());
 				}
 				Entries.push_back(Entry{target, location, sound, handle});
@@ -99,15 +118,82 @@ namespace TrigSound
 				Entries.clear();
 			}
 
+			template<typename MatchFn, typename StopFn>
+			int Stop_Matching(MatchFn && matches, StopFn && stop_handle)
+			{
+				int removed = 0;
+				for (size_t index = Entries.size(); index > 0; index--) {
+					Entry const & entry = Entries[index - 1];
+					if (matches(entry)) {
+						stop_handle(entry.Handle);
+						Entries.erase(Entries.begin() + (index - 1));
+						removed++;
+					}
+				}
+				return(removed);
+			}
+
+			template<typename StopFn>
+			void Replace_Target(TargetPtr target, Coord const & location, VocType sound, int handle, StopFn && stop_handle)
+			{
+				Stop_Matching(
+					[target](Entry const & entry) {
+						return(entry.Target == target);
+					},
+					stop_handle);
+				Record(target, location, sound, handle);
+			}
+
 			std::vector<Entry> & Items(void) { return(Entries); }
 			std::vector<Entry> const & Items(void) const { return(Entries); }
 			int Count(void) const { return(static_cast<int>(Entries.size())); }
+
+			bool Has_Target(TargetPtr target) const
+			{
+				for (Entry const & entry : Entries) {
+					if (entry.Target == target) {
+						return(true);
+					}
+				}
+				return(false);
+			}
+
+			bool Update_Target_Location(TargetPtr target, Coord const & location)
+			{
+				bool found = false;
+				for (Entry & entry : Entries) {
+					if (entry.Target == target) {
+						entry.Location = location;
+						found = true;
+					}
+				}
+				return(found);
+			}
+
+			bool Attach_Type_Ambient(TargetPtr target, Coord const & location, VocType sound, int handle)
+			{
+				if (target == nullptr || Has_Target(target)) {
+					return(false);
+				}
+				if (Entries.size() >= MAX_ENTRIES) {
+					Entries.erase(Entries.begin());
+				}
+				Entries.push_back(Entry{target, location, sound, handle, AmbientSoundLogic::SourceKind::ObjectType});
+				return(true);
+			}
 
 		private:
 			std::vector<Entry> Entries;
 	};
 
 	void Play_At(VocType sound, Cell const & cell, Coord const & coord);
+	bool Stop_At(Cell const & cell, Coord const & coord);
+	bool Attach_To_Trigger(TriggerClass * trig, VocType sound);
+	bool Detach_From_Trigger(TriggerClass * trig);
+	bool Has_Object_Sound(ObjectClass const * target);
+	bool Attach_Object_Ambient(ObjectClass * target, VocType sound, Coord const & coord);
+	void Update_Object_Position(ObjectClass * target, Coord const & coord);
+	void Resume_After_Load(void);
 	void Detach(AbstractClass const * target, bool all);
 	void Clear(void);
 	void Serialize(SaveStreamClass & stream);

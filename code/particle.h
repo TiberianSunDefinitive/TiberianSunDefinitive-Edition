@@ -59,6 +59,9 @@ class ParticleClass : public ObjectClass
 		void Fire_Motion_AI(void);
 		void Motion_AI(void);
 
+		// Deterministic exact half-step multiplier (1..4, 2 = 1.0x Classic) for gas/smoke wind drift.
+		static int Sim_Gas_Wind_Half_Step(void);
+
 	public:
 		/*
 		 * This points to the type of particle object this is.

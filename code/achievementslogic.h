@@ -38,7 +38,7 @@ inline bool Is_Valid_Set_Token(std::string const & token)
 inline bool Is_Retired_Mode_Id(std::string const & mode_id)
 {
 	std::string upper = To_Upper_ASCII(mode_id);
-	return upper == "SNIPERARENA" || upper == "MUSICALCHAIRS" || upper == "TACITUSFRAGMENTS";
+	return upper == "SNIPERARENA" || upper == "MUSICALCHAIRS" || upper == "TACITUSFRAGMENTS" || upper == "TIMEDBATTLE";
 }
 
 inline bool Is_Offered_Mode_Id(std::string const & mode_id, std::vector<std::string> const & offered_modes)

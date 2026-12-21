@@ -165,7 +165,7 @@ namespace
 		if (warhead == NULL || armor < 0 || armor >= ARMOR_COUNT) {
 			return(0);
 		}
-		return((int)std::lround(warhead->Modifier[armor] * 100.0));
+		return((int)std::lround(warhead->Armor_Modifier(static_cast<ArmorType>(armor)) * 100.0));
 	}
 
 	UnitClass * Find_Unit_By_ID(int id)

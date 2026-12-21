@@ -112,10 +112,13 @@ void MapClass::Cliff_Leap_Zones_Changed(void)
 int MapClass::Cliff_Leap_Link_Count(void)
 {
 	if (!_LinksBuilt) {
+		if (CellZones == NULL) {
+			return(0);
+		}
 		_LinksBuilt = true;
 		_Links.clear();
 		int const levels = Max_Leap_Levels();
-		if (levels > 0 && CellZones != NULL) {
+		if (levels > 0) {
 			int const stride = PlayRect.Width + PlayRect.Height + 1;
 			auto probe = [&](int x, int y) -> CliffLeap::Probe {
 				if (x < 0 || y < 0 || x >= stride || y >= stride) {

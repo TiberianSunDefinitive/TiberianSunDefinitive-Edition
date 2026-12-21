@@ -55,6 +55,9 @@ bool Shell_Game_Settings(void);
 // Runs the hotkey editor. Returns false if the shell cannot draw.
 bool Shell_Hotkey_Editor(void);
 
+// Runs the read-only hotkey help sheet. Returns false if the shell cannot draw.
+bool Shell_Hotkey_Help(void);
+
 // Test only (-SHELLSHOT=): pictures of the hotkey editor with the quick save and quick load rows picked.
 void Shell_Hotkeys_Shoot(char const * folder);
 

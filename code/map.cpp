@@ -58,6 +58,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "animcreate.h"
 #include "ambience.h"
 #include "lowbridge.h"
 
@@ -3014,8 +3015,6 @@ struct ZoneNeighborGraph {
 int MapClass::Zone_Reset(void)
 {
 	int i;
-	int j;
-	int k;
 	int bestzone = -1;
 	int bestspan = -1;
 
@@ -4158,6 +4157,9 @@ void MapClass::Set_Bridge_End_State(Cell const & cell, bool damaged, bool recurs
 
 	if (damaged != (bool)cellptr->IsBridgeDamaged) {
 		cellptr->IsBridgeDamaged = damaged;
+		if (!damaged) {
+			cellptr->BridgeHealth = 0;
+		}
 		IsometricTileType ittype = cellptr->ITType;
 		Map.Radar_Background(cellptr->CellID);
 		FacingType facing = FACING_FIRST;
@@ -4205,6 +4207,7 @@ void MapClass::Set_Bridge_Middle_State(Cell const & cell, IsometricTileType new_
 
 	if (cellptr->ITType != new_tile) {
 		cellptr->ITType = new_tile;
+		cellptr->BridgeHealth = 0;
 		cellptr->Recalc_Attributes(cell_height);
 		Map.Radar_Background(cellptr->CellID);
 		FacingType facing = FACING_FIRST;
@@ -9635,6 +9638,11 @@ static void Repair_Low_Bridge_Line(Cell const & anchor, bool ew)
 		CellClass * lanes[3] = {NULL, NULL, NULL};
 		int count = 0;
 		Collect_Low_Bridge_Lanes(cellnum, family, ew, lanes, count);
+		for (int li = 0; li < count; li++) {
+			if (lanes[li] != NULL) {
+				lanes[li]->BridgeHealth = 0;
+			}
+		}
 
 		Rect draw_rect = Union_Low_Bridge_Render_Rect(lanes, count);
 		OverlayType const otype = lanes[0]->Overlay;
@@ -10014,6 +10022,7 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 				}
 			}
 		}
+		Cliff_Leap_Reset();
 
 		/*
 		 * Rebuild the subzone graph for those cells.
@@ -10063,9 +10072,9 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 		/*
 		 * Scatter the debris animations across the collapsed area.
 		 */
-		AnimTypeClass * med1 = AnimTypes[AnimTypeClass::From_Name("XGRYMED1")];
-		AnimTypeClass * med2 = AnimTypes[AnimTypeClass::From_Name("XGRYMED2")];
-		AnimTypeClass * sml1 = AnimTypes[AnimTypeClass::From_Name("XGRYSML1")];
+		AnimTypeClass * med1 = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("XGRYMED1"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count());
+		AnimTypeClass * med2 = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("XGRYMED2"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count());
+		AnimTypeClass * sml1 = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("XGRYSML1"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count());
 
 		for (y = point.Y; y < point.Y + 3; y++) {
 			for (x = point.X; x < point.X + 5; x++) {
@@ -10085,7 +10094,11 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 							type = sml1;
 							break;
 					}
-					AnimClass * anim = new AnimClass(type, Coord(cell, LEVEL_LEPTON_H * Map[cell].Height) + Coord(Scen->RandomNumber(-12, 12), Scen->RandomNumber(-8, 8), 0), Random_Pick(0, 2), 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL), 0);
+					Coord const pos = Coord(cell, LEVEL_LEPTON_H * Map[cell].Height) + Coord(Scen->RandomNumber(-12, 12), Scen->RandomNumber(-8, 8), 0);
+					int const delay = Random_Pick(0, 2);
+					if (type != NULL) {
+						new AnimClass(type, pos, delay, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL), 0);
+					}
 				}
 			}
 		}
@@ -10135,6 +10148,7 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 				}
 			}
 		}
+		Cliff_Leap_Reset();
 
 		/*
 		 * Rebuild the subzone graph for those cells.
@@ -10184,9 +10198,9 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 		/*
 		 * Scatter the debris animations across the collapsed area.
 		 */
-		AnimTypeClass * med1 = AnimTypes[AnimTypeClass::From_Name("XGRYMED1")];
-		AnimTypeClass * med2 = AnimTypes[AnimTypeClass::From_Name("XGRYMED2")];
-		AnimTypeClass * sml1 = AnimTypes[AnimTypeClass::From_Name("XGRYSML1")];
+		AnimTypeClass * med1 = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("XGRYMED1"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count());
+		AnimTypeClass * med2 = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("XGRYMED2"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count());
+		AnimTypeClass * sml1 = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("XGRYSML1"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count());
 
 		for (y = point.Y; y < point.Y + 5; y++) {
 			for (x = point.X; x < point.X + 3; x++) {
@@ -10206,7 +10220,11 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 							type = sml1;
 							break;
 					}
-					AnimClass * anim = new AnimClass(type, Coord(cell, LEVEL_LEPTON_H * Map[cell].Height) + Coord(Scen->RandomNumber(-12, 12), Scen->RandomNumber(-8, 8), 0), Random_Pick(0, 2), 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL), 0);
+					Coord const pos = Coord(cell, LEVEL_LEPTON_H * Map[cell].Height) + Coord(Scen->RandomNumber(-12, 12), Scen->RandomNumber(-8, 8), 0);
+					int const delay = Random_Pick(0, 2);
+					if (type != NULL) {
+						new AnimClass(type, pos, delay, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL), 0);
+					}
 				}
 			}
 		}

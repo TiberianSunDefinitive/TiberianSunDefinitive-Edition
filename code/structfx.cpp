@@ -20,6 +20,7 @@
 #include "_map.h"
 #include "_rules.h"
 #include "_tactica.h"
+#include "accessoptions.h"
 #include "anim.h"
 #include "animtype.h"
 #include "building.h"
@@ -28,16 +29,19 @@
 #include "dbgprint.h"
 #include "factory.h"
 #include "devoptions.h"
+#include "gameclock.h"
 #include "globals.h"
 #include "gpucfx.h"
 #include "goptions.h"
 #include "gpulight.h"
 #include "house.h"
+#include "mission.h"
 #include "ownbodylight.h"
 #include "ion.h"
 #include "renderinterp.h"
 #include "scenario.h"
 #include "session.h"
+#include "spawner.h"
 #include "spritefx.h"
 #include "shapeset.h"
 #include "tactical.h"
@@ -63,11 +67,48 @@ struct Settling
 	int Slot = 0;				// Its animation slot holding the upgrade.
 	double Start = 0.0;			// RenderInterp::Game_Seconds when it was installed.
 	double SeenStart = 0.0;		// RenderInterp::Wall_Seconds when it was installed.
+	int ReadyTicks = SM::DROP_READY_TICKS;
+	float DurationS = SM::DROP_READY_S;
+	bool Connected = false;
+	double ConnectGame = 0.0;
+	double ConnectSeen = 0.0;
+	bool HasSeam = false;
+	float SeamDx = 0.0f;
+	float SeamDy = -6.0f;
+	float SpanPx = 6.0f;
+	float ZOffset = -18.0f;
+	unsigned Seed = 0;
 };
 
 std::vector<Settling> _Settling;
 int _DropLook = SM::DROP_LOOK_DEFAULT;	// StructFX::Set_Drop_Look (bench runs only; play keeps the default).
 bool _DropTrace = false;
+
+float Drop_Duration(Settling const & s, SM::DropLook const & look)
+{
+	if (_DropLook != SM::DROP_LOOK_DEFAULT) {
+		return(look.Seconds);
+	}
+	// Checksum mode steps the render clock by 1000u / TICKS_PER_SECOND (66 ms/tick), so match that step for exact tick touchdown.
+	if (Spawner_Frame_Checksum()) {
+		return(static_cast<float>(s.ReadyTicks * (1000u / TICKS_PER_SECOND)) * 0.001f);
+	}
+	return((s.DurationS > 0.0f) ? s.DurationS : look.Seconds);
+}
+
+bool Drop_Reached(float t, float dur)
+{
+	return(t >= dur - 1.0e-4f);
+}
+
+void Latch_Connected(Settling & s, double game_now, double seen_now, float dur)
+{
+	if (!s.Connected) {
+		s.Connected = true;
+		s.ConnectGame = std::min(game_now, s.Start + static_cast<double>(dur));
+		s.ConnectSeen = seen_now;
+	}
+}
 
 struct VentSpot
 {
@@ -582,6 +623,205 @@ void Prune_Refineries(void)
 	}
 }
 
+
+BuildingClass const * Find_Building(int id)
+{
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass const * b = Buildings[i];
+		if (b != nullptr && static_cast<int>(b->ID) == id && b->IsActive && !b->IsInLimbo && b->Strength > 0
+			&& b->Visual_Character() != VISUAL_HIDDEN) {
+			return(b);
+		}
+	}
+	return(nullptr);
+}
+
+
+void Update_Seam(Settling & s, BuildingClass const & b, float bx, float by)
+{
+	if (s.Slot < 0 || s.Slot >= BANIM_COUNT) {
+		return;
+	}
+	AnimClass const * anim = b.Anims[s.Slot];
+	if (anim == nullptr || anim->Class == nullptr) {
+		return;
+	}
+	ShapeSet const * shapes = static_cast<ShapeSet const *>(anim->Get_Image_Data());
+	int const frame = anim->Class->Start + anim->Fetch_Stage();
+	if (shapes == nullptr || frame < 0 || frame >= shapes->Get_Count()) {
+		return;
+	}
+	Rect const r = shapes->Get_Rect(frame);
+	if (r.Width <= 0 || r.Height <= 0) {
+		return;
+	}
+	float ax = 0.0f, ay = 0.0f;
+	Project(anim->Render_Coord(), ax, ay);
+	float const cx = ax - static_cast<float>(shapes->Get_Width()) * 0.5f;
+	float const cy = ay + static_cast<float>(anim->Class->YDrawOffset) - static_cast<float>(shapes->Get_Height()) * 0.5f;
+	float const seam_x = cx + static_cast<float>(r.X) + 0.5f * static_cast<float>(r.Width);
+	float const seam_y = cy + static_cast<float>(r.Y) + 0.78f * static_cast<float>(r.Height);
+	s.SeamDx = seam_x - bx;
+	s.SeamDy = seam_y - by;
+	s.SpanPx = std::clamp(static_cast<float>(r.Width) * 0.30f, 3.5f, 12.0f);
+	float const bottom_row = cy + static_cast<float>(r.Y + r.Height);
+	int const height_offset = anim->ZAdjust + anim->Class->YDrawOffset - Tactical::Z_Lepton_To_Pixel(anim->Height) - 2;
+	s.ZOffset = (seam_y - bottom_row) + static_cast<float>(height_offset) - (bottom_row - seam_y) / 3.0f - 6.0f;
+	s.HasSeam = true;
+}
+
+
+void Draw_Upgrade_Sparks(float k, float now)
+{
+	if (_Settling.empty()) {
+		return;
+	}
+	double const game_now = RenderInterp::Game_Seconds();
+	double const seen_now = RenderInterp::Wall_Seconds();
+	SM::DropLook const & look = SM::DROP_LOOKS[_DropLook];
+	bool const reduced = AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED;
+	float const flash_scale = reduced ? 0.50f : 1.0f;
+	for (auto it = _Settling.begin(); it != _Settling.end();) {
+		float const t = SM::Drop_Clock(game_now - it->Start, seen_now - it->SeenStart, look.SeenClock);
+		float const dur = Drop_Duration(*it, look);
+		if (t < -1.0f) {
+			it = _Settling.erase(it);
+			continue;
+		}
+		if (!it->Connected && Drop_Reached(t, dur)) {
+			Latch_Connected(*it, game_now, seen_now, dur);
+		}
+		float const dt = it->Connected
+			? SM::Drop_Clock(std::max(0.0, game_now - it->ConnectGame), std::max(0.0, seen_now - it->ConnectSeen), true)
+			: -1.0f;
+		if (it->Connected && dt >= SM::CONNECT_SPARK_S) {
+			it = _Settling.erase(it);
+			continue;
+		}
+		BuildingClass const * b = Find_Building(it->Id);
+		if (b == nullptr) {
+			it = _Settling.erase(it);
+			continue;
+		}
+		Coord const at = b->Render_Coord();
+		float bx = 0.0f, by = 0.0f;
+		Project(at, bx, by);
+		if (t >= 0.0f) {
+			Update_Seam(*it, *b, bx, by);
+		}
+		if (it->Connected && dt >= 0.0f && Visible(at) && GpuCfx_Can_Record(SM::CONNECT_SPARK_COUNT + 3)) {
+			float const sx = bx + it->SeamDx;
+			float const sy = by + it->SeamDy;
+			float const base_z = it->HasSeam ? it->ZOffset : (-static_cast<float>(Tactical::Z_Lepton_To_Pixel(at.Z)) - 18.0f);
+			float const flash = SM::Connect_Flash(dt);
+			if (flash > 0.01f) {
+				float const rad = std::clamp(it->SpanPx * 0.65f, 3.5f, 7.5f);
+				for (int side = -1; side <= 1; side += 2) {
+					GpuCfxShape g;
+					g.List = GPU_CFX_LIGHT;
+					g.Blend = GPU_CFX_SCREEN;
+					g.Kind = GPU_CFX_GLOW;
+					g.Time = now;
+					g.R = 1.0f;
+					g.G = 0.86f;
+					g.B = 0.52f;
+					g.A = std::min(1.0f, 0.72f * flash * flash_scale * std::min(k, 1.5f));
+					g.P[1] = 1.3f;
+					g.Upright = true;
+					GpuCfx_Box(g, sx + static_cast<float>(side) * 0.50f * it->SpanPx, sy, rad, rad * 0.85f, base_z - 1.0f);
+				}
+			}
+			for (int i = 0; i < SM::CONNECT_SPARK_COUNT; i++) {
+				SM::ConnectSpark const sp = SM::Connect_Spark(it->Seed, i, dt, it->SpanPx);
+				if (!sp.Live) {
+					continue;
+				}
+				float const cool = 1.0f - sp.Left;
+				GpuCfxShape c;
+				c.List = GPU_CFX_LIGHT;
+				c.Blend = GPU_CFX_SCREEN;
+				c.Kind = GPU_CFX_TRACER;
+				c.Time = now;
+				c.R = 1.0f;
+				c.G = 0.95f - 0.43f * cool;
+				c.B = 0.78f - 0.62f * cool;
+				c.A = std::min(1.0f, (0.40f + 0.60f * sp.Left) * flash_scale * std::min(k, 1.5f));
+				c.P[1] = 0.55f;
+				float const z0 = base_z + sp.TailY * (4.0f / 3.0f);
+				float const z1 = base_z + sp.HeadY * (4.0f / 3.0f);
+				GpuCfx_Line(c, sx + sp.TailX, sy + sp.TailY, sx + sp.HeadX, sy + sp.HeadY, 1.55f, 1.0f, z0, z1);
+			}
+			if (_DropTrace) {
+				DebugString("[UPGRADEDROP] sparks frame=%d id=%d slot=%d dt=%.3f at=%.1f,%.1f span=%.1f\n",
+					(int)Frame, it->Id, it->Slot, dt, sx, sy, it->SpanPx);
+			}
+		}
+		++it;
+	}
+}
+
+
+void Add_Upgrade_Spark_Lights(float k)
+{
+	if (_Settling.empty()) {
+		return;
+	}
+	double const game_now = RenderInterp::Game_Seconds();
+	double const seen_now = RenderInterp::Wall_Seconds();
+	SM::DropLook const & look = SM::DROP_LOOKS[_DropLook];
+	bool const reduced = AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED;
+	float const flash_scale = reduced ? 0.50f : 1.0f;
+	for (Settling & s : _Settling) {
+		float const t = SM::Drop_Clock(game_now - s.Start, seen_now - s.SeenStart, look.SeenClock);
+		float const dur = Drop_Duration(s, look);
+		if (t < -1.0f) {
+			continue;
+		}
+		if (!s.Connected && Drop_Reached(t, dur)) {
+			Latch_Connected(s, game_now, seen_now, dur);
+		}
+		if (!s.Connected) {
+			continue;
+		}
+		float const dt = SM::Drop_Clock(std::max(0.0, game_now - s.ConnectGame), std::max(0.0, seen_now - s.ConnectSeen), true);
+		if (dt < 0.0f || dt >= SM::CONNECT_FLASH_S) {
+			continue;
+		}
+		BuildingClass const * b = Find_Building(s.Id);
+		if (b == nullptr) {
+			continue;
+		}
+		Coord const at = b->Render_Coord();
+		if (!Visible(at)) {
+			continue;
+		}
+		float bx = 0.0f, by = 0.0f;
+		Project(at, bx, by);
+		Update_Seam(s, *b, bx, by);
+		float const flash = SM::Connect_Flash(dt);
+		if (flash <= 0.01f) {
+			continue;
+		}
+		float const strength = 0.24f * flash * flash_scale * std::min(k, 1.5f);
+		SM::Vent v{ s.SeamDx, s.SeamDy, 1.0f, 0.0f };
+		SM::LeptonOffset const off = SM::Vent_Leptons(v);
+		GpuWorldLight w;
+		w.Kind = GPU_LIGHT_POINT;
+		w.X = static_cast<float>(at.X + off.X);
+		w.Y = static_cast<float>(at.Y + off.Y);
+		w.Z = static_cast<float>(at.Z + off.Z);
+		w.Reach = static_cast<float>(CELL_LEPTON) * 0.85f;
+		w.R = std::min(0.92f, strength * 1.0f);
+		w.G = std::min(0.92f, strength * 0.84f);
+		w.B = std::min(0.92f, strength * 0.50f);
+		w.KZ = 1.0f;
+		w.ScreenX = bx + s.SeamDx;
+		w.ScreenY = by + s.SeamDy;
+		w.ScreenR = w.Reach * (33.94f / 256.0f);
+		GpuLight_Add(GPU_LIGHT_FLASH, w);
+	}
+}
+
 }
 
 
@@ -592,17 +832,35 @@ void StructFX::Upgrade_Installed(BuildingClass const & building, int slot)
 	}
 	double const now = RenderInterp::Game_Seconds();
 	double const seen = RenderInterp::Wall_Seconds();
+	int const ready_ticks = std::max(1, MissionControl[MISSION_GUARD].AA_Delay());
+	float const duration_s = static_cast<float>(ready_ticks) / static_cast<float>(GameClock::NORMAL_TICK_RATE);
+	unsigned const seed = static_cast<unsigned>(building.ID) * 2654435761u ^ static_cast<unsigned>(slot * 131 + Frame * 17);
 	if (_DropTrace) {
-		DebugString("[UPGRADEDROP] installed id=%d slot=%d frame=%d look=%d\n", (int)building.ID, slot, (int)Frame, _DropLook);
+		DebugString("[UPGRADEDROP] installed id=%d slot=%d frame=%d look=%d ready_ticks=%d\n", (int)building.ID, slot, (int)Frame, _DropLook, ready_ticks);
 	}
 	for (Settling & s : _Settling) {
 		if (s.Id == building.ID && s.Slot == slot) {
 			s.Start = now;
 			s.SeenStart = seen;
+			s.ReadyTicks = ready_ticks;
+			s.DurationS = duration_s;
+			s.Connected = false;
+			s.ConnectGame = 0.0;
+			s.ConnectSeen = 0.0;
+			s.HasSeam = false;
+			s.Seed = seed;
 			return;
 		}
 	}
-	_Settling.push_back(Settling{ static_cast<int>(building.ID), slot, now, seen });
+	Settling entry;
+	entry.Id = static_cast<int>(building.ID);
+	entry.Slot = slot;
+	entry.Start = now;
+	entry.SeenStart = seen;
+	entry.ReadyTicks = ready_ticks;
+	entry.DurationS = duration_s;
+	entry.Seed = seed;
+	_Settling.push_back(entry);
 }
 
 
@@ -625,17 +883,28 @@ bool StructFX::Upgrade_Pose(AnimClass const & anim, BuildingClass const & owner,
 	SM::DropLook const & look = SM::DROP_LOOKS[_DropLook];
 	for (auto it = _Settling.begin(); it != _Settling.end();) {
 		float const t = SM::Drop_Clock(now - it->Start, seen - it->SeenStart, look.SeenClock);
-		if (t >= look.Seconds || t < -1.0f) {
+		float const dur = Drop_Duration(*it, look);
+		if (t < -1.0f) {
+			it = _Settling.erase(it);
+			continue;
+		}
+		if (!it->Connected && Drop_Reached(t, dur)) {
+			Latch_Connected(*it, now, seen, dur);
+		}
+		if (it->Connected && SM::Drop_Clock(std::max(0.0, now - it->ConnectGame), std::max(0.0, seen - it->ConnectSeen), true) >= SM::CONNECT_SPARK_S) {
 			it = _Settling.erase(it);
 			continue;
 		}
 		if (it->Id == owner.ID && it->Slot >= 0 && it->Slot < BANIM_COUNT && owner.Anims[it->Slot] == &anim) {
-			SM::DropPose const pose = SM::Drop_Pose_Look(t, Strength(), _DropLook);
-			if (_DropTrace) {
-				DebugString("[UPGRADEDROP] frame=%d id=%d slot=%d t=%.3f lift=%.1f opacity=%.2f\n", (int)Frame, it->Id, it->Slot, t, pose.LiftPx, pose.Opacity);
+			if (it->Connected) {
+				return(false);
 			}
+			SM::DropPose const pose = SM::Drop_Pose_Look(t, Strength(), _DropLook, dur);
 			if (!pose.Active) {
 				return(false);
+			}
+			if (_DropTrace) {
+				DebugString("[UPGRADEDROP] frame=%d id=%d slot=%d t=%.3f lift=%.1f opacity=%.2f\n", (int)Frame, it->Id, it->Slot, t, pose.LiftPx, pose.Opacity);
 			}
 			lift_px = static_cast<int>(std::lround(pose.LiftPx));
 			opacity = pose.Opacity;
@@ -697,6 +966,7 @@ void StructFX::Draw(void)
 		}
 	}
 	Prune_Refineries();
+	Draw_Upgrade_Sparks(k, now);
 }
 
 
@@ -755,6 +1025,7 @@ void StructFX::Add_Lights(void)
 			static_cast<float>(b.Class->Width()), static_cast<float>(b.Class->Height()), o.ScreenX, o.ScreenY);
 		GpuLight_Add(GPU_LIGHT_FLASH, o);
 	}
+	Add_Upgrade_Spark_Lights(k);
 }
 
 

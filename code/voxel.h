@@ -38,6 +38,7 @@ struct VPLHeaderStruct
 
 Matrix3D Get_Isometric_View_Matrix(void);
 void Init_Voxel_Matrices(void);
+void Refresh_Voxel_Light_Vectors(void);
 
 void Get_Screen_Slope_Matrix(int ramp, Matrix3D & matrix);
 Matrix3D Get_Slope_Matrix(int ramp);
@@ -70,8 +71,8 @@ class TechnoClass;
  *  - an uncached pose (key == -1: tilting vehicles, aircraft bodies) uses the exact angle;
  *  - turrets (always uncached) use the exact interpolated turret facing (Turret_Relative).
  * Outside a Scope, with a NULL key (the FLH/fire-coordinate path asks Draw_Matrix(NULL)),
- * in the classic visual mode and while a frame checksum is taken, everything is exactly the
- * classic Dir32 path. Nothing here writes sim state.
+ * and in the classic visual mode, everything is exactly the classic Dir32 path. Nothing
+ * here writes sim state.
  */
 namespace VoxelFacing
 {
@@ -93,7 +94,7 @@ namespace VoxelFacing
 	};
 
 	/*
-	 * Is smooth rotation on (modern visual mode and no frame checksum)?
+	 * Is smooth rotation on (modern visual mode)?
 	 */
 	bool Is_Smooth(void);
 

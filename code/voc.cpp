@@ -174,10 +174,10 @@ int VocClass::Play(float vol)
 /// window. The sound's own volume rating applies; the effects volume is applied there.
 /// </summary>
 /// <returns>bool; Was it dealt with? If not, the caller plays it the old way.</returns>
-bool VocClass::Play_World(Coord const & coord, float trim, char const * context, bool ambient)
+bool VocClass::Play_World(Coord const & coord, float trim, char const * context, bool ambient, bool is_explosion)
 {
 	if (Options.SoundVolume <= 0.0f || !Can_Play() || !Audio_Available()) return(false);
-	return(Spatial.Play_World(Name, FilePtr, coord, Volume * trim, Priority, context, ambient));
+	return(Spatial.Play_World(Name, FilePtr, coord, Volume * trim, Priority, context, ambient, is_explosion));
 }
 
 
@@ -378,7 +378,10 @@ int Sound_Effect(VocType voc, Coord const & coord, int kind, char const * contex
 		**	where they are in the game window instead of at full level anywhere on screen.
 		**	The few it cannot play itself are still placed by it, and played the old way.
 		*/
-		if (Vocs[voc]->Play_World(coord, trim, context)) {
+		if (kind == WORLD_WEAPON || kind == WORLD_EXPLOSION) {
+			Ambience::Note_Visible_Combat(coord, kind == WORLD_EXPLOSION ? 0.35f : 0.10f);
+		}
+		if (Vocs[voc]->Play_World(coord, trim, context, false, kind == WORLD_EXPLOSION)) {
 			return(-1);
 		}
 		return(Vocs[voc]->Play_World_Fallback(coord, trim));

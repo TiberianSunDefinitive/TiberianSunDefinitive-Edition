@@ -55,11 +55,13 @@ int main()
 	// Strength by weather.
 	{
 		Inputs in;
-		float const clear = Evaluate(in).Alpha;
-		Check(clear > 0.0f && clear <= 0.3f, "a clear noon shows it, largely see-through");
+		Check(Evaluate(in).Alpha == 0.0f, "clear skies have no cloud layer");
+		in.Cover = 0.35f;
+		float const partial = Evaluate(in).Alpha;
+		Check(partial > 0.0f && partial <= 0.3f, "partial cover shows it, largely see-through");
 
 		in.Night = 1.0f;
-		Check(Evaluate(in).Alpha <= clear * 0.2f && Evaluate(in).Alpha > 0.0f, "night leaves it barely there");
+		Check(Evaluate(in).Alpha <= partial * 0.2f && Evaluate(in).Alpha > 0.0f, "night leaves it barely there");
 		in.Night = 0.0f;
 
 		in.Ion = 1.0f;
@@ -72,18 +74,18 @@ int main()
 		Check(Evaluate(in).Alpha == 0.0f, "heavy rain or snow owns the sky");
 		in.Precip = 0.0f;
 		in.Cover = 1.0f;
-		Check(Evaluate(in).Alpha < clear * 0.2f, "full overcast leaves little of it");
-		in.Cover = 0.0f;
+		Check(Evaluate(in).Alpha < partial * 0.2f, "full overcast leaves little of it");
+		in.Cover = 0.35f;
 		in.Fog = 0.3f;
-		Check(Evaluate(in).Alpha < clear * 0.25f, "a fog bank thins it");
+		Check(Evaluate(in).Alpha < partial * 0.25f, "a fog bank thins it");
 		in.Fog = 0.0f;
 		in.Mutated = true;
 		Look const m = Evaluate(in);
-		Check(m.Alpha < clear && m.Alpha > 0.0f, "Mutated maps cut it back");
+		Check(m.Alpha < partial && m.Alpha > 0.0f, "Mutated maps cut it back");
 		Check(m.Rgb[1] > m.Rgb[2], "Mutated maps tint it rather than white");
 		in.Mutated = false;
 		in.Zoom = 4.0f;
-		Check(Evaluate(in).Alpha < clear * 0.6f, "zoomed in, the camera sinks toward the layer and it thins");
+		Check(Evaluate(in).Alpha < partial * 0.6f, "zoomed in, the camera sinks toward the layer and it thins");
 		in.Zoom = 1.0f;
 		in.Gain = 0.0f;
 		Check(Evaluate(in).Alpha == 0.0f, "developer weather slider at zero draws nothing");
@@ -123,13 +125,13 @@ int main()
 		double const sky_shift = Wrapped_Delta(U_At(sky0, 0, 0), U_At(sky1, 0, 0));
 		Check(std::fabs(ground_shift) > 1e-4 && Near(sky_shift / ground_shift, 1.0 + PARALLAX, 1e-3), "a scroll moves the layer 1 + PARALLAX times the ground");
 
-		// Zoom: the centre keeps its place in the pattern; elsewhere the pattern is spread wider.
+		// Zoom: the centre keeps its place in the pattern; the texture scale follows the ground.
 		float z1[6], z4[6];
 		Layer_Uv(1000.0, 800.0, 10.0, 1.0f, 0.0f, 1.0f, 500.0, 300.0, z1);
 		Layer_Uv(1000.0, 800.0, 10.0, 1.0f, 0.0f, 4.0f, 500.0, 300.0, z4);
 		Check(Near(Wrapped_Delta(U_At(z1, 500, 300), U_At(z4, 500, 300)), 0.0, 1e-4)
 			&& Near(Wrapped_Delta(V_At(z1, 500, 300), V_At(z4, 500, 300)), 0.0, 1e-4), "zoom growth is taken about the shown centre");
-		Check(Near(z1[1] / z4[1], Zoom_Growth(4.0f), 1e-4) && Zoom_Growth(4.0f) > 1.5, "zoomed in, the layer grows faster than the ground");
+		Check(Near(z1[1] / z4[1], Zoom_Growth(4.0f), 1e-4) && Near(Zoom_Growth(4.0f), 1.0), "the layer scales with the ground");
 		Check(Near(Zoom_Growth(1.0f), 1.0) && Near(Zoom_Growth(0.5f), 1.0), "no growth at 1x");
 
 		/*
@@ -196,6 +198,23 @@ int main()
 		}
 		std::printf("  wisps: mean step across the wrap %.2f, across the middle %.2f\n", seam / (2 * n), inner / (2 * n));
 		Check(seam <= inner * 1.5 + 2.0 * n, "tiles without a seam");
+	}
+
+	// Integrated UV drift continuity across a 90-degree wind shift far from map origin.
+	{
+		DriftState ds;
+		double const tac_x = 12000.0;
+		double const tac_y = 8000.0;
+		float uv0[6], uv1[6];
+		Step_Drift(ds, 100.0, 1.0f, 0.0f, WIND);
+		Step_Drift(ds, 100.0 + 1.0 / 15.0, 1.0f, 0.0f, WIND);
+		Layer_Uv_Integrated(tac_x, tac_y, ds, 1.0f, 0.0f, 1.0f, 800.0, 450.0, uv0);
+		// Instant 90-degree wind turn at the next tick: no pivot snap anywhere on screen.
+		Step_Drift(ds, 100.0 + 2.0 / 15.0, 0.0f, 1.0f, WIND);
+		Layer_Uv_Integrated(tac_x, tac_y, ds, 0.0f, 1.0f, 1.0f, 800.0, 450.0, uv1);
+		double const du = std::fabs(Wrapped_Delta(U_At(uv0, 100.0, 100.0), U_At(uv1, 100.0, 100.0)));
+		double const dv = std::fabs(Wrapped_Delta(V_At(uv0, 100.0, 100.0), V_At(uv1, 100.0, 100.0)));
+		Check(du < 1e-4 && dv < 1e-3, "integrated UV drift has no pivot snap on 90-degree wind turn");
 	}
 
 	std::printf("%s (%d failure%s)\n", Failures == 0 ? "PASSED" : "FAILED", Failures, Failures == 1 ? "" : "s");

@@ -135,12 +135,10 @@ uniform vec4 u_ice[3];
 // Clumps (grass_common.sh, GpuGroundLook CLUMP_*): [4] clump size (ground px, 0: off), outward lean, own slant, wind push;
 // [5] tuft light, gap darkening, wind phase spread (radians), storm push share; [6] dry share, dry tint, Tiberium wilt, backlight.
 uniform vec4 u_grass[7];
-#ifndef TERRAIN_SNOW
 // Dew and dust of the atmosphere options on open ground (gputerrain.h GpuGroundLook FILM_*, atmosfeatures.h Dew_Wet,
-// Dust_Film); zero draws nothing. [0] dew 0..1, dew darken, dew saturate, dust 0..1; [1] the dust's colour at luma 1
-// times its lift, the dust's share.
+// Dust_Film), or accumulated snow dusting on snow theaters; zero draws nothing. [0] dew 0..1, dew darken, dew saturate,
+// dust/snow 0..1; [1] the dust/snow colour, share.
 uniform vec4 u_groundFilm[2];
-#endif
 
 /*
  * Ground variation (gputerrain.h GpuGroundLook VAR_*, docs/gpu_ground_shading.md, Ground variation). Every term is a
@@ -865,7 +863,7 @@ float Snow_Water_Art(vec3 c)
 {
 	float s = max(c.r + c.g + c.b, 0.02);
 	float lum = dot(c, vec3(0.299, 0.587, 0.114));
-	return smoothstep(0.06, 0.10, (c.b - c.r) / s) * (1.0 - smoothstep(0.08, 0.10, (c.b - c.g) / s)) * (1.0 - smoothstep(0.36, 0.46, lum));
+	return smoothstep(0.06, 0.10, (c.b - c.r) / s) * (1.0 - smoothstep(0.14, 0.18, (c.b - c.g) / s)) * (1.0 - smoothstep(0.56, 0.66, lum));
 }
 
 float Snow_Water_At(vec2 slot, float idx)
@@ -875,6 +873,19 @@ float Snow_Water_At(vec2 slot, float idx)
 	}
 	return Snow_Water_Art(texture2DLod(s_paletteLut, (slot + vec2(idx, 32.0) + 0.5) * u_lutParams.xy, 0.0).rgb);
 }
+
+#ifdef TERRAIN_SNOW
+vec3 Snow_Soft_Clip(vec3 c)
+{
+	float peak = max(c.r, max(c.g, c.b));
+	if (peak <= 0.78) {
+		return c;
+	}
+	float over = (peak - 0.78) / 0.17;
+	float mapped = 0.78 + 0.17 * (1.0 - exp(-over));
+	return c * (mapped / peak);
+}
+#endif
 
 #ifndef TERRAIN_NO_WATER
 /*
@@ -2093,6 +2104,18 @@ void main()
 	 * Everything multiplies the lit colour (so light level, fog and shroud darkness stay) except the
 	 * Tiberium glow, which is gated by the pixel's own lit luminance. Writes no depth or alpha.
 	 */
+	float shore_dry = 1.0;
+#ifndef TERRAIN_NO_WATER
+	if (shorew) {
+#ifdef TERRAIN_SNOW
+		shore_dry = 1.0 - ((u_water[7].w > 0.5) ? Snow_Water_At(slot, pal_idx)
+			: smoothstep(u_waterFlow[2].z, u_waterFlow[2].w, (rgb.b - rgb.r) / max(rgb.r + rgb.g + rgb.b, 0.02)));
+#else
+		shore_dry = 1.0 - smoothstep(u_waterFlow[2].z, u_waterFlow[2].w, (rgb.b - rgb.r) / max(rgb.r + rgb.g + rgb.b, 0.02));
+#endif
+	}
+#endif
+	lat_shore_dry *= shore_dry;
 	vec2 relief_g = vec2(0.0, 0.0);		// Relief slope (relative luminance, ground axes) for the G-buffer normal.
 	if (u_ground[1].w > 0.5 && ((kind > 1.5 && kind < 17.5) || (shore_slope && lat_px)) && u_terrainParams.w > 0.5 && abs(u_cellLight.w - 4.0) > 0.5) {
 		int ci = (shore_slope && lat_px) ? 1 : int(kind - 1.5);
@@ -2211,6 +2234,17 @@ void main()
 			if (u_groundFilm[0].w > 0.0) {
 				float fl = dot(rgb, lw3);
 				rgb = mix(rgb, u_groundFilm[1].rgb * fl, u_groundFilm[0].w * u_groundFilm[1].w * film_flat);
+			}
+#else
+			// Accumulated snow dusting on exposed dark rock/soil/roads in snow theaters (u_groundFilm[0].w).
+			bool snow_own = u_gclassA[ci].w > 0.0;
+			float snow_flat = ((is_extra < 0.5 || lat_slope || ramp > 0.5) && snow_own) ? plain : 0.0;
+			if (u_groundFilm[0].w > 0.0 && snow_flat > 0.0) {
+				float sn_noise = 0.55 + 0.45 * Wc_Noise(gg * 0.025);
+				float sl = dot(rgb, lw3);
+				float dark_mask = 1.0 - smoothstep(0.55, 0.88, sl);
+				float sw = clamp(u_groundFilm[0].w * u_groundFilm[1].w * snow_flat * sn_noise * dark_mask, 0.0, 0.65);
+				rgb = mix(rgb, u_groundFilm[1].rgb * mix(sl, 0.90, 0.55), sw);
 			}
 #endif
 			if (tibf > 0.0) {
@@ -2441,6 +2475,11 @@ void main()
 			}
 		}
 		rgb = clamp(rgb, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+#ifdef TERRAIN_SNOW
+		if (u_water[7].w > 0.5) {
+			rgb = Snow_Soft_Clip(rgb);
+		}
+#endif
 	}
 
 	// Pavement and paved roads, dry (kind 36) or wet (32): the art's relief as the ground's (section 1 above) goes to the
@@ -2482,6 +2521,11 @@ void main()
 		vec3 mhk = vec3(0.57735, 0.57735, 0.57735);
 		rgb = rgb * cos(mva.z) + cross(mhk, rgb) * sin(mva.z) + mhk * (dot(mhk, rgb) * (1.0 - cos(mva.z)));
 		rgb = clamp(rgb, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+#ifdef TERRAIN_SNOW
+		if (u_water[7].w > 0.5) {
+			rgb = Snow_Soft_Clip(rgb);
+		}
+#endif
 	}
 
 	// Crystal cliff (diamond and cliff face): its green crystal goo glows at night as the crystal ground beside it does.
@@ -2507,7 +2551,7 @@ void main()
 			float own_kind = texture2DLod(s_aoField, (floor(v_texcoord3.xy * 4.0) + 0.5) * (1.0 / 2048.0), 0.0).b;
 			ao = (own_kind > 0.2 && own_kind < 0.5) ? 0.0 : ao;
 		}
-		ao_dark = u_matGround[1].x * smoothstep(0.0, u_matGround[1].y, ao);
+		ao_dark = u_matGround[1].x * smoothstep(0.0, u_matGround[1].y, ao) * shore_dry;
 	}
 
 	/*
@@ -2613,11 +2657,18 @@ void main()
 	if (ao_dark > 0.0 && u_matGround[0].w > 1.5 && !(sun_on && u_edgeFade.y > 6.5 && u_edgeFade.y < 7.5)) {
 		// Contact darkening: only what the sun shadow already there leaves (the darker of the two, not both).
 		float sun_dark = sun_on ? clamp(u_sunShadow[1].z * sun_shade_ao, 0.0, 0.65) : 0.0;
+#ifdef TERRAIN_SNOW
+		float snow_ao = mix(1.0, 0.55, u_sunPage.z);
+		vec3 ao_tint = mix(vec3(1.0, 1.0, 1.0), vec3(1.06, 1.0, 0.84), u_sunPage.z);
+		rgb *= clamp(vec3(1.0, 1.0, 1.0) - ao_tint * max(ao_dark * snow_ao - sun_dark, 0.0), 0.35, 1.0);
+#else
 		rgb *= 1.0 - max(ao_dark - sun_dark, 0.0);
+#endif
 	} else if (ao_dark > 0.0 && !(sun_on && u_edgeFade.y > 6.5 && u_edgeFade.y < 7.5)) {
 #ifdef TERRAIN_SNOW
 		float snow_ao = mix(1.0, mix(0.65, 0.0, sun_shade_ao), u_sunPage.z);
-		rgb *= 1.0 - ao_dark * snow_ao;
+		vec3 ao_tint = mix(vec3(1.0, 1.0, 1.0), vec3(1.06, 1.0, 0.84), u_sunPage.z);
+		rgb *= clamp(vec3(1.0, 1.0, 1.0) - ao_tint * (ao_dark * snow_ao), 0.35, 1.0);
 #else
 		rgb *= 1.0 - ao_dark;
 #endif
@@ -2672,7 +2723,7 @@ void main()
 		 * The bed seen through shallow water (docs/gpu_water_stealth.md section 3.19): the fine depth, bilinear over four
 		 * point taps of its atlas rows, fades the bed out within u_wdepth[0].y cells of the bank. Stirred water and rain hide it.
 		 */
-		if (u_wdepth[0].x > 0.5 && !shore_extra) {
+		if (u_wdepth[0].x > 0.5) {
 			vec2 dq = wcp * 4.0 - 0.5;
 			vec2 di = clamp(floor(dq), vec2(0.0, 0.0), vec2(2046.0, 2046.0));
 			vec2 dfr = clamp(dq - di, vec2(0.0, 0.0), vec2(1.0, 1.0));
@@ -2684,7 +2735,8 @@ void main()
 			float fdv = mix(mix(d00, d10, dfr.x), mix(d01, d11, dfr.x), dfr.y);
 			float fdc = max(fdv * u_wdepth[0].w - 0.125, 0.0);
 			float see = (1.0 - smoothstep(0.0, u_wdepth[0].y, fdc)) * u_wdepth[0].z;
-			see *= (1.0 - u_sea[3].w * wsea) * (1.0 - u_wdepth[1].w) * wsb_px * wedge;
+			see *= (1.0 - u_sea[3].w * wsea) * (1.0 - u_wdepth[1].w) * wsb * wedge;
+			see *= (1.0 - smoothstep(0.05, 0.55, wchurn)) * (1.0 - 0.55 * smoothstep(0.15, 0.85, wfs)) * 0.70;
 			rgb = mix(rgb, u_wdepth[1].rgb * lit, see);
 		}
 		if (wsea > 0.002) {
@@ -3012,6 +3064,11 @@ void main()
 		// Debug view 10: the map place the blend reads (a slow wave along map x and y; blue on a slope), dark where it reads none.
 		rgb = dbg_q.x < 0.0 ? rgb * 0.2 : vec3(0.5 + 0.5 * sin(dbg_q.x * 2.1), 0.5 + 0.5 * sin(dbg_q.y * 2.1), lat_slope ? 0.6 : 0.0);
 	}
+#ifdef TERRAIN_SNOW
+	if (!water && u_water[7].w > 0.5) {
+		rgb = Snow_Soft_Clip(rgb);
+	}
+#endif
 	gl_FragData[0] = vec4(rgb, out_a);
 
 	/*

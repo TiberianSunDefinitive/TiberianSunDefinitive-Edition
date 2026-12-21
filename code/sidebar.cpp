@@ -113,6 +113,7 @@
 #include "map.h"
 #include "mixfile.h"
 #include "movie.h"
+#include "prodbatch.h"
 #include "queue.h"
 #include "rect.h"
 #include "rulegate.h"
@@ -124,10 +125,12 @@
 #include "super.h"
 #include "suprtype.h"
 #include "surface.h"
+#include "veteranlogic.h"
 #include "voc.h"
 #include "vox.h"
 
 #include "bench.hh"
+#include "pip.hh"
 #include "color.hh"
 
 #include <algorithm>
@@ -641,6 +644,44 @@ void SidebarClass::Refresh_Tab_List(void)
 		}
 		if (pass == 0) {
 			TabOrdinaryCount = TabItemCount;
+		} else {
+			int const super_count = TabItemCount - TabOrdinaryCount;
+			bool const sort_by_recharge = (Rule != NULL && Rule->IsSortSuperWeaponsByRecharge);
+			bool has_any_explicit = false;
+			if (super_count > 1 && !sort_by_recharge) {
+				for (int k = TabOrdinaryCount; k < TabItemCount; k++) {
+					StripClass::BuildType const & build = Column[TabItemColumn[k]].Buildables[TabItemIndex[k]];
+					if ((unsigned)build.BuildableID < (unsigned)SuperWeaponTypes.Count() && SuperWeaponTypes[build.BuildableID]->HasCameoSortOrder) {
+						has_any_explicit = true;
+						break;
+					}
+				}
+			}
+			if (super_count > 1 && (sort_by_recharge || has_any_explicit)) {
+				struct SuperSortItemStruct { BuildOrder::SuperKey Key; short Column; short Index; };
+				static SuperSortItemStruct _super_items[COLUMNS * StripClass::MAX_BUILDABLES];
+				for (int k = 0; k < super_count; k++) {
+					int const pos = TabOrdinaryCount + k;
+					StripClass::BuildType const & build = Column[TabItemColumn[pos]].Buildables[TabItemIndex[pos]];
+					BuildOrder::SuperKey sk{};
+					sk.Index = build.BuildableID;
+					if ((unsigned)build.BuildableID < (unsigned)SuperWeaponTypes.Count()) {
+						SuperWeaponTypeClass const * sw = SuperWeaponTypes[build.BuildableID];
+						sk.HasExplicitSortOrder = sw->HasCameoSortOrder;
+						sk.ExplicitSortOrder = sw->CameoSortOrder;
+						sk.RechargeTime = sw->RechargeTime;
+					}
+					_super_items[k] = {sk, TabItemColumn[pos], TabItemIndex[pos]};
+				}
+				std::stable_sort(_super_items, _super_items + super_count, [sort_by_recharge](SuperSortItemStruct const & a, SuperSortItemStruct const & b) {
+					return(BuildOrder::Super_Less(a.Key, b.Key, sort_by_recharge));
+				});
+				for (int k = 0; k < super_count; k++) {
+					int const pos = TabOrdinaryCount + k;
+					TabItemColumn[pos] = _super_items[k].Column;
+					TabItemIndex[pos] = _super_items[k].Index;
+				}
+			}
 		}
 	}
 
@@ -1054,8 +1095,9 @@ static bool Grants_Superweapon(SuperWeaponType super)
 }
 
 
-bool Is_Defense_Building(int id)
+static bool Is_Defense_Building_Depth(int id, int depth)
 {
+	if (depth > 16) return false;
 	if ((unsigned)id >= (unsigned)BuildingTypes.Count()) return false;
 	BuildingTypeClass const * b = BuildingTypes[id];
 	if (b == NULL) return false;
@@ -1071,10 +1113,15 @@ bool Is_Defense_Building(int id)
 	if (!b->PowersUpBuilding.empty()) {
 		if (_stricmp(b->PowersUpBuilding, "GACTWR") == 0 || _stricmp(b->PowersUpBuilding, "GAPLUG") == 0) return true;
 		int target_id = BuildingTypeClass::From_Name(b->PowersUpBuilding);
-		if (target_id != -1 && target_id != id && Is_Defense_Building(target_id)) return true;
+		if (target_id != -1 && target_id != id && Is_Defense_Building_Depth(target_id, depth + 1)) return true;
 	}
 	WeaponDataStruct const * w = b->Get_Weapon(0);
 	return (w != NULL && w->Weapon != NULL);
+}
+
+bool Is_Defense_Building(int id)
+{
+	return Is_Defense_Building_Depth(id, 0);
 }
 
 bool SidebarClass::Is_Defense_Building(int id)
@@ -1734,6 +1781,15 @@ void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 		int tabstate = Tab_State();
 		if (tabstate != LastTabState) {
 			IsTabsToRedraw = true;
+			Flag_To_Redraw();
+		}
+
+		static int last_granted_rank = -1;
+		int const granted_rank = (PlayerPtr != NULL) ? PlayerPtr->Granted_Veterancy_Rank() : 0;
+		if (granted_rank != last_granted_rank) {
+			last_granted_rank = granted_rank;
+			Column[0].IsToRedraw = true;
+			Column[1].IsToRedraw = true;
 			Flag_To_Redraw();
 		}
 	}
@@ -2789,6 +2845,16 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 				if (darken) {
 					Draw_Shape(*SidebarSurface, *SidebarDrawer, DarkenShapes, 0, Point2D(x, y), cliprect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_DARKEN));
 				}
+
+				if (shapefile != NULL && obj != NULL && PlayerPtr != NULL && ObjectTypeClass::PipShapes != NULL) {
+					int const rank = (factory != NULL && factory->Has_Completed() && factory->Get_Object() != NULL)
+						? VeteranLogic::Cameo_Rank_Of(factory->Get_Object()->Veterancy.Experience)
+						: VeteranLogic::Production_Cameo_Rank(obj->RTTI == RTTI_BUILDINGTYPE, obj->IsTrainable, PlayerPtr->Granted_Veterancy_Rank());
+					if (rank > 0) {
+						PipEnum const pip = (rank >= 2) ? PIP_ELITE : PIP_VETERAN;
+						Draw_Shape(*SidebarSurface, *NormalDrawer, (ShapeSet const *)ObjectTypeClass::PipShapes, pip, Point2D(x + 7, y + 7), cliprect, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER));
+					}
+				}
 			}
 
 			if (name != NULL) {
@@ -3013,12 +3079,24 @@ void SidebarClass::StripClass::SelectClass::Set_Owner(StripClass & strip, int in
 }
 
 
+static int Queued_Copies(FactoryClass * factory, TechnoTypeClass const * choice)
+{
+	if (factory == NULL || choice == NULL) {
+		return(0);
+	}
+	int count = factory->Total(choice);
+	TechnoClass * active = factory->Get_Object();
+	if (active != NULL && active->TClass == choice && count > 0) {
+		count--;
+	}
+	return(count);
+}
+
+
 static void Issue_Produce_Orders(RTTIType otype, int oid, TechnoTypeClass const * choice)
 {
-	int count = 1;
-	if (choice != NULL && otype != RTTI_BUILDINGTYPE && Keyboard != NULL && Keyboard->Down(KN_LSHIFT)) {
-		count = 5;
-	}
+	bool const shifted = (choice != NULL && Keyboard != NULL && Keyboard->Down(KN_LSHIFT));
+	int const count = ProdBatch::Produce_Count(otype == RTTI_BUILDINGTYPE, shifted);
 	if (Hud_Mirror_Send(BuildQueue::COMMAND_PRODUCE, otype, oid, count, false)) {
 		return;
 	}
@@ -3028,31 +3106,16 @@ static void Issue_Produce_Orders(RTTIType otype, int oid, TechnoTypeClass const 
 }
 
 
-static int Abandon_Copies(RTTIType otype, TechnoTypeClass const * choice, FactoryClass * factory)
-{
-	int count = 1;
-	if (choice != NULL && Keyboard != NULL && Keyboard->Down(KN_LSHIFT)) {
-		FactoryClass * fptr = factory;
-		if (fptr == NULL && PlayerPtr != NULL) {
-			fptr = PlayerPtr->Fetch_Factory(otype, (otype == RTTI_BUILDINGTYPE) ? choice->Fetch_Heap_ID() : -1);
-		}
-		if (fptr != NULL) {
-			count = fptr->Total(choice);
-		}
-	}
-	if (count < 1) {
-		count = 1;
-	}
-	return(count);
-}
-
-
 static void Issue_Abandon_Orders(RTTIType otype, int oid, int count, bool all = false)
 {
-	if (Hud_Mirror_Send(BuildQueue::COMMAND_ABANDON, otype, oid, count, all)) {
+	int const clamped = ProdBatch::Clamp_Batch_Count(count);
+	if (clamped <= 0) {
 		return;
 	}
-	for (int i = 0; i < count; i++) {
+	if (Hud_Mirror_Send(BuildQueue::COMMAND_ABANDON, otype, oid, clamped, all)) {
+		return;
+	}
+	for (int i = 0; i < clamped; i++) {
 		OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::ABANDON, otype, oid));
 	}
 }
@@ -3205,51 +3268,46 @@ unsigned SidebarClass::StripClass::SelectClass::Item_Action(RTTIType otype, int 
 				**	manager deleted, and the object under construction is returned to
 				**	the free pool.
 				*/
-				bool shifted = (Keyboard != NULL && Keyboard->Down(KN_LSHIFT));
+				bool const shifted = (Keyboard != NULL && Keyboard->Down(KN_LSHIFT));
+				bool const ctrled = (Keyboard != NULL && Keyboard->Down(KN_LCTRL));
 
 				// With several factories selected, a queue of the group that holds the item answers for a shown queue that does not.
 				FactoryClass * linked = factory;
 				if (factory == NULL && otype != RTTI_BUILDINGTYPE) {
 					factory = Hud_Mirror_Holder(otype, oid);
 				}
-				if (factory != NULL && otype == RTTI_BUILDINGTYPE && !shifted && factory->Is_Queued(choice)) {
-
-					// Queued copies of a structure go before the one in production or awaiting placement.
-					Speak(VOX_CANCELED);
-					Issue_Abandon_Orders(otype, oid, 1);
-
-				} else if (factory != NULL) {
-
-					/*
-					**	Cancels placement mode if the sidebar factory is abandoned or
-					**	suspended.
-					*/
-					if (Map.PendingObjectPtr && Dynamic_Cast<TechnoClass *>(Map.PendingObjectPtr)) {
+				if (factory != NULL) {
+					int const queued = Queued_Copies(factory, choice);
+					int const total = (choice != NULL) ? factory->Total(choice) : 0;
+					ProdBatch::RightClickDecision const decision = ProdBatch::Resolve_Right_Click(
+						otype == RTTI_BUILDINGTYPE, true, factory->Is_Building(), queued, total, shifted, ctrled);
+					bool const queued_building_only = (otype == RTTI_BUILDINGTYPE && !shifted && queued > 0);
+					if (!queued_building_only && Map.PendingObjectPtr && Dynamic_Cast<TechnoClass *>(Map.PendingObjectPtr)) {
 						Map.PendingObjectPtr = NULL;
 						Map.PendingObject = NULL;
 						Map.PendingHouse = HOUSE_NONE;
 						Map.Set_Cursor_Shape(NULL);
 					}
-
-					if (factory->Is_Building() && (Keyboard == NULL || !Keyboard->Down(KN_LSHIFT))) {
+					if (decision.Action == ProdBatch::RightClickAction::SUSPEND) {
 						Speak(VOX_SUSPENDED);
 						if (!Hud_Mirror_Send(BuildQueue::COMMAND_SUSPEND, otype, oid, 1, false)) {
 							OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SUSPEND, otype, oid));
 						}
 						Map.Column[0].IsToRedraw = true;
 						Map.Column[1].IsToRedraw = true;
-					} else {
+					} else if (decision.Action != ProdBatch::RightClickAction::NONE) {
 						Speak(VOX_CANCELED);
-						Issue_Abandon_Orders(otype, oid, Abandon_Copies(otype, choice, factory), choice != NULL && Keyboard != NULL && Keyboard->Down(KN_LSHIFT));
+						Issue_Abandon_Orders(otype, oid, decision.Count, decision.All);
 					}
 				} else {
-
-					/*
-					 * Cancel a queued production.
-					 */
 					FactoryClass * fptr = PlayerPtr->Fetch_Factory(otype, oid);
-					if (fptr != NULL && (fptr->Is_Queued(choice) || (Keyboard != NULL && Keyboard->Down(KN_LSHIFT) && fptr->Total(choice) > 0))) {
-						Issue_Abandon_Orders(otype, oid, Abandon_Copies(otype, choice, fptr), choice != NULL && Keyboard != NULL && Keyboard->Down(KN_LSHIFT));
+					if (fptr != NULL) {
+						ProdBatch::RightClickDecision const decision = ProdBatch::Resolve_Right_Click(
+							otype == RTTI_BUILDINGTYPE, false, false, Queued_Copies(fptr, choice),
+							(choice != NULL) ? fptr->Total(choice) : 0, shifted, ctrled);
+						if (decision.Action != ProdBatch::RightClickAction::NONE) {
+							Issue_Abandon_Orders(otype, oid, decision.Count, decision.All);
+						}
 					}
 				}
 				factory = linked;

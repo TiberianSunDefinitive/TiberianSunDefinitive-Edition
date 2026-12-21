@@ -95,7 +95,7 @@ namespace AtmosFeatures
 	constexpr float HAZE_TEMPERATE = 0.035f;
 	constexpr float HAZE_DESERT = 0.045f;
 	constexpr float MIST_LEVEL = 0.55f;		// Dawn mist banks at full dawn.
-	constexpr float SAND_LEVEL = 0.90f;		// Sand drift in a full gust.
+	constexpr float SAND_LEVEL = 0.38f;		// Sand drift in a full gust.
 
 	inline void Put_Dusting(Atmosphere::State & s, Atmosphere::Kind kind, float level)
 	{
@@ -136,7 +136,7 @@ namespace AtmosFeatures
 			Put_Dusting(s, KIND_GROUND_MIST, MIST_LEVEL * (mix[0] + 0.4f * mix[3]) * scale * STRENGTH_MIST);
 		}
 		if (On(mask, OPT_SAND, env)) {
-			Put_Dusting(s, KIND_SAND_DRIFT, SAND_LEVEL * (0.4f + 0.6f * s.Gust) * (1.0f - 0.5f * mix[3]) * scale * STRENGTH_SAND);
+			Put_Dusting(s, KIND_SAND_DRIFT, SAND_LEVEL * (0.4f + 0.6f * s.Gust) * (1.0f - 0.80f * mix[3]) * scale * STRENGTH_SAND);
 		}
 	}
 

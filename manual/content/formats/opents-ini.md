@@ -21,7 +21,13 @@ This is the deployment's own file, as against `SUN.INI`, which the game writes a
 ```ini title="OPENTS.INI"
 [Paths]
 SearchPaths=INI,MIX,Maps,Addons
+
+[Deployment]
+ProjectName=Tiberian Sun Mod
+ProjectVersion=1.0
 ```
+
+`[Deployment]` sets optional display branding separate from the engine build identity, save format, and network compatibility checks. `ProjectName` (up to `96` bytes) and `ProjectVersion` (up to `48` bytes) have control characters replaced with spaces and surrounding whitespace trimmed. The window title uses `ProjectName ProjectVersion`, `ProjectName` when version is omitted, or `Tiberian Sun` when `ProjectName` is empty, while the window class name remains `Tiberian Sun`. Diagnostic logs record the label when either field is non-empty.
 
 `SearchPaths` names folders separated by commas, which the game searches in the order written. The whitespace around a name is dropped, a trailing separator is supplied if the name lacks one, and a folder named twice is searched once. Commas separate the entries because a semicolon opens a comment on the line it appears in.
 

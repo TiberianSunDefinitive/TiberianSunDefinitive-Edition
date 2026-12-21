@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "trigsound.h"
+#include "savestamps.h"
 
 #include "_map.h"
 #include "_rand.h"
@@ -20,11 +21,13 @@
 #include "dsaudio.h"
 #include "goptions.h"
 #include "map.h"
+#include "globals.h"
 #include "object.h"
 #include "observerzoom.h"
 #include "savestream.h"
 #include "spatialaudio.h"
 #include "tactical.h"
+#include "tag.h"
 #include "terrain.h"
 #include "voc.h"
 
@@ -148,7 +151,7 @@ void TrigSound::Play_At(VocType sound, Cell const & cell, Coord const & coord)
 
 	int const handle = Start_Attached_Sample(sound, coord);
 	if (attach != NULL || handle >= 0) {
-		State.Record(attach, coord, sound, handle);
+		State.Record(attach, coord, sound, handle, Stop_Handle);
 	}
 }
 
@@ -198,13 +201,30 @@ void TrigSound::Serialize(SaveStreamClass & stream)
 			stream.Serialize(items[index].Target);
 			stream.Serialize(items[index].Location);
 			stream.Serialize(items[index].Sound);
+			if (stream.Version() >= SaveStamps::IronCurtain_Side_Ambient_And_RunId) {
+				uint8_t source = static_cast<uint8_t>(items[index].Source);
+				stream.Serialize(source);
+				items[index].Source = (source == static_cast<uint8_t>(AmbientSoundLogic::SourceKind::ObjectType))
+					? AmbientSoundLogic::SourceKind::ObjectType
+					: AmbientSoundLogic::SourceKind::Trigger;
+			} else {
+				items[index].Source = AmbientSoundLogic::SourceKind::Trigger;
+			}
 			items[index].Handle = -1;
 		}
+		// Drop unattached entries after load since loaded handles are reset to -1.
+		items.erase(std::remove_if(items.begin(), items.end(), [](Entry const & entry) {
+			return(entry.Target == nullptr);
+		}), items.end());
 	} else {
 		for (int index = 0; index < count; index++) {
 			stream.Serialize(items[index].Target);
 			stream.Serialize(items[index].Location);
 			stream.Serialize(items[index].Sound);
+			if (stream.Version() >= SaveStamps::IronCurtain_Side_Ambient_And_RunId) {
+				uint8_t source = static_cast<uint8_t>(items[index].Source);
+				stream.Serialize(source);
+			}
 		}
 	}
 }
@@ -213,4 +233,122 @@ void TrigSound::Serialize(SaveStreamClass & stream)
 int TrigSound::Active_Count(void)
 {
 	return(State.Count());
+}
+
+bool TrigSound::Stop_At(Cell const & cell, Coord const & coord)
+{
+	Prune_Finished();
+
+	ObjectClass * attach = NULL;
+	if (Map.In_Radar(cell)) {
+		CellClass const & cellref = Map[cell];
+		attach = Select_Target(cellref.Cell_Building(), cellref.Cell_Terrain());
+	}
+
+	Cell const target_cell = (cell != CELL_NONE) ? cell : coord.As_Cell();
+	int const removed = State.Stop_Matching(
+		[attach, target_cell](Registry<ObjectClass *>::Entry const & entry) {
+			if (attach != NULL && entry.Target == attach) {
+				return(true);
+			}
+			return(target_cell != CELL_NONE && entry.Location.As_Cell() == target_cell);
+		},
+		Stop_Handle);
+	return(removed > 0);
+}
+
+bool TrigSound::Attach_To_Trigger(TriggerClass * trig, VocType sound)
+{
+	if (trig == NULL) {
+		return(false);
+	}
+	if (sound == VOC_NONE) {
+		return(Detach_From_Trigger(trig));
+	}
+	if (!Is_Valid_Sound_Index((int)sound, Vocs.Count())) {
+		return(false);
+	}
+
+	Prune_Finished();
+	bool attached_any = false;
+	for (int index = 0; index < Objects.Count(); index++) {
+		ObjectClass * obj = Objects[index];
+		if (obj != NULL && obj->IsActive && obj->IsDown && !obj->IsInLimbo && obj->Tag != NULL && obj->Tag->Is_Trigger_Attached(trig)) {
+			Coord const where = obj->Center_Coord();
+			int const handle = Start_Attached_Sample(sound, where);
+			State.Replace_Target(obj, where, sound, handle, Stop_Handle);
+			attached_any = true;
+		}
+	}
+	return(attached_any);
+}
+
+bool TrigSound::Detach_From_Trigger(TriggerClass * trig)
+{
+	if (trig == NULL) {
+		return(false);
+	}
+
+	int const removed = State.Stop_Matching(
+		[trig](Registry<ObjectClass *>::Entry const & entry) {
+			ObjectClass * obj = entry.Target;
+			return(obj != NULL && obj->IsActive && obj->Tag != NULL && obj->Tag->Is_Trigger_Attached(trig));
+		},
+		Stop_Handle);
+	return(removed > 0);
+}
+
+
+bool TrigSound::Has_Object_Sound(ObjectClass const * target)
+{
+	if (target == NULL) {
+		return(false);
+	}
+	Prune_Finished();
+	return(State.Has_Target(const_cast<ObjectClass *>(target)));
+}
+
+
+bool TrigSound::Attach_Object_Ambient(ObjectClass * target, VocType sound, Coord const & coord)
+{
+	if (target == NULL || !Is_Valid_Sound_Index((int)sound, Vocs.Count())) {
+		return(false);
+	}
+	Prune_Finished();
+	if (!AmbientSoundLogic::Should_Attach_Type_Sound(State.Has_Target(target), true)) {
+		return(false);
+	}
+	int const handle = Start_Attached_Sample(sound, coord);
+	return(State.Attach_Type_Ambient(target, coord, sound, handle));
+}
+
+
+void TrigSound::Update_Object_Position(ObjectClass * target, Coord const & coord)
+{
+	if (target == NULL) {
+		return;
+	}
+	Prune_Finished();
+	State.Update_Target_Location(target, coord);
+}
+
+
+void TrigSound::Resume_After_Load(void)
+{
+	std::vector<Registry<ObjectClass *>::Entry> & items = State.Items();
+	for (auto & entry : items) {
+		if (entry.Handle >= 0) {
+			continue;
+		}
+		if (!Is_Valid_Sound_Index((int)entry.Sound, Vocs.Count())) {
+			continue;
+		}
+		if (entry.Target != NULL) {
+			if (!entry.Target->IsActive || entry.Target->IsInLimbo) {
+				continue;
+			}
+			entry.Location = entry.Target->Center_Coord();
+		}
+		entry.Handle = Start_Attached_Sample(entry.Sound, entry.Location);
+	}
 }
