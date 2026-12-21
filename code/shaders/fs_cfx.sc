@@ -50,11 +50,8 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  * 30 shock front   upright piece of an explosion's dust wall: x = angle round the blast (rad), y 0 (ground) .. 1 (top), p0 radius px
  * 31 vein tendril  one cord of a braided tendril: xy = (across px, along px), p0 length, p1 / p2 half width at the start / end,
  *                 p3 cord length before this piece (px), p4 strain 0..1, age = braid shade (1 near side .. 0.7 far side)
- * 32 burrow crust  displaced real-terrain collar (shaderfx.cpp Burrow_Site): xy in ground-ellipse radii (top padded for lift),
- *                 p0 rim lift px, p1 hole openness 0..1, p2 mat (0..4) + 8 * front_pass, p3 sun azimuth rad, p4 plow rad (<-9 radial),
- *                 age 0..0.35 pre-breach heave .. 1.0 breached; samples s_cfxGround, v_color0.rgb = exposed subsoil colour
- * 33 crust shard   angular two-toned tumbling surface shard: xy in radii, p0/p1 launch pixel on s_cfxGround, p2 style (0 slab, 1 grit),
- *                 p3 sun azimuth rad, p4 total spin rad, age flight 0..1; top face from s_cfxGround, underside v_color0.rgb
+ * 35 contrail      one piece of a trail, every value per corner (GpuCfx_Corners): xy = (across px, along px of the whole trail), zw = half
+ *                 width px and strength, age = share of the life gone, texcoord1.w = how torn it is 0..1 (an aircraft flew through); texcoord2.y = 1: a loose puff of it, xy in radii
  */
 SAMPLER2D(s_cfxDepth, 0);
 SAMPLER2D(s_cfxGround, 1);
@@ -592,6 +589,38 @@ void main()
 		vec3 rgb = (dcol * la + wcol * wa + trough_col * da) * scale_a;
 		gl_FragColor = vec4(rgb, alpha);
 		return;
+	} else if (kind > 34.5) {
+		// Aircraft contrail (shaderfx.cpp Draw_Contrails): a dense, finely streaked line when fresh that billows, frays and breaks
+		// into drifting wisps. The noise is fixed to the trail and turns over slowly with age, so nothing crawls along it.
+		float wear = smoothstep(0.02, 0.70, age);
+		float torn = clamp(wear + 0.65 * t, 0.0, 1.0);
+		vec2 q = vec2(p.y, p.x) + vec2(seed * 913.0, seed * 377.0);
+		float roll = age * 2.2;
+		if (p2 > 0.5) {
+			vec2 o = vec2(seed * 913.0, seed * 377.0);
+			float r2 = dot(p, p);
+			float n1 = Fbm(p * 1.5 + o + vec2(roll, -roll * 0.6));
+			float n2 = Fbm(p * 4.3 + o + n1 * 1.5);
+			float core = exp(-3.0 * r2) * (1.0 - smoothstep(0.70, 1.0, r2));
+			a = core * smoothstep(0.28, 0.68, n1 * 0.5 + n2 * 0.5 + core * 0.22 - 0.06) * 1.3 * p1 * v_color0.a;
+			if (a <= 0.003) {
+				discard;
+			}
+			col *= 0.78 + 0.40 * n2 - 0.08 * p.y;
+			gl_FragColor = vec4(col * a, a);
+			return;
+		}
+		float big = Fbm(q * 0.040 + vec2(roll, -roll * 0.7));
+		float fine = Fbm(q * 0.125 + vec2(-roll * 1.3, roll) + big * 1.6);
+		float x = p.x / max(p0, 0.5) + (big - 0.5) * 1.7 * torn;
+		float body = exp(-2.6 * x * x);
+		float streak = 0.80 + 0.40 * Noise(vec2(p.y * 0.035 + seed * 71.0, p.x * 1.3));
+		float billow = big * 0.50 + fine * 0.50;
+		float cover = smoothstep(0.30, 0.66, billow + 0.34 * body - 0.10 * torn);
+		float edge = 1.0 - smoothstep(1.35, 1.60, abs(p.x) / max(p0, 0.5));
+		a = body * mix(streak, cover * 1.25, torn) * edge * p1;
+		// Lit from above: the folds of older vapour show a little shade.
+		col *= mix(1.0, 0.74 + 0.46 * fine, torn);
 	} else if (kind > 33.5) {
 		// Amphibious curling bow-wave spray sheet (p2 < 0.5) and bank-masked shoreline foam/V-crest wash (p2 >= 0.5)
 		// (amphibfx.cpp, GPU_CFX_BOW_WAVE = 34).

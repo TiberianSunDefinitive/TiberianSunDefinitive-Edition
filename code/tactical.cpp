@@ -53,6 +53,7 @@
 #include "builtype.h"
 #include "bsurface.h"
 #include "cell.h"
+#include "lowbridge.h"
 #include "combatfx.h"
 #include "compositedirty.h"
 #include "convert.h"
@@ -79,6 +80,7 @@
 #include "unit.h"
 #include "unittype.h"
 #include "unitactivity.h"
+#include "unitind.h"
 #include "unitlamps.h"
 #include "aircraft.h"
 #include "airctype.h"
@@ -829,6 +831,20 @@ static GpuSurfaceWeather Gpu_Weathering_Ensure_Surface(void)
 	}
 	float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
 	GpuSprite_Set_Surface_Weather(s.Wet, s.Rain, s.Snow, s.Dust, 1.0f - GpuSurfaceLook::NIGHT_DIM * night, Gpu_Water_Clock());
+	float art_tint[3] = { 1.0f, 1.0f, 1.0f };
+	if (Scen != NULL) {
+		int tint[3] = { Scen->RedTint, Scen->GreenTint, Scen->BlueTint };
+		if (IonStormClass::Is_Ion_Storm_Active() && Scen->IonRedTint > 0 && Scen->IonGreenTint > 0 && Scen->IonBlueTint > 0) {
+			tint[0] = Scen->IonRedTint;
+			tint[1] = Scen->IonGreenTint;
+			tint[2] = Scen->IonBlueTint;
+		}
+		float const tluma = std::max(0.299f * float(std::max(tint[0], 1)) + 0.587f * float(std::max(tint[1], 1)) + 0.114f * float(std::max(tint[2], 1)), 1.0f);
+		for (int c = 0; c < 3; ++c) {
+			art_tint[c] = std::clamp(float(std::max(tint[c], 1)) / tluma, 0.5f, 1.5f);
+		}
+	}
+	GpuSprite_Set_Surface_Tint(art_tint[0], art_tint[1], art_tint[2]);
 	bool const no_crackle = IonStormClass::Render_Ion_Calm() || (Viewdiag_Effects_Off() & VIEWDIAG_OFF_CRACKLE) != 0;
 	GpuSprite_Set_Ion_Radiance(s.Ion, no_crackle, Gpu_Water_Clock() / static_cast<float>(TICKS_PER_SECOND));
 	return s;
@@ -840,25 +856,55 @@ static GpuSurfaceWeather Gpu_Weathering_Ensure_Surface(void)
 /// and dries wetness; powered active power/refinery/factory/tech/radar structures emit gentle roof warmth).
 /// Reads synced state without mutating simulation.
 /// </summary>
+static uint32_t _GpuHeatSerial = 1;
+static uint32_t _GpuHeatBuiltSerial = 0;
+static std::vector<std::pair<BuildingClass const *, int>> _GpuHeatFires;
+
+static int Gpu_Building_Fire_Count(BuildingClass const * b)
+{
+	if (b == NULL) {
+		return 0;
+	}
+	if (_GpuHeatBuiltSerial != _GpuHeatSerial) {
+		_GpuHeatBuiltSerial = _GpuHeatSerial;
+		_GpuHeatFires.clear();
+		for (int i = 0; i < Anims.Count(); ++i) {
+			AnimClass const * anim = Anims[i];
+			if (anim == NULL || !anim->IsActive || anim->Is_Invisible() || anim->xObject == NULL || anim->Class == NULL) {
+				continue;
+			}
+			if (anim->xObject->RTTI != RTTI_BUILDING) {
+				continue;
+			}
+			AnimTypeClass const * atype = anim->Class;
+			bool const is_fire = (Rule != NULL && (atype == Rule->OnFire[0] || atype == Rule->OnFire[1] || atype == Rule->OnFire[2]
+				|| atype == Rule->SmallFire || atype == Rule->LargeFire))
+				|| (atype->Damage > 0.0 && (atype->Warhead == NULL || atype->Warhead->IsFire));
+			if (is_fire) {
+				_GpuHeatFires.emplace_back(static_cast<BuildingClass const *>(anim->xObject), 1);
+			}
+		}
+		std::sort(_GpuHeatFires.begin(), _GpuHeatFires.end(), [](auto const & a, auto const & b_) { return a.first < b_.first; });
+		size_t out = 0;
+		for (size_t i = 0; i < _GpuHeatFires.size(); ++i) {
+			if (out > 0 && _GpuHeatFires[out - 1].first == _GpuHeatFires[i].first) {
+				_GpuHeatFires[out - 1].second += _GpuHeatFires[i].second;
+			} else {
+				_GpuHeatFires[out++] = _GpuHeatFires[i];
+			}
+		}
+		_GpuHeatFires.resize(out);
+	}
+	auto it = std::lower_bound(_GpuHeatFires.begin(), _GpuHeatFires.end(), b, [](auto const & entry, BuildingClass const * key) { return entry.first < key; });
+	return (it != _GpuHeatFires.end() && it->first == b) ? it->second : 0;
+}
+
 float Gpu_Building_Heat(BuildingClass const * b)
 {
 	if (b == NULL || !b->IsActive || b->IsInLimbo || !b->IsDown || b->Class == NULL || b->Class->IsInvisibleInGame || b->Class->IsWall) {
 		return 0.0f;
 	}
-	int fire_count = 0;
-	for (int i = 0; i < Anims.Count(); ++i) {
-		AnimClass const * anim = Anims[i];
-		if (anim == NULL || !anim->IsActive || anim->Is_Invisible() || anim->xObject != b || anim->Class == NULL) {
-			continue;
-		}
-		AnimTypeClass const * atype = anim->Class;
-		bool const is_fire = (Rule != NULL && (atype == Rule->OnFire[0] || atype == Rule->OnFire[1] || atype == Rule->OnFire[2]
-			|| atype == Rule->SmallFire || atype == Rule->LargeFire))
-			|| (atype->Damage > 0.0 && (atype->Warhead == NULL || atype->Warhead->IsFire));
-		if (is_fire) {
-			++fire_count;
-		}
-	}
+	int const fire_count = Gpu_Building_Fire_Count(b);
 	MissionType const mission = b->Get_Mission();
 	WeatherMath::BuildingHeatInput in;
 	in.active = b->Strength > 0;
@@ -1539,6 +1585,7 @@ static void Gpu_Light_Ground(Coord const & at, float reach, float red, float gre
 struct HeadlampPlace {
 	float Fwd = 0.0f;
 	float Side = 0.0f;
+	float CenterSide = 0.0f;
 	float Height = 90.0f;
 	float Pivot = 0.0f;
 	bool Pair = false;
@@ -1592,19 +1639,22 @@ static HeadlampPlace Headlamp_Place(TechnoTypeClass const * type, VehicleLightDe
 	p.Fwd = static_cast<float>(def.HeadFwd);
 	p.Side = static_cast<float>(def.HeadHalf);
 	p.Pair = (def.Flags & VLF_ONE_HEAD) == 0;
-	p.Height = infantry ? 70.0f : 90.0f;
+	p.Height = infantry ? 136.0f : 90.0f;
 	bool scanned = false;
 	for (VehicleLampDef const & d : VehicleLampDefs) {
 		if (_stricmp(d.Name, type->Name()) == 0) {
 			p.Fwd = static_cast<float>(d.Fwd);
 			p.Side = static_cast<float>(d.Side);
-			p.Height = static_cast<float>(d.Height);
+			p.Height = infantry ? static_cast<float>(d.Height) * 0.92f : static_cast<float>(d.Height);
 			p.Pivot = static_cast<float>(d.Pivot);
 			p.Pair = (d.Flags & VLAMP_PAIR) != 0;
 			p.Turret = (d.Flags & VLAMP_TURRET) != 0;
 			scanned = true;
 			break;
 		}
+	}
+	if (_stricmp(type->Name(), "MMCH") == 0) {
+		p.CenterSide = -19.0f;
 	}
 	if (!scanned && type->IsVoxel && type->Voxel.VoxLib != NULL && !type->Voxel.VoxLib->Load_Failed()) {
 		VoxelLibrary * lib = type->Voxel.VoxLib;
@@ -4910,6 +4960,11 @@ static void Render_Sky_Clouds(int tac_x, int tac_y, float wind_east, float wind_
 void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 {
 	BStart(BENCH_TACTICAL);
+	++_GpuHeatSerial;
+	if (_GpuHeatSerial == 0) {
+		_GpuHeatSerial = 1;
+		_GpuHeatBuiltSerial = 0;
+	}
 
 	/*
 	 * The view is always drawn at the tick's own TacPixel position (no camera sub-pixel
@@ -5080,8 +5135,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			for (int bi = 0; bi < Buildings.Count(); bi++) {
 				BuildingClass * b = Buildings[bi];
 				if (b != NULL && b->IsActive && b->Class != NULL && b->LightSource != NULL) {
-					bool const want_gpu_3d = _GpuLights && !b->Class->IsInvisibleInGame
-						&& (stricmp(b->Class->IniName, "GALITE") == 0 || stricmp(b->Class->IniName, "GATECH") == 0);
+					bool const want_gpu_3d = Building_Uses_Gpu_3D_Light(b->Class, _GpuLights);
 					if (b->LightSource->IsGpu3DLight != want_gpu_3d) {
 						b->LightSource->IsGpu3DLight = want_gpu_3d;
 						light_changed = true;
@@ -5567,12 +5621,17 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 				 * which lamps get a light does not change with what was added before them.
 				 */
 				struct LampKeyBuilding { BuildingClass const * B; float X0, Y0, X1, Y1, BaseZ, ArtH, ScreenX, ScreenY, Diag; };
-				std::vector<LampKeyBuilding> lamp_key_buildings;
-				std::vector<GpuWorldLight> lamp_lights_frame;
+				static std::vector<LampKeyBuilding> lamp_key_buildings;
+				static std::vector<GpuWorldLight> lamp_lights_frame;
 				struct LampCand { GpuWorldLight L; float Rank; bool Blink; float Key; };
-				std::vector<LampCand> lamp_lights_bld;
-				std::vector<GpuWorldLight> own_lights_bld;		// The building's lamps on its own body (ownbodylight.h).
-				std::vector<OwnBodyLight::Candidate> own_rank;
+				static std::vector<LampCand> lamp_lights_bld;
+				static std::vector<GpuWorldLight> own_lights_bld;		// The building's lamps on its own body (ownbodylight.h).
+				static std::vector<OwnBodyLight::Candidate> own_rank;
+				lamp_key_buildings.clear();
+				lamp_lights_frame.clear();
+				lamp_lights_bld.clear();
+				own_lights_bld.clear();
+				own_rank.clear();
 				int lamp_budget = GPU_LIGHT_MAX * 3 / 4 - GpuLight_Count(GPU_LIGHT_WORLD);
 				// Bench aid ([Benchmark] LampDebug / LampMarks, viewdiag.h): every lamp site and what became of it is logged for the shot frames.
 				bool const lamp_dbg = Viewdiag_Lamp_Debug();
@@ -5596,6 +5655,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 						if (ashp == NULL || ashp->IsToDelete || ashp->Owner == NULL || !Gpu_Alpha_Image_Is_Light(ashp)) continue;
 						AlphaLight::Profile const & ap = Alpha_Light_Profile(Alpha_Image_Of(ashp));
 						Coord const c = ashp->Owner->Center_Coord();
+						if (Map.Is_Shrouded_Apparent(c) || Map.Is_Fogged_Apparent(c)) continue;
 						float const edge = ap.RimLeptons * AlphaLight::EDGE_SHARE;
 						float const reach = AlphaLight::Reach(ap);
 						int const shade = Map.In_Radar(c.As_Cell()) ? GpuTerrain_Cell_Shade(Map[c.As_Cell()]) : 127;
@@ -5656,7 +5716,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 						continue;
 					}
 
-					if (_GpuLights) {
+					if (_GpuLights && !b->Class->IsInvisibleInGame) {
 						Coord const kc = b->Render_Coord();
 						float const kx0 = static_cast<float>(kc.X);
 						float const ky0 = static_cast<float>(kc.Y);
@@ -5709,7 +5769,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 					level *= TurretSink::Pose(b).LightScale;
 
 					bool const dome_lit = _GpuLights && stricmp(b->Class->IniName, "GATECH") == 0;
-					// Visible GALITE street posts throw offset downlight pools from the two lamp heads; invisible/colored map lights use original TS cell lighting.
+					// Visible GALITE street posts throw offset downlight pools from the two lamp heads.
 					bool const post_panels = _GpuLights && stricmp(b->Class->IniName, "GALITE") == 0;
 					if (!dome_lit && (post_panels || !_GpuLights) && b->Class->LightIntensity > 0 && b->LightSource != NULL && b->LightSource->Is_Enabled()) {
 						int const rr = post_panels ? std::max(0, b->Class->LightIntensity + b->Class->LightRedTint) : std::max(0, b->Class->LightRedTint);
@@ -6677,6 +6737,11 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 					int z = Map.Get_Height_GL(p);
 					if (on_bridge && Map[p].IsUnderBridge && !Map[p].IsBridgeDamaged) {
 						z += BRIDGE_LEPTON_HEIGHT;
+					} else if (Map.In_Radar(p.As_Cell())) {
+						OverlayType const ov = Map[p].Overlay;
+						if (Overlay_Is_Any_Low_Bridge(ov) || Low_Bridge_End_Index(ov) > 0) {
+							z += LowBridge::Visual_Lift_Leptons(ov, p.X & 0xFF, p.Y & 0xFF);
+						}
 					}
 					return z;
 				};
@@ -6720,6 +6785,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 					float const s_scaled = std::clamp(strength * Dev_Look(DEVLOOK_VEHICLE_LIGHTS), 0.0f, 1.0f);
 					GpuWorldLight fl;
 					fl.Kind = GPU_LIGHT_FLARE;
+					fl.Flags = GPU_LIGHT_UNIT_FLARE;
 					fl.X = static_cast<float>(pt.X - TacticalRect.X);
 					fl.Y = static_cast<float>(pt.Y - TacticalRect.Y);
 					fl.Z = static_cast<float>(pos.X + pos.Y) * (12.0f / 256.0f) - static_cast<float>(TacPixelY) + 24.0f;
@@ -6728,7 +6794,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 					fl.G = g * s_scaled * 0.42f;
 					fl.B = b * s_scaled * 0.42f;
 					Gpu_Light_Add_World(fl, NULL);
-					fl.Flags = flags;
+					fl.Flags = flags | GPU_LIGHT_UNIT_FLARE;
 					fl.Reach = rad_px;
 					fl.R = (0.52f + 0.48f * r) * s_scaled;
 					fl.G = (0.52f + 0.48f * g) * s_scaled;
@@ -6819,6 +6885,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 						return;
 					}
 
+					float const unit_agl = (_GpuLights && !infantry) ? std::clamp(static_cast<float>(obj->Get_Height_AGL()), 0.0f, 160.0f) : 0.0f;
 					bool const head_want = (unit_head_level > 0.0f) && ((def->Flags & VLF_NO_HEAD) == 0);
 					if (head_want) {
 						float const on = 0.22f + 0.78f * beam;
@@ -6865,11 +6932,15 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 							int pool2_dist = def->Pool2Dist;
 							float pool1_reach = static_cast<float>(def->Pool1Reach);
 							float pool2_reach = static_cast<float>(def->Pool2Reach);
-							int lamp_lift = infantry ? 70 : 90;
+							int lamp_lift = infantry ? 132 : 90;
 							float beam_start = 0.0f;
 							if (_GpuLights) {
-								if (infantry && !lamp.HasArtOverride) {
-									lamp.Height = is_prone ? profile.ProneHeight : profile.StandingHeight;
+								if (!lamp.HasArtOverride) {
+									if (infantry && is_prone) {
+										lamp.Height = profile.ProneHeight;
+									} else if (infantry) {
+										lamp.Height = std::max(lamp.Height, profile.StandingHeight);
+									}
 								}
 								lamp.Height = std::max(12.0f, lamp.Height + bob.DzLeptons);
 								float const k = std::clamp(lamp.Height / static_cast<float>(lamp_lift), 1.0f, HEADLAMP_SCALE_MAX);
@@ -6879,6 +6950,9 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 									aim = turret_dir;
 								}
 								origin = Move_Coord(base, aim, static_cast<int>(lamp.Fwd));
+								if (lamp.CenterSide != 0.0f) {
+									origin = Move_Coord(origin, aim.Right_90(), static_cast<int>(lamp.CenterSide));
+								}
 								if (!lamp.Pair && lamp.Side != 0.0f) {
 									origin = Move_Coord(origin, aim.Right_90(), static_cast<int>(lamp.Side));
 								}
@@ -6890,7 +6964,8 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 								pool1_reach *= rscale;
 								pool2_reach *= rscale;
 								lamp_lift = std::max(1, static_cast<int>(lamp.Height));
-								beam_start = infantry ? std::max(lamp.Height * 0.65f, 24.0f) : std::max(lamp.Height * HEADLAMP_START_PER_HEIGHT, HEADLAMP_START_MIN);
+								beam_start = infantry ? std::max(lamp.Height * 0.45f, 24.0f)
+									: (hover ? std::max((lamp.Height + unit_agl) * 0.68f, 44.0f) : std::max(lamp.Height * HEADLAMP_START_PER_HEIGHT, HEADLAMP_START_MIN));
 								if (profile.IsJumpjet && obj->HeightAGL > 24) {
 									pool1_dist = static_cast<int>(static_cast<float>(pool1_dist) * (0.4f + 0.6f * jumpjet_atten));
 								}
@@ -6908,12 +6983,15 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 							float const sy = std::sin(yaw_off);
 							float const ux = base_ux * cy - base_uy * sy;
 							float const uy = base_ux * sy + base_uy * cy;
-							float const facing_flare = _GpuLights ? HeadlightLook::Facing_Flare_Gain(ux, uy, false) : 0.0f;
+							float facing_flare = _GpuLights ? HeadlightLook::Facing_Flare_Gain(ux, uy, false) : 0.0f;
+							if (_GpuLights && _stricmp(obj->Techno_Type_Class()->Name(), "MMCH") == 0 && (ux + uy) > -0.15f) {
+								facing_flare = std::max(facing_flare, 0.45f);
+							}
 
 							float const dot = static_cast<float>(def->DotReach);
 							if (_GpuLights) {
 								Coord at = nose;
-								at.Z = light_ground_z(origin, on_bridge) + lamp_lift;
+								at.Z = light_ground_z(origin, on_bridge) + lamp_lift + static_cast<int>(unit_agl);
 								float const flare_rad = infantry ? (profile.IsCyborg ? 1.95f : 1.65f) : (profile.Archetype == HeadlightLook::BeamArchetype::Mech ? 2.85f : 2.35f);
 								int const flare_flags = (!infantry && facing_flare > 0.65f && beam > 0.5f && s > 0.45f) ? GPU_LIGHT_STREAK : 0;
 								float const flare_str = std::clamp(0.92f * s * facing_flare, 0.0f, 1.0f);
@@ -6940,12 +7018,12 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 							}
 
 							float tx[2] = { 0, 0 }, ty[2] = { 0, 0 }, tz[2] = { 0, 0 }, tr[2] = { 0, 0 }, ts[2] = { 0, 0 };
-							float beam_lamp_z = static_cast<float>(origin.Z + lamp_lift);
+							float beam_lamp_z = static_cast<float>(light_ground_z(origin, on_bridge) + lamp_lift) + unit_agl;
 							float beam_slope = 0.0f;
 							float beam_cut = 2048.0f;
 							if (def->Pool1Reach > 0) {
 								int const ground0 = light_ground_z(origin, on_bridge);
-								int const lamp_z = ground0 + lamp_lift;
+								int const lamp_z = ground0 + lamp_lift + static_cast<int>(unit_agl);
 								int const far_dist = std::max(48, def->Pool2Reach > 0 ? pool2_dist : pool1_dist);
 								float base_slope = static_cast<float>(lamp_z - ground0) / static_cast<float>(far_dist);
 								float pitch_reach_scale = 1.0f;
@@ -7084,7 +7162,8 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 									gl_ctx.Slope = beam_slope;
 									gl_ctx.Start = (profile.Archetype == HeadlightLook::BeamArchetype::Mech)
 										? std::max(lamp.Height * 0.72f, 42.0f)
-										: (Options.HeadlightBeams ? std::min(beam_start, 34.0f) : beam_start);
+										: (hover ? std::max((lamp.Height + unit_agl) * 0.68f, 44.0f)
+											: (Options.HeadlightBeams ? std::min(beam_start, 34.0f) : beam_start));
 									gl_ctx.BeamW0 = w0;
 									gl_ctx.BeamSpread = spread;
 									gl_ctx.BeamHalf = beam_half;
@@ -7098,25 +7177,34 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 										if (shaft_a > 0.004f) {
 											float const shaft_len = std::min(beam_reach * 0.72f, track.Cut);
 											if (shaft_len > 64.0f) {
-												float const apex_back = 90.0f;
-												float const far_hw = (beam_half > 2.0f ? beam_half : 0.0f) + w0 * 0.75f + spread * shaft_len * 0.85f;
-												int const gz_src = light_ground_z(beam_origin, on_bridge);
-												Coord const c_apex(beam_origin.X - static_cast<int>(ux * apex_back), beam_origin.Y - static_cast<int>(uy * apex_back), static_cast<int>(beam_lamp_z));
-												Coord const c_tip(beam_origin.X + static_cast<int>(ux * shaft_len), beam_origin.Y + static_cast<int>(uy * shaft_len), gz_src + std::max(8, lamp_lift / 3));
-												Coord const c_left(c_tip.X + static_cast<int>(uy * far_hw), c_tip.Y - static_cast<int>(ux * far_hw), c_tip.Z);
-												Coord const c_right(c_tip.X - static_cast<int>(uy * far_hw), c_tip.Y + static_cast<int>(ux * far_hw), c_tip.Z);
-												Point2D p_a, p_l, p_r;
-												if (Coord_To_Pixel(c_apex, p_a) && Coord_To_Pixel(c_left, p_l) && Coord_To_Pixel(c_right, p_r)) {
-													auto fx_d = [&](Coord const & cp, Point2D const & pp) -> float {
-														return static_cast<float>(-Tactical::Z_Lepton_To_Pixel(cp.Z + 220)) + 32768.0f - static_cast<float>(pp.Y);
-													};
-													float const lamp_frac = apex_back / (apex_back + shaft_len);
-													GpuPost_Fx_Soft_Cone(GPU_FX_LIGHT, GPU_FX_ADD,
-														static_cast<float>(p_a.X) + 0.5f, static_cast<float>(p_a.Y) + 0.5f,
-														static_cast<float>(p_l.X) + 0.5f, static_cast<float>(p_l.Y) + 0.5f,
-														static_cast<float>(p_r.X) + 0.5f, static_cast<float>(p_r.Y) + 0.5f,
-														hr, hg, hb, shaft_a * Dev_Look(DEVLOOK_VEHICLE_LIGHTS), lamp_frac,
-														fx_d(c_apex, p_a), fx_d(c_left, p_l), fx_d(c_right, p_r));
+												bool const twin_mmch = lamp.Pair && dmg.BlownSide == 0 && _stricmp(obj->Techno_Type_Class()->Name(), "MMCH") == 0;
+												int const cone_count = twin_mmch ? 2 : 1;
+												for (int ci = 0; ci < cone_count; ci++) {
+													Coord const cone_org = twin_mmch
+														? Move_Coord(beam_origin, (ci == 0) ? aim.Left_90() : aim.Right_90(), static_cast<int>(lamp.Side))
+														: beam_origin;
+													float const apex_back = twin_mmch ? 48.0f : 90.0f;
+													float const far_hw = twin_mmch
+														? (w0 * 0.45f + spread * shaft_len * 0.55f)
+														: ((beam_half > 2.0f ? beam_half : 0.0f) + w0 * 0.75f + spread * shaft_len * 0.85f);
+													int const gz_src = light_ground_z(cone_org, on_bridge);
+													Coord const c_apex(cone_org.X - static_cast<int>(ux * apex_back), cone_org.Y - static_cast<int>(uy * apex_back), static_cast<int>(beam_lamp_z));
+													Coord const c_tip(cone_org.X + static_cast<int>(ux * shaft_len), cone_org.Y + static_cast<int>(uy * shaft_len), gz_src + std::max(8, lamp_lift / 3));
+													Coord const c_left(c_tip.X + static_cast<int>(uy * far_hw), c_tip.Y - static_cast<int>(ux * far_hw), c_tip.Z);
+													Coord const c_right(c_tip.X - static_cast<int>(uy * far_hw), c_tip.Y + static_cast<int>(ux * far_hw), c_tip.Z);
+													Point2D p_a, p_l, p_r;
+													if (Coord_To_Pixel(c_apex, p_a) && Coord_To_Pixel(c_left, p_l) && Coord_To_Pixel(c_right, p_r)) {
+														auto fx_d = [&](Coord const & cp, Point2D const & pp) -> float {
+															return static_cast<float>(-Tactical::Z_Lepton_To_Pixel(cp.Z + 220)) + 32768.0f - static_cast<float>(pp.Y);
+														};
+														float const lamp_frac = apex_back / (apex_back + shaft_len);
+														GpuPost_Fx_Soft_Cone(GPU_FX_LIGHT, GPU_FX_ADD,
+															static_cast<float>(p_a.X) + 0.5f, static_cast<float>(p_a.Y) + 0.5f,
+															static_cast<float>(p_l.X) + 0.5f, static_cast<float>(p_l.Y) + 0.5f,
+															static_cast<float>(p_r.X) + 0.5f, static_cast<float>(p_r.Y) + 0.5f,
+															hr, hg, hb, shaft_a * (twin_mmch ? 0.65f : 1.0f) * Dev_Look(DEVLOOK_VEHICLE_LIGHTS), lamp_frac,
+															fx_d(c_apex, p_a), fx_d(c_left, p_l), fx_d(c_right, p_r));
+													}
 												}
 											}
 										}
@@ -7139,7 +7227,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 						float const s = unit_tail_level * on * def->Strength * emp_mul;
 						Coord const rear = Move_Coord(center, back, def->TailBack);
 						float const dot = static_cast<float>(def->DotReach) * 0.9f;
-						float const rear_lift = _GpuLights ? static_cast<float>(light_ground_z(center, on_bridge) + 34) : static_cast<float>(rear.Z);
+						float const rear_lift = _GpuLights ? (static_cast<float>(light_ground_z(center, on_bridge) + 34) + unit_agl) : static_cast<float>(rear.Z);
 						float const rear_facing = _GpuLights ? HeadlightLook::Facing_Flare_Gain(
 							static_cast<float>(rear.X - center.X) / std::max(1.0f, static_cast<float>(def->TailBack)),
 							static_cast<float>(rear.Y - center.Y) / std::max(1.0f, static_cast<float>(def->TailBack)), false) : 0.0f;
@@ -7367,7 +7455,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			}
 		}
 
-		if (RubberBandStart != Point2D(0, 0)) {
+		if (RubberBandStart != Point2D(0, 0) && !GpuSprite_Skip_Cpu) {
 			UIBandBoxStyleType const band_style = UIControls.Band_Box_Style();
 			int const margin = (band_style.IsThick || band_style.IsDropShadow || band_style.TintTransparency > 0) ? 6 : 4;
 			int const span = margin * 2 + 1;
@@ -10851,10 +10939,17 @@ void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 	}
 	Point2D pixel;
 	if (TacticalMap->Coord_To_Pixel(object->Center_Coord(), pixel)) {
-		VideoUiScope scope;	// Selection brackets, health bar, pips: interface (weather_audit.md section 9).
-		Ui_Scope_Object(object, pixel);
-		object->Draw_Pre_Render(pixel, cliprect);
-		object->Draw_Post_Render(pixel, cliprect);
+		bool const talk_bubble = (TechnoClass::TalkBubbleOwner == tech && TechnoClass::TalkBubbleType > 0 && (int)TechnoClass::TalkBubbleTimer > 0);
+		bool const need_scope = !(GpuSprite_Skip_Cpu && UnitInd_Active() && !talk_bubble);
+		if (need_scope) {
+			VideoUiScope scope;	// Selection brackets, health bar, pips: interface (weather_audit.md section 9).
+			Ui_Scope_Object(object, pixel);
+			object->Draw_Pre_Render(pixel, cliprect);
+			object->Draw_Post_Render(pixel, cliprect);
+		} else {
+			object->Draw_Pre_Render(pixel, cliprect);
+			object->Draw_Post_Render(pixel, cliprect);
+		}
 	}
 }
 
@@ -11267,6 +11362,20 @@ void Tactical::Draw_Objects(bool forced)
 					: RenderInterp::Lerp(obj, draw_coord);
 				if (smoothed) {
 					RenderInterp::DrawOffset = Coord_To_Pixel_Absolute(draw_coord) - Coord_To_Pixel_Absolute(sim_coord);
+				}
+				if (GpuSprite_Skip_Cpu && (rtti == RTTI_UNIT || rtti == RTTI_INFANTRY)) {
+					TechnoClass const * lt = static_cast<TechnoClass const *>(obj);
+					if (!lt->IsOnBridge && (has_height_agl ? height_agl : obj->Get_Height_AGL()) == 0) {
+						Coord const lb_at = smoothed ? draw_coord : sim_coord;
+						Cell const lb_cell = lb_at.As_Cell();
+						if (Map.In_Radar(lb_cell)) {
+							OverlayType const ov = Map[lb_cell].Overlay;
+							int const lift = LowBridge::Visual_Lift_Leptons(ov, lb_at.X & 0xFF, lb_at.Y & 0xFF);
+							if (lift > 0) {
+								RenderInterp::DrawOffset.Y -= Z_Lepton_To_Pixel(lift);
+							}
+						}
+					}
 				}
 
 				Point2D pixel;
@@ -11714,6 +11823,15 @@ void Tactical::Draw_Rubber_Band(void)
 		int h = (end.Y - start.Y) + 1;
 		UIBandBoxStyleType const style = UIControls.Band_Box_Style();
 		if (!style.HasColor && !style.IsThick && !style.IsDropShadow && style.TintTransparency <= 0) {
+			if (GpuSprite_Skip_Cpu) {
+				auto const fcol = [&](int c) { return (float)c / 255.0f; };
+				float const x0 = (float)start.X, y0 = (float)start.Y, x1 = (float)(start.X + w), y1 = (float)(start.Y + h);
+				GpuPost_Add_Overlay_Rect(x0, y0, x1, y0 + 1.0f, fcol(255), fcol(255), fcol(255), 1.0f);
+				GpuPost_Add_Overlay_Rect(x0, y1 - 1.0f, x1, y1, fcol(255), fcol(255), fcol(255), 1.0f);
+				GpuPost_Add_Overlay_Rect(x0, y0, x0 + 1.0f, y1, fcol(255), fcol(255), fcol(255), 1.0f);
+				GpuPost_Add_Overlay_Rect(x1 - 1.0f, y0, x1, y1, fcol(255), fcol(255), fcol(255), 1.0f);
+				return;
+			}
 			int color = NormalDrawer->Convert_Pixel(15);
 			Rect rect(start, w, h);
 			LogicalSurface->Draw_Rect(TacticalRect, rect, color);
@@ -11734,6 +11852,24 @@ void Tactical::Draw_Rubber_Band(void)
 		}
 
 		BandBoxStyle::Geometry const geo = BandBoxStyle::Build_Geometry(start.X, start.Y, w, h, style.IsThick, style.IsDropShadow);
+		if (GpuSprite_Skip_Cpu) {
+			auto emit_box = [](BandBoxStyle::Geometry::Box const & box, RGBClass const & c) {
+				float const x0 = (float)box.X, y0 = (float)box.Y, x1 = (float)(box.X + box.W), y1 = (float)(box.Y + box.H);
+				float const r = c.Get_Red() / 255.0f, g = c.Get_Green() / 255.0f, b = c.Get_Blue() / 255.0f;
+				GpuPost_Add_Overlay_Rect(x0, y0, x1, y0 + 1.0f, r, g, b, 1.0f);
+				GpuPost_Add_Overlay_Rect(x0, y1 - 1.0f, x1, y1, r, g, b, 1.0f);
+				GpuPost_Add_Overlay_Rect(x0, y0, x0 + 1.0f, y1, r, g, b, 1.0f);
+				GpuPost_Add_Overlay_Rect(x1 - 1.0f, y0, x1, y1, r, g, b, 1.0f);
+			};
+			for (int i = 0; i < geo.ShadowCount; i++) {
+				emit_box(geo.Shadows[i], style.DropShadowColor);
+			}
+			RGBClass const bcol = style.HasColor ? style.Color : RGBClass(255, 255, 255);
+			for (int i = 0; i < geo.BorderCount; i++) {
+				emit_box(geo.Borders[i], bcol);
+			}
+			return;
+		}
 		if (geo.ShadowCount > 0) {
 			int const shadow_color = DSurface::Build_Hicolor_Pixel(style.DropShadowColor);
 			for (int i = 0; i < geo.ShadowCount; i++) {
@@ -12273,6 +12409,28 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 			Point2D seg_start(start.X, start.Y + pass.Dy);
 			Point2D seg_end(end.X, end.Y + pass.Dy);
 			if (Clip_Line_To_Rect(seg_start, seg_end, TacticalRect)) {
+				if (GpuSprite_Skip_Cpu) {
+					float const ox = (float)TacticalRect.X, oy = (float)TacticalRect.Y;
+					float const r = pass.IsShadow ? 0.0f : 0.0f;
+					float const g = pass.IsShadow ? 0.0f : 1.0f;
+					float const b = 0.0f;
+					float const dx = (float)(seg_end.X - seg_start.X);
+					float const dy = (float)(seg_end.Y - seg_start.Y);
+					int const steps = std::max(1, (int)std::max(std::fabs(dx), std::fabs(dy)));
+					int run_start = -1;
+					for (int s = 0; s <= steps; s++) {
+						bool const on = (s < steps) && pattern[(s + phase) % WaypointLine::PATTERN_LENGTH];
+						if (on && run_start < 0) run_start = s;
+						else if (!on && run_start >= 0) {
+							float const t0 = (float)run_start / (float)steps;
+							float const t1 = (float)s / (float)steps;
+							GpuPost_Add_Overlay_Line(seg_start.X + dx * t0 - ox, seg_start.Y + dy * t0 - oy,
+								seg_start.X + dx * t1 - ox, seg_start.Y + dy * t1 - oy, 0.75f, r, g, b, 1.0f, GPU_WEATHER_ALPHA);
+							run_start = -1;
+						}
+					}
+					continue;
+				}
 				Video_Ui_Scope_Line(seg_start.X, seg_start.Y, seg_end.X, seg_end.Y, WaypointLine::UI_SCOPE_PAD);	// Interface (the caller holds the scope).
 				unsigned const stroke_color = pass.IsShadow ? shadow_color : line_color;
 				LogicalSurface->Draw_Masked_Dashed_Line(seg_start, seg_end, stroke_color, pattern, phase, inshroud);

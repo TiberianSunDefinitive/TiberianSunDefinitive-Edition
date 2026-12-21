@@ -187,33 +187,13 @@ int main()
 		Check(speed > 0.0 && glide.Speed > speed, "a second notch on the way carries the speed on");
 	}
 
-	// Temporary delivery zoom lifts the start zoom to 2x while delivery runs, returns when orders open, and cancels on manual zoom.
+	// Delivery starts at 2x over the starting position without zooming back out when orders open.
 	{
-		ZoomView::DeliveryZoom delivery;
-		Check(delivery.Begin(1.0f, true) == 2.0f && delivery.Active, "delivery raises 1x start zoom to 2x");
-		Check(delivery.Begin(1.25f, true) == 2.0f && delivery.Begin(1.5f, true) == 2.0f, "delivery raises 1.25x and 1.5x start zoom to 2x");
-		Check(delivery.Begin(2.0f, true) == 2.0f && delivery.Active, "delivery keeps 2x start zoom at 2x");
-
-		float target = 2.0f;
-		Check(!delivery.Update(true, 1.0f, target) && target == 2.0f, "while delivery runs the target stays at 2x");
-		Check(delivery.Update(false, 1.0f, target) && target == 1.0f && !delivery.Active, "when delivery ends the target returns to 1x");
-		Check(!delivery.Update(false, 1.5f, target) && target == 1.0f, "a second update after returning does nothing");
-
-		delivery.Begin(1.5f, true);
-		target = 2.0f;
-		Check(delivery.Update(false, 1.5f, target) && target == 1.5f && !delivery.Active, "when delivery ends the target returns to 1.5x");
-
-		delivery.Begin(2.0f, true);
-		target = 2.0f;
-		Check(!delivery.Update(false, 2.0f, target) && target == 2.0f && !delivery.Active, "2x start zoom clears active without changing target");
-
-		delivery.Begin(1.0f, true);
-		delivery.Cancel();
-		target = 3.0f;
-		Check(!delivery.Update(false, 1.0f, target) && target == 3.0f, "cancelling delivery leaves a manual zoom target untouched");
-
-		Check(delivery.Begin(1.0f, false) == 1.0f && !delivery.Active, "without delivery 1x stays 1x");
-		Check(delivery.Begin(1.5f, false) == 1.5f && !delivery.Active, "without delivery 1.5x stays 1.5x");
+		Check(ZoomView::Delivery_Start_Zoom(1.0f, true) == 2.0f, "delivery raises 1x start zoom to 2x");
+		Check(ZoomView::Delivery_Start_Zoom(1.25f, true) == 2.0f && ZoomView::Delivery_Start_Zoom(1.5f, true) == 2.0f, "delivery raises 1.25x and 1.5x start zoom to 2x");
+		Check(ZoomView::Delivery_Start_Zoom(2.0f, true) == 2.0f, "delivery keeps 2x start zoom at 2x");
+		Check(ZoomView::Delivery_Start_Zoom(1.0f, false) == 1.0f, "without delivery 1x stays 1x");
+		Check(ZoomView::Delivery_Start_Zoom(1.5f, false) == 1.5f, "without delivery 1.5x stays 1.5x");
 	}
 
 	// Anchoring on a corner start focus before clamping keeps the start position visible at 2x and glides out inside the box.

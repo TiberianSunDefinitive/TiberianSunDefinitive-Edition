@@ -249,6 +249,7 @@ foreach(_opents_bgfx_tu
     "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp"
 )
     set_source_files_properties("${_opents_bgfx_tu}" PROPERTIES
         INCLUDE_DIRECTORIES
@@ -349,6 +350,8 @@ if(OPENTS_GPU_SHADERS)
         "compute|cs_voxhiclear|varying_gpupost.def.sc"
         "vertex|vs_grassblade|varying_grassblade.def.sc"
         "fragment|fs_grassblade|varying_grassblade.def.sc"
+        "fragment|fs_zoommask|varying_shroud.def.sc"
+        "fragment|fs_zoomdetail|varying_shroud.def.sc"
     )
 
     set(OPENTS_SHADER_HEADERS "")
@@ -428,6 +431,10 @@ if(OPENTS_GPU_SHADERS)
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
 endif()
 
 set(OPENTS_PRECOMPILED_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders/generated")
@@ -442,6 +449,7 @@ if(NOT OPENTS_GPU_SHADERS AND EXISTS "${OPENTS_PRECOMPILED_SHADER_DIR}/dxil/vs_g
         "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp"
     )
         set_property(SOURCE "${_opents_shader_tu}" APPEND PROPERTY
             INCLUDE_DIRECTORIES "${OPENTS_PRECOMPILED_SHADER_DIR}")

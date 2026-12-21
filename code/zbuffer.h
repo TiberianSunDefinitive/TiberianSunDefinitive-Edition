@@ -10,6 +10,7 @@
 #pragma once
 
 #include "rect.h"
+#include <cstddef>
 #include <cstdint>
 
 class Surface;
@@ -37,6 +38,7 @@ class ZBuffer
 
 		bool Fill(unsigned short value);
 		bool Fill(unsigned short value, Rect rect);
+		bool Resize(Rect rect);
 
 		void Update(Rect rect);
 
@@ -84,6 +86,7 @@ class ZBuffer
 		uintptr_t BufferStart;
 		uintptr_t BufferEnd;
 		uintptr_t BufferSize;
+		size_t AllocatedBytes = 0;
 
 		/*
 		 * This is the bias carried along by every vertical pan, starting at the middle of

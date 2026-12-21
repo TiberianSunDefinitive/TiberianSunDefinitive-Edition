@@ -13,6 +13,7 @@
 
 #include "bsurface.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 #define ABUFFER_MAX    0x8000
@@ -32,17 +33,17 @@ ABuffer::ABuffer(Rect rect) :
 	BufferHeight(rect.Height)
 {
 	Bounds = rect;
-	BufferSize = BufferWidth * BufferHeight * ABUFFER_BPP;
+	BufferSize = (size_t)BufferWidth * (size_t)BufferHeight * ABUFFER_BPP;
+	AllocatedBytes = BufferSize;
 	SurfacePtr = new BSurface(BufferWidth, BufferHeight, ABUFFER_BPP);
-
-	Fill(ABUFFER_COLOR);
 
 	BufferStart = (uintptr_t)(SurfacePtr->Lock());
 	SurfaceOffset = 0;
-	BufferEnd = BufferStart + BufferWidth * BufferHeight * ABUFFER_BPP;
+	BufferEnd = BufferStart + BufferSize;
 	ScrollOffset = ABUFFER_MAX;
 
 	SurfacePtr->Unlock();
+	Fill(ABUFFER_COLOR);
 }
 
 
@@ -275,7 +276,11 @@ bool ABuffer::Fill(unsigned short value)
 	 */
 	SurfaceOffset = 0;
 	ScrollOffset = ABUFFER_MAX;
-	return(SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value));
+	if (BufferStart == 0 || BufferWidth <= 0 || BufferHeight <= 0) {
+		return(false);
+	}
+	std::fill_n((unsigned short *)BufferStart, (size_t)BufferWidth * (size_t)BufferHeight, value);
+	return(true);
 }
 
 
@@ -287,7 +292,49 @@ bool ABuffer::Fill(unsigned short value)
 /// <returns>bool; Was the region filled?</returns>
 bool ABuffer::Fill(unsigned short value, Rect rect)
 {
-	return(SurfacePtr->Fill_Rect(rect, value));
+	if (BufferStart == 0 || BufferWidth <= 0 || BufferHeight <= 0) {
+		return(false);
+	}
+	if (rect.X < 0) {
+		rect.Width += rect.X;
+		rect.X = 0;
+	}
+	if (rect.Y < 0) {
+		rect.Height += rect.Y;
+		rect.Y = 0;
+	}
+	if (rect.X + rect.Width > BufferWidth) {
+		rect.Width = BufferWidth - rect.X;
+	}
+	if (rect.Y + rect.Height > BufferHeight) {
+		rect.Height = BufferHeight - rect.Y;
+	}
+	if (rect.Width <= 0 || rect.Height <= 0) {
+		return(true);
+	}
+	for (int row = rect.Y; row < rect.Y + rect.Height; ++row) {
+		Set(BufferStart + (size_t)(row * BufferWidth + rect.X) * ABUFFER_BPP, rect.Width, value);
+	}
+	return(true);
+}
+
+
+bool ABuffer::Resize(Rect rect)
+{
+	if (rect.Width <= 0 || rect.Height <= 0 || SurfacePtr == NULL || BufferStart == 0) {
+		return(false);
+	}
+	size_t const need = (size_t)rect.Width * (size_t)rect.Height * ABUFFER_BPP;
+	if (need > AllocatedBytes) {
+		return(false);
+	}
+	Bounds = rect;
+	BufferWidth = rect.Width;
+	BufferHeight = rect.Height;
+	BufferSize = need;
+	BufferEnd = BufferStart + need;
+	Fill(ABUFFER_COLOR);
+	return(true);
 }
 
 

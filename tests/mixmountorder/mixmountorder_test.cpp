@@ -64,5 +64,21 @@ int main()
 		Expect(!Already_Mounted(mounted, ""), "empty safely rejected");
 	}
 
+	// Two-phase Expand_Family_Order: mounting EXPAND01 first makes nested ECACHE01 visible.
+	{
+		bool expand01_mounted = false;
+		auto avail = [&](char const * name, bool loose_only) {
+			std::string s(name);
+			if (s == "EXPAND01.MIX") return loose_only;
+			if (s == "ECACHE01.MIX") return !loose_only && expand01_mounted;
+			return false;
+		};
+		auto base_specs = Expand_Family_Order("EXPAND%02d.MIX", true, false, avail);
+		Expect(base_specs.size() == 1 && base_specs[0].Name == "EXPAND01.MIX", "phase 1 finds loose EXPAND01");
+		expand01_mounted = !base_specs.empty();
+		auto nested_specs = Expand_Family_Order("ECACHE%02d.MIX", false, true, avail);
+		Expect(nested_specs.size() == 1 && nested_specs[0].Name == "ECACHE01.MIX" && nested_specs[0].Cache, "phase 2 finds nested ECACHE01 after EXPAND01 mounts");
+	}
+
 	return failures == 0 ? 0 : 1;
 }

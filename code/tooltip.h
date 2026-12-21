@@ -116,6 +116,8 @@ class ToolTipManager
 		 * It decides which tooltip is chosen and where the tooltip box is placed.
 		 */
 		POINT LastMousePos;
+		POINT LastMovePos;
+		char LastTipText[256];
 
 		/*
 		 * This points to the tooltip the mouse is currently resting over, or NULL when

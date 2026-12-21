@@ -15,6 +15,7 @@
 #include "_rect.h"
 #include "_tactica.h"
 #include "_xmouse.h"
+#include "compositedirty.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gscreen.h"
@@ -48,7 +49,6 @@ static bool _StartPending = true;
 static bool _HeldLast = false;
 static bool _HasStartFocus = false;
 static Point2D _StartFocus(0, 0);
-static ZoomView::DeliveryZoom _Delivery;
 
 // The absolute map pixel held under a point of the tactical area while a gesture runs.
 static bool _Anchored = false;
@@ -63,6 +63,7 @@ static int _PlacedHeight = 0;
 
 static std::chrono::steady_clock::time_point _LastTick;
 static bool _Ticked = false;
+static float _SettledSec = 0.0f;
 
 
 bool Observer_Zoom_Is_Resizing(void)
@@ -233,7 +234,7 @@ void Observer_Zoom_Reset(void)
 	_StartPending = true;
 	_HasStartFocus = false;
 	_StartFocus = Point2D(0, 0);
-	_Delivery = ZoomView::DeliveryZoom();
+	_SettledSec = 0.0f;
 	Video_Reset_Tactical_Zoom();
 }
 
@@ -292,6 +293,7 @@ static void Capture_Anchor(bool at_mouse)
 	_AnchorY.Map = (double)TacticalMap->TacPixelY + _OffsetY + sy / _Shown;
 	_Anchored = true;
 	_Placed = false;
+	_SettledSec = 0.0f;
 }
 
 
@@ -304,12 +306,7 @@ void Camera_Zoom_Step(float notches, bool at_mouse)
 	if (steps == 0) {
 		return;
 	}
-	_Delivery.Cancel();
-	float const prev_target = _Target;
 	_Target = ZoomView::Step_Stop(_Target, steps, CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
-	if (_Target != prev_target) {
-		Shell_Play_Sound(SHELL_SFX_ZOOM_TICK, steps > 0 ? 1060 : 940);
-	}
 	Capture_Anchor(at_mouse);
 }
 
@@ -319,7 +316,6 @@ void Camera_Zoom_Reset_View(void)
 	if (!Camera_Zoom_Takes_Input()) {
 		return;
 	}
-	_Delivery.Cancel();
 	_Pending = 0.0f;
 	_Target = CAMERA_ZOOM_MIN;
 	Capture_Anchor(false);
@@ -366,7 +362,6 @@ void Observer_Zoom_Apply(void)
 		_OffsetY = 0.0f;
 		_Anchored = false;
 		_Placed = false;
-		_Delivery.Cancel();
 		if (laid_out && !View_Matches(full)) {
 			Resize_View(full, 1.0f);
 			Map.Flag_To_Redraw(GS_REDRAW_ALL);
@@ -380,7 +375,7 @@ void Observer_Zoom_Apply(void)
 	bool const held = Zoom_Held();
 	if (_StartPending) {
 		_StartPending = false;
-		_Target = _Delivery.Begin(Start_Zoom(), Want_Delivery_Zoom());
+		_Target = ZoomView::Delivery_Start_Zoom(Start_Zoom(), Want_Delivery_Zoom());
 		// A loaded game brings the view origin of the size it was saved at; the anchor needs this view's.
 		TacticalMap->Set_Tactical_Position(TacticalMap->Get_Tactical_Position());
 		Capture_Anchor(false);
@@ -390,10 +385,6 @@ void Observer_Zoom_Apply(void)
 			_HasStartFocus = false;
 		}
 		_Shown = held ? 1.0f : _Target;
-	}
-	if (!held && _Delivery.Update(StartDelivery::Is_Active(), Start_Zoom(), _Target)) {
-		_Pending = 0.0f;
-		Capture_Anchor(false);
 	}
 	if (held != _HeldLast) {
 		_HeldLast = held;
@@ -413,6 +404,11 @@ void Observer_Zoom_Apply(void)
 		_Shown = std::clamp(ZoomView::Glide_To(_Glide, _Shown, goal, dt), CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
 	}
 	bool const settled = _Shown == goal;
+	if (!settled) {
+		_SettledSec = 0.0f;
+	} else {
+		_SettledSec += dt;
+	}
 
 	// Where the shown part's top left must sit, absolute map pixels: under the anchor while a
 	// gesture runs, else where it is. A scroll since the last frame of the gesture carries the anchor along.
@@ -438,11 +434,15 @@ void Observer_Zoom_Apply(void)
 	 * so that a spin of the wheel resizes once or twice, and shrinks to the shown part once the
 	 * picture settles. Each resize reallocates the view's buffers once, as a whole step did.
 	 */
+	bool const settled_long = !smooth || dt <= 0.0f || _SettledSec >= 0.25f;
 	float view_zoom = _ViewZoom;
 	float const low = std::min(_Shown, goal);
 	if (low < _ViewZoom - 0.0001f) {
-		view_zoom = smooth ? std::clamp(_ViewZoom / (float)std::pow(_ViewZoom / low, 1.5f), CAMERA_ZOOM_MIN, low) : low;
-	} else if (settled && _ViewZoom != _Shown) {
+		view_zoom = (smooth && goal > 1.26f)
+			? std::clamp(_ViewZoom / (float)std::pow(_ViewZoom / low, 1.5f), CAMERA_ZOOM_MIN, low)
+			: (smooth ? CAMERA_ZOOM_MIN : low);
+		_SettledSec = 0.0f;
+	} else if (settled && settled_long && _ViewZoom != _Shown) {
 		view_zoom = _Shown;
 	}
 	bool const resize = view_zoom != _ViewZoom || !View_Matches(full);
@@ -479,7 +479,8 @@ void Observer_Zoom_Apply(void)
 	}
 
 	if (resize) {
-		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		CompositeDirty_Reset();
+		Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 	} else if (moved || _Shown != before) {
 		Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 	}

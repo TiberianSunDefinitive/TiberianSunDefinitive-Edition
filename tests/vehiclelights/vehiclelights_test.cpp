@@ -165,7 +165,7 @@ int main()
 	HeadlightLook::HeadlightProfile const p_spy = HeadlightLook::Classify_Unit("GHOST", true, false, false, false, false, false);
 	Check(p_civ.Archetype == HeadlightLook::BeamArchetype::Civilian && !p_civ.Tight && p_civ.B < p_gdi.B, "Classify_Unit gives civilian tungsten wider & warmer than armor");
 	Check(p_gdi.Archetype == HeadlightLook::BeamArchetype::HeavyArmor && p_gdi.Tight, "Classify_Unit marks heavy armor as tight halogen beam");
-	Check(p_inf.Archetype == HeadlightLook::BeamArchetype::Infantry && p_inf.B > p_inf.R && p_inf.StandingHeight < 70.0f && p_inf.ProneHeight < 25.0f, "Classify_Unit gives infantry cool short tactical lamp with prone drop");
+	Check(p_inf.Archetype == HeadlightLook::BeamArchetype::Infantry && p_inf.B > p_inf.R && p_inf.StandingHeight > 120.0f && p_inf.ProneHeight < 55.0f, "Classify_Unit gives infantry cool short head-mounted tactical lamp with prone drop");
 	Check(p_cyb.Archetype == HeadlightLook::BeamArchetype::Cyborg && p_cyb.R > 0.9f && p_cyb.G < 0.35f && p_cyb.B < 0.30f, "Classify_Unit gives cyborgs crimson optic beam");
 	Check(p_spy.OffWhenProne && p_spy.StrengthScale < 0.6f, "Classify_Unit dims infiltrators and suppresses lamp when prone");
 

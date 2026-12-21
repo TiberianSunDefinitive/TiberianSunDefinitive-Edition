@@ -27,6 +27,7 @@
 #include <cstring>
 #include <string>
 #include <list>
+#include <memory>
 #include <unordered_map>
 
 namespace Gdiplus {
@@ -125,10 +126,12 @@ size_t const SCALED_BUDGET = 128u * 1024u * 1024u;
 size_t const SCALED_LIMIT = 512;
 
 
-ShellCanvasClass::ScaledImageType * Find_Scaled(void const * source, int width, int height, int devw, int devh, uint32_t sum)
+ShellCanvasClass::ScaledImageType * Find_Scaled(void const * source, int width, int height, int devw, int devh, uint32_t sum, int sx16 = 0, int sy16 = 0, int sw16 = 0, int sh16 = 0)
 {
 	for (ShellCanvasClass::ScaledImageType & entry : _ScaledCache) {
-		if (entry.Source == source && entry.SourceWidth == width && entry.SourceHeight == height && entry.Width == devw && entry.Height == devh && entry.Sum == sum) {
+		if (entry.Source == source && entry.SourceWidth == width && entry.SourceHeight == height
+			&& entry.SrcX16 == sx16 && entry.SrcY16 == sy16 && entry.SrcW16 == sw16 && entry.SrcH16 == sh16
+			&& entry.Width == devw && entry.Height == devh && entry.Sum == sum) {
 			entry.Used = ++_ScaledClock;
 			return(&entry);
 		}
@@ -350,13 +353,26 @@ void Load_Fonts(void)
 		_FamilyStyles[SHELL_FONT_MONO] = Gdiplus::FontStyleBold;
 	}
 
-	_Families[SHELL_FONT_BODY] = System_Family(L"Segoe UI", L"Arial");
+	_Families[SHELL_FONT_BODY] = Find_Private_Family(L"Barlow Medium", nullptr);
+	if (_Families[SHELL_FONT_BODY] != nullptr) {
+		_FamilyStyles[SHELL_FONT_BODY] = Gdiplus::FontStyleRegular;
+	} else {
+		_Families[SHELL_FONT_BODY] = System_Family(L"Segoe UI", L"Arial");
+		_FamilyStyles[SHELL_FONT_BODY] = Gdiplus::FontStyleRegular;
+	}
 
-	_Families[SHELL_FONT_BODY_BOLD] = System_Family(L"Segoe UI Semibold", L"Segoe UI");
-	wchar_t name[LF_FACESIZE] = {};
-	_Families[SHELL_FONT_BODY_BOLD]->GetFamilyName(name);
-	if (wcsstr(name, L"Semibold") == nullptr) {
-		_FamilyStyles[SHELL_FONT_BODY_BOLD] = Gdiplus::FontStyleBold;
+	_Families[SHELL_FONT_BODY_BOLD] = Find_Private_Family(L"Barlow Semi Condensed", L"SemiBold");
+	if (_Families[SHELL_FONT_BODY_BOLD] != nullptr) {
+		wchar_t fam[LF_FACESIZE] = {};
+		_Families[SHELL_FONT_BODY_BOLD]->GetFamilyName(fam);
+		_FamilyStyles[SHELL_FONT_BODY_BOLD] = (wcsstr(fam, L"SemiBold") != nullptr || wcsstr(fam, L"Medium") != nullptr) ? Gdiplus::FontStyleRegular : Gdiplus::FontStyleBold;
+	} else {
+		_Families[SHELL_FONT_BODY_BOLD] = System_Family(L"Segoe UI Semibold", L"Segoe UI");
+		wchar_t name[LF_FACESIZE] = {};
+		_Families[SHELL_FONT_BODY_BOLD]->GetFamilyName(name);
+		if (wcsstr(name, L"Semibold") == nullptr) {
+			_FamilyStyles[SHELL_FONT_BODY_BOLD] = Gdiplus::FontStyleBold;
+		}
 	}
 
 	// FieldHUD faces (MenuStudio\Type & FieldHUD): exact subfamily names with Regular style (no faux bold).
@@ -380,13 +396,8 @@ void Load_Fonts(void)
 		_FamilyStyles[SHELL_FONT_HUD_LABEL] = Gdiplus::FontStyleBold;
 	}
 
-	_Families[SHELL_FONT_HUD_MED] = Find_Private_Family(L"Barlow Semi Condensed", L"Medium");
-	if (_Families[SHELL_FONT_HUD_MED] != nullptr) {
-		_FamilyStyles[SHELL_FONT_HUD_MED] = Gdiplus::FontStyleRegular;
-	} else {
-		_Families[SHELL_FONT_HUD_MED] = _Families[SHELL_FONT_HUD_LABEL]->Clone();
-		_FamilyStyles[SHELL_FONT_HUD_MED] = _FamilyStyles[SHELL_FONT_HUD_LABEL];
-	}
+	_Families[SHELL_FONT_HUD_MED] = _Families[SHELL_FONT_HUD_LABEL]->Clone();
+	_FamilyStyles[SHELL_FONT_HUD_MED] = _FamilyStyles[SHELL_FONT_HUD_LABEL];
 
 	_Families[SHELL_FONT_HUD_BODY] = Find_Private_Family(L"Barlow Medium", nullptr);
 	if (_Families[SHELL_FONT_HUD_BODY] != nullptr) {
@@ -430,10 +441,29 @@ Gdiplus::Bitmap * Get_Image(char const * name)
 	wchar_t path[MAX_PATH * 2];
 	Gdiplus::Bitmap * image = nullptr;
 	if (Shell_Resolve_File(rel, path, MAX_PATH * 2)) {
-		image = Gdiplus::Bitmap::FromFile(path);
-		if (image != nullptr && image->GetLastStatus() != Gdiplus::Ok) {
-			delete image;
-			image = nullptr;
+		Gdiplus::Bitmap * loaded = Gdiplus::Bitmap::FromFile(path);
+		if (loaded != nullptr && loaded->GetLastStatus() == Gdiplus::Ok) {
+			// Premultiply once at load time so slice/image rasterization avoids GDI+ per-call unpremultiplied conversion.
+			int const iw = (int)loaded->GetWidth();
+			int const ih = (int)loaded->GetHeight();
+			if (iw > 0 && ih > 0 && loaded->GetPixelFormat() != PixelFormat32bppPARGB) {
+				Gdiplus::Bitmap * pargb = new Gdiplus::Bitmap(iw, ih, PixelFormat32bppPARGB);
+				if (pargb->GetLastStatus() == Gdiplus::Ok) {
+					Gdiplus::Graphics g(pargb);
+					g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+					g.DrawImage(loaded, Gdiplus::Rect(0, 0, iw, ih), 0, 0, iw, ih, Gdiplus::UnitPixel);
+					g.Flush(Gdiplus::FlushIntentionSync);
+					delete loaded;
+					image = pargb;
+				} else {
+					delete pargb;
+					image = loaded;
+				}
+			} else {
+				image = loaded;
+			}
+		} else {
+			delete loaded;
 		}
 	}
 	_Images.push_back({name, image});
@@ -861,6 +891,12 @@ void ShellCanvasClass::Fill_Linear_Gradient(float x, float y, float width, float
 	unsigned const sb = (unsigned)(rgb0 & 0xFFu);
 	float const pw = std::max(0.05f, power);
 
+	auto fast_dither = [](unsigned col, unsigned row) -> float {
+		unsigned h = col * 73856093u ^ row * 19349663u;
+		h ^= h >> 13;
+		return(((int)(h & 255u) - 128) * (0.9f / 256.0f));
+	};
+
 	auto eval_u = [&](float u, float & out_a, float & out_mix) {
 		u = std::clamp(u, 0.0f, 1.0f);
 		if (fade_out) {
@@ -874,35 +910,62 @@ void ShellCanvasClass::Fill_Linear_Gradient(float x, float y, float width, float
 		}
 	};
 
+	int const lut_n = vertical ? (bottom - top) : (right - left);
+	std::vector<float> lut_a((size_t)lut_n);
+	std::vector<float> lut_mix((size_t)lut_n);
+	if (vertical) {
+		for (int i = 0; i < lut_n; ++i) eval_u(((float)(top + i) + 0.5f - dev_y0) / span, lut_a[(size_t)i], lut_mix[(size_t)i]);
+	} else {
+		for (int i = 0; i < lut_n; ++i) eval_u(((float)(left + i) + 0.5f - dev_x0) / span, lut_a[(size_t)i], lut_mix[(size_t)i]);
+	}
+
 	for (int row = top; row < bottom; row++) {
 		int rleft = left, rright = right;
 		Clip_Row_Span(row, rleft, rright);
 		if (rleft >= rright) continue;
 		float row_a = 0.0f, row_mix = 0.0f;
-		if (vertical) eval_u(((float)row + 0.5f - dev_y0) / span, row_a, row_mix);
+		if (vertical) {
+			row_a = lut_a[(size_t)(row - top)];
+			row_mix = lut_mix[(size_t)(row - top)];
+			if (row_a <= 0.001f) continue;
+		}
 		uint32_t * target = Pixels.data() + (size_t)row * Width + rleft;
 		for (int col = rleft; col < rright; col++, target++) {
-			float fa = row_a, mix_t = row_mix;
-			if (!vertical) eval_u(((float)col + 0.5f - dev_x0) / span, fa, mix_t);
-			float const d = SubLsb_Dither(col, row);
-			int const ai = std::clamp((int)floorf(fa + d + 0.5f), 0, 255);
-			if (ai <= 0) continue;
-			unsigned rr = sr, gg = sg, bb = sb;
-			if (!same_rgb) {
-				rr = (unsigned)std::clamp((int)floorf(r0 + (r1 - r0) * mix_t + d + 0.5f), 0, 255);
-				gg = (unsigned)std::clamp((int)floorf(g0 + (g1 - g0) * mix_t + d + 0.5f), 0, 255);
-				bb = (unsigned)std::clamp((int)floorf(b0 + (b1 - b0) * mix_t + d + 0.5f), 0, 255);
-			}
-			unsigned const a = (unsigned)ai;
+			float const fa_clamped = std::clamp(vertical ? row_a : lut_a[(size_t)(col - left)], 0.0f, 255.0f);
+			if (fa_clamped <= 0.001f) continue;
+			float const mix_t = vertical ? row_mix : lut_mix[(size_t)(col - left)];
+			float const d_a = fast_dither((unsigned)col, (unsigned)row);
+			float const a_f = fa_clamped * (1.0f / 255.0f);
+			float const rr_f = same_rgb ? (float)sr : (r0 + (r1 - r0) * mix_t);
+			float const gg_f = same_rgb ? (float)sg : (g0 + (g1 - g0) * mix_t);
+			float const bb_f = same_rgb ? (float)sb : (b0 + (b1 - b0) * mix_t);
 			if (Alpha) {
-				*target = ShellBlend::Over(*target, rr, gg, bb, a);
+				uint32_t const dst = *target;
+				if (dst == 0u && same_rgb) {
+					float const oa = std::clamp(fa_clamped + d_a, 0.0f, 255.0f);
+					float const or_ = std::clamp(rr_f * a_f + fast_dither((unsigned)(col + 17), (unsigned)(row + 31)), 0.0f, oa);
+					float const og = std::clamp(gg_f * a_f + fast_dither((unsigned)(col + 43), (unsigned)(row + 13)), 0.0f, oa);
+					float const ob = std::clamp(bb_f * a_f + fast_dither((unsigned)(col + 67), (unsigned)(row + 59)), 0.0f, oa);
+					*target = ((uint32_t)(oa + 0.5f) << 24) | ((uint32_t)(or_ + 0.5f) << 16) | ((uint32_t)(og + 0.5f) << 8) | (uint32_t)(ob + 0.5f);
+					continue;
+				}
+				float const keep = 1.0f - a_f;
+				float const dr = (float)((dst >> 16) & 0xFFu);
+				float const dg = (float)((dst >> 8) & 0xFFu);
+				float const db = (float)(dst & 0xFFu);
+				float const da = (float)((dst >> 24) & 0xFFu);
+				float const oa = std::clamp(fa_clamped + da * keep + d_a, 0.0f, 255.0f);
+				float const or_ = std::clamp(rr_f * a_f + dr * keep + fast_dither((unsigned)(col + 17), (unsigned)(row + 31)), 0.0f, oa);
+				float const og = std::clamp(gg_f * a_f + dg * keep + fast_dither((unsigned)(col + 43), (unsigned)(row + 13)), 0.0f, oa);
+				float const ob = std::clamp(bb_f * a_f + db * keep + fast_dither((unsigned)(col + 67), (unsigned)(row + 59)), 0.0f, oa);
+				*target = ((uint32_t)(oa + 0.5f) << 24) | ((uint32_t)(or_ + 0.5f) << 16) | ((uint32_t)(og + 0.5f) << 8) | (uint32_t)(ob + 0.5f);
 			} else {
-				unsigned const keep = 255 - a;
+				float const keep = 1.0f - a_f;
 				uint32_t const pixel = *target;
-				unsigned const or_ = Mul_255(1, rr * a + ((pixel >> 16) & 0xFFu) * keep);
-				unsigned const og = Mul_255(1, gg * a + ((pixel >> 8) & 0xFFu) * keep);
-				unsigned const ob = Mul_255(1, bb * a + (pixel & 0xFFu) * keep);
-				*target = 0xFF000000u | (or_ << 16) | (og << 8) | ob;
+				float const or_ = std::clamp(rr_f * a_f + (float)((pixel >> 16) & 0xFFu) * keep + fast_dither((unsigned)(col + 17), (unsigned)(row + 31)), 0.0f, 255.0f);
+				float const og = std::clamp(gg_f * a_f + (float)((pixel >> 8) & 0xFFu) * keep + fast_dither((unsigned)(col + 43), (unsigned)(row + 13)), 0.0f, 255.0f);
+				float const ob = std::clamp(bb_f * a_f + (float)(pixel & 0xFFu) * keep + fast_dither((unsigned)(col + 67), (unsigned)(row + 59)), 0.0f, 255.0f);
+				*target = 0xFF000000u | ((uint32_t)(or_ + 0.5f) << 16) | ((uint32_t)(og + 0.5f) << 8) | (uint32_t)(ob + 0.5f);
 			}
 		}
 	}
@@ -951,7 +1014,10 @@ void ShellCanvasClass::Fill_Radial_Gradient(float cx, float cy, float rx, float 
 			if (r2 >= 1.0f) continue;
 			float const r = sqrtf(r2);
 			float const fa = (r <= ms) ? (ac + (am - ac) * (r * inv_ms)) : (am + (ae - am) * ((r - ms) * inv_tail));
-			int const ai = std::clamp((int)floorf(fa + SubLsb_Dither(col, row) + 0.5f), 0, 255);
+			unsigned h = (unsigned)col * 73856093u ^ (unsigned)row * 19349663u;
+			h ^= h >> 13;
+			float const dith = ((int)(h & 255u) - 128) * (0.9f / 256.0f);
+			int const ai = std::clamp((int)floorf(fa + dith + 0.5f), 0, 255);
 			if (ai <= 0) continue;
 			unsigned const a = (unsigned)ai;
 			if (Alpha) {
@@ -1119,41 +1185,68 @@ void ShellCanvasClass::Draw_Globe_Region(
 	int const eff_fill_a = std::clamp((int)std::lround((float)fill_alpha * opacity), 0, 255);
 	if (eff_fill_a > 0) {
 		if (stripe_bar_rgb != 0) {
-			// 2x-supersampled 48x48 caution-stripe tile mapped to 24x24 design units (12x12 CSS px), anchored at pin.
-			Gdiplus::Bitmap tile(48, 48, PixelFormat32bppPARGB);
-			{
-				Gdiplus::Graphics tg(&tile);
-				tg.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-				tg.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-				Gdiplus::SolidBrush base_brush(Make_Color(fill_rgb, 255));
-				tg.FillRectangle(&base_brush, 0, 0, 48, 48);
-				Gdiplus::Pen bar_pen(Make_Color(stripe_bar_rgb, 255), 24.0f / 1.41421356f);
-				bar_pen.SetStartCap(Gdiplus::LineCapSquare);
-				bar_pen.SetEndCap(Gdiplus::LineCapSquare);
-				for (float off : {-48.0f, 0.0f, 48.0f}) {
-					tg.DrawLine(&bar_pen, off - 4.0f, 52.0f, off + 52.0f, -4.0f);
+			// 2x-supersampled 48x48 caution-stripe tile cached by (fill_rgb, stripe_bar_rgb, eff_fill_a).
+			struct StripeCacheEntry {
+				unsigned FillRgb = 0;
+				unsigned BarRgb = 0;
+				int Alpha = -1;
+				unsigned Stamp = 0;
+				std::unique_ptr<Gdiplus::Bitmap> Tile;
+			};
+			static StripeCacheEntry _stripe_cache[4];
+			static unsigned _stripe_stamp = 0;
+			_stripe_stamp++;
+			int pick = 0;
+			for (int ci = 0; ci < 4; ++ci) {
+				if (_stripe_cache[ci].Tile && _stripe_cache[ci].Alpha == eff_fill_a
+					&& _stripe_cache[ci].FillRgb == fill_rgb && _stripe_cache[ci].BarRgb == stripe_bar_rgb) {
+					pick = ci;
+					break;
 				}
-				tg.Flush(Gdiplus::FlushIntentionSync);
+				if (_stripe_cache[ci].Stamp < _stripe_cache[pick].Stamp) pick = ci;
 			}
-			if (eff_fill_a < 255) {
-				Gdiplus::Rect rect(0, 0, 48, 48);
-				Gdiplus::BitmapData data;
-				if (tile.LockBits(&rect, Gdiplus::ImageLockModeRead | Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB, &data) == Gdiplus::Ok) {
-					unsigned const scale_a = (unsigned)eff_fill_a;
-					for (int y = 0; y < 48; ++y) {
-						uint8_t * row = (uint8_t *)data.Scan0 + y * data.Stride;
-						for (int x = 0; x < 48; ++x) {
-							uint8_t * p = row + x * 4;
-							p[0] = (uint8_t)Mul_255(p[0], scale_a);
-							p[1] = (uint8_t)Mul_255(p[1], scale_a);
-							p[2] = (uint8_t)Mul_255(p[2], scale_a);
-							p[3] = (uint8_t)Mul_255(p[3], scale_a);
-						}
+			StripeCacheEntry & entry = _stripe_cache[pick];
+			if (!entry.Tile || entry.Alpha != eff_fill_a || entry.FillRgb != fill_rgb || entry.BarRgb != stripe_bar_rgb) {
+				auto tile = std::make_unique<Gdiplus::Bitmap>(48, 48, PixelFormat32bppPARGB);
+				{
+					Gdiplus::Graphics tg(tile.get());
+					tg.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+					tg.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+					Gdiplus::SolidBrush base_brush(Make_Color(fill_rgb, 255));
+					tg.FillRectangle(&base_brush, 0, 0, 48, 48);
+					Gdiplus::Pen bar_pen(Make_Color(stripe_bar_rgb, 255), 24.0f / 1.41421356f);
+					bar_pen.SetStartCap(Gdiplus::LineCapSquare);
+					bar_pen.SetEndCap(Gdiplus::LineCapSquare);
+					for (float off : {-48.0f, 0.0f, 48.0f}) {
+						tg.DrawLine(&bar_pen, off - 4.0f, 52.0f, off + 52.0f, -4.0f);
 					}
-					tile.UnlockBits(&data);
+					tg.Flush(Gdiplus::FlushIntentionSync);
 				}
+				if (eff_fill_a < 255) {
+					Gdiplus::Rect rect(0, 0, 48, 48);
+					Gdiplus::BitmapData data;
+					if (tile->LockBits(&rect, Gdiplus::ImageLockModeRead | Gdiplus::ImageLockModeWrite, PixelFormat32bppPARGB, &data) == Gdiplus::Ok) {
+						unsigned const scale_a = (unsigned)eff_fill_a;
+						for (int y = 0; y < 48; ++y) {
+							uint8_t * row = (uint8_t *)data.Scan0 + y * data.Stride;
+							for (int x = 0; x < 48; ++x) {
+								uint8_t * p = row + x * 4;
+								p[0] = (uint8_t)Mul_255(p[0], scale_a);
+								p[1] = (uint8_t)Mul_255(p[1], scale_a);
+								p[2] = (uint8_t)Mul_255(p[2], scale_a);
+								p[3] = (uint8_t)Mul_255(p[3], scale_a);
+							}
+						}
+						tile->UnlockBits(&data);
+					}
+				}
+				entry.FillRgb = fill_rgb;
+				entry.BarRgb = stripe_bar_rgb;
+				entry.Alpha = eff_fill_a;
+				entry.Tile = std::move(tile);
 			}
-			Gdiplus::TextureBrush tbrush(&tile, Gdiplus::WrapModeTile);
+			entry.Stamp = _stripe_stamp;
+			Gdiplus::TextureBrush tbrush(entry.Tile.get(), Gdiplus::WrapModeTile);
 			Gdiplus::Matrix mat(0.5f, 0.0f, 0.0f, 0.5f, pin_x, pin_y);
 			tbrush.SetTransform(&mat);
 			Graphics->FillPath(&tbrush, &region_path);
@@ -2194,7 +2287,7 @@ void Shell_Flush_Text_Cache(void)
 /// <summary>
 /// Draws a block of 32-bit pixels, scaled into the destination rectangle.
 /// </summary>
-void ShellCanvasClass::Draw_Pixels(uint32_t const * pixels, int width, int height, float x, float y, float dstwidth, float dstheight, int alpha, bool area)
+void ShellCanvasClass::Draw_Pixels(uint32_t const * pixels, int width, int height, float x, float y, float dstwidth, float dstheight, int alpha, bool area, bool cache)
 {
 	if (Graphics == nullptr || pixels == nullptr || width <= 0 || height <= 0) return;
 	DrawTimerType timer(STAT_IMAGES);
@@ -2203,7 +2296,7 @@ void ShellCanvasClass::Draw_Pixels(uint32_t const * pixels, int width, int heigh
 	**	A picture drawn the same way frame after frame (a map preview, a backdrop) is scaled
 	**	once with GDI+'s filtering, and copied straight in from then on.
 	*/
-	if (alpha >= 255) {
+	if (alpha >= 255 && cache) {
 		int left = (int)floorf(OffX + x * Scale + 0.5f);
 		int top = (int)floorf(OffY + y * Scale + 0.5f);
 		int devw = (int)floorf(OffX + (x + dstwidth) * Scale + 0.5f) - left;
@@ -2395,101 +2488,97 @@ bool ShellCanvasClass::Draw_Image_Slice(char const * name, float sx, float sy, f
 	if (image == nullptr) return(false);
 	DrawTimerType timer(STAT_IMAGES);
 
-	Gdiplus::InterpolationMode const prev_interp = Graphics->GetInterpolationMode();
-	Gdiplus::PixelOffsetMode const prev_offset = Graphics->GetPixelOffsetMode();
-	Graphics->SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-	Graphics->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+	int const left = (int)floorf(OffX + x * Scale + 0.5f);
+	int const top = (int)floorf(OffY + y * Scale + 0.5f);
+	int const devw = (int)floorf(OffX + (x + width) * Scale + 0.5f) - left;
+	int const devh = (int)floorf(OffY + (y + height) * Scale + 0.5f) - top;
+	if (devw <= 0 || devh <= 0) return(true);
 
-	if (tint != LogoColor::NO_TINT) {
-		int const devw = std::max(1, (int)floorf(width * Scale + 0.5f));
-		int const devh = std::max(1, (int)floorf(height * Scale + 0.5f));
-		std::vector<uint32_t> buf((size_t)devw * devh, 0u);
+	int const sx16 = (int)std::lround(sx * 16.0f);
+	int const sy16 = (int)std::lround(sy * 16.0f);
+	int const sw16 = std::max(1, (int)std::lround(sw * 16.0f));
+	int const sh16 = std::max(1, (int)std::lround(sh * 16.0f));
+	uint32_t const key = ((tint == LogoColor::NO_TINT) ? 0u : (0x01000000u | (tint & 0xFFFFFFu))) | (grayscale ? 0x02000000u : 0u);
+	ScaledImageType * found = Find_Scaled(image, (int)image->GetWidth(), (int)image->GetHeight(), devw, devh, key, sx16, sy16, sw16, sh16);
+	if (found == nullptr) {
+		ScaledImageType entry;
+		entry.Source = (uint32_t const *)image;
+		entry.SourceWidth = (int)image->GetWidth();
+		entry.SourceHeight = (int)image->GetHeight();
+		entry.SrcX16 = sx16;
+		entry.SrcY16 = sy16;
+		entry.SrcW16 = sw16;
+		entry.SrcH16 = sh16;
+		entry.Width = devw;
+		entry.Height = devh;
+		entry.Sum = key;
+		entry.Pixels.assign((size_t)devw * devh, 0u);
 		{
-			Gdiplus::Bitmap target(devw, devh, devw * 4, PixelFormat32bppPARGB, (BYTE *)buf.data());
+			Gdiplus::Bitmap target(devw, devh, devw * 4, PixelFormat32bppPARGB, (BYTE *)entry.Pixels.data());
 			Gdiplus::Graphics g(&target);
-			g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+			g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
 			g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
 			g.DrawImage(image, Gdiplus::RectF(0.0f, 0.0f, (Gdiplus::REAL)devw, (Gdiplus::REAL)devh), sx, sy, sw, sh, Gdiplus::UnitPixel);
 			g.Flush(Gdiplus::FlushIntentionSync);
 		}
-		for (uint32_t & pixel : buf) {
-			unsigned a = pixel >> 24;
-			if (a == 0) continue;
-			unsigned r = std::min(255u, (((pixel >> 16) & 0xFF) * 255u + a / 2) / a);
-			unsigned g = std::min(255u, (((pixel >> 8) & 0xFF) * 255u + a / 2) / a);
-			unsigned b = std::min(255u, ((pixel & 0xFF) * 255u + a / 2) / a);
-			uint32_t mapped = LogoColor::Map_Pixel((r << 16) | (g << 8) | b, tint);
-			pixel = (a << 24) | (Mul_255((mapped >> 16) & 0xFF, a) << 16) | (Mul_255((mapped >> 8) & 0xFF, a) << 8) | Mul_255(mapped & 0xFF, a);
-		}
-		Sync();
-		unsigned const strength = (unsigned)std::clamp(alpha, 0, 255);
-		int const left = (int)floorf(OffX + x * Scale + 0.5f);
-		int const top = (int)floorf(OffY + y * Scale + 0.5f);
-		int const x0 = std::max(left, ClipLeft);
-		int const y0 = std::max(top, ClipTop);
-		int const x1 = std::min(left + devw, ClipRight);
-		int const y1 = std::min(top + devh, ClipBottom);
-		for (int row = y0; row < y1; row++) {
-			int r0 = x0, r1 = x1;
-			Clip_Row_Span(row, r0, r1);
-			if (r0 >= r1) continue;
-			uint32_t const * src = buf.data() + (size_t)(row - top) * devw + (r0 - left);
-			uint32_t * dst = Pixels.data() + (size_t)row * Width + r0;
-			for (int col = r0; col < r1; col++, src++, dst++) {
-				uint32_t pixel = *src;
+		if (tint != LogoColor::NO_TINT) {
+			for (uint32_t & pixel : entry.Pixels) {
 				unsigned a = pixel >> 24;
 				if (a == 0) continue;
-				if (Alpha) {
-					*dst = ShellBlend::Over_Premultiplied(*dst, pixel, strength);
-				} else {
-					unsigned r = (pixel >> 16) & 0xFF;
-					unsigned g = (pixel >> 8) & 0xFF;
-					unsigned b = pixel & 0xFF;
-					if (strength != 255) {
-						a = Mul_255(a, strength);
-						r = Mul_255(r, strength);
-						g = Mul_255(g, strength);
-						b = Mul_255(b, strength);
-					}
-					unsigned const keep = 255 - a;
-					uint32_t const back = *dst;
-					r += Mul_255((back >> 16) & 0xFF, keep);
-					g += Mul_255((back >> 8) & 0xFF, keep);
-					b += Mul_255(back & 0xFF, keep);
-					*dst = 0xFF000000u | (std::min(r, 255u) << 16) | (std::min(g, 255u) << 8) | std::min(b, 255u);
-				}
+				unsigned r = std::min(255u, (((pixel >> 16) & 0xFF) * 255u + a / 2) / a);
+				unsigned g = std::min(255u, (((pixel >> 8) & 0xFF) * 255u + a / 2) / a);
+				unsigned b = std::min(255u, ((pixel & 0xFF) * 255u + a / 2) / a);
+				uint32_t mapped = LogoColor::Map_Pixel((r << 16) | (g << 8) | b, tint);
+				pixel = (a << 24) | (Mul_255((mapped >> 16) & 0xFF, a) << 16) | (Mul_255((mapped >> 8) & 0xFF, a) << 8) | Mul_255(mapped & 0xFF, a);
+			}
+		} else if (grayscale) {
+			for (uint32_t & pixel : entry.Pixels) {
+				unsigned a = pixel >> 24;
+				if (a == 0) continue;
+				unsigned lum = (((pixel >> 16) & 0xFF) * 77u + ((pixel >> 8) & 0xFF) * 150u + (pixel & 0xFF) * 29u) >> 8;
+				pixel = (a << 24) | (lum << 16) | (lum << 8) | lum;
 			}
 		}
-		Graphics->SetInterpolationMode(prev_interp);
-		Graphics->SetPixelOffsetMode(prev_offset);
-		return(true);
+		found = Keep_Scaled(std::move(entry));
 	}
 
-	Gdiplus::ImageAttributes attrs;
-	Gdiplus::ImageAttributes const * attrs_ptr = nullptr;
-	if (alpha < 255 || grayscale) {
-		Gdiplus::REAL const a = std::clamp(alpha, 0, 255) / 255.0f;
-		Gdiplus::ColorMatrix cm = grayscale
-			? Gdiplus::ColorMatrix{
-				0.299f, 0.299f, 0.299f, 0.0f, 0.0f,
-				0.587f, 0.587f, 0.587f, 0.0f, 0.0f,
-				0.114f, 0.114f, 0.114f, 0.0f, 0.0f,
-				0.0f,   0.0f,   0.0f,   a,    0.0f,
-				0.0f,   0.0f,   0.0f,   0.0f, 1.0f
+	Sync();
+	unsigned const strength = (unsigned)std::clamp(alpha, 0, 255);
+	int const x0 = std::max(left, ClipLeft);
+	int const y0 = std::max(top, ClipTop);
+	int const x1 = std::min(left + devw, ClipRight);
+	int const y1 = std::min(top + devh, ClipBottom);
+	for (int row = y0; row < y1; row++) {
+		int r0 = x0, r1 = x1;
+		Clip_Row_Span(row, r0, r1);
+		if (r0 >= r1) continue;
+		uint32_t const * src = found->Pixels.data() + (size_t)(row - top) * devw + (r0 - left);
+		uint32_t * dst = Pixels.data() + (size_t)row * Width + r0;
+		for (int col = r0; col < r1; col++, src++, dst++) {
+			uint32_t pixel = *src;
+			unsigned a = pixel >> 24;
+			if (a == 0) continue;
+			if (Alpha) {
+				*dst = ShellBlend::Over_Premultiplied(*dst, pixel, strength);
+				continue;
 			}
-			: Gdiplus::ColorMatrix{
-				1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-				0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-				0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
-				0.0f, 0.0f, 0.0f, a,    0.0f,
-				0.0f, 0.0f, 0.0f, 0.0f, 1.0f
-			};
-		attrs.SetColorMatrix(&cm, Gdiplus::ColorMatrixFlagsDefault, Gdiplus::ColorAdjustTypeBitmap);
-		attrs_ptr = &attrs;
+			unsigned r = (pixel >> 16) & 0xFF;
+			unsigned g = (pixel >> 8) & 0xFF;
+			unsigned b = pixel & 0xFF;
+			if (strength != 255) {
+				a = Mul_255(a, strength);
+				r = Mul_255(r, strength);
+				g = Mul_255(g, strength);
+				b = Mul_255(b, strength);
+			}
+			unsigned const keep = 255 - a;
+			uint32_t const back = *dst;
+			r += Mul_255((back >> 16) & 0xFF, keep);
+			g += Mul_255((back >> 8) & 0xFF, keep);
+			b += Mul_255(back & 0xFF, keep);
+			*dst = 0xFF000000u | (std::min(r, 255u) << 16) | (std::min(g, 255u) << 8) | std::min(b, 255u);
+		}
 	}
-	Graphics->DrawImage(image, Gdiplus::RectF(x, y, width, height), sx, sy, sw, sh, Gdiplus::UnitPixel, attrs_ptr);
-	Graphics->SetInterpolationMode(prev_interp);
-	Graphics->SetPixelOffsetMode(prev_offset);
 	return(true);
 }
 
@@ -2501,27 +2590,90 @@ bool ShellCanvasClass::Draw_Image_Slice_Mask(char const * name, float sx, float 
 	if (image == nullptr) return(false);
 	DrawTimerType timer(STAT_IMAGES);
 
-	Gdiplus::InterpolationMode const prev_interp = Graphics->GetInterpolationMode();
-	Gdiplus::PixelOffsetMode const prev_offset = Graphics->GetPixelOffsetMode();
-	Graphics->SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-	Graphics->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+	int const left = (int)floorf(OffX + x * Scale + 0.5f);
+	int const top = (int)floorf(OffY + y * Scale + 0.5f);
+	int const devw = (int)floorf(OffX + (x + width) * Scale + 0.5f) - left;
+	int const devh = (int)floorf(OffY + (y + height) * Scale + 0.5f) - top;
+	if (devw <= 0 || devh <= 0) return(true);
 
-	Gdiplus::REAL const rr = ((rgb >> 16) & 0xFFu) / 255.0f;
-	Gdiplus::REAL const gg = ((rgb >> 8) & 0xFFu) / 255.0f;
-	Gdiplus::REAL const bb = (rgb & 0xFFu) / 255.0f;
-	Gdiplus::REAL const aa = std::clamp(alpha, 0, 255) / 255.0f;
-	Gdiplus::ColorMatrix cm = {
-		rr,   0.0f, 0.0f, 0.0f, 0.0f,
-		0.0f, gg,   0.0f, 0.0f, 0.0f,
-		0.0f, 0.0f, bb,   0.0f, 0.0f,
-		0.0f, 0.0f, 0.0f, aa,   0.0f,
-		0.0f, 0.0f, 0.0f, 0.0f, 1.0f
-	};
-	Gdiplus::ImageAttributes attrs;
-	attrs.SetColorMatrix(&cm, Gdiplus::ColorMatrixFlagsDefault, Gdiplus::ColorAdjustTypeBitmap);
-	Graphics->DrawImage(image, Gdiplus::RectF(x, y, width, height), sx, sy, sw, sh, Gdiplus::UnitPixel, &attrs);
-	Graphics->SetInterpolationMode(prev_interp);
-	Graphics->SetPixelOffsetMode(prev_offset);
+	int const sx16 = (int)std::lround(sx * 16.0f);
+	int const sy16 = (int)std::lround(sy * 16.0f);
+	int const sw16 = std::max(1, (int)std::lround(sw * 16.0f));
+	int const sh16 = std::max(1, (int)std::lround(sh * 16.0f));
+	uint32_t const key = 0x04000000u | (rgb & 0xFFFFFFu);
+	ScaledImageType * found = Find_Scaled(image, (int)image->GetWidth(), (int)image->GetHeight(), devw, devh, key, sx16, sy16, sw16, sh16);
+	if (found == nullptr) {
+		ScaledImageType entry;
+		entry.Source = (uint32_t const *)image;
+		entry.SourceWidth = (int)image->GetWidth();
+		entry.SourceHeight = (int)image->GetHeight();
+		entry.SrcX16 = sx16;
+		entry.SrcY16 = sy16;
+		entry.SrcW16 = sw16;
+		entry.SrcH16 = sh16;
+		entry.Width = devw;
+		entry.Height = devh;
+		entry.Sum = key;
+		entry.Pixels.assign((size_t)devw * devh, 0u);
+		{
+			Gdiplus::Bitmap target(devw, devh, devw * 4, PixelFormat32bppPARGB, (BYTE *)entry.Pixels.data());
+			Gdiplus::Graphics g(&target);
+			g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+			g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+			g.DrawImage(image, Gdiplus::RectF(0.0f, 0.0f, (Gdiplus::REAL)devw, (Gdiplus::REAL)devh), sx, sy, sw, sh, Gdiplus::UnitPixel);
+			g.Flush(Gdiplus::FlushIntentionSync);
+		}
+		unsigned const rr = (rgb >> 16) & 0xFFu;
+		unsigned const gg = (rgb >> 8) & 0xFFu;
+		unsigned const bb = rgb & 0xFFu;
+		for (uint32_t & pixel : entry.Pixels) {
+			unsigned const a = pixel >> 24;
+			if (a == 0) continue;
+			unsigned const r = Mul_255((pixel >> 16) & 0xFFu, rr);
+			unsigned const g = Mul_255((pixel >> 8) & 0xFFu, gg);
+			unsigned const b = Mul_255(pixel & 0xFFu, bb);
+			pixel = (a << 24) | (r << 16) | (g << 8) | b;
+		}
+		found = Keep_Scaled(std::move(entry));
+	}
+
+	Sync();
+	unsigned const strength = (unsigned)std::clamp(alpha, 0, 255);
+	int const x0 = std::max(left, ClipLeft);
+	int const y0 = std::max(top, ClipTop);
+	int const x1 = std::min(left + devw, ClipRight);
+	int const y1 = std::min(top + devh, ClipBottom);
+	for (int row = y0; row < y1; row++) {
+		int r0 = x0, r1 = x1;
+		Clip_Row_Span(row, r0, r1);
+		if (r0 >= r1) continue;
+		uint32_t const * src = found->Pixels.data() + (size_t)(row - top) * devw + (r0 - left);
+		uint32_t * dst = Pixels.data() + (size_t)row * Width + r0;
+		for (int col = r0; col < r1; col++, src++, dst++) {
+			uint32_t pixel = *src;
+			unsigned a = pixel >> 24;
+			if (a == 0) continue;
+			if (Alpha) {
+				*dst = ShellBlend::Over_Premultiplied(*dst, pixel, strength);
+				continue;
+			}
+			unsigned r = (pixel >> 16) & 0xFF;
+			unsigned g = (pixel >> 8) & 0xFF;
+			unsigned b = pixel & 0xFF;
+			if (strength != 255) {
+				a = Mul_255(a, strength);
+				r = Mul_255(r, strength);
+				g = Mul_255(g, strength);
+				b = Mul_255(b, strength);
+			}
+			unsigned const keep = 255 - a;
+			uint32_t const back = *dst;
+			r += Mul_255((back >> 16) & 0xFF, keep);
+			g += Mul_255((back >> 8) & 0xFF, keep);
+			b += Mul_255(back & 0xFF, keep);
+			*dst = 0xFF000000u | (std::min(r, 255u) << 16) | (std::min(g, 255u) << 8) | std::min(b, 255u);
+		}
+	}
 	return(true);
 }
 
@@ -2536,6 +2688,89 @@ bool ShellCanvasClass::Tile_Image(char const * name, float x, float y, float wid
 	float const iw = (float)image->GetWidth();
 	float const ih = (float)image->GetHeight();
 	if (iw <= 0.0f || ih <= 0.0f) return(false);
+
+	int const tw_px = std::max(1, (int)std::lround(tile_w * Scale));
+	int const th_px = std::max(1, (int)std::lround(tile_h * Scale));
+	if (tw_px <= 1024 && th_px <= 1024 && width > 0.0f && height > 0.0f && alpha > 0) {
+		struct TileCacheEntry {
+			std::string Name;
+			int W = 0;
+			int H = 0;
+			std::vector<uint32_t> Pixels;
+		};
+		static std::vector<TileCacheEntry> tile_cache;
+		TileCacheEntry * entry = nullptr;
+		for (TileCacheEntry & e : tile_cache) {
+			if (e.W == tw_px && e.H == th_px && e.Name == name) {
+				entry = &e;
+				break;
+			}
+		}
+		if (entry == nullptr) {
+			if (tile_cache.size() >= 16) tile_cache.erase(tile_cache.begin());
+			TileCacheEntry created;
+			created.Name = name;
+			created.W = tw_px;
+			created.H = th_px;
+			created.Pixels.assign((size_t)tw_px * (size_t)th_px, 0u);
+			Gdiplus::Bitmap tile_bmp(tw_px, th_px, tw_px * 4, PixelFormat32bppPARGB, (BYTE *)created.Pixels.data());
+			Gdiplus::Graphics tg(&tile_bmp);
+			tg.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+			tg.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+			tg.DrawImage(image, Gdiplus::Rect(0, 0, tw_px, th_px), 0, 0, (int)iw, (int)ih, Gdiplus::UnitPixel);
+			tg.Flush(Gdiplus::FlushIntentionSync);
+			tile_cache.push_back(std::move(created));
+			entry = &tile_cache.back();
+		}
+
+		Sync();
+		int const left = std::max((int)floorf(OffX + x * Scale + 0.5f), ClipLeft);
+		int const top = std::max((int)floorf(OffY + y * Scale + 0.5f), ClipTop);
+		int const right = std::min((int)floorf(OffX + (x + width) * Scale + 0.5f), ClipRight);
+		int const bottom = std::min((int)floorf(OffY + (y + height) * Scale + 0.5f), ClipBottom);
+		int const org_x = (int)floorf(OffX + 0.5f);
+		int const org_y = (int)floorf(OffY + 0.5f);
+		unsigned const strength = (unsigned)std::clamp(alpha, 0, 255);
+		for (int row = top; row < bottom; ++row) {
+			int r0 = left, r1 = right;
+			Clip_Row_Span(row, r0, r1);
+			if (r0 >= r1) continue;
+			int ty = (row - org_y) % th_px;
+			if (ty < 0) ty += th_px;
+			uint32_t const * trow = entry->Pixels.data() + (size_t)ty * (size_t)tw_px;
+			uint32_t * dst = Pixels.data() + (size_t)row * (size_t)Width + r0;
+			int tx = (r0 - org_x) % tw_px;
+			if (tx < 0) tx += tw_px;
+			for (int col = r0; col < r1; ++col, ++dst) {
+				uint32_t const pixel = trow[tx];
+				if (++tx >= tw_px) tx = 0;
+				unsigned a = pixel >> 24;
+				if (a == 0) continue;
+				if (Alpha) {
+					*dst = ShellBlend::Over_Premultiplied(*dst, pixel, strength);
+				} else if (a == 255 && strength == 255) {
+					*dst = pixel;
+				} else {
+					unsigned r = (pixel >> 16) & 0xFFu;
+					unsigned g = (pixel >> 8) & 0xFFu;
+					unsigned b = pixel & 0xFFu;
+					if (strength != 255) {
+						a = Mul_255(a, strength);
+						r = Mul_255(r, strength);
+						g = Mul_255(g, strength);
+						b = Mul_255(b, strength);
+					}
+					unsigned const keep = 255 - a;
+					uint32_t const back = *dst;
+					r += Mul_255((back >> 16) & 0xFFu, keep);
+					g += Mul_255((back >> 8) & 0xFFu, keep);
+					b += Mul_255(back & 0xFFu, keep);
+					*dst = 0xFF000000u | (std::min(r, 255u) << 16) | (std::min(g, 255u) << 8) | std::min(b, 255u);
+				}
+			}
+		}
+		return(true);
+	}
 
 	Gdiplus::ImageAttributes attrs;
 	if (alpha < 255) {

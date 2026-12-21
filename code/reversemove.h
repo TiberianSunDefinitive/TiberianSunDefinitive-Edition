@@ -68,6 +68,15 @@ namespace ReverseMove
 	}
 
 
+	// Clamps a target facing into [hull - arc, hull + arc] for a fixed gun with a gimbaled forward cone.
+	constexpr int Clamp_To_Arc(int hull, int target, int arc)
+	{
+		int const diff = static_cast<short>(target - hull);
+		int const clamped = diff < -arc ? -arc : (diff > arc ? arc : diff);
+		return(static_cast<unsigned short>(hull + clamped));
+	}
+
+
 	/*
 	**	The frame of a walk cycle of frames frames after step steps; a negative step counts back
 	**	round the cycle. A reversing walker counts its steps down (FootClass::AI), which plays the

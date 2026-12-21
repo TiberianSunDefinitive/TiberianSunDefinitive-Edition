@@ -970,6 +970,9 @@ void GScreenClass::Render(void)
 		if (area.Width > 0 && gadget->Width >= area.Width && gadget->Height >= area.Height) {
 			continue;
 		}
+		if (!Video_Ui_Lifts_Composite_Rect(gadget->X, gadget->Y, gadget->Width, gadget->Height)) {
+			continue;
+		}
 		Video_Ui_Scope_Rect(gadget->X - 2, gadget->Y - 2, gadget->Width + 4, gadget->Height + 4);
 	}
 

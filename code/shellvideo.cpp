@@ -516,7 +516,12 @@ void ShellVideoClass::Run(void)
 			// Look at the picture where the stretch would begin and take another place if it is
 			// black or flat, up to eight times; the last place tried is kept after that.
 			bool interrupted = false;
-			for (int attempt = 0; attempt < 8; attempt++) {
+			int const max_attempts = (current.StartMin <= 0.0 && current.StartMax <= 0.0) ? 0 : 8;
+			if (max_attempts == 0) {
+				startposition = 0;
+				clocked = false;
+			}
+			for (int attempt = 0; attempt < max_attempts; attempt++) {
 				pick(current);
 				bool good = false;
 				bool seen = false;

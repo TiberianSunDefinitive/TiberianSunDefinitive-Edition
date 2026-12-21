@@ -196,6 +196,7 @@ void Backend_Set_Tactical_Zoom_Popup(bool popup, bool allow_empty_exclusions = f
 // sharpening in percent ([Developer] WorldSharpen, 0 off; both act only in Developer mode, devoptions.h) and the debug paint ([Debug] WorldFilterDebug). With
 // no filter and no sharpening the zoom draws exactly as before.
 void Backend_Set_World_Filter(int scaler, int sharpen_percent, bool debug);
+void Backend_Set_Zoom_Detail_Debug(bool paint, int every, bool small_page);	// Full-detail structures (zoomdetail.h, ZoomDetail_Set_Debug).
 
 // The shown part's top left in absolute map pixels (observerzoom.cpp), for Pixel AA's still scroll.
 void Backend_Set_World_Filter_Origin(double map_x, double map_y, bool gliding);

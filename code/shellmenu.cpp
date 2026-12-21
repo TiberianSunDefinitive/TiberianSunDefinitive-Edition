@@ -749,6 +749,18 @@ class ShellMenuClass
 		float CampaignSpinX = 0.0f;
 		float CampaignSpinY = 0.0f;
 		float CampaignSpinSize = 0.0f;
+		bool HoloEvaSpinActive = false;
+		float HoloEvaSpinX = 0.0f;
+		float HoloEvaSpinY = 0.0f;
+		float HoloEvaSpinSize = 0.0f;
+		std::vector<uint32_t> HoloMainBackdrop;
+		int HoloBackdropW = 0;
+		int HoloBackdropH = 0;
+		int HoloBackdropTheme = -1;
+		bool HoloBackdropWordmark = false;
+		float HoloBackdropScale = 0.0f;
+		float HoloBackdropOffX = 0.0f;
+		float HoloBackdropOffY = 0.0f;
 		void Load_Holo_Tour(void);
 		int HoloTourDifficulty = 1;
 		int HoloTourCycle = 1;
@@ -1649,10 +1661,14 @@ int ShellMenuClass::Activate(ShellActionType action)
 			return(-1);
 
 		case ACT_PROFILE:
-			// A new profile has its own saved games, so the archive is looked at again.
-			if (Page == PAGE_MAIN) {
+			// A new profile has its own saved games, campaigns, and tour front, so reload them all.
+			if (Page == PAGE_MAIN || Page == PAGE_CAMPAIGN || Page == PAGE_MULTIPLAYER) {
 				Shell_Play_Sound(SHELL_SFX_SELECT);
 				if (Shell_Profile_Picker() == 1) {
+					HoloContinue = -2;
+					ArchiveDirty = true;
+					ArchiveItems.clear();
+					Load_Holo_Tour();
 					Refresh_Data();
 					Build_Items();
 					StaticDirty = true;
@@ -1748,16 +1764,12 @@ int ShellMenuClass::Handle_Input(DWORD now)
 	if (Holo && Page == PAGE_MAIN) {
 		// MenuStudio 100 ms pointer hover dwell on Home rows so fast sweeps do not flicker previews.
 		if (MouseItem < 0 || !Items[MouseItem].Enabled) {
-			if (HoverPendingItem != -1) {
-				HoverPendingItem = -1;
-				StaticDirty = true;
-			}
+			HoverPendingItem = -1;
 		} else if (MouseItem == Focus) {
 			HoverPendingItem = -1;
 		} else if (MouseItem != HoverPendingItem) {
 			HoverPendingItem = MouseItem;
 			HoverPendingSince = now;
-			StaticDirty = true;
 		} else if (now - HoverPendingSince >= 100) {
 			int const prev = Focus;
 			Set_Focus(HoverPendingItem, true);
@@ -1865,7 +1877,7 @@ int ShellMenuClass::Handle_Input(DWORD now)
 				break;
 
 			case 'P':
-				if (Page == PAGE_MAIN) {
+				if (Page == PAGE_MAIN || Page == PAGE_CAMPAIGN || Page == PAGE_MULTIPLAYER) {
 					return(Activate(ACT_PROFILE));
 				}
 				break;
@@ -4789,7 +4801,7 @@ void ShellMenuClass::Draw_Movie_Feed(ShellCanvasClass & canvas, float t, char co
 		DullRun = 0;
 		Movie_Stop(true);
 		active = pick;
-		Movie_Ensure(names[pick], middle ? 0.35 + 0.30 * (Feed_Random() % 1000) / 1000.0 : -1.0);
+		Movie_Ensure(names[pick], -1.0);
 		SegmentStart = now;
 		SegmentLength = cycle ? SHELL_FEED_CUT_MIN_MS + Feed_Random() % (SHELL_FEED_CUT_MAX_MS - SHELL_FEED_CUT_MIN_MS + 1) : 0;
 	}
@@ -4797,9 +4809,9 @@ void ShellMenuClass::Draw_Movie_Feed(ShellCanvasClass & canvas, float t, char co
 	Movie_Advance();
 	if (MovieFrames != framesbefore) {
 		FeedWaiting = false;
-		if (cycle && HoloNative) {
+		if (cycle && HoloNative && !HoloFeedMode) {
 			Feed_Note_Dull(Shell_Frame_Is_Dull_16(Native16.data(), NativeWidth, NativeWidth, NativeHeight, !Shell_Surface_Is_565()));
-		} else if (cycle) {
+		} else if (cycle && !HoloFeedMode) {
 			Feed_Watch(MovieFrame, canvas.Get_Width(), canvas.Get_Height());
 		}
 	}
@@ -4870,7 +4882,7 @@ bool ShellMenuClass::Draw_Upscaled_Feed(ShellCanvasClass & canvas, float t, char
 		}
 		DebugString("Shell menu: %d upscaled cutscenes for the skirmish feed\n", (int)UpscaleFiles.size());
 	}
-	if (UpscaleFiles.empty() || canvas.Get_Width() <= 0 || canvas.Get_Height() <= 0) {
+	if (UpscaleFiles.empty() || (!HoloNative && (canvas.Get_Width() <= 0 || canvas.Get_Height() <= 0))) {
 		return(false);
 	}
 	if (Video == nullptr) {
@@ -4907,8 +4919,8 @@ bool ShellMenuClass::Draw_Upscaled_Feed(ShellCanvasClass & canvas, float t, char
 		VideoActive = true;
 		VideoStart = now;
 		VideoLength = SHELL_FEED_CUT_MIN_MS + Feed_Random() % (SHELL_FEED_CUT_MAX_MS - SHELL_FEED_CUT_MIN_MS + 1);
-		// A holotable window takes the file's own size and lets the GPU crop and scale it.
-		Video->Play(UpscaleFiles[pick], 0.0, 1.0, VideoLength / 1000.0, HoloNative ? 0 : canvas.Get_Width(), HoloNative ? 0 : canvas.Get_Height());
+		// A holotable window takes the file's own size and lets the GPU crop and scale it; start at 0 with no seek probe.
+		Video->Play(UpscaleFiles[pick], 0.0, 0.0, VideoLength / 1000.0, HoloNative ? 0 : canvas.Get_Width(), HoloNative ? 0 : canvas.Get_Height());
 	}
 
 	if (HoloNative) {
@@ -5555,8 +5567,12 @@ HoloRectType Holo_Tile_Rect(int index, int count)
 	float const left = 1460.0f;
 	float const right = 3680.0f;
 	int const columns = std::max(1, std::min(4, count));
+	if (columns == 1) {
+		float const w = 540.0f;
+		return(HoloRectType{right - w, 1996.0f, w, 110.0f});
+	}
 	float const w = (right - left) / (float)columns;
-	return(HoloRectType{left + index * w, 1860.0f, w, 122.0f});
+	return(HoloRectType{left + index * w, 1996.0f, w, 110.0f});
 }
 
 std::string Make_Hex_Sample(std::string const & seed)
@@ -5759,26 +5775,73 @@ void ShellMenuClass::Render_Holo_Page(void)
 	HoloShellClass & holo = HoloShellClass::Get();
 	ShellThemeMode const theme = Holo_Theme();
 	HoloPaletteType const & pal = Holo_Palette_For(theme);
-	ShellCanvasClass & canvas = holo.Begin_Page(ScreenWidth, ScreenHeight, Scale, OffX, OffY);
+	bool const is_nod = (theme == SHELL_THEME_NOD);
+	bool const backdrop_ok = (Page == PAGE_MAIN
+		&& HoloMainBackdrop.size() == (size_t)ScreenWidth * (size_t)ScreenHeight
+		&& HoloBackdropW == ScreenWidth && HoloBackdropH == ScreenHeight
+		&& HoloBackdropTheme == (int)theme
+		&& HoloBackdropWordmark == WordmarkPresent
+		&& HoloBackdropScale == Scale && HoloBackdropOffX == OffX && HoloBackdropOffY == OffY);
+	bool const partial = (Page == PAGE_MAIN && backdrop_ok && !HoloFade && !HoloSchemeFade
+		&& !HoloMarquees.Overflowed && !holo.Layers_Lost()
+		&& holo.Can_Reuse_Page(ScreenWidth, ScreenHeight));
+
+	static HoloRectType const dirty_rects[3] = {
+		{1700.0f, 32.0f, 2140.0f, 210.0f},		// #head strip + feathered radial halo
+		{150.0f, 500.0f, 1320.0f, 1620.0f},		// #deck + bottom-left links
+		{1750.0f, 1900.0f, 1970.0f, 115.0f},	// bottom-right contextual #message (leaves BUILD at 2030 untouched)
+	};
+
+	ShellCanvasClass & canvas = partial
+		? holo.Reuse_Page(ScreenWidth, ScreenHeight, Scale, OffX, OffY)
+		: holo.Begin_Page(ScreenWidth, ScreenHeight, Scale, OffX, OffY);
 	Hits.clear();
 	HoloMarquees.Begin(holo.Now());
 
-	// MenuStudio #shell:before left and bottom gradient scrims for crisp legibility over the globe.
-	bool const is_nod = (theme == SHELL_THEME_NOD);
-	canvas.Fill_Linear_Gradient(0.0f, 0.0f, 1728.0f, 2160.0f, is_nod ? 0x100805 : 0x040806, is_nod ? 196 : 174, is_nod ? 0x100805 : 0x040806, 0, false, 1.0f);
-	canvas.Fill_Linear_Gradient(0.0f, 1836.0f, 3840.0f, 324.0f, 0x000000, 0, 0x000000, 115, true, 1.0f);
+	if (partial) {
+		uint32_t * dst = canvas.Get_Pixels();
+		uint32_t const * src = HoloMainBackdrop.data();
+		for (HoloRectType const & r : dirty_rects) {
+			int const x0 = std::max(0, (int)std::floor(OffX + r.X * Scale));
+			int const y0 = std::max(0, (int)std::floor(OffY + r.Y * Scale));
+			int const x1 = std::min(ScreenWidth, (int)std::ceil(OffX + (r.X + r.W) * Scale));
+			int const y1 = std::min(ScreenHeight, (int)std::ceil(OffY + (r.Y + r.H) * Scale));
+			for (int row = y0; row < y1; ++row) {
+				size_t const off = (size_t)row * (size_t)ScreenWidth + (size_t)x0;
+				std::memcpy(dst + off, src + off, (size_t)(x1 - x0) * sizeof(uint32_t));
+			}
+		}
+	} else {
+		// MenuStudio #shell:before left and bottom gradient scrims for crisp legibility over the globe.
+		canvas.Fill_Linear_Gradient(0.0f, 0.0f, 1728.0f, 2160.0f, is_nod ? 0x100805 : 0x040806, is_nod ? 196 : 174, is_nod ? 0x100805 : 0x040806, 0, false, 1.0f);
+		canvas.Fill_Linear_Gradient(0.0f, 1836.0f, 3840.0f, 324.0f, 0x000000, 0, 0x000000, 115, true, 1.0f);
 
-	// Wordmark renders on GPU layer HOLO_WORDMARK in Holo_Pass(); fallback logo only if absent.
-	if (!WordmarkPresent) {
-		int width = 0;
-		int height = 0;
-		if (!Draw_Brand_Line(canvas) && Shell_Image_Size("TSDEF.PNG", width, height) && height > 0) {
-			canvas.Draw_Image("TSDEF.PNG", 186.0f, 56.0f, 208.0f * width / height, 208.0f);
+		// Wordmark renders on GPU layer HOLO_WORDMARK in Holo_Pass(); fallback logo only if absent.
+		if (!WordmarkPresent) {
+			int width = 0;
+			int height = 0;
+			if (!Draw_Brand_Line(canvas) && Shell_Image_Size("TSDEF.PNG", width, height) && height > 0) {
+				canvas.Draw_Image("TSDEF.PNG", 186.0f, 62.0f, 176.0f * width / height, 176.0f);
+			}
+		}
+		// MenuStudio footer: raised 30 D links and version line.
+		canvas.Text(3675.0f, Css_Text(2030.0f, 30.0f), "BUILD " OPENTS_VERSION_DISPLAY, SHELL_FONT_MONO, 30.0f, 0xB0BBB6, SHELL_ALIGN_RIGHT, 0.11f);
+		if (Page == PAGE_MAIN) {
+			canvas.Sync();
+			size_t const px_count = (size_t)ScreenWidth * (size_t)ScreenHeight;
+			HoloMainBackdrop.resize(px_count);
+			std::memcpy(HoloMainBackdrop.data(), canvas.Get_Pixels(), px_count * sizeof(uint32_t));
+			HoloBackdropW = ScreenWidth;
+			HoloBackdropH = ScreenHeight;
+			HoloBackdropTheme = (int)theme;
+			HoloBackdropWordmark = WordmarkPresent;
+			HoloBackdropScale = Scale;
+			HoloBackdropOffX = OffX;
+			HoloBackdropOffY = OffY;
 		}
 	}
+
 	Render_Holo_Status(canvas, pal);
-	// MenuStudio footer: raised 30 D links and version line.
-	canvas.Text(3675.0f, Css_Text(2030.0f, 30.0f), "BUILD " OPENTS_VERSION_DISPLAY, SHELL_FONT_MONO, 30.0f, 0xB0BBB6, SHELL_ALIGN_RIGHT, 0.11f);
 
 	if (Page == PAGE_MAIN) {
 		Render_Holo_Nav(canvas, pal);
@@ -5800,7 +5863,11 @@ void ShellMenuClass::Render_Holo_Page(void)
 	Render_Holo_View(canvas, pal);
 	Render_Holo_Tiles(pal);
 	HoloMarquees.End();
-	holo.Commit_Page(HoloSchemeFade ? 0.5 : HoloFade ? 0.14 : 0.0);
+	if (partial) {
+		holo.Commit_Page_Rects(dirty_rects, 3);
+	} else {
+		holo.Commit_Page(HoloSchemeFade ? 0.5 : HoloFade ? 0.14 : 0.0);
+	}
 	HoloFade = false;
 	HoloSchemeFade = false;
 	StaticDirty = false;
@@ -5809,6 +5876,7 @@ void ShellMenuClass::Render_Holo_Page(void)
 
 void ShellMenuClass::Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteType const & pal)
 {
+	HoloEvaSpinActive = false;
 	ShellThemeMode const theme = Holo_Theme();
 	bool const nod = (theme == SHELL_THEME_NOD);
 	bool const gdi = (theme == SHELL_THEME_GDI);
@@ -5828,19 +5896,26 @@ void ShellMenuClass::Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteTy
 	float const gdi_w = icon_sz + label_gap + gdi_lw + 16.0f;
 	float const nod_w = icon_sz + label_gap + nod_lw + 16.0f;
 	float const sep_gap = 34.0f;
-	float const profile_w = std::clamp(canvas.Measure(profile.c_str(), SHELL_FONT_MONO, 36.0f, 0.11f) + 20.0f, 120.0f, 460.0f);
+	float const prof_name_w = canvas.Measure(profile.c_str(), SHELL_FONT_MONO, 32.0f, 0.11f);
+	float const profile_w = std::clamp(prof_name_w + 16.0f, 120.0f, 480.0f);
 	float adv_w = 0.0f;
+	bool const use_eva_spin = !nod && Shell_Has_Spin_Eva();
 	int eva_iw = 0, eva_ih = 0;
 	bool const has_eva = Shell_Image_Size("EVA.PNG", eva_iw, eva_ih) && eva_iw > 0 && eva_ih > 0;
-	if (theme != SHELL_THEME_UNASSIGNED) {
-		if (nod) {
-			adv_w = Holo_Mark_Width(HOLO_MARK_CABAL, 84.0f);
-		} else if (has_eva) {
-			float const sc = std::min(84.0f / (float)eva_ih, 163.0f / (float)eva_iw);
-			adv_w = (float)eva_iw * sc;
-		} else {
-			adv_w = canvas.Measure("EVA", SHELL_FONT_DISPLAY, 34.0f, 0.14f) + 16.0f;
-		}
+	int cabal_iw = 0, cabal_ih = 0;
+	bool const has_cabal = Shell_Image_Size("CABAL.PNG", cabal_iw, cabal_ih) && cabal_iw > 0 && cabal_ih > 0;
+	if (nod && has_cabal) {
+		float const sc = std::min(84.0f / (float)cabal_ih, 163.0f / (float)cabal_iw);
+		adv_w = (float)cabal_iw * sc;
+	} else if (nod) {
+		adv_w = Holo_Mark_Width(HOLO_MARK_CABAL, 84.0f);
+	} else if (use_eva_spin) {
+		adv_w = 166.0f;
+	} else if (has_eva) {
+		float const sc = std::min(84.0f / (float)eva_ih, 163.0f / (float)eva_iw);
+		adv_w = (float)eva_iw * sc;
+	} else {
+		adv_w = canvas.Measure("EVA", SHELL_FONT_DISPLAY, 34.0f, 0.14f) + 16.0f;
 	}
 	float const total_w = nod_w + btn_gap + gdi_w + sep_gap * 2.0f + 1.5f + profile_w + (adv_w > 0.0f ? adv_w + 30.0f : 0.0f);
 	float const left = right - total_w;
@@ -5882,20 +5957,31 @@ void ShellMenuClass::Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteTy
 	canvas.Fill(cx, hy + (hh - 60.0f) * 0.5f, 1.5f, 60.0f, 0xFFFFFF, 56);
 
 	cx -= sep_gap + profile_w;
-	bool const phov = (Page == PAGE_MAIN) && MouseOnAction && MouseAction == ACT_PROFILE;
-	unsigned const p_ink = phov ? pal.Signal : 0xDCE1DF;
-	float const p_ty = Css_Text(hy + (hh - 36.0f * 1.25f) * 0.5f, 36.0f);
-	Holo_Page_Line(canvas, cx + 10.0f + 2.0f, p_ty + 2.0f, profile_w - 20.0f, profile.c_str(), SHELL_FONT_MONO, 36.0f, HoloText::FLOOR_NAME, 0x000000, 0.11f, SHELL_ALIGN_RIGHT, 185);
-	Holo_Page_Line(canvas, cx + 10.0f, p_ty, profile_w - 20.0f, profile.c_str(), SHELL_FONT_MONO, 36.0f, HoloText::FLOOR_NAME, p_ink, 0.11f, SHELL_ALIGN_RIGHT);
-	if (Page == PAGE_MAIN) {
+	bool const profile_enabled = (Page == PAGE_MAIN || Page == PAGE_CAMPAIGN || Page == PAGE_MULTIPLAYER);
+	bool const phov = profile_enabled && MouseOnAction && MouseAction == ACT_PROFILE;
+	unsigned const p_ink = phov ? pal.Signal : 0xDCE1DFu;
+	float const p_ty = Css_Text(hy + (hh - 32.0f * 1.25f) * 0.5f, 32.0f);
+	Holo_Page_Line(canvas, cx + 8.0f + 1.5f, p_ty + 1.5f, profile_w - 8.0f, profile.c_str(), SHELL_FONT_MONO, 32.0f, HoloText::FLOOR_NAME, 0x000000, 0.11f, SHELL_ALIGN_LEFT, 185);
+	Holo_Page_Line(canvas, cx + 8.0f, p_ty, profile_w - 8.0f, profile.c_str(), SHELL_FONT_MONO, 32.0f, HoloText::FLOOR_NAME, p_ink, 0.11f, SHELL_ALIGN_LEFT);
+	if (profile_enabled) {
 		Hits.push_back({cx, hy, profile_w, hh, -1, ACT_PROFILE});
 	}
 
 	if (adv_w > 0.0f) {
 		cx -= 30.0f + adv_w;
 		HoloAnnouncer = {cx - 8.0f, hy, adv_w + 16.0f, hh};
-		if (nod) {
+		if (nod && has_cabal) {
+			float const sc = std::min(84.0f / (float)cabal_ih, 163.0f / (float)cabal_iw);
+			float const dw = (float)cabal_iw * sc, dh = (float)cabal_ih * sc;
+			canvas.Draw_Image("CABAL.PNG", cx + (adv_w - dw) * 0.5f, hy + (hh - dh) * 0.5f, dw, dh);
+		} else if (nod) {
 			Holo_Draw_Mark(canvas, HOLO_MARK_CABAL, cx, hy + (hh - 84.0f) * 0.5f, 84.0f, 0xFFFFFF);
+		} else if (use_eva_spin) {
+			// Animated 3D white HOLO EVA is composited as a live mipmapped GPU sprite atlas in Render_Holo.
+			HoloEvaSpinActive = true;
+			HoloEvaSpinSize = 188.0f;
+			HoloEvaSpinX = cx + (adv_w - HoloEvaSpinSize) * 0.5f;
+			HoloEvaSpinY = hy + (hh - HoloEvaSpinSize) * 0.5f;
 		} else if (has_eva) {
 			float const sc = std::min(84.0f / (float)eva_ih, 163.0f / (float)eva_iw);
 			float const dw = (float)eva_iw * sc, dh = (float)eva_ih * sc;
@@ -6429,7 +6515,6 @@ std::vector<ShellMenuClass::HoloTileType> ShellMenuClass::Holo_Tiles(ShellItemTy
 		}
 
 		case ACT_QUIT:
-			tile("SESSION", HoloQuick::Session_Text((long long)HoloShellClass::Session()), "").Number = true;
 			break;
 
 		default:
@@ -6966,7 +7051,10 @@ void ShellMenuClass::Holo_Pass(void)
 
 	holo.Add_Page();
 	if (WordmarkPresent) {
-		holo.Add_Title_Wordmark(186.0f, 56.0f, 774.0f, true);
+		holo.Add_Title_Wordmark(186.0f, 62.0f, 656.0f, true);
+	}
+	if (HoloEvaSpinActive) {
+		holo.Add_Spinning_Emblem_Kind(16, 2, HoloEvaSpinX, HoloEvaSpinY, HoloEvaSpinSize, true, 1.0f);
 	}
 	HoloMarquees.Pass();
 	if (Page == PAGE_CAMPAIGN && CampaignSpinActive) {
@@ -7025,10 +7113,7 @@ bool ShellMenuClass::Holo_Skirmish_Feed(HoloPaletteType const & pal, ShellThemeM
 
 		if (!HoloPicture.Canvas && MovieHasFrame && NativeWidth > 0 && NativeHeight > 0) {
 			if (HoloPicture.Noise) {
-				if (HoloNoise.Get_Width() != 640) HoloNoise.Resize(640, 360);
-				Feed_Noise(HoloNoise);
-				GpuShell_Upload(layer, HoloNoise.Get_Pixels(), HoloNoise.Get_Width(), HoloNoise.Get_Height());
-				HoloSlotFrames = -1;
+				// Keep existing steady video frame in Skirmish viewfinder rather than snapping aspect to 640x360 CRT noise.
 			} else if (MovieFrames != HoloSlotFrames || HoloSlotGeneration != generation || !GpuShell_Has_Layer(layer)) {
 				if (NativeIs16 && Native16.size() >= (size_t)NativeWidth * NativeHeight) {
 					GpuShell_Upload_16(layer, Native16.data(), NativeWidth, NativeWidth, NativeHeight, !Shell_Surface_Is_565());

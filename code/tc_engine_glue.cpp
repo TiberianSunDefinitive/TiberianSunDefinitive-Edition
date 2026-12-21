@@ -8,6 +8,7 @@
 #include "alphalighting.h"
 #include "blit.h"
 #include "bsurface.h"
+#include "ccfile.h"
 #include "compositedirty.h"
 #include "convert.h"
 #include "gpumaterial.h"
@@ -34,23 +35,44 @@ extern AlphaLightingRemapInitClass AlphaLightingRemapInit;
 
 namespace {
 
+bool g_read_mixed = false;  // Tc32_On_Shp_Loaded: look in the MIX files too.
+
 // Sidecar lookup: "E1.SHP" -> "E1.TC32", loose beside Game.exe first, then the working directory and Data\.
 bool ReadSidecar(const char* name, std::vector<uint8_t>& out) {
-    std::vector<std::string> dirs;
-    char exe[MAX_PATH] = {0};
-    DWORD n = GetModuleFileNameA(NULL, exe, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        std::string p(exe);
-        size_t slash = p.find_last_of("\\/");
-        if (slash != std::string::npos) dirs.push_back(p.substr(0, slash + 1));
+    static std::string exe_dir;
+    static bool exe_dir_init = false;
+    if (!exe_dir_init) {
+        exe_dir_init = true;
+        char exe[MAX_PATH] = {0};
+        DWORD n = GetModuleFileNameA(NULL, exe, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            std::string p(exe);
+            size_t slash = p.find_last_of("\\/");
+            if (slash != std::string::npos) exe_dir = p.substr(0, slash + 1);
+        }
     }
-    dirs.push_back("");
-    dirs.push_back("Data\\");
-    for (const std::string& d : dirs) {
-        std::ifstream f(d + name, std::ios::binary);
+    char const * const dirs[3] = { exe_dir.empty() ? nullptr : exe_dir.c_str(), "", "Data\\" };
+    for (int di = 0; di < 3; di++) {
+        if (dirs[di] == nullptr) continue;
+        std::string path(dirs[di]);
+        path += name;
+        std::ifstream f(path, std::ios::binary | std::ios::ate);
         if (!f) continue;
-        out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-        return !out.empty();
+        std::streampos const end = f.tellg();
+        if (end <= 0) continue;
+        out.resize(static_cast<size_t>(end));
+        f.seekg(0, std::ios::beg);
+        if (f.read(reinterpret_cast<char*>(out.data()), end)) {
+            return true;
+        }
+        out.clear();
+    }
+    if (g_read_mixed) {
+        CCFileClass file(name);
+        if (file.Is_Available() && file.Size() > 0) {
+            out.resize(file.Size());
+            return file.Read(out.data(), (int)out.size()) == (int)out.size();
+        }
     }
     return false;
 }
@@ -81,11 +103,22 @@ void Tc32_On_Shp_Retrieved(char const * filename, void const * shp_memory) {
     tc32::TcRegistry::Instance().OnShpRetrieved(filename, shp_memory);
 }
 
+void Tc32_On_Shp_Loaded(char const * filename, void const * shp_memory) {
+    if (filename == NULL || shp_memory == NULL) return;
+    if (!g_reader_set) {
+        tc32::TcRegistry::Instance().SetReader(ReadSidecar);
+        g_reader_set = true;
+    }
+    g_read_mixed = true;
+    tc32::TcRegistry::Instance().OnShpRetrieved(filename, shp_memory);
+    g_read_mixed = false;
+}
+
 bool Tc32_Would_Draw_Shape(Surface const & surface, ConvertClass & convert, ShapeSet const * shapefile, int shapenum,
-                           ShapeFlags_Type flags, ShapeSet const * z_shapefile) {
+                           ShapeFlags_Type flags, ShapeSet const * /*z_shapefile*/) {
     if ((flags & SHAPE_NO_TC32) != 0) return false;
     tc32::TcRegistry& reg = tc32::TcRegistry::Instance();
-    if (!reg.Any() || z_shapefile != NULL) return false;
+    if (!reg.Any()) return false;
 
     const tc32::TcSprite* sp = reg.Find(shapefile);
     if (sp == nullptr) return false;

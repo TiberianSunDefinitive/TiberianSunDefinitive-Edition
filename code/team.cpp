@@ -765,6 +765,12 @@ void TeamClass::AI(void)
 				Assign_Mission_Target(NULL);
 				Target = NULL;
 			} else {
+				if (Class != NULL && !Class->IsAutocreate) {
+					while (Member != NULL) {
+						bool const alive_on_map = Member->IsActive && !Member->IsInLimbo && Member->Strength > 0;
+						Remove(Member, -1, alive_on_map);
+					}
+				}
 				delete this;
 				return;
 			}
@@ -1098,7 +1104,9 @@ bool TeamClass::Add(FootClass * obj)
 	**	trigger to this team member.
 	*/
 	if (Tag != NULL && (!Class->OnTransOnly || obj->TClass->MaxPassengers > 0)) {
-		obj->Attach_Tag(Tag);
+		if (obj->Tag == NULL || obj->Tag->Class != Tag->Class) {
+			obj->Attach_Tag(Tag);
+		}
 	}
 
 	Total++;
@@ -1245,7 +1253,7 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex) const
  *   12/29/1994 JLB : Created.                                                                 *
  *   01/02/1995 JLB : Initiation tracking and team captain selection.                          *
  *=============================================================================================*/
-bool TeamClass::Remove(FootClass * obj, int typeindex)
+bool TeamClass::Remove(FootClass * obj, int typeindex, bool keep_tag)
 {
 	obj->IsDroppedFromTeam = true;
 
@@ -1262,7 +1270,7 @@ bool TeamClass::Remove(FootClass * obj, int typeindex)
 	**	team have that trigger attached. The exception is for player team members that
 	**	get removed from a reinforcement team.
 	*/
-	if (obj->Tag == Tag) {
+	if (!keep_tag && obj->Tag == Tag) {
 		HouseClass *hptr = obj->House;
 		if (hptr != NULL && !hptr->Is_Human_Player()) {
 			obj->Attach_Tag(NULL);

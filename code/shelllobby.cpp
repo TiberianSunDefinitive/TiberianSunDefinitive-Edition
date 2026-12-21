@@ -664,8 +664,10 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 	for (int entry = 0; entry < sides; entry++) {
 		if (Net2_Shell_Combo_Data(IDC_YOURSIDE, entry) == LOBBY_OBSERVER_HOUSE) can_watch = true;
 	}
-	char const * sidename = side >= 0 && side < sides ? House_Name(Shown_House(Net2_Shell_Combo_Data(IDC_YOURSIDE, side))) : "?";
-	Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, sidename, LH_SIDE, 0, (forced >= 0 ? can_watch : sides > 1) && !Net2_Shell_Game_Started());
+	int const shown_h = side >= 0 && side < sides ? Shown_House(Net2_Shell_Combo_Data(IDC_YOURSIDE, side)) : -1;
+	char const * sidename = side >= 0 && side < sides ? House_Name(shown_h) : "?";
+	char const * side_icon = shown_h == HOUSE_GOOD ? "GDI.PNG" : (shown_h == HOUSE_BAD ? "NOD.PNG" : nullptr);
+	Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, sidename, LH_SIDE, 0, (forced >= 0 ? can_watch : sides > 1) && !Net2_Shell_Game_Started(), 0xFFFFFFFF, side_icon);
 	top += 80.0f;
 	int color = std::clamp(Net2_Shell_Get_Combo(IDC_YOURCOLOR), 0, PlayerColors::COUNT - 1);
 	Dropdown(canvas, x + 32.0f, top, w - 64.0f, 64.0f, Player_Color_Name(color), LH_MYCOLOR, 0, !Net2_Shell_Game_Started(), Shell_Colorref_To_RGB(PlayerColorTable[color]));

@@ -15,4 +15,4 @@ It does not bob gently in the air the way other aircraft do, and its shadow is l
 
 Left without orders while airborne it goes looking for somewhere to put down: the first building from its [`Dock`](/keys/dock/) list that has a free bay, or a clear landing zone if none has. Before it lands on a spot, whatever is standing there that is not a structure is made to scatter.
 
-On a vehicle the key matters only when a support power delivers it. The vehicle cannot be targeted or damaged while it is on the ground, and one with a tunnelling locomotor digs itself back in once it is empty, where other delivered vehicles are simply removed.
+On a vehicle the key matters only when a support power delivers it. The vehicle cannot be targeted or damaged while it is on the ground. Any support-delivered vehicle with a tunnelling locomotor digs itself back in once it is empty, where other delivered vehicles are simply removed.

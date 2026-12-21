@@ -1359,10 +1359,10 @@ void SuperClass::Support_Leaves(FootClass const * foot)
 }
 
 
-// The enemy object a raid strikes inside the area: the structure nearest the centre, else the
-// ground vehicle or infantry nearest it; NULL when the area holds no enemy. Cells are scanned in
-// a fixed order, so every machine picks the same object.
-static TechnoClass * Support_Area_Target(Cell const & centre, int radius, HouseClass const * house)
+// The enemy object a raid strikes inside the area: when buildings_only is set only structures
+// qualify; otherwise any valid enemy target qualifies, preferring the nearest target (and
+// buildings on ties). Cells are scanned in a fixed order, so every machine picks the same object.
+static TechnoClass * Support_Area_Target(Cell const & centre, int radius, HouseClass const * house, bool buildings_only)
 {
 	TechnoClass * best = NULL;
 	int bestscore = INT_MAX;
@@ -1371,14 +1371,19 @@ static TechnoClass * Support_Area_Target(Cell const & centre, int radius, HouseC
 			int const distance = dx * dx + dy * dy;
 			Cell const cell(centre.X + dx, centre.Y + dy);
 			if (distance > radius * radius || !Map.In_Local_Radar(cell)) continue;
-			for (ObjectClass * object = Map[cell].Cell_Occupier(); object != NULL; object = object->Next) {
-				if (!object->Is_Techno()) continue;
-				TechnoClass * techno = (TechnoClass *)object;
-				if (!SuperWeaponTypeClass::Is_Raid_Target(techno, house, distance == 0)) continue;
-				int const score = distance + (techno->RTTI == RTTI_BUILDING ? 0 : 1000);
-				if (score < bestscore) {
-					bestscore = score;
-					best = techno;
+			for (int layer = 0; layer < 2; layer++) {
+				for (ObjectClass * object = Map[cell].Cell_Occupier(layer != 0); object != NULL; object = object->Next) {
+					if (!object->Is_Techno()) continue;
+					TechnoClass * techno = (TechnoClass *)object;
+					if (!SuperWeaponTypeClass::Is_Raid_Target(techno, house, distance == 0)) continue;
+					if (buildings_only && techno->RTTI != RTTI_BUILDING) continue;
+					int const score = buildings_only
+						? (distance + (techno->RTTI == RTTI_BUILDING ? 0 : 1000))
+						: (distance * 2 + (techno->RTTI == RTTI_BUILDING ? 0 : 1));
+					if (score < bestscore) {
+						bestscore = score;
+						best = techno;
+					}
 				}
 			}
 		}
@@ -1406,7 +1411,7 @@ AbstractClass * SuperClass::Support_Next_Target(FootClass const * foot)
 		return(NULL);
 	}
 	if (power->Type == SUPER_AIR_RAID) {
-		TechnoClass * enemy = Support_Area_Target(centre->Fetch_CellID(), power->Area_Radius(foot->House), foot->House);
+		TechnoClass * enemy = Support_Area_Target(centre->Fetch_CellID(), power->Area_Radius(foot->House), foot->House, power->IsBuildingTarget);
 		if (enemy != NULL) {
 			return(enemy);
 		}
@@ -1722,7 +1727,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 			break;
 
 		case SUPER_AIR_RAID: {
-			AbstractClass * target = Support_Area_Target(cell, Class->Area_Radius(House), House);
+			AbstractClass * target = Support_Area_Target(cell, Class->Area_Radius(House), House, Class->IsBuildingTarget);
 			int const sent = Launch_Support_Aircraft(cell, target != NULL ? target : (AbstractClass *)&Map[cell]);
 			int const missing = std::max(Class->AircraftCount, 1) - sent;
 			Support_Refund(Class, House, missing * SupportCheck::Craft_Refund(Class->Cost, Class->AircraftCount), missing, std::max(Class->AircraftCount, 1),

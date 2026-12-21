@@ -12,6 +12,7 @@
 #include "modemaps.h"
 
 #include "_keyboar.h"
+#include "addon.h"
 #include "_map.h"
 #include "building.h"
 #include "builtype.h"
@@ -348,9 +349,10 @@ void Prune(int mode)
 	}
 
 	bool changed = false;
+	bool const firestorm_hidden = Addon_Installed(ADDON_FIRESTORM) && !Addon_Enabled(ADDON_FIRESTORM);
 	std::set<std::string> owned;
 	for (auto entry = index.Entries.begin(); entry != index.Entries.end(); ) {
-		if (listed.count(entry->first) == 0) {
+		if (listed.count(entry->first) == 0 && !firestorm_hidden && !CCFileClass(entry->first.c_str()).Is_Available()) {
 			Delete_Files(mode, entry->second);
 			entry = index.Entries.erase(entry);
 			changed = true;

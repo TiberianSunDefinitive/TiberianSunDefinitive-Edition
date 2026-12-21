@@ -33,14 +33,40 @@ template<typename T> void Release(T *& object)
 
 IWICImagingFactory * Make_Factory(bool & uninit)
 {
+	static LONG volatile s_tls_slot = -1;
+	LONG slot = s_tls_slot;
+	if (slot < 0) {
+		DWORD const created = TlsAlloc();
+		if (created != TLS_OUT_OF_INDEXES) {
+			LONG const prev = InterlockedCompareExchange(&s_tls_slot, (LONG)created, -1);
+			if (prev >= 0) {
+				TlsFree(created);
+				slot = prev;
+			} else {
+				slot = (LONG)created;
+			}
+		}
+	}
+	uninit = false;
+	IWICImagingFactory * cached = (slot >= 0) ? (IWICImagingFactory *)TlsGetValue((DWORD)slot) : nullptr;
+	if (cached != nullptr) {
+		cached->AddRef();
+		return(cached);
+	}
 	HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-	uninit = SUCCEEDED(hr);	// S_FALSE also needs the matching CoUninitialize.
-
-	IWICImagingFactory * factory = nullptr;
-	if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+	if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
 		return(nullptr);
 	}
-	return(factory);
+	if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&cached)))) {
+		return(nullptr);
+	}
+	if (slot >= 0) {
+		TlsSetValue((DWORD)slot, cached);
+		cached->AddRef();
+	} else {
+		uninit = SUCCEEDED(hr);
+	}
+	return(cached);
 }
 
 

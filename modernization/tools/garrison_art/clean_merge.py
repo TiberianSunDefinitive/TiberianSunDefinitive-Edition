@@ -16,7 +16,9 @@ K = 4
 OPT = {'CITY22_T0': dict(take=[(318, 332, 340, 357)],         # board across the small corner window
                          cut=[(180, 267, 188, 274)]),
        'CITY16_T0': dict(take=[(195, 168, 248, 230), (190, 298, 265, 395), (408, 312, 456, 366), (500, 432, 600, 512), (298, 388, 342, 432), (386, 438, 406, 464)], cut=[(346, 436, 356, 447)]),
-       'CITY11_T0': dict(take=[(400, 296, 424, 342), (455, 290, 495, 326)])}   # left wood plank tips and corrugated sheet strip left between mask lobes
+       'CITY11_T0': dict(take=[(400, 296, 424, 342), (455, 290, 495, 326)]),   # left wood plank tips and corrugated sheet strip left between mask lobes
+       'ABAN12_A1': dict(keep=[(440, 88, 490, 240)]),   # original right-hand utility pole shaft omitted by clean redraw
+       'CA0002_A0': dict(take=[(382, 260, 455, 305)])}  # thin barbed-wire coil over white snow missed by auto mask
 
 
 def over(m, bg=110.):
@@ -133,7 +135,8 @@ def run(key, att='1'):
     ys = np.nonzero(spr.any(1))[0]; ok[int(ys[0] + (ys[-1] - ys[0]) * .65):] = False
     r0 = reg; reg, cc = register(sub, reg, old, ok, W, H); new = reduce(sub, reg, W, H)
     m, dif, near, lim = prop_mask(old, acc, new, spr, opt)
-    na = new[..., 3].astype(np.float32) * near                    # only where the sprite stands
+    both_solid = (old[..., 3] > 200) & (new[..., 3] > 200)
+    na = new[..., 3].astype(np.float32) * (near | both_solid)     # keep solid building shared by old & new even past collapsed sprite rim
     both = (old[..., 3] > 240) & (new[..., 3] > 240)
     ring = ndi.binary_dilation(m, iterations=14) & ~m & both & (dif < 14)
     dt = old[..., :3].astype(np.float32) - new[..., :3]

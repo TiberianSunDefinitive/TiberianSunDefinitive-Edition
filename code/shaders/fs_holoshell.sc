@@ -546,6 +546,7 @@ void main()
 				vec3 crystal = mix(vec3(0.025, 0.81, 0.31), vec3(0.69, 1.0, 0.30), core) * (0.77 + 0.37 * negative);
 				fc = mix(fc, crystal, landW * uTib * min(1.0, 1.33 * tib));
 			}
+			fc = mix(fc, phosphor * 0.85, b.g * (0.42 - 0.18 * (1.0 - uMono)));
 			fc += phosphor * grat * (0.55 - 0.35 * (1.0 - uMono));
 			float eqRing = abs(plat) / max(fwidth(plat), 0.0001);
 			fc += vec3(1.0, 0.68, 0.28) * (1.0 - smoothstep(0.2, 1.35, eqRing)) * (0.42 - 0.28 * (1.0 - uMono));

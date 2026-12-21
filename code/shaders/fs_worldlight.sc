@@ -854,6 +854,36 @@ vec3 Vox_Diffuse(vec3 p, float first, float count)
 	}
 	return mul;
 }
+
+vec3 Vox_Unit_Flares(vec2 at, float first, float count)
+{
+	vec3 keep = vec3(1.0, 1.0, 1.0);
+	for (int i = 0; i < 4096; ++i) {
+		if (float(i) >= count) {
+			break;
+		}
+		float base = floor(Index_At(first + float(i)) + 0.5) * 4.0;
+		vec4 t0 = Data_At(base);
+		float flags = floor((t0.w + 0.5) / 8.0);
+		float kind = t0.w - flags * 8.0;
+		if (kind < 2.5 || fract(floor(flags / 4096.0) * 0.5) < 0.25) {
+			continue;
+		}
+		vec4 t1 = Data_At(base + 1.0);
+		float reach = max(t1.w, 1.0);
+		vec2 s = at - t0.xy;
+		float dd = length(s) / reach;
+		float t = max(1.0 - dd, 0.0);
+		float w = t * t * t;
+		float w_streak = 0.0;
+		if (fract(floor(flags / 2.0) * 0.5) > 0.25 && abs(s.y) < 0.5) {
+			float ts = max(1.0 - abs(s.x) / (reach * 3.0), 0.0);
+			w_streak = ts * ts * (110.0 / 256.0);
+		}
+		keep *= vec3(1.0, 1.0, 1.0) - clamp(t1.rgb * (w + w_streak), 0.0, 1.0);
+	}
+	return vec3(1.0, 1.0, 1.0) - keep;
+}
 #endif
 
 void main()
@@ -881,6 +911,15 @@ void main()
 	bool spot_style = flash < 0.5 && u_wlVox[1].w > 0.5;		// Light blending Spotlight or Light map: head- and fire lights take the tower pool's shape and blend.
 	float open_share = 1.0 - mark;
 	if (flash < 0.5 && open_share <= 0.0) {
+#ifndef WORLDLIGHT_SOFT_ONLY
+		vec3 ufl = Vox_Unit_Flares(at, floor(v_texcoord1.x + 0.5), floor(v_texcoord1.y + 0.5));
+		if (max(ufl.r, max(ufl.g, ufl.b)) > 0.0) {
+			float e_on = step(0.5, u_wlMode.y);
+			vec3 u_out = mix(ufl, -log(max(vec3(1.0, 1.0, 1.0) - ufl, vec3(1.0e-30, 1.0e-30, 1.0e-30))), e_on);
+			gl_FragColor = vec4(u_out, 1.0);
+			return;
+		}
+#endif
 		discard;
 	}
 
@@ -917,6 +956,10 @@ void main()
 #endif
 			vec3 target = min(unlit * (vec3(1.0, 1.0, 1.0) + vgain) * vmul, vec3(1.0, 1.0, 1.0));
 			vec3 vout = clamp((target - unlit) / max(vec3(1.0, 1.0, 1.0) - unlit, vec3(1.0e-4, 1.0e-4, 1.0e-4)), 0.0, 1.0);
+#ifndef WORLDLIGHT_SOFT_ONLY
+			vec3 ufl = Vox_Unit_Flares(at, floor(v_texcoord1.x + 0.5), floor(v_texcoord1.y + 0.5));
+			vout = vec3(1.0, 1.0, 1.0) - (vec3(1.0, 1.0, 1.0) - vout) * (vec3(1.0, 1.0, 1.0) - ufl);
+#endif
 			if (max(vout.r, max(vout.g, vout.b)) <= 0.0) {
 				discard;
 			}
@@ -1088,7 +1131,7 @@ void main()
 			} else {
 				mf = Mat_Factor(lg, mat_id, mat_n, mat_ao, mat_spec, mat_s);
 			}
-			w *= mf;
+			w *= mix(1.0, mf, 0.25);
 		}
 		vec3 add = t1.rgb * w;
 		if (flash < 0.5 && w > 0.0 && u_wlPool.x > 0.0) {
@@ -1440,7 +1483,8 @@ void main()
 			} else if (diffuse) {
 				vec3 d = eval_p - t0.xyz;
 				d.z *= t2.x;
-				w = Diffuse_Profile(length(d) / reach, t3.x, t3.y, t3.z);
+				float dz_gate = 1.0 - smoothstep(72.0, 180.0, abs(wp.z - t0.z));
+				w = Diffuse_Profile(length(d) / reach, t3.x, t3.y, t3.z) * dz_gate;
 			} else {
 				// POINT: (1 - d^2)^2 over a sphere, height distance scaled.
 				vec3 d = eval_p - t0.xyz;
@@ -1508,7 +1552,6 @@ void main()
 				float ws = (qs < 1.0) ? (1.0 - qs) * (1.0 - qs) : 0.0;
 				w = mix(w, ws, mark);
 			}
-		} else if (kind < 1.5) {
 		} else if (kind < 2.5) {
 			bool mat_on = u_wlMat[0].x > 0.5;
 			bool terrain = mat_id > 0.5 && mat_id < 1.5;
@@ -1857,7 +1900,7 @@ void main()
 			}
 			// A diffuse light: the post pools' softened share on the ground (relief, AO), a larger softened share on sprites.
 			float dmf = (mat_id < 1.5) ? mix(1.0, min(mf, 1.25), 0.28) : mix(1.0, clamp(mf, 0.4, 1.6), 0.6);
-			w *= panel ? mix(1.0, min(mf, 1.25), 0.28) : (diffuse ? dmf : mf);
+			w *= panel ? mix(1.0, min(mf, 1.25), 0.28) : (diffuse ? dmf : ((kind < 0.5 && soft) ? mix(1.0, mf, 0.25) : mf));
 		}
 
 		if (lamp_key) {

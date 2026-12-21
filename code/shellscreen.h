@@ -375,6 +375,7 @@ class ShellScreenClass
 		// How bright the battlefield behind the screen is, 0 to 1; 0 when it is not shown.
 		float Backdrop_Brightness(void) const {return(Backdrop ? (255 - BackdropDarkness) / 255.0f : 0.0f);}
 		bool Is_Taking_Text(void) const {return(Text_Active());}
+		bool Is_Ingame_Modal(void) const {return(IngameModal);}
 
 		// Bounding box of a backdrop modal dialog in frame pixels; false for full-screen screens.
 		// Where a backdrop screen covers the frame (in surface pixels); false when it fills the whole frame.
@@ -473,9 +474,9 @@ class ShellScreenClass
 		void Button(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * label, int id, int arg, bool primary, bool enabled = true);
 		void Slider(ShellCanvasClass & canvas, float x, float y, float w, float fraction, int id, int arg, bool enabled = true);
 		void Toggle(ShellCanvasClass & canvas, float x, float y, bool on, int id, int arg, bool enabled = true);
-		void Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF);
+		void Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF, char const * icon = nullptr);
 		// The same for tight seat tables: narrower arrows and smaller type, the same clicks and wheel.
-		void Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF);
+		void Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF, char const * icon = nullptr);
 		// Closed dropdown trigger matching Cycler/Compact_Cycler with chevron and optional color swatch.
 		void Dropdown(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg = 0, bool enabled = true, unsigned swatch = 0xFFFFFFFF);
 		void Open_Dropdown(int id, int arg, int selected, std::vector<ShellDropdown::OptionType> options);
@@ -609,6 +610,7 @@ class ShellScreenClass
 
 		bool Backdrop;
 		bool HoloModal;		// drawn as the holotable's modal layer (brief item 11), not as a 16-bit frame
+		bool IngameModal = false;	// drawn as a true 32-bit BGRA8 GPU overlay over the dimmed 16-bit HUD/world
 		bool HoloOwn;		// a holotable screen while it runs: the pass a dialog over it runs under it
 		bool HoloPage = false;	// a flat page drawn on the holotable (Use_Holotable)
 		bool MenuStudioSkin = false;	// flat in-game overlay wearing MenuStudio skin (Use_MenuStudio_Skin)
@@ -622,6 +624,7 @@ class ShellScreenClass
 		void * HoloSavedContext;
 		int BackdropDarkness;
 		std::vector<uint32_t> BackPixels;
+		std::vector<uint16_t> Back16;
 		int BackWidth;
 		int BackHeight;
 		bool HoverPrimed;

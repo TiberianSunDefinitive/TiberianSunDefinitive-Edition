@@ -72,8 +72,15 @@ def run(key, att=''):
               open(I + '/c_%s.json' % key, 'w'), indent=1)
     t = P.OUT + '/PROMPT_CLEAN.txt'
     ds = json.load(open(P.OUT + '/descriptions.json')); ds.update({k: v for k, v in json.load(open(P.OUT + '/buildings_trial.json')).items() if k not in ds})
+    if os.path.exists(P.OUT + '/descriptions_pod.json'):
+        ds.update({k: v for k, v in json.load(open(P.OUT + '/descriptions_pod.json', encoding='utf-8')).items() if k not in ds})
     if os.path.exists(t):
-        open(I + '/prompts/prompt_c_%s.txt' % key, 'w', encoding='utf-8').write(open(t, encoding='utf-8').read().replace('{BUILDING}', ds.get(key) or ds.get(key[:-3]) or ds[key[:-3]]).replace('{BEHIND}', BEHIND.get(key, 'the same as the wall beside them.')).replace('\n\nBEHIND', (AGAIN if att else '') + '\n\nBEHIND', 1))
+        key_t = key[:-3] + '_T0' if len(key) > 3 else key
+        desc = ds.get(key) or ds.get(key_t) or ds.get(key[:-3]) or ''
+        behind_default = 'the same as the wall beside them.'
+        if f['th'] == 'A' and key not in BEHIND:
+            behind_default = 'the same snowy/frosted wall, legs, ground snow, and icicles as Image 2; preserve the exact crisp matte settled blue-white snow, frost dusting, and icicles of Image 1.'
+        open(I + '/prompts/prompt_c_%s.txt' % key, 'w', encoding='utf-8').write(open(t, encoding='utf-8').read().replace('{BUILDING}', desc).replace('{BEHIND}', BEHIND.get(key, behind_default)).replace('\n\nBEHIND', (AGAIN if att else '') + '\n\nBEHIND', 1))
     print(key, 'ok', at)
 
 

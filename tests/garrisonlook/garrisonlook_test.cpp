@@ -137,6 +137,39 @@ int main()
 	Ring_Look({}, {}, {}, shown, frame);
 	Check(shown.empty() && frame.empty(), "an empty ring draws nothing");
 
+	// Garrison art: the mark frames, the ink and the depth.
+	Check(Art_Mark_Frame(BANNER_PLAIN, false, false) == -1 && Art_Mark_Frame(BANNER_PLAIN, true, true) == -1, "plain cloth has no mark frame");
+	Check(Art_Mark_Frame(BANNER_GDI, false, false) == 2 && Art_Mark_Frame(BANNER_NOD, true, false) == 5, "the marks of the intact banner");
+	Check(Art_Mark_Frame(BANNER_GDI, false, true) == 6 && Art_Mark_Frame(BANNER_NOD, true, true) == ART_FRAMES - 1, "the marks of the damaged banner");
+	Check(!Art_White_Ink(255, 210, 48) && !Art_White_Ink(230, 32, 32) && Art_White_Ink(40, 80, 220) && Art_White_Ink(40, 40, 40), "black ink on gold and red, white on blue and dark cloth");
+	{
+		// The body: 4 x 4 at (-2,-4), bottom row -1. The drawing adds a column of bags to the left reaching down to row 2
+		// and a pole over the body.
+		unsigned char body_pix[16];
+		std::fill(std::begin(body_pix), std::end(body_pix), (unsigned char)5);
+		unsigned char art_pix[5 * 9] = {};
+		for (int y = 0; y < 9; y++) {
+			for (int x = 0; x < 5; x++) {
+				int const px = x - 3;
+				int const py = y - 6;
+				bool const on_body = px >= -2 && py >= -4 && py <= -1;
+				if (on_body || (px == -3 && py >= 0) || (px == 0 && py < -4)) art_pix[y * 5 + x] = 7;
+			}
+		}
+		signed char stock[8 * 8];
+		for (int k = 0; k < 64; k++) stock[k] = (signed char)k;
+		ArtImageStruct const body_image = { body_pix, -2, -4, 4, 4 };
+		ArtImageStruct const art_image = { art_pix, -3, -6, 5, 9 };
+		std::vector<unsigned char> const z = Art_Depth(body_image, art_image, stock, 8, 8, 4, 6, -5, -8, 10, 12);
+		auto const at = [&](int px, int py) { return(int((signed char)z[size_t(py + 8) * 10 + px + 5])); };
+		Check(at(0, -1) == (5 * 8 + 4) - 3 && at(-2, -4) == (2 * 8 + 2) - 3, "the body keeps its depth: the byte allows for the lower bottom row");
+		Check(at(0, -5) == at(0, -4) && at(0, -6) == at(0, -4), "what stands on the body shares the depth of the pixel under it");
+		Check(at(-3, 2) == 0 && at(-3, 0) == 0, "an added column stands at its foot");
+		Check(at(-4, 1) == 0 && at(2, -2) == at(1, -2), "a soft edge takes its neighbour's depth");
+		std::vector<unsigned char> const plain = Art_Depth(body_image, art_image, nullptr, 0, 0, 0, 0, -5, -8, 10, 12);
+		Check(int((signed char)plain[size_t(-1 + 8) * 10 + 5]) == -3, "no z-shape: the body keeps the depth of its own bottom row");
+	}
+
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;
 }

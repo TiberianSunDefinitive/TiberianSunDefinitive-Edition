@@ -86,6 +86,7 @@ static unsigned int _PresentInterval = 16;
 static bool _Presenting = false;
 
 static bool _GpuProfilerSetting = false;
+static bool _ZoomDetailDebug = false;	// [Debug] ZoomDetailDebug: the full-detail structures of the camera zoom are painted magenta.
 static bool _WorldFilterDebug = false;	// [Debug] WorldFilterDebug: the zoom's world filter paints what it writes magenta.
 static bool _SpawnerProfilerChecked = false;
 static bool _CompareCapturePending = false;
@@ -207,6 +208,8 @@ bool Video_Init(NativeWindow const & window, int drawablewidth, int drawableheig
 
 	_GpuProfilerSetting = ConfigINI.Get_Bool("Debug", "GpuProfiler", false);
 	_WorldFilterDebug = ConfigINI.Get_Bool("Debug", "WorldFilterDebug", false);
+	_ZoomDetailDebug = ConfigINI.Get_Bool("Debug", "ZoomDetailDebug", false);
+	Backend_Set_Zoom_Detail_Debug(_ZoomDetailDebug, ConfigINI.Get_Int("Debug", "ZoomDetailAB", 0), ConfigINI.Get_Bool("Debug", "ZoomDetailSmallPage", false));
 	int const compare_interval = ConfigINI.Get_Int("Debug", "CompareInterval", 0);
 
 	Backend_Set_Gpu_Profiler(_GpuProfilerSetting);
@@ -620,6 +623,19 @@ static void Popup_Hold_Release(void)
 		_PopupHold = false;
 		Backend_Hold_Cloud_Overlay(false);
 	}
+}
+
+
+bool Video_Ui_Lifts_Composite_Rect(int x, int y, int width, int height)
+{
+	if (!_UiOn || _UiDepth <= 0 || !_UiScreenLayer || !_ZoomOn || width <= 0 || height <= 0) {
+		return false;
+	}
+	int const x1 = x + width;
+	int const y1 = y + height;
+	return x >= _ZoomFull[0] && y >= _ZoomFull[1]
+		&& x1 <= _ZoomFull[0] + _ZoomFull[2]
+		&& y1 <= _ZoomFull[1] + _ZoomFull[3];
 }
 
 
@@ -1489,11 +1505,6 @@ void Video_Present_Playfield_If_Dirty(void)
 {
 	bool const screenshot_pending = Backend_Has_Pending_Screenshots();
 	if (!_FrameIsDirty && !screenshot_pending) {
-		return;
-	}
-
-	unsigned int const now = timeGetTime();
-	if (Present_Should_Skip(now - _LastPresentTime, _PresentInterval, Every_Frame_Presented(), screenshot_pending)) {
 		return;
 	}
 

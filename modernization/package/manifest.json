@@ -547,7 +547,7 @@
     "*"
    ],
    "recurse": false,
-   "note": "Michroma and IBM Plex Mono with their SIL OFL licence texts. The texts must ship with the fonts."
+   "note": "Michroma, IBM Plex Mono, Barlow, Barlow Semi Condensed, and Oxanium with their SIL OFL licence texts. The texts must ship with the fonts."
   },
   {
    "path": "Shell",

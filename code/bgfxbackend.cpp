@@ -46,6 +46,7 @@
 #include "hdrdisplay.h"
 #include "hdrencode.h"
 #include "worldfilter.h"
+#include "zoomdetail.h"
 
 #include "opents/subsystems/rhi_framegraph.hpp"
 
@@ -389,6 +390,7 @@ static bool _WfMarked = false;	// Submit_World_Interface marked the interface in
 static bgfx::UniformHandle _WfUniform[8] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE,
 	BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
 static bool World_Filter_On(void);
+static bool Zoom_Detail_On(void);
 static bgfx::TextureHandle _ScreenUiTexture = BGFX_INVALID_HANDLE;
 static int _ScreenUiW = 0;
 static int _ScreenUiH = 0;
@@ -2690,7 +2692,7 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 
 	// With a world filter on, the world is alpha 0 here and every interface layer below writes its
 	// coverage into alpha, so the filter leaves the interface to the standard zoom (Submit_World_Filter).
-	bool const mark_interface = World_Filter_On();
+	bool const mark_interface = World_Filter_On() || Zoom_Detail_On();
 	if (mark_interface && Ensure_Dim_Texture()) {
 		for (int pi = 0; pi < piece_count; pi++) {
 			OverlayPiece const & piece = pieces[pi];
@@ -2884,6 +2886,13 @@ void Backend_Set_Tactical_Zoom(bool on, float sx, float sy, float sw, float sh, 
 	if (!_ZoomOn) {
 		_ScreenUiRects.clear();
 	}
+	ZoomDetail_Set_View(_ZoomOn, _ZoomOn ? (float)dw / sw : 1.0f, sx - (float)_WorldX, sy - (float)_WorldY, sw, sh);
+}
+
+
+void Backend_Set_Zoom_Detail_Debug(bool paint, int every, bool small_page)
+{
+	ZoomDetail_Set_Debug(paint, every, small_page);
 }
 
 
@@ -2918,6 +2927,13 @@ void Backend_Set_World_Filter_Origin(double map_x, double map_y, bool gliding)
 static bool World_Filter_On(void)
 {
 	return(WorldFilter::Active(_WfScaler, _WfSharpen) && _ZoomOn && !_ZoomPopup && !bgfx::getCaps()->originBottomLeft);
+}
+
+
+/// Does this present's magnified battlefield get its full-detail structures? They read the scene's interface mark too.
+static bool Zoom_Detail_On(void)
+{
+	return(_ZoomOn && !_ZoomPopup && ZoomDetail_Ready());
 }
 
 
@@ -2972,56 +2988,113 @@ void Backend_Set_Screen_Ui(int const * rects, unsigned short const * pixels, uns
 		return rects[a * 4 + 1] != rects[b * 4 + 1] ? rects[a * 4 + 1] < rects[b * 4 + 1] : rects[a * 4] < rects[b * 4];
 	});
 	size_t const tile_pixels = (size_t)tile_size * (size_t)tile_size;
+	struct UiCluster {
+		int x0, y0, x1, y1;
+		std::vector<int> tiles;
+	};
+	static std::vector<UiCluster> clusters;
+	clusters.clear();
+	auto boxes_overlap = [](int ax0, int ay0, int ax1, int ay1, int bx0, int by0, int bx1, int by1) {
+		return ax0 < bx1 && ax1 > bx0 && ay0 < by1 && ay1 > by0;
+	};
+	/*
+	 * Split each tile row into horizontally contiguous runs (gap <= 256 px), then merge runs
+	 * vertically into non-overlapping 2D X-clusters so simultaneous HUD updates on opposite
+	 * sides of the screen stay separate instead of forcing a full-width sparse upload.
+	 */
 	int i = 0;
 	while (i < count) {
-		int const band_y = rects[order[(size_t)i] * 4 + 1];
-		int j = i;
-		int x0 = 0x7FFFFFFF;
-		int x1 = -1;
-		int band_bottom = band_y;
-		while (j < count) {
-			/*
-			 * Group complete tile rows atomically so bands are vertically disjoint; splitting
-			 * mid-row caused the next band's staging zero-fill to wipe earlier tiles on that row
-			 * (e.g. cropping the top bar of zoomed transmission pop-ups).
-			 */
-			int const row_y = rects[order[(size_t)j] * 4 + 1];
-			int row_end = j;
-			int row_x0 = 0x7FFFFFFF;
-			int row_x1 = -1;
-			int row_bottom = row_y;
-			while (row_end < count && rects[order[(size_t)row_end] * 4 + 1] == row_y) {
-				int const * r = &rects[order[(size_t)row_end] * 4];
-				row_x0 = std::min(row_x0, r[0]);
-				row_x1 = std::max(row_x1, r[0] + r[2]);
-				row_bottom = std::max(row_bottom, r[1] + r[3]);
-				row_end++;
+		int const row_y = rects[order[(size_t)i] * 4 + 1];
+		int run_end = i;
+		int const first_x = rects[order[(size_t)i] * 4];
+		int run_x0 = first_x;
+		int run_x1 = first_x + rects[order[(size_t)i] * 4 + 2];
+		int run_bottom = row_y + rects[order[(size_t)i] * 4 + 3];
+		run_end++;
+		while (run_end < count && rects[order[(size_t)run_end] * 4 + 1] == row_y) {
+			int const * r = &rects[order[(size_t)run_end] * 4];
+			if (r[0] - run_x1 > 256) {
+				break;
 			}
-			if (j > i) {
-				int const nx0 = std::min(x0, row_x0);
-				int const nx1 = std::max(x1, row_x1);
-				int const nbot = std::max(band_bottom, row_bottom);
-				int64_t const grown = int64_t(nx1 - nx0) * int64_t(nbot - band_y);
-				if (grown > SCREEN_UI_MERGE_PIXELS) {
-					break;
+			run_x0 = std::min(run_x0, r[0]);
+			run_x1 = std::max(run_x1, r[0] + r[2]);
+			run_bottom = std::max(run_bottom, r[1] + r[3]);
+			run_end++;
+		}
+		int target = -1;
+		for (int c = 0; c < (int)clusters.size(); c++) {
+			UiCluster const & cl = clusters[(size_t)c];
+			if (boxes_overlap(run_x0, row_y, run_x1, run_bottom, cl.x0, cl.y0, cl.x1, cl.y1)) {
+				target = c;
+				break;
+			}
+		}
+		if (target < 0) {
+			int64_t best_area = SCREEN_UI_MERGE_PIXELS + 1;
+			for (int c = 0; c < (int)clusters.size(); c++) {
+				UiCluster const & cl = clusters[(size_t)c];
+				if (run_x0 > cl.x1 + 256 || run_x1 < cl.x0 - 256) {
+					continue;
+				}
+				int const nx0 = std::min(cl.x0, run_x0);
+				int const ny0 = std::min(cl.y0, row_y);
+				int const nx1 = std::max(cl.x1, run_x1);
+				int const ny1 = std::max(cl.y1, run_bottom);
+				int64_t const grown = int64_t(nx1 - nx0) * int64_t(ny1 - ny0);
+				if (grown > SCREEN_UI_MERGE_PIXELS || grown >= best_area) {
+					continue;
+				}
+				bool blocked = false;
+				for (int o = 0; o < (int)clusters.size(); o++) {
+					if (o == c) {
+						continue;
+					}
+					UiCluster const & oc = clusters[(size_t)o];
+					if (boxes_overlap(nx0, ny0, nx1, ny1, oc.x0, oc.y0, oc.x1, oc.y1)) {
+						blocked = true;
+						break;
+					}
+				}
+				if (!blocked) {
+					best_area = grown;
+					target = c;
 				}
 			}
-			x0 = std::min(x0, row_x0);
-			x1 = std::max(x1, row_x1);
-			band_bottom = std::max(band_bottom, row_bottom);
-			j = row_end;
 		}
-		x0 = std::max(x0, 0);
-		x1 = std::min(x1, _FrameWidth);
-		int const y0 = std::max(band_y, 0);
-		int const y1 = std::min(band_bottom, _FrameHeight);
+		if (target < 0) {
+			UiCluster cl;
+			cl.x0 = run_x0;
+			cl.y0 = row_y;
+			cl.x1 = run_x1;
+			cl.y1 = run_bottom;
+			cl.tiles.reserve((size_t)(run_end - i));
+			for (int k = i; k < run_end; k++) {
+				cl.tiles.push_back(order[(size_t)k]);
+			}
+			clusters.push_back(std::move(cl));
+		} else {
+			UiCluster & cl = clusters[(size_t)target];
+			cl.x0 = std::min(cl.x0, run_x0);
+			cl.y0 = std::min(cl.y0, row_y);
+			cl.x1 = std::max(cl.x1, run_x1);
+			cl.y1 = std::max(cl.y1, run_bottom);
+			for (int k = i; k < run_end; k++) {
+				cl.tiles.push_back(order[(size_t)k]);
+			}
+		}
+		i = run_end;
+	}
+	for (UiCluster const & cl : clusters) {
+		int const x0 = std::max(cl.x0, 0);
+		int const x1 = std::min(cl.x1, _FrameWidth);
+		int const y0 = std::max(cl.y0, 0);
+		int const y1 = std::min(cl.y1, _FrameHeight);
 		if (x1 > x0 && y1 > y0) {
 			int const w = x1 - x0;
 			int const h = y1 - y0;
 			size_t const bytes = (size_t)w * (size_t)h * 4u;
 			staging.assign(bytes, 0);
-			for (int k = i; k < j; k++) {
-				int const t = order[(size_t)k];
+			for (int t : cl.tiles) {
 				int const * r = &rects[t * 4];
 				unsigned short const * src = pixels + (size_t)t * tile_pixels;
 				unsigned char const * msk = masks + (size_t)t * tile_pixels;
@@ -3066,7 +3139,7 @@ void Backend_Set_Screen_Ui(int const * rects, unsigned short const * pixels, uns
 			}
 
 			/*
-			 * Updates within one call never overlap (each band holds its own tile rows), so a region
+			 * Updates within one call never overlap (clusters remain pairwise disjoint), so a region
 			 * the last call uploaded with the same hash is still in the texture as it is now.
 			 */
 			bool same = false;
@@ -3084,7 +3157,6 @@ void Backend_Set_Screen_Ui(int const * rects, unsigned short const * pixels, uns
 			}
 			sent.push_back({ x0, y0, w, h, hash });
 		}
-		i = j;
 	}
 	_ScreenUiSent.swap(sent);
 	_ScreenUiTiles += (unsigned int)count;
@@ -3227,8 +3299,8 @@ static void Submit_Zoom_Exclusions(float fw, float fh)
 static bgfx::TextureHandle Submit_Tactical_Zoom_Popup(bgfx::TextureHandle scene)
 {
 	bgfx::TextureHandle const none = BGFX_INVALID_HANDLE;
-	// A pop-up with no rectangle known is shown unzoomed unless explicitly held for a v2 shell transition.
-	if ((_ExclusionCount <= 0 && !(_ZoomHeldValid && _ZoomPopupAllowEmpty)) || !Ensure_Zoom_Popup_Target()) {
+	// A pop-up with no rectangle known is shown unzoomed unless explicitly held for a v2 shell transition or GPU modal.
+	if ((_ExclusionCount <= 0 && !GpuShell_Ingame_Modal_Active() && !(_ZoomHeldValid && _ZoomPopupAllowEmpty)) || !Ensure_Zoom_Popup_Target()) {
 		return(none);
 	}
 	if (!_ZoomPopupLogged) {
@@ -3268,6 +3340,7 @@ static bgfx::TextureHandle Submit_Tactical_Zoom_Popup(bgfx::TextureHandle scene)
 	}
 
 	Submit_Zoom_Exclusions(fw, fh);
+	GpuShell_Submit_Ingame_Modal(VIEW_ZOOM, _FrameWidth, _FrameHeight);
 	return(bgfx::getTexture(_ZoomPopupTarget));
 }
 
@@ -3438,6 +3511,12 @@ static bgfx::TextureHandle Submit_Tactical_Zoom(bgfx::TextureHandle scene)
 		u0, v0, u1, v1, sharp ? bilinear : point, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A,
 		sharp ? sharp_params : nullptr, sharp ? sharp_clamp : nullptr);
 	Submit_World_Filter(scene, zx, zy, exact, world_marked);
+	if (world_marked && Zoom_Detail_On()) {
+		bool const snap = WorldFilter::Active(_WfScaler, _WfSharpen) && WorldFilter::Snaps_Origin(_WfScaler);
+		ZoomDetail_Submit(VIEW_ZOOM, scene.idx, _FrameWidth, _FrameHeight,
+			_ZoomSrc[0] + (snap ? (float)WorldFilter::Snap_Shift(_WfOriginX, zx) : 0.0f), _ZoomSrc[1] + (snap ? (float)WorldFilter::Snap_Shift(_WfOriginY, zy) : 0.0f), zx, zy,
+			_WorldX + _WorldShakeX, _WorldY + _WorldShakeY, _ZoomDst[0], _ZoomDst[1], _ZoomDst[2], _ZoomDst[3]);
+	}
 
 	/*
 	 * HDR10 with highlights raised: the scene's alpha is the world mask (Submit_World_Interface). The sharp
@@ -3463,6 +3542,7 @@ static bgfx::TextureHandle Submit_Tactical_Zoom(bgfx::TextureHandle scene)
 
 	// Menus and dialogs painted over the battlefield are not part of it: they stay as drawn.
 	Submit_Zoom_Exclusions(fw, fh);
+	GpuShell_Submit_Hud_Super(VIEW_ZOOM, _FrameWidth, _FrameHeight);
 	_ZoomHeldValid = true;
 
 	return(bgfx::getTexture(_ZoomTarget));
@@ -5155,6 +5235,9 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 		bgfx::TextureHandle const zoomed = Submit_Tactical_Zoom(source);
 		if (bgfx::isValid(zoomed)) {
 			source = zoomed;
+		} else {
+			GpuShell_Submit_Hud_Super(VIEW_POST_OVERLAYS, _FrameWidth, _FrameHeight);
+			GpuShell_Submit_Ingame_Modal(VIEW_POST_OVERLAYS, _FrameWidth, _FrameHeight);
 		}
 		flash_zoomed = bgfx::isValid(zoomed);
 	}

@@ -2176,7 +2176,7 @@ bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 				} else {
 					if (IsALoaner && Class->Max_Passengers() > 0 && Cargo.Is_Something_Attached() && Team == NULL) {
 						order = MISSION_UNLOAD;
-					} else if (IsALoaner && Team == NULL && SuperWeaponTypeClass::Is_Support_Aircraft(Class)) {
+					} else if (IsALoaner && Team == NULL && (SuperWeaponTypeClass::Is_Support_Aircraft(Class) || SuperClass::Is_Support_Loaner(this))) {
 						order = MISSION_RETREAT;
 					} else {
 						if (!IsDeploying && (CurrentMission != MISSION_UNLOAD || (Class->DeploysInto == NULL && Class->TransformsInto == NULL)) && CurrentMission != MISSION_GUARD_AREA) {
@@ -2469,7 +2469,7 @@ bool UnitClass::Try_To_Deploy(void)
 					**	the owner house's flag home cell (since the house's FlagHome is
 					**	presumably 0 at this point).
 					*/
-					if (DeployTag::Transfer_Before_Stun(Rule->IsPersistTagsOnAIDeploy) && Tag != NULL) {
+					if (DeployTag::Transfer_Before_Stun(Rule->IsPersistTagsOnAIDeploy || Session.Type == GAME_NORMAL) && Tag != NULL) {
 						building->Attach_Tag(Tag);
 						Tag->AttachCount--;
 						Tag = NULL;
@@ -2722,13 +2722,11 @@ void UnitClass::Per_Cell_Process(PCPType why)
 					}
 
 					case UnitEngineer::EntryOutcome::Capture:
-						if (tech->Tag) {
-							tech->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
-						}
 						tech->House->IsThieved = true;
 						if (Tag && Tag->Is_To_Inherit()) {
 							tech->Attach_Tag(Tag);
 						}
+						tech->Detach_All(false);
 						tech->Captured(House);
 						tech->Scatter_Incoming_Infantry();
 						break;
@@ -4465,6 +4463,10 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					if (Cargo.How_Many() && SuperClass::Is_Support_Loaner(this)) {
 						Clear_Unload_Cells();
 						return(TICKS_PER_SECOND);
+					}
+					if (SuperClass::Is_Support_Loaner(this)) {
+						Assign_Mission(MISSION_RETREAT);
+						break;
 					}
 					Assign_Mission(MISSION_GUARD);
 				}
@@ -7735,8 +7737,11 @@ int UnitClass::Do_MISSION_REPAIR(void)
  *=============================================================================================*/
 DirType UnitClass::Fire_Direction(void) const
 {
-	if (Class->IsTurretEquipped) {
+	if (Class->IsTurretEquipped && !Class->IsLockTurret) {
 		return(SecondaryFacing.Current());
+	}
+	if (Class->TurretArc > 0 && TarCom != NULL) {
+		return(DirType(ReverseMove::Clamp_To_Arc(PrimaryFacing.Current().Facing, Direction(TarCom).Facing, ReverseMove::Arc_From_Degrees(Class->TurretArc))));
 	}
 
 	return(BASECLASS::Fire_Direction());
@@ -7814,13 +7819,17 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which) const
 			/*
 			**	Determine if the turret facing isn't too far off of facing the target.
 			*/
-			if (Class->IsTurretEquipped) {
+			if (Class->IsTurretEquipped && !Class->IsLockTurret) {
 				turret = SecondaryFacing.Current();
 			} else {
 				turret = PrimaryFacing.Current();
 			}
 			DirType rot = (weapon->Bullet->ROT ? DIR_STEP_16 : DIR_STEP_32);
 
+			// Gimbaled forward cone (TurretArc on a fixed gun) widens aim tolerance stationary and moving.
+			if ((!Class->IsTurretEquipped || Class->IsLockTurret) && Class->TurretArc > 0) {
+				rot = DirType(ReverseMove::Fixed_Gun_Arc(rot.Facing, ReverseMove::Arc_From_Degrees(Class->TurretArc)));
+			}
 			// ReverseFireArc: a fixed gun that reverses or fires from its route covers the octant its hull points into.
 			if ((!Class->IsTurretEquipped || Class->IsLockTurret) && (Is_Reversing() || Fires_On_Route())) {
 				rot = DirType(ReverseMove::Fixed_Gun_Arc(rot.Facing, ReverseMove::Arc_From_Degrees(Rule->ReverseFireArc)));
@@ -8585,7 +8594,11 @@ void UnitClass::Read_INI(CCINIClass const & ini)
 
 			if (classid != UNIT_NONE) {
 
-				unit = new UnitClass(UnitTypes[classid], inhousep);
+				UnitTypeClass const * utype = UnitTypes[classid];
+				if (Rule != NULL && inhousep != NULL) {
+					utype = static_cast<UnitTypeClass const *>(Rule->Base_Unit_Substitute(utype, inhousep->ActLike));
+				}
+				unit = new UnitClass(utype, inhousep);
 				if (unit != NULL) {
 
 					/*

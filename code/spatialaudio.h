@@ -28,7 +28,7 @@ class SpatialAudio
 			MAX_EMITTERS = 384,			// Live emitters, audible or not (10-bit handle index).
 			MAX_REAL_VOICES = 64,		// Emitters that actually decode and mix at once.
 			MAX_PROFILES = 512,
-			VOICE_CACHE_BYTES = 8 * 1024 * 1024
+			VOICE_CACHE_BYTES = 64 * 1024 * 1024
 		};
 
 		bool Init(bool no_device = false);

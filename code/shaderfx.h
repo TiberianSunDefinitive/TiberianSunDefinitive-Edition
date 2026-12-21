@@ -272,6 +272,35 @@ namespace ShaderFxLook {
 		static constexpr float DEPTH_MARGIN = 1.0f;			// Heat trails and hot spots sit at the ground depth below the engine, this far toward the viewer.
 	}
 
+	// Group D: the contrail an aircraft leaves hanging behind it (its life and width are contrail.h).
+	namespace Vapour {
+		static constexpr int MAX_TRAILS = 768;				// Exhausts with a trail alive at once.
+		static constexpr int MAX_PIECES = 36000;			// Pieces drawn a frame.
+		static constexpr float A = 0.50f;
+		static constexpr float R = 0.93f, G = 0.95f, B = 0.98f;
+		// Where each hull sheds its pair of trails, measured on the stock voxels (1 voxel = 7.54 leptons): leptons behind the
+		// centre, to each side and up, and the half width in pixels at the exhaust.
+		struct Source { int Back, Side, Up; float HalfPx; };
+		static constexpr Source ORCA = { 75, 38, 60, 2.0f };			// The two fans behind the wing.
+		static constexpr Source ORCAB = { 45, 106, 50, 3.0f };			// The wingtip fans.
+		static constexpr Source ORCATRAN = { 185, 109, 70, 2.8f };		// The aft lift ducts.
+		static constexpr Source CARRYALL = { 155, 98, 80, 3.6f };		// The aft lift ducts.
+		static constexpr Source BANSHEE = { 45, 100, 40, 1.5f };		// The trailing edges of the crescent.
+		static constexpr float BANSHEE_R = 0.78f, BANSHEE_G = 0.93f, BANSHEE_B = 0.99f;
+		// Night share of the colour and strength: the night grade lifts pale shapes to a blue glow otherwise.
+		static constexpr float NIGHT_R = 0.44f, NIGHT_G = 0.40f, NIGHT_B = 0.36f, NIGHT_A = 0.65f;
+		// Past CROWD_FREE trails at once each is fainter, by 1 / sqrt(1 + over / CROWD_HALF), so that a fleet's do not hide the field.
+		static constexpr float CROWD_FREE = 24.0f, CROWD_HALF = 30.0f;
+		static constexpr float OWN_STIR_TICKS = 30.0f;		// An aircraft stirs its own vapour only once it is this old.
+		// Loose puffs: radius in half widths of the line, how far each drifts its own way over a life (pixels), strength (several overlap).
+		static constexpr float PUFF_R = 1.75f, PUFF_DRIFT_PX = 26.0f, PUFF_A = 0.52f;
+		static constexpr float WIND_LEPTONS = 150.0f;		// Downwind drift by the end of its life.
+		// Depth toward the viewer per pixel of height: the trail passes over structures lower than itself (their depth key
+		// rises a third of a row per row up from the footprint's front corner) and behind what stands well in front of it.
+		static constexpr float CLEAR_K = 1.6f;
+		static constexpr float CLEAR_MAX = 130.0f;
+	}
+
 	// Group D: jumpjet infantry in flight, the GDI aircraft look at a soldier's scale: a pale thrust jet under the pack, a
 	// hot spot at the nozzle and a thin pale contrail behind it that lengthens with speed.
 	namespace JumpjetTrail {
@@ -537,9 +566,12 @@ namespace ShaderFxLook {
 	namespace Dropship {
 		static constexpr int MAX_SHIPS = 24;					// Ships given the full treatment a frame; further ones get plumes and the ground blast only.
 		static constexpr float VIEW_MARGIN_PX = 420.0f;		// A ship farther than this outside the view makes no trail and no burst.
-		static constexpr float NOZZLE_SIDE = 150.0f;		// Lift nozzles each side of the centre (leptons) ...
-		static constexpr float NOZZLE_AFT = 60.0f;			// ... and behind it.
-		static constexpr float NOZZLE_LIFT_PX = 9.0f;
+		static constexpr int NOZZLE_COUNT = 4;				// Four wing-pod lift nozzles (fore left/right, aft left/right).
+		static constexpr float NOZZLE_FORE = 122.0f;		// Fore pair ahead of the centre (leptons) ...
+		static constexpr float NOZZLE_FORE_SIDE = 131.0f;	// ... and each side.
+		static constexpr float NOZZLE_AFT = 161.0f;			// Aft pair behind the centre (leptons) ...
+		static constexpr float NOZZLE_AFT_SIDE = 131.0f;	// ... and each side.
+		static constexpr float NOZZLE_LIFT_PX = 9.1f;
 		static constexpr float DEPTH_BIAS = 3.0f;			// The plume lies this far behind the nozzle's depth so the hull covers it (as Jet::DEPTH_BIAS).
 		// Engine thrust 0..1 from what the ship does: hovering, speed, climbing, braking down.
 		static constexpr float THRUST_BASE = 0.55f, THRUST_SPEED = 0.20f, THRUST_CLIMB = 0.30f, THRUST_DESCENT = 0.20f;
@@ -597,7 +629,7 @@ namespace ShaderFxLook {
 		static constexpr float BILLOW_RISE = 230.0f;		// Leptons the billows climb.
 		// Light under the engines, scaled by darkness (Scen->CurrentAmbientLight).
 		static constexpr int LIGHT_SHIPS = 6;
-		static constexpr float LIGHT_A = 0.24f;
+		static constexpr float LIGHT_A = 0.12f;
 		static constexpr float LIGHT_REACH_CELLS = 2.6f;
 		static constexpr float LIGHT_H = 1800.0f;			// Height above which the ground gets (nearly) none.
 		static constexpr float LIGHT_DARK_SPAN = 0.5f;		// Ambient drop (1 = day) giving full strength.
@@ -1264,6 +1296,12 @@ namespace ShaderFX {
 	void Bench_Tree_Burn(bool on);
 	// Bench only ([Benchmark] JumpjetTrailOff): no jet or contrail on jumpjet infantry (for before/after pictures).
 	void Bench_Jumpjet_Trails(bool on);
+	// Bench only ([Benchmark] ContrailOff): aircraft leave no lingering contrail (for before/after pictures).
+	void Bench_Contrails(bool on);
+	// AircraftClass::Draw_It: the pixels the body was raised over a tall structure (airclear.h), which its contrail follows.
+	void Note_Air_Lift(int id, int lift);
+	// Forgets every contrail: a new scenario or a loaded game.
+	void Contrail_Clear(void);
 	// combatfx.cpp: 0..1, how much a live fireball near this point lights the underside of smoke there.
 	float Blast_Warmth(Coord const & at);
 

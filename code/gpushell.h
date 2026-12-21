@@ -39,6 +39,12 @@ enum HoloLayerType {
 	HOLO_ARCHIVE_THUMB_2,
 	HOLO_ARCHIVE_THUMB_3,
 	HOLO_WORDMARK,
+	HOLO_CAMPAIGN_STAGE,
+	HOLO_HUD_SUPER,
+	HOLO_INGAME_MODAL,
+	HOLO_SPIN_GDI,
+	HOLO_SPIN_NOD,
+	HOLO_SPIN_EVA,
 	HOLO_SPRITE_0,
 	HOLO_SPRITE_COUNT = 24,
 	HOLO_LAYER_COUNT = HOLO_SPRITE_0 + HOLO_SPRITE_COUNT
@@ -142,6 +148,8 @@ bool GpuShell_Fading(void);
 
 // Premultiplied 0xAARRGGBB pixels, tightly packed. A size change recreates the layer's texture.
 void GpuShell_Upload(int layer, uint32_t const * pixels, int width, int height);
+// Same, generating a full mip chain when width and height are powers of two (sampled anisotropically).
+void GpuShell_Upload_Mipped(int layer, uint32_t const * pixels, int width, int height);
 // A video frame as decoded: 16-bit pixels, pitch pixels apart (RGB565, or RGB555 when rgb555). Uploaded as a
 // B5G6R5 texture where the renderer has one (no conversion on the CPU), else converted to BGRA8 here.
 void GpuShell_Upload_16(int layer, uint16_t const * pixels, int pitch, int width, int height, bool rgb555);
@@ -155,6 +163,18 @@ bool GpuShell_Layer_Size(int layer, int * width, int * height);
 void GpuShell_Upload_Rect(int layer, uint32_t const * pixels, int stride, int x, int y, int width, int height);
 bool GpuShell_Has_Layer(int layer);
 void GpuShell_Drop_Layer(int layer);
+
+// True 32-bit BGRA8 premultiplied overlay for in-game ShellScreen modals (bypasses RGB565 Frame16).
+void GpuShell_Set_Ingame_Modal(uint32_t const * pixels, int width, int height);
+void GpuShell_Clear_Ingame_Modal(void);
+bool GpuShell_Ingame_Modal_Active(void);
+void GpuShell_Submit_Ingame_Modal(uint16_t view, int framewidth, int frameheight);
+
+// True alpha-blended 32-bit BGRA8 overlay for the left-edge support power strip.
+void GpuShell_Set_Hud_Super(uint32_t const * pixels, int stride, int x, int y, int width, int height);
+void GpuShell_Clear_Hud_Super(void);
+bool GpuShell_Hud_Super_Active(void);
+void GpuShell_Submit_Hud_Super(uint16_t view, int framewidth, int frameheight);
 
 // The globe's textures: base (R land, G coast and lines, B territory edges; row 0 south), the id
 // raster (slot + 1, 16 bits: RG8 low byte first), the state row of GPUSHELL_STATE_TEXELS (texel

@@ -687,9 +687,9 @@ void Load(void)
 		prof.OriginalShare = std::clamp(ini.Get_Int(s, "OriginalShare", -1), -1, 100);
 		prof.Idle = ini.Get_Bool(s, "Idle", prof.Idle);
 		prof.Reactions = ini.Get_Bool(s, "Reactions", prof.Reactions);
-		// Skip profiles that resolve to zero voice sets so an empty [User_*] override cannot shadow a default
-		// profile and silence a unit whose stock voices were cleared.
-		if (!prof.Units.empty() && !prof.Sets.empty()) _Profiles.push_back(prof);
+// An empty VoiceSets= override (e.g. [User_REAPER], [User_CYBORG], [User_UMAGON], [User_SUBTANK]) is kept
+		// when VoiceSets is explicitly blank so the unit keeps its stock voice rather than falling through.
+		if (!prof.Units.empty() && (!prof.Sets.empty() || listed <= 0)) _Profiles.push_back(prof);
 	}
 
 	/*
@@ -2092,8 +2092,7 @@ bool UnitChatter::Has_Audio_Samples(void)
 	for (VoiceSet const & set : _Sets) {
 		for (int ev = 0; ev < EV_COUNT; ev++) {
 			if (set.Lines[ev].empty()) continue;
-			std::string const path = _Set.Folder + "\\" + set.Name + "\\" + set.Lines[ev][0].File + ".wav";
-			CCFileClass probe(path.c_str());
+			CCFileClass probe(set.Lines[ev][0].File.c_str());
 			if (probe.Is_Available()) {
 				_HasSamples = true;
 				return(true);

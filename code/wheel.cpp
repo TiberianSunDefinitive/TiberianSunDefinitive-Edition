@@ -213,7 +213,15 @@ void STDMETHODCALLTYPE WheeledLocomotionClass::Do_Turn(DirType coord)
 
 		if (Use_Car_Turning()) {
 			int const delta = CarPath::Delta16(cur16, want16);
-			if (InMoveStart && Can_Back_And_Fill() && std::abs(delta) > STANDING_TURN) {
+			bool drives_aim_turn = false;
+			if (!InMoveStart && Can_Back_And_Fill() && LinkedTo != NULL && LinkedTo->RTTI == RTTI_UNIT) {
+				UnitTypeClass const * ut = static_cast<UnitClass const *>(LinkedTo)->Class;
+				if (ut != NULL && (!ut->IsTurretEquipped || ut->IsLockTurret) && ut->TurretArc > 0) {
+					int const cone = std::max(STANDING_TURN, ReverseMove::Arc_From_Degrees(ut->TurretArc));
+					drives_aim_turn = std::abs(delta) > cone;
+				}
+			}
+			if (((InMoveStart && std::abs(delta) > STANDING_TURN) || drives_aim_turn) && Can_Back_And_Fill()) {
 				Coord const centre = LinkedTo->PositionCoord;
 				CarPath::ThreePointTurn const turn = CarPath::Plan_Fitted_Three_Point_Turn(To_Vec(centre), cur16, want16);
 				if (turn.Count > 0) {
@@ -277,7 +285,33 @@ boolean STDMETHODCALLTYPE WheeledLocomotionClass::Process(void)
 		// The whole turn decides, not what is left of it: the stock turn may already have stepped once.
 		if (std::abs(static_cast<short>(LinkedTo->PrimaryFacing.Turn_Arc())) > TINY_TURN && cur16 != want16) {
 			LocomotorHold hold(this);
-			Start_Pivot(want16);
+			bool started_turn = false;
+			int const delta = CarPath::Delta16(cur16, want16);
+			if (Can_Back_And_Fill() && LinkedTo->RTTI == RTTI_UNIT) {
+				UnitTypeClass const * ut = static_cast<UnitClass const *>(LinkedTo)->Class;
+				if (ut != NULL && (!ut->IsTurretEquipped || ut->IsLockTurret) && ut->TurretArc > 0) {
+					int const cone = std::max(STANDING_TURN, ReverseMove::Arc_From_Degrees(ut->TurretArc));
+					if (std::abs(delta) > cone) {
+						Coord const centre = LinkedTo->PositionCoord;
+						CarPath::ThreePointTurn const turn = CarPath::Plan_Fitted_Three_Point_Turn(To_Vec(centre), cur16, want16);
+						if (turn.Count > 0 && Book_Own_Cell(centre)) {
+							Turn = turn;
+							Kind = TurnKind::THREE_POINT;
+							TurnLeg = 0;
+							TurnDistance = 0;
+							TurnTarget16 = want16;
+							InTurn = true;
+							LinkedTo->PrimaryFacing.Set_Desired(LinkedTo->PrimaryFacing.Current());
+							started_turn = true;
+						} else if (!Is_Still_Owned() || LinkedTo == NULL || !LinkedTo->IsActive) {
+							return(false);
+						}
+					}
+				}
+			}
+			if (!started_turn) {
+				Start_Pivot(want16);
+			}
 			if (!Is_Still_Owned() || LinkedTo == NULL || !LinkedTo->IsActive) {
 				return(false);
 			}

@@ -59,11 +59,11 @@ struct StripLayout
 	float Y = 0.0f;
 	float W = 0.0f;
 	float H = 0.0f;
-	float HeaderH = 26.0f;
-	float CardW = 68.0f;
-	float CardH = 60.0f;
+	float HeaderH = 32.0f;
+	float CardW = 92.0f;
+	float CardH = 74.0f;
 	float Gap = 6.0f;
-	float Pad = 8.0f;
+	float Pad = 10.0f;
 	int Shown = 0;
 
 	float Card_X(int slot) const

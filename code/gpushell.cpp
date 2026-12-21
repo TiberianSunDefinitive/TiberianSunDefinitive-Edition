@@ -67,6 +67,7 @@ struct LayerTex {
 	int Kind = LAYER_BGRA;
 	bool Bt709 = true;
 	bool Full = false;
+	bool Mipped = false;
 };
 
 bool _Initialized = false;
@@ -131,6 +132,9 @@ int _CaptureW = 0;
 int _CaptureH = 0;
 std::vector<uint32_t> _CapturePixels;
 bool _ExitValid = false;
+bool _IngameModalActive = false;
+bool _HudSuperActive = false;
+int _HudSuperX = 0, _HudSuperY = 0, _HudSuperW = 0, _HudSuperH = 0;
 bgfx::TextureHandle _CoverTex = BGFX_INVALID_HANDLE;	// BLIT_DST: a copy of the screen before, faded out over the next
 int _CoverW = 0;
 int _CoverH = 0;
@@ -183,6 +187,7 @@ void Destroy_Layer(LayerTex & layer)
 	Destroy(layer.Uv);
 	layer.Width = layer.Height = 0;
 	layer.Kind = LAYER_BGRA;
+	layer.Mipped = false;
 }
 
 
@@ -200,7 +205,7 @@ void Destroy_Textures(void)
 }
 
 
-static std::vector<uint32_t> Build_Mips_BGRA8(std::vector<uint32_t> const & base, int w, int h)
+static std::vector<uint32_t> Build_Mips_BGRA8_Ptr(uint32_t const * base, int w, int h)
 {
 	std::vector<uint32_t> out;
 	size_t total = 0;
@@ -212,7 +217,7 @@ static std::vector<uint32_t> Build_Mips_BGRA8(std::vector<uint32_t> const & base
 		mh = std::max(1, mh >> 1);
 	}
 	out.reserve(total);
-	out.insert(out.end(), base.begin(), base.end());
+	out.insert(out.end(), base, base + (size_t)w * (size_t)h);
 	size_t prev_off = 0;
 	int pw = w, ph = h;
 	while (pw > 1 || ph > 1) {
@@ -245,6 +250,12 @@ static std::vector<uint32_t> Build_Mips_BGRA8(std::vector<uint32_t> const & base
 		ph = nh;
 	}
 	return(out);
+}
+
+
+static std::vector<uint32_t> Build_Mips_BGRA8(std::vector<uint32_t> const & base, int w, int h)
+{
+	return(Build_Mips_BGRA8_Ptr(base.data(), w, h));
 }
 
 void Upload_Sat(void)
@@ -473,14 +484,51 @@ void GpuShell_Upload(int layer, uint32_t const * pixels, int width, int height)
 {
 	if (!_Ready || layer < 0 || layer >= HOLO_LAYER_COUNT || pixels == nullptr || width <= 0 || height <= 0) return;
 	LayerTex & l = _Layers[layer];
-	if (!bgfx::isValid(l.Tex) || l.Width != width || l.Height != height || l.Kind != LAYER_BGRA) {
+	if (!bgfx::isValid(l.Tex) || l.Width != width || l.Height != height || l.Kind != LAYER_BGRA || l.Mipped) {
 		Destroy_Layer(l);
 		l.Tex = bgfx::createTexture2D((uint16_t)width, (uint16_t)height, false, 1, bgfx::TextureFormat::BGRA8, BGFX_SAMPLER_UVW_CLAMP);
 		l.Width = width;
 		l.Height = height;
 		l.Kind = LAYER_BGRA;
+		l.Mipped = false;
 	}
 	bgfx::updateTexture2D(l.Tex, 0, 0, 0, 0, (uint16_t)width, (uint16_t)height, bgfx::copy(pixels, (uint32_t)width * height * 4));
+}
+
+
+void GpuShell_Upload_Mipped(int layer, uint32_t const * pixels, int width, int height)
+{
+	if (!_Ready || layer < 0 || layer >= HOLO_LAYER_COUNT || pixels == nullptr || width <= 0 || height <= 0) return;
+	bool const pot = (width & (width - 1)) == 0 && (height & (height - 1)) == 0;
+	if (!pot) {
+		GpuShell_Upload(layer, pixels, width, height);
+		return;
+	}
+	std::vector<uint32_t> mips = Build_Mips_BGRA8_Ptr(pixels, width, height);
+	LayerTex & l = _Layers[layer];
+	if (!bgfx::isValid(l.Tex) || l.Width != width || l.Height != height || l.Kind != LAYER_BGRA || !l.Mipped) {
+		Destroy_Layer(l);
+		l.Tex = bgfx::createTexture2D((uint16_t)width, (uint16_t)height, true, 1, bgfx::TextureFormat::BGRA8,
+			BGFX_SAMPLER_UVW_CLAMP | BGFX_SAMPLER_MIN_ANISOTROPIC,
+			bgfx::copy(mips.data(), (uint32_t)(mips.size() * 4)));
+		l.Width = width;
+		l.Height = height;
+		l.Kind = LAYER_BGRA;
+		l.Mipped = true;
+		return;
+	}
+	size_t off = 0;
+	int mw = width, mh = height;
+	uint8_t mip = 0;
+	for (;;) {
+		uint32_t const bytes = (uint32_t)((size_t)mw * (size_t)mh * 4u);
+		bgfx::updateTexture2D(l.Tex, 0, mip, 0, 0, (uint16_t)mw, (uint16_t)mh, bgfx::copy(mips.data() + off, bytes));
+		off += (size_t)mw * (size_t)mh;
+		if (mw == 1 && mh == 1) break;
+		mw = std::max(1, mw >> 1);
+		mh = std::max(1, mh >> 1);
+		mip++;
+	}
 }
 
 
@@ -785,6 +833,94 @@ bool GpuShell_Fading(void)
 }
 
 
+void GpuShell_Set_Ingame_Modal(uint32_t const * pixels, int width, int height)
+{
+	if (!_Ready || pixels == nullptr || width <= 0 || height <= 0) return;
+	GpuShell_Upload(HOLO_INGAME_MODAL, pixels, width, height);
+	_IngameModalActive = true;
+}
+
+
+void GpuShell_Clear_Ingame_Modal(void)
+{
+	_IngameModalActive = false;
+}
+
+
+bool GpuShell_Ingame_Modal_Active(void)
+{
+	return(_IngameModalActive);
+}
+
+
+void GpuShell_Set_Hud_Super(uint32_t const * pixels, int stride, int x, int y, int width, int height)
+{
+	if (!_Ready || pixels == nullptr || width <= 0 || height <= 0 || stride < width) return;
+	LayerTex & l = _Layers[HOLO_HUD_SUPER];
+	if (!bgfx::isValid(l.Tex) || l.Width < width || l.Height < height || l.Kind != LAYER_BGRA || l.Mipped) {
+		int const tex_w = std::max(l.Width, std::max(stride, width));
+		int const tex_h = std::max(l.Height, height);
+		Destroy_Layer(l);
+		l.Tex = bgfx::createTexture2D((uint16_t)tex_w, (uint16_t)tex_h, false, 1, bgfx::TextureFormat::BGRA8, BGFX_SAMPLER_UVW_CLAMP);
+		l.Width = tex_w;
+		l.Height = tex_h;
+		l.Kind = LAYER_BGRA;
+		l.Mipped = false;
+	}
+	GpuShell_Upload_Rect(HOLO_HUD_SUPER, pixels, stride, 0, 0, width, height);
+	_HudSuperX = x;
+	_HudSuperY = y;
+	_HudSuperW = width;
+	_HudSuperH = height;
+	_HudSuperActive = true;
+}
+
+
+void GpuShell_Clear_Hud_Super(void)
+{
+	_HudSuperActive = false;
+}
+
+
+bool GpuShell_Hud_Super_Active(void)
+{
+	return(_HudSuperActive);
+}
+
+
+void GpuShell_Submit_Hud_Super(uint16_t view, int framewidth, int frameheight)
+{
+	if (!_Ready || framewidth <= 0 || frameheight <= 0) return;
+	LayerTex const & l = _Layers[HOLO_HUD_SUPER];
+	if (!_HudSuperActive || !bgfx::isValid(l.Tex) || l.Width <= 0 || l.Height <= 0 || _HudSuperW <= 0 || _HudSuperH <= 0) return;
+	float const u1 = (float)_HudSuperW / (float)l.Width;
+	float const v1 = (float)_HudSuperH / (float)l.Height;
+	if (Quad((float)_HudSuperX, (float)_HudSuperY, (float)(_HudSuperX + _HudSuperW), (float)(_HudSuperY + _HudSuperH), 0.0f, 0.0f, u1, v1, 0.0f, 0.0f, 1, 1, 1, 1)) {
+		float const info[4] = {(float)l.Width, (float)l.Height, 0.0f, 0.0f};
+		bgfx::setUniform(_LayerInfoUniform, info);
+		bgfx::setTexture(0, _LayerSampler, l.Tex, BGFX_SAMPLER_UVW_CLAMP);
+		bgfx::setTexture(1, _UvSampler, _WhiteTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
+		bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+		bgfx::submit(view, _LayerProg);
+	}
+}
+
+
+void GpuShell_Submit_Ingame_Modal(uint16_t view, int framewidth, int frameheight)
+{
+	if (!_Ready || framewidth <= 0 || frameheight <= 0) return;
+	if (!_IngameModalActive || !bgfx::isValid(_Layers[HOLO_INGAME_MODAL].Tex)) return;
+	if (Quad(0.0f, 0.0f, (float)framewidth, (float)frameheight, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1, 1, 1, 1)) {
+		float const info[4] = {(float)_Layers[HOLO_INGAME_MODAL].Width, (float)_Layers[HOLO_INGAME_MODAL].Height, 0.0f, 0.0f};
+		bgfx::setUniform(_LayerInfoUniform, info);
+		bgfx::setTexture(0, _LayerSampler, _Layers[HOLO_INGAME_MODAL].Tex, BGFX_SAMPLER_UVW_CLAMP);
+		bgfx::setTexture(1, _UvSampler, _WhiteTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
+		bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+		bgfx::submit(view, _LayerProg);
+	}
+}
+
+
 void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t frametex, int framewidth, int frameheight)
 {
 	if (!_Ready || framewidth <= 0 || frameheight <= 0) return;
@@ -885,6 +1021,16 @@ void GpuShell_Submit(uint16_t view, uint16_t blitview, uint16_t scene, uint16_t 
 				sampler = BGFX_SAMPLER_UVW_CLAMP;
 				info[2] = (d.Argb != 0u) ? 1.0f : 0.0f;
 				info[3] = std::max(2.0f, 8.0f * f.Scale);
+			} else if (d.Kind == HOLO_DRAW_TEXTURE) {
+				float const qw = std::round(x1) - std::round(x0);
+				float const qh = std::round(y1) - std::round(y0);
+				float const tw_sub = (float)l.Width * std::fabs(qu1 - qu0);
+				float const th_sub = (float)l.Height * std::fabs(qv1 - qv0);
+				if (l.Mipped) {
+					sampler = BGFX_SAMPLER_UVW_CLAMP | BGFX_SAMPLER_MIN_ANISOTROPIC;
+				} else if (std::fabs(qw - tw_sub) > 0.5f || std::fabs(qh - th_sub) > 0.5f) {
+					sampler = BGFX_SAMPLER_UVW_CLAMP;
+				}
 			}
 		} else if (d.Kind == HOLO_DRAW_CROSSFADE) {
 			if (d.Layer < 0 || d.Layer >= HOLO_LAYER_COUNT || !bgfx::isValid(_Layers[d.Layer].Tex)) continue;

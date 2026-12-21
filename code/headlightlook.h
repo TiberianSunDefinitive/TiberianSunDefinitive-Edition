@@ -44,8 +44,8 @@ struct HeadlightProfile {
 	bool OffWhenProne = false;
 	bool IsCyborg = false;
 	bool IsJumpjet = false;
-	float StandingHeight = 54.0f;
-	float ProneHeight = 18.0f;
+	float StandingHeight = 136.0f;
+	float ProneHeight = 42.0f;
 };
 
 struct DamageLightState {
@@ -115,8 +115,8 @@ inline HeadlightProfile Classify_Unit(char const * name, bool infantry, bool mec
 			p.Tight = true;
 			p.WarmFilament = false;
 			p.IsCyborg = true;
-			p.StandingHeight = 64.0f;
-			p.ProneHeight = 20.0f;
+			p.StandingHeight = 168.0f;
+			p.ProneHeight = 52.0f;
 			return p;
 		}
 		if (Name_In(n, stealth_or_mutant)) {
@@ -129,8 +129,8 @@ inline HeadlightProfile Classify_Unit(char const * name, bool infantry, bool mec
 			p.Tight = true;
 			p.WarmFilament = true;
 			p.OffWhenProne = true;
-			p.StandingHeight = 50.0f;
-			p.ProneHeight = 16.0f;
+			p.StandingHeight = 128.0f;
+			p.ProneHeight = 38.0f;
 			return p;
 		}
 		p.Archetype = BeamArchetype::Infantry;
@@ -142,8 +142,8 @@ inline HeadlightProfile Classify_Unit(char const * name, bool infantry, bool mec
 		p.Tight = true;
 		p.WarmFilament = false;
 		p.IsJumpjet = Name_Equals(n, "JUMPJET");
-		p.StandingHeight = 54.0f;
-		p.ProneHeight = 18.0f;
+		p.StandingHeight = 136.0f;
+		p.ProneHeight = 42.0f;
 		return p;
 	}
 

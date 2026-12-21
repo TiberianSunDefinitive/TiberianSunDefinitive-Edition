@@ -2679,25 +2679,31 @@ static bool Is_Expand_Mix_Mounted(char const * name)
 
 static void Init_Expand_Mixfiles(void)
 {
-	std::vector<MixMountOrder::ArchiveSpec> const specs = MixMountOrder::Expand_Archive_Order(
-		[](char const * name, bool loose_only) {
-			return loose_only ? CDFileClass(name).Is_Available() : CCFileClass(name).Is_Available();
-		});
-	for (MixMountOrder::ArchiveSpec const & spec : specs) {
-		if (Is_Expand_Mix_Mounted(spec.Name.c_str())) {
-			continue;
-		}
-		MFCD * expand = new MFCD(spec.Name.c_str(), &FastKey);
-		if (expand != NULL && expand->Is_Valid()) {
-			ExpandMix.Add(expand);
-			DebugStringNoPrefix(" %s", spec.Name.c_str());
-			if (spec.Cache) {
-				expand->Cache();
+	auto available = [](char const * name, bool loose_only) {
+		return loose_only ? CDFileClass(name).Is_Available() : CCFileClass(name).Is_Available();
+	};
+	auto mount_specs = [](std::vector<MixMountOrder::ArchiveSpec> const & specs) {
+		for (MixMountOrder::ArchiveSpec const & spec : specs) {
+			if (Is_Expand_Mix_Mounted(spec.Name.c_str())) {
+				continue;
 			}
-		} else {
-			delete expand;
+			MFCD * expand = new MFCD(spec.Name.c_str(), &FastKey);
+			if (expand != NULL && expand->Is_Valid()) {
+				ExpandMix.Add(expand);
+				DebugStringNoPrefix(" %s", spec.Name.c_str());
+				if (spec.Cache) {
+					expand->Cache();
+				}
+			} else {
+				delete expand;
+			}
 		}
-	}
+	};
+	// Mount EXPAND%02d.MIX before probing ECACHE%02d.MIX / ELOCAL%02d.MIX so nested sub-archives
+	// inside EXPAND01.MIX (such as ECACHE01.MIX holding Juggernaut/Reaper/Mobile Factory art) are found.
+	mount_specs(MixMountOrder::Expand_Family_Order("EXPAND%02d.MIX", true, false, available));
+	mount_specs(MixMountOrder::Expand_Family_Order("ECACHE%02d.MIX", false, true, available));
+	mount_specs(MixMountOrder::Expand_Family_Order("ELOCAL%02d.MIX", false, false, available));
 }
 
 

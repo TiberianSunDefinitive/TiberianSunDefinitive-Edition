@@ -58,25 +58,28 @@ _EMB = {}
 
 
 def texture(side, w, h):
-    """The side's layout on a cloth of w x h pixels of the 4x drawing (flag_demo.py, the approved design)."""
+    """The side's layout in true physical cloth space (w x h) so angled isometric walls foreshorten cleanly."""
     if side not in _EMB:
         _EMB[side] = emblem(side)
-    W, H = int(w * Q), int(h * Q)
-    t = Image.new('L', (W, H)); d = ImageDraw.Draw(t); tall = h > w * 1.2
+    W, H = max(16, int(round(w * Q))), max(16, int(round(h * Q)))
+    t = Image.new('L', (W, H)); d = ImageDraw.Draw(t); tall = h > w * 1.18
     if side == 'GDI':
-        g, b = (2.6 * Q * min(1, w / 48.), 2.6 * Q * min(1, w / 48.)) if tall else (1.6 * Q, 1.8 * Q)
-        d.rectangle((g, g, W - g, H - g), outline=255, width=int(b)); ew = min(W * (.74 if tall else .56), W - 2 * (g + b + .8 * Q))
+        mn = min(W, H)
+        g = max(2.1 * Q, mn * (0.092 if tall else 0.088))
+        b = max(1.15 * Q, mn * (0.038 if tall else 0.042))
+        d.rectangle((g, g, W - g, H - g), outline=255, width=max(1, int(round(b))))
+        ew = min(W * (0.72 if tall else 0.56), W - 2 * (g + b + 1.0 * Q))
     else:
-        u = H * (.029 if tall else .036)
-        for a, b in ((1.4, 2.5), (3.05, 3.65)) if tall else ((1.0, 2.4), (3.1, 3.8)):
+        u = H * (0.028 if tall else 0.036)
+        for a, b in ((1.8, 2.85), (3.4, 3.95)) if tall else ((1.5, 2.75), (3.4, 4.05)):
             d.rectangle((0, a * u, W, b * u), fill=255); d.rectangle((0, H - b * u, W, H - a * u), fill=255)
-        ew = W * (.80 if tall else .5)
-    e = _EMB[side]; eh = ew * e.height / e.width; cap = H * (.68 if side == 'GDI' else .56)
+        ew = W * (0.76 if tall else 0.52)
+    e = _EMB[side]; eh = ew * e.height / e.width; cap = H * (0.65 if side == 'GDI' else 0.56)
     if eh > cap:
         ew *= cap / eh; eh = cap
-    e = e.resize((max(1, int(ew)), max(1, int(eh))), Image.LANCZOS)
-    g = Image.new('L', (W, H)); g.paste(e, ((W - e.width) // 2, (H - e.height) // 2))
-    t = ImageChops.lighter(t, g)
+    e = e.resize((max(1, int(round(ew))), max(1, int(round(eh)))), Image.LANCZOS)
+    g_im = Image.new('L', (W, H)); g_im.paste(e, ((W - e.width) // 2, (H - e.height) // 2))
+    t = ImageChops.lighter(t, g_im)
     return np.asarray(t, np.float32) / 255
 
 
@@ -166,28 +169,251 @@ def find_cloth(key, acc, luma, hint=None):
     return cand[0], cand
 
 
-def mark(cloth, side, acc, luma):
-    """The side's marks on the cloth: cover (0..1) and the folds that shade the ink, both at 4x on the drawing's canvas."""
+def _robust_poly(xs, ys, deg=2, iters=5):
+    xs = np.asarray(xs, np.float64); ys = np.asarray(ys, np.float64)
+    if len(xs) <= deg + 1:
+        deg = max(0, len(xs) - 1)
+    xm = xs.mean(); xr = max(1.0, (xs.max() - xs.min()) / 2.0); xn = (xs - xm) / xr
+    w = np.ones_like(xs); p = np.zeros(deg + 1)
+    for _ in range(iters):
+        p = np.polyfit(xn, ys, deg, w=np.sqrt(w))
+        res = np.abs(ys - np.polyval(p, xn))
+        mad = max(0.6, float(np.median(res)) * 1.4826)
+        w = np.where(res <= 1.8 * mad, 1.0, (1.8 * mad / np.maximum(res, 1e-6)) ** 2)
+    return p, xm, xr
+
+
+def _eval_poly(fit, x):
+    p, xm, xr = fit
+    return np.polyval(p, (np.asarray(x, np.float64) - xm) / xr)
+
+
+def fit_cloth_frame(cloth):
+    """4-edge Coons cloth boundary in slope-rectified space + physical 3D isometric banner dimensions."""
+    mask = cloth['mask']; H0, W0 = mask.shape
+    x0, x1 = cloth['x0'], cloth['x1']
+    xs_all = np.arange(x0, x1 + 1, dtype=np.float64)
+    good = np.nonzero(cloth['ok'])[0]
+    use = good[1:-1] if len(good) > 10 else good
+
+    xs_u = xs_all[use]
+    t_raw = cloth['top'][use].astype(np.float64); b_raw = cloth['bot'][use].astype(np.float64)
+    pt1, _, xr1 = _robust_poly(xs_u, t_raw, deg=1); pb1, _, _ = _robust_poly(xs_u, b_raw, deg=1)
+    m = 0.65 * (pt1[0] / xr1) + 0.35 * (pb1[0] / xr1)
+    if abs(m) < 0.06:
+        m = 0.0
+    m = float(np.clip(m, -0.62, 0.62)); xc = 0.5 * (x0 + x1)
+
+    t_rect = t_raw - m * (xs_u - xc); b_rect = b_raw - m * (xs_u - xc)
+    med_t = ndi.median_filter(t_rect, size=min(9, max(3, len(t_rect) | 1)))
+    keep_t = (t_rect - med_t) < 2.2
+    if keep_t.sum() < max(6, len(t_rect) // 2):
+        keep_t = np.ones_like(t_rect, bool)
+    deg_tb = 2 if len(xs_u) >= 16 else 1
+    fit_T = _robust_poly(xs_u[keep_t], t_rect[keep_t], deg=deg_tb)
+    fit_B = _robust_poly(xs_u, b_rect, deg=deg_tb)
+
+    xc_arr = np.arange(W0, dtype=np.float64).clip(x0, x1)
+    T_col = _eval_poly(fit_T, xc_arr); B_col = _eval_poly(fit_B, xc_arr)
+
+    ys_m, xs_m = np.nonzero(mask)
+    y_rect_m = ys_m - m * (xs_m - xc)
+    v_m = (y_rect_m - T_col[xs_m]) / np.maximum(B_col[xs_m] - T_col[xs_m], 4.0)
+
+    nbins = max(8, min(32, int(np.median(B_col[x0:x1 + 1] - T_col[x0:x1 + 1]) // 2)))
+    vs_s, ls_s, rs_s = [], [], []
+    edges = np.linspace(0.06, 0.94, nbins + 1)
+    for bi in range(nbins):
+        sel = (v_m >= edges[bi]) & (v_m < edges[bi + 1])
+        if sel.sum() >= 4:
+            xvals = xs_m[sel]
+            vs_s.append(0.5 * (edges[bi] + edges[bi + 1])); ls_s.append(float(xvals.min())); rs_s.append(float(xvals.max()))
+    if len(vs_s) >= 6:
+        deg_lr = 2 if (len(vs_s) >= 10 and (B_col[x0:x1 + 1] - T_col[x0:x1 + 1]).mean() >= 28) else 1
+        fit_L = _robust_poly(vs_s, ls_s, deg=deg_lr); fit_R = _robust_poly(vs_s, rs_s, deg=deg_lr)
+    else:
+        fit_L = (np.array([float(x0)]), 0.5, 1.0); fit_R = (np.array([float(x1)]), 0.5, 1.0)
+
+    v_probe = np.linspace(0.15, 0.85, 15)
+    w_screen = float(np.mean(_eval_poly(fit_R, v_probe) - _eval_poly(fit_L, v_probe)))
+    h_screen = float(np.mean(B_col[x0:x1 + 1] - T_col[x0:x1 + 1]))
+    W_phys = max(8.0, w_screen * np.sqrt(1.0 + 4.0 * m * m))
+    H_phys = max(8.0, h_screen / 0.8660254)
+    return dict(m=m, xc=xc, x0=x0, x1=x1, fit_T=fit_T, fit_B=fit_B, fit_L=fit_L, fit_R=fit_R,
+                w_screen=w_screen, h_screen=h_screen, W_phys=W_phys, H_phys=H_phys)
+
+
+def anchor_damaged_frame(part0, cloth1, j1):
+    """Anchor a torn damaged banner onto its intact frame's 4-edge cloth mesh so torn flags rip cleanly instead of shrinking."""
+    if part0 is None or part0[4] is None:
+        return None
+    _, _, j0, _, cloth0, _ = part0
+    fr0 = fit_cloth_frame(cloth0)
+    dx_box = (j0['box'][0] - j1['box'][0]) * 4.0
+    dy_box = (j0['box'][1] - j1['box'][1]) * 4.0
+    m0, m1 = cloth0['mask'], cloth1['mask']
+    H1, W1 = m1.shape
+    y0s, x0s = np.nonzero(m0); y1s, _ = np.nonzero(m1)
+    x0_sh = x0s + int(round(dx_box)); y0_sh = y0s + int(round(dy_box))
+
+    def overlap_at(sx, sy):
+        xx, yy = x0_sh + sx, y0_sh + sy
+        inb = (xx >= 0) & (xx < W1) & (yy >= 0) & (yy < H1)
+        return int(m1[yy[inb], xx[inb]].sum()) if inb.any() else 0
+
+    ov0 = overlap_at(0, 0) / max(1, int(m1.sum()))
+    if ov0 >= 0.65:
+        sx, sy = 0, 0
+    else:
+        # Collapsed wall drop: prefer top-rod alignment on overlap ties so torn top scraps stay anchored to the rod
+        y_top_drop = float(y1s.min() - (y0s.min() + dy_box))
+        best = (-1, -1e9, 0, 0)
+        for sy_c in range(-8, 65, 2):
+            for sx_c in range(-12, 13, 2):
+                ov = overlap_at(sx_c, sy_c)
+                key_score = (ov, -abs(sy_c - y_top_drop) - 0.5 * abs(sx_c))
+                if key_score > best[:2]:
+                    best = (ov, key_score[1], sx_c, sy_c)
+        if best[0] / max(1, int(m1.sum())) < 0.35:
+            return None
+        b2 = best
+        for sy_c in range(best[3] - 2, best[3] + 3):
+            for sx_c in range(best[2] - 2, best[2] + 3):
+                ov = overlap_at(sx_c, sy_c)
+                key_score = (ov, -abs(sy_c - y_top_drop) - 0.5 * abs(sx_c))
+                if key_score > b2[:2]:
+                    b2 = (ov, key_score[1], sx_c, sy_c)
+        sx, sy = b2[2], b2[3]
+
+    tx, ty = dx_box + sx, dy_box + sy
+
+    def shift_x(fit, sx_, sy_):
+        p, xm, xr = fit; p2 = p.copy(); p2[-1] += sy_; return (p2, xm + sx_, xr)
+
+    def shift_v(fit, sx_):
+        p, vm, vr = fit; p2 = p.copy(); p2[-1] += sx_; return (p2, vm, vr)
+
+    return dict(m=fr0['m'], xc=fr0['xc'] + tx, x0=fr0['x0'] + tx, x1=fr0['x1'] + tx,
+                fit_T=shift_x(fr0['fit_T'], tx, ty), fit_B=shift_x(fr0['fit_B'], tx, ty),
+                fit_L=shift_v(fr0['fit_L'], tx), fit_R=shift_v(fr0['fit_R'], tx),
+                w_screen=fr0['w_screen'], h_screen=fr0['h_screen'],
+                W_phys=fr0['W_phys'], H_phys=fr0['H_phys'])
+
+
+def _cloth_folds(luma, mask):
+    """Smooth 3D fold height Z & crease shading dL via regularized Fourier shape-from-shading + sharp fabric grain."""
+    H0, W0 = luma.shape
+    ys, xs = np.nonzero(mask)
+    if len(xs) < 20:
+        z = np.zeros_like(luma, np.float32); return z, z, 160.0, z, 0.0
+    pad = 16
+    y0, y1 = max(0, ys.min() - pad), min(H0, ys.max() + pad + 1)
+    x0, x1 = max(0, xs.min() - pad), min(W0, xs.max() + pad + 1)
+    sub_m = mask[y0:y1, x0:x1]; sub_l = luma[y0:y1, x0:x1].astype(np.float32)
+    core = ndi.binary_erosion(sub_m, iterations=2)
+    if core.sum() < 25:
+        core = sub_m
+    med_l = max(40.0, float(np.median(sub_l[core])))
+    _, idx = ndi.distance_transform_edt(~core, return_indices=True)
+    filled = sub_l[idx[0], idx[1]]
+
+    # Sharp cloth micro-grain for shading; smooth fold scale (sigma=2.1) for fluid non-jagged UV warp
+    grain_sub = (filled - ndi.gaussian_filter(filled, 1.2)) / med_l
+    Ls = ndi.gaussian_filter(filled, 2.1)
+    cy, cx = np.nonzero(core)
+    A = np.column_stack([cx, cy, np.ones_like(cx)])
+    coef, _, _, _ = np.linalg.lstsq(A, Ls[cy, cx], rcond=None)
+    gy, gx = np.mgrid[0:Ls.shape[0], 0:Ls.shape[1]]
+    dL_raw = (Ls - (coef[0] * gx + coef[1] * gy + coef[2])) / med_l
+    fold_std = float(np.std(dL_raw[core]))
+    win = ndi.gaussian_filter(sub_m.astype(np.float32), 1.8)
+    dL_sub = dL_raw * win
+
+    ph, pw = dL_sub.shape; pf = 16
+    f_in = np.pad(dL_sub, pf, mode='reflect'); Fh, Fw = f_in.shape
+    wy = 2 * np.pi * np.fft.fftfreq(Fh)[:, None]; wx = 2 * np.pi * np.fft.rfftfreq(Fw)[None, :]
+    lx, ly = 0.7071, 0.7071
+    proj = lx * wx + ly * wy; perp = -ly * wx + lx * wy; w2 = wx * wx + wy * wy
+    denom = proj * proj + 0.18 * perp * perp + 0.008 + 0.035 * (w2 ** 2)
+    Z_hat = (-1j * proj / denom) * np.fft.rfft2(f_in); Z_hat[0, 0] = 0
+    Z_sub = np.fft.irfft2(Z_hat, s=(Fh, Fw)).astype(np.float32)[pf:pf + ph, pf:pf + pw]
+    Z_sub = ndi.gaussian_filter(Z_sub - float(np.mean(Z_sub[core])), 1.0)
+    Z_norm = np.clip(Z_sub / max(0.35, float(np.std(Z_sub[core]))), -3.2, 3.2)
+    dL_norm = np.clip(ndi.gaussian_filter(dL_raw, 1.8) / max(0.08, fold_std), -3.0, 3.0) * win
+
+    Z_full = np.zeros_like(luma, np.float32); dL_full = np.zeros_like(luma, np.float32); g_full = np.zeros_like(luma, np.float32)
+    Z_full[y0:y1, x0:x1] = Z_norm; dL_full[y0:y1, x0:x1] = dL_norm; g_full[y0:y1, x0:x1] = grain_sub
+    return Z_full, dL_full, med_l, g_full, fold_std
+
+
+def mark(cloth, side, acc, luma, frame_override=None, damaged=False):
+    """Map the faction design onto the 3D draped cloth: 4-edge Coons patch, isometric aspect, fold warp, dyed-fabric shading.
+    Returns dict {ink: (cover, rgb)} for 'black' and 'white' inks at 4x on the drawing's canvas.
+    """
     H0, W0 = acc.shape
-    x0, x1, ok = cloth['x0'], cloth['x1'], cloth['ok'].copy()
-    good = np.nonzero(ok)[0]
-    ok[:] = False; ok[good[1:-1] if len(good) > 12 else good] = True
-    xs = np.arange(x0, x1 + 1)
-    fit = lambda v: np.polyval(np.polyfit(xs[ok] - x0, v[ok], 2), np.arange(W0).clip(x0, x1) - x0)
-    top, bot = fit(cloth['top']), fit(cloth['bot'])
-    w, h = x1 - x0 + 1, float(np.mean((bot - top)[x0:x1 + 1]))
-    tex = texture(side, w, h)
+    fr = frame_override if frame_override is not None else fit_cloth_frame(cloth)
+    m, xc = fr['m'], fr['xc']
+    tex = texture(side, fr['W_phys'], fr['H_phys']); th, tw = tex.shape
+    Z, dL, med_l, grain, fold_std = _cloth_folds(luma, cloth['mask'])
+
+    ys_m, xs_m = np.nonzero(cloth['mask'])
+    x_min, x_max = max(0, int(xs_m.min()) - 4), min(W0 - 1, int(xs_m.max()) + 4)
+    y_min, y_max = max(0, int(ys_m.min()) - 4), min(H0 - 1, int(ys_m.max()) + 4)
+    bw, bh = x_max - x_min + 1, y_max - y_min + 1
+
     S = 4
-    yy, xx = np.mgrid[0:H0 * S, x0 * S:(x1 + 1) * S]; yy = (yy + .5) / S; xx = (xx + .5) / S
-    c = np.arange(W0) + .5; tp, bt = np.interp(xx, c, top), np.interp(xx, c, bot)
-    v, u = (yy - tp) / (bt - tp) * tex.shape[0], (xx - x0) * Q
-    big = ndi.map_coordinates(ndi.gaussian_filter(tex, Q / S / 2), [v, u], order=1, cval=0)
+    yy_s, xx_s = np.mgrid[y_min * S:(y_max + 1) * S, x_min * S:(x_max + 1) * S]
+    yy = (yy_s + 0.5) / S; xx = (xx_s + 0.5) / S
+
+    y_rect = yy - m * (xx - xc)
+    x_cl = np.clip(xx, fr['x0'], fr['x1'])
+    T_xy = _eval_poly(fr['fit_T'], x_cl); B_xy = _eval_poly(fr['fit_B'], x_cl)
+    H_xy = np.maximum(B_xy - T_xy, 4.0); v0 = (y_rect - T_xy) / H_xy
+    v_cl = np.clip(v0, 0.0, 1.0)
+    L_xy = _eval_poly(fr['fit_L'], v_cl); R_xy = _eval_poly(fr['fit_R'], v_cl)
+    W_xy = np.maximum(R_xy - L_xy, 4.0); u0 = (xx - L_xy) / W_xy
+
+    Z_s = ndi.map_coordinates(Z, [yy, xx], order=1, mode='nearest')
+    dL_s = ndi.map_coordinates(dL, [yy, xx], order=1, mode='nearest')
+    dLy, dLx = np.gradient(dL)
+    dLx_s = ndi.map_coordinates(dLx, [yy, xx], order=1, mode='nearest')
+    dLy_s = ndi.map_coordinates(dLy, [yy, xx], order=1, mode='nearest')
+
+    depth = float(np.clip((fold_std - 0.025) / 0.11, 0.25, 1.35))
+    sz_scale = float(np.clip(min(fr['w_screen'], fr['h_screen']) / 38.0, 0.65, 1.65))
+    amp = depth * sz_scale
+    pin = np.clip(0.20 + 0.80 * np.clip(v0 * 2.2, 0.0, 1.0), 0.20, 1.0)
+    disp_x_px = amp * pin * (1.20 * dL_s + 0.65 * dLx_s - 0.65 * m * Z_s)
+    disp_y_px = amp * pin * (1.70 * Z_s - 1.30 * dL_s + 0.50 * dLy_s)
+
+    u = u0 + disp_x_px / W_xy; v = v0 + disp_y_px / H_xy
+    big = ndi.map_coordinates(ndi.gaussian_filter(tex, Q / S * 0.52), [v * th, u * tw], order=1, cval=0.0)
     a = np.zeros((H0, W0), np.float32)
-    a[:, x0:x1 + 1] = big.reshape(H0, S, w, S).mean((1, 3))
-    inside = ndi.gaussian_filter(ndi.binary_dilation(cloth['mask'], iterations=3).astype(np.float32), .8)
-    a *= acc * inside * MARK
-    med = float(np.median(luma[ndi.binary_erosion(cloth['mask'], iterations=3)]))
-    return a, np.clip(luma / med, .55, 1.08)
+    a[y_min:y_max + 1, x_min:x_max + 1] = big.reshape(bh, S, bw, S).mean((1, 3))
+
+    inside = ndi.gaussian_filter(ndi.binary_dilation(cloth['mask'], iterations=2).astype(np.float32), 0.65)
+    acc_tight = np.clip((acc - 0.14) / 0.86, 0.0, 1.0)
+    a *= acc_tight * inside
+
+    r = luma / med_l
+    yy0, xx0 = np.mgrid[0:H0, 0:W0]
+    weave = 0.5 * (np.sin(xx0 * 2.1 + yy0 * 0.3) * np.sin(yy0 * 2.1 - xx0 * 0.3))
+    fabric_mod = np.clip(1.0 + 0.28 * grain + 0.035 * weave, 0.84, 1.08)
+    if damaged:
+        dist_edge = ndi.distance_transform_edt(cloth['mask'])
+        char_fade = np.where((dist_edge < 4.5) & (r < 0.70), np.clip(0.42 + 0.13 * dist_edge, 0.42, 1.0), 1.0)
+    else:
+        char_fade = 1.0
+
+    alpha_b = np.clip(a * 0.85 * fabric_mod * char_fade * (1.0 - 0.10 * np.clip(r - 1.00, 0.0, 1.0) + 0.08 * np.clip(0.84 - r, 0.0, 1.0)), 0.0, 0.93)
+    shade_b = np.clip(r ** 1.65, 0.10, 1.75)
+    crest_b = np.clip((r - 1.02) * 44.0, 0.0, 18.0)
+    rgb_b = np.clip(np.stack([19.0 * shade_b + crest_b * 1.02, 18.0 * shade_b + crest_b, 17.0 * shade_b + crest_b * 0.95], -1), 0, 255)
+
+    alpha_w = np.clip(a * 0.87 * fabric_mod * char_fade, 0.0, 0.94)
+    shade_w = np.clip(r ** 1.25, 0.22, 1.12)
+    rgb_w = np.clip(np.stack([236.0 * shade_w, 233.0 * shade_w, 224.0 * shade_w], -1), 0, 255)
+    return {'black': (alpha_b, rgb_b), 'white': (alpha_w, rgb_w)}
 
 
 # ------------------------------------------------------------------ drawing -> frames
@@ -302,11 +528,12 @@ def pack(name, th, out, scale):
         frame(state, rgb, m[..., 3] / 255, acc, .5, lambda c, a, k: np.where(k >= .5, ramp_index(ylum(c)), pal.nearest(c)))
         if cloth is None:
             note.append('no banner found'); continue
+        fr_ov = anchor_damaged_frame(parts[0], cloth, j) if state == 1 else None
         for s, side in enumerate(SIDES):
-            cover, fold = mark(cloth, side, acc, luma)
-            cover = cover * m[..., 3] / 255
+            inks_out = mark(cloth, side, acc, luma, frame_override=fr_ov, damaged=(state == 1))
             for i, ink in enumerate(INKS):
-                rgbi = np.array(INK[ink], np.float32) * fold[..., None]
+                cover, rgbi = inks_out[ink]
+                cover = cover * m[..., 3] / 255
                 soft = 27 if ink == 'black' else 16       # the half-covered edge takes a dark or light step of the house ramp
                 frame(2 + state * 4 + s * 2 + i, rgbi, cover, np.zeros_like(cover), .22,
                       lambda c, a, k: np.where(a >= .5, pal.nearest(c), soft))
@@ -326,16 +553,24 @@ def pack(name, th, out, scale):
 # ------------------------------------------------------------------ check sheet
 def sheet(keys, path, debug=False):
     font = ImageFont.truetype('arialbd.ttf', 15); cells = []
+    cache0 = {}
     for key in keys:
         m, acc, j, luma, cloth, cand = analyse(key); g = AC.THEATER[j['th']]['ground']; row = []
+        if key.endswith('0'):
+            cache0[key] = (m, acc, j, luma, cloth, cand)
         if cloth is None:
             continue
+        damaged = key.endswith('1')
+        p0 = cache0.get(key[:-1] + '0')
+        if damaged and p0 is None and os.path.isdir(os.path.join(FITTED, key[:-1] + '0')):
+            p0 = analyse(key[:-1] + '0'); cache0[key[:-1] + '0'] = p0
+        fr_ov = anchor_damaged_frame(p0, cloth, j) if damaged else None
         ys, xs = np.nonzero(cloth['mask']); p = 14
         box = (max(0, xs.min() - p), max(0, ys.min() - p), min(acc.shape[1], xs.max() + p), min(acc.shape[0], ys.max() + p))
         for side, col in (('GDI', R.GOLD), ('NOD', R.RED)):
-            img, _ = R.paint(key, col); cover, fold = mark(cloth, side, acc, luma)
+            img, _ = R.paint(key, col); cover, rgbi = mark(cloth, side, acc, luma, frame_override=fr_ov, damaged=damaged)['black']
             o = img.astype(np.float32); a = cover[..., None]
-            o[..., :3] = o[..., :3] * (1 - a) + np.array(INK['black'], np.float32) * fold[..., None] * a
+            o[..., :3] = o[..., :3] * (1 - a) + rgbi * a
             c = R.over(np.clip(o, 0, 255).astype(np.uint8), g).crop(box); z = min(3, 220 / c.width, 330 / c.height)
             row.append(c.resize((int(c.width * z), int(c.height * z)), Image.LANCZOS))
         im = Image.new('RGB', (sum(c.width for c in row) + 4, row[0].height + 20), (20, 20, 24)); x = 0

@@ -49,10 +49,13 @@
 
 class BuildingLightClass;
 class LightSourceClass;
+class BuildingTypeClass;
 class ConvertClass;
 template<class T>
 class DynamicVectorClass;
 class FoggedObjectClass;
+
+bool Building_Uses_Gpu_3D_Light(BuildingTypeClass const * bclass, bool gpu_lights);
 
 /****************************************************************************
 **	For each instance of a building in the game, there is one of

@@ -95,7 +95,8 @@ enum {
 	GPU_LIGHT_OWN_FALLOFF = 256,	// POINT: keeps its own (1 - d^2)^2 falloff under the spotlight styles instead of the tower pool's flat top; the blend is still the pool's (fires).
 	GPU_LIGHT_DIFFUSE = 512,	// POINT: an alpha image drawn as light (TSTLAMP's ALPHATST): its cone with a smooth edge (alphalight.h Diffuse_Profile), multiplying the colour the other lights made.
 	GPU_LIGHT_OWN_BODY = 1024,	// POINT: a structure's light on its own body only (ownbodylight.h; ScreenX, ScreenY: its building's key), in screen space from the pixel (X, Y, Z) projects to, by the baked normals. With GPU_LIGHT_LAMP it blends as lamp light.
-	GPU_LIGHT_POOL_TIGHT = 2048	// POOL: tight armored/tactical beam profile (sharper central hotspot, narrower spill).
+	GPU_LIGHT_POOL_TIGHT = 2048,	// POOL: tight armored/tactical beam profile (sharper central hotspot, narrower spill).
+	GPU_LIGHT_UNIT_FLARE = 4096	// FLARE: unit headlamp/optic flare allowed over marked unit pixels (VOX_MARK).
 };
 
 /*
@@ -229,14 +230,14 @@ namespace GpuLightLook {
 	 * exp(-S / cap)) with cap LAMP_LIFT_MAX, a soft knee. It never passes the daylight colour, so texture and
 	 * house colour stay.
 	 */
-	static constexpr float LAMP_LIFT_MAX = 0.38f;
+	static constexpr float LAMP_LIFT_MAX = 0.46f;
 	/*
 	 * Light posts (d22, tactical.cpp; fs_worldlight.sc GPU_LIGHT_PANEL): the rules light of a post comes from its lamp
 	 * panels, found in the post's art (GALITE frame 0: two pale panels either side of the head, facing +Y and +X, 19 px
 	 * above the foot). Each panel shows a flare and throws a softly diffused circular downlight pool from head height.
 	 */
-	static constexpr float PANEL_REACH = 1152.0f;		// Leptons (4.5x cell reach, 1.5x original 768 pool, wide feathered skirt to zero).
-	static constexpr float PANEL_SHARE = 0.54f;			// Each panel's strength, tuned so two panels combine cleanly with multiplicative ground tint.
+	static constexpr float PANEL_REACH = 1440.0f;		// Leptons (~5.6x cell reach, wide feathered skirt to zero).
+	static constexpr float PANEL_SHARE = 0.78f;			// Each panel's strength, tuned so two panels combine cleanly with multiplicative ground tint.
 	static constexpr float PANEL_BACK = 0.78f;			// Residual share behind the arm so the pool diffuses seamlessly round the pole.
 	static constexpr float PANEL_OUT = 40.0f;			// Leptons the panel overhangs from the post's centre.
 	static constexpr float PANEL_ROWS = 22.0f;			// Screen rows the panels stand above the post's foot (the cell centre).

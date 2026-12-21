@@ -3112,17 +3112,20 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
 		SpriteFx_Clear(crate_fx);
 	} else {
-		bool const is_low_bridge = Overlay_Is_Any_Low_Bridge(Overlay);
-		// Exempt low bridge decks from synthetic sprite snow frosting (keeping wetness/rain sheen intact) so spans match shore heads cleanly.
+		bool const is_low_bridge = Overlay_Is_Any_Low_Bridge(Overlay) || Low_Bridge_End_Index(Overlay) > 0;
+		// Exempt low bridge decks and end ramps from synthetic sprite snow frosting (keeping wetness/rain sheen intact) so spans match shore heads cleanly.
 		WeatheringState const low_bridge_wx = is_low_bridge ? Gpu_Weathering_For_Overlay(true, 0, 0, true) : WeatheringState{};
 		WeatheringScope const low_bridge_weather(low_bridge_wx, low_bridge_wx.active);
 		int offsetY = (otype->IsDrawFlat) ? 0 : CELL_PIXEL_W / -2;
 		if (otype->IsARock) {
 			offsetY = 0;
 		}
+		bool const is_low_bridge_end = Low_Bridge_End_Index(Overlay) > 0;
+		bool const ramp_blend = is_low_bridge_end ? SpriteFx_Tag_Frame_Blend(0.82f) : false;
 		GpuSprite_Set_Deck(is_low_bridge ? 1 : 0);
 		Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
 		GpuSprite_Set_Deck(0);
+		SpriteFx_Clear(ramp_blend);
 		if (is_low_bridge && NarrowHigh::Sinks_At(*this)) {
 			// The piece that has just broken away goes under.
 			float age = 0.0f;
@@ -5738,8 +5741,9 @@ static void Compute_Cell_Gpu_Base_Light(CellClass const & cell, int & brightness
 		brightness += cell.Height * Scen->IonLevelLight - Scen->IonGroundLight;
 		alt_brightness += (cell.Height + BRIDGE_CELL_HEIGHT) * Scen->IonLevelLight - Scen->IonGroundLight;
 	} else {
-		brightness += cell.Height * Scen->LevelLight - Scen->GroundLight;
-		alt_brightness += (cell.Height + BRIDGE_CELL_HEIGHT) * Scen->LevelLight - Scen->GroundLight;
+		int const eff_level = (Scen->LevelLight * std::clamp(Scen->CurrentAmbientLight, 20, 100)) / 100;
+		brightness += cell.Height * eff_level - Scen->GroundLight;
+		alt_brightness += (cell.Height + BRIDGE_CELL_HEIGHT) * eff_level - Scen->GroundLight;
 	}
 
 	tile_brightness = brightness;

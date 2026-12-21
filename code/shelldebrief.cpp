@@ -683,7 +683,7 @@ void DebriefScreenClass::Render_Economy(ShellCanvasClass & canvas, float x, floa
 	float ty = Panel_Head(canvas, x, y, w, "CR", "ECONOMY", SHELL_TIBERIUM);
 
 	canvas.Text(x + 40.0f, ty + 28.0f, "CREDITS REMAINING", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-	Digits(canvas, x + 40.0f, ty + 64.0f, Number((long)(Credits * grow)).c_str(), SHELL_FONT_DISPLAY, 84.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
+	Digits(canvas, x + 40.0f, ty + 64.0f, Number((long)(Credits * grow)).c_str(), SHELL_FONT_HUD_NUM, 84.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
 
 	struct { char const * Label; long Value; } lines[] = {
 		{"STARTING FUNDS", Initial},
@@ -841,7 +841,7 @@ void DebriefScreenClass::Render_Moments(ShellCanvasClass & canvas, float x, floa
 	for (int index = first; index < (int)Moments.size(); index++) {
 		ShellScoreMomentType const & moment = Moments[index];
 		unsigned color = moment.House < 0 ? SHELL_MUTED : (MomentFriendly[index] ? theme.Accent : theme.Hostile);
-		canvas.Text(x + 32.0f, my + 12.0f, ("T+" + Short_Clock(moment.Seconds)).c_str(), SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
+		canvas.Text(x + 32.0f, my + 12.0f, ("T+" + Short_Clock(moment.Seconds)).c_str(), SHELL_FONT_HUD_NUM, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
 		canvas.Fill(x + 212.0f, my + 20.0f, 20.0f, 20.0f, color);
 		Marquee(canvas, x + 260.0f, my + 10.0f, w - 292.0f, moment.Text.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
 		my += rowh;
