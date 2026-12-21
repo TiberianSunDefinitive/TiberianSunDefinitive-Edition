@@ -111,3 +111,8 @@ bool Taunt_Keyboard(KeyNumType input);
  * EventClass::Execute on every machine once the event's house has been checked.
  */
 void Taunt_Execute_Event(HouseClass const * house, int value);
+
+/*
+ * Clears per-match send cooldown and per-house receive throttle state.
+ */
+void Taunt_Clear(void);

@@ -5,6 +5,7 @@ add_executable(SideArchivesTest
     "${CMAKE_SOURCE_DIR}/code/cdfile.cpp"
     "${CMAKE_SOURCE_DIR}/code/bfiofile.cpp"
     "${CMAKE_SOURCE_DIR}/code/rawfile.cpp"
+    "${CMAKE_SOURCE_DIR}/code/fileerrorlog.cpp"
     "${CMAKE_SOURCE_DIR}/code/blowfish.cpp"
     "${CMAKE_SOURCE_DIR}/code/blwstraw.cpp"
     "${CMAKE_SOURCE_DIR}/code/iblowfish_i.c"

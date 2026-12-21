@@ -24,6 +24,7 @@
 #include "_rules.h"
 #include "_tactica.h"
 #include "accessoptions.h"
+#include "ambience.h"
 #include "bench.h"
 #include "building.h"
 #include "builtype.h"
@@ -31,6 +32,7 @@
 #include "cell.h"
 #include "dbgprint.h"
 #include "devoptions.h"
+#include "fxaudio.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpucfx.h"
@@ -275,6 +277,11 @@ void Record(Coord const & at, Coord const & from, HM::Plan const & plan, uint32_
 	e.Facing = (std::abs(fx) + std::abs(fy) > 1.0f) ? std::atan2(fy, fx) : 6.2831853f * HM::Hash(e.Seed, 7u);
 	e.Plan = plan;
 	e.Used = true;
+	if (Options.IsFoleyDestruction) {
+		int imp_kind = (plan.Arcs > 0) ? static_cast<int>(FxAudio::IMP_EMP)
+			: (plan.Kind == HM::KIND_FIRE ? static_cast<int>(FxAudio::IMP_FIRESTORM) : static_cast<int>(FxAudio::IMP_ARMOR));
+		Ambience::On_Hit_Impact(at, imp_kind, (Level() >= 2) ? 1.0f : 0.78f);
+	}
 }
 
 

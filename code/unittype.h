@@ -19,6 +19,7 @@
 #include "land.hh"
 #include "unit.hh"
 
+class AnimTypeClass;
 class ConvertClass;
 class Surface;
 
@@ -257,6 +258,10 @@ class UnitTypeClass : public TechnoTypeClass
 		int CliffLeapLevels;
 		int CliffLeapDamage;
 
+		UnitTypeClass * TransformsInto;
+		bool IsTransformRequiresFullCharge;
+		bool IsEngineer;
+
 		/*
 		 * BarrelOffset= (art, leptons forward, side, up; default 0,0,0 = none): a barrel modelled at
 		 * the ground origin, as a deployed form's is, has its root moved here in the turret's frame
@@ -305,6 +310,16 @@ class UnitTypeClass : public TechnoTypeClass
 		 */
 		int MaxDeathCounter;
 
+		// Presentation-only custom SHP idle frame range (not saved or CRC'd).
+		int StartIdleFrame;
+		int IdleFrames;
+
+		// Presentation-only wake animation settings (not saved or CRC'd).
+		AnimTypeClass const * WakeAnim;
+		int WakeAnimRate;
+		AnimTypeClass const * IdleWakeAnim;
+		bool HideWakeWhenCloaked;
+
 		/*
 		 * This specifies how many facings the shape artwork of this vehicle provides.
 		 * Artwork with eight facings is indexed by the vehicle's own heading; anything
@@ -342,6 +357,7 @@ class UnitTypeClass : public TechnoTypeClass
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
+		virtual void Detach(AbstractClass const * target, bool all = true) override;
 		virtual void Post_Load(void) override;
 
 		virtual RTTIType Fetch_RTTI(void) const override;
@@ -354,6 +370,7 @@ class UnitTypeClass : public TechnoTypeClass
 		static UnitTypeClass * Find_Or_Make(char const * name);
 
 		virtual bool Read_INI(CCINIClass const & ini) override;
+		void Read_Local_Idle_Art(CCINIClass const & art_ini);
 		virtual Coord const Coord_Fixup(Coord const & coord) const override;
 		virtual Point3D Pixel_Dimensions(void) const override;
 		virtual Point3D Lepton_Dimensions(void) const override;

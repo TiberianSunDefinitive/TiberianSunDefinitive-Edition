@@ -87,4 +87,25 @@ inline bool Can_Retain_Auto_Target(TargetContext const & ctx)
 	return false;
 }
 
+inline constexpr unsigned PERIODIC_RECHECK_INTERVAL = 15u;
+
+inline bool Is_Exempt_Mission(bool is_capture, bool is_sabotage, bool is_unload)
+{
+	return is_capture || is_sabotage || is_unload;
+}
+
+inline bool Should_Run_Periodic_Recheck(
+	unsigned frame,
+	int object_id,
+	bool has_target,
+	bool keeps_player_attack,
+	bool is_exempt_mission)
+{
+	if (!has_target || keeps_player_attack || is_exempt_mission) {
+		return false;
+	}
+	unsigned const offset = (object_id >= 0) ? static_cast<unsigned>(object_id) : 0u;
+	return ((frame + offset) % PERIODIC_RECHECK_INTERVAL) == 0u;
+}
+
 }

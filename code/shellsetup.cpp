@@ -81,10 +81,12 @@
 #include "shelldraw.h"
 #include "shellmenu.h"
 #include "shellscreen.h"
+#include "spatialaudio.h"
 #include "shroudfx.h"
 #include "spawner.h"
 #include "dbgprint.h"
 #include "surface.h"
+#include "taunt.h"
 #include "techno.h"
 #include "theme.h"
 #include "timelimit.h"
@@ -99,11 +101,15 @@
 #include "xsurface.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 
@@ -152,6 +158,7 @@ enum SkirmishHitType {
 	SK_SLOT_TEAM,
 	SK_SLOT_START,
 	SK_SLOT_COLOR,
+	SK_PREVIEW_START,
 	SK_SLOT_STYLE,
 	SK_RANDOM,
 	SK_TAB,			// The tabs over the map list; arg is MapTabs::TabType.
@@ -367,6 +374,15 @@ class SkirmishScreenClass : public ShellScreenClass
 		virtual void Drag(int id, int arg, float fraction) override;
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual bool Tick(DWORD now) override;
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.56f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
 
 	private:
 		void Render_Maps(ShellCanvasClass & canvas, float x, float y, float w, float h);
@@ -1409,8 +1425,7 @@ void SkirmishScreenClass::Render(ShellCanvasClass & canvas)
 		{"PLAYERS", buffer, SHELL_WHITE, SHELL_BLACK},
 		{"STATUS", StatusError ? "CHECK SETUP" : (MapIndex < 0 ? "NO MAP" : "READY"), StatusError ? SHELL_RED : (MapIndex < 0 ? SHELL_AMBER : SHELL_GREEN), SHELL_BLACK},
 	};
-	std::string code = std::string("SKR 01 ") + DOT + " SETUP " + DOT + " COMMANDER " + Shell_Upper(Name.c_str());
-	Header(canvas, "SKIRMISH", code.c_str(), tiles);
+	Header(canvas, "SKIRMISH", "", tiles);
 
 	float top = SHELL_BODY_Y;
 
@@ -1748,17 +1763,41 @@ void SkirmishScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, flo
 				fill = Shell_Colorref_To_RGB(PlayerColorTable[Slots[owner].Color]);
 			}
 			// Filled, on a dark patch so it reads on any ground: a claimed start in its seat's colour, a free one white.
-			float const r = owner >= 0 ? 14.0f : 10.0f;
-			Shell_Popup_Ground(canvas, px - 18.0f, py - 18.0f, 36.0f, 36.0f);
-			canvas.Fill(px - r, py - r, r * 2.0f, r * 2.0f, owner >= 0 ? fill : SHELL_WHITE);
-			char label[8];
-			if (owner >= 0) {
-				snprintf(label, sizeof(label), "P%d", owner + 1);
+			if (Holo_Drawing(canvas)) {
+				unsigned const pcol = owner >= 0 ? fill : 0xD8E0DB;
+				canvas.Ellipse(px, py, 20.0f, 20.0f, 0x010605, 224);
+				canvas.Ellipse_Outline(px, py, 19.0f, 19.0f, 3.0f, pcol, owner >= 0 ? 255 : 165);
+				char label[8];
+				if (owner >= 0) snprintf(label, sizeof(label), "P%d", owner + 1);
+				else snprintf(label, sizeof(label), "%d", index + 1);
+				canvas.Text(px, py - 11.0f, label, SHELL_FONT_MONO, 20.0f, pcol, SHELL_ALIGN_CENTER);
+				if (!Observing && (owner < 0 || owner == 0)) {
+					Hit(px - 22.0f, py - 22.0f, 44.0f, 44.0f, SK_PREVIEW_START, index, SHELL_HIT_BUTTON);
+				}
 			} else {
-				snprintf(label, sizeof(label), "%d", index + 1);
+				float const r = owner >= 0 ? 14.0f : 10.0f;
+				Shell_Popup_Ground(canvas, px - 18.0f, py - 18.0f, 36.0f, 36.0f);
+				canvas.Fill(px - r, py - r, r * 2.0f, r * 2.0f, owner >= 0 ? fill : SHELL_WHITE);
+				char label[8];
+				if (owner >= 0) {
+					snprintf(label, sizeof(label), "P%d", owner + 1);
+				} else {
+					snprintf(label, sizeof(label), "%d", index + 1);
+				}
+				canvas.Fill(px + 24.0f, py - 18.0f, canvas.Measure(label, SHELL_FONT_MONO, 22.0f) + 16.0f, 36.0f, SHELL_BLACK, 200);
+				canvas.Text(px + 32.0f, py - 13.0f, label, SHELL_FONT_MONO, 22.0f, SHELL_WHITE);
 			}
-			canvas.Fill(px + 24.0f, py - 18.0f, canvas.Measure(label, SHELL_FONT_MONO, 22.0f) + 16.0f, 36.0f, SHELL_BLACK, 200);
-			canvas.Text(px + 32.0f, py - 13.0f, label, SHELL_FONT_MONO, 22.0f, SHELL_WHITE);
+		}
+		if (Holo_Drawing(canvas)) {
+			// MenuStudio viewfinder corner L-brackets (#E5E9CE, skirmish.js:55-58).
+			for (int ix : {-1, 1}) {
+				for (int iy : {-1, 1}) {
+					float const ax = ix > 0 ? dx + dw + 10.0f : dx - 10.0f;
+					float const ay = iy > 0 ? dy + dh + 10.0f : dy - 10.0f;
+					float const br[6] = {ax - ix * 46.0f, ay, ax, ay, ax, ay - iy * 34.0f};
+					canvas.Polyline(br, 3, 4.0f, 0xE5E9CE);
+				}
+			}
 		}
 	} else {
 		canvas.Text(imagex + imagew / 2.0f, imagey + imageh / 2.0f - 20.0f, MapIndex >= 0 ? "NO PREVIEW" : "SELECT A MAP", SHELL_FONT_DISPLAY, 32.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
@@ -2020,6 +2059,14 @@ void SkirmishScreenClass::Render_Players(ShellCanvasClass & canvas, float x, flo
 		}
 		// Under a mode that fixes the side only the local seat's cycler works, to watch instead.
 		int const side = forced >= 0 ? forced : entry.Side;
+		if (Holo_Drawing(canvas) && (side == 0 || side == 1)) {
+			char const * const icon = (side == 1) ? "NOD.PNG" : "GDI.PNG";
+			int iw = 0, ih = 0;
+			if (Shell_Image_Size(icon, iw, ih) && iw > 0 && ih > 0) {
+				float const sc = std::min(30.0f / (float)iw, 30.0f / (float)ih);
+				canvas.Draw_Image(icon, sx + 44.0f, cy + (ch - (float)ih * sc) * 0.5f, (float)iw * sc, (float)ih * sc, 235);
+			}
+		}
 		Cycler(canvas, sx, cy, sw, ch, Side_Name(side), SK_SLOT_SIDE, slot, forced < 0 || entry.Status == SLOT_HUMAN, side >= 0 ? Side_Color(side) : 0xFFFFFFFF);
 
 		// Horde Defence in co-op has every seat on one side: the column says so.
@@ -2902,6 +2949,20 @@ int SkirmishScreenClass::Click(int id, int arg, int direction)
 		case SK_SLOT_START:
 		case SK_SLOT_STYLE:
 			Cycle(id, arg, direction);
+			break;
+
+		case SK_PREVIEW_START:
+			if (!Observing && !Is_Sole_Survivor_Active() && arg >= 0 && arg < MapPreviewClass::MAX_PREVIEW_WAYPOINTS && Waypoints[arg].Valid) {
+				if (Slots[0].Start == arg) {
+					Slots[0].Start = -1;
+				} else {
+					bool taken = false;
+					for (int s = 1; s < SLOT_COUNT; s++) {
+						if (Slots[s].Status != SLOT_CLOSED && Slots[s].Start == arg) { taken = true; break; }
+					}
+					if (!taken) Slots[0].Start = arg;
+				}
+			}
 			break;
 
 		case SK_SLOT_COLOR:
@@ -4234,6 +4295,11 @@ void SkirmishScreenClass::Render_Delete_Prompt(ShellCanvasClass & canvas)
 void SkirmishScreenClass::Render_Generator(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
 	Panel(canvas, x, y, w, h);
+	if (Holo_Drawing(canvas)) {
+		unsigned const trim = Holo_Page_Nod() ? 0xFF371Eu : 0xFFAD55u;
+		canvas.Fill(x, y, w, 3.0f, trim);
+		canvas.Fill(x, y + h - 3.0f, w, 3.0f, trim);
+	}
 	float top = Panel_Head(canvas, x, y, w, "GEN", "RANDOM MAP", SHELL_GREEN);
 
 	MapSeedClass const & seed = RandomMapGen.SeedData;
@@ -4421,6 +4487,7 @@ enum OptionHitType {
 	OP_REPLIES_RESET,
 	OP_ACCESS_PAGE,
 	OP_VIDEO_PAGE,
+	OP_AUDIO_PAGE,
 	OP_DEV_PAGE,
 	OP_DISCORD_AUTH,
 	OP_DEV_BENCH_VIEW,
@@ -4429,6 +4496,7 @@ enum OptionHitType {
 	OP_DEV_BENCH_COPY,
 	OP_DEV_BENCH_CLOSE,
 	OP_DEV_BENCH_SCROLL,
+	OP_TEST_VOICE,
 };
 
 enum OptionSettingType {
@@ -4445,6 +4513,7 @@ enum OptionSettingType {
 	OS_HDINDICATORS,
 	OS_KEYHINTS,
 	OS_HOLOSHELL,
+	OS_SHELLTHEME,
 	OS_AUTOUPGRADE,
 	OS_CAMPAIGNQUEUES,
 	OS_FSMAP,
@@ -4499,10 +4568,20 @@ enum OptionSettingType {
 	OS_FX_WEAPONS,
 	OS_FX_EXPLOSIONS,
 	OS_FX_OTHER,
+	OS_MIX_PRESET,
+	OS_DYNAMIC_MUSIC,
+	OS_ACOUSTIC_REVERB,
+	OS_BLAST_CONCUSSION,
+	OS_HEADPHONE_CROSSFEED,
+	OS_FOLEY_DESTRUCTION,
+	OS_RADIO_VOICE_FILTER,
+	OS_SPATIAL_CMD_VOICES,
+	OS_DIEGETIC_UI_AUDIO,
 	OS_CAMEOTEXT,
 	OS_ACTIONLINES,
 	OS_TARGETLASERS,
 	OS_BOX_HARVESTERS,
+	OS_FILTER_BANDBOX,
 	OS_MOVE_PREVIEW,
 	OS_TOOLTIPS,
 	OS_NET_AUTOCONNECT,
@@ -4667,6 +4746,15 @@ static char const * Option_Tip(int setting)
 		case OS_AMB_WEATHER:		return("How loud wind, rain and storms are, and events such as a falling bridge.");
 		case OS_AMB_BASE:			return("How loud the machinery of structures near the view is.");
 		case OS_AMB_ENVIRONMENT:	return("How loud water, tiberium fields and tiberium creatures near the view are.");
+		case OS_MIX_PRESET:			return("Selects an overall dynamic range, reverb, and ambience balance: Standard, Cinematic, Competitive, or Headphones.");
+		case OS_DYNAMIC_MUSIC:		return("Smoothly adapts the soundtrack mood to battlefield intensity and surges into combat tracks during sustained fighting.");
+		case OS_ACOUSTIC_REVERB:	return("Adds biome-adaptive outdoor reflections (temperate, snow, desert, and cave echoes) to distant world sounds.");
+		case OS_BLAST_CONCUSSION:	return("Superweapon detonations and major collapses trigger a brief low-frequency shockwave and ear-ringing pressure dip.");
+		case OS_HEADPHONE_CROSSFEED:	return("Applies gentle interaural delay and head-shadow crossfeed so hard-panned stereo sounds sit naturally on headphones.");
+		case OS_FOLEY_DESTRUCTION:	return("Adds collapse debris, vehicle hull buckling, aircraft spiral whines, impact materials, shell brass, and ambient fire loops.");
+		case OS_RADIO_VOICE_FILTER:	return("Applies subtle cockpit and helmet radio coloration to armored vehicles, aircraft, cyborgs, and armored infantry.");
+		case OS_SPATIAL_CMD_VOICES:	return("Pans unit order acknowledgements lightly toward the unit's position on screen.");
+		case OS_DIEGETIC_UI_AUDIO:	return("Plays subtle holotable hum, tab, queue, zoom, beacon, and alert audio cues on the dedicated UI bus.");
 
 		// Interface
 		case OS_CAMEOTEXT:			return("Writes the name under each build picture in the sidebar.");
@@ -4676,6 +4764,7 @@ static char const * Option_Tip(int setting)
 		case OS_ACCESS_HOUSELOGOS:	return("The GDI and Nod emblems in a match take your own colour.");
 		case OS_ACCESS_POPUP_BG:	return("How dark the plate behind chat messages and super weapon timers is. At 0% there is none.");
 		case OS_HOLOSHELL:			return("Shows the main menu and the World Domination Tour on a lit 3D table. Off shows them as flat screens.");
+	case OS_SHELLTHEME:			return("Menu visual theme: Auto follows your World Domination Tour side; Unassigned, GDI and Nod lock the palette without changing gameplay.");
 		case OS_ACCESS_HEALTHBARS:	return("Selected units always show one. The wider choices add damaged ones, or everything you can see.");
 		case OS_HDINDICATORS:		return("Draws selection boxes and health bars sharp instead of with the original's large pixels.");
 		case OS_HIDDEN_OBJECTS:		return("Outlines units that stand behind structures or hills, and friendly units in tunnels.");
@@ -4687,7 +4776,8 @@ static char const * Option_Tip(int setting)
 		case OS_HOLD_KEYBOARD:		return("Windows-key shortcuts and the like do not pull you out of the game. Alt+Tab, Win+L and Ctrl+Alt+Del still work.");
 		case OS_CLICKSCHEME:		return("Classic selects and gives orders with the left button. Modern gives orders with the right button.");
 		case OS_MOVE_PREVIEW:		return("Hold the order button to see where each unit of the group will stand.");
-		case OS_BOX_HARVESTERS:		return("Dragging a box over your units leaves the harvesters out of the group.");
+		case OS_BOX_HARVESTERS:		return("Dragging a box over your units leaves harvesters out of a mixed group. Hold Alt to include them.");
+		case OS_FILTER_BANDBOX:		return("Dragging a box over your units leaves transports and other flagged types out of a mixed group. Hold Alt to include them.");
 		case OS_SCROLLRATE:			return("How fast the view moves over the map.");
 		case OS_EDGESCROLL:			return("The view moves when the pointer touches the edge of the screen.");
 		case OS_COASTING:			return("On, the view keeps moving for as long as you hold a right-button drag. Off, it moves only with the mouse.");
@@ -4896,6 +4986,7 @@ class OptionsScreenClass : public ShellScreenClass
 {
 	public:
 		OptionsScreenClass(bool ingame);
+		~OptionsScreenClass(void);
 		void Shoot_Controls(char const * folder);
 		void Holo_Shoot(char const * folder, char const * scheme);
 		void Holo_Off_Shoot(char const * folder);
@@ -4907,9 +4998,28 @@ class OptionsScreenClass : public ShellScreenClass
 		void Shoot_Water_Depth(char const * folder);
 		void Commit(void);
 		void Shoot_Dev(char const * folder);
+		ShellThemeMode Holo_Page_Theme(void) const override
+		{
+			return(Shell_Resolve_Theme_Option(Options.ShellTheme, AutoThemeSide));
+		}
+		void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Chip_Theme(dt, Holo_Page_Theme(), true, 1.0f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
+		int AutoThemeSide = 0;
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual bool Modal_Backdrop_Rect(int & x, int & y, int & w, int & h) const override
+		{
+			if (!InGame) return(ShellScreenClass::Modal_Backdrop_Rect(x, y, w, h));
+			return(Design_Rect_To_Backdrop(SHELL_MARGIN - 24.0f, 36.0f, SHELL_CONTENT_W + 48.0f, SHELL_FOOT_Y + SHELL_FOOT_H + 16.0f, x, y, w, h));
+		}
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
 		virtual void Drag(int id, int arg, float fraction) override;
@@ -4974,14 +5084,49 @@ class OptionsScreenClass : public ShellScreenClass
 			std::string Col7;
 			bool Ok = true;
 		};
+		struct DevBenchLiveItemType {
+			std::string Stage;
+			std::string Name;
+			bool Passed = true;
+			double ElapsedMs = 0.0;
+		};
+		struct DevBenchAsyncState {
+			std::mutex Mutex;
+			std::atomic<bool> Cancel{false};
+			std::atomic<bool> Done{false};
+			int CompletedSteps = 0;
+			int TotalSteps = 0;
+			int ContractsDone = 0;
+			int ContractsTotal = 0;
+			int SimsDone = 0;
+			int SimsTotal = 0;
+			int PassedSoFar = 0;
+			int FailedSoFar = 0;
+			bool RunningCTest = false;
+			std::string Stage;
+			std::string CurrentItem;
+			std::vector<DevBenchLiveItemType> LiveItems;
+			DevSuite::Report Result;
+		};
 		bool DevBenchOpen;
 		bool DevBenchHasReport;
 		bool DevBenchCopied;
+		bool DevBenchRunning;
+		bool DevBenchRunningCTest;
 		int DevBenchScroll;
 		int DevBenchRows;
+		int DevBenchRunCount;
+		DWORD DevBenchRunStartTick;
+		DWORD DevBenchCompleteTick;
+		DWORD DevBenchLastDrawTick;
+		std::string DevBenchTimestamp;
 		DevSuite::Report DevBenchReport;
+		std::shared_ptr<DevBenchAsyncState> DevBenchJob;
+		std::thread DevBenchWorker;
 		std::vector<DevBenchRowType> Build_Dev_Bench_Rows(void) const;
 		void Run_Dev_Bench(bool run_ctest);
+		void Run_Dev_Bench_Sync(bool run_ctest);
+		void Stop_Dev_Bench(void);
 		void Copy_Dev_Bench_Report(void);
 
 		bool RepliesOpen;
@@ -5004,6 +5149,7 @@ class OptionsScreenClass : public ShellScreenClass
 		int LastSecond;
 		int AccessPage;
 		int VideoPage;
+		int AudioPage;
 
 		// The Developer section's second page: the experimental zoom filters and their demo (Render_Dev_Zoom).
 		int DevPage;
@@ -5045,9 +5191,18 @@ OptionsScreenClass::OptionsScreenClass(bool ingame) :
 	DevBenchOpen(false),
 	DevBenchHasReport(false),
 	DevBenchCopied(false),
+	DevBenchRunning(false),
+	DevBenchRunningCTest(false),
 	DevBenchScroll(0),
 	DevBenchRows(12),
+	DevBenchRunCount(0),
+	DevBenchRunStartTick(0),
+	DevBenchCompleteTick(0),
+	DevBenchLastDrawTick(0),
+	DevBenchTimestamp(),
 	DevBenchReport(),
+	DevBenchJob(),
+	DevBenchWorker(),
 	RepliesOpen(false),
 	EditField(0),
 	EditText(),
@@ -5059,6 +5214,7 @@ OptionsScreenClass::OptionsScreenClass(bool ingame) :
 	LastSecond(-1),
 	AccessPage(0),
 	VideoPage(0),
+	AudioPage(0),
 	DevPage(0)
 {
 	DWORD started = GetTickCount();
@@ -5091,12 +5247,23 @@ OptionsScreenClass::OptionsScreenClass(bool ingame) :
 		}
 	}
 	if (InGame) {
-		Use_Backdrop(215);
+		Use_Backdrop(165);
+		Use_MenuStudio_Skin();
 	} else {
 		// Out of a game it is drawn on the holotable when that is up (queue/w2/holopages-2520.md).
 		Use_Holotable();
 	}
+	{
+		ShellThemeMode const cur = HoloShellClass::Get().Scheme_Theme();
+		AutoThemeSide = (cur == SHELL_THEME_NOD) ? 3 : ((cur == SHELL_THEME_GDI) ? 2 : 0);
+	}
 	DebugString("Shell options: display modes %u ms, the rest %u ms\n", (unsigned)(listed - started), (unsigned)(GetTickCount() - listed));
+}
+
+
+OptionsScreenClass::~OptionsScreenClass(void)
+{
+	Stop_Dev_Bench();
 }
 
 
@@ -6002,14 +6169,43 @@ std::vector<OptionsScreenClass::DevBenchRowType> OptionsScreenClass::Build_Dev_B
 }
 
 
-void OptionsScreenClass::Run_Dev_Bench(bool run_ctest)
+static DWORD const DEVBENCH_MIN_VISUAL_MS = 350;
+static DWORD const DEVBENCH_FLASH_MS = 2600;
+
+
+static std::string Shell_Dev_Bench_Timestamp(void)
 {
+	SYSTEMTIME st{};
+	GetLocalTime(&st);
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
+	return(std::string(buf));
+}
+
+
+void OptionsScreenClass::Stop_Dev_Bench(void)
+{
+	if (DevBenchJob) {
+		DevBenchJob->Cancel.store(true, std::memory_order_relaxed);
+	}
+	if (DevBenchWorker.joinable()) {
+		DevBenchWorker.join();
+	}
+	DevBenchRunning = false;
+	DevBenchRunningCTest = false;
+	DevBenchJob.reset();
+}
+
+
+void OptionsScreenClass::Run_Dev_Bench_Sync(bool run_ctest)
+{
+	Stop_Dev_Bench();
 	DevSuite::RunConfig cfg;
 	cfg.ProfileFilter = std::clamp(DevOptions.NetBenchProfile, 0, NetBench::PROFILE_COUNT);
 	cfg.RunContracts = true;
 	cfg.RunSimulations = true;
 	cfg.RunExternalCTest = run_ctest;
-	cfg.AllowExternalCTest = true;
+	cfg.AllowExternalCTest = (Session.Type != GAME_IPX && Session.Type != GAME_INTERNET);
 	cfg.WriteReportFile = true;
 	cfg.LogToDebug = true;
 	cfg.NowMs = Shell_Dev_Bench_Now_Ms;
@@ -6019,7 +6215,83 @@ void OptionsScreenClass::Run_Dev_Bench(bool run_ctest)
 	DevBenchCopied = false;
 	DevBenchScroll = 0;
 	DevBenchOpen = true;
+	DevBenchRunCount++;
+	DevBenchTimestamp = Shell_Dev_Bench_Timestamp();
+	DevBenchCompleteTick = 0;
 	Status.clear();
+}
+
+
+void OptionsScreenClass::Run_Dev_Bench(bool run_ctest)
+{
+	if (DevBenchRunning) {
+		DevBenchOpen = true;
+		return;
+	}
+	Stop_Dev_Bench();
+
+	int const profile_filter = std::clamp(DevOptions.NetBenchProfile, 0, NetBench::PROFILE_COUNT);
+	bool const allow_ctest = (Session.Type != GAME_IPX && Session.Type != GAME_INTERNET);
+	auto job = std::make_shared<DevBenchAsyncState>();
+	job->Stage = "STARTING";
+	job->CurrentItem = run_ctest ? "Preparing suite & external CTest..." : "Preparing contract checks & NetSim...";
+
+	DevBenchJob = job;
+	DevBenchRunning = true;
+	DevBenchRunningCTest = run_ctest;
+	DevBenchCopied = false;
+	DevBenchScroll = 0;
+	DevBenchOpen = true;
+	DevBenchRunCount++;
+	DevBenchRunStartTick = GetTickCount();
+	DevBenchCompleteTick = 0;
+	DevBenchLastDrawTick = 0;
+	Status.clear();
+
+	DevBenchWorker = std::thread([job, profile_filter, run_ctest, allow_ctest]() {
+		DevSuite::RunConfig cfg;
+		cfg.ProfileFilter = profile_filter;
+		cfg.RunContracts = true;
+		cfg.RunSimulations = true;
+		cfg.RunExternalCTest = run_ctest;
+		cfg.AllowExternalCTest = allow_ctest;
+		cfg.WriteReportFile = true;
+		cfg.LogToDebug = true;
+		cfg.NowMs = Shell_Dev_Bench_Now_Ms;
+		cfg.NowMsUser = nullptr;
+		cfg.CancelFlag = &job->Cancel;
+		cfg.ProgressUser = job.get();
+		cfg.OnProgress = [](DevSuite::ProgressInfo const & info, void * user) {
+			auto * state = static_cast<DevBenchAsyncState *>(user);
+			std::lock_guard<std::mutex> lock(state->Mutex);
+			state->CompletedSteps = info.CompletedSteps;
+			state->TotalSteps = info.TotalSteps;
+			state->ContractsDone = info.ContractsDone;
+			state->ContractsTotal = info.ContractsTotal;
+			state->SimsDone = info.SimsDone;
+			state->SimsTotal = info.SimsTotal;
+			state->PassedSoFar = info.PassedSoFar;
+			state->FailedSoFar = info.FailedSoFar;
+			state->RunningCTest = info.RunningCTest;
+			state->Stage = info.Stage != nullptr ? info.Stage : "";
+			state->CurrentItem = info.CurrentItem != nullptr ? info.CurrentItem : "";
+			if (info.ItemFinished && info.CurrentItem != nullptr && info.CurrentItem[0] != '\0') {
+				DevBenchLiveItemType item;
+				item.Stage = state->Stage;
+				item.Name = info.CurrentItem;
+				item.Passed = info.ItemPassed;
+				item.ElapsedMs = info.ItemElapsedMs;
+				state->LiveItems.push_back(std::move(item));
+			}
+		};
+
+		DevSuite::Report report = DevSuite::Run(cfg);
+		{
+			std::lock_guard<std::mutex> lock(job->Mutex);
+			job->Result = std::move(report);
+		}
+		job->Done.store(true, std::memory_order_release);
+	});
 }
 
 
@@ -6076,7 +6348,39 @@ void OptionsScreenClass::Shoot_Dev(char const * folder)
 	Snapshot(path, 1920, 1080);
 	Shoot_Water_Depth(folder);
 
-	Run_Dev_Bench(false);
+	{
+		auto preview_job = std::make_shared<DevBenchAsyncState>();
+		preview_job->CompletedSteps = 34;
+		preview_job->TotalSteps = 38;
+		preview_job->ContractsDone = 32;
+		preview_job->ContractsTotal = 32;
+		preview_job->SimsDone = 2;
+		preview_job->SimsTotal = 6;
+		preview_job->PassedSoFar = 34;
+		preview_job->FailedSoFar = 0;
+		preview_job->Stage = "NET/PING SIM";
+		preview_job->CurrentItem = "LOSSY_WAN";
+		preview_job->LiveItems = {
+			{"CONTRACTS", "SyncParts", true, 0.0},
+			{"CONTRACTS", "SoakPlan", true, 0.0},
+			{"CONTRACTS", "DesyncClass", true, 0.0},
+			{"NET/PING SIM", "CLEAN_LAN", true, 4.2},
+			{"NET/PING SIM", "METRO_JITTER", true, 5.8},
+		};
+		DevBenchJob = preview_job;
+		DevBenchRunning = true;
+		DevBenchRunningCTest = false;
+		DevBenchOpen = true;
+		DevBenchRunCount = 1;
+		DevBenchRunStartTick = GetTickCount() - 180;
+		snprintf(path, sizeof(path), "%s/options_devbench_running_1920x1080.bmp", folder);
+		Snapshot(path, 1920, 1080);
+		DevBenchRunning = false;
+		DevBenchJob.reset();
+		DevBenchRunCount = 0;
+	}
+
+	Run_Dev_Bench_Sync(false);
 	snprintf(path, sizeof(path), "%s/options_devbench_1920x1080.bmp", folder);
 	Snapshot(path, 1920, 1080);
 
@@ -6571,19 +6875,17 @@ void OptionsScreenClass::Shoot_Controls(char const * folder)
 void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 {
 	Kept.clear();
-	char resolution[32];
-	snprintf(resolution, sizeof(resolution), "%d" "\xC3\x97" "%d", Options.ScreenWidth, Options.ScreenHeight);
-	std::vector<ShellTileType> tiles = {
-		{"OUTPUT", resolution, SHELL_WHITE, SHELL_BLACK},
-		{"SAVED", "SUN.INI", SHELL_AMBER, SHELL_BLACK},
-	};
 	if (InGame) {
-		Header(canvas, "SETTINGS", "OPT 05 " DOT " MISSION PAUSED" , tiles);
-	} else {
-		Header(canvas, "OPTIONS", "OPT 05 " DOT " CHANGES APPLY AS YOU MAKE THEM", tiles);
+		float const fx = SHELL_MARGIN - 24.0f, fy = 36.0f, fw = SHELL_CONTENT_W + 48.0f, fh = SHELL_FOOT_Y + SHELL_FOOT_H + 16.0f;
+		Shell_Modal_Backing(canvas, fx, fy, fw, fh);
+		unsigned const trim = Holo_Page_Nod() ? 0xFF371Eu : 0xFFAD55u;
+		canvas.Fill(fx, fy, fw, 3.0f, trim);
+		canvas.Fill(fx, fy + fh - 3.0f, fw, 3.0f, trim);
 	}
+	Header(canvas, InGame ? "SETTINGS" : "OPTIONS", "", {});
 
 	float ny = SHELL_BODY_Y;
+	static int const _opt_inst[OPS_COUNT] = {3, 0, 1, 2, 12, 4, 17, 16};
 	for (int at = 0; at < (int)Sections.size(); at++) {
 		int index = Sections[at];
 		char const * const * sections = OptionPageNames;
@@ -6591,12 +6893,15 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 		bool hover = Is_Hover(OP_NAV, index);
 		// The selected section is the focus mark (item 9); the list is one column.
 		ShellFocusInkType const mark = Shell_Open_Cell(canvas, SHELL_MARGIN, ny, 600.0f, 120.0f, 12.0f, at == 0, at + 1 == (int)Sections.size(), on, hover);
+		if (Holo_Drawing(canvas) || InGame) {
+			int const slot = _opt_inst[std::clamp(index, 0, OPS_COUNT - 1)];
+			float const sx = (float)((slot % 8) * 128);
+			float const sy = (float)((slot / 8) * 128);
+			canvas.Draw_Image_Slice_Mask("MENU_INSTRUMENTS.PNG", sx, sy, 128.0f, 128.0f, SHELL_MARGIN + 38.0f, ny + 38.0f, 44.0f, 44.0f, on ? mark.Ink : (hover ? SHELL_WHITE : SHELL_MUTED), 240);
+		}
 		canvas.Text(SHELL_MARGIN + 116.0f, ny + 38.0f, sections[index], SHELL_FONT_DISPLAY, 34.0f, on ? mark.Ink : SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
 		Hit(SHELL_MARGIN, ny, 600.0f, 120.0f, OP_NAV, index, SHELL_HIT_BUTTON);
 		Kept.push_back({SHELL_MARGIN, ny, 600.0f, 120.0f});
-		if (index == OPS_DEVELOPER) {
-			Tip(SHELL_MARGIN, ny, 600.0f, 120.0f, "Shown with Developer=yes under [Debug] in SUN.INI; saved under [Developer]");
-		}
 		ny += 132.0f;
 	}
 
@@ -6758,32 +7063,34 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 
 		case OPS_AUDIO: {
 			bool audio = Audio_Available();
-			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "LVL", "LEVELS", SHELL_AMBER, 3);
-			int music = (int)std::lround(Options.ScoreVolume * 10.0f);
-			int sound = (int)std::lround(Options.SoundVolume * 10.0f);
-			int voice = (int)std::lround(Options.VoiceVolume * 10.0f);
-			snprintf(buffer, sizeof(buffer), "%d%%", music * 10);
-			Row_Slider(canvas, cx, y, cw, "Music", music / 10.0f, OS_MUSIC, audio ? buffer : "NO DEVICE", audio);
-			snprintf(buffer, sizeof(buffer), "%d%%", sound * 10);
-			Row_Slider(canvas, cx, y, cw, "Effects", sound / 10.0f, OS_SOUND, audio ? buffer : "NO DEVICE", audio);
-			snprintf(buffer, sizeof(buffer), "%d%%", voice * 10);
-			Row_Slider(canvas, cx, y, cw, "EVA and units", voice / 10.0f, OS_VOICE, audio ? buffer : "NO DEVICE", audio);
+			if (AudioPage == 0) {
+				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "LVL", "LEVELS", SHELL_AMBER, 3);
+				int music = (int)std::lround(Options.ScoreVolume * 10.0f);
+				int sound = (int)std::lround(Options.SoundVolume * 10.0f);
+				int voice = (int)std::lround(Options.VoiceVolume * 10.0f);
+				snprintf(buffer, sizeof(buffer), "%d%%", music * 10);
+				Row_Slider(canvas, cx, y, cw, "Music", music / 10.0f, OS_MUSIC, audio ? buffer : "NO DEVICE", audio);
+				snprintf(buffer, sizeof(buffer), "%d%%", sound * 10);
+				Row_Slider(canvas, cx, y, cw, "Effects", sound / 10.0f, OS_SOUND, audio ? buffer : "NO DEVICE", audio);
+				snprintf(buffer, sizeof(buffer), "%d%%", voice * 10);
+				Row_Slider(canvas, cx, y, cw, "EVA and units", voice / 10.0f, OS_VOICE, audio ? buffer : "NO DEVICE", audio);
 
-			// Levels of the game's own world sounds by kind, on top of the Effects level.
-			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "MIX", "EFFECTS MIX", SHELL_BLUE, 4);
-			struct { char const * Label; int Setting; } const mix_rows[] = {
-				{"Weapons", OS_FX_WEAPONS}, {"Explosions and impacts", OS_FX_EXPLOSIONS}, {"Other effects", OS_FX_OTHER},
-				{"Income tick", OS_FX_INCOME}
-			};
-			for (auto const & row : mix_rows) {
-				float const value = *Ambient_Setting(row.Setting);
-				snprintf(buffer, sizeof(buffer), "%d%%", (int)std::lround(value * 100.0f));
-				Row_Slider(canvas, cx, y, cw, row.Label, value, row.Setting, audio ? buffer : "NO DEVICE", audio);
-			}
+				// Levels of the game's own world sounds by kind, on top of the Effects level.
+				y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "MIX", "EFFECTS MIX", SHELL_BLUE, 4);
+				struct { char const * Label; int Setting; } const mix_rows[] = {
+					{"Weapons", OS_FX_WEAPONS}, {"Explosions and impacts", OS_FX_EXPLOSIONS}, {"Other effects", OS_FX_OTHER},
+					{"Income tick", OS_FX_INCOME}
+				};
+				for (auto const & row : mix_rows) {
+					float const value = *Ambient_Setting(row.Setting);
+					snprintf(buffer, sizeof(buffer), "%d%%", (int)std::lround(value * 100.0f));
+					Row_Slider(canvas, cx, y, cw, row.Label, value, row.Setting, audio ? buffer : "NO DEVICE", audio);
+				}
 
 			// Six rows of 84 end at 1906 of the 1920 the column may use (LEVELS 340-734, MIX 774-1268, VOX 1308-1906).
 			float const vox_row = 84.0f;
 			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "VOX", "VOICES", SHELL_AMBER, 6, vox_row);
+			Button(canvas, cx + cw - 208.0f, y - 58.0f, 184.0f, 46.0f, "TEST VOICE", OP_TEST_VOICE, 0, false, audio);
 			Row_Toggle(canvas, cx, y, cw, "New announcer lines", Options.IsExtendedAnnouncer, OS_ANNOUNCER, nullptr, audio, vox_row);
 			float const duck = OptionChoice::Duck_Level(Options.IsAnnouncerDuck, Options.AnnouncerDuckAmount);
 			snprintf(buffer, sizeof(buffer), duck <= 0.0f ? "Off" : "%.1f DB", duck * AnnounceDuck::Tuning().DepthDb);
@@ -6795,7 +7102,6 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Toggle(canvas, cx, y, cw, "Building select sounds", Options.IsBuildingSelectSounds, OS_BUILDING_SELECT, nullptr, audio, vox_row);
 
 			y = Group(canvas, c2, SHELL_BODY_Y, cw, "MUS", "MUSIC", SHELL_GREEN, 5);
-			Row_Tip(c2, y, cw, "The track playing now, with buttons for shuffle, back, play, next and repeat. Click along the bar to jump.", 192.0f);
 			Draw_Player_Bar(canvas, c2 + 16.0f, y + 8.0f, cw - 32.0f, 184.0f, true);
 			y += 200.0f;
 			Row_Toggle(canvas, c2, y, cw, "Fade between tracks", Options.IsScoreFade, OS_FADE, nullptr, audio);
@@ -6807,24 +7113,41 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Button(canvas, c2 + cw - 32.0f - 190.0f, y + 18.0f, 190.0f, 64.0f, "EDIT", OP_PLAYLIST_OPEN, 0, false);
 			y += 100.0f;
 
-			y = Group(canvas, c2, y + OPTIONS_NEXT_GROUP, cw, "AMB", "AMBIENT", SHELL_BLUE, 8);
-			Row_Toggle(canvas, c2, y, cw, "Ambient sounds", Options.IsAmbient, OS_AMBIENT, nullptr, audio);
-			struct { char const * Label; int Setting; } const ambient_rows[] = {
-				{"Overall level", OS_AMBIENTLEVEL}, {"Vehicles", OS_AMB_VEHICLES}, {"Infantry", OS_AMB_INFANTRY},
-				{"Aircraft", OS_AMB_AIRCRAFT}, {"Weather and events", OS_AMB_WEATHER}, {"Base", OS_AMB_BASE},
-				{"Environment", OS_AMB_ENVIRONMENT}
-			};
-			for (auto const & row : ambient_rows) {
-				float const value = *Ambient_Setting(row.Setting);
-				snprintf(buffer, sizeof(buffer), "%d%%", (int)std::lround(value * 100.0f));
-				Row_Slider(canvas, c2, y, cw, row.Label, value, row.Setting, audio ? buffer : "NO DEVICE", audio && Options.IsAmbient);
+				y = Group(canvas, c2, y + OPTIONS_NEXT_GROUP, cw, "AMB", "AMBIENT", SHELL_BLUE, 8);
+				Row_Toggle(canvas, c2, y, cw, "Ambient sounds", Options.IsAmbient, OS_AMBIENT, nullptr, audio);
+				struct { char const * Label; int Setting; } const ambient_rows[] = {
+					{"Overall level", OS_AMBIENTLEVEL}, {"Vehicles", OS_AMB_VEHICLES}, {"Infantry", OS_AMB_INFANTRY},
+					{"Aircraft", OS_AMB_AIRCRAFT}, {"Weather and events", OS_AMB_WEATHER}, {"Base", OS_AMB_BASE},
+					{"Environment", OS_AMB_ENVIRONMENT}
+				};
+				for (auto const & row : ambient_rows) {
+					float const value = *Ambient_Setting(row.Setting);
+					snprintf(buffer, sizeof(buffer), "%d%%", (int)std::lround(value * 100.0f));
+					Row_Slider(canvas, c2, y, cw, row.Label, value, row.Setting, audio ? buffer : "NO DEVICE", audio && Options.IsAmbient);
+				}
+			} else {
+				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "DSP", "MIX AND ACOUSTICS", SHELL_AMBER, 5);
+				char const * const presets[] = {"Standard", "Cinematic", "Competitive", "Headphones"};
+				Row_Cycler(canvas, cx, y, cw, "Mix preset", presets[std::clamp(Options.AudioMixPreset, 0, 3)], OS_MIX_PRESET, audio);
+				Row_Toggle(canvas, cx, y, cw, "Acoustic reverb", Options.IsAcousticReverb, OS_ACOUSTIC_REVERB, nullptr, audio);
+				Row_Toggle(canvas, cx, y, cw, "Blast concussion", Options.IsSuperweaponConcussion, OS_BLAST_CONCUSSION, nullptr, audio);
+				Row_Toggle(canvas, cx, y, cw, "Headphone crossfeed", Options.IsHeadphoneCrossfeed, OS_HEADPHONE_CROSSFEED, nullptr, audio);
+				Row_Toggle(canvas, cx, y, cw, "Dynamic music", Options.IsDynamicMusic, OS_DYNAMIC_MUSIC, nullptr, audio);
+
+				y = Group(canvas, c2, SHELL_BODY_Y, cw, "IMM", "IMMERSION AND UI", SHELL_BLUE, 4);
+				Row_Toggle(canvas, c2, y, cw, "Destruction and impact foley", Options.IsFoleyDestruction, OS_FOLEY_DESTRUCTION, nullptr, audio);
+				Row_Toggle(canvas, c2, y, cw, "Radio voice filter", Options.IsRadioVoiceFilter, OS_RADIO_VOICE_FILTER, nullptr, audio);
+				Row_Toggle(canvas, c2, y, cw, "Spatial command voices", Options.IsSpatialCommandVoices, OS_SPATIAL_CMD_VOICES, nullptr, audio);
+				Row_Toggle(canvas, c2, y, cw, "Diegetic UI audio", Options.IsDiegeticUiAudio, OS_DIEGETIC_UI_AUDIO, nullptr, audio);
 			}
+			snprintf(buffer, sizeof(buffer), "PAGE %d / 2", AudioPage + 1);
+			Button(canvas, SHELL_MARGIN + 440.0f + 24.0f, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, buffer, OP_AUDIO_PAGE, 0, false);
 			break;
 		}
 
 		case OPS_INTERFACE: {
 			char buffer[32];
-			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "HUD", "TEXT AND HINTS", SHELL_AMBER, 8);
+			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "HUD", "TEXT AND HINTS", SHELL_AMBER, 9);
 			Row_Toggle(canvas, cx, y, cw, "Sidebar captions", Options.SidebarCameoText, OS_CAMEOTEXT);
 			Row_Toggle(canvas, cx, y, cw, "Tooltips", Options.ToolTips, OS_TOOLTIPS);
 			Row_Toggle(canvas, cx, y, cw, "Show shortcut hints", Options.ShowKeyHints, OS_KEYHINTS);
@@ -6833,6 +7156,8 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			snprintf(buffer, sizeof(buffer), "%d%%", std::clamp(AccessOptions.HudPopupBackground, 0, 100));
 			Row_Slider(canvas, cx, y, cw, "Pop-up background", std::clamp(AccessOptions.HudPopupBackground, 0, 100) / 100.0f, OS_ACCESS_POPUP_BG, buffer);
 			Row_Toggle(canvas, cx, y, cw, "Holotable menu", Options.HoloShell, OS_HOLOSHELL);
+			static char const * const shell_themes[4] = {"Auto", "Unassigned", "GDI", "Nod"};
+			Row_Cycler(canvas, cx, y, cw, "Shell theme", shell_themes[std::clamp(Options.ShellTheme, 0, 3)], OS_SHELLTHEME);
 			Row(canvas, cx, y, cw, "Quick replies");
 			Row_Tip(cx, y, cw, "The ready-made lines behind the Chat button in a match. Here you change their words and icons.");
 			Button(canvas, cx + cw - 32.0f - 360.0f, y + 18.0f, 360.0f, 64.0f, "EDIT", OP_REPLIES_OPEN, 0, false);
@@ -6859,10 +7184,11 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Toggle(canvas, cx, y, cw, "Build grid keys", AccessOptions.HudGridKeys, OS_ACCESS_GRIDKEYS);
 			Row_Toggle(canvas, cx, y, cw, "Hold the keyboard", Options.HoldKeyboard, OS_HOLD_KEYBOARD);
 
-			y = Group(canvas, c2, SHELL_BODY_Y, cw, "MSE", "MOUSE", SHELL_GREEN, 9);
+			y = Group(canvas, c2, SHELL_BODY_Y, cw, "MSE", "MOUSE", SHELL_GREEN, 10);
 			Row_Cycler(canvas, c2, y, cw, "Click scheme", Options.ClickScheme == OptionsClass::CLICK_SCHEME_MODERN ? "Modern" : "Classic", OS_CLICKSCHEME);
 			Row_Toggle(canvas, c2, y, cw, "Move preview", Options.MovePreview, OS_MOVE_PREVIEW);
 			Row_Toggle(canvas, c2, y, cw, "Box select skips harvesters", Options.BoxSelectSkipsHarvesters, OS_BOX_HARVESTERS);
+			Row_Toggle(canvas, c2, y, cw, "Filter box selection", Options.FilterBandBoxSelection, OS_FILTER_BANDBOX);
 			int scroll = (OptionsClass::MAX_SCROLL_SETTING - 1) - Options.ScrollRate;
 			snprintf(buffer, sizeof(buffer), "%d", scroll + 1);
 			Row_Slider(canvas, c2, y, cw, "Scroll speed", scroll / 6.0f, OS_SCROLLRATE, buffer);
@@ -6990,8 +7316,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				std::string const status_line = auth.Status_Line(true);
 				unsigned const status_color = (!auth.LastError.empty() || auth.Status == DiscordSocialLogic::AuthStateType::Error)
 					? SHELL_RED : (auth.Connected ? SHELL_GREEN : SHELL_MUTED);
-				canvas.Text(c2 + 32.0f, y + 16.0f, "SOCIAL SDK", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-				Fit_Line(canvas, c2 + 32.0f, y + 46.0f, cw - 64.0f, status_line.c_str(), SHELL_FONT_BODY, 24.0f, status_color);
+				Fit_Line(canvas, c2 + 32.0f, y + 32.0f, cw - 64.0f, status_line.c_str(), SHELL_FONT_BODY, 24.0f, status_color);
 				if (!auth.LastError.empty()) {
 					Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, auth.LastError.c_str());
 				} else {
@@ -7051,8 +7376,22 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			y = Group(canvas, c2, ben_y, cw, "BEN", "TEST & NET BENCHMARK", SHELL_GREEN, 2);
 			Row_Cycler(canvas, c2, y, cw, "Net profile", DevSuite::Profile_Label(DevOptions.NetBenchProfile), OS_DEV_BENCH_PROFILE);
 			Row_Tip(c2, y, cw, "Runs the game's own checks and the simulated network matches, then shows a report and saves it in the Debug folder.");
-			Row(canvas, c2, y, cw, DevBenchHasReport ? "Suite & net bench (ready)" : "In-process suite & net bench");
-			if (DevBenchHasReport) {
+			char bench_row_label[128];
+			if (DevBenchRunning) {
+				snprintf(bench_row_label, sizeof(bench_row_label), "Suite & net bench (running #%d" ELLIPSIS ")", DevBenchRunCount);
+			} else if (DevBenchHasReport) {
+				snprintf(bench_row_label, sizeof(bench_row_label), "Suite & net bench (%s #%d, %.0f ms)",
+					DevBenchReport.AllPassed ? "PASS" : "FAIL",
+					std::max(1, DevBenchRunCount),
+					DevBenchReport.ElapsedMs);
+			} else {
+				snprintf(bench_row_label, sizeof(bench_row_label), "In-process suite & net bench");
+			}
+			Row(canvas, c2, y, cw, bench_row_label);
+			if (DevBenchRunning) {
+				Button(canvas, c2 + cw - 32.0f - 260.0f - 16.0f - 260.0f, y + 18.0f, 260.0f, 64.0f, "VIEW PROGRESS", OP_DEV_BENCH_VIEW, 0, true);
+				Button(canvas, c2 + cw - 32.0f - 260.0f, y + 18.0f, 260.0f, 64.0f, "RUNNING" ELLIPSIS, OP_SETTING, OS_DEV_BENCH_RUN, false, false);
+			} else if (DevBenchHasReport) {
 				Button(canvas, c2 + cw - 32.0f - 260.0f - 16.0f - 260.0f, y + 18.0f, 260.0f, 64.0f, "VIEW REPORT", OP_DEV_BENCH_VIEW, 0, false);
 				Button(canvas, c2 + cw - 32.0f - 260.0f, y + 18.0f, 260.0f, 64.0f, "RUN SUITE", OP_SETTING, OS_DEV_BENCH_RUN, true);
 			} else {
@@ -7108,15 +7447,28 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			bool active = (PlaylistFilter == f);
 			bool hover = Is_Hover(OP_PLAYLIST_FILTER, f);
 			unsigned accent = filter_colors[f];
-			if (active) {
-				canvas.Fill(fx, fy, fw, 52.0f, accent);
-			} else if (hover) {
-				Shell_Quiet_Ground(canvas, fx, fy, fw, 52.0f, true);
+			if (Holo_Drawing(canvas)) {
+				if (active) {
+					canvas.Fill(fx, fy, fw, 52.0f, accent, 82);
+					canvas.Fill(fx, fy + 48.0f, fw, 4.0f, accent);
+				} else if (hover) {
+					Shell_Quiet_Ground(canvas, fx, fy, fw, 52.0f, true);
+					canvas.Fill(fx, fy + 48.0f, fw, 3.0f, accent, 200);
+				} else {
+					canvas.Fill(fx, fy + 50.0f, fw, 2.0f, accent, 140);
+				}
+				canvas.Text(fx + fw / 2.0f, fy + 13.0f, filters[f], SHELL_FONT_DISPLAY, 22.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
+			} else {
+				if (active) {
+					canvas.Fill(fx, fy, fw, 52.0f, accent);
+				} else if (hover) {
+					Shell_Quiet_Ground(canvas, fx, fy, fw, 52.0f, true);
+				}
+				if (!active) {
+					canvas.Fill(fx, fy + 48.0f, fw, 4.0f, accent);
+				}
+				canvas.Text(fx + fw / 2.0f, fy + 13.0f, filters[f], SHELL_FONT_DISPLAY, 22.0f, active ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
 			}
-			if (!active) {
-				canvas.Fill(fx, fy + 48.0f, fw, 4.0f, accent);
-			}
-			canvas.Text(fx + fw / 2.0f, fy + 13.0f, filters[f], SHELL_FONT_DISPLAY, 22.0f, active ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
 			Hit(fx, fy, fw, 52.0f, OP_PLAYLIST_FILTER, f, SHELL_HIT_BUTTON);
 			fx += fw + 12.0f;
 		}
@@ -7261,115 +7613,295 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 		Button(canvas, bx + bw - 32.0f - 280.0f, by + bh - 92.0f, 280.0f, 68.0f, "CLOSE", OP_PLAYLIST_CLOSE, 0, true);
 	}
 
-	if (DevBenchOpen && DevBenchHasReport) {
+	if (DevBenchOpen && (DevBenchRunning || DevBenchHasReport)) {
 		Darken_Page(canvas, 180);
 		float bw = 2460.0f;
 		float bh = 1440.0f;
 		float bx = (SHELL_DESIGN_WIDTH - bw) / 2.0f;
 		float by = (SHELL_DESIGN_HEIGHT - bh) / 2.0f;
+		Kept.push_back({bx, by, bw, bh});
 		Hit(0.0f, 0.0f, (float)SHELL_DESIGN_WIDTH, (float)SHELL_DESIGN_HEIGHT, -2, 0);
 		Modal_Backing(canvas, bx, by, bw, bh);
 		Panel(canvas, bx, by, bw, bh);
-		Panel_Head(canvas, bx, by, bw, "BEN", "DEV SUITE & NET/PING BENCHMARK", DevBenchReport.AllPassed ? SHELL_GREEN : SHELL_RED);
 
-		float sy = by + 98.0f;
-		canvas.Fill(bx + 32.0f, sy, bw - 64.0f, 92.0f, SHELL_PANEL2);
-		canvas.Fill(bx + 48.0f, sy + 18.0f, 140.0f, 56.0f, DevBenchReport.AllPassed ? SHELL_GREEN : SHELL_RED);
-		canvas.Text(bx + 118.0f, sy + 29.0f, DevBenchReport.AllPassed ? "PASS" : "FAIL", SHELL_FONT_DISPLAY, 30.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
-
-		char bench_buf[256];
-		snprintf(bench_buf, sizeof(bench_buf),
-			"CONTRACTS %d/%d   \xE2\x80\xA2   SIMS %d/%d   \xE2\x80\xA2   PROFILE %s   \xE2\x80\xA2   ELAPSED %.1f MS",
-			DevBenchReport.ContractPassed, DevBenchReport.ContractTotal,
-			DevBenchReport.SimPassed, DevBenchReport.SimTotal,
-			DevSuite::Profile_Label(DevBenchReport.ProfileFilter),
-			DevBenchReport.ElapsedMs);
-		canvas.Text(bx + 212.0f, sy + 18.0f, bench_buf, SHELL_FONT_MONO, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
-
-		snprintf(bench_buf, sizeof(bench_buf), "%s   \xE2\x80\xA2   REPORT: %s",
-			DevBenchReport.CTest.StatusLine.c_str(),
-			DevBenchReport.ReportFilePath.empty() ? "in-memory" : DevBenchReport.ReportFilePath.c_str());
-		Marquee(canvas, bx + 212.0f, sy + 52.0f, bw - 260.0f, bench_buf, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, 0.06f);
-
-		std::vector<DevBenchRowType> rows = Build_Dev_Bench_Rows();
-		float row_left = bx + 32.0f;
-		float roww = bw - 88.0f;
-		float listy = sy + 112.0f;
-		float listh = bh - (listy - by) - 118.0f;
-		float rowh = 56.0f;
-		DevBenchRows = std::max(1, (int)(listh / rowh));
-		int max_scroll = std::max(0, (int)rows.size() - DevBenchRows);
-		DevBenchScroll = std::clamp(DevBenchScroll, 0, max_scroll);
-
-		float col_sim1 = row_left + 18.0f;
-		float col_sim2 = row_left + 350.0f;
-		float col_sim3 = row_left + 910.0f;
-		float col_sim4 = row_left + 1170.0f;
-		float col_sim5 = row_left + 1440.0f;
-		float col_sim6 = row_left + 1680.0f;
-		float col_sim7 = row_left + roww - 24.0f;
-
-		for (int i = 0; i < DevBenchRows && DevBenchScroll + i < (int)rows.size(); i++) {
-			DevBenchRowType const & item = rows[DevBenchScroll + i];
-			float ry = listy + i * rowh;
-			if (item.Kind == DevBenchRowType::SECTION) {
-				canvas.Fill(row_left, ry + 10.0f, 6.0f, rowh - 20.0f, item.Ok ? SHELL_GREEN : SHELL_RED);
-				canvas.Text(row_left + 18.0f, ry + 14.0f, item.Col1.c_str(), SHELL_FONT_MONO, 23.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.12f);
-				canvas.Text(row_left + roww - 16.0f, ry + 15.0f, item.Col2.c_str(), SHELL_FONT_MONO, 20.0f, item.Ok ? SHELL_GREEN : SHELL_RED, SHELL_ALIGN_RIGHT, 0.08f);
-				canvas.Fill(row_left, ry + rowh - 4.0f, roww, 2.0f, SHELL_RULE);
-			} else if (item.Kind == DevBenchRowType::SIM_HEADER) {
-				canvas.Text(col_sim1, ry + 16.0f, item.Col1.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
-				canvas.Text(col_sim2, ry + 16.0f, item.Col2.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
-				canvas.Text(col_sim3, ry + 16.0f, item.Col3.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
-				canvas.Text(col_sim4, ry + 16.0f, item.Col4.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
-				canvas.Text(col_sim5, ry + 16.0f, item.Col5.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
-				canvas.Text(col_sim6, ry + 16.0f, item.Col6.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
-				canvas.Text(col_sim7, ry + 16.0f, item.Col7.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.10f);
-				canvas.Fill(row_left, ry + rowh - 4.0f, roww, 2.0f, SHELL_RULE);
-			} else if (item.Kind == DevBenchRowType::CONTRACT) {
-				canvas.Fill(row_left, ry, roww, rowh - 4.0f, (i % 2 == 0) ? SHELL_PANEL : SHELL_PANEL2);
-				canvas.Text(row_left + 18.0f, ry + 14.0f, item.Col1.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
-				canvas.Text(row_left + 350.0f, ry + 14.0f, item.Col2.c_str(), SHELL_FONT_MONO, 22.0f, item.Ok ? SHELL_GREEN : SHELL_RED, SHELL_ALIGN_LEFT, 0.10f);
-				canvas.Text(row_left + 480.0f, ry + 15.0f, item.Col3.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.06f);
-				Marquee(canvas, row_left + 780.0f, ry + 15.0f, roww - 800.0f, item.Col4.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, 0.04f);
-			} else if (item.Kind == DevBenchRowType::SIM_ROW) {
-				canvas.Fill(row_left, ry, roww, rowh - 4.0f, (i % 2 == 0) ? SHELL_PANEL : SHELL_PANEL2);
-				canvas.Text(col_sim1, ry + 14.0f, item.Col1.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
-				Marquee(canvas, col_sim2, ry + 15.0f, col_sim3 - col_sim2 - 20.0f, item.Col2.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, 0.04f);
-				canvas.Text(col_sim3, ry + 15.0f, item.Col3.c_str(), SHELL_FONT_MONO, 21.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.06f);
-				canvas.Text(col_sim4, ry + 15.0f, item.Col4.c_str(), SHELL_FONT_MONO, 21.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.06f);
-				canvas.Text(col_sim5, ry + 15.0f, item.Col5.c_str(), SHELL_FONT_MONO, 21.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.06f);
-				canvas.Text(col_sim6, ry + 15.0f, item.Col6.c_str(), SHELL_FONT_MONO, 21.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.06f);
-				canvas.Text(col_sim7, ry + 14.0f, item.Col7.c_str(), SHELL_FONT_MONO, 22.0f, item.Ok ? SHELL_GREEN : SHELL_RED, SHELL_ALIGN_RIGHT, 0.10f);
-			} else {
-				canvas.Fill(row_left, ry, roww, rowh - 4.0f, SHELL_PANEL);
-				Marquee(canvas, row_left + 18.0f, ry + 15.0f, roww - 36.0f, item.Col1.c_str(), SHELL_FONT_MONO, 20.0f, item.Ok ? SHELL_MUTED : SHELL_RED, 0.04f);
+		DWORD const now_tick = GetTickCount();
+		if (DevBenchRunning && DevBenchJob) {
+			int completed = 0;
+			int total = 0;
+			int contracts_done = 0;
+			int contracts_total = 0;
+			int sims_done = 0;
+			int sims_total = 0;
+			int passed_so_far = 0;
+			int failed_so_far = 0;
+			bool running_ctest = false;
+			bool worker_done = DevBenchJob->Done.load(std::memory_order_acquire);
+			std::string stage;
+			std::string current_item;
+			std::vector<DevBenchLiveItemType> live_items;
+			{
+				std::lock_guard<std::mutex> lock(DevBenchJob->Mutex);
+				completed = DevBenchJob->CompletedSteps;
+				total = DevBenchJob->TotalSteps;
+				contracts_done = DevBenchJob->ContractsDone;
+				contracts_total = DevBenchJob->ContractsTotal;
+				sims_done = DevBenchJob->SimsDone;
+				sims_total = DevBenchJob->SimsTotal;
+				passed_so_far = DevBenchJob->PassedSoFar;
+				failed_so_far = DevBenchJob->FailedSoFar;
+				running_ctest = DevBenchJob->RunningCTest;
+				stage = DevBenchJob->Stage;
+				current_item = DevBenchJob->CurrentItem;
+				live_items = DevBenchJob->LiveItems;
 			}
-		}
 
-		if (max_scroll > 0) {
-			float sb_x = bx + bw - 38.0f;
-			float sb_h = DevBenchRows * rowh - 4.0f;
-			canvas.Fill(sb_x, listy, 10.0f, sb_h, SHELL_RULE);
-			float thumb_h = std::max(44.0f, sb_h * (DevBenchRows / (float)rows.size()));
-			float thumb_y = listy + (sb_h - thumb_h) * (DevBenchScroll / (float)max_scroll);
-			canvas.Fill(sb_x, thumb_y, 10.0f, thumb_h, Is_Hover_Id(OP_DEV_BENCH_SCROLL) ? SHELL_WHITE : SHELL_GREEN);
-			Hit(sb_x - 14.0f, listy, 36.0f, sb_h, OP_DEV_BENCH_SCROLL, 0, SHELL_HIT_DRAG);
-		}
+			DWORD const elapsed_ui = now_tick - DevBenchRunStartTick;
+			int shown_count = (int)live_items.size();
+			if (worker_done && elapsed_ui < DEVBENCH_MIN_VISUAL_MS && !live_items.empty()) {
+				float const sweep = std::clamp(elapsed_ui / (float)DEVBENCH_MIN_VISUAL_MS, 0.08f, 1.0f);
+				shown_count = std::clamp((int)std::ceil(sweep * (float)live_items.size()), 1, (int)live_items.size());
+				contracts_done = 0;
+				sims_done = 0;
+				passed_so_far = 0;
+				failed_so_far = 0;
+				for (int i = 0; i < shown_count; i++) {
+					if (live_items[i].Stage == "CONTRACTS") contracts_done++;
+					else if (live_items[i].Stage == "NET/PING SIM") sims_done++;
+					if (live_items[i].Passed) passed_so_far++;
+					else failed_so_far++;
+				}
+				completed = shown_count;
+				stage = live_items[shown_count - 1].Stage;
+				current_item = live_items[shown_count - 1].Name;
+				running_ctest = false;
+			}
 
-		canvas.Text(bx + 36.0f, by + bh - 74.0f,
-			DevBenchCopied ? "COPIED REPORT TO CLIPBOARD" : "SCROLL OR DRAG BAR  \xE2\x80\xA2  ESC TO CLOSE",
-			SHELL_FONT_MONO, 21.0f, DevBenchCopied ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
+			Panel_Head(canvas, bx, by, bw, "BEN",
+				DevBenchRunningCTest ? "DEV SUITE & EXTERNAL CTEST \xE2\x80\x94 RUNNING" : "DEV SUITE & NET/PING BENCHMARK \xE2\x80\x94 RUNNING",
+				SHELL_AMBER);
 
-		float btn_x = bx + bw - 32.0f - 240.0f;
-		Button(canvas, btn_x, by + bh - 92.0f, 240.0f, 68.0f, "CLOSE", OP_DEV_BENCH_CLOSE, 0, true);
-		btn_x -= 16.0f + 290.0f;
-		Button(canvas, btn_x, by + bh - 92.0f, 290.0f, 68.0f, "COPY REPORT", OP_DEV_BENCH_COPY, 0, false);
-		btn_x -= 16.0f + 240.0f;
-		Button(canvas, btn_x, by + bh - 92.0f, 240.0f, 68.0f, "RE-RUN", OP_DEV_BENCH_RERUN, 0, false);
-		if (DevBenchReport.CTest.BuildTreeFound) {
+			float sy = by + 98.0f;
+			canvas.Fill(bx + 32.0f, sy, bw - 64.0f, 116.0f, SHELL_PANEL2);
+			int const pulse = ((now_tick / 220) % 2 == 0) ? 255 : 190;
+			canvas.Fill(bx + 48.0f, sy + 16.0f, 140.0f, 56.0f, SHELL_AMBER, pulse);
+			canvas.Text(bx + 118.0f, sy + 27.0f, "RUN", SHELL_FONT_DISPLAY, 30.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
+
+			char elapsed_buf[32];
+			if (elapsed_ui < 1000) {
+				snprintf(elapsed_buf, sizeof(elapsed_buf), "%u MS", (unsigned)elapsed_ui);
+			} else {
+				snprintf(elapsed_buf, sizeof(elapsed_buf), "%.1f S", elapsed_ui / 1000.0f);
+			}
+			char bench_buf[256];
+			snprintf(bench_buf, sizeof(bench_buf),
+				"RUN #%d   \xE2\x80\xA2   CONTRACTS %d/%d   \xE2\x80\xA2   SIMS %d/%d   \xE2\x80\xA2   ELAPSED %s",
+				DevBenchRunCount,
+				contracts_done, contracts_total,
+				sims_done, sims_total,
+				elapsed_buf);
+			canvas.Text(bx + 212.0f, sy + 16.0f, bench_buf, SHELL_FONT_MONO, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
+
+			static char const * const dots[] = {".", "..", "..."};
+			char const * const spin = dots[(now_tick / 250) % 3];
+			snprintf(bench_buf, sizeof(bench_buf), "STAGE: %s   \xE2\x80\xA2   %s%s",
+				stage.empty() ? "RUNNING" : stage.c_str(),
+				current_item.empty() ? "Executing" : current_item.c_str(),
+				spin);
+			Marquee(canvas, bx + 212.0f, sy + 50.0f, bw - 260.0f, bench_buf, SHELL_FONT_MONO, 20.0f, SHELL_AMBER, 0.06f);
+
+			float const track_x = bx + 48.0f;
+			float const track_y = sy + 90.0f;
+			float const track_w = bw - 96.0f;
+			float const track_h = 12.0f;
+			canvas.Fill(track_x, track_y, track_w, track_h, SHELL_RULE);
+			float const frac = (total > 0) ? std::clamp(completed / (float)total, 0.03f, 1.0f) : 0.08f;
+			float const fill_w = track_w * frac;
+			canvas.Fill(track_x, track_y, fill_w, track_h, SHELL_AMBER);
+			if (running_ctest) {
+				float const sweep_w = std::max(140.0f, track_w * 0.18f);
+				float const sweep_phase = (float)(now_tick % 1200) / 1200.0f;
+				float const sweep_x = track_x + (track_w - sweep_w) * sweep_phase;
+				canvas.Fill(sweep_x, track_y, sweep_w, track_h, SHELL_WHITE, 210);
+			} else if (fill_w > 12.0f) {
+				canvas.Fill(track_x + fill_w - 10.0f, track_y, 10.0f, track_h, SHELL_WHITE, 220);
+			}
+
+			float const row_left = bx + 32.0f;
+			float const roww = bw - 64.0f;
+			float const listy = sy + 132.0f;
+			float const listh = bh - (listy - by) - 118.0f;
+			float const rowh = 56.0f;
+			int const visible_rows = std::max(2, (int)(listh / rowh));
+
+			// Section header row
+			canvas.Fill(row_left, listy + 10.0f, 6.0f, rowh - 20.0f, SHELL_AMBER);
+			canvas.Text(row_left + 18.0f, listy + 14.0f, "LIVE EXECUTION", SHELL_FONT_MONO, 23.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.12f);
+			if (failed_so_far > 0) {
+				snprintf(bench_buf, sizeof(bench_buf), "%d PASSED   \xE2\x80\xA2   %d FAILED", passed_so_far, failed_so_far);
+			} else {
+				snprintf(bench_buf, sizeof(bench_buf), "%d / %d STEPS COMPLETED", completed, std::max(completed, total));
+			}
+			canvas.Text(row_left + roww - 16.0f, listy + 15.0f, bench_buf, SHELL_FONT_MONO, 20.0f, failed_so_far > 0 ? SHELL_RED : SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.08f);
+			canvas.Fill(row_left, listy + rowh - 4.0f, roww, 2.0f, SHELL_RULE);
+
+			int const log_slots = std::max(1, visible_rows - 2);
+			int const start_idx = std::max(0, shown_count - log_slots);
+			int row_idx = 1;
+			for (int i = start_idx; i < shown_count && row_idx < visible_rows - 1; i++, row_idx++) {
+				DevBenchLiveItemType const & item = live_items[i];
+				float const ry = listy + row_idx * rowh;
+				canvas.Fill(row_left, ry, roww, rowh - 4.0f, (row_idx % 2 == 0) ? SHELL_PANEL : SHELL_PANEL2);
+				canvas.Text(row_left + 18.0f, ry + 15.0f, item.Stage.c_str(), SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
+				canvas.Text(row_left + 260.0f, ry + 14.0f, item.Name.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
+				canvas.Text(row_left + 760.0f, ry + 14.0f, item.Passed ? "PASS" : "FAIL", SHELL_FONT_MONO, 22.0f, item.Passed ? SHELL_GREEN : SHELL_RED, SHELL_ALIGN_LEFT, 0.10f);
+				snprintf(bench_buf, sizeof(bench_buf), "%.1f ms", item.ElapsedMs);
+				canvas.Text(row_left + roww - 20.0f, ry + 15.0f, bench_buf, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.06f);
+			}
+
+			// Active in-flight row
+			{
+				float const ry = listy + row_idx * rowh;
+				canvas.Fill(row_left, ry, roww, rowh - 4.0f, SHELL_PANEL2);
+				canvas.Fill(row_left, ry, 6.0f, rowh - 4.0f, SHELL_AMBER);
+				canvas.Text(row_left + 18.0f, ry + 15.0f, stage.empty() ? "RUNNING" : stage.c_str(), SHELL_FONT_MONO, 19.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.08f);
+				Marquee(canvas, row_left + 260.0f, ry + 14.0f, roww - 500.0f, current_item.empty() ? "Running benchmark..." : current_item.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, 0.06f);
+				snprintf(bench_buf, sizeof(bench_buf), "RUNNING%s", spin);
+				canvas.Text(row_left + roww - 20.0f, ry + 15.0f, bench_buf, SHELL_FONT_MONO, 20.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.10f);
+			}
+
+			canvas.Text(bx + 36.0f, by + bh - 74.0f,
+				"RUNNING IN BACKGROUND  \xE2\x80\xA2  ESC OR CANCEL TO ABORT",
+				SHELL_FONT_MONO, 21.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.08f);
+
+			float btn_x = bx + bw - 32.0f - 240.0f;
+			Button(canvas, btn_x, by + bh - 92.0f, 240.0f, 68.0f, "CANCEL", OP_DEV_BENCH_CLOSE, 0, false, true);
 			btn_x -= 16.0f + 260.0f;
-			Button(canvas, btn_x, by + bh - 92.0f, 260.0f, 68.0f, "RUN CTEST", OP_DEV_BENCH_CTEST, 0, false);
+			Button(canvas, btn_x, by + bh - 92.0f, 260.0f, 68.0f, "RUNNING" ELLIPSIS, OP_DEV_BENCH_RERUN, 0, true, false);
+		} else if (DevBenchHasReport) {
+			bool const just_finished = (DevBenchCompleteTick != 0 && (now_tick - DevBenchCompleteTick) < DEVBENCH_FLASH_MS);
+			Panel_Head(canvas, bx, by, bw, "BEN", "DEV SUITE & NET/PING BENCHMARK", DevBenchReport.AllPassed ? SHELL_GREEN : SHELL_RED);
+
+			float sy = by + 98.0f;
+			canvas.Fill(bx + 32.0f, sy, bw - 64.0f, 96.0f, SHELL_PANEL2);
+			canvas.Fill(bx + 32.0f, sy + 92.0f, bw - 64.0f, 4.0f,
+				DevBenchReport.AllPassed ? SHELL_GREEN : SHELL_RED,
+				just_finished ? 255 : 140);
+			canvas.Fill(bx + 48.0f, sy + 18.0f, 140.0f, 56.0f, DevBenchReport.AllPassed ? SHELL_GREEN : SHELL_RED);
+			canvas.Text(bx + 118.0f, sy + 29.0f, DevBenchReport.AllPassed ? "PASS" : "FAIL", SHELL_FONT_DISPLAY, 30.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
+
+			char bench_buf[256];
+			if (DevBenchRunCount > 0 && !DevBenchTimestamp.empty()) {
+				snprintf(bench_buf, sizeof(bench_buf),
+					"RUN #%d (%s)   \xE2\x80\xA2   CONTRACTS %d/%d   \xE2\x80\xA2   SIMS %d/%d   \xE2\x80\xA2   PROFILE %s   \xE2\x80\xA2   ELAPSED %.1f MS",
+					DevBenchRunCount, DevBenchTimestamp.c_str(),
+					DevBenchReport.ContractPassed, DevBenchReport.ContractTotal,
+					DevBenchReport.SimPassed, DevBenchReport.SimTotal,
+					DevSuite::Profile_Label(DevBenchReport.ProfileFilter),
+					DevBenchReport.ElapsedMs);
+			} else {
+				snprintf(bench_buf, sizeof(bench_buf),
+					"CONTRACTS %d/%d   \xE2\x80\xA2   SIMS %d/%d   \xE2\x80\xA2   PROFILE %s   \xE2\x80\xA2   ELAPSED %.1f MS",
+					DevBenchReport.ContractPassed, DevBenchReport.ContractTotal,
+					DevBenchReport.SimPassed, DevBenchReport.SimTotal,
+					DevSuite::Profile_Label(DevBenchReport.ProfileFilter),
+					DevBenchReport.ElapsedMs);
+			}
+			Marquee(canvas, bx + 212.0f, sy + 18.0f, bw - 260.0f, bench_buf, SHELL_FONT_MONO, 24.0f, SHELL_WHITE, 0.08f);
+
+			snprintf(bench_buf, sizeof(bench_buf), "%s   \xE2\x80\xA2   REPORT: %s",
+				DevBenchReport.CTest.StatusLine.c_str(),
+				DevBenchReport.ReportFilePath.empty() ? "in-memory" : DevBenchReport.ReportFilePath.c_str());
+			Marquee(canvas, bx + 212.0f, sy + 52.0f, bw - 260.0f, bench_buf, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, 0.06f);
+
+			std::vector<DevBenchRowType> rows = Build_Dev_Bench_Rows();
+			float row_left = bx + 32.0f;
+			float roww = bw - 88.0f;
+			float listy = sy + 114.0f;
+			float listh = bh - (listy - by) - 118.0f;
+			float rowh = 56.0f;
+			DevBenchRows = std::max(1, (int)(listh / rowh));
+			int max_scroll = std::max(0, (int)rows.size() - DevBenchRows);
+			DevBenchScroll = std::clamp(DevBenchScroll, 0, max_scroll);
+
+			float col_sim1 = row_left + 18.0f;
+			float col_sim2 = row_left + 350.0f;
+			float col_sim3 = row_left + 910.0f;
+			float col_sim4 = row_left + 1170.0f;
+			float col_sim5 = row_left + 1440.0f;
+			float col_sim6 = row_left + 1680.0f;
+			float col_sim7 = row_left + roww - 24.0f;
+
+			for (int i = 0; i < DevBenchRows && DevBenchScroll + i < (int)rows.size(); i++) {
+				DevBenchRowType const & item = rows[DevBenchScroll + i];
+				float ry = listy + i * rowh;
+				if (item.Kind == DevBenchRowType::SECTION) {
+					canvas.Fill(row_left, ry + 10.0f, 6.0f, rowh - 20.0f, item.Ok ? SHELL_GREEN : SHELL_RED);
+					canvas.Text(row_left + 18.0f, ry + 14.0f, item.Col1.c_str(), SHELL_FONT_MONO, 23.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.12f);
+					canvas.Text(row_left + roww - 16.0f, ry + 15.0f, item.Col2.c_str(), SHELL_FONT_MONO, 20.0f, item.Ok ? SHELL_GREEN : SHELL_RED, SHELL_ALIGN_RIGHT, 0.08f);
+					canvas.Fill(row_left, ry + rowh - 4.0f, roww, 2.0f, SHELL_RULE);
+				} else if (item.Kind == DevBenchRowType::SIM_HEADER) {
+					canvas.Text(col_sim1, ry + 16.0f, item.Col1.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
+					canvas.Text(col_sim2, ry + 16.0f, item.Col2.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
+					canvas.Text(col_sim3, ry + 16.0f, item.Col3.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
+					canvas.Text(col_sim4, ry + 16.0f, item.Col4.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
+					canvas.Text(col_sim5, ry + 16.0f, item.Col5.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
+					canvas.Text(col_sim6, ry + 16.0f, item.Col6.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.10f);
+					canvas.Text(col_sim7, ry + 16.0f, item.Col7.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.10f);
+					canvas.Fill(row_left, ry + rowh - 4.0f, roww, 2.0f, SHELL_RULE);
+				} else if (item.Kind == DevBenchRowType::CONTRACT) {
+					canvas.Fill(row_left, ry, roww, rowh - 4.0f, (i % 2 == 0) ? SHELL_PANEL : SHELL_PANEL2);
+					canvas.Text(row_left + 18.0f, ry + 14.0f, item.Col1.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
+					canvas.Text(row_left + 350.0f, ry + 14.0f, item.Col2.c_str(), SHELL_FONT_MONO, 22.0f, item.Ok ? SHELL_GREEN : SHELL_RED, SHELL_ALIGN_LEFT, 0.10f);
+					canvas.Text(row_left + 480.0f, ry + 15.0f, item.Col3.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.06f);
+					Marquee(canvas, row_left + 780.0f, ry + 15.0f, roww - 800.0f, item.Col4.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, 0.04f);
+				} else if (item.Kind == DevBenchRowType::SIM_ROW) {
+					canvas.Fill(row_left, ry, roww, rowh - 4.0f, (i % 2 == 0) ? SHELL_PANEL : SHELL_PANEL2);
+					canvas.Text(col_sim1, ry + 14.0f, item.Col1.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
+					Marquee(canvas, col_sim2, ry + 15.0f, col_sim3 - col_sim2 - 20.0f, item.Col2.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, 0.04f);
+					canvas.Text(col_sim3, ry + 15.0f, item.Col3.c_str(), SHELL_FONT_MONO, 21.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.06f);
+					canvas.Text(col_sim4, ry + 15.0f, item.Col4.c_str(), SHELL_FONT_MONO, 21.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.06f);
+					canvas.Text(col_sim5, ry + 15.0f, item.Col5.c_str(), SHELL_FONT_MONO, 21.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.06f);
+					canvas.Text(col_sim6, ry + 15.0f, item.Col6.c_str(), SHELL_FONT_MONO, 21.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.06f);
+					canvas.Text(col_sim7, ry + 14.0f, item.Col7.c_str(), SHELL_FONT_MONO, 22.0f, item.Ok ? SHELL_GREEN : SHELL_RED, SHELL_ALIGN_RIGHT, 0.10f);
+				} else {
+					canvas.Fill(row_left, ry, roww, rowh - 4.0f, SHELL_PANEL);
+					Marquee(canvas, row_left + 18.0f, ry + 15.0f, roww - 36.0f, item.Col1.c_str(), SHELL_FONT_MONO, 20.0f, item.Ok ? SHELL_MUTED : SHELL_RED, 0.04f);
+				}
+			}
+
+			if (max_scroll > 0) {
+				float sb_x = bx + bw - 38.0f;
+				float sb_h = DevBenchRows * rowh - 4.0f;
+				canvas.Fill(sb_x, listy, 10.0f, sb_h, SHELL_RULE);
+				float thumb_h = std::max(44.0f, sb_h * (DevBenchRows / (float)rows.size()));
+				float thumb_y = listy + (sb_h - thumb_h) * (DevBenchScroll / (float)max_scroll);
+				canvas.Fill(sb_x, thumb_y, 10.0f, thumb_h, Is_Hover_Id(OP_DEV_BENCH_SCROLL) ? SHELL_WHITE : SHELL_GREEN);
+				Hit(sb_x - 14.0f, listy, 36.0f, sb_h, OP_DEV_BENCH_SCROLL, 0, SHELL_HIT_DRAG);
+			}
+
+			if (DevBenchCopied) {
+				canvas.Text(bx + 36.0f, by + bh - 74.0f, "COPIED REPORT TO CLIPBOARD",
+					SHELL_FONT_MONO, 21.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.08f);
+			} else if (just_finished) {
+				snprintf(bench_buf, sizeof(bench_buf), "RUN #%d COMPLETE IN %.1f MS (%s)  \xE2\x80\xA2  REPORT SAVED",
+					std::max(1, DevBenchRunCount), DevBenchReport.ElapsedMs, DevBenchTimestamp.c_str());
+				canvas.Text(bx + 36.0f, by + bh - 74.0f, bench_buf,
+					SHELL_FONT_MONO, 21.0f, DevBenchReport.AllPassed ? SHELL_GREEN : SHELL_RED, SHELL_ALIGN_LEFT, 0.08f);
+			} else {
+				canvas.Text(bx + 36.0f, by + bh - 74.0f, "SCROLL OR DRAG BAR  \xE2\x80\xA2  ESC TO CLOSE",
+					SHELL_FONT_MONO, 21.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
+			}
+
+			float btn_x = bx + bw - 32.0f - 240.0f;
+			Button(canvas, btn_x, by + bh - 92.0f, 240.0f, 68.0f, "CLOSE", OP_DEV_BENCH_CLOSE, 0, true);
+			btn_x -= 16.0f + 290.0f;
+			Button(canvas, btn_x, by + bh - 92.0f, 290.0f, 68.0f, "COPY REPORT", OP_DEV_BENCH_COPY, 0, false);
+			btn_x -= 16.0f + 240.0f;
+			Button(canvas, btn_x, by + bh - 92.0f, 240.0f, 68.0f, "RE-RUN", OP_DEV_BENCH_RERUN, 0, false);
+			if (DevBenchReport.CTest.BuildTreeFound) {
+				btn_x -= 16.0f + 260.0f;
+				Button(canvas, btn_x, by + bh - 92.0f, 260.0f, 68.0f, "RUN CTEST", OP_DEV_BENCH_CTEST, 0, false);
+			}
 		}
 	}
 
@@ -7440,7 +7972,7 @@ void OptionsScreenClass::Drag(int id, int arg, float fraction)
 		PlaylistScroll = (int)std::lround(fraction * max_scroll);
 		return;
 	}
-	if (id == OP_DEV_BENCH_SCROLL && DevBenchOpen) {
+	if (id == OP_DEV_BENCH_SCROLL && DevBenchOpen && !DevBenchRunning) {
 		int total = (int)Build_Dev_Bench_Rows().size();
 		int max_scroll = std::max(0, total - DevBenchRows);
 		DevBenchScroll = (int)std::lround(fraction * max_scroll);
@@ -7535,7 +8067,7 @@ void OptionsScreenClass::Wheel(int id, int arg, int steps)
 		PlaylistScroll = std::clamp(PlaylistScroll - steps * 3, 0, max_scroll);
 		return;
 	}
-	if (DevBenchOpen) {
+	if (DevBenchOpen && !DevBenchRunning) {
 		int total = (int)Build_Dev_Bench_Rows().size();
 		int max_scroll = std::max(0, total - DevBenchRows);
 		DevBenchScroll = std::clamp(DevBenchScroll - steps * 3, 0, max_scroll);
@@ -7623,6 +8155,7 @@ void OptionsScreenClass::Wheel(int id, int arg, int steps)
 		case OS_NET_MESSAGES:
 		case OS_ACCESS_CURSOR:
 		case OS_ACCESS_HUDCOLOUR:
+		case OS_SHELLTHEME:
 		case OS_ACCESS_HEALTHBARS:
 		case OS_ACCESS_FLASHES:
 		case OS_ACCESS_STATIC:
@@ -7938,6 +8471,46 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.IsIonStormRadio = !Options.IsIonStormRadio;
 			break;
 
+		case OS_MIX_PRESET:
+			Options.AudioMixPreset = (Options.AudioMixPreset + (direction < 0 ? 3 : 1)) % 4;
+			Spatial.Apply_Mix_Preset();
+			break;
+
+		case OS_ACOUSTIC_REVERB:
+			Options.IsAcousticReverb = !Options.IsAcousticReverb;
+			Spatial.Apply_Mix_Preset();
+			break;
+
+		case OS_BLAST_CONCUSSION:
+			Options.IsSuperweaponConcussion = !Options.IsSuperweaponConcussion;
+			break;
+
+		case OS_HEADPHONE_CROSSFEED:
+			Options.IsHeadphoneCrossfeed = !Options.IsHeadphoneCrossfeed;
+			Spatial.Apply_Mix_Preset();
+			break;
+
+		case OS_DYNAMIC_MUSIC:
+			Options.IsDynamicMusic = !Options.IsDynamicMusic;
+			break;
+
+		case OS_FOLEY_DESTRUCTION:
+			Options.IsFoleyDestruction = !Options.IsFoleyDestruction;
+			break;
+
+		case OS_RADIO_VOICE_FILTER:
+			Options.IsRadioVoiceFilter = !Options.IsRadioVoiceFilter;
+			Spatial.Apply_Mix_Preset();
+			break;
+
+		case OS_SPATIAL_CMD_VOICES:
+			Options.IsSpatialCommandVoices = !Options.IsSpatialCommandVoices;
+			break;
+
+		case OS_DIEGETIC_UI_AUDIO:
+			Options.IsDiegeticUiAudio = !Options.IsDiegeticUiAudio;
+			break;
+
 		case OS_IDLE_CHATTER:
 			Options.IsIdleChatter = !Options.IsIdleChatter;
 			break;
@@ -7951,6 +8524,10 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.BoxSelectSkipsHarvesters = !Options.BoxSelectSkipsHarvesters;
 			break;
 
+		case OS_FILTER_BANDBOX:
+			Options.FilterBandBoxSelection = !Options.FilterBandBoxSelection;
+			break;
+
 		case OS_MOVE_PREVIEW:
 			Options.MovePreview = !Options.MovePreview;	// Local input and drawing only (moveprev.h).
 			break;
@@ -7961,14 +8538,7 @@ void OptionsScreenClass::Change(int setting, int direction)
 			break;
 
 		case OS_TARGETLASERS:
-			Options.TargetLasers = !Options.TargetLasers;	// Render-only; clear active beams when switched off.
-			if (!Options.TargetLasers) {
-				for (int i = 0; i < Units.Count(); i++) {
-					if (Units[i] != NULL) {
-						Units[i]->TargetingLaserTimer = 0;
-					}
-				}
-			}
+			Options.TargetLasers = !Options.TargetLasers;	// Render-only toggle; beams are filtered at draw time.
 			break;
 
 		case OS_TOOLTIPS:
@@ -7994,6 +8564,13 @@ void OptionsScreenClass::Change(int setting, int direction)
 
 		case OS_ACCESS_HUDCOLOUR:
 			AccessOptions.HudHouseColour = !AccessOptions.HudHouseColour;
+			break;
+
+		case OS_SHELLTHEME:
+			Options.ShellTheme = (std::clamp(Options.ShellTheme, 0, 3) + (direction < 0 ? 3 : 1)) % 4;
+			if (Holo_Page()) {
+				HoloShellClass::Get().Set_Scheme_Theme(Holo_Page_Theme());
+			}
 			break;
 
 		case OS_ACCESS_HEALTHBARS:
@@ -8183,6 +8760,39 @@ void OptionsScreenClass::Revert_Mode(void)
 
 bool OptionsScreenClass::Tick(DWORD now)
 {
+	if (DevBenchRunning) {
+		bool const worker_done = DevBenchJob && DevBenchJob->Done.load(std::memory_order_acquire);
+		bool const cancelled = DevBenchJob && DevBenchJob->Cancel.load(std::memory_order_relaxed);
+		if (worker_done && (cancelled || (now - DevBenchRunStartTick) >= DEVBENCH_MIN_VISUAL_MS)) {
+			if (DevBenchWorker.joinable()) {
+				DevBenchWorker.join();
+			}
+			if (!cancelled && DevBenchJob) {
+				std::lock_guard<std::mutex> lock(DevBenchJob->Mutex);
+				DevBenchReport = std::move(DevBenchJob->Result);
+				DevBenchHasReport = true;
+				DevBenchCopied = false;
+				DevBenchScroll = 0;
+				DevBenchTimestamp = Shell_Dev_Bench_Timestamp();
+				DevBenchCompleteTick = now;
+				Shell_Play_Sound(DevBenchReport.AllPassed ? SHELL_SFX_SELECT : SHELL_SFX_BACK);
+			}
+			DevBenchRunning = false;
+			DevBenchRunningCTest = false;
+			DevBenchLastDrawTick = now;
+			DevBenchJob.reset();
+			return(true);
+		}
+		if (DevBenchLastDrawTick == 0 || (now - DevBenchLastDrawTick) >= 33) {
+			DevBenchLastDrawTick = now;
+			return(true);
+		}
+		return(false);
+	}
+	if (DevBenchOpen && DevBenchCompleteTick != 0 && (now - DevBenchCompleteTick) >= DEVBENCH_FLASH_MS) {
+		DevBenchCompleteTick = 0;
+		return(true);
+	}
 	if (Confirming) {
 		if (now - ConfirmStart >= CONFIRM_MS) {
 			Revert_Mode();
@@ -8286,6 +8896,10 @@ int OptionsScreenClass::Click(int id, int arg, int direction)
 			VideoPage = (VideoPage + 1) % VIDEO_PAGES;
 			break;
 
+		case OP_AUDIO_PAGE:
+			AudioPage = (AudioPage + 1) % 2;
+			break;
+
 		case OP_DEV_PAGE:
 			DevPage = (DevPage + 1) % DEV_PAGES;
 			break;
@@ -8328,6 +8942,10 @@ int OptionsScreenClass::Click(int id, int arg, int direction)
 		case OP_REPLIES_RESET:
 			QuickReplies.Reset();
 			Options.Save_Settings();
+			break;
+
+		case OP_TEST_VOICE:
+			if (Audio_Available()) Taunt_Play_Random_Voice(Holo_Page_Nod());
 			break;
 
 		case OP_PLAYLIST_OPEN:
@@ -8418,25 +9036,34 @@ int OptionsScreenClass::Click(int id, int arg, int direction)
 		}
 
 		case OP_DEV_BENCH_VIEW:
-			if (DevBenchHasReport) {
+			if (DevBenchRunning || DevBenchHasReport) {
 				DevBenchCopied = false;
 				DevBenchOpen = true;
 			}
 			break;
 
 		case OP_DEV_BENCH_RERUN:
-			Run_Dev_Bench(false);
+			if (!DevBenchRunning) {
+				Run_Dev_Bench(false);
+			}
 			break;
 
 		case OP_DEV_BENCH_CTEST:
-			Run_Dev_Bench(true);
+			if (!DevBenchRunning) {
+				Run_Dev_Bench(true);
+			}
 			break;
 
 		case OP_DEV_BENCH_COPY:
-			Copy_Dev_Bench_Report();
+			if (!DevBenchRunning) {
+				Copy_Dev_Bench_Report();
+			}
 			break;
 
 		case OP_DEV_BENCH_CLOSE:
+			if (DevBenchRunning && DevBenchJob) {
+				DevBenchJob->Cancel.store(true, std::memory_order_relaxed);
+			}
 			DevBenchOpen = false;
 			break;
 	}
@@ -8475,6 +9102,15 @@ int OptionsScreenClass::Key(int code, int key)
 		return(-1);
 	}
 	if (DevBenchOpen) {
+		if (DevBenchRunning) {
+			if (code == VK_ESCAPE) {
+				if (DevBenchJob) {
+					DevBenchJob->Cancel.store(true, std::memory_order_relaxed);
+				}
+				DevBenchOpen = false;
+			}
+			return(-1);
+		}
 		if (code == VK_ESCAPE || code == VK_RETURN) {
 			if (code == VK_RETURN) {
 				Shell_Play_Sound(SHELL_SFX_SELECT);
@@ -8761,10 +9397,30 @@ void OptionsScreenClass::Match_Shoot(void)
 	for (int section : {Section, (int)OPS_VIDEO}) {
 		Section = section;
 		Dirty = true;
-		Step();
 		char name[64];
 		snprintf(name, sizeof(name), "match_options_%s", OptionPageNames[section]);
-		Holo_Shot_Page_Still(*this, Holo_Page(), name);
+		if (Holo_Shot_Hud_Trial() && Holo_Shot_Folder() != nullptr) {
+			Video_Hold_Cloud_Overlay(true);
+			// Warm 4 frames so the newly selected page is on the swapchain before requesting the shot.
+			for (int step = 0; step < 4; step++) {
+				Dirty = true;
+				Step();
+				Sleep(17);
+			}
+			std::string const path = std::string(Holo_Shot_Folder()) + "\\" + name + ".png";
+			bool const asked = Backend_Request_Screenshot_Report(path.c_str(), name);
+			for (int step = 0; step < 8; step++) {
+				Dirty = true;
+				Step();
+				Sleep(17);
+			}
+			bool const written = Backend_Wait_Screenshots(5000);
+			Video_Hold_Cloud_Overlay(false);
+			DebugString("HoloShot: %s %s (gpu-modal)\n", name, asked && written ? "saved" : "FAILED");
+		} else {
+			Step();
+			Holo_Shot_Page_Still(*this, Holo_Page(), name);
+		}
 	}
 	End();
 	GameInFocus = focus;

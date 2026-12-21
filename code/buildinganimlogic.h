@@ -98,9 +98,64 @@ namespace BuildingAnimLogic
 			|| (special_anim_damaged != nullptr && special_anim_damaged[0] != '\0'));
 	}
 
+	inline bool Has_Anim_Spec(char const * normal, char const * damaged)
+	{
+		return((normal != nullptr && normal[0] != '\0')
+			|| (damaged != nullptr && damaged[0] != '\0'));
+	}
+
 	inline bool Silo_Launch_Displaces_Active_One(bool is_nuke_silo, bool special_one_running)
 	{
 		return(is_nuke_silo && special_one_running);
+	}
+
+	inline bool Silo_Launch_Displaces_Active_One(
+		bool is_nuke_silo,
+		bool special_one_running,
+		bool special_two_running,
+		bool special_three_running)
+	{
+		return(is_nuke_silo && (special_one_running || special_two_running || special_three_running));
+	}
+
+	enum class SiloAnimAction : unsigned char {
+		None = 0,
+		StartSpecialTwo = 1,
+		StartSpecialThree = 2,
+		RestoreActiveOne = 3,
+	};
+
+	inline SiloAnimAction Silo_Next_Anim_On_Detach(
+		int detached_slot,
+		bool is_nuke_silo,
+		bool constructing_or_selling,
+		int strength,
+		bool active_one_running,
+		bool has_special_two,
+		bool has_special_three)
+	{
+		if (!is_nuke_silo || constructing_or_selling || strength <= 0) {
+			return(SiloAnimAction::None);
+		}
+		if (detached_slot == BANIM_SPECIAL_ONE) {
+			if (has_special_two) {
+				return(SiloAnimAction::StartSpecialTwo);
+			}
+			if (has_special_three) {
+				return(SiloAnimAction::StartSpecialThree);
+			}
+			return(!active_one_running ? SiloAnimAction::RestoreActiveOne : SiloAnimAction::None);
+		}
+		if (detached_slot == BANIM_SPECIAL_TWO) {
+			if (has_special_three) {
+				return(SiloAnimAction::StartSpecialThree);
+			}
+			return(!active_one_running ? SiloAnimAction::RestoreActiveOne : SiloAnimAction::None);
+		}
+		if (detached_slot == BANIM_SPECIAL_THREE) {
+			return(!active_one_running ? SiloAnimAction::RestoreActiveOne : SiloAnimAction::None);
+		}
+		return(SiloAnimAction::None);
 	}
 
 	inline bool Silo_Launch_Restores_Active_One(

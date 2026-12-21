@@ -1104,6 +1104,7 @@ class MapSelectScreenClass : public EarthViewClass
 		virtual int Abandoned(void) override {return(Selected + 1);}
 		virtual bool Header_Nod(void) const override {return(!GDI);}
 		// The map is about a side and wears its scheme on the holotable, as the briefing that follows does.
+		virtual ShellThemeMode Holo_Page_Theme(void) const override {return(GDI ? SHELL_THEME_GDI : SHELL_THEME_NOD);}
 		virtual bool Holo_Page_Nod(void) const override {return(!GDI);}
 		virtual void Earth_Focus(int & chosen, int & hovered, double & origin_lat, double & origin_lon) const override;
 		// Test only (HoloShotSet=s3001): a still once the courses are plotted, then the chosen operation is taken.
@@ -2938,8 +2939,12 @@ void MapSelectScreenClass::Draw_Brief(ShellCanvasClass & canvas, DWORD now)
 	}
 	float h = std::max(236.0f, 88.0f + 16.0f + (float)lines.size() * lineh);
 	float y = MAP_BOTTOM - 24.0f - h;
-	canvas.Fill(x, y, w, h, SHELL_BLACK, 225);
-	canvas.Frame(x, y, w, h, 2.0f, SHELL_RULE);
+	canvas.Fill(x, y, w, h, SHELL_BLACK, Holo_Drawing(canvas) ? 178 : 225);
+	if (Holo_Drawing(canvas)) {
+		canvas.Fill(x, y, w, 2.0f, Dress.Accent, 180);
+	} else {
+		canvas.Frame(x, y, w, h, 2.0f, SHELL_RULE);
+	}
 	canvas.Fill(x, y, 10.0f, h, Dress.Accent);
 
 	char const * voice = Dress.Voice;
@@ -3798,15 +3803,17 @@ WdtScreenClass::WdtScreenClass(bool holo) :
 	// it (the Aleutians, St. Lawrence Island) Equal_Ring draws on both edges.
 	EqualMode = 1;
 	EqualMeridian = 11.0;
-	HaveMap = Load_Wdt_Geo(Geo) > 0;
-	if (HaveMap && !Holo) {
-		Home = Frame_All();
-		View = Home;
-		Load_Earth_Maps();
-		HaveMap = HaveEarth;
-	}
-	if (Holo) {
-		// The tour opens at zoom 1.4 on its first theatre, nothing selected (template.html:701).
+	if (!Holo) {
+		HaveMap = Load_Wdt_Geo(Geo) > 0;
+		if (HaveMap) {
+			Home = Frame_All();
+			View = Home;
+			Load_Earth_Maps();
+			HaveMap = HaveEarth;
+		}
+	} else {
+		// Holo mode renders the GPU globe directly; skip multi-LOD polygon simplification on the main thread.
+		HaveMap = true;
 		HoloShellClass::Get().Start_Globe();
 		Selected = -1;
 	}
@@ -4127,6 +4134,18 @@ CameraType WdtScreenClass::Frame_All(void) const
 
 void WdtScreenClass::Region_Centre(int region, double & lat, double & lon) const
 {
+	if (Holo && region >= 0 && region < HOLO_TERRITORIES) {
+		HoloTerritoryType const & t = HoloShellClass::Get().Territory(region);
+		if (t.Placed) {
+			lat = t.Lat;
+			lon = t.Lon;
+			return;
+		}
+		WDTTheatreType const & th = WDT_Slot_Theatre(region);
+		lat = th.MarkLat;
+		lon = th.MarkLon;
+		return;
+	}
 	if (Geo[region].Placed) {
 		lat = Geo[region].Lat;
 		lon = Geo[region].Lon;
@@ -4157,7 +4176,7 @@ bool WdtScreenClass::Theatre_Centre(int part, double & lat, double & lon) const
 	double lons[WDT_TOUR_SLICE];
 	int n = 0;
 	for (int region = part * WDT_TOUR_SLICE; region < (part + 1) * WDT_TOUR_SLICE && region < WDT_REGIONS; region++) {
-		if (!Geo[region].Placed && Geo[region].Rings.empty()) continue;
+		if (!Holo && !Geo[region].Placed && Geo[region].Rings.empty()) continue;
 		Region_Centre(region, lats[n], lons[n]);
 		n++;
 	}
@@ -5544,7 +5563,7 @@ void WdtScreenClass::Render(ShellCanvasClass & canvas)
 		{"FRONT", front, SHELL_WHITE, SHELL_BLACK},
 	};
 	char code[128];
-	snprintf(code, sizeof(code), "TOUR " SHELL_DOT " CYCLE %d " SHELL_DOT " %d TERRITORIES " SHELL_DOT " %d CHALLENGES MET", Tour.CycleID, WDT_TOUR_SLOTS, Challenges_Met(-1));
+	snprintf(code, sizeof(code), "CYCLE %d " SHELL_DOT " %d TERRITORIES " SHELL_DOT " %d CHALLENGES MET", Tour.CycleID, WDT_TOUR_SLOTS, Challenges_Met(-1));
 	// The side's emblem in place of the game logo, the title beside it (menu stage 2, readings 65, 80, 97).
 	Header_Emblem(canvas, "WORLD DOMINATION TOUR", Header_Nod(), code, tiles);
 
@@ -5766,7 +5785,7 @@ void WdtScreenClass::Holo_Frame(double dt)
 		HoloSchemeNod = (int)nod;
 		Dirty = true;
 	}
-	holo.Set_Scheme(Holo_Palette(nod), nod);
+	holo.Set_Scheme_Theme(nod ? SHELL_THEME_NOD : SHELL_THEME_GDI);
 	int const selected = (Selected >= 0 && Selected < (int)Front.size()) ? Front[Selected] : -1;
 	holo.Set_Highlight(selected, HoloHover);
 	holo.Set_Pointer(MouseX, MouseY);
@@ -5799,15 +5818,19 @@ void WdtScreenClass::Holo_Frame(double dt)
 	}
 	holo.Add_Page();
 	TourMarquees.Pass();
+	if (Shell_Has_Spin_Emblem(nod)) {
+		holo.Add_Spinning_Emblem(15, nod, OpsMapDress::TOUR_EMBLEM_X, OpsMapDress::TOUR_EMBLEM_Y, OpsMapDress::TOUR_EMBLEM_H, true, 1.0f);
+	}
 }
 
 
 // A .panel with its .hd (tag and title); returns the top of its body.
 float WdtScreenClass::Holo_Panel(ShellCanvasClass & canvas, HoloPaletteType const & pal, float x, float y, float w, float h, char const * tag, unsigned tagbg, char const * title)
 {
-	canvas.Fill(x, y, w, h, pal.Pr, 168);
-	canvas.Frame(x, y, w, h, 2.0f, pal.Rule);
-	canvas.Fill(x + 2.0f, y + 66.0f, w - 4.0f, 2.0f, pal.Rule);
+	canvas.Fill(x, y, w, h, pal.Pr, 152);
+	canvas.Fill(x, y, w, 2.0f, pal.Amber, 175);
+	canvas.Fill(x, y + h - 2.0f, w, 2.0f, pal.Hair, 210);
+	canvas.Fill(x + 2.0f, y + 66.0f, w - 4.0f, 2.0f, pal.Hair);
 	float tagw = canvas.Measure(tag, SHELL_FONT_MONO, 20.0f, 0.16f) + 48.0f;
 	if (strcmp(tag, "W3N") == 0) {
 		// Gemini's W3N mark in place of the letters (decision 24), on the W3N box's own dark fill: its brass
@@ -5869,7 +5892,7 @@ void WdtScreenClass::Holo_Button(ShellCanvasClass & canvas, HoloPaletteType cons
 		mark = Shell_Focus(canvas, x, y, w, h, Holo_Focus_Palette(pal), true);
 		if (hover) mark.Border = mark.Accent;
 	} else {
-		canvas.Fill(x, y, w, h, 0x050607, 204);
+		canvas.Fill(x, y, w, h, 0x040708, 168);
 	}
 	Shell_Focus_Frame(canvas, x, y, w, h, 2.0f, mark);
 	// A disabled button's label keeps about 3:1 on its ground (decision 31).
@@ -5894,21 +5917,23 @@ void WdtScreenClass::Render_Holo(ShellCanvasClass & canvas)
 
 	// The scheme's emblem in place of the game logo, the title 16 css right of it on its middle, the cycle line under the
 	// title at its old distance (menu stage 2, readings 65 and 80).
-	char const * const emblem = nod ? "NOD.PNG" : "GDI.PNG";
 	float const eh = OpsMapDress::TOUR_EMBLEM_H;
 	float ew = eh;
-	int iw = 0;
-	int ih = 0;
-	if (Shell_Image_Size(emblem, iw, ih) && iw > 0 && ih > 0) {
-		ew = eh * iw / ih;
-		canvas.Draw_Image(emblem, OpsMapDress::TOUR_EMBLEM_X, OpsMapDress::TOUR_EMBLEM_Y, ew, eh);
-	} else {
-		Holo_Draw_Mark(canvas, nod ? HOLO_MARK_NOD : HOLO_MARK_GDI, OpsMapDress::TOUR_EMBLEM_X, OpsMapDress::TOUR_EMBLEM_Y, eh, nod ? pal.Red : pal.Gdi);
+	if (!Shell_Has_Spin_Emblem(nod)) {
+		char const * const emblem = nod ? "NOD.PNG" : "GDI.PNG";
+		int iw = 0;
+		int ih = 0;
+		if (Shell_Image_Size(emblem, iw, ih) && iw > 0 && ih > 0) {
+			ew = eh * iw / ih;
+			canvas.Draw_Image(emblem, OpsMapDress::TOUR_EMBLEM_X, OpsMapDress::TOUR_EMBLEM_Y, ew, eh);
+		} else {
+			Holo_Draw_Mark(canvas, nod ? HOLO_MARK_NOD : HOLO_MARK_GDI, OpsMapDress::TOUR_EMBLEM_X, OpsMapDress::TOUR_EMBLEM_Y, eh, nod ? pal.Red : pal.Gdi);
+		}
 	}
 	OpsMapDress::TitleType const title = OpsMapDress::Title_Beside(OpsMapDress::TOUR_EMBLEM_X, OpsMapDress::TOUR_EMBLEM_Y, ew, eh, 44.0f);
 	canvas.Text(title.X, Holo_Css_Text(title.Top, 44.0f), "WORLD DOMINATION TOUR", SHELL_FONT_DISPLAY, 44.0f, pal.White, SHELL_ALIGN_LEFT, 0.08f);
 	char sub[128];
-	snprintf(sub, sizeof(sub), "TOUR " SHELL_DOT " CYCLE %d " SHELL_DOT " %d TERRITORIES " SHELL_DOT " %d CHALLENGES MET", Tour.CycleID, WDT_TOUR_SLOTS, Challenges_Met(-1));
+	snprintf(sub, sizeof(sub), "CYCLE %d " SHELL_DOT " %d TERRITORIES " SHELL_DOT " %d CHALLENGES MET", Tour.CycleID, WDT_TOUR_SLOTS, Challenges_Met(-1));
 	canvas.Text(title.X, Holo_Css_Text(title.Top + 44.0f * 1.25f + 16.0f, 20.0f), sub, SHELL_FONT_MONO, 20.0f, pal.Muted, SHELL_ALIGN_LEFT, 0.2f);
 	Holo_Status(canvas, pal, nod);
 	// The build line (decision 28) in the menu's footer-link style, right-aligned to the page's right edge, in the
@@ -5943,14 +5968,10 @@ void WdtScreenClass::Holo_Status(ShellCanvasClass & canvas, HoloPaletteType cons
 	float const logo_w = (Shell_Image_Size(logo, iw, ih) && ih > 0) ? logo_h * iw / ih : 0.0f;
 	bool const chosen = !Choosing();
 	char const * side = !chosen ? "NOT CHOSEN" : (Tour.Side == 3 ? "NOD" : "GDI");
-	char const * chip = Tour.Side == 3 ? "CABAL" : "EVA";
-	unsigned const chip_ink = Tour.Side == 3 ? Holo_Hi(pal, pal.Red) : pal.Gdi;
-
-	float const chip_w = chosen ? canvas.Measure(chip, SHELL_FONT_MONO, 19.0f, 0.14f) + 24.0f + 4.0f + 16.0f : 0.0f;
 	float const w1 = std::max(256.0f, logo_w + 72.0f);
 	// A chosen side carries its faction mark left of its name (decision 25), one text size high.
 	float const mark_w = chosen ? Holo_Mark_Width(Tour.Side == 3 ? HOLO_MARK_NOD : HOLO_MARK_GDI, 26.0f) + Holo_Side_Mark_Gap(26.0f) : 0.0f;
-	float const w2 = std::max(256.0f, std::max(canvas.Measure("SIDE", SHELL_FONT_MONO, 19.0f, 0.16f), mark_w + canvas.Measure(side, SHELL_FONT_DISPLAY, 26.0f, 0.05f) + chip_w) + 72.0f);
+	float const w2 = std::max(256.0f, std::max(canvas.Measure("SIDE", SHELL_FONT_MONO, 19.0f, 0.16f), mark_w + canvas.Measure(side, SHELL_FONT_DISPLAY, 26.0f, 0.05f)) + 72.0f);
 	float const w3 = 840.0f + 72.0f;
 	float const top = 96.0f;
 	float const total = w1 + w2 + w3 + 8.0f;
@@ -5971,8 +5992,7 @@ void WdtScreenClass::Holo_Status(ShellCanvasClass & canvas, HoloPaletteType cons
 	x += 2.0f;
 	canvas.Text(x + 36.0f, Holo_Css_Text(117.0f, 19.0f), "SIDE", SHELL_FONT_MONO, 19.0f, pal.Muted, SHELL_ALIGN_LEFT, 0.16f);
 	if (chosen) Holo_Draw_Mark(canvas, Tour.Side == 3 ? HOLO_MARK_NOD : HOLO_MARK_GDI, x + 36.0f, 152.0f + (26.0f * 1.25f - 26.0f) / 2.0f, 26.0f, pal.White);
-	float const nw = mark_w + canvas.Text(x + 36.0f + mark_w, Holo_Css_Text(152.0f, 26.0f), side, SHELL_FONT_DISPLAY, 26.0f, pal.White, SHELL_ALIGN_LEFT, 0.05f);
-	if (chosen) Holo_Chip(canvas, x + 36.0f + nw + 16.0f, 154.0f, chip, 19.0f, 12.0f, 4.0f, chip_ink, chip_ink, 0, 0, 0.14f, false);
+	canvas.Text(x + 36.0f + mark_w, Holo_Css_Text(152.0f, 26.0f), side, SHELL_FONT_DISPLAY, 26.0f, pal.White, SHELL_ALIGN_LEFT, 0.05f);
 	x += w2;
 
 	canvas.Fill(x, top + 2.0f, 2.0f, 108.0f, pal.Rule);
@@ -6021,7 +6041,7 @@ void WdtScreenClass::Holo_Theatres(ShellCanvasClass & canvas, HoloPaletteType co
 		// The chosen theatre is a selected tab: the focus mark (decision 32), its key cap in the accent.
 		ShellFocusInkType mark = {pal.White, pal.Muted, hover ? Holo_Hi(pal, pal.Rule2) : pal.Rule};
 		mark.Accent = Holo_Hi(pal, pal.White);
-		canvas.Fill(x, y, w, h, 0x050607, 184);
+		canvas.Fill(x, y, w, h, 0x040708, 162);
 		if (on) mark = Shell_Focus(canvas, x, y, w, h, Holo_Focus_Palette(pal));
 		Shell_Focus_Frame(canvas, x, y, w, h, 2.0f, mark);
 		// The key cap on the dark card: a highlight (decision 26).
@@ -6330,8 +6350,9 @@ void WdtScreenClass::Holo_Footer(ShellCanvasClass & canvas, HoloPaletteType cons
 		status = "SELECT A CONTESTED TERRITORY";
 	}
 	bool const warn = error || ConfirmReset || ConfirmSide;
-	canvas.Fill(x, y, statusw, h, 0x050607, 204);
-	canvas.Frame(x, y, statusw, h, 2.0f, pal.Rule);
+	canvas.Fill(x, y, statusw, h, 0x040708, 172);
+	canvas.Fill(x, y, statusw, 2.0f, pal.Hair, 210);
+	canvas.Fill(x, y + h - 2.0f, statusw, 2.0f, pal.Hair, 210);
 	Icon(canvas, warn ? SHELL_ICON_WARNING : (ready ? SHELL_ICON_ONLINE : SHELL_ICON_WAITING), x + 50.0f, y + h / 2.0f, 15.0f, warn ? pal.Amber : (ready ? pal.Green : pal.Muted));
 
 	char theatre_keys[24];

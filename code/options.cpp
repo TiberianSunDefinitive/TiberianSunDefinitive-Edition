@@ -75,11 +75,13 @@
 #include "dbgprint.h"
 #include "dsurface.h"
 #include "globals.h"
+#include "goptions.h"
 #include "hdrencode.h"
 #include "init.h"
 #include "ipxmgr.h"
 #include "keyboard.h"
 #include "language/language.h"
+#include "modkeys.h"
 #include "mouse.h"
 #include "msgbox.h"
 #include "ownrdraw.h"
@@ -88,6 +90,7 @@
 #include "session.h"
 #include "shellsetup.h"
 #include "shroudfx.h"
+#include "spatialaudio.h"
 #include "techno.h"
 #include "theme.h"
 #include "vector.h"
@@ -184,19 +187,32 @@ OptionsClass::OptionsClass(void) :
 	EffectsExplosions(.6f),
 	EffectsOther(.6f),
 	EffectsIncome(.4f),
+	AudioMixPreset(0),
+	IsDynamicMusic(false),
+	IsAcousticReverb(true),
+	IsSuperweaponConcussion(true),
+	IsHeadphoneCrossfeed(false),
+	IsFoleyDestruction(true),
+	IsRadioVoiceFilter(true),
+	IsSpatialCommandVoices(true),
+	IsDiegeticUiAudio(true),
 	IsSidebarOnRight(true),
 	SidebarCameoText(true),
 	ActionLines(true),
 	TargetLasers(false),
 	BoxSelectSkipsHarvesters(true),
+	FilterBandBoxSelection(true),
+	ShowSuperTimers(true),
 	MovePreview(true),
 	HoldKeyboard(true),
 	ToolTips(true),
+	SubtitleMode(EvaRegistry::SubtitleMode::None),
 	TextBackgroundColor(0),
 	AutoSaveInterval(5 * 900),
 	AutoSave(true),
 	MenuScanlines(true),
 	HoloShell(true),
+	ShellTheme(0),
 	MenuNoise(true),
 	AutoSaveMinutes(5),
 	AutoSaveCount(5),
@@ -579,10 +595,13 @@ void OptionsClass::Load_Settings(void)
 	TargetLasers = ConfigINI.Get_Bool("Options", "TargetLasers", TargetLasers);
 
 	BoxSelectSkipsHarvesters = ConfigINI.Get_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
+	FilterBandBoxSelection = ConfigINI.Get_Bool("Options", "FilterBandBoxSelection", FilterBandBoxSelection);
+	ShowSuperTimers = ConfigINI.Get_Bool("Options", "ShowSuperTimers", ShowSuperTimers);
 	MovePreview = ConfigINI.Get_Bool("Options", "MovePreview", MovePreview);
 	HoldKeyboard = ConfigINI.Get_Bool("Options", "HoldKeyboard", HoldKeyboard);
 
 	ToolTips = ConfigINI.Get_Bool("Options", "ToolTips", ToolTips);
+	SubtitleMode = EvaRegistry::Parse_Subtitle_Mode(ConfigINI.Get_String("Options", "SubtitleMode", EvaRegistry::Format_Subtitle_Mode(SubtitleMode)).c_str());
 	DebugString("ToolTips are %s\n", ToolTips == true ? "ON" : "OFF");
 
 	TextBackgroundColor = ConfigINI.Get_Int("Options", "TextBackgroundColor", TextBackgroundColor);
@@ -593,6 +612,7 @@ void OptionsClass::Load_Settings(void)
 	AutoSave = ConfigINI.Get_Bool("Options", "AutoSave", AutoSave);
 	MenuScanlines = ConfigINI.Get_Bool("Options", "MenuScanlines", MenuScanlines);
 	HoloShell = ConfigINI.Get_Bool("Options", "HoloShell", HoloShell);
+	ShellTheme = std::clamp(ConfigINI.Get_Int("Options", "ShellTheme", ShellTheme), 0, 3);
 	MenuNoise = ConfigINI.Get_Bool("Options", "MenuNoise", MenuNoise);
 	AutoSaveMinutes = ConfigINI.Get_Int("Options", "AutoSaveMinutes", AutoSaveMinutes);
 	if (!ConfigINI.Is_Present("Options", "AutoSaveMinutes") && ConfigINI.Is_Present("Options", "AutoSaveInterval")) {
@@ -661,10 +681,7 @@ void OptionsClass::Load_Settings(void)
 	Reset_Modifier_Keys();
 	auto read_mod = [](char const * key, KeyNumType & k1, KeyNumType & k2) {
 		int const raw = ConfigINI.Get_Int("Modifiers", key, (int)k1);
-		if (raw != 0) {
-			k1 = (KeyNumType)raw;
-			k2 = (KeyNumType)raw;
-		}
+		ModKeys::Apply_Entry(raw, k1, k2);
 	};
 	read_mod("ForceMove", KeyForceMove1, KeyForceMove2);
 	read_mod("ForceAttack", KeyForceAttack1, KeyForceAttack2);
@@ -718,6 +735,15 @@ void OptionsClass::Load_Settings(void)
 	EffectsExplosions = std::clamp((float)ConfigINI.Get_Float("Audio", "EffectsExplosions", EffectsExplosions), 0.0f, 1.0f);
 	EffectsOther = std::clamp((float)ConfigINI.Get_Float("Audio", "EffectsOther", EffectsOther), 0.0f, 1.0f);
 	EffectsIncome = std::clamp((float)ConfigINI.Get_Float("Audio", "EffectsIncome", EffectsIncome), 0.0f, 1.0f);
+	AudioMixPreset = std::clamp(ConfigINI.Get_Int("Audio", "AudioMixPreset", AudioMixPreset), 0, 3);
+	IsDynamicMusic = ConfigINI.Get_Bool("Audio", "DynamicMusic", IsDynamicMusic);
+	IsAcousticReverb = ConfigINI.Get_Bool("Audio", "AcousticReverb", IsAcousticReverb);
+	IsSuperweaponConcussion = ConfigINI.Get_Bool("Audio", "SuperweaponConcussion", IsSuperweaponConcussion);
+	IsHeadphoneCrossfeed = ConfigINI.Get_Bool("Audio", "HeadphoneCrossfeed", IsHeadphoneCrossfeed);
+	IsFoleyDestruction = ConfigINI.Get_Bool("Audio", "FoleyDestruction", IsFoleyDestruction);
+	IsRadioVoiceFilter = ConfigINI.Get_Bool("Audio", "RadioVoiceFilter", IsRadioVoiceFilter);
+	IsSpatialCommandVoices = ConfigINI.Get_Bool("Audio", "SpatialCommandVoices", IsSpatialCommandVoices);
+	IsDiegeticUiAudio = ConfigINI.Get_Bool("Audio", "DiegeticUiAudio", IsDiegeticUiAudio);
 
 	DisabledThemes.clear();
 	int playlist_count = ConfigINI.Entry_Count("MusicPlaylist");
@@ -791,13 +817,17 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Options", "UnitActionLines", ActionLines);
 	ConfigINI.Put_Bool("Options", "TargetLasers", TargetLasers);
 	ConfigINI.Put_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
+	ConfigINI.Put_Bool("Options", "FilterBandBoxSelection", FilterBandBoxSelection);
+	ConfigINI.Put_Bool("Options", "ShowSuperTimers", ShowSuperTimers);
 	ConfigINI.Put_Bool("Options", "MovePreview", MovePreview);
 	ConfigINI.Put_Bool("Options", "HoldKeyboard", HoldKeyboard);
 	ConfigINI.Put_Bool("Options", "ToolTips", ToolTips);
+	ConfigINI.Put_String("Options", "SubtitleMode", EvaRegistry::Format_Subtitle_Mode(SubtitleMode));
 	ConfigINI.Put_Int("Options", "TextBackgroundColor", TextBackgroundColor);
 	ConfigINI.Put_Bool("Options", "AutoSave", AutoSave);
 	ConfigINI.Put_Bool("Options", "MenuScanlines", MenuScanlines);
 	ConfigINI.Put_Bool("Options", "HoloShell", HoloShell);
+	ConfigINI.Put_Int("Options", "ShellTheme", ShellTheme);
 	ConfigINI.Put_Bool("Options", "MenuNoise", MenuNoise);
 	ConfigINI.Put_Int("Options", "AutoSaveMinutes", AutoSaveMinutes);
 	ConfigINI.Put_Int("Options", "AutoSaveCount", AutoSaveCount);
@@ -873,6 +903,15 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Float("Audio", "EffectsExplosions", EffectsExplosions);
 	ConfigINI.Put_Float("Audio", "EffectsOther", EffectsOther);
 	ConfigINI.Put_Float("Audio", "EffectsIncome", EffectsIncome);
+	ConfigINI.Put_Int("Audio", "AudioMixPreset", AudioMixPreset);
+	ConfigINI.Put_Bool("Audio", "DynamicMusic", IsDynamicMusic);
+	ConfigINI.Put_Bool("Audio", "AcousticReverb", IsAcousticReverb);
+	ConfigINI.Put_Bool("Audio", "SuperweaponConcussion", IsSuperweaponConcussion);
+	ConfigINI.Put_Bool("Audio", "HeadphoneCrossfeed", IsHeadphoneCrossfeed);
+	ConfigINI.Put_Bool("Audio", "FoleyDestruction", IsFoleyDestruction);
+	ConfigINI.Put_Bool("Audio", "RadioVoiceFilter", IsRadioVoiceFilter);
+	ConfigINI.Put_Bool("Audio", "SpatialCommandVoices", IsSpatialCommandVoices);
+	ConfigINI.Put_Bool("Audio", "DiegeticUiAudio", IsDiegeticUiAudio);
 	ConfigINI.Put_Int("Audio", "SoundLatency", SoundLatency);
 
 	ConfigINI.Clear("MusicPlaylist");
@@ -893,7 +932,7 @@ void OptionsClass::Save_Settings (void)
 	/*
 	**	Write the INI data out to a file.
 	*/
-	ConfigINI.Save(file, false);
+	ConfigINI.Save_Host_Preserving_Directives(file, false);
 }
 
 
@@ -920,6 +959,7 @@ void OptionsClass::Set(void)
 	Set_Repeat_Mode(ScoreRepeatMode);
 	Set_Shuffle(IsScoreShuffle);
 	Set_Score_Fade(IsScoreFade);
+	Spatial.Apply_Mix_Preset();
 	Map.Toggle_Cameo_Text(SidebarCameoText);
 	TechnoClass::Set_Action_Lines(ActionLines);
 }
@@ -1029,9 +1069,12 @@ INT_PTR CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 							int key = HotkeyCommands.Fetch_ID_By_Position(i);
 							ini.Put_Int("Hotkey", cmd->Get_Unique_Name(), key);
 						}
+						ini.Put_Int("Hotkey", ModKeys::KEY_FORCE_MOVE, static_cast<int>(Options.KeyForceMove1));
+						ini.Put_Int("Hotkey", ModKeys::KEY_FORCE_ATTACK, static_cast<int>(Options.KeyForceAttack1));
+						ini.Put_Int("Hotkey", ModKeys::KEY_SELECT, static_cast<int>(Options.KeySelect1));
+						ini.Put_Int("Hotkey", ModKeys::KEY_QUEUE_MOVE, static_cast<int>(Options.KeyQueueMove1));
 
-						CCFileClass file("KEYBOARD.INI");
-						ini.Save(file, false);
+						CCINIClass::Save_Host_Edits_To_File("KEYBOARD.INI", ini);
 						*retval = IDOK;
 						return(TRUE);
 					}
@@ -1087,6 +1130,7 @@ INT_PTR CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 							// deployment ships are what the reset falls back on.
 							CCFileClass file("KEYBOARD.INI");
 							file.Delete();
+							Options.Reset_Modifier_Keys();
 							Init_Hotkeys();
 							SendMessage(window, HKD_REINIT, 0, 0);
 							return(TRUE);

@@ -47,10 +47,13 @@ struct CfxVertex {
 bgfx::VertexLayout _Layout;
 bgfx::ProgramHandle _Program = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _DepthSampler = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _GroundSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ViewParams = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _DepthParams = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ModeParams = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _GroundParams = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _DepthDummy = BGFX_INVALID_HANDLE;
+bgfx::TextureHandle _GroundDummy = BGFX_INVALID_HANDLE;
 bool _Ready = false;
 bool _Tried = false;
 
@@ -114,6 +117,7 @@ float Dev_Kind_Scale(int kind)
 		case GPU_CFX_SPLASH:
 		case GPU_CFX_CUSHION:
 		case GPU_CFX_HOVER_TRAIL:
+		case GPU_CFX_BOW_WAVE:
 			return Dev_Look(DEVLOOK_WATER);
 		case GPU_CFX_FLAME:
 			return Dev_Look(DEVLOOK_FLAMES);
@@ -175,12 +179,17 @@ bool GpuCfx_Init(void)
 		return false;
 	}
 	_DepthSampler = bgfx::createUniform("s_cfxDepth", bgfx::UniformType::Sampler);
+	_GroundSampler = bgfx::createUniform("s_cfxGround", bgfx::UniformType::Sampler);
 	_ViewParams = bgfx::createUniform("u_cfxView", bgfx::UniformType::Vec4);
 	_DepthParams = bgfx::createUniform("u_cfxDepth", bgfx::UniformType::Vec4);
 	_ModeParams = bgfx::createUniform("u_cfxMode", bgfx::UniformType::Vec4);
+	_GroundParams = bgfx::createUniform("u_cfxGround", bgfx::UniformType::Vec4);
 	float const one = 1.0f;
 	_DepthDummy = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::R32F,
 		BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP, bgfx::copy(&one, sizeof(one)));
+	uint32_t const grey = 0xFF606060u;
+	_GroundDummy = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::BGRA8,
+		BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP, bgfx::copy(&grey, sizeof(grey)));
 	_Ready = true;
 	return true;
 #else
@@ -194,10 +203,13 @@ void GpuCfx_Shutdown(void)
 	auto kill = [](auto & h) { if (bgfx::isValid(h)) { bgfx::destroy(h); } h = BGFX_INVALID_HANDLE; };
 	kill(_Program);
 	kill(_DepthSampler);
+	kill(_GroundSampler);
 	kill(_ViewParams);
 	kill(_DepthParams);
 	kill(_ModeParams);
+	kill(_GroundParams);
 	kill(_DepthDummy);
+	kill(_GroundDummy);
 	for (int l = 0; l < GPU_CFX_LISTS; ++l) {
 		_Verts[l].clear();
 		_Blends[l].clear();
@@ -386,7 +398,45 @@ int GpuCfx_Take_Dropped(void)
 }
 
 
-void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness)
+bool GpuCfx_Terrain_Copy_Bounds(float & x0, float & y0, float & x1, float & y1)
+{
+	bool found = false;
+	for (int list = GPU_CFX_GROUND; list <= GPU_CFX_WORLD; ++list) {
+		std::vector<CfxVertex> const & verts = _Verts[list];
+		size_t const quads = verts.size() / 4u;
+		for (size_t q = 0; q < quads; ++q) {
+			CfxVertex const & v0 = verts[q * 4u];
+			int const kind = static_cast<int>(v0.Kind + 0.5f);
+			if (kind != GPU_CFX_BURROW && kind != GPU_CFX_CRUST_SHARD) {
+				continue;
+			}
+			for (size_t k = 0; k < 4u; ++k) {
+				CfxVertex const & v = verts[q * 4u + k];
+				if (!found) {
+					x0 = x1 = v.X;
+					y0 = y1 = v.Y;
+					found = true;
+				} else {
+					x0 = std::min(x0, v.X);
+					y0 = std::min(y0, v.Y);
+					x1 = std::max(x1, v.X);
+					y1 = std::max(y1, v.Y);
+				}
+			}
+			if (kind == GPU_CFX_CRUST_SHARD) {
+				// Launch pixel on the ground texture (p0, p1) must also lie inside the blitted rect.
+				x0 = std::min(x0, v0.P0);
+				y0 = std::min(y0, v0.P1);
+				x1 = std::max(x1, v0.P0);
+				y1 = std::max(y1, v0.P1);
+			}
+		}
+	}
+	return found;
+}
+
+
+void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness, uint16_t ground_tex_idx, int ground_w, int ground_h)
 {
 	FrameProf::Scope prof(FrameProf::S_Cfx_Sub);
 	if (!_Ready || list < 0 || list >= GPU_CFX_LISTS) {
@@ -403,10 +453,18 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 		return;
 	}
 	bool const shader_test = light && depth_tex_idx != bgfx::kInvalidHandle && w > 0 && h > 0;
+	bool const have_ground = !light && ground_tex_idx != bgfx::kInvalidHandle && ground_w > 0 && ground_h > 0;
 	float const view[4] = { dx, dy, 0.0f, bgfx::getCaps()->homogeneousDepth ? 1.0f : 0.0f };
 	float const depth[4] = { dx, dy, w > 0 ? 1.0f / float(w) : 0.0f, h > 0 ? 1.0f / float(h) : 0.0f };
 	float const mode[4] = { shader_test ? 1.0f : 0.0f, 1.0f, 0.0f, 0.0f };
+	float const ground[4] = {
+		have_ground ? 1.0f / float(ground_w) : 0.0f,
+		have_ground ? 1.0f / float(ground_h) : 0.0f,
+		have_ground ? 1.0f : 0.0f,
+		bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f
+	};
 	bgfx::TextureHandle const dtex = { shader_test ? depth_tex_idx : _DepthDummy.idx };
+	bgfx::TextureHandle const gtex = { have_ground ? ground_tex_idx : _GroundDummy.idx };
 
 	int run = 0;
 	while (run < quads) {
@@ -462,9 +520,11 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 		}
 		auto const bind = [&]() {
 			bgfx::setTexture(0, _DepthSampler, dtex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+			bgfx::setTexture(1, _GroundSampler, gtex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 			bgfx::setUniform(_ViewParams, view);
 			bgfx::setUniform(_DepthParams, depth);
 			bgfx::setUniform(_ModeParams, mode);
+			bgfx::setUniform(_GroundParams, ground);
 			bgfx::setVertexBuffer(0, &tvb);
 			bgfx::setIndexBuffer(&tib);
 			bgfx::setState(state, rgba);

@@ -278,6 +278,33 @@ float Panel_Weight(vec3 p, vec3 src, vec2 dir, float reach, float kz, float grou
 	return fall * inc * lobe;
 }
 
+float Pool_Lobe(float dist_p, float lw, bool tight)
+{
+	float lat = clamp(dist_p / max(lw, 1.0), 0.0, 1.0);
+	float spill = 1.0 - lat * lat;
+	spill = spill * spill;
+	float core_lat = clamp(lat / (tight ? 0.62 : 0.72), 0.0, 1.0);
+	float core = 1.0 - core_lat * core_lat;
+	core = core * core;
+	return tight ? (0.45 * spill + 0.55 * core) : (0.58 * spill + 0.42 * core);
+}
+
+float Pool_Lateral(float perp_s, float w0, float half_sep, float spread, float along, bool tight)
+{
+	float fwd = max(along, 0.0);
+	float out_w = 0.0;
+	if (half_sep > 2.0) {
+		float lw = max(w0 * 0.62, 16.0) + spread * fwd;
+		float wl = Pool_Lobe(abs(perp_s - half_sep), lw, tight);
+		float wr = Pool_Lobe(abs(perp_s + half_sep), lw, tight);
+		out_w = min(1.0, (wl + wr) * 0.70);
+	} else {
+		float half_w = w0 + spread * fwd;
+		out_w = Pool_Lobe(abs(perp_s), half_w, tight);
+	}
+	return out_w;
+}
+
 /*
  * The light tower pool's shape for the other glows (headlights, fires, Tiberium): evenly lit to SPOT_INNER of the reach,
  * then a smooth rim, at SPOT_PEAK of the full weight so the light's total stays about what its old fall-off gave.
@@ -750,26 +777,22 @@ vec3 Vox_Keep(vec3 p, float code, float first, float count, float shadows, float
 				}
 			}
 		} else {
-			// POOL: unified tapered headlight beam evaluated at p.
+			// POOL: unified tapered headlight beam (optional dual-lobe) evaluated at p.
 			ls = t2.xyz;
 			vec2 rel = p.xy - t2.xy;
 			float along = dot(rel, t3.xy);
-			float perp = abs(rel.x * t3.y - rel.y * t3.x);
-			float w0 = max(t0.x, 8.0);
+			float perp_s = rel.x * t3.y - rel.y * t3.x;
+			float w0 = max(floor(t0.x), 8.0);
+			float half_sep = fract(t0.x) * 256.0;
 			float spread = max(t0.y, 0.05);
-			float half_w = w0 + spread * max(along, 0.0);
-			if (along > t3.w - 64.0 && along < reach && perp < half_w) {
-				float onset = smoothstep(t3.w - 48.0, t3.w + 72.0, along);
+			bool tight = fract(floor(flags / 2048.0) * 0.5) > 0.25;
+			float max_w = ((half_sep > 2.0) ? (half_sep + max(w0 * 0.62, 16.0)) : w0) + spread * max(along, 0.0);
+			if (along > t3.w - 48.0 && along < reach && abs(perp_s) < max_w) {
+				float onset = smoothstep(t3.w - 36.0, t3.w + 56.0, along);
 				float start0 = max(t3.w, 0.0);
 				float u = clamp((along - start0) / max(reach - start0, 1.0), 0.0, 1.0);
-				float len_fall = (1.0 - u) * (1.0 - u) * (1.0 + 0.55 * u);
-				float lat = clamp(perp / max(half_w, 1.0), 0.0, 1.0);
-				float lat_w = 1.0 - lat * lat;
-				lat_w = lat_w * lat_w;
-				if (fract(floor(flags / 128.0) * 0.5) > 0.25) {
-					float lr = 1.0 - lat;
-					lat_w = lr * lr * (3.0 - 2.0 * lr);
-				}
+				float len_fall = (1.0 - u) * (1.0 - u) * (1.0 + 0.45 * u);
+				float lat_w = Pool_Lateral(perp_s, w0, half_sep, spread, along, tight);
 				w = onset * len_fall * lat_w;
 				w *= 1.0 - smoothstep(t2.w, t2.w + 64.0, along);
 				float beam_z = t2.z - t3.z * max(along, 0.0);
@@ -1486,28 +1509,7 @@ void main()
 				w = mix(w, ws, mark);
 			}
 		} else if (kind < 1.5) {
-			/*
-			 * DISC: evenly lit, then a smooth rim. With its lamp known (t3.xy, t2.y above the
-			 * pool) the disc is the cross-section of the lamp's cone at the pool's height: a
-			 * pixel at another height is projected along the ray from the lamp onto that plane,
-			 * so raised ground the beam passes over is lit where the cone meets it, and lower
-			 * ground past a drop where the beam carries on (the shadow trace removes what the
-			 * high ground covers).
-			 */
-			bool lamp_above = t2.y > t0.z + 32.0;
-			// Not past the lamp, nor so far below the pool that the cone is over three times as wide.
-			bool past_lamp = lamp_above && (wp.z > t2.y - 16.0 || wp.z < t0.z - 2.0 * (t2.y - t0.z));
-			/*
-			 * Ground takes the cone here; what stands in the beam takes the body path below, and
-			 * the tower's own structure is judged by its own ground distance to the pool centre
-			 * and its height above the pool. The ground id proves the depth is
-			 * still the terrain's. The water and wet pavement marks stay in the world alpha under
-			 * a sprite (the sprite pass writes no alpha), and the occluder map holds a structure's
-			 * top on its own cells, so no height test against it can reject a structure's middle:
-			 * wet pavement carries the ground id, so with a material view its mark is not used,
-			 * and water counts only where no sprite left material data. Without a material view
-			 * nothing can be told apart and every pixel takes the cone as before.
-			 */
+		} else if (kind < 2.5) {
 			bool mat_on = u_wlMat[0].x > 0.5;
 			bool terrain = mat_id > 0.5 && mat_id < 1.5;
 			bool marked_ground = (water_mark > 0.5 && mat_id < 0.5) || (pave_mark > 0.5 && !mat_on);
@@ -1515,306 +1517,277 @@ void main()
 				marked_ground = false;
 			}
 			bool ground_pix = terrain || marked_ground || bflat > 0.5;
-			/*
-			 * Everything else that stands in the beam (b44): lit in three dimensions from its own
-			 * point. A pixel whose building is known (bown, from its depth key) lies where its view
-			 * ray enters that building's body box (the foundation less its flat pads, as high as its
-			 * art), on the face it enters by. Any other pixel: upright art writes the 90 degree depth
-			 * gradient, its key a third of its height in rows nearer than its base, so the decoded
-			 * point is undone first; then, where the pixel's column and row meet a building's
-			 * footprint box near that point, the point and the face's normal are that hit. Its own
-			 * tower keeps the ground distance and foot cut below.
-			 */
-			if (u_wlTower.w > 0.0 && lamp_above && mat_on && !ground_pix) {
-				if (body_state < 0.5) {
-					body_state = 1.0;
-					// Along this pixel's view ray X - Y = b; s = X + Y grows toward the viewer with the height.
-					float sz0 = (at.y + 0.5 + u_wlProj.y) * (256.0 / 12.0);
-					float sper = u_wlProj.w * (256.0 / 12.0);
-					if (bown > -0.5) {
-						// The roof stands at its column's height (b6, linear between columns), not at the type's tallest art.
-						vec4 b6 = Data_At(u_wlBld.x + bown * 7.0 + 6.0);
-						body_top = bown4.w;
-						if (b6.x > -0.5 && b6.z > 0.5) {
-							float pc = clamp((b - b6.y) * (24.0 / 256.0), 0.0, b6.z - 1.0);
-							float p0 = floor(pc);
-							body_top = mix(Roof_At(b6.x, p0), Roof_At(b6.x, min(p0 + 1.0, b6.z - 1.0)), pc - p0);
-						}
-						vec4 ubox = bown5;
-						vec4 hit = Ray_Box(b, sz0, sper, ubox, b2.x, b2.x + body_top);
-						float s_back = max(2.0 * ubox.x - b, 2.0 * ubox.y + b);
-						bool on_back = false;
-						if (hit.w < -0.5 && s_back <= min(2.0 * ubox.z - b, 2.0 * ubox.w + b) && s_back > sz0 + (b2.x + body_top) * sper) {
-							// Above its column's roof (a chimney, an antenna): on the box's back edge, where the roof puts a column's top pixel.
-							hit = vec4((s_back + b) * 0.5, (s_back - b) * 0.5, (s_back - sz0) / sper, 0.0);
-							on_back = true;
-						}
-						if (hit.w < -0.5) {
-							// Art beyond its body box (over a pad): the whole foundation, else the ray's point on its base.
-							float fhx = b3.w;
-							float fhy = b0.y * 1.41421356 - fhx;
-							float fcx = (b0.x + b3.x) * 0.70710678;
-							float fcy = (b3.x - b0.x) * 0.70710678;
-							ubox = vec4(fcx - fhx, fcy - fhy, fcx + fhx, fcy + fhy);
-							body_top = bown4.w;
-							hit = Ray_Box(b, sz0, sper, ubox, b2.x, b2.x + body_top);
-						}
-						if (hit.w > -0.5) {
-							body_box = true;
-							body_p = hit.xyz;
-							body_face = hit.w;
-							body_n = (hit.w < 0.5) ? vec3(0.0, 0.0, 1.0) : ((hit.w < 1.5) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0));
-							float sx_face = 2.0 * ubox.z - b;
-							float sy_face = 2.0 * ubox.w + b;
-							body_nface = (sx_face < sy_face) ? 1.0 : 2.0;
-							body_edge = on_back ? 1.0e4 : (min(sx_face, sy_face) - sz0 - (b2.x + body_top) * sper) * (12.0 / 256.0);
-						} else {
-							float sb = sz0 + b2.x * sper;
-							body_p = vec3((sb + b) * 0.5, (sb - b) * 0.5, b2.x);
-						}
-					} else {
-						float hg = (shadows > 0.5) ? clamp(Occ_At(wp.xy), 0.0, max(wp.z, 0.0)) : 0.0;
-						float up_rows = max(ground_row - at.y - hg * u_wlProj.w, 0.0);
-						float ia = (ground_row - 0.25 * up_rows + 0.5 + u_wlProj.y) * (256.0 / 12.0);
-						body_up = 0.75 * up_rows / u_wlProj.w;
-						body_p = vec3((ia + b) * 0.5, (ia - b) * 0.5, hg + body_up);
-						if (u_wlBld.z > 0.0 && bcount > 0.5 && (mat_id < 0.5 || (mat_id > 1.5 && mat_id < 2.5))) {
-							float best_s = -1.0e9;
-							float best_err = 1.0e9;
-							for (int k = 0; k < 1024; ++k) {
-								if (float(k) >= bcount) {
-									break;
-								}
-								float bb = u_wlBld.x + Bld_Entry(floor(v_color0.x + 0.5) + float(k)) * 7.0;
-								vec4 q0 = Data_At(bb);
-								vec4 q2 = Data_At(bb + 2.0);
-								vec4 q3 = Data_At(bb + 3.0);
-								float hx = q3.w;
-								float hy = q0.y * 1.41421356 - hx;
-								if (hx <= 0.0 || hy <= 0.0) {
-									continue;
-								}
-								float cx = (q0.x + q3.x) * 0.70710678;
-								float cy = (q3.x - q0.x) * 0.70710678;
-								float sx_face = 2.0 * (cx + hx) - b;
-								float sy_face = 2.0 * (cy + hy) + b;
-								float s_roof = sz0 + (q2.x + q3.y) * sper;
-								float lo = max(max(2.0 * (cx - hx) - b, 2.0 * (cy - hy) + b), sz0 + q2.x * sper);
-								float hi = min(min(sx_face, sy_face), s_roof);
-								// The key's point as art standing on this box's base: the occluder map holds the structure's top on its cells.
-								float ia_k = (ground_row - 0.25 * max(ground_row - at.y - q2.x * u_wlProj.w, 0.0) + 0.5 + u_wlProj.y) * (256.0 / 12.0);
-								// Two boxes on one ray (art lower than its box in front): the one the depth key agrees with.
-								if (hi >= lo && abs(hi - ia_k) < min(best_err, u_wlTower.w)) {
-									best_err = abs(hi - ia_k);
-									best_s = hi;
-									body_n = (s_roof <= min(sx_face, sy_face)) ? vec3(0.0, 0.0, 1.0)
-										: ((sx_face < sy_face) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0));
-								}
-							}
-							if (best_s > -1.0e8) {
-								body_box = true;
-								body_p = vec3((best_s + b) * 0.5, (best_s - b) * 0.5, (best_s - sz0) / sper);
-							}
-						}
-						/*
-						 * A wall section is no upright card: its art spans its cell, so the undone point above put its far
-						 * half hundreds of leptons up, in the narrow part of the cone, and the pool passed it by. Where the
-						 * view ray crosses a cell that holds a low wall, within a wall's height of the ground, the pixel lies
-						 * where the ray enters that wall's box (its cell, as high as its art): the top takes the pool as a roof
-						 * does, the sides by their facing and the lit ground in front. The ray is walked down from the viewer's
-						 * side in steps of a quarter cell, so the first box it enters is taken, as it hides the others.
-						 */
-						if (!body_box && u_wlLow.x > 0.5 && shadows > 0.5) {
-							for (int j = 0; j < 5; ++j) {
-								float ss = sz0 + (hg + u_wlLow.y * (1.0 - 0.25 * float(j))) * sper;
-								vec2 pc = (floor(vec2(ss + b, ss - b) * (0.5 / 256.0)) + 0.5) * 256.0;
-								vec4 oc = texture2DLod(s_wlOcc, pc * u_wlOcc.xy, 0.0);
-								float lh = oc.a * u_wlOcc.z;
-								float s_back = pc.x + pc.y - 256.0;
-								float z0 = oc.b * u_wlOcc.z;
-								vec4 lbox = vec4(pc - vec2_splat(128.0), pc + vec2_splat(128.0));
-								vec4 hit = Ray_Box(b, sz0, sper, lbox, z0, z0 + lh);
-								// A ray that only passes over the cell above its wall belongs to a section behind it.
-								if (lh > 0.5 && hit.w > -0.5 && ia >= s_back - u_wlLow.z && ia <= s_back + 512.0 + u_wlLow.w) {
-									float sx_face = 2.0 * lbox.z - b;
-									float sy_face = 2.0 * lbox.w + b;
-									body_edge = (min(sx_face, sy_face) - sz0 - (z0 + lh) * sper) * (12.0 / 256.0);
-									body_box = true;
-									low_box = true;
-									low_base = z0;
-									body_top = lh;
-									body_p = hit.xyz;
-									body_face = hit.w;
-									body_n = (hit.w < 0.5) ? vec3(0.0, 0.0, 1.0) : ((hit.w < 1.5) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0));
-									body_nface = (sx_face < sy_face) ? 1.0 : 2.0;
-									break;
-								}
-							}
-						}
-					}
-				}
+			bool lamp_above = (kind < 1.5) && (t2.y > t0.z + 32.0);
+			bool need_body = (kind < 1.5) ? lamp_above : true;
+			if (need_body && u_wlTower.w > 0.0 && mat_on && !ground_pix && body_state < 0.5) {
+				body_state = 1.0;
+				// Along this pixel's view ray X - Y = b; s = X + Y grows toward the viewer with the height.
+				float sz0 = (at.y + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+				float sper = u_wlProj.w * (256.0 / 12.0);
 				if (bown > -0.5) {
-					// Its own tower: the lamp stands over the foundation of the building that drew the pixel.
-					float ohx = b3.w;
-					float ohy = b0.y * 1.41421356 - ohx;
-					disc_body = abs(t3.x - (b0.x + b3.x) * 0.70710678) > ohx || abs(t3.y - (b3.x - b0.x) * 0.70710678) > ohy;
+					// The roof stands at its column's height (b6, linear between columns), not at the type's tallest art.
+					vec4 b6 = Data_At(u_wlBld.x + bown * 7.0 + 6.0);
+					body_top = bown4.w;
+					if (b6.x > -0.5 && b6.z > 0.5) {
+						float pc = clamp((b - b6.y) * (24.0 / 256.0), 0.0, b6.z - 1.0);
+						float p0 = floor(pc);
+						body_top = mix(Roof_At(b6.x, p0), Roof_At(b6.x, min(p0 + 1.0, b6.z - 1.0)), pc - p0);
+					}
+					vec4 ubox = bown5;
+					vec4 hit = Ray_Box(b, sz0, sper, ubox, b2.x, b2.x + body_top);
+					float s_back = max(2.0 * ubox.x - b, 2.0 * ubox.y + b);
+					bool on_back = false;
+					if (hit.w < -0.5 && s_back <= min(2.0 * ubox.z - b, 2.0 * ubox.w + b) && s_back > sz0 + (b2.x + body_top) * sper) {
+						// Above its column's roof (a chimney, an antenna): on the box's back edge, where the roof puts a column's top pixel.
+						hit = vec4((s_back + b) * 0.5, (s_back - b) * 0.5, (s_back - sz0) / sper, 0.0);
+						on_back = true;
+					}
+					if (hit.w < -0.5) {
+						// Art beyond its body box (over a pad): the whole foundation, else the ray's point on its base.
+						float fhx = b3.w;
+						float fhy = b0.y * 1.41421356 - fhx;
+						float fcx = (b0.x + b3.x) * 0.70710678;
+						float fcy = (b3.x - b0.x) * 0.70710678;
+						ubox = vec4(fcx - fhx, fcy - fhy, fcx + fhx, fcy + fhy);
+						body_top = bown4.w;
+						hit = Ray_Box(b, sz0, sper, ubox, b2.x, b2.x + body_top);
+					}
+					if (hit.w > -0.5) {
+						body_box = true;
+						body_p = hit.xyz;
+						body_face = hit.w;
+						body_n = (hit.w < 0.5) ? vec3(0.0, 0.0, 1.0) : ((hit.w < 1.5) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0));
+						float sx_face = 2.0 * ubox.z - b;
+						float sy_face = 2.0 * ubox.w + b;
+						body_nface = (sx_face < sy_face) ? 1.0 : 2.0;
+						body_edge = on_back ? 1.0e4 : (min(sx_face, sy_face) - sz0 - (b2.x + body_top) * sper) * (12.0 / 256.0);
+					} else {
+						float sb = sz0 + b2.x * sper;
+						body_p = vec3((sb + b) * 0.5, (sb - b) * 0.5, b2.x);
+					}
 				} else {
-					disc_body = length(body_p.xy - t3.xy) >= t2.z;
-				}
-			}
-			bool traced = shadows > 0.5 && fract(floor(flags * 0.25) * 0.5) > 0.25;
-			float apex = max(t3.z, t2.y);
-			if (u_wlMode.w > 0.5 && length(wp.xy - t0.xy) < 3.0 * reach) {
-				dbg_on = true;
-				dbg = vec3(low_box ? 1.0 : 0.0, (body_state > 0.5) ? clamp(max(body_up, body_p.z - low_base) / 256.0, 0.02, 1.0) : 0.0, ground_pix ? 0.5 : (body_box ? 1.0 : 0.0));
-			}
-			if (disc_body && body_p.z < t2.y - 16.0 && body_p.z > t0.z - 2.0 * (t2.y - t0.z)) {
-				/*
-				 * Share of the roof rule on an owned pixel: 1 on its box's roof, 0 on a face, blended over u_wlLook.w rows each
-				 * side of the roof's front edge, where both rules are taken at the same point, so the edge is no line.
-				 */
-				float roof_share = 0.0;
-				bool boxed = (bown > -0.5 || low_box) && body_box;		// On a box whose base, top and faces are known.
-				float box_base = low_box ? low_base : b2.x;
-				if (boxed) {
-					roof_share = (u_wlLook.w > 0.0) ? smoothstep(-u_wlLook.w, u_wlLook.w, body_edge) : step(body_face, 0.5);
-				}
-				float w_roof = 0.0;
-				if (roof_share > 0.0) {
-					// A roof takes the pool as the ground does: the cone from the steepened apex, traced to it, and the material factor of a structure pixel on the ground.
-					float kr = (apex - t0.z) / (apex - body_p.z);
-					float dr = length(t3.xy + (body_p.xy - t3.xy) * kr - t0.xy) / reach;
-					if (dr < 1.0) {
-						float inner_r = clamp(t2.x, 0.0, 0.99);
-						float rr = (dr <= inner_r) ? 1.0 : 1.0 - (dr - inner_r) / (1.0 - inner_r);
-						vec3 dl = vec3(t3.xy, apex) - body_p;
-						vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
-						float roof_f = (mat_id > 0.5) ? Mat_Factor(lg, mat_id, mat_n, mat_ao, mat_spec, mat_s) : 1.0;
-						w_roof = rr * rr * (3.0 - 2.0 * rr) * min(kr * kr, u_wlTower.z) * roof_f;
-						if (traced && w_roof > u_wlShad2.y) {
-							w_roof *= Shadow_Map(body_p, vec3(t3.xy, apex), t2.z, true);
-						}
-					}
-				}
-				float w_face = 0.0;
-				if (roof_share < 1.0) {
-					// A roof pixel near the edge is taken as on the front face nearer it.
-					bool on_roof = boxed && body_face < 0.5;
-					float fface = on_roof ? body_nface : body_face;
-					vec3 fn = on_roof ? ((fface < 1.5) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0)) : body_n;
-					// A pixel placed on a footprint box is an exact point: lit from the real lamp, so the beam slants onto a wall instead of standing on the pool as a straight-sided slab.
-					// A low wall keeps the ground's steepened apex: from the real lamp the pool on a wall one cell high would lie a cell nearer the tower than the pool at its foot.
-					float apex_b = (body_box && !low_box) ? t2.y : apex;
-					float kc = (apex_b - t0.z) / (apex_b - body_p.z);
-					vec2 gb = t3.xy + (body_p.xy - t3.xy) * kc - t0.xy;
-					float db = length(gb) / reach;
-					if (db < 1.0) {
-						float inner_b = clamp(t2.x, 0.0, 0.99);
-						float rb = (db <= inner_b) ? 1.0 : 1.0 - (db - inner_b) / (1.0 - inner_b);
-						vec3 dl = vec3(t3.xy, t2.y) - body_p;
-						vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
-						float face = Tower_Face(lg, fn, body_box, mat_id, mat_tan, mat_ao, mat_spec, mat_s);
-						if (!body_box) {
-							// Low things off the boxes (Tiberium, rubble, overlays, the foot of trees) keep the ground's share, as the b37 pool lit them.
-							float flat_f = (mat_id > 0.5) ? Mat_Factor(lg, mat_id, mat_n, mat_ao, mat_spec, mat_s) : 1.0;
-							face = mix(face, flat_f, 1.0 - smoothstep(16.0, 56.0, body_up));
-						}
-						w_face = rb * rb * (3.0 - 2.0 * rb) * min(kc * kc, u_wlTower.z) * face;
-						if (traced && w_face > u_wlShad2.y) {
-							w_face *= Shadow_Map(body_p, vec3(t3.xy, t2.y), t2.z, true);
-						}
-					}
-					if (boxed) {
-						// A face standing in the pool also takes the lit ground in front of it (bounce), from any side.
-						vec3 fp = vec3(body_p.xy + ((fface < 1.5) ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) * u_wlTower2.z, box_base);
-						float kf = (apex - t0.z) / (apex - fp.z);
-						float df = length(t3.xy + (fp.xy - t3.xy) * kf - t0.xy) / reach;
-						if (df < 1.0 && fp.z < t2.y - 16.0 && fp.z > t0.z - 2.0 * (t2.y - t0.z)) {
-							float inner_f = clamp(t2.x, 0.0, 0.99);
-							float rf = (df <= inner_f) ? 1.0 : 1.0 - (df - inner_f) / (1.0 - inner_f);
-							float ws = rf * rf * (3.0 - 2.0 * rf) * u_wlTower2.x * mix(1.0, u_wlTower2.y, clamp((body_p.z - box_base) / max(body_top, 1.0), 0.0, 1.0));
-							ws *= 1.0 - mat_s.y * (1.0 - mat_ao);
-							if (traced && ws > u_wlShad2.y) {
-								ws *= Shadow_Map(fp, vec3(t3.xy, apex), t2.z, true);
+					float hg = (shadows > 0.5) ? clamp(Occ_At(wp.xy), 0.0, max(wp.z, 0.0)) : 0.0;
+					float up_rows = max(ground_row - at.y - hg * u_wlProj.w, 0.0);
+					float ia = (ground_row - 0.25 * up_rows + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+					body_up = 0.75 * up_rows / u_wlProj.w;
+					body_p = vec3((ia + b) * 0.5, (ia - b) * 0.5, hg + body_up);
+					if (u_wlBld.z > 0.0 && bcount > 0.5 && (mat_id < 0.5 || (mat_id > 1.5 && mat_id < 2.5))) {
+						float best_s = -1.0e9;
+						float best_err = 1.0e9;
+						for (int k = 0; k < 1024; ++k) {
+							if (float(k) >= bcount) {
+								break;
 							}
-							w_face = max(w_face, ws);
+							float bb = u_wlBld.x + Bld_Entry(floor(v_color0.x + 0.5) + float(k)) * 7.0;
+							vec4 q0 = Data_At(bb);
+							vec4 q2 = Data_At(bb + 2.0);
+							vec4 q3 = Data_At(bb + 3.0);
+							float hx = q3.w;
+							float hy = q0.y * 1.41421356 - hx;
+							if (hx <= 0.0 || hy <= 0.0) {
+								continue;
+							}
+							float cx = (q0.x + q3.x) * 0.70710678;
+							float cy = (q3.x - q0.x) * 0.70710678;
+							float sx_face = 2.0 * (cx + hx) - b;
+							float sy_face = 2.0 * (cy + hy) + b;
+							float s_roof = sz0 + (q2.x + q3.y) * sper;
+							float lo = max(max(2.0 * (cx - hx) - b, 2.0 * (cy - hy) + b), sz0 + q2.x * sper);
+							float hi = min(min(sx_face, sy_face), s_roof);
+							float ia_k = (ground_row - 0.25 * max(ground_row - at.y - q2.x * u_wlProj.w, 0.0) + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+							if (hi >= lo && abs(hi - ia_k) < min(best_err, u_wlTower.w)) {
+								best_err = abs(hi - ia_k);
+								best_s = hi;
+								body_n = (s_roof <= min(sx_face, sy_face)) ? vec3(0.0, 0.0, 1.0)
+									: ((sx_face < sy_face) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0));
+							}
+						}
+						if (best_s > -1.0e8) {
+							body_box = true;
+							body_p = vec3((best_s + b) * 0.5, (best_s - b) * 0.5, (best_s - sz0) / sper);
+						}
+					}
+					if (!body_box && u_wlLow.x > 0.5 && shadows > 0.5) {
+						for (int j = 0; j < 5; ++j) {
+							float ss = sz0 + (hg + u_wlLow.y * (1.0 - 0.25 * float(j))) * sper;
+							vec2 pc = (floor(vec2(ss + b, ss - b) * (0.5 / 256.0)) + 0.5) * 256.0;
+							vec4 oc = texture2DLod(s_wlOcc, pc * u_wlOcc.xy, 0.0);
+							float lh = oc.a * u_wlOcc.z;
+							float s_back = pc.x + pc.y - 256.0;
+							float z0 = oc.b * u_wlOcc.z;
+							vec4 lbox = vec4(pc - vec2_splat(128.0), pc + vec2_splat(128.0));
+							vec4 hit = Ray_Box(b, sz0, sper, lbox, z0, z0 + lh);
+							if (lh > 0.5 && hit.w > -0.5 && ia >= s_back - u_wlLow.z && ia <= s_back + 512.0 + u_wlLow.w) {
+								float sx_face = 2.0 * lbox.z - b;
+								float sy_face = 2.0 * lbox.w + b;
+								body_edge = (min(sx_face, sy_face) - sz0 - (z0 + lh) * sper) * (12.0 / 256.0);
+								body_box = true;
+								low_box = true;
+								low_base = z0;
+								body_top = lh;
+								body_p = hit.xyz;
+								body_face = hit.w;
+								body_n = (hit.w < 0.5) ? vec3(0.0, 0.0, 1.0) : ((hit.w < 1.5) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0));
+								body_nface = (sx_face < sy_face) ? 1.0 : 2.0;
+								break;
+							}
 						}
 					}
 				}
-				w = mix(w_face, w_roof, roof_share);
 			}
-			bool cone = lamp_above && !past_lamp && (ground_pix || !mat_on);
-			// The own tower's pixel known by its key is judged at its box point.
-			vec3 gp = (bown > -0.5 && body_state > 0.5) ? body_p : wp;
-			vec2 g = gp.xy - t0.xy;
-			if (cone) {
-				// Projected from the steepened apex t3.z above the lamp (gpulight.h TOWER_CONE_STEEP): one terrain level moves the pool by half a level, not a pool radius.
-				g = t3.xy + (wp.xy - t3.xy) * ((apex - t0.z) / (apex - wp.z)) - t0.xy;
-				/*
-				 * Ground within a level or so of the pool (a ramp, a ridge, rough ground) takes the pool as the
-				 * view shows it: the point of the pool's own plane that lies under this pixel on the screen. A
-				 * pixel's height comes from its depth key, which steps from tile to tile on such ground, and the
-				 * cone projection turned each step into a straight cut through the pool. A real drop or rise
-				 * (two levels and more) keeps the cone.
-				 */
-				float dz = wp.z - t0.z;
-				vec2 g_view = wp.xy - vec2_splat(0.5 * dz * u_wlProj.w * (256.0 / 12.0)) - t0.xy;
-				g = mix(g_view, g, smoothstep(130.0, 234.0, abs(dz)));
-			}
-			float dd = sqrt(dot(g, g)) / reach;
-			if (dd < 1.0 && !past_lamp && !disc_body) {
-				float inner = clamp(t2.x, 0.0, 0.99);
-				float r = (dd <= inner) ? 1.0 : 1.0 - (dd - inner) / (1.0 - inner);
-				w = r * r * (3.0 - 2.0 * r);
-				if (!(cone && traced)) {
-					w *= 1.0 - clamp((t0.z - gp.z - 60.0) / 120.0, 0.0, 1.0);	// Ground well below the pool.
+			if (kind < 1.5) {
+				bool past_lamp = lamp_above && (wp.z > t2.y - 16.0 || wp.z < t0.z - 2.0 * (t2.y - t0.z));
+				if (u_wlTower.w > 0.0 && lamp_above && mat_on && !ground_pix) {
+					if (bown > -0.5) {
+						float ohx = b3.w;
+						float ohy = b0.y * 1.41421356 - ohx;
+						disc_body = abs(t3.x - (b0.x + b3.x) * 0.70710678) > ohx || abs(t3.y - (b3.x - b0.x) * 0.70710678) > ohy;
+					} else {
+						disc_body = length(body_p.xy - t3.xy) >= t2.z;
+					}
 				}
-				/*
-				 * What stands in the pool (the tower itself, a structure the beam rests on) is lit
-				 * only near its foot; without this every pixel of a structure whose ground row
-				 * falls in the pool took the whole disc and washed out (2026-11-15). Terrain and
-				 * water inside the cone are lit at any height.
-				 */
-				float above_pool = 1.0 - smoothstep(16.0, 56.0, gp.z - t0.z);
-				w *= (cone && ground_pix) ? mix(1.0, above_pool, deck_up) : above_pool;
-				/*
-				 * Shadows: traced on the tower map (structures on their body cells only) to the point
-				 * the pool is projected from, the steepened apex (the lamp for what is not in the
-				 * cone), so only what stands between the pixel and that point shades it.
-				 */
-				if (traced && w > u_wlShad2.y) {
-					w *= Shadow_Map(gp, vec3(t3.xy, cone ? apex : t2.y), t2.z, true);
+				bool traced = shadows > 0.5 && fract(floor(flags * 0.25) * 0.5) > 0.25;
+				float apex = max(t3.z, t2.y);
+				if (u_wlMode.w > 0.5 && length(wp.xy - t0.xy) < 3.0 * reach) {
+					dbg_on = true;
+					dbg = vec3(low_box ? 1.0 : 0.0, (body_state > 0.5) ? clamp(max(body_up, body_p.z - low_base) / 256.0, 0.02, 1.0) : 0.0, ground_pix ? 0.5 : (body_box ? 1.0 : 0.0));
 				}
-			}
-		} else if (kind < 2.5) {
-			// POOL: unified terrain-projected tapered headlight beam evaluated at smooth_p.
-			// t0 = (w0, spread, ref_z, kind/flags), t1 = (r, g, b, reach),
-			// t2 = (lamp.x, lamp.y, lamp.z, cut), t3 = (dir.x, dir.y, slope, start).
-			vec2 rel = smooth_p.xy - t2.xy;
-			float along = dot(rel, t3.xy);
-			float perp = abs(rel.x * t3.y - rel.y * t3.x);
-			float w0 = max(t0.x, 8.0);
-			float spread = max(t0.y, 0.05);
-			float half_w = w0 + spread * max(along, 0.0);
-			if (along > t3.w - 64.0 && along < reach && perp < half_w) {
-				float onset = smoothstep(t3.w - 48.0, t3.w + 72.0, along);
-				float start0 = max(t3.w, 0.0);
-				float u = clamp((along - start0) / max(reach - start0, 1.0), 0.0, 1.0);
-				float len_fall = (1.0 - u) * (1.0 - u) * (1.0 + 0.55 * u);
-				float lat = clamp(perp / max(half_w, 1.0), 0.0, 1.0);
-				float lat_w = 1.0 - lat * lat;
-				lat_w = lat_w * lat_w;
-				if (soft) {
-					float lr = 1.0 - lat;
-					lat_w = lr * lr * (3.0 - 2.0 * lr);
+				if (disc_body && body_p.z < t2.y - 16.0 && body_p.z > t0.z - 2.0 * (t2.y - t0.z)) {
+					float roof_share = 0.0;
+					bool boxed = (bown > -0.5 || low_box) && body_box;
+					float box_base = low_box ? low_base : b2.x;
+					if (boxed) {
+						roof_share = (u_wlLook.w > 0.0) ? smoothstep(-u_wlLook.w, u_wlLook.w, body_edge) : step(body_face, 0.5);
+					}
+					float w_roof = 0.0;
+					if (roof_share > 0.0) {
+						float kr = (apex - t0.z) / (apex - body_p.z);
+						float dr = length(t3.xy + (body_p.xy - t3.xy) * kr - t0.xy) / reach;
+						if (dr < 1.0) {
+							float inner_r = clamp(t2.x, 0.0, 0.99);
+							float rr = (dr <= inner_r) ? 1.0 : 1.0 - (dr - inner_r) / (1.0 - inner_r);
+							vec3 dl = vec3(t3.xy, apex) - body_p;
+							vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
+							float roof_f = (mat_id > 0.5) ? Mat_Factor(lg, mat_id, mat_n, mat_ao, mat_spec, mat_s) : 1.0;
+							w_roof = rr * rr * (3.0 - 2.0 * rr) * min(kr * kr, u_wlTower.z) * roof_f;
+							if (traced && w_roof > u_wlShad2.y) {
+								w_roof *= Shadow_Map(body_p, vec3(t3.xy, apex), t2.z, true);
+							}
+						}
+					}
+					float w_face = 0.0;
+					if (roof_share < 1.0) {
+						bool on_roof = boxed && body_face < 0.5;
+						float fface = on_roof ? body_nface : body_face;
+						vec3 fn = on_roof ? ((fface < 1.5) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0)) : body_n;
+						float apex_b = (body_box && !low_box) ? t2.y : apex;
+						float kc = (apex_b - t0.z) / (apex_b - body_p.z);
+						vec2 gb = t3.xy + (body_p.xy - t3.xy) * kc - t0.xy;
+						float db = length(gb) / reach;
+						if (db < 1.0) {
+							float inner_b = clamp(t2.x, 0.0, 0.99);
+							float rb = (db <= inner_b) ? 1.0 : 1.0 - (db - inner_b) / (1.0 - inner_b);
+							vec3 dl = vec3(t3.xy, t2.y) - body_p;
+							vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
+							float face = Tower_Face(lg, fn, body_box, mat_id, mat_tan, mat_ao, mat_spec, mat_s);
+							if (!body_box) {
+								float flat_f = (mat_id > 0.5) ? Mat_Factor(lg, mat_id, mat_n, mat_ao, mat_spec, mat_s) : 1.0;
+								face = mix(face, flat_f, 1.0 - smoothstep(16.0, 56.0, body_up));
+							}
+							w_face = rb * rb * (3.0 - 2.0 * rb) * min(kc * kc, u_wlTower.z) * face;
+							if (traced && w_face > u_wlShad2.y) {
+								w_face *= Shadow_Map(body_p, vec3(t3.xy, t2.y), t2.z, true);
+							}
+						}
+						if (boxed) {
+							vec3 fp = vec3(body_p.xy + ((fface < 1.5) ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) * u_wlTower2.z, box_base);
+							float kf = (apex - t0.z) / (apex - fp.z);
+							float df = length(t3.xy + (fp.xy - t3.xy) * kf - t0.xy) / reach;
+							if (df < 1.0 && fp.z < t2.y - 16.0 && fp.z > t0.z - 2.0 * (t2.y - t0.z)) {
+								float inner_f = clamp(t2.x, 0.0, 0.99);
+								float rf = (df <= inner_f) ? 1.0 : 1.0 - (df - inner_f) / (1.0 - inner_f);
+								float ws = rf * rf * (3.0 - 2.0 * rf) * u_wlTower2.x * mix(1.0, u_wlTower2.y, clamp((body_p.z - box_base) / max(body_top, 1.0), 0.0, 1.0));
+								ws *= 1.0 - mat_s.y * (1.0 - mat_ao);
+								if (traced && ws > u_wlShad2.y) {
+									ws *= Shadow_Map(fp, vec3(t3.xy, apex), t2.z, true);
+								}
+								w_face = max(w_face, ws);
+							}
+						}
+					}
+					w = mix(w_face, w_roof, roof_share);
 				}
-				w = onset * len_fall * lat_w;
-				w *= 1.0 - smoothstep(t2.w, t2.w + 64.0, along);		// Stopped where the beam struck.
-				float beam_z = t2.z - t3.z * max(along, 0.0);
-				w *= 1.0 - clamp((smooth_p.z - beam_z - 90.0) / 140.0, 0.0, 1.0);	// Above the downward beam.
-				w *= 1.0 - clamp((t0.z - smooth_p.z - 48.0) / max(reach * 0.45, 1.0), 0.0, 1.0);	// Over a steep drop.
-				if (shadows > 0.5 && w > u_wlShad2.y && fract(floor(flags * 0.25) * 0.5) > 0.25) {
-					w *= Shadow(face_p, t2.xyz, 0.0);	// Cliff, wall, and structure occlusion from the lamp.
+				bool cone = lamp_above && !past_lamp && (ground_pix || !mat_on);
+				vec3 gp = (bown > -0.5 && body_state > 0.5) ? body_p : wp;
+				vec2 g = gp.xy - t0.xy;
+				if (cone) {
+					g = t3.xy + (wp.xy - t3.xy) * ((apex - t0.z) / (apex - wp.z)) - t0.xy;
+					float dz = wp.z - t0.z;
+					vec2 g_view = wp.xy - vec2_splat(0.5 * dz * u_wlProj.w * (256.0 / 12.0)) - t0.xy;
+					g = mix(g_view, g, smoothstep(130.0, 234.0, abs(dz)));
+				}
+				float dd = sqrt(dot(g, g)) / reach;
+				if (dd < 1.0 && !past_lamp && !disc_body) {
+					float inner = clamp(t2.x, 0.0, 0.99);
+					float r = (dd <= inner) ? 1.0 : 1.0 - (dd - inner) / (1.0 - inner);
+					w = r * r * (3.0 - 2.0 * r);
+					if (!(cone && traced)) {
+						w *= 1.0 - clamp((t0.z - gp.z - 60.0) / 120.0, 0.0, 1.0);
+					}
+					float above_pool = 1.0 - smoothstep(16.0, 56.0, gp.z - t0.z);
+					w *= (cone && ground_pix) ? mix(1.0, above_pool, deck_up) : above_pool;
+					if (traced && w > u_wlShad2.y) {
+						w *= Shadow_Map(gp, vec3(t3.xy, cone ? apex : t2.y), t2.z, true);
+					}
+				}
+			} else {
+				// POOL: unified terrain-projected tapered headlight beam (optional dual-lobe + vertical wall splash).
+				// t0 = (w0 + half_sep/256, spread, ref_z, kind/flags), t1 = (r, g, b, reach),
+				// t2 = (lamp.x, lamp.y, lamp.z, cut), t3 = (dir.x, dir.y, slope, start).
+				bool pool_wall = (bown > -0.5 || low_box) && body_box && body_face > 0.5 && !ground_pix;
+				vec3 pp = pool_wall ? body_p : smooth_p;
+				vec2 rel = pp.xy - t2.xy;
+				float along = dot(rel, t3.xy);
+				float perp_s = rel.x * t3.y - rel.y * t3.x;
+				float w0 = max(floor(t0.x), 8.0);
+				float half_sep = fract(t0.x) * 256.0;
+				float spread = max(t0.y, 0.05);
+				bool tight = fract(floor(flags / 2048.0) * 0.5) > 0.25;
+				float max_w = ((half_sep > 2.0) ? (half_sep + max(w0 * 0.62, 16.0)) : w0) + spread * max(along, 0.0);
+				if (along > t3.w - 48.0 && along < reach && abs(perp_s) < max_w) {
+					float onset = smoothstep(t3.w - 36.0, t3.w + 56.0, along);
+					float start0 = max(t3.w, 0.0);
+					float u = clamp((along - start0) / max(reach - start0, 1.0), 0.0, 1.0);
+					float len_fall = (1.0 - u) * (1.0 - u) * (1.0 + 0.45 * u);
+					float lat_w = Pool_Lateral(perp_s, w0, half_sep, spread, along, tight);
+					w = onset * len_fall * lat_w;
+					w *= 1.0 - smoothstep(t2.w, t2.w + 64.0, along);
+					float beam_z = t2.z - t3.z * max(along, 0.0);
+					if (pool_wall) {
+						vec3 dl = t2.xyz - body_p;
+						vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
+						float face_cos = dot(body_n, lg);
+						if (face_cos <= 0.0) {
+							w = 0.0;
+						} else {
+							w *= (0.12 + 0.88 * face_cos);
+							w *= 1.0 - clamp((body_p.z - beam_z - 105.0) / 140.0, 0.0, 1.0);
+							w *= 1.0 - clamp((t0.z - body_p.z - 64.0) / 96.0, 0.0, 1.0);
+							if (mat_id > 1.5 && mat_id < 4.5) {
+								w *= Mat_Factor(lg, mat_id, mat_n, mat_ao, mat_spec, mat_s);
+							}
+							if (shadows > 0.5 && w > u_wlShad2.y && fract(floor(flags * 0.25) * 0.5) > 0.25) {
+								w *= Shadow(body_p + vec3((body_face < 1.5) ? vec2(24.0, 0.0) : vec2(0.0, 24.0), 0.0), t2.xyz, 0.0);
+							}
+						}
+						disc_body = true;
+					} else {
+						w *= 1.0 - clamp((smooth_p.z - beam_z - 90.0) / 140.0, 0.0, 1.0);
+						w *= 1.0 - clamp((t0.z - smooth_p.z - 48.0) / max(reach * 0.45, 1.0), 0.0, 1.0);
+						if (shadows > 0.5 && w > u_wlShad2.y && fract(floor(flags * 0.25) * 0.5) > 0.25) {
+							w *= Shadow(face_p, t2.xyz, 0.0);
+						}
+					}
 				}
 			}
 		} else {
@@ -1936,7 +1909,7 @@ void main()
 		} else if (panel && w > 0.0 && flash < 0.5 && u_wlPool.x > 0.0) {
 			vec3 pc = texture2DLod(s_wlColor, uv, 0.0).rgb;
 			add = Panel_Tint(add, pc, mat_id, mat_em);
-		} else if (((kind > 0.5 && kind < 1.5) || (kind < 0.5 && !lamp_light) || (kind > 1.5 && kind < 2.5 && !soft)) && w > 0.0 && flash < 0.5 && u_wlPool.x > 0.0) {
+		} else if (((kind > 0.5 && kind < 1.5) || (kind < 0.5 && !lamp_light) || (kind > 1.5 && kind < 2.5)) && w > 0.0 && flash < 0.5 && u_wlPool.x > 0.0) {
 			if (pool_ref < 0.0) {
 				// The ground's level around the pixel: its own colour and four taps about a quarter cell away.
 				vec3 lw = vec3(0.299, 0.587, 0.114);
@@ -1968,6 +1941,12 @@ void main()
 			wglint += u_wlWater.y * pow(clamp(dot(wnrm, hv), 0.0, 1.0), u_wlWave[3].w);
 		}
 		if (wglint > 0.0 && kind < 2.5) {
+			if (pave_level && kind > 1.5 && w > 0.0) {
+				vec2 ld = smooth_p.xy - t2.xy;
+				float ldl = max(length(ld), 1.0);
+				float glare = pow(clamp((ld.x + ld.y) / ldl * 0.70710678, 0.0, 1.0), 2.5);
+				wglint *= 1.0 + 1.40 * glare * (0.45 + 0.55 * clamp(u_wlPave.w, 0.0, 1.5));
+			}
 			vec3 ref_add = clamp(t1.rgb * (w * wglint), 0.0, a_max);	// Its reflections on water, wet pavement and puddles.
 			keep *= vec3(1.0, 1.0, 1.0) - ref_add;
 		}

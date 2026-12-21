@@ -372,6 +372,8 @@ class BuildingClass : public TechnoClass
 		 */
 		unsigned char LampColor;
 
+		int LastFlameSpawnFrame;
+
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
 		*/
@@ -524,6 +526,7 @@ class BuildingClass : public TechnoClass
 		int Max_Occupants(void) const;
 		void Evacuate_Garrison(void);
 		void Eject_Garrison(bool revert_owner, bool critical_only = false);
+		virtual bool Eject_Passenger(FootClass * passenger) override;
 		static bool Is_Garrison_Transfer(void);
 		void Hurt_Garrison(int damage, WarheadTypeClass const * warhead, TechnoClass * source);
 		int Garrison_Entry_Type(TechnoClass const * occupant) const;	// 0 = refused, 1 = enter, 2 = assault (clear enemy occupants)

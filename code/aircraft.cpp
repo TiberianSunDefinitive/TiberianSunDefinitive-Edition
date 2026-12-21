@@ -91,6 +91,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "animcreate.h"
 #include "aivision.h"
 #include "droplz.h"
 
@@ -111,6 +112,8 @@
 #include "anim.h"
 #include "animtype.h"
 #include "compositedirty.h"
+#include "airboard.h"
+#include "airbounds.h"
 #include "bgfxbackend.h"
 #include "building.h"
 #include "collapsefx.h"
@@ -142,6 +145,8 @@
 #include "infatype.h"
 #include "inline.h"
 #include "ion.h"
+#include "kamikazetracker.h"
+#include "rocketloco.h"
 #include "map.h"
 #include "mono.h"
 #include "particle.h"
@@ -266,7 +271,8 @@ AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house)
 	ActiveWeapon(0),
 	WaterHoverTicks(0),
 	CantFireLogFrame(-1000),
-	HTOLWantsDock(false)
+	HTOLWantsDock(false),
+	SpawnOwner(NULL)
 {
 	Create_ID();
 
@@ -1591,6 +1597,21 @@ static inline bool Drop_Target_By_Visibility(void) { return(Rulesets::Is_Definit
  *=============================================================================================*/
 void AircraftClass::AI(void)
 {
+	if (SpawnOwner != NULL) {
+		if (!SpawnOwner->IsActive || SpawnOwner->IsInLimbo) {
+			SpawnOwner = NULL;
+			if (!IsKamikaze) {
+				if (Strength > 0) {
+					int dmg = Strength;
+					Take_Damage(dmg, 0, Rule->C4Warhead, NULL, true);
+				}
+				return;
+			}
+		} else if (!IsKamikaze && TarCom == NULL && CurrentMission == MISSION_MOVE && NavCom != SpawnOwner) {
+			Assign_Destination(SpawnOwner);
+		}
+	}
+
 	if ((Mission == MISSION_SLEEP || CurrentMission == MISSION_SLEEP) &&
 		(HeightAGL > 0 || (Class->IsHTOL && !In_Radio_Contact() && !IsTethered))) {
 		Assign_Mission(MISSION_GUARD);
@@ -1656,6 +1677,20 @@ void AircraftClass::AI(void)
 		return;
 	}
 
+	if (Rule != NULL && Rulesets::Is_Definitive() && Rule->IonStormAutoRTBAI
+		&& House != NULL && !House->Is_Human_Player()
+		&& !IonStormClass::Is_Ion_Storm_Active() && IonStormClass::Sim_Ion_Warning_Frames() > 0
+		&& HeightAGL > 0 && ((Frame + Fetch_ID()) % 15) == 0
+		&& Locomotion != NULL && Locomotion->Is_Ion_Sensitive()
+		&& CurrentMission != MISSION_RETURN && CurrentMission != MISSION_ENTER
+		&& !In_Radio_Contact()) {
+		if (Class != NULL && Class->IsHTOL && Find_Free_Airstrip() != NULL) {
+			HTOL_Return_To_Base();
+		} else {
+			Assign_Mission(MISSION_RETURN);
+		}
+	}
+
 	if (!Map.In_Local_Radar(PositionCell) && Should_Delete_Off_Map()) {
 		SuperClass::Support_Leaves(this);
 		if (Viewdiag_Air_Trace() && Class->IsDropship) DebugString("[AIRTRACE] f=%d id=%d ai-delete agl=%d\n", (int)Frame, (int)Fetch_ID(), HeightAGL);
@@ -1705,9 +1740,11 @@ void AircraftClass::AI(void)
 
 	if (HealthRatio < Rule->ConditionRed && HeightAGL > 0) {
 		if (Percent_Chance(Strength != 0 ? 10 : 80)) {
-			AnimClass * smoke = new AnimClass(AnimTypes[AnimTypeClass::From_Name("SGRYSMK1")], PositionCoord);
-			if (smoke != NULL && Strength == 0 && Options.VehicleDestruction) {
-				smoke->Mark_Gpu_Trailer();
+			if (AnimTypeClass const * smoke_type = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("SGRYSMK1"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count())) {
+				AnimClass * smoke = new AnimClass(smoke_type, PositionCoord);
+				if (smoke != NULL && Strength == 0 && Options.VehicleDestruction) {
+					smoke->Mark_Gpu_Trailer();
+				}
 			}
 		}
 	}
@@ -1990,6 +2027,44 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 			break;
 	}
 	return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
+}
+
+
+bool AircraftClass::Eject_Passenger(FootClass * passenger)
+{
+	if (passenger == NULL || Class == NULL || Class->Max_Passengers() <= 0) {
+		return(false);
+	}
+	if (!IsActive || IsInLimbo || Strength <= 0 || IsTethered || !On_Ground() || In_Air() || IsALoaner || SuperClass::Is_Support_Loaner(this)) {
+		return(false);
+	}
+	if (Map[(Coord const &)PositionCoord].Cell_Building() != NULL || !Has_Passenger(passenger)) {
+		return(false);
+	}
+
+	if (Has_Toted_Vehicle() && passenger == Toted_Vehicle()) {
+		Mark(MARK_UP);
+		Drop_Off_Cargo();
+		Mark(MARK_DOWN);
+		return(!Has_Passenger(passenger));
+	}
+	if (HeightAGL > 0) {
+		return(false);
+	}
+
+	Cargo.Detach(passenger);
+	Map.Pick_Up(PositionCell, this);
+	bool const placed = (Exit_Object(passenger) != 0);
+	if (placed) {
+		passenger->IsInTransport = false;
+	} else {
+		Cargo.Attach(passenger);
+	}
+	Map.Place_Down(PositionCell, this);
+	if (placed && passenger->Team != NULL && Team != NULL) {
+		Team->Add(passenger);
+	}
+	return(placed);
 }
 
 
@@ -2360,6 +2435,9 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			break;
 
 		case RESULT_DESTROYED:
+			if (IsKamikaze) {
+				KamikazeTracker::Remove(this);
+			}
 			Death_Announcement();
 			if (warhead == Rule->FirestormWarhead) {
 				int count = abs(Scen->RandomNumber % 3) + 7;
@@ -3007,7 +3085,7 @@ int AircraftClass::Do_MISSION_PATROL(void)
 				}
 			}
 
-			if (Ammo != 0) {
+			if (Ammo != 0 && TClass->IsCanPassiveAcquire) {
 				ObjectClass *threat = Greatest_Threat(THREAT_AREA, PositionCoord, false)->As_ObjectClass();
 				if (threat != NULL) {
 					Override_Mission(MISSION_ATTACK, threat, NULL);
@@ -3110,6 +3188,19 @@ bool AircraftClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 			Commence();
 		}
 		return(false);
+	}
+
+	if (SpawnOwner != NULL && !IsKamikaze) {
+		if (SpawnOwner->IsActive && !SpawnOwner->IsInLimbo) {
+			Assign_Target(NULL);
+			Assign_Mission(MISSION_MOVE);
+			Assign_Destination(SpawnOwner);
+			if (Ready_To_Commence()) {
+				Commence();
+			}
+			return(true);
+		}
+		SpawnOwner = NULL;
 	}
 
 	bool result = BASECLASS::Enter_Idle_Mode(initial, resume_waypoint);
@@ -4359,16 +4450,21 @@ RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageT
 		/*
 		**	Asks if the passenger can load on this transport.
 		*/
-		case RADIO_CAN_LOAD:
-			if (Class->Max_Passengers() == 0 || from == NULL || !House->Is_Ally(from)) return(RADIO_STATIC);
-			// An aircraft takes no vehicles aboard this way; see TechnoClass::Carries_Vehicles.
-			if (from->RTTI == RTTI_UNIT && !Carries_Vehicles()) return(RADIO_STATIC);
-			// A transport tethered to a pad or to what it carries takes no passengers.
-			if (IsTethered || (Contact_With_Whom() != NULL && Contact_With_Whom()->RTTI == RTTI_BUILDING)) return(RADIO_NEGATIVE);
-			if (Can_Fit_Passenger(from)) {
-				return(RADIO_ROGER);
-			}
+		case RADIO_CAN_LOAD: {
+			AirBoard::Result const result = AirBoard::Evaluate_Can_Load(
+				Class->Max_Passengers(),
+				from != NULL,
+				from != NULL && House->Is_Ally(from),
+				from != NULL && from->RTTI == RTTI_UNIT,
+				Carries_Vehicles(),
+				IsTethered,
+				Contact_With_Whom() != NULL && Contact_With_Whom()->RTTI == RTTI_BUILDING,
+				Has_Toted_Vehicle(),
+				from != NULL && Can_Fit_Passenger(from));
+			if (result == AirBoard::Result::Static) return(RADIO_STATIC);
+			if (result == AirBoard::Result::Roger) return(RADIO_ROGER);
 			return(RADIO_NEGATIVE);
+		}
 
 		case RADIO_UNLOADED:
 			if (Class->IsCarryall && Mission == MISSION_MOVE && IsTethered) {
@@ -4572,8 +4668,15 @@ AbstractClass * AircraftClass::Good_Fire_Location(AbstractClass * target) const
  *=============================================================================================*/
 bool AircraftClass::Cell_Seems_Ok(Cell const & cell, bool strict) const
 {
-	if (!Map.In_Local_Radar(cell)) {
+	bool const team_leaving = (Team != NULL && Team->Is_Leaving_Map());
+	bool const retreating = (Mission == MISSION_RETREAT || MissionQueue == MISSION_RETREAT);
+	AirBounds::OffmapDecision const offmap = AirBounds::Evaluate_Offmap_Cell(
+		Map.In_Playable_Radar(cell), strict, team_leaving, retreating);
+	if (offmap == AirBounds::OffmapDecision::AllowOffmapTransit) {
 		return(true);
+	}
+	if (offmap == AirBounds::OffmapDecision::RefuseOffmapLanding) {
+		return(false);
 	}
 
 	bool is_toting = (Class->IsCarryall && NavCom != NULL && NavCom->RTTI == RTTI_UNIT);
@@ -6114,6 +6217,11 @@ void AircraftClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		HTOLWantsDock = false;
 	}
+	if (stream.Version() >= SaveStamps::Aircraft_Spawner_Lifecycle) {
+		stream.Serialize(SpawnOwner);
+	} else if (stream.Is_Loading()) {
+		SpawnOwner = NULL;
+	}
 	if (stream.Is_Loading()) {
 		CantFireLogFrame = -1000;
 	}
@@ -6166,6 +6274,15 @@ void AircraftClass::Compute_CRC(CRCEngine & crc) const
 	crc(CantFireFrames);
 	crc(ActiveWeapon);
 	crc(WaterHoverTicks);
+	if (SpawnOwner != NULL) {
+		crc(SpawnOwner->Fetch_RTTI());
+		crc(SpawnOwner->Fetch_ID());
+	}
+	if (Locomotion != NULL) {
+		if (RocketLocomotionClass const * rocket = dynamic_cast<RocketLocomotionClass const *>(Locomotion.GetInterfacePtr())) {
+			rocket->Compute_CRC(crc);
+		}
+	}
 }
 
 
@@ -6181,6 +6298,9 @@ void AircraftClass::Detach(AbstractClass const * target, bool all)
 	BASECLASS::Detach(target, all);
 	if (Class == target) {
 		Class = NULL;
+	}
+	if (SpawnOwner == target) {
+		SpawnOwner = NULL;
 	}
 }
 

@@ -519,6 +519,7 @@ static void Finish_Deform(Rect bound_rect, Cell const & least_cell, Cell const &
 			}
 		}
 	}
+	Map.Cliff_Leap_Reset();
 }
 
 

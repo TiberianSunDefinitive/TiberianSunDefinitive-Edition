@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "simcache.h"
+#include "airtrack.h"
 
 #include "_rules.h"
 #include "_warhead.h"
@@ -158,7 +159,7 @@ void SimCache::On_Layer_Submitted(LayerType layer, ObjectClass const * object)
 
 void SimCache::On_Layer_Removed(LayerType layer, ObjectClass const * object)
 {
-	if (object == NULL) {
+	if (object == NULL || !object->Is_Techno()) {
 		return;
 	}
 	TechnoClass * as_tech = static_cast<TechnoClass *>(const_cast<ObjectClass *>(object));
@@ -172,7 +173,7 @@ void SimCache::On_Layer_Removed(LayerType layer, ObjectClass const * object)
 
 void SimCache::On_Layer_Removed_All(ObjectClass const * object)
 {
-	if (object == NULL) {
+	if (object == NULL || !object->Is_Techno()) {
 		return;
 	}
 	TechnoClass * as_tech = static_cast<TechnoClass *>(const_cast<ObjectClass *>(object));
@@ -207,15 +208,29 @@ std::vector<TechnoClass *> const & SimCache::Layer_Air_Technos(void)
 }
 
 
+bool SimCache::Is_Flying_Capable_Infantry(InfantryClass const * inf)
+{
+	if (inf == NULL || inf->Class == NULL) {
+		return(false);
+	}
+	return(AirTrack::Is_Flying_Locomotor(
+		inf->Class->IsJumpJet,
+		inf->Class->Locomotor == CLSID_JumpjetLocomotion,
+		inf->Class->Locomotor == CLSID_FlyerLocomotion,
+		inf->Class->Locomotor == CLSID_LevitateLocomotion));
+}
+
+
 bool SimCache::Is_Flying_Capable_Unit(UnitClass const * unit)
 {
 	if (unit == NULL || unit->Class == NULL) {
 		return(false);
 	}
-	return(unit->Class->IsJellyfish
-		|| unit->Class->Locomotor == CLSID_JumpjetLocomotion
-		|| unit->Class->Locomotor == CLSID_FlyerLocomotion
-		|| unit->Class->Locomotor == CLSID_LevitateLocomotion);
+	return(AirTrack::Is_Flying_Locomotor(
+		unit->Class->IsJellyfish,
+		unit->Class->Locomotor == CLSID_JumpjetLocomotion,
+		unit->Class->Locomotor == CLSID_FlyerLocomotion,
+		unit->Class->Locomotor == CLSID_LevitateLocomotion));
 }
 
 
@@ -226,7 +241,7 @@ void SimCache::On_Aircraft_Added(AircraftClass * air)
 		return;
 	}
 	if (air->Class->IsCarryall) {
-		CarryallList.Append_If_Valid(air);
+		CarryallList.Append_Unique_If_Valid(air);
 	}
 }
 
@@ -245,8 +260,8 @@ void SimCache::On_Infantry_Added(InfantryClass * inf)
 		JumpJetInfantryList.Invalidate();
 		return;
 	}
-	if (inf->Class->IsJumpJet) {
-		JumpJetInfantryList.Append_If_Valid(inf);
+	if (Is_Flying_Capable_Infantry(inf)) {
+		JumpJetInfantryList.Append_Unique_If_Valid(inf);
 	}
 }
 
@@ -262,6 +277,7 @@ void SimCache::On_Infantry_Removed(InfantryClass * inf)
 void SimCache::On_Infantry_Class_Changed(void)
 {
 	JumpJetInfantryList.Invalidate();
+	SectorsValid = false;
 }
 
 
@@ -272,7 +288,7 @@ void SimCache::On_Unit_Added(UnitClass * unit)
 		return;
 	}
 	if (Is_Flying_Capable_Unit(unit)) {
-		FlyingUnitsList.Append_If_Valid(unit);
+		FlyingUnitsList.Append_Unique_If_Valid(unit);
 	}
 }
 
@@ -288,6 +304,7 @@ void SimCache::On_Unit_Removed(UnitClass * unit)
 void SimCache::On_Unit_Class_Changed(void)
 {
 	FlyingUnitsList.Invalidate();
+	SectorsValid = false;
 }
 
 
@@ -306,7 +323,7 @@ std::vector<InfantryClass *> const & SimCache::JumpJet_Infantry(void)
 	JumpJetInfantryList.Ensure(
 		[]() { return(Infantry.Count()); },
 		[](int i) { return(Infantry[i]); },
-		[](InfantryClass * inf) { return(inf->Class != NULL && inf->Class->IsJumpJet); });
+		[](InfantryClass * inf) { return(Is_Flying_Capable_Infantry(inf)); });
 	return(JumpJetInfantryList.Data());
 }
 
@@ -462,18 +479,17 @@ SimCache::GlobalTypeBounds const & SimCache::Ensure_Global_Type_Bounds(void)
 		return(TypeBounds);
 	}
 
-	for (int a = 0; a < ARMOR_COUNT; a++) {
-		TypeBounds.MaxAbsWarheadModifier[a] = 0.0;
-	}
+	int const armor_count = (Rule != NULL) ? Rule->ArmorTypes.Count() : ARMOR_COUNT;
+	TypeBounds.MaxAbsWarheadModifier.assign(static_cast<size_t>(armor_count), 0.0);
 	for (int i = 0; i < Warheads.Count(); i++) {
 		WarheadTypeClass const * wh = Warheads[i];
 		if (wh == NULL) {
 			continue;
 		}
-		for (int a = 0; a < ARMOR_COUNT; a++) {
-			double const m = std::abs(wh->Modifier[a]);
-			if (m > TypeBounds.MaxAbsWarheadModifier[a]) {
-				TypeBounds.MaxAbsWarheadModifier[a] = m;
+		for (int a = 0; a < armor_count; a++) {
+			double const m = std::abs(wh->Armor_Modifier(static_cast<ArmorType>(a)));
+			if (m > TypeBounds.MaxAbsWarheadModifier[static_cast<size_t>(a)]) {
+				TypeBounds.MaxAbsWarheadModifier[static_cast<size_t>(a)] = m;
 			}
 		}
 	}
@@ -571,8 +587,10 @@ SimOpt2::ThreatUpperBoundParams SimCache::Build_Threat_Bound_Params(
 		targ_dist = Rule->DumbTargetDistanceCoefficient;
 	}
 
-	int const my_armor = std::clamp((int)ttype->Armor, 0, ARMOR_COUNT - 1);
-	params.MaxTargetWeaponTerm = std::abs(targ_eff) * gb.MaxAbsWarheadModifier[my_armor];
+	int const my_armor = (!gb.MaxAbsWarheadModifier.empty())
+		? std::clamp(static_cast<int>(ttype->Armor), 0, static_cast<int>(gb.MaxAbsWarheadModifier.size()) - 1)
+		: 0;
+	params.MaxTargetWeaponTerm = gb.MaxAbsWarheadModifier.empty() ? 0.0 : (std::abs(targ_eff) * gb.MaxAbsWarheadModifier[static_cast<size_t>(my_armor)]);
 
 	double const max_st = (sector_filter != NULL && sector_filter->HasSpecialBounds) ? sector_filter->MaxSpecialThreat : gb.MaxSpecialThreat;
 	double const min_st = (sector_filter != NULL && sector_filter->HasSpecialBounds) ? sector_filter->MinSpecialThreat : gb.MinSpecialThreat;
@@ -616,11 +634,13 @@ SimOpt2::ThreatUpperBoundParams SimCache::Build_Threat_Bound_Params(
 				any_weapon_considered = true;
 			}
 		} else {
-			for (int a = 0; a < ARMOR_COUNT; a++) {
-				if (w->WarheadPtr->Modifier[a] != 0.0) {
+			int const armor_count = (Rule != NULL) ? Rule->ArmorTypes.Count() : ARMOR_COUNT;
+			for (int a = 0; a < armor_count; a++) {
+				double const mod = w->WarheadPtr->Armor_Modifier(static_cast<ArmorType>(a));
+				if (mod != 0.0) {
 					any_weapon_can_damage = true;
 				}
-				double const term = my_eff * w->WarheadPtr->Modifier[a];
+				double const term = my_eff * mod;
 				if (!any_weapon_considered || term > max_my_weapon_term) {
 					max_my_weapon_term = term;
 					any_weapon_considered = true;

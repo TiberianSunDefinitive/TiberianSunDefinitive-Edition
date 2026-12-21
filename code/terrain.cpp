@@ -73,10 +73,14 @@
 #include "incdec.h"
 #include "inline.h"
 #include "ion.h"
+#include "gamemode.h"
+#include "light.h"
+#include "weathersurface.h"
 #include "lightcon.h"
 #include "raindouse.h"
 #include "rect.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "scheme.h"
@@ -86,6 +90,8 @@
 #include "damagefx.h"
 #include "sun.h"
 #include "tactical.h"
+#include "terrainlight.h"
+#include "terrainspreader.h"
 #include "terrtype.h"
 #include "tiberium.h"
 #include "wallsight.h"
@@ -96,6 +102,7 @@
 #include "draw.hh"
 
 #include <cstdio>
+#include <vector>
 
 
 char const * const TerrainClass::INI_NAME = "Terrain";
@@ -118,6 +125,7 @@ char const * const TerrainClass::INI_NAME = "Terrain";
  *=============================================================================================*/
 TerrainClass::~TerrainClass(void)
 {
+	Destroy_Light_Source();
 	Detach_This_From_All(this);
 	Terrains.Delete(this);
 
@@ -127,6 +135,16 @@ TerrainClass::~TerrainClass(void)
 	}
 
 	TargetTracker.Remove_Index(Fetch_ID());
+}
+
+
+void TerrainClass::Destroy_Light_Source(void)
+{
+	if (LightSource != NULL) {
+		LightSource->Disable(false);
+		delete LightSource;
+		LightSource = NULL;
+	}
 }
 
 
@@ -184,7 +202,9 @@ ResultType TerrainClass::Take_Damage(int & damage, int distance, WarheadTypeClas
 
 				static int const _damage = 100;
 
-				new AnimClass(Combat_Anim(_damage, Rule->C4Warhead, Map[Get_Coord()].Land_Type(), Get_Coord()), Get_Coord(), 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(Get_Coord()));
+				if (AnimTypeClass const * anim = Combat_Anim(_damage, Rule->C4Warhead, Map[Get_Coord()].Land_Type(), Get_Coord())) {
+					new AnimClass(anim, Get_Coord(), 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(Get_Coord()));
+				}
 				Explosion_Damage(Get_Coord(), _damage, NULL, Rule->C4Warhead, true);
 				Chain_Reaction_Damage(Get_Cell());
 			} else if (IsOnFire) {
@@ -238,7 +258,8 @@ TerrainClass::TerrainClass(TerrainTypeClass const * type, Cell const & cell) :
 	IsCrumbling(false),
 	TiberiumExposure(0),
 	TiberiumThreshold(0),
-	RenderPixelPos(0,0)
+	RenderPixelPos(0,0),
+	LightSource(NULL)
 {
 	Create_ID();
 	Strength = Class->MaxStrength;
@@ -267,7 +288,8 @@ TerrainClass::TerrainClass(void) :
 	IsCrumbling(false),
 	TiberiumExposure(0),
 	TiberiumThreshold(0),
-	RenderPixelPos(0,0)
+	RenderPixelPos(0,0),
+	LightSource(NULL)
 {
 	Terrains.Add(this);
 	TargetTracker.Add_Index(Fetch_ID(), this);
@@ -681,7 +703,96 @@ void TerrainClass::AI(void)
 		if (Class->IsTiberiumSpawn && Class->IsAnimated && Fetch_Stage() == (((ShapeSet const *)Class->Get_Image_Data())->Get_Count() / 2)) {
 			Set_Stage(0);
 			Set_Rate(0);
-			Map[Get_Coord()].Spread_Tiberium(true);
+			TerrainSpreader::Config const cfg = TerrainSpreader::Sanitize(TerrainSpreader::Config{
+				Class->TiberiumSpawnRange,
+				Class->TiberiumSpawnStageMin,
+				Class->TiberiumSpawnStageMax,
+				Class->TiberiumSpawnStageFalloff,
+				Class->TiberiumSpawnCountMin,
+				Class->TiberiumSpawnCountMax,
+				Class->IsTiberiumScatterSpawn
+			});
+			if (TerrainSpreader::Is_Default(cfg)) {
+				Map[Get_Coord()].Spread_Tiberium(true);
+			} else if (Class->TiberiumToSpawn >= 0 && Class->TiberiumToSpawn < Tiberiums.Count()) {
+				TiberiumType const tib_id = static_cast<TiberiumType>(Class->TiberiumToSpawn);
+				TiberiumClass const * tib = Tiberiums[tib_id];
+				if (tib != NULL) {
+					auto rand_inclusive = [](int lo, int hi) {
+						if (hi <= lo) {
+							return(lo);
+						}
+						return(lo + (abs(Scen->RandomNumber()) % (hi - lo + 1)));
+					};
+					int const count = rand_inclusive(cfg.CountMin, cfg.CountMax);
+					Cell const origin = Get_Coord().As_Cell();
+					int spreads = 0;
+
+					if (cfg.Scattered) {
+						std::vector<Cell> cells;
+						for (int dx = -cfg.Range; dx <= cfg.Range; dx++) {
+							for (int dy = -cfg.Range; dy <= cfg.Range; dy++) {
+								if (!TerrainSpreader::In_Disc(dx, dy, cfg.Range)) {
+									continue;
+								}
+								Cell const candidate = origin + Cell(dx, dy);
+								if (Map.In_Local_Radar(candidate) && Map[candidate].Can_Tiberium_Germinate(tib)) {
+									cells.push_back(candidate);
+								}
+							}
+						}
+						while (spreads < count && !cells.empty()) {
+							int const pick = rand_inclusive(0, static_cast<int>(cells.size() - 1));
+							Cell const target = cells[static_cast<size_t>(pick)];
+							cells.erase(cells.begin() + pick);
+							int const stage = TerrainSpreader::Stage_For_Ring(rand_inclusive(cfg.StageMin, cfg.StageMax), 0.0, 0, tib->FrameCount);
+							if (Map[target].Place_Tiberium(tib_id, stage)) {
+								spreads++;
+							}
+						}
+					} else {
+						for (int i = 0; i < FACING_COUNT && spreads < count; i++) {
+							int const stage = TerrainSpreader::Stage_For_Ring(rand_inclusive(cfg.StageMin, cfg.StageMax), cfg.StageFalloff, 0, tib->FrameCount);
+							if (Map[origin].Spread_Tiberium(true, stage)) {
+								spreads++;
+							}
+						}
+						for (int ring = 1; ring <= cfg.Range - 1 && spreads < count; ring++) {
+							std::vector<Cell> ring_cells;
+							for (int dx = -ring; dx <= ring; dx++) {
+								for (int dy = -ring; dy <= ring; dy++) {
+									if (!TerrainSpreader::In_Ring(dx, dy, ring)) {
+										continue;
+									}
+									Cell const candidate = origin + Cell(dx, dy);
+									if (Map.In_Local_Radar(candidate)) {
+										ring_cells.push_back(candidate);
+									}
+								}
+							}
+							TerrainSpreader::Deterministic_Shuffle(ring_cells, rand_inclusive);
+							while (spreads < count) {
+								bool progressed = false;
+								for (Cell const & cell_id : ring_cells) {
+									if (Map[cell_id].Tiberium_Type_Here() == tib_id) {
+										int const stage = TerrainSpreader::Stage_For_Ring(rand_inclusive(cfg.StageMin, cfg.StageMax), cfg.StageFalloff, ring, tib->FrameCount);
+										if (Map[cell_id].Spread_Tiberium(true, stage)) {
+											spreads++;
+											progressed = true;
+											if (spreads >= count) {
+												break;
+											}
+										}
+									}
+								}
+								if (!progressed) {
+									break;
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -690,10 +801,16 @@ void TerrainClass::AI(void)
 
 		if (abs(Scen->RandomNumber()) % _interval == 0) {
 			CellClass & cellptr = Map[Get_Coord()];
-			double const flammability = Rule->TreeFlammability * (RainDouse::Spread_Scale(IonStormClass::Sim_Rain_Level()) / 1024.0);
+			double const base_flammability = Rule->TreeFlammability * (RainDouse::Spread_Scale(IonStormClass::Sim_Rain_Level()) / 1024.0);
+			bool const wind_fire = Rulesets::Is_Definitive() && IonStormClass::Weather_Is_Active();
+			int const wind_dir = wind_fire ? IonStormClass::Sim_Wind_Direction() : 0;
+			int const wind_speed = wind_fire ? IonStormClass::Sim_Wind_Speed() : 0;
 			for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing++) {
 				CellClass & adjacent = cellptr.Adjacent_Cell(facing);
 				TerrainClass * terrain = adjacent.Cell_Terrain();
+				double const flammability = wind_fire
+					? (base_flammability * (WeatherSurface::Wind_Fire_Bias_Permille(wind_dir, static_cast<int>(facing), wind_speed) / 1000.0))
+					: base_flammability;
 				if (terrain && !terrain->IsOnFire && Random_Double(0.0, 1.0) < flammability) {
 					if (terrain->Catch_Fire()) {
 						ShaderFX::Tree_Lit(*terrain, Center_Coord());
@@ -770,6 +887,7 @@ void TerrainClass::Start_To_Crumble(void)
  *=============================================================================================*/
 bool TerrainClass::Limbo(void)
 {
+	Destroy_Light_Source();
 	if (!IsInLimbo) {
 		Cell cell = Get_Cell();
 		FacingType facing = FACING_FIRST;
@@ -978,6 +1096,11 @@ void TerrainClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(TiberiumExposure);		// Was Unused1 (always 0): same slot, same size.
 	stream.Serialize(TiberiumThreshold);	// Was Unused2.
 	stream.Serialize(RenderPixelPos);
+	if (stream.Version() >= SaveStamps::Anim_And_Visual_Options) {
+		stream.Serialize(LightSource);
+	} else if (stream.Is_Loading()) {
+		LightSource = NULL;
+	}
 }
 
 
@@ -1009,6 +1132,9 @@ void TerrainClass::Compute_CRC(CRCEngine &crc) const
 	crc(IsCrumbling);
 	crc(TiberiumExposure);
 	crc(TiberiumThreshold);
+	if (LightSource != NULL) {
+		crc(LightSource->Fetch_ID());
+	}
 }
 
 
@@ -1024,6 +1150,9 @@ void TerrainClass::Detach(AbstractClass const * target, bool all)
 	BASECLASS::Detach(target, all);
 	if (Class == target) {
 		Class = NULL;
+	}
+	if (LightSource == target) {
+		LightSource = NULL;
 	}
 }
 
@@ -1067,6 +1196,11 @@ bool TerrainClass::Unlimbo(Coord const & coord, Dir256 dir)
 			Map[coord].Overlay = OVERLAY_NONE;
 			Map[coord].OverlayData = 0;
 			WallSight::Sync_Cell(cell);
+		}
+		if (Class != NULL && TerrainLight::Should_Emit_Light(Class->IsLightEnabled, Class->LightIntensity, Class->LightVisibility)) {
+			Destroy_Light_Source();
+			LightSource = new LightSourceClass(Center_Coord(), Class->LightVisibility, Class->LightIntensity, Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint);
+			LightSource->Enable();
 		}
 		return(true);
 	}

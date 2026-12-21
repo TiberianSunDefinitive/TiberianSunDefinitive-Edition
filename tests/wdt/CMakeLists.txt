@@ -6,6 +6,7 @@ add_executable(WdtContract
     "${CMAKE_SOURCE_DIR}/code/ccfile.cpp"
     "${CMAKE_SOURCE_DIR}/code/cdfile.cpp"
     "${CMAKE_SOURCE_DIR}/code/rawfile.cpp"
+    "${CMAKE_SOURCE_DIR}/code/fileerrorlog.cpp"
     "${CMAKE_SOURCE_DIR}/code/ramfile.cpp"
     "${CMAKE_SOURCE_DIR}/code/bfiofile.cpp"
     "${CMAKE_SOURCE_DIR}/code/dbgprint.cpp"

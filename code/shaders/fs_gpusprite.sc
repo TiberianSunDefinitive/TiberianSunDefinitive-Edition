@@ -85,16 +85,17 @@ uniform vec4 u_spriteWx[12];
  * Show hidden objects (gpusprite.h GpuHiddenLook). v_texcoord0.w = 0 for every ordinary sprite;
  * otherwise 1 + house colour (5:6:5) + fade (6 bits) << 16 + kind << 22, drawn premultiplied in
  * the interface layer:
- *   kind 0, a covered unit: the record's own quad and parameters; only its pixels the world depth
- *     puts in front of it (more than the margin) are drawn, as a faint fill with the shape's edge
- *     as a thin outline. Image size in the ninth parameter texel's w (w + 4096 h).
+ *   kind 0, a covered unit: the record's quad expanded 1 px for a dark outer contrast halo; only its
+ *     pixels the world depth puts in front of it (more than the margin) are drawn, shaded as F2 3D
+ *     clay relief from voxel/baked normals and AO with a crisp 1 px silhouette rim. Image size in
+ *     the ninth parameter texel's w (w + 4096 h).
  *   kind 1, an underground unit's ground mark: v_texcoord0.xy = offset from its centre in pixels,
  *     z = rx x 64 + clock (game frames mod 64); a dashed, pulsing ellipse (half height rx / 2),
  *     soft ripple rings moving outward inside it and a faint fill.
  *   kind 2, a move preview ghost (moveprev.h): the record's own quad and parameters; every pixel
  *     of its shape, whatever the world depth, as a flat fill of the colour (not scaled) with the
  *     shape's edge twice as strong. Image size as for kind 0.
- *   [0] fill, outline, outer outline share, house colour scale
+ *   [0] fill, outline, outer dark halo, house colour scale
  *   [1] depth margin, depth ramp (z units), ground ring, ripple
  *   [2] ground fill, dashes, ring half thickness px, ghost fill
  */
@@ -1310,6 +1311,27 @@ float Sprite_Depth(float first, vec2 local, vec4 p2, vec4 p3, vec4 p4, vec2 flat
 	return z;
 }
 
+float Hidden_Depth(float first, vec2 l, vec4 p2, vec4 p3, vec4 p4)
+{
+	float hz = p3.x + p4.x * floor((p3.y + (l.y - p4.y) * p3.z + 0.5) / p3.w);
+	if (p2.z > 1.5) {
+		hz = Sprite_Depth(first, l, p2, p3, p4, vec2(0.0, 0.0));	// A GPU voxel's per-pixel depth, as the world pass wrote it.
+	} else if (p2.z > 0.5) {
+		vec4 hp5 = Sprite_Data(first, 5.0);
+		vec4 hp6 = Sprite_Data(first, 6.0);
+		float hlin = (hp6.y + l.y) * hp5.z + hp6.x + l.x;
+		float hzs = 0.0;
+		if (hlin >= 0.0 && hlin < hp5.z * hp5.w) {
+			float hzrow = floor((hlin + 0.5) / hp5.z);
+			float hzcol = hlin - hzrow * hp5.z;
+			float hzbyte = floor(texture2DLod(s_spriteAtlas, (hp5.xy + vec2(hzcol, hzrow) + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
+			hzs = (hzbyte > 127.5) ? (hzbyte - 256.0) : hzbyte;
+		}
+		hz = p3.x - hzs;
+	}
+	return hz;
+}
+
 /*
  * Visceroid (effect kind 9; phase p8.x rad, size p8.y 0 small / 1 large): the body is liquid Tiberium goo. Colour and
  * alpha only, the image never moves. A wet sheen: the sun's specular on the pixel's normal (the SHP unit's baked normal
@@ -1759,6 +1781,15 @@ vec3 Damage_Colour(vec3 color, float house, vec2 view_px, vec4 p9, vec4 p10, vec
 
 #include "tunnelroof.sh"
 
+vec3 Sprite_Soft_Clip(vec3 c)
+{
+	float peak = max(c.r, max(c.g, c.b));
+	if (peak <= 0.82) return c;
+	float over = (peak - 0.82) / 0.16;
+	float mapped = 0.82 + 0.16 * (1.0 - exp(-over));
+	return c * (mapped / peak);
+}
+
 void main()
 {
 	// Burning tree exterior and crown flames (v_texcoord0.w < -0.5; gpusprite.cpp Emit_Burn_Flame).
@@ -1879,42 +1910,100 @@ void main()
 			gl_FragColor = vec4(hidden_rgb * ga, ga);
 			return;
 		}
-		if (p3.w < 0.5 || Hidden_Cover(hl, isz, p0.xy, is_tc, is_vtc) < 0.5) {
+		if (p3.w < 0.5) {
 			discard;
 		}
-		float hz = p3.x + p4.x * floor((p3.y + (hl.y - p4.y) * p3.z + 0.5) / p3.w);
-		if (p2.z > 1.5) {
-			hz = Sprite_Depth(first, hl, p2, p3, p4, vec2(0.0, 0.0));	// A GPU voxel's per-pixel depth, as the world pass wrote it.
-		} else if (p2.z > 0.5) {
-			vec4 hp5 = Sprite_Data(first, 5.0);
-			vec4 hp6 = Sprite_Data(first, 6.0);
-			float hlin = (hp6.y + hl.y) * hp5.z + hp6.x + hl.x;
-			float hzs = 0.0;
-			if (hlin >= 0.0 && hlin < hp5.z * hp5.w) {
-				float hzrow = floor((hlin + 0.5) / hp5.z);
-				float hzcol = hlin - hzrow * hp5.z;
-				float hzbyte = floor(texture2DLod(s_spriteAtlas, (hp5.xy + vec2(hzcol, hzrow) + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
-				hzs = (hzbyte > 127.5) ? (hzbyte - 256.0) : hzbyte;
+		float cov = Hidden_Cover(hl, isz, p0.xy, is_tc, is_vtc);
+		float cL = Hidden_Cover(hl + vec2(-1.0, 0.0), isz, p0.xy, is_tc, is_vtc);
+		float cR = Hidden_Cover(hl + vec2( 1.0, 0.0), isz, p0.xy, is_tc, is_vtc);
+		float cU = Hidden_Cover(hl + vec2( 0.0,-1.0), isz, p0.xy, is_tc, is_vtc);
+		float cD = Hidden_Cover(hl + vec2( 0.0, 1.0), isz, p0.xy, is_tc, is_vtc);
+		float cUL = Hidden_Cover(hl + vec2(-1.0,-1.0), isz, p0.xy, is_tc, is_vtc);
+		float cUR = Hidden_Cover(hl + vec2( 1.0,-1.0), isz, p0.xy, is_tc, is_vtc);
+		float cDL = Hidden_Cover(hl + vec2(-1.0, 1.0), isz, p0.xy, is_tc, is_vtc);
+		float cDR = Hidden_Cover(hl + vec2( 1.0, 1.0), isz, p0.xy, is_tc, is_vtc);
+		float nbr_sum = cL + cR + cU + cD + cUL + cUR + cDL + cDR;
+		if (cov < 0.5) {
+			if (nbr_sum < 0.5) {
+				discard;
 			}
-			hz = p3.x - hzs;
+			// Sample depth from a solid neighbour so voxel per-pixel depth never reads an empty margin texel.
+			vec2 nhl = hl;
+			if (cL > 0.5) nhl = hl + vec2(-1.0, 0.0);
+			else if (cR > 0.5) nhl = hl + vec2( 1.0, 0.0);
+			else if (cU > 0.5) nhl = hl + vec2( 0.0,-1.0);
+			else if (cD > 0.5) nhl = hl + vec2( 0.0, 1.0);
+			else if (cUL > 0.5) nhl = hl + vec2(-1.0,-1.0);
+			else if (cUR > 0.5) nhl = hl + vec2( 1.0,-1.0);
+			else if (cDL > 0.5) nhl = hl + vec2(-1.0, 1.0);
+			else nhl = hl + vec2( 1.0, 1.0);
+			float hz_halo = Hidden_Depth(first, nhl, p2, p3, p4);
+			float buf_halo = texture2DLod(s_worldDepth, v_texcoord1.xy, 0.0).r * 65535.0;
+			float cov_halo = smoothstep(u_spriteHidden[1].x, u_spriteHidden[1].x + u_spriteHidden[1].y, hz_halo + 0.25 - buf_halo);
+			float ha_halo = min(hidden_fade * cov_halo * u_spriteHidden[0].z, 1.0);
+			if (ha_halo < 0.5 / 255.0) {
+				discard;
+			}
+			gl_FragDepth = 1.0;
+			gl_FragColor = vec4(0.0, 0.0, 0.0, ha_halo);
+			return;
 		}
+		float hz = Hidden_Depth(first, hl, p2, p3, p4);
 		float buffer_z = texture2DLod(s_worldDepth, v_texcoord1.xy, 0.0).r * 65535.0;
 		float covered = smoothstep(u_spriteHidden[1].x, u_spriteHidden[1].x + u_spriteHidden[1].y, hz + 0.25 - buffer_z);
 		if (covered <= 0.0) {
 			discard;
 		}
-		// The shape's own edge: a neighbour 1 (or 2) pixels away outside the image.
-		float ring1 = 4.0 - (Hidden_Cover(hl + vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(hl - vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc)
-			+ Hidden_Cover(hl + vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(hl - vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc));
-		float ring2 = 4.0 - (Hidden_Cover(hl + vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(hl - vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc)
-			+ Hidden_Cover(hl + vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(hl - vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc));
-		float edge = max(step(0.5, ring1), step(0.5, ring2) * u_spriteHidden[0].z);
-		float ha = min(hidden_fade * covered * mix(u_spriteHidden[0].x, u_spriteHidden[0].y, edge), 1.0);
+		// F2 3D clay relief: decode view-space normal (+x right, +y up, +z viewer) and AO from voxels, baked maps, or fallback luminance.
+		bool have_nrm = false;
+		vec3 nrm = vec3(0.0, 0.0, 1.0);
+		float ao = 0.85;
+		if (is_vtc > 0.5) {
+			vec4 vt = texture2DLod(s_voxTc, (p0.xy + hl + 0.5) * u_spriteTc.z, 0.0);
+			float vcode = floor(vt.a * 255.0 + 0.5);
+			if (vcode > 0.5 && vcode < 225.5) {
+				nrm = Decode_Normal(vcode);
+				float vsh = (floor(vt.g * 255.0 + 0.5) * 256.0 + floor(vt.b * 255.0 + 0.5)) / 8192.0;
+				ao = clamp(vsh * 0.85, 0.45, 1.0);
+				have_nrm = true;
+			}
+		} else if (is_tc < 0.5 && u_spriteUnit[2].y > 0.5) {
+			vec4 mt = texture2DLod(s_spriteMat, (p0.xy + hl + 0.5) * u_spriteLut.w, 0.0);
+			vec4 mb = floor(mt * 255.0 + 0.5);
+			if (floor(mb.a / 32.0) > 0.5) {
+				vec2 nxy = (mb.rg - 128.0) / 127.0;
+				nrm = vec3(nxy.x, nxy.y, sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0)));
+				ao = floor(mb.b / 16.0) / 15.0;
+				have_nrm = true;
+			}
+		}
+		if (!have_nrm) {
+			float lum = 0.65;
+			if (is_tc > 0.5) {
+				vec3 tc_c = texture2DLod(s_tcAtlas, (p0.xy + hl + 0.5) * u_spriteTc.x, 0.0).rgb;
+				lum = dot(tc_c, vec3(0.299, 0.587, 0.114));
+			} else {
+				float p_idx = floor(texture2DLod(s_spriteAtlas, (p0.xy + hl + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
+				vec3 pal_c = texture2DLod(s_spriteLut, Lut_Uv(p0.z, u_spriteLut.y, p_idx), 0.0).rgb;
+				lum = dot(pal_c, vec3(0.299, 0.587, 0.114));
+			}
+			nrm = normalize(vec3(cL - cR, cD - cU, 1.8));
+			ao = clamp(0.45 + 0.55 * lum, 0.35, 1.0);
+		}
+		vec3 key_dir = normalize(vec3(-0.42, 0.58, 0.70));
+		float ndl = clamp(0.42 + 0.68 * dot(nrm, key_dir), 0.24, 1.18);
+		float fres = pow(clamp(1.0 - max(nrm.z, 0.0), 0.0, 1.0), 2.0);
+		float shade = ndl * (0.62 + 0.38 * ao);
+		vec3 hcol = hidden_rgb * u_spriteHidden[0].w;
+		vec3 clay = clamp(hcol * shade + (hcol * 0.35 + vec3(0.18, 0.18, 0.16)) * fres, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+		float edge1 = step(0.5, 8.0 - nbr_sum);
+		clay = mix(clay, clamp(hcol * 1.16 + vec3(0.08, 0.08, 0.06), vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), edge1 * 0.45);
+		float ha = min(hidden_fade * covered * mix(u_spriteHidden[0].x, u_spriteHidden[0].y, edge1), 1.0);
 		if (ha < 0.5 / 255.0) {
 			discard;
 		}
 		gl_FragDepth = 1.0;
-		gl_FragColor = vec4(hidden_rgb * ha, ha);
+		gl_FragColor = vec4(clay * ha, ha);
 		return;
 	}
 
@@ -2227,7 +2316,7 @@ void main()
 			}
 			color = Roof_Colour(p4.w, pal_idx, p0.z, p2.y, texture2DLod(s_lightRt, light_uv, 0.0).r, rfrag + 0.5, local + 0.5);
 		}
-		// The voxel's light, which the VPL row would have folded into the index: the drawer's
+				// The voxel's light, which the VPL row would have folded into the index: the drawer's
 		// colour (house remap, tint, level) scaled smoothly, capped at full as the VPL caps it.
 		if (is_vtc > 0.5) {
 			vec3 vsh = vec3(vshade, vshade, vshade);
@@ -2236,6 +2325,9 @@ void main()
 				vsh = u_spriteSun[8].x + (vshade - u_spriteSun[8].x) * u_spriteSun[1].w * u_spriteSun[2].rgb;
 			}
 			color = min(color * vsh, vec3(1.0, 1.0, 1.0));
+			if (u_spriteWx[9].w > 0.01) {
+				color = Sprite_Soft_Clip(color);
+			}
 			if (true_colour > 0.5 && p0.w < -0.5 && u_spriteVoxHi.x > 1.5 && u_spriteVoxHi.x < 2.5) {
 				float hm = -p0.w - 1.0;
 				float hrow = floor((hm + 0.5) / 4096.0);
@@ -2558,6 +2650,9 @@ void main()
 			if (fxk < 10.5 || fxk > 12.5 || is_struct) {
 				float sr = Sun_Ratio(smt);
 				color = min(color * (vec3(1.0, 1.0, 1.0) + (sr - 1.0) * sun_share * u_spriteSun[2].rgb), vec3(1.0, 1.0, 1.0));
+				if (u_spriteWx[9].w > 0.01 && sun_share > 0.5) {
+					color = Sprite_Soft_Clip(color);
+				}
 				// Night rim: moonlight on a structure's outline (the baked dome tilts it away from the viewer), more along its top.
 				if (u_spriteSun[8].z > 0.0 && is_struct && dark_lamps < 0.5) {
 					vec2 rxy = smt.rg * (255.0 / 127.0) - 128.0 / 127.0;
@@ -2630,7 +2725,8 @@ void main()
 
 	// Cliff shadow on the object (gpusprite.h GpuSprite_Set_Sun_Shade): the thirteenth texel's x, opaque draws only.
 	if (true_colour > 0.5 && p1.y < 0.5) {
-		color *= 1.0 - Sprite_Data(first, 12.0).x;
+		vec3 sh_rgb = mix(vec3(1.0, 1.0, 1.0), vec3(1.06, 1.0, 0.84), u_spriteWx[9].w);
+		color *= clamp(vec3(1.0, 1.0, 1.0) - sh_rgb * Sprite_Data(first, 12.0).x, 0.35, 1.0);
 	}
 
 	// Sprite effects: the pixel's own colour changed (waterfall streaks and foam, vein pulse, sheen and wither).
@@ -2678,24 +2774,40 @@ void main()
 	}
 
 	/*
-	 * Waterline (gpusprite.h GpuSprite_Set_Waterline, docs/gpu_water_stealth.md section 3.19): an opaque GPU voxel vehicle in
-	 * the water takes the water's colour below the line (texel 13: x the line over its base in tactical pixels, y and z the
-	 * cover just under the line and at the base, w the foam line's depth). A voxel's height over the base is 3/4 of its lift.
-	 * Only the colour changes: coverage, depth and the light pass's mark stay the vehicle's own.
+	 * Waterline, water-plane voxel clipping, and hull exit wetness sheen (gpusprite.h
+	 * GpuSprite_Set_Waterline, docs/gpu_water_stealth.md section 3.19, amphibfx.h):
+	 * texel 13: x = waterline height over base (tactical px), y = clip code (> 0.5 discards
+	 * voxels below y - 10.0 px under the water plane), z = hull exit wetness sheen 0..1,
+	 * w = foam line depth (px). A voxel's height over the base is 3/4 of its lift.
 	 */
 	if (p2.z > 1.5 && p1.y < 0.5) {
 		vec4 p13 = Sprite_Data(first, 13.0);
-		if (p13.x > 0.0) {
+		if (p13.x > 0.0 || p13.y > 0.5 || p13.z > 0.005) {
 			vec4 p5w = Sprite_Data(first, 5.0);
 			vec4 dw = texture2DLod(s_voxDepth, (p5w.xy + local + 0.5) * p5w.w, 0.0);
 			float hw = 0.75 * (floor(dw.r * 255.0 + 0.5) * 256.0 + floor(dw.g * 255.0 + 0.5) - 32768.0) / 64.0;
-			float sub = p13.x - hw;
-			if (sub > 0.0) {
-				float lw = dot(color, vec3(0.299, 0.587, 0.114));
-				float cov = mix(p13.y, p13.z, clamp(sub / max(p13.x, 1.0), 0.0, 1.0));
-				color = mix(color, lw * vec3(0.30, 0.45, 0.58), cov);
-				float foam = 1.0 - clamp(sub / max(p13.w, 0.01), 0.0, 1.0);
-				color = mix(color, vec3(lw, lw, lw) * 1.5 + 0.03, 0.5 * foam);
+			if (p13.y > 0.5 && hw < (p13.y - 10.0)) {
+				discard;
+			}
+			if (p13.z > 0.005) {
+				float wet = clamp(p13.z, 0.0, 1.0);
+				float lw_w = dot(color, vec3(0.299, 0.587, 0.114));
+				float low_k = mix(1.0, 0.55, clamp(hw / 14.0, 0.0, 1.0));
+				float ew = wet * low_k;
+				color = mix(vec3(lw_w, lw_w, lw_w), color, 1.0 + 0.16 * ew) * (1.0 - 0.17 * ew);
+				float spec_k = 0.35 + 0.65 * clamp(hw / 10.0, 0.0, 1.0);
+				color += vec3(0.11, 0.15, 0.19) * ew * spec_k * (0.45 + 0.55 * lw_w);
+				color = clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+			}
+			if (p13.x > 0.0) {
+				float sub = p13.x - hw;
+				if (sub > 0.0) {
+					float lw = dot(color, vec3(0.299, 0.587, 0.114));
+					float cov = mix(0.45, 0.80, clamp(sub / max(p13.x, 1.0), 0.0, 1.0));
+					color = mix(color, lw * vec3(0.30, 0.45, 0.58), cov);
+					float foam = 1.0 - clamp(sub / max(p13.w, 0.01), 0.0, 1.0);
+					color = mix(color, vec3(lw, lw, lw) * 1.5 + 0.03, 0.55 * foam);
+				}
 			}
 		}
 	}
@@ -2713,7 +2825,9 @@ void main()
 			float sh_dark = (u_spriteWx[5].z > 0.0) ? u_spriteWx[5].z : 0.5;
 			// An object that stands in a cliff's shadow (the thirteenth texel's x, sunshadow.h SPRITE_SHARE x the darkness x the cover) throws none of its own there, so no ground is darkened twice.
 			float sh_own = 1.0 - clamp(Sprite_Data(first, 12.0).x / (0.8 * sh_dark), 0.0, 1.0);
-			result = vec4(0.0, 0.0, 0.0, sh_dark * sh_cover * sh_own);
+			float sh_a = sh_dark * sh_cover * sh_own;
+			float sn = u_spriteWx[9].w;
+			result = vec4(0.0, 0.025 * sh_a * sn, 0.11 * sh_a * sn, sh_a);
 		} else if (p1.y > 2.5) {
 			result = vec4(color * 0.25, 0.25);
 		} else if (p1.y > 1.5) {

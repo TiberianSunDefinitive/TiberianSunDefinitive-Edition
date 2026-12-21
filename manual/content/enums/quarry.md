@@ -19,6 +19,7 @@ values:
   - { constant: QUARRY_DEFENSE, value: 7, input: "7", meaning: "Base-defense buildings." }
   - { constant: QUARRY_THREAT, value: 8, input: "8", meaning: "Runs the same unrestricted scan as category 1; nothing measures proximity to a base." }
   - { constant: QUARRY_POWER, value: 9, input: "9", meaning: "Power facilities." }
+  - { constant: QUARRY_HARVESTERS_ONLY, value: 10, input: "10", meaning: "Harvesters only." }
 ---
 
 A **quarry** is the kind of object a team is hunting rather than any one target it has picked. The category is accordingly a filter on a whole-map scan: a team's attack mission hands it to a member of the team, and [target selection](/systems/target-selection/) decides which candidates that category admits and scores what survives. A value outside the list is treated the same way as category 0 — no target is assigned, and the team is marked ready for its next mission.

@@ -425,7 +425,9 @@ namespace CarPath
 		// A curve that cannot fit with any handle keeps its smallest handles rather than becoming a straight
 		// line, so the start and end headings still match; Corridor_Clamp absorbs the last lepton or two.
 		Curve smallest;
-		for (int handle = std::max(1, (chord * 2) / 5); handle >= 1; handle = (handle > 4) ? handle * 3 / 4 : handle - 1) {
+		int const turn = std::abs(Delta16(travel16, arrive16));
+		int const start_handle = (turn > 0x4000) ? (chord * 2) / 3 : (chord * 2) / 5;
+		for (int handle = std::max(1, start_handle); handle >= 1; handle = (handle > 4) ? handle * 3 / 4 : handle - 1) {
 			Vec2 const a = Along(from, travel16, handle);
 			Vec2 const b = Along(to, arrive16 + 0x8000, handle);
 			smallest = Make_Cubic(from, a, b, to, reverse);
@@ -632,6 +634,94 @@ namespace CarPath
 		turn.Leg[2] = Make_Cubic(p2, Along(p2, h2, handle0), Along(p3, h3 + 0x8000, handle0), p3, false);
 		turn.Count = 3;
 		return(turn);
+	}
+
+
+	// 0 at t = 0, T_ONE at t = T_ONE, flat at both ends.
+	inline int Smoothstep_Q(int t)
+	{
+		std::int64_t const s = std::clamp(t, 0, T_ONE);
+		return(static_cast<int>((s * s * (3 * std::int64_t(T_ONE) - 2 * s)) / (std::int64_t(T_ONE) * T_ONE)));
+	}
+
+
+	// Furthest a pass point lies from its cell centre, so the line through it keeps clear of the cell's edges.
+	inline constexpr int PASS_MAX_OFFSET = 96;
+
+
+	/*
+	 * Where a car crosses a route cell it drives through without stopping. A corner is driven as one
+	 * circular arc between the straight lines through the neighbouring centres, as wide as the straight
+	 * run on each side allows, so the pass point lies inside the corner and its heading halves the turn.
+	 * A side has a whole step of room, or half of one when it is diagonal (it must cross the shared
+	 * corner on the centre line) or when the next corner shares it. Straight on, at the end of the route
+	 * and for turns wider than max_turn the pass pose is the centre with the incoming heading.
+	 */
+	inline Pose Pass_Pose(Vec2 prev, Vec2 here, bool has_next, Vec2 next, bool prev_corner, bool next_corner,
+		int max_turn = 0x4000, int max_offset = PASS_MAX_OFFSET)
+	{
+		int const in16 = Heading_Of(here.X - prev.X, here.Y - prev.Y);
+		Pose pose;
+		pose.At = here;
+		pose.Heading16 = in16;
+		if (!has_next || next == here) {
+			return(pose);
+		}
+		int const out16 = Heading_Of(next.X - here.X, next.Y - here.Y, in16);
+		int const turn = Delta16(in16, out16);
+		if (turn == 0 || std::abs(turn) > max_turn) {
+			return(pose);
+		}
+		int const half = turn / 2;
+		auto room_of = [](Vec2 a, Vec2 b, bool shared) {
+			int const len = Length(b.X - a.X, b.Y - a.Y);
+			return((shared || (a.X != b.X && a.Y != b.Y)) ? len / 2 : len);
+		};
+		int const room = std::min(room_of(prev, here, prev_corner), room_of(here, next, next_corner));
+
+		// The arc's middle lies room * tan(half / 2) inside the corner.
+		int const sin_half = std::max(1, Sin_Q(std::abs(half)));
+		int const cos_half = Sin_Q(std::abs(half) + 0x4000);
+		int const offset = std::min<int>(max_offset, static_cast<int>((std::int64_t(room) * ((1 << UNIT_Q) - cos_half)) / sin_half));
+		int const inner16 = Wrap16(in16 + half + (turn > 0 ? 0x4000 : -0x4000));
+		pose.At = Along(here, inner16, offset);
+		pose.Heading16 = Wrap16(in16 + half);
+		return(pose);
+	}
+
+
+	/*
+	 * A turn on the spot about a point `radius` ahead of the centre (the front wheels): the rear swings
+	 * round while that point slides across, so the centre ends where it began and strays no further than
+	 * `radius` from it. `t` runs from 0 to T_ONE and the turn eases in and out.
+	 */
+	inline Pose Pivot_Pose(Vec2 centre, int from16, int to16, int t, int radius)
+	{
+		int const s = Smoothstep_Q(t);
+		int const delta = Delta16(from16, to16);
+		int const heading = Wrap16(from16 + static_cast<int>((std::int64_t(delta) * s) / T_ONE));
+
+		// Pivot point minus hull direction, both in unit vectors scaled by 1 << UNIT_Q, rounded once.
+		Vec2 const u0 = Unit_Of(from16);
+		Vec2 const u1 = Unit_Of(to16);
+		Vec2 const uh = Unit_Of(heading);
+		std::int64_t const ox = u0.X + ((std::int64_t(u1.X) - u0.X) * s) / T_ONE - uh.X;
+		std::int64_t const oy = u0.Y + ((std::int64_t(u1.Y) - u0.Y) * s) / T_ONE - uh.Y;
+		Pose pose;
+		pose.At = (s <= 0 || s >= T_ONE) ? centre : Vec2{
+			centre.X + Round_Div(ox * radius, std::int64_t(1) << UNIT_Q),
+			centre.Y + Round_Div(oy * radius, std::int64_t(1) << UNIT_Q)};
+		pose.Heading16 = heading;
+		return(pose);
+	}
+
+
+	// Ticks a turn on the spot of `delta16` takes at a rate of turn of `rot` (Dir256 units per tick), at least 2.
+	// The arc divided by the rate, rounded down, as FacingClass::Set_Desired times the stock turn.
+	inline int Pivot_Ticks(int delta16, int rot)
+	{
+		int const rate = std::max(1, rot) * 256;
+		return(std::max(2, std::abs(delta16) / rate));
 	}
 
 

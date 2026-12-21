@@ -57,6 +57,10 @@ namespace CollapseFX
 	void Add_Lights(void);
 	// Tactical::Render after Draw_Objects, GPU world view: the collapsing pictures, chunks, dust and effects.
 	void Draw(void);
+	// Collects active visible smoldering collapse/wreck fire coordinates for ambient crackling loops.
+	int Collect_Smoldering_Fires(Coord * out_coords, bool * out_large, int max_count);
+	// gscreen.cpp: damped secondary impact shake in pixels from active collapsing structures.
+	void Shake(int & dx, int & dy);
 	// A new scenario or a load: forget every collapse.
 	void Clear(void);
 }

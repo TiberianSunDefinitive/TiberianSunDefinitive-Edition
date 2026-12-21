@@ -31,6 +31,14 @@ enum HoloLayerType {
 	HOLO_FEED_0,
 	HOLO_FEED_1,
 	HOLO_FEED_2,
+	HOLO_CHIP_BOARD,
+	HOLO_CHIP_OVERLAY,
+	HOLO_ARCHIVE_LAYER,
+	HOLO_ARCHIVE_THUMB_0,
+	HOLO_ARCHIVE_THUMB_1,
+	HOLO_ARCHIVE_THUMB_2,
+	HOLO_ARCHIVE_THUMB_3,
+	HOLO_WORDMARK,
 	HOLO_SPRITE_0,
 	HOLO_SPRITE_COUNT = 24,
 	HOLO_LAYER_COUNT = HOLO_SPRITE_0 + HOLO_SPRITE_COUNT
@@ -41,7 +49,9 @@ enum HoloDrawKind {
 	HOLO_DRAW_FILL,		// a straight ARGB colour
 	HOLO_DRAW_SCAN,		// the viewport scanlines
 	HOLO_DRAW_FEED,		// an opaque layer, scaled
-	HOLO_DRAW_CROSSFADE	// single-pass mix from Layer (0) to AltLayer (1) by Opacity
+	HOLO_DRAW_CROSSFADE,	// single-pass mix from Layer (0) to AltLayer (1) by Opacity
+	HOLO_DRAW_ARCHIVE_CARD,	// GPU B&W silver-monochrome thumbnail with Ken Burns UVs & optional scanlines
+	HOLO_DRAW_RADIAL		// GPU smooth elliptical radial gradient with sub-LSB IGN dither
 };
 
 struct HoloDrawType {
@@ -84,6 +94,13 @@ struct HoloFrameType {
 	float M[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 	float Apex[3] = {0, 0, 1};
 	float Mono = 1.0f, Nod = 0.0f, Azimuth = 0.0f;
+	float Neutral = 0.0f;		// 3-way theme weight: GDI = 1-Nod-Neutral, Nod = Nod, Unassigned = Neutral
+	float Tiberium = 0.20f;		// MenuStudio constant mineral survey exposure
+	float RotorAngle = 0.0f;	// Divided projector disc angle (radians)
+	float DimGlobe = 1.0f;		// Multiplier applied to dome/rotor/corona behind subpages
+	float ScanAlpha = 1.0f;		// 0/1 scanline overlay toggle
+	float MapNod = 0.0f;		// Globe surface theme independent of UI chrome (campaign preview)
+	float MapNeutral = 0.0f;
 
 	// The fade in (brief item 11): the last 16-bit frame, drawn over everything at this opacity.
 	float Entry = 0.0f;
@@ -149,6 +166,9 @@ void GpuShell_Set_Ids(uint16_t const * ids, int width, int height);
 bool GpuShell_Has_Base(void);
 void GpuShell_Set_State(uint8_t const rgba[GPUSHELL_STATE_TEXELS * 4]);
 void GpuShell_Set_Corona(float const energy[180]);
+// Satellite + Tiberium atlas (RGB = Blue Marble NG, A = Tiberium density 0..255; row 0 south).
+void GpuShell_Set_Sat(uint32_t const * rgba, int width, int height);
+bool GpuShell_Has_Sat(void);
 
 // Frees every texture and CPU copy; programs stay.
 void GpuShell_Release(void);

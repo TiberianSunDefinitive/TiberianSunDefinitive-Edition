@@ -73,6 +73,9 @@ class AircraftTypeClass : public TechnoTypeClass
 		 */
 		bool IsHTOL;
 
+		// MissileSpawn= (default no): marks a one-way spawned rocket or kamikaze aircraft.
+		bool IsMissileSpawn;
+
 		/*
 		 * CurleyShuffle= and ReloadRate= override the [General] values for this type. Negative
 		 * means the type sets none and the [General] value applies.

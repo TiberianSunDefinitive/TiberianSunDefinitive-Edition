@@ -58,6 +58,7 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "draw.h"
+#include "tileallowlist.h"
 #include "findmake.h"
 #include "globals.h"
 #include "isotype.h"
@@ -510,6 +511,9 @@ bool SmudgeTypeClass::Can_Place_Here(Cell const & origin, bool underbuildings) c
 				ittype = ISOTILE_FIRST;
 			}
 			if (!IsometricTileTypes[ittype]->IsMorphable) {
+				return(false);
+			}
+			if (!TileAllowlist::Allows_Name(IsometricTileTypes[ittype]->AllowedSmudgesRaw, IniName)) {
 				return(false);
 			}
 		}

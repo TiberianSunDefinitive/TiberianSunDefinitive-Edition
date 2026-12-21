@@ -72,7 +72,7 @@ namespace SimCache
 
 	struct GlobalTypeBounds
 	{
-		double MaxAbsWarheadModifier[ARMOR_COUNT] = {};
+		std::vector<double> MaxAbsWarheadModifier;
 		double MaxSpecialThreat = 0.0;
 		double MinSpecialThreat = 0.0;
 		double MaxHealthRatio = 1.0;
@@ -108,6 +108,7 @@ namespace SimCache
 	void On_Unit_Removed(UnitClass * unit);
 	void On_Unit_Class_Changed(void);
 
+	bool Is_Flying_Capable_Infantry(InfantryClass const * inf);
 	bool Is_Flying_Capable_Unit(UnitClass const * unit);
 
 	std::vector<AircraftClass *> const & Carryall_Aircraft(void);

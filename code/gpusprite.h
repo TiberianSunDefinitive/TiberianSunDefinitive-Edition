@@ -233,7 +233,7 @@ bool GpuSprite_Get_Sun(GpuSunState & sun);
  * share of the light a darkening blit removes (stock 0.5) and how much longer the shadow is drawn
  * along its own painted direction (1 = as painted, 1.3 at sunrise and sunset). Set every frame.
  */
-void GpuSprite_Set_Painted_Shadow(float darkness, float stretch);
+void GpuSprite_Set_Painted_Shadow(float darkness, float stretch, float snow_day = 0.0f);
 /*
  * Painted shadows drawn as cast shadows (docs/gpu_lighting.md section 27.5), true colour only: the edge is sharp at
  * the caster's foot and widens with the distance from it and with the caster's height above the ground, as the
@@ -269,11 +269,12 @@ void GpuSprite_Set_Roof_Fields(bool on, uint16_t light_tex, uint16_t height_tex,
 // The painted shadows of the records made until it is set to 0 belong to a caster this many leptons above the ground: their soft edge widens with it (sunshadow.h Penumbra_Px).
 void GpuSprite_Set_Shadow_Lift(float leptons);
 /*
- * Waterline (docs/gpu_water_stealth.md section 3.19, waterline.h): while above 0, the GPU voxel vehicle records made (not the
- * interface) take the water's colour below a line this many tactical pixels over the vehicle's base, with a foam line at it.
- * tactical.cpp sets it round each ground vehicle standing in water (0 clears). True colour only.
+ * Waterline, water-plane voxel clipping, and hull exit wetness sheen (docs/gpu_water_stealth.md
+ * section 3.19, waterline.h, amphibfx.h): while line_px > 0, clip_on is true, or wet_sheen > 0,
+ * opaque GPU voxel vehicle records (not the interface) take a water-plane clip below clip_px,
+ * wet hull darkening/sheen on exit, and the water's colour + foam line below line_px.
  */
-void GpuSprite_Set_Waterline(float line_px);
+void GpuSprite_Set_Waterline(float line_px, float clip_px = 0.0f, bool clip_on = false, float wet_sheen = 0.0f);
 /*
  * Projected ground infantry shadows (projshadowmath.h): while active on Modern HD world-view
  * frames, a darkening draw of a grounded infantry unit records the unit's body frame as its
@@ -357,11 +358,11 @@ static constexpr int GPU_FX_FRAME_FLOATS = 52;		// u_spriteFx[13]
  */
 struct GpuHiddenLook
 {
-	// Covered unit outline (fs_gpusprite.sc overlay kind 0). Alphas are of the interface layer.
-	static constexpr float FILL = 0.14f;				// Faint fill on the covered pixels.
-	static constexpr float OUTLINE = 0.60f;				// Outline at the shape's edge (1-pixel ring).
-	static constexpr float OUTLINE_OUTER = 0.55f;		// Share of OUTLINE on the second pixel in.
-	static constexpr float BRIGHT = 0.85f;				// House colour scale (never brighter than the art).
+	// Covered unit F2 3D clay relief (fs_gpusprite.sc overlay kind 0). Alphas are of the interface layer.
+	static constexpr float FILL = 0.52f;				// Solid translucent 3D clay fill on covered pixels.
+	static constexpr float OUTLINE = 0.86f;				// Crisp 1-pixel silhouette rim opacity.
+	static constexpr float HALO = 0.48f;				// Dark 1-pixel outer contrast halo around covered silhouette.
+	static constexpr float BRIGHT = 1.00f;				// House colour scale (directional key light and AO modulate it).
 	static constexpr float DEPTH_MARGIN = 6.0f;			// Behind the world depth by more than this (z units) to count as covered.
 	static constexpr float DEPTH_RAMP = 10.0f;			// Then fades in over this many z units.
 	// Underground ground mark (overlay kind 1).

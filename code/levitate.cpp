@@ -473,11 +473,18 @@ void LevitateLocomotionClass::Accelerate(double & angle)
 	MoveY -= GlobalControls.InitialBoost * sine;
 	Update_Speed();
 
-	ParticleSystemClass *psys = new ParticleSystemClass(ParticleSystemTypes[ParticleSystemTypeClass::From_Name("GasPuffSys")], LinkedTo->PositionCoord);
-	ParticleClass *part = psys->Spawn_Held_Particle(LinkedTo->PositionCoord, LinkedTo->PositionCoord);
-	part->GasDrift.Z = -12;
-	part->GasDrift.X = (int)(cosine * -16.0);
-	part->GasDrift.Y = (int)(sine * 16.0);
+	if (LinkedTo != NULL) {
+		int const psys_idx = ParticleSystemTypeClass::From_Name("GasPuffSys");
+		if (psys_idx >= 0 && psys_idx < ParticleSystemTypes.Count()) {
+			ParticleSystemClass * psys = new ParticleSystemClass(ParticleSystemTypes[psys_idx], LinkedTo->PositionCoord);
+			ParticleClass * part = psys->Spawn_Held_Particle(LinkedTo->PositionCoord, LinkedTo->PositionCoord);
+			if (part != NULL) {
+				part->GasDrift.Z = -12;
+				part->GasDrift.X = (int)(cosine * -16.0);
+				part->GasDrift.Y = (int)(sine * 16.0);
+			}
+		}
+	}
 	MoveRate = GlobalControls.Drag;
 	State = STATE_ACCELERATING;
 }

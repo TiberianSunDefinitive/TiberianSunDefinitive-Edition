@@ -105,6 +105,10 @@ void Backend_Set_Dust_Layer2(float const * dust_uv2);
 void Backend_Set_Fair_Clouds(float const * uv, float strength, float core, float edge);
 // The storm haze draws as a blizzard white-out (snow theater) instead of a dust storm.
 void Backend_Set_Storm_Blizzard(bool blizzard);
+// Daylight scale (0 night .. 1 day) for the dust storm and blizzard veils.
+void Backend_Set_Storm_Daylight(float scale);
+// True while rendering a snow theatre tactical view so HDR10 uses the snow knee and peak cap.
+void Backend_Set_Hdr_Snow(bool snow);
 // GPU world view: the sky cloud layer (skyclouds.h) over a region of the frame, uv as above, alpha the opacity of a
 // wisp's core (0 draws nothing) and rgb its colour. Drawn over the world's weather, glows and flashes and under the
 // soft shroud and the interface; it lapses and is held with the cloud overlay. uv NULL turns it off.
@@ -194,7 +198,7 @@ void Backend_Set_Tactical_Zoom_Popup(bool popup, bool allow_empty_exclusions = f
 void Backend_Set_World_Filter(int scaler, int sharpen_percent, bool debug);
 
 // The shown part's top left in absolute map pixels (observerzoom.cpp), for Pixel AA's still scroll.
-void Backend_Set_World_Filter_Origin(double map_x, double map_y);
+void Backend_Set_World_Filter_Origin(double map_x, double map_y, bool gliding);
 
 // Forgets the held zoomed frame (a new match or a loaded game).
 void Backend_Forget_Tactical_Zoom(void);

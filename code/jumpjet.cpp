@@ -24,6 +24,7 @@
 #include "infantry.h"
 #include "inline.h"
 #include "ion.h"
+#include "jumpjetconfig.h"
 #include "mouse.h"
 #include "rules.h"
 #include "savestream.h"
@@ -226,7 +227,7 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Move_To(Coord to)
 			IsMoving = true;
 			if (CurrentState == DESCENDING) {
 				CurrentState = ASCENDING;
-				FlightLevel = Rule->JumpjetCruiseHeight;
+				FlightLevel = Effective_Cruise_Height();
 			}
 		}
 	} else {
@@ -336,7 +337,7 @@ LayerType STDMETHODCALLTYPE JumpjetLocomotionClass::In_Which_Layer(void)
 
 	if (height == 0) {
 		return(LAYER_GROUND);
-	} else if (height < Rule->JumpjetCruiseHeight) {
+	} else if (height < Effective_Cruise_Height()) {
 		return(LAYER_AIR);
 	} else {
 		return(LAYER_TOP);
@@ -353,10 +354,11 @@ void JumpjetLocomotionClass::Process_Grounded(void)
 {
 	if (Is_Moving()) {
 		LinkedTo->Set_Speed(1.0);
+		Facing.Set_ROT(Effective_Turn_Rate());
 		Facing.Set(LinkedTo->PrimaryFacing.Current());
 		CurrentSpeed = 0;
 		TargetSpeed = 0;
-		FlightLevel = Rule->JumpjetCruiseHeight;
+		FlightLevel = Effective_Cruise_Height();
 		if (LinkedTo->StunDuration <= 0 && Is_Powered() && !IonStormClass::Is_Ion_Storm_Active()) {
 			CurrentState = ASCENDING;
 			if (LinkedTo != NULL && LinkedTo->RTTI == RTTI_INFANTRY && LinkedTo->Strength > 0) {
@@ -385,7 +387,7 @@ void JumpjetLocomotionClass::Process_Ascent(void)
 	if (height >= FlightLevel) {
 		CurrentState = HOVERING;
 	} else if (height > FlightLevel / 4 && (!Rule->JumpjetHoldsNearStructures || Point2D(HeadToCoord) != Point2D(LinkedTo->PositionCoord))) {
-		TargetSpeed = Rule->JumpjetSpeed;
+		TargetSpeed = Effective_Speed();
 		Facing.Set_Desired(DirType().Direction(LinkedTo->PositionCoord, HeadToCoord));
 	}
 }
@@ -441,15 +443,15 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 			CurrentState = HOVERING;
 		}
 	} else if (distance < CELL_LEPTON) {
-		TargetSpeed = Rule->JumpjetSpeed * 0.3;
+		TargetSpeed = Effective_Speed() * 0.3;
 		if (LinkedTo->TarCom == NULL && !Hold_Altitude()) {
-			FlightLevel = Rule->JumpjetCruiseHeight * 0.75;
+			FlightLevel = Effective_Cruise_Height() * 0.75;
 		}
 	} else if (distance < CELL_LEPTON * 2) {
-		TargetSpeed = Rule->JumpjetSpeed * 0.5;
+		TargetSpeed = Effective_Speed() * 0.5;
 	} else {
-		TargetSpeed = Rule->JumpjetSpeed;
-		FlightLevel = Rule->JumpjetCruiseHeight;
+		TargetSpeed = Effective_Speed();
+		FlightLevel = Effective_Cruise_Height();
 	}
 }
 
@@ -563,26 +565,35 @@ void JumpjetLocomotionClass::Movement_AI(void)
 		LinkedTo->IsDown = false;
 	}
 
+	Facing.Set_ROT(Effective_Turn_Rate());
+	int const effective_speed = Effective_Speed();
+	double const effective_accel = Effective_Acceleration();
+	double const effective_climb = Effective_Climb();
+
 	if (TargetSpeed > CurrentSpeed) {
-		CurrentSpeed += Rule->JumpjetAcceleration;
-		CurrentSpeed = std::min<double>(CurrentSpeed, Rule->JumpjetSpeed);
+		CurrentSpeed += effective_accel;
+		CurrentSpeed = std::min<double>(CurrentSpeed, effective_speed);
 	}
 	if (TargetSpeed < CurrentSpeed) {
-		CurrentSpeed -= Rule->JumpjetAcceleration * 1.5;
+		CurrentSpeed -= effective_accel * 1.5;
 		CurrentSpeed = std::max(CurrentSpeed, 0.0);
 	}
 
-	LinkedTo->Set_Speed(CurrentSpeed / Rule->JumpjetSpeed);
+	LinkedTo->Set_Speed(JumpjetConfig::Speed_Fraction(CurrentSpeed, effective_speed));
 
 	bool at_destination = LinkedTo->Get_Cell() == HeadToCoord.As_Cell();
 
-	if (CurrentState == HOVERING || CurrentState == CRUISING) {
-		CurrentWobble += DEG_TO_RAD(360) / (15.0 / Rule->JumpjetWobblesPerSecond);
+	double const wobble_step = JumpjetConfig::Wobble_Step(
+		Is_No_Wobbles(),
+		(LinkedTo != NULL && LinkedTo->TClass != NULL) ? LinkedTo->TClass->JumpjetWobblesPerSecond : JumpjetConfig::UNSET_DOUBLE,
+		Rule->JumpjetWobblesPerSecond);
+	if ((CurrentState == HOVERING || CurrentState == CRUISING) && wobble_step > 0.0) {
+		CurrentWobble += wobble_step;
 	} else {
 		CurrentWobble = 0;
 	}
 
-	int desired_height = std::sin(CurrentWobble) * Rule->JumpjetWobbleDeviation + FlightLevel;
+	int desired_height = int(std::sin(CurrentWobble) * Effective_Wobble_Deviation()) + FlightLevel;
 	int height = LinkedTo->Height;
 	int ground_height = Map.Get_Height_GL(LinkedTo->PositionCoord);
 
@@ -609,11 +620,11 @@ void JumpjetLocomotionClass::Movement_AI(void)
 			LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
 			LinkedTo->IsOnBridge = false;
 		}
-		height += Rule->JumpjetClimb;
+		height += effective_climb;
 		moved = true;
 	}
 	if (height_diff > desired_height) {
-		height -= Rule->JumpjetClimb;
+		height -= effective_climb;
 		if (height <= ground_height) {
 			height = ground_height;
 		}
@@ -641,7 +652,7 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	LinkedTo->Set_Coord(new_coord);
 
 	if (LinkedTo != NULL) {
-		const int & rad = Rule->JumpjetCloakDetectionRadius;
+		int const rad = Effective_Cloak_Detection_Radius();
 		for (int x = -rad; x <= rad; x++) {
 			for (int y = -rad; y <= rad; y++) {
 				CellClass * cellptr = &Map[Cell(x, y) + Cell(new_coord)];
@@ -844,4 +855,76 @@ bool JumpjetLocomotionClass::Hold_Altitude(void)
 		return(false);
 	}
 	return(Hostile_Structure_Distance() <= HOLD_CELLS);
+}
+
+HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::Link_To_Object(void * object)
+{
+	HRESULT const hr = BASECLASS::Link_To_Object(object);
+	if (SUCCEEDED(hr) && LinkedTo != NULL && LinkedTo->TClass != NULL) {
+		Facing.Set_ROT(Effective_Turn_Rate());
+	}
+	return(hr);
+}
+
+int JumpjetLocomotionClass::Effective_Turn_Rate(void) const
+{
+	return(JumpjetConfig::Effective_Turn_Rate(
+		(LinkedTo != NULL && LinkedTo->TClass != NULL) ? LinkedTo->TClass->JumpjetTurnRate : JumpjetConfig::UNSET_INT,
+		Rule->JumpjetTurnRate));
+}
+
+int JumpjetLocomotionClass::Effective_Speed(void) const
+{
+	return(JumpjetConfig::Effective_Speed(
+		(LinkedTo != NULL && LinkedTo->TClass != NULL) ? LinkedTo->TClass->JumpjetSpeed : JumpjetConfig::UNSET_INT,
+		Rule->JumpjetSpeed));
+}
+
+double JumpjetLocomotionClass::Effective_Climb(void) const
+{
+	return(JumpjetConfig::Effective_Climb(
+		(LinkedTo != NULL && LinkedTo->TClass != NULL) ? LinkedTo->TClass->JumpjetClimb : JumpjetConfig::UNSET_DOUBLE,
+		Rule->JumpjetClimb));
+}
+
+int JumpjetLocomotionClass::Effective_Cruise_Height(void) const
+{
+	return(JumpjetConfig::Effective_Cruise_Height(
+		(LinkedTo != NULL && LinkedTo->TClass != NULL) ? LinkedTo->TClass->JumpjetCruiseHeight : JumpjetConfig::UNSET_INT,
+		Rule->JumpjetCruiseHeight));
+}
+
+double JumpjetLocomotionClass::Effective_Acceleration(void) const
+{
+	return(JumpjetConfig::Effective_Acceleration(
+		(LinkedTo != NULL && LinkedTo->TClass != NULL) ? LinkedTo->TClass->JumpjetAcceleration : JumpjetConfig::UNSET_DOUBLE,
+		Rule->JumpjetAcceleration));
+}
+
+double JumpjetLocomotionClass::Effective_Wobbles_Per_Second(void) const
+{
+	return(JumpjetConfig::Effective_Wobbles_Per_Second(
+		Is_No_Wobbles(),
+		(LinkedTo != NULL && LinkedTo->TClass != NULL) ? LinkedTo->TClass->JumpjetWobblesPerSecond : JumpjetConfig::UNSET_DOUBLE,
+		Rule->JumpjetWobblesPerSecond));
+}
+
+int JumpjetLocomotionClass::Effective_Wobble_Deviation(void) const
+{
+	return(JumpjetConfig::Effective_Wobble_Deviation(
+		Is_No_Wobbles(),
+		(LinkedTo != NULL && LinkedTo->TClass != NULL) ? LinkedTo->TClass->JumpjetWobbleDeviation : JumpjetConfig::UNSET_INT,
+		Rule->JumpjetWobbleDeviation));
+}
+
+int JumpjetLocomotionClass::Effective_Cloak_Detection_Radius(void) const
+{
+	return(JumpjetConfig::Effective_Cloak_Detection_Radius(
+		(LinkedTo != NULL && LinkedTo->TClass != NULL) ? LinkedTo->TClass->JumpjetCloakDetectionRadius : JumpjetConfig::UNSET_INT,
+		Rule->JumpjetCloakDetectionRadius));
+}
+
+bool JumpjetLocomotionClass::Is_No_Wobbles(void) const
+{
+	return(LinkedTo != NULL && LinkedTo->TClass != NULL && LinkedTo->TClass->IsJumpjetNoWobbles);
 }

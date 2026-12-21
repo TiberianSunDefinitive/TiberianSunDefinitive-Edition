@@ -49,6 +49,7 @@
 #include "tactical.h"
 #include "tacitus.h"
 #include "trigsound.h"
+#include "kamikazetracker.h"
 #include "unit.h"
 #include "vector.h"
 
@@ -95,13 +96,8 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 {
 	int index = 0;
 
-	if (Map.PendingObjectPtr == target) {
-		Map.PendingObjectPtr = NULL;
-	}
-
-	if (Map.PendingObject == target) {
-		Map.PendingObject = NULL;
-		Map.Set_Cursor_Shape(NULL);
+	if (Map.PendingObjectPtr == target || Map.PendingObject == target) {
+		Map.Cancel_Pending_Placement();
 	}
 
 	if (Map.HoverObject == target) {
@@ -136,6 +132,7 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 	if (target->As_ObjectClass() != NULL) {
 		Tacitus::Detach(target, all);
 		TrigSound::Detach(target, all);
+		KamikazeTracker::Detach(target, all);
 		for (index = 0; index < ObjectPtrTracker.Count(); index++) {
 			ObjectPtrTracker[index]->Detach(target, all);
 		}

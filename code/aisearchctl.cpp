@@ -283,9 +283,12 @@ namespace
 	// The start the seat of an enemy fixed in the match setup and holds, or -1.
 	int Fixed_Start(HouseClass const * house)
 	{
+		if (Session.Type == GAME_NORMAL || Frame > 0) {
+			return(-1);
+		}
 		auto check = [house](DynamicVectorClass<NodeNameType *> const & seats) {
 			for (int index = 0; index < seats.Count(); index++) {
-				if (seats[index]->Player.ID == house->HeapID && seats[index]->Player.SpawnChoice >= 0
+				if (seats[index] != NULL && seats[index]->Player.ID == house->HeapID && seats[index]->Player.SpawnChoice >= 0
 					&& seats[index]->Player.SpawnChoice == house->SpawnWaypoint) {
 					return(house->SpawnWaypoint);
 				}
@@ -318,11 +321,14 @@ namespace
 	 */
 	bool May_Cloak(HouseClass const * other)
 	{
+		if (Session.Type == GAME_NORMAL || Frame > 0) {
+			return(true);
+		}
 		bool random = true;
 		bool named = false;
 		auto check = [&](DynamicVectorClass<NodeNameType *> const & seats, bool computer) {
 			for (int index = 0; index < seats.Count(); index++) {
-				if (seats[index]->Player.ID == (int)other->HeapID) {
+				if (seats[index] != NULL && seats[index]->Player.ID == (int)other->HeapID) {
 					named = true;
 					random = computer && seats[index]->Player.House < 0;
 				}
@@ -335,7 +341,7 @@ namespace
 		}
 		for (int index = 0; index < BuildingTypes.Count(); index++) {
 			BuildingTypeClass const * type = BuildingTypes[index];
-			if (type != NULL && type->IsCloakGenerator && other->ActLike >= 0 && ((type->Get_Ownable() >> other->ActLike) & 1) != 0) {
+			if (type != NULL && type->IsCloakGenerator && other->ActLike >= 0 && other->ActLike < 32 && ((type->Get_Ownable() >> other->ActLike) & 1) != 0) {
 				return(true);
 			}
 		}
@@ -780,7 +786,6 @@ void AISearchControl::End_Pass(HouseClass * house)
 	}
 	PendingSlot = -1;
 	Record & record = Records[slot];
-	int was[MAX_STARTS];
 
 	for (size_t index = 0; index < record.Starts.size(); index++) {
 		PendingLook const & look = Pending[index];
@@ -850,7 +855,7 @@ void AISearchControl::Note_Building(HouseClass const * house, TechnoClass const 
 	Snapshot(record, was);
 	int base_index = -1;
 	bool new_base = false;
-	int const wait = Recheck_Wait(AIPersonality::Recheck(house, Rule->AISearch.RecheckMin), AIPersonality::Recheck(house, Rule->AISearch.RecheckMax), (uint32_t)(Frame * 31 + slot));	// styles-2432
+	int const wait = Recheck_Wait(AIPersonality::Recheck(house, Rule->AISearch.RecheckMin), AIPersonality::Recheck(house, Rule->AISearch.RecheckMax), (uint32_t)Frame * 31u + (uint32_t)slot);	// styles-2432
 	unsigned const changed = AISearch::Note_Building(Edit(slot), cell.X, cell.Y, (int)building->House->HeapID, Frame,
 		Rule->AISearch.StartReach, Rule->AISearch.BaseReach, wait, base_index, new_base);
 	Log_Changes(house, record, changed, was, "building");
@@ -1080,7 +1085,7 @@ bool AISearchControl::Pick_Look(FootClass const * scout, Cell & result)
 			}
 		}
 		base.NextRecheck = Frame + Recheck_Wait(AIPersonality::Recheck(house, Rule->AISearch.RecheckMin), AIPersonality::Recheck(house, Rule->AISearch.RecheckMax),	// styles-2432
-			(uint32_t)(Frame * 31 + slot));
+			(uint32_t)Frame * 31u + (uint32_t)slot);
 		bool const again = target == TARGET_RECHECK;
 		AISearch::Note_Scout(edit, scout->ID, TARGET_RECHECK, Frame, SCOUT_DEDICATED);
 		Scout * entry = Find_Scout(edit, scout->ID);
@@ -1492,7 +1497,7 @@ bool AISearchControl::Follow_Goal(FootClass const * unit, TeamClass const * team
 	result = goal;
 	if (team != NULL) {
 		if (fresh ? (spot >= 0 || AI_Log_Due(house, 5, 450)) : false) {
-			AI_Log(house, "TEAMGOAL team=%s id=%d goal=%s spot=%d at=%d,%d from=%d,%d", team->Class->Name(), Team_Key(team), what, spot,
+			AI_Log(house, "TEAMGOAL team=%s id=%d goal=%s spot=%d at=%d,%d from=%d,%d", team->Class != NULL ? team->Class->Name() : "-", Team_Key(team), what, spot,
 				goal.X, goal.Y, mine.X, mine.Y);
 		}
 	} else if (AI_Log_Due(house, 4, 450)) {
@@ -1697,7 +1702,7 @@ bool AISearchControl::Pick_Secondary(FootClass const * scout, Cell & result, boo
 	// Age-weighed unseen/stale sectors across the rest of the map, splitting claims with allied computers.
 	int const sec_size = std::max(1, AIVision::Sector_Size());
 	int const across = (512 + sec_size - 1) / sec_size;
-	uint32_t const seed = (uint32_t)((int)Frame * 31 + slot * 17 + scout->ID);
+	uint32_t const seed = (uint32_t)Frame * 31u + (uint32_t)(slot * 17 + scout->ID);
 	for (int pass = 0; pass < 2; pass++) {
 		int best_score = 0x7FFFFFFF;
 		Cell best_cell(0, 0);

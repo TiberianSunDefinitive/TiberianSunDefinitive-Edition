@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include "musicdirector.h"
 #include "stimer.h"
 #include "vector.h"
 
@@ -120,6 +121,12 @@ class ThemeClass
 		int ShuffleIndex;
 		void Reshuffle_Deck(ThemeType last_played = THEME_NONE);
 
+		MusicDirector::State Director;
+		ThemeType IonSavedTheme;
+		float IonSavedFraction;
+		unsigned long LastDirectorMs;
+		unsigned DirectorSeed;
+
 		/*
 		 * These are the scores the theme handler knows about, in the order they were read
 		 * from the rules. A ThemeType is an index into this list.
@@ -164,6 +171,9 @@ class ThemeClass
 		void Set_Low_Power_Hold(bool on);
 		void Clear_Low_Power_Hold(void);
 		bool Is_Low_Power_Hold(void) const {return(LowPowerHold);}
+		void Note_Combat_Event(float weight);
+		void Suspend_For_Ion_Storm(void);
+		void Resume_From_Ion_Storm(ThemeType fallback);
 		bool Is_Suspended(void) const {return(Suspended);}
 		void Set_Shuffle(bool on);
 		void Set_Repeat_Mode(ThemeRepeatType mode) {RepeatMode = mode; ListEnded = false;}

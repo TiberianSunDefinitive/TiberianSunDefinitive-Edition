@@ -47,6 +47,10 @@ struct LatGenFamily
 	bool Morphable;
 	bool AllowTiberium;
 	bool AllowBurrowing;
+	bool AllowVeins;
+	bool WaterTunnel;
+	std::string AllowedTiberiumsRaw;
+	std::string AllowedSmudgesRaw;
 	bool Ready;				// All fifteen masks were read.
 	LatGen::Mask Masks[LatGen::CASES];
 };

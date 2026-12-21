@@ -1,10 +1,7 @@
 ---
 key: CellAnim
-summary: Animation created on a cell when this overlay is laid on it.
-see_also: ["system:tiberium", Overrides, Tiberium]
-when_omitted:
-  kind: value
-  value: none
+summary: Animation placed on a cell by an overlay or spawned randomly by a warhead blast.
+see_also: ["system:tiberium", Overrides, Tiberium, CellAnimChance]
 ---
 
 An animation of the named type is created for the cell each time an overlay of the type is laid down, placed at ground level. Where the cell already grows Tiberium, that animation is switched to the Tiberium's color scheme and takes the cell's own brightness, so an effect placed this way tints with the crop it belongs to.

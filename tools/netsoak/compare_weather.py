@@ -39,6 +39,7 @@ def check(paths, frames):
     for frame in range(2, frames + 1):
         # Viewdiag runs after Frame increments. The preceding heading drove this step.
         heading = weather[frame - 1]["wind"]
+        half = weather[frame - 1].get("gashalf", 2)
         wx, wy = WIND[heading]
         for pid, state in gas.get(frame, {}).items():
             previous = gas.get(frame - 1, {}).get(pid)
@@ -46,7 +47,7 @@ def check(paths, frames):
                 continue
             x, y, z, dx, dy, effect, damage = state
             actual = x - previous[0] - dx, y - previous[1] - dy
-            if actual != (wx * effect, wy * effect):
+            if actual != ((wx * effect * half) // 2, (wy * effect * half) // 2):
                 # A bridge or map boundary can reject a step before deletion on the next tick.
                 if frame < frames and state[:3] == previous[:3] and pid not in gas.get(frame + 1, {}):
                     stopped += 1

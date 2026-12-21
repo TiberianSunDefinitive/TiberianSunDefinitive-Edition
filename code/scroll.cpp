@@ -35,10 +35,12 @@
 
 #include "shroudfx.h"
 #include "always.h"
+#include "placementgate.h"
 
 #include "scroll.h"
 #include "overlayhost.h"
 
+#include "_command.h"
 #include "_keyboar.h"
 #include "_map.h"
 #include "_rect.h"
@@ -49,15 +51,18 @@
 #include "building.h"
 #include "buildplan.h"
 #include "cell.h"
+#include "command.h"
 #include "commandeerpick.h"
 #include "dbgprint.h"
 #include "gametime.h"
+#include "globals.h"
 #include "goptions.h"
 #include "house.h"
 #include "hud.h"
 #include "incdec.h"
 #include "init.h"
 #include "inline.h"
+#include "keyscroll.h"
 #include "misc.h"
 #include "moveprev.h"
 #include "observerzoom.h"
@@ -66,12 +71,15 @@
 #include "overtype.h"
 #include "rules.h"
 #include "savestream.h"
+#include "scenario.h"
+#include "session.h"
 #include "spawner.h"
 #include "suprtype.h"
 #include "surface.h"
 #include "tactical.h"
 #include "vidscale.h"
 #include "waypoint.h"
+#include "win.h"
 
 #include "special.hh"
 #include "gamemode.h"
@@ -103,6 +111,53 @@ static double _EdgeScrollRemainder = 0.0;
 static Point2D _RightPressScreen(0, 0);
 static double _CoastRemainderX = 0.0;
 static double _CoastRemainderY = 0.0;
+static KeyScroll::HoldState _KeyScrollState;
+
+static void Scroll_Held_Keys(ScrollClass & scroll, unsigned now_ms, double scroll_fraction, bool is_mouse_down)
+{
+	if (!GameInFocus || !TacticalActive || Debug_Map || SpecialDialog != SDLG_NONE
+		|| IgnoreInput || is_mouse_down || Session.Messages.Is_Edit()
+		|| (Scen != NULL && Scen->IsInputLocked)) {
+		_KeyScrollState.Reset();
+		return;
+	}
+
+	bool const shift_down = Keyboard->Down(KN_LSHIFT);
+	bool const ctrl_down = Keyboard->Down(KN_LCTRL);
+	bool const alt_down = Keyboard->Down(KN_LALT);
+
+	int dx = 0;
+	int dy = 0;
+	for (int i = 0; i < HotkeyCommands.Count(); i++) {
+		CommandClass const * cmd = HotkeyCommands.Fetch_By_Position(i);
+		if (cmd == NULL) {
+			continue;
+		}
+		KeyScroll::Vector const dir = KeyScroll::Direction_For_Command(cmd->Get_Unique_Name());
+		if (dir.Dx == 0 && dir.Dy == 0) {
+			continue;
+		}
+		unsigned const key = static_cast<unsigned>(HotkeyCommands.Fetch_ID_By_Position(i));
+		if (Keyboard->Down(static_cast<KeyNumType>(key))
+			&& KeyScroll::Modifiers_Match(key, WWKEY_SHIFT_BIT, WWKEY_CTRL_BIT, WWKEY_ALT_BIT, shift_down, ctrl_down, alt_down)) {
+			dx += dir.Dx;
+			dy += dir.Dy;
+		}
+	}
+
+	FacingType const facing = KeyScroll::Facing_From_Vector(dx, dy);
+	int distance = KeyScroll::Step_Distance(
+		_KeyScrollState,
+		facing != FACING_NONE,
+		now_ms,
+		scroll_fraction,
+		Options.ScrollRate,
+		(Rule != NULL) ? Rule->ScrollMultiplier : 1.0,
+		Camera_Zoom());
+	if (facing != FACING_NONE && distance > 0) {
+		scroll.Scroll_Map(facing, distance, true);
+	}
+}
 
 
 /***********************************************************************************************
@@ -626,6 +681,7 @@ void ScrollClass::Scroll_AI(void)
 	// An overlay that has the mouse also has the screen edge, so neither scrolling nor hover orders run; nor while a
 	// HUD wheel is open.
 	if (Overlay_Is_Active() || Hud_Wheel_Is_Open()) {
+		_KeyScrollState.Reset();
 		return;
 	}
 
@@ -636,6 +692,7 @@ void ScrollClass::Scroll_AI(void)
 		Point2D view_point = Observer_Zoom_Screen_To_View(mouse) - tacti;	// Hover over a zoomed observer view.
 
 		if (IsMouseDown == true) {
+			_KeyScrollState.Reset();
 			// The press was taken in view pixels, so the drag is too, or zoom would make it jump.
 			Point2D const drag_point = Observer_Zoom_Screen_To_View_Any(mouse) - tacti;
 			// Once a move preview shows (moveprev.h), the pointer moves the preview: no band box, no scroll.
@@ -683,7 +740,10 @@ void ScrollClass::Scroll_AI(void)
 			if (IsEdgeScrollAllowed && !Options.DisableEdgeScrolling && !Debug_Map) {
 				Scroll_Edge(point);
 			}
+			Scroll_Held_Keys(*this, now, _ScrollFraction, IsMouseDown);
 		}
+	} else {
+		_KeyScrollState.Reset();
 	}
 }
 
@@ -715,6 +775,15 @@ bool ScrollClass::Is_Scrolling(void) const
 /// </summary>
 void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LPARAM & lParam)
 {
+	// Capture loss or modal cancellation must always drop an in-flight drag, even if a dialog
+	// opened or TacticalActive/IgnoreInput flipped before the message arrived.
+	if (message == WM_CANCELMODE || (message == WM_CAPTURECHANGED && ((HWND)lParam) != MainWindow)) {
+		if (IsMouseDown || IsDragOperation || IsCoastScrollAllowed || IsRubberBand || IsTentative || DraggedWaypoint != NULL) {
+			Abort_Drag_Select();
+		}
+		return;
+	}
+
 	if (!TacticalActive) {
 		return;
 	}
@@ -794,7 +863,8 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 
 				// A placement released outside the tactical view is not taken; the cell under the pointer is not on the map.
 				// Nor is a super weapon's shot released over a power card, which hides its target.
-				if ((Map.PendingObjectPtr != NULL && !Tactical_Screen_Rect().Is_Point_Within(Point2D(pts.x, pts.y)))
+				Rect const trect = Tactical_Screen_Rect();
+				if (PlacementGate::Should_Reject_Screen_Release(Map.PendingObjectPtr != NULL, pts.x, pts.y, trect.X, trect.Y, trect.Width, trect.Height)
 					|| (Map.IsTargettingMode != SUPER_NONE && Hud_Super_Card_At(Point2D(pts.x, pts.y)))) {
 					IsMouseDown = false;
 					ReleaseCapture();
@@ -1064,6 +1134,8 @@ void ScrollClass::Abort_Drag_Select(void)
 	BASECLASS::Abort_Drag_Select();
 	MovePreview::Release();
 	IsMouseDown = false;
+	IsDragOperation = false;
+	IsCoastScrollAllowed = false;
 	HWND hwnd = GetCapture();
 	if (hwnd == MainWindow) {
 		ReleaseCapture();

@@ -28,4 +28,5 @@ enum SpecialDialogType {
 	SDLG_SPECIAL,
 	SDLG_QUICKLOAD,
 	SDLG_LOAD,
+	SDLG_HOTKEY_HELP,
 };

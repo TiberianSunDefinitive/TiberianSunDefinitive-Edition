@@ -13,6 +13,7 @@
 
 class AnimClass;
 class AnimTypeClass;
+class EBoltDrawClass;
 class LaserDrawClass;
 class ParticleClass;
 class TechnoClass;
@@ -394,10 +395,27 @@ namespace ShaderFxLook {
 		static constexpr float GAS_A = 0.55f;				// Translucent: units show through.
 		static constexpr float GAS_A_MIN_ACTIVE = 0.30f;	// Never fainter than this while it still does damage.
 		static constexpr float GAS_R = 0.50f, GAS_G = 0.78f, GAS_B = 0.26f;	// When the type has no colour list.
-		// Modern HD look (fs_cfx.sc kind 21): one world-anchored density field, so neighbouring clouds merge.
-		static constexpr float GAS_HD_HALF_W_PX = 42.0f;	// Wider than the cell (48 px) so neighbours overlap softly.
+		// Modern HD look (fs_cfx.sc kind 21, G2 + G1 + G3 + G4): ground miasma skirt, dark Viridian core, haze and motes.
+		static constexpr float GAS_HD_HALF_W_PX = 42.0f;	// Legacy anchor constant retained for compatibility.
 		static constexpr float GAS_HD_FADE_IN = 0.12f;		// Share of a first-stage cloud's life spent thickening.
 		static constexpr float GAS_HD_THIN = 0.60f;			// Share of a last-stage cloud's life over which it erodes.
+		static constexpr float GAS_HD_FLOOR_RX_PX = 62.0f;
+		static constexpr float GAS_HD_FLOOR_RY_PX = 34.0f;
+		static constexpr float GAS_HD_FLOOR_LIFT_PX = 2.0f;
+		static constexpr float GAS_HD_FLOOR_DEPTH_BIAS = 12.0f;
+		static constexpr float GAS_HD_FLOOR_A = 0.84f;
+		static constexpr float GAS_HD_CORE_RX_PX = 44.0f;
+		static constexpr float GAS_HD_CORE_RY_PX = 38.0f;
+		static constexpr float GAS_HD_CORE_LIFT_PX = 12.0f;
+		static constexpr float GAS_HD_CORE_DEPTH_BIAS = 10.0f;
+		static constexpr float GAS_HD_CORE_A = 0.84f;
+		static constexpr float GAS_HD_SHIMMER_RX = 42.0f;
+		static constexpr float GAS_HD_SHIMMER_RY = 24.0f;
+		static constexpr float GAS_HD_SHIMMER_PX = 0.90f;
+		static constexpr float GAS_HD_MOTE_PX = 1.85f;
+		static constexpr float GAS_HD_MOTE_A = 0.80f;
+		static constexpr float GAS_HD_MOTE_RISE = 55.0f;
+		static constexpr float GAS_HD_MOTE_PERIOD_S = 3.2f;
 		// Smoke particles (BEHAVIOR_SMOKE: burning buildings, damaged-unit smoke systems).
 		static constexpr float SMOKE_R0_PX = 6.0f;
 		static constexpr float SMOKE_R1_PX = 15.0f;
@@ -588,83 +606,77 @@ namespace ShaderFxLook {
 	}
 
 	// Underground units (Subterranean APC, Devil's Tongue and any other digger of the tunnel locomotor) going down and
-	// coming up, and the heave while they travel. Replaces the DIG animation's sprite on GPU frames (the animation
-	// object itself still runs). Rework 2026-11-16 (b36-burrow-dirt): every size is a share of W, the half width in
-	// pixels of the unit's footprint (its model's largest size x W_PER_SIZE, clamped), so a large vehicle throws more
-	// and heavier earth than a small one. Sizes are estimates against the models: tune in game.
+	// coming up. Replaces the DIG animation's sprite on GPU frames (the animation object itself still runs).
+	// Displaces and fractures the actual pre-sprite rendered terrain (_FxCopy -> s_cfxGround) in a two-pass crust collar
+	// (rear/ground + upturned front lip over the hull) keyed by GpuTerrain_Ground_Class_At, with angular two-toned
+	// tumbling crust shards and material-tuned dust. Sizes scale from W, the half width in pixels of the unit's footprint.
 	namespace Dig {
 		static constexpr int EVENTS = 96;					// Dig sites remembered (ring): a dive and a surfacing each.
-		static constexpr int MAX_SITES = 32;					// Sites drawn a frame (nearest the newest).
+		static constexpr int MAX_SITES = 32;				// Sites drawn a frame (nearest the newest).
 		static constexpr float W_PER_SIZE = 0.5f;			// Footprint half width (px) per pixel of the model's largest size.
 		static constexpr float W_MIN_PX = 16.0f, W_MAX_PX = 40.0f, W_DEFAULT_PX = 24.0f;
-		static constexpr float LINGER_DIVE_S = 3.0f;		// After the unit is down: the heaps slump back for this long.
-		static constexpr float LINGER_SURFACE_S = 5.0f;		// After the unit is out: the same, longer (the mound it pushed up).
-		static constexpr float FADE_S = 2.0f;				// Then the site fades out over this.
+		static constexpr float LINGER_DIVE_S = 8.0f;		// After the unit is down: disturbed ground scar settles and lingers.
+		static constexpr float LINGER_SURFACE_S = 10.0f;	// After the unit is out: the torn crust slumps into a scar and lingers.
+		static constexpr float FADE_S = 3.0f;				// Then the scar fades back cleanly.
 		static constexpr float STALE_S = 20.0f;				// A site whose unit never reports being through is closed after this.
 		static constexpr float FALLBACK_S = 2.4f;			// Window of a site recorded without its unit.
-		// Ground disturbance.
-		static constexpr float LOOSE_K = 1.35f;				// Loose earth stain radius, in W.
-		static constexpr float LOOSE_A = 0.50f;
-		static constexpr float LOOSE_DARK = 0.55f;			// Soil colour x this (turned, damp earth).
-		static constexpr float HOLE_K = 0.78f;				// Open hole radius, in W.
-		static constexpr float HOLE_A = 0.88f;
-		static constexpr float HOLE_DARK = 0.16f;
-		static constexpr float RING_S = 0.75f;				// Crack ring: expands this long.
-		static constexpr float RING_K = 1.7f;				// Radius at its widest, in W.
-		static constexpr float RING_A = 0.5f;
-		static constexpr float RING_DARK = 0.5f;
-		// Heaps of earth round the hole.
-		static constexpr int HEAPS_MIN = 5;					// Heaps: min + W / HEAP_W_PER.
-		static constexpr float HEAP_W_PER = 10.0f;
-		static constexpr float HEAP_RING_K = 1.0f;			// Distance from the hole's centre, in W (+ up to 0.3).
-		static constexpr float HEAP_H_MIN = 0.50f, HEAP_H_EXTRA = 0.45f;		// Height, in W.
-		static constexpr float HEAP_HALF_MIN = 0.36f, HEAP_HALF_EXTRA = 0.20f;	// Half width, in W.
-		static constexpr float HEAP_RISE_DIVE_S = 0.9f;		// Time constant of the heaps rising while a unit goes down ...
-		static constexpr float HEAP_RISE_SURFACE_S = 0.45f;	// ... and coming up.
-		static constexpr float HEAP_SLUMP = 0.6f;			// Share of its height a heap loses while it settles.
-		static constexpr float HEAP_A = 0.96f;
-		static constexpr float HEAP_DARK = 0.80f;
-		// Clods flung and falling back. Spawn k leaves at k / rate seconds into the dig.
-		static constexpr float CLOD_RATE_BASE = 14.0f, CLOD_RATE_PER_W = 0.5f;	// Per second.
-		static constexpr int CLODS_MAX = 64;				// Alive at once, a site: covers the top rate x (FLIGHT_MAX_S + LAND_S), so none is cut early.
-		static constexpr float FLIGHT_MIN_S = 0.55f, FLIGHT_MAX_S = 1.0f;
-		static constexpr float LAND_S = 0.8f;				// A landed clod lies and fades this long.
-		static constexpr float RISE_MIN_K = 0.9f, RISE_MAX_K = 2.4f;			// Top of the arc above the ground, in W.
-		static constexpr float REACH_MIN_K = 0.8f, REACH_MAX_K = 2.6f;			// Where it lands from the centre, in W.
-		static constexpr float CLOD_PX_MIN = 1.8f, CLOD_PX_MAX = 4.4f;			// At W 24; scales with W.
-		static constexpr float CHUNK_SHARE = 0.2f, CHUNK_K = 1.6f;				// Share of big lumps and their size factor.
+		// Displaced real-terrain crust collar (GPU_CFX_BURROW).
+		static constexpr float COLLAR_K = 2.05f;			// Ground ellipse radius, in W.
+		static constexpr float COLLAR_LIFT_HEAVE_K = 0.21f;	// Pre-breach intact dome heave height, in W.
+		static constexpr float COLLAR_LIFT_DIVE_K = 0.40f;	// Peak upturned rim lift while diving, in W.
+		static constexpr float COLLAR_LIFT_SURFACE_K = 0.46f;	// Peak upturned rim lift at surfacing breakout, in W.
+		static constexpr float COLLAR_SCAR_SHARE = 0.34f;	// Fraction of rim relief kept once the hole collapses into a scar.
+		static constexpr float HEAVE_RAMP_S = 0.35f;		// Pre-breach ground bulge ramp duration.
+		static constexpr float BREACH_OPEN_S = 0.16f;		// Explosive crust peel duration once the nose breaks the surface.
+		static constexpr float DIVE_HOLE_CLOSE_S = 1.6f;	// Hole collapses inward after a diving unit slips underground.
+		static constexpr float SURFACE_HOLE_CLOSE_S = 1.1f;	// Hole collapses inward after a surfacing unit exits.
+		static constexpr float RING_S = 0.65f;				// Shock dust ring on breakout/dive start.
+		static constexpr float RING_K = 1.75f;
+		static constexpr float RING_A = 0.46f;
+		static constexpr float RING_DARK = 0.65f;
+		// Angular tumbling crust shards (GPU_CFX_CRUST_SHARD, style 0) and fine grit spray (style 1).
+		static constexpr float CLOD_RATE_BASE = 14.0f, CLOD_RATE_PER_W = 0.50f;	// Shards per second.
+		static constexpr int CLODS_MAX = 64;
+		static constexpr float FLIGHT_MIN_S = 0.48f, FLIGHT_MAX_S = 0.90f;
+		static constexpr float LAND_S = 1.1f;				// A landed shard rests and fades this long.
+		static constexpr float RISE_MIN_K = 0.55f, RISE_MAX_K = 1.65f;			// Heavier parabolic arc above ground, in W.
+		static constexpr float REACH_MIN_K = 0.85f, REACH_MAX_K = 2.65f;		// Wider outward landing reach, in W.
+		static constexpr float CLOD_PX_MIN = 1.6f, CLOD_PX_MAX = 3.4f;			// At W 24; scales with W.
+		static constexpr float CHUNK_SHARE = 0.22f, CHUNK_K = 1.35f;			// Heavier slabs (lower arc, nearer rim).
 		static constexpr float CLOD_A = 0.96f;
-		static constexpr float CLOD_DARK_MIN = 0.55f, CLOD_DARK_MAX = 0.95f;
-		static constexpr float FORWARD_SHARE = 0.6f;		// Share of a dive's clods thrown ahead of the nose ...
-		static constexpr float FORWARD_SPREAD = 2.4f;		// ... within this arc, radians.
+		static constexpr float CLOD_DARK_MIN = 0.84f, CLOD_DARK_MAX = 1.12f;
+		static constexpr float FORWARD_SHARE = 0.65f;		// Share of a dive's shards thrown ahead of the nose ...
+		static constexpr float FORWARD_SPREAD = 2.2f;		// ... within this arc, radians.
+		static constexpr float GRIT_RATE = 34.0f;			// Fast fine grit/pebble flecks per second while digging.
+		static constexpr int GRIT_MAX = 56;
+		static constexpr float GRIT_PX_MIN = 0.9f, GRIT_PX_MAX = 1.9f;
+		static constexpr int SCAR_CLODS = 10;				// Persistent settled rubble chunks resting around the scar rim.
+		static constexpr float RUNOFF_RATE = 22.0f;			// Cascading dirt/snow sliding off an emerging hull.
+		static constexpr float RUNOFF_AFTER_S = 0.70f;		// Continues briefly as the vehicle settles onto its treads.
+		// Surfacing breakout burst.
+		static constexpr int BURST_CLODS = 16;				// Crust slabs thrown at once (+ W / BURST_W_PER) ...
+		static constexpr float BURST_W_PER = 3.2f;
+		static constexpr float BURST_S = 0.26f;
+		static constexpr float BURST_RISE_MIN_K = 0.95f, BURST_RISE_MAX_K = 2.25f;
+		static constexpr float BURST_REACH_MIN_K = 0.80f, BURST_REACH_MAX_K = 2.75f;
+		static constexpr float BURST_FLIGHT_MIN_S = 0.65f, BURST_FLIGHT_MAX_S = 1.10f;
+		static constexpr int BURST_GRIT = 34;				// High-speed grit/powder spray crown at breakout.
+		static constexpr int BURST_DUST = 14;				// Ground-hugging radial blowout dust/powder apron.
+		static constexpr float BURST_DUST_S = 1.6f, BURST_DUST_A = 0.72f, BURST_DUST_REACH_K = 2.4f;
+		static constexpr int SEAM_DUST = 6;					// Tight hull-hugging dust/powder cloud at the breach seam.
+		static constexpr float SEAM_DUST_S = 1.25f, SEAM_DUST_A = 0.68f;
 		// Dust rolling off the ground and rising from the hole.
-		static constexpr float ROLL_RATE = 7.0f, ROLL_LIFE_S = 1.6f, ROLL_A = 0.34f;
-		static constexpr float ROLL_R0_K = 0.35f, ROLL_R1_K = 1.0f;				// Puff radius, in W.
-		static constexpr float ROLL_REACH_MIN_K = 1.5f, ROLL_REACH_MAX_K = 2.4f;
-		static constexpr float PLUME_RATE = 4.5f, PLUME_LIFE_S = 1.5f, PLUME_A = 0.30f;
-		static constexpr float PLUME_RISE_K = 1.7f;			// Height reached, in W.
-		static constexpr float PLUME_R0_K = 0.35f, PLUME_R1_K = 0.85f;
-		static constexpr float DUST_LIGHTEN = 1.08f;		// Dust is the soil colour x this (dry, paler).
-		static constexpr float WET_DUST_CUT = 0.75f;		// Share of the dust a fully wet ground (rain) holds down; clods and heaps stay.
-		static constexpr float TIB_TINT = 0.22f;			// Share of Tiberium green in earth thrown from a Tiberium field.
-		static constexpr float TIB_R = 0.42f, TIB_G = 0.58f, TIB_B = 0.28f;
-		static constexpr float SNOW_CHUNK_SHARE = 0.3f;		// Snow theatre: this share of the lumps is frozen earth, not snow.
-		// Surfacing (FX8): the ground cracks open and bursts rather than heaping up.
-		static constexpr float CRACK_S = 0.55f;				// Cracks run out to their full length in this long ...
-		static constexpr float CRACK_K = 1.9f;				// ... over this radius, in W.
-		static constexpr float CRACK_A = 0.85f, CRACK_DARK = 0.32f;
-		static constexpr float CRACK_DIVE_SHARE = 0.6f;		// A dive's cracks are this strong.
-		static constexpr float SURFACE_HEAP_K = 0.38f;		// Surfacing heaps: low lips of spilled earth, this share of a dive's ...
-		static constexpr float SURFACE_HEAP_WIDE = 1.35f;	// ... and this much wider.
-		static constexpr float SURFACE_HOLE_CLOSE_S = 0.9f;	// The hole closes this long after the unit is out.
-		static constexpr int BURST_CLODS = 14;				// Break-out burst: clods thrown at once (+ W / BURST_W_PER) ...
-		static constexpr float BURST_W_PER = 3.0f;
-		static constexpr float BURST_S = 0.35f;				// ... over this long, ...
-		static constexpr float BURST_RISE_MIN_K = 2.0f, BURST_RISE_MAX_K = 3.6f;	// ... higher, ...
-		static constexpr float BURST_REACH_MIN_K = 0.6f, BURST_REACH_MAX_K = 2.2f;	// ... landing nearer.
-		static constexpr float BURST_FLIGHT_MIN_S = 0.8f, BURST_FLIGHT_MAX_S = 1.25f;
-		static constexpr int BURST_DUST = 9;				// A ring of dust puffs blown out at the break-out.
-		static constexpr float BURST_DUST_S = 1.3f, BURST_DUST_A = 0.36f, BURST_DUST_REACH_K = 2.1f;
+		static constexpr float ROLL_RATE = 10.0f, ROLL_LIFE_S = 1.7f, ROLL_A = 0.54f;
+		static constexpr float ROLL_R0_K = 0.38f, ROLL_R1_K = 1.15f;
+		static constexpr float ROLL_REACH_MIN_K = 1.5f, ROLL_REACH_MAX_K = 2.6f;
+		static constexpr float PLUME_RATE = 6.5f, PLUME_LIFE_S = 1.55f, PLUME_A = 0.48f;
+		static constexpr float PLUME_RISE_K = 1.55f;
+		static constexpr float PLUME_R0_K = 0.36f, PLUME_R1_K = 0.95f;
+		static constexpr float DUST_LIGHTEN = 1.18f;
+		static constexpr float WET_DUST_CUT = 0.75f;
+		static constexpr float TIB_TINT = 0.28f;
+		static constexpr float TIB_R = 0.32f, TIB_G = 0.48f, TIB_B = 0.20f;
+		static constexpr float GRASS_TRAMPLE_CELLS = 1.15f;	// Radius (cells) flattened in gpugrass around the breach.
 	}
 	// Visceroid slime trail: ground marks left by moving small and large visceroids.
 	namespace Slime {
@@ -881,7 +893,7 @@ namespace ShaderFxLook {
 		static constexpr float BEND_PX_BASE = 2.0f, BEND_PX_PER_K = 2.2f, BEND_PX_MAX = 4.0f;
 		// The ring as a standing front (Draw_Fire_Ring): pieces round the blast, each on the ground under its own point.
 		// Strength: the owner's pick of 2026-12-12 ("200" on the round 1 sheet), so [Debug] ShockFront=100 is that look.
-		static constexpr int FRONT_PIECES = 36;
+		static constexpr int FRONT_PIECES = 48;
 		static constexpr float FRONT_PX_BASE = 18.0f, FRONT_PX_PER_K = 28.0f;	// Height of the wall's near side, px.
 		static constexpr float FRONT_FAR = 0.55f;			// Far side's height as a share of the near side's.
 		static constexpr float FRONT_A = 1.60f;				// Dust wall strength (the shape's alpha is capped at 1).
@@ -1098,6 +1110,8 @@ namespace ShaderFX {
 
 	// LaserDrawClass::Draw_It: the beam is drawn here (true) instead of its old lines.
 	bool Laser(LaserDrawClass const & laser);
+	// EBoltDrawClass::Draw_It: the electric bolt is drawn here (true) instead of CPU lines.
+	bool Electric_Bolt(EBoltDrawClass const & bolt);
 	// WaveClass laser waves (the red gain round a laser) are replaced by the beam glow.
 	bool Replaces_Laser_Waves(void);
 	// ParticleClass::Draw_It, GPU world view: a railgun coil particle drawn as a soft glow (true)
@@ -1223,6 +1237,8 @@ namespace ShaderFX {
 	// Explosions. Combat_Lighting (combat.cpp), for a blast of its own (not a projectile's detonation): remembers it so the
 	// fireball it makes is scaled by what it was (crash, demolition charge, storm strike). Write-only render state.
 	void Blast_Note(Coord const & at, int damage, WarheadTypeClass const * warhead);
+	// Blue Tiberium field chain reactions, crystal shard impacts, and Blue-Tiberium-loaded harvester detonations.
+	void Blue_Tiberium_Blast_Note(Coord const & at, float scale = 1.0f, bool harvester = false);
 	// BulletClass::Detonate: remembers a projectile's hit (anim: the explosion it makes) so the shock front of its fireball
 	// is sized by the hit's damage and warhead spread (shockmath.h). Write-only render state.
 	void Impact_Note(Coord const & at, int damage, WarheadTypeClass const * warhead, AnimTypeClass const * anim);
@@ -1268,6 +1284,7 @@ namespace ShaderFX {
 	// tunnel.cpp, beside each DIG animation: remembers a dive (kind 0: the first call starts the site, a second one says the
 	// unit has started to sink) or surfacing (kind 1) of 'unit' at 'at' for the dirt effect, which follows the unit until it is
 	// through. Write-only; visibility is decided at draw time.
+	// Render-only: subterranean dig event. kind 0 = dive (nose-in / sink), 1 = surfacing breakout, 2 = pre-breach heave.
 	void Dig_Event(Coord const & at, int kind, TechnoClass const * unit);
 	// AnimClass::Draw_It: the DIG sprite is left out (true) on GPU frames because the dirt effect draws it.
 	bool Replaces_Dig_Anim(void);

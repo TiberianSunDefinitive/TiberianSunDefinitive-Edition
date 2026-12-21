@@ -14,6 +14,7 @@
 #include "always.h"
 
 #include "objtype.h"
+#include "savestamps.h"
 
 #include "sun.h"
 #include "_mixfile.h"
@@ -41,6 +42,7 @@
 #include "unittype.h"
 #include "vector.h"
 #include "voc.h"
+#include "voxelalt.h"
 #include "voxdrsys.h"
 
 #include <algorithm>
@@ -80,6 +82,7 @@ ObjectTypeClass::ObjectTypeClass(char const * ininame) :
 	BASECLASS(ininame),
 	MaxSize(0),
 	CrushSound(VOC_NONE),
+	AmbientSound(VOC_NONE),
 	GraphicName(),
 	AlphaGraphicName(),
 	IsTheater(false),
@@ -95,6 +98,8 @@ ObjectTypeClass::ObjectTypeClass(char const * ininame) :
 	IsNewTheater(false),
 	IsHasRadialIndicator(false),
 	IsIgnoresFirestorm(false),
+	IsWaterAlt(VoxelAlt::Default_Water_Alt(ininame)),
+	IsNoSpawnAlt(false),
 	RadialColor(0,0,0),
 	Armor(ARMOR_NONE),
 	MaxStrength(0),
@@ -336,6 +341,7 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 	// Social Engineering (cheats.h): any construction yard builds either side's structures.
 	bool const any_yard = Cheats::Is_On(house, CHEAT_SOCIAL_ENGINEERING) && (ownable & ((1 << HOUSE_GOOD) | (1 << HOUSE_BAD))) != 0;
 
+	TechnoTypeClass const * const tech_self = dynamic_cast<TechnoTypeClass const *>(this);
 	for (int index = 0; index < Buildings.Count(); index++) {
 		BuildingClass * building = Buildings[index];
 		assert(building != NULL);
@@ -347,7 +353,8 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 			building->Mission != MISSION_DECONSTRUCTION && building->MissionQueue != MISSION_DECONSTRUCTION &&
 			(!legal || building->House->Can_Build(this, true, true) > 0) &&
 			(building->Class->Get_Ownable() & ownable) &&
-			(building->Class != Rule->BuildConst[0] || any_yard || (1L << building->ActLike) & ownable)) {
+			(building->Class != Rule->BuildConst[0] || any_yard || (1L << building->ActLike) & ownable) &&
+			(tech_self == NULL || tech_self->Is_Allowed_At_Factory(building->Class))) {
 
 			/*
 			**	Helipads build VTOL aircraft and airstrips build HTOL aircraft only.
@@ -382,146 +389,103 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 /// is missing or refuses to load, the whole set is thrown away so that the object type is
 /// left with no voxel artwork at all.
 /// </summary>
+namespace {
+
+void Clear_Voxel_Part(VoxelDataStruct & part)
+{
+	delete part.VoxLib;
+	part.VoxLib = NULL;
+	delete part.MotLib;
+	part.MotLib = NULL;
+}
+
+bool Load_Voxel_Part(char const * base_name, VoxelDataStruct & part)
+{
+	Clear_Voxel_Part(part);
+
+	char name[260];
+	_makepath(name, 0, 0, base_name, ".VXL");
+	CCFileClass vxl(name);
+	if (!vxl.Is_Available()) {
+		return(false);
+	}
+
+	part.VoxLib = new VoxelLibrary(vxl);
+	if (part.VoxLib == NULL || part.VoxLib->Load_Failed()) {
+		Clear_Voxel_Part(part);
+		return(false);
+	}
+
+	_makepath(name, 0, 0, base_name, ".HVA");
+	CCFileClass hva(name);
+	part.MotLib = new MotionLibrary(hva);
+	if (part.MotLib == NULL || part.MotLib->Load_Failed()) {
+		Clear_Voxel_Part(part);
+		return(false);
+	}
+
+	part.MotLib->Scale(part.VoxLib->Get_Layer_Info(0, 0).Scale);
+	return(true);
+}
+
+}
+
+
 void ObjectTypeClass::Fetch_Voxel_Image(void)
 {
 	char buffer[256];
-	char name[260];
 
-	bool failed = false;
-
-	_makepath(name, 0, 0, (const char *)GraphicName, ".VXL");
-	CCFileClass vxl(name);
-
-	if (vxl.Is_Available()) {
-		delete Voxel.VoxLib;
-		Voxel.VoxLib = new VoxelLibrary(vxl);
-		if (Voxel.VoxLib == NULL || Voxel.VoxLib->Load_Failed()) {
-			failed = true;
-		}
-		_makepath(name, 0, 0, (const char *)GraphicName, ".HVA");
-		CCFileClass hva(name);
-		//if (hva.Is_Available()) {
-			delete Voxel.MotLib;
-			Voxel.MotLib = new MotionLibrary(hva);
-			if (Voxel.MotLib == NULL || Voxel.MotLib->Load_Failed()) {
-				failed = true;
-			} else {
-				Voxel.MotLib->Scale(Voxel.VoxLib->Get_Layer_Info(0, 0).Scale);
-			}
-		//}
-	} else {
-		failed = true;
+	bool const body_ok = Load_Voxel_Part((const char *)GraphicName, Voxel);
+	if (!body_ok) {
+		Clear_Voxel_Part(Voxel);
+		Clear_Voxel_Part(AuxVoxel);
+		Clear_Voxel_Part(AuxVoxel2);
+		Clear_Voxel_Part(WaterVoxel);
+		Clear_Voxel_Part(NoSpawnVoxel);
+		return;
 	}
+
+	int largest = Voxel.VoxLib->Get_Layer_Info(0, 0).XSize;
+	for (int i = 0; i < (int)Voxel.VoxLib->Get_Layer_Count(); i++) {
+		if (largest <= Voxel.VoxLib->Get_Layer_Info(i, 0).XSize) {
+			largest = Voxel.VoxLib->Get_Layer_Info(i, 0).XSize;
+		}
+		if (largest <= Voxel.VoxLib->Get_Layer_Info(i, 0).YSize) {
+			largest = Voxel.VoxLib->Get_Layer_Info(i, 0).YSize;
+		}
+		if (largest <= Voxel.VoxLib->Get_Layer_Info(i, 0).ZSize) {
+			largest = Voxel.VoxLib->Get_Layer_Info(i, 0).ZSize;
+		}
+	}
+	MaxSize = std::max(largest, 8);
+	Clear_Voxel_Index();
 
 	UnitTypeClass *utype = (UnitTypeClass *)this;
+	bool const want_turret = (utype->RTTI != RTTI_UNITTYPE || utype->IsTurretEquipped);
 
-	if (utype->RTTI != RTTI_UNITTYPE || utype->IsTurretEquipped) {
-		sprintf(buffer, "%sTUR", (const char *)utype->GraphicName);
-		_makepath(name, 0, 0, buffer, ".VXL");
-		CCFileClass tvxl(name);
-
-		if (tvxl.Is_Available()) {
-			delete utype->AuxVoxel.VoxLib;
-			utype->AuxVoxel.VoxLib = new VoxelLibrary(tvxl);
-
-			if (AuxVoxel.VoxLib == NULL || AuxVoxel.VoxLib->Load_Failed()) {
-				failed = true;
-			}
-
-			sprintf(buffer, "%sTUR", (const char *)utype->GraphicName);
-			_makepath(name, 0, 0, buffer, ".HVA");
-			CCFileClass thva(name);
-
-			//if (thva.Is_Available()) {
-				delete utype->AuxVoxel.MotLib;
-				utype->AuxVoxel.MotLib = new MotionLibrary(thva);
-				if (AuxVoxel.MotLib == NULL || AuxVoxel.MotLib->Load_Failed()) {
-					failed = true;
-				} else {
-					AuxVoxel.MotLib->Scale(AuxVoxel.VoxLib->Get_Layer_Info(0, 0).Scale);
-				}
-			//}
-		}
-	} else if (strcmp((const char *)utype->IniName, "APC") == 0) {
-		sprintf(buffer, "%sW", (const char *)utype->GraphicName);
-		_makepath(name, 0, 0, buffer, ".VXL");
-		CCFileClass wvxl(name);
-
-		if (wvxl.Is_Available()) {
-			delete utype->AuxVoxel.VoxLib;
-			utype->AuxVoxel.VoxLib = new VoxelLibrary(wvxl);
-
-			if (AuxVoxel.VoxLib == NULL || AuxVoxel.VoxLib->Load_Failed()) {
-				failed = true;
-			}
-			sprintf(buffer, "%sW", (const char *)utype->GraphicName);
-			_makepath(name, 0, 0, buffer, ".HVA");
-			CCFileClass whva(name);
-
-			//if (whva.Is_Available()) {
-				delete utype->AuxVoxel.MotLib;
-				utype->AuxVoxel.MotLib = new MotionLibrary(whva);
-				if (AuxVoxel.MotLib == NULL || AuxVoxel.MotLib->Load_Failed()) {
-					failed = true;
-				} else {
-					AuxVoxel.MotLib->Scale(AuxVoxel.VoxLib->Get_Layer_Info(0, 0).Scale);
-				}
-			//}
-		}
-	}
-
-	if (utype->RTTI != RTTI_UNITTYPE || utype->IsTurretEquipped) {
-		sprintf(buffer, "%sBARL", (const char *)utype->GraphicName);
-		_makepath(name, 0, 0, buffer, ".VXL");
-		CCFileClass bvxl(name);
-
-		if (bvxl.Is_Available()) {
-			delete utype->AuxVoxel2.VoxLib;
-			utype->AuxVoxel2.VoxLib = new VoxelLibrary(bvxl);
-
-			if (AuxVoxel2.VoxLib == NULL || AuxVoxel2.VoxLib->Load_Failed()) {
-				failed = true;
-			}
-
-			sprintf(buffer, "%sBARL", (const char *)utype->GraphicName);
-			_makepath(name, 0, 0, buffer, ".HVA");
-			CCFileClass bhva(name);
-
-			//if (bhva.Is_Available()) {
-				delete utype->AuxVoxel2.MotLib;
-				utype->AuxVoxel2.MotLib = new MotionLibrary(bhva);
-				if (AuxVoxel2.MotLib == NULL || AuxVoxel2.MotLib->Load_Failed()) {
-					failed = true;
-				} else {
-					AuxVoxel2.MotLib->Scale(AuxVoxel2.VoxLib->Get_Layer_Info(0, 0).Scale);
-				}
-			//}
-		}
-	}
-	if (!failed) {
-		int largest = Voxel.VoxLib->Get_Layer_Info(0, 0).XSize;
-		for (int i = 0; i < (int)Voxel.VoxLib->Get_Layer_Count(); i++) {
-			if (largest <= Voxel.VoxLib->Get_Layer_Info(i, 0).XSize) {
-				largest = Voxel.VoxLib->Get_Layer_Info(i, 0).XSize;
-			}
-			if (largest <= Voxel.VoxLib->Get_Layer_Info(i, 0).YSize) {
-				largest = Voxel.VoxLib->Get_Layer_Info(i, 0).YSize;
-			}
-			if (largest <= Voxel.VoxLib->Get_Layer_Info(i, 0).ZSize) {
-				largest = Voxel.VoxLib->Get_Layer_Info(i, 0).ZSize;
-			}
-		}
-		MaxSize = std::max(largest, 8);
-		Clear_Voxel_Index();
+	// Optional turret, barrel and water models load independently so a missing part keeps the valid body.
+	if (want_turret && VoxelAlt::Format_Part_Name((const char *)utype->GraphicName, "TUR", buffer, sizeof(buffer))) {
+		Load_Voxel_Part(buffer, utype->AuxVoxel);
 	} else {
-		delete Voxel.VoxLib;
-		delete Voxel.MotLib;
-		delete AuxVoxel.VoxLib;
-		delete AuxVoxel.MotLib;
-		Voxel.VoxLib = NULL;
-		Voxel.MotLib = NULL;
-		AuxVoxel.VoxLib = NULL;
-		AuxVoxel.MotLib = NULL;
+		Clear_Voxel_Part(utype->AuxVoxel);
+	}
+
+	if (want_turret && VoxelAlt::Format_Part_Name((const char *)utype->GraphicName, "BARL", buffer, sizeof(buffer))) {
+		Load_Voxel_Part(buffer, utype->AuxVoxel2);
+	} else {
+		Clear_Voxel_Part(utype->AuxVoxel2);
+	}
+
+	if (IsWaterAlt && VoxelAlt::Format_Part_Name((const char *)utype->GraphicName, "W", buffer, sizeof(buffer))) {
+		Load_Voxel_Part(buffer, WaterVoxel);
+	} else {
+		Clear_Voxel_Part(WaterVoxel);
+	}
+
+	if (IsNoSpawnAlt && VoxelAlt::Format_Part_Name((const char *)utype->GraphicName, "WO", buffer, sizeof(buffer))) {
+		Load_Voxel_Part(buffer, NoSpawnVoxel);
+	} else {
+		Clear_Voxel_Part(NoSpawnVoxel);
 	}
 }
 
@@ -535,53 +499,16 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 void ObjectTypeClass::Fetch_Aux_Voxel_Image(void)
 {
 	char buffer[256];
-	char name[260];
 
 	if (RTTI == RTTI_UNITTYPE) {
 		UnitTypeClass *utype = (UnitTypeClass *)this;
 
 		if (utype->Get_Image_Data() != NULL && utype->IsTurretEquipped) {
-			sprintf(buffer, "%sTUR", (const char *)utype->GraphicName);
-			_makepath(name, 0, 0, buffer, ".VXL");
-			CCFileClass tvxl(name);
-
-			if (tvxl.Is_Available()) {
-				delete utype->AuxVoxel.VoxLib;
-				utype->AuxVoxel.VoxLib = new VoxelLibrary(tvxl);
-
-				if (utype->AuxVoxel.VoxLib && !utype->AuxVoxel.VoxLib->Load_Failed()) {
-
-					sprintf(buffer, "%sTUR", (const char *)utype->GraphicName);
-					_makepath(name, 0, 0, buffer, ".HVA");
-					CCFileClass thva(name);
-
-					//if (thva.Is_Available()) {
-						delete utype->AuxVoxel.MotLib;
-						utype->AuxVoxel.MotLib = new MotionLibrary(thva);
-						utype->AuxVoxel.MotLib->Scale(utype->AuxVoxel.VoxLib->Get_Layer_Info(0, 0).Scale);
-					//}
-				}
+			if (VoxelAlt::Format_Part_Name((const char *)utype->GraphicName, "TUR", buffer, sizeof(buffer))) {
+				Load_Voxel_Part(buffer, utype->AuxVoxel);
 			}
-			sprintf(buffer, "%sBARL", (const char *)utype->GraphicName);
-			_makepath(name, 0, 0, buffer, ".VXL");
-			CCFileClass bvxl(name);
-
-			if (bvxl.Is_Available()) {
-				delete utype->AuxVoxel2.VoxLib;
-				utype->AuxVoxel2.VoxLib = new VoxelLibrary(bvxl);
-
-				if (utype->AuxVoxel2.VoxLib && !utype->AuxVoxel2.VoxLib->Load_Failed()) {
-
-					sprintf(buffer, "%sBARL", (const char *)utype->GraphicName);
-					_makepath(name, 0, 0, buffer, ".HVA");
-					CCFileClass bhva(name);
-
-					//if (bhva.Is_Available()) {
-						delete utype->AuxVoxel2.MotLib;
-						utype->AuxVoxel2.MotLib = new MotionLibrary(bhva);
-						utype->AuxVoxel2.MotLib->Scale(utype->AuxVoxel2.VoxLib->Get_Layer_Info(0, 0).Scale);
-					//}
-				}
+			if (VoxelAlt::Format_Part_Name((const char *)utype->GraphicName, "BARL", buffer, sizeof(buffer))) {
+				Load_Voxel_Part(buffer, utype->AuxVoxel2);
 			}
 		}
 	}
@@ -665,6 +592,7 @@ bool ObjectTypeClass::Read_INI(CCINIClass const & ini)
 		ini.Get_String(IniName, "AlphaImage", AlphaGraphicName);
 
 		CrushSound = ini.Get_VocType(IniName, "CrushSound", CrushSound);
+		AmbientSound = ini.Get_VocType(IniName, "AmbientSound", AmbientSound);
 
 		IsCrushable = ini.Get_Bool(IniName, "Crushable", IsCrushable);
 		IsStealthy = ini.Get_Bool(IniName, "RadarInvisible", IsStealthy);
@@ -679,6 +607,8 @@ bool ObjectTypeClass::Read_INI(CCINIClass const & ini)
 		RadialColor = ini.Get_RGBClass(IniName, "RadialColor", RadialColor);
 
 		IsIgnoresFirestorm = ini.Get_Bool(IniName, "IgnoresFirestorm", IsIgnoresFirestorm);
+		IsWaterAlt = ini.Get_Bool(IniName, "WaterAlt", IsWaterAlt);
+		IsNoSpawnAlt = ini.Get_Bool(IniName, "NoSpawnAlt", IsNoSpawnAlt);
 		IsTheater = ArtINI.Get_Bool(GraphicName, "Theater", IsTheater);
 		IsNewTheater = ArtINI.Get_Bool(GraphicName, "NewTheater", IsNewTheater);
 
@@ -699,6 +629,15 @@ bool ObjectTypeClass::Read_INI(CCINIClass const & ini)
 		return(true);
 	}
 	return(false);
+}
+
+
+void ObjectTypeClass::Read_Local_Water_Alt(CCINIClass const & ini)
+{
+	if (ini.Is_Present(IniName)) {
+		IsWaterAlt = ini.Get_Bool(IniName, "WaterAlt", IsWaterAlt);
+		IsNoSpawnAlt = ini.Get_Bool(IniName, "NoSpawnAlt", IsNoSpawnAlt);
+	}
 }
 
 
@@ -826,8 +765,15 @@ void ObjectTypeClass::Serialize(SaveStreamClass & stream)
 	// Voxel -- the voxel model and its motion data, loaded on demand.
 	// AuxVoxel
 	// AuxVoxel2
+	// WaterVoxel
+	// NoSpawnVoxel
 	stream.Serialize(MaxSize);
 	stream.Serialize(CrushSound);
+	if (stream.Version() >= SaveStamps::IronCurtain_Side_Ambient_And_RunId) {
+		stream.Serialize(AmbientSound);
+	} else if (stream.Is_Loading()) {
+		AmbientSound = VOC_NONE;
+	}
 	stream.Serialize(GraphicName);
 	stream.Serialize(AlphaGraphicName);
 	stream.Serialize(IsTheater);
@@ -847,6 +793,8 @@ void ObjectTypeClass::Serialize(SaveStreamClass & stream)
 	// AuxVoxelIndex
 	// ShadowVoxelIndex
 	// AuxVoxel2Index
+	// WaterVoxelIndex
+	// NoSpawnVoxelIndex
 }
 
 
@@ -879,6 +827,18 @@ void ObjectTypeClass::Post_Load(void)
 
 	delete AuxVoxel2.MotLib;
 	AuxVoxel2.MotLib = NULL;
+
+	delete WaterVoxel.VoxLib;
+	WaterVoxel.VoxLib = NULL;
+
+	delete WaterVoxel.MotLib;
+	WaterVoxel.MotLib = NULL;
+
+	delete NoSpawnVoxel.VoxLib;
+	NoSpawnVoxel.VoxLib = NULL;
+
+	delete NoSpawnVoxel.MotLib;
+	NoSpawnVoxel.MotLib = NULL;
 
 	if (!AlphaGraphicName.empty()) {
 		char filename[_MAX_FNAME + _MAX_EXT];

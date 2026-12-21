@@ -85,6 +85,8 @@ struct ShellCampaignNextType
 	int Total = 0;
 };
 ShellCampaignNextType Shell_Campaign_Next(int campaign);
+// Fetches both continuation state and medal tally in one pass over CAMPAIGN.INI.
+void Shell_Campaign_Summary(int campaign, ShellCampaignNextType & next, ShellCampaignTallyType & tally);
 
 // Sets that mission to start as the campaign itself, the way the mission record's CONTINUE CAMPAIGN
 // does. Returns 1 when it is set, 0 when the campaign has no such mission. The campaign's rules must

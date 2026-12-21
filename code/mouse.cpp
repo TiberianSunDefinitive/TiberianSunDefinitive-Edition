@@ -45,6 +45,8 @@
 #include "_mixfile.h"
 #include "animtype.h"
 #include "builtype.h"
+#include "ccfile.h"
+#include "ccini.h"
 #include "cell.h"
 #include "data.h"
 #include "savestamps.h"
@@ -59,6 +61,7 @@
 #include "shapeset.h"
 #include "smudtype.h"
 #include "terrtype.h"
+#include "wincursor.h"
 #include "xmouse.h"
 
 
@@ -71,6 +74,8 @@
 **	This points to the loaded mouse shapes.
 */
 ShapeSet const * MouseClass::MouseShapes;
+MouseCursorReg::Registry MouseClass::CursorRegistry;
+ActionCursorReg::Registry MouseClass::ActionRegistry;
 
 /*
 **	This is the timer that controls the mouse animation. It is always at a fixed
@@ -98,6 +103,8 @@ MouseClass::MouseClass(void) :
 	IsSmall(false),
 	CurrentMouseShape(MOUSE_NORMAL),
 	NormalMouseShape(MOUSE_NORMAL),
+	CurrentCursorId(static_cast<int>(MOUSE_NORMAL)),
+	NormalCursorId(static_cast<int>(MOUSE_NORMAL)),
 	Frame(0)
 {
 }
@@ -120,9 +127,16 @@ MouseClass::MouseClass(void) :
 void MouseClass::Set_Default_Mouse(MouseType mouse, bool size)
 {
 	assert((unsigned)mouse < MOUSE_COUNT);
+	Set_Default_Mouse_ID(static_cast<int>(mouse), size);
+}
 
-	NormalMouseShape = mouse;
-	Override_Mouse_Shape(mouse, size);
+
+void MouseClass::Set_Default_Mouse_ID(int cursor_id, bool size)
+{
+	int const resolved = CursorRegistry.Is_Valid_Id(cursor_id) ? cursor_id : static_cast<int>(MOUSE_NORMAL);
+	NormalCursorId = resolved;
+	NormalMouseShape = (resolved < static_cast<int>(MOUSE_COUNT)) ? static_cast<MouseType>(resolved) : MOUSE_NORMAL;
+	Override_Mouse_ID(resolved, size);
 }
 
 
@@ -143,7 +157,7 @@ void MouseClass::Set_Default_Mouse(MouseType mouse, bool size)
  *=============================================================================================*/
 void MouseClass::Revert_Mouse_Shape(void)
 {
-	Override_Mouse_Shape(NormalMouseShape, false);
+	Override_Mouse_ID(NormalCursorId, false);
 }
 
 
@@ -165,18 +179,25 @@ void MouseClass::Revert_Mouse_Shape(void)
  *=============================================================================================*/
 void MouseClass::Mouse_Small(bool wsmall)
 {
-	MouseStruct const * control = &MouseControl[CurrentMouseShape];
+	MouseCursorReg::CursorDef const & def = CursorRegistry.Get(CurrentCursorId);
+	if (!MouseCursorReg::Has_Small_Variant(def)) {
+		wsmall = false;
+	}
 
 	if (IsSmall == wsmall) {
 		return;
 	}
 
-	IsSmall	= wsmall;
+	IsSmall = wsmall;
+	Frame = 0;
+	Timer = MouseCursorReg::Active_Frame_Rate(def, IsSmall);
 
-	int frame = Get_Mouse_Current_Frame(CurrentMouseShape, wsmall);
-	Point2D hotspot = Get_Mouse_Hotspot(CurrentMouseShape);
-
-	MouseCursor->Set_Cursor(hotspot, MouseShapes, frame);
+	if (MouseShapes != NULL) {
+		int const frame = Get_Cursor_Current_Frame(CurrentCursorId, wsmall);
+		if (frame >= 0) {
+			MouseCursor->Set_Cursor(Get_Cursor_Hotspot(CurrentCursorId), MouseShapes, frame);
+		}
+	}
 }
 
 
@@ -189,15 +210,17 @@ void MouseClass::Mouse_Small(bool wsmall)
 /// <returns>Returns with the shape frame number to display.</returns>
 int MouseClass::Get_Mouse_Current_Frame(MouseType mouse, bool wsmall) const
 {
-	MouseStruct const * control = &MouseControl[mouse];
+	return(Get_Cursor_Current_Frame(static_cast<int>(mouse), wsmall));
+}
 
-	if (wsmall) {
-		if (control->SmallFrame != -1) {
-			return(control->SmallFrame + Frame);
-		}
+
+int MouseClass::Get_Cursor_Current_Frame(int cursor_id, bool wsmall) const
+{
+	MouseCursorReg::CursorDef const & def = CursorRegistry.Get(cursor_id);
+	if (MouseShapes == NULL) {
+		return(wsmall && MouseCursorReg::Has_Small_Variant(def) ? def.SmallFrame + Frame : def.StartFrame + Frame);
 	}
-
-	return(control->StartFrame + Frame);
+	return(MouseCursorReg::Resolve_Frame(def, wsmall, Frame, MouseShapes->Get_Count()));
 }
 
 
@@ -210,29 +233,20 @@ int MouseClass::Get_Mouse_Current_Frame(MouseType mouse, bool wsmall) const
 /// <returns>Returns with the hotspot offset from the upper left corner of the shape.</returns>
 Point2D MouseClass::Get_Mouse_Hotspot(MouseType mouse) const
 {
-	Point2D hotspot(0,0);
+	return(Get_Cursor_Hotspot(static_cast<int>(mouse)));
+}
 
+
+Point2D MouseClass::Get_Cursor_Hotspot(int cursor_id) const
+{
 	if (MouseShapes == NULL) {
-		return(hotspot);
+		return(Point2D(0, 0));
 	}
-
-	MouseStruct const * control = &MouseControl[mouse];
-
-	if (control->X == MOUSE_HOTSPOT_CENTER) {
-		hotspot.X = MouseShapes->Get_Width() / 2;
-	}
-	if (control->X == MOUSE_HOTSPOT_MAX) {
-		hotspot.X = MouseShapes->Get_Width();
-	}
-
-	if (control->Y == MOUSE_HOTSPOT_CENTER) {
-		hotspot.Y = MouseShapes->Get_Height() / 2;
-	}
-	if (control->Y == MOUSE_HOTSPOT_MAX) {
-		hotspot.Y = MouseShapes->Get_Height();
-	}
-
-	return(hotspot);
+	MouseCursorReg::Point const pt = MouseCursorReg::Resolve_Hotspot(
+		CursorRegistry.Get(cursor_id),
+		MouseShapes->Get_Width(),
+		MouseShapes->Get_Height());
+	return(Point2D(pt.X, pt.Y));
 }
 
 
@@ -259,30 +273,34 @@ Point2D MouseClass::Get_Mouse_Hotspot(MouseType mouse) const
 bool MouseClass::Override_Mouse_Shape(MouseType mouse, bool wsmall)
 {
 	assert((unsigned)mouse < MOUSE_COUNT);
+	return(Override_Mouse_ID(static_cast<int>(mouse), wsmall));
+}
 
-	MouseStruct const * control = &MouseControl[mouse];
+
+bool MouseClass::Override_Mouse_ID(int cursor_id, bool wsmall)
+{
+	int const resolved = CursorRegistry.Is_Valid_Id(cursor_id) ? cursor_id : static_cast<int>(MOUSE_NORMAL);
+	MouseCursorReg::CursorDef const & def = CursorRegistry.Get(resolved);
 	static bool startup = false;
 
-	/*
-	**	Only certain mouse shapes have a small counterpart. If the requested mouse
-	**	shape is not one of these, then force the small size override flag to false.
-	*/
-	if (control->SmallFrame == -1) {
+	if (!MouseCursorReg::Has_Small_Variant(def)) {
 		wsmall = false;
 	}
 
-	/*
-	**	If the mouse shape is going to change, then inform the mouse driver of the
-	**	change.
-	*/
-	if (!startup || (MouseShapes && ((mouse != CurrentMouseShape) || (wsmall != IsSmall)))) {
+	if (!startup || (MouseShapes != NULL && ((resolved != CurrentCursorId) || (wsmall != IsSmall)))) {
 		startup = true;
 
-		Timer = control->FrameRate;
+		Timer = MouseCursorReg::Active_Frame_Rate(def, wsmall);
 		Frame = 0;
 
-		MouseCursor->Set_Cursor(Get_Mouse_Hotspot(mouse), MouseShapes, Get_Mouse_Current_Frame(mouse, wsmall));
-		CurrentMouseShape = mouse;
+		if (MouseShapes != NULL) {
+			int const frame = Get_Cursor_Current_Frame(resolved, wsmall);
+			if (frame >= 0) {
+				MouseCursor->Set_Cursor(Get_Cursor_Hotspot(resolved), MouseShapes, frame);
+			}
+		}
+		CurrentCursorId = resolved;
+		CurrentMouseShape = (resolved < static_cast<int>(MOUSE_COUNT)) ? static_cast<MouseType>(resolved) : MOUSE_NORMAL;
 		IsSmall = wsmall;
 		return(true);
 	}
@@ -313,15 +331,18 @@ bool MouseClass::Override_Mouse_Shape(MouseType mouse, bool wsmall)
  *=============================================================================================*/
 void MouseClass::AI(KeyNumType &input, Point2D const & xy)
 {
-	MouseStruct const * control = &MouseControl[CurrentMouseShape];
+	MouseCursorReg::CursorDef const & def = CursorRegistry.Get(CurrentCursorId);
+	int const rate = MouseCursorReg::Active_Frame_Rate(def, IsSmall);
+	int const count = (MouseShapes != NULL) ? MouseCursorReg::Active_Frame_Count(def, IsSmall, MouseShapes->Get_Count()) : 0;
 
-	if (control->FrameRate && Timer == 0) {
+	if (rate > 0 && count > 0 && Timer == 0) {
+		Frame = (Frame + 1) % count;
+		Timer = rate;
 
-		Frame++;
-		Frame %= control->FrameCount;
-		Timer = control->FrameRate;
-
-		MouseCursor->Set_Cursor(Get_Mouse_Hotspot(CurrentMouseShape), MouseShapes, Get_Mouse_Current_Frame(CurrentMouseShape, IsSmall));
+		int const frame = Get_Cursor_Current_Frame(CurrentCursorId, IsSmall);
+		if (frame >= 0) {
+			MouseCursor->Set_Cursor(Get_Cursor_Hotspot(CurrentCursorId), MouseShapes, frame);
+		}
 	}
 
 	BASECLASS::AI(input, xy);
@@ -384,6 +405,8 @@ void MouseClass::Init_Clear(void)
 	BASECLASS::Init_Clear();
 	IsSmall = false;
 	NormalMouseShape = MOUSE_NORMAL;
+	NormalCursorId = static_cast<int>(MOUSE_NORMAL);
+	CurrentCursorId = static_cast<int>(MOUSE_NORMAL);
 }
 
 
@@ -674,7 +697,7 @@ void MouseClass::Serialize(SaveStreamClass & stream)
 /// <returns>Returns with the starting frame number of the mouse shape specified.</returns>
 int MouseClass::Get_Mouse_Start_Frame(MouseType mouse) const
 {
-	return(MouseControl[mouse].StartFrame);
+	return(CursorRegistry.Get(static_cast<int>(mouse)).StartFrame);
 }
 
 
@@ -684,7 +707,7 @@ int MouseClass::Get_Mouse_Start_Frame(MouseType mouse) const
 /// <returns>Returns with the frame count of the mouse shape specified.</returns>
 int MouseClass::Get_Mouse_Frame_Count(MouseType mouse) const
 {
-	return(MouseControl[mouse].FrameCount);
+	return(CursorRegistry.Get(static_cast<int>(mouse)).FrameCount);
 }
 
 
@@ -787,25 +810,110 @@ MouseClass::MouseStruct MouseClass::MouseControl[MOUSE_COUNT] = {
 /// <returns>bool; Does the frame belong to any pointer?</returns>
 bool MouseClass::Describe_Frame(int frame, MouseType & type, int & phase, int & count)
 {
-	for (int index = 0; index < MOUSE_COUNT; index++) {
-		MouseStruct const & control = MouseControl[index];
-		if (frame >= control.StartFrame && frame < control.StartFrame + control.FrameCount) {
+	for (int index = 0; index < MOUSE_COUNT && index < CursorRegistry.Count(); index++) {
+		MouseCursorReg::CursorDef const & def = CursorRegistry.Get(index);
+		if (def.Customized) {
+			continue;
+		}
+		if (frame >= def.StartFrame && frame < def.StartFrame + def.FrameCount) {
 			type = (MouseType)index;
-			phase = frame - control.StartFrame;
-			count = control.FrameCount;
+			phase = frame - def.StartFrame;
+			count = def.FrameCount;
 			return(true);
 		}
 	}
 
-	for (int index = 0; index < MOUSE_COUNT; index++) {
-		MouseStruct const & control = MouseControl[index];
-		if (control.SmallFrame >= 0 && frame >= control.SmallFrame && frame < control.SmallFrame + control.FrameCount) {
+	for (int index = 0; index < MOUSE_COUNT && index < CursorRegistry.Count(); index++) {
+		MouseCursorReg::CursorDef const & def = CursorRegistry.Get(index);
+		if (def.Customized) {
+			continue;
+		}
+		if (MouseCursorReg::Has_Small_Variant(def) && frame >= def.SmallFrame && frame < def.SmallFrame + def.SmallFrameCount) {
 			type = (MouseType)index;
-			phase = frame - control.SmallFrame;
-			count = control.FrameCount;
+			phase = frame - def.SmallFrame;
+			count = def.SmallFrameCount;
 			return(true);
 		}
 	}
 
 	return(false);
+}
+
+
+bool MouseClass::Read_Mouse_INI(CCINIClass const & ini)
+{
+	static char const * const MOUSETYPES = "MouseTypes";
+	if (!ini.Section_Present(MOUSETYPES)) {
+		return(false);
+	}
+	int const count = ini.Entry_Count(MOUSETYPES);
+	char buf[256];
+	for (int i = 0; i < count; ++i) {
+		char const * name = ini.Get_Entry(MOUSETYPES, i);
+		if (name == nullptr) {
+			continue;
+		}
+		buf[0] = '\0';
+		ini.Get_String(MOUSETYPES, name, "", buf, sizeof(buf));
+		CursorRegistry.Apply_Entry(name, buf);
+	}
+	return(true);
+}
+
+
+bool MouseClass::Read_Mouse_INI_File(char const * filename, bool reset)
+{
+	if (reset) {
+		CursorRegistry.Reset_To_Defaults();
+	}
+	bool read_ok = false;
+	CCFileClass file(filename);
+	if (file.Is_Available()) {
+		CCINIClass ini;
+		if (ini.Load(file, false)) {
+			read_ok = Read_Mouse_INI(ini);
+		}
+	}
+	if (MouseShapes != NULL) {
+		Win_Cursor_Rebuild();
+	}
+	return(read_ok);
+}
+
+
+bool MouseClass::Read_Action_INI(CCINIClass const & ini)
+{
+	static char const * const ACTIONTYPES = "ActionTypes";
+	if (!ini.Section_Present(ACTIONTYPES)) {
+		return(false);
+	}
+	int const count = ini.Entry_Count(ACTIONTYPES);
+	char buf[256];
+	for (int i = 0; i < count; ++i) {
+		char const * name = ini.Get_Entry(ACTIONTYPES, i);
+		if (name == nullptr) {
+			continue;
+		}
+		buf[0] = '\0';
+		ini.Get_String(ACTIONTYPES, name, "", buf, sizeof(buf));
+		ActionRegistry.Apply_Entry(name, buf, CursorRegistry);
+	}
+	return(true);
+}
+
+
+bool MouseClass::Read_Action_INI_File(char const * filename, bool reset)
+{
+	if (reset) {
+		ActionRegistry.Reset_To_Defaults();
+	}
+	CCFileClass file(filename);
+	if (!file.Is_Available()) {
+		return(false);
+	}
+	CCINIClass ini;
+	if (!ini.Load(file, false)) {
+		return(false);
+	}
+	return(Read_Action_INI(ini));
 }

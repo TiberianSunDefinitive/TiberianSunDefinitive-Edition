@@ -27,6 +27,7 @@
 #include "data.h"
 #include "dialog.h"
 #include "draw.h"
+#include "dropshipui.h"
 #include "dsurface.h"
 #include "font.h"
 #include "globals.h"
@@ -45,6 +46,7 @@
 #include "sidebar.h"
 #include "stimer.h"
 #include "techtype.h"
+#include "theme.h"
 #include "unittype.h"
 #include "weapon.h"
 #include "zbuffer.h"
@@ -586,6 +588,11 @@ void Dropship_Screen(void)
 	LogicalSurface = HiddenSurface;
 	Keyboard->Clear();
 
+	ThemeType const loadout_theme = DropshipUI::Select_Theme(Theme.From_Name("DSHPLOAD"), Theme.From_Name("MAPS"));
+	if (loadout_theme != THEME_NONE) {
+		Theme.Queue_Song(loadout_theme);
+	}
+
 	while (!accept) {
 		bool redraw = false;
 
@@ -606,6 +613,21 @@ void Dropship_Screen(void)
 					AlphaBuffer->Fill(_fade_low, Rect(x + buttons[i]->X, y + buttons[i]->Y, _cameo_width, _cameo_height));
 				}
 				buttons[i]->Draw_Me(0);
+			}
+
+			ColorScheme * hint_scheme = Fetch_Scheme_By_Name("Yellow");
+			if (hint_scheme == NULL && ColorSchemes.Count() > 0) {
+				hint_scheme = ColorSchemes[0];
+			}
+			if (hint_scheme != NULL) {
+				Fancy_Text_Print(
+					DropshipUI::START_INSTRUCTION,
+					*HiddenSurface,
+					HiddenSurface->Get_Rect(),
+					Point2D(x + drop_shape->Get_Width() / 2, y + drop_shape->Get_Height() - 18),
+					hint_scheme,
+					TBLACK,
+					TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW|TPF_CENTER));
 			}
 		}
 
@@ -1021,6 +1043,10 @@ void Dropship_Screen(void)
 		}
 	}
 
+	if (DropshipUI::Should_Stop_Music(loadout_theme)) {
+		Theme.Stop(false);
+	}
+
 	for (i = 0; i < selections.Count(); ++i) {
 		PlayerPtr->DropshipLoadouts[i / SLOT_PER_DROPSHIP].Add(selections[i]);
 	}
@@ -1145,7 +1171,7 @@ void Draw_Unit_Info(Surface *surface, ConvertClass *drawer, TechnoTypeClass *tec
 			sprintf(armament, "Armament: NONE");
 		}
 
-		sprintf(armor, "Armor: %s", ArmorName[techtype->Armor]);
+		std::snprintf(armor, sizeof(armor), "Armor: %s", Armor_Name_From_Type(techtype->Armor));
 
 		ColorScheme *scheme;
 		if (allowed) {

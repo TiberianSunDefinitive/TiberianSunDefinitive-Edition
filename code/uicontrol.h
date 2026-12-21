@@ -10,10 +10,18 @@
 
 #pragma once
 
+#include "loadscreen.h"
+#include "point.h"
 #include "rgb.h"
+#include "rtti.hh"
+#include "sideuicolors.h"
 #include "stimer.h"
 
+#include <string>
+#include <vector>
+
 class CCINIClass;
+class ColorScheme;
 
 
 /*
@@ -27,6 +35,19 @@ struct UILineStyleType
 	bool IsDropShadow = false;
 	RGBClass Color;
 	RGBClass DropShadowColor;
+};
+
+
+struct UIBandBoxStyleType
+{
+	bool IsDropShadow = false;
+	bool IsThick = false;
+	bool HasColor = false;
+	RGBClass Color;
+	RGBClass DropShadowColor;
+	int TintTransparency = 0;
+	RGBClass TintColorDark;
+	RGBClass TintColorLight;
 };
 
 
@@ -44,6 +65,20 @@ class UIControlsClass
 		UILineStyleType Target_Line_Style(void) const;
 		UILineStyleType Target_Laser_Style(void) const;
 		UILineStyleType Navigation_Queue_Line_Style(void) const;
+		UIBandBoxStyleType Band_Box_Style(void) const;
+		Point2D Group_Number_Offset(RTTIType rtti, bool has_pips) const;
+		Point2D Special_Pip_Offset(RTTIType rtti) const;
+		Point2D Veterancy_Pip_Offset(RTTIType rtti) const;
+
+		void Apply_Side_Colors(char const * side_name);
+		void Clear_Side_Overrides(void);
+		void Release_Color_Scheme_References(void) const;
+		ColorScheme * Resolve_UI_Scheme(ColorScheme * fallback) const;
+		ColorScheme * Resolve_ToolTip_Scheme(void) const;
+		RGBClass ToolTip_Border_Color(void) const;
+		RGBClass ToolTip_Background_Color(void) const;
+		bool Has_Hover_Highlight_Color(void) const;
+		RGBClass Hover_Highlight_Color(void) const;
 
 		bool IsAlwaysShowActionLines = false;
 
@@ -72,4 +107,48 @@ class UIControlsClass
 		bool IsNavComQueueLineThick = false;
 		RGBClass NavComQueueLineColor = RGBClass(74, 77, 255);
 		RGBClass NavComQueueLineDropShadowColor = RGBClass(0, 0, 0);
+
+		bool IsBandBoxDropShadow = false;
+		bool IsBandBoxThick = false;
+		bool HasBandBoxColor = false;
+		RGBClass BandBoxColor = RGBClass(255, 255, 255);
+		RGBClass BandBoxDropShadowColor = RGBClass(0, 0, 0);
+		int BandBoxTintTransparency = 0;
+		RGBClass BandBoxTintColorDark = RGBClass(0, 0, 0);
+		RGBClass BandBoxTintColorLight = RGBClass(255, 255, 255);
+
+		bool IsTextLabelOutline = true;
+		int TextLabelBackgroundTransparency = 0;
+
+		Point2D UnitGroupNumberOffset = Point2D(-4, -4);
+		Point2D UnitWithPipGroupNumberOffset = Point2D(-4, -8);
+		Point2D UnitSpecialPipOffset = Point2D(0, -8);
+		Point2D UnitVeterancyPipOffset = Point2D(10, 6);
+
+		Point2D InfantryGroupNumberOffset = Point2D(-4, -4);
+		Point2D InfantryWithPipGroupNumberOffset = Point2D(-4, -8);
+		Point2D InfantrySpecialPipOffset = Point2D(0, -8);
+		Point2D InfantryVeterancyPipOffset = Point2D(5, 2);
+
+		Point2D BuildingGroupNumberOffset = Point2D(-4, -4);
+		Point2D BuildingWithPipGroupNumberOffset = Point2D(-4, -8);
+		Point2D BuildingSpecialPipOffset = Point2D(0, -8);
+		Point2D BuildingVeterancyPipOffset = Point2D(10, 6);
+
+		Point2D AircraftGroupNumberOffset = Point2D(-4, -4);
+		Point2D AircraftWithPipGroupNumberOffset = Point2D(-4, -8);
+		Point2D AircraftSpecialPipOffset = Point2D(0, -8);
+		Point2D AircraftVeterancyPipOffset = Point2D(10, 6);
+
+		std::vector<LoadScreen::Entry> LoadingScreens;
+
+		SideUIColors::ColorSet BaseColors;
+		SideUIColors::ColorSet ActiveColors;
+		std::vector<SideUIColors::SideOverride> SideColorOverrides;
+		std::string ActiveSideName;
+
+	private:
+		mutable bool CachedSchemesValid = false;
+		mutable ColorScheme * CachedUIScheme = nullptr;
+		mutable ColorScheme * CachedToolTipScheme = nullptr;
 };

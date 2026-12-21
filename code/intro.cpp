@@ -34,6 +34,8 @@
 
 #include "intro.h"
 
+#include "campaign.h"
+#include "campaignintro.h"
 #include "ccfile.h"
 #include "mixfile.h"
 #include "movie.h"
@@ -75,4 +77,40 @@ char const * Side_Intro(int side)
 		MixFileClass::Alias(name, side == 0 ? "MOVIES01.MIX" : "MOVIES02.MIX", "INTRO.VQA");
 	}
 	return(CCFileClass(name).Is_Available() ? name : "INTRO.VQA");
+}
+
+
+char const * Campaign_Intro_Movie(CampaignClass const * campaign)
+{
+	if (campaign == NULL) {
+		return(NULL);
+	}
+	static std::string _custom;
+	_custom = CampaignIntro::Normalize_Movie_Name(campaign->IntroMovie);
+	bool const custom_available = !_custom.empty() && Movie_Is_Available(_custom.c_str());
+	char const * fallback = CampaignIntro::Eligible_For_CD_Fallback(campaign->CDNumber) ? Side_Intro(campaign->CDNumber) : NULL;
+	return(CampaignIntro::Select_Campaign_Intro(_custom.c_str(), custom_available, campaign->CDNumber, fallback));
+}
+
+
+void Play_Campaign_Intro(CampaignClass const * campaign)
+{
+	if (char const * movie = Campaign_Intro_Movie(campaign)) {
+		Play_Movie(movie);
+	}
+}
+
+
+void Play_Menu_Intros(void)
+{
+	char const * side0 = Side_Intro(0);
+	char const * side1 = Side_Intro(1);
+	char const * queue[2] = {};
+	int const count = CampaignIntro::Collect_Menu_Intros(
+		side0, Movie_Is_Available(side0),
+		side1, Movie_Is_Available(side1),
+		queue);
+	for (int i = 0; i < count; i++) {
+		Play_Movie(queue[i]);
+	}
 }

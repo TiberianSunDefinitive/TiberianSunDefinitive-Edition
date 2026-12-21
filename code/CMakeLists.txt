@@ -473,7 +473,6 @@ message(STATUS "${PROJECT_NAME}: Applying linker options...")
 # Required libraries:
 #  Comctl32.lib
 #  DbgHelp.lib
-#  DSound.lib
 #  Version.lib
 #  Winmm.lib
 #  ws2_32.lib (not wsock32: a wsock32.dll left in the game folder by old network patches would be loaded in its place)
@@ -490,7 +489,6 @@ target_link_libraries(OpenTS PRIVATE
     lzo
     comctl32
     dbghelp
-    dsound
     iphlpapi
     psapi
     version

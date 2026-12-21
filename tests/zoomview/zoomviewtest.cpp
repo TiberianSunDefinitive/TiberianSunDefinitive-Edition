@@ -187,6 +187,68 @@ int main()
 		Check(speed > 0.0 && glide.Speed > speed, "a second notch on the way carries the speed on");
 	}
 
+	// Temporary delivery zoom lifts the start zoom to 2x while delivery runs, returns when orders open, and cancels on manual zoom.
+	{
+		ZoomView::DeliveryZoom delivery;
+		Check(delivery.Begin(1.0f, true) == 2.0f && delivery.Active, "delivery raises 1x start zoom to 2x");
+		Check(delivery.Begin(1.25f, true) == 2.0f && delivery.Begin(1.5f, true) == 2.0f, "delivery raises 1.25x and 1.5x start zoom to 2x");
+		Check(delivery.Begin(2.0f, true) == 2.0f && delivery.Active, "delivery keeps 2x start zoom at 2x");
+
+		float target = 2.0f;
+		Check(!delivery.Update(true, 1.0f, target) && target == 2.0f, "while delivery runs the target stays at 2x");
+		Check(delivery.Update(false, 1.0f, target) && target == 1.0f && !delivery.Active, "when delivery ends the target returns to 1x");
+		Check(!delivery.Update(false, 1.5f, target) && target == 1.0f, "a second update after returning does nothing");
+
+		delivery.Begin(1.5f, true);
+		target = 2.0f;
+		Check(delivery.Update(false, 1.5f, target) && target == 1.5f && !delivery.Active, "when delivery ends the target returns to 1.5x");
+
+		delivery.Begin(2.0f, true);
+		target = 2.0f;
+		Check(!delivery.Update(false, 2.0f, target) && target == 2.0f && !delivery.Active, "2x start zoom clears active without changing target");
+
+		delivery.Begin(1.0f, true);
+		delivery.Cancel();
+		target = 3.0f;
+		Check(!delivery.Update(false, 1.0f, target) && target == 3.0f, "cancelling delivery leaves a manual zoom target untouched");
+
+		Check(delivery.Begin(1.0f, false) == 1.0f && !delivery.Active, "without delivery 1x stays 1x");
+		Check(delivery.Begin(1.5f, false) == 1.5f && !delivery.Active, "without delivery 1.5x stays 1.5x");
+	}
+
+	// Anchoring on a corner start focus before clamping keeps the start position visible at 2x and glides out inside the box.
+	{
+		double const box_low = -2904.0;
+		double const box_extent = 5808.0;
+		double const full = 3400.0;
+		double const focus = 2352.0;
+
+		double const clamped_1x_low = MapBounds::Clamp_View_Edge(box_low, box_extent, full, focus - full * 0.5);
+		double const clamped_1x_center = clamped_1x_low + full * 0.5;
+		ZoomView::Anchor stale;
+		stale.Map = clamped_1x_center;
+		stale.Screen = full * 0.5;
+		double const stale_low = ZoomView::Place(stale, 2.0, 0.0, full / 2.0, true, box_low, box_extent);
+		Check(stale_low + full / 2.0 < focus, "clamping at 1x first pushes the corner start off-screen at 2x");
+
+		ZoomView::Anchor anchor;
+		anchor.Map = focus;
+		anchor.Screen = full * 0.5;
+		double const start_low = ZoomView::Place(anchor, 2.0, 0.0, full / 2.0, true, box_low, box_extent);
+		Check(std::abs(start_low - 1204.0) < 1.0e-9 && start_low <= focus && focus <= start_low + full / 2.0, "anchoring directly on the corner focus keeps it on screen at 2x");
+
+		bool inside = true;
+		double low = start_low;
+		double zoom = 2.0;
+		for (int frame = 1; frame <= 20; frame++) {
+			zoom = 2.0 - frame * 0.05;
+			low = ZoomView::Place(anchor, zoom, 0.0, full / zoom, true, box_low, box_extent);
+			inside = inside && low >= box_low && low + full / zoom <= box_low + box_extent + 1.0e-9;
+		}
+		double const settled = MapBounds::Clamp_View_Edge(box_low, box_extent, full / zoom, low);
+		Check(inside && std::abs(settled - low) < 1.0e-9, "gliding out from 2x to 1x stays inside the box without a settle jump");
+	}
+
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

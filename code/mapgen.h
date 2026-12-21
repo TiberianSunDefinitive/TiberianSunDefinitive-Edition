@@ -626,7 +626,6 @@ class MapGeneratorClass
 		void Generate_Rural_Units(const Cell & cell);
 		bool Generate_Rural_Roads(const Cell & cell);
 		void Generate_Tech_Structures(void);
-		void Generate_Lights(void);
 		void Generate_Veinholes(void);
 
 		/*

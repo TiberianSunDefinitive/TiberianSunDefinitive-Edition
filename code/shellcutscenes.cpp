@@ -21,6 +21,7 @@
 #include "cutscenearchive.h"
 #include "dbgprint.h"
 #include "globals.h"
+#include "goptions.h"
 #include "gscreen.h"
 #include "init.h"
 #include "intro.h"
@@ -300,6 +301,15 @@ class CutscenesScreenClass : public ShellScreenClass
 		void Show_Tab(int tab);
 		bool Play_Selected(void);
 		bool Select_Named(char const * name);
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
 		double Time_Render(int width, int height, int count);
 		int Open_Count(void) const {int open = 0; for (ArchiveType const & a : Archives) open += a.Open; return(open);}
 		int Total_Count(void) const {int total = 0; for (ArchiveType const & a : Archives) total += (int)a.Entries.size(); return(total);}
@@ -313,6 +323,7 @@ class CutscenesScreenClass : public ShellScreenClass
 		virtual int Abandoned(void) override {return(0);}
 		virtual bool Header_Nod(void) const override {return(_Tabs[Tab].Nod);}
 		// A page about a side: the campaign of the tab in view sets the scheme on the holotable.
+		virtual ShellThemeMode Holo_Page_Theme(void) const override {return(_Tabs[Tab].Nod ? SHELL_THEME_NOD : SHELL_THEME_GDI);}
 		virtual bool Holo_Page_Nod(void) const override {return(_Tabs[Tab].Nod);}
 
 	private:
@@ -678,7 +689,22 @@ void CutscenesScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, flo
 		float const scale = std::min(sw / StillWidth, sh / StillHeight);
 		float const dw = StillWidth * scale;
 		float const dh = StillHeight * scale;
-		canvas.Draw_Pixels(StillPixels.data(), StillWidth, StillHeight, sx + (sw - dw) / 2.0f, sy + (sh - dh) / 2.0f, dw, dh);
+		float const dx = sx + (sw - dw) * 0.5f;
+		float const dy = sy + (sh - dh) * 0.5f;
+		canvas.Draw_Pixels(StillPixels.data(), StillWidth, StillHeight, dx, dy, dw, dh);
+		if (Holo_Drawing(canvas)) {
+			if (Options.MenuScanlines) {
+				for (float j = dy; j < dy + dh; j += 8.0f) canvas.Fill(dx, j, dw, 2.5f, 0x000000u, 44);
+			}
+			for (int ix : {-1, 1}) {
+				for (int iy : {-1, 1}) {
+					float const ax = ix > 0 ? dx + dw + 6.0f : dx - 6.0f;
+					float const ay = iy > 0 ? dy + dh + 6.0f : dy - 6.0f;
+					float const br[6] = {ax - ix * 44.0f, ay, ax, ay, ax, ay - iy * 32.0f};
+					canvas.Polyline(br, 3, 3.6f, 0xE5E9CEu);
+				}
+			}
+		}
 	} else {
 		canvas.Text(sx + sw / 2.0f, sy + sh / 2.0f - 12.0f, facts.Available ? "NO STILL YET" : "MOVIE FILE NOT INSTALLED", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 	}
@@ -726,7 +752,7 @@ void CutscenesScreenClass::Render(ShellCanvasClass & canvas)
 	} else {
 		snprintf(fraction, sizeof(fraction), "%d / %d", Open_Count(), Total_Count());
 	}
-	Header(canvas, "CAMPAIGN CUTSCENES", "CAM 03 " SHELL_DOT " CUTSCENE ARCHIVE", {
+	Header(canvas, "CAMPAIGN CUTSCENES", "", {
 		{"PROFILE", profile, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON},
 		{"OPEN", fraction, _Tabs[Tab].Nod ? SHELL_RED : SHELL_AMBER, SHELL_BLACK},
 	});
@@ -741,8 +767,8 @@ void CutscenesScreenClass::Render(ShellCanvasClass & canvas)
 	Render_List(canvas, SHELL_MARGIN, top + tabh + 24.0f, listw, bottom - top - tabh - 24.0f);
 	Render_Detail(canvas, SHELL_MARGIN + listw + gap, top + tabh + 24.0f, detailw, bottom - top - tabh - 24.0f);
 
-	float const by = SHELL_DESIGN_HEIGHT - 80.0f - 96.0f;
-	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f, by, 560.0f, 96.0f, "BACK", HIT_BACK, 0, false);
+	float const by = SHELL_FOOT_Y;
+	Button(canvas, SHELL_MARGIN, by, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, false);
 }
 
 

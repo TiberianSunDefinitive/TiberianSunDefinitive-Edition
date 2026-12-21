@@ -210,7 +210,7 @@ bool NarrowHigh::Span_Hit(Cell const & cell, SpanStruct & span, int & index)
 	PieceType const piece = Piece(at);
 	if (piece == PIECE_PIER_EW || piece == PIECE_PIER_NS) {
 		Cell const anchor = Anchor_Of(at);
-		if (Is_Anchor(Map[anchor])) {
+		if (anchor != CELL_NONE && Map.In_Radar(anchor) && Is_Anchor(Map[anchor])) {
 			if (Span_From(Map[anchor], span) && span.IsWhole) {
 				index = 0;
 				return(true);
@@ -268,7 +268,9 @@ static ZoneConnectionClass * Span_Connection(SpanStruct const & span)
 				return(&con);
 			}
 		}
-		Map.Compute_Zone_Connections();
+		if (attempt == 0) {
+			Map.Compute_Zone_Connections();
+		}
 	}
 	return(nullptr);
 }
@@ -279,6 +281,9 @@ static ZoneConnectionClass * Span_Connection(SpanStruct const & span)
  */
 static void Redraw_Span(SpanStruct const & span)
 {
+	if (TacticalMap == NULL) {
+		return;
+	}
 	Point2D from;
 	Point2D to;
 	TacticalMap->Coord_To_Pixel(Coord(span.From, LEVEL_LEPTON_H * Map[span.From].Height), from);
@@ -300,6 +305,9 @@ bool NarrowHigh::Fallen_At(CellClass const & cell, SpanStruct & span, int & inde
 
 ShapeSet const * NarrowHigh::Wreck_Shapes(int lanes)
 {
+	if (Scen == NULL || lanes < 1 || lanes > 4) {
+		return(NULL);
+	}
 	struct Entry {
 		TheaterType Theater;
 		int Lanes;
@@ -331,6 +339,17 @@ struct FallStruct {
 	int Started;
 };
 static std::vector<FallStruct> _Falls;
+static int _LastFrame = -1;
+
+
+static void Check_Frame(void)
+{
+	int const now = (int)Frame;
+	if (_LastFrame >= 0 && now < _LastFrame) {
+		NarrowHigh::Clear();
+	}
+	_LastFrame = now;
+}
 
 
 /*
@@ -354,6 +373,7 @@ bool NarrowHigh::Sinks_At(CellClass const & cell)
 
 float NarrowHigh::Fall_Age(SpanStruct const & span, int index)
 {
+	Check_Frame();
 	for (FallStruct const & fall : _Falls) {
 		if (fall.From == span.From && Frame >= fall.Started && Frame - fall.Started < 90) {
 			return(float(Frame - fall.Started) + RenderInterp::Alpha() - Fall_Delay(span, fall.Hit, index));
@@ -383,8 +403,17 @@ static void Note_Piece_Fall(CellClass const & cell)
 }
 
 
+void NarrowHigh::Clear(void)
+{
+	_Falls.clear();
+	_PieceFalls.clear();
+	_LastFrame = -1;
+}
+
+
 OverlayType NarrowHigh::Piece_Falling(Cell const & cell, float & age)
 {
+	Check_Frame();
 	for (PieceFallStruct const & fall : _PieceFalls) {
 		if (fall.At == cell && Frame >= fall.Started && Frame - fall.Started < 90) {
 			age = float(Frame - fall.Started) + RenderInterp::Alpha();
@@ -575,6 +604,7 @@ bool MapClass::Repair_Narrow_Bridge(Cell const & cell, bool check)
 				if (deck.Overlay == type) {
 					deck.OverlayData = span.IsEastWest ? OVERLAYDATA_BRIDGE_EW_FULL1 : OVERLAYDATA_BRIDGE_NS_FULL1;
 				}
+				deck.BridgeHealth = 0;
 			}
 			ZoneConnectionClass * con = Span_Connection(span);
 			if (con != nullptr && !con->IsPassable) {

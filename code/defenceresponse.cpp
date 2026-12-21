@@ -70,7 +70,7 @@ namespace
 		if (weapon == NULL || weapon->WarheadPtr == NULL || weapon->Bullet == NULL || foot->Combat_Damage(which) <= 0) {
 			return(false);
 		}
-		if (weapon->WarheadPtr->Modifier[enemy->TClass->Armor] <= 0.0) {
+		if (weapon->WarheadPtr->Armor_Modifier(enemy->TClass->Armor) <= 0.0) {
 			return(false);
 		}
 		return(enemy->In_Air() ? weapon->Bullet->IsAntiAircraft : weapon->Bullet->IsAntiGround);
@@ -103,7 +103,7 @@ namespace
 		if (!enemy->In_Air()) {
 			Cell const from = foot->Destination_Coord().As_Cell();
 			Cell const to = enemy->Center_Coord().As_Cell();
-			if (!Map.Is_Same_Cell_Zone(from, to, foot->TClass->MZone, foot->Is_Moving_Onto_Bridge(), Map[to].IsUnderBridge, false)) {
+			if (!Map.In_Radar(to) || !Map.Is_Same_Cell_Zone(from, to, foot->TClass->MZone, foot->Is_Moving_Onto_Bridge(), Map[to].IsUnderBridge, false)) {
 				return;
 			}
 		}
@@ -150,6 +150,10 @@ void DefenceResponse::Structure_Attacked(BuildingClass * building, TechnoClass *
 
 int DefenceResponse::Responder_AI(FootClass * foot)
 {
+	if (!Map.In_Radar(foot->DefencePost)) {
+		foot->DefencePost = Cell(0, 0);
+		return(0);
+	}
 	CellClass * post = &Map[foot->DefencePost];
 
 	// Another guard-area order from the owner moves the guard point and ends the response.

@@ -61,11 +61,14 @@
 #include "incdec.h"
 #include "mixfile.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "shapeset.h"
 #include "sun.h"
 #include "terrain.h"
+#include "terrainlight.h"
+#include "terrainspreader.h"
 #include "terrtype.h"
 #include "tracker.h"
 
@@ -130,6 +133,19 @@ TerrainTypeClass::TerrainTypeClass(char const * ininame) :
 	IsFlammable(false),
 	IsAnimated(false),
 	IsVeinhole(false),
+	IsLightEnabled(false),
+	LightVisibility(TerrainLight::DEFAULT_VISIBILITY),
+	LightIntensity(TerrainLight::DEFAULT_INTENSITY),
+	LightRedTint(NORMAL_LIGHT),
+	LightGreenTint(NORMAL_LIGHT),
+	LightBlueTint(NORMAL_LIGHT),
+	TiberiumSpawnRange(1),
+	TiberiumSpawnStageMin(5),
+	TiberiumSpawnStageMax(5),
+	TiberiumSpawnStageFalloff(0.0),
+	TiberiumSpawnCountMin(1),
+	TiberiumSpawnCountMax(1),
+	IsTiberiumScatterSpawn(false),
 	Occupy(NULL)
 
 {
@@ -385,6 +401,39 @@ bool TerrainTypeClass::Read_INI(CCINIClass const & ini)
 		SnowOccupationBits = ini.Get_Int(IniName, "SnowOccupationBits", SnowOccupationBits);
 		YDrawFudge = ini.Get_Int(IniName, "YDrawFudge", YDrawFudge);
 		TiberiumToSpawn = ini.Get_Int(IniName, "TiberiumToSpawn", TiberiumToSpawn);
+		IsLightEnabled = ini.Get_Bool(Name(), "IsLightEnabled", IsLightEnabled);
+		LightVisibility = ini.Get_Int(Name(), "LightVisibility", LightVisibility);
+		LightIntensity = TerrainLight::Scale_Light_Float(ini.Get_Float(Name(), "LightIntensity", LightIntensity / (double)NORMAL_LIGHT), NORMAL_LIGHT);
+		LightRedTint = TerrainLight::Scale_Light_Float(ini.Get_Float(Name(), "LightRedTint", LightRedTint / (double)NORMAL_LIGHT), NORMAL_LIGHT);
+		LightGreenTint = TerrainLight::Scale_Light_Float(ini.Get_Float(Name(), "LightGreenTint", LightGreenTint / (double)NORMAL_LIGHT), NORMAL_LIGHT);
+		LightBlueTint = TerrainLight::Scale_Light_Float(ini.Get_Float(Name(), "LightBlueTint", LightBlueTint / (double)NORMAL_LIGHT), NORMAL_LIGHT);
+
+		TiberiumSpawnRange = ini.Get_Int(Name(), "SpawnsTiberiumRange", TiberiumSpawnRange);
+		char spreader_buf[64];
+		if (ini.Get_String(Name(), "SpawnsTiberiumStage", "", spreader_buf, sizeof(spreader_buf)) > 0) {
+			TerrainSpreader::Parse_Pair(spreader_buf, TiberiumSpawnStageMin, TiberiumSpawnStageMax, TiberiumSpawnStageMin, TiberiumSpawnStageMax);
+		}
+		TiberiumSpawnStageFalloff = ini.Get_Float(Name(), "SpawnsTiberiumStageFalloff", TiberiumSpawnStageFalloff);
+		if (ini.Get_String(Name(), "SpawnsTiberiumCount", "", spreader_buf, sizeof(spreader_buf)) > 0) {
+			TerrainSpreader::Parse_Pair(spreader_buf, TiberiumSpawnCountMin, TiberiumSpawnCountMax, TiberiumSpawnCountMin, TiberiumSpawnCountMax);
+		}
+		IsTiberiumScatterSpawn = ini.Get_Bool(Name(), "SpawnsTiberiumScattered", IsTiberiumScatterSpawn);
+		TerrainSpreader::Config const spreader = TerrainSpreader::Sanitize(TerrainSpreader::Config{
+			TiberiumSpawnRange,
+			TiberiumSpawnStageMin,
+			TiberiumSpawnStageMax,
+			TiberiumSpawnStageFalloff,
+			TiberiumSpawnCountMin,
+			TiberiumSpawnCountMax,
+			IsTiberiumScatterSpawn
+		});
+		TiberiumSpawnRange = spreader.Range;
+		TiberiumSpawnStageMin = spreader.StageMin;
+		TiberiumSpawnStageMax = spreader.StageMax;
+		TiberiumSpawnStageFalloff = spreader.StageFalloff;
+		TiberiumSpawnCountMin = spreader.CountMin;
+		TiberiumSpawnCountMax = spreader.CountMax;
+		IsTiberiumScatterSpawn = spreader.Scattered;
 
 		return(true);
 	}
@@ -424,6 +473,32 @@ void TerrainTypeClass::Compute_CRC(CRCEngine &crc) const
 	crc(IsAnimated);
 	crc(AnimationRate);
 	crc(AnimationProbability);
+	if (TerrainLight::Has_Non_Default_Light_Config(IsLightEnabled, LightVisibility, LightIntensity, LightRedTint, LightGreenTint, LightBlueTint)) {
+		crc(IsLightEnabled);
+		crc(LightVisibility);
+		crc(LightIntensity);
+		crc(LightRedTint);
+		crc(LightGreenTint);
+		crc(LightBlueTint);
+	}
+	TerrainSpreader::Config const spreader{
+		TiberiumSpawnRange,
+		TiberiumSpawnStageMin,
+		TiberiumSpawnStageMax,
+		TiberiumSpawnStageFalloff,
+		TiberiumSpawnCountMin,
+		TiberiumSpawnCountMax,
+		IsTiberiumScatterSpawn
+	};
+	if (!TerrainSpreader::Is_Default(spreader)) {
+		crc(TiberiumSpawnRange);
+		crc(TiberiumSpawnStageMin);
+		crc(TiberiumSpawnStageMax);
+		crc(TiberiumSpawnStageFalloff);
+		crc(TiberiumSpawnCountMin);
+		crc(TiberiumSpawnCountMax);
+		crc(IsTiberiumScatterSpawn);
+	}
 }
 
 
@@ -469,6 +544,56 @@ void TerrainTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsFlammable);
 	stream.Serialize(IsAnimated);
 	stream.Serialize(IsVeinhole);
+	if (stream.Version() >= SaveStamps::Anim_And_Visual_Options) {
+		stream.Serialize(IsLightEnabled);
+		stream.Serialize(LightVisibility);
+		stream.Serialize(LightIntensity);
+		stream.Serialize(LightRedTint);
+		stream.Serialize(LightGreenTint);
+		stream.Serialize(LightBlueTint);
+	} else if (stream.Is_Loading()) {
+		IsLightEnabled = false;
+		LightVisibility = TerrainLight::DEFAULT_VISIBILITY;
+		LightIntensity = TerrainLight::DEFAULT_INTENSITY;
+		LightRedTint = NORMAL_LIGHT;
+		LightGreenTint = NORMAL_LIGHT;
+		LightBlueTint = NORMAL_LIGHT;
+	}
+	if (stream.Version() >= SaveStamps::Terrain_And_Tiberium_Options) {
+		stream.Serialize(TiberiumSpawnRange);
+		stream.Serialize(TiberiumSpawnStageMin);
+		stream.Serialize(TiberiumSpawnStageMax);
+		stream.Serialize(TiberiumSpawnStageFalloff);
+		stream.Serialize(TiberiumSpawnCountMin);
+		stream.Serialize(TiberiumSpawnCountMax);
+		stream.Serialize(IsTiberiumScatterSpawn);
+		if (stream.Is_Loading()) {
+			TerrainSpreader::Config const spreader = TerrainSpreader::Sanitize(TerrainSpreader::Config{
+				TiberiumSpawnRange,
+				TiberiumSpawnStageMin,
+				TiberiumSpawnStageMax,
+				TiberiumSpawnStageFalloff,
+				TiberiumSpawnCountMin,
+				TiberiumSpawnCountMax,
+				IsTiberiumScatterSpawn
+			});
+			TiberiumSpawnRange = spreader.Range;
+			TiberiumSpawnStageMin = spreader.StageMin;
+			TiberiumSpawnStageMax = spreader.StageMax;
+			TiberiumSpawnStageFalloff = spreader.StageFalloff;
+			TiberiumSpawnCountMin = spreader.CountMin;
+			TiberiumSpawnCountMax = spreader.CountMax;
+			IsTiberiumScatterSpawn = spreader.Scattered;
+		}
+	} else if (stream.Is_Loading()) {
+		TiberiumSpawnRange = 1;
+		TiberiumSpawnStageMin = 5;
+		TiberiumSpawnStageMax = 5;
+		TiberiumSpawnStageFalloff = 0.0;
+		TiberiumSpawnCountMin = 1;
+		TiberiumSpawnCountMax = 1;
+		IsTiberiumScatterSpawn = false;
+	}
 	// Occupy -- points into a static table, picked again from Foundation as this loads.
 }
 

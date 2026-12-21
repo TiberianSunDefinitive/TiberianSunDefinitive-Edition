@@ -93,6 +93,9 @@ namespace NarrowHigh {
 	 * does: it drops, lies there as a heap, goes under on water and breaks through ice.
 	 */
 
+	/// Clears local bridge fall animation records.
+	void Clear(void);
+
 	/// Is this the deck row cell of a piece of a stock elevated bridge that is gone?
 	bool Stock_Fallen_At(CellClass const & cell, bool & is_rail);
 

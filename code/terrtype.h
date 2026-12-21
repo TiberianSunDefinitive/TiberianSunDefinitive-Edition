@@ -107,6 +107,21 @@ class TerrainTypeClass : public ObjectTypeClass
 		 */
 		bool IsVeinhole;
 
+		bool IsLightEnabled;
+		int LightVisibility;
+		int LightIntensity;
+		int LightRedTint;
+		int LightGreenTint;
+		int LightBlueTint;
+
+		int TiberiumSpawnRange;
+		int TiberiumSpawnStageMin;
+		int TiberiumSpawnStageMax;
+		double TiberiumSpawnStageFalloff;
+		int TiberiumSpawnCountMin;
+		int TiberiumSpawnCountMax;
+		bool IsTiberiumScatterSpawn;
+
 		//----------------------------------------------------------------
 		TerrainTypeClass(char const * ininame = NULL);
 		virtual ~TerrainTypeClass(void) override;

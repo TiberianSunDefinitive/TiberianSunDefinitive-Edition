@@ -54,12 +54,16 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "gamemode.h"
+#include "ion.h"
+#include "weathersurface.h"
 
 #include "drive.h"
 
 #include "_astar.h"
 #include "_map.h"
 #include "_rules.h"
+#include "amphibfx.h"
 #include "anim.h"
 #include "astar.h"
 #include "bgfxbackend.h"
@@ -82,6 +86,7 @@
 #include "tube.h"
 #include "unit.h"
 #include "unittype.h"
+#include "wakeanim.h"
 #include "wave.h"
 #include "wheelturn.h"
 
@@ -769,11 +774,17 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 		}
 	}
 
-	if (Is_Moving_Now() && (Frame % 10) == 0) {
-		if (!LinkedTo->IsOnBridge && LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER) {
-			if (Rule->Wake != NULL) {
-				new AnimClass(Rule->Wake, LinkedTo->PositionCoord);
-			}
+	{
+		UnitClass const * wake_unit = (LinkedTo != NULL && LinkedTo->RTTI == RTTI_UNIT) ? static_cast<UnitClass const *>(LinkedTo) : NULL;
+		AnimTypeClass const * wake_type = (wake_unit != NULL && wake_unit->Class != NULL && wake_unit->Class->WakeAnim != NULL) ? wake_unit->Class->WakeAnim : Rule->Wake;
+		int const wake_rate = (wake_unit != NULL && wake_unit->Class != NULL) ? wake_unit->Class->WakeAnimRate : WakeAnim::DEFAULT_WAKE_RATE;
+		bool const hide_cloaked = (wake_unit != NULL && wake_unit->Class != NULL) && wake_unit->Class->HideWakeWhenCloaked;
+		bool const cloaked = (LinkedTo != NULL && (LinkedTo->Cloak == CLOAKED || LinkedTo->Cloak == CLOAKING));
+		if (WakeAnim::Should_Spawn_Moving_Wake(
+			Is_Moving_Now(), Frame, wake_rate,
+			LinkedTo->IsOnBridge, LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER,
+			cloaked, hide_cloaked, wake_type != NULL)) {
+			new AnimClass(wake_type, LinkedTo->PositionCoord);
 		}
 	}
 
@@ -806,11 +817,12 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 				                     LinkedTo->PrimaryFacing.Is_Rotating() ||
 				                     (LinkedTo->Speed + 0.04 < TargetSpeed);
 
-				if (!LinkedTo->TClass->IsTrain && ((Frame + uid) % 5) == 0) {
-					GroundMarkSystem::Add_Track(LinkedTo->PositionCoord, facing, GroundMarkSystem::Track_Gauge(LinkedTo), 900);
+				if (!LinkedTo->TClass->IsTrain) {
+					GroundMarkSystem::Add_Track(LinkedTo->PositionCoord, facing, GroundMarkSystem::Track_Gauge(LinkedTo), 900, uid);
 				}
 
-				if (((Frame + uid * 3) % 4) == 0) {
+				if (((Frame + uid * 3) % 4) == 0
+				    && !(LinkedTo->RTTI == RTTI_UNIT && AmphibFX::Suppress_Dry_Dust(*static_cast<UnitClass const *>(LinkedTo)))) {
 					// Dust trails the direction of travel, which is the hull's front when it reverses.
 					Dir256 const dust_facing = LinkedTo->IsReverseDriving ? (Dir256)((facing + DIR_S) & 0xFF) : facing;
 					Spawn_Vehicle_Dust(LinkedTo, LinkedTo->PositionCoord, dust_facing, std::max(LinkedTo->Speed, 0.35));
@@ -1023,6 +1035,17 @@ double DriveLocomotionClass::Compute_Move_Target_Speed(Coord const & dest) const
 		}
 	}
 	if (speed == 0.0) speed = 0.5;
+
+	if (ground != LAND_ROAD && !LinkedTo->IsOnBridge && LinkedTo->RTTI == RTTI_UNIT
+		&& LinkedTo->TClass->Speed == SPEED_WHEEL && Rule != NULL
+		&& Rulesets::Is_Definitive() && IonStormClass::Weather_Is_Active()) {
+		int const mud_pm = WeatherSurface::Mud_Speed_Permille(IonStormClass::Sim_Wetness(), Rule->MudWheelSpeedPercent);
+		int const snow_pm = WeatherSurface::Snow_Speed_Permille(IonStormClass::Sim_Snow_Cover(), Rule->BlizzardOffroadSpeedPercent);
+		int const traction_pm = std::min(mud_pm, snow_pm);
+		if (traction_pm < 1000) {
+			speed *= static_cast<double>(traction_pm) / 1000.0;
+		}
+	}
 
 	if (LinkedTo->HealthRatio <= Rule->ConditionYellow) {
 		speed *= 0.75;

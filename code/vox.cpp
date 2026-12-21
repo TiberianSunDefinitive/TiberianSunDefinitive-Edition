@@ -21,7 +21,12 @@
 #include "audio.h"
 #include "missiontrace.h"
 #include "ccfile.h"
+#include "ccini.h"
 #include "dbgprint.h"
+#include "savestamps.h"
+#include "savestream.h"
+#include "side.h"
+#include <unordered_set>
 #include "dsaudio.h"
 #include "gamemode.h"
 #include "globals.h"
@@ -910,7 +915,153 @@ static MissingVoxType const MissingLines[] = {
 
 static SpeechQueueLogic::QueueState SpeakQueueState;
 static SpeechQueueLogic::ReplayState SpeakReplay;
+static EvaRegistry::Registry EvaReg;
+static EvaRegistry::PriorityQueue EvaQueue;
+static int CurrentEvaIndex = -1;
+static std::unordered_set<std::string> MissingEvaNamesLogged;
 using SpeechQueueLogic::Is_Extended;
+
+static void Log_Missing_Eva_Name_Once(char const * name)
+{
+	if (name == NULL || name[0] == '\0') {
+		return;
+	}
+	std::string key(name);
+	for (char & ch : key) {
+		ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+	}
+	if (MissingEvaNamesLogged.insert(key).second) {
+		DebugString("EVA: missing announcement \"%s\"; staying silent.\n", name);
+	}
+}
+
+static bool Is_Eva_Metadata_Key(char const * key)
+{
+	return(_stricmp(key, "Sound") == 0 ||
+		_stricmp(key, "Text") == 0 ||
+		_stricmp(key, "Category") == 0 ||
+		_stricmp(key, "Priority") == 0 ||
+		_stricmp(key, "Delay") == 0 ||
+		_stricmp(key, "FShift") == 0 ||
+		_stricmp(key, "Volume") == 0 ||
+		_stricmp(key, "Control") == 0);
+}
+
+void Init_Eva_Registry(void)
+{
+	EvaReg.Reset();
+	EvaQueue.Clear();
+	CurrentEvaIndex = -1;
+	MissingEvaNamesLogged.clear();
+
+	CCFileClass eva_file("EVA.INI");
+	if (!eva_file.Is_Available()) {
+		return;
+	}
+	CCINIClass ini;
+	if (!ini.Load(eva_file, false)) {
+		DebugString("EVA: EVA.INI failed to load; keeping built-in announcements.\n");
+		return;
+	}
+
+	if (ini.Is_Present("Defaults")) {
+		EvaReg.DefaultSettings.Priority = EvaRegistry::Parse_Priority(ini.Get_String("Defaults", "Priority", "NORMAL").c_str(), EvaReg.DefaultSettings.Priority);
+		EvaReg.DefaultSettings.DelaySeconds = EvaRegistry::Sanitize_Delay(ini.Get_Float("Defaults", "Delay", EvaReg.DefaultSettings.DelaySeconds), EvaReg.DefaultSettings.DelaySeconds);
+		EvaReg.DefaultSettings.Volume = EvaRegistry::Sanitize_Volume(ini.Get_Float("Defaults", "Volume", EvaReg.DefaultSettings.Volume), EvaReg.DefaultSettings.Volume);
+		EvaReg.DefaultSettings.FShift = EvaRegistry::Sanitize_FShift(ini.Get_Float("Defaults", "FShift", EvaReg.DefaultSettings.FShift), EvaReg.DefaultSettings.FShift);
+	}
+
+	int const list_count = ini.Entry_Count("DialogList");
+	for (int i = 0; i < list_count; ++i) {
+		char const * key = ini.Get_Entry("DialogList", i);
+		if (key == NULL || key[0] == '\0') {
+			continue;
+		}
+		std::string const section = ini.Get_String("DialogList", key, "");
+		if (section.empty()) {
+			continue;
+		}
+		EvaRegistry::Announcement entry;
+		entry.Name = section;
+		entry.Sound = section;
+		entry.Priority = EvaReg.DefaultSettings.Priority;
+		entry.DelaySeconds = EvaReg.DefaultSettings.DelaySeconds;
+		entry.Volume = EvaReg.DefaultSettings.Volume;
+		entry.FShift = EvaReg.DefaultSettings.FShift;
+
+		if (ini.Is_Present(section.c_str())) {
+			std::string const sound = ini.Get_String(section.c_str(), "Sound", "");
+			if (!sound.empty()) {
+				entry.Sound = sound;
+			}
+			entry.Text = ini.Get_String(section.c_str(), "Text", "");
+			if (ini.Is_Present(section.c_str(), "Category")) {
+				entry.Category = EvaRegistry::Parse_Category(ini.Get_String(section.c_str(), "Category", "Scenario").c_str(), entry.Category);
+			}
+			if (ini.Is_Present(section.c_str(), "Priority")) {
+				entry.Priority = EvaRegistry::Parse_Priority(ini.Get_String(section.c_str(), "Priority", "NORMAL").c_str(), entry.Priority);
+			}
+			if (ini.Is_Present(section.c_str(), "Delay")) {
+				entry.DelaySeconds = EvaRegistry::Sanitize_Delay(ini.Get_Float(section.c_str(), "Delay", entry.DelaySeconds), entry.DelaySeconds);
+			}
+			if (ini.Is_Present(section.c_str(), "Volume")) {
+				entry.Volume = EvaRegistry::Sanitize_Volume(ini.Get_Float(section.c_str(), "Volume", entry.Volume), entry.Volume);
+			}
+			if (ini.Is_Present(section.c_str(), "FShift")) {
+				entry.FShift = EvaRegistry::Sanitize_FShift(ini.Get_Float(section.c_str(), "FShift", entry.FShift), entry.FShift);
+			}
+			if (ini.Is_Present(section.c_str(), "Control")) {
+				entry.Control = EvaRegistry::Parse_Control(ini.Get_String(section.c_str(), "Control", "STANDARD").c_str(), entry.Control);
+			}
+			int const sec_entries = ini.Entry_Count(section.c_str());
+			for (int k = 0; k < sec_entries; ++k) {
+				char const * ekey = ini.Get_Entry(section.c_str(), k);
+				if (ekey != NULL && !Is_Eva_Metadata_Key(ekey)) {
+					std::string const side_stem = ini.Get_String(section.c_str(), ekey, "");
+					if (!side_stem.empty()) {
+						entry.SideSounds.emplace_back(ekey, side_stem);
+					}
+				}
+			}
+		}
+		EvaReg.Add_Entry(std::move(entry));
+	}
+
+	if (!EvaReg.Entries.empty()) {
+		EvaReg.IsCustom = true;
+		DebugString("EVA: loaded %d custom announcements from EVA.INI.\n", static_cast<int>(EvaReg.Entries.size()));
+	} else {
+		DebugString("EVA: EVA.INI defined no valid announcements; keeping built-in list.\n");
+		EvaReg.Reset();
+	}
+}
+
+EvaRegistry::Registry const & Get_Eva_Registry(void)
+{
+	return(EvaReg);
+}
+
+int Eva_Resolve_Name(char const * name)
+{
+	if (EvaReg.IsCustom) {
+		return(EvaReg.Find_By_Name(name));
+	}
+	return(static_cast<int>(Resolve_Vox_From_Tables(name, Speech, ARRAY_SIZE(Speech), ExtendedNames, ARRAY_SIZE(ExtendedNames))));
+}
+
+char const * Eva_Entry_Name(int id)
+{
+	if (EvaReg.IsCustom) {
+		if (id >= 0 && id < static_cast<int>(EvaReg.Entries.size())) {
+			return(EvaReg.Entries[static_cast<size_t>(id)].Name.c_str());
+		}
+		return("none");
+	}
+	if (id >= VOX_FIRST && id < VOX_COUNT) {
+		return(Speech[id]);
+	}
+	return("none");
+}
 
 static VoxType CurrentVoice = VOX_NONE;
 
@@ -1087,6 +1238,128 @@ static bool Read_AUD_Into_Slot(char const * path, int slot)
 	return(got >= static_cast<int>(sizeof(AUDHeaderType)));
 }
 
+static void Start_Eva_Entry(int reg_id)
+{
+	if (reg_id < 0 || reg_id >= static_cast<int>(EvaReg.Entries.size())) {
+		return;
+	}
+	EvaRegistry::Announcement const & entry = EvaReg.Entries[static_cast<size_t>(reg_id)];
+	char const * side_name = LooseVoiceCabal ? "Nod" : "GDI";
+	std::string const stem = EvaReg.Resolve_Sound_Stem(reg_id, side_name);
+	if (EvaRegistry::Should_Show_Subtitle(Options.SubtitleMode, entry.Category, !entry.Text.empty())) {
+		Speech_Caption_Post_Text(stem.c_str(), entry.Text.c_str(), LooseVoiceCabal);
+	}
+	if (Debug_Quiet || !Audio_Available() || SpeechVolume <= 0) {
+		return;
+	}
+
+	SpeechBufferIndex = (SpeechBufferIndex + 1) % ARRAY_SIZE(SpeechRecord);
+	SpeechRecord[SpeechBufferIndex] = VOX_NONE;
+
+	char path[MAX_PATH];
+	void const * sample = NULL;
+	_makepath(path, NULL, NULL, stem.c_str(), ".WAV");
+	if (Read_WAV_Into_Slot(path, SpeechBufferIndex)) {
+		sample = SpeechBuffer[SpeechBufferIndex];
+	} else {
+		_makepath(path, NULL, NULL, stem.c_str(), ".AUD");
+		if (Read_AUD_Into_Slot(path, SpeechBufferIndex)) {
+			sample = SpeechBuffer[SpeechBufferIndex];
+		}
+	}
+
+	if (sample == NULL) {
+		MissionTrace::Log("eva %s (%s) has no recording to play", entry.Name.c_str(), stem.c_str());
+		return;
+	}
+	int const vol = EvaRegistry::Effective_Volume(SpeechVolume, entry.Volume);
+	int const pitch = EvaRegistry::Pitch_Permille(entry.FShift);
+	Announce_Duck_Line(sample, Audio.Play_Sample(sample, 255, vol, 0, pitch));
+	CurrentEvaIndex = reg_id;
+}
+
+static void Speak_Eva_Index(int reg_id, bool now)
+{
+	if (!EvaReg.IsCustom || reg_id < 0 || reg_id >= static_cast<int>(EvaReg.Entries.size())) {
+		return;
+	}
+	EvaRegistry::Announcement const & entry = EvaReg.Entries[static_cast<size_t>(reg_id)];
+	if (!SpeechEnabled && strncmp(entry.Sound.c_str(), "00-", 3) == 0) {
+		return;
+	}
+	if (Debug_Quiet || !Audio_Available() || SpeechVolume <= 0) {
+		if (EvaRegistry::Should_Show_Subtitle(Options.SubtitleMode, entry.Category, !entry.Text.empty())) {
+			char const * side_name = LooseVoiceCabal ? "Nod" : "GDI";
+			std::string const stem = EvaReg.Resolve_Sound_Stem(reg_id, side_name);
+			Speech_Caption_Post_Text(stem.c_str(), entry.Text.c_str(), LooseVoiceCabal);
+		}
+		return;
+	}
+	EvaRegistry::PriorityQueue::SubmitResult const res = EvaQueue.Submit(reg_id, entry.Control, entry.Priority, now, CurrentEvaIndex);
+	if (res == EvaRegistry::PriorityQueue::SubmitResult::InterruptNow) {
+		Audio.Stop_Sample_Playing(SpeechBuffer[SpeechBufferIndex]);
+		CurrentEvaIndex = -1;
+		SpeakTimer = 0;
+		Speak_AI();
+	} else if (res == EvaRegistry::PriorityQueue::SubmitResult::Queued) {
+		if (now) {
+			SpeakTimer = 0;
+		} else if (CurrentEvaIndex < 0 && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex])) {
+			SpeakTimer = EvaRegistry::Delay_Ticks(entry.DelaySeconds, TIMER_SECOND);
+		}
+		Speak_AI();
+	}
+}
+
+void Speak_By_Name(char const * name, bool now)
+{
+	if (name == NULL || name[0] == '\0' || EvaRegistry::Equals_Ignore_Case(name, "none") || EvaRegistry::Equals_Ignore_Case(name, "<none>")) {
+		return;
+	}
+	if (EvaReg.IsCustom) {
+		int const reg_id = EvaReg.Find_By_Name(name);
+		if (reg_id < 0) {
+			Log_Missing_Eva_Name_Once(name);
+			return;
+		}
+		Speak_Eva_Index(reg_id, now);
+		return;
+	}
+	VoxType const resolved = Vox_From_Name(name);
+	if (resolved != VOX_NONE) {
+		Speak(resolved, now);
+	} else {
+		Log_Missing_Eva_Name_Once(name);
+	}
+}
+
+void Serialize_Eva_Registry(SaveStreamClass & stream)
+{
+	bool custom = EvaReg.IsCustom;
+	stream.Serialize(custom);
+	int count = custom ? static_cast<int>(EvaReg.Entries.size()) : 0;
+	stream.Serialize(count);
+	if (stream.Is_Loading()) {
+		EvaQueue.Clear();
+		CurrentEvaIndex = -1;
+		if (count < 0 || count > 4096) {
+			stream.Fail();
+			return;
+		}
+		for (int i = 0; i < count; ++i) {
+			std::string saved_name;
+			stream.Serialize(saved_name);
+			if (custom && EvaReg.IsCustom && !EvaReg.Validate_Required_Name(saved_name.c_str())) {
+				DebugString("EVA: saved announcement \"%s\" is missing from active EVA.INI.\n", saved_name.c_str());
+			}
+		}
+	} else {
+		for (int i = 0; i < count; ++i) {
+			stream.Serialize(EvaReg.Entries[static_cast<size_t>(i)].Name);
+		}
+	}
+}
+
 
 /// <summary>
 /// Picks the loose speech voice: CABAL for Nod, EVA for every other side. Prep_Speech_For_Side
@@ -1237,6 +1510,10 @@ char const * Speech_Name(VoxType speech)
 /// </summary>
 VoxType Vox_From_Name(char const * name)
 {
+	if (EvaReg.IsCustom) {
+		int const idx = EvaReg.Find_By_Name(name);
+		return(idx >= 0 ? static_cast<VoxType>(idx) : VOX_NONE);
+	}
 	return(Resolve_Vox_From_Tables(name, Speech, ARRAY_SIZE(Speech), ExtendedNames, ARRAY_SIZE(ExtendedNames)));
 }
 
@@ -1316,6 +1593,17 @@ bool Is_Original_Voice_Present(VoxType voice)
  *=============================================================================================*/
 void Speak(VoxType voice, bool now)
 {
+	if (EvaReg.IsCustom) {
+		int const reg_id = EvaReg.Translate_Legacy_Id(static_cast<int>(voice), Speech, ARRAY_SIZE(Speech));
+		if (reg_id < 0) {
+			if (voice >= VOX_FIRST && voice < VOX_COUNT) {
+				Log_Missing_Eva_Name_Once(Speech[voice]);
+			}
+			return;
+		}
+		Speak_Eva_Index(reg_id, now);
+		return;
+	}
 	MissionTrace::Log("speak %s (volume %d, audio %d, EVA lines %s)", voice >= VOX_FIRST && voice < VOX_COUNT ? Speech[voice] : "none", SpeechVolume, (int)Audio_Available(), SpeechEnabled ? "on" : "muted by DISABLE_SPEECH");
 	if (MissionTrace::Is_On()) {
 		char neutral[MAX_PATH];
@@ -1392,6 +1680,19 @@ void Speak(VoxType voice, bool now)
 void Speak_AI(void)
 {
 	if (Debug_Quiet || !Audio_Available()) return;
+
+	if (EvaReg.IsCustom) {
+		if ((CurrentEvaIndex >= 0 || !EvaQueue.Empty()) && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]) && SpeakTimer == 0) {
+			CurrentEvaIndex = -1;
+			if (!EvaQueue.Empty()) {
+				int const next_id = EvaQueue.Pop_Next();
+				if (next_id >= 0) {
+					Start_Eva_Entry(next_id);
+				}
+			}
+		}
+		return;
+	}
 
 	if ((CurrentVoice != VOX_NONE || !SpeakQueueState.Empty()) && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]) && SpeakTimer == 0) {
 		CurrentVoice = VOX_NONE;
@@ -1478,8 +1779,10 @@ void Speak_AI(void)
 void Stop_Speaking(void)
 {
 	SpeakQueueState.Clear();
+	EvaQueue.Clear();
 	SpeakReplay.Clear();
 	CurrentVoice = VOX_NONE;
+	CurrentEvaIndex = -1;
 	PendingNewConstruct = false;
 	NewConstructCooldown = 0;
 	Audio.Stop_Sample_Playing(SpeechBuffer[SpeechBufferIndex]);
@@ -1505,7 +1808,7 @@ void Stop_Speaking(void)
 bool Is_Speaking(void)
 {
 	Speak_AI();
-	if (!Debug_Quiet && Audio_Available() && (!SpeakQueueState.Empty() || Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]))) {
+	if (!Debug_Quiet && Audio_Available() && (!SpeakQueueState.Empty() || !EvaQueue.Empty() || Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]))) {
 		return(true);
 	}
 	return(false);
@@ -1517,7 +1820,7 @@ bool Is_Speaking(void)
 /// </summary>
 bool Is_Speech_Queued(void)
 {
-	return(!SpeakQueueState.Empty());
+	return(!SpeakQueueState.Empty() || !EvaQueue.Empty());
 }
 
 

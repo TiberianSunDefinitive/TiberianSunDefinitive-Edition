@@ -33,6 +33,8 @@
 #pragma once
 
 #include "aiarmy.h"
+#include "armorreg.h"
+#include "rocketlogic.h"
 #include "aiattack.h"
 #include "aiknow.h"	// know-2430
 #include "ailearn.h"	// learn-2431
@@ -50,6 +52,10 @@
 // --- base-2442 end ---
 #include "ccini.h"
 #include "face.h"
+#include "pipstyle.h"
+#include "prereqgroups.h"
+#include "resourcepips.h"
+#include "voxellight.h"
 
 #include "diff.hh"
 
@@ -200,6 +206,10 @@ class RulesClass
 		bool Color_Schemes(CCINIClass const & ini);
 
 		bool General(CCINIClass const & ini);
+		bool Read_Prerequisite_Groups(CCINIClass const & ini);
+		bool Read_Armor_Types(CCINIClass const & ini);
+		bool Read_Rocket_Types(CCINIClass const & ini);
+		int Find_Custom_Prerequisite_Group(char const * name) const;
 		bool MPlayer(CCINIClass const & ini);
 		bool Heap_Maximums(CCINIClass const & ini);
 
@@ -250,7 +260,13 @@ class RulesClass
 		static int Get_Art_Unique_ID(void);
 		static int Get_AI_Unique_ID(void);
 
+		static CCINIClass const * Cached_Overlay_INI(char const * primary, char const * fallback = nullptr);
 		static void Load_Art_INI(void);
+		static void Apply_Base_Art_Overlays(void);
+		static void Apply_Match_Art_Overlays(void);
+		static void Restore_Local_Presentation(char const * scenario_name);
+		void Apply_Voxel_Light(void) const;
+		void Read_Local_Audio_Visual(CCINIClass const & ini);
 
 	public:
 		/*
@@ -295,6 +311,15 @@ class RulesClass
 		 * picks one of them out of the owner's structures and sends the drone out beside it.
 		 */
 		TypeList<BuildingTypeClass const *> HSBuilding;
+
+		// Buildings granting Iron Curtain activation, duration, recharge, pulse table, and sound.
+		TypeList<BuildingTypeClass const *> IronCurtains;
+		int IronCurtainDuration;
+		int IronCurtainRechargeTime;
+		int IronCurtainFlashRate;
+		int IronCurtainFlashIntensityMultiplier;
+		TypeList<int> IronCurtainPulseTable;
+		VocType IronCurtainSound;
 
 		/// Unused
 		bool IsFreeMCV;
@@ -416,6 +441,23 @@ class RulesClass
 		 * [General] BlizzardSightPercent, 100 disables it.
 		 */
 		int BlizzardSightPercent;
+
+		/*
+		 * Modernization - weather cycle realism mechanics (Definitive ruleset via YRPARITY.INI;
+		 * Classic/Purist defaults are no-ops). [General] section.
+		 */
+		int WindGasDriftScale;
+		int RainGasWashoutPercent;
+		int MudWheelSpeedPercent;
+		int BlizzardOffroadSpeedPercent;
+		int LightCountersNightPenalty;
+		int HeavyRainSightPercent;
+		int NightSightPercent;
+		int BlizzardAirPenaltyPercent;
+		int WindBallisticDrift;
+		bool IonStormAutoRTBAI;
+		int IonStormTiberiumGrowthPercent;
+		bool DryLightningTreeFire;
 
 		/*
 		 * This is the animation of a wake spreading across water, played wherever a unit
@@ -876,6 +918,13 @@ class RulesClass
 		 * at random each time a cell cracks.
 		 */
 		TypeList<int> IceCrackSounds;
+
+		// Local presentation-only voxel lighting and global pip row limits (not saved or CRC'd).
+		float VoxelLightAzimuth;
+		float VoxelLightElevation;
+		float VoxelShadowOffset;
+		PipStyle::GlobalMaxPips MaxPips;
+		int WeedPipIndex;
 
 		/*
 		 * This controls whether ground lying against the back of a cliff is treated as
@@ -1701,6 +1750,8 @@ class RulesClass
 		**	Refinery building is limited to this many refineries.
 		*/
 		int RefineryLimit;
+		TypeList<int> HarvestersPerRefinery;
+		bool IsAIOneHarvesterInSingleplayer;
 
 		/*
 		**	This specifies the percentage of the base (by building quantity) that should
@@ -2054,6 +2105,10 @@ class RulesClass
 		int HarvesterUnloadTime;
 		int HarvesterQueuePenalty;
 		bool IsHarvesterAutoSeek;
+		bool IsHarvesterPreferLastRefinery;
+		bool IsSortSuperWeaponsByRecharge;
+		bool IsTiberiumModernQueues;
+		bool IsRankedRandomStartPositions;
 
 		/*
 		**	This is the amount of damage done by the atom bomb in solo missions. The
@@ -2066,6 +2121,9 @@ class RulesClass
 		**	difficulty class object for each difficulty level.
 		*/
 		DifficultyClass Diff[DIFF_COUNT];
+		bool IsHasPlayerNormal;
+		bool HasPlayerNormalSection;
+		DifficultyClass PlayerNormal;
 
 		/*
 		 * The time quake will do this percentage of damage to all units and buildings
@@ -2172,6 +2230,11 @@ class RulesClass
 		int MinDamage;
 		int MaxDamage;
 
+		int BuildingFlameSpawnBlockFrames;
+		bool ExplosionEdgeInclusive;
+		bool AircraftExplosionHalfDistanceAirborneOnly;
+		int IceStrength;
+
 		/*
 		 * This is the rate of repair for units and buildings. The rate is the
 		 * number of strength points repaired per repair clock tick. The cost of
@@ -2250,6 +2313,8 @@ class RulesClass
 		**	demolition charge carried by Tanya is equal to this value as well.
 		*/
 		int BridgeStrength;
+		bool IsUseBridgeHealth;
+		ArmorType BridgeArmor;
 
 		/*
 		**	This is the overall build speed bias. Multiply this value by the normal build
@@ -2409,6 +2474,8 @@ class RulesClass
 		 * AnticipateGates: friendly gates open ahead of the units whose paths cross them.
 		 * VeinsGrowOnSlopes: veins on sloped ground grow, hand on, grow back and attack as on flat ground (veinslope.h);
 		 * the original strips a reduced slope bare and lets a straight ramp hand nothing on.
+		 * VeinholeSlopeReach: steps a veinhole may grow on or beyond slopes outside its 3x3 pit (veinslope.h);
+		 * -1 (default) is unlimited and 0 forbids slopes.
 		 * GroupMoveFormation: a group ordered to move on open ground keeps its shape and spacing
 		 * (groupmove.h); the original packs it round the clicked cell. Read only on the machine of
 		 * the player who clicks: the cells go out in the order events.
@@ -2426,6 +2493,7 @@ class RulesClass
 		bool SAMTracksWhileTurning;
 		bool AnticipateGates;
 		bool VeinsGrowOnSlopes;
+		int VeinholeSlopeReach;
 		bool GroupMoveFormation;
 
 		/*
@@ -2681,6 +2749,9 @@ class RulesClass
 		 */
 		TypeList<int> PrerequisiteGDIFactory;
 		TypeList<int> PrerequisiteNodFactory;
+		std::vector<PrereqGroups::CustomGroup> CustomPrerequisiteGroups;
+		ArmorRegistry::Registry ArmorTypes;
+		RocketLogic::RocketRegistry RocketTypes;
 
 		/*
 		 * This is the health ratio at or below which an engineer captures a building
@@ -2690,4 +2761,9 @@ class RulesClass
 
 		/// Unused
 		float EngineerDamage;
+
+		int EscortRange;
+		int AbandonTargetEscortRange;
+		bool IsTiberiumStorage;
+		bool IsPersistTagsOnAIDeploy;
 };

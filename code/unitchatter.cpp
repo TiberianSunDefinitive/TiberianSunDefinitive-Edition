@@ -385,6 +385,8 @@ struct OrderNote {
 
 bool _Loaded = false;
 bool _Available = false;
+bool _SamplesChecked = false;
+bool _HasSamples = false;
 SettingsType _Set;
 std::vector<VoiceSet> _Sets;
 std::vector<ProfileType> _Profiles;
@@ -685,10 +687,9 @@ void Load(void)
 		prof.OriginalShare = std::clamp(ini.Get_Int(s, "OriginalShare", -1), -1, 100);
 		prof.Idle = ini.Get_Bool(s, "Idle", prof.Idle);
 		prof.Reactions = ini.Get_Bool(s, "Reactions", prof.Reactions);
-		// A profile that names no voice set (the sound tool writes an empty VoiceSets= when every added voice is removed
-		// from a type, and the INI reader drops an empty value) still claims its units, so they keep their original voice
-		// instead of falling through to a later profile. One whose named sets are all unknown is skipped.
-		if (!prof.Units.empty() && (!prof.Sets.empty() || listed <= 0)) _Profiles.push_back(prof);
+		// Skip profiles that resolve to zero voice sets so an empty [User_*] override cannot shadow a default
+		// profile and silence a unit whose stock voices were cleared.
+		if (!prof.Units.empty() && !prof.Sets.empty()) _Profiles.push_back(prof);
 	}
 
 	/*
@@ -746,11 +747,30 @@ bool Is_Deployed_Vehicle(TechnoClass const * techno)
 }
 
 
+bool Has_Explicit_Profile(char const * type_name, SideType side)
+{
+	if (type_name == NULL || type_name[0] == '\0') return(false);
+	for (ProfileType const & prof : _Profiles) {
+		if (prof.Sets.empty()) continue;
+		for (UnitEntry const & unit : prof.Units) {
+			if (_stricmp(unit.Type.c_str(), type_name) != 0) continue;
+			if (unit.Side != SIDE_NONE && unit.Side != side) continue;
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
 TechnoTypeClass const * Voice_Type_Of(TechnoClass const * techno)
 {
 	if (techno == NULL) return(NULL);
 	if (Is_Deployed_Vehicle(techno)) {
-		return(static_cast<BuildingClass const *>(techno)->Class->UndeploysInto);
+		BuildingTypeClass const * btype = static_cast<BuildingClass const *>(techno)->Class;
+		if (btype != NULL && techno->House != NULL && Has_Explicit_Profile(btype->Name(), Side_Of(techno->House))) {
+			return(btype);
+		}
+		return(btype->UndeploysInto);
 	}
 	return(techno->TClass);
 }
@@ -1582,6 +1602,27 @@ bool Active(void)
 	return(_Available && PlayerPtr != NULL && (Options.IsExtendedUnitVoices || Options.IsIdleChatter));
 }
 
+bool Comms_Filtered_Unit(TechnoClass const * techno)
+{
+	if (techno == NULL) return(false);
+	if (techno->RTTI == RTTI_UNIT || techno->RTTI == RTTI_AIRCRAFT) return(true);
+	if (techno->RTTI == RTTI_INFANTRY) {
+		InfantryClass const * inf = static_cast<InfantryClass const *>(techno);
+		if (inf->Class == NULL) return(false);
+		if (inf->Class->IsCyborg || inf->Class->IsJumpJet) return(true);
+		char const * name = inf->Class->Name();
+		if (name != NULL) {
+			static char const * const armored[] = {
+				"E1", "E2", "E3", "GHOST", "RMBO", "SHOK", "TIBTROOP", "FLAMER", "JUMPJET", "CYBORG", "CYC2"
+			};
+			for (char const * n : armored) {
+				if (_stricmp(name, n) == 0) return(true);
+			}
+		}
+	}
+	return(false);
+}
+
 }
 
 
@@ -1609,6 +1650,8 @@ void UnitChatter::Reset(void)
 	_LastConversationAt = NEVER;
 	_LastFrame = -1;
 	_Loaded = false;
+	_SamplesChecked = false;
+	_HasSamples = false;
 }
 
 
@@ -1756,7 +1799,15 @@ bool UnitChatter::Response(TechnoClass * techno, ResponseType kind)
 		Spatial.Stop(_ResponseHandle);
 	}
 	Spatial.Set_Voice_Level(Bus_Level());
-	int const handle = Spatial.Play_Voice(line->File.c_str(), NULL, _Set.ResponseLevel * _Sets[set].Level, Radio_User(techno));
+	float flat_pan = 0.0f;
+	if (Options.IsSpatialCommandVoices && TacticalMap != NULL) {
+		float g = 0.0f, p = 0.0f;
+		if (Spatial.Place(techno->Center_Coord(), g, p)) {
+			flat_pan = std::clamp(p * 0.30f, -0.30f, 0.30f);
+		}
+	}
+	bool const comms = Comms_Filtered_Unit(techno);
+	int const handle = Spatial.Play_Voice(line->File.c_str(), NULL, _Set.ResponseLevel * _Sets[set].Level, Radio_User(techno), comms, flat_pan);
 	if (handle == SpatialAudio::INVALID_EMITTER) return(false);
 	_ResponseHandle = handle;
 	_ResponseAt = wall;
@@ -1794,7 +1845,7 @@ void UnitChatter::Bombing_Run(HouseClass const * owner)
 	if (line == NULL) return;
 
 	Spatial.Set_Voice_Level(Bus_Level());
-	Spatial.Play_Voice(line->File.c_str(), NULL, _Set.ResponseLevel * _Sets[set].Level);
+	Spatial.Play_Voice(line->File.c_str(), NULL, _Set.ResponseLevel * _Sets[set].Level, true, true, 0.0f);
 }
 
 
@@ -2011,9 +2062,10 @@ void UnitChatter::Building_Select(TechnoClass * techno)
 
 	BuildingClass * b = static_cast<BuildingClass *>(techno);
 	BuildingTypeClass const * type = b->Class;
-	if (type == NULL || b->Considered_Vehicle()) return;
-	BuildingSound const * pick = NULL;
+	if (type == NULL) return;
 	auto found = _BuildTypes.find(Upper_Name(type->Name()));
+	if (b->Considered_Vehicle() && found == _BuildTypes.end()) return;
+	BuildingSound const * pick = NULL;
 	if (found != _BuildTypes.end()) {
 		pick = &found->second;
 	} else {
@@ -2027,6 +2079,28 @@ void UnitChatter::Building_Select(TechnoClass * techno)
 	Spatial.Set_Voice_Level(Bus_Level());
 	std::string const path = _BuildFolder + "\\" + pick->File + ".wav";
 	Spatial.Play_Voice(path.c_str(), NULL, _BuildLevel * pick->Level, false);
+}
+
+
+bool UnitChatter::Has_Audio_Samples(void)
+{
+	if (!_Loaded) Load();
+	if (!_Available) return(false);
+	if (_SamplesChecked) return(_HasSamples);
+	_SamplesChecked = true;
+	_HasSamples = false;
+	for (VoiceSet const & set : _Sets) {
+		for (int ev = 0; ev < EV_COUNT; ev++) {
+			if (set.Lines[ev].empty()) continue;
+			std::string const path = _Set.Folder + "\\" + set.Name + "\\" + set.Lines[ev][0].File + ".wav";
+			CCFileClass probe(path.c_str());
+			if (probe.Is_Available()) {
+				_HasSamples = true;
+				return(true);
+			}
+		}
+	}
+	return(false);
 }
 
 

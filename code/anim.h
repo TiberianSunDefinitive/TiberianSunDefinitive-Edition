@@ -236,8 +236,19 @@ class AnimClass : public ObjectClass, public StageClass
 		unsigned char Loops;
 
 	protected:
-		void Middle(void);
+		void Middle(int event_frame = -1);
 		void Start(void);
+		void Apply_Periodic_Damage(void);
+		void Spawn_Configured_Anims(
+			TypeList<AnimTypeClass const *> const & animlist,
+			TypeList<int> const & countlist,
+			TypeList<int> const & minlist,
+			TypeList<int> const & maxlist,
+			TypeList<int> const & delaylist);
+
+		StageClass DamageStage;
+		bool MiddleFrameZeroFired;
+		int LastMiddleEventFrame;
 
 	public:
 		/*

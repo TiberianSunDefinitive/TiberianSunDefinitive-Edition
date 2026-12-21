@@ -108,7 +108,6 @@ The table lists every pass in the order it runs, with the settings each one cons
 | Ice smoothing | `Biome` |
 | Regions, cliffs and ramps | `RegionSize`, `Accessibility`, `Biome` |
 | Start points and the layout spread | `NumPlayers`, `TiberiumLayout` |
-| Floodlights | `Time`, `UseTransitions`, `NumPlayers` |
 | Veinholes | `VeinholeMonsters`, `Biome` |
 | Tiberium | `Tiberium`, `NumPlayers`, `UseBlueTiberium`, `TiberiumWildlife` |
 | Settlements | `UrbanPresence`, `Biome` |
@@ -158,11 +157,9 @@ Fifteen candidate cells per player are gathered from the large regions that are 
 
 Each start point then has to flood exactly four hundred clear cells around itself. Every cell that flood reaches is marked **protected** — a per-cell flag the later placement passes avoid, which is what keeps towns, veinholes and ground cover out of a player's opening room. If any player's flood runs dry short of four hundred, the whole selection is thrown away and made again from the next state of the random sequence, with the terrain kept as it stands. Nothing caps that retry.
 
-## Floodlights, veinholes and tiberium
+## Veinholes and tiberium
 
-Three placement passes follow, in this order.
-
-**Floodlights.** Each start point is ringed with civilian lights, in a number [`Time`](/keys/time/) fixes and [`UseTransitions=yes`](/keys/usetransitions/) overrides. A ring goes down only where every light in it can legally stand, and twenty-one ring angles are tried before a start point is left dark.
+Two placement passes follow, in this order.
 
 **Veinholes.** [`VeinholeMonsters`](/keys/veinholemonsters/) monsters are asked for, with at most two hundred attempts made in total, so a crowded map simply ends up with fewer of them. Each attempt draws a cell and accepts it only when all of these hold, in this order:
 

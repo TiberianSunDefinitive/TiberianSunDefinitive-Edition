@@ -30,7 +30,9 @@
  * the HUD readouts in hud.cpp) reads Tactical_Screen_Rect.
  *
  * With the option off, observers keep whole steps applied at once and players have no zoom. The
- * zoom is held at 1x while a mission's scripted zoom or input lock runs.
+ * zoom is held at 1x while a mission's scripted zoom or input lock runs. When starting units
+ * arrive by transport (StartDelivery), a player opens at 2x on their starting position and glides
+ * back to Options.CameraZoomStart once orders open, unless they zoom manually first.
  *
  * Render and input only: nothing here touches the simulation, no event, nothing saved.
  */
@@ -69,6 +71,9 @@ void Observer_Zoom_Apply(void);
 
 // A new match or load: the next allowed frame starts at the starting zoom (Options.CameraZoomStart).
 void Observer_Zoom_Reset(void);
+
+// Records the unclamped absolute map pixel the starting zoom centres on for a new match.
+void Observer_Zoom_Set_Start_Focus(Point2D const & focus);
 
 // The part of the given tactical screen area the view is drawn into at the current view zoom.
 Rect Observer_Zoom_View_Rect(Rect const & full);

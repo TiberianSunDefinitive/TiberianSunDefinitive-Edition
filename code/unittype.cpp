@@ -70,6 +70,7 @@
 #include "sun.h"
 #include "tracker.h"
 #include "unit.h"
+#include "wakeanim.h"
 
 #include "color.hh"
 
@@ -78,6 +79,21 @@
 
 Surface * EightBitSurface = NULL;
 ConvertClass * EightBitDrawer = NULL;
+
+static AnimTypeClass const * Resolve_Anim_By_Name(char const * name)
+{
+	if (name == NULL || name[0] == '\0') {
+		return(NULL);
+	}
+	if (_stricmp(name, "none") == 0 || _stricmp(name, "<none>") == 0) {
+		return(NULL);
+	}
+	AnimType const id = AnimTypeClass::From_Name(name);
+	if (id != ANIM_NONE && static_cast<int>(id) >= 0 && static_cast<int>(id) < AnimTypes.Count()) {
+		return(AnimTypes[id]);
+	}
+	return(NULL);
+}
 
 /***************************************************************************
 **	These are the pointers to the special shape data that the units may need.
@@ -139,12 +155,21 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 	IsCliffLeapUp(false),
 	CliffLeapLevels(0),
 	CliffLeapDamage(2),
+	TransformsInto(NULL),
+	IsTransformRequiresFullCharge(false),
+	IsEngineer(false),
 	BarrelOffset(0, 0, 0),
 	StartStandFrame(-1),
 	StartWalkFrame(-1),
 	StartFiringFrame(-1),
 	StartDeathFrame(-1),
 	MaxDeathCounter(-1),
+	StartIdleFrame(-1),
+	IdleFrames(0),
+	WakeAnim(NULL),
+	WakeAnimRate(WakeAnim::DEFAULT_WAKE_RATE),
+	IdleWakeAnim(NULL),
+	HideWakeWhenCloaked(false),
 	Facings(FACING_COUNT),
 	WalkFrames(12),
 	FiringFrames(0),
@@ -445,6 +470,9 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 			CliffLeapLevels = 0;
 		}
 		CliffLeapDamage = std::clamp(ini.Get_Int(Name(), "CliffLeapDamage", CliffLeapDamage), 0, 100);
+		TransformsInto = TGet_Class(ini, Name(), "TransformsInto", TransformsInto);
+		IsTransformRequiresFullCharge = ini.Get_Bool(Name(), "TransformRequiresFullCharge", IsTransformRequiresFullCharge);
+		IsEngineer = ini.Get_Bool(Name(), "Engineer", IsEngineer);
 		BarrelOffset = ArtINI.Get_Point(Graphic_Name(), "BarrelOffset", BarrelOffset);
 
 		if (FiringFrames > 0) {
@@ -487,6 +515,20 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		StartFiringFrame = ArtINI.Get_Int(Graphic_Name(), "StartFiringFrame", StartFiringFrame);
 		StartDeathFrame = ArtINI.Get_Int(Graphic_Name(), "StartDeathFrame", StartDeathFrame);
 		MaxDeathCounter = ArtINI.Get_Int(Graphic_Name(), "MaxDeathCounter", MaxDeathCounter);
+		StartIdleFrame = ArtINI.Get_Int(Graphic_Name(), "StartIdleFrame", StartIdleFrame);
+		IdleFrames = ArtINI.Get_Int(Graphic_Name(), "IdleFrames", IdleFrames);
+		{
+			char wake_name[64] = {};
+			if (ArtINI.Get_String(Graphic_Name(), "WakeAnim", "", wake_name, sizeof(wake_name)) > 0) {
+				WakeAnim = Resolve_Anim_By_Name(wake_name);
+			}
+			WakeAnimRate = ArtINI.Get_Int(Graphic_Name(), "WakeAnimRate", WakeAnimRate);
+			char idle_wake_name[64] = {};
+			if (ArtINI.Get_String(Graphic_Name(), "IdleWakeAnim", "", idle_wake_name, sizeof(idle_wake_name)) > 0) {
+				IdleWakeAnim = Resolve_Anim_By_Name(idle_wake_name);
+			}
+			HideWakeWhenCloaked = ArtINI.Get_Bool(Graphic_Name(), "HideWakeWhenCloaked", HideWakeWhenCloaked);
+		}
 
 		FiringSyncFrame[0] = ArtINI.Get_Int(Graphic_Name(), "FiringSyncFrame1", FiringSyncFrame[0]);
 		FiringSyncFrame[1] = ArtINI.Get_Int(Graphic_Name(), "FiringSyncFrame2", FiringSyncFrame[1]);
@@ -499,6 +541,26 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		return(true);
 	}
 	return(false);
+}
+
+
+void UnitTypeClass::Read_Local_Idle_Art(CCINIClass const & art_ini)
+{
+	BASECLASS::Read_Local_Idle_Art(art_ini);
+	if (art_ini.Is_Present(Graphic_Name())) {
+		StartIdleFrame = art_ini.Get_Int(Graphic_Name(), "StartIdleFrame", StartIdleFrame);
+		IdleFrames = art_ini.Get_Int(Graphic_Name(), "IdleFrames", IdleFrames);
+		char wake_name[64] = {};
+		if (art_ini.Get_String(Graphic_Name(), "WakeAnim", "", wake_name, sizeof(wake_name)) > 0) {
+			WakeAnim = Resolve_Anim_By_Name(wake_name);
+		}
+		WakeAnimRate = art_ini.Get_Int(Graphic_Name(), "WakeAnimRate", WakeAnimRate);
+		char idle_wake_name[64] = {};
+		if (art_ini.Get_String(Graphic_Name(), "IdleWakeAnim", "", idle_wake_name, sizeof(idle_wake_name)) > 0) {
+			IdleWakeAnim = Resolve_Anim_By_Name(idle_wake_name);
+		}
+		HideWakeWhenCloaked = art_ini.Get_Bool(Graphic_Name(), "HideWakeWhenCloaked", HideWakeWhenCloaked);
+	}
 }
 
 
@@ -582,6 +644,31 @@ void UnitTypeClass::Compute_CRC(CRCEngine & crc) const
 		crc(IsCliffLeapUp);
 		crc(CliffLeapLevels);
 		crc(CliffLeapDamage);
+	}
+	if (TransformsInto != NULL) {
+		crc(TransformsInto->Fetch_Heap_ID());
+	}
+	if (IsTransformRequiresFullCharge) {
+		crc(IsTransformRequiresFullCharge);
+	}
+	if (IsEngineer) {
+		crc(IsEngineer);
+	}
+	if (IsRestsOnGround) {
+		crc(IsRestsOnGround);
+	}
+	if (BarrelOffset.X != 0 || BarrelOffset.Y != 0 || BarrelOffset.Z != 0) {
+		crc(BarrelOffset.X);
+		crc(BarrelOffset.Y);
+		crc(BarrelOffset.Z);
+	}
+}
+
+void UnitTypeClass::Detach(AbstractClass const * target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (target == TransformsInto) {
+		TransformsInto = NULL;
 	}
 }
 
@@ -700,6 +787,20 @@ void UnitTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(CliffLeapDamage);
 	} else if (stream.Is_Loading()) {
 		CliffLeapDamage = 2;
+	}
+	if (stream.Version() >= SaveStamps::Unit_And_Economy_Options) {
+		stream.Serialize(TransformsInto);
+		stream.Serialize(IsTransformRequiresFullCharge);
+		stream.Serialize(IsEngineer);
+	} else if (stream.Is_Loading()) {
+		TransformsInto = NULL;
+		IsTransformRequiresFullCharge = false;
+		IsEngineer = false;
+	}
+	if (stream.Version() >= SaveStamps::Audit_State_And_CRC) {
+		stream.Serialize(IsRestsOnGround);
+	} else if (stream.Is_Loading()) {
+		IsRestsOnGround = false;
 	}
 }
 

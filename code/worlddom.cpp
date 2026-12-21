@@ -1271,6 +1271,14 @@ void WDT_Forget_Battle(void)
 }
 
 
+void WDT_Active_Battle_Meta(int & territory, int & cycle, int & side)
+{
+	territory = Session.WDTTerritory;
+	cycle = g_WDTBattleCycle;
+	side = g_WDTBattleSide;
+}
+
+
 // Each side's commander roster as a battle seats it (aiprofilectl.cpp); empty with [AI] AICommanderNames=no, whose
 // seats are generic.
 static void WDT_Commander_Rosters(std::vector<std::string> (&rosters)[AIProfile::SIDES])

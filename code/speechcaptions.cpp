@@ -273,6 +273,41 @@ void Speech_Caption_Post(char const * stem, bool cabal)
 }
 
 
+void Speech_Caption_Post_Text(char const * stem, char const * text, bool cabal)
+{
+	if (stem == nullptr || *stem == '\0' || text == nullptr || *text == '\0' || Spawner_Frame_Checksum()) {
+		return;
+	}
+	unsigned const now = timeGetTime();
+	std::string const key = Upper(stem);
+	for (size_t index = 0; index < _Recent.size();) {
+		if ((int)(now - _Recent[index].At) >= (int)REPEAT_MS) {
+			_Recent.erase(_Recent.begin() + (long)index);
+		} else if (_Recent[index].Stem == key) {
+			return;
+		} else {
+			index++;
+		}
+	}
+	_Recent.push_back({key, now});
+
+	std::string const speaker = cabal ? "CABAL" : "EVA";
+	std::string const body(text);
+	unsigned show = BASE_MS + PER_CHAR_MS * (unsigned)body.size();
+	show = std::clamp(show, MIN_SHOW_MS, MAX_SHOW_MS);
+	_Active.push_back({speaker, body, now + show});
+	if (_Active.size() > MAX_ACTIVE) {
+		_Active.erase(_Active.begin());
+	}
+	Rebuild_Cue();
+
+	if (ScenarioActive) {
+		std::string const logged = speaker + ": " + body;
+		Hud_Log_Message(logged.c_str(), 0);
+	}
+}
+
+
 CaptionCueType const * Speech_Caption_Current(unsigned & serial)
 {
 	unsigned const now = timeGetTime();

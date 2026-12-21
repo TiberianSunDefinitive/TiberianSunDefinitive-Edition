@@ -108,6 +108,8 @@ The three sections above each settle a cursor. This table takes over from there:
 
 Both missions are serviced on the cadence their own [`Rate`](/keys/rate/#scope-mission-behavior) sets in the `[Capture]` and `[Sabotage]` sections, plus a jitter of up to two frames. A vehicle handed either order converts it to an attack. An `Infiltrate=yes` soldier given a structure as an attack target converts that order into the capture mission, and one with `C4=yes` or the `C4` ability converts it into sabotage first only when the structure is `Repairable=yes`.
 
+When two or more selected player Engineers are ordered onto a structure without a waypoint modifier, only the nearest Engineer quota that structure requires is assigned to it (one Engineer for bridge repair, allied restoration, indestructible capture, or standard capture, and the exact wear-down plus capture count when Multi-Engineer applies). Any remaining selected Engineers fan out across visible structures of the same task category within eight cells in a reachable movement zone (damaged allied structures ordered lowest health percentage first, enemy or neutral captures ordered nearest and highest raw cost first, skipping non-tech `Insignificant=yes` enemy structures when the clicked structure is significant). Unassigned surplus Engineers hold position; clicking the same structure again once its quota is already filled from the selection peels off one additional backup Engineer.
+
 ## Walking in
 
 Everything in this section happens when the soldier finishes a move onto a cell while on the capture, area guard or patrol mission. Area guard and patrol are in that gate, which is how a computer engineer restores a structure without an explicit order.
@@ -134,7 +136,7 @@ A deployed vehicle counts as a vehicle here. Because this branch runs ahead of a
 
 ### Restoring an allied structure
 
-An engineer that reaches an allied structure restores it to full strength at no cost, and [that also forces the repair flag off](/systems/repair/#what-stops-a-repair). The damage animation state is re-evaluated on the new strength. Nothing else about the structure changes.
+An engineer that reaches an allied structure restores it to full strength at no cost, and [that also forces the repair flag off](/systems/repair/#what-stops-a-repair). The damage animation state is re-evaluated on the new strength, and any trailing allied Engineers still heading to that structure on the capture mission drop their target and return to idle. An Engineer reaching an allied structure that has already returned to full strength (or a bridge repair hut whose bridge is already intact) turns away and scatters off the doorstep without being consumed. Nothing else about the structure changes.
 
 ### Repairing a bridge
 
@@ -142,7 +144,7 @@ A `BridgeRepairHut=yes` structure replaces both the restore and the capture bran
 
 ### Capturing a non-allied structure
 
-For a non-allied `Capturable=yes` structure the entered trigger springs again, the losing house is marked as having been robbed, the soldier's tag is attached to the structure if it is transferable, ownership changes, and infantry heading into the cell scatter.
+For a non-allied `Capturable=yes` structure the entered trigger springs again, the losing house is marked as having been robbed, the soldier's tag is attached to the structure if it is transferable, ownership changes, trailing allied Engineers still heading into the structure on the capture mission cancel their order and return to idle, and infantry heading into the cell scatter.
 
 That mark is the one the [Thieved by...](/mapping/events/tevent-thieved/) trigger event tests. It is set here and nowhere else — not by a stolen vehicle — and nothing ever clears it, so once a house has lost one structure to an engineer the mark stands for the rest of the match. Nothing acts on it, though: the event is never announced to a trigger and so is never satisfied, and no other part of the game reads the mark.
 

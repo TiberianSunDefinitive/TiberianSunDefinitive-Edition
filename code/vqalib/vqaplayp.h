@@ -747,6 +747,12 @@ typedef struct _VQAHandleP {
 #pragma pack(pop)
 
 
+/* Rounds a chunk size up to an even byte boundary without 32-bit wrap. */
+static inline unsigned long long VQA_Pad_Size(unsigned long size)
+{
+	return(((unsigned long long)size + 1ULL) & ~1ULL);
+}
+
 /* True when a chunk of padsize bytes fits a buffer of capacity bytes. */
 static inline int VQA_Chunk_Fits(unsigned long long padsize, long capacity)
 {

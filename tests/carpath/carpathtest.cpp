@@ -8,9 +8,11 @@
  ******************************************************************************/
 
 #include "carpath.h"
+#include "bodylean.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 using namespace CarPath;
 
@@ -56,6 +58,67 @@ bool Curve_Inside(Curve const & c, Vec2 centre, int slack)
 		}
 	}
 	return(true);
+}
+
+
+struct RouteStats
+{
+	int MinRadius = 1 << 20;
+	int Length = 0;
+	int Time = 0;				// Ticks at a nominal 8 leptons per tick, slowed for corners as the car is.
+	int WorstJoin = 0;
+	bool InRoute = true;
+	bool Lands = true;
+};
+
+
+/*
+ * Drives a route of steps (0 = north clockwise) as the car does, one segment per cell step, either
+ * through every centre (the old way) or through the pass points of the racing line.
+ */
+RouteStats Drive_Route(std::vector<int> const & steps, bool racing)
+{
+	std::vector<Vec2> cells{Centre(40, 40)};
+	for (int s : steps) {
+		cells.push_back(Vec2{cells.back().X + STEP_X[s] * CELL, cells.back().Y + STEP_Y[s] * CELL});
+	}
+	int const n = static_cast<int>(cells.size());
+	RouteStats stats;
+	Vec2 pos = cells[0];
+	int heading = Heading_Of(cells[1].X - cells[0].X, cells[1].Y - cells[0].Y);
+	std::int64_t time_q8 = 0;
+	for (int k = 1; k < n; k++) {
+		Vec2 const prev = cells[k - 1];
+		Vec2 const here = cells[k];
+		bool const has_next = k + 1 < n;
+		Vec2 const next = has_next ? cells[k + 1] : here;
+		Pose target;
+		if (racing) {
+			bool const prev_corner = k < 2 || steps[k - 2] != steps[k - 1];
+			bool const next_corner = k + 1 < n - 1 && steps[k] != steps[k + 1];
+			target = Pass_Pose(prev, here, has_next, next, prev_corner, next_corner, 0x6000);
+		} else {
+			target.At = here;
+			target.Heading16 = Arrival_Heading(prev, here, has_next, next);
+		}
+		Segment const seg = Plan_Segment(pos, heading, target.At, target.Heading16);
+		stats.WorstJoin = std::max(stats.WorstJoin, std::abs(Delta16(heading, Sample(seg, 0, heading).Heading16)));
+		for (int d = 0; d <= seg.Length; d += 2) {
+			Vec2 const cell = Cell_Centre_Of(Sample(seg, d, heading).At);
+			stats.InRoute = stats.InRoute && (cell == prev || cell == here);
+			int const radius = Radius_At(seg, d);
+			stats.MinRadius = std::min(stats.MinRadius, radius);
+			int const frac = std::clamp(static_cast<int>(Isqrt(std::int64_t(radius) * 65536 / 144)), 216, 256);
+			time_q8 += (2 * 256 * 256) / (8 * frac);
+		}
+		stats.Length += seg.Length;
+		Pose const end = Sample(seg, seg.Length, heading);
+		pos = end.At;
+		heading = end.Heading16;
+	}
+	stats.Time = static_cast<int>(time_q8 / 256);
+	stats.Lands = pos == cells[n - 1];
+	return(stats);
 }
 
 }
@@ -298,6 +361,162 @@ int main(void)
 			same = pa.At == pb.At && pa.Heading16 == pb.Heading16;
 		}
 		Check(same, "Curve sampling is deterministic");
+	}
+
+	// Pass points: inside their cell, halving the turn, the centre when the route runs straight or ends.
+	{
+		Vec2 const c = Centre(15, 15);
+		bool inside = true;
+		bool halves = true;
+		bool centred = true;
+		for (int in = 0; in < 8; in++) {
+			for (int out = 0; out < 8; out++) {
+				int const turn = std::abs((out - in + 12) % 8 - 4);
+				if (turn == 4) {
+					continue;
+				}
+				Vec2 const prev = Vec2{c.X - STEP_X[in] * CELL, c.Y - STEP_Y[in] * CELL};
+				Vec2 const next = Vec2{c.X + STEP_X[out] * CELL, c.Y + STEP_Y[out] * CELL};
+				int const in16 = Heading_Of(c.X - prev.X, c.Y - prev.Y);
+				int const out16 = Heading_Of(next.X - c.X, next.Y - c.Y);
+				for (int corners = 0; corners < 4; corners++) {
+					Pose const p = Pass_Pose(prev, c, true, next, (corners & 1) != 0, (corners & 2) != 0, 0x6000);
+					inside = inside && Inside_Cell(p.At, c, -(HALF_CELL - PASS_MAX_OFFSET - 1));
+					halves = halves && std::abs(Delta16(Wrap16(in16 + Delta16(in16, out16) / 2), p.Heading16)) <= 4;
+					if (turn == 0) {
+						centred = centred && p.At == c;
+					}
+				}
+				centred = centred && Pass_Pose(prev, c, false, next, false, false).At == c;
+			}
+		}
+		Check(inside, "Pass points stay within PASS_MAX_OFFSET of their cell centre");
+		Check(halves, "Pass headings halve the turn at the cell");
+		Check(centred, "Straight runs and route ends pass through the centre");
+	}
+
+	/*
+	 * The racing line against driving through every centre: it stays in the route's cells, lands on the
+	 * last centre, never turns tighter, is never longer and never slower.
+	 */
+	{
+		std::vector<std::vector<int>> const routes = {
+			{ 0, 0, 0, 2, 2, 2 },			// 90-degree corner
+			{ 0, 0, 2, 2, 4, 4 },			// two corners, a U
+			{ 0, 1, 0, 1, 0, 1, 0 },		// zig-zag
+			{ 0, 0, 1, 1, 2, 2 },			// two 45-degree corners
+			{ 0, 0, 0, 3, 3, 3 },			// 135-degree hairpin
+			{ 2, 2, 1, 0, 7, 6, 6 },		// sweeping S through diagonals
+			{ 0, 2, 0, 2, 0, 2 }			// staircase of 90-degree corners
+		};
+		bool in_route = true;
+		bool lands = true;
+		bool wider = true;
+		bool shorter = true;
+		bool faster = true;
+		bool joined = true;
+		for (size_t r = 0; r < routes.size(); r++) {
+			RouteStats const old_way = Drive_Route(routes[r], false);
+			RouteStats const racing = Drive_Route(routes[r], true);
+			std::printf("  route %d: min radius %d -> %d, length %d -> %d, time %d -> %d, worst join %d\n", int(r),
+				old_way.MinRadius, racing.MinRadius, old_way.Length, racing.Length, old_way.Time, racing.Time, racing.WorstJoin);
+			in_route = in_route && racing.InRoute;
+			lands = lands && racing.Lands;
+			wider = wider && racing.MinRadius >= old_way.MinRadius;
+			shorter = shorter && racing.Length <= old_way.Length;
+			faster = faster && racing.Time <= old_way.Time;
+			joined = joined && racing.WorstJoin <= 0x0200;
+		}
+		Check(in_route, "The racing line never leaves the cells of its route");
+		Check(lands, "The racing line ends exactly on the last centre");
+		Check(wider, "The racing line never turns tighter than driving through every centre");
+		Check(shorter, "The racing line is never longer than driving through every centre");
+		Check(faster, "The racing line is never slower than driving through every centre");
+		Check(joined, "Racing-line segments join without a heading jump");
+	}
+
+	// The 90-degree corner is at least 1.75 times as wide as through the centre.
+	{
+		std::vector<int> const corner{ 0, 0, 0, 2, 2, 2 };
+		Check(4 * Drive_Route(corner, true).MinRadius >= 7 * Drive_Route(corner, false).MinRadius,
+			"A 90-degree corner is driven at least 1.75 times as wide on the racing line");
+	}
+
+	// Pivots on the spot: start and end on the centre, never stray beyond the pivot radius, take the stock time.
+	{
+		Vec2 const c = Centre(6, 6);
+		bool ends = true;
+		bool near = true;
+		bool monotonic = true;
+		for (int from = 0; from < 0x10000; from += 0x1800) {
+			for (int delta : { 0x0C00, -0x2000, 0x4000, -0x6000, 0x7FFF }) {
+				int const to = Wrap16(from + delta);
+				Pose const start = Pivot_Pose(c, from, to, 0, 28);
+				Pose const finish = Pivot_Pose(c, from, to, T_ONE, 28);
+				ends = ends && start.At == c && start.Heading16 == from && finish.At == c && finish.Heading16 == to;
+				int prev = from;
+				for (int t = 0; t <= T_ONE; t += 64) {
+					Pose const p = Pivot_Pose(c, from, to, t, 28);
+					near = near && Length(p.At.X - c.X, p.At.Y - c.Y) <= 29;
+					int const step = Delta16(prev, p.Heading16);
+					monotonic = monotonic && (step == 0 || (step > 0) == (delta > 0));
+					prev = p.Heading16;
+				}
+			}
+		}
+		Check(ends, "Pivots start and end on the centre with the starting and wanted headings");
+		Check(near, "Pivots never move the centre further than the pivot radius");
+		Check(monotonic, "Pivots turn one way only");
+		Check(Pivot_Ticks(0x8000, 8) == 16 && Pivot_Ticks(0x4000, 8) == 8 && Pivot_Ticks(0x0100, 8) == 2 && Pivot_Ticks(0x4000, 5) == 12,
+			"Pivots take the stock rate-of-turn time");
+	}
+
+	// Body lean: a motorcycle leans into a turn, a car rolls out of it, nothing when stopped or straight.
+	{
+		double const top = 8.0;
+		double const yaw_ref = (top / BodyLean::REF_RADIUS) * 65536.0 / (2.0 * BodyLean::PI);
+		float const bike_right = BodyLean::Roll(top, yaw_ref, top, true);
+		float const bike_left = BodyLean::Roll(top, -yaw_ref, top, true);
+		float const car_right = BodyLean::Roll(top, yaw_ref, top, false);
+		float const hard = BodyLean::Roll(top, yaw_ref * 10.0, top, true);
+		double const deg = 180.0 / BodyLean::PI;
+		Check(bike_right < 0.0f && bike_left > 0.0f && car_right > 0.0f, "Motorcycles lean into turns and cars roll out of them");
+		Check(std::abs(-bike_right * deg - BodyLean::BIKE_REF_DEGREES) < 0.5, "A motorcycle at top speed on the reference arc leans 25 degrees");
+		Check(std::abs(car_right * deg) <= BodyLean::CAR_MAX_DEGREES + 0.01 && std::abs(hard * deg) <= BodyLean::BIKE_MAX_DEGREES + 0.01,
+			"Lean is capped");
+		Check(BodyLean::Roll(0.0, yaw_ref, top, true) == 0.0f && BodyLean::Roll(top, 0.0, top, true) == 0.0f,
+			"No lean when stopped or driving straight");
+	}
+
+	// Forward U-turn opening semicircle stays inside its two cells with a wide radius.
+	{
+		Vec2 const c0 = Centre(40, 40);
+		Vec2 const n = Vec2{c0.X, c0.Y - CELL};
+		Vec2 const w = Vec2{c0.X - CELL, c0.Y};
+		Vec2 const w2 = Vec2{w.X - CELL, w.Y};
+		Vec2 const leg1_target = Along(n, 0x8000, 32);
+		Segment const leg1 = Plan_Segment(c0, 0x4000, leg1_target, 0xC000);
+		int min_r1 = 1 << 20;
+		bool in1 = true;
+		for (int d = 0; d <= leg1.Length; d += 2) {
+			Pose const p = Sample(leg1, d, 0x4000);
+			Vec2 const cc = Cell_Centre_Of(p.At);
+			in1 = in1 && (cc == c0 || cc == n);
+			min_r1 = std::min(min_r1, Radius_At(leg1, d));
+		}
+		Pose const leg2_target = Pass_Pose(n, w, true, w2, true, false, 0x6000);
+		Segment const leg2 = Plan_Segment(Sample(leg1, leg1.Length, 0xC000).At, 0xC000, leg2_target.At, leg2_target.Heading16);
+		int min_r2 = 1 << 20;
+		bool in2 = true;
+		for (int d = 0; d <= leg2.Length; d += 2) {
+			Pose const p = Sample(leg2, d, 0xC000);
+			Vec2 const cc = Cell_Centre_Of(p.At);
+			in2 = in2 && (cc == n || cc == w);
+			min_r2 = std::min(min_r2, Radius_At(leg2, d));
+		}
+		std::printf("  U-turn leg1 min radius %d (len %d), leg2 min radius %d (len %d)\n", min_r1, leg1.Length, min_r2, leg2.Length);
+		Check(in1 && min_r1 >= 90, "U-turn opening semicircle stays in two cells with radius >= 90");
+		Check(in2 && min_r2 >= 75, "U-turn exit leg stays in two cells with radius >= 75");
 	}
 
 	std::printf("\n%d failure(s)\n", Failures);

@@ -78,10 +78,9 @@ static int BenchmarkFrames = 0;
 static bool FrameChecksum = false;
 
 /*
- * [Benchmark] AIMode= (every computer seat) and AIMode<N>= (seat MultiN of SPAWN.INI) force a
- * computer seat "new" or "classic" for a harness match. Read once here; the house stores the value it is given.
+ * [Benchmark] AIMode= (every computer seat) and AIMode<N>= (seat MultiN of SPAWN.INI) are parsed
+ * into SpawnConfig.SeatAIForce so they participate in Session_Identity_CRC().
  */
-static int SeatForce[SpawnerConfigClass::SLOT_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static std::vector<std::pair<NodeNameType const *, int>> SeatNodeForce;
 
 /*
@@ -103,6 +102,24 @@ extern bool Phase1_Optimisations;
  * [Benchmark] Phase2Opt=no runs the original simulation code paths. Defined in logic.cpp.
  */
 extern bool Phase2_Optimisations;
+
+
+/*
+ * Loopback-only check for [Soak] order injection so multi-process local soak tests keep working
+ * while non-loopback multiplayer matches reject injected orders.
+ */
+static bool Spawner_Is_Loopback_Only(SpawnerConfigClass const & cfg)
+{
+	if (cfg.TunnelPort != 0) {
+		return(false);
+	}
+	for (int index = 0; index < cfg.HumanCount && index < SpawnerConfigClass::SLOT_COUNT; index++) {
+		if (index != cfg.LocalSlot && cfg.Slots[index].Address != "127.0.0.1") {
+			return(false);
+		}
+	}
+	return(true);
+}
 
 
 /// <summary>Frames to run before a benchmark launch exits, or 0 when it runs normally.</summary>
@@ -636,7 +653,7 @@ static void Spawner_Seat_Computers(void)
 		node->Player.Personality = seat.Personality;
 		node->Player.SpawnChoice = seat.StartingPosition;
 		node->Player.AlliesMask = Spawner_Allies_Mask(seat);
-		SeatNodeForce.emplace_back(node, SeatForce[index]);
+		SeatNodeForce.emplace_back(node, SpawnConfig.SeatAIForce[index]);
 
 		// Session difficulty is numbered the opposite way round from a seat's handicap.
 		if (SpawnConfig.AINamesByDifficulty) {
@@ -689,6 +706,7 @@ static void Spawner_Bind_Options(void)
 	Session.Options.MultipleQueues = SpawnConfig.MultipleQueues;
 	Session.Options.FriendlyFire = SpawnConfig.FriendlyFire;
 	Session.Options.SharedCredits = SpawnConfig.SharedCredits;
+	Session.Options.BuildOffAlly = SpawnConfig.BuildOffAlly;
 	// SPAWN.INI has no key for it, and a value left by a skirmish or an older save would fail the match hash.
 	Session.Options.ShrinkingZone = true;
 	Session.Options.MCVRedeploy = SpawnConfig.MCVRedeploy;
@@ -934,8 +952,11 @@ static bool Spawner_Setup_Campaign(void)
 
 	// A fresh launch carries nothing over, so the file's flags replace an earlier mission's.
 	new (&Environment) EnvironmentClass;
-	for (int index = 0; index < SpawnerConfigClass::GLOBAL_FLAG_COUNT; index++) {
-		Environment.Globals[index] = SpawnConfig.GlobalFlags[index] ? 1 : 0;
+	for (int index = 0; index < SpawnerConfigClass::GLOBAL_VALUE_COUNT; index++) {
+		int const val = (index < SpawnerConfigClass::GLOBAL_FLAG_COUNT && SpawnConfig.GlobalFlagValues[index] == 0 && SpawnConfig.GlobalFlags[index])
+			? 1
+			: SpawnConfig.GlobalFlagValues[index];
+		Environment.Globals[index] = val;
 	}
 
 	std::snprintf(Scen->ScenarioName, sizeof(Scen->ScenarioName), "%s", SpawnConfig.ScenarioName.c_str());
@@ -1047,22 +1068,21 @@ bool Spawner_Prepare(bool & gameloaded)
 	FrameChecksum = ini.Get_Bool("Benchmark", "FrameChecksum", false);
 	BackgroundMode = ini.Get_Bool("Benchmark", "Background", false);
 	AudioLogMode = BackgroundMode && ini.Get_Bool("Benchmark", "AudioLog", false);
-	Soak_Inject_Configure(ini, 0);
+	bool const is_mp = (SpawnConfig.Launch_Type() == SpawnerConfigClass::LaunchType::Multiplayer);
+	if (!is_mp || Spawner_Is_Loopback_Only(SpawnConfig)) {
+		Soak_Inject_Configure(ini, SpawnConfig.LocalSlot);
+	}
 	Viewdiag_Configure(ini);
-	Benchplay_Configure(ini);
+	if (!is_mp) {
+		Benchplay_Configure(ini);
+	}
 	Menuprobe_Configure(ini);
 	KeyHold_Configure(ini);
 	Phase1_Optimisations = ini.Get_Bool("Benchmark", "Phase1Opt", true);
 	Phase2_Optimisations = ini.Get_Bool("Benchmark", "Phase2Opt", true);
-	{
-		int const every = AISeat::Parse_Force(ini.Get_String("Benchmark", "AIMode").c_str());
-		for (int index = 0; index < SpawnerConfigClass::SLOT_COUNT; index++) {
-			std::string const entry = "AIMode" + std::to_string(index + 1);
-			int const one = AISeat::Parse_Force(ini.Get_String("Benchmark", entry.c_str()).c_str());
-			SeatForce[index] = one != AISeat::FORCE_NONE ? one : every;
-			if (SeatForce[index] != AISeat::FORCE_NONE) {
-				DebugString("[Spawner] Benchmark: seat %d forced %s\n", index + 1, AISeat::Name(SeatForce[index]));
-			}
+	for (int index = 0; index < SpawnerConfigClass::SLOT_COUNT; index++) {
+		if (SpawnConfig.SeatAIForce[index] != AISeat::FORCE_NONE) {
+			DebugString("[Spawner] Benchmark: seat %d forced %s\n", index + 1, AISeat::Name(SpawnConfig.SeatAIForce[index]));
 		}
 	}
 	if (BenchmarkFrames > 0 || FrameChecksum || !Phase1_Optimisations || !Phase2_Optimisations) {

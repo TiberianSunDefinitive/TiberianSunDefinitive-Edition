@@ -76,7 +76,10 @@ enum {
 	GPU_CFX_CRATE_FX = 28,
 	GPU_CFX_BLAST = 29,
 	GPU_CFX_SHOCK_FRONT = 30,
-	GPU_CFX_TENDRIL = 31
+	GPU_CFX_TENDRIL = 31,
+	GPU_CFX_BURROW = 32,
+	GPU_CFX_CRUST_SHARD = 33,
+	GPU_CFX_BOW_WAVE = 34
 };
 
 // A depth offset below this draws without a depth test.
@@ -136,8 +139,13 @@ bool GpuCfx_Can_Record(int needed = 1);
 void GpuCfx_Bench_Budget(int quads);
 int GpuCfx_Take_Dropped(void);
 
+// Bounding box in tactical-view pixels of any recorded CFX shapes (GROUND or WORLD) that sample the
+// terrain colour copy (_FxCopy: burrow crust collars and crust shards). False when none need it.
+bool GpuCfx_Terrain_Copy_Bounds(float & x0, float & y0, float & x1, float & y1);
+
 // Only called by bgfx renderer translation units (gpupost.cpp): draws one list into view_id,
-// vertices moved by (dx, dy). GROUND / WORLD: into the world target (hardware depth test).
+// vertices moved by (dx, dy). GROUND / WORLD: into the world target (hardware depth test),
+// optionally binding the pre-sprite terrain colour copy (ground_tex_idx, ground_w, ground_h).
 // LIGHT: onto the scene, pieces as scissors, tested in the shader against depth_tex_idx with the
 // world target at (dx, dy) in frame pixels and of size (w, h).
-void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness = 1.0f);
+void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness = 1.0f, uint16_t ground_tex_idx = 0xFFFFu, int ground_w = 0, int ground_h = 0);

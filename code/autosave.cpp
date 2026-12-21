@@ -20,6 +20,7 @@ void AutosaveClass::Set_Slot_Count(int count)
 	SlotCount = std::clamp(count, 0, MAX_SLOT_COUNT);
 	CampaignSlot = Held_Slot(CampaignSlot);
 	SkirmishSlot = Held_Slot(SkirmishSlot);
+	WdtSlot = Held_Slot(WdtSlot);
 }
 
 
@@ -29,10 +30,11 @@ void AutosaveClass::Set_Interval(int frames)
 }
 
 
-void AutosaveClass::Seed_Slots(int campaign, int skirmish)
+void AutosaveClass::Seed_Slots(int campaign, int skirmish, int wdt)
 {
 	CampaignSlot = Held_Slot(campaign);
 	SkirmishSlot = Held_Slot(skirmish);
+	WdtSlot = Held_Slot(wdt);
 }
 
 
@@ -83,7 +85,7 @@ bool AutosaveClass::Take_Armed(void)
 
 int AutosaveClass::Advance(KindType kind)
 {
-	int & slot = kind == KindType::Campaign ? CampaignSlot : SkirmishSlot;
+	int & slot = kind == KindType::Campaign ? CampaignSlot : (kind == KindType::Wdt ? WdtSlot : SkirmishSlot);
 	if (SlotCount <= 0) {
 		slot = 0;
 		return(0);
@@ -101,7 +103,7 @@ int AutosaveClass::Advance(KindType kind)
 /// </summary>
 std::string AutosaveClass::File_Name(KindType kind, int slot)
 {
-	char const * prefix = kind == KindType::Campaign ? "AUTOSAVE" : "AUTOSAVE_SKIRMISH";
+	char const * prefix = kind == KindType::Campaign ? "AUTOSAVE" : (kind == KindType::Wdt ? "AUTOSAVE_WDT" : "AUTOSAVE_SKIRMISH");
 
 	return(prefix + std::to_string(slot + 1) + ".SAV");
 }
@@ -118,7 +120,9 @@ int AutosaveClass::Held_Slot(int slot) const
 
 std::string Quick_Save_File_Name(AutosaveClass::KindType kind)
 {
-	return(kind == AutosaveClass::KindType::Campaign ? "QUICKSAVE.SAV" : "QUICKSAVE_SKIRMISH.SAV");
+	if (kind == AutosaveClass::KindType::Campaign) return("QUICKSAVE.SAV");
+	if (kind == AutosaveClass::KindType::Wdt) return("QUICKSAVE_WDT.SAV");
+	return("QUICKSAVE_SKIRMISH.SAV");
 }
 
 
@@ -130,40 +134,45 @@ void QuickSaveTieClass::Begin_Match(void)
 
 void QuickSaveTieClass::Saved(AutosaveClass::KindType kind)
 {
-	SavedIn[kind == AutosaveClass::KindType::Campaign ? 0 : 1] = Match;
+	int const idx = kind == AutosaveClass::KindType::Campaign ? 0 : (kind == AutosaveClass::KindType::Wdt ? 2 : 1);
+	SavedIn[idx] = Match;
 }
 
 
 bool QuickSaveTieClass::Can_Load(AutosaveClass::KindType kind) const
 {
-	unsigned const saved = SavedIn[kind == AutosaveClass::KindType::Campaign ? 0 : 1];
+	int const idx = kind == AutosaveClass::KindType::Campaign ? 0 : (kind == AutosaveClass::KindType::Wdt ? 2 : 1);
+	unsigned const saved = SavedIn[idx];
 	return(Match != 0 && saved == Match);
 }
 
 
-bool Save_List_Shows(SaveListKind list, bool campaign_save)
+bool Save_List_Shows(SaveListKind list, bool campaign_save, bool wdt_save)
 {
 	switch (list) {
 		case SaveListKind::Campaign:
 			return(campaign_save);
 		case SaveListKind::Skirmish:
-			return(!campaign_save);
+			return(!campaign_save && !wdt_save);
+		case SaveListKind::Wdt:
+			return(!campaign_save && wdt_save);
 		default:
 			return(true);
 	}
 }
 
 
-SaveListKind Save_List_Opening(SaveListKind asked, bool in_game, bool campaign_game, bool have_newest, bool newest_is_campaign)
+SaveListKind Save_List_Opening(SaveListKind asked, bool in_game, bool campaign_game, bool have_newest, bool newest_is_campaign,
+	bool wdt_game, bool newest_is_wdt)
 {
 	if (asked != SaveListKind::All) {
 		return(asked);
 	}
 	if (in_game) {
-		return(campaign_game ? SaveListKind::Campaign : SaveListKind::Skirmish);
+		return(campaign_game ? SaveListKind::Campaign : (wdt_game ? SaveListKind::Wdt : SaveListKind::Skirmish));
 	}
-	if (have_newest && !newest_is_campaign) {
-		return(SaveListKind::Skirmish);
+	if (have_newest) {
+		return(newest_is_campaign ? SaveListKind::Campaign : (newest_is_wdt ? SaveListKind::Wdt : SaveListKind::Skirmish));
 	}
 	return(SaveListKind::Campaign);
 }

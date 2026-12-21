@@ -553,7 +553,7 @@ class CreditsScreenClass : public ShellScreenClass
 			// Opened from the holotable menu, which stays up for it, the credits are drawn on the holotable
 			// (queue/w2/holopages-2520.md, part 2). After a campaign's last mission (Show_Who_Was_Responsible from the
 			// game's flow) the holotable has been released and is not presenting: there they stay the flat page.
-			if (Video_Shell_Presenting()) {
+			if (Shell_Holo_Available()) {
 				Use_Holotable();
 			}
 		}
@@ -566,6 +566,15 @@ class CreditsScreenClass : public ShellScreenClass
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual bool Tick(DWORD now) override;
 		virtual int Abandoned(void) override {return(0);}
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
 
 	private:
 		CreditRollType const & Current(void) const {return(Rolls[Roll]);}
@@ -826,7 +835,7 @@ void CreditsScreenClass::Render(ShellCanvasClass & canvas)
 	} else {
 		status = std::string("ROLLING ") + SPEED_LABELS[SpeedIndex];
 	}
-	Header(canvas, "CREDITS", "CRD 07", {
+	Header(canvas, "CREDITS", "", {
 		{"ROLL", roll.Name, roll.Accent, SHELL_BLACK},
 		{"STATUS", status, SHELL_PANEL2, Paused ? SHELL_AMBER : SHELL_WHITE},
 	});
@@ -836,8 +845,9 @@ void CreditsScreenClass::Render(ShellCanvasClass & canvas)
 	Render_Controls(canvas, SIDE_X, CONTENT_TOP, SIDE_W, CONTENT_BOTTOM - CONTENT_TOP);
 
 	// The way out.
-	float backx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
-	Button(canvas, backx, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, true);
+	bool const holo = Holo_Drawing(canvas);
+	float const backx = holo ? SHELL_MARGIN : (SHELL_MARGIN + SHELL_CONTENT_W - 560.0f);
+	Button(canvas, backx, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, !holo);
 }
 
 
@@ -861,7 +871,9 @@ void CreditsScreenClass::Render_Tabs(ShellCanvasClass & canvas)
 		} else {
 			Shell_Quiet_Ground(canvas, x, TABS_Y, w, TABS_H, hover);
 		}
-		canvas.Fill(x, TABS_Y, 8.0f, TABS_H, roll.Accent);
+		if (!(selected && Holo_Drawing(canvas))) {
+			canvas.Fill(x, TABS_Y, 8.0f, TABS_H, roll.Accent);
+		}
 
 		canvas.Text(x + 36.0f, TABS_Y + 54.0f, roll.Name, SHELL_FONT_DISPLAY, 34.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
 
@@ -962,14 +974,9 @@ void CreditsScreenClass::Render_Roll(ShellCanvasClass & canvas, float x, float y
 	}
 	PageMarquees.Open = open;
 
-	// The roll fades in at the foot and out at the head.
-	int const strips = 16;
-	float const strip = 8.0f;
-	for (int index = 0; index < strips; index++) {
-		int alpha = 255 * (strips - index) / (strips + 1);
-		canvas.Fill(vx, vy + index * strip, vw, strip, SHELL_PANEL, alpha);
-		canvas.Fill(vx, vy + vh - (index + 1) * strip, vw, strip, SHELL_PANEL, alpha);
-	}
+	// Smooth top and bottom roll fade gradients (replacing stepped 8px strips).
+	canvas.Fill_Linear_Gradient(vx, vy, vw, 148.0f, SHELL_PANEL, 255, SHELL_PANEL, 0, true, 1.35f);
+	canvas.Fill_Linear_Gradient(vx, vy + vh - 148.0f, vw, 148.0f, SHELL_PANEL, 0, SHELL_PANEL, 255, true, 1.35f);
 	canvas.Clear_Clip();
 
 	if (Paused) {

@@ -26,6 +26,7 @@
 /// <param name="stem">The speech file's name without extension, for example "00-I074".</param>
 /// <param name="cabal">Is the CABAL voice set mounted (the Nod side) rather than EVA?</param>
 void Speech_Caption_Post(char const * stem, bool cabal);
+void Speech_Caption_Post_Text(char const * stem, char const * text, bool cabal);
 
 /// <summary>
 /// Drops expired lines and returns the cue the HUD should show.

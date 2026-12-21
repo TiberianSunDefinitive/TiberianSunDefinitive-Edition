@@ -24,6 +24,7 @@ keys:
   - VeinholeMonsters
   - VeinholeMonsterStrength
   - VeinholeShrinkRate
+  - VeinholeSlopeReach
   - VeinholeTypeClass
   - VeinholeWarhead
   - WeedCapacity
@@ -122,6 +123,8 @@ A step takes 1 to 5 cells off the monster's frontier — the queue of cells it h
 5. the monster has handed out fewer than [`MaxVeinholeGrowth`](/keys/maxveinholegrowth/) frontier entries.
 
 A queued cell is scored from the current frame divided by fifty plus a random figure of one to fifty. The base therefore rises by one every fifty frames, while two draws of the jitter can differ by as much as forty-nine — what the base takes 2,450 frames, nearly three minutes of play, to accumulate. Two cells queued anywhere inside that span can come out in either order, which is why the field advances unevenly rather than as a ring.
+
+When [`VeinholeSlopeReach`](/keys/veinholeslopereach/) is `0` or greater, each cell outside the monster's three-by-three pit carries a slope step count: flat cells at the pit's rim height reached across flat ground of that same height stay at `0`, stepping onto a ramp or a different height starts counting at `1`, and every step from a counted cell adds `1`. The monster stops queuing or spilling veins into cells past `VeinholeSlopeReach`. Preplaced veins beyond the limit stay claimed and are not removed when the scenario loads, but they do not expand further and are not re-queued after harvesting. If flat veins later wrap around a slope and reach a capped cell at a lower count, that count propagates outward and re-queues mature cells with eligible neighbors.
 
 A step runs at all only while the monster has handed out no more than `MaxVeinholeGrowth` minus 40 frontier entries, covers no more than `MaxVeinholeGrowth` minus 100 mature cells, and the scenario's [`VeinGrowthEnabled`](/keys/veingrowthenabled/) switch is on. The [Vein growth](/mapping/actions/taction-vein-growth/) trigger action turns that switch on and off during play.
 

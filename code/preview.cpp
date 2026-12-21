@@ -22,7 +22,9 @@
 #include "dsurface.h"
 #include "globals.h"
 #include "house.h"
+#include "imagefallback.h"
 #include "inline.h"
+#include "pngsurface.h"
 #include "isotype.h"
 #include "language/language.h"
 #include "lightcon.h"
@@ -737,15 +739,21 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 	}
 
 	Rect rect = ini.Get_Rect(PREVIEW, "Size", Map.LocalRect);
+	if (rect.Width <= 0 || rect.Height <= 0) {
+		return(false);
+	}
 
 	SurfacePtr = new DSurface(rect.Width, rect.Height);
 	SurfacePtr->Fill(0);
 
 	int size = AlternateSurface->Get_Width() * AlternateSurface->Get_Height() * AlternateSurface->Bytes_Per_Pixel();
-	int length = ini.Get_UUBlock(PREVIEWPACK, (unsigned char *)AlternateSurface->Lock(), size);
+	unsigned char * buffer = (unsigned char *)AlternateSurface->Lock();
+	if (buffer == NULL) {
+		return(false);
+	}
+	int length = ini.Get_UUBlock(PREVIEWPACK, buffer, size);
 
 	if (length > 0) {
-		unsigned char *buffer = (unsigned char *)AlternateSurface->Lock();
 		BufferStraw bstraw(buffer, length);
 		LZOStraw uncomp(LZOStraw::DECOMPRESS);
 		uncomp.Get_From(&bstraw);
@@ -758,7 +766,6 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 			for (int x = 0; x < SurfacePtr->Get_Width(); x++) {
 				if (uncomp.Get(rgb, sizeof(rgb)) != sizeof(rgb)) {
 					SurfacePtr->Unlock();
-					AlternateSurface->Unlock();
 					AlternateSurface->Unlock();
 					return(false);
 				}
@@ -775,7 +782,6 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 		}
 
 		SurfacePtr->Unlock();
-		AlternateSurface->Unlock();
 		AlternateSurface->Unlock();
 
 		// Stored previews bake veinholes, bridges and railways in as pure black. Chunky blobs are
@@ -992,6 +998,8 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 			Waypoints[i].NormY = std::clamp(exp_ny[i], 0.05f, 0.95f);
 			Waypoints[i].Valid = true;
 		}
+	} else {
+		AlternateSurface->Unlock();
 	}
 
 	return(true);
@@ -1033,22 +1041,36 @@ bool MapPreviewClass::Read_PCX_Preview(char const * filename)
 		}
 	}
 
-	CCFileClass file(filename);
+	auto load_png = [](std::string_view png_name) -> Surface * {
+		std::string const path(png_name);
+		CCFileClass png_file(path.c_str());
+		return(Read_PNG_Surface(png_file));
+	};
+	auto load_pcx = [](std::string_view pcx_name) -> Surface * {
+		std::string const path(pcx_name);
+		CCFileClass pcx_file(path.c_str());
+		if (!pcx_file.Is_Available()) {
+			return(NULL);
+		}
+		return(Read_PCX_File(pcx_file));
+	};
+	Surface * surf = (filename != NULL)
+		? ImageFallback::Resolve_Image(ImageFallback::CallerKind::MapPreview, filename, load_png, load_pcx)
+		: NULL;
 
-	if (file.Is_Available()) {
+	if (surf != NULL && surf->Get_Width() && surf->Get_Height()) {
 		if (SurfacePtr != NULL) {
 			delete SurfacePtr;
 			SurfacePtr = NULL;
 		}
-		Surface *surf = Read_PCX_File(file);
-
-		if (surf != NULL && surf->Get_Width() && surf->Get_Height()) {
-			SurfacePtr = new DSurface(surf->Get_Width(), surf->Get_Height());
-			SurfacePtr->Fill(TBLACK);
-			SurfacePtr->Blit_From(*surf);
-			delete surf;
-			return(true);
-		}
+		SurfacePtr = new DSurface(surf->Get_Width(), surf->Get_Height());
+		SurfacePtr->Fill(TBLACK);
+		SurfacePtr->Blit_From(*surf);
+		delete surf;
+		return(true);
+	}
+	if (surf != NULL) {
+		delete surf;
 	}
 
 	return(false);
@@ -1098,7 +1120,7 @@ bool MapPreviewClass::Read_INI_Preview(char const * filename)
 					section[0] = '\0';
 				}
 				CCINIClass ini;
-				BufferStraw straw(buffer, (section != NULL) ? (section - buffer - 1) : length);
+				BufferStraw straw(buffer, (section != NULL) ? (int)(section - buffer) : length);
 				ini.Load(straw, false);
 				bool result = Read_INI(ini);
 				delete [] buffer;
@@ -1314,6 +1336,9 @@ bool MapPreviewClass::Write_Raw(char const * path) const
 /// <param name="filename">The scenario file that was loaded.</param>
 void MapPreviewClass::Cache_Loaded_Map(char const * filename)
 {
+	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+		return;
+	}
 	char path[MAX_PATH];
 	if (!Preview_Cache_Path(filename, path, sizeof(path)) || GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
 		return;

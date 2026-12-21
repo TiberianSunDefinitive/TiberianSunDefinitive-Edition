@@ -251,6 +251,7 @@ int main()
 		"the wave ends on its last frame");
 	Check(ScanWave::Front_Leptons(30.0f, 8, 30) == 9.0f * 256.0f && ScanWave::Front_Leptons(0.0f, 8, 30) == 0.0f,
 		"the front runs from the target out to the edge of the last ring");
+	Check(ScanWave::Front_Alpha(20.0f, 30) == 0.0f, "the pulse fades before the reveal ends");
 	Check(ScanWave::Front_Alpha(30.0f, 30) == 0.0f && ScanWave::Front_Alpha(10.0f, 30) == 1.0f,
 		"the front fades out as the wave ends");
 

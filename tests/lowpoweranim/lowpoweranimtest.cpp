@@ -264,7 +264,8 @@ void Test_Source_Contracts(void)
 		"Do_MISSION_MISSILE starts BANIM_SPECIAL_ONE and displaces BANIM_ACTIVE_ONE");
 
 	std::string const detach = Extract_Block(b_cpp, "void BuildingClass::Detach_Anim(", "void BuildingClass::End_Anim(");
-	Check(detach.find("BuildingAnimLogic::Silo_Launch_Restores_Active_One") != std::string::npos
+	Check(detach.find("BuildingAnimLogic::Silo_Next_Anim_On_Detach") != std::string::npos
+		&& detach.find("BuildingAnimLogic::SiloAnimAction::RestoreActiveOne") != std::string::npos
 		&& detach.find("Begin_Anim(BANIM_ACTIVE_ONE") != std::string::npos,
 		"Detach_Anim restores BANIM_ACTIVE_ONE when silo BANIM_SPECIAL_ONE finishes");
 	Check(detach.find("BuildingAnimLogic::Firestorm_Hood_Starts_Active_Two") != std::string::npos

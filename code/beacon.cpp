@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "beacondelete.h"
 
 #include "beacon.h"
 
@@ -30,6 +31,8 @@
 #include "event.h"
 #include "font.h"
 #include "globals.h"
+#include "goptions.h"
+#include "options.h"
 #include "house.h"
 #include "hud.h"
 #include "language/language.h"
@@ -42,6 +45,8 @@
 #include "rules.h"
 #include "scheme.h"
 #include "session.h"
+#include "shellscreen.h"
+#include "spatialaudio.h"
 #include "spawner.h"
 #include "stimer.h"
 #include "surface.h"
@@ -173,6 +178,10 @@ bool Local_Player_May_Place(void)
 /// </summary>
 void Play_Placed_Sound(void)
 {
+	if (Options.IsDiegeticUiAudio && Spatial.Available()) {
+		Shell_Play_Sound(SHELL_SFX_BEACON);
+		return;
+	}
 	VocType voc = VocClass::From_Name("DSAPING1");
 	if (voc == VOC_NONE) {
 		voc = Rule->GenericBeep;
@@ -698,6 +707,35 @@ void Beacon_Unselect(void)
 		_SelectedSlot = -1;
 		Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	}
+}
+
+
+bool Beacon_Delete_Selected(void)
+{
+	bool const may_place = Local_Player_May_Place();
+	bool const alive = (may_place && _SelectedSlot >= 0 && PlayerPtr != NULL && Find_Beacon(PlayerPtr->HeapID, _SelectedSlot) >= 0);
+	BeaconDelete::DeleteDecision const decision = BeaconDelete::Resolve_Delete_Command(
+		may_place,
+		_SelectedSlot,
+		alive,
+		_LabelSlot >= 0,
+		_LabelSlot,
+		false,
+		false);
+	if (decision.CancelLabel) {
+		Close_Label(false);
+	}
+	if (decision.ClearStaleSelection) {
+		_SelectedSlot = -1;
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	}
+	if (decision.RemoveBeaconSlot >= 0) {
+		_SelectedSlot = -1;
+		Request_Remove(decision.RemoveBeaconSlot);
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		return(true);
+	}
+	return(false);
 }
 
 

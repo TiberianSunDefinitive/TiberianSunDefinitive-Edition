@@ -9,6 +9,11 @@
 
 #pragma once
 
+#include "multitibstorage.h"
+#include "savestamps.h"
+
+#include <vector>
+
 
 class StorageClass
 {
@@ -32,13 +37,25 @@ class StorageClass
 		template<typename S>
 		void Serialize(S & stream)
 		{
-			stream.Serialize(Values);
+			stream.Serialize(Store.Builtin);
+			if (stream.Version() >= SaveStamps::Storage_And_Harvester_Refinery) {
+				int extra_count = static_cast<int>(Store.Extra.size());
+				stream.Serialize(extra_count);
+				if (stream.Is_Loading()) {
+					if (!MultiTibStorage::Extra_Count_Valid(extra_count)) {
+						stream.Fail();
+						return;
+					}
+					Store.Extra.assign(static_cast<size_t>(extra_count), 0);
+				}
+				for (int i = 0; i < extra_count; ++i) {
+					stream.Serialize(Store.Extra[static_cast<size_t>(i)]);
+				}
+			} else if (stream.Is_Loading()) {
+				Store.Extra.clear();
+			}
 		}
 
 	private:
-		/*
-		 * This is the amount held of each tiberium type, one slot per Tiberiums heap entry.
-		 * Keeping them apart is what lets a refinery pay the right value for a mixed load.
-		 */
-		int Values[4];
+		MultiTibStorage::SlotStore Store;
 };

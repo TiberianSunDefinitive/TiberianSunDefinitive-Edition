@@ -29,6 +29,7 @@ class JumpjetLocomotionClass : public LocomotionClass
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
+		virtual HRESULT STDMETHODCALLTYPE Link_To_Object(void * object) override;
 		virtual boolean STDMETHODCALLTYPE Is_Moving(void) override;
 		virtual Coord STDMETHODCALLTYPE Destination(void) override;
 		virtual Coord STDMETHODCALLTYPE Head_To_Coord(void) override;
@@ -131,4 +132,14 @@ class JumpjetLocomotionClass : public LocomotionClass
 
 		int Hostile_Structure_Distance(void);
 		bool Hold_Altitude(void);
+
+		int Effective_Turn_Rate(void) const;
+		int Effective_Speed(void) const;
+		double Effective_Climb(void) const;
+		int Effective_Cruise_Height(void) const;
+		double Effective_Acceleration(void) const;
+		double Effective_Wobbles_Per_Second(void) const;
+		int Effective_Wobble_Deviation(void) const;
+		int Effective_Cloak_Detection_Radius(void) const;
+		bool Is_No_Wobbles(void) const;
 };

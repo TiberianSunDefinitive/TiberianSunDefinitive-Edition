@@ -8,6 +8,7 @@ add_executable(GameDirs
     "${CMAKE_SOURCE_DIR}/code/cdfile.cpp"
     "${CMAKE_SOURCE_DIR}/code/bfiofile.cpp"
     "${CMAKE_SOURCE_DIR}/code/rawfile.cpp"
+    "${CMAKE_SOURCE_DIR}/code/fileerrorlog.cpp"
     "${CMAKE_SOURCE_DIR}/code/dbgprint.cpp"
     "${CMAKE_SOURCE_DIR}/code/ini.cpp"
     "${CMAKE_SOURCE_DIR}/code/b64pipe.cpp"

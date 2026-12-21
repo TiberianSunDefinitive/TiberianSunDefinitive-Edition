@@ -56,8 +56,11 @@
 #include <cstdlib>
 #include <optional>
 
-#define SCEN_LOCAL_COUNT 50
-#define SCEN_GLOBAL_COUNT 50
+#include "runidentity.h"
+#include "scenvarstore.h"
+
+#define SCEN_LOCAL_COUNT ScenVarStore::EXTENDED_FLAG_COUNT
+#define SCEN_GLOBAL_COUNT ScenVarStore::EXTENDED_FLAG_COUNT
 
 class CRCEngine;
 class INIClass;
@@ -393,6 +396,7 @@ class ScenarioClass {
 		bool IsTibGrowth;
 		bool IsVeinGrowth;
 		bool IsIceGrowth;
+		bool IsIceDestruction;
 
 		/*
 		**	If a bridge has been destroyed, then this flag will be set to true.
@@ -588,6 +592,12 @@ class ScenarioClass {
 		 * then the player's own side supplies the speech instead.
 		 */
 		SideType SpeechSide;
+
+		// Optional campaign interface side independent of country and speech side.
+		SideType SidebarSide;
+
+		// Playthrough run identity written into saves and kept across restarts and campaign transitions.
+		RunIdentity::Id RunId;
 
 		/*
 		 * This is how far the player has progressed through the campaign's branching map

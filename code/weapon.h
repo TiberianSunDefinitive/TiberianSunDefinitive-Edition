@@ -41,6 +41,8 @@
 #include "threat.hh"
 #include "weapon.hh"
 
+#include <string>
+
 class ParticleSystemTypeClass;
 class AnimTypeClass;
 class WarheadTypeClass;
@@ -74,6 +76,9 @@ class WeaponTypeClass : public AbstractTypeClass
 
 		char const * Name(void) const {return(IniName);}
 		bool Read_INI(CCINIClass const & ini);
+		void Read_Single_Burst_Report(CCINIClass const & ini);
+		void Read_Local_Electric_Bolt(CCINIClass const & ini);
+		void Read_Local_Attack_Cursors(CCINIClass const & ini);
 		ThreatType Allowed_Threats(void) const;
 		bool Is_Wall_Destroyer(void) const;
 
@@ -294,6 +299,30 @@ class WeaponTypeClass : public AbstractTypeClass
 		 * this flag will be true (DeleteOnSuicide=). It has no effect unless Suicide= is set.
 		 */
 		bool IsDeleteOnSuicide;
+
+		// Play Report= only on the first shot of a burst (SingleBurstReport=).
+		bool IsSingleBurstReport;
+
+		// Aircraft spawner trigger weapon (Spawner=).
+		bool IsSpawner;
+
+		// Reveal spawner firer to target house on fire (RevealOnFire=).
+		bool IsRevealOnFire;
+
+		// Presentation-only electric bolt settings (never serialized or checksummed).
+		bool IsElectricBolt;
+		int EBoltSegmentCount;
+		int EBoltLifetime;
+		int EBoltIterations;
+		float EBoltDeviation;
+		RGBClass EBoltColor1;
+		RGBClass EBoltColor2;
+		RGBClass EBoltColor3;
+
+		// Presentation-only custom attack cursor action names (never serialized or checksummed).
+		std::string CursorAttackName;
+		std::string CursorStayAttackName;
 };
 
 ArmorType Armor_From_Name(char const * name);
+char const * Armor_Name_From_Type(ArmorType armor);

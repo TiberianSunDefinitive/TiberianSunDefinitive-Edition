@@ -17,7 +17,7 @@ target_compile_options(Mp4MovieTest PRIVATE
     $<$<CONFIG:Release>:/MT /EHsc /Zc:__cplusplus>
 )
 
-target_link_libraries(Mp4MovieTest PRIVATE kernel32 user32 shell32 mfplat mfreadwrite mfuuid ole32 propsys dsound)
+target_link_libraries(Mp4MovieTest PRIVATE kernel32 user32 shell32 mfplat mfreadwrite mfuuid ole32 propsys)
 
 set_target_properties(Mp4MovieTest PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

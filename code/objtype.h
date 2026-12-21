@@ -66,6 +66,8 @@ class ObjectTypeClass : public AbstractTypeClass
 		VoxelDataStruct Voxel;
 		VoxelDataStruct AuxVoxel;
 		VoxelDataStruct AuxVoxel2;
+		VoxelDataStruct WaterVoxel;
+		VoxelDataStruct NoSpawnVoxel;
 
 		/*
 		 * This is the largest dimension of this object type's artwork in pixels -- the widest
@@ -79,6 +81,7 @@ class ObjectTypeClass : public AbstractTypeClass
 		 * vehicle. If VOC_NONE, then the crushing happens silently.
 		 */
 		VocType CrushSound;
+		VocType AmbientSound;
 
 		/*
 		**	This is the base name of the graphic data associated with this object
@@ -175,6 +178,12 @@ class ObjectTypeClass : public AbstractTypeClass
 		 */
 		bool IsIgnoresFirestorm;
 
+		// Presentation-only: use GraphicName + "W" voxel model while on water (WaterAlt=).
+		bool IsWaterAlt;
+
+		// Presentation-only: use GraphicName + "WO" voxel model when no spawned aircraft are docked (NoSpawnAlt=).
+		bool IsNoSpawnAlt;
+
 		/*
 		 * These are the caches of rendered voxel images -- one per model, plus one for the
 		 * body's shadow. A frame already rendered at a given facing is blitted from the cache
@@ -184,6 +193,8 @@ class ObjectTypeClass : public AbstractTypeClass
 		VoxelIndexClass AuxVoxelIndex;
 		VoxelIndexClass ShadowVoxelIndex;
 		VoxelIndexClass AuxVoxel2Index;
+		VoxelIndexClass WaterVoxelIndex;
+		VoxelIndexClass NoSpawnVoxelIndex;
 
 		//--------------------------------------------------------------------
 		ObjectTypeClass(char const * ininame = NULL);
@@ -217,6 +228,7 @@ class ObjectTypeClass : public AbstractTypeClass
 		void Fetch_Voxel_Image(void);
 		void Fetch_Aux_Voxel_Image(void);
 		void Fetch_Normal_Image(void);
+		void Read_Local_Water_Alt(CCINIClass const & ini);
 
 		void Theater_Naming_Convention(char * name, TheaterType theater) const;
 		void const * Fetch_Temperate_Fallback(char const * fullname, TheaterType theater, bool demand_load, char * out_temperate = NULL, int out_size = 0, bool allow_loose = false) const;
@@ -230,6 +242,8 @@ class ObjectTypeClass : public AbstractTypeClass
 			AuxVoxelIndex.Clear();
 			ShadowVoxelIndex.Clear();
 			AuxVoxel2Index.Clear();
+			WaterVoxelIndex.Clear();
+			NoSpawnVoxelIndex.Clear();
 		}
 
 		static void const * SelectShapes;

@@ -50,11 +50,13 @@
 #include "globals.h"
 #include "incdec.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "tracker.h"
+#include "trailercadence.h"
 #include "vector.h"
 #include "weapon.h"
 
@@ -96,12 +98,14 @@ BulletTypeClass::BulletTypeClass(char const * name) :
 	IsAnimPalette(false),
 	IsSplits(false),
 	IsAntiVehicle(false),
+	IsTorpedo(false),
 	Cluster(1),
 	AirburstWeapon(NULL),
 	Elasticity(.75),
 	Acceleration(3),
 	Color(0),
 	Trailer(0),
+	SpawnDelay(TrailerCadence::DEFAULT_SPAWN_DELAY),
 	ROT(0),
 	RetargetAccuracy(0),
 	Arming(0),
@@ -179,6 +183,7 @@ bool BulletTypeClass::Read_INI(CCINIClass const & ini)
 		IsAirburst = ini.Get_Bool(Name(), "Airburst", IsAirburst);
 		Cluster = ini.Get_Int(Name(), "Cluster", Cluster);
 		IsAntiVehicle = ini.Get_Bool(Name(), "AV", IsAntiVehicle);
+		IsTorpedo = ini.Get_Bool(Name(), "Torpedo", IsTorpedo);
 		IsSplits = ini.Get_Bool(Name(), "Splits", IsAirburst);
 		RetargetAccuracy = ini.Get_Float(Name(), "RetargetAccuracy", RetargetAccuracy);
 
@@ -192,6 +197,7 @@ bool BulletTypeClass::Read_INI(CCINIClass const & ini)
 		AnimLow = ArtINI.Get_Int(Graphic_Name(), "AnimLow", AnimLow);
 		AnimHigh = ArtINI.Get_Int(Graphic_Name(), "AnimHigh", AnimHigh);
 		AnimRate = ArtINI.Get_Int(Graphic_Name(), "AnimRate", AnimRate);
+		SpawnDelay = TrailerCadence::Sanitize_Spawn_Delay(ArtINI.Get_Int(Graphic_Name(), "SpawnDelay", SpawnDelay));
 
 		IsAnimPalette = ArtINI.Get_Bool(Graphic_Name(), "AnimPalette", IsAnimPalette);
 
@@ -296,6 +302,12 @@ void BulletTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Arming);
 	crc(IsSplits);
 	crc(RetargetAccuracy);
+	if (IsTorpedo) {
+		crc(IsTorpedo);
+	}
+	if (SpawnDelay != TrailerCadence::DEFAULT_SPAWN_DELAY) {
+		crc(SpawnDelay);
+	}
 }
 
 
@@ -353,6 +365,16 @@ void BulletTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(AnimHigh);
 	stream.Serialize(AnimRate);
 	stream.Serialize(Tumble);
+	if (stream.Version() >= SaveStamps::Combat_Options) {
+		stream.Serialize(IsTorpedo);
+	} else if (stream.Is_Loading()) {
+		IsTorpedo = false;
+	}
+	if (stream.Version() >= SaveStamps::Anim_And_Visual_Options) {
+		stream.Serialize(SpawnDelay);
+	} else if (stream.Is_Loading()) {
+		SpawnDelay = TrailerCadence::DEFAULT_SPAWN_DELAY;
+	}
 }
 
 

@@ -1,10 +1,7 @@
 ---
 key: LightIntensity
-summary: The brightness of the glow a structure casts over the ground around it.
+summary: The brightness of the glow a structure or terrain object casts over the ground around it.
 see_also: [LightVisibility, LightRedTint, LightGreenTint, LightBlueTint, HasSpotlight, "system:power"]
-when_omitted:
-  kind: value
-  value: "0"
 ---
 
 ```ini title="rules.ini"

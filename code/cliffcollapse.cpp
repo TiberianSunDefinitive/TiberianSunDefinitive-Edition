@@ -158,7 +158,11 @@ float H(unsigned a, unsigned b)
 
 Coord Cell_Centre(int x, int y)
 {
-	Coord c = Map[Cell(x, y)].Cell_Coord();
+	Cell const cell(x, y);
+	if (!Map.In_Radar(cell)) {
+		return Coord(0, 0, 0);
+	}
+	Coord c = Map[cell].Cell_Coord();
 	c.Z = Map.Get_Height_GL(c);
 	return c;
 }
@@ -652,7 +656,8 @@ bool Soil_Visible(SoilEvent const & ev)
 		return true;
 	}
 	for (SoilCell const & c : ev.Cells) {
-		if (Visible(Map[Cell(c.CellX, c.CellY)].Cell_Coord())) {
+		Cell const cell(c.CellX, c.CellY);
+		if (Map.In_Radar(cell) && Visible(Map[cell].Cell_Coord())) {
 			return true;
 		}
 	}
@@ -670,12 +675,18 @@ void Soil_Recentre(SoilEvent & ev)
 {
 	long long sx = 0;
 	long long sy = 0;
+	int used = 0;
 	for (SoilCell const & c : ev.Cells) {
-		Coord const at = Map[Cell(c.CellX, c.CellY)].Cell_Coord();
+		Cell const cell(c.CellX, c.CellY);
+		if (!Map.In_Radar(cell)) {
+			continue;
+		}
+		Coord const at = Map[cell].Cell_Coord();
 		sx += at.X;
 		sy += at.Y;
+		used++;
 	}
-	int const n = std::max(1, static_cast<int>(ev.Cells.size()));
+	int const n = std::max(1, used);
 	ev.Centre = Coord(static_cast<int>(sx / n), static_cast<int>(sy / n), 0);
 	ev.Centre.Z = Map.Get_Height_GL(ev.Centre);
 	ev.Scale = SM::Event_Scale(static_cast<int>(ev.Cells.size()));
@@ -810,7 +821,7 @@ int Soil_Ghosts(CliffFX::GhostPiece * out, int count, int max)
 				continue;
 			}
 			Cell const cell(c.CellX, c.CellY);
-			if (!Visible(Map[cell].Cell_Coord())) {
+			if (!Map.In_Radar(cell) || !Visible(Map[cell].Cell_Coord())) {
 				continue;
 			}
 			unsigned const seed = Soil_Cell_Seed(ev, c);
@@ -881,6 +892,9 @@ void CliffFX::Collapse_Begin(CellClass const * cptr)
 		return;
 	}
 	Check_Frame();
+	if (cptr->ITType < 0 || cptr->ITType >= IsometricTileTypes.Count() || IsometricTileTypes[cptr->ITType] == NULL) {
+		return;
+	}
 	IsometricTileTypeClass * ittype = IsometricTileTypes[cptr->ITType];
 	IsoTileSet const * image = static_cast<IsoTileSet const *>(ittype->Get_Image_Data());
 	if (ittype->Width <= 0 || image == nullptr) {
@@ -983,6 +997,7 @@ int CliffFX::Ghost_Pieces(GhostPiece * out, int max)
 	if (!Wanted()) {
 		return 0;
 	}
+	Check_Frame();
 	int count = 0;
 	for (Event & ev : _Events) {
 		if (!ev.Used || !Event_Visible(ev)) {
@@ -1089,6 +1104,7 @@ void CliffFX::Add_Lights(void)
 	if (!Wanted() || !GpuCfx_Recording()) {
 		return;
 	}
+	Check_Frame();
 	float const dev = Strength();
 	if (dev <= 0.0f) {
 		return;
@@ -1136,6 +1152,7 @@ void CliffFX::Shake(int & dx, int & dy)
 	if (!Wanted() || !AccessOptions.ScreenShake) {
 		return;
 	}
+	Check_Frame();
 	Point2D const view(TacticalMap->TacPixelX + TacticalRect.Width / 2, TacticalMap->TacPixelY + TacticalRect.Height / 2);
 	float best = 0.0f;
 	unsigned seed = 0;

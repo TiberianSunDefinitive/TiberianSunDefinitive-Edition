@@ -45,6 +45,7 @@
 #include "weapon.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace
 {
@@ -155,7 +156,7 @@ void Collect_Movers(DynamicVectorClass<ObjectClass *> & movers)
 	movers.Clear();
 	for (int index = 0; index < CurrentObject.Count(); index++) {
 		ObjectClass * object = CurrentObject[index];
-		if (object->Is_Foot() && ((FootClass *)object)->CurrentTube < 0) {
+		if (object != NULL && object->Is_Foot() && ((FootClass *)object)->CurrentTube < 0) {
 			movers.Add(object);
 		}
 	}
@@ -247,17 +248,21 @@ void MovePreview::Build_Plan(DynamicVectorClass<ObjectClass *> const & movers, C
 	 */
 	Coord const center = Vector_Center(movers);
 	ObjectClass * anchor = Vector_Closest_Object(movers, center);
-	IndexClass<int, ObjectClass *> distance_sorted;
+	std::vector<std::pair<int, ObjectClass *>> distance_sorted;
+	distance_sorted.reserve(size_t(movers.Count()));
 	for (int index = 0; index < movers.Count(); index++) {
-		distance_sorted.Add_Index(index + 1000 * Distance(movers[index]->Center_Coord(), anchor->PositionCoord), movers[index]);
+		distance_sorted.emplace_back(Distance(movers[index]->Center_Coord(), anchor->PositionCoord), movers[index]);
 	}
+	std::stable_sort(distance_sorted.begin(), distance_sorted.end(), [](auto const & a, auto const & b) {
+		return(a.first < b.first);
+	});
 
 	std::vector<FootClass *> units;
 	std::vector<GroupMove::Mover> sorted;
 	units.reserve(size_t(movers.Count()));
 	sorted.reserve(size_t(movers.Count()));
-	for (int index = 0; index < distance_sorted.Count(); index++) {
-		FootClass * unit = (FootClass *)distance_sorted.Fetch_By_Position(index);
+	for (size_t index = 0; index < distance_sorted.size(); index++) {
+		FootClass * unit = (FootClass *)distance_sorted[index].second;
 		Coord const & dest = unit->Destination_Coord();
 		GroupMove::Mover mover;
 		mover.Position = To_XY(unit->PositionCell);
@@ -418,6 +423,7 @@ void MovePreview::Release(void)
 	_State = PREVIEW_IDLE;
 	_HasPlan = false;
 	_Plan.Orders.clear();
+	_BenchActive = false;
 }
 
 

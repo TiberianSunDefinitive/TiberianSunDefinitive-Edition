@@ -78,6 +78,13 @@ namespace RenderInterp
 	bool Lerp(ObjectClass const * object, Coord & coord, unsigned short * body = nullptr, unsigned short * turret = nullptr);
 
 	/*
+	 * The motion of a tracked object around the moment the frame shows, averaged over the last few
+	 * ticks: its speed in leptons per tick and its body's heading change per tick in 16-bit units
+	 * (positive clockwise). Returns false when the object is not tracked or has no recorded motion.
+	 */
+	bool Turn_Motion(ObjectClass const * object, double & speed, double & yaw16);
+
+	/*
 	 * How far the interpolated position of a tracked host lies from its simulation position, in leptons.
 	 * An animation attached to the host is moved by the same amount so it keeps pace with it. Returns
 	 * false, leaving the shift zero, when the host is not tracked or Smooth animation is off.

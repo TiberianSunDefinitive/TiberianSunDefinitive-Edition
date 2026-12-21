@@ -33,6 +33,7 @@
 
 #include "crc.h"
 #include "index.h"
+#include "inicompose.h"
 
 #include <comdef.h>
 #include <cstddef>
@@ -82,6 +83,9 @@ class INIClass {
 
 		int Save(FileClass & file) const;
 		int Save(Pipe & file) const;
+		int Save_Host_Preserving_Directives(FileClass & file) const;
+		int Save_Host_Preserving_Directives(Pipe & file) const;
+		bool Has_File_Directives(void) const {return(!HostInheritDirectives.empty() || !HostIncludeDirectives.empty());}
 		void Copy_From(INIClass const & source);
 		void Merge_From(INIClass const & source, char const * source_name = NULL);
 
@@ -193,6 +197,11 @@ class INIClass {
 			// Set once the five argument Get_String has reported cutting this value short, so that
 			// a value read many times is reported once.
 			mutable bool TruncationReported = false;
+
+			// Composition provenance for directive-preserving host saves.
+			IniCompose::EntryOrigin Origin = IniCompose::EntryOrigin::Host;
+			bool HostEdited = false;
+			bool OverlayForced = false;
 		};
 
 		/*
@@ -236,7 +245,7 @@ class INIClass {
 		// Reads the text alone. The caller applies Resolve_File_Directives once it has finished
 		// with the database as the file itself gave it.
 		int Load(Straw & file, bool keepcomments, char const * source);
-		void Resolve_File_Directives(int depth = 0);
+		void Resolve_File_Directives(int depth = 0, IniCompose::Budget * budget = NULL);
 
 		// The outcome of reading a numeric value: the entry is absent, it is present but does
 		// not hold the numbers asked for, or every number was read.
@@ -254,9 +263,16 @@ class INIClass {
 		INISection & Find_Or_Add_Section(std::string_view name, INICommentBlock prefix = INICommentBlock());
 		INIEntry & Store_Entry(INISection & section, std::string_view entry, std::string_view value);
 		void Remove_Entry(INISection & section, INIEntry & entry);
-		std::vector<std::string> Take_Directive_Files(char const * section);
-		void Lay_File(std::string const & name, bool is_base, int depth);
+		std::vector<std::string> Take_Directive_Files(char const * section, bool record_host);
+		void Lay_File(std::string const & logical_name, std::string const & identity, bool is_base, int depth, IniCompose::Budget & budget);
 		INIEntry * Find_Inherited_Entry(INISection const & section, char const * entry, std::vector<INISection const *> & visited) const;
+
+		struct DirectiveRecord {
+			std::string Key;
+			std::string Value;
+		};
+		std::vector<DirectiveRecord> HostInheritDirectives;
+		std::vector<DirectiveRecord> HostIncludeDirectives;
 
 		// The comment lines that trailed the last section of the file, or the whole of a file
 		// that held no sections at all. Save writes them back out after everything else, so

@@ -37,7 +37,7 @@ EnvironmentClass::EnvironmentClass(void):
 	Difficulty(DIFF_NORMAL),
 	Stage(0)
 {
-	for (int i = 0; i < 50; i++) {
+	for (int i = 0; i < ARRAY_SIZE(Globals); i++) {
 		Globals[i] = 0;
 	}
 }
@@ -61,7 +61,7 @@ EnvironmentClass::~EnvironmentClass(void)
 /// </summary>
 void EnvironmentClass::Store(void)
 {
-	for (int i = 0; i < 50; i++) {
+	for (int i = 0; i < ARRAY_SIZE(Globals); i++) {
 		Globals[i] = Scen->GlobalFlags[i].Number;
 	}
 
@@ -80,7 +80,7 @@ void EnvironmentClass::Store(void)
 /// </summary>
 void EnvironmentClass::Restore(void)
 {
-	for (int i = 0; i < 50; i++) {
+	for (int i = 0; i < ARRAY_SIZE(Globals); i++) {
 		Scen->Set_Global_Number(i, Globals[i]);
 	}
 
@@ -138,10 +138,12 @@ HRESULT EnvironmentClass::Save(IStream * stream)
 /// <param name="stream">The stream carrying the members.</param>
 void EnvironmentClass::Serialize(SaveStreamClass & stream)
 {
-	// The flags keep their old place in the record; the numbers follow at its end.
-	bool flags[ARRAY_SIZE(Globals)];
-	for (int i = 0; i < ARRAY_SIZE(Globals); i++) {
+	// The first 50 flags keep their legacy layout; slots 50..499 follow under Extended_Vars_Prereqs_And_Bridges.
+	bool flags[ScenVarStore::LEGACY_FLAG_COUNT];
+	int legacy_globals[ScenVarStore::LEGACY_FLAG_COUNT];
+	for (int i = 0; i < ScenVarStore::LEGACY_FLAG_COUNT; i++) {
 		flags[i] = (Globals[i] != 0);
+		legacy_globals[i] = Globals[i];
 	}
 	stream.Serialize(flags);
 	stream.Serialize(CarryOverMoney);
@@ -149,10 +151,24 @@ void EnvironmentClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Difficulty);
 	stream.Serialize(Stage);
 	if (stream.Version() >= SaveStamps::Parity3_Keys) {
-		stream.Serialize(Globals);
+		stream.Serialize(legacy_globals);
+		if (stream.Is_Loading()) {
+			for (int i = 0; i < ScenVarStore::LEGACY_FLAG_COUNT; i++) {
+				Globals[i] = legacy_globals[i];
+			}
+		}
 	} else {
-		for (int i = 0; i < ARRAY_SIZE(Globals); i++) {
+		for (int i = 0; i < ScenVarStore::LEGACY_FLAG_COUNT; i++) {
 			Globals[i] = flags[i] ? 1 : 0;
+		}
+	}
+	if (stream.Version() >= SaveStamps::Extended_Vars_Prereqs_And_Bridges) {
+		for (int i = ScenVarStore::LEGACY_FLAG_COUNT; i < ARRAY_SIZE(Globals); i++) {
+			stream.Serialize(Globals[i]);
+		}
+	} else if (stream.Is_Loading()) {
+		for (int i = ScenVarStore::LEGACY_FLAG_COUNT; i < ARRAY_SIZE(Globals); i++) {
+			Globals[i] = 0;
 		}
 	}
 }

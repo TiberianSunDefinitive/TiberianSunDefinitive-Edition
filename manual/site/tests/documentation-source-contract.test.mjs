@@ -394,7 +394,7 @@ test('A campaign spawn writes the game its own state and nothing more', () => {
 		'Session.CampaignCDifficulty = (DiffType)SpawnConfig.CampaignCDifficulty;',
 		'Scen->Campaign = (CampaignType)SpawnConfig.CampaignID;',
 		'new (&Environment) EnvironmentClass;',
-		'Environment.Globals[index] = SpawnConfig.GlobalFlags[index] ? 1 : 0;',
+		'Environment.Globals[index] = val;',
 	], 'a campaign launch lands in the game’s own state');
 
 	assertOrdered(functionBody(source('code/init.cpp'), 'bool Select_Game(bool )'), [
@@ -460,8 +460,10 @@ test('Saved games are named in one folder rather than searched for', () => {
 	const gamedirs = source('code/gamedirs.cpp');
 
 	assertOrdered(functionBody(gamedirs, 'std::string Saved_Game_Name(char const * filename)'), [
-		'UserDirectory + SavedGamesFolder',
-		'CreateDirectory(folder.c_str(), NULL);',
+		'SaveDirConfig::Build_Save_Directory(',
+		'UserDirectory,',
+		'ConfiguredSavedGamesFolder);',
+		'Ensure_Directory_Tree(folder);',
 	], 'a saved game is named inside the user directory, and the folder is made on the way');
 
 	for (const [file, signature] of [

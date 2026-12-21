@@ -74,6 +74,8 @@ If the transport is on a team, each passenger that gets out joins that team.
 
 If a passenger finds no cell, it goes back aboard and the transport stops unloading. Everyone still aboard stays there. A transport sent in by a support power tries again a second later instead.
 
+A player can also disembark an individual occupant directly from the [passenger roster strip](/systems/v2-hud/#passenger-roster) shown above the command bar whenever a loaded transport, commandeered vehicle, or occupied civilian structure is selected: clicking a card unloads that exact passenger onto the first legal exit cell (avoiding the forward cell of a moving ground transport), and `Shift`-clicking unloads every ready passenger of that unit type.
+
 ## Losing the transport
 
 When a vehicle transport is destroyed, each passenger that can get out is put on the transport's cell and scatters. Which passengers can get out depends on the transport:

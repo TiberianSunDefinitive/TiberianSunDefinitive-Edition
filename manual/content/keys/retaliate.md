@@ -2,12 +2,9 @@
 key: Retaliate
 summary: Whether an object in this mission fires back at whatever damages it.
 see_also: ["system:target-selection"]
-when_omitted:
-  kind: value
-  value: "yes"
 ---
 
-The setting lives in a mission's own section and is read from the mission the damaged object is currently in. At `no` the retaliation tests end there: the object keeps its orders and takes the hit without acquiring the attacker.
+The setting lives in a mission's own section and is read from the mission the damaged object belongs to. At `no` the retaliation tests end there: the object keeps its orders and takes the hit without acquiring the attacker.
 
 ```ini title="rules.ini"
 [Sleep]

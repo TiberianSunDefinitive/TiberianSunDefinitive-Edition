@@ -181,6 +181,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		*/
 		int Paradrop_Cargo(void);
 		void Drop_Off_Cargo(void);
+		virtual bool Eject_Passenger(FootClass * passenger) override;
 		virtual void AI(void) override;
 		virtual bool Enter_Idle_Mode(bool initial = false, bool = true) override;
 		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param) override;
@@ -207,6 +208,9 @@ class AircraftClass : public FootClass, public IFlyControl
 		 * strafing pass costs one round however many shots it fires.
 		 */
 		bool IsToSpendAmmo;
+
+		// Owning aircraft spawner (carrier) while bound to its launch bay.
+		TechnoClass * SpawnOwner;
 
 		/*
 		**	If this is a passenger carrying aircraft then this flag will be set. This is

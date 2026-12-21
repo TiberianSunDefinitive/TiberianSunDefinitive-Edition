@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include "evaregistry.h"
 #include "keyboard.h"
 
 #include "diff.hh"
@@ -212,9 +213,17 @@ class OptionsClass {
 		bool TargetLasers;
 
 		/*
-		 * A drag box or select-all-in-view leaves harvesters out when it also holds another unit.
+		 * A drag box leaves harvesters out when it also holds another unit.
 		 */
 		bool BoxSelectSkipsHarvesters;
+
+		// Presentation option controlling tactical super-weapon recharge timers.
+		bool ShowSuperTimers;
+
+		/*
+		 * A drag box leaves types with FilterFromBandBoxSelection=yes out of a mixed selection.
+		 */
+		bool FilterBandBoxSelection;
 
 		/*
 		 * Holding the order button on open ground shows where a selected group will go (moveprev.h).
@@ -229,6 +238,7 @@ class OptionsClass {
 		 * If tooltips are to pop up over the user interface, then this flag will be true.
 		 */
 		bool ToolTips;
+		EvaRegistry::SubtitleMode SubtitleMode;
 
 		/*
 		 * The palette index drawn behind each glyph of the in-game message list, or zero for
@@ -260,6 +270,11 @@ class OptionsClass {
 		 * HoloShell, on unless said otherwise)? Off, or without the GPU pass, they are the flat screens.
 		 */
 		bool HoloShell;
+
+		/*
+		 * MenuStudio shell theme ([Options] ShellTheme: 0 Auto/Follow Tour, 1 Unassigned, 2 GDI, 3 Nod).
+		 */
+		int ShellTheme;
 
 		/*
 		 * Does a burst of noise cover the video feeds of the menu pages where they cut from one stretch
@@ -501,6 +516,15 @@ class OptionsClass {
 	float EffectsExplosions;
 	float EffectsOther;
 	float EffectsIncome;			// Level of the money counter tick, 0..1; 1 is the original level.
+	int AudioMixPreset;				// 0=Standard, 1=Cinematic, 2=Competitive, 3=Headphones/Night.
+	bool IsDynamicMusic;			// Combat-reactive Music Director (opt-in, off by default).
+	bool IsAcousticReverb;			// Distance-weighted biome-adaptive outdoor FDN reverb.
+	bool IsSuperweaponConcussion;	// Superweapon & massive blast concussion wave + sub-bass thump.
+	bool IsHeadphoneCrossfeed;		// Binaural ITD + head-shadow crossfeed for headphones.
+	bool IsFoleyDestruction;		// Collapse, death, crash, impact, brass, and idle foley.
+	bool IsRadioVoiceFilter;		// Helmet/cockpit radio coloration for armored/air/cyborg comms.
+	bool IsSpatialCommandVoices;	// Subtle directional pan on unit command responses.
+	bool IsDiegeticUiAudio;			// Diegetic HoloShell/HUD audio cues on BUS_UI.
 		std::set<std::string> DisabledThemes;	// Uppercase theme base names excluded from playlist.
 
 		/*

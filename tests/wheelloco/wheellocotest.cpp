@@ -52,6 +52,13 @@ int main()
 		&& !Guid_Equals(CLSID_WheeledLocomotion, CLSID_HoverLocomotion),
 		"CLSID_WheeledLocomotion is distinct from Drive and Hover CLSIDs");
 
+	// 1b. The motorcycle locomotor has its own CLSID {4A58274C-...} and counts as a car-mode wheeled locomotor.
+	GUID const expected_bike_clsid = {0x4A58274C, 0x9839, 0x11D1, {0xB7, 0x09, 0x00, 0xA0, 0x24, 0xDD, 0xAF, 0xD1}};
+	Check(Guid_Equals(CLSID_MotorcycleLocomotion, expected_bike_clsid), "CLSID_MotorcycleLocomotion matches expected COM GUID");
+	Check(Is_Wheeled_Locomotion(CLSID_WheeledLocomotion) && Is_Wheeled_Locomotion(CLSID_MotorcycleLocomotion)
+		&& !Is_Wheeled_Locomotion(CLSID_DriveLocomotion) && !Is_Wheeled_Locomotion(CLSID_HoverLocomotion),
+		"Is_Wheeled_Locomotion covers Wheeled and Motorcycle only");
+
 	// 2. Small sub-octant heading deltas (< 22.5 deg) skip short-track arcs.
 	Check(WheeledTurn::Clamped_Short_Turn_Steps(0, 0) == 0, "Zero delta produces 0 short-turn steps");
 	Check(WheeledTurn::Clamped_Short_Turn_Steps(0, 0x0800) == 0

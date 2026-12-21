@@ -64,5 +64,7 @@ void GpuGrass_Shutdown(void);
  * the ground shading (true colour, Modern HD, not a compare frame) outside the snow theatre.
  */
 void GpuGrass_Prepare(float const * instances, uint32_t count, bool on);
+// Stamps a burrow disturbance into the grass trample field (render-only; blades flatten radially and recover over time).
+void GpuGrass_Stamp_Burrow(int lepton_x, int lepton_y, float radius_cells);
 // Submits the blades into the frame's object view, before any sprite; nothing when Prepare found no grass.
 void GpuGrass_Submit(GpuGrassFrame const & frame);

@@ -126,14 +126,20 @@ namespace
 		int Slot = -1;
 		bool Seen = true;
 	};
-	ShotSeen LastShot;
+	constexpr int RECENT_SHOT_SLOTS = 16;
+	ShotSeen RecentShots[RECENT_SHOT_SLOTS];
+	int RecentShotHead = 0;
 
 	// Was the shooter in the house's sight before this hit? For a hit on a unit the mark of the hit has already been
-	// set (TechnoClass::Take_Damage), so the reading taken just before it is used.
+	// set (TechnoClass::Take_Damage), so the matching pre-hit entry is read newest-first.
 	bool Seen_Before_Hit(TechnoClass const * shooter, HouseClass const * house)
 	{
-		if (LastShot.Frame == (int)Frame && LastShot.Shooter == shooter->ID && LastShot.Slot == (int)house->HeapID) {
-			return(LastShot.Seen);
+		for (int offset = 0; offset < RECENT_SHOT_SLOTS; offset++) {
+			int const idx = (RecentShotHead - 1 - offset + RECENT_SHOT_SLOTS) % RECENT_SHOT_SLOTS;
+			ShotSeen const & entry = RecentShots[idx];
+			if (entry.Frame == (int)Frame && entry.Shooter == shooter->ID && entry.Slot == (int)house->HeapID) {
+				return(entry.Seen);
+			}
 		}
 		return(Seen_Now(shooter, house));
 	}
@@ -144,7 +150,8 @@ namespace
 
 	int Verses_Percent(WarheadTypeClass const * warhead, int armor)
 	{
-		if (warhead == NULL || armor < 0 || armor >= ARMOR_COUNT) {
+		int const armor_count = (Rule != NULL) ? Rule->ArmorTypes.Count() : ARMOR_COUNT;
+		if (warhead == NULL || armor < 0 || armor >= armor_count) {
 			return(0);
 		}
 		if ((int)VersesPercent.size() != Warheads.Count()) {
@@ -155,13 +162,13 @@ namespace
 			return(0);
 		}
 		std::vector<int> & row = VersesPercent[index];
-		if (row.empty()) {
-			row.resize(ARMOR_COUNT);
-			for (int at = 0; at < ARMOR_COUNT; at++) {
-				row[at] = (int)std::lround(warhead->Modifier[at] * 100.0);
+		if ((int)row.size() != armor_count) {
+			row.resize(static_cast<size_t>(armor_count));
+			for (int at = 0; at < armor_count; at++) {
+				row[static_cast<size_t>(at)] = (int)std::lround(warhead->Armor_Modifier(static_cast<ArmorType>(at)) * 100.0);
 			}
 		}
-		return(row[armor]);
+		return(row[static_cast<size_t>(armor)]);
 	}
 
 	bool Is_Foot_Kind(TechnoClass const * object)
@@ -494,7 +501,7 @@ namespace
 				return;
 			}
 			survey.Force += foot->Risk();
-			survey.ArmorRisk[foot->TClass->Armor] += foot->Risk();
+			survey.ArmorRisk[Rule != NULL ? Rule->ArmorTypes.Resolve_Fallback_Builtin(foot->TClass->Armor) : std::clamp<int>(foot->TClass->Armor, 0, ARMOR_COUNT - 1)] += foot->Risk();
 			enemy_counted = enemy_counted || foot == enemy;
 		};
 		for (int index = 0; index < Units.Count(); index++) {
@@ -505,7 +512,7 @@ namespace
 		}
 		if (!dark && !enemy_counted) {
 			survey.Force += enemy->Risk();
-			survey.ArmorRisk[enemy->TClass->Armor] += enemy->Risk();
+			survey.ArmorRisk[Rule != NULL ? Rule->ArmorTypes.Resolve_Fallback_Builtin(enemy->TClass->Armor) : std::clamp<int>(enemy->TClass->Armor, 0, ARMOR_COUNT - 1)] += enemy->Risk();
 		}
 		std::sort(survey.Candidates.begin(), survey.Candidates.end(), [](Candidate const & a, Candidate const & b) {
 			return(a.Distance != b.Distance ? a.Distance < b.Distance : a.Id < b.Id);
@@ -637,7 +644,7 @@ namespace
 			}
 		}
 		AI_Log(house, "DEFENCE_HOLD incident=%d lost=%d free=%d at=%s holders=%d armor=%s why=%s hurt_line=%d",
-			record.Number, record.LostRisk, free, defence != NULL ? defence->Class->Name() : "posts", holders, armor >= 0 ? ArmorName[armor] : "none",
+			record.Number, record.LostRisk, free, defence != NULL ? defence->Class->Name() : "posts", holders, armor >= 0 ? Armor_Name_From_Type(static_cast<ArmorType>(armor)) : "none",
 			hold_why, Rule->AIOverhaul.DefenceHurt);
 	}
 
@@ -827,10 +834,12 @@ void AIDefend::Note_Shot(TechnoClass const * source, HouseClass const * victim)
 	if (source == NULL || victim == NULL || !AIFix::New_Defence(victim)) {
 		return;
 	}
-	LastShot.Frame = (int)Frame;
-	LastShot.Shooter = source->ID;
-	LastShot.Slot = (int)victim->HeapID;
-	LastShot.Seen = Seen_Now(source, victim);
+	ShotSeen & entry = RecentShots[RecentShotHead];
+	entry.Frame = (int)Frame;
+	entry.Shooter = source->ID;
+	entry.Slot = (int)victim->HeapID;
+	entry.Seen = Seen_Now(source, victim);
+	RecentShotHead = (RecentShotHead + 1) % RECENT_SHOT_SLOTS;
 }
 
 
@@ -964,7 +973,7 @@ int AIDefend::Counter_Unit(HouseClass * house)
 	}
 	if (best >= 0) {
 		AI_Log(house, "DEFENCE_COUNTER incident=%d type=%s armor=%s score=%d", state->Record.Number, UnitTypes[best]->Name(),
-			ArmorName[armor], best_score);
+			Armor_Name_From_Type(static_cast<ArmorType>(armor)), best_score);
 	}
 	return(best);
 }
@@ -1020,7 +1029,10 @@ void AIDefend::Reset(void)
 		state = HouseState{};
 	}
 	VersesPercent.clear();	// the rules of the next scenario may differ
-	LastShot = ShotSeen{};
+	for (ShotSeen & entry : RecentShots) {
+		entry = ShotSeen{};
+	}
+	RecentShotHead = 0;
 }
 
 

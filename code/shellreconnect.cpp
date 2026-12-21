@@ -55,7 +55,7 @@ std::string Row_Name(Row const & row)
 class ReconnectScreenClass : public ShellScreenClass
 {
 	public:
-		ReconnectScreenClass(void) {Use_Backdrop(170);}
+		ReconnectScreenClass(void) {Use_Backdrop(170); Use_MenuStudio_Skin();}
 
 		void Update(View const & view)
 		{

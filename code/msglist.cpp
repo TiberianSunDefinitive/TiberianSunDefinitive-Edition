@@ -55,6 +55,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_timer.h"
+#include "_uicontrol.h"
 #include "_xmouse.h"
 #include "dbgprint.h"
 #include "dialog.h"
@@ -66,7 +67,9 @@
 #include "scheme.h"
 #include "spawner.h"
 #include "surface.h"
+#include "textlabelstyle.h"
 #include "txtlabel.h"
+#include "uicontrol.h"
 #include "vector.h"
 #include "video.h"
 
@@ -1251,7 +1254,7 @@ void MessageListClass::Draw(void)
 				EditLabel->Y),
 				ColorSchemes[EditLabel->Color],
 				TBLACK,
-				EditLabel->Style);
+				TextLabelStyle::Apply_Outline(EditLabel->Style, UIControls.IsTextLabelOutline));
 		}
 
 		Show_Mouse();

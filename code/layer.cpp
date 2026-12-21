@@ -34,6 +34,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "layersafe.h"
 
 #include "layer.h"
 
@@ -59,6 +60,10 @@
  *=============================================================================================*/
 bool LayerClass::Submit(ObjectClass const * object, bool sort)
 {
+	if (!LayerSafe::Accept_Submission(object)) {
+		return(false);
+	}
+
 	/*
 	**	Add the object to the layer. Either at the end (if "sort" is false) or at the
 	**	appropriately sorted position.
@@ -92,6 +97,9 @@ void LayerClass::Sort(void)
 	for (int index = 0; index < Count()-1; index++) {
 		ObjectClass *o1 = (*this)[index+1];
 		ObjectClass *o2 = (*this)[index];
+		if (o1 == NULL || o2 == NULL) {
+			continue;
+		}
 		int t1 = o1->Sort_Y();
 		int t2 = o2->Sort_Y();
 		if (t1 < t2) {
@@ -119,6 +127,10 @@ void LayerClass::Sort(void)
  *=============================================================================================*/
 int LayerClass::Sorted_Add(ObjectClass const * const object)
 {
+	if (!LayerSafe::Accept_Submission(object)) {
+		return(false);
+	}
+
 	if (!Grow()) {
 		return(false);
 	}
@@ -128,7 +140,8 @@ int LayerClass::Sorted_Add(ObjectClass const * const object)
 	*/
 	int index;
 	for (index = 0; index < ActiveCount; index++) {
-		if ((*(*this)[index]) > (*object)) {
+		ObjectClass * entry = (*this)[index];
+		if (entry != NULL && (*entry) > (*object)) {
 			break;
 		}
 	}
@@ -142,6 +155,14 @@ int LayerClass::Sorted_Add(ObjectClass const * const object)
 	(*this)[index] = (ObjectClass *)object;
 	ActiveCount++;
 	return(true);
+}
+
+
+int LayerClass::Remove_Nulls(void)
+{
+	int const old_count = ActiveCount;
+	ActiveCount = LayerSafe::Compact_Nulls(Vector, ActiveCount);
+	return(old_count - ActiveCount);
 }
 
 

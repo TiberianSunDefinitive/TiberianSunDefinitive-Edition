@@ -50,7 +50,8 @@
 
 static AutosaveClass::KindType Single_Player_Kind(void)
 {
-	return(Session.Type == GAME_NORMAL ? AutosaveClass::KindType::Campaign : AutosaveClass::KindType::Skirmish);
+	if (Session.Type == GAME_NORMAL) return(AutosaveClass::KindType::Campaign);
+	return(Session.IsWDT ? AutosaveClass::KindType::Wdt : AutosaveClass::KindType::Skirmish);
 }
 
 

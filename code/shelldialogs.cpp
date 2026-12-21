@@ -16,11 +16,13 @@
 #include "bgfxbackend.h"
 #include "conquer.h"
 #include "data.h"
+#include "dbgprint.h"
 #include "gamedirs.h"
 #include "getcpu.h"
 #include "globals.h"
 #include "goptions.h"
 #include "house.h"
+#include "houstype.h"
 #include "init.h"
 #include "keyboard.h"
 #include "language/language.h"
@@ -173,6 +175,7 @@ PromptClass::PromptClass(char const * code, char const * title, char const * mes
 	Height(0.0f)
 {
 	Use_Backdrop(150);
+	Use_MenuStudio_Skin();
 
 	ShellCanvasClass measure;
 	measure.Resize(8, 8);
@@ -254,6 +257,7 @@ class GameMenuClass : public ShellScreenClass
 {
 	public:
 		GameMenuClass(void);
+		void Force_Redraw(void) {Redraw();}
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
@@ -278,6 +282,7 @@ GameMenuClass::GameMenuClass(void) :
 	Height(0.0f)
 {
 	Use_Backdrop(150);
+	Use_MenuStudio_Skin();
 	Refresh();
 	int shown = 0;
 	for (int index = 0; index < GM_COUNT; index++) {
@@ -313,8 +318,16 @@ void GameMenuClass::Refresh(void)
 
 void GameMenuClass::Render(ShellCanvasClass & canvas)
 {
-	float w = Box_Width();
-	Panel(canvas, 0.0f, 0.0f, w, Height);
+	float const w = Box_Width();
+	float const h = Height;
+	unsigned const trim = Single ? 0xFFAD55u : 0x5CC7FFu;
+	// Subtle 2:1 dimetric grid + MenuStudio gold border-block over Shell_Modal_Backing (no double opaque fill).
+	for (float gy = -w; gy < h + w; gy += 96.0f) {
+		canvas.Line(0.0f, gy, w, gy + w * 0.5f, 1.0f, 0xA3B99Au, 18);
+		canvas.Line(0.0f, gy + w * 0.5f, w, gy, 1.0f, 0xA3B99Au, 18);
+	}
+	canvas.Fill(0.0f, 0.0f, w, 3.0f, trim);
+	canvas.Fill(0.0f, h - 3.0f, w, 3.0f, trim);
 	Panel_Head(canvas, 0.0f, 0.0f, w, "MSN", "MISSION PAUSED", Single ? SHELL_AMBER : SHELL_BLUE);
 
 	std::string name = Fit(canvas, From_Ansi(Scen->Description).c_str(), SHELL_FONT_MONO, 24.0f, w - 120.0f, 0.1f);
@@ -324,7 +337,20 @@ void GameMenuClass::Render(ShellCanvasClass & canvas)
 	float y = 70.0f + 100.0f;
 	for (int index = 0; index < GM_COUNT; index++) {
 		if (!Shown[index]) continue;
-		Button(canvas, 60.0f, y, w - 120.0f, 92.0f, labels[index], 1, index, index == GM_RESUME, Enabled[index]);
+		bool const hot = (index == GM_RESUME || Is_Hover(1, index));
+		bool const enabled = Enabled[index];
+		float const bx = 60.0f, bw = w - 120.0f, bh = 92.0f;
+		if (hot && enabled) {
+			canvas.Fill_Linear_Gradient(bx, y, bw, bh, trim, 68, trim, 0, false, 1.4f);
+			canvas.Fill_Linear_Gradient(bx, y, bw, 2.0f, trim, 210, trim, 0, false, 1.0f);
+			canvas.Fill_Linear_Gradient(bx, y + bh - 2.0f, bw, 2.0f, trim, 210, trim, 0, false, 1.0f);
+			float const tri[6] = {bx + 24.0f, y + bh * 0.5f - 10.0f, bx + 40.0f, y + bh * 0.5f, bx + 24.0f, y + bh * 0.5f + 10.0f};
+			canvas.Polygon_Any(tri, 3, trim);
+		} else {
+			canvas.Fill(bx, y, bw, 1.0f, 0x879E96u, 38);
+		}
+		canvas.Text(bx + 62.0f, y + 26.0f, labels[index], SHELL_FONT_DISPLAY, 32.0f, enabled ? (hot ? trim : SHELL_WHITE) : SHELL_RULE2, SHELL_ALIGN_LEFT, 0.06f);
+		if (enabled) Hit(bx, y, bw, bh, 1, index, SHELL_HIT_BUTTON);
 		y += 108.0f;
 	}
 }
@@ -354,7 +380,7 @@ int GameMenuClass::Click(int id, int arg, int direction)
 
 		case GM_LOAD:
 			if (Single) {
-				LoadOptionsClass::Request_List(Session.Type == GAME_NORMAL ? SaveListKind::Campaign : SaveListKind::Skirmish, false);
+				LoadOptionsClass::Request_List(Session.Type == GAME_NORMAL ? SaveListKind::Campaign : (Session.IsWDT ? SaveListKind::Wdt : SaveListKind::Skirmish), false);
 				if (LoadOptionsClass().Load()) {
 					return(IDC_LOAD_GAME);
 				}
@@ -367,7 +393,7 @@ int GameMenuClass::Click(int id, int arg, int direction)
 			return(IDC_LOAD_GAME);
 
 		case GM_DELETE:
-			LoadOptionsClass::Request_List(Session.Type == GAME_NORMAL ? SaveListKind::Campaign : SaveListKind::Skirmish, false);
+			LoadOptionsClass::Request_List(Session.Type == GAME_NORMAL ? SaveListKind::Campaign : (Session.IsWDT ? SaveListKind::Wdt : SaveListKind::Skirmish), false);
 			LoadOptionsClass().Delete();
 			Refresh();
 			return(-1);
@@ -497,6 +523,41 @@ int Shell_Game_Options(void)
 }
 
 
+void Shell_Game_Menu_Shoot(char const * name)
+{
+	if (!Shell_Dialogs_Available()) {
+		return;
+	}
+	bool const focus = GameInFocus;
+	GameInFocus = true;
+	GameMenuClass menu;
+	menu.Begin();
+	if (Holo_Shot_Hud_Trial() && Holo_Shot_Folder() != nullptr) {
+		Video_Hold_Cloud_Overlay(true);
+		for (int step = 0; step < 4; step++) {
+			menu.Force_Redraw();
+			menu.Step();
+			Sleep(17);
+		}
+		std::string const path = std::string(Holo_Shot_Folder()) + "\\" + name + ".png";
+		bool const asked = Backend_Request_Screenshot_Report(path.c_str(), name);
+		for (int step = 0; step < 8; step++) {
+			menu.Force_Redraw();
+			menu.Step();
+			Sleep(17);
+		}
+		bool const written = Backend_Wait_Screenshots(5000);
+		Video_Hold_Cloud_Overlay(false);
+		DebugString("HoloShot: %s %s (gpu-modal)\n", name, asked && written ? "saved" : "FAILED");
+	} else {
+		menu.Step();
+		Holo_Shot_Page_Still(menu, false, name);
+	}
+	menu.End();
+	GameInFocus = focus;
+}
+
+
 /// <summary>
 /// Asks whether to leave the mission, restart it, or carry on.
 /// </summary>
@@ -564,16 +625,21 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 				ThumbH(0)
 			{
 				Use_Backdrop(170);
-				// Loading from the holotable menu, which stays up for it, the list is drawn on the holotable
-				// (queue/w2/holopages-2520.md, part 2); in a game the holotable is not presenting.
+				// Loading from the holotable menu, which stays up for it, expands into a full-screen MenuStudio page.
 				if (Owner->Style == LoadOptionsClass::LOAD && Video_Shell_Presenting()) {
+					FullScreenStudio = true;
 					Use_Holotable();
+				} else {
+					Use_MenuStudio_Skin();
 				}
 				for (int index = 0; index < Owner->Files.Count(); index++) {
 					if (Owner->Style != LoadOptionsClass::LOAD || Owner->Files[index]->Valid) {
 						Selected = index;
 						break;
 					}
+				}
+				if (FullScreenStudio) {
+					Rebuild_Archive_Items();
 				}
 				if (Owner->Style == LoadOptionsClass::SAVE) {
 					Text = Owner->Description != NULL ? Owner->Description : "";
@@ -583,15 +649,50 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 			bool On_Holotable(void) const {return(Holo_Page());}
 
 		protected:
-			virtual float Box_Width(void) const override {return(2200.0f);}
-			virtual float Box_Height(void) const override {return(1400.0f);}
+			virtual float Box_Width(void) const override {return(FullScreenStudio ? 0.0f : 2200.0f);}
+			virtual float Box_Height(void) const override {return(FullScreenStudio ? 0.0f : 1400.0f);}
 			virtual int Abandoned(void) override {return(0);}
+			virtual void Holo_Frame(double dt) override
+			{
+				if (!Holo_Page()) return;
+				HoloShellClass & holo = HoloShellClass::Get();
+				holo.Set_Pointer(MouseX, MouseY);
+				if (FullScreenStudio) {
+					ShellThemeMode const theme = Holo_Page_Theme();
+					bool const nod = (theme == SHELL_THEME_NOD);
+					bool const neutral = (theme == SHELL_THEME_UNASSIGNED);
+					holo.Set_Scheme_Theme(theme);
+					holo.Set_View_Mode(HOLO_VIEW_ARCHIVE);
+					holo.Set_Highlight(-1, -1);
+					holo.Step_Globe(dt, HoloDome::Layout_Studio(), true, nod, false, neutral);
+					holo.Fill_Globe(-1, 0.72f, nod, neutral, true);
+					HoloHudType hud;
+					hud.Menu = true;
+					hud.Nod = nod;
+					hud.Neutral = neutral;
+					hud.HideOrbits = true;
+					hud.HudOpacity = 0.45f;
+					holo.Draw_Hud(hud);
+					unsigned const scrim = nod ? 0x0C0605u : 0x04090Eu;
+					holo.Add_Radial(760.0f, 1080.0f, 1280.0f, 1650.0f, scrim, 178, 96, 0.56f, 0, 1.0f);
+					if (!ArchiveItems.empty()) {
+						int active_idx = 0;
+						if (Selected >= 0 && Selected < (int)FileToArchive.size() && FileToArchive[(size_t)Selected] >= 0) {
+							active_idx = FileToArchive[(size_t)Selected];
+						}
+						holo.Draw_Archive_View(ArchiveItems, active_idx, theme, 1.0f);
+					}
+				} else {
+					holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.46f);
+				}
+				holo.Add_Page();
+				PageMarquees.Pass();
+			}
 
 			virtual void Render(ShellCanvasClass & canvas) override
 			{
-				float w = Box_Width();
-				float h = Box_Height();
-				Panel(canvas, 0.0f, 0.0f, w, h);
+				float const w = FullScreenStudio ? (float)SHELL_DESIGN_WIDTH : Box_Width();
+				float const h = FullScreenStudio ? (float)SHELL_DESIGN_HEIGHT : Box_Height();
 				char const * title = "LOAD GAME";
 				char const * action = "LOAD";
 				if (Owner->Style == LoadOptionsClass::SAVE) {
@@ -601,17 +702,23 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					title = "DELETE SAVED GAMES";
 					action = "DELETE";
 				}
-				Panel_Head(canvas, 0.0f, 0.0f, w, "SAV", title, Owner->Style == LoadOptionsClass::WWDELETE ? SHELL_RED : SHELL_AMBER);
-
 				float listx = 60.0f;
 				float listy = 70.0f + 40.0f;
+				if (FullScreenStudio) {
+					Header(canvas, "SAVES", "ARCHIVE", {});
+					listx = SHELL_MARGIN;
+					listy = SHELL_BODY_Y;
+				} else {
+					Panel(canvas, 0.0f, 0.0f, w, h);
+					Panel_Head(canvas, 0.0f, 0.0f, w, "SAV", title, Owner->Style == LoadOptionsClass::WWDELETE ? SHELL_RED : SHELL_AMBER);
+				}
 
-				// Campaign saves and the rest are listed apart, one tab each.
+				// Campaign, skirmish, and WDT saves are listed apart, one tab each.
 				if (Owner->ListKind != SaveListKind::All) {
-					float const tabw = 440.0f;
+					float const tabw = 340.0f;
 					float const tabh = 76.0f;
-					char const * const names[2] = {"CAMPAIGN", "SKIRMISH"};
-					for (int tab = 0; tab < 2; tab++) {
+					char const * const names[3] = {"CAMPAIGN", "SKIRMISH", "WDT"};
+					for (int tab = 0; tab < 3; tab++) {
 						bool const on = Owner->ListKind == Tab_Kind(tab);
 						bool const usable = on || !Owner->ListLocked;
 						bool const hover = usable && !on && Is_Hover(5, tab);
@@ -628,10 +735,10 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					}
 					listy += tabh + 20.0f;
 				}
-				// The list leaves room on the right for a picture of the selected save.
-				float const thumbw = 696.0f;
-				float listw = w - 120.0f - thumbw - 24.0f;
-				float bottom = h - 48.0f - 104.0f - 40.0f - (Owner->Style == LoadOptionsClass::SAVE ? 140.0f : 0.0f);
+				// The list leaves room on the right for the selected save picture (or open floating B&W archive on FullScreenStudio).
+				float const thumbw = FullScreenStudio ? 0.0f : 696.0f;
+				float listw = FullScreenStudio ? 1360.0f : (w - 120.0f - thumbw - 24.0f);
+				float bottom = FullScreenStudio ? (SHELL_FOOT_Y - 36.0f) : (h - 48.0f - 104.0f - 40.0f - (Owner->Style == LoadOptionsClass::SAVE ? 140.0f : 0.0f));
 				float rowh = 76.0f;
 				Rows = std::max(1, (int)((bottom - listy) / rowh));
 				int count = Owner->Files.Count();
@@ -657,9 +764,18 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					unsigned sub = selected ? mark.InkSoft : SHELL_MUTED;
 
 					char const * kind = "CAMPAIGN";
-					if (entry->Type == GAME_SKIRMISH) kind = "SKIRMISH";
-					else if (entry->Type != GAME_NORMAL) kind = "MULTIPLAYER";
-					if (!entry->Valid) kind = "NEW";
+					unsigned kind_color = SHELL_AMBER;
+					if (entry->Type == GAME_SKIRMISH) {
+						kind = entry->IsWDT ? "WDT" : "SKIRMISH";
+						kind_color = entry->IsWDT ? SHELL_GREEN : SHELL_BLUE;
+					} else if (entry->Type != GAME_NORMAL) {
+						kind = "MULTIPLAYER";
+						kind_color = SHELL_BLUE;
+					}
+					if (!entry->Valid) {
+						kind = "NEW";
+						kind_color = SHELL_BLUE;
+					}
 
 					char when[96] = "";
 					if (entry->Valid && entry->DateTime.dwHighDateTime != (DWORD)-1) {
@@ -674,15 +790,17 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 						snprintf(when, sizeof(when), "%s  %s", date, clock);
 					}
 
-					float right = listx + listw - 60.0f;
+					float right = listx + listw - (FullScreenStudio ? 52.0f : 60.0f);
 					canvas.Text(right, ry + 24.0f, when, SHELL_FONT_MONO, 24.0f, sub, SHELL_ALIGN_RIGHT);
-					canvas.Text(right - 420.0f, ry + 24.0f, kind, SHELL_FONT_MONO, 22.0f, selected ? mark.Ink : (entry->Type == GAME_NORMAL ? SHELL_AMBER : SHELL_BLUE), SHELL_ALIGN_RIGHT, 0.14f);
+					float const kind_right = right - (FullScreenStudio ? 340.0f : 420.0f);
+					canvas.Text(kind_right, ry + 24.0f, kind, SHELL_FONT_MONO, 22.0f, selected ? mark.Ink : kind_color, SHELL_ALIGN_RIGHT, 0.14f);
 					// A save from a match that used cheats loads as an unrated match (cheats.h).
 					if (entry->Valid && entry->Unrated) {
 						float const kindw = canvas.Measure(kind, SHELL_FONT_MONO, 22.0f, 0.14f);
-						canvas.Text(right - 420.0f - kindw - 28.0f, ry + 24.0f, "CHEATS " "\xC2\xB7" " UNRATED", SHELL_FONT_MONO, 22.0f, selected ? mark.Ink : SHELL_RED, SHELL_ALIGN_RIGHT, 0.14f);
+						canvas.Text(kind_right - kindw - 28.0f, ry + 24.0f, "CHEATS " "\xC2\xB7" " UNRATED", SHELL_FONT_MONO, 22.0f, selected ? mark.Ink : SHELL_RED, SHELL_ALIGN_RIGHT, 0.14f);
 					}
-					Fit_Line(canvas, listx + 32.0f, ry + 18.0f, listw - (entry->Unrated ? 1260.0f : 900.0f), From_Ansi(entry->Descr).c_str(), SHELL_FONT_BODY, 32.0f, ink);
+					float const title_pad = FullScreenStudio ? (entry->Unrated ? 920.0f : 620.0f) : (entry->Unrated ? 1260.0f : 900.0f);
+					Fit_Line(canvas, listx + 32.0f, ry + 18.0f, listw - title_pad, From_Ansi(entry->Descr).c_str(), SHELL_FONT_BODY, 32.0f, ink);
 					Hit(listx + 4.0f, ry + 4.0f, listw - 40.0f, rowh - 8.0f, 2, index);
 				}
 
@@ -690,6 +808,7 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					char const * empty = "NO SAVED GAMES";
 					if (Owner->ListKind == SaveListKind::Campaign) empty = "NO CAMPAIGN SAVES";
 					if (Owner->ListKind == SaveListKind::Skirmish) empty = "NO SKIRMISH SAVES";
+					if (Owner->ListKind == SaveListKind::Wdt) empty = "NO WDT SAVES";
 					canvas.Text(listx + listw / 2.0f, listy + 80.0f, empty, SHELL_FONT_MONO, 26.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 				}
 
@@ -702,8 +821,8 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					Hit(listx + listw - 36.0f, listy, 32.0f, trackh, 4, 0, SHELL_HIT_DRAG);
 				}
 
-				// The battlefield the selected save was made on.
-				{
+				// The battlefield the selected save was made on (FullScreenStudio renders the floating B&W archive on the holotable layer).
+				if (!FullScreenStudio) {
 					float tx = listx + listw + 24.0f;
 					float th = Rows * rowh;
 					canvas.Fill(tx, listy, thumbw, th, SHELL_BLACK, 160);
@@ -727,10 +846,25 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					float iw = thumbw - 56.0f;
 					float ih = th - 98.0f;
 					if (!ThumbPixels.empty()) {
+						// B&W desaturated archival save preview with subtle scanlines.
+						std::vector<uint32_t> bw(ThumbPixels.size());
+						for (size_t pi = 0; pi < ThumbPixels.size(); pi++) {
+							uint32_t const p = ThumbPixels[pi];
+							uint32_t const r = (p >> 16) & 255u, g = (p >> 8) & 255u, b = p & 255u;
+							uint32_t const l = (r * 77u + g * 150u + b * 29u) >> 8;
+							uint32_t const t = std::min(255u, (l * 235u) / 255u + 10u);
+							bw[pi] = 0xFF000000u | (t << 16) | (t << 8) | t;
+						}
 						float scale = std::min(iw / ThumbW, ih / ThumbH);
 						float dw = ThumbW * scale;
 						float dh = ThumbH * scale;
-						canvas.Draw_Pixels(ThumbPixels.data(), ThumbW, ThumbH, ix + (iw - dw) / 2.0f, iy + (ih - dh) / 2.0f, dw, dh);
+						float dx = ix + (iw - dw) / 2.0f;
+						float dy = iy + (ih - dh) / 2.0f;
+						canvas.Draw_Pixels(bw.data(), ThumbW, ThumbH, dx, dy, dw, dh);
+						for (float sy = dy; sy < dy + dh; sy += 6.0f) {
+							canvas.Fill(dx, sy, dw, 2.0f, 0x000000u, 46);
+						}
+						canvas.Frame(dx, dy, dw, dh, 2.0f, SHELL_RULE);
 					} else {
 						canvas.Text(ix + iw / 2.0f, iy + ih / 2.0f - 16.0f, wanted.empty() ? "NO SAVE SELECTED" : "NO PICTURE FOR THIS SAVE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 					}
@@ -747,14 +881,24 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 				}
 
 				float bw = 440.0f;
-				float by = h - 48.0f - 104.0f;
+				float by = FullScreenStudio ? SHELL_FOOT_Y : (h - 48.0f - 104.0f);
+				float bh = FullScreenStudio ? SHELL_FOOT_H : 104.0f;
 				bool can_act = count > 0 && Selected >= 0 && Selected < count && (Owner->Style == LoadOptionsClass::SAVE || Owner->Files[Selected]->Valid);
-				if (Owner->Style != LoadOptionsClass::WWDELETE) {
-					bool can_delete = count > 0 && Selected >= 0 && Selected < count && Owner->Files[Selected]->Valid;
-					Button(canvas, 60.0f, by, bw, 104.0f, "DELETE", 1, 2, false, can_delete);
+				if (FullScreenStudio) {
+					Button(canvas, SHELL_MARGIN, by, bw, bh, "BACK", 1, 1, false);
+					if (Owner->Style != LoadOptionsClass::WWDELETE) {
+						bool can_delete = count > 0 && Selected >= 0 && Selected < count && Owner->Files[Selected]->Valid;
+						Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - bw * 2.0f - 24.0f, by, bw, bh, "DELETE", 1, 2, false, can_delete);
+					}
+					Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - bw, by, bw, bh, action, 1, 0, true, can_act);
+				} else {
+					if (Owner->Style != LoadOptionsClass::WWDELETE) {
+						bool can_delete = count > 0 && Selected >= 0 && Selected < count && Owner->Files[Selected]->Valid;
+						Button(canvas, 60.0f, by, bw, bh, "DELETE", 1, 2, false, can_delete);
+					}
+					Button(canvas, w - 60.0f - bw, by, bw, bh, action, 1, 0, true, can_act);
+					Button(canvas, w - 60.0f - bw * 2.0f - 24.0f, by, bw, bh, "CANCEL", 1, 1, false);
 				}
-				Button(canvas, w - 60.0f - bw, by, bw, 104.0f, action, 1, 0, true, can_act);
-				Button(canvas, w - 60.0f - bw * 2.0f - 24.0f, by, bw, 104.0f, "CANCEL", 1, 1, false);
 			}
 
 			virtual bool Tick(DWORD now) override
@@ -805,7 +949,9 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 						return(Act());
 					case VK_TAB:
 						if (Owner->ListKind != SaveListKind::All) {
-							Switch_List(Owner->ListKind == SaveListKind::Campaign ? SaveListKind::Skirmish : SaveListKind::Campaign);
+							SaveListKind const next = Owner->ListKind == SaveListKind::Campaign ? SaveListKind::Skirmish
+								: (Owner->ListKind == SaveListKind::Skirmish ? SaveListKind::Wdt : SaveListKind::Campaign);
+							Switch_List(next);
 						}
 						return(-1);
 					case VK_UP:
@@ -837,7 +983,9 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 		private:
 			static SaveListKind Tab_Kind(int tab)
 			{
-				return(tab == 0 ? SaveListKind::Campaign : SaveListKind::Skirmish);
+				if (tab == 0) return(SaveListKind::Campaign);
+				if (tab == 1) return(SaveListKind::Skirmish);
+				return(SaveListKind::Wdt);
 			}
 
 			// Shows the other kind of save, unless the menu was opened on one kind alone.
@@ -860,6 +1008,9 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 				ThumbPixels.clear();
 				ThumbW = 0;
 				ThumbH = 0;
+				if (FullScreenStudio) {
+					Rebuild_Archive_Items();
+				}
 				if (Owner->Style == LoadOptionsClass::SAVE) {
 					Pick(Selected);
 				}
@@ -869,7 +1020,7 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 			// A save taken off the list comes off its tab's count too.
 			void Count_Removed(FileEntryClass const * entry)
 			{
-				int & count = Owner->ListCounts[entry->Type == GAME_NORMAL ? 0 : 1];
+				int & count = Owner->ListCounts[entry->Type == GAME_NORMAL ? 0 : (entry->IsWDT ? 2 : 1)];
 				count = std::max(0, count - 1);
 			}
 
@@ -962,6 +1113,9 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 						Pick(Selected);
 					}
 				}
+				if (FullScreenStudio) {
+					Rebuild_Archive_Items();
+				}
 				return(-1);
 			}
 
@@ -1033,7 +1187,7 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 						Count_Removed(entry);
 						delete entry;
 						Owner->Files.Delete_Index(Selected);
-						if (Owner->Files.Count() == 0 && Owner->ListCounts[0] + Owner->ListCounts[1] == 0) {
+						if (Owner->Files.Count() == 0 && Owner->ListCounts[0] + Owner->ListCounts[1] + Owner->ListCounts[2] == 0) {
 							return(1);
 						}
 						Selected = std::clamp(Selected, 0, std::max(0, Owner->Files.Count() - 1));
@@ -1054,8 +1208,56 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 			// The picture of the save that is selected, loaded when the selection moves.
 			std::string ThumbFile;
 			std::vector<uint32_t> ThumbPixels;
+			void Rebuild_Archive_Items(void)
+			{
+				ArchiveItems.clear();
+				FileToArchive.assign((size_t)std::max(0, Owner->Files.Count()), -1);
+				int total_valid = 0;
+				for (int i = 0; i < Owner->Files.Count(); i++) {
+					if (Owner->Files[i]->Valid) total_valid++;
+				}
+				int const shown_total = std::min(total_valid, 24);
+				int slot_num = 0;
+				for (int i = 0; i < Owner->Files.Count() && slot_num < 24; i++) {
+					FileEntryClass const * entry = Owner->Files[i];
+					if (!entry->Valid) continue;
+					HoloArchiveItemType a;
+					a.Title = From_Ansi(entry->Descr);
+					if (a.Title.empty()) a.Title = entry->Filename;
+					a.Kind = (entry->Type == GAME_SKIRMISH) ? (entry->IsWDT ? "WORLD DOMINATION" : "SKIRMISH") : ((entry->Type == GAME_NORMAL) ? "CAMPAIGN" : "MULTIPLAYER");
+					a.Side = "";
+					if (entry->House >= 0 && entry->House < HouseTypes.Count() && HouseTypes[entry->House] != nullptr) {
+						char const * name = HouseTypes[entry->House]->GivenName;
+						if (name == nullptr || name[0] == '\0') name = HouseTypes[entry->House]->IniName;
+						if (name != nullptr) a.Side = name;
+					}
+					a.Slot = std::to_string(slot_num + 1) + " / " + std::to_string(std::max(1, shown_total));
+					a.Date = Format_Save_When(entry);
+					Load_Save_Thumbnail(entry->Filename, a.Thumb, a.ThumbW, a.ThumbH);
+					a.Hex = Save_Thumbnail_Read_Hex(entry->Filename);
+					if (a.Hex.empty()) {
+						static char const HEX[] = "0123456789ABCDEF";
+						std::string seed = std::string(entry->Filename) + a.Date;
+						uint32_t h = 2166136261u;
+						for (unsigned char ch : seed) h = (h ^ ch) * 16777619u;
+						for (int k = 0; k < 128; k++) {
+							h = h * 1664525u + 1013904223u;
+							unsigned const b = (h >> 16) & 0xFFu;
+							a.Hex.push_back(HEX[(b >> 4) & 0x0F]);
+							a.Hex.push_back(HEX[b & 0x0F]);
+						}
+					}
+					FileToArchive[(size_t)i] = (int)ArchiveItems.size();
+					ArchiveItems.push_back(std::move(a));
+					slot_num++;
+				}
+			}
+
 			int ThumbW;
 			int ThumbH;
+			bool FullScreenStudio = false;
+			std::vector<HoloArchiveItemType> ArchiveItems;
+			std::vector<int> FileToArchive;
 	};
 
 	/*
@@ -1073,14 +1275,16 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 	if (_stricmp(Extension, "SAV") == 0) {
 		bool have_newest = false;
 		bool newest_campaign = false;
+		bool newest_wdt = false;
 		for (int index = 0; index < Files.Count(); index++) {
 			if (Files[index]->Valid) {
 				have_newest = true;
 				newest_campaign = Files[index]->Type == GAME_NORMAL;
+				newest_wdt = Files[index]->IsWDT;
 				break;
 			}
 		}
-		ListKind = Save_List_Opening(asked, Style == SAVE, Session.Type == GAME_NORMAL, have_newest, newest_campaign);
+		ListKind = Save_List_Opening(asked, Style == SAVE, Session.Type == GAME_NORMAL, have_newest, newest_campaign, Session.IsWDT, newest_wdt);
 		ListLocked = locked || Style == SAVE;
 		Fill_List(NULL);
 	}
@@ -1093,11 +1297,12 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 			snprintf(path, sizeof(path), "%s/saves_%s%s.bmp", ShotFolder, style, ListLocked ? "_locked" : "");
 			screen.Snapshot(path, 1920, 1080);
 		}
-		for (int tab = 0; tab < 2 && ListKind != SaveListKind::All && !ListLocked; tab++) {
-			ListKind = tab == 0 ? SaveListKind::Campaign : SaveListKind::Skirmish;
+		static char const * const tab_names[3] = {"campaign", "skirmish", "wdt"};
+		for (int tab = 0; tab < 3 && ListKind != SaveListKind::All && !ListLocked; tab++) {
+			ListKind = tab == 0 ? SaveListKind::Campaign : (tab == 1 ? SaveListKind::Skirmish : SaveListKind::Wdt);
 			Fill_List(NULL);
 			FileScreenClass screen(this);
-			snprintf(path, sizeof(path), "%s/saves_%s_%s.bmp", ShotFolder, style, tab == 0 ? "campaign" : "skirmish");
+			snprintf(path, sizeof(path), "%s/saves_%s_%s.bmp", ShotFolder, style, tab_names[tab]);
 			screen.Snapshot(path, 1920, 1080);
 		}
 		Clear_List();
@@ -1218,6 +1423,7 @@ VersionDialogClass::VersionDialogClass(void) :
 	Copied(false)
 {
 	Use_Backdrop(150);
+	Use_MenuStudio_Skin();
 
 	char buffer[256];
 	if (Addon_Installed(ADDON_FIRESTORM)) {
@@ -1254,7 +1460,9 @@ VersionDialogClass::VersionDialogClass(void) :
 
 void VersionDialogClass::Render(ShellCanvasClass & canvas)
 {
-	Panel(canvas, 0.0f, 0.0f, WIDTH, HEIGHT);
+	unsigned const trim = Holo_Page_Nod() ? 0xFF371Eu : 0xFFAD55u;
+	canvas.Fill(0.0f, 0.0f, WIDTH, 3.0f, trim);
+	canvas.Fill(0.0f, HEIGHT - 3.0f, WIDTH, 3.0f, trim);
 	Panel_Head(canvas, 0.0f, 0.0f, WIDTH, "VER", "BUILD & SYSTEM INFORMATION", SHELL_AMBER);
 
 	float y = 70.0f + 44.0f;

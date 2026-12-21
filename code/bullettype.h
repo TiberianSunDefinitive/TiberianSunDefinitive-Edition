@@ -156,6 +156,8 @@ class BulletTypeClass : public ObjectTypeClass
 		 */
 		bool IsAntiVehicle;
 
+		bool IsTorpedo;
+
 		/*
 		 * This is the number of separate detonations this projectile produces. An ordinary
 		 * projectile applies its warhead this many times, scattering each blast a cell or two
@@ -194,6 +196,8 @@ class BulletTypeClass : public ObjectTypeClass
 		 * smoke trail. It is spawned every third game frame. If NULL, there is no trail.
 		 */
 		AnimTypeClass *Trailer;
+
+		int SpawnDelay;
 
 		/*
 		**	This is the rotation speed of the bullet. It only has practical value

@@ -469,6 +469,20 @@ public:
 		return(&list[ordinal - list.front().first].second);
 	}
 
+	/// Shifts queued non-frameinfo commands inside (after_frame, before_frame) to target_frame.
+	void Reschedule_Window(int after_frame, int before_frame, int target_frame)
+	{
+		for (auto & list : Lists) {
+			for (auto & entry : list) {
+				if (entry.second.Type != T::FRAMEINFO &&
+					entry.second.Frame > after_frame &&
+					entry.second.Frame < before_frame) {
+					entry.second.Frame = target_frame;
+				}
+			}
+		}
+	}
+
 private:
 	std::array<std::deque<std::pair<unsigned int, T>>, MAX_HOUSE + 1> Lists;
 };

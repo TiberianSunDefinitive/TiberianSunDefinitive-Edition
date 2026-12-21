@@ -57,6 +57,7 @@ class WWKeyboardClass
 		unsigned short Get(void);
 		bool Put(unsigned short key);
 		void Clear(void);
+		void Clear_Buffer(void);
 		char To_ASCII(unsigned short num);
 		bool Down(unsigned short key);
 
@@ -666,6 +667,7 @@ struct KeyboardClass : public WWKeyboardClass
 	KeyNumType Check(void) {return((KeyNumType)WWKeyboardClass::Check());};
 	KeyASCIIType To_ASCII(KeyNumType key) {return((KeyASCIIType)WWKeyboardClass::To_ASCII(key));};
 	void Clear(void) {WWKeyboardClass::Clear();};
+	void Clear_Buffer(void) {WWKeyboardClass::Clear_Buffer();};
 	int Down(KeyNumType key) {return(WWKeyboardClass::Down(key));};
 
 	int Mouse_X(void) {return(Get_Mouse_X());};

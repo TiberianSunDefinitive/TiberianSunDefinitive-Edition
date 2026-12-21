@@ -14,6 +14,7 @@
 
 class Surface;
 
+#define ZBUFFER_COLOR  0xFFFF
 #define ZBUFFER_MAX    0x8000
 
 class ZBuffer
@@ -101,10 +102,10 @@ class ZBuffer
 		int BufferHeight;
 
 		/*
-		 * Out-of-view depth writes land here. Wrap only folds addresses that stay inside
-		 * the real ring; anything else stays on this word so it cannot stamp a visible edge.
+		 * Out-of-view depth writes land here. Reset on every return so stale writes from an
+		 * earlier draw cannot alias across subsequent callers.
 		 */
-		static unsigned short DiscardWord;
+		mutable unsigned short DiscardWord = ZBUFFER_COLOR;
 };
 
 inline bool ZBuffer::Contains_Address(uintptr_t position) const
@@ -123,6 +124,7 @@ inline uintptr_t ZBuffer::Wrap_Overflow(uintptr_t position) const
 	if (position >= BufferEnd && position < BufferEnd + BufferSize) {
 		return(position - BufferSize);
 	}
+	DiscardWord = ZBUFFER_COLOR;
 	return((uintptr_t)&DiscardWord);
 }
 
@@ -138,6 +140,7 @@ inline uintptr_t ZBuffer::Wrap_Underflow(uintptr_t position) const
 			return(wrapped);
 		}
 	}
+	DiscardWord = ZBUFFER_COLOR;
 	return((uintptr_t)&DiscardWord);
 }
 

@@ -26,6 +26,7 @@
 #include <utility>
 
 class TechnoTypeClass;
+class WarheadTypeClass;
 class Cell;
 
 #define TXT_NONE	0
@@ -164,6 +165,7 @@ bool MapGen_Call_Back(void);
 void IPX_Call_Back(void);
 void Shake_The_Screen(int shakes);
 void Shake_The_Screen(int shakes, TechnoTypeClass const * type);
+void Shake_For_Warhead(WarheadTypeClass const * warhead);
 void Step_Destruction_Shake(void);
 void Destruction_Shake_Offset(int & dx, int & dy);
 void Clear_Destruction_Shake(void);

@@ -30,6 +30,7 @@
 #include "vector.h"
 #include "video.h"
 #include "vqoption.h"
+#include "vqasource.h"
 #include "win.h"
 
 #include "special.hh"
@@ -500,9 +501,11 @@ bool VQAClass::Set_Loop(int start, int end, int iterations)
 void VQAClass::Seek_To_Frame(int frame)
 {
 	if (Mp4 != NULL) {
-		if (frame == 0 && CurrentFrame != 0) {
-			Mp4->Reset();
-			CurrentFrame = 0;
+		if (frame == 0 && CurrentFrame == 0) {
+			return;
+		}
+		if (frame != (int)CurrentFrame && Mp4->Seek_To_Frame(frame)) {
+			CurrentFrame = frame;
 		}
 		return;
 	}
@@ -1039,11 +1042,7 @@ long VQAClass::CCFileHandler(long action, void * buffer, long nbytes)
 		**	VQAERR_READ.
 		*/
 		case VQACMD_READ:
-			if (FileHandle.Read(buffer, nbytes) != nbytes) {
-				error = 1;
-			} else {
-				error = 0;
-			}
+			error = VqaSource::Read_Result(FileHandle.Read(buffer, nbytes), nbytes);
 			break;
 
 		/*
@@ -1066,21 +1065,21 @@ long VQAClass::CCFileHandler(long action, void * buffer, long nbytes)
 		**	VQAERR_SEEK.
 		*/
 		case VQACMD_SEEK:
-			error = (FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0);
+			error = VqaSource::Seek_Result(FileHandle.Seek(nbytes, (int)(intptr_t)buffer));
 			break;
 
 		case VQACMD_SEEKPEEK:
 			if (nbytes > 0) {
-				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)(intptr_t)buffer) == 0;
+				error = VqaSource::Seek_Result(FileHandle.Seek(nbytes - sizeof(tmp), (int)(intptr_t)buffer));
 				if (error == 0) {
-					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
+					error = VqaSource::Read_Result(FileHandle.Read(&tmp, sizeof(tmp)), sizeof(tmp));
 				}
 			} else {
-				error = FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0;
+				error = VqaSource::Seek_Result(FileHandle.Seek(nbytes, (int)(intptr_t)buffer));
 				if (error == 0) {
-					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
+					error = VqaSource::Read_Result(FileHandle.Read(&tmp, sizeof(tmp)), sizeof(tmp));
 					if (error == 0) {
-						error = FileHandle.Seek(-((int)sizeof(tmp)), SEEK_CUR) == 0;
+						error = VqaSource::Seek_Result(FileHandle.Seek(-((int)sizeof(tmp)), SEEK_CUR));
 					}
 				}
 			}
@@ -1147,14 +1146,12 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 		**	VQACMD_OPEN asks that you open your stream for access.
 		*/
 		case VQACMD_OPEN: {
-			int offset = 0;
-			MixFileClass * mixfile = NULL;
-			if (MixFileClass::Offset(Filename, NULL, &mixfile, &offset)) {
-				IsFileOpen = FileHandle.Open(mixfile->Filename, FileClass::READ) != 0;
-				error = FileHandle.Seek(offset, SEEK_CUR) == 0;
-			} else {
-				error = 1;
+			char const * open_name = (Filename[0] != '\0') ? Filename : static_cast<char const *>(buffer);
+			IsFileOpen = (open_name != NULL && open_name[0] != '\0' && FileHandle.Open(open_name, FileClass::READ) != 0);
+			if (!IsFileOpen && VqaSource::Should_Close_On_Failed_Open(FileHandle.Is_Open())) {
+				FileHandle.Close();
 			}
+			error = VqaSource::Open_Result(IsFileOpen);
 			break;
 		}
 
@@ -1166,11 +1163,7 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 		**	VQAERR_READ.
 		*/
 		case VQACMD_READ:
-			if (FileHandle.Read(buffer, nbytes) != nbytes) {
-				error = 1;
-			} else {
-				error = 0;
-			}
+			error = VqaSource::Read_Result(FileHandle.Read(buffer, nbytes), nbytes);
 			break;
 
 		/*
@@ -1193,21 +1186,21 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 		**	VQAERR_SEEK.
 		*/
 		case VQACMD_SEEK:
-			error = (FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0);
+			error = VqaSource::Seek_Result(FileHandle.Seek(nbytes, (int)(intptr_t)buffer));
 			break;
 
 		case VQACMD_SEEKPEEK:
 			if (nbytes > 0) {
-				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)(intptr_t)buffer) == 0;
+				error = VqaSource::Seek_Result(FileHandle.Seek(nbytes - sizeof(tmp), (int)(intptr_t)buffer));
 				if (error == 0) {
-					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
+					error = VqaSource::Read_Result(FileHandle.Read(&tmp, sizeof(tmp)), sizeof(tmp));
 				}
 			} else {
-				error = FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0;
+				error = VqaSource::Seek_Result(FileHandle.Seek(nbytes, (int)(intptr_t)buffer));
 				if (error == 0) {
-					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
+					error = VqaSource::Read_Result(FileHandle.Read(&tmp, sizeof(tmp)), sizeof(tmp));
 					if (error == 0) {
-						error = FileHandle.Seek(-((int)sizeof(tmp)), SEEK_CUR) == 0;
+						error = VqaSource::Seek_Result(FileHandle.Seek(-((int)sizeof(tmp)), SEEK_CUR));
 					}
 				}
 			}

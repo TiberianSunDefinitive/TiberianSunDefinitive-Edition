@@ -109,7 +109,7 @@ vec2 Wc_Surface(vec2 g, float t, vec2 wind, vec4 p0, vec4 p1, vec4 p2, vec4 p3, 
 		// Domain-warp storm wave coordinates so crests bend organically rather than forming straight wind lanes.
 		vec2 wq = g * 0.0075 + vec2(tw * 0.0018, -tw * 0.0013);
 		vec2 wb = vec2(Wc_Noise(wq + vec2(2.3, 8.7)), Wc_Noise(wq + vec2(11.1, 4.5)));
-		gw += (wb - 0.5) * (34.0 * s0.y);
+		gw += (wb - 0.5) * (12.0 * s0.y);
 	}
 	vec2 grad = Wc_Layer(gw, wind, p0.x, p0.y, p0.z, p0.w, tw, vec2(0.0, 0.0))
 		+ Wc_Layer(gw, dir_b, p1.x, 1.0, p1.z, p1.w, tw, vec2(41.7, 13.3));

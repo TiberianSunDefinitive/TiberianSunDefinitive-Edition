@@ -41,13 +41,19 @@ struct TrackGauge {
 
 struct GroundMarkEntry {
 	Coord Location;
+	Coord StartLocation;	// GROUND_MARK_TRACK only: start of a linked segment.
 	Dir256 Facing;
+	Dir256 StartFacing;		// GROUND_MARK_TRACK only: facing at StartLocation.
+	unsigned int Serial;	// GROUND_MARK_TRACK only: detects ring-buffer reuse.
 	GroundMarkType Type;
 	int InitialLifetime;
 	int RemainingFrames;
 	int Width;
 	TrackGauge Gauge;		// GROUND_MARK_TRACK only.
 	bool LeftFoot;
+	bool HasSegment;		// GROUND_MARK_TRACK only: connect StartLocation to Location.
+	bool JoinedFrom;		// GROUND_MARK_TRACK only: starts where the previous segment ended.
+	bool JoinedTo;			// GROUND_MARK_TRACK only: ends where the next segment starts.
 	bool Active;
 };
 
@@ -57,7 +63,7 @@ class GroundMarkSystem {
 		static GroundMarkEntry Marks[MAX_MARKS];
 		static int Head;
 
-		static void Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime = 900);
+		static void Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime = 900, int vehicle_id = -1);
 		/* Render-only: the vehicle's gauge, measured once per voxel body (fixed widths for one without a voxel). */
 		static TrackGauge Track_Gauge(TechnoClass const * vehicle);
 		/* size: 4 = infantry boot, >= 10 = walker (mech) foot. */

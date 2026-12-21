@@ -156,6 +156,12 @@ int main()
 	}
 	Check(interface_exact, "an interface pixel under a flash takes exactly its level without a flash");
 
+	// Snow theatre keeps diffuse snow below blowout: raised knee (0.90) and capped ratio (1.45x paper white).
+	Check(Expand(0.85f, 1.0f, 280.0f, 1000.0f, true) == 0.85f, "snow HDR does not expand pixels below 0.90 knee");
+	Check(Near(Expand(1.0f, 1.0f, 280.0f, 1000.0f, true), 1.45f, 1.0e-5f), "snow HDR caps expansion at 1.45x paper white");
+	Check(Near(Expand_Flashed(1.0f, 0.95f, 1.0f, 280.0f, 1000.0f, true), Expand(0.95f, 1.0f, 280.0f, 1000.0f, true) / 0.95f, 1.0e-4f),
+		"snow HDR flash path honors snow knee and cap");
+
 	std::printf("%s\n", Failures == 0 ? "All HDR encode tests passed." : "HDR encode tests FAILED.");
 	return Failures == 0 ? 0 : 1;
 }

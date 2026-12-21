@@ -286,6 +286,9 @@ namespace
 		Swapping = true;
 		for (auto const & move : moves) {
 			TechnoClass * techno = move.first;
+			if (Technos.ID(techno) < 0 || !techno->IsActive) {
+				continue;
+			}
 			if (techno->House != move.second) {
 				techno->Captured(move.second);
 			}
@@ -429,6 +432,11 @@ void MusicalChairs::Serialize(SaveStreamClass & stream)
 	stream.Serialize(State.GapHi);
 	stream.Serialize(State.Received);
 	if (stream.Is_Loading()) {
+		for (int & received : State.Received) {
+			if (received < -1 || received >= SLOTS || (Houses.Count() > 0 && received >= Houses.Count())) {
+				received = -1;
+			}
+		}
 		Config.Loaded = false;
 		Swapping = false;
 	}

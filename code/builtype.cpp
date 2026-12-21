@@ -85,6 +85,7 @@
 #include "isotype.h"
 #include "mixfile.h"
 #include "overtype.h"
+#include "pipstyle.h"
 #include "rules.h"
 #include "savestamps.h"
 #include "savestream.h"
@@ -419,6 +420,8 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	Upgrades(0),
 	DeployingAnim(NULL),
 	UnderDoorAnim(NULL),
+	RoofDeployingAnim(NULL),
+	UnderRoofDoorAnim(NULL),
 	DoorAnim(NULL),
 	SpecialZOverlay(NULL),
 	SpecialZOverlayZAdjust(0),
@@ -453,6 +456,9 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	IsHasStupidGuardMode(true),
 	IsBridgeRepairHut(false),
 	IsGate(false),
+	IsBarGate(false),
+	IsExclusiveFactory(false),
+	EligibleForAllyBuilding(-1),
 	IsSAM(false),
 	IsConstructionYard(false),
 	IsNukeSilo(false),
@@ -973,22 +979,15 @@ int BuildingTypeClass::Height(bool bib) const
  *=============================================================================================*/
 int BuildingTypeClass::Max_Pips(void) const
 {
-	int maxpips = (Width() * ISO_TILE_PIXEL_W) / 8;
-
-	switch (PipScale) {
-		case PIPSCALE_TIBERIUM:
-			if (IsWeeder) {
-				return(std::clamp((int)(Rule->WeedCapacity), 0, maxpips));
-			} else {
-				return(std::clamp((int)(Capacity), 0, maxpips));
-			}
-
-		case PIPSCALE_POWER:
-			return(maxpips);
-
-		default:
-			return(BASECLASS::Max_Pips());
-	}
+	int const width_cap = (Width() * ISO_TILE_PIXEL_W) / 8;
+	return(PipStyle::Resolve_Building_Max_Pips(
+		PipScale,
+		MaxPips,
+		width_cap,
+		IsWeeder,
+		(int)Rule->WeedCapacity,
+		(int)Capacity,
+		BASECLASS::Max_Pips()));
 }
 
 
@@ -1218,6 +1217,22 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 		UnderDoorAnim = (ShapeSet const *)Retrieve_With_Temperate_Fallback(fullname, theater);
 	}
 
+	RoofDeployingAnim = NULL;
+	ArtINI.Get_String(Graphic_Name(), "RoofDeployingAnim", "", buffer, sizeof(buffer));
+	if (strlen(buffer) != 0) {
+		_makepath(fullname, NULL, NULL, buffer, ".SHP");
+		ObjectTypeClass::Theater_Naming_Convention(fullname, theater);
+		RoofDeployingAnim = (ShapeSet const *)Retrieve_With_Temperate_Fallback(fullname, theater);
+	}
+
+	UnderRoofDoorAnim = NULL;
+	ArtINI.Get_String(Graphic_Name(), "UnderRoofDoorAnim", "", buffer, sizeof(buffer));
+	if (strlen(buffer) != 0) {
+		_makepath(fullname, NULL, NULL, buffer, ".SHP");
+		ObjectTypeClass::Theater_Naming_Convention(fullname, theater);
+		UnderRoofDoorAnim = (ShapeSet const *)Retrieve_With_Temperate_Fallback(fullname, theater);
+	}
+
 	ArtINI.Get_String(Graphic_Name(), "SpecialZOverlay", "", buffer, sizeof(buffer));
 	if (strlen(buffer) != 0) {
 		_makepath(fullname, NULL, NULL, buffer, ".SHP");
@@ -1444,6 +1459,11 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		IsCanUnitReload = ini.Get_Bool(Name(), "UnitReload", IsCanUnitReload);
 		IsDockUnload = ini.Get_Bool(Name(), "DockUnload", IsDockUnload);
 		IsGate = ini.Get_Bool(Name(), "Gate", IsGate);
+		IsBarGate = ini.Get_Bool(Name(), "BarGate", IsBarGate);
+		IsExclusiveFactory = ini.Get_Bool(Name(), "ExclusiveFactory", IsExclusiveFactory);
+		if (ini.Is_Present(Name(), "EligibleForAllyBuilding")) {
+			EligibleForAllyBuilding = ini.Get_Bool(Name(), "EligibleForAllyBuilding", false) ? 1 : 0;
+		}
 		IsSAM = ini.Get_Bool(Name(), "SAM", IsSAM);
 		IsConstructionYard = ini.Get_Bool(Name(), "ConstructionYard", IsConstructionYard);
 		IsNukeSilo = ini.Get_Bool(Name(), "NukeSilo", IsNukeSilo);
@@ -1454,6 +1474,7 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		IsFirestormWall = ini.Get_Bool(Name(), "FirestormWall", IsFirestormWall);
 		IsHospital = ini.Get_Bool(Name(), "Hospital", IsHospital);
 		IsArmory = ini.Get_Bool(Name(), "Armory", IsArmory);
+		// Hospitals and armories default to capturable under Definitive rules unless Capturable=no is set explicitly.
 		IsCaptureable = ini.Get_Bool(Name(), "Capturable", IsCaptureable || (Tech_Defaults_Capturable() && (IsHospital || IsArmory)));
 		GrantsVeterancy = std::max(0, ini.Get_Int(Name(), "GrantsVeterancy", GrantsVeterancy));
 		IsIndestructible = ini.Get_Bool(Name(), "Indestructible", IsIndestructible);
@@ -1971,6 +1992,15 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsRecoilless);
 	crc(IsBridgeRepairHut);
 	crc(IsGate);
+	if (IsBarGate) {
+		crc(IsBarGate);
+	}
+	if (IsExclusiveFactory) {
+		crc(IsExclusiveFactory);
+	}
+	if (EligibleForAllyBuilding >= 0) {
+		crc(EligibleForAllyBuilding);
+	}
 	crc(IsSAM);
 	crc(IsConstructionYard);
 	crc(IsNukeSilo);
@@ -2029,6 +2059,17 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsInvisibleInGame);
 	crc(IsTerrainPalette);
 	crc(IsTurretAnimAVoxel);
+	crc(IsUpgradeSellable);
+	crc(CanBeOccupied);
+	crc(CanOccupyFire);
+	crc(MaxNumberOccupants);
+	crc(UCPassThroughChance);
+	crc(ProduceCashStartup);
+	crc(ProduceCashAmount);
+	crc(ProduceCashDelay);
+	crc(IsSecretLab);
+	crc(IsCloningFacility);
+	crc(IsGrinder);
 }
 
 
@@ -2133,6 +2174,21 @@ void BuildingTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsHasStupidGuardMode);
 	stream.Serialize(IsBridgeRepairHut);
 	stream.Serialize(IsGate);
+	if (stream.Version() >= SaveStamps::Anim_And_Visual_Options) {
+		stream.Serialize(IsBarGate);
+	} else if (stream.Is_Loading()) {
+		IsBarGate = false;
+	}
+	if (stream.Version() >= SaveStamps::Production_And_Trigger_Options) {
+		stream.Serialize(IsExclusiveFactory);
+	} else if (stream.Is_Loading()) {
+		IsExclusiveFactory = false;
+	}
+	if (stream.Version() >= SaveStamps::AllyBuild_Sort_And_Silo_Phases) {
+		stream.Serialize(EligibleForAllyBuilding);
+	} else if (stream.Is_Loading()) {
+		EligibleForAllyBuilding = -1;
+	}
 	stream.Serialize(IsSAM);
 	stream.Serialize(IsConstructionYard);
 	stream.Serialize(IsNukeSilo);
@@ -2240,6 +2296,31 @@ void BuildingTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(LandmineDamage);
 	} else if (stream.Is_Loading()) {
 		IsLandmine = false;
+	}
+	if (stream.Version() >= SaveStamps::Audit_State_And_CRC) {
+		stream.Serialize(IsUpgradeSellable);
+		stream.Serialize(CanBeOccupied);
+		stream.Serialize(CanOccupyFire);
+		stream.Serialize(MaxNumberOccupants);
+		stream.Serialize(UCPassThroughChance);
+		stream.Serialize(ProduceCashStartup);
+		stream.Serialize(ProduceCashAmount);
+		stream.Serialize(ProduceCashDelay);
+		stream.Serialize(IsSecretLab);
+		stream.Serialize(IsCloningFacility);
+		stream.Serialize(IsGrinder);
+	} else if (stream.Is_Loading()) {
+		IsUpgradeSellable = false;
+		CanBeOccupied = false;
+		CanOccupyFire = false;
+		MaxNumberOccupants = 0;
+		UCPassThroughChance = 15;
+		ProduceCashStartup = 0;
+		ProduceCashAmount = 0;
+		ProduceCashDelay = 0;
+		IsSecretLab = false;
+		IsCloningFacility = false;
+		IsGrinder = false;
 	}
 }
 

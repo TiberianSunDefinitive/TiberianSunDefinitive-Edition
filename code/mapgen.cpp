@@ -12,6 +12,7 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "mapgenhouses.h"
 
 #include "mapgen.h"
 #include "gamemode.h"
@@ -56,6 +57,7 @@
 #include "rmgstarts.h"
 #include "rmgsymmetry.h"
 #include "rmgtech.h"
+#include "rmgveinhole.h"
 #include "rules.h"
 #include "smartdeform.h"
 #include "smudtype.h"
@@ -6507,11 +6509,8 @@ bool MapGeneratorClass::Build_Random_Map(bool full_init, HWND dialog, unsigned t
 	}
 	StartsPlaced = SeedData.Start_Count();
 
-	DebugString("RMG: Adding lights\n");
-	Generate_Lights();
-
 	DebugString("RMG: Adding veinholes\n");
-	if (Scen->Theater == THEATER_TEMPERATE) {
+	if (IsometricTileTypeClass::IsGenerateVeinholesInRMG) {
 		Generate_Veinholes();
 	}
 
@@ -6797,8 +6796,14 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	ini.Put_Int("Map", "Level", CellHeight, 0);
 	ini.Put_String("Map", "Fill", _fills[biome]);
 	ini.Put_Int("RandomMap", "Biome", biome, 0);
-	ini.Put_String(HouseTypes[HOUSE_GOOD]->IniName, "TechLevel", "0");
-	ini.Put_String("Basic", "Player", HouseTypes[HOUSE_GOOD]->IniName);
+	int const player_type = MapGenHouses::Default_Player_Index(
+		HouseTypes.Count() > 0 ? &HouseTypes[0] : nullptr,
+		HouseTypes.Count(),
+		HOUSE_GOOD);
+	if (player_type >= 0) {
+		ini.Put_String(HouseTypes[player_type]->IniName, "TechLevel", "0");
+		ini.Put_String("Basic", "Player", HouseTypes[player_type]->IniName);
+	}
 	char const * territory_name = WDT_Battle_Name();
 	if (territory_name != NULL) {
 		ini.Put_String("Basic", "Name", territory_name);
@@ -6993,13 +6998,13 @@ void MapGeneratorClass::Init_Map(bool full_init)
 
 			HouseClass *hptr;
 			if (Houses.Count() == 0) {
-				// Only the countries the ruleset declares can have a house.
-				static HousesType const fixed_houses[] = {HOUSE_GOOD, HOUSE_BAD, HOUSE_NEUTRAL, HOUSE_MUTANT};
-				for (int index = 0; index < (int)(sizeof(fixed_houses) / sizeof(fixed_houses[0])); index++) {
-					if (fixed_houses[index] < HouseTypes.Count()) {
-						hptr = new HouseClass(HouseTypes[fixed_houses[index]]);
-						hptr->Read_INI(ini);
-					}
+				std::vector<int> const house_indices = MapGenHouses::Declared_Indices_To_Create(
+					Houses.Count(),
+					HouseTypes.Count() > 0 ? &HouseTypes[0] : nullptr,
+					HouseTypes.Count());
+				for (int index : house_indices) {
+					hptr = new HouseClass(HouseTypes[index]);
+					hptr->Read_INI(ini);
 				}
 			}
 
@@ -10963,7 +10968,7 @@ void MapGeneratorClass::Generate_Urban_Areas(void)
 	bool const symmetric = (sym != RMGSymmetry::Mode::None);
 	int const copy_count = RMGSymmetry::Copy_Count(sym);
 
-	int count = (SeedData.Cities + 0.32) * 3;
+	int count = static_cast<int>((SeedData.Cities * 0.01 + 0.32) * 3);
 	if (symmetric && count > 0) {
 		count = std::max(1, count / copy_count);
 	}
@@ -11445,7 +11450,7 @@ void MapGeneratorClass::Generate_Urban_Buildings(const DynamicVectorClass<Cell> 
 	DynamicVectorClass<char *> names;
 	for (int i = 0; i < ARRAY_SIZE(_names); i++) {
 		// The original list ends with CAHOSP, the nineteenth.
-		if (i < 19 || Definitive_Map_Dressing()) {
+		if (i < 19 || (Definitive_Map_Dressing() && !Rulesets::Is_Definitive())) {
 			names.Add((char *&)_names[i]);
 		}
 	}
@@ -13326,7 +13331,8 @@ unsigned Narrow_High_Order(int x, int y, int salt)
 
 void Generate_Narrow_High_Bridges(void)
 {
-	if (!Rulesets::Is_Definitive() || IsometricTileTypeClass::NarrowBridgeSet == ISOTILE_NONE || OverlayTypes.Count() <= OVERLAY_HIGHBRIDGE_TRUSS_NS) {
+	if (!Rulesets::Is_Definitive() || IsometricTileTypeClass::NarrowBridgeSet < 0
+		|| IsometricTileTypeClass::NarrowBridgeSet + NarrowHigh::SET_COUNT > IsometricTileTypes.Count() || OverlayTypes.Count() <= OVERLAY_HIGHBRIDGE_TRUSS_NS) {
 		return;
 	}
 
@@ -14929,100 +14935,6 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 
 
 /// <summary>
-/// Rings each player's start position with floodlights.
-/// This routine is used to light the starting positions on maps set at dusk or at night.
-/// The ring is turned to whatever angle clears the terrain, and the lights are tagged so
-/// that they can be switched with the time of day when the map uses transitions.
-/// </summary>
-void MapGeneratorClass::Generate_Lights(void)
-{
-	TagTypeClass * onoff = NULL;
-	if (SeedData.UseTransitions) {
-		onoff = TagTypeClass::From_Name("Light On/Off");
-	}
-
-	StructType glite = BuildingTypeClass::From_Name("GALITE");
-	if (glite != STRUCT_NONE) {
-		HouseClass * hptr = House_From_HousesType(HouseTypeClass::From_Name("Special"));
-		if (hptr != NULL) {
-			bool old = Debug_Map;
-			Debug_Map = true;
-			RMGSymmetry::Mode const sym = Symmetry_Mode();
-			int const total_copies = RMGSymmetry::Copy_Count(sym);
-			bool lit[MAX_PLAYERS] = {};
-			int i;
-			for (i = 0; i < SeedData.Start_Count() && i < MAX_PLAYERS; i++) {
-				if (sym != RMGSymmetry::Mode::None && lit[i]) {
-					continue;
-				}
-				Cell waypoint = Scen->Get_Waypoint_Cell(i);
-				bool copy_mask[4] = {true, false, false, false};
-				if (sym != RMGSymmetry::Mode::None) {
-					lit[i] = true;
-					for (int p = i + 1; p < SeedData.Start_Count() && p < MAX_PLAYERS; p++) {
-						Cell const wp_p = Scen->Get_Waypoint_Cell(p);
-						for (int copy = 1; copy < total_copies; copy++) {
-							if (wp_p == Symmetry_Transform(waypoint, sym, copy)) {
-								lit[p] = true;
-								copy_mask[copy] = true;
-							}
-						}
-					}
-				}
-				int tries = 20;
-
-				static const int _light_counts[] = {0, 0, 2, 4};
-				int light_count = _light_counts[SeedData.Time];
-				if (SeedData.UseTransitions) {
-					light_count = 4;
-				}
-
-				bool can_place = false;
-				int j;
-				while (tries >= 0 && !can_place) {
-					double angle = Random_Fraction() * DEG_TO_RAD(360);
-					can_place = true;
-
-					for (j = 0; j < light_count && can_place; j++) {
-						Cell place_cell = Move_Coord(Coord(waypoint), j * DEG_TO_RAD(360) / light_count + angle, 8 * CELL_LEPTON);
-						for (int copy = 0; copy < total_copies; copy++) {
-							if (!copy_mask[copy]) continue;
-							Cell const tc = Symmetry_Transform(place_cell, sym, copy);
-							if (!BuildingTypes[glite]->Legal_Placement(tc, hptr) || !Map.In_Radar(tc)) {
-								can_place = false;
-								break;
-							}
-						}
-					}
-
-					if (can_place) {
-						for (j = 0; j < light_count; j++) {
-							Cell place_cell = Move_Coord(Coord(waypoint), j * DEG_TO_RAD(360) / light_count + angle, 8 * CELL_LEPTON);
-							for (int copy = 0; copy < total_copies; copy++) {
-								if (!copy_mask[copy]) continue;
-								Cell const tc = Symmetry_Transform(place_cell, sym, copy);
-								BuildingClass * light = new BuildingClass(BuildingTypes[glite], hptr);
-								if (!light->Unlimbo(Coord(tc))) {
-									delete light;
-								} else {
-									if (light != NULL && SeedData.UseTransitions) {
-										light->Attach_Tag(Find_Or_Make(onoff));
-									}
-								}
-							}
-						}
-					}
-
-					tries--;
-				}
-			}
-			Debug_Map = old;
-		}
-	}
-}
-
-
-/// <summary>
 /// Plants the veinhole monsters the map calls for.
 /// This routine looks for flat open ground with room for a monster and the patch of veins
 /// it starts out with. A crowded map simply gets fewer monsters rather than holding the
@@ -15110,7 +15022,7 @@ void MapGeneratorClass::Generate_Veinholes(void)
 					for (int x = -2; x <= 2; x++) {
 						CellClass * vein_cell = &Map[tc + Cell(x, y)];
 						if (abs(y) == 2 || abs(x) == 2) {
-							vein_cell->Place_Veins(&vein_frames);
+							vein_cell->Place_Veins(&vein_frames, 0, Rule->VeinholeSlopeReach);
 						}
 						vein_cell->Recalc_Attributes();
 					}

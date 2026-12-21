@@ -71,7 +71,7 @@ std::vector<std::string> Out_Of_Step_Names(ShellDesyncViewType const & view)
 class DesyncScreenClass : public ShellScreenClass
 {
 	public:
-		DesyncScreenClass(void) {Use_Backdrop(170);}
+		DesyncScreenClass(void) {Use_Backdrop(170); Use_MenuStudio_Skin();}
 
 		void Update(ShellDesyncViewType const & view) {View = view;}
 		void Take_Chat(std::vector<std::string> & chat)

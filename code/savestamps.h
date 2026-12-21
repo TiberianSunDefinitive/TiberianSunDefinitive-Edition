@@ -159,8 +159,102 @@ inline constexpr unsigned int Wide_Tube_Sight = 0x000253;
 /// (TechnoTypeClass::Size, SizeLimit, IsVehicleTransport). An older save loads with 1, 1 and no.
 inline constexpr unsigned int Passenger_Size = 0x000254;
 
+/// Whether a type is held out of mixed band-box selections (TechnoTypeClass::IsFilterFromBandBoxSelection).
+/// An older save loads with it off.
+inline constexpr unsigned int Band_Box_Filter = 0x000255;
+
+/// The escort cohort stamp a ground unit carries across combat re-micro (FootClass::EscortCohort).
+/// An older save loads with -1, falling back to AttackOrderFrame.
+inline constexpr unsigned int Healer_Escort_Cohort = 0x000256;
+
+/// Combat and explosion options: RulesClass::BuildingFlameSpawnBlockFrames, ExplosionEdgeInclusive,
+/// AircraftExplosionHalfDistanceAirborneOnly and IceStrength; BuildingClass::LastFlameSpawnFrame;
+/// BulletTypeClass::IsTorpedo; WarheadTypeClass CellSpread, PercentAtMax, SnapToCellCenter, Volumetric
+/// and cell smudge/animation keys; and ScenarioClass::IsIceDestruction. Older saves load legacy defaults.
+inline constexpr unsigned int Combat_Options = 0x000257;
+
+/// Animation timing/event/spawning options (AnimTypeClass/AnimClass), projectile SpawnDelay,
+/// BuildingTypeClass::IsBarGate, and terrain light settings and links (TerrainTypeClass/TerrainClass).
+/// Older saves load legacy defaults.
+inline constexpr unsigned int Anim_And_Visual_Options = 0x000258;
+
+/// Unit, movement, economy, and engineer options: RulesClass::EscortRange,
+/// AbandonTargetEscortRange, IsTiberiumStorage and IsPersistTagsOnAIDeploy; TechnoTypeClass
+/// escort, jumpjet, and CrewCount fields; UnitTypeClass::TransformsInto,
+/// IsTransformRequiresFullCharge and IsEngineer; and TiberiumClass::IsTiberiumHeal and
+/// HealAmount. Older saves load legacy defaults.
+inline constexpr unsigned int Unit_And_Economy_Options = 0x000259;
+
+/// Production, difficulty, house-filter, and factory options:
+/// RulesClass::HarvestersPerRefinery, IsAIOneHarvesterInSingleplayer, IsHasPlayerNormal and
+/// PlayerNormal; TechnoTypeClass::BuiltAt, BuildTimeMultiplier, RequiredHouses and
+/// ForbiddenHouses; and BuildingTypeClass::IsExclusiveFactory. Older saves load legacy defaults.
+inline constexpr unsigned int Production_And_Trigger_Options = 0x00025A;
+
+/// Terrain, Tiberium, tile-set, and overlay options:
+/// TiberiumClass::SpreadMax, GrowthMax, MinSpreadStage and SpreadSpawnStage;
+/// TerrainTypeClass Tiberium spreader fields; IsometricTileTypeClass::IsAllowVeins,
+/// IsWaterTunnel, AllowedTiberiumsRaw and AllowedSmudgesRaw; and OverlayTypeClass::IsWaterTunnel.
+/// Older saves load legacy defaults.
+inline constexpr unsigned int Terrain_And_Tiberium_Options = 0x00025B;
+
+/// Combat and trigger refinements: TechnoTypeClass::IsOpportunityFire.
+/// Older saves load legacy defaults.
+inline constexpr unsigned int Combat_And_Trigger_Refinements = 0x00025C;
+
+/// Extended trigger variables (slots 50..499 in ScenarioClass and EnvironmentClass),
+/// HouseClass::TotalCrates persistence, RulesClass::CustomPrerequisiteGroups,
+/// RulesClass::IsUseBridgeHealth and BridgeArmor, and CellClass::BridgeHealth.
+/// Older saves load legacy defaults.
+inline constexpr unsigned int Extended_Vars_Prereqs_And_Bridges = 0x00025D;
+
+/// Iron Curtain rules and timers (RulesClass, TechnoTypeClass, HouseClass, TechnoClass),
+/// ScenarioClass::SidebarSide and RunId, ObjectTypeClass::AmbientSound,
+/// ObjectClass::TypeAmbientStarted, and TrigSound entry source kind.
+/// Older saves load legacy defaults.
+inline constexpr unsigned int IronCurtain_Side_Ambient_And_RunId = 0x00025E;
+
+/// Named armor type registry (RulesClass::ArmorTypes), per-armor warhead modifiers and
+/// targeting permissions (WarheadTypeClass::ArmorData, ExplicitOrganic), named EVA
+/// announcement mappings (Serialize_Eva_Registry), and SuperWeaponTypeClass::MissileLaunchedVoiceName.
+/// Older saves load legacy defaults.
+inline constexpr unsigned int Armor_And_Eva_Registries = 0x00025F;
+
+/// Variable-length Tiberium storage slots (StorageClass::Store.Extra), opt-in harvester
+/// last-refinery preference (RulesClass::IsHarvesterPreferLastRefinery), and tracked
+/// harvester refinery pointer (UnitClass::LastRefinery). Older saves load legacy defaults.
+inline constexpr unsigned int Storage_And_Harvester_Refinery = 0x000260;
+
+/// Reusable aircraft spawner lifecycle: WeaponTypeClass::IsSpawner, TechnoTypeClass spawn
+/// settings, AircraftClass::SpawnOwner, and TechnoClass spawn runtime state. Older saves
+/// load inactive defaults.
+inline constexpr unsigned int Aircraft_Spawner_Lifecycle = 0x000261;
+
+/// Rocket and kamikaze aircraft spawners and spawner RevealOnFire:
+/// WeaponTypeClass::IsRevealOnFire, AircraftTypeClass::IsMissileSpawn,
+/// TechnoTypeClass::SecondSpawnOffset, RulesClass::RocketTypes, and KamikazeTracker.
+/// Older saves load inactive defaults.
+inline constexpr unsigned int Rocket_Spawner_And_Reveal = 0x000262;
+
+/// Ally build eligibility (GameOptionsType::BuildOffAlly,
+/// BuildingTypeClass::EligibleForAllyBuilding), cameo sort overrides
+/// (TechnoTypeClass/SuperWeaponTypeClass HasCameoSortOrder/CameoSortOrder,
+/// RulesClass::IsSortSuperWeaponsByRecharge), and silo phase tracking.
+/// Older saves load inactive defaults.
+inline constexpr unsigned int AllyBuild_Sort_And_Silo_Phases = 0x000263;
+
+/// Opt-in modern Tiberium priority queues (RulesClass::IsTiberiumModernQueues) and
+/// bounded ranked random start positions (RulesClass::IsRankedRandomStartPositions).
+/// Older saves load inactive defaults.
+inline constexpr unsigned int Modern_Queues_And_Start_Options = 0x000264;
+
+/// Active RA2/YR type fields, BuildingTypeClass::IsUpgradeSellable, UnitTypeClass::IsRestsOnGround,
+/// HouseClass match-decided frame, and WheeledLocomotionClass turn and auto-reverse state.
+/// Older saves load their defaults.
+inline constexpr unsigned int Audit_State_And_CRC = 0x000265;
+
 /// The newest stamp this build writes.
-inline constexpr unsigned int Newest = Passenger_Size;
+inline constexpr unsigned int Newest = Audit_State_And_CRC;
 
 /// Reports whether a save carrying this stamp is one this build lists and tries to load.
 inline constexpr bool Is_Known(unsigned int stamp)

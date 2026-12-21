@@ -58,6 +58,15 @@ struct HoloPaletteType {
 	unsigned Dot;
 	unsigned Gdi;			// GDI's own colour, amber in both schemes as on the globe (decision 19); Amber is the scheme's accent
 	unsigned Hot;			// the Nod scheme's highlight, CABAL's orange (decision 26); 0 in the GDI scheme
+	unsigned Signal = 0xB9EAFF;		// MenuStudio luminous focus ink
+	unsigned WashInk = 0x1F8FFF;	// MenuStudio gradient focus wash RGB
+	int WashAlpha = 92;				// MenuStudio wash peak alpha
+};
+
+enum ShellThemeMode {
+	SHELL_THEME_UNASSIGNED = 0,
+	SHELL_THEME_GDI = 1,
+	SHELL_THEME_NOD = 2
 };
 
 // A highlight: the scheme's orange in the Nod scheme, base in the GDI scheme. Besides the highlights it
@@ -65,8 +74,10 @@ struct HoloPaletteType {
 inline unsigned Holo_Hi(HoloPaletteType const & pal, unsigned base) {return(pal.Hot != 0 ? pal.Hot : base);}
 
 HoloPaletteType const & Holo_Palette(bool nod);
+HoloPaletteType const & Holo_Palette_For(ShellThemeMode theme);
 // The skin that draws a flat page in a scheme's colours (shellskin.h, queue/w2/holopages-2520.md).
 ShellSkin::SkinType Holo_Skin(bool nod);
+ShellSkin::SkinType Holo_Skin_For(ShellThemeMode theme);
 
 // The preview's CSS pieces the holotable screens share, in design units.
 // Where a CSS line box's text starts: the em box sits about .15 of the size below the box top.
@@ -163,6 +174,7 @@ enum HoloMarkType {
 	HOLO_MARK_GDI,
 	HOLO_MARK_NOD,
 	HOLO_MARK_W3N_NOD,
+	HOLO_MARK_CABAL,
 };
 // The W3N mark of a scheme.
 inline HoloMarkType Holo_W3N_Mark(bool nod) {return(nod ? HOLO_MARK_W3N_NOD : HOLO_MARK_W3N);}
@@ -193,6 +205,10 @@ enum ShellSchemeSourceType {
 // The side the holotable wears: 0 GDI, 1 Nod. tourside is the profile's WDT.INI [Tour] Side
 // (2 GDI, 3 or 5 Nod, 0 not chosen).
 int Shell_Scheme_Side(int tourside);
+// 3-state MenuStudio theme honoring Options.ShellTheme (0 Auto, 1 Unassigned, 2 GDI, 3 Nod).
+ShellThemeMode Shell_Resolve_Theme(int tourside);
+// Pure helper (unit-testable) taking explicit option value instead of reading global Options.
+ShellThemeMode Shell_Resolve_Theme_Option(int option_value, int tourside);
 
 int const HOLO_TERRITORIES = WDT_TOUR_SLOTS;
 static_assert(HOLO_TERRITORIES < GPUSHELL_STATE_TEXELS, "the state texture holds one texel per territory after texel 0");
@@ -221,11 +237,59 @@ struct HoloTweenType {
 	void Snap(double to) {From = To = to; Start = -100.0;}
 };
 
+enum HoloViewMode {
+	HOLO_VIEW_EARTH = 0,
+	HOLO_VIEW_TOUR,
+	HOLO_VIEW_RELAYS,
+	HOLO_VIEW_CHIP,
+	HOLO_VIEW_ARCHIVE,
+	HOLO_VIEW_SKIRMISH,
+	HOLO_VIEW_COUNT
+};
+
+struct HoloArchiveItemType {
+	std::string Title;
+	std::string Kind;
+	std::string Side;
+	std::string Slot;
+	std::string Date;
+	std::vector<uint32_t> Thumb;
+	int ThumbW = 0;
+	int ThumbH = 0;
+	std::string Hex;
+};
+
+struct HoloSkirmishPreviewType {
+	std::string MapName;
+	std::string OpponentText;
+	std::vector<uint32_t> Thumb;
+	int ThumbW = 0;
+	int ThumbH = 0;
+	std::vector<std::pair<float, float>> Starts;
+	std::vector<unsigned> StartColors;
+	std::vector<bool> ActiveStarts;
+	bool LocalObserver = false;
+	double DemoTime = -1.0;
+};
+
+struct HoloOrderCalloutType {
+	bool Active = false;
+	bool Nod = false;
+	bool Tour = false;
+	double Lat = 0.0;
+	double Lon = 0.0;
+	std::string Origin;
+	std::string Operation;
+	std::string Verb;
+	HoloRectType Hit = {};
+};
+
 // What the HUD canvas (layer L4) draws this pass besides the dome's own furniture.
 struct HoloHudType {
 	bool ContactDown = false;
-	bool Menu = true;		// telemetry column and readouts (the main menu)
+	bool Menu = true;		// main menu framing
 	bool Nod = false;
+	bool Neutral = false;
 	int Spot = -1;			// the menu's spotlit front territory: hot reticle and callout
 	int Selected = -1;		// the tour's selection: hot reticle
 	int Leader = -1;		// the tour: the territory the INFO panel shows, joined to it by a line
@@ -235,6 +299,18 @@ struct HoloHudType {
 	std::string TipHead;
 	std::string TipName;
 	unsigned TipRgb = 0xF4F6F5;
+	// MenuStudio campaign overlay on the globe.
+	std::string CampaignStage;
+	int CampaignTargetKey = -1;
+	bool CampaignNod = false;
+	bool HasTargetPin = false;
+	double TargetLat = 0.0;
+	double TargetLon = 0.0;
+	// Optional floating MenuStudio #order callout anchored to a target pin.
+	HoloOrderCalloutType Order;
+	HoloRectType * OutOrderHit = nullptr;
+	bool HideOrbits = false;
+	float HudOpacity = 1.0f;
 };
 
 // The globe's rasters and territory outlines, built off the main thread.
@@ -242,6 +318,9 @@ struct HoloGlobeDataType {
 	bool Ok = false;
 	std::vector<uint32_t> Base;
 	std::vector<uint16_t> Ids;
+	std::vector<uint32_t> Sat;
+	int SatW = 0;
+	int SatH = 0;
 	bool Placed[HOLO_TERRITORIES] = {};
 	double Lat[HOLO_TERRITORIES] = {};
 	double Lon[HOLO_TERRITORIES] = {};
@@ -298,6 +377,7 @@ class HoloShellClass
 		void Add_Page(void);
 		void Add_Draw(HoloDrawType const & draw);
 		void Add_Fill(float x, float y, float w, float h, uint32_t argb, float opacity = 1.0f);
+		void Add_Radial(float cx, float cy, float rx, float ry, uint32_t rgb, int alpha_center, int alpha_mid, float mid_stop, int alpha_edge, float opacity = 1.0f);
 		// Hands the frame to the GPU and presents it.
 		void Present(void);
 
@@ -319,13 +399,32 @@ class HoloShellClass
 		// The globe. Start_Globe builds the rasters on a worker thread the first time; until they
 		// arrive the dome shows its deck and ocean. Territories are set by the screen (owners, names).
 		void Start_Globe(void);
+		void Wait_Globe_Briefly(int max_ms);
 		bool Globe_Ready(void) const {return(GlobeReady);}
 		HoloTerritoryType * Territories(void) {return(Terr);}
 		HoloTerritoryType const & Territory(int slot) const {return(Terr[slot]);}
 		void Set_Highlight(int selected, int hot);
 		// Eases the dome towards a layout (design units) and, in monochrome, drifts it (template.html:758-762).
-		void Step_Globe(double dt, HoloDome::LayoutType const & target, bool mono, bool nod);
+		void Step_Globe(double dt, HoloDome::LayoutType const & target, bool mono, bool nod, bool hold_aim = false, bool neutral = false);
 		void Aim(double lat, double lon) {TLat = lat; TLon = lon;}
+		// MenuStudio view crossfades (earth / tour / relays / chip / archive / skirmish).
+		void Set_View_Mode(HoloViewMode mode);
+		HoloViewMode View_Mode(void) const {return(ViewMode);}
+		float View_Weight(HoloViewMode mode) const {return((float)ViewWeight[mode]);}
+		void Step_Relays(int delta);
+		// Draws the MenuStudio silicon die board (cached static layer) and animated overlay.
+		void Fill_Chip(double dt, bool nod, bool dim_for_reader, float opacity = 1.0f);
+		void Fill_Chip_Theme(double dt, ShellThemeMode theme, bool dim_for_reader, float opacity = 1.0f);
+		// Shared MenuStudio dimmed backdrop for subpages (Earth, Relays, Chip).
+		void Fill_Studio_Backdrop(double dt, HoloViewMode mode, ShellThemeMode theme, float dim = 0.50f);
+		// MenuStudio archive (Saves) & skirmish viewfinder row previews.
+		void Draw_Archive_View(std::vector<HoloArchiveItemType> const & items, int active_index, ShellThemeMode theme, float opacity = 1.0f);
+		void Draw_Skirmish_Preview(HoloSkirmishPreviewType const & preview, ShellThemeMode theme, float opacity = 1.0f);
+		void Draw_Skirmish_Scrim(float opacity);
+		// Animated 3D metallic flame title wordmark (falls back to static TITLE_CAST.PNG or false if missing).
+		bool Add_Title_Wordmark(float x, float y, float w, bool animated);
+		// Field-worn 3D spinning faction medallion (FieldHUD spec: 120 frames, 30 fps, opposite spin).
+		bool Add_Spinning_Emblem(int slot, bool nod, float x, float y, float size, bool animate = true, float opacity = 1.0f);
 		// The mouse in design units: the lattice leans towards it (Gemini's bgMouse; ignored while frozen).
 		void Set_Pointer(double x, double y);
 		// A drag on the globe (design units; template.html:726): longitude follows x, latitude y, at once.
@@ -334,8 +433,10 @@ class HoloShellClass
 		int Pick(double x, double y) const;
 		// The backdrop colours of a scheme into this pass's frame.
 		void Set_Scheme(HoloPaletteType const & pal, bool nod);
+		void Set_Scheme_Theme(ShellThemeMode theme);
 		// The scheme last set: the main menu's (decision 17), which the flat pages drawn on the holotable wear.
 		bool Scheme_Nod(void) const {return(SchemeNod);}
+		ShellThemeMode Scheme_Theme(void) const {return(SchemeTheme);}
 		// The lattice backdrop alone (a flat page on the holotable): page colour, drift, streaks, pulses; no dome.
 		// dt: the pass's step, which eases the lattice's lean towards the mouse as the dome's passes do.
 		void Fill_Backdrop(double dt);
@@ -345,11 +446,12 @@ class HoloShellClass
 		// not on screen or a cover was taken since the last Start_Cover; Start_Cover starts the fade of the copy taken.
 		void Take_Cover(void);
 		void Start_Cover(void);
+		bool Cover_Active(void) const;
 		HoloDome::DomeType const & Dome(void) const {return(Globe);}
 		HoloDome::RectType const & Clip(void) const {return(GlobeClip);}
 		double Mono(void) const {return(MonoMix);}
 		// Puts the backdrop, ground, dome, corona and pulses into this pass's frame; beam = slot or -1.
-		void Fill_Globe(int beam);
+		void Fill_Globe(int beam, float dim = 1.0f, bool map_nod = false, bool map_neutral = false, bool use_map_theme = false);
 		// Draws the dome's HUD (layer L4) for this pass and adds it to the frame.
 		void Draw_Hud(HoloHudType const & hud);
 
@@ -380,6 +482,7 @@ class HoloShellClass
 		HoloFrameType Frame;
 		double EntryStart;		// the first holotable present after a 16-bit one
 		bool SchemeNod = false;
+		ShellThemeMode SchemeTheme = SHELL_THEME_UNASSIGNED;
 		bool CoverTaken = false;	// a copy of the frame waits for its fade
 		double CoverStart = -10.0;
 		void (*UnderPass)(void *);
@@ -405,6 +508,7 @@ class HoloShellClass
 		double TLon;
 		double MonoMix;
 		double NodMix;
+		double NeutralMix = 0.0;
 		float Corona[HoloDome::CORONA_NEEDLES];
 		double CoronaTime;
 		HoloDome::PulseGenType PulseGen;
@@ -418,7 +522,55 @@ class HoloShellClass
 		std::vector<HoloDome::PulseType> Pulses;
 		HoloDome::StreakTrackType Streaks[HoloDome::LATTICE_STREAKS];
 		ShellCanvasClass Hud;
+		// MenuStudio view crossfade state.
+		HoloViewMode ViewMode = HOLO_VIEW_EARTH;
+		double ViewSince = -10.0;
+		double ViewFrom[HOLO_VIEW_COUNT] = {1.0};
+		double ViewWeight[HOLO_VIEW_COUNT] = {1.0};
+		bool ViewFading = false;
+		double RelayStart = 0.0;
+		int RelayIndex = 0;
+		bool RelayStepped = false;
+		// MenuStudio silicon die cached board + animated elements.
+		struct ChipLeadType { float AX, AY, BX, BY, Offset, Rate; bool Reverse; };
+		struct ChipBankType { float X, Y, W, H, Delay; };
+		std::vector<ChipLeadType> ChipLeads;
+		std::vector<ChipBankType> ChipBanks;
+		int ChipBoardTheme = -1;
+		int ChipBoardW = 0;
+		int ChipBoardH = 0;
+		unsigned ChipBoardGen = 0;
+		double ChipOverlayTime = -10.0;
+		ShellCanvasClass ChipBoard;
+		ShellCanvasClass ChipOverlay;
+		ShellCanvasClass ArchiveCanvas;
+		double ArchiveAnimStart = 0.0;
+		int ArchiveLastIndex = -1;
+		int ArchivePrevIndex = -1;
+		std::string ArchiveLastKey;
+		HoloArchiveItemType ArchivePrevItem;
+		struct ArchiveThumbCacheType { std::string Key; int W = 0; int H = 0; unsigned Gen = 0; };
+		ArchiveThumbCacheType ArchiveThumbs[4];
+		double ArchiveOverlayTime = -10.0;
+		double ArchiveOverlayClock = -10.0;
+		int ArchiveOverlayTheme = -1;
+		int ArchiveOverlayHexTick = -1;
+		std::string ArchiveOverlayKey;
+		unsigned ArchiveOverlayGen = 0;
+		int ArchiveOverlayW = 0;
+		int ArchiveOverlayH = 0;
+		ShellCanvasClass WordmarkCanvas;
+		int WordmarkFrame = -999;
+		unsigned WordmarkGen = 0;
+		struct SpinCacheType { int Nod = -1; int Frame = -1; unsigned Gen = 0; };
+		SpinCacheType SpinCache[HOLO_SPRITE_COUNT];
+		void Ensure_Chip_Board(ShellThemeMode theme);
 };
+
+// Shared 3D field-worn spinning faction medallion helpers (Shell\EMBLEM_{GDI,NOD}_SPIN.PNG).
+// Flat / unfocused callers pass animate=false for frame 0; live holotable passes call Add_Spinning_Emblem.
+bool Shell_Has_Spin_Emblem(bool nod);
+bool Shell_Draw_Spin_Emblem(ShellCanvasClass & canvas, bool nod, float x, float y, float size, double clock_sec = 0.0, bool animate = false, int alpha = 255);
 
 void Shell_Holo_Release(void);
 // Called by every 16-bit shell screen as it opens, and by the menu as it returns; nothing when the
@@ -491,6 +643,9 @@ bool Holo_Shot_World(void);
 // the 75th and the 300th, logs the challenge's facts at the 300th and ends the run. The record must have its side chosen.
 bool Holo_Shot_World_Battle(void);
 void Holo_Shot_World_Battle_Tick(void);
+// Test only: [Benchmark] HoloShotSet=studio captures the full MenuStudio/Globe shell across all themes & subpages.
+bool Holo_Shot_Studio(void);
+bool Holo_Shot_Hud_Trial(void);
 // Test only (s3001): a still of a page as it stands, named <name>.png in the HoloShot folder; on the holotable through
 // Holo_Shot_Still, flat as the 16-bit surface (<name>.bmp).
 void Holo_Shot_Page_Still(ShellScreenClass & screen, bool holo, char const * name);

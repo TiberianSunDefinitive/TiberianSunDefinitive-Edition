@@ -45,6 +45,7 @@
 #include "always.h"
 
 #include "gscreen.h"
+#include "templatedtext.h"
 #include "aimemory.h"
 #include "frameprof.h"
 
@@ -103,6 +104,7 @@
 #include <cstdint>
 #include <cstdio>
 #include "cliffcollapse.h"
+#include "collapsefx.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -418,10 +420,13 @@ static int Drawn_Shake_X(void)
 	int cliff_x = 0;
 	int cliff_y = 0;
 	CliffFX::Shake(cliff_x, cliff_y);
+	int coll_x = 0;
+	int coll_y = 0;
+	CollapseFX::Shake(coll_x, coll_y);
 	int destr_x = 0;
 	int destr_y = 0;
 	Destruction_Shake_Offset(destr_x, destr_y);
-	return(AccessOptions.ScreenShake ? Map.ScreenX + cliff_x + destr_x : 0);
+	return(AccessOptions.ScreenShake ? Map.ScreenX + cliff_x + coll_x + destr_x : 0);
 }
 
 
@@ -430,10 +435,13 @@ static int Drawn_Shake_Y(void)
 	int cliff_x = 0;
 	int cliff_y = 0;
 	CliffFX::Shake(cliff_x, cliff_y);
+	int coll_x = 0;
+	int coll_y = 0;
+	CollapseFX::Shake(coll_x, coll_y);
 	int destr_x = 0;
 	int destr_y = 0;
 	Destruction_Shake_Offset(destr_x, destr_y);
-	return(AccessOptions.ScreenShake ? Map.ScreenY + cliff_y + destr_y : 0);
+	return(AccessOptions.ScreenShake ? Map.ScreenY + cliff_y + coll_y + destr_y : 0);
 }
 
 
@@ -983,6 +991,7 @@ void GScreenClass::Render(void)
 	**	This way, they'll Blit along with the rest of the map.
 	*/
 	Session.Messages.Draw();
+	TemplatedText::Draw();
 	Caption_Classic_Draw();
 	Diag_Layer(*CompositeSurface, "msgs");
 

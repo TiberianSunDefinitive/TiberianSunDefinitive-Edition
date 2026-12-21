@@ -14,6 +14,7 @@
 #include "_map.h"
 #include "_rect.h"
 #include "_surface.h"
+#include "_uicontrol.h"
 #include "_xmouse.h"
 #include "observerzoom.h"
 #include "dialog.h"
@@ -21,6 +22,7 @@
 #include "hud.h"
 #include "goptions.h"
 #include "scheme.h"
+#include "uicontrol.h"
 #include "video.h"
 #include "wwfont.h"
 
@@ -189,11 +191,15 @@ void CCToolTip::Draw(const ToolTipText * text)
 		 * draw changed, so a black box over black shroud would not count as interface and the
 		 * shroud would be laid over it.
 		 */
-		surface->Fill_Rect(drawrect, DSurface::Build_Hicolor_Pixel(5, 6, 7) != 0 ? DSurface::Build_Hicolor_Pixel(5, 6, 7) : 0x0020);
-		surface->Draw_Rect(drawrect, DSurface::Build_Hicolor_Pixel(0, 255, 0));
+		RGBClass const bg = UIControls.ToolTip_Background_Color();
+		int const bg_pixel = SideUIColors::Safe_Tooltip_Background_Pixel(
+			DSurface::Build_Hicolor_Pixel(bg.Get_Red(), bg.Get_Green(), bg.Get_Blue()));
+		surface->Fill_Rect(drawrect, bg_pixel);
+		RGBClass const border = UIControls.ToolTip_Border_Color();
+		surface->Draw_Rect(drawrect, DSurface::Build_Hicolor_Pixel(border.Get_Red(), border.Get_Green(), border.Get_Blue()));
 		point.X = 2;
 		point.Y = 1;
-		Fancy_Text_Print(text->Text, *surface, drawrect, point, Fetch_Scheme_By_Name("Green"), TBLACK, Style);
+		Fancy_Text_Print(text->Text, *surface, drawrect, point, UIControls.Resolve_ToolTip_Scheme(), TBLACK, Style);
 	}
 }
 

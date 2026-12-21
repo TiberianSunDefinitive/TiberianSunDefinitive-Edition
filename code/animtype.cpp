@@ -42,6 +42,8 @@
 #include "always.h"
 
 #include "animtype.h"
+#include "animext.h"
+#include "animstyle.h"
 
 #include "_mixfile.h"
 #include "_rules.h"
@@ -54,7 +56,9 @@
 #include "incdec.h"
 #include "mixfile.h"
 #include "overtype.h"
+#include "ptype.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "shapeset.h"
@@ -128,6 +132,33 @@ AnimTypeClass::AnimTypeClass(char const *ininame) :
 	TiberiumSpawnType(NULL),
 	TiberiumSpreadRadius(0),
 	YSortAdjust(0),
+	ZAdjust(0),
+	Layer(LAYER_NONE),
+	IsShadow(false),
+	DamageRate(-1),
+	ExplosionDamage(0),
+	HasExplicitMiddleFrames(false),
+	MiddleFrames(),
+	IsForceBigCraters(false),
+	IsHideIfNoTiberium(false),
+	SpawnsParticle(NULL),
+	NumParticles(0),
+	SpawnsParticleOffset(0, 0, 0),
+	StartAnims(),
+	StartAnimsCount(),
+	StartAnimsMinimum(),
+	StartAnimsMaximum(),
+	StartAnimsDelay(),
+	MiddleAnims(),
+	MiddleAnimsCount(),
+	MiddleAnimsMinimum(),
+	MiddleAnimsMaximum(),
+	MiddleAnimsDelay(),
+	EndAnims(),
+	EndAnimsCount(),
+	EndAnimsMinimum(),
+	EndAnimsMaximum(),
+	EndAnimsDelay(),
 	YDrawOffset(0),
 	RunningFrames(0),
 	IsFlamingGuy(false),
@@ -298,8 +329,9 @@ void AnimTypeClass::Load_Image(TheaterType theater)
 
 	ShapeSet const * shape = (ShapeSet const *)ImageData;
 	if (shape != NULL) {
+		int const usable = AnimStyle::Usable_Frame_Count(shape->Get_Count(), IsShadow);
 		if (Stages == 0) {
-			Stages = shape->Get_Count();
+			Stages = usable;
 		}
 		if (LoopEnd == 0) {
 			LoopEnd = Stages;
@@ -308,7 +340,7 @@ void AnimTypeClass::Load_Image(TheaterType theater)
 		int biggest_size = 0;
 		int biggest_frame = 0;
 
-		for (int frame = 0; frame < shape->Get_Count(); frame++) {
+		for (int frame = 0; frame < usable; frame++) {
 			Rect rect = shape->Get_Rect(frame);
 			if (rect.Size() > biggest_size) {
 				biggest_frame = frame;
@@ -385,6 +417,7 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 	}
 
 	if (BASECLASS::Read_INI(ini)) {
+		IsShadow = ini.Get_Bool(Name(), "Shadow", IsShadow);
 		if (!GraphicName.empty()) {
 			if (ImageData == NULL) {
 				IsTheater = ArtINI.Get_Bool(Name(), "Theater", IsTheater);
@@ -411,6 +444,44 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 		if (delay != -1) {
 			Delay = (delay > 0) ? TICKS_PER_MINUTE / delay : 0;
 		}
+		if (ini.Is_Present(Name(), "DamageRate")) {
+			DamageRate = AnimExt::Parse_Damage_Rate(ini.Get_Int(Name(), "DamageRate", -1), TICKS_PER_MINUTE);
+		}
+		ExplosionDamage = AnimExt::Sanitize_Explosion_Damage(ini.Get_Int(Name(), "ExplosionDamage", ExplosionDamage));
+		IsForceBigCraters = ini.Get_Bool(Name(), "ForceBigCraters", IsForceBigCraters);
+		IsHideIfNoTiberium = ini.Get_Bool(Name(), "HideIfNoTiberium", IsHideIfNoTiberium);
+		SpawnsParticle = TGet_Class(ini, Name(), "SpawnsParticle", SpawnsParticle);
+		NumParticles = AnimExt::Sanitize_Particle_Count(ini.Get_Int(Name(), "NumParticles", NumParticles));
+		SpawnsParticleOffset = ini.Get_Offset(Name(), "SpawnsParticleOffset", SpawnsParticleOffset);
+		StartAnims = TGet_TypeList<AnimTypeClass>(ini, Name(), "StartAnims", StartAnims);
+		StartAnimsCount = ini.Get_IntList(Name(), "StartAnimsCount", StartAnimsCount);
+		StartAnimsMinimum = ini.Get_IntList(Name(), "StartAnimsMinimum", StartAnimsMinimum);
+		StartAnimsMaximum = ini.Get_IntList(Name(), "StartAnimsMaximum", StartAnimsMaximum);
+		StartAnimsDelay = ini.Get_IntList(Name(), "StartAnimsDelay", StartAnimsDelay);
+		MiddleAnims = TGet_TypeList<AnimTypeClass>(ini, Name(), "MiddleAnims", MiddleAnims);
+		MiddleAnimsCount = ini.Get_IntList(Name(), "MiddleAnimsCount", MiddleAnimsCount);
+		MiddleAnimsMinimum = ini.Get_IntList(Name(), "MiddleAnimsMinimum", MiddleAnimsMinimum);
+		MiddleAnimsMaximum = ini.Get_IntList(Name(), "MiddleAnimsMaximum", MiddleAnimsMaximum);
+		MiddleAnimsDelay = ini.Get_IntList(Name(), "MiddleAnimsDelay", MiddleAnimsDelay);
+		EndAnims = TGet_TypeList<AnimTypeClass>(ini, Name(), "EndAnims", EndAnims);
+		EndAnimsCount = ini.Get_IntList(Name(), "EndAnimsCount", EndAnimsCount);
+		EndAnimsMinimum = ini.Get_IntList(Name(), "EndAnimsMinimum", EndAnimsMinimum);
+		EndAnimsMaximum = ini.Get_IntList(Name(), "EndAnimsMaximum", EndAnimsMaximum);
+		EndAnimsDelay = ini.Get_IntList(Name(), "EndAnimsDelay", EndAnimsDelay);
+		if (ini.Is_Present(Name(), "MiddleFrame")) {
+			HasExplicitMiddleFrames = true;
+			TypeList<int> const parsed = ini.Get_IntList(Name(), "MiddleFrame", TypeList<int>());
+			std::vector<int> raw;
+			raw.reserve(parsed.Count());
+			for (int i = 0; i < parsed.Count(); i++) {
+				raw.push_back(parsed[i]);
+			}
+			std::vector<int> const clean = AnimExt::Sanitize_Raw_Middle_Frames(raw);
+			MiddleFrames.Clear();
+			for (int frame : clean) {
+				MiddleFrames.Add(frame);
+			}
+		}
 
 		Damage = ini.Get_Float(Name(), "Damage", Damage);
 		Start = ini.Get_Int(Name(), "Start", Start);
@@ -431,6 +502,13 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 		Translucency = ini.Get_Int(Name(), "Translucency", Translucency);
 		IsTiberium = ini.Get_Bool(Name(), "IsTiberium", IsTiberium);
 		YSortAdjust = ini.Get_Int(Name(), "YSortAdjust", YSortAdjust);
+		ZAdjust = ini.Get_Int(Name(), "ZAdjust", ZAdjust);
+		{
+			char layer_name[32] = {};
+			if (ini.Get_String(Name(), "Layer", "", layer_name, sizeof(layer_name)) > 0) {
+				Layer = AnimStyle::Parse_Layer_Name(layer_name, Layer);
+			}
+		}
 		if (_stricmp(Name(), "TUNTOP01") == 0 || _stricmp(Name(), "TUNTOP02") == 0
 			|| _stricmp(Name(), "TUNTOP03") == 0 || _stricmp(Name(), "TUNTOP04") == 0) {
 			IsGroundLayer = true;
@@ -494,9 +572,48 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 			}
 		}
 
+		if (IsShadow && ImageData != NULL) {
+			ShapeSet const * shape = (ShapeSet const *)ImageData;
+			int const total = shape->Get_Count();
+			int const usable = AnimStyle::Usable_Frame_Count(total, true);
+			if (usable > 0 && total >= 2) {
+				if (Stages > usable) {
+					Stages = usable;
+				}
+				if (LoopEnd > usable) {
+					LoopEnd = usable;
+				}
+				if (Biggest >= usable) {
+					int biggest_size = 0;
+					int biggest_frame = 0;
+					for (int frame = 0; frame < usable; frame++) {
+						Rect rect = shape->Get_Rect(frame);
+						if (rect.Size() > biggest_size) {
+							biggest_frame = frame;
+							biggest_size = rect.Size();
+						}
+					}
+					Biggest = biggest_frame;
+				}
+			}
+		}
+
 		return(true);
 	}
 	return(false);
+}
+
+
+void AnimTypeClass::Read_Local_Presentation(CCINIClass const & ini)
+{
+	if (ini.Section_Present(IniName)) {
+		ZAdjust = ini.Get_Int(Name(), "ZAdjust", ZAdjust);
+		IsShadow = ini.Get_Bool(Name(), "Shadow", IsShadow);
+		char layer_name[32] = {};
+		if (ini.Get_String(Name(), "Layer", "", layer_name, sizeof(layer_name)) > 0) {
+			Layer = AnimStyle::Parse_Layer_Name(layer_name, Layer);
+		}
+	}
 }
 
 
@@ -596,6 +713,57 @@ void AnimTypeClass::Serialize(SaveStreamClass & stream)
 	if (stream.Version() >= 0x000235) {
 		stream.Serialize(StopSound);
 	}
+	if (stream.Version() >= SaveStamps::Anim_And_Visual_Options) {
+		stream.Serialize(DamageRate);
+		stream.Serialize(ExplosionDamage);
+		stream.Serialize(HasExplicitMiddleFrames);
+		stream.Serialize(MiddleFrames);
+		stream.Serialize(IsForceBigCraters);
+		stream.Serialize(IsHideIfNoTiberium);
+		stream.Serialize(SpawnsParticle);
+		stream.Serialize(NumParticles);
+		stream.Serialize(SpawnsParticleOffset);
+		stream.Serialize(StartAnims);
+		stream.Serialize(StartAnimsCount);
+		stream.Serialize(StartAnimsMinimum);
+		stream.Serialize(StartAnimsMaximum);
+		stream.Serialize(StartAnimsDelay);
+		stream.Serialize(MiddleAnims);
+		stream.Serialize(MiddleAnimsCount);
+		stream.Serialize(MiddleAnimsMinimum);
+		stream.Serialize(MiddleAnimsMaximum);
+		stream.Serialize(MiddleAnimsDelay);
+		stream.Serialize(EndAnims);
+		stream.Serialize(EndAnimsCount);
+		stream.Serialize(EndAnimsMinimum);
+		stream.Serialize(EndAnimsMaximum);
+		stream.Serialize(EndAnimsDelay);
+	} else if (stream.Is_Loading()) {
+		DamageRate = -1;
+		ExplosionDamage = 0;
+		HasExplicitMiddleFrames = false;
+		MiddleFrames.Clear();
+		IsForceBigCraters = false;
+		IsHideIfNoTiberium = false;
+		SpawnsParticle = NULL;
+		NumParticles = 0;
+		SpawnsParticleOffset = TPoint3D<int>(0, 0, 0);
+		StartAnims.Clear();
+		StartAnimsCount.Clear();
+		StartAnimsMinimum.Clear();
+		StartAnimsMaximum.Clear();
+		StartAnimsDelay.Clear();
+		MiddleAnims.Clear();
+		MiddleAnimsCount.Clear();
+		MiddleAnimsMinimum.Clear();
+		MiddleAnimsMaximum.Clear();
+		MiddleAnimsDelay.Clear();
+		EndAnims.Clear();
+		EndAnimsCount.Clear();
+		EndAnimsMinimum.Clear();
+		EndAnimsMaximum.Clear();
+		EndAnimsDelay.Clear();
+	}
 }
 
 
@@ -648,6 +816,27 @@ void AnimTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(RandomLoopDelayMax);
 	crc(Translucency);
 	crc(IsTiled);
+	if (DamageRate != -1 || ExplosionDamage != 0 || HasExplicitMiddleFrames || MiddleFrames.Count() > 0
+		|| IsForceBigCraters || IsHideIfNoTiberium || SpawnsParticle != NULL || NumParticles != 0
+		|| SpawnsParticleOffset.X != 0 || SpawnsParticleOffset.Y != 0 || SpawnsParticleOffset.Z != 0
+		|| StartAnims.Count() > 0 || MiddleAnims.Count() > 0 || EndAnims.Count() > 0) {
+		crc(DamageRate);
+		crc(ExplosionDamage);
+		crc(HasExplicitMiddleFrames);
+		crc(MiddleFrames.Count());
+		for (int i = 0; i < MiddleFrames.Count(); i++) {
+			crc(MiddleFrames[i]);
+		}
+		crc(IsForceBigCraters);
+		crc(IsHideIfNoTiberium);
+		crc(NumParticles);
+		crc(SpawnsParticleOffset.X);
+		crc(SpawnsParticleOffset.Y);
+		crc(SpawnsParticleOffset.Z);
+		crc(StartAnims.Count());
+		crc(MiddleAnims.Count());
+		crc(EndAnims.Count());
+	}
 }
 
 
@@ -675,6 +864,12 @@ void AnimTypeClass::Detach(AbstractClass const * target, bool all)
 	if (ChainTo == target) {
 		ChainTo = NULL;
 	}
+	if (SpawnsParticle == target) {
+		SpawnsParticle = NULL;
+	}
+	StartAnims.Delete((AnimTypeClass *)target);
+	MiddleAnims.Delete((AnimTypeClass *)target);
+	EndAnims.Delete((AnimTypeClass *)target);
 }
 
 

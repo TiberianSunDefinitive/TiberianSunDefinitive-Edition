@@ -16,6 +16,7 @@ SAMPLER2D(s_hsBase, 0);
 SAMPLER2D(s_hsIds, 1);       // RG8: slot + 1, low byte in r
 SAMPLER2D(s_hsState, 2);     // 512 x 1: texel slot + 1
 SAMPLER2D(s_hsCorona, 3);
+SAMPLER2D(s_hsSat, 4);       // RGB = Blue Marble NG, A = Tiberium density (row 0 south)
 
 uniform vec4 u_hsFrame;      // frame height, k, offset x, offset y
 uniform vec4 u_hsTime;       // t, mono, nod, beam azimuth
@@ -37,6 +38,8 @@ uniform vec4 u_hsPulseA[2];  // alpha of each pulse
 uniform vec4 u_hsDrift;      // Gemini's lattice driftX, driftY (css, wrapped on the pitch), streaks on, blur sigma (css; 0 none)
 uniform vec4 u_hsBlur;       // the backdrop-filter box in css: x0, y0, x1, y1
 uniform vec4 u_hsStreak;     // where each streak's lattice line crosses x = 0 (css), streaks 0-3
+uniform vec4 u_hsStudio;     // neutral, tiberium exposure, rotor angle (rad), dim globe (0..1)
+uniform vec4 u_hsStudio2;    // scanline alpha, mapNod, mapNeutral, hasSat
 
 #define PI 3.14159265
 
@@ -222,8 +225,21 @@ void main()
 	// The blurred layers' premultiplied colour and alpha, laid over the blurred lattice at the end.
 	vec4 blurAdd = vec4_splat(0.0);
 
-	/* ---- backdrop: #stage background and Gemini's lattice ---- */
+	/* ---- backdrop: #stage background, starfield, and Gemini's lattice ---- */
 	vec4 outc = vec4(u_hsPage.rgb, 1.0);
+	if (!blurHere && u_hsPage.w > 0.5) {
+		vec2 cell = floor(css / 24.0);
+		float sh = hash21(cell * 1.13 + vec2(17.1, 31.7));
+		if (sh > 0.72) {
+			vec2 sp = (cell + vec2(hash21(cell + 3.1), hash21(cell + 9.7))) * 24.0;
+			float sd = length(css - sp);
+			float bright = pow(max(0.0, (sh - 0.72) / 0.28), 2.2);
+			float sr = sh > 0.975 ? 1.55 : 0.85;
+			float star = clamp(1.0 - sd / max(sr, 0.5), 0.0, 1.0);
+			float halo = sh > 0.985 ? exp(-sd * sd * 0.08) * 0.22 : 0.0;
+			outc = over(outc, vec3(0.86, 0.93, 0.88), (star * (0.09 + 0.36 * bright) + halo));
+		}
+	}
 	float lat = blurHere ? min(1.0, latticeBlur(css, 1.0, sigma) + latticeBlur(css, -1.0, sigma))
 		: max(latticeLine(css, 1.0, k), latticeLine(css, -1.0, k));
 	outc = over(outc, u_hsLattice.rgb, u_hsLattice.a * lat * u_hsPage.w);
@@ -316,78 +332,156 @@ void main()
 
 	bool inClip = !(f.x < u_hsClip.x || f.y < u_hsClip.y || f.x > u_hsClip.z || f.y > u_hsClip.w);
 
-	/* ---- deck and dome (the preview's FS, Gemini deck lines 1776-1849, dome lines 1976-2063) ---- */
+	/* ---- deck, divided projector rotor, and Blue Marble / Tiberium dome ---- */
 	{
 		float uR = u_hsDome.z;
 		float uNod = u_hsTime.z;
+		float uNeutral = u_hsStudio.x;
+		float uTib = u_hsStudio.y;
+		float uRotorAng = u_hsStudio.z;
+		float uDimGlobe = u_hsStudio.w;
+		float uScanAlpha = u_hsStudio2.x;
+		float uMapNod = u_hsStudio2.y;
+		float uMapNeutral = u_hsStudio2.z;
+		float uHasSat = u_hsStudio2.w;
 		vec3 uApex = u_hsApex.xyz;
 		vec2 q = (f - u_hsDome.xy) / uR;
 		float r2 = dot(q, q);
 		vec2 xz = vec2(q.x, -q.y / uApex.z);
 		float r = length(xz);
 		float c45 = 0.70710678;
-		// Stage 2 pose `pose-r3` (map M4): with TAU = acos(tan 28) (holodome.h TAU_DEG) the deck lies in the
-		// backdrop lattice's plane, so the deck's grid is the lattice itself (same lines, same drift as
-		// latticeLine, 1 css px wide), and the deck's cross axes are its 45-degree lines, which fall on the
-		// lattice's two directions (20-globe.js uPoseR3 branch).
+		vec3 themeW = vec3(max(0.0, 1.0 - uNod - uNeutral), uNod, uNeutral);
+		vec3 mountCol = vec3(1.0, 0.690, 0.235) * themeW.x + vec3(1.0, 0.204, 0.094) * themeW.y + vec3(0.310, 0.957, 0.553) * themeW.z;
+		// Left fade keeps the command column clear of the projector mount & rotor (menu.template.html:21, orbits.js:46-48).
+		float mfT = clamp((css.x - 490.0) / (796.0 - 490.0), 0.0, 1.0);
+		float mountFade = mfT < 0.56 ? mix(0.0, 0.29, mfT / 0.56) : mix(0.29, 1.0, (mfT - 0.56) / 0.44);
 		vec2 lg = vec2(css.y - css.x * LAT_SLOPE - u_hsDrift.y + u_hsDrift.x * LAT_SLOPE,
 			css.y + css.x * LAT_SLOPE - u_hsDrift.y - u_hsDrift.x * LAT_SLOPE) / LAT_PITCH_Y;
 		vec2 g = abs(fract(lg - 0.5) - 0.5) / max(fwidth(lg) * k, vec2_splat(0.001));
 		float isoGrid = 1.0 - min(min(g.x, g.y), 1.0);
-		vec2 dd = vec2(xz.x - xz.y, xz.x + xz.y) * c45;
 		vec3 col = K(vec3(0.013, 0.025, 0.024));
 		float alpha = 0.0;
-		float r25 = ringLine(r, 0.25, 1.15);
-		float r50 = ringLine(r, 0.50, 1.25);
-		float r75 = ringLine(r, 0.75, 1.25);
-		float ax = 1.0 - smoothstep(0.0, max(fwidth(dd.x), 0.0015) * 1.1, abs(dd.x));
-		float az = 1.0 - smoothstep(0.0, max(fwidth(dd.y), 0.0015) * 1.1, abs(dd.y));
-		float sonarPhase = fract(uT * 0.26);
-		float sonarRing = ringLine(r, 1.0 + sonarPhase * 0.80, 1.35) * (1.0 - sonarPhase);
-		float sweepAng = atan2(xz.x, xz.y);
-		float sweepDelta = fmodp(sweepAng - uT * 0.85 + 6.2831853, 6.2831853);
-		vec2 sDir = vec2(sin(uT * 0.85), cos(uT * 0.85));
-		float sPerp = abs(xz.x * sDir.y - xz.y * sDir.x);
-		float sweepLead = dot(xz, sDir) > 0.0 ? (1.0 - smoothstep(0.0, max(fwidth(sPerp), 0.0014) * 1.35, sPerp)) : 0.0;
+		// Exact 4-arc concave divided projector rotor disc (projector.mjs, orbits.js:12-23).
+		float dr = 1.22;
+		float cr = cos(uRotorAng);
+		float sr = sin(uRotorAng);
+		vec2 rp = vec2(xz.x * cr - xz.y * sr, xz.x * sr + xz.y * cr);
+		float fwR = max(fwidth(r), 0.002);
+		float cutA = length(rp - vec2(-dr, dr));
+		float cutB = length(rp - vec2(dr, -dr));
+		float rotorFill = (1.0 - smoothstep(dr - fwR, dr + fwR, r))
+			* smoothstep(dr - fwR, dr + fwR, cutA)
+			* smoothstep(dr - fwR, dr + fwR, cutB);
+		float rotorEdge = max(ringLine(r, dr, 1.3) * step(dr - fwR, cutA) * step(dr - fwR, cutB),
+			max(ringLine(cutA, dr, 1.3), ringLine(cutB, dr, 1.3)) * step(r, dr + fwR));
+		float rotorArcs = ringLine(r, dr * 1.05, 1.9) * step(0.0, rp.x * rp.y) * 0.54;
+		float rotorGrad = mix(0.34, 0.18, smoothstep(0.0, 0.74 * dr, r));
+		rotorGrad = mix(rotorGrad, 0.38, smoothstep(0.74 * dr, dr, r));
 		if (r <= 1.0) {
 			alpha = 0.88;
-			col += K(vec3(0.025, 0.064, 0.050)) * isoGrid * 0.30;
-			col += K(vec3(0.14, 0.31, 0.24)) * (r25 * 0.45 + r50 * 0.55 + r75 * 0.65);
-			col += K(vec3(0.12, 0.26, 0.20)) * max(ax, az) * 0.42;
+			col += K(vec3(0.025, 0.064, 0.050)) * isoGrid * 0.24;
 		} else {
 			float fade = 1.0 - smoothstep(1.02, 1.80, r);
-			alpha = fade * 0.66;
+			alpha = fade * 0.56;
 			col = K(vec3(0.010, 0.019, 0.017));
-			col += K(vec3(0.08, 0.20, 0.14)) * isoGrid * 0.34 * fade;
-			float sweepTrail = exp(-sweepDelta * 3.0) * fade;
-			col += mix(vec3(0.62, 0.34, 0.08), KH(vec3(0.05, 0.22, 0.15)), uNod) * sweepTrail * 0.58;
-			col += vec3(0.98, 0.76, 0.32) * (sweepLead * fade * 0.82 * (1.0 - uNod));
-			col += mix(vec3(0.92, 0.56, 0.18), KH(vec3(0.22, 0.58, 0.42)), uNod) * sonarRing * 0.48;
-			alpha = max(alpha, (sweepTrail * 0.38 + sweepLead * fade * 0.78) * (1.0 - uNod));
+			col += mountCol * isoGrid * 0.14 * fade;
 		}
-		float rimCore = ringLine(r, 1.000, 1.65);
-		float rimHalo = exp(-abs(r - 1.000) * 52.0);
-		vec3 rimCoreCol = mix(vec3(0.96, 0.70, 0.24), KH(vec3(0.47, 0.76, 0.60)), uNod);
-		vec3 rimHaloCol = mix(vec3(0.92, 0.56, 0.16), KH(vec3(0.47, 0.76, 0.60)), uNod);
-		col += rimCoreCol * (rimCore * 0.96) + rimHaloCol * (rimHalo * 0.35);
-		alpha = max(alpha, rimCore * 0.96 + rimHalo * 0.42);
-		float t118 = ringLine(r, 1.18, 1.15);
-		float t132 = ringLine(r, 1.32, 1.35);
-		float t144 = ringLine(r, 1.44, 1.10);
-		vec3 innerTickCol = mix(vec3(0.76, 0.48, 0.16), K(vec3(0.26, 0.50, 0.38)), uNod);
-		col += innerTickCol * (t118 * 0.52 + t132 * 0.74) + K(vec3(0.26, 0.50, 0.38)) * (t144 * 0.44);
-		alpha = max(alpha, (t118 + t132 + t144) * 0.68);
+		// Divided rotor disc & exact deckMount() precision instrument mount (orbits.js:24-45, R=700 CSS px).
+		float pxR = 1.0 / 700.0;
+		float rotorGlow = (rotorFill * rotorGrad + rotorEdge * 0.68 + rotorArcs) * mountFade;
+		col += mountCol * rotorGlow;
+		alpha = max(alpha, rotorGlow * 0.85);
+		// Double horizontal and vertical crosshairs.
+		float fwX = max(fwidth(xz.x), 0.0013);
+		float fwY = max(fwidth(xz.y), 0.0013);
+		float chMaskH = step(r, dr * 1.2);
+		float chMaskV = step(r, dr * 1.23);
+		float chH0 = (1.0 - smoothstep(0.0, fwY * 1.8, abs(xz.y))) * 0.69 * chMaskH;
+		float chH1 = (1.0 - smoothstep(0.0, fwY * 1.7, abs(xz.y - 6.0 * pxR))) * 0.38 * chMaskH;
+		float chV0 = (1.0 - smoothstep(0.0, fwX * 2.0, abs(xz.x))) * 0.63 * chMaskV;
+		float chV1 = (1.0 - smoothstep(0.0, fwX * 1.0, abs(xz.x - 4.0 * pxR))) * 0.31 * chMaskV;
+		float crosshairs = max(max(chH0, chH1), max(chV0, chV1)) * mountFade;
+		col += mountCol * crosshairs;
+		alpha = max(alpha, crosshairs);
+		// Concentric mount rings + bold 19px segmented collar arcs + outer split collars.
+		float m12 = ringLine(r, dr + 12.0 * pxR, 1.6) * 0.57;
+		float m26 = ringLine(r, dr + 26.0 * pxR, 1.5) * 0.33;
+		float m60 = ringLine(r, dr + 60.0 * pxR, 1.6) * 0.50;
+		float r48 = dr + 48.0 * pxR;
+		float halfW = 9.5 * pxR;
+		float quadPos = step(0.0, xz.x * xz.y) * step(0.014 * r, abs(xz.x)) * step(0.014 * r, abs(xz.y));
+		float quadNeg = step(xz.x * xz.y, 0.0);
+		float m48Bold = (1.0 - smoothstep(halfW - fwR, halfW + fwR, abs(r - r48))) * 0.58 * quadPos;
+		float m48Thin = ringLine(r, r48, 1.6) * 0.30 * quadNeg;
+		float splitGap = step(0.04 * r, abs(xz.y));
+		float m77 = ringLine(r, dr + 77.0 * pxR, 3.2) * 0.44 * splitGap;
+		float m87 = ringLine(r, dr + 87.0 * pxR, 1.6) * 0.28 * splitGap;
+		float mountRings = max(max(max(m12, m26), max(m60, max(m48Bold, m48Thin))), max(m77, m87)) * mountFade;
+		col += mountCol * mountRings;
+		alpha = max(alpha, mountRings);
+		// Center bullseye hub (orbits.js:40): dark disc + 9px ring + core disc.
+		float hubR = dr * 0.134;
+		float coreR = dr * 0.082;
+		float hubRingHalf = 4.5 * pxR;
+		float hubDisc = (1.0 - smoothstep(hubR - fwR, hubR + fwR, r)) * mountFade;
+		col = mix(col, vec3(0.008, 0.016, 0.027), hubDisc * 0.69);
+		alpha = max(alpha, hubDisc * 0.69);
+		float hubRing = (1.0 - smoothstep(hubRingHalf - fwR, hubRingHalf + fwR, abs(r - hubR))) * 0.66 * mountFade;
+		float hubCore = (1.0 - smoothstep(coreR - fwR, coreR + fwR, r)) * 0.48 * mountFade;
+		col += mountCol * max(hubRing, hubCore);
+		alpha = max(alpha, max(hubRing, hubCore));
+		// Soft contact halo around dome foot (R-3..R+99) + graduation rings r=1.0 and r=1.46.
+		float haloT = clamp((r - 0.996) / (1.141 - 0.996), 0.0, 1.0);
+		float contactHalo = step(0.996, r) * step(r, 1.141)
+			* (haloT < 0.05 ? mix(0.0, 0.46, haloT / 0.05) : (haloT < 0.28 ? mix(0.46, 0.15, (haloT - 0.05) / 0.23) : mix(0.15, 0.0, (haloT - 0.28) / 0.72)))
+			* mountFade;
+		col += mountCol * contactHalo;
+		alpha = max(alpha, contactHalo);
+		float r102 = ringLine(r, 1.024, 1.0);
+		float r116 = ringLine(r, 1.16, 1.0);
+		float r146 = ringLine(r, 1.46, 1.3);
+		float r149 = ringLine(r, 1.49, 1.0);
+		float r180 = ringLine(r, 1.80, 1.0);
+		float rimCore = ringLine(r, 1.000, 1.75);
+		float rimHalo = exp(-abs(r - 1.000) * 44.0);
+		col += mountCol * (rimCore * 0.96 + rimHalo * 0.38);
+		alpha = max(alpha, rimCore * 0.96 + rimHalo * 0.45);
+		col += mountCol * ((r102 * 0.35 + r116 * 0.25 + r146 * 0.50 + r149 * 0.22 + r180 * 0.18) * mountFade);
+		alpha = max(alpha, (r102 + r116 + r146 + r149) * 0.42 * mountFade);
+		// Degree ticks on r=1.0 and r=1.46: 1 deg minor, 5 deg medium, 15 deg major.
+		float degAng = atan2(xz.x, xz.y) * 57.2957795;
+		float dWrap = degAng + 360.0;
+		float m1 = 1.0 - smoothstep(0.0, 0.28, abs(fmodp(dWrap + 0.5, 1.0) - 0.5));
+		float m5 = 1.0 - smoothstep(0.0, 0.35, abs(fmodp(dWrap + 2.5, 5.0) - 2.5));
+		float m15 = 1.0 - smoothstep(0.0, 0.42, abs(fmodp(dWrap + 7.5, 15.0) - 7.5));
+		float rBand = step(1.0, r) + step(1.46, r);
+		float t1 = (step(1.0, r) * step(r, 1.011) + step(1.46, r) * step(r, 1.471)) * m1 * 0.18;
+		float t5 = (step(1.0, r) * step(r, 1.024) + step(1.46, r) * step(r, 1.484)) * m5 * 0.36;
+		float t15 = (step(1.0, r) * step(r, 1.042) + step(1.46, r) * step(r, 1.502)) * m15 * 0.62;
+		float inTick = max(t1, max(t5, t15)) * (rBand > 0.0 ? 1.0 : 0.0) * mountFade;
+		col += mountCol * inTick;
+		alpha = max(alpha, inTick * 0.90);
 		vec2 dir = vec2(sin(uAz), cos(uAz));
 		float along = dot(xz, dir);
 		float perp = abs(xz.x * dir.y - xz.y * dir.x);
 		float beam = 1.0 - smoothstep(0.0, max(fwidth(perp), 0.0014) * 1.4, perp);
-		if (along > 0.0 && r < 1.44) {
+		if (u_hsPulseCol.w > 0.5 && along > 0.0 && r < 1.44) {
 			float pulse = 0.74 + 0.26 * sin(uT * 4.0 - r * 8.0);
 			col += mix(vec3(0.98, 0.72, 0.26), vec3(0.88, 0.93, 0.95), uNod) * beam * 0.56 * pulse;
 			alpha = max(alpha, beam * 0.62);
 		}
 		float da = r > 1.86 ? 0.0 : clamp(alpha, 0.0, 0.96);
-		vec3 dc = min(col, vec3_splat(1.0));
+		vec3 dc = r > 1.86 ? vec3_splat(0.0) : min(col, vec3_splat(1.0));
+		// Outer upper/sunward limb atmospheric bloom (~54px CSS halo outside sphere rim).
+		float srLen = sqrt(r2);
+		if (srLen > 1.0 && srLen < 1.085) {
+			float upSun = max(0.0, dot(normalize(q + vec2(0.0, 1e-4)), normalize(vec2(-0.56, 0.69))));
+			float bloom = exp(-(srLen - 1.0) * 42.0) * (0.14 + 0.44 * upSun);
+			vec3 atmoCol = mix(vec3(0.56, 0.78, 1.0), vec3(1.0, 0.56, 0.26), uMapNod);
+			atmoCol = mix(atmoCol, vec3(0.53, 1.0, 0.80), uMapNeutral);
+			dc = min(dc + atmoCol * bloom, vec3_splat(1.0));
+			da = max(da, bloom * 0.82);
+		}
 
 		vec3 pv = vec3(q, sqrt(max(1.0 - r2, 0.0)));
 		float dz = dot(pv, uApex);
@@ -395,64 +489,125 @@ void main()
 		float plat = asin(clamp(pw.y, -1.0, 1.0));
 		float plon = atan2(pw.x, pw.z);
 		vec2 uv = vec2(plon / (2.0 * PI) + 0.5, plat / PI + 0.5);
-		vec4 b = texture2DLod(s_hsBase, uv, 0.0) * u_hsApex.w;
-		vec2 idb = floor(texture2DLod(s_hsIds, uv, 0.0).rg * 255.0 + 0.5);
+		vec2 st = vec2(fract(uv.x), clamp(uv.y, 0.0005, 0.9995));
+		vec2 uvdx = dFdx(uv);
+		vec2 uvdy = dFdy(uv);
+		uvdx.x -= floor(uvdx.x + 0.5);
+		uvdy.x -= floor(uvdy.x + 0.5);
+		float lodBase = max(0.0, log2(max(1.0, max(length(uvdx * vec2(2048.0, 1024.0)), length(uvdy * vec2(2048.0, 1024.0))))) - 0.25);
+		float lodSat = max(0.0, log2(max(1.0, max(length(uvdx * vec2(4096.0, 2048.0)), length(uvdy * vec2(4096.0, 2048.0))))) - 0.25);
+		vec4 b = texture2DLod(s_hsBase, st, lodBase) * u_hsApex.w;
+		vec2 idb = floor(texture2DLod(s_hsIds, st, 0.0).rg * 255.0 + 0.5);
 		float id = (idb.x + idb.y * 256.0) * u_hsApex.w;
-		vec4 st = texture2DLod(s_hsState, vec2((id + 0.5) / 512.0, 0.5), 0.0);
-		int own = int(floor(st.r * 255.0 / 40.0 + 0.5));
-		float hl = st.g;
-		// Stage 2 `grat-on` (map M5): a faint graticule every 30 degrees, 1 css px wide (was 15 degrees at .24,
-		// 1 device px), laid over sea and land alike (20-globe.js, reading 25).
-		vec2 gq = vec2(uv.x * 360.0, uv.y * 180.0) / 30.0;
-		vec2 g30 = abs(fract(gq - 0.5) - 0.5) / max(fwidth(gq) * k, vec2_splat(0.0008));
-		float grat = (1.0 - min(min(g30.x, g30.y), 1.0)) * 0.40;
-		float relief = vnoise(uv * vec2(140.0, 70.0)) * 0.65 + vnoise(uv * vec2(320.0, 160.0)) * 0.35;
-		vec3 L = vec3(0.44899, 0.77825 * uApex.y - 0.43901 * uApex.z, 0.77825 * uApex.z + 0.43901 * uApex.y);
-		float ndl = clamp(dot(pv, L), 0.16, 1.0);
-		float shade = (0.72 + 0.34 * ndl) * (0.86 + 0.24 * relief);
+		vec4 stt = texture2DLod(s_hsState, vec2((id + 0.5) / 512.0, 0.5), 0.0);
+		int own = int(floor(stt.r * 255.0 / 40.0 + 0.5));
+		float hl = stt.g;
+		vec2 gq = vec2(uv.x * 360.0, uv.y * 180.0) / 15.0;
+		vec2 g15 = abs(fract(gq - 0.5) - 0.5) / max(fwidth(gq) * k, vec2_splat(0.0008));
+		float polarFade = 1.0 - smoothstep(1.12, 1.48, abs(plat));
+		float grat = max((1.0 - min(g15.x, 1.0)) * polarFade, 1.0 - min(g15.y, 1.0)) * 0.20;
 		float landW = b.r;
 		float edge = b.b;
-		vec3 fc = K(vec3(0.016, 0.034, 0.036));
-		float fa = 0.63 + landW * 0.08;
-		if (landW > 0.2) fc = mix(fc, K(vec3(0.022, 0.044, 0.042)) * shade, landW * 0.55);
-		fc += KL(vec3(0.10, 0.24, 0.20)) * grat;
-		vec3 gdiCol = vec3(0.831, 0.631, 0.204) * shade;
-		vec3 nodCol = vec3(0.776, 0.157, 0.157) * shade;
-		vec3 green = vec3(0.388, 0.824, 0.592);
-		vec3 violet = vec3(0.545, 0.431, 1.0);
-		float diagCoord = (uv.x * 260.0 + uv.y * 130.0) - uT * 0.55;
-		float fwS = max(fwidth(diagCoord), 0.015);
-		float stripeMix = smoothstep(0.5 - fwS, 0.5 + fwS, fract(diagCoord));
+		float coastGlow = b.a * (1.0 - smoothstep(1.1, 1.525, abs(plat)));
+		float shade = 1.0;
+		vec3 fc;
+		float fa;
+		vec3 mapW = vec3(max(0.0, 1.0 - uMapNod - uMapNeutral), uMapNod, uMapNeutral);
+		vec3 phosphor = vec3(0.59, 0.79, 1.0) * mapW.x + vec3(1.0, 0.68, 0.265) * mapW.y + vec3(0.53, 1.0, 0.80) * mapW.z;
+		if (uHasSat > 0.5) {
+			vec4 sat = texture2DLod(s_hsSat, st, lodSat);
+			vec3 rgb = sat.rgb;
+			float l = dot(rgb, vec3(0.256, 0.635, 0.109));
+			float altitude = pow(clamp((l - 0.021) / 0.96, 0.0, 1.0), 0.7);
+			float sun = max(0.0, dot(pv, normalize(vec3(-0.56, 0.69, 0.25))));
+			float rim = pow(1.0 - clamp(pv.z, 0.0, 1.0), 4.0);
+			float dry = smoothstep(0.028, 0.184, rgb.r - rgb.b);
+			vec3 plains = vec3(0.018, 0.091, 0.065) + l * vec3(0.62, 1.15, 0.79);
+			vec3 desert = vec3(0.134, 0.046, 0.012) + l * vec3(1.14, 0.755, 0.53);
+			float snow = smoothstep(0.39, 0.72, l) * (1.0 - smoothstep(0.055, 0.22, abs(rgb.r - rgb.b)));
+			float frost = smoothstep(0.98, 1.32, abs(plat));
+			vec3 ice = vec3(0.035, 0.062, 0.092) + vec3(0.87, 0.89, 0.91) * l;
+			vec3 reliefCol = mix(mix(plains, desert, dry), ice, max(snow, frost * 0.84));
+			vec3 sea = vec3(0.018, 0.052, 0.127) + vec3(0.41, 0.71, 0.86) * coastGlow;
+			vec3 gdiColSat = mix(sea, reliefCol, landW);
+			float negative = 1.0 - altitude;
+			vec3 redLand = mix(vec3(0.17, 0.008, 0.013), vec3(1.0, 0.165, 0.064), negative);
+			vec3 cabalCol = mix(vec3(0.053, 0.009, 0.008), mix(redLand, vec3(1.0, 0.62, 0.15), smoothstep(0.71, 0.97, negative)), landW);
+			vec3 legacyCol = mix(vec3(0.009, 0.037, 0.035), vec3(0.105, 0.23, 0.164) + vec3(0.65, 0.77, 0.51) * min(l, 0.6), landW);
+			fc = (gdiColSat * mapW.x + cabalCol * mapW.y + legacyCol * mapW.z) * (0.28 + 0.90 * sun);
+			fc += phosphor * rim * (0.10 + 0.54 * sun);
+			fc += phosphor * (4.0 * landW * (1.0 - landW)) * mix(0.31, 0.51, uMapNod);
+			vec3 borderCol = vec3(0.72, 0.49, 0.19) * mapW.x + vec3(0.37, 0.10, 0.063) * mapW.y + (vec3(0.46, 0.86, 0.64) * 0.32) * mapW.z;
+			fc += borderCol * b.g * landW;
+			// Constant 20% Tiberium crystal survey layer beneath WDT territories & borders.
+			float tib = sat.a;
+			if (tib > 0.01 && uTib > 0.0) {
+				float core = smoothstep(0.52, 1.0, tib);
+				vec3 crystal = mix(vec3(0.025, 0.81, 0.31), vec3(0.69, 1.0, 0.30), core) * (0.77 + 0.37 * negative);
+				fc = mix(fc, crystal, landW * uTib * min(1.0, 1.33 * tib));
+			}
+			fc += phosphor * grat * (0.55 - 0.35 * (1.0 - uMono));
+			float eqRing = abs(plat) / max(fwidth(plat), 0.0001);
+			fc += vec3(1.0, 0.68, 0.28) * (1.0 - smoothstep(0.2, 1.35, eqRing)) * (0.42 - 0.28 * (1.0 - uMono));
+			shade = 0.60 + 0.45 * sun;
+			// Exact lower-hemisphere translucency mask (menu.template.html:25) so the rotor and center bullseye show through.
+			float vy = clamp(css.y / 1080.0, 0.0, 1.0);
+			float planetMask = vy < 0.32 ? 1.0
+				: (vy < 0.42 ? mix(1.0, 0.933, (vy - 0.32) / 0.10)
+				: (vy < 0.55 ? mix(0.933, 0.733, (vy - 0.42) / 0.13)
+				: (vy < 0.76 ? 0.733
+				: mix(0.733, 0.867, (vy - 0.76) / 0.24))));
+			fa = planetMask;
+		} else {
+			float relief = vnoise(uv * vec2(140.0, 70.0)) * 0.65 + vnoise(uv * vec2(320.0, 160.0)) * 0.35;
+			vec3 L = vec3(0.44899, 0.77825 * uApex.y - 0.43901 * uApex.z, 0.77825 * uApex.z + 0.43901 * uApex.y);
+			float ndl = clamp(dot(pv, L), 0.16, 1.0);
+			shade = (0.72 + 0.34 * ndl) * (0.86 + 0.24 * relief);
+			fc = K(vec3(0.016, 0.034, 0.036));
+			fa = mix(0.86, 0.68, smoothstep(0.30, 0.02, dz));
+			if (landW > 0.2) fc = mix(fc, K(vec3(0.022, 0.044, 0.042)) * shade, landW * 0.55);
+			fc += KL(vec3(0.10, 0.24, 0.20)) * grat;
+			if (id <= 0.5) fc = mix(fc, KL(vec3(0.349, 0.519, 0.451)), b.g * 0.78);
+			float fresnel = pow(1.0 - clamp(pv.z, 0.0, 1.0), 3.0);
+			fc += K(vec3(0.22, 0.46, 0.36)) * fresnel * 0.32;
+		}
+		vec3 gdiCol = vec3(1.0, 0.68, 0.075) * shade;
+		vec3 nodCol = vec3(1.0, 0.067, 0.052) * shade;
+		// Match campaign mission contested overlays: GDI = green (0x043C25 / 0x46ED81 / 0x9BFFBD),
+		// Nod = purple/pink (0x7815CB / 0xFF3038 / 0xFF8379), keyed strictly on contesting side (own), never UI theme.
+		vec3 gdiConBase = vec3(0.016, 0.235, 0.145);
+		vec3 gdiConStripe = vec3(0.275, 0.929, 0.506);
+		vec3 gdiConEdge = vec3(0.608, 1.0, 0.741);
+		vec3 nodConBase = vec3(0.471, 0.082, 0.796);
+		vec3 nodConStripe = vec3(1.0, 0.188, 0.220);
+		vec3 nodConEdge = vec3(1.0, 0.514, 0.475);
+		float diagCoord = (gl_FragCoord.x + gl_FragCoord.y) / max(k, 0.5);
+		float stripeMix = step(6.0, fmodp(diagCoord, 12.0));
 		vec2 sGridUV = uv * vec2(520.0, 260.0);
 		vec2 sg = abs(fract(sGridUV - 0.5) - 0.5) / max(fwidth(sGridUV), vec2_splat(0.001));
 		float fineScanGrid = 1.0 - min(min(sg.x, sg.y), 1.0);
 		bool con = own >= 3;
-		vec3 lean = own == 3 ? green : violet;
+		bool conNod = own == 4;
 		float fW = (id > 0.5 ? 1.0 : 0.0) * (1.0 - uMono);
 		if (fW > 0.04) {
-			vec3 facCol = own == 1 ? gdiCol : (own == 2 ? nodCol : mix((own == 3 ? gdiCol : nodCol) * 1.08, lean * shade, stripeMix));
-			float fillOpacity = con ? mix(0.48, 0.88, edge) : mix(0.44, 0.84, edge);
-			fc = mix(fc, facCol, fillOpacity * fW);
-			fa = max(fa, mix(fa, 0.76 + 0.16 * edge, fW));
+			vec3 baseInk = con ? mix(conNod ? nodConBase : gdiConBase, conNod ? nodConStripe : gdiConStripe, stripeMix)
+				: (own == 1 ? gdiCol : nodCol);
+			float fillOpacity = con ? mix(0.56, 0.90, edge) : mix(0.28, 0.82, edge);
+			fc = mix(fc, baseInk, fillOpacity * fW);
+			fa = max(fa, mix(fa, 0.82 + 0.14 * edge, fW));
 		}
-		if (id > 0.5) {
-			if (con) fc = mix(fc, mix(lean, K(vec3(0.47, 0.76, 0.60)), uMono), edge * 0.96);
-			else fc = mix(fc, mix(K(vec3(0.689, 0.770, 0.742)), KL(vec3(0.349, 0.519, 0.451)), uMono), edge * mix(0.52, 0.78, uMono));
-		} else {
-			fc = mix(fc, KL(vec3(0.349, 0.519, 0.451)), b.g * 0.78);
+		if (id > 0.5 && fW > 0.04) {
+			if (con) fc = mix(fc, conNod ? nodConEdge : gdiConEdge, edge * 0.94 * fW);
+			else fc = mix(fc, own == 1 ? vec3(1.0, 0.68, 0.075) : vec3(1.0, 0.067, 0.052), edge * 0.84 * fW);
 		}
 		float act = hl > 0.9 ? 1.0 : (hl > 0.3 ? 0.45 : 0.0);
-		fc += vec3(1.0, 0.90, 0.52) * (fineScanGrid * 0.13 + edge * 0.82) * act;
-		// Stage 2 `shd-scan` (map M20, settled R5): phosphor treatment of the surface only, scan lines every 3 css
-		// px (x .78-1.0) and a three-stripe colour mask in device pixels (20-globe.js uShd.y 1). The full-screen
-		// form of `ui-fx-1` (map M24) is not ported, so the scan lines stay here.
-		float sl = 0.5 + 0.5 * cos(gl_FragCoord.y / k * 2.0943951);
-		float xm = fmodp(floor(gl_FragCoord.x), 3.0);
-		vec3 msk = xm < 0.5 ? vec3(1.10, 0.95, 0.95) : (xm < 1.5 ? vec3(0.95, 1.10, 0.95) : vec3(0.95, 0.95, 1.10));
-		fc *= (0.78 + 0.22 * sl) * msk;
-		float fresnel = pow(1.0 - clamp(pv.z, 0.0, 1.0), 3.0);
-		fc += K(vec3(0.22, 0.46, 0.36)) * fresnel * 0.32;
-		fc += mix(vec3(0.96, 0.66, 0.22), K(vec3(0.47, 0.76, 0.60)), uNod) * exp(-max(dz, 0.0) * 65.0) * 0.46;
+		fc += vec3(1.0, 0.90, 0.52) * (fineScanGrid * 0.13 + edge * 0.86) * act;
+		float sl = 0.5 + 0.5 * cos(gl_FragCoord.y / max(k, 0.5) * 1.5707963);
+		fc *= 1.0 - uScanAlpha * (0.06 + 0.06 * sl);
+		fc += mix(vec3(0.96, 0.72, 0.34), vec3(1.0, 0.65, 0.27), uMapNod) * exp(-max(dz, 0.0) * 65.0) * 0.42;
+		float limb = 1.0 - smoothstep(0.0, 2.1, (1.0 - sqrt(min(r2, 1.0))) * uR);
+		vec3 limbCol = vec3(1.0, 0.80, 0.49) * mapW.x + vec3(1.0, 0.65, 0.27) * mapW.y + vec3(0.79, 0.87, 0.54) * mapW.z;
+		fc += limbCol * limb * 0.78;
 		fa = clamp(fa, 0.0, 0.96);
 		float inS = step(r2, 1.0) * (dz >= -0.001 ? 1.0 : 0.0) * clamp((1.0 - sqrt(min(r2, 1.0))) * uR, 0.0, 1.0);
 		fa *= inS;
@@ -460,7 +615,7 @@ void main()
 		float A = da;
 		P = min(fc, vec3_splat(1.0)) * fa + P * (1.0 - fa);
 		A = fa + A * (1.0 - fa);
-		if (inClip && u_hsDome.w > 0.5) outc = vec4(P + outc.rgb * (1.0 - A), 1.0);
+		if (inClip && u_hsDome.w > 0.5) outc = vec4(P * uDimGlobe + outc.rgb * (1.0 - A * uDimGlobe), 1.0);
 	}
 
 	/* ---- corona flux needles (Gemini lines 3947-3984), on the deck under the dome's rim ---- */
@@ -492,7 +647,7 @@ void main()
 				vec3 c = mix(cGdi, vec3(0.28 + su * 0.66, 0.56 + su * 0.32, 0.42 + su * 0.38), u_hsTime.z);
 				// Base in the scheme's red, tip in CABAL's orange (decision 26).
 				vec3 cc = mix(kc(acesSrgb(c * 0.55)), kh(acesSrgb(c)), t);
-				outc = over(outc, cc, cov * 0.88);
+				outc = over(outc, cc, cov * 0.88 * u_hsStudio.w);
 			}
 		}
 	}

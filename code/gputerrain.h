@@ -44,6 +44,7 @@ struct GpuTerrainView
 	// does not draw the world in Modern HD, and in dry weather: then no tile is touched.
 	float PaveWet = 0.0f;
 	float PaveRain = 0.0f;
+	float SnowCover = 0.0f;
 	// Dew and dust of the atmosphere options on open ground, 0..1 (IonStormClass::Render_Ground_Film).
 	// Zero unless the options draw now; taken on Modern HD frames only, like the pavement's.
 	float FilmDew = 0.0f;
@@ -132,9 +133,9 @@ struct GpuSurfaceLook
 	static constexpr float ROW_LO = 0.45f;				// Screen-row guess: height up the object (0 base .. 1 top) where "facing up" starts ...
 	static constexpr float ROW_HI = 1.0f;				// ... and where it is full.
 	static constexpr float NIGHT_DIM = 0.55f;			// Films are this much darker at full night (they follow the scene's light).
-	static constexpr float SNOW_R = 0.88f;				// Snow colour at full light: red,
-	static constexpr float SNOW_G = 0.92f;				// green,
-	static constexpr float SNOW_B = 0.98f;				// blue (slightly cold).
+	static constexpr float SNOW_R = 0.76f;				// Snow colour at full light: red,
+	static constexpr float SNOW_G = 0.80f;				// green,
+	static constexpr float SNOW_B = 0.86f;				// blue (slightly cold).
 	static constexpr float DUST_R = 0.66f;				// Dust colour at full light: red,
 	static constexpr float DUST_G = 0.55f;				// green,
 	static constexpr float DUST_B = 0.40f;				// blue (the dust storm's tan).
@@ -214,17 +215,17 @@ struct GpuWaterLook
 	static constexpr float LIGHT_SHARP = 48.0f;			// Its specular power on the wave normal.
 	static constexpr float LIGHT_LIFT = 150.0f;			// Lights are reflected as if this many leptons above their pool.
 	static constexpr float RAIN_ROUGH = 0.6f;			// Waves are this much steeper in full rain.
-	static constexpr float WIND_CHOP = 0.55f;			// Light wind storm at a full gust: both wave layers are this much higher ...
-	static constexpr float WIND_FOAM = 0.45f;			// ... the shore foam this much brighter ...
-	static constexpr float WIND_FOAM_REACH = 0.35f;		// ... and its lapping line falls back this much further.
+	static constexpr float WIND_CHOP = 0.12f;			// Light wind storm at a full gust: both wave layers are this much higher ...
+	static constexpr float WIND_FOAM = 0.15f;			// ... the shore foam this much brighter ...
+	static constexpr float WIND_FOAM_REACH = 0.10f;		// ... and its lapping line falls back this much further.
 	static constexpr float WIND_MIST_OFF = 0.25f;		// Mist is gone at this gust level (it eases out from half of it).
 	// 5b. Sea state (seastate.h): every term below is multiplied by the sea state 0..1 (rivers and ponds take SEA_RIVER_SHARE
 	// of it), so 0 leaves the calm constants above untouched.
-	static constexpr float SEA_HEIGHT = 0.6f;			// Layers A and B this much higher at full, on top of WIND_CHOP (larger, steeper waves).
+	static constexpr float SEA_HEIGHT = 0.30f;			// Layers A and B this much higher at full, on top of WIND_CHOP (larger, steeper waves).
 	static constexpr float SEA_CHOP_SCALE = 0.13f;		// Added short crests: wave number, per ground px (features about 8 px) ...
 	static constexpr float SEA_CHOP_STRETCH = 0.45f;	// ... their wave number across the wind, share ...
 	static constexpr float SEA_CHOP_SPEED = 0.034f;		// ... their drift, noise units per game frame ...
-	static constexpr float SEA_CHOP_HEIGHT = 2.2f;		// ... and height at full, ground px (a second set at 0.71 of the wave number runs across at 0.6 of it).
+	static constexpr float SEA_CHOP_HEIGHT = 1.1f;		// ... and height at full, ground px (a second set at 0.71 of the wave number runs across at 0.6 of it).
 	static constexpr float SEA_PATCH = 0.7f;			// Gust patches: chop height varies by this share over a slow noise (irregular, never repeating).
 	static constexpr float SEA_CLASS_LO = 0.15f;		// Water body class (waterbody.h, 0 stream .. 1 open sea): at or below this ...
 	static constexpr float SEA_CLASS_HI = 0.95f;		// ... the sea state acts at SEA_RIVER_SHARE, and fully from here (smooth between).
@@ -233,7 +234,7 @@ struct GpuWaterLook
 	static constexpr float SIZE_HEIGHT = 0.75f;			// ... layer B this share: small water shows short low ripples, in calm weather too.
 	static constexpr float SEA_CAP_START = 0.30f;		// Whitecaps and foam streaks appear above this sea state ...
 	static constexpr float SEA_CAP_FULL = 0.75f;		// ... and are full from here.
-	static constexpr float SEA_CAP_OPACITY = 0.75f;
+	static constexpr float SEA_CAP_OPACITY = 0.55f;
 	static constexpr float SEA_CAP_SLOPE = 0.45f;		// Whitecaps only on crests steeper than this (slope; calm waves are about 0.2).
 	static constexpr float SEA_CAP_ALONG = 0.05f;		// Whitecap wave number along the wind ...
 	static constexpr float SEA_CAP_ACROSS = 0.08f;		// ... and across it (streaks are 0.18 and 1.1 times these).
@@ -245,9 +246,9 @@ struct GpuWaterLook
 	static constexpr float SEA_GLINT_DULL = 0.75f;		// Sun glints this much weaker ...
 	static constexpr float SEA_SHEEN_DULL = 0.35f;		// ... and the sky sheen and reflection (the sky turns grey).
 	static constexpr float SEA_SPRAY = 0.40f;			// Spray flecks at a windward shore, opacity.
-	static constexpr float SEA_SHORE_FOAM = 0.9f;		// Shore foam this much brighter at full ...
-	static constexpr float SEA_SHORE_REACH = 1.2f;		// ... its wash reaches this much further ...
-	static constexpr float SEA_SHORE_WIDTH = 0.8f;		// ... and its lines are this much wider.
+	static constexpr float SEA_SHORE_FOAM = 0.42f;		// Shore foam this much brighter at full ...
+	static constexpr float SEA_SHORE_REACH = 0.45f;		// ... its wash reaches this much further ...
+	static constexpr float SEA_SHORE_WIDTH = 0.35f;		// ... and its lines are this much wider.
 	static constexpr float SEA_ION_TINT = 0.5f;			// Share of the ion storm's colour in crests, foam and the sky reflection at a full ion storm.
 	static constexpr float SEA_GROUND_SHARE = 0.75f;	// Grass and flora sway follow the sea state by this share (as they follow the wind storm).
 	static constexpr float SEA_FLASH_GAIN = 0.45f;		// A lightning flash lifts whitecaps and steep crests by this much (water lit value) at its peak.
@@ -589,15 +590,15 @@ struct GpuGroundLook
 	static constexpr int TIB_MIN_FRAMES = 6;			// Fewest frames between two rebuilds of the Tiberium field.
 
 	// 5. Ice (GROUND_ICE, GROUND_ICE_CRACKED; fs_gputerrain.sc u_ice[3]).
-	static constexpr float ICE_SHEEN = 0.10f;			// Moving highlight band, times the pixel's own luminance.
+	static constexpr float ICE_SHEEN = 0.06f;			// Moving highlight band, times the pixel's own luminance.
 	static constexpr float ICE_SHEEN_SCALE = 0.010f;	// Band wave number per ground px.
 	static constexpr float ICE_SHEEN_SPEED = 0.004f;	// Band drift, per game frame of the ground clock.
-	static constexpr float ICE_SHEEN_STORM = 1.0f;		// Extra sheen share in a full storm (wet ice).
+	static constexpr float ICE_SHEEN_STORM = 0.45f;		// Extra sheen share in a full storm (wet ice).
 	static constexpr float ICE_TINT = 0.35f;			// Share of the blue-green subsurface tint at full thickness.
 	static constexpr float ICE_TINT_SCALE = 0.004f;		// Thickness noise wave number per ground px.
 	static constexpr float ICE_RIPPLE = 0.03f;			// Dark-blue ripple of the water below.
 	static constexpr float ICE_RIPPLE_SCALE = 0.05f;	// Its wave number per ground px.
-	static constexpr float ICE_GLINT = 0.18f;			// Hairline highlight along the art's crack lines (cracked tiles).
+	static constexpr float ICE_GLINT = 0.10f;			// Hairline highlight along the art's crack lines (cracked tiles).
 	static constexpr float ICE_CRAQUELURE = 0.03f;		// Fine dark ridges on whole ice.
 	static constexpr float ICE_CRACK_TINT = 0.7f;		// Cracked tiles keep this share of the tint ...
 	static constexpr float ICE_CRACK_RIPPLE = 1.8f;		// ... and show this multiple of the ripple.

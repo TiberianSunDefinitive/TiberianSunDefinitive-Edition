@@ -29,6 +29,7 @@
 #include "gpupost.h"
 #include "infantry.h"
 #include "rules.h"
+#include "spatialaudio.h"
 #include "tactical.h"
 #include "unit.h"
 #include "vector.h"
@@ -127,6 +128,7 @@ void IonBlastClass::AI(void)
 	}
 
 	if (Lifetime == 0) {
+		Spatial.Trigger_Concussion(Position, 1.0f);
 		Coord coord;
 
 		if (Map[Position].Land_Type() == LAND_WATER) {

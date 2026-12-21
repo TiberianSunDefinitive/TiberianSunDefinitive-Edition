@@ -67,11 +67,24 @@ enum ShellSfx {
 	SHELL_SFX_ROLLOVER,
 	SHELL_SFX_BACK,
 	SHELL_SFX_TOGGLE,
+	SHELL_SFX_TAB,
+	SHELL_SFX_QUEUE_ADD,
+	SHELL_SFX_QUEUE_CANCEL,
+	SHELL_SFX_ZOOM_TICK,
+	SHELL_SFX_RADAR_SCAN,
+	SHELL_SFX_BEACON,
+	SHELL_SFX_ALERT,
+	SHELL_SFX_CHAT_TEAM,
+	SHELL_SFX_CHAT_PRIV,
+	SHELL_SFX_CHAT_SYS,
+	SHELL_SFX_HOLO_SWEEP,
 	SHELL_SFX_COUNT
 };
 
-// Plays a front-end shell UI sound (preferring ui_*.wav from EXPAND99, falling back to Rule vocs).
+// Plays a front-end shell UI sound (preferring ui_*.wav from EXPAND98/99, falling back to Rule vocs).
 void Shell_Play_Sound(ShellSfx sfx, int freq_permille = 1000);
+// Keeps the subtle holotable projector hum alive only while on a HoloShell screen outside matches.
+void Shell_Update_Holo_Hum(bool active);
 
 struct ShellHitType
 {
@@ -364,7 +377,9 @@ class ShellScreenClass
 		bool Is_Taking_Text(void) const {return(Text_Active());}
 
 		// Bounding box of a backdrop modal dialog in frame pixels; false for full-screen screens.
-		bool Modal_Backdrop_Rect(int & x, int & y, int & w, int & h) const;
+		// Where a backdrop screen covers the frame (in surface pixels); false when it fills the whole frame.
+		virtual bool Modal_Backdrop_Rect(int & x, int & y, int & w, int & h) const;
+		bool Design_Rect_To_Backdrop(float dx, float dy, float dw, float dh, int & x, int & y, int & w, int & h) const;
 
 		// Test only (-SHELLSHOT=): draws the screen as it stands into a 32-bit BMP of the given size; with tip, also
 		// that hover tip as it shows with the mouse resting in the middle of its area.
@@ -450,6 +465,7 @@ class ShellScreenClass
 		// The mission selection's header (menu stage 2, readings 65, 71, 97): the side's emblem in place of the game logo,
 		// the title beside it on its middle, no EVA / CABAL tile; code (may be null) follows the title on its line.
 		void Header_Emblem(ShellCanvasClass & canvas, char const * title, bool nod, char const * code, std::vector<ShellTileType> const & tiles);
+		void Draw_Header_Emblem_Sprite(void);
 		float Header_Tiles_X(std::vector<ShellTileType> const & tiles) const;
 		void Header_Tiles(ShellCanvasClass & canvas, std::vector<ShellTileType> const & tiles);
 		void Panel(ShellCanvasClass & canvas, float x, float y, float w, float h);
@@ -513,8 +529,11 @@ class ShellScreenClass
 		// holotable's page layer through the skin of the menu's scheme (shellskin.h), over the lattice backdrop,
 		// and screen changes crossfade. Without the holotable it is the flat page it always was.
 		void Use_Holotable(void);
+		void Use_MenuStudio_Skin(void);
 		bool Holo_Page(void) const {return(HoloPage);}
-		// The scheme the page wears: the main menu's (decision 17).
+		bool MenuStudio_Skinned(void) const {return(MenuStudioSkin);}
+		// The theme/scheme the page wears: the main menu's (3-state: Unassigned / GDI / Nod).
+		virtual ShellThemeMode Holo_Page_Theme(void) const;
 		virtual bool Holo_Page_Nod(void) const;
 		// Is the canvas being drawn on the holotable (a page's own branch, where the skin alone is not enough)?
 		static bool Holo_Drawing(ShellCanvasClass const & canvas) {return(canvas.Get_Skin() != nullptr);}
@@ -592,6 +611,12 @@ class ShellScreenClass
 		bool HoloModal;		// drawn as the holotable's modal layer (brief item 11), not as a 16-bit frame
 		bool HoloOwn;		// a holotable screen while it runs: the pass a dialog over it runs under it
 		bool HoloPage = false;	// a flat page drawn on the holotable (Use_Holotable)
+		bool MenuStudioSkin = false;	// flat in-game overlay wearing MenuStudio skin (Use_MenuStudio_Skin)
+		bool HeaderSpinEmblem = false;
+		bool HeaderSpinNod = false;
+		float HeaderSpinX = 0.0f;
+		float HeaderSpinY = 0.0f;
+		float HeaderSpinSize = 0.0f;
 		ShellSkin::SkinType PageSkin;
 		void (*HoloSavedPass)(void *);
 		void * HoloSavedContext;

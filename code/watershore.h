@@ -51,7 +51,7 @@ inline float Art_Water(float r, float g, float b, bool snow)
 	float const s = std::max(r + g + b, 0.02f);
 	if (snow) {
 		float const lum = 0.299f * r + 0.587f * g + 0.114f * b;
-		return Smoothstep(0.06f, 0.10f, (b - r) / s) * (1.0f - Smoothstep(0.08f, 0.10f, (b - g) / s)) * (1.0f - Smoothstep(0.36f, 0.46f, lum));
+		return Smoothstep(0.06f, 0.10f, (b - r) / s) * (1.0f - Smoothstep(0.14f, 0.18f, (b - g) / s)) * (1.0f - Smoothstep(0.56f, 0.66f, lum));
 	}
 	return Smoothstep(ART_LO, ART_HI, (b - r) / s);
 }

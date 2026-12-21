@@ -47,6 +47,7 @@ class VoxelAnimTypeClass : public ObjectTypeClass
 		virtual RTTIType Fetch_RTTI(void) const override {return(RTTI_VOXELANIMTYPE);}
 
 		virtual bool Read_INI(CCINIClass const & ini) override;
+		void Read_Stop_Sound(CCINIClass const & ini);
 
 		virtual bool Create_And_Place(Cell const & cell, HouseClass * house) const override {return(false);}
 		virtual ObjectClass * Create_One_Of(HouseClass *) const override {return(NULL);}
@@ -133,6 +134,7 @@ class VoxelAnimTypeClass : public ObjectTypeClass
 		VocType StartSound;		/// When it is created.
 		VocType BounceSound;	/// Each time it strikes the ground.
 		VocType ExpireSound;	/// When its lifetime runs out.
+		VocType StopSound;		// Played once when the animation is removed (StopSound=).
 
 		/*
 		 * This is the animation played wherever the debris strikes the ground, such as a

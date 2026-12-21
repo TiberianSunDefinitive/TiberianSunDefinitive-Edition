@@ -44,6 +44,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "textwrap.h"
 
 #include "dialog.h"
 
@@ -151,60 +152,18 @@ void Draw_Box(Rect const & rect, BoxStyleEnum up, bool filled)
  *=============================================================================================*/
 int Format_Window_String(char * string, FontClass const * font, int maxlinelen, int & width, int & height)
 {
-	int	linelen;
-	int	lines = 0;
-	width	= 0;
-	height = 0;
-
-	// If no string was passed in, then there are no lines.
-	if (!string || font == NULL) return(0);
-
-	// While there are more letters left divide the line up.
-	while (*string) {
-		linelen = 0;
-		height += font->Get_Height();
-		lines++;
-
-		/*
-		**	Look for special line break character and force a line break when it is
-		**	discovered.
-		*/
-		if (*string == '@') {
-			*string = '\r';
-		}
-
-		// While the current line is less then the max length...
-		while (linelen < maxlinelen && *string != '\r' && *string != '\0' && *string != '@') {
-			linelen += font->Char_Pixel_Width(*string++);
-		}
-
-		// if the line is to long...
-		if (linelen >= maxlinelen) {
-
-			/*
-			**	Back up to an appropriate location to break.
-			*/
-			while (*string != ' ' && *string != '\r' && *string != '\0' && *string != '@') {
-				linelen -= font->Char_Pixel_Width(*string--);
-			}
-
-		}
-
-		/*
-		**	Record the largest width of the worst case string.
-		*/
-		if (linelen > width) {
-			width = linelen;
-		}
-
-		/*
-		**	Force a break at the end of the line.
-		*/
-		if (*string) {
-		 	*string++ = '\r';
-		}
+	if (!string || font == NULL) {
+		width = 0;
+		height = 0;
+		return(0);
 	}
-	return(lines);
+	return(TextWrap::Format_Window_String_Core(
+		string,
+		maxlinelen,
+		font->Get_Height(),
+		[font](unsigned char ch) { return(font->Char_Pixel_Width(static_cast<char>(ch))); },
+		width,
+		height));
 }
 
 

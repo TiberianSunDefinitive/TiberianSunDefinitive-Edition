@@ -32,8 +32,11 @@
 
 #pragma once
 
+class CCINIClass;
 class ShapeSet;
 
+#include "actioncursorreg.h"
+#include "mousecursorreg.h"
 #include "scroll.h"
 #include "stage.h"
 
@@ -64,14 +67,22 @@ class MouseClass: public ScrollClass
 		virtual void Mouse_Small(bool wsmall) override;
 
 		virtual void Set_Default_Mouse(MouseType mouse, bool wsmall = false) override;
+		virtual void Set_Default_Mouse_ID(int cursor_id, bool wsmall = false) override;
+		virtual bool Override_Mouse_ID(int cursor_id, bool wsmall = false) override;
 
 		int Get_Mouse_Current_Frame(MouseType mouse, bool wsmall) const;
+		int Get_Cursor_Current_Frame(int cursor_id, bool wsmall) const;
 		Point2D Get_Mouse_Hotspot(MouseType mouse) const;
+		Point2D Get_Cursor_Hotspot(int cursor_id) const;
 		int Get_Mouse_Start_Frame(MouseType mouse) const;
 		int Get_Mouse_Frame_Count(MouseType mouse) const;
 
 		// Names the pointer and animation step that a MOUSE.SHP frame belongs to.
 		static bool Describe_Frame(int frame, MouseType & type, int & phase, int & count);
+		static bool Read_Mouse_INI(CCINIClass const & ini);
+		static bool Read_Mouse_INI_File(char const * filename, bool reset = true);
+		static bool Read_Action_INI(CCINIClass const & ini);
+		static bool Read_Action_INI_File(char const * filename, bool reset = true);
 
 		/*
 		**	This allows the tactical map input gadget access to change the
@@ -83,6 +94,8 @@ class MouseClass: public ScrollClass
 		**	This points to the loaded mouse shapes.
 		*/
 		static ShapeSet const * MouseShapes;
+		static MouseCursorReg::Registry CursorRegistry;
+		static ActionCursorReg::Registry ActionRegistry;
 
 	private:
 
@@ -120,6 +133,8 @@ class MouseClass: public ScrollClass
 		*/
 		MouseType CurrentMouseShape;
 		MouseType NormalMouseShape;
+		int CurrentCursorId;
+		int NormalCursorId;
 
 		/*
 		**	For animating mouse shapes, this controls the frame and animation rate.

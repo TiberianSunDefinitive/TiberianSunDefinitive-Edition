@@ -117,6 +117,13 @@ inline ShapeType const NOD_SHAPES[3] = {
 	{"M34.6,32.2 C28.8,33.2 27.6,40.8 28.4,48.6 C29.0,52.8 35.6,55.2 36.2,61.5 C38.4,56.4 37.6,49.8 33.8,44.0 C36.8,41.2 38.4,36.8 37.4,33.2 Z", false},
 };
 
+// MenuStudio geometric CABAL emblem (MenuStudio/Globe/menu.template.html:124, viewBox 0 0 100 87).
+double const CABAL_VIEW_W = 100.0;
+double const CABAL_VIEW_H = 87.0;
+inline ShapeType const CABAL_SHAPES[1] = {
+	{"M0,0 L40.7,0 L20.2,35.4 Z M59,0 L100,0 L79.3,35.4 Z M50,10.2 L66.7,19.8 L66.7,39 L50,48.5 L33.3,39 L33.3,19.8 Z M30,51.4 L70,51.4 L50,87 Z", false},
+};
+
 struct PointType {double X, Y;};
 struct SubpathType {
 	std::vector<PointType> Points;

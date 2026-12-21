@@ -58,6 +58,9 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "startpospick.h"
+#include "campaignloadside.h"
+#include "loseprompt.h"
 
 #include "aichatterctl.h"
 
@@ -75,6 +78,11 @@
 #include "aiopportunity.h"
 #include "aivision.h"
 #include "startdelivery.h"
+#include "cliffjump.h"
+#include "cliffcollapse.h"
+#include "narrowhigh.h"
+#include "upgradesell.h"
+#include "taunt.h"
 #include "explored.h"
 #include "viewdiag.h"
 #include "gamemode.h"
@@ -83,7 +91,13 @@
 #include "tacitus.h"
 
 #include "scenario.h"
+#include "overlaypack.h"
+#include "saveload.h"
 #include "savestamps.h"
+#include "scenvarstore.h"
+#include "sidebarside.h"
+#include "templatedtext.h"
+#include "victoryglobalslog.h"
 
 #include "_bench.h"
 #include "_keyboar.h"
@@ -121,6 +135,7 @@
 #include "collapsefx.h"
 #include "structfx.h"
 #include "hitsparks.h"
+#include "amphibfx.h"
 #include "leapfx.h"
 #include "shaderfx.h"
 #include "spritefx.h"
@@ -146,6 +161,7 @@
 #include "data.h"
 #include "dbgprint.h"
 #include "dsaudio.h"
+#include "ebolt.h"
 #include "egos.h"
 #include "empulse.h"
 #include "enviro.h"
@@ -166,6 +182,7 @@
 #include "isotype.h"
 #include "language/language.h"
 #include "light.h"
+#include "loadscreen.h"
 #include "logic.h"
 #include "mainopt.h"
 #include "mapfix.h"
@@ -195,6 +212,7 @@
 #include "shellscreen.h"
 #include "psystype.h"
 #include "queue.h"
+#include "random.h"
 #include "objective.h"
 #include "renderinterp.h"
 #include "restate.h"
@@ -206,6 +224,9 @@
 #include "score.h"
 #include "script.h"
 #include "session.h"
+#include "side.h"
+#include "uicontrol.h"
+#include "_uicontrol.h"
 #include "worlddom.h"
 #include "wdtchallengectl.h"
 #include "smudge.h"
@@ -227,6 +248,7 @@
 #include "tracker.h"
 #include "trigger.h"
 #include "trigsound.h"
+#include "kamikazetracker.h"
 #include "trigtype.h"
 #include "trim.h"
 #include "tube.h"
@@ -272,7 +294,7 @@ static void Offer_Sight_Discoveries(void);
 static Cell const Clip_Scatter(Cell const & cell, int maxdist);
 static Cell const Clip_Move(Cell const & cell, FacingType facing, int dist);
 static void Multiplayer_Last_Minute_Fixups(bool official = true);
-static char const * Pick_Load_Background_Name(Point2D & text_pos);
+static char const * Pick_Load_Background_Name(Point2D & text_pos, char const * scenario_fname);
 
 
 /***********************************************************************************************
@@ -364,6 +386,7 @@ void ScenarioClass::Reset(void)
 	IsTibGrowth = true;
 	IsVeinGrowth = true;
 	IsIceGrowth = true;
+	IsIceDestruction = true;
 	IsBridgeChanged = false;
 	IsGlobalChanged = false;
 	IsAmbientLightChanged = false;
@@ -406,6 +429,8 @@ void ScenarioClass::Reset(void)
 
 	RequiredAddOn = ADDON_BASE_GAME;
 	SpeechSide = SIDE_NONE;
+	SidebarSide = SIDE_NONE;
+	RunId = RunIdentity::Id{};
 	ScorePlayerColor.reset();
 	ScoreEnemyColor.reset();
 }
@@ -458,8 +483,8 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 
 	Theme.Stop();
 
-	if ((briefing == true) && (campaign != CAMPAIGN_NONE) && (Scen->Scenario == 1) && (Campaigns[Scen->Campaign]->CDNumber < 2)) {
-		Choose_Side(Campaigns[Scen->Campaign]->CDNumber);
+	if ((briefing == true) && (campaign != CAMPAIGN_NONE) && (Scen->Scenario == 1)) {
+		Play_Campaign_Intro(Campaigns[Scen->Campaign]);
 	}
 
 	DebugString("Reading scenario: %s\n", name);
@@ -493,8 +518,10 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 
 		// Tiberian Sun's first missions name no movies of their own; each campaign opens on its
 		// side's intro instead, so that is what the briefing shows and replays.
-		if (intro == VQ_NONE && brief == VQ_NONE && campaign != CAMPAIGN_NONE && Scen->Scenario == 1 && Campaigns[Scen->Campaign]->CDNumber < 2) {
-			intro_name = Side_Intro(Campaigns[Scen->Campaign]->CDNumber);
+		if (intro == VQ_NONE && brief == VQ_NONE && campaign != CAMPAIGN_NONE && Scen->Scenario == 1) {
+			if (char const * camp_intro = Campaign_Intro_Movie(Campaigns[Scen->Campaign])) {
+				intro_name = camp_intro;
+			}
 		}
 		std::string brief_name = brief != VQ_NONE ? std::string(Movies[brief]) + ".VQA" : std::string();
 		Shell_Load_Screen_Briefing(intro_name.c_str(), brief_name.c_str(), gdi);
@@ -512,6 +539,10 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 		Shell_Load_Screen_End();
 		return(false);
 	}
+	if (!Has_Active_Playthrough_Run()) {
+		Begin_New_Playthrough_Run();
+	}
+	Scen->RunId = Active_Playthrough_Run_Id();
 	AIProfileControl::Match_Start(name);
 	AIChatterControl::Reset();
 	AI_Log_Match_Start();
@@ -921,7 +952,7 @@ bool Read_Scenario(char const * fname)
 		Shell_Load_Screen_Begin(name);
 
 		Point2D prog_bar_pos;
-		char const * background = Pick_Load_Background_Name(prog_bar_pos);
+		char const * background = Pick_Load_Background_Name(prog_bar_pos, name);
 		Apply_Custom_Load_Screen(background, prog_bar_pos);
 		Progress.Initialize(100, players);
 
@@ -1131,6 +1162,9 @@ void Fill_In_Data(void)
 			Coord coord = Coord(view);
 			coord.Z = Map.Get_Height_GL(coord);
 			Map.Set_Tactical_Position(coord);
+			if (TacticalMap != NULL) {
+				Observer_Zoom_Set_Start_Focus(TacticalMap->Coord_To_Pixel_Absolute(coord));
+			}
 		}
 	}
 
@@ -1277,6 +1311,7 @@ void Post_Load_Game(void)
 	IonStormClass::Apply_Secondary_Effect(false);
 
 	AnimClass::Post_Load_Game();
+	TrigSound::Resume_After_Load();
 
 	// A save made during a replayed mission carries on as one; any other does not.
 	Mission_Replay_Restore(Session.Type == GAME_NORMAL && Scen->Campaign != CAMPAIGN_NONE && Scen->IsOneTimeOnly);
@@ -1330,8 +1365,17 @@ void Clear_Scenario(void)
 	Objective::Clear();
 	TutorialText.Clear_Overrides();
 	TrigSound::Clear();
+	KamikazeTracker::Clear();
+	TemplatedText::Clear();
 	HarvesterWarning::Reset();
 	Beacon_Clear();		// Team beacons belong to the match being cleared (beacon.h).
+	StartDelivery::Reset();
+	CliffJump::Clear();
+	CliffFX::Clear();
+	NarrowHigh::Clear();
+	UpgradeSell::Clear();
+	Taunt_Clear();
+	HouseClass::Reset_Match_Decided_Frame();
 	Drop_LZ_Clear();	// So does Orbital Drop landing zone mode (dropmode.h).
 	BuildPlan::Clear();	// And the queued wall plans and waiting placements (buildplan.h).
 	PavePlan::Clear();	// And a pavement drag in progress (paveplan.h).
@@ -1339,6 +1383,7 @@ void Clear_Scenario(void)
 	CollapseFX::Clear();	// And the structures drawn collapsing (collapsefx.h).
 	StructFX::Clear();	// And the upgrades drawn settling (structfx.h).
 	LeapFX::Clear();	// Cliff leaps drawn in progress (leapfx.h).
+	AmphibFX::Clear();	// Amphibious shoreline transitions and splashes (amphibfx.h).
 	HitSparks::Clear();	// And the impact sparks in flight (hitsparks.h).
 	ShaderFX::Crate_Clear();	// And map crate appear/disappear/capture visual events.
 	SpriteFx_Crate_Clear();
@@ -1351,7 +1396,7 @@ void Clear_Scenario(void)
 	Audio_Log_All();	// A test run that asked for it records the sound files the game would ask for (audiolog.h).
 	AIDefend::Reset();	// And the computers' base defence incidents (aidefend.h).
 	AIVision::Reset();	// And the ground the computers have scouted: a load must not inherit another match's (aivision.h).
-	AIOpportunity::Reset();	// And the computers' cliff and veinhole records, which are not saved (aiopportunity.h).
+	AIOpportunity::Reset();	// And the computers' cliff and veinhole records, saved in AIMemory under OPPO (aiopportunity.h).
 	Explored::Reset();	// And the ground the players have explored (explored.h).
 	AIMemory::Reset();	// And every record of the computers' memory, the later records too; a load reads it back afterwards (aimemory.h).
 	WallSight::Reset();
@@ -1365,6 +1410,8 @@ void Clear_Scenario(void)
 	Scen->UniqueID = 1000 * 1000;
 
 	PlayerPtr = NULL;
+	UIControls.Clear_Side_Overrides();
+	EBoltDrawClass::All_Clear();
 
 	Scen->Reset();
 
@@ -1506,6 +1553,8 @@ void Do_Win(void)
 	ScenarioActive = false;
 	TacticalActive = false;
 	TrigSound::Clear();
+	KamikazeTracker::Clear();
+	TemplatedText::Clear();
 	Ambience::End_Match();
 
 	Scen->ElapsedTimer.Stop();
@@ -1580,6 +1629,19 @@ void Do_Win(void)
 		GameActive = false;
 		Show_Mouse();
 		return;
+	}
+
+#ifdef _DEBUG
+	constexpr bool is_debug_build = true;
+#else
+	constexpr bool is_debug_build = false;
+#endif
+	if (Scen != NULL && VictoryGlobalsLog::Should_Log(Session.Type == GAME_NORMAL && !Session.Play, is_debug_build, Debug_Console, Debug_Flag)) {
+		VictoryGlobalsLog::GlobalEntry entries[ARRAY_SIZE(Scen->GlobalFlags)];
+		for (size_t i = 0; i < ARRAY_SIZE(Scen->GlobalFlags); i++) {
+			entries[i] = {Scen->GlobalFlags[i].VariableName, Scen->GlobalFlags[i].Value, Scen->GlobalFlags[i].Number};
+		}
+		VictoryGlobalsLog::Log_Scenario_Globals(Scen->ScenarioName, entries, ARRAY_SIZE(entries));
 	}
 
 	Play_Movie(Scen->WinMovie);
@@ -1826,6 +1888,8 @@ void Do_Lose(void)
 	ScenarioActive = false;
 	TacticalActive = false;
 	TrigSound::Clear();
+	KamikazeTracker::Clear();
+	TemplatedText::Clear();
 	Ambience::End_Match(false);
 
 	Scen->ElapsedTimer.Stop();
@@ -1922,7 +1986,9 @@ void Do_Lose(void)
 		// A saved game picked here takes the place of the lost mission; backing out of the
 		// list returns to the same choice.
 		Show_Mouse();
-		if (LoadOptionsClass().Load()) {
+		if (!LoadOptionsClass().Files_Present()) {
+			WWMessageBox().Process(TXT_NO_SAVED_GAMES, TXT_OK);
+		} else if (LoadOptionsClass().Load()) {
 			Keyboard->Clear();
 			IgnoreInput = Scen->IsInputLocked;
 			if (Scen->IsInputLocked) {
@@ -1938,9 +2004,36 @@ void Do_Lose(void)
 		Show_Mouse();
 		replay = debrief == SHELL_DEBRIEF_RETRY;
 	} else {
-		Draw_Menu_Background();
-		Show_Mouse();
-		replay = !Session.Play && !WWMessageBox().Process(TXT_TO_REPLAY, TXT_YES, TXT_NO);
+		LosePrompt::Outcome const outcome = LosePrompt::Run_Retry_Or_Load(
+			Session.Play,
+			[]() {
+				Draw_Menu_Background();
+				Show_Mouse();
+				return(LosePrompt::Choice_From_MsgBox_Result(
+					WWMessageBox().Process(TXT_TO_REPLAY, TXT_YES, TXT_NO, TXT_LOAD_GAME)));
+			},
+			[]() {
+				return(LoadOptionsClass().Files_Present());
+			},
+			[]() {
+				WWMessageBox().Process(TXT_NO_SAVED_GAMES, TXT_OK);
+			},
+			[]() {
+				if (LoadOptionsClass().Load()) {
+					Keyboard->Clear();
+					IgnoreInput = Scen->IsInputLocked;
+					if (Scen->IsInputLocked) {
+						Hide_Mouse();
+					}
+					Map.Flag_To_Redraw(GS_REDRAW_ALL);
+					return(true);
+				}
+				return(false);
+			});
+		if (outcome == LosePrompt::Outcome::Loaded) {
+			return;
+		}
+		replay = (outcome == LosePrompt::Outcome::Replay);
 	}
 
 	if (replay) {
@@ -2017,6 +2110,8 @@ void Do_Abort(void)
 	ScenarioActive = false;
 	TacticalActive = false;
 	TrigSound::Clear();
+	KamikazeTracker::Clear();
+	TemplatedText::Clear();
 	Ambience::End_Match(false);
 
 	Scen->ElapsedTimer.Stop();
@@ -2133,99 +2228,96 @@ ScenarioState Read_Scenario_INI(char const * fname, bool)
 /// </summary>
 /// <param name="pos">Filled in with the position the loading text belongs at.</param>
 /// <returns>Returns with the filename of the backdrop picture to display.</returns>
-char const * Pick_Load_Background_Name(Point2D & pos)
+char const * Pick_Load_Background_Name(Point2D & pos, char const * scenario_fname)
 {
-	static char _backgrounds[12][13] = {
-		"LOAD400C.PCX",
-		"LOAD400D.PCX",
-		"LOAD400A.PCX",
-		"LOAD400B.PCX",
-		"LOAD480C.PCX",
-		"LOAD480D.PCX",
-		"LOAD480A.PCX",
-		"LOAD480B.PCX",
-		"LOAD600C.PCX",
-		"LOAD600D.PCX",
-		"LOAD600A.PCX",
-		"LOAD600B.PCX"
-	};
+	static char _selected_background[_MAX_PATH] = {};
 
-	int player = 0;
-
-	if (Session.Type == GAME_NORMAL) {
-		if (Scen->Campaign != CAMPAIGN_NONE) {
-			CampaignClass * campaign = Campaigns[Scen->Campaign];
-			player = campaign->CDNumber;
-
-			if (player > 1) {
-				player = 0;
-				if (strstr(campaign->ScenarioName, "GDI") == 0) {
-					player = 1;
+	std::vector<LoadScreen::Entry> map_entries;
+	char map_player[64] = {};
+	if (Session.Type == GAME_NORMAL && !Scen->IsRandom && scenario_fname != NULL && scenario_fname[0] != '\0') {
+		CCFileClass map_file(scenario_fname);
+		CCINIClass map_ini;
+		if (map_file.Is_Available() && map_ini.Load(map_file, false)) {
+			if (map_ini.Section_Present("LoadingScreens")) {
+				int const count = map_ini.Entry_Count("LoadingScreens");
+				char entry_buf[512];
+				for (int i = 0; i < count; ++i) {
+					char const * key = map_ini.Get_Entry("LoadingScreens", i);
+					if (key == nullptr) {
+						continue;
+					}
+					entry_buf[0] = '\0';
+					map_ini.Get_String("LoadingScreens", key, "", entry_buf, sizeof(entry_buf));
+					LoadScreen::Entry parsed;
+					if (LoadScreen::Parse_Entry(entry_buf, parsed)) {
+						map_entries.push_back(std::move(parsed));
+					}
 				}
 			}
+			map_ini.Get_String("Basic", "Player", "", map_player, sizeof(map_player));
 		}
+	}
+
+	int house_index = 0;
+	char const * house_name = "GDI";
+	std::string resolved_house_name;
+
+	if (Session.Type == GAME_NORMAL) {
+		CampaignClass const * campaign = (Scen->Campaign != CAMPAIGN_NONE) ? Campaigns[Scen->Campaign] : NULL;
+		CampaignLoadSide::Resolution const res = CampaignLoadSide::Resolve(
+			campaign != NULL ? campaign->Side : "",
+			map_player,
+			campaign != NULL ? campaign->CDNumber : 0,
+			campaign != NULL ? campaign->ScenarioName : "",
+			[](char const * name) {
+				return static_cast<int>(HouseTypeClass::From_Name(name));
+			},
+			[](int idx) -> std::string {
+				if (idx >= 0 && idx < HouseTypes.Count() && HouseTypes[idx] != NULL) {
+					return std::string(static_cast<char const *>(HouseTypes[idx]->IniName));
+				}
+				return {};
+			},
+			[](char const * name) {
+				return static_cast<int>(SideClass::From_Name(name));
+			});
+		house_index = res.HouseIndex;
+		resolved_house_name = res.HouseName;
+		house_name = resolved_house_name.c_str();
 	} else {
-		player = Session.Players[player]->Player.House;
-	}
-
-	// Only two sides have loading art, so any other house is shown the first side's.
-	if (player < 0 || player > 1) {
-		player = 0;
-	}
-
-	int choice = (player << 1) + Random_Pick(0, 1);
-
-	if (VisibleRect.Width == 640) {
-		if (VisibleRect.Height == 480) {
-			if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
-				pos = Point2D(440, 189);
-			} else {
-				pos = Point2D(570, 180);
-			}
-			if (player == 1) {
-				pos += Point2D(-4, 10);
-			} else {
-				pos += Point2D(-4, 3);
-			}
-
-			return(_backgrounds[choice + 4]);
-		}
-	}
-
-	if (VisibleRect.Width >= 800 && VisibleRect.Height >= 600) {
-		if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
-			pos = Point2D(550, 236);
+		house_index = (Session.Players.Count() > 0) ? static_cast<int>(Session.Players[0]->Player.House) : 0;
+		if (house_index >= 0 && house_index < HouseTypes.Count() && HouseTypes[house_index] != NULL) {
+			house_name = HouseTypes[house_index]->IniName;
 		} else {
-			pos = Point2D(715, 230);
+			house_name = (house_index == 1) ? "Nod" : "GDI";
 		}
-
-		int x_adjust = (VisibleRect.Width - 800) / 2;
-		int y_adjust = (VisibleRect.Height- 600) / 2;
-
-		pos += Point2D(x_adjust, y_adjust);
-
-		if (player == 1) {
-			pos += Point2D(-4, 10);
-		} else {
-			pos += Point2D(-4, 3);
-		}
-
-		return(_backgrounds[choice + 8]);
 	}
 
-	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
-		pos = Point2D(440, 158);
-	} else {
-		pos = Point2D(570, 155);
-	}
+	bool const is_campaign = (Session.Type == GAME_NORMAL);
+	bool const is_multiplayer = (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
 
-	if (player == 1) {
-		pos += Point2D(-4, 10);
-	} else {
-		pos += Point2D(-4, 3);
-	}
+	LoadScreen::Selection const sel = LoadScreen::Select(
+		UIControls.LoadingScreens,
+		map_entries,
+		is_campaign,
+		house_index,
+		house_name,
+		VisibleRect.Width,
+		VisibleRect.Height,
+		is_multiplayer,
+		[](char const * file) {
+			return file != nullptr && file[0] != '\0' && CCFileClass(file).Is_Available();
+		},
+		[](std::size_t count) -> std::size_t {
+			if (count <= 1u) {
+				return 0u;
+			}
+			return static_cast<std::size_t>(NonCriticalRandomNumber(0, static_cast<int>(count) - 1));
+		});
 
-	return(_backgrounds[choice]);
+	std::snprintf(_selected_background, sizeof(_selected_background), "%s", sel.ImageFile.c_str());
+	pos = Point2D(sel.TextPos.X, sel.TextPos.Y);
+	return(_selected_background);
 }
 
 
@@ -2347,7 +2439,6 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	char const * const BASIC = "Basic";
 	Scen->InitTime = ini.Get_Int(BASIC, "InitTime", 10000);
 	bool official = ini.Get_Bool(BASIC, "Official", false);
-	IonStormClass::Weather_Read_Scenario_INI(ini);
 
 	if (Session.Type == GAME_NORMAL) {
 		Disable_Addon(ADDON_ANY);
@@ -2422,6 +2513,27 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	*/
 	if (Session.Type == GAME_NORMAL) {
 		Scen->SpeechSide = ini.Get_Side("Basic", "SpeechSide", Scen->SpeechSide);
+		Scen->SidebarSide = SIDE_NONE;
+		char sidebar_buf[64] = "";
+		if (ini.Get_String("Basic", "SidebarSide", "", sidebar_buf, sizeof(sidebar_buf)) > 0) {
+			int const side_count = std::max<int>(Sides.Count(), (int)SIDE_COUNT);
+			int const parsed_sidebar = SidebarSideLogic::Parse_Token(sidebar_buf, side_count, [](char const * s) {
+				return(static_cast<int>(SideClass::From_Name(s)));
+			});
+			if (parsed_sidebar >= 0) {
+				Scen->SidebarSide = static_cast<SideType>(parsed_sidebar);
+			}
+		}
+		SideType const country_side = Scen->IsGDI ? SIDE_GDI : SIDE_NOD;
+		int const side_count = std::max<int>(Sides.Count(), (int)SIDE_COUNT);
+		SideType const effective_ui_side = static_cast<SideType>(SidebarSideLogic::Resolve_Effective_Side(static_cast<int>(Scen->SidebarSide), static_cast<int>(country_side), side_count));
+		if (effective_ui_side != country_side) {
+			if (!Prep_For_Side(effective_ui_side)) {
+				Scen->SidebarSide = SIDE_NONE;
+			}
+		}
+	} else {
+		Scen->SidebarSide = SIDE_NONE;
 	}
 
 	/*
@@ -2804,6 +2916,14 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	}
 
 	RadarEventClass::Clear();
+
+	SideType const player_side = (PlayerPtr != NULL && PlayerPtr->Class != NULL)
+		? PlayerPtr->Class->Side
+		: (Scen->IsGDI ? SIDE_GDI : SIDE_NOD);
+	char const * side_name = (player_side >= 0 && player_side < Sides.Count() && Sides[player_side] != NULL)
+		? static_cast<char const *>(Sides[player_side]->IniName)
+		: (Scen->IsGDI ? "GDI" : "Nod");
+	UIControls.Apply_Side_Colors(side_name);
 
 	Map.Complete_Radar_Refresh();
 
@@ -3277,6 +3397,50 @@ static void Append_Open_Start_Positions(DynamicVectorClass<Cell> & waypts, int &
 	}
 
 	DebugString("Multiplayer start waypoint deficiency - looking for more start positions\n");
+
+	if (Rule != NULL && Rule->IsRankedRandomStartPositions) {
+		std::vector<StartPosPick::Point> pool;
+		pool.reserve(static_cast<size_t>(waypts.Count()));
+		for (int i = 0; i < waypts.Count(); ++i) {
+			pool.push_back(StartPosPick::Point{waypts[i].X, waypts[i].Y});
+		}
+		std::vector<StartPosPick::Point> held;
+		held.reserve(static_cast<size_t>(taken.Count()));
+		for (int i = 0; i < taken.Count(); ++i) {
+			held.push_back(StartPosPick::Point{taken[i].X, taken[i].Y});
+		}
+
+		size_t const initial_count = pool.size();
+		StartPosPick::AxisRange const rx = StartPosPick::Safe_Axis_Range(Map.MapRect.X, Map.MapRect.Width, 10);
+		StartPosPick::AxisRange const ry = StartPosPick::Safe_Axis_Range(Map.MapRect.Y, Map.MapRect.Height, 10);
+
+		StartPosPick::Select_Extra_Starts(
+			pool,
+			usable,
+			wanted,
+			held,
+			[&](void) -> std::optional<StartPosPick::Point> {
+				Cell trycell = Cell(Random_Pick(rx.Min, rx.Max), Random_Pick(ry.Min, ry.Max));
+				trycell = Map.Nearby_Location(trycell, SPEED_TRACK, -1, MZONE_NORMAL, false, Point2D(8, 8));
+				if (trycell == CELL_NONE) {
+					return(std::nullopt);
+				}
+				return(StartPosPick::Point{trycell.X, trycell.Y});
+			},
+			[](StartPosPick::Point const & a, StartPosPick::Point const & b) -> int {
+				return(Distance(Cell(a.X, a.Y), Cell(b.X, b.Y)));
+			});
+
+		for (size_t i = initial_count; i < pool.size(); ++i) {
+			Cell const added(pool[i].X, pool[i].Y);
+			waypts.Add(added);
+			DebugString("Random multiplayer start waypoint added at cell %d,%d\n", added.X, added.Y);
+		}
+		if (usable < wanted) {
+			DebugString("Multiplayer start waypoint search gave up with %d of %d positions\n", usable, wanted);
+		}
+		return;
+	}
 
 	// Each missing start takes the best of a few random candidates, the one farthest from every
 	// start already chosen, and the search gives up on a map that has no open ground.
@@ -4028,6 +4192,8 @@ static void Place_Drawn_Army(HouseClass * hptr, DynamicVectorClass<UnitTypeClass
 
 static void Create_Units(bool official)
 {
+	// Drop bay placement resolves building types from this match's rules.
+	GameModes::Reset();
 	// Keep the cells within two of the start clear so the base unit can deploy in place.
 	constexpr int MIN_PLACEMENT_DISTANCE = 3;
 	constexpr int MAX_PLACEMENT_DISTANCE = 32;
@@ -4154,7 +4320,7 @@ static void Create_Units(bool official)
 
 		for (int unit = 0; unit < UnitTypes.Count(); unit++) {
 			UnitTypeClass * utype = UnitTypes[unit];
-			if (utype->IsAllowedToStartInMultiplayer && !Horde::Is_Barred(utype)) {
+			if (utype->IsAllowedToStartInMultiplayer && !Horde::Is_Barred(utype) && utype->Is_Allowed_For_House(hptr->ActLike)) {
 				if (utype->Level <= hptr->Control.TechLevel && (utype->Ownable & mask)) {
 					if (!Rule->Is_Base_Unit(utype)) {
 						units.Add(utype);
@@ -4165,7 +4331,7 @@ static void Create_Units(bool official)
 
 		for (int inf = 0; inf < InfantryTypes.Count(); inf++) {
 			InfantryTypeClass * itype = InfantryTypes[inf];
-			if (itype->IsAllowedToStartInMultiplayer) {
+			if (itype->IsAllowedToStartInMultiplayer && itype->Is_Allowed_For_House(hptr->ActLike)) {
 				if (itype->Level <= hptr->Control.TechLevel && (itype->Ownable & mask)) {
 					infantry.Add(itype);
 				}
@@ -4382,9 +4548,6 @@ static void Create_Units(bool official)
 		}
 	}
 
-	// The modes' clock and match state start afresh. The King of the Hill hill and the Orbital
-	// Drop zones are drawn on the map (GameModes::Draw_Hill), so nothing is placed for them.
-	GameModes::Reset();
 	GameModes::Start_Drop_Match();
 	GameModes::Start_Arena_Match();
 	GameModes::Start_Timed_Match();
@@ -4785,8 +4948,12 @@ void ScenarioClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(CarryOverPercent);
 	stream.Serialize(CarryOverCap);
 	stream.Serialize(Percent);
-	stream.Serialize(GlobalFlags);
-	stream.Serialize(LocalFlags);
+	for (int i = 0; i < ScenVarStore::LEGACY_FLAG_COUNT; i++) {
+		stream.Serialize(GlobalFlags[i]);
+	}
+	for (int i = 0; i < ScenVarStore::LEGACY_FLAG_COUNT; i++) {
+		stream.Serialize(LocalFlags[i]);
+	}
 	stream.Serialize(Views);
 	stream.Serialize(BridgeCount);
 	stream.Serialize(IsFreeRadar);
@@ -4858,6 +5025,38 @@ void ScenarioClass::Serialize(SaveStreamClass & stream)
 				Waypoint[number] = cell;
 			}
 		}
+	}
+	if (stream.Version() >= SaveStamps::Combat_Options) {
+		stream.Serialize(IsIceDestruction);
+	} else if (stream.Is_Loading()) {
+		IsIceDestruction = true;
+	}
+	if (stream.Version() >= SaveStamps::Extended_Vars_Prereqs_And_Bridges) {
+		for (int i = ScenVarStore::LEGACY_FLAG_COUNT; i < ARRAY_SIZE(GlobalFlags); i++) {
+			stream.Serialize(GlobalFlags[i]);
+		}
+		for (int i = ScenVarStore::LEGACY_FLAG_COUNT; i < ARRAY_SIZE(LocalFlags); i++) {
+			stream.Serialize(LocalFlags[i]);
+		}
+	} else if (stream.Is_Loading()) {
+		for (int i = ScenVarStore::LEGACY_FLAG_COUNT; i < ARRAY_SIZE(GlobalFlags); i++) {
+			GlobalFlags[i].VariableName[0] = '\0';
+			GlobalFlags[i].Value = false;
+			GlobalFlags[i].Number = 0;
+		}
+		for (int i = ScenVarStore::LEGACY_FLAG_COUNT; i < ARRAY_SIZE(LocalFlags); i++) {
+			LocalFlags[i].VariableName[0] = '\0';
+			LocalFlags[i].Value = false;
+			LocalFlags[i].Number = 0;
+		}
+	}
+	if (stream.Version() >= SaveStamps::IronCurtain_Side_Ambient_And_RunId) {
+		stream.Serialize(SidebarSide);
+		stream.Serialize(RunId.High);
+		stream.Serialize(RunId.Low);
+	} else if (stream.Is_Loading()) {
+		SidebarSide = SIDE_NONE;
+		RunId = RunIdentity::Id{};
 	}
 }
 
@@ -4956,6 +5155,7 @@ void ScenarioClass::Set_Global_Number(int global, int number)
 		GlobalFlags[global].Number = number;
 		GlobalFlags[global].Value = (number != 0);
 		IsGlobalChanged = true;
+		TemplatedText::Mark_Variables_Dirty();
 
 		/*
 		**	Special case to scan through all triggers and if any are found that depend on this
@@ -5008,12 +5208,18 @@ int ScenarioClass::Global_From_Name(char const * variable_name)
 bool ScenarioClass::Read_Global_INI(CCINIClass const & ini)
 {
 	char const * const SECTION = "VariableNames";
-	int length = std::min(ini.Entry_Count(SECTION), ARRAY_SIZE(GlobalFlags));
-	for (int i = 0; i < length; i++) {
+	char buffer[128];
+	int const count = ini.Entry_Count(SECTION);
+	for (int i = 0; i < count; i++) {
 		char const * entry = ini.Get_Entry(SECTION, i);
-		int index = atoi(entry);
-
-		ini.Get_String(SECTION, entry, NULL, GlobalFlags[index].VariableName, sizeof(GlobalFlags[index].VariableName));
+		buffer[0] = '\0';
+		ini.Get_String(SECTION, entry, "", buffer, sizeof(buffer));
+		ScenVarStore::ParsedVarEntry const parsed = ScenVarStore::Parse_Named_Entry(entry, buffer, ARRAY_SIZE(GlobalFlags), false);
+		if (!parsed.Valid) {
+			continue;
+		}
+		std::strncpy(GlobalFlags[parsed.Index].VariableName, parsed.Name.c_str(), sizeof(GlobalFlags[parsed.Index].VariableName) - 1);
+		GlobalFlags[parsed.Index].VariableName[sizeof(GlobalFlags[parsed.Index].VariableName) - 1] = '\0';
 	}
 	return(true);
 }
@@ -5091,6 +5297,7 @@ void ScenarioClass::Set_Local_Number(int index, int number)
 		LocalFlags[index].Number = number;
 		LocalFlags[index].Value = (number != 0);
 		IsGlobalChanged = true;
+		TemplatedText::Mark_Variables_Dirty();
 
 		/*
 		**	Special case to scan through all triggers and if any are found that depend on this
@@ -5141,26 +5348,25 @@ int ScenarioClass::Local_From_Name(char const * variable_name)
 bool ScenarioClass::Read_Local_INI(CCINIClass const & ini)
 {
 	char buffer[128];
-	int index;
-
-	for (index = 0; index < ARRAY_SIZE(LocalFlags); index++) {
+	for (int index = 0; index < ARRAY_SIZE(LocalFlags); index++) {
 		LocalFlags[index].VariableName[0] = '\0';
 	}
 
 	char const * const SECTION = "VariableNames";
-	int length = std::min(ini.Entry_Count(SECTION), ARRAY_SIZE(LocalFlags));
-	for (index = 0; index < length; index++) {
-		char const * entry = ini.Get_Entry(SECTION, index);
-		int index = atoi(entry);
-
-		ini.Get_String(SECTION, entry, NULL, buffer, sizeof(buffer));
-		char * token = strtok(buffer, ",");
-		strcpy(LocalFlags[index].VariableName, token);
-
-		token = strtok(NULL, ",");
-		if (token != NULL) {
-			LocalFlags[index].Number = atoi(token);
-			LocalFlags[index].Value = LocalFlags[index].Number != 0;
+	int const count = ini.Entry_Count(SECTION);
+	for (int i = 0; i < count; i++) {
+		char const * entry = ini.Get_Entry(SECTION, i);
+		buffer[0] = '\0';
+		ini.Get_String(SECTION, entry, "", buffer, sizeof(buffer));
+		ScenVarStore::ParsedVarEntry const parsed = ScenVarStore::Parse_Named_Entry(entry, buffer, ARRAY_SIZE(LocalFlags), true);
+		if (!parsed.Valid) {
+			continue;
+		}
+		std::strncpy(LocalFlags[parsed.Index].VariableName, parsed.Name.c_str(), sizeof(LocalFlags[parsed.Index].VariableName) - 1);
+		LocalFlags[parsed.Index].VariableName[sizeof(LocalFlags[parsed.Index].VariableName) - 1] = '\0';
+		if (parsed.HasInitialValue) {
+			LocalFlags[parsed.Index].Number = parsed.InitialValue;
+			LocalFlags[parsed.Index].Value = (parsed.InitialValue != 0);
 		}
 	}
 
@@ -5272,6 +5478,7 @@ bool ScenarioClass::Read_INI(CCINIClass const & ini)
 	IsTibGrowth = ini.Get_Bool(BASIC, "TiberiumGrowthEnabled", IsTibGrowth);
 	IsVeinGrowth = ini.Get_Bool(BASIC, "VeinGrowthEnabled", IsVeinGrowth);
 	IsIceGrowth = ini.Get_Bool(BASIC, "IceGrowthEnabled", IsIceGrowth);
+	IsIceDestruction = ini.Get_Bool(BASIC, "IceDestructionEnabled", IsIceDestruction);
 	IsMPAIBaseNodes = ini.Get_Bool(BASIC, "UseMPAIBaseNodes", IsMPAIBaseNodes);
 	IsTiberiumDeathToVisceroid = ini.Get_Bool(BASIC, "TiberiumDeathToVisceroid", IsTiberiumDeathToVisceroid);
 	IsFreeRadar = ini.Get_Bool(BASIC, "FreeRadar", IsFreeRadar);
@@ -5390,10 +5597,22 @@ bool ScenarioClass::Write_INI(CCINIClass & ini, bool mplayer) const
 
 	ini.Put_Int(BASIC, "RequiredAddOn", RequiredAddOn, ADDON_BASE_GAME);
 	ini.Put_Side(BASIC, "SpeechSide", Scen->SpeechSide);
+	if (Scen->SidebarSide != SIDE_NONE && (int)Scen->SidebarSide >= 0 && (int)Scen->SidebarSide < Sides.Count()) {
+		ini.Put_Side(BASIC, "SidebarSide", Scen->SidebarSide);
+	}
 	ini.Put_String(BASIC, "NextScenario", NextScenarioName);
 	ini.Put_String(BASIC, "AltNextScenario", AltNextScenarioName);
 	ini.Put_String(BASIC, "Name", Description);
-	ini.Put_Int(BASIC, "NewINIFormat", 4);
+	int max_overlay_id = -1;
+	for (int y = 0; y < MAP_CELL_H; y++) {
+		for (int x = 0; x < MAP_CELL_W; x++) {
+			int const ov = static_cast<int>(Map[Cell(x, y)].Overlay);
+			if (ov > max_overlay_id) {
+				max_overlay_id = ov;
+			}
+		}
+	}
+	ini.Put_Int(BASIC, "NewINIFormat", OverlayPack::Choose_Write_Format(NewINIFormat, max_overlay_id));
 	ini.Put_Int(BASIC, "CarryOverCap", CarryOverCap / 100);
 	ini.Put_Bool(BASIC, "EndOfGame", IsEndOfGame);
 	ini.Put_Bool(BASIC, "SkipScore", IsSkipScore);
@@ -5429,6 +5648,7 @@ bool ScenarioClass::Write_INI(CCINIClass & ini, bool mplayer) const
 	ini.Put_Bool(BASIC, "TiberiumGrowthEnabled", IsTibGrowth);
 	ini.Put_Bool(BASIC, "VeinGrowthEnabled", IsVeinGrowth);
 	ini.Put_Bool(BASIC, "IceGrowthEnabled", IsIceGrowth);
+	ini.Put_Bool(BASIC, "IceDestructionEnabled", IsIceDestruction);
 	ini.Put_Bool(BASIC, "UseMPAIBaseNodes", IsMPAIBaseNodes);
 	ini.Put_Bool(BASIC, "TiberiumDeathToVisceroid", IsTiberiumDeathToVisceroid);
 	ini.Put_Bool(BASIC, "FreeRadar", IsFreeRadar);
@@ -5559,6 +5779,23 @@ void ScenarioClass::Compute_CRC(CRCEngine & crc) const
 		if (LocalFlags[i].Number != 0 && LocalFlags[i].Number != 1) {
 			crc(i);
 			crc(LocalFlags[i].Number);
+		}
+	}
+	if (!IsIceDestruction) {
+		crc(IsIceDestruction);
+	}
+	if (Rule != NULL) {
+		if (Rule->BuildingFlameSpawnBlockFrames > 0) {
+			crc(Rule->BuildingFlameSpawnBlockFrames);
+		}
+		if (Rule->ExplosionEdgeInclusive) {
+			crc(Rule->ExplosionEdgeInclusive);
+		}
+		if (Rule->AircraftExplosionHalfDistanceAirborneOnly) {
+			crc(Rule->AircraftExplosionHalfDistanceAirborneOnly);
+		}
+		if (Rule->IceStrength > 0) {
+			crc(Rule->IceStrength);
 		}
 	}
 }

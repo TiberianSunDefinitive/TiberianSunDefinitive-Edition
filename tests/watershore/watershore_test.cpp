@@ -122,6 +122,7 @@ void Test_Art()
 	Check(Art_Water(0.40f, 0.40f, 0.40f, false) < 0.01f, "grey rock is not");
 	// Snow: dark slate water, bright snow, blue ice shadow.
 	Check(Art_Water(0.18f, 0.24f, 0.26f, true) > 0.99f, "snow theatre slate water is water");
+	Check(Art_Water(0.24f, 0.44f, 0.58f, true) > 0.5f, "snow theatre bright cyan-blue water is water");
 	Check(Art_Water(0.85f, 0.90f, 0.95f, true) < 0.01f, "snow is not");
 	Check(Art_Water(0.20f, 0.20f, 0.40f, true) < 0.01f, "ice shadow (blue over green) is not");
 

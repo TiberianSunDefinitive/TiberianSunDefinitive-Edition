@@ -466,6 +466,9 @@ namespace
 		bool lost_own = false;
 		for (Item const & item : items) {
 			TechnoClass * object = item.Object;
+			if (Technos.ID(object) < 0 || !object->IsActive || object->IsInLimbo || object->Strength <= 0) {
+				continue;
+			}
 			if (item.Doomed) {
 				int amount = object->Strength * 4 + 10;
 				if (object->House == PlayerPtr) lost_own = true;
@@ -582,7 +585,12 @@ void ZoneMode::Serialize(SaveStreamClass & stream)
 	int count = (int)Table.size();
 	stream.Serialize(count);
 	if (stream.Is_Loading()) {
-		Table.assign((size_t)std::clamp(count, 0, 4096), Entry{ 0, 0, 0 });
+		if (count < 0 || count > 4096) {
+			stream.Fail();
+			Reset();
+			return;
+		}
+		Table.assign((size_t)count, Entry{ 0, 0, 0 });
 	}
 	for (Entry & entry : Table) {
 		stream.Serialize(entry.Key);
@@ -610,7 +618,7 @@ unsigned ZoneMode::CRC(void)
 	mix(Zone.StageStart);
 	mix(Zone.FramesPerSecond);
 	mix(Zone.ScalePercent);
-	for (Circle const * circle : { &Zone.Cur, &Zone.From, &Zone.Next }) {
+	for (Circle const * circle : { &Zone.Whole, &Zone.Cur, &Zone.From, &Zone.Next }) {
 		mix(circle->X);
 		mix(circle->Y);
 		mix(circle->R);

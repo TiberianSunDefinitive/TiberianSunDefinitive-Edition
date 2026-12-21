@@ -502,7 +502,17 @@ class ScoreScreenClass : public ShellScreenClass
 		virtual int Abandoned(void) override {return(0);}
 		virtual bool Header_Nod(void) const override {return(!Sides.empty() && Sides[Lead_Side()].Faction == "NOD");}
 		// On the holotable the card wears the scheme of the side its header names.
+		virtual ShellThemeMode Holo_Page_Theme(void) const override {return(Header_Nod() ? SHELL_THEME_NOD : SHELL_THEME_GDI);}
 		virtual bool Holo_Page_Nod(void) const override {return(Header_Nod());}
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
 		// Test only (HoloShotSet=s3001w/s3001l): stills of both pages once they have grown in, then the card closes.
 		virtual int Poll(void) override;
 
@@ -859,10 +869,14 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 	// A spectator's block is the winner's colour with the winners named; a draw is the dark block.
 	bool const lit = Watching ? !Result.Winners.empty() : Won;
 	unsigned faction = Sides.empty() ? SHELL_WHITE : Sides[Lead_Side()].FactionColor;
+	bool const holo = Holo_Drawing(canvas);
 	unsigned block = lit ? faction : SHELL_RULE;
-	unsigned ink = lit ? SHELL_BLACK : SHELL_WHITE;
-	if (!lit && Holo_Drawing(canvas)) {
-		canvas.Fill(x, y, bw, h, SHELL_PANEL2);
+	unsigned ink = (lit && !holo) ? SHELL_BLACK : SHELL_WHITE;
+	if (holo) {
+		canvas.Fill(x, y, bw, h, 0x040708, 204);
+		unsigned const bar = lit ? faction : SHELL_RULE2;
+		canvas.Fill(x, y, bw, 3.0f, bar, 225);
+		canvas.Fill(x, y, 10.0f, h, bar);
 	} else {
 		canvas.Fill(x, y, bw, h, block);
 	}
@@ -1261,7 +1275,7 @@ void ScoreScreenClass::Render_Graph(ShellCanvasClass & canvas, float x, float y,
 
 	for (int line = 0; line <= 4; line++) {
 		float ly = gy + gh - gh * line / 4.0f;
-		canvas.Fill(gx, ly - 1.0f, gw, 2.0f, 0x1A1E23);
+		canvas.Fill(gx, ly - 1.0f, gw, 2.0f, SHELL_GRID);
 		int value = step * line;
 		char text[32];
 		if (value >= 1000) snprintf(text, sizeof(text), "%gK", value / 1000.0);
@@ -1356,7 +1370,7 @@ void ScoreScreenClass::Render_Apm(ShellCanvasClass & canvas, float x, float y, f
 	int top = step * 4;
 	for (int line = 0; line <= 4; line++) {
 		float ly = gy + gh - gh * line / 4.0f;
-		canvas.Fill(gx, ly - 1.0f, gw, 2.0f, 0x1A1E23);
+		canvas.Fill(gx, ly - 1.0f, gw, 2.0f, SHELL_GRID);
 		canvas.Text(gx - 26.0f, ly - 14.0f, std::to_string(step * line).c_str(), SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT);
 	}
 

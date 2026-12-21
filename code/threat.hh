@@ -34,6 +34,7 @@ enum ThreatType {
 	THREAT_FACTORIES=0x1000,    // Consider factories a greater target?
 	THREAT_BASE_DEFENSE=0x2000, // Consider base defense buildings a greater target?
 	THREAT_ALLIES=0x4000,       /// Scan for allies?
+	THREAT_HARVESTERS=0x8000,   // Limit scan to harvester vehicles only.
 };
 
 #define THREAT_GROUND	(THREAT_VEHICLES|THREAT_BUILDINGS|THREAT_INFANTRY)

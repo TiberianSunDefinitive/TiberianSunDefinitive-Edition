@@ -68,6 +68,7 @@ void Beacon_Clear(void);
  * Cancels any unfinished beacon label without sending it and clears the selected beacon.
  */
 void Beacon_Unselect(void);
+bool Beacon_Delete_Selected(void);
 
 /// Pure policy check: a draft beacon label may be published only on explicit submit while the
 /// local player may still place beacons and the target slot is active.

@@ -12,6 +12,7 @@
 
 #include "particle.h"
 #include "ion.h"
+#include "weathersurface.h"
 
 #include "_alpha.h"
 #include "_convert.h"
@@ -669,7 +670,13 @@ void ParticleClass::Behavior_AI(void)
 	}
 
 	RemainingEC--;
-	if (RemainingEC == 0) {
+	if ((Class->BehavesLike == BEHAVIOR_GAS || Class->BehavesLike == BEHAVIOR_WEAKGAS)
+		&& RemainingEC > 0 && Rule != NULL && Rulesets::Is_Definitive() && IonStormClass::Weather_Is_Active()
+		&& Rule->RainGasWashoutPercent > 0
+		&& WeatherSurface::Rain_Gas_Washout_Hit(IonStormClass::Sim_Rain_Level(), Rule->RainGasWashoutPercent, Frame, static_cast<unsigned>(Fetch_ID()))) {
+		RemainingEC--;
+	}
+	if (RemainingEC <= 0) {
 		IsToDie = true;
 	}
 }
@@ -772,13 +779,27 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 /// The prevailing wind carries the smoke sideways while it settles toward the
 /// ground, and it is never allowed to sink into the terrain.
 /// </summary>
+int ParticleClass::Sim_Gas_Wind_Half_Step(void)
+{
+	if (Rule == NULL || !Rulesets::Is_Definitive() || !IonStormClass::Weather_Is_Active() || Rule->WindGasDriftScale <= 0) {
+		return 2;
+	}
+	return WeatherSurface::Gas_Wind_Step_Half(IonStormClass::Sim_Wind_Speed(), Rule->WindGasDriftScale);
+}
+
+
 void ParticleClass::Smoke_Motion_AI(void)
 {
 	Coord coord = Get_Coord();
 
-	if (Class->WindEffect > 0 && (Frame % std::max(1, 10 / Class->WindEffect)) == 0) {
-		int const direction = IonStormClass::Sim_Wind_Direction();
-		coord += Coord(SmokeWindX[direction], SmokeWindY[direction]);
+	if (Class->WindEffect > 0) {
+		int const half = Sim_Gas_Wind_Half_Step();
+		int const base_interval = std::max(1, 10 / Class->WindEffect);
+		int const interval = (half == 2) ? base_interval : std::max(1, (base_interval * 2) / std::max(half, 1));
+		if ((Frame % interval) == 0) {
+			int const direction = IonStormClass::Sim_Wind_Direction();
+			coord += Coord(SmokeWindX[direction], SmokeWindY[direction]);
+		}
 	}
 
 	if ((unsigned)Frame % 2 != 0) {
@@ -820,8 +841,9 @@ void ParticleClass::Gas_Motion_AI(void)
 
 	Point2D wind;
 	int const direction = IonStormClass::Sim_Wind_Direction();
-	wind.X = GasWindX[direction] * wind_effect;
-	wind.Y = GasWindY[direction] * wind_effect;
+	int const half = Sim_Gas_Wind_Half_Step();
+	wind.X = (GasWindX[direction] * wind_effect * half) / 2;
+	wind.Y = (GasWindY[direction] * wind_effect * half) / 2;
 
 	coord.X += wind.X;
 	coord.Y += wind.Y;

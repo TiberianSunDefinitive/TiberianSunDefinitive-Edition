@@ -61,6 +61,9 @@ struct SchemeType {
 	unsigned Hot = 0;			// the Nod scheme's highlight (decisions 26, 30); 0 in the GDI scheme
 	unsigned Popup = 0;			// the ground of a list or tip box over the page
 	int DisabledAlpha = 255;	// disabled text: muted at this alpha keeps about 3:1 (decision 31c)
+	unsigned Signal = 0;		// MenuStudio luminous focus ink (0 = derive from White)
+	unsigned WashInk = 0;		// MenuStudio gradient wash RGB (0 = derive from FocusAccent)
+	int WashAlpha = 92;			// MenuStudio gradient wash peak alpha
 };
 
 // Gemini's row hover border (gemini-exact-css.md section 3), the hover border in the GDI scheme.
@@ -143,6 +146,9 @@ struct SkinType {
 	unsigned PopupBorder = 0;
 	int PopupBorderAlpha = 255;
 	unsigned FocusAccent = 0;	// the focus mark's tint, bar and accent text (Focus_Accent)
+	unsigned Signal = 0;		// MenuStudio luminous focus ink
+	unsigned WashInk = 0;		// MenuStudio gradient focus wash RGB
+	int WashAlpha = 92;			// MenuStudio gradient wash peak alpha (0-255)
 
 	// The colour and alpha a page's colour is drawn with, used as use.
 	void Map(int use, unsigned & rgb, int & alpha) const
@@ -193,6 +199,9 @@ inline SkinType Build(SchemeType const & s)
 	skin.PopupBorder = s.White;
 	skin.PopupBorderAlpha = POPUP_BORDER_ALPHA;
 	skin.FocusAccent = Focus_Accent(s);
+	skin.Signal = s.Signal != 0 ? s.Signal : s.White;
+	skin.WashInk = s.WashInk != 0 ? s.WashInk : skin.FocusAccent;
+	skin.WashAlpha = s.WashAlpha;
 	return(skin);
 }
 

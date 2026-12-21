@@ -47,6 +47,8 @@
 #include "event.h"
 
 #include "aircraft.h"
+#include "airctype.h"
+#include "airdeploy.h"
 
 #include "_map.h"
 #include "_rules.h"
@@ -205,6 +207,7 @@ namespace {
 			case EventClass::ARCHIVE:
 			case EventClass::REVERSE_MOVE:
 			case EventClass::CLIFF_JUMP:
+			case EventClass::EJECT_PASSENGER:
 				return(event.Data.NavCom.Whom.As_Techno());
 
 			case EventClass::PRONE_HOLD:
@@ -1106,6 +1109,19 @@ void EventClass::Execute(void)
 					foot->AttackOrderFrame = (Data.MegaMission.Mission == MISSION_ATTACK) ? ::Frame : -1;
 					foot->EscortGroupFrame = -1;
 					foot->EscortPost = Cell(0, 0);
+					if (Data.MegaMission.Mission == MISSION_ENTER) {
+						foot->EscortCohort = -1;
+					} else if (Rule->HealerEscort && foot->RTTI != RTTI_AIRCRAFT && !foot->Is_Escort_Healer()
+						&& (Data.MegaMission.Mission == MISSION_ATTACK || Data.MegaMission.Mission == MISSION_PATROL || Data.MegaMission.Mission == MISSION_MOVE)) {
+						foot->OrderGroupFrame = ::Frame;
+						for (int idx = 0; idx < Feet.Count(); idx++) {
+							FootClass const * other = Feet[idx];
+							if (other != NULL && other->House == foot->House && other->EscortGroupFrame == ::Frame) {
+								foot->EscortCohort = ::Frame;
+								break;
+							}
+						}
+					}
 				}
 				techno->SuspendedTarCom = NULL;
 
@@ -1123,13 +1139,22 @@ void EventClass::Execute(void)
 					techno->ArchiveTarget = Data.MegaMission.Target.As_Abstract();
 
 					/*
-					**	A healer guarding itself with an enemy as destination was in a group ordered
-					**	to attack that enemy (DisplayClass::Active_Click): it escorts the units whose
-					**	attack orders run on this frame (FootClass::Escort_Group_AI).
+					**	A healer guarding itself with a destination was in a group ordered
+					**	to attack, attack-move, or patrol (DisplayClass::Active_Click): it escorts
+					**	the cohort ordered on this frame (FootClass::Escort_Group_AI).
 					*/
 					if (Rule->HealerEscort && foot != NULL && Data.MegaMission.Destination.Is_Valid() && Data.MegaMission.Target.As_Abstract() == techno && foot->Is_Escort_Healer()) {
 						foot->Assign_Destination(NULL);
 						foot->EscortGroupFrame = ::Frame;
+						foot->EscortCohort = -1;
+						for (int idx = 0; idx < Feet.Count(); idx++) {
+							FootClass * other = Feet[idx];
+							if (other != NULL && other != foot && other->House == foot->House
+								&& other->RTTI != RTTI_AIRCRAFT && !other->Is_Escort_Healer()
+								&& (other->OrderGroupFrame == ::Frame || other->AttackOrderFrame == ::Frame)) {
+								other->EscortCohort = ::Frame;
+							}
+						}
 					}
 				} else {
 					if (foot != NULL) {
@@ -1233,7 +1258,12 @@ void EventClass::Execute(void)
 					}
 				}
 
-				if (techno->CurrentMission == MISSION_CONSTRUCTION || techno->CurrentMission == MISSION_DECONSTRUCTION || techno->RTTI == RTTI_AIRCRAFT) {
+				if (techno->CurrentMission == MISSION_CONSTRUCTION || techno->CurrentMission == MISSION_DECONSTRUCTION
+					|| !AirDeploy::Allows_Deploy_Event(
+						techno->RTTI == RTTI_AIRCRAFT,
+						techno->TClass->Max_Passengers() > 0,
+						techno->RTTI == RTTI_AIRCRAFT && static_cast<AircraftClass const *>(techno)->Class->IsCarryall,
+						techno->Cargo.How_Many())) {
 					break;
 				}
 
@@ -1587,7 +1617,7 @@ void EventClass::Execute(void)
 			if (foot->House != house && !(Session.Type == GAME_NORMAL && foot->House->Is_Player_Control())) {
 				break;
 			}
-			if (!foot->House->Is_Human_Player()) {
+			if (!foot->House->Is_Human_Player() || !foot->Can_Player_Move() || !foot->Can_Player_Fire() || foot->Is_Renovator()) {
 				break;
 			}
 			foot->Stance = (StanceType)Data.Stance.IsOn;
@@ -1655,6 +1685,23 @@ void EventClass::Execute(void)
 		case DONATE:
 			TeamFunds::Gift_Event(house, Data.Gift.To, Data.Gift.Credits);
 			break;
+
+		// Selective disembark of one passenger from a player transport or garrison (passengerroster.h).
+		case EJECT_PASSENGER: {
+			if (!RuleGate::Selective_Passenger_Eject()) {
+				break;
+			}
+			TechnoClass * host = Data.NavCom.Whom.As_Techno();
+			FootClass * passenger = dynamic_cast<FootClass *>(Data.NavCom.Where.As_Techno());
+			if (host == NULL || passenger == NULL || !host->IsActive || host->IsInLimbo || host->Strength <= 0 || host->House != house) {
+				break;
+			}
+			if (!passenger->IsActive || !passenger->IsInLimbo || passenger->Strength <= 0 || !host->Has_Passenger(passenger)) {
+				break;
+			}
+			host->Eject_Passenger(passenger);
+			break;
+		}
 
 		/*
 		**	Default: do nothing.

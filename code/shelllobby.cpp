@@ -218,6 +218,15 @@ class LobbyScreenClass : public ShellScreenClass
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual void Select_Dropdown(int id, int arg, int value) override;
 		virtual bool Tick(DWORD now) override;
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_RELAYS, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+		}
 
 	private:
 		void Cycle_Color(int direction);
@@ -271,6 +280,7 @@ LobbyScreenClass::LobbyScreenClass(void) :
 	Session.Options.ShrinkingZone = true;
 	Session.Options.FriendlyFire = true;
 	Session.Options.SharedCredits = false;
+	Use_Holotable();
 }
 
 
@@ -400,7 +410,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 		{"ONLINE", online, SHELL_WHITE, SHELL_BLACK},
 		{"STATUS", join == JOIN_WAIT_CONFIRM ? "JOINING" : "BROWSING", join == JOIN_WAIT_CONFIRM ? SHELL_AMBER : SHELL_GREEN, SHELL_BLACK},
 	};
-	Header(canvas, "LAN", "LAN 01 " SHELL_DOT " GAMES ON YOUR NETWORK", tiles);
+	Header(canvas, "LAN", "", tiles);
 
 	float top = SHELL_BODY_Y;
 	float height = SHELL_FOOT_Y - 40.0f - top;
@@ -414,12 +424,15 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 		NodeNameType const * game = Session.Games[index];
 		bool selected = index == current;
 		bool hover = Is_Hover(LH_GAME, index);
-		if (selected || hover) {
-			canvas.Fill(gx + 12.0f, y, gw - 24.0f, 90.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
+		if (selected) {
+			mark = Shell_Focus(canvas, gx + 12.0f, y, gw - 24.0f, 90.0f);
+		} else if (hover) {
+			Shell_Quiet_Ground(canvas, gx + 12.0f, y, gw - 24.0f, 90.0f, false);
 		}
 		if (index + 1 < Session.Games.Count()) Shell_Row_Rule(canvas, gx + 40.0f, y + 93.0f, gw - 80.0f);
-		unsigned ink = selected ? SHELL_BLACK : SHELL_WHITE;
-		unsigned sub = selected ? SHELL_RULE : SHELL_MUTED;
+		unsigned ink = selected ? mark.Ink : SHELL_WHITE;
+		unsigned sub = selected ? mark.InkSoft : SHELL_MUTED;
 		if (index == 0) {
 			canvas.Text(gx + 40.0f, y + 14.0f, "Lobby", SHELL_FONT_BODY_BOLD, 30.0f, ink);
 			canvas.Text(gx + 40.0f, y + 54.0f, "EVERYONE ON THE NETWORK", SHELL_FONT_MONO, 20.0f, sub, SHELL_ALIGN_LEFT, 0.12f);
@@ -559,12 +572,15 @@ void LobbyScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float y, 
 		float ry = top + row * rowh;
 		bool selected = index == Session.Options.ScenarioIndex;
 		bool hover = Is_Hover(LH_MAP, index);
-		if (selected || hover) {
-			canvas.Fill(x + 12.0f, ry, w - 48.0f, rowh - 4.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
+		if (selected) {
+			mark = Shell_Focus(canvas, x + 12.0f, ry, w - 48.0f, rowh - 4.0f);
+		} else if (hover) {
+			Shell_Quiet_Ground(canvas, x + 12.0f, ry, w - 48.0f, rowh - 4.0f, false);
 		}
 		if (row + 1 < MapRows && MapScroll + row + 1 < count) Shell_Row_Rule(canvas, x + 24.0f, ry + rowh - 3.0f, w - 72.0f);
 		std::string name = Fit(canvas, Shell_From_Ansi(Session.Scenarios[index]->Description()).c_str(), SHELL_FONT_BODY, 26.0f, w - 100.0f);
-		canvas.Text(x + 32.0f, ry + 12.0f, name.c_str(), SHELL_FONT_BODY, 26.0f, selected ? SHELL_BLACK : SHELL_WHITE);
+		canvas.Text(x + 32.0f, ry + 12.0f, name.c_str(), SHELL_FONT_BODY, 26.0f, selected ? mark.Ink : SHELL_WHITE);
 		Hit(x + 12.0f, ry, w - 48.0f, rowh - 4.0f, LH_MAP, index);
 	}
 	if (count > MapRows) {

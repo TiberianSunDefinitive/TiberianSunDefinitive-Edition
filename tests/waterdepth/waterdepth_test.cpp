@@ -120,6 +120,25 @@ void Test_Height_Step(void)
 }
 
 
+void Test_Bank_Height_Step(void)
+{
+	// A BEACH bank 4 levels above a pool must act as a steep cliff wall rather than leaking shallow sand.
+	Map m(20);
+	for (int y = 0; y < 20; ++y) {
+		for (int x = 0; x < 20; ++x) {
+			if (x < 8) {
+				m.Bank(x, y, BEACH);
+				m.At(x, y).Height = 4;
+			} else {
+				m.Water(x, y, 0);
+			}
+		}
+	}
+	m.Build_All();
+	Check(Near(m.Texel(32, 40), STEEP + 0.25f, 0.02f), "elevated beach bank does not leak shallow depth onto lower pool");
+}
+
+
 void Test_Region_Rebuild(void)
 {
 	// A rebuild of some rows gives exactly what a full build gives there.
@@ -229,6 +248,7 @@ int main(void)
 	Test_Beach();
 	Test_Cliff_And_Rock();
 	Test_Height_Step();
+	Test_Bank_Height_Step();
 	Test_Region_Rebuild();
 	Test_Sample();
 	Test_Waterline_Gate();

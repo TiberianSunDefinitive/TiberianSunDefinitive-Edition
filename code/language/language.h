@@ -876,6 +876,8 @@
 #define TXT_SCENARIO_DATA_DAMAGED       1118
 #define TXT_SCREENSHOT_SAVED            1119
 #define TXT_SCREENSHOT_FAILED           1120
+#define TXT_LOAD_GAME                   1121
+#define TXT_NO_SAVED_GAMES              1122
 #define IDC_LADDER_TYPE                 1043
 #define IDC_LADDER_LOCATION             1044
 #define IDC_FINDGAME_LOCATION           1046
@@ -1227,9 +1229,9 @@
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        3008
+#define _APS_NEXT_RESOURCE_VALUE        3009
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1720
+#define _APS_NEXT_CONTROL_VALUE         1798
 #define _APS_NEXT_SYMED_VALUE           3105
 #endif
 #endif

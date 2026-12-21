@@ -57,6 +57,7 @@
 #include "swizzle.h"
 #include "team.h"
 #include "techno.h"
+#include "teventbuilding.h"
 #include "tracker.h"
 #include "vector.h"
 
@@ -461,18 +462,39 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 			/*
 			**	Verify that the structure has been built.
 			*/
-			case TEVENT_BUILDING_EXISTS:
-				if (house->BQuantity.Value(Data.Structure) == 0) return(false);
+			case TEVENT_BUILDING_EXISTS: {
+				BuildingTypeClass const * btype = (Data.Structure >= 0 && Data.Structure < BuildingTypes.Count())
+					? BuildingTypes[Data.Structure]
+					: NULL;
+				if (!TEventBuilding::Building_Exists(
+						Data.Structure,
+						BuildingTypes.Count(),
+						btype != NULL,
+						btype != NULL && btype->IsInsignificant,
+						house->ABQuantity.Value(Data.Structure))) {
+					return(false);
+				}
 				tripped = true;
 				break;
+			}
 
 			/*
-			**	Verify that none of the structure stands. One still under construction does not count.
+			**	Verify that none of the structure stands (counts placed buildings, including those under construction).
 			*/
-			case TEVENT_BUILDINGS_DOES_NOT_EXIST:
-				if (house->ABQuantity.Value(Data.Structure) > 0) return(false);
+			case TEVENT_BUILDINGS_DOES_NOT_EXIST: {
+				BuildingTypeClass const * btype = (Data.Structure >= 0 && Data.Structure < BuildingTypes.Count())
+					? BuildingTypes[Data.Structure]
+					: NULL;
+				if (!TEventBuilding::Building_Does_Not_Exist(
+						Data.Structure,
+						BuildingTypes.Count(),
+						btype != NULL,
+						house->ABQuantity.Value(Data.Structure))) {
+					return(false);
+				}
 				tripped = true;
 				break;
+			}
 
 			/*
 			**	Verify that the structure has been built.

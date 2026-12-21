@@ -21,6 +21,7 @@
 #include "_weapon.h"
 #include "accessoptions.h"
 #include "aircraft.h"
+#include "ambience.h"
 #include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
@@ -30,6 +31,7 @@
 #include "cell.h"
 #include "collapsemath.h"
 #include "collapsesurf.h"
+#include "combat.h"
 #include "damagelook.h"
 #include "data.h"
 #include "dbgprint.h"
@@ -528,6 +530,31 @@ void Fill_Damage_Params(Collapse const & c, float dx, float dy, float intensity,
 }
 
 
+void Fill_Collapse_Damage_Params(Collapse const & c, float t, float intensity, float ember_fade, float scorch, float * out8)
+{
+	float ax = 0.0f, ay = 0.0f;
+	Project(c.Centre, ax, ay);
+	int const mat = (c.DamageMaterial == DamageLook::MATERIAL_METAL) ? DamageLook::MATERIAL_STEEL : c.DamageMaterial;
+	out8[0] = std::clamp(intensity, 0.0f, 1.4f);
+	out8[1] = DamageLook::Mode_Word(mat, CollapseMath::Hash01(c.Seed, 77u));
+	out8[2] = ax;
+	out8[3] = ay;
+	out8[4] = DamageLook::Pack_Bridge_Cue(false, true, ember_fade, scorch);
+	if (t >= 0.0f && t < 0.85f) {
+		float const tall = static_cast<float>(std::max(24, c.Bottom - c.Top));
+		float const fade = std::clamp(1.0f - t / 0.85f, 0.0f, 0.99f);
+		float const rad = std::clamp(static_cast<float>(std::max(c.Body.Width, 24)) * 0.35f, 10.0f, 44.0f);
+		out8[5] = 0.0f;
+		out8[6] = -tall * 0.25f;
+		out8[7] = std::floor(rad) + fade;
+	} else {
+		out8[5] = 0.0f;
+		out8[6] = 0.0f;
+		out8[7] = 0.0f;
+	}
+}
+
+
 int Cut_Row_For_Run(Collapse const & c, Part const & part, bool body, int left, int top, int body_left, int body_top, int width, int column, int run)
 {
 	int base = -1;
@@ -981,8 +1008,12 @@ void Draw_Picture(Collapse const & c, float t)
 	}
 	if (c.Surf.Variant != CollapseSurf::VARIANT_NONE) {
 		// The body broken by its surfaces (option "Collapse style").
+		float const prog = std::clamp(t / 1.1f, 0.0f, 1.0f);
+		float const intensity = 0.60f + 0.45f * prog;
+		float const ember = std::clamp(1.0f - (t - 1.2f) / 2.2f, 0.0f, 1.0f);
+		float const scorch = std::clamp(0.30f + 0.45f * prog, 0.0f, 1.0f);
 		float sparams[8] = {};
-		Fill_Damage_Params(c, 0.0f, 0.0f, 1.2f, sparams);
+		Fill_Collapse_Damage_Params(c, t, intensity, ember, scorch, sparams);
 		Draw_Surface_Picture(c, t, *convert, sparams);
 		Draw_Debris_Fragments(c, t, Clock());
 		Draw_Voxel_Chunks(c, *convert, t, 0, -Tactical::Z_Lepton_To_Pixel(c.Draw.Z), Clock());
@@ -1197,6 +1228,151 @@ void Draw_Voxel_Riding(Collapse const & c, VoxelPart const & part, ConvertClass 
 }	// namespace SurfDraw
 
 
+/// World-space unit sun vector derived from GpuSprite_Get_Sun (fallback VoxelLightSource).
+void Surface_Sun_World(float * out3)
+{
+	GpuSunState sun;
+	if (GpuSprite_Get_Sun(sun)) {
+		float const g0 = sun.Ground[0];
+		float const g1 = sun.Ground[1];
+		float const g2 = sun.Ground[2];
+		out3[0] = (g0 + g1) * 0.70710678f;
+		out3[1] = (-g0 + g1) * 0.70710678f;
+		out3[2] = g2;
+	} else {
+		Vector3 const l = VoxelLightSource;
+		out3[0] = static_cast<float>(l.X);
+		out3[1] = static_cast<float>(l.Y);
+		out3[2] = static_cast<float>(l.Z);
+	}
+	float const len = std::sqrt(out3[0] * out3[0] + out3[1] * out3[1] + out3[2] * out3[2]);
+	if (len > 1e-4f) {
+		out3[0] /= len;
+		out3[1] /= len;
+		out3[2] /= len;
+	} else {
+		out3[0] = 0.5f;
+		out3[1] = -0.3f;
+		out3[2] = 0.8f;
+	}
+}
+
+
+/// Warped painted building shadow that contracts and shears along PAINTED_SHADOW_DIR as the structure falls.
+void Draw_Collapse_Shadow(Collapse const & c, CollapseSurf::Box const & box, CollapseSurf::Panel const * panels, int n, float t, float sink_share, ConvertClass & convert, int zlepton)
+{
+	using namespace CollapseSurf;
+	Part const & body = c.Parts[0];
+	if (body.Shape == nullptr || body.Shape->Get_Count() < 2) {
+		return;
+	}
+	int const shadow_frame = body.Frame + body.Shape->Get_Count() / 2;
+	if (shadow_frame < 0 || shadow_frame >= body.Shape->Get_Count()) {
+		return;
+	}
+	Rect const srect = body.Shape->Get_Rect(shadow_frame);
+	if (srect.Width <= 0 || srect.Height <= 0) {
+		return;
+	}
+	float sum_h = 0.0f;
+	float sum_rest = 0.0f;
+	float topple_dx = 0.0f;
+	float topple_dy = 0.0f;
+	bool const rigid_topple = Is_Rigid_Topple(box);
+	for (int i = 0; i < n; i++) {
+		Panel const & q = panels[i];
+		if (q.Face != F_ROOF && q.Face != F_WALL_L && q.Face != F_WALL_R) {
+			continue;
+		}
+		float rz = 0.0f, mz = 0.0f;
+		for (int k = 0; k < q.N; k++) {
+			float mv[3];
+			Apply(q.M, q.P[k], mv);
+			rz += q.P[k][2];
+			mz += mv[2];
+		}
+		sum_rest += rz;
+		sum_h += std::max(0.0f, mz);
+	}
+	float const height_share = (sum_rest > 1.0f) ? std::clamp(sum_h / sum_rest, 0.0f, 1.0f) : (1.0f - sink_share);
+	if (rigid_topple) {
+		float const tip_ref[3] = { 0.5f * (box.X0 + box.X1), 0.5f * (box.Y0 + box.Y1), box.MaxTall };
+		float tip_mv[3];
+		Apply(Topple_Upper_Motion(box, t), tip_ref, tip_mv);
+		V2 const u = Proj(box, tip_ref);
+		V2 const w = Proj(box, tip_mv);
+		topple_dx = w.x - u.x;
+		topple_dy = w.y - u.y;
+	}
+	float A[4];
+	V2 B;
+	if (!Shadow_Transform(box, height_share, sink_share, topple_dx, topple_dy, A, B)) {
+		return;
+	}
+	float const ox = static_cast<float>(body.Offset.X + srect.X - body.Shape->Get_Width() / 2);
+	float const oy = static_cast<float>(body.Offset.Y + srect.Y - body.Shape->Get_Height() / 2);
+	Poly whole;
+	whole.Push({ ox, oy });
+	whole.Push({ ox + srect.Width, oy });
+	whole.Push({ ox + srect.Width, oy + srect.Height });
+	whole.Push({ ox, oy + srect.Height });
+	Point2D point(0, 0);
+	TacticalMap->Coord_To_Pixel(c.Draw, point);
+	Point2D const at(point.X + body.Offset.X, point.Y + body.Offset.Y);
+	ShapeFlags_Type const flags = ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL);
+	GpuSprite_Set_Damage(nullptr);
+	SurfDraw::Fan(box, whole, ox, oy, static_cast<float>(srect.Width), static_cast<float>(srect.Height), A, B, -1.0f, [&](float const * sv, float const * lv) {
+		GpuSprite_Set_Warp(sv, lv);
+		Draw_Shape(*LogicalSurface, convert, body.Shape, shadow_frame, at, TacticalRect, flags, nullptr, zlepton - 4, ZGRAD_GROUND, NORMAL_LIGHT);
+		GpuSprite_Clear_Warp();
+	});
+}
+
+
+/// Dark charred interior box rendered behind exterior panels so gaps expose solid ember-lit mass instead of white glows.
+void Draw_Interior_Core(Collapse const & c, CollapseSurf::Box const & box, float t, float sink, float margin, ConvertClass & convert, int z0)
+{
+	using namespace CollapseSurf;
+	Part core_part = c.Parts[0];
+	if (core_part.Shape == nullptr) {
+		return;
+	}
+	core_part.ZWrite = true;
+	Panel core_panels[MAX_BLOCKS * 3];
+	int const cn = Build_Core(box, t, sink, core_panels, MAX_BLOCKS * 3);
+	if (cn <= 0) {
+		return;
+	}
+	float const ember = std::clamp(1.0f - (t - 1.4f) / 2.2f, 0.0f, 1.0f);
+	float core_dmg[8] = {};
+	Fill_Collapse_Damage_Params(c, t, 1.10f, ember, 0.80f, core_dmg);
+	GpuSprite_Set_Damage(core_dmg);
+	int const core_light = std::max(220, core_part.Light * 38 / 100);
+	for (int i = 0; i < cn; i++) {
+		Panel const & cp = core_panels[i];
+		float A[4];
+		V2 B;
+		bool back = false;
+		if (!Panel_Map(box, cp, A, B, back)) {
+			continue;
+		}
+		Poly reg = Region(box, cp);
+		if (reg.n < 3) {
+			continue;
+		}
+		V2 mid = { 0.0f, 0.0f };
+		for (int j = 0; j < reg.n; j++) {
+			mid.x += reg.v[j].x / static_cast<float>(reg.n);
+			mid.y += reg.v[j].y / static_cast<float>(reg.n);
+		}
+		float b3[3], a3[3];
+		Panel_Point(box, cp, mid, b3, a3);
+		int const key = Key_Shift(box, b3, a3) + 12;
+		SurfDraw::Draw_Piece(c, core_part, convert, reg, A, B, margin, z0 + key, core_light);
+	}
+}
+
+
 void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, float const * damage_params)
 {
 	using namespace CollapseSurf;
@@ -1208,10 +1384,42 @@ void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, f
 	float const top_px = static_cast<float>(-(c.Body.Y + c.Top - c.ShapeH / 2));
 	float const depth = std::max(box.MaxTall, top_px / box.Zpx) + (box.X1 + box.Y1 + 2.0f * margin) * (12.0f / 256.0f) / box.Zpx + 64.0f;
 	float const sink = depth * Fall((t - sink_start) / SINK_S);
+	float const sink_u = std::clamp((t - sink_start) / SINK_S, 0.0f, 1.0f);
 	bool const flat_gone = t > sink_start + SINK_S;
-	Move(box, t, panels, n, sink);
+	Move(box, t, panels, n, 0.0f);
+
+	// Stagger per-panel sink inside [sink_start, sink_start + SINK_S], then propagate to side strips.
+	float panel_sinks[MAX_PANELS] = {};
+	for (int i = 0; i < n; i++) {
+		Panel & q = panels[i];
+		if (q.Face == F_APRON) {
+			continue;
+		}
+		if (q.Face == F_SIDE_L || q.Face == F_SIDE_R) {
+			int const wall = (q.Face == F_SIDE_L) ? F_WALL_L : F_WALL_R;
+			int const blk = (q.Face == F_SIDE_L) ? 0 : box.Blocks - 1;
+			for (int k = 0; k < i; k++) {
+				if (panels[k].Face == wall && panels[k].Blk == blk && panels[k].Col == 0 && panels[k].Row == 0) {
+					q.M = panels[k].M;
+					panel_sinks[i] = panel_sinks[k];
+					break;
+				}
+			}
+			continue;
+		}
+		float const ps = Panel_Sink_Leptons(box, q, t, sink_start, depth);
+		panel_sinks[i] = ps;
+		if (ps > 0.0f) {
+			q.M = Mul(Translate(0.0f, 0.0f, -ps), q.M);
+		}
+	}
+
 	int const zlepton = -Tactical::Z_Lepton_To_Pixel(c.Draw.Z);
 	float const ident[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+	float sun_world[3] = { 0.5f, -0.3f, 0.8f };
+	Surface_Sun_World(sun_world);
+
+	Draw_Collapse_Shadow(c, box, panels, n, t, sink_u, convert, zlepton);
 
 	// Each panel's piece of the picture, its map and its depth change (at its middle).
 	Poly regions[MAX_PANELS];
@@ -1220,11 +1428,13 @@ void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, f
 	bool ok[MAX_PANELS] = {};
 	bool back[MAX_PANELS] = {};
 	int keys[MAX_PANELS] = {};
+	float margins[MAX_PANELS] = {};
 	float const bx = static_cast<float>(c.Body.X - c.ShapeW / 2), by = static_cast<float>(c.Body.Y - c.ShapeH / 2);
 	for (int i = 0; i < n; i++) {
 		Panel const & q = panels[i];
 		regions[i] = Region(box, q);
 		ok[i] = Panel_Map(box, q, maps[i], shifts[i], back[i]);
+		margins[i] = Panel_Ground_Margin(box, q, margin);
 		Poly piece = regions[i];
 		Clip(piece, 1.0f, 0.0f, -bx);
 		Clip(piece, -1.0f, 0.0f, bx + static_cast<float>(c.Body.Width));
@@ -1270,22 +1480,28 @@ void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, f
 			continue;
 		}
 		if (pi == 0) {
+			// Draw apron first, then exterior panels (ZWrite), then charred interior core deeper behind gaps.
 			for (int i = 0; i < n; i++) {
-				if (!ok[i]) {
+				if (!ok[i] || panels[i].Face != F_APRON || flat_gone) {
 					continue;
 				}
-				bool const apron = panels[i].Face == F_APRON;
-				if (apron && flat_gone) {
-					continue;
-				}
-				// The apron stays until the heap goes, then sinks with it behind the front edges.
 				V2 shift = shifts[i];
-				if (apron) {
-					shift.y += sink * box.Zpx;
+				shift.y += sink * box.Zpx;
+				int const light = std::clamp(static_cast<int>(std::lround(part.Light * (1.0f - 0.50f * sink_u))), 160, 1450);
+				SurfDraw::Draw_Piece(c, part, *pconvert, regions[i], maps[i], shift, (sink <= 0.0f) ? -1.0f : margin, z0 + keys[i], light);
+			}
+			for (int i = 0; i < n; i++) {
+				if (!ok[i] || panels[i].Face == F_APRON) {
+					continue;
 				}
-				// A wall turned past edge-on shows its inside: the same art, mirrored, darker.
-				int const light = back[i] ? part.Light * 6 / 10 : part.Light;
-				SurfDraw::Draw_Piece(c, part, *pconvert, regions[i], maps[i], shift, (apron && sink <= 0.0f) ? -1.0f : margin, z0 + keys[i], light);
+				float const ps_u = (depth > 1.0f) ? std::clamp(panel_sinks[i] / depth, 0.0f, 1.0f) : sink_u;
+				float const lscale = Panel_Light_Scale(box, panels[i], sun_world, ps_u);
+				int const light = std::clamp(static_cast<int>(std::lround(part.Light * lscale)), 160, 1450);
+				SurfDraw::Draw_Piece(c, part, *pconvert, regions[i], maps[i], shifts[i], margins[i], z0 + keys[i], light);
+			}
+			if (!flat_gone) {
+				Draw_Interior_Core(c, box, t, sink, margin, *pconvert, z0);
+				GpuSprite_Set_Damage(part.Wreck ? damage_params : nullptr);
 			}
 			continue;
 		}
@@ -1294,14 +1510,19 @@ void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, f
 		for (short const b : part.Base) {
 			lowest = std::max(lowest, static_cast<int>(b));
 		}
-		V2 const foot = { ox + rect.Width * 0.5f, oy + static_cast<float>(lowest) };
+		V2 const foot = Is_Rigid_Topple(box)
+			? V2{ ox + rect.Width * 0.5f, oy + rect.Height * 0.25f }
+			: V2{ ox + rect.Width * 0.5f, oy + static_cast<float>(lowest) };
 		int const best = SurfDraw::Panel_Under(panels, regions, ok, n, foot);
 		if (best < 0) {
 			continue;
 		}
 		float b3[3], a3[3];
 		Panel_Point(box, panels[best], foot, b3, a3);
-		SurfDraw::Draw_Piece(c, part, *pconvert, whole, maps[best], shifts[best], margin, z0 + Key_Shift(box, b3, a3), part.Light);
+		float const ps_u = (depth > 1.0f) ? std::clamp(panel_sinks[best] / depth, 0.0f, 1.0f) : sink_u;
+		float const lscale = Panel_Light_Scale(box, panels[best], sun_world, ps_u);
+		int const light = std::clamp(static_cast<int>(std::lround(part.Light * lscale)), 160, 1450);
+		SurfDraw::Draw_Piece(c, part, *pconvert, whole, maps[best], shifts[best], margins[best], z0 + Key_Shift(box, b3, a3), light);
 	}
 	GpuSprite_Set_Damage(nullptr);
 
@@ -1315,14 +1536,16 @@ void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, f
 		int const best = SurfDraw::Panel_Under(panels, regions, ok, n, at);
 		V2 move = { 0.0f, 0.0f };
 		int key = 0;
+		float pmargin = margin;
 		if (best >= 0) {
 			float const * A = maps[best];
 			move = { A[0] * at.x + A[1] * at.y + shifts[best].x - at.x, A[2] * at.x + A[3] * at.y + shifts[best].y - at.y };
 			float b3[3], a3[3];
 			Panel_Point(box, panels[best], at, b3, a3);
 			key = Key_Shift(box, b3, a3);
+			pmargin = margins[best];
 		}
-		SurfDraw::Draw_Voxel_Riding(c, vp, convert, move, zlepton + vp.ZAdjust - 2 + key, margin);
+		SurfDraw::Draw_Voxel_Riding(c, vp, convert, move, zlepton + vp.ZAdjust - 2 + key, pmargin);
 	}
 }
 
@@ -1627,6 +1850,390 @@ void Draw_Secondary_Effects(Collapse const & c, float t, float now)
 
 
 /*
+ * Surface-driven secondary FX for CollapseSurf collapses: extruded slab edge thickness strips, pre-collapse
+ * fracture squib jets, seam-anchored dust/cavity ember glows/sparks, directional ground-slap impact plumes
+ * and dust rings, and a front-edge sink dust collar masking the sinking wreck.
+ */
+void Draw_Surface_Effects(Collapse const & c, float t, float now, float dr, float dg, float db, float east)
+{
+	using namespace CollapseSurf;
+	if (!GpuCfx_Recording() || c.Surf.Variant == VARIANT_NONE) {
+		return;
+	}
+	Box const & box = c.Surf;
+	Panel panels[MAX_PANELS];
+	int const n = Build(box, panels);
+	float const sink_start = Sink_Start(box);
+	float const margin = Margin(box);
+	float const top_px = static_cast<float>(-(c.Body.Y + c.Top - c.ShapeH / 2));
+	float const depth = std::max(box.MaxTall, top_px / box.Zpx) + (box.X1 + box.Y1 + 2.0f * margin) * (12.0f / 256.0f) / box.Zpx + 64.0f;
+	Move(box, t, panels, n, 0.0f);
+
+	Point2D origin(0, 0);
+	TacticalMap->Coord_To_Pixel(c.Draw, origin);
+	float const ox = static_cast<float>(origin.X);
+	float const oy = static_cast<float>(origin.Y);
+	float const base_z = Depth(c.Draw, 0.0f);
+	float const flash_scale = Building_Flash_Scale();
+	int const cells = std::max(1, c.W * c.H);
+	float const size = 1.0f + 0.14f * std::sqrt(static_cast<float>(cells));
+
+	auto world_to_screen = [&](float const * p3, float & sx, float & sy, float & sz) {
+		V2 const pr = Proj(box, p3);
+		sx = ox + pr.x;
+		sy = oy + pr.y;
+		float const rise = p3[2] * box.Zpx;
+		sz = base_z - rise * 1.333f;
+	};
+
+	float const edge_r = (c.DamageMaterial == DamageLook::MATERIAL_WOOD) ? 0.16f : 0.11f;
+	float const edge_g = (c.DamageMaterial == DamageLook::MATERIAL_WOOD) ? 0.12f : 0.10f;
+	float const edge_b = (c.DamageMaterial == DamageLook::MATERIAL_WOOD) ? 0.09f : 0.10f;
+
+	// 1. Extruded slab edge thickness strips along exposed broken wall top edges.
+	if (t > CL::DELAY_S * 0.65f && t < sink_start + SINK_S) {
+		float const bx = static_cast<float>(c.Body.X - c.ShapeW / 2);
+		float const by = static_cast<float>(c.Body.Y - c.ShapeH / 2);
+		float const bw = static_cast<float>(c.Body.Width);
+		float const bh = static_cast<float>(c.Body.Height);
+		for (int i = 0; i < n; i++) {
+			Panel const & q = panels[i];
+			if ((q.Face != F_WALL_L && q.Face != F_WALL_R) || q.Blk < 0 || q.Blk >= box.Blocks || box.Tall[q.Blk] < 45.0f) {
+				continue;
+			}
+			float const ps = Panel_Sink_Leptons(box, q, t, sink_start, depth);
+			if (ps >= depth * 0.92f) {
+				continue;
+			}
+			Aff3 const pm = (ps > 0.0f) ? Mul(Translate(0.0f, 0.0f, -ps), q.M) : q.M;
+			float const disp = std::fabs(pm.m[0][3]) + std::fabs(pm.m[1][3]) + std::fabs(pm.m[2][3]);
+			float const rot_amt = std::fabs(pm.m[0][0] - 1.0f) + std::fabs(pm.m[1][1] - 1.0f) + std::fabs(pm.m[2][2] - 1.0f);
+			if (disp < 10.0f && rot_amt < 0.10f) {
+				continue;
+			}
+			Poly reg = Region(box, q);
+			Clip(reg, 1.0f, 0.0f, -bx);
+			Clip(reg, -1.0f, 0.0f, bx + bw);
+			Clip(reg, 0.0f, 1.0f, -by);
+			Clip(reg, 0.0f, -1.0f, by + bh);
+			if (reg.n < 3) {
+				continue;
+			}
+			float min_x = reg.v[0].x, max_x = reg.v[0].x;
+			for (int k = 1; k < reg.n; k++) {
+				min_x = std::min(min_x, reg.v[k].x);
+				max_x = std::max(max_x, reg.v[k].x);
+			}
+			float const * a_raw = q.P[q.N - 1];
+			float const * b_raw = q.P[q.N - 2];
+			V2 const ua = Proj(box, a_raw);
+			V2 const ub = Proj(box, b_raw);
+			float s0 = 0.0f, s1 = 1.0f;
+			float const dx_u = ub.x - ua.x;
+			if (std::fabs(dx_u) > 1e-4f) {
+				float ta = (min_x - ua.x) / dx_u;
+				float tb = (max_x - ua.x) / dx_u;
+				if (ta > tb) {
+					std::swap(ta, tb);
+				}
+				s0 = std::max(s0, ta);
+				s1 = std::min(s1, tb);
+			} else if (ua.x < min_x || ua.x > max_x) {
+				continue;
+			}
+			if (s1 - s0 <= 1e-3f) {
+				continue;
+			}
+			float a[3] = { a_raw[0] + (b_raw[0] - a_raw[0]) * s0, a_raw[1] + (b_raw[1] - a_raw[1]) * s0, a_raw[2] + (b_raw[2] - a_raw[2]) * s0 };
+			float b_pt[3] = { a_raw[0] + (b_raw[0] - a_raw[0]) * s1, a_raw[1] + (b_raw[1] - a_raw[1]) * s1, a_raw[2] + (b_raw[2] - a_raw[2]) * s1 };
+			float in3[3] = { 0.0f, 0.0f, 0.0f };
+			if (q.Face == F_WALL_R) {
+				in3[0] = -10.0f;
+			} else {
+				in3[1] = -10.0f;
+			}
+			float a_in[3] = { a[0] + in3[0], a[1] + in3[1], a[2] + in3[2] };
+			float b_in[3] = { b_pt[0] + in3[0], b_pt[1] + in3[1], b_pt[2] + in3[2] };
+			float ma[3], mb[3], mai[3], mbi[3];
+			Apply(pm, a, ma);
+			Apply(pm, b_pt, mb);
+			Apply(pm, a_in, mai);
+			Apply(pm, b_in, mbi);
+			float qx[4], qy[4], qz[4];
+			world_to_screen(ma, qx[0], qy[0], qz[0]);
+			world_to_screen(mb, qx[1], qy[1], qz[1]);
+			world_to_screen(mbi, qx[2], qy[2], qz[2]);
+			world_to_screen(mai, qx[3], qy[3], qz[3]);
+			float const edge_len = std::hypot(qx[1] - qx[0], qy[1] - qy[0]);
+			if (edge_len < 3.0f) {
+				continue;
+			}
+			float const pmargin = Panel_Ground_Margin(box, q, margin);
+			if (qy[0] - oy > Ground_Row(box, qx[0] - ox, pmargin) || qy[1] - oy > Ground_Row(box, qx[1] - ox, pmargin)) {
+				continue;
+			}
+			for (int k = 0; k < 4; k++) {
+				qz[k] += 0.5f;
+			}
+			float const area2 = std::fabs((qx[1] - qx[0]) * (qy[2] - qy[0]) - (qy[1] - qy[0]) * (qx[2] - qx[0]));
+			if (area2 < 2.0f) {
+				continue;
+			}
+			GpuCfxShape bevel;
+			bevel.List = GPU_CFX_WORLD;
+			bevel.Blend = GPU_CFX_ALPHA;
+			bevel.Kind = GPU_CFX_SOIL;
+			bevel.Seed = CollapseMath::Hash01(c.Seed, 2400u + static_cast<uint32_t>(i));
+			bevel.Time = now;
+			bevel.R = edge_r;
+			bevel.G = edge_g;
+			bevel.B = edge_b;
+			bevel.A = 0.78f * (1.0f - std::clamp(ps / std::max(depth, 1.0f), 0.0f, 1.0f));
+			bevel.P[2] = 0.0f;
+			Apply_Debris_Sun_Light(bevel);
+			float const lx[4] = { -0.35f, 0.35f, 0.35f, -0.35f };
+			float const ly[4] = { -0.35f, -0.35f, 0.35f, 0.35f };
+			GpuCfx_Quad(bevel, qx, qy, lx, ly, qz);
+		}
+	}
+
+	// 2. Pre-collapse squib dust jets (0.12s .. DELAY_S + 0.18s) along wall fracture seams.
+	if (t >= 0.12f && t <= CL::DELAY_S + 0.18f) {
+		float const ju = (t - 0.12f) / (CL::DELAY_S + 0.06f);
+		int emitted = 0;
+		for (int i = 0; i < n && emitted < 8; i++) {
+			Panel const & q = panels[i];
+			if ((q.Face != F_WALL_L && q.Face != F_WALL_R) || q.Row == 0) {
+				continue;
+			}
+			if (((i + q.Col) & 1) != 0) {
+				continue;
+			}
+			float p3[3] = { 0.5f * (q.P[0][0] + q.P[1][0]), 0.5f * (q.P[0][1] + q.P[1][1]), q.P[0][2] };
+			float const out = (q.Face == F_WALL_R) ? 1.0f : 0.0f;
+			float const outy = (q.Face == F_WALL_L) ? 1.0f : 0.0f;
+			p3[0] += out * (26.0f + 95.0f * ju);
+			p3[1] += outy * (26.0f + 95.0f * ju);
+			float sx, sy, sz;
+			world_to_screen(p3, sx, sy, sz);
+			float const a = 0.56f * std::min(1.0f, ju / 0.18f) * (1.0f - ju);
+			Lit_Puff(sx, sy, (6.0f + 13.0f * ju) * size, a, dr, dg, db, c.Seed + 2500u + static_cast<uint32_t>(i), ju, now, sz - 3.0f);
+			emitted++;
+		}
+	}
+
+	// 3. Active seam dust, warm internal cavity ember glows, and sparks (DELAY_S .. sink_start).
+	if (t >= CL::DELAY_S && t < sink_start) {
+		float const span_t = std::max(0.1f, sink_start - CL::DELAY_S);
+		float const su = std::clamp((t - CL::DELAY_S) / span_t, 0.0f, 1.0f);
+		float const dust_env = std::sin(3.1415927f * std::min(1.0f, su * 1.15f)) * (1.0f - 0.35f * su);
+		int emitted = 0;
+		for (int i = 0; i < n && emitted < 10; i++) {
+			Panel const & q = panels[i];
+			if ((q.Face != F_WALL_L && q.Face != F_WALL_R && q.Face != F_ROOF) || (i % 3) != 0) {
+				continue;
+			}
+			float mid3[3] = { 0.5f * (q.P[0][0] + q.P[q.N - 1][0]), 0.5f * (q.P[0][1] + q.P[q.N - 1][1]), 0.5f * (q.P[0][2] + q.P[q.N - 1][2]) };
+			float moved3[3];
+			Apply(q.M, mid3, moved3);
+			float sx, sy, sz;
+			world_to_screen(moved3, sx, sy, sz);
+			float const puff_age = std::fmod(su * 1.8f + CollapseMath::Hash01(c.Seed, 2600u + static_cast<uint32_t>(i)), 1.0f);
+			float const pa = 0.34f * dust_env * (1.0f - puff_age * 0.7f);
+			if (pa > 0.03f) {
+				Lit_Puff(sx + east * 8.0f * puff_age, sy - 6.0f * puff_age, (9.0f + 16.0f * puff_age) * size, pa, dr * 0.92f, dg * 0.90f, db * 0.88f,
+					c.Seed + 2650u + static_cast<uint32_t>(i), puff_age, now, sz - 3.0f);
+			}
+			if ((emitted & 1) == 0 && su < 0.72f) {
+				float const glow_a = (0.24f + 0.10f * std::sin(11.0f * t + static_cast<float>(i))) * (1.0f - su / 0.72f) * flash_scale;
+				GpuCfxShape gl;
+				gl.List = GPU_CFX_LIGHT;
+				gl.Blend = GPU_CFX_SCREEN;
+				gl.Kind = GPU_CFX_GLOW;
+				gl.Time = now;
+				gl.R = 1.00f;
+				gl.G = 0.44f;
+				gl.B = 0.12f;
+				gl.A = std::clamp(glow_a, 0.0f, 0.36f);
+				gl.P[1] = 1.3f;
+				gl.Upright = true;
+				float const gr = (11.0f + 9.0f * size);
+				GpuCfx_Box(gl, sx, sy, gr, gr * 0.75f, sz + 1.5f);
+			}
+			if (su < 0.65f && CollapseMath::Hash01(c.Seed ^ static_cast<uint32_t>(t * 14.0f), 2700u + static_cast<uint32_t>(i)) > 0.55f) {
+				GpuCfxShape m;
+				m.List = GPU_CFX_LIGHT;
+				m.Blend = GPU_CFX_SCREEN;
+				m.Kind = GPU_CFX_MOTE;
+				m.Seed = CollapseMath::Hash01(c.Seed, 2750u + static_cast<uint32_t>(i));
+				m.Time = now;
+				if (c.Effect == CollapseMath::EFFECT_POWER) {
+					m.R = 0.42f; m.G = 0.90f; m.B = 1.00f;
+				} else if (c.Effect == CollapseMath::EFFECT_TIBERIUM) {
+					m.R = c.BlueTiberium ? 0.18f : 0.24f;
+					m.G = c.BlueTiberium ? 0.74f : 0.98f;
+					m.B = c.BlueTiberium ? 1.00f : 0.44f;
+				} else {
+					m.R = 1.00f; m.G = 0.62f; m.B = 0.22f;
+				}
+				m.A = 0.85f * (1.0f - su / 0.65f);
+				m.P[0] = 0.35f;
+				m.P[1] = 1.0f;
+				m.P[2] = 1.0f;
+				m.Upright = true;
+				GpuCfx_Box(m, sx + (CollapseMath::Hash01(c.Seed, 2780u + static_cast<uint32_t>(i)) - 0.5f) * 14.0f, sy - 10.0f * su, 3.0f, 3.0f, sz - 4.0f);
+			}
+			emitted++;
+		}
+		if (box.Mode == CollapseMath::COLLAPSE_BLOWOUT) {
+			float const bcx = 0.5f * (box.X0 + box.X1);
+			float const bcy = 0.5f * (box.Y0 + box.Y1);
+			float const bcz = 0.35f * box.MaxTall;
+			for (int k = 0; k < 4; k++) {
+				float const off = (static_cast<float>(k) - 1.5f) * 34.0f;
+				float const bp[3] = { bcx + off * 0.7f, bcy - off * 0.7f, bcz + (k & 1) * 14.0f };
+				float sx, sy, sz;
+				world_to_screen(bp, sx, sy, sz);
+				float const page = std::fmod(su * 1.4f + CollapseMath::Hash01(c.Seed, 2680u + static_cast<uint32_t>(k)), 1.0f);
+				float const pa = 0.48f * dust_env * (1.0f - page * 0.55f);
+				if (pa > 0.03f) {
+					Lit_Puff(sx + east * 6.0f * page, sy - 5.0f * page, (12.0f + 15.0f * page) * size, pa,
+						dr * 0.68f, dg * 0.65f, db * 0.62f, c.Seed + 2690u + static_cast<uint32_t>(k), page, now, sz - 3.5f);
+				}
+			}
+			if (su < 0.75f) {
+				for (int k = 0; k < 2; k++) {
+					float const off = (k == 0) ? -22.0f : 22.0f;
+					float const gp[3] = { bcx + off * 0.7f, bcy - off * 0.7f, bcz };
+					float sx, sy, sz;
+					world_to_screen(gp, sx, sy, sz);
+					float const ga = (0.30f + 0.12f * std::sin(13.0f * t + static_cast<float>(k) * 2.1f)) * (1.0f - su / 0.75f) * flash_scale;
+					GpuCfxShape gl;
+					gl.List = GPU_CFX_LIGHT;
+					gl.Blend = GPU_CFX_SCREEN;
+					gl.Kind = GPU_CFX_GLOW;
+					gl.Time = now;
+					gl.R = 1.00f;
+					gl.G = 0.46f;
+					gl.B = 0.14f;
+					gl.A = std::clamp(ga, 0.0f, 0.40f);
+					gl.P[1] = 1.2f;
+					gl.Upright = true;
+					float const gr = 13.0f * size;
+					GpuCfx_Box(gl, sx, sy, gr, gr * 0.75f, sz + 1.0f);
+				}
+			}
+		}
+	}
+
+	// 4. Directional ground-slap impact shockwave plume, dust ring, and gravel spray at actual landing edge.
+	{
+		float wx = 0.0f, wy = 0.0f;
+		float const pulse = Impact_Pulse(box, t, wx, wy);
+		float const t_imp = Is_Rigid_Topple(box)
+			? Topple_Impact_Time(box)
+			: ((box.Variant == VARIANT_FALL || (box.Variant == VARIANT_CRUSH && box.Mode == CollapseMath::COLLAPSE_BLOWOUT))
+				? (CL::DELAY_S * ((box.Variant == VARIANT_CRUSH && box.Mode == CollapseMath::COLLAPSE_BLOWOUT) ? 0.55f : 1.0f)
+					+ ((box.Variant == VARIANT_CRUSH && box.Mode == CollapseMath::COLLAPSE_BLOWOUT) ? 0.72f : 0.95f))
+				: (CL::DELAY_S + 0.65f));
+		(void)pulse;
+		float const dt = t - t_imp;
+		if (dt >= 0.0f && dt < 1.8f) {
+			float const iu = dt / 1.8f;
+			float const imp3[3] = { wx, wy, 0.0f };
+			float ix, iy, iz;
+			world_to_screen(imp3, ix, iy, iz);
+			float const ring_r = (16.0f + 78.0f * std::sqrt(iu)) * size;
+			GpuCfxShape ring;
+			ring.List = GPU_CFX_WORLD;
+			ring.Blend = GPU_CFX_ALPHA;
+			ring.Kind = GPU_CFX_RING;
+			ring.Time = now;
+			ring.R = dr * 0.95f;
+			ring.G = dg * 0.93f;
+			ring.B = db * 0.90f;
+			ring.A = 0.55f * std::min(1.0f, dt / 0.09f) * (1.0f - iu) * (1.0f - iu);
+			ring.P[2] = 0.78f;
+			ring.P[3] = 0.18f;
+			GpuCfx_Box(ring, ix, iy, ring_r, ring_r * 0.52f, iz - 1.0f);
+
+			for (int k = 0; k < 6; k++) {
+				float const f = (static_cast<float>(k) - 2.5f) / 2.5f;
+				float const spread = (14.0f + 34.0f * iu) * size;
+				float const px = ix + f * spread + east * 10.0f * iu;
+				float const py = iy + (CollapseMath::Hash01(c.Seed, 2800u + static_cast<uint32_t>(k)) - 0.5f) * 14.0f - (6.0f + 18.0f * iu);
+				float const rad = (10.0f + 22.0f * std::sqrt(iu)) * size;
+				float const a = 0.58f * std::min(1.0f, dt / 0.08f) * (1.0f - iu);
+				Lit_Puff(px, py, rad, a, dr, dg, db, c.Seed + 2830u + static_cast<uint32_t>(k), iu, now, iz - 5.0f - 10.0f * iu);
+			}
+			if (dt < 0.95f) {
+				float const gu = dt / 0.95f;
+				for (int k = 0; k < 8; k++) {
+					float const ang = 6.2831853f * CollapseMath::Hash01(c.Seed, 2860u + static_cast<uint32_t>(k));
+					float const spd = (42.0f + 58.0f * CollapseMath::Hash01(c.Seed, 2880u + static_cast<uint32_t>(k))) * size;
+					float const gx = ix + std::cos(ang) * spd * dt;
+					float const gy = iy + std::sin(ang) * spd * 0.45f * dt - (65.0f * dt - 135.0f * dt * dt);
+					GpuCfxShape clod;
+					clod.List = GPU_CFX_WORLD;
+					clod.Blend = GPU_CFX_ALPHA;
+					clod.Kind = GPU_CFX_SOIL;
+					clod.Seed = CollapseMath::Hash01(c.Seed, 2900u + static_cast<uint32_t>(k));
+					clod.Time = now;
+					clod.R = dr * 0.55f;
+					clod.G = dg * 0.52f;
+					clod.B = db * 0.50f;
+					clod.A = 0.85f * (1.0f - gu);
+					clod.P[2] = 0.0f;
+					Apply_Debris_Sun_Light(clod);
+					GpuCfx_Box(clod, gx, std::min(gy, iy + 8.0f), 2.8f, 2.4f, iz - 6.0f);
+				}
+			}
+		}
+	}
+
+	// 5. Front-edge sink dust collar and dark rubble clods hiding the ground cut line.
+	float const collar_start = sink_start - 0.35f;
+	float const collar_end = sink_start + SINK_S + 1.2f;
+	if (t >= collar_start && t <= collar_end) {
+		float const cu = (t - collar_start) / std::max(0.1f, collar_end - collar_start);
+		float const env = std::min(1.0f, (t - collar_start) / 0.35f) * std::min(1.0f, (collar_end - t) / 0.90f);
+		float const c_margin = std::min(margin, 0.28f * box.MaxTall + 48.0f);
+		int const per_edge = std::clamp(3 + std::max(c.W, c.H), 4, 8);
+		for (int e = 0; e < 2; e++) {
+			for (int k = 0; k < per_edge; k++) {
+				float const u = (static_cast<float>(k) + 0.5f) / static_cast<float>(per_edge);
+				float p3[3] = {
+					(e == 0) ? (box.X0 + (box.X1 - box.X0) * u) : (box.X1 + c_margin * 0.35f),
+					(e == 0) ? (box.Y1 + c_margin * 0.35f) : (box.Y0 + (box.Y1 - box.Y0) * u),
+					0.0f
+				};
+				float sx, sy, sz;
+				world_to_screen(p3, sx, sy, sz);
+				float const rad = (13.0f + 16.0f * std::sqrt(cu)) * size;
+				Lit_Puff(sx + east * 8.0f * cu, sy - 6.0f * cu, rad, 0.52f * env, dr * 0.88f, dg * 0.86f, db * 0.84f,
+					c.Seed + 3000u + static_cast<uint32_t>(e * 32 + k), cu, now, sz - 4.0f);
+				if ((k & 1) == 0) {
+					GpuCfxShape clod;
+					clod.List = GPU_CFX_WORLD;
+					clod.Blend = GPU_CFX_ALPHA;
+					clod.Kind = GPU_CFX_SOIL;
+					clod.Seed = CollapseMath::Hash01(c.Seed, 3100u + static_cast<uint32_t>(e * 32 + k));
+					clod.Time = now;
+					clod.R = edge_r * 1.4f;
+					clod.G = edge_g * 1.4f;
+					clod.B = edge_b * 1.4f;
+					clod.A = 0.78f * env;
+					clod.P[2] = 0.0f;
+					Apply_Debris_Sun_Light(clod);
+					GpuCfx_Box(clod, sx + (CollapseMath::Hash01(c.Seed, 3150u + static_cast<uint32_t>(e * 32 + k)) - 0.5f) * 14.0f, sy + 2.0f, 3.8f, 2.8f, sz - 3.0f);
+				}
+			}
+		}
+	}
+}
+
+
+/*
  * Dust rolling out round the footprint and billowing off the falling top, dark pieces flung off it, and smoke rising
  * from the wreck for a long while after. The dust is the colour of the ground: grey-tan, pale on snow; the smoke is
  * dark grey and drifts with the wind. Refineries/silos illuminate the dust cloud in Tiberium emerald/blue, and toppling
@@ -1731,6 +2338,9 @@ void Draw_Dust(Collapse const & c, float t)
 	}
 
 	Draw_Secondary_Effects(c, t, now);
+	if (c.Surf.Variant != CollapseSurf::VARIANT_NONE) {
+		Draw_Surface_Effects(c, t, now, dr, dg, db, east);
+	}
 
 	float const fall_t = t - CL::DELAY_S;
 	if (fall_t <= 0.0f || fall_t >= CL::BILLOW_S) {
@@ -2252,6 +2862,7 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	int const style = std::clamp(Options.CollapseStyle, 0, 2);
 	if (style != 0 && Collapse_Body_Box(&type, c.Surf)) {
 		c.Surf.Seed = c.Seed;
+		c.Surf.Mode = static_cast<int>(c.Mode);
 		c.Surf.Variant = (style == 2) ? CollapseSurf::VARIANT_FALL : CollapseSurf::VARIANT_CRUSH;
 		DebugString("[COLLAPSE3D] %s variant %d box %.0f,%.0f..%.0f,%.0f zpx %.4f blocks %d tall %.0f %.0f %.0f %.0f strips %.0f..%.0f..%.0f..%.0f..%.0f\n",
 			type.IniName.c_str(), c.Surf.Variant, c.Surf.X0, c.Surf.Y0, c.Surf.X1, c.Surf.Y1, c.Surf.Zpx, c.Surf.Blocks,
@@ -2265,6 +2876,7 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	if (static_cast<int>(_Collapses.size()) >= CL::MAX_COLLAPSES) {
 		_Collapses.erase(_Collapses.begin());
 	}
+	Ambience::On_Building_Collapse(c.Centre, static_cast<int>(c.Mode), static_cast<int>(c.Effect), static_cast<int>(c.DamageMaterial), static_cast<int>(c.Kind), c.IsC4Kill);
 	_Collapses.push_back(std::move(c));
 }
 
@@ -2365,6 +2977,7 @@ struct VehicleDeath
 	Rect WalkerRect;
 	int WalkerW = 0;
 	int WalkerH = 0;
+	float BlueTibLoad = 0.0f;	// 0..1 share of capacity filled with Blue Tiberium at destruction.
 };
 
 struct AircraftCrash
@@ -3110,6 +3723,102 @@ void Draw_Warhead_Elemental_FX(VehicleDeath const & d, float t, float now)
 		default:
 			break;
 	}
+
+	if (d.BlueTibLoad > 0.01f) {
+		float const load_k = 0.65f + 0.70f * d.BlueTibLoad;
+		if (t < 1.15f) {
+			// Asymmetric directional hopper-breach blowout jets rather than concentric geometric rings.
+			float sx = 0.0f, sy = 0.0f;
+			Project(d.Center, sx, sy);
+			float const z_jet = Depth(d.Center, 14.0f);
+			int const jets = 2 + (d.BlueTibLoad > 0.55f ? 1 : 0);
+			float const base_ang = CollapseMath::Hash01(d.Seed, 1105u) * 6.2831853f;
+			for (int j = 0; j < jets; j++) {
+				float const hj0 = CollapseMath::Hash01(d.Seed, 1110u + j * 3u);
+				float const hj1 = CollapseMath::Hash01(d.Seed, 1111u + j * 3u);
+				float const jet_ang = base_ang + static_cast<float>(j) * 1.95f + (hj0 - 0.5f) * 1.15f;
+				for (int p = 0; p < 2; p++) {
+					float const delay = 0.05f * static_cast<float>(j) + 0.11f * static_cast<float>(p);
+					float const dur = 0.72f + 0.24f * hj1;
+					float const rt = t - delay;
+					if (rt <= 0.0f || rt >= dur) {
+						continue;
+					}
+					float const u = rt / dur;
+					float const ease = 1.0f - (1.0f - u) * (1.0f - u);
+					float const dist = (10.0f + (36.0f + 18.0f * static_cast<float>(p)) * ease) * d.Scale * load_k * (0.82f + 0.36f * hj1);
+					float const ang = jet_ang + (static_cast<float>(p) - 0.5f) * 0.32f;
+					GpuCfxShape plume;
+					plume.List = GPU_CFX_WORLD;
+					plume.Blend = GPU_CFX_ALPHA;
+					plume.Kind = GPU_CFX_PUFF;
+					plume.Seed = CollapseMath::Hash01(d.Seed, 1120u + j * 4u + p);
+					plume.Age = u;
+					plume.Time = now;
+					plume.R = 0.20f; plume.G = 0.36f; plume.B = 0.48f;
+					plume.A = 0.54f * std::pow(1.0f - u, 1.35f) * std::min(1.0f, u * 6.0f) * load_k;
+					plume.P[0] = (9.5f + 13.0f * ease) * d.Scale * load_k;
+					plume.P[2] = 0.74f;
+					plume.Upright = false;
+					GpuCfx_Box(plume, sx + std::cos(ang) * dist + 0.5f, sy + std::sin(ang) * dist * 0.52f - 7.0f * ease + 0.5f,
+						plume.P[0], plume.P[0] * 0.80f, z_jet);
+				}
+			}
+		}
+		if (t < 1.65f) {
+			float const sf = 1.0f - t / 1.65f;
+			Glow_Burst(d.Center + Coord(0, 0, 26), (34.0f + 16.0f * d.BlueTibLoad) * d.Scale,
+				0.26f, 0.84f, 1.00f, 0.92f * sf * sf, now, 17.0f);
+			Emit_Colored_Sparks(d.Center + Coord(0, 0, 18), d.Seed + 1123u, t, 1.55f,
+				10 + static_cast<int>(8.0f * d.BlueTibLoad), (175.0f + 65.0f * d.BlueTibLoad) * d.Scale,
+				0.30f, 0.88f, 1.00f, now);
+		}
+		if (t < 2.40f) {
+			float const fade = 1.0f - t / 2.40f;
+			float tx = 0.0f, ty = 0.0f;
+			Project(d.Center + Coord(0, 0, 16), tx, ty);
+			unsigned const step = static_cast<unsigned>(t * 18.0f);
+			for (int a = 0; a < 5; a++) {
+				if (CollapseMath::Hash01(d.Seed ^ step, 1140u + a) < 0.25f) {
+					continue;
+				}
+				float const a0 = CollapseMath::Hash01(d.Seed ^ step, 1150u + a) * 6.283f;
+				float const len = (14.0f + 18.0f * CollapseMath::Hash01(d.Seed ^ step, 1160u + a)) * d.Scale * load_k;
+				GpuCfxShape arc;
+				arc.List = GPU_CFX_LIGHT;
+				arc.Blend = GPU_CFX_SCREEN;
+				arc.Kind = GPU_CFX_BEAM;
+				arc.Seed = CollapseMath::Hash01(d.Seed ^ step, 1170u + a);
+				arc.Time = now;
+				arc.R = 0.28f; arc.G = 0.86f; arc.B = 1.00f;
+				arc.A = 0.92f * fade;
+				arc.P[1] = 0.75f; arc.P[2] = 3.2f; arc.P[3] = 0.50f;
+				float const z = Depth(d.Center, 18.0f);
+				GpuCfx_Line(arc, tx, ty, tx + std::cos(a0) * len, ty + std::sin(a0) * len * 0.65f, 9.0f, 1.6f, z, z);
+			}
+		}
+		if (t < 5.20f) {
+			float const in_u = std::clamp(t / 0.18f, 0.0f, 1.0f);
+			float const out_u = std::clamp((5.20f - t) / 1.40f, 0.0f, 1.0f);
+			Coord gc = d.Pos;
+			gc.Z = Map.Get_Height_GL(gc);
+			float gx = 0.0f, gy = 0.0f;
+			Project(gc, gx, gy);
+			GpuCfxShape goo;
+			goo.List = GPU_CFX_GROUND;
+			goo.Blend = GPU_CFX_ALPHA;
+			goo.Kind = GPU_CFX_GOO;
+			goo.Age = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED) ? 1.0f : 0.0f;
+			goo.Seed = CollapseMath::Hash01(d.Seed, 1181u);
+			goo.Time = now;
+			goo.R = 0.12f; goo.G = 0.68f; goo.B = 1.00f;
+			goo.A = 0.72f * in_u * out_u * std::min(1.0f, 0.55f + 0.60f * d.BlueTibLoad);
+			float const rad = (20.0f + 12.0f * d.BlueTibLoad) * d.Scale;
+			goo.P[0] = rad; goo.P[1] = 0.92f;
+			goo.P[2] = -0.45f; goo.P[3] = -0.45f; goo.P[4] = 0.78f;
+			GpuCfx_Box(goo, gx + 0.5f, gy + 0.5f, rad, rad * 0.52f, Depth(gc, 2.5f));
+		}
+	}
 }
 
 void Draw_Vehicle_Smoke_And_Scorch(VehicleDeath const & d, float t, float now, float smoke_life_s, float ember_glow, float smoke_strength)
@@ -3556,11 +4265,13 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 				}
 			} else {
 				// Heavy armor / harvesters / MCVs / siege: staggered internal cook-off before turret pop or chunk blowout!
+				float const eff_t = (d.BlueTibLoad > 0.01f) ? (t + 0.35f) : t;
 				VehicleDeathMath::HeavyCookoffState const hc =
-					VehicleDeathMath::Evaluate_Heavy_Cookoff(t, d.Seed, d.Detachment.HasTurretPop);
-				hull_mtx.Rotate_Y(hc.HullPitchRad);
-				hull_mtx.Rotate_X(hc.HullRollRad);
-				hull_at.Z += static_cast<int>(hc.HullLiftZ);
+					VehicleDeathMath::Evaluate_Heavy_Cookoff(eff_t, d.Seed, d.Detachment.HasTurretPop);
+				float const heave_boost = 1.0f + 0.55f * d.BlueTibLoad;
+				hull_mtx.Rotate_Y(hc.HullPitchRad * heave_boost);
+				hull_mtx.Rotate_X(hc.HullRollRad * heave_boost);
+				hull_at.Z += static_cast<int>(hc.HullLiftZ * heave_boost);
 				cook_pop_t = hc.PostPopTimeS;
 				pop_ready = pop_ready && hc.PopTriggered;
 
@@ -3569,7 +4280,12 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 						0.95f, 0.85f, d.Seed + 470u, now, 14.0f);
 				}
 				if (hc.FlashWindow) {
-					Glow_Burst(d.Center + Coord(0, 0, 24), 26.0f * d.Scale, 1.00f, 0.74f, 0.28f, 0.85f, now, 16.0f);
+					if (d.BlueTibLoad > 0.01f) {
+						Glow_Burst(d.Center + Coord(0, 0, 26), (34.0f + 14.0f * d.BlueTibLoad) * d.Scale,
+							0.30f, 0.86f, 1.00f, 0.95f, now, 17.0f);
+					} else {
+						Glow_Burst(d.Center + Coord(0, 0, 24), 26.0f * d.Scale, 1.00f, 0.74f, 0.28f, 0.85f, now, 16.0f);
+					}
 				}
 			}
 
@@ -4041,6 +4757,20 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 	d.Warhead = Classify_Warhead_Ptr(warhead, source);
 	d.EmBlast = (d.Warhead == WarheadEffect::EMP || d.Warhead == WarheadEffect::ThermalEnergy || d.Warhead == WarheadEffect::Sonic);
 	d.Scale = type.IsCoreDefender ? 1.45f : 1.0f;
+	if (Rule != nullptr && Rule->IsExplosiveHarvester && (Scen == nullptr || !Scen->Special.IsHarvesterImmune)
+		&& unit.Storage.Get_Total_Amount() > 0) {
+		int blue_amt = 0;
+		for (int s = 0; s < Tiberiums.Count(); ++s) {
+			if (Is_Blue_Tiberium_Type(Tiberiums[s])) {
+				blue_amt += std::max(0, unit.Storage.Get_Amount(s));
+			}
+		}
+		if (blue_amt > 0) {
+			int const cap = std::max({ 1, type.Capacity, blue_amt });
+			d.BlueTibLoad = std::clamp(static_cast<float>(blue_amt) / static_cast<float>(cap), 0.0f, 1.0f);
+			d.EmBlast = true;
+		}
+	}
 	d.Env = Query_Death_Environment(unit.PositionCoord, unit.IsOnBridge, unit.HeightAGL, d.ColdWater);
 	d.IsWater = (d.Env != DeathEnvironment::SolidLand);
 
@@ -4088,7 +4818,7 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 	up.IsSubterranean = (type.Locomotor == CLSID_TunnelLocomotion);
 	up.IsHover = (type.Speed == SPEED_HOVER || type.Locomotor == CLSID_HoverLocomotion);
 	up.IsMech = (type.Locomotor == CLSID_MechLocomotion || type.Speed == SPEED_FOOT);
-	up.IsWheeled = (type.Speed == SPEED_WHEEL || type.Locomotor == CLSID_WheeledLocomotion || type.Locomotor == CLSID_DriveLocomotion);
+	up.IsWheeled = (type.Speed == SPEED_WHEEL || Is_Wheeled_Locomotion(type.Locomotor) || type.Locomotor == CLSID_DriveLocomotion);
 	up.IsTracked = (type.Speed == SPEED_TRACK);
 	up.IsHarvester = type.IsToHarvest || type.IsToVeinHarvest;
 	up.IsMCV = (type.DeploysInto != nullptr);
@@ -4246,9 +4976,19 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 
 	// Scrap bursts (turretless heavy multi-chunk hull blowout gets up to 4 delayed chunks!).
 	if (!d.IsWater) {
-		int const desired = d.Detachment.UseHullBlowout ? MAX_SCRAP : (type.MaxDebris > 0 ? std::min(3, type.MaxDebris) : 2);
+		int const desired = (d.Detachment.UseHullBlowout || d.BlueTibLoad > 0.01f)
+			? MAX_SCRAP
+			: (type.MaxDebris > 0 ? std::min(3, type.MaxDebris) : 2);
 		Populate_Unit_Scrap(d, type, desired);
-		if (d.Detachment.UseHullBlowout) {
+		if (d.BlueTibLoad > 0.01f) {
+			float const spd_boost = 1.15f + 0.40f * d.BlueTibLoad;
+			for (int s = 0; s < d.ScrapCount; s++) {
+				d.Scrap[s].Vx *= spd_boost;
+				d.Scrap[s].Vy *= spd_boost;
+				d.Scrap[s].Vz *= spd_boost;
+				d.Scrap[s].LaunchDelay = 0.03f * static_cast<float>(s);
+			}
+		} else if (d.Detachment.UseHullBlowout) {
 			float const cook_s = VDL::COOKOFF_MIN_S + (VDL::COOKOFF_MAX_S - VDL::COOKOFF_MIN_S) * VehicleDeathMath::Hash01(d.Seed, 41u);
 			for (int s = 0; s < d.ScrapCount; s++) {
 				d.Scrap[s].LaunchDelay = cook_s + 0.04f * static_cast<float>(s);
@@ -4268,6 +5008,7 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 	if (static_cast<int>(_VehicleDeaths.size()) >= VDL::MAX_DEATHS) {
 		_VehicleDeaths.erase(_VehicleDeaths.begin());
 	}
+	Ambience::On_Vehicle_Death(d.Center, static_cast<int>(d.Archetype), static_cast<int>(d.Env), static_cast<int>(d.Warhead), d.Detachment.HasTurretPop);
 	_VehicleDeaths.push_back(std::move(d));
 }
 
@@ -4300,6 +5041,9 @@ void CollapseFX::Aircraft_Crashing(AircraftClass const & aircraft, WarheadTypeCl
 	ac.FwdY = static_cast<float>(-std::sin(heading));
 	int const spd = (aircraft.Locomotion != nullptr) ? aircraft.Locomotion->Apparent_Speed() : static_cast<int>(aircraft.Class->MaxSpeed) * 2;
 	ac.SpeedLep = std::clamp(static_cast<float>(spd) * 14.0f, 80.0f, 340.0f);
+	if (Visible(aircraft.Center_Coord())) {
+		Ambience::On_Aircraft_Crash_Start(static_cast<unsigned>(aircraft.ID), aircraft.PositionCoord);
+	}
 	_AircraftCrashes.push_back(ac);
 }
 
@@ -4331,6 +5075,9 @@ void CollapseFX::Update_Aircraft_Crash(AircraftClass const & aircraft, Coord con
 	in_out_matrix.Rotate_X(sp.RollRad);
 
 	found->LastCoord = render_coord;
+	if (Visible(render_coord)) {
+		Ambience::On_Aircraft_Crash_Move(static_cast<unsigned>(aircraft.ID), render_coord);
+	}
 	double const heading = aircraft.PrimaryFacing.Current().As_Radian();
 	found->FwdX = static_cast<float>(std::cos(heading));
 	found->FwdY = static_cast<float>(-std::sin(heading));
@@ -4358,14 +5105,17 @@ void CollapseFX::Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeCl
 		}
 	}
 	if (!Options.VehicleDestruction || !GpuSprite_Skip_Cpu || TacticalMap == nullptr || aircraft.Class == nullptr) {
+		Ambience::On_Aircraft_Crash_Impact(static_cast<unsigned>(aircraft.ID), aircraft.Center_Coord(), 0);
 		return;
 	}
 	Coord const center = aircraft.Center_Coord();
 	if (!Visible(center)) {
+		Ambience::On_Aircraft_Crash_Impact(static_cast<unsigned>(aircraft.ID), center, 0);
 		return;
 	}
 	AircraftTypeClass const & type = *aircraft.Class;
 	if (!type.IsVoxel || type.Voxel.VoxLib == nullptr || type.Voxel.VoxLib->Load_Failed()) {
+		Ambience::On_Aircraft_Crash_Impact(static_cast<unsigned>(aircraft.ID), center, 0);
 		return;
 	}
 
@@ -4430,7 +5180,38 @@ void CollapseFX::Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeCl
 	if (static_cast<int>(_VehicleDeaths.size()) >= VDL::MAX_DEATHS) {
 		_VehicleDeaths.erase(_VehicleDeaths.begin());
 	}
+	Ambience::On_Aircraft_Crash_Impact(static_cast<unsigned>(aircraft.ID), d.Center, static_cast<int>(d.Env));
 	_VehicleDeaths.push_back(std::move(d));
+}
+
+
+int CollapseFX::Collect_Smoldering_Fires(Coord * out_coords, bool * out_large, int max_count)
+{
+	if (out_coords == nullptr || out_large == nullptr || max_count <= 0) {
+		return 0;
+	}
+	int n = 0;
+	for (VehicleDeath const & d : _VehicleDeaths) {
+		if (n >= max_count) break;
+		if (d.IsWater || d.BypassChassis || !Visible(d.Center)) continue;
+		float const age = static_cast<float>(std::max(0, static_cast<int>(Frame) - d.StartFrame)) / static_cast<float>(TICKS_PER_SECOND);
+		if (age >= 0.4f && age < d.TotalLife - 0.5f) {
+			out_coords[n] = d.Center;
+			out_large[n] = d.IsAircraftCrashWreck || d.Archetype == UnitArchetype::HeavyArmor || d.Archetype == UnitArchetype::VoxelMech;
+			++n;
+		}
+	}
+	for (Collapse const & c : _Collapses) {
+		if (n >= max_count) break;
+		if (!Visible(c.Centre)) continue;
+		float const age = static_cast<float>(std::max(0, static_cast<int>(Frame) - c.StartFrame)) / static_cast<float>(TICKS_PER_SECOND);
+		if (age >= 0.5f && age < 6.5f) {
+			out_coords[n] = c.Centre;
+			out_large[n] = (c.Kind != CollapseMath::KIND_SMALL);
+			++n;
+		}
+	}
+	return n;
 }
 
 
@@ -4616,6 +5397,40 @@ void CollapseFX::Draw(void)
 		Draw_Picture(c, t);
 		Draw_Dust(c, t);
 	}
+}
+
+
+void CollapseFX::Shake(int & dx, int & dy)
+{
+	dx = 0;
+	dy = 0;
+	if (!Options.BuildingCollapse || !AccessOptions.ScreenShake || _Collapses.empty()) {
+		return;
+	}
+	float sum_x = 0.0f;
+	float sum_y = 0.0f;
+	for (Collapse const & c : _Collapses) {
+		if (c.Surf.Variant == CollapseSurf::VARIANT_NONE || !Visible(c.Centre)) {
+			continue;
+		}
+		float const t = Seconds(c);
+		if (t < 0.0f) {
+			continue;
+		}
+		float wx = 0.0f, wy = 0.0f;
+		float const pulse = CollapseSurf::Impact_Pulse(c.Surf, t, wx, wy);
+		if (pulse <= 0.001f) {
+			continue;
+		}
+		float const foot_scale = std::sqrt(static_cast<float>(std::max(1, c.W * c.H))) * 0.55f;
+		float const tall_scale = std::clamp(c.Surf.MaxTall / 180.0f, 0.5f, 1.8f);
+		float const amp = std::clamp(1.2f + foot_scale * tall_scale * 1.4f, 1.0f, 4.0f) * pulse;
+		float const phase = CollapseMath::Hash01(c.Seed, 4100u) * 6.2831853f;
+		sum_x += std::sin(73.0f * t + phase) * amp;
+		sum_y += std::cos(59.0f * t + phase * 1.37f) * amp;
+	}
+	dx = static_cast<int>(std::lround(std::clamp(sum_x, -6.0f, 6.0f)));
+	dy = static_cast<int>(std::lround(std::clamp(sum_y, -6.0f, 6.0f)));
 }
 
 

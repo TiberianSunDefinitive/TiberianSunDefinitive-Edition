@@ -16,7 +16,7 @@ related:
     id: world-domination
 ---
 
-The main menu lists Campaign, World Domination Tour, Skirmish, Multiplayer, Archive, Statistics, Achievements, Options and Quit, each with a hotkey letter. World Domination Tour is available only when Firestorm is installed. A Join a friend entry appears while a Discord invitation is waiting. The Skirmish and room setups choose the game a match is played as: Tiberian Sun or Firestorm. A host's choice reaches the guests with the room's other rules, and each place remembers its own last choice. House colour seats in Skirmish, CnCNet, and LAN rooms open a colour-swatch dropdown overlay (closed with `Esc` or selecting a colour), and shell screens sit over a slowly scrolling 2:1 isometric diamond grid with edge-vignette attenuation and UI navigation sounds (`ui_select.wav`, `ui_rollover.wav`, `ui_back.wav`, `ui_toggle.wav`).
+The holotable groups Campaigns, World Domination Tour, Skirmish, Multiplayer and Options above Saves, Statistics and Achievements. Select a row to see its shortcuts and current information. The classic menu calls Saves the Archive. Both menus include Quit. World Domination Tour is available only when Firestorm is installed. A Join a friend entry appears while a Discord invitation is waiting. The Skirmish and room setups choose the game a match is played as: Tiberian Sun or Firestorm. A host's choice reaches the guests with the room's other rules, and each place remembers its own last choice. House colour seats in Skirmish, CnCNet, and LAN rooms open a colour-swatch dropdown overlay (closed with `Esc` or selecting a colour), and shell screens sit over a slowly scrolling 2:1 isometric diamond grid with edge-vignette attenuation and UI navigation sounds (`ui_select.wav`, `ui_rollover.wav`, `ui_back.wav`, `ui_toggle.wav`).
 
 ## Options pages
 
@@ -24,7 +24,7 @@ The options screen, opened from the main menu or over a match, groups each setti
 
 ## Accessibility page
 
-The Accessibility page keeps its settings in `SUN.INI` under `[Accessibility]`. They change only what the local player sees and presses; none of them reaches a save, a recording or the network. They cover the reduction of lightning flashes, screen shake, the health bar display, the colour and keys of the build grid, menu video static, and the caption and chat speech settings. With cutscene captions on, a movie that has a caption file shows its text over the picture. With announcer captions on, each line spoken by EVA, CABAL or a scripted mission voice also shows as text at the bottom centre of the battlefield, with the speaker's name. Chat speech reads the chat lines other players send, and chooses its voice by language.
+The Accessibility page keeps its settings in `SUN.INI` under `[Accessibility]`. They change only what the local player sees and presses; none of them reaches a save, a recording or the network. They cover the reduction of lightning flashes, screen shake, the health bar display, the colour and keys of the build grid, menu video static, and the caption and chat speech settings. Screen shake defaults to off. With cutscene captions on, a movie that has a caption file shows its text over the picture. With announcer captions on, each line spoken by EVA, CABAL or a scripted mission voice also shows as text at the bottom centre of the battlefield, with the speaker's name. Chat speech reads the chat lines other players send, and chooses its voice by language.
 
 ## Menu video
 

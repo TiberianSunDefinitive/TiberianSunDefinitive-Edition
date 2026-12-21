@@ -115,6 +115,8 @@ bool INIClass::Clear(char const * section, char const * entry)
 		SectionIndex.clear();
 		SectionList.clear();
 		TailComment.clear();
+		HostInheritDirectives.clear();
+		HostIncludeDirectives.clear();
 		return(true);
 	}
 
@@ -228,6 +230,8 @@ void INIClass::Copy_From(INIClass const & source)
 	}
 	LoadGeneration = source.LoadGeneration;
 	TailComment = source.TailComment;
+	HostInheritDirectives = source.HostInheritDirectives;
+	HostIncludeDirectives = source.HostIncludeDirectives;
 
 	SectionList.reserve(source.SectionList.size());
 	SectionIndex.reserve(source.SectionList.size());
@@ -248,6 +252,9 @@ void INIClass::Copy_From(INIClass const & source)
 			dst_ent->ValueColumn = src_ent->ValueColumn;
 			dst_ent->CommentColumn = src_ent->CommentColumn;
 			dst_ent->Generation = src_ent->Generation;
+			dst_ent->Origin = src_ent->Origin;
+			dst_ent->HostEdited = src_ent->HostEdited;
+			dst_ent->OverlayForced = src_ent->OverlayForced;
 			INIEntry * raw_ent = dst_ent.get();
 			dst_sec->EntryList.push_back(std::move(dst_ent));
 			dst_sec->EntryIndex.emplace(raw_ent->Entry, raw_ent);
@@ -467,8 +474,7 @@ int INIClass::Load(Straw & ffile, bool keepcomments, char const * source)
 
 static INIClass::IncludeReader _IncludeReader = NULL;
 
-// How many included files may be open inside one another. Only a loop of files reaches the limit.
-static int const MAX_INCLUDE_DEPTH = 8;
+// Composition limits and provenance are enforced through inicompose.h.
 
 
 void INIClass::Set_Include_Reader(IncludeReader reader)
@@ -485,23 +491,31 @@ void INIClass::Set_Include_Reader(IncludeReader reader)
 /// A name listed twice is returned once. Only a bare file name is accepted: a map can come from
 /// another player, and it has no business reading outside the game's own files.
 /// </remarks>
-std::vector<std::string> INIClass::Take_Directive_Files(char const * section)
+std::vector<std::string> INIClass::Take_Directive_Files(char const * section, bool record_host)
 {
 	std::vector<std::string> files;
 	INISection * secptr = Find_Section(section);
 	if (secptr == NULL) {
 		return(files);
 	}
+	bool const is_inherit = (std::strcmp(section, "$Inherit") == 0);
+	std::vector<DirectiveRecord> & host_records = is_inherit ? HostInheritDirectives : HostIncludeDirectives;
 	for (std::unique_ptr<INIEntry> const & entry : secptr->EntryList) {
 		if (entry->Generation != LoadGeneration) {
 			continue;
 		}
-		if (entry->Value.find_first_of("/\\:") != std::string::npos) {
-			DebugString("INI: %s names %s, which is not a plain file name; it is skipped.\n", SourceNames[LoadGeneration].c_str(), entry->Value.c_str());
+		if (record_host) {
+			host_records.push_back(DirectiveRecord{entry->Entry, entry->Value});
+		}
+		std::string logical;
+		std::string identity;
+		IniCompose::PathStatus const status = IniCompose::Normalize_Relative_Path(entry->Value, logical, identity);
+		if (status != IniCompose::PathStatus::Valid) {
+			DebugString("INI: %s names %s, which is not a contained relative path; it is skipped.\n", SourceNames[LoadGeneration].c_str(), entry->Value.c_str());
 			continue;
 		}
-		if (std::find(files.begin(), files.end(), entry->Value) == files.end()) {
-			files.push_back(entry->Value);
+		if (std::find(files.begin(), files.end(), logical) == files.end()) {
+			files.push_back(logical);
 		}
 	}
 	Clear(section);
@@ -516,39 +530,57 @@ std::vector<std::string> INIClass::Take_Directive_Files(char const * section)
 /// <param name="is_base">Does the file lie under this one? It then replaces only what earlier
 /// layers gave. Otherwise it replaces anything.</param>
 /// <param name="depth">How many files are being read that led to the one naming it.</param>
-void INIClass::Lay_File(std::string const & name, bool is_base, int depth)
+void INIClass::Lay_File(std::string const & logical_name, std::string const & identity, bool is_base, int depth, IniCompose::Budget & budget)
 {
+	IniCompose::BudgetStatus const enter_status = budget.Check_Enter(depth, identity);
+	if (enter_status != IniCompose::BudgetStatus::Ok) {
+		DebugString("INI: %s skips %s (composition status %d).\n",
+			SourceNames[LoadGeneration].c_str(), logical_name.c_str(), static_cast<int>(enter_status));
+		return;
+	}
+
 	std::string text;
-	if (!_IncludeReader(name.c_str(), text)) {
-		DebugString("INI: %s names %s, which cannot be read.\n", SourceNames[LoadGeneration].c_str(), name.c_str());
+	if (!_IncludeReader(logical_name.c_str(), text)) {
+		DebugString("INI: %s names %s, which cannot be read.\n", SourceNames[LoadGeneration].c_str(), logical_name.c_str());
+		return;
+	}
+
+	IniCompose::BudgetStatus const consume_status = budget.Consume_Source(text.size());
+	if (consume_status != IniCompose::BudgetStatus::Ok) {
+		DebugString("INI: %s skips %s (budget status %d).\n",
+			SourceNames[LoadGeneration].c_str(), logical_name.c_str(), static_cast<int>(consume_status));
 		return;
 	}
 
 	INIClass loaded;
 	BufferStraw straw(text.data(), (int)text.size());
-	if (!loaded.Load(straw, false, name.c_str())) {
+	if (!loaded.Load(straw, false, logical_name.c_str())) {
 		return;
 	}
-	loaded.Resolve_File_Directives(depth + 1);
+	budget.Push(identity);
+	loaded.Resolve_File_Directives(depth + 1, &budget);
+	budget.Pop();
 
-	// The values are filed under the name of the file they came from, for the diagnostics.
-	SourceNames.push_back(name);
+	SourceNames.push_back(logical_name);
 	unsigned const generation = (unsigned)(SourceNames.size() - 1);
 
 	for (std::unique_ptr<INISection> const & source : loaded.SectionList) {
-		// A digest covers the file it stands in and nothing else.
 		if (source->EntryList.empty() || source->Section == "Digest") {
 			continue;
 		}
 		INISection & target = Find_Or_Add_Section(source->Section);
 		for (std::unique_ptr<INIEntry> const & entry : source->EntryList) {
-			// This file's own values carry the load's generation, and those of a file laid
-			// before this one a later generation still.
 			INIEntry const * existing = target.Find_Entry(entry->Entry.c_str());
 			if (is_base && existing != NULL && existing->Generation >= LoadGeneration) {
 				continue;
 			}
-			Store_Entry(target, entry->Entry, entry->Value).Generation = generation;
+			INIEntry & stored = Store_Entry(target, entry->Entry, entry->Value);
+			stored.Generation = generation;
+			stored.Origin = (entry->Origin != IniCompose::EntryOrigin::Host)
+				? entry->Origin
+				: (is_base ? IniCompose::EntryOrigin::Inherited : IniCompose::EntryOrigin::Included);
+			stored.HostEdited = false;
+			stored.OverlayForced = false;
 		}
 	}
 }
@@ -561,25 +593,130 @@ void INIClass::Lay_File(std::string const & name, bool is_base, int depth)
 /// values replace this file's.
 /// </summary>
 /// <param name="depth">How many files are being read that led to this one.</param>
-void INIClass::Resolve_File_Directives(int depth)
+void INIClass::Resolve_File_Directives(int depth, IniCompose::Budget * budget)
 {
-	std::vector<std::string> const inherit = Take_Directive_Files("$Inherit");
-	std::vector<std::string> const include = Take_Directive_Files("$Include");
+	std::vector<std::string> const inherit = Take_Directive_Files("$Inherit", depth == 0);
+	std::vector<std::string> const include = Take_Directive_Files("$Include", depth == 0);
 	if (inherit.empty() && include.empty()) {
 		return;
 	}
-	if (_IncludeReader == NULL || depth >= MAX_INCLUDE_DEPTH) {
-		DebugString("INI: the files that %s includes are skipped; %s.\n", SourceNames[LoadGeneration].c_str(),
-			_IncludeReader == NULL ? "no reader is installed" : "they include one another");
+	if (_IncludeReader == NULL) {
+		DebugString("INI: the files that %s includes are skipped; no reader is installed.\n", SourceNames[LoadGeneration].c_str());
 		return;
 	}
 
+	IniCompose::Budget local_budget;
+	IniCompose::Budget * active_budget = budget;
+	bool pushed_top = false;
+	if (active_budget == NULL) {
+		active_budget = &local_budget;
+		if (LoadGeneration < SourceNames.size() && !SourceNames[LoadGeneration].empty()) {
+			std::string top_logical;
+			std::string top_identity;
+			if (IniCompose::Normalize_Relative_Path(SourceNames[LoadGeneration], top_logical, top_identity) == IniCompose::PathStatus::Valid) {
+				active_budget->Push(top_identity);
+				pushed_top = true;
+			} else {
+				std::string fallback = SourceNames[LoadGeneration];
+				for (char & ch : fallback) {
+					ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch == '\\' ? '/' : ch)));
+				}
+				active_budget->Push(fallback);
+				pushed_top = true;
+			}
+		}
+	}
+
 	for (std::string const & name : inherit) {
-		Lay_File(name, true, depth);
+		std::string logical;
+		std::string identity;
+		if (IniCompose::Normalize_Relative_Path(name, logical, identity) == IniCompose::PathStatus::Valid) {
+			Lay_File(logical, identity, true, depth, *active_budget);
+		}
 	}
 	for (std::string const & name : include) {
-		Lay_File(name, false, depth);
+		std::string logical;
+		std::string identity;
+		if (IniCompose::Normalize_Relative_Path(name, logical, identity) == IniCompose::PathStatus::Valid) {
+			Lay_File(logical, identity, false, depth, *active_budget);
+		}
 	}
+
+	if (pushed_top) {
+		active_budget->Pop();
+	}
+}
+
+
+int INIClass::Save_Host_Preserving_Directives(FileClass & file) const
+{
+	FilePipe fp(file);
+	return(Save_Host_Preserving_Directives(fp));
+}
+
+
+int INIClass::Save_Host_Preserving_Directives(Pipe & pipe) const
+{
+	if (!Has_File_Directives()) {
+		return(Save(pipe));
+	}
+
+	int total = 0;
+	auto emit_directives = [&](char const * section_name, std::vector<DirectiveRecord> const & records) {
+		if (records.empty()) {
+			return;
+		}
+		if (total > 0) {
+			total += pipe.Put("\r\n", 2);
+		}
+		total += pipe.Put("[", 1);
+		total += pipe.Put(section_name, static_cast<int>(std::strlen(section_name)));
+		total += pipe.Put("]\r\n", 3);
+		for (DirectiveRecord const & rec : records) {
+			total += pipe.Put(rec.Key.c_str(), static_cast<int>(rec.Key.size()));
+			total += pipe.Put("=", 1);
+			total += pipe.Put(rec.Value.c_str(), static_cast<int>(rec.Value.size()));
+			total += pipe.Put("\r\n", 2);
+		}
+	};
+
+	emit_directives("$Inherit", HostInheritDirectives);
+	emit_directives("$Include", HostIncludeDirectives);
+
+	for (std::unique_ptr<INISection> const & secptr : SectionList) {
+		bool any_host = false;
+		for (std::unique_ptr<INIEntry> const & entryptr : secptr->EntryList) {
+			if (IniCompose::Should_Save_Host_Entry(entryptr->Origin, entryptr->HostEdited)) {
+				any_host = true;
+				break;
+			}
+		}
+		if (!any_host) {
+			continue;
+		}
+		if (total > 0) {
+			total += pipe.Put("\r\n", 2);
+		}
+		total += pipe.Put("[", 1);
+		total += pipe.Put(secptr->Section.c_str(), static_cast<int>(secptr->Section.size()));
+		total += pipe.Put("]\r\n", 3);
+		for (std::unique_ptr<INIEntry> const & entryptr : secptr->EntryList) {
+			if (!IniCompose::Should_Save_Host_Entry(entryptr->Origin, entryptr->HostEdited)) {
+				continue;
+			}
+			if (entryptr->OverlayForced) {
+				DebugString("INI: [%s] %s is overridden by a [$Include] overlay and cannot persist through the host file.\n",
+					secptr->Section.c_str(), entryptr->Entry.c_str());
+			}
+			total += pipe.Put(entryptr->Entry.c_str(), static_cast<int>(entryptr->Entry.size()));
+			total += pipe.Put("=", 1);
+			total += pipe.Put(entryptr->Value.c_str(), static_cast<int>(entryptr->Value.size()));
+			total += pipe.Put("\r\n", 2);
+		}
+	}
+
+	total += pipe.End();
+	return(total);
 }
 
 
@@ -1489,7 +1626,16 @@ bool INIClass::Put_String(char const * section, char const * entry, char const *
 			Remove_Entry(secref, *existing);
 		}
 	} else {
-		Store_Entry(secref, entry, string);
+		INIEntry * existing = secref.Find_Entry(entry);
+		if (existing != NULL && existing->Value == string && existing->Origin != IniCompose::EntryOrigin::Host && !existing->HostEdited) {
+			return(true);
+		}
+		bool const had_overlay = (existing != NULL && existing->Origin == IniCompose::EntryOrigin::Included);
+		INIEntry & stored = Store_Entry(secref, entry, string);
+		stored.HostEdited = true;
+		if (IniCompose::Is_Overlay_Forced(stored.Origin, true, had_overlay)) {
+			stored.OverlayForced = true;
+		}
 	}
 	return(true);
 }

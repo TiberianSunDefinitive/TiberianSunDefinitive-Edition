@@ -174,7 +174,20 @@ class DebriefScreenClass : public ShellScreenClass
 		virtual int Abandoned(void) override {return(Won ? DEBRIEF_CONTINUE : DEBRIEF_MENU);}
 		virtual bool Header_Nod(void) const override {return(!GDI);}
 		// The debrief is about a side and wears its scheme on the holotable, as the briefing does.
+		virtual ShellThemeMode Holo_Page_Theme(void) const override {return(GDI ? SHELL_THEME_GDI : SHELL_THEME_NOD);}
 		virtual bool Holo_Page_Nod(void) const override {return(!GDI);}
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+			if (BannerSpinActive) {
+				holo.Add_Spinning_Emblem(15, !GDI, BannerSpinX, BannerSpinY, BannerSpinSize, true, Won ? 1.0f : 0.65f);
+			}
+		}
 		// Test only (HoloShotSet=s3001w/s3001l): stills once the figures have grown in, then the way on.
 		virtual int Poll(void) override;
 
@@ -194,6 +207,10 @@ class DebriefScreenClass : public ShellScreenClass
 		bool Won;
 		bool CanLoad;
 		bool GDI;
+		bool BannerSpinActive = false;
+		float BannerSpinX = 0.0f;
+		float BannerSpinY = 0.0f;
+		float BannerSpinSize = 0.0f;
 		DebriefThemeType Theme;
 		int Seconds;
 		int Mission;
@@ -565,29 +582,53 @@ void DebriefScreenClass::Render(ShellCanvasClass & canvas)
 void DebriefScreenClass::Render_Banner(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
 	DebriefThemeType const & theme = Theme_Of();
+	bool const holo = Holo_Drawing(canvas);
 	unsigned block = Won ? theme.Accent : SHELL_PANEL2;
-	unsigned ink = Won ? SHELL_BLACK : SHELL_WHITE;
-	canvas.Fill(x, y, w, h, block);
-	if (!Won) {
-		canvas.Fill(x, y, 12.0f, h, SHELL_RED);
+	unsigned ink = (Won && !holo) ? SHELL_BLACK : SHELL_WHITE;
+	if (holo) {
+		canvas.Fill(x, y, w, h, 0x040708, 204);
+		unsigned const bar = Won ? theme.Accent : SHELL_RED;
+		canvas.Fill(x, y, w, 3.0f, bar, 225);
+		canvas.Fill(x, y, 10.0f, h, bar);
+	} else {
+		canvas.Fill(x, y, w, h, block);
+		if (!Won) {
+			canvas.Fill(x, y, 12.0f, h, SHELL_RED);
+		}
 	}
 
+	BannerSpinActive = false;
 	float logo = 0.0f;
-	int logow = 0;
-	int logoh = 0;
-	if (Shell_Image_Size(theme.Logo, logow, logoh) && logow > 0 && logoh > 0) {
-		float box = h - 64.0f;
-		float scale = std::min(box / logow, box / logoh);
-		logo = logow * scale + 40.0f;
-		// On the coloured block of a win the emblem is printed in black, like the text.
-		std::string emblem = theme.Logo;
-		if (Won) {
-			std::string black = emblem.substr(0, emblem.find_last_of('.')) + "_BLACK.PNG";
-			int bw = 0;
-			int bh = 0;
-			if (Shell_Image_Size(black.c_str(), bw, bh) && bw > 0) emblem = black;
+	if (Shell_Has_Spin_Emblem(!GDI) && !(Won && !holo)) {
+		float const side = h - 64.0f;
+		float const ex = x + w - 40.0f - side;
+		float const ey = y + (h - side) / 2.0f;
+		logo = side + 40.0f;
+		if (holo) {
+			BannerSpinActive = true;
+			BannerSpinX = ex;
+			BannerSpinY = ey;
+			BannerSpinSize = side;
+		} else {
+			Shell_Draw_Spin_Emblem(canvas, !GDI, ex, ey, side, 0.0, false, Won ? 255 : 140);
 		}
-		canvas.Draw_Image(emblem.c_str(), x + w - 40.0f - logow * scale, y + (h - logoh * scale) / 2.0f, logow * scale, logoh * scale, Won ? 255 : 140);
+	} else {
+		int logow = 0;
+		int logoh = 0;
+		if (Shell_Image_Size(theme.Logo, logow, logoh) && logow > 0 && logoh > 0) {
+			float box = h - 64.0f;
+			float scale = std::min(box / logow, box / logoh);
+			logo = logow * scale + 40.0f;
+			// On the coloured block of a win the emblem is printed in black, like the text.
+			std::string emblem = theme.Logo;
+			if (Won && !holo) {
+				std::string black = emblem.substr(0, emblem.find_last_of('.')) + "_BLACK.PNG";
+				int bw = 0;
+				int bh = 0;
+				if (Shell_Image_Size(black.c_str(), bw, bh) && bw > 0) emblem = black;
+			}
+			canvas.Draw_Image(emblem.c_str(), x + w - 40.0f - logow * scale, y + (h - logoh * scale) / 2.0f, logow * scale, logoh * scale, Won ? 255 : 140);
+		}
 	}
 
 	float tx = x + 48.0f;
@@ -595,7 +636,7 @@ void DebriefScreenClass::Render_Banner(ShellCanvasClass & canvas, float x, float
 	std::string source = theme.Source;
 	if (!Campaign.empty()) source += " " SHELL_DOT " " + Campaign;
 	if (Cheats::Match_Unrated()) source += " " SHELL_DOT " UNRATED: CHEATS WERE USED";
-	Marquee(canvas, tx, y + 32.0f, tw, source.c_str(), SHELL_FONT_MONO, 22.0f, Won ? SHELL_BLACK : theme.Accent, 0.16f);
+	Marquee(canvas, tx, y + 32.0f, tw, source.c_str(), SHELL_FONT_MONO, 22.0f, (Won && !holo) ? SHELL_BLACK : theme.Accent, 0.16f);
 	Marquee(canvas, tx, y + 84.0f, tw, Won ? theme.Won : theme.Lost, SHELL_FONT_DISPLAY, 88.0f, ink, 0.1f);
 	char number[16];
 	snprintf(number, sizeof(number), "MSN %02d", Mission);
@@ -742,7 +783,7 @@ void DebriefScreenClass::Render_Graph(ShellCanvasClass & canvas, float x, float 
 
 	for (int line = 0; line <= 4; line++) {
 		float ly = gy + gh - gh * line / 4.0f;
-		canvas.Fill(gx, ly - 1.0f, gw, 2.0f, 0x1A1E23);
+		canvas.Fill(gx, ly - 1.0f, gw, 2.0f, SHELL_GRID);
 		int value = step * line;
 		char text[32];
 		if (value >= 1000) snprintf(text, sizeof(text), "%gK", value / 1000.0);

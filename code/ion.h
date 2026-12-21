@@ -122,13 +122,16 @@ class IonStormClass
 		static void Trigger_Lightning_Flash(void);
 		static void Weather_Read_Scenario_INI(CCINIClass const & ini);
 		static void Weather_Post_Load(void);
-		static void Weather_Config_Write(IStream * stream);
-		static void Weather_Config_Read(IStream * stream);
+		static bool Weather_Config_Write(IStream * stream);
+		static bool Weather_Config_Read(IStream * stream);
 		static void Weather_Flash(int strength);
+		static bool Weather_Is_Active(void);
 		static int Weather_Flash_Serial(void) { return(FlashSerial); }	// Read-only (ambient sound): changes with every lightning flash.
+		static bool Weather_Flash_Is_Close(void);						// Read-only (audio): last flash struck near the view.
 		static int Weather_Precip_Level(void) { return(PrecipLevel); }	// Read-only (ambient sound): precipitation 0..1024.
 		static int Weather_Ion_Level(void);						// Read-only (radio and picture interference): ion storm 0..1024; 0 in a Definitive regular storm.
 		static int Weather_Storm_Level(void);					// Read-only (radio and picture interference): Definitive regular storm 0..1024; 0 otherwise.
+		static int Sim_Ion_Warning_Frames(void);				// Sim: countdown frames remaining before scheduled ion storm breaks (0 if none/active).
 		static constexpr float STORM_INTERFERENCE = 0.33f;		// A regular storm's interference as a share of an ion storm's.
 		static void Weather_Lobby_Ion_Storms(SpecialClass & special, CCINIClass const & ini);	// Sim: the lobby's "Ion storms" into the match's special flags as the scenario is read.
 		static int Weather_Daylight(void);
@@ -136,8 +139,12 @@ class IonStormClass
 		static int Sim_Darkness(void);							// Sim: 0 day .. 1024 night, pure function of Frame.
 		static int Sim_Night_Penalty(void);						// Sim: Sim_Darkness scaled by tonight's moon (0 .. 1280, light model 3), for the night accuracy penalty.
 		static int Sim_Dust_Level(void);						// Sim: dust storm 0..1024, pure function of Frame, weather seed and [Weather].
+		static int Sim_Blizzard_Level(void);					// Sim: blizzard 0..1024 on snow theaters (0 otherwise).
 		static int Sim_Sight_Range(int sight);					// Sim: sight range in cells after the dust storm reduction.
 		static int Sim_Rain_Level(void);						// Sim: falling rain 0..1024 (0 on snow maps), pure function of Frame, weather seed and [Weather].
+		static int Sim_Wind_Speed(void);						// Sim: wind speed 0..1024, pure integer function of Frame and weather state.
+		static int Sim_Wetness(void);							// Sim: surface wetness 0..1024 (0 on snow maps).
+		static int Sim_Snow_Cover(void);						// Sim: accumulated snow cover 0..1024 on snow maps (0 otherwise).
 		static int Render_Night_Level(void);					// Render-only: 0 day .. 1024 night.
 		static float Render_Storm_Darkness(void);				// Render-only: 0 clear .. 1 ion storm, heavy rain/snow or dust storm (drives headlights).
 		static float Render_Cloud_Shadow(void);				// Render-only: GPU cloud shadow strength 0 .. 0.22.
@@ -149,9 +156,11 @@ class IonStormClass
 		static bool Render_Is_Mutated(void);					// Render-only: the map wears the Mutated look (atmosphere.h ENV_MUTATED).
 		static void Render_Surface_State(float & wet, float & rain, float & snow, float & dust);	// Render-only: surfaces' wetness, falling rain, snow dusting, dust film 0..1.
 		static float Render_Dust_Level(void);					// Render-only: GPU dust storm haze 0 .. 1.
+		static float Render_Blizzard_Level(void);				// Render-only: active blizzard strength 0 .. 1 (0 on calm snow maps).
 		static bool Render_Is_Blizzard(void);					// Render-only: the storm channel draws as a blizzard (snow theater).
 		static int Sim_Wind_Direction();	// Nearest map facing the wind blows toward.
 		static void Render_Wind(float & east, float & north);
+		static void Render_Base_Wind(float & east, float & north);	// Match-constant wind axis for spatial shader projections.
 		static int Render_Env(void);							// Render-only: the environment (atmosphere.h Atmosphere::Env).
 		static float Render_Wind_Storm(void);					// Render-only: light wind storm 0..1 with its gusts (a pure function of Frame, weather seed and [Weather] WindStorms); 0 most of the time.
 		static void Bench_Set_Atmosphere(char const * env, char const * kind, int level, int hour, int mode);	// Bench only (viewdiag.cpp): force environment, pinned event, level 0..100, hour and atmosphere mode.
@@ -159,6 +168,9 @@ class IonStormClass
 		static void Bench_Force_Flash(int frame);						// Bench only (viewdiag.cpp): start the pinned event's sky flash at this game frame.
 		static void Bench_Harmless_Bolt(Cell cell, unsigned seed);		// Bench only (viewdiag.cpp): fire a render-only harmless lightning strike at cell.
 		static void Render_Atmosphere_Sea(float & wind, float & rain, float & dust);	// Render-only: the environment atmosphere's wind, drizzle and dust as sea state inputs 0..1 (atmosphere.h).
+		static void Render_Atmo_Weather(float & rain, float & snow, float & dust, float & wind, bool & blizzard);	// Render-only: atmosphere event contributions for audio/foliage/surfaces.
+		static void Render_Atmo_Event(int & kind, float & level);						// Read-only (ambient audio): active Atmosphere::Kind and eased level 0..1.
+		static bool Render_Dust_Devil_Coord(Coord & coord);								// Read-only (ambient audio): active dust devil world position.
 		static float Render_Wind_Storm_Peak(void);				// Render-only: the same without the gusts (the spell's swell); particle counts follow it.
 		static int Night_Object_Brightness(int brightness);		// Render-only object brightness floor.
 		static float Render_Night_Headroom(bool object);		// Daylight colour over the colour drawn now (1 by day); object: with the floor above.

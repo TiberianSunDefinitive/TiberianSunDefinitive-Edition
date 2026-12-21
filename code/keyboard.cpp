@@ -55,6 +55,7 @@
 #include "keyboard.h"
 
 #include "_xmouse.h"
+#include "globals.h"
 #include "keyholdrule.h"
 #include "msgloop.h"
 #include "overlayhost.h"
@@ -379,7 +380,7 @@ char WWKeyboardClass::To_ASCII(unsigned short key)
  *=============================================================================================*/
 bool WWKeyboardClass::Down(unsigned short key)
 {
-	if (Spawner_Frame_Checksum() || Overlay_Is_Active()) {
+	if (Spawner_Frame_Checksum() || Overlay_Is_Active() || !GameInFocus) {
 		return(false);
 	}
 	key &= 0xFF;
@@ -388,7 +389,7 @@ bool WWKeyboardClass::Down(unsigned short key)
 		key = (key != VK_LBUTTON) ? VK_LBUTTON : VK_RBUTTON;
 	}
 
-	return(GetAsyncKeyState(key) != 0);
+	return((GetAsyncKeyState(key) & 0x8000) != 0);
 }
 
 
@@ -581,6 +582,12 @@ void WWKeyboardClass::Clear(void)
 	**	still remains keyboard related events in the windows message queue.
 	*/
 	Fill_Buffer_From_System();
+	Head = Tail;
+}
+
+
+void WWKeyboardClass::Clear_Buffer(void)
+{
 	Head = Tail;
 }
 

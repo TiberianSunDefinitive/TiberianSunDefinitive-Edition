@@ -143,6 +143,8 @@
 #include "shapeset.h"
 #include "spritefx.h"
 #include "damagefx.h"
+#include "cratetally.h"
+#include "cratefallback.h"
 #include "smudtype.h"
 #include "sun.h"
 #include "super.h"
@@ -153,10 +155,14 @@
 #include "tag.h"
 #include "terrain.h"
 #include "tiberium.h"
+#include "tiboverlay.h"
+#include "tibspreadstage.h"
+#include "tileallowlist.h"
 #include "tracker.h"
 #include "tube.h"
 #include "tunneltraffic.h"
 #include "wallslope.h"
+#include "watertunnel.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vein.h"
@@ -296,6 +302,7 @@ CellClass::CellClass(void) :
 	IsBridgeEastWest(false),
 	IsBridgeSurface(false),
 	IsBridgeDamaged(false),
+	BridgeHealth(0),
 	IsToGrowIce(false),
 	IsToGrowVeins(false),
 	IsOvershadowed(false),
@@ -518,15 +525,24 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 		TiberiumType tib = Tiberium_Type_Here();
 		if (tib != TIBERIUM_NONE) {
 			TiberiumClass * tiberium = Tiberiums[tib];
+			if (tiberium == NULL || tiberium->Overlay == NULL) {
+				return;
+			}
 
 			int index;
 			if (Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && tiberium->RampVariety >= 8) {
-				index = tiberium->Variety + tiberium->Overlay->HeapID + tiberium->RampVariety / 4 * (Ramp - 1) + CellID.X * CellID.Y % (tiberium->RampVariety / 4);
+				index = TibOverlay::Slope_Overlay_Index(tiberium->Overlay->HeapID, tiberium->Variety, tiberium->RampVariety, Ramp, CellID.X * CellID.Y, OverlayTypes.Count());
 			} else {
-				index = tiberium->Overlay->HeapID + CellID.X * CellID.Y % std::max(1, tiberium->Variety);
+				index = TibOverlay::Flat_Overlay_Index(tiberium->Overlay->HeapID, std::max(1, tiberium->Variety), CellID.X * CellID.Y, OverlayTypes.Count());
+			}
+			if (index < 0) {
+				return;
 			}
 
 			ShapeSet * shape = (ShapeSet *)OverlayTypes[index]->Get_Image_Data();
+			if (shape == NULL) {
+				return;
+			}
 			RGBClass color = shape->Get_Color(OverlayData);
 
 			if ((Overlay >= OVERLAY_TIBERIUM2_01 && Overlay <= OVERLAY_TIBERIUM2_12) ||
@@ -2483,13 +2499,17 @@ void CellClass::Clear_Alpha_Tile(Point2D const & drawpoint, Rect const & cliprec
 
 static ShapeSet const * Tiberium_Overlay_Image(CellClass const & cell, TiberiumClass const & tiberium)
 {
-	int overlay = tiberium.Overlay->HeapID;
+	if (tiberium.Overlay == NULL) {
+		return(NULL);
+	}
+	int overlay;
 	if (cell.Ramp >= RAMP_WEST && cell.Ramp <= RAMP_SOUTH && tiberium.RampVariety >= 8) {
-		overlay += tiberium.Variety
-			+ tiberium.RampVariety / 4 * (cell.Ramp - 1)
-			+ cell.CellID.X * cell.CellID.Y % (tiberium.RampVariety / 4);
+		overlay = TibOverlay::Slope_Overlay_Index(tiberium.Overlay->HeapID, tiberium.Variety, tiberium.RampVariety, cell.Ramp, cell.CellID.X * cell.CellID.Y, OverlayTypes.Count());
 	} else {
-		overlay += cell.CellID.X * cell.CellID.Y % std::max(1, tiberium.Variety);
+		overlay = TibOverlay::Flat_Overlay_Index(tiberium.Overlay->HeapID, std::max(1, tiberium.Variety), cell.CellID.X * cell.CellID.Y, OverlayTypes.Count());
+	}
+	if (overlay < 0) {
+		return(NULL);
 	}
 	return((ShapeSet const *)OverlayTypes[overlay]->Get_Image_Data());
 }
@@ -4433,7 +4453,9 @@ bool CellClass::Goodie_Check(FootClass * object)
 					break;
 
 				case CRATE_DARKNESS:
-					//if (object->House->IsGPSActive) powerup = CRATE_MONEY;
+					if (CrateFallback::Should_Fall_Back_To_Money(true, Scen->Special.IsShroud)) {
+						powerup = CRATE_MONEY;
+					}
 					break;
 
 				case CRATE_ARMOR:
@@ -4449,13 +4471,9 @@ bool CellClass::Goodie_Check(FootClass * object)
 					break;
 
 				case CRATE_REVEAL:
-//					if (object->House->IsVisionary) {
-//						if (object->House->IsGPSActive) {
-//							powerup = CRATE_MONEY;
-//						} else {
-//							powerup = CRATE_DARKNESS;
-//						}
-//					}
+					if (CrateFallback::Should_Fall_Back_To_Money(true, Scen->Special.IsShroud)) {
+						powerup = CRATE_MONEY;
+					}
 					break;
 
 				case CRATE_CLOAK:
@@ -4501,7 +4519,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 		/*
 		**	Keep track of the number of each type of crate found
 		*/
-		if (Session.Type == GAME_INTERNET) {
+		if (CrateTally::Should_Count_Pickup(Session.Type != GAME_NORMAL, object->House != NULL && object->House->TotalCrates != NULL)) {
 			object->House->TotalCrates->Increment_Unit_Total(powerup);
 		}
 
@@ -5177,7 +5195,7 @@ bool CellClass::Can_Tiberium_Spread(void) const
 
 	if (tiberium == TIBERIUM_NONE) return(false);
 
-	if (OverlayData <= tiberium / 2) return(false);
+	if (!TibSpreadStage::Can_Spread_At_Stage(OverlayData, Tiberiums[tiberium]->MinSpreadStage, (int)tiberium)) return(false);
 
 	if (Tiberiums[tiberium]->SpreadPercentage < 0.00001) return(false);
 
@@ -5226,7 +5244,7 @@ bool CellClass::Grow_Tiberium(void)
  * HISTORY:                                                                                    *
  *   08/14/1996 JLB : Created.                                                                 *
  *=============================================================================================*/
-bool CellClass::Spread_Tiberium(bool forced)
+bool CellClass::Spread_Tiberium(bool forced, int stage_override)
 {
 	if (!forced) {
 		if (!Can_Tiberium_Spread()) return(false);
@@ -5243,12 +5261,15 @@ bool CellClass::Spread_Tiberium(bool forced)
 	}
 
 	TiberiumClass * tiberium = Tiberiums[tibtype];
+	int const spawn_stage = (stage_override >= 0)
+		? std::clamp(stage_override, 0, std::max(0, tiberium->FrameCount - 1))
+		: TibSpreadStage::Effective_Spawn_Stage(tiberium->SpreadSpawnStage, tiberium->FrameCount);
 	FacingType offset = Random_Pick(FACING_N, FACING_NW);
 	for (FacingType index = FACING_N; index < FACING_COUNT; index++) {
 		CellClass * newcell = &Adjacent_Cell(FacingType(Facing_Add(index, offset))); //was (index+offset);
 
 		if (newcell != NULL && newcell->Can_Tiberium_Germinate(tiberium)) {
-			return(newcell->Place_Tiberium(tibtype, 5));
+			return(newcell->Place_Tiberium(tibtype, spawn_stage));
 		}
 	}
 	return(false);
@@ -5296,6 +5317,8 @@ bool CellClass::Can_Tiberium_Germinate(TiberiumClass const * tiberium) const
 	if (Ramp > RAMP_STEEP_SW || (Ramp != RAMP_NONE && tiberium != NULL && tiberium->RampVariety == 0)) return(false);
 
 	if (ITType >= ISOTILE_FIRST && ITType < IsometricTileTypes.Count() && !IsometricTileTypes[ITType]->IsAllowTiberium) return(false);
+	int const tile_idx = TileAllowlist::Fallback_Tile_Index(ITType, IsometricTileTypes.Count(), ISOTILE_FIRST);
+	if (tile_idx >= 0 && !TileAllowlist::Allows_Name(IsometricTileTypes[tile_idx]->AllowedTiberiumsRaw, tiberium != NULL ? static_cast<char const *>(tiberium->IniName) : "")) return(false);
 
 	if (!Is_Clear_To_Move(SPEED_TRACK, true, true)) return(false);
 
@@ -5404,6 +5427,11 @@ void CellClass::Serialize(SaveStreamClass & stream)
 	SERIALIZE_BIT(stream, IsHorizontalLine);
 	SERIALIZE_BIT(stream, IsVerticalLine);
 	SERIALIZE_BIT(stream, IsFogged);
+	if (stream.Version() >= SaveStamps::Extended_Vars_Prereqs_And_Bridges) {
+		stream.Serialize(BridgeHealth);
+	} else if (stream.Is_Loading()) {
+		BridgeHealth = 0;
+	}
 }
 
 
@@ -5441,6 +5469,10 @@ void CellClass::Recalc_Passability(void)
 
 	if (Overlay != OVERLAY_NONE) {
 		OverlayTypeClass const * overlay = OverlayTypes[Overlay];
+		if (WaterTunnel::Is_Water_Tunnel_Overlay(Land == LAND_TUNNEL, overlay->IsWaterTunnel)) {
+			Passability = PASSABLE_WATER;
+			return;
+		}
 		if (overlay->IsCrushable) {
 			Passability = PASSABLE_CRUSH;
 			return;
@@ -5455,7 +5487,8 @@ void CellClass::Recalc_Passability(void)
 		}
 	}
 
-	if (Land == LAND_WATER || Land == LAND_BEACH) {
+	if (Land == LAND_WATER || Land == LAND_BEACH
+		|| (ITType >= ISOTILE_FIRST && ITType < IsometricTileTypes.Count() && WaterTunnel::Is_Water_Tunnel_Tile(Land == LAND_TUNNEL, IsometricTileTypes[ITType]->IsWaterTunnel))) {
 		Passability = PASSABLE_WATER;
 		return;
 	}
@@ -6510,6 +6543,10 @@ int CellClass::Get_Veinhole_Dummy_Vein_Data(void) const
 /// <returns>bool; May veins be placed here?</returns>
 bool CellClass::Can_Place_Veins(void)
 {
+	int const tile_idx = TileAllowlist::Fallback_Tile_Index(ITType, IsometricTileTypes.Count(), ISOTILE_FIRST);
+	if (tile_idx >= 0 && !IsometricTileTypes[tile_idx]->IsAllowVeins) {
+		return(false);
+	}
 	if (Ramp <= RAMP_STEEP_SW) {
 		if (Land != LAND_WATER && Land != LAND_ROCK && Land != LAND_ICE && Land != LAND_BEACH) {
 			if (Overlay == OVERLAY_NONE || OverlayTypes[Overlay]->IsVeins) {
@@ -6612,7 +6649,7 @@ void CellClass::Redraw_Veins(void)
 /// </summary>
 /// <param name="frames">The generator the random part of each frame is drawn from; NULL for the
 /// scenario's synchronised generator (the match). The map generator passes one seeded from the map.</param>
-void CellClass::Place_Veins(Random2Class * frames)
+void CellClass::Place_Veins(Random2Class * frames, int slope_depth, int max_slope_depth)
 {
 	// The match draws from the scenario's synchronised generator as it always has.
 	Random2Class & draw = (frames != NULL) ? *frames : Scen->RandomNumber;
@@ -6651,33 +6688,38 @@ void CellClass::Place_Veins(Random2Class * frames)
 					continue;
 				}
 
+				bool const can_spread = VeinSlope::Can_Spread_To(slope_depth, Height, adjacent.Ramp, adjacent.Height, max_slope_depth);
 				if (adjacent.Ramp == RAMP_NONE) {
-					int frame = adjacent.Get_Vein_Frame();
-					if (adjacent.Overlay == OVERLAY_NONE || (frame <= 15 && adjacent.OverlayData / 3 != frame)) {
-						Rect adjrect(0, 0, 0, 0);
-						adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect()));
-						adjacent.Overlay = OVERLAY_VEINS;
-						adjacent.OverlayData = 3 * frame + abs(draw() % 3);
-						adjacent.Recalc_Attributes();
-						Point2D origin = TacticalRect.TopLeft;
-						adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect())) - origin;
-						if (TacticalMap != NULL) {
-							TacticalMap->Register_Dirty_Area(adjrect);
+					if (can_spread || adjacent.Overlay == OVERLAY_VEINS) {
+						int frame = adjacent.Get_Vein_Frame();
+						if (adjacent.Overlay == OVERLAY_NONE || (frame <= 15 && adjacent.OverlayData / 3 != frame)) {
+							Rect adjrect(0, 0, 0, 0);
+							adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect()));
+							adjacent.Overlay = OVERLAY_VEINS;
+							adjacent.OverlayData = 3 * frame + abs(draw() % 3);
+							adjacent.Recalc_Attributes();
+							Point2D origin = TacticalRect.TopLeft;
+							adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect())) - origin;
+							if (TacticalMap != NULL) {
+								TacticalMap->Register_Dirty_Area(adjrect);
+							}
 						}
 					}
 				} else if (adjacent.Ramp <= RAMP_STEEP_SW) {
-					Rect adjrect(0, 0, 0, 0);
-					adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect()));
-					adjacent.Overlay = OVERLAY_VEINS;
-					if (adjacent.Ramp <= RAMP_SOUTH) {
-						adjacent.OverlayData = 2 * adjacent.Ramp + (abs(draw()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
-					} else {
-						adjacent.OverlayData = abs(draw()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
-					}
-					adjacent.Recalc_Attributes();
-					adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
-					if (TacticalMap != NULL) {
-						TacticalMap->Register_Dirty_Area(adjrect);
+					if (can_spread) {
+						Rect adjrect(0, 0, 0, 0);
+						adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect()));
+						adjacent.Overlay = OVERLAY_VEINS;
+						if (adjacent.Ramp <= RAMP_SOUTH) {
+							adjacent.OverlayData = 2 * adjacent.Ramp + (abs(draw()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
+						} else {
+							adjacent.OverlayData = abs(draw()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
+						}
+						adjacent.Recalc_Attributes();
+						adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
+						if (TacticalMap != NULL) {
+							TacticalMap->Register_Dirty_Area(adjrect);
+						}
 					}
 				}
 
@@ -6692,7 +6734,9 @@ void CellClass::Place_Veins(Random2Class * frames)
 		}
 
 		rect = Union(rect, Union(Overlay_Render_Rect(), Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
-		TacticalMap->Register_Dirty_Area(rect);
+		if (TacticalMap != NULL) {
+			TacticalMap->Register_Dirty_Area(rect);
+		}
 		Recalc_Attributes();
 	}
 }
@@ -7456,12 +7500,16 @@ bool CellClass::Place_Tiberium(TiberiumType tib, int data)
 	if (data < tiberium->FrameCount) {
 		if (Can_Tiberium_Germinate(tiberium)) {
 			int const flat_variety = std::max(1, tiberium->Variety);
-			OverlayTypeClass const * otype = NULL;
+			int ovl_idx = -1;
 			if (Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && tiberium->RampVariety >= 8) {
-				otype = OverlayTypes[tiberium->Overlay->HeapID + tiberium->Variety + 2 * Ramp + (Random_Pick(0, 1) - 2)];
+				ovl_idx = TibOverlay::Slope_Overlay_Index(tiberium->Overlay->HeapID, tiberium->Variety, tiberium->RampVariety, Ramp, Random_Pick(0, 1), OverlayTypes.Count());
 			} else {
-				otype = OverlayTypes[tiberium->Overlay->HeapID + Random_Pick(0, flat_variety - 1)];
+				ovl_idx = TibOverlay::Flat_Overlay_Index(tiberium->Overlay->HeapID, flat_variety, Random_Pick(0, flat_variety - 1), OverlayTypes.Count());
 			}
+			if (ovl_idx < 0) {
+				return(false);
+			}
+			OverlayTypeClass const * otype = OverlayTypes[ovl_idx];
 			new OverlayClass(otype, Fetch_CellID());
 			if (Tiberium_Type_Here() != tib) {
 				return(false);

@@ -15,26 +15,29 @@
 
 #include "ahandle.h"
 
+#include "audiodsp.h"
+#include "audioengine.h"
 #include "dsaudio.h"
 #include "dbgprint.h"
 #include "gametime.h"
 #include "vqaplayp.h"
 
+#include <algorithm>
 #include <cassert>
 
-/// use of this is a bug..
-#ifndef DSBCAPS_GETCURRENTPOSITION2
-#define DSBCAPS_GETCURRENTPOSITION2	0x00010000
-#endif
-
 Ahandle _handles[Ahandle::MAX_HANDLES];
-
-bool _restore_primary = false;
-WAVEFORMATEX _restore_format;
 
 AHANDLE_CALLBACK_1 _AHandleCallbackFunc1;
 AHANDLE_CALLBACK_2 _AHandleCallbackFunc2;
 
+static float Vqa_Linear_Gain(unsigned int volume)
+{
+	int const ds = Convert_HMI_To_Direct_Sound_Volume(std::clamp(static_cast<int>(volume & 255u), 0, 255));
+	if (ds <= -10000) {
+		return 0.0f;
+	}
+	return std::clamp(AudioDsp::Db_To_Gain(static_cast<float>(ds) / 100.0f), 0.0f, 1.0f);
+}
 
 /// private, call handler instead
 
@@ -48,8 +51,7 @@ long __cdecl Resume_Audio_Handler(VQAHandleP *vqap);
 long __cdecl Load_Audio_Handler(VQAHandleP *vqap, void *buffer, long nbytes);
 void CALLBACK AudioCallback(UINT uTimerID, UINT, DWORD_PTR dwUser, DWORD_PTR, DWORD_PTR);
 _STATIC unsigned long Get_Playback_Position(VQAHandle *vqa, Ahandle *handle, VQAConfig *config);
-
-_STATIC BOOL Move_HMI_Audio_Block_To_Direct_Sound_Buffer(VQAHandleP *vqap);
+_STATIC BOOL Push_Vqa_Audio_Block(VQAHandleP *vqap);
 
 unsigned long __cdecl Timer_Callback_Audio_Handler(VQAHandle *vqa)
 {
@@ -60,14 +62,10 @@ unsigned long __cdecl Timer_Callback_Audio_Handler(VQAHandle *vqa)
 	unsigned long t;
 
 	if (handle->Flags & AHANDLEF_IS_PAUSED) {
-#ifdef _DEBUG
-		DebugString("Ahandle: Paused %ld\n", handle->TickCount);
-#endif
 		return(handle->TickCount);
 	}
 
 	t = Simple_Timer_Callback_Audio_Handler(NULL) - handle->PauseAdjust;
-
 	d = Get_Playback_Position(vqa, handle, config);
 
 	if (d > 0 && d <= handle->LastPlaybackPosition) {
@@ -99,44 +97,14 @@ unsigned long Get_Playback_Position(VQAHandle *vqa, Ahandle *audio, VQAConfig *c
 	assert(audio != 0);
 	assert(config != 0);
 
-	unsigned long s = audio->SecondaryBufferSize;
-	assert(s > 0);
-
-	unsigned long dma_diff;
-	unsigned long totalbytes;
-	DWORD				play_cursor;		//Position that direct sound is reading from
-	DWORD				write_cursor;		//Position in buffer that we can write to
-
 	EnterCriticalSection(&audio->CriticalSection);
-
+	uint64_t totalbytes = audio->Stream ? AudioEngine::Stream_Played_Bytes(audio->Stream) : 0;
 	long r = vqap->RepeatedBuffers;
-	long l = audio->LastChunkPosition;
-	long m = audio->ChunksMovedToAudioBuffer;
-
-	totalbytes = config->HMIBufSize * m;
-
-	if (audio->SecondaryBufferPtr &&
-		audio->SecondaryBufferPtr->GetCurrentPosition (&play_cursor, &write_cursor) == S_OK) {
-		if (l) {
-			totalbytes += play_cursor;
-		} else {
-			if (play_cursor >= (s / 2)) {
-				totalbytes += play_cursor - (s / 2);
-			} else {
-				if (totalbytes > 0) {
-					totalbytes += play_cursor + (s / 2);
-				}
-			}
-		}
-	}
-
 	LeaveCriticalSection(&audio->CriticalSection);
 
-	dma_diff = totalbytes - config->HMIBufSize * r;
-	if (dma_diff > totalbytes) {
-		dma_diff = 0;
-	}
-	return(dma_diff);
+	uint64_t repeat_bytes = static_cast<uint64_t>(config->HMIBufSize) * static_cast<uint64_t>(std::max(0L, r));
+	uint64_t dma_diff = (totalbytes > repeat_bytes) ? (totalbytes - repeat_bytes) : 0;
+	return static_cast<unsigned long>(dma_diff);
 }
 
 
@@ -190,10 +158,7 @@ intptr_t __cdecl Stream_Audio_Handler(VQAHandle *vqa, long action, void *buffer,
 
 long __cdecl Open_Audio_Handler(VQAHandleP *vqap, AhandleInitParams *params, long b)
 {
-	DSCAPS dscaps;
-
-	DebugString("Opening VQ audio handler\n");
-	DebugString("Current thread ID is %08x\n", GetCurrentThreadId());
+	DebugString("Opening VQ audio handler (AudioEngine)\n");
 
 	if (!Audio_Available()) {
 		return(VQAERR_AUDIO);
@@ -208,15 +173,14 @@ long __cdecl Open_Audio_Handler(VQAHandleP *vqap, AhandleInitParams *params, lon
 	}
 
 	if (index != 1 && b == sizeof(AhandleInitParams)) {
-
 		VQAConfig *config = &vqap->Config;
-
 		vqap->AudioHandleIndex = index;
 
 		Ahandle *handle = &_handles[index];
 		memset(handle, 0, sizeof(*handle));
 		handle->Used = TRUE;
 		handle->Volume = config->Volume;
+		config->LatencyAdjustment = 0;
 
 		InitializeCriticalSection(&handle->CriticalSection);
 
@@ -230,63 +194,14 @@ long __cdecl Open_Audio_Handler(VQAHandleP *vqap, AhandleInitParams *params, lon
 			}
 		}
 
-		memset(&dscaps, 0, sizeof(dscaps));
-		dscaps.dwSize = sizeof(DSCAPS);
-
-		DebugString("Audio.Lock_Mutex\n");
-		Audio.Lock_Mutex();
-
-		Direct_Sound_Object()->GetCaps(&dscaps);
-
-		if (dscaps.dwFlags & DSCAPS_EMULDRIVER) {
-			DebugString("Ahandle detected emulated sound driver. LatencyAdjustment = %ld ticks\n", config->LatencyAdjustment);
-		} else {
-			config->LatencyAdjustment = 0;
-		}
-
-		DebugString("Audio.Get_Primary_Buffer()\n");
-
-		memset(&_restore_format, 0, sizeof(_restore_format));
-		WAVEFORMATEX format;
-		memset(&format, 0, sizeof(format));
-
-		DebugString("Getting current primary buffer format\n");
-		Direct_Sound_Primary_Buffer()->GetFormat(&_restore_format, sizeof(_restore_format), NULL);
-
-		_restore_primary = false;
-		if (params->Channels != _restore_format.nChannels || params->SampleRate != _restore_format.nSamplesPerSec || params->BitsPerSample != _restore_format.wBitsPerSample) {
-			DebugString("Changing primary buffer format\n");
-			Audio.Stop_Primary_Sound_Buffer();
-			DebugString("Primary buffer stopped\n");
-			_restore_primary = true;
-
-			format.wFormatTag		= WAVE_FORMAT_PCM;
-			format.nSamplesPerSec	= params->SampleRate;
-			format.nChannels		= params->Channels;
-			format.wBitsPerSample	= (short) params->BitsPerSample;
-			format.nBlockAlign		= (unsigned short)( (params->BitsPerSample/8) * params->Channels);
-			format.nAvgBytesPerSec	= params->SampleRate * format.nBlockAlign;
-
-			Direct_Sound_Primary_Buffer()->SetFormat(&format);
-			DebugString("Primary buffer format changed\n");
-			Audio.Start_Primary_Sound_Buffer(false);
-		}
-
-		DebugString("Audio.Unlock_Mutex\n");
-		Audio.Unlock_Mutex();
-
 		handle->Channels = params->Channels;
 		handle->BitsPerSample = params->BitsPerSample;
 		handle->InitFlags = params->Flags;
 		_AHandleCallbackFunc1 = (AHANDLE_CALLBACK_1)params->Callback1;
 		_AHandleCallbackFunc2 = (AHANDLE_CALLBACK_2)params->Callback2;
 
-		DebugString("Calling timeBeginPeriod\n");
-		if (timeBeginPeriod(1000/VQA_TIMETICKS) != TIMERR_NOCANDO) {
-			DebugString("Creating VQ audio timer thread\n");
-			// Set orf 60hz timer
-			handle->TimerHandle = timeSetEvent ( 1000/VQA_TIMETICKS , 1 , AudioCallback , (DWORD_PTR)vqap , TIME_PERIODIC);
-			DebugString("VQ audio handler opened OK\n");
+		if (timeBeginPeriod(1000 / VQA_TIMETICKS) != TIMERR_NOCANDO) {
+			handle->TimerHandle = timeSetEvent(1000 / VQA_TIMETICKS, 1, AudioCallback, (DWORD_PTR)vqap, TIME_PERIODIC);
 			if (handle->TimerHandle != 0) {
 				return(VQAERR_NONE);
 			}
@@ -299,56 +214,26 @@ long __cdecl Open_Audio_Handler(VQAHandleP *vqap, AhandleInitParams *params, lon
 
 long __cdecl Close_Audio_Handler(VQAHandleP *vqap)
 {
-	DebugString("Closing VQ audio handler\n");
-
 	Ahandle *handle = &_handles[vqap->AudioHandleIndex];
 
 	if (handle->Used == 1) {
-
-		if (handle->SecondaryBufferPtr != NULL) {
-			DebugString("Stop_Audio_Handler\n");
+		if (handle->Stream != NULL) {
 			Stop_Audio_Handler(vqap);
 		}
 
-		DebugString("Calling timeKillEvent\n");
 		timeKillEvent(handle->TimerHandle);
 		handle->TimerHandle = 0;
-
-		DebugString("Calling timeEndPeriod\n");
-		timeEndPeriod(1000/VQA_TIMETICKS);
-
+		timeEndPeriod(1000 / VQA_TIMETICKS);
 		handle->Used = false;
-
-		if (_restore_primary) {
-			DebugString("Changing primary buffer format back to original\n");
-			_restore_primary = false;
-
-			DebugString("Audio.Lock_Mutex()\n");
-			Audio.Lock_Mutex();
-
-			DebugString("Stopping primary buffer\n");
-			Audio.Stop_Primary_Sound_Buffer();
-
-			DebugString("Calling SetFormat\n");
-			Direct_Sound_Primary_Buffer()->SetFormat(&_restore_format);
-
-			Audio.Start_Primary_Sound_Buffer(false);
-
-			DebugString("Audio.Unlock_Mutex()\n");
-			Audio.Unlock_Mutex();
-		}
-		DebugString("Deleting the critical section object\n");
 		DeleteCriticalSection(&handle->CriticalSection);
 	}
 
-	DebugString("VQ audio handler closed OK\n");
 	return(VQAERR_NONE);
 }
 
 
 long __cdecl Start_Audio_Handler(VQAHandleP *vqap)
 {
-	/* Dereference commonly used data members for quicker access. */
 	VQAConfig *config = &vqap->Config;
 	Ahandle *audio = &_handles[vqap->AudioHandleIndex];
 
@@ -358,66 +243,35 @@ long __cdecl Start_Audio_Handler(VQAHandleP *vqap)
 
 	EnterCriticalSection(&audio->CriticalSection);
 
-	assert(audio->SecondaryBufferPtr == NULL);
-
-	/*
-	**	If we already have a direct sound secondary buffer then get rid of it
-	*/
-	if (audio->SecondaryBufferPtr != NULL){
-		audio->SecondaryBufferPtr->Stop();
-		audio->SecondaryBufferPtr->Release();
-		audio->SecondaryBufferPtr = NULL;
+	if (audio->Stream != NULL) {
+		AudioEngine::Destroy_Stream(audio->Stream);
+		audio->Stream = NULL;
 	}
 
-	/*
-	**	Make it big enough for 2 blocks of HMI data
-	*/
-	audio->SecondaryBufferSize = config->HMIBufSize*2;
+	audio->SecondaryBufferSize = std::max<unsigned long>(config->HMIBufSize * 2, 16384u);
+	AudioEngine::PcmFormat const fmt = (audio->BitsPerSample == 8) ? AudioEngine::PCM_U8 : AudioEngine::PCM_S16;
+	audio->Stream = AudioEngine::Create_Stream(
+		AudioEngine::BUS_MOVIE,
+		fmt,
+		std::clamp<int>(audio->Channels, 1, 2),
+		std::max<int>(audio->SampleRate, 8000),
+		static_cast<int>(audio->SecondaryBufferSize));
 
-	/*
-	**	Define the format for the secondary sound buffer
-	*/
-	memset (&audio->BufferDesc , 0 , sizeof(DSBUFFERDESC));
-	audio->BufferDesc.dwSize				= sizeof(DSBUFFERDESC);
-	audio->BufferDesc.dwFlags				= DSBCAPS_CTRLVOLUME|DSBCAPS_GETCURRENTPOSITION2;
-	audio->BufferDesc.dwBufferBytes		= audio->SecondaryBufferSize;
-	audio->BufferDesc.lpwfxFormat 		= (LPWAVEFORMATEX) &audio->DsBuffFormat;
-	memset (&audio->DsBuffFormat , 0 , sizeof(WAVEFORMATEX));
-	audio->DsBuffFormat.wFormatTag		= WAVE_FORMAT_PCM;
-	audio->DsBuffFormat.nSamplesPerSec	= audio->SampleRate;
-	audio->DsBuffFormat.nChannels			= audio->Channels;
-	audio->DsBuffFormat.wBitsPerSample	= audio->BitsPerSample;
-	audio->DsBuffFormat.nBlockAlign		= (short) ((audio->DsBuffFormat.wBitsPerSample/8) * audio->DsBuffFormat.nChannels);
-	audio->DsBuffFormat.nAvgBytesPerSec	= audio->DsBuffFormat.nSamplesPerSec * audio->DsBuffFormat.nBlockAlign;
-
-	/*
-	**	Create the secondary sound buffer object
-	*/
-	Audio.Lock_Mutex();
-	Direct_Sound_Object()->CreateSoundBuffer (&audio->BufferDesc , &audio->SecondaryBufferPtr , NULL);
-	Audio.Unlock_Mutex();
-
-	if (audio->SecondaryBufferPtr == NULL) {
+	if (audio->Stream == NULL) {
 		LeaveCriticalSection(&audio->CriticalSection);
 		return(VQAERR_AUDIO);
 	}
 
-	/* Start playback */
 	_AHandleCallbackFunc1((VQAHandle *)vqap);
 	_AHandleCallbackFunc1((VQAHandle *)vqap);
 	audio->AudioBufWriteIndex = 0;
 	audio->EndLastAudioChunk = 0;
 	audio->ChunksMovedToAudioBuffer = 0;
-	audio->SecondaryBufferPtr->SetCurrentPosition (0);
 
-	/*
-	**	Set the volume
-	*/
-	audio->SecondaryBufferPtr->SetVolume(Convert_HMI_To_Direct_Sound_Volume(audio->Volume & 255));
-
-	HRESULT return_code = audio->SecondaryBufferPtr->Play(0, 0, DSBPLAY_LOOPING);
+	AudioEngine::Stream_Set_Volume(audio->Stream, Vqa_Linear_Gain(audio->Volume));
+	bool const ok = AudioEngine::Stream_Start(audio->Stream);
 	LeaveCriticalSection(&audio->CriticalSection);
-	return(return_code == DS_OK ? VQAERR_NONE : VQAERR_AUDIO);
+	return(ok ? VQAERR_NONE : VQAERR_AUDIO);
 }
 
 
@@ -435,7 +289,7 @@ long __cdecl Load_Audio_Handler(VQAHandleP *vqap, void *buffer, long nbytes)
 		handle->AudioBuf[readindex] = buffer;
 		handle->AudioBufSize[readindex] = nbytes;
 		handle->AudioBufInUse[readindex] = TRUE;
-		Move_HMI_Audio_Block_To_Direct_Sound_Buffer(vqap);
+		Push_Vqa_Audio_Block(vqap);
 		int index = readindex + 1;
 		if (index >= Ahandle::MAX_BUFFERS) {
 			index = 0;
@@ -453,12 +307,10 @@ long __cdecl Pause_Audio_Handler(VQAHandleP *vqap)
 	Ahandle *handle = &_handles[vqap->AudioHandleIndex];
 
 	EnterCriticalSection(&handle->CriticalSection);
-
-	if (handle->Used == true && handle->SecondaryBufferPtr != NULL) {
-		handle->SecondaryBufferPtr->Stop();
+	if (handle->Used == true && handle->Stream != NULL) {
+		AudioEngine::Stream_Stop(handle->Stream);
 	}
 	handle->Flags |= AHANDLEF_IS_PAUSED;
-
 	LeaveCriticalSection(&handle->CriticalSection);
 
 	return(VQAERR_NONE);
@@ -469,21 +321,16 @@ long __cdecl Play_Audio_Handler(VQAHandleP *vqap)
 {
 	Ahandle *handle = &_handles[vqap->AudioHandleIndex];
 
-	long rc;
-	if (!handle->Used || handle->SecondaryBufferPtr == NULL) {
+	if (!handle->Used || handle->Stream == NULL) {
 		return(VQAERR_AUDIO);
 	}
 
 	EnterCriticalSection(&handle->CriticalSection);
-
-	rc = handle->SecondaryBufferPtr->Play(0, 0, DSBPLAY_LOOPING);
-	if (rc == S_OK) {
+	long rc = VQAERR_AUDIO;
+	if (AudioEngine::Stream_Start(handle->Stream)) {
 		handle->PauseAdjust = Simple_Timer_Callback_Audio_Handler(NULL) - handle->LastTimerTick;
-		DebugString("Ahandle: PauseAdjust %ld\n", handle->PauseAdjust);
 		handle->Flags &= ~AHANDLEF_IS_PAUSED;
 		rc = VQAERR_NONE;
-	} else {
-		rc = VQAERR_AUDIO;
 	}
 	LeaveCriticalSection(&handle->CriticalSection);
 
@@ -495,59 +342,26 @@ long __cdecl Stop_Audio_Handler(VQAHandleP *vqap)
 {
 	Ahandle *handle = &_handles[vqap->AudioHandleIndex];
 
-	if (handle->SecondaryBufferPtr != NULL) {
-
+	if (handle->Stream != NULL) {
 		EnterCriticalSection(&handle->CriticalSection);
-		handle->SecondaryBufferPtr->Stop();
-		handle->SecondaryBufferPtr->Release();
-		handle->SecondaryBufferPtr = NULL;
+		AudioEngine::Destroy_Stream(handle->Stream);
+		handle->Stream = NULL;
 		handle->AudioBufReadIndex = 0;
 		handle->AudioBufWriteIndex = 0;
 		for (int i = 0; i < Ahandle::MAX_BUFFERS; i++) {
 			handle->AudioBufInUse[i] = false;
 		}
-
 		LeaveCriticalSection(&handle->CriticalSection);
 	}
 	return(VQAERR_NONE);
 }
 
 
-/****************************************************************************
-*
-* NAME
-*     AudioCallback - Sound system callback.
-*
-* SYNOPSIS
-*     AudioCallback(DriverHandle, Action, SampleID)
-*
-*     void AudioCallback(WORD, WORD, WORD);
-*
-* FUNCTION
-*     Our custom audio callback routine that services HMI.
-*
-* INPUTS
-*     DriverHandle - HMI driver handle.
-*     Action       - Action taken.
-*     SampleID     - ID of sample.
-*
-* RESULT
-*     NONE
-*
-****************************************************************************/
-void CALLBACK AudioCallback ( UINT uTimerID, UINT, DWORD_PTR dwUser, DWORD_PTR, DWORD_PTR )
+void CALLBACK AudioCallback(UINT uTimerID, UINT, DWORD_PTR dwUser, DWORD_PTR, DWORD_PTR)
 {
-	Ahandle  	*audio;
-	DWORD			play_cursor;		//Position that direct sound is reading from
-	DWORD			write_cursor;		//Position in buffer that we can write to
-	HRESULT		return_code;
-	bool			buffer_stopped = false;
-	DWORD			status;
-
 	VQAHandle *vqa = (VQAHandle *)dwUser;
 	VQAHandleP *vqap = (VQAHandleP *)dwUser;
-
-	audio = &_handles[vqap->AudioHandleIndex];
+	Ahandle *audio = &_handles[vqap->AudioHandleIndex];
 
 	if (InterlockedIncrement(&audio->SuspendAudioCallback) != TRUE || (audio->Flags & AHANDLEF_IS_PAUSED)) {
 		InterlockedDecrement(&audio->SuspendAudioCallback);
@@ -556,49 +370,20 @@ void CALLBACK AudioCallback ( UINT uTimerID, UINT, DWORD_PTR dwUser, DWORD_PTR, 
 
 	EnterCriticalSection(&audio->CriticalSection);
 
-	if (!audio->SecondaryBufferPtr || audio->TimerHandle != uTimerID)  {
+	if (!audio->Stream || audio->TimerHandle != uTimerID) {
 		LeaveCriticalSection(&audio->CriticalSection);
 		InterlockedDecrement(&audio->SuspendAudioCallback);
 		return;
 	}
 
-	return_code = audio->SecondaryBufferPtr->GetStatus(&status);
-	if (!(status & DSBSTATUS_PLAYING) && !(status & DSBSTATUS_LOOPING)) {
+	if (!AudioEngine::Stream_Is_Playing(audio->Stream)) {
 		LeaveCriticalSection(&audio->CriticalSection);
 		InterlockedDecrement(&audio->SuspendAudioCallback);
 		return;
 	}
 
-	/*
-	**	See if we are nearing the end of the meaningful data in the direct sound buffer
-	*/
-	return_code = audio->SecondaryBufferPtr->GetCurrentPosition (&play_cursor , &write_cursor);
-
-	bool write_more = false;
-
-	if (return_code == DSERR_BUFFERLOST) {
-		audio->SecondaryBufferPtr->Restore();
-		audio->SecondaryBufferPtr->Stop();
-		buffer_stopped = true;
-		audio->SecondaryBufferPtr->SetCurrentPosition (0);
-		audio->LastChunkPosition = 0;
-		audio->EndLastAudioChunk = 0;
-		write_more = true;
-	}
-
-
-	if (play_cursor < audio->EndLastAudioChunk){
-		write_more = true;
-	}else{
-		if ((play_cursor >= audio->SecondaryBufferSize / 2) && audio->EndLastAudioChunk==0){
-			write_more = true;
-		}
-	}
-
-	/*
-	**	See if we need to fill the buffer
-	*/
-	if (write_more == true) {
+	int const buffered = AudioEngine::Stream_Buffered_Bytes(audio->Stream);
+	if (buffered <= static_cast<int>(audio->SecondaryBufferSize / 2)) {
 		_AHandleCallbackFunc2((VQAHandle *)vqa, audio->AudioBuf[audio->AudioBufWriteIndex]);
 		audio->ChunksMovedToAudioBuffer++;
 		int index = audio->AudioBufWriteIndex + 1;
@@ -607,113 +392,30 @@ void CALLBACK AudioCallback ( UINT uTimerID, UINT, DWORD_PTR dwUser, DWORD_PTR, 
 		}
 		audio->AudioBufInUse[audio->AudioBufWriteIndex] = FALSE;
 		_AHandleCallbackFunc1((VQAHandle *)vqa);
-
 		if (audio->AudioBufInUse[index]) {
 			audio->AudioBufWriteIndex = index;
 		}
-
-		/*
-		**	Start the buffer playing again if we had to stop it
-		*/
-		if (buffer_stopped == true) {
-			audio->SecondaryBufferPtr->Play(0,0,DSBPLAY_LOOPING);
-		}
 	}
+
 	LeaveCriticalSection(&audio->CriticalSection);
 	InterlockedDecrement(&audio->SuspendAudioCallback);
 }
 
 
-/***********************************************************************************************
- * Move_HMI_Audio_Block_To_Direct_Sound_Buffer -- moves an audio block which would have been   *
- *                                                played by HMI into a direct sound            *
- *                                                secondary buffer                             *
- *                                                                                             *
- * INPUT:    Nothing                                                                           *
- *                                                                                             *
- * OUTPUT:   BOOL was block moved                                                              *
- *                                                                                             *
- * WARNINGS: None                                                                              *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *    12/21/95 9:51AM ST : Created                                                             *
- *=============================================================================================*/
-BOOL Move_HMI_Audio_Block_To_Direct_Sound_Buffer(VQAHandleP *vqap)
+BOOL Push_Vqa_Audio_Block(VQAHandleP *vqap)
 {
-	Ahandle  	*audio;
-
-	LPVOID		play_buffer_ptr1;   //Beginning of locked area of buffer
-	LPVOID		play_buffer_ptr2;   //Length of locked area in buffer
-	DWORD			lock_length1;   //Beginning of second locked area in buffer
-	DWORD			lock_length2;   //Length of second locked area in buffer
-	unsigned		next_fill_pos;
-	HRESULT		return_code;
-
-	audio = &_handles[vqap->AudioHandleIndex];
-	VQAConfig *config = &vqap->Config;
-
-
-	if (audio->SecondaryBufferPtr == NULL) {
-		return(0);
+	Ahandle *audio = &_handles[vqap->AudioHandleIndex];
+	if (audio->Stream == NULL) {
+		return(FALSE);
 	}
-
-	/*************************************************************************
-	**
-	**	Copy the data from the HMI play position into the direct sound buffer
-	**
-	*/
-	next_fill_pos = audio->EndLastAudioChunk;
-
-	/*
-	**	Lock the buffer to get a pointer to it
-	*/
-	return_code= audio->SecondaryBufferPtr->Lock ((DWORD)next_fill_pos,
-																	(DWORD)config->HMIBufSize,
-																	&play_buffer_ptr1,
-																	&lock_length1,
-																	&play_buffer_ptr2,
-																	&lock_length2,
-																	0 );
-
-	if (return_code!=DS_OK) return(FALSE);
-
-	int index = audio->AudioBufReadIndex;
-
-	/*
-	**	Copy the HMI audio buffer to the direct sound buffer
-	*/
-	if (audio->AudioBufSize[index] > lock_length1) {
-
-		memcpy((char*)play_buffer_ptr1, audio->AudioBuf[index], lock_length1);
-
-		if (audio->AudioBufSize[index] - lock_length1 > lock_length2) {
-			memcpy(play_buffer_ptr2, audio->AudioBuf[index], lock_length2);
-		} else {
-			memcpy(play_buffer_ptr2, audio->AudioBuf[index], audio->AudioBufSize[index] - lock_length1);
-		}
-
-	} else {
-		memcpy(play_buffer_ptr1, audio->AudioBuf[index], audio->AudioBufSize[index]);
+	int const index = audio->AudioBufReadIndex;
+	int const nbytes = static_cast<int>(audio->AudioBufSize[index]);
+	if (audio->AudioBuf[index] == NULL || nbytes <= 0) {
+		return(FALSE);
 	}
-
-
-	/*
-	**	Unlock the direct sound buffer
-	*/
-	audio->SecondaryBufferPtr->Unlock(play_buffer_ptr1,
-												lock_length1,
-												play_buffer_ptr2,
-												lock_length2);
-
-	/*
-	**	Update our audio data pointers
-	*/
-	audio->LastChunkPosition = next_fill_pos;
-	audio->EndLastAudioChunk = next_fill_pos + audio->AudioBufSize[index];
-	if (audio->EndLastAudioChunk >= audio->SecondaryBufferSize) {
-		audio->EndLastAudioChunk = 0;
-	}
-
+	AudioEngine::Stream_Write(audio->Stream, audio->AudioBuf[index], nbytes);
+	audio->LastChunkPosition = audio->EndLastAudioChunk;
+	audio->EndLastAudioChunk = (audio->EndLastAudioChunk + audio->AudioBufSize[index]) % audio->SecondaryBufferSize;
 	return(TRUE);
 }
 
@@ -728,15 +430,11 @@ void Pause_All_Audio_Handler(void)
 {
 	for (int i = 0; i < Ahandle::MAX_HANDLES; i++) {
 		Ahandle *handle = &_handles[i];
-		if (handle->Used == true && handle->SecondaryBufferPtr != NULL) {
-
+		if (handle->Used == true && handle->Stream != NULL) {
 			EnterCriticalSection(&handle->CriticalSection);
-
-			handle->SecondaryBufferPtr->Stop();
+			AudioEngine::Stream_Stop(handle->Stream);
 			handle->Flags |= AHANDLEF_IS_PAUSED;
-
 			LeaveCriticalSection(&handle->CriticalSection);
-
 		}
 	}
 }
@@ -746,15 +444,11 @@ void Resume_All_Audio_Handler(void)
 {
 	for (int i = 0; i < Ahandle::MAX_HANDLES; i++) {
 		Ahandle *handle = &_handles[i];
-		if (handle->Used == true && handle->SecondaryBufferPtr != NULL) {
-
+		if (handle->Used == true && handle->Stream != NULL) {
 			EnterCriticalSection(&handle->CriticalSection);
-
-			handle->SecondaryBufferPtr->Play(0, 0, DSBPLAY_LOOPING);
+			AudioEngine::Stream_Start(handle->Stream);
 			handle->Flags &= ~AHANDLEF_IS_PAUSED;
-
 			LeaveCriticalSection(&handle->CriticalSection);
-
 		}
 	}
 }
@@ -762,13 +456,11 @@ void Resume_All_Audio_Handler(void)
 
 long __cdecl Lock_Audio_Handler(void)
 {
-	/// nothing in win32
 	return(1);
 }
 
 
 long __cdecl Unlock_Audio_Handler(void)
 {
-	/// nothing in win32
 	return(1);
 }

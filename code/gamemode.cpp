@@ -412,6 +412,9 @@ void GameModes::Load(void)
 		if (Find(id) >= 0) {
 			continue;
 		}
+		if (stricmp(id, "TimedBattle") == 0) {
+			continue;
+		}
 		if (!ModeAvailability::Is_Offered(ini.Get_Bool(id, "TacitusFragments", false), TACITUS_FRAGMENTS_ENABLED)) {
 			continue;
 		}
@@ -665,18 +668,14 @@ unsigned int Rulesets::Match_Hash(unsigned int map_digest)
 		hash = RulesMatch::Fold(hash, (unsigned int)latgen_ini.Get_Unique_ID());
 	}
 	if (Is_Definitive() && Session.Type == GAME_SKIRMISH && (Dev_Htol_Demo_Enabled() || Benchplay_Is_Htol_Test())) {
-		CCFileClass htol("HTOL.INI");
-		CCINIClass htol_ini;
-		if (htol.Is_Available() && htol_ini.Load(htol, false)) {
-			hash = RulesMatch::Fold(hash, (unsigned int)htol_ini.Get_Unique_ID());
+		if (CCINIClass const * htol_ini = RulesClass::Cached_Overlay_INI("HTOL.INI")) {
+			hash = RulesMatch::Fold(hash, (unsigned int)htol_ini->Get_Unique_ID());
 		}
 	}
 	// The spike's rules go over the base ones in every Definitive match, and the mode's own rules files go over those.
 	if (Is_Definitive()) {
-		CCFileClass spike("TSPIKE.INI");
-		CCINIClass spike_ini;
-		if (spike.Is_Available() && spike_ini.Load(spike, false)) {
-			hash = RulesMatch::Fold(hash, (unsigned int)spike_ini.Get_Unique_ID());
+		if (CCINIClass const * spike_ini = RulesClass::Cached_Overlay_INI("TSPIKE.INI")) {
+			hash = RulesMatch::Fold(hash, (unsigned int)spike_ini->Get_Unique_ID());
 		}
 	}
 	CCINIClass overlay_ini;
@@ -2491,7 +2490,7 @@ namespace
 			char text[96];
 			std::snprintf(text, sizeof(text), ship_type->RTTI == RTTI_UNITTYPE ? "Montauk wave %d inbound." : "Dropship wave %d inbound.", state.Wave);
 			Announce(text);
-			Speak(Extended_Voice_Or(VOX_DROP_WAVE_INBOUND, VOX_REINFORCEMENTS));
+			Speak(ship_type->RTTI == RTTI_UNITTYPE ? VOX_REINFORCEMENTS : Extended_Voice_Or(VOX_DROP_WAVE_INBOUND, VOX_REINFORCEMENTS));
 		}
 		return(true);
 	}
@@ -3445,6 +3444,62 @@ void GameModes::Arena_Note_Out(HouseClass const * house)
 	if (Is_Arena_Active() && Arena_Slot(house)) {
 		ArenaOut[house->HeapID] = true;
 	}
+}
+
+
+unsigned GameModes::Core_CRC(void)
+{
+	unsigned crc = 0x4D4F4445u;
+	auto mix = [&](long long value) {
+		crc = (crc << 5 | crc >> 27) ^ (unsigned)value ^ (unsigned)(value >> 32);
+	};
+	mix(ClockMs);
+	mix(ClockRemainder);
+	for (int slot = 0; slot < HOLD_SLOTS; slot++) {
+		mix(HoldMs[slot]);
+		mix(RespawnAt[slot]);
+	}
+	mix(HillHolder);
+	mix(HillDecided ? 1 : 0);
+	mix(HillClock);
+	if (DropConfig.Loaded) {
+		mix(DropConfig.Mode);
+		mix(DropConfig.Capacity);
+		mix(DropConfig.Stipend);
+		mix(DropConfig.StipendMs);
+		mix(DropConfig.ZonePay);
+		mix(DropConfig.ZonePayMs);
+		mix(DropConfig.ZoneRadius);
+		mix(DropConfig.ZoneBoostMs);
+		mix(DropConfig.ZoneBoostCapMs);
+		mix(DropConfig.ForwardFee);
+		mix(DropConfig.ForwardFreeZones);
+		mix(DropConfig.ForwardBayDistance);
+		mix(DropConfig.FirstWaveMs);
+		mix(DropConfig.LockMs);
+		mix(DropConfig.PrematchMs);
+		mix(DropConfig.CreditsCap);
+		mix(DropConfig.StipendNeedsSpike ? 1 : 0);
+		mix(DropConfig.SpikeMinPath);
+		mix(DropConfig.SpikeMaxPath);
+		mix(DropConfig.SpikeSpacing);
+		mix(DropConfig.ContestedSpacing);
+		mix(DropConfig.FlightBase);
+		mix(DropConfig.FlightPerTen);
+		mix(DropConfig.UnloadFrames);
+		mix(DropConfig.SurfaceFrames);
+		mix((long long)DropConfig.Cargo.size());
+	}
+	if (ArenaConfig.Loaded) {
+		mix(ArenaConfig.Mode);
+		mix(ArenaConfig.MatchMs);
+		mix(ArenaConfig.WaveMs);
+		mix(ArenaConfig.FirstDrop);
+		mix(ArenaConfig.WaveDrop);
+		mix(ArenaConfig.Cap);
+		mix(ArenaConfig.Points);
+	}
+	return(crc);
 }
 
 
@@ -4964,7 +5019,7 @@ void GameModes::AI(void)
 	if (mode.Horde) {
 		Horde::AI();
 	}
-	if (mode.MusicalChairs) {
+	if (mode.MusicalChairs && !opening) {
 		MusicalChairs::AI();
 	}
 	if (mode.TacitusFragments && !opening) {

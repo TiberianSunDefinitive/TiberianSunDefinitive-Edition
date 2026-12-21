@@ -69,8 +69,9 @@ uniform vec4 u_fxGroup[33];
  *   [11] aurora light as a multiple of the colour under it, as glow in the air, the surge's centre x, y (world target px)
  *   [12] the storm's colour where it is greenest (a multiply per channel at luma 1), share of the aurora's colour held back on bright ground
  *   [13] the storm's colour where it is most amber, how far toward it the colour is at the least
+ *   [14] topographic fog height mix (0..1), depth bias, z pixels per lepton, fog height span (leptons)
  */
-uniform vec4 u_fxAtmos[14];
+uniform vec4 u_fxAtmos[15];
 #ifndef FX_MUTANT
 /*
  * Ground light of the Temperate and Desert environments (atmosdemo.h Ground_Params); zero draws nothing:
@@ -300,7 +301,7 @@ vec3 Atmos(vec3 c, vec2 at)
 		float lum = dot(c, vec3(0.299, 0.587, 0.114));
 		c = mix(c, vec3(lum, lum, lum), u_fxAtmos[2].x);
 		float lo = 1.0 - smoothstep(0.0, 0.30, lum);
-		float hi = smoothstep(0.55, 1.0, lum);
+		float hi = smoothstep(0.55, 1.0, lum) * (1.0 - 0.65 * smoothstep(0.72, 0.96, lum));
 		c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[0].rgb, lo * u_fxAtmos[0].w);
 		c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[1].rgb, hi * u_fxAtmos[1].w);
 	}
@@ -326,6 +327,16 @@ vec3 Atmos(vec3 c, vec2 at)
 #else
 		float haze_mod = mix(0.7, 1.2, n);
 #endif
+		if (u_fxAtmos[14].x > 0.0 && u_fxAtmos[14].z > 0.0001) {
+			float fdepth = texture2DLod(s_fxDepth, (at + 0.5) * u_fxCopy.xy, 0.0).r;
+			if (fdepth < 0.9999995) {
+				float fkey = floor(fdepth * 65535.0 + 0.125);
+				float fgrow = 32768.0 + u_fxAtmos[14].y - fkey;
+				float h_lep = max((fgrow - at.y) / max(u_fxAtmos[14].z, 0.0001), 0.0);
+				float h_k = clamp(h_lep / max(u_fxAtmos[14].w, 1.0), 0.0, 1.0);
+				haze_mod *= mix(1.0, mix(1.30, 0.45, h_k), u_fxAtmos[14].x);
+			}
+		}
 		c = mix(c, u_fxAtmos[3].rgb, clamp(u_fxAtmos[2].y * haze_mod, 0.0, 0.62));
 	}
 	if (u_fxAtmos[5].x > 0.0) {
@@ -369,6 +380,13 @@ vec3 Atmos(vec3 c, vec2 at)
 			// Under the light at night, bright ground gives up part of its own colour: a green light on the moon's blue snow is teal (ionaurora.h Neutral).
 			c = mix(c, vec3(storm_lum, storm_lum, storm_lum), u_fxAtmos[8].w * bright * clamp(grey * 4.0, 0.0, 1.0));
 			c += (c * u_fxAtmos[11].x + vec3(u_fxAtmos[11].y, u_fxAtmos[11].y, u_fxAtmos[11].y)) * light;
+		}
+	} else if (u_fxAtmos[5].z > 0.0) {
+		float inside = Atmos_In_Map(at);
+		if (inside > 0.0) {
+			vec2 d = (at - u_fxAtmos[6].xy) * vec2(1.0, 2.0) / 620.0;
+			float glow = 0.24 * u_fxAtmos[5].z * exp(-1.8 * dot(d, d)) * inside;
+			c += (c * 0.65 + vec3(0.18, 0.18, 0.18)) * u_fxAtmos[7].rgb * glow;
 		}
 	}
 	return min(c, vec3(1.0, 1.0, 1.0));
@@ -524,15 +542,22 @@ void main()
 	}
 
 	if (kind > 7.5) {
-		// Standing bend (gpupost.h GpuPost_Fx_Scene_Bend_Quad): a piece of an explosion's upright pressure front bends the
-		// picture behind it along colour.rg, most a third of the way up, nothing at the base or the top.
-		// texcoord0.y = height 0..1, texcoord1.y = strength (pixels), z = seed. Whole-pixel fetches, clamped to the view.
+		// Standing bend (gpupost.h GpuPost_Fx_Scene_Bend_Quad): a piece of an explosion's 3D pressure shell refracts the
+		// picture behind it along colour.rg with an N-wave shock profile (compressive push at the leading Mach front,
+		// rarefaction pull behind it, modulated by per-vertex lobe weight and turbulent air pockets).
+		// texcoord0.y = radial shell 0 (trailing rarefaction) .. 1 (leading Mach front), texcoord1.y = strength (pixels), z = seed.
 		float hgt = clamp(v_texcoord0.y, 0.0, 1.0);
-		float prof = sin(3.14159265 * pow(hgt, 0.63));
-		vec2 dir = v_color0.rg;
-		dir = dir / max(length(dir), 0.001);
-		float wob = 0.80 + 0.20 * sin(at.x * 0.21 + at.y * 0.13 + v_texcoord1.z * 40.0);
-		vec2 dsp = dir * (prof * wob * v_texcoord1.y);
+		float mag = clamp(length(v_color0.rg), 0.0, 1.5);
+		if (mag <= 0.02) {
+			discard;
+		}
+		vec2 dir = v_color0.rg / max(mag, 0.001);
+		float lead_push = exp(-pow((hgt - 0.76) / 0.16, 2.0)) * (1.0 - smoothstep(0.90, 1.0, hgt));
+		float rare_pull = -0.46 * exp(-pow((hgt - 0.30) / 0.20, 2.0)) * smoothstep(0.0, 0.14, hgt);
+		float prof = lead_push + rare_pull;
+		float sd = v_texcoord1.z;
+		float turb = 0.55 + 0.75 * Aurora_Noise(at * 0.085 + vec2(sd * 37.0, sd * 19.0));
+		vec2 dsp = dir * (prof * mag * turb * v_texcoord1.y);
 		vec2 src = clamp(at - floor(dsp + 0.5), vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
 		gl_FragColor = vec4(Scene_At(src), 1.0);
 		return;

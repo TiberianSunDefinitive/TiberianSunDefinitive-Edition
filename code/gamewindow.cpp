@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "wheelgate.h"
 
 #include "gamewindow.h"
 
@@ -33,6 +34,10 @@ static int _WheelDelta = 0;
 /// </summary>
 void Game_Window_On_Paint(bool update_surface)
 {
+	if (Video_Shell_Presenting()) {
+		Video_Present_Shell();
+		return;
+	}
 	if (update_surface) {
 		if (MouseCursor != NULL && VisibleSurface != NULL && HiddenSurface != NULL && CompositeSurface != NULL) {
 			if (ScenarioActive == true) {
@@ -91,7 +96,7 @@ void Game_Window_On_Mouse_Wheel(int delta)
 	}
 
 	// The sidebar commands need a running tactical scenario; menus keep the wheel for their lists.
-	if (!GameActive || !ScenarioActive || PlayerPtr == NULL) {
+	if (!WheelGate::Allow_Sidebar_Wheel_Command(GameActive, ScenarioActive, TacticalActive, PlayerPtr != NULL)) {
 		return;
 	}
 

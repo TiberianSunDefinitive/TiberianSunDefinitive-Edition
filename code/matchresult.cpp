@@ -79,7 +79,7 @@ void Match_Announce_End(void)
 	MatchResultType result;
 	Match_Result(result);
 
-	bool const spectating_end = result.Observer || (GameModes::Active().SoleSurvivor && PlayerPtr->IsDefeated);
+	bool const spectating_end = result.Observer || ((GameModes::Active().SoleSurvivor || Session.Type == GAME_SKIRMISH) && PlayerPtr->IsDefeated);
 	if (spectating_end) {
 		int const lead = result.Winners.empty() ? -1 : result.Winners[0];
 		if (!Hud_Banner_Result(result.Headline.c_str(), lead)) {

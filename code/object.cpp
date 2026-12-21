@@ -98,7 +98,10 @@
 #include "always.h"
 
 #include "object.h"
+#include "ambientsound.h"
+#include "savestamps.h"
 #include "simcache.h"
+#include "trigsound.h"
 
 #include "_logic.h"
 #include "_map.h"
@@ -121,6 +124,7 @@
 #include "inline.h"
 #include "logic.h"
 #include "map.h"
+#include "paradropvalidate.h"
 #include "mono.h"
 #include "objtype.h"
 #include "rules.h"
@@ -173,6 +177,7 @@ ObjectClass::ObjectClass(void) :
 	IsToExplode(false),
 	Layer(LAYER_NONE),
 	IsSubmittedToLayer(false),
+	TypeAmbientStarted(false),
 	Riser(0,0,0),
 	Next(NULL),
 	Tag(NULL),
@@ -273,6 +278,23 @@ bool ObjectClass::Is_Foot(void) const
 void ObjectClass::AI(void)
 {
 	assert(this != NULL);
+
+	ObjectTypeClass const * otype = Class_Of();
+	bool const has_type_sound = (otype != NULL && otype->AmbientSound != VOC_NONE);
+	bool const has_entry = (has_type_sound || TypeAmbientStarted || TrigSound::Active_Count() > 0)
+		? TrigSound::Has_Object_Sound(this)
+		: false;
+	AmbientSoundLogic::UpdateAction const sound_action = AmbientSoundLogic::Decide_AI_Update(
+		IsActive, IsDown, IsInLimbo, has_type_sound, TypeAmbientStarted, has_entry);
+	if (sound_action == AmbientSoundLogic::UpdateAction::AttachTypeSound) {
+		TrigSound::Attach_Object_Ambient(this, otype->AmbientSound, Center_Coord());
+		TypeAmbientStarted = true;
+	} else if (sound_action == AmbientSoundLogic::UpdateAction::UpdatePosition) {
+		if (has_type_sound) {
+			TypeAmbientStarted = true;
+		}
+		TrigSound::Update_Object_Position(this, Center_Coord());
+	}
 
 	/*
 	**	Falling logic is handled here.
@@ -1335,7 +1357,13 @@ bool ObjectClass::Limbo(void)
 
 		Unselect();
 
+		bool const had_sound = (TrigSound::Active_Count() > 0 && TrigSound::Has_Object_Sound(this));
+
 		Detach_All();
+
+		if (AmbientSoundLogic::Should_Reset_On_Limbo(had_sound)) {
+			TypeAmbientStarted = false;
+		}
 
 		if (RTTI != RTTI_BUILDING || ((BuildingClass *)this)->Class->ToTile == NULL) {
 			Mark(MARK_UP);
@@ -1939,17 +1967,53 @@ bool ObjectClass::Paradrop(Coord const & coord)
 {
 	assert(this != NULL);
 
+	Cell const cell = coord.As_Cell();
+	if (!Map.In_Playable_Radar(cell)) {
+		return(false);
+	}
+
+	CellClass const & cptr = Map[cell];
+	bool const bridge_deck = cptr.IsUnderBridge && cptr.IsBridgeTraversable;
+	bool can_enter = true;
+	if (Is_Foot()) {
+		FootClass const * foot = static_cast<FootClass const *>(this);
+		int const land_height = bridge_deck ? (cptr.Height + BRIDGE_LEPTON_HEIGHT / LEVEL_LEPTON_H) : cptr.Height;
+		can_enter = (foot->Can_Enter_Cell(&cptr, FACING_NONE, land_height) == MOVE_OK);
+	}
+
+	ParadropValidate::PlacementResult const res = ParadropValidate::Validate_Placement({
+		true,
+		(bool)cptr.IsUnderBridge,
+		(bool)cptr.IsBridgeTraversable,
+		Is_Foot(),
+		can_enter,
+		RTTI == RTTI_UNIT,
+	});
+	if (!res.Allowed) {
+		return(false);
+	}
+
+	Coord drop_coord = coord;
+	if (res.CenterInCell) {
+		Coord const center = cell.As_Coord();
+		drop_coord.X = center.X;
+		drop_coord.Y = center.Y;
+	}
+
+	bool const prev_falling = IsFalling;
+	bool const prev_on_bridge = IsOnBridge;
 	IsFalling = true;
-	if (Unlimbo(coord, DIR_S)) {
-		AnimClass * anim = NULL;
-
-		PositionCoord = coord;
-
-		if (RTTI == RTTI_BULLET) {
-			anim = new AnimClass(Rule->BombParachute, coord);
-		} else {
-			anim = new AnimClass(Rule->Parachute, coord);
+	IsOnBridge = res.OnBridge;
+	if (Unlimbo(drop_coord, DIR_S)) {
+		PositionCoord = drop_coord;
+		if (Is_Foot()) {
+			static_cast<FootClass *>(this)->IsInTransport = false;
 		}
+
+		AnimTypeClass const * chute = (ParadropValidate::Select_Parachute_Kind(RTTI == RTTI_BULLET) == ParadropValidate::ParachuteKind::Bomb)
+			? Rule->BombParachute
+			: Rule->Parachute;
+		AnimClass * anim = (chute != NULL) ? new AnimClass(chute, drop_coord) : NULL;
 
 		/*
 		**	If the animation was created, then attach it to this object.
@@ -1962,6 +2026,8 @@ bool ObjectClass::Paradrop(Coord const & coord)
 		}
 		return(true);
 	}
+	IsFalling = prev_falling;
+	IsOnBridge = prev_on_bridge;
 	return(false);
 }
 
@@ -2095,6 +2161,11 @@ void ObjectClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Layer);
 	stream.Serialize(IsSubmittedToLayer);
 	stream.Serialize(Position);
+	if (stream.Version() >= SaveStamps::IronCurtain_Side_Ambient_And_RunId) {
+		stream.Serialize(TypeAmbientStarted);
+	} else if (stream.Is_Loading()) {
+		TypeAmbientStarted = false;
+	}
 }
 
 

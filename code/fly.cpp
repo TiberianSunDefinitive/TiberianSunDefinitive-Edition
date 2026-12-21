@@ -33,6 +33,8 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "animcreate.h"
+#include "huntertarget.h"
 
 #include "fly.h"
 
@@ -59,6 +61,7 @@
 #include "face.h"
 #include "foot.h"
 #include "gamemode.h"
+#include "ion.h"
 #include "globals.h"
 #include "gpusprite.h"
 #include "renderinterp.h"
@@ -672,7 +675,9 @@ void FlyLocomotionClass::Movement_AI(void)
 			int damage = LinkedTo->Strength;
 			if (damage == 0) {
 				Cell cell = newcoord.As_Cell();
-				new AnimClass(Combat_Anim(FORCED_DESTRUCTION_DAMAGE, Rule->C4Warhead, Map[cell].Land_Type(), newcoord), newcoord, 0, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD), Get_Explosion_Z(newcoord));
+				if (AnimTypeClass const * anim = Combat_Anim(FORCED_DESTRUCTION_DAMAGE, Rule->C4Warhead, Map[cell].Land_Type(), newcoord)) {
+					new AnimClass(anim, newcoord, 0, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD), Get_Explosion_Z(newcoord));
+				}
 				Combat_Lighting(newcoord, FORCED_DESTRUCTION_DAMAGE, Rule->C4Warhead, false);
 				Explosion_Damage(newcoord, FORCED_DESTRUCTION_DAMAGE, NULL, Rule->C4Warhead, true);
 				if (LinkedTo->RTTI == RTTI_AIRCRAFT) {
@@ -683,7 +688,9 @@ void FlyLocomotionClass::Movement_AI(void)
 				LinkedTo->Take_Damage(LinkedTo->Strength, 0, Rule->C4Warhead, NULL, true, true);
 				Cell cell = newcoord.As_Cell();
 
-				new AnimClass(Combat_Anim(damage, Rule->C4Warhead, Map[cell].Land_Type(), newcoord), newcoord, 0, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD), Get_Explosion_Z(newcoord));
+				if (AnimTypeClass const * anim = Combat_Anim(damage, Rule->C4Warhead, Map[cell].Land_Type(), newcoord)) {
+					new AnimClass(anim, newcoord, 0, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD), Get_Explosion_Z(newcoord));
+				}
 				Combat_Lighting(newcoord, damage, Rule->C4Warhead, false);
 				Explosion_Damage(newcoord, damage, NULL, Rule->C4Warhead, true);
 			}
@@ -1266,9 +1273,13 @@ bool FlyLocomotionClass::Process_Landing(void)
 		CommencedLanding = true;
 
 		if (LinkedTo->TClass->IsDropship) {
-			new AnimClass(AnimTypes[AnimTypeClass::From_Name("DROPLAND")], coord);
+			if (AnimTypeClass const * anim = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("DROPLAND"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count())) {
+				new AnimClass(anim, coord);
+			}
 		} else if (LinkedTo->RTTI == RTTI_AIRCRAFT && ((AircraftClass*)LinkedTo)->Class->IsCarryall) {
-			new AnimClass(AnimTypes[AnimTypeClass::From_Name("CARYLAND")], coord);
+			if (AnimTypeClass const * anim = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("CARYLAND"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count())) {
+				new AnimClass(anim, coord);
+			}
 		}
 
 		if (LinkedTo->Strength > 0) {
@@ -1986,7 +1997,18 @@ void FlyLocomotionClass::Tumble(void)
 /// <returns>Returns with the distance the aircraft will cover in one game frame.</returns>
 int STDMETHODCALLTYPE FlyLocomotionClass::Apparent_Speed(void)
 {
-	return(LinkedTo->TClass->MaxSpeed * CurrentSpeed);
+	int speed = static_cast<int>(LinkedTo->TClass->MaxSpeed * CurrentSpeed);
+	if (speed > 0 && LinkedTo->HeightAGL > 0 && Rule != NULL
+		&& Rulesets::Is_Definitive() && IonStormClass::Weather_Is_Active()
+		&& Rule->BlizzardAirPenaltyPercent > 0) {
+		int const bliz = IonStormClass::Sim_Blizzard_Level();
+		if (bliz > 0) {
+			int const pen = std::clamp(Rule->BlizzardAirPenaltyPercent, 0, 60);
+			int const pm = 1000 - (pen * 10 * bliz) / 1024;
+			speed = std::max(1, (speed * pm) / 1000);
+		}
+	}
+	return(speed);
 }
 
 
@@ -2063,7 +2085,7 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Acquire_Hunter_Seeker_Target(void)
 			}
 
 			if (enemy && techno->Strength > 0 && !techno->IsInLimbo && techno->IsActive &&
-				!techno->TClass->IsInvisible && (techno->TClass->IsLegalTarget || SuperClass::Is_Borrowed_Dropship(techno)) &&
+				!techno->TClass->IsInvisible && HunterTarget::Is_Legal_Hunter_Target(LinkedTo->House->Is_Human_Player(), techno->TClass->IsLegalTarget, SuperClass::Is_Borrowed_Dropship(techno), techno->TClass->IsAILegalTarget) &&
 				!(Scen->Special.IsHarvesterImmune && techno->RTTI == RTTI_UNIT && ((UnitClass*)techno)->Class->IsToHarvest)) {
 
 				if (Session.Type != GAME_NORMAL && LinkedTo->House->Is_Human_Player() && !techno->House->Class->IsMultiplayPassive &&

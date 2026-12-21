@@ -4,6 +4,7 @@
 add_executable(RawFileTest
     "${CMAKE_CURRENT_SOURCE_DIR}/rawfiletest.cpp"
     "${CMAKE_SOURCE_DIR}/code/rawfile.cpp"
+    "${CMAKE_SOURCE_DIR}/code/fileerrorlog.cpp"
     "${CMAKE_SOURCE_DIR}/code/dbgprint.cpp"
 )
 

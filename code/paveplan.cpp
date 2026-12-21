@@ -100,10 +100,10 @@ namespace
 		out.clear();
 		for (int index = 0; index < Buildings.Count(); index++) {
 			BuildingClass const * building = Buildings[index];
-			if (building == NULL || building->House != house || building->IsInLimbo || building->Class == NULL) {
+			if (building == NULL || building->IsInLimbo || building->Class == NULL) {
 				continue;
 			}
-			if (!BuildPlan::Is_Base_Structure(building)) {
+			if (!BuildPlan::Is_Build_Anchor_For(building, house)) {
 				continue;
 			}
 			Cell const * occupy = building->Occupy_List();
@@ -755,6 +755,14 @@ bool PavePlan::Cancel_Drag(void)
 	_Cancelled = true;
 	_PreviewValid = false;
 	return(true);
+}
+
+
+void PavePlan::Abort_Drag(void)
+{
+	_Pressed = false;
+	_Cancelled = false;
+	_PreviewValid = false;
 }
 
 

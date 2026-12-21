@@ -15,6 +15,8 @@
 
 int Shell_Message_Box(char const * message, char const * b1, char const * b2, char const * b3, int defresponse);
 int Shell_Game_Options(void);
+// Test only (HoloShotSet=hudtrial): opens the in-game pause menu over the live match and saves a still.
+void Shell_Game_Menu_Shoot(char const * name);
 void Shell_Holo_Shot_Prompt(char const * message, void (*shoot)(void *), void * context);
 int Shell_Abort_Dialog(void);
 void Shell_Version_Dialog(void);

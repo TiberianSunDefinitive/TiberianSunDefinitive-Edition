@@ -226,7 +226,7 @@ bool UrbanPlan::Tile_Rect(HouseClass const * house, Cell const & cell, Rect & ti
 
 Cell UrbanPlan::Place(HouseClass * house, BuildingTypeClass * type)
 {
-	if (house == NULL || type == NULL || house->Base.PlacementCenter == Cell(0, 0)) {
+	if (house == NULL || type == NULL || house->Base.PlacementCenter == Cell(0, 0) || !Map.In_Radar(house->Base.PlacementCenter)) {
 		return(Cell(0, 0));
 	}
 

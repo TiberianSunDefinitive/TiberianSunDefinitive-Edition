@@ -54,6 +54,7 @@ class FileEntryClass {
 		bool Valid;         // Is the scenario valid?
 		GameType Type;
 		bool Unrated = false;	// Made in a match that used cheats (cheats.h).
+		bool IsWDT = false;		// Made during a World Domination Tour battle.
 
 		FileEntryClass(void) :
 			Scenario(0),
@@ -133,6 +134,7 @@ class LoadOptionsClass
 
 		// How many of the newest files the list reads headers for; reading one costs a disk open.
 		virtual std::size_t Scan_Limit(void) const {return(SIZE_MAX);}
+		virtual bool Allow_Run_Identity(class SaveVersionInfo const & info) const;
 
 		/*
 		 * These handlers are members so that they can reach the dialog's protected data.
@@ -179,11 +181,11 @@ class LoadOptionsClass
 
 		/*
 		 * The kind of save the list holds, whether the player may switch it, and how many saves
-		 * of each kind (campaign first) the last Fill_List found.
+		 * of each kind (campaign, skirmish, WDT) the last Fill_List found.
 		 */
 		SaveListKind ListKind = SaveListKind::All;
 		bool ListLocked = false;
-		int ListCounts[2] = {0, 0};
+		int ListCounts[3] = {0, 0, 0};
 
 		static SaveListKind RequestedKind;
 		static bool RequestedLocked;
@@ -238,6 +240,7 @@ class MultiplayerLoadOptionsClass : public LoadOptionsClass
 
 	protected:
 		virtual std::size_t Scan_Limit(void) const {return(LIST_LIMIT);}
+		virtual bool Allow_Run_Identity(class SaveVersionInfo const & info) const override;
 
 	private:
 		char Picked[32];

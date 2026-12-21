@@ -171,7 +171,7 @@ namespace UpgradeSell {
 	{
 		int types[SLOTS];
 		Slot_Types(host, types);
-		int const level = host.UpgradeLevel;
+		int const level = std::min((int)host.UpgradeLevel, SLOTS);
 		int const slot = Find_Slot(types, level, (int)type.HeapID);
 		if (slot < 0) return(-1);
 
@@ -384,6 +384,12 @@ namespace UpgradeSell {
 		std::strncpy(hover.Type, type, sizeof(hover.Type) - 1);
 		hover.Type[sizeof(hover.Type) - 1] = '\0';
 		hover.Frame = frame;
+	}
+
+
+	void Clear(void)
+	{
+		_BenchHoverCount = 0;
 	}
 
 }

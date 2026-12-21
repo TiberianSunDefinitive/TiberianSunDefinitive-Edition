@@ -18,7 +18,10 @@
 #include "volumeduck.h"
 
 #include <atomic>
-#include <dsound.h>
+
+#ifndef WAVE_FORMAT_PCM
+#define WAVE_FORMAT_PCM 1
+#endif
 
 #define INVALID_SAMPLE_HANDLE -1
 
@@ -96,11 +99,7 @@ class DSAudio
 		bool Lock_Mutex(void);
 		void Unlock_Mutex(void);
 
-		LPDIRECTSOUNDBUFFER Get_Primary_Buffer(void) { return(PrimaryBufferPtr); }
-
 	private:
-		bool Attempt_Audio_Restore(IDirectSoundBuffer *sound_buffer);
-
 		bool Lock_Global_Mutex(void);
 		void Unlock_Global_Mutex(void);
 
@@ -194,15 +193,7 @@ class DSAudio
 		 */
 		bool IsStreamBufferClaimed;
 
-		/*
-		**	Direct sound object
-		*/
-		LPDIRECTSOUND SoundObject;
-
-		/*
-		**	Pointer to the  buffer that the
-		*/
-		LPDIRECTSOUNDBUFFER PrimaryBufferPtr;
+		bool AudioInitialized;
 
 		/*
 		**	Windows Handle for sound timer
@@ -221,60 +212,17 @@ class DSAudio
 		 */
 		bool AudioDone;
 
-		/*
-		**	Copy of format of direct sound primary buffer
-		*/
-		WAVEFORMATEX *PrimaryBuffFormat;
-
-		/*
-		**	Copy of buffer description for re-creating primary buffer
-		*/
-		DSBUFFERDESC *PrimaryBufferDesc;
-
-		friend LPDIRECTSOUND Direct_Sound_Object(void);
-		friend LPDIRECTSOUNDBUFFER Direct_Sound_Primary_Buffer(void);
 		friend bool Audio_Available(void);
 };
 
 extern DSAudio Audio;
 
-/***********************************************************************************************
- * File_Stream_Sample -- Streams a sample directly from a file.                                *
- *                                                                                             *
- *    This will take the file specified and play it directly from disk.                        *
- *    It performs this by allocating a temporary buffer in XMS/EMS and                         *
- *    then keeping this buffer filled by the Sound_Callback() routine.                         *
- *                                                                                             *
- * INPUT:   filename -- The name of the file to play.                                          *
- *                                                                                             *
- * OUTPUT:  Returns the handle to the sound -- just like Play_Sample().                        *
- *                                                                                             *
- * WARNINGS:   The temporary buffer is allocated when this routine is                          *
- *             called and then freed when the sound is finished.  Keep                         *
- *             this in mind.                                                                   *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *   01/06/1994 JLB : Created.                                                                 *
- *=============================================================================================*/
 inline int DSAudio::File_Stream_Sample(char const *filename, bool real_time_start)
 {
 	return(File_Stream_Sample_Vol(filename, 0xFF, real_time_start));
 }
 
-inline LPDIRECTSOUND Direct_Sound_Object(void)
-{
-	return(Audio.SoundObject);
-}
-
-inline LPDIRECTSOUNDBUFFER Direct_Sound_Primary_Buffer(void)
-{
-	return(Audio.PrimaryBufferPtr);
-}
-
-inline bool Audio_Available(void)
-{
-	return(Audio.SoundObject != NULL && !Audio.AudioDone);
-}
+bool Audio_Available(void);
 
 int Convert_HMI_To_Direct_Sound_Volume(int volume);
 

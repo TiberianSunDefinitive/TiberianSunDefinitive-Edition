@@ -13,9 +13,11 @@
 
 #include "cdfile.h"
 #include "dbgprint.h"
+#include "deploybrand.h"
 #include "ini.h"
 #include "profile.h"
 #include "rawfile.h"
+#include "savedirconfig.h"
 
 #include <algorithm>
 
@@ -25,6 +27,9 @@
  */
 static std::string DataDirectory;
 static std::string UserDirectory;
+static std::string DeploymentProjectName;
+static std::string DeploymentProjectVersion;
+static std::string ConfiguredSavedGamesFolder;
 
 /*
  * The folders a deployment's files are looked for in when no configuration names any. A
@@ -266,6 +271,9 @@ void Init_Search_Folders(void)
 {
 	std::string const home = Data_Home();
 	std::string list = DefaultSearchFolders;
+	DeploymentProjectName.clear();
+	DeploymentProjectVersion.clear();
+	ConfiguredSavedGamesFolder.clear();
 
 	for (char const * probe : ConfigProbes) {
 		std::string const name = home + probe + ConfigName;
@@ -280,6 +288,30 @@ void Init_Search_Folders(void)
 
 		if (ini.Is_Present("Paths", "SearchPaths")) {
 			list = ini.Get_String("Paths", "SearchPaths");
+		}
+		if (ini.Is_Present("Paths", "SavedGamesDirectory") || ini.Is_Present("Paths", "SavedGamesFolder")) {
+			char const * key = ini.Is_Present("Paths", "SavedGamesDirectory") ? "SavedGamesDirectory" : "SavedGamesFolder";
+			std::string const raw_save_dir = ini.Get_String("Paths", key);
+			std::string const sanitized = SaveDirConfig::Sanitize_Relative_Folder(raw_save_dir.c_str());
+			if (!sanitized.empty()) {
+				ConfiguredSavedGamesFolder = sanitized;
+			} else {
+				DebugString("[GameDirs] Ignoring invalid %s value: %s.\n", key, raw_save_dir.c_str());
+			}
+		}
+		if (ini.Is_Present("Deployment", "ProjectName")) {
+			DeploymentProjectName = DeployBrand::Sanitize_Field(
+				ini.Get_String("Deployment", "ProjectName").c_str(),
+				DeployBrand::MAX_NAME_LEN);
+		}
+		if (ini.Is_Present("Deployment", "ProjectVersion")) {
+			DeploymentProjectVersion = DeployBrand::Sanitize_Field(
+				ini.Get_String("Deployment", "ProjectVersion").c_str(),
+				DeployBrand::MAX_VERSION_LEN);
+		}
+		std::string const brand = DeployBrand::Format_Diagnostic_Label(DeploymentProjectName, DeploymentProjectVersion);
+		if (!brand.empty()) {
+			DebugString("[GameDirs] Deployment: %s.\n", brand.c_str());
 		}
 
 		DebugString("[GameDirs] Read %s.\n", name.c_str());
@@ -304,6 +336,30 @@ std::string User_File_Write_Name(char const * filename)
 	}
 
 	return(UserDirectory + filename);
+}
+
+
+std::string const & Deployment_Project_Name(void)
+{
+	return(DeploymentProjectName);
+}
+
+
+std::string const & Deployment_Project_Version(void)
+{
+	return(DeploymentProjectVersion);
+}
+
+
+std::string const & Deployment_Saved_Games_Folder(void)
+{
+	return(ConfiguredSavedGamesFolder);
+}
+
+
+std::string Deployment_Window_Title(void)
+{
+	return(DeployBrand::Format_Window_Title(DeploymentProjectName, DeploymentProjectVersion));
 }
 
 
@@ -340,17 +396,39 @@ char const * Profile_Request(void)
 /// written.
 /// </summary>
 /// <returns>The name to open, delete or scan for.</returns>
+static void Ensure_Directory_Tree(std::string const & folder)
+{
+	if (folder.empty()) {
+		return;
+	}
+	std::size_t pos = 0;
+	if (folder.size() >= 2 && folder[1] == ':') {
+		pos = (folder.size() >= 3 && (folder[2] == '\\' || folder[2] == '/')) ? 3 : 2;
+	} else if (folder[0] == '\\' || folder[0] == '/') {
+		pos = 1;
+	}
+	while (pos <= folder.size()) {
+		std::size_t next = folder.find_first_of("\\/", pos);
+		std::string const partial = (next == std::string::npos) ? folder : folder.substr(0, next);
+		if (!partial.empty() && !Is_Directory(partial)) {
+			CreateDirectory(partial.c_str(), NULL);
+		}
+		if (next == std::string::npos) {
+			break;
+		}
+		pos = next + 1;
+	}
+}
+
+
 std::string Saved_Game_Name(char const * filename)
 {
-	// Saved games belong to the active profile. Until one is chosen they are kept where
-	// they always were.
-	std::string folder = Profile_Saves_Folder();
-	if (Profiles.Name().empty()) {
-		folder = UserDirectory + SavedGamesFolder;
-	}
-
-	CreateDirectory(folder.c_str(), NULL);
-
+	std::string const folder = SaveDirConfig::Build_Save_Directory(
+		UserDirectory,
+		Profile_Saves_Folder(),
+		!Profiles.Name().empty(),
+		ConfiguredSavedGamesFolder);
+	Ensure_Directory_Tree(folder);
 	return(folder + '\\' + filename);
 }
 

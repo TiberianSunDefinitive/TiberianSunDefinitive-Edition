@@ -87,6 +87,9 @@ class FootClass : public TechnoClass
 		 */
 		int TotalFramesWalked;
 
+		// Presentation-only stationary SHP idle frame counter (not saved or CRC'd).
+		unsigned int IdleFrameCounter;
+
 		/*
 		 * This is the cell this object was standing in when it last found a path, or the
 		 * cell it is currently stepping toward once a locomotor takes over. A faster object
@@ -244,17 +247,22 @@ class FootClass : public TechnoClass
 		 */
 		int AttackOrderFrame = -1;
 		int EscortGroupFrame = -1;
+		int EscortCohort = -1;
+		int OrderGroupFrame = -1;
 		Cell EscortPost = Cell(0, 0);
 		enum {ESCORT_BACK_CELLS=3, ESCORT_REPOST_CELLS=2, ESCORT_REACH_CELLS=8};
 
 		/// Does this unit's weapon heal or repair (negative damage), so it may escort a group?
 		bool Is_Escort_Healer(void) const;
 
-		/// Can this healer's weapon treat the object (infantry for a medic, vehicles for a repair vehicle)?
+		/// Can this healer's weapon treat the object (infantry for organic healers, vehicles for mechanical repairers)?
 		bool Can_Treat(TechnoClass const * object) const;
 
 		/// Runs one pass of the escort; returns the delay to the next pass, or 0 once the escort is over.
 		int Escort_Group_AI(void);
+
+		/// Runs one pass of persistent escort behind a guarded allied ground unit; returns 0 if the leader is lost.
+		int Escort_Leader_AI(FootClass * leader);
 
 		/// Was this target given up as unreachable a short while ago? Never true while it is in weapon range.
 		bool Recently_Unreachable(AbstractClass const * target) const;

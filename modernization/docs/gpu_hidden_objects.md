@@ -25,7 +25,7 @@ GPU voxel vehicles write per-pixel depth (gpu_voxels.md section 10), so they cou
 
 What does not count as cover: anything drawn without z-write. Other units that write no depth (CPU-drawn vehicles), infantry, aircraft, animations, particles, smoke, the weather and any terrain object or overlay drawn without z-write. Trees and other terrain objects: `TerrainClass::Draw_It` (terrain.cpp) draws a still one with z-write, so it counts as cover; one that is animating (falling, crumbling, swaying art) is drawn without z-write and hides a unit in the picture without an outline.
 
-**Look.** In the unit's house colour (`HouseClass::RemapColorRGB`) times `BRIGHT`: a faint fill on every covered pixel and a thin outline where the shape ends (a neighbour 1 pixel away outside the image: full outline; only 2 pixels away: `OUTLINE_OUTER` of it). Premultiplied into the interface layer, so it is not graded, bloomed, shadowed, distorted or weathered, and every interface record (health bars, selection boxes, pips, text, order lines) is drawn over it. The covered amount fades in over `DEPTH_RAMP` z units behind the margin, so a unit's lowest rows touching the ground in front of it do not flicker on and off.
+**Look.** In the unit's house colour (`HouseClass::RemapColorRGB`) times `BRIGHT`, rendered as F2 3D clay relief: a translucent directional-shaded fill (`FILL`) lit from above-left using GPU voxel normals (`s_voxTc.a`) with shade-derived crevice AO, baked SHP unit/infantry normals and AO (`s_spriteMat`), or a coverage-dome fallback weighted by unlit sprite luminance on unbaked frames. Silhouette edges (`ring1`) take a crisp 1-pixel rim (`OUTLINE`) and a 1-pixel dark outer contrast halo (`HALO`, quad expanded by 1 px in `Emit_Hidden_Outline`) so light and dark factions remain legible over bright snow and shadowed steel. Premultiplied into the interface layer, so it is not graded, bloomed, shadowed, distorted or weathered, and every interface record (health bars, selection boxes, pips, text, order lines) is drawn over it. The covered amount fades in over `DEPTH_RAMP` z units behind the margin, so a unit's lowest rows touching the ground in front of it do not flicker on and off.
 
 **Fade.** Per unit, on the game-frame clock (`Gpu_Water_Clock`: game frames carried between ticks by the render interpolation, still while paused): the overlay fades in over `FADE_FRAMES` when the unit comes near cover and out when it leaves (tactical.cpp `Hidden_Fade_Step`, a small table keyed by object, pruned when objects stop being drawn). A cloak, the shroud, the fog or the toggle ends it at once, with no fade-out that could hint at anything.
 
@@ -64,10 +64,10 @@ A tunnel rider also casts nothing onto the ground above it: no light-cast shadow
 
 | Value | Chosen | Meaning |
 |---|---|---|
-| FILL | 0.14 | fill alpha on covered pixels |
-| OUTLINE | 0.60 | outline alpha at the shape's edge |
-| OUTLINE_OUTER | 0.55 | share of OUTLINE one pixel further in |
-| BRIGHT | 0.85 | house colour scale (overlay never brighter than the colour itself) |
+| FILL | 0.52 | 3D clay relief fill alpha on covered pixels |
+| OUTLINE | 0.86 | crisp 1-pixel silhouette rim alpha |
+| HALO | 0.48 | 1-pixel dark outer contrast halo alpha |
+| BRIGHT | 1.00 | house colour scale (modulated by directional light and AO) |
 | DEPTH_MARGIN | 6 | z units the unit must be behind the world depth |
 | DEPTH_RAMP | 10 | z units over which the covered part fades in |
 | RING | 0.55 | ground mark dashed ellipse alpha |

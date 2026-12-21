@@ -15,11 +15,8 @@
 
 #include <cstdlib>
 
-#define ABUFFER_COLOR  0x007F
 #define ABUFFER_MAX    0x8000
 #define ABUFFER_BPP    2		/// Bytes per pixel (16 bit surface).
-
-unsigned short ABuffer::DiscardWord = ABUFFER_COLOR;
 
 
 /// <summary>
@@ -368,6 +365,7 @@ uintptr_t ABuffer::Get_Buffer_Offset(Point2D pos)
 	}
 
 	if (pos.X < 0 || pos.Y < 0 || pos.X >= BufferWidth || pos.Y >= BufferHeight) {
+		DiscardWord = ABUFFER_COLOR;
 		return((uintptr_t)&DiscardWord);
 	}
 

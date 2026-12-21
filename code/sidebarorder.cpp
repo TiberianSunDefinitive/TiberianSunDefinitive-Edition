@@ -188,6 +188,8 @@ BuildOrder::Key Sidebar_Order_Key(TechnoTypeClass const * type)
 	key.Cost = type->Cost;
 	key.Kind = type->Fetch_RTTI();
 	key.Index = type->Fetch_Heap_ID();
+	key.HasExplicitSortOrder = type->HasCameoSortOrder;
+	key.ExplicitSortOrder = type->CameoSortOrder;
 	return(key);
 }
 

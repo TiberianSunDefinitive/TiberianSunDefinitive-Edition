@@ -36,13 +36,20 @@
 
 #include "txtlabel.h"
 
+#include "_palette.h"
 #include "_surface.h"
+#include "_uicontrol.h"
 #include "dialog.h"
 #include "dsurface.h"
+#include "font.h"
 #include "globals.h"
 #include "goptions.h"
 #include "scheme.h"
+#include "textlabelstyle.h"
+#include "uicontrol.h"
 #include "vector.h"
+
+#include <cstring>
 
 
 /***********************************************************************************************
@@ -95,11 +102,39 @@ TextLabelClass::TextLabelClass(char *txt, int x, int y, int color, TextPrintType
 int TextLabelClass::Draw_Me(int forced)
 {
 	if (BASECLASS::Draw_Me(forced)) {
+		TextPrintType const style = TextLabelStyle::Apply_Outline(Style, UIControls.IsTextLabelOutline);
+		int const trans = TextLabelStyle::Clamp_Transparency(UIControls.TextLabelBackgroundTransparency);
+		int back = Options.TextBackgroundColor;
+
+		if (TextLabelStyle::Use_Translucent_Background(trans)) {
+			back = TBLACK;
+			if (Text != NULL && Text[0] != '\0') {
+				FontClass * font = Font_From_TPF(style);
+				if (font != NULL) {
+					Rect bounds;
+					font->String_Pixel_Bounds(Text, bounds);
+					std::size_t const len = std::strlen(Text);
+					bool const trailing_space = (len > 0 && Text[len - 1] == ' ');
+					int const space_w = trailing_space ? font->Char_Pixel_Width(' ') : 0;
+					Rect const surf_rect = LogicalSurface->Get_Rect();
+					TextLabelStyle::RectBox const box = TextLabelStyle::Compute_Background_Rect(
+						X, Y, bounds.Width, bounds.Height, PixWidth, style,
+						surf_rect.X, surf_rect.Y, surf_rect.Width, surf_rect.Height,
+						trailing_space, space_w);
+					if (box.Is_Valid()) {
+						RGBClass const bg_rgb = (Options.TextBackgroundColor > 0 && Options.TextBackgroundColor < 256)
+							? GamePalette[Options.TextBackgroundColor]
+							: RGBClass(0, 0, 0);
+						LogicalSurface->Fill_Rect_Trans(Rect(box.X, box.Y, box.Width, box.Height), bg_rgb, static_cast<unsigned int>(trans));
+					}
+				}
+			}
+		}
+
 		if (PixWidth == -1) {
-			Simple_Text_Print(Text, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(X, Y), ColorSchemes[Color], Options.TextBackgroundColor, Style, 1);
-//			Fancy_Text_Print(Text, X, Y, Color, TBLACK, Style);
+			Simple_Text_Print(Text, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(X, Y), ColorSchemes[Color], back, style, 1);
 		} else {
-			Conquer_Clip_Text_Print(Text, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(X, Y), ColorSchemes[Color], Options.TextBackgroundColor, Style, PixWidth);
+			Conquer_Clip_Text_Print(Text, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(X, Y), ColorSchemes[Color], back, style, PixWidth);
 		}
 		return(true);
 	}

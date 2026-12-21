@@ -24,6 +24,8 @@
 #include "rulegate.h"
 #include "scenario.h"
 #include "session.h"
+#include "shellscreen.h"
+#include "startdelivery.h"
 #include "tactical.h"
 #include "video.h"
 #include "viewdiag.h"
@@ -44,6 +46,9 @@ static float _OffsetY = 0.0f;
 static bool _Resizing = false;
 static bool _StartPending = true;
 static bool _HeldLast = false;
+static bool _HasStartFocus = false;
+static Point2D _StartFocus(0, 0);
+static ZoomView::DeliveryZoom _Delivery;
 
 // The absolute map pixel held under a point of the tactical area while a gesture runs.
 static bool _Anchored = false;
@@ -208,7 +213,7 @@ void Observer_Zoom_Publish(void)
 	Camera_Zoom_Shown(x, y, w, h);
 	Video_Set_Tactical_Zoom(x, y, w, h, full.X, full.Y, full.Width, full.Height);
 	if (TacticalMap != nullptr) {
-		Video_Set_Tactical_Zoom_Origin((double)TacticalMap->TacPixelX + _OffsetX, (double)TacticalMap->TacPixelY + _OffsetY);
+		Video_Set_Tactical_Zoom_Origin((double)TacticalMap->TacPixelX + _OffsetX, (double)TacticalMap->TacPixelY + _OffsetY, _Anchored);
 	}
 }
 
@@ -226,7 +231,24 @@ void Observer_Zoom_Reset(void)
 	_Placed = false;
 	_HeldLast = false;
 	_StartPending = true;
+	_HasStartFocus = false;
+	_StartFocus = Point2D(0, 0);
+	_Delivery = ZoomView::DeliveryZoom();
 	Video_Reset_Tactical_Zoom();
+}
+
+
+void Observer_Zoom_Set_Start_Focus(Point2D const & focus)
+{
+	_StartFocus = focus;
+	_HasStartFocus = true;
+}
+
+
+static bool Want_Delivery_Zoom(void)
+{
+	return(Session.Type != GAME_NORMAL && !Session.Play && PlayerPtr != NULL && !PlayerPtr->IsObserver
+		&& Options.CameraZoom && StartDelivery::Is_Active());
 }
 
 
@@ -282,7 +304,12 @@ void Camera_Zoom_Step(float notches, bool at_mouse)
 	if (steps == 0) {
 		return;
 	}
+	_Delivery.Cancel();
+	float const prev_target = _Target;
 	_Target = ZoomView::Step_Stop(_Target, steps, CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
+	if (_Target != prev_target) {
+		Shell_Play_Sound(SHELL_SFX_ZOOM_TICK, steps > 0 ? 1060 : 940);
+	}
 	Capture_Anchor(at_mouse);
 }
 
@@ -292,6 +319,7 @@ void Camera_Zoom_Reset_View(void)
 	if (!Camera_Zoom_Takes_Input()) {
 		return;
 	}
+	_Delivery.Cancel();
 	_Pending = 0.0f;
 	_Target = CAMERA_ZOOM_MIN;
 	Capture_Anchor(false);
@@ -338,6 +366,7 @@ void Observer_Zoom_Apply(void)
 		_OffsetY = 0.0f;
 		_Anchored = false;
 		_Placed = false;
+		_Delivery.Cancel();
 		if (laid_out && !View_Matches(full)) {
 			Resize_View(full, 1.0f);
 			Map.Flag_To_Redraw(GS_REDRAW_ALL);
@@ -351,11 +380,20 @@ void Observer_Zoom_Apply(void)
 	bool const held = Zoom_Held();
 	if (_StartPending) {
 		_StartPending = false;
-		_Target = Start_Zoom();
+		_Target = _Delivery.Begin(Start_Zoom(), Want_Delivery_Zoom());
 		// A loaded game brings the view origin of the size it was saved at; the anchor needs this view's.
 		TacticalMap->Set_Tactical_Position(TacticalMap->Get_Tactical_Position());
 		Capture_Anchor(false);
+		if (_HasStartFocus) {
+			_AnchorX.Map = (double)_StartFocus.X;
+			_AnchorY.Map = (double)_StartFocus.Y;
+			_HasStartFocus = false;
+		}
 		_Shown = held ? 1.0f : _Target;
+	}
+	if (!held && _Delivery.Update(StartDelivery::Is_Active(), Start_Zoom(), _Target)) {
+		_Pending = 0.0f;
+		Capture_Anchor(false);
 	}
 	if (held != _HeldLast) {
 		_HeldLast = held;

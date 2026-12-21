@@ -31,11 +31,13 @@
 #include "goptions.h"
 #include "gpusprite.h"
 #include "gscreen.h"
+#include "options.h"
 #include "ownrdraw.h"
 #include "rules.h"
 #include "shellholo.h"
 #include "holotext.h"
 #include "shellmenu.h"
+#include "spatialaudio.h"
 #include "surface.h"
 #include "taunt.h"
 #include "video.h"
@@ -192,8 +194,20 @@ namespace {
 		{"ui_select.wav", {}, false},
 		{"ui_rollover.wav", {}, false},
 		{"ui_back.wav", {}, false},
-		{"ui_toggle.wav", {}, false}
+		{"ui_toggle.wav", {}, false},
+		{"ui_tab.wav", {}, false},
+		{"ui_queue_add.wav", {}, false},
+		{"ui_queue_cancel.wav", {}, false},
+		{"ui_zoom_tick.wav", {}, false},
+		{"ui_radar_scan.wav", {}, false},
+		{"ui_beacon.wav", {}, false},
+		{"ui_alert.wav", {}, false},
+		{"ui_chat_team.wav", {}, false},
+		{"ui_chat_priv.wav", {}, false},
+		{"ui_chat_sys.wav", {}, false},
+		{"ui_holo_sweep.wav", {}, false}
 	};
+	int _HoloHumHandle = SpatialAudio::INVALID_EMITTER;
 
 	bool Shell_Is_Back_Button_Label(char const * label)
 	{
@@ -255,6 +269,21 @@ namespace {
 }
 
 
+void Shell_Update_Holo_Hum(bool active)
+{
+	bool const want = active && !GameActive && Options.HoloShell && Options.IsDiegeticUiAudio
+		&& Spatial.Available() && !Debug_Quiet && Options.SoundVolume > 0.0f;
+	if (want) {
+		if (!Spatial.Is_Active(_HoloHumHandle)) {
+			_HoloHumHandle = Spatial.Play_Ui_Wav("ui_holo_hum_loop.wav", 0.24f, 1.0f, true);
+		}
+	} else if (_HoloHumHandle != SpatialAudio::INVALID_EMITTER) {
+		if (Spatial.Available()) Spatial.Stop(_HoloHumHandle);
+		_HoloHumHandle = SpatialAudio::INVALID_EMITTER;
+	}
+}
+
+
 void Shell_Play_Sound(ShellSfx sfx, int freq_permille)
 {
 	if (Debug_Quiet || !Audio_Available() || Options.SoundVolume <= 0.0f) {
@@ -263,9 +292,20 @@ void Shell_Play_Sound(ShellSfx sfx, int freq_permille)
 	if (sfx < 0 || sfx >= SHELL_SFX_COUNT) {
 		return;
 	}
+	if (sfx >= SHELL_SFX_TAB && !Options.IsDiegeticUiAudio) {
+		return;
+	}
 	int const freq = std::clamp(freq_permille, 500, 2000);
-	float const gain = (sfx == SHELL_SFX_ROLLOVER) ? 0.55f : 0.70f;
+	float gain = 0.70f;
+	if (sfx == SHELL_SFX_ROLLOVER) gain = 0.55f;
+	else if (sfx == SHELL_SFX_ZOOM_TICK) gain = 0.42f;
+	else if (sfx == SHELL_SFX_HOLO_SWEEP) gain = 0.48f;
 	ShellSfxSlotType & slot = _ShellSfxSlots[sfx];
+	if (Options.IsDiegeticUiAudio && Spatial.Available()) {
+		if (Spatial.Play_Ui_Wav(slot.Filename, gain, freq / 1000.0f) != SpatialAudio::INVALID_EMITTER) {
+			return;
+		}
+	}
 	if (!slot.Attempted) {
 		slot.Attempted = true;
 		if (!Taunt_Read_Sound(slot.Filename, slot.Sample)) {
@@ -534,7 +574,7 @@ void ShellScreenClass::Redraw_Holo(bool present)
 		// it through the same skin as a page (queue/w2/holopages-2520.md, part 2), and stands on the lists' popup fill
 		// so the screen under it does not show through its panel. Its lines are never cut; one that scrolls moves on
 		// the window (no sprites: they would sit under the modal layer).
-		PageSkin = Holo_Skin(Holo_Page_Nod());
+		PageSkin = Holo_Skin_For(Holo_Page_Theme());
 		Canvas.Set_Skin(&PageSkin);
 		PageMarquees.Begin(HoloShellClass::Get().Now());
 		PageMarquees.Open = false;
@@ -593,7 +633,7 @@ void ShellScreenClass::Redraw_Holo_Screen(bool force, DWORD now)
 		// A flat page draws itself in the scheme's colours through the skin; its scrolling lines go to sprites,
 		// except while a list or a tip is drawn over the page (they would sit over it).
 		if (HoloPage) {
-			PageSkin = Holo_Skin(Holo_Page_Nod());
+			PageSkin = Holo_Skin_For(Holo_Page_Theme());
 			page.Set_Skin(&PageSkin);
 			PageMarquees.Begin(holo.Now());
 			PageMarquees.Open = !TipHover.Shown && !DropdownState.Open;
@@ -613,6 +653,7 @@ void ShellScreenClass::Redraw_Holo_Screen(bool force, DWORD now)
 		holo.Commit_Page(Holo_Page_Fade());
 	}
 	Holo_Frame(dt);
+	Shell_Update_Holo_Hum(true);
 	holo.Present();
 	if (now != 0) {
 		LastPresent = now;
@@ -629,17 +670,32 @@ void ShellScreenClass::Use_Holotable(void)
 }
 
 
+void ShellScreenClass::Use_MenuStudio_Skin(void)
+{
+	if (Shell_Menu_Wanted() && Options.HoloShell) {
+		MenuStudioSkin = true;
+	}
+}
+
+
 void ShellScreenClass::Leave_Holotable(void)
 {
+	Shell_Update_Holo_Hum(false);
 	if (!HoloPage) return;
 	Shell_Holo_Hand_Over();
 	Shell_Holo_Release();
 }
 
 
+ShellThemeMode ShellScreenClass::Holo_Page_Theme(void) const
+{
+	return(HoloShellClass::Get().Scheme_Theme());
+}
+
+
 bool ShellScreenClass::Holo_Page_Nod(void) const
 {
-	return(HoloShellClass::Get().Scheme_Nod());
+	return(Holo_Page_Theme() == SHELL_THEME_NOD);
 }
 
 
@@ -650,12 +706,19 @@ void ShellScreenClass::Holo_Frame(double dt)
 {
 	if (!HoloPage) return;
 	HoloShellClass & holo = HoloShellClass::Get();
-	bool const nod = Holo_Page_Nod();
-	holo.Set_Scheme(Holo_Palette(nod), nod);
+	holo.Set_Scheme_Theme(Holo_Page_Theme());
 	holo.Set_Pointer(MouseX, MouseY);
 	holo.Fill_Backdrop(dt);
 	holo.Add_Page();
 	PageMarquees.Pass();
+	Draw_Header_Emblem_Sprite();
+}
+
+
+void ShellScreenClass::Draw_Header_Emblem_Sprite(void)
+{
+	if (!HoloPage || !HeaderSpinEmblem) return;
+	HoloShellClass::Get().Add_Spinning_Emblem(15, HeaderSpinNod, HeaderSpinX, HeaderSpinY, HeaderSpinSize, true, 1.0f);
 }
 
 
@@ -688,7 +751,7 @@ void ShellScreenClass::Holo_Shot_Page(char const * folder, char const * page, ch
 	char const * state)
 {
 	char name[96];
-	bool const stills = HiddenSurface->Get_Height() <= 1080;
+	bool const stills = HiddenSurface->Get_Height() <= 1080 || Holo_Shot_Studio();
 	HoloShellClass & holo = HoloShellClass::Get();
 	holo.Freeze(Holo_Shot_Clock());
 	Begin();
@@ -816,34 +879,41 @@ ShellFocusInkType Shell_Focus(ShellCanvasClass & canvas, float x, float y, float
 {
 	ShellFocusInkType mark = {pal.Ink, pal.InkSoft, pal.White};
 	mark.Accent = pal.Ink;
-	if (!pal.Holo && canvas.Get_Skin() == nullptr) {
+	ShellSkin::SkinType const * skin = canvas.Get_Skin();
+	if (!pal.Holo && skin == nullptr) {
 		// The flat shell: a solid block of the screen's white, dark ink on it.
 		canvas.Fill(x, y, w, h, pal.White);
 		return(mark);
 	}
-	// The holotable, style A (decision 32). A skinned page draws in the flat palette and its skin turns each colour
-	// into the scheme's: the row ground, the accent (the Nod scheme's orange), white, soft grey and the border rule.
+	// MenuStudio gradient focus wash + fading hairlines + luminous signal bar.
+	unsigned const accent = pal.Holo ? pal.Accent : (skin != nullptr ? skin->FocusAccent : SHELL_GREEN);
+	unsigned const signal = pal.Holo ? pal.White : (skin != nullptr && skin->Signal != 0 ? skin->Signal : accent);
+	unsigned const wash_rgb = pal.Holo ? accent : (skin != nullptr && skin->WashInk != 0 ? skin->WashInk : accent);
+	int const wash_alpha = pal.Holo ? 68 : (skin != nullptr ? skin->WashAlpha : 76);
 	unsigned const ground = pal.Holo ? pal.Ground : SHELL_BLACK;
 	int const ground_alpha = pal.Holo ? pal.GroundAlpha : 255;
-	unsigned const accent = pal.Holo ? pal.Accent : SHELL_GREEN;
 	canvas.Fill(x, y, w, h, ground, ground_alpha);
-	canvas.Fill(x, y, w, h, accent, ShellSkin::FOCUS_TINT_ALPHA);
 	if (action) {
+		canvas.Fill_Linear_Gradient(x, y, w, h, wash_rgb, 0, wash_rgb, wash_alpha, true, 1.35f);
+		canvas.Fill(x, y, w, 2.0f, signal, 130);
 		mark.BarH = std::min(ShellSkin::FOCUS_BAR, h);
 		mark.BarX = x;
 		mark.BarY = y + h - mark.BarH;
 		mark.BarW = w;
 	} else {
+		canvas.Fill_Linear_Gradient(x, y, w, h, wash_rgb, wash_alpha, wash_rgb, 0, false, 1.45f);
+		canvas.Fill_Linear_Gradient(x, y, w, 2.0f, signal, 190, signal, 0, false, 1.0f);
+		canvas.Fill_Linear_Gradient(x, y + h - 2.0f, w, 2.0f, signal, 190, signal, 0, false, 1.0f);
 		mark.BarW = std::min(ShellSkin::FOCUS_BAR, w);
 		mark.BarX = x;
 		mark.BarY = y;
 		mark.BarH = h;
 	}
-	canvas.Fill(mark.BarX, mark.BarY, mark.BarW, mark.BarH, accent);
+	canvas.Fill(mark.BarX, mark.BarY, mark.BarW, mark.BarH, signal);
 	mark.Ink = pal.Holo ? pal.White : SHELL_WHITE;
 	mark.InkSoft = pal.Holo ? pal.Soft : SHELL_SOFT;
-	mark.Border = pal.Holo ? pal.Border : SHELL_RULE2;
-	mark.Accent = accent;
+	mark.Border = signal;
+	mark.Accent = signal;
 	return(mark);
 }
 
@@ -975,6 +1045,13 @@ void ShellScreenClass::Redraw(void)
 		}
 		QueryPerformanceCounter(&t1);
 
+		if (MenuStudioSkin) {
+			PageSkin = Holo_Skin_For(Holo_Page_Theme());
+			Canvas.Set_Skin(&PageSkin);
+			if (Box_Width() > 0.0f && Box_Height() > 0.0f) {
+				Shell_Modal_Backing(Canvas, 0.0f, 0.0f, Box_Width(), Box_Height());
+			}
+		}
 		// The music is streamed from this thread, so it is fed between the stages of a frame
 		// and never runs dry while the screen is drawn.
 		Audio_Service_Streams();
@@ -984,6 +1061,9 @@ void ShellScreenClass::Redraw(void)
 		Draw_Dropdown(Canvas);
 		if (TipHover.Shown) {
 			Draw_Tip(Canvas);
+		}
+		if (MenuStudioSkin) {
+			Canvas.Set_Skin(nullptr);
 		}
 		Canvas.Sync();
 		QueryPerformanceCounter(&t2);
@@ -1151,11 +1231,16 @@ bool ShellScreenClass::Pump(void)
 void ShellScreenClass::Show_Once(void)
 {
 	if (HoloPage) {
-		// On the holotable the screen before fades out over this frame (.4 s), which then stays up while the caller works.
+		// On the holotable the screen before fades out over this frame (.4 s) only when a cover is active.
 		HoloShellClass & holo = HoloShellClass::Get();
 		Layout();
+		bool const has_cover = holo.Cover_Active();
 		holo.Start_Cover();
 		Dirty = true;
+		if (!has_cover) {
+			Redraw_Holo_Screen(true);
+			return;
+		}
 		double const start = holo.Now();
 		for (int pass = 0; pass < 40 && holo.Now() - start < 0.4; pass++) {
 			Windows_Message_Handler();
@@ -1206,16 +1291,27 @@ void Shell_Transition_Shown(char const * screen)
 static std::vector<ShellScreenClass const *> _OpenScreens;
 
 
+bool ShellScreenClass::Design_Rect_To_Backdrop(float dx, float dy, float dw, float dh, int & x, int & y, int & w, int & h) const
+{
+	if (!Backdrop || ScreenWidth <= 0 || ScreenHeight <= 0 || dw <= 0.0f || dh <= 0.0f) {
+		return(false);
+	}
+	x = std::max(0, (int)std::floor(OffX + dx * Scale));
+	y = std::max(0, (int)std::floor(OffY + dy * Scale));
+	int const x1 = std::min(ScreenWidth, (int)std::ceil(OffX + (dx + dw) * Scale));
+	int const y1 = std::min(ScreenHeight, (int)std::ceil(OffY + (dy + dh) * Scale));
+	w = x1 - x;
+	h = y1 - y;
+	return(w > 0 && h > 0);
+}
+
+
 bool ShellScreenClass::Modal_Backdrop_Rect(int & x, int & y, int & w, int & h) const
 {
 	if (!Backdrop || Box_Width() <= 0.0f || Box_Height() <= 0.0f || ScreenWidth <= 0 || ScreenHeight <= 0) {
 		return(false);
 	}
-	x = (int)std::floor(OffX);
-	y = (int)std::floor(OffY);
-	w = (int)std::ceil(OffX + Box_Width() * Scale) - x;
-	h = (int)std::ceil(OffY + Box_Height() * Scale) - y;
-	return(w > 0 && h > 0);
+	return(Design_Rect_To_Backdrop(0.0f, 0.0f, Box_Width(), Box_Height(), x, y, w, h));
 }
 
 
@@ -1289,12 +1385,15 @@ void ShellScreenClass::Begin(void)
 		HoloShellClass & holo = HoloShellClass::Get();
 		holo.Get_Under(HoloSavedPass, HoloSavedContext);
 		holo.Set_Under([](void * self) {static_cast<ShellScreenClass *>(self)->Redraw_Holo_Screen(true);}, this);
-		holo.Screen_Change();
-		// A flat page does not share the dome: the screen before fades out over it whole (item 6 of
-		// queue/w2/holopages-2520.md); the menu took its copy before its feeds stopped.
+		Shell_Update_Holo_Hum(true);
+		// A flat page uses a whole-frame cover crossfade; skip Screen_Change() so the old page does not
+		// ghost in a second simultaneous page-layer crossfade underneath the cover.
 		if (HoloPage) {
+			Shell_Play_Sound(SHELL_SFX_HOLO_SWEEP);
 			holo.Take_Cover();
 			holo.Start_Cover();
+		} else {
+			holo.Screen_Change();
 		}
 	} else if (!HoloModal) {
 		Shell_Holo_Hand_Over();
@@ -1331,19 +1430,19 @@ void ShellScreenClass::End(void)
 		HoloModal = false;
 	}
 	if (HoloOwn) {
-		// The screen that comes back to the holotable (the menu) crossfades in.
 		HoloShellClass::Get().Set_Under(HoloSavedPass, HoloSavedContext);
-		HoloShellClass::Get().Screen_Change();
 		HoloOwn = false;
 		if (HoloPage) {
 			if (Shell_Holo_Available()) {
-				// The page fades out whole over the screen that comes next.
+				// The page fades out whole over the screen that comes next (no second page-layer crossfade).
 				HoloShellClass::Get().Take_Cover();
 			} else {
 				// The holotable was turned off on this page: the flat menu takes this frame as its backdrop.
 				Shell_Holo_Hand_Over();
 				Shell_Holo_Release();
 			}
+		} else {
+			HoloShellClass::Get().Screen_Change();
 		}
 	}
 	--_dialog_count;
@@ -1630,42 +1729,76 @@ int ShellScreenClass::Run(void)
 
 void ShellScreenClass::Header(ShellCanvasClass & canvas, char const * title, char const * code, std::vector<ShellTileType> const & tiles)
 {
-	Shell_Draw_Brand(canvas);
+	HeaderSpinEmblem = false;
+	bool const holo = Holo_Drawing(canvas);
+	if (holo) {
+		int iw = 0, ih = 0;
+		if (Shell_Image_Size("TITLE_CAST.PNG", iw, ih) && iw > 0 && ih > 0) {
+			float const h = 112.0f;
+			canvas.Draw_Image("TITLE_CAST.PNG", SHELL_MARGIN, 46.0f, h * iw / ih, h);
+		} else {
+			Shell_Draw_Brand(canvas);
+		}
+	} else {
+		Shell_Draw_Brand(canvas);
+	}
 
 	float x = Header_Tiles_X(tiles);
-	// On the holotable the mark follows the page's scheme, as the menu's does (queue/w2/holopages-2520.md, P3); a page
-	// about a side wears that side's scheme through Holo_Page_Nod.
-	bool const nodlogo = Holo_Drawing(canvas) ? Holo_Page_Nod() : Header_Nod();
-	Shell_Draw_EVA_Tile(canvas, x - 12.0f, nodlogo);
-	Hit(x - 12.0f - 300.0f, 96.0f, 300.0f, 104.0f, SHELL_LOGO_HIT, nodlogo ? 1 : 0);
-	if (Shell_Logo_Speaking()) Animating = true;
+	// On the holotable the advisor tile stays on the main menu only; flat subpages omit it.
+	if (!holo) {
+		bool const nodlogo = Header_Nod();
+		Shell_Draw_EVA_Tile(canvas, x - 12.0f, nodlogo);
+		Hit(x - 12.0f - 300.0f, 96.0f, 300.0f, 104.0f, SHELL_LOGO_HIT, nodlogo ? 1 : 0);
+		if (Shell_Logo_Speaking()) Animating = true;
+	}
 	Shell_Draw_Version(canvas);
 	Header_Tiles(canvas, tiles);
 
 	float titlewidth = canvas.Text(SHELL_MARGIN, SHELL_TITLE_Y, title, SHELL_FONT_DISPLAY, 44.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Text(SHELL_MARGIN + titlewidth + 32.0f, SHELL_TITLE_Y + 16.0f, code, SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
+	if (code != nullptr && code[0] != '\0') {
+		canvas.Text(SHELL_MARGIN + titlewidth + 32.0f, SHELL_TITLE_Y + 16.0f, code, SHELL_FONT_MONO, 24.0f, holo ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
+	}
+	if (holo) {
+		canvas.Fill(SHELL_MARGIN, SHELL_TITLE_Y + 58.0f, SHELL_DESIGN_WIDTH - 2.0f * SHELL_MARGIN, 2.0f, SHELL_AMBER, 165);
+	}
 }
 
 
 void ShellScreenClass::Header_Emblem(ShellCanvasClass & canvas, char const * title, bool nod, char const * code, std::vector<ShellTileType> const & tiles)
 {
+	HeaderSpinEmblem = false;
 	// The emblem at the game logo's place and height, its own width (GDI.PNG is square, NOD.PNG wider).
-	char const * const emblem = nod ? "NOD.PNG" : "GDI.PNG";
 	float const h = OpsMapDress::OPS_EMBLEM_H;
 	float w = h;
-	int iw = 0;
-	int ih = 0;
-	if (Shell_Image_Size(emblem, iw, ih) && iw > 0 && ih > 0) {
-		w = h * iw / ih;
-		canvas.Draw_Image(emblem, OpsMapDress::OPS_EMBLEM_X, OpsMapDress::OPS_EMBLEM_Y, w, h);
+	bool const holo = Holo_Drawing(canvas);
+	if (Shell_Has_Spin_Emblem(nod)) {
+		if (holo) {
+			HeaderSpinEmblem = true;
+			HeaderSpinNod = nod;
+			HeaderSpinX = OpsMapDress::OPS_EMBLEM_X;
+			HeaderSpinY = OpsMapDress::OPS_EMBLEM_Y;
+			HeaderSpinSize = h;
+		} else {
+			Shell_Draw_Spin_Emblem(canvas, nod, OpsMapDress::OPS_EMBLEM_X, OpsMapDress::OPS_EMBLEM_Y, h, 0.0, false, 255);
+		}
 	} else {
-		Holo_Draw_Mark(canvas, nod ? HOLO_MARK_NOD : HOLO_MARK_GDI, OpsMapDress::OPS_EMBLEM_X, OpsMapDress::OPS_EMBLEM_Y, h, nod ? SHELL_RED : SHELL_AMBER);
+		char const * const emblem = nod ? "NOD.PNG" : "GDI.PNG";
+		int iw = 0;
+		int ih = 0;
+		if (Shell_Image_Size(emblem, iw, ih) && iw > 0 && ih > 0) {
+			w = h * iw / ih;
+			canvas.Draw_Image(emblem, OpsMapDress::OPS_EMBLEM_X, OpsMapDress::OPS_EMBLEM_Y, w, h);
+		} else {
+			Holo_Draw_Mark(canvas, nod ? HOLO_MARK_NOD : HOLO_MARK_GDI, OpsMapDress::OPS_EMBLEM_X, OpsMapDress::OPS_EMBLEM_Y, h, nod ? SHELL_RED : SHELL_AMBER);
+		}
 	}
 
-	float const right = Header_Tiles_X(tiles) - 12.0f;
-	Shell_Draw_EVA_Tile(canvas, right, nod);
-	Hit(right - 300.0f, 96.0f, 300.0f, 104.0f, SHELL_LOGO_HIT, nod ? 1 : 0);
-	if (Shell_Logo_Speaking()) Animating = true;
+	if (!Holo_Drawing(canvas)) {
+		float const right = Header_Tiles_X(tiles) - 12.0f;
+		Shell_Draw_EVA_Tile(canvas, right, nod);
+		Hit(right - 300.0f, 96.0f, 300.0f, 104.0f, SHELL_LOGO_HIT, nod ? 1 : 0);
+		if (Shell_Logo_Speaking()) Animating = true;
+	}
 	Shell_Draw_Version(canvas);
 	Header_Tiles(canvas, tiles);
 
@@ -1674,7 +1807,7 @@ void ShellScreenClass::Header_Emblem(ShellCanvasClass & canvas, char const * tit
 	float const top = Holo_Css_Text(at.Top, size);
 	float titlewidth = canvas.Text(at.X, top, title, SHELL_FONT_DISPLAY, size, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
 	if (code != nullptr && code[0] != '\0') {
-		canvas.Text(at.X + titlewidth + 32.0f, top + 16.0f, code, SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
+		canvas.Text(at.X + titlewidth + 32.0f, top + 16.0f, code, SHELL_FONT_MONO, 24.0f, Holo_Drawing(canvas) ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.2f);
 	}
 }
 
@@ -1683,7 +1816,7 @@ void ShellScreenClass::Header_Emblem(ShellCanvasClass & canvas, char const * tit
 float ShellScreenClass::Header_Tiles_X(std::vector<ShellTileType> const & tiles) const
 {
 	float const width = 300.0f;
-	return(SHELL_DESIGN_WIDTH - SHELL_MARGIN - (width * tiles.size() + 12.0f * (tiles.size() - 1)));
+	return(SHELL_DESIGN_WIDTH - SHELL_MARGIN - (width + 12.0f) * tiles.size() + 12.0f);
 }
 
 
@@ -1691,18 +1824,35 @@ void ShellScreenClass::Header_Tiles(ShellCanvasClass & canvas, std::vector<Shell
 {
 	float const width = 300.0f;
 	float x = Header_Tiles_X(tiles);
+	bool const holo = Holo_Drawing(canvas);
 	for (ShellTileType const & tile : tiles) {
-		canvas.Fill(x, 96.0f, width, 104.0f, tile.Background);
-		if (tile.Hit >= 0 && Is_Hover(tile.Hit, 0)) {
-			canvas.Fill(x, 96.0f, width, 104.0f, tile.Background == SHELL_WHITE ? SHELL_GREEN : SHELL_WHITE, 70);
+		bool const hover = (tile.Hit >= 0 && Is_Hover(tile.Hit, 0));
+		if (holo) {
+			// Feathered glass telemetry tiles with subtle top accent line (no hard solid boxes).
+			unsigned const bar = (tile.Background == SHELL_BLACK || tile.Background == SHELL_PANEL) ? SHELL_RULE : tile.Background;
+			canvas.Fill_Linear_Gradient(x, 96.0f, width, 104.0f, 0x050B0D, hover ? 210 : 168, 0x030607, hover ? 140 : 88, true, 1.0f);
+			if (hover) canvas.Fill(x, 96.0f, width, 104.0f, SHELL_PANEL2, 90);
+			canvas.Fill_Linear_Gradient(x, 96.0f, width, 3.0f, bar, hover ? 255 : 210, bar, 30, false, 1.0f);
+			canvas.Text(x + 18.0f, 112.0f, tile.Code, SHELL_FONT_MONO, 19.0f, hover ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			float valuex = x + 18.0f;
+			if (tile.Icon != SHELL_ICON_NONE) {
+				Icon(canvas, tile.Icon, valuex + 15.0f, 168.0f, 15.0f, bar);
+				valuex += 44.0f;
+			}
+			Marquee(canvas, valuex, 152.0f, x + width - 18.0f - valuex, tile.Value.c_str(), SHELL_FONT_DISPLAY, 26.0f, SHELL_WHITE);
+		} else {
+			canvas.Fill(x, 96.0f, width, 104.0f, tile.Background);
+			if (hover) {
+				canvas.Fill(x, 96.0f, width, 104.0f, tile.Background == SHELL_WHITE ? SHELL_GREEN : SHELL_WHITE, 70);
+			}
+			canvas.Text(x + 18.0f, 110.0f, tile.Code, SHELL_FONT_MONO, 20.0f, tile.Ink, SHELL_ALIGN_LEFT, 0.14f);
+			float valuex = x + 18.0f;
+			if (tile.Icon != SHELL_ICON_NONE) {
+				Icon(canvas, tile.Icon, valuex + 15.0f, 168.0f, 15.0f, tile.Ink);
+				valuex += 44.0f;
+			}
+			Marquee(canvas, valuex, 152.0f, x + width - 18.0f - valuex, tile.Value.c_str(), SHELL_FONT_DISPLAY, 26.0f, tile.Ink);
 		}
-		canvas.Text(x + 18.0f, 110.0f, tile.Code, SHELL_FONT_MONO, 20.0f, tile.Ink, SHELL_ALIGN_LEFT, 0.14f);
-		float valuex = x + 18.0f;
-		if (tile.Icon != SHELL_ICON_NONE) {
-			Icon(canvas, tile.Icon, valuex + 15.0f, 168.0f, 15.0f, tile.Ink);
-			valuex += 44.0f;
-		}
-		Marquee(canvas, valuex, 152.0f, x + width - 18.0f - valuex, tile.Value.c_str(), SHELL_FONT_DISPLAY, 26.0f, tile.Ink);
 		if (tile.Hit >= 0) {
 			Hit(x, 96.0f, width, 104.0f, tile.Hit, 0, SHELL_HIT_BUTTON);
 		}
@@ -1719,6 +1869,11 @@ void ShellScreenClass::Panel(ShellCanvasClass & canvas, float x, float y, float 
 
 float ShellScreenClass::Panel_Head(ShellCanvasClass & canvas, float x, float y, float w, char const * code, char const * title, unsigned bar)
 {
+	if (Holo_Drawing(canvas)) {
+		canvas.Fill(x, y + 18.0f, 6.0f, 32.0f, bar);
+		canvas.Text(x + 20.0f, y + 20.0f, title, SHELL_FONT_DISPLAY, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.1f);
+		return(y + 70.0f);
+	}
 	float codewidth = canvas.Measure(code, SHELL_FONT_MONO, 22.0f, 0.16f) + 48.0f;
 	canvas.Fill(x, y, codewidth, 68.0f, bar);
 	canvas.Text(x + 24.0f, y + 20.0f, code, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
@@ -1771,9 +1926,19 @@ void ShellScreenClass::Slider(ShellCanvasClass & canvas, float x, float y, float
 {
 	fraction = std::clamp(fraction, 0.0f, 1.0f);
 	bool hover = enabled && Is_Hover(id, arg);
-	canvas.Fill(x, y - 4.0f, w, 8.0f, SHELL_RULE);
-	canvas.Fill(x, y - 4.0f, w * fraction, 8.0f, enabled ? SHELL_WHITE : SHELL_RULE2);
-	canvas.Fill(x + w * fraction - 10.0f, y - 20.0f, 20.0f, 40.0f, enabled ? (hover ? SHELL_GREEN : SHELL_WHITE) : SHELL_RULE2);
+	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
+		unsigned const sig = skin->Signal != 0 ? skin->Signal : skin->FocusAccent;
+		canvas.Fill(x, y - 3.0f, w, 6.0f, SHELL_RULE);
+		canvas.Fill(x, y - 3.0f, w * fraction, 6.0f, enabled ? sig : SHELL_RULE2);
+		float const tx = x + w * fraction;
+		if (enabled && hover) canvas.Fill(tx - 14.0f, y - 22.0f, 28.0f, 44.0f, skin->WashInk, 96);
+		canvas.Fill(tx - 7.0f, y - 18.0f, 14.0f, 36.0f, enabled ? sig : SHELL_RULE2);
+		canvas.Fill(tx - 2.0f, y - 12.0f, 4.0f, 24.0f, 0x05080A);
+	} else {
+		canvas.Fill(x, y - 4.0f, w, 8.0f, SHELL_RULE);
+		canvas.Fill(x, y - 4.0f, w * fraction, 8.0f, enabled ? SHELL_WHITE : SHELL_RULE2);
+		canvas.Fill(x + w * fraction - 10.0f, y - 20.0f, 20.0f, 40.0f, enabled ? (hover ? SHELL_GREEN : SHELL_WHITE) : SHELL_RULE2);
+	}
 	if (enabled) {
 		Hit(x, y - 30.0f, w, 60.0f, id, arg, SHELL_HIT_DRAG);
 	}
@@ -1783,14 +1948,29 @@ void ShellScreenClass::Slider(ShellCanvasClass & canvas, float x, float y, float
 void ShellScreenClass::Toggle(ShellCanvasClass & canvas, float x, float y, bool on, int id, int arg, bool enabled)
 {
 	bool hover = enabled && Is_Hover(id, arg);
-	// Filled shapes: on is the white track, off a grey one with a light knob, disabled a faint one with a dim knob.
-	if (!enabled) {
-		Shell_Quiet_Ground(canvas, x, y, 96.0f, 48.0f);
+	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
+		unsigned const sig = skin->Signal != 0 ? skin->Signal : skin->FocusAccent;
+		if (!enabled) {
+			Shell_Quiet_Ground(canvas, x, y, 96.0f, 48.0f);
+		} else if (on) {
+			canvas.Fill(x, y, 96.0f, 48.0f, skin->WashInk, std::min(220, skin->WashAlpha + (hover ? 40 : 0)));
+			canvas.Frame(x, y, 96.0f, 48.0f, 2.0f, sig);
+		} else {
+			canvas.Fill(x, y, 96.0f, 48.0f, 0x05080A, 180);
+			canvas.Frame(x, y, 96.0f, 48.0f, 2.0f, hover ? sig : SHELL_RULE2);
+		}
+		canvas.Fill(on ? x + 54.0f : x + 8.0f, y + 8.0f, 34.0f, 32.0f, !enabled ? SHELL_RULE2 : (on ? sig : (hover ? SHELL_WHITE : SHELL_MUTED)));
+		canvas.Text(x - 20.0f, y + 10.0f, on ? "ON" : "OFF", SHELL_FONT_MONO, 24.0f, enabled ? (on ? sig : SHELL_MUTED) : SHELL_RULE2, SHELL_ALIGN_RIGHT, 0.1f);
 	} else {
-		canvas.Fill(x, y, 96.0f, 48.0f, on ? SHELL_WHITE : SHELL_RULE2);
+		// Filled shapes: on is the white track, off a grey one with a light knob, disabled a faint one with a dim knob.
+		if (!enabled) {
+			Shell_Quiet_Ground(canvas, x, y, 96.0f, 48.0f);
+		} else {
+			canvas.Fill(x, y, 96.0f, 48.0f, on ? SHELL_WHITE : SHELL_RULE2);
+		}
+		canvas.Fill(on ? x + 52.0f : x + 6.0f, y + 6.0f, 38.0f, 36.0f, !enabled ? SHELL_RULE2 : (on ? SHELL_BLACK : (hover ? SHELL_WHITE : SHELL_MUTED)));
+		canvas.Text(x - 20.0f, y + 10.0f, on ? "ON" : "OFF", SHELL_FONT_MONO, 24.0f, enabled ? SHELL_MUTED : SHELL_RULE2, SHELL_ALIGN_RIGHT, 0.1f);
 	}
-	canvas.Fill(on ? x + 52.0f : x + 6.0f, y + 6.0f, 38.0f, 36.0f, !enabled ? SHELL_RULE2 : (on ? SHELL_BLACK : (hover ? SHELL_WHITE : SHELL_MUTED)));
-	canvas.Text(x - 20.0f, y + 10.0f, on ? "ON" : "OFF", SHELL_FONT_MONO, 24.0f, enabled ? SHELL_MUTED : SHELL_RULE2, SHELL_ALIGN_RIGHT, 0.1f);
 	if (enabled) {
 		Hit(x - 100.0f, y - 8.0f, 204.0f, 64.0f, id, arg, SHELL_HIT_TOGGLE | (on ? SHELL_HIT_STATE_ON : 0));
 	}

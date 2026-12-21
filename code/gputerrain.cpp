@@ -525,6 +525,7 @@ static GpuTerrainView _WaterView;		// The view's water inputs (wind, night, rain
 static bgfx::UniformHandle _PaveParams = BGFX_INVALID_HANDLE;	// u_pave[3].
 static float _PaveWet = 0.0f;
 static float _PaveRain = 0.0f;
+static float _SnowCover = 0.0f;
 // The G-buffer takes the relief of pavement (dry paved diamonds carry PAVE_DRY_CODE) and the facing of cliff faces.
 static bool _GeomRelief = false;
 static bgfx::UniformHandle _LightParams = BGFX_INVALID_HANDLE;
@@ -1232,6 +1233,9 @@ static void Water_Depth_Build(std::vector<uint8_t> const & kind, std::vector<int
 						ci.Water = Water_Depth_Tile_Mask(cc, snow);
 						// A beach only on the shore pieces; cliff/water pieces, bridge heads and caves are steep banks.
 						ci.Head = Water_Tile_In(cc, IsometricTileTypeClass::ShorePieces, SHORE_PIECES_COUNT) ? WDF::BEACH : WDF::STEEP;
+					} else if (kind[i] == WaterShore::K_FALL) {
+						ci.Water = Water_Depth_Tile_Mask(cc, snow);
+						ci.Head = WDF::STEEP;
 					}
 				}
 			}
@@ -1716,7 +1720,11 @@ static void Water_Step_Mist(GpuTerrainView const & view)
 	float const f = u - k0;
 	float const s = f * f * (3.0f - 2.0f * f);
 	float const spell = knot(k0) + (knot(k0 + 1.0f) - knot(k0)) * s;
-	float const likely = std::clamp(spell - 0.55f + GpuWaterLook::MIST_NIGHT * view.Night + GpuWaterLook::MIST_RAIN * std::min(view.PaveWet, 1.0f), 0.0f, 1.0f);
+	float likely = std::clamp(spell - 0.55f + GpuWaterLook::MIST_NIGHT * view.Night + GpuWaterLook::MIST_RAIN * std::min(view.PaveWet, 1.0f), 0.0f, 1.0f);
+	// Post-rain sunbreak evaporation mist over water.
+	if (view.PaveWet > 0.35f && view.PaveRain < 0.15f && !view.Storm && view.Night < 0.3f) {
+		likely = std::clamp(likely + 0.35f * view.PaveWet * (1.0f - view.Night), 0.0f, 1.0f);
+	}
 	float target = std::clamp(likely * 1.6f, 0.0f, 1.0f);
 	if (view.Storm || view.Dust > GpuWaterLook::MIST_DUST_OFF) {
 		target = 0.0f;
@@ -8712,6 +8720,7 @@ void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view)
 	// the sprite pass; a parity frame is left exactly as it was), and only while something is wet.
 	_PaveWet = (world_view && !compare_frame && _ColourMode == 1 && view.PaveWet >= GpuSurfaceLook::MIN_STATE) ? std::min(view.PaveWet, 1.0f) : 0.0f;
 	_PaveRain = (_PaveWet > 0.0f) ? std::clamp(view.PaveRain, 0.0f, 1.0f) : 0.0f;
+	_SnowCover = (world_view && !compare_frame && _ColourMode == 1 && view.SnowTheatre && view.SnowCover >= GpuSurfaceLook::MIN_STATE) ? std::min(view.SnowCover, 1.0f) : 0.0f;
 	// Layered water, puddles, waterfalls and mist: the view's inputs and the per-cell field.
 	_WaterView = view;
 	if (_WaterOn) {
@@ -9813,8 +9822,11 @@ static void Roof_Fields_Hand_Over(void)
 		GpuMaterialLook::AO_HI, 0.0f, float(_LatDebug), float(Viewdiag_Edge_Debug()),
 		float(_WaterTacX), float(_WaterTacY), 0.0f, 0.0f,
 		0.0f, 0.0f, 0.0f, 0.0f,
-		snow ? 0.0f : _FilmDew, GpuGroundLook::FILM_DEW_DARKEN, GpuGroundLook::FILM_DEW_SATURATE, snow ? 0.0f : _FilmDust,
-		GpuSurfaceLook::DUST_R * film_lift, GpuSurfaceLook::DUST_G * film_lift, GpuSurfaceLook::DUST_B * film_lift, GpuGroundLook::FILM_DUST_SHARE
+		snow ? 0.0f : _FilmDew, GpuGroundLook::FILM_DEW_DARKEN, GpuGroundLook::FILM_DEW_SATURATE, snow ? _SnowCover : _FilmDust,
+		snow ? 0.92f : (GpuSurfaceLook::DUST_R * film_lift),
+		snow ? 0.96f : (GpuSurfaceLook::DUST_G * film_lift),
+		snow ? 1.02f : (GpuSurfaceLook::DUST_B * film_lift),
+		snow ? 0.42f : GpuGroundLook::FILM_DUST_SHARE
 	};
 	float classes[GPU_ROOF_CLASSES * 4] = {};
 	for (int i = 0; i < GPU_ROOF_CLASSES; ++i) {
@@ -9999,9 +10011,13 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 		Grass_Fill_Params(grass_params);
 		float const dust_luma = 0.299f * GpuSurfaceLook::DUST_R + 0.587f * GpuSurfaceLook::DUST_G + 0.114f * GpuSurfaceLook::DUST_B;
 		float const film_lift = GL::FILM_DUST_LIFT / dust_luma;
+		bool const snow_film = _WaterView.SnowTheatre;
 		float const film_params[8] = {
-			_FilmDew, GL::FILM_DEW_DARKEN, GL::FILM_DEW_SATURATE, _FilmDust,
-			GpuSurfaceLook::DUST_R * film_lift, GpuSurfaceLook::DUST_G * film_lift, GpuSurfaceLook::DUST_B * film_lift, GL::FILM_DUST_SHARE
+			snow_film ? 0.0f : _FilmDew, GL::FILM_DEW_DARKEN, GL::FILM_DEW_SATURATE, snow_film ? _SnowCover : _FilmDust,
+			snow_film ? 0.92f : (GpuSurfaceLook::DUST_R * film_lift),
+			snow_film ? 0.96f : (GpuSurfaceLook::DUST_G * film_lift),
+			snow_film ? 1.02f : (GpuSurfaceLook::DUST_B * film_lift),
+			snow_film ? 0.42f : GL::FILM_DUST_SHARE
 		};
 		float gvar_params[24];
 		float gvar_a[64];

@@ -162,7 +162,7 @@ namespace ScanWave
 		return((float)((reveal + 1) * 256) * t);
 	}
 
-	// Presentation: the front's opacity, in quickly and out over the last fifth of the wave.
+	// Presentation: the front's opacity, in quickly and gone after the first two thirds of the wave.
 	inline float Front_Alpha(float elapsed, int duration)
 	{
 		if (duration <= 0) {
@@ -170,7 +170,7 @@ namespace ScanWave
 		}
 		float const in = std::clamp(elapsed / 2.0f, 0.0f, 1.0f);
 		float const tail = (float)duration * 0.2f;
-		float const out = std::clamp(((float)duration - elapsed) / std::max(tail, 1.0f), 0.0f, 1.0f);
+		float const out = std::clamp(((float)duration * (2.0f / 3.0f) - elapsed) / std::max(tail, 1.0f), 0.0f, 1.0f);
 		return(in * out);
 	}
 }

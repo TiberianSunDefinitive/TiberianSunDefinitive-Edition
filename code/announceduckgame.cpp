@@ -10,6 +10,7 @@
 #include "announceduckgame.h"
 
 #include "announceduck.h"
+#include "audioengine.h"
 #include "ccfile.h"
 #include "dsaudio.h"
 #include "globals.h"
@@ -55,6 +56,7 @@ void Apply(float amount, AnnounceDuck::Tuning const & tuning)
 	float const voice = AnnounceDuck::Gain(amount, tuning.VoiceDepthDb);
 	Audio.Set_Announcer_Duck(level, level, voice);
 	Spatial.Set_Duck(level, level, voice);
+	AudioEngine::Set_Mid_Scoop(amount * AudioEngine::Get_Mid_Scoop_Db());
 }
 
 

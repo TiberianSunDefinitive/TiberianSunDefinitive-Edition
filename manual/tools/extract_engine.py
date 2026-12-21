@@ -302,6 +302,8 @@ def split_args(s):
             continue
         if c in "(<[":
             depth += 1
+        elif c == ">" and i > 0 and s[i - 1] == "-":
+            pass
         elif c in ")>]":
             depth -= 1
         if c == "," and depth == 0:
@@ -870,7 +872,8 @@ GLOBAL_UNITS = [
     ("scenario.cpp", "ScenarioClass", [
         "Read_INI", "Read_Global_INI", "Read_Local_INI", "Read_Waypoints",
         ":Read_Scenario_INI",
-    ], {"file": "map file", "group": "scenarios"}),
+    ], {"file": "map file", "group": "scenarios",
+        "section_vars": {"Scen->ScenarioName": section_selectors.identifier("mission")}}),
     ("special.cpp", "SpecialClass", ["Read_INI"],
      {"file": "map file", "group": "scenarios"}),
     ("house.cpp", "HouseClass", ["Read_INI"],

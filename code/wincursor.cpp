@@ -87,6 +87,10 @@ static HCURSOR Build_Cursor(ShapeSet const * shape, int frame, int hotx, int hot
 		return(NULL);
 	}
 
+	if (frame < 0 || frame >= shape->Get_Count()) {
+		return(NULL);
+	}
+
 	if (shape == MouseClass::MouseShapes && Options.VectorCursor) {
 		HCURSOR vec = Vector_Cursor_Build(frame);
 		if (vec != NULL) {

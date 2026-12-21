@@ -80,6 +80,7 @@
 #include "ccini.h"
 
 #include "_rtti.h"
+#include "_rules.h"
 #include "_source.h"
 #include "_theater.h"
 #include "airctype.h"
@@ -92,6 +93,9 @@
 #include "incdec.h"
 #include "infatype.h"
 #include "movie.h"
+#include "mouse.h"
+#include "prereqgroups.h"
+#include "rules.h"
 #include "scheme.h"
 #include "shapipe.h"
 #include "side.h"
@@ -325,6 +329,38 @@ int CCINIClass::Save(FileClass & file, bool withdigest) const
 {
 	FilePipe pipe(file);
 	return(Save(pipe, withdigest));
+}
+
+
+int CCINIClass::Save_Host_Preserving_Directives(FileClass & file, bool withdigest) const
+{
+	if (withdigest || !Has_File_Directives()) {
+		return(Save(file, withdigest));
+	}
+	return(BASECLASS::Save_Host_Preserving_Directives(file));
+}
+
+
+int CCINIClass::Save_Host_Edits_To_File(char const * filename, CCINIClass const & edits)
+{
+	CCFileClass existing(filename);
+	if (existing.Is_Available()) {
+		CCINIClass raw;
+		if (raw.Load(existing, false, true) && (raw.Section_Present("$Inherit") || raw.Section_Present("$Include"))) {
+			existing.Close();
+			CCINIClass composed;
+			composed.Load(existing, false, false);
+			for (std::unique_ptr<INISection> const & sec : edits.SectionList) {
+				for (std::unique_ptr<INIEntry> const & ent : sec->EntryList) {
+					composed.Put_String(sec->Section.c_str(), ent->Entry.c_str(), ent->Value.c_str());
+				}
+			}
+			CCFileClass out(filename);
+			return(composed.Save_Host_Preserving_Directives(out, false));
+		}
+	}
+	CCFileClass out(filename);
+	return(edits.Save(out, false));
 }
 
 
@@ -947,15 +983,16 @@ bool CCINIClass::Put_MZoneType(char const * section, char const * entry, MZoneTy
 /// name is not recognized.</returns>
 ActionType CCINIClass::Get_ActionType(char const * section, char const * entry, ActionType defvalue) const
 {
-	char buffer[32];
-
-	Get_String(section, entry, ActionName[defvalue], buffer, sizeof(buffer));
-	for (int index = 0; index < ARRAY_SIZE(ActionName); index++) {
-		if (!strcmpi(buffer, ActionName[index])) {
-			return(ActionType)(index);
-		}
+	bool const present = Is_Present(section, entry);
+	char buffer[64] = {};
+	if (present) {
+		Get_String(section, entry, "", buffer, sizeof(buffer));
 	}
-	return(ACTION_NONE);
+	return static_cast<ActionType>(ActionCursorReg::Resolve_Action_Name(
+		MouseClass::ActionRegistry,
+		present,
+		buffer,
+		static_cast<int>(defvalue)));
 }
 
 
@@ -989,15 +1026,11 @@ SuperWeaponType CCINIClass::Get_SuperWeaponType(char const * section, char const
 /// if the name is not recognized.</returns>
 VoxType CCINIClass::Get_VoxType(char const * section, char const * entry, VoxType defvalue) const
 {
-	char buffer[32];
-
-	Get_String(section, entry, defvalue != VOX_NONE ? Speech[defvalue] : NULL, buffer, sizeof(buffer));
-	for (int index = 0; index < ARRAY_SIZE(Speech); index++) {
-		if (!strcmpi(buffer, Speech[index])) {
-			return(VoxType)(index);
-		}
+	if (!Is_Present(section, entry)) {
+		return(defvalue);
 	}
-	return(VOX_NONE);
+	std::string const raw = Get_String(section, entry, "");
+	return(Vox_From_Name(raw.c_str()));
 }
 
 
@@ -1138,7 +1171,7 @@ ArmorType CCINIClass::Get_ArmorType(char const * section, char const * entry, Ar
 {
 	char buffer[128];
 
-	Get_String(section, entry, ArmorName[defvalue], buffer, sizeof(buffer));
+	Get_String(section, entry, Armor_Name_From_Type(defvalue), buffer, sizeof(buffer));
 	return(Armor_From_Name(buffer));
 }
 
@@ -1163,7 +1196,7 @@ ArmorType CCINIClass::Get_ArmorType(char const * section, char const * entry, Ar
  *=============================================================================================*/
 bool CCINIClass::Put_ArmorType(char const * section, char const * entry, ArmorType value)
 {
-	return(Put_String(section, entry, ArmorName[value]));
+	return(Put_String(section, entry, Armor_Name_From_Type(value)));
 }
 
 
@@ -2206,35 +2239,29 @@ TypeList<int> CCINIClass::Get_BuildingType_List(CCINIClass const & ini, char con
 		TypeList<int> list;
 		char * token = strtok(value.data(), ",");
 		while (token != NULL && *token != '\0') {
+			while (*token != '\0' && std::isspace(static_cast<unsigned char>(*token))) {
+				token++;
+			}
+			size_t len = std::strlen(token);
+			while (len > 0 && std::isspace(static_cast<unsigned char>(token[len - 1]))) {
+				token[--len] = '\0';
+			}
+			if (len == 0) {
+				token = strtok(NULL, ",");
+				continue;
+			}
 
 			bool isgroup = false;
-			if (!strcmpi(token, "POWER")) {
-				list.Add(STRUCT_G_POWER);
+			int const builtin = PrereqGroups::Find_Builtin_Group(token);
+			if (builtin != 0) {
+				list.Add(builtin);
 				isgroup = true;
-			}
-			if (!strcmpi(token, "FACTORY")) {
-				list.Add(STRUCT_G_FACTORY);
-				isgroup = true;
-			}
-			if (!strcmpi(token, "BARRACKS")) {
-				list.Add(STRUCT_G_BARRACKS);
-				isgroup = true;
-			}
-			if (!strcmpi(token, "RADAR")) {
-				list.Add(STRUCT_G_RADAR);
-				isgroup = true;
-			}
-			if (!strcmpi(token, "TECH")) {
-				list.Add(STRUCT_G_TECH);
-				isgroup = true;
-			}
-			if (!strcmpi(token, "GDIFACTORY")) {
-				list.Add(STRUCT_G_GDIFACTORY);
-				isgroup = true;
-			}
-			if (!strcmpi(token, "NODFACTORY")) {
-				list.Add(STRUCT_G_NODFACTORY);
-				isgroup = true;
+			} else if (Rule != NULL) {
+				int const custom = Rule->Find_Custom_Prerequisite_Group(token);
+				if (custom != 0) {
+					list.Add(custom);
+					isgroup = true;
+				}
 			}
 			if (!isgroup) {
 				int building = BuildingTypeClass::From_Name(token);

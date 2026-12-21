@@ -10,6 +10,7 @@
 
 #include "spawnerconfig.h"
 
+#include "aiseat.h"
 #include "crc.h"
 #include "diff.hh"
 #include "ini.h"
@@ -309,6 +310,13 @@ int SpawnerConfigClass::Session_Identity_CRC(void) const
 	for (bool flag : GlobalFlags) {
 		crc(flag);
 	}
+	for (int index = 0; index < GLOBAL_VALUE_COUNT; index++) {
+		int const value = GlobalFlagValues[index];
+		if ((index < GLOBAL_FLAG_COUNT && value != 0 && value != 1) || (index >= GLOBAL_FLAG_COUNT && value != 0)) {
+			crc(index);
+			crc(value);
+		}
+	}
 
 	for (SlotType const & slot : Slots) {
 		crc(static_cast<int>(slot.Occupancy));
@@ -322,6 +330,10 @@ int SpawnerConfigClass::Session_Identity_CRC(void) const
 		for (int ally : slot.Alliances) {
 			crc(ally);
 		}
+	}
+
+	for (int force : SeatAIForce) {
+		crc(force);
 	}
 
 	return(crc());
@@ -624,10 +636,30 @@ void SpawnerConfigClass::Read_INI(INIClass const & ini)
 		}
 	}
 
-	for (int index = 0; index < GLOBAL_FLAG_COUNT; index++) {
+	for (int index = 0; index < GLOBAL_VALUE_COUNT; index++) {
 		std::string entry = "GlobalFlag" + std::to_string(index);
-		GlobalFlags[index] = ini.Get_Bool("GlobalFlags", entry.c_str(), false);
+		if (ini.Is_Present("GlobalFlags", entry.c_str())) {
+			char buf[64];
+			ini.Get_String("GlobalFlags", entry.c_str(), "", buf, sizeof(buf));
+			int const parsed = ScenVarStore::Parse_Spawner_Flag(buf);
+			GlobalFlagValues[index] = parsed;
+			if (index < GLOBAL_FLAG_COUNT) {
+				GlobalFlags[index] = (parsed != 0);
+			}
+		} else {
+			GlobalFlagValues[index] = 0;
+			if (index < GLOBAL_FLAG_COUNT) {
+				GlobalFlags[index] = false;
+			}
+		}
 	}
 
 	Read_Slots(ini);
+
+	int const every_force = AISeat::Parse_Force(ini.Get_String("Benchmark", "AIMode").c_str());
+	for (int index = 0; index < SLOT_COUNT; index++) {
+		std::string const entry = "AIMode" + std::to_string(index + 1);
+		int const one = AISeat::Parse_Force(ini.Get_String("Benchmark", entry.c_str()).c_str());
+		SeatAIForce[index] = one != AISeat::FORCE_NONE ? one : every_force;
+	}
 }

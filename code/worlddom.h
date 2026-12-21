@@ -154,6 +154,9 @@ void WDT_Serialize_Battle(SaveStreamClass & stream);
 // Ends any tour battle; used when a loaded save is not one.
 void WDT_Forget_Battle(void);
 
+// Reads metadata of the active tour battle (territory index, cycle ID, side).
+void WDT_Active_Battle_Meta(int & territory, int & cycle, int & side);
+
 class INIClass;
 
 // The active profile's tour record, Profiles\<name>\WDT.INI, section [Tour]. The first load

@@ -22,6 +22,8 @@
 #include "isotype.hh"
 #include "land.hh"
 
+#include <string>
+
 class LightConvertClass;
 class Surface;
 class ShapeSet;
@@ -366,6 +368,12 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		 * stays barren however much Tiberium surrounds it.
 		 */
 		bool IsAllowTiberium;
+		bool IsAllowVeins;
+		bool IsWaterTunnel;
+		std::string AllowedTiberiumsRaw;
+		std::string AllowedSmudgesRaw;
+
+		static bool IsGenerateVeinholesInRMG;
 
 		/*
 		 * This is the number of cells on the map that use this tile type, counted once the map

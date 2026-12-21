@@ -78,11 +78,11 @@ void Test_Drop_Looks(void)
 	Check(Drop_Look_Index(-1) == DROP_LOOK_DEFAULT && Drop_Look_Index(DROP_LOOK_COUNT) == DROP_LOOK_DEFAULT && Drop_Look_Index(2) == 2,
 		"an unknown look is the default");
 	Check(DROP_LOOK_DEFAULT == 4, "the default is the quick high drop");
-	Check(DROP_LOOKS[4].Seconds <= 0.5f * DROP_LOOKS[1].Seconds && DROP_LOOKS[4].LiftPx == DROP_LOOKS[1].LiftPx,
-		"it starts as high as 26.12.14's drop in half its time or less");
+	Check(DROP_LOOKS[4].Seconds == DROP_READY_S && DROP_LOOKS[4].LiftPx == DROP_LOOKS[1].LiftPx,
+		"it starts as high as 26.12.14's drop over stock Component Tower readiness ticks");
 	Check(Drop_Pose_Look(0.5f, 1.0f, 0).LiftPx == Drop_Pose(0.5f, 1.0f).LiftPx, "look 0 is the first drop");
-	Check(!DROP_LOOKS[0].SeenClock && DROP_LOOKS[1].SeenClock && DROP_LOOKS[2].SeenClock && DROP_LOOKS[3].SeenClock && DROP_LOOKS[4].SeenClock,
-		"the higher looks follow the seen clock");
+	Check(!DROP_LOOKS[0].SeenClock && DROP_LOOKS[1].SeenClock && DROP_LOOKS[2].SeenClock && DROP_LOOKS[3].SeenClock && !DROP_LOOKS[4].SeenClock,
+		"looks 1 to 3 follow the seen clock while looks 0 and 4 follow game ticks");
 	Check(DROP_LOOKS[1].LiftPx > DROP_LOOKS[0].LiftPx && DROP_LOOKS[2].LiftPx > DROP_LOOKS[1].LiftPx
 		&& DROP_LOOKS[1].Seconds > DROP_LOOKS[0].Seconds && DROP_LOOKS[2].Seconds > DROP_LOOKS[1].Seconds,
 		"looks 1 and 2 start higher and last longer");
@@ -119,7 +119,7 @@ void Test_Drop_Looks(void)
 	int const seen4 = Frames_Clearly_Above(4);
 	std::printf("frames plainly above the place at 15 a second: look 0 %d, look 1 %d, look 2 %d, look 3 %d, look 4 %d\n", seen0, seen1, seen2, Frames_Clearly_Above(3), seen4);
 	Check(seen0 <= 3 && seen1 >= 15 && seen2 > seen1, "the higher looks are plainly seen for longer");
-	Check(seen4 >= 4 && seen4 <= seen1 / 2, "the default is still seen coming down, in half the time of look 1 or less");
+	Check(seen4 >= 4 && seen4 < seen1, "the default is clearly seen coming down and lands faster than look 1");
 }
 
 
@@ -336,6 +336,62 @@ void Test_Steam(void)
 	Check(FLAME_STEM_HEAT < 0.9f && FLAME_TINT_G < 1.0f && FLAME_TINT_B < FLAME_TINT_G, "the flame is orange, not white-yellow");
 }
 
+void Test_Connect_Sparks(void)
+{
+	DropLook const & def = DROP_LOOKS[DROP_LOOK_DEFAULT];
+	Check(std::fabs(def.Seconds - DROP_READY_S) < 1.0e-4f && !def.SeenClock && def.FadeShare <= 0.16f && def.DescentStart <= 0.06f,
+		"default upgrade drop matches AA_Delay game ticks and fades in quickly");
+	float const custom_dur = 20.0f / 15.0f;
+	Check(Drop_Pose_Look(DROP_READY_S, 1.0f, DROP_LOOK_DEFAULT, custom_dur).Active
+		&& !Drop_Pose_Look(custom_dur, 1.0f, DROP_LOOK_DEFAULT, custom_dur).Active,
+		"Drop_Pose_Look scales to a modded AA_Delay duration");
+	Check(Connect_Flash(-0.01f) == 0.0f && Connect_Flash(CONNECT_FLASH_S) == 0.0f && Connect_Flash(CONNECT_FLASH_S + 0.1f) == 0.0f,
+		"connection flash is zero outside its window");
+	float const peak = Connect_Flash(0.015f);
+	float const mid = Connect_Flash(0.055f);
+	float const late = Connect_Flash(0.095f);
+	Check(peak > 0.5f && peak > mid && mid > late && late > 0.0f,
+		"connection flash peaks sharply after contact and decays monotonically");
+
+	bool pre_off = true, post_off = true;
+	for (int i = 0; i < CONNECT_SPARK_COUNT; i++) {
+		pre_off = pre_off && !Connect_Spark(12345u, i, -0.01f, 8.0f).Live;
+		post_off = post_off && !Connect_Spark(12345u, i, CONNECT_SPARK_S, 8.0f).Live;
+	}
+	Check(pre_off && post_off, "connection sparks are inactive before contact and after their window");
+
+	int live = 0, left = 0, right = 0;
+	bool local_ok = true;
+	bool det_ok = true;
+	for (float dt = 0.0f; dt < CONNECT_SPARK_S; dt += 0.02f) {
+		for (int i = 0; i < CONNECT_SPARK_COUNT; i++) {
+			ConnectSpark const a = Connect_Spark(4242u, i, dt, 8.0f);
+			ConnectSpark const b = Connect_Spark(4242u, i, dt, 8.0f);
+			det_ok = det_ok && a.Live == b.Live && a.HeadX == b.HeadX && a.HeadY == b.HeadY;
+			if (!a.Live) {
+				continue;
+			}
+			live++;
+			if (a.HeadX < 0.0f) left++;
+			if (a.HeadX > 0.0f) right++;
+			local_ok = local_ok && std::hypot(a.HeadX, a.HeadY) <= 25.0f && std::hypot(a.TailX, a.TailY) <= 25.0f;
+		}
+	}
+	bool gravity_ok = false;
+	for (int i = 0; i < CONNECT_SPARK_COUNT && !gravity_ok; i++) {
+		ConnectSpark const s0 = Connect_Spark(4242u, i, 0.06f, 8.0f);
+		ConnectSpark const s1 = Connect_Spark(4242u, i, 0.11f, 8.0f);
+		ConnectSpark const s2 = Connect_Spark(4242u, i, 0.16f, 8.0f);
+		if (s0.Live && s1.Live && s2.Live) {
+			float const accel = (s2.HeadY - s1.HeadY) - (s1.HeadY - s0.HeadY);
+			gravity_ok = accel > 0.0f;
+		}
+	}
+	Check(live > 0 && left > 0 && right > 0 && local_ok && det_ok && gravity_ok,
+		"connection sparks spread symmetrically, stay localized, fall under gravity, and are deterministic");
+}
+
+
 }
 
 
@@ -348,6 +404,7 @@ int main(void)
 	Test_Vents();
 	Test_Plume_Depth();
 	Test_Steam();
+	Test_Connect_Sparks();
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

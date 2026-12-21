@@ -77,6 +77,7 @@ struct Box
 	float MaxTall = 0.0f;
 	uint32_t Seed = 0;
 	int Variant = VARIANT_NONE;
+	int Mode = CollapseMath::COLLAPSE_SINK;
 };
 
 struct Panel
@@ -290,8 +291,70 @@ inline int Splits(float a, float b, float step, float jitter, uint32_t seed, flo
 	return n;
 }
 
+inline bool Is_Rigid_Topple(Box const & b)
+{
+	return b.Variant == VARIANT_CRUSH && b.Mode == CollapseMath::COLLAPSE_TOPPLE && b.MaxTall >= 90.0f;
+}
+
+inline float Topple_Split_Z(Box const & b)
+{
+	float const max_split = std::max(24.0f, b.MaxTall - 28.0f);
+	return std::clamp(b.MaxTall * (0.34f + 0.12f * CollapseMath::Hash01(b.Seed, 51u)), 24.0f, max_split);
+}
+
+inline float Topple_Side(Box const & b)
+{
+	return (CollapseMath::Hash01(b.Seed, 99u) < 0.5f) ? -1.0f : 1.0f;
+}
+
+inline float Topple_Tip_Start(void)
+{
+	return CollapseMath::Look::DELAY_S * 0.65f;
+}
+
+inline float Topple_Impact_Time(Box const & b)
+{
+	(void)b;
+	return Topple_Tip_Start() + 0.82f;
+}
+
+inline void Topple_Pivot(Box const & b, float & px, float & py)
+{
+	float const cx = 0.5f * (b.X0 + b.X1);
+	float const cy = 0.5f * (b.Y0 + b.Y1);
+	if (b.Blocks <= 0) {
+		px = cx;
+		py = cy;
+		return;
+	}
+	int tall_blk = 0;
+	for (int k = 1; k < b.Blocks; k++) {
+		if (b.Tall[k] > b.Tall[tall_blk]) {
+			tall_blk = k;
+		}
+	}
+	float const sx_mid = 0.5f * (b.Left[tall_blk] + b.Right[tall_blk]);
+	float const du = (sx_mid - (cx - cy) * (24.0f / 256.0f)) * (256.0f / 24.0f);
+	px = cx + 0.5f * du;
+	py = cy - 0.5f * du;
+}
+
+inline void Topple_Landing_Point(Box const & b, float & wx, float & wy)
+{
+	float const split_z = Topple_Split_Z(b);
+	float const reach = 0.65f * std::max(0.0f, b.MaxTall - split_z);
+	float const side = Topple_Side(b);
+	float px = 0.0f, py = 0.0f;
+	Topple_Pivot(b, px, py);
+	wx = px + side * 0.70710678f * reach + 85.0f;
+	wy = py - side * 0.70710678f * reach + 85.0f;
+}
+
 inline int Wall_Rows(Box const & b, float tall)
 {
+	if (Is_Rigid_Topple(b)) {
+		return (tall > Topple_Split_Z(b) + 12.0f) ? 2 : 1;
+	}
 	if (b.Variant == VARIANT_CRUSH) {
 		return (tall >= 150.0f) ? 3 : 2;
 	}
@@ -303,6 +366,11 @@ inline void Row_Cuts(Box const & b, int face, int blk, int col, float tall, floa
 {
 	int const rows = Wall_Rows(b, tall);
 	z[0] = 0.0f;
+	if (Is_Rigid_Topple(b) && rows == 2) {
+		z[1] = std::clamp(Topple_Split_Z(b), 12.0f, std::max(12.0f, tall - 12.0f));
+		z[2] = tall;
+		return;
+	}
 	for (int r = 1; r < rows; r++) {
 		z[r] = tall * (static_cast<float>(r) + (H(b, face, blk, r, col, 9) - 0.5f) * 0.45f) / static_cast<float>(rows);
 	}
@@ -477,7 +545,9 @@ inline float Crush(Box const & b, int face, int blk, int row, int col, int rows,
 {
 	float const start = CollapseMath::Look::DELAY_S + 0.10f + static_cast<float>(rows - 1 - row) * 0.22f + 0.18f * H(b, face, blk, row, col, 0);
 	float const rest = 0.10f + 0.10f * H(b, face, blk, row, col, 1);
-	return 1.0f - (1.0f - rest) * Fall((t - start) / 0.55f);
+	float const main_fall = Fall((t - start) / 0.55f);
+	float const settle_creep = 0.06f * std::clamp((t - (start + 0.55f)) / 1.25f, 0.0f, 1.0f);
+	return std::max(0.05f, 1.0f - (1.0f - rest) * main_fall - rest * settle_creep);
 }
 
 /// CRUSH: the height a column of crushed rows keeps.
@@ -491,22 +561,142 @@ inline float Crushed_Top(Box const & b, int face, int blk, int col, float tall, 
 	return top;
 }
 
-/// FALL: a wall column's lower piece turning out about its foot.
-inline Aff3 Lower_Motion(Box const & b, int face, int blk, int col, int rows, float t, float const * foot, float ax, float ay)
+/// Shared rigid hinge transform for the upper sheared block of a toppling tower.
+inline Aff3 Topple_Upper_Motion(Box const & b, float t)
 {
-	float const start = CollapseMath::Look::DELAY_S + 0.12f + 0.35f * H(b, face, blk, 0, col, 0);
+	float const t_tip = Topple_Tip_Start();
+	if (t <= t_tip) {
+		return Identity();
+	}
+	float const side = Topple_Side(b);
+	float const split_z = Topple_Split_Z(b);
+	float px = 0.0f, py = 0.0f;
+	Topple_Pivot(b, px, py);
+	// Rotate around the horizontal camera-depth axis so depth (X+Y) stays invariant and the spire tips sideways down.
+	float const ax = 0.70710678f;
+	float const ay = 0.70710678f;
+	float const u = std::clamp((t - t_tip) / 0.82f, 0.0f, 1.0f);
+	float const theta = side * (82.0f * DEG) * (u * u);
+	float const fwd = 85.0f * (u * u);
+	float const drop_z = split_z * 0.85f * (u * u * u);
+	float const t_imp = Topple_Impact_Time(b);
+	float bounce_z = 0.0f;
+	if (t > t_imp && t < t_imp + 0.24f) {
+		float const bu = (t - t_imp) / 0.24f;
+		bounce_z = 22.0f * std::sin(3.1415927f * bu) * (1.0f - bu);
+	}
+	return Mul(Translate(fwd, fwd, -drop_z + bounce_z), Rotate(ax, ay, 0.0f, theta, px, py, split_z));
+}
+
+inline bool Is_Topple_Upper_Panel(Box const & b, Panel const & q)
+{
+	if (!Is_Rigid_Topple(b) || q.Blk < 0) {
+		return false;
+	}
+	float const T = b.Tall[q.Blk];
+	if (T <= Topple_Split_Z(b) + 12.0f) {
+		return false;
+	}
+	if (q.Face == F_WALL_L || q.Face == F_WALL_R) {
+		return q.Row >= 1;
+	}
+	return q.Face == F_ROOF || q.Face == F_SPIRE_L || q.Face == F_SPIRE_R;
+}
+
+/// Pre-collapse tremor in leptons, strictly zero at t <= 0.02 and after DELAY_S.
+inline void Tremor_Offset(Box const & b, float t, float & tx, float & ty)
+{
+	float const t0 = CollapseMath::Look::DELAY_S;
+	if (t <= 0.02f || t >= t0) {
+		tx = 0.0f;
+		ty = 0.0f;
+		return;
+	}
+	float const u = std::clamp((t - 0.02f) / std::max(0.01f, t0 - 0.02f), 0.0f, 1.0f);
+	float const env = std::sin(3.1415927f * u);
+	float const amp = 6.0f * env * (0.45f + 0.55f * u);
+	float const ph = CollapseMath::Hash01(b.Seed, 333u) * 6.2831853f;
+	tx = std::sin(67.0f * t + ph) * amp;
+	ty = std::cos(53.0f * t + ph * 1.3f) * amp;
+}
+
+/// FALL: a wall column's lower piece turning out about its foot.
+inline Aff3 Lower_Motion(Box const & b, int face, int blk, int col, int rows, float t, float const * foot, float ax, float ay, float speed_mult = 1.0f)
+{
+	float const start = CollapseMath::Look::DELAY_S + 0.12f / speed_mult + 0.35f / speed_mult * H(b, face, blk, 0, col, 0);
 	float const most = (rows > 1) ? (22.0f + 26.0f * H(b, face, blk, 0, col, 1)) * DEG : (80.0f + 8.0f * H(b, face, blk, 0, col, 1)) * DEG;
-	return Rotate(ax, ay, 0.0f, most * Fall((t - start) / 0.95f), foot[0], foot[1], foot[2]);
+	return Rotate(ax, ay, 0.0f, most * Fall((t - start) * speed_mult / 0.95f), foot[0], foot[1], foot[2]);
+}
+
+/// Per-panel sink stagger inside [sink_start, sink_start + SINK_S]; reaches full depth at t >= sink_start + SINK_S.
+inline float Panel_Sink_Leptons(Box const & b, Panel const & q, float t, float sink_start, float depth)
+{
+	if (t <= sink_start || depth <= 0.0f) {
+		return 0.0f;
+	}
+	if (t >= sink_start + 1.3f) {
+		return depth;
+	}
+	float const st = 0.28f * H(b, q.Face, q.Blk, q.Row, q.Col, 15);
+	float const dur = std::max(0.45f, 1.3f - st);
+	return depth * Fall((t - (sink_start + st)) / dur);
+}
+
+inline float Panel_Ground_Margin(Box const & b, Panel const & q, float base_margin)
+{
+	if (q.Face == F_APRON) {
+		return base_margin;
+	}
+	float const jitter = (H(b, q.Face, q.Blk, q.Row, q.Col, 21) * 2.0f - 1.0f) * 28.0f;
+	return std::max(16.0f, base_margin + jitter);
 }
 
 /// Every panel's motion at t seconds after death, the heap sunk by sink leptons.
 inline void Move(Box const & b, float t, Panel * p, int n, float sink)
 {
 	float const t0 = CollapseMath::Look::DELAY_S;
+	float trem_x = 0.0f, trem_y = 0.0f;
+	Tremor_Offset(b, t, trem_x, trem_y);
+	bool const rigid_topple = Is_Rigid_Topple(b);
+	bool const crush_implode = (b.Variant == VARIANT_CRUSH && b.Mode == CollapseMath::COLLAPSE_IMPLODE);
+	bool const crush_blowout = (b.Variant == VARIANT_CRUSH && b.Mode == CollapseMath::COLLAPSE_BLOWOUT);
+	Aff3 const topple_m = rigid_topple ? Topple_Upper_Motion(b, t) : Identity();
+	float const t_imp = rigid_topple ? Topple_Impact_Time(b) : 999.0f;
+	float const box_cx = 0.5f * (b.X0 + b.X1);
+	float const box_cy = 0.5f * (b.Y0 + b.Y1);
+
 	for (int i = 0; i < n; i++) {
 		Panel & q = p[i];
 		q.M = Identity();
 		if (q.Face == F_APRON) {
+			continue;
+		}
+		if (rigid_topple && Is_Topple_Upper_Panel(b, q)) {
+			q.M = topple_m;
+			if (t > t_imp) {
+				float const su = std::clamp((t - t_imp) / 0.25f, 0.0f, 1.0f);
+				float const ease = su * (2.0f - su);
+				float const sx = (H(b, q.Face, q.Blk, q.Row, q.Col, 27) * 2.0f - 1.0f) * 22.0f * ease;
+				float const sy = (H(b, q.Face, q.Blk, q.Row, q.Col, 28) * 2.0f - 1.0f) * 22.0f * ease;
+				float const tilt = (H(b, q.Face, q.Blk, q.Row, q.Col, 29) * 2.0f - 1.0f) * 8.0f * DEG * ease;
+				float const phi = H(b, q.Face, q.Blk, q.Row, q.Col, 30) * 6.2831853f;
+				float pc[3] = { 0.0f, 0.0f, 0.0f };
+				for (int k = 0; k < q.N; k++) {
+					pc[0] += q.P[k][0];
+					pc[1] += q.P[k][1];
+					pc[2] += q.P[k][2];
+				}
+				float const invn = 1.0f / static_cast<float>(std::max(1, q.N));
+				pc[0] *= invn;
+				pc[1] *= invn;
+				pc[2] *= invn;
+				float mpc[3];
+				Apply(topple_m, pc, mpc);
+				q.M = Mul(Translate(sx, sy, 0.0f), Mul(Rotate(std::cos(phi), std::sin(phi), 0.0f, tilt, mpc[0], mpc[1], mpc[2]), topple_m));
+			}
+			if (sink > 0.0f) {
+				q.M = Mul(Translate(0.0f, 0.0f, -sink), q.M);
+			}
 			continue;
 		}
 		float const T = (q.Blk >= 0) ? b.Tall[q.Blk] : b.MaxTall;
@@ -514,33 +704,56 @@ inline void Move(Box const & b, float t, Panel * p, int n, float sink)
 			float const nx = (q.Face == F_WALL_R) ? 1.0f : 0.0f;
 			float const ny = (q.Face == F_WALL_L) ? 1.0f : 0.0f;
 			float const ax = -ny, ay = nx;		// Up x outward: the axis an outward fall turns about.
-			if (b.Variant == VARIANT_FALL) {
+			if (b.Variant == VARIANT_FALL || crush_blowout) {
+				float const spd = crush_blowout ? 1.25f : 1.0f;
+				float const throw_mult = crush_blowout ? 1.2f : 1.0f;
 				if (q.Row == 0) {
-					q.M = Lower_Motion(b, q.Face, q.Blk, q.Col, q.Rows, t, q.P[0], ax, ay);
+					q.M = Lower_Motion(b, q.Face, q.Blk, q.Col, q.Rows, t, q.P[0], ax, ay, spd);
 				} else {
-					// The upper piece rides the lower one's top, then breaks off and falls out flat in front of it.
 					float h0[3] = { (q.P[0][0] + q.P[1][0]) * 0.5f, (q.P[0][1] + q.P[1][1]) * 0.5f, q.P[0][2] };
 					float foot[3] = { q.P[0][0], q.P[0][1], 0.0f };
-					Aff3 const lower = Lower_Motion(b, q.Face, q.Blk, q.Col, q.Rows, t, foot, ax, ay);
+					Aff3 const lower = Lower_Motion(b, q.Face, q.Blk, q.Col, q.Rows, t, foot, ax, ay, spd);
 					float hl[3];
 					Apply(lower, h0, hl);
-					float const start = t0 + 0.30f * H(b, q.Face, q.Blk, 1, q.Col, 0);
-					float const e = Fall((t - start) / 0.85f);
+					float const start = t0 * (crush_blowout ? 0.55f : 1.0f) + (0.30f / spd) * H(b, q.Face, q.Blk, 1, q.Col, 0);
+					float const dur = 0.85f / spd;
+					float const e = Fall((t - start) / dur);
 					float const th = (78.0f + 10.0f * H(b, q.Face, q.Blk, 1, q.Col, 1)) * DEG * e;
-					float const out = 0.30f * (q.P[2][2] - q.P[0][2]) * e;
+					float const out = 0.30f * throw_mult * (q.P[2][2] - q.P[0][2]) * e;
+					float const land_t = start + dur;
+					float bounce_z = 0.0f;
+					if (t > land_t && t < land_t + 0.22f) {
+						float const bu = (t - land_t) / 0.22f;
+						bounce_z = (crush_blowout ? 20.0f : 14.0f) * std::sin(3.1415927f * bu) * (1.0f - bu);
+					}
 					float const tx = hl[0] + nx * out - h0[0];
 					float const ty = hl[1] + ny * out - h0[1];
-					float const tz = hl[2] * (1.0f - e) - h0[2];
+					float const tz = hl[2] * (1.0f - e) - h0[2] + bounce_z;
 					q.M = Mul(Translate(tx, ty, tz), Rotate(ax, ay, 0.0f, th, h0[0], h0[1], h0[2]));
 				}
+			} else if (crush_implode) {
+				float z[5];
+				Row_Cuts(b, q.Face, q.Blk, q.Col, T, z);
+				float const delay_t = t + -0.15f;
+				float base = 0.0f;
+				for (int r = 0; r < q.Row; r++) {
+					base += (z[r + 1] - z[r]) * Crush(b, q.Face, q.Blk, r, q.Col, q.Rows, delay_t);
+				}
+				float const s = Crush(b, q.Face, q.Blk, q.Row, q.Col, q.Rows, delay_t);
+				Aff3 const squash = Squash(s, base - s * z[q.Row]);
+				float const inward = -(1.0f - s) * T * 0.08f * (0.4f + H(b, q.Face, q.Blk, q.Row, q.Col, 2));
+				float const tilt = -(6.0f + 10.0f * H(b, q.Face, q.Blk, q.Row, q.Col, 3)) * DEG * (1.0f - s);
+				Aff3 const lean = Rotate(ax, ay, 0.0f, tilt, q.P[0][0], q.P[0][1], base);
+				q.M = Mul(Translate(nx * inward, ny * inward, 0.0f), Mul(lean, squash));
 			} else {
 				float z[5];
 				Row_Cuts(b, q.Face, q.Blk, q.Col, T, z);
+				float const t_use = rigid_topple ? (t - 0.10f) : t;
 				float base = 0.0f;
 				for (int r = 0; r < q.Row; r++) {
-					base += (z[r + 1] - z[r]) * Crush(b, q.Face, q.Blk, r, q.Col, q.Rows, t);
+					base += (z[r + 1] - z[r]) * Crush(b, q.Face, q.Blk, r, q.Col, q.Rows, t_use);
 				}
-				float const s = Crush(b, q.Face, q.Blk, q.Row, q.Col, q.Rows, t);
+				float const s = Crush(b, q.Face, q.Blk, q.Row, q.Col, q.Rows, t_use);
 				Aff3 const squash = Squash(s, base - s * z[q.Row]);
 				float const bulge = (1.0f - s) * T * 0.10f * (0.4f + H(b, q.Face, q.Blk, q.Row, q.Col, 2));
 				float const tilt = (14.0f * H(b, q.Face, q.Blk, q.Row, q.Col, 3) - 4.0f) * DEG * (1.0f - s);
@@ -556,24 +769,52 @@ inline void Move(Box const & b, float t, Panel * p, int n, float sink)
 			int const id = q.Row * 4 + q.Col;
 			float const phi = 6.2831853f * H(b, F_ROOF, q.Blk, 0, id, 2);
 			float drop = 0.0f, th = 0.0f;
+			float rx = std::cos(phi), ry = std::sin(phi);
 			if (b.Variant == VARIANT_FALL) {
 				float const start = t0 + 0.30f + 0.30f * H(b, F_ROOF, q.Blk, 0, id, 0);
 				float const e = Fall((t - start) / 0.70f);
 				float const rest = T * (0.10f + 0.14f * H(b, F_ROOF, q.Blk, 0, id, 1));
 				drop = (T - rest) * e;
 				th = (6.0f + 16.0f * H(b, F_ROOF, q.Blk, 0, id, 3)) * DEG * e;
+			} else if (crush_blowout) {
+				float const hscale = std::clamp(T / 120.0f, 0.35f, 1.0f);
+				float const heave_h = (42.0f + 26.0f * H(b, F_ROOF, q.Blk, 0, id, 1)) * hscale;
+				if (t < 0.18f) {
+					float const hu = std::clamp(t / 0.18f, 0.0f, 1.0f);
+					drop = -heave_h * std::sin(1.5707963f * hu);
+					th = (5.0f + 10.0f * H(b, F_ROOF, q.Blk, 0, id, 3)) * hscale * DEG * hu;
+				} else {
+					float const e = Fall((t - 0.18f) / 0.68f);
+					float const rest = T * (0.08f + 0.10f * H(b, F_ROOF, q.Blk, 0, id, 0));
+					drop = -heave_h * (1.0f - e) + (T - rest) * e;
+					th = ((5.0f + 10.0f * H(b, F_ROOF, q.Blk, 0, id, 3)) + (12.0f + 18.0f * H(b, F_ROOF, q.Blk, 0, id, 3)) * e) * hscale * DEG;
+				}
+			} else if (crush_implode) {
+				float const start = t0 * 0.65f + 0.22f * H(b, F_ROOF, q.Blk, 0, id, 0);
+				float const e = Fall((t - start) / 0.62f);
+				float const rest = T * (0.08f + 0.10f * H(b, F_ROOF, q.Blk, 0, id, 1));
+				drop = (T - rest) * e;
+				// Tilt inward toward box center so roof slabs cave into the cavity first.
+				float const dx = box_cx - cx;
+				float const dy = box_cy - cy;
+				float const dlen = std::sqrt(dx * dx + dy * dy);
+				if (dlen > 1.0f) {
+					rx = -dy / dlen;
+					ry = dx / dlen;
+				}
+				th = (8.0f + 18.0f * H(b, F_ROOF, q.Blk, 0, id, 3)) * DEG * e;
 			} else {
 				float const top = Crushed_Top(b, F_ROOF, q.Blk, id, T, t);
 				drop = T - top;
 				th = (3.0f + 9.0f * H(b, F_ROOF, q.Blk, 0, id, 3)) * DEG * (1.0f - top / T);
 			}
-			q.M = Mul(Translate(0.0f, 0.0f, -drop), Rotate(std::cos(phi), std::sin(phi), 0.0f, th, cx, cy, T));
+			q.M = Mul(Translate(0.0f, 0.0f, -drop), Rotate(rx, ry, 0.0f, th, cx, cy, T));
 		} else if (q.Face == F_SPIRE_L || q.Face == F_SPIRE_R) {
 			// What stands on the back edges goes down with the roof and falls forward onto it.
 			float const ax = (q.Face == F_SPIRE_L) ? 0.0f : -1.0f;
 			float const ay = (q.Face == F_SPIRE_L) ? 1.0f : 0.0f;
 			float drop = 0.0f, th = 0.0f;
-			if (b.Variant == VARIANT_FALL) {
+			if (b.Variant == VARIANT_FALL || crush_blowout) {
 				float const start = t0 + 0.30f + 0.25f * H(b, q.Face, q.Blk, 0, q.Col, 0);
 				float const e = Fall((t - start) / 0.80f);
 				drop = T * (0.80f + 0.10f * H(b, q.Face, q.Blk, 0, q.Col, 1)) * e;
@@ -594,6 +835,9 @@ inline void Move(Box const & b, float t, Panel * p, int n, float sink)
 					break;
 				}
 			}
+		}
+		if ((trem_x != 0.0f || trem_y != 0.0f) && q.Face != F_SIDE_L && q.Face != F_SIDE_R) {
+			q.M = Mul(Translate(trem_x, trem_y, 0.0f), q.M);
 		}
 		if (sink > 0.0f && q.Face != F_SIDE_L && q.Face != F_SIDE_R) {	// The sides copy a wall's move, sink included.
 			q.M = Mul(Translate(0.0f, 0.0f, -sink), q.M);
@@ -675,15 +919,202 @@ inline float Ground_Row(Box const & b, float x, float margin)
 /// How far past the footprint's front edges the heap reaches (leptons): fallen walls lie outside it.
 inline float Margin(Box const & b)
 {
-	return (b.Variant == VARIANT_FALL) ? (1.05f * b.MaxTall + 64.0f) : (0.30f * b.MaxTall + 64.0f);
+	bool const wide = b.Variant == VARIANT_FALL || Is_Rigid_Topple(b)
+		|| (b.Variant == VARIANT_CRUSH && b.Mode == CollapseMath::COLLAPSE_BLOWOUT);
+	return wide ? (1.05f * b.MaxTall + 64.0f) : (0.30f * b.MaxTall + 64.0f);
 }
 
 /// When the heap starts to sink, and how long it takes (seconds after death).
 inline float Sink_Start(Box const & b)
 {
-	return CollapseMath::Look::DELAY_S + ((b.Variant == VARIANT_FALL) ? 2.3f : 1.9f);
+	bool const longer = b.Variant == VARIANT_FALL || Is_Rigid_Topple(b);
+	return CollapseMath::Look::DELAY_S + (longer ? 2.3f : 1.9f);
 }
 inline constexpr float SINK_S = 1.3f;
+
+/// Smooth 3D normal-based relighting multiplier for a moving panel, bounded in [0.25, 1.32].
+inline float Panel_Light_Scale(Box const & b, Panel const & q, float const * sun_world, float sink_u)
+{
+	if (q.Face == F_APRON) {
+		return std::clamp(1.0f - 0.50f * std::clamp(sink_u, 0.0f, 1.0f), 0.25f, 1.32f);
+	}
+	auto cross_norm = [](float const * a, float const * c, float const * d, float * out) {
+		float const e1x = c[0] - a[0], e1y = c[1] - a[1], e1z = c[2] - a[2];
+		float const e2x = d[0] - a[0], e2y = d[1] - a[1], e2z = d[2] - a[2];
+		out[0] = e1y * e2z - e1z * e2y;
+		out[1] = e1z * e2x - e1x * e2z;
+		out[2] = e1x * e2y - e1y * e2x;
+		float const len = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+		if (len < 1e-4f) {
+			return false;
+		}
+		out[0] /= len;
+		out[1] /= len;
+		out[2] /= len;
+		return true;
+	};
+	float mv[6][3];
+	for (int k = 0; k < q.N; k++) {
+		Apply(q.M, q.P[k], mv[k]);
+	}
+	float n_rest[3], n_now[3];
+	if (!cross_norm(q.P[0], q.P[1], q.P[q.N - 1], n_rest) || !cross_norm(mv[0], mv[1], mv[q.N - 1], n_now)) {
+		return std::clamp(1.0f - 0.50f * std::clamp(sink_u, 0.0f, 1.0f), 0.25f, 1.32f);
+	}
+	float const vz = (24.0f / 256.0f) / std::max(b.Zpx, 0.02f);
+	float const vlen = std::sqrt(2.0f + vz * vz);
+	float const vx = 1.0f / vlen, vy = 1.0f / vlen, vzz = vz / vlen;
+	if (n_rest[0] * vx + n_rest[1] * vy + n_rest[2] * vzz < 0.0f) {
+		n_rest[0] = -n_rest[0]; n_rest[1] = -n_rest[1]; n_rest[2] = -n_rest[2];
+		n_now[0] = -n_now[0];   n_now[1] = -n_now[1];   n_now[2] = -n_now[2];
+	}
+	float sx = 0.5f, sy = -0.3f, sz = 0.8f;
+	if (sun_world != nullptr) {
+		float const sl = std::sqrt(sun_world[0] * sun_world[0] + sun_world[1] * sun_world[1] + sun_world[2] * sun_world[2]);
+		if (sl > 1e-4f) {
+			sx = sun_world[0] / sl;
+			sy = sun_world[1] / sl;
+			sz = sun_world[2] / sl;
+		}
+	}
+	float const ndl_rest = n_rest[0] * sx + n_rest[1] * sy + n_rest[2] * sz;
+	float const ndl_now = n_now[0] * sx + n_now[1] * sy + n_now[2] * sz;
+	float const sun_mod = 1.0f + 0.42f * (ndl_now - ndl_rest);
+	float const view_cos = n_now[0] * vx + n_now[1] * vy + n_now[2] * vzz;
+	float const tu = std::clamp((view_cos + 0.15f) / 0.30f, 0.0f, 1.0f);
+	float const smooth = tu * tu * (3.0f - 2.0f * tu);
+	float const face_mod = 0.62f + 0.38f * smooth;
+	float z_avg = 0.0f;
+	for (int k = 0; k < q.N; k++) {
+		z_avg += mv[k][2];
+	}
+	z_avg /= static_cast<float>(std::max(1, q.N));
+	float const h_share = std::clamp(z_avg / std::max(b.MaxTall, 1.0f), 0.0f, 1.0f);
+	float const pit_ao = 0.90f + 0.10f * h_share;
+	float const sink_dim = 1.0f - 0.45f * std::clamp(sink_u, 0.0f, 1.0f);
+	return std::clamp(sun_mod * face_mod * pit_ao * sink_dim, 0.38f, 1.32f);
+}
+
+/// Builds inset dark interior core panels (up to 3 per block) so panel gaps reveal solid mass instead of empty space.
+inline int Build_Core(Box const & b, float t, float sink, Panel * out, int max_out)
+{
+	if (out == nullptr || max_out <= 0) {
+		return 0;
+	}
+	bool const blowout = (b.Variant == VARIANT_CRUSH && b.Mode == CollapseMath::COLLAPSE_BLOWOUT);
+	float const inset_x = blowout ? std::min(28.0f, 0.10f * (b.X1 - b.X0)) : std::min(38.0f, 0.16f * (b.X1 - b.X0));
+	float const inset_y = blowout ? std::min(28.0f, 0.10f * (b.Y1 - b.Y0)) : std::min(38.0f, 0.16f * (b.Y1 - b.Y0));
+	float const cx0 = b.X0 + inset_x;
+	float const cx1 = b.X1 - inset_x;
+	float const cy0 = b.Y0 + inset_y;
+	float const cy1 = b.Y1 - inset_y;
+	if (cx1 - cx0 < 8.0f || cy1 - cy0 < 8.0f) {
+		return 0;
+	}
+	int n = 0;
+	auto add = [&](int face, int blk, float rest_h, float cur_h, std::initializer_list<float> v) {
+		if (n >= max_out || rest_h <= 4.0f) {
+			return;
+		}
+		Panel p;
+		p.Face = face;
+		p.Blk = blk;
+		p.N = static_cast<int>(v.size() / 3);
+		int i = 0;
+		for (float const f : v) {
+			p.P[i / 3][i % 3] = f;
+			i++;
+		}
+		p.M = Squash(cur_h / rest_h, -sink * 1.15f);
+		if (blk >= 0) {
+			Poly const r = Region(b, p);
+			if (r.n < 3 || Area(r) < 0.01f) {
+				return;
+			}
+		}
+		out[n++] = p;
+	};
+	for (int k = 0; k < b.Blocks; k++) {
+		float const T = b.Tall[k];
+		float rest_h = T * 0.72f;
+		float cur_h = rest_h;
+		if (Is_Rigid_Topple(b)) {
+			rest_h = std::min(T * 0.72f, Topple_Split_Z(b) * 0.78f);
+			float const u = std::clamp((t - Topple_Tip_Start()) / 0.82f, 0.0f, 1.0f);
+			cur_h = rest_h * (1.0f - 0.68f * (u * u));
+		} else if (b.Variant == VARIANT_FALL) {
+			cur_h = rest_h * (1.0f - 0.80f * Fall((t - CollapseMath::Look::DELAY_S) / 0.90f));
+		} else if (blowout) {
+			rest_h = std::max(14.0f, T * 0.72f);
+			cur_h = rest_h * (1.0f - 0.55f * Fall((t - CollapseMath::Look::DELAY_S * 0.65f) / 1.15f));
+		} else if (b.Variant == VARIANT_CRUSH && b.Mode == CollapseMath::COLLAPSE_IMPLODE) {
+			cur_h = rest_h * (1.0f - 0.88f * Fall((t - CollapseMath::Look::DELAY_S * 0.55f) / 0.58f));
+		} else {
+			cur_h = 0.70f * Crushed_Top(b, F_ROOF, k, 0, T, t);
+		}
+		cur_h -= sink * 1.15f;
+		if (cur_h <= 4.0f) {
+			continue;
+		}
+		float const vis_h = cur_h + sink * 1.15f;
+		add(F_ROOF, k, rest_h, vis_h, { cx0, cy0, rest_h, cx1, cy0, rest_h, cx1, cy1, rest_h, cx0, cy1, rest_h });
+		add(F_WALL_R, k, rest_h, vis_h, { cx1, cy0, 0.0f, cx1, cy1, 0.0f, cx1, cy1, rest_h, cx1, cy0, rest_h });
+		add(F_WALL_L, k, rest_h, vis_h, { cx0, cy1, 0.0f, cx1, cy1, 0.0f, cx1, cy1, rest_h, cx0, cy1, rest_h });
+	}
+	return n;
+}
+
+/// 2D affine transform contracting/shearing a building's painted shadow frame along PAINTED_SHADOW_DIR.
+inline bool Shadow_Transform(Box const & b, float height_share, float sink_share, float topple_dx, float topple_dy, float * A, V2 & B)
+{
+	float const sx = std::clamp(height_share, 0.0f, 1.0f) * (1.0f - std::clamp(sink_share, 0.0f, 1.0f));
+	if (sx < 0.04f) {
+		return false;
+	}
+	float const sy = (0.65f + 0.35f * std::clamp(height_share, 0.0f, 1.0f)) * (1.0f - std::clamp(sink_share, 0.0f, 1.0f));
+	// Orthonormal basis along PAINTED_SHADOW_DIR = (0.9597, -0.2809) and its perpendicular.
+	float const ux = 0.9597f, uy = -0.2809f;
+	float const vx = 0.2809f, vy = 0.9597f;
+	float const sh_x = std::clamp(topple_dx * 0.006f, -0.35f, 0.35f);
+	float const sh_y = std::clamp(topple_dy * 0.006f, -0.35f, 0.35f);
+	// M = [u v] * diag(sx, sy) * [u^T; v^T], plus gentle topple shear along u from vertical offset.
+	A[0] = sx * ux * ux + sy * vx * vx + sh_x * vx;
+	A[1] = sx * ux * uy + sy * vx * vy + sh_x * vy;
+	A[2] = sx * uy * ux + sy * vy * vx + sh_y * vx;
+	A[3] = sx * uy * uy + sy * vy * vy + sh_y * vy;
+	float const foot3[3] = { 0.5f * (b.X0 + b.X1), 0.5f * (b.Y0 + b.Y1), 0.0f };
+	V2 const foot = Proj(b, foot3);
+	B = { foot.x - (A[0] * foot.x + A[1] * foot.y), foot.y - (A[2] * foot.x + A[3] * foot.y) };
+	return true;
+}
+
+/// Damped impact pulse (0..1) and world impact point for ground-slap dust bursts and secondary screen shake.
+inline float Impact_Pulse(Box const & b, float t, float & wx, float & wy)
+{
+	float t_imp = CollapseMath::Look::DELAY_S + 0.65f;
+	float dur = 0.42f;
+	wx = 0.5f * (b.X0 + b.X1);
+	wy = 0.5f * (b.Y0 + b.Y1);
+	if (Is_Rigid_Topple(b)) {
+		t_imp = Topple_Impact_Time(b);
+		dur = 0.55f;
+		Topple_Landing_Point(b, wx, wy);
+	} else if (b.Variant == VARIANT_FALL || (b.Variant == VARIANT_CRUSH && b.Mode == CollapseMath::COLLAPSE_BLOWOUT)) {
+		bool const blow = (b.Variant == VARIANT_CRUSH && b.Mode == CollapseMath::COLLAPSE_BLOWOUT);
+		t_imp = CollapseMath::Look::DELAY_S * (blow ? 0.55f : 1.0f) + (blow ? 0.72f : 0.95f);
+		dur = 0.48f;
+		wx = b.X1 + 0.4f * b.MaxTall;
+		wy = b.Y1 + 0.4f * b.MaxTall;
+	}
+	float const dt = t - t_imp;
+	if (dt < 0.0f || dt >= dur) {
+		return 0.0f;
+	}
+	float const u = dt / dur;
+	float const rise = std::min(1.0f, dt / 0.045f);
+	float const fall = (1.0f - u) * (1.0f - u);
+	return rise * fall;
+}
 
 }	// namespace CollapseSurf
 

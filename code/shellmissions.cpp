@@ -137,8 +137,10 @@ void Find_Movies(MissionRowType & row, int campaign, bool nod)
 	Read_Movies(scenario, "Action", nullptr, &row.ActionOpening);
 
 	if (row.Opening[0].empty() && row.Opening[1].empty() && row.ActionOpening.empty() && row.LeadIn[0].empty() && row.LeadIn[1].empty() && row.Info.Number == 1
-		&& campaign >= 0 && campaign < Campaigns.Count() && Campaigns[campaign] != nullptr && Campaigns[campaign]->CDNumber < 2) {
-		row.Opening[0] = Side_Intro(Campaigns[campaign]->CDNumber);
+		&& campaign >= 0 && campaign < Campaigns.Count() && Campaigns[campaign] != nullptr) {
+		if (char const * camp_intro = Campaign_Intro_Movie(Campaigns[campaign])) {
+			row.Opening[0] = camp_intro;
+		}
 	}
 }
 
@@ -379,7 +381,18 @@ class MissionsScreenClass : public ShellScreenClass
 		virtual bool Tick(DWORD now) override {return(Feed_Advance(now));}
 		virtual bool Header_Nod(void) const override {return(Nod);}
 		// A page about a side wears that side's scheme on the holotable.
+		virtual ShellThemeMode Holo_Page_Theme(void) const override {return(Nod ? SHELL_THEME_NOD : SHELL_THEME_GDI);}
 		virtual bool Holo_Page_Nod(void) const override {return(Nod);}
+		virtual void Holo_Frame(double dt) override
+		{
+			if (!Holo_Page()) return;
+			HoloShellClass & holo = HoloShellClass::Get();
+			holo.Set_Pointer(MouseX, MouseY);
+			holo.Fill_Studio_Backdrop(dt, HOLO_VIEW_EARTH, Holo_Page_Theme(), 0.48f);
+			holo.Add_Page();
+			PageMarquees.Pass();
+			Draw_Header_Emblem_Sprite();
+		}
 
 	private:
 		void Select(int index);
@@ -890,7 +903,7 @@ void MissionsScreenClass::Render(ShellCanvasClass & canvas)
 	snprintf(fraction, sizeof(fraction), "%d / %d", Tally.Done, Tally.Total);
 	std::string profile = Shell_Upper(Shell_From_Ansi(Profiles.Name().c_str()).c_str());
 	std::string title = Title + " " SHELL_DOT " MISSIONS";
-	Header(canvas, title.c_str(), "CAM 02 " SHELL_DOT " MISSION RECORD", {
+	Header(canvas, title.c_str(), "", {
 		{"PROFILE", profile, SHELL_WHITE, SHELL_BLACK, SHELL_ICON_PERSON},
 		{"COMPLETE", fraction, Nod ? FACTION_NOD : FACTION_GDI, SHELL_BLACK},
 	});
@@ -906,8 +919,8 @@ void MissionsScreenClass::Render(ShellCanvasClass & canvas)
 	Render_Summary(canvas, SHELL_MARGIN, bottom + 44.0f);
 
 	// The way out.
-	float const by = SHELL_DESIGN_HEIGHT - 80.0f - 96.0f;
-	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f, by, 560.0f, 96.0f, "BACK", HIT_BACK, 0, false);
+	float const by = SHELL_FOOT_Y;
+	Button(canvas, SHELL_MARGIN, by, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, false);
 }
 
 }
@@ -956,6 +969,13 @@ void Shell_Draw_Medal(ShellCanvasClass & canvas, float cx, float cy, float r, in
 		canvas.Ellipse(cx, cy, r, r, SHELL_PANEL2);
 		canvas.Ellipse_Outline(cx, cy, r - thick / 2.0f, r - thick / 2.0f, thick, SHELL_MUTED);
 		canvas.Polyline(tick, 3, thick, SHELL_SOFT);
+		return;
+	}
+
+	if (canvas.Get_Skin() != nullptr) {
+		static unsigned const _rib[3] = {0x476895u, 0x9DAEB1u, 0xCC9428u};
+		char const * const glyph = (rank == SHELL_RANK_GOLD) ? "MEDAL_STAR" : (rank == SHELL_RANK_SILVER ? "MEDAL_CHEV2" : "MEDAL_CHEV1");
+		canvas.Draw_Sculpted_Medal(cx, cy, r, rank, _rib[rank], glyph, 0.0f, r >= 64.0f, 0, false);
 		return;
 	}
 
@@ -1112,7 +1132,18 @@ static int Offered_Difficulty(ProfileMissionType const & record)
 ShellCampaignNextType Shell_Campaign_Next(int campaign)
 {
 	ShellCampaignNextType next;
-	for (MissionRowType const & row : Rows_Of(campaign)) {
+	ShellCampaignTallyType tally;
+	Shell_Campaign_Summary(campaign, next, tally);
+	return(next);
+}
+
+
+void Shell_Campaign_Summary(int campaign, ShellCampaignNextType & next, ShellCampaignTallyType & tally)
+{
+	std::vector<MissionRowType> const rows = Rows_Of(campaign);
+	tally = Tally_Of(rows);
+	next = ShellCampaignNextType();
+	for (MissionRowType const & row : rows) {
 		next.Total++;
 		if (row.Record.Completed) next.Done++;
 		if (row.Record.LastCompleted > next.Last) {
@@ -1126,7 +1157,6 @@ ShellCampaignNextType Shell_Campaign_Next(int campaign)
 			next.Difficulty = Offered_Difficulty(row.Record);
 		}
 	}
-	return(next);
 }
 
 

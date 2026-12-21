@@ -38,6 +38,7 @@ class Mp4MoviePlayer
 		bool Open(std::wstring const & path, int volume, bool allow_audio);
 		void Close(void);
 		bool Reset(void);
+		bool Seek_To_Frame(int frame);
 
 		int Width(void) const;
 		int Height(void) const;

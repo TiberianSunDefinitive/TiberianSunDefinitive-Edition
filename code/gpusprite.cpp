@@ -66,6 +66,8 @@ static float _SunShade = 0.0f;		// GpuSprite_Set_Sun_Shade.
 static float _Roof = 0.0f;			// GpuSprite_Set_Roof.
 static float _ShadowLift = 0.0f;	// GpuSprite_Set_Shadow_Lift.
 static float _WaterLine = 0.0f;		// GpuSprite_Set_Waterline.
+static float _WaterClipCode = 0.0f;	// > 0.5: clips GPU voxel pixels with hw < code - 10.0.
+static float _WaterWet = 0.0f;		// 0..1: amphibious hull exit wetness sheen.
 static bool _MirrorOn = false;		// GpuSprite_Set_Mirror.
 static int _MirrorRow = 0;
 static float _ObjLightGain[3] = { 0.0f, 0.0f, 0.0f };
@@ -188,9 +190,11 @@ void GpuSprite_Set_Shadow_Lift(float leptons)
 	_ShadowLift = std::clamp(leptons, 0.0f, 4096.0f);
 }
 
-void GpuSprite_Set_Waterline(float line_px)
+void GpuSprite_Set_Waterline(float line_px, float clip_px, bool clip_on, float wet_sheen)
 {
 	_WaterLine = std::clamp(line_px, 0.0f, 64.0f);
+	_WaterClipCode = clip_on ? std::clamp(clip_px + 10.0f, 1.0f, 74.0f) : 0.0f;
+	_WaterWet = std::clamp(wet_sheen, 0.0f, 1.0f);
 }
 
 void GpuSprite_Set_Object_Light_Dir(float x, float y, float z, float share)
@@ -415,14 +419,16 @@ static float const PAINTED_SHADOW_DIR_Y = ProjShadowMath::DIR_Y;
 static float _ShadowDark = 0.5f;
 static float _ShadowReach = 0.0f;		// Added length per image width (0: as painted).
 static float _ShadowStretch = 1.0f;		// Active hour-of-day shadow stretch (1.0 .. 1.3).
+static float _ShadowSnowDay = 0.0f;		// Snow theatre daylight share (0 night/non-snow .. 1 noon snow) for blue shadows.
 static ShapeSet const * _ProjShadowShape = nullptr;
 static int _ProjShadowFrame = 0;
 
-void GpuSprite_Set_Painted_Shadow(float darkness, float stretch)
+void GpuSprite_Set_Painted_Shadow(float darkness, float stretch, float snow_day)
 {
 	_ShadowDark = std::clamp(darkness, 0.05f, 0.8f);
 	_ShadowReach = std::clamp((stretch - 1.0f) * PAINTED_SHADOW_LENGTH_SHARE, 0.0f, 0.25f);
 	_ShadowStretch = std::clamp(stretch, ProjShadowMath::MIN_STRETCH, ProjShadowMath::MAX_STRETCH);
+	_ShadowSnowDay = std::clamp(snow_day, 0.0f, 1.0f);
 }
 
 void GpuSprite_Set_Projected_Shadow(ShapeSet const * body_shape, int body_frame)
@@ -772,6 +778,8 @@ struct SpriteRecord
 	int GpuVoxSrcX = 0, GpuVoxSrcY = 0;			// its top left in the job's source space.
 	bool GpuVoxDepth = false;					// Writes per-pixel depth (gpuvoxel.h GpuVoxel_Set_Depth).
 	float WaterLine = 0.0f;						// GpuSprite_Set_Waterline: tactical pixels over the vehicle's base, 0 none.
+	float WaterClipCode = 0.0f;					// > 0.5: clips GPU voxel pixels below (WaterClipCode - 10.0) px.
+	float WaterWet = 0.0f;						// 0..1: wet hull sheen on marine -> land exit.
 
 	/*
 	 * TC32 frames as the CPU sidecar path draws them (tc_engine_glue.cpp): the frame reduced to
@@ -2773,10 +2781,20 @@ void Emit_Hidden_Outline(SpriteRecord const & rec, float * data, int image_w, in
 		return;
 	}
 	data[8 * 4 + 3] = float(image_w + 4096 * image_h);
-	for (size_t i = _Vertices.size() - 4; i < _Vertices.size(); ++i) {
-		SpriteVertex v = _Vertices[i];
-		v.Pad = rec.HiddenCode;
-		_HiddenVerts.push_back(v);
+	size_t const start = _Vertices.size() - 4;
+	SpriteVertex q[4] = { _Vertices[start + 0], _Vertices[start + 1], _Vertices[start + 2], _Vertices[start + 3] };
+	float const sx = (q[1].X >= q[0].X) ? 1.0f : -1.0f;
+	float const sy = (q[2].Y >= q[0].Y) ? 1.0f : -1.0f;
+	float const slx = (q[1].LocalX >= q[0].LocalX) ? 1.0f : -1.0f;
+	float const sly = (q[2].LocalY >= q[0].LocalY) ? 1.0f : -1.0f;
+	// Expand 1 px on all sides so the outer dark contrast halo has geometry; vs_gpusprite.sc derives exact depth UVs from X/Y.
+	q[0].X -= sx; q[0].Y -= sy; q[0].LocalX -= slx; q[0].LocalY -= sly;
+	q[1].X += sx; q[1].Y -= sy; q[1].LocalX += slx; q[1].LocalY -= sly;
+	q[2].X += sx; q[2].Y += sy; q[2].LocalX += slx; q[2].LocalY += sly;
+	q[3].X -= sx; q[3].Y += sy; q[3].LocalX -= slx; q[3].LocalY += sly;
+	for (size_t k = 0; k < 4; ++k) {
+		q[k].Pad = rec.HiddenCode;
+		_HiddenVerts.push_back(q[k]);
 	}
 }
 
@@ -3367,10 +3385,10 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		data[5 * 4 + 2] = float(GPU_SCROLL - rec.Y + rec.ZDepth - GPU_VOXEL_DEPTH_NEAR);
 		data[5 * 4 + 3] = 1.0f / float(vox_depth_size);
 		depth_mode = 2;
-		if (rec.WaterLine > 0.0f && rec.Mode.Blend == BLEND_OPAQUE) {
+		if ((rec.WaterLine > 0.0f || rec.WaterClipCode > 0.5f || rec.WaterWet > 0.005f) && rec.Mode.Blend == BLEND_OPAQUE) {
 			data[13 * 4 + 0] = rec.WaterLine;
-			data[13 * 4 + 1] = Waterline::COVER_MIN;
-			data[13 * 4 + 2] = Waterline::COVER_MAX;
+			data[13 * 4 + 1] = rec.WaterClipCode;
+			data[13 * 4 + 2] = rec.WaterWet;
 			data[13 * 4 + 3] = Waterline::FOAM_PX;
 		}
 	}
@@ -3385,7 +3403,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	 */
 	float grow_right = 0.0f;
 	float grow_up = 0.0f;
-	bool const shadow_image = !proj_shadow && _Mode == 1 && rec.Mode.Blend == BLEND_DARKEN && !rec.Ui && rec.FxIndex < 0
+	bool const shadow_image = !proj_shadow && warp == nullptr && _Mode == 1 && rec.Mode.Blend == BLEND_DARKEN && !rec.Ui && rec.FxIndex < 0
 		&& entry.W > 0 && entry.H > 0 && entry.W < 4096 && entry.H < 4096;
 	if (shadow_image && _ShadowReach > 0.0f) {
 		data[8 * 4 + 3] = float(entry.W + 4096 * entry.H);
@@ -3618,6 +3636,8 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 	rec.SoftShadow = _CastShadows && !rec.Ui;
 	rec.ShadowLift = rec.SoftShadow ? _ShadowLift : 0.0f;
 	rec.WaterLine = (!rec.Ui && &surface == CompositeSurface) ? _WaterLine : 0.0f;
+	rec.WaterClipCode = (!rec.Ui && &surface == CompositeSurface) ? _WaterClipCode : 0.0f;
+	rec.WaterWet = (!rec.Ui && &surface == CompositeSurface) ? _WaterWet : 0.0f;
 	if (_OpenCloakGroup >= 0 && !rec.Ui) {
 		rec.CloakGroup = _OpenCloakGroup;
 	}
@@ -5356,7 +5376,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 				GpuSurfaceLook::SNOW_R, GpuSurfaceLook::SNOW_G, GpuSurfaceLook::SNOW_B, PAINTED_SHADOW_DIR_X,
 				GpuSurfaceLook::DUST_R, GpuSurfaceLook::DUST_G, GpuSurfaceLook::DUST_B, PAINTED_SHADOW_DIR_Y,
 				wx_on ? _IonBaked[0] : 0.0f, wx_on ? _IonBaked[1] : 0.0f, _IonBaked[2], GpuSurfaceLook::ION_BASE_METAL,
-				_IonSheenBaked[0], _IonSheenBaked[1], _IonSheenBaked[2], 0.0f,
+				_IonSheenBaked[0], _IonSheenBaked[1], _IonSheenBaked[2], shadow_on ? _ShadowSnowDay : 0.0f,
 				0.0f, 0.0f, 0.0f, 0.0f,
 				wx_on ? _IonBaked[3] : 0.0f, 0.0f, 0.0f, 0.0f
 			};
@@ -5365,6 +5385,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			std::memcpy(wx_ui, wx_params, sizeof(wx_ui));
 			wx_ui[5 * 4 + 2] = 0.5f;
 			wx_ui[5 * 4 + 3] = 0.0f;
+			wx_ui[9 * 4 + 3] = 0.0f;
 			bgfx::TextureHandle const light = { tex_light };
 			uint32_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 			// In parity the TC32 samplers are never read; any valid texture keeps the bindings complete.
@@ -5415,7 +5436,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			uint16_t world_depth_idx = bgfx::kInvalidHandle;
 			bool const overlay_depth = ui_layer && bgfx::isValid(_WorldDepthSampler) && GpuTerrain_Get_World_Depth(&world_depth_idx);
 			float const hidden_params[12] = {
-				GpuHiddenLook::FILL, GpuHiddenLook::OUTLINE, GpuHiddenLook::OUTLINE_OUTER, GpuHiddenLook::BRIGHT,
+				GpuHiddenLook::FILL, GpuHiddenLook::OUTLINE, GpuHiddenLook::HALO, GpuHiddenLook::BRIGHT,
 				GpuHiddenLook::DEPTH_MARGIN, GpuHiddenLook::DEPTH_RAMP, GpuHiddenLook::RING, GpuHiddenLook::RIPPLE,
 				GpuHiddenLook::MARK_FILL, GpuHiddenLook::DASHES, GpuHiddenLook::RING_PX, GpuGhostLook::FILL
 			};
@@ -5735,7 +5756,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 					 * its alpha (the same blend applied to alpha is "over"); it has no depth.
 					 */
 					bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
-					bind_draw(true, batch.Overlay, false, false, GPU_SPRITE_MAT_OFF, batch.StartIndex, batch.IndexCount);
+					bind_draw(true, batch.Overlay, false, batch.Overlay && unit_on, GPU_SPRITE_MAT_OFF, batch.StartIndex, batch.IndexCount);
 					bgfx::submit(_UiView, _Program, 0, kKeepStreamBind);
 				}
 			}

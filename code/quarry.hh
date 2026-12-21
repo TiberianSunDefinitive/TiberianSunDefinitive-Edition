@@ -31,7 +31,10 @@ enum QuarryType {
 	QUARRY_DEFENSE,     // Attack base defense buildings.
 	QUARRY_THREAT,      // Attack enemies near friendly base.
 	QUARRY_POWER,       // Attack power facilities.
+	QUARRY_HARVESTERS_ONLY, // Attack harvesters only (excluding refineries).
 
 	QUARRY_COUNT,
 	QUARRY_FIRST=0
 };
+
+static_assert(QUARRY_HARVESTERS_ONLY == 10, "Only Harvesters quarry index matches Vinifera");

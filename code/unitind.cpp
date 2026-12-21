@@ -398,7 +398,6 @@ void UnitInd_Block_Bar(void const * owner, Point2D const & first, int count, flo
 	float const level = Object_Level(owner, &state);
 
 	ToneType const tone = Bar_Tone(ratio, yellow, red);
-	unsigned const hi = tone == TONE_GREEN ? INK_GREEN_HI : (tone == TONE_YELLOW ? INK_GOLD_HI : INK_RED_HI);
 	unsigned const mid = tone == TONE_GREEN ? INK_GREEN_MID : (tone == TONE_YELLOW ? INK_GOLD_MID : INK_RED_MID);
 	int const lit = Blocks_Filled(count, state.Shown);
 

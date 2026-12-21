@@ -424,7 +424,7 @@ bool ShipLocomotionClass::Start_Next_Step(bool first_pass)
 					return(false);
 				}
 
-				if (LinkedTo->IsNewNavCom) {
+				if (LinkedTo->IsNewNavCom && LinkedTo->House == PlayerPtr) {
 					Sound_Effect(Rule->ScoldSound);
 				}
 				LinkedTo->IsNewNavCom = false;
@@ -449,7 +449,7 @@ bool ShipLocomotionClass::Start_Next_Step(bool first_pass)
 	}
 
 	FacingType const dir = (FacingType)LinkedTo->Path[0];
-	if (dir == FACING_COUNT || dir == FACING_NONE) {
+	if (dir < FACING_FIRST || dir >= FACING_COUNT) {
 		LinkedTo->Path[0] = FACING_NONE;
 		Stop_Now(true);
 		return(false);

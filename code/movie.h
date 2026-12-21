@@ -30,6 +30,7 @@ void Pause_Ingame_Movie(bool pause);
 void Stop_Ingame_Movie(void);
 void Radar_Movie_Volume_Reset(void);
 bool Has_Ingame_Movies(void);
+bool Movie_Is_Available(char const * name);
 
 // The movies the player has watched full screen since the log was last cleared, oldest first.
 // Between missions this is what the next briefing shows and replays, whichever screens came

@@ -1669,7 +1669,7 @@ namespace
 			TechnoClass * target = object.Object;
 			WeaponTypeClass const * weapon = hunter->Get_Class_Weapon_Data(hunter->What_Weapon_Should_I_Use(target))->Weapon;
 			if (weapon == NULL || weapon->WarheadPtr == NULL || weapon->Bullet == NULL) continue;
-			if (weapon->WarheadPtr->Modifier[target->Class_Of()->Armor] <= 0) continue;
+			if (weapon->WarheadPtr->Armor_Modifier(target->Class_Of()->Armor) <= 0) continue;
 			if (target->In_Air() ? !weapon->Bullet->IsAntiAircraft : !weapon->Bullet->IsAntiGround) continue;
 			int value = 0;
 			if (!hunter->Evaluate_Object(THREAT_NORMAL, mask, range, target, value)) continue;

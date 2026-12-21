@@ -24,18 +24,28 @@
 #include "globals.h"
 #include "incdec.h"
 #include "inline.h"
+#include "isotype.h"
 #include "overtype.h"
 #include "particle.h"
 #include "partsys.h"
 #include "priority.h"
 #include "ptype.h"
+#include "resourcepips.h"
 #include "rgb.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
+#include "tiberiumheal.h"
+#include "tiboverlay.h"
+#include "tibqueue.h"
+#include "tibspreadstage.h"
+#include "tibworklimit.h"
+#include "tileallowlist.h"
 #include "scenario.h"
 #include "scheme.h"
 #include "session.h"
 #include "gamemode.h"
+#include "ion.h"
 #include "_convert.h"
 #include "lightcon.h"
 #include "sun.h"
@@ -59,6 +69,8 @@ static bool _ExplicitTiberiumYRParityMode = false;
 
 // The Classic and CnCNet rules keep the original stepped growth and spread passes, random draws included.
 static inline bool Original_Tiberium_Passes(void) { return(!Rulesets::Is_Definitive()); }
+
+static inline bool Modern_Tiberium_Queues(void) { return(Rule != NULL && Rule->IsTiberiumModernQueues); }
 
 static int Tiberium_Spatial_Hash(int x, int y, int salt)
 {
@@ -90,6 +102,14 @@ TiberiumClass::TiberiumClass(char const * ininame) :
 	FrameCount(0),
 	Variety(0),
 	RampVariety(0),
+	PipIndex(1),
+	PipDrawOrder(1),
+	IsTiberiumHeal(true),
+	HealAmount(TiberiumHeal::USE_DEFAULT_STEP),
+	SpreadMax(TibWorkLimit::DEFAULT_SPREAD_MAX),
+	GrowthMax(TibWorkLimit::DEFAULT_GROWTH_MAX),
+	MinSpreadStage(TibSpreadStage::USE_LEGACY_MIN_STAGE),
+	SpreadSpawnStage(TibSpreadStage::USE_LEGACY_SPAWN_STAGE),
 	SpreadCount(0),
 	SpreadQueue(NULL),
 	SpreadState(NULL),
@@ -102,6 +122,8 @@ TiberiumClass::TiberiumClass(char const * ininame) :
 	GrowthTimer()
 {
 	HeapID = (TiberiumType)Tiberiums.Count();
+	PipIndex = ResourcePips::Default_Pip_Index(HeapID);
+	PipDrawOrder = ResourcePips::Default_Pip_Draw_Order(HeapID);
 	Tiberiums.Add(this);
 	Debris.Clear();
 	AbstractTypePtrTracker.Add(this);
@@ -142,6 +164,10 @@ bool TiberiumClass::Read_INI(CCINIClass const & ini)
 		Power = ini.Get_Int(IniName, "Power", Power);
 		Color = ini.Get_Scheme_Index(IniName, "Color", Color);
 		Debris = TGet_TypeList<AnimTypeClass>(ini, IniName, "Debris", Debris);
+		PipIndex = ini.Get_Int(IniName, "PipIndex", PipIndex);
+		PipDrawOrder = ini.Get_Int(IniName, "PipDrawOrder", PipDrawOrder);
+		IsTiberiumHeal = ini.Get_Bool(IniName, "TiberiumHeal", IsTiberiumHeal);
+		HealAmount = TiberiumHeal::Sanitize_Heal_Amount(ini.Get_Int(IniName, "HealAmount", HealAmount));
 
 		switch (ini.Get_Int(IniName, "Image", -1)) {
 			case -1:
@@ -176,9 +202,47 @@ bool TiberiumClass::Read_INI(CCINIClass const & ini)
 				break;
 		}
 
+		Overlay = TGet_Class(ini, IniName, "Overlay", Overlay);
+		if (ini.Is_Present(IniName, "Variety")) {
+			Variety = std::max(1, ini.Get_Int(IniName, "Variety", Variety));
+		}
+		if (ini.Is_Present(IniName, "UseSlopes")) {
+			RampVariety = ini.Get_Bool(IniName, "UseSlopes", RampVariety > 0) ? 8 : 0;
+		}
+		if (Overlay != NULL) {
+			TibOverlay::Layout const layout = TibOverlay::Validate_Range(Overlay->HeapID, Variety, RampVariety, FrameCount, OverlayTypes.Count());
+			if (layout.BaseOverlay < 0) {
+				Overlay = NULL;
+				Variety = 0;
+				RampVariety = 0;
+			} else {
+				Variety = layout.Variety;
+				RampVariety = layout.RampVariety;
+				FrameCount = layout.FrameCount;
+			}
+		}
+
+		SpreadMax = TibWorkLimit::Sanitize_Spread_Limit(ini.Get_Int(IniName, "SpreadMax", SpreadMax));
+		GrowthMax = TibWorkLimit::Sanitize_Growth_Limit(ini.Get_Int(IniName, "GrowthMax", GrowthMax));
+		if (ini.Is_Present(IniName, "MinSpreadStage")) {
+			MinSpreadStage = std::max(0, ini.Get_Int(IniName, "MinSpreadStage", 0));
+		}
+		if (ini.Is_Present(IniName, "SpreadSpawnStage")) {
+			SpreadSpawnStage = std::max(0, ini.Get_Int(IniName, "SpreadSpawnStage", 0));
+		}
+
 		return(true);
 	}
 	return(false);
+}
+
+
+void TiberiumClass::Read_Local_Pips(CCINIClass const & ini)
+{
+	if (ini.Is_Present(IniName)) {
+		PipIndex = ini.Get_Int(IniName, "PipIndex", PipIndex);
+		PipDrawOrder = ini.Get_Int(IniName, "PipDrawOrder", PipDrawOrder);
+	}
 }
 
 
@@ -189,6 +253,9 @@ bool TiberiumClass::Read_INI(CCINIClass const & ini)
 /// </summary>
 bool TiberiumClass::Process(CCINIClass const & ini)
 {
+	_HasExplicitTiberiumRulesetMode = false;
+	_ExplicitTiberiumYRParityMode = false;
+
 	char mode_buf[64];
 	if (ini.Get_String("General", "RulesetMode", "", mode_buf, sizeof(mode_buf)) > 0) {
 		_HasExplicitTiberiumRulesetMode = true;
@@ -229,6 +296,24 @@ void TiberiumClass::Compute_CRC(CRCEngine & crc) const
 	crc(Color);
 	crc(FrameCount);
 	crc(Variety);
+	if (!IsTiberiumHeal) {
+		crc(IsTiberiumHeal);
+	}
+	if (HealAmount != TiberiumHeal::USE_DEFAULT_STEP) {
+		crc(HealAmount);
+	}
+	if (SpreadMax != TibWorkLimit::DEFAULT_SPREAD_MAX) {
+		crc(SpreadMax);
+	}
+	if (GrowthMax != TibWorkLimit::DEFAULT_GROWTH_MAX) {
+		crc(GrowthMax);
+	}
+	if (MinSpreadStage >= 0) {
+		crc(MinSpreadStage);
+	}
+	if (SpreadSpawnStage >= 0) {
+		crc(SpreadSpawnStage);
+	}
 }
 
 
@@ -295,6 +380,33 @@ void TiberiumClass::Serialize(SaveStreamClass & stream)
 	// GrowthState
 	// GrowthNodes
 	stream.Serialize(GrowthTimer);
+	if (stream.Version() >= SaveStamps::Unit_And_Economy_Options) {
+		stream.Serialize(IsTiberiumHeal);
+		stream.Serialize(HealAmount);
+		if (stream.Is_Loading()) {
+			HealAmount = TiberiumHeal::Sanitize_Heal_Amount(HealAmount);
+		}
+	} else if (stream.Is_Loading()) {
+		IsTiberiumHeal = true;
+		HealAmount = TiberiumHeal::USE_DEFAULT_STEP;
+	}
+	if (stream.Version() >= SaveStamps::Terrain_And_Tiberium_Options) {
+		stream.Serialize(SpreadMax);
+		stream.Serialize(GrowthMax);
+		stream.Serialize(MinSpreadStage);
+		stream.Serialize(SpreadSpawnStage);
+		if (stream.Is_Loading()) {
+			SpreadMax = TibWorkLimit::Sanitize_Spread_Limit(SpreadMax);
+			GrowthMax = TibWorkLimit::Sanitize_Growth_Limit(GrowthMax);
+			MinSpreadStage = (MinSpreadStage < 0) ? TibSpreadStage::USE_LEGACY_MIN_STAGE : MinSpreadStage;
+			SpreadSpawnStage = (SpreadSpawnStage < 0) ? TibSpreadStage::USE_LEGACY_SPAWN_STAGE : SpreadSpawnStage;
+		}
+	} else if (stream.Is_Loading()) {
+		SpreadMax = TibWorkLimit::DEFAULT_SPREAD_MAX;
+		GrowthMax = TibWorkLimit::DEFAULT_GROWTH_MAX;
+		MinSpreadStage = TibSpreadStage::USE_LEGACY_MIN_STAGE;
+		SpreadSpawnStage = TibSpreadStage::USE_LEGACY_SPAWN_STAGE;
+	}
 }
 
 
@@ -399,9 +511,63 @@ bool TiberiumClass::Is_Organic_Growth_Active(void)
 /// </summary>
 void TiberiumClass::Spread_AI(void)
 {
+	if (Modern_Tiberium_Queues()) {
+		if (!Original_Tiberium_Passes()) {
+			SpreadTimer = std::max(1, SpreadDelay);
+		}
+		if (SpreadQueue && SpreadNodes && SpreadState && SpreadQueue->Count() && SpreadPercentage > 0.00001) {
+			int const map_cells = Map_Cell_Count();
+			int count = TibWorkLimit::Compute_Pass_Cap(SpreadQueue->Count(), SpreadPercentage, SpreadMax);
+			count = (abs(Scen->RandomNumber()) % count) + 1;
+
+			int index = 0;
+			while (index < count && SpreadQueue->Count() > 0) {
+				CellNode * node = SpreadQueue->Extract_Min();
+				if (node == NULL) {
+					break;
+				}
+				int const cell_idx = Map_Cell_Index(node->Element);
+				if (cell_idx < 0 || cell_idx >= map_cells) {
+					continue;
+				}
+				SpreadState[cell_idx] = false;
+
+				CellClass * cellptr = &Map[node->Element];
+				if (cellptr->Tiberium_Type_Here() != HeapID || !cellptr->Can_Tiberium_Spread()) {
+					continue;
+				}
+
+				int possible_spreads = 0;
+				for (FacingType facing = FACING_N; facing < FACING_COUNT; facing++) {
+					CellClass & adjacent = cellptr->Adjacent_Cell(facing);
+					int const adj_tile = TileAllowlist::Fallback_Tile_Index(adjacent.ITType, IsometricTileTypes.Count(), ISOTILE_FIRST);
+					TiberiumClass const * filter_tib = (adj_tile >= 0 && TileAllowlist::Has_Entries(IsometricTileTypes[adj_tile]->AllowedTiberiumsRaw)) ? this : NULL;
+					if (adjacent.Can_Tiberium_Germinate(filter_tib)) {
+						possible_spreads++;
+					}
+				}
+
+				if (possible_spreads != 0) {
+					cellptr->Spread_Tiberium();
+					index++;
+
+					if (possible_spreads > 1) {
+						SpreadNodes[cell_idx].Element = cellptr->CellID;
+						SpreadNodes[cell_idx].Score = float(TibQueue::Requeue_Spread_Priority(Frame, Scen->RandomNumber()));
+						if (SpreadQueue->Insert(SpreadNodes[cell_idx])) {
+							SpreadState[cell_idx] = true;
+						}
+					}
+				}
+			}
+			SpreadCount = SpreadQueue->Count();
+		}
+		return;
+	}
+
 	if (Original_Tiberium_Passes()) {
 		if (SpreadQueue && SpreadQueue->Count() && SpreadPercentage > 0.00001) {
-			int count = std::min(25, std::max(5, (int)(SpreadQueue->Count() * SpreadPercentage)));
+			int count = TibWorkLimit::Compute_Pass_Cap(SpreadQueue->Count(), SpreadPercentage, SpreadMax);
 			count = (abs(Scen->RandomNumber()) % count) + 1;
 
 			if (SpreadQueue->Count() > Map_Cell_Count() - 20) {
@@ -417,7 +583,9 @@ void TiberiumClass::Spread_AI(void)
 
 				for (FacingType facing = FACING_N; facing < FACING_COUNT; facing++) {
 					CellClass & adjacent = cellptr->Adjacent_Cell(facing);
-					if (adjacent.Can_Tiberium_Germinate(NULL)) {
+					int const adj_tile = TileAllowlist::Fallback_Tile_Index(adjacent.ITType, IsometricTileTypes.Count(), ISOTILE_FIRST);
+					TiberiumClass const * filter_tib = (adj_tile >= 0 && TileAllowlist::Has_Entries(IsometricTileTypes[adj_tile]->AllowedTiberiumsRaw)) ? this : NULL;
+					if (adjacent.Can_Tiberium_Germinate(filter_tib)) {
 						possible_spreads++;
 					}
 				}
@@ -451,14 +619,19 @@ void TiberiumClass::Spread_AI(void)
 
 	if (SpreadQueue && SpreadQueue->Count() && SpreadPercentage > 0.00001) {
 
+		int const ion_tib_pct = (Rule != NULL && Rulesets::Is_Definitive() && IonStormClass::Is_Ion_Storm_Active())
+			? std::clamp(Rule->IonStormTiberiumGrowthPercent, 100, 300) : 100;
 		if (!Is_Organic_Growth_Active()) {
-			SpreadTimer = std::max(1, SpreadDelay);
+			SpreadTimer = std::max(1, (SpreadDelay * 100) / ion_tib_pct);
 
 			if (SpreadCount >= Map_Cell_Count() - 20) {
 				Recalc_Spread();
 			}
 
 			int count = std::max(1, (int)(SpreadQueue->Count() * SpreadPercentage));
+			if (SpreadMax != TibWorkLimit::DEFAULT_SPREAD_MAX) {
+				count = std::min(count, SpreadMax);
+			}
 			for (int index = 0; index < count && SpreadQueue->Count() > 0; index++) {
 				CellNode * node = SpreadQueue->Extract_Min();
 				if (node == NULL) break;
@@ -492,7 +665,7 @@ void TiberiumClass::Spread_AI(void)
 		}
 
 		int queue_count = SpreadQueue->Count();
-		int effective_delay = std::max(1, SpreadDelay);
+		int effective_delay = std::max(1, (SpreadDelay * 100) / ion_tib_pct);
 		int spread_ppm = std::max(1, (int)(SpreadPercentage * 10000.0 + 0.5));
 
 		/*
@@ -601,9 +774,10 @@ void TiberiumClass::Init_Spread(void)
 {
 	Clear_Spread();
 
-	SpreadNodes = new CellNode[Map_Cell_Count()];
-	SpreadState = new bool [Map_Cell_Count()];
-	SpreadQueue = new PriorityQueueClass<CellNode>(Map_Cell_Count());
+	int const map_cells = Map_Cell_Count();
+	SpreadNodes = new CellNode[map_cells];
+	SpreadState = new bool [map_cells];
+	SpreadQueue = new PriorityQueueClass<CellNode>(Modern_Tiberium_Queues() ? map_cells + 1 : map_cells);
 
 	Recalc_Spread();
 }
@@ -620,11 +794,32 @@ void TiberiumClass::Recalc_Spread(void)
 		return;
 	}
 
+	int const map_cells = Map_Cell_Count();
 	SpreadCount = 0;
 	SpreadQueue->Clear();
 
-	for (int i = Map_Cell_Count() - 1; i >= 0; i--) {
+	for (int i = map_cells - 1; i >= 0; i--) {
 		SpreadState[i] = false;
+	}
+
+	if (Modern_Tiberium_Queues()) {
+		Map.Reset_Iterator();
+		CellClass * iter = Map.Iterate();
+		while (iter) {
+			if (iter->Tiberium_Type_Here() == HeapID && iter->Can_Tiberium_Spread()) {
+				int const cell_idx = Map_Cell_Index(iter->CellID);
+				if (cell_idx >= 0 && cell_idx < map_cells) {
+					SpreadNodes[cell_idx].Element = iter->CellID;
+					SpreadNodes[cell_idx].Score = float(TibQueue::Rebuild_Priority(Scen->RandomNumber()));
+					if (SpreadQueue->Insert(SpreadNodes[cell_idx])) {
+						SpreadState[cell_idx] = true;
+					}
+				}
+			}
+			iter = Map.Iterate();
+		}
+		SpreadCount = SpreadQueue->Count();
+		return;
 	}
 
 	bool organic = Is_Organic_Growth_Active();
@@ -721,6 +916,18 @@ void TiberiumClass::Queue_Spread(Cell const & cell)
 		return;
 	}
 
+	if (Modern_Tiberium_Queues()) {
+		if (Map[cell].Can_Tiberium_Spread() && !SpreadState[cellindex]) {
+			SpreadNodes[cellindex].Element = cell;
+			SpreadNodes[cellindex].Score = float(TibQueue::Requeue_Spread_Priority(Frame, Scen->RandomNumber()));
+			if (SpreadQueue->Insert(SpreadNodes[cellindex])) {
+				SpreadState[cellindex] = true;
+			}
+			SpreadCount = SpreadQueue->Count();
+		}
+		return;
+	}
+
 	if (Map[cell].Can_Tiberium_Spread() && !SpreadState[cellindex]) {
 
 		/*
@@ -811,9 +1018,53 @@ void TiberiumClass::Deinit_Tiberium_Growth_System(void)
 /// </summary>
 void TiberiumClass::Growth_AI(void)
 {
+	if (Modern_Tiberium_Queues()) {
+		if (!Original_Tiberium_Passes()) {
+			GrowthTimer = std::max(1, Scen->Special.IsTGrowth ? (GrowthDelay * 3) / 10 : GrowthDelay);
+		}
+		if (GrowthQueue && GrowthNodes && GrowthState && GrowthQueue->Count() && GrowthPercentage > 0.00001) {
+			int const map_cells = Map_Cell_Count();
+			int const max_stage = (FrameCount > 0) ? std::max(1, FrameCount - 1) : MAX_GROWTH_STAGE;
+			int count = TibWorkLimit::Compute_Pass_Cap(GrowthQueue->Count(), GrowthPercentage, GrowthMax);
+			count = (abs(Scen->RandomNumber()) % count) + 1;
+
+			int index = 0;
+			while (index < count && GrowthQueue->Count() > 0) {
+				CellNode * node = GrowthQueue->Extract_Min();
+				if (node == NULL) {
+					break;
+				}
+				int const cell_idx = Map_Cell_Index(node->Element);
+				if (cell_idx < 0 || cell_idx >= map_cells) {
+					continue;
+				}
+				GrowthState[cell_idx] = false;
+
+				CellClass * cellptr = &Map[node->Element];
+				if (cellptr->Tiberium_Type_Here() != HeapID || !cellptr->Can_Tiberium_Grow()) {
+					continue;
+				}
+
+				cellptr->Grow_Tiberium();
+				index++;
+
+				if (cellptr->OverlayData < max_stage) {
+					GrowthNodes[cell_idx].Element = node->Element;
+					GrowthNodes[cell_idx].Score = float(TibQueue::Requeue_Growth_Priority(Frame, Scen->RandomNumber()));
+					if (GrowthQueue->Insert(GrowthNodes[cell_idx])) {
+						GrowthState[cell_idx] = true;
+					}
+				}
+				Queue_Spread(node->Element);
+			}
+			GrowthCount = GrowthQueue->Count();
+		}
+		return;
+	}
+
 	if (Original_Tiberium_Passes()) {
 		if (GrowthQueue && GrowthQueue->Count() && GrowthPercentage > 0.00001) {
-			int count = std::min(50, std::max(5, (int)(GrowthQueue->Count() * GrowthPercentage)));
+			int count = TibWorkLimit::Compute_Pass_Cap(GrowthQueue->Count(), GrowthPercentage, GrowthMax);
 			count = (abs(Scen->RandomNumber()) % count) + 1;
 
 			if (GrowthQueue->Count() > Map_Cell_Count() - 2 * count) {
@@ -859,6 +1110,9 @@ void TiberiumClass::Growth_AI(void)
 	if (GrowthQueue && GrowthQueue->Count() && GrowthPercentage > 0.00001) {
 
 		int effective_delay = std::max(1, Scen->Special.IsTGrowth ? (GrowthDelay * 3) / 10 : GrowthDelay);
+		if (Rule != NULL && Rulesets::Is_Definitive() && IonStormClass::Is_Ion_Storm_Active() && Rule->IonStormTiberiumGrowthPercent > 100) {
+			effective_delay = std::max(1, (effective_delay * 100) / std::clamp(Rule->IonStormTiberiumGrowthPercent, 100, 300));
+		}
 		int max_stage = std::max(1, FrameCount - 1);
 
 		if (!Is_Organic_Growth_Active()) {
@@ -869,6 +1123,9 @@ void TiberiumClass::Growth_AI(void)
 			}
 
 			int count = std::max(1, (int)(GrowthQueue->Count() * GrowthPercentage));
+			if (GrowthMax != TibWorkLimit::DEFAULT_GROWTH_MAX) {
+				count = std::min(count, GrowthMax);
+			}
 			for (int index = 0; index < count && GrowthQueue->Count() > 0; index++) {
 				CellNode * node = GrowthQueue->Extract_Min();
 				if (node == NULL) break;
@@ -991,9 +1248,10 @@ void TiberiumClass::Init_Growth(void)
 {
 	Clear_Growth();
 
-	GrowthNodes = new CellNode[Map_Cell_Count()];
-	GrowthState = new bool [Map_Cell_Count()];
-	GrowthQueue = new PriorityQueueClass<CellNode>(Map_Cell_Count());
+	int const map_cells = Map_Cell_Count();
+	GrowthNodes = new CellNode[map_cells];
+	GrowthState = new bool [map_cells];
+	GrowthQueue = new PriorityQueueClass<CellNode>(Modern_Tiberium_Queues() ? map_cells + 1 : map_cells);
 
 	Recalc_Growth();
 }
@@ -1010,11 +1268,32 @@ void TiberiumClass::Recalc_Growth(void)
 		return;
 	}
 
+	int const map_cells = Map_Cell_Count();
 	GrowthCount = 0;
 	GrowthQueue->Clear();
 
-	for (int i = Map_Cell_Count() - 1; i >= 0; i--) {
+	for (int i = map_cells - 1; i >= 0; i--) {
 		GrowthState[i] = false;
+	}
+
+	if (Modern_Tiberium_Queues()) {
+		Map.Reset_Iterator();
+		CellClass * iter = Map.Iterate();
+		while (iter) {
+			if (iter->Tiberium_Type_Here() == HeapID && iter->Can_Tiberium_Grow()) {
+				int const cell_idx = Map_Cell_Index(iter->CellID);
+				if (cell_idx >= 0 && cell_idx < map_cells) {
+					GrowthNodes[cell_idx].Element = iter->CellID;
+					GrowthNodes[cell_idx].Score = float(TibQueue::Rebuild_Priority(Scen->RandomNumber()));
+					if (GrowthQueue->Insert(GrowthNodes[cell_idx])) {
+						GrowthState[cell_idx] = true;
+					}
+				}
+			}
+			iter = Map.Iterate();
+		}
+		GrowthCount = GrowthQueue->Count();
+		return;
 	}
 
 	bool organic = Is_Organic_Growth_Active();
@@ -1085,6 +1364,19 @@ void TiberiumClass::Queue_Growth(Cell const & cell)
 
 	int cellindex = Map_Cell_Index(cell);
 	if (cellindex < 0 || cellindex >= Map_Cell_Count()) {
+		return;
+	}
+
+	if (Modern_Tiberium_Queues()) {
+		int const max_stage = (FrameCount > 0) ? std::max(1, FrameCount - 1) : MAX_GROWTH_STAGE;
+		if (!GrowthState[cellindex] && Map[cell].OverlayData < max_stage) {
+			GrowthNodes[cellindex].Element = cell;
+			GrowthNodes[cellindex].Score = float(TibQueue::Requeue_Growth_Priority(Frame, Scen->RandomNumber()));
+			if (GrowthQueue->Insert(GrowthNodes[cellindex])) {
+				GrowthState[cellindex] = true;
+			}
+			GrowthCount = GrowthQueue->Count();
+		}
 		return;
 	}
 
@@ -1309,7 +1601,9 @@ bool TiberiumClass::Spread_Organic_Tendril(CellClass * parent_cell, Cell & out_s
 
 	if (best_target != NULL) {
 		int max_sprout = std::max(0, FrameCount - 1);
-		int sprout_stage = (parent_cell->OverlayData >= 9 && max_sprout >= 2) ? 1 : 0;
+		int sprout_stage = (SpreadSpawnStage >= 0)
+			? TibSpreadStage::Effective_Spawn_Stage(SpreadSpawnStage, FrameCount)
+			: ((parent_cell->OverlayData >= 9 && max_sprout >= 2) ? 1 : 0);
 		if (best_target->Place_Tiberium(HeapID, sprout_stage)) {
 			out_sprouted = best_target->CellID;
 			return(true);

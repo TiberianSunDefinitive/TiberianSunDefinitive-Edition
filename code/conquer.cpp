@@ -92,6 +92,7 @@
 #include "discordrpc.h"
 #include "dsaudio.h"
 #include "gamemode.h"
+#include "shellsetup.h"
 #include "spatialaudio.h"
 #include "ambience.h"
 #include "unitchatter.h"
@@ -100,6 +101,7 @@
 #include "globals.h"
 #include "houstype.h"
 #include "hud.h"
+#include "paveplan.h"
 #include "incdec.h"
 #include "init.h"
 #include "ipxmgr.h"
@@ -126,6 +128,7 @@
 #include "scenario.h"
 #include "session.h"
 #include "shellload.h"
+#include "shellholo.h"
 #include "sidebar.h"
 #include "sounddlg.h"
 #include "spawner.h"
@@ -137,6 +140,8 @@
 #include "video.h"
 #include "voc.h"
 #include "vox.h"
+#include "warhead.h"
+#include "warheadfx.h"
 #include "wsproto.h"
 
 #include "special.hh"
@@ -214,7 +219,7 @@ void Ingame_Menu_Dialog(void)
 				SpecialDialog = SDLG_NONE;
 				return;
 			}
-			if (!_special_dialog_flag) {
+			if (!_special_dialog_flag && SpecialDialog != SDLG_HOTKEY_HELP) {
 				if (PlayerPtr->IsDefeated) {
 					_special_dialog_flag = true;
 				} else {
@@ -304,6 +309,11 @@ void Ingame_Menu_Dialog(void)
 					SpecialDialog = SDLG_SETTINGS;
 					break;
 
+				case SDLG_HOTKEY_HELP:
+					Shell_Hotkey_Help();
+					SpecialDialog = SDLG_NONE;
+					break;
+
 				case SDLG_ABORT:
 					switch (Abort_Dialog()) {
 
@@ -334,7 +344,7 @@ void Ingame_Menu_Dialog(void)
 
 				case SDLG_SURRENDER:
 					if (!PlayerPtr->IsDefeated && !PlayerPtr->IsToWin && !PlayerPtr->IsToLose && !PlayerPtr->IsToDie && Surrender_Dialog(TXT_SURRENDER)) {
-						if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+						if (Session.Type == GAME_NORMAL) {
 							Speech_Note_Resign(PlayerPtr);
 							PlayerPtr->Flag_To_Lose();
 						} else {
@@ -535,6 +545,11 @@ void Main_Game(int argc, char * argv[])
 			ToolTips->Activate(false);
 		}
 		Hide_Mouse();
+		PavePlan::Clear();
+		Map.PendingObjectPtr = NULL;
+		Map.PendingObject = NULL;
+		Map.PendingHouse = HOUSE_NONE;
+		Map.Set_Cursor_Shape(NULL);
 		ScenarioActive = false;
 		TacticalActive = false;
 		Clear_Destruction_Shake();
@@ -550,6 +565,9 @@ void Main_Game(int argc, char * argv[])
 		 */
 		// With the v2 menus the display stays at the play resolution and the v2 standby screen
 		// covers the moment; the old title art is only for the old menus.
+		if (Shell_Holo_Available()) {
+			HoloShellClass::Get().Start_Globe();
+		}
 		if (!Shell_Transition_Screen("RETURNING TO COMMAND")) {
 			Enter_Menu_Display_Mode();
 			Title_Screen_Restore(true);
@@ -1479,6 +1497,17 @@ void Shake_The_Screen(int shakes, TechnoTypeClass const * type)
 	int const min_y = (type != NULL) ? type->ShakeScreenMinY : DestructionShake::DEFAULT_MIN_Y;
 	int const max_y = (type != NULL) ? type->ShakeScreenMaxY : DestructionShake::DEFAULT_MAX_Y;
 	DestructionShake::Trigger(_DestructionShake, shakes, can_shake, min_x, max_x, min_y, max_y,
+		Destruction_Shake_Allowed(), Spawner_Render_Clock_Ms(), Pick_Destruction_Offset);
+}
+
+
+void Shake_For_Warhead(WarheadTypeClass const * warhead)
+{
+	if (warhead == NULL || !WarheadFX::Has_Screen_Shake(warhead->ShakeXlo, warhead->ShakeXhi, warhead->ShakeYlo, warhead->ShakeYhi)) {
+		return;
+	}
+	DestructionShake::Trigger(_DestructionShake, 1, true,
+		warhead->ShakeXlo, warhead->ShakeXhi, warhead->ShakeYlo, warhead->ShakeYhi,
 		Destruction_Shake_Allowed(), Spawner_Render_Clock_Ms(), Pick_Destruction_Offset);
 }
 

@@ -83,6 +83,7 @@ namespace
 			case EventClass::UPGRADE_SELL:
 			case EventClass::CLIFF_JUMP:
 			case EventClass::DONATE:
+			case EventClass::EJECT_PASSENGER:
 				return(true);
 
 			default:

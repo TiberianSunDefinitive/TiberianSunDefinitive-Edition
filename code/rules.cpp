@@ -53,15 +53,19 @@
 #include "_bench.h"
 #include "_palette.h"
 #include "_rules.h"
+#include "_uicontrol.h"
+#include "_voxel.h"
 #include "_warhead.h"
 #include "_weapon.h"
 #include "addon.h"
 #include "gamemode.h"
 #include "airctype.h"
+#include "areaguardescort.h"
 #include "anim.h"
 #include "animtype.h"
 #include "bench.h"
 #include "benchplay.h"
+#include "buildingflame.h"
 #include "builtype.h"
 #include "bullettype.h"
 #include "ccfile.h"
@@ -70,17 +74,24 @@
 #include "cratemath.h"
 #include "dbgprint.h"
 #include "devoptions.h"
+#include "eboltstyle.h"
 #include "engineermulti.h"
 #include "findmake.h"
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
+#include "icedamage.h"
+#include "ironcurtain.h"
 #include "ilocos.h"
 #include "infatype.h"
+#include "prereqgroups.h"
 #include "levitate.h"
+#include "langrulesload.h"
 #include "mission.h"
 #include "movie.h"
 #include "overtype.h"
+#include "pipstyle.h"
+#include "resourcepips.h"
 #include "psystype.h"
 #include "playercolors.h"
 #include "ptype.h"
@@ -94,6 +105,7 @@
 #include "smudtype.h"
 #include "startdelivery.h"
 #include "stimer.h"
+#include "stbuffer.h"
 #include "sun.h"
 #include "suprtype.h"
 #include "taskforc.h"
@@ -102,9 +114,16 @@
 #include "tiberium.h"
 #include "techcapture.h"
 #include "trim.h"
+#include "uicontrol.h"
+#include "unitchatter.h"
 #include "unittype.h"
 #include "vanimtype.h"
 #include "vector.h"
+#include "veinslope.h"
+#include "voxel.h"
+#include "voxelalt.h"
+#include "voxellight.h"
+#include "wakeanim.h"
 #include "warhead.h"
 #include "weapon.h"
 #include "halfcliff.h"
@@ -158,8 +177,8 @@ namespace
 		return(result);
 	}
 
-	// Definitive Edition enables smooth car locomotion by default for Attack Cycles,
-	// Attack Buggies, and civilian wheeled vehicles unless overridden away from Drive.
+	// Definitive Edition enables smooth car locomotion by default for Attack Cycles (as
+	// motorcycles), Attack Buggies, and civilian wheeled vehicles unless overridden away from Drive.
 	void Apply_Definitive_Wheeled_Defaults(void)
 	{
 		if (!Rulesets::Is_Definitive()) {
@@ -171,14 +190,14 @@ namespace
 		for (char const * name : _wheeled_units) {
 			UnitType const id = UnitTypeClass::From_Name(name);
 			if (id != UNIT_NONE && UnitTypes[id] != nullptr && UnitTypes[id]->Locomotor == CLSID_DriveLocomotion) {
-				UnitTypes[id]->Locomotor = CLSID_WheeledLocomotion;
+				UnitTypes[id]->Locomotor = (std::strcmp(name, "BIKE") == 0) ? CLSID_MotorcycleLocomotion : CLSID_WheeledLocomotion;
 			}
 		}
 	}
 }
 
 
-void Difficulty_Get(CCINIClass const & ini, DifficultyClass & diff, char const * section);
+void Difficulty_Get(CCINIClass const & ini, DifficultyClass & diff, char const * section, bool keep_defaults = false);
 
 /***********************************************************************************************
  * _Scale_To_256 -- Scales a 1..100 number into a 1..255 number.                               *
@@ -239,6 +258,8 @@ RulesClass::RulesClass(void) :
 	BarracksRatio(.16),
 	BarracksLimit(2),
 	RefineryLimit(4),
+	HarvestersPerRefinery(),
+	IsAIOneHarvesterInSingleplayer(true),
 	RefineryRatio(.16),
 	BaseSizeAdd(3),
 	PowerSurplus(50),
@@ -298,6 +319,10 @@ RulesClass::RulesClass(void) :
 	HarvesterUnloadTime(0),
 	HarvesterQueuePenalty(0),
 	IsHarvesterAutoSeek(false),
+	IsHarvesterPreferLastRefinery(false),
+	IsSortSuperWeaponsByRecharge(false),
+	IsTiberiumModernQueues(false),
+	IsRankedRandomStartPositions(false),
 	AtomDamage(1000),
 	Diff(),
 	IsComputerParanoid(true),
@@ -336,6 +361,10 @@ RulesClass::RulesClass(void) :
 	Incoming(MPH_IMMOBILE),
 	MinDamage(1),
 	MaxDamage(1000),
+	BuildingFlameSpawnBlockFrames(0),
+	ExplosionEdgeInclusive(false),
+	AircraftExplosionHalfDistanceAirborneOnly(false),
+	IceStrength(0),
 	RepairStep(5),
 	RepairPercent(.25),
 	IRepairStep(1),
@@ -354,6 +383,8 @@ RulesClass::RulesClass(void) :
 	BallisticScatter(CELL_LEPTON),
 	RefundPercent(.5),
 	BridgeStrength(1000),
+	IsUseBridgeHealth(false),
+	BridgeArmor(ARMOR_NONE),
 	BuildSpeedBias(1),
 	C4Delay(.03),
 	RepairThreshhold(1000),
@@ -397,6 +428,7 @@ RulesClass::RulesClass(void) :
 	SAMTracksWhileTurning(false),
 	AnticipateGates(false),
 	VeinsGrowOnSlopes(false),
+	VeinholeSlopeReach(VeinSlope::SLOPE_REACH_UNLIMITED),
 	GroupMoveFormation(false),
 	DefenceResponse(0),
 	DefenceResponseHealth(0.5),
@@ -457,8 +489,16 @@ RulesClass::RulesClass(void) :
 	TalkBubbleTime(5 * TIMER_SECOND),
 	PrerequisiteGDIFactory(),
 	PrerequisiteNodFactory(),
+	CustomPrerequisiteGroups(),
 	EngineerCaptureLevel(EngineerMulti::DEFAULT_CAPTURE_LEVEL),
 	EngineerDamage(EngineerMulti::DEFAULT_DAMAGE),
+	EscortRange(AreaGuardEscort::UNSET),
+	AbandonTargetEscortRange(AreaGuardEscort::UNSET),
+	IsTiberiumStorage(true),
+	IsPersistTagsOnAIDeploy(false),
+	IsHasPlayerNormal(false),
+	HasPlayerNormalSection(false),
+	PlayerNormal(),
 	AmmoCrateDamage(100),
 	LargeVisceroid(NULL),
 	SmallVisceroid(NULL),
@@ -467,6 +507,13 @@ RulesClass::RulesClass(void) :
 	TunnelSpeed(1),
 	TiberiumHeal(1.0/60.0),
 	HSBuilding(),
+	IronCurtains(),
+	IronCurtainDuration(IronCurtain::DEFAULT_DURATION),
+	IronCurtainRechargeTime(IronCurtain::DEFAULT_RECHARGE_FRAMES),
+	IronCurtainFlashRate(IronCurtain::DEFAULT_FLASH_RATE),
+	IronCurtainFlashIntensityMultiplier(IronCurtain::DEFAULT_INTENSITY_MULTIPLIER),
+	IronCurtainPulseTable(),
+	IronCurtainSound(VOC_NONE),
 	IsFreeMCV(false),
 	IsBerzerkAllowed(false),
 	PoseDir(DIR_N),
@@ -611,6 +658,11 @@ RulesClass::RulesClass(void) :
 	ScatterSound(VOC_NONE),
 	DeploySound(VOC_NONE),
 	LightningSound(VOC_NONE),
+	VoxelLightAzimuth(VoxelLight::DEFAULT_AZIMUTH_DEG),
+	VoxelLightElevation(VoxelLight::DEFAULT_ELEVATION_DEG),
+	VoxelShadowOffset(VoxelLight::DEFAULT_SHADOW_OFFSET),
+	MaxPips(PipStyle::DEFAULT_GLOBAL_MAX_PIPS),
+	WeedPipIndex(ResourcePips::DEFAULT_WEED_PIP_INDEX),
 	WorstLowPowerBuildRateCoefficient(.3),
 	BestLowPowerBuildRateCoefficient(.75),
 	WallBuildSpeedCoefficient(.5),
@@ -745,9 +797,23 @@ RulesClass::RulesClass(void) :
 	MovingFireMissChance(25),
 	AirToAirDamage(100),
 	DustStormSightPercent(60),
-	BlizzardSightPercent(45)
+	BlizzardSightPercent(45),
+	WindGasDriftScale(0),
+	RainGasWashoutPercent(0),
+	MudWheelSpeedPercent(100),
+	BlizzardOffroadSpeedPercent(100),
+	LightCountersNightPenalty(0),
+	HeavyRainSightPercent(100),
+	NightSightPercent(100),
+	BlizzardAirPenaltyPercent(0),
+	WindBallisticDrift(0),
+	IonStormAutoRTBAI(false),
+	IonStormTiberiumGrowthPercent(100),
+	DryLightningTreeFire(false)
 {
-	/// nothing
+	for (int value : IronCurtain::DEFAULT_PULSE_TABLE) {
+		IronCurtainPulseTable.Add(value);
+	}
 }
 
 
@@ -772,6 +838,7 @@ RulesClass::~RulesClass(void)
 /// pointer to one when this routine is called.</remarks>
 void RulesClass::Initialize(CCINIClass const & ini)
 {
+	UIControls.Release_Color_Scheme_References();
 	while (ColorSchemes.Count()) {
 		delete ColorSchemes[0];
 	}
@@ -839,19 +906,36 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	WebbedInfantry = NULL;
 	PrerequisiteGDIFactory.Clear();
 	PrerequisiteNodFactory.Clear();
+	CustomPrerequisiteGroups.clear();
+	ArmorTypes.Reset();
+	RocketTypes.Reset();
 
-	Load_Art_INI();
-
-	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		if (CCINIClass const * artfs = Load_Cached_Overlay_INI("ARTFS.INI")) {
-			ArtINI.Merge_From(*artfs, "ARTFS.INI");
-			++_ArtGeneration;
-		}
-	}
+	Apply_Base_Art_Overlays();
 
 	// Every ruleset starts from the code default, so a value one ruleset sets does not carry over.
 	EngineerCaptureLevel = EngineerMulti::DEFAULT_CAPTURE_LEVEL;
 	EngineerDamage = EngineerMulti::DEFAULT_DAMAGE;
+	EscortRange = AreaGuardEscort::UNSET;
+	AbandonTargetEscortRange = AreaGuardEscort::UNSET;
+	IsTiberiumStorage = true;
+	IsPersistTagsOnAIDeploy = false;
+	IsHasPlayerNormal = false;
+	HasPlayerNormalSection = false;
+	PlayerNormal = Diff[DIFF_NORMAL];
+	HarvestersPerRefinery.Clear();
+	IsAIOneHarvesterInSingleplayer = true;
+	IsUseBridgeHealth = false;
+	BridgeArmor = ARMOR_NONE;
+	IronCurtains.Clear();
+	IronCurtainDuration = IronCurtain::DEFAULT_DURATION;
+	IronCurtainRechargeTime = IronCurtain::DEFAULT_RECHARGE_FRAMES;
+	IronCurtainFlashRate = IronCurtain::DEFAULT_FLASH_RATE;
+	IronCurtainFlashIntensityMultiplier = IronCurtain::DEFAULT_INTENSITY_MULTIPLIER;
+	IronCurtainPulseTable.Clear();
+	for (int value : IronCurtain::DEFAULT_PULSE_TABLE) {
+		IronCurtainPulseTable.Add(value);
+	}
+	IronCurtainSound = VOC_NONE;
 	EnableTriggerKeepsTimer = true;
 	PauseRepairs = true;
 	AIAntiAirSecondWeapon = true;
@@ -877,6 +961,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	SAMTracksWhileTurning = false;
 	AnticipateGates = false;
 	VeinsGrowOnSlopes = false;
+	VeinholeSlopeReach = VeinSlope::SLOPE_REACH_UNLIMITED;
 	GroupMoveFormation = false;
 	DefenceResponse = 0;
 	DefenceResponseHealth = 0.5;
@@ -888,11 +973,27 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	HalfCliffSight = HalfCliff::SIGHT_PERCENT_DEFAULT;
 	TertiaryWeapons = false;
 	NightAccuracyPenalty = 0;
+	WindGasDriftScale = 0;
+	RainGasWashoutPercent = 0;
+	MudWheelSpeedPercent = 100;
+	BlizzardOffroadSpeedPercent = 100;
+	LightCountersNightPenalty = 0;
+	HeavyRainSightPercent = 100;
+	NightSightPercent = 100;
+	BlizzardAirPenaltyPercent = 0;
+	WindBallisticDrift = 0;
+	IonStormAutoRTBAI = false;
+	IonStormTiberiumGrowthPercent = 100;
+	DryLightningTreeFire = false;
 	ProneHoldDetection = 100;
 	AirToAirDamage = 100;
 	HarvesterUnloadTime = 0;
 	HarvesterQueuePenalty = 0;
 	IsHarvesterAutoSeek = false;
+	IsHarvesterPreferLastRefinery = false;
+	IsSortSuperWeaponsByRecharge = false;
+	IsTiberiumModernQueues = false;
+	IsRankedRandomStartPositions = false;
 	GrantedVeterancyCap = 2;
 	RankBonusesGrantedVeterancyCap = -1;
 	RankBonuses = true;
@@ -916,40 +1017,51 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	ReverseSpeed = 0.75;
 	ReverseFireArc = 22.5;
 	HarvesterUnderAttackThrottleTime = 0.0;
-	// --- base-2442 ---
+	VoxelLightAzimuth = VoxelLight::DEFAULT_AZIMUTH_DEG;
+	VoxelLightElevation = VoxelLight::DEFAULT_ELEVATION_DEG;
+	VoxelShadowOffset = VoxelLight::DEFAULT_SHADOW_OFFSET;
+	MaxPips = PipStyle::DEFAULT_GLOBAL_MAX_PIPS;
+	WeedPipIndex = ResourcePips::DEFAULT_WEED_PIP_INDEX;
+	AIOverhaul = AIOverhaulRules{};
+	AISearch = AISearchRules{};
+	Attack = AIAttack::Values{};
+	Army = AIArmy::Values{};
+	Learn = AILearn::Values{};
+	Styles = AIStyles::Values{};
+	Profile = AIProfile::Values{};
+	Tactics = AITactics::Values{};
 	Base = AIBase::Values{};
-	// --- base-2442 end ---
 
-	// Values only the Definitive overlay sets would otherwise carry over from the last match
-	// into one played on the original rules, which never mention them.
-	if (!Rulesets::Is_Definitive()) {
-		MaximumQueuedObjects = 5;
-		VeteranCap = 1;
-		SelfHealInfantryAmount = 20;
-		SelfHealInfantryFrames = 50;
-		SelfHealUnitAmount = 5;
-		SelfHealUnitFrames = 75;
-		AircraftGiveUpFrames = 0;
-		AircraftFireWhileMoving = false;
-		SpyEffects = false;
-		SpyRadarBlackout = 45 * TICKS_PER_SECOND;
-		SpyPowerBlackout = 30 * TICKS_PER_SECOND;
-		SpyMoneyStealPercent = 50;
-		SpyMoneyStealMax = 5000;
-	}
+	MaximumQueuedObjects = 5;
+	VeteranCap = 1;
+	SelfHealInfantryAmount = 20;
+	SelfHealInfantryFrames = 50;
+	SelfHealUnitAmount = 5;
+	SelfHealUnitFrames = 75;
+	AircraftGiveUpFrames = 0;
+	AircraftFireWhileMoving = false;
+	SpyEffects = false;
+	SpyRadarBlackout = 45 * TICKS_PER_SECOND;
+	SpyPowerBlackout = 30 * TICKS_PER_SECOND;
+	SpyMoneyStealPercent = 50;
+	SpyMoneyStealMax = 5000;
 
 	Heap_Maximums(ini);
 	Addition(ini);
 	Sidebar_Order_Reset();
 
 	CCFileClass langfile("LANGRULE.INI");
-	if (langfile.Is_Available() == true) {
+	bool const lang_available = langfile.Is_Available() == true;
+	if (lang_available) {
 		CCINIClass langini;
-		if (langini.Load(langfile, true) > 1) {
-			return;
+		int const load_result = langini.Load(langfile, LangRulesLoad::USE_DIGEST_CHECK);
+		LangRulesLoad::Outcome const outcome = LangRulesLoad::Evaluate_Load(lang_available, load_result);
+		if (LangRulesLoad::Should_Apply(outcome)) {
+			DebugString("Processing LangRule.ini\n");
+			Addition(langini);
+		} else {
+			DebugString("RulesClass::Initialize: ignoring malformed LANGRULE.INI (Load=%d)\n", load_result);
 		}
-		DebugString("Processing LangRule.ini\n");
-		Addition(langini);
 	}
 
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
@@ -965,9 +1077,60 @@ void RulesClass::Initialize(CCINIClass const & ini)
 
 	if (Rulesets::Is_Definitive()) {
 		if (CCINIClass const * yrini = Load_Cached_Overlay_INI("YRPARITY.INI", "YRPARITY_COMPLETE.INI")) {
+			// If chatter audio (EXPAND97.MIX) is not mounted (e.g. public package), keep stock unit voice lists
+			// so YRPARITY.INI's Voice*=<none> clears do not leave core units silent.
+			bool const keep_stock_voices = !UnitChatter::Has_Audio_Samples();
+			struct SavedVoices {
+				std::vector<int> Select;
+				std::vector<int> Move;
+				std::vector<int> Attack;
+			};
+			auto save_list = [](TypeList<int> const & src) {
+				std::vector<int> out;
+				out.reserve(src.Count());
+				for (int j = 0; j < src.Count(); ++j) out.push_back(src[j]);
+				return out;
+			};
+			auto restore_list = [](TypeList<int> & dst, std::vector<int> const & src) {
+				if (dst.Count() != 0 || src.empty()) return;
+				for (int v : src) dst.Add(v);
+			};
+			std::vector<SavedVoices> unit_voices, inf_voices, air_voices, bld_voices;
+			if (keep_stock_voices) {
+				unit_voices.reserve(UnitTypes.Count());
+				for (int i = 0; i < UnitTypes.Count(); ++i) unit_voices.push_back({save_list(UnitTypes[i]->VoiceSelect), save_list(UnitTypes[i]->VoiceMove), save_list(UnitTypes[i]->VoiceAttack)});
+				inf_voices.reserve(InfantryTypes.Count());
+				for (int i = 0; i < InfantryTypes.Count(); ++i) inf_voices.push_back({save_list(InfantryTypes[i]->VoiceSelect), save_list(InfantryTypes[i]->VoiceMove), save_list(InfantryTypes[i]->VoiceAttack)});
+				air_voices.reserve(AircraftTypes.Count());
+				for (int i = 0; i < AircraftTypes.Count(); ++i) air_voices.push_back({save_list(AircraftTypes[i]->VoiceSelect), save_list(AircraftTypes[i]->VoiceMove), save_list(AircraftTypes[i]->VoiceAttack)});
+				bld_voices.reserve(BuildingTypes.Count());
+				for (int i = 0; i < BuildingTypes.Count(); ++i) bld_voices.push_back({save_list(BuildingTypes[i]->VoiceSelect), save_list(BuildingTypes[i]->VoiceMove), save_list(BuildingTypes[i]->VoiceAttack)});
+			}
 			ArtINI.Merge_From(*yrini, "YRPARITY.INI");
 			++_ArtGeneration;
 			Addition(*yrini);
+			if (keep_stock_voices) {
+				for (int i = 0; i < (int)unit_voices.size() && i < UnitTypes.Count(); ++i) {
+					restore_list(UnitTypes[i]->VoiceSelect, unit_voices[i].Select);
+					restore_list(UnitTypes[i]->VoiceMove, unit_voices[i].Move);
+					restore_list(UnitTypes[i]->VoiceAttack, unit_voices[i].Attack);
+				}
+				for (int i = 0; i < (int)inf_voices.size() && i < InfantryTypes.Count(); ++i) {
+					restore_list(InfantryTypes[i]->VoiceSelect, inf_voices[i].Select);
+					restore_list(InfantryTypes[i]->VoiceMove, inf_voices[i].Move);
+					restore_list(InfantryTypes[i]->VoiceAttack, inf_voices[i].Attack);
+				}
+				for (int i = 0; i < (int)air_voices.size() && i < AircraftTypes.Count(); ++i) {
+					restore_list(AircraftTypes[i]->VoiceSelect, air_voices[i].Select);
+					restore_list(AircraftTypes[i]->VoiceMove, air_voices[i].Move);
+					restore_list(AircraftTypes[i]->VoiceAttack, air_voices[i].Attack);
+				}
+				for (int i = 0; i < (int)bld_voices.size() && i < BuildingTypes.Count(); ++i) {
+					restore_list(BuildingTypes[i]->VoiceSelect, bld_voices[i].Select);
+					restore_list(BuildingTypes[i]->VoiceMove, bld_voices[i].Move);
+					restore_list(BuildingTypes[i]->VoiceAttack, bld_voices[i].Attack);
+				}
+			}
 			Sidebar_Order_Read(*yrini);
 		}
 	}
@@ -976,6 +1139,8 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	// that pay from spikes list the same file again.
 	if (Rulesets::Is_Definitive()) {
 		if (CCINIClass const * spikeini = Load_Cached_Overlay_INI("TSPIKE.INI")) {
+			ArtINI.Merge_From(*spikeini, "TSPIKE.INI");
+			++_ArtGeneration;
 			Addition(*spikeini);
 		}
 	}
@@ -1001,6 +1166,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	}
 
 	Apply_Definitive_Wheeled_Defaults();
+	Apply_Voxel_Light();
 }
 
 
@@ -1025,6 +1191,7 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	Color_Schemes(ini);
 	Do_HouseTypes(ini);
 	Do_Sides(ini);
+	Read_Armor_Types(ini);
 	Do_OverlayTypes(ini);
 	Do_SuperWeaponTypes(ini);
 	Do_WarheadTypes(ini);
@@ -1038,6 +1205,7 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	Do_VoxelAnimTypes(ini);
 	Do_ParticleTypes(ini);
 	Do_ParticleSystemTypes(ini);
+	Read_Rocket_Types(ini);
 
 	Jumpjet_Controls(ini);
 	MPlayer(ini);
@@ -1047,6 +1215,7 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	IQ(ini);
 
 	General(ini);
+	Read_Prerequisite_Groups(ini);
 	Objects(ini);
 	Difficulty(ini);
 	Crate_Rules(ini);
@@ -1215,6 +1384,26 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		IceCrackSounds.Clear();
 		IceCrackSounds = ini.Get_VocType_List(ini, AUDIOVISUAL, "IceCrackSounds", IceCrackSounds);
 
+		if (ini.Is_Present(AUDIOVISUAL, "MaxPips")) {
+			TypeList<int> list = ini.Get_IntList(AUDIOVISUAL, "MaxPips", TypeList<int>());
+			PipStyle::Apply_Global_Max_Pips(MaxPips, list.Count() > 0 ? &list[0] : nullptr, list.Count());
+		}
+		VoxelLightAzimuth = VoxelLight::Sanitize_Angle(
+			static_cast<float>(ini.Get_Float(AUDIOVISUAL, "VoxelLightAzimuth", VoxelLightAzimuth)),
+			VoxelLightAzimuth);
+		IronCurtainFlashRate = ini.Get_Int(AUDIOVISUAL, "IronCurtainFlashRate", IronCurtainFlashRate);
+		IronCurtainFlashIntensityMultiplier = ini.Get_Int(AUDIOVISUAL, "IronCurtainFlashIntensityMultiplier", IronCurtainFlashIntensityMultiplier);
+		IronCurtainPulseTable = ini.Get_IntList(AUDIOVISUAL, "IronCurtainPulseTable", IronCurtainPulseTable);
+		IronCurtainSound = ini.Get_VocType(AUDIOVISUAL, "IronCurtainSound", IronCurtainSound);
+		VoxelLightElevation = VoxelLight::Sanitize_Angle(
+			static_cast<float>(ini.Get_Float(AUDIOVISUAL, "VoxelLightElevation", VoxelLightElevation)),
+			VoxelLightElevation);
+		VoxelShadowOffset = VoxelLight::Sanitize_Shadow_Offset(
+			static_cast<float>(ini.Get_Float(AUDIOVISUAL, "VoxelShadowOffset", VoxelShadowOffset)),
+			VoxelShadowOffset);
+		WeedPipIndex = ini.Get_Int(AUDIOVISUAL, "WeedPipIndex", WeedPipIndex);
+		Apply_Voxel_Light();
+
 		AmbientLightChangeRate = ini.Get_Float(AUDIOVISUAL, "AmbientChangeRate", AmbientLightChangeRate);
 		AmbientLightChangeStep = ini.Get_Float(AUDIOVISUAL, "AmbientChangeStep", AmbientLightChangeStep);
 		SpeakDelay = ini.Get_Float(AUDIOVISUAL, "SpeakDelay", SpeakDelay);
@@ -1308,6 +1497,8 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 		AtomDamage = ini.Get_Int(COMBATDAMAGE, "AtomDamage", AtomDamage);
 		BallisticScatter = ini.Get_Lepton(COMBATDAMAGE, "BallisticScatter", BallisticScatter);
 		BridgeStrength = ini.Get_Int(COMBATDAMAGE, "BridgeStrength", BridgeStrength);
+		IsUseBridgeHealth = ini.Get_Bool(COMBATDAMAGE, "UseBridgeHealth", IsUseBridgeHealth);
+		BridgeArmor = ini.Get_ArmorType(COMBATDAMAGE, "BridgeArmor", BridgeArmor);
 		C4Delay = ini.Get_Float(COMBATDAMAGE, "C4Delay", C4Delay);
 		CrushDistance = ini.Get_Lepton(COMBATDAMAGE, "Crush", CrushDistance);
 		ExplosionSpread = ini.Get_Float(COMBATDAMAGE, "ExpSpread", ExplosionSpread);
@@ -1316,6 +1507,10 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 		AirToAirDamage = std::clamp(ini.Get_Int(COMBATDAMAGE, "AirToAirDamage", AirToAirDamage), 0, 200);
 		MaxDamage = ini.Get_Int(COMBATDAMAGE, "MaxDamage", MaxDamage);
 		MinDamage = ini.Get_Int(COMBATDAMAGE, "MinDamage", MinDamage);
+		BuildingFlameSpawnBlockFrames = BuildingFlame::Sanitize_Block_Frames(ini.Get_Int(COMBATDAMAGE, "BuildingFlameSpawnBlockFrames", BuildingFlameSpawnBlockFrames));
+		ExplosionEdgeInclusive = ini.Get_Bool(COMBATDAMAGE, "ExplosionEdgeInclusive", ExplosionEdgeInclusive);
+		AircraftExplosionHalfDistanceAirborneOnly = ini.Get_Bool(COMBATDAMAGE, "AircraftExplosionHalfDistanceAirborneOnly", AircraftExplosionHalfDistanceAirborneOnly);
+		IceStrength = IceDamage::Sanitize_Ice_Strength(ini.Get_Int(COMBATDAMAGE, "IceStrength", IceStrength));
 		IsExplosiveHarvester = ini.Get_Bool(COMBATDAMAGE, "TiberiumExplosive", IsExplosiveHarvester);
 		IsAutoCrush = ini.Get_Bool(COMBATDAMAGE, "PlayerAutoCrush", IsAutoCrush);
 		IsSmartDefense = ini.Get_Bool(COMBATDAMAGE, "PlayerReturnFire", IsSmartDefense);
@@ -1550,6 +1745,10 @@ bool RulesClass::General(CCINIClass const & ini)
 		HarvesterUnloadTime = std::max(0, ini.Get_Int(GENERAL, "HarvesterUnloadTime", HarvesterUnloadTime));
 		HarvesterQueuePenalty = std::max(0, ini.Get_Int(GENERAL, "HarvesterQueuePenalty", HarvesterQueuePenalty));
 		IsHarvesterAutoSeek = ini.Get_Bool(GENERAL, "HarvesterAutoSeek", IsHarvesterAutoSeek);
+		IsHarvesterPreferLastRefinery = ini.Get_Bool(GENERAL, "HarvesterPreferLastRefinery", IsHarvesterPreferLastRefinery);
+		IsSortSuperWeaponsByRecharge = ini.Get_Bool(GENERAL, "SortSuperWeaponsByRecharge", IsSortSuperWeaponsByRecharge);
+		IsTiberiumModernQueues = ini.Get_Bool(GENERAL, "TiberiumModernQueues", IsTiberiumModernQueues);
+		IsRankedRandomStartPositions = ini.Get_Bool(GENERAL, "RankedRandomStartPositions", IsRankedRandomStartPositions);
 		BuildSpeedBias = ini.Get_Float(GENERAL, "BuildSpeed", BuildSpeedBias);
 		BuildSpeedPermille = (int)std::lround(BuildSpeedBias * 1000.0);
 		DamageDelay = ini.Get_Float(GENERAL, "DamageDelay", DamageDelay);
@@ -1586,6 +1785,12 @@ bool RulesClass::General(CCINIClass const & ini)
 		WorstLowPowerBuildRateCoefficient = ini.Get_Float(GENERAL, "WorstLowPowerBuildRateCoefficient", WorstLowPowerBuildRateCoefficient);
 		BestLowPowerBuildRateCoefficient = ini.Get_Float(GENERAL, "BestLowPowerBuildRateCoefficient", BestLowPowerBuildRateCoefficient);
 		ConditionYellowSparkingProbability = ini.Get_Float(GENERAL, "ConditionYellowSparkingProbability", ConditionYellowSparkingProbability);
+		IronCurtains = TGet_TypeList<BuildingTypeClass>(ini, GENERAL, "IronCurtains", IronCurtains);
+		IronCurtainDuration = IronCurtain::Clamp_Duration(ini.Get_Int(GENERAL, "IronCurtainDuration", IronCurtainDuration));
+		if (ini.Is_Present(GENERAL, "IronCurtainRechargeTime")) {
+			double const ic_minutes = ini.Get_Float(GENERAL, "IronCurtainRechargeTime", -1.0);
+			IronCurtainRechargeTime = IronCurtain::Parse_Recharge_Frames(ic_minutes, IronCurtainRechargeTime);
+		}
 		ConditionRedSparkingProbability = ini.Get_Float(GENERAL, "ConditionRedSparkingProbability", ConditionRedSparkingProbability);
 		AITriggerSuccessWeightDelta = ini.Get_Float(GENERAL, "AITriggerSuccessWeightDelta", AITriggerSuccessWeightDelta);
 		AITriggerFailureWeightDelta = ini.Get_Float(GENERAL, "AITriggerFailureWeightDelta", AITriggerFailureWeightDelta);
@@ -1615,6 +1820,18 @@ bool RulesClass::General(CCINIClass const & ini)
 		MovingFireMissChance = std::clamp(ini.Get_Int(GENERAL, "MovingFireMissChance", MovingFireMissChance), 0, 100);
 		DustStormSightPercent = std::clamp(ini.Get_Int(GENERAL, "DustStormSightPercent", DustStormSightPercent), 0, 100);
 		BlizzardSightPercent = std::clamp(ini.Get_Int(GENERAL, "BlizzardSightPercent", BlizzardSightPercent), 0, 100);
+		WindGasDriftScale = std::clamp(ini.Get_Int(GENERAL, "WindGasDriftScale", WindGasDriftScale), 0, 200);
+		RainGasWashoutPercent = std::clamp(ini.Get_Int(GENERAL, "RainGasWashoutPercent", RainGasWashoutPercent), 0, 90);
+		MudWheelSpeedPercent = std::clamp(ini.Get_Int(GENERAL, "MudWheelSpeedPercent", MudWheelSpeedPercent), 40, 100);
+		BlizzardOffroadSpeedPercent = std::clamp(ini.Get_Int(GENERAL, "BlizzardOffroadSpeedPercent", BlizzardOffroadSpeedPercent), 40, 100);
+		LightCountersNightPenalty = std::clamp(ini.Get_Int(GENERAL, "LightCountersNightPenalty", LightCountersNightPenalty), 0, 100);
+		HeavyRainSightPercent = std::clamp(ini.Get_Int(GENERAL, "HeavyRainSightPercent", HeavyRainSightPercent), 50, 100);
+		NightSightPercent = std::clamp(ini.Get_Int(GENERAL, "NightSightPercent", NightSightPercent), 50, 100);
+		BlizzardAirPenaltyPercent = std::clamp(ini.Get_Int(GENERAL, "BlizzardAirPenaltyPercent", BlizzardAirPenaltyPercent), 0, 60);
+		WindBallisticDrift = std::clamp(ini.Get_Int(GENERAL, "WindBallisticDrift", WindBallisticDrift), 0, 200);
+		IonStormAutoRTBAI = ini.Get_Bool(GENERAL, "IonStormAutoRTBAI", IonStormAutoRTBAI);
+		IonStormTiberiumGrowthPercent = std::clamp(ini.Get_Int(GENERAL, "IonStormTiberiumGrowthPercent", IonStormTiberiumGrowthPercent), 100, 300);
+		DryLightningTreeFire = ini.Get_Bool(GENERAL, "DryLightningTreeFire", DryLightningTreeFire);
 		HunterSeekerEmergeSpeed = ini.Get_Int(GENERAL, "HunterSeekerEmergeSpeed", HunterSeekerEmergeSpeed);
 		MyEffectivenessCoefficientDefault = ini.Get_Float(GENERAL, "MyEffectivenessCoefficientDefault", MyEffectivenessCoefficientDefault);
 		TargetEffectivenessCoefficientDefault = ini.Get_Float(GENERAL, "TargetEffectivenessCoefficientDefault", TargetEffectivenessCoefficientDefault);
@@ -1682,6 +1899,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		SAMTracksWhileTurning = ini.Get_Bool(GENERAL, "SAMTracksWhileTurning", SAMTracksWhileTurning);
 		AnticipateGates = ini.Get_Bool(GENERAL, "AnticipateGates", AnticipateGates);
 		VeinsGrowOnSlopes = ini.Get_Bool(GENERAL, "VeinsGrowOnSlopes", VeinsGrowOnSlopes);
+		VeinholeSlopeReach = VeinSlope::Clamp_Slope_Reach(ini.Get_Int(GENERAL, "VeinholeSlopeReach", VeinholeSlopeReach));
 		GroupMoveFormation = ini.Get_Bool(GENERAL, "GroupMoveFormation", GroupMoveFormation);
 		DefenceResponse = std::clamp(ini.Get_Int(GENERAL, "DefenceResponse", DefenceResponse), 0, 32);
 		DefenceResponseHealth = std::clamp(ini.Get_Float(GENERAL, "DefenceResponseHealth", DefenceResponseHealth), 0.0, 1.0);
@@ -1699,6 +1917,11 @@ bool RulesClass::General(CCINIClass const & ini)
 		LevitateLocomotionClass::Read_INI(ini);
 		EngineerCaptureLevel = (float)ini.Get_Float(GENERAL, "EngineerCaptureLevel", EngineerCaptureLevel);
 		EngineerDamage = (float)ini.Get_Float(GENERAL, "EngineerDamage", EngineerDamage);
+		EscortRange = AreaGuardEscort::Cells_To_Leptons(ini.Get_Int(GENERAL, "EscortRange", AreaGuardEscort::Leptons_To_Cells(EscortRange)));
+		AbandonTargetEscortRange = AreaGuardEscort::Cells_To_Leptons(ini.Get_Int(GENERAL, "AbandonTargetEscortRange", AreaGuardEscort::Leptons_To_Cells(AbandonTargetEscortRange)));
+		IsTiberiumStorage = ini.Get_Bool(GENERAL, "TiberiumStorage", IsTiberiumStorage);
+		IsPersistTagsOnAIDeploy = ini.Get_Bool(GENERAL, "PersistTagsOnAIDeploy", IsPersistTagsOnAIDeploy);
+		IsHasPlayerNormal = ini.Get_Bool(GENERAL, "HasPlayerNormal", IsHasPlayerNormal);
 		TalkBubbleTime = int(TIMER_SECOND * ini.Get_Float(GENERAL, "TalkBubbleTime", TalkBubbleTime * (1.0f/TIMER_SECOND)));
 		return(true);
 	}
@@ -2150,6 +2373,8 @@ bool RulesClass::AI(CCINIClass const & ini)
 		BaseSizeAdd = ini.Get_Int(AI, "BaseSizeAdd", BaseSizeAdd);
 		RefineryRatio = ini.Get_Float(AI, "RefineryRatio", RefineryRatio);
 		RefineryLimit = ini.Get_Int(AI, "RefineryLimit", RefineryLimit);
+		HarvestersPerRefinery = ini.Get_IntList(AI, "HarvestersPerRefinery", HarvestersPerRefinery);
+		IsAIOneHarvesterInSingleplayer = ini.Get_Bool(AI, "AIOneHarvesterInSingleplayer", IsAIOneHarvesterInSingleplayer);
 		BarracksRatio = ini.Get_Float(AI, "BarracksRatio", BarracksRatio);
 		BarracksLimit = ini.Get_Int(AI, "BarracksLimit", BarracksLimit);
 		WarRatio = ini.Get_Float(AI, "WarRatio", WarRatio);
@@ -2702,6 +2927,13 @@ bool RulesClass::Difficulty(CCINIClass const & ini)
 	Difficulty_Get(ini, Diff[DIFF_EASY], "Easy");
 	Difficulty_Get(ini, Diff[DIFF_NORMAL], "Normal");
 	Difficulty_Get(ini, Diff[DIFF_HARD], "Difficult");
+	if (!HasPlayerNormalSection) {
+		PlayerNormal = Diff[DIFF_NORMAL];
+	}
+	if (ini.Is_Present("PlayerNormal")) {
+		HasPlayerNormalSection = true;
+		Difficulty_Get(ini, PlayerNormal, "PlayerNormal", true);
+	}
 	return(true);
 }
 
@@ -2724,21 +2956,21 @@ bool RulesClass::Difficulty(CCINIClass const & ini)
  * HISTORY:                                                                                    *
  *   07/11/1996 JLB : Created.                                                                 *
  *=============================================================================================*/
-static void Difficulty_Get(CCINIClass const & ini, DifficultyClass & diff, char const * section)
+static void Difficulty_Get(CCINIClass const & ini, DifficultyClass & diff, char const * section, bool keep_defaults)
 {
 	if (ini.Is_Present(section)) {
-		diff.FirepowerBias = ini.Get_Float(section, "FirePower", 1);
-		diff.GroundspeedBias = ini.Get_Float(section, "Groundspeed", 1);
-		diff.AirspeedBias = ini.Get_Float(section, "Airspeed", 1);
-		diff.ArmorBias = ini.Get_Float(section, "Armor", 1);
-		diff.ROFBias = ini.Get_Float(section, "ROF", 1);
-		diff.CostBias = ini.Get_Float(section, "Cost", 1);
-		diff.RepairDelay = ini.Get_Float(section, "RepairDelay", .02);
-		diff.BuildDelay = ini.Get_Float(section, "BuildDelay", .03);
-		diff.IsBuildSlowdown = ini.Get_Bool(section, "BuildSlowdown", false);
-		diff.BuildSpeedBias = ini.Get_Float(section, "BuildTime", 1);
-		diff.IsWallDestroyer = ini.Get_Bool(section, "DestroyWalls", true);
-		diff.IsContentScan = ini.Get_Bool(section, "ContentScan", false);
+		diff.FirepowerBias = ini.Get_Float(section, "FirePower", keep_defaults ? diff.FirepowerBias : 1.0);
+		diff.GroundspeedBias = ini.Get_Float(section, "Groundspeed", keep_defaults ? diff.GroundspeedBias : 1.0);
+		diff.AirspeedBias = ini.Get_Float(section, "Airspeed", keep_defaults ? diff.AirspeedBias : 1.0);
+		diff.ArmorBias = ini.Get_Float(section, "Armor", keep_defaults ? diff.ArmorBias : 1.0);
+		diff.ROFBias = ini.Get_Float(section, "ROF", keep_defaults ? diff.ROFBias : 1.0);
+		diff.CostBias = ini.Get_Float(section, "Cost", keep_defaults ? diff.CostBias : 1.0);
+		diff.RepairDelay = ini.Get_Float(section, "RepairDelay", keep_defaults ? diff.RepairDelay : 0.02);
+		diff.BuildDelay = ini.Get_Float(section, "BuildDelay", keep_defaults ? diff.BuildDelay : 0.03);
+		diff.IsBuildSlowdown = ini.Get_Bool(section, "BuildSlowdown", keep_defaults ? diff.IsBuildSlowdown : false);
+		diff.BuildSpeedBias = ini.Get_Float(section, "BuildTime", keep_defaults ? diff.BuildSpeedBias : 1.0);
+		diff.IsWallDestroyer = ini.Get_Bool(section, "DestroyWalls", keep_defaults ? diff.IsWallDestroyer : true);
+		diff.IsContentScan = ini.Get_Bool(section, "ContentScan", keep_defaults ? diff.IsContentScan : false);
 	}
 }
 
@@ -3342,6 +3574,347 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		PauseRepairs = true;
 	}
+	if (stream.Version() >= SaveStamps::Combat_Options) {
+		stream.Serialize(BuildingFlameSpawnBlockFrames);
+		stream.Serialize(ExplosionEdgeInclusive);
+		stream.Serialize(AircraftExplosionHalfDistanceAirborneOnly);
+		stream.Serialize(IceStrength);
+	} else if (stream.Is_Loading()) {
+		BuildingFlameSpawnBlockFrames = 0;
+		ExplosionEdgeInclusive = false;
+		AircraftExplosionHalfDistanceAirborneOnly = false;
+		IceStrength = 0;
+	}
+	if (stream.Version() >= SaveStamps::Unit_And_Economy_Options) {
+		stream.Serialize(EscortRange);
+		stream.Serialize(AbandonTargetEscortRange);
+		stream.Serialize(IsTiberiumStorage);
+		stream.Serialize(IsPersistTagsOnAIDeploy);
+	} else if (stream.Is_Loading()) {
+		EscortRange = AreaGuardEscort::UNSET;
+		AbandonTargetEscortRange = AreaGuardEscort::UNSET;
+		IsTiberiumStorage = true;
+		IsPersistTagsOnAIDeploy = false;
+	}
+	if (stream.Version() >= SaveStamps::Production_And_Trigger_Options) {
+		stream.Serialize(HarvestersPerRefinery);
+		stream.Serialize(IsAIOneHarvesterInSingleplayer);
+		stream.Serialize(IsHasPlayerNormal);
+		stream.Serialize(PlayerNormal);
+	} else if (stream.Is_Loading()) {
+		HarvestersPerRefinery.Clear();
+		IsAIOneHarvesterInSingleplayer = true;
+		IsHasPlayerNormal = false;
+		PlayerNormal = Diff[DIFF_NORMAL];
+	}
+	if (stream.Version() >= SaveStamps::Extended_Vars_Prereqs_And_Bridges) {
+		stream.Serialize(IsUseBridgeHealth);
+		stream.Serialize(BridgeArmor);
+		int group_count = static_cast<int>(CustomPrerequisiteGroups.size());
+		stream.Serialize(group_count);
+		if (stream.Is_Loading()) {
+			CustomPrerequisiteGroups.clear();
+			CustomPrerequisiteGroups.resize(static_cast<size_t>(std::max(0, group_count)));
+		}
+		for (auto & group : CustomPrerequisiteGroups) {
+			stream.Serialize(group.Name);
+			stream.Serialize(group.Buildings);
+		}
+	} else if (stream.Is_Loading()) {
+		IsUseBridgeHealth = false;
+		BridgeArmor = ARMOR_NONE;
+		CustomPrerequisiteGroups.clear();
+	}
+	if (stream.Version() >= SaveStamps::IronCurtain_Side_Ambient_And_RunId) {
+		stream.Serialize(IronCurtains);
+		stream.Serialize(IronCurtainDuration);
+		stream.Serialize(IronCurtainRechargeTime);
+		stream.Serialize(IronCurtainFlashRate);
+		stream.Serialize(IronCurtainFlashIntensityMultiplier);
+		stream.Serialize(IronCurtainPulseTable);
+		stream.Serialize(IronCurtainSound);
+	} else if (stream.Is_Loading()) {
+		IronCurtains.Clear();
+		IronCurtainDuration = IronCurtain::DEFAULT_DURATION;
+		IronCurtainRechargeTime = IronCurtain::DEFAULT_RECHARGE_FRAMES;
+		IronCurtainFlashRate = IronCurtain::DEFAULT_FLASH_RATE;
+		IronCurtainFlashIntensityMultiplier = IronCurtain::DEFAULT_INTENSITY_MULTIPLIER;
+		IronCurtainPulseTable.Clear();
+		for (int value : IronCurtain::DEFAULT_PULSE_TABLE) {
+			IronCurtainPulseTable.Add(value);
+		}
+		IronCurtainSound = VOC_NONE;
+	}
+	if (stream.Version() >= SaveStamps::Armor_And_Eva_Registries) {
+		int armor_count = ArmorTypes.Count();
+		stream.Serialize(armor_count);
+		if (stream.Is_Loading()) {
+			if (armor_count < ArmorRegistry::BUILTIN_COUNT || armor_count > 1024) {
+				ArmorTypes.Reset();
+	RocketTypes.Reset();
+			} else {
+				ArmorTypes.Entries.resize(static_cast<size_t>(armor_count));
+			}
+		}
+		for (auto & entry : ArmorTypes.Entries) {
+			stream.Serialize(entry.Name);
+			stream.Serialize(entry.DefaultModifier);
+			stream.Serialize(entry.DefaultForceFire);
+			stream.Serialize(entry.DefaultRetaliate);
+			stream.Serialize(entry.DefaultPassiveAcquire);
+			stream.Serialize(entry.BaseArmor);
+		}
+	} else if (stream.Is_Loading()) {
+		ArmorTypes.Reset();
+	RocketTypes.Reset();
+	}
+	if (stream.Version() >= SaveStamps::Storage_And_Harvester_Refinery) {
+		stream.Serialize(IsHarvesterPreferLastRefinery);
+	} else if (stream.Is_Loading()) {
+		IsHarvesterPreferLastRefinery = false;
+	}
+	if (stream.Version() >= SaveStamps::AllyBuild_Sort_And_Silo_Phases) {
+		stream.Serialize(IsSortSuperWeaponsByRecharge);
+	} else if (stream.Is_Loading()) {
+		IsSortSuperWeaponsByRecharge = false;
+	}
+	if (stream.Version() >= SaveStamps::Modern_Queues_And_Start_Options) {
+		stream.Serialize(IsTiberiumModernQueues);
+		stream.Serialize(IsRankedRandomStartPositions);
+	} else if (stream.Is_Loading()) {
+		IsTiberiumModernQueues = false;
+		IsRankedRandomStartPositions = false;
+	}
+	if (stream.Version() >= SaveStamps::Rocket_Spawner_And_Reveal) {
+		int rocket_count = RocketTypes.Count();
+		stream.Serialize(rocket_count);
+		if (stream.Is_Loading()) {
+			if (rocket_count < 0 || rocket_count > 1024) {
+				RocketTypes.Reset();
+				rocket_count = 0;
+			} else {
+				RocketTypes.Entries.resize(static_cast<size_t>(rocket_count));
+			}
+		}
+		for (int i = 0; i < rocket_count; ++i) {
+			RocketLogic::RocketTypeEntry & e = RocketTypes.Entries[static_cast<size_t>(i)];
+			stream.Serialize(e.Name);
+			stream.Serialize(e.AircraftName);
+			stream.Serialize(e.PauseFrames);
+			stream.Serialize(e.TiltFrames);
+			stream.Serialize(e.PitchInitial);
+			stream.Serialize(e.PitchFinal);
+			stream.Serialize(e.TurnRate);
+			stream.Serialize(e.RaiseRate);
+			stream.Serialize(e.Acceleration);
+			stream.Serialize(e.Altitude);
+			stream.Serialize(e.Damage);
+			stream.Serialize(e.EliteDamage);
+			stream.Serialize(e.BodyLength);
+			stream.Serialize(e.LazyCurve);
+			stream.Serialize(e.CruiseMissile);
+			stream.Serialize(e.CloseEnoughFactor);
+			stream.Serialize(e.WarheadName);
+			stream.Serialize(e.EliteWarheadName);
+			stream.Serialize(e.TakeoffAnimName);
+			stream.Serialize(e.TrailAnimName);
+			stream.Serialize(e.TrailSpawnDelay);
+			stream.Serialize(e.TrailAppearDelay);
+			stream.Serialize(e.Inaccuracy);
+		}
+	} else if (stream.Is_Loading()) {
+		RocketTypes.Reset();
+	}
+}
+
+
+bool RulesClass::Read_Rocket_Types(CCINIClass const & ini)
+{
+	static char const * const SECTION = "RocketTypes";
+	int const entry_count = ini.Entry_Count(SECTION);
+	for (int i = 0; i < entry_count; ++i) {
+		char const * key = ini.Get_Entry(SECTION, i);
+		if (key == NULL || key[0] == '\0') {
+			continue;
+		}
+		std::string const name = ini.Get_String(SECTION, key, "");
+		if (!name.empty()) {
+			RocketTypes.Find_Or_Add(name);
+		}
+	}
+
+	for (RocketLogic::RocketTypeEntry & e : RocketTypes.Entries) {
+		char const * sec = e.Name.c_str();
+		if (!ini.Is_Present(sec)) {
+			continue;
+		}
+		e.PauseFrames = ini.Get_Int(sec, "PauseFrames", e.PauseFrames);
+		e.TiltFrames = ini.Get_Int(sec, "TiltFrames", e.TiltFrames);
+		e.PitchInitial = static_cast<float>(ini.Get_Float(sec, "PitchInitial", e.PitchInitial));
+		e.PitchFinal = static_cast<float>(ini.Get_Float(sec, "PitchFinal", e.PitchFinal));
+		e.TurnRate = static_cast<float>(ini.Get_Float(sec, "TurnRate", e.TurnRate));
+		e.RaiseRate = ini.Get_Int(sec, "RaiseRate", e.RaiseRate);
+		e.Acceleration = static_cast<float>(ini.Get_Float(sec, "Acceleration", e.Acceleration));
+		e.Altitude = ini.Get_Int(sec, "Altitude", e.Altitude);
+		e.Damage = ini.Get_Int(sec, "Damage", e.Damage);
+		if (ini.Is_Present(sec, "EliteDamage")) {
+			e.EliteDamage = ini.Get_Int(sec, "EliteDamage", e.EliteDamage);
+		}
+		e.BodyLength = ini.Get_Int(sec, "BodyLength", e.BodyLength);
+		e.LazyCurve = ini.Get_Bool(sec, "LazyCurve", e.LazyCurve);
+		e.CruiseMissile = ini.Get_Bool(sec, "CruiseMissile", e.CruiseMissile);
+		e.CloseEnoughFactor = static_cast<float>(ini.Get_Float(sec, "CloseEnoughFactor", e.CloseEnoughFactor));
+		if (ini.Is_Present(sec, "Type")) {
+			e.AircraftName = ini.Get_String(sec, "Type", "");
+		}
+		if (ini.Is_Present(sec, "Warhead")) {
+			e.WarheadName = ini.Get_String(sec, "Warhead", "");
+		}
+		if (ini.Is_Present(sec, "EliteWarhead")) {
+			e.EliteWarheadName = ini.Get_String(sec, "EliteWarhead", "");
+		}
+		if (ini.Is_Present(sec, "TakeoffAnim")) {
+			e.TakeoffAnimName = ini.Get_String(sec, "TakeoffAnim", "");
+		}
+		if (ini.Is_Present(sec, "TrailAnim")) {
+			e.TrailAnimName = ini.Get_String(sec, "TrailAnim", "");
+		}
+		e.TrailSpawnDelay = ini.Get_Int(sec, "TrailSpawnDelay", e.TrailSpawnDelay);
+		e.TrailAppearDelay = ini.Get_Int(sec, "TrailAppearDelay", e.TrailAppearDelay);
+		e.Inaccuracy = ini.Get_Int(sec, "Inaccuracy", e.Inaccuracy);
+		RocketLogic::Sanitize(e);
+	}
+	return(!RocketTypes.Entries.empty());
+}
+
+
+bool RulesClass::Read_Armor_Types(CCINIClass const & ini)
+{
+	static char const * const SECTION = "ArmorTypes";
+	int const entry_count = ini.Entry_Count(SECTION);
+	for (int i = 0; i < entry_count; ++i) {
+		char const * key = ini.Get_Entry(SECTION, i);
+		if (key == NULL || key[0] == '\0') {
+			continue;
+		}
+		std::string const name = ini.Get_String(SECTION, key, "");
+		if (!name.empty()) {
+			ArmorTypes.Register(name);
+		}
+	}
+
+	std::vector<std::string> pending_bases(ArmorTypes.Entries.size());
+	for (size_t i = 0; i < ArmorTypes.Entries.size(); ++i) {
+		char const * name = ArmorTypes.Entries[i].Name.c_str();
+		if (!ini.Is_Present(name)) {
+			continue;
+		}
+		if (ini.Is_Present(name, "Modifier")) {
+			std::string const raw = ini.Get_String(name, "Modifier", "");
+			ArmorTypes.Entries[i].DefaultModifier = ArmorRegistry::Parse_Modifier_Token(raw.c_str(), ArmorTypes.Entries[i].DefaultModifier);
+		}
+		if (ini.Is_Present(name, "ForceFire")) {
+			ArmorTypes.Entries[i].DefaultForceFire = ini.Get_Bool(name, "ForceFire", ArmorTypes.Entries[i].DefaultForceFire);
+		}
+		if (ini.Is_Present(name, "Retaliate")) {
+			ArmorTypes.Entries[i].DefaultRetaliate = ini.Get_Bool(name, "Retaliate", ArmorTypes.Entries[i].DefaultRetaliate);
+		}
+		if (ini.Is_Present(name, "PassiveAcquire")) {
+			ArmorTypes.Entries[i].DefaultPassiveAcquire = ini.Get_Bool(name, "PassiveAcquire", ArmorTypes.Entries[i].DefaultPassiveAcquire);
+		}
+		if (ini.Is_Present(name, "BaseArmor")) {
+			pending_bases[i] = ini.Get_String(name, "BaseArmor", "");
+		}
+	}
+
+	for (size_t i = 0; i < pending_bases.size(); ++i) {
+		if (pending_bases[i].empty()) {
+			continue;
+		}
+		int const base_idx = ArmorTypes.Find(pending_bases[i].c_str());
+		if (base_idx >= 0) {
+			ArmorTypes.Set_Base_Armor(static_cast<int>(i), base_idx);
+		}
+	}
+
+	return(entry_count > 0);
+}
+
+
+int RulesClass::Find_Custom_Prerequisite_Group(char const * name) const
+{
+	if (name == NULL || name[0] == '\0') {
+		return(0);
+	}
+	return(PrereqGroups::Find_Custom_Group(CustomPrerequisiteGroups, name));
+}
+
+
+bool RulesClass::Read_Prerequisite_Groups(CCINIClass const & ini)
+{
+	static char const * const SECTION = "PrerequisiteGroups";
+	int const count = ini.Entry_Count(SECTION);
+	if (count <= 0) {
+		return(false);
+	}
+
+	for (int i = 0; i < count; i++) {
+		char const * entry = ini.Get_Entry(SECTION, i);
+		if (entry == NULL || entry[0] == '\0') {
+			continue;
+		}
+		std::string const raw = ini.Get_String(SECTION, entry);
+		std::vector<int> parsed;
+		size_t pos = 0;
+		while (pos <= raw.size()) {
+			size_t const comma = raw.find(',', pos);
+			std::string_view part = (comma == std::string::npos) ? std::string_view(raw).substr(pos) : std::string_view(raw).substr(pos, comma - pos);
+			while (!part.empty() && std::isspace(static_cast<unsigned char>(part.front()))) part.remove_prefix(1);
+			while (!part.empty() && std::isspace(static_cast<unsigned char>(part.back()))) part.remove_suffix(1);
+			if (!part.empty()) {
+				std::string tok(part);
+				int const bldg = BuildingTypeClass::From_Name(tok.c_str());
+				if (bldg != STRUCT_NONE) {
+					parsed.push_back(bldg);
+				}
+			}
+			if (comma == std::string::npos) {
+				break;
+			}
+			pos = comma + 1;
+		}
+
+		int const builtin = PrereqGroups::Find_Builtin_Group(entry);
+		if (builtin != 0) {
+			TypeList<int> * dst = NULL;
+			switch (builtin) {
+				case STRUCT_G_POWER: dst = &PrerequisitePower; break;
+				case STRUCT_G_FACTORY: dst = &PrerequisiteFactory; break;
+				case STRUCT_G_BARRACKS: dst = &PrerequisiteBarracks; break;
+				case STRUCT_G_RADAR: dst = &PrerequisiteRadar; break;
+				case STRUCT_G_TECH: dst = &PrerequisiteTech; break;
+				case STRUCT_G_GDIFACTORY: dst = &PrerequisiteGDIFactory; break;
+				case STRUCT_G_NODFACTORY: dst = &PrerequisiteNodFactory; break;
+				default: break;
+			}
+			if (dst != NULL) {
+				dst->Clear();
+				for (int bldg : parsed) {
+					dst->Add(bldg);
+				}
+			}
+			continue;
+		}
+
+		int const existing = Find_Custom_Prerequisite_Group(entry);
+		if (existing != 0) {
+			int const idx = PrereqGroups::Decode_Custom_Group(existing);
+			CustomPrerequisiteGroups[static_cast<size_t>(idx)].Buildings = std::move(parsed);
+		} else {
+			CustomPrerequisiteGroups.push_back(PrereqGroups::CustomGroup{std::string(entry), std::move(parsed)});
+		}
+	}
+	return(true);
 }
 
 
@@ -3625,6 +4198,7 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	BridgeExplosions.Delete((AnimTypeClass const *)target);
 
 	HSBuilding.Delete((BuildingTypeClass const *)target);
+	IronCurtains.Delete((BuildingTypeClass const *)target);
 }
 
 
@@ -3842,4 +4416,330 @@ void RulesClass::Load_Art_INI(void)
 		ArtINI.Load(art, false);
 	}
 	++_ArtGeneration;
+}
+
+
+CCINIClass const * RulesClass::Cached_Overlay_INI(char const * primary, char const * fallback)
+{
+	return(Load_Cached_Overlay_INI(primary, fallback));
+}
+
+
+void RulesClass::Apply_Base_Art_Overlays(void)
+{
+	Load_Art_INI();
+	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
+		if (CCINIClass const * artfs = Load_Cached_Overlay_INI("ARTFS.INI")) {
+			ArtINI.Merge_From(*artfs, "ARTFS.INI");
+			++_ArtGeneration;
+		}
+	}
+}
+
+
+void RulesClass::Apply_Match_Art_Overlays(void)
+{
+	Apply_Base_Art_Overlays();
+	if (Rulesets::Is_Definitive()) {
+		if (CCINIClass const * yrini = Load_Cached_Overlay_INI("YRPARITY.INI", "YRPARITY_COMPLETE.INI")) {
+			ArtINI.Merge_From(*yrini, "YRPARITY.INI");
+			++_ArtGeneration;
+		}
+		if (CCINIClass const * spikeini = Load_Cached_Overlay_INI("TSPIKE.INI")) {
+			ArtINI.Merge_From(*spikeini, "TSPIKE.INI");
+			++_ArtGeneration;
+		}
+		if (Session.Type == GAME_SKIRMISH && (Dev_Htol_Demo_Enabled() || Benchplay_Is_Htol_Test())) {
+			if (CCINIClass const * htolini = Load_Cached_Overlay_INI("HTOL.INI")) {
+				ArtINI.Merge_From(*htolini, "HTOL.INI");
+				++_ArtGeneration;
+			}
+		}
+	}
+	if (GameModes::Art_Overlay(ArtINI)) {
+		++_ArtGeneration;
+	}
+}
+
+
+void RulesClass::Apply_Voxel_Light(void) const
+{
+	static VoxelLight::Params _applied{};
+	VoxelLight::Params const wanted{VoxelLightAzimuth, VoxelLightElevation, VoxelShadowOffset};
+	if (!VoxelLight::Params_Differ(wanted, _applied)) {
+		return;
+	}
+	bool const elevation_changed = (wanted.ElevationDeg != _applied.ElevationDeg);
+	_applied = wanted;
+	Set_Voxel_Light_Direction(
+		VoxelLight::Deg_To_Rad(wanted.AzimuthDeg),
+		VoxelLight::Deg_To_Rad(wanted.ElevationDeg),
+		wanted.ShadowOffset);
+	if (elevation_changed) {
+		Refresh_Voxel_Light_Vectors();
+	}
+	ObjectTypeClass::Clear_Voxel_Indexes();
+	VoxelTcCache.Clear();
+}
+
+
+void RulesClass::Read_Local_Audio_Visual(CCINIClass const & ini)
+{
+	static char const * const AUDIOVISUAL = "AudioVisual";
+	if (!ini.Is_Present(AUDIOVISUAL)) {
+		return;
+	}
+	if (ini.Is_Present(AUDIOVISUAL, "MaxPips")) {
+		TypeList<int> list = ini.Get_IntList(AUDIOVISUAL, "MaxPips", TypeList<int>());
+		PipStyle::Apply_Global_Max_Pips(MaxPips, list.Count() > 0 ? &list[0] : nullptr, list.Count());
+	}
+	VoxelLightAzimuth = VoxelLight::Sanitize_Angle(
+		static_cast<float>(ini.Get_Float(AUDIOVISUAL, "VoxelLightAzimuth", VoxelLightAzimuth)),
+		VoxelLightAzimuth);
+	VoxelLightElevation = VoxelLight::Sanitize_Angle(
+		static_cast<float>(ini.Get_Float(AUDIOVISUAL, "VoxelLightElevation", VoxelLightElevation)),
+		VoxelLightElevation);
+	VoxelShadowOffset = VoxelLight::Sanitize_Shadow_Offset(
+		static_cast<float>(ini.Get_Float(AUDIOVISUAL, "VoxelShadowOffset", VoxelShadowOffset)),
+		VoxelShadowOffset);
+	WeedPipIndex = ini.Get_Int(AUDIOVISUAL, "WeedPipIndex", WeedPipIndex);
+}
+
+
+void RulesClass::Restore_Local_Presentation(char const * scenario_name)
+{
+	for (int i = 0; i < VoxelAnimTypes.Count(); i++) {
+		if (VoxelAnimTypes[i] != nullptr) {
+			VoxelAnimTypes[i]->StopSound = VOC_NONE;
+		}
+	}
+	for (int i = 0; i < Weapons.Count(); i++) {
+		if (Weapons[i] != nullptr) {
+			Weapons[i]->IsSingleBurstReport = false;
+			Weapons[i]->IsElectricBolt = false;
+			Weapons[i]->EBoltSegmentCount = EBoltStyle::DEFAULT_SEGMENT_COUNT;
+			Weapons[i]->EBoltLifetime = EBoltStyle::DEFAULT_LIFETIME;
+			Weapons[i]->EBoltIterations = EBoltStyle::DEFAULT_ITERATIONS;
+			Weapons[i]->EBoltDeviation = EBoltStyle::DEFAULT_DEVIATION;
+			Weapons[i]->EBoltColor1 = RGBClass(EBoltStyle::DEFAULT_COLOR1.R, EBoltStyle::DEFAULT_COLOR1.G, EBoltStyle::DEFAULT_COLOR1.B);
+			Weapons[i]->EBoltColor2 = RGBClass(EBoltStyle::DEFAULT_COLOR2.R, EBoltStyle::DEFAULT_COLOR2.G, EBoltStyle::DEFAULT_COLOR2.B);
+			Weapons[i]->EBoltColor3 = RGBClass(EBoltStyle::DEFAULT_COLOR3.R, EBoltStyle::DEFAULT_COLOR3.G, EBoltStyle::DEFAULT_COLOR3.B);
+			Weapons[i]->CursorAttackName.clear();
+			Weapons[i]->CursorStayAttackName.clear();
+		}
+	}
+	for (int i = 0; i < ObjectTypeClass::ObjectTypes.Count(); i++) {
+		if (ObjectTypeClass::ObjectTypes[i] != nullptr) {
+			ObjectTypeClass::ObjectTypes[i]->IsWaterAlt = VoxelAlt::Default_Water_Alt(ObjectTypeClass::ObjectTypes[i]->IniName);
+			ObjectTypeClass::ObjectTypes[i]->IsNoSpawnAlt = false;
+		}
+	}
+	auto reset_techno_pips = [](auto & list) {
+		for (int i = 0; i < list.Count(); i++) {
+			if (list[i] != nullptr) {
+				list[i]->SpecialPipIndex = -1;
+				list[i]->MaxPips.reset();
+				list[i]->IdleRate = 0;
+				list[i]->IsFilterFromBandBoxSelection = false;
+			}
+		}
+	};
+	reset_techno_pips(UnitTypes);
+	reset_techno_pips(InfantryTypes);
+	reset_techno_pips(AircraftTypes);
+	reset_techno_pips(BuildingTypes);
+	for (int i = 0; i < UnitTypes.Count(); i++) {
+		if (UnitTypes[i] != nullptr) {
+			UnitTypes[i]->StartIdleFrame = -1;
+			UnitTypes[i]->IdleFrames = 0;
+			UnitTypes[i]->WakeAnim = nullptr;
+			UnitTypes[i]->WakeAnimRate = WakeAnim::DEFAULT_WAKE_RATE;
+			UnitTypes[i]->IdleWakeAnim = nullptr;
+			UnitTypes[i]->HideWakeWhenCloaked = false;
+		}
+	}
+	for (int i = 0; i < SuperWeaponTypes.Count(); i++) {
+		if (SuperWeaponTypes[i] != nullptr) {
+			SuperWeaponTypes[i]->ActionOutOfRange = ACTION_NONE;
+			SuperWeaponTypes[i]->IsShowTimer = true;
+		}
+	}
+	for (int i = 0; i < Warheads.Count(); i++) {
+		if (Warheads[i] != nullptr) {
+			Warheads[i]->CombatLightSize = 0.0;
+			Warheads[i]->ShakeXlo = 0;
+			Warheads[i]->ShakeXhi = 0;
+			Warheads[i]->ShakeYlo = 0;
+			Warheads[i]->ShakeYhi = 0;
+		}
+	}
+	for (int i = 0; i < Tiberiums.Count(); i++) {
+		if (Tiberiums[i] != nullptr) {
+			Tiberiums[i]->PipIndex = ResourcePips::Default_Pip_Index(i);
+			Tiberiums[i]->PipDrawOrder = ResourcePips::Default_Pip_Draw_Order(i);
+		}
+	}
+	for (int i = 0; i < AnimTypes.Count(); i++) {
+		if (AnimTypes[i] != nullptr) {
+			AnimTypes[i]->ZAdjust = 0;
+			AnimTypes[i]->Layer = LAYER_NONE;
+			AnimTypes[i]->IsShadow = false;
+		}
+	}
+	if (Rule != nullptr) {
+		Rule->MaxPips = PipStyle::DEFAULT_GLOBAL_MAX_PIPS;
+		Rule->WeedPipIndex = ResourcePips::DEFAULT_WEED_PIP_INDEX;
+		Rule->VoxelLightAzimuth = VoxelLight::DEFAULT_AZIMUTH_DEG;
+		Rule->VoxelLightElevation = VoxelLight::DEFAULT_ELEVATION_DEG;
+		Rule->VoxelShadowOffset = VoxelLight::DEFAULT_SHADOW_OFFSET;
+	}
+
+	auto apply = [](CCINIClass const & ini) {
+		if (Rule != nullptr) {
+			Rule->Read_Local_Audio_Visual(ini);
+		}
+		for (int i = 0; i < VoxelAnimTypes.Count(); i++) {
+			if (VoxelAnimTypes[i] != nullptr) {
+				VoxelAnimTypes[i]->Read_Stop_Sound(ini);
+			}
+		}
+		for (int i = 0; i < Weapons.Count(); i++) {
+			if (Weapons[i] != nullptr) {
+				Weapons[i]->Read_Single_Burst_Report(ini);
+				Weapons[i]->Read_Local_Electric_Bolt(ini);
+				Weapons[i]->Read_Local_Attack_Cursors(ini);
+			}
+		}
+		for (int i = 0; i < ObjectTypeClass::ObjectTypes.Count(); i++) {
+			if (ObjectTypeClass::ObjectTypes[i] != nullptr) {
+				ObjectTypeClass::ObjectTypes[i]->Read_Local_Water_Alt(ini);
+			}
+		}
+		auto read_techno_pips = [&ini](auto & list) {
+			for (int i = 0; i < list.Count(); i++) {
+				if (list[i] != nullptr) {
+					list[i]->Read_Local_Pips(ini);
+					list[i]->Read_Local_Idle_Rules(ini);
+					list[i]->Read_Local_Band_Filter(ini);
+				}
+			}
+		};
+		read_techno_pips(UnitTypes);
+		read_techno_pips(InfantryTypes);
+		read_techno_pips(AircraftTypes);
+		read_techno_pips(BuildingTypes);
+		for (int i = 0; i < Warheads.Count(); i++) {
+			if (Warheads[i] != nullptr) {
+				Warheads[i]->Read_Local_Presentation(ini);
+			}
+		}
+		for (int i = 0; i < Tiberiums.Count(); i++) {
+			if (Tiberiums[i] != nullptr) {
+				Tiberiums[i]->Read_Local_Pips(ini);
+			}
+		}
+		for (int i = 0; i < SuperWeaponTypes.Count(); i++) {
+			if (SuperWeaponTypes[i] != nullptr) {
+				SuperWeaponTypes[i]->Read_Local_Presentation(ini);
+			}
+		}
+	};
+
+	if (RuleINI != nullptr) {
+		apply(*RuleINI);
+	}
+
+	CCFileClass langfile("LANGRULE.INI");
+	if (langfile.Is_Available()) {
+		CCINIClass langini;
+		if (langini.Load(langfile, false)) {
+			apply(langini);
+		}
+	}
+
+	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
+		apply(Rulesets::Firestorm_Rules());
+	}
+
+	if (CCINIClass const * langfs = Load_Cached_Overlay_INI("LANGFS.INI")) {
+		apply(*langfs);
+	}
+
+	if (Rulesets::Is_Definitive()) {
+		if (CCINIClass const * yrini = Load_Cached_Overlay_INI("YRPARITY.INI", "YRPARITY_COMPLETE.INI")) {
+			apply(*yrini);
+		}
+		if (CCINIClass const * spikeini = Load_Cached_Overlay_INI("TSPIKE.INI")) {
+			apply(*spikeini);
+		}
+		if (Session.Type == GAME_SKIRMISH && (Dev_Htol_Demo_Enabled() || Benchplay_Is_Htol_Test())) {
+			if (CCINIClass const * htolini = Load_Cached_Overlay_INI("HTOL.INI")) {
+				apply(*htolini);
+			}
+		}
+	}
+
+	CCINIClass modeini;
+	if (GameModes::Rules_Overlay(modeini)) {
+		apply(modeini);
+	}
+
+	if (scenario_name != nullptr && scenario_name[0] != '\0') {
+		CCFileClass scen_file(scenario_name);
+		if (scen_file.Is_Available()) {
+			CCINIClass scen_ini;
+			if (scen_ini.Load(scen_file, false)) {
+				apply(scen_ini);
+			}
+		}
+
+		if (Session.Type == GAME_NORMAL) {
+			char stem[_MAX_FNAME] = {};
+			_splitpath_s(scenario_name, nullptr, 0, nullptr, 0, stem, sizeof(stem), nullptr, 0);
+			if (stem[0] != '\0') {
+				char companion[_MAX_FNAME + 5] = {};
+				std::snprintf(companion, sizeof(companion), "%s.INI", stem);
+				if (_stricmp(companion, scenario_name) != 0) {
+					CCFileClass comp_file(companion);
+					if (comp_file.Is_Available()) {
+						CCINIClass comp_ini;
+						if (comp_ini.Load(comp_file, false)) {
+							apply(comp_ini);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if (Session.Type == GAME_SKIRMISH && Just4Fun) {
+		CCFileClass j4f_file("TMCJ4F.INI");
+		if (j4f_file.Is_Available()) {
+			CCINIClass j4f_ini;
+			if (j4f_ini.Load(j4f_file, false)) {
+				apply(j4f_ini);
+			}
+		}
+	}
+
+	for (int i = 0; i < AnimTypes.Count(); i++) {
+		if (AnimTypes[i] != nullptr) {
+			AnimTypes[i]->Read_Local_Presentation(ArtINI);
+		}
+	}
+	auto read_idle_art = [](auto & list) {
+		for (int i = 0; i < list.Count(); i++) {
+			if (list[i] != nullptr) {
+				list[i]->Read_Local_Idle_Art(ArtINI);
+			}
+		}
+	};
+	read_idle_art(UnitTypes);
+	read_idle_art(InfantryTypes);
+	read_idle_art(AircraftTypes);
+	read_idle_art(BuildingTypes);
+
+	if (Rule != nullptr) {
+		Rule->Apply_Voxel_Light();
+	}
 }

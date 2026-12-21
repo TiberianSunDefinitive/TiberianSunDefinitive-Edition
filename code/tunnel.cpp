@@ -405,6 +405,7 @@ void TunnelLocomotionClass::Process_Tunneling(void)
 			State = STATE_ASCENDING;
 			LinkedTo->Mark(MARK_DOWN);
 			IsUnderground = false;
+			ShaderFX::Dig_Event(LinkedTo->PositionCoord, 2, LinkedTo);
 		}
 
 	} else {

@@ -186,7 +186,7 @@ namespace
 		if (warhead == NULL || armor < 0 || armor >= ARMOR_COUNT) {
 			return(0);
 		}
-		return((int)std::lround(warhead->Modifier[armor] * 100.0));
+		return((int)std::lround(warhead->Armor_Modifier(static_cast<ArmorType>(armor)) * 100.0));
 	}
 
 	// A member type's answer to each kind, whole percents: anti-air from its weapons' bullets; against infantry, vehicles

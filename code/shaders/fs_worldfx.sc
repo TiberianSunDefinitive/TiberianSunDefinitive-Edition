@@ -75,15 +75,18 @@ float Cone_Alpha(vec2 p, float clock, float len)
 	return edge * (0.55 + 0.45 * core) * lamp * fall * pool * (haze + mote * core);
 }
 
-float Soft_Cone_Alpha(vec2 p, float lamp)
+float Soft_Cone_Alpha(vec2 p, float lamp, float len, vec2 frag_xy)
 {
 	float s = clamp(p.y, 0.0, 1.0);
 	float across = abs(p.x / max(s, 0.02));
-	float spread = exp(-2.6 * across * across) * (1.0 - smoothstep(0.55, 1.0, across));
-	float rise = smoothstep(lamp * 0.7, lamp + 0.1, s);
+	float spread = exp(-2.4 * across * across) * (1.0 - smoothstep(0.55, 1.0, across));
+	float rise = smoothstep(lamp * 0.65, lamp + 0.09, s);
 	float t = clamp((s - lamp) / max(1.0 - lamp, 0.05), 0.0, 1.0);
 	float fall = (1.0 - t) * (1.0 - t);
-	return spread * rise * fall;
+	float along = s * len * 0.032;
+	float haze = 0.74 + 0.26 * Cone_Noise(vec2(p.x * 2.8 + frag_xy.x * 0.008, along + frag_xy.y * 0.008));
+	float mote = smoothstep(0.90, 1.0, Cone_Hash(floor(vec2(frag_xy.x * 0.35, frag_xy.y * 0.35)))) * 0.24;
+	return spread * rise * fall * (haze + mote * (1.0 - smoothstep(0.0, 0.65, across)));
 }
 
 void main()
@@ -116,7 +119,7 @@ void main()
 		float ends = clamp(p.y + 1.0, 0.0, 1.0) * clamp(len + 1.0 - p.y, 0.0, 1.0);
 		a = across * ends;
 	} else if (kind > 6.5) {
-		a = Soft_Cone_Alpha(p, v_texcoord1.y);
+		a = Soft_Cone_Alpha(p, v_texcoord1.y, v_texcoord1.z, gl_FragCoord.xy);
 	} else if (kind > 5.5) {
 		a = Cone_Alpha(p, v_texcoord1.y, v_texcoord1.z);
 	} else {

@@ -1,10 +1,7 @@
 ---
 key: LightRedTint
-summary: The red the glow of a structure adds to the cells it reaches.
+summary: The red the glow of a structure or terrain object adds to the cells it reaches.
 see_also: [LightGreenTint, LightBlueTint, LightIntensity, LightVisibility]
-when_omitted:
-  kind: value
-  value: "1000"
 ---
 
 ```ini title="rules.ini"

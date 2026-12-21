@@ -63,7 +63,7 @@ class VocClass
 		bool Is_Playing(void);
 		int Play(float vol, int var, int pan = 0, int freq_scale_permille = 1000);
 		int Play(float vol);
-		bool Play_World(Coord const & coord, float trim = 1.0f, char const * context = NULL, bool ambient = false);	// Through the spatial audio; false if it must go the old way.
+		bool Play_World(Coord const & coord, float trim = 1.0f, char const * context = NULL, bool ambient = false, bool is_explosion = false);	// Through the spatial audio; false if it must go the old way.
 		int Play_World_Fallback(Coord const & coord, float trim = 1.0f);	// DirectSound positional path when spatial playback is not used.
 
 		VocType Voc_Type(void);

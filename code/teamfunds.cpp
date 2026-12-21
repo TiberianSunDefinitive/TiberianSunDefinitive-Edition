@@ -23,6 +23,9 @@
 #include "rules.h"
 #include "session.h"
 
+#include <algorithm>
+#include <climits>
+
 
 TeamFunds::PairType TeamFunds::Pair_Of(HouseClass const * house, HouseClass const * other)
 {
@@ -33,7 +36,7 @@ TeamFunds::PairType TeamFunds::Pair_Of(HouseClass const * house, HouseClass cons
 	pair.Same = (house == other);
 	pair.Allied = house->Is_Ally(other);
 	pair.AlliedBack = other->Is_Ally(house);
-	pair.Passive = house->Class->IsMultiplayPassive || other->Class->IsMultiplayPassive;
+	pair.Passive = (house->Class != NULL && house->Class->IsMultiplayPassive) || (other->Class != NULL && other->Class->IsMultiplayPassive);
 	pair.Observer = house->IsObserver || other->IsObserver;
 	pair.ReceiverDefeated = other->IsDefeated;
 	return(pair);
@@ -84,6 +87,11 @@ void TeamFunds::Gift_Event(HouseClass * house, int to, int credits)
 	}
 	HouseClass * const other = Houses[to];
 	int given = Gift(credits, house->Own_Money());
+	int const room = std::max(0, INT_MAX - std::max(0, other->Credits));
+	given = std::min(given, room);
+	if (given <= 0) {
+		return;
+	}
 	if (!Cheats::Is_On(house, CHEAT_MONEYBAGS)) {
 		given = house->Take_Money(given);
 	}

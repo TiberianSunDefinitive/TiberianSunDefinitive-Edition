@@ -67,6 +67,11 @@ param(
     [int]$WindowWidth = 960,    # the copies' window size
     [int]$WindowHeight = 540,
     [string]$SettingsExtra = '',  # extra SPAWN.INI [Settings] lines: "UIGameMode=SoleSurvivor,Crates=yes"
+    [string]$NetcodeMode = '',    # optional: 'Lockstep' or 'HybridRollback' (written into [Settings] when non-empty)
+    [switch]$InjectRich,          # [Soak] InjectRich=yes (when supported by build)
+    [switch]$RequireRollbacks,    # pass --require-rollbacks to compare_fcrc.py when supported
+    [string]$MassBattle = '',     # optional [Benchmark] MassBattle=PER:CX:CY:RAD:FRAME
+    [string]$BenchExtra = '',     # extra comma-separated [Benchmark] lines
     [switch]$WeatherTrace,
     [int]$VeinholeWake = 0,
     [switch]$DryRun
@@ -124,13 +129,22 @@ for ($i = 0; $i -lt $Instances; $i++) {
     $userDir = Join-Path $Run "inst$i\user"
     New-Item -ItemType Directory -Force -Path $instExe, $userDir | Out-Null
 
-    # The build under test, and the support libraries the install carries beside its own executable.
+    # The build under test, its matching Language.dll, and the support libraries beside the install's executable.
     Copy-Item $Exe (Join-Path $instExe 'Game.exe') -Force
-    foreach ($extra in 'Language.dll') {
-        $p = Join-Path $ExeDir $extra
-        if (Test-Path $p) { Copy-Item $p $instExe -Force }
+    $langCopied = $false
+    foreach ($langCand in @(
+            (Join-Path $ExeDir 'Language.dll'),
+            (Join-Path $ExeDir '..\..\..\RunOut\Language.dll'),
+            (Join-Path $ExeDir '..\..\code\language\Release\Language.dll'),
+            (Join-Path $GameDir 'Language.dll'))) {
+        if (Test-Path -LiteralPath $langCand) {
+            Copy-Item $langCand (Join-Path $instExe 'Language.dll') -Force
+            $langCopied = $true
+            break
+        }
     }
-    Get-ChildItem $GameDir -Filter '*.dll' -File | Where-Object { $_.Name -notlike 'Language*' } |
+    if (-not $langCopied) { throw "Language.dll not found beside $Exe or under $GameDir" }
+    Get-ChildItem $GameDir -Filter '*.dll' -File | Where-Object { $_.Name -notlike 'Language*' -and $_.Name -notlike '* (*' } |
         ForEach-Object { Copy-Item $_.FullName $instExe -Force }
 
     # This copy's settings: the user's SUN.INI as a starting point, windowed and small. The original is only read.
@@ -162,6 +176,7 @@ for ($i = 0; $i -lt $Instances; $i++) {
             'BridgeDestroy=yes', 'SkipScoreScreen=yes', 'PlayMoviesInMultiplayer=no', 'AutoSaveGame=0',
             "ReconnectTimeout=$ReconnectTicks")) { $null = $lines.Add($l) }
     if ($FriendlyFire -ne '') { $null = $lines.Add("FriendlyFire=$FriendlyFire") }
+    if ($NetcodeMode -ne '') { $null = $lines.Add("NetcodeMode=$NetcodeMode") }
     foreach ($l in ($SettingsExtra -split ',' | Where-Object { $_ })) { $null = $lines.Add($l) }
     $other = 1
     for ($k = 0; $k -lt $Instances; $k++) {
@@ -196,8 +211,11 @@ for ($i = 0; $i -lt $Instances; $i++) {
     $text += "`r`n[Benchmark]`r`nBenchmarkFrames=$Frames`r`nFrameChecksum=yes`r`nBackground=$(if ($AudioMode -eq 'key') { 'yes' } else { 'no' })`r`n"
     if ($WeatherTrace) { $text += "WeatherTrace=yes`r`n" }
     if ($VeinholeWake -gt 0) { $text += "VeinholeWake=$VeinholeWake`r`n" }
+    if ($MassBattle -ne '') { $text += "MassBattle=$MassBattle`r`n" }
+    foreach ($l in ($BenchExtra -split ',' | Where-Object { $_.Trim() -ne '' })) { $text += "$($l.Trim())`r`n" }
     $text += "[Soak]`r`nInjectEvery=$InjectEvery`r`nInjectSeed=$($Seed + $i)`r`n"
     if ($InjectFriendlyFire) { $text += "InjectFriendlyFire=yes`r`n" }
+    if ($InjectRich) { $text += "InjectRich=yes`r`n" }
     Set-Content -Path (Join-Path $userDir 'SPAWN.INI') -Value $text -Encoding ASCII
 
     $dirs += [pscustomobject]@{ Index = $i; Exe = (Join-Path $instExe 'Game.exe'); ExeDir = $instExe; User = $userDir }
@@ -291,7 +309,13 @@ foreach ($d in $dirs) {
 if ($logs.Count -lt 2) { Write-Warning "[$Label] fewer than two logs; nothing to compare."; exit 1 }
 
 Write-Host "[$Label] comparing frame checksums"
-& py -I (Join-Path $ToolDir 'compare_fcrc.py') @logs
+$compareScript = Join-Path $ToolDir 'compare_fcrc.py'
+$compareArgs = @()
+if ($RequireRollbacks -and (Select-String -Path $compareScript -Pattern 'require-rollbacks' -SimpleMatch -Quiet)) {
+    $compareArgs += '--require-rollbacks'
+}
+$compareArgs += $logs
+& py -I $compareScript @compareArgs
 $compareExit = $LASTEXITCODE
 if ($compareExit -eq 0 -and $WeatherTrace -and $VeinholeWake -gt 0) {
     & py -I (Join-Path $ToolDir 'compare_weather.py') --frames $Frames @logs

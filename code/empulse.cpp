@@ -148,7 +148,11 @@ void EMPulseClass::Create(TechnoClass * source)
 		}
 
 		for (int j = 0; j < DisplayClass::Layer[LAYER_UNDERGROUND].Count(); j++) {
-			FootClass * foot = (FootClass *)DisplayClass::Layer[LAYER_UNDERGROUND][j];
+			ObjectClass * obj = DisplayClass::Layer[LAYER_UNDERGROUND][j];
+			if (obj == NULL || !obj->Is_Foot()) {
+				continue;
+			}
+			FootClass * foot = static_cast<FootClass *>(obj);
 			Cell center = foot->PositionCoord;
 			int x = center.X - CellID.X;
 			int y = center.Y - CellID.Y;

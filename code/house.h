@@ -512,6 +512,9 @@ class HouseClass : public AbstractClass
 		*/
 		UnitTrackerClass * TotalCrates;
 
+		// Remaining frames until this house may activate Iron Curtain again.
+		int IronCurtainRechargeRemaining;
+
 		/*
 		**	Records the number of infantry and vehicle factories active. This value is
 		**	used to regulate the speed of production.
@@ -937,9 +940,13 @@ class HouseClass : public AbstractClass
 		void Held_Production_AI(void);
 		void Update_Production_Mode(RTTIType type);
 		void Production_Status_Changed(void) {IsRecalcNeeded = true;}
+		bool Owns_Iron_Curtain_Building(void) const;
+		bool Has_Iron_Curtain_Ready(bool forced = false) const;
+		void Restart_Iron_Curtain_Recharge(void);
 
 		int Can_Build(ObjectTypeClass const * type, bool illegal, bool nofactory) const;
 		bool AI_Can_Produce(TechnoTypeClass const * type, bool include_in_progress = false) const;
+		bool Has_Installed_Upgrade(BuildingTypeClass const * upgrade) const;
 		bool Prerequisites_Met(TechnoTypeClass const * type) const;
 		bool Keeps_Prerequisites(TechnoTypeClass const * type) const;
 		void Revoke_Lost_Prerequisites(void);
@@ -1000,6 +1007,9 @@ class HouseClass : public AbstractClass
 		bool Can_Make_Money(void);
 
 		static void One_Time(void);
+		static void Reset_Match_Decided_Frame(void);
+		static int Match_Decided_Frame(void);
+		static void Serialize_Match_Decided_Frame(SaveStreamClass & stream);
 
 		void Invalidate_Base_Node_Position(BuildingClass * building);
 		bool Is_Build_Limited(TechnoTypeClass const * type) const;

@@ -32,3 +32,22 @@ While an ion storm rages, unit voices, unit chatter, EVA and the music are heard
 ## Money counter and music
 
 The **Income tick** slider (`EffectsIncome`, 40 percent without the key) scales the sound the money counter makes when credits go up or down, in steps of 5 percent; 0 silences it. The music player has a shuffle button and a repeat button beside its transport controls. Repeat cycles through all tracks (the default), one track and off; with repeat off the music stops after the last track of the playlist. Both settings are kept as `IsScoreShuffle` and `ScoreRepeatMode` (0 off, 1 all tracks, 2 one track).
+
+## Page 2: Mix, Acoustics, Immersion and UI
+
+The **Page 1 / 2** footer button switches to the second Audio page, which controls the unified mixing graph's DSP features and immersion layers. All settings live under `[Audio]` in `SUN.INI`.
+
+### Mix and Acoustics
+
+- **Mix preset** (`AudioMixPreset`, integer 0–3, default `0`) selects the overall reverb, ambience, and dynamic-range balance: `0` Standard, `1` Cinematic, `2` Competitive, or `3` Headphones.
+- **Acoustic reverb** (`AcousticReverb`, default on) enables distance-weighted biome-adaptive outdoor reflections (temperate, snow, desert, and cave echo blend).
+- **Blast concussion** (`SuperweaponConcussion`, default on) lets superweapon detonations and major collapses trigger a brief low-frequency shockwave and pressure dip.
+- **Headphone crossfeed** (`HeadphoneCrossfeed`, default off) applies gentle interaural delay and head-shadow crossfeed for headphone listening.
+- **Dynamic music** (`DynamicMusic`, default off) lets the soundtrack adapt to sustained battlefield intensity, crossfading from calm tracks into combat tracks during prolonged fighting.
+
+### Immersion and UI
+
+- **Destruction and impact foley** (`FoleyDestruction`, default on) adds building collapse debris, vehicle hull buckling, aircraft spiral whines, surface-specific hit impacts, turret servos, shell brass, and smoldering wreck fire loops.
+- **Radio voice filter** (`RadioVoiceFilter`, default on) applies subtle cockpit and helmet radio coloration to armored vehicles, aircraft, cyborgs, and armored infantry.
+- **Spatial command voices** (`SpatialCommandVoices`, default on) lightly pans unit order acknowledgements toward the unit's position on screen.
+- **Diegetic UI audio** (`DiegeticUiAudio`, default on) plays subtle holotable hum, sweep, tab, queue, zoom, radar scan, beacon, alert, and chat cues on the dedicated UI bus.

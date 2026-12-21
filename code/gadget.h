@@ -249,6 +249,12 @@ class GadgetClass : public LinkClass
 		*/
 		static const char *CurrentColorScheme;
 
+		/*
+		**	Releases any sticky gadget capture (e.g. when the window loses focus and
+		**	the matching mouse button release will never arrive).
+		*/
+		static void Clear_Stuck(void);
+
 	private:
 		virtual int Clicked_On(KeyNumType & key, unsigned flags, int x, int y);
 };

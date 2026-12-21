@@ -2,7 +2,7 @@
 key: ExpireSound
 scope: voxelanimtype
 label: Voxel debris impact sound
-see_also: ["ExpireAnim", "BounceSound", "StartSound"]
+see_also: ["ExpireAnim", "BounceSound", "StartSound", "StopSound"]
 when_omitted:
   kind: value
   value: none
