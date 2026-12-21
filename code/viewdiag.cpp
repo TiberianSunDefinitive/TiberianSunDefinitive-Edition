@@ -465,8 +465,10 @@ bool _LampMarks = false;
 bool _LampsOff = false;
 float _AnimGroundShare = -1.0f;
 bool _GarrisonShow = false;
+bool _GarrisonOwner = false;
 bool _AirTrace = false;
 bool _AirClearOff = false;
+int _DriveCross = 0;
 int _EdgeDebug = 0;
 int _ContactDebug = 0;
 int _ReflectDebug = 0;
@@ -1067,9 +1069,11 @@ void Viewdiag_Configure(INIClass const & ini)
 	_LampsOff = ini.Get_Bool("Benchmark", "LampsOff", false);
 	_AnimGroundShare = std::min(static_cast<float>(ini.Get_Float("Benchmark", "AnimGroundShare", -1.0)), 1.0f);
 	_GarrisonShow = ini.Get_Bool("Benchmark", "GarrisonShow", false);
+	_GarrisonOwner = ini.Get_Bool("Benchmark", "GarrisonOwner", false);
 	_AirTrace = ini.Get_Bool("Benchmark", "AirTrace", false);
 	_AirClearOff = ini.Get_Bool("Benchmark", "AirClearOff", false);
 	_DriveFrame = ini.Get_Int("Benchmark", "DriveFrame", 0);
+	_DriveCross = ini.Get_Int("Benchmark", "DriveCross", 0);
 	_DriveX = ini.Get_Int("Benchmark", "DriveX", 0);
 	_DriveY = ini.Get_Int("Benchmark", "DriveY", 0);
 	_DriveCount = std::max(1, ini.Get_Int("Benchmark", "DriveCount", 1));
@@ -1533,6 +1537,7 @@ void Viewdiag_Configure(INIClass const & ini)
 	}
 	ShaderFX::Bench_Tree_Burn(!ini.Get_Bool("Benchmark", "TreeBurnOff", false));
 	ShaderFX::Bench_Jumpjet_Trails(!ini.Get_Bool("Benchmark", "JumpjetTrailOff", false));
+	ShaderFX::Bench_Contrails(!ini.Get_Bool("Benchmark", "ContrailOff", false));
 	for (int i = 0; i < 8; i++) {
 		char key[32];
 		char text[96];
@@ -4383,12 +4388,14 @@ void Viewdiag_Tick(void)
 						at = end + 1;
 						AircraftType const air_id = AircraftTypeClass::From_Name(name.c_str());
 						for (int k = 0; air_id != AIRCRAFT_NONE && k < _DriveCount; k++) {
-							Cell const cell(_DriveFromX + k * 2, _DriveFromY + row * 2);
+							// DriveCross=<x> sends every second name down across the others' way, along column x.
+							bool const cross = _DriveCross > 0 && (row & 1) != 0;
+							Cell const cell = cross ? Cell(_DriveCross + row * 2 + k * 2, _DriveFromY - 14) : Cell(_DriveFromX + k * 2, _DriveFromY + row * 2);
 							AircraftClass * air = (AircraftClass *)AircraftTypes[(int)air_id]->Create_One_Of(PlayerPtr);
 							if (air != NULL && air->Unlimbo(Coord(cell, 0), DIR_SE)) {
 								DebugString("[VIEWDIAG] drive made %s at %d,%d\n", name.c_str(), (int)cell.X, (int)cell.Y);
 								air->Assign_Mission(MISSION_MOVE);
-								air->Assign_Destination(&Map[Cell(_DriveX + k * 2, _DriveY + row * 2)]);
+								air->Assign_Destination(&Map[cross ? Cell(cell.X, _DriveFromY + 24) : Cell(_DriveX + k * 2, _DriveY + row * 2)]);
 							} else if (air != NULL) {
 								delete air;
 							}
@@ -4632,6 +4639,12 @@ bool Viewdiag_Menu_Done(void)
 bool Viewdiag_Garrison_Show(void)
 {
 	return(_GarrisonShow);
+}
+
+
+bool Viewdiag_Garrison_Owner(void)
+{
+	return(_GarrisonOwner);
 }
 
 

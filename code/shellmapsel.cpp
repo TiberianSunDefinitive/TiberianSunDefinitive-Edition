@@ -68,6 +68,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+
+namespace Gdiplus {
+	using std::min;
+	using std::max;
+}
+
+#include <objidl.h>
+#include <gdiplus.h>
 #include <deque>
 #include <memory>
 #include <string>
@@ -1062,6 +1070,10 @@ class EarthViewClass : public ShellScreenClass
 		int EarthSelected = -1;
 		int EarthHover = -1;
 		bool EarthClear = false;		// the frame kept was made for the holotable (EarthJobType::Clear)
+		bool EarthNod = false;
+		int SatW = 0;
+		int SatH = 0;
+		std::vector<uint32_t> Sat;
 		TerritoryType Territory;
 
 		// The vector Earth, and this frame's land edges and strokes in device pixels.
@@ -1100,7 +1112,9 @@ class MapSelectScreenClass : public EarthViewClass
 		virtual void Render(ShellCanvasClass & canvas) override;
 		virtual int Click(int id, int arg, int direction) override;
 		virtual int Key(int code, int key) override;
+		virtual void Wheel(int id, int arg, int steps) override;
 		virtual bool Tick(DWORD now) override;
+		virtual void Holo_Frame(double dt) override;
 		virtual int Abandoned(void) override {return(Selected + 1);}
 		virtual bool Header_Nod(void) const override {return(!GDI);}
 		// The map is about a side and wears its scheme on the holotable, as the briefing that follows does.
@@ -1113,6 +1127,14 @@ class MapSelectScreenClass : public EarthViewClass
 	private:
 		DWORD TickNow = 0;			// the time the last Tick was given
 		DWORD LandedAt = 0;			// test only: when Poll first found the flight landed
+		double HoloZoom = 1.55;
+		bool GlobeDrag = false;
+		bool UserAimed = false;
+		bool PendingConfirm = false;
+		float DragLastX = 0.0f;
+		float DragLastY = 0.0f;
+		float DragMoved = 0.0f;
+		std::string BriefSpriteKey;
 		// The colour of the regions on offer: GDI's green (SHELL_GREEN flat, the palette's on the holotable, decision 26 of
 		// queue/w2/holoshell-2500-r3.md keeps the orange off territory), Nod's purple (menu stage 2, reading 66).
 		unsigned Target_Ink(ShellCanvasClass const & canvas) const;
@@ -1123,6 +1145,7 @@ class MapSelectScreenClass : public EarthViewClass
 			HIT_CONFIRM,
 			HIT_REPLAY,
 			HIT_MENU,
+			HIT_GLOBE,
 		};
 
 		void Build_Trail(ScenarioClass * scenario, MapStage * stage);
@@ -1307,12 +1330,17 @@ MapSelectScreenClass::MapSelectScreenClass(ScenarioClass * scenario, MapChoice &
 		}
 	}
 
-	Build_Territory();
-	Load_Earth_Maps();
-
-	// The operations map takes the menu's new look (queue/w2/wave-3000.md, shellstyle-3001): the holotable is built
-	// again here, after the menu let it go, and let go when the map closes (Shell_Map_Selection).
+	// The operations map takes the 3D GPU holotable globe when available (skipping CPU rasterization).
 	Use_Holotable();
+	if (Holo_Page()) {
+		HoloShellClass & holo = HoloShellClass::Get();
+		holo.Start_Globe();
+		holo.Set_View_Mode(HOLO_VIEW_EARTH);
+		holo.Wait_Globe_Briefly(120);
+	} else {
+		Build_Territory();
+		Load_Earth_Maps();
+	}
 
 	// Back from a briefing, the screen is as it was left: landed, with the mission chosen.
 	if (resume >= 0 && resume < (int)Choices.size()) {
@@ -1333,6 +1361,45 @@ void EarthViewClass::Load_Earth_Maps(void)
 	HaveVec = Load_Vec_Earth(Vec);
 	if (!HaveVec) Vec = VecEarthType();
 	HaveEarth = HaveVec || Load_Earth(Full, Half);
+
+	if (Sat.empty()) {
+		wchar_t bmng_path[MAX_PATH * 2];
+		if (Shell_Resolve_File(L"Shell\\EARTH_BMNG.JPG", bmng_path, MAX_PATH * 2)) {
+			Gdiplus::Bitmap bmng(bmng_path);
+			if (bmng.GetLastStatus() == Gdiplus::Ok && bmng.GetWidth() > 0 && bmng.GetHeight() > 0) {
+				int const sw = std::min(8192, (int)bmng.GetWidth());
+				int const sh = std::min(4096, (int)bmng.GetHeight());
+				std::vector<uint32_t> sat_top((size_t)sw * sh, 0u);
+				{
+					Gdiplus::Bitmap dst(sw, sh, sw * 4, PixelFormat32bppARGB, (BYTE *)sat_top.data());
+					Gdiplus::Graphics g(&dst);
+					g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+					g.DrawImage(&bmng, 0, 0, sw, sh);
+					g.Flush(Gdiplus::FlushIntentionSync);
+				}
+				std::vector<uint8_t> tib((size_t)sw * sh, 0u);
+				wchar_t tib_path[MAX_PATH * 2];
+				if (Shell_Resolve_File(L"Shell\\EARTH_TIB.PNG", tib_path, MAX_PATH * 2)) {
+					Gdiplus::Bitmap timg(tib_path);
+					if (timg.GetLastStatus() == Gdiplus::Ok && timg.GetWidth() > 0 && timg.GetHeight() > 0) {
+						std::vector<uint32_t> tbuf((size_t)sw * sh, 0u);
+						Gdiplus::Bitmap tdst(sw, sh, sw * 4, PixelFormat32bppARGB, (BYTE *)tbuf.data());
+						Gdiplus::Graphics tg(&tdst);
+						tg.SetInterpolationMode(Gdiplus::InterpolationModeBilinear);
+						tg.DrawImage(&timg, 0, 0, sw, sh);
+						tg.Flush(Gdiplus::FlushIntentionSync);
+						for (size_t i = 0; i < tib.size(); i++) tib[i] = (uint8_t)((tbuf[i] >> 8) & 0xFF);
+					}
+				}
+				SatW = sw;
+				SatH = sh;
+				Sat.resize((size_t)sw * sh);
+				for (size_t i = 0; i < Sat.size(); i++) {
+					Sat[i] = (sat_top[i] & 0x00FFFFFFu) | ((uint32_t)tib[i] << 24);
+				}
+			}
+		}
+	}
 }
 
 
@@ -1424,6 +1491,47 @@ double MapSelectScreenClass::Sweep_Radius(DWORD elapsed) const
 // Which choice's target region holds a point on screen, or -1.
 int MapSelectScreenClass::Target_At(float x, float y) const
 {
+	if (Holo_Page()) {
+		HoloShellClass & holo = HoloShellClass::Get();
+		HoloDome::DomeType const & dome = holo.Dome();
+		int best = -1;
+		float best_d2 = 64.0f * 64.0f;
+		int const limit = std::min(Revealed, (int)Choices.size());
+		for (int index = 0; index < limit; index++) {
+			HoloDome::PointType const p = HoloDome::Project(dome, Choices[index].Where.Lat, Choices[index].Where.Lon);
+			if (!p.Visible) continue;
+			float const dx = x - (float)p.X;
+			float const dy = y - (float)p.Y;
+			float const d2 = dx * dx + dy * dy;
+			if (d2 <= best_d2) {
+				best_d2 = d2;
+				best = index;
+			}
+		}
+		if (best >= 0) return(best);
+		double lat = 0.0, lon = 0.0;
+		if (NowGeo != nullptr && HoloDome::Unproject_LatLon(dome, x, y, lat, lon)) {
+			for (int index = (int)Choices.size() - 1; index >= 0; index--) {
+				bool inside = false;
+				int const key = Choices[index].Key;
+				for (GeoRingType const & ring : NowGeo->Rings) {
+					if (ring.Layer != 'T' || ring.Key != key || ring.Points.size() < 6) continue;
+					size_t const count = ring.Points.size() / 2;
+					for (size_t i = 0, j = count - 1; i < count; j = i++) {
+						double const yi = ring.Points[i * 2] - lat;
+						double const yj = ring.Points[j * 2] - lat;
+						if ((yi > 0.0) != (yj > 0.0)) {
+							double const xi = Wrap180(ring.Points[i * 2 + 1] - lon);
+							double const xj = Wrap180(ring.Points[j * 2 + 1] - lon);
+							if (0.0 < xj + (-yj) / (yi - yj) * (xi - xj)) inside = !inside;
+						}
+					}
+				}
+				if (inside) return(index);
+			}
+		}
+		return(-1);
+	}
 	for (int index = (int)TargetShapes.size() - 1; index >= 0; index--) {
 		bool inside = false;
 		for (std::vector<float> const & ring : TargetShapes[index]) {
@@ -1563,6 +1671,16 @@ void MapSelectScreenClass::Start_Flight(bool sound)
 	double distance = Arc_Degrees(From.Lat, From.Lon, To.Lat, To.Lon);
 	FlightTime = (DWORD)std::lround(1000.0 * OpsMapDress::Flight_Seconds(distance, From.Zoom, To.Zoom));
 	PlotTime = 520 + 200 * (DWORD)Choices.size();
+	UserAimed = false;
+	BriefSpriteKey.clear();
+	if (Holo_Page()) {
+		double max_span_deg = 0.0;
+		for (PlaceType const * place : targets) {
+			max_span_deg = std::max(max_span_deg, Arc_Degrees(To.Lat, To.Lon, place->Lat, place->Lon));
+		}
+		HoloZoom = std::clamp(2.15 - max_span_deg * 0.018, 1.25, 1.95);
+		HoloShellClass::Get().Aim(From.Lat, From.Lon);
+	}
 	if (sound) Play_Sound("Overlay");
 }
 
@@ -1571,6 +1689,10 @@ void MapSelectScreenClass::Finish_Flight(void)
 {
 	// Moves the flight's start back so it has just ended.
 	Start = GetTickCount() - (HoldTime + FlightTime + PlotTime);
+	BriefSpriteKey.clear();
+	if (Holo_Page()) {
+		HoloShellClass::Get().Aim(To.Lat, To.Lon);
+	}
 }
 
 
@@ -1669,6 +1791,10 @@ void MapSelectScreenClass::Select(int index, bool sound)
 	index = (index % (int)Choices.size() + (int)Choices.size()) % (int)Choices.size();
 	if (index == Selected) return;
 	Selected = index;
+	if (Holo_Page() && Landed) {
+		UserAimed = false;
+		BriefSpriteKey.clear();
+	}
 	Dirty = true;
 	if (sound) Play_Sound("EnterRegion");
 
@@ -1709,14 +1835,42 @@ bool MapSelectScreenClass::Tick(DWORD now)
 	}
 	Announce_Duck_Briefing(VoiceHandle != -1 && Audio.Sample_Status(VoiceHandle));
 
+	if (Holo_Page() && GlobeDrag) {
+		if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
+			float const dx = MouseX - DragLastX;
+			float const dy = MouseY - DragLastY;
+			if (dx != 0.0f || dy != 0.0f) {
+				HoloShellClass::Get().Rotate(dx, dy);
+				DragMoved += std::fabs(dx) + std::fabs(dy);
+				DragLastX = MouseX;
+				DragLastY = MouseY;
+				UserAimed = true;
+			}
+		} else {
+			GlobeDrag = false;
+			if (DragMoved < 10.0f && Landed) {
+				int const target = Target_At(MouseX, MouseY);
+				if (target >= 0) {
+					if (target == Selected) {
+						PendingConfirm = true;
+					} else {
+						Select(target, true);
+					}
+				}
+			}
+		}
+	}
+
 	int hover = -1;
-	if (Landed && MouseX < LIST_X && MouseY > MAP_TOP && MouseY < MAP_BOTTOM) {
+	if (Landed && !GlobeDrag && MouseX < LIST_X && MouseY > MAP_TOP && MouseY < MAP_BOTTOM) {
 		hover = Target_At(MouseX, MouseY);
 	}
 	bool changed = hover != HoverTarget;
 	HoverTarget = hover;
 
 	DWORD elapsed = now - Start;
+	int const prev_revealed = Revealed;
+	bool const was_landed = Landed;
 	int revealed = 0;
 	DWORD plot = HoldTime + FlightTime;
 	for (int index = 0; index < (int)Choices.size(); index++) {
@@ -1728,7 +1882,7 @@ bool MapSelectScreenClass::Tick(DWORD now)
 	}
 	if (!Landed && elapsed >= plot + PlotTime) {
 		Landed = true;
-		return(true);
+		if (!Holo_Page()) return(true);
 	}
 
 	// The region in focus: the one under the mouse, on the map, its marker or its row, or
@@ -1747,11 +1901,17 @@ bool MapSelectScreenClass::Tick(DWORD now)
 			if (Focus >= 0 && focus != Selected) Play_Sound("EnterRegion");
 			Focus = focus;
 			FocusSince = now;
+			BriefSpriteKey.clear();
 			Stop_Voice();
 			VoiceQueued = Choices[focus].Voice;
 			VoiceAt = now + 500;
 			changed = true;
 		}
+	}
+
+	if (Holo_Page()) {
+		// On the 3D GPU globe, Page chrome stays static; Holo_Frame updates the globe and brief sprite smoothly.
+		return(changed || Revealed != prev_revealed || Landed != was_landed);
 	}
 
 	// Smooth while flying; the markers' pulse needs only a calm rate once landed.
@@ -1769,6 +1929,11 @@ bool MapSelectScreenClass::Tick(DWORD now)
 
 int MapSelectScreenClass::Poll(void)
 {
+	if (PendingConfirm) {
+		PendingConfirm = false;
+		Play_Sound("Click");
+		return(Selected + 1);
+	}
 	if (!Holo_Shot_Briefing() || !Landed || Choices.empty() || TickNow == 0) return(-1);
 	if (LandedAt == 0) {
 		LandedAt = TickNow;
@@ -1807,8 +1972,23 @@ unsigned MapSelectScreenClass::Earth_Target_Ink(bool holo, HoloPaletteType const
 }
 
 
+void MapSelectScreenClass::Wheel(int id, int, int steps)
+{
+	if (Holo_Page() && id == HIT_GLOBE) {
+		HoloZoom = std::clamp(HoloZoom * (steps > 0 ? 1.12 : 0.89), 1.0, 2.4);
+	}
+}
+
+
 int MapSelectScreenClass::Click(int id, int arg, int)
 {
+	if (Holo_Page() && id == HIT_GLOBE) {
+		GlobeDrag = true;
+		DragLastX = MouseX;
+		DragLastY = MouseY;
+		DragMoved = 0.0f;
+		return(-1);
+	}
 	// A click on the map lands in a target region rather than on a widget.
 	if (id == -1 && Landed && MouseX < LIST_X && MouseY > MAP_TOP && MouseY < MAP_BOTTOM) {
 		int target = Target_At(MouseX, MouseY);
@@ -1908,6 +2088,11 @@ struct EarthJobType
 	// On the holotable: premultiplied pixels with the sea and the outside clear (Ocean and Outside then black), so
 	// the lattice backdrop shows through them.
 	bool Clear;
+	bool IsNod = false;
+	uint32_t const * Sat = nullptr;
+	int SatW = 0;
+	int SatH = 0;
+	double LonLeft = 0.0;
 
 	// Territory, when there is any: where each device row and column falls on the raster,
 	// and the sweep from the old holder to the new.
@@ -2074,6 +2259,21 @@ inline void Hold_Tint(int code, int * rgb, int column, int row, EarthJobType con
 		return;
 	}
 	bool stripe = ((column + row) % job.Period) < job.Period * 2 / 5;
+	if (job.Clear) {
+		int const fill_rgb[3] = { job.IsNod ? 0x3A : 0x04, job.IsNod ? 0x08 : 0x3C, job.IsNod ? 0x10 : 0x25 };
+		int const bar_rgb[3] = {
+			job.IsNod ? 0xFF : ((code == job.Chosen || code == job.Hovered) ? 0x9B : 0x46),
+			job.IsNod ? ((code == job.Chosen || code == job.Hovered) ? 0x83 : 0x30) : ((code == job.Chosen || code == job.Hovered) ? 0xFF : 0xED),
+			job.IsNod ? ((code == job.Chosen || code == job.Hovered) ? 0x79 : 0x38) : ((code == job.Chosen || code == job.Hovered) ? 0xBD : 0x81)
+		};
+		int const * pick = stripe ? bar_rgb : fill_rgb;
+		int amount = stripe
+			? (code == job.Chosen ? 225 : (code == job.Hovered ? 195 : (code == OLD_TARGET ? 80 : 145)))
+			: (code == job.Chosen ? 115 : (code == job.Hovered ? 90 : (code == OLD_TARGET ? 36 : 70)));
+		amount = (amount * (96 + (land * 160) / 255)) >> 8;
+		for (int k = 0; k < 3; k++) rgb[k] = Mix_Channel(rgb[k], pick[k], amount);
+		return;
+	}
 	int amount = 34;
 	if (stripe) {
 		amount = code == job.Chosen ? 215 : (code == job.Hovered ? 170 : (code == OLD_TARGET ? 70 : 120));
@@ -2174,8 +2374,77 @@ void Draw_Earth_Rows(EarthJobType const & job)
 				ink = (((a[1] * (256 - fx) + b[1] * fx) * (256 - fy)) + ((c[1] * (256 - fx) + d[1] * fx) * fy)) >> 16;
 			}
 			int rgb[3];
-			for (int k = 0; k < 3; k++) {
-				rgb[k] = job.Ocean[k] + (((job.Land[k] - job.Ocean[k]) * land) >> 8);
+			bool const use_sat = job.Clear && job.Sat != nullptr && job.SatW > 0 && job.SatH > 0;
+			if (use_sat) {
+				double const lon_deg = equal != nullptr
+					? (equal->Lon0 + row_dlon * (column + 0.5))
+					: (job.LonLeft + row_dlon * (column + 0.5));
+				double const su = fmod(fmod((lon_deg + 180.0) / 360.0, 1.0) + 1.0, 1.0) * job.SatW - 0.5;
+				double const sv = std::clamp((90.0 - lat) / 180.0 * job.SatH - 0.5, 0.0, (double)(job.SatH - 1));
+				int const sx0 = ((int)floor(su) % job.SatW + job.SatW) % job.SatW;
+				int const sx1 = (sx0 + 1) % job.SatW;
+				int const sy0 = std::clamp((int)floor(sv), 0, job.SatH - 1);
+				int const sy1 = std::min(sy0 + 1, job.SatH - 1);
+				float const sfx = (float)(su - floor(su));
+				float const sfy = (float)(sv - floor(sv));
+				auto tap = [&](int x, int y, float (&o)[4]) {
+					uint32_t const p = job.Sat[(size_t)y * job.SatW + x];
+					o[0] = ((p >> 16) & 0xFF) / 255.0f;
+					o[1] = ((p >> 8) & 0xFF) / 255.0f;
+					o[2] = (p & 0xFF) / 255.0f;
+					o[3] = ((p >> 24) & 0xFF) / 255.0f;
+				};
+				float p00[4], p10[4], p01[4], p11[4], sat[4];
+				tap(sx0, sy0, p00); tap(sx1, sy0, p10); tap(sx0, sy1, p01); tap(sx1, sy1, p11);
+				for (int k = 0; k < 4; k++) {
+					sat[k] = (p00[k] * (1.0f - sfx) + p10[k] * sfx) * (1.0f - sfy) + (p01[k] * (1.0f - sfx) + p11[k] * sfx) * sfy;
+				}
+				float const l = sat[0] * 0.256f + sat[1] * 0.635f + sat[2] * 0.109f;
+				float const altitude = powf(std::clamp((l - 0.021f) / 0.96f, 0.0f, 1.0f), 0.7f);
+				float const negative = 1.0f - altitude;
+				float const landW = land / 255.0f;
+				float const coast = 4.0f * landW * (1.0f - landW);
+				float const dry = std::clamp((sat[0] - sat[2] - 0.028f) / (0.184f - 0.028f), 0.0f, 1.0f);
+				float const snow_raw = std::clamp((l - 0.39f) / (0.72f - 0.39f), 0.0f, 1.0f) * (1.0f - std::clamp((fabsf(sat[0] - sat[2]) - 0.055f) / (0.22f - 0.055f), 0.0f, 1.0f));
+				float const frost = std::clamp(((float)fabs(lat) - 56.0f) / 20.0f, 0.0f, 1.0f) * 0.84f;
+				float const snow = std::max(snow_raw, frost);
+				float fc[3];
+				if (!job.IsNod) {
+					float const plains[3] = { 0.018f + l * 0.62f, 0.091f + l * 1.15f, 0.065f + l * 0.79f };
+					float const desert[3] = { 0.134f + l * 1.14f, 0.046f + l * 0.755f, 0.012f + l * 0.53f };
+					float const ice[3] = { 0.035f + l * 0.87f, 0.062f + l * 0.89f, 0.092f + l * 0.91f };
+					float const sea[3] = { 0.018f + 0.41f * coast * 0.25f, 0.052f + 0.71f * coast * 0.25f, 0.127f + 0.86f * coast * 0.25f };
+					float const phos[3] = { 0.59f, 0.79f, 1.0f };
+					for (int k = 0; k < 3; k++) {
+						float const rel = (plains[k] * (1.0f - dry) + desert[k] * dry) * (1.0f - snow) + ice[k] * snow;
+						fc[k] = (sea[k] * (1.0f - landW) + rel * landW) * 0.86f + phos[k] * coast * 0.31f;
+					}
+				} else {
+					float const red_land[3] = { 0.17f + negative * 0.83f, 0.008f + negative * 0.157f, 0.013f + negative * 0.051f };
+					float const hot = std::clamp((negative - 0.71f) / (0.97f - 0.71f), 0.0f, 1.0f);
+					float const sea[3] = { 0.053f, 0.009f, 0.008f };
+					float const phos[3] = { 1.0f, 0.68f, 0.265f };
+					float const amb[3] = { 1.0f, 0.62f, 0.15f };
+					for (int k = 0; k < 3; k++) {
+						float const rel = red_land[k] * (1.0f - hot) + amb[k] * hot;
+						fc[k] = (sea[k] * (1.0f - landW) + rel * landW) * 0.86f + phos[k] * coast * 0.51f;
+					}
+				}
+				if (sat[3] > 0.01f) {
+					float const core = std::clamp((sat[3] - 0.52f) / 0.48f, 0.0f, 1.0f);
+					float const tib_k = landW * 0.20f * std::min(1.0f, 1.33f * sat[3]);
+					float const crys[3] = {
+						(0.025f * (1.0f - core) + 0.69f * core) * (0.77f + 0.37f * negative),
+						(0.81f * (1.0f - core) + 1.0f * core) * (0.77f + 0.37f * negative),
+						(0.31f * (1.0f - core) + 0.30f * core) * (0.77f + 0.37f * negative)
+					};
+					for (int k = 0; k < 3; k++) fc[k] = fc[k] * (1.0f - tib_k) + crys[k] * tib_k;
+				}
+				for (int k = 0; k < 3; k++) rgb[k] = std::clamp((int)(fc[k] * 255.0f + 0.5f), 0, 255);
+			} else {
+				for (int k = 0; k < 3; k++) {
+					rgb[k] = job.Ocean[k] + (((job.Land[k] - job.Ocean[k]) * land) >> 8);
+				}
 			}
 			if (any_row) {
 				double along = row_dlon * (column + 0.5);
@@ -2213,6 +2482,15 @@ void Draw_Earth_Rows(EarthJobType const & job)
 				rgb[k] = rgb[k] + (((job.Ink[k] - rgb[k]) * ink) >> 8);
 			}
 			if (job.Clear) {
+				if (job.Sat != nullptr && job.SatW > 0 && job.SatH > 0) {
+					// Premultiply gently over sea so satellite ocean tint reads while holotable lattice stays visible.
+					unsigned const a = (unsigned)std::clamp(std::max({104 + (land * 136) / 255, ink, rgb[0], rgb[1], rgb[2]}), 0, 255);
+					int const pr = (rgb[0] * (int)a) / 255;
+					int const pg = (rgb[1] * (int)a) / 255;
+					int const pb = (rgb[2] * (int)a) / 255;
+					out[column] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+					continue;
+				}
 				// Mixed over a black sea, the colour is already premultiplied by what covers the pixel.
 				unsigned const a = (unsigned)std::max({land, ink, rgb[0], rgb[1], rgb[2]});
 				out[column] = (a << 24) | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
@@ -2409,8 +2687,9 @@ void EarthViewClass::Draw_Earth(ShellCanvasClass & canvas, CameraType const & ca
 	Earth_Focus(chosen, hovered, origin_lat, origin_lon);
 	// On the holotable (a skinned page) the Earth is drawn in the scheme's colours over the lattice.
 	bool const clear = Holo_Drawing(canvas);
+	bool const is_nod = clear && Holo_Page_Nod();
 	if (EarthFrame.size() != count || EarthWidth != width || EarthHeight != height || EarthCamera != camera
-			|| EarthRadius != radius || EarthSelected != chosen || EarthHover != hovered || EarthClear != clear) {
+			|| EarthRadius != radius || EarthSelected != chosen || EarthHover != hovered || EarthClear != clear || EarthNod != is_nod) {
 		EarthFrame.resize(count);
 		EarthWidth = width;
 		EarthHeight = height;
@@ -2419,6 +2698,7 @@ void EarthViewClass::Draw_Earth(ShellCanvasClass & canvas, CameraType const & ca
 		EarthSelected = chosen;
 		EarthHover = hovered;
 		EarthClear = clear;
+		EarthNod = is_nod;
 
 		// The same fit to the display as the screen's own layout.
 		double scale = std::min(width / (double)SHELL_DESIGN_WIDTH, height / (double)SHELL_DESIGN_HEIGHT);
@@ -2465,8 +2745,13 @@ void EarthViewClass::Draw_Earth(ShellCanvasClass & canvas, CameraType const & ca
 		// or on the holotable the holotable palette's (GDI amber, decision 19).
 		auto put = [](int * out, unsigned rgb) {out[0] = (rgb >> 16) & 0xFF; out[1] = (rgb >> 8) & 0xFF; out[2] = rgb & 0xFF;};
 		job.Clear = clear;
+		job.IsNod = is_nod;
+		job.Sat = Sat.empty() ? nullptr : Sat.data();
+		job.SatW = SatW;
+		job.SatH = SatH;
+		job.LonLeft = lon0;
 		if (clear) {
-			HoloPaletteType const & pal = Holo_Palette(Holo_Page_Nod());
+			HoloPaletteType const & pal = Holo_Palette(is_nod);
 			put(job.Ocean, 0x000000);
 			put(job.Gdi, pal.Gdi);
 			put(job.Nod, pal.Red);
@@ -3048,19 +3333,130 @@ void MapSelectScreenClass::Draw_List(ShellCanvasClass & canvas, DWORD elapsed)
 }
 
 
+void MapSelectScreenClass::Holo_Frame(double dt)
+{
+	if (!Holo_Page()) return;
+	HoloShellClass & holo = HoloShellClass::Get();
+	bool const nod = !GDI;
+	DWORD const now = (TickNow != 0) ? TickNow : Start;
+	DWORD const elapsed = now >= Start ? now - Start : 0;
+	DWORD const plot = HoldTime + FlightTime;
+	if (!UserAimed) {
+		CameraType const cam = Camera_At(elapsed);
+		holo.Aim(cam.Lat, cam.Lon);
+	}
+	holo.Set_Scheme_Theme(Holo_Page_Theme());
+	holo.Set_Highlight(-1, -1);
+	holo.Set_Pointer(MouseX, MouseY);
+	holo.Step_Globe(dt, HoloDome::Layout_Tour(HoloZoom), false, nod, true);
+	holo.Fill_Globe(-1, 1.0f, nod, false, true);
+
+	HoloHudType hud;
+	hud.Menu = false;
+	hud.Nod = nod;
+	hud.CampaignStage = PathLabels.empty() ? "" : PathLabels.back();
+	hud.CampaignNod = nod;
+	hud.CampaignShowAllTargets = true;
+	hud.CampaignTargetKey = (!Choices.empty() && Selected >= 0 && Selected < (int)Choices.size()) ? Choices[Selected].Key : -1;
+	hud.CampaignHoverKey = (HoverTarget >= 0 && HoverTarget < (int)Choices.size()) ? Choices[HoverTarget].Key : -1;
+	hud.HasTargetPin = Landed && !Choices.empty() && Selected >= 0 && Selected < (int)Choices.size();
+	if (hud.HasTargetPin) {
+		hud.TargetLat = Choices[Selected].Where.Lat;
+		hud.TargetLon = Choices[Selected].Where.Lon;
+	}
+	for (size_t i = 1; i < Trail.size(); ++i) {
+		hud.CampaignArcs.push_back({Trail[i - 1].Lat, Trail[i - 1].Lon, Trail[i].Lat, Trail[i].Lon, 1.0f, false, true});
+	}
+	for (size_t i = 0; i < Trail.size(); ++i) {
+		HoloHudType::CampaignMarkerType m;
+		m.Lat = Trail[i].Lat;
+		m.Lon = Trail[i].Lon;
+		m.Past = true;
+		m.Origin = (i + 1 == Trail.size());
+		hud.CampaignMarkers.push_back(std::move(m));
+	}
+	if (!Trail.empty()) {
+		PlaceType const & here = Trail.back();
+		for (int index = 0; index < (int)Choices.size(); ++index) {
+			DWORD const at = plot + 200 * (DWORD)index;
+			if (elapsed < at) continue;
+			float const frac = std::min(1.0f, (elapsed - at) / 420.0f);
+			bool const chosen = (index == Selected && Landed);
+			hud.CampaignArcs.push_back({here.Lat, here.Lon, Choices[index].Where.Lat, Choices[index].Where.Lon, frac, chosen, false});
+		}
+	}
+	for (int index = 0; index < (int)Choices.size(); ++index) {
+		DWORD const at = plot + 200 * (DWORD)index;
+		if (elapsed < at) continue;
+		ChoiceType const & choice = Choices[index];
+		HoloHudType::CampaignMarkerType m;
+		m.Lat = choice.Where.Lat;
+		m.Lon = choice.Where.Lon;
+		m.Appear = std::min(1.0f, (elapsed - at) / 300.0f);
+		m.Active = (index == Selected);
+		m.Hover = (index == HoverTarget || Is_Hover(HIT_CHOICE, index));
+		char number[8];
+		snprintf(number, sizeof(number), "%d", index + 1);
+		m.Tag = std::string(number) + "  " + choice.Code;
+		if (m.Active && Landed) {
+			m.Name = Shell_Upper(choice.Where.Name.c_str());
+		}
+		hud.CampaignMarkers.push_back(std::move(m));
+	}
+	holo.Draw_Hud(hud);
+
+	if (Options.MenuScanlines) {
+		HoloDrawType scan;
+		scan.Kind = HOLO_DRAW_SCAN;
+		scan.Rect = {160.0f, 300.0f, 2524.0f, 1620.0f};
+		holo.Add_Draw(scan);
+	}
+	holo.Add_Page();
+
+	// Typing briefing card rendered in GPU sprite slot 14 so Page stays cached at 0 ms.
+	if (Landed && Focus >= 0 && Focus < (int)Choices.size() && !Choices[Focus].Brief.empty()) {
+		std::string const & text = Choices[Focus].Brief;
+		size_t shown = (size_t)((now >= FocusSince ? now - FocusSince : 0) / 25);
+		if (shown > text.size()) shown = text.size();
+		while (shown < text.size() && ((unsigned char)text[shown] & 0xC0) == 0x80) shown++;
+		bool const typing = shown < text.size();
+		bool const cursor_on = ((now / 400) % 2 == 0 || typing);
+		char bkey[64];
+		snprintf(bkey, sizeof(bkey), "%d|%zu|%d", Focus, shown, cursor_on ? 1 : 0);
+		if (BriefSpriteKey != bkey || !holo.Has_Sprite(14)) {
+			HoloRectType const brief_rect = {SHELL_MARGIN - 2.0f, MAP_BOTTOM - 24.0f - 360.0f, LIST_X - 24.0f - SHELL_MARGIN + 4.0f, 364.0f};
+			ShellCanvasClass & sc = holo.Begin_Sprite(14, brief_rect);
+			Draw_Brief(sc, now);
+			holo.Commit_Sprite(14);
+			BriefSpriteKey = bkey;
+		}
+		holo.Add_Sprite(14, 1.0f);
+	}
+
+	PageMarquees.Pass();
+	Draw_Header_Emblem_Sprite();
+}
+
+
 void MapSelectScreenClass::Render(ShellCanvasClass & canvas)
 {
-	DWORD elapsed = GetTickCount() - Start;
-	CameraType camera = Camera_At(elapsed);
+	bool const holo = Holo_Page();
+	DWORD const elapsed = GetTickCount() - Start;
+	DWORD const plot = HoldTime + FlightTime;
+	CameraType const camera = holo ? (Landed ? To : From) : Camera_At(elapsed);
 	unsigned accent = Dress.Accent;
 
-	Draw_Earth(canvas, camera, Sweep_Radius(elapsed));
-	Draw_Graticule(canvas, camera);
-	canvas.Set_Clip(0.0f, MAP_TOP, (float)SHELL_DESIGN_WIDTH, MAP_BOTTOM - MAP_TOP);
-	Draw_Borders(canvas, camera, elapsed);
-	Draw_Markers(canvas, camera, elapsed);
-	canvas.Clear_Clip();
-	Draw_Brief(canvas, GetTickCount());
+	if (holo) {
+		Hit(160.0f, 300.0f, 2524.0f, 1620.0f, HIT_GLOBE, 0);
+	} else {
+		Draw_Earth(canvas, camera, Sweep_Radius(elapsed));
+		Draw_Graticule(canvas, camera);
+		canvas.Set_Clip(0.0f, MAP_TOP, (float)SHELL_DESIGN_WIDTH, MAP_BOTTOM - MAP_TOP);
+		Draw_Borders(canvas, camera, elapsed);
+		Draw_Markers(canvas, camera, elapsed);
+		canvas.Clear_Clip();
+		Draw_Brief(canvas, GetTickCount());
+	}
 
 	// The header and footer bands sit over the map, darkened so they read.
 	canvas.Fill(0.0f, 0.0f, (float)SHELL_DESIGN_WIDTH, MAP_TOP, SHELL_BLACK, 215);
@@ -3081,7 +3477,7 @@ void MapSelectScreenClass::Render(ShellCanvasClass & canvas)
 	// The campaign side's emblem with the title beside it; no code line under it.
 	Header_Emblem(canvas, Dress.Title, !GDI, nullptr, tiles);
 
-	Draw_List(canvas, elapsed);
+	Draw_List(canvas, (holo && Landed) ? (plot + PlotTime) : elapsed);
 
 	// The status line, then replay and the go-ahead.
 	float bw = SHELL_CONTENT_W - 760.0f - 24.0f - 324.0f;
@@ -3500,10 +3896,12 @@ class WdtScreenClass : public EarthViewClass
 		virtual int Key(int code, int key) override;
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual bool Tick(DWORD now) override;
-		virtual bool Header_Nod(void) const override {return(Tour.Side == 3);}
+		virtual bool Header_Nod(void) const override {return(Holo_Nod());}
 		virtual void Earth_Focus(int & chosen, int & hovered, double & origin_lat, double & origin_lon) const override;
 		virtual int Poll(void) override;
 		virtual bool Holo_Screen(void) const override {return(Holo);}
+		virtual ShellThemeMode Holo_Page_Theme(void) const override {return(Holo_Nod() ? SHELL_THEME_NOD : SHELL_THEME_GDI);}
+		virtual bool Holo_Page_Nod(void) const override {return(Holo_Nod());}
 		virtual void Holo_Frame(double dt) override;
 		virtual double Holo_Page_Fade(void) override;
 
@@ -5643,7 +6041,7 @@ void Holo_Force(ShellCanvasClass & canvas, HoloPaletteType const & pal, float x,
 bool WdtScreenClass::Holo_Nod(void) const
 {
 	if (HoloShotScheme >= 0) return(HoloShotScheme == 1);
-	return(Shell_Scheme_Side(Tour.Side) == 1);
+	return(Wdt_Locked_Theme(Tour.Side, Options.ShellTheme) == SHELL_THEME_NOD);
 }
 
 

@@ -2581,6 +2581,7 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 		AmphibFX::Clear();	// Amphibious shoreline transitions and splashes (amphibfx.h).
 		HitSparks::Clear();	// Impact sparks in flight are not saved (hitsparks.h).
 		ShaderFX::Crate_Clear();	// Crate appear/disappear/capture visual state is render-only.
+		ShaderFX::Contrail_Clear();	// Contrails are not saved.
 		SpriteFx_Crate_Clear();
 	}
 

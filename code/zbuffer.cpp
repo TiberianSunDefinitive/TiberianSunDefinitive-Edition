@@ -13,6 +13,7 @@
 
 #include "bsurface.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 #define ZBUFFER_BPP    2		/// Bytes per depth entry (16 bit surface).
@@ -31,17 +32,17 @@ ZBuffer::ZBuffer(Rect rect) :
 	BufferHeight(rect.Height)
 {
 	Bounds = rect;
-	BufferSize = BufferWidth * BufferHeight * ZBUFFER_BPP;
+	BufferSize = (size_t)BufferWidth * (size_t)BufferHeight * ZBUFFER_BPP;
+	AllocatedBytes = BufferSize;
 	SurfacePtr = new BSurface(BufferWidth, BufferHeight, ZBUFFER_BPP);
-
-	Fill(ZBUFFER_COLOR);
 
 	BufferStart = (uintptr_t)(SurfacePtr->Lock());
 	SurfaceOffset = 0;
-	BufferEnd = BufferStart + BufferWidth * BufferHeight * ZBUFFER_BPP;
+	BufferEnd = BufferStart + BufferSize;
 	ScrollOffset = ZBUFFER_MAX;
 
 	SurfacePtr->Unlock();
+	Fill(ZBUFFER_COLOR);
 }
 
 
@@ -276,7 +277,11 @@ bool ZBuffer::Fill(unsigned short value)
 	 */
 	SurfaceOffset = 0;
 	ScrollOffset = ZBUFFER_MAX;
-	return(SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value));
+	if (BufferStart == 0 || BufferWidth <= 0 || BufferHeight <= 0) {
+		return(false);
+	}
+	std::fill_n((unsigned short *)BufferStart, (size_t)BufferWidth * (size_t)BufferHeight, value);
+	return(true);
 }
 
 
@@ -288,7 +293,49 @@ bool ZBuffer::Fill(unsigned short value)
 /// <returns>bool; Was the region filled?</returns>
 bool ZBuffer::Fill(unsigned short value, Rect rect)
 {
-	return(SurfacePtr->Fill_Rect(rect, value));
+	if (BufferStart == 0 || BufferWidth <= 0 || BufferHeight <= 0) {
+		return(false);
+	}
+	if (rect.X < 0) {
+		rect.Width += rect.X;
+		rect.X = 0;
+	}
+	if (rect.Y < 0) {
+		rect.Height += rect.Y;
+		rect.Y = 0;
+	}
+	if (rect.X + rect.Width > BufferWidth) {
+		rect.Width = BufferWidth - rect.X;
+	}
+	if (rect.Y + rect.Height > BufferHeight) {
+		rect.Height = BufferHeight - rect.Y;
+	}
+	if (rect.Width <= 0 || rect.Height <= 0) {
+		return(true);
+	}
+	for (int row = rect.Y; row < rect.Y + rect.Height; ++row) {
+		Set(BufferStart + (size_t)(row * BufferWidth + rect.X) * ZBUFFER_BPP, rect.Width, value);
+	}
+	return(true);
+}
+
+
+bool ZBuffer::Resize(Rect rect)
+{
+	if (rect.Width <= 0 || rect.Height <= 0 || SurfacePtr == NULL || BufferStart == 0) {
+		return(false);
+	}
+	size_t const need = (size_t)rect.Width * (size_t)rect.Height * ZBUFFER_BPP;
+	if (need > AllocatedBytes) {
+		return(false);
+	}
+	Bounds = rect;
+	BufferWidth = rect.Width;
+	BufferHeight = rect.Height;
+	BufferSize = need;
+	BufferEnd = BufferStart + need;
+	Fill(ZBUFFER_COLOR);
+	return(true);
 }
 
 

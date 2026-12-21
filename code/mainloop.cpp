@@ -545,8 +545,8 @@ bool Main_Loop(void)
 			if (Paced_Draw_Due()) {
 				FrameProf::Scope prof_render(FrameProf::S_Map_Render);
 				RenderJobs::Scope jobs;
-				Map.Render();
 				Render_Pace_Mark();
+				Map.Render();
 			}
 		}
 	}

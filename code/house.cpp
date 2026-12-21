@@ -6574,7 +6574,11 @@ BuildingClass * HouseClass::Build_Queue_Exit(TechnoClass const * object) const
 	if (kind <= BuildQueue::KIND_STRUCTURE || !BuildQueue::Per_Factory(kind)) {
 		return(NULL);
 	}
-	return(Build_Queue_Building(kind, QueueSelected[kind]));
+	BuildingClass * b = Build_Queue_Building(kind, QueueSelected[kind]);
+	if (b != NULL && object->TClass != NULL && ((b->Class->Get_Ownable() & object->TClass->Get_Ownable()) == 0 || !object->TClass->Is_Allowed_At_Factory(b->Class))) {
+		return(NULL);
+	}
+	return(b);
 }
 
 
@@ -11452,7 +11456,7 @@ void HouseClass::AI_Air_Raid(SuperClass * super)
 {
 	if (Enemy == HOUSE_NONE) return;
 
-	BuildingClass * best = NULL;
+	TechnoClass * best = NULL;
 	int bestvalue = -1;
 	for (int index = 0; index < Buildings.Count(); index++) {
 		BuildingClass * b = Buildings[index];
@@ -11465,6 +11469,19 @@ void HouseClass::AI_Air_Raid(SuperClass * super)
 		if (value > bestvalue) {
 			bestvalue = value;
 			best = b;
+		}
+	}
+	if (best == NULL && !super->Class->IsBuildingTarget) {
+		for (int index = 0; index < Units.Count(); index++) {
+			UnitClass * u = Units[index];
+			if (u->House != Houses[Enemy] || u->IsInLimbo || u->Strength <= 0 || u->Class->IsInvisible) continue;
+			if (AIFix::Super_Weapons_Need_Vision() && !AIVision::Is_Known(u, this)) continue;
+			if (!SuperWeaponTypeClass::Is_Raid_Target(u, this, true)) continue;
+			int value = u->Class->Cost_Of(u->House) + Random_Pick(0, 500);
+			if (value > bestvalue) {
+				bestvalue = value;
+				best = u;
+			}
 		}
 	}
 	if (best != NULL) {

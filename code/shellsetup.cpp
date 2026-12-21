@@ -96,6 +96,8 @@
 #include "video.h"
 #include "worldfilter.h"
 #include "win.h"
+#include "_tooltip.h"
+#include "cctooltip.h"
 #include "bgfxbackend.h"
 #include "wincursor.h"
 #include "xsurface.h"
@@ -670,12 +672,16 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	Load_Setup();
 
 	// The game picked here last time is put in force before the maps are listed, since each
-	// game lists its own. Refresh missing mode maps and previews when switching expansions.
-	if (Shell_Set_Expansion(GameFirestorm)) {
+	// game lists its own. Run one missing-only preview pass per expansion (and on expansion switch).
+	static bool _PreviewsBuiltForExpansion[2] = {false, false};
+	bool const exp_changed = Shell_Set_Expansion(GameFirestorm);
+	GameFirestorm = Addon_Enabled(ADDON_FIRESTORM);
+	int const exp_slot = GameFirestorm ? 1 : 0;
+	if (exp_changed || !_PreviewsBuiltForExpansion[exp_slot]) {
 		ModeMaps::Build_Missing();
 		MapPreviewClass::Render_Missing_Previews();
+		_PreviewsBuiltForExpansion[exp_slot] = true;
 	}
-	GameFirestorm = Addon_Enabled(ADDON_FIRESTORM);
 
 	memset(Waypoints, 0, sizeof(Waypoints));
 	Restore_Random_Map();
@@ -2059,15 +2065,10 @@ void SkirmishScreenClass::Render_Players(ShellCanvasClass & canvas, float x, flo
 		}
 		// Under a mode that fixes the side only the local seat's cycler works, to watch instead.
 		int const side = forced >= 0 ? forced : entry.Side;
-		if (Holo_Drawing(canvas) && (side == 0 || side == 1)) {
-			char const * const icon = (side == 1) ? "NOD.PNG" : "GDI.PNG";
-			int iw = 0, ih = 0;
-			if (Shell_Image_Size(icon, iw, ih) && iw > 0 && ih > 0) {
-				float const sc = std::min(30.0f / (float)iw, 30.0f / (float)ih);
-				canvas.Draw_Image(icon, sx + 44.0f, cy + (ch - (float)ih * sc) * 0.5f, (float)iw * sc, (float)ih * sc, 235);
-			}
-		}
-		Cycler(canvas, sx, cy, sw, ch, Side_Name(side), SK_SLOT_SIDE, slot, forced < 0 || entry.Status == SLOT_HUMAN, side >= 0 ? Side_Color(side) : 0xFFFFFFFF);
+		char const * side_icon = nullptr;
+		if (side == 0) side_icon = "GDI.PNG";
+		else if (side == 1) side_icon = "NOD.PNG";
+		Cycler(canvas, sx, cy, sw, ch, Side_Name(side), SK_SLOT_SIDE, slot, forced < 0 || entry.Status == SLOT_HUMAN, side_icon != nullptr ? 0xFFFFFFFF : (side >= 0 ? Side_Color(side) : 0xFFFFFFFF), side_icon);
 
 		// Horde Defence in co-op has every seat on one side: the column says so.
 		bool const coop = GameModes::At(Session.Options.GameMode).Horde && !Horde::Setup_Versus(Session.Options.GameMode, Session.Options.HordeSetup);
@@ -2194,7 +2195,10 @@ void SkirmishScreenClass::Render_Seat_Columns(ShellCanvasClass & canvas, float x
 			continue;
 		}
 		int const side = forced >= 0 ? forced : entry.Side;
-		Compact_Cycler(canvas, sx, cy, sw, ch, Side_Name(side), SK_SLOT_SIDE, slot, forced < 0 || entry.Status == SLOT_HUMAN, side >= 0 ? Side_Color(side) : 0xFFFFFFFF);
+		char const * side_icon = nullptr;
+		if (side == 0) side_icon = "GDI.PNG";
+		else if (side == 1) side_icon = "NOD.PNG";
+		Compact_Cycler(canvas, sx, cy, sw, ch, Side_Name(side), SK_SLOT_SIDE, slot, forced < 0 || entry.Status == SLOT_HUMAN, side_icon != nullptr ? 0xFFFFFFFF : (side >= 0 ? Side_Color(side) : 0xFFFFFFFF), side_icon);
 
 		Compact_Cycler(canvas, hx + columns[4].X + 8.0f, cy, columns[4].W - 16.0f, ch, coop ? "Co-op" : TeamName[entry.Team], SK_SLOT_TEAM, slot, teams);
 		Tip(hx + columns[4].X + 8.0f, cy, columns[4].W - 16.0f, ch, teams ? "Team: seats on one team are allies" : "This mode plays without teams");
@@ -4532,6 +4536,8 @@ enum OptionSettingType {
 	OS_BLEND_GROUND,
 	OS_GROUND_VARIATION,
 	OS_GRASS_BLADES,
+	OS_GARRISON_ART,
+	OS_ZOOM_DETAIL,
 	OS_REFLECTIONS,
 	OS_WATER_DEPTH,
 	OS_DAMAGE_DETAIL,
@@ -5602,7 +5608,7 @@ void OptionsScreenClass::Draw_Player_Bar(ShellCanvasClass & canvas, float x, flo
 			canvas.Text(x + 24.0f, y + 14.0f, "NOW PLAYING", SHELL_FONT_MONO, 16.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 			canvas.Text(x + 24.0f, y + 40.0f, "Silence", SHELL_FONT_BODY, 26.0f, SHELL_MUTED, SHELL_ALIGN_LEFT);
 		}
-		Digits(canvas, x + w - 24.0f, y + 14.0f, buffer, SHELL_FONT_MONO, 20.0f, is_playing_now ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.06f);
+		Digits(canvas, x + w - 24.0f, y + 14.0f, buffer, SHELL_FONT_HUD_NUM, 20.0f, is_playing_now ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.06f);
 		draw_transport(x + w - 354.0f, y + 44.0f);
 		draw_waveform(x + 24.0f, y + 106.0f, w - 48.0f, h - 122.0f, 64);
 	} else {
@@ -5647,15 +5653,18 @@ void OptionsScreenClass::Row_Tip(float x, float y, float w, char const * text, f
 }
 
 
-// Every row of these pages has a tip, so a tip beside the mouse would always lie on another row.
+// Place option tooltips right next to the hovered row, clamped to the row's column so left-column tips never overlap the right column.
 void OptionsScreenClass::Place_Tip(ShellTipType const & tip, float w, float h, float bw, float bh, float & x, float & y) const
 {
-	(void)bw;
 	(void)bh;
-	// Right of the BACK and PAGE buttons; a message there keeps its room at the right end.
-	float const left = SHELL_MARGIN + 2.0f * (440.0f + 24.0f);
-	float const right = SHELL_MARGIN + SHELL_CONTENT_W - (Status.empty() ? 0.0f : 900.0f);
-	ShellTip::Place_Clear({tip.X, tip.Y, tip.W, tip.H}, w, h, Kept, {left, SHELL_FOOT_Y, right - left, SHELL_FOOT_H}, x, y);
+	float const footer = SHELL_FOOT_Y - 12.0f;
+	float const lo = std::max(96.0f, tip.X);
+	float const hi = (w <= tip.W) ? std::max(lo, tip.X + tip.W - w) : std::max(96.0f, bw - w - 96.0f);
+	x = std::clamp(MouseX + 24.0f, lo, hi);
+	y = tip.Y + tip.H + 10.0f;
+	if (y + h > footer) {
+		y = std::max(96.0f, tip.Y - h - 10.0f);
+	}
 }
 
 
@@ -6959,10 +6968,21 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				if (InGame) {
 					snprintf(buffer, sizeof(buffer), "%d " "\xC3\x97" " %d", Options.ScreenWidth, Options.ScreenHeight);
 				} else if (ModeIndex >= 0) {
-					DEVMODE desktop = {};
-					desktop.dmSize = sizeof(desktop);
-					int const scale = EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &desktop)
-						? ScaledModes::Scale_Of(Modes[ModeIndex * 2], Modes[ModeIndex * 2 + 1], (int)desktop.dmPelsWidth, (int)desktop.dmPelsHeight) : 0;
+					static int s_desk_w = -1;
+					static int s_desk_h = -1;
+					if (s_desk_w < 0) {
+						DEVMODE desktop = {};
+						desktop.dmSize = sizeof(desktop);
+						if (EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &desktop)) {
+							s_desk_w = (int)desktop.dmPelsWidth;
+							s_desk_h = (int)desktop.dmPelsHeight;
+						} else {
+							s_desk_w = 0;
+							s_desk_h = 0;
+						}
+					}
+					int const scale = (s_desk_w > 0 && s_desk_h > 0)
+						? ScaledModes::Scale_Of(Modes[ModeIndex * 2], Modes[ModeIndex * 2 + 1], s_desk_w, s_desk_h) : 0;
 					char times[16] = "";
 					if (scale > 0) {
 						snprintf(times, sizeof(times), "  (%dx)", scale);
@@ -7028,7 +7048,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				snprintf(buffer, sizeof(buffer), "%.1f", feather);
 				Row_Slider(canvas, cx, y, cw, "Soft edge width", (feather - MapBounds::SHROUD_FEATHER_MIN) / (MapBounds::SHROUD_FEATHER_MAX - MapBounds::SHROUD_FEATHER_MIN), OS_SHROUD_FEATHER, buffer);
 
-				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 8);
+				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 10);
 				char const * const detail[] = {"Low", "Medium", "High"};
 				int level = std::clamp(Options.DetailLevel, 0, OptionsClass::MAX_DETAIL_SETTING - 1);
 				Row_Slider(canvas, c2, y, cw, "Detail", level / (float)(OptionsClass::MAX_DETAIL_SETTING - 1), OS_DETAIL, detail[level]);
@@ -7039,6 +7059,10 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				Row_Toggle(canvas, c2, y, cw, "Blend ground tiles", Options.BlendGround, OS_BLEND_GROUND);
 				Row_Toggle(canvas, c2, y, cw, "Ground variation", Options.GroundVariation, OS_GROUND_VARIATION);
 				Row_Toggle(canvas, c2, y, cw, "Grass blades", Options.GrassBlades, OS_GRASS_BLADES);
+				Row_Tip(c2, y, cw, "Garrisoned buildings show their own fortified artwork with the holder's banner. Off: sandbags and window plates around them");
+				Row_Toggle(canvas, c2, y, cw, "Fortified buildings", Options.GarrisonArt, OS_GARRISON_ART);
+				Row_Tip(c2, y, cw, "Zoomed in, structures with high-resolution artwork show all of its detail. Off: they are enlarged like the rest of the view");
+				Row_Toggle(canvas, c2, y, cw, "Full detail when zoomed", Options.ZoomDetail, OS_ZOOM_DETAIL);
 			} else {
 				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "ANI", "ANIMATION", SHELL_BLUE, 4);
 				Row_Toggle(canvas, cx, y, cw, "Smooth animation", Options.SmoothStructureAnims, OS_SMOOTH_STRUCT);
@@ -8405,6 +8429,14 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.GroundVariation = !Options.GroundVariation;	// Render-only; read each frame by gputerrain.cpp.
 			break;
 
+		case OS_GARRISON_ART:
+			Options.GarrisonArt = !Options.GarrisonArt;	// Render-only; read by building.cpp each time a structure is drawn.
+			break;
+
+		case OS_ZOOM_DETAIL:
+			Options.ZoomDetail = !Options.ZoomDetail;	// Render-only; read by zoomdetail.cpp each frame.
+			break;
+
 		case OS_GRASS_BLADES:
 			Options.GrassBlades = !Options.GrassBlades;	// Render-only; read each frame by gputerrain.cpp.
 			break;
@@ -8543,6 +8575,7 @@ void OptionsScreenClass::Change(int setting, int direction)
 
 		case OS_TOOLTIPS:
 			Options.ToolTips = !Options.ToolTips;
+			if (ToolTips != nullptr) ToolTips->Activate(Options.ToolTips);
 			break;
 
 		case OS_ACCESS_CURSOR: {
@@ -8798,11 +8831,21 @@ bool OptionsScreenClass::Tick(DWORD now)
 			Revert_Mode();
 			return(true);
 		}
-		// The countdown bar moves continuously while the box is up.
-		return(true);
+		// The countdown bar moves smoothly at ~15 Hz while the box is up (avoid 60 Hz 4K full-page redraws).
+		static DWORD _last_confirm_tick = 0;
+		if (now - _last_confirm_tick >= 66) {
+			_last_confirm_tick = now;
+			return(true);
+		}
+		return(false);
 	}
 	if ((PlaylistOpen || Section == OPS_AUDIO) && Theme.Still_Playing()) {
-		return(true);
+		static DWORD _last_audio_tick = 0;
+		if (now - _last_audio_tick >= 66) {
+			_last_audio_tick = now;
+			return(true);
+		}
+		return(false);
 	}
 	// The Voice row says it is looking until the speech thread has listed the voices.
 	static bool _voices_listed = false;

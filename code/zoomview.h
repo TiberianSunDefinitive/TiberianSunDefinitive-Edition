@@ -123,35 +123,9 @@ namespace ZoomView
 	inline float const DELIVERY_START_ZOOM = 2.0f;
 
 
-	// Temporary zoom held while starting units are delivered in skirmish and multiplayer.
-	// Cancels on any manual zoom input and returns to the configured starting zoom once orders open.
-	struct DeliveryZoom
+	// Opening zoom when starting units are delivered in skirmish and multiplayer (does not auto zoom out afterwards).
+	inline float Delivery_Start_Zoom(float base_zoom, bool delivery_active, float delivery_zoom = DELIVERY_START_ZOOM)
 	{
-		bool Active = false;
-
-		float Begin(float base_zoom, bool delivery_active, float delivery_zoom = DELIVERY_START_ZOOM)
-		{
-			Active = delivery_active;
-			return(delivery_active ? std::max(base_zoom, delivery_zoom) : base_zoom);
-		}
-
-		void Cancel(void)
-		{
-			Active = false;
-		}
-
-		// Returns true and writes base_zoom into target when delivery finishes and the target changes.
-		bool Update(bool delivery_active, float base_zoom, float & target)
-		{
-			if (!Active || delivery_active) {
-				return(false);
-			}
-			Active = false;
-			if (std::fabs(target - base_zoom) < 0.001f) {
-				return(false);
-			}
-			target = base_zoom;
-			return(true);
-		}
-	};
+		return(delivery_active ? std::max(base_zoom, delivery_zoom) : base_zoom);
+	}
 }

@@ -8,7 +8,7 @@ $input v_texcoord0, v_texcoord1
 //   v_texcoord0: xy = position within the image (pixel centres), z = sprite index
 //   v_texcoord1: xy = light target uv of this pixel
 // Per sprite parameters live in s_spriteData, u_spriteData.x texels per sprite:
-//   0: atlas x, atlas y, first colour table row (TC32: first TC32 light row), index 0 drawn (GPU voxel: below 0, the smooth vehicles place)
+//   0: atlas x, atlas y, first colour table row (TC32: first TC32 light row), index 0 drawn (TC32: full-detail number, 0 none, 2048 more for an overlay; GPU voxel: below 0, the smooth vehicles place)
 //   1: lit, blend (0 opaque, 1 25, 2 50, 3 75, 4 darken), alpha test (1 zero, 2 nonzero), fixed light column or -1
 //   2: shade row, band table, has z-shape (1), GPU voxel per-pixel depth (2) or drawn over a building's body (-1), TC32 frame (1) or true-colour voxel image (2)
 //   3: depth of the first stepped row, fraction, step denominator, step numerator
@@ -1792,6 +1792,7 @@ vec3 Sprite_Soft_Clip(vec3 c)
 
 void main()
 {
+	gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);	// The full-detail mask (fs_zoomdetail.sc); goes nowhere unless the frame has one.
 	// Burning tree exterior and crown flames (v_texcoord0.w < -0.5; gpusprite.cpp Emit_Burn_Flame).
 	if (v_texcoord0.w < -0.5) {
 		if (u_spriteMat.x > 0.5 || u_spriteParams.w < 0.5) {
@@ -1827,7 +1828,8 @@ void main()
 		vec2 z_loc = vec2(clamp(floor(v_texcoord0.x), 0.0, max(f_isz.x - 1.0, 0.0)), clamp(floor(v_texcoord0.y), 0.0, max(f_isz.y - 1.0, 0.0)));
 		float z_flame = Sprite_Depth(f_first, z_loc, fp2, fp3, fp4, vec2(0.0, 0.0)) - max(0.0, -v_texcoord0.y) / 3.0 - 2.0;
 		gl_FragDepth = clamp((floor(z_flame + 0.5) + 0.25) / 65535.0, 0.0, 1.0);
-		gl_FragColor = flame;
+		gl_FragData[0] = flame;
+		gl_FragData[1] = vec4(0.0, 0.0, 0.0, flame.a);
 		return;
 	}
 
@@ -1866,7 +1868,7 @@ void main()
 			}
 			ga = min(ga, 1.0);
 			gl_FragDepth = 1.0;
-			gl_FragColor = vec4(hidden_rgb * ga, ga);
+			gl_FragData[0] = vec4(hidden_rgb * ga, ga);
 			return;
 		}
 	}
@@ -1907,7 +1909,7 @@ void main()
 				discard;
 			}
 			gl_FragDepth = 1.0;
-			gl_FragColor = vec4(hidden_rgb * ga, ga);
+			gl_FragData[0] = vec4(hidden_rgb * ga, ga);
 			return;
 		}
 		if (p3.w < 0.5) {
@@ -1945,7 +1947,7 @@ void main()
 				discard;
 			}
 			gl_FragDepth = 1.0;
-			gl_FragColor = vec4(0.0, 0.0, 0.0, ha_halo);
+			gl_FragData[0] = vec4(0.0, 0.0, 0.0, ha_halo);
 			return;
 		}
 		float hz = Hidden_Depth(first, hl, p2, p3, p4);
@@ -2003,7 +2005,7 @@ void main()
 			discard;
 		}
 		gl_FragDepth = 1.0;
-		gl_FragColor = vec4(clay * ha, ha);
+		gl_FragData[0] = vec4(clay * ha, ha);
 		return;
 	}
 
@@ -2137,7 +2139,7 @@ void main()
 			float rz = local.y - p4.y;
 			float zz = p3.x + p4.x * floor((p3.y + rz * p3.z + 0.5) / p3.w);
 			gl_FragDepth = clamp((zz + 0.25) / 65535.0, 0.0, 1.0);
-			gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+			gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
 			return;
 		}
 		discard;
@@ -2178,7 +2180,7 @@ void main()
 	// The depth draw of a per-pixel depth batch (u_spriteVoxHi.w): its coverage and depth only, no colour is written.
 	if (u_spriteVoxHi.w > 0.5) {
 		gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
-		gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+		gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
 
@@ -2201,7 +2203,7 @@ void main()
 			 */
 			float deck_z = Sprite_Depth(first, local, p2, p3, p4, apron_key);
 			gl_FragDepth = clamp((deck_z + 0.25) / 65535.0, 0.0, 1.0);
-			gl_FragColor = vec4(128.0 / 255.0, 128.0 / 255.0, mod(floor(deck_z + 0.5) + 128.0, 256.0) / 255.0, 35.0 / 255.0);
+			gl_FragData[0] = vec4(128.0 / 255.0, 128.0 / 255.0, mod(floor(deck_z + 0.5) + 128.0, 256.0) / 255.0, 35.0 / 255.0);
 			return;
 		}
 		if (u_spriteMat.y < 0.5 && (u_spriteMat.z > 0.5 || Sprite_Data(first, 7.0).a > 1.5)) {
@@ -2211,7 +2213,7 @@ void main()
 			vec4 p5m = Sprite_Data(first, 5.0);
 			vec4 dm = texture2DLod(s_voxDepth, (p5m.xy + local + 0.5) * p5m.w, 0.0);
 			gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, vec2(0.0, 0.0)) + 0.25) / 65535.0, 0.0, 1.0);
-			gl_FragColor = vec4(vnormal / 255.0, dm.r, dm.g, 160.0 / 255.0);
+			gl_FragData[0] = vec4(vnormal / 255.0, dm.r, dm.g, 160.0 / 255.0);
 			return;
 		}
 		bool frame_blend = fxk > 10.5 && fxk < 12.5;
@@ -2227,7 +2229,7 @@ void main()
 				discard;
 			}
 			gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
-			gl_FragColor = vec4(mt.rgb, (floor(mt.a * 255.0 + 0.5) + 128.0) / 255.0);
+			gl_FragData[0] = vec4(mt.rgb, (floor(mt.a * 255.0 + 0.5) + 128.0) / 255.0);
 			return;
 		}
 		if (u_spriteMat.y > 0.5) {
@@ -2236,13 +2238,13 @@ void main()
 			}
 			// A smudge has no depth of its own; B (masked off) keeps the terrain's key, so the AO goes in A's low bits.
 			gl_FragDepth = 1.0;
-			gl_FragColor = vec4(mt.rg, 0.0, (224.0 + floor(floor(mt.b * 255.0 + 0.5) / 16.0)) / 255.0);
+			gl_FragData[0] = vec4(mt.rg, 0.0, (224.0 + floor(floor(mt.b * 255.0 + 0.5) / 16.0)) / 255.0);
 			return;
 		} else if (!((mid > 1.5 && mid < 2.5) || (!frame_blend && mid > 3.5 && mid < 4.5))) {
 			discard;
 		}
 		gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
-		gl_FragColor = mt;
+		gl_FragData[0] = mt;
 		return;
 	}
 
@@ -2271,6 +2273,7 @@ void main()
 	float dark_lamps = (p6_em < -0.5) ? 1.0 : 0.0;
 
 	vec3 color;
+	float wx_cell_lit = clamp(band_f / max(u_spriteLut.y, 1.0), 0.0, 1.15);
 	if (is_tc > 0.5) {
 		// TcShade: accent mixes the house ramp (looked up by integer luma) into the art colour,
 		// emissive moves each channel's scale toward the intensity scale, then colour x scale,
@@ -2281,6 +2284,7 @@ void main()
 		vec4 s0 = texture2DLod(s_tcLight, vec2((r0 + 0.5) / 256.0, scale_v), 0.0);
 		vec4 s1 = texture2DLod(s_tcLight, vec2((r1 + 0.5) / 256.0, scale_v), 0.0);
 		vec4 s = mix(s0, s1, band_f - r0);
+		wx_cell_lit = clamp(dot(s.rgb, vec3(0.299, 0.587, 0.114)), 0.0, 1.15);
 		vec3 base = tc_rgba.rgb;
 		if (tc_aux.r > 0.0) {
 			vec3 c8 = floor(tc_rgba.rgb * 255.0 + 0.5);
@@ -2407,8 +2411,16 @@ void main()
 			float mat_spec = 0.5;
 			float mat_emis = 0.0;
 			bool has_mat = false;
-			if (is_vtc < 0.5 && is_tc < 0.5 && u_spriteUnit[2].y > 0.5) {
-				vec4 mtw = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
+			if (is_vtc < 0.5 && (is_tc < 0.5 || p2.z < 0.5) && u_spriteUnit[2].y > 0.5) {
+				vec2 muv_w = (p0.xy + sloc + 0.5) * u_spriteLut.w;
+				bool mok_w = true;
+				if (is_tc > 0.5) {
+					vec4 p5w = Sprite_Data(first, 5.0);
+					vec2 qw = sloc + Sprite_Data(first, 6.0).xy;
+					mok_w = p5w.z > 0.5 && qw.x >= 0.0 && qw.y >= 0.0 && qw.x < p5w.z && qw.y < p5w.w;
+					muv_w = (p5w.xy + qw + 0.5) * u_spriteLut.w;
+				}
+				vec4 mtw = mok_w ? texture2DLod(s_spriteMat, muv_w, 0.0) : vec4(0.0, 0.0, 0.0, 0.0);
 				vec4 mbw = floor(mtw * 255.0 + 0.5);
 				float mid = floor(mbw.a / 32.0);
 				if ((mid > 1.5 && mid < 2.5) || (mid > 3.5 && mid < 4.5) || (mid > 5.5 && mid < 6.5)) {
@@ -2438,9 +2450,9 @@ void main()
 				vec3 wn = Decode_Normal(vnormal);
 				up = smoothstep(u_spriteWx[3].y, u_spriteWx[3].z, wn.y * u_spriteWx[1].y + wn.z * u_spriteWx[1].z);
 			}
-			float amb = u_spriteWx[1].w;
+			float amb = min(u_spriteWx[1].w, wx_cell_lit);
 			float lum = dot(color, vec3(0.299, 0.587, 0.114));
-			float lit_level = amb * (0.55 + 0.45 * clamp(2.0 * lum / amb, 0.0, 1.0));
+			float lit_level = amb * (0.55 + 0.45 * clamp(2.0 * lum / max(amb, 0.05), 0.0, 1.0));
 
 			float snow_heat = clamp(1.0 - wx_heat * 1.5, 0.0, 1.0);
 			float wet_dry = 1.0 - smoothstep(0.45, 0.90, wx_heat);
@@ -2858,5 +2870,13 @@ void main()
 	if (vox_lit_spr) {
 		result.a = u_spriteMat.w;	// Drawn unblended: the light pass's mark of a vehicle pixel lit per pixel.
 	}
-	gl_FragColor = result;
+	gl_FragData[0] = result;
+	/*
+	 * The mask takes the colour's own blend: r is the share of the picture that is still the last sprite with
+	 * full-detail art here, g that sprite's number times r, b the share of an overlay (zoomdetail.h). Every other
+	 * sprite writes black with its alpha, so what is drawn over the art lowers r by what it covers.
+	 */
+	float detail = (is_tc > 0.5 && p1.y < 0.5) ? p0.w : 0.0;
+	float overlay = (detail > 2047.5) ? 1.0 : 0.0;
+	gl_FragData[1] = (detail > 0.5) ? vec4(1.0, (detail - 2048.0 * overlay) / 1024.0, overlay, 1.0) * result.a : vec4(0.0, 0.0, 0.0, result.a);
 }

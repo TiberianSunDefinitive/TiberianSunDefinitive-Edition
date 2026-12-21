@@ -83,12 +83,14 @@ TagClass::~TagClass(void)
 
 	Detach_This_From_All(this, true);
 
-	if (GameActive && ScenarioActive &&
-		Trigger != NULL && Trigger->Class != NULL && Trigger->Class->House != NULL && Class->Is_Allow_Win()) {
-		HouseClass *hptr = Trigger->Class->House;
-
-		if (hptr->Blockage) hptr->Blockage--;
-		hptr->BorrowedTime = TICKS_PER_SECOND*4;
+	if (GameActive && ScenarioActive && Class != NULL && Class->Is_Allow_Win()) {
+		HouseClass * hptr = (Trigger != NULL && Trigger->Class != NULL)
+			? Trigger->Class->House
+			: (Class->FirstTrigger != NULL ? Class->FirstTrigger->House : NULL);
+		if (hptr != NULL) {
+			if (hptr->Blockage) hptr->Blockage--;
+			hptr->BorrowedTime = TICKS_PER_SECOND*4;
+		}
 	}
 	//////////////////////////////////////////////////
 

@@ -239,6 +239,8 @@ OptionsClass::OptionsClass(void) :
 	WaterDepthStrength(0.8f),
 	GroundVariation(true),
 	GrassBlades(true),
+	GarrisonArt(true),
+	ZoomDetail(true),
 	DamageDetail(true),
 	BuildingCollapse(true),
 	CollapseStyle(1),
@@ -652,6 +654,8 @@ void OptionsClass::Load_Settings(void)
 	BlendGround = ConfigINI.Get_Bool("Video", "BlendGround", BlendGround);
 	GroundVariation = ConfigINI.Get_Bool("Video", "GroundVariation", GroundVariation);
 	GrassBlades = ConfigINI.Get_Bool("Video", "GrassBlades", GrassBlades);
+	GarrisonArt = ConfigINI.Get_Bool("Video", "GarrisonArt", GarrisonArt);
+	ZoomDetail = ConfigINI.Get_Bool("Video", "ZoomDetail", ZoomDetail);
 	Reflections = ConfigINI.Get_Bool("Video", "Reflections", Reflections);
 	WaterDepth = ConfigINI.Get_Bool("Video", "WaterDepth", WaterDepth);
 	WaterDepthStrength = std::clamp(static_cast<float>(ConfigINI.Get_Float("Video", "WaterDepthStrength", WaterDepthStrength)), 0.0f, 1.0f);
@@ -849,6 +853,8 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "BlendGround", BlendGround);
 	ConfigINI.Put_Bool("Video", "GroundVariation", GroundVariation);
 	ConfigINI.Put_Bool("Video", "GrassBlades", GrassBlades);
+	ConfigINI.Put_Bool("Video", "GarrisonArt", GarrisonArt);
+	ConfigINI.Put_Bool("Video", "ZoomDetail", ZoomDetail);
 	ConfigINI.Put_Bool("Video", "Reflections", Reflections);
 	ConfigINI.Put_Bool("Video", "WaterDepth", WaterDepth);
 	ConfigINI.Put_Bool("Video", "DamageDetail", DamageDetail);

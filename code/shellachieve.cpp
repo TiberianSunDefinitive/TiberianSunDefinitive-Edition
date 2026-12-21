@@ -752,7 +752,7 @@ void AchievementsScreenClass::Render_Grid(ShellCanvasClass & canvas, float y, fl
 			static unsigned const _ribbons[10] = {0xCC9428u, 0xBA251Eu, 0x7651ABu, 0x408364u, 0x476895u, 0x7A9D4Au, 0x218D96u, 0xAC612Fu, 0x618963u, 0x973C45u};
 			int const medal_tier = (def->Tier == ACH_TIER_GOLD) ? 2 : (def->Tier == ACH_TIER_SILVER ? 1 : (def->Tier == ACH_TIER_BRONZE ? 0 : 3));
 			unsigned const ribbon = _ribbons[std::abs((int)def->Category) % 10];
-			float const spin = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL) ? (float)std::fmod(HoloShellClass::Get().Now() * 14.0, 360.0) : 0.0f;
+			float const spin = 0.0f;
 			canvas.Draw_Sculpted_Medal(hx + hw * 0.5f, y + 368.0f, 168.0f, done ? medal_tier : 3, done ? ribbon : 0x2A3236u,
 				sealed ? "LOCK" : def->Glyph.c_str(), spin, true, 0, !done);
 			std::string const tag = sealed ? "HIDDEN COMMENDATION" : Tag_Text(*def);

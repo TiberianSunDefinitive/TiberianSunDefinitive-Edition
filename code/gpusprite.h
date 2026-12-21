@@ -109,6 +109,7 @@ static constexpr int GPU_VOXEL_DEPTH_NEAR = 2;
  * (never a compare or parity frame, never with the view off).
  */
 void GpuSprite_Set_Surface_Weather(float wet, float rain, float snow, float dust, float ambient, float clock);
+void GpuSprite_Set_Surface_Tint(float r, float g, float b);
 // charge: the object's ion storm crackle now as ioncharge.h Code gives it (1: none).
 void GpuSprite_Set_Weathering(bool on, int top, int height, float charge = 1.0f, float heat = 0.0f, bool flat_pad = false);
 WeatheringState GpuSprite_Get_Weathering(void);
@@ -160,7 +161,7 @@ void GpuSprite_Set_Apron(bool on, int row0, int row1, int x0, float slope, int z
 
 /*
  * A building body's depth key for the light pass (gpulight.h GpuLight_Set_Building_Body). Begin before the body
- * draw; End returns true when that draw made an 8-bit z-shaped world record that writes depth, with its key less
+ * draw; End returns true when that draw made a z-shaped world record that writes depth, with its key less
  * the z-shape byte (key), and the view pixel where the z-shape's first byte lies (zox, zoy), so the key the record
  * wrote at view pixel (x, y) is key - zshape[(y - zoy) x width + x - zox].
  */

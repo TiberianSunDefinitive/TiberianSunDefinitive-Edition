@@ -31,8 +31,8 @@
  *
  * With the option off, observers keep whole steps applied at once and players have no zoom. The
  * zoom is held at 1x while a mission's scripted zoom or input lock runs. When starting units
- * arrive by transport (StartDelivery), a player opens at 2x on their starting position and glides
- * back to Options.CameraZoomStart once orders open, unless they zoom manually first.
+ * arrive by transport (StartDelivery), a player opens at 2x on their starting position and stays
+ * there until they zoom manually.
  *
  * Render and input only: nothing here touches the simulation, no event, nothing saved.
  */

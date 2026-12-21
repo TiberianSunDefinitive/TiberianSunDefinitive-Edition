@@ -428,6 +428,11 @@ void ScenarioClass::Reset(void)
 	AllowableUnitCounts.Clear();
 
 	RequiredAddOn = ADDON_BASE_GAME;
+	for (int i = 0; i < ARRAY_SIZE(LocalFlags); i++) {
+		LocalFlags[i].VariableName[0] = '\0';
+		LocalFlags[i].Number = 0;
+		LocalFlags[i].Value = false;
+	}
 	SpeechSide = SIDE_NONE;
 	SidebarSide = SIDE_NONE;
 	RunId = RunIdentity::Id{};
@@ -1046,6 +1051,7 @@ bool Read_Scenario(char const * fname)
 
 	FrameProf::Load_Mark("message_init");
 	Fill_In_Data();
+	UnitChatter::Has_Audio_Samples();	// Warm chatter/build-selection INI tables during load, not on first unit click.
 	FrameProf::Load_Mark("fill_in_data");
 
 	Session.Update_Progress(100 + (Scen->IsRandom ? 100 : 0));
@@ -1386,6 +1392,7 @@ void Clear_Scenario(void)
 	AmphibFX::Clear();	// Amphibious shoreline transitions and splashes (amphibfx.h).
 	HitSparks::Clear();	// And the impact sparks in flight (hitsparks.h).
 	ShaderFX::Crate_Clear();	// And map crate appear/disappear/capture visual events.
+	ShaderFX::Contrail_Clear();
 	SpriteFx_Crate_Clear();
 	CommandStats::Clear();	// And every house's command counts (cmdstats.h).
 	Order_Mode_Clear();	// And a latched command bar order mode (ordermode.h).
@@ -5350,6 +5357,8 @@ bool ScenarioClass::Read_Local_INI(CCINIClass const & ini)
 	char buffer[128];
 	for (int index = 0; index < ARRAY_SIZE(LocalFlags); index++) {
 		LocalFlags[index].VariableName[0] = '\0';
+		LocalFlags[index].Value = false;
+		LocalFlags[index].Number = 0;
 	}
 
 	char const * const SECTION = "VariableNames";

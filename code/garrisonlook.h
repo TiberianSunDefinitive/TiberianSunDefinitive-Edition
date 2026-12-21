@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <vector>
 
 namespace GarrisonLook {
@@ -181,6 +182,114 @@ inline void Ring_Look(std::vector<RingBagStruct> const & ring, std::vector<bool>
 		shown[i] = ring[i].Back ? bool(back_shown[k++]) : !gap[i];
 		frame[i] = (gap[(i + 1) % count] ? 0 : ring[i].Next) | (gap[(i + count - 1) % count] ? 0 : ring[i].Prev);
 	}
+}
+
+
+// The garrison drawing of a structure type (<art>_GT.SHP temperate, <art>_GA.SHP snow, with true-colour .TC32 twins): the
+// frames of the file. Written by modernization/tools/garrison_art/pack_garrison.py. A frame not delivered is empty.
+enum ArtFrameType : int
+{
+	ART_BODY = 0,
+	ART_BODY_DAMAGED = 1,
+	ART_MARK = 2,			// Banner marks: per state (intact, damaged), side (GDI, Nod) and ink (black, white).
+	ART_FRAMES = 10
+};
+
+// Whose mark the banner carries.
+enum BannerSideType : int
+{
+	BANNER_PLAIN = -1,
+	BANNER_GDI = 0,
+	BANNER_NOD = 1
+};
+
+
+// The mark frame drawn over the body, or -1 for plain cloth.
+inline int Art_Mark_Frame(BannerSideType side, bool white, bool damaged)
+{
+	if (side == BANNER_PLAIN) return(-1);
+	return(ART_MARK + (damaged ? 4 : 0) + int(side) * 2 + (white ? 1 : 0));
+}
+
+
+// Is the mark white on cloth of this house colour? Black on gold, red, green and grey; white on blue and dark colours.
+inline bool Art_White_Ink(int red, int green, int blue)
+{
+	(void)blue;
+	return(red * 60 + green * 55 < 13000);
+}
+
+
+// One image of palette indices (0 clear); X and Y place its top left pixel from the structure's draw point.
+struct ArtImageStruct
+{
+	unsigned char const * Pix;
+	int X, Y, W, H;
+
+	bool Solid(int x, int y) const
+	{
+		x -= X;
+		y -= Y;
+		return(x >= 0 && y >= 0 && x < W && y < H && Pix[size_t(y) * W + x] != 0);
+	}
+};
+
+
+/// <summary>
+/// Works out the z-shape of a garrison drawing, so that every pixel of the original body keeps the depth it has
+/// without the garrison and what the drawing adds outside it (sandbags, crates) stands on the ground at the foot of its
+/// own column. The depth of a z-shaped image is the key of its bottom row less the z-shape's byte.
+/// </summary>
+/// <param name="body">the original body frame.</param>
+/// <param name="art">the garrison body frame.</param>
+/// <param name="stock">the z-shape the original body is drawn with, or NULL; stock_w x stock_h bytes.</param>
+/// <param name="stock_x">the pixel of it that lies at the draw point.</param>
+/// <param name="left">the top left of the result from the draw point, then its size.</param>
+inline std::vector<unsigned char> Art_Depth(ArtImageStruct const & body, ArtImageStruct const & art,
+	signed char const * stock, int stock_w, int stock_h, int stock_x, int stock_y, int left, int top, int width, int height)
+{
+	std::vector<unsigned char> out(size_t(width) * height, 0);
+	std::vector<bool> known(out.size(), false);
+	int const body_bottom = body.Y + body.H - 1;
+	int const art_bottom = art.Y + art.H - 1;
+
+	for (int x = 0; x < width; x++) {
+		bool run = false;
+		int value = 0;
+		for (int y = height - 1; y >= 0; y--) {
+			int const px = left + x;
+			int const py = top + y;
+			bool const old = body.Solid(px, py);
+			if (old) {
+				// The z-shape is read by linear index, as the blitters do.
+				int const at = (stock_y + py) * stock_w + stock_x + px;
+				value = (stock != nullptr && at >= 0 && at < stock_w * stock_h) ? stock[at] : 0;
+				value += body_bottom - art_bottom;
+			} else if (!art.Solid(px, py)) {
+				run = false;
+				continue;
+			} else if (!run) {
+				value = py - art_bottom;
+			}
+			run = true;
+			out[size_t(y) * width + x] = (unsigned char)(signed char)std::clamp(value, -128, 127);
+			known[size_t(y) * width + x] = true;
+		}
+	}
+
+	// The soft edge of the true-colour drawing reaches one pixel past the cover: it takes its neighbour's depth.
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			size_t const at = size_t(y) * width + x;
+			if (known[at]) continue;
+			if (y + 1 < height && known[at + width]) out[at] = out[at + width];
+			else if (y > 0 && known[at - width]) out[at] = out[at - width];
+			else if (x > 0 && known[at - 1]) out[at] = out[at - 1];
+			else if (x + 1 < width && known[at + 1]) out[at] = out[at + 1];
+			else out[at] = (unsigned char)(signed char)std::clamp(top + y - art_bottom, -128, 127);
+		}
+	}
+	return(out);
 }
 
 }

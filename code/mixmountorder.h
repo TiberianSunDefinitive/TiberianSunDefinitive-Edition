@@ -77,6 +77,25 @@ inline std::vector<ArchiveSpec> Expand_Archive_Order(AvailableFn && available_fn
 	return specs;
 }
 
+template <typename AvailableFn>
+inline std::vector<ArchiveSpec> Expand_Family_Order(char const * format, bool loose_only, bool cache, AvailableFn && available_fn)
+{
+	std::vector<ArchiveSpec> specs;
+	std::vector<std::string> seen;
+	char name[64];
+	for (int index = 99; index >= 0; --index) {
+		std::snprintf(name, sizeof(name), format, index);
+		if (Already_Mounted(seen, name)) {
+			continue;
+		}
+		if (available_fn(name, loose_only)) {
+			specs.push_back({ name, loose_only, cache });
+			seen.emplace_back(name);
+		}
+	}
+	return specs;
+}
+
 inline std::vector<std::string> Optional_Secondary_Archives(void)
 {
 	return { "GENERIC.MIX", "ISOGEN.MIX" };

@@ -687,7 +687,7 @@ void Test_Features(void)
 	Check(same[12] != p[12] || same[13] != p[13], "the patches lie where the map's seed puts them");
 	float const night[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 	Ground_Params(Bit(OPT_RELIEF) | Bit(OPT_PATCHES), ENV_TEMPERATE, night, 31u, 1.0f, p);
-	Check(p[0] == RELIEF_SHARE * STRENGTH_RELIEF && std::fabs(p[2] - 0.4f) < 1.0e-6f && std::fabs(p[15] - 0.75f) < 1.0e-6f,
+	Check(p[0] == RELIEF_SHARE * STRENGTH_RELIEF && std::fabs(p[2] - 0.15f) < 1.0e-6f && std::fabs(p[15] - 0.75f) < 1.0e-6f,
 		"at night the gap tint and the patches' gain drop, the share stays");
 	float const dawn_mix[4] = {1.0f, 0.0f, 0.0f, 0.0f};
 	Ground_Params(Bit(OPT_RELIEF), ENV_DESERT, dawn_mix, 31u, 1.0f, p);
@@ -713,21 +713,27 @@ void Test_Gas_Look(void)
 	Weights const f0 = Evaluate(true, false, false, false, 0.0f, 1.0f, 1.0f);
 	Weights const f1 = Evaluate(true, false, false, false, 0.18f, 1.0f, 1.0f);
 	Weights const f2 = Evaluate(true, false, false, false, 1.0f, 1.0f, 1.0f);
-	Check(f0.CoreAlpha < f1.CoreAlpha && f1.CoreAlpha >= 0.99f && f0.FloorScale < f2.FloorScale && f2.Erosion == 0.0f,
-		"gas formation ramps core quickly, spreads floor skirt, and keeps zero erosion");
+	Check(f0.CoreAlpha < f1.CoreAlpha && f1.CoreAlpha >= 0.87f && std::fabs(f2.CoreAlpha - 0.88f) < 1.0e-5f
+		&& std::fabs(f2.FloorAlpha - 1.0f) < 1.0e-5f && f0.FloorScale < f2.FloorScale && f2.Erosion == 0.0f,
+		"gas formation ramps core quickly, matches active stage cleanly, and keeps zero erosion");
 
 	Weights const act = Evaluate(false, false, true, false, 0.5f, 0.5f, 1.0f);
 	Check(act.FloorAlpha == 1.0f && act.CoreAlpha > 0.8f && act.Shimmer == 1.0f && act.MoteShare == 1.0f && act.Erosion == 0.0f,
 		"gas active stage runs full skirt, core, shimmer, and motes");
+
+	Weights const d_start = Evaluate(false, true, false, false, 0.0f, 1.0f, 1.0f);
+	Check(std::fabs(d_start.CoreAlpha - act.CoreAlpha) < 1.0e-5f && std::fabs(d_start.FloorAlpha - act.FloorAlpha) < 1.0e-5f,
+		"gas dissipation starts continuously from active stage values");
 
 	Weights const d_mid = Evaluate(false, true, false, false, 0.65f, 0.35f, 1.0f);
 	Weights const d_late = Evaluate(false, true, false, false, 0.85f, 0.15f, 1.0f);
 	Check(d_mid.CoreAlpha <= 0.001f && d_mid.FloorAlpha > 0.5f && d_late.Erosion > d_mid.Erosion,
 		"gas dissipation collapses core before floor miasma and increases erosion");
 
-	Weights const d_dmg = Evaluate(false, true, true, false, 0.95f, 0.05f, 1.0f);
-	Check(d_dmg.FloorAlpha >= 0.45f && d_dmg.Erosion <= 0.30f,
-		"active damaging gas keeps minimum floor alpha and caps erosion");
+	Weights const d_dmg_active = Evaluate(false, true, true, false, 0.75f, 0.25f, 1.0f);
+	Weights const d_dmg_end = Evaluate(false, true, true, false, 1.0f, 0.0f, 1.0f);
+	Check(d_dmg_active.FloorAlpha >= 0.45f && d_dmg_active.Erosion <= 0.30f && d_dmg_end.FloorAlpha == 0.0f,
+		"active damaging gas keeps floor while alive and fades to zero at death");
 
 	Weights const weak = Evaluate(false, false, false, true, 0.5f, 0.5f, 1.0f);
 	Check(weak.FloorAlpha < act.FloorAlpha && weak.CoreAlpha < act.CoreAlpha * 0.5f && weak.Shimmer < 0.5f && weak.MoteShare < 0.5f,

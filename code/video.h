@@ -138,6 +138,7 @@ void Video_Reset_Tactical_Zoom(void);
 // Marks the interface scope drawn over the finished battlefield (buttons, messages, tooltip):
 // while the view is zoomed, what it draws is kept at native size instead of being magnified.
 void Video_Ui_Screen_Layer(bool on);
+bool Video_Ui_Lifts_Composite_Rect(int x, int y, int width, int height);
 
 struct VideoUiScope
 {

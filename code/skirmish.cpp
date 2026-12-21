@@ -465,12 +465,6 @@ bool Skirmish_Mode_Dialog(void)
 
 	Prepare_Side_Roster();
 
-	// Make any missing mode-converted map copies before rendering missing previews so mode maps get previews too.
-	ModeMaps::Build_Missing();
-
-	// Opening the skirmish setup renders previews for any maps that do not have one cached yet.
-	MapPreviewClass::Render_Missing_Previews();
-
 	if (Shell_Menu_Wanted()) {
 		int shell = Shell_Skirmish_Setup();
 		if (shell >= 0) {
@@ -478,6 +472,10 @@ bool Skirmish_Mode_Dialog(void)
 			return(shell == 1);
 		}
 	}
+
+	// Legacy non-shell fallback: build and render previews only when the vector shell didn't run.
+	ModeMaps::Build_Missing();
+	MapPreviewClass::Render_Missing_Previews();
 
 	Hide_Mouse();
 	Draw_Menu_Background();

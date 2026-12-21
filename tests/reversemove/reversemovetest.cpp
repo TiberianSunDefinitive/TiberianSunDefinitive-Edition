@@ -160,6 +160,15 @@ int main(void)
 	}
 	Check(full, "at full speed every beat steps");
 
+	// Gimbaled forward firing cone (e.g. [BGGY] TurretArc=65): clamps off-nose targets to +-65 deg.
+	int const cone65 = Arc_From_Degrees(65.0);
+	Check(Fixed_Gun_Arc(STEP_32, cone65) == cone65, "TurretArc=65 widens fixed-gun tolerance past 11.25 degrees");
+	Check(In_Arc(NORTH, NORTH + Arc_From_Degrees(64.0), cone65) && !In_Arc(NORTH, NORTH + Arc_From_Degrees(67.0), cone65), "65-degree gimbal cone includes 64 deg and excludes 67 deg");
+	Check(Clamp_To_Arc(NORTH, NORTH + Arc_From_Degrees(30.0), cone65) == static_cast<unsigned short>(NORTH + Arc_From_Degrees(30.0)), "in-cone target preserves exact firing angle");
+	Check(Clamp_To_Arc(NORTH, EAST, cone65) == static_cast<unsigned short>(NORTH + cone65), "right off-cone target clamps to +65 deg");
+	Check(Clamp_To_Arc(NORTH, WEST, cone65) == static_cast<unsigned short>(NORTH - cone65), "left off-cone target clamps to -65 deg");
+	Check(Clamp_To_Arc(0xF800, 0x0400, cone65) == 0x0400, "clamp wraps cleanly across north");
+
 	std::printf("\n%s\n", Failures == 0 ? "All checks passed." : "Some checks FAILED.");
 	return(Failures == 0 ? 0 : 1);
 }

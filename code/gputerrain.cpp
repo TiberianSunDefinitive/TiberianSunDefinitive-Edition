@@ -6,6 +6,7 @@
 #include "contactfield.h"
 #include "frameprof.h"
 #include "gpugrass.h"
+#include "zoomdetail.h"
 #include "renderjobs.h"
 #include "renderprep.h"
 
@@ -4332,7 +4333,8 @@ static void Destroy_Render_Targets(void)
 		bgfx::destroy(_FbLight);
 		_FbLight = BGFX_INVALID_HANDLE;
 	}
-	// The G-buffer framebuffer shares the world colour and depth (it does not own them): first.
+	// The G-buffer framebuffer shares the world colour and depth (it does not own them): first, with the full-detail mask's.
+	ZoomDetail_Forget_Target();
 	if (bgfx::isValid(_FbMaterial)) {
 		bgfx::destroy(_FbMaterial);
 		_FbMaterial = BGFX_INVALID_HANDLE;
@@ -5106,7 +5108,8 @@ static void Cell_Light_Begin(int frame_number)
 		_CellLightScenTint[0] = NORMAL_LIGHT * Scen->RedTint / 100;
 		_CellLightScenTint[1] = NORMAL_LIGHT * Scen->GreenTint / 100;
 		_CellLightScenTint[2] = NORMAL_LIGHT * Scen->BlueTint / 100;
-		_CellLightLevelLight = ion_active ? Scen->IonLevelLight : Scen->LevelLight;
+		int const eff_level = (Scen->LevelLight * std::clamp(Scen->CurrentAmbientLight, 20, 100)) / 100;
+		_CellLightLevelLight = ion_active ? Scen->IonLevelLight : eff_level;
 		_CellLightGroundLight = ion_active ? Scen->IonGroundLight : Scen->GroundLight;
 		int r = _CellLightScenTint[0];
 		int g = _CellLightScenTint[1];
@@ -7826,6 +7829,11 @@ bool GpuTerrain_Get_World_Texture(uint16_t * tex_idx, int * width, int * height)
 }
 
 
+uint16_t GpuTerrain_World_Depth_Index(void)
+{
+	return _RtWorldDepth.idx;
+}
+
 bool GpuTerrain_Get_World_Depth(uint16_t * idx)
 {
 	if (!_RtWorldDepthSampleable || !bgfx::isValid(_RtWorldDepth) || !GpuTerrain_Get_World_Texture(nullptr, nullptr, nullptr)) {
@@ -9807,6 +9815,19 @@ static void Roof_Fields_Hand_Over(void)
 	float const tint_mid = (_LatTuneCount > 9) ? _LatTune[9] : GpuGroundLook::BLEND_TINT_MID;
 	bool const snow = Scen != nullptr && Scen->Theater == THEATER_SNOW;
 	// Dew and dust on open ground (u_groundFilm), as the terrain pass gives the plateau.
+	float art_tint[3] = { 1.0f, 1.0f, 1.0f };
+	if (Scen != nullptr) {
+		int tint[3] = { Scen->RedTint, Scen->GreenTint, Scen->BlueTint };
+		if (IonStormClass::Is_Ion_Storm_Active() && Scen->IonRedTint > 0 && Scen->IonGreenTint > 0 && Scen->IonBlueTint > 0) {
+			tint[0] = Scen->IonRedTint;
+			tint[1] = Scen->IonGreenTint;
+			tint[2] = Scen->IonBlueTint;
+		}
+		float const luma = std::max(0.299f * float(std::max(tint[0], 1)) + 0.587f * float(std::max(tint[1], 1)) + 0.114f * float(std::max(tint[2], 1)), 1.0f);
+		for (int c = 0; c < 3; ++c) {
+			art_tint[c] = std::clamp(float(std::max(tint[c], 1)) / luma, 0.5f, 1.5f);
+		}
+	}
 	float const dust_luma = 0.299f * GpuSurfaceLook::DUST_R + 0.587f * GpuSurfaceLook::DUST_G + 0.114f * GpuSurfaceLook::DUST_B;
 	float const film_lift = GpuGroundLook::FILM_DUST_LIFT / dust_luma;
 	float const params[GPU_ROOF_PARAMS * 4] = {
@@ -9822,11 +9843,11 @@ static void Roof_Fields_Hand_Over(void)
 		GpuMaterialLook::AO_HI, 0.0f, float(_LatDebug), float(Viewdiag_Edge_Debug()),
 		float(_WaterTacX), float(_WaterTacY), 0.0f, 0.0f,
 		0.0f, 0.0f, 0.0f, 0.0f,
-		snow ? 0.0f : _FilmDew, GpuGroundLook::FILM_DEW_DARKEN, GpuGroundLook::FILM_DEW_SATURATE, snow ? _SnowCover : _FilmDust,
-		snow ? 0.92f : (GpuSurfaceLook::DUST_R * film_lift),
-		snow ? 0.96f : (GpuSurfaceLook::DUST_G * film_lift),
-		snow ? 1.02f : (GpuSurfaceLook::DUST_B * film_lift),
-		snow ? 0.42f : GpuGroundLook::FILM_DUST_SHARE
+		snow ? 0.0f : _FilmDew, GpuGroundLook::FILM_DEW_DARKEN, GpuGroundLook::FILM_DEW_SATURATE, snow ? 0.0f : _FilmDust,
+		snow ? (0.80f * art_tint[0]) : (GpuSurfaceLook::DUST_R * film_lift),
+		snow ? (0.84f * art_tint[1]) : (GpuSurfaceLook::DUST_G * film_lift),
+		snow ? (0.92f * art_tint[2]) : (GpuSurfaceLook::DUST_B * film_lift),
+		snow ? 0.48f : GpuGroundLook::FILM_DUST_SHARE
 	};
 	float classes[GPU_ROOF_CLASSES * 4] = {};
 	for (int i = 0; i < GPU_ROOF_CLASSES; ++i) {
@@ -10014,10 +10035,10 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 		bool const snow_film = _WaterView.SnowTheatre;
 		float const film_params[8] = {
 			snow_film ? 0.0f : _FilmDew, GL::FILM_DEW_DARKEN, GL::FILM_DEW_SATURATE, snow_film ? _SnowCover : _FilmDust,
-			snow_film ? 0.92f : (GpuSurfaceLook::DUST_R * film_lift),
-			snow_film ? 0.96f : (GpuSurfaceLook::DUST_G * film_lift),
-			snow_film ? 1.02f : (GpuSurfaceLook::DUST_B * film_lift),
-			snow_film ? 0.42f : GL::FILM_DUST_SHARE
+			snow_film ? (0.80f * art_tint[0]) : (GpuSurfaceLook::DUST_R * film_lift),
+			snow_film ? (0.84f * art_tint[1]) : (GpuSurfaceLook::DUST_G * film_lift),
+			snow_film ? (0.92f * art_tint[2]) : (GpuSurfaceLook::DUST_B * film_lift),
+			snow_film ? 0.48f : GL::FILM_DUST_SHARE
 		};
 		float gvar_params[24];
 		float gvar_a[64];
@@ -10509,6 +10530,11 @@ bool GpuTerrain_World_View_Active(void)
 bool GpuTerrain_Get_World_Texture(uint16_t *, int *, int *)
 {
 	return false;
+}
+
+uint16_t GpuTerrain_World_Depth_Index(void)
+{
+	return UINT16_MAX;
 }
 
 bool GpuTerrain_Get_World_Depth(uint16_t *)

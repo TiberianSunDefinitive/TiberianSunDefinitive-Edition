@@ -518,7 +518,8 @@ enum SurfaceKind : uint8_t {
 	SURF_HARD = 1,		// Road, rail, rock, pavement: grey chips and sparks.
 	SURF_SNOW = 2,
 	SURF_ICE = 3,
-	SURF_TIBERIUM = 4
+	SURF_TIBERIUM = 4,
+	SURF_WATER = 5		// Open water ricochet splash jet + ripple ring.
 };
 
 struct Pock
@@ -619,7 +620,7 @@ bool Water_Hit(Coord const & at)
 		return false;
 	}
 	CellClass const & c = Map[cell];
-	if (c.Land_Type() != LAND_WATER) {
+	if (c.Land_Type() != LAND_WATER && GpuTerrain_Water_Depth_At(at.X, at.Y) <= 0.05f) {
 		return false;
 	}
 	int const ground_z = Map.Get_Height_GL(at);
@@ -651,7 +652,7 @@ void Add_Ricochet(Coord at, int frame, unsigned seed)
 }
 
 
-void Add_Pock(Coord at, int frame, unsigned seed)
+void Add_Pock(Coord at, int frame, unsigned seed, bool water = false)
 {
 	at.Z = Map.Get_Height_GL(at);
 	Pock & p = _Pocks[_PockHead];
@@ -659,7 +660,7 @@ void Add_Pock(Coord at, int frame, unsigned seed)
 	p.At = at;
 	p.Frame = frame;
 	p.Seed = seed;
-	p.Surface = Surface_At(at);
+	p.Surface = water ? SURF_WATER : Surface_At(at);
 	p.Used = true;
 }
 
@@ -678,35 +679,53 @@ void Track_Bullet_Hits(void)
 		}
 		_SeenAnims[a->ID] = Frame;
 		Coord const at = a->Get_Coord();
-		if (!Visible(at) || Water_Hit(at)) {
+		if (!Visible(at)) {
 			continue;
 		}
+		bool const water = Water_Hit(at);
 		unsigned const seed = Mix(static_cast<unsigned>(a->ID), static_cast<unsigned>(at.X) * 73856093u ^ static_cast<unsigned>(at.Y) * 19349663u);
-		bool const ground = Ground_Hit(at);
+		bool const ground = !water && Ground_Hit(at);
 		if (!Is_Multi_Hit_Anim(*a)) {
-			if (ground) {
+			if (water) {
+				Add_Pock(at, Frame, seed, true);
+			} else if (ground) {
 				Add_Pock(at, Frame, seed);
 			} else {
 				Add_Ricochet(at, Frame, seed);
 			}
 			continue;
 		}
-		for (int s = 0; s < LD::MULTI_SHOTS; s++) {
+		int const multi_count = water ? 4 : LD::MULTI_SHOTS;
+		float const skip_ang = TWO_PI * Hash(seed, 77u);
+		float const skip_dx = std::cos(skip_ang);
+		float const skip_dy = std::sin(skip_ang);
+		for (int s = 0; s < multi_count; s++) {
 			unsigned const ss = Mix(seed, static_cast<unsigned>(s));
 			Coord c = at;
 			if (s > 0) {
-				float const ang = TWO_PI * Hash(ss, 1u);
-				float const rad = static_cast<float>(ground ? LD::MULTI_SPREAD : (LD::MULTI_SPREAD / 2)) * (0.3f + 0.7f * Hash(ss, 2u));
-				c.X += static_cast<int>(std::cos(ang) * rad);
-				c.Y += static_cast<int>(std::sin(ang) * rad);
+				if (water) {
+					float const step = 42.0f * static_cast<float>(s);
+					c.X += static_cast<int>(skip_dx * step);
+					c.Y += static_cast<int>(skip_dy * step);
+				} else {
+					float const ang = TWO_PI * Hash(ss, 1u);
+					float const rad = static_cast<float>(ground ? LD::MULTI_SPREAD : (LD::MULTI_SPREAD / 2)) * (0.3f + 0.7f * Hash(ss, 2u));
+					c.X += static_cast<int>(std::cos(ang) * rad);
+					c.Y += static_cast<int>(std::sin(ang) * rad);
+				}
 				if (!Map.In_Radar(c.As_Cell())) {
+					continue;
+				}
+				if (water && !Water_Hit(c)) {
 					continue;
 				}
 				if (ground && !Ground_Hit(c)) {
 					continue;
 				}
 			}
-			if (ground) {
+			if (water) {
+				Add_Pock(c, Frame + s * LD::MULTI_STAGGER, ss, true);
+			} else if (ground) {
 				Add_Pock(c, Frame + s * LD::MULTI_STAGGER, ss);
 			} else {
 				Add_Ricochet(c, Frame + s * LD::MULTI_STAGGER, ss);
@@ -726,6 +745,7 @@ void Surface_Colour(uint8_t surface, float & r, float & g, float & b)
 		case SURF_SNOW: r = 0.93f; g = 0.95f; b = 0.99f; break;
 		case SURF_ICE: r = 0.86f; g = 0.92f; b = 1.0f; break;
 		case SURF_TIBERIUM: r = 0.52f; g = 0.60f; b = 0.36f; break;
+		case SURF_WATER: r = 0.80f; g = 0.92f; b = 0.98f; break;
 		default: r = 0.62f; g = 0.55f; b = 0.42f; break;
 	}
 }
@@ -737,6 +757,7 @@ void Draw_Pocks(float now, float alpha, float dev)
 		return;
 	}
 	float const life = LD::POCK_LIFE_S * static_cast<float>(TICKS_PER_SECOND);
+	float const water_life = 28.0f;
 	float const puff_life = LD::PUFF_LIFE_S * static_cast<float>(TICKS_PER_SECOND);
 	for (int i = 0; i < LD::POCKS; i++) {
 		Pock & p = _Pocks[i];
@@ -744,7 +765,8 @@ void Draw_Pocks(float now, float alpha, float dev)
 			continue;
 		}
 		float const age = static_cast<float>(Frame - p.Frame) + alpha;
-		if (age > life) {
+		bool const water = p.Surface == SURF_WATER;
+		if (age > (water ? water_life : life)) {
 			p.Used = false;
 			continue;
 		}
@@ -757,6 +779,48 @@ void Draw_Pocks(float now, float alpha, float dev)
 		Project(p.At, x, y);
 		x += 0.5f;
 		y += 0.5f;
+		if (water) {
+			// Concentric surface ripple ring.
+			float const ru = std::clamp(age / water_life, 0.0f, 1.0f);
+			float const rx = 12.0f + 16.0f * Hash(p.Seed, 3u);
+			GpuCfxShape ring;
+			ring.List = GPU_CFX_GROUND;
+			ring.Blend = GPU_CFX_ALPHA;
+			ring.Kind = GPU_CFX_SPLASH;
+			ring.Seed = Hash(p.Seed, 4u);
+			ring.Age = ru;
+			ring.Time = now;
+			ring.R = 0.82f;
+			ring.G = 0.93f;
+			ring.B = 1.0f;
+			ring.A = 0.65f * (1.0f - ru) * dev;
+			ring.P[2] = 1.0f;
+			ring.P[3] = 0.07f;
+			GpuCfx_Box(ring, x, y, rx, rx * 0.52f, Ground_Depth(p.At, 2.0f));
+			// Sharp upward water jet needle + fine mist droplets.
+			if (age < 10.0f) {
+				float const ju = age / 10.0f;
+				float const jet_h = (11.0f + 9.0f * Hash(p.Seed, 5u)) * std::sin(3.14159265f * ju);
+				if (jet_h > 1.0f) {
+					GpuCfxShape jet;
+					jet.List = GPU_CFX_WORLD;
+					jet.Blend = GPU_CFX_ALPHA;
+					jet.Kind = GPU_CFX_PUFF;
+					jet.Seed = Hash(p.Seed, 6u);
+					jet.Age = ju;
+					jet.Time = now;
+					jet.R = 0.92f;
+					jet.G = 0.97f;
+					jet.B = 1.0f;
+					jet.A = 0.72f * (1.0f - ju) * dev;
+					jet.P[0] = 1.6f;
+					jet.P[2] = 0.3f;
+					GpuCfx_Box(jet, x, y - jet_h * 0.5f, 1.8f + 1.2f * ju, jet_h * 0.5f + 1.0f, Ground_Depth(p.At, 4.0f) - jet_h * 0.5f);
+				}
+				Sparks(p.At, p.At.Z, p.Seed, 3, 5.5f, 9.0f, 8.0f, age, 0.88f, 0.96f, 1.0f, 0.75f * dev, now);
+			}
+			continue;
+		}
 		bool const hard = p.Surface == SURF_HARD;
 		bool const white = p.Surface == SURF_SNOW || p.Surface == SURF_ICE;
 
@@ -2851,7 +2915,7 @@ bool DamageFX::Replaces_Hit_Anim(AnimClass const & anim)
 	if (!Map.In_Radar(at.As_Cell())) {
 		return false;
 	}
-	return !Water_Hit(at);
+	return true;
 }
 
 

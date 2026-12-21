@@ -235,7 +235,10 @@ namespace BuildOrder
 	 */
 	constexpr bool May_Hide(bool both_sides, bool is_factory, bool is_prerequisite)
 	{
-		return(!both_sides && !is_factory && !is_prerequisite);
+		(void)both_sides;
+		(void)is_factory;
+		(void)is_prerequisite;
+		return(false);
 	}
 
 

@@ -16,6 +16,7 @@
 #include "dsurface.h"
 #include "gpucompare.h"
 #include "surface.h"
+#include "video.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -228,6 +229,9 @@ void CompositeDirty_Mark_Surface(Surface const * surface, Rect const & rect)
 		return;
 	}
 	if (CompositeSurface != nullptr && surface == CompositeSurface) {
+		if (Video_Ui_Lifts_Composite_Rect(rect.X, rect.Y, rect.Width, rect.Height)) {
+			return;
+		}
 		Ensure_Composite_Configured(surface->Get_Width(), surface->Get_Height());
 		_CompositeRestoreGrid.Mark_Rect(rect);
 		_CompositeUploadGrid.Mark_Rect(rect);

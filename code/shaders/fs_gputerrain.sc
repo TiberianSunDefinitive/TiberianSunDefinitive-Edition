@@ -1908,7 +1908,7 @@ void main()
 
 	bool sun_on = u_sunShadow[0].x > 0.5 && (owner_inside > 0.5 || u_edgeFade.y > 8.5) && !(u_edgeFade.y > 3.5 && u_edgeFade.y < 4.5);
 	// The face an extra image's pixel stands on, for the sun shadow, crest cell-light feathering and the G-buffer normal (cliff faces lit by direction).
-	bool face_on = u_matGround[1].w > 0.0 && u_matGround[0].x > 0.5 && owner_inside > 0.5 && !water;
+	bool face_on = u_matGround[1].w > 0.0 && u_matGround[0].x > 0.5 && owner_inside > 0.5 && (!water || shorew);
 	bool sun_occ_ok = (u_sunShadow[0].x > 0.5 || u_matGround[1].w > 0.0) && (owner_inside > 0.5 || u_edgeFade.y > 8.5);
 	vec2 face_p = vec2(0.0, 0.0);
 	float face_z = 0.0;
@@ -1935,6 +1935,7 @@ void main()
 	float shade_v = (shade + 0.5) / 256.0;
 	vec2 slot = floor(v_texcoord1.zw + 0.5);
 	vec3 rgb;
+	vec3 snow_lit = vec3(0.0, 0.0, 0.0);
 	float g_row0 = 0.0;		// True colour: the lower of the two level rows around the band (relief taps).
 
 	if (u_terrainParams.w > 0.5) {
@@ -2008,6 +2009,8 @@ void main()
 				vec3 cm = texture2DLod(s_paletteLut, (slot + vec2(pal_idx, u_cellLight.y) + 0.5) * u_lutParams.xy, 0.0).rgb;
 				rgb = mix(rgb, cm * (band_f / u_cellLight.y) * cl.rgb, sat);
 			}
+			float base_mid = (u_cellLight.x > 0.5 && u_cellLight.y > 0.5) ? u_cellLight.y : 32.0;
+			snow_lit = min(cl.rgb * (band_f / base_mid) * lit_k * tint_k, vec3(1.25, 1.25, 1.25));
 			rgb *= lat_tone;
 			float pv1 = 0.0;
 			bool slope_xfade = lat_slope && slift_w > 0.002;
@@ -2219,7 +2222,7 @@ void main()
 			// Both lie on flat ground and slopes only: a cliff face keeps its art, both the part in an extra image that is no
 			// slope or ramp (as the context tint below) and the part a tile of no ground class (cliffs, rock) paints into
 			// its own diamond, which blended ground otherwise gives its neighbour's plain share.
-			bool film_own = u_gclassA[ci].w > 0.0;
+			bool film_own = (ci > 0) && (u_gclassA[ci].w > 0.0);
 			float film_flat = ((is_extra < 0.5 || lat_slope || ramp > 0.5) && film_own) ? plain : 0.0;
 			if (u_groundFilm[0].x > 0.0) {
 				float fgw = grass_w;
@@ -2235,17 +2238,6 @@ void main()
 				float fl = dot(rgb, lw3);
 				rgb = mix(rgb, u_groundFilm[1].rgb * fl, u_groundFilm[0].w * u_groundFilm[1].w * film_flat);
 			}
-#else
-			// Accumulated snow dusting on exposed dark rock/soil/roads in snow theaters (u_groundFilm[0].w).
-			bool snow_own = u_gclassA[ci].w > 0.0;
-			float snow_flat = ((is_extra < 0.5 || lat_slope || ramp > 0.5) && snow_own) ? plain : 0.0;
-			if (u_groundFilm[0].w > 0.0 && snow_flat > 0.0) {
-				float sn_noise = 0.55 + 0.45 * Wc_Noise(gg * 0.025);
-				float sl = dot(rgb, lw3);
-				float dark_mask = 1.0 - smoothstep(0.55, 0.88, sl);
-				float sw = clamp(u_groundFilm[0].w * u_groundFilm[1].w * snow_flat * sn_noise * dark_mask, 0.0, 0.65);
-				rgb = mix(rgb, u_groundFilm[1].rgb * mix(sl, 0.90, 0.55), sw);
-			}
 #endif
 			if (tibf > 0.0) {
 				float sk = tibf * plain;
@@ -2253,6 +2245,37 @@ void main()
 				rgb = mix(rgb, vec3(sl, sl, sl) * u_ground[12].xyz, u_ground[11].x * sk) * (1.0 - u_ground[11].y * sk);
 			}
 		}
+#ifdef TERRAIN_SNOW
+		// Accumulated snow dusting on flat/sloped open snow-theater ground (including GROUND_ROCK ci==9 dark rock/grey patches,
+		// excluding ci==0 cliff base diamonds, extra-image cliff faces, ice sheets, roads, pavement, and bridge heads).
+		bool snow_own = (ci > 0 && ci < 14) && (u_gclassA[ci].w > 0.0 || ci == 9);
+		if (u_groundFilm[0].w > 0.0 && snow_own && (is_extra < 0.5 || lat_slope || ramp > 0.5)) {
+			float open_share = 1.0;
+			if (field_on) {
+				float rock_grey = 0.0;
+				if (u_latBlend[0].x > 0.5) {
+					vec4 lw_cov = texture2DLod(s_latWide, vec2(clamp(lpos.x, 0.5, 511.5) * (1.0 / 512.0), clamp(lpos.y, 0.5, 511.5) * (1.0 / 1536.0)), 0.0);
+					rock_grey = lw_cov.r + lw_cov.b;
+				} else if (ci == 9) {
+					rock_grey = 1.0;
+				}
+				open_share = smoothstep(0.35, 0.85, clamp(gfield.g + rock_grey, 0.0, 1.0)) * (1.0 - smoothstep(0.25, 0.75, gfield.b));
+			}
+			float snow_flat = open_share * lat_shore_dry;
+			float ill_lum = dot(snow_lit, lw3);
+			if (snow_flat > 0.001 && ill_lum > 0.01) {
+				float sl = dot(rgb, lw3);
+				float est_albedo = clamp(sl / ill_lum, 0.0, 1.2);
+				float dark_mask = 1.0 - smoothstep(0.50, 0.80, est_albedo);
+				if (dark_mask > 0.001) {
+					float sn_noise = 0.45 + 0.55 * (0.65 * Wc_Noise(gg * 0.022) + 0.35 * Wc_Noise(gg * 0.061 + vec2(5.3, 2.7)));
+					float sw = clamp(u_groundFilm[0].w * u_groundFilm[1].w * snow_flat * sn_noise * dark_mask, 0.0, 0.62);
+					vec3 snow_col = min(u_groundFilm[1].rgb * snow_lit * (0.65 + 0.35 * clamp(est_albedo * 2.0, 0.0, 1.0)), vec3(1.0, 1.0, 1.0));
+					rgb = mix(rgb, snow_col, sw);
+				}
+			}
+		}
+#endif
 
 		// 2. Grass (GROUND_GREEN and the green blend tiles): wind bands and gusts, shimmer in the crests, the grass
 		// darker and more saturated when wet, depth between tufts and a sheen on blades facing the light, all from the

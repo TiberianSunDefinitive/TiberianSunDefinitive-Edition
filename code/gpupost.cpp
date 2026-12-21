@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "gpupost.h"
+#include "zoomdetail.h"
 #include "gpurectclamp.h"
 #include "tibglow.h"
 #include "frameprof.h"
@@ -2373,12 +2374,6 @@ static void Prepare_Fx_Copy(bgfx::ViewId view_id)
 	}
 	_FxCopyReady = false;
 	if (x1 < x0) {
-		if (bgfx::isValid(_FxCopy) && ++_FxCopyIdle > 240) {
-			bgfx::destroy(_FxCopy);
-			_FxCopy = BGFX_INVALID_HANDLE;
-			_FxCopyW = 0;
-			_FxCopyH = 0;
-		}
 		return;
 	}
 	_FxCopyIdle = 0;
@@ -2497,7 +2492,12 @@ static void Submit_Fx_List(int list, bgfx::ViewId view_id, float dx, float dy, G
 			}
 			bgfx::setVertexBuffer(0, &tvb);
 			bgfx::setIndexBuffer(&tib);
-			bgfx::setState(state, rgba);
+			if (list == GPU_FX_WORLD && ZoomDetail_Mask_Bound()) {
+				// Drawn into the sprites' view, whose second colour target is the full-detail mask: that stays as it is.
+				bgfx::setState(state | BGFX_STATE_BLEND_INDEPENDENT, BGFX_STATE_BLEND_FUNC_RT_1(BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ONE));
+			} else {
+				bgfx::setState(state, rgba);
+			}
 		};
 		if (pieces == nullptr) {
 			bind();
@@ -2852,19 +2852,6 @@ void GpuPost_Submit_Scene_Fx(uint16_t mutant_view_id, uint16_t view_id, int orig
 	_FxSceneSourceH = 0;
 	int const quads = int(_FxSceneCodes.size());
 	if ((quads <= 0 && _FxCloakGroups.empty() && !_FxAtmosOn) || !_Initialized || !bgfx::isValid(_FxSceneProg) || pieces == nullptr || piece_count <= 0) {
-		if (bgfx::isValid(_FxPostCopy) && ++_FxPostCopyIdle > 240) {
-			bgfx::destroy(_FxPostCopy);
-			_FxPostCopy = BGFX_INVALID_HANDLE;
-			_FxPostCopyW = 0;
-			_FxPostCopyH = 0;
-		}
-		if (bgfx::isValid(_FxMutantFb) && _FxPostCopyIdle > 240) {
-			bgfx::destroy(_FxMutantFb);
-			_FxMutantFb = BGFX_INVALID_HANDLE;
-			_FxMutantTex = BGFX_INVALID_HANDLE;
-			_FxMutantW = 0;
-			_FxMutantH = 0;
-		}
 		return;
 	}
 	_FxPostCopyIdle = 0;

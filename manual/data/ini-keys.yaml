@@ -14550,6 +14550,24 @@ GameSpeedBias:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+GarrisonArt:
+  key: GarrisonArt
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: GarrisonArt
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 GarrisonDamage:
   key: GarrisonDamage
   scopes:
@@ -40957,6 +40975,24 @@ ZoomCloser:
       source: code/spatialaudio.cpp
       guard: null
     level: SpatialAudio
+ZoomDetail:
+  key: ZoomDetail
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: ZoomDetail
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 ZoomInFactor:
   key: ZoomInFactor
   scopes:

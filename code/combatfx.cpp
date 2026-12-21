@@ -31,6 +31,7 @@
 #include "bullettype.h"
 #include "cell.h"
 #include "compositedirty.h"
+#include "sprite_replace.h"
 #include "globals.h"
 #include "gpucfx.h"
 #include "gpupost.h"
@@ -856,7 +857,7 @@ void Fx_Draw_Projectiles(FxTarget const & tgt, float a, Rect const & tactical_re
 			if (!Fx_Project(x - dx * 0.3f, y - dy * 0.3f, z - dz * 0.3f, tactical_rect, tail)) tail = head;
 			Fx_Draw_Soft(tgt, tail.X, tail.Y, 5, 3, 255, 165, 70, 170, true);
 			Fx_Draw_Soft(tgt, tail.X, tail.Y, 2, 2, 255, 240, 200, 200, true);
-		} else if (b->Class->IsArcing || b->Class->IsDropping) {
+		} else if (b->Class->IsArcing || b->Class->IsDropping || SpriteReplace::Is_Free_Fall_Bomb_Bullet(b->Class->IniName)) {
 			// Lobbed shells and falling bombs: a faint hot core only, no streak.
 			Fx_Draw_Soft(tgt, head.X, head.Y, 4, 2, 255, 190, 110, 120, true);
 		} else {

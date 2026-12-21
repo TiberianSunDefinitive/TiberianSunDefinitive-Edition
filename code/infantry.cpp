@@ -911,7 +911,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			TechnoClass * tech = cellptr->Cell_Building();
 
 			if (tech != NULL && (tech == NavCom || tech == TarCom)) {
-				if (RuleGate::Smart_Engineer_Dispatch() && Class->IsEngineer && tech->RTTI == RTTI_BUILDING && (House->Is_Player_Control() || tech->Tag == NULL)) {
+				if (RuleGate::Smart_Engineer_Dispatch() && Class->IsEngineer && tech->RTTI == RTTI_BUILDING && tech->Tag == NULL) {
 					BuildingClass * bldg = (BuildingClass *)tech;
 					bool const no_bridge_work = bldg->Class->IsBridgeRepairHut && !Map.Can_Repair_Bridge(bldg->Center_Coord());
 					bool const no_repair_work = !bldg->Class->IsBridgeRepairHut

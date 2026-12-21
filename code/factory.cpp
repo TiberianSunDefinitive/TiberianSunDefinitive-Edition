@@ -298,6 +298,13 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 	}
 
 	if (Object) {
+		if (Rule != NULL && Rule->Is_Base_Unit(&object)) {
+			int const own = object.Get_Ownable();
+			if (own != 0 && (own & (1 << Object->ActLike)) == 0) {
+				if ((own & (1 << HOUSE_BAD)) != 0) Object->ActLike = HOUSE_BAD;
+				else if ((own & (1 << HOUSE_GOOD)) != 0) Object->ActLike = HOUSE_GOOD;
+			}
+		}
 		House  = Object->House;
 		Balance = object.Cost_Of(House);
 		Object->PurchasePrice = Balance;

@@ -210,7 +210,15 @@ void GpuSprite_Set_Object_Light_Dir(float x, float y, float z, float share)
  * this frame's state and the tag the records being made now carry.
  */
 static float _WxState[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };	// Wet, rain, snow, dust, light level, clock.
+static float _WxTint[3] = { 1.0f, 1.0f, 1.0f };
 static WeatheringState _WxCurrent;
+
+void GpuSprite_Set_Surface_Tint(float r, float g, float b)
+{
+	_WxTint[0] = (r > 0.5f) ? ((r < 1.5f) ? r : 1.5f) : 0.5f;
+	_WxTint[1] = (g > 0.5f) ? ((g < 1.5f) ? g : 1.5f) : 0.5f;
+	_WxTint[2] = (b > 0.5f) ? ((b < 1.5f) ? b : 1.5f) : 0.5f;
+}
 
 void GpuSprite_Set_Surface_Weather(float wet, float rain, float snow, float dust, float ambient, float clock)
 {
@@ -632,6 +640,7 @@ void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, flo
 #include "veinramp.h"
 
 #include "tc32/tc_registry.hpp"
+#include "zoomdetail.h"
 
 #include <bgfx/bgfx.h>
 
@@ -1079,6 +1088,7 @@ bgfx::ViewId _MatView = 0;
 bool _MatViewSet = false;
 std::vector<SpriteVertex> _HiddenVerts;						// This bake's overlay quads (outlines, ground marks).
 float _WxBaked[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };	// _WxState as it was when the frame was baked.
+float _WxTintBaked[3] = { 1.0f, 1.0f, 1.0f };
 bool _WxBakedAny = false;									// A record of the baked frame is weathered.
 float _IonBaked[4] = { 0.0f, 0.0f, 0.0f, 0.0f };					// _IonState as it was when the frame was baked.
 float _IonSheenBaked[3] = { 0.55f, 0.45f, 1.0f };			// _IonSheen likewise.
@@ -3044,6 +3054,13 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 		}
 	}
 
+	// A frame drawn with a z-shape (garrison art) reads its depth from it as the 8-bit frame does; the crops differ in origin.
+	AtlasEntry zentry;
+	bool const zshape = rec.ZShape != nullptr;
+	if (zshape && !Ensure_Frame(rec.ZShape, rec.ZFrame, true, zentry)) {
+		return false;
+	}
+
 	/*
 	 * Parameters as for an 8-bit sprite, with p2.w = 1 marking TC32: p0.z is the slot's first
 	 * row in the TC32 light table, p4.z the unlit level ((levels - 1) >> 1, as TcBlitter uses).
@@ -3052,14 +3069,34 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 	float const texels[DATA_TEXELS][4] = {
 		{ float(entry.X), float(entry.Y), float(tc_slot * 2), 0.0f },
 		{ rec.TcLit ? 1.0f : 0.0f, float(rec.TcBlend), 0.0f, -1.0f },
-		{ float(GpuTerrain_Compute_Shade(rec.Intensity)), float(band), 0.0f, 1.0f },
+		{ float(GpuTerrain_Compute_Shade(rec.Intensity)), float(band), zshape ? 1.0f : 0.0f, 1.0f },
 		{ float(rec.TcZ0), float(rec.TcF0), float(rec.TcDen), float(rec.TcNum) },
 		{ float(rec.TcWrap), float(rec.TcRowTop - rec.TcY), float((levels - 1) >> 1), 0.0f },
-		{ 0.0f, 0.0f, 0.0f, 0.0f },
-		{ 0.0f, 0.0f, 0.0f, 0.0f },
+		{ float(zentry.X), float(zentry.Y), float(zentry.W), float(zentry.H) },
+		{ zshape ? float(rec.ZPointX + rec.TcX - rec.X) : 0.0f, zshape ? float(rec.ZPointY + rec.TcY - rec.Y) : 0.0f, 0.0f, 0.0f },
 		{ rec.ObjGain[0], rec.ObjGain[1], rec.ObjGain[2], rec.ObjLit ? 1.0f : 0.0f }
 	};
 	std::memcpy(data, texels, sizeof(texels));
+	if (_Mode == 1 && !rec.Ui && rec.TcBlend == BLEND_OPAQUE && !rec.Cloak && rec.CloakGroup < 0 && rec.FxIndex < 0 && !rec.GhostOnly && Warp_Of(rec) == nullptr) {
+		ZoomDetailSprite detail;
+		detail.Frame = rec.TcFrame;
+		detail.PageX = entry.X;
+		detail.PageY = entry.Y;
+		detail.X = rec.TcX;
+		detail.Y = rec.TcY;
+		detail.ClipX0 = rec.TcClipX0;
+		detail.ClipY0 = rec.TcClipY0;
+		detail.ClipX1 = rec.TcClipX1;
+		detail.ClipY1 = rec.TcClipY1;
+		detail.Lit = data[1 * 4 + 0];
+		detail.ShadeRow = data[2 * 4 + 0];
+		detail.BandTable = data[2 * 4 + 1];
+		detail.UnlitLevel = data[4 * 4 + 2];
+		detail.LightRow = data[0 * 4 + 2];
+		detail.DarkLamps = rec.DarkLamps && rec.Emis <= 0.0f && !rec.ObjLit;
+		detail.BuildingAnim = rec.BldAnim;
+		data[0 * 4 + 3] = float(ZoomDetail_Add(detail));	// The mask's number (fs_gpusprite.sc), 0 none, OVERLAY more for an overlay.
+	}
 	/*
 	 * TC32 infantry and units (E1) take the baked maps of their 8-bit frame, placed beside in the atlas:
 	 * texel 5 = that frame's place and size, texel 6 x, y = where this TC32 crop sits in it, and the
@@ -3068,10 +3105,11 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 	int tc_mat = 0;
 	bool const tc_lit = rec.ObjLit && rec.ObjDir[3] > 0.0f;
 	// The sun shading reads the same maps in daylight, with no light at the unit (share left 0).
-	if (_Mode == 1 && (tc_lit || _SunOn) && rec.Shape != nullptr && bgfx::isValid(_MatPage)) {
+	if (!zshape && _Mode == 1 && (tc_lit || _SunOn || rec.Weathered) && rec.Shape != nullptr && bgfx::isValid(_MatPage)) {
 		AtlasEntry plain;
 		if (Ensure_Frame(rec.Shape, rec.Frame, false, plain)
-			&& (plain.Mat == GpuMaterialLook::MAT_INFANTRY || plain.Mat == GpuMaterialLook::MAT_UNIT)) {
+			&& (plain.Mat == GpuMaterialLook::MAT_INFANTRY || plain.Mat == GpuMaterialLook::MAT_UNIT
+				|| plain.Mat == GpuMaterialLook::MAT_STRUCTURE || plain.Mat == GpuMaterialLook::MAT_OBJECT)) {
 			float const share = tc_lit ? std::max(rec.ObjDir[3], 1.0e-3f) : 0.0f;
 			data[4 * 4 + 3] = (rec.ObjDir[2] < 0.0f) ? -share : share;
 			data[5 * 4 + 0] = float(plain.X);
@@ -3978,6 +4016,7 @@ void GpuSprite_Shutdown(void)
 	_Program = BGFX_INVALID_HANDLE;
 
 	GpuVoxel_Shutdown();
+	ZoomDetail_Release();
 	Release_True_Colour_Resources();
 	bgfx::TextureHandle * const textures[] = { &_Atlas, &_Band[0], &_Data, &_Staging };
 	for (bgfx::TextureHandle * texture : textures) {
@@ -4139,6 +4178,7 @@ void GpuSprite_Begin_Frame(void)
 	_CastDescs.clear();
 	GpuSprite_Set_Light_Casters(0, nullptr);
 	GpuSprite_Set_Surface_Weather(0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+	GpuSprite_Set_Surface_Tint(1.0f, 1.0f, 1.0f);
 	GpuSprite_Set_Ion_Radiance(0.0f, false, 0.0f);
 	GpuSprite_Set_Weathering(false, 0, 0);
 	GpuSprite_Set_Apron(false, 0, 0, 0, 0.0f, 0);
@@ -4476,8 +4516,7 @@ bool GpuSprite_End_Body_Key(int & key, int & zox, int & zoy)
 		return false;
 	}
 	SpriteRecord const & rec = _Records[size_t(index)];
-	// A TC32 twin is drawn with the plain gradient instead of the z-shape.
-	if (rec.ZShape == nullptr || rec.Tc32) {
+	if (rec.ZShape == nullptr) {
 		return false;
 	}
 	key = rec.Z0;
@@ -4570,6 +4609,9 @@ void GpuSprite_Record_Tc32(ShapeSet const * shapefile, int shapenum, int base_x,
 		rec.TcNum = depth.Num;
 		rec.TcWrap = depth.Wrap;
 		rec.TcRowTop = depth.RowTop;
+		if (rec.ZShape != nullptr) {
+			rec.TcZ0 = rec.Z0;	// The z-shape counts from the bottom row of the 8-bit frame.
+		}
 	}
 }
 
@@ -5073,7 +5115,9 @@ static void Bake_Records(int tactw, int tacth)
 			g.Members.clear();
 		}
 		_CastPrims.clear();
+		ZoomDetail_Begin();
 		std::memcpy(_WxBaked, _WxState, sizeof(_WxBaked));	// Weather on surfaces: the state this frame was recorded under.
+		std::memcpy(_WxTintBaked, _WxTint, sizeof(_WxTintBaked));
 		std::memcpy(_IonBaked, _IonState, sizeof(_IonBaked));
 		std::memcpy(_IonSheenBaked, _IonSheen, sizeof(_IonSheenBaked));
 		_WxBakedAny = false;
@@ -5261,6 +5305,7 @@ static void Bake_Records(int tactw, int tacth)
 void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb_world, uint16_t tex_world_color, uint16_t tex_light, uint16_t, int tactw, int tacth, float const * proj)
 {
 	FrameProf::Scope prof(FrameProf::S_Sprite_Sub);
+	ZoomDetail_Set_Source(nullptr);
 	if (!_Available || !GpuSprite_Active || tactw <= 0 || tacth <= 0 || proj == nullptr) {
 		_Records.clear();
 		_Pixels.clear();
@@ -5295,7 +5340,9 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 	int const ui_batch_start = _BakedUiBatchStart;
 	bool const keep_scratch = GpuTerrain_World_View_Active();
 
-	bgfx::FrameBufferHandle const world = { fb_world };
+	// With full-detail sprites in a magnified view the world target has their mask as a second colour target.
+	bgfx::FrameBufferHandle world = { fb_world };
+	bool const detail_mask = ZoomDetail_World_Target(tex_world_color, GpuTerrain_World_Depth_Index(), tactw, tacth, &world.idx);
 	bgfx::setViewFrameBuffer(view_objects, world);
 	bgfx::setViewRect(view_objects, 0, 0, uint16_t(tactw), uint16_t(tacth));
 	bgfx::setViewClear(view_objects, BGFX_CLEAR_NONE);
@@ -5311,6 +5358,9 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 	// Slice 2: ground lights (Glow_Draw on the CPU) under every sprite, as the CPU draws them.
 	if (!capture) {
 		GpuPost_Submit_Ground_Glows(view_objects, tactw, tacth);
+	}
+	if (detail_mask) {
+		ZoomDetail_Clear_Mask(view_objects, tactw, tacth);
 	}
 
 	if (!_Batches.empty() && !_Indices.empty()) {	// A lone interface separator has nothing to draw.
@@ -5373,8 +5423,8 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 				GpuSurfaceLook::SNOW_COVER, GpuSurfaceLook::SNOW_UP_LO, GpuSurfaceLook::SNOW_UP_HI, GpuSurfaceLook::SNOW_GRAIN,
 				GpuSurfaceLook::DUST_COVER, GpuSurfaceLook::DUST_SIDE, GpuSurfaceLook::HOUSE_KEEP, GpuSurfaceLook::ROW_SHARE,
 				GpuSurfaceLook::ROW_LO, GpuSurfaceLook::ROW_HI, shadow_on ? _ShadowDark : 0.5f, shadow_on ? _ShadowReach : 0.0f,
-				GpuSurfaceLook::SNOW_R, GpuSurfaceLook::SNOW_G, GpuSurfaceLook::SNOW_B, PAINTED_SHADOW_DIR_X,
-				GpuSurfaceLook::DUST_R, GpuSurfaceLook::DUST_G, GpuSurfaceLook::DUST_B, PAINTED_SHADOW_DIR_Y,
+				GpuSurfaceLook::SNOW_R * _WxTintBaked[0], GpuSurfaceLook::SNOW_G * _WxTintBaked[1], GpuSurfaceLook::SNOW_B * _WxTintBaked[2], PAINTED_SHADOW_DIR_X,
+				GpuSurfaceLook::DUST_R * _WxTintBaked[0], GpuSurfaceLook::DUST_G * _WxTintBaked[1], GpuSurfaceLook::DUST_B * _WxTintBaked[2], PAINTED_SHADOW_DIR_Y,
 				wx_on ? _IonBaked[0] : 0.0f, wx_on ? _IonBaked[1] : 0.0f, _IonBaked[2], GpuSurfaceLook::ION_BASE_METAL,
 				_IonSheenBaked[0], _IonSheenBaked[1], _IonSheenBaked[2], shadow_on ? _ShadowSnowDay : 0.0f,
 				0.0f, 0.0f, 0.0f, 0.0f,
@@ -5761,6 +5811,21 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 				}
 			}
 			bgfx::discard(BGFX_DISCARD_ALL);
+			if (detail_mask) {
+				ZoomDetailSource source;
+				source.TcAtlas = _TcAtlas.idx;
+				source.TcAux = _TcAux.idx;
+				source.TcLight = _TcLightTex.idx;
+				source.Band = _Band[_Mode].idx;
+				source.Light = tex_light;
+				source.TcAtlasTexel = tc_params[0];
+				source.TcLightTexel = tc_params[1];
+				source.BandTexel = lut_params[2];
+				source.LightPass = tc_params[3] > 0.5f;
+				source.TactW = tactw;
+				source.TactH = tacth;
+				ZoomDetail_Set_Source(&source);
+			}
 		} else {
 			_Stats.Overflow += _Stats.Drawn;
 			_Stats.Drawn = 0;

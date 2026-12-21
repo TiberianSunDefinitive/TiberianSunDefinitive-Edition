@@ -440,10 +440,22 @@ void ShellScreenClass::Layout(void)
 	}
 	// A holotable screen draws into the holotable's page canvas; its own is not used.
 	bool const own = Holo_Screen();
-	Canvas.Resize(own ? 1 : ScreenWidth, own ? 1 : ScreenHeight, HoloModal);
+	Canvas.Resize(own ? 1 : ScreenWidth, own ? 1 : ScreenHeight, HoloModal || IngameModal);
 	Canvas.Set_Transform(Scale, OffX, OffY);
-	Frame16.assign((size_t)ScreenWidth * ScreenHeight, 0);
+	Frame16.assign((own || HoloModal) ? 0 : (size_t)ScreenWidth * ScreenHeight, 0);
 	Clean16.clear();
+	if (IngameModal && !BackPixels.empty()) {
+		Back16.resize((size_t)ScreenWidth * ScreenHeight);
+		ShellCanvasClass tmp;
+		if (tmp.Resize(ScreenWidth, ScreenHeight, false)) {
+			tmp.Draw_Pixels(BackPixels.data(), BackWidth, BackHeight, 0.0f, 0.0f, (float)ScreenWidth, (float)ScreenHeight, 255, false, false);
+			tmp.Copy_To_16(Back16.data(), ScreenWidth, ScreenWidth, ScreenHeight, 0, 0);
+		} else {
+			Back16.assign((size_t)ScreenWidth * ScreenHeight, 0);
+		}
+	} else {
+		Back16.clear();
+	}
 	Dirty = true;
 }
 
@@ -580,6 +592,7 @@ void ShellScreenClass::Redraw_Holo(bool present)
 		PageMarquees.Open = false;
 		if (Box_Width() > 0.0f && Box_Height() > 0.0f) {
 			Shell_Modal_Backing(Canvas, 0.0f, 0.0f, Box_Width(), Box_Height());
+			Canvas.Set_Clip(0.0f, 0.0f, Box_Width(), Box_Height());
 		}
 		Audio_Service_Streams();
 		Render(Canvas);
@@ -1027,6 +1040,58 @@ void ShellScreenClass::Redraw(void)
 		Redraw_Holo();
 		return;
 	}
+	if (IngameModal) {
+		bool const drew_ig = Dirty;
+		if (Dirty) {
+			Hits.clear();
+			Tips.clear();
+			Animating = false;
+			Canvas.Reset_Transform();
+			Canvas.Clear_Clip();
+			Canvas.Clear_Transparent();
+			if (Box_Width() <= 0.0f || Box_Height() <= 0.0f) {
+				Canvas.Fill(0.0f, 0.0f, (float)ScreenWidth, (float)ScreenHeight, 0x050708u, 216);
+			}
+			Canvas.Set_Transform(Scale, OffX, OffY);
+			if (MenuStudioSkin) {
+				PageSkin = Holo_Skin_For(Holo_Page_Theme());
+				Canvas.Set_Skin(&PageSkin);
+			}
+			if (Box_Width() > 0.0f && Box_Height() > 0.0f) {
+				Shell_Modal_Backing(Canvas, 0.0f, 0.0f, Box_Width(), Box_Height());
+				Canvas.Set_Clip(0.0f, 0.0f, Box_Width(), Box_Height());
+			}
+			Audio_Service_Streams();
+			Render(Canvas);
+			Audio_Service_Streams();
+			Canvas.Clear_Clip();
+			Draw_Dropdown(Canvas);
+			if (TipHover.Shown) {
+				Draw_Tip(Canvas);
+			}
+			if (MenuStudioSkin) {
+				Canvas.Set_Skin(nullptr);
+			}
+			Canvas.Sync();
+			GpuShell_Set_Ingame_Modal(Canvas.Get_Pixels(), Canvas.Get_Width(), Canvas.Get_Height());
+			if (!Back16.empty() && Back16.size() == Frame16.size()) {
+				Frame16 = Back16;
+			}
+			Dirty = false;
+		}
+		if (drew_ig) {
+			Shell_Copy_16(*HiddenSurface, Frame16.data(), ScreenWidth, ScreenHeight);
+			Update_Visible_Surface(HiddenSurface);
+			LastPresent = now;
+		} else if (now - LastPresent >= 33) {
+			Video_Present();
+			LastPresent = now;
+		}
+		if (drew_ig) {
+			Shell_Transition_Shown("the next screen");
+		}
+		return;
+	}
 	bool drew = Dirty;
 	LARGE_INTEGER frequency, t0, t1, t2, t3;
 	QueryPerformanceFrequency(&frequency);
@@ -1038,7 +1103,7 @@ void ShellScreenClass::Redraw(void)
 		Animating = false;
 		if (Backdrop && !BackPixels.empty()) {
 			Canvas.Reset_Transform();
-			Canvas.Draw_Pixels(BackPixels.data(), BackWidth, BackHeight, 0.0f, 0.0f, (float)ScreenWidth, (float)ScreenHeight);
+			Canvas.Draw_Pixels(BackPixels.data(), BackWidth, BackHeight, 0.0f, 0.0f, (float)ScreenWidth, (float)ScreenHeight, 1.0f, false);
 			Canvas.Set_Transform(Scale, OffX, OffY);
 		} else {
 			Canvas.Clear(ShellGrid::MASK_SENTINEL);
@@ -1051,6 +1116,9 @@ void ShellScreenClass::Redraw(void)
 			if (Box_Width() > 0.0f && Box_Height() > 0.0f) {
 				Shell_Modal_Backing(Canvas, 0.0f, 0.0f, Box_Width(), Box_Height());
 			}
+		}
+		if (Box_Width() > 0.0f && Box_Height() > 0.0f) {
+			Canvas.Set_Clip(0.0f, 0.0f, Box_Width(), Box_Height());
 		}
 		// The music is streamed from this thread, so it is fed between the stages of a frame
 		// and never runs dry while the screen is drawn.
@@ -1323,7 +1391,7 @@ int Shell_Get_Overlay_Exclusions(int * rects, int max)
 
 	int count = 0;
 	for (ShellScreenClass const * screen : _OpenScreens) {
-		if (screen == nullptr) {
+		if (screen == nullptr || screen->Is_Ingame_Modal()) {
 			continue;
 		}
 		int x = 0, y = 0, w = 0, h = 0;
@@ -1377,6 +1445,7 @@ void ShellScreenClass::Begin(void)
 	// Options or the achievements over the service record, is on top and owns the holotable's pass).
 	bool const over_holo = _OpenScreens.empty() || _OpenScreens.back()->HoloOwn;
 	HoloModal = !HoloOwn && Backdrop && over_holo && HoloShellClass::Get().Can_Modal();
+	IngameModal = !HoloOwn && !HoloModal && Backdrop && GpuShell_Ready();
 	_OpenScreens.push_back(this);
 	if (_TransitionLabel == nullptr) {
 		Shell_Mark_Transition("opening a screen");
@@ -1428,6 +1497,20 @@ void ShellScreenClass::End(void)
 		HoloShellClass::Get().Set_Modal(false);
 		GpuShell_Drop_Layer(HOLO_MODAL);
 		HoloModal = false;
+	}
+	if (IngameModal) {
+		IngameModal = false;
+		bool parent_modal = false;
+		for (auto it = _OpenScreens.rbegin(); it != _OpenScreens.rend(); ++it) {
+			if ((*it)->IngameModal) {
+				const_cast<ShellScreenClass *>(*it)->Dirty = true;
+				parent_modal = true;
+				break;
+			}
+		}
+		if (!parent_modal) {
+			GpuShell_Clear_Ingame_Modal();
+		}
 	}
 	if (HoloOwn) {
 		HoloShellClass::Get().Set_Under(HoloSavedPass, HoloSavedContext);
@@ -1977,12 +2060,23 @@ void ShellScreenClass::Toggle(ShellCanvasClass & canvas, float x, float y, bool 
 }
 
 
-void ShellScreenClass::Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch)
+void ShellScreenClass::Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch, char const * icon)
 {
 	bool hover = enabled && Is_Hover(id, arg);
 	if (hover) Shell_Quiet_Ground(canvas, x, y, w, h, true);
 	unsigned ink = enabled ? SHELL_WHITE : SHELL_RULE2;
 	float textx = x + SHELL_CYCLER_ARROW;
+	if (icon != nullptr && icon[0] != '\0') {
+		int iw = 0, ih = 0;
+		if (Shell_Image_Size(icon, iw, ih) && iw > 0 && ih > 0) {
+			float const box = std::max(16.0f, h - 14.0f);
+			float const sc = std::min(box / (float)iw, box / (float)ih);
+			float const dw = (float)iw * sc;
+			float const dh = (float)ih * sc;
+			canvas.Draw_Image(icon, textx, y + (h - dh) * 0.5f, dw, dh, enabled ? 245 : 120);
+			textx += dw + 14.0f;
+		}
+	}
 	if (swatch != 0xFFFFFFFF) {
 		canvas.Fill(textx, y + (h - 36.0f) / 2.0f, 36.0f, 36.0f, swatch);
 		textx += 56.0f;
@@ -1997,13 +2091,24 @@ void ShellScreenClass::Cycler(ShellCanvasClass & canvas, float x, float y, float
 }
 
 
-void ShellScreenClass::Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch)
+void ShellScreenClass::Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch, char const * icon)
 {
 	float const arrow = 40.0f;
 	bool hover = enabled && Is_Hover(id, arg);
 	if (hover) Shell_Quiet_Ground(canvas, x, y, w, h, true);
 	unsigned ink = enabled ? SHELL_WHITE : SHELL_RULE2;
 	float textx = x + arrow;
+	if (icon != nullptr && icon[0] != '\0') {
+		int iw = 0, ih = 0;
+		if (Shell_Image_Size(icon, iw, ih) && iw > 0 && ih > 0) {
+			float const box = std::max(14.0f, h - 12.0f);
+			float const sc = std::min(box / (float)iw, box / (float)ih);
+			float const dw = (float)iw * sc;
+			float const dh = (float)ih * sc;
+			canvas.Draw_Image(icon, textx, y + (h - dh) * 0.5f, dw, dh, enabled ? 245 : 120);
+			textx += dw + 10.0f;
+		}
+	}
 	if (swatch != 0xFFFFFFFF) {
 		float const box = std::min(30.0f, h - 12.0f);
 		canvas.Fill(textx, y + (h - box) / 2.0f, box, box, swatch);

@@ -171,7 +171,7 @@ namespace AtmosFeatures
 		if (relief) {
 			p[0] = std::clamp(RELIEF_SHARE * STRENGTH_RELIEF, 0.0f, 1.0f) * keep;
 			p[1] = 0.50f;
-			p[2] = 1.0f - 0.6f * night;
+			p[2] = 1.0f - 0.85f * night;
 		}
 		if (patches) {
 			p[3] = std::clamp(PATCH_SHARE * STRENGTH_PATCHES, 0.0f, 1.0f) * keep;

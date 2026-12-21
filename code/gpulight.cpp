@@ -1968,9 +1968,6 @@ bool GpuLight_Submit_Hdr(uint16_t energy_view, uint16_t const * bloom_views, int
 {
 	_HdrDrawn = false;
 	if (!GpuLight_Hdr_Wanted() || bloom_views == nullptr || pieces == nullptr || piece_count <= 0 || world_w != _View.Width || world_h != _View.Height) {
-		if (bgfx::isValid(_EnergyFb) && ++_HdrIdle > 1800) {
-			Destroy_Hdr_Targets();		// About half a minute without a flash: give the memory back.
-		}
 		return false;
 	}
 	if (!Ensure_Hdr_Targets(world_w, world_h)) {

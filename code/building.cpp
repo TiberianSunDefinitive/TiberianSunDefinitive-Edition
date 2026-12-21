@@ -169,6 +169,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "fog.h"
 #include "garrisonhold.h"
 #include "garrisonlook.h"
+#include "tc_engine_glue.h"
 #include "viewdiag.h"
 #include "turretsink.h"
 #include "globals.h"
@@ -267,6 +268,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -463,6 +465,11 @@ static Rect Garrison_Flag_Rect(BuildingClass const * building);
 static void Draw_Garrison_Barricades(BuildingClass const * building, Point2D const & point, Rect const & cliprect);
 static void Draw_Garrison_Accent(BuildingClass const * building, ShapeSet const * art, int frame, Point2D const & point, Rect const & cliprect);
 static Rect Garrison_Barricade_Rect(BuildingClass const * building);
+struct GarrisonArtStruct;
+static GarrisonArtStruct const * Garrison_Art(BuildingClass const * building);
+static Rect Garrison_Art_Rect(BuildingClass const * building);
+static Rect Garrison_Art_Area(BuildingClass const * building, Point2D const & size);
+static void Draw_Garrison_Art(BuildingClass const * building, GarrisonArtStruct const & art, ShapeSet const * body, int frame, Point2D const & point, Rect const & cliprect);
 static bool Garrison_Damaged_Look(BuildingClass const * building);
 static bool Garrison_Muzzle_Coord(BuildingClass const * building, int slot, Coord & coord);
 static void Garrison_Note_Shot(BuildingClass const * building, Coord const & target, WeaponTypeClass const * weapon);
@@ -526,6 +533,22 @@ static RGBClass Get_House_Garrison_RGB(HouseClass const * house)
 		}
 	}
 	return(RGBClass(200, 200, 200));
+}
+
+
+bool Building_Uses_Gpu_3D_Light(BuildingTypeClass const * bclass, bool gpu_lights)
+{
+	if (!gpu_lights || bclass == NULL || bclass->LightIntensity <= 0) {
+		return false;
+	}
+	char const * n = bclass->IniName;
+	if (n == NULL) {
+		return false;
+	}
+	if (bclass->IsInvisibleInGame) {
+		return false;
+	}
+	return stricmp(n, "GALITE") == 0 || stricmp(n, "GATECH") == 0;
 }
 
 
@@ -1410,7 +1433,8 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 	**	Garrison sandbag ring, back half: the segments that lie behind the structure in the
 	**	isometric view are laid down before the body so the body paints over them.
 	*/
-	if (Garrison_Sandbags_Shown(this)) {
+	GarrisonArtStruct const * garrison_art = Class->CanBeOccupied ? Garrison_Art(this) : NULL;
+	if (garrison_art == NULL && Garrison_Sandbags_Shown(this)) {
 		Draw_Garrison_Sandbags(this, xdrawpoint, xcliprect, true);
 	}
 
@@ -1432,7 +1456,9 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 	}
 	bool body_keyed = false;
 
-	if (cliprect.Height > 0) {
+	if (garrison_art != NULL) {
+		Draw_Garrison_Art(this, *garrison_art, shapefile, body_shapenum, drawpoint, xcliprect);
+	} else if (cliprect.Height > 0) {
 
 		/*
 		**	Actually draw the building shape.
@@ -1492,7 +1518,7 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 	**	Garrisoned look: window barricades and the front half of the sandbag ring
 	**	around its footprint.
 	*/
-	if (Class->CanBeOccupied && Garrison_Held(this)) {
+	if (garrison_art == NULL && Class->CanBeOccupied && Garrison_Held(this)) {
 		if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged)) {
 			// GPU world view: the body's own depth never hides the front sandbags where they overlap it.
 			GpuSprite_Set_Body_Front(body_keyed);
@@ -2185,10 +2211,10 @@ static bool Garrison_Held(BuildingClass const * building)
 }
 
 
-// The house whose colour the held look takes: the owner, or the player under [Benchmark] GarrisonShow.
+// The house whose colour the held look takes: the owner, or the player under [Benchmark] GarrisonShow (unless GarrisonOwner).
 static HouseClass const * Garrison_Look_House(BuildingClass const * building)
 {
-	return((Viewdiag_Garrison_Show() && PlayerPtr != NULL) ? PlayerPtr : building->House);
+	return((Viewdiag_Garrison_Show() && !Viewdiag_Garrison_Owner() && PlayerPtr != NULL) ? PlayerPtr : building->House);
 }
 
 
@@ -2376,6 +2402,7 @@ static void Garrison_Sandbag_Change_Check(BuildingClass const * building)
 	{
 		int ID;
 		int Signature;
+		Point2D Art;		// The size of the garrison drawing it was last drawn from, 0 none.
 	};
 	static std::unordered_map<BuildingClass const *, StateStruct> _state;
 
@@ -2387,20 +2414,25 @@ static void Garrison_Sandbag_Change_Check(BuildingClass const * building)
 	if (Garrison_Held(building) && building->BState != BSTATE_CONSTRUCTION) {
 		int house = (building->House != NULL ? building->House->ID + 1 : 0);
 		int manned = std::min(building->Cargo.How_Many(), 63);
-		signature = 1 + ((house * 64 + manned) * 2 + (Garrison_Damaged_Look(building) ? 1 : 0));
+		signature = 1 + (((house * 64 + manned) * 2 + (Garrison_Damaged_Look(building) ? 1 : 0)) * 2 + (Garrison_Art(building) != NULL ? 1 : 0));
 	} else if (Tech_Flag_Owned(building) && building->House != NULL) {
 		// A tech structure's roof takes its owner's colour, so a capture redraws it.
 		signature = 1 + (building->House->ID + 1) * 2 + (Garrison_Damaged_Look(building) ? 1 : 0);
 	}
 
+	Rect art = Garrison_Art_Rect(building);
+	Point2D const art_size(art.Width, art.Height);
+	Point2D old_size(0, 0);
 	bool changed;
 	auto found = _state.find(building);
 	if (found == _state.end() || found->second.ID != building->ID) {
 		changed = (signature != 0);
-		_state[building] = StateStruct{ building->ID, signature };
+		_state[building] = StateStruct{ building->ID, signature, art_size };
 	} else {
 		changed = (found->second.Signature != signature);
 		found->second.Signature = signature;
+		old_size = found->second.Art;
+		found->second.Art = art_size;
 	}
 
 	if (!changed || TacticalMap == NULL) return;
@@ -2413,6 +2445,14 @@ static void Garrison_Sandbag_Change_Check(BuildingClass const * building)
 	Rect bars = Garrison_Barricade_Rect(building);
 	if (bars.Is_Valid()) {
 		area = area.Is_Valid() ? Union(area, bars) : bars;
+	}
+	if (art.Is_Valid()) {
+		area = area.Is_Valid() ? Union(area, art) : art;
+	}
+	// The drawing can reach past the plain look that takes its place.
+	if (old_size.X > 0 && old_size.Y > 0) {
+		Rect const old_art = Garrison_Art_Area(building, old_size);
+		area = area.Is_Valid() ? Union(area, old_art) : old_art;
 	}
 	if (area.Is_Valid()) {
 		TacticalMap->Register_Dirty_Area(area);
@@ -2667,14 +2707,16 @@ static Rect Garrison_Flag_Rect(BuildingClass const * building)
 /// <summary>
 /// Draws the waving flag of the occupying house on the roof of a garrisoned structure, as
 /// seen by every player that can see the structure, and likewise the flag of a tech structure
-/// (Tech_Flag_Shown): neutral grey while unowned, the owner's colour once captured. Takes the
-/// structure's draw point.
+/// (Tech_Flag_Shown): neutral grey while unowned, the owner's colour once captured. None where the
+/// garrison drawing is shown, whose banner takes its place. Takes the structure's draw point.
 /// </summary>
 static void Draw_Garrison_Flag(BuildingClass const * building, Point2D const & point, Rect const & cliprect)
 {
 	if (LogicalSurface == NULL || TacticalMap == NULL) return;
 
 	if (!Garrison_Sandbags_Shown(building) && !Tech_Flag_Shown(building)) return;
+	// The garrison drawing shows the holder on its wall banner.
+	if (building->Class->CanBeOccupied && Garrison_Art(building) != NULL) return;
 
 	HouseClass const * house = Garrison_Look_House(building);
 	if (house == NULL) return;
@@ -3699,6 +3741,34 @@ static bool Shape_Frame_Pixels(ShapeSet const * shape, int frame, std::vector<un
 }
 
 
+/// <summary>
+/// Builds a shape of one uncompressed frame in the ShapeSet file layout: an 8-byte header, one 24-byte frame record
+/// (rectangle, flags, size, colour, data offset at byte 20), then the pixels. The caller keeps it for the session.
+/// </summary>
+static ShapeSet const * One_Frame_Shape(int canvas_w, int canvas_h, Rect const & rect, std::vector<unsigned char> const & pixels)
+{
+	static_assert(sizeof(ShapeSet) == 8, "ShapeSet header layout");
+	size_t const header = 8 + 24;
+	unsigned char * memory = new unsigned char[header + pixels.size()]();
+	short * head = reinterpret_cast<short *>(memory);
+	head[0] = 0;
+	head[1] = short(canvas_w);
+	head[2] = short(canvas_h);
+	head[3] = 1;
+	short * record = reinterpret_cast<short *>(memory + 8);
+	record[0] = short(rect.X);
+	record[1] = short(rect.Y);
+	record[2] = short(rect.Width);
+	record[3] = short(rect.Height);
+	record[4] = 0x01;		// transparent pixels, not RLE
+	record[5] = short(std::min<size_t>(pixels.size(), 0x7FFF));
+	int const offset = int(header);
+	std::memcpy(memory + 8 + 20, &offset, sizeof(offset));
+	std::memcpy(memory + header, pixels.data(), pixels.size());
+	return(reinterpret_cast<ShapeSet const *>(memory));
+}
+
+
 static bool Garrison_Roof_Inside(float const * px, float const * py, int n, float x, float y)
 {
 	bool in = false;
@@ -3884,30 +3954,7 @@ static ShapeSet const * Garrison_Roof_Shape(char const * image, ShapeSet const *
 	}
 	if (!any) return(NULL);
 
-	/*
-	**	One uncompressed frame in the ShapeSet file layout: an 8-byte header, one 24-byte frame
-	**	record (rectangle, flags, size, colour, data offset at byte 20), then the pixels.
-	*/
-	static_assert(sizeof(ShapeSet) == 8, "ShapeSet header layout");
-	size_t const header = 8 + 24;
-	unsigned char * memory = new unsigned char[header + out.size()]();
-	short * head = reinterpret_cast<short *>(memory);
-	head[0] = 0;
-	head[1] = short(art->Get_Width());
-	head[2] = short(art->Get_Height());
-	head[3] = 1;
-	short * record = reinterpret_cast<short *>(memory + 8);
-	record[0] = short(rect.X);
-	record[1] = short(rect.Y);
-	record[2] = short(w);
-	record[3] = short(h);
-	record[4] = 0x01;		// transparent pixels, not RLE
-	record[5] = short(std::min<size_t>(out.size(), 0x7FFF));
-	int const offset = int(header);
-	std::memcpy(memory + 8 + 20, &offset, sizeof(offset));
-	std::memcpy(memory + header, out.data(), out.size());
-
-	entry.Shape = reinterpret_cast<ShapeSet const *>(memory);
+	entry.Shape = One_Frame_Shape(art->Get_Width(), art->Get_Height(), Rect(rect.X, rect.Y, w, h), out);
 	return(entry.Shape);
 }
 
@@ -3942,6 +3989,220 @@ static void Draw_Garrison_Accent(BuildingClass const * building, ShapeSet const 
 
 	Draw_Shape(*LogicalSurface, *convert, accent, 0, point, cliprect,
 		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), NULL, 0, ZGRAD_90DEG, building->Apparent_Brightness(cell->Display_Object_Brightness()));
+}
+
+
+//----------------------------------------------------------------------------------------------
+// Garrison art (render only).
+//
+// A held structure whose type has a garrison drawing for the theatre and the health state is drawn from it: the body
+// with sandbags, crates and the banner in the holder's colour, in place of the sandbag ring, the window plates, the
+// roof accent and the roof flag. The occupant pips, fire effects, shadow and animations stay as they are. Anything missing (no
+// file, the damaged frame not delivered, the structure cloaked or in another state) keeps the plain look, whole.
+//
+// <art>_GT.SHP (temperate) or _GA.SHP (snow), with a .TC32 twin for true colour, loose or in a MIX file; the frames are
+// GarrisonLook::ArtFrameType. The canvas is centred on the draw point.
+//----------------------------------------------------------------------------------------------
+struct GarrisonArtStruct
+{
+	ShapeSet const * Shape = NULL;		// The garrison drawing.
+	int Body = 0;						// Its body frame for the health state.
+	bool Damaged = false;
+	ShapeSet const * Depth = NULL;		// The z-shape made for that frame, on the same canvas.
+	Point2D Stock;						// The pixel of the building z-shape that lies at the draw point.
+	int Lift = 0;						// Rows the drawing reaches below the original body.
+};
+
+
+/// <summary>
+/// Fetches the garrison drawing of an art name in this theatre, or NULL. Read once for the session.
+/// </summary>
+static ShapeSet const * Garrison_Art_Shape(char const * image)
+{
+	static std::map<std::string, ShapeSet const *> _cache;
+
+	std::string const name = std::string(image) + (Garrison_Art_Is_Snow() ? "_GA.SHP" : "_GT.SHP");
+	auto const found = _cache.find(name);
+	if (found != _cache.end()) return(found->second);
+
+	ShapeSet const *& entry = _cache[name];
+	entry = NULL;
+	CCFileClass file(name.c_str());
+	if (file.Is_Available()) {
+		ShapeSet const * shape = (ShapeSet const *)Load_Alloc_Data(file);
+		if (shape != NULL && shape->Get_Count() >= GarrisonLook::ART_FRAMES) {
+			entry = shape;
+			Tc32_On_Shp_Loaded(name.c_str(), shape);
+		} else {
+			delete[] const_cast<char *>(reinterpret_cast<char const *>(shape));
+		}
+	}
+	return(entry);
+}
+
+
+/// <summary>
+/// Fetches what the held structure is drawn from, or NULL when it keeps the plain look.
+/// </summary>
+static GarrisonArtStruct const * Garrison_Art(BuildingClass const * building)
+{
+	struct EntryStruct
+	{
+		std::string Image;
+		void const * Data = NULL;		// The original frame, its z-shape and the place in it the entry was made for.
+		void const * ZShape = NULL;
+		GarrisonArtStruct Art;
+	};
+	static std::map<std::tuple<BuildingTypeClass const *, bool, int>, EntryStruct> _cache;
+
+	if (!Options.GarrisonArt || !Garrison_Sandbags_Shown(building)) return(NULL);
+	if (building->Mission == MISSION_OPEN || building->Mission == MISSION_UNLOAD || building->Visual_Character() != VISUAL_NORMAL) return(NULL);
+	HouseClass const * house = Garrison_Look_House(building);
+	if (house == NULL || house->Scheme < 0 || house->Scheme >= ColorSchemes.Count() || ColorSchemes[house->Scheme] == NULL) return(NULL);
+
+	BuildingTypeClass const * type = building->Class;
+	ShapeSet const * body = (ShapeSet const *)building->Get_Image_Data();
+	if (type->IsInvisibleInGame || body == NULL || body->Get_Count() <= 0) return(NULL);
+	bool damaged = false;
+	int const frame = Garrison_Flag_Art_Frame(building, body, damaged);
+	if (frame != (damaged ? 1 : 0)) return(NULL);
+
+	ShapeSet const * shape = Garrison_Art_Shape(type->Graphic_Name());
+	if (shape == NULL) return(NULL);
+
+	void const * const data = body->Get_Data(frame);
+	ShapeSet const * const zshape = (type->Width() >= 6) ? NULL : (ShapeSet const *)BuildingTypeClass::BuildingZShape;
+	Point2D stock = Point2D(144, 172) + type->ZShapePointMove;
+	stock -= TacticalMap->Coord_To_Pixel_Absolute(Point2D((type->Width() * CELL_LEPTON) - CELL_LEPTON, (type->Height() * CELL_LEPTON) - CELL_LEPTON));
+
+	EntryStruct & entry = _cache[std::make_tuple(type, Garrison_Art_Is_Snow(), frame)];
+	if (entry.Data == data && data != NULL && entry.ZShape == zshape && entry.Art.Stock == stock && entry.Image == type->Graphic_Name()) {
+		return(entry.Art.Depth != NULL ? &entry.Art : NULL);
+	}
+	struct RetiredDepthStruct
+	{
+		ShapeSet const * Shape;
+		long Frame;
+	};
+	static std::vector<RetiredDepthStruct> _retired_depth;
+	if (!_retired_depth.empty()) {
+		long const now_frame = static_cast<long>(Frame);
+		for (auto it = _retired_depth.begin(); it != _retired_depth.end();) {
+			if (now_frame < it->Frame || now_frame - it->Frame > 120) {
+				delete[] const_cast<unsigned char *>(reinterpret_cast<unsigned char const *>(it->Shape));
+				it = _retired_depth.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+	if (entry.Art.Depth != NULL) {
+		_retired_depth.push_back({ entry.Art.Depth, static_cast<long>(Frame) });
+	}
+	entry = EntryStruct();
+	entry.Image = type->Graphic_Name();
+	entry.Data = data;
+	entry.ZShape = zshape;
+	entry.Art.Stock = stock;
+	entry.Art.Shape = shape;
+	entry.Art.Damaged = damaged;
+	entry.Art.Body = damaged ? GarrisonLook::ART_BODY_DAMAGED : GarrisonLook::ART_BODY;
+
+	std::vector<unsigned char> old_pixels;
+	std::vector<unsigned char> new_pixels;
+	if (!Shape_Frame_Pixels(body, frame, old_pixels) || !Shape_Frame_Pixels(shape, entry.Art.Body, new_pixels)) return(NULL);
+	int const width = shape->Get_Width();
+	int const height = shape->Get_Height();
+	Rect const old_rect = body->Get_Rect(frame);
+	Rect const new_rect = shape->Get_Rect(entry.Art.Body);
+	GarrisonLook::ArtImageStruct const old_image = { old_pixels.data(), old_rect.X - body->Get_Width() / 2, old_rect.Y - body->Get_Height() / 2, old_rect.Width, old_rect.Height };
+	GarrisonLook::ArtImageStruct const new_image = { new_pixels.data(), new_rect.X - width / 2, new_rect.Y - height / 2, new_rect.Width, new_rect.Height };
+	Rect const zrect = (zshape != NULL) ? zshape->Get_Rect(0) : Rect(0, 0, 0, 0);
+	entry.Art.Lift = (new_image.Y + new_image.H) - (old_image.Y + old_image.H);
+	entry.Art.Depth = One_Frame_Shape(width, height, Rect(0, 0, width, height), GarrisonLook::Art_Depth(old_image, new_image,
+		(zshape != NULL) ? static_cast<signed char const *>(zshape->Get_Data(0)) : NULL, zrect.Width, zrect.Height, stock.X, stock.Y, -width / 2, -height / 2, width, height));
+	return(&entry.Art);
+}
+
+
+/// <summary>
+/// Fetches the screen rectangle (tactical-relative, like Get_Render_Rect) the structure's garrison drawing covers;
+/// not valid when it is drawn with the plain look.
+/// </summary>
+static Rect Garrison_Art_Rect(BuildingClass const * building)
+{
+	GarrisonArtStruct const * art = (TacticalMap != NULL) ? Garrison_Art(building) : NULL;
+	if (art == NULL) return(Rect(0, 0, 0, 0));
+	return(Garrison_Art_Area(building, Point2D(art->Shape->Get_Width(), art->Shape->Get_Height())));
+}
+
+
+// The screen rectangle a drawing of that size covers, centred on the structure's draw point.
+static Rect Garrison_Art_Area(BuildingClass const * building, Point2D const & size)
+{
+	Point2D const at = TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord()) - Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+	return(Rect(at.X - size.X / 2, at.Y - size.Y / 2, size.X, size.Y));
+}
+
+
+/// <summary>
+/// Whose mark the banner of a holder carries. [Nod] can stand with Side=GDI in the rules, so Nod is asked first, as the HUD does.
+/// </summary>
+static GarrisonLook::BannerSideType Garrison_Banner_Side(HouseClass const * house)
+{
+	// The campaign's mutant houses can act like GDI.
+	if (Is_Neutral_Or_Special_House(house) || house->Class->House == HOUSE_MUTANT || house->Class->Side == SIDE_MUTANT) return(GarrisonLook::BANNER_PLAIN);
+	if (house->ActLike == HOUSE_BAD || house->Class->House == HOUSE_BAD || house->Class->Side == SIDE_NOD) return(GarrisonLook::BANNER_NOD);
+	if (house->ActLike == HOUSE_GOOD || house->Class->House == HOUSE_GOOD || house->Class->Side == SIDE_GDI) return(GarrisonLook::BANNER_GDI);
+	return(GarrisonLook::BANNER_PLAIN);
+}
+
+
+/// <summary>
+/// Draws a held structure from its garrison drawing: the body in the holder's colour, the original shadow, then the mark
+/// on the banner. Takes the place of the Techno_Draw_Object call of Draw_It and uses its depth and brightness.
+/// </summary>
+static void Draw_Garrison_Art(BuildingClass const * building, GarrisonArtStruct const & art, ShapeSet const * body, int frame, Point2D const & point, Rect const & cliprect)
+{
+	if (LogicalSurface == NULL) return;
+	HouseClass const * house = Garrison_Look_House(building);
+	ColorScheme * scheme = ColorSchemes[house->Scheme];
+	CellClass * cell = building->Get_Cell_Ptr();
+	int r_tint, g_tint, b_tint;
+	cell->Display_Tint(r_tint, g_tint, b_tint);
+	ConvertClass * convert = scheme->Converter_For_Tint(r_tint, g_tint, b_tint);
+	if (convert == NULL) return;
+
+	int const lift = TacticalMap->Z_Lepton_To_Pixel(building->Height);
+	int const brightness = building->Apparent_Brightness(cell->Display_Tile_Brightness() + (building->Class->IsTerrainPalette ? 0 : building->Class->ExtraLight));
+	ShapeFlags_Type const flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD | SHAPE_ZWRITE);
+	Point2D const centre(art.Shape->Get_Width() / 2, art.Shape->Get_Height() / 2);
+
+	GpuSprite_Begin_Body_Key();
+	Draw_Shape(*LogicalSurface, *convert, art.Shape, art.Body, point, cliprect, flags, NULL, building->Class->NormalZAdjust - lift - 2, ZGRAD_90DEG, brightness, art.Depth, 0, centre);
+	int key = 0;
+	int zox = 0;
+	int zoy = 0;
+	ShapeSet const * stock = (ShapeSet const *)BuildingTypeClass::BuildingZShape;
+	if (GpuSprite_End_Body_Key(key, zox, zoy) && stock != NULL && building->Class->Width() < 6) {
+		// The light pass knows the original body's pixels by their depth, which the drawing keeps.
+		Rect const zrect = stock->Get_Rect(0);
+		GpuLight_Set_Building_Body(building, key + art.Lift, zox + centre.X - art.Stock.X, zoy + centre.Y - art.Stock.Y,
+			static_cast<unsigned char const *>(stock->Get_Data(0)), zrect.Width, zrect.Height);
+	}
+
+	ConvertClass * own = building->Object_Converter();
+	if (DrawShapeShadows && own != NULL) {
+		Draw_Shape(*LogicalSurface, *own, body, frame + body->Get_Count() / 2, point, cliprect, ShapeFlags_Type(flags | SHAPE_DARKEN), NULL, -4 - lift);
+	}
+
+	RGBClass const colour = scheme->HSV;
+	int const mark = GarrisonLook::Art_Mark_Frame(Garrison_Banner_Side(house),
+		GarrisonLook::Art_White_Ink(colour.Get_Red(), colour.Get_Green(), colour.Get_Blue()), art.Damaged);
+	if (mark >= 0 && art.Shape->Get_Rect(mark).Width > 0) {
+		Draw_Shape(*LogicalSurface, *convert, art.Shape, mark, point, cliprect,
+			ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), NULL, 0, ZGRAD_90DEG, brightness);
+	}
 }
 
 
@@ -5346,8 +5607,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			if (LightSource == NULL) {
 				LightSource = new LightSourceClass(Center_Coord(), Class->LightVisibility, Class->LightIntensity, Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint);
 			}
-			LightSource->IsGpu3DLight = GpuSprite_Light_Frame() && !Class->IsInvisibleInGame
-				&& (stricmp(Class->IniName, "GALITE") == 0 || stricmp(Class->IniName, "GATECH") == 0);
+			LightSource->IsGpu3DLight = Building_Uses_Gpu_3D_Light(Class, GpuSprite_Light_Frame());
 			Update_Light_Source_Tint();
 			LightSource->Enable();
 		}
@@ -7195,8 +7455,7 @@ void BuildingClass::Grand_Opening(bool captured)
 				if (LightSource == NULL) {
 					LightSource = new LightSourceClass(Center_Coord(), Class->LightVisibility, Class->LightIntensity, Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint);
 				}
-				LightSource->IsGpu3DLight = GpuSprite_Light_Frame() && !Class->IsInvisibleInGame
-					&& (stricmp(Class->IniName, "GALITE") == 0 || stricmp(Class->IniName, "GATECH") == 0);
+				LightSource->IsGpu3DLight = Building_Uses_Gpu_3D_Light(Class, GpuSprite_Light_Frame());
 				Update_Light_Source_Tint();
 				LightSource->Enable();
 			}
@@ -12169,8 +12428,7 @@ void BuildingClass::Restore_Light_Source(void)
 		LightSource = new LightSourceClass(center, Class->LightVisibility, Class->LightIntensity, Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint);
 	}
 
-	LightSource->IsGpu3DLight = GpuSprite_Light_Frame() && !Class->IsInvisibleInGame
-		&& (stricmp(Class->IniName, "GALITE") == 0 || stricmp(Class->IniName, "GATECH") == 0);
+	LightSource->IsGpu3DLight = Building_Uses_Gpu_3D_Light(Class, GpuSprite_Light_Frame());
 	Update_Light_Source_Tint();
 
 	if (IsPoweredOn) {
@@ -15075,6 +15333,10 @@ Rect BuildingClass::Get_Render_Rect(void)
 		if (bars.Is_Valid()) {
 			rect = Union(rect, bars);
 		}
+		Rect art = Garrison_Art_Rect(this);
+		if (art.Is_Valid()) {
+			rect = Union(rect, art);
+		}
 		// The occupant pip row sits just above the body rectangle (Draw_Overlays).
 		Rect body = Class->Get_Draw_Rect() + pixel;
 		rect = Union(rect, Rect(pixel.X - (GARRISON_PIP_MAX * GARRISON_PIP_STEP) / 2 - 4, body.Y - 14, GARRISON_PIP_MAX * GARRISON_PIP_STEP + 8, 14));
@@ -15801,7 +16063,7 @@ void BuildingClass::Scatter_Incoming_Infantry(void) const
 			}
 		}
 	}
-	if (RuleGate::Smart_Engineer_Dispatch() && Class != NULL) {
+	if (RuleGate::Smart_Engineer_Dispatch() && Class != NULL && Tag == NULL) {
 		bool const bridge_hut = Class->IsBridgeRepairHut;
 		bool const bridge_done = bridge_hut && !Map.Can_Repair_Bridge(Center_Coord());
 		for (int i = 0; i < Infantry.Count(); i++) {

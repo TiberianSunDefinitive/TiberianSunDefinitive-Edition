@@ -246,9 +246,9 @@ site_exclusions:
 
   - path: code/video.cpp
     function: Video_Init
-    keys: [WorldFilterDebug]
+    keys: [WorldFilterDebug, ZoomDetailAB, ZoomDetailDebug, ZoomDetailSmallPage]
     classification: excluded
-    reason: A hidden evidence switch in the Debug section that paints the pixels the zoom's world filter writes magenta; it is not an authored setting.
+    reason: Hidden evidence switches in the Debug section that paint the pixels the zoom's world filter or its full-detail structures write magenta, turn the latter off and on by turns for a cost measurement or give them a small art page; they are not authored settings.
 
   - path: code/shellcutscenes.cpp
     function: Scan_Map
@@ -705,7 +705,7 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, CursorDump, DepotTest, DrawEvery, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonShow, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinCensus, VeinDump, VeinholeKill, VeinholeWake, WallSlope, WeatherTrace, Zoom]
+    keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, ContrailOff, CursorDump, DepotTest, DrawEvery, DriveCount, DriveCross, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonOwner, GarrisonShow, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinCensus, VeinDump, VeinholeKill, VeinholeWake, WallSlope, WeatherTrace, Zoom]
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
 

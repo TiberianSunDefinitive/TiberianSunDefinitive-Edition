@@ -391,6 +391,14 @@ class OptionsClass {
 		// display setting in [Video] GrassBlades.
 		bool GrassBlades;
 
+		// Are garrisoned civilian structures drawn with their own fortified artwork, where a drawing exists? When off they
+		// take the sandbag ring, window plates and roof band instead. [Video] GarrisonArt.
+		bool GarrisonArt;
+
+		// GPU world view, true-colour look: are structures whose true-colour art is larger than 1x shown at the art's own
+		// detail while the camera zoom magnifies the battlefield (zoomdetail.h)? [Video] ZoomDetail.
+		bool ZoomDetail;
+
 		// GPU world view, true-colour look: damage look of bridges, walls, fences, structures and terrain objects by their
 		// own damage stage (damagefx.h, docs/gpu_damage_look.md). A local display setting in [Video] DamageDetail.
 		bool DamageDetail;

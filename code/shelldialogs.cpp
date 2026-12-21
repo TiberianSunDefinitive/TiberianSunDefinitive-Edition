@@ -322,10 +322,12 @@ void GameMenuClass::Render(ShellCanvasClass & canvas)
 	float const h = Height;
 	unsigned const trim = Single ? 0xFFAD55u : 0x5CC7FFu;
 	// Subtle 2:1 dimetric grid + MenuStudio gold border-block over Shell_Modal_Backing (no double opaque fill).
+	canvas.Set_Clip(0.0f, 0.0f, w, h);
 	for (float gy = -w; gy < h + w; gy += 96.0f) {
 		canvas.Line(0.0f, gy, w, gy + w * 0.5f, 1.0f, 0xA3B99Au, 18);
 		canvas.Line(0.0f, gy + w * 0.5f, w, gy, 1.0f, 0xA3B99Au, 18);
 	}
+	canvas.Clear_Clip();
 	canvas.Fill(0.0f, 0.0f, w, 3.0f, trim);
 	canvas.Fill(0.0f, h - 3.0f, w, 3.0f, trim);
 	Panel_Head(canvas, 0.0f, 0.0f, w, "MSN", "MISSION PAUSED", Single ? SHELL_AMBER : SHELL_BLUE);

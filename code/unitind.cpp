@@ -279,19 +279,31 @@ bool Build_Text(TextEntry & entry, char const * text, unsigned rgb, float pixels
 {
 	ShellCanvasClass & fill = Canvas(0);
 	ShellCanvasClass & edge = Canvas(1);
-	if (!fill.Resize(16, 16)) {
-		return false;
+	if (fill.Get_Width() < 64 || fill.Get_Height() < 64) {
+		if (!fill.Resize(512, 128) || !edge.Resize(512, 128)) {
+			return false;
+		}
 	}
 	fill.Reset_Transform();
 	float const width = fill.Measure(text, SHELL_FONT_BODY_BOLD, pixels);
 	int const pad = 3 + (int)std::ceil(pixels * 0.2f);
 	int const w = (int)std::ceil(width) + pad * 2;
 	int const h = (int)std::ceil(pixels * 1.4f) + pad * 2;
-	if (w < 4 || h < 4 || w > 512 || !fill.Resize(w, h) || !edge.Resize(w, h)) {
+	if (w < 4 || h < 4 || w > 512) {
+		return false;
+	}
+	int const cw = std::max(fill.Get_Width(), w);
+	int const ch = std::max(fill.Get_Height(), h);
+	if ((fill.Get_Width() < w || fill.Get_Height() < h) && !fill.Resize(cw, ch)) {
+		return false;
+	}
+	if ((edge.Get_Width() < w || edge.Get_Height() < h) && !edge.Resize(cw, ch)) {
 		return false;
 	}
 	fill.Reset_Transform();
 	edge.Reset_Transform();
+	fill.Set_Clip(0.0f, 0.0f, (float)w, (float)h);
+	edge.Set_Clip(0.0f, 0.0f, (float)w, (float)h);
 	fill.Clear(0x000000);
 	edge.Clear(0x000000);
 	float const reach = std::max(1.0f, pixels * 0.09f);
@@ -302,6 +314,8 @@ bool Build_Text(TextEntry & entry, char const * text, unsigned rgb, float pixels
 	fill.Text((float)pad, (float)pad, text, SHELL_FONT_BODY_BOLD, pixels, 0xFFFFFF);
 	fill.Sync();
 	edge.Sync();
+	fill.Clear_Clip();
+	edge.Clear_Clip();
 
 	Rgb const ink(rgb);
 	Rgb const dark(INK_OUTLINE);
@@ -515,22 +529,50 @@ void UnitInd_Rank(Point2D const & center, int rank)
 	}
 	float const s = UnitInd_Scale();
 	float const x = (float)center.X + 0.5f, y = (float)center.Y + 0.5f;
+	// Faceted two-tone metallic rank marks (FieldHUD/selection.js:24-31).
+	Rgb const outline(0x090904u);
 	if (rank == UNITIND_RANK_ELITE) {
-		// Elite is a gold five-pointed star, so it never reads as the veteran's chevron.
-		float const r_out = 3.6f * s, r_in = 1.55f * s;
-		float const pad = std::max(0.75f, 0.60f * s);
-		// The dark border (the star grown by 1.15 pad joined with a band of half width pad along its outline), then
-		// the gold star over it: one coverage quad each (fs_weather kind 10), whose edges fade over one pixel at every
-		// display scale as the chevron's strokes do, where filled polygons stepped (unitindlogic.h Star_Signed_Distance).
-		Rgb const dark(INK_OUTLINE), gold(INK_GOLD_HI);
-		GpuPost_Add_Overlay_Star(x, y, r_out, r_in, pad, dark.R, dark.G, dark.B, 1.0f);
-		GpuPost_Add_Overlay_Star(x, y, r_out, r_in, 0.0f, gold.R, gold.G, gold.B, 1.0f);
+		float const u = 0.40f * s;
+		float const r_out = 9.0f * u;
+		float const r_in = 3.97f * u;
+		float const pad = std::max(0.75f, 1.5f * u);
+		Rgb const body(0xEA941Au), glint(0xFFF1A6u);
+		GpuPost_Add_Overlay_Star(x, y, r_out, r_in, pad, outline.R, outline.G, outline.B, 1.0f);
+		GpuPost_Add_Overlay_Star(x, y, r_out, r_in, 0.0f, body.R, body.G, body.B, 1.0f);
+		static float const tris[5][4] = {
+			{  0.0f, -9.0f,  2.6f, -3.0f },
+			{  9.0f, -2.5f,  4.1f,  1.9f },
+			{  5.5f,  8.0f,  0.0f,  4.7f },
+			{ -5.5f,  8.0f, -4.1f,  1.9f },
+			{ -9.0f, -2.5f, -2.6f, -3.0f },
+		};
+		for (int i = 0; i < 5; ++i) {
+			GpuPost_Add_Overlay_Quad(x, y, x + tris[i][0] * u, y + tris[i][1] * u, x + tris[i][2] * u, y + tris[i][3] * u, x, y, glint.R, glint.G, glint.B, 1.0f);
+		}
 		return;
 	}
 
-	float const w = 2.6f * s, h = 1.7f * s;
-	float const xy[6] = { x - w, y + h * 0.5f, x, y - h * 0.5f, x + w, y + h * 0.5f };
-	Outlined_Polyline(xy, 3, 0.55f * s, INK_GOLD_HI, 1.0f, std::max(0.75f, 0.55f * s));
+	float const u = 0.36f * s;
+	float const half = std::max(0.65f, 1.35f * u);
+	float const border[14] = {
+		x - 9.0f * u, y + 1.0f * u,
+		x,            y - 6.0f * u,
+		x + 9.0f * u, y + 1.0f * u,
+		x + 9.0f * u, y + 7.0f * u,
+		x,            y,
+		x - 9.0f * u, y + 7.0f * u,
+		x - 9.0f * u, y + 1.0f * u,
+	};
+	for (int i = 0; i < 6; ++i) {
+		Stroke(border[i * 2], border[i * 2 + 1], border[i * 2 + 2], border[i * 2 + 3], half, 0x090904u, 1.0f);
+	}
+	Rgb const body(0xAD8742u), glint(0xFFE091u);
+	// Left & right folded brass wings.
+	GpuPost_Add_Overlay_Quad(x - 9.0f * u, y + 1.0f * u, x, y - 6.0f * u, x, y, x - 9.0f * u, y + 7.0f * u, body.R, body.G, body.B, 1.0f);
+	GpuPost_Add_Overlay_Quad(x, y - 6.0f * u, x + 9.0f * u, y + 1.0f * u, x + 9.0f * u, y + 7.0f * u, x, y, body.R, body.G, body.B, 1.0f);
+	// Upper highlight glints matching selection.js.
+	GpuPost_Add_Overlay_Quad(x - 9.0f * u, y + 1.0f * u, x, y - 6.0f * u, x, y, x - 9.0f * u, y + 7.0f * u, glint.R, glint.G, glint.B, 1.0f);
+	GpuPost_Add_Overlay_Quad(x, y - 6.0f * u, x + 9.0f * u, y + 1.0f * u, x + 9.0f * u, y + 3.0f * u, x, y - 4.0f * u, glint.R, glint.G, glint.B, 1.0f);
 }
 
 

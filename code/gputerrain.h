@@ -883,6 +883,7 @@ void GpuTerrain_Submit_Water_Fx(int stage, uint16_t view_id, int origin_x, int o
 // can be sampled (z-buffer units / 65535, cleared to 1.0). Render-only (the weather layer's
 // per-pixel occlusion test); nothing reads it back.
 bool GpuTerrain_Get_World_Depth(uint16_t * idx);
+uint16_t GpuTerrain_World_Depth_Index(void);	// The depth target the world is drawn with this frame, before the world is ready to show.
 
 // The partial G-buffer (gpumaterial.h layout; docs/gpu_material_maps.md), under the same
 // conditions, when it exists. Render-only: the light pass samples it; nothing reads it back.

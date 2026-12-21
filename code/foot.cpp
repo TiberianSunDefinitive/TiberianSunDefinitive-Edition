@@ -1215,7 +1215,8 @@ bool FootClass::Fixed_Gun_Bears(Coord const & coord, bool range_scan) const
 		return(true);
 	}
 	DirType const toward = ::Direction(Center_Coord(), coord);
-	return(ReverseMove::In_Arc(PrimaryFacing.Current().Facing, toward.Facing, ReverseMove::Arc_From_Degrees(Rule->ReverseFireArc)));
+	int const arc = std::max(ReverseMove::Arc_From_Degrees(type->TurretArc), ReverseMove::Arc_From_Degrees(Rule->ReverseFireArc));
+	return(ReverseMove::In_Arc(PrimaryFacing.Current().Facing, toward.Facing, arc));
 }
 
 
@@ -3071,8 +3072,7 @@ void FootClass::Per_Cell_Process(PCPType why)
 			*/
 			if (cellptr->IsHorizontalLine) {
 				for (int index = 0; index < Map.MapRect.Width; index++) {
-					cellptr = &Map[Cell(index+Map.MapRect.X, y)];
-					tag = cellptr->Tag;
+					tag = Map[Cell(index+Map.MapRect.X, y)].Tag;
 					if (tag != NULL) {
 						if (tag->Is_Cross_Horizontal()) {
 							tag->Spring(TEVENT_CROSS_HORIZONTAL, this, PositionCell);
@@ -4389,18 +4389,11 @@ int FootClass::Do_MISSION_RETREAT(void)
 
 	// An emptied support power drop vehicle that tunnels burrows where it stands and is removed.
 	if (RTTI == RTTI_UNIT && TClass->MZone == MZONE_SUBTERANNEAN && SuperClass::Is_Support_Loaner(this) && !Cargo.Is_Something_Attached()) {
-
-		// IsDropship= on a tunneller: it digs itself in nose first and is removed once it is under the ground.
-		if (TClass->IsDropship) {
-			if (In_Which_Layer() != LAYER_UNDERGROUND) {
-				if (!Locomotion->Is_Moving()) {
-					Cell const ahead = Adjacent_Cell(PositionCell, PrimaryFacing.Current().As_Dir8());
-					Locomotion->Move_To(Map[ahead].Cell_Coord());
-				}
-				return(1);
+		if (In_Which_Layer() != LAYER_UNDERGROUND) {
+			if (!Locomotion->Is_Moving()) {
+				Cell const ahead = Adjacent_Cell(PositionCell, PrimaryFacing.Current().As_Dir8());
+				Locomotion->Move_To(Map[ahead].Cell_Coord());
 			}
-			Stun();
-			Delete_Me();
 			return(1);
 		}
 		Sound_Effect(Rule->DigSound, Center_Coord());

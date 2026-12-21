@@ -11,6 +11,7 @@
 // docs/gpu_combat_effects.md). Render-only: nothing here reads game state or reads back.
 
 #include "gpucfx.h"
+#include "zoomdetail.h"
 #include "cfxdepth.h"
 #include "gpurectclamp.h"
 #include "frameprof.h"
@@ -366,6 +367,24 @@ void GpuCfx_Quad(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4]
 }
 
 
+void GpuCfx_Corners(int list, int blend, int kind, GpuCfxCorner const (&corners)[4])
+{
+	GpuCfxShape s;
+	s.List = list;
+	if (!Accept(s)) {
+		return;
+	}
+	for (GpuCfxCorner const & c : corners) {
+		_Verts[list].push_back(CfxVertex{ c.X, c.Y, c.T0[0], c.T0[1], c.T0[2], c.T0[3],
+			float(kind), c.T1[0], c.T1[1], c.T1[2],
+			c.Z, c.T2[0], c.T2[1], c.T2[2],
+			c.Rgba[0], c.Rgba[1], c.Rgba[2], c.Rgba[3] });
+	}
+	_Blends[list].push_back(uint8_t(blend));
+	++_Quads;
+}
+
+
 int GpuCfx_Count(int list)
 {
 	return (list >= 0 && list < GPU_CFX_LISTS) ? int(_Blends[list].size()) : 0;
@@ -527,7 +546,12 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 			bgfx::setUniform(_GroundParams, ground);
 			bgfx::setVertexBuffer(0, &tvb);
 			bgfx::setIndexBuffer(&tib);
-			bgfx::setState(state, rgba);
+			if (list == GPU_CFX_WORLD && ZoomDetail_Mask_Bound()) {
+				// Drawn into the sprites' view, whose second colour target is the full-detail mask: that stays as it is.
+				bgfx::setState(state | BGFX_STATE_BLEND_INDEPENDENT, BGFX_STATE_BLEND_FUNC_RT_1(BGFX_STATE_BLEND_ZERO, BGFX_STATE_BLEND_ONE));
+			} else {
+				bgfx::setState(state, rgba);
+			}
 		};
 		if (pieces == nullptr || piece_count <= 0) {
 			bind();

@@ -684,6 +684,11 @@ void ScrollClass::Scroll_AI(void)
 		_KeyScrollState.Reset();
 		return;
 	}
+	if (!IgnoreInput && Hud_Panel_At(MouseCursor->Get_Mouse_Point())) {
+		_KeyScrollState.Reset();
+		HoverObject = NULL;
+		return;
+	}
 
 	if (!IgnoreInput) {
 		Point2D tacti = TacticalRect.Top_Left();
@@ -819,6 +824,18 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 	// A press that belongs to an open HUD wheel is the wheel's; it reaches the wheel through the input queue.
 	if ((message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN)
 		&& Hud_Wheel_Takes_Press(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y), message == WM_LBUTTONDOWN)) {
+		return;
+	}
+
+	// A press or release over any clickable HUD panel (PASSENGERS popup, support powers, etc.) belongs to the HUD, never the map.
+	if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_RBUTTONDOWN || message == WM_RBUTTONUP)
+		&& Hud_Panel_At(Point2D(MAKEPOINTS(lParam).x, MAKEPOINTS(lParam).y))) {
+		if (IsMouseDown && (message == WM_LBUTTONUP || message == WM_RBUTTONUP)) {
+			Abort_Drag_Select();
+			IsMouseDown = false;
+			ReleaseCapture();
+			MovePreview::Release();
+		}
 		return;
 	}
 

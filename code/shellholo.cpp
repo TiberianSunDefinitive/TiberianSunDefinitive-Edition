@@ -13,8 +13,12 @@
 
 #include "globals.h"
 #include "goptions.h"
+#include "building.h"
+#include "cell.h"
+#include "factory.h"
 #include "house.h"
 #include "houstype.h"
+#include "unittype.h"
 #include "scenario.h"
 #include "session.h"
 #include "_rules.h"
@@ -746,6 +750,14 @@ ShellThemeMode Shell_Resolve_Theme_Option(int option_value, int tourside)
 }
 
 
+ShellThemeMode Wdt_Locked_Theme(int tour_side, int fallback_option)
+{
+	if (tour_side == 3 || tour_side == 5) return(SHELL_THEME_NOD);
+	if (tour_side == 2) return(SHELL_THEME_GDI);
+	return(Shell_Resolve_Theme_Option(fallback_option, 0) == SHELL_THEME_NOD ? SHELL_THEME_NOD : SHELL_THEME_GDI);
+}
+
+
 ShellThemeMode Shell_Resolve_Theme(int tourside)
 {
 	return(Shell_Resolve_Theme_Option(Options.ShellTheme, tourside));
@@ -930,6 +942,52 @@ void HoloShellClass::Commit_Page(double seconds)
 }
 
 
+bool HoloShellClass::Can_Reuse_Page(int width, int height) const
+{
+	if (!PageValid[PageFront - HOLO_PAGE_A] || !GpuShell_Has_Layer(PageFront)) {
+		return(false);
+	}
+	if (Page.Get_Width() != width || Page.Get_Height() != height) {
+		return(false);
+	}
+	int lw = 0, lh = 0;
+	if (!GpuShell_Layer_Size(PageFront, &lw, &lh) || lw != width || lh != height) {
+		return(false);
+	}
+	return(HoloAnim::Progress(Clock, PageStart, PageLength) >= 1.0);
+}
+
+
+ShellCanvasClass & HoloShellClass::Reuse_Page(int width, int height, float scale, float offx, float offy)
+{
+	Page.Resize(width, height, true);
+	Page.Clear_Clip();
+	Page.Set_Transform(scale, offx, offy);
+	return(Page);
+}
+
+
+void HoloShellClass::Commit_Page_Rects(HoloRectType const * rects, int count)
+{
+	Page.Sync();
+	float scale = 1.0f, offx = 0.0f, offy = 0.0f;
+	Page.Get_Transform(scale, offx, offy);
+	int const pw = Page.Get_Width();
+	int const ph = Page.Get_Height();
+	uint32_t const * px = Page.Get_Pixels();
+	for (int i = 0; i < count; ++i) {
+		HoloRectType const & r = rects[i];
+		int const x0 = std::max(0, (int)std::floor(offx + r.X * scale));
+		int const y0 = std::max(0, (int)std::floor(offy + r.Y * scale));
+		int const x1 = std::min(pw, (int)std::ceil(offx + (r.X + r.W) * scale));
+		int const y1 = std::min(ph, (int)std::ceil(offy + (r.Y + r.H) * scale));
+		if (x1 > x0 && y1 > y0) {
+			GpuShell_Upload_Rect(PageFront, px, pw, x0, y0, x1 - x0, y1 - y0);
+		}
+	}
+}
+
+
 bool HoloShellClass::Layers_Lost(void)
 {
 	if (Generation == GpuShell_Generation() && PageValid[PageFront - HOLO_PAGE_A] && GpuShell_Has_Layer(PageFront)) {
@@ -1101,6 +1159,19 @@ void HoloShellClass::Release(void)
 	Ids.shrink_to_fit();
 	Pulses.clear();
 	Hud.Resize(1, 1, true);
+	CampaignStageCanvas.Resize(1, 1, true);
+	CampaignStageKey.clear();
+	CampaignStageGen = 0;
+	CampaignStageLastClock = -10.0;
+	CampaignStageRect = {};
+	HudLastUploadClock = -10.0;
+	HudLastInteractKey.clear();
+	HudLastPoseKey.clear();
+	HudLastArea = {};
+	HudLastOrderHit = {};
+	HudLastGen = 0;
+	HudLastScrimActive = false;
+	HudLastScrimTour = false;
 	Page.Resize(1, 1, true);
 	Sprite.Resize(1, 1, true);
 	ChipBoard.Resize(1, 1, true);
@@ -1126,6 +1197,7 @@ void HoloShellClass::Release(void)
 	WordmarkFrame = -999;
 	WordmarkGen = 0;
 	for (SpinCacheType & sc : SpinCache) sc = SpinCacheType();
+	std::fill(std::begin(SpinAtlasGen), std::end(SpinAtlasGen), 0u);
 	std::fill(std::begin(SpriteValid), std::end(SpriteValid), false);
 	PageValid[0] = PageValid[1] = false;
 	PageStart = -10.0;
@@ -1448,8 +1520,8 @@ HoloGlobeDataType * Build_Globe(std::shared_ptr<GlobeCancelType> cancel)
 		if (Shell_Resolve_File(L"Shell\\EARTH_BMNG.JPG", bmng_path, MAX_PATH * 2)) {
 			Gdiplus::Bitmap bmng(bmng_path);
 			if (bmng.GetLastStatus() == Gdiplus::Ok && bmng.GetWidth() > 0 && bmng.GetHeight() > 0) {
-				int const sw = std::min(4096, (int)bmng.GetWidth());
-				int const sh = std::min(2048, (int)bmng.GetHeight());
+				int const sw = std::min(8192, (int)bmng.GetWidth());
+				int const sh = std::min(4096, (int)bmng.GetHeight());
 				std::vector<uint32_t> sat_top((size_t)sw * sh, 0u);
 				{
 					Gdiplus::Bitmap dst(sw, sh, sw * 4, PixelFormat32bppARGB, (BYTE *)sat_top.data());
@@ -1640,6 +1712,7 @@ void HoloShellClass::Step_Globe(double dt, HoloDome::LayoutType const & target, 
 	Globe.CX = HoloAnim::Approach(Globe.CX, target.CX, 6.0, dt);
 	Globe.CY = HoloAnim::Approach(Globe.CY, target.CY, 6.0, dt);
 	Globe.R = HoloAnim::Approach(Globe.R, target.R, 6.0, dt);
+	TargetR = target.R;
 	GlobeClip.X = HoloAnim::Approach(GlobeClip.X, target.Clip.X, 6.0, dt);
 	GlobeClip.Y = HoloAnim::Approach(GlobeClip.Y, target.Clip.Y, 6.0, dt);
 	GlobeClip.W = HoloAnim::Approach(GlobeClip.W, target.Clip.W, 6.0, dt);
@@ -2189,53 +2262,227 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 
 	// The canvas is the clip grown up and right for the menu's callout, which leaves the clip, and kept on the screen.
 	float const scale = Frame.Scale > 0.0f ? Frame.Scale : 1.0f;
-	float const ax0 = std::max(0.0f, (float)c.X);
-	float const ay0 = std::max(0.0f, (float)c.Y - 200.0f);
-	float const ax1 = std::min((float)SHELL_DESIGN_WIDTH, (float)(c.X + c.W) + 440.0f);
-	float const ay1 = std::min((float)SHELL_DESIGN_HEIGHT, (float)(c.Y + c.H));
-	HoloRectType area = {ax0, ay0, std::max(0.0f, ax1 - ax0), std::max(0.0f, ay1 - ay0)};
-	int const x0 = (int)std::floor(Frame.OffX + area.X * scale);
-	int const y0 = (int)std::floor(Frame.OffY + area.Y * scale);
-	int const x1 = (int)std::ceil(Frame.OffX + (area.X + area.W) * scale);
-	int const y1 = (int)std::ceil(Frame.OffY + (area.Y + area.H) * scale);
-	if (x1 <= x0 || y1 <= y0) return;
-	Hud.Resize(x1 - x0, y1 - y0, true);
-	Hud.Clear_Clip();
-	Hud.Clear_Transparent();
-	Hud.Set_Transform(scale, Frame.OffX - x0, Frame.OffY - y0);
-	area = {(x0 - Frame.OffX) / scale, (y0 - Frame.OffY) / scale, (x1 - x0) / scale, (y1 - y0) / scale};
-	ShellCanvasClass & o = Hud;
-	float const px = 2.0f;	// one preview pixel
-	float const dev = 1.0f / scale;	// one device pixel: the width of the WebGL lines (orbits, plumbs, bars)
-
-	auto text = [&](double x, double baseline, char const * s, ShellFontType font, float size, unsigned rgb, double alpha, ShellAlignType align = SHELL_ALIGN_LEFT) {
-		o.Text((float)x, (float)(baseline - size * 1.0), s, font, size, rgb, align, 0.0f, A8(alpha));
-	};
-
-	o.Set_Clip((float)c.X, (float)c.Y, (float)c.W, (float)c.H);
 	double const * A = d.Apex;
-
-	// Deck bearings (legacy non-MenuStudio views only; avoids leaking "270° W" into Options nav row).
-	if (!hud.Menu) {
-		static struct {int Deg; char const * Text;} const bearings[] = {{0, "000\xC2\xB0 N"}, {90, "090\xC2\xB0 E"}, {180, "180\xC2\xB0 S"}, {270, "270\xC2\xB0 W"}};
-		for (auto const & b : bearings) {
-			double const a = b.Deg * DEG;
-			PointType const p = Deck_Point(d, std::sin(a) * 1.48, 0.002, std::cos(a) * 1.48);
-			text(p.X, p.Y + 3 * px, b.Text, SHELL_FONT_MONO, 17.0f, Kh(0xA8CEBA, nod), 0.58, SHELL_ALIGN_CENTER);
-		}
-	}
-
 	float const w_earth = (float)ViewWeight[HOLO_VIEW_EARTH];
 	float const w_tour = (float)ViewWeight[HOLO_VIEW_TOUR];
 	float const w_relays = (float)ViewWeight[HOLO_VIEW_RELAYS];
 	float const w_archive = (float)ViewWeight[HOLO_VIEW_ARCHIVE];
 
-	// Surface layers draw beneath orbits and satellites (renderer.js:526-533).
-	// MenuStudio dual complementary dotted latitude scan (active on EARTH even with target pin, faint on ARCHIVE).
+	// 1. Cached GPU layer for campaign territory overlays (0 ms when globe is settled).
+	if (!hud.CampaignStage.empty()) {
+		HoloCampaignMap::StageType const * st = HoloCampaignMap::Find_Stage(hud.CampaignStage);
+		if (st != nullptr) {
+			bool const settled = (std::fabs(Globe.Lat - TLat) < 0.06 && std::fabs(Globe.Lon - TLon) < 0.06 && std::fabs(Globe.R - TargetR) < 0.5);
+			char ckey_buf[256];
+			std::snprintf(ckey_buf, sizeof(ckey_buf), "%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%u",
+				hud.CampaignStage.c_str(), hud.CampaignTargetKey, hud.CampaignShowAllTargets ? 1 : 0, hud.CampaignHoverKey, hud.CampaignNod ? 1 : 0,
+				(int)std::lround(d.CX * 2.0), (int)std::lround(d.CY * 2.0), (int)std::lround(d.R * 2.0),
+				(int)std::lround(d.Lat * (settled ? 25.0 : 8.0)), (int)std::lround(d.Lon * (settled ? 25.0 : 8.0)),
+				d.Dome ? 1 : 0, settled ? 1 : 0, Generation);
+			std::string const ckey(ckey_buf);
+			bool const stage_must_draw = (CampaignStageGen != Generation || !GpuShell_Has_Layer(HOLO_CAMPAIGN_STAGE) || settled);
+			bool const stage_throttled = (!stage_must_draw && Clock >= CampaignStageLastClock && (Clock - CampaignStageLastClock) < (1.0 / 30.0));
+			if ((ckey != CampaignStageKey && !stage_throttled) || CampaignStageGen != Generation || !GpuShell_Has_Layer(HOLO_CAMPAIGN_STAGE)) {
+				double const bot_ext = d.Dome ? (d.CY + d.R * std::max(0.05, A[2])) : (d.CY + d.R);
+				float const cx0 = std::max(0.0f, (float)std::floor(d.CX - d.R - 28.0));
+				float const cy0 = std::max(0.0f, (float)std::floor(d.CY - d.R - 28.0));
+				float const cx1 = std::min((float)SHELL_DESIGN_WIDTH, (float)std::ceil(d.CX + d.R + 28.0));
+				float const cy1 = std::min((float)SHELL_DESIGN_HEIGHT, (float)std::ceil(bot_ext + 28.0));
+				// Cap campaign territory overlay at ~0.55x device scale: soft fills/stripes stay smooth and uploads stay ~3.3x smaller.
+				float const cscale = std::min(scale, 0.55f);
+				int const sx0 = (int)std::floor(Frame.OffX + cx0 * cscale);
+				int const sy0 = (int)std::floor(Frame.OffY + cy0 * cscale);
+				int const sx1 = (int)std::ceil(Frame.OffX + cx1 * cscale);
+				int const sy1 = (int)std::ceil(Frame.OffY + cy1 * cscale);
+				if (sx1 > sx0 && sy1 > sy0) {
+					CampaignStageCanvas.Resize(sx1 - sx0, sy1 - sy0, true);
+					CampaignStageCanvas.Clear_Clip();
+					CampaignStageCanvas.Clear_Transparent();
+					CampaignStageCanvas.Set_Transform(cscale, Frame.OffX - sx0, Frame.OffY - sy0);
+					CampaignStageCanvas.Set_Clip((float)c.X, (float)c.Y, (float)c.W, (float)c.H);
+					CampaignStageRect = {(sx0 - Frame.OffX) / cscale, (sy0 - Frame.OffY) / cscale, (sx1 - sx0) / cscale, (sy1 - sy0) / cscale};
+					PointType const pin_pt = Project(d, hud.TargetLat, hud.TargetLon);
+					float const pin_x = (float)pin_pt.X;
+					float const pin_y = (float)pin_pt.Y;
+					unsigned const target_base = hud.CampaignNod ? 0x7815CB : 0x043C25;
+					unsigned const target_bar = hud.CampaignNod ? 0xFF3038 : 0x46ED81;
+					unsigned const target_edge = hud.CampaignNod ? 0xFF8379 : 0x9BFFBD;
+					for (int pass = 0; pass < 3; ++pass) {
+						char const layer = pass == 0 ? 'G' : (pass == 1 ? 'N' : 'T');
+						int const sub_count = (pass == 2 && hud.CampaignShowAllTargets) ? 3 : 1;
+						for (int sub = 0; sub < sub_count; ++sub) {
+							unsigned const fill_col = pass == 0 ? 0xECAE30 : (pass == 1 ? 0xE31C20 : target_base);
+							unsigned const edge_col = pass == 0 ? 0xECAE30 : (pass == 1 ? 0xE31C20 : target_edge);
+							int fill_a = pass == 0 ? 0x57 : (pass == 1 ? 0x42 : 0xE8);
+							int edge_a = pass == 2 ? 0xFF : 0xE6;
+							float stroke_w = pass == 2 ? 4.6f : 3.3f;
+							bool use_bar = (pass == 2);
+							if (pass == 2 && hud.CampaignShowAllTargets) {
+								if (sub == 0) {
+									fill_a = 0x58;
+									edge_a = 0xA8;
+									stroke_w = 2.8f;
+									use_bar = false;
+								} else if (sub == 1) {
+									fill_a = 0x98;
+									edge_a = 0xE6;
+									stroke_w = 3.8f;
+									use_bar = false;
+								}
+							}
+							std::vector<std::vector<float>> layer_rings;
+							for (HoloCampaignMap::RingType const & ring : st->Rings) {
+								if (ring.Layer != layer || ring.Points.size() < 6) continue;
+								if (pass == 2) {
+									if (hud.CampaignShowAllTargets) {
+										bool const is_sel = (ring.Key == hud.CampaignTargetKey);
+										bool const is_hov = (!is_sel && hud.CampaignHoverKey >= 0 && ring.Key == hud.CampaignHoverKey);
+										if (sub == 0 && (is_sel || is_hov)) continue;
+										if (sub == 1 && !is_hov) continue;
+										if (sub == 2 && !is_sel) continue;
+									} else if (hud.CampaignTargetKey >= 0 && ring.Key != hud.CampaignTargetKey) {
+										continue;
+									}
+								}
+								double v0[3];
+								View_Vector(d, ring.Points[0], ring.Points[1], v0);
+								if (!(pass == 2 && hud.CampaignShowAllTargets) && v0[2] < 0.0) continue;
+								std::vector<float> xy;
+								xy.reserve(ring.Points.size());
+								bool any_front = false;
+								for (size_t i = 0; i + 1 < ring.Points.size(); i += 2) {
+									double v[3];
+									View_Vector(d, ring.Points[i], ring.Points[i + 1], v);
+									if (v[2] > 0.0 && (!d.Dome || v[1] * A[1] + v[2] * A[2] > -0.02)) any_front = true;
+									xy.push_back((float)(d.CX + d.R * v[0]));
+									xy.push_back((float)(d.CY - d.R * v[1]));
+								}
+								if (!any_front || xy.size() < 6) continue;
+								layer_rings.push_back(std::move(xy));
+							}
+							if (!layer_rings.empty()) {
+								CampaignStageCanvas.Draw_Globe_Region(
+									layer_rings,
+									(float)d.CX, (float)d.CY, (float)d.R, (float)d.Apex[2],
+									fill_col, fill_a,
+									use_bar ? target_bar : 0u, pin_x, pin_y,
+									edge_col, edge_a, stroke_w,
+									pass == 2, 1.0f);
+							}
+						}
+					}
+					CampaignStageCanvas.Clear_Clip();
+					CampaignStageCanvas.Sync();
+					GpuShell_Upload(HOLO_CAMPAIGN_STAGE, CampaignStageCanvas.Get_Pixels(), CampaignStageCanvas.Get_Width(), CampaignStageCanvas.Get_Height());
+					CampaignStageKey = ckey;
+					CampaignStageGen = Generation;
+					CampaignStageLastClock = Clock;
+				}
+			}
+			if (GpuShell_Has_Layer(HOLO_CAMPAIGN_STAGE) && CampaignStageRect.W > 0.0f && CampaignStageRect.H > 0.0f) {
+				HoloDrawType cdraw;
+				cdraw.Kind = HOLO_DRAW_TEXTURE;
+				cdraw.Layer = HOLO_CAMPAIGN_STAGE;
+				cdraw.Rect = CampaignStageRect;
+				cdraw.Opacity = hud.HudOpacity;
+				Add_Draw(cdraw);
+			}
+		}
+	}
+
+	// 2. Separate discrete interaction state from continuous globe rotation so static frames cache indefinitely
+	// and idle rotation truly enforces a 60 Hz redraw/upload cap (even at 120+ Hz).
+	unsigned camp_state = 0u;
+	float camp_prog = 0.0f;
+	for (size_t i = 0; i < hud.CampaignArcs.size(); ++i) {
+		camp_prog += hud.CampaignArcs[i].Fraction;
+		if (hud.CampaignArcs[i].Active) camp_state ^= (unsigned)(1u << (i & 15));
+	}
+	for (size_t i = 0; i < hud.CampaignMarkers.size(); ++i) {
+		camp_prog += hud.CampaignMarkers[i].Appear;
+		if (hud.CampaignMarkers[i].Active) camp_state ^= (unsigned)(1u << ((i + 16) & 30));
+		if (hud.CampaignMarkers[i].Hover) camp_state ^= 0x80000000u;
+	}
+	char ikey_buf[576];
+	std::snprintf(ikey_buf, sizeof(ikey_buf), "%d|%d|%d|%d|%d|%d|%d|%d|%d|%.1f|%.1f|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%u",
+		(int)ViewMode, hud.Menu ? 1 : 0, hud.Nod ? 1 : 0, hud.Neutral ? 1 : 0, hud.ContactDown ? 1 : 0,
+		hud.Spot, hud.Selected, hud.Leader, hud.Tip, hud.TipX, hud.TipY,
+		hud.CampaignStage.c_str(), hud.Order.Operation.c_str(),
+		hud.HasTargetPin ? 1 : 0, hud.Order.Active ? 1 : 0, hud.HideOrbits ? 1 : 0, hud.CampaignNod ? 1 : 0,
+		hud.CampaignShowAllTargets ? 1 : 0, hud.CampaignHoverKey,
+		(int)hud.CampaignArcs.size(), (int)hud.CampaignMarkers.size(),
+		(int)std::lround(hud.HudOpacity * 100.0f), Frozen ? 1 : 0, camp_state);
+	char pkey_buf[224];
+	std::snprintf(pkey_buf, sizeof(pkey_buf), "%.2f|%.2f|%.2f|%.2f|%.2f|%d|%d|%d",
+		d.Lat, d.Lon, d.R, hud.TargetLat, hud.TargetLon,
+		(int)std::lround(w_earth * 100.0f), (int)std::lround(w_relays * 100.0f),
+		(int)std::lround(camp_prog * 50.0f));
+	std::string const interact_key(ikey_buf);
+	std::string const pose_key(pkey_buf);
+	bool const hud_same_interact = (!Frozen && interact_key == HudLastInteractKey && HudLastGen == Generation && GpuShell_Has_Layer(HOLO_HUD));
+	bool const hud_pose_throttled = (Clock >= HudLastUploadClock && (Clock - HudLastUploadClock) < (1.0 / 30.0));
+	bool const hud_cached = (hud_same_interact && (pose_key == HudLastPoseKey || hud_pose_throttled));
+	if (hud_cached) {
+		if (hud.OutOrderHit != nullptr) *hud.OutOrderHit = HudLastOrderHit;
+		if (HudLastScrimActive) {
+			if (HudLastScrimTour) {
+				Add_Radial(HudLastScrimCX, HudLastScrimCY, HudLastScrimRX, HudLastScrimRY, 0x030603u, A8(0.92 * hud.HudOpacity), A8(0.62 * hud.HudOpacity), 0.52f, 0, 1.0f);
+			} else {
+				Add_Radial(HudLastScrimCX, HudLastScrimCY, HudLastScrimRX, HudLastScrimRY, 0x030606u, A8(0.88 * hud.HudOpacity), A8(0.54 * hud.HudOpacity), 0.50f, 0, 1.0f);
+			}
+		}
+		HoloDrawType draw;
+		draw.Kind = HOLO_DRAW_TEXTURE;
+		draw.Layer = HOLO_HUD;
+		draw.Rect = HudLastArea;
+		draw.Opacity = hud.HudOpacity;
+		Add_Draw(draw);
+		return;
+	}
+
+	float const hud_scale = std::min(scale, std::max(0.5f, scale * 0.55f));
+	float ax0 = std::max(0.0f, (float)c.X);
+	if (hud.Menu) {
+		ax0 = std::max(ax0, (float)std::floor(d.CX - d.R * 1.35));
+	}
+	float const ay0 = std::max(0.0f, (float)c.Y - 200.0f);
+	float const ax1 = std::min((float)SHELL_DESIGN_WIDTH, (float)(c.X + c.W) + 440.0f);
+	float const ay1 = std::min((float)SHELL_DESIGN_HEIGHT, (float)(c.Y + c.H));
+	HoloRectType area = {ax0, ay0, std::max(0.0f, ax1 - ax0), std::max(0.0f, ay1 - ay0)};
+	int const x0 = (int)std::floor(Frame.OffX + area.X * hud_scale);
+	int const y0 = (int)std::floor(Frame.OffY + area.Y * hud_scale);
+	int const x1 = (int)std::ceil(Frame.OffX + (area.X + area.W) * hud_scale);
+	int const y1 = (int)std::ceil(Frame.OffY + (area.Y + area.H) * hud_scale);
+	if (x1 <= x0 || y1 <= y0) return;
+	Hud.Resize(x1 - x0, y1 - y0, true);
+	Hud.Clear_Clip();
+	Hud.Clear_Transparent();
+	Hud.Set_Transform(hud_scale, Frame.OffX - x0, Frame.OffY - y0);
+	area = {(x0 - Frame.OffX) / hud_scale, (y0 - Frame.OffY) / hud_scale, (x1 - x0) / hud_scale, (y1 - y0) / hud_scale};
+	ShellCanvasClass & o = Hud;
+	float const px = 2.0f;	// one preview pixel
+	float const dev = 1.0f / hud_scale;	// one device pixel: the width of the WebGL lines (orbits, plumbs, bars)
+
+	// Fast software premultiplied radial dot stamp for MenuStudio dual dotted latitude scan (replaces 544 GDI+ Ellipse calls).
 	float const scan_w = std::min(1.0f, w_earth + 0.22f * w_archive) * hud.HudOpacity;
 	if (scan_w > 0.01f) {
 		double const offset = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL) ? std::cos(t * 2.0 * PI / 40.0) : 0.83;
-		unsigned const scan_col = nod ? 0xFF8640 : 0xFFD061;
+		unsigned const scan_col = nod ? 0xFF8640u : 0xFFD061u;
+		unsigned const sr = (scan_col >> 16) & 255u;
+		unsigned const sg = (scan_col >> 8) & 255u;
+		unsigned const sb = scan_col & 255u;
+		int const buf_w = o.Get_Width();
+		int const buf_h = o.Get_Height();
+		uint32_t * buf = o.Get_Pixels();
+		float const toff_x = Frame.OffX - (float)x0;
+		float const toff_y = Frame.OffY - (float)y0;
+		int const clip_l = std::max(0, (int)std::floor(toff_x + (float)c.X * hud_scale));
+		int const clip_t = std::max(0, (int)std::floor(toff_y + (float)c.Y * hud_scale));
+		int const clip_r = std::min(buf_w, (int)std::ceil(toff_x + (float)(c.X + c.W) * hud_scale));
+		int const clip_b = std::min(buf_h, (int)std::ceil(toff_y + (float)(c.Y + c.H) * hud_scale));
+		float const r_inner = 4.5f * hud_scale;
+		float const r_outer = 9.0f * hud_scale;
+		int const rad_i = (int)std::ceil(r_outer) + 1;
 		for (int sgn : {-1, 1}) {
 			double const lat_r = (34.0 + sgn * 26.0 * offset) * DEG;
 			double const rad_c = std::cos(lat_r) * 1.009;
@@ -2246,60 +2493,46 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 				PointType const p = Deck_Point(d, rad_c * std::cos(a), h_c, rad_c * std::sin(a));
 				if (!p.Visible || p.X > SHELL_DESIGN_WIDTH || p.Y < 0.0) continue;
 				double const power = (0.64 + 0.36 * std::cos(a + sgn * t * 0.16)) * (1.0 - 0.4 * std::exp(-180.0 * offset * offset));
-				double const al = scan_w * power * 0.65;
-				o.Ellipse((float)p.X, (float)p.Y, 4.5f, 4.5f, scan_col, A8(al));
-				o.Ellipse((float)p.X, (float)p.Y, 9.0f, 9.0f, scan_col, A8(al * 0.36));
+				float const al = scan_w * (float)power * 0.65f;
+				if (al <= 0.004f) continue;
+				float const fx = toff_x + (float)p.X * hud_scale;
+				float const fy = toff_y + (float)p.Y * hud_scale;
+				int const px0 = std::max(clip_l, (int)std::floor(fx - (float)rad_i));
+				int const py0 = std::max(clip_t, (int)std::floor(fy - (float)rad_i));
+				int const px1 = std::min(clip_r, (int)std::ceil(fx + (float)rad_i) + 1);
+				int const py1 = std::min(clip_b, (int)std::ceil(fy + (float)rad_i) + 1);
+				for (int yy = py0; yy < py1; ++yy) {
+					float const dy = ((float)yy + 0.5f) - fy;
+					float const dy2 = dy * dy;
+					uint32_t * row = buf + (size_t)yy * (size_t)buf_w;
+					for (int xx = px0; xx < px1; ++xx) {
+						float const dx = ((float)xx + 0.5f) - fx;
+						float const dist = std::sqrt(dx * dx + dy2);
+						if (dist >= r_outer + 0.5f) continue;
+						float const cov_out = std::clamp(r_outer + 0.5f - dist, 0.0f, 1.0f) * 0.36f;
+						float const cov_in = std::clamp(r_inner + 0.5f - dist, 0.0f, 1.0f);
+						float const cov = cov_in + cov_out * (1.0f - cov_in);
+						int const ai = std::clamp((int)std::lround(al * cov * 255.0f), 0, 255);
+						if (ai > 0) row[xx] = ShellBlend::Over(row[xx], sr, sg, sb, (unsigned)ai);
+					}
+				}
 			}
 		}
 	}
 
-	// MenuStudio campaign held ground + caution-striped target overlay on the globe (renderer.js:354-403).
-	if (!hud.CampaignStage.empty()) {
-		HoloCampaignMap::StageType const * st = HoloCampaignMap::Find_Stage(hud.CampaignStage);
-		if (st != nullptr) {
-			PointType const pin_pt = Project(d, hud.TargetLat, hud.TargetLon);
-			float const pin_x = (float)pin_pt.X;
-			float const pin_y = (float)pin_pt.Y;
-			unsigned const target_base = hud.CampaignNod ? 0x7815CB : 0x043C25;
-			unsigned const target_bar = hud.CampaignNod ? 0xFF3038 : 0x46ED81;
-			unsigned const target_edge = hud.CampaignNod ? 0xFF8379 : 0x9BFFBD;
-			for (int pass = 0; pass < 3; ++pass) {
-				char const layer = pass == 0 ? 'G' : (pass == 1 ? 'N' : 'T');
-				unsigned const fill_col = pass == 0 ? 0xECAE30 : (pass == 1 ? 0xE31C20 : target_base);
-				unsigned const edge_col = pass == 0 ? 0xECAE30 : (pass == 1 ? 0xE31C20 : target_edge);
-				int const fill_a = pass == 0 ? 0x57 : (pass == 1 ? 0x42 : 0xE8);
-				int const edge_a = pass == 2 ? 0xFF : 0xE6;
-				float const stroke_w = pass == 2 ? 4.6f : 3.3f;
-				std::vector<std::vector<float>> layer_rings;
-				for (HoloCampaignMap::RingType const & ring : st->Rings) {
-					if (ring.Layer != layer || ring.Points.size() < 6) continue;
-					if (pass == 2 && hud.CampaignTargetKey >= 0 && ring.Key != hud.CampaignTargetKey) continue;
-					double v0[3];
-					View_Vector(d, ring.Points[0], ring.Points[1], v0);
-					if (v0[2] < 0.0) continue;
-					std::vector<float> xy;
-					xy.reserve(ring.Points.size());
-					bool any_front = false;
-					for (size_t i = 0; i + 1 < ring.Points.size(); i += 2) {
-						double v[3];
-						View_Vector(d, ring.Points[i], ring.Points[i + 1], v);
-						if (v[2] > 0.0 && (!d.Dome || v[1] * A[1] + v[2] * A[2] > -0.02)) any_front = true;
-						xy.push_back((float)(d.CX + d.R * v[0]));
-						xy.push_back((float)(d.CY - d.R * v[1]));
-					}
-					if (!any_front || xy.size() < 6) continue;
-					layer_rings.push_back(std::move(xy));
-				}
-				if (!layer_rings.empty()) {
-					o.Draw_Globe_Region(
-						layer_rings,
-						(float)d.CX, (float)d.CY, (float)d.R, (float)d.Apex[2],
-						fill_col, fill_a,
-						pass == 2 ? target_bar : 0u, pin_x, pin_y,
-						edge_col, edge_a, stroke_w,
-						pass == 2, hud.HudOpacity);
-				}
-			}
+	auto text = [&](double x, double baseline, char const * s, ShellFontType font, float size, unsigned rgb, double alpha, ShellAlignType align = SHELL_ALIGN_LEFT) {
+		o.Text((float)x, (float)(baseline - size * 1.0), s, font, size, rgb, align, 0.0f, A8(alpha));
+	};
+
+	o.Set_Clip((float)c.X, (float)c.Y, (float)c.W, (float)c.H);
+
+	// Deck bearings (legacy non-MenuStudio views only; avoids leaking "270° W" into Options nav row).
+	if (!hud.Menu) {
+		static struct {int Deg; char const * Text;} const bearings[] = {{0, "000\xC2\xB0 N"}, {90, "090\xC2\xB0 E"}, {180, "180\xC2\xB0 S"}, {270, "270\xC2\xB0 W"}};
+		for (auto const & b : bearings) {
+			double const a = b.Deg * DEG;
+			PointType const p = Deck_Point(d, std::sin(a) * 1.48, 0.002, std::cos(a) * 1.48);
+			text(p.X, p.Y + 3 * px, b.Text, SHELL_FONT_MONO, 17.0f, Kh(0xA8CEBA, nod), 0.58, SHELL_ALIGN_CENTER);
 		}
 	}
 
@@ -2578,6 +2811,118 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 		}
 	}
 
+	// Campaign directive great-circle arcs and mission markers on the 3D globe.
+	if (!hud.CampaignArcs.empty() || !hud.CampaignMarkers.empty()) {
+		unsigned const camp_accent = hud.CampaignNod ? 0xFF5A4Cu : 0xFFAD55u;
+		double const * M = d.M;
+		auto to_unit = [](double lat_d, double lon_d, double u[3]) {
+			double const f = lat_d * DEG, l = lon_d * DEG, cf = std::cos(f);
+			u[0] = cf * std::sin(l);
+			u[1] = std::sin(f);
+			u[2] = cf * std::cos(l);
+		};
+		for (HoloHudType::CampaignArcType const & arc : hud.CampaignArcs) {
+			if (arc.Fraction <= 0.01f) continue;
+			double u0[3], u1[3];
+			to_unit(arc.Lat0, arc.Lon0, u0);
+			to_unit(arc.Lat1, arc.Lon1, u1);
+			double const dot = std::clamp(u0[0] * u1[0] + u0[1] * u1[1] + u0[2] * u1[2], -1.0, 1.0);
+			double const omega = std::acos(dot);
+			double const sin_o = std::sin(omega);
+			int const steps = 24;
+			std::vector<float> pts;
+			pts.reserve((steps + 1) * 2);
+			unsigned const col = arc.Active ? camp_accent : (arc.Past ? camp_accent : 0xC2D4DFu);
+			int const al = A8((arc.Active ? 0.92 : (arc.Past ? 0.57 : 0.49)) * hud.HudOpacity);
+			float const width = arc.Active ? 4.5f : (arc.Past ? 3.2f : 2.6f);
+			auto flush_arc = [&]() {
+				if (pts.size() >= 4) o.Polyline(pts.data(), (int)pts.size() / 2, width, col, al);
+				pts.clear();
+			};
+			for (int si = 0; si <= steps; ++si) {
+				double const frac = ((double)si / (double)steps) * std::clamp((double)arc.Fraction, 0.0, 1.0);
+				double w[3];
+				if (sin_o < 1e-4) {
+					double const k0 = 1.0 - frac, k1 = frac;
+					w[0] = u0[0] * k0 + u1[0] * k1;
+					w[1] = u0[1] * k0 + u1[1] * k1;
+					w[2] = u0[2] * k0 + u1[2] * k1;
+					double const len = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+					if (len > 1e-6) { w[0] /= len; w[1] /= len; w[2] /= len; }
+				} else {
+					double const k0 = std::sin((1.0 - frac) * omega) / sin_o;
+					double const k1 = std::sin(frac * omega) / sin_o;
+					w[0] = u0[0] * k0 + u1[0] * k1;
+					w[1] = u0[1] * k0 + u1[1] * k1;
+					w[2] = u0[2] * k0 + u1[2] * k1;
+				}
+				double const vx = M[0] * w[0] + M[1] * w[1] + M[2] * w[2];
+				double const vy = M[3] * w[0] + M[4] * w[1] + M[5] * w[2];
+				double const vz = M[6] * w[0] + M[7] * w[1] + M[8] * w[2];
+				if (vz > 0.02 && (!d.Dome || vy * A[1] + vz * A[2] > -0.01)) {
+					pts.push_back((float)(d.CX + d.R * vx));
+					pts.push_back((float)(d.CY - d.R * vy));
+				} else {
+					flush_arc();
+				}
+			}
+			flush_arc();
+		}
+		float const pulse_m = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL) ? (float)std::sin(t * 4.0) : 0.0f;
+		for (HoloHudType::CampaignMarkerType const & m : hud.CampaignMarkers) {
+			PointType const p = Project(d, m.Lat, m.Lon);
+			if (!p.Visible) continue;
+			float const mx = (float)p.X, my = (float)p.Y;
+			if (m.Past && !m.Origin) {
+				float const s = 9.0f;
+				float const dm[8] = {mx, my - s, mx + s, my, mx, my + s, mx - s, my};
+				o.Polygon(dm, 4, 0xBFCAC4u, A8(0.84 * hud.HudOpacity));
+			} else if (m.Origin) {
+				o.Ellipse_Outline(mx, my, 22.0f, 22.0f, 3.6f, 0xF3F5EDu, A8(0.90 * hud.HudOpacity));
+				o.Ellipse(mx, my, 8.0f, 8.0f, 0xF3F5EDu, A8(hud.HudOpacity));
+			} else {
+				float const appear = std::clamp(m.Appear, 0.0f, 1.0f);
+				unsigned const ink = m.Active ? camp_accent : (m.Hover ? 0xF3F5EDu : 0xC2D4DFu);
+				int const al = A8(appear * hud.HudOpacity);
+				float const r = (m.Active ? 30.0f + 5.0f * pulse_m : 22.0f) + (1.0f - appear) * 60.0f;
+				float const tick = r + 16.0f;
+				float const sw = m.Active ? 4.4f : 3.0f;
+				o.Ellipse_Outline(mx, my, r, r, sw, ink, al);
+				o.Line(mx - tick, my, mx - r + 5.0f, my, 2.8f, ink, al);
+				o.Line(mx + r - 5.0f, my, mx + tick, my, 2.8f, ink, al);
+				o.Line(mx, my - tick, mx, my - r + 5.0f, 2.8f, ink, al);
+				o.Line(mx, my + r - 5.0f, mx, my + tick, 2.8f, ink, al);
+				o.Ellipse(mx, my, m.Active ? 8.0f : 6.0f, m.Active ? 8.0f : 6.0f, ink, al);
+				if (!m.Tag.empty() && appear > 0.25f) {
+					float const min_x = (float)c.X + 16.0f;
+					float const max_r = (float)(c.X + c.W) - 24.0f;
+					float const min_y = (float)c.Y + 16.0f;
+					float const max_b = (float)(c.Y + c.H) - 24.0f;
+					if (m.Active && appear >= 0.99f && !m.Name.empty()) {
+						float const bw = std::min(std::max(o.Measure(m.Name.c_str(), SHELL_FONT_DISPLAY, 28.0f, 0.06f),
+							o.Measure(m.Tag.c_str(), SHELL_FONT_MONO, 19.0f, 0.14f)) + 52.0f, std::max(160.0f, max_r - min_x));
+						float bx = mx + 58.0f;
+						if (bx + bw > max_r) bx = mx - 58.0f - bw;
+						bx = std::clamp(bx, min_x, max_r - bw);
+						float const by = std::clamp(my - 50.0f, min_y, max_b - 102.0f);
+						o.Fill(bx, by, bw, 98.0f, 0x05080Au, A8(0.88 * hud.HudOpacity));
+						o.Fill(bx, by, 7.0f, 98.0f, camp_accent, al);
+						o.Text(bx + 24.0f, by + 13.0f, m.Tag.c_str(), SHELL_FONT_MONO, 19.0f, camp_accent, SHELL_ALIGN_LEFT, 0.14f, al);
+						o.Text(bx + 24.0f, by + 46.0f, m.Name.c_str(), SHELL_FONT_DISPLAY, 28.0f, 0xF3F5EDu, SHELL_ALIGN_LEFT, 0.06f, al);
+					} else {
+						float const bw = o.Measure(m.Tag.c_str(), SHELL_FONT_MONO, 19.0f, 0.14f) + 28.0f;
+						float bx = mx + 40.0f;
+						if (bx + bw > max_r) bx = mx - 40.0f - bw;
+						bx = std::clamp(bx, min_x, max_r - bw);
+						float const by = std::clamp(my - 20.0f, min_y, max_b - 44.0f);
+						o.Fill(bx, by, bw, 40.0f, 0x05080Au, A8(0.76 * appear * hud.HudOpacity));
+						o.Text(bx + 14.0f, by + 10.0f, m.Tag.c_str(), SHELL_FONT_MONO, 19.0f, ink, SHELL_ALIGN_LEFT, 0.14f, al);
+					}
+				}
+			}
+		}
+	}
+
 	// Contested reticles (WDT tour or focused WDT row on main menu).
 	PointType hot_point = {0.0, 0.0, false};
 	int hot_slot = -1;
@@ -2637,8 +2982,8 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 		for (char & ch : name) ch = (char)toupper((unsigned char)ch);
 		float const w = std::max(o.Measure(head.c_str(), SHELL_FONT_MONO, 18.0f, 0.14f), o.Measure(name.c_str(), SHELL_FONT_DISPLAY, 26.0f, 0.05f)) + 48.0f + 6.0f;
 		float const h = 14.0f + 18.0f * 1.25f + 8.0f + 26.0f * 1.25f + 14.0f;
-		float const x = (float)std::min(2200.0, hud.TipX + 36.0);
-		float const y = (float)std::min(hud.TipY + 36.0, c.Y + c.H - h);
+		float x = 0.0f, y = 0.0f;
+		ShellTip::Place((float)hud.TipX, (float)hud.TipY, w, h, 2680.0f, (float)(c.Y + c.H), x, y);
 		o.Fill(x, y, w, h, 0x050607, A8(0.92));
 		o.Fill(x, y, 6.0f, h, hud.TipRgb);
 		o.Text(x + 30.0f, Holo_Css_Text(y + 14.0f, 18.0f), head.c_str(), SHELL_FONT_MONO, 18.0f, 0x7F8D89, SHELL_ALIGN_LEFT, 0.14f);
@@ -2647,16 +2992,13 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 
 	// Floating MenuStudio #order callout anchored directly to a campaign or tour target pin (renderer.js:407-441, menu.template.html:72-78).
 	if (hud.OutOrderHit != nullptr) *hud.OutOrderHit = {};
+	HudLastOrderHit = {};
+	bool order_scrim = false;
+	float scrim_cx = 0.0f, scrim_cy = 0.0f, scrim_rx = 0.0f, scrim_ry = 0.0f;
 	if (hud.Menu && hud.Order.Active) {
 		PointType const p = Project(d, hud.Order.Lat, hud.Order.Lon);
 		if (p.Visible) {
 			double const ratio = HoloDome::LATTICE_SLOPE;
-			double const px_l = hud.Order.Tour
-				? 2960.0
-				: std::min({p.X + 238.0, 2960.0, p.X + std::max(70.0, (p.Y - 438.0) / ratio)});
-			double const py_l = hud.Order.Tour
-				? std::max(530.0, p.Y - std::max(168.0, 2960.0 - p.X) * ratio)
-				: (p.Y - std::fabs(px_l - p.X) * ratio);
 			std::string orig = hud.Order.Origin;
 			std::string oper = hud.Order.Operation;
 			std::string verb = hud.Order.Verb;
@@ -2669,18 +3011,21 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 				o.Measure(verb.c_str(), SHELL_FONT_MONO, 32.0f, 0.11f) + 28.0f) + 48.0f;
 			float const box_w = std::min(ow, 860.0f);
 			float const box_h = 172.0f;
-			float const bx = (float)std::min(px_l, 3680.0 - box_w);
+			double px_l = hud.Order.Tour
+				? 2960.0
+				: std::min({p.X + 238.0, 2960.0, p.X + std::max(70.0, (p.Y - 438.0) / ratio)});
+			px_l = std::min(px_l, 3680.0 - box_w);
+			double const py_l = hud.Order.Tour
+				? std::max(530.0, p.Y - std::max(168.0, px_l - p.X) * ratio)
+				: (p.Y - std::fabs(px_l - p.X) * ratio);
+			float const bx = (float)px_l;
 			float const line_y = (float)std::clamp(py_l, 420.0, 1780.0);
 			float const by = line_y - box_h;
-			float const scrim_cx = bx + box_w * 0.45f;
-			float const scrim_cy = by + box_h * 0.50f;
-			float const scrim_rx = std::max(box_w * 0.68f, 340.0f);
-			float const scrim_ry = box_h * 0.95f;
-			if (hud.Order.Tour) {
-				o.Fill_Radial_Gradient(scrim_cx, scrim_cy, scrim_rx, scrim_ry, 0x030603, A8(0.92 * hud.HudOpacity), A8(0.62 * hud.HudOpacity), 0.52f, 0);
-			} else {
-				o.Fill_Radial_Gradient(scrim_cx, scrim_cy, scrim_rx, scrim_ry, 0x030606, A8(0.88 * hud.HudOpacity), A8(0.54 * hud.HudOpacity), 0.50f, 0);
-			}
+			scrim_cx = bx + box_w * 0.45f;
+			scrim_cy = by + box_h * 0.50f;
+			scrim_rx = std::max(box_w * 0.68f, 340.0f);
+			scrim_ry = box_h * 0.95f;
+			order_scrim = true;
 			double const sgn_x = (bx >= p.X) ? 1.0 : -1.0;
 			double const sgn_y = (line_y >= p.Y) ? 1.0 : -1.0;
 			float const sx_e = (float)(p.X + sgn_x * 22.0);
@@ -2703,7 +3048,8 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 				o.Text(bx + 2.0f, by + 125.0f, verb.c_str(), SHELL_FONT_MONO, 32.0f, 0x000000, SHELL_ALIGN_LEFT, 0.11f, shadow_a);
 				o.Text(bx, by + 122.0f, verb.c_str(), SHELL_FONT_MONO, 32.0f, verb_ink, SHELL_ALIGN_LEFT, 0.11f, text_a);
 			}
-			if (hud.OutOrderHit != nullptr) *hud.OutOrderHit = {bx - 16.0f, by - 12.0f, box_w + 32.0f, box_h + 24.0f};
+			HudLastOrderHit = {bx - 16.0f, by - 12.0f, box_w + 32.0f, box_h + 24.0f};
+			if (hud.OutOrderHit != nullptr) *hud.OutOrderHit = HudLastOrderHit;
 		}
 	}
 
@@ -2732,6 +3078,24 @@ void HoloShellClass::Draw_Hud(HoloHudType const & hud)
 	// Drawn cleanly on HOLO_ARCHIVE_LAYER over the dimmed globe and latitude scan.
 	o.Sync();
 	GpuShell_Upload(HOLO_HUD, o.Get_Pixels(), o.Get_Width(), o.Get_Height());
+	HudLastUploadClock = Clock;
+	HudLastInteractKey = interact_key;
+	HudLastPoseKey = pose_key;
+	HudLastArea = area;
+	HudLastGen = Generation;
+	HudLastScrimActive = order_scrim;
+	HudLastScrimTour = hud.Order.Tour;
+	HudLastScrimCX = scrim_cx;
+	HudLastScrimCY = scrim_cy;
+	HudLastScrimRX = scrim_rx;
+	HudLastScrimRY = scrim_ry;
+	if (order_scrim) {
+		if (hud.Order.Tour) {
+			Add_Radial(scrim_cx, scrim_cy, scrim_rx, scrim_ry, 0x030603u, A8(0.92 * hud.HudOpacity), A8(0.62 * hud.HudOpacity), 0.52f, 0, 1.0f);
+		} else {
+			Add_Radial(scrim_cx, scrim_cy, scrim_rx, scrim_ry, 0x030606u, A8(0.88 * hud.HudOpacity), A8(0.54 * hud.HudOpacity), 0.50f, 0, 1.0f);
+		}
+	}
 	HoloDrawType draw;
 	draw.Kind = HOLO_DRAW_TEXTURE;
 	draw.Layer = HOLO_HUD;
@@ -3091,121 +3455,149 @@ void HoloShellClass::Draw_Skirmish_Preview(HoloSkirmishPreviewType const & previ
 bool HoloShellClass::Add_Title_Wordmark(float x, float y, float w, bool animated)
 {
 	static bool _tried = false;
-	static std::unique_ptr<Gdiplus::Bitmap> _cast;
-	static std::unique_ptr<Gdiplus::Bitmap> _flame;
-	static std::unique_ptr<Gdiplus::Bitmap> _reveal;
+	static int _cast_src_w = 0;
+	static int _cast_src_h = 0;
+	static std::vector<uint32_t> _cast_base;
 	static std::vector<uint8_t> _cast_mask;
-	int const rw = 1032, rh = 540;
+	static std::vector<uint32_t> _flame_px;
+	static int _flame_w = 0;
+	static int _flame_h = 0;
+	int const rw = 688, rh = 360;
 	if (!_tried) {
 		_tried = true;
 		wchar_t path[MAX_PATH * 2];
 		if (Shell_Resolve_File(L"Shell\\TITLE_CAST.PNG", path, MAX_PATH * 2)) {
-			auto bmp = std::make_unique<Gdiplus::Bitmap>(path);
-			if (bmp->GetLastStatus() == Gdiplus::Ok && bmp->GetWidth() > 0 && bmp->GetHeight() > 0) {
-				_cast = std::move(bmp);
-				_cast_mask.assign((size_t)rw * rh, 0);
-				Gdiplus::Bitmap mask_bmp(rw, rh, PixelFormat32bppARGB);
+			Gdiplus::Bitmap cast_bmp(path);
+			if (cast_bmp.GetLastStatus() == Gdiplus::Ok && cast_bmp.GetWidth() > 0 && cast_bmp.GetHeight() > 0) {
+				_cast_src_w = (int)cast_bmp.GetWidth();
+				_cast_src_h = (int)cast_bmp.GetHeight();
+				_cast_base.assign((size_t)rw * rh, 0u);
+				_cast_mask.assign((size_t)rw * rh, 0u);
 				{
+					Gdiplus::Bitmap base_bmp(rw, rh, rw * 4, PixelFormat32bppPARGB, (BYTE *)_cast_base.data());
+					Gdiplus::Graphics g(&base_bmp);
+					g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+					Gdiplus::ColorMatrix sm = {
+						0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+						0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+						0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+						0.0f, 0.0f, 0.0f, 0.65f, 0.0f,
+						0.0f, 0.0f, 0.0f, 0.0f, 1.0f
+					};
+					Gdiplus::ImageAttributes sa;
+					sa.SetColorMatrix(&sm);
+					g.DrawImage(&cast_bmp, Gdiplus::Rect(2, 5, rw, rh), 0, 0, _cast_src_w, _cast_src_h, Gdiplus::UnitPixel, &sa);
+					g.DrawImage(&cast_bmp, Gdiplus::Rect(0, 0, rw, rh));
+					g.Flush(Gdiplus::FlushIntentionSync);
+				}
+				std::vector<uint32_t> mask_buf((size_t)rw * rh, 0u);
+				{
+					Gdiplus::Bitmap mask_bmp(rw, rh, rw * 4, PixelFormat32bppARGB, (BYTE *)mask_buf.data());
 					Gdiplus::Graphics mg(&mask_bmp);
 					mg.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-					mg.DrawImage(_cast.get(), Gdiplus::Rect(0, 0, rw, rh));
+					mg.DrawImage(&cast_bmp, Gdiplus::Rect(0, 0, rw, rh));
 					mg.Flush(Gdiplus::FlushIntentionSync);
 				}
-				Gdiplus::BitmapData md = {};
-				Gdiplus::Rect mr(0, 0, rw, rh);
-				if (mask_bmp.LockBits(&mr, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &md) == Gdiplus::Ok) {
-					for (int yy = 0; yy < rh; yy++) {
-						uint32_t const * mrw = (uint32_t const *)((BYTE const *)md.Scan0 + yy * md.Stride);
-						for (int xx = 0; xx < rw; xx++) _cast_mask[(size_t)yy * rw + xx] = (uint8_t)(mrw[xx] >> 24);
-					}
-					mask_bmp.UnlockBits(&md);
-				}
+				for (size_t i = 0; i < (size_t)rw * rh; ++i) _cast_mask[i] = (uint8_t)(mask_buf[i] >> 24);
 			}
 		}
 		if (Shell_Resolve_File(L"Shell\\TITLE_FLAME.PNG", path, MAX_PATH * 2)) {
-			auto bmp = std::make_unique<Gdiplus::Bitmap>(path);
-			if (bmp->GetLastStatus() == Gdiplus::Ok && bmp->GetWidth() > 0 && bmp->GetHeight() > 0) {
-				_flame = std::move(bmp);
-			}
-		}
-		if (Shell_Resolve_File(L"Shell\\TITLE_REVEAL.PNG", path, MAX_PATH * 2)) {
-			auto bmp = std::make_unique<Gdiplus::Bitmap>(path);
-			if (bmp->GetLastStatus() == Gdiplus::Ok && bmp->GetWidth() > 0 && bmp->GetHeight() > 0) {
-				_reveal = std::move(bmp);
+			Gdiplus::Bitmap flame_bmp(path);
+			if (flame_bmp.GetLastStatus() == Gdiplus::Ok && flame_bmp.GetWidth() > 0 && flame_bmp.GetHeight() > 0) {
+				_flame_w = (int)flame_bmp.GetWidth();
+				_flame_h = (int)flame_bmp.GetHeight();
+				Gdiplus::BitmapData fd = {};
+				Gdiplus::Rect fr(0, 0, _flame_w, _flame_h);
+				if (flame_bmp.LockBits(&fr, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &fd) == Gdiplus::Ok) {
+					_flame_px.resize((size_t)_flame_w * (size_t)_flame_h);
+					for (int yy = 0; yy < _flame_h; ++yy) {
+						std::memcpy(_flame_px.data() + (size_t)yy * (size_t)_flame_w,
+							(BYTE const *)fd.Scan0 + (size_t)yy * (size_t)fd.Stride,
+							(size_t)_flame_w * sizeof(uint32_t));
+					}
+					flame_bmp.UnlockBits(&fd);
+				} else {
+					_flame_w = _flame_h = 0;
+				}
 			}
 		}
 	}
-	if (!_cast) return(false);
-	float const h = w * (float)_cast->GetHeight() / (float)_cast->GetWidth();
+	if (_cast_base.empty() || _cast_src_w <= 0) return(false);
+	float const h = w * (float)_cast_src_h / (float)_cast_src_w;
 	bool const reduce = (AccessOptions.ReduceFlashes != ACCESS_FLASHES_FULL);
-	bool const do_reveal = animated && !reduce && _reveal && Clock < 5.5 && Clock >= 0.0;
-	bool const do_anim = animated && !reduce && _flame;
+	bool const do_anim = animated && !reduce && !_flame_px.empty();
 	int frame_idx = -1;
-	if (do_reveal) {
-		frame_idx = 1000 + std::clamp((int)std::floor(Clock * 24.0 * 52.0 / 132.0), 0, 51);
-	} else if (do_anim) {
-		int const tick = (int)std::floor(std::max(0.0, Clock - 5.5) * 24.0 + 1e-6);
+	if (do_anim) {
+		int const tick = (int)std::floor(std::max(0.0, Clock) * 24.0 + 1e-6);
 		frame_idx = 32 + (tick % 96);
 	}
-	if (frame_idx != WordmarkFrame || WordmarkGen != Generation || !GpuShell_Has_Layer(HOLO_WORDMARK)) {
+	bool const full_upload = (WordmarkGen != Generation || !GpuShell_Has_Layer(HOLO_WORDMARK) || WordmarkCanvas.Get_Width() != rw || WordmarkCanvas.Get_Height() != rh);
+	if (full_upload || frame_idx != WordmarkFrame) {
 		WordmarkFrame = frame_idx;
 		WordmarkGen = Generation;
-		WordmarkCanvas.Resize(rw, rh, true);
-		WordmarkCanvas.Clear_Clip();
-		WordmarkCanvas.Clear_Transparent();
-		{
-			Gdiplus::Bitmap target(rw, rh, rw * 4, PixelFormat32bppPARGB, (BYTE *)WordmarkCanvas.Get_Pixels());
-			Gdiplus::Graphics g(&target);
-			g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-			if (frame_idx >= 1000 && _reveal) {
-				int const rf = frame_idx - 1000;
-				int const fw = (int)_reveal->GetWidth() / 8;
-				int const fh = (int)_reveal->GetHeight() / 7;
-				int const sx = (rf % 8) * fw;
-				int const sy = (rf / 8) * fh;
-				g.DrawImage(_reveal.get(), Gdiplus::Rect(0, 0, rw, rh), sx, sy, fw, fh, Gdiplus::UnitPixel);
-			} else {
-				// Soft dark drop-shadow pass behind casting (menu.template.html:30).
-				Gdiplus::ColorMatrix sm = {
-					0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-					0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-					0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-					0.0f, 0.0f, 0.0f, 0.65f, 0.0f,
-					0.0f, 0.0f, 0.0f, 0.0f, 1.0f
-				};
-				Gdiplus::ImageAttributes sa;
-				sa.SetColorMatrix(&sm);
-				g.DrawImage(_cast.get(), Gdiplus::Rect(2, 6, rw, rh), 0, 0, (int)_cast->GetWidth(), (int)_cast->GetHeight(), Gdiplus::UnitPixel, &sa);
-				g.DrawImage(_cast.get(), Gdiplus::Rect(0, 0, rw, rh));
-			}
-			g.Flush(Gdiplus::FlushIntentionSync);
-		}
-		// Strict source-atop flame compositing: mask ONLY the flame buffer by _cast_mask so _cast's alpha is never squared!
-		if (frame_idx >= 0 && frame_idx < 1000 && _flame && _cast_mask.size() == (size_t)rw * rh) {
-			static std::vector<uint32_t> flame_buf;
-			flame_buf.assign((size_t)rw * rh, 0u);
-			{
-				Gdiplus::Bitmap fb(rw, rh, rw * 4, PixelFormat32bppPARGB, (BYTE *)flame_buf.data());
-				Gdiplus::Graphics fg(&fb);
-				fg.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-				int const fw = (int)_flame->GetWidth() / 8;
-				int const fh = (int)_flame->GetHeight() / 16;
-				int const sx = (frame_idx % 8) * fw;
-				int const sy = (frame_idx / 8) * fh;
-				float const sc = (float)rw / 860.0f;
-				Gdiplus::RectF dest(30.0f * sc, 150.0f * sc, 800.0f * sc, 200.0f * sc);
-				fg.DrawImage(_flame.get(), dest, (float)sx, (float)sy, (float)fw, (float)fh, Gdiplus::UnitPixel);
-				fg.Flush(Gdiplus::FlushIntentionSync);
-			}
+		int const fx0 = 24, fy0 = 120, fw_dst = 640, fh_dst = 160;
+		if (full_upload) {
+			WordmarkCanvas.Resize(rw, rh, true);
+			WordmarkCanvas.Clear_Clip();
+			WordmarkCanvas.Sync();
+			std::memcpy(WordmarkCanvas.Get_Pixels(), _cast_base.data(), (size_t)rw * rh * sizeof(uint32_t));
+		} else {
 			uint32_t * px = WordmarkCanvas.Get_Pixels();
-			for (size_t i = 0; i < (size_t)rw * rh; i++) {
-				unsigned const ma = _cast_mask[i];
-				uint32_t const fp = flame_buf[i];
-				if (ma == 0 || (fp >> 24) == 0) continue;
-				px[i] = ShellBlend::Over_Premultiplied(px[i], fp, ma);
+			for (int yy = fy0; yy < fy0 + fh_dst; ++yy) {
+				std::memcpy(px + (size_t)yy * rw + fx0, _cast_base.data() + (size_t)yy * rw + fx0, (size_t)fw_dst * sizeof(uint32_t));
 			}
 		}
-		GpuShell_Upload(HOLO_WORDMARK, WordmarkCanvas.Get_Pixels(), rw, rh);
+		if (frame_idx >= 0 && !_flame_px.empty() && _flame_w >= 8 && _flame_h >= 16) {
+			int const src_fw = _flame_w / 8;
+			int const src_fh = _flame_h / 16;
+			int const sx_base = (frame_idx % 8) * src_fw;
+			int const sy_base = (frame_idx / 8) * src_fh;
+			float const step_x = (float)src_fw / (float)fw_dst;
+			float const step_y = (float)src_fh / (float)fh_dst;
+			uint32_t * px = WordmarkCanvas.Get_Pixels();
+			auto sample_flame = [&](int ix, int iy) -> uint32_t {
+				ix = sx_base + std::clamp(ix, 0, src_fw - 1);
+				iy = sy_base + std::clamp(iy, 0, src_fh - 1);
+				return(_flame_px[(size_t)iy * (size_t)_flame_w + (size_t)ix]);
+			};
+			for (int dy = 0; dy < fh_dst; ++dy) {
+				int const yy = fy0 + dy;
+				size_t const row_off = (size_t)yy * (size_t)rw;
+				float const fy = ((float)dy + 0.5f) * step_y - 0.5f;
+				int const iy0 = (int)std::floor(fy);
+				int const wy = std::clamp((int)std::lround((fy - (float)iy0) * 256.0f), 0, 256);
+				int const iwy = 256 - wy;
+				for (int dx = 0; dx < fw_dst; ++dx) {
+					int const xx = fx0 + dx;
+					unsigned const ma = _cast_mask[row_off + (size_t)xx];
+					if (ma == 0) continue;
+					float const fx = ((float)dx + 0.5f) * step_x - 0.5f;
+					int const ix0 = (int)std::floor(fx);
+					int const wx = std::clamp((int)std::lround((fx - (float)ix0) * 256.0f), 0, 256);
+					int const iwx = 256 - wx;
+					uint32_t const p00 = sample_flame(ix0, iy0);
+					uint32_t const p10 = sample_flame(ix0 + 1, iy0);
+					uint32_t const p01 = sample_flame(ix0, iy0 + 1);
+					uint32_t const p11 = sample_flame(ix0 + 1, iy0 + 1);
+					uint32_t const w00 = (uint32_t)(iwx * iwy);
+					uint32_t const w10 = (uint32_t)(wx * iwy);
+					uint32_t const w01 = (uint32_t)(iwx * wy);
+					uint32_t const w11 = (uint32_t)(wx * wy);
+					uint32_t const fa = (((p00 >> 24) & 255u) * w00 + ((p10 >> 24) & 255u) * w10 + ((p01 >> 24) & 255u) * w01 + ((p11 >> 24) & 255u) * w11 + 32768u) >> 16;
+					if (fa == 0) continue;
+					uint32_t const fr = (((p00 >> 16) & 255u) * w00 + ((p10 >> 16) & 255u) * w10 + ((p01 >> 16) & 255u) * w01 + ((p11 >> 16) & 255u) * w11 + 32768u) >> 16;
+					uint32_t const fg = (((p00 >> 8) & 255u) * w00 + ((p10 >> 8) & 255u) * w10 + ((p01 >> 8) & 255u) * w01 + ((p11 >> 8) & 255u) * w11 + 32768u) >> 16;
+					uint32_t const fb = ((p00 & 255u) * w00 + (p10 & 255u) * w10 + (p01 & 255u) * w01 + (p11 & 255u) * w11 + 32768u) >> 16;
+					uint32_t const fp = (fa << 24) | (fr << 16) | (fg << 8) | fb;
+					px[row_off + (size_t)xx] = ShellBlend::Over_Premultiplied(px[row_off + (size_t)xx], fp, ma);
+				}
+			}
+		}
+		if (full_upload) {
+			GpuShell_Upload(HOLO_WORDMARK, WordmarkCanvas.Get_Pixels(), rw, rh);
+		} else {
+			GpuShell_Upload_Rect(HOLO_WORDMARK, WordmarkCanvas.Get_Pixels(), rw, fx0, fy0, fw_dst, fh_dst);
+		}
 	}
 	HoloDrawType draw;
 	draw.Kind = HOLO_DRAW_TEXTURE;
@@ -3222,44 +3614,56 @@ namespace {
 static int const SPIN_COLS = 10;
 static int const SPIN_ROWS = 12;
 static int const SPIN_FRAMES = SPIN_COLS * SPIN_ROWS;
-static int const SPIN_CELL = 192;
+static int const SPIN_ATLAS_COLS = 16;
+static int const SPIN_ATLAS_ROWS = 8;
+static int const SPIN_ATLAS_CELL = 256;
+static int const SPIN_ATLAS_W = SPIN_ATLAS_COLS * SPIN_ATLAS_CELL;	// 4096 POT
+static int const SPIN_ATLAS_H = SPIN_ATLAS_ROWS * SPIN_ATLAS_CELL;	// 2048 POT
 
 struct SpinSheetType {
 	bool Tried = false;
 	bool Ready = false;
-	std::vector<uint32_t> Frames;	// SPIN_FRAMES contiguous SPIN_CELL x SPIN_CELL premultiplied PARGB frames
+	int Cell = 192;
+	std::vector<uint32_t> Frames;	// SPIN_FRAMES contiguous Cell x Cell premultiplied PARGB frames
 };
 
-SpinSheetType & Get_Spin_Sheet(bool nod)
+SpinSheetType & Get_Spin_Sheet_Kind(int kind)
 {
-	static SpinSheetType sheets[2];
-	SpinSheetType & sheet = sheets[nod ? 1 : 0];
+	static SpinSheetType sheets[3];
+	int const idx = std::clamp(kind, 0, 2);
+	SpinSheetType & sheet = sheets[idx];
 	if (sheet.Tried) return(sheet);
 	sheet.Tried = true;
 	wchar_t path[MAX_PATH * 2];
-	wchar_t const * const rel = nod ? L"Shell\\EMBLEM_NOD_SPIN.PNG" : L"Shell\\EMBLEM_GDI_SPIN.PNG";
+	wchar_t const * const rel = (idx == 1) ? L"Shell\\EMBLEM_NOD_SPIN.PNG"
+		: ((idx == 2) ? L"Shell\\EVA_SPIN.PNG" : L"Shell\\EMBLEM_GDI_SPIN.PNG");
 	if (!Shell_Resolve_File(rel, path, MAX_PATH * 2)) return(sheet);
 	Gdiplus::Bitmap bmp(path);
-	int const expected_w = SPIN_COLS * SPIN_CELL;
-	int const expected_h = SPIN_ROWS * SPIN_CELL;
-	if (bmp.GetLastStatus() != Gdiplus::Ok || (int)bmp.GetWidth() != expected_w || (int)bmp.GetHeight() != expected_h) {
+	int const bw = (int)bmp.GetWidth();
+	int const bh = (int)bmp.GetHeight();
+	if (bmp.GetLastStatus() != Gdiplus::Ok || bw <= 0 || bh <= 0 || (bw % SPIN_COLS) != 0 || (bh % SPIN_ROWS) != 0) {
+		return(sheet);
+	}
+	int const cell = bw / SPIN_COLS;
+	if (cell != bh / SPIN_ROWS || cell <= 0 || cell > SPIN_ATLAS_CELL) {
 		return(sheet);
 	}
 	Gdiplus::BitmapData data = {};
-	Gdiplus::Rect rect(0, 0, expected_w, expected_h);
+	Gdiplus::Rect rect(0, 0, bw, bh);
 	if (bmp.LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
 		return(sheet);
 	}
-	sheet.Frames.resize((size_t)SPIN_FRAMES * SPIN_CELL * SPIN_CELL, 0u);
+	sheet.Cell = cell;
+	sheet.Frames.resize((size_t)SPIN_FRAMES * (size_t)cell * (size_t)cell, 0u);
 	for (int f = 0; f < SPIN_FRAMES; f++) {
 		int const col = f % SPIN_COLS;
 		int const row = f / SPIN_COLS;
-		int const sx = col * SPIN_CELL;
-		int const sy = row * SPIN_CELL;
-		uint32_t * dst = sheet.Frames.data() + (size_t)f * SPIN_CELL * SPIN_CELL;
-		for (int yy = 0; yy < SPIN_CELL; yy++) {
-			uint32_t const * src_row = (uint32_t const *)((BYTE const *)data.Scan0 + (size_t)(sy + yy) * data.Stride) + sx;
-			memcpy(dst + (size_t)yy * SPIN_CELL, src_row, (size_t)SPIN_CELL * sizeof(uint32_t));
+		int const sx = col * cell;
+		int const sy = row * cell;
+		uint32_t * dst = sheet.Frames.data() + (size_t)f * (size_t)cell * (size_t)cell;
+		for (int yy = 0; yy < cell; yy++) {
+			uint32_t const * src_row = (uint32_t const *)((BYTE const *)data.Scan0 + (size_t)(sy + yy) * (size_t)data.Stride) + sx;
+			memcpy(dst + (size_t)yy * (size_t)cell, src_row, (size_t)cell * sizeof(uint32_t));
 		}
 	}
 	bmp.UnlockBits(&data);
@@ -3267,12 +3671,22 @@ SpinSheetType & Get_Spin_Sheet(bool nod)
 	return(sheet);
 }
 
-int Spin_Frame_Index(bool nod, double clock_sec, bool animate)
+SpinSheetType & Get_Spin_Sheet(bool nod)
+{
+	return(Get_Spin_Sheet_Kind(nod ? 1 : 0));
+}
+
+int Spin_Frame_Index_Kind(int kind, double clock_sec, bool animate)
 {
 	if (!animate || AccessOptions.ReduceFlashes != ACCESS_FLASHES_FULL) return(0);
 	long long const step = std::llround(clock_sec * 30.0);
-	long long const signed_step = nod ? -step : step;
+	long long const signed_step = (kind == 1) ? -step : step;
 	return((int)(((signed_step % SPIN_FRAMES) + SPIN_FRAMES) % SPIN_FRAMES));
+}
+
+int Spin_Frame_Index(bool nod, double clock_sec, bool animate)
+{
+	return(Spin_Frame_Index_Kind(nod ? 1 : 0, clock_sec, animate));
 }
 
 } // namespace
@@ -3284,13 +3698,35 @@ bool Shell_Has_Spin_Emblem(bool nod)
 }
 
 
+bool Shell_Has_Spin_Eva(void)
+{
+	return(Get_Spin_Sheet_Kind(2).Ready);
+}
+
+
+bool Shell_Get_Spin_Frame(bool nod, int frame, uint32_t const *& out_px, int & out_cell)
+{
+	SpinSheetType const & sheet = Get_Spin_Sheet(nod);
+	if (!sheet.Ready) {
+		out_px = nullptr;
+		out_cell = 0;
+		return(false);
+	}
+	int const f = ((frame % SPIN_FRAMES) + SPIN_FRAMES) % SPIN_FRAMES;
+	out_px = sheet.Frames.data() + (size_t)f * (size_t)sheet.Cell * (size_t)sheet.Cell;
+	out_cell = sheet.Cell;
+	return(true);
+}
+
+
 bool Shell_Draw_Spin_Emblem(ShellCanvasClass & canvas, bool nod, float x, float y, float size, double clock_sec, bool animate, int alpha)
 {
 	if (size <= 0.0f || alpha <= 0) return(false);
 	SpinSheetType const & sheet = Get_Spin_Sheet(nod);
 	if (!sheet.Ready) return(false);
+	int const cell = sheet.Cell;
 	int const frame = Spin_Frame_Index(nod, clock_sec, animate);
-	uint32_t const * src = sheet.Frames.data() + (size_t)frame * SPIN_CELL * SPIN_CELL;
+	uint32_t const * src = sheet.Frames.data() + (size_t)frame * (size_t)cell * (size_t)cell;
 	float scale = 1.0f;
 	float offx = 0.0f;
 	float offy = 0.0f;
@@ -3301,22 +3737,22 @@ bool Shell_Draw_Spin_Emblem(ShellCanvasClass & canvas, bool nod, float x, float 
 	int const devh = (int)std::floor(offy + (y + size) * scale + 0.5f) - top;
 	if (devw <= 0 || devh <= 0) return(true);
 	unsigned const strength = (unsigned)std::clamp(alpha, 0, 255);
-	if (devw == SPIN_CELL && devh == SPIN_CELL && strength >= 255u) {
-		canvas.Draw_Premultiplied(src, SPIN_CELL, SPIN_CELL, left, top);
+	if (devw == cell && devh == cell && strength >= 255u) {
+		canvas.Draw_Premultiplied(src, cell, cell, left, top);
 		return(true);
 	}
 	std::vector<uint32_t> scaled((size_t)devw * devh, 0u);
-	if (devw == SPIN_CELL && devh == SPIN_CELL) {
-		memcpy(scaled.data(), src, (size_t)SPIN_CELL * SPIN_CELL * sizeof(uint32_t));
+	if (devw == cell && devh == cell) {
+		memcpy(scaled.data(), src, (size_t)cell * (size_t)cell * sizeof(uint32_t));
 	} else {
-		Gdiplus::Bitmap src_bmp(SPIN_CELL, SPIN_CELL, SPIN_CELL * 4, PixelFormat32bppPARGB, (BYTE *)src);
+		Gdiplus::Bitmap src_bmp(cell, cell, cell * 4, PixelFormat32bppPARGB, (BYTE *)src);
 		Gdiplus::Bitmap dst_bmp(devw, devh, devw * 4, PixelFormat32bppPARGB, (BYTE *)scaled.data());
 		Gdiplus::Graphics g(&dst_bmp);
 		g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
 		g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
 		Gdiplus::ImageAttributes clamp;
 		clamp.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
-		g.DrawImage(&src_bmp, Gdiplus::Rect(0, 0, devw, devh), 0, 0, SPIN_CELL, SPIN_CELL, Gdiplus::UnitPixel, &clamp);
+		g.DrawImage(&src_bmp, Gdiplus::Rect(0, 0, devw, devh), 0, 0, cell, cell, Gdiplus::UnitPixel, &clamp);
 		g.Flush(Gdiplus::FlushIntentionSync);
 	}
 	if (strength < 255u) {
@@ -3333,26 +3769,52 @@ bool Shell_Draw_Spin_Emblem(ShellCanvasClass & canvas, bool nod, float x, float 
 }
 
 
+bool HoloShellClass::Add_Spinning_Emblem_Kind(int slot, int kind, float x, float y, float size, bool animate, float opacity)
+{
+	(void)slot;
+	if (size <= 0.0f || opacity <= 0.0f) return(false);
+	int const kind_key = std::clamp(kind, 0, 2);
+	SpinSheetType const & sheet = Get_Spin_Sheet_Kind(kind_key);
+	if (!sheet.Ready) return(false);
+	int const layer = HOLO_SPIN_GDI + kind_key;
+	int const cell = sheet.Cell;
+	int const pad = (SPIN_ATLAS_CELL - cell) / 2;
+	if (SpinAtlasGen[kind_key] != Generation || !GpuShell_Has_Layer(layer)) {
+		std::vector<uint32_t> atlas((size_t)SPIN_ATLAS_W * (size_t)SPIN_ATLAS_H, 0u);
+		for (int f = 0; f < SPIN_FRAMES; ++f) {
+			int const col = f % SPIN_ATLAS_COLS;
+			int const row = f / SPIN_ATLAS_COLS;
+			int const dx = col * SPIN_ATLAS_CELL + pad;
+			int const dy = row * SPIN_ATLAS_CELL + pad;
+			uint32_t const * src = sheet.Frames.data() + (size_t)f * (size_t)cell * (size_t)cell;
+			for (int yy = 0; yy < cell; ++yy) {
+				std::memcpy(atlas.data() + (size_t)(dy + yy) * (size_t)SPIN_ATLAS_W + (size_t)dx,
+					src + (size_t)yy * (size_t)cell, (size_t)cell * sizeof(uint32_t));
+			}
+		}
+		GpuShell_Upload_Mipped(layer, atlas.data(), SPIN_ATLAS_W, SPIN_ATLAS_H);
+		SpinAtlasGen[kind_key] = Generation;
+	}
+	int const frame = Spin_Frame_Index_Kind(kind_key, Clock, animate);
+	int const col = frame % SPIN_ATLAS_COLS;
+	int const row = frame / SPIN_ATLAS_COLS;
+	HoloDrawType draw;
+	draw.Kind = HOLO_DRAW_TEXTURE;
+	draw.Layer = layer;
+	draw.Rect = {x, y, size, size};
+	draw.U0 = ((float)(col * SPIN_ATLAS_CELL + pad)) / (float)SPIN_ATLAS_W;
+	draw.V0 = ((float)(row * SPIN_ATLAS_CELL + pad)) / (float)SPIN_ATLAS_H;
+	draw.U1 = ((float)(col * SPIN_ATLAS_CELL + pad + cell)) / (float)SPIN_ATLAS_W;
+	draw.V1 = ((float)(row * SPIN_ATLAS_CELL + pad + cell)) / (float)SPIN_ATLAS_H;
+	draw.Opacity = opacity;
+	Add_Draw(draw);
+	return(true);
+}
+
+
 bool HoloShellClass::Add_Spinning_Emblem(int slot, bool nod, float x, float y, float size, bool animate, float opacity)
 {
-	if (size <= 0.0f || opacity <= 0.0f) return(false);
-	SpinSheetType const & sheet = Get_Spin_Sheet(nod);
-	if (!sheet.Ready) return(false);
-	slot = std::clamp(slot, 0, HOLO_SPRITE_COUNT - 1);
-	int const frame = Spin_Frame_Index(nod, Clock, animate);
-	int const nod_key = nod ? 1 : 0;
-	SpinCacheType & cache = SpinCache[slot];
-	if (cache.Nod != nod_key || cache.Frame != frame || cache.Gen != Generation || !SpriteValid[slot] || !GpuShell_Has_Layer(HOLO_SPRITE_0 + slot)) {
-		uint32_t const * src = sheet.Frames.data() + (size_t)frame * SPIN_CELL * SPIN_CELL;
-		GpuShell_Upload(HOLO_SPRITE_0 + slot, src, SPIN_CELL, SPIN_CELL);
-		cache.Nod = nod_key;
-		cache.Frame = frame;
-		cache.Gen = Generation;
-		SpriteValid[slot] = true;
-	}
-	SpriteRect[slot] = {x, y, size, size};
-	Add_Sprite(slot, opacity);
-	return(true);
+	return(Add_Spinning_Emblem_Kind(slot, nod ? 1 : 0, x, y, size, animate, opacity));
 }
 
 
@@ -3440,10 +3902,11 @@ HoloShotType & Holo_Shot(void)
 		shot.WorldBattle = _stricmp(buffer, "w3300b") == 0;
 		shot.Studio = _stricmp(buffer, "studio") == 0;
 		shot.HudTrial = _stricmp(buffer, "hudtrial") == 0;
-		ConfigINI.Get_String("Benchmark", "HudTrialTag", "hud", buffer, sizeof(buffer));
-		shot.HudTrialTag = buffer[0] ? buffer : "hud";
 		shot.Score = _stricmp(buffer, "s3001w") == 0 ? 1 : (_stricmp(buffer, "s3001l") == 0 ? 2 : 0);
 		shot.Briefing = _stricmp(buffer, "s3001") == 0 || shot.Score != 0;
+		char tag_buf[64] = "";
+		ConfigINI.Get_String("Benchmark", "HudTrialTag", "hud", tag_buf, sizeof(tag_buf));
+		shot.HudTrialTag = tag_buf[0] ? tag_buf : "hud";
 	}
 	return(shot);
 }
@@ -3620,6 +4083,100 @@ void Holo_Shot_Hud_Trial_Tick(void)
 		_mark_ms = now;
 	} else if (_stage == 4 && now - _mark_ms >= 1300u) {
 		still("online");
+		if (!obs) {
+			Map.Set_Active_Tab(1);
+			Map.SidebarClass::IsToRedraw = true;
+			Map.Flag_To_Redraw();
+			_stage = 5;
+			_mark_ms = now;
+		} else {
+			_stage = 9;
+			_mark_ms = now;
+		}
+	} else if (_stage == 5 && now - _mark_ms >= 350u) {
+		still("tabs_defs");
+		Map.Set_Active_Tab(2);
+		Map.SidebarClass::IsToRedraw = true;
+		Map.Flag_To_Redraw();
+		_stage = 6;
+		_mark_ms = now;
+	} else if (_stage == 6 && now - _mark_ms >= 350u) {
+		still("tabs_inf");
+		Map.Set_Active_Tab(3);
+		Map.SidebarClass::IsToRedraw = true;
+		Map.Flag_To_Redraw();
+		_stage = 7;
+		_mark_ms = now;
+	} else if (_stage == 7 && now - _mark_ms >= 350u) {
+		still("tabs_veh");
+		// Place two player war factories and a barracks (if absent) to verify the multi-factory 1|2 queue strip.
+		char const * const weap_name = is_nod ? "NAWEAP" : "GAWEAP";
+		char const * const bar_name = is_nod ? "NAHAND" : "GAHAND";
+		auto spawn_near = [&](char const * bname, Coord const & origin) -> bool {
+			StructType const st = BuildingTypeClass::From_Name(bname);
+			BuildingTypeClass const * bt = (st != STRUCT_NONE && (int)st >= 0 && (int)st < BuildingTypes.Count()) ? BuildingTypes[(int)st] : NULL;
+			if (bt == NULL) return false;
+			Cell const base = origin.As_Cell();
+			for (int r = 3; r <= 18; r++) {
+				for (int dy = -r; dy <= r; dy++) {
+					for (int dx = -r; dx <= r; dx++) {
+						if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+						Cell const c(base.X + dx, base.Y + dy);
+						if (!Map.In_Local_Radar(c)) continue;
+						if (!Map[c].Is_Clear_To_Build(SPEED_NONE, const_cast<BuildingTypeClass *>(bt), PlayerPtr)) continue;
+						BuildingClass * b = new BuildingClass(bt, PlayerPtr);
+						if (b != NULL && b->Unlimbo(Map[c].Cell_Coord())) {
+							return true;
+						}
+						delete b;
+					}
+				}
+			}
+			return false;
+		};
+		Coord origin(0, 0, 0);
+		for (int i = 0; i < Technos.Count(); i++) {
+			TechnoClass * t = Technos[i];
+			if (t != NULL && t->House == PlayerPtr && !t->IsInLimbo) {
+				origin = t->Center_Coord();
+				break;
+			}
+		}
+		if (origin.X != 0 || origin.Y != 0) {
+			spawn_near(weap_name, origin);
+			spawn_near(weap_name, origin);
+			spawn_near(bar_name, origin);
+			PlayerPtr->Bind_Build_Queues();
+		}
+		Map.Set_Active_Tab(3);
+		Map.SidebarClass::IsToRedraw = true;
+		Map.Flag_To_Redraw();
+		_stage = 8;
+		_mark_ms = now;
+	} else if (_stage == 8 && now - _mark_ms >= 500u) {
+		still("multifactory");
+		// Start producing a heavy vehicle and arm Repair mode to verify big cameo counter + lit bottom light bar.
+		int const uid = (int)UnitTypeClass::From_Name(is_nod ? "TTNK" : "MMCH");
+		if (uid >= 0) {
+			PlayerPtr->Begin_Production(RTTI_UNITTYPE, uid, false);
+		}
+		FactoryClass * f = PlayerPtr->Fetch_Factory(RTTI_UNITTYPE, -1);
+		for (int g = 0; f != NULL && f->Completion() < 25 && g < 5000; g++) {
+			f->AI();
+		}
+		if (!obs) {
+			Map.Repair_Mode_Control(1);
+		}
+		Map.Set_Active_Tab(3);
+		Map.SidebarClass::IsToRedraw = true;
+		Map.Flag_To_Redraw();
+		_stage = 85;
+		_mark_ms = now;
+	} else if (_stage == 85 && now - _mark_ms >= 350u) {
+		still("building_mode");
+		if (!obs) {
+			Map.Repair_Mode_Control(0);
+		}
 		if (is_gdi) {
 			Backend_Wait_Screenshots(5000);
 			Shell_Game_Menu_Shoot("ingame_menu_gdi");

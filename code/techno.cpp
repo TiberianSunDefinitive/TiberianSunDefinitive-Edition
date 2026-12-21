@@ -146,6 +146,7 @@
 #include "burstsound.h"
 #include "ebolt.h"
 #include "pipstyle.h"
+#include "reversemove.h"
 
 #include "startdelivery.h"
 #include "spawnreveal.h"
@@ -259,6 +260,7 @@
 #include "session.h"
 #include "gamemode.h"
 #include "shaderfx.h"
+#include "sprite_replace.h"
 #include "shapeset.h"
 #include "spydisguise.h"
 #include "stimer.h"
@@ -443,7 +445,7 @@ TechnoTypeClass const * TechnoClass::Techno_Type_Class(void) const
 /// <returns>True if the object may scatter, false otherwise.</returns>
 bool TechnoClass::Can_Scatter(void) const
 {
-	if (Mission != MISSION_SLEEP && Mission != MISSION_STICKY && Mission != MISSION_UNLOAD && !TClass->IsTrain) {
+	if (Mission != MISSION_SLEEP && Mission != MISSION_STICKY && Mission != MISSION_UNLOAD && Mission != MISSION_RETREAT && !TClass->IsTrain && (RTTI == RTTI_BUILDING || !SuperClass::Is_Support_Loaner(static_cast<FootClass const *>(this)))) {
 		return(true);
 	}
 
@@ -2962,6 +2964,19 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 			value += Stance::Target_Tier_Bonus(Stance::Target_Tier(object->RTTI == RTTI_UNIT || object->RTTI == RTTI_AIRCRAFT || object->Considered_Vehicle(),
 				object->RTTI == RTTI_INFANTRY, object->RTTI == RTTI_BUILDING && object->PrimaryWeapon != NULL, can_damage));
 		}
+		// Fixed-gun vehicles prefer comparable in-range threats already inside their firing cone
+		// over forcing a hull turn toward targets off-nose.
+		if (Rulesets::Is_Definitive() && RTTI == RTTI_UNIT) {
+			UnitTypeClass const * ut = static_cast<UnitClass const *>(this)->Class;
+			if (ut != NULL && (!ut->IsTurretEquipped || ut->IsLockTurret)) {
+				int const cone = std::max(ReverseMove::Arc_From_Degrees(ut->TurretArc), (int)DIR_STEP_16);
+				DirType const toward = ::Direction(coord, object->Center_Coord());
+				if (ReverseMove::In_Arc(PrimaryFacing.Current().Facing, toward.Facing, cone)
+					&& In_Range(const_cast<TechnoClass *>(object), What_Weapon_Should_I_Use(const_cast<TechnoClass *>(object)))) {
+					value += std::max(value / 2, 250);
+				}
+			}
+		}
 		BEnd(BENCH_EVAL_OBJECT);
 		return(true);
 	}
@@ -5432,8 +5447,10 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					fire_anim = anim;
 				}
 
+				bool const free_fall_bomb = weapon->Bullet != NULL && (weapon->Bullet->IsDropping
+					|| SpriteReplace::Is_Free_Fall_Bomb_Bullet(weapon->Bullet->IniName));
 				// Render-only muzzle glow, sized so infantry flashes stay small
-				{
+				if (!free_fall_bomb) {
 					int flash_reach = CELL_LEPTON + CELL_LEPTON / 4;
 					int flash_frames = 2;
 					if (RTTI == RTTI_INFANTRY) {
@@ -5483,7 +5500,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				// Render-only. GPU world view: the shader muzzle flash, tracers and barrel smoke
 				// (shaderfx.h) replace the muzzle puffs for the weapon classes they cover.
 				bool gpu_flash = false;
-				if (!ShaderFX::Weapon_Fired(*this, *weapon, Fire_Coord(which), target_coord, &gpu_flash)) {
+				if (!free_fall_bomb && !ShaderFX::Weapon_Fired(*this, *weapon, Fire_Coord(which), target_coord, &gpu_flash)) {
 					Spawn_Muzzle_Particulates(Fire_Coord(which), PrimaryFacing.Current().As_Dir256(), Is_Heavy_Vehicle(this));
 				}
 				// All firing flashes (GUNFIRE and 8-way MGUN) give way to the shader's directional flash on GPU frames.
@@ -9579,9 +9596,36 @@ bool TechnoClass::Is_Allowed_To_Retaliate(TechnoClass const * source, WarheadTyp
 	**	Compare potential threat of the current target and the potential new target. Don't retaliate
 	**	if it is currently attacking the greater threat.
 	*/
-	if (!House->Is_Human_Player() && TarCom != NULL && TarCom->As_ObjectClass() != NULL
-			&& Target_Threat((TechnoClass *)TarCom) > Target_Threat((TechnoClass *)source)) {
-		return(false);
+	if (!House->Is_Human_Player() && TarCom != NULL && TarCom->As_ObjectClass() != NULL) {
+		if (Rulesets::Is_Definitive()) {
+			if (TarCom == source) {
+				return(false);
+			}
+			double cur_threat = Target_Threat((TechnoClass *)TarCom);
+			double const src_threat = Target_Threat((TechnoClass *)source);
+			if (In_Range(TarCom, What_Weapon_Should_I_Use(TarCom))) {
+				cur_threat *= 1.35;
+				if (RTTI == RTTI_UNIT) {
+					UnitClass const * self_unit = static_cast<UnitClass const *>(this);
+					UnitTypeClass const * ut = self_unit->Class;
+					if (ut != NULL && (!ut->IsTurretEquipped || ut->IsLockTurret)) {
+						int const cone = std::max(ReverseMove::Arc_From_Degrees(ut->TurretArc), (int)DIR_STEP_16);
+						DirType const toward = ::Direction(Center_Coord(), TarCom->Center_Coord());
+						if (ReverseMove::In_Arc(PrimaryFacing.Current().Facing, toward.Facing, cone)
+							|| (self_unit->Locomotion != NULL && self_unit->Locomotion->Is_Moving())) {
+							cur_threat *= 1.35;
+						}
+					}
+				}
+				if (cur_threat >= src_threat) {
+					return(false);
+				}
+			} else if (cur_threat > src_threat) {
+				return(false);
+			}
+		} else if (Target_Threat((TechnoClass *)TarCom) > Target_Threat((TechnoClass *)source)) {
+			return(false);
+		}
 	}
 
 	/*

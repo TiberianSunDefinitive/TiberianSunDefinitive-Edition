@@ -5080,11 +5080,11 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 		float ry = sy + index * rowh;
 		float ch = rowh - 16.0f;
 		if (index > 0) Shell_Row_Rule(canvas, mx + 24.0f, ry - 9.0f, mw - 48.0f);
-		auto cycle = [&](float cx, float cy, float cw, float chh, char const * value, int id, int arg, bool enabled, unsigned swatch = 0xFFFFFFFF) {
+		auto cycle = [&](float cx, float cy, float cw, float chh, char const * value, int id, int arg, bool enabled, unsigned swatch = 0xFFFFFFFF, char const * icon = nullptr) {
 			if (tight) {
-				Compact_Cycler(canvas, cx, cy, cw, chh, value, id, arg, enabled, swatch);
+				Compact_Cycler(canvas, cx, cy, cw, chh, value, id, arg, enabled, swatch, icon);
 			} else {
-				Cycler(canvas, cx, cy, cw, chh, value, id, arg, enabled, swatch);
+				Cycler(canvas, cx, cy, cw, chh, value, id, arg, enabled, swatch, icon);
 			}
 		};
 		bool mine = index == me;
@@ -5104,8 +5104,11 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 			char const * state = is_host ? "HOST" : (player.Ready ? "READY" : "NOT READY");
 			canvas.Text(mx + columns[0].W - 24.0f, ry + ch / 2.0f - 10.0f, state, SHELL_FONT_MONO, 18.0f, iconink, SHELL_ALIGN_RIGHT, 0.12f);
 		}
+		int const shown_side = forced >= 0 ? forced : player.Side;
 		std::string side = forced >= 0 ? forcedname : House_Name_Of(player.Side);
-		cycle(mx + columns[1].X + 16.0f, ry, columns[1].W - 32.0f, ch, side.c_str(), CH_SEAT_SIDE, index, editable && forced < 0);
+		char const * side_icon = (_stricmp(side.c_str(), "GDI") == 0 || shown_side == HOUSE_GOOD) ? "GDI.PNG"
+			: ((_stricmp(side.c_str(), "Nod") == 0 || shown_side == HOUSE_BAD) ? "NOD.PNG" : nullptr);
+		cycle(mx + columns[1].X + 16.0f, ry, columns[1].W - 32.0f, ch, side.c_str(), CH_SEAT_SIDE, index, editable && forced < 0, 0xFFFFFFFF, side_icon);
 		char const * colorname = player.Color > 0 ? Player_Color_Name(std::clamp(player.Color - 1, 0, PlayerColors::COUNT - 1)) : "Random";
 		Dropdown(canvas, mx + columns[2].X + 16.0f, ry, columns[2].W - 32.0f, ch, colorname, CH_SEAT_COLOR, index, editable,
 			player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, PlayerColors::COUNT - 1)]) : 0xFFFFFFFF);

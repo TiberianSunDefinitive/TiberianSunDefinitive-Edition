@@ -117,6 +117,9 @@ void Hud_Invalidate(void);
 /// Records which file a cameo shape was read from, so the HUD can look for an HD picture of it in the Cameos folder.
 void Hud_Note_Shape_Name(char const * filename, void const * shape);
 
+/// Is a HUD panel that takes clicks under this point of the screen?
+bool Hud_Panel_At(Point2D const & point);
+
 /// Handles the mouse over the HUD: hovering, and the clicks the sidebar's gadgets do not take.
 void Hud_Input(KeyNumType & input, Point2D const & xy);
 

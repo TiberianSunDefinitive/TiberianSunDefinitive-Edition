@@ -644,7 +644,7 @@ void CutscenesScreenClass::Render_List(ShellCanvasClass & canvas, float x, float
 		canvas.Text(crole + 40.0f, ty, Role_Label(entry.Role), SHELL_FONT_BODY_BOLD, 28.0f, ink);
 		canvas.Text(cfeed, ty + 2.0f, entry.Name.c_str(), SHELL_FONT_MONO, 24.0f, soft, SHELL_ALIGN_LEFT, 0.1f);
 		if (facts.Available) {
-			canvas.Text(clen, ty + 2.0f, Clock(facts.Seconds).c_str(), SHELL_FONT_MONO, 24.0f, ink, SHELL_ALIGN_RIGHT);
+			canvas.Text(clen, ty + 2.0f, Clock(facts.Seconds).c_str(), SHELL_FONT_HUD_NUM, 24.0f, ink, SHELL_ALIGN_RIGHT);
 			std::string tags = std::string(facts.Captions ? "CC  " : "") + (facts.Restored ? "RESTORED" : "ORIGINAL");
 			canvas.Text(ctag, ty + 4.0f, tags.c_str(), SHELL_FONT_MONO, 20.0f, soft, SHELL_ALIGN_RIGHT, 0.12f);
 		} else {

@@ -59,8 +59,14 @@ void Test_Bullet_Classification(void)
 	Check(Classify_Bullet("Cannon", "120MM", false, false, 0) == BULLET_VIS_SHELL_120MM
 		&& Is_Trail_Bullet(BULLET_VIS_SHELL_120MM),
 		"120MM Cannon classifies as BULLET_VIS_SHELL_120MM");
-	Check(Classify_Bullet("Cannon2", nullptr, false, false, 0) == BULLET_VIS_SHELL_120MM,
-		"Cannon2 classifies as BULLET_VIS_SHELL_120MM");
+	Check(Classify_Bullet("Cannon2", nullptr, false, false, 0) == BULLET_VIS_NONE,
+		"Cannon2 free-fall bomb does not use 120mm tank shell visual");
+	Check(Classify_Bullet("Cannon2", "120MM", false, false, 0) == BULLET_VIS_NONE,
+		"Cannon2 with Image=120MM still classifies as BULLET_VIS_NONE");
+	Check(Is_Free_Fall_Bomb_Bullet("Cannon2") && !Is_Free_Fall_Bomb_Bullet("Cannon"),
+		"Is_Free_Fall_Bomb_Bullet matches Cannon2 only");
+	Check(Classify_Bullet("Cannon", "120MM", false, false, 0, true) == BULLET_VIS_NONE,
+		"Free-fall projectiles do not use shell replacements");
 
 	// TORPEDO, PULSBALL, CRYSTAL4.
 	Check(Classify_Bullet("ProtonTorpedo", "TORPEDO", false, false, 0) == BULLET_VIS_TORPEDO_PLASMA,

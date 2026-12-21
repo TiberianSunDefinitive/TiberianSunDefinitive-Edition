@@ -42,6 +42,11 @@ void TcSprite::Build(int i) const {
     o.y = py;
     o.w = lx1 - lx0;
     o.h = ly1 - ly0;
+    o.source = &f;
+    o.file = &file;
+    o.scale = s;
+    o.source_dx = f.x - lx0 * s;
+    o.source_dy = f.y - ly0 * s;
     o.texels.assign((size_t)o.w * o.h, TcTexel());
     for (int y = 0; y < o.h; ++y)
         for (int x = 0; x < o.w; ++x) {

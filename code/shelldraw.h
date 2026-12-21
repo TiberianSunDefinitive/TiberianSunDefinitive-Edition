@@ -77,6 +77,10 @@ class ShellCanvasClass
 			void const * Source;
 			int SourceWidth;
 			int SourceHeight;
+			int SrcX16;
+			int SrcY16;
+			int SrcW16;
+			int SrcH16;
 			int Width;
 			int Height;
 			uint32_t Sum;
@@ -141,7 +145,7 @@ class ShellCanvasClass
 
 		// With area set (opaque draws only), shrinking averages the exact source area under each
 		// device pixel and enlarging repeats pixels, so a picture is never blurred or aliased.
-		void Draw_Pixels(uint32_t const * pixels, int width, int height, float x, float y, float dstwidth, float dstheight, int alpha = 255, bool area = false);
+		void Draw_Pixels(uint32_t const * pixels, int width, int height, float x, float y, float dstwidth, float dstheight, int alpha = 255, bool area = false, bool cache = true);
 		// A tint other than 0xFFFFFFFF recolours the picture's coloured pixels to that colour (logocolor.h).
 		bool Draw_Image(char const * name, float x, float y, float width, float height, int alpha = 255, uint32_t tint = 0xFFFFFFFFu, bool grayscale = false);
 		// Draws a pixel source rectangle (sx, sy, sw, sh) of a cached Shell image into design space (x, y, width, height).

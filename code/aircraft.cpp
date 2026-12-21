@@ -1003,6 +1003,15 @@ int AircraftClass::Drawn_Lift(void) const
 }
 
 
+/// <summary>
+/// The lift the aircraft would be drawn with now, for what follows it while it is out of view.
+/// </summary>
+int AircraftClass::Clear_Lift(void) const
+{
+	return(Air_Clear_Pass(*this).Lift);
+}
+
+
 void AircraftClass::Clear_Drawn_Lift(void)
 {
 	DrawnLiftOwner = NULL;
@@ -1050,6 +1059,7 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 	point.Y -= clear.Lift;
 	DrawnLiftOwner = this;
 	DrawnLift = clear.Lift;
+	ShaderFX::Note_Air_Lift(ID, clear.Lift);
 
 	if (UnitClass * toted = Toted_Vehicle()) {
 		AirClear::Scope scope(clear);
@@ -4601,27 +4611,37 @@ AbstractClass * AircraftClass::Good_Fire_Location(AbstractClass * target) const
 			}
 		}
 
-		for (int r = range-CELL_LEPTON; r > CELL_LEPTON; r -= CELL_LEPTON) {
-			for (int face = 0; face < DIR_MAX; face += DIR_STEP_16) {
-				Coord newcoord = Move_Coord(tcoord, (Dir256)face, r);
-				Cell newcell = newcoord.As_Cell();
+		auto find_spot = [&](bool require_visible) {
+			for (int r = range-CELL_LEPTON; r > CELL_LEPTON; r -= CELL_LEPTON) {
+				for (int face = 0; face < DIR_MAX; face += DIR_STEP_16) {
+					Coord newcoord = Move_Coord(tcoord, (Dir256)face, r);
+					Cell newcell = newcoord.As_Cell();
 
-				if (Map.In_Playable_Radar(newcell) && Cell_Seems_Ok(newcell, true)) {
-					int dist;
-					if (altcoord != COORD_NONE) {
-						dist = Point2D(newcoord).Distance_To(Point2D(altcoord));
-					} else {
-						dist = Point2D(Center_Coord()).Distance_To(Point2D(newcoord));
-					}
-					if (bestval == -1 || dist < bestval) {
-						best2val = bestval;
-						best2cell = bestcell;
-						bestval = dist;
-						bestcell = newcell;
+					if (Map.In_Playable_Radar(newcell) && (!require_visible || Map[newcell].IsVisible) && Cell_Seems_Ok(newcell, true)) {
+						int dist;
+						if (altcoord != COORD_NONE) {
+							dist = Point2D(newcoord).Distance_To(Point2D(altcoord));
+						} else {
+							dist = Point2D(Center_Coord()).Distance_To(Point2D(newcoord));
+						}
+						if (bestval == -1 || dist < bestval) {
+							best2val = bestval;
+							best2cell = bestcell;
+							bestval = dist;
+							bestcell = newcell;
+						}
 					}
 				}
+				if (bestval != -1) break;
 			}
-			if (bestval != -1) break;
+		};
+		if (Session.Type == GAME_NORMAL) {
+			find_spot(true);
+			if (bestval == -1) {
+				find_spot(false);
+			}
+		} else {
+			find_spot(false);
 		}
 
 		if (best2val == -1) {

@@ -34,6 +34,7 @@
 #include "bullettype.h"
 #include "cell.h"
 #include "cfxdepth.h"
+#include "contrail.h"
 #include "crate.h"
 #include "devoptions.h"
 #include "ebolt.h"
@@ -1390,12 +1391,15 @@ SpriteReplace::BulletVisualKind Bullet_Visual_Kind(BulletClass const * b)
 	if (b == nullptr || b->Class == nullptr) {
 		return SpriteReplace::BULLET_VIS_NONE;
 	}
+	bool const is_free_fall = b->Class->IsDropping
+		|| SpriteReplace::Is_Free_Fall_Bomb_Bullet(b->Class->IniName);
 	return SpriteReplace::Classify_Bullet(
 		b->Class->Name(),
 		b->Class->Graphic_Name(),
 		b->Class->IsInvisible,
 		b->IsHoverRocket,
-		b->Resolve_Shader_Shell_Kind());
+		b->Resolve_Shader_Shell_Kind(),
+		is_free_fall);
 }
 
 
@@ -2086,7 +2090,7 @@ uint8_t Classify(TechnoClass const & firer, WeaponTypeClass const & w)
 	if (b->IsArcing || w.IsLobber) {
 		return SHOT_LOB;
 	}
-	if (b->IsDropping) {
+	if (b->IsDropping || SpriteReplace::Is_Free_Fall_Bomb_Bullet(b->IniName)) {
 		return SHOT_NONE;		// Bombs fall; nothing leaves a muzzle.
 	}
 	if (!b->IsInvisible) {
@@ -2546,6 +2550,7 @@ struct AirTrack
 	Coord Prev;
 	Coord Curr;
 	int Seen;
+	Coord From;		// Where it was when last seen, however many ticks ago.
 };
 std::unordered_map<int, AirTrack> _Air;
 int _AirFrame = -1;
@@ -2654,10 +2659,11 @@ void Air_Track_Step(int id, Coord const & pos)
 	auto found = _Air.find(id);
 	int const gap = (found != _Air.end()) ? Frame - found->second.Seen : 0;
 	if (found == _Air.end() || gap < 1 || gap > 8) {
-		_Air[id] = AirTrack{ pos, pos, Frame };
+		_Air[id] = AirTrack{ pos, pos, Frame, pos };
 		return;
 	}
 	AirTrack & t = found->second;
+	t.From = t.Curr;
 	t.Prev = Coord(pos.X - (pos.X - t.Curr.X) / gap, pos.Y - (pos.Y - t.Curr.Y) / gap, pos.Z - (pos.Z - t.Curr.Z) / gap);
 	t.Curr = pos;
 	t.Seen = Frame;
@@ -2812,6 +2818,479 @@ void Draw_Jumpjets(float now)
 }
 
 
+// Where an aircraft's exhausts are with its centre at 'at'; returns how many (1 or 2).
+int Air_Exhausts(AircraftClass const & a, int style, Coord const & at, Coord (&engines)[2])
+{
+	int const body = static_cast<int>(a.SecondaryFacing.Current().As_Dir256());
+	DirType const aft(static_cast<Dir256>((body + 128) & 0xFF));
+	if (style != 1) {
+		engines[0] = Move_Coord(at, aft, static_cast<int>(LA::ENGINE_BACK_LEPTONS));
+		return 1;
+	}
+	DirType const port(static_cast<Dir256>((body + 192) & 0xFF));
+	DirType const stbd(static_cast<Dir256>((body + 64) & 0xFF));
+	engines[0] = Move_Coord(Move_Coord(at, port, static_cast<int>(LA::ENGINE_SIDE_LEPTONS)), aft, static_cast<int>(LA::ENGINE_BACK_LEPTONS * 0.5f));
+	engines[1] = Move_Coord(Move_Coord(at, stbd, static_cast<int>(LA::ENGINE_SIDE_LEPTONS)), aft, static_cast<int>(LA::ENGINE_BACK_LEPTONS * 0.5f));
+	return 2;
+}
+
+
+/*
+ * Contrails: each exhaust of a healthy aircraft under way leaves a line of points in the world, drawn as one ribbon that
+ * widens, drifts downwind and thins out where it was laid, also after the aircraft has turned, landed or been shot down.
+ */
+namespace LV = ShaderFxLook::Vapour;
+
+struct VapourPoint
+{
+	Coord At;
+	float Born;		// Simulation tick.
+	float Dist;		// Pixels along the trail, for the shader's noise.
+	float K;		// Strength 0..1.
+	float Clear;	// Depth toward the viewer (Vapour::CLEAR_K).
+	float Lift;		// Pixels the body was drawn above its flight height (airclear.h).
+	bool Start;		// Not joined to the point before it.
+	float Off[3] = { 0.0f, 0.0f, 0.0f };	// Leptons it was pushed by aircraft flying through ...
+	float Vel[3] = { 0.0f, 0.0f, 0.0f };	// ... is still moving a tick ...
+	float Step[3] = { 0.0f, 0.0f, 0.0f };	// ... and moved in each of the ticks just passed.
+	float Stir = 0.0f;						// 0..1, how torn it is.
+};
+
+struct VapourTrail
+{
+	std::vector<VapourPoint> Points;
+	int Laid = -1;		// The tick being laid, -1 when the aircraft has stopped.
+	Coord Head;			// The exhaust where the body is drawn this frame ...
+	float HeadLift = 0.0f;	// ... and the body's lift.
+	bool HasHead = false;
+	bool Banshee = false;
+	float HalfPx = 2.0f;	// Half width at the exhaust.
+};
+std::unordered_map<int, VapourTrail> _Vapour;		// By aircraft ID x 2 + side (0 port, 1 starboard).
+int _VapourFrame = -1;
+std::unordered_map<int, int> _AirLifts;	// By aircraft ID, of the bodies drawn raised since the last frame's effects.
+float _VapourCrowd = 1.0f;		// Share of the strength left to each trail when there are many.
+bool _ContrailsOn = true;		// Bench only.
+
+
+LV::Source const & Vapour_Source(AircraftClass const & a, int style)
+{
+	if (style == 3) {
+		return LV::BANSHEE;
+	}
+	if (LiftDucts const * ducts = Is_Orca_Fan(a) ? nullptr : Lift_Ducts(a)) {
+		return (ducts->Aft == ShaderFxLook::Jet::ORCATRAN_AFT) ? LV::ORCATRAN : LV::CARRYALL;
+	}
+	return (a.Class->HeapID == AIRCRAFT_ORCAB || Contains_No_Case(a.Class->Graphic_Name(), "ORCAB")) ? LV::ORCAB : LV::ORCA;
+}
+
+
+// The port and starboard points the hull sheds its vapour from, with its centre at 'at'.
+void Vapour_Points(AircraftClass const & a, LV::Source const & source, Coord const & at, Coord (&points)[2])
+{
+	int const body = static_cast<int>(a.SecondaryFacing.Current().As_Dir256());
+	Coord const back = Move_Coord(at, DirType(static_cast<Dir256>((body + 128) & 0xFF)), source.Back);
+	points[0] = Move_Coord(back, DirType(static_cast<Dir256>((body + 192) & 0xFF)), source.Side);
+	points[1] = Move_Coord(back, DirType(static_cast<Dir256>((body + 64) & 0xFF)), source.Side);
+	points[0].Z = points[1].Z = at.Z + source.Up;
+}
+
+
+// Moves the vapour that aircraft and jumpjet infantry have flown through since the last tick seen.
+void Stir_Vapour(int ticks)
+{
+	struct Mover { int Id; Coord From, To; float Force; };
+	static std::vector<Mover> movers;
+	movers.clear();
+	auto const add = [](TechnoClass const * t) {
+		auto const track = _Air.find(t->ID);
+		if (track == _Air.end() || track->second.From == track->second.Curr) {
+			return;
+		}
+		// One the player cannot see must not show in the vapour.
+		if ((MainWindow && !Debug_Map && const_cast<TechnoClass *>(t)->Visual_Character() == VISUAL_HIDDEN) || !Visible(track->second.Curr)) {
+			return;
+		}
+		float const dx = static_cast<float>(track->second.Curr.X - track->second.Prev.X);
+		float const dy = static_cast<float>(track->second.Curr.Y - track->second.Prev.Y);
+		float const dz = static_cast<float>(track->second.Curr.Z - track->second.Prev.Z);
+		float const force = std::min(std::sqrt(dx * dx + dy * dy + dz * dz) / Contrail::SPEED_FULL, 1.0f);
+		movers.push_back(Mover{ t->ID, track->second.From, track->second.Curr, force });
+	};
+	for (int i = 0; i < Aircraft.Count(); i++) {
+		if (Aircraft[i] != nullptr && Aircraft[i]->IsActive && !Aircraft[i]->IsInLimbo && Aircraft[i]->HeightAGL > 0) {
+			add(Aircraft[i]);
+		}
+	}
+	for (int i = 0; i < Infantry.Count(); i++) {
+		InfantryClass const * a = Infantry[i];
+		if (a != nullptr && a->IsActive && !a->IsInLimbo && a->Class != nullptr && a->Class->IsJumpJet && a->HeightAGL > 0) {
+			add(a);
+		}
+	}
+	float const kept = std::pow(Contrail::STIR_DRAG, static_cast<float>(ticks));
+	float const moved = (1.0f - kept) / (1.0f - Contrail::STIR_DRAG);
+	int const reach = static_cast<int>(Contrail::STIR_REACH);
+	for (auto & kv : _Vapour) {
+		std::vector<VapourPoint> & points = kv.second.Points;
+		Coord lo = points.front().At;
+		Coord hi = lo;
+		for (VapourPoint & p : points) {
+			for (int n = 0; n < 3; n++) {
+				p.Step[n] = p.Vel[n] * moved / static_cast<float>(ticks);
+				p.Off[n] += p.Vel[n] * moved;
+				p.Vel[n] *= kept;
+			}
+			lo.X = std::min(lo.X, p.At.X);
+			lo.Y = std::min(lo.Y, p.At.Y);
+			hi.X = std::max(hi.X, p.At.X);
+			hi.Y = std::max(hi.Y, p.At.Y);
+		}
+		for (Mover const & m : movers) {
+			if (std::max(m.From.X, m.To.X) < lo.X - reach || std::min(m.From.X, m.To.X) > hi.X + reach
+					|| std::max(m.From.Y, m.To.Y) < lo.Y - reach || std::min(m.From.Y, m.To.Y) > hi.Y + reach) {
+				continue;
+			}
+			// An aircraft does not stir what it has only just laid itself.
+			float const oldest = static_cast<float>(Frame) - ((m.Id == kv.first / 2) ? LV::OWN_STIR_TICKS : 2.0f);
+			float const left = static_cast<float>(std::min(m.From.X, m.To.X) - reach);
+			float const right = static_cast<float>(std::max(m.From.X, m.To.X) + reach);
+			float const top = static_cast<float>(std::min(m.From.Y, m.To.Y) - reach);
+			float const bottom = static_cast<float>(std::max(m.From.Y, m.To.Y) + reach);
+			for (VapourPoint & p : points) {
+				if (p.Born > oldest) {
+					break;
+				}
+				float const x = static_cast<float>(p.At.X) + p.Off[0];
+				float const y = static_cast<float>(p.At.Y) + p.Off[1];
+				if (x < left || x > right || y < top || y > bottom) {
+					continue;
+				}
+				Contrail::Push push = Contrail::Stir(static_cast<float>(m.From.X), static_cast<float>(m.From.Y), static_cast<float>(m.From.Z),
+						static_cast<float>(m.To.X), static_cast<float>(m.To.Y), static_cast<float>(m.To.Z),
+						x, y, static_cast<float>(p.At.Z) + p.Off[2]);
+				if (push.Stir <= 0.0f) {
+					continue;
+				}
+				push.X *= m.Force;
+				push.Y *= m.Force;
+				push.Z *= m.Force;
+				push.Stir *= m.Force;
+				// The strongest push counts, so a slow aircraft does not sweep the vapour along with it for ever.
+				float const scale = std::max(push.Stir - p.Stir, 0.15f * push.Stir);
+				float const swirl = (ShaderFX::Hash(static_cast<unsigned>(kv.first), static_cast<unsigned>(p.Born)) - 0.5f) * Contrail::STIR_PUSH;
+				p.Vel[0] += (push.X - push.Y / Contrail::STIR_PUSH * swirl) * scale;
+				p.Vel[1] += (push.Y + push.X / Contrail::STIR_PUSH * swirl) * scale;
+				p.Vel[2] += (push.Z + swirl * 0.6f * push.Stir) * scale;
+				p.Stir = std::max(p.Stir, push.Stir);
+			}
+		}
+	}
+}
+
+
+float Vapour_Clear(Coord const & at, float lift)
+{
+	float const up = static_cast<float>(Tactical::Z_Lepton_To_Pixel(std::max(static_cast<int>(at.Z - Map.Get_Height_GL(at)), 0)));
+	return std::min(2.0f + LV::CLEAR_K * (up + lift), LV::CLEAR_MAX);
+}
+
+
+// Strength of the contrail an aircraft lays this tick, 0 for none.
+float Vapour_Strength(AircraftClass const & a, AirTrack const & track)
+{
+	if (a.HeightAGL <= 0 || a.Strength <= 0) {
+		return 0.0f;
+	}
+	// A damaged aircraft trails smoke instead (combatfx.cpp Fx_Damage_Emitters).
+	if (Rule != nullptr && a.Get_Health_Ratio() <= Rule->ConditionYellow) {
+		return 0.0f;
+	}
+	if (MainWindow && !Debug_Map && const_cast<AircraftClass &>(a).Visual_Character() == VISUAL_HIDDEN) {
+		return 0.0f;
+	}
+	float const dx = static_cast<float>(track.Curr.X - track.Prev.X);
+	float const dy = static_cast<float>(track.Curr.Y - track.Prev.Y);
+	return Contrail::Speed_Strength(std::sqrt(dx * dx + dy * dy));
+}
+
+
+void Lay_Vapour(VapourTrail & t, Coord const & at, float k, float lift)
+{
+	bool const start = t.Laid < 0 || t.Points.empty();
+	t.Laid = Frame;
+	VapourPoint p{ at, static_cast<float>(Frame), 0.0f, start ? 0.0f : k, Vapour_Clear(at, lift), lift, start };
+	if (!start) {
+		VapourPoint const & last = t.Points.back();
+		float const dx = static_cast<float>(at.X - last.At.X);
+		float const dy = static_cast<float>(at.Y - last.At.Y);
+		float const dz = static_cast<float>(at.Z - last.At.Z);
+		float px = 0.0f;
+		float py = 0.0f;
+		if (!last.Start && t.Points.size() > 1) {
+			Coord const & before = t.Points[t.Points.size() - 2].At;
+			px = static_cast<float>(last.At.X - before.X);
+			py = static_cast<float>(last.At.Y - before.Y);
+		}
+		if (!Contrail::Needs_Point(dx, dy, dz, px, py)) {
+			return;
+		}
+		p.Dist = last.Dist + std::sqrt(dx * dx + dy * dy + dz * dz) * LEPTONS_TO_PX;
+	}
+	t.Points.push_back(p);
+}
+
+
+// Every frame: where the exhausts of the aircraft laying vapour are drawn. Once a tick: new points, and the old ones dropped.
+void Track_Vapour(void)
+{
+	bool const tick = Frame != _VapourFrame;
+	int const ticks = std::clamp(static_cast<int>(Frame) - _VapourFrame, 1, 30);
+	if (tick && (_VapourFrame < 0 || Frame < _VapourFrame || Frame - _VapourFrame > 30)) {
+		_Vapour.clear();
+	}
+	_VapourFrame = Frame;
+	for (auto & kv : _Vapour) {
+		kv.second.HasHead = false;
+	}
+	for (int i = 0; i < Aircraft.Count() && _ContrailsOn; i++) {
+		AircraftClass const * a = Aircraft[i];
+		if (a == nullptr || !a->IsActive || a->IsInLimbo) {
+			continue;
+		}
+		int const style = Is_Orca_Fan(*a) ? 1 : Air_Style(*a);
+		auto const track = _Air.find(a->ID);
+		if (style == 0 || track == _Air.end()) {
+			continue;
+		}
+		auto const raised = _AirLifts.find(a->ID);
+		bool const laying = tick && Vapour_Strength(*a, track->second) > 0.0f;
+		float const lift = (raised != _AirLifts.end()) ? static_cast<float>(raised->second) : (laying ? static_cast<float>(a->Clear_Lift()) : 0.0f);
+		Coord points[2];
+		LV::Source const & source = Vapour_Source(*a, style);
+		float const k = laying ? Vapour_Strength(*a, track->second) : 0.0f;
+		if (k > 0.0f) {
+			Vapour_Points(*a, source, a->PositionCoord, points);
+			for (int e = 0; e < 2; e++) {
+				int const key = a->ID * 2 + e;
+				auto found = _Vapour.find(key);
+				if (found == _Vapour.end()) {
+					if (static_cast<int>(_Vapour.size()) >= LV::MAX_TRAILS) {
+						break;
+					}
+					found = _Vapour.emplace(key, VapourTrail()).first;
+					found->second.Banshee = (style == 3);
+					found->second.HalfPx = source.HalfPx;
+				}
+				Lay_Vapour(found->second, points[e], k, lift);
+			}
+		}
+		Vapour_Points(*a, source, Draw_Position(a), points);
+		for (int e = 0; e < 2; e++) {
+			auto const found = _Vapour.find(a->ID * 2 + e);
+			if (found != _Vapour.end() && found->second.Laid == Frame) {
+				found->second.Head = points[e];
+				found->second.HeadLift = lift;
+				found->second.HasHead = true;
+			}
+		}
+	}
+	_AirLifts.clear();
+	if (!tick) {
+		return;
+	}
+	for (auto it = _Vapour.begin(); it != _Vapour.end(); ) {
+		VapourTrail & t = it->second;
+		if (t.Laid >= 0 && t.Laid != Frame) {
+			// The aircraft stopped laying: the open end tapers off, and a later run starts a piece of its own.
+			t.Points.back().K = 0.0f;
+			t.Laid = -1;
+		}
+		size_t gone = 0;
+		while (gone + 1 < t.Points.size() && static_cast<float>(Frame) - t.Points[gone + 1].Born >= Contrail::LIFE_TICKS) {
+			gone++;
+		}
+		t.Points.erase(t.Points.begin(), t.Points.begin() + static_cast<std::ptrdiff_t>(gone));
+		if (static_cast<float>(Frame) - t.Points.back().Born >= Contrail::LIFE_TICKS) {
+			it = _Vapour.erase(it);
+		} else {
+			++it;
+		}
+	}
+	Stir_Vapour(ticks);
+	float const over = std::max(static_cast<float>(_Vapour.size()) - LV::CROWD_FREE, 0.0f);
+	float const crowd = 1.0f / std::sqrt(1.0f + over / LV::CROWD_HALF);
+	_VapourCrowd += (crowd - _VapourCrowd) * std::min(0.06f * static_cast<float>(ticks), 1.0f);		// Eased, so that a trail ending does not show in the others.
+}
+
+
+void Draw_Contrails(void)
+{
+	Track_Vapour();
+	if (_Vapour.empty()) {
+		return;
+	}
+	struct Node {
+		float X, Y, Z;
+		float U;		// Share of the life gone.
+		float Dist;
+		float K;
+		float W;		// Half width, pixels.
+		float Stir;
+		float Loose;	// Share drawn as puffs (Contrail::Loose).
+		bool Start;
+	};
+	static std::vector<Node> nodes;
+	static std::vector<VapourPoint> points;
+	float const shown = static_cast<float>(static_cast<double>(Frame) - RenderInterp::Behind());		// The tick the bodies are drawn at (RenderInterp::Lerp).
+	float east = 1.0f;
+	float north = 0.0f;
+	IonStormClass::Render_Wind(east, north);
+	float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+	auto const dim = [night](float share) { return 1.0f + (share - 1.0f) * night; };
+	float const pad = (Contrail::SPREAD_PX + Contrail::STIR_SPREAD_PX) * 2.0f;
+	float const right = static_cast<float>(TacticalRect.Width) + pad;
+	float const bottom = static_cast<float>(TacticalRect.Height) + pad;
+	float const late = static_cast<float>(Frame) - shown;
+	float const strength = LV::A * dim(LV::NIGHT_A) * _VapourCrowd;
+	int pieces = 0;
+
+	for (auto const & kv : _Vapour) {
+		VapourTrail const & t = kv.second;
+		points.clear();
+		for (VapourPoint const & p : t.Points) {
+			// The newest points can be ahead of the body, which is drawn some ticks behind the simulation.
+			if (p.Born <= shown) {
+				points.push_back(p);
+			}
+		}
+		if (points.empty()) {
+			continue;
+		}
+		if (t.HasHead) {
+			VapourPoint head = points.back();
+			float const dx = static_cast<float>(t.Head.X - head.At.X);
+			float const dy = static_cast<float>(t.Head.Y - head.At.Y);
+			head = VapourPoint{ t.Head, shown, head.Dist + std::sqrt(dx * dx + dy * dy) * LEPTONS_TO_PX, 0.0f, head.Clear, t.HeadLift, false };
+			points.push_back(head);
+		}
+
+		size_t const count = points.size();
+		float const mirror = (kv.first & 1) != 0 ? 1.0f : -1.0f;
+		float const phase = ShaderFX::Hash(static_cast<unsigned>(kv.first / 2), 191u) * 6.2831853f;	// One for the pair, so that it swings together.
+		nodes.clear();
+		for (size_t i = 0; i < count; i++) {
+			VapourPoint const & p = points[i];
+			float const age = std::max(shown - p.Born, 0.0f);
+			Node n;
+			n.U = std::min(age / Contrail::LIFE_TICKS, 1.0f);
+			n.Dist = p.Dist;
+			n.Stir = p.Stir;
+			n.Start = p.Start;
+			// Across the way flown, for the meander.
+			Coord const & from = points[(i > 0 && !p.Start) ? i - 1 : i].At;
+			Coord const & to = points[(i + 1 < count && !points[i + 1].Start) ? i + 1 : i].At;
+			float const wx = static_cast<float>(to.X - from.X);
+			float const wy = static_cast<float>(to.Y - from.Y);
+			float const way = std::max(std::sqrt(wx * wx + wy * wy), 1.0f);
+			float side = 0.0f;
+			float up = 0.0f;
+			Contrail::Wander(p.Dist, age, phase, mirror, side, up);
+			Coord at = p.At;
+			at.X += static_cast<int>(east * LV::WIND_LEPTONS * n.U - wy / way * side + p.Off[0] - p.Step[0] * late);
+			at.Y += static_cast<int>(-north * LV::WIND_LEPTONS * n.U + wx / way * side + p.Off[1] - p.Step[1] * late);
+			at.Z += static_cast<int>(up + p.Off[2] - p.Step[2] * late);
+			Project(at, n.X, n.Y);
+			n.Y -= p.Lift;
+			n.K = Visible(at) ? p.K * Contrail::Fade(age) * (1.0f - 0.45f * p.Stir) : 0.0f;
+			n.Z = Depth(at, p.Clear) - p.Lift;
+			// Denser and thinner knots along the line, more so as it ages.
+			float const lumps = 1.0f + 0.28f * std::min(n.U * 2.5f, 1.0f) * std::sin(p.Dist * 0.071f + phase * 4.0f + mirror);
+			n.W = Contrail::Half_Width(age, t.HalfPx, p.Stir) * lumps;
+			n.Loose = Contrail::Loose(age, p.Stir);
+			nodes.push_back(n);
+		}
+		// The line cannot fold back on itself: puffs take over at a sharp bend.
+		for (size_t i = 1; i + 1 < count; i++) {
+			if (nodes[i].Start || nodes[i + 1].Start) {
+				continue;
+			}
+			float const ax = nodes[i].X - nodes[i - 1].X;
+			float const ay = nodes[i].Y - nodes[i - 1].Y;
+			float const bx = nodes[i + 1].X - nodes[i].X;
+			float const by = nodes[i + 1].Y - nodes[i].Y;
+			float const both = std::sqrt((ax * ax + ay * ay) * (bx * bx + by * by));
+			if (ax * bx + ay * by < 0.55f * both) {
+				nodes[i - 1].Loose = nodes[i].Loose = nodes[i + 1].Loose = 1.0f;
+			}
+		}
+
+		float const seed = ShaderFX::Hash(static_cast<unsigned>(kv.first), 190u);
+		float const red = (t.Banshee ? LV::BANSHEE_R : LV::R) * dim(LV::NIGHT_R);
+		float const green = (t.Banshee ? LV::BANSHEE_G : LV::G) * dim(LV::NIGHT_G);
+		float const blue = (t.Banshee ? LV::BANSHEE_B : LV::B) * dim(LV::NIGHT_B);
+		// A corner of the ribbon at a point, square to the way through it, so the pieces that meet there share an edge.
+		auto const corner = [&](size_t at, float hand) {
+			size_t const from = (at > 0 && !nodes[at].Start) ? at - 1 : at;
+			size_t const to = (at + 1 < count && !nodes[at + 1].Start) ? at + 1 : at;
+			Node const & n = nodes[at];
+			float const tx = nodes[to].X - nodes[from].X;
+			float const ty = nodes[to].Y - nodes[from].Y;
+			float const len = std::sqrt(tx * tx + ty * ty);
+			float const w = n.W * 1.6f * hand;		// The frayed edge reaches past the half width.
+			float const ox = (len > 0.01f) ? -ty / len * w : 0.0f;
+			float const oy = (len > 0.01f) ? tx / len * w : w;
+			return GpuCfxCorner{ n.X + ox + 0.5f, n.Y + oy + 0.5f, n.Z + oy,	// The depth of the trail's own row.
+				{ w, n.Dist, n.W, n.K * (1.0f - n.Loose) }, { seed, n.U, n.Stir }, { 0.0f, 0.0f, 0.0f },
+				{ red, green, blue, strength } };
+		};
+		for (size_t i = 0; i + 1 < count && pieces < LV::MAX_PIECES && GpuCfx_Can_Record(1); i++) {
+			Node const & a = nodes[i];
+			Node const & b = nodes[i + 1];
+			if (b.Start || (a.K * (1.0f - a.Loose) <= 0.003f && b.K * (1.0f - b.Loose) <= 0.003f)) {
+				continue;
+			}
+			if (std::max(a.X, b.X) < -pad || std::max(a.Y, b.Y) < -pad || std::min(a.X, b.X) > right || std::min(a.Y, b.Y) > bottom) {
+				continue;
+			}
+			GpuCfxCorner const corners[4] = { corner(i, -1.0f), corner(i, 1.0f), corner(i + 1, 1.0f), corner(i + 1, -1.0f) };
+			float const turn = (corners[1].X - corners[0].X) * (corners[2].X - corners[3].X) + (corners[1].Y - corners[0].Y) * (corners[2].Y - corners[3].Y);
+			if (turn <= 0.0f) {
+				continue;
+			}
+			GpuCfx_Corners(GPU_CFX_WORLD, GPU_CFX_ALPHA, GPU_CFX_CONTRAIL, corners);
+			pieces++;
+		}
+		for (size_t i = 0; i < count && pieces < LV::MAX_PIECES && GpuCfx_Can_Record(1); i++) {
+			Node const & n = nodes[i];
+			float const k = n.K * n.Loose * LV::PUFF_A;
+			if (k <= 0.003f) {
+				continue;
+			}
+			unsigned const id = static_cast<unsigned>(points[i].Born) * 2u + static_cast<unsigned>(kv.first) * 977u;
+			float const h0 = ShaderFX::Hash(id, 192u);
+			float const h1 = ShaderFX::Hash(id, 193u);
+			float const h2 = ShaderFX::Hash(id, 194u);
+			float const far_px = LV::PUFF_DRIFT_PX * (n.U + 0.35f * n.Stir) * n.Loose;
+			float const x = n.X + (h0 - 0.5f) * 2.0f * far_px;
+			float const y = n.Y + (h1 - 0.5f) * 1.4f * far_px;
+			float const rad = n.W * LV::PUFF_R * (0.75f + 0.5f * h2);
+			if (x < -rad || y < -rad || x > right + rad || y > bottom + rad) {
+				continue;
+			}
+			float const z = n.Z + (y - n.Y);
+			auto const at = [&](float lx, float ly) {
+				return GpuCfxCorner{ x + lx * rad, y + ly * rad, z + ly * rad, { lx, ly, n.W, k }, { h2, n.U, n.Stir }, { 1.0f, 0.0f, 0.0f },
+					{ red, green, blue, strength } };
+			};
+			GpuCfxCorner const corners[4] = { at(-1.0f, -1.0f), at(1.0f, -1.0f), at(1.0f, 1.0f), at(-1.0f, 1.0f) };
+			GpuCfx_Corners(GPU_CFX_WORLD, GPU_CFX_ALPHA, GPU_CFX_CONTRAIL, corners);
+			pieces++;
+		}
+	}
+}
+
+
 void Draw_Aircraft(float now)
 {
 	int trails = 0;
@@ -2928,19 +3407,11 @@ void Draw_Aircraft(float now)
 			}
 		}
 		Coord engines[2];
-		int count = 1;
-		engines[0] = Move_Coord(at, aft, static_cast<int>(LA::ENGINE_BACK_LEPTONS));
-		if (style == 1) {
-			DirType const port(static_cast<Dir256>((static_cast<int>(body.As_Dir256()) + 192) & 0xFF));
-			DirType const stbd(static_cast<Dir256>((static_cast<int>(body.As_Dir256()) + 64) & 0xFF));
-			engines[0] = Move_Coord(Move_Coord(at, port, static_cast<int>(LA::ENGINE_SIDE_LEPTONS)), aft, static_cast<int>(LA::ENGINE_BACK_LEPTONS * 0.5f));
-			engines[1] = Move_Coord(Move_Coord(at, stbd, static_cast<int>(LA::ENGINE_SIDE_LEPTONS)), aft, static_cast<int>(LA::ENGINE_BACK_LEPTONS * 0.5f));
-			count = 2;
-		}
+		int const count = Air_Exhausts(*a, style, at, engines);
 		float const len = LA::TRAIL_MIN_PX + (LA::TRAIL_PX - LA::TRAIL_MIN_PX) * k;
 		float const strength = (banshee ? LA::BANSHEE_A : LA::GDI_A) * (0.45f + 0.55f * k);
-		// A damaged aircraft trails smoke instead (combatfx.cpp Fx_Damage_Emitters).
-		bool const contrail = Rule == nullptr || a->Get_Health_Ratio() > Rule->ConditionYellow;
+		// Draw_Contrails lays the vapour; this short streak stands in for it only in pictures taken without.
+		bool const contrail = !_ContrailsOn && (Rule == nullptr || a->Get_Health_Ratio() > Rule->ConditionYellow);
 		for (int e = 0; e < count; e++) {
 			float ex, ey, tx, ty;
 			Project(engines[e], ex, ey);
@@ -3846,11 +4317,14 @@ DirType Dir_Plus(DirType const & d, int add)
 
 
 // The two lift nozzles, port then starboard.
-void Dship_Nozzles(Coord const & at, DirType const & body, Coord out[2])
+void Dship_Nozzles(Coord const & at, DirType const & body, Coord out[LDS::NOZZLE_COUNT])
 {
-	Coord const base = Move_Coord(at, Dir_Plus(body, 128), static_cast<int>(LDS::NOZZLE_AFT));
-	out[0] = Move_Coord(base, Dir_Plus(body, 192), static_cast<int>(LDS::NOZZLE_SIDE));
-	out[1] = Move_Coord(base, Dir_Plus(body, 64), static_cast<int>(LDS::NOZZLE_SIDE));
+	Coord const fore = Move_Coord(at, body, static_cast<int>(LDS::NOZZLE_FORE));
+	Coord const aft = Move_Coord(at, Dir_Plus(body, 128), static_cast<int>(LDS::NOZZLE_AFT));
+	out[0] = Move_Coord(fore, Dir_Plus(body, 192), static_cast<int>(LDS::NOZZLE_FORE_SIDE));
+	out[1] = Move_Coord(fore, Dir_Plus(body, 64), static_cast<int>(LDS::NOZZLE_FORE_SIDE));
+	out[2] = Move_Coord(aft, Dir_Plus(body, 192), static_cast<int>(LDS::NOZZLE_AFT_SIDE));
+	out[3] = Move_Coord(aft, Dir_Plus(body, 64), static_cast<int>(LDS::NOZZLE_AFT_SIDE));
 }
 
 
@@ -3999,7 +4473,7 @@ void Track_Dropships(void)
 			Add_Drop_Blast(ground, lifted ? 1 : 0, id * 2654435761u ^ static_cast<unsigned>(Frame) * 97u);
 		}
 		if (h > 0 && t.Thrust >= LDS::THRUST_MIN) {
-			Coord nz[2];
+			Coord nz[LDS::NOZZLE_COUNT];
 			Dship_Nozzles(pos, a->SecondaryFacing.Current(), nz);
 			int const steps = std::min(gap, 4);
 			float const blow = LDS::BLOW * (1.0f - LDS::BLOW_SPEED_CUT * std::clamp(t.Speed / LDS::FULL_SPEED, 0.0f, 1.0f));
@@ -4010,7 +4484,7 @@ void Track_Dropships(void)
 				}
 				float const frac = 1.0f - static_cast<float>(step) / static_cast<float>(gap);
 				Coord const shift = Lerp(t.Prev, t.Curr, frac) - t.Curr;
-				for (int n = 0; n < 2; n++) {
+				for (int n = 0; n < LDS::NOZZLE_COUNT; n++) {
 					Coord at = nz[n];
 					at.X += shift.X;
 					at.Y += shift.Y;
@@ -4137,7 +4611,7 @@ void Draw_Dropships(float now, float alpha)
 		float const thrust = std::clamp(t.Thrust, 0.0f, 1.0f);
 		DirType const body = a->SecondaryFacing.Current();
 		DirType const aft = Dir_Plus(body, 128);
-		Coord nz[2];
+		Coord nz[LDS::NOZZLE_COUNT];
 		Dship_Nozzles(at, body, nz);
 
 		// Ground blast: larger and stronger as the ship comes down, strongest at touchdown, settling after.
@@ -4167,7 +4641,7 @@ void Draw_Dropships(float now, float alpha)
 		float const near_ground = 0.35f + 0.65f * std::clamp(static_cast<float>(height) / 300.0f, 0.0f, 1.0f);
 		float const jlen = (LDS::JET_HOVER_PX + LDS::JET_SPEED_PX * k + LDS::JET_CLIMB_PX * kc + LDS::JET_DESCENT_PX * kd) * (0.35f + 0.65f * thrust) * near_ground;
 		float const ja = std::min(1.0f, LDS::JET_A * (0.35f + 0.9f * thrust)) * near_ground;
-		for (int n = 0; n < 2; n++) {
+		for (int n = 0; n < LDS::NOZZLE_COUNT; n++) {
 			float hx, hy, ax, ay;
 			Project(nz[n], hx, hy);
 			hy += bob;
@@ -4206,10 +4680,10 @@ void Draw_Dropships(float now, float alpha)
 			if (detailed) {
 				// Heat shimmer under each engine, and behind it once the ship is moving.
 				Shimmer(nz[n], LDS::NOZZLE_LIFT_PX - bob - jlen * 0.6f * jy, LDS::SHIMMER_RX_PX, LDS::SHIMMER_RY_PX,
-					LDS::SHIMMER_PX * (0.5f + 0.5f * thrust), id * 4u + static_cast<unsigned>(n));
+					LDS::SHIMMER_PX * (0.5f + 0.5f * thrust), id * 8u + static_cast<unsigned>(n));
 				if (k > 0.15f) {
 					Shimmer(Move_Coord(nz[n], aft, static_cast<int>(LDS::SHIMMER_AFT_LEPTONS)), -bob, LDS::SHIMMER_RX_PX, LDS::SHIMMER_RY_PX * 0.8f,
-						LDS::SHIMMER_PX * 0.7f * k * thrust, id * 4u + 2u + static_cast<unsigned>(n));
+						LDS::SHIMMER_PX * 0.7f * k * thrust, id * 8u + 4u + static_cast<unsigned>(n));
 				}
 			}
 		}
@@ -4466,10 +4940,10 @@ void Dropship_Lights(void)
 			continue;
 		}
 		lit++;
-		Coord nz[2];
+		Coord nz[LDS::NOZZLE_COUNT];
 		Dship_Nozzles(at, a->SecondaryFacing.Current(), nz);
 		float const strength = LDS::LIGHT_A * level * found->second.Thrust * (0.25f + 0.75f * near_ground);
-		for (int n = 0; n < 2; n++) {
+		for (int n = 0; n < LDS::NOZZLE_COUNT; n++) {
 			Coord p = nz[n];
 			p.Z = Map.Get_Height_GL(p) + 60;
 			GpuWorldLight w;
@@ -11830,6 +12304,7 @@ void ShaderFX::Render(void)
 	Draw_Shots(now, alpha);
 	Draw_Hits(now, alpha);
 	Track_Air();
+	Draw_Contrails();
 	Draw_Aircraft(now);
 	Draw_Jumpjets(now);
 	Track_Units();
@@ -12997,6 +13472,31 @@ void ShaderFX::Bench_Tree_Burn(bool on)
 }
 
 
+void ShaderFX::Note_Air_Lift(int id, int lift)
+{
+	if (GpuCfx_Recording()) {
+		_AirLifts[id] = lift;
+	}
+}
+
+
+void ShaderFX::Contrail_Clear(void)
+{
+	_Air.clear();
+	_AirFrame = -1;
+	_Vapour.clear();
+	_VapourFrame = -1;
+	_AirLifts.clear();
+	_VapourCrowd = 1.0f;
+}
+
+
+void ShaderFX::Bench_Contrails(bool on)
+{
+	_ContrailsOn = on;
+}
+
+
 void ShaderFX::Bench_Jumpjet_Trails(bool on)
 {
 	_JumpjetTrailsOn = on;
@@ -13246,6 +13746,7 @@ void ShaderFX::Clear(void)
 		_DropBlasts[i].Used = false;
 	}
 	_DropBlastHead = 0;
+	Contrail_Clear();
 	_PodTrails.clear();
 	_PodFrame = -1;
 	for (int i = 0; i < POD_LANDINGS_MAX; i++) {
@@ -13714,6 +14215,9 @@ struct GasAnchor
 	float FieldX;
 	float FieldY;
 	long Seen;
+	long BirthFrame;
+	unsigned Seed;
+	bool HadPredecessor;
 	bool Taken;
 };
 static std::unordered_map<int, GasAnchor> _GasAnchors;
@@ -13721,7 +14225,7 @@ static long _GasAnchorFrame = -1;
 static long const GAS_ANCHOR_KEEP_FRAMES = 45;
 
 
-static void Gas_Anchor(ParticleClass const & particle, Point2D const & world, float & fx, float & fy)
+static void Gas_Anchor(ParticleClass const & particle, Point2D const & world, float & fx, float & fy, bool & had_pred, long & birth_frame, unsigned & seed)
 {
 	long const now = static_cast<long>(Frame);
 	if (now != _GasAnchorFrame) {
@@ -13738,7 +14242,7 @@ static void Gas_Anchor(ParticleClass const & particle, Point2D const & world, fl
 	int const id = particle.Fetch_ID();
 	auto found = _GasAnchors.find(id);
 	if (found == _GasAnchors.end()) {
-		GasAnchor fresh{ particle.Class, particle.PositionCoord, world, static_cast<float>(world.X), static_cast<float>(world.Y), now, false };
+		GasAnchor fresh{ particle.Class, particle.PositionCoord, world, static_cast<float>(world.X), static_cast<float>(world.Y), now, now, static_cast<unsigned>(id), false, false };
 		int index = -1;
 		for (int i = 0; i < ParticleTypes.Count(); i++) {
 			if (ParticleTypes[i] == particle.Class) {
@@ -13764,6 +14268,9 @@ static void Gas_Anchor(ParticleClass const & particle, Point2D const & world, fl
 		}
 		if (from != nullptr) {
 			from->Taken = true;
+			fresh.HadPredecessor = true;
+			fresh.BirthFrame = from->BirthFrame;
+			fresh.Seed = from->Seed;
 			fresh.FieldX = from->FieldX + static_cast<float>(world.X - from->World.X);
 			fresh.FieldY = from->FieldY + static_cast<float>(world.Y - from->World.Y);
 		}
@@ -13775,6 +14282,9 @@ static void Gas_Anchor(ParticleClass const & particle, Point2D const & world, fl
 	a.Seen = now;
 	fx = a.FieldX;
 	fy = a.FieldY;
+	had_pred = a.HadPredecessor;
+	birth_frame = a.BirthFrame;
+	seed = a.Seed;
 }
 
 
@@ -13816,7 +14326,13 @@ static void Gas_Cloud_Hd(
 	Point2D const world = TacticalMap->Coord_To_Pixel_Absolute(at);
 	float fx = 0.0f;
 	float fy = 0.0f;
-	Gas_Anchor(particle, world, fx, fy);
+	bool had_pred = false;
+	long birth_frame = static_cast<long>(Frame);
+	unsigned gas_seed = static_cast<unsigned>(particle.ID);
+	Gas_Anchor(particle, world, fx, fy, had_pred, birth_frame, gas_seed);
+	(void)air_y;
+	float const chain_age = std::clamp(static_cast<float>(static_cast<long>(Frame) - birth_frame) / 18.0f, 0.0f, 1.0f);
+	float const eased_lift = LT::GAS_HD_CORE_LIFT_PX * (had_pred ? 1.0f : (chain_age * chain_age * (3.0f - 2.0f * chain_age)));
 
 	float const seed_wind = std::atan2(wy, wx) / 6.2831853f + 0.5f;
 	float const sun_ang = std::atan2(sun[1], sun[0]);
@@ -13865,8 +14381,8 @@ static void Gas_Cloud_Hd(
 		core.P[1] = 2.0f + w.Darkness;
 		core.P[2] = fx;
 		core.P[3] = sun_ang;
-		core.P[4] = fy - LT::GAS_HD_CORE_LIFT_PX;
-		float const cy = 0.5f * (gy + air_y) - LT::GAS_HD_CORE_LIFT_PX * 0.5f;
+		core.P[4] = fy - eased_lift;
+		float const cy = gy - eased_lift;
 		float const cz = (on_bridge ? Depth(ground_at, LT::GAS_HD_CORE_DEPTH_BIAS) : Ground_Depth(ground_at, LT::GAS_HD_CORE_DEPTH_BIAS))
 			+ CfxDepth::Upright_Offset(cy - gy);
 		GpuCfx_Box(core, gx + 0.5f, cy + 0.5f, crx, cry, cz);
@@ -13880,13 +14396,13 @@ static void Gas_Cloud_Hd(
 			&& Visible(Coord(ground_at.X, ground_at.Y + safe, ground_at.Z))
 			&& Visible(Coord(ground_at.X, ground_at.Y - safe, ground_at.Z))) {
 			Haze_Shimmer(ground_at, LT::GAS_HD_SHIMMER_RX, LT::GAS_HD_SHIMMER_RY,
-				LT::GAS_HD_SHIMMER_PX * w.Shimmer, static_cast<unsigned>(particle.ID), true);
+				LT::GAS_HD_SHIMMER_PX * w.Shimmer, gas_seed, true);
 		}
 	}
 
 	// Layer 3: G1 sparse drifting aerosol motes.
 	if (w.MoteShare > 0.05f && _Motes < LT::MAX_MOTES) {
-		unsigned const pid = static_cast<unsigned>(particle.ID);
+		unsigned const pid = gas_seed;
 		int const mote_count = (w.MoteShare > 0.55f) ? 2 : 1;
 		float const mr = base_r * 0.35f + 0.72f * 0.65f;
 		float const mg = base_g * 0.35f + 1.00f * 0.65f;
@@ -14010,7 +14526,8 @@ bool ShaderFX::Particle_Cloud(ParticleClass const & particle)
 			// RemainingEC can start above MaxEC and stay there for the entire formation animation.
 			float const stage = static_cast<float>(particle.StateAI) / std::max(1, static_cast<int>(particle.Class->EndStateAI));
 			float const growth = particle.Class->DeleteOnStateLimit ? std::max(age, stage) : age;
-			GasLook::Weights const w = GasLook::Evaluate(first_stage, last_stage, active, behaves == BEHAVIOR_WEAKGAS, growth, left, night_luma);
+			float const eff_left = last_stage ? std::min(left, std::max(0.0f, 1.0f - stage)) : left;
+			GasLook::Weights const w = GasLook::Evaluate(first_stage, last_stage, active, behaves == BEHAVIOR_WEAKGAS, growth, eff_left, night_luma);
 			s.R = r;
 			s.G = g;
 			s.B = b;

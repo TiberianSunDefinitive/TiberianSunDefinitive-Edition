@@ -235,11 +235,8 @@ static bool Is_Structure_Prerequisite(TechnoTypeClass const * type)
 
 bool Sidebar_Counterpart_May_Hide(TechnoTypeClass const * type)
 {
-	if (type == NULL) {
-		return(false);
-	}
-	bool const is_factory = type->Fetch_RTTI() == RTTI_BUILDINGTYPE && ((BuildingTypeClass const *)type)->ToBuild != RTTI_NONE;
-	return(BuildOrder::May_Hide(GameModes::Active().DualFaction, is_factory, Is_Structure_Prerequisite(type)));
+	(void)type;
+	return(false);
 }
 
 

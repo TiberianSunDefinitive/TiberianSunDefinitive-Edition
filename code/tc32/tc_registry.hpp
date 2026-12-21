@@ -24,6 +24,11 @@ struct TcFrameRT {
     int x = 0, y = 0;      // top-left of the pixels in logical (scale 1) canvas coordinates
     int w = 0, h = 0;      // size in logical pixels (0 = empty frame, draws nothing)
     std::vector<TcTexel> texels;
+    // The file frame this was reduced from, its scale, and where its first texel lies from the top left of texels (in file texels).
+    const Tc32Frame* source = nullptr;
+    const Tc32File* file = nullptr;
+    int scale = 1;
+    int source_dx = 0, source_dy = 0;
 };
 
 class TcSprite {

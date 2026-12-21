@@ -409,6 +409,7 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 	if (TacticalScreenRect.Width > 0 && dimensions == TacticalRect && !(TacticalRect == TacticalScreenRect)) {
 		full = TacticalScreenRect;
 	}
+	bool const screen_unchanged = (TacticalScreenRect == full);
 	TacticalScreenRect = full;
 	TacticalRect = Observer_Zoom_View_Rect(full);
 
@@ -417,29 +418,34 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 
 		Hide_Mouse();
 
-		if (DepthBuffer != NULL) {
-			DebugString("Deleting ZBuffer\n");
-			delete DepthBuffer;
-			DepthBuffer = NULL;
+		if (DepthBuffer == NULL || !DepthBuffer->Resize(TacticalRect)) {
+			if (DepthBuffer != NULL) {
+				DebugString("Deleting ZBuffer\n");
+				delete DepthBuffer;
+				DepthBuffer = NULL;
+			}
+			DepthBuffer = new ZBuffer(TacticalRect);
+			DebugString("Allocating ZBuffer (%dx%d)\n", TacticalRect.Width, TacticalRect.Height);
 		}
-
-		DepthBuffer = new ZBuffer(TacticalRect);
 		DepthBuffer->Set_Scroll(ZBUFFER_MAX);
-		DebugString("Allocating ZBuffer (%dx%d)\n", TacticalRect.Width, TacticalRect.Height);
 
-		if (AlphaBuffer != NULL) {
-			DebugString("Deleting ABuffer\n");
-			delete AlphaBuffer;
-			AlphaBuffer = NULL;
+		if (AlphaBuffer == NULL || !AlphaBuffer->Resize(TacticalRect)) {
+			if (AlphaBuffer != NULL) {
+				DebugString("Deleting ABuffer\n");
+				delete AlphaBuffer;
+				AlphaBuffer = NULL;
+			}
+			AlphaBuffer = new ABuffer(TacticalRect);
+			DebugString("Allocating ABuffer (%dx%d)\n", TacticalRect.Width, TacticalRect.Height);
 		}
-
-		AlphaBuffer = new ABuffer(TacticalRect);
-		DebugString("Allocating ABuffer (%dx%d)\n", TacticalRect.Width, TacticalRect.Height);
 
 		Show_Mouse();
 	}
 
-	Map.Reposition_Sidebar();
+	bool const skip_ui_layout = Observer_Zoom_Is_Resizing() && screen_unchanged;
+	if (!skip_ui_layout) {
+		Map.Reposition_Sidebar();
+	}
 
 	// The mouse is taken over the whole screen area; a zoomed point is mapped into the view.
 	TacButton.X = full.X;
@@ -447,7 +453,7 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 	TacButton.Width = full.Width;
 	TacButton.Height = full.Height;
 
-	if (ToolTips != NULL) {
+	if (!skip_ui_layout && ToolTips != NULL) {
 		ToolTip tooltip;
 		tooltip.ID = 500;
 		tooltip.Text = TXT_NONE;
@@ -473,7 +479,9 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 		MAX_MESSAGE_LENGTH - 14,            // max for trimming overflow
 		full.Width);                        // Width in pixels of buffer
 
-	Session.Messages.Set_Width(full.Width);
+	if (!skip_ui_layout) {
+		Session.Messages.Set_Width(full.Width);
+	}
 
 	Observer_Zoom_Publish();
 
@@ -4207,7 +4215,7 @@ void DisplayClass::Update_Cell_Colors(void)
 /// worth saying about this spot.</returns>
 char const * DisplayClass::Help_Text(int id)
 {
-	if (id < 500 || id > 900 || Is_Scrolling()) {
+	if (id < 500 || id > 900 || Is_Scrolling() || Hud_Wheel_Is_Open() || Hud_Panel_At(Get_Mouse_Point())) {
 		return(NULL);
 	}
 

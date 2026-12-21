@@ -79,7 +79,8 @@ enum {
 	GPU_CFX_TENDRIL = 31,
 	GPU_CFX_BURROW = 32,
 	GPU_CFX_CRUST_SHARD = 33,
-	GPU_CFX_BOW_WAVE = 34
+	GPU_CFX_BOW_WAVE = 34,
+	GPU_CFX_CONTRAIL = 35
 };
 
 // A depth offset below this draws without a depth test.
@@ -131,6 +132,16 @@ void GpuCfx_Box_Depths(GpuCfxShape const & s, float cx, float cy, float rx, floa
 void GpuCfx_Upright(GpuCfxShape const & s, float cx, float base_y, float half_w, float height, float z);
 // Any quad: corners (x, y) in view pixels, local coordinates (lx, ly) and depth offsets z per corner (vs_cfx.sc).
 void GpuCfx_Quad(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4], float const (&lx)[4], float const (&ly)[4], float const (&z)[4]);
+
+// A quad whose corners each carry their own values, for a shape that changes along its length: t0, t1 and t2 are v_texcoord0,
+// v_texcoord1.yzw and v_texcoord2.yzw of fs_cfx.sc, with the colour and strength in rgba.
+struct GpuCfxCorner
+{
+	float X, Y, Z;
+	float T0[4], T1[3], T2[3];
+	float Rgba[4];
+};
+void GpuCfx_Corners(int list, int blend, int kind, GpuCfxCorner const (&corners)[4]);
 
 int GpuCfx_Count(int list);
 int GpuCfx_Remaining_Quads(void);

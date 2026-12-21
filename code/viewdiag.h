@@ -102,6 +102,8 @@ bool Viewdiag_Lamp_Marks(void);
 //   roof colour) and every tech structure with its flag and roof colour, as held by the player, and frame 10 writes the
 //   "[GARRISONLOOK]" lines of Garrison_Look_Dump. A hidden bench aid: presentation only.
 bool Viewdiag_Garrison_Show(void);
+// [Benchmark] GarrisonOwner=yes: with GarrisonShow, each structure is shown as held by its own owner instead of the player.
+bool Viewdiag_Garrison_Owner(void);
 // [Benchmark] AirTrace=yes: every frame writes one "[AIRTRACE]" line per dropship (mission, height, speed, destination). A hidden bench aid.
 bool Viewdiag_Air_Trace(void);
 // [Benchmark] AirClearOff=yes: aircraft are drawn as before airclear.h (no lift, no depth clamp), for a before/after pair.

@@ -209,6 +209,8 @@ int Shell_Scheme_Side(int tourside);
 ShellThemeMode Shell_Resolve_Theme(int tourside);
 // Pure helper (unit-testable) taking explicit option value instead of reading global Options.
 ShellThemeMode Shell_Resolve_Theme_Option(int option_value, int tourside);
+// WDT locks the theme to the active tour faction when a side is chosen (2=GDI, 3/5=Nod).
+ShellThemeMode Wdt_Locked_Theme(int tour_side, int fallback_option);
 
 int const HOLO_TERRITORIES = WDT_TOUR_SLOTS;
 static_assert(HOLO_TERRITORIES < GPUSHELL_STATE_TEXELS, "the state texture holds one texel per territory after texel 0");
@@ -306,6 +308,26 @@ struct HoloHudType {
 	bool HasTargetPin = false;
 	double TargetLat = 0.0;
 	double TargetLon = 0.0;
+	bool CampaignShowAllTargets = false;
+	int CampaignHoverKey = -1;
+	struct CampaignArcType {
+		double Lat0 = 0.0, Lon0 = 0.0, Lat1 = 0.0, Lon1 = 0.0;
+		float Fraction = 1.0f;
+		bool Active = false;
+		bool Past = false;
+	};
+	struct CampaignMarkerType {
+		double Lat = 0.0, Lon = 0.0;
+		std::string Tag;
+		std::string Name;
+		float Appear = 1.0f;
+		bool Active = false;
+		bool Hover = false;
+		bool Past = false;
+		bool Origin = false;
+	};
+	std::vector<CampaignArcType> CampaignArcs;
+	std::vector<CampaignMarkerType> CampaignMarkers;
 	// Optional floating MenuStudio #order callout anchored to a target pin.
 	HoloOrderCalloutType Order;
 	HoloRectType * OutOrderHit = nullptr;
@@ -354,6 +376,10 @@ class HoloShellClass
 		ShellCanvasClass & Begin_Page(int width, int height, float scale, float offx, float offy);
 		// Sends the page drawn since Begin_Page; it fades in over seconds (0: at once) over the one before.
 		void Commit_Page(double seconds);
+		// True when the active front page texture can be partially updated without clearing or crossfading.
+		bool Can_Reuse_Page(int width, int height) const;
+		ShellCanvasClass & Reuse_Page(int width, int height, float scale, float offx, float offy);
+		void Commit_Page_Rects(HoloRectType const * rects, int count);
 		// The next page belongs to another screen (menu <-> tour): it crossfades .4 s (.screen, template.html:22).
 		void Screen_Change(void) {ScreenFade = true;}
 
@@ -425,6 +451,8 @@ class HoloShellClass
 		bool Add_Title_Wordmark(float x, float y, float w, bool animated);
 		// Field-worn 3D spinning faction medallion (FieldHUD spec: 120 frames, 30 fps, opposite spin).
 		bool Add_Spinning_Emblem(int slot, bool nod, float x, float y, float size, bool animate = true, float opacity = 1.0f);
+		// Kind: 0 = GDI, 1 = Nod, 2 = EVA (Shell\EVA_SPIN.PNG).
+		bool Add_Spinning_Emblem_Kind(int slot, int kind, float x, float y, float size, bool animate = true, float opacity = 1.0f);
 		// The mouse in design units: the lattice leans towards it (Gemini's bgMouse; ignored while frozen).
 		void Set_Pointer(double x, double y);
 		// A drag on the globe (design units; template.html:726): longitude follows x, latitude y, at once.
@@ -506,6 +534,7 @@ class HoloShellClass
 		bool GlobePlaced;
 		double TLat;
 		double TLon;
+		double TargetR = 1400.0;
 		double MonoMix;
 		double NodMix;
 		double NeutralMix = 0.0;
@@ -522,6 +551,23 @@ class HoloShellClass
 		std::vector<HoloDome::PulseType> Pulses;
 		HoloDome::StreakTrackType Streaks[HoloDome::LATTICE_STREAKS];
 		ShellCanvasClass Hud;
+		ShellCanvasClass CampaignStageCanvas;
+		std::string CampaignStageKey;
+		unsigned CampaignStageGen = 0;
+		double CampaignStageLastClock = -10.0;
+		HoloRectType CampaignStageRect = {};
+		double HudLastUploadClock = -10.0;
+		std::string HudLastInteractKey;
+		std::string HudLastPoseKey;
+		HoloRectType HudLastArea = {};
+		HoloRectType HudLastOrderHit = {};
+		unsigned HudLastGen = 0;
+		bool HudLastScrimActive = false;
+		bool HudLastScrimTour = false;
+		float HudLastScrimCX = 0.0f;
+		float HudLastScrimCY = 0.0f;
+		float HudLastScrimRX = 0.0f;
+		float HudLastScrimRY = 0.0f;
 		// MenuStudio view crossfade state.
 		HoloViewMode ViewMode = HOLO_VIEW_EARTH;
 		double ViewSince = -10.0;
@@ -564,12 +610,15 @@ class HoloShellClass
 		unsigned WordmarkGen = 0;
 		struct SpinCacheType { int Nod = -1; int Frame = -1; unsigned Gen = 0; };
 		SpinCacheType SpinCache[HOLO_SPRITE_COUNT];
+		unsigned SpinAtlasGen[3] = {0, 0, 0};
 		void Ensure_Chip_Board(ShellThemeMode theme);
 };
 
-// Shared 3D field-worn spinning faction medallion helpers (Shell\EMBLEM_{GDI,NOD}_SPIN.PNG).
+// Shared 3D field-worn spinning faction medallion helpers (Shell\EMBLEM_{GDI,NOD}_SPIN.PNG, Shell\EVA_SPIN.PNG).
 // Flat / unfocused callers pass animate=false for frame 0; live holotable passes call Add_Spinning_Emblem.
 bool Shell_Has_Spin_Emblem(bool nod);
+bool Shell_Has_Spin_Eva(void);
+bool Shell_Get_Spin_Frame(bool nod, int frame, uint32_t const *& out_px, int & out_cell);
 bool Shell_Draw_Spin_Emblem(ShellCanvasClass & canvas, bool nod, float x, float y, float size, double clock_sec = 0.0, bool animate = false, int alpha = 255);
 
 void Shell_Holo_Release(void);

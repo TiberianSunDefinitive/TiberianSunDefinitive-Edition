@@ -454,4 +454,44 @@ inline bool Plan_Narrow_Crossing(
 	return(true);
 }
 
+/// Pure render-only visual elevation lift (leptons) across low-bridge shore ramps and spans.
+/// Shore approach cells ramp 0 -> 14 leptons toward the water; interior span cells stand at 28 leptons.
+inline int Visual_Lift_Leptons(OverlayType ov, int sub_x, int sub_y)
+{
+	int const end_idx = Low_Bridge_End_Index(ov);
+	if (end_idx > 0) {
+		float t = 0.0f;
+		// End indices: 1=N/NW-side approach, 2=S/SE-side approach, 3=E/NE, 4=W/SW.
+		int const sx = std::clamp(sub_x, 0, 255);
+		int const sy = std::clamp(sub_y, 0, 255);
+		switch (end_idx) {
+			case 1: t = static_cast<float>(sx) / 255.0f; break;
+			case 2: t = static_cast<float>(255 - sx) / 255.0f; break;
+			case 3: t = static_cast<float>(sy) / 255.0f; break;
+			case 4: t = static_cast<float>(255 - sy) / 255.0f; break;
+			default: break;
+		}
+		return static_cast<int>(t * 14.0f + 0.5f);
+	}
+	int const pid = Low_Bridge_Piece_Index(ov);
+	if (pid <= 0 || pid >= 27) {
+		return 0;
+	}
+	int const sx = std::clamp(sub_x, 0, 255);
+	int const sy = std::clamp(sub_y, 0, 255);
+	// Only actual shore abutment pieces (19..26) ramp 14 -> 28 leptons; interior deck pieces (1..18) stay flat at 28.
+	switch (pid) {
+		case 21: case 22:
+			return 14 + static_cast<int>((static_cast<float>(sx) / 255.0f) * 14.0f + 0.5f);
+		case 19: case 20:
+			return 14 + static_cast<int>((static_cast<float>(255 - sx) / 255.0f) * 14.0f + 0.5f);
+		case 23: case 24:
+			return 14 + static_cast<int>((static_cast<float>(sy) / 255.0f) * 14.0f + 0.5f);
+		case 25: case 26:
+			return 14 + static_cast<int>((static_cast<float>(255 - sy) / 255.0f) * 14.0f + 0.5f);
+		default:
+			return 28;
+	}
+}
+
 } // namespace LowBridge

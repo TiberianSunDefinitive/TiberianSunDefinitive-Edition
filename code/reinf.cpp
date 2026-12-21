@@ -55,6 +55,7 @@
 #include "inline.h"
 #include "mouse.h"
 #include "revent.h"
+#include "rules.h"
 #include "script.h"
 #include "taskforc.h"
 #include "techno.h"
@@ -202,6 +203,9 @@ static FootClass * _Create_Group(TeamTypeClass const * teamtype)
 	FootClass * object = NULL;
 	for (int index = 0; index < teamtype->TaskForce->ClassCount; index++) {
 		TechnoTypeClass const * tclass = teamtype->TaskForce->Members[index].Class;
+		if (Rule != NULL && teamtype->House != NULL) {
+			tclass = Rule->Base_Unit_Substitute(tclass, teamtype->House->ActLike);
+		}
 
 		for (int sub = 0; sub < teamtype->TaskForce->Members[index].Quantity; sub++) {
 			ScenarioInit++;

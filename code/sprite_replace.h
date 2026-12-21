@@ -69,6 +69,13 @@ inline bool Match_Any(char const * ini_name, char const * graphic_name, char con
 	return Equals_No_Case(ini_name, target) || Equals_No_Case(graphic_name, target);
 }
 
+// Explicit visual classification for free-fall bomb projectiles whose configured Speed=0
+// is overwritten with ballistic range speed by WeaponTypeClass::Init_Max_Speed().
+inline bool Is_Free_Fall_Bomb_Bullet(char const * ini_name)
+{
+	return Equals_No_Case(ini_name, "Cannon2");
+}
+
 enum BulletVisualKind : uint8_t {
 	BULLET_VIS_NONE = 0,
 	BULLET_VIS_HOVER_ROCKET,
@@ -88,9 +95,10 @@ inline BulletVisualKind Classify_Bullet(
 	char const * graphic_name,
 	bool invisible,
 	bool is_hover_rocket,
-	int shader_shell_kind)
+	int shader_shell_kind,
+	bool is_free_fall = false)
 {
-	if (invisible) {
+	if (invisible || is_free_fall || Is_Free_Fall_Bomb_Bullet(ini_name)) {
 		return BULLET_VIS_NONE;
 	}
 	if (is_hover_rocket) {
@@ -136,7 +144,6 @@ inline BulletVisualKind Classify_Bullet(
 		return BULLET_VIS_DRAGON_MISSILE;
 	}
 	if (Match_Any(ini_name, graphic_name, "Cannon")
-		|| Match_Any(ini_name, graphic_name, "Cannon2")
 		|| Match_Any(ini_name, graphic_name, "120MM")) {
 		return BULLET_VIS_SHELL_120MM;
 	}

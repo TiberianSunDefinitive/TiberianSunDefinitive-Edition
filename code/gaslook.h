@@ -39,15 +39,21 @@ inline Weights Evaluate(
 {
 	growth = std::clamp(growth, 0.0f, 1.0f);
 	left = std::clamp(left, 0.0f, 1.0f);
+	auto smooth01 = [](float x) {
+		float const t = std::clamp(x, 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	};
 
 	Weights w;
 	if (first_stage) {
-		// Formation (GasCloudM*): dense erupting core while the floor miasma spreads outward.
-		w.CoreAlpha = 0.25f + 0.75f * std::clamp(growth / 0.18f, 0.0f, 1.0f);
-		w.FloorScale = 0.62f + 0.38f * growth;
-		w.FloorAlpha = 0.20f + 0.68f * growth;
-		w.Shimmer = 0.45f * growth;
-		w.MoteShare = 0.35f * growth;
+		// Formation (GasCloudM*): C1 Hermite rise matching active stage values at growth == 1.
+		float const g = smooth01(growth);
+		float const gc = smooth01(growth / 0.18f);
+		w.CoreAlpha = 0.88f * gc;
+		w.FloorScale = 0.62f + 0.38f * g;
+		w.FloorAlpha = g;
+		w.Shimmer = g;
+		w.MoteShare = g;
 		w.Erosion = 0.0f;
 	} else if (!last_stage) {
 		// Active cloud (GasCloud1/2): full floor skirt, brooding core, refractive haze and motes.
@@ -58,13 +64,16 @@ inline Weights Evaluate(
 		w.MoteShare = 1.0f;
 		w.Erosion = 0.0f;
 	} else {
-		// Dissipation (GasCloudD*): core collapses first while floor miasma lingers and shears downwind.
-		w.CoreAlpha = 0.85f * std::clamp((left - 0.35f) / 0.65f, 0.0f, 1.0f);
-		w.FloorAlpha = std::clamp(left / 0.42f, 0.0f, 1.0f);
-		w.Erosion = std::clamp(1.0f - left / 0.72f, 0.0f, 1.0f);
-		w.FloorScale = 1.0f + 0.08f * w.Erosion;
-		w.Shimmer = left;
-		w.MoteShare = 0.75f * std::clamp(left / 0.35f, 0.0f, 1.0f);
+		// Dissipation (GasCloudD*): starts at exact active values (left == 1) and fades smoothly to 0.
+		float const fl = smooth01(left / 0.55f);
+		float const core = smooth01((left - 0.35f) / 0.65f);
+		float const er = smooth01(1.0f - left);
+		w.CoreAlpha = 0.88f * core;
+		w.FloorAlpha = fl;
+		w.Erosion = er;
+		w.FloorScale = 1.0f + 0.08f * er;
+		w.Shimmer = smooth01(left);
+		w.MoteShare = smooth01(left / 0.60f);
 	}
 
 	if (weak_gas) {
@@ -74,9 +83,13 @@ inline Weights Evaluate(
 		w.MoteShare *= 0.40f;
 	}
 
-	if (active_damage) {
+	if (active_damage && !last_stage) {
 		w.FloorAlpha = std::max(w.FloorAlpha, 0.45f);
 		w.Erosion = std::min(w.Erosion, 0.30f);
+	} else if (active_damage && last_stage) {
+		float const boost = smooth01(left / 0.25f);
+		w.FloorAlpha = std::max(w.FloorAlpha, 0.45f * boost);
+		w.Erosion = std::min(w.Erosion, 0.30f + 0.70f * (1.0f - boost));
 	}
 
 	w.Darkness = std::clamp((1.0f - night_luma) / 0.55f, 0.0f, 1.0f);

@@ -17,7 +17,7 @@ static VehicleLampDef const VehicleLampDefs[] = {
 	{ "HARV", 145, 38, 81, 0, 4 },	// voxel bounds
 	{ "APC", 101, 41, 58, 0, 4 },	// voxel bounds
 	{ "4TNK", 102, 18, 54, 0, 5 },	// 8 lamp voxels
-	{ "MMCH", 78, 39, 154, 0, 7 },	// shp MMCH, 10 facings
+	{ "MMCH", 80, 38, 155, 0, 7 },	// shp MMCH, twin upper hull/turret lamps
 	{ "BIKE", 74, 29, 85, 0, 4 },	// voxel bounds
 	{ "SAPC", 148, 34, 66, 0, 4 },	// voxel bounds
 	{ "SONIC", 134, 47, 44, 0, 4 },	// voxel bounds

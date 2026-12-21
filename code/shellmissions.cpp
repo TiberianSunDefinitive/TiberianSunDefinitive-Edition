@@ -748,7 +748,7 @@ void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float 
 				label += std::string(" " SHELL_DOT " ") + Shell_Rank_Difficulty(rank);
 			}
 			canvas.Text(cmedal + 58.0f, ty + 4.0f, label.c_str(), SHELL_FONT_MONO, 22.0f, ink, SHELL_ALIGN_LEFT, 0.1f);
-			canvas.Text(ctime, ty + 2.0f, Clock(row.Record.BestSeconds).c_str(), SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_RIGHT);
+			canvas.Text(ctime, ty + 2.0f, Clock(row.Record.BestSeconds).c_str(), SHELL_FONT_HUD_NUM, 26.0f, ink, SHELL_ALIGN_RIGHT);
 		} else {
 			// Reached but not won: no medal yet, and it can be played all the same.
 			bool const next = row.State == MISSION_NEXT;

@@ -17,6 +17,7 @@
 
 #include "data.h"
 #include "dbgprint.h"
+#include "_map.h"
 #include "vidscale.h"
 
 
@@ -34,6 +35,9 @@ ToolTipManager::ToolTipManager(HWND window) :
 	ToolTipDelay(TOOLTIP_DELAY),
 	ToolTipLifetime(TOOLTIP_LIFETIME)
 {
+	LastMousePos.x = LastMousePos.y = -1;
+	LastMovePos.x = LastMovePos.y = -1;
+	LastTipText[0] = '\0';
 	ToolTips.Clear();
 	ToolTipIndex.Clear();
 }
@@ -106,9 +110,33 @@ void ToolTipManager::Message_Handler(MSG * msg)
 				break;
 
 			case WM_MOUSEMOVE:
-				KillTimer(Window, TOOLTIP_EVENT);
-				SetTimer(Window, TOOLTIP_EVENT, ToolTipDelay, NULL);
-				Reset_Current();
+				if (msg->hwnd != Window) break;
+				{
+					int const mx = (short)LOWORD(msg->lParam);
+					int const my = (short)HIWORD(msg->lParam);
+					if (std::abs(mx - LastMovePos.x) <= 3 && std::abs(my - LastMovePos.y) <= 3) {
+						break;
+					}
+					LastMovePos.x = mx;
+					LastMovePos.y = my;
+					if (CurrentToolTip != NULL) {
+						POINT pt = {mx, my};
+						Window_Point_To_Game(pt);
+						ToolTip const * hit = Find_From_Pos((Point2D &)pt);
+						if (hit != NULL && hit->ID == CurrentToolTip->ID) {
+							char const * const str = hit->Text == 0 ? ToolTip_Text(hit->ID) : Fetch_String(hit->Text);
+							if (str != NULL && str[0] != '\0' && strcmp(str, LastTipText) == 0) {
+								break;
+							}
+						}
+					}
+					KillTimer(Window, TOOLTIP_EVENT);
+					SetTimer(Window, TOOLTIP_EVENT, ToolTipDelay, NULL);
+					if (CurrentToolTip != NULL) {
+						Reset_Current();
+						Map.Flag_To_Redraw();
+					}
+				}
 				break;
 
 			case WM_TIMER:
@@ -116,12 +144,16 @@ void ToolTipManager::Message_Handler(MSG * msg)
 					KillTimer(Window, TOOLTIP_EVENT);
 					if (CurrentToolTip != NULL) {
 						Reset_Current();
+						Map.Flag_To_Redraw();
 					} else {
 						Win_Get_Cursor_Pos((LPPOINT)&LastMousePos);
 						Screen_Point_To_Game((POINT &)LastMousePos);
 						CurrentToolTip = Find_From_Pos((Point2D &)LastMousePos);
 						if (Process() == true) {
+							strncpy(LastTipText, CurrentToolTipInfo.Text, sizeof(LastTipText) - 1);
+							LastTipText[sizeof(LastTipText) - 1] = '\0';
 							SetTimer(Window, TOOLTIP_EVENT, ToolTipLifetime, NULL);
+							Map.Flag_To_Redraw();
 						}
 					}
 				}
