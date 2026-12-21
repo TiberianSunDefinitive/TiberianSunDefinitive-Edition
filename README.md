@@ -1,91 +1,120 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/OpenTS-Developers/.github/main/assets/opents-logo.png" alt="OpenTS" width="512">
+  <img src="code/resources/app-icon/tsdef-logo.png" alt="Tiberian Sun Definitive Edition" width="800">
 </p>
 
 <p align="center">
-  <a href="https://github.com/OpenTS-Developers/OpenTS/releases"><img src="https://img.shields.io/github/downloads/OpenTS-Developers/OpenTS/total?label=downloads" alt="Downloads"></a>
-  <a href="https://github.com/OpenTS-Developers/OpenTS/actions/workflows/engine.yml"><img src="https://github.com/OpenTS-Developers/OpenTS/actions/workflows/engine.yml/badge.svg" alt="Engine build"></a>
-  <a href="https://opents-developers.github.io/OpenTS/"><img src="https://github.com/OpenTS-Developers/OpenTS/actions/workflows/manual-pages.yml/badge.svg" alt="Manual"></a>
-  <a href="https://www.patreon.com/c/ZivDero"><img src="https://img.shields.io/badge/Patreon-ZivDero-F96854?logo=patreon&logoColor=white" alt="Patreon"></a>
+  <a href="docs/OPENTS-ISSUES.md">OpenTS issue tracker</a> ·
+  <a href="https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/docs/changes_from_opents.md">Changes from OpenTS</a> ·
+  <a href="https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/NOTICE.md">Modified-version notice</a> ·
+  <a href="docs/BUILDING.md">Building</a> ·
+  <a href="manual/README.md">Manual</a>
 </p>
 
-# OpenTS
+# Tiberian Sun Definitive Edition
 
-**TS Definitive Edition** | [OpenTS issue tracker](docs/OPENTS-ISSUES.md)
+Tiberian Sun Definitive Edition is a modified 64-bit Windows fork of
+[OpenTS](https://github.com/OpenTS-Developers/OpenTS) at version `26.12.18`,
+targeting *Command & Conquer: Tiberian Sun* and *Firestorm*. It keeps the full
+OpenTS history alongside its own renderer, HUD, gameplay rulesets, game modes,
+audio, and modding extensions.
 
-OpenTS is a community-led, open-source reconstruction of *Command & Conquer:
-Tiberian Sun*. Instead of patching or extending the retail executable, it
-rebuilds the engine as a standalone program.
+Tiberian Sun Definitive Edition is:
 
-OpenTS gives equal weight to two goals: maintaining a playable engine and
-providing a capable platform for modding and engine development. Work on one
-goal should not come at the expense of the other.
+- a standalone 64-bit Windows engine built on OpenTS;
+- a playable release (`26.12.18`) covering campaigns, skirmish, World
+  Domination Tour, LAN play, and CnCNet lobby integration; and
+- a modding platform with expanded INI configuration, registries, scripting
+  variables, and automated tests.
 
-OpenTS is:
+Tiberian Sun Definitive Edition is not:
 
-- an independent, community-led source reconstruction targeting Tiberian Sun
-  2.03 Firestorm;
-- a playable engine based on Electronic Arts' GPL-released source for related
-  Command & Conquer games and Tiberian Sun-specific reverse engineering; and
-- the active base for maintenance, documentation, modernization, bug fixes,
-  and new modding capabilities.
+- an official Electronic Arts release or endorsement;
+- the upstream OpenTS program; or
+- a distribution of original Westwood or Electronic Arts game assets.
 
-OpenTS is not:
+An existing copy of *Command & Conquer: Tiberian Sun* and *Firestorm* is
+required to play.
 
-- a remaster or remake;
-- an official Electronic Arts source release; or
-- a distribution of the original game assets.
+## Highlights (`26.12.18`)
 
-OpenTS is an independent community project and is not affiliated with or
-endorsed by Electronic Arts.
+- **Rulesets and modes:** Three selectable rulesets (`Definitive` default,
+  `Classic`, and `CnCNet`), 13 game modes (including Reinforcements, King of
+  the Hill, Megawealth, Siege, Unholy Alliance, Land Rush, Horde Defence, Disc
+  Arena, and Sole Survivor), and a local World Domination Tour spanning 12
+  theatres and 360 territories.
+- **GPU renderer and interface:** [bgfx](https://github.com/bkaradzic/bgfx)
+  32-bit GPU battlefield supporting native 4K and ultrawide resolutions,
+  per-pixel lighting and vehicle headlights, weather and wind (rain, snow, dust
+  storms, ion storms, and a day/night cycle), bridge collapse physics, soft
+  shroud and fog, smooth 1x–4x zoom, and a vector shell with redesigned GDI,
+  Nod, and 16-house Observer HUDs (`F11` toggles the Classic 1999 visual mode).
+- **Gameplay, AI, audio, and accessibility:** Garrisonable civilian structures,
+  attack-move, hold-ground, and reverse orders, vehicle fire-on-move, Shift and
+  Ctrl batch production queues, fair-vision computer players across 6 styles,
+  player profiles and achievements, beacons and taunts, in-game CnCNet and LAN
+  lobbies, spatial audio, and an Accessibility page (captions, chat read-aloud,
+  cursor and health-bar scaling, reduced flashes, and screen shake).
+- **OpenTS and Vinifera parity:** Tracked across all 281 issues from the
+  2026-12-16 OpenTS snapshot in [docs/OPENTS-ISSUES.md](docs/OPENTS-ISSUES.md)
+  (`262 Implemented`, `4 Already Handled / N/A`,
+  `15 Out of Scope / Upstream-Only`), alongside `2,158` extracted INI keys,
+  `500` signed integer trigger variables, `32,766` waypoints, replaceable EVA,
+  armor, and cursor registries, and INI `$Include`/`$Inherit`.
 
-## Community
+## Repository layout
 
-- Discord: <https://opents.net/discord>
-- Bug reports and proposals:
-  [GitHub issues](https://github.com/OpenTS-Developers/OpenTS/issues)
-
-## Downloads
-
-- **Releases** are the recommended builds. Each zip on the
-  [releases page](https://github.com/OpenTS-Developers/OpenTS/releases)
-  contains `Game.exe`, `Language.dll`, and `Game.pdb`.
-- **Nightly builds** are development snapshots from the
-  [Engine nightly](https://github.com/OpenTS-Developers/OpenTS/actions/workflows/engine-nightly.yml)
-  workflow. Download the latest one without a GitHub account through
-  [nightly.link](https://nightly.link/OpenTS-Developers/OpenTS/workflows/engine-nightly/main).
-  Nightlies contain the latest merged changes without release validation and
-  expire after 90 days.
+| Path | Contents |
+| --- | --- |
+| `code/` and `tests/` | Standalone C++20 engine sources and `489` CTest checks. |
+| `manual/` | Source-extracted INI, scripting, command, and format manual ([manual/README.md](manual/README.md)). |
+| `docs/` | Build instructions, architecture direction, style guide, and the [OpenTS issue tracker](docs/OPENTS-ISSUES.md). |
+| [`modernization/`](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/README.md) | Build, package, and graphics tools, plus [Changes from OpenTS](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/docs/changes_from_opents.md) and the [upstream port log](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/modernization/docs/upstream-port-log.md). |
+| [`game/`](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/game/README.md) | Text and small data sources (`EXPAND99` INI files, captions, cameos manifest, and shell text data). No original game assets are included. |
 
 ## Installing
 
-1. Install Tiberian Sun from Command & Conquer The Ultimate Collection on
-   Steam or the EA App.
-2. Extract the release zip into the Tiberian Sun game directory.
+1. Install *Tiberian Sun* and *Firestorm* from Command & Conquer The Ultimate
+   Collection on Steam or the EA App.
+2. Extract the public Definitive package (or the built `Game.exe` and
+   `Language.dll`) into the Tiberian Sun game directory.
 3. Run `Game.exe`.
 
-OpenTS supplies the engine, not the game data: the installation above
-provides the original assets. There is no installer, and no extra runtime
-library or launch argument is required. Windows is supported; Wine may work,
-but there is no supported native Linux build.
+The public package supplies the engine and project files without original
+Westwood or Electronic Arts archives, movies, or music. 64-bit Windows is
+supported.
 
-## Documentation
+## Building and testing
 
-The [OpenTS manual](https://opents-developers.github.io/OpenTS/) documents
-setup, runtime behavior, INI configuration, mapping, and source-level
-internals.
+Tiberian Sun Definitive Edition builds as a 64-bit Windows target with Visual
+Studio 2022 and CMake. [Building OpenTS](docs/BUILDING.md) documents the
+requirements, configure and build commands, and outputs; [Style](docs/STYLE.md)
+documents source conventions; [manual/README.md](manual/README.md) documents
+manual extraction and validation.
 
-## State and plans
+## Upstream OpenTS and origins
 
-Release 0.1.0 runs the full Tiberian Sun 2.03 Firestorm game. The GDI, Nod,
-and Firestorm campaigns, skirmish, and save/load have received full
-play-through testing. LAN multiplayer has had more limited testing. No
-user-visible regression from the original game is currently known. The
-renderer uses
-[bgfx](https://github.com/bkaradzic/bgfx) and supports modern resolutions
-through 4K, including ultrawide.
+[OpenTS](https://github.com/OpenTS-Developers/OpenTS) is a community-led,
+open-source reconstruction of *Command & Conquer: Tiberian Sun* that rebuilds
+the engine as a standalone program targeting Tiberian Sun 2.03 Firestorm.
+OpenTS gives equal weight to maintaining a playable engine and providing a
+capable platform for modding and engine development.
 
-The first of the project's three development milestones is the current focus:
+- Upstream Discord: <https://opents.net/discord>
+- Upstream bug reports and proposals:
+  [OpenTS GitHub issues](https://github.com/OpenTS-Developers/OpenTS/issues)
+- Upstream releases:
+  [OpenTS releases](https://github.com/OpenTS-Developers/OpenTS/releases)
+- Upstream nightlies:
+  [Engine nightly](https://github.com/OpenTS-Developers/OpenTS/actions/workflows/engine-nightly.yml)
+  (also via
+  [nightly.link](https://nightly.link/OpenTS-Developers/OpenTS/workflows/engine-nightly/main),
+  unvalidated snapshots expiring after 90 days)
+- Upstream manual:
+  [OpenTS manual](https://opents-developers.github.io/OpenTS/)
+
+### State and plans
+
+Upstream OpenTS organizes its roadmap around three development milestones:
 
 1. CnCNet and CnCNet client support, including porting the parts of
    [ts-patches](https://github.com/CnCNet/ts-patches) this requires.
@@ -96,26 +125,10 @@ The first of the project's three development milestones is the current focus:
    with Red Alert 2 and Yuri's Revenge, and growing engine capabilities that
    match or exceed the popular Yuri's Revenge engine extensions.
 
-Alongside these goals, the engine is modernized incrementally toward an
-entity-component architecture, and new development is shaped so that
-migration stays possible. [Project direction](docs/DIRECTION.md) explains the
-reasoning.
-
-## Building
-
-OpenTS builds as a 64-bit Windows target with Visual Studio 2022 and CMake.
-[Building OpenTS](docs/BUILDING.md) documents the exact requirements,
-commands, and outputs.
-
-## Contributing
-
-Bug reports, proposals, documentation improvements, and focused pull requests
-are welcome. Review capacity is limited, so discuss non-trivial work with the
-maintainers before implementing it. [CONTRIBUTING.md](CONTRIBUTING.md)
-explains the current priorities and review policy; source conventions are in
-[Style](docs/STYLE.md).
-
-## Origins
+Alongside those goals, the engine moves incrementally toward an
+entity-component architecture as described in
+[Project direction](docs/DIRECTION.md). Contribution guidelines for the base
+engine live in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 OpenTS continues the community reconstruction preserved in the
 [TibSun archive](https://github.com/OpenTS-Developers/TibSun), built from
@@ -125,11 +138,13 @@ completed through reverse engineering against the original executable.
 
 ## License and acknowledgements
 
-OpenTS is licensed under the GNU General Public License, version 3 or later.
-Material derived from Electronic Arts source remains subject to the additional
-GPL Section 7 terms in [LICENSE.md](LICENSE.md).
+Tiberian Sun Definitive Edition is licensed under the GNU General Public
+License, version 3 or later. Material derived from Electronic Arts source
+remains subject to the additional GPL Section 7 terms in
+[LICENSE.md](LICENSE.md). See
+[NOTICE.md](https://github.com/TiberianSunDefinitive/TiberianSunDefinitive-Edition/blob/main/NOTICE.md)
+for the modified-version notice.
 [Third-party notices](THIRD_PARTY_NOTICES.md) identify bundled dependencies
-and their licenses.
-
-[ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md) thanks the people, projects, and
-communities whose work made OpenTS possible.
+and their licenses, and [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md) thanks the
+people, projects, and communities whose work made OpenTS and its derivatives
+possible.
