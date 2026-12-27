@@ -23,7 +23,8 @@ functional and have received full play-through testing. The Firestorm
 [World Domination Tour](/systems/world-domination/) starts a local cycle and
 fights a picked or default territory as a skirmish. LAN
 multiplayer is functional with more limited testing. No user-visible regression from the
-original game is currently known. CnCNet play is not yet supported.
+original game is currently known. Matches over CnCNet are arranged in the
+[CnCNet lobby](/systems/cncnet-lobby/).
 
 Stable releases are published on the project's GitHub releases page. Nightly
 developer builds carry the latest merged changes without release validation,

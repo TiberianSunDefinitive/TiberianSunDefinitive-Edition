@@ -34,6 +34,22 @@ struct LampPixel
 	bool House;			// A house colour ramp pixel (16..31): the owner's colour, not the palette's red.
 };
 
+// The colours a body frame's palette indices are looked up in to find what shines.
+enum class LampPalette {
+	UNIT,				// The units' palette, which most structures are drawn in.
+	GROUND,				// The theatre's ground palette.
+	BORROWED_GROUND		// The ground palette of the theatre the picture was painted for.
+};
+
+/*
+ * A structure with TerrainPalette=yes is drawn in the ground's colours, where a unit palette's white or violet is brown
+ * or grey. Only a theatre with lamps of the night looks its pixels up there; the others keep the units' palette.
+ */
+constexpr LampPalette Lamp_Palette_For(bool is_night_lamps, bool is_terrain_palette, bool is_borrowed)
+{
+	return(!is_night_lamps || !is_terrain_palette ? LampPalette::UNIT : is_borrowed ? LampPalette::BORROWED_GROUND : LampPalette::GROUND);
+}
+
 int const LAMP_BLOCK_FIRST = 240;		// First palette index of the lamp block.
 int const HOUSE_RAMP_FIRST = 16;
 int const HOUSE_RAMP_LAST = 31;

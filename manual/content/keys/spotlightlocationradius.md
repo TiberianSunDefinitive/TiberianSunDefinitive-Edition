@@ -11,6 +11,4 @@ A spotlight is aimed this far in front of the structure carrying it, along the d
 
 It is also the inner edge of the grading that widens the beam as it travels: while the beam is nearer its structure than this, it counts as being at rest, and only past this distance does it start picking up the sweep stages that enlarge its detection radius. A beam [set to follow a target](/mapping/actions/taction-change-spotlight-behavior/) also widens the pool of light it casts once it passes this distance, by the sweep stage it has reached plus 80 and never past 89.
 
-:::danger[Closing the gap to `SpotlightMovementRadius` divides by zero]
-The sweep grading divides the distance traveled by a tenth of the span between this key and [`SpotlightMovementRadius`](/keys/spotlightmovementradius/). That tenth is computed in whole leptons, so any pair of values less than 10 leptons apart makes it zero, and the division that follows runs on every beam that has left its resting point.
-:::
+Each stage is a tenth of the span between this key and [`SpotlightMovementRadius`](/keys/spotlightmovementradius/), in whole leptons. With the two less than 20 leptons apart a stage is one lepton long, so the detection radius widens by about seven and a half leptons for every lepton the beam travels past this distance.

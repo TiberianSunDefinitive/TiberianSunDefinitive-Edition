@@ -127,3 +127,10 @@ std::string Multiplayer_Save_File_Name(int slot);
 
 // The slot a numbered multiplayer save's file name carries, or -1 for any other name.
 int Multiplayer_Save_Slot(char const * file_name);
+
+// Saves the players ask for in a network match keep this many frames between them.
+constexpr int PLAYER_SAVE_SPACING_FRAMES = 300;
+constexpr bool Player_Save_Is_Spaced(int frame, int last)
+{
+	return(last < 0 || frame < last || frame - last >= PLAYER_SAVE_SPACING_FRAMES);
+}

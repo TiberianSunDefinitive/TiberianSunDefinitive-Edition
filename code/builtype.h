@@ -14,6 +14,7 @@
 #pragma once
 
 #include "face.h"
+#include "multidock.h"
 #include "techtype.h"
 
 #include "banim.hh"
@@ -559,6 +560,18 @@ class BuildingTypeClass : public TechnoTypeClass
 		int GrantsVeterancy;
 
 		/*
+		 * Tiberium heap index pre-stored in a newly placed neutral or civilian tech silo
+		 * (InitialTiberium=, e.g. Vinifera; default 0 = Riparius). INI-only, not serialized.
+		 */
+		int InitialTiberium = 0;
+
+		/*
+		 * Scales build time for units (RTTI_UNITTYPE) while this building is active and
+		 * powered (UnitBuildSpeedMultiplier=, clamped to [0.25, 4.0]). INI-only, not serialized.
+		 */
+		double UnitBuildSpeedMultiplier = 1.0;
+
+		/*
 		 * Nothing can damage or destroy this building, forced damage included (Indestructible=).
 		 * It can still change hands by capture, and when its owner is defeated it passes to the
 		 * neutral house rather than blowing up.
@@ -631,6 +644,9 @@ class BuildingTypeClass : public TechnoTypeClass
 		// A PaveLevels type that clears pavement back to bare ground instead of laying it (PaveRemove=, Definitive only; paveplan.h).
 		bool IsPaveRemove;
 
+		// Converts into permanent non-interactive rubble (frame 2) when destroyed instead of disappearing (leaverubble.h).
+		bool LeaveRubble;
+
 		/*
 		 * Sounds played as this building's gate rises and lowers (GateUpSound=, GateDownSound=).
 		 * VOC_NONE uses [AudioVisual] GateUp= and GateDown=.
@@ -685,6 +701,24 @@ class BuildingTypeClass : public TechnoTypeClass
 		 * true. An aircraft out of ammunition goes looking for one of its owner's.
 		 */
 		bool IsHelipad;
+
+		/*
+		 * Multi-pad aircraft dock count (NumberOfDocks=, clamped to [1, MultiDock::MAX_SLOTS])
+		 * and per-slot lepton offsets relative to Center_Coord() (DockingOffset0..7=).
+		 * INI-only, not serialized; reloaded from the active ruleset on save load.
+		 */
+		int NumberOfDocks = 1;
+		Point2D DockingOffsets[MultiDock::MAX_SLOTS] = {};
+
+		/*
+		 * AerialRefinery= (default no): accepts AerialHarvester= vehicles on its elevated pad
+		 * (DockingOffset0= + DockingAltitude= leptons above ground/water) to unload Tiberium.
+		 * FreeUnitOnCapture= (default no): spawns FreeUnit= once perched on the pad on first
+		 * capture by a non-passive house. INI-only, reloaded with Read_Multi_Dock on load.
+		 */
+		bool IsAerialRefinery = false;
+		int DockingAltitude = 0;
+		bool IsFreeUnitOnCapture = false;
 
 		/*
 		 * Airstrip= (default no): fixed-wing runway building supporting HTOL aircraft takeoff
@@ -891,6 +925,7 @@ class BuildingTypeClass : public TechnoTypeClass
 
 		// Reads the ProximityMine keys, keeping the current values for keys the section omits.
 		void Read_Proximity_Mine(CCINIClass const & ini);
+		void Read_Multi_Dock(CCINIClass const & ini);
 
 		bool IsSecretLab;
 		bool IsCloningFacility;
@@ -1094,14 +1129,14 @@ class BuildingTypeClass : public TechnoTypeClass
 		static int SizeWidth[BSIZE_COUNT];
 		static int SizeHeight[BSIZE_COUNT];
 
-	private:
-
 		/*
 		 * These are the footprint cell lists for every building size, indexed by
 		 * BSizeType. A building type adopts the list that matches its Size, so the
 		 * ordinary rectangular structures never spell their occupied cells out.
 		 */
 		static Cell const OccupyLists[BSIZE_COUNT][24];
+
+	private:
 
 		/*
 		 * These are the exit cell lists for every building size, indexed by BSizeType.

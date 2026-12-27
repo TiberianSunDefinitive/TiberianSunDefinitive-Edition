@@ -83,6 +83,7 @@ class TerrainClass : public ObjectClass, public StageClass
 		bool Mutate_To(TerrainTypeClass * type);
 		int Tiberium_Exposure(void) const {return(TiberiumExposure);}
 		int Tiberium_Threshold(void) const {return(TiberiumThreshold);}
+		LightSourceClass * Light_Source(void) const {return(LightSource);}
 
 		/*
 		**	Query functions.
@@ -105,6 +106,9 @@ class TerrainClass : public ObjectClass, public StageClass
 		*/
 		virtual bool Render(Rect &, bool forced, bool extras_only) const override;
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect) const override;
+
+		// Which form of its true-colour picture it shows, 0 for the first.
+		int Shown_Form(void) const;
 		virtual void Editor_Draw_It(Point2D const & point, Rect const & cliprect) const override;
 		virtual bool Mark(MarkType mark=MARK_CHANGE) override;
 		virtual Rect Get_Render_Rect(void) override;
@@ -170,7 +174,9 @@ class TerrainClass : public ObjectClass, public StageClass
 
 		LightSourceClass * LightSource;
 
+		void Count_Next_To(int by);
 		void Destroy_Light_Source(void);
+		void Renew_Light_Source(void);
 
 		/*
 		 * This is the name of the scenario INI section that lists the terrain objects to
@@ -178,3 +184,6 @@ class TerrainClass : public ObjectClass, public StageClass
 		 */
 		static char const * const INI_NAME;
 };
+
+
+bool Is_Ground_Cover(ObjectClass const * object);

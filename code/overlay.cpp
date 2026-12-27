@@ -199,6 +199,10 @@ bool OverlayClass::Mark(MarkType mark)
 				} else {
 					cellptr->Set_Under_Rail_Bridge(FACING_W);
 				}
+			} else if (Overlay_Is_Elevated_Rail(type)) {
+				cellptr->Overlay = Class->HeapID;
+				cellptr->Set_Elevated_Rail(true);
+				WallSight::Sync_Cell(cellptr->CellID);
 			}
 
 			if (type == OVERLAY_VEINHOLE) {
@@ -215,7 +219,7 @@ bool OverlayClass::Mark(MarkType mark)
 				}
 			} else if (type == OVERLAY_VEINS && ScenarioInit == 0) {
 				cellptr->Place_Veins();
-			} else if (Class->Land == LAND_RAILROAD) {
+			} else if (Class->Land == LAND_RAILROAD && !Overlay_Is_Elevated_Rail(type)) {
 				cellptr->Overlay = Class->HeapID;
 				cellptr->OverlayData = 0;
 				WallSight::Sync_Cell(cellptr->CellID);
@@ -226,6 +230,7 @@ bool OverlayClass::Mark(MarkType mark)
 			*/
 			else if (Class->IsWall) {
 				if (cellptr->Is_Clear_To_Build()) {
+					cellptr->Remove_Ground_Cover();
 					cellptr->Overlay = Class->HeapID;
 					cellptr->OverlayData = 0;
 					cellptr->Wall_Update(true);
@@ -421,7 +426,8 @@ bool OverlayClass::Mark(MarkType mark)
 void OverlayClass::Read_INI(CCINIClass const & ini)
 {
 	if (NewINIFormat > 1) {
-		size_t const cell_count = static_cast<size_t>(MAP_CELL_W) * static_cast<size_t>(MAP_CELL_H);
+		int const side = OverlayPack::File_Side(Map.PlayRect.Width, Map.PlayRect.Height);
+		size_t const cell_count = static_cast<size_t>(side) * static_cast<size_t>(side);
 		bool const extended = OverlayPack::Is_Extended_Format(NewINIFormat);
 		std::vector<unsigned char> scratch(OverlayPack::Required_Scratch_Bytes(cell_count, NewINIFormat), 0);
 
@@ -434,8 +440,8 @@ void OverlayClass::Read_INI(CCINIClass const & ini)
 
 			bool truncated = false;
 			int invalid_count = 0;
-			for (int y = 0; y < MAP_CELL_H && !truncated; y++) {
-				for (int x = 0; x < MAP_CELL_W; x++) {
+			for (int y = 0; y < side && !truncated; y++) {
+				for (int x = 0; x < side; x++) {
 					Cell cell(x, y);
 					int classid = OVERLAY_NONE;
 					bool invalid = false;
@@ -492,8 +498,8 @@ void OverlayClass::Read_INI(CCINIClass const & ini)
 			datauncomp.Get_From(&databpipe);
 
 			bool truncated = false;
-			for (int y = 0; y < MAP_CELL_H && !truncated; y++) {
-				for (int x = 0; x < MAP_CELL_W; x++) {
+			for (int y = 0; y < side && !truncated; y++) {
+				for (int x = 0; x < side; x++) {
 					Cell cell(x, y);
 					unsigned char overlay_data = 0;
 					if (datauncomp.Get(&overlay_data, 1) != 1) {
@@ -530,9 +536,10 @@ void OverlayClass::Write_INI(CCINIClass & ini)
 	ini.Clear(INI_NAME);
 	ini.Clear("OverlayPack");
 
+	int const side = OverlayPack::File_Side(Map.PlayRect.Width, Map.PlayRect.Height);
 	int max_overlay_id = -1;
-	for (int y = 0; y < MAP_CELL_H; y++) {
-		for (int x = 0; x < MAP_CELL_W; x++) {
+	for (int y = 0; y < side; y++) {
+		for (int x = 0; x < side; x++) {
 			int const ov = static_cast<int>(Map[Cell(x, y)].Overlay);
 			if (ov > max_overlay_id) {
 				max_overlay_id = ov;
@@ -541,7 +548,7 @@ void OverlayClass::Write_INI(CCINIClass & ini)
 	}
 	int const write_format = OverlayPack::Choose_Write_Format(NewINIFormat, max_overlay_id);
 	bool const extended = OverlayPack::Is_Extended_Format(write_format);
-	size_t const cell_count = static_cast<size_t>(MAP_CELL_W) * static_cast<size_t>(MAP_CELL_H);
+	size_t const cell_count = static_cast<size_t>(side) * static_cast<size_t>(side);
 	std::vector<unsigned char> outbuf(OverlayPack::Required_Scratch_Bytes(cell_count, write_format), 0);
 
 	BufferPipe bpipe(outbuf.data(), static_cast<int>(outbuf.size()));
@@ -551,8 +558,8 @@ void OverlayClass::Write_INI(CCINIClass & ini)
 
 	int total = 0;
 	int y;
-	for (y = 0; y < MAP_CELL_H; y++) {
-		for (int x = 0; x < MAP_CELL_W; x++) {
+	for (y = 0; y < side; y++) {
+		for (int x = 0; x < side; x++) {
 			int const ov = static_cast<int>(Map[Cell(x, y)].Overlay);
 			if (extended) {
 				uint8_t raw[2];
@@ -577,8 +584,8 @@ void OverlayClass::Write_INI(CCINIClass & ini)
 	datacomppipe.Put_To(&databpipe);
 
 	total = 0;
-	for (y = 0; y < MAP_CELL_H; y++) {
-		for (int x = 0; x < MAP_CELL_W; x++) {
+	for (y = 0; y < side; y++) {
+		for (int x = 0; x < side; x++) {
 			total += datacomppipe.Put(&(char&)(Map[Cell(x, y)].OverlayData), sizeof(char));
 		}
 	}

@@ -12,6 +12,7 @@
 
 #include "particle.h"
 #include "ion.h"
+#include "maprules.h"
 #include "weathersurface.h"
 
 #include "_alpha.h"
@@ -112,7 +113,7 @@ ParticleClass::ParticleClass(ParticleTypeClass const * type, Coord const & origi
 		RemainingEC = Class->MaxEC + abs((Scen->RandomNumber()) % 10);
 	} else {
 		int random = Scen->RandomNumber();
-		RemainingEC = Class->MaxEC + abs(random % Class->MaxEC);
+		RemainingEC = Class->MaxEC + abs(random % MapRules::Divisor(Class->MaxEC));
 	}
 
 	Coord coord = origin;
@@ -147,6 +148,8 @@ ParticleClass::ParticleClass(ParticleTypeClass const * type, Coord const & origi
 		}
 
 		StateAIAdvance = (int)(min_time / (Class->FinalDamageState + 1) + 1.0);
+		// The narrow result divides, alone or plus one.
+		if (StateAIAdvance == 0 || StateAIAdvance == -1) StateAIAdvance = 1;
 	}
 
 	if (Class->ColorList.Count() > 0) {
@@ -350,10 +353,11 @@ void ParticleClass::Gas_Behavior_AI(void)
 				occupier = next;
 
 				if (result == RESULT_DESTROYED) {
-					if (Scen->IsTiberiumDeathToVisceroid && crewed) {
+					HouseClass * const neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+					if (Scen->IsTiberiumDeathToVisceroid && crewed && Rule->SmallVisceroid != NULL && neutral != NULL) {
 						Coord coord = Map[ocoord].Cell_Coord();
 						if (!Map[coord].Flag.Occupy.Vehicle) {
-							UnitClass * visc = new UnitClass(Rule->SmallVisceroid, House_From_HousesType(HouseTypeClass::From_Name("Neutral")));
+							UnitClass * visc = new UnitClass(Rule->SmallVisceroid, neutral);
 							if (visc) {
 								ScenarioInit++;
 								bool const placed = visc->Unlimbo(coord, DIR_N);
@@ -369,7 +373,7 @@ void ParticleClass::Gas_Behavior_AI(void)
 			GameModes::Arena_Credit(credit);
 		}
 	}
-	if (((Class->MaxEC - RemainingEC + Fetch_ID()) % (Class->StateAIAdvance + (Fetch_ID() & 1))) == 0) {
+	if (((Class->MaxEC - RemainingEC + Fetch_ID()) % MapRules::Divisor(Class->StateAIAdvance + (Fetch_ID() & 1))) == 0) {
 		StateAI++;
 	}
 	if (StateAI == Class->EndStateAI) {
@@ -442,7 +446,7 @@ void ParticleClass::Smoke_Behavior_AI(void)
 	}
 
 	if (StateAI < Class->EndStateAI) {
-		if (((Class->MaxEC - RemainingEC + Fetch_ID()) % (Class->StateAIAdvance + (Fetch_ID() & 1))) == 0) {
+		if (((Class->MaxEC - RemainingEC + Fetch_ID()) % MapRules::Divisor(Class->StateAIAdvance + (Fetch_ID() & 1))) == 0) {
 			StateAI++;
 		}
 		if (StateAI == Class->EndStateAI && Class->DeleteOnStateLimit) {
@@ -556,7 +560,7 @@ void ParticleClass::Fire_Behavior_AI(void)
 		Vector3 motion = rndval * MovementDirection;
 		FireMoveDelta = Coord(motion.X * Speed, motion.Y * Speed, motion.Z * Speed);
 		if (StateAI < Class->EndStateAI) {
-			if (((Class->MaxEC - RemainingEC + Fetch_ID()) % (StateAIAdvance + (Fetch_ID() & 1))) == 0) {
+			if (((Class->MaxEC - RemainingEC + Fetch_ID()) % MapRules::Divisor(StateAIAdvance + (Fetch_ID() & 1))) == 0) {
 				StateAI++;
 				if (StateAI == Class->Translucent25State) {
 					Translucency = 25;
@@ -585,11 +589,11 @@ void ParticleClass::Fire_Behavior_AI(void)
 				int dist = Distance(optr->PositionCoord);
 				const ParticleTypeClass *ptype = Class;
 				int damage = ptype->Damage;
-				if ( optr->Strength > 0 && optr->IsActive && optr != System->Source_Object() )
+				AbstractClass * firer = (System != NULL) ? System->Source_Object() : NULL;
+				if ( optr->Strength > 0 && optr->IsActive && optr != firer )
 				{
 					// A warhead that reaches garrisons (Definitive rules only) credits the flame's firer; the original passes none.
 					TechnoClass * source = NULL;
-					AbstractClass * firer = System->Source_Object();
 					if (ptype->Warhead != NULL && ptype->Warhead->GarrisonDamage > 0 && firer != NULL && firer->Is_Techno()) {
 						source = static_cast<TechnoClass *>(firer);
 					}
@@ -624,7 +628,7 @@ void ParticleClass::Web_Behavior_AI(void)
 		}
 	}
 
-	if (((Class->MaxEC - RemainingEC + Fetch_ID()) % int(Class->StateAIAdvance + ((unsigned)Fetch_ID() % 2))) == 0) {
+	if (((Class->MaxEC - RemainingEC + Fetch_ID()) % MapRules::Divisor(int(Class->StateAIAdvance + ((unsigned)Fetch_ID() % 2)))) == 0) {
 		StateAI++;
 	}
 
@@ -740,12 +744,14 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 								red = (int)(Color.Get_Red() * fade);
 								green = (int)(Color.Get_Green() * fade);
 								blue = (int)(Color.Get_Blue() * fade);
-							} else {
+							} else if (ColorIndex + 1 < Class->ColorList.Count()) {
 								RGBClass color1 = ColorIndex == 0 ? Color : Class->ColorList[ColorIndex];
 								RGBClass color2 = Class->ColorList[ColorIndex + 1];
 								red = color1.Get_Red() * (1.0 - ColorAccum) + color2.Get_Red() * ColorAccum;
 								green = color1.Get_Green() * (1.0 - ColorAccum) + color2.Get_Green() * ColorAccum;
 								blue = color1.Get_Blue() * (1.0 - ColorAccum) + color2.Get_Blue() * ColorAccum;
+							} else {
+								red = green = blue = 0;
 							}
 							if (alpha < 127) {
 								red = (int)(red * alpha) >> 7;
@@ -998,6 +1004,7 @@ void ParticleClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(RemainingEC);
 	stream.Serialize(RemainingDC);
 	stream.Serialize(StateAIAdvance);
+	if (StateAIAdvance == 0 || StateAIAdvance == -1) StateAIAdvance = 1;		// It divides, alone or plus one.
 	stream.Serialize(IsFireBelowGround);
 	stream.Serialize(StateAI);
 	stream.Serialize(Translucency);

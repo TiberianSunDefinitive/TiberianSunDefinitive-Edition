@@ -897,6 +897,7 @@ int MSPrintAnim::Word_Wrap(char * string, MSFont * font, int line_width)
 
 	while (*char_ptr) {
 		int current_width = 0;
+		char * start_ptr = char_ptr;
 
 		/// Calculate the width of the current line
 		while (current_width < line_width && *char_ptr != '\0' && *char_ptr != '\n' && *char_ptr != '@') {
@@ -906,9 +907,18 @@ int MSPrintAnim::Word_Wrap(char * string, MSFont * font, int line_width)
 
 		/// If the line exceeds the available width, backtrack to the last space
 		if (current_width >= line_width) {
-			while (*char_ptr != '\0' && *char_ptr != ' ' && *char_ptr != '\n' && char_ptr != string) {
+			char * end_ptr = char_ptr;
+			while (*char_ptr != '\0' && *char_ptr != ' ' && *char_ptr != '\n' && char_ptr != start_ptr) {
 				char_ptr--;
 				current_width -= font->Get_Character_Width(*char_ptr);
+			}
+
+			// A word wider than the line stays whole.
+			if (char_ptr == start_ptr && *char_ptr != ' ' && *char_ptr != '\n') {
+				char_ptr = end_ptr;
+				while (*char_ptr != '\0' && *char_ptr != ' ' && *char_ptr != '\n' && *char_ptr != '@') {
+					char_ptr++;
+				}
 			}
 		}
 

@@ -33,6 +33,8 @@
 
 #include "pipe.h"
 
+#include <cstddef>
+
 
 /*
 **	Performs LZO compression/decompression on the data stream that is piped through this
@@ -54,6 +56,12 @@ class LZOPipe : public Pipe
 
 		virtual int Flush(void) override;
 		virtual int Put(void const * source, int slen) override;
+
+		// The most room that data of this length takes up when compressed: a header and twice the block for every block.
+		static std::size_t Worst_Size(std::size_t length, std::size_t blocksize=1024*8)
+		{
+			return((length + blocksize - 1) / blocksize * (2 * blocksize + 2 * sizeof(unsigned short)));
+		}
 
 	private:
 		/*

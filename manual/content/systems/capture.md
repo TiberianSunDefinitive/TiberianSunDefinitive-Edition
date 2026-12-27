@@ -166,10 +166,6 @@ damage = min(Strength - floor(MaxStrength * EngineerCaptureLevel / 2),
 
 The figure is applied as forced damage with [`C4Warhead`](/keys/c4warhead/) and the engineer as the source. Forced damage skips the warhead's own effectiveness table, the house and object armor biases, the veteran armor bonus and [`Immune=yes`](/keys/immune/) alike, so the structure takes the whole figure. The floor leaves at least half of `EngineerCaptureLevel` health so engineers wear a structure into capture range without destroying it; with defaults (`EngineerCaptureLevel=0.25`, `EngineerDamage=1/3`), two hits reduce a full-health structure to `~33%` then `12.5%` (hitting the floor), and the third engineer captures it. AI derrick capture (`GameModes`) skips damaged-only enemy derricks until they fall to or below `EngineerCaptureLevel`.
 
-:::danger[This branch reads `C4Warhead` without checking it]
-A structure that crosses the half-strength or the red-strength mark runs the fire-and-smoke handling, which reads the warhead it was damaged with and never tests it first. `C4Warhead` holds nothing until `[CombatDamage]` names one, so with the setting absent the second engineer's hit — the one that crosses both marks — reads through a warhead that was never supplied. Name a `C4Warhead` before switching the multiplayer engineer option on.
-:::
-
 ### Infiltrating it
 
 A soldier that is not an engineer does anything at the structure only when it is `Agent=yes`. EVA announces the infiltration for a player-controlled house, and the house is recorded as spying on that structure: a spied structure shows its status overlay whenever the spying player selects it, and a spied factory also draws its current product through the same cameo palette as the sidebar.

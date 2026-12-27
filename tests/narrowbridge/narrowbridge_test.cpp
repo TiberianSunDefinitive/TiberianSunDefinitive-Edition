@@ -276,7 +276,7 @@ void Test_Slots_And_Predicates()
 	Check(static_cast<int>(OVERLAY_NARROW_LOWBRIDGE_E4) == 211, "OVERLAY_NARROW_LOWBRIDGE_E4 ends at 211");
 	Check(static_cast<int>(OVERLAY_SINGLE_LOWBRIDGE_01) == 212 && static_cast<int>(OVERLAY_SINGLE_LOWBRIDGE_28) == 239 &&
 		static_cast<int>(OVERLAY_SINGLE_LOWBRIDGE_E4) == 243, "OLOBRDG01..28 and OLOBRDGE1..4 take slots 212..243");
-	Check(static_cast<int>(OVERLAY_COUNT) == 248 && static_cast<int>(OVERLAY_COUNT) <= 254, "OVERLAY_COUNT == 248 fits inside 1-byte OverlayPack serialization");
+	Check(static_cast<int>(OVERLAY_COUNT) == 251 && static_cast<int>(OVERLAY_COUNT) <= 254, "OVERLAY_COUNT == 251 fits inside 1-byte OverlayPack serialization");
 
 	bool predicates_ok = true;
 	for (int i = 1; i <= 28; i++) {

@@ -253,8 +253,78 @@ inline constexpr unsigned int Modern_Queues_And_Start_Options = 0x000264;
 /// Older saves load their defaults.
 inline constexpr unsigned int Audit_State_And_CRC = 0x000265;
 
+/// Contact weapons of a vehicle's third slot (TechnoTypeClass::IsTertiaryWhileMoving and
+/// TertiaryChewsWalls). Older saves load with the flag off and the list empty.
+inline constexpr unsigned int Tertiary_Contact = 0x000266;
+
+/// Habitats of animals: the sorted map (Habitat::Serialize), TechnoTypeClass::HabitatTerms, FootClass::HabitatHome and
+/// HabitatStray, UnitTypeClass::HideFrames and UnitClass's hide state. Older saves sort the map as it stands.
+inline constexpr unsigned int Habitats = 0x000267;
+
+/// The threat regions of a house (HouseClass::Regions) as many as the map uses, after the length of a row. Older saves hold
+/// the 130 by 130 regions of a 512 cell array.
+inline constexpr unsigned int Wide_Maps = 0x000268;
+
+/// Land beyond the playable edge: MapClass::IsEdgeScenery and SceneryRect. Older saves load with the black border.
+inline constexpr unsigned int Edge_Scenery = 0x000269;
+
+/// Tactical lighting/emergency/landing flares (flare.h FLARES stream) and infantry flare carry fields
+/// (InfantryTypeClass::FlareKind, MaxFlares; InfantryClass::Flares). Older saves load with no active flares.
+inline constexpr unsigned int Tactical_Flares = 0x00026A;
+
+/// Live ambient railway traffic on Definitive skirmish and multiplayer maps (railtraffic.h,
+/// GameOptionsType::AmbientTrains). Older saves load with ambient trains off and empty rail state.
+inline constexpr unsigned int Rail_Traffic = 0x00026B;
+
+/// Permanent rubble state for destroyed structures (leaverubble.h: BuildingTypeClass::LeaveRubble
+/// and BuildingClass::IsRubble). Older saves load with both flags off.
+inline constexpr unsigned int Leave_Rubble = 0x00026C;
+
+/// Aircraft attack controller and salvo size (AircraftTypeClass::AttackController, Salvo;
+/// AircraftClass::SalvoShotsRemaining) and campaign AI base-node auto-repair
+/// (RulesClass::IsAIRepairBaseNodes). Older saves load their defaults.
+inline constexpr unsigned int Upstream_Sync_1226 = 0x00026D;
+
+/// Deterministic infantry collision and knockback physics (infantryphysics.h, KnockbackLocomotionClass,
+/// RulesClass::IsInfantryPhysics, WarheadTypeClass::Knockback, UnitClass::RecentInfHits). Older saves load off.
+inline constexpr unsigned int Infantry_Physics = 0x00026E;
+
+/// Flight dynamics (fly.h, jumpjet.h, flightdynamics.h) and ground vehicle dynamics (hover.h,
+/// vehicledynamics.h) deterministic Q8 velocity/drift state plus latched match flags
+/// (RulesClass::IsFlightDynamics, IsVehicleDynamics). Older saves load zeroed state and disabled.
+inline constexpr unsigned int Flight_And_Vehicle_Dynamics = 0x00026F;
+
+/// Aerial-capable wheeled harvesters (UnitTypeClass::IsAerialHarvester, AirHarvLocomotionClass)
+/// and first-capture free-unit tracking on offshore aerial refineries (BuildingClass::IsCaptureFreeUnitSpawned).
+/// Older saves load with both flags off.
+inline constexpr unsigned int Aerial_Harvester = 0x000270;
+
+/// Synced interactive urban pedestrian crowds (simcrowd.h). Older saves load with empty interactive crowd state.
+inline constexpr unsigned int Sim_Crowds = 0x000271;
+
+/// Synced ambient urban road vehicles and emergency responders (roadtraffic.h). Older saves load with empty road traffic state.
+inline constexpr unsigned int Road_Traffic = 0x000272;
+
+/// Civic alert state, municipal station portals, and ambulance hospital evacuation tracking (roadtraffic.h).
+/// Older saves load with calm alert state and zero onboard patients.
+inline constexpr unsigned int Road_Traffic_Civic = 0x000273;
+
+/// Wave C urban civilian refinements: GameOptionsType::UrbanCivilians toggle, dismounted synced emergency
+/// responder crews in SimCrowd (Role/OwnerVehicleID), transit curb stops, and damaged-car driver bailouts.
+/// Older saves load with civilian roles, zero slot flags, and UrbanCivilians matching prior availability.
+inline constexpr unsigned int Urban_Civilians_WaveC = 0x000274;
+
+/// Wave E urban tactical interplay: bounded Neutral Riot Police deterrent slots, dispatch counters,
+/// and municipal emergency station-loss tracking (roadtraffic.h).
+/// Older saves load cleanly with zero active Riot Police slots and zero station-loss counters.
+inline constexpr unsigned int Urban_Civilians_WaveE = 0x000275;
+
+/// Per-tileset building placement permission (IsometricTileTypeClass::IsAllowBuilding).
+/// Older saves load true.
+inline constexpr unsigned int Tile_Allow_Building = 0x000276;
+
 /// The newest stamp this build writes.
-inline constexpr unsigned int Newest = Audit_State_And_CRC;
+inline constexpr unsigned int Newest = Tile_Allow_Building;
 
 /// Reports whether a save carrying this stamp is one this build lists and tries to load.
 inline constexpr bool Is_Known(unsigned int stamp)

@@ -103,7 +103,7 @@ A team whose current line is [Follow friendlies](/mapping/missions/tmission-houn
 
 [`Waypoint`](/keys/waypoint/) gives a team a center as it is created, and step 5 runs on the team's first turn whatever else is true, so that cell is replaced before anything has measured against it. The origin's live roles — ranking recruitment candidates, the retreat destination, the landing zone an aircraft carrying a member picks, and the cell a reinforcement group enters at — all read it directly rather than through the center.
 
-The regroup step recomputes the center itself and then reads it back without testing that one was found. A team that still holds members but none the count above accepts — all of them in limbo, or none of them yet inside the playable area — has no center to read, and the step faults there.
+The regroup step recomputes the center itself. A team that still holds members but none the count above accepts — all of them in limbo, or none of them yet inside the playable area — has no center, and the step then stops the team without choosing a structure to regroup at.
 
 ## Keeping the members together
 
@@ -173,7 +173,7 @@ A member is not simply an object under new management: several settings reach it
 
 - Its orders are reissued every turn by whichever coordinator the fork selected, overriding whatever it was doing before.
 - Its group number is overwritten with the team's, and [its autocreate-recruitable state](/systems/ai-team-production/#recruitment) with the TeamType's, as it joins.
-- A team of strictly higher [`Priority`](/keys/priority/#scope-teamtype) can take it, and it is stripped from the team outright when the team's priority falls below the [base defense threshold](/systems/base-attacked/#teams-are-emptied-first).
+- A team of strictly higher [`Priority`](/keys/priority/#scope-teamtype) can take it, and a base attack can strip it from the team outright when the team's priority is below the [base defense threshold](/systems/base-attacked/#teams-are-emptied-first).
 - [`IonImmune=yes`](/keys/ionimmune/) spares it ion storm lightning and warhead damage for as long as it is a member.
 - [`Suicide=yes`](/keys/suicide/) stops it retaliating and stops it scanning for targets as it moves.
 - [`AvoidThreats=yes`](/keys/avoidthreats/) overrides its own [threat avoidance](/systems/base-attacked/#what-reads-the-map).

@@ -81,6 +81,10 @@ bool Pieces_Match(Plan const & plan)
 				int const py = oy + sub / piece->W;
 				if (!plan.In(px, py) || plan.At(px, py).From != cell.From || plan.At(px, py).Tile != cell.Tile || plan.At(px, py).Sub != sub) return false;
 			}
+
+			// Low ground between two walls needs a piece that shows both.
+			if (cell.From == Set::CLIFF && cell.What == Kind::LOW && x > 0 && y > 0 && plan.What(x - 1, y) == Kind::HIGH && plan.What(x, y - 1) == Kind::HIGH
+				&& (cell.Tile + 1 < 12 || cell.Tile + 1 > 14)) return false;
 		}
 	}
 	return true;
@@ -167,6 +171,7 @@ int main(int argc, char **)
 
 	Check(Target_Count(0, 100000) == 0, "no cliffs asked for, no half cliffs");
 	Check(Target_Count(1, 10000) == 1 && Target_Count(100, 10000) == 5 && Target_Count(100, 1000000) == COUNT_MAX, "the count follows the cliff setting and the map's size");
+	Check(Target_Count(35, 230 * 230, 28) == 11 && Target_Count(100, 480 * 480, 120) == 120 && Target_Count(100, 230 * 230, 28) == 28, "a large map has its own limit");
 
 	// A plan with a hole in it must not pass.
 	Shape shape;
@@ -180,5 +185,43 @@ int main(int argc, char **)
 		if (Is_Sound(holed)) caught = false;
 	}
 	Check(caught, "a missing rim cell is found");
+
+	// Organic multi-lobe mode: sound outlines, exact symmetry under half turn/reflection, ramps preserved.
+	{
+		Source org_rng{20261224u};
+		int org_drawn = 0;
+		int org_planned = 0;
+		int org_unmatched = 0;
+		int org_turned_bad = 0;
+		int org_non_rect = 0;
+		for (int n = 0; n < 5000; n++) {
+			Shape oshape;
+			if (!Draw_Shape(oshape, TOP_MIN + n % (TOP_MAX - TOP_MIN + 1), 2 + n % 2, org_rng, true)) continue;
+			org_drawn++;
+			Plan oplan;
+			if (!Make_Plan(oplan, oshape, org_rng)) continue;
+			org_planned++;
+			if (!Pieces_Match(oplan)) org_unmatched++;
+
+			int minx = oshape.W, maxx = -1, miny = oshape.H, maxy = -1, count = 0;
+			for (int y = 0; y < oshape.H; y++) {
+				for (int x = 0; x < oshape.W; x++) {
+					if (oshape.Is_Top(x, y)) {
+						minx = std::min(minx, x); maxx = std::max(maxx, x);
+						miny = std::min(miny, y); maxy = std::max(maxy, y);
+						count++;
+					}
+				}
+			}
+			if (count < (maxx - minx + 1) * (maxy - miny + 1)) org_non_rect++;
+
+			for (int copy = 1; copy < 4; copy++) {
+				Plan other;
+				if (!Make_Plan(other, Turned(oshape, copy), org_rng) || !Pieces_Match(other)) org_turned_bad++;
+			}
+		}
+		Check(org_drawn > 1500 && org_planned == org_drawn && org_unmatched == 0 && org_turned_bad == 0 && org_non_rect > org_drawn / 2,
+			"organic multi-lobe half plateaus close cleanly and remain symmetric");
+	}
 	return Failures == 0 ? 0 : 1;
 }

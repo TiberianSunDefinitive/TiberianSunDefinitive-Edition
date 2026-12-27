@@ -37,6 +37,7 @@
 class AnimClass;
 class Surface;
 class InfantryClass;
+class TiberiumClass;
 
 /****************************************************************************
 **	For each instance of a unit (vehicle) in the game, there is one of
@@ -131,6 +132,13 @@ class UnitClass : public FootClass
 		int DeathCounter;
 
 		/*
+		 * An animal with a hide block (HideFrames=): how far it has gone into hiding, from 0, up, to HideFrames,
+		 * hidden, and which way it is going. Only its behavior sets IsToHide; the depth follows (wildframes.h).
+		 */
+		int HideDepth = 0;
+		bool IsToHide = false;
+
+		/*
 		 * This is the identity (Fetch_ID) of the refinery a harvester has chosen to unload at
 		 * while it queues for it. A negative value means the player ordered the harvester to
 		 * that refinery, so it will not switch to another. Zero means no choice. It occupies
@@ -152,6 +160,14 @@ class UnitClass : public FootClass
 		// Game frame on which this vehicle was sent to the busy depot it waits for (NearbyObject); orders the
 		// waiting line (DepotWait::Ahead). Meaningless while NearbyObject is not a depot.
 		int DepotLineFrame;
+
+		// Per-vehicle cooldown tracker preventing repeated collision hits against the same soldier.
+		struct RecentInfHit
+		{
+			int ID = -1;
+			int Frame = -1000;
+		};
+		RecentInfHit RecentInfHits[4];
 
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
@@ -194,6 +210,12 @@ class UnitClass : public FootClass
 		bool Can_Handle_Harvester_No_Route(void) const;
 		bool Harvester_No_Route(Cell const & cell);
 
+		bool Is_Aerial_Harvester(void) const;
+		bool Is_Aerial_Flight_Active(void) const;
+		bool Is_Aerial_Perched(void) const;
+		bool Engage_Aerial_Flight(Coord const & dest, bool dock_landing, bool holding_hover);
+		bool Unlimbo_On_Aerial_Dock(BuildingClass * dock);
+
 		// Definitive waiting line at a service depot (depotwait.h): the cell this vehicle waits at, or CELL_NONE to
 		// use the nearby cell; whether it is first in the line now; and whether an order onto the depot, busy with
 		// another object, sends it into the line.
@@ -210,6 +232,7 @@ class UnitClass : public FootClass
 		virtual bool Considered_Vehicle(void) const override;
 		virtual bool Is_Ready_To_Move(void) const override;
 		bool Is_Actively_Harvesting(void) const;
+		TiberiumClass const * Harvested_Tiberium(void) const;
 		bool Is_Actively_Unloading(void) const;
 		virtual bool Is_Actively_Working(void) const override;
 		bool Should_Crush_It(TechnoClass const * it) const;
@@ -248,6 +271,14 @@ class UnitClass : public FootClass
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect) const override;
 		virtual void Unit_Draw_Voxel(Point2D xyoff, Rect rect, int intensity) const;
 		virtual void Unit_Draw_Shape(Point2D xyoff, Rect rect, int intensity) const;
+		bool Shows_Own_Flame(void) const;	// Drawn as a 3D vehicle with its own muzzle flames (gpumesh.h). Render-only.
+		ShapeSet const * Creature_Shape(int & shapenum) const;		// A Floater's or visceroid's picture now.
+		bool Is_Creature_Pictured(void) const;					// Is it one of those, with a true-colour picture that will be drawn?
+
+		/// The picture of a sprite animal with Habitat= that is not walking, for the facing its sheet is indexed with.
+		int Wild_Shape(int facing) const;
+		int Wild_Brightness(void) const;
+		bool Is_Hidden_Away(void) const;
 		DirType Sprite_Barrel_Pitch(void) const;
 		virtual void Unit_Blit_Voxel(Surface& surface, Point2D xyoff, Rect rect, int alpha) const;
 
@@ -321,6 +352,7 @@ class UnitClass : public FootClass
 		*/
 		virtual void Assign_Destination(AbstractClass * target, bool = true) override;
 		virtual void Overrun_Square(Cell const & cell, bool threaten=true) override;
+		void Process_Infantry_Collisions(void);
 		virtual void Approach_Target(void) override;
 		virtual bool Enter_Idle_Mode(bool initial=false, bool=true) override;
 		virtual MoveType Can_Enter_Cell(CellClass const * cell, FacingType dir = FACING_NONE, int cell_height = -1, CellClass const * = 0, bool = true) const override;

@@ -26,6 +26,7 @@ struct GpuSpriteWorldItem
 	bool HasDecal = false;	// Smudge with baked maps (material decal sub-pass).
 	bool BldAnim = false;	// A building's animation with structure maps, depth test only (material animation sub-pass).
 	uint8_t Deck = 0;		// A bridge deck: writes the world alpha itself (1: dry 0, wet pavement mark; 2, a steel truss: SPAN_MARK), not the water's mark under it.
+	int32_t Mesh = -1;		// Not a quad but this 3D vehicle of the frame (gpumesh.h), at its own place in the draw order.
 };
 
 struct GpuSpriteBatchDesc
@@ -40,6 +41,7 @@ struct GpuSpriteBatchDesc
 	bool HasDecal = false;	// Holds a smudge with baked maps: the material view draws it again.
 	bool BldAnim = false;	// Building animations only (bucket 3): the material view draws them again, tested LESS.
 	uint8_t Deck = 0;		// Bridge decks (GpuSpriteWorldItem::Deck): the world alpha is written from the blend factor (gpusprite.cpp).
+	int32_t Mesh = -1;		// A 3D vehicle (GpuSpriteWorldItem::Mesh): no indices, and nothing joins it.
 	uint32_t StartIndex = 0;
 	uint32_t IndexCount = 0;
 };
@@ -74,8 +76,13 @@ struct GpuSpriteConsolidateScratch
 	}
 };
 
+inline constexpr int GPU_SPRITE_MESH_BUCKET = 12;
+
 inline int GpuSprite_World_Bucket(GpuSpriteWorldItem const & item)
 {
+	if (item.Mesh >= 0) {
+		return GPU_SPRITE_MESH_BUCKET;
+	}
 	if (item.DepthMode == 0) {
 		return item.Mark ? 1 : 0;
 	}
@@ -106,7 +113,7 @@ inline void GpuSprite_Consolidate_World_Batches(
 	if (items.empty()) {
 		return;
 	}
-	static constexpr int kBucketCount = 12;
+	static constexpr int kBucketCount = 13;
 	static constexpr int kTileShift = 6;
 	int const n = int(items.size());
 	int const w = std::max(view_w, 1);
@@ -245,6 +252,16 @@ inline void GpuSprite_Consolidate_World_Batches(
 			continue;
 		}
 		uint32_t const start_index = index_cursor;
+		if (int(s % size_t(kBucketCount)) == GPU_SPRITE_MESH_BUCKET) {
+			for (uint32_t k = 0; k < count; ++k) {
+				GpuSpriteBatchDesc mesh_batch;
+				mesh_batch.DepthMode = 2;
+				mesh_batch.Mesh = items[scratch.OrderedItems[ordered_cursor++]].Mesh;
+				mesh_batch.StartIndex = start_index;
+				out_batches.push_back(mesh_batch);
+			}
+			continue;
+		}
 		for (uint32_t k = 0; k < count; ++k) {
 			uint32_t const base = items[scratch.OrderedItems[ordered_cursor++]].BaseVertex;
 			out_indices.push_back(base + 0);
@@ -293,6 +310,7 @@ inline void GpuSprite_Consolidate_World_Batches(
 		} else if (!out_batches.empty()
 			&& !out_batches.back().VoxDepth
 			&& !out_batches.back().Overlay
+			&& out_batches.back().Mesh < 0
 			&& out_batches.back().DepthMode == depth_mode
 			&& out_batches.back().Mark == mark
 			&& out_batches.back().NoBlend == no_blend
@@ -325,7 +343,8 @@ enum GpuSpriteMatMode
 	GPU_SPRITE_MAT_DECAL = 2,	// Material view decal sub-pass ({1, 1, 0, 0}).
 	GPU_SPRITE_MAT_ON = 3,		// Material view main pass ({1, 0, 0, 0}).
 	GPU_SPRITE_MAT_ANIM = 4,	// Material view building animation sub-pass ({1, 2, 0, 0}).
-	GPU_SPRITE_MAT_DECK = 5		// Material view main pass, bridge decks: the raised-ground texel ({1, 3, 0, 0}).
+	GPU_SPRITE_MAT_DECK = 5,	// Material view main pass, bridge decks: the raised-ground texel ({1, 3, 0, 0}).
+	GPU_SPRITE_MAT_CLEAR = 6	// Material view: plants without depth take away the mark of the crystals behind them ({1, 4, 0, 0}).
 };
 
 // The material view main pass: the mode a world batch is drawn with there, or -1 when it writes nothing. Bridge decks

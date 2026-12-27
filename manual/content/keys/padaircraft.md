@@ -11,8 +11,8 @@ The structure that entry 0 names as its first [`Dock=`](/keys/dock/) target trea
 
 The two structures need not be the same one: the price is charged to whatever entry 0 docks at, and the aircraft is handed to whatever carries `HoverPad=yes`.
 
-The engine reads entries 0 and 1, and the first entry's first dock, without checking that they exist.
+With one entry in the list the share is the price of that entry alone. An entry 0 that names no dock bundles nothing into any structure. An assignment that names no type leaves the list as it was.
 
-:::danger[An empty list crashes the game before a match starts]
-When no rules layer sets this key the list is empty, and the first building price the game works out — the cost under any structure cameo, or the computer's first refinery estimate — reads its first entry through a pointer to nothing and the game crashes. [`SeparateAircraft=yes`](/keys/separateaircraft/) does not prevent it: the list is read before that setting is consulted. Name at least one AircraftType here.
+:::danger[A hover pad needs an entry here]
+When no rules layer sets this key the list is empty, and a [`HoverPad=yes`](/keys/hoverpad/) structure that opens for business reads its first entry without checking that it exists, which crashes the game. Name at least one AircraftType here, or set [`SeparateAircraft=yes`](/keys/separateaircraft/), which removes the free aircraft.
 :::

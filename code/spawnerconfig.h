@@ -15,6 +15,7 @@
 
 #include <array>
 #include <string>
+#include <string_view>
 
 class INIClass;
 
@@ -36,6 +37,14 @@ class SpawnerConfigClass
 		static constexpr int START_POSITIONS = 8;
 		static constexpr int GLOBAL_FLAG_COUNT = ScenVarStore::LEGACY_FLAG_COUNT;
 		static constexpr int GLOBAL_VALUE_COUNT = ScenVarStore::EXTENDED_FLAG_COUNT;
+
+		// The widest match the game offers; a file asking for more is brought within these.
+		static constexpr int UNIT_COUNT_MAX = 100;
+		static constexpr int TECH_LEVEL_MIN = 1;
+		static constexpr int TECH_LEVEL_MAX = 10;
+
+		// What a refused scenario name reads as: no file can have it, so the launch finds the scenario missing.
+		static constexpr char const * REFUSED_SCENARIO = "?.ini";
 
 		// Resume overrides the rest: a saved game carries its own type, options and houses.
 		enum class LaunchType {
@@ -81,9 +90,13 @@ class SpawnerConfigClass
 
 		static int Playable_Handicap(int asked);
 
+		// Is this the name of a file on this machine? A leading slash or a colon says it may not be.
+		static bool Is_Local_File(std::string_view name);
+
 		// What kind of game to start.
 		bool IsCampaign = false;
 		bool IsHost = false;
+		std::string HostName;			// The host's name; empty when the launcher does not say.
 		int CampaignID = -1;
 		int Tournament = 0;
 		int GameID = 0;
@@ -124,6 +137,8 @@ class SpawnerConfigClass
 		bool MultipleQueues = true;
 		bool FriendlyFire = true;	// FriendlyFire=no turns away damage between a house and its allies and itself.
 		bool SharedCredits = false;	// SharedCredits=yes lets allies spend from one pool of credits.
+		bool AmbientTrains = true;	// AmbientTrains=yes runs live ambient trains along map railways.
+		bool UrbanCivilians = true;	// UrbanCivilians=yes runs urban crowds, civilian road traffic, and emergency responders.
 		bool MCVRedeploy = true;
 		int Seed = 0;
 		int TechLevel = 10;

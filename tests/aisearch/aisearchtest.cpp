@@ -13,6 +13,7 @@
 #include "aisearch.h"
 
 #include <cstdio>
+#include <limits>
 #include <set>
 #include <vector>
 
@@ -213,6 +214,10 @@ void Test_Bases(void)
 	}
 	Check(spread && waits.size() > 50, "re-check waits lie between 2 and 3 game minutes and spread");
 	Check(Recheck_Wait(1800, 2700, 7) == Recheck_Wait(1800, 2700, 7), "the wait is the same on every machine");
+	int const lowest = std::numeric_limits<int>::min();
+	int const highest = std::numeric_limits<int>::max();
+	Check(Recheck_Wait(lowest, highest, 7) == lowest, "the whole range of numbers has a wait as well");
+	Check(Recheck_Wait(0, highest, 7) >= 0 && Recheck_Wait(-5, 5, 7) >= -5 && Recheck_Wait(-5, 5, 7) <= 5, "a wait stays inside its span");
 
 	int x = 0;
 	int y = 0;
@@ -613,6 +618,54 @@ void Test_Travel(void)
 	std::vector<int> twice;
 	Travel_From(10, 10, 0, 0, twice, shut);
 	Check(twice == dist, "the walk is the same every time");
+
+	// The walk over a map of heights gives the step counts of the general walk.
+	{
+		uint32_t seed = 777;
+		bool same = true;
+		int reached = 0;
+		int cut_off = 0;
+		for (int round = 0; round < 60; round++) {
+			int const side = 12 + round;
+			std::vector<int> height((size_t)side * side);
+			for (int & h : height) {
+				seed = seed * 1664525u + 1013904223u;
+				unsigned const roll = seed >> 24;
+				h = roll < 50u + (unsigned)round ? -1000 : (roll < 235u ? 4 + (int)(roll % 2u) : 7 + (int)(roll % 3u));
+			}
+			height[0] = 4;
+			auto step = [&height, side](int x1, int y1, int x2, int y2) {
+				int const to = height[(size_t)y2 * side + x2];
+				return(to != -1000 && std::abs(height[(size_t)y1 * side + x1] - to) < 2);
+			};
+			std::vector<int> dist;
+			Travel_From(side, side, 0, 0, dist, step);
+			int const stride = side + 2;
+			std::vector<unsigned char> ground((size_t)stride * stride, NO_GROUND);
+			std::vector<int> targets;
+			for (int y = 0; y < side; y++) {
+				for (int x = 0; x < side; x++) {
+					int const h = height[(size_t)y * side + x];
+					if (h != -1000) {
+						ground[(size_t)(y + 1) * stride + x + 1] = Ground_Level(h);
+					}
+					if ((x * 7 + y * 3) % 11 == 0) {
+						targets.push_back((y + 1) * stride + x + 1);
+					}
+				}
+			}
+			std::vector<int> steps;
+			Travel_Steps(stride, ground, stride + 1, targets, steps);
+			for (size_t index = 0; index < targets.size(); index++) {
+				int const x = targets[index] % stride - 1;
+				int const y = targets[index] / stride - 1;
+				int const want = dist[(size_t)y * side + x];
+				same = same && steps[index] == want;
+				(want >= 0 ? reached : cut_off)++;
+			}
+		}
+		Check(same && reached > 100 && cut_off > 100, "the walk over heights counts the steps of the general walk");
+	}
 }
 
 

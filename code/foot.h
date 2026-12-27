@@ -42,6 +42,7 @@ class UnitClass;
 class BuildingClass;
 class WaypointClass;
 struct PathStruct;
+namespace InfantryPhysics { struct KnockbackState; }
 
 
 /****************************************************************************
@@ -288,6 +289,24 @@ class FootClass : public TechnoClass
 		 * the attacker is gone. Saved from save format 0x00022D.
 		 */
 		Cell DefencePost = Cell(0, 0);
+
+		// An animal with Habitat=: the cell it came into the game on, and the frames it has stood off its ground (habitatmap.h).
+		Cell HabitatHome = Cell(0, 0);
+		int HabitatStray = 0;
+
+		/*
+		 * What an animal with WildBehavior= remembers (wildlife.h): the frame it entered the map, frames without prey,
+		 * lightning strikes drawn, whether it runs for its den and whether the end of the storm dries it up.
+		 */
+		int WildBorn = 0;
+		int WildQuiet = 0;
+		int WildStrikes = 0;
+		bool WildIsFleeing = false;
+		bool WildIsDrying = false;
+
+		// A sting slows any unit until this frame, by this percentage.
+		int WildSlowUntil = 0;
+		int WildSlowPercent = 0;
 
 		/*
 		 * The unit's stance (stance.h; Definitive rules, a human player's armed ground units only). Set by the
@@ -570,6 +589,7 @@ class FootClass : public TechnoClass
 		bool Is_Harvester(void) const;
 		bool Yield_To_Priority_Mover(FootClass const * mover, Cell const & blocked_cell, FacingType preferred_dir = FACING_NONE);
 		bool Request_Priority_Yield_At(Cell const & cell, bool on_bridge) const;
+		bool Is_Tunnel_Shut(CellClass const & next) const;
 		bool Handle_Tunnel_Entry_Block(Coord const & dest_coord);
 		bool Advance_Or_Clear_Destination(void);
 		virtual bool Enter_Idle_Mode(bool initial=false, bool = true) override;
@@ -587,6 +607,12 @@ class FootClass : public TechnoClass
 		bool Cliff_Leap_Reaches(Cell const & from, Cell const & to, bool from_bridge, bool to_bridge) const;
 		bool Cliff_Leap_From_Here(Coord const & destination);
 		void Link_Cliff_Leap(Coord const & to);
+
+		/*
+		**	Deterministic infantry knockback and allied side-step (infantryphysics.h, knockback.cpp).
+		*/
+		bool Is_Knocked_Back(void) const;
+		bool Link_Knockback(struct InfantryPhysics::KnockbackState const & state, int source_house, int source_id);
 
 		/*
 		**	Display and rendering support functionality. Supports imagery and how

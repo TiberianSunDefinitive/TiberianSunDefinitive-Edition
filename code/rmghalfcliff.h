@@ -17,8 +17,10 @@
 #pragma once
 
 #include "halfcliff.h"
+#include "rmgramps.h"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace RMGHalfCliff
@@ -37,7 +39,7 @@ namespace RMGHalfCliff
 	constexpr int BASE_HEIGHT_MAX = 10;	// The ground a plateau may stand on.
 
 	enum class Kind : unsigned char { GROUND, TOP, HIGH, LOW, LANE_HIGH, LANE_LOW };
-	enum class Set : unsigned char { NONE, CLIFF, RAMP, SLOPE };
+	enum class Set : unsigned char { NONE, CLIFF, RAMP, SLOPE, CURVED_RAMP };
 	enum class Side : unsigned char { NORTH, EAST, SOUTH, WEST };
 
 	struct PlanCell
@@ -46,22 +48,28 @@ namespace RMGHalfCliff
 		Set From = Set::NONE;
 		unsigned char Tile = 0;			// Counted from the first tile of its set.
 		unsigned char Sub = 0;
+		unsigned char CurvedHeight = 0;	// Height above base for Set::CURVED_RAMP.
+		unsigned char CurvedRamp = 0;	// RampType for Set::CURVED_RAMP.
 
 		constexpr bool Is_Rock(void) const { return What == Kind::HIGH || What == Kind::LOW; }
 		constexpr int Level(void) const
 		{
-			return (What == Kind::TOP || What == Kind::HIGH) ? HalfCliff::LEVELS : What == Kind::LANE_HIGH ? 1 : 0;
+			return From == Set::CURVED_RAMP ? static_cast<int>(CurvedHeight)
+				: (What == Kind::TOP || What == Kind::HIGH) ? HalfCliff::LEVELS : What == Kind::LANE_HIGH ? 1 : 0;
 		}
 	};
 
 	// Line: the row (north, south) or column (east, west) of the top's last cells. First, Length: the cells along it,
-	// the rock at both ends of the ramp included.
+	// the rock at both ends of the ramp included. CurvedPiece >= 0 selects a curved ramp piece from rmgramps_tables.h.
 	struct Ramp
 	{
 		Side Where = Side::NORTH;
 		int Line = 0;
 		int First = 0;
 		int Length = 0;
+		int CurvedPiece = -1;
+		int CurvedOriginX = 0;
+		int CurvedOriginY = 0;
 	};
 
 	struct Shape
@@ -75,6 +83,117 @@ namespace RMGHalfCliff
 		bool Is_Top(int x, int y) const { return In(x, y) && Top[y * W + x] != 0; }
 	};
 
+	constexpr int Side_To_Ramp_Side(Side side)
+	{
+		switch (side) {
+		case Side::SOUTH: return RMGRamps::SIDE_S;
+		case Side::EAST:  return RMGRamps::SIDE_E;
+		case Side::NORTH: return RMGRamps::SIDE_N;
+		case Side::WEST:  return RMGRamps::SIDE_W;
+		}
+		return -1;
+	}
+
+	inline void Expand_Shape_Pad(Shape & shape, int extra)
+	{
+		if (extra <= 0) return;
+		Shape const old = shape;
+		shape.W = old.W + 2 * extra;
+		shape.H = old.H + 2 * extra;
+		shape.Top.assign(static_cast<std::size_t>(shape.W) * shape.H, 0);
+		for (int y = 0; y < old.H; y++) {
+			for (int x = 0; x < old.W; x++) {
+				shape.Top[(y + extra) * shape.W + (x + extra)] = old.Top[y * old.W + x];
+			}
+		}
+		for (Ramp & ramp : shape.Ramps) {
+			ramp.Line += extra;
+			ramp.First += extra;
+			if (ramp.CurvedPiece >= 0) {
+				ramp.CurvedOriginX += extra;
+				ramp.CurvedOriginY += extra;
+			}
+		}
+	}
+
+	// Swaps some straight ramps of a low hill for Low Sweep or Low S-Bend, keeping at least one straight ramp.
+	template <typename Random>
+	int Try_Pick_Curved_Ramps(Shape & shape, Random & random)
+	{
+		int straight_left = 0;
+		for (Ramp const & ramp : shape.Ramps) {
+			if (ramp.CurvedPiece < 0) straight_left++;
+		}
+		auto ramp_rect = [](Ramp const & r) -> RMGRamps::GridRect {
+			if (r.CurvedPiece >= 0) {
+				return RMGRamps::Piece_Room_Rect(RMGRamps::PIECES[r.CurvedPiece], r.CurvedOriginX, r.CurvedOriginY);
+			}
+			bool const row = r.Where == Side::NORTH || r.Where == Side::SOUTH;
+			int const out = (r.Where == Side::NORTH || r.Where == Side::WEST) ? -1 : 1;
+			int const lo = r.Line + (out < 0 ? -2 : -1);
+			int const hi = r.Line + (out < 0 ? 1 : 2);
+			return row ? RMGRamps::GridRect{r.First - 1, lo, r.Length + 2, hi - lo + 1}
+				: RMGRamps::GridRect{lo, r.First - 1, hi - lo + 1, r.Length + 2};
+		};
+		int swapped = 0;
+		int max_extra = 0;
+		for (std::size_t idx = 0; idx < shape.Ramps.size() && straight_left > 1; idx++) {
+			Ramp & ramp = shape.Ramps[idx];
+			if (ramp.CurvedPiece >= 0) continue;
+			if (RMGRamps::Should_Stay_Straight(random(0, 2))) continue;
+			int const side = Side_To_Ramp_Side(ramp.Where);
+			int const anchor_line = RMGRamps::Anchor_Line_From_Half_Edge(side, ramp.Line);
+			int const mid_along = (ramp.First + ramp.First + ramp.Length - 1) / 2;
+			int const mirrored = random(0, 1);
+			int const first_shape = random(0, 1) == 0 ? RMGRamps::SHAPE_LOW_SWEEP : RMGRamps::SHAPE_LOW_S_BEND;
+			int const second_shape = (first_shape == RMGRamps::SHAPE_LOW_SWEEP) ? RMGRamps::SHAPE_LOW_S_BEND : RMGRamps::SHAPE_LOW_SWEEP;
+			for (int const cand_shape : {first_shape, second_shape}) {
+				int const p = RMGRamps::Piece_Index(cand_shape, side, mirrored);
+				RMGRamps::PieceInfo const & info = RMGRamps::PIECES[p];
+				int ox = 0;
+				int oy = 0;
+				RMGRamps::Compute_Origin(info, anchor_line, mid_along, ox, oy);
+				RMGRamps::GridRect const room = RMGRamps::Piece_Room_Rect(info, ox, oy);
+				bool ok = true;
+				for (int y = room.Y; y < room.Y + room.H && ok; y++) {
+					for (int x = room.X; x < room.X + room.W && ok; x++) {
+						if (shape.Is_Top(x, y) != RMGRamps::Is_Map_High_Side(info, ox, oy, x, y)) {
+							ok = false;
+						}
+					}
+				}
+				for (std::size_t j = 0; j < shape.Ramps.size() && ok; j++) {
+					if (j == idx) continue;
+					if (room.Overlaps(ramp_rect(shape.Ramps[j]))) {
+						ok = false;
+					}
+				}
+				if (!ok) continue;
+				int extra = 0;
+				for (int ci = 0; ci < static_cast<int>(info.CellCount); ci++) {
+					RMGRamps::CellEntry const & e = RMGRamps::CELLS[info.CellFirst + ci];
+					int const cx = ox + e.X;
+					int const cy = oy + e.Y;
+					extra = std::max(extra, MARGIN - cx);
+					extra = std::max(extra, MARGIN - cy);
+					extra = std::max(extra, cx - (shape.W - 1 - MARGIN));
+					extra = std::max(extra, cy - (shape.H - 1 - MARGIN));
+				}
+				ramp.CurvedPiece = p;
+				ramp.CurvedOriginX = ox;
+				ramp.CurvedOriginY = oy;
+				max_extra = std::max(max_extra, extra);
+				straight_left--;
+				swapped++;
+				break;
+			}
+		}
+		if (max_extra > 0) {
+			Expand_Shape_Pad(shape, max_extra);
+		}
+		return swapped;
+	}
+
 	struct Plan
 	{
 		int W = 0;
@@ -87,10 +206,10 @@ namespace RMGHalfCliff
 		Kind What(int x, int y) const { return In(x, y) ? At(x, y).What : Kind::GROUND; }
 	};
 
-	constexpr int Target_Count(int cliffs, int cells)
+	constexpr int Target_Count(int cliffs, int cells, int most = COUNT_MAX)
 	{
 		if (cliffs <= 0 || cells <= 0) return 0;
-		return std::min(COUNT_MAX, (cells / CELLS_EACH * std::min(cliffs, 100) + 99) / 100);
+		return std::min(most, (cells / CELLS_EACH * std::min(cliffs, 100) + 99) / 100);
 	}
 
 	enum : unsigned { N = 1, NE = 2, E = 4, SE = 8, S = 16, SW = 32, W = 64, NW = 128 };
@@ -163,10 +282,10 @@ namespace RMGHalfCliff
 
 	/*
 	 * Draws an outline at most largest cells wide with its ramps. random(lo, hi) gives a whole number from lo to hi. False when this draw makes
-	 * no usable outline; draw again.
+	 * no usable outline; draw again. When organic is true, builds a 2-3 lobe rounded-octagonal union/difference silhouette instead of a single box.
 	 */
 	template <typename Random>
-	bool Draw_Shape(Shape & shape, int largest, int want_ramps, Random & random)
+	bool Draw_Shape(Shape & shape, int largest, int want_ramps, Random & random, bool organic = false)
 	{
 		int const w = random(TOP_MIN, largest);
 		int const h = random(TOP_MIN, largest);
@@ -174,24 +293,129 @@ namespace RMGHalfCliff
 		shape.H = h + 2 * PAD;
 		shape.Top.assign(static_cast<std::size_t>(shape.W) * shape.H, 0);
 		shape.Ramps.clear();
-		for (int y = 0; y < h; y++) {
-			for (int x = 0; x < w; x++) {
-				shape.Top[(y + PAD) * shape.W + x + PAD] = 1;
-			}
-		}
 
-		// Cut each corner back: not at all, square, or in steps.
-		for (int corner = 0; corner < 4; corner++) {
-			int const how = random(0, 3);
-			int const wide = random(2, std::max(2, (w - NARROWEST) / 2));
-			int const deep = random(2, std::max(2, (h - NARROWEST) / 2));
-			if (how == 0) continue;
-			for (int y = 0; y < deep; y++) {
-				int const reach = how == 1 ? wide : (wide * (deep - y) + deep - 1) / deep;
-				for (int x = 0; x < reach; x++) {
-					int const px = (corner & 1) != 0 ? w - 1 - x : x;
-					int const py = (corner & 2) != 0 ? h - 1 - y : y;
-					shape.Top[(py + PAD) * shape.W + px + PAD] = 0;
+		if (organic) {
+			auto stamp_octagon = [&](int cx, int cy, int rx, int ry, int cut, unsigned char val) {
+				int const y0 = std::max(0, cy - ry);
+				int const y1 = std::min(h - 1, cy + ry);
+				int const x0 = std::max(0, cx - rx);
+				int const x1 = std::min(w - 1, cx + rx);
+				int const lim = rx + ry - cut;
+				for (int y = y0; y <= y1; y++) {
+					int const dy = y > cy ? y - cy : cy - y;
+					for (int x = x0; x <= x1; x++) {
+						int const dx = x > cx ? x - cx : cx - x;
+						if (dx + dy <= lim) {
+							shape.Top[(y + PAD) * shape.W + x + PAD] = val;
+						}
+					}
+				}
+			};
+
+			// Primary rounded-octagonal core lobe.
+			int const rx0 = std::max(3, (w * random(34, 46)) / 100);
+			int const ry0 = std::max(3, (h * random(34, 46)) / 100);
+			int const cx0 = rx0 < w - 1 - rx0 ? random(rx0, w - 1 - rx0) : w / 2;
+			int const cy0 = ry0 < h - 1 - ry0 ? random(ry0, h - 1 - ry0) : h / 2;
+			int const cut0 = random(1, std::max(1, std::min(rx0, ry0) / 2));
+			stamp_octagon(cx0, cy0, rx0, ry0, cut0, 1);
+
+			// Second overlapping rounded-octagonal wing lobe.
+			int const rx1 = std::max(3, (w * random(28, 44)) / 100);
+			int const ry1 = std::max(3, (h * random(28, 44)) / 100);
+			int const max_dx = std::max(1, (rx0 + rx1) * 2 / 3);
+			int const max_dy = std::max(1, (ry0 + ry1) * 2 / 3);
+			int const cx1 = std::clamp(cx0 + random(-max_dx, max_dx), rx1, std::max(rx1, w - 1 - rx1));
+			int const cy1 = std::clamp(cy0 + random(-max_dy, max_dy), ry1, std::max(ry1, h - 1 - ry1));
+			int const cut1 = random(1, std::max(1, std::min(rx1, ry1) / 2));
+			stamp_octagon(cx1, cy1, rx1, ry1, cut1, 1);
+
+			// Optional third lobe: additive wing or subtractive cove bay on larger plateaus.
+			if (std::max(w, h) >= 11 && random(0, 2) != 0) {
+				bool const is_cove = (w >= 12 && h >= 12) && random(0, 2) == 0;
+				if (is_cove) {
+					int const side = random(0, 3);
+					int const rxc = random(2, 3);
+					int const ryc = random(2, 3);
+					int const cxc = (side == 0 || side == 2) ? random(2, std::max(2, w - 3)) : (side == 1 ? w - 1 : 0);
+					int const cyc = (side == 1 || side == 3) ? random(2, std::max(2, h - 3)) : (side == 2 ? h - 1 : 0);
+					stamp_octagon(cxc, cyc, rxc, ryc, 1, 0);
+				} else {
+					int const rx2 = std::max(3, (w * random(24, 38)) / 100);
+					int const ry2 = std::max(3, (h * random(24, 38)) / 100);
+					int const base_x = random(0, 1) == 0 ? cx0 : cx1;
+					int const base_y = random(0, 1) == 0 ? cy0 : cy1;
+					int const cx2 = std::clamp(base_x + random(-max_dx, max_dx), rx2, std::max(rx2, w - 1 - rx2));
+					int const cy2 = std::clamp(base_y + random(-max_dy, max_dy), ry2, std::max(ry2, h - 1 - ry2));
+					int const cut2 = random(1, std::max(1, std::min(rx2, ry2) / 2));
+					stamp_octagon(cx2, cy2, rx2, ry2, cut2, 1);
+				}
+			}
+
+			// Keep only the largest 4-connected component so a subtractive cove cannot split the top.
+			std::vector<int> comp(shape.Top.size(), 0);
+			int best_id = 0;
+			int best_size = 0;
+			int next_id = 0;
+			std::vector<int> stack;
+			for (int y = PAD; y < shape.H - PAD; y++) {
+				for (int x = PAD; x < shape.W - PAD; x++) {
+					int const start = y * shape.W + x;
+					if (shape.Top[start] == 0 || comp[start] != 0) continue;
+					next_id++;
+					int size = 0;
+					stack.clear();
+					stack.push_back(start);
+					comp[start] = next_id;
+					while (!stack.empty()) {
+						int const cur = stack.back();
+						stack.pop_back();
+						size++;
+						int const cx = cur % shape.W;
+						int const cy = cur / shape.W;
+						static constexpr int _dx[4] = {0, 1, 0, -1};
+						static constexpr int _dy[4] = {-1, 0, 1, 0};
+						for (int d = 0; d < 4; d++) {
+							int const nx = cx + _dx[d];
+							int const ny = cy + _dy[d];
+							if (nx < PAD || ny < PAD || nx >= shape.W - PAD || ny >= shape.H - PAD) continue;
+							int const nidx = ny * shape.W + nx;
+							if (shape.Top[nidx] != 0 && comp[nidx] == 0) {
+								comp[nidx] = next_id;
+								stack.push_back(nidx);
+							}
+						}
+					}
+					if (size > best_size) {
+						best_size = size;
+						best_id = next_id;
+					}
+				}
+			}
+			if (best_size < NARROWEST * NARROWEST) return false;
+			for (std::size_t i = 0; i < shape.Top.size(); i++) {
+				if (comp[i] != best_id) shape.Top[i] = 0;
+			}
+		} else {
+			for (int y = 0; y < h; y++) {
+				for (int x = 0; x < w; x++) {
+					shape.Top[(y + PAD) * shape.W + x + PAD] = 1;
+				}
+			}
+
+			// Cut each corner back: not at all, square, or in steps.
+			for (int corner = 0; corner < 4; corner++) {
+				int const how = random(0, 3);
+				int const wide = random(2, std::max(2, (w - NARROWEST) / 2));
+				int const deep = random(2, std::max(2, (h - NARROWEST) / 2));
+				if (how == 0) continue;
+				for (int y = 0; y < deep; y++) {
+					int const reach = how == 1 ? wide : (wide * (deep - y) + deep - 1) / deep;
+					for (int x = 0; x < reach; x++) {
+						int const px = (corner & 1) != 0 ? w - 1 - x : x;
+						int const py = (corner & 2) != 0 ? h - 1 - y : y;
+						shape.Top[(py + PAD) * shape.W + px + PAD] = 0;
+					}
 				}
 			}
 		}
@@ -231,6 +455,12 @@ namespace RMGHalfCliff
 				ramp.Where = static_cast<Side>((static_cast<int>(ramp.Where) + 2) % 4);
 				ramp.Line = (row ? shape.H : shape.W) - 1 - ramp.Line;
 				ramp.First = (row ? shape.W : shape.H) - ramp.First - ramp.Length;
+				if (ramp.CurvedPiece >= 0) {
+					RMGRamps::PieceInfo const & info = RMGRamps::PIECES[ramp.CurvedPiece];
+					ramp.CurvedOriginX = shape.W - ramp.CurvedOriginX - info.Across;
+					ramp.CurvedOriginY = shape.H - ramp.CurvedOriginY - info.Down;
+					ramp.CurvedPiece = RMGRamps::Transform_Piece(ramp.CurvedPiece, 1);
+				}
 			}
 		}
 		if (copy == 2 || copy == 3) {
@@ -244,6 +474,10 @@ namespace RMGHalfCliff
 			}
 			for (Ramp & ramp : out.Ramps) {
 				ramp.Where = static_cast<Side>(3 - static_cast<int>(ramp.Where));	// North and west change places, east and south do.
+				if (ramp.CurvedPiece >= 0) {
+					std::swap(ramp.CurvedOriginX, ramp.CurvedOriginY);
+					ramp.CurvedPiece = RMGRamps::Transform_Piece(ramp.CurvedPiece, 2);
+				}
 			}
 		}
 		return out;
@@ -313,7 +547,7 @@ namespace RMGHalfCliff
 
 	// Sets the pieces of an outline. False when they do not close round it.
 	template <typename Random>
-	bool Make_Plan(Plan & plan, Shape const & shape, Random & random)
+	bool Make_Plan(Plan & plan, Shape const & shape, Random & random, bool allow_curved = false)
 	{
 		plan.W = shape.W;
 		plan.H = shape.H;
@@ -323,14 +557,30 @@ namespace RMGHalfCliff
 		}
 
 		auto put = [&plan](int x, int y, Kind what, Set from, int tile, int sub) {
-			plan.At(x, y) = PlanCell{what, from, static_cast<unsigned char>(tile), static_cast<unsigned char>(sub)};
+			plan.At(x, y) = PlanCell{what, from, static_cast<unsigned char>(tile), static_cast<unsigned char>(sub), 0, 0};
 		};
 
 		/*
-		 * Ramps: the piece at each end holds one lane and the end of the rock line, stock slopes fill the lanes
-		 * between. The east and south pieces have a low rock cell as well, the far rims show no face.
+		 * Ramps: curved ramps replace chosen straight ramps when allow_curved is enabled; otherwise the piece at each end
+		 * holds one lane and the end of the rock line, and stock slopes fill the lanes between. The east and south pieces
+		 * have a low rock cell as well, the far rims show no face.
 		 */
 		for (Ramp const & ramp : shape.Ramps) {
+			if (allow_curved && ramp.CurvedPiece >= 0) {
+				if (!RMGRamps::Is_Valid_Piece(ramp.CurvedPiece) || RMGRamps::Piece_Levels(ramp.CurvedPiece) != HalfCliff::LEVELS) return false;
+				RMGRamps::PieceInfo const & info = RMGRamps::PIECES[ramp.CurvedPiece];
+				for (int ci = 0; ci < static_cast<int>(info.CellCount); ci++) {
+					RMGRamps::CellEntry const & e = RMGRamps::CELLS[info.CellFirst + ci];
+					int const px = ramp.CurvedOriginX + e.X;
+					int const py = ramp.CurvedOriginY + e.Y;
+					if (!plan.In(px, py)) return false;
+					Kind const what = (e.Lane != 0)
+						? (e.Height >= 1 ? Kind::LANE_HIGH : Kind::LANE_LOW)
+						: (e.Height >= HalfCliff::LEVELS ? Kind::HIGH : Kind::LOW);
+					plan.At(px, py) = PlanCell{what, Set::CURVED_RAMP, static_cast<unsigned char>(ramp.CurvedPiece), e.Sub, e.Height, e.Ramp};
+				}
+				continue;
+			}
 			if (!Ramp_Fits(shape, ramp)) return false;
 			for (int n = 0; n < ramp.Length; n++) {
 				int const along = ramp.First + n;
@@ -427,6 +677,17 @@ namespace RMGHalfCliff
 					foot(x + 1, y, 22, 1);
 				} else {
 					put(x, y, Kind::LOW, Set::CLIFF, 12 + any3 - 1, 0);
+				}
+			}
+		}
+
+		// Between two walls only the corner pieces show both.
+		for (int y = 1; y < plan.H; y++) {
+			for (int x = 1; x < plan.W; x++) {
+				PlanCell const & cell = plan.At(x, y);
+				bool const corner = cell.Sub == 0 && cell.Tile >= 12 - 1 && cell.Tile <= 14 - 1;
+				if (cell.From == Set::CLIFF && cell.What == Kind::LOW && !corner && plan.What(x - 1, y) == Kind::HIGH && plan.What(x, y - 1) == Kind::HIGH) {
+					put(x, y, Kind::LOW, Set::CLIFF, 12 + (x + y) % 3 - 1, 0);
 				}
 			}
 		}

@@ -66,6 +66,7 @@
 #include "house.h"
 #include "index.h"
 #include "infantry.h"
+#include "netsemantic.h"
 #include "tag.h"
 #include "tagtype.h"
 #include "team.h"
@@ -205,8 +206,7 @@ AbstractClass * xTargetClass::As_Abstract(void) const
 	}
 
 	if (RTTI == RTTI_CELL) {
-		Cell cell(ID % 1000, ID / 1000);
-		return(&Map[cell]);
+		return(As_Cell());
 	}
 	return(NULL);
 }
@@ -595,9 +595,22 @@ AircraftClass * xTargetClass::As_Aircraft(void) const
  *=============================================================================================*/
 CellClass * xTargetClass::As_Cell(void) const
 {
-	if (RTTI == RTTI_CELL) {
+	// CELL_NONE packs to zero and stands for no cell.
+	if (RTTI == RTTI_CELL && ID != 0 && !Is_Off_Map()) {
 		Cell cell(ID % 1000, ID / 1000);
 		return(&Map[cell]);
 	}
 	return(NULL);
+}
+
+
+/// <summary>
+/// Reports whether this target names a cell the map does not have. No cell at all is not off the map.
+/// </summary>
+bool xTargetClass::Is_Off_Map(void) const
+{
+	if (RTTI != RTTI_CELL || ID == 0) {
+		return(false);
+	}
+	return(!NetSemantic::Packed_Cell_Is_Valid(ID, MAP_CELL_W, MAP_CELL_H) || !Map.Is_Valid(Cell(ID % 1000, ID / 1000)));
 }

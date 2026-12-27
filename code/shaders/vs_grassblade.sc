@@ -2,13 +2,14 @@ $input a_position, i_data0, i_data1, i_data2
 $output v_texcoord0, v_texcoord1, v_texcoord2
 
 #include <bgfx_shader.sh>
+#include "terrain_code.sh"
 #include "water_common.sh"
 #include "grass_common.sh"
 
 /*
  * Grass blade layer (gpugrass.h, docs/gpu_ground_shading.md section 16). One instance per grass diamond (the terrain
  * instance it was drawn with: i_data0 top left and size in tactical px, i_data1 atlas texel and colour table slot, i_data2
- * base depth, shade, flags, surface code with the cell); one quad per blade slot (a_position: corner xy, slot z). The vertex
+ * base depth, shade with the surface kind, flags, cell); one quad per blade slot (a_position: corner xy, slot z). The vertex
  * shader roots the blade on a pixel of the diamond, decides whether it stands and how it leans, and sizes the quad to it.
  */
 SAMPLER2D(s_tileAtlas, 0);
@@ -33,11 +34,10 @@ uniform vec4 u_blade[11];
 void main()
 {
 	float slot = a_position.z;
-	float code = i_data2.w;
-	float rest = floor(code / 64.0);
-	float kind = code - rest * 64.0;
-	float cy = floor(rest / 512.0);
-	float cx = rest - cy * 512.0;
+	TerrainCode code = Terrain_Code(i_data2.y, i_data2.w);
+	float kind = code.Kind;
+	float cx = code.Cell.x;
+	float cy = code.Cell.y;
 
 	vec2 h0 = Grass_Hash2(vec2(cx * 1.618 + slot * 7.31, cy * 2.414 + slot * 3.17));
 	vec2 h1 = Grass_Hash2(vec2(h0.x * 113.0 + slot, h0.y * 71.0 + cx));
@@ -64,9 +64,9 @@ void main()
 	// there at all (overlays, smudges, structures, terrain objects), and how flat a trail has laid them.
 	vec4 gfield = vec4(0.0, 1.0, 1.0, 0.0);
 	if (u_blade[10].x > 0.5) {
-		gfield = texture2DLod(s_tibField, vec2(clamp(mp.x, 0.5, 511.5) * (1.0 / 1024.0), mp.y * (1.0 / 512.0)), 0.0);
+		gfield = texture2DLod(s_tibField, vec2(clamp(mp.x, 0.5, u_field.z), mp.y) * u_field.wy, 0.0);
 	}
-	vec2 tf = texture2DLod(s_grassField, mp * (2.0 / 1024.0), 0.0).rg;
+	vec2 tf = texture2DLod(s_grassField, mp * u_field.y, 0.0).rg;
 	float share = smoothstep(0.5, 1.0, gfield.b) * smoothstep(0.5, 1.0, tf.r);
 	stand = stand && h1.x < share * u_blade[5].w;
 	float flat = tf.g * u_blade[9].w;

@@ -206,6 +206,7 @@ class RulesClass
 		bool Color_Schemes(CCINIClass const & ini);
 
 		bool General(CCINIClass const & ini);
+		void Read_Vehicle_Drop_Pod(CCINIClass const & ini);
 		bool Read_Prerequisite_Groups(CCINIClass const & ini);
 		bool Read_Armor_Types(CCINIClass const & ini);
 		bool Read_Rocket_Types(CCINIClass const & ini);
@@ -261,12 +262,14 @@ class RulesClass
 		static int Get_AI_Unique_ID(void);
 
 		static CCINIClass const * Cached_Overlay_INI(char const * primary, char const * fallback = nullptr);
+		static unsigned Art_Generation(void);			// Changes whenever ArtINI has been read again.
 		static void Load_Art_INI(void);
 		static void Apply_Base_Art_Overlays(void);
 		static void Apply_Match_Art_Overlays(void);
 		static void Restore_Local_Presentation(char const * scenario_name);
 		void Apply_Voxel_Light(void) const;
 		void Read_Local_Audio_Visual(CCINIClass const & ini);
+		bool Read_Base_Unit_Names(CCINIClass const & ini);
 
 	public:
 		/*
@@ -599,6 +602,7 @@ class RulesClass
 		 * may come down from, so the effect lines up with its approach.
 		 */
 		TypeList<AnimTypeClass const *> DropPod;
+		AnimTypeClass const * VehicleDropPod;
 
 		/*
 		 * These are the corpse animations left behind by infantry that has played out its
@@ -800,6 +804,7 @@ class RulesClass
 		 * NULL, then the pod falls harmlessly.
 		 */
 		WeaponTypeClass const * DropPodWeapon;
+		WeaponTypeClass const * VehicleDropPodWeapon;
 
 		/*
 		 * This is the altitude, expressed in leptons, that a drop pod is created at above
@@ -1419,8 +1424,8 @@ class RulesClass
 		/*
 		 * BaseUnit may list one base unit per side (e.g. "MCV,NMCV"); BaseUnit above is the
 		 * first entry. The names are kept rather than type pointers so that nothing dangles
-		 * across a saved game load (they are not part of the save; the rules are re-read at
-		 * start-up). Base_Unit_For picks the first entry the given house type may own.
+		 * across a saved game load (they are not part of the save; a load reads them from the
+		 * rules again). Base_Unit_For picks the first entry the given house type may own.
 		 */
 		enum { BASE_UNIT_NAMES_MAX = 4, BASE_UNIT_NAME_LEN = 32 };
 		char BaseUnitNames[BASE_UNIT_NAMES_MAX][BASE_UNIT_NAME_LEN];
@@ -1752,6 +1757,8 @@ class RulesClass
 		int RefineryLimit;
 		TypeList<int> HarvestersPerRefinery;
 		bool IsAIOneHarvesterInSingleplayer;
+		// Campaign auto-repair for newly built AI structures outside the base plan.
+		bool IsAIRepairBaseNodes;
 
 		/*
 		**	This specifies the percentage of the base (by building quantity) that should
@@ -2109,6 +2116,9 @@ class RulesClass
 		bool IsSortSuperWeaponsByRecharge;
 		bool IsTiberiumModernQueues;
 		bool IsRankedRandomStartPositions;
+		bool IsInfantryPhysics;
+		bool IsFlightDynamics;
+		bool IsVehicleDynamics;
 
 		/*
 		**	This is the amount of damage done by the atom bomb in solo missions. The
@@ -2129,12 +2139,12 @@ class RulesClass
 		 * The time quake will do this percentage of damage to all units and buildings
 		 * in the game. The number is expressed as a floating point percentage.
 		 */
-		double QuakeDamagePercent;
+		double QuakeDamagePercent = 0.0;
 
 		/*
 		**	Percentage chance that a time quake will occur with each chronoshift use.
 		*/
-		double QuakeChance;
+		double QuakeChance = 0.0;
 
 		/*
 		**	Ore (Tiberium) growth rate. The value is the number of minutes between
@@ -2186,7 +2196,7 @@ class RulesClass
 		double TimerWarning;
 
 		/// Unused
-		int TiberiumTransmogrify;
+		int TiberiumTransmogrify = 0;
 
 		/*
 		**	This specifies the minutes of delay between recharges for these

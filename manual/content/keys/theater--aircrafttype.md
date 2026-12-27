@@ -8,7 +8,7 @@ when_omitted:
   value: "no"
 ---
 
-The shape file keeps the Image ID as its name and exchanges its extension for the theater's own: `.TEM` in temperate and `.SNO` in snow. Nothing else about the name changes, and there is no fallback to `.SHP` on this path — a theater with no file of its own leaves the type with no shape.
+The shape file keeps the Image ID as its name and exchanges its extension for the theater's own: `.TEM` in temperate, `.SNO` in snow and `.PNW` in Pacific Northwest, which takes the `.TEM` file where it has none. Nothing else about the name changes, and there is no fallback to `.SHP` on this path — a theater with no file to draw leaves the type with no shape.
 
 ```ini title="art.ini"
 [MYROCK] ; the Image ID of a TerrainType

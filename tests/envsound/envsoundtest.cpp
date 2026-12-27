@@ -265,6 +265,47 @@ int main()
 			"gather produces swamp, cave, tree, ice and sand sources");
 	}
 
+	// Where the ground has a cover of plants, a changed one is flora, a sickening one silent, a fern a quarter of a tree.
+	Check(Plant_Of(true, true, false, 0, false) == PLANT_FLORA && Plant_Of(true, false, true, 0, true) == PLANT_FLORA, "named flora is flora in every theater");
+	Check(Plant_Of(false, true, false, 0, true) == PLANT_TREE && Plant_Of(false, true, false, 2, true) == PLANT_TREE,
+		"without a cover of plants everything that burns is a tree, as before");
+	Check(Plant_Of(false, true, true, 0, false) == PLANT_TREE && Plant_Of(false, true, true, 0, true) == PLANT_LOW, "with one, a plant that leaves its cell free is low");
+	Check(Plant_Of(false, true, true, 1, false) == PLANT_NONE && Plant_Of(false, true, true, 2, false) == PLANT_FLORA
+		&& Plant_Of(false, false, true, 2, true) == PLANT_FLORA, "one that Tiberium changes is silent, a changed one is flora");
+	Check(Plant_Of(false, false, true, 0, true) == PLANT_NONE && Plant_Of(false, false, false, 0, false) == PLANT_NONE, "a rock is silent");
+
+	// One block of a wood at a bog, below a mountain with a waterfall: sixteen ferns weigh as much as four trees, all cells of the
+	// mountain's block as much as eight of a river's fall, a creek a quarter of a river.
+	{
+		Block wood;
+		for (int n = 0; n < 64; n++) {
+			CellFacts f;
+			f.LowPlant = n < 16;
+			f.Tree = n >= 60;
+			f.Flora = n >= 40 && n < 43;
+			f.Swamp = n >= 20 && n < 30;
+			if (n >= 48 && n < 56) {
+				f.Water = KIND_RIVER;
+				f.WaterShare = CREEK_SHARE;
+			}
+			Add_Cell(wood, n % 8, n / 8, f);
+		}
+		Check(std::fabs(wood.K[KIND_TREES].Weight - 24.0f) < 1e-4f, "sixteen ferns and four trees weigh eight trees");
+		Check(std::fabs(wood.K[KIND_FLORA].Weight - 3.0f * FLORA_WEIGHT) < 1e-4f, "three changed plants weigh three blossom trees");
+		Check(std::fabs(wood.K[KIND_SWAMP].Weight - 10.0f) < 1e-4f, "ten cells of bog");
+		Check(std::fabs(wood.K[KIND_RIVER].Weight - 2.0f) < 1e-4f, "eight cells of creek weigh two of a river");
+
+		Block mountain;
+		for (int n = 0; n < 64; n++) {
+			CellFacts f;
+			f.Water = KIND_FALL;
+			f.WaterShare = MOUNTAIN_FALL_SHARE;
+			Add_Cell(mountain, n % 8, n / 8, f);
+		}
+		Check(std::fabs(mountain.K[KIND_FALL].Weight - 8.0f) < 1e-4f && std::fabs(mountain.K[KIND_FALL].SX / mountain.K[KIND_FALL].Weight - 4.0f) < 1e-4f,
+			"a mountain's fall is one fall, heard from the middle of its block");
+	}
+
 	// Biome family cap: keeps the two strongest biome sources.
 	{
 		std::vector<Voice> biome_voices(4);
@@ -300,6 +341,23 @@ int main()
 			prev = cur;
 		}
 		Check(mono, "zoom detail gain is monotonic non-decreasing across [1.0, 4.0]");
+	}
+
+	// Tokyo urban & shrine biome environment kinds.
+	{
+		Check(Family_Of(KIND_URBAN) == FAMILY_BIOME && Family_Of(KIND_SHRINE) == FAMILY_BIOME,
+			"KIND_URBAN and KIND_SHRINE belong to FAMILY_BIOME");
+		std::vector<Block> blocks(size_t(BW) * BH);
+		CellFacts uf; uf.Urban = true;
+		CellFacts sf; sf.Shrine = true;
+		Add_Cell(blocks[size_t(1) * BW + 1], 10, 10, uf);
+		Add_Cell(blocks[size_t(1) * BW + 1], 11, 10, uf);
+		Add_Cell(blocks[size_t(1) * BW + 3], 26, 10, sf);
+		std::vector<Source> src;
+		Gather(blocks, BW, All_Spots(), KIND_URBAN, 2, 24.0f, src);
+		Gather(blocks, BW, All_Spots(), KIND_SHRINE, 2, 24.0f, src);
+		Check(Find(src, KIND_URBAN, 11.0f, 10.5f, 1.0f) != nullptr, "urban block cells gather into KIND_URBAN source");
+		Check(Find(src, KIND_SHRINE, 26.5f, 10.5f, 1.0f) != nullptr, "shrine cells gather into KIND_SHRINE source");
 	}
 
 	std::printf("%s\n", Failures == 0 ? "envsound: all checks passed" : "envsound: FAILURES");

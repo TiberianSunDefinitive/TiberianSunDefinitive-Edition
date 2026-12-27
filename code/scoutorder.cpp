@@ -380,7 +380,7 @@ namespace
 
 	void Ensure_Grid(void)
 	{
-		int const span = std::clamp(Map.PlayRect.Width + Map.PlayRect.Height + 2, PATCH_CELLS, MAP_CELL_W);
+		int const span = std::clamp(Map.PlayRect.Width + Map.PlayRect.Height + 2, PATCH_CELLS, Map.Table_Side());
 		int const side = (span + PATCH_CELLS - 1) / PATCH_CELLS;
 		if (_Grid.Width != side || _Grid.Height != side) {
 			_Grid.Resize(side, side);

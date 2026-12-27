@@ -9,6 +9,7 @@
 
 #include "coord.h"
 
+class CCINIClass;
 class TechnoClass;
 class VocClass;
 
@@ -37,13 +38,32 @@ namespace Ambience {
 
 	/// Things that happen once on the map and are worth hearing.
 	enum EventType {
-		EVENT_COLLAPSE			// A bridge span or a cliff coming down.
+		EVENT_COLLAPSE,				// A bridge span or a cliff coming down.
+		EVENT_TRAIN_HORN,			// A monorail locomotive sounding its horn.
+		EVENT_TRAIN_CROSSING_BELL,	// A grade-crossing warning chime.
+		EVENT_TRAIN_BRAKE,			// A train air-brake / flange stop cue.
+		EVENT_ROAD_SIREN_POLICE,	// Police responder patrol siren chirp.
+		EVENT_ROAD_SIREN_FIRE,		// Fire-rescue responder siren chirp.
+		EVENT_ROAD_SIREN_AMBULANCE,	// Ambulance medical siren chirp.
+		EVENT_ROAD_HORN,			// Civilian commuter horn when yielding.
+		EVENT_ROAD_WATER_SPRAY,		// Firefighter pressurized spray hiss.
+		EVENT_ROAD_TRIAGE_CHIME,	// Ambulance stabilization / hospital intake cue.
+		EVENT_ROAD_CIVIC_LOCKDOWN,	// Municipal civil-defense lockdown chime.
+		EVENT_ROAD_CROWD_PANIC,		// Mass urban pedestrian panic scatter murmur.
+		EVENT_ROAD_CROSSWALK_CHIME	// Synchronized acoustic crosswalk walk-window chime.
 	};
 
 	/// Notes that something happened at a place. It only queues a sound for the next update
 	/// (and only if the layer is on), so it is safe to call from the game logic: it reads and
 	/// changes nothing in the simulation.
 	void Event(EventType kind, Coord const & at);
+
+	/// Reads what a theater's control file says about the sounds of its land ([Ambience] EnvFlora).
+	void Read_Theater(CCINIClass const & ini, char const * theater);
+
+	/// Bench only: logs what the environment sounds find in the whole map and in the block a cell lies in, as if no
+	/// shroud covered it. Plays nothing.
+	void Log_Environment(Cell const & cell);
 
 	/// Is this one of the Tiberium lifeforms (floater, fiend, visceroid)?
 	bool Is_Lifeform(TechnoClass const * techno);
@@ -63,4 +83,5 @@ namespace Ambience {
 	void On_Vehicle_Idle_Move(Coord const & at, bool heavy);
 	void Note_Visible_Combat(Coord const & at, float weight);
 	void Lightning_At(Coord const & at);
+	void Bird_Call(int species, Coord const & at);
 }

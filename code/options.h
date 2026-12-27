@@ -353,6 +353,10 @@ class OptionsClass {
 		 */
 		bool BuildingNightLights;
 
+		// GPU world view only: ambient crimson emergency flares beside crash sites and critical/blackout structure strobes.
+		// Render-only local display setting, kept in [Video] EmergencyFlares; never in saves or multiplayer sync.
+		bool EmergencyFlares;
+
 		/*
 		 * GPU world view only: some vehicles' headlights show a short beam in the air at night
 		 * (docs/gpu_lighting.md, headlight beams). Render-only local display setting, kept in
@@ -373,6 +377,10 @@ class OptionsClass {
 		// in the shader instead of ending in a diamond outline. A local display setting in [Video] BlendGround.
 		bool BlendGround;
 
+		// GPU world view, true-colour look: smooth C1 terrain slope mesh, normals and animated crater slump
+		// (softterrain.h). Render-only local display setting in [Video] SoftTerrain; never in saves or sync.
+		bool SoftTerrain;
+
 		// GPU world view, Modern HD look: water, wet pavement, rain puddles and ice mirror what stands upright behind them
 		// (structures, trees, walls, bridges, vehicles; infantry and sprite units as a mirror copy). A local display
 		// setting in [Video] Reflections.
@@ -383,6 +391,14 @@ class OptionsClass {
 		bool WaterDepth;
 		float WaterDepthStrength;
 
+		// GPU world view, true-colour look: hulls, blasts, washes and broken dams move the water (waterdisp.h,
+		// docs/gpu_water_displacement.md). A local display setting in [Video] WaterDisplacement.
+		bool WaterDisplacement;
+
+		// On maps made for it the view shows the land beyond the playable edge in place of the black border
+		// (edgescenery.h). A local display setting in [Video] EdgeScenery.
+		bool EdgeScenery;
+
 		// GPU world view, true-colour look: map-fixed ground variation (macro colour drift, stochastic detail, varied plain
 		// tiles, micro scatter, context tint). A local display setting in [Video] GroundVariation.
 		bool GroundVariation;
@@ -390,6 +406,16 @@ class OptionsClass {
 		// GPU world view, true-colour look: grass clumps, blades and trails on temperate grass (gpugrass.h). A local
 		// display setting in [Video] GrassBlades.
 		bool GrassBlades;
+
+		// GPU world view: render-only urban street pedestrians who react to combat, shelter indoors, and scatter
+		// from blasts and crushers (gpucrowds.h). Local display setting in [Video] CrowdDensity (0 Off, 1 Low,
+		// 2 Standard, 3 Dense).
+		int CrowdDensity;
+
+		// Use the optional true-colour HD artwork where available: .TC32 sidecars, fortified and clean civilian building art,
+		// and the HD folder's terrain, structures, infantry and voxel models. Off draws the original art. Local display setting
+		// in [Video] HdArtwork.
+		bool HdArtwork;
 
 		// Are garrisoned civilian structures drawn with their own fortified artwork, where a drawing exists? When off they
 		// take the sandbag ring, window plates and roof band instead. [Video] GarrisonArt.
@@ -416,6 +442,10 @@ class OptionsClass {
 		// instead of disappearing instantly (collapsefx.h). A local display setting in [Video] VehicleDestruction.
 		bool VehicleDestruction;
 
+		// GPU world view: knocked-back infantry tumble in flight and lethal impacts fling ragdoll corpses
+		// (infantryphysicsfx.h). Render-only local display setting in [Video] InfantryRagdolls.
+		bool InfantryRagdolls;
+
 		// GPU world view: sharp sparks off vehicles and structures struck by lasers, railguns, energy weapons and
 		// cannon shells (hitsparks.h): 0 off, 1 normal, 2 strong. A local display setting in [Video] ImpactSparks.
 		int ImpactSparks;
@@ -427,6 +457,24 @@ class OptionsClass {
 		 * multiplayer sync.
 		 */
 		bool VoxelSupersample;
+
+		/*
+		 * Real-time GPU 3D vehicle meshes (gpumesh.h): loads optional cooked .TSM sidecars from
+		 * HD\Vehicles\ in Modern HD GPU world view. Render-only local display setting, [Video] Vehicle3D.
+		 */
+		bool Vehicle3D;
+
+		/*
+		 * Real-time GPU 3D building meshes (building3d.h): loads optional cooked .TSM sidecars from
+		 * HD\Buildings\ in Modern HD GPU world view. Render-only local display setting, [Video] Building3D.
+		 */
+		bool Building3D;
+
+		/*
+		 * The walk of the 3D Titan (meshpose.h): 0 Classic, 1 Heavy, 2 Stalker, 3 March, 4 V2Heavy. The other walkers have their
+		 * own. Development switch, not in the menus, [Video] Vehicle3DGait.
+		 */
+		int Vehicle3DGait;
 
 		/*
 		 * Smooth turning. Modern visual mode: vehicles, hovercraft and aircraft are drawn at their exact turn angle

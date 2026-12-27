@@ -18,6 +18,7 @@
 class TechnoClass;
 class HouseClass;
 class Surface;
+struct GpuMeshInstance;
 
 /*
  * Legacy cloaking visual state aliases matching Westwood specifications and
@@ -92,6 +93,13 @@ public:
 	 * - Classic 1999 mode: Authentic software blitter / dither mesh fallback.
 	 */
 	static void Render_Optical_Camouflage(Surface & surface, Rect const & cliprect, Point2D const & screen_pos, Rect const & unit_bounds, OpticalCamouflageParams const & params);
+
+	/*
+	 * What the voxel or the sprite of this object would look like at this moment of its cloak, for the 3D model drawn in its place
+	 * (gpumesh.h): how much of it shows, as TechnoClass::Draw_Voxel picks its blitter, and the shimmer its picture would be tagged
+	 * with. Leaves the instance as it is for an object that is not cloaked. Render-only.
+	 */
+	static void Model_Look(TechnoClass const & object, GpuMeshInstance & inst);
 
 	/*
 	 * Returns current continuous shimmer wave phase for refractive optical distortion.

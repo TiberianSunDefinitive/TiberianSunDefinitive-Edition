@@ -35,18 +35,31 @@ The `[Settings]` section says what kind of game to start.
 | `Scenario` | The scenario file to play. Defaults to `spawnmap.ini`. |
 | `IsSinglePlayer` | Play a campaign mission rather than a match. |
 | `LoadSaveGame`, `SaveGameName` | Resume the named saved game. |
-| `IsHost` | This machine hosts the match against other machines. |
+| `Host` | This machine hosts the match against other machines. |
+| `HostName` | The name of the player who hosts it. |
 
 A file that seats more than one person asks for a game against other machines.
 
+`Scenario` names a file on this machine and may give a folder beside the game. A name that
+starts with a slash or holds a colon counts as a scenario that is not there.
+
 ## The host
 
-`IsHost=yes` names the machine that hosts a match against other machines. Once the
-connections exist it announces itself to every seat, and from then on it is the master: it
-hands down the network timings, decides for everyone when the
-[game goes out of sync](/systems/out-of-sync-recovery/), and may load a saved game during
-play. When it leaves, the lowest seat still held takes over on every machine, and a file that
-names no host leaves the first seat in charge from the start.
+`Host=yes` names the machine that hosts a match against other machines. The host is the
+master of the match: it hands down the network timings, decides
+[which players are removed](/systems/leaving-a-match/#whom-the-host-removes) and what happens
+when the [game goes out of sync](/systems/out-of-sync-recovery/), and may load a saved game
+during play.
+
+`HostName` is the `Name` of the player who hosts the match, compared without regard to upper
+and lower case. With it only that player counts as the host, whichever machine announces
+itself. A name no seat has is written to the log and counts as absent. The CnCNet and local
+network rooms write both keys.
+
+Without `HostName` the first player whose machine announces itself as the host counts, within
+the first 256 frames after the match began or was resumed. Until then, and when no file names
+a host, the lowest seat is the master. When the master leaves, the lowest seat still held
+takes over on every machine.
 
 ## Resuming a saved game
 
@@ -66,8 +79,8 @@ people again, with the addresses their
 machines answer on now. A player who does not return leaves their house fighting on under
 the computer, and before play resumes the machines compare the games they loaded, so
 mismatched saves are refused rather than drifting apart. The launch is refused when the
-seats and the save disagree on who is playing, or when the save came from a game the menu
-arranged over the local network.
+seats and the save disagree on who is playing, or when the save came from a match of the
+[classic network lobby](/systems/cncnet-lobby/#classic-network-lobby).
 
 ## A campaign mission
 
@@ -82,7 +95,7 @@ player's houses and the computer's, applied independently, so all nine pairings 
 played where the menu offers only its three. A restart or the next mission keeps the pair.
 
 `[GlobalFlags]` seeds the scenario flags a mission chain carries forward: entries
-`GlobalFlag0` through `GlobalFlag49` are set on the mission as it starts, so a mission
+`GlobalFlag0` through `GlobalFlag499` are set on the mission as it starts, so a mission
 launched partway through a chain begins in the state the missions before it left.
 
 The mission's own briefing and opening movies play as they do from the menu; only the
@@ -100,17 +113,23 @@ which mirrors `DifficultyModeComputer`: `0` is named Hard, `1` Medium and `2` Ea
 
 Read from `[Settings]`: `Bases`, `Credits`, `BridgeDestroy`, `Crates`, `ShortGame`,
 `GameSpeed`, `MultiEngineer`, `UnitCount`, `AIPlayers`, `AIDifficulty`, `AlliesAllowed`,
-`FogOfWar`, `MCVRedeploy`, `TechLevel`, `Firestorm`, `Seed`, `CoachMode`, `AutoSurrender`,
-and `PlayMoviesInMultiplayer`.
+`BuildOffAlly`, `FogOfWar`, `MCVRedeploy`, `TechLevel`, `Firestorm`, `Seed`, `CoachMode`,
+`AutoSurrender`, and `PlayMoviesInMultiplayer`.
+
+`UnitCount` is brought within `0` to `100` and `TechLevel` within `1` to `10`.
+
+`BuildOffAlly=yes` lets allies place structures beside each other's;
+[`EligibleForAllyBuilding`](/keys/eligibleforallybuilding/) says beside which ones.
 
 `CoachMode` decides what a defeated player keeps;
 [observers and coach mode](/systems/observers/#coach-mode) owns it.
 
 `AutoSurrender` destroys the base of a player who leaves, and `No` hands it to the computer
-instead; [leaving a match](/systems/leaving-a-match/) owns it. Every file must carry the same
-answer. Each machine acts on it alone, so machines that disagree fall out of step the moment
-somebody leaves, and the [out-of-sync report](/using/out-of-sync-reports/) names the
-difference.
+instead; [leaving a match](/systems/leaving-a-match/#what-becomes-of-their-base) owns it.
+
+Every machine's file must carry the same `AlliesAllowed`, `BuildOffAlly` and `AutoSurrender`.
+The machines compare them before the first frame, and a match whose files differ ends there;
+[packet validation](/systems/network-packet-validation/) owns the comparison.
 
 `PlayMoviesInMultiplayer=yes` plays the scenario's movies in the game the file starts, which a
 skirmish or a game against other machines otherwise leaves out. Every machine's file must
@@ -122,15 +141,13 @@ A written `Seed` makes a launch repeatable: the same file played twice places ev
 the same way. A seed of `0` leaves the placement to chance, which is also what an absent
 `Seed` means.
 
-`HarvesterTruce` applies in a game against other machines. A skirmish records it with the
-rest of the match's options but does not apply it, exactly as a skirmish set up from the
-menu does not.
+`HarvesterTruce` applies in a skirmish as in a game against other machines.
 
 ## Automatic saves
 
 `AutoSaveGame` is the number of frames between automatic saves, and `0` turns them off,
 which is also what an absent key means. A written interval replaces the
-[`AutoSaveInterval`](/keys/autosaveinterval/) a player's own settings carry, whatever kind
+[`AutoSaveMinutes`](/keys/autosaveminutes/) a player's own settings carry, whatever kind
 of game the file starts. In a game against other machines every machine saves the same
 frame, so the file must carry the same interval on each of them, as a lobby option written
 alike into every file does. [Save games](/formats/save-games/#automatic-saves) owns what is
@@ -209,7 +226,8 @@ whole, extension and all, and is looked for as any other game file is: beside th
 the folders a deployment sorts its files into, and inside the archives. A forward slash
 separates folders as a backslash does. The picture is a PCX, in 256 colours or in 24-bit
 colour, and is centred on the screen. A name no file answers to leaves the game's own
-picture in place and says so in the log.
+picture in place and says so in the log. A name that starts with a slash or holds a colon
+counts as none.
 
 `CustomLoadScreenPos` places the loading bars, as `x,y` within the picture rather than on
 the screen, so one position suits every screen size the picture is shown at. Both numbers
@@ -242,16 +260,23 @@ in-game retry cadence: a second between retries and ten seconds before a report 
 up.
 
 `ConnTimeout` and `ReconnectTimeout` say how long this machine waits on another, in frames of
-which there are sixty to the second. `ConnTimeout`, 3600 by default, is how long a machine may
-make no progress on the loading screen before it is dropped, measured again from each report
-of progress. `ReconnectTimeout`, 2400 by default, is how long one may go quiet during play,
-and is what the [reconnect dialog](/systems/reconnect-dialog/) counts down. A wait outside one
+which there are sixty to the second. `ConnTimeout`, 3600 by default, is how long the loading
+screen waits while no machine that is still loading reports, measured again from each report. The
+match then starts, and
+[a player whose machine still does not answer](/systems/leaving-a-match/#on-the-loading-screen)
+is removed. `ReconnectTimeout`, 2400 by default, is how long one may go quiet during play, and
+is what the [reconnect dialog](/systems/reconnect-dialog/) counts down. A wait outside one
 second to ten minutes is brought within those bounds rather than refusing the match.
 
 Both are this machine's alone: they say when it stops waiting, never what the match computes,
 so a file may set them for one machine without putting the match out of step. Writing the same
-value everywhere is still the sound choice, since whichever machine gives up first is the one
-that decides who is dropped.
+value everywhere is still the sound choice, since the `ReconnectTimeout` of the host decides
+when a silent player is removed.
+
+`GameID` in `[Settings]` is the number of the match. A room on the local network writes the
+number its match keys belong to, and the game takes the keys only for that number;
+[packet validation](/systems/network-packet-validation/) owns what they do. For any other
+file the number changes nothing.
 
 A tunnel server may run beside the game rather than across the internet, in which case
 `[Tunnel] Ip` is the loopback address. The tunnel's port must fall between `1` and
@@ -306,6 +331,5 @@ three is read. The section carries the loading-screen names another game in the 
 reads and an identity that game stamps into its saves; the picture a mission wants reaches
 this game through `CustomLoadScreen` instead.
 
-These keys are read but change nothing yet: `Tournament`, `GameID`,
-`WriteStatistics`, `BuildOffAlly`,
+These keys are read but change nothing yet: `Tournament`, `WriteStatistics`,
 `AttackNeutralUnits`, `ScrapMetal`, and `QuickMatch`.

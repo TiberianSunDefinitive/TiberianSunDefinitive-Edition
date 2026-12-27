@@ -1,13 +1,13 @@
 ---
 key: UseFireParticles
-summary: Attacks with a stream of fire particles instead of the projectile's damage.
+summary: Attacks with a stream of fire particles alongside the shot.
 see_also: ["AttachedParticleSystem", "UseSparkParticles", "ROF"]
 when_omitted:
   kind: value
   value: "no"
 ---
 
-The projectile is still created and still flies, but its firepower is forced to nothing, so [`Damage=`](/keys/damage/#scope-weapontype) is never delivered. Everything the weapon does is done by the particle system named in [`AttachedParticleSystem=`](/keys/attachedparticlesystem/), which is spawned at the muzzle and aimed at the target as the shot leaves.
+One system of the type named in [`AttachedParticleSystem=`](/keys/attachedparticlesystem/) is spawned at the muzzle and aimed at the target as the shot leaves. The projectile keeps its damage: [`Damage=`](/keys/damage/#scope-weapontype) is delivered on impact as usual and what the particles do is added on top of it, so a weapon whose particles do all the harm carries `Damage=0`.
 
 ```ini title="rules.ini"
 [MyFlamer] ; example WeaponType
@@ -20,6 +20,4 @@ The firer must stand still, and more than still: a vehicle and an infantry both 
 
 Assigning the object a target it cannot reach kills the stream at once: the system is removed the moment a new target is set that is out of range, which includes clearing the target altogether.
 
-:::danger[A fire weapon with no particle system named crashes the game]
-Nothing checks that [`AttachedParticleSystem=`](/keys/attachedparticlesystem/) resolved to anything before the stream is spawned, and the game stops the first time such a weapon fires.
-:::
+With no system named the shot leaves without a stream.

@@ -18,8 +18,4 @@ Three paths create it, none of them nameable from an object type:
 - A [`Scorch=yes`](/keys/scorch/) animation below ten leptons creates one at its own center, unless it is standing on water, beach, ice or rock. If the animation was attached to an object, the flame is attached to it too.
 - Every cell of a structure being torn down has an even chance of one, half a cell out in a random direction, and half of those also get a `LargeFire`.
 
-A structure knocked down a damage level uses it as well. [`Sparky`](/keys/sparky/) covers that case, including the engineer that suppresses it and the [`OnFire`](/keys/onfire/) set that replaces it.
-
-:::danger[An unset animation crashes the game at the first flame]
-Every one of these paths creates the animation without first checking that one was named. An ordinary structure taking damage reaches it, so leaving the key unset crashes the game within the first few exchanges of fire.
-:::
+A structure knocked down a damage level uses it as well. [`Sparky`](/keys/sparky/) covers that case, including the engineer that suppresses it and the [`OnFire`](/keys/onfire/) set that replaces it. With the key unset every one of these paths leaves the small flame out.

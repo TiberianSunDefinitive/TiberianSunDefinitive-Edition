@@ -63,6 +63,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -806,6 +807,43 @@ static long long Holo_Counter(void)
 
 namespace {
 
+static int const WORDMARK_RW = 688;
+static int const WORDMARK_RH = 360;
+static int const SPIN_COLS = 10;
+static int const SPIN_ROWS = 12;
+static int const SPIN_FRAMES = SPIN_COLS * SPIN_ROWS;
+static int const SPIN_ATLAS_COLS = 16;
+static int const SPIN_ATLAS_ROWS = 8;
+static int const SPIN_ATLAS_CELL = 256;
+static int const SPIN_ATLAS_W = SPIN_ATLAS_COLS * SPIN_ATLAS_CELL;	// 4096 POT
+static int const SPIN_ATLAS_H = SPIN_ATLAS_ROWS * SPIN_ATLAS_CELL;	// 2048 POT
+
+struct SpinSheetType {
+	bool Tried = false;
+	bool Ready = false;
+	int Cell = 192;
+	std::vector<uint32_t> Frames;	// SPIN_FRAMES contiguous Cell x Cell premultiplied PARGB frames
+};
+
+struct PredecodeStagingType {
+	std::mutex Mu;
+	int ActiveWorkers = 0;
+	bool CastReady = false;
+	int CastSrcW = 0;
+	int CastSrcH = 0;
+	std::vector<uint32_t> CastBase;
+	std::vector<uint8_t> CastMask;
+	bool FlameReady = false;
+	int FlameW = 0;
+	int FlameH = 0;
+	std::vector<uint32_t> FlamePx;
+	bool SpinReady[3] = {};
+	SpinSheetType SpinSheets[3];
+};
+
+// Declared before _ParkedGlobes so parked futures finish joining before _Predecode is destroyed.
+PredecodeStagingType _Predecode;
+
 // Set when the menu lets go of a globe still being built: the worker stops at its next pass.
 using GlobeCancelType = std::atomic<bool>;
 std::shared_ptr<GlobeCancelType> _GlobeCancel;
@@ -895,6 +933,23 @@ HoloShellClass::HoloShellClass(void) :
 }
 
 
+HoloShellClass::~HoloShellClass(void)
+{
+	if (_GlobeCancel) {
+		_GlobeCancel->store(true, std::memory_order_relaxed);
+	}
+	if (GlobeJob.valid()) {
+		delete GlobeJob.get();
+	}
+	for (std::future<HoloGlobeDataType *> & job : _ParkedGlobes) {
+		if (job.valid()) {
+			delete job.get();
+		}
+	}
+	_ParkedGlobes.clear();
+}
+
+
 double HoloShellClass::Now(void) const
 {
 	return(Clock);
@@ -913,6 +968,7 @@ double HoloShellClass::Tick(void)
 
 ShellCanvasClass & HoloShellClass::Begin_Page(int width, int height, float scale, float offx, float offy)
 {
+	PageOwner = nullptr;
 	Page.Resize(width, height, true);
 	Page.Clear_Clip();
 	Page.Clear_Transparent();
@@ -942,8 +998,11 @@ void HoloShellClass::Commit_Page(double seconds)
 }
 
 
-bool HoloShellClass::Can_Reuse_Page(int width, int height) const
+bool HoloShellClass::Can_Reuse_Page(int width, int height, void const * owner) const
 {
+	if (owner == nullptr || PageOwner != owner) {
+		return(false);
+	}
 	if (!PageValid[PageFront - HOLO_PAGE_A] || !GpuShell_Has_Layer(PageFront)) {
 		return(false);
 	}
@@ -1404,16 +1463,195 @@ void Raster_Pass(std::vector<uint32_t> & scratch, int width, int height, std::ve
 }
 
 
+bool Decode_Cast_Wordmark_Base(int & src_w, int & src_h, std::vector<uint32_t> & base, std::vector<uint8_t> & mask)
+{
+	wchar_t path[MAX_PATH * 2];
+	if (!Shell_Resolve_File(L"Shell\\TITLE_CAST.PNG", path, MAX_PATH * 2)) return(false);
+	Gdiplus::Bitmap cast_bmp(path);
+	if (cast_bmp.GetLastStatus() != Gdiplus::Ok || cast_bmp.GetWidth() <= 0 || cast_bmp.GetHeight() <= 0) return(false);
+	src_w = (int)cast_bmp.GetWidth();
+	src_h = (int)cast_bmp.GetHeight();
+	base.assign((size_t)WORDMARK_RW * WORDMARK_RH, 0u);
+	mask.assign((size_t)WORDMARK_RW * WORDMARK_RH, 0u);
+	{
+		Gdiplus::Bitmap base_bmp(WORDMARK_RW, WORDMARK_RH, WORDMARK_RW * 4, PixelFormat32bppPARGB, (BYTE *)base.data());
+		Gdiplus::Graphics g(&base_bmp);
+		g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+		Gdiplus::ColorMatrix sm = {
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+			0.0f, 0.0f, 0.0f, 0.65f, 0.0f,
+			0.0f, 0.0f, 0.0f, 0.0f, 1.0f
+		};
+		Gdiplus::ImageAttributes sa;
+		sa.SetColorMatrix(&sm);
+		g.DrawImage(&cast_bmp, Gdiplus::Rect(2, 5, WORDMARK_RW, WORDMARK_RH), 0, 0, src_w, src_h, Gdiplus::UnitPixel, &sa);
+		g.DrawImage(&cast_bmp, Gdiplus::Rect(0, 0, WORDMARK_RW, WORDMARK_RH));
+		g.Flush(Gdiplus::FlushIntentionSync);
+	}
+	std::vector<uint32_t> mask_buf((size_t)WORDMARK_RW * WORDMARK_RH, 0u);
+	{
+		Gdiplus::Bitmap mask_bmp(WORDMARK_RW, WORDMARK_RH, WORDMARK_RW * 4, PixelFormat32bppARGB, (BYTE *)mask_buf.data());
+		Gdiplus::Graphics mg(&mask_bmp);
+		mg.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+		mg.DrawImage(&cast_bmp, Gdiplus::Rect(0, 0, WORDMARK_RW, WORDMARK_RH));
+		mg.Flush(Gdiplus::FlushIntentionSync);
+	}
+	for (size_t i = 0; i < (size_t)WORDMARK_RW * WORDMARK_RH; ++i) mask[i] = (uint8_t)(mask_buf[i] >> 24);
+	return(true);
+}
+
+bool Decode_Title_Flame(int & flame_w, int & flame_h, std::vector<uint32_t> & flame_px)
+{
+	wchar_t path[MAX_PATH * 2];
+	if (!Shell_Resolve_File(L"Shell\\TITLE_FLAME.PNG", path, MAX_PATH * 2)) return(false);
+	Gdiplus::Bitmap flame_bmp(path);
+	if (flame_bmp.GetLastStatus() != Gdiplus::Ok || flame_bmp.GetWidth() <= 0 || flame_bmp.GetHeight() <= 0) return(false);
+	int const w = (int)flame_bmp.GetWidth();
+	int const h = (int)flame_bmp.GetHeight();
+	Gdiplus::BitmapData fd = {};
+	Gdiplus::Rect fr(0, 0, w, h);
+	if (flame_bmp.LockBits(&fr, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &fd) != Gdiplus::Ok) return(false);
+	flame_px.resize((size_t)w * (size_t)h);
+	for (int yy = 0; yy < h; ++yy) {
+		std::memcpy(flame_px.data() + (size_t)yy * (size_t)w,
+			(BYTE const *)fd.Scan0 + (size_t)yy * (size_t)fd.Stride,
+			(size_t)w * sizeof(uint32_t));
+	}
+	flame_bmp.UnlockBits(&fd);
+	flame_w = w;
+	flame_h = h;
+	return(true);
+}
+
+bool Decode_Spin_Sheet_Kind(int kind, SpinSheetType & out)
+{
+	int const idx = std::clamp(kind, 0, 2);
+	wchar_t path[MAX_PATH * 2];
+	wchar_t const * const rel = (idx == 1) ? L"Shell\\EMBLEM_NOD_SPIN.PNG"
+		: ((idx == 2) ? L"Shell\\EVA_SPIN.PNG" : L"Shell\\EMBLEM_GDI_SPIN.PNG");
+	if (!Shell_Resolve_File(rel, path, MAX_PATH * 2)) return(false);
+	Gdiplus::Bitmap bmp(path);
+	int const bw = (int)bmp.GetWidth();
+	int const bh = (int)bmp.GetHeight();
+	if (bmp.GetLastStatus() != Gdiplus::Ok || bw <= 0 || bh <= 0 || (bw % SPIN_COLS) != 0 || (bh % SPIN_ROWS) != 0) {
+		return(false);
+	}
+	int const cell = bw / SPIN_COLS;
+	if (cell != bh / SPIN_ROWS || cell <= 0 || cell > SPIN_ATLAS_CELL) {
+		return(false);
+	}
+	Gdiplus::BitmapData data = {};
+	Gdiplus::Rect rect(0, 0, bw, bh);
+	if (bmp.LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
+		return(false);
+	}
+	out.Cell = cell;
+	out.Frames.resize((size_t)SPIN_FRAMES * (size_t)cell * (size_t)cell, 0u);
+	for (int f = 0; f < SPIN_FRAMES; f++) {
+		int const col = f % SPIN_COLS;
+		int const row = f / SPIN_COLS;
+		int const sx = col * cell;
+		int const sy = row * cell;
+		uint32_t * dst = out.Frames.data() + (size_t)f * (size_t)cell * (size_t)cell;
+		for (int yy = 0; yy < cell; yy++) {
+			uint32_t const * src_row = (uint32_t const *)((BYTE const *)data.Scan0 + (size_t)(sy + yy) * (size_t)data.Stride) + sx;
+			memcpy(dst + (size_t)yy * (size_t)cell, src_row, (size_t)cell * sizeof(uint32_t));
+		}
+	}
+	bmp.UnlockBits(&data);
+	out.Ready = true;
+	return(true);
+}
+
 HoloGlobeDataType * Build_Globe(std::shared_ptr<GlobeCancelType> cancel)
 {
+	struct PredecodeGuard {
+		~PredecodeGuard()
+		{
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			if (_Predecode.ActiveWorkers > 0) {
+				--_Predecode.ActiveWorkers;
+			}
+		}
+	} guard;
+
+	auto stop = [&] {return(cancel->load(std::memory_order_relaxed));};
+
+	// Pre-decode shell wordmark, spinner atlases, and campaign map text ahead of heavy globe rastering.
+	if (!stop()) {
+		bool need = false;
+		{
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			need = !_Predecode.CastReady;
+		}
+		if (need) {
+			int src_w = 0, src_h = 0;
+			std::vector<uint32_t> base;
+			std::vector<uint8_t> mask;
+			bool const ok = Decode_Cast_Wordmark_Base(src_w, src_h, base, mask);
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			if (!_Predecode.CastReady) {
+				if (ok) {
+					_Predecode.CastSrcW = src_w;
+					_Predecode.CastSrcH = src_h;
+					_Predecode.CastBase = std::move(base);
+					_Predecode.CastMask = std::move(mask);
+				}
+				_Predecode.CastReady = true;
+			}
+		}
+	}
+	if (!stop()) {
+		bool need = false;
+		{
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			need = !_Predecode.FlameReady;
+		}
+		if (need) {
+			int fw = 0, fh = 0;
+			std::vector<uint32_t> fpx;
+			bool const ok = Decode_Title_Flame(fw, fh, fpx);
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			if (!_Predecode.FlameReady) {
+				if (ok) {
+					_Predecode.FlameW = fw;
+					_Predecode.FlameH = fh;
+					_Predecode.FlamePx = std::move(fpx);
+				}
+				_Predecode.FlameReady = true;
+			}
+		}
+	}
+	for (int kind : { 2, 0, 1 }) {
+		if (stop()) break;
+		bool need = false;
+		{
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			need = !_Predecode.SpinReady[kind];
+		}
+		if (!need) continue;
+		SpinSheetType sheet;
+		Decode_Spin_Sheet_Kind(kind, sheet);
+		std::lock_guard<std::mutex> lock(_Predecode.Mu);
+		if (!_Predecode.SpinReady[kind]) {
+			_Predecode.SpinSheets[kind] = std::move(sheet);
+			_Predecode.SpinReady[kind] = true;
+		}
+	}
+	if (!stop()) {
+		(void)HoloCampaignMap::Load_Cached();
+	}
+
 	HoloGlobeDataType * data = new HoloGlobeDataType;
+	if (stop()) return(data);
 	std::string vec, map;
 	HoloRaster::EarthType earth;
 	std::vector<HoloRaster::TerritoryType> terr;
 	if (!Read_Shell_File(L"EARTHVEC.BIN", vec) || !HoloRaster::Parse_Earth_Vec((uint8_t const *)vec.data(), vec.size(), earth)) {
 		return(data);
 	}
-	auto stop = [&] {return(cancel->load(std::memory_order_relaxed));};
 	bool const have_map = Read_Shell_File(L"WDTMAP_V2.TXT", map) && HoloRaster::Parse_Wdt_Map(map, terr) > 0;
 
 	int const width = 4096, height = 2048;
@@ -1589,6 +1827,10 @@ void HoloShellClass::Start_Globe(void)
 	GlobeStarted = true;
 	GlobeReady = false;
 	Collect_Parked_Globes();
+	{
+		std::lock_guard<std::mutex> lock(_Predecode.Mu);
+		++_Predecode.ActiveWorkers;
+	}
 	_GlobeCancel = std::make_shared<GlobeCancelType>(false);
 	GlobeJob = std::async(std::launch::async, Build_Globe, _GlobeCancel);
 }
@@ -3454,7 +3696,8 @@ void HoloShellClass::Draw_Skirmish_Preview(HoloSkirmishPreviewType const & previ
 
 bool HoloShellClass::Add_Title_Wordmark(float x, float y, float w, bool animated)
 {
-	static bool _tried = false;
+	static bool _cast_tried = false;
+	static bool _flame_tried = false;
 	static int _cast_src_w = 0;
 	static int _cast_src_h = 0;
 	static std::vector<uint32_t> _cast_base;
@@ -3462,64 +3705,53 @@ bool HoloShellClass::Add_Title_Wordmark(float x, float y, float w, bool animated
 	static std::vector<uint32_t> _flame_px;
 	static int _flame_w = 0;
 	static int _flame_h = 0;
-	int const rw = 688, rh = 360;
-	if (!_tried) {
-		_tried = true;
-		wchar_t path[MAX_PATH * 2];
-		if (Shell_Resolve_File(L"Shell\\TITLE_CAST.PNG", path, MAX_PATH * 2)) {
-			Gdiplus::Bitmap cast_bmp(path);
-			if (cast_bmp.GetLastStatus() == Gdiplus::Ok && cast_bmp.GetWidth() > 0 && cast_bmp.GetHeight() > 0) {
-				_cast_src_w = (int)cast_bmp.GetWidth();
-				_cast_src_h = (int)cast_bmp.GetHeight();
-				_cast_base.assign((size_t)rw * rh, 0u);
-				_cast_mask.assign((size_t)rw * rh, 0u);
-				{
-					Gdiplus::Bitmap base_bmp(rw, rh, rw * 4, PixelFormat32bppPARGB, (BYTE *)_cast_base.data());
-					Gdiplus::Graphics g(&base_bmp);
-					g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-					Gdiplus::ColorMatrix sm = {
-						0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-						0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-						0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-						0.0f, 0.0f, 0.0f, 0.65f, 0.0f,
-						0.0f, 0.0f, 0.0f, 0.0f, 1.0f
-					};
-					Gdiplus::ImageAttributes sa;
-					sa.SetColorMatrix(&sm);
-					g.DrawImage(&cast_bmp, Gdiplus::Rect(2, 5, rw, rh), 0, 0, _cast_src_w, _cast_src_h, Gdiplus::UnitPixel, &sa);
-					g.DrawImage(&cast_bmp, Gdiplus::Rect(0, 0, rw, rh));
-					g.Flush(Gdiplus::FlushIntentionSync);
-				}
-				std::vector<uint32_t> mask_buf((size_t)rw * rh, 0u);
-				{
-					Gdiplus::Bitmap mask_bmp(rw, rh, rw * 4, PixelFormat32bppARGB, (BYTE *)mask_buf.data());
-					Gdiplus::Graphics mg(&mask_bmp);
-					mg.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-					mg.DrawImage(&cast_bmp, Gdiplus::Rect(0, 0, rw, rh));
-					mg.Flush(Gdiplus::FlushIntentionSync);
-				}
-				for (size_t i = 0; i < (size_t)rw * rh; ++i) _cast_mask[i] = (uint8_t)(mask_buf[i] >> 24);
+	int const rw = WORDMARK_RW, rh = WORDMARK_RH;
+	if (!_cast_tried) {
+		bool took = false;
+		{
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			if (_Predecode.CastReady) {
+				_cast_src_w = _Predecode.CastSrcW;
+				_cast_src_h = _Predecode.CastSrcH;
+				_cast_base = std::move(_Predecode.CastBase);
+				_cast_mask = std::move(_Predecode.CastMask);
+				took = true;
 			}
 		}
-		if (Shell_Resolve_File(L"Shell\\TITLE_FLAME.PNG", path, MAX_PATH * 2)) {
-			Gdiplus::Bitmap flame_bmp(path);
-			if (flame_bmp.GetLastStatus() == Gdiplus::Ok && flame_bmp.GetWidth() > 0 && flame_bmp.GetHeight() > 0) {
-				_flame_w = (int)flame_bmp.GetWidth();
-				_flame_h = (int)flame_bmp.GetHeight();
-				Gdiplus::BitmapData fd = {};
-				Gdiplus::Rect fr(0, 0, _flame_w, _flame_h);
-				if (flame_bmp.LockBits(&fr, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &fd) == Gdiplus::Ok) {
-					_flame_px.resize((size_t)_flame_w * (size_t)_flame_h);
-					for (int yy = 0; yy < _flame_h; ++yy) {
-						std::memcpy(_flame_px.data() + (size_t)yy * (size_t)_flame_w,
-							(BYTE const *)fd.Scan0 + (size_t)yy * (size_t)fd.Stride,
-							(size_t)_flame_w * sizeof(uint32_t));
-					}
-					flame_bmp.UnlockBits(&fd);
-				} else {
-					_flame_w = _flame_h = 0;
-				}
+		if (!took) {
+			Decode_Cast_Wordmark_Base(_cast_src_w, _cast_src_h, _cast_base, _cast_mask);
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			_Predecode.CastReady = true;
+			_Predecode.CastBase.clear();
+			_Predecode.CastBase.shrink_to_fit();
+			_Predecode.CastMask.clear();
+			_Predecode.CastMask.shrink_to_fit();
+		}
+		_cast_tried = true;
+	}
+	if (!_flame_tried) {
+		bool took = false;
+		bool running = false;
+		{
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			if (_Predecode.FlameReady) {
+				_flame_w = _Predecode.FlameW;
+				_flame_h = _Predecode.FlameH;
+				_flame_px = std::move(_Predecode.FlamePx);
+				took = true;
+			} else {
+				running = (_Predecode.ActiveWorkers > 0);
 			}
+		}
+		if (took) {
+			_flame_tried = true;
+		} else if (!running) {
+			Decode_Title_Flame(_flame_w, _flame_h, _flame_px);
+			std::lock_guard<std::mutex> lock(_Predecode.Mu);
+			_Predecode.FlameReady = true;
+			_Predecode.FlamePx.clear();
+			_Predecode.FlamePx.shrink_to_fit();
+			_flame_tried = true;
 		}
 	}
 	if (_cast_base.empty() || _cast_src_w <= 0) return(false);
@@ -3611,63 +3843,38 @@ bool HoloShellClass::Add_Title_Wordmark(float x, float y, float w, bool animated
 
 namespace {
 
-static int const SPIN_COLS = 10;
-static int const SPIN_ROWS = 12;
-static int const SPIN_FRAMES = SPIN_COLS * SPIN_ROWS;
-static int const SPIN_ATLAS_COLS = 16;
-static int const SPIN_ATLAS_ROWS = 8;
-static int const SPIN_ATLAS_CELL = 256;
-static int const SPIN_ATLAS_W = SPIN_ATLAS_COLS * SPIN_ATLAS_CELL;	// 4096 POT
-static int const SPIN_ATLAS_H = SPIN_ATLAS_ROWS * SPIN_ATLAS_CELL;	// 2048 POT
-
-struct SpinSheetType {
-	bool Tried = false;
-	bool Ready = false;
-	int Cell = 192;
-	std::vector<uint32_t> Frames;	// SPIN_FRAMES contiguous Cell x Cell premultiplied PARGB frames
-};
-
 SpinSheetType & Get_Spin_Sheet_Kind(int kind)
 {
 	static SpinSheetType sheets[3];
 	int const idx = std::clamp(kind, 0, 2);
 	SpinSheetType & sheet = sheets[idx];
-	if (sheet.Tried) return(sheet);
-	sheet.Tried = true;
-	wchar_t path[MAX_PATH * 2];
-	wchar_t const * const rel = (idx == 1) ? L"Shell\\EMBLEM_NOD_SPIN.PNG"
-		: ((idx == 2) ? L"Shell\\EVA_SPIN.PNG" : L"Shell\\EMBLEM_GDI_SPIN.PNG");
-	if (!Shell_Resolve_File(rel, path, MAX_PATH * 2)) return(sheet);
-	Gdiplus::Bitmap bmp(path);
-	int const bw = (int)bmp.GetWidth();
-	int const bh = (int)bmp.GetHeight();
-	if (bmp.GetLastStatus() != Gdiplus::Ok || bw <= 0 || bh <= 0 || (bw % SPIN_COLS) != 0 || (bh % SPIN_ROWS) != 0) {
-		return(sheet);
-	}
-	int const cell = bw / SPIN_COLS;
-	if (cell != bh / SPIN_ROWS || cell <= 0 || cell > SPIN_ATLAS_CELL) {
-		return(sheet);
-	}
-	Gdiplus::BitmapData data = {};
-	Gdiplus::Rect rect(0, 0, bw, bh);
-	if (bmp.LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
-		return(sheet);
-	}
-	sheet.Cell = cell;
-	sheet.Frames.resize((size_t)SPIN_FRAMES * (size_t)cell * (size_t)cell, 0u);
-	for (int f = 0; f < SPIN_FRAMES; f++) {
-		int const col = f % SPIN_COLS;
-		int const row = f / SPIN_COLS;
-		int const sx = col * cell;
-		int const sy = row * cell;
-		uint32_t * dst = sheet.Frames.data() + (size_t)f * (size_t)cell * (size_t)cell;
-		for (int yy = 0; yy < cell; yy++) {
-			uint32_t const * src_row = (uint32_t const *)((BYTE const *)data.Scan0 + (size_t)(sy + yy) * (size_t)data.Stride) + sx;
-			memcpy(dst + (size_t)yy * (size_t)cell, src_row, (size_t)cell * sizeof(uint32_t));
+	if (sheet.Ready || sheet.Tried) return(sheet);
+	bool took = false;
+	bool running = false;
+	{
+		std::lock_guard<std::mutex> lock(_Predecode.Mu);
+		if (_Predecode.SpinReady[idx]) {
+			sheet = std::move(_Predecode.SpinSheets[idx]);
+			took = true;
+		} else {
+			running = (_Predecode.ActiveWorkers > 0);
 		}
 	}
-	bmp.UnlockBits(&data);
-	sheet.Ready = true;
+	if (took) {
+		sheet.Tried = true;
+		return(sheet);
+	}
+	if (running) {
+		return(sheet);
+	}
+	sheet.Tried = true;
+	Decode_Spin_Sheet_Kind(idx, sheet);
+	{
+		std::lock_guard<std::mutex> lock(_Predecode.Mu);
+		_Predecode.SpinReady[idx] = true;
+		_Predecode.SpinSheets[idx].Frames.clear();
+		_Predecode.SpinSheets[idx].Frames.shrink_to_fit();
+	}
 	return(sheet);
 }
 
@@ -3861,6 +4068,7 @@ struct HoloShotType {
 	bool Hdr = false;
 	bool Options = false;
 	bool Open = false;
+	bool Back = false;
 	bool Match = false;
 	bool Briefing = false;
 	bool Globe = false;
@@ -3896,6 +4104,7 @@ HoloShotType & Holo_Shot(void)
 		shot.Hdr = _stricmp(buffer, "hdr") == 0;
 		shot.Options = _stricmp(buffer, "options") == 0;
 		shot.Open = _stricmp(buffer, "unbox") == 0;
+		shot.Back = _stricmp(buffer, "back") == 0;
 		shot.Match = _stricmp(buffer, "p2cmatch") == 0;
 		shot.Globe = _stricmp(buffer, "s3001g") == 0;
 		shot.World = _stricmp(buffer, "w3300") == 0;
@@ -3990,6 +4199,12 @@ bool Holo_Shot_Hdr(void)
 bool Holo_Shot_Options(void)
 {
 	return(Holo_Shot().Options);
+}
+
+
+bool Holo_Shot_Back(void)
+{
+	return(Holo_Shot().Back);
 }
 
 

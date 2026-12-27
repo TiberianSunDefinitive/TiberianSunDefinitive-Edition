@@ -96,6 +96,7 @@
 #include "droplz.h"
 
 #include "aircraft.h"
+#include "maprules.h"
 #include "rulegate.h"
 #include "savestamps.h"
 
@@ -108,12 +109,15 @@
 #include "_tactica.h"
 #include "achievements.h"
 #include "airclear.h"
+#include "suspension.h"
 #include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
 #include "compositedirty.h"
 #include "airboard.h"
 #include "airbounds.h"
+#include "airdeploy.h"
+#include "airsalvo.h"
 #include "bgfxbackend.h"
 #include "building.h"
 #include "collapsefx.h"
@@ -124,16 +128,19 @@
 #include "ccrand.h"
 #include "carryallrules.h"
 #include "cell.h"
+#include "classlist.h"
 #include "dbgprint.h"
 #include "draw.h"
 #include "dsurface.h"
 #include "findmake.h"
 #include "fly.h"
+#include "flightattitude.h"
 #include "fog.h"
 #include "gamemode.h"
 #include "gpupost.h"
 #include "gpuvoxel.h"
 #include "house.h"
+#include "hdpictures.h"
 #include "horde.h"
 #include "hoverhold.h"
 #include "htol.h"
@@ -171,9 +178,12 @@
 #include "tag.h"
 #include "tagtype.h"
 #include "team.h"
+#include "terrain.h"
 #include "tracker.h"
 #include "unit.h"
 #include "unitchatter.h"
+#include "vehicle3d.h"
+#include "gpusprite.h"
 #include "voxlib.h"
 #include "waypoint.h"
 #include "weapon.h"
@@ -259,6 +269,7 @@ bool Counts_As_Civ_Evac(ObjectClass const * candidate)
 AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house) :
 	BASECLASS(house),
 	IsToSpendAmmo(false),
+	SalvoShotsRemaining(0),
 	Class((AircraftTypeClass *)type),
 	Passenger(false),
 	IsKamikaze(false),
@@ -277,7 +288,7 @@ AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house)
 	Create_ID();
 
 	if (Class != NULL) {
-		Locomotion.CreateInstance(Class->Locomotor);
+		Locomotion = Create_Locomotor(Class->Locomotor);
 		Locomotion->Link_To_Object(this);
 	}
 
@@ -913,7 +924,8 @@ static AirClear::Pass Air_Clear_Pass(AircraftClass const & air)
 	AirClear::Pass pass;
 	int const agl = air.HeightAGL;
 	int const agl_px = TacticalMap->Z_Lepton_To_Pixel(std::max(agl, 0));
-	if (air.IsInLimbo || agl_px < AirClear::MIN_HEIGHT_PX || Buildings.Count() == 0 || Viewdiag_Air_Clear_Off()) {
+	bool const has_susp = Suspension::Has_Any();
+	if (air.IsInLimbo || agl_px < AirClear::MIN_HEIGHT_PX || (Buildings.Count() == 0 && !has_susp) || Viewdiag_Air_Clear_Off()) {
 		return pass;
 	}
 	Coord const pos = air.PositionCoord;
@@ -953,6 +965,10 @@ static AirClear::Pass Air_Clear_Pass(AircraftClass const & air)
 		pass.Lift = std::max(pass.Lift, AirClear::Lift_For(air_px, agl_px, fl_px, n.TopPx, dist));
 	}
 
+	if (has_susp) {
+		Suspension::Query_Air_Lift(pos, air_px, agl_px, fl_px, pass.Lift);
+	}
+
 	Point2D const ref = TacticalMap->Coord_To_Pixel_Absolute(pos) - Point2D(0, pass.Lift);
 	int const box_l = ref.X - AirClear::BOX_HALF_W;
 	int const box_r = ref.X + AirClear::BOX_HALF_W;
@@ -970,7 +986,7 @@ static AirClear::Pass Air_Clear_Pass(AircraftClass const & air)
 		Coord const corner = n.B->Render_Coord();
 		int const air_xy = (int)pos.X + (int)pos.Y;
 		int const front_xy = (int)corner.X + (int)corner.Y + n.B->Class->Width() * CELL_LEPTON_W + n.B->Class->Height() * CELL_LEPTON_H;
-		int const zadjust = n.B->Class->NormalZAdjust - TacticalMap->Z_Lepton_To_Pixel(n.B->Height) - ((fog_snapshot_bias && n.B->IsFogged) ? 2 : 0);
+		int const zadjust = HdPictures::Body_ZAdjust(*n.B->Class, static_cast<ShapeSet const *>(n.B->Get_Image_Data())) - TacticalMap->Z_Lepton_To_Pixel(n.B->Height) - ((fog_snapshot_bias && n.B->IsFogged) ? 2 : 0);
 		Coord const front(corner.X + n.B->Class->Width() * CELL_LEPTON_W, corner.Y + n.B->Class->Height() * CELL_LEPTON_H, corner.Z);
 		int const front_row = TacticalMap->Coord_To_Pixel_Absolute(front).Y;
 		if (!AirClear::Must_Win(air_px + pass.Lift, n.TopPx, air_xy, front_xy)) {
@@ -981,6 +997,9 @@ static AirClear::Pass Air_Clear_Pass(AircraftClass const & air)
 		}
 		int const nearness = AirClear::Structure_Nearness(art_b, front_row, zadjust, std::max(box_t, art_t));
 		pass.Clamp = std::min(pass.Clamp, AirClear::Clamp_For(ref.Y, nearness));
+	}
+	if (has_susp) {
+		Suspension::Query_Air_Clamp(pos, air_px, pass.Lift, pass.Clamp, guard, ref, box_l, box_t, box_r, box_b);
 	}
 	if (pass.Clamp != INT_MAX) {
 		pass.Clamp = std::max(pass.Clamp, guard);
@@ -1059,11 +1078,13 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 	point.Y -= clear.Lift;
 	DrawnLiftOwner = this;
 	DrawnLift = clear.Lift;
-	ShaderFX::Note_Air_Lift(ID, clear.Lift);
 
 	if (UnitClass * toted = Toted_Vehicle()) {
 		AirClear::Scope scope(clear);
+		// A load without a model hangs lower than its depth says (UnitClass::Draw_It), which puts it before the carrier's jets: among the fliers it has its own place.
+		GpuSprite_Set_Air_Cover(true, point.Y + int(GpuMeshPose::STACK_DROP), Get_Z_Adjust(), int(GpuMeshPose::STACK_DROP * 4.0f / 3.0f + 0.5f));
 		toted->Draw_It(point, cliprect);
+		GpuSprite_Set_Air_Cover(false);
 	}
 
 	if (Class->IsVoxel && Class->Voxel.VoxLib != NULL) {
@@ -1123,14 +1144,25 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		*/
 		Matrix3D matrix;
 		matrix = Locomotion->Shadow_Matrix(&key);
-		Draw_Voxel_Shadow(Class->Voxel, 0, key, &Class->ShadowVoxelIndex, cliprect, shadow, Get_Isometric_View_Matrix() * matrix, true);
+		// The 3D model of the voxel (vehicle3d.h), where there is one, casts its own shadow in the same place.
+		Vehicle3D::Placement place;
+		place.Model = Vehicle3D::Look(*this, Class->Graphic_Name());
+		bool as_model = Vehicle3D::Takes_Over(*this, place.Model);
+		if (as_model) {
+			place.Shadow = matrix;
+			place.CastShadow = Cloak == UNCLOAKED && Locomotion != NULL && Locomotion->Is_To_Have_Shadow() == (boolean)true;
+			place.ShadowPoint = shadow + Point2D(Locomotion->Shadow_Point());
+			place.ShadowZAdjust = Get_Z_Adjust();
+		} else {
+			Draw_Voxel_Shadow(Class->Voxel, 0, key, &Class->ShadowVoxelIndex, cliprect, shadow, Get_Isometric_View_Matrix() * matrix, true);
+		}
 
 		self.Position.Z = flying_z;
 
 		/*
-		**	Ground shadow of the procedural main rotor (the baked blades' shadow went with them).
+		**	Ground shadow of the procedural main rotor (the baked blades' shadow went with them). A model with a rotor of its own casts that one's.
 		*/
-		if (main_rotor && Cloak == UNCLOAKED) {
+		if (main_rotor && Cloak == UNCLOAKED && !(as_model && Vehicle3D::Has_Fans(place.Model))) {
 			MainRotorRigStruct const & rig = Main_Rotor_Rig(Class);
 			bool in_flight = (HeightAGL > 0) || (Locomotion != NULL && Locomotion->Is_Moving());
 			float angle_rad = 0.0f;
@@ -1166,20 +1198,42 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		// GPU world view: a Horde Defence raider's contaminated look (spritefx.cpp).
 		bool const horde_fx = Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this);
 		AirClear::Scope scope(clear);
-		bool body_on_gpu = false;
-		if (Gpu_Voxel_Eligible()) {
+		if (as_model) {
+			place.DrawPoint = point;
+			place.Clip = cliprect;
+			place.Brightness = newbrightness;
+			place.Hull = matrix;
+			as_model = Vehicle3D::Draw(*this, place);
+		}
+		bool body_on_gpu = as_model;
+		// Its image also covers what comes out of it (gpusprite.h): the voxel stands about the locomotor's own draw point once more (FootClass::Draw_Voxel).
+		Point2D const drawn = as_model ? point : point + Locomotion->Draw_Point();
+		GpuSprite_Set_Air_Cover(!as_model, drawn.Y, Get_Z_Adjust());
+		// Over water the voxel goes on to be recorded beside its model, for its picture upside down (gpusprite.h GpuSprite_Set_Mirror): what the water shows of a flier is that copy.
+		bool const copy_only = as_model && GpuSprite_Mirror_Open();
+		bool copied = false;
+		if ((!as_model || copy_only) && Gpu_Voxel_Eligible()) {
 			int const gpu_job = GpuVoxel_Open_Job(nullptr);
 			if (gpu_job >= 0) {
+				GpuSprite_Set_Copy_Only(copy_only);
 				Draw_Voxel(Class->Voxel, 0, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, SHAPE_NORMAL);
-				body_on_gpu = GpuVoxel_Close_Job(gpu_job);
+				bool const taken = GpuVoxel_Close_Job(gpu_job);
+				GpuSprite_Set_Copy_Only(false);
+				copied = taken;
+				body_on_gpu = taken || as_model;
 			}
 		}
-		if (!body_on_gpu) {
+		if (!body_on_gpu || (copy_only && !copied && Cloak != UNCLOAKED)) {
+			GpuSprite_Set_Copy_Only(copy_only);
 			Draw_Voxel(Class->Voxel, 0, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, SHAPE_NORMAL);
+			GpuSprite_Set_Copy_Only(false);
 		}
+		GpuSprite_Set_Air_Cover(false);
+		ShaderFX::Note_Aircraft(*this, matrix, drawn, Get_Z_Adjust(), clear.Lift, as_model);
 		SpriteFx_Clear(horde_fx);
 
-		if (Is_Rotorcraft()) {
+		// A model with fans of its own turns them itself.
+		if (Is_Rotorcraft() && !(as_model && Vehicle3D::Has_Fans(place.Model))) {
 			Draw_Rotors(point, cliprect);
 		}
 	}
@@ -1623,6 +1677,7 @@ void AircraftClass::AI(void)
 	}
 
 	if ((Mission == MISSION_SLEEP || CurrentMission == MISSION_SLEEP) &&
+		MissionQueue == MISSION_NONE &&
 		(HeightAGL > 0 || (Class->IsHTOL && !In_Radio_Contact() && !IsTethered))) {
 		Assign_Mission(MISSION_GUARD);
 	}
@@ -1728,10 +1783,11 @@ void AircraftClass::AI(void)
 		Commence();
 	}
 
-	if (IsToSpendAmmo) {
-		if (CurrentMission != MISSION_ATTACK) {
-			IsToSpendAmmo = false;
-			Ammo--;
+	if (CurrentMission != MISSION_ATTACK) {
+		if (IsToSpendAmmo) {
+			Spend_Pending_Ammo();
+		} else {
+			SalvoShotsRemaining = 0;
 		}
 	}
 
@@ -1879,7 +1935,10 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 							}
 						}
 						if (!blocked_by_building && NavCom != NULL) {
-							Locomotion->Move_To(NavCom->Destination_Coord());
+							Coord const dest_coord = (NavCom->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(NavCom)->Is_Multi_Dock())
+								? static_cast<BuildingClass const *>(NavCom)->Docking_Coord_For(this)
+								: NavCom->Destination_Coord();
+							Locomotion->Move_To(dest_coord);
 							Status = FLY_TO_LZ;
 						}
 
@@ -2367,6 +2426,7 @@ BulletClass * AircraftClass::Fire_At(AbstractClass * target, int which)
 	BulletClass * bullet = BASECLASS::Fire_At(target, which);
 
 	if (bullet) {
+		FlightAttitude::Note_Fire(this, 0.06f);
 
 		if (bullet->Class->ROT == 0) {
 			bullet->Velocity.Set_Speed(Locomotion->Apparent_Speed());
@@ -2451,7 +2511,7 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			Death_Announcement();
 			if (warhead == Rule->FirestormWarhead) {
 				int count = abs(Scen->RandomNumber % 3) + 7;
-				for (int i = 0; i < count; i++) {
+				for (int i = 0; i < count && Rule->DefaultFirestormExplosionSystem != NULL; i++) {
 					ParticleSystemClass * psys = new ParticleSystemClass(Rule->DefaultFirestormExplosionSystem, Center_Coord(), NULL, this);
 					psys->Sparks_To_Use_Random_Direction();
 				}
@@ -2515,6 +2575,17 @@ int AircraftClass::Do_MISSION_MOVE(void)
 	}
 
 	return(Do_MISSION_MOVE_Normal());
+}
+
+
+/// <summary>
+/// Does a craft's waypoint path decide how it flies?
+/// Only the machine that gave the order knows the path, so in a network match the flight
+/// goes by what every machine knows, and the path only gives the next order.
+/// </summary>
+static bool Path_Decides_Flight(void)
+{
+	return(Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH);
 }
 
 
@@ -2603,7 +2674,10 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 						fly->Clear_HTOL_Orbit();
 					}
 				}
-				Locomotion->Move_To(NavCom->Destination_Coord());
+				Coord const move_dest = (NavCom->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(NavCom)->Is_Multi_Dock())
+					? static_cast<BuildingClass const *>(NavCom)->Docking_Coord_For(this)
+					: NavCom->Destination_Coord();
+				Locomotion->Move_To(move_dest);
 				Status = FLY_TO_LZ;
 				return(1);
 			}
@@ -2613,7 +2687,7 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 		**	Fly toward target.
 		*/
 		case FLY_TO_LZ:
-			if (CurrentPath != PATH_NONE) {
+			if (CurrentPath != PATH_NONE && (!Class->IsHTOL || Path_Decides_Flight())) {
 				bool proceed_to_wp = false;
 				if (NavCom != NULL) {
 					Coord tar_coord = NavCom->Center_Coord();
@@ -2635,7 +2709,7 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 					Status = IDLE;
 					return(1);
 				}
-				if (CurrentPath == PATH_NONE && ::Distance(Point2D(Center_Coord()), Point2D(NavCom->Destination_Coord())) <= HTOL::ORBIT_RADIUS_LEPTONS) {
+				if ((CurrentPath == PATH_NONE || !Path_Decides_Flight()) && ::Distance(Point2D(Center_Coord()), Point2D(NavCom->Destination_Coord())) <= HTOL::ORBIT_RADIUS_LEPTONS) {
 					if (Ammo == 0 || ArchiveTarget != NULL) {
 						Assign_Destination(NULL);
 						Enter_Idle_Mode();
@@ -2647,6 +2721,7 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 							fly->Begin_HTOL_Orbit(anchor);
 						}
 						NavCom = NULL;
+						Advance_Waypoint_Path();	// The path of the player at this machine goes on from here.
 					}
 				}
 				return(1);
@@ -2669,7 +2744,7 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 							friendly_only = (cptr.Cell_Building() == NULL && cptr.Is_Clear_To_Move(SPEED_TRACK, true, true));
 							for (ObjectClass * occ = cptr.Cell_Occupier(); occ != NULL; ) {
 								ObjectClass * next_occ = occ->Next;
-								if (occ == this) {
+								if (occ == this || Is_Ground_Cover(occ)) {
 									occ = next_occ;
 									continue;
 								}
@@ -2723,7 +2798,7 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 							friendly_only = (cptr.Cell_Building() == NULL && cptr.Is_Clear_To_Move(SPEED_TRACK, true, true));
 							for (ObjectClass * occ = cptr.Cell_Occupier(); occ != NULL; ) {
 								ObjectClass * next_occ = occ->Next;
-								if (occ == this) {
+								if (occ == this || Is_Ground_Cover(occ)) {
 									occ = next_occ;
 									continue;
 								}
@@ -2783,7 +2858,7 @@ void AircraftClass::Drop_Off_Cargo(void)
 	}
 
 	unit->Locomotion.Release();
-	unit->Locomotion = ILocomotionPtr(unit->TClass->Locomotor);
+	unit->Locomotion = Create_Locomotor(unit->TClass->Locomotor);
 	unit->Locomotion->Link_To_Object(unit);
 
 	if (!unit->Unlimbo(coord)) {
@@ -3065,7 +3140,10 @@ int AircraftClass::Do_MISSION_PATROL(void)
 						fly->Clear_HTOL_Orbit();
 					}
 				}
-				Locomotion->Move_To(NavCom->Destination_Coord());
+				Coord const dest_coord = (NavCom->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(NavCom)->Is_Multi_Dock())
+					? static_cast<BuildingClass const *>(NavCom)->Docking_Coord_For(this)
+					: NavCom->Destination_Coord();
+				Locomotion->Move_To(dest_coord);
 				Status = FLY_TO_LZ;
 				return(1);
 			}
@@ -3126,7 +3204,10 @@ int AircraftClass::Do_MISSION_PATROL(void)
 				}
 				Status = IDLE;
 			} else {
-				if (!Class->IsHTOL && NavCom != NULL && !Cell_Seems_Ok(NavCom->Destination_Coord(), true)) {
+				Coord const nav_dest = (NavCom != NULL && NavCom->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(NavCom)->Is_Multi_Dock())
+					? static_cast<BuildingClass const *>(NavCom)->Docking_Coord_For(this)
+					: (NavCom != NULL ? NavCom->Destination_Coord() : COORD_NONE);
+				if (!Class->IsHTOL && NavCom != NULL && !Cell_Seems_Ok(nav_dest, true)) {
 					Status = VALIDATE_LZ;
 				} else {
 					Status = LAND;
@@ -3149,7 +3230,10 @@ int AircraftClass::Do_MISSION_PATROL(void)
 				Status = IDLE;
 			} else {
 				if (!Class->IsHTOL && NavCom != NULL) {
-					if (!Cell_Seems_Ok(NavCom->Destination_Coord(), true)) {
+					Coord const nav_dest = (NavCom->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(NavCom)->Is_Multi_Dock())
+						? static_cast<BuildingClass const *>(NavCom)->Docking_Coord_For(this)
+						: NavCom->Destination_Coord();
+					if (!Cell_Seems_Ok(nav_dest, true)) {
 						Status = VALIDATE_LZ;
 					}
 				}
@@ -3570,7 +3654,7 @@ bool AircraftClass::Fly_To_Next_Queued(void)
 /// <returns>bool; Did the craft take up the next point?</returns>
 bool AircraftClass::Passes_Queued_Point(void)
 {
-	if (!Has_Queued_Flight() || NavCom == NULL || CurrentPath != PATH_NONE || MissionQueue != MISSION_NONE) {
+	if (!Has_Queued_Flight() || NavCom == NULL || (CurrentPath != PATH_NONE && Path_Decides_Flight()) || MissionQueue != MISSION_NONE) {
 		return(false);
 	}
 
@@ -3593,7 +3677,7 @@ bool AircraftClass::Passes_Queued_Point(void)
 /// </summary>
 bool AircraftClass::Is_Busy_Dock_For_Me(BuildingClass const * building) const
 {
-	if (building == NULL || !building->In_Radio_Contact() || building->Contact_With_Whom() == this || Cargo.Is_Something_Attached() || building->Cargo.Is_Something_Attached()) {
+	if (building == NULL || building->Has_Free_Dock(this) || Cargo.Is_Something_Attached() || building->Cargo.Is_Something_Attached()) {
 		return(false);
 	}
 	if (!building->House->Is_Ally(this) || !building->IsOn || building->StunDuration > 0
@@ -3634,7 +3718,7 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 		if (action == ACTION_SELECT || action == ACTION_NONE) {
 			if (House->Is_Ally(target)) {
 				if (!target->Is_Techno() || target->Owner_HouseClass()->Is_Ally(this)) {
-					if (!Has_Toted_Vehicle() && target->RTTI == RTTI_UNIT) {
+					if (!Has_Toted_Vehicle() && target->RTTI == RTTI_UNIT && !((TechnoClass const *)target)->TClass->HabitatTerms.IsLocked) {
 						action = ACTION_TOTE;
 					}
 				}
@@ -3650,7 +3734,7 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 		if (!Cargo.How_Many()) {
 			// An empty transport shows the no-deploy cursor rather than none.
 			action = (Class->Max_Passengers() > 0) ? ACTION_NO_DEPLOY : ACTION_NONE;
-		} else if (Map[(Coord const &)PositionCoord].Cell_Building() != NULL) {
+		} else if (!Can_Deploy_Now()) {
 			action = ACTION_NO_DEPLOY;
 		}
 	}
@@ -3669,7 +3753,7 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 	*/
 	if (House->Is_Player_Control() && (action == ACTION_SELECT || action == ACTION_MOVE) && target->RTTI == RTTI_BUILDING) {
 		BuildingClass * building = (BuildingClass *)target;
-		if ((building->Class->IsCanUnitRepair || (building->Class->IsHelipad && !Class->IsHTOL) || (building->Class->IsAirstrip && Class->IsHTOL)) && !building->In_Radio_Contact() && !building->Cargo.Is_Something_Attached()) {
+		if ((building->Class->IsCanUnitRepair || (building->Class->IsHelipad && !Class->IsHTOL) || (building->Class->IsAirstrip && Class->IsHTOL)) && building->Has_Free_Dock(this) && !building->Cargo.Is_Something_Attached()) {
 			if (((AircraftClass *)this)->Transmit_Message(RADIO_CAN_LOAD, building) == RADIO_ROGER) {
 				action = ACTION_ENTER;
 			}
@@ -3790,6 +3874,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 		*/
 		case VALIDATE_AZ:
 			IsLockedStraight = false;
+			SalvoShotsRemaining = 0;
 
 			if (TarCom == NULL) {
 				Status = RETURN_TO_BASE;
@@ -3803,11 +3888,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 		*/
 		case PICK_ATTACK_LOCATION:
 			IsLockedStraight = false;
-
-			if (IsToSpendAmmo) {
-				IsToSpendAmmo = false;
-				Ammo--;
-			}
+			Spend_Pending_Ammo();
 
 			if (TarCom == NULL || Ammo == 0) {
 				Status = RETURN_TO_BASE;
@@ -3861,10 +3942,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 		*/
 		case FLY_TO_POSITION:
 
-			if (IsToSpendAmmo) {
-				IsToSpendAmmo = false;
-				Ammo--;
-			}
+			Spend_Pending_Ammo();
 			IsLockedStraight = false;
 
 			if (TarCom != NULL && Ammo) {
@@ -3885,9 +3963,17 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 						SecondaryFacing.Set_Desired(Direction(TarCom));
 						if (Can_Fire(TarCom, ActiveWeapon) == FIRE_OK) {
 							IsToSpendAmmo = true;
+							SalvoShotsRemaining = AirSalvo::Remaining_After_First_Shot(Class->Salvo, false);
 							Fire_At(TarCom, ActiveWeapon);
-							Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
-							Status = FIRE_AT_TARGET2;
+							if (TarCom != NULL) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+							if (SalvoShotsRemaining > 0) {
+								Status = FIRE_AT_TARGET2;
+							} else if (Class->Is_Curley_Shuffle()) {
+								Status = PICK_ATTACK_LOCATION;
+							} else {
+								Spend_Pending_Ammo();
+								Status = Ammo ? FIRE_AT_TARGET : RETURN_TO_BASE;
+							}
 							return(1);
 						}
 					}
@@ -3968,15 +4054,27 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 
 				case FIRE_OK:
 					IsToSpendAmmo = true;
+					SalvoShotsRemaining = AirSalvo::Remaining_After_First_Shot(Class->Salvo, Is_Strafe() != 0);
 					if (In_Range(TarCom, ActiveWeapon)) {
 						Fire_At(TarCom, ActiveWeapon);
 					}
-					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+					if (TarCom != NULL) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 					if (Is_Strafe()) {
-						Status = STRAFE_SHOT2;
 						IsLockedStraight = true;
+						if (SalvoShotsRemaining <= 0) {
+							Status = FLY_TO_POSITION;
+							return((Active_Weapon()->Range + 4 * CELL_LEPTON) / MapRules::Divisor(Class->MaxSpeed));
+						}
+						Status = (SalvoShotsRemaining == 1) ? STRAFE_LAST_SHOT : STRAFE_SHOT2;
 					} else {
-						Status = FIRE_AT_TARGET2;
+						if (SalvoShotsRemaining > 0) {
+							Status = FIRE_AT_TARGET2;
+						} else if (Class->Is_Curley_Shuffle()) {
+							Status = PICK_ATTACK_LOCATION;
+						} else {
+							Spend_Pending_Ammo();
+							Status = Ammo ? FIRE_AT_TARGET : RETURN_TO_BASE;
+						}
 						break;
 					}
 					return(Active_Weapon()->ROF);
@@ -4047,7 +4145,16 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					if (In_Range(TarCom, ActiveWeapon)) {
 						Fire_At(TarCom, ActiveWeapon);
 					}
-					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+					if (TarCom != NULL) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+					if (SalvoShotsRemaining > 0) {
+						SalvoShotsRemaining--;
+					}
+					if (SalvoShotsRemaining > 0) {
+						break;
+					}
+					if (!Class->Is_Curley_Shuffle()) {
+						Spend_Pending_Ammo();
+					}
 
 					if (Ammo) {
 						Status = Class->Is_Curley_Shuffle() ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
@@ -4098,9 +4205,16 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			if (In_Range(TarCom, ActiveWeapon)) {
 				Fire_At(TarCom, ActiveWeapon);
 			}
-			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
-			Assign_Destination(TarCom);
-			Status = STRAFE_SHOT3;
+			if (TarCom != NULL) {
+				Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+				Assign_Destination(TarCom);
+			}
+			if (SalvoShotsRemaining > 0) {
+				SalvoShotsRemaining--;
+				Status = (SalvoShotsRemaining <= 1) ? STRAFE_LAST_SHOT : STRAFE_SHOT2;
+			} else {
+				Status = STRAFE_SHOT3;
+			}
 			return(Active_Weapon()->ROF);
 
 		case STRAFE_SHOT3:
@@ -4128,8 +4242,10 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			if (In_Range(TarCom, ActiveWeapon)) {
 				Fire_At(TarCom, ActiveWeapon);
 			}
-			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
-			Assign_Destination(TarCom);
+			if (TarCom != NULL) {
+				Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+				Assign_Destination(TarCom);
+			}
 			Status = STRAFE_SHOT4;
 			return(Active_Weapon()->ROF);
 
@@ -4158,8 +4274,10 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			if (In_Range(TarCom, ActiveWeapon)) {
 				Fire_At(TarCom, ActiveWeapon);
 			}
-			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
-			Assign_Destination(TarCom);
+			if (TarCom != NULL) {
+				Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+				Assign_Destination(TarCom);
+			}
 			Status = STRAFE_LAST_SHOT;
 			return(Active_Weapon()->ROF);
 
@@ -4176,9 +4294,10 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					if (In_Range(TarCom, ActiveWeapon)) {
 						Fire_At(TarCom, ActiveWeapon);
 					}
-					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+					if (TarCom != NULL) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+					SalvoShotsRemaining = 0;
 					Status = FLY_TO_POSITION;
-					return((Active_Weapon()->Range + 4 * CELL_LEPTON) / Class->MaxSpeed);
+					return((Active_Weapon()->Range + 4 * CELL_LEPTON) / MapRules::Divisor(Class->MaxSpeed));
 
 				default:
 					if (!Ammo) {
@@ -4195,11 +4314,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 		case RETURN_TO_BASE:
 
 			IsLockedStraight = false;
-
-			if (IsToSpendAmmo) {
-				IsToSpendAmmo = false;
-				Ammo--;
-			}
+			Spend_Pending_Ammo();
 			/*
 			**	Break off of firing at the target if there is no more
 			**	point in attacking it this mission. The player will
@@ -4215,6 +4330,10 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			}
 
 			IsLockedStraight = false;
+			// An order given while the heading was locked is still queued, and Enter_Idle_Mode would replace it.
+			if (MissionQueue != MISSION_NONE) {
+				return(1);
+			}
 			if (Class->IsHTOL) {
 				HTOLWantsDock = true;
 			}
@@ -4461,6 +4580,8 @@ RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageT
 		**	Asks if the passenger can load on this transport.
 		*/
 		case RADIO_CAN_LOAD: {
+			// No transport carries an animal out of its habitat.
+			if (from != NULL && from->Is_Foot() && static_cast<FootClass *>(from)->TClass->HabitatTerms.IsLocked) return(RADIO_STATIC);
 			AirBoard::Result const result = AirBoard::Evaluate_Can_Load(
 				Class->Max_Passengers(),
 				from != NULL,
@@ -4853,7 +4974,9 @@ int AircraftClass::Do_MISSION_ENTER(void)
 		case LANDING:
 			if (Locomotion->Get_Status() == 1) {
 				if (NavCom != NULL && !Class->IsHTOL) {
-					Coord nav = NavCom->Center_Coord();
+					Coord nav = (NavCom->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(NavCom)->Is_Multi_Dock())
+						? static_cast<BuildingClass const *>(NavCom)->Docking_Coord_For(this)
+						: NavCom->Center_Coord();
 					Coord pos = PositionCoord;
 					int x = nav.X - pos.X;
 					int y = nav.Y - pos.Y;
@@ -5038,7 +5161,7 @@ DirType AircraftClass::Fire_Direction(void) const
  *=============================================================================================*/
 AircraftClass::~AircraftClass(void)
 {
-	if (GameActive && Class) {
+	if (GameActive && Class != NULL && House != NULL) {
 
 		if (House->Can_Build(Class, false, false) == -1) {
 			House->IsRecalcNeeded = true;
@@ -5260,7 +5383,8 @@ bool AircraftClass::Near_Friendly_Structure(void) const
 int AircraftClass::Do_MISSION_GUARD(void)
 {
 	if (Class->IsHTOL) {
-		if (HeightAGL == 0 && !In_Radio_Contact() && Team == NULL && !IonStormClass::Is_Ion_Storm_Active()) {
+		if (HeightAGL == 0 && !In_Radio_Contact() && Team == NULL && !IonStormClass::Is_Ion_Storm_Active() &&
+			MissionQueue == MISSION_NONE && NavCom == NULL && !Locomotion->Is_Moving()) {
 			if (Find_Free_Airstrip() != NULL && HTOL_Return_To_Base()) {
 				return(1);
 			}
@@ -5810,10 +5934,10 @@ void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 				if (!In_Radio_Contact()) {
 
 					/*
-					 * The destination building is already occupied (in radio contact).
+					 * The destination building is already occupied (no free dock slot).
 					 * Try to find an alternate docking bay to head for instead.
 					 */
-					if (((TechnoClass *)dest)->In_Radio_Contact()) {
+					if (!destination->Has_Free_Dock(this)) {
 						ArchiveTarget = dest;
 
 						if (Class->IsHTOL && destination->Class->IsAirstrip) {
@@ -5890,11 +6014,14 @@ void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 					 */
 					TechnoClass * building = Dynamic_Cast<TechnoClass *>(dest);
 					if (building != NULL) {
-						if (building->In_Radio_Contact()) {
+						bool const busy = (building->RTTI == RTTI_BUILDING)
+							? !static_cast<BuildingClass *>(building)->Has_Free_Dock(this)
+							: building->In_Radio_Contact();
+						if (busy) {
 							if (Contact_With_Whom() != building) {
 								ArchiveTarget = dest;
 							}
-						} else {
+						} else if (Contact_With_Whom() != building) {
 							if (Transmit_Message(RADIO_HELLO, building) == RADIO_ROGER) {
 								if (Transmit_Message(RADIO_DOCKING, LParam, NULL) == RADIO_ROGER) {
 									return;
@@ -6102,6 +6229,10 @@ void AircraftClass::Read_INI(CCINIClass const & ini)
 		char const * entry = ini.Get_Entry(INI_NAME, index);
 
 		ini.Get_String(INI_NAME, entry, NULL, buf, sizeof(buf));
+		if (MapRules::Field_Count(buf) < MapRules::Object_Fields(NewINIFormat >= 4)) {
+			DebugString("[%s] entry %s is incomplete and is skipped\n", INI_NAME, entry);
+			continue;
+		}
 
 		HouseClass * inhousep = House_From_Name(strtok(buf, ","));
 		if (inhousep != NULL) {
@@ -6161,7 +6292,7 @@ void AircraftClass::Read_INI(CCINIClass const & ini)
 						air->IsAutocreateRecruitable = atoi(token) != 0;
 					}
 
-					if (air->Unlimbo(coord, dir)) {
+					if (Map.Is_Valid(cell) && air->Unlimbo(coord, dir)) {
 						air->Strength = ((double)air->Class->MaxStrength) * strength / 256.0;
 						if (air->Strength > air->Class->MaxStrength-3) air->Strength = air->Class->MaxStrength;
 						if (air->Strength == 0) air->Strength = 1;
@@ -6242,6 +6373,11 @@ void AircraftClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		SpawnOwner = NULL;
 	}
+	if (stream.Version() >= SaveStamps::Upstream_Sync_1226) {
+		stream.Serialize(SalvoShotsRemaining);
+	} else if (stream.Is_Loading()) {
+		SalvoShotsRemaining = 0;
+	}
 	if (stream.Is_Loading()) {
 		CantFireLogFrame = -1000;
 	}
@@ -6294,6 +6430,9 @@ void AircraftClass::Compute_CRC(CRCEngine & crc) const
 	crc(CantFireFrames);
 	crc(ActiveWeapon);
 	crc(WaterHoverTicks);
+	if (Class != NULL && Class->Salvo > 0) {
+		crc(SalvoShotsRemaining);
+	}
 	if (SpawnOwner != NULL) {
 		crc(SpawnOwner->Fetch_RTTI());
 		crc(SpawnOwner->Fetch_ID());
@@ -6301,6 +6440,8 @@ void AircraftClass::Compute_CRC(CRCEngine & crc) const
 	if (Locomotion != NULL) {
 		if (RocketLocomotionClass const * rocket = dynamic_cast<RocketLocomotionClass const *>(Locomotion.GetInterfacePtr())) {
 			rocket->Compute_CRC(crc);
+		} else if (FlyLocomotionClass const * fly = dynamic_cast<FlyLocomotionClass const *>(Locomotion.GetInterfacePtr())) {
+			fly->Compute_CRC(crc);
 		}
 	}
 }
@@ -6367,7 +6508,7 @@ LONG STDMETHODCALLTYPE AircraftClass::Landing_Direction(void)
 		}
 		return(tptr->PrimaryFacing.Current().As_Dir8());
 	}
-	if (Cargo.Is_Something_Attached()) {
+	if (Cargo.Is_Something_Attached() || StartDelivery::Is_Held(this)) {
 		return(SecondaryFacing.Current().As_Dir8());
 	}
 	return(Rule->PoseDir);
@@ -6399,16 +6540,11 @@ LONG STDMETHODCALLTYPE AircraftClass::Is_Strafe(void)
 		return(false);
 	}
 	WeaponTypeClass *weapon = data->Weapon;
-	if (weapon == NULL) {
+	if (weapon == NULL || weapon->Bullet == NULL) {
 		return(false);
 	}
-	if (weapon->Bullet->ROT > 1) {
-		return(false);
-	}
-	if (weapon->Bullet->IsInvisible) {
-		return(false);
-	}
-	return(true);
+	bool const projectile_strafes = (weapon->Bullet->ROT <= 1 && !weapon->Bullet->IsInvisible);
+	return(AttackCtrl::Resolve_Strafe(Class->AttackController, true, projectile_strafes, Class->IsHTOL));
 }
 
 
@@ -6462,6 +6598,53 @@ bool AircraftClass::Should_Delete_Off_Map(void)
 void AircraftClass::Reduce_Ammunition(void)
 {
 	//nothing
+}
+
+
+void AircraftClass::Spend_Pending_Ammo(void)
+{
+	SalvoShotsRemaining = 0;
+	AirSalvo::Spend_Pending_Ammo(IsToSpendAmmo, Ammo);
+}
+
+
+int AircraftClass::Effective_Salvo_Shots(void)
+{
+	return(AirSalvo::Effective_Shots(Class != NULL ? Class->Salvo : -1, Is_Strafe() != 0));
+}
+
+
+void AircraftClass::Assign_Target(AbstractClass * target)
+{
+	AbstractClass * old_target = TarCom;
+	BASECLASS::Assign_Target(target);
+	if (TarCom != old_target) {
+		SalvoShotsRemaining = 0;
+		if (IsToSpendAmmo && !Is_Strafe() && (Class == NULL || !Class->Is_Curley_Shuffle())) {
+			Spend_Pending_Ammo();
+		}
+	}
+}
+
+
+bool AircraftClass::Can_Deploy_Now(void) const
+{
+	if (Is_Immobilized()) {
+		return(false);
+	}
+	if (On_Ground()) {
+		CellClass const * cellptr = &Map[PositionCell];
+		if (cellptr != NULL && cellptr->Is_Near_Tunnel_NW()) {
+			return(false);
+		}
+	}
+	bool const has_building = (Map[(Coord const &)PositionCoord].Cell_Building() != NULL);
+	return(AirDeploy::Allows_Aircraft_Can_Deploy_Now(
+		Class != NULL && Class->IsCarryall,
+		TClass->Max_Passengers(),
+		Cargo.How_Many(),
+		On_Ground(),
+		has_building));
 }
 
 

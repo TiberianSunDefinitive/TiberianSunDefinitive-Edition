@@ -182,5 +182,6 @@ char const * Beacon_Wheel_Label(int slot);
  * radar's place in the sidebar. All three cost a short loop when there is nothing to show.
  */
 void Beacon_Draw(Surface & surface);
+void Beacon_Add_Lights(void);
 void Beacon_Radar_Process(void);
 void Beacon_Radar_Draw(Rect const & radar_rect);

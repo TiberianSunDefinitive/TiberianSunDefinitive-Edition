@@ -843,7 +843,8 @@ namespace AISearch
 	// The wait before a base's next re-check: from low to high frames, spread by salt without a random draw.
 	constexpr int Recheck_Wait(int low, int high, uint32_t salt)
 	{
-		return(high <= low ? low : low + (int)(Jitter(salt, (uint32_t)low) % (uint32_t)(high - low + 1)));
+		uint32_t const span = (uint32_t)high - (uint32_t)low + 1u;		// 0 when the two are the ends of the whole range.
+		return(high <= low || span == 0 ? low : (int)((uint32_t)low + Jitter(salt, (uint32_t)low) % span));
 	}
 
 	/*
@@ -1152,6 +1153,59 @@ namespace AISearch
 		}
 	}
 
+	/*
+	 * The steps of Travel_From to a few targets only, over a map of heights: a step goes to ground of the same height or one
+	 * level apart. ground has a border of NO_GROUND one cell wide, and the walk uses it up; stride is its row length. The walk
+	 * over a map of 460,000 cells runs within one frame, so it reads one byte a cell and ends at the last target.
+	 */
+	static constexpr unsigned char NO_GROUND = 255;
+
+	inline unsigned char Ground_Level(int height)
+	{
+		return((unsigned char)std::clamp(height + 64, 0, 200));
+	}
+
+	inline void Travel_Steps(int stride, std::vector<unsigned char> & ground, int from, std::vector<int> const & targets, std::vector<int> & steps)
+	{
+		steps.assign(targets.size(), -1);
+		size_t open = 0;
+		for (int target : targets) {
+			open += (target == from || ground[target] != NO_GROUND) ? 1 : 0;
+		}
+		std::vector<int> closed;	// Targets off the ground, which look like visited cells to the walk.
+		for (size_t index = 0; index < targets.size(); index++) {
+			if (targets[index] != from && ground[targets[index]] == NO_GROUND) {
+				closed.push_back((int)index);
+			}
+		}
+		int const around[8] = { -stride - 1, -stride, -stride + 1, -1, 1, stride - 1, stride, stride + 1 };
+		std::vector<uint32_t> ring;
+		std::vector<uint32_t> next;
+		ring.push_back(((uint32_t)from << 8) | ground[from]);
+		ground[from] = NO_GROUND;
+		for (int step = 0; !ring.empty() && open > 0; step++) {
+			for (size_t index = 0; index < targets.size(); index++) {
+				if (steps[index] < 0 && ground[targets[index]] == NO_GROUND && std::find(closed.begin(), closed.end(), (int)index) == closed.end()) {
+					steps[index] = step;
+					open--;
+				}
+			}
+			next.clear();
+			for (uint32_t const at : ring) {
+				int const cell = (int)(at >> 8);
+				int const level = (int)(at & 255u);
+				for (int const offset : around) {
+					unsigned char & to = ground[cell + offset];
+					if ((unsigned)((int)to - level + 1) <= 2u) {
+						next.push_back(((uint32_t)(cell + offset) << 8) | to);
+						to = NO_GROUND;
+					}
+				}
+			}
+			ring.swap(next);
+		}
+	}
+
 	inline void Write_Record(Record const & record, AIBlock::Writer & out)
 	{
 		out.Put(RECORD_VERSION);
@@ -1387,6 +1441,9 @@ namespace AISearch
 		}
 		merge_radius = std::max(1, merge_radius);
 		min_cells = std::max(1, min_cells);
+		// In row order the search for a field's cells can end at the first row below its reach: no later cell is
+		// nearer, and without a new member the middle of the field stays where it is.
+		bool const by_rows = std::is_sorted(cells.begin(), cells.end(), [](auto const & a, auto const & b) { return(a.second < b.second); });
 		std::vector<unsigned char> used(cells.size(), 0);
 		std::vector<size_t> members;
 		for (size_t seed = 0; seed < cells.size(); seed++) {
@@ -1398,17 +1455,22 @@ namespace AISearch
 			members.push_back(seed);
 			int64_t sum_x = cells[seed].first;
 			int64_t sum_y = cells[seed].second;
+			int cx = cells[seed].first;
+			int cy = cells[seed].second;
 			for (size_t other = seed + 1; other < cells.size(); other++) {
+				if (by_rows && cells[other].second > cy + merge_radius) {
+					break;
+				}
 				if (used[other] != 0) {
 					continue;
 				}
-				int const cx = (int)(sum_x / (int64_t)members.size());
-				int const cy = (int)(sum_y / (int64_t)members.size());
 				if (Cell_Distance(cx, cy, cells[other].first, cells[other].second) <= merge_radius) {
 					used[other] = 1;
 					members.push_back(other);
 					sum_x += cells[other].first;
 					sum_y += cells[other].second;
+					cx = (int)(sum_x / (int64_t)members.size());
+					cy = (int)(sum_y / (int64_t)members.size());
 				}
 			}
 			if ((int)members.size() < min_cells) {

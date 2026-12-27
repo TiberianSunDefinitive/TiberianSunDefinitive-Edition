@@ -12,6 +12,16 @@ inline constexpr uint16_t EMPTY_WORD = 0xFFFFu;
 inline constexpr int MAX_LEGACY_INDEX = 254;
 inline constexpr int MAX_EXTENDED_INDEX = 65534;
 
+// A pack lists a square of cells, row by row. The side of that square belongs to the file and follows from the map's
+// width plus height, whatever the width of the engine's cell array.
+inline constexpr int FILE_SIDE_SMALL = 512;
+inline constexpr int FILE_SIDE_LARGE = 1024;
+
+inline constexpr int File_Side(int width, int height)
+{
+	return(width + height <= FILE_SIDE_SMALL ? FILE_SIDE_SMALL : FILE_SIDE_LARGE);
+}
+
 inline constexpr bool Is_Extended_Format(int new_ini_format)
 {
 	return(new_ini_format >= FORMAT_EXTENDED);

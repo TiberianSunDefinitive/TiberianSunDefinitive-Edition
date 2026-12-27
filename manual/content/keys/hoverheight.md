@@ -11,7 +11,7 @@ The figure is a plain lepton distance rather than a count of cells: at 256 lepto
 
 While the next step of the unit's path leads to a higher cell, the cushion measures the clearance as this much lower and so begins lifting a cell before the unit reaches the rise.
 
-The levitation locomotor — the one the stock Tiberium floater carries — floats on the same figure.
+The levitation locomotor — the one the stock Tiberium floater carries — floats on the same figure, unless its type sets [`WildHeight`](/keys/wildheight/).
 
 :::caution[An unpowered hover unit sinks]
 The proportional lift is added only while the locomotor has power, and the quarter-height kick alone does not cover the `Gravity` taken off each frame. An [EMP pulse](/systems/emp-pulse/), or an ion storm for an ion-sensitive type, therefore leaves the unit shoved off its order, sagging to the ground and tilting onto the ramp beneath it until power returns.

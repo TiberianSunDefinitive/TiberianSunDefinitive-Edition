@@ -19,6 +19,6 @@ Script=MyRaidScript   ; defined under [ScriptTypes]
 
 The value is matched against the registered ScriptType IDs. `<none>` and `none` clear the reference outright, and a name that no `[ScriptTypes]` entry registers is not an error: a fresh ScriptType is registered under that name with no missions in it. A typo therefore produces an empty script rather than a missing one, and a team given an empty script is deleted the first time it tries to advance. A [Reinforcement (team)](/mapping/actions/taction-reinforcements/) is the exception: rather than let an empty script through, it writes an attack-waypoint mission into the ScriptType itself, permanently, for every later team of that type.
 
-:::danger[A TeamType with no Script at all is a different matter]
-Omitting the key, or clearing it with `<none>`, leaves nothing behind the running copy. A [Reinforcement (team)](/mapping/actions/taction-reinforcements/) reads the mission list before the group has even been built, and a team created any other way faults on the logic pass that flags it into action, where it steps the running copy to the next line; neither checks first. Point every TeamType at a Script, even an empty one.
+:::caution[A TeamType with no Script at all raises no team]
+Omitting the key, or clearing it with `<none>`, leaves nothing for a team to follow, and no team is created from the type. A [Reinforcement (team)](/mapping/actions/taction-reinforcements/) delivers nothing, [Create Team](/mapping/actions/taction-create-team/) and the AI triggers raise nothing, and a script that changes a team into this type goes on to its next line instead. Point every TeamType at a Script, even an empty one.
 :::

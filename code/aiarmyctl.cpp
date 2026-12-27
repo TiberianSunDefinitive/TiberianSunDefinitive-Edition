@@ -348,8 +348,8 @@ namespace
 	// with it (the nearest such cell within 5 cells, in a fixed order).
 	Cell Pick_Point(FootClass const * leader, int x, int y, bool soldiers)
 	{
-		x = std::clamp(x, 1, MAP_CELL_W - 2);
-		y = std::clamp(y, 1, MAP_CELL_H - 2);
+		x = std::clamp(x, 1, Map.Table_Side() - 2);
+		y = std::clamp(y, 1, Map.Table_Side() - 2);
 		Cell const want(x, y);
 		if (leader == NULL) {
 			return(want);
@@ -382,7 +382,7 @@ namespace
 
 	void Order(FootClass * foot, int x, int y)
 	{
-		Cell const want(std::clamp(x, 1, MAP_CELL_W - 2), std::clamp(y, 1, MAP_CELL_H - 2));
+		Cell const want(std::clamp(x, 1, Map.Table_Side() - 2), std::clamp(y, 1, Map.Table_Side() - 2));
 		int const zone = Map.Get_Cell_Zone(Cell_Of(foot), foot->TClass->MZone, foot->IsOnBridge);
 		Cell dest = Map.Nearby_Location(want, foot->TClass->Speed, zone, foot->TClass->MZone);
 		if (dest == CELL_NONE) {
@@ -1592,8 +1592,8 @@ namespace
 			int x = 0;
 			int y = 0;
 			AIArmy::Stage_Point(hx, hy, army.TargetX, army.TargetY, reach, index, 4, x, y);
-			x = std::clamp(x, 1, MAP_CELL_W - 2);
-			y = std::clamp(y, 1, MAP_CELL_H - 2);
+			x = std::clamp(x, 1, Map.Table_Side() - 2);
+			y = std::clamp(y, 1, Map.Table_Side() - 2);
 			if (index == 0) {
 				first = Cell(x, y);
 			}

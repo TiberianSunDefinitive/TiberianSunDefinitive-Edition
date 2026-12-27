@@ -34,11 +34,13 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "shaderfx.h"
+#include "simcrowd.h"
 #include "sun.h"
 #include "tactical.h"
 #include "techno.h"
 #include "tracker.h"
 #include "vector.h"
+#include "vehicle3d.h"
 #include "warhead.h"
 #include "weapon.h"
 #include "zbuffer.h"
@@ -79,7 +81,7 @@ const float WaveStep = 0.05f;
 /// </summary>
 /// <param name="source">The object that is firing the wave.</param>
 /// <param name="target">The object that the wave is aimed at.</param>
-WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target) :
+WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, AbstractClass * target) :
 	BASECLASS(),
 	Target(target),
 	Type(type),
@@ -170,7 +172,7 @@ WaveClass::~WaveClass(void)
 /// <param name="cliprect">The clipping rectangle the replacement may be lifted from.</param>
 void WaveClass::Set_Sonic_Pixel(int x, int xoff, int y, int yscreen, unsigned short * buffer, Rect const & cliprect) const
 {
-	int radius = RadiusTable[y][abs(x - WaveStartMiddle.X - xoff)];
+	int radius = RadiusTable[std::clamp(y, 0, _RADIUS_TABLE_SIZE - 1)][std::clamp(abs(x - WaveStartMiddle.X - xoff), 0, _RADIUS_TABLE_SIZE - 1)];
 	int amplitude = abs(SineTable[WaveEC + radius]);
 
 	// A replacement lifted from outside the view would carry interface pixels or memory
@@ -307,7 +309,7 @@ FacingType Facing_Between_Points(Point2D const & pt1, Point2D const & pt2)
 /// <param name="coord">The coordinate of the cell to damage.</param>
 void WaveClass::Sonic_Damage(Coord const & coord)
 {
-	if (Source != NULL) {
+	if (Source != NULL && Source->PrimaryWeapon != NULL) {
 		CellClass *cptr = &Map[coord.As_Cell()];
 
 		WeaponTypeClass * weapon = Source->PrimaryWeapon;
@@ -326,6 +328,7 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 			}
 			obj = obj->Next;
 		}
+		SimCrowd::On_Sonic_Cell(coord, damage, Source, warhead);
 
 		if (cptr->Overlay != OVERLAY_NONE) {
 			OverlayTypeClass *optr = OverlayTypes[cptr->Overlay];
@@ -468,6 +471,11 @@ void WaveClass::Post_Load(void)
 	BASECLASS::Post_Load();
 
 	WaveShape.Vertices = &ActiveWaveStartMiddle;
+	WaveShape.Count = std::clamp(WaveShape.Count, 0, 6);
+	WaveEC = std::clamp(WaveEC, 0, 100);
+	if (Direction < FACING_FIRST || Direction >= FACING_COUNT) {
+		Direction = FACING_N;
+	}
 }
 
 
@@ -1063,7 +1071,36 @@ void WaveClass::Draw_Sonic_Gpu(Point2D const & point, Rect const & cliprect)
 	int xoff = point.X - WaveStartMiddle.X;
 	int yoff = point.Y - WaveStartMiddle.Y;
 
-	Rasterize_Polygon(WaveShape, DrawData);
+	/*
+	 * A tank drawn as a 3D model sends it out of the model's emitter: the near end is drawn there, and the shift runs out toward the
+	 * far one (vehicle3d.h). The wave itself, and so what it hits, stays where it is.
+	 */
+	Point2D corners[PolygonShapeStruct::START_LEFT + 1];
+	PolygonShapeStruct shape = WaveShape;
+	std::copy(WaveShape.Vertices, WaveShape.Vertices + std::size(corners), corners);
+	shape.Vertices = corners;
+	Coord const emitter = Vehicle3D::Wave_Start(*this);
+	float near_lift = 0.0f;
+	float far_lift = 0.0f;
+	if (emitter != StartCoord) {
+		Point2D const shift = TacticalMap->Coord_To_Pixel_Absolute(emitter) - TacticalMap->Coord_To_Pixel_Absolute(StartCoord);
+		float const near_left = 1.0f - std::clamp(float(FadeProgress), 0.0f, 1.0f);
+		float const far_left = 1.0f - std::clamp(float(WaveProgress), 0.0f, 1.0f);
+		for (int v = 0; v < int(std::size(corners)); v++) {
+			bool const far_end = v <= PolygonShapeStruct::END_RIGHT;
+			float const left = far_end ? far_left : near_left;
+			corners[v] += Point2D(int(std::lround(float(shift.X) * left)), int(std::lround(float(shift.Y) * left)));
+		}
+		// Over the model's own cab, whose roof is a little higher than the emitter: a model counts its height at 4/3 of the pixels
+		// it rises by (fs_gpumesh.sc), and a row of the wave's near edge lies nearer than its place along the wave says.
+		float const lift = float(Tactical::Z_Lepton_To_Pixel(emitter.Z) - zpix) * 4.0f / 3.0f + 10.0f;
+		near_lift = lift * near_left;
+		far_lift = lift * far_left;
+	}
+	float const near_row = float(corners[PolygonShapeStruct::START_MIDDLE].Y + yoff + TacticalRect.Y);
+	float const rows = float(corners[PolygonShapeStruct::END_MIDDLE].Y + yoff + TacticalRect.Y) - near_row;
+
+	Rasterize_Polygon(shape, DrawData);
 	if (DrawData.Points == NULL) {
 		return;
 	}
@@ -1080,7 +1117,9 @@ void WaveClass::Draw_Sonic_Gpu(Point2D const & point, Rect const & cliprect)
 			continue;
 		}
 		// The CPU's zval for this row: Get_Scroll_Delta(zpix) - row - 2 (both walk orders).
-		float const z = GpuPost_Fx_Depth_From_Cpu(scroll - zpix - y - 2);
+		float const along = (rows != 0.0f) ? std::clamp((float(y) - near_row) / rows, 0.0f, 1.0f) : 0.0f;
+		int const lift = int(std::lround(near_lift + (far_lift - near_lift) * along));
+		float const z = GpuPost_Fx_Depth_From_Cpu(scroll - zpix - lift - y - 2);
 		GpuPost_Fx_Scene_Sonic_Span(
 			float(xstart - TacticalRect.X), float(xstop + 1 - TacticalRect.X), float(y - TacticalRect.Y),
 			float(TacticalRect.X - point.X), float(TacticalRect.Y - point.Y), WaveEC, col_step, row_step, z);

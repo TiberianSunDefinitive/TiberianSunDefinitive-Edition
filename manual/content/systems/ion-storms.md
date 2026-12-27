@@ -54,9 +54,9 @@ One storm exists at a time and it covers the whole map for every house. Nothing 
 
 This section introduces the entity the rest of the page turns on. Anyone who already knows what a locomotor is can skip to [starting a storm](#starting-a-storm).
 
-A **locomotor** is a separate object that carries one aircraft, infantryman or vehicle about — the thing that settles whether that object drives, walks, hovers, flies, burrows or steps, and the thing an ion storm switches off underneath it. Each instance is given one as it is created, of the class its type's [`Locomotor=`](/keys/locomotor/) names; ten classes are registered, and that page lists them.
+A **locomotor** is a separate object that carries one aircraft, infantryman or vehicle about — the thing that settles whether that object drives, walks, hovers, flies, burrows or steps, and the thing an ion storm switches off underneath it. Each instance is given one as it is created, of the class its type's [`Locomotor=`](/keys/locomotor/) names, and that page lists the classes.
 
-Only two of the ten report themselves sensitive to an ion storm: the flying locomotor, which aircraft use, and the hover locomotor, which hovercraft use. Drive, walk, jumpjet, tunnel, teleport, mech, levitate and ballistic objects keep their power throughout, and the jumpjet is not so much exempt as [handled separately and more harshly](#jumpjet-infantry).
+Only two of them report themselves sensitive to an ion storm: the flying locomotor, which aircraft use, and the hover locomotor, which hovercraft use. An object on any other keeps its power throughout, and the jumpjet is not so much exempt as [handled separately and more harshly](#jumpjet-infantry).
 
 A storm therefore reaches an object through its locomotor rather than through what kind of object it is. That is why aircraft and hovercraft are named together below wherever a locomotor decides the outcome, and vehicles, infantry and aircraft are named together wherever something else does.
 
@@ -80,6 +80,8 @@ A duration of `-1` is the one value that never expires; a storm started with it 
 
 [`UseIonStorms=yes`](/keys/useionstorms/) in a map seed makes the generator load the hard-coded file `ION.INI` while it builds the map. The generator applies that file's `[General]` section over the loaded rules, reads the six ion values from its `[Lighting]` section, and registers that file's trigger types and tag types with the generated map — storms then come from whatever triggers the file carries, as the engine never schedules one itself. When the generator randomizes a seed itself, it turns the option on for about half of all seeds, and only while the Firestorm addon is enabled.
 
+Skirmish and network matches under the Definitive rules have a second source: the weather cycle, which raises a storm of its own when **Ion storms** is On. While the host has picked neither On nor Off, it does so on maps with `[SpecialFlags] IonStorms=yes` and in the Mutated and Pacific Northwest environments, and the lobby shows the rule as on for them. Such storms come less often in the Pacific Northwest than in Mutated.
+
 ## The warning
 
 Both scripted entry points schedule the storm rather than breaking it at once: they arm a countdown of [`IonStormWarning`](/keys/ionstormwarning/) seconds, which then runs down one frame at a time. Every fifteen seconds of that countdown, the EVA line for an approaching ion storm plays and an on-screen message holds for ten seconds. At the default of 31 seconds the warning is therefore announced twice, 30 and 15 seconds out. Setting `IonStormWarning=0` breaks the storm on the frame the action or mission runs.
@@ -99,6 +101,21 @@ When the countdown reaches zero the engine, in order:
 :::caution[The storm music track must be registered under that exact name]
 The engine looks the storm track up by the name `IONSTORM` — first matched case-insensitively against registered music filenames, then case-sensitively as a substring of their full names. When no registered track matches, the break stops whatever was playing and starts nothing.
 :::
+
+### The storm light of the Pacific Northwest
+
+A map of the Pacific Northwest theater whose `[Lighting]` section has none of `IonAmbient`, `IonRed`, `IonGreen` and `IonBlue` gets the theater's own storm light, whatever starts the storm. One of the four is enough to turn it off, and the other three then take their usual defaults. A random map of that biome always carries it.
+
+| Value | Storm light |
+| --- | --- |
+| `IonAmbient` | Three fifths of `Ambient`, held between `0.3` and `0.6` |
+| `IonRed` | `1.3` |
+| `IonGreen` | `1.34` |
+| `IonBlue` | `0.42` |
+
+The light is a dull yellow-olive. While the map's three tints lie within `0.02` of these, whether by default or by its own values, the bolts, flashes and strike glows of a storm on it are warm white to yellow-green in place of the usual green.
+
+In the GPU world view such a storm parts the picture instead of dyeing it one color. What is bright takes the ochre light of the sky, the rest a slate-olive shadow, and everything gives up about half of its own color except what is colored too strongly to be a plant: Tiberium crystals and the colors of the houses.
 
 ## Lightning
 

@@ -44,6 +44,7 @@ struct GpuTerrainView
 	// does not draw the world in Modern HD, and in dry weather: then no tile is touched.
 	float PaveWet = 0.0f;
 	float PaveRain = 0.0f;
+	bool UrbanRain = false;		// True on THEATER_TOKYO: soaked dark wet asphalt, neon puddles & canal ripples (rainlook.h).
 	float SnowCover = 0.0f;
 	// Dew and dust of the atmosphere options on open ground, 0..1 (IonStormClass::Render_Ground_Film).
 	// Zero unless the options draw now; taken on Modern HD frames only, like the pavement's.
@@ -56,6 +57,7 @@ struct GpuTerrainView
 	// ion storm or a blizzard is raging (mist stays away). DepthBias / ZPixPerLepton: as the
 	// light pass (world depth = 0x8000 - ground row + bias).
 	bool SnowTheatre = false;
+	bool ClearGrass = false;	// TheaterTraits::IsClearGrass: ClearTile paints green turf (grass shading and blades).
 	float Night = 0.0f;
 	float WindX = 1.0f;
 	float WindY = 0.0f;
@@ -159,14 +161,11 @@ struct GpuWaterLook
 	static constexpr float SHORE_LO = 0.42f;			// Every water layer is 0 at this shore distance (cells; 0.5 is the cell edge) ...
 	static constexpr float SHORE_HI = 0.62f;			// ... and full from here.
 
-	// 1. Depth tint: multiplies the lit art (so light level, fog and shroud darkness stay).
+	// 1. Depth tint: multiplies the lit art (so light level, fog and shroud darkness stay). Its colours are the theatre's
+	// (theatertraits.h WaterShallow, WaterDeep), and so is the bed's (WaterBed).
 	static constexpr float TINT = 0.55f;				// Share of the tint applied.
 	static constexpr float DEPTH_SHALLOW = 0.6f;		// Shore distance (cells) where the water is fully "shallow" ...
 	static constexpr float DEPTH_DEEP = 4.0f;			// ... and fully "deep".
-	static constexpr float TEMP_SHALLOW_R = 1.06f, TEMP_SHALLOW_G = 1.14f, TEMP_SHALLOW_B = 1.04f;	// Temperate shallows: lighter, greener.
-	static constexpr float TEMP_DEEP_R = 0.78f, TEMP_DEEP_G = 0.88f, TEMP_DEEP_B = 1.06f;			// Temperate open water: darker, bluer.
-	static constexpr float SNOW_SHALLOW_R = 1.02f, SNOW_SHALLOW_G = 1.08f, SNOW_SHALLOW_B = 1.08f;	// Snow shallows: lighter, cold.
-	static constexpr float SNOW_DEEP_R = 0.80f, SNOW_DEEP_G = 0.87f, SNOW_DEEP_B = 0.98f;			// Snow open water: darker, grey-blue.
 
 	// 2. Wave surface: two drifting noise layers (two octaves each) give a height field whose
 	// slopes shade the water and reflect the sky. Layer A runs with the wind, B at an angle to it.
@@ -190,6 +189,7 @@ struct GpuWaterLook
 	static constexpr float PATH_GLINT = 0.55f;			// Its strength at 06:00 and 18:00, times the water's lit brightness.
 	static constexpr float PATH_SHARP = 14.0f;			// Its sharpness: wide, so level water takes about a tenth and a facet turned to the light more (the day's sparkles use GLINT_SHARP).
 	static constexpr float MOON_GLINT = 0.9f;			// The moon's share of that path at full night under a full moon (the water's lit brightness is low then).
+	static constexpr float DIFF_STRENGTH = 1.0f;		// Multi-lobe water light diffusion gain (sun & moon GGX + circumsolar scatter).
 	static constexpr float ART_RIPPLE_PX = 0.6f;		// The art itself still moves this much along the wave slope (rounded: 0 or 1 px).
 	static constexpr float NOMINAL_LUM = 0.32f;			// Lit brightness of water art in full daylight (sets "lit brightness" = lum / this, capped at 1.25).
 
@@ -310,6 +310,16 @@ struct GpuWaterLook
 	static constexpr float PUDDLE_MIN_WET = 0.15f;		// No puddle below this wetness.
 	static constexpr float SCORCH_DARKEN = 0.10f;		// Scorch marks and the soil round a puddle: darker by this when wet (no puddle).
 
+	// Still water painted into a tile's own picture (hdterrain.h Holds_Pools): out of the wind, so without waves and foam.
+	static constexpr float STILL_SKY = 0.10f;			// The sky it mirrors, times the light that falls on the place ...
+	static constexpr float STILL_CLOUD = 0.14f;			// ... and what a bright cloud adds.
+	static constexpr float STILL_CLOUD_SCALE = 0.011f;	// The clouds' wave number, per ground px (about 90 px) ...
+	static constexpr float STILL_CLOUD_SPEED = 0.0011f;	// ... and drift, noise units per game frame.
+	static constexpr float STILL_RING_SHADE = 0.30f;	// Brightness swing on the flanks of a drop's ring ...
+	static constexpr float STILL_RING_SHEEN = 0.30f;	// ... and the sky its flank toward the light catches.
+	static constexpr float STILL_RING_SOFT = 0.10f;		// Slope of a flank that takes half of the swing.
+	static constexpr int STILL_LEAST = 77;				// The least of 255 that carries the water mark: duckweed does.
+
 	// Mist over and near water.
 	static constexpr float MIST = 0.30f;				// Opacity at the densest point before the cap.
 	static constexpr float MIST_CAP = 0.28f;			// Hard cap on mist opacity anywhere (units and buildings stay at least 72% visible).
@@ -353,9 +363,7 @@ struct GpuWaterLook
 	// BED_REACH cells of the bank, through the water's own lit brightness; rain takes BED_RAIN of it at full rain.
 	static constexpr float BED_REACH = 1.25f;
 	static constexpr float BED_RAIN = 0.6f;
-	static constexpr float BED_SAND[3] = { 0.40f, 0.36f, 0.25f };		// Temperate (and mutated): wet sand.
-	static constexpr float BED_DESERT[3] = { 0.50f, 0.44f, 0.31f };	// Desert: paler sand.
-	static constexpr float BED_GRAVEL[3] = { 0.26f, 0.26f, 0.25f };	// Snow: dark gravel.
+	static constexpr float BED_DESERT[3] = { 0.50f, 0.44f, 0.31f };	// The desert environment: paler sand than the theatre's bed.
 };
 
 /*
@@ -402,6 +410,7 @@ struct GpuGroundClass
 struct GpuGroundLook
 {
 	static constexpr float KIND_FIRST = 2.0f;			// Surface kind of class 0 (water is 1, wet pavement 32). Class 0 itself is drawn for natural ground of no class: cliffs, rock slopes, the images over plain ground.
+	static constexpr float PEAK_STRIP_KIND = 30.0f;		// Kind of the raised extra image of a high mountain massif piece (MountainSet place >= 49): light is painted, so no game sun shadow or self-shade.
 	static constexpr float CRYSTAL_CLIFF_CODE = 34.0f;	// Surface kind of a Firestorm crystal cliff piece and its cliff face (shore is 33): its crystal goo glows at night.
 	static constexpr float BRIDGE_PIECE_CODE = 35.0f;	// Kind of the extra image of a bridge head tile (deck edge, rail ends, abutment): the sun shadow takes it for no cliff face.
 	static constexpr float WATER_PIECE_CODE = 48.0f;	// Added to the kind (0 or KIND_FIRST) of the diamond and extra image of a piece with water painted on it (gputerrain.cpp Water_Piece_Tile), with the run's ends (sunshadow.h Fall_Piece_Code: kinds 48 .. 63): the shader takes the face shade off its water and lightens shadows on it.
@@ -590,18 +599,18 @@ struct GpuGroundLook
 	static constexpr int TIB_MIN_FRAMES = 6;			// Fewest frames between two rebuilds of the Tiberium field.
 
 	// 5. Ice (GROUND_ICE, GROUND_ICE_CRACKED; fs_gputerrain.sc u_ice[3]).
-	static constexpr float ICE_SHEEN = 0.06f;			// Moving highlight band, times the pixel's own luminance.
+	static constexpr float ICE_SHEEN = 0.08f;			// Moving highlight band, times the pixel's own luminance.
 	static constexpr float ICE_SHEEN_SCALE = 0.010f;	// Band wave number per ground px.
 	static constexpr float ICE_SHEEN_SPEED = 0.004f;	// Band drift, per game frame of the ground clock.
 	static constexpr float ICE_SHEEN_STORM = 0.45f;		// Extra sheen share in a full storm (wet ice).
-	static constexpr float ICE_TINT = 0.35f;			// Share of the blue-green subsurface tint at full thickness.
+	static constexpr float ICE_TINT = 0.42f;			// Share of the blue-green subsurface tint at full thickness.
 	static constexpr float ICE_TINT_SCALE = 0.004f;		// Thickness noise wave number per ground px.
-	static constexpr float ICE_RIPPLE = 0.03f;			// Dark-blue ripple of the water below.
+	static constexpr float ICE_RIPPLE = 0.045f;			// Dark-blue ripple of the water below.
 	static constexpr float ICE_RIPPLE_SCALE = 0.05f;	// Its wave number per ground px.
-	static constexpr float ICE_GLINT = 0.10f;			// Hairline highlight along the art's crack lines (cracked tiles).
-	static constexpr float ICE_CRAQUELURE = 0.03f;		// Fine dark ridges on whole ice.
-	static constexpr float ICE_CRACK_TINT = 0.7f;		// Cracked tiles keep this share of the tint ...
-	static constexpr float ICE_CRACK_RIPPLE = 1.8f;		// ... and show this multiple of the ripple.
+	static constexpr float ICE_GLINT = 0.28f;			// Hairline highlight along the art's crack lines (cracked tiles).
+	static constexpr float ICE_CRAQUELURE = 0.055f;		// Fine dark ridges on whole ice.
+	static constexpr float ICE_CRACK_TINT = 1.15f;		// Cracked tiles deepen the cold water tint ...
+	static constexpr float ICE_CRACK_RIPPLE = 3.2f;		// ... and show this multiple of the ripple.
 };
 
 struct GpuShelfPacker
@@ -673,7 +682,7 @@ inline uint16_t GpuTerrain_Bgra8_To_Rgb565(uint32_t bgra8)
 
 inline int GpuTerrain_Compute_Shade(int brightness)
 {
-	return std::clamp((261 * std::max(0, brightness)) >> 11, 0, 254);
+	return std::clamp((261 * std::clamp(brightness, 0, 2000)) >> 11, 0, 254);
 }
 
 inline uint16_t GpuTerrain_Compute_Base_Depth(int drawpoint_y, int set_height, int cell_height, int scroll_offset = 0x8000)
@@ -816,23 +825,27 @@ void GpuTerrain_Invalidate_Drawers(void);
 void GpuTerrain_Invalidate_Theater(void);
 void GpuTerrain_On_Tile_Loaded(int tile_index);
 void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view);
+/// Forgets every per-cell field and its texture: their side has changed (GpuField_Follow_Map).
+void GpuTerrain_Drop_Fields(void);
 // The frame's wet pavement wetness (0: dry, nothing carries the wet pavement mark), as GpuTerrain_Prepare_Tactical took it.
 float GpuTerrain_Pave_Wet(void);
 // The frame's sun shadow on the ground (docs/gpu_lighting.md section 27); off clears it. Taken by the next ground draw.
 void GpuTerrain_Set_Sun_Shadow(SunShadow::State const & state);
 // True while the ground draw casts the cliffs' shadows itself, so the stock cliff shadow shapes must not be drawn as well.
 bool GpuTerrain_Sun_Shadow_Casts(void);
-// The light pass's ground heights changed somewhere in cells [x0, x1) x [y0, y1): the sun shadow's maps follow the cells that differ (sunshadow.h Ground); with the shadow off they wait until it is used.
+// The ground heights the sun shadow is cast from, one a cell (GPU_LIGHT_OCC_W by GPU_LIGHT_OCC_H, leptons x GPU_LIGHT_OCC_SCALE), kept by the light pass: its ground map with the mountains' rock on it (rockrise.h), marked there with RockRise::MARK.
+uint16_t * GpuTerrain_Sun_Relief(void);
+// Those heights changed somewhere in cells [x0, x1) x [y0, y1): the sun shadow's maps follow the cells that differ (sunshadow.h Ground); with the shadow off they wait until it is used.
 void GpuTerrain_Sun_Ground_Changed(int x0, int y0, int x1, int y1);
-// Cell (x, y) carries the deck of an intact elevated span (road or rail) whose top is `top` leptons high, or none (0); revealed cells only. The sun shadow's maps take it within their frame budget.
-void GpuTerrain_Sun_Deck(int x, int y, int top);
+// Cell (x, y) carries the deck of an intact elevated span (road or rail) whose top is `top` leptons high, or none (0); revealed cells only. thin: mark bit 0 for thin suspension deck slabs (70 leptons). The sun shadow's maps take it within their frame budget.
+void GpuTerrain_Sun_Deck(int x, int y, int top, bool thin = false);
 // Every deck is about to be given again (a new map or a loaded game): a deck not given again goes.
 void GpuTerrain_Sun_Decks_Reset(void);
 // The sun shadow's fine height map and cell heights as the CPU holds them; false while there are none.
 bool GpuTerrain_Sun_Fine(SunShadow::Fine & fine);
 bool GpuTerrain_Want_Compare(int frame);
 void GpuTerrain_Capture_Cpu_Compare(int frame, Surface & cpu_terrain_surface);
-void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t view_objects, uint16_t view_readback);
+void GpuTerrain_Submit_Shadow(uint16_t view_waves, uint16_t view_light, uint16_t view_world, uint16_t view_objects, uint16_t view_readback);
 // The frame's recording is over (GScreenClass::Render, before its present): its sprites are
 // emitted now, while what they point at is alive (gpusprite.h, record lifetime).
 void GpuTerrain_End_Recording(void);
@@ -848,26 +861,37 @@ void GpuTerrain_On_Frame_End(uint32_t completed_frame);
 bool GpuTerrain_World_View_Active(void);
 
 // The world colour target, if it holds a finished frame drawn for the view (the last prepared
-// tactical frame was drawn with the view on). tex_idx is a bgfx texture index.
+// tactical frame was drawn with the view on). tex_idx is a bgfx texture index; width/height are
+// always the logical 1x tactical dimensions. GpuTerrain_Get_World_Supersample returns the native
+// HD world supersample factor (1, 2 or 4) of _RtWorldColor/_RtWorldDepth/_RtWorldGeom.
 bool GpuTerrain_Get_World_Texture(uint16_t * tex_idx, int * width, int * height);
+int GpuTerrain_Get_World_Supersample(void);
 
 /*
  * Layered water (docs/gpu_water_stealth.md section 3). The water uniform block of the last
  * prepared frame (64 floats, layout in shaders/fs_gputerrain.sc u_water; [0].w = 0 when the
  * water is off), shared with the light pass so every pass sees the same moving surface; and the
- * per-cell water field texture (512 x 512 RGBA8: shore distance, waterfall churn, mist proximity,
- * crater puddles), false when the water is off this frame. Render-only.
+ * per-cell water field texture (2N x 3N RGBA8, gpufield.h: two fields side by side, the surf's below them: shore distance, waterfall churn, mist proximity,
+ * crater puddles; current, body class, body shape; water_common.sh WATER_FIELD_UV), false when the water is off this frame. Render-only.
  */
 void GpuTerrain_Water_Params(float * out64);
 
 // The sea state for the light pass (fs_worldlight.sc u_wlSea): 16 floats, all 0 when the water treatment is off.
 void GpuTerrain_Sea_Params(float * out16);
 bool GpuTerrain_Get_Water_Field(uint16_t * idx);
-// The water body texture (512 x 512 RGBA8: current, class, shape; gputerrain.cpp Water_Build_Flow), false when the water is off.
-bool GpuTerrain_Get_Water_Body(uint16_t * idx);
+/// Does the cell's own tile paint water, whatever stands on it?
+bool GpuTerrain_Cell_Is_Water(CellClass const & cell);
+/// Does this waterfall cell lie behind or under a dam that stands (as far as the player has seen)?
+bool GpuTerrain_Fall_Is_Dammed(int cell_x, int cell_y);
 // The fine water depth (cells from the bank) at a map position in leptons: 0 on a bank or dry ground, -1 when the field is
 // off or not built (docs/gpu_water_stealth.md section 3.19). Render-only; game thread.
 float GpuTerrain_Water_Depth_At(int lepton_x, int lepton_y);
+
+// Soft terrain (softterrain.h): render-only queries for unit/prop grounding and CliffFX ghost handoff.
+bool GpuTerrain_Soft_Mesh_Active(void);
+bool GpuTerrain_Soft_Cell_Meshed(int cell_x, int cell_y);
+float GpuTerrain_Soft_Delta_Levels(int lepton_x, int lepton_y);
+bool GpuTerrain_Soft_Residual_Grad(int lepton_x, int lepton_y, float & out_dhx, float & out_dhy);
 
 
 /*
@@ -888,6 +912,20 @@ uint16_t GpuTerrain_World_Depth_Index(void);	// The depth target the world is dr
 // The partial G-buffer (gpumaterial.h layout; docs/gpu_material_maps.md), under the same
 // conditions, when it exists. Render-only: the light pass samples it; nothing reads it back.
 bool GpuTerrain_Get_World_Geom(uint16_t * idx);
+
+// How much of its own light changed growth shows now, 0 .. 1 (growthlight.h).
+float GpuTerrain_Growth_Light(void);
+
+// Has the theatre light maps, and has any picture of a tile type (IsometricTileTypes index) one?
+bool GpuTerrain_Has_Growth_Light(void);
+bool GpuTerrain_Tile_Shines(int type);
+
+/// Reads the light maps of a theatre's things (glow_things.hdp). False: it has none.
+namespace MotionMap { class Pack; }
+bool GpuTerrain_Read_Light_Of_Things(int theater, MotionMap::Pack & pack);
+
+/// Unpacks a zlib stream (MotionMap::Pack::UnpackFunction): the bytes written, below 0 when it is broken.
+int GpuTerrain_Inflate(char * to, int size, char const * from, int from_size);
 struct GpuReflectTopFade
 {
 	float ShownTopPx = 0.0f;
@@ -954,6 +992,15 @@ bool GpuTerrain_Get_Material_Fb(uint16_t * idx);
 bool GpuTerrain_Ground_Depth(int cell_x, int cell_y, int vx, int vy, int * z);
 // The ground class (GroundClassId) of the cell's tile as the terrain pass sees it; GROUND_NONE for water and anything unclassed. Render-only.
 int GpuTerrain_Ground_Class_At(int cell_x, int cell_y);
+// Marks a snow ice cell dirty so the GPU ice/water fields refresh on the next frame instead of waiting for the rolling row sweep. Render-only.
+void GpuTerrain_Note_Ice_Change(int cell_x, int cell_y, bool water_changed);
+// Marks map rows [y0, y1] dirty after terrain height/ramp/cliff changes so the GPU LAT/Tiberium fields and
+// sun-shadow occluder rows refresh on the next frame instead of waiting for the rolling row sweep. Render-only.
+void GpuTerrain_Note_Ground_Change(int y0, int y1);
+bool GpuTerrain_Pop_Occ_Dirty_Rows(int & y0, int & y1);
+// File name of the picture this cell is drawn from ("CLIFF06~2D.PNW"), the cell of the tile it shows and the cell where its block of ground begins.
+// Null while the ground does not come from sheets, or where the pack holds no picture. The plain tile's variants of the ground variation are not told apart. Render-only.
+char const * GpuTerrain_Cell_Picture(int cell_x, int cell_y, int * slot, int * block_x, int * block_y);
 // Tunnel roofs lit per pixel (tunnelroofgpu.h): this frame draws its tiles through the cell light field in true colour,
 // and the one colour table every tile then uses (nullptr when it does not). Render-only.
 bool GpuTerrain_Roof_Fields_On(void);

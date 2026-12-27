@@ -115,6 +115,7 @@ class InfantryClass : public FootClass
 		 * The land mines this soldier has left to lay (InfantryTypeClass::MineType), filled up again in a barracks.
 		 */
 		int Mines = 0;
+		int Flares = 0;
 
 		/*
 		**	If the infantry is allowed to move one cell from one zone to another, then this
@@ -174,11 +175,21 @@ class InfantryClass : public FootClass
 		virtual bool Is_Ready_To_Random_Animate(void) const override;
 		virtual void const * Get_Image_Data(void) const override;
 		int Shape_Number(void) const;
+		int Shape_Slot(void) const;
+		int Render_Shape_Number(void) const;
+		bool Has_Glide_Art(void) const;
+		bool Has_Own_Shadows(ShapeSet const * image) const;
+		bool Is_Gliding(void) const;
 		virtual ObjectTypeClass const * Class_Of(void) const override;
 		virtual const char * Full_Name(void) const override;
 
 		// Is the disguise what the local player sees? Only enemies do; the owner and allies see the real soldier.
 		bool Is_Disguise_Shown(void) const;
+
+		// What the local player sees, disguise included: the type and house to draw, and the flags for one of its images.
+		InfantryTypeClass const * Shown_Class(void) const;
+		HouseClass const * Shown_House(void) const;
+		ShapeFlags_Type Sidecar_Flags(ShapeSet const * image) const;
 
 		/*
 		**	Object entry and exit from the game system.
@@ -247,6 +258,9 @@ class InfantryClass : public FootClass
 		// Does this soldier lay land mines, and can he lay one where he stands now?
 		bool Is_Mine_Layer(void) const;
 		bool Can_Lay_Mine(void) const;
+		bool Is_Flare_Carrier(void) const;
+		bool Can_Deploy_Flare(void) const;
+		bool Deploy_Flare(void);
 		virtual bool Can_Deploy_Now(void) const override;
 
 		// A cyborg that has lost its legs crawls until it is refitted.
@@ -325,6 +339,18 @@ class InfantryClass : public FootClass
 		 */
 		static char const * const INI_Name;
 };
+
+
+// The HD sheet NAMEHD.SHP of an animation that shows a soldier (burning, or caught in a web), or NULL where there is
+// none, it does not fit or the classic look is on. For drawing only: the simulation counts the stock sheet's frames.
+ShapeSet const * Infantry_Anim_Sheet(AnimTypeClass const & type);
+
+// The same for a dead soldier's body on the ground, NAMEGDI.SHP or NAMENOD.SHP by the house it belonged to.
+ShapeSet const * Infantry_Corpse_Sheet(AnimClass const & anim);
+
+namespace InfantryFrames { struct Table; }
+// The HD sheet of an infantry type for a wearer ID (civilian/GDI side), or NULL where none fits or classic look is on.
+ShapeSet const * Infantry_Visual_Sheet(InfantryTypeClass const & type, int wearer_id, InfantryFrames::Table const ** in_betweens = NULL);
 
 
 inline InfantryClass * AbstractClass::As_InfantryClass(void)

@@ -13,6 +13,7 @@ $input v_color0, v_texcoord0, v_texcoord1
  *               above zero, the pixel is replaced by the scene copy's pixel at the index's
  *               offset (x, 2y, the CPU's doubled row step), if that pixel lies in the view
  *               (Fetch_In_View). Drawn without blending, depth tested like the CPU's draw_z.
+ *               v_texcoord1.y is how many target pixels a world pixel has each way.
  * u_fxMap: xy = 1 / map atlas size, zw = 1 / scene copy size (the copy is the view's size).
  */
 SAMPLER2D(s_fxMap, 0);
@@ -59,7 +60,7 @@ void main()
 	offset.y *= 2.0;
 
 	vec2 view_size = vec2(1.0, 1.0) / u_fxMap.zw;
-	vec2 at = floor(gl_FragCoord.xy) + offset;
+	vec2 at = floor(gl_FragCoord.xy) + offset * v_texcoord1.y;
 	if (at.x < 0.0 || at.y < 0.0 || at.x >= view_size.x || at.y >= view_size.y) {
 		discard;
 	}

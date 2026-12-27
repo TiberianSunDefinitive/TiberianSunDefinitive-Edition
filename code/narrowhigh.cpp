@@ -14,6 +14,7 @@
 #include "damagefx.h"
 #include "data.h"
 #include "globals.h"
+#include "halfcliff.h"
 #include "inline.h"
 #include "isotype.h"
 #include "map.h"
@@ -23,6 +24,7 @@
 #include "renderinterp.h"
 #include "scenario.h"
 #include "tactical.h"
+#include "tc_engine_glue.h"
 #include "_theater.h"
 
 #include <algorithm>
@@ -47,7 +49,8 @@ PieceType NarrowHigh::Piece(CellClass const & cell, int * lanes)
 	if (!cell.Is_Tile_Narrow_Bridge()) {
 		return(PIECE_NONE);
 	}
-	int const index = cell.ITType - IsometricTileTypeClass::NarrowBridgeSet;
+	IsometricTileType const twin = IsometricTileTypeClass::Plain_Twin(cell.ITType);
+	int const index = twin - IsometricTileTypeClass::NarrowBridgeSet;
 	if (index >= RAIL_FIRST) {
 		if (lanes != nullptr) {
 			*lanes = (index < RAIL_FIRST + RAIL_TILES) ? 2 : 1;
@@ -109,7 +112,9 @@ bool NarrowHigh::Span_From(CellClass const & cell, SpanStruct & span)
 		return(false);
 	}
 	span.IsEastWest = (piece == PIECE_WEST || piece == PIECE_PIER_EW);
-	span.IsRail = (cell.ITType >= IsometricTileTypeClass::NarrowBridgeSet + RAIL_FIRST);
+	bool const is_hung_from = (IsometricTileTypeClass::Further_Set(cell.ITType) == HalfCliff::FURTHER_SUSPENSION_BRIDGES);
+	span.IsRail = (!is_hung_from && cell.ITType >= IsometricTileTypeClass::NarrowBridgeSet + RAIL_FIRST);
+	span.IsHung = is_hung_from;
 	span.From = cell.CellID;
 	span.IsWhole = true;
 	OverlayType const deck = span.Deck();
@@ -123,6 +128,10 @@ bool NarrowHigh::Span_From(CellClass const & cell, SpanStruct & span)
 		PieceType const other = Piece(probe, &lanes);
 		if (other != PIECE_NONE && lanes == span.Lanes && Is_Anchor(probe)
 			&& (span.IsEastWest ? (other == PIECE_EAST || other == PIECE_PIER_EW) : (other == PIECE_SOUTH || other == PIECE_PIER_NS))) {
+			bool const is_hung_to = (IsometricTileTypeClass::Further_Set(probe.ITType) == HalfCliff::FURTHER_SUSPENSION_BRIDGES);
+			if (is_hung_from != is_hung_to) {
+				return(false);		// Mixed set-102 and set-180 anchors are no span.
+			}
 			span.To = at;
 			return(span.Length > 0);
 		}
@@ -288,7 +297,10 @@ static void Redraw_Span(SpanStruct const & span)
 	Point2D to;
 	TacticalMap->Coord_To_Pixel(Coord(span.From, LEVEL_LEPTON_H * Map[span.From].Height), from);
 	TacticalMap->Coord_To_Pixel(Coord(span.To, LEVEL_LEPTON_H * Map[span.To].Height), to);
-	Rect const area(std::min(from.X, to.X) - 80, std::min(from.Y, to.Y) - 112, abs(from.X - to.X) + 160, abs(from.Y - to.Y) + 224);
+	int const pad_side = span.IsHung ? 290 : 80;
+	int const pad_up = span.IsHung ? 230 : 112;
+	int const pad_down = span.IsHung ? 200 : 112;
+	Rect const area(std::min(from.X, to.X) - pad_side, std::min(from.Y, to.Y) - pad_up, abs(from.X - to.X) + 2 * pad_side, abs(from.Y - to.Y) + pad_up + pad_down);
 	TacticalMap->Register_Dirty_Area(area, false);
 }
 
@@ -322,11 +334,38 @@ ShapeSet const * NarrowHigh::Wreck_Shapes(int lanes)
 	}
 	char fullname[_MAX_FNAME+_MAX_EXT];
 	static char const * const _names[] = { "THWRCK", "NHWRCK", "HBWRCK", "RBWRCK" };
-	_makepath(fullname, NULL, NULL, _names[lanes - 1], Theaters[Scen->Theater].Suffix);
+	_makepath(fullname, NULL, NULL, _names[lanes - 1], Theater_Art_Suffix(_names[lanes - 1], Scen->Theater));
 	CCFileClass file(fullname);
 	ShapeSet const * shapes = file.Is_Available() ? (ShapeSet const *)Load_Alloc_Data(file) : NULL;
+	Tc32_On_Shp_Loaded(fullname, shapes);
 	_loaded.push_back({ Scen->Theater, lanes, shapes });
 	return(shapes);
+}
+
+
+/// <summary>
+/// Reads the wreck pictures of every kind of elevated bridge on the map, their HD art too. One kind of those is a hundred
+/// megabytes, so it is read with the map and not in the frame in which the first span falls.
+/// </summary>
+void NarrowHigh::Read_Wrecks(void)
+{
+	bool stands[WRECK_RAIL + 1] = {};
+	Map.Reset_Iterator();
+	for (CellClass * cell = Map.Iterate(); cell != NULL; cell = Map.Iterate()) {
+		int lanes = 0;
+		if (Piece(*cell, &lanes) != PIECE_NONE) {
+			stands[lanes] = true;
+		} else if (cell->Is_Tile_Train_Bridge()) {
+			stands[WRECK_RAIL] = true;
+		} else if (cell->Is_Tile_Bridge()) {
+			stands[WRECK_ROAD] = true;
+		}
+	}
+	for (int kind = 1; kind <= WRECK_RAIL; kind++) {
+		if (stands[kind]) {
+			Tc32_Sprite(Wreck_Shapes(kind));	// The shapes stay for the session, their HD art only while its theatre is played.
+		}
+	}
 }
 
 
@@ -622,4 +661,76 @@ bool MapClass::Repair_Narrow_Bridge(Cell const & cell, bool check)
 		Zone_Reset();
 	}
 	return(!check);
+}
+
+
+static void Place_Narrow_Rail_Tile(IsometricTileType ittype, Cell const & origin, int bank_height)
+{
+	IsometricTileTypeClass * itype = IsometricTileTypes[ittype];
+	IsoTileSet * set = (IsoTileSet *)itype->Get_Image_Data();
+	if (set == NULL) {
+		return;
+	}
+	for (int y = 0; y < itype->Height; y++) {
+		for (int x = 0; x < itype->Width; x++) {
+			Cell const ncell = origin + Cell(x, y);
+			if (!Map.In_Radar(ncell)) {
+				continue;
+			}
+			int const subtile = itype->SubTile_Index(x, y);
+			IsoTileRecord const * record = set->Fetch_Record_Pointer_Unsafe(subtile);
+			if (record == NULL) {
+				continue;
+			}
+			CellClass & cell = Map[ncell];
+			cell.ITType = itype->HeapID;
+			cell.SubTile = (unsigned char)subtile;
+			cell.Height = (char)(bank_height + record->Height - 4);
+			cell.Ramp = record->RampType;
+		}
+	}
+}
+
+
+bool NarrowHigh::Stamp_Rail_Bridge(Cell const & at, bool is_east_west, int lanes, int gap, int bank_height, int const * piers, int pier_count)
+{
+	if ((lanes != 1 && lanes != 2) || gap < 1 || gap > MAX_SPAN || IsometricTileTypeClass::NarrowBridgeSet == ISOTILE_INVALID
+		|| IsometricTileTypeClass::NarrowBridgeSet + SET_COUNT > IsometricTileTypes.Count()
+		|| OverlayTypes.Count() <= OVERLAY_HIGHBRIDGE_TRUSS_NS) {
+		return(false);
+	}
+
+	auto spot = [&](int along, int row) { return(is_east_west ? at + Cell(along, row) : at + Cell(row, along)); };
+	auto tile_of = [&](PieceType piece) { return(IsometricTileType((int)IsometricTileTypeClass::NarrowBridgeSet + Rail_Piece_Offset(piece, lanes))); };
+
+	int const rows = lanes + 2;
+	int const last = gap + 1;
+
+	Place_Narrow_Rail_Tile(tile_of(is_east_west ? PIECE_WEST : PIECE_NORTH), spot(-1, 0), bank_height);
+	Place_Narrow_Rail_Tile(tile_of(is_east_west ? PIECE_EAST : PIECE_SOUTH), spot(last, 0), bank_height);
+	for (int index = 0; index < pier_count; index++) {
+		if (piers != nullptr && piers[index] > 0 && piers[index] < last) {
+			Place_Narrow_Rail_Tile(tile_of(is_east_west ? PIECE_PIER_EW : PIECE_PIER_NS), spot(piers[index], 0), bank_height);
+		}
+	}
+
+	for (int along = -1; along <= last + 1; along++) {
+		for (int row = 0; row < rows; row++) {
+			Cell const c = spot(along, row);
+			if (Map.In_Radar(c)) {
+				Map[c].Recalc_Attributes(-1);
+			}
+		}
+	}
+
+	OverlayType const deck = is_east_west
+		? (lanes == 1 ? OVERLAY_HIGHBRIDGE_TRUSS_EW : OVERLAY_HIGHBRIDGE_TWO_EW)
+		: (lanes == 1 ? OVERLAY_HIGHBRIDGE_TRUSS_NS : OVERLAY_HIGHBRIDGE_TWO_NS);
+	for (int along = 1; along < last; along++) {
+		Cell const c = spot(along, lanes);
+		if (Map.In_Radar(c) && !Is_Anchor(Map[c])) {
+			new OverlayClass(OverlayTypes[deck], c, HOUSE_NONE);
+		}
+	}
+	return(true);
 }

@@ -9,11 +9,28 @@
  * repeat and no simulation random number.
  */
 
+#include "field_common.sh"
+
+/*
+ * The water fields lie in one 2N x 3N texture (gputerrain.cpp Water_Upload_Field): at the top left the field (shore distance,
+ * waterfall churn, mist, puddles), beside it the flow (current, body class, body shape), a texel a cell; below them the surf's
+ * field (water_surf.sh), two texels a cell.
+ */
+#define WATER_FIELD_UV(cells) ((cells) * vec2(u_field.w, u_field.y * (1.0 / 3.0)))
+#define WATER_FLOW_UV(cells) ((cells) * vec2(u_field.w, u_field.y * (1.0 / 3.0)) + vec2(0.5, 0.0))
+#define SURF_FIELD_UV(cells) ((cells) * vec2(u_field.y, u_field.y * (2.0 / 3.0)) + vec2(0.0, 1.0 / 3.0))
+
+/*
+ * A grid point is hashed from each of the four squares round it, and all four must get the same value. Without "precise" a
+ * driver may work out (i + 1) x 0.1031 as i x 0.1031 + 0.1031: the last bits differ, the hash turns them into another number,
+ * and the noise jumps along the edge of a square. It happens at 1 point in 400 near the world's origin and 1 in 50 far from it.
+ */
 float Wc_Hash(vec2 p)
 {
-	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	precise vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
+	precise float h = fract((p3.x + p3.y) * p3.z);
+	return h;
 }
 
 // Value noise 0..1 with its derivatives: x value, yz d/dp.
@@ -23,10 +40,13 @@ vec3 Wc_Noised(vec2 p)
 	vec2 f = p - i;
 	vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
 	vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+	precise vec2 ib = i + vec2(1.0, 0.0);
+	precise vec2 ic = i + vec2(0.0, 1.0);
+	precise vec2 id = i + vec2(1.0, 1.0);
 	float a = Wc_Hash(i);
-	float b = Wc_Hash(i + vec2(1.0, 0.0));
-	float c = Wc_Hash(i + vec2(0.0, 1.0));
-	float d = Wc_Hash(i + vec2(1.0, 1.0));
+	float b = Wc_Hash(ib);
+	float c = Wc_Hash(ic);
+	float d = Wc_Hash(id);
 	float k1 = b - a;
 	float k2 = c - a;
 	float k4 = a - b - c + d;
@@ -83,6 +103,33 @@ vec2 Wc_Rings(vec2 g, float t, float cell, float radius, float rate, float densi
 			float env = on * (1.0 - ph) * (1.0 - ph);
 			// Height = env x exp(-x^2); its radial slope pushes the normal out of the ring.
 			float slope = -2.0 * x * exp(-x * x) * env / 1.6;
+			grad += (r > 0.001) ? (d / r) * slope : vec2(0.0, 0.0);
+		}
+	}
+	return grad;
+}
+
+/*
+ * The rings of rain on still water, a small pool out of the wind: closer together, smaller and finer than Wc_Rings', each
+ * with a second ring inside it. rate and density: Wc_Rings'.
+ */
+vec2 Wc_Still_Rings(vec2 g, float t, float rate, float density)
+{
+	const float cell = 17.0;
+	vec2 grad = vec2(0.0, 0.0);
+	vec2 base = floor(g / cell - 0.5);
+	for (int j = 0; j < 2; ++j) {
+		for (int i = 0; i < 2; ++i) {
+			vec2 c = base + vec2(float(i), float(j));
+			float life = t * rate + Wc_Hash(c + vec2(3.7, 1.9));
+			float n = floor(life);
+			float ph = life - n;
+			vec2 d = g - (c + 0.2 + 0.6 * vec2(Wc_Hash(c + vec2(n, 7.0)), Wc_Hash(c + vec2(11.0, n)))) * cell;
+			float r = length(d);
+			float x = r - 8.0 * ph;
+			float y = x + 2.4;
+			float slope = -2.0 * (x * exp(-x * x) + 0.6 * y * exp(-y * y)) * (1.0 - ph) * (1.0 - ph);
+			slope *= step(Wc_Hash(c + vec2(n * 0.137, n * 0.071)), min(density * 1.6, 1.0));
 			grad += (r > 0.001) ? (d / r) * slope : vec2(0.0, 0.0);
 		}
 	}
@@ -151,4 +198,50 @@ vec3 Wc_Normal(vec2 grad)
 vec3 Wc_View()
 {
 	return vec3(0.0, 0.7071, 0.7071);
+}
+
+/*
+ * Fine shingled capillary wavelets for sunlit and moonlit micro-diffusion on calm rivers, canals and lakes.
+ * Two crossed anisotropic layers stretched across the view/wind axis so crests read as horizontal-diagonal
+ * scales at 1x and stay crisp at 2x/4x without aliasing.
+ */
+vec2 Wc_Capillary(vec2 g, float t, vec2 wind, float amp)
+{
+	vec2 d1 = normalize(mix(wind, vec2(0.14, 0.99), 0.68));
+	vec2 d2 = vec2(d1.x * 0.82 - d1.y * 0.57, d1.x * 0.57 + d1.y * 0.82);
+	vec2 a1 = vec2(-d1.y, d1.x);
+	vec2 a2 = vec2(-d2.y, d2.x);
+	const float k1a = 0.155;
+	const float k1c = 0.042;
+	vec2 q1 = vec2(dot(g, d1) * k1a, dot(g, a1) * k1c) - vec2(t * 0.022, 0.0) + vec2(63.1, 19.7);
+	vec3 n1 = Wc_Noised(q1);
+	vec3 n1b = Wc_Noised(q1 * 1.97 + vec2(t * 0.016, t * 0.010) + vec2(11.3, 4.7));
+	vec2 dq1 = n1.yz + 0.42 * 1.97 * n1b.yz;
+	vec2 g1 = (d1 * (dq1.x * k1a) + a1 * (dq1.y * k1c)) * 0.58;
+
+	const float k2a = 0.225;
+	const float k2c = 0.078;
+	vec2 q2 = vec2(dot(g, d2) * k2a, dot(g, a2) * k2c) - vec2(t * 0.028, 0.0) + vec2(27.4, 83.2);
+	vec3 n2 = Wc_Noised(q2);
+	vec2 g2 = (d2 * (n2.y * k2a) + a2 * (n2.z * k2c)) * 0.30;
+	return (g1 + g2) * amp;
+}
+
+// Virtual telephoto camera ray (surface to eye) over normalized shown viewport vp in [-1, 1]^2 (waterglint.h DIFF_*).
+vec3 Wc_Iso_View(vec2 vp, float fov_y, float aspect)
+{
+	vec3 v0 = vec3(0.382, 0.806, 0.452);
+	vec3 r_cam = vec3(0.9036, -0.4283, 0.0);
+	vec3 u_cam = vec3(-0.1935, -0.4084, 0.8921);
+	float fov_x = fov_y * min(clamp(aspect, 0.75, 2.2) * 0.68, 1.18);
+	return normalize(v0 - vp.x * fov_x * r_cam + vp.y * fov_y * u_cam);
+}
+
+// Normalized Trowbridge-Reitz GGX microfacet lobe (1 at ndh = 1, long physical diffusion tail).
+float Wc_Ggx(float ndh, float alpha)
+{
+	float a2 = alpha * alpha;
+	float d = ndh * ndh * (a2 - 1.0) + 1.0;
+	float r = a2 / max(d, 1.0e-5);
+	return r * r;
 }

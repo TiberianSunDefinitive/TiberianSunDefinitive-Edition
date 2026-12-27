@@ -48,6 +48,8 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "dbgprint.h"
+#include "maprules.h"
 #include "scenvarstore.h"
 
 #include "trigtype.h"
@@ -506,6 +508,10 @@ bool TriggerTypeClass::Read_INI(CCINIClass const & ini)
 	std::string line = ini.Get_String(INI_NAME, IniName);
 
 	if (!line.empty()) {
+		if (MapRules::Field_Count(line) < MapRules::TRIGGER_FIELDS) {
+			DebugString("[%s] %s is incomplete and is skipped\n", INI_NAME, (char const *)IniName);
+			return(false);
+		}
 		char * token = strtok(line.data(), ",");
 		House = stricmp(token, "<none>") == 0 ? House_From_HousesType(HOUSE_FIRST) : House_From_Name(token);
 		if (House == NULL) return(false);
@@ -545,7 +551,11 @@ bool TriggerTypeClass::Read_INI(CCINIClass const & ini)
 
 		line = ini.Get_String(INI_EVENT_NAME, IniName);
 		if (!line.empty()) {
-			int count = atoi(strtok(line.data(), ","));
+			int count = MapRules::Event_Count(line);
+			if (count < atoi(line.c_str())) {
+				DebugString("[%s] %s holds %d of the %d events it announces\n", INI_EVENT_NAME, (char const *)IniName, count, atoi(line.c_str()));
+			}
+			strtok(line.data(), ",");
 			while (count) {
 				TEventClass * tevent = new TEventClass;
 				tevent->Read_INI();
@@ -557,7 +567,11 @@ bool TriggerTypeClass::Read_INI(CCINIClass const & ini)
 
 		line = ini.Get_String(INI_ACTION_NAME, IniName);
 		if (!line.empty()) {
-			int count = atoi(strtok(line.data(), ","));
+			int count = MapRules::Action_Count(line);
+			if (count < atoi(line.c_str())) {
+				DebugString("[%s] %s holds %d of the %d actions it announces\n", INI_ACTION_NAME, (char const *)IniName, count, atoi(line.c_str()));
+			}
+			strtok(line.data(), ",");
 			FirstAction = NULL;
 			TActionClass * last = NULL;
 
@@ -608,6 +622,15 @@ void TriggerTypeClass::Read_All(CCINIClass const & ini)
 
 	for (int index = 0; index < TriggerTypes.Count(); index++) {
 		TriggerTypes[index]->HeapID = index;
+	}
+
+	// A chain of linked triggers has to end.
+	for (int index = 0; index < TriggerTypes.Count(); index++) {
+		TriggerTypeClass * trigger = TriggerTypes[index];
+		if (MapRules::Chain_Reaches(trigger->LinkedTo, trigger, TriggerTypes.Count(), [](TriggerTypeClass const * link) {return(link->LinkedTo);})) {
+			DebugString("[%s] %s links back to itself, the link is dropped\n", INI_NAME, (char const *)trigger->IniName);
+			trigger->LinkedTo = NULL;
+		}
 	}
 }
 

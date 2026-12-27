@@ -71,6 +71,13 @@ class UnitTypeClass : public TechnoTypeClass
 		bool IsToHarvest;
 
 		/*
+		 * AerialHarvester= (default no): a wheeled harvester that harvests on the ground
+		 * and piggybacks VTOL flight (AirHarvLocomotionClass) to unload at an AerialRefinery=
+		 * structure or cross water, cliffs, and long distances.
+		 */
+		bool IsAerialHarvester;
+
+		/*
 		 * Does this unit harvest veins when it stops on a weed field? Only the weed eater
 		 * does this, and it unloads at a weeder building rather than a tiberium refinery.
 		 */
@@ -313,6 +320,10 @@ class UnitTypeClass : public TechnoTypeClass
 		// Presentation-only custom SHP idle frame range (not saved or CRC'd).
 		int StartIdleFrame;
 		int IdleFrames;
+
+		// The block an animal with Habitat= goes into hiding with (HideFrames=, StartHideFrame=; wildframes.h). None by default.
+		int HideFrames = 0;
+		int StartHideFrame = -1;
 
 		// Presentation-only wake animation settings (not saved or CRC'd).
 		AnimTypeClass const * WakeAnim;

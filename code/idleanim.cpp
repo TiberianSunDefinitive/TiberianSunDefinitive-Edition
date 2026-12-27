@@ -72,7 +72,7 @@ namespace
 		{"SONIC", "scan,sweep / tremble"},
 		{"STNK", "settle,shudder / nod"},
 		{"ART2", "settle,shudder / nod"},
-		{"TTNK", "scan,sweep,lift,settle / turretspin"},
+		{"TTNK", "scan,sweep,lift,settle / wave"},
 		{"HVR", "drift,sweep,lift / pirouette"},
 		{"LPST", "settle / sigh"},
 		{"NLPST", "settle / sigh"},
@@ -85,12 +85,32 @@ namespace
 		{"MOBWARN", "settle / sigh"},
 		{"ICBM", "settle / nod"},
 		{"FLMTNK", "settle,shudder / shake"},
+		{"TDFTNK", "settle,shudder / shake"},
+		{"MNTK", "settle / sigh"},
 		{"CAR", "settle / bounce"},
 		{"BUS", "settle / bounce"},
 		{"PICK", "settle / bounce"},
 		{"WINI", "settle / bounce"},
 		{"TRUCKA", "settle / bounce"},
 		{"TRUCKB", "settle / bounce"},
+		// Tokyo Blue-Zone 17-vehicle mixed-era fleet
+		{"TKKBOX", "settle / bounce"},
+		{"TKKOBV", "settle / bounce"},
+		{"TKKTR", "settle / bounce"},
+		{"TKSHOB", "settle / bounce"},
+		{"TKAMBU", "settle / bounce"},
+		{"TKKEI", "settle / bounce"},
+		{"TKTAXI", "drift,sweep,lift / pirouette"},
+		{"TKDELV", "settle / bounce"},
+		{"TKCLNR", "scan,sweep / tremble"},
+		{"TKMAIV", "scan,sweep / tremble"},
+		{"TKSHTL", "drift,sweep,lift / pirouette"},
+		{"TKSEDN", "settle / bounce"},
+		{"TKHATC", "settle / bounce"},
+		{"TKMPV", "settle / bounce"},
+		{"TKCPEX", "settle / bounce"},
+		{"TKCVAN", "settle / bounce"},
+		{"TKCROS", "settle / bounce"},
 		{"TD1TNK", "scan,sweep,lift,settle"},
 		{"TD2TNK", "scan,sweep,lift,settle"},
 		{"TD4TNK", "scan,sweep,lift,settle"},
@@ -219,13 +239,14 @@ namespace
 
 	unsigned Caps_Of(UnitTypeClass const * type)
 	{
+		unsigned const circle = (type->TurretArc <= 0 || type->TurretArc >= 180) ? unsigned(CAN_CIRCLE) : 0u;
 		if (type->IsVoxel) {
 			if (type->Voxel.VoxLib == nullptr) {
 				return(0);
 			}
 			unsigned caps = CAN_ROTATE | CAN_LIFT;
-			if (type->IsTurretEquipped && type->AuxVoxel.VoxLib != nullptr) {
-				caps |= CAN_TURRET | CAN_GUN;
+			if (type->IsTurretEquipped && (type->AuxVoxel.VoxLib != nullptr || type->AuxVoxel2.VoxLib != nullptr)) {
+				caps |= CAN_TURRET | CAN_GUN | circle;
 			}
 			bool const walker = type->Locomotor == CLSID_MechLocomotion || type->Locomotor == CLSID_WalkLocomotion;
 			if (walker && type->Voxel.MotLib != nullptr && type->Voxel.MotLib->Get_Frame_Count() > 1) {
@@ -238,7 +259,7 @@ namespace
 		}
 		unsigned caps = 0;
 		if (type->IsTurretEquipped) {
-			caps |= CAN_TURRET | CAN_LIFT;
+			caps |= CAN_TURRET | CAN_LIFT | circle;
 		}
 		if (type->WalkFrames > 1 && type->Facings == FACING_COUNT) {
 			caps |= CAN_WALK;
@@ -341,6 +362,7 @@ namespace
 		if (unit.IsInTransport || unit.IsSinking || unit.IsFalling || unit.IsTethered || unit.In_Radio_Contact()) return(false);
 		if (unit.Cloak != UNCLOAKED || unit.StunDuration > 0) return(false);
 		if (unit.TarCom != nullptr || unit.NavCom != nullptr) return(false);
+		if (unit.TertiaryTarget != nullptr && unit.Has_Contact_Tertiary()) return(false);
 		if (!Is_Waiting_Mission(unit.CurrentMission) || unit.MissionQueue != MISSION_NONE) return(false);
 		if (unit.IsDeploying || unit.IsUnloading || unit.IsDumping || unit.IsHarvesting || unit.IsFiring || unit.IsRotating || unit.IsInRecoilState) return(false);
 		if (unit.FiringSyncDelay >= 0 || unit.DeathCounter >= 0 || unit.CurrentTube >= 0) return(false);
@@ -632,4 +654,10 @@ int IdleAnim::Infantry_Draw_Lift(InfantryClass const & infantry)
 int IdleAnim::Infantry_Draw_Glance(InfantryClass const & infantry)
 {
 	return(Infantry_Standing_Idle(infantry) ? Infantry_Glance((uint32_t)infantry.ID, Clock()) : 0);
+}
+
+
+float IdleAnim::Infantry_Draw_Glance_Turn(InfantryClass const & infantry)
+{
+	return(Infantry_Standing_Idle(infantry) ? Infantry_Glance_Turn((uint32_t)infantry.ID, Clock()) : 0.0f);
 }

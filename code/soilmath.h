@@ -124,6 +124,42 @@ inline float Mean_Level(int height, int ramp)
 	return static_cast<float>(height) + 0.25f * static_cast<float>(sum);
 }
 
+// 4-bit mask (top, right, bottom, left = bits 0..3) of cell corners whose level changed.
+inline int Corner_Mask(int old_height, int old_ramp, int new_height, int new_ramp)
+{
+	int const oramp = (old_ramp >= 0 && old_ramp < RampCorners::COUNT) ? old_ramp : 0;
+	int const nramp = (new_ramp >= 0 && new_ramp < RampCorners::COUNT) ? new_ramp : 0;
+	int mask = 0;
+	for (int i = 0; i < RampCorners::CORNERS; ++i) {
+		int const oc = old_height + static_cast<int>(RampCorners::Levels[oramp][i]);
+		int const nc = new_height + static_cast<int>(RampCorners::Levels[nramp][i]);
+		if (oc != nc) {
+			mask |= (1 << i);
+		}
+	}
+	return (mask != 0) ? mask : 15;
+}
+
+// Ghost instance flag for soil collapse/raise: slab + 8 inside the 0..15 slab slot so fs_gputerrain.sc
+// distinguishes horizontal Worley soil clods (8..15) from vertical rock-cliff strata (0..7) within 24-bit float integers.
+inline float Soil_Ghost_Flag(int slab, int q)
+{
+	return CliffMath::GHOST_UNIT * static_cast<float>(1 + 8 + (slab & 7) + 16 * q);
+}
+
+inline bool Soil_Ghost_Decode(float flags, int & slab, int & q, bool & is_soil)
+{
+	int raw_slab = 0;
+	if (!CliffMath::Ghost_Decode(flags, raw_slab, q)) {
+		is_soil = false;
+		slab = 0;
+		return false;
+	}
+	is_soil = (raw_slab >= 8);
+	slab = raw_slab & 7;
+	return true;
+}
+
 // The look of a change: the levelling tool always settles, any other cause by the way the ground went.
 inline LookKind Look_Of(int cause, float old_mean, float new_mean)
 {

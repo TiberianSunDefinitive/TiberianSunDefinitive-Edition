@@ -24,6 +24,4 @@ Unlike a sonic weapon, a railgun does not give up its projectile's damage — [`
 
 The particle system named by [`AttachedParticleSystem=`](/keys/attachedparticlesystem/) is spawned along the beam, and neither of the object's weapons may fire again until it has burned out. While one is alive the reload delay is exactly [`ROF`](/keys/rof/): the house's rate of fire bias, the burst gaps and the random padding are all skipped, so the effect's own lifetime and `ROF` together decide the firing rate. A structure with more than one round left waits a single frame instead, so only the effect's own lifetime paces it.
 
-:::danger[A railgun with no particle system named crashes the game]
-Nothing checks that [`AttachedParticleSystem=`](/keys/attachedparticlesystem/) resolved to anything before the system is spawned, and the game stops the first time such a weapon fires. The beam is walked first, so its damage is dealt to everything under the line and the game then stops.
-:::
+With no system named the beam still deals its damage, and no trace is drawn along it.

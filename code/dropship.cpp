@@ -467,7 +467,7 @@ void Dropship_Screen(void)
 	if (Scen->AllowableUnits.Count() > 0) {
 		for (i = 0; i < Scen->AllowableUnits.Count(); ++i) {
 			TechnoTypeClass *techtype = Scen->AllowableUnits[i];
-			if ((techtype->Ownable & ownable_mask) && Scen->AllowableUnitMaximums[i] != 0) {
+			if (techtype->Fetch_RTTI() != RTTI_BUILDINGTYPE && (techtype->Ownable & ownable_mask) && Scen->AllowableUnitMaximums[i] != 0) {
 				candidates.Add(techtype);
 			}
 		}
@@ -1100,7 +1100,7 @@ void Draw_Cost(int cost, int maxcost, Surface & surface, Point2D const & drawpoi
 	static char cost_text[16];
 	static char max_text[24];
 
-	sprintf(cost_text, "%s%d", title, cost);
+	std::snprintf(cost_text, sizeof(cost_text), "%s%d", title, cost);
 	sprintf(max_text, "%s%d", title, maxcost);
 
 	int x1, x2;
@@ -1157,7 +1157,7 @@ void Draw_Unit_Info(Surface *surface, ConvertClass *drawer, TechnoTypeClass *tec
 		char armament[40];
 		char armor[32];
 
-		sprintf(name, "Name: %s", techtype->GivenName.c_str());
+		std::snprintf(name, sizeof(name), "Name: %s", techtype->GivenName.c_str());
 
 		if (allowed) {
 			sprintf(cost, "Cost: %d", techtype->Raw_Cost());
@@ -1166,7 +1166,7 @@ void Draw_Unit_Info(Surface *surface, ConvertClass *drawer, TechnoTypeClass *tec
 		}
 
 		if (techtype->Get_Weapon(0)->Weapon != NULL) {
-			sprintf(armament, "Armament: %s", techtype->Get_Weapon(0)->Weapon->GivenName.c_str());
+			std::snprintf(armament, sizeof(armament), "Armament: %s", techtype->Get_Weapon(0)->Weapon->GivenName.c_str());
 		} else {
 			sprintf(armament, "Armament: NONE");
 		}
@@ -1180,9 +1180,9 @@ void Draw_Unit_Info(Surface *surface, ConvertClass *drawer, TechnoTypeClass *tec
 			scheme = Fetch_Scheme_By_Name("Red");
 		}
 
-		Fancy_Text_Print(name, *HiddenSurface, HiddenSurface->Get_Rect(), Point2D(_xpos, _ypos) + point, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
-		Fancy_Text_Print(armament, *HiddenSurface, HiddenSurface->Get_Rect(), Point2D(_xpos, _ypos + _offset) + point, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
-		Fancy_Text_Print(armor, *HiddenSurface, HiddenSurface->Get_Rect(), Point2D(_xpos, _ypos + _offset * 2) + point, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
+		Fancy_Text_Print("%s", *HiddenSurface, HiddenSurface->Get_Rect(), Point2D(_xpos, _ypos) + point, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW), name);
+		Fancy_Text_Print("%s", *HiddenSurface, HiddenSurface->Get_Rect(), Point2D(_xpos, _ypos + _offset) + point, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW), armament);
+		Fancy_Text_Print("%s", *HiddenSurface, HiddenSurface->Get_Rect(), Point2D(_xpos, _ypos + _offset * 2) + point, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW), armor);
 		Fancy_Text_Print(cost, *HiddenSurface, HiddenSurface->Get_Rect(), Point2D(_xpos, _ypos + _offset * 3) + point, scheme, TBLACK, TextPrintType(TPF_6PT_GRAD|TPF_FULLSHADOW));
 	}
 

@@ -31,13 +31,13 @@
 /// <param name="entry">The rules text describing the member, as quantity and type name.</param>
 EnlistedMemberClass::EnlistedMemberClass(char const * entry)
 {
-	char name[64];
-	int quantity;
+	char name[64] = "";
+	int quantity = 0;
 
 	Quantity = 0;
 	Class = NULL;
 
-	sscanf(entry, "%d,%s", &quantity, name);
+	sscanf(entry, "%d,%63s", &quantity, name);
 
 	Quantity = quantity;
 

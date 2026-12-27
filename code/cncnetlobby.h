@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 
@@ -63,6 +64,18 @@ enum ErrorResultType {
 bool Same_Nick(std::string const & a, std::string const & b);
 int Chat_Lobby_Index(std::string const & channel);
 int Parse_Wait_Seconds(std::string const & text);
+
+// The first line of a received message, keeping no control characters but those chat formatting uses.
+std::string First_Line(std::string_view text);
+
+// A text without control characters, fit to be one value in the launch file.
+std::string Launch_Text(std::string_view text);
+
+// Is this the channel of a room as this client names its own: "#cncnet-ts-game" and seven digits?
+bool Is_Room_Channel(std::string_view channel);
+
+// Who comes to a lobby's channels and what is said there. Of all received lines these are missed least.
+bool Is_Passing_Line(std::string_view line);
 
 class LobbyStateMachine
 {

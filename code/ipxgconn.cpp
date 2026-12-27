@@ -42,6 +42,7 @@
 #include "ipxgconn.h"
 
 #include "dbgprint.h"
+#include "stimer.h"
 
 #include <cstdio>
 #include <cstring>
@@ -92,6 +93,9 @@ IPXGlobalConnClass::IPXGlobalConnClass (int numsend, int numreceive,
 	}
 
 	LastRXIndex = 0;
+
+	// The other machines still remember the numbers of the channel this one replaces.
+	FirstPacketID = static_cast<unsigned int>(SystemTimerClass()()) * 64;
 
 }	/* end of IPXGlobalConnClass */
 
@@ -171,7 +175,7 @@ int IPXGlobalConnClass::Send_Packet (void * buf, int buflen,
 	allows us to determine if an ACK packet we receive later goes with this
 	packet; it doesn't let us detect re-sends of other systems' packets.
 	------------------------------------------------------------------------*/
-	((GlobalHeaderType *)PacketBuf)->Header.PacketID = Queue->Send_Total();
+	((GlobalHeaderType *)PacketBuf)->Header.PacketID = FirstPacketID + Queue->Send_Total();
 
 	/*------------------------------------------------------------------------
 	Set the product ID for this packet.
@@ -294,7 +298,11 @@ int IPXGlobalConnClass::Receive_Packet (void * buf, int buflen,
 					// Don't send an ack if we didn't have room to store the packet.
 					//..................................................................
 					send_ack = false;
-					DebugString("Failed to queue incoming packet. Ack not sent\n");
+					static unsigned int refused = 0;
+					refused++;
+					if ((refused & (refused - 1)) == 0) {
+						DebugString("Failed to queue incoming packet. Ack not sent, %u so far\n", refused);
+					}
 				}
 			}
 
@@ -351,9 +359,10 @@ int IPXGlobalConnClass::Receive_Packet (void * buf, int buflen,
 				NetAdmission::ConnectionResult const entry = NetAdmission::Admit_Connection_Packet(entry_bytes, sizeof(GlobalHeaderType), static_cast<std::size_t>(MaxPacketLen));
 
 				/*...............................................................
-				If ACK is for this entry, mark it
+				If ACK is for this entry and from the machine it went to, mark it
 				...............................................................*/
-				if (entry.Succeeded() && packet.PacketID == entry.PacketID && entry.Code == PACKET_DATA_ACK) {
+				if (entry.Succeeded() && packet.PacketID == entry.PacketID && entry.Code == PACKET_DATA_ACK
+					&& *(IPXAddressClass *)send_entry->ExtraBuffer == *address) {
 					send_entry->IsACK = 1;
 					break;
 				}

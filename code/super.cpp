@@ -44,6 +44,7 @@
 #include "always.h"
 
 #include "super.h"
+#include "flare.h"
 
 #include "_map.h"
 #include "_rules.h"
@@ -84,6 +85,7 @@
 #include "supercost.h"
 #include "superdeploy.h"
 #include "supportcheck.h"
+#include "vehdroppod.h"
 #include "rules.h"
 #include "savestamps.h"
 #include "savestream.h"
@@ -478,6 +480,11 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 {
 	if (Class->UseChargeDrain) {
 		if (House->Is_Human_Player() || AIFix::New_Powers(House)) {	// tactics-2441: new seats drain and conserve charge
+			// Without its building, or with it switched off, the defence can only be lowered.
+			if (!IsPresent || IsSuspended) {
+				Deactivate_Firestorm(0, false);
+				return(false);
+			}
 			if (ChargeDrainState == FIRESTORM_ON) {
 				ChargeDrainState = READY;
 				Control = Class->RechargeTime - Control.Value() / Rule->ChargeToDrainRatio;
@@ -514,7 +521,7 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 		}
 		// The refusal for a lack of credits is the simulation's own, so a modified client cannot fire for free.
 		// Every check that could stop the call once paid is made here, before the money is taken.
-		int const refusal = Class->IsSupportPower ? Class->Support_Refusal(cell, House) : SupportCheck::REFUSE_NONE;
+		int const refusal = (Class->IsSupportPower || Class->Has_Drop_Pod_Payload()) ? Class->Support_Refusal(cell, House) : SupportCheck::REFUSE_NONE;
 		if (refusal != SupportCheck::REFUSE_NONE || Is_Unaffordable()) {
 			if (player) {
 				DebugString("Support power %s of %s at %d,%d refused: %s\n", Class->Name(), (char const *)House->IniName,
@@ -992,7 +999,7 @@ Cell SuperClass::Support_Landing_Cell(SuperWeaponTypeClass const * type, Cell co
 			return(false);
 		}
 		CellClass const & here = Map[cell];
-		facts.Occupied = here.Cell_Occupier() != NULL;
+		facts.Occupied = here.Cell_Solid_Occupier() != NULL;
 		facts.Clear = here.Is_Clear_To_Move(SPEED_TRACK, false, false);
 		facts.Bridge = here.IsUnderBridge || here.WasUnderBridge;
 		facts.Burrow = !tunnelling || here.Can_Burrow_Here();
@@ -1001,6 +1008,41 @@ Cell SuperClass::Support_Landing_Cell(SuperWeaponTypeClass const * type, Cell co
 	int x = 0;
 	int y = 0;
 	if (!SupportCheck::Find_Landing(want.X, want.Y, 8, accept, x, y)) {
+		return(CELL_NONE);
+	}
+	return(Cell(x, y));
+}
+
+
+Cell SuperClass::Drop_Pod_Landing_Cell(SuperWeaponTypeClass const * type, Cell const & want)
+{
+	if (type == NULL || !type->Has_Drop_Pod_Payload()) {
+		return(CELL_NONE);
+	}
+	int const radius = std::max(type->Area_Radius(), 3);
+	auto accept = [&](int x, int y) {
+		Cell const cell(x, y);
+		if (!Map.In_Local_Radar(cell)) {
+			return(false);
+		}
+		CellClass const & here = Map[cell];
+		if (here.Cell_Solid_Occupier() != NULL || here.Cell_Building() != NULL || here.IsUnderBridge || here.WasUnderBridge) {
+			return(false);
+		}
+		for (int i = 0; i < type->Payload.Count(); i++) {
+			TechnoTypeClass const * entry = type->Payload[i];
+			if (entry == NULL || entry->RTTI == RTTI_AIRCRAFTTYPE) {
+				continue;
+			}
+			if (here.Is_Clear_To_Move(entry->Speed, false, false)) {
+				return(true);
+			}
+		}
+		return(false);
+	};
+	int x = 0;
+	int y = 0;
+	if (!SupportCheck::Find_Landing(want.X, want.Y, radius, accept, x, y)) {
 		return(CELL_NONE);
 	}
 	return(Cell(x, y));
@@ -1793,8 +1835,33 @@ void SuperClass::Place(Cell const & cell, bool player)
 		}
 
 		case SUPER_DROP_PODS:
-			Drop_Pods(cell);
-			Speak_To_Rivals(Class, House, VOX_ENEMY_DROPPODS_INCOMING);
+			if (Class->Has_Drop_Pod_Payload()) {
+				int const landed = Drop_Pod_Payload(cell);
+				if (landed > 0) {
+					Support_Sounds(Class, House, cell);
+					if (player) {
+						Speak(VOX_REINFORCEMENTS);
+					}
+					Speak_To_Rivals(Class, House, VOX_ENEMY_DROPPODS_INCOMING);
+				} else if (VehDropPod::Needs_Support_Refund(Class->IsSupportPower, landed)) {
+					Support_Refund(Class, House, Class->Cost, 1, 1, "no drop pod could land");
+				} else {
+					_PlacingParts = 1;
+					_PlacingOf = 1;
+				}
+			} else {
+				Drop_Pods(cell);
+				Speak_To_Rivals(Class, House, VOX_ENEMY_DROPPODS_INCOMING);
+			}
+			if (player) {
+				Map.IsTargettingMode = SUPER_NONE;
+			}
+			House->IsRecalcNeeded = true;
+			break;
+
+		case SUPER_ILLUM_FLARE:
+			Flare::Spawn(House->HeapID, FlareLogic::FlareKind::ILLUMINATION, cell);
+			Support_Sounds(Class, House, cell);
 			if (player) {
 				Map.IsTargettingMode = SUPER_NONE;
 			}
@@ -1943,15 +2010,11 @@ void SuperClass::Place(Cell const & cell, bool player)
 				}
 			}
 
-			if (hsbuilding) {
+			UnitTypeClass const * const seeker = (House->ActLike == HOUSE_GOOD) ? Rule->GDIHunterSeeker : Rule->NodHunterSeeker;
+			if (hsbuilding != NULL && seeker != NULL) {
 				Cell nearby = Map.Nearby_Location(hsbuilding->PositionCoord.As_Cell(), SPEED_FOOT);
 				if (Map.In_Local_Radar(nearby)) {
-					UnitClass * hs;
-					if (House->ActLike == HOUSE_GOOD) {
-						hs = new UnitClass(Rule->GDIHunterSeeker, House);
-					} else {
-						hs = new UnitClass(Rule->NodHunterSeeker, House);
-					}
+					UnitClass * hs = new UnitClass(seeker, House);
 					if (!hs->Unlimbo(nearby, DIR_E)) {
 						delete hs;
 					} else {
@@ -2104,7 +2167,7 @@ void SuperClass::Drop_Pods(Cell const & cell) const
 	int toplace = count;
 	int attempts = 3 * count;
 
-	while (toplace && attempts--) {
+	while (toplace > 0 && attempts--) {
 		InfantryClass * inf = (InfantryClass *)(((Random_Double(0.0, 1.0) < 0.5) ? inftype : altinftype)->Create_One_Of(House));
 
 		Cell nearby = Map.Nearby_Location(working_cell, SPEED_FOOT, -1, MZONE_INFANTRY, false, Point2D(1,1), false, false, false, false);
@@ -2138,4 +2201,100 @@ void SuperClass::Drop_Pods(Cell const & cell) const
 			inf->Delete_Me();
 		}
 	}
+}
+
+
+int SuperClass::Drop_Pod_Payload(Cell const & cell) const
+{
+	TechnoTypeClass const * pool[VehDropPod::MAX_PICK_COUNT];
+	int pool_count = 0;
+	for (int i = 0; i < Class->Payload.Count() && pool_count < VehDropPod::MAX_PICK_COUNT; i++) {
+		TechnoTypeClass const * entry = Class->Payload[i];
+		if (entry == NULL || entry->RTTI == RTTI_AIRCRAFTTYPE || entry->RTTI == RTTI_BUILDINGTYPE) {
+			continue;
+		}
+		pool[pool_count++] = entry;
+	}
+	if (pool_count <= 0) {
+		return(0);
+	}
+
+	int selected[VehDropPod::MAX_PICK_COUNT];
+	int const to_drop = VehDropPod::Select_Payload_Indices(pool_count, Class->DropPodPickCount, selected, VehDropPod::MAX_PICK_COUNT, [](int n) {
+		return(Random_Pick(0, n - 1));
+	});
+
+	int const strength_pct = Class->Strength_Percent(House);
+	bool const apply_strength = VehDropPod::Should_Apply_Strength(Class->IsSupportPower, strength_pct);
+	double const strength = strength_pct / 100.0;
+	int const search_radius = std::max(Class->Area_Radius(House), 4);
+
+	VehDropPod::DropCell used[VehDropPod::MAX_PICK_COUNT];
+	int used_count = 0;
+	int landed = 0;
+	Cell working_cell = cell;
+
+	for (int i = 0; i < to_drop; i++) {
+		TechnoTypeClass const * entry = pool[selected[i]];
+		ScenarioInit++;
+		FootClass * foot = (FootClass *)entry->Create_One_Of(House);
+		ScenarioInit--;
+		if (foot == NULL) {
+			continue;
+		}
+
+		auto accept = [&](int x, int y) {
+			if (VehDropPod::Is_Cell_Used(x, y, used, used_count)) {
+				return(false);
+			}
+			Cell const candidate(x, y);
+			if (!Map.In_Local_Radar(candidate)) {
+				return(false);
+			}
+			CellClass const & here = Map[candidate];
+			if (here.Cell_Building() != NULL || here.IsUnderBridge || here.WasUnderBridge) {
+				return(false);
+			}
+			return(foot->Can_Enter_Cell(&here) == MOVE_OK);
+		};
+
+		int lx = 0;
+		int ly = 0;
+		if (!SupportCheck::Find_Landing(working_cell.X, working_cell.Y, search_radius, accept, lx, ly)) {
+			foot->Delete_Me();
+			continue;
+		}
+
+		Cell const nearby(lx, ly);
+		if (Class->DropPodElite) {
+			foot->Veterancy.Set_Elite(true);
+		}
+		if (apply_strength) {
+			foot->FirepowerBias *= strength;
+			foot->ArmorBias *= strength;
+		}
+		foot->Link_DropPod();
+		foot->PositionCoord = nearby;
+		foot->Assign_Destination(&Map[nearby]);
+		foot->Locomotion->Move_To(Coord(nearby));
+		if (!foot->IsInLimbo) {
+			foot->Look();
+			foot->Assign_Mission(MISSION_GUARD_AREA);
+			foot->Commence();
+			used[used_count++] = VehDropPod::DropCell{ nearby.X, nearby.Y };
+			landed++;
+			FacingType const start_dir = Random_Pick(FACING_N, FACING_NW);
+			for (int offset = 0; offset < FACING_COUNT; offset++) {
+				FacingType const dir = (FacingType)((start_dir + offset) % FACING_COUNT);
+				Cell const next = Adjacent_Cell(nearby, dir);
+				if (Map.In_Local_Radar(next) && !VehDropPod::Is_Cell_Used(next.X, next.Y, used, used_count) && foot->Can_Enter_Cell(&Map[next]) == MOVE_OK) {
+					working_cell = next;
+					break;
+				}
+			}
+		} else {
+			foot->Delete_Me();
+		}
+	}
+	return(landed);
 }

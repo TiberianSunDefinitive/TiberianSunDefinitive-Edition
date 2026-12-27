@@ -7,7 +7,7 @@ when_omitted:
   value: "1"
 ---
 
-A system emits on the frames whose number divides by this interval, so a smoke plume set to `10` puts out a particle roughly once every two thirds of a second. Only the `Smoke` and `Fire` behaviors reach it; the rest of the [behaviors](/keys/behaveslike/#scope-particlesystemtype) never consult it.
+A system emits on the frames whose number divides by this interval, so a smoke plume set to `10` puts out a particle roughly once every two thirds of a second. A figure below `1` counts as `1`. Only the `Smoke` and `Fire` behaviors reach it; the rest of the [behaviors](/keys/behaveslike/#scope-particlesystemtype) never consult it.
 
 ```ini title="rules.ini"
 [MySmokeSys] ; a ParticleSystemType registered in [ParticleSystems]
@@ -23,7 +23,3 @@ A smoke system keeps a working interval of its own that starts here and is stret
 A fire system holds the interval fixed at this figure — `Slowdown` never reaches it — and emits on one further schedule besides: while its firer has a target and its body is still turning, it also emits every third frame, so a stream thickens as the shooter comes around.
 
 A structure that is knocked to half strength stretches its [`NaturalParticleSystem`](/keys/naturalparticlesystem/)'s working interval by half again on the spot, so the plume immediately thins and reaches its cutoff sooner than an undamaged one would.
-
-:::danger[`SpawnFrames=0` crashes the game]
-Both routines divide the frame counter by the interval without checking it first. A `Smoke` or `Fire` system set to zero crashes the game on the first frame one of its systems runs.
-:::

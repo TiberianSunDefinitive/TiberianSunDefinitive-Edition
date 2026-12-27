@@ -22,6 +22,7 @@
 #include "builtype.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "crc.h"
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
@@ -32,10 +33,12 @@
 #include "overtype.h"
 #include "harvesterexit.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "tube.h"
 #include "unit.h"
 #include "unittype.h"
+#include "vehicledynamics.h"
 
 #include "tube.hh"
 #include "voxel.h"
@@ -59,7 +62,11 @@ HoverLocomotionClass::HoverLocomotionClass(void) :
 	WasShoved(false),
 	ShoveAccum(0),
 	WasPushed(false),
-	CombatHoldUntil(0)
+	CombatHoldUntil(0),
+	DriftX_Q8(0),
+	DriftY_Q8(0),
+	PrevMoveDir16(0),
+	HasHoverDyn(false)
 {
 }
 
@@ -224,15 +231,40 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 
 		int height = LinkedTo->Height;
 		int speed = LinkedTo->Current_Speed() * Acceleration;
-		DirType direction = Direction(LinkedTo->Center_Coord(), HeadToCoord);
+		bool const use_hover_dyn = (Rule != NULL && Rule->IsVehicleDynamics && !LinkedTo->IsTethered && !WasPushed);
+		Coord base_pos = LinkedTo->PositionCoord;
+		if (use_hover_dyn && HasHoverDyn) {
+			base_pos.X -= DriftX_Q8 / VehicleDynamics::Q8;
+			base_pos.Y -= DriftY_Q8 / VehicleDynamics::Q8;
+		}
+		DirType direction = Direction(base_pos, HeadToCoord);
 
 		if (speed == 0 && !LinkedTo->Is_Immobilized() && BASECLASS::Is_Powered() && (Rule->HoverMoveWhileTurning ? abs((int)(short)(direction.As_Int() - Facing.Current().As_Int())) <= 0x6000 : Facing.Current().Is_Complete_Turn(direction, 0))) {
 			Start();
 			speed = LinkedTo->Current_Speed() * Acceleration;
 		}
 
-		if (speed >= Point2D(LinkedTo->PositionCoord).Distance_To(HeadToCoord)) {
+		if (speed >= Point2D(base_pos).Distance_To(HeadToCoord)) {
+			bool const arriving_final = (LinkedTo->StunDuration > 0 || !BASECLASS::Is_Powered()
+				|| (LinkedTo->Path[0] == FACING_NONE && DestinationCoord == COORD_NONE)
+				|| (DestinationCoord != COORD_NONE && HeadToCoord.As_Cell() == DestinationCoord.As_Cell()));
+			if (!use_hover_dyn || arriving_final) {
+				DriftX_Q8 = 0;
+				DriftY_Q8 = 0;
+				if (arriving_final) {
+					HasHoverDyn = false;
+				}
+			}
 			Coord snapped = HeadToCoord;
+			if (use_hover_dyn && HasHoverDyn) {
+				Coord drifted(snapped.X + DriftX_Q8 / VehicleDynamics::Q8, snapped.Y + DriftY_Q8 / VehicleDynamics::Q8, snapped.Z);
+				if (drifted.As_Cell() == snapped.As_Cell()) {
+					snapped = drifted;
+				} else {
+					DriftX_Q8 = 0;
+					DriftY_Q8 = 0;
+				}
+			}
 			snapped.Z = Map.Get_Height_GL(snapped);
 			if (snapped.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
 				LinkedTo->Mark(MARK_UP);
@@ -271,6 +303,9 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 
 			if (stunned_or_unpowered || (LinkedTo->Path[0] == FACING_NONE && DestinationCoord == COORD_NONE)) {
 				HeadToCoord = COORD_NONE;
+				DriftX_Q8 = 0;
+				DriftY_Q8 = 0;
+				HasHoverDyn = false;
 				if (MoveRecovery::Should_Clear_Order_On_Stop(false, stunned_or_unpowered)) {
 					Stop();
 				} else {
@@ -328,6 +363,11 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 				}
 			}
 			height = LinkedTo->Height;
+			base_pos = LinkedTo->PositionCoord;
+			if (use_hover_dyn && HasHoverDyn) {
+				base_pos.X -= DriftX_Q8 / VehicleDynamics::Q8;
+				base_pos.Y -= DriftY_Q8 / VehicleDynamics::Q8;
+			}
 		}
 
 		if (speed > 0 && HeadToCoord != COORD_NONE) {
@@ -345,9 +385,54 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 			*/
 			DirType travel = Facing.Current();
 			if (Rule->HoverMoveWhileTurning && HeadToCoord != COORD_NONE) {
-				travel = Direction(LinkedTo->Center_Coord(), HeadToCoord);
+				travel = Direction(use_hover_dyn ? base_pos : LinkedTo->Center_Coord(), HeadToCoord);
 			}
-			coord = Move_Coord(coord, travel, speed);
+			Coord const old_coord = coord;
+			if (use_hover_dyn) {
+				Coord const next_base = Move_Coord(base_pos, travel, speed);
+				uint16_t const move_dir16 = static_cast<uint16_t>(travel.As_Int() & 0xFFFF);
+				int const dist_to_dest = (DestinationCoord != COORD_NONE)
+					? Point2D(next_base).Distance_To(Point2D(DestinationCoord))
+					: Point2D(next_base).Distance_To(Point2D(HeadToCoord));
+				int const wind_dir8 = IonStormClass::Weather_Is_Active() ? IonStormClass::Sim_Wind_Direction() : 0;
+				int const wind_spd = IonStormClass::Weather_Is_Active() ? IonStormClass::Sim_Wind_Speed() : 0;
+				bool const suppress_drift = LinkedTo->IsOnBridge
+					|| Map[next_base].IsUnderBridge
+					|| (LinkedTo->CurrentTube >= TUBE_FIRST);
+				int dx_drift = 0;
+				int dy_drift = 0;
+				VehicleDynamics::Step_Hover_Drift_Q8(
+					move_dir16,
+					PrevMoveDir16,
+					HasHoverDyn,
+					speed,
+					dist_to_dest,
+					BASECLASS::Is_Powered() != 0,
+					Map[next_base].Ramp,
+					wind_dir8,
+					wind_spd,
+					suppress_drift,
+					DriftX_Q8,
+					DriftY_Q8,
+					dx_drift,
+					dy_drift);
+				PrevMoveDir16 = move_dir16;
+				HasHoverDyn = true;
+
+				Coord cand(next_base.X + DriftX_Q8 / VehicleDynamics::Q8, next_base.Y + DriftY_Q8 / VehicleDynamics::Q8, next_base.Z);
+				Cell const cand_cell = cand.As_Cell();
+				Cell const old_cell = old_coord.As_Cell();
+				Cell const head_cell = HeadToCoord.As_Cell();
+				if (Map.In_Radar(cand_cell) && (cand_cell == old_cell || cand_cell == head_cell)) {
+					coord = cand;
+				} else {
+					DriftX_Q8 = 0;
+					DriftY_Q8 = 0;
+					coord = next_base;
+				}
+			} else {
+				coord = Move_Coord(coord, travel, speed);
+			}
 			if (coord.As_Cell() != LinkedTo->Get_Coord().As_Cell()) {
 				LinkedTo->Mark(MARK_UP);
 				LinkedTo->PositionCoord = coord;
@@ -385,6 +470,28 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 	}
 
 	Gravity_AI();
+
+	if (Rule != NULL && Rule->IsVehicleDynamics && LinkedTo != NULL && LinkedTo->IsActive
+		&& !BASECLASS::Is_Powered() && LinkedTo->HeightAGL > 0 && !LinkedTo->IsOnBridge) {
+		int const ramp = Map[LinkedTo->PositionCoord].Ramp;
+		if (ramp != 0) {
+			int dx_drift = 0;
+			int dy_drift = 0;
+			VehicleDynamics::Step_Hover_Drift_Q8(
+				PrevMoveDir16, PrevMoveDir16, HasHoverDyn, 0, 512, false, ramp, 0, 0, false,
+				DriftX_Q8, DriftY_Q8, dx_drift, dy_drift);
+			HasHoverDyn = true;
+			if (dx_drift != 0 || dy_drift != 0) {
+				Coord cand(LinkedTo->PositionCoord.X + dx_drift, LinkedTo->PositionCoord.Y + dy_drift, LinkedTo->PositionCoord.Z);
+				if (cand.As_Cell() == LinkedTo->PositionCoord.As_Cell()) {
+					bool const wasdown = LinkedTo->IsDown;
+					LinkedTo->IsDown = false;
+					LinkedTo->PositionCoord = cand;
+					LinkedTo->IsDown = wasdown;
+				}
+			}
+		}
+	}
 
 	if (WasShoved) {
 		if (Is_Powered()) {
@@ -628,7 +735,7 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 		}
 
 		Cell c = HeadToCoord;
-		if (LinkedTo->Path[1] == FACING_COUNT && Map[c].Has_Tunnel() && !Map[c].Can_Enter_Tunnel(LinkedTo)) {
+		if (LinkedTo->Is_Tunnel_Shut(Map[c])) {
 			HeadToCoord = COORD_NONE;
 			Stop_Driver();
 			LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
@@ -811,6 +918,9 @@ void HoverLocomotionClass::Stop(void)
 	LinkedTo->Assign_Destination(NULL);
 	Acceleration = 0;
 	Height = 0;
+	DriftX_Q8 = 0;
+	DriftY_Q8 = 0;
+	HasHoverDyn = false;
 	LinkedTo->Set_Speed(0);
 }
 
@@ -834,6 +944,9 @@ void HoverLocomotionClass::Stop_Driver(void)
 {
 	Acceleration = 0;
 	Height = 0;
+	DriftX_Q8 = 0;
+	DriftY_Q8 = 0;
+	HasHoverDyn = false;
 	LinkedTo->Set_Speed(0);
 	if (HeadToCoord != COORD_NONE) {
 		LinkedTo->Clear_Occupy_Bit(HeadToCoord);
@@ -1417,6 +1530,29 @@ void HoverLocomotionClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(CombatHoldUntil);
 	} else if (stream.Is_Loading()) {
 		CombatHoldUntil = 0;
+	}
+	if (stream.Version() >= SaveStamps::Flight_And_Vehicle_Dynamics) {
+		stream.Serialize(DriftX_Q8);
+		stream.Serialize(DriftY_Q8);
+		stream.Serialize(PrevMoveDir16);
+		stream.Serialize(HasHoverDyn);
+	} else if (stream.Is_Loading()) {
+		DriftX_Q8 = 0;
+		DriftY_Q8 = 0;
+		PrevMoveDir16 = 0;
+		HasHoverDyn = false;
+	}
+}
+
+
+void HoverLocomotionClass::Compute_CRC(CRCEngine & crc) const
+{
+	// Skip hashing while inactive so OFF checksums remain identical.
+	if (HasHoverDyn || DriftX_Q8 != 0 || DriftY_Q8 != 0 || PrevMoveDir16 != 0) {
+		crc(DriftX_Q8);
+		crc(DriftY_Q8);
+		crc(PrevMoveDir16);
+		crc(HasHoverDyn);
 	}
 }
 

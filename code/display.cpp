@@ -88,9 +88,12 @@
 
 #include "display.h"
 #include "actioncursorreg.h"
+#include "airlook.h"
 #include "engcursor.h"
 #include "gamemode.h"
+#include "icefx.h"
 #include "init.h"
+#include "mapbounds.h"
 #include "mouse.h"
 #include "shroudsync.h"
 #include "simcache.h"
@@ -116,10 +119,10 @@
 #include "animtype.h"
 #include "astar.h"
 #include "beacon.h"
+#include "flare.h"
 #include "buildplan.h"
 #include "paveplan.h"
 #include "rulegate.h"
-#include "wallreach.h"
 #include "dropmode.h"
 #include "bsurface.h"
 #include "building.h"
@@ -149,7 +152,9 @@
 #include "isotype.h"
 #include "keyboard.h"
 #include "language/language.h"
+#include "light.h"
 #include "logic.h"
+#include "lzopipe.h"
 #include "mixfile.h"
 #include "ordermode.h"
 #include "overtype.h"
@@ -512,7 +517,7 @@ void DisplayClass::Cancel_Pending_Placement(void)
 	if (PendingObjectPtr && PendingObjectPtr->Is_Techno()) {
 		BuildPlan::Cursor_Put_Away();	// A wall that planned is handed back (buildplan.h).
 	}
-	BuildPlan::Clear();
+	BuildPlan::Abort_Drag();	// The queued walls and the waiting placements belong to the match and stay.
 	PavePlan::Clear();
 	PendingObjectPtr = NULL;
 	PendingObject = NULL;
@@ -594,58 +599,7 @@ bool DisplayClass::Passes_Proximity_Check(ObjectTypeClass const * object, Houses
 		return(true);
 	}
 
-	BuildingTypeClass const * building = (BuildingTypeClass const *)object;
-
-	int height = building->Height();
-	int width = building->Width();
-
-	int adj = (building->Adjacent + 1);
-
-	int tryX = trycell.X;
-	int tryY = trycell.Y;
-
-	int xmin = tryX - adj;
-	int ymin = tryY - adj;
-
-	int xmax = xmin + ((2 * adj) + width);
-	int ymax = ymin + ((2 * adj) + height);
-
-	bool retval = false;
-
-	// A levelling pad may pave under the player's structures, so its own cells count too (paveplan.h).
-	bool const inside_counts = building->ToTile != NULL && building->IsPaveLevels && RuleGate::Pavement_Levels();
-	bool const walls_not_base = RuleGate::Walls_Not_Base();
-
-	/*
-	**	Scan through all cells that the building foundation would cover. If any adjacent
-	**	cells to these are of friendly persuasion, then consider the proximity check to
-	**	have been a success.
-	*/
-	for (int x = xmin; x < xmax; x++) {
-		for (int y = ymin; y < ymax; y++) {
-			Cell newcell(x, y);
-
-			if (inside_counts || (short)x < tryX || (short)x >= tryX + width || (short)y < tryY || (short)y >= tryY + height) {
-				CellClass * cellptr = &Map[newcell];
-
-				/*
-				**	The special cell ownership flag allows building adjacent
-				**	to friendly walls and bibs even though there is no official
-				**	building located there.
-				*/
-				//BG: Modified so only walls can be placed next to walls - buildings can't.
-				// A garrisoned civilian structure is held, not built, so it never extends the
-				// occupier's base; under the Definitive rules neither do walls (wallreach.h).
-				BuildingClass * newbase = cellptr->Cell_Building();
-				bool const base_there = newbase != NULL && house >= 0 && house < Houses.Count() && BuildPlan::Is_Build_Anchor_For(newbase, Houses[house]);
-				if (WallReach::Is_Source(building->IsWall, cellptr->Owner == house, base_there, walls_not_base)) {
-					retval = true;
-				}
-			}
-		}
-	}
-
-	return(retval);
+	return(BuildPlan::Is_Near_Base(PlayerPtr, (BuildingTypeClass const *)object, trycell));
 }
 
 
@@ -1977,7 +1931,7 @@ static bool Is_Selection_Action(ActionType action)
 bool DisplayClass::Click_Mode_Active(void) const
 {
 	return(PendingObjectPtr != NULL || PendingObject != NULL || IsRepairMode || IsSellMode || IsPowerMode
-		|| IsTargettingMode != SUPER_NONE || IsWaypointMode || Beacon_Is_Placing() || Drop_LZ_Is_Placing() || Order_Mode() != ORDER_MODE_NONE);
+		|| IsTargettingMode != SUPER_NONE || IsWaypointMode || Beacon_Is_Placing() || Drop_LZ_Is_Placing() || Flare::Is_Placing() || Order_Mode() != ORDER_MODE_NONE);
 }
 
 
@@ -2017,7 +1971,7 @@ void DisplayClass::Mouse_Right_Release(Point2D const & point)
 	}
 
 	// A right click leaves team beacon placement, as it does the other modes (beacon.h).
-	if (Beacon_Cancel_Placement() || Drop_LZ_Cancel() || Order_Mode_Cancel()) {
+	if (Beacon_Cancel_Placement() || Drop_LZ_Cancel() || Flare::Cancel_Placement() || Order_Mode_Cancel()) {
 		Set_Default_Mouse(MOUSE_NORMAL, Map.IsSmall);
 		return;
 	}
@@ -2080,7 +2034,7 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 	IsTentative = false;
 
 	// While a team beacon is being placed the cursor is the placement marker (beacon.h).
-	if (Beacon_Is_Placing() || Drop_LZ_Is_Placing()) {
+	if (Beacon_Is_Placing() || Drop_LZ_Is_Placing() || Flare::Is_Placing()) {
 		int const beacon_aid = MouseClass::ActionRegistry.Find_By_Name("PlaceBeacon");
 		if (beacon_aid >= 0 && MouseClass::ActionRegistry.Is_Overridden(beacon_aid)) {
 			Set_Default_Mouse_ID(MouseClass::ActionRegistry.Cursor_For(beacon_aid, shadow && object == NULL), wsmall);
@@ -2552,6 +2506,10 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		IsTentative = false;
 		return;
 	}
+	if (!PendingObjectPtr && Flare::Left_Click(cell)) {
+		IsTentative = false;
+		return;
+	}
 	if (!_ClickIsOrder && !PendingObjectPtr && Beacon_Left_Click(cell, object, IsRubberBand, wsmall)) {
 		IsTentative = false;
 		return;
@@ -2889,7 +2847,7 @@ void DisplayClass::Mouse_Left_Press(Point2D const & point)
 		BuildPlan::Mouse_Press(ZoneCell + ZoneOffset);	// The start of a wall plan's drag (buildplan.h).
 		PavePlan::Mouse_Press(ZoneCell + ZoneOffset);	// The start of a pavement drag (paveplan.h).
 	}
-	if (!IsRepairMode && !IsPowerMode && !IsSellMode && IsTargettingMode == SUPER_NONE && !PendingObject && !Beacon_Is_Placing() && !Drop_LZ_Is_Placing() && Order_Mode() == ORDER_MODE_NONE) {
+	if (!IsRepairMode && !IsPowerMode && !IsSellMode && IsTargettingMode == SUPER_NONE && !PendingObject && !Beacon_Is_Placing() && !Drop_LZ_Is_Placing() && !Flare::Is_Placing() && Order_Mode() == ORDER_MODE_NONE) {
 		IsTentative = true;
 		BandX = point.X;
 		BandY = point.Y;
@@ -3340,8 +3298,8 @@ void DisplayClass::Encroach_Shadow(void)
 	int y;
 	Cell cell;
 
-	for (y = 0; y < MAP_CELL_H; y++) {
-		for (x = 0; x < MAP_CELL_W; x++) {
+	for (y = 0; y < Cell_Extent(); y++) {
+		for (x = 0; x < Cell_Extent(); x++) {
 			cell.X = x;
 			cell.Y = y;
 			if (!In_Playable_Radar(cell)) continue;
@@ -3359,8 +3317,8 @@ void DisplayClass::Encroach_Shadow(void)
 	**	Mark all shadow edge cells to be fully shrouded. All adjacent mapped
 	**	cell should become partially shrouded.
 	*/
-	for (y = 0; y < MAP_CELL_H; y++) {
-		for (x = 0; x < MAP_CELL_W; x++) {
+	for (y = 0; y < Cell_Extent(); y++) {
+		for (x = 0; x < Cell_Extent(); x++) {
 			cell.X = x;
 			cell.Y = y;
 			if (!In_Playable_Radar(cell)) continue;
@@ -3553,6 +3511,16 @@ void DisplayClass::Shroud_Cell(Cell const & cell)
 }
 
 
+// The most room that the IsoMapPack5 of a map with this many cells takes up, its end mark included.
+static std::size_t Terrain_Pack_Size(std::size_t cells)
+{
+	CellClass const * cell = NULL;
+	std::size_t const record_size = sizeof(Cell) + sizeof(cell->ITType) + sizeof(cell->SubTile) + sizeof(cell->Height)
+		+ sizeof(cell->IsIceGrowthAllowed);
+	return(LZOPipe::Worst_Size(cells * record_size + sizeof(Cell)));
+}
+
+
 /***********************************************************************************************
  * DisplayClass::Read_INI -- Reads map control data from INI file.                             *
  *                                                                                             *
@@ -3561,7 +3529,8 @@ void DisplayClass::Shroud_Cell(Cell const & cell)
  *                                                                                             *
  * INPUT:   buffer   -- Pointer to the loaded INI file data.                                   *
  *                                                                                             *
- * OUTPUT:  bool; Was the whole map read? False if a terrain pack was damaged.                 *
+ * OUTPUT:  bool; Was the whole map read? False for a bad size, a damaged terrain pack or an   *
+ *          empty playable area.                                                               *
  *                                                                                             *
  * WARNINGS:   The TriggerClass INI data must have been read before calling this function.     *
  *                                                                                             *
@@ -3576,6 +3545,10 @@ bool DisplayClass::Read_INI(CCINIClass const & ini)
 	char const * const name = "Map";
 
 	Rect rect = ini.Get_Rect(name, "Size", Rect(1, 1, 50, 50));
+	if (!MapBounds::Size_Fits(rect.Width, rect.Height, MAP_SIZE_SUM_MAX)) {
+		DebugString("Scenario %s: the map size %d by %d does not fit the cell array.\n", Scen->ScenarioName, rect.Width, rect.Height);
+		return(false);
+	}
 
 	Init_Cells();
 
@@ -3745,14 +3718,7 @@ bool DisplayClass::Read_INI(CCINIClass const & ini)
 	staging_buffer.Unlock();
 
 	static char const * const ISOMAPPACK5 = "IsoMapPack5";
-	std::size_t const record_size = sizeof(Cell) + sizeof(BlubCell.ITType)
-		+ sizeof(BlubCell.SubTile) + sizeof(BlubCell.Height)
-		+ sizeof(BlubCell.IsIceGrowthAllowed);
-	std::size_t const maximum_payload_size = static_cast<std::size_t>(MAP_CELL_TOTAL) * record_size + sizeof(Cell);
-	std::size_t const lzo_block_size = 8 * 1024;
-	std::size_t const maximum_block_count = (maximum_payload_size + lzo_block_size - 1) / lzo_block_size;
-	// Each block carries two 16-bit counts and has compressed storage twice its input size.
-	std::size_t const maximum_decoded_size = maximum_block_count * (2 * lzo_block_size + 2 * sizeof(unsigned short));
+	std::size_t const maximum_decoded_size = Terrain_Pack_Size(static_cast<std::size_t>(Table_Side()) * Table_Side());
 	if (ini.Entry_Count(ISOMAPPACK5) > 0) {
 		std::vector<unsigned char> decoded(maximum_decoded_size + 1);
 		len = ini.Get_UUBlock(ISOMAPPACK5, decoded.data(), static_cast<int>(decoded.size()));
@@ -3781,7 +3747,13 @@ bool DisplayClass::Read_INI(CCINIClass const & ini)
 
 	LocalRect = ini.Get_Rect(name, "LocalSize", PlayRect);
 
+	Map.Set_Edge_Scenery(ini.Get_Bool(name, "EdgeScenery", false));
 	Map.Set_Local_Dimensions(LocalRect);
+
+	if (!LocalRect.Is_Valid()) {
+		DebugString("Scenario %s: the playable area is empty.\n", Scen->ScenarioName);
+		return(false);
+	}
 
 	return(true);
 }
@@ -3813,6 +3785,9 @@ void DisplayClass::Write_INI(CCINIClass & ini)
 	ini.Put_TheaterType(NAME, "Theater", Scen->Theater);
 	ini.Put_Rect(NAME, "Size", PlayRect);
 	ini.Put_Rect(NAME, "LocalSize", LocalRect);
+	if (IsEdgeScenery) {
+		ini.Put_Bool(NAME, "EdgeScenery", true);
+	}
 
 	/*
 	**	Save the Waypoint entries.
@@ -3824,8 +3799,8 @@ void DisplayClass::Write_INI(CCINIClass & ini)
 	*/
 	static char const * const CELLTRIG = "CellTags";
 	ini.Clear(CELLTRIG);
-	for (int y = 0; y < MAP_CELL_H; y++) {
-		for (int x = 0; x < MAP_CELL_W; x++) {
+	for (int y = 0; y < Cell_Extent(); y++) {
+		for (int x = 0; x < Cell_Extent(); x++) {
 			if ((*this)[Cell(x,y)].Tag != NULL) {
 				TagClass * tp = (*this)[Cell(x,y)].Tag;
 				if (tp != NULL && tp->Class != NULL) {
@@ -3852,7 +3827,8 @@ void DisplayClass::Write_INI(CCINIClass & ini)
 	static char const * const MAPPACK3 = "IsoMapPack3";
 	static char const * const MAPPACK4 = "IsoMapPack4";
 	static char const * const MAPPACK5 = "IsoMapPack5";
-	BufferPipe bpipe(AlternateSurface->Lock(), AlternateSurface->Get_Width() * AlternateSurface->Get_Height() * AlternateSurface->Bytes_Per_Pixel());
+	std::vector<unsigned char> packed(Terrain_Pack_Size(static_cast<std::size_t>(PlayRect.Height) * (2 * PlayRect.Width - 1)));
+	BufferPipe bpipe(packed.data(), static_cast<int>(packed.size()));
 	int len = Map.Write_Binary_5(bpipe);
 	ini.Clear(MAPPACK1);
 	ini.Clear(MAPPACK2);
@@ -3860,10 +3836,8 @@ void DisplayClass::Write_INI(CCINIClass & ini)
 	ini.Clear(MAPPACK4);
 	ini.Clear(MAPPACK5);
 	if (len > 0) {
-		ini.Put_UUBlock(MAPPACK5, AlternateSurface->Lock(), len);
-		AlternateSurface->Unlock();
+		ini.Put_UUBlock(MAPPACK5, packed.data(), len);
 	}
-	AlternateSurface->Unlock();
 }
 
 
@@ -4072,14 +4046,16 @@ void DisplayClass::All_To_Look(bool units_only, bool is_fog)
 		}
 	}
 
-	// The original looks with grounded objects only, so fog regrowth covered the ground under flying aircraft.
-	if (Rule->AircraftLookPerCell) {
-		for (LayerType layer : { LAYER_AIR, LAYER_TOP }) {
-			for (int index = 0; index < Layer[layer].Count(); index++) {
-				TechnoClass * tech = Dynamic_Cast<TechnoClass *>(Layer[layer][index]);
-				if (tech != NULL && !tech->IsInLimbo && tech->House->Is_Player_Control() && tech->IsDiscoveredByPlayer) {
-					tech->Look(false, is_fog);
-				}
+	// Non-aircraft airborne units have no SightTimer and must always look so fog regrowth does not blind them.
+	for (LayerType layer : { LAYER_AIR, LAYER_TOP }) {
+		for (int index = 0; index < Layer[layer].Count(); index++) {
+			TechnoClass * tech = Dynamic_Cast<TechnoClass *>(Layer[layer][index]);
+			if (tech == NULL || tech->IsInLimbo || (tech->RTTI == RTTI_BUILDING && units_only)) {
+				continue;
+			}
+			if (tech->House->Is_Player_Control() && tech->IsDiscoveredByPlayer &&
+				AirLook::Should_Look_From_Air_Layer(tech->RTTI == RTTI_AIRCRAFT, Rule->AircraftLookPerCell)) {
+				tech->Look(false, is_fog);
 			}
 		}
 	}
@@ -4111,6 +4087,20 @@ void DisplayClass::Constrained_Look(Coord const & center, LEPTON distance)
 					Distance(tech->Center_Coord(), center) <= (tech->TClass->SightRange * CELL_LEPTON_W) + distance) {
 					tech->Look();
 				}
+			}
+		}
+	}
+
+	for (LayerType layer : { LAYER_AIR, LAYER_TOP }) {
+		for (int index = 0; index < Layer[layer].Count(); index++) {
+			TechnoClass * tech = Dynamic_Cast<TechnoClass *>(Layer[layer][index]);
+			if (tech == NULL || tech->IsInLimbo) {
+				continue;
+			}
+			if (tech->House->Is_Player_Control() && tech->IsDiscoveredByPlayer &&
+				AirLook::Should_Look_From_Air_Layer(tech->RTTI == RTTI_AIRCRAFT, Rule->AircraftLookPerCell) &&
+				Distance(center, tech->Center_Coord()) <= (tech->TClass->SightRange * CELL_LEPTON_W) + distance) {
+				tech->Look();
 			}
 		}
 	}
@@ -4195,12 +4185,8 @@ void DisplayClass::Reinit_Cell_Drawers(void)
 /// </summary>
 void DisplayClass::Update_Cell_Colors(void)
 {
-	Map.Reset_Iterator();
-	CellClass * cptr = Map.Iterate();
-	while (cptr != NULL) {
-		cptr->Recalc_Light();
-		cptr = Map.Iterate();
-	}
+	LightSourceClass::Refresh_Enabled_Lights();
+	Map.For_Each_Cell([](CellClass & cell) { cell.Recalc_Light(); });
 }
 
 
@@ -4308,6 +4294,12 @@ char const * DisplayClass::Help_Text(int id)
 			text = ((*this)[cell].Tiberium_Name());
 		}
 		return(text);
+	}
+
+	if (!shadow) {
+		if (char const * ice_text = IceFX::Hover_Help_Text(cell)) {
+			return(ice_text);
+		}
 	}
 
 	return(NULL);

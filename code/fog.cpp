@@ -20,6 +20,7 @@
 #include "anim.h"
 #include "animtype.h"
 #include "building.h"
+#include "foundryart.h"
 #include "builtype.h"
 #include "cell.h"
 #include "convert.h"
@@ -29,6 +30,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "gpusprite.h"
+#include "hdpictures.h"
 #include "house.h"
 #include "inline.h"
 #include "lightcon.h"
@@ -43,6 +45,7 @@
 #include "terrain.h"
 #include "terrtype.h"
 #include "tibflora.h"
+#include "treelift.h"
 #include "vector.h"
 
 
@@ -359,6 +362,11 @@ void Draw_Fogged_Objects(Rect const & rect)
 
 				int zadjust = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
 
+				// The tree stands on the slope as TerrainClass::Draw_It has it.
+				int const lift = TreeLift_Pixels(*cellptr);
+				xy.Y -= lift;
+				zadjust += TreeLift::Depth(lift);
+
 				if (cellptr->Drawer == NULL) {
 					cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
 				}
@@ -370,16 +378,20 @@ void Draw_Fogged_Objects(Rect const & rect)
 				LightConvertClass * base_drawer = NULL;
 				int base_b, base_tb, base_ab, base_r, base_g, base_bl;
 				cellptr->Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
-				ConvertClass * drawer = (base_drawer != NULL) ? base_drawer : cellptr->Drawer;
+				ConvertClass * drawer = type->Ground_Drawer((base_drawer != NULL) ? base_drawer : cellptr->Drawer);
 				if (type != NULL && type->Fetch_RTTI() == RTTI_TERRAINTYPE && TiberiumFlora::Stage((TerrainTypeClass const *)type) > 0) {
 					ConvertClass * flora = TiberiumFlora::Drawer(*cellptr);
 					if (flora != NULL) drawer = flora;
+				}
+				if (type != NULL && type->Fetch_RTTI() == RTTI_TERRAINTYPE && ((TerrainTypeClass const *)type)->Is_Living()) {
+					ConvertClass * const living = ((TerrainTypeClass const *)type)->Living_Drawer(*cellptr);
+					if (living != NULL) drawer = living;
 				}
 
 				Draw_Shape(*LogicalSurface, *drawer, shape, shapenum, xy, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, base_tb);
 
 				if (DrawShapeShadows) {
-					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, zadjust - 2, ZGRAD_GROUND, NORMAL_LIGHT);
+					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, zadjust - (cellptr->Is_Tile_Rock_Slope() ? TreeLift::SHADOW_NEARER : 2), ZGRAD_GROUND, NORMAL_LIGHT);
 				}
 				break;
 			}
@@ -389,11 +401,14 @@ void Draw_Fogged_Objects(Rect const & rect)
 			 * remaining records are its attached animations.
 			 */
 			case RTTI_BUILDING: {
+				auto const * foundry = data->Records.Count() > 0 ?
+					FoundryArt::Select(static_cast<BuildingTypeClass const *>(data->Records[0].TypeClass), data->House) : nullptr;
 				for (int record = 0; record < data->Records.Count(); record++) {
 
 					BuildingTypeClass * type = (BuildingTypeClass *)data->Records[record].TypeClass;
 					int shapenum = data->Records[record].FrameNumber;
-					ShapeSet const * shape = (ShapeSet const *)type->Get_Image_Data();
+					if (foundry != nullptr && record != 0 && FoundryArt::Stock_Animation(type->IniName)) continue;
+					ShapeSet const * shape = foundry != nullptr && record == 0 ? foundry->Body : static_cast<ShapeSet const *>(type->Get_Image_Data());
 					unsigned char heightadjust = data->Records[record].HeightAdjust;
 					LightConvertClass * converter = ColorSchemes[data->House->Scheme]->Converter;
 
@@ -411,8 +426,11 @@ void Draw_Fogged_Objects(Rect const & rect)
 						if (type->IsInvisibleInGame) {
 							break;
 						}
+						if (shape == NULL) {
+							continue;
+						}
 
-						int zadjust = type->NormalZAdjust;
+						int zadjust = HdPictures::Body_ZAdjust(*type, shape);
 
 						Point2D shapepoint = drawpoint;
 						int height = drawpoint.Y + shape->Get_Height() / 2;
@@ -439,7 +457,7 @@ void Draw_Fogged_Objects(Rect const & rect)
 						}
 						int zlepton = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
 						int brightness = base_tb + type->ExtraLight;
-						ConvertClass * drawconvert = type->IsTerrainPalette ? base_drawer : converter;
+						ConvertClass * drawconvert = type->IsTerrainPalette ? type->Ground_Drawer(base_drawer) : converter;
 
 						if (shapeclip.Height > 0) {
 							GpuSprite_Cast_Shadow_Begin();		// The remembered structure's shadow is cast like a seen one's.
@@ -456,8 +474,9 @@ void Draw_Fogged_Objects(Rect const & rect)
 						/*
 						 * Draw the building's bib graphic.
 						 */
-						if (type->BibShape != NULL) {
-							Draw_Shape(*LogicalSurface, *drawconvert, type->BibShape, shapenum, drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 3, ZGRAD_GROUND, brightness);
+						ShapeSet const * bib = foundry != nullptr ? foundry->Apron : type->BibShape;
+						if (bib != nullptr) {
+							Draw_Shape(*LogicalSurface, *drawconvert, bib, shapenum, drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 3, ZGRAD_GROUND, brightness);
 						}
 
 					} else {
@@ -466,6 +485,11 @@ void Draw_Fogged_Objects(Rect const & rect)
 						 * Draw an attached animation of the building.
 						 */
 						AnimTypeClass * anim = (AnimTypeClass *)type;
+						HdPictures::Shown shown = { shape, shapenum };
+						if (shape != NULL && HdPictures::Replace(*anim, 0, false, shown)) {
+							shape = shown.Shape;
+							shapenum = shown.Frame;
+						}
 
 						if (anim->DetailLevel > Options.DetailLevel || shape == NULL) {
 							continue;
@@ -518,6 +542,7 @@ void Draw_Fogged_Objects(Rect const & rect)
 					if (base_drawer == NULL) {
 						base_drawer = cellptr->Drawer;
 					}
+					base_drawer = SmudgeTypes[data->Smudge]->Ground_Drawer(base_drawer);
 					Draw_Shape(*LogicalSurface, *base_drawer, shape, data->SmudgeData, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z), ZGRAD_90DEG, base_tb);
 				}
 				break;

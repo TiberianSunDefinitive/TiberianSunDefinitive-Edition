@@ -73,10 +73,13 @@ $Profiles = @(
 
 $Shaders = @(
 	@{ Name = 'vs_gputerrain';   Type = 'vertex';   Varying = 'varying_gputerrain.def.sc' },
+	@{ Name = 'vs_gputerrain_mesh'; Type = 'vertex'; Varying = 'varying_gputerrain_mesh.def.sc'; Optional = $true },
 	@{ Name = 'fs_gputerrain';   Type = 'fragment'; Varying = 'varying_gputerrain.def.sc' },
 	@{ Name = 'fs_gputerrain_land'; Type = 'fragment'; Varying = 'varying_gputerrain.def.sc'; Optional = $true },
 	@{ Name = 'fs_gputerrain_snow'; Type = 'fragment'; Varying = 'varying_gputerrain.def.sc'; Optional = $true },
 	@{ Name = 'fs_gputerrain_snow_land'; Type = 'fragment'; Varying = 'varying_gputerrain.def.sc'; Optional = $true },
+	@{ Name = 'fs_gputerrain_sheets'; Type = 'fragment'; Varying = 'varying_gputerrain.def.sc'; Optional = $true },
+	@{ Name = 'fs_gputerrain_sheets_land'; Type = 'fragment'; Varying = 'varying_gputerrain.def.sc'; Optional = $true },
 	@{ Name = 'vs_gpulight';     Type = 'vertex';   Varying = 'varying_gpulight.def.sc' },
 	@{ Name = 'fs_gpulight';     Type = 'fragment'; Varying = 'varying_gpulight.def.sc' },
 	@{ Name = 'vs_gpusprite';    Type = 'vertex';   Varying = 'varying_gpusprite.def.sc' },
@@ -130,7 +133,11 @@ $Shaders = @(
 	@{ Name = 'cs_voxhifill';    Type = 'compute';  Varying = 'varying_gpupost.def.sc' },
 	@{ Name = 'cs_voxhiclear';   Type = 'compute';  Varying = 'varying_gpupost.def.sc' },
 	@{ Name = 'vs_grassblade';   Type = 'vertex';   Varying = 'varying_grassblade.def.sc'; Optional = $true },
-	@{ Name = 'fs_grassblade';   Type = 'fragment'; Varying = 'varying_grassblade.def.sc'; Optional = $true }
+	@{ Name = 'fs_grassblade';   Type = 'fragment'; Varying = 'varying_grassblade.def.sc'; Optional = $true },
+	@{ Name = 'fs_wdstep';      Type = 'fragment'; Varying = 'varying_gpupost.def.sc'; Optional = $true },
+	@{ Name = 'fs_wdpush';      Type = 'fragment'; Varying = 'varying_gpupost.def.sc'; Optional = $true },
+	@{ Name = 'fs_wdresolve';   Type = 'fragment'; Varying = 'varying_gpupost.def.sc'; Optional = $true },
+	@{ Name = 'fs_wdsplat';     Type = 'fragment'; Varying = 'varying_gpupost.def.sc'; Optional = $true }
 )
 
 foreach ($p in $Profiles) {

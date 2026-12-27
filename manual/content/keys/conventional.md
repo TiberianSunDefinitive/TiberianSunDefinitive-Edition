@@ -17,6 +17,6 @@ AnimList=MYBANG16,MYBANG24 ; skipped over water
 
 The splash entries divide the damage into 35-point bands, a wider ladder than the 25-point bands [`AnimList`](/keys/animlist/) uses. The substitution is made from the land type under the impact, and it is skipped for a blast standing above a bridge deck, which plays the warhead's own animation instead.
 
-:::danger[There is no fallback to the warhead's own list]
-A blast that takes the splash branch and finds [`SplashList`](/keys/splashlist/) empty produces no animation at all rather than reverting to `AnimList`. The explosions that do not check for a missing animation then crash exactly as [an empty `AnimList`](/keys/animlist/) makes them crash.
+:::caution[There is no fallback to the warhead's own list]
+A blast that takes the splash branch and finds [`SplashList`](/keys/splashlist/) empty produces no animation at all rather than reverting to `AnimList`.
 :::

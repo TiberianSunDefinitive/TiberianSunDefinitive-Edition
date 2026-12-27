@@ -347,6 +347,11 @@ void Test_Spawn(void)
 	Check(ini.find("[Other1]\nName=Bob\nSide=1\nColor=0\nIp=10.0.0.2\nPort=1234") != std::string::npos, "other player with address");
 	Check(ini.find("[Tunnel]") == std::string::npos, "peer to peer, no tunnel");
 	Check(ini.find("PlayerCount=2") != std::string::npos, "player count");
+	Check(ini.find("HostName=") == std::string::npos, "no host's name when it is not known");
+	SpawnRoomType guest = room;
+	guest.Host = false;
+	guest.HostName = "Bob";
+	Check(Build_Spawn_Ini(guest, ini, fault) && ini.find("Host=No\nHostName=Bob\n") != std::string::npos, "the host's seat by name");
 
 	SpawnRoomType alone = room;
 	alone.Players = {a};

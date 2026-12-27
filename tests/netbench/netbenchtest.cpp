@@ -76,6 +76,64 @@ namespace
 	}
 
 
+	// Three or four peers; the master, peer 0, hears everybody.
+	NetBench::LinkProfile Cut_Line(char const * name, int peers, std::uint64_t duration_ms)
+	{
+		NetBench::LinkProfile profile = NetBench::Default_Profile(NetBench::ProfileId::METRO_JITTER);
+		profile.Id = NetBench::ProfileId::COUNT;
+		profile.Name = name;
+		profile.PeerCount = peers;
+		profile.DurationMs = duration_ms;
+		profile.CutPeerA = 1;
+		profile.CutPeerB = 2;
+		profile.CutAtMs = 3000;
+		return(profile);
+	}
+
+
+	void Test_Cut_Line(void)
+	{
+		NetBench::ScenarioMetrics const cut = NetBench::Run_Scenario(Cut_Line("CUT_1_2", 3, 20000));
+		Check(cut.Passed && cut.PeersAgree && cut.VictimDropped == -1 && cut.ActivePeersEnd == 3, "a cut line between two guests removes nobody");
+		Check(cut.PacketsPassed > 100 && cut.DetoursEnd == 2, "the master passes their packets on while the line stays cut");
+		Check(cut.FramesSimulated > 600, "and the match goes on");
+
+		// The other direction fails later: nothing that is sent on it is acknowledged, until the line is full.
+		NetBench::LinkProfile one_way = Cut_Line("CUT_1_TO_2", 4, 60000);
+		one_way.CutOneWay = true;
+		NetBench::ScenarioMetrics const half = NetBench::Run_Scenario(one_way);
+		Check(half.Passed && half.PeersAgree && half.VictimDropped == -1 && half.ActivePeersEnd == 4 && half.DetoursEnd == 2, "a line cut in one direction removes nobody either");
+
+		NetBench::LinkProfile healed = Cut_Line("CUT_AND_HEALED", 3, 70000);
+		healed.CutEndMs = 15000;
+		NetBench::ScenarioMetrics const back = NetBench::Run_Scenario(healed);
+		Check(back.Passed && back.PeersAgree && back.VictimDropped == -1 && back.PacketsPassed > 100, "a line that heals removes nobody");
+		Check(back.DetoursEnd == 0, "and carries the two players' packets itself again");
+
+		NetBench::LinkProfile rough = Cut_Line("CUT_WITH_LOSS", 4, 30000);
+		rough.LossPermille = 80;
+		rough.ReorderPermille = 50;
+		rough.InitialCommandCount = 65500;
+		NetBench::ScenarioMetrics const lossy = NetBench::Run_Scenario(rough);
+		Check(lossy.Passed && lossy.PeersAgree && lossy.VictimDropped == -1 && lossy.ActivePeersEnd == 4, "nor does it with loss and counts that wrap");
+
+		// Eighteen orders in every send period while the line breaks; what is missing comes in packets of many.
+		NetBench::LinkProfile busy = Cut_Line("CUT_WITH_ORDERS", 3, 30000);
+		busy.CutAtMs = 1500;
+		busy.BurstPerSendCycle = 18;
+		NetBench::ScenarioMetrics const orders = NetBench::Run_Scenario(busy);
+		Check(orders.Passed && orders.PeersAgree && orders.VictimDropped == -1 && orders.ActivePeersEnd == 3 && orders.CommandsTotal > 1400,
+			"a line cut in the middle of many commands removes nobody and loses none of them");
+		Check(orders.FramesSimulated > 1200, "and the match goes on from there");
+
+		NetBench::LinkProfile wrong = Cut_Line("WRONG_COUNT", 3, 20000);
+		wrong.CutAtMs = 0;
+		wrong.MiscountAtMs = 3000;
+		NetBench::ScenarioMetrics const counted = NetBench::Run_Scenario(wrong);
+		Check(counted.Passed && counted.PeersAgree && counted.VictimDropped == -1 && counted.FramesSimulated > 600, "commands that were never sent are waited for only until the master's copy comes");
+	}
+
+
 	void Test_Cli_Parser(void)
 	{
 		int profile = -1;
@@ -205,6 +263,7 @@ int main(void)
 		"single profile filter selects LOSSY_WAN only");
 
 	Test_Determinism();
+	Test_Cut_Line();
 	Test_Cli_Parser();
 
 	std::filesystem::remove_all(temp_dir, ec);

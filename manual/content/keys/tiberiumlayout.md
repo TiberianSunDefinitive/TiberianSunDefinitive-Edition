@@ -7,7 +7,7 @@ when_omitted:
   note: The read passes the current setting through, and the generator's settings outlive one map, so an omitted assignment keeps whatever the last map built in this session left behind.
 ---
 
-The field sites and the player start points are chosen together, from one spread of widely separated cells: the start points are taken off the front of that spread and the tiberium fields are what remains. The figure adds one site per ten points, so `0` leaves three fields, `50` leaves eight and `100` leaves thirteen. Only every tenth point changes anything. [Map seed files](/formats/map-seed/) covers the section it is written in.
+The field sites and the player start points are chosen together, from one spread of widely separated cells: the start points are taken off the front of that spread and the tiberium fields are what remains. The figure adds one site per ten points, so `0` leaves three fields, `50` leaves eight and `100` leaves thirteen. Only every tenth point changes anything. On a [large map](/systems/map-generation/#huge-gigantic-and-colossal-maps) the number of fields grows with the area. [Map seed files](/formats/map-seed/) covers the section it is written in.
 
 ```ini title="map seed file"
 [RandomMap]

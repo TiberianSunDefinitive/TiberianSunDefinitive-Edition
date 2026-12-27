@@ -25,6 +25,7 @@
 #include "vector.h"
 
 #include <cstdio>
+#include <algorithm>
 
 /// <summary>
 /// Creates a running instance of the specified script type.
@@ -72,11 +73,11 @@ void ScriptClass::Compute_CRC(CRCEngine &crc) const
 /// This routine is used by the team logic to discover what orders it should be carrying
 /// out at this moment.
 /// </summary>
-/// <returns>Returns with the current team mission. If the script has not been started, a
-/// TMISSION_NONE mission is returned.</returns>
+/// <returns>Returns with the current team mission. If the script has not been started, or was
+/// sent to a line it does not have, a TMISSION_NONE mission is returned.</returns>
 TeamMissionClass ScriptClass::Get_Current_Mission(void)
 {
-	if (CurrentLineNumber == -1) {
+	if (CurrentLineNumber == -1 || !Has_Missions_Remaining()) {
 		return(TeamMissionClass(TMISSION_NONE, 0));
 	}
 
@@ -93,7 +94,7 @@ TeamMissionClass ScriptClass::Get_Current_Mission(void)
 /// for, a TMISSION_NONE mission is returned.</returns>
 TeamMissionClass ScriptClass::Get_Next_Mission(void)
 {
-	if (CurrentLineNumber + 1 >= Class->MissionCount) {
+	if ((unsigned)CurrentLineNumber + 1 >= (unsigned)Class->MissionCount) {
 		return(TeamMissionClass(TMISSION_NONE, 0));
 	}
 
@@ -295,7 +296,9 @@ void ScriptTypeClass::Read_All(CCINIClass const & ini, INIScopeType scope)
 		}
 
 		ScriptTypeClass * script = Find_Or_Make(name);
-		assert(script != NULL);
+		if (script == NULL) {
+			continue;
+		}
 		script->Read_INI(ini);
 		script->Scope = scope;
 	}
@@ -394,6 +397,9 @@ void ScriptTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(HeapID);
 	stream.Serialize(Scope);
 	stream.Serialize(MissionCount);
+	if (stream.Is_Loading()) {
+		MissionCount = std::clamp(MissionCount, 0, (int)MAX_TEAM_MISSIONS);
+	}
 	stream.Serialize(MissionList);
 }
 

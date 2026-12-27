@@ -17,6 +17,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <intrin.h>
 
 namespace FrameProf {
 
@@ -116,10 +117,14 @@ enum Stage {
 	S_Gv_Post,		// VIEW_POST.
 	S_Gv_Hdr,		// VIEW_HDR_ENERGY and the bloom chain.
 	S_Gv_Overlays,	// VIEW_POST_OVERLAYS.
+	S_Gv_Waves,		// VIEW_WAVES: displaced water.
 	S_Gv_Other,		// Every other view (upload, zoom, prescale, present).
 	// The computer players' thinking (inside S_Sim_Ai).
 	S_Ai_Houses,	// HouseClass::AI of the computer houses.
 	S_Ai_Teams,		// The TeamClass::AI pass over every team.
+	S_Sim_Cpu,		// The game thread's own processor time in S_Sim_Total; other programs' load does not count in it.
+	S_Body_Cpu,		// The same for S_Body.
+	S_Zone_Reset,	// MapClass::Zone_Reset, wherever it was called from.
 	S_Count
 };
 
@@ -136,8 +141,8 @@ inline char const * const Names[S_Count] = {
 	"ll_cells", "ll_fx", "ll_end", "wx_depth", "wx_spores", "wx_atmo", "sun_maps",
 	"bg_tiles", "bg_fogged", "bg_overlays", "bg_terrain", "bg_tshadows", "bg_buildings", "tp_cells",
 	"gv_light", "gv_world", "gv_objects", "gv_material", "gv_mirror", "gv_ui", "gv_show", "gv_haze", "gv_post", "gv_hdr",
-	"gv_overlays", "gv_other",
-	"ai_houses", "ai_teams",
+	"gv_overlays", "gv_waves", "gv_other",
+	"ai_houses", "ai_teams", "sim_cpu", "body_cpu", "zone_reset",
 };
 static_assert(sizeof(Names) / sizeof(Names[0]) == S_Count, "every stage needs a name");
 
@@ -165,6 +170,24 @@ struct State {
 inline State & Get() { static State s; return s; }
 
 inline double Ms_Since(Clock::time_point const & t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+// Processor time the calling thread has used, in ticks of the time stamp counter. Unlike the clock it stands still while
+// another program has the processor.
+inline unsigned long long Thread_Cycles()
+{
+	ULONG64 cycles = 0;
+	QueryThreadCycleTime(GetCurrentThread(), &cycles);
+	return cycles;
+}
+
+// The counter's rate is measured from the first call on, so call it once well before the first stretch to be timed.
+inline double Cycles_To_Ms(unsigned long long cycles)
+{
+	static Clock::time_point const began = Clock::now();
+	static unsigned long long const first = __rdtsc();
+	double const ms = Ms_Since(began);
+	return (ms > 1.0) ? static_cast<double>(cycles) * ms / static_cast<double>(__rdtsc() - first) : 0.0;
+}
 
 // The clock while the profiler is on, the epoch otherwise, so a stretch timed with Add_Since reads
 // no clock at all when it is off.

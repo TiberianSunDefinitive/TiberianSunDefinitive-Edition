@@ -30,6 +30,7 @@
 #include "netdlg.h"
 #include "netglobal.h"
 #include "ownrdraw.h"
+#include "queue.h"
 #include "rawfile.h"
 #include "rules.h"
 #include "saveload.h"
@@ -157,6 +158,7 @@ void SaveManagerClass::Reset_Multiplayer_Save_State(void)
 {
 	MultiplayerSavingAllowed = true;
 	MultiplayerSavePending = false;
+	LastPlayerSaveFrame = -1;
 	PendingSaveFileName.clear();
 	PendingSaveDescription.clear();
 	QuickSaveRequested = false;
@@ -319,6 +321,22 @@ bool SaveManagerClass::Request_Multiplayer_Save(char const * descr, bool quiet)
 
 
 /// <summary>
+/// Carries out a player's request for a save of a network match. The order runs on every machine at
+/// the same frame; a request too close to the last one writes nothing.
+/// </summary>
+/// <returns>bool; Was the request far enough from the last one?</returns>
+bool SaveManagerClass::Request_Player_Save(void)
+{
+	if (!Player_Save_Is_Spaced(Frame, LastPlayerSaveFrame)) {
+		return(false);
+	}
+	LastPlayerSaveFrame = Frame;
+	Request_Multiplayer_Save(Fetch_String(TXT_MULTIPLAYER_GAME), false);
+	return(true);
+}
+
+
+/// <summary>
 /// Begins the numbered saves of a network match. A new match drops the files a previous match
 /// left, its launch-file copy included, so numbering starts at zero on every machine, and a
 /// client-launched match owes a fresh copy of its launch file at its first save. A resumed
@@ -473,31 +491,6 @@ bool SaveManagerClass::Multiplayer_Load_Is_Pending(void) const
 }
 
 
-bool SaveManagerClass::Multiplayer_Load_Is_In_Progress(void) const
-{
-	return(MultiplayerLoadInProgress);
-}
-
-
-/// <summary>
-/// Drops a seat whose player signed off while this machine was loading, when no connection
-/// exists to destroy. The seats are matched to the loaded houses afterwards, so the house
-/// passes to the computer as it does for any player who left.
-/// </summary>
-void SaveManagerClass::Multiplayer_Load_Unseat(int index)
-{
-	if (index <= 0 || index >= Session.Players.Count()) {
-		return;
-	}
-
-	NodeNameType * seat = Session.Players[index];
-	DebugString("%s signed off during the load; dropping the seat\n", seat->Name);
-	Session.Players.Delete(seat);
-	delete seat;
-	Session.NumPlayers--;
-}
-
-
 /// <summary>
 /// Loads a multiplayer save in place of the running match, keeping the seats and rebuilding the
 /// connections around the loaded houses. The next frame runs the usual post-load barrier.
@@ -517,12 +510,10 @@ bool SaveManagerClass::Perform_Multiplayer_Load(char const * file_name)
 	}
 	DoList.clear();
 	OutList.clear();
-
 	Session.LoadGame = true;
-	MultiplayerLoadInProgress = true;
-	bool const loaded = LoadOptionsClass().Load_File(file_name);
-	MultiplayerLoadInProgress = false;
-	if (!loaded) {
+	Queue_Prepare_Load();
+
+	if (!LoadOptionsClass().Load_File(file_name)) {
 		return(false);
 	}
 	if (!Reconcile_Players()) {

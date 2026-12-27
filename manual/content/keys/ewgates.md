@@ -9,4 +9,4 @@ when_omitted:
 
 The first entry this house may own is the gate the [perimeter planner](/systems/ai-base-building/#walls-and-gates) fits into a wall run along the north or south edge of the base — the two edges whose runs travel east to west. The east and west edges take [`NSGates`](/keys/nsgates/) instead. Nothing requires the entry to be a gate.
 
-The engine builds a gate node from that entry without checking that the list held one this house may own.
+With no entry this house may own, the place of the gate stays open.

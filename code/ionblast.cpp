@@ -132,7 +132,7 @@ void IonBlastClass::AI(void)
 		Coord coord;
 
 		if (Map[Position].Land_Type() == LAND_WATER) {
-			new AnimClass(Rule->SplashList[Rule->SplashList.Count() - 1], Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0);
+			new AnimClass(Rule->SplashList.Pick(Rule->SplashList.Count() - 1), Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0);
 		} else {
 			if (AnimClass * blast = new AnimClass(Rule->IonBlast, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0)) {
 				blast->Mark_Gpu_Ion();

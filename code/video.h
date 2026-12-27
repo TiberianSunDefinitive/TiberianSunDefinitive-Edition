@@ -161,7 +161,7 @@ int Video_Set_Shroud_Mask_Size(int width, int height);
 void Video_Update_Shroud_Mask(int x, int y, int width, int height, unsigned int const * texels, int pitch);
 int Video_Set_Shroud_Wide_Size(int width, int height);	// The soft shroud's wide tail (bgfxbackend.h).
 void Video_Update_Shroud_Wide(int x, int y, int width, int height, unsigned short const * texels, int pitch);
-void Video_Set_Shroud_Params(float const * params);	// 28 floats for fs_shroud.sc (bgfxbackend.h).
+void Video_Set_Shroud_Params(float const * params);	// 36 floats for fs_shroud.sc (bgfxbackend.h).
 void Video_Set_Shroud_Overlay(int x, int y, int width, int height, float const * uv, float hazer, float hazeg, float hazeb);
 
 // GPU world view (gputerrain.h): the only world renderer. Video_Init fails when it cannot start and

@@ -17,12 +17,14 @@
 #include "_tactica.h"
 #include "cell.h"
 #include "cliffcollapse.h"
+#include "gputerrain.h"
 #include "inline.h"
 #include "isotype.h"
 #include "mapgen.h"
 #include "object.h"
 #include "smudtype.h"
 #include "tactical.h"
+#include "terrain.h"
 
 #include "ramp.hh"
 #include "rampcorners.h"
@@ -191,8 +193,8 @@ bool Can_Deform_Cell_RMG(CellClass * cellptr, bool)
 /// This routine is used by the smoothing system to decide whether a cell may take part in a
 /// height change. Anything anchored to the ground keeps the cell where it is -- a structure or
 /// terrain object standing on it, a bridge above or below it, an overlay, ground outside the
-/// visible map, or a tile type that is not morphable. Infantry and vehicles ride the change and
-/// do not block it.
+/// visible map, or a tile type that is not morphable. Infantry, vehicles and ground cover ride the
+/// change and do not block it.
 /// </summary>
 /// <param name="cellptr">Pointer to the cell to examine.</param>
 /// <returns>bool; May the cell be reshaped?</returns>
@@ -200,7 +202,7 @@ bool Can_Deform_Cell(CellClass * cellptr, bool)
 {
 	ObjectClass * obj = cellptr->Cell_Occupier();
 	while (obj) {
-		if (obj->IsActive && obj->RTTI != RTTI_INFANTRY && obj->RTTI != RTTI_UNIT) {
+		if (obj->IsActive && obj->RTTI != RTTI_INFANTRY && obj->RTTI != RTTI_UNIT && !Is_Ground_Cover(obj)) {
 			return(false);
 		}
 		obj = obj->Next;
@@ -520,6 +522,9 @@ static void Finish_Deform(Rect bound_rect, Cell const & least_cell, Cell const &
 		}
 	}
 	Map.Cliff_Leap_Reset();
+	if (least_cell.Y <= most_cell.Y) {
+		GpuTerrain_Note_Ground_Change(least_cell.Y - 1, most_cell.Y + 1);
+	}
 }
 
 

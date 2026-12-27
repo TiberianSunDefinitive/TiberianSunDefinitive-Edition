@@ -489,6 +489,7 @@ void XwisScreenClass::Render_Sign_In(ShellCanvasClass & canvas)
 
 	Checkbox(canvas, fx, y, fw, "Remember me on this Windows account", settings.Remember, XH_REMEMBER, 0, !Busy);
 	canvas.Text(fx + 62.0f, y + 48.0f, "The password is sealed for you alone and can be cleared here.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
+	canvas.Text(fx + 62.0f, y + 78.0f, "This game sends the password to the server unencrypted.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
 	y += 120.0f;
 
 	// The result of the last attempt, in plain words.
@@ -727,6 +728,16 @@ void XwisScreenClass::Launch(GameStartType const & start, bool owner)
 	SpawnRoomType room;
 	room.Self = Client.Nick();
 	room.Host = owner;
+	// The host is named when the channel has one owner.
+	LobbyModelType const lobby = Client.Lobby();
+	int owners = 0;
+	for (UserEntryType const & user : lobby.Users()) {
+		if (user.Owner && Is_Valid_Nick(user.Nick)) {
+			room.HostName = user.Nick;
+			owners++;
+		}
+	}
+	if (owners != 1) room.HostName.clear();
 	room.GameID = start.GameID;
 	room.Seed = start.GameID;
 	room.MapName = Session.Scenarios[map]->Description();

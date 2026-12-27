@@ -61,6 +61,8 @@
 #include "tileallowlist.h"
 #include "findmake.h"
 #include "globals.h"
+#include "gpusprite.h"
+#include "gputerrain.h"
 #include "isotype.h"
 #include "lightcon.h"
 #include "mixfile.h"
@@ -71,6 +73,9 @@
 #include "sun.h"
 #include "tactical.h"
 #include "tracker.h"
+
+#include <algorithm>
+#include <cmath>
 
 
 /***********************************************************************************************
@@ -173,7 +178,7 @@ void SmudgeTypeClass::Init(TheaterType theater)
 			SmudgeTypeClass * smudge = SmudgeTypes[index];
 			char fullname[_MAX_FNAME+_MAX_EXT];	// Fully constructed smudge data set name.
 			if (smudge->IsTheater) {
-				_makepath(fullname, NULL, NULL, smudge->Name(), Theaters[theater].Suffix);
+				_makepath(fullname, NULL, NULL, smudge->Name(), Theater_Art_Suffix(smudge->Name(), theater));
 				smudge->ImageData = (ShapeSet const *)MFCD::Retrieve(fullname);
 			}
 		}
@@ -251,11 +256,25 @@ void SmudgeTypeClass::Draw_It(Point2D const & point, Rect const & cliprect, int 
 	ShapeSet const * ptr = (ShapeSet const *)Get_Image_Data();
 	if (ptr != NULL) {
 		Point2D drawpoint = point;
-		if (size != 0) {
+		int origin_x = cell.X;
+		int origin_y = cell.Y;
+		if (size != 0 && Width > 0) {
 			int width = size % Width;
 			int height = size / Width;
 			drawpoint.Y -= LEVEL_PIXEL_H * (height + width);
 			drawpoint.X -= ISO_TILE_PIXEL_W * (width - height) / 2;
+			origin_x -= width;
+			origin_y -= height;
+		}
+		if (GpuSprite_Skip_Cpu && LogicalSurface == TileSurface && GpuTerrain_Soft_Mesh_Active()) {
+			int const sw = std::max(Width, 1);
+			int const sh = std::max(Height, 1);
+			int const lx = origin_x * CELL_LEPTON_W + (sw * CELL_LEPTON_W) / 2;
+			int const ly = origin_y * CELL_LEPTON_H + (sh * CELL_LEPTON_H) / 2;
+			float const dh = GpuTerrain_Soft_Delta_Levels(lx, ly);
+			if (std::fabs(dh) > 0.002f) {
+				drawpoint.Y -= static_cast<int>(std::lround(dh * static_cast<float>(LEVEL_PIXEL_H_1)));
+			}
 		}
 		CellClass * cellptr = &Map[cell];
 		if (cellptr->Drawer == NULL) {
@@ -267,6 +286,7 @@ void SmudgeTypeClass::Draw_It(Point2D const & point, Rect const & cliprect, int 
 		if (base_drawer == NULL) {
 			base_drawer = cellptr->Drawer;
 		}
+		base_drawer = Ground_Drawer(base_drawer);
 		Draw_Shape(*LogicalSurface, *base_drawer, ptr, 0, drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -1 - TacticalMap->Z_Lepton_To_Pixel(z), ZGRAD_GROUND, base_tb);
 	}
 }
@@ -283,15 +303,16 @@ bool SmudgeTypeClass::Read_INI(CCINIClass const & ini)
 	if (BASECLASS::Read_INI(ini)) {
 		IsCrater = ini.Get_Bool(Name(), "Crater", IsCrater);
 		IsScorch = ini.Get_Bool(Name(), "Burn", IsScorch);
-		Width = ini.Get_Int(Name(), "Width", Width);
-		Height = ini.Get_Int(Name(), "Height", Height);
+		// No mark is larger than the largest map.
+		Width = std::min(ini.Get_Int(Name(), "Width", Width), MAP_CELL_W);
+		Height = std::min(ini.Get_Int(Name(), "Height", Height), MAP_CELL_H);
 
 		char fullname[_MAX_FNAME+_MAX_EXT];
 		if (!IsTheater) {
 			_makepath(fullname, NULL, NULL, (char const *)Graphic_Name(), ".SHP");
 			ImageData = (ShapeSet const *)MFCD::Retrieve(fullname);
 		} else {
-			_makepath(fullname, NULL, NULL, (char const *)Graphic_Name(), Theaters[Scen->Theater].Suffix);
+			_makepath(fullname, NULL, NULL, (char const *)Graphic_Name(), Theater_Art_Suffix(Graphic_Name(), Scen->Theater));
 			ImageData = (ShapeSet const *)MFCD::Retrieve(fullname);
 		}
 		return(true);

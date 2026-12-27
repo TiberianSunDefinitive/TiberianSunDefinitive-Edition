@@ -1,8 +1,13 @@
+#include "always.h"
+
 #include "runidentity.h"
+#include "savever.h"
 
 #include <cstdio>
+#include <cstring>
 #include <set>
 #include <string>
+#include <comdef.h>
 
 namespace {
 
@@ -14,6 +19,24 @@ void Check(bool ok, char const * msg)
 	if (!ok) {
 		Failures++;
 	}
+}
+
+
+// Writes a save's information block into a storage in memory and reads it back.
+bool Travels(char const * run_id, SaveVersionInfo & back)
+{
+	SaveVersionInfo info;
+	info.Set_Scenario_Description("Description");
+	info.Set_Player_House("GDI");
+	info.Set_Internal_Version(0x265);
+	info.Set_Campaign_Number(3);
+	info.Set_Run_ID(run_id);
+
+	ILockBytesPtr bytes;
+	IStoragePtr storage;
+	return(SUCCEEDED(CreateILockBytesOnHGlobal(NULL, TRUE, &bytes))
+		&& SUCCEEDED(StgCreateDocfileOnILockBytes(bytes, STGM_CREATE|STGM_READWRITE|STGM_SHARE_EXCLUSIVE, 0, &storage))
+		&& SUCCEEDED(info.Save(storage)) && SUCCEEDED(back.Load(storage)));
 }
 
 }
@@ -75,6 +98,12 @@ int main()
 		seen.insert(RunIdentity::Format(gen));
 	}
 	Check(all_valid && seen.size() == 1000, "1000 generated ids are valid and unique");
+
+	SaveVersionInfo with;
+	Check(Travels(hex.c_str(), with) && with.Has_Run_ID() && hex == with.Get_Run_ID(), "a saved game keeps its run id");
+	Check(with.Get_Internal_Version() == 0x265 && with.Get_Campaign_Number() == 3 && std::strcmp(with.Get_Player_House(), "GDI") == 0, "and the rest of its information");
+	SaveVersionInfo without;
+	Check(Travels("", without) && RunIdentity::Classify(without.Has_Run_ID(), without.Get_Run_ID(), parsed) == RunIdentity::ParseState::Missing, "a save without a run id reads back without one");
 
 	std::printf("\n%s (%d failures)\n", Failures == 0 ? "PASSED" : "FAILED", Failures);
 	return(Failures == 0 ? 0 : 1);

@@ -8,7 +8,7 @@ when_omitted:
   note: The theater read stops at this section, and no tile set numbered at or above it is loaded.
 ---
 
-The figure is how many tiles the set defines. Each one becomes a tile type in the theater heap, numbered consecutively from wherever the previous set left off, and each one is looked for on disk as [`FileName`](/keys/filename/) plus a two-digit index counting from `01`. A set is registered before its count is read, so a set whose count says zero still claims a position in the numbering that [`General` roles](/formats/theater-control/) resolve against, but contributes no tiles.
+The figure is how many tiles the set defines. Each one becomes a tile type in the theater heap, numbered consecutively from wherever the previous set left off, and each one is looked for on disk as [`FileName`](/keys/filename/) plus a two-digit index counting from `01`. A set whose count says zero still claims a position in the numbering that [`General` roles](/formats/theater-control/) resolve against, but contributes no tiles.
 
 ```ini title="TEMPERAT.INI"
 [TileSet0631]      ; example set
@@ -17,8 +17,4 @@ FileName=RVCLIF
 TilesInSet=8       ; RVCLIF01 through RVCLIF08
 ```
 
-The count is trusted as written. A count larger than the artwork on disk still creates that many tile types; the surplus ones hold no image, report zero width and height, and draw nothing where a cell places them. A negative count other than the omission marker creates no tiles at all and then subtracts from the running total the map-index fixup is built from, so [`LastTilesInSet`](/keys/lasttilesinset/) adjustments recorded after it land at the wrong indices.
-
-:::danger[A theater is limited to 254 tile sets]
-Every section reached writes an entry into a fixed table of 255 slots before its count is read, and the section that ends the read consumes a slot of its own. A theater whose numbered sections run past `TileSet0253` therefore writes past the end of that table and corrupts whatever follows it in memory.
-:::
+The count is trusted as written. A count larger than the artwork on disk still creates that many tile types; the surplus ones hold no image, report zero width and height, and draw nothing where a cell places them. A negative count ends the theater read at this section, as a missing one does, and the debug log names one other than `-1`.

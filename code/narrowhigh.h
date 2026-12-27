@@ -54,6 +54,7 @@ namespace NarrowHigh {
 		bool IsEastWest;
 		int Lanes;
 		bool IsRail;		// Does it carry railway track?
+		bool IsHung = false;	// Does it stand on set 180 (Pacific Northwest suspension bridge)?
 		int Length;			// Deck cells between them.
 		bool IsWhole;		// Does every one of them carry its deck?
 
@@ -87,6 +88,7 @@ namespace NarrowHigh {
 	/// WRECK_ROAD and WRECK_RAIL in place of the lanes: the heaps under the stock elevated bridges.
 	enum { WRECK_ROAD = 3, WRECK_RAIL = 4, WRECK_VARIANTS = 3 };
 	ShapeSet const * Wreck_Shapes(int lanes);
+	void Read_Wrecks(void);		// At the end of a map's load.
 
 	/*
 	 * The stock elevated road and railway bridges lose one deck piece at a time, and each comes down the way a narrow span
@@ -117,6 +119,18 @@ namespace NarrowHigh {
 
 	/// The first span of the crossing whose end or pier stands nearest to this cell.
 	bool First_Span_Near(Cell const & cell, SpanStruct & span);
+
+	/// Tile index offset within NarrowBridgeSet for a railway bank end or pier (24..29 for 2-track, 30..35 for 1-track truss).
+	constexpr int Rail_Piece_Offset(PieceType piece, int lanes)
+	{
+		if (piece < PIECE_WEST || piece > PIECE_PIER_NS || (lanes != 1 && lanes != 2)) {
+			return(-1);
+		}
+		return(RAIL_FIRST + (lanes == 1 ? RAIL_TILES : 0) + (int)piece);
+	}
+
+	/// Stamps a 1-track or 2-track elevated railway bridge (Set 102 tiles 24..35): bank ends, optional piers, and deck overlays.
+	bool Stamp_Rail_Bridge(Cell const & at, bool is_east_west, int lanes, int gap, int bank_height, int const * piers, int pier_count);
 }
 
 #endif

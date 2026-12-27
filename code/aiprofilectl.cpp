@@ -426,14 +426,14 @@ namespace
 		if ((((int)Frame + slot) / TICK) % 10 == 0) {
 			int seen_walls = 0;
 			int const sec_size = std::max(1, AIVision::Sector_Size());
-			for (int sy = 0; sy < MAP_CELL_H; sy += sec_size) {
-				for (int sx = 0; sx < MAP_CELL_W; sx += sec_size) {
+			for (int sy = 0; sy < Map.Cell_Extent(); sy += sec_size) {
+				for (int sx = 0; sx < Map.Cell_Extent(); sx += sec_size) {
 					int const sec = AIVision::Sector_At(sx, sy);
 					if (sec < 0 || AIVision::Sector_Seen(slot, sec) < 0) {
 						continue;
 					}
-					int const y_end = std::min(MAP_CELL_H, sy + sec_size);
-					int const x_end = std::min(MAP_CELL_W, sx + sec_size);
+					int const y_end = std::min(Map.Cell_Extent(), sy + sec_size);
+					int const x_end = std::min(Map.Cell_Extent(), sx + sec_size);
 					for (int cy = sy; cy < y_end; cy++) {
 						for (int cx = sx; cx < x_end; cx++) {
 							Cell const c((short)cx, (short)cy);
@@ -537,8 +537,9 @@ namespace
 			return;
 		}
 		// Reference forward vector: toward seen enemy base if known, otherwise toward map center (never reads enemy's unseen position).
-		int ref_dx = (MAP_CELL_W / 2) - home.X;
-		int ref_dy = (MAP_CELL_H / 2) - home.Y;
+		int const middle = MapBounds::Middle_Cell(Map.PlayRect.Width, Map.PlayRect.Height);
+		int ref_dx = middle - home.X;
+		int ref_dy = middle - home.Y;
 		if (state.Mem.FoundEnemyBase) {
 			ref_dx = state.Mem.EnemyBaseX - home.X;
 			ref_dy = state.Mem.EnemyBaseY - home.Y;
@@ -551,8 +552,8 @@ namespace
 		int vx = 0;
 		int vy = 0;
 		AIProfile::Compass_Vector(side, vx, vy);
-		int const wx = std::clamp(home.X + vx * values.WatchCells / 100, 1, MAP_CELL_W - 2);
-		int const wy = std::clamp(home.Y + vy * values.WatchCells / 100, 1, MAP_CELL_H - 2);
+		int const wx = std::clamp(home.X + vx * values.WatchCells / 100, 1, Map.Table_Side() - 2);
+		int const wy = std::clamp(home.Y + vy * values.WatchCells / 100, 1, Map.Table_Side() - 2);
 		int const leash = std::max(1, Rule->AIOverhaul.DefenceLeash);
 		static int const spread_x[9] = { 0, 1, -1, 0, 0, 1, -1, 1, -1 };
 		static int const spread_y[9] = { 0, 0, 0, 1, -1, 1, -1, -1, 1 };
@@ -583,8 +584,8 @@ namespace
 			if (AILearn::Straight(here.X, here.Y, home.X, home.Y) > leash || AILearn::Straight(here.X, here.Y, wx, wy) <= 3) {
 				return;
 			}
-			Cell const want(std::clamp(wx + spread_x[moved % 9] * 2, 1, MAP_CELL_W - 2),
-				std::clamp(wy + spread_y[moved % 9] * 2, 1, MAP_CELL_H - 2));
+			Cell const want(std::clamp(wx + spread_x[moved % 9] * 2, 1, Map.Table_Side() - 2),
+				std::clamp(wy + spread_y[moved % 9] * 2, 1, Map.Table_Side() - 2));
 			int const zone = Map.Get_Cell_Zone(here, foot->TClass->MZone, foot->IsOnBridge);
 			Cell dest = Map.Nearby_Location(want, foot->TClass->Speed, zone, foot->TClass->MZone);
 			if (dest == CELL_NONE) {

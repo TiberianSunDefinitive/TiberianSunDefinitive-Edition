@@ -36,7 +36,11 @@ struct GpuHazeParams {
 	int OriginX;
 	int OriginY;
 	int Peak;
-	float Seconds;		// Game seconds (RenderInterp::Game_Seconds), for the glow's slow breathing.
+	float Seconds;		// Game seconds (RenderInterp::Game_Seconds), for the haze drift and slow breathing.
+	float Reach;		// How far a cell's glow reaches, as a share of tibglow.h RX and RY.
+	float Night;		// Night level 0 (day) .. 1 (full night), for day/night mist balance.
+	float WindX;		// Match-constant wind drift axis in screen space (unit: +right, +down).
+	float WindY;
 };
 
 struct GpuPostRect {
@@ -292,9 +296,11 @@ void GpuPost_Fx_Scene_Sonic_Span(float x0, float x1, float y, float ax, float ay
 /*
  * Heat shimmer (kind 5, docs/gpu_combat_effects.md): the picture inside the ellipse (view pixels)
  * wavers by at most strength_px (capped at 3), rising at rise radians per second on the given
- * clock (seconds of game time). z as the other scene effects (GPU_FX_NO_DEPTH: no test).
+ * clock (seconds of game time). z as the other scene effects (GPU_FX_NO_DEPTH: no test). air_z: that of a flier's own shimmer,
+ * which the fliers' depth covers as well (gpucfx.h GPU_CFX_FLIER).
  */
-void GpuPost_Fx_Scene_Heat(float cx, float cy, float rx, float ry, float strength_px, float rise, float clock, float seed, float z, bool ground_slope = false);
+void GpuPost_Fx_Scene_Heat(float cx, float cy, float rx, float ry, float strength_px, float rise, float clock, float seed, float z, bool ground_slope = false, float air_z = GPU_FX_NO_DEPTH);
+bool GpuPost_Fx_Scene_Wants_Air(void);
 /*
  * Shock ring (kind 6): a ring on the ground, centre (cx, cy), horizontal radius rx (vertical rx / 2: the
  * 2:1 ground), bends the picture behind it by at most strength_px (capped at 6) across a band of
@@ -355,6 +361,17 @@ void GpuPost_Fx_Scene_Cloak_Group(GpuCloakMember const * members, int count, flo
 // pixels; the image at (ax, ay), w x h in the 8-bit sprite atlas (index 0 = empty). Drawn in the
 // scene pass with the other scene effects.
 void GpuPost_Fx_Scene_Cloak(int x0, int y0, int x1, int y1, int ox, int oy, int ax, int ay, int w, int h, float phase, float strength, float edge, float sweep);
+/*
+ * The same for 3D vehicles drawn as pictures (gpumesh.cpp Submit_Tiles), which exist only once this present has made them: At and
+ * W x H in units of a 1x pixel, in that texture; pixel_share is the share of its side one such unit takes. Replaces the last call's.
+ */
+struct GpuMeshCloak
+{
+	GpuCloakMember At;
+	int W, H;
+	float Params[4];
+};
+void GpuPost_Set_Mesh_Cloaks(GpuMeshCloak const * cloaks, int count, uint16_t tex_idx, float pixel_share);
 void GpuPost_Fx_Scene_Camouflage(float x, float y, float w, float h, float bx, float by, float bw, float bh, float phase, float distortion, float aberration, float sweep);
 /*
  * Atmosphere (kind 7, modernization/docs/gpu_lighting.md section 20): one pass over the whole world
@@ -387,6 +404,11 @@ struct GpuAtmosphere
 	float IonGradeGreen[3] = {1.0f, 1.0f, 1.0f};	// ... which lies between this, where the storm is greenest ...
 	float IonGradeAmber[3] = {1.0f, 1.0f, 1.0f};	// ... and this, where it is most amber: a multiply per channel at full share, each at luma 1 (ionaurora.h Grade).
 	float IonGradeLean = 0.5f;				// How far toward the amber end the colour is at the least.
+	float IonSplit = 0.0f;					// Share of a theatre's own storm (stormlight.h SplitLook), which parts the picture into lit and shaded tones instead ...
+	float IonSplitLight[3] = {1.0f, 1.0f, 1.0f};	// ... with this light, at luma 1, ...
+	float IonSplitShade[3] = {1.0f, 1.0f, 1.0f};	// ... this shadow ...
+	float IonSplitFrom = 0.10f;				// ... and these brightnesses at which the light begins and is full.
+	float IonSplitTo = 0.34f;
 	float IonNight = 0.0f;					// How much of the night the storm-free hour is, 0 day .. 1: dimmer ground counts as bright then.
 	float IonLightSoften = 0.5f;			// Share of the aurora's colour held back on bright ground.
 	float IonNeutral = 0.0f;				// Share of its own colour bright ground gives up to its grey under the aurora at night (ionaurora.h Neutral), times the storm.
@@ -405,8 +427,20 @@ struct GpuAtmosphere
 	float DepthBias = 0.0f;					// World depth calibration bias (matches fs_hdrbloom.sc).
 	float ZPixPerLepton = 0.0f;				// Screen pixels per lepton of height.
 	float FogHeightSpan = 600.0f;			// Height span (leptons) over which valley fog thins out.
+	float MoonLift[3] = {0.0f, 0.0f, 0.0f};	// Moonlight added for each part of brightness the picture has (atmosphere.h MoonLiftLook).
+	float RichFog = 0.0f;					// 0 = legacy sRGB fog/grade, 0..1 = linear Beer-Lambert two-tone fog & color-space grading.
+	float Vibrance = 0.0f;					// Selective chroma vibrance (-0.25 .. +0.35), protecting Tiberium and faction hues.
+	float OliveShift = 0.0f;				// Blue->Yellow midtone olive souring during mire gas / olive charge (0..1).
+	float FogHeightLo = 1.30f;				// Valley fog height multiplier.
+	float FogHeightHi = 0.45f;				// Ridge fog height floor.
+	float FogSunRgb[3] = {0.92f, 0.90f, 0.84f};	// Backlit/sunlit upper fog scatter colour.
+	float LutStrength = 0.0f;				// 0 = off, 0..1 = 3D colour-grading LUT blend (colorlut.h).
+	float NeonProtect = 0.0f;				// 0..1 = extra fog punch-through & chroma protection for bright neon/emissives.
+	float WetContrast = 0.0f;				// 0..1 = subtle wet-asphalt dark-mid contrast depth during rain/wet nights.
 };
 void GpuPost_Fx_Scene_Atmosphere(GpuAtmosphere const & atmosphere);
+// Updates the 256x16 RGBA8 3D colour-grading LUT strip (colorlut.h) for fs_worldfx_scene.sc when cache_key changes.
+void GpuPost_Fx_Scene_Color_Lut(uint8_t const * rgba256x16, int cache_key);
 // The Mutated environment's moving light for this frame, in the layout of fs_worldfx_scene.sc u_fxMutant (mutatedlook.h).
 // Call after GpuPost_Fx_Scene_Atmosphere; a first value of 0 draws nothing.
 constexpr int GPU_MUTANT_VEC4 = 12;
@@ -434,6 +468,9 @@ void GpuPost_Submit_Scene_Fx(uint16_t mutant_view_id, uint16_t view_id, int orig
  */
 bool GpuPost_Ui_Restore_Available(void);
 void GpuPost_Submit_Ui_Restore(uint16_t view_id, uint16_t frame_tex_idx, uint16_t mask_tex_idx, int frame_w, int frame_h, GpuPostRect const * rects, int rect_count, GpuPostRect const * pieces, int piece_count);
+
+// The world's G-buffer and the frame's part it covers, for the next GpuPost_Submit; an invalid handle for none.
+void GpuPost_Set_Haze_World(uint16_t geom_tex_idx, int x, int y, int w, int h);
 
 // Only called by bgfx renderer translation units.
 void GpuPost_Submit(

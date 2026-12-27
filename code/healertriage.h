@@ -23,6 +23,7 @@ enum Kind : unsigned char
 	KIND_NONE = 0,
 	KIND_ORGANIC = 1 << 0,
 	KIND_MECHANICAL = 1 << 1,
+	KIND_TIBERIUM_ORGANIC = 1 << 2,
 };
 
 struct Patient
@@ -61,7 +62,7 @@ constexpr int PREEMPT_YELLOW_MARGIN = 5500;
 constexpr int PREEMPT_IN_RANGE_RED_MARGIN = 1500;
 
 
-constexpr unsigned char Classify(bool negative_damage, bool has_warhead, bool affects_armor_none, bool affects_armor_heavy, bool shooter_is_infantry)
+constexpr unsigned char Classify(bool negative_damage, bool has_warhead, bool affects_armor_none, bool affects_armor_heavy, bool shooter_is_infantry, bool tiberium_heal_only = false)
 {
 	if (!negative_damage) {
 		return(KIND_NONE);
@@ -69,7 +70,7 @@ constexpr unsigned char Classify(bool negative_damage, bool has_warhead, bool af
 	if (has_warhead) {
 		unsigned char kind = KIND_NONE;
 		if (affects_armor_none) {
-			kind |= KIND_ORGANIC;
+			kind |= tiberium_heal_only ? KIND_TIBERIUM_ORGANIC : KIND_ORGANIC;
 		}
 		if (affects_armor_heavy) {
 			kind |= KIND_MECHANICAL;
@@ -78,7 +79,13 @@ constexpr unsigned char Classify(bool negative_damage, bool has_warhead, bool af
 			return(kind);
 		}
 	}
-	return(shooter_is_infantry ? KIND_ORGANIC : KIND_MECHANICAL);
+	return(shooter_is_infantry ? (tiberium_heal_only ? KIND_TIBERIUM_ORGANIC : KIND_ORGANIC) : KIND_MECHANICAL);
+}
+
+
+constexpr bool Treats_Infantry(unsigned char kind)
+{
+	return((kind & (KIND_ORGANIC | KIND_TIBERIUM_ORGANIC)) != 0);
 }
 
 
@@ -89,13 +96,17 @@ constexpr bool Can_Treat_Kind(
 	bool target_considered_vehicle,
 	bool target_not_underground,
 	bool aircraft_altitude_ok,
-	bool aircraft_on_building)
+	bool aircraft_on_building,
+	bool target_tiberium_healable = false)
 {
 	if (kind == KIND_NONE) {
 		return(false);
 	}
 	if (target_is_infantry) {
-		return((kind & KIND_ORGANIC) != 0);
+		if ((kind & KIND_ORGANIC) != 0) {
+			return(true);
+		}
+		return((kind & KIND_TIBERIUM_ORGANIC) != 0 && target_tiberium_healable);
 	}
 	if (target_is_aircraft) {
 		if ((kind & KIND_MECHANICAL) == 0) {

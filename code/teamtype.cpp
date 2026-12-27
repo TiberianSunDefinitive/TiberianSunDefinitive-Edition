@@ -273,6 +273,10 @@ TeamClass * TeamTypeClass::Create_One_Of(HouseClass * house) const
 	if (house == NULL) {
 		return(NULL);
 	}
+	// A type without a script or a task force raises none either.
+	if (Script == NULL || TaskForce == NULL) {
+		return(NULL);
+	}
 	if (ScenarioInit || MaxAllowed < 0 ||
 		((Session.Type == GAME_NORMAL && Number < MaxAllowed) ||
 		 (Session.Type != GAME_NORMAL && house->Owned_Team_Count(this) < MaxAllowed))) {
@@ -301,12 +305,14 @@ TeamClass * TeamTypeClass::Create_One_Of(HouseClass * house) const
  *=============================================================================================*/
 void TeamTypeClass::Destroy_All_Of(void) const
 {
-	for (int index = 0; index < Teams.Count(); index++) {
+	int index = 0;
+	while (index < Teams.Count()) {
 		TeamClass * team = Teams[index];
 
-		if (this == team->Class) {
-			delete team;
-			index--;
+		if (this == team->Class && !team->IsDisbanded) {
+			team->Disband();
+		} else {
+			index++;
 		}
 	}
 }
@@ -903,7 +909,9 @@ void TeamTypeClass::Read_All(CCINIClass const & ini, INIScopeType scope)
 			continue;
 		}
 		TeamTypeClass * ttptr = Find_Or_Make(buffer);
-		assert(ttptr != NULL);
+		if (ttptr == NULL) {
+			continue;
+		}
 		ttptr->Read_INI(ini);
 		ttptr->Scope = scope;
 	}

@@ -24,6 +24,7 @@
 
 class BuildingTypeClass;
 class CellClass;
+class HouseClass;
 class SuperWeaponTypeClass;
 class ShapeSet;
 class TechnoClass;
@@ -53,6 +54,8 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		virtual ActionType What_Action(Cell const & cell, ObjectClass * object);
 		bool Can_Target_EM_Pulse(Cell const & cell, ObjectClass const * object) const;
 		void Read_Local_Presentation(CCINIClass const & ini);
+		char const * Sidebar_Image_For_House(HouseClass const * house) const;
+		ShapeSet const * Cameo_For_House(HouseClass const * house) const;
 		bool Is_Valid_Target(Cell const & cell, ObjectClass const * object, HouseClass const * house, bool seen = false) const;
 		int Support_Refusal(Cell const & cell, HouseClass const * house, bool seen = false) const;
 		int Cursor_Refusal(Cell const & cell) const;
@@ -114,6 +117,9 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		 */
 		ShapeSet const * CameoData;
 
+		// Presentation-only Nod sidebar cameo shape (not saved or CRC'd; restored from rules).
+		ShapeSet const * NodCameoData;
+
 		/*
 		 * This is the mouse action the player performs to aim this super weapon. It decides
 		 * the cursor shown over the map and is how the click finds its way back here.
@@ -134,6 +140,9 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		 * the rules section. The cameo is looked up under it whenever the type is read in.
 		 */
 		TStringID<24> SidebarImage;
+
+		// Presentation-only Nod sidebar cameo stem (not saved or CRC'd; restored from rules).
+		TStringID<24> NodSidebarImage;
 
 		/*
 		 * If this super weapon stays switched on once fired and drains its charge back down
@@ -181,6 +190,9 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		int AircraftCount;
 		TechnoTypeClass const * Transport;
 		TypeList<TechnoTypeClass *> Payload;
+		int DropPodPickCount;
+		bool DropPodElite;
+		bool Has_Drop_Pod_Payload(void) const;
 
 		/*
 		 * Cells revealed around the target by a radar scan.
@@ -240,3 +252,4 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 
 SuperWeaponType Special_From_Name(char const * name);
 void Super_Read_Alert_List_Flags(CCINIClass const & ini);
+void Super_Read_Drop_Pod_Rules(CCINIClass const & ini);

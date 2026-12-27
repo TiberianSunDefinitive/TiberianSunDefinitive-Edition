@@ -43,8 +43,15 @@ namespace TiberiumFlora
 	SettingsStruct const & Settings(void);
 
 	/*
+	**	Drops the table made from the rules. Called whenever rules were read or a saved game brought its own types: a map
+	**	may change the terrain types, and neither their number nor the rules database tells that it did.
+	*/
+	void Rules_Changed(void);
+	int Revision(void);			// One more with every such change, for tables made after the same rules.
+
+	/*
 	**	0 = not Tiberium flora, 1 = infested, 2 = crystallized. Safe to call from the
-	**	renderer and from the simulation (the table is built from the rules only).
+	**	renderer and from the simulation (the table is built from the rules and the types).
 	*/
 	int Stage(TerrainTypeClass const * type);
 
@@ -52,6 +59,11 @@ namespace TiberiumFlora
 	**	The type an object of this type mutates into, or NULL.
 	*/
 	TerrainTypeClass * Next(TerrainTypeClass const * type);
+
+	/*
+	**	The healthy type at the start of the chain this type stands in (of several the first in the list), or the type itself.
+	*/
+	TerrainTypeClass const * First(TerrainTypeClass const * type);
 
 	/*
 	**	Does the rule set define any Tiberium flora at all?
@@ -62,6 +74,9 @@ namespace TiberiumFlora
 	**	The drawer mutated vegetation uses: the Riparius colour scheme tinted to the cell.
 	*/
 	ConvertClass * Drawer(CellClass const & cell);
+
+	// Forgets the table, which is built from the terrain types of one scenario.
+	void Reset(void);
 
 	/*
 	**	Per-frame simulation entry point (LogicClass::AI). Visits the slice of the terrain

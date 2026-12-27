@@ -20,8 +20,8 @@ ShadowCaster=yes
 ShadowTiles=40
 ```
 
-:::danger[A theater may declare only five shadow-casting sets]
-Nothing counts the caster sets a theater declares. A sixth set carrying the flag writes a sixth entry past the end of that five-entry table, into whatever static storage follows it. Nothing ever reads that entry back either — the lookup scans five slots — so a sixth caster set casts no shadow of its own and damages the engine's static data on the way. The count is taken over the whole theater control file, including sets whose `ShadowTiles` figure leaves their tiles casting nothing.
+:::caution[Only the first five shadow-casting sets are used]
+A further set carrying the flag casts no shadow of its own, and the debug log names it. The count is taken over the whole theater control file, including sets whose `ShadowTiles` figure leaves their tiles casting nothing.
 :::
 
 :::caution[Caster sets within forty tiles of each other are confused]

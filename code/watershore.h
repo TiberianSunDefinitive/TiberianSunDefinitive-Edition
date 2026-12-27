@@ -72,25 +72,31 @@ inline bool Paints_Water(uint8_t const * idx, size_t count, uint8_t const * rgb_
 }
 
 
+// Does a file name begin with these small letters, in any case?
+inline bool Name_Begins(char const * name, char const * letters)
+{
+	for (size_t i = 0; letters[i] != '\0'; ++i) {
+		char const c = (name[i] >= 'A' && name[i] <= 'Z') ? char(name[i] - 'A' + 'a') : name[i];
+		if (c != letters[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+
 // Is this a file name of a water slope set's tile (no theatre key names those sets)? Stock and marble madness.
 inline bool Slope_File(char const * name)
 {
-	if (name == nullptr) {
-		return false;
-	}
-	auto prefix = [name](char const * p) {
-		for (size_t i = 0; p[i] != '\0'; ++i) {
-			char c = name[i];
-			if (c >= 'A' && c <= 'Z') {
-				c = char(c - 'A' + 'a');
-			}
-			if (c != p[i]) {
-				return false;
-			}
-		}
-		return true;
-	};
-	return prefix("wslope") || prefix("mwslop");
+	return name != nullptr && (Name_Begins(name, "wslope") || Name_Begins(name, "mwslop"));
+}
+
+
+// Is this a file name of a bank's tile: Shore Pieces, Dry River Banks or Beach Pieces?
+inline bool Bank_File(char const * name)
+{
+	return name != nullptr && (Name_Begins(name, "shore") || Name_Begins(name, "dbank") || Name_Begins(name, "beach"))
+		&& name[5] >= '0' && name[5] <= '9';
 }
 
 

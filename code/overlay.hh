@@ -301,6 +301,10 @@ enum OverlayType {
 	OVERLAY_HIGHBRIDGE_TRUSS_EW,	/// Elevated steel truss, one lane (THBRDG).
 	OVERLAY_HIGHBRIDGE_TRUSS_NS,
 
+	OVERLAY_ELEVRAIL_HALF,			/// Elevated monorail viaduct at half-cliff height (+2 levels, ERAILH).
+	OVERLAY_ELEVRAIL_MAX,			/// Elevated monorail viaduct at max-cliff height (+4 levels, ERAILM).
+	OVERLAY_ELEVRAIL_RAMP,			/// Elevated monorail transition ramp (ground <-> half <-> max, ERAILR).
+
 	OVERLAY_COUNT,
 	OVERLAY_FIRST=0,
 
@@ -349,11 +353,17 @@ inline int High_Bridge_Lanes(OverlayType overlay)
 	return(Overlay_Is_Truss(overlay) ? 1 : (Overlay_Is_Narrow_High_Bridge(overlay) ? 2 : 3));
 }
 
+/// Returns true for elevated monorail overlays (half +2, max +4, or transition ramp).
+inline bool Overlay_Is_Elevated_Rail(OverlayType overlay)
+{
+	return(overlay == OVERLAY_ELEVRAIL_HALF || overlay == OVERLAY_ELEVRAIL_MAX || overlay == OVERLAY_ELEVRAIL_RAMP);
+}
+
 /// Returns true for every elevated bridge deck overlay, road or rail, of any width.
 inline bool Overlay_Is_High_Deck(OverlayType overlay)
 {
 	return(overlay == OVERLAY_BRIDGE1 || overlay == OVERLAY_BRIDGE2 || overlay == OVERLAY_RAIL_BRIDGE1 || overlay == OVERLAY_RAIL_BRIDGE2
-		|| Overlay_Is_Narrow_High_Bridge(overlay));
+		|| Overlay_Is_Narrow_High_Bridge(overlay) || Overlay_Is_Elevated_Rail(overlay));
 }
 
 /// Returns true for 3-lane concrete/asphalt low bridge pieces (LOBRDG01..28).

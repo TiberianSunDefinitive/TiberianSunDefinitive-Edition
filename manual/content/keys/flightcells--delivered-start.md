@@ -9,4 +9,4 @@ when_omitted:
   note: Starts as `14` when the game starts. An omitted assignment keeps whatever the rules files read before it left.
 ---
 
-Read from `[StartDelivery]`. Held between 3 and 60. The transport appears this far from its landing place to the north, west, east or south, on the first of those sides that is on the map, or nearer when none is. It does not change when the transport is due, which [`TouchDown`](/keys/touchdown/) sets.
+Read from `[StartDelivery]`. Held between 3 and 60. The transport appears up to this far from its landing cell on a cardinal side toward the starting position so its rear hatch faces it, falling back to the remaining cardinal sides in order from the landing cell (breaking ties north, west, east, south) when none of those fits on the playfield. It does not change when the transport is due, which [`TouchDown`](/keys/touchdown/) sets.

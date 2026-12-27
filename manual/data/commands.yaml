@@ -1815,6 +1815,39 @@ registered_commands:
     source: code/beacon.cpp
     class: PlaceBeaconCommandClass
     guard: null
+- id: DropIllumFlare
+  route_id: dropillumflare
+  kind: registered
+  title: Drop illumination flare
+  description: Click the battlefield to launch a magnesium parachute illumination flare that lights dark
+    terrain, counters night accuracy penalties, and reveals nearby fog for 25 seconds (requires Barracks
+    or Radar).
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/flare.cpp
+    class: DropIllumFlareCommandClass
+    guard: null
+- id: DropEmergencyFlare
+  route_id: dropemergencyflare
+  kind: registered
+  title: Drop emergency flare
+  description: Click explored ground to toss a burning crimson emergency flare that marks a distress rally
+    point, pings allied radar, and lights nearby terrain for 30 seconds.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/flare.cpp
+    class: DropEmergencyFlareCommandClass
+    guard: null
 - id: SetDropZone
   route_id: setdropzone
   kind: registered

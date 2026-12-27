@@ -494,8 +494,8 @@ namespace FrameSmooth
 	}
 
 	/*
-	 * Which mobile RTTI kinds are smoothed between simulation ticks by RenderInterp.
-	 * Infantry step on simulation ticks without motion interpolation; vehicles, aircraft and projectiles glide.
+	 * Which mobile RTTI kinds RenderInterp always smooths between simulation ticks. Infantry are decided
+	 * soldier by soldier (InfantryFrames::GLIDE_RULE).
 	 */
 	inline bool Is_Interpolated_Kind(RTTIType rtti)
 	{

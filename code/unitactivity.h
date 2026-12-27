@@ -54,10 +54,10 @@ namespace UnitActivity {
 	}
 
 #if defined(WWINLINE) || defined(UNITACTIVITY_WITH_FOOT)
-	/// Is the unit actually travelling?
+	/// Is the unit actually travelling? A soldier's speed also asks how wet the ground is, which steps with every question (ion.cpp), so for him the throttle answers.
 	inline bool Under_Way(FootClass * obj)
 	{
-		return(obj->Current_Speed() > 0);
+		return(obj->RTTI == RTTI_INFANTRY ? obj->Speed > 0 : obj->Current_Speed() > 0);
 	}
 
 	/// Stopped for the moment but about to move: it still has somewhere to go, or is turning.

@@ -134,12 +134,62 @@ namespace
 		return(type != NULL && SuperWeaponTypeClass::Is_Support_Aircraft(type) ? type : NULL);
 	}
 
+	void Mark_Reachable(Cell const & home, SpeedType speed, bool reachable[21][21], int & count)
+	{
+		for (int y = 0; y < 21; y++) {
+			for (int x = 0; x < 21; x++) {
+				reachable[y][x] = false;
+			}
+		}
+		count = 0;
+		if (!Map.In_Local_Radar(home)) {
+			return;
+		}
+		static int const STEP[4][2] = {{0, -1}, {-1, 0}, {1, 0}, {0, 1}};
+		int qx[441];
+		int qy[441];
+		int head = 0;
+		int tail = 0;
+		reachable[10][10] = true;
+		qx[tail] = 0;
+		qy[tail] = 0;
+		tail++;
+		count = 1;
+		while (head < tail) {
+			int const cx = qx[head];
+			int const cy = qy[head];
+			head++;
+			Cell const cur(home.X + cx, home.Y + cy);
+			int const h0 = Map[cur].Height;
+			for (auto const & s : STEP) {
+				int const nx = cx + s[0];
+				int const ny = cy + s[1];
+				if (nx < -10 || nx > 10 || ny < -10 || ny > 10 || reachable[ny + 10][nx + 10]) continue;
+				Cell const next(home.X + nx, home.Y + ny);
+				if (!Map.In_Local_Radar(next)) continue;
+				CellClass & ncell = Map[next];
+				if (ncell.Is_Tile_Cliff() || abs((int)ncell.Height - h0) > 1 || !ncell.Is_Clear_To_Move(speed, true, true)) continue;
+				reachable[ny + 10][nx + 10] = true;
+				qx[tail] = nx;
+				qy[tail] = ny;
+				tail++;
+				count++;
+			}
+		}
+	}
+
 	/*
-	 * Where a house's transport sets down: level, open, unpaved ground with the same all round it, a few cells from where
-	 * its first unit goes. One rule for both kinds of transport, so neither side finds room where the other would not.
+	 * Where a house's transport sets down: level, open, unpaved ground reachable from home, preferring spots
+	 * whose rear hatch opens directly toward home. One rule for both kinds of transport.
 	 */
 	Cell Find_Landing(Cell const & home)
 	{
+		bool reachable[21][21];
+		int reached = 0;
+		Mark_Reachable(home, SPEED_TRACK, reachable, reached);
+		if (reached <= 1) {
+			Mark_Reachable(home, SPEED_FOOT, reachable, reached);
+		}
 		Cell best = CELL_NONE;
 		int best_score = INT_MAX;
 		for (int dy = -7; dy <= 7; dy++) {
@@ -148,59 +198,113 @@ namespace
 				if (away < 2) continue;
 				Cell const at(home.X + dx, home.Y + dy);
 				if (!Map.In_Local_Radar(at)) continue;
-				int const height = Map[at].Height;
+				if (reached > 1 && !reachable[dy + 10][dx + 10]) continue;
+
+				CellClass & center = Map[at];
+				if (center.Ramp != 0 || center.IsUnderBridge || center.WasUnderBridge
+					|| (center.Overlay != OVERLAY_NONE && OverlayTypes[center.Overlay]->IsCrate)
+					|| center.Cell_Solid_Occupier() != NULL || !center.Is_Clear_To_Move(SPEED_TRACK, true, true)
+					|| !center.Can_Burrow_Here()) {
+					continue;
+				}
+				int const height = center.Height;
 				bool open = true;
+				bool sloped_ring = false;
 				for (int ny = -1; ny <= 1 && open; ny++) {
 					for (int nx = -1; nx <= 1 && open; nx++) {
+						if (nx == 0 && ny == 0) continue;
 						Cell const cell(at.X + nx, at.Y + ny);
-						if (!Map.In_Playable_Radar(cell)) {
+						if (!Map.In_Local_Radar(cell)) {
 							open = false;
 							break;
 						}
 						CellClass & here = Map[cell];
-						open = here.Height == height && here.Ramp == 0 && !here.IsUnderBridge && !here.WasUnderBridge
+						open = abs(here.Height - height) <= 1 && !here.IsUnderBridge && !here.WasUnderBridge
 							&& (here.Overlay == OVERLAY_NONE || !OverlayTypes[here.Overlay]->IsCrate)
-							&& here.Cell_Occupier() == NULL && here.Is_Clear_To_Move(SPEED_TRACK, true, true);
+							&& here.Cell_Solid_Occupier() == NULL && here.Is_Clear_To_Move(SPEED_TRACK, true, true);
+						if (here.Height != height || here.Ramp != 0) sloped_ring = true;
 					}
 				}
-				if (!open || !Map[at].Can_Burrow_Here()) continue;
+				if (!open) continue;
 
-				int score = away * 4;
+				int order[4] = {};
+				StartTimetable::Approach_Order(dx, dy, order);
+				int const ex = dx + StartTimetable::APPROACH_SIDES[order[0]][0];
+				int const ey = dy + StartTimetable::APPROACH_SIDES[order[0]][1];
+				if (reached > 1 && !reachable[ey + 10][ex + 10]) continue;
+
+				bool blocked = false;
+				int adjacent_seats = 0;
 				for (SeatType const & seat : Seats) {
 					int const apart = std::max(abs(seat.Home.X - at.X), abs(seat.Home.Y - at.Y));
-					if (apart == 0) score += 1000;
-					if (apart == 1) score += 6;
+					if (apart == 0) {
+						blocked = true;
+						break;
+					}
+					if (apart == 1) adjacent_seats++;
 				}
 				for (ShipType const & ship : Ships) {
-					if (ship.Landing != CELL_NONE && std::max(abs(ship.Landing.X - at.X), abs(ship.Landing.Y - at.Y)) < 5) score += 1000;
+					if (ship.Landing != CELL_NONE && std::max(abs(ship.Landing.X - at.X), abs(ship.Landing.Y - at.Y)) < 5) {
+						blocked = true;
+						break;
+					}
 				}
 				for (CarrierType const & carrier : Carriers) {
 					Cell const & other = carrier.Ship.Landing;
-					if (other != CELL_NONE && std::max(abs(other.X - at.X), abs(other.Y - at.Y)) < 5) score += 1000;
+					if (other != CELL_NONE && std::max(abs(other.X - at.X), abs(other.Y - at.Y)) < 5) {
+						blocked = true;
+						break;
+					}
 				}
+				if (blocked) continue;
+
+				int const score = StartTimetable::Landing_Score(dx, dy, sloped_ring, adjacent_seats);
 				if (score < best_score) {
 					best_score = score;
 					best = at;
 				}
 			}
 		}
-		return(best_score < 1000 ? best : CELL_NONE);
+		return(best);
 	}
 
-	// A flying transport starts the same distance out for everybody, on the first of the four sides that is on the map.
-	Cell Flight_Start(Cell const & landing)
+	Cell Home_Of(int house)
 	{
-		static int const _sides[4][2] = {{0, -1}, {-1, 0}, {1, 0}, {0, 1}};
-		for (int cells = Config.FlightCells; cells > 2; cells--) {
-			for (auto const & side : _sides) {
-				Cell const from(landing.X + side[0] * cells, landing.Y + side[1] * cells);
-				if (Map.In_Radar(from)) return(from);
+		for (SeatType const & seat : Seats) {
+			if (seat.House == house && seat.Seat == 0) return(seat.Home);
+		}
+		return(CELL_NONE);
+	}
+
+	Dir256 Facing_For_Approach(int side)
+	{
+		static Dir256 const _facing[4] = {DIR_S, DIR_E, DIR_W, DIR_N};
+		return(_facing[side >= 0 && side < 4 ? side : 0]);
+	}
+
+	// A flying transport approaches from the side facing home when on the map so its rear hatch opens toward home.
+	Cell Flight_Start(Cell const & landing, Cell const & home)
+	{
+		int order[4] = {};
+		int const dx = home != CELL_NONE ? (int)landing.X - (int)home.X : 0;
+		int const dy = home != CELL_NONE ? (int)landing.Y - (int)home.Y : 0;
+		StartTimetable::Approach_Order(dx, dy, order);
+		for (int pass = 0; pass < 2; pass++) {
+			for (int cells = Config.FlightCells; cells > 2; cells--) {
+				for (int i = 0; i < 4; i++) {
+					int const side = order[i];
+					int const sx = StartTimetable::APPROACH_SIDES[side][0];
+					int const sy = StartTimetable::APPROACH_SIDES[side][1];
+					if (pass == 0 && -(dx * sx + dy * sy) <= 0) continue;
+					Cell const from(landing.X + sx * cells, landing.Y + sy * cells);
+					if (Map.In_Radar(from)) return(from);
+				}
 			}
 		}
 		return(landing);
 	}
 
-	void Send_Ship(ShipType & ship)
+	void Send_Ship(ShipType & ship, Cell const & home)
 	{
 		ship.Sent = true;
 		HouseClass * house = Houses[ship.House];
@@ -219,12 +323,19 @@ namespace
 		transport->IsTeamRecruitable = false;
 		transport->IsAutocreateRecruitable = false;
 
+		int order[4] = {};
+		if (home != CELL_NONE) {
+			StartTimetable::Approach_Order((int)ship.Landing.X - (int)home.X, (int)ship.Landing.Y - (int)home.Y, order);
+		} else {
+			StartTimetable::Approach_Order(0, 0, order);
+		}
 		Coord const ground = Map[ship.Landing].Cell_Coord();
 		bool placed = false;
 		if (type->RTTI == RTTI_AIRCRAFTTYPE) {
-			Cell const from = Flight_Start(ship.Landing);
+			Cell const from = Flight_Start(ship.Landing, home);
+			Dir256 const face = (from != ship.Landing) ? Direction(from, ship.Landing).As_Dir256() : Facing_For_Approach(order[0]);
 			ScenarioInit++;
-			placed = transport->Unlimbo(Coord(from), Direction(from, ship.Landing).As_Dir256());
+			placed = transport->Unlimbo(Coord(from), face);
 			ScenarioInit--;
 			if (placed) {
 				transport->Assign_Mission(MISSION_MOVE);
@@ -233,7 +344,7 @@ namespace
 			}
 		} else {
 			ScenarioInit++;
-			placed = transport->Unlimbo(ground - Coord(0, 0, 400), DIR_S);
+			placed = transport->Unlimbo(ground - Coord(0, 0, 400), Facing_For_Approach(order[0]));
 			ScenarioInit--;
 			if (placed) {
 				transport->PositionCoord += Coord(0, 0, -CELL_LEPTON - transport->Height);
@@ -305,8 +416,10 @@ namespace
 		if (at != seat.Home) {
 			foot->Assign_Mission(MISSION_MOVE);
 			foot->Assign_Destination(&Map[seat.Home]);
+			foot->Commence();
 		} else {
 			foot->Assign_Mission(MISSION_GUARD);
+			foot->Commence();
 		}
 	}
 
@@ -407,7 +520,7 @@ namespace
 			if (house->IsDefeated) {
 				carrier.Ship.Sent = true;
 			} else {
-				Send_Ship(carrier.Ship);
+				Send_Ship(carrier.Ship, carrier.Home);
 			}
 		}
 		std::vector<ShipType> leaving;
@@ -444,6 +557,12 @@ namespace
 		Tell("Battlefield control established.");
 		Seats.clear();
 	}
+}
+
+
+void StartDelivery::Default_Settings(void)
+{
+	Config = ConfigType();
 }
 
 
@@ -578,7 +697,7 @@ void StartDelivery::AI(void)
 		TechnoTypeClass const * type = Transport_Type(Houses[ship.House]);
 		bool const flies = type != NULL && type->RTTI == RTTI_AIRCRAFTTYPE;
 		if (flies || now >= Plan.TouchDown - Config.SurfaceFrames) {
-			Send_Ship(ship);
+			Send_Ship(ship, Home_Of(ship.House));
 		}
 	}
 	if (now == Plan.TouchDown) {
@@ -777,6 +896,24 @@ int StartDelivery::Carriers_Of(HouseClass const * house)
 bool StartDelivery::Has_State(void)
 {
 	return(Active || !Carriers.empty());
+}
+
+
+void StartDelivery::Active_Landing_Zones(std::vector<Cell> & out)
+{
+	out.clear();
+	if (Active) {
+		for (ShipType const & ship : Ships) {
+			if (ship.Sent && ship.Landing != CELL_NONE) {
+				out.push_back(ship.Landing);
+			}
+		}
+	}
+	for (CarrierType const & carrier : Carriers) {
+		if (!carrier.Out && carrier.Ship.Sent && carrier.Ship.Landing != CELL_NONE) {
+			out.push_back(carrier.Ship.Landing);
+		}
+	}
 }
 
 

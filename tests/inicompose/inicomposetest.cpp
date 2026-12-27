@@ -1,9 +1,12 @@
+#include "ccmapini.h"
 #include "inicompose.h"
 #include "dbgprint.h"
 #include "ini.h"
+#include "wwfile.h"
 #include "xpipe.h"
 #include "xstraw.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -181,6 +184,65 @@ int main()
 		INIClass many;
 		Load_Text(many, root.c_str());
 		Check(VirtualReads == IniCompose::MAX_LOADS && many.Is_Present("Loads", "K255") && !many.Is_Present("Loads", "K256"), "load limit stops at exactly 256 child loads");
+	}
+
+	// Load_Map_INI_Header preserves FileClass::File_Name() provenance so top-level self-include stops at depth 0.
+	{
+		class TestMemFile final : public FileClass {
+			public:
+				TestMemFile(char const * name, std::string data) : Name(name), Data(std::move(data)) {}
+				char const * File_Name(void) const override { return Name.c_str(); }
+				char const * Set_Name(char const * filename) override { Name = filename != nullptr ? filename : ""; return Name.c_str(); }
+				int Create(void) override { return 0; }
+				int Delete(void) override { return 0; }
+				bool Is_Available(int) override { return true; }
+				bool Is_Open(void) const override { return Opened; }
+				int Open(char const * filename, int rights) override { Set_Name(filename); return Open(rights); }
+				int Open(int) override { Opened = true; Pos = 0; return 1; }
+				int Read(void * buffer, int len) override {
+					if (!Opened || len <= 0 || Pos >= Data.size()) return 0;
+					std::size_t const n = std::min<std::size_t>(static_cast<std::size_t>(len), Data.size() - Pos);
+					std::memcpy(buffer, Data.data() + Pos, n);
+					Pos += n;
+					return static_cast<int>(n);
+				}
+				int Seek(int pos, int dir) override {
+					long long next = pos;
+					if (dir == SEEK_CUR) next += static_cast<long long>(Pos);
+					else if (dir == SEEK_END) next += static_cast<long long>(Data.size());
+					Pos = static_cast<std::size_t>(std::clamp<long long>(next, 0, static_cast<long long>(Data.size())));
+					return static_cast<int>(Pos);
+				}
+				int Size(void) override { return static_cast<int>(Data.size()); }
+				int Write(void const *, int) override { return 0; }
+				void Close(void) override { Opened = false; }
+				void Error(int, int, char const *) override {}
+			private:
+				std::string Name;
+				std::string Data;
+				std::size_t Pos = 0;
+				bool Opened = false;
+		};
+
+		VirtualFiles.clear();
+		VirtualReads = 0;
+		VirtualFiles["self.mpr"] = "[FromInclude]\r\nShouldNotLoad=1\r\n";
+		TestMemFile map_file("SELF.MPR",
+			"[$Include]\r\n"
+			"0=self.mpr\r\n"
+			"[Basic]\r\n"
+			"Name=Self Map\r\n"
+			"[IsoMapPack5]\r\n"
+			"1=BULKDATA\r\n"
+			"[Digest]\r\n"
+			"1=ABC123\r\n");
+		INIClass hdr;
+		bool const ok = Load_Map_INI_Header(map_file, hdr, false);
+		Check(ok && VirtualReads == 0 && !hdr.Is_Present("FromInclude")
+			&& hdr.Get_String("Basic", "Name") == "Self Map"
+			&& !hdr.Is_Present("IsoMapPack5")
+			&& hdr.Get_String("Digest", "1") == "ABC123",
+			"Load_Map_INI_Header preserves top-level filename provenance and blocks self-include at depth 0");
 	}
 
 	INIClass::Set_Include_Reader(nullptr);

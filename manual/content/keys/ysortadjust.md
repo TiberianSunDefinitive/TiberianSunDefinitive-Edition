@@ -15,6 +15,4 @@ The ground layer is the only layer kept in order, so the figure does nothing on 
 
 An animation a structure runs in one of its slots is given the slot's own figure instead of this one, including the zero the slot holds when it states nothing. [Placement and draw order](/systems/building-animations/#placement-and-draw-order) covers that override and the byte the slot's figure has to fit in.
 
-:::caution[The move flash animation loses its figure in multiplayer]
-The animation named by [`MoveFlash=`](/keys/moveflash/) has its figure overwritten with -5000 the first time a move order is given in a network game, and keeps that value for the rest of the session. Whatever the type states is discarded there; a campaign and a skirmish leave it alone.
-:::
+The marker of a move order, [`MoveFlash`](/keys/moveflash/), takes `-5000` instead of its type's figure in a network game. A campaign and a skirmish give it the figure the type states.

@@ -1,6 +1,6 @@
 ---
 title: In-game chat
-summary: "Who an in-game message reaches, which keys start one, how a line is shown, and how the message list is drawn."
+summary: "Who an in-game message reaches, which keys start one, how a line is shown and read aloud, and how the message list is drawn."
 category: multiplayer-networking
 keys:
   - MessageDelay
@@ -44,4 +44,13 @@ A line is sent only to the connections its kind allows, and the receiving game a
 
 A line reads `Name: text` in the sender's colour. A team line carries the tag `[to team]` after the name, an observers line `[to observers]`, and a private line `[to Name]` with the recipient's name; a line to everyone carries none. The sender's own screen shows the line the same way as it is sent, so a team line with nobody to reach still appears there. Each line added plays [`IncomingMessage`](/keys/incomingmessage/) once and stays for [`MessageDelay`](/keys/messagedelay/) minutes.
 
-The list holds six lines over the tactical view. [`TextBackgroundColor`](/keys/textbackgroundcolor/) draws a colour behind every glyph of the list and of the editor.
+The list holds six lines over the tactical view. A line too wide for it goes on in the next one, broken at a space, or inside a word that is itself too wide. [`TextBackgroundColor`](/keys/textbackgroundcolor/) draws a colour behind every glyph of the list and of the editor.
+
+## Reading aloud
+
+With **Read chat aloud** switched on in the CHAT SPEECH group of the Accessibility page, the game speaks the lines other players send during a match. The spoken text differs from the shown one in these points:
+
+- A web address is read as "link".
+- A letter that stands more than twice in a row is read twice, and a repeated symbol once.
+- A word is read up to its 48th character, and a run of digits up to its 15th. The rest of that word or number is left out.
+- Writing that puts no spaces between words, such as Chinese, Japanese or Thai, is read in parts of 48 characters, and nothing of it is left out.

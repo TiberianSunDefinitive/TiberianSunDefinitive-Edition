@@ -11,6 +11,8 @@ Every path that repairs something other than an infantry adds this many strength
 
 The same value sits inside the credit price of a step, as the number of steps a full repair is divided into. Raising it therefore makes each step larger, rarer in count and dearer, leaving the credits spent on a full repair roughly where they were; [the cost of one step](/systems/repair/#the-cost-of-one-step) works the arithmetic through.
 
-:::danger[A step larger than the type's `Strength` crashes the game]
-The cost formula divides the maximum strength of the object being repaired by this value in integers before it divides anything else by that result. A value of `0` divides by zero outright; one larger than that object's strength makes the term zero, and the next division ends the game. The strength that matters is the one being repaired at that moment, so the weakest repairable object in the rules sets the ceiling for this setting.
+A value larger than the `Strength` of the object being repaired restores it in one step, at [`RepairPercent`](/keys/repairpercent/) of its raw cost.
+
+:::caution[A value of zero charges a structure without mending it]
+With `0` the wrench restores nothing and every step is still charged. A service depot restores one strength point per step instead.
 :::

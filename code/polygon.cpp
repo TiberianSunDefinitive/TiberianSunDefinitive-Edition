@@ -123,6 +123,8 @@ void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & r
 					 * Walk the first chain (left or right side depending on winding).
 					 */
 					out_points = raster.Points;
+					// An outline that rises and falls again has more rows than its height.
+					Point2D const * const end = raster.Points + raster_point_count + 200;
 					int skip_first = bottom_span_exists == 0;
 					int prev_index = left_chain_start;
 					int skip = skip_first;
@@ -132,6 +134,9 @@ void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & r
 							left_chain_start = (left_chain_start + 1) % vertex_count;
 						} else {
 							left_chain_start = (left_chain_start + vertex_count - 1) % vertex_count;
+						}
+						if (vertices[left_chain_start].Y - vertices[prev_index].Y > end - out_points) {
+							break;
 						}
 						Rasterize_Line_Span(vertices[prev_index].X, vertices[prev_index].Y, vertices[left_chain_start].X, vertices[left_chain_start].Y, 1, skip_first, out_points);
 						prev_index = left_chain_start;
@@ -154,6 +159,9 @@ void Rasterize_Polygon(const PolygonShapeStruct & shape, PolygonRasterStruct & r
 						} else {
 							next_index = (next_index + vertex_count - 1) % vertex_count;
 							direction = -winding_direction;
+						}
+						if (vertices[next_index].Y - vertices[cur_index].Y > end - out_points) {
+							break;
 						}
 						Rasterize_Line_Span(vertices[cur_index].X - 1, vertices[cur_index].Y, vertices[next_index].X - 1, vertices[next_index].Y, 0, skip_first, out_points);
 						cur_index = next_index;

@@ -7,7 +7,7 @@ when_omitted:
   value: "no"
 ---
 
-One system of the type named in [`AttachedParticleSystem=`](/keys/attachedparticlesystem/) is spawned at the muzzle and aimed at the target as the shot leaves. Unlike a fire weapon, a spark weapon keeps its projectile's damage: [`Damage=`](/keys/damage/#scope-weapontype) is delivered on impact as usual and the spray is added on top of it.
+One system of the type named in [`AttachedParticleSystem=`](/keys/attachedparticlesystem/) is spawned at the muzzle and aimed at the target as the shot leaves. The projectile keeps its damage: [`Damage=`](/keys/damage/#scope-weapontype) is delivered on impact as usual and the spray is added on top of it.
 
 ```ini title="rules.ini"
 [MySparkGun] ; example WeaponType
@@ -20,6 +20,4 @@ A vehicle refuses the shot while it has anywhere to go. An infantry is held only
 
 A weapon that also sets [`UseFireParticles=yes`](/keys/usefireparticles/) spawns the same particle system type twice over, once into each of the two holds, and must wait for both to burn out.
 
-:::danger[A spark weapon with no particle system named crashes the game]
-Nothing checks that [`AttachedParticleSystem=`](/keys/attachedparticlesystem/) resolved to anything before the spray is spawned, and the game stops the first time such a weapon fires.
-:::
+With no system named the shot leaves without the spray.

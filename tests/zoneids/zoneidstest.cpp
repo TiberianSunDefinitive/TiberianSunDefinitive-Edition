@@ -201,6 +201,31 @@ void Test_Widening_An_Older_Save()
 }
 
 
+void Test_Records_Of_A_Save()
+{
+	int const side = 5;
+	int const outside = 6;
+	std::vector<WideCell> records(side * side, WideCell{outside, 0, 0, 0});
+	for (int y = 1; y < side - 1; y++) {
+		for (int x = 1; x < side - 1; x++) {
+			records[x + y * side] = WideCell{0, 0, 0, x % 3};
+		}
+	}
+	Check(ZoneIds::Records_Fit(records.data(), side, 3, outside), "the records of an ordinary map fit, zone 0 inside it included");
+	Check(!ZoneIds::Records_Fit(records.data(), side, 2, outside), "a zone number needs its place in the tables");
+
+	WideCell & inner = records[2 + 2 * side];
+	inner.ZoneID = -1;
+	Check(!ZoneIds::Records_Fit(records.data(), side, 3, outside), "a zone number is not negative");
+	inner.ZoneID = 1;
+	inner.Passability = outside + 1;
+	Check(!ZoneIds::Records_Fit(records.data(), side, 3, outside), "a passability is one of the game's");
+	inner.Passability = 0;
+	records[2].Passability = 0;
+	Check(!ZoneIds::Records_Fit(records.data(), side, 3, outside), "the rim lies outside the map");
+}
+
+
 void Test_Save_Stamp()
 {
 	Check(SaveStamps::Wide_Zones == 0x000236 && SaveStamps::Newest > SaveStamps::Wide_Zones, "wide zone ids take stamp 0x000236");
@@ -217,6 +242,7 @@ int main()
 	Test_Wide_Ids();
 	Test_Edge_Bans();
 	Test_Widening_An_Older_Save();
+	Test_Records_Of_A_Save();
 	Test_Save_Stamp();
 	std::printf("%s\n", Failures == 0 ? "PASS" : "FAIL");
 	return(Failures == 0 ? 0 : 1);

@@ -7,7 +7,7 @@ when_omitted:
   note: "`Track` in a `Crusher=yes` section and `Wheel` in every other."
 ---
 
-One `rules.ini` section per [land type](/reference/enums/land-type/) — `[Clear]`, `[Road]`, `[Water]` and the rest — carries one figure per [speed type](/reference/enums/speed-type/) token, and this key picks which of those figures the vehicle reads out of every one of those sections.
+One `rules.ini` section per [land type](/reference/enums/land-type/) — `[Clear]`, `[Road]`, `[Water]` and the rest — carries one figure per [speed type](/reference/enums/speed-type/) token, and this key picks which of those figures the vehicle reads out of every one of those sections. A value that matches no token is ignored, and the type keeps the speed type it had.
 
 ```ini title="rules.ini"
 [Water]
@@ -27,7 +27,3 @@ Two decisions read the chosen column. A cell whose figure is `0` is refused when
 [`MovementZone`](/keys/movementzone/) answers a different question. Every cell is sorted once into one of a handful of terrain classes, and connected runs of cells sharing a class become the zones that reachability is judged against; a type's movement zone says which of those classes count as connected for it. That sorting reads the `Wheel` entry of a land type and no other, after `Water` and `Beach` cells have already been set aside as water — so a vehicle's own `SpeedType` never changes which cells the game treats as connected.
 
 The two settings therefore have to agree. A hovercraft whose `[Water] Hover=` is above zero still gets no route across a lake unless its movement zone accepts water, because the zone map never consulted the `Hover` column; and a movement zone that accepts water still strands it if its own column reads `0` for `Water`, because the per-step check refuses each cell as it is reached.
-
-:::danger[An unrecognized value leaves the type with no speed type at all]
-The value is matched against the token list and nothing else, and a spelling that misses resolves to no speed type rather than to a fallback. The repair that gives an unset speed type its `Track` or `Wheel` starting value runs before this key is read, so it cannot undo the bad value; only a later rules layer that names the same section again gets another chance at it. Until then every throttle and passability question about the vehicle is answered from one slot short of the terrain table's first column — the four bytes before the table's first entry, which for every land type but `Clear` belong to the entry before it.
-:::

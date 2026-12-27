@@ -102,9 +102,7 @@ This path applies area damage directly. It does not create the weapon's projecti
 
 At ground contact, the passenger enters [limbo](/glossary/#limbo), the previous locomotor replaces the piggyback locomotor, and the engine attempts to place the passenger at the current ground-contact coordinate. Successful placement creates the landing animation selected by the approach direction, enters idle behavior, and scatters the passenger.
 
-:::danger[Provide at least one landing animation]
-The landing branch selects from `DropPod` using `direction % list length`. An empty list makes the selection a division by zero, and the game crashes as the first pod touches down. Four entries give NE, NW, SE, and SW distinct landing slots as shown above.
-:::
+The landing animation is the `DropPod` entry at the approach direction's number, taken as a remainder against the length of the list. Four entries give NE, NW, SE, and SW distinct landing slots as shown above. With an empty list the pod touches down without an animation.
 
 :::caution[A blocked touchdown destroys the passenger]
 If the restored locomotor cannot place the passenger, the engine applies raw damage 100 at the current ground-contact coordinate with the passenger as the source and [`C4Warhead`](/keys/c4warhead/) as the warhead. Standard 1.5-cell explosion processing can damage nearby objects, and a clear-land combat animation is selected from the same damage and warhead. The passenger is then deleted; the configured landing animation, idle transition, and scatter do not run. Actual HP loss depends on distance, armor, and the warhead's behavior.

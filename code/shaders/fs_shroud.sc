@@ -26,6 +26,9 @@ $input v_color0, v_texcoord0
  *            per side (s_mask; s_tex may be the noise tile past the mask)
  * u_shInner  where the soft edge's shroud starts, ground-level world pixels: left, right, top, bottom
  * u_shOuter  where it is complete
+ * u_shOpen   1 on the sides the land goes on beyond (left, right, top, bottom; edgescenery.h): from u_shInner to
+ *            u_shOuter haze closes over it there and no shroud
+ * u_shHaze   rgb the colour of that haze, a little lighter and darker with the noise of the cloud
  *
  * Soft edge (GPU world view, mapbounds.h Soft_Edge): the map outside the playable area lies under complete
  * shroud, the same darkness and cloud as unexplored ground. u_shOuter is the line through the centres of the
@@ -46,6 +49,8 @@ uniform vec4 u_shRamp;
 uniform vec4 u_shApron;
 uniform vec4 u_shInner;
 uniform vec4 u_shOuter;
+uniform vec4 u_shOpen;
+uniform vec4 u_shHaze;
 
 vec4 Sample_Bspline(vec2 uv, float size)
 {
@@ -167,12 +172,17 @@ void main()
 	}
 
 	float border = 0.0;
+	float hazy = 0.0;
 	if (apron > 0.0) {
-		// The soft edge: shroud from the inner box to the outer one, round at the corners.
+		// The soft edge: shroud from the inner box to the outer one, round at the corners. On an open side haze in its
+		// place (MapBounds::Soft_Edge_Cover and Scenery_Haze do the same).
 		vec2 lo = (u_shInner.xz - w) / max(u_shInner.xz - u_shOuter.xz, vec2_splat(1.0));
 		vec2 hi = (w - u_shInner.yw) / max(u_shOuter.yw - u_shInner.yw, vec2_splat(1.0));
-		vec2 t = max(max(lo, hi), vec2_splat(0.0));
-		border = smoothstep(0.0, 1.0, min(length(t), 1.0));
+		vec4 past = max(vec4(lo.x, hi.x, lo.y, hi.y), vec4_splat(0.0));
+		vec4 shut = past * (vec4_splat(1.0) - u_shOpen);
+		vec4 open = past * u_shOpen;
+		border = smoothstep(0.0, 1.0, min(length(vec2(max(shut.x, shut.y), max(shut.z, shut.w))), 1.0));
+		hazy = smoothstep(0.0, 1.0, min(length(vec2(max(open.x, open.y), max(open.z, open.w))), 1.0));
 	} else if (u_shBorder.z > 0.5) {
 		// Without the soft edge: the straight cut at the edge box, fading in over the border width.
 		vec2 out_cells = vec2(max(-dx, 0.0) / 48.0, max(-dy, 0.0) / 24.0);
@@ -183,6 +193,9 @@ void main()
 	float trans_border = 1.0 - border;
 	float dark = 1.0 - (1.0 - s) * trans_border;
 	float alpha = (1.0 - s) * (1.0 - u_shBorder.w * f) * trans_border;
+	// The haze takes its share of the land that shows; shroud and fog lie over both.
+	float veil = alpha * hazy;
+	alpha -= veil;
 
 	// Dither where the transmission changes: the target is 8 bits, so a slow ramp over dark ground
 	// would otherwise show contour lines. The noise is added to the result before it is rounded,
@@ -192,9 +205,9 @@ void main()
 	if (alpha >= 0.99999 && dark <= 0.0) {
 		discard;
 	}
-	// The cloud is a slow gradient of dark values, which bands in 8 bits without dither.
-	g = dark > 0.0 ? u_shRamp.z : g;
-	vec3 haze = v_color0.rgb * (dark * m.r);
+	// The cloud is a slow gradient of dark values, which bands in 8 bits without dither, and so does the haze.
+	g = dark > 0.0 || veil > 0.0 ? u_shRamp.z : g;
+	vec3 haze = v_color0.rgb * (dark * m.r) + u_shHaze.rgb * (veil * (0.76 + 0.4 * m.r));
 	float n = frac(52.9829189 * frac(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
 	haze = max(haze - vec3_splat(0.5 / 255.0 * g), vec3_splat(0.0)) + vec3_splat(n * g / 255.0);
 

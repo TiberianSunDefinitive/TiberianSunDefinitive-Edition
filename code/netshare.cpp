@@ -15,6 +15,9 @@
 #include "shelllobby.h"
 
 #include "_rules.h"
+#include "atmosphere.h"
+#include "ccini.h"
+#include "ccmapini.h"
 #include "conquer.h"
 #include "data.h"
 #include "dbgprint.h"
@@ -22,8 +25,10 @@
 #include "seatlimit.h"
 #include "globals.h"
 #include "goptions.h"
+#include "houstype.h"
 #include "ipxmgr.h"
 #include "language/language.h"
+#include "lobbyrules.h"
 #include "lzopipe.h"
 #include "lzostraw.h"
 #include "mapgen.h"
@@ -41,7 +46,9 @@
 #include "sendfile.h"
 #include "session.h"
 #include "stimer.h"
+#include "theatertraits.h"
 #include "wdtnet.h"
+#include "weathercycle.h"
 #include "windlg.h"
 #include "worlddom.h"
 #include "wstring.h"
@@ -50,6 +57,7 @@
 
 #include <algorithm>
 #include <ctime>
+#include <string>
 #include <vector>
 
 
@@ -105,6 +113,77 @@ char const * Player_Color_Name(int color)
 bool IsRandomMap = true;
 
 MapPreviewClass *MultiplayerMapPreview;
+
+int LobbyList = 0;
+int LobbySeatsSince = 0;
+
+// The names on the host's last list, this machine's own included.
+static std::vector<std::string> ListedNames;
+
+
+bool Lobby_Is_Listed_Player(char const * name)
+{
+	return(LobbyList == 0 || std::find(ListedNames.begin(), ListedNames.end(), name) != ListedNames.end());
+}
+
+
+bool Lobby_Seats_Known(void)
+{
+	return(LobbyList > 0 && Session.Players.Count() == static_cast<int>(ListedNames.size()));
+}
+
+
+bool Lobby_Get_Packet(GlobalPacketType & packet, int & length, IPXAddressClass & address, unsigned short & product_id)
+{
+	if (!Ipx.Get_Global_Message(&packet, sizeof(packet), &length, &address, &product_id)) {
+		return(false);
+	}
+	if (length < (int)sizeof(packet)) {
+		memset((char *)&packet + length, 0, sizeof(packet) - length);
+	}
+
+	LobbyRules::End_Text(packet.Name);
+	LobbyRules::End_Text(packet.Serial);
+	switch (packet.Command) {
+		case NET_MESSAGE:
+			LobbyRules::End_Text(packet.Message.Buf);
+			break;
+
+		case NET_PUB_GAMEOPT:
+		case NET_PRIV_GAMEOPT:
+			LobbyRules::End_Text(packet.Options.Buf);
+			break;
+
+		case NET_FILE_INFO:
+			LobbyRules::End_Text(packet.ScenarioInfo.ShortFileName);
+			break;
+
+		default:
+			break;
+	}
+	return(true);
+}
+
+
+int Lobby_Valid_House(int house)
+{
+	if (house == LOBBY_OBSERVER_HOUSE) {
+		return(house);
+	}
+
+	int first = -1;
+	for (int i = 0; i < HouseTypes.Count(); i++) {
+		if (HouseTypes[i]->IsMultiplay) {
+			if (HouseTypes[i]->House == house) {
+				return(house);
+			}
+			if (first == -1) {
+				first = HouseTypes[i]->House;
+			}
+		}
+	}
+	return(std::max(first, 0));
+}
 
 
 /// <summary>
@@ -168,7 +247,7 @@ void __cdecl PMessagePrintf(int color, const char * fmt, ...)
 	memset(buffer, 0, sizeof(buffer));
 
 	va_start(va, fmt);
-	vsprintf(buffer, fmt, va);
+	vsnprintf(buffer, sizeof(buffer), fmt, va);
 	va_end(va);
 
 	Shell_Lobby_Log(color, buffer);
@@ -207,7 +286,7 @@ void __cdecl SMessagePrintf(int color, const char * fmt, ...)
 	memset(buffer, 0, sizeof(buffer));
 
 	va_start(va, fmt);
-	vsprintf(buffer, fmt, va);
+	vsnprintf(buffer, sizeof(buffer), fmt, va);
 	va_end(va);
 
 	Shell_Lobby_Log(color, buffer);
@@ -594,6 +673,33 @@ void DisplayGameopts(HWND window, BOOL initialize)
 void Net2EncodeGameopt(char *out);
 
 
+/*
+ * Holds the option numbers to their ranges: on the host before they go out, on a guest as they come
+ * in, so that every machine plays the same ones.
+ */
+static void Limit_Gameopts(void)
+{
+	Session.Options.UnitCount = LobbyRules::Unit_Count(Session.Options.UnitCount);
+	BuildLevel = LobbyRules::Tech_Level(BuildLevel);
+	Session.Options.Credits = LobbyRules::Credits(Session.Options.Credits);
+	Session.Options.AIPlayers = LobbyRules::Computer_Players(Session.Options.AIPlayers);
+	Session.Options.AIDifficulty = (DiffType)LobbyRules::Computer_Level(Session.Options.AIDifficulty);
+	Session.Options.GameSpeed = LobbyRules::Game_Speed(Session.Options.GameSpeed);
+	Options.GameSpeed = LobbyRules::Game_Speed(Options.GameSpeed);
+}
+
+
+bool Is_Listed_Map(char const * filename)
+{
+	for (int i = 0; i < Session.Scenarios.Count(); i++) {
+		if (stricmp(Session.Scenarios[i]->Get_Filename(), filename) == 0) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
 /// <summary>
 /// Broadcasts the host's game options if they need broadcasting.
 /// This routine is called from the game setup dialog's idle loop. It only puts a packet on
@@ -639,13 +745,15 @@ void PumpGameopts(bool force, bool now)
 	static bool _last_crap_engineers = false;
 
 	static char _last_scenario_description[DESCRIP_MAX];
-	static char _last_scenario_file_name[14];
-	static char _last_scenario_digest[33];
+	static char _last_scenario_file_name[sizeof(Session.ScenarioFileName)];
+	static char _last_scenario_digest[sizeof(Session.ScenarioDigest)];
 	static unsigned int _last_scenario_file_length = -1;
 	static bool _last_scenario_is_official = true;
 
 	bool do_pump = false;
 	bool it_is_time = false;
+
+	Limit_Gameopts();
 
 	/// if we didn't pump this second, we can consider pumping
 	if (time(NULL) - _last_pump_time != 0) {
@@ -708,10 +816,8 @@ void PumpGameopts(bool force, bool now)
 		_last_scenario_description[43] = 0;
 		if (stricmp(_last_scenario_description, Session.Options.ScenarioDescription)) do_pump = true;
 
-		_last_scenario_file_name[13] = 0;
 		if (stricmp(_last_scenario_file_name, Session.ScenarioFileName)) do_pump = true;
 
-		_last_scenario_digest[32] = 0;
 		if (stricmp(_last_scenario_digest, Session.ScenarioDigest)) do_pump = true;
 
 		if (_last_scenario_file_length != Session.ScenarioFileLength) do_pump = true;
@@ -748,16 +854,18 @@ void PumpGameopts(bool force, bool now)
 	_last_shrinking_zone = Session.Options.ShrinkingZone;
 	_last_friendly_fire = Session.Options.FriendlyFire;
 	_last_shared_credits = Session.Options.SharedCredits;
-			strcpy(_last_scenario_description, Session.Options.ScenarioDescription);
-			strcpy(_last_scenario_digest, Session.ScenarioDigest);
-			strcpy(_last_scenario_file_name, Session.ScenarioFileName);
+			snprintf(_last_scenario_description, sizeof(_last_scenario_description), "%s", Session.Options.ScenarioDescription);
+			snprintf(_last_scenario_digest, sizeof(_last_scenario_digest), "%s", Session.ScenarioDigest);
+			snprintf(_last_scenario_file_name, sizeof(_last_scenario_file_name), "%s", Session.ScenarioFileName);
 			_last_scenario_file_length = Session.ScenarioFileLength;
 			_last_scenario_is_official = Session.ScenarioIsOfficial;
 
-			// Large enough for any file name; what goes out must fit the packet whole.
-			static char buffer[4096];
+			static char buffer[GAMEOPT_TEXT_SIZE];
 			memset(buffer, '\0', sizeof(buffer));
 
+			// This machine's own count. LobbyList can still hold the number of another host's list.
+			static int _lists_sent = 0;
+			LobbyList = ++_lists_sent;
 			Net2EncodeGameopt(buffer);
 
 			size_t const length = strlen(buffer);
@@ -860,18 +968,32 @@ bool DecodePubGameopt(char * options, char * name)
 
 	bool do_decode = false;
 
-	char *string = strdup(options);
-	char *token = string;
-	if (token[0] == 'A') {
-		int status = atol(&token[1]);
-		Net2SetAccept(name, status);
+	// A ready mark names the list it was given for; one below zero takes back the mark it names.
+	if (options[0] == 'A') {
+		int const mark = atol(&options[1]);
+		if (mark < 0 ? Net2GetAccept(name) + mark == 0 : LobbyRules::Mark_Counts(mark, LobbySeatsSince)) {
+			Net2SetAccept(name, std::max(mark, 0));
+		}
 		return(false);
 	}
+
+	int const list = atol(options);
+	if (!LobbyRules::Is_New_List(list, LobbyList)) {
+		return(false);
+	}
+
+	char *string = strdup(options);
+	char *token = string;
 
 	SendDlgItemMessage(GameoptWindow(), IDC_USERS, OD_DISABLEPAINT, 0, 1);
 	DebugString("Decoding game options %s\n", options);
 
-	token = strtok(token, ",");
+	token = strtok(token, ",");		// The list's own number.
+
+	token = strtok(NULL, ",");
+	int const seats_since = token != NULL ? atol(token) : 0;
+
+	token = strtok(NULL, ",");
 	if (token != NULL) {
 		Session.Options.UnitCount = atol(token);
 	}
@@ -1025,8 +1147,13 @@ bool DecodePubGameopt(char * options, char * name)
 		Session.Options.SharedCredits = atoi(token) != 0;
 	}
 
+	Limit_Gameopts();
+
 	bool same_scenario = true;
 	char * scenario_description = strtok(NULL, ",");
+	if (scenario_description != NULL) {
+		LobbyRules::From_Listed(scenario_description);
+	}
 
 	token = strtok(NULL, ",");
 	bool old_official = Session.ScenarioIsOfficial;
@@ -1042,19 +1169,22 @@ bool DecodePubGameopt(char * options, char * name)
 
 	token = strtok(NULL, ",");
 	if (token != NULL) {
-		if (stricmp(Session.ScenarioFileName, token) != 0) {
+		LobbyRules::From_Listed(token);
+		char const * const map_name = LobbyRules::Is_Map_File_Name(token) || Is_Listed_Map(token) ? token : "";
+		if (stricmp(Session.ScenarioFileName, map_name) != 0) {
 			same_scenario = false;
 		}
-		snprintf(Session.ScenarioFileName, sizeof(Session.ScenarioFileName), "%s", token);
+		snprintf(Session.ScenarioFileName, sizeof(Session.ScenarioFileName), "%s", map_name);
 		snprintf(Scen->ScenarioName, sizeof(Scen->ScenarioName), "%s", Session.ScenarioFileName);
 	}
 
 	char * digest = strtok(NULL, ":");
 	if (digest != NULL) {
+		LobbyRules::From_Listed(digest);
 		if (strcmp(Session.ScenarioDigest, digest) != 0) {
 			same_scenario = false;
 		}
-		strncpy(Session.ScenarioDigest, digest, sizeof(Session.ScenarioDigest)-1);
+		snprintf(Session.ScenarioDigest, sizeof(Session.ScenarioDigest), "%s", digest);
 	}
 
 	if (!same_scenario || strlen(Session.Options.ScenarioDescription) == 0) {
@@ -1063,16 +1193,16 @@ bool DecodePubGameopt(char * options, char * name)
 		for (int i = 0; i < Session.Scenarios.Count(); i++) {
 			MultiMission * scenario = Session.Scenarios[i];
 			if (stricmp(Session.ScenarioFileName, scenario->Get_Filename()) == 0 && stricmp(Session.ScenarioFileName, RANDOM_MAP_FILE_NAME) != 0) {
-				strcpy(Session.Options.ScenarioDescription, scenario->Description());
+				snprintf(Session.Options.ScenarioDescription, sizeof(Session.Options.ScenarioDescription), "%s", scenario->Description());
 				found = true;
 				break;
 			}
 		}
 		if (!found && scenario_description != NULL) {
-			strcpy(Session.Options.ScenarioDescription, scenario_description);
+			snprintf(Session.Options.ScenarioDescription, sizeof(Session.Options.ScenarioDescription), "%s", scenario_description);
 		}
 		if (stricmp(Session.ScenarioFileName, RANDOM_MAP_FILE_NAME) == 0) {
-			strcpy(Session.Options.ScenarioDescription, Fetch_String(TXT_RANDOM_MAP_DESCRIPTION));
+			snprintf(Session.Options.ScenarioDescription, sizeof(Session.Options.ScenarioDescription), "%s", Fetch_String(TXT_RANDOM_MAP_DESCRIPTION));
 		}
 	}
 
@@ -1095,18 +1225,25 @@ bool DecodePubGameopt(char * options, char * name)
 		PMessagePrintf(-1, "Gameopt parse failed");
 	}
 
+	LobbyList = list;
+	ListedNames.clear();
 	for (int i = 0; i < MAX_PLAYERS; i++) {
 		token = strtok(NULL, ",:");
 		if (token == NULL) break;
 		char * handle = token;
+		LobbyRules::From_Listed(handle);
 
 		token = strtok(NULL, ",:");
 		if (token == NULL) break;
-		int house = atol(token);
+		int house = Lobby_Valid_House(atol(token));
 
 		token = strtok(NULL, ",:");
 		if (token == NULL) break;
 		int color = atol(token);
+		if (!PlayerColors::Is_Valid(color)) {
+			color = 0;
+		}
+		ListedNames.push_back(handle);
 
 		if (stricmp(handle, Session.Handle) == 0 && color != Session.PrefColor && !IsColorChangePending) {
 			PMessagePrintf(-1, Fetch_String(TXT_COLOR_IN_USE));
@@ -1123,6 +1260,30 @@ bool DecodePubGameopt(char * options, char * name)
 	}
 
 	free(string);
+
+	// The host's list says who sits in the room. A player it does not name has left or never was in it.
+	if (Lobby_Is_Listed_Player(Session.Handle)) {
+		for (int i = Session.Players.Count() - 1; i > 0; i--) {
+			NodeNameType * const seat = Session.Players[i];
+			if (!Lobby_Is_Listed_Player(seat->Name)) {
+				Session.Players.Delete_Index(i);
+				delete seat;
+				do_decode = true;
+				Sound_Effect(Rule->PlayerLeft);
+			}
+		}
+	}
+
+	// With other seats in the room everybody is asked again.
+	if (seats_since != LobbySeatsSince) {
+		LobbySeatsSince = seats_since;
+		for (int i = 1; i < Session.Players.Count(); i++) {
+			if (Session.Players[i]->Player.Status < seats_since) {
+				Session.Players[i]->Player.Status = 0;
+			}
+		}
+		do_decode = true;
+	}
 
 	DisplayGameopts(GameoptWindow(), false);
 
@@ -1159,13 +1320,13 @@ bool DecodePubGameopt(char * options, char * name)
 	if (!same_scenario || do_decode) {
 		int accept = Net2GetAccept(NULL);
 
-		if (accept == 1) {
+		if (accept > 0) {
 			Net2SetAccept(NULL, 0);
 
 			PMessagePrintf(-1, Fetch_String(TXT_HOST_CHANGED_OPTIONS));
 
 			char buffer[64];
-			sprintf(buffer, "A0");
+			sprintf(buffer, "A-%d", accept);
 			SendPublicGameopts(buffer);
 
 			EnableWindow(GetDlgItem(GameoptWindow(), IDC_ACCEPT), TRUE);
@@ -1219,6 +1380,20 @@ bool DecodePubGameopt(char * options, char * name)
 }
 
 
+constexpr int LIST_TEXT_SIZE = 128;
+
+
+// Fetches a list box line. One too long for the buffer, or gone, gives an empty text.
+static void Get_List_Text(HWND listbox, int index, char (&buffer)[LIST_TEXT_SIZE])
+{
+	buffer[0] = '\0';
+	int const length = ListBox_GetTextLen(listbox, index);
+	if (length >= 0 && length < LIST_TEXT_SIZE) {
+		ListBox_GetText(listbox, index, buffer);
+	}
+}
+
+
 /// <summary>
 /// Saves the current selection of a list box.
 /// The multiplayer dialogs rebuild their list boxes from scratch whenever the game state
@@ -1230,7 +1405,7 @@ bool DecodePubGameopt(char * options, char * name)
 void LBSaveSelections(HWND listbox, Dictionary<Wstring,bool> & lbdict)
 {
 	int count = ListBox_GetCount(listbox);
-	char buffer[128];
+	char buffer[LIST_TEXT_SIZE];
 	Wstring key;
 
 	if (count) {
@@ -1238,7 +1413,7 @@ void LBSaveSelections(HWND listbox, Dictionary<Wstring,bool> & lbdict)
 		if (style & LBS_MULTIPLESEL) {
 			for (int i = 0; i < count; i++) {
 				if (ListBox_GetSel(listbox, i) != 0) {
-					ListBox_GetText(listbox, i, buffer);
+					Get_List_Text(listbox, i, buffer);
 					key = buffer;
 					bool value = true;
 					lbdict.add(key, value);
@@ -1247,8 +1422,7 @@ void LBSaveSelections(HWND listbox, Dictionary<Wstring,bool> & lbdict)
 		} else if (!(style & LBS_NOSEL)) {
 			int index = ListBox_GetCurSel(listbox);
 			if (index >= 0) {
-				buffer[0] = '\0';
-				ListBox_GetText(listbox, index, buffer);
+				Get_List_Text(listbox, index, buffer);
 				key = buffer;
 				bool value = true;
 				lbdict.add(key, value);
@@ -1274,8 +1448,8 @@ void LBRestoreSelections(HWND listbox, Dictionary<Wstring,bool> & lbdict)
 		int style = GetWindowLong(listbox, GWL_STYLE);
 		if (style & LBS_MULTIPLESEL) {
 			for (int i = 0; i < count; i++) {
-				char buffer[128];
-				ListBox_GetText(listbox, i, buffer);
+				char buffer[LIST_TEXT_SIZE];
+				Get_List_Text(listbox, i, buffer);
 				key = buffer;
 				if (lbdict.contains(key)) {
 					ListBox_SetSel(listbox, TRUE, i);
@@ -1284,8 +1458,8 @@ void LBRestoreSelections(HWND listbox, Dictionary<Wstring,bool> & lbdict)
 		} else if (!(style & LBS_NOSEL)) {
 			bool value;
 			if (lbdict.removeAny(key, value)) {
-				char buffer[128];
-				strcpy(buffer, key.get());
+				char buffer[LIST_TEXT_SIZE];
+				snprintf(buffer, sizeof(buffer), "%s", key.get());
 				int index = ListBox_FindStringExact(listbox, -1, buffer);
 				if (index != LB_ERR) {
 					ListBox_SetCurSel(listbox, index);
@@ -1311,7 +1485,7 @@ int RandomMapWaypointCount(int index)
 		CCFileClass file(Session.Scenarios[index]->Get_Filename());
 
 		INIClass ini;
-		if (!ini.Load(file)) {
+		if (!Load_Map_INI_Header(file, ini, false)) {
 			return(0);
 		}
 
@@ -1346,16 +1520,17 @@ int RandomMapWaypointCount(int index)
 
 
 /// <summary>
-/// Reports whether a map sets [SpecialFlags] IonStorms=yes, which is what the lobby's "Ion storms"
-/// rule shows until the host picks On or Off. The answer for the last file and digest asked about is
+/// Reports whether a map has ion storms when nobody picks On or Off, which is what the lobby's "Ion storms" rule shows until the host does: it
+/// sets [SpecialFlags] IonStorms=yes or, under the Definitive rules, its environment has storms of its own. The answer for the last file and digest asked about is
 /// remembered, so a lobby may ask on every frame and a generated map is read again once it is made
 /// anew; a file that cannot be read counts as no.
 /// </summary>
-bool Map_Has_Ion_Storms(char const * filename, char const * digest)
+bool Map_Has_Ion_Storms(char const * filename, char const * digest, bool is_definitive)
 {
 	static char _file[_MAX_PATH] = "";
 	static char _digest[64] = "";
 	static bool _flag = false;
+	static bool _own = false;
 	if (filename == NULL || filename[0] == '\0') {
 		return(false);
 	}
@@ -1372,10 +1547,16 @@ bool Map_Has_Ion_Storms(char const * filename, char const * digest)
 		_file[sizeof(_file) - 1] = '\0';
 		strncpy(_digest, digest, sizeof(_digest) - 1);
 		_digest[sizeof(_digest) - 1] = '\0';
-		INIClass ini;
-		_flag = ini.Load(file) && ini.Get_Bool("SpecialFlags", "IonStorms", false);
+		CCINIClass ini;
+		bool const is_read = Load_Map_INI_Header(file, ini, false);
+		_flag = is_read && ini.Get_Bool("SpecialFlags", "IonStorms", false);
+		std::string const environment = ini.Get_String("Weather", "Environment", "Auto");
+		_own = is_read && WeatherCycle::Has_Own_Ion_Storms(Atmosphere::Resolve_Env(
+			Atmosphere::Env_From_Name(environment.c_str(), static_cast<Atmosphere::Env>(-1)),
+			ini.Get_Int("RandomMap", "Biome", -1),
+			Theater_Traits(ini.Get_TheaterType("Map", "Theater", THEATER_TEMPERATE)).Environment));
 	}
-	return(_flag);
+	return(_flag || (is_definitive && _own));
 }
 
 
@@ -1697,6 +1878,7 @@ void Receive_Random_Map_Preview(void)
 	Session.GAddress = Session.HostAddress;
 	DebugString("Calling Get_File_From_Host to receive the file download\n");
 	char preview_name[256];
+	snprintf(preview_name, sizeof(preview_name), "%s", LobbyRules::PREVIEW_NAME);
 	if (!Get_File_From_Host(preview_name, sizeof(preview_name), false)) {
 		DebugString("Preview file download failed\n");
 	} else if (Load_Random_Map_Preview(preview_name)) {
@@ -1718,7 +1900,7 @@ void Receive_Random_Map_Preview(void)
 /// <returns>bool; Was the scenario information set?</returns>
 bool Set_Scenario_Info_From_Index(int index)
 {
-	if (index == -1) {
+	if (index < 0 || index >= Session.Scenarios.Count()) {
 		Session.ScenarioFileName[0] = '\0';
 		Session.ScenarioDigest[0] = '\0';
 		Session.ScenarioFileLength = 0;
@@ -1793,9 +1975,9 @@ void Send_Preview_To_Guests(void)
 				int length = 455;
 				unsigned short product_id;
 
-				if (Ipx.Get_Global_Message(&response, sizeof(response), &length, &sender_address, &product_id)) {
+				if (Lobby_Get_Packet(response, length, sender_address, product_id)) {
 					if (response.Command == NET_PREVIEW_ACK) {
-						for (int j = 1; j < Session.Players.Count(); j++) {
+						for (int j = 1; j < Session.Players.Count() && j < MAX_PLAYERS; j++) {
 							if (sender_address == Session.Players[j]->Address) {
 								if (!responses[j]) {
 									responses[j] = true;
@@ -1839,10 +2021,11 @@ void Send_Preview_To_Guests(void)
 
 					DebugString("Calling Send_Remote_File to send the preview\n");
 					Send_Remote_File("Preview.bin", true, false);
-					Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
 				}
 			}
 		}
+
+		Ipx.Set_Timing(TIMER_SECOND / 2, -1, 10 * TIMER_SECOND);
 	}
 }
 

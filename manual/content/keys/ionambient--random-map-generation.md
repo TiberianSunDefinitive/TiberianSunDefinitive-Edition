@@ -8,4 +8,4 @@ when_omitted:
   note: The ambient level generation has just set from the seed's time of day.
 ---
 
-Random map generation reads this entry from the hard-coded file `ION.INI`, and only when the seed carries [`UseIonStorms=yes`](/keys/useionstorms/). It replaces the value the generated map was built with, so that file is where a mod sets the storm lighting every generated map will use.
+Random map generation reads this entry from the hard-coded file `ION.INI`, and only when the seed carries [`UseIonStorms=yes`](/keys/useionstorms/). It replaces the value the generated map was built with, so that file is where a mod sets the storm lighting every generated map will use. A Pacific Northwest map does not keep it: it always carries [the storm light of its theater](/systems/ion-storms/#the-storm-light-of-the-pacific-northwest).

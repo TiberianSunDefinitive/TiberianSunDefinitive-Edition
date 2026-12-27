@@ -42,6 +42,7 @@ class TubeClass : public AbstractClass
 		static void Write_INI(CCINIClass & ini);
 		static void Read_INI(CCINIClass const & ini);
 
+		bool Fits_Map(void) const;
 		bool Not_In_Tube(Cell const & cell) const;
 		void Add_Direction(FacingType dir);
 
@@ -51,6 +52,7 @@ class TubeClass : public AbstractClass
 		static int Count_Tube_Occupants(int tube_index, bool * out_has_stalled_exit = NULL);
 		static int Count_Counterflow_Traffic(int tube_index, bool * out_approaching_exit = NULL);
 		static bool Has_Exiting_Yield_Conflict(int enter_tube_index, Cell const & enter_cell, FootClass const * entering_foot);
+		static bool Is_Lane_Taken(int tube_index, int ahead, FootClass const * foot);
 		static TubeType Find_Free_Sibling_Exit(int tube_index, FootClass const * foot);
 		static float AStar_Tunnel_Penalty(int tube_index, FootClass const * foot, MoveType exit_move, CellClass const * from_cell, CellClass const * exit_cell, bool avoid_hard);
 		static bool Clear_Tunnel_Mouth(FootClass * foot, Cell const & mouth_cell, FacingType preferred_dir);

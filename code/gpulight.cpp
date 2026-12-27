@@ -15,10 +15,12 @@
 #include "lightgrow.h"
 #include "frameprof.h"
 #include "transientbuf.h"
+#include "waterdisp.h"
 #include "devoptions.h"
 #include "gpumaterial.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "rainlook.h"
 #include "sunshadow.h"
 #include "voxtc.h"
 
@@ -129,10 +131,11 @@ bgfx::UniformHandle _Shad2Params = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _WaterParams = BGFX_INVALID_HANDLE;		// u_wlWater: water glints (gputerrain.h GpuWaterLook).
 bgfx::UniformHandle _PaveParams = BGFX_INVALID_HANDLE;		// u_wlPave: reflections on wet pavement (gputerrain.h GpuSurfaceLook).
 bgfx::UniformHandle _SeaParams = BGFX_INVALID_HANDLE;		// u_wlSea[4]: the sea state of the wave surface (seastate.h) and the size of the water.
-bgfx::UniformHandle _BodySampler = BGFX_INVALID_HANDLE;	// s_wlBody: the water body texture (gputerrain.cpp), class in its blue channel.
+bgfx::UniformHandle _DispSampler = BGFX_INVALID_HANDLE;	// s_wlDisp: displaced water (waterdisp.h).
+bgfx::UniformHandle _DispParams = BGFX_INVALID_HANDLE;	// u_wlDisp
 bgfx::UniformHandle _WaveParams = BGFX_INVALID_HANDLE;		// u_wlWave[5]: the water's wave surface (gputerrain.h GpuWaterLook).
 bgfx::UniformHandle _PuddleParams = BGFX_INVALID_HANDLE;	// u_wlPuddle: reflections in crater puddles.
-bgfx::UniformHandle _FieldSampler = BGFX_INVALID_HANDLE;	// s_wlField: the per-cell water field (gputerrain.cpp).
+bgfx::UniformHandle _FieldSampler = BGFX_INVALID_HANDLE;	// s_wlField: the per-cell water field and flow (gputerrain.cpp).
 bgfx::TextureHandle _OccTex = BGFX_INVALID_HANDLE;
 std::vector<uint16_t> _OccCpu;
 std::vector<uint16_t> _OccTowerCpu;			// The tower beams' copy (G channel of the texture).
@@ -141,7 +144,7 @@ std::vector<uint16_t> _OccLowCpu;			// Low walls (A channel; the tower beams pla
 int _DebugMode = 0;							// GpuLight_Set_Debug.
 std::vector<uint16_t> _OccUpload;			// Both channels of the changed rectangle, interleaved for the upload.
 int _OccDirty[4] = { 0, 0, 0, 0 };			// Cells x0, y0, x1, y1 (exclusive); empty when x0 >= x1.
-int _OccChanged[4] = { 0, 0, 0, 0 };		// The same, kept for GpuLight_Take_Occluders_Changed.
+int _OccChanged[GPU_LIGHT_OCC_READERS][4] = {};	// The same, kept for each reader of GpuLight_Take_Occluders_Changed.
 bool _OccReady = false;
 
 // Simulated HDR and bloom (gpulight.h GpuLight_Submit_Hdr).
@@ -337,7 +340,8 @@ void Light_Rect(GpuWorldLight const & l, int & x0, int & y0, int & x1, int & y1)
 	}
 	float const sx = (l.X - l.Y) * ISO_X - float(_View.TacPixelX);
 	float const sy = (l.X + l.Y) * ISO_Y - float(_View.TacPixelY) - l.Z * _View.ZPixPerLepton;
-	float const rx = l.Reach * RX_PER_LEPTON + 2.0f;
+	bool const lights_sides = _View.ReliefThings > 1.0f && l.Kind == GPU_LIGHT_POINT && (l.Flags & GPU_LIGHT_PANEL) && (l.DirX != 0.0f || l.DirY != 0.0f);
+	float const rx = (lights_sides ? GpuMaterialLook::Lamp_Side_Reach(l.Reach) : l.Reach) * RX_PER_LEPTON + 2.0f;
 	float const ry = rx * 0.5f + 2.0f;
 	float v = l.Reach;
 	if (l.Kind == GPU_LIGHT_POINT) {
@@ -704,7 +708,8 @@ bool GpuLight_Init(void)
 	_PaveParams = bgfx::createUniform("u_wlPave", bgfx::UniformType::Vec4);
 	_WaveParams = bgfx::createUniform("u_wlWave", bgfx::UniformType::Vec4, 5);
 	_SeaParams = bgfx::createUniform("u_wlSea", bgfx::UniformType::Vec4, 4);
-	_BodySampler = bgfx::createUniform("s_wlBody", bgfx::UniformType::Sampler);
+	_DispSampler = bgfx::createUniform("s_wlDisp", bgfx::UniformType::Sampler);
+	_DispParams = bgfx::createUniform("u_wlDisp", bgfx::UniformType::Vec4);
 	_PuddleParams = bgfx::createUniform("u_wlPuddle", bgfx::UniformType::Vec4);
 	_FieldSampler = bgfx::createUniform("s_wlField", bgfx::UniformType::Sampler);
 	_CastParams = bgfx::createUniform("u_wlCast", bgfx::UniformType::Vec4);
@@ -796,7 +801,7 @@ void GpuLight_Shutdown(void)
 	bgfx::UniformHandle * uniforms[] = { &_OccSampler, &_OccParams, &_ShadParams, &_Shad2Params, &_BloomSampler, &_BloomAuxSampler, &_BloomMode, &_BloomSize,
 		&_GodRayProj, &_GodRaySun, &_GodRayColor,
 		&_BaseSampler, &_EnergySampler, &_BloomTexSampler, &_ResolveView, &_ResolveTone, &_ResolveMode, &_WaterParams, &_PaveParams,
-		&_WaveParams, &_SeaParams, &_BodySampler, &_PuddleParams, &_FieldSampler, &_CastParams, &_Cast2Params, &_AtlasSampler, &_BldParams, &_Bld2Params,
+		&_WaveParams, &_SeaParams, &_DispSampler, &_DispParams, &_PuddleParams, &_FieldSampler, &_CastParams, &_Cast2Params, &_AtlasSampler, &_BldParams, &_Bld2Params,
 		&_GeomSampler, &_MatParams, &_VoxParams, &_PoolParams, &_TowerParams, &_LampParams, &_LookParams,
 		&_ZShapeSampler, &_ZShapeParams, &_Tower2Params, &_LowParams };
 	for (bgfx::UniformHandle * u : uniforms) {
@@ -877,16 +882,12 @@ void GpuLight_Occluders_Changed(int x0, int y0, int x1, int y1)
 		return;
 	}
 	_GodRayMapDirty = true;
-	if (_OccChanged[0] >= _OccChanged[2] || _OccChanged[1] >= _OccChanged[3]) {
-		_OccChanged[0] = x0;
-		_OccChanged[1] = y0;
-		_OccChanged[2] = x1;
-		_OccChanged[3] = y1;
-	} else {
-		_OccChanged[0] = std::min(_OccChanged[0], x0);
-		_OccChanged[1] = std::min(_OccChanged[1], y0);
-		_OccChanged[2] = std::max(_OccChanged[2], x1);
-		_OccChanged[3] = std::max(_OccChanged[3], y1);
+	for (auto & changed : _OccChanged) {
+		bool const none = changed[0] >= changed[2] || changed[1] >= changed[3];
+		changed[0] = none ? x0 : std::min(changed[0], x0);
+		changed[1] = none ? y0 : std::min(changed[1], y0);
+		changed[2] = none ? x1 : std::max(changed[2], x1);
+		changed[3] = none ? y1 : std::max(changed[3], y1);
 	}
 	if (_OccDirty[0] >= _OccDirty[2] || _OccDirty[1] >= _OccDirty[3]) {
 		_OccDirty[0] = x0;
@@ -902,16 +903,36 @@ void GpuLight_Occluders_Changed(int x0, int y0, int x1, int y1)
 }
 
 
-bool GpuLight_Take_Occluders_Changed(int rect[4])
+bool GpuLight_Take_Occluders_Changed(GpuLightOccReader reader, int rect[4])
 {
-	if (_OccChanged[0] >= _OccChanged[2] || _OccChanged[1] >= _OccChanged[3]) {
+	int (& changed)[4] = _OccChanged[reader];
+	if (changed[0] >= changed[2] || changed[1] >= changed[3]) {
 		return false;
 	}
 	for (int i = 0; i < 4; ++i) {
-		rect[i] = _OccChanged[i];
+		rect[i] = changed[i];
 	}
-	_OccChanged[0] = _OccChanged[2] = 0;
+	changed[0] = changed[2] = 0;
 	return true;
+}
+
+
+void GpuLight_Drop_Occluders(void)
+{
+	if (bgfx::isValid(_OccTex)) { bgfx::destroy(_OccTex); _OccTex = BGFX_INVALID_HANDLE; }
+	if (bgfx::isValid(_GodRayMapTex)) { bgfx::destroy(_GodRayMapTex); _GodRayMapTex = BGFX_INVALID_HANDLE; }
+	std::vector<uint16_t>().swap(_OccCpu);
+	std::vector<uint16_t>().swap(_OccTowerCpu);
+	std::vector<uint16_t>().swap(_OccGroundCpu);
+	std::vector<uint16_t>().swap(_OccLowCpu);
+	std::vector<uint16_t>().swap(_OccUpload);
+	std::vector<float>().swap(_GodRayS);
+	std::vector<float>().swap(_GodRayE);
+	std::memset(_OccChanged, 0, sizeof(_OccChanged));
+	std::memset(_OccDirty, 0, sizeof(_OccDirty));
+	_OccReady = false;
+	_GodRayMapValid = false;
+	_GodRayMapDirty = true;
 }
 
 
@@ -1682,12 +1703,15 @@ void Submit_Tiles(int list, std::vector<TileRun> const & tiles, uint16_t view_id
 	bool const field = GpuTerrain_Get_Water_Field(&field_idx);
 	float sea_params[16];
 	GpuTerrain_Sea_Params(sea_params);
-	uint16_t body_idx = bgfx::kInvalidHandle;
-	bool const body = GpuTerrain_Get_Water_Body(&body_idx);
-	bgfx::TextureHandle const body_tex = { body_idx };
+	uint16_t disp_idx = bgfx::kInvalidHandle;
+	float disp_params[4];
+	bool const disp = WaterDisp::Get(&disp_idx, disp_params);
+	bgfx::TextureHandle const disp_tex = { disp_idx };
+	RainLook::PaveProfile const pl = RainLook::Pave_Look(_View.UrbanRain);
+	RainLook::WaterRingProfile const wr = RainLook::Water_Rings(_View.UrbanRain);
 	float const water_params[4] = {
 		0.0f,
-		GpuWaterLook::LIGHT_GLINT * Dev_Look(DEVLOOK_WATER),
+		GpuWaterLook::LIGHT_GLINT * wr.LightGlintScale * Dev_Look(DEVLOOK_WATER),
 		0.0f,
 		(_View.Water && occ && _OccReady && tw[3] > 0.5f) ? 1.0f : 0.0f
 	};
@@ -1695,27 +1719,28 @@ void Submit_Tiles(int list, std::vector<TileRun> const & tiles, uint16_t view_id
 		tw[0], tw[4], tw[5], tw[6],
 		tw[8], tw[9], tw[10], tw[11],
 		tw[12], tw[13], tw[14], tw[15],
-		tw[16], tw[17], tw[18], GpuWaterLook::LIGHT_SHARP,
+		tw[16], tw[17], tw[18], GpuWaterLook::LIGHT_SHARP * wr.LightSharpScale,
 		tw[20], tw[21], tw[22], GpuWaterLook::LIGHT_LIFT
 	};
 	// Crater puddles: reflection per light weight times how wet the ground is (0: none, and none
 	// without the occluder map or the field, as they need both to stay on the ground).
+	// w: viewer-facing wet-asphalt glare multiplier for POINT lights (streetlamps & neon spill lights).
 	float const pud_wet = (_View.Water && occ && _OccReady && field && _View.PaveWet >= GpuWaterLook::PUDDLE_MIN_WET) ? std::min(_View.PaveWet, 1.0f) : 0.0f;
 	float const puddle_params[4] = {
 		GpuWaterLook::PUDDLE_LIGHT * pud_wet,
 		GpuWaterLook::PUDDLE_SIZE + GpuWaterLook::PUDDLE_SHRINK * (1.0f - pud_wet),
 		GpuWaterLook::PUDDLE_EDGE,
-		0.0f
+		pl.PointGlare
 	};
 	bgfx::TextureHandle const field_tex = { field_idx };
 	// Wet pavement: x reflection per light weight (times the wetness; 0 off, and off without the
 	// occluder map, as water), y its even share, z puddle patch wave number, w patch gain.
 	float const pave_wet = (occ && _OccReady && _View.PaveWet >= GpuSurfaceLook::MIN_STATE) ? std::min(_View.PaveWet, 1.0f) : 0.0f;
 	float const pave_params[4] = {
-		GpuSurfaceLook::PAVE_LIGHT * pave_wet,
-		GpuSurfaceLook::PAVE_LIGHT_BASE,
+		pl.Light * pave_wet,
+		pl.LightBase,
 		GpuSurfaceLook::PAVE_PUDDLE_SCALE,
-		GpuSurfaceLook::PAVE_LIGHT_PATCH * (1.0f + GpuSurfaceLook::PAVE_LIGHT_RAIN * std::clamp(_View.PaveRain, 0.0f, 1.0f))
+		pl.LightPatch * (1.0f + pl.LightRain * std::clamp(_View.PaveRain, 0.0f, 1.0f))
 	};
 	// Unit shadows: x first record texel, y first tile entry texel, z on, w 1 / atlas size;
 	// x outline blur near the unit (px), y its growth per lepton, z infantry ellipse edge, w depth.
@@ -1748,9 +1773,9 @@ void Submit_Tiles(int list, std::vector<TileRun> const & tiles, uint16_t view_id
 		ML::GROUND_STRENGTH * Dev_Look(DEVLOOK_RELIEF), ML::GROUND_FLOOR, ML::GROUND_PEAK, ML::SPEC_POW,
 		// Spec (noisy maps): its strength times spec_gain, a modest share when dry. Smudges: AO and normal strength.
 		ML::SPEC_MAX, 0.0f, ML::SMUDGE[1], ML::SMUDGE[0] * n_gain,
-		ML::STRUCTURE[0] * n_gain, ML::STRUCTURE[1], ML::STRUCTURE[2] * spec_gain, ML::EM_FLARE_DAMP * GpuSprite_Emissive_Dark(),
-		ML::INFANTRY[0] * n_gain, ML::INFANTRY[1], ML::INFANTRY[2] * spec_gain, 0.0f,
-		ML::OBJECT[0] * n_gain, ML::OBJECT[1], ML::OBJECT[2] * spec_gain, 0.0f
+		ML::STRUCTURE[0] * n_gain * _View.ReliefHouses, ML::STRUCTURE[1], ML::STRUCTURE[2] * spec_gain, ML::EM_FLARE_DAMP * GpuSprite_Emissive_Dark(),
+		ML::INFANTRY[0] * n_gain, ML::INFANTRY[1], ML::INFANTRY[2] * spec_gain, ML::LAMP_SIDE_MOST,
+		ML::OBJECT[0] * n_gain * _View.ReliefThings, ML::OBJECT[1], ML::OBJECT[2] * spec_gain, (_View.ReliefThings > 1.0f) ? ML::LAMP_SIDE_REACH : 0.0f
 	};
 	/*
 	 * Vehicles lit per pixel (gpulight.h GpuLightLook VOX_*; layout in fs_worldlight.sc u_wlVox):
@@ -1809,13 +1834,15 @@ void Submit_Tiles(int list, std::vector<TileRun> const & tiles, uint16_t view_id
 		bgfx::setUniform(_DataParams, data_params);
 		bgfx::setUniform(_ModeParams, mode_params);
 		bgfx::setUniform(_OccParams, occ_params);
+		GpuField_Bind();
 		bgfx::setUniform(_ShadParams, shad_params);
 		bgfx::setUniform(_Shad2Params, shad2_params);
 		bgfx::setUniform(_WaterParams, water_params);
 		bgfx::setUniform(_PaveParams, pave_params);
 		bgfx::setUniform(_WaveParams, wave_params, 5);
 		bgfx::setUniform(_SeaParams, sea_params, 4);
-		bgfx::setTexture(8, _BodySampler, body ? body_tex : _DataTex, body ? linear : point);
+		bgfx::setTexture(8, _DispSampler, disp ? disp_tex : _DataTex, disp ? BGFX_SAMPLER_NONE : point);	// Unread when off.
+		bgfx::setUniform(_DispParams, disp_params);
 
 		bgfx::setUniform(_PuddleParams, puddle_params);
 		bgfx::setTexture(5, _FieldSampler, field ? field_tex : _DataTex, field ? linear : point);
@@ -2369,7 +2396,7 @@ bool GpuLight_Submit_God_Rays_March(uint16_t view_id, int world_w, int world_h, 
 	float const size_params[4] = { float(world_w), float(world_h), 1.0f / float(world_w), 1.0f / float(world_h) };
 	float const proj_params[4] = { float(_View.TacPixelX), float(_View.TacPixelY), _View.DepthBias, _View.ZPixPerLepton };
 	float const sun_params[4] = { _GodRays.SunX, _GodRays.SunY, 1.0f / float(256 * GPU_LIGHT_OCC_W), 1.0f / float(256 * GPU_LIGHT_OCC_H) };
-	float const color_params[4] = { ray_ux, ray_uy, 0.0f, 0.0f };
+	float const color_params[4] = { ray_ux, ray_uy, _GodRays.GapMask, _GodRays.GapShift };
 	uint32_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 	uint32_t const lin = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 

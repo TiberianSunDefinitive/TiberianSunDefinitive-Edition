@@ -49,18 +49,26 @@ bgfx::VertexLayout _Layout;
 bgfx::ProgramHandle _Program = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _DepthSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _GroundSampler = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _GasSampler = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _AirSampler = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _AirParams = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ViewParams = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _DepthParams = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ModeParams = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _GroundParams = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _DepthDummy = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _GroundDummy = BGFX_INVALID_HANDLE;
+bgfx::TextureHandle _GasFrames = BGFX_INVALID_HANDLE;
 bool _Ready = false;
 bool _Tried = false;
 
 std::vector<CfxVertex> _Verts[GPU_CFX_LISTS];
 std::vector<uint8_t> _Blends[GPU_CFX_LISTS];
 int _Quads = 0;
+bool _WantsAir = false;						// A shape of this frame is covered by the fliers (GPU_CFX_FLIER).
+bgfx::TextureHandle _AirDepth = BGFX_INVALID_HANDLE;	// Not ours: the sprite layer's (GpuCfx_Set_Air_Depth).
+int _AirDepthW = 0;
+int _AirDepthH = 0;
 int _BenchBudget = GPU_CFX_MAX_QUADS;		// [Benchmark] CfxBudget (viewdiag.h); the full budget in play.
 int _Dropped = 0;
 
@@ -111,6 +119,9 @@ float Dev_Kind_Scale(int kind)
 		case GPU_CFX_SHARD:
 		case GPU_CFX_BLAST:
 		case GPU_CFX_SHOCK_FRONT:
+		case GPU_CFX_EMP_DOME:
+		case GPU_CFX_NUKE:
+		case GPU_CFX_LIQTIB:
 			return Dev_Look(DEVLOOK_COMBAT);
 		case GPU_CFX_MOTE:
 		case GPU_CFX_GLINT:
@@ -122,6 +133,14 @@ float Dev_Kind_Scale(int kind)
 			return Dev_Look(DEVLOOK_WATER);
 		case GPU_CFX_FLAME:
 			return Dev_Look(DEVLOOK_FLAMES);
+		case GPU_CFX_GAS_RAG:
+			return Dev_Look(DEVLOOK_WEATHER);
+		case GPU_CFX_LAMP_DUST:
+			return Dev_Look(DEVLOOK_LIGHTS);
+		case GPU_CFX_BIRD:
+			return Dev_Look(DEVLOOK_WEATHER);
+		case GPU_CFX_CROWD:
+			return 1.0f;
 		default:
 			return 1.0f;
 	}
@@ -136,6 +155,11 @@ float Dev_Shape_Scale(GpuCfxShape const & s)
 	return Dev_Kind_Scale(s.Kind);
 }
 
+bool Of_A_Flier(int kind, float p2, float p4)
+{
+	return kind == GPU_CFX_JET ? p2 > 0.0f : ((kind == GPU_CFX_GLOW || kind == GPU_CFX_HEAT || kind == GPU_CFX_CONTRAIL) && p4 == GPU_CFX_FLIER);
+}
+
 void Push(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4], float const (&lx)[4], float const (&ly)[4], float const (&z)[4])
 {
 	std::vector<CfxVertex> & out = _Verts[s.List];
@@ -147,6 +171,7 @@ void Push(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4], float
 			z[k], s.P[2], s.P[3], s.P[4],
 			s.R, s.G, s.B, a });
 	}
+	_WantsAir = _WantsAir || Of_A_Flier(s.Kind, s.P[2], s.P[4]);
 	_Blends[s.List].push_back(uint8_t(s.Blend == GPU_CFX_ALPHA ? GPU_CFX_ALPHA : (s.Blend == GPU_CFX_LIFT ? GPU_CFX_LIFT : GPU_CFX_SCREEN)));
 	++_Quads;
 }
@@ -181,6 +206,9 @@ bool GpuCfx_Init(void)
 	}
 	_DepthSampler = bgfx::createUniform("s_cfxDepth", bgfx::UniformType::Sampler);
 	_GroundSampler = bgfx::createUniform("s_cfxGround", bgfx::UniformType::Sampler);
+	_GasSampler = bgfx::createUniform("s_cfxGas", bgfx::UniformType::Sampler);
+	_AirSampler = bgfx::createUniform("s_cfxAir", bgfx::UniformType::Sampler);
+	_AirParams = bgfx::createUniform("u_cfxAir", bgfx::UniformType::Vec4);
 	_ViewParams = bgfx::createUniform("u_cfxView", bgfx::UniformType::Vec4);
 	_DepthParams = bgfx::createUniform("u_cfxDepth", bgfx::UniformType::Vec4);
 	_ModeParams = bgfx::createUniform("u_cfxMode", bgfx::UniformType::Vec4);
@@ -205,19 +233,52 @@ void GpuCfx_Shutdown(void)
 	kill(_Program);
 	kill(_DepthSampler);
 	kill(_GroundSampler);
+	kill(_GasSampler);
+	kill(_AirSampler);
+	kill(_AirParams);
 	kill(_ViewParams);
 	kill(_DepthParams);
 	kill(_ModeParams);
 	kill(_GroundParams);
 	kill(_DepthDummy);
 	kill(_GroundDummy);
+	kill(_GasFrames);
 	for (int l = 0; l < GPU_CFX_LISTS; ++l) {
 		_Verts[l].clear();
 		_Blends[l].clear();
 	}
 	_Quads = 0;
+	_WantsAir = false;
+	_AirDepth = BGFX_INVALID_HANDLE;
 	_Ready = false;
 	_Tried = false;
+}
+
+
+void GpuCfx_Set_Gas_Frames(std::vector<uint8_t> const (&sizes)[GPU_CFX_GAS_SIZES])
+{
+	if (bgfx::isValid(_GasFrames)) {
+		bgfx::destroy(_GasFrames);
+		_GasFrames = BGFX_INVALID_HANDLE;
+	}
+	for (int m = 0; m < GPU_CFX_GAS_SIZES; ++m) {
+		if (!_Ready || sizes[m].size() != size_t(GPU_CFX_GAS_WIDTH >> m) * size_t(GPU_CFX_GAS_HEIGHT >> m) * 4u) {
+			return;
+		}
+	}
+	_GasFrames = bgfx::createTexture2D(uint16_t(GPU_CFX_GAS_WIDTH), uint16_t(GPU_CFX_GAS_HEIGHT), true, 1, bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+	if (!bgfx::isValid(_GasFrames)) {
+		return;
+	}
+	for (int m = 0; m < GPU_CFX_GAS_SIZES; ++m) {
+		bgfx::updateTexture2D(_GasFrames, 0, uint8_t(m), 0, 0, uint16_t(GPU_CFX_GAS_WIDTH >> m), uint16_t(GPU_CFX_GAS_HEIGHT >> m), bgfx::copy(sizes[m].data(), uint32_t(sizes[m].size())));
+	}
+}
+
+
+bool GpuCfx_Has_Gas_Frames(void)
+{
+	return bgfx::isValid(_GasFrames);
 }
 
 
@@ -244,6 +305,27 @@ void GpuCfx_Begin_Frame(void)
 		_Blends[l].clear();
 	}
 	_Quads = 0;
+	_WantsAir = false;
+}
+
+
+bool GpuCfx_Wants_Air(void)
+{
+	return _WantsAir;
+}
+
+
+void GpuCfx_Set_Air_Depth(uint16_t tex_idx, int w, int h)
+{
+	_AirDepth = { tex_idx };
+	_AirDepthW = w;
+	_AirDepthH = h;
+}
+
+
+uint16_t GpuCfx_Get_Air_Depth(void)
+{
+	return _AirDepth.idx;
 }
 
 
@@ -380,6 +462,7 @@ void GpuCfx_Corners(int list, int blend, int kind, GpuCfxCorner const (&corners)
 			c.Z, c.T2[0], c.T2[1], c.T2[2],
 			c.Rgba[0], c.Rgba[1], c.Rgba[2], c.Rgba[3] });
 	}
+	_WantsAir = _WantsAir || Of_A_Flier(kind, corners[0].T2[0], corners[0].T2[2]);
 	_Blends[list].push_back(uint8_t(blend));
 	++_Quads;
 }
@@ -455,7 +538,7 @@ bool GpuCfx_Terrain_Copy_Bounds(float & x0, float & y0, float & x1, float & y1)
 }
 
 
-void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness, uint16_t ground_tex_idx, int ground_w, int ground_h)
+void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness, uint16_t ground_tex_idx, int ground_w, int ground_h, int ground_ss)
 {
 	FrameProf::Scope prof(FrameProf::S_Cfx_Sub);
 	if (!_Ready || list < 0 || list >= GPU_CFX_LISTS) {
@@ -475,15 +558,25 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 	bool const have_ground = !light && ground_tex_idx != bgfx::kInvalidHandle && ground_w > 0 && ground_h > 0;
 	float const view[4] = { dx, dy, 0.0f, bgfx::getCaps()->homogeneousDepth ? 1.0f : 0.0f };
 	float const depth[4] = { dx, dy, w > 0 ? 1.0f / float(w) : 0.0f, h > 0 ? 1.0f / float(h) : 0.0f };
-	float const mode[4] = { shader_test ? 1.0f : 0.0f, 1.0f, 0.0f, 0.0f };
+	float const mode[4] = { shader_test ? 1.0f : 0.0f, 1.0f, 1.0f / float(std::max(ground_ss, 1)), 0.0f };
 	float const ground[4] = {
 		have_ground ? 1.0f / float(ground_w) : 0.0f,
 		have_ground ? 1.0f / float(ground_h) : 0.0f,
 		have_ground ? 1.0f : 0.0f,
 		bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f
 	};
+	// The fliers' depth lies on the world target, which is this list's own target or stands at (dx, dy) in it.
+	bool const have_air = bgfx::isValid(_AirDepth) && _AirDepthW > 0 && _AirDepthH > 0 && list != GPU_CFX_GROUND && (!light || (w > 0 && h > 0));
+	float const air[4] = {
+		light ? dx : 0.0f,
+		light ? dy : 0.0f,
+		have_air ? 1.0f / float(light ? w : _AirDepthW) : 0.0f,
+		have_air ? 1.0f / float(light ? h : _AirDepthH) : 0.0f
+	};
+	bgfx::TextureHandle const atex = have_air ? _AirDepth : _DepthDummy;
 	bgfx::TextureHandle const dtex = { shader_test ? depth_tex_idx : _DepthDummy.idx };
 	bgfx::TextureHandle const gtex = { have_ground ? ground_tex_idx : _GroundDummy.idx };
+	bgfx::TextureHandle const gas = bgfx::isValid(_GasFrames) ? _GasFrames : _GroundDummy;
 
 	int run = 0;
 	while (run < quads) {
@@ -540,6 +633,9 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 		auto const bind = [&]() {
 			bgfx::setTexture(0, _DepthSampler, dtex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 			bgfx::setTexture(1, _GroundSampler, gtex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+			bgfx::setTexture(2, _GasSampler, gas, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+			bgfx::setTexture(3, _AirSampler, atex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+			bgfx::setUniform(_AirParams, air);
 			bgfx::setUniform(_ViewParams, view);
 			bgfx::setUniform(_DepthParams, depth);
 			bgfx::setUniform(_ModeParams, mode);

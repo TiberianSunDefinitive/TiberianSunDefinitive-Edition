@@ -16,6 +16,7 @@
 #include "_astar.h"
 #include "coord.h"
 #include "nodes.h"
+#include "pathlimits.h"
 #include "priority.h"
 #include "vector.h"
 
@@ -23,6 +24,8 @@
 #include "move.hh"
 #include "mzone.hh"
 #include "zone.hh"
+
+#include <vector>
 
 class CellClass;
 class FootClass;
@@ -129,7 +132,7 @@ class AStarClass
 			 * These are all the search nodes one path attempt may use. They are handed out
 			 * in order and never individually released.
 			 */
-			RegularNode Nodes[131072];
+			std::vector<RegularNode> Nodes;
 
 			/*
 			 * This is the number of nodes handed out so far, and so the index the next one
@@ -144,7 +147,7 @@ class AStarClass
 			 * These are all the open set entries one path attempt may use, handed out in
 			 * order as the search reaches new cells.
 			 */
-			RegularOpenNode Nodes[65536];
+			std::vector<RegularOpenNode> Nodes;
 
 			/*
 			 * This is the number of entries handed out so far, and so the index the next
@@ -187,7 +190,12 @@ class AStarClass
 		void Ban_Subzone_Edge(int subzone1, int subzone2, int subzone_level);
 		void Ban_Neighborhood_Subzone_Edges(int subzone, int subzone_level);
 
+		void Allocate_Pools(PathLimits::Limits const & limits);
+
 	private:
+		// What a search may use on the present map; the pools and queues are of this size.
+		PathLimits::Limits Limits;
+
 		/* -----------------------------------------------------------------------------------
 		 * Regular pathfinding state.
 		 */
@@ -366,7 +374,7 @@ class AStarClass
 		/*
 		 * Ordered list of subzone IDs forming the hierarchical path per level
 		 */
-		int HierSubzonePath[SUBZONE_COUNT][500];
+		int HierSubzonePath[SUBZONE_COUNT][PathLimits::CORRIDOR_MAX];
 
 		/*
 		 * Number of valid entries in each hierarchical subzone path

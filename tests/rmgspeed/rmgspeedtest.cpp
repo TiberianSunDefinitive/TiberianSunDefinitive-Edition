@@ -37,6 +37,9 @@ int main()
 	Check(RMGSpeed::Local_Cells(1, 2, 4) == 92 * 110, "Medium x Large at 4 players is 92 x 110");
 	Check(RMGSpeed::Local_Cells(3, 3, 8) == 175 * 175, "8 players use the last row");
 
+	Check(RMGSpeed::Local_Cells(4, 4, 2) == 230 * 230 && RMGSpeed::Local_Cells(4, 4, 8) == 230 * 230, "Huge is 230 x 230 at any player count");
+	Check(RMGSpeed::Local_Cells(6, 0, 2) == 480 * 50, "Colossal x Small at 2 players is 480 x 50");
+
 	{
 		bool rising = true;
 		for (int stage = 1; stage <= 100; stage++) {
@@ -77,7 +80,14 @@ int main()
 
 	RMGSpeed::Gate odd;
 	odd.Record(-1, 9, 700, false);
-	Check(odd.Estimate(0, 3, 2) == 700, "out-of-range sizes are clamped");
+	Check(odd.Estimate(0, 6, 2) == 700, "out-of-range sizes are clamped");
+
+	RMGSpeed::Gate large;
+	large.Record(3, 3, 800, false);
+	Check(large.Allowed(3, 3, 8) && large.Estimate(4, 4, 8) > 800, "a larger step is judged slower than the size measured");
+	Check(!large.Allowed(6, 6, 8), "0.8 s at Extra large leaves Colossal to the GENERATE button");
+	large.Record(6, 6, 9000, false);
+	Check(large.Estimate(3, 3, 8) == 800, "a build of a new step does not touch the figure of an old one");
 
 	std::printf("%s\n", Failures == 0 ? "ALL PASSED" : "FAILURES");
 	return(Failures == 0 ? 0 : 1);

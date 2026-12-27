@@ -7,7 +7,7 @@ keys:
   - BaseNormal
 ---
 
-The proximity check applies to a pending BuildingType placement with a valid foundation, and only to the local player's own house. It scans the cells around that foundation for an eligible anchor owned by the same house; a placement for any other house is not scanned at all and passes. Nor is one scanned in the map editor, where the check passes for every house, the local player's included.
+The proximity check applies to a pending BuildingType placement with a valid foundation, and only to a human player's house. It scans the cells around that foundation for an eligible anchor owned by the same house, at the cursor and again on every machine when the placement order is carried out; a placement for a computer's house is not scanned at all and passes. Nor is one scanned in the map editor, where the check passes for every house, the local player's included.
 
 ## Anchor eligibility
 

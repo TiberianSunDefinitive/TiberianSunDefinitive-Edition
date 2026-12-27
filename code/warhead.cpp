@@ -129,6 +129,8 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 	SeedStage(0),
 	GarrisonDamage(0),
 	VisceroidChance(0),
+	Knockback(-1),
+	IsTiberiumHealOnly(false),
 	MinDamage(-1),
 	InfantryModifier(1.0),
 	VehicleModifier(1.0),
@@ -238,6 +240,10 @@ bool WarheadTypeClass::Read_INI(CCINIClass const & ini)
 		SeedStage = std::clamp(ini.Get_Int(Name(), "SeedStage", SeedStage), 0, 11);
 		Read_Garrison_Damage(ini);
 		Read_Visceroid_Chance(ini);
+		if (ini.Is_Present(Name(), "Knockback")) {
+			Knockback = std::clamp(ini.Get_Int(Name(), "Knockback", Knockback), -1, 300);
+		}
+		Read_Tiberium_Heal_Only(ini);
 
 		MinDamage = std::max(-1, ini.Get_Int(Name(), "MinDamage", MinDamage));
 		AffectsAllies = ini.Get_Bool(Name(), "AffectsAllies", AffectsAllies);
@@ -440,6 +446,12 @@ void WarheadTypeClass::Read_Visceroid_Chance(CCINIClass const & ini)
 }
 
 
+void WarheadTypeClass::Read_Tiberium_Heal_Only(CCINIClass const & ini)
+{
+	IsTiberiumHealOnly = ini.Get_Bool(Name(), "TiberiumHealOnly", IsTiberiumHealOnly);
+}
+
+
 void WarheadTypeClass::Read_Local_Presentation(CCINIClass const & ini)
 {
 	if (ini.Is_Present(Name())) {
@@ -507,6 +519,12 @@ void WarheadTypeClass::Compute_CRC(CRCEngine &crc) const
 	crc(GarrisonDamage);
 	if (VisceroidChance > 0) {
 		crc(VisceroidChance);
+	}
+	if (Knockback != -1) {
+		crc(Knockback);
+	}
+	if (IsTiberiumHealOnly) {
+		crc(IsTiberiumHealOnly);
 	}
 	// Written only when a key is set, so a ruleset that sets none keeps its checksum.
 	if (MinDamage >= 0 || InfantryModifier != 1.0 || VehicleModifier != 1.0 || AircraftModifier != 1.0 || BuildingModifier != 1.0
@@ -687,6 +705,11 @@ void WarheadTypeClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		ArmorData.Reset_Builtins(Modifier);
 		ExplicitOrganic.reset();
+	}
+	if (stream.Version() >= SaveStamps::Infantry_Physics) {
+		stream.Serialize(Knockback);
+	} else if (stream.Is_Loading()) {
+		Knockback = -1;
 	}
 }
 

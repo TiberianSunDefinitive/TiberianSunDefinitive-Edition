@@ -112,6 +112,7 @@
 #include "ion.h"
 #include "isotype.h"
 #include "map.h"
+#include "maprules.h"
 #include "mission.h"
 #include "missiontrace.h"
 #include "mono.h"
@@ -387,6 +388,7 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	IsLeaveMap(false),
 	Suspended(false),
 	Succeeded(false),
+	IsDisbanded(false),
 	Zone(NULL),
 	ClosestMember(NULL),
 	MissionTarget(NULL),
@@ -457,6 +459,40 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
  *=============================================================================================*/
 TeamClass::~TeamClass(void)
 {
+	if (!IsDisbanded) {
+		IsDisbanded = true;
+		Leave_Game();
+	}
+
+	if (IsDeleteTypeWhenDone) {
+		delete Class;
+	}
+}
+
+
+/// <summary>
+/// Disbands the team from outside.
+/// The members are let go and the team leaves every list at once. It may be the very team whose
+/// turn is running, so its memory is given back at the end of the frame, as that of tags and
+/// triggers is.
+/// </summary>
+void TeamClass::Disband(void)
+{
+	if (!IsDisbanded) {
+		IsDisbanded = true;
+		Leave_Game();
+		ObjectsToDelete.Add(this);
+	}
+}
+
+
+/// <summary>
+/// Takes the team out of the game.
+/// This routine credits the trigger that made the team, lets the members go, and removes the team
+/// from its type's count and from every list.
+/// </summary>
+void TeamClass::Leave_Game(void)
+{
 	// A "new" computer credits only the trigger that made the team, by value destroyed against value lost, in its own
 	// weights (stage 3, aiattackctl.h); the shared weights below are the classic houses'.
 	bool const credited = AIAttackControl::Team_Ended(this);
@@ -508,10 +544,6 @@ TeamClass::~TeamClass(void)
 	AbstractTypePtrTracker.Delete(this);
 	TagPtrTracker.Delete(this);
 	Teams.Delete(this);
-
-	if (IsDeleteTypeWhenDone) {
-		delete Class;
-	}
 }
 
 
@@ -633,6 +665,11 @@ static bool Team_Can_Still_Fill(TeamClass const & team)
  *=============================================================================================*/
 void TeamClass::AI(void)
 {
+	// A team disbanded earlier in the same pass has no turn left.
+	if (IsDisbanded) {
+		return;
+	}
+
 	// A new house's scout team (aiscoutctl.h) is driven by its house's vision pass, not by a script.
 	if (AIScoutControl::Is_Scout_Team(this)) {
 		AIScoutControl::Team_AI(this);
@@ -735,12 +772,20 @@ void TeamClass::AI(void)
 			for (int index = 0; index < LogicTags.Count(); index++) {
 				TagClass * trig = LogicTags[index];
 				if (trig->Spring(TEVENT_LEAVES_MAP)) {
-					index--;
 					if (LogicTags.Count() == 0) break;
+
+					// A persistent tag stays on the list and is passed by.
+					if (index >= LogicTags.Count() || LogicTags[index] != trig) {
+						index--;
+					}
 				}
 			}
 		}
-		delete this;
+
+		// An action sprung here can have disbanded the team already.
+		if (!IsDisbanded) {
+			delete this;
+		}
 		return;
 	}
 
@@ -771,7 +816,11 @@ void TeamClass::AI(void)
 						Remove(Member, -1, alive_on_map);
 					}
 				}
-				delete this;
+
+				// An action sprung by letting a member go can have disbanded the team already.
+				if (!IsDisbanded) {
+					delete this;
+				}
 				return;
 			}
 		}
@@ -920,6 +969,11 @@ void TeamClass::Regroup(void)
 	if (Total > 0) {
 		Calc_Center(Zone, ClosestMember);
 
+		// With no member on the map there is no place to regroup from.
+		if (Zone == NULL) {
+			return;
+		}
+
 		/*
 		**	When a team is badly damaged and needs to regroup it should
 		**	pick a friendly building to go and regroup at.  Its first preference
@@ -1040,7 +1094,11 @@ bool TeamClass::Recalc_Strength(void)
 					}
 				}
 			}
-			delete this;
+
+			// An action sprung here can have disbanded the team already.
+			if (!IsDisbanded) {
+				delete this;
+			}
 			return(false);
 		}
 	}
@@ -1087,6 +1145,9 @@ bool TeamClass::Add(FootClass * obj)
 	*/
 	if (obj->Team != NULL) {
 		obj->Team->Remove(obj);
+
+		// An action sprung by leaving the other team can have disbanded this one.
+		if (IsDisbanded) return(false);
 	}
 
 	/*
@@ -1152,6 +1213,11 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex) const
 	**	Trying to add the team member to itself is an error condition.
 	*/
 	if (this == obj->Team) {
+		return(false);
+	}
+
+	// Nobody joins a team that has been disbanded.
+	if (IsDisbanded) {
 		return(false);
 	}
 
@@ -1973,7 +2039,7 @@ bool TeamClass::Coordinate_Regroup(void)
 
 		if (_Is_It_Playing(unit)) {
 
-			if (unit->Distance(Zone) > Rule->StrayDistance && (unit->Mission != MISSION_GUARD_AREA || unit->TarCom == NULL)) {
+			if (Zone != NULL && unit->Distance(Zone) > Rule->StrayDistance && (unit->Mission != MISSION_GUARD_AREA || unit->TarCom == NULL)) {
 				if (unit->NavCom == NULL) {
 // TCTCTC
 //				if (unit->NavCom == NULL || ::Distance(unit->NavCom, Zone) > Rule->StrayDistance) {
@@ -2685,7 +2751,7 @@ void TeamClass::TMission_ATT_WAYPT(TeamMissionClass * mission, bool first_time)
 				content.Bridge = trgt->IsUnderBridge || trgt->Is_Narrow_Bridge_Target()
 					|| Is_Tile_Of_Set(tile, IsometricTileTypeClass::BridgeSet, BRIDGE_COUNT)
 					|| Is_Tile_Of_Set(tile, IsometricTileTypeClass::TrainBridgeSet, TRAIN_BRIDGE_COUNT);
-				content.Cliff = Is_Tile_Of_Set(tile, IsometricTileTypeClass::DestroyableCliffs, DESTROYABLE_CLIFFS_COUNT);
+				content.Cliff = trgt->Is_Tile_Destroyable_Cliff();
 				if (leader != NULL && TeamWaypoint::Target_Gone(leader->RTTI == RTTI_AIRCRAFT, content)) {
 					Assign_Mission_Target(NULL);
 					IsNextMission = true;
@@ -2743,7 +2809,7 @@ void TeamClass::TMission_PATROL(TeamMissionClass * mission, bool first_time)
 	/*
 	**	Every so often, scan for a nearby enemy.
 	*/
-	if (Frame % int(Rule->PatrolTime * TICKS_PER_MINUTE) == 0) {
+	if (Frame % MapRules::Divisor(int(Rule->PatrolTime * TICKS_PER_MINUTE)) == 0) {
 		FootClass * leader = Fetch_A_Leader();
 		if (leader != NULL) {
 			AbstractClass * target = leader->Greatest_Threat(ThreatType(THREAT_NORMAL|THREAT_RANGE), leader->PositionCoord, false);
@@ -2854,6 +2920,20 @@ void TeamClass::TMission_CHANGE_HOUSE(TeamMissionClass * mission, bool)
 /// afterward.</remarks>
 void TeamClass::TMission_TEAMCHANGE(TeamMissionClass * mission, bool)
 {
+	if (mission->Data.Value < 0 || mission->Data.Value >= TeamTypes.Count()
+		|| TeamTypes[mission->Data.Value]->Script == NULL || TeamTypes[mission->Data.Value]->TaskForce == NULL) {
+		IsNextMission = true;
+		return;
+	}
+
+	// A type made for one team goes with that team, so no other team is made of it.
+	for (int index = 0; index < Teams.Count(); index++) {
+		if (Teams[index]->IsDeleteTypeWhenDone && Teams[index]->Class == TeamTypes[mission->Data.Value]) {
+			IsNextMission = true;
+			return;
+		}
+	}
+
 	TeamClass *team = new TeamClass(TeamTypes[mission->Data.Value], House);
 	MissionTrace::Log("team \"%s\" becomes type %d \"%s\"", (char const *)Class->GivenName, mission->Data.Value, (char const *)team->Class->GivenName);
 
@@ -2863,7 +2943,11 @@ void TeamClass::TMission_TEAMCHANGE(TeamMissionClass * mission, bool)
 		team->Add(unit);
 		unit = Member;
 	}
-	delete this;
+
+	// An action sprung by letting a member go can have disbanded the team already.
+	if (!IsDisbanded) {
+		delete this;
+	}
 }
 
 
@@ -2874,6 +2958,11 @@ void TeamClass::TMission_TEAMCHANGE(TeamMissionClass * mission, bool)
 /// </summary>
 void TeamClass::TMission_SCRIPT(TeamMissionClass * mission, bool)
 {
+	if (mission->Data.Value < 0 || mission->Data.Value >= ScriptTypes.Count()) {
+		IsNextMission = true;
+		return;
+	}
+
 	if (Script != NULL) {
 		delete Script;
 	}
@@ -3190,6 +3279,11 @@ void TeamClass::TMission_DO(TeamMissionClass * mission, bool)
 	FootClass * unit = Member;
 	MissionType do_mission = mission->Data.Mission;
 
+	if (do_mission < MISSION_NONE || do_mission >= MISSION_COUNT) {
+		IsNextMission = true;
+		return;
+	}
+
 	/*
 	**	For each unit either head it back to the team center or give it the main
 	**	team mission order as appropriate.
@@ -3200,7 +3294,7 @@ void TeamClass::TMission_DO(TeamMissionClass * mission, bool)
 
 		if (_Is_It_Playing(unit)) {
 
-			if (unit->TarCom == NULL && unit->NavCom == NULL && unit->Distance(Zone) > Rule->StrayDistance * 2 && do_mission != MISSION_GUARD_AREA) {
+			if (unit->TarCom == NULL && unit->NavCom == NULL && Zone != NULL && unit->Distance(Zone) > Rule->StrayDistance * 2 && do_mission != MISSION_GUARD_AREA) {
 
 				/*
 				**	Only if the unit isn't already heading to regroup with the team, will it
@@ -3471,7 +3565,9 @@ void TeamClass::TMission_LOSE(TeamMissionClass * mission, bool)
 /// </summary>
 void TeamClass::TMission_PLAY_SPEECH(TeamMissionClass * mission, bool)
 {
-	Speak(mission->Data.Speech);
+	if (mission->Data.Speech >= VOX_NONE && mission->Data.Speech < VOX_COUNT) {
+		Speak(mission->Data.Speech);
+	}
 	IsNextMission = true;
 }
 
@@ -3567,8 +3663,11 @@ void TeamClass::TMission_SELF_DESTRUCT(TeamMissionClass * mission, bool)
 		while (unit != NULL) {
 			if (unit->Strength > 0 && unit->IsActive && unit->IsDown && !unit->IsInLimbo) {
 				int damage = unit->Strength;
-				unit->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
-				doit = true;
+
+				// A member that the blow does nothing to is left standing.
+				if (unit->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true) != RESULT_NONE) {
+					doit = true;
+				}
 			}
 			unit = unit->Member;
 		}
@@ -3633,6 +3732,12 @@ void TeamClass::TMission_ION_STORM_END(TeamMissionClass * mission, bool)
 /// </summary>
 void TeamClass::TMission_CENTER_VIEWPOINT(TeamMissionClass * mission, bool)
 {
+	// A team with nobody on the map has no center to look at.
+	if (Zone == NULL) {
+		IsNextMission = true;
+		return;
+	}
+
 	Coord coord = Zone->Center_Coord();
 	coord.Z = Map.Get_Height_GL(coord);
 
@@ -3732,6 +3837,11 @@ void TeamClass::TMission_LOAD_TRUCK(TeamMissionClass * mission, bool)
 /// </summary>
 void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * mission, bool first_time)
 {
+	if ((int)mission->Data.Type >= BuildingTypes.Count()) {
+		IsNextMission = true;
+		return;
+	}
+
 	bool const scouts = Team_Scouts_First(*this);
 	if (scouts && first_time) {
 		TimeOut = AITarget::TEAM_SCOUT_FRAMES;
@@ -3777,6 +3887,11 @@ void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 /// </summary>
 void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * mission, bool first_time)
 {
+	if ((int)mission->Data.Type >= BuildingTypes.Count()) {
+		IsNextMission = true;
+		return;
+	}
+
 	bool const scouts = Team_Scouts_First(*this);
 	if (scouts && first_time) {
 		TimeOut = AITarget::TEAM_SCOUT_FRAMES;

@@ -19,11 +19,22 @@ Registered MIX archives expose their members through the ordinary file layer, so
 
 An archive is mounted by name, and the order archives are mounted in is the order they are searched. Startup mounts the patch archives first, then the numbered expansion archives counted down from the highest number present, then the shipped archives; a theater or a side mounts its own later and drops them again when the theater or side changes. The first archive holding a member of the requested name answers for it, so an archive mounted earlier shadows that name in every archive mounted after it.
 
-Startup requires some of them: `CACHE.MIX`, and then `CONQUER.MIX`, `SOUNDS.MIX`, `SCORES.MIX`, a movie archive, and `SOUNDS01.MIX` where the expansion is installed. The game stops during startup without one of those. Every other archive is mounted when present and passed over when not, the map and multiplayer archives among them, so a deployment holding the maps and the multiplayer content loose or in archives of its own still starts.
+Startup looks for some of them by name: `CACHE.MIX`, then `CONQUER.MIX`, `SOUNDS01.MIX` where the expansion is installed, and `SOUNDS.MIX`. Each of the four may be missing as long as the files that stand in for it can be opened, which the table lists. Where one of those is missing too, the game stops during startup.
+
+| Archive | May be missing while these can be opened |
+| --- | --- |
+| `CACHE.MIX` | `UNITSNO.PAL`, `TEMPERAT.PAL` and `WAYPOINT.PAL` |
+| `CONQUER.MIX` | `RULES.INI` and `MOUSE.SHA` |
+| `SOUNDS01.MIX` | `SOUND01.INI`; a game without sound needs neither while `SOUND.INI` can be opened |
+| `SOUNDS.MIX` | `SOUND.INI`; a game without sound needs neither while `SOUND01.INI` can be opened |
+
+Every other archive is mounted when present and passed over when not, `SCORES.MIX`, the movie archives, and the map and multiplayer archives among them, so a deployment holding the maps and the multiplayer content loose or in archives of its own still starts.
 
 Names are matched without regard to case. Each archive carries an index of its members sorted by a checksum of the member name, and a lookup is a binary search over that index rather than a scan, so nothing depends on the order members were packed in.
 
 Mounting an archive that is not there registers nothing and reports nothing: the object is created, finds no file, and never joins the list of archives to search. A name that no archive holds is not recorded anywhere either — the request falls through to opening a real file of that name, and fails when there is none.
+
+An archive too short for its header or its index, or whose index names data outside the file, is left out of the search too; the debug log names only the last of the three. Where that archive is `CACHE.MIX`, `CONQUER.MIX`, `SOUNDS01.MIX`, `SOUNDS.MIX`, `SCORES.MIX` or a movie archive, the game stops during startup instead.
 
 ## Caching
 
@@ -35,7 +46,3 @@ Whether an archive is cached decides how its members can be reached:
 - Opening a member as a file works either way. From a cached archive the file object becomes a window onto that same memory and a read copies out of it; from an archive that is not cached the archive file itself is opened and every read is biased to the member's position within it.
 
 Direct pointers belong to the archive, remain valid only while it is cached and mounted, and must not be freed by their users. Demand-loaded structure, animation, overlay and construction shapes release only their file-layer copies.
-
-:::danger[An archive too short to hold a header is mounted from uninitialized memory]
-The number of members and the size of the data block are taken from the first bytes of the file without testing that any bytes were read. An archive that cannot supply them — an empty file most obviously — is mounted with a member count and an index taken from whatever that memory last held. Allocating an index for an implausible count is not survivable; where the count is small enough to allocate, the archive joins the search carrying meaningless entries, and a request that matches one is handed an offset and a size that describe no file.
-:::

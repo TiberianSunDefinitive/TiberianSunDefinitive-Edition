@@ -13,6 +13,4 @@ The name promises the tile set that stands in for this one while the alternate t
 
 [`NonMarbleMadness`](/keys/nonmarblemadness/) is not the mirror of this key that its name suggests, and does have an effect.
 
-:::caution[The resolution pass does not check the number]
-Any value other than the omission marker is used directly as an index into the table of loaded tile sets, which holds 255 entries. A number above the sets the theater actually loaded reads a slot this theater never filled in, and a number of 255 or more reads past the table altogether.
-:::
+A number no loaded set carries, and a tile whose position lies past the end of the named set, resolve to no substitute, and the debug log names the tile.

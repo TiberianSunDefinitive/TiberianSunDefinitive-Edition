@@ -199,7 +199,7 @@ void CCToolTip::Draw(const ToolTipText * text)
 		surface->Draw_Rect(drawrect, DSurface::Build_Hicolor_Pixel(border.Get_Red(), border.Get_Green(), border.Get_Blue()));
 		point.X = 2;
 		point.Y = 1;
-		Fancy_Text_Print(text->Text, *surface, drawrect, point, UIControls.Resolve_ToolTip_Scheme(), TBLACK, Style);
+		Fancy_Text_Print("%s", *surface, drawrect, point, UIControls.Resolve_ToolTip_Scheme(), TBLACK, Style, text->Text);
 	}
 }
 

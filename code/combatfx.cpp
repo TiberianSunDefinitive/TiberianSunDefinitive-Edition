@@ -32,6 +32,7 @@
 #include "cell.h"
 #include "compositedirty.h"
 #include "sprite_replace.h"
+#include "edgescenery.h"
 #include "globals.h"
 #include "gpucfx.h"
 #include "gpupost.h"
@@ -50,6 +51,7 @@
 #include "tactical.h"
 #include "techno.h"
 #include "unit.h"
+#include "vehicle3d.h"
 #include "video.h"
 #include "warhead.h"
 
@@ -58,6 +60,8 @@
 #include <cstdint>
 #include "cliffcollapse.h"
 #include "hitsparks.h"
+#include "icefx.h"
+#include "rollerfx.h"
 
 #include <cstring>
 #include <unordered_map>
@@ -171,7 +175,7 @@ bool Fx_Cell_Visible(Coord const & coord)
 	Cell const cell = coord.As_Cell();
 	if (!Map.In_Radar(cell)) return(false);
 	if (Debug_Map || Debug_Unshroud) return(true);
-	CellClass const * cellptr = &Map[cell];
+	CellClass const * cellptr = &Map[EdgeScenery::Rim_Of(cell)];
 	if (Scen != NULL && Scen->Special.IsFogOfWar) {
 		return(cellptr->IsFogVisible);
 	}
@@ -395,7 +399,7 @@ void Fx_Track_Bullets(bool emit)
 	for (int i = 0; i < Bullets.Count(); i++) {
 		BulletClass const * b = Bullets[i];
 		if (b == NULL || !b->IsActive || b->IsInLimbo || b->ID <= 0) continue;
-		Coord const pos = b->PositionCoord;
+		Coord const pos = Vehicle3D::Shot_Place(*b);
 		auto found = _Tracked.find(b->ID);
 		bool const fresh = (found == _Tracked.end());
 		TrackedBullet & t = fresh ? _Tracked[b->ID] : found->second;
@@ -1018,7 +1022,9 @@ void CombatFX::Render(Surface & composite, Rect const & tactical_rect)
 	ShaderFX::Render();
 	DamageFX::Render();
 	HitSparks::Render();
+	RollerFX::Render();
 	CliffFX::Render();
+	IceFX::Render();
 
 	if (!Fx_Enabled()) {
 		_LastFrame = Frame;
@@ -1128,6 +1134,7 @@ void CombatFX::Clear(void)
 	std::memset(_Pool, 0, sizeof(_Pool));
 	ShaderFX::Clear();
 	HitSparks::Clear();
+	RollerFX::Clear();
 	_Head = 0;
 	_Live = 0;
 	_Tracked.clear();

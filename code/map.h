@@ -35,6 +35,7 @@
 #include "coord.h"
 #include "crate.h"
 #include "gscreen.h"
+#include "mapbounds.h"
 #include "rect.h"
 #include "vector.h"
 
@@ -149,6 +150,11 @@ class MapClass: public GScreenClass
 		void Build_Movement_Zone_Layer(MZoneType mzone, unsigned char const * zone_passability, int const * const * zone_neighbors, int const * zone_degree, int * stack);
 		void Rebuild_Movement_Zone_Layer(MZoneType mzone);
 		int Zone_Span(CellZoneStruct * data, int zone, int & skip);
+
+		// Every cell of the map has both coordinates in 1 to Cell_Extent() - 1.
+		int Cell_Extent(void) const {return(PlayRect.Width + PlayRect.Height);}
+		int Table_Side(void) const {return(MapBounds::Table_Side(PlayRect.Width, PlayRect.Height));}
+		int Region_Stride(void) const {return(REGION_STRIDE(Table_Side()));}
 		void Compute_Zone_Connections(void);
 		int Zone_Connection_Index(Cell const & cell, int maxdist, int index = 0);
 		bool Register_Subzone_Connections(Cell const & cell);
@@ -286,11 +292,13 @@ class MapClass: public GScreenClass
 		bool Rebuild_Cliffs_At(Cell const & cell);
 		bool Build_All_Cliffs(int, int region_id);
 		bool Expand_High_Ground(CellClass * cellptr, int region_id);
+		bool Raise_To_High_Ground(CellClass * cellptr, int region_id, bool & is_raised);
 		bool Place_Cliff(CellClass * cellptr, int region_id);
 		int Get_High_Ground_Mask(CellClass * cellptr);
 		bool Rebuild_Shores_At(Cell const & origin);
-		bool Build_All_Shores(int region_id);
+		bool Build_All_Shores(int region_id, Rect const * area = NULL);
 		bool Expand_Water(CellClass * cellptr, int region_id);
+		bool Flood_Cell(CellClass * cellptr, int region_id, bool & is_flooded);
 		void Prune_Water(CellClass * cellptr);
 		bool Place_Shore(CellClass * cellptr, int pass, int region_id);
 		int Get_Water_Mask(CellClass * cellptr, int control);
@@ -315,6 +323,31 @@ class MapClass: public GScreenClass
 		 */
 		CellClass * Iterate(void);
 		void Reset_Iterator(void);
+
+		/*
+		 * Calls visit for every cell of the map, in the order of Iterate. The cells of a batch are fetched from memory
+		 * together: a pass over the 460,000 cells of the largest map otherwise spends most of its time waiting for them.
+		 */
+		template <typename Visit> void For_Each_Cell(Visit && visit)
+		{
+			static constexpr int BATCH = 16;
+			CellClass * batch[BATCH];
+			int count = 0;
+			Reset_Iterator();
+			do {
+				for (count = 0; count < BATCH; count++) {
+					batch[count] = Iterate();
+					if (batch[count] == NULL) {
+						break;
+					}
+					Fetch_Ahead(batch[count]);
+				}
+				for (int index = 0; index < count; index++) {
+					visit(*batch[index]);
+				}
+			} while (count == BATCH);
+		}
+		static void Fetch_Ahead(CellClass const * cell);
 		CellClass * Local_Iterate(void);
 		void Reset_Local_Iterator(void);
 		CellClass * Get_Local_Grid_Cell(Cell const & cell, int spacing, bool unbiased);
@@ -383,6 +416,8 @@ class MapClass: public GScreenClass
 		virtual bool Is_Scrolling(void) const {return(false);};
 		virtual void Logic(void);
 		virtual void Set_Map_Dimensions(Rect const & size, bool, int cell_height, bool);
+		void Set_Edge_Scenery(bool on);
+		Rect Clip_Local_Rect(Rect const & size) const;
 		virtual void Set_Local_Dimensions(Rect const & size);
 
 		/*
@@ -468,6 +503,14 @@ class MapClass: public GScreenClass
 		 * the edge of the map even though it is part of the playfield.
 		 */
 		Rect LocalRect;
+
+		/*
+		 * Land beyond the playable edge ([Map] EdgeScenery, edgescenery.h): the view may run some way over the map
+		 * outside LocalRect. SceneryRect is all the ground LocalRect has covered so far. For drawing and the local
+		 * interface only; nothing the simulation acts on may read them.
+		 */
+		bool IsEdgeScenery = false;
+		Rect SceneryRect;
 
 		unsigned IterX;				/// Iterator cell X
 		unsigned IterY;				/// Iterator cell Y

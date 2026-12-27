@@ -16,6 +16,7 @@
 #include "findmake.h"
 #include "globals.h"
 #include "incdec.h"
+#include "maprules.h"
 #include "savestream.h"
 #include "sun.h"
 #include "swizzle.h"
@@ -95,7 +96,7 @@ bool ParticleTypeClass::Read_INI(CCINIClass const & ini)
 		ColorList = ini.Get_RGBClass_List(IniName, "ColorList", {});
 
 		MaxDC = ini.Get_Int(IniName, "MaxDC", MaxDC);
-		MaxEC = ini.Get_Int(IniName, "MaxEC", MaxEC);
+		MaxEC = MapRules::Divisor(ini.Get_Int(IniName, "MaxEC", MaxEC));
 
 		Damage = ini.Get_Int(IniName, "Damage", Damage);
 		Warhead = TGet_Class(ini, IniName, "Warhead", Warhead);
@@ -115,6 +116,7 @@ bool ParticleTypeClass::Read_INI(CCINIClass const & ini)
 		EndStateAI = ini.Get_Int(IniName, "EndStateAI", EndStateAI);
 		StartStateAI = ini.Get_Int(IniName, "StartStateAI", StartStateAI);
 		StateAIAdvance = ini.Get_Int(IniName, "StateAIAdvance", StateAIAdvance);
+		if (StateAIAdvance == 0 || StateAIAdvance == -1) StateAIAdvance = 1;		// It divides, alone or plus one.
 
 		Translucent50State = ini.Get_Int(IniName, "Translucent50State", Translucent50State);
 		Translucent25State = ini.Get_Int(IniName, "Translucent25State", Translucent25State);
@@ -126,6 +128,11 @@ bool ParticleTypeClass::Read_INI(CCINIClass const & ini)
 		YVelocity = ini.Get_Int(IniName, "YVelocity", YVelocity);
 		MinZVelocity = ini.Get_Int(IniName, "MinZVelocity", MinZVelocity);
 		ZVelocityRange = ini.Get_Int(IniName, "ZVelocityRange", ZVelocityRange);
+
+		// All three divide.
+		XVelocity = MapRules::Divisor(XVelocity);
+		YVelocity = MapRules::Divisor(YVelocity);
+		ZVelocityRange = MapRules::Divisor(ZVelocityRange);
 
 		NextParticleOffset = ini.Get_Offset(IniName, "NextParticleOffset", NextParticleOffset);
 
@@ -242,6 +249,13 @@ HRESULT STDMETHODCALLTYPE ParticleTypeClass::GetClassID(CLSID * retval)
 void ParticleTypeClass::Post_Load(void)
 {
 	BASECLASS::Post_Load();
+
+	// The numbers that divide, as the rules reader holds them.
+	MaxEC = MapRules::Divisor(MaxEC);
+	XVelocity = MapRules::Divisor(XVelocity);
+	YVelocity = MapRules::Divisor(YVelocity);
+	ZVelocityRange = MapRules::Divisor(ZVelocityRange);
+	if (StateAIAdvance == 0 || StateAIAdvance == -1) StateAIAdvance = 1;
 
 	Fetch_Normal_Image();
 }

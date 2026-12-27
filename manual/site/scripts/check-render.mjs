@@ -62,7 +62,7 @@ const cases = [
 	['systems/drop-pods/index.html', ['ots-page-subtitle', 'Entry paths', 'Approach and descent', 'Touchdown']],
 	['systems/base-adjacency/index.html', ['ots-page-subtitle', 'Base placement and adjacency', 'Placement decision order', 'Adjacent']],
 	['reference/map-seeds/index.html', ['[RandomMap]', '<strong data-visible-count>', 'Map seed definition']],
-	['reference/theater-controls/index.html', ['[General]', '[&lt;TileSet ID&gt;]', '<strong data-visible-count>']],
+	['reference/theater-controls/index.html', ['[General]', '[&lt;TileSet ID&gt;]', '[GasVents]', '[Look]', '[Ambience]', '<strong data-visible-count>']],
 	['using/project-status/index.html', ['Project status', 'Toolchain and targets', 'Authoritative files', 'docs/BUILDING.md']],
 	['commands/follow/index.html', ['Command', 'Hotkey command', 'KEYBOARD.INI', 'Release and Debug']],
 	['using/command-line/help/index.html', ['Command-line help', 'Syntax', 'Aliases', 'Release and Debug', 'ots-breadcrumb']],

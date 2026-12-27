@@ -16,6 +16,7 @@
 #include "spawner.h"
 #include "house.h"
 #include "movies.h"
+#include "speechword.h"
 #include "vox.h"
 #include "win.h"
 
@@ -186,7 +187,8 @@ bool Is_Link(std::string const & word)
 
 
 // The text as it should be read: no control characters, a web address read as "link", runs of
-// one letter cut to two and of one symbol to one, and no more than TEXT_MAX characters.
+// one letter cut to two and of one ASCII symbol to one, overlong words and numbers cut short,
+// and no more than TEXT_MAX characters.
 std::string Clean_Text(char const * text)
 {
 	std::string out;
@@ -194,7 +196,7 @@ std::string Clean_Text(char const * text)
 	auto flush = [&]() {
 		if (word.empty()) return;
 		if (!out.empty()) out += ' ';
-		out += Is_Link(word) ? std::string("link") : word;
+		out += Is_Link(word) ? std::string("link") : Narrow(Speech_Limit_Word(Widen(word, CP_ACP)), CP_ACP);
 		word.clear();
 	};
 
@@ -206,7 +208,7 @@ std::string Clean_Text(char const * text)
 		}
 		size_t const length = word.size();
 		if (length >= 1 && (unsigned char)word[length - 1] == letter && !std::isdigit(letter)) {
-			if (!std::isalpha(letter)) continue;
+			if (letter < 0x80 && !std::isalpha(letter)) continue;
 			if (length >= 2 && (unsigned char)word[length - 2] == letter) continue;
 		}
 		word += (char)letter;

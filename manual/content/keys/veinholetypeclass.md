@@ -21,8 +21,8 @@ IsVeinhole=true
 
 One setting covers every [veinhole monster](/systems/veins/#veinhole-monsters) on the map. A monster has no type of its own: it reports this type whenever the engine asks what it is, so the section's [`Strength`](/keys/strength/) is the monster's maximum and current strength, and its [`Armor`](/keys/armor/) and [`Immune`](/keys/immune/) decide what damage does to it. [`IsVeinhole=yes`](/keys/isveinhole/) on the same section is what makes the monster clickable and a legal target.
 
-:::danger[An unresolved setting faults while the map loads]
-This setting has no built-in value, and a monster reads its maximum strength off the type without checking what it got. A map carrying a veinhole overlay with the setting unresolved faults as the monster is created.
+:::caution[Without the setting there are no veinhole monsters]
+This setting has no built-in value. With the setting unresolved a veinhole the map places is left out, and the random map generator plants none.
 :::
 
 :::danger[A named section that does not exist yields an unkillable monster]

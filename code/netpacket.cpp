@@ -103,6 +103,13 @@ namespace NetPacket
 		}
 
 
+		/// <summary>Identifies the event every machine adds to its own list; it never travels.</summary>
+		bool Is_Local_Only(std::uint8_t type)
+		{
+			return(type == EventClass::REMOVEPLAYER);
+		}
+
+
 		/// <summary>Reads a complete frame envelope from bounded packet bytes.</summary>
 		bool Read_Envelope(Reader & reader, PacketEnvelope & envelope, DecodeFailure & failure)
 		{
@@ -295,7 +302,7 @@ namespace NetPacket
 		}
 
 
-		/// <summary>Decodes a DROP_RELAY packet: its envelope and the one command of the dropped player behind it.</summary>
+		/// <summary>Decodes a DROP_RELAY packet: its envelope and the commands of one player behind it, which run at one frame.</summary>
 		DecodeResult Decode_Relay(Reader & reader, PacketEnvelope const & envelope)
 		{
 			DecodeFailure failure;
@@ -303,30 +310,6 @@ namespace NetPacket
 				DecodeResult result;
 				result.Failure = failure;
 				return(result);
-			}
-
-			std::size_t const event_offset = reader.Offset();
-			auto type_value = reader.Read_Value<std::uint8_t>();
-			if (!type_value) {
-				return(Failed(DecodeError::TRUNCATED_EVENT, event_offset, envelope.Type));
-			}
-			std::uint8_t const type = *type_value;
-			if (!Is_Known_Event(type) || !Is_Relayable(type)) {
-				return(Failed(DecodeError::INVALID_EVENT_TYPE, event_offset, type));
-			}
-
-			std::size_t data_length = 0;
-			if (!Event_Data_Length(type, event_offset, data_length, failure)) {
-				DecodeResult result;
-				result.Failure = failure;
-				return(result);
-			}
-			auto data = reader.Take(data_length);
-			if (!data) {
-				return(Failed(DecodeError::TRUNCATED_EVENT, event_offset, type));
-			}
-			if (!reader.Empty()) {
-				return(Failed(DecodeError::TRAILING_BYTES, reader.Offset(), envelope.Type));
 			}
 
 			std::uint32_t command_frame = 0;
@@ -337,15 +320,37 @@ namespace NetPacket
 			std::uint8_t house = 0;
 			std::memcpy(&house, envelope.FrameInfo.data() + offsetof(DropCutoffType, House), sizeof(house));
 
-			PendingEvent command;
-			command.Type = type;
-			command.Frame = static_cast<int>(command_frame);
-			command.Sender = DropCut::House_Of(house);
-			Copy_Event_Data(command, type, *data);
-
 			std::vector<PendingEvent> events;
 			events.push_back(Pending_From_Envelope(envelope));
-			events.push_back(std::move(command));
+			do {
+				std::size_t const event_offset = reader.Offset();
+				auto type_value = reader.Read_Value<std::uint8_t>();
+				if (!type_value) {
+					return(Failed(DecodeError::TRUNCATED_EVENT, event_offset, envelope.Type));
+				}
+				std::uint8_t const type = *type_value;
+				if (!Is_Relayable(type)) {
+					return(Failed(DecodeError::INVALID_EVENT_TYPE, event_offset, type));
+				}
+
+				std::size_t data_length = 0;
+				if (!Event_Data_Length(type, event_offset, data_length, failure)) {
+					DecodeResult result;
+					result.Failure = failure;
+					return(result);
+				}
+				auto data = reader.Take(data_length);
+				if (!data) {
+					return(Failed(DecodeError::TRUNCATED_EVENT, event_offset, type));
+				}
+
+				PendingEvent command;
+				command.Type = type;
+				command.Frame = static_cast<int>(command_frame);
+				command.Sender = DropCut::House_Of(house);
+				Copy_Event_Data(command, type, *data);
+				events.push_back(std::move(command));
+			} while (!reader.Empty());
 			return(Materialize(std::move(events)));
 		}
 
@@ -405,7 +410,7 @@ namespace NetPacket
 				}
 
 				std::uint8_t const type = *type_value;
-				if (!Is_Known_Event(type)) {
+				if (!Is_Known_Event(type) || Is_Local_Only(type)) {
 					return(Failed(DecodeError::INVALID_EVENT_TYPE, event_offset, type));
 				}
 				if (Is_Envelope(type)) {
@@ -474,7 +479,7 @@ namespace NetPacket
 				failure.EventType = type.value_or(NO_EVENT_TYPE);
 				return(false);
 			}
-			if (!Is_Known_Event(*type)) {
+			if (!Is_Known_Event(*type) || Is_Local_Only(*type)) {
 				failure.Code = DecodeError::INVALID_EVENT_TYPE;
 				failure.Offset = event_offset;
 				failure.EventType = *type;
@@ -703,10 +708,76 @@ namespace NetPacket
 	}
 
 
-	/// <summary>Identifies commands a survivor may relay for a dropped player.</summary>
+	/// <summary>Reads the player a frame packet speaks for from its header alone.</summary>
+	/// <returns>The player's ID, or -1 when the bytes are no frame packet.</returns>
+	int Envelope_Sender(std::span<std::byte const> packet) noexcept
+	{
+		Reader reader(packet);
+		PacketEnvelope envelope;
+		DecodeFailure failure;
+		if (!Read_Envelope(reader, envelope, failure) || (envelope.Type != EventClass::FRAMEINFO && envelope.Type != EventClass::FRAMESYNC)) {
+			return(-1);
+		}
+		return(envelope.Sender);
+	}
+
+
+	/// <summary>Identifies commands one machine may send another in place of the player who gave them.</summary>
 	bool Is_Relayable(std::uint8_t type) noexcept
 	{
-		return(Is_Known_Event(type) && !Is_Envelope(type) && type != EventClass::ADDPLAYER && type != EventClass::EMPTY);
+		return(Is_Known_Event(type) && !Is_Envelope(type) && !Is_Local_Only(type) && type != EventClass::ADDPLAYER && type != EventClass::EMPTY);
+	}
+
+
+	/// <summary>
+	/// Identifies commands that concern nobody but the player who gave them: that player's units and structures, production,
+	/// markers and screen. What touches another player, or cannot be taken back, is not among them.
+	/// </summary>
+	bool Is_Own_Affair(std::uint8_t type) noexcept
+	{
+		switch (type) {
+			case EventClass::POWERON:
+			case EventClass::POWEROFF:
+			case EventClass::MEGAMISSION:
+			case EventClass::MEGAMISSION_F:
+			case EventClass::IDLE:
+			case EventClass::SCATTER:
+			case EventClass::DEPLOY:
+			case EventClass::REPAIR:
+			case EventClass::PRIMARY:
+			case EventClass::ARCHIVE:
+			case EventClass::REVERSE_MOVE:
+			case EventClass::CLIFF_JUMP:
+			case EventClass::PRONE_HOLD:
+			case EventClass::STANCE_SET:
+			case EventClass::LIGHT_MODE:
+			case EventClass::EJECT_PASSENGER:
+			case EventClass::PRODUCE:
+			case EventClass::SUSPEND:
+			case EventClass::ABANDON:
+			case EventClass::PLACE:
+			case EventClass::BUILD_QUEUE:
+			case EventClass::WALL_PLAN:
+			case EventClass::PAVE_PLAN:
+			case EventClass::DROP_SET_LZ:
+			case EventClass::DROP_MANIFEST:
+			case EventClass::BEACON_PLACE:
+			case EventClass::BEACON_REMOVE:
+			case EventClass::BEACON_TEXT:
+			case EventClass::FLARE_DROP:
+			case EventClass::TAUNT:
+			case EventClass::OPTIONS:
+			case EventClass::EXIT:
+			case EventClass::GAMESPEED:
+			case EventClass::LATENCYFUDGE:
+			case EventClass::PROCESS_TIME:
+			case EventClass::TIMING:
+			case EventClass::SAVEGAME:
+				return(true);
+
+			default:
+				return(false);
+		}
 	}
 
 

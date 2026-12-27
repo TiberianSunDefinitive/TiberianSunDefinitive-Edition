@@ -241,6 +241,46 @@ int main(void)
 	}
 
 	/*
+	 * A room names its host to every guest. A launcher that does not say leaves the name empty.
+	 */
+	{
+		SpawnerConfigClass config = Read(_Network, sizeof(_Network) - 1);
+		Check(config.HostName.empty() && !config.IsHost, "a file that names no host leaves the name empty");
+
+		char const named[] =
+			"[Settings]\n"
+			"Name=Second\n"
+			"Host=No\n"
+			"HostName=First\n"
+			"\n"
+			"[Other1]\n"
+			"Name=First\n"
+			"Ip=10.0.0.7\n"
+			"Port=50001\n";
+		config = Read(named, sizeof(named) - 1);
+		Check(config.HostName == "First" && !config.IsHost, "the host's name is read as written");
+
+		char const unnamed[] =
+			"[Settings]\n"
+			"Name=Second\n"
+			"Host=No\n"
+			"\n"
+			"[Other1]\n"
+			"Name=First\n"
+			"Ip=10.0.0.7\n"
+			"Port=50001\n";
+		SpawnerConfigClass other = Read(unnamed, sizeof(unnamed) - 1);
+		Check(config.Session_Identity_CRC() == other.Session_Identity_CRC(), "who hosts is not part of the match identity");
+
+		char const longer[] =
+			"[Settings]\n"
+			"Name=ANameThatIsLongerThanAnySeatCanHold\n"
+			"HostName=ANameThatIsLongerThanAnySeatCanHold\n";
+		config = Read(longer, sizeof(longer) - 1);
+		Check(!config.HostName.empty() && config.HostName == config.Slots[0].Name, "a long name is cut the way a seat's name is");
+	}
+
+	/*
 	 * A departing player's base is destroyed unless the file asks for the computer to take it.
 	 */
 	{
@@ -297,6 +337,53 @@ int main(void)
 		config = Read(drive, sizeof(drive) - 1);
 
 		Check(config.SaveGameName == "SAVEGAME.003", "a drive letter is not part of the name");
+	}
+
+	/*
+	 * A scenario and a load screen are files on this machine, named within the game's folders.
+	 */
+	{
+		Check(SpawnerConfigClass::Is_Local_File("spawnmap.ini") && SpawnerConfigClass::Is_Local_File("Resources/l600s01.pcx")
+			&& SpawnerConfigClass::Is_Local_File("Maps\\Custom\\arena.map") && SpawnerConfigClass::Is_Local_File(""),
+			"a name in the game's folders is a local file");
+		Check(!SpawnerConfigClass::Is_Local_File("\\arena.map") && !SpawnerConfigClass::Is_Local_File("/arena.map")
+			&& !SpawnerConfigClass::Is_Local_File("C:\\Maps\\arena.map") && !SpawnerConfigClass::Is_Local_File("C:arena.map"),
+			"a leading slash or a colon is not a local file name");
+
+		char const rooted[] =
+			"[Settings]\n"
+			"Scenario=\\Maps\\arena.map\n"
+			"CustomLoadScreen=C:\\Pictures\\screen.pcx\n";
+		SpawnerConfigClass config = Read(rooted, sizeof(rooted) - 1);
+
+		Check(config.ScenarioName == SpawnerConfigClass::REFUSED_SCENARIO, "a refused scenario reads as a missing one");
+		Check(config.CustomLoadScreen.empty(), "a refused load screen is not used");
+
+		char const wide[] =
+			"[Settings]\n"
+			"UnitCount=5000\n"
+			"TechLevel=99\n";
+		config = Read(wide, sizeof(wide) - 1);
+
+		Check(config.UnitCount == SpawnerConfigClass::UNIT_COUNT_MAX && config.TechLevel == SpawnerConfigClass::TECH_LEVEL_MAX,
+			"a unit count and tech level above the game's range are brought down to it");
+
+		char const narrow[] =
+			"[Settings]\n"
+			"UnitCount=-3\n"
+			"TechLevel=0\n";
+		config = Read(narrow, sizeof(narrow) - 1);
+
+		Check(config.UnitCount == 0 && config.TechLevel == SpawnerConfigClass::TECH_LEVEL_MIN,
+			"a unit count and tech level below the game's range are brought up to it");
+
+		char const usual[] =
+			"[Settings]\n"
+			"UnitCount=36\n"
+			"TechLevel=10\n";
+		config = Read(usual, sizeof(usual) - 1);
+
+		Check(config.UnitCount == 36 && config.TechLevel == 10, "values within the range are read as written");
 	}
 
 	/*
@@ -1106,6 +1193,19 @@ int main(void)
 		SpawnerConfigClass diff_cfg = Read(int_flags, sizeof(int_flags) - 1);
 		diff_cfg.GlobalFlagValues[499] = 78;
 		Check(cfg.Session_Identity_CRC() != diff_cfg.Session_Identity_CRC(), "extended integer flag moves session identity");
+	}
+
+	{
+		char const civ_default[] = "[Settings]\nName=Commander\n";
+		char const civ_off[] = "[Settings]\nName=Commander\nUrbanCivilians=No\n";
+		char const civ_on[] = "[Settings]\nName=Commander\nUrbanCivilians=Yes\n";
+		SpawnerConfigClass const d = Read(civ_default, sizeof(civ_default) - 1);
+		SpawnerConfigClass const off = Read(civ_off, sizeof(civ_off) - 1);
+		SpawnerConfigClass const on = Read(civ_on, sizeof(civ_on) - 1);
+		Check(d.UrbanCivilians && on.UrbanCivilians && !off.UrbanCivilians,
+			"UrbanCivilians defaults on and honours explicit Yes/No");
+		Check(d.Session_Identity_CRC() == on.Session_Identity_CRC() && on.Session_Identity_CRC() != off.Session_Identity_CRC(),
+			"UrbanCivilians participates in the spawner session identity CRC");
 	}
 
 	std::printf("\n%s\n", Failures == 0 ? "PASSED" : "FAILED");

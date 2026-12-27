@@ -100,6 +100,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		virtual int Do_MISSION_PATROL(void) override;
 
 		virtual void Assign_Destination(AbstractClass * target, bool = true) override;
+		virtual void Assign_Target(AbstractClass * target) override;
 
 		/*
 		**	Query functions.
@@ -135,6 +136,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		bool Fires_While_Moving(void);
 		bool Can_Shoot_In_Motion(void);
 		virtual FireErrorType Can_Fire(AbstractClass * target, int which) const override;
+		virtual bool Can_Deploy_Now(void) const override;
 		virtual bool Should_Delete_Off_Map(void) override;
 
 		/*
@@ -175,6 +177,8 @@ class AircraftClass : public FootClass, public IFlyControl
 		virtual ResultType Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced=false, bool=false) override;
 		virtual BulletClass * Fire_At(AbstractClass * target, int which) override;
 		virtual void Reduce_Ammunition(void) override;
+		void Spend_Pending_Ammo(void);
+		int Effective_Salvo_Shots(void);
 		bool Crash(TechnoClass * source);
 
 		/*
@@ -209,6 +213,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		 * strafing pass costs one round however many shots it fires.
 		 */
 		bool IsToSpendAmmo;
+		int SalvoShotsRemaining;
 
 		// Owning aircraft spawner (carrier) while bound to its launch bay.
 		TechnoClass * SpawnOwner;

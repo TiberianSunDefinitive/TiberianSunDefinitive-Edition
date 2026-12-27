@@ -12,6 +12,8 @@
 #include "facing.h"
 #include "loco.h"
 
+class CRCEngine;
+
 
 class JumpjetLocomotionClass : public LocomotionClass
 {
@@ -28,6 +30,7 @@ class JumpjetLocomotionClass : public LocomotionClass
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
+		void Compute_CRC(CRCEngine & crc) const;
 
 		virtual HRESULT STDMETHODCALLTYPE Link_To_Object(void * object) override;
 		virtual boolean STDMETHODCALLTYPE Is_Moving(void) override;
@@ -142,4 +145,11 @@ class JumpjetLocomotionClass : public LocomotionClass
 		int Effective_Wobble_Deviation(void) const;
 		int Effective_Cloak_Detection_Radius(void) const;
 		bool Is_No_Wobbles(void) const;
+
+		// Experimental deterministic Q8 flight dynamics state (flightdynamics.h).
+		int VelX_Q8 = 0;
+		int VelY_Q8 = 0;
+		int RemX_Q8 = 0;
+		int RemY_Q8 = 0;
+		bool HasFlightVel = false;
 };

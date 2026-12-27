@@ -473,8 +473,8 @@ namespace
 		int vx = 0;
 		int vy = 0;
 		AILearn::Side_Vector(side, vx, vy);
-		int const wx = std::clamp(home.X + vx * values.SideCells / 100, 1, MAP_CELL_W - 2);
-		int const wy = std::clamp(home.Y + vy * values.SideCells / 100, 1, MAP_CELL_H - 2);
+		int const wx = std::clamp(home.X + vx * values.SideCells / 100, 1, Map.Table_Side() - 2);
+		int const wy = std::clamp(home.Y + vy * values.SideCells / 100, 1, Map.Table_Side() - 2);
 		int const leash = std::max(1, Rule->AIOverhaul.DefenceLeash);
 		static int const spread_x[9] = { 0, 1, -1, 0, 0, 1, -1, 1, -1 };
 		static int const spread_y[9] = { 0, 0, 0, 1, -1, 1, -1, -1, 1 };
@@ -503,7 +503,7 @@ namespace
 			if (AILearn::Straight(here.X, here.Y, home.X, home.Y) > leash || AILearn::Straight(here.X, here.Y, wx, wy) <= 3) {
 				return;
 			}
-			Cell const want(std::clamp(wx + spread_x[moved % 9] * 2, 1, MAP_CELL_W - 2), std::clamp(wy + spread_y[moved % 9] * 2, 1, MAP_CELL_H - 2));
+			Cell const want(std::clamp(wx + spread_x[moved % 9] * 2, 1, Map.Table_Side() - 2), std::clamp(wy + spread_y[moved % 9] * 2, 1, Map.Table_Side() - 2));
 			int const zone = Map.Get_Cell_Zone(here, foot->TClass->MZone, foot->IsOnBridge);
 			Cell dest = Map.Nearby_Location(want, foot->TClass->Speed, zone, foot->TClass->MZone);
 			if (dest == CELL_NONE) {

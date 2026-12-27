@@ -33,9 +33,10 @@ constexpr double Effective_Climb(double type_val, double rule_val)
 	return(std::max(0.0, (type_val != UNSET_DOUBLE) ? type_val : rule_val));
 }
 
+// A cell lists a jumpjet only while it stands there, so in flight means off the ground.
 constexpr int Effective_Cruise_Height(int type_val, int rule_val)
 {
-	return(std::max(0, (type_val != UNSET_INT) ? type_val : rule_val));
+	return(std::max(1, (type_val != UNSET_INT) ? type_val : rule_val));
 }
 
 constexpr double Effective_Acceleration(double type_val, double rule_val)

@@ -21,12 +21,13 @@ class ObjectClass;
 //   ShotViews=cx:cy,...    optional view centre cell for each shot, in the same order
 //   ShotDir=path           folder for VIEWDIAG_<n>.BMP (default: the game folder)
 //   ShotWx<n>=Env:Kind:Level:Hour:Mode[:Moon]   weather look for shot n, forced 150 frames before it: environment
-//                          (Tundra, Taiga, Temperate, Desert, Mutated or Auto), pinned atmosphere event
+//                          (Tundra, Taiga, Temperate, Desert, Mutated, PacificNW, Tokyo or Auto), pinned atmosphere event
 //                          (a name with underscores for spaces, None for the dusting only, Keep; a trailing ! also starts a sky flash on the shot), level 0..100,
 //                          hour 0..23, atmosphere mode 0..3 and moon phase 0 new .. 4 full .. 7 (lunar.h) (-1 keeps each). Bench only.
 //   ScrollPath=yes         moves the view along a fixed back-and-forth path every game frame, to
 //                          exercise scrolling (the camera is not simulation state)
 //   ScrollSpeed=n          pixels per frame along the path, 1 to 64 (default 6)
+//   EffectsOff1=frame:n    from this frame on EffectsOff is n (up to EffectsOff16, in the order of their frames), for pictures with and without
 //   EffectsOff=n           sum of the VIEWDIAG_OFF_ values below: draws the picture without those effects, to
 //                          tell in a capture which effect a shape belongs to
 
@@ -40,10 +41,35 @@ enum : int {
 	VIEWDIAG_OFF_CRACKLE = 2,			// Ion storm crackles on vehicles, aircraft and structures.
 	VIEWDIAG_OFF_AURORA = 4,			// The ion storm's aurora light.
 	VIEWDIAG_OFF_TIBERIUM_GLOW = 8,		// Tiberium's haze, patch lights and flora glow.
+	VIEWDIAG_OFF_GROWTH = 16,			// The growth on the ground round Tiberium (groundgrowth.h).
+	VIEWDIAG_OFF_PUFFS = 1048576,		// The gas from the mouths of Tiberium growth and from ground vents (gasfx.h).
+	VIEWDIAG_OFF_GROWTH_LIGHT = 2097152,	// The light changed growth, breaking algae water and bogs give at night (growthlight.h).
+	VIEWDIAG_OFF_GLOW = 32,				// The light glowing ground keeps at night (groundglow.h).
+	VIEWDIAG_OFF_NIGHT_LAMPS = 64,		// Terrain lamps as lights of the night (terrainlight.h): they light their cells at every hour, as elsewhere.
+	VIEWDIAG_OFF_MOONLIGHT = 128,		// The moonlight on dark tones and the shorter reach of Tiberium's light (atmosphere.h MoonLift, TiberiumLess).
+	VIEWDIAG_OFF_DAY_LIFT = 256,		// The light and contrast of a theatre's own art by day (daylift.h).
+	VIEWDIAG_OFF_BEACHES = 512,			// Sand and stones running on under the tiles of a shore and the pieces lying on a beach (latblend.h BeachSearch).
+	VIEWDIAG_OFF_STORM_SPLIT = 1024,	// The lit and shaded tones of a theatre's own ion storm (stormlight.h SplitLook): it dyes the picture, as elsewhere.
+	VIEWDIAG_OFF_SPAN_SHELTER = 2048,	// The shade under elevated bridges where the sun reaches (sunshadow.h Deck_Shelter).
+	VIEWDIAG_OFF_PICTURE_DEPTH = 4096,	// The smooth depth of raised pictures drawn finer than their depth (ground_sheets.sh Sheet_Picture_Depth).
+	VIEWDIAG_OFF_PICTURE_MOTION = 8192,	// What moves in the tiles' pictures: falls, creeks, liquid Tiberium, roots, mouths, foam (motionmap.h).
+	VIEWDIAG_OFF_SURF = 16384,			// The surf of wide water and the algae that keep to its banks (watersurf.h): the bank's small lapping lines, as elsewhere.
+	VIEWDIAG_OFF_PLANTS = 32768,		// The low plants strewn over the ground (groundplants.h).
+	VIEWDIAG_OFF_GAS = 65536,			// The poison gas over swamp and hollows (gasground.h).
+	VIEWDIAG_OFF_STILL_WATER = 131072,	// The sky, the mirror and the rings of rain on still water in the tiles' own pictures (gputerrain.h STILL_SKY).
+	VIEWDIAG_OFF_SHEET_RELIEF = 262144,	// The relief of the ground sheets under lamps (hdterrain.h SheetLook RELIEF).
+	VIEWDIAG_OFF_MOUNTAIN_RISE = 524288,	// The height of the mountains' rock for the sun, the lamps and the contact shade (rockrise.h).
+	VIEWDIAG_OFF_COLOR_LUT = 4194304,		// The 3D colour grading LUT of a theatre (colorlut.h).
 };
 
 // [Benchmark] EffectsOff: the VIEWDIAG_OFF_ values in force, 0 in play.
 int Viewdiag_Effects_Off(void);
+
+// [Benchmark] GasHaste=n (1 to 20): the mouths of Tiberium growth let off gas n times as often (gasfx.h), for pictures of it. 1 in play.
+int Viewdiag_Gas_Haste(void);
+
+// [Benchmark] GasLog=yes: the log tells whom the ground vents hurt (gasvents.cpp) and how much the gas costs to draw (gasfx.cpp).
+bool Viewdiag_Gas_Log(void);
 
 // [Benchmark] DrawEvery=n (1 to 4): draw one tick in n, as a paced draw that falls behind does. 1 in play.
 int Viewdiag_Draw_Every(void);
@@ -54,8 +80,8 @@ float Viewdiag_Ion_Strength(void);
 // [Benchmark] MutatedLook=n (0 to 2): the Mutated light's variant (mutatedlook.h Variant). 2 (light shafts, the owner's choice) in play; 0 and 1 for comparison.
 int Viewdiag_Mutated_Look(void);
 
-// [Benchmark] GodRays= and GodRaysGain= are still read but change nothing: god rays are switched off
-// (Gpu_GodRays_Enabled returns false, nothing is submitted), and a run that sets either logs so.
+// [Benchmark] GodRays= and GodRaysGain= are still read but change nothing: the weather of the Pacific Northwest
+// alone decides on god rays (Atmosphere::Sunbreak_Rays), and a run that sets either logs so.
 int Viewdiag_God_Rays(void);
 float Viewdiag_God_Rays_Gain(void);
 
@@ -124,6 +150,9 @@ int Viewdiag_Edge_Debug(void);
 //   casts (structure bodies red, walls yellow, cliff top edges cyan) over the field in blue, 3 the field alone, 4 the G-buffer
 //   normal. A hidden bench aid: presentation only.
 int Viewdiag_Contact_Debug(void);
+// [Benchmark] SoftTerrain=n: -1 follow [Video] SoftTerrain (default), 0 force off for parity/compare, >= 1 force soft
+//   terrain mesh on. Presentation only.
+int Viewdiag_Soft_Terrain(void);
 // [Benchmark] ReflectDebug=1: the world view shows the reflection source mask (fs_waterfx.sc kind 4): how a mirror reads each pixel;
 //   2: each pixel's lift over the ground plane, coded three bits a channel (fs_waterfx.sc kind 6); 3: the reflections show what each
 //   mirroring pixel took (fs_waterfx.sc kind 7: a hit, a deck's side face or underside, a bridge head's road). A hidden bench aid:

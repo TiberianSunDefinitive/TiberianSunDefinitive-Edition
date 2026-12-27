@@ -15,6 +15,4 @@ When the tower is taken off the map its four cardinal neighbors rebuild their fr
 
 A node for this type precedes every base-defense placeholder a GDI plan carries, and once the tower is placed the defense node behind it moves onto the tower's cell. A tower the house already owns is left out of the buildings [defense candidates](/systems/ai-base-building/#base-defenses) have their prerequisites tested against, but for a GDI house the type is put back into that list unconditionally, so a GDI defense that names it as a prerequisite is buildable before any tower stands.
 
-:::danger[Every base-building computer house reads this type]
-A base-defense node the planner cannot fill is compared against this type before it is deleted, whatever the house is named, and a house named "GDI" reads it again while laying its plan and its wall. With no type named here the game crashes on whichever of those paths runs first — for GDI, already while laying the plan.
-:::
+With no type named here, a house named "GDI" plans its base defenses without towers.

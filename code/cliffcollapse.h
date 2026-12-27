@@ -11,6 +11,7 @@
 
 #include "cliffmath.h"
 #include "soilmath.h"
+#include "softterrain.h"
 
 class CellClass;
 
@@ -28,6 +29,8 @@ namespace CliffFX {
 	{
 		int CellX, CellY;
 		int ITType, SubTile, Icon, Height;
+		bool Soil;
+		int CornerMask;
 		int Dx[CliffMath::Look::SLABS];
 		int Dy[CliffMath::Look::SLABS];
 		int Q[CliffMath::Look::SLABS];
@@ -54,6 +57,8 @@ namespace CliffFX {
 	// smartdeform.cpp, around the write of one cell's height, ramp and tile. Read only; reads no random numbers.
 	void Soil_Begin(CellClass const & cell);
 	void Soil_End(CellClass const & cell);
+	// gputerrain.cpp: active per-cell animated crater/raise slumps for the soft terrain mesh. Read only.
+	int Active_Soil_Slumps(SoftTerrain::SlumpEntry * out, int max, float & out_now_s);
 
 	// Labels the ground changes made while it lives with a SoilMath::CauseKind (the look and the debug log line).
 	class SoilCause

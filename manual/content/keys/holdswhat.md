@@ -25,6 +25,4 @@ A name no particle declares is registered as a new particle type rather than ref
 A warhead whose [`Particle`](/keys/particle/) names a system with [`BehavesLike=Gas`](/keys/behaveslike/#scope-particlesystemtype) releases into the scenario's shared gas cloud rather than building a system of its own, and the particle released is the shared cloud's rather than the one named here. The setting on such a type is never reached by that path.
 :::
 
-:::danger[`HoldsWhat=<none>` crashes a spark or a railgun system]
-`<none>` is the one value that truly resolves to no particle. A smoke or fire system checks for it and quietly emits nothing, and a gas or web system never creates a held particle in the first place. A `Spark` system reaches past the start of the particle list for a type that is not there, and a `Railgun` system lays its corkscrew through a particle it never created. The spark system crashes the first frame it throws a burst; the railgun system crashes the first time it lays a trace with at least one particle in it. Leave the key out, or name a particle.
-:::
+`<none>` is the one value that truly resolves to no particle. A system holding it creates none, whatever its behavior; a railgun system still draws its [`Laser`](/keys/laser/) line.

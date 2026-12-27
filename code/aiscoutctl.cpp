@@ -744,7 +744,8 @@ bool AIScoutControl::Can_Order(HouseClass * house, TechnoTypeClass const * type,
 
 bool AIScoutControl::Is_Scout_Team(TeamClass const * team)
 {
-	return(team != NULL && team->Class != NULL && team->Class->RecruitPriority == SCOUT_PRIORITY && !team->Class->IsAutocreate
+	// The type of a scout team was made for it alone; a scenario's own type is an ordinary one, whatever its name and rank.
+	return(team != NULL && team->IsDeleteTypeWhenDone && team->Class != NULL && team->Class->RecruitPriority == SCOUT_PRIORITY && !team->Class->IsAutocreate
 		&& strncmp(team->Class->IniName, SCOUT_PREFIX, sizeof(SCOUT_PREFIX) - 1) == 0);
 }
 

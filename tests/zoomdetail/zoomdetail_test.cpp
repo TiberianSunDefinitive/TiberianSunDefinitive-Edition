@@ -112,6 +112,12 @@ int main()
 	int height = 0;
 	Page_Size(-1, 16384, width, height);
 	Check(width == 8192 && height == 4096, "unknown memory: the full page");
+	Page_Size(3900, 16384, width, height);
+	Check(width == 8192 && height == 4096, "enough memory: the full page");
+	Page_Size(20000, 16384, width, height);
+	Check(width == 8192 && height == 8192, "plenty of memory: the double page");
+	Page_Size(20000, 4096, width, height);
+	Check(width == 4096 && height == 4096, "a card of small textures: half of it");
 	Page_Size(600, 16384, width, height);
 	Check(width == 4096 && height == 4096, "little memory: half of it");
 	Page_Size(300, 16384, width, height);

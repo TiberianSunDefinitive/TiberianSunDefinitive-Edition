@@ -37,5 +37,3 @@ Two behaviors are peculiar to the first slot.
 :::caution[A repair bay's animations come back healthy]
 The slot is restarted in its healthy form whenever a bay finishes with a vehicle, and [creating any animation in a given form](/systems/building-animations/#the-damaged-form) restarts every other animation the structure is running in that same form. A bay below [`ConditionYellow`](/keys/conditionyellow/) therefore drops back to healthy animations after each repair and keeps them until the structure next takes damage or a repair step runs.
 :::
-
-A type declaring four or more [`Upgrades=`](/keys/upgrades/) loses this slot to its fourth plug, both in the art file and again as a plug is installed; [the upgrade slots and the active slots share one array](/systems/building-animations/#the-upgrade-slots-and-the-active-slots-share-one-array) covers what that costs.

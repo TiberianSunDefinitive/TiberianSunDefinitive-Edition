@@ -58,8 +58,8 @@ IsVeinhole=true
 
 [`IsVeinhole=yes`](/keys/isveinhole/) is what lets the mouse pick the monster out of the cell it stands in, and setting it also forces the type to be a legal target once its section has been read.
 
-:::danger[The named type must resolve]
-[`VeinholeTypeClass`](/keys/veinholetypeclass/) has no built-in value, and a monster reads its maximum strength straight off the type as it is created: a map carrying a veinhole overlay with the setting unresolved faults while it loads. A setting that names a section which does not exist fails more quietly — the type is created anyway and keeps the negative maximum strength it was constructed with, so the monster spawns below zero strength and every hit is refused before its armor is consulted at all.
+:::caution[The named type must resolve]
+[`VeinholeTypeClass`](/keys/veinholetypeclass/) has no built-in value, and without a type no monster is created: a veinhole the map places is left out, and the random map generator plants none. A setting that names a section which does not exist still gets a type, and that type keeps the negative maximum strength it was constructed with, so the monster spawns below zero strength and every hit is refused before its armor is consulted at all.
 :::
 
 ### Placement
@@ -133,12 +133,12 @@ A step runs at all only while the monster has handed out no more than `MaxVeinho
 A cell accepts veins when all of the following hold:
 
 1. it is flat (`0`), or on any standard, corner, or steep ramp (`1` through `16`, up to `RAMP_STEEP_SW`), as against the four double-ramp shapes (`17` through `20`);
-2. its land type is not `Water`, `Rock`, `Ice`, or `Beach`;
+2. its land type is not `Water`, `Rock`, `Ice`, or `Beach`, and its tile is not a piece of a [creek](/formats/theater-control/#creeks);
 3. it carries no overlay, or one declaring [`IsVeins=yes`](/keys/isveins/#scope-overlaytype); and
 4. each of its four cardinal neighbors satisfies **all of**, in this order:
 
    - where the neighbor stands on a double ramp (`17` through `20`), it already carries an `IsVeins=yes` overlay;
-   - its land type is outside that same list of four;
+   - its land type is outside that same list of four, and it is not a piece of a creek;
    - it carries no overlay other than an `IsVeins=yes` one.
 
 The neighbor clause is the strict one: a field stops one cell short of a wall, a bridge, a crate, or a [Tiberium](/systems/tiberium/) cell even where the cell it would take is itself clear. The refusal runs both ways, since [Tiberium germinates](/systems/tiberium/#spread) only on a cell carrying no overlay at all.
@@ -165,8 +165,8 @@ One trigger creates one attack for every vulnerable object standing in the cell 
 
 The attack is the [`VeinAttack`](/keys/veinattack/) animation, and the animation does the damage itself: on every other frame it applies [`VeinDamage`](/keys/veindamage/) with [`VeinholeWarhead`](/keys/veinholewarhead/) to every object in its cell that is at height 5 or below and not immune. It removes itself once the cell's first occupier is gone or has left the ground, or once the cell stops carrying flat mature vein; removing it is what frees the cell to be triggered again.
 
-:::danger[The attack animation must resolve and declare itself]
-[`VeinAttack`](/keys/veinattack/) has no built-in value. With the setting unresolved, the first time a vulnerable object and mature flat vein meet in the same cell — whether the object arrives or the vein ripens under it — the cell builds an animation from a null type and faults. The animation type must also carry [`IsVeins=yes`](/keys/isveins/#scope-animtype) in `art.ini`: without it the animation plays as ordinary art, deals nothing, and never releases the cell's attack slot, so that cell can never be triggered again.
+:::caution[The attack animation must resolve and declare itself]
+[`VeinAttack`](/keys/veinattack/) has no built-in value. With the setting unresolved no attack plays, and the veins hurt nothing. The animation type must also carry [`IsVeins=yes`](/keys/isveins/#scope-animtype) in `art.ini`: without it the animation plays as ordinary art, deals nothing, and never releases the cell's attack slot, so that cell can never be triggered again.
 :::
 
 :::caution[Veins with no warhead are harmless]

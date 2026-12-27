@@ -137,7 +137,9 @@ void Test_Join_Machine(void)
 	Check(m.On_Join_Event(Format_Secret(s), t + 20000), "new offer after done");
 	m.Accept_Offer(t + 20100);
 	m.Lobby_Ready(KIND_CNCNET, true, false, t + 20200);
-	m.Tick(t + 20200 + 26000);
+	m.Tick(t + 20200 + 31000);
+	Check(m.Stage() == JoinStage::Searching, "the search outlasts the time between two adverts of a room");
+	m.Tick(t + 20200 + 46000);
 	Check(m.Stage() == JoinStage::Failed, "search times out");
 	m.Cancel();
 

@@ -12,4 +12,4 @@ The named UnitType is the creature Tiberium leaves behind, and it is created for
 
 [Damage](/systems/tiberium/#damage) covers the hit that produces the first of those deaths.
 
-The name here does not have to belong to a declared UnitType. A name that matches nothing does not resolve to no type; a UnitType of that name is brought into existence instead, configured by a section of the same name if the rules go on to supply one and left blank if they do not. The literals `none` and `<none>` are the exception: those do resolve to no type.
+The name here does not have to belong to a declared UnitType. A name that matches nothing does not resolve to no type; a UnitType of that name is brought into existence instead, configured by a section of the same name if the rules go on to supply one and left blank if they do not. The literals `none` and `<none>` are the exception: those do resolve to no type, and a death then leaves nothing behind. Nothing is left behind either in a mission whose house list has no Neutral house.

@@ -44,18 +44,27 @@
 #include "globals.h"
 #include "ini.h"
 #include "ipxmgr.h"
+#include "lobbyrules.h"
 #include "mapdigest.h"
 #include "msgloop.h"
+#include "netshare.h"
 #include "progress.h"
 #include "session.h"
 #include "stimer.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 bool Receive_Remote_File ( char *file_name, unsigned int file_length, bool show_progress);
 bool Send_Remote_File ( char const *file_name );
+
+static_assert((MAX_SEND_FILE_PACKET_SIZE) == static_cast<int>(LobbyRules::BLOCK_SIZE));
+
+// Notes the maps that came from a host, each with the digest of its content. Any other map is the player's own.
+static char const RECEIVED_LIST_NAME[] = "LANMAPS.TXT";
 
 
 bool Scenario_File_Digest(char const * filename, char * out, size_t size)
@@ -81,10 +90,79 @@ bool Scenario_File_Digest(char const * filename, char * out, size_t size)
 	return(true);
 }
 
-#define RESPONSE_TIMEOUT	TIMER_MINUTE
 
-// The longest file a guest accepts from a host. Maps and previews are far smaller.
-static unsigned int const MAX_REMOTE_FILE_LENGTH = 32 * 1024 * 1024;
+static std::string Read_Received_List(void)
+{
+	CDFileClass file(RECEIVED_LIST_NAME);
+	if (!file.Is_Available()) {
+		return(std::string());
+	}
+	std::string list(static_cast<size_t>(std::max(file.Size(), 0)), '\0');
+	list.resize(static_cast<size_t>(std::max(file.Read(list.data(), static_cast<int>(list.size())), 0)));
+	return(list);
+}
+
+
+bool Own_Map_In_The_Way(char const * file_name)
+{
+	if (LobbyRules::Is_Working_File_Name(file_name) || !CCFileClass(file_name).Is_Available()) {
+		return(false);
+	}
+	char present[32] = "";
+	Scenario_File_Digest(file_name, present, sizeof(present));
+	return(present[0] == '\0' || LobbyRules::Noted_Digest(Read_Received_List(), file_name) != present);
+}
+
+
+// Stores a file, or leaves none behind if it cannot be written whole.
+static bool Write_Whole_File(char const * file_name, char const * data, int length)
+{
+	CDFileClass file(file_name);
+	if (!file.Open(FileClass::WRITE)) {
+		return(false);
+	}
+	bool const written = file.Write(data, length) == length;
+	file.Close();
+	if (!written) {
+		file.Delete();
+	}
+	return(written);
+}
+
+
+/*
+ * Stores a file that arrived whole where the game looks for it. A map that is there under the same
+ * name is only replaced if it came from a host too and is still the one that did.
+ */
+static bool Keep_Received_File(char const * file_name, char const * data, int length)
+{
+	char digest[32];
+	MapDigest::Format_File_Digest(MapDigest::Fnv1a(data, static_cast<size_t>(length)), digest, sizeof(digest));
+
+	char present[32] = "";
+	Scenario_File_Digest(file_name, present, sizeof(present));
+	if (strcmp(present, digest) == 0) {
+		return(true);
+	}
+
+	if (LobbyRules::Is_Working_File_Name(file_name)) {
+		return(Write_Whole_File(file_name, data, length));
+	}
+
+	if (Own_Map_In_The_Way(file_name)) {
+		DebugString("The local map %s did not come from a host and stays as it is\n", file_name);
+		return(false);
+	}
+
+	if (!Write_Whole_File(file_name, data, length)) {
+		return(false);
+	}
+	std::string const noted = LobbyRules::Note_Received(Read_Received_List(), file_name, digest);
+	Write_Whole_File(RECEIVED_LIST_NAME, noted.data(), static_cast<int>(noted.size()));
+	return(true);
+}
+
+#define RESPONSE_TIMEOUT	TIMER_MINUTE
 
 
 /***********************************************************************************************
@@ -92,7 +170,7 @@ static unsigned int const MAX_REMOTE_FILE_LENGTH = 32 * 1024 * 1024;
  *                                                                                             *
  *                                                                                             *
  *                                                                                             *
- * INPUT:    ptr to buffer to copy file name into                                              *
+ * INPUT:    ptr to buffer with the name of the file waited for, a map or the preview          *
  *                                                                                             *
  * OUTPUT:   true if file sucessfully downloaded                                               *
  *                                                                                             *
@@ -142,28 +220,25 @@ bool Get_File_From_Host(char *return_name, size_t return_size, bool show_progres
 	/*
 	**	Wait for host to respond with a file info packet
 	*/
+	bool wanted = false;
 	response_timer = RESPONSE_TIMEOUT;
 	do {
 		Call_Back();
 		int receive_packet_length = sizeof (net_receive_packet);
-		if (Ipx.Get_Global_Message (&net_receive_packet, sizeof(net_receive_packet), &receive_packet_length, &sender_address, &product_id)){
+		if (Lobby_Get_Packet(net_receive_packet, receive_packet_length, sender_address, product_id)) {
 
 			//DebugString ("RA95 - Got packet from host\n");
 			if (net_receive_packet.Command == NET_FILE_INFO && sender_address == Session.HostAddress) {
-				size_t const short_cap = sizeof(net_receive_packet.ScenarioInfo.ShortFileName) - 1;
-				net_receive_packet.ScenarioInfo.ShortFileName[short_cap] = '\0';
-				if (Session.ScenarioFileName[0] != '\0'
-					&& strlen(net_receive_packet.ScenarioInfo.ShortFileName) == short_cap
-					&& strnicmp(Session.ScenarioFileName, net_receive_packet.ScenarioInfo.ShortFileName, short_cap) == 0) {
-					if (return_name != Session.ScenarioFileName) {
-						std::snprintf(return_name, return_size, "%s", Session.ScenarioFileName);
-					}
-				} else {
-					std::snprintf(return_name, std::min(return_size, sizeof(net_receive_packet.ScenarioInfo.ShortFileName)), "%s", net_receive_packet.ScenarioInfo.ShortFileName);
+				char const * const offered = net_receive_packet.ScenarioInfo.ShortFileName;
+				wanted = LobbyRules::Is_Offered_File(return_name, offered);
+				if (!wanted && !LobbyRules::Same_Name(return_name, LobbyRules::PREVIEW_NAME) && LobbyRules::Is_Map_File_Name(offered)) {
+					// The start can overtake the last options. The host's map is the one the match is played on.
+					std::snprintf(return_name, return_size, "%s", offered);
+					wanted = true;
 				}
 				file_length = net_receive_packet.ScenarioInfo.FileLength;
 				DebugString("Host responded with file info\n");
-				DebugString("File name is %s\n", return_name);
+				DebugString("File name is %s\n", offered);
 				break;
 			}
 		}
@@ -192,6 +267,11 @@ bool Get_File_From_Host(char *return_name, size_t return_size, bool show_progres
 
 	if (!response_timer) {
 		DebugString("Timeout waiting for FILE_INFO_ACK send\n");
+		return(false);
+	}
+
+	if (!wanted) {
+		DebugString("Refusing the download, the file waited for is %s\n", return_name);
 		return(false);
 	}
 
@@ -230,8 +310,12 @@ bool Receive_Remote_File ( char *file_name, unsigned int file_length, bool show_
 	int 				received_count; /// number of blocks received so far
 	int 				progress;      /// running progress accumulator (100 per block)
 
-	// The length comes from the host. Refuse one no map or preview has before anything is sized by it.
-	if (file_length == 0 || file_length > MAX_REMOTE_FILE_LENGTH) {
+	/*
+	 * Work out how many blocks make up the whole file. The length comes from the host; one that no
+	 * transfer can have is refused before anything is sized by it.
+	 */
+	int total_blocks = LobbyRules::Block_Count(file_length);
+	if (total_blocks == 0) {
 		DebugString("Refusing download of file %s: length %u is out of range\n", (const char *)file_name, file_length);
 		return(false);
 	}
@@ -240,27 +324,10 @@ bool Receive_Remote_File ( char *file_name, unsigned int file_length, bool show_
 
 	DebugString("Receiving download of file %s\n", (const char *)file_name);
 
-	CDFileClass save_file (file_name);
-
 	/*
-	**	If the file already exists then delete it and re-create it.
-	*/
-	if (save_file.Is_Available()) save_file.Delete();
-
-	/*
-	**	Open the file for write
-	*/
-	save_file.Open ( FileClass::WRITE );
-
-	/*
-	 * Work out how many blocks make up the whole file and allocate a flag array so we can
-	 * keep track of which blocks have already arrived (blocks may arrive out of order).
+	 * Allocate a flag array so we can keep track of which blocks have already arrived (blocks may
+	 * arrive out of order).
 	 */
-	int total_blocks = file_length / (MAX_SEND_FILE_PACKET_SIZE);
-	if (file_length % (MAX_SEND_FILE_PACKET_SIZE)) {
-		total_blocks++;
-	}
-
 	char *block_received = new char [total_blocks];
 	memset (block_received, 0, total_blocks);
 	received_count = 0;
@@ -293,14 +360,11 @@ bool Receive_Remote_File ( char *file_name, unsigned int file_length, bool show_
 
 			if (receive_packet->Command == NET_FILE_CHUNK && sender_address == Session.HostAddress){
 
-				// The block's place and size come from the host too: one that falls outside the file,
-				// or claims more bytes than a packet holds, is ignored.
+				// The block's place and size come from the host too. One that is not a whole block of this
+				// file is ignored.
 				unsigned int const block = receive_packet->BlockNumber;
-				unsigned int const length = receive_packet->BlockLength;
-				size_t const place = (size_t)(MAX_SEND_FILE_PACKET_SIZE) * block;
-				bool const fits = block < (unsigned int)total_blocks
-					&& length <= sizeof(receive_packet->RawData)
-					&& place + length <= file_length;
+				int const payload = receive_packet_length - (int)offsetof(RemoteFileTransferType, RawData);
+				bool const fits = LobbyRules::Block_Fits(block, receive_packet->BlockLength, payload, file_length);
 
 				char *flag = &block_received[fits ? block : 0];
 				if (fits && !block_received[block]) {
@@ -331,23 +395,20 @@ bool Receive_Remote_File ( char *file_name, unsigned int file_length, bool show_
 		}
 	}
 
-	/*
-	 * The transfer is finished (or timed out). Write the whole reassembled buffer out to the
-	 * file in one go and free up the working buffers.
-	 */
-	save_file.Write ( file_buffer, file_length );
-	delete [] file_buffer;
-	delete [] block_received;
-
-	DebugString("File download completed OK\n");
-
-	save_file.Close();
-	DebugString("Download file closed\n");
-
 	if (show_progress) {
 		Progress.End_Dialog();
 	}
 
+	/*
+	 * The transfer is finished (or timed out). Write the whole reassembled buffer out to the
+	 * file in one go and free up the working buffers. An incomplete one is not written.
+	 */
+	if (return_code) {
+		DebugString("File download completed OK\n");
+		return_code = Keep_Received_File(file_name, file_buffer, file_length);
+	}
+	delete [] file_buffer;
+	delete [] block_received;
 	delete receive_packet;
 
 	return(return_code);
@@ -457,12 +518,20 @@ bool Send_Remote_File ( char const *file_name, bool send_to_all, bool show_progr
 	response_timer = RESPONSE_TIMEOUT;
 
 	int net_packetlen;
+	bool acked[MAX_PLAYERS] = {};
 	do {
 		Call_Back();
 		net_packetlen = sizeof (net_receive_packet);
-		if (Ipx.Get_Global_Message (&net_receive_packet, sizeof(net_receive_packet), &net_packetlen, &sender_address, &product_id)) {
+		if (Lobby_Get_Packet(net_receive_packet, net_packetlen, sender_address, product_id)) {
 			if (net_receive_packet.Command == NET_FILE_INFO_ACK) {
-				acks++;
+				for (int i = 0; i < count && i < MAX_PLAYERS; i++) {
+					int const seat = send_to_all ? i + 1 : Session.ScenarioRequests[i];
+					if (!acked[i] && sender_address == Session.Players[seat]->Address) {
+						acked[i] = true;
+						acks++;
+						break;
+					}
+				}
 			}
 		}
 	} while (response_timer != 0 && acks < count);

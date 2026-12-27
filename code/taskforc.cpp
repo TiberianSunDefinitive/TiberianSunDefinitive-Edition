@@ -29,6 +29,7 @@
 #include "vector.h"
 
 #include <cstdio>
+#include <algorithm>
 
 
 /// <summary>
@@ -174,7 +175,9 @@ void TaskForceClass::Read_All(CCINIClass const & ini, INIScopeType scope)
 		}
 
 		TaskForceClass * tforce = Find_Or_Make(name);
-		assert(tforce != NULL);
+		if (tforce == NULL) {
+			continue;
+		}
 		Swizzle_Here_I_Am(ahtoi(name), tforce);
 
 		tforce->Read_INI(ini);
@@ -314,6 +317,9 @@ void TaskForceClass::Serialize(SaveStreamClass & stream)
 
 	stream.Serialize(Group);
 	stream.Serialize(ClassCount);
+	if (stream.Is_Loading()) {
+		ClassCount = std::clamp(ClassCount, 0, (int)MAX_TEAM_CLASSCOUNT);
+	}
 	stream.Serialize(Scope);
 	stream.Serialize(Members);
 }

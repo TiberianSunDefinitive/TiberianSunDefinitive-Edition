@@ -17,6 +17,9 @@
 #include "accessoptions.h"
 #include "atmosphere.h"
 #include "atmosfeatures.h"
+#include "birdmath.h"
+#include "colorlut.h"
+#include "crowdmath.h"
 #include "_convert.h"
 #include "_map.h"
 #include "_mixfile.h"
@@ -38,9 +41,11 @@
 #include "dbgprint.h"
 #include "devoptions.h"
 #include "draw.h"
+#include "edgescenery.h"
 #include "foot.h"
 #include "frameprof.h"
 #include "gamemode.h"
+#include "gasground.h"
 #include "globals.h"
 #include "dayglide.h"
 #include "maplight.h"
@@ -50,6 +55,7 @@
 #include "gpupost.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "rainlook.h"
 #include "gscreen.h"
 #include "house.h"
 #include "ionaurora.h"
@@ -69,10 +75,13 @@
 #include "scheme.h"
 #include "session.h"
 #include "shaderfx.h"
+#include "stormlight.h"
 #include "sun.h"
 #include "tactical.h"
 #include "terrain.h"
+#include "terrainlight.h"
 #include "terrtype.h"
+#include "theatertraits.h"
 #include "tibflora.h"
 #include "theme.h"
 #include "unit.h"
@@ -88,9 +97,16 @@
 #include "ccfile.h"
 #include "ccini.h"
 #include "special.h"
+#include "bgfxbackend.h"
+#include "colorlut.h"
+#include "gamedirs.h"
+
+#include <filesystem>
+#include <fstream>
 #include "spawner.h"
 
 #include "color.hh"
+#include "wildlife.h"
 
 #include <algorithm>
 #include <cctype>
@@ -262,6 +278,7 @@ enum WindStormMode {
 	WINDSTORM_NO			// Never.
 };
 static WindStormMode _WindStormMode = WINDSTORM_AUTO;
+static int _BirdsOverride = static_cast<int>(BirdMath::MODE_AUTO);
 static float _WindStormPeak = 0.0f;		// Render_Wind_Storm_Peak, set by each Render_Wind_Storm.
 
 /*
@@ -274,6 +291,7 @@ static Atmosphere::Kind _AtmoPinKind = Atmosphere::KIND_NONE;	// [Weather] Atmos
 // How much of the environment's own atmosphere is drawn; only a bench run changes it (Bench_Set_Atmosphere).
 static int _AtmoMode = Atmosphere::MODE_VARIED;
 static float _AtmoPinLevel = 0.6f;							// [Weather] AtmosphereLevel= 0..100.
+static int _CrowdsOverride = static_cast<int>(CrowdMath::MODE_AUTO);
 static int _MoonBench = -1;									// Bench only: the moon phase a viewdiag shot forces, or -1.
 static int _LunarLogged = -1;								// Debug log only: the moon phase last logged for the night accuracy penalty.
 static unsigned _AtmoEpoch = 0;								// Bumped whenever the above change, to drop the cached state.
@@ -376,7 +394,7 @@ static bool Weather_Ion_Suppressed(void)
 /// Under the Definitive rules outside the campaign and the tour:
 ///   - IonStorms == 0 (Off): never.
 ///   - IonStorms > 0  (On):  always.
-///   - IonStorms < 0  (Auto): only on mutated maps (ENV_MUTATED) or maps with [SpecialFlags] IonStorms=yes.
+///   - IonStorms < 0  (Auto): in the environments with storms of their own (WeatherCycle::Has_Own_Ion_Storms), and on maps with [SpecialFlags] IonStorms=yes.
 /// Otherwise only on a map with IonStorms=yes that is not a snow map (and never when toggled off in skirmish/MP).
 static bool Weather_Cycle_Ion_Is_Real(bool snow)
 {
@@ -387,7 +405,7 @@ static bool Weather_Cycle_Ion_Is_Real(bool snow)
 		if (Session.Options.IonStorms > 0) {
 			return(true);
 		}
-		return(Scen != NULL && (Scen->Special.IsIonStorms || Atmo_Sim_Env() == Atmosphere::ENV_MUTATED));
+		return(Scen != NULL && (Scen->Special.IsIonStorms || WeatherCycle::Has_Own_Ion_Storms(Atmo_Sim_Env())));
 	}
 	return(!snow && Scen != NULL && (Special.IsIonStorms || Scen->Special.IsIonStorms));
 }
@@ -1163,7 +1181,7 @@ static bool Weather_Tile_Visible(int px, int py, int tx, int ty)
 	int const cy = lep.Y / CELL_LEPTON;
 	if (cx >= MAP_CELL_W || cy >= MAP_CELL_H) return false;
 	Cell const c(cx, cy);
-	if (!Map.In_Local_Radar(c, false)) return false;
+	if (!Map.In_Local_Radar(c, false) && !EdgeScenery::Shows(c)) return false;
 	return !Map.Is_Shrouded_Apparent(Map[c].Cell_Coord());
 }
 
@@ -1455,7 +1473,9 @@ static inline bool Is_Tiberium_Atmo_Kind(Atmosphere::Kind kind)
 		|| kind == Atmosphere::KIND_TIB_SPORES
 		|| kind == Atmosphere::KIND_VINIFERA_SPORES
 		|| kind == Atmosphere::KIND_TEAL_SPORES
+		|| kind == Atmosphere::KIND_PNW_SPORES
 		|| kind == Atmosphere::KIND_TIB_GAS
+		|| kind == Atmosphere::KIND_MIRE_GAS
 		|| kind == Atmosphere::KIND_CRYSTAL_DUST
 		|| kind == Atmosphere::KIND_TIB_HAZE;
 }
@@ -1712,7 +1732,7 @@ static void Spore_Draw(Surface & surface, char * base, int stride, Rect const & 
 		Coord const coord(static_cast<int>(s.X), static_cast<int>(s.Y), static_cast<int>(s.Z));
 		if (!Debug_Map) {
 			Cell const scell = coord.As_Cell();
-			if (!Map.In_Local_Radar(scell, true) || (!Session.ObiWan && !Map[scell].IsMapped) || Map.Is_Shrouded_Apparent(coord)) {
+			if (!EdgeScenery::Is_Uncovered(scell) || Map.Is_Shrouded_Apparent(coord)) {
 				continue;
 			}
 		}
@@ -2161,7 +2181,7 @@ void IonStormClass::Lightning_Bolt(Cell cell)
 
 		if (building != cellptr->Cell_Building() || techno != cellptr->Cell_Techno() || cellptr->Height != cell_height || debris == true) {
 			int count = Random_Pick(2, 6);
-			for (i = 0; i < count; i++) {
+			for (i = 0; i < count && Rule->MetallicDebris.Count() > 0; i++) {
 				//new AnimClass(Rule->MetallicDebris.Random_Pick(Scen->RandomNumber), coord);
 				new AnimClass(Rule->MetallicDebris[Random_Pick(0, Rule->MetallicDebris.Count()-1)], coord);
 			}
@@ -2191,6 +2211,9 @@ void IonStormClass::Lightning_Bolt(Cell cell)
 }
 
 
+static void Sim_Surface_Update(void);
+
+
 /// <summary>
 /// Handles the per frame logic of the ion storm.
 /// While a storm rages this routine expires it when its duration runs out and
@@ -2201,6 +2224,7 @@ void IonStormClass::Lightning_Bolt(Cell cell)
 void IonStormClass::AI(void)
 {
 	Weather_AI();
+	Sim_Surface_Update();
 
 	if (Is_Ion_Storm_Active()) {
 		if (Duration != -1 && StartFrame + Duration < Frame) {
@@ -2254,7 +2278,7 @@ void IonStormClass::AI(void)
 			}
 
 			if (cell != Cell(-1, -1)) {
-				Lightning_Bolt(cell);
+				Lightning_Bolt(Wildlife::Rod_Cell(cell));
 			}
 		}
 	} else {
@@ -2355,6 +2379,13 @@ bool IonStormClass::Ion_Tint_In_Drawers(void)
 
 static void Dust_Reset(void);	// Section 9 dust interaction pools (defined with them below).
 
+static int _SimSurfFrame = -1;
+static unsigned _SimSurfSeed = 0;
+static int _SimSurfKey = -1;
+static int _SimSurfWet = 0;
+static int _SimSurfSnow = 0;
+
+
 /// <summary>
 /// Resets the weather director for a new scenario. The [Weather] section, read afterwards,
 /// may override the defaults. Of what is set here only the [Weather] options are saved
@@ -2362,6 +2393,9 @@ static void Dust_Reset(void);	// Section 9 dust interaction pools (defined with 
 /// </summary>
 void IonStormClass::Weather_Init(void)
 {
+	_SimSurfFrame = -1;
+	_SimSurfWet = 0;
+	_SimSurfSnow = 0;
 	_WeatherOverride = WOVR_AUTO;
 	_WeatherOverrideIntensity = 60;
 	_WeatherCycleModel = WEATHER_CYCLE_MODEL_NEW;
@@ -2380,10 +2414,12 @@ void IonStormClass::Weather_Init(void)
 	_AuthoredTint[0] = _AuthoredTint[1] = _AuthoredTint[2] = 100;
 	_AuthoredAmbient = 100;
 	_WindStormMode = WINDSTORM_AUTO;
+	_BirdsOverride = static_cast<int>(BirdMath::MODE_AUTO);
 	_AtmoEnvRequest = -1;
 	_AtmoBiome = -1;
 	_AtmoPinKind = Atmosphere::KIND_NONE;
 	_AtmoPinLevel = 0.6f;
+	_CrowdsOverride = static_cast<int>(CrowdMath::MODE_AUTO);
 	_AtmoEpoch++;
 
 	_Systems.clear();
@@ -2441,7 +2477,7 @@ void IonStormClass::Weather_Init(void)
 ///   DayLength=minutes  game minutes per full day (default 45)
 ///   StartHour=0..23    time of day at frame 0 (default: from the map's own lighting, see Weather_Classify_Mood)
 ///   WindStorms=Auto | Yes | Always | No   light wind storm look (default Auto; see Render_Wind_Storm)
-///   Environment=Auto | Tundra | Taiga | Temperate | Desert | Mutated   which environment's atmosphere (default: the map's [RandomMap] Biome, else Mutated when its terrain is mutated (mutatedmap.h), else its theatre)
+///   Environment=Auto | Tundra | Taiga | Temperate | Desert | Mutated | PacificNW   which environment's atmosphere (default: the map's [RandomMap] Biome, else Mutated when its terrain is mutated (mutatedmap.h), else its theatre)
 ///   Atmosphere=Auto | a kind name from atmosphere.h (Ground mist, Dust devil, ...)   pins one atmosphere event for the whole mission
 ///   AtmosphereLevel=0..100   level of the pinned event (default 60)
 /// </summary>
@@ -2518,6 +2554,17 @@ void IonStormClass::Weather_Read_Scenario_INI(CCINIClass const & ini)
 		_AtmoPinKind = Atmosphere::Kind_From_Name(atmo_buf);
 	}
 	_AtmoPinLevel = static_cast<float>(std::clamp(ini.Get_Int(WEATHER, "AtmosphereLevel", 60), 0, 100)) / 100.0f;
+	_BirdsOverride = static_cast<int>(BirdMath::MODE_AUTO);
+	char birds_buf[16];
+	if (ini.Get_String(WEATHER, "Birds", "Auto", birds_buf, sizeof(birds_buf)) > 0) {
+		_BirdsOverride = static_cast<int>(BirdMath::Mode_From_Name(birds_buf));
+	}
+	_CrowdsOverride = static_cast<int>(CrowdMath::MODE_AUTO);
+	char crowds_buf[16];
+	if (ini.Get_String(WEATHER, "Crowds", "", crowds_buf, sizeof(crowds_buf)) > 0
+		|| ini.Get_String("Basic", "Crowds", "", crowds_buf, sizeof(crowds_buf)) > 0) {
+		_CrowdsOverride = static_cast<int>(CrowdMath::Mode_From_Name(crowds_buf));
+	}
 	_AtmoEpoch++;
 	_Systems.clear();
 }
@@ -3166,17 +3213,14 @@ int IonStormClass::Sim_Wind_Speed(void)
 }
 
 
-static int _SimSurfFrame = -1;
-static unsigned _SimSurfSeed = 0;
-static int _SimSurfKey = -1;
-static int _SimSurfWet = 0;
-static int _SimSurfSnow = 0;
-
+/// <summary>
+/// Steps the wetness and the snow cover of the ground. Each step rounds, so the value depends on when it was
+/// stepped: IonStormClass::AI does it once a frame, and whoever asks only reads. The interface asks for speeds
+/// too, on other frames on every machine.
+/// </summary>
 static void Sim_Surface_Update(void)
 {
 	if (Scen == NULL || ScenarioInit || Scen->IsReadingScenario) {
-		_SimSurfWet = 0;
-		_SimSurfSnow = 0;
 		return;
 	}
 	unsigned const seed = Weather_Seed();
@@ -3233,13 +3277,11 @@ static void Sim_Surface_Update(void)
 
 int IonStormClass::Sim_Wetness(void)
 {
-	Sim_Surface_Update();
 	return _SimSurfWet;
 }
 
 int IonStormClass::Sim_Snow_Cover(void)
 {
-	Sim_Surface_Update();
 	return _SimSurfSnow;
 }
 
@@ -3573,14 +3615,21 @@ static MutatedMap::Counts const & Weather_Mutated_Counts(void)
 }
 
 
+/// The environment of the map's theatre, for a map that names none.
+static Atmosphere::Env Atmo_Theater_Env(void)
+{
+	return Theater_Traits(Scen != NULL ? Scen->Theater : THEATER_TEMPERATE).Environment;
+}
+
+
 static Atmosphere::Env Atmo_Env(void)
 {
-	bool const snow = Scen != NULL && Scen->Theater == THEATER_SNOW;
+	Atmosphere::Env const of_theatre = Atmo_Theater_Env();
 	int biome = _AtmoBiome;
-	if (_AtmoEnvRequest < 0 && biome < 0 && MutatedMap::Is_Mutated(Weather_Mutated_Counts(), snow)) {
+	if (_AtmoEnvRequest < 0 && biome < 0 && MutatedMap::Is_Mutated(Weather_Mutated_Counts(), of_theatre != Atmosphere::ENV_TEMPERATE)) {
 		biome = Atmosphere::ENV_MUTATED;
 	}
-	return Atmosphere::Resolve_Env(_AtmoEnvRequest, biome, snow);
+	return Atmosphere::Resolve_Env(_AtmoEnvRequest, biome, of_theatre);
 }
 
 
@@ -3590,12 +3639,12 @@ static Atmosphere::Env Atmo_Env(void)
 // whose share sits at the threshold.
 static Atmosphere::Env Atmo_Sim_Env(void)
 {
-	bool const snow = Scen != NULL && Scen->Theater == THEATER_SNOW;
+	Atmosphere::Env const of_theatre = Atmo_Theater_Env();
 	int biome = _AtmoBiome;
-	if (_AtmoEnvRequest < 0 && biome < 0 && MutatedMap::Is_Mutated_Ground(Weather_Mutated_Counts(), snow)) {
+	if (_AtmoEnvRequest < 0 && biome < 0 && MutatedMap::Is_Mutated_Ground(Weather_Mutated_Counts(), of_theatre != Atmosphere::ENV_TEMPERATE)) {
 		biome = Atmosphere::ENV_MUTATED;
 	}
-	return Atmosphere::Resolve_Env(_AtmoEnvRequest, biome, snow);
+	return Atmosphere::Resolve_Env(_AtmoEnvRequest, biome, of_theatre);
 }
 
 
@@ -3664,6 +3713,9 @@ static Atmosphere::State const & Atmo_State(void)
 	if (_AtmoPinKind == Atmosphere::KIND_NONE && cloud_lvl < 450 && state.EventLevel > 0.0f) {
 		switch (state.Event) {
 			case Atmosphere::KIND_RAIN:
+			case Atmosphere::KIND_AUTUMN_RAIN:
+			case Atmosphere::KIND_COASTAL_SQUALL:
+			case Atmosphere::KIND_TYPHOON_SQUALL:
 			case Atmosphere::KIND_ACID_SHOWER:
 			case Atmosphere::KIND_SLEET:
 			case Atmosphere::KIND_WET_SNOW:
@@ -3679,6 +3731,16 @@ static Atmosphere::State const & Atmo_State(void)
 			}
 			default:
 				break;
+		}
+	}
+	// Mire gas thickens slightly before an incoming storm and gets gently scrubbed down by heavy clean rain.
+	if (state.Event == Atmosphere::KIND_MIRE_GAS && state.EventLevel > 0.0f) {
+		if (IonStormClass::Sim_Ion_Warning_Frames() > 0 || cloud_lvl > 650) {
+			state.EventLevel = std::min(state.EventLevel * 1.15f, 1.0f);
+		}
+		if (_AtmoPinKind == Atmosphere::KIND_NONE && precip > 0.45f) {
+			float const scrub = 1.0f - 0.50f * std::clamp((precip - 0.45f) / 0.45f, 0.0f, 1.0f);
+			state.EventLevel *= scrub;
 		}
 	}
 	// Rain washes sand and ochre dust out of the air instead of stacking bright streaks on top of drops.
@@ -3773,7 +3835,9 @@ static float Weather_Director_Fog(bool hourly, float hour, float precip, float d
 	float const cloud_f = IonStormClass::Render_Cloud_Cover();
 	float const daylight_f = static_cast<float>(std::clamp(IonStormClass::Weather_Daylight(), 0, 1024)) / 1024.0f;
 	if (_SurfState[0] > 0.35f && precip < 0.15f && cloud_f < 0.55f && daylight_f > 0.45f) {
-		float const evap = 0.09f * Look_Smooth(0.35f, 0.85f, _SurfState[0]) * (1.0f - Look_Smooth(0.25f, 0.55f, cloud_f)) * Look_Smooth(0.45f, 0.85f, daylight_f);
+		Atmosphere::Env const evap_env = Atmo_Env();
+		float const evap_peak = (evap_env == Atmosphere::ENV_PACIFICNW) ? 0.13f : ((evap_env == Atmosphere::ENV_TOKYO) ? 0.10f : 0.09f);
+		float const evap = evap_peak * Look_Smooth(0.35f, 0.85f, _SurfState[0]) * (1.0f - Look_Smooth(0.25f, 0.55f, cloud_f)) * Look_Smooth(0.45f, 0.85f, daylight_f);
 		fog = std::max(fog, evap);
 	}
 	return(fog * (1.0f - Look_Smooth(0.25f, 0.6f, precip)) * (1.0f - dust) * (1.0f - ion));
@@ -3997,7 +4061,9 @@ void IonStormClass::Render_Daylight_Look(DaylightLookType & look)
 	// The environment's own light (atmosphere.h): a tundra dawn's gold, the desert night's amber, the mutated lands' green.
 	Atmosphere::State const & grade = Atmo_State();
 	look.Grade = grade.GradeMix;
+	bool const is_moonlit = hourly && (Viewdiag_Effects_Off() & VIEWDIAG_OFF_MOONLIGHT) == 0;
 	for (int c = 0; c < 3; c++) {
+		look.MoonLift[c] = is_moonlit ? grade.MoonLift[c] : 0.0f;
 		look.SunRel[c] *= 1.0f + (grade.GradeSun[c] - 1.0f) * grade.GradeMix;
 		look.SkyRel[c] *= 1.0f + (grade.GradeSky[c] - 1.0f) * grade.GradeMix;
 	}
@@ -4168,7 +4234,9 @@ void IonStormClass::Render_Surface_State(float & wet, float & rain, float & snow
 	if (snow_theater) {
 		snow = std::max(snow, std::max(wi.Snow, wi.Dust));
 	} else {
-		wet = std::max(wet, wi.Rain * 0.85f);
+		bool const urban_tokyo = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
+		float const wet_scale = RainLook::Rain_Streaks(wi.Rain, 1.0f, urban_tokyo).WetFromAtmoScale;
+		wet = std::max(wet, std::min(wi.Rain * wet_scale, 1.0f));
 		rain = std::max(rain, wi.Rain);
 		dust = std::max(dust, wi.Dust);
 	}
@@ -4266,6 +4334,12 @@ int IonStormClass::Sim_Wind_Direction()
 {
 	return WeatherWind::Facing(Wind_Heading());
 }
+
+int IonStormClass::Render_Birds_Mode(void)
+{
+	return _BirdsOverride;
+}
+
 
 void IonStormClass::Render_Base_Wind(float & east, float & north)
 {
@@ -4422,6 +4496,16 @@ int IonStormClass::Render_Night_Level(void)
 }
 
 
+/// By the clock, or by the map's own light where none runs.
+int IonStormClass::Night_Lamp_Level(void)
+{
+	if (Day_Night_Clock_Runs() && _DayNightEnabled && _DayLengthFrames > 0) {
+		return Render_Night_Level();
+	}
+	return TerrainLight::Night_Of_Ambient(Scen != NULL ? Scen->CurrentAmbientLight : 100);
+}
+
+
 /// <summary>
 /// Render-only floor for an object's draw brightness, so units stay readable at night. The floor
 /// rises with the night from 0 to 55% of the authored scenario ambient, so by day nothing
@@ -4494,6 +4578,20 @@ void IonStormClass::Render_Night_Tint(float rgb[3])
 
 
 /// <summary>
+/// Render-only: per channel, what the finished picture makes of a bright light, from the environment's grade of this hour (atmosphere.h NightTint
+/// and NightSun; fs_worldfx_scene.sc). A light that is to be seen in its own colour is drawn in it over this.
+/// </summary>
+void IonStormClass::Render_Bright_Tint(float rgb[3])
+{
+	Atmosphere::State const & now = Atmo_State();
+	float const luma = std::max(0.299f * now.GradeSun[0] + 0.587f * now.GradeSun[1] + 0.114f * now.GradeSun[2], 0.1f);
+	for (int c = 0; c < 3; c++) {
+		rgb[c] = std::clamp(now.WorldTint[c] * (1.0f + (now.GradeSun[c] / luma - 1.0f) * now.GradeMix), 0.25f, 4.0f);
+	}
+}
+
+
+/// <summary>
 /// Builds a 565 brighten table for a flash level (1..16) toward a 565 target colour. Rebuilt only
 /// when the level or the target changes.
 /// </summary>
@@ -4531,7 +4629,7 @@ static bool Weather_Cell_Clear(float x, float y)
 	int const cy = static_cast<int>(y) / CELL_LEPTON;
 	if (cx >= MAP_CELL_W || cy >= MAP_CELL_H) return false;
 	Cell const c(cx, cy);
-	if (!Map.In_Local_Radar(c, false)) return false;
+	if (!Map.In_Local_Radar(c, false) && !EdgeScenery::Shows(c)) return false;
 	return !Map.Is_Shrouded_Apparent(Map[c].Cell_Coord());
 }
 
@@ -4542,6 +4640,35 @@ static bool Weather_Cell_Clear(float x, float y)
 /// false when the view scrolled away from it (it is killed and respawns in view next frame).
 /// Shared by the CPU and GPU paths.
 /// </summary>
+static void Weather_Spawn_Splash(float x, float y, float z, bool roof)
+{
+	WeatherSplash & s = _WeatherSplashes[_SplashRing.Take(MAX_WEATHER_SPLASHES)];
+	s.X = x;
+	s.Y = y;
+	s.Z = z;
+	uint8_t skind = roof ? 1 : 0;
+	if (!roof) {
+		Cell const sc = Coord(static_cast<int>(x), static_cast<int>(y), 0).As_Cell();
+		if (Map.Is_Valid(sc)) {
+			CellClass const & cell = Map[sc];
+			LandType const lt = cell.Land_Type();
+			if (lt == LAND_WATER) {
+				skind = 2;
+			} else if (lt == LAND_ROAD || lt == LAND_ROCK || lt == LAND_WALL || lt == LAND_TUNNEL) {
+				skind = 1;
+			} else if (Scen != NULL && Scen->Theater == THEATER_TOKYO && lt != LAND_ICE
+				&& cell.ITType >= ISOTILE_FIRST && cell.ITType < IsometricTileTypes.Count()
+				&& IsometricTileTypes[cell.ITType] != NULL && !IsometricTileTypes[cell.ITType]->IsAllowBuilding) {
+				skind = 1;
+			}
+		}
+	}
+	s.SurfaceKind = skind;
+	s.Roof = roof;
+	s.Age = 0.0f;
+	s.Active = true;
+}
+
 static bool Weather_Advance_Particle(WeatherParticle & p, int w, int h, bool snow, float dt, bool gpu)
 {
 	float const zpx = Weather_ZPix();
@@ -4571,23 +4698,7 @@ static bool Weather_Advance_Particle(WeatherParticle & p, int w, int h, bool sno
 					? Weather_Cell_Clear(p.X, p.Y)
 					: Weather_Visible(static_cast<int>(lsx), static_cast<int>(lrow - p.Surface * zpx));
 				if (visible) {
-					WeatherSplash & s = _WeatherSplashes[_SplashRing.Take(MAX_WEATHER_SPLASHES)];
-					s.X = p.X;
-					s.Y = p.Y;
-					s.Z = p.Surface;
-					uint8_t skind = p.Roof ? 1 : 0;
-					if (!p.Roof) {
-						Cell const sc = Coord(static_cast<int>(p.X), static_cast<int>(p.Y), 0).As_Cell();
-						if (Map.Is_Valid(sc)) {
-							LandType const lt = Map[sc].Land_Type();
-							if (lt == LAND_WATER) skind = 2;
-							else if (lt == LAND_ROAD || lt == LAND_ROCK || lt == LAND_WALL || lt == LAND_TUNNEL) skind = 1;
-						}
-					}
-					s.SurfaceKind = skind;
-					s.Roof = p.Roof;
-					s.Age = 0.0f;
-					s.Active = true;
+					Weather_Spawn_Splash(p.X, p.Y, p.Surface, p.Roof);
 				}
 				Weather_Spawn_Particle(p, w, h, snow, false);
 			}
@@ -4990,7 +5101,7 @@ static void Spore_Emit_Gpu(float ox, float oy, Rect const & tactical_rect)
 		Coord const coord(static_cast<int>(s.X), static_cast<int>(s.Y), static_cast<int>(s.Z));
 		if (!Debug_Map) {
 			Cell const scell = coord.As_Cell();
-			if (!Map.In_Local_Radar(scell, true) || (!Session.ObiWan && !Map[scell].IsMapped) || Map.Is_Shrouded_Apparent(coord)) {
+			if (!EdgeScenery::Is_Uncovered(scell) || Map.Is_Shrouded_Apparent(coord)) {
 				continue;
 			}
 		}
@@ -5052,6 +5163,7 @@ static const int MAX_ATMO = Atmosphere::ATMO_POOL;
 static AtmoMote _Atmo[MAX_ATMO];
 static LiveSpan::Span _AtmoSpan;		// Every live particle lies below its End: the walks stop there.
 static float _AtmoBudget[3] = {0.0f, 0.0f, 0.0f};
+static bool _GasIsFound = false;		// The places of the poison gas belong to the map in play.
 static bool _DevilAlive = false;
 static float _DevilX = 0.0f;
 static float _DevilY = 0.0f;
@@ -5095,6 +5207,7 @@ static void Atmo_Reset(void)
 	}
 	_AtmoSpan.Reset();
 	_AtmoBudget[0] = _AtmoBudget[1] = _AtmoBudget[2] = 0.0f;
+	_GasIsFound = false;
 	_DevilAlive = false;
 	_AtmoFlashSecond = 0xFFFFFFFFu;
 	_AtmoFlashStart = 0;
@@ -5125,7 +5238,7 @@ static void Atmo_Spawn(AtmoMote & m, int layer, Atmosphere::Kind kind, float lev
 	KindInfo const & ki = Info(kind);
 	float const zpx = std::max(Weather_ZPix(), 0.001f);
 	float fall_px = 0.0f;
-	if (ki.Draw == STYLE_FLAKE || ki.Draw == STYLE_ASH) fall_px = 200.0f;
+	if (ki.Draw == STYLE_FLAKE || ki.Draw == STYLE_ASH || ki.Draw == STYLE_LEAF) fall_px = 200.0f;
 	if (ki.Draw == STYLE_RAIN) fall_px = 260.0f;
 	float const edge_y = 40.0f / std::max(zoom_scale, 1.0f);
 	// Cloud kinds gather around the Tiberium cells in view; banks (mist, gas) favour cells lower than the average they have met.
@@ -5166,6 +5279,7 @@ static void Atmo_Spawn(AtmoMote & m, int layer, Atmosphere::Kind kind, float lev
 		case STYLE_BANK:        height_px = 2.0f + 26.0f * Atmo_Rand01(); break;
 		case STYLE_FLAKE:
 		case STYLE_ASH:
+		case STYLE_LEAF:
 		case STYLE_RAIN:        height_px = fall_px * (0.6f + 0.8f * Atmo_Rand01()); if (scatter) height_px *= Atmo_Rand01(); break;
 		case STYLE_WIND_STREAK: height_px = 3.0f + 30.0f * Atmo_Rand01(); break;
 		case STYLE_EMBER:       height_px = 2.0f + 50.0f * Atmo_Rand01(); break;
@@ -5186,6 +5300,148 @@ static void Atmo_Spawn(AtmoMote & m, int layer, Atmosphere::Kind kind, float lev
 	m.Layer = static_cast<uint8_t>(layer);
 	m.Roof = roof;
 	m.Live = true;
+}
+
+
+/// How near the ion storm is that the player has been warned of: 0 none, 1 about to break.
+static float Atmo_Storm_Nearness(void)
+{
+	float const warning = (Rule != NULL) ? static_cast<float>(TICKS_PER_SECOND * Rule->LightningDeferment) : 0.0f;
+	float const left = static_cast<float>(IonStormClass::Sim_Ion_Warning_Frames());
+	return (warning > 0.0f && left > 0.0f) ? std::clamp(1.0f - left / warning, 0.0f, 1.0f) : 0.0f;
+}
+
+
+/// The units the player sees in a view of this size and round it: where the middles of their bodies are, in view pixels.
+static void Atmo_Seen_Units(std::vector<std::pair<float, float>> & seen, float fw, float fh, float round)
+{
+	seen.clear();
+	float const zpx = Weather_ZPix();
+	for (int i = 0; i < Feet.Count(); i++) {
+		FootClass const * const foot = Feet[i];
+		if (foot == NULL || !foot->IsActive || foot->IsInLimbo || !foot->IsDown || foot->In_Which_Layer() == LAYER_UNDERGROUND) {
+			continue;
+		}
+		Coord const at = foot->Center_Coord();
+		float sx = 0.0f;
+		float row = 0.0f;
+		Weather_Project_Ground(static_cast<float>(at.X), static_cast<float>(at.Y), sx, row);
+		float const sy = row - static_cast<float>(at.Z) * zpx - GasGround::Look::BODY;
+		if (sx >= -round && sx <= fw + round && sy >= -round && sy <= fh + round && Weather_Cell_Clear(static_cast<float>(at.X), static_cast<float>(at.Y))
+				&& foot->Visual_Character() != VISUAL_HIDDEN && !Wildlife::Is_Hidden(foot)) {
+			seen.push_back({ sx, sy });
+		}
+	}
+}
+
+
+/// <summary>
+/// Draws the poison gas (atmosphere.h KIND_POISON_GAS): soft wide puffs low over the places of the map where it gathers (gasground.h),
+/// as banks that thin out where a structure or a tree stands in them. Units are not in the depth those go by, so the puffs near one are drawn
+/// weaker. Render-only.
+/// </summary>
+/// <param name="wind_x">The wind's direction on the map (x east, y south).</param>
+/// <param name="rgb">The gas's colour in the light of the hour.</param>
+static void Atmo_Emit_Gas(Atmosphere::State const & st, float dt, float ox, float oy, float fw, float fh, float wind_x, float wind_y, float const rgb[3], Rect const & tactical_rect)
+{
+	using namespace Atmosphere;
+	typedef GasGround::Look Look;
+	struct Drawn
+	{
+		float Shown = -1.0f;				// How much of a place's gas shows, eased where the shroud comes and goes; less than 0 out of view.
+		float Stays[2] = { 1.0f, 1.0f };	// What the units leave of its two puffs, eased too.
+	};
+	static std::vector<GasGround::Place> places;
+	static std::vector<Drawn> drawn;
+	static std::vector<std::pair<float, float>> units;
+	static float clock = 0.0f;
+	static float carried_x = 0.0f;
+	static float carried_y = 0.0f;
+	if (st.Event != KIND_POISON_GAS || st.EventLevel <= 0.01f || (Viewdiag_Effects_Off() & VIEWDIAG_OFF_GAS) != 0) {
+		return;
+	}
+	if (!_GasIsFound) {
+		_GasIsFound = true;
+		std::vector<GasGround::Spot> spots(static_cast<size_t>(MAP_CELL_W) * MAP_CELL_H);
+		for (int y = 0; y < MAP_CELL_H; y++) {
+			for (int x = 0; x < MAP_CELL_W; x++) {
+				Cell const where(x, y);
+				if (!Map.Is_Valid(where)) {
+					continue;
+				}
+				CellClass const & cell = Map[where];
+				TerrainClass const * const terrain = cell.Cell_Terrain();
+				GasGround::Spot & spot = spots[static_cast<size_t>(y) * MAP_CELL_W + x];
+				spot.Level = static_cast<uint8_t>(cell.Height);
+				spot.IsSwamp = cell.Is_Tile_Swamp();
+				spot.IsGround = spot.IsSwamp || cell.Land_Type() != LAND_WATER;
+				spot.IsVent = terrain != NULL && terrain->Class != NULL && _strnicmp(terrain->Class->Name(), "PVENT", 5) == 0;
+			}
+		}
+		places = GasGround::Find_Places(spots, MAP_CELL_W, Weather_Seed());
+		drawn.assign(places.size(), Drawn());
+		DebugString("[ATMO] poison gas may lie at %d places of the map\n", static_cast<int>(places.size()));
+	}
+
+	clock += dt;
+	carried_x += wind_x * Look::PATCH_DRIFT * st.WindScale * dt;
+	carried_y += wind_y * Look::PATCH_DRIFT * st.WindScale * dt;
+	float const zpx = std::max(Weather_ZPix(), 0.001f);
+	float const radius = Look::RADIUS * static_cast<float>(ISO_TILE_PIXEL_W) * 0.70711f;		// Across the screen's rows.
+	float const reach = radius * Wisp_Reach(BANK_IRREGULARITY) + 60.0f;
+	float const strength = Look::PUFF * st.EventLevel * GasGround::Strength(st.Night, Atmo_Storm_Nearness());
+	int puffs = 0;
+	Atmo_Seen_Units(units, fw, fh, 2.0f * reach);
+	for (size_t i = 0; i < places.size(); i++) {
+		GasGround::Place const & place = places[i];
+		float const x = place.X * static_cast<float>(CELL_LEPTON);
+		float const y = place.Y * static_cast<float>(CELL_LEPTON);
+		float sx = 0.0f;
+		float row = 0.0f;
+		Weather_Project_Ground(x, y, sx, row);
+		float const surface = static_cast<float>(Map[Cell(static_cast<int>(place.X), static_cast<int>(place.Y))].Height * LEVEL_LEPTON_H);
+		if (sx < -reach || sx > fw + reach || row - surface * zpx < -reach || row - surface * zpx > fh + reach) {
+			drawn[i].Shown = -1.0f;
+			continue;
+		}
+		bool const clear = Weather_Cell_Clear(x, y);
+		bool const comes = drawn[i].Shown < 0.0f;
+		drawn[i].Shown = comes ? (clear ? 1.0f : 0.0f) : Ease_Shown(drawn[i].Shown, clear, dt);
+		float const here = strength * Smooth(drawn[i].Shown) * GasGround::Patch(Weather_Seed(), place.X, place.Y, carried_x, carried_y);
+		if (here < 0.004f) {
+			continue;
+		}
+		for (int half = 0; half < 2; half++) {
+			float const turn = clock / Look::LIFE + static_cast<float>(place.Seed & 1023u) / 1024.0f + 0.5f * static_cast<float>(half);
+			float const life = turn - std::floor(turn);
+			float const carried = Look::DRIFT * (life - 0.5f) * static_cast<float>(CELL_LEPTON);
+			float const phase = Unit(Hash3(place.Seed, static_cast<unsigned>(static_cast<int>(std::floor(turn))), static_cast<unsigned>(half))) * 6.2832f;
+			Weather_Project_Ground(x + wind_x * carried, y + wind_y * carried, sx, row);
+			float const sy = row - surface * zpx - Look::HEIGHT;
+			float nearest = reach * reach;
+			for (std::pair<float, float> const & unit : units) {
+				float const dx = unit.first - sx;
+				float const dy = (unit.second - sy) / BANK_FLAT;
+				nearest = std::min(nearest, dx * dx + dy * dy);
+			}
+			float const stirred = GasGround::Stirred(std::sqrt(nearest) / radius);
+			float & stays = drawn[i].Stays[half];
+			stays = comes ? stirred : std::clamp(stirred, stays - dt, stays + dt);
+			float const alpha = here * GasGround::Swell(life) * stays;
+			if (alpha < 0.004f) {
+				continue;
+			}
+			Weather_Bank_Depth(row, surface * zpx, Look::HEIGHT, tactical_rect);
+			Wx_Wisp(_WxAlpha, ox + sx + 0.5f, oy + sy + 0.5f, radius, radius * BANK_FLAT, 0.0f, phase, BANK_IRREGULARITY,
+				rgb[0], rgb[1], rgb[2], alpha, 9.0f);
+			puffs++;
+		}
+	}
+	_WxDepthCode = 0.0f;
+	_AtmoQuads += puffs;
+	if (_AtmoBench && (Frame % 30) == 0) {
+		DebugString("[ATMO] gas frame=%d puffs=%d level=%.2f puff=%.3f\n", (int)Frame, puffs, st.EventLevel, strength);
+	}
 }
 
 
@@ -5378,7 +5634,7 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 		// the spawn rate follows how long particles remain inside the buffered view bounds.
 		float life = ki.Life;
 		if (ki.Draw == STYLE_RAIN) life = std::min(life, 260.0f / std::max(ki.Speed, 1.0f));
-		if (ki.Draw == STYLE_FLAKE || ki.Draw == STYLE_ASH) life = std::min(life, 200.0f / std::max(ki.Speed, 1.0f));
+		if (ki.Draw == STYLE_FLAKE || ki.Draw == STYLE_ASH || ki.Draw == STYLE_LEAF) life = std::min(life, 200.0f / std::max(ki.Speed, 1.0f));
 		if (ki.Draw != STYLE_DEVIL) {
 			float const wind_x = std::fabs(sdir_x) * (ki.Drift * _AtmoWindPx + (ki.Draw == STYLE_WIND_STREAK ? ki.Speed * 0.35f * gust_k : 0.0f));
 			float const wind_y = std::fabs(sdir_y) * (ki.Drift * _AtmoWindPx + (ki.Draw == STYLE_WIND_STREAK ? ki.Speed * 0.35f * gust_k : 0.0f));
@@ -5427,19 +5683,17 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 		switch (ki.Draw) {
 			case STYLE_FLAKE:
 			case STYLE_ASH:
+			case STYLE_LEAF:
 			case STYLE_RAIN:
 				m.Z -= ki.Speed * dsp * dt / zpx;
 				if (m.Z <= m.Surface) {
-					if (ki.Look.Splash > 0.0f && !over_limit() && Weather_Cell_Clear(m.X, m.Y)) {
+					if (ki.Draw == STYLE_RAIN && ki.Look.Splash > 0.0f && Weather_Cell_Clear(m.X, m.Y)) {
 						float ssx, srow;
 						Weather_Project_Ground(m.X, m.Y, ssx, srow);
 						float const splash_y = srow - m.Surface * zpx;
 						if (ssx > 0.0f && ssx < fw && splash_y > 0.0f && splash_y < fh) {
-							Weather_Particle_Depth(srow, m.Roof, tactical_rect);
-							float const sa = ki.Look.Splash * (0.6f + 0.4f * m.Level);
-							Wx_Disc(_WxAdd, ox + ssx, oy + splash_y, 3.2f * dk, 1.5f * dk, 1.0f, 0.2f, ki.Rgb[0], ki.Rgb[1], ki.Rgb[2], sa);
-							Wx_Point(_WxAdd, ox + ssx, oy + splash_y, 1.3f * dk, 0.8f * dk, 0.90f, 0.95f, 1.0f, sa);
-							_WxDepthCode = 0.0f;
+							// Spawn an animated expanding splash ring / spray into _WeatherSplashes instead of a 1-frame flash.
+							Weather_Spawn_Splash(m.X, m.Y, m.Surface, m.Roof);
 						}
 					}
 					m.Live = false;
@@ -5595,13 +5849,40 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 				Wx_Disc(_WxAlpha, cx, cy, rad, rad * flat, 1.0f, 0.3f, r, g, b, alpha * dal);
 				break;
 			}
+			case STYLE_LEAF: {
+				// Tokyo autumn koyo leaves: tumbling crimson maple, golden ginkgo, and burnt-amber zelkova
+				// with horizontal fluttering sway keyed deterministically to each leaf's phase.
+				float const sway_x = std::sin(m.Phase * 2.1f + m.Age * 2.4f) * 5.5f * dk;
+				float const sway_y = std::cos(m.Phase * 1.7f + m.Age * 1.9f) * 1.8f * dk;
+				float const tumble = 0.30f + 0.70f * std::fabs(std::sin(m.Phase + m.Age * (2.6f + 0.8f * m.Size)));
+				float const leaf_w = rad * (1.25f + 0.35f * m.Size);
+				float const leaf_h = leaf_w * tumble * 0.72f;
+				float const hue_pick = std::fmod(m.Phase * 1.5915494f, 1.0f);
+				float lr = 0.96f, lg = 0.74f, lb = 0.16f;		// Golden ginkgo (icho) ~40%
+				if (hue_pick > 0.62f) {
+					lr = 0.88f; lg = 0.22f; lb = 0.14f;			// Crimson Japanese maple (momiji) ~38%
+				} else if (hue_pick > 0.40f) {
+					lr = 0.92f; lg = 0.44f; lb = 0.14f;			// Burnt-amber zelkova (keyaki) ~22%
+				}
+				Wx_Disc(_WxAlpha, cx + sway_x, cy + sway_y, leaf_w, leaf_h, 1.0f, 0.25f,
+					lr * shade * sky_r, lg * shade * sky_g, lb * shade * sky_b, alpha * night_gain * dal);
+				break;
+			}
 			case STYLE_RAIN: {
-				// A thin streak as long as the drop travels in the exposure, leaning with the wind.
-				float const slant = sdir_x * 0.10f * (ki.Look.Slant > 0.0f ? ki.Look.Slant : 1.0f) * (0.4f + gust_k);
-				float const boost = ki.Look.Len > 0.0f ? std::sqrt(ki.Look.Len) : 1.0f;
-				float const len = Blur_Length(slant * ki.Speed * dsp, ki.Speed * dsp, boost, 3.0f);
+				// A crisp slanted rain streak backlit at night so rain stays clearly legible over neon avenues & canals.
+				bool const urban_tokyo = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
+				RainLook::StreakProfile const sp = RainLook::Rain_Streaks(m.Level, amb, urban_tokyo);
+				float const slant = sdir_x * 0.12f * (ki.Look.Slant > 0.0f ? ki.Look.Slant : 1.0f) * (0.45f + gust_k);
+				float const boost = (ki.Look.Len > 0.0f ? std::sqrt(ki.Look.Len) : 1.0f) * sp.AtmoLenBoost;
+				float const len = Blur_Length(slant * ki.Speed * dsp, ki.Speed * dsp, boost, 4.5f);
 				float const inv = 1.0f / std::sqrt(1.0f + slant * slant);
-				Wx_Soft_Streak(_WxAlpha, cx, cy, cx - len * slant * inv, cy - len * inv, rad, 0.0f, r, g, b, alpha * dal);
+				float const rlum = std::max(lum, sp.AtmoLumFloor + (1.0f - sp.AtmoLumFloor) * amb);
+				float const rr = ki.Rgb[0] * rlum * sky_r;
+				float const rg = ki.Rgb[1] * rlum * sky_g;
+				float const rb = ki.Rgb[2] * rlum * sky_b;
+				float const rain_a = std::min(alpha * dal * sp.AtmoAlphaBoost, 0.90f);
+				float const rain_r = rad * (urban_tokyo ? 1.25f : 1.12f);
+				Wx_Soft_Streak(_WxAlpha, cx, cy, cx - len * slant * inv, cy - len * inv, rain_r, 0.0f, rr, rg, rb, rain_a);
 				break;
 			}
 			case STYLE_WIND_STREAK: {
@@ -5653,6 +5934,10 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 	}
 	_AtmoSpan.Trim([](int i) { return _Atmo[i].Live; });
 	_WxDepthCode = 0.0f;
+	KindInfo const & gas = Info(KIND_POISON_GAS);
+	float const gas_light = std::max(lum, GasGround::Look::LIGHT);
+	float const gas_rgb[3] = {gas.Rgb[0] * gas_light * sky_r, gas.Rgb[1] * gas_light * sky_g, gas.Rgb[2] * gas_light * sky_b};
+	Atmo_Emit_Gas(st, dt, ox, oy, fw, fh, dxl, dyl, gas_rgb, tactical_rect);
 	if (_AtmoBench && (Frame % 30) == 0) {
 		int live = 0;
 		for (int i = 0; i < _AtmoSpan.End; i++) if (_Atmo[i].Live) live++;
@@ -5691,7 +5976,7 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 				float const base = fk.Look.Flash > 0.0f ? fk.Look.Flash : 0.05f;
 				_AtmoFlashGain = base * (0.75f + 0.25f * Atmosphere::Unit(roll >> 5));
 				if (_AtmoBench) DebugString("[ATMO] flash start frame=%d forced=%d event=%d gain=%.2f\n", (int)Frame, forced ? 1 : 0, (int)st.Event, _AtmoFlashGain);
-				_AtmoFlashArcs = fk.Look.Flash > 0.0f && st.Event == Atmosphere::KIND_ION_CHARGE;
+				_AtmoFlashArcs = fk.Look.Flash > 0.0f && (st.Event == Atmosphere::KIND_ION_CHARGE || st.Event == Atmosphere::KIND_OLIVE_CHARGE);
 				_AtmoFlashBolt = st.Event == Atmosphere::KIND_DRY_LIGHTNING;
 				_AtmoFlashKind = st.Event;
 				_AtmoFlashSeed = roll;
@@ -5885,13 +6170,18 @@ bool IonStormClass::Render_Ion_Strike(unsigned & serial, unsigned & since_ms, fl
  * The ordinary row holds cool blue-white thunderstorm lightning and flashes. The Tiberium row gives
  * ion storms a vivid ionized green halo and afterglow around an intense white-hot core, green-tinted
  * strike light and flashes, an olive cloud, and green radiance on metal. CloudGlow answers strikes
- * in Tiberium green.
+ * in Tiberium green. The olive row is the storm of the Pacific Northwest: the "Olive charge" of its
+ * own weather (atmosphere.h) at the strength of a real storm.
  */
 static StormPaletteType const STORM_PALETTES[STORM_KIND_COUNT] = {
 	{
 		{0.68f, 0.84f, 1.0f},						// Bolt: crisp cool electric blue-white.
 		{0.48f, 0.68f, 1.0f},						// BoltAfter: cooling blue-violet trail.
+		false,										// IsBoltGreen
 		{0.76f, 0.88f, 1.0f},						// StrikeLight
+		{0.72f, 0.88f, 1.0f},						// StrikeCore
+		{0.36f, 0.62f, 1.0f},						// StrikeDome
+		{0.68f, 0.86f, 1.0f},						// StrikeRing
 		{0.88f, 0.94f, 1.0f},						// Flash
 		{29.0f / 31.0f, 60.0f / 63.0f, 1.0f},		// CpuFlash
 		{0.50f, 0.46f, 0.66f},						// Cloud
@@ -5907,7 +6197,11 @@ static StormPaletteType const STORM_PALETTES[STORM_KIND_COUNT] = {
 	{
 		{0.26f, 1.0f, 0.40f},						// Bolt: intense ionized green halo.
 		{0.14f, 0.88f, 0.28f},						// BoltAfter: emerald ionized plasma decay.
+		true,
 		{0.42f, 1.0f, 0.54f},						// StrikeLight
+		{0.14f, 1.0f, 0.24f},
+		{0.08f, 0.96f, 0.24f},
+		{0.18f, 1.0f, 0.34f},
 		{0.74f, 1.0f, 0.82f},						// Flash
 		{24.0f / 31.0f, 1.0f, 26.0f / 31.0f},
 		{0.50f, 0.54f, 0.40f},
@@ -5920,6 +6214,26 @@ static StormPaletteType const STORM_PALETTES[STORM_KIND_COUNT] = {
 		0.45f,
 		{1.0f, 1.0f, 1.0f},
 	},
+	{
+		{0.90f, 0.96f, 0.34f},						// Bolt: a yellow-green halo.
+		{0.76f, 0.74f, 0.20f},						// BoltAfter: fading to olive.
+		false,
+		{0.98f, 0.94f, 0.62f},						// StrikeLight: warm white.
+		{0.96f, 0.98f, 0.46f},
+		{0.74f, 0.78f, 0.20f},
+		{0.94f, 0.96f, 0.36f},
+		{1.0f, 0.97f, 0.78f},						// Flash: warm white.
+		{1.0f, 61.0f / 63.0f, 24.0f / 31.0f},
+		{0.54f, 0.52f, 0.34f},
+		{0.92f, 0.92f, 0.50f},
+		0.07f,
+		{0.88f, 0.92f, 0.44f},
+		{-10.0f, -14.0f, -70.0f},
+		{178.0f, 170.0f, 108.0f},
+		{98.0f, 90.0f, 52.0f},
+		0.45f,
+		{1.0f, 1.0f, 1.0f},
+	},
 };
 static const float WEATHER_CHARGE_EASE_S = 2.5f;		// Storm kind easing time constant, game seconds.
 static const float WEATHER_CHARGE_FULL_ION = 256.0f;	// A cycle ion system is fully charged from this ion level (of 1024) up.
@@ -5929,6 +6243,9 @@ static double _ChargeGameTime = -1.0;
 
 StormPaletteType const & IonStormClass::Storm_Palette(StormKindType kind)
 {
+	if (kind == STORM_KIND_TIBERIUM && Scen != NULL && StormLight::Is_Theaters(Scen->Theater, Scen->IonRedTint, Scen->IonGreenTint, Scen->IonBlueTint)) {
+		kind = STORM_KIND_OLIVE;
+	}
 	return STORM_PALETTES[std::clamp(static_cast<int>(kind), 0, STORM_KIND_COUNT - 1)];
 }
 
@@ -5962,8 +6279,8 @@ float IonStormClass::Render_Tiberium_Charge(void)
 void IonStormClass::Render_Storm_Palette(StormPaletteType & palette)
 {
 	float const k = Render_Tiberium_Charge();
-	StormPaletteType const & a = STORM_PALETTES[STORM_KIND_ORDINARY];
-	StormPaletteType const & b = STORM_PALETTES[STORM_KIND_TIBERIUM];
+	StormPaletteType const & a = Storm_Palette(STORM_KIND_ORDINARY);
+	StormPaletteType const & b = Storm_Palette(STORM_KIND_TIBERIUM);
 	auto mix3 = [k](float * out, float const * x, float const * y) {
 		for (int c = 0; c < 3; c++) {
 			out[c] = x[c] + (y[c] - x[c]) * k;
@@ -5971,7 +6288,11 @@ void IonStormClass::Render_Storm_Palette(StormPaletteType & palette)
 	};
 	mix3(palette.Bolt, a.Bolt, b.Bolt);
 	mix3(palette.BoltAfter, a.BoltAfter, b.BoltAfter);
+	palette.IsBoltGreen = b.IsBoltGreen;
 	mix3(palette.StrikeLight, a.StrikeLight, b.StrikeLight);
+	mix3(palette.StrikeCore, a.StrikeCore, b.StrikeCore);
+	mix3(palette.StrikeDome, a.StrikeDome, b.StrikeDome);
+	mix3(palette.StrikeRing, a.StrikeRing, b.StrikeRing);
 	mix3(palette.Flash, a.Flash, b.Flash);
 	mix3(palette.CpuFlash, a.CpuFlash, b.CpuFlash);
 	mix3(palette.Cloud, a.Cloud, b.Cloud);
@@ -6019,11 +6340,27 @@ static void Weather_Ion_Grade_Amber(float amber[3])
 }
 
 
+bool IonStormClass::Render_Is_Storm_Split(void)
+{
+	return (Viewdiag_Effects_Off() & VIEWDIAG_OFF_STORM_SPLIT) == 0 && Scen != NULL
+		&& StormLight::Is_Theaters(Scen->Theater, Scen->IonRedTint, Scen->IonGreenTint, Scen->IonBlueTint);
+}
+
+
 float IonStormClass::Render_Storm_Cast(float green[3], float amber[3])
 {
 	IonAurora::Grade_Level(IonAurora::GRADE_GREEN, green);
 	Weather_Ion_Grade_Amber(amber);
 	return IonAurora::Grade_Share(Render_Ion_Storm(), Viewdiag_Ion_Strength());
+}
+
+
+float IonStormClass::Render_Tiberium_Reach(void)
+{
+	if ((Viewdiag_Effects_Off() & VIEWDIAG_OFF_MOONLIGHT) != 0) {
+		return 1.0f;
+	}
+	return 1.0f - std::clamp(Atmosphere::Get_Profile(Atmo_Env()).TiberiumLess, 0.0f, 0.8f);
 }
 
 
@@ -6182,6 +6519,62 @@ static void Weather_Mutated_Light(DaylightLookType const & look)
 }
 
 
+/// Render-only helper: tries to load and parse a .cube override file from the working dir, data dir, or MIX path.
+static bool Weather_Try_Read_Cube_File(std::string const & rel_path, ColorLut::Cube & out_cube)
+{
+	static constexpr std::uintmax_t MAX_CUBE_BYTES = 4u * 1024u * 1024u;
+	auto try_disk = [&](std::filesystem::path const & p) -> bool {
+		std::error_code ec;
+		if (!std::filesystem::is_regular_file(p, ec) || ec) {
+			return false;
+		}
+		std::uintmax_t const sz = std::filesystem::file_size(p, ec);
+		if (ec || sz == 0 || sz > MAX_CUBE_BYTES) {
+			return false;
+		}
+		std::ifstream in(p, std::ios::binary);
+		if (!in) {
+			return false;
+		}
+		std::string buf(static_cast<std::size_t>(sz), '\0');
+		if (!in.read(buf.data(), static_cast<std::streamsize>(sz))) {
+			return false;
+		}
+		return ColorLut::Parse_Cube(buf.data(), buf.size(), out_cube);
+	};
+
+	if (try_disk(std::filesystem::path(rel_path))) {
+		return true;
+	}
+	std::string const data_dir = Data_Directory_Name();
+	if (!data_dir.empty() && try_disk(std::filesystem::path(data_dir) / rel_path)) {
+		return true;
+	}
+	CCFileClass mixed(rel_path.c_str());
+	int const sz = mixed.Is_Available() ? mixed.Size() : 0;
+	if (sz > 0 && static_cast<std::uintmax_t>(sz) <= MAX_CUBE_BYTES) {
+		std::string buf(static_cast<std::size_t>(sz), '\0');
+		if (mixed.Read(buf.data(), sz) == sz && ColorLut::Parse_Cube(buf.data(), buf.size(), out_cube)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+static char const * Weather_Lut_Env_Slug(Atmosphere::Env env)
+{
+	switch (env) {
+		case Atmosphere::ENV_TEMPERATE: return "temperate";
+		case Atmosphere::ENV_DESERT:    return "desert";
+		case Atmosphere::ENV_MUTATED:   return "mutated";
+		case Atmosphere::ENV_TUNDRA:    return "tundra";
+		case Atmosphere::ENV_TAIGA:     return "taiga";
+		default:                        return nullptr;
+	}
+}
+
+
 /// Hands the GPU world view this frame's atmosphere: the hour's colour ramp, weather desaturation,
 /// fog and the ion storm's interference (gpupost.h GpuAtmosphere). Render-only.
 static void Weather_Atmosphere(DaylightLookType const & look, float flash, bool strike, float flash_x, float flash_y)
@@ -6196,15 +6589,148 @@ static void Weather_Atmosphere(DaylightLookType const & look, float flash, bool 
 		a.SkyRel[c] = look.SkyRel[c];
 		a.SunRel[c] = look.SunRel[c];
 		a.FogRgb[c] = look.FogRgb[c];
+		a.MoonLift[c] = look.MoonLift[c] * day_k;
 	}
 	a.ShadowMix = std::max(look.Hourly ? 0.25f * day_k : 0.0f, 0.55f * look.Grade * day_k);
 	a.HighMix = std::max(look.Hourly ? 0.20f * day_k : 0.0f, 0.35f * look.Grade * day_k);
 	a.Desaturate = std::clamp(look.Desaturate * Dev_Look(DEVLOOK_WEATHER), 0.0f, 0.6f);
 	a.Fog = std::clamp(look.Fog * Dev_Look(DEVLOOK_HAZE), 0.0f, 0.62f);
+	Atmosphere::Env const cur_env = Atmo_Env();
+	bool const atmo_on = IonStormClass::Render_Atmosphere_On();
+	bool const rich_atmo = (cur_env == Atmosphere::ENV_PACIFICNW || cur_env == Atmosphere::ENV_TOKYO) && atmo_on;
 	a.FogHeightMix = (a.Fog > 0.005f && _WeatherDepthValid) ? 0.75f : 0.0f;
 	a.DepthBias = static_cast<float>(_WeatherDepthBias);
 	a.ZPixPerLepton = Weather_ZPix();
 	a.FogHeightSpan = 600.0f;
+	if (rich_atmo) {
+		float wet = 0.0f, surf_rain = 0.0f, surf_snow = 0.0f, surf_dust = 0.0f;
+		IonStormClass::Render_Surface_State(wet, surf_rain, surf_snow, surf_dust);
+		float const cloud_f = IonStormClass::Render_Cloud_Cover();
+		float const ion_f = std::clamp(IonStormClass::Render_Ion_Storm(), 0.0f, 1.0f);
+		Atmosphere::CoastalLook const cl = Atmosphere::Evaluate_Coastal_Look(
+			cur_env, Atmo_State(), look.Hour, wet, surf_rain, cloud_f, ion_f);
+		a.RichFog = std::clamp(cl.RichFog * day_k, 0.0f, 1.0f);
+		if (a.FogHeightMix > 0.0f) {
+			a.FogHeightMix += 0.25f * a.RichFog;
+		}
+		a.FogHeightSpan -= 200.0f * a.RichFog;
+		a.Vibrance = cl.Vibrance * day_k;
+		a.OliveShift = cl.OliveShift * Dev_Look(DEVLOOK_WEATHER);
+		a.FogHeightLo = cl.FogHeightLo;
+		a.FogHeightHi = cl.FogHeightHi;
+		float const sun_fog_k = 0.55f + 0.45f * (1.0f - std::clamp(look.Moon, 0.0f, 1.0f));
+		for (int c = 0; c < 3; c++) {
+			a.FogSunRgb[c] = cl.FogSunRgb[c] * sun_fog_k;
+		}
+		if (cur_env == Atmosphere::ENV_TOKYO && (Viewdiag_Effects_Off() & VIEWDIAG_OFF_COLOR_LUT) == 0) {
+			ColorLut::LookParams const lp = ColorLut::Evaluate(cur_env, Atmo_State(), look.Hour, wet, surf_rain, ion_f);
+			if (lp.Strength > 0.001f) {
+				static bool _tokyo_luts_init = false;
+				static ColorLut::Cube _tokyo_cubes[4];
+				static int _tokyo_lut_key = 0;
+				static uint8_t _tokyo_strip[ColorLut::STRIP_BYTES];
+				if (!_tokyo_luts_init) {
+					static ColorLut::Preset const presets[4] = {
+						ColorLut::PRESET_TOKYO_DAWN,
+						ColorLut::PRESET_TOKYO_DAY,
+						ColorLut::PRESET_TOKYO_DUSK,
+						ColorLut::PRESET_TOKYO_NIGHT
+					};
+					static char const * const cube_files[4] = {
+						"HD\\Terrain\\TKY\\lut_dawn.cube",
+						"HD\\Terrain\\TKY\\lut_day.cube",
+						"HD\\Terrain\\TKY\\lut_dusk.cube",
+						"HD\\Terrain\\TKY\\lut_night.cube"
+					};
+					for (int i = 0; i < 4; ++i) {
+						bool loaded = false;
+						CCFileClass f(cube_files[i]);
+						if (f.Is_Available() && f.Size() > 0 && f.Size() <= 4 * 1024 * 1024) {
+							std::vector<char> buf(static_cast<size_t>(f.Size()));
+							if (f.Open() && f.Read(buf.data(), static_cast<int>(buf.size())) == static_cast<int>(buf.size())) {
+								loaded = ColorLut::Parse_Cube(buf.data(), buf.size(), _tokyo_cubes[i]);
+							}
+							f.Close();
+						}
+						if (!loaded) {
+							_tokyo_cubes[i] = ColorLut::Build_Preset(presets[i], 0.0f);
+						}
+					}
+					_tokyo_luts_init = true;
+				}
+				if (lp.QuantKey != _tokyo_lut_key) {
+					ColorLut::Cube const blended = ColorLut::Blend_Daypart_Cubes(_tokyo_cubes, lp.DayMix, lp.Wet);
+					ColorLut::Pack_Strip_Rgba8(blended, _tokyo_strip);
+					_tokyo_lut_key = lp.QuantKey;
+				}
+				GpuPost_Fx_Scene_Color_Lut(_tokyo_strip, _tokyo_lut_key);
+				a.LutStrength = std::clamp(lp.Strength * day_k, 0.0f, 1.0f);
+				a.NeonProtect = lp.NeonProtect;
+				a.WetContrast = lp.WetContrast * Dev_Look(DEVLOOK_WEATHER);
+			}
+		}
+	}
+
+	static bool lut_loaded[2][Atmosphere::ENV_COUNT] = {};
+	static ColorLut::Cube lut_cubes[2][Atmosphere::ENV_COUNT][4] = {};
+	static uint8_t lut_strip[ColorLut::STRIP_BYTES] = {};
+	static int lut_strip_key = 0;
+	static bool lut_was_hd = false;
+	if (!Options.HdArtwork) {
+		if (lut_was_hd) {
+			std::memset(lut_loaded, 0, sizeof(lut_loaded));
+			lut_strip_key = 0;
+			lut_was_hd = false;
+		}
+	} else {
+		lut_was_hd = true;
+	}
+
+	if (atmo_on && cur_env != Atmosphere::ENV_TOKYO && Options.HdArtwork && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD
+		&& (Viewdiag_Effects_Off() & VIEWDIAG_OFF_COLOR_LUT) == 0 && ColorLut::Is_Supported_Env(cur_env)) {
+		float wet = 0.0f, surf_rain = 0.0f, surf_snow = 0.0f, surf_dust = 0.0f;
+		IonStormClass::Render_Surface_State(wet, surf_rain, surf_snow, surf_dust);
+		float const ion_f = std::clamp(IonStormClass::Render_Ion_Storm(), 0.0f, 1.0f);
+		ColorLut::LookParams const lp = ColorLut::Evaluate(cur_env, Atmo_State(), look.Hour, wet, surf_rain, ion_f);
+		if (lp.Strength > 0.002f) {
+			bool const snow_folder = (Scen != NULL && Scen->Theater == THEATER_SNOW)
+				|| (Scen == NULL && (cur_env == Atmosphere::ENV_TUNDRA || cur_env == Atmosphere::ENV_TAIGA));
+			int const tslot = snow_folder ? 1 : 0;
+			int const eslot = static_cast<int>(cur_env);
+			if (!lut_loaded[tslot][eslot]) {
+				char const * const tdir = snow_folder ? "SNO" : "TEM";
+				char const * const slug = Weather_Lut_Env_Slug(cur_env);
+				static char const * const parts[4] = { "dawn", "day", "dusk", "night" };
+				ColorLut::Preset presets[4];
+				ColorLut::Env_Presets(cur_env, presets);
+				for (int p = 0; p < 4; ++p) {
+					bool ok = false;
+					if (slug != nullptr) {
+						std::string const p1 = std::string("HD\\Terrain\\") + tdir + "\\lut_" + slug + "_" + parts[p] + ".cube";
+						ok = Weather_Try_Read_Cube_File(p1, lut_cubes[tslot][eslot][p]);
+					}
+					if (!ok) {
+						std::string const p2 = std::string("HD\\Terrain\\") + tdir + "\\lut_" + parts[p] + ".cube";
+						ok = Weather_Try_Read_Cube_File(p2, lut_cubes[tslot][eslot][p]);
+					}
+					if (!ok) {
+						lut_cubes[tslot][eslot][p] = ColorLut::Build_Preset(presets[p], 0.0f);
+					}
+				}
+				lut_loaded[tslot][eslot] = true;
+			}
+			int const full_key = (lp.QuantKey << 1) | tslot;
+			if (full_key != lut_strip_key || lut_strip_key == 0) {
+				ColorLut::Cube const blended = ColorLut::Blend_Daypart_Cubes(lut_cubes[tslot][eslot], lp.DayMix, lp.Wet);
+				ColorLut::Pack_Strip_Rgba8(blended, lut_strip);
+				lut_strip_key = (full_key != 0) ? full_key : 1;
+			}
+			GpuPost_Fx_Scene_Color_Lut(lut_strip, lut_strip_key);
+			a.LutStrength = std::clamp(lp.Strength * day_k, 0.0f, 1.0f);
+			a.NeonProtect = lp.NeonProtect;
+			a.WetContrast = lp.WetContrast * Dev_Look(DEVLOOK_WEATHER);
+		}
+	}
 	a.Interference = std::clamp(IonStormClass::Render_Interference() * Dev_Look(DEVLOOK_ION_STORM), 0.0f, 2.0f);
 	/*
 	 * Game seconds from RenderInterp::Game_Seconds() so weather fog drift and surges pause cleanly
@@ -6248,6 +6774,15 @@ static void Weather_Atmosphere(DaylightLookType const & look, float flash, bool 
 		a.IonGradeLean = IonAurora::GRADE_LEAN;
 		_IonExposureShown = a.IonExposure;
 		a.IonNight = IonAurora::Night_Share(storm_free);
+		if (IonStormClass::Render_Is_Storm_Split()) {
+			typedef StormLight::SplitLook Split;
+			a.IonSplit = std::clamp(ion * strength, 0.0f, 1.0f);
+			a.IonGrade *= 1.0f - a.IonSplit;
+			Split::Level(Split::LIGHT, 1.0f, a.IonSplitLight);
+			Split::Level(Split::SHADE, Split::SHADE_GAIN, a.IonSplitShade);
+			a.IonSplitFrom = Split::FROM * Split::Range(a.IonNight);
+			a.IonSplitTo = Split::TO * Split::Range(a.IonNight);
+		}
 		a.IonLightSoften = IonAurora::LIGHT_SOFTEN;
 		a.IonNeutral = IonAurora::NEUTRAL_NIGHT * a.IonNight * ion;
 		a.ShadowMix *= 1.0f - WEATHER_ION_SKY_CUT * ion;
@@ -6538,6 +7073,9 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 
 			float const zpx = Weather_ZPix();
 			float const precip = static_cast<float>(std::clamp(PrecipLevel, 0, 1024)) / 1024.0f;
+			bool const urban_tokyo = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
+			float const amb = std::clamp(Weather_Shown_Ambient() / 100.0f, 0.14f, 1.1f);
+			RainLook::StreakProfile const rl = RainLook::Rain_Streaks(precip, amb, urban_tokyo);
 
 			/*
 			 * V3/V4 density: the count follows the view's area (reference: the 3672 x 2128 tactical
@@ -6552,7 +7090,7 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 			_WeatherSpawnMarginExtra = snow ? std::max((WEATHER_BLIZZARD_DRIFT - WEATHER_SNOW_DRIFT) * bliz_count, 0.0f) * WEATHER_SNOW_FALL_PX * 1.6f : 0.0f;
 			_WeatherSnowFallScale = 1.0f + (WEATHER_BLIZZARD_FALL - 1.0f) * bliz;
 			float const band = (static_cast<float>(w) + 480.0f + 2.0f * _WeatherSpawnMarginExtra) / (static_cast<float>(w) + 480.0f);
-			float const full = snow ? WEATHER_SNOW_FLAKES * band * (1.0f + (WEATHER_BLIZZARD_DENSITY - 1.0f) * bliz_count) : WEATHER_RAIN_DROPS;
+			float const full = snow ? WEATHER_SNOW_FLAKES * band * (1.0f + (WEATHER_BLIZZARD_DENSITY - 1.0f) * bliz_count) : rl.DropsAt4K;
 			int const active = std::clamp(static_cast<int>(full * area * precip), 0, MAX_WEATHER_PARTICLES);
 
 			/*
@@ -6569,7 +7107,7 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 			float const wind_x = wsx / wlen;
 			float const wind_y = wsy / wlen;
 			float const slant = snow ? wind_x * snow_drift * (0.65f + 0.70f * sim_wind_f)
-				: wind_x * (WEATHER_RAIN_SLANT_LIGHT + (WEATHER_RAIN_SLANT_HEAVY - WEATHER_RAIN_SLANT_LIGHT) * precip) * (0.70f + 0.65f * sim_wind_f) * (1.0f + WEATHER_WIND_RAIN_LEAN * wind_storm);
+				: wind_x * (rl.SlantLight + (rl.SlantHeavy - rl.SlantLight) * precip) * (0.70f + 0.65f * sim_wind_f) * (1.0f + WEATHER_WIND_RAIN_LEAN * wind_storm);
 			float const dir_len = std::sqrt(1.0f + slant * slant);
 			float const dir_x = slant / dir_len;
 			float const dir_y = 1.0f / dir_len;
@@ -6578,13 +7116,10 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 			unsigned const squall_seed = Weather_Seed();
 
 			/*
-			 * Drops and flakes darken with the scenario ambient (night, storms), so rain is never
-			 * brighter than the ground it falls on at night. Ion storms push the rain toward violet.
+			 * Drops and flakes scale with scenario ambient while keeping urban neon-backlit rain legible at night.
 			 */
-			float const amb = std::clamp(Weather_Shown_Ambient() / 100.0f, 0.14f, 1.1f);
-			float const rain_lum = 0.16f + 0.84f * amb;
+			float const rain_lum = rl.RainLum;
 			float const snow_lum = 0.35f + 0.65f * amb;
-			float const rain_night_a = 0.55f + 0.45f * amb;
 			DaylightLookType rain_day;
 			Render_Daylight_Look(rain_day);
 			float const r_sky_r = std::clamp(rain_day.SkyRel[0], 0.65f, 1.1f);
@@ -6596,9 +7131,9 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 			float const cr = (WEATHER_RAIN_R + palette.RainShift[0] * ionf) / 255.0f * rain_lum * r_sky_r;
 			float const cg = (WEATHER_RAIN_G + palette.RainShift[1] * ionf) / 255.0f * rain_lum * r_sky_g;
 			float const cb = (WEATHER_RAIN_B + palette.RainShift[2] * ionf) / 255.0f * rain_lum * r_sky_b;
-			float const rain_alpha = (0.28f + 0.14f * precip) * rain_night_a;
-			float const rain_hw = WEATHER_RAIN_HALF_WIDTH_LIGHT + (WEATHER_RAIN_HALF_WIDTH_HEAVY - WEATHER_RAIN_HALF_WIDTH_LIGHT) * precip;
-			float const rain_len = 0.85f + 0.50f * precip;
+			float const rain_alpha = rl.HeadAlpha;
+			float const rain_hw = rl.HalfWidth;
+			float const rain_len = rl.LengthScale;
 
 			int const particle_end = std::max(active, _WeatherParticleEnd);
 			_WeatherParticleEnd = active;
@@ -6666,54 +7201,6 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 						rain_hw * (0.8f + 0.35f * dp), tail, cr, cg, cb, a_head);
 				}
 			}
-
-			for (int i = _SplashRing.Begin(MAX_WEATHER_SPLASHES); i >= 0; i = _SplashRing.After(i, MAX_WEATHER_SPLASHES)) {
-				WeatherSplash & s = _WeatherSplashes[i];
-				if (!s.Active) continue;
-				s.Age += dt;
-				if (s.Age >= WEATHER_GPU_SPLASH_LIFE || snow) {
-					s.Active = false;
-					continue;
-				}
-				float fsx, frow;
-				Weather_Project_Ground(s.X, s.Y, fsx, frow);
-				float const sy = frow - s.Z * zpx;
-				int const zs = Weather_Particle_Depth(frow, s.Roof, tactical_rect);
-				if (!Weather_Depth_Pass(static_cast<int>(fsx), static_cast<int>(sy), zs, tactical_rect)) continue;
-				float const sr = 200.0f / 255.0f * rain_lum * r_sky_r;
-				float const sg = 212.0f / 255.0f * rain_lum * r_sky_g;
-				float const sb = 232.0f / 255.0f * rain_lum * r_sky_b;
-				bool const hard = (s.SurfaceKind == 1);
-				bool const on_water = (s.SurfaceKind == 2);
-				if (s.Age < 0.05f) {
-					float const dot_r = hard ? 1.5f : (on_water ? 1.2f : 0.9f);
-					float const dot_a = (hard ? 0.72f : (on_water ? 0.55f : 0.38f)) * rain_night_a;
-					Wx_Disc(_WxAlpha, ox + fsx + 0.5f, oy + sy + 0.5f, dot_r, dot_r, 1.0f, 0.3f, sr, sg, sb, dot_a);
-					if (hard && precip > 0.63f && (i % 5) == 0) {
-						// Fine roof/pavement spray mist puff in heavy rain.
-						Wx_Disc(_WxAlpha, ox + fsx + 0.5f, oy + sy - 1.5f, 3.2f, 2.2f, 0.4f, 0.0f, sr, sg, sb, 0.14f * precip * rain_night_a);
-					}
-				} else {
-					float const u = std::clamp((s.Age - 0.05f) / (WEATHER_GPU_SPLASH_LIFE - 0.05f), 0.0f, 1.0f);
-					if (on_water) {
-						float const rx = 2.4f + 4.8f * u;
-						Wx_Disc(_WxAlpha, ox + fsx + 0.5f, oy + sy + 0.5f, rx, rx * 0.5f, 2.0f, 0.25f, sr, sg, sb, 0.52f * rain_night_a * (1.0f - u));
-					} else {
-						float const rx = (hard ? 2.1f : 1.4f) + (hard ? 3.2f : 1.8f) * u;
-						float const ra = (hard ? 0.55f : 0.30f) * rain_night_a * (1.0f - u);
-						Wx_Disc(_WxAlpha, ox + fsx + 0.5f, oy + sy + 0.5f, rx, rx * 0.5f, 2.0f, 0.30f, sr, sg, sb, ra);
-					}
-				}
-				/*
-				 * V9 puddle glints: on wet ground one splash in four also throws a brief soft
-				 * highlight (additive, so it reads as light on water rather than paint).
-				 */
-				if (_GradeWet > 0.3f && (i % 4) == 0 && s.Age < 0.12f) {
-					float const ga = 0.26f * rain_night_a * _GradeWet * (1.0f - s.Age / 0.12f);
-					Wx_Disc(_WxAdd, ox + fsx + 0.5f, oy + sy + 0.5f, 1.4f, 1.0f, 1.0f, 0.2f, 0.85f * rain_lum * r_sky_r, 0.90f * rain_lum * r_sky_g, rain_lum * r_sky_b, ga);
-				}
-			}
-			_SplashRing.Trim(MAX_WEATHER_SPLASHES, [](int i) { return _WeatherSplashes[i].Active; });
 		}
 
 		_WxDepthCode = 0.0f;	// Sand, motes, grit, leaves and glints: untested; Tiberium spores & motes set their own depth.
@@ -6725,6 +7212,78 @@ void IonStormClass::Weather_Render(Surface & surface, Rect const & tactical_rect
 		{
 			FrameProf::Scope prof_atmo(FrameProf::S_Wx_Atmo);
 			Atmo_Update_Emit(dt, ox, oy, w, h, now, tactical_rect);
+		}
+
+		// Render expanding impact splashes, concentric canal ripples, wet puddle glints, and hard-surface spray
+		// for BOTH director rain and atmospheric STYLE_RAIN events.
+		if (_SplashRing.Begin(MAX_WEATHER_SPLASHES) >= 0) {
+			float const zpx = Weather_ZPix();
+			bool const urban_tokyo = (Scen != NULL && Scen->Theater == THEATER_TOKYO);
+			float const eff_precip = std::max(
+				static_cast<float>(std::clamp(PrecipLevel, 0, 1024)) / 1024.0f,
+				Atmosphere::Event_Weather_Inputs(Atmo_State()).Rain);
+			float const amb = std::clamp(Weather_Shown_Ambient() / 100.0f, 0.14f, 1.1f);
+			RainLook::StreakProfile const rl = RainLook::Rain_Streaks(eff_precip, amb, urban_tokyo);
+			float const rain_lum = rl.RainLum;
+			float const rain_night_a = rl.NightAlpha;
+			DaylightLookType rain_day;
+			Render_Daylight_Look(rain_day);
+			float const r_sky_r = std::clamp(rain_day.SkyRel[0], 0.65f, 1.1f);
+			float const r_sky_g = std::clamp(rain_day.SkyRel[1], 0.65f, 1.1f);
+			float const r_sky_b = std::clamp(rain_day.SkyRel[2], 0.65f, 1.1f);
+			float const sr = 205.0f / 255.0f * rain_lum * r_sky_r;
+			float const sg = 216.0f / 255.0f * rain_lum * r_sky_g;
+			float const sb = 236.0f / 255.0f * rain_lum * r_sky_b;
+			for (int i = _SplashRing.Begin(MAX_WEATHER_SPLASHES); i >= 0; i = _SplashRing.After(i, MAX_WEATHER_SPLASHES)) {
+				WeatherSplash & s = _WeatherSplashes[i];
+				if (!s.Active) continue;
+				s.Age += dt;
+				if (s.Age >= rl.SplashLife || snow) {
+					s.Active = false;
+					continue;
+				}
+				float fsx, frow;
+				Weather_Project_Ground(s.X, s.Y, fsx, frow);
+				float const sy = frow - s.Z * zpx;
+				int const zs = Weather_Particle_Depth(frow, s.Roof, tactical_rect);
+				if (!Weather_Depth_Pass(static_cast<int>(fsx), static_cast<int>(sy), zs, tactical_rect)) continue;
+				bool const hard = (s.SurfaceKind == 1);
+				bool const on_water = (s.SurfaceKind == 2);
+				if (s.Age < 0.05f) {
+					float const dot_r = hard ? 1.7f : (on_water ? 1.4f : 1.0f);
+					float const dot_a = (hard ? 0.78f : (on_water ? 0.62f : 0.42f)) * rain_night_a;
+					Wx_Disc(_WxAlpha, ox + fsx + 0.5f, oy + sy + 0.5f, dot_r, dot_r, 1.0f, 0.3f, sr, sg, sb, dot_a);
+					if (hard && eff_precip > rl.SprayMinPrecip && (i % rl.SprayMod) == 0) {
+						// Fine roof/pavement rain spray mist puff in moderate-to-heavy rain.
+						Wx_Disc(_WxAlpha, ox + fsx + 0.5f, oy + sy - 1.8f, 4.6f, 2.8f, 0.4f, 0.0f, sr, sg, sb, rl.SprayAlpha * eff_precip * rain_night_a);
+					}
+				} else {
+					float const u = std::clamp((s.Age - 0.05f) / std::max(rl.SplashLife - 0.05f, 0.05f), 0.0f, 1.0f);
+					if (on_water) {
+						float const rx = 2.8f + 6.0f * u;
+						Wx_Disc(_WxAlpha, ox + fsx + 0.5f, oy + sy + 0.5f, rx, rx * 0.5f, 2.0f, 0.24f, sr, sg, sb, 0.62f * rain_night_a * (1.0f - u));
+						if (u > 0.18f) {
+							float const rx2 = rx * 0.55f;
+							Wx_Disc(_WxAlpha, ox + fsx + 0.5f, oy + sy + 0.5f, rx2, rx2 * 0.5f, 2.0f, 0.28f, sr, sg, sb, 0.34f * rain_night_a * (1.0f - u));
+						}
+					} else {
+						float const rx = (hard ? 2.4f : 1.5f) + (hard ? 4.2f : 2.2f) * u;
+						float const ra = (hard ? 0.64f : 0.34f) * rain_night_a * (1.0f - u);
+						Wx_Disc(_WxAlpha, ox + fsx + 0.5f, oy + sy + 0.5f, rx, rx * 0.5f, 2.0f, 0.28f, sr, sg, sb, ra);
+					}
+				}
+				/*
+				 * V9 puddle glints: on wet ground splashes also throw a brief soft specular highlight
+				 * (additive, so it reads as backlit raindrop glint on wet asphalt/water).
+				 */
+				float const wet_k = std::max(_GradeWet, eff_precip * 0.75f);
+				if (wet_k > 0.25f && (i % rl.GlintMod) == 0 && s.Age < 0.14f) {
+					float const ga = (urban_tokyo ? 0.36f : 0.28f) * rain_night_a * wet_k * (1.0f - s.Age / 0.14f);
+					Wx_Disc(_WxAdd, ox + fsx + 0.5f, oy + sy + 0.5f, 1.6f, 1.1f, 1.0f, 0.2f, 0.88f * rain_lum * r_sky_r, 0.92f * rain_lum * r_sky_g, rain_lum * r_sky_b, ga);
+				}
+			}
+			_SplashRing.Trim(MAX_WEATHER_SPLASHES, [](int i) { return _WeatherSplashes[i].Active; });
+			_WxDepthCode = 0.0f;
 		}
 
 		/*
@@ -7754,7 +8313,75 @@ WeatherType IonStormClass::Get_Weather(void)
 }
 
 
+int IonStormClass::Sim_Env(void)
+{
+	return int(Atmo_Sim_Env());
+}
+
+
+int IonStormClass::Sim_Crowds_Mode(void)
+{
+	return _CrowdsOverride;
+}
+
+
+bool IonStormClass::Sim_Ion_Approaching(void)
+{
+	if (Is_Ion_Storm_Active() || Deferment > 0 || Weather_Ion_Level() > 16) {
+		return true;
+	}
+	if (!Weather_Active()) {
+		return false;
+	}
+	bool const snow = Weather_Is_Snow_Theater();
+	if (_WeatherOverride == WOVR_ION) {
+		return !Weather_Ion_Suppressed() && (Session.Type == GAME_NORMAL || Weather_Cycle_Ion_Is_Real(snow));
+	}
+	if (_WeatherOverride != WOVR_AUTO || !Weather_Cycle_Ion_Is_Real(snow)) {
+		return false;
+	}
+	if (_Systems.empty() || _SystemsSeed != Weather_Seed()) {
+		return false;
+	}
+	int const probe = std::max(static_cast<int>(Frame), 0) + 45 * TICKS_PER_SECOND;
+	for (size_t i = 0; i < _Systems.size(); ++i) {
+		WeatherSystemRec const & s = _Systems[i];
+		if (probe >= s.Start && probe < s.Start + s.Length) {
+			return s.Type == WSYS_ION;
+		}
+	}
+	// Pure stack-only peek at the immediately following weather system (never mutates _Systems).
+	WeatherSystemRec const & prev = _Systems.back();
+	if (probe >= prev.Start + prev.Length) {
+		unsigned const k = static_cast<unsigned>(_Systems.size());
+		bool const new_cycle = (_WeatherCycleModel >= 1);
+		int const biome = new_cycle ? static_cast<int>(Atmo_Sim_Env()) : (snow ? 0 : 2);
+		int next_type = WSYS_CLEAR;
+		if (new_cycle) {
+			int const band = WeatherCycle::Day_Band(Weather_Day_U(prev.Start + prev.Length));
+			next_type = WeatherCycle::Next_System(prev.Type, biome, band, true, Weather_Hash(_SystemsSeed, k, 0xA11u));
+		} else {
+			next_type = Weather_Next_Type(prev.Type, Weather_Hash(_SystemsSeed, k, 0xA11u), snow, true);
+		}
+		return next_type == WSYS_ION;
+	}
+	return false;
+}
+
+
 int IonStormClass::Render_Env(void)
 {
 	return int(Atmo_Env());
+}
+
+
+int IonStormClass::Render_Crowds_Mode(void)
+{
+	return _CrowdsOverride;
+}
+
+
+bool IonStormClass::Render_Ion_Approaching(void)
+{
+	return Sim_Ion_Approaching();
 }

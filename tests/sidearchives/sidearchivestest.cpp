@@ -12,6 +12,7 @@
 // preservation of existing side archives when a present replacement archive fails validation.
 
 #include "always.h"
+#include "_mixfile.h"
 #include "crc.h"
 #include "mixfile.h"
 #include "pk.h"
@@ -32,6 +33,7 @@
 // Symbols expected by MixFileClass / RandomStraw
 PKey FastKey;
 RandomStraw CryptRandom;
+MFCD * IsometricTheaterData = NULL;
 
 void Call_Back(void)
 {

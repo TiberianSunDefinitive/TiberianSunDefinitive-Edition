@@ -8,7 +8,7 @@ when_omitted:
   value: "1"
 ---
 
-The figure is how many cells wide the smudge is. [`Height`](/keys/height/#scope-smudgetype) covers the block the two figures describe together: the placement test every cell of it has to pass, the way one image is stamped across the whole block, and the size grouping that decides which blast draws which smudge.
+The figure is how many cells wide the smudge is; one above the width of the largest map counts as that width. [`Height`](/keys/height/#scope-smudgetype) covers the block the two figures describe together: the placement test every cell of it has to pass, the way one image is stamped across the whole block, and the size grouping that decides which blast draws which smudge.
 
 The width also numbers the cells of the block. Each covered cell records its position as the column plus the row times this figure, and that number is what the draw, the terrain-flattening cleanup and the pavement-laying cleanup all divide back down to find the block's origin cell from any cell in it.
 

@@ -7,4 +7,4 @@ when_omitted:
   value: none
 ---
 
-The turbine is chosen over [`GDIPowerPlant`](/keys/gdipowerplant/) only while the house owns a `GDIPowerPlant` whose upgrade slots are not full and a draw against [`AIUseTurbineUpgradeProbability`](/keys/aiuseturbineupgradeprobability/) succeeds. The inserted node carries no cell, so [the placement search](/systems/ai-base-building/#choosing-a-spot) resolves where the structure goes. Reaching that branch with no type named here crashes the game.
+The turbine is chosen over [`GDIPowerPlant`](/keys/gdipowerplant/) only while the house owns a `GDIPowerPlant` whose upgrade slots are not full and a draw against [`AIUseTurbineUpgradeProbability`](/keys/aiuseturbineupgradeprobability/) succeeds. The inserted node carries no cell, so [the placement search](/systems/ai-base-building/#choosing-a-spot) resolves where the structure goes. With no type named here, `GDIPowerPlant` is inserted instead.

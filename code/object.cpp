@@ -121,6 +121,7 @@
 #include "house.h"
 #include "infantry.h"
 #include "infatype.h"
+#include "index.h"
 #include "inline.h"
 #include "logic.h"
 #include "map.h"
@@ -129,15 +130,19 @@
 #include "objtype.h"
 #include "rules.h"
 #include "savestream.h"
+#include "scenario.h"
 #include "session.h"
 #include "shapeset.h"
 #include "swizzle.h"
 #include "tactical.h"
 #include "tag.h"
 #include "tagtype.h"
+#include "target.h"
 #include "tracker.h"
 #include "voc.h"
 #include "warhead.h"
+#include "building.h"
+#include "leaverubble.h"
 
 #include <algorithm>
 #include <cassert>
@@ -341,7 +346,7 @@ void ObjectClass::AI(void)
 							Coord const splash_at = Get_Coord();
 							unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(ID) * 13u + static_cast<unsigned>(splash_at.X) + static_cast<unsigned>(splash_at.Y)) % 3u;
 							Sound_Effect(splash_vocs[sidx], splash_at);
-							new AnimClass(Rule->SplashList[0], splash_at + Coord(0, 0, 3));
+							new AnimClass(Rule->SplashList.Pick(0), splash_at + Coord(0, 0, 3));
 						}
 					}
 				}
@@ -1077,6 +1082,10 @@ bool ObjectClass::Select(void)
 	assert(this != NULL);
 
 	if (!Debug_Map && (IsInLimbo || IsSelected || !Class_Of()->IsSelectable)) {
+		return(false);
+	}
+
+	if (!Debug_Map && RTTI == RTTI_BUILDING && !LeaveRubble::Is_Interactive(((BuildingClass const *)this)->IsRubble)) {
 		return(false);
 	}
 
@@ -1977,7 +1986,7 @@ bool ObjectClass::Paradrop(Coord const & coord)
 	bool can_enter = true;
 	if (Is_Foot()) {
 		FootClass const * foot = static_cast<FootClass const *>(this);
-		int const land_height = bridge_deck ? (cptr.Height + BRIDGE_LEPTON_HEIGHT / LEVEL_LEPTON_H) : cptr.Height;
+		int const land_height = bridge_deck ? (cptr.Height + cptr.Bridge_Height_Levels()) : cptr.Height;
 		can_enter = (foot->Can_Enter_Cell(&cptr, FACING_NONE, land_height) == MOVE_OK);
 	}
 
@@ -2144,6 +2153,12 @@ void ObjectClass::Serialize(SaveStreamClass & stream)
 {
 	BASECLASS::Serialize(stream);
 
+	// An object's number comes from the scenario's counter and is its own.
+	if (stream.Is_Loading() && (Fetch_ID() > Scen->UniqueID || TargetTracker.Is_Present(Fetch_ID()))) {
+		stream.Fail();
+		return;
+	}
+
 	stream.Serialize(Riser);
 	stream.Serialize(Next);
 	stream.Serialize(Tag);
@@ -2180,7 +2195,7 @@ int ObjectClass::Get_Cell_Height(void) const
 	assert(this != NULL);
 
 	CellClass *cell = Get_Cell_Ptr();
-	return(cell->Height + (IsOnBridge ? BRIDGE_CELL_HEIGHT : 0));
+	return(cell->Height + (IsOnBridge ? cell->Bridge_Height_Levels() : 0));
 }
 
 
@@ -2208,7 +2223,7 @@ int ObjectClass::Get_Height_AGL(void) const
 
 	int height = Position.Z - Map.Get_Height_GL(PositionCoord);
 	if (IsOnBridge) {
-		height -= BRIDGE_LEPTON_HEIGHT;
+		height -= Map[PositionCoord].Bridge_Height_Leptons(PositionCoord);
 	}
 	return(height);
 }
@@ -2227,7 +2242,7 @@ void ObjectClass::Set_Height_AGL(int height)
 	assert(this != NULL);
 
 	if (IsOnBridge) {
-		height += BRIDGE_LEPTON_HEIGHT;
+		height += Map[PositionCoord].Bridge_Height_Leptons(PositionCoord);
 	}
 	if (IsDown) {
 		Mark(MARK_UP);
@@ -2271,7 +2286,7 @@ void ObjectClass::Set_Occupy_Bit(Coord const & coord)
 {
 	assert(this != NULL);
 
-	if (Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT <= coord.Z && Map[coord].IsUnderBridge) {
+	if (Map.Get_Height_GL(coord) + Map[coord].Bridge_Height_Leptons(coord) <= coord.Z && Map[coord].IsUnderBridge) {
 		Map[coord].BridgeFlag.Occupy.Monolith = true;
 	} else {
 		Map[coord].Flag.Occupy.Monolith = true;
@@ -2290,7 +2305,7 @@ void ObjectClass::Clear_Occupy_Bit(Coord const & coord)
 {
 	assert(this != NULL);
 
-	if (Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT <= coord.Z && Map[coord].IsUnderBridge) {
+	if (Map.Get_Height_GL(coord) + Map[coord].Bridge_Height_Leptons(coord) <= coord.Z && Map[coord].IsUnderBridge) {
 		Map[coord].BridgeFlag.Occupy.Monolith = false;
 	} else {
 		Map[coord].Flag.Occupy.Monolith = false;

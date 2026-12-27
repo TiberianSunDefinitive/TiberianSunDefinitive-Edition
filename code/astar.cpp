@@ -81,9 +81,12 @@ extern bool Phase2_Optimisations;
 
 namespace
 {
-	SimOpt2::HypotTable2D<MAP_CELL_W> const & Get_Hypot_Table(void)
+	// Distances past the table are worked out on the spot, to the same bits.
+	constexpr int HYPOT_SIDE = 512;
+
+	SimOpt2::HypotTable2D<HYPOT_SIDE> const & Get_Hypot_Table(void)
 	{
-		static SimOpt2::HypotTable2D<MAP_CELL_W> const table;
+		static SimOpt2::HypotTable2D<HYPOT_SIDE> const table;
 		return(table);
 	}
 
@@ -103,7 +106,7 @@ inline Cell Next_Cell(Cell const & cell, FacingType facing)
 {
 	if (facing == TUNNEL) {
 		TubeType tube = (TubeType)Map[cell].Tube;
-		if (tube != TUBE_NONE) {
+		if (tube >= TUBE_FIRST && tube < Tubes.Count()) {
 			return(Cell(Tubes[tube]->Exit));
 		}
 		return(Cell(0,0));
@@ -184,7 +187,7 @@ double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool brid
 	bool on_bridge = bridge;
 
 	if (move == MOVE_MOVING_BLOCK) {
-		occupier = (FootClass *)cellptr->Cell_Occupier(on_bridge);
+		occupier = (FootClass *)(on_bridge ? cellptr->Cell_Occupier(true) : cellptr->Cell_Solid_Occupier());
 		bool clear = false;
 		int depth = 0;
 		if (Avoidance == AVOIDANCE_NONE) {
@@ -217,7 +220,7 @@ double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool brid
 
 				cellptr = &Map[::Adjacent_Cell(occupier->Get_Cell(), facing)];
 				on_bridge = cellptr->IsUnderBridge && (occupier->IsOnBridge || occupier->Get_Cell_Ptr()->Height - cellptr->Height > 2);
-				next_occupier = (FootClass *)cellptr->Cell_Occupier(on_bridge);
+				next_occupier = (FootClass *)(on_bridge ? cellptr->Cell_Occupier(true) : cellptr->Cell_Solid_Occupier());
 				occupier = (FootClass *)next_occupier;
 				depth++;
 			}
@@ -330,18 +333,18 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 	}
 
 	bool const water_only = foot->Uses_Water_Surface_Only();
-	DestCellHeight = (foot->RTTI == RTTI_AIRCRAFT || water_only || !to_ptr->IsUnderBridge) ? to_ptr->Height : to_ptr->Height + BRIDGE_CELL_HEIGHT;
+	DestCellHeight = (foot->RTTI == RTTI_AIRCRAFT || water_only || !to_ptr->IsUnderBridge) ? to_ptr->Height : to_ptr->Height + to_ptr->Bridge_Height_Levels();
 
 	if (foot->RTTI == RTTI_AIRCRAFT || water_only || !foot->IsOnBridge) {
 		CurrentCellHeight = from_ptr->Height;
 	} else {
-		CurrentCellHeight = from_ptr->Height + BRIDGE_CELL_HEIGHT;
+		CurrentCellHeight = from_ptr->Height + from_ptr->Bridge_Height_Levels();
 	}
 
 	if (foot->TClass->IsTrain) {
 		if (from_ptr->IsUnderBridge) {
 			if (abs(foot->PositionCoord.Z / LEVEL_LEPTON_H - CurrentCellHeight) > 2) {
-				CurrentCellHeight += BRIDGE_CELL_HEIGHT;
+				CurrentCellHeight += from_ptr->Bridge_Height_Levels();
 			}
 		}
 	}
@@ -391,6 +394,9 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 			int abs_diff = abs(facing_diff);
 			if (abs_diff > FACING_E && abs_diff < FACING_W && face != FACING_COUNT) {
 				CellClass * neighbor = from_pptr[_offsets[face]];
+				if (neighbor == NULL) {
+					continue;
+				}
 				int neighbor_index = neighbor->CellID.X + MapCellStride * neighbor->CellID.Y;
 				if (CurrentCellHeight > neighbor->Height + 1) {
 					RegularBridgeVisited[neighbor_index] = UniqueID;
@@ -406,7 +412,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 	bool is_passive = foot->RTTI == RTTI_UNIT && ((UnitClass *)foot)->Class->IsPassive;
 
 	if (max_loops < 0) {
-		max_loops = (USHRT_MAX - 8);
+		max_loops = Limits.MaxLoops;
 	}
 
 	while (working_node && tries < max_loops) {
@@ -421,7 +427,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 		for (face = FACING_FIRST; face <= FACING_COUNT; face++) {
 
 			if (face == TUNNEL) {
-				if ((*working_from)->Tube != -1) {
+				if ((*working_from)->Tube >= TUBE_FIRST && (*working_from)->Tube < Tubes.Count()) {
 					Cell exit_cell = Tubes[(*working_from)->Tube]->Exit;
 					CellClass ** neighbor_slot = &Map.Array[MAP_CELL_W * exit_cell.Y + exit_cell.X];
 					CellClass * neighbor_cell = *neighbor_slot;
@@ -450,8 +456,8 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 							float const movement_cost = float(std::max(abs(dy), abs(dx))) + traffic_penalty;
 							if (move < MOVE_NO) {
 								if (!Is_Visited(0, base_level, node_index)
-									&& RegularNodes->ActiveCount < ARRAY_SIZE(RegularNodes->Nodes)
-									&& RegularOpenNodes->ActiveCount < ARRAY_SIZE(RegularOpenNodes->Nodes)
+									&& RegularNodes->ActiveCount < Limits.Nodes
+									&& RegularOpenNodes->ActiveCount < Limits.OpenNodes
 									&& working_node->PathLength < PATH_LENGTH_MAX) {
 									RegularOpenNode * new_node = Create_Node(working_node, neighbor_slot, to, movement_cost);
 									if (temp_node == NULL) {
@@ -469,7 +475,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 										RegularBridgeVisited[node_index] = UniqueID;
 										RegularBridgeMovementCosts[node_index] = new_node->MovementCost;
 									}
-									if (subzone_id == HierSubzonePath[SUBZONE_FINE][HierNodeIndex + 1]) {
+									if (PathLimits::Is_Next_In_Corridor(HierSubzonePath[SUBZONE_FINE], HierSubzonePathCount[SUBZONE_FINE], HierNodeIndex, subzone_id)) {
 										HierNodeIndex++;
 										HierLastNodeCell = neighbor_cell->CellID;
 									}
@@ -516,8 +522,8 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 							}
 						}
 						if (move < MOVE_NO) {
-							if (RegularNodes->ActiveCount >= ARRAY_SIZE(RegularNodes->Nodes)
-								|| RegularOpenNodes->ActiveCount >= ARRAY_SIZE(RegularOpenNodes->Nodes)
+							if (RegularNodes->ActiveCount >= Limits.Nodes
+								|| RegularOpenNodes->ActiveCount >= Limits.OpenNodes
 								|| working_node->PathLength >= PATH_LENGTH_MAX) {
 								continue;
 							}
@@ -602,11 +608,10 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 				 * The pool is handed out and never released within a pass, and nothing else
 				 * bounds how many cells a pass may reach. Passing the cell over costs the
 				 * search a route. Writing past the pool would land on the count of what it
-				 * holds. Each cell takes an entry from both pools, and the open entry pool
-				 * is the smaller of the two.
+				 * holds. Each cell takes an entry from both pools.
 				 */
-				if (RegularNodes->ActiveCount >= ARRAY_SIZE(RegularNodes->Nodes)
-					|| RegularOpenNodes->ActiveCount >= ARRAY_SIZE(RegularOpenNodes->Nodes)) {
+				if (RegularNodes->ActiveCount >= Limits.Nodes
+					|| RegularOpenNodes->ActiveCount >= Limits.OpenNodes) {
 					continue;
 				}
 
@@ -637,7 +642,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 					RegularBridgeVisited[node_index] = UniqueID;
 					RegularBridgeMovementCosts[node_index] = new_node->MovementCost;
 				}
-				if (subzone_id == HierSubzonePath[SUBZONE_FINE][HierNodeIndex + 1]) {
+				if (PathLimits::Is_Next_In_Corridor(HierSubzonePath[SUBZONE_FINE], HierSubzonePathCount[SUBZONE_FINE], HierNodeIndex, subzone_id)) {
 					HierNodeIndex++;
 					HierLastNodeCell = neighbor_cell->CellID;
 				}
@@ -662,7 +667,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 
 breakout:
 
-	if (tries == 10000 || working_node == NULL || tries == max_loops || working_node->PathLength < 2) {
+	if ((tries == 10000 && Limits.IsRouteLost) || working_node == NULL || tries == max_loops || working_node->PathLength < 2) {
 		if (Avoidance != AVOIDANCE_NONE) {
 			Apply_Path_Collision_Avoidance(foot);
 		}
@@ -709,10 +714,12 @@ AStarClass::RegularOpenNode * AStarClass::Create_Node(RegularOpenNode * parent, 
 		node_data->CellHeight = current_cell->Height;
 		RegularNode * parent_node_data = parent->Node;
 		if (current_cell->IsUnderBridge) {
-			if (parent_cell->IsUnderBridge && (parent_node_data->CellHeight == parent_cell->Height + BRIDGE_CELL_HEIGHT)) {
-				node_data->CellHeight += BRIDGE_CELL_HEIGHT;
-			} else if (!parent_cell->IsUnderBridge && abs((current_cell->Height - parent->Node->CellHeight) + BRIDGE_CELL_HEIGHT - 1) <= 1) {
-				node_data->CellHeight += BRIDGE_CELL_HEIGHT;
+			int const cur_bh = current_cell->Bridge_Height_Levels();
+			int const par_bh = parent_cell->Bridge_Height_Levels();
+			if (parent_cell->IsUnderBridge && (parent_node_data->CellHeight == parent_cell->Height + par_bh)) {
+				node_data->CellHeight += cur_bh;
+			} else if (!parent_cell->IsUnderBridge && abs((current_cell->Height - parent->Node->CellHeight) + cur_bh - 1) <= 1) {
+				node_data->CellHeight += cur_bh;
 			}
 		}
 	} else {
@@ -825,19 +832,16 @@ AStarClass::AStarClass(void) :
 	ObjectSpeed(-1),
 	IsHSEnabled(true),
 	Avoidance(AVOIDANCE_NONE),
+	RegularNodes(NULL),
+	RegularOpenNodes(NULL),
+	RegularQueue(NULL),
+	HierNodePool(NULL),
+	HierQueue(NULL),
 	HierNodeIndex(-1),
 	HierLastNodeCell(0,0)
 {
-	RegularQueue = new PriorityQueueClass<RegularOpenNode>(65536);
-	HierQueue = new PriorityQueueClass<AStarHierarchicalNode>(10000);
-	RegularOpenNodes = new RegularOpenNodePool;
-	RegularNodes = new RegularNodePool;
-
-	RegularNodes->ActiveCount = 0;
-	RegularOpenNodes->ActiveCount = 0;
-	RegularQueue->Clear();
+	Allocate_Pools(PathLimits::For_Map(0, 0));
 	LastLeapHops.clear();
-	HierQueue->Clear();
 
 	for (int i = 0; i < 3; i++) {
 		HierOnPath[i] = NULL;
@@ -847,7 +851,28 @@ AStarClass::AStarClass(void) :
 		memset(HierSubzonePath[i], 0, sizeof(HierSubzonePath[i]));
 		HierSubzonePathCount[i] = 0;
 	}
-	HierNodePool = new AStarHierarchicalNode[10000];
+}
+
+
+/// <summary>
+/// Makes the node pools and queues anew in the sizes the limits give.
+/// </summary>
+void AStarClass::Allocate_Pools(PathLimits::Limits const & limits)
+{
+	delete RegularQueue;
+	delete HierQueue;
+	delete RegularOpenNodes;
+	delete RegularNodes;
+	delete [] HierNodePool;
+
+	Limits = limits;
+	RegularQueue = new PriorityQueueClass<RegularOpenNode>(Limits.OpenNodes);
+	HierQueue = new PriorityQueueClass<AStarHierarchicalNode>(Limits.CorridorNodes);
+	RegularOpenNodes = new RegularOpenNodePool;
+	RegularOpenNodes->Nodes.resize(Limits.OpenNodes);
+	RegularNodes = new RegularNodePool;
+	RegularNodes->Nodes.resize(Limits.Nodes);
+	HierNodePool = new AStarHierarchicalNode[Limits.CorridorNodes];
 }
 
 
@@ -1002,6 +1027,11 @@ PathStruct * AStarClass::Build_Final_Path(RegularOpenNode *final_node, FacingTyp
 /// requested.</remarks>
 void AStarClass::Update_Map_Dimensions(Rect const & dimensions)
 {
+	PathLimits::Limits const limits = PathLimits::For_Map(dimensions.Width, dimensions.Height);
+	if (!(limits == Limits)) {
+		Allocate_Pools(limits);
+	}
+
 	if (RegularVisited != NULL) {
 		delete [] RegularVisited;
 		RegularVisited = NULL;
@@ -1173,7 +1203,7 @@ Cell AStarClass::Advance_Step_Cell(Cell const & cell, FacingType facing) const
 {
 	if (facing == TUNNEL) {
 		TubeType const tube = (TubeType)Map[cell].Tube;
-		if (tube != TUBE_NONE) {
+		if (tube >= TUBE_FIRST && tube < Tubes.Count()) {
 			return(Cell(Tubes[tube]->Exit));
 		}
 		Cell landing;
@@ -2021,9 +2051,9 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 
 					if ((working_ids[to_subzone] != UniqueID || costs[to_subzone] > score) && (is_coarse || coarser_final_ids[to_coarser_subzone] == UniqueID || passability == PASSABLE_CRUSH) && pass_table[passability] == TRAVERSAL_PASSABLE) {
 						if (no_banned_edges || !Subzone_Edge_Banned(from_subzone, to_subzone, subzone_level)) {
-							// Pool (and HierQueue) hold 10000 entries; treat exhaustion as an HS failure
+							// The pool and HierQueue hold a fixed number of entries; treat exhaustion as an HS failure
 							// (caller falls back to regular A*) instead of writing past the end.
-							if (node_count >= 10000) {
+							if (node_count >= Limits.CorridorNodes) {
 								return(false);
 							}
 							AStarHierarchicalNode * new_node = &HierNodePool[node_count];
@@ -2053,7 +2083,7 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 			 * the caller to search the map unrestricted. Writing it out would run over the
 			 * lists for the coarser block sizes behind this one.
 			 */
-			if (tail_node->Depth + 1 > ARRAY_SIZE(HierSubzonePath[subzone_level])) {
+			if (tail_node->Depth + 1 > Limits.Corridor) {
 				return(false);
 			}
 
@@ -2384,6 +2414,11 @@ int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass con
 
 	Cell hs_from = Map.Get_Bridge_Zone_Connection_Cell(from_ptr, from_bridge);
 	Cell hs_to = Map.Get_Bridge_Zone_Connection_Cell(to_ptr, to_bridge);
+
+	// A place off the map has no zone to walk from or to.
+	if ((unsigned)Map.Get_Cell_Zone_Index(hs_from) >= (unsigned)Map.CellZoneCount || (unsigned)Map.Get_Cell_Zone_Index(hs_to) >= (unsigned)Map.CellZoneCount) {
+		return(INT_MAX);
+	}
 
 	if (mzone == MZONE_NONE) {
 		if (foot) {

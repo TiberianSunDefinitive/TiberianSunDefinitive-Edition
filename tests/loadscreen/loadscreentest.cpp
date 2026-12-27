@@ -209,7 +209,7 @@ void Test_Source_Contracts(void)
 	std::string const scenario_cpp = Read_File("code/scenario.cpp");
 	std::string const uicontrol_cpp = Read_File("code/uicontrol.cpp");
 
-	std::string const pick_fn = Slice_Function(scenario_cpp, "char const * Pick_Load_Background_Name(", "void Multiplayer_Last_Minute_Fixups(");
+	std::string const pick_fn = Slice_Function(scenario_cpp, "\nchar const * Pick_Load_Background_Name(", "\nvoid Multiplayer_Last_Minute_Fixups(");
 	Check(pick_fn.find("Random_Pick(") == std::string::npos, "Pick_Load_Background_Name avoids synchronized Random_Pick");
 	Check(pick_fn.find("Scen->RandomNumber") == std::string::npos, "Pick_Load_Background_Name avoids Scen->RandomNumber");
 	Check(pick_fn.find("NonCriticalRandomNumber") != std::string::npos, "Pick_Load_Background_Name uses NonCriticalRandomNumber");
@@ -222,6 +222,15 @@ void Test_Source_Contracts(void)
 
 	Check(uicontrol_cpp.find("Read_Loading_Screen_Section(ini, LoadingScreens)") != std::string::npos,
 		"UIControlsClass::Read_INI parses [LoadingScreens]");
+
+	// A machine that lays out a random map again sends one figure many times. The wait counts from its last report, but not
+	// from those of a machine that is ready, which come every second.
+	std::string const wait_fn = Slice_Function(scenario_cpp, "\nbool Wait_For_Players_To_Load(void)", "\n}");
+	Check(wait_fn.find("current_progress != last_progress || Session.LoadReports != last_reports") != std::string::npos,
+		"each report of a machine that is still loading starts the wait anew");
+	std::string const report = Slice_Function(Read_File("code/conquer.cpp"), "case NET_PROGRESS_REPORT:", "break;");
+	Check(report.find("Session.GPacket.Progress.Percent < 100") != std::string::npos && report.find("Session.LoadReports++") != std::string::npos,
+		"a report of a machine that is ready is no such sign");
 }
 
 }

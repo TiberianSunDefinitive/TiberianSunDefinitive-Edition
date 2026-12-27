@@ -20,6 +20,7 @@
 #include "globals.h"
 #include "ilocos.h"
 #include "inline.h"
+#include "ion.h"
 #include "overtype.h"
 #include "reversemove.h"
 #include "rules.h"
@@ -28,6 +29,7 @@
 #include "tube.hh"
 #include "unit.h"
 #include "unittype.h"
+#include "vehicledynamics.h"
 #include "wheelturn.h"
 
 #include <algorithm>
@@ -69,6 +71,55 @@ namespace
 	{
 		std::int64_t const frac = CarPath::Isqrt(std::int64_t(std::max(0, radius)) * 65536 / FULL_SPEED_RADIUS);
 		return(static_cast<int>(std::clamp<std::int64_t>(frac, floor_q8, 256)));
+	}
+
+	void Wheeled_Surface_And_Mass_Q8(FootClass const * linked, int & out_mu_q8, int & out_eff_weight_q8)
+	{
+		out_mu_q8 = VehicleDynamics::Q8;
+		out_eff_weight_q8 = VehicleDynamics::Q8;
+		if (linked == nullptr || linked->TClass == nullptr) {
+			return;
+		}
+		int const base_w_q8 = static_cast<int>(std::lround(static_cast<double>(linked->TClass->Weight) * VehicleDynamics::Q8));
+		int cargo_fill_q8 = 0;
+		bool is_harv = false;
+		bool is_trans = false;
+		if (linked->RTTI == RTTI_UNIT) {
+			UnitClass const * u = static_cast<UnitClass const *>(linked);
+			if (u->Class != nullptr) {
+				is_harv = u->Class->IsToHarvest;
+				is_trans = (u->Class->Max_Passengers() > 0);
+				if (is_harv && u->Class->Capacity > 0) {
+					cargo_fill_q8 = std::clamp((u->Storage.Get_Total_Amount() * VehicleDynamics::Q8) / u->Class->Capacity, 0, VehicleDynamics::Q8);
+				} else if (is_trans) {
+					cargo_fill_q8 = std::clamp((u->Cargo.Total_Size() * VehicleDynamics::Q8) / u->Class->Max_Passengers(), 0, VehicleDynamics::Q8);
+				}
+			}
+		}
+		out_eff_weight_q8 = VehicleDynamics::Effective_Weight_Q8(base_w_q8, cargo_fill_q8, is_harv, is_trans);
+
+		int wetness = 0;
+		int snow = 0;
+		if (IonStormClass::Weather_Is_Active()) {
+			wetness = IonStormClass::Sim_Wetness();
+			snow = IonStormClass::Sim_Snow_Cover();
+		}
+		VehicleDynamics::SurfaceKind surf = VehicleDynamics::SurfaceKind::Clear;
+		if (linked->IsOnBridge) {
+			surf = VehicleDynamics::SurfaceKind::Road;
+		} else {
+			LandType const land = Map[linked->PositionCoord].Land_Type();
+			if (land == LAND_ROAD || land == LAND_TUNNEL) {
+				surf = VehicleDynamics::SurfaceKind::Road;
+			} else if (land == LAND_ICE) {
+				surf = VehicleDynamics::SurfaceKind::Ice;
+			} else if (land == LAND_ROUGH || land == LAND_BEACH || land == LAND_WEEDS) {
+				surf = VehicleDynamics::SurfaceKind::Rough;
+			} else if (wetness > 250 || snow > 250) {
+				surf = VehicleDynamics::SurfaceKind::MudOrSnow;
+			}
+		}
+		out_mu_q8 = VehicleDynamics::Surface_Friction_Q8(surf, wetness, snow);
 	}
 }
 
@@ -792,15 +843,29 @@ int WheeledLocomotionClass::Allowed_Speed_Q8(void) const
 	int const hull_arrive16 = CarPath::Sample(Seg, Seg.Length).Heading16;
 	int const end_room = Seg.Length - SegDistance;
 
-	for (int ahead = 0; ahead <= STOP_DISTANCE && SegDistance + ahead <= Seg.Length; ahead += LOOKAHEAD_STEP) {
+	bool const use_veh_dyn = (Rule != NULL && Rule->IsVehicleDynamics && LinkedTo != NULL && !LinkedTo->IsTethered);
+	int mu_q8 = VehicleDynamics::Q8;
+	int eff_w_q8 = VehicleDynamics::Q8;
+	int stop_dist = STOP_DISTANCE;
+	if (use_veh_dyn) {
+		Wheeled_Surface_And_Mass_Q8(LinkedTo, mu_q8, eff_w_q8);
+		stop_dist = VehicleDynamics::Wheeled_Stop_Distance(STOP_DISTANCE, mu_q8, eff_w_q8);
+	}
+
+	for (int ahead = 0; ahead <= stop_dist && SegDistance + ahead <= Seg.Length; ahead += LOOKAHEAD_STEP) {
 		// A U-turn may still slow down to U_TURN_FLOOR_Q8 on tighter bends such as diagonal U-turns.
 		int const radius = CarPath::Radius_At(Seg, SegDistance + ahead);
-		std::int64_t const corner = (UTurnSteps > 0) ? Corner_Frac_Q8(radius, U_TURN_FLOOR_Q8) : Corner_Frac_Q8(radius);
-		std::int64_t const reach = corner * corner + (std::int64_t(ahead) * 65536) / STOP_DISTANCE;
+		int const floor_q8 = (UTurnSteps > 0) ? U_TURN_FLOOR_Q8 : CORNER_FLOOR_Q8;
+		int corner_q8 = Corner_Frac_Q8(radius, floor_q8);
+		if (use_veh_dyn) {
+			corner_q8 = VehicleDynamics::Wheeled_Corner_Cap_Q8(corner_q8, mu_q8, floor_q8);
+		}
+		std::int64_t const corner = corner_q8;
+		std::int64_t const reach = corner * corner + (std::int64_t(ahead) * 65536) / stop_dist;
 		best = std::min(best, reach);
 	}
 	if (SegToCentre && (Must_Stop_At_Head_To(hull_arrive16) || DestinationCoord == COORD_NONE || Hook)) {
-		best = std::min<std::int64_t>(best, (std::int64_t(std::max(0, end_room)) * 65536) / STOP_DISTANCE);
+		best = std::min<std::int64_t>(best, (std::int64_t(std::max(0, end_room)) * 65536) / stop_dist);
 
 		// The last few leptons are covered at a third of what is left per tick, so the car settles instead of stopping dead.
 		std::int64_t const settle = (std::int64_t(std::max(0, end_room)) * 256) / (3 * std::max(1, LinkedTo->Get_Max_Speed()));
@@ -813,7 +878,8 @@ int WheeledLocomotionClass::Allowed_Speed_Q8(void) const
 void WheeledLocomotionClass::Apply_Car_Speed(void)
 {
 	TechnoTypeClass const * tclass = LinkedTo->TClass;
-	double const cap = Allowed_Speed_Q8() / 256.0;
+	int const allowed_q8 = Allowed_Speed_Q8();
+	double const cap = allowed_q8 / 256.0;
 	double target = std::min(TargetSpeed, cap);
 	if (LinkedTo->IsCrushing) {
 		target = std::min(target, 0.2);
@@ -827,13 +893,46 @@ void WheeledLocomotionClass::Apply_Car_Speed(void)
 		return;
 	}
 
-	double const speed = LinkedTo->Speed;
-	if (speed < target) {
-		LinkedTo->Set_Speed(std::min(target, speed + tclass->AccelerationFactor));
-	} else if (speed > target) {
-		// Braking follows the stop curve; a cap that appears suddenly (a new order) is met within a few ticks.
-		double const brake = std::max(0.05, speed * 0.25);
-		LinkedTo->Set_Speed(std::max(target, speed - brake));
+	if (Rule != NULL && Rule->IsVehicleDynamics && !LinkedTo->IsTethered) {
+		int mu_q8 = VehicleDynamics::Q8;
+		int eff_w_q8 = VehicleDynamics::Q8;
+		Wheeled_Surface_And_Mass_Q8(LinkedTo, mu_q8, eff_w_q8);
+
+		int grade_delta = 0;
+		if (HeadToCoord != COORD_NONE) {
+			grade_delta = Map.Get_Height_GL(HeadToCoord) - Map.Get_Height_GL(LinkedTo->PositionCoord);
+		}
+		VehicleDynamics::DriveStepInput din{};
+		if (tclass->Locomotor == CLSID_MotorcycleLocomotion) {
+			din.Chassis = VehicleDynamics::ChassisKind::Motorcycle;
+		} else {
+			din.Chassis = (tclass->Weight >= 2.2f)
+				? VehicleDynamics::ChassisKind::HeavyWheeled
+				: VehicleDynamics::ChassisKind::LightWheeled;
+		}
+		din.CurSpeedQ8 = static_cast<int>(std::lround(LinkedTo->Speed * VehicleDynamics::Q8));
+		din.FlatTargetQ8 = static_cast<int>(std::lround(TargetSpeed * VehicleDynamics::Q8));
+		din.GradeDeltaLep = grade_delta;
+		din.UphillRuleQ8 = static_cast<int>(std::lround(Rule->WheeledUphill * VehicleDynamics::Q8));
+		din.DownhillRuleQ8 = static_cast<int>(std::lround(Rule->WheeledDownhill * VehicleDynamics::Q8));
+		din.EffectiveWeightQ8 = eff_w_q8;
+		din.SurfaceMuQ8 = mu_q8;
+		din.TrackCapQ8 = allowed_q8;
+		din.StopDistLep = -1;
+		din.IsCrushing = LinkedTo->IsCrushing;
+		din.IsSinking = LinkedTo->IsSinking;
+
+		int const next_q8 = VehicleDynamics::Step_Drive_Speed_Q8(din);
+		LinkedTo->Set_Speed(static_cast<double>(next_q8) / static_cast<double>(VehicleDynamics::Q8));
+	} else {
+		double const speed = LinkedTo->Speed;
+		if (speed < target) {
+			LinkedTo->Set_Speed(std::min(target, speed + tclass->AccelerationFactor));
+		} else if (speed > target) {
+			// Braking follows the stop curve; a cap that appears suddenly (a new order) is met within a few ticks.
+			double const brake = std::max(0.05, speed * 0.25);
+			LinkedTo->Set_Speed(std::max(target, speed - brake));
+		}
 	}
 
 	// Never so slow that Current_Speed() truncates to zero before the car lands: callers read that as stopped.

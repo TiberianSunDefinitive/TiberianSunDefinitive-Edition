@@ -14,10 +14,12 @@ void DesyncClass::Begin(std::int64_t now)
 {
 	for (int house = 0; house < MAX_PLAYERS; house++) {
 		LastHeard[house] = now;
+		HasCome[house] = false;
 		HasLeft[house] = false;
 		LeftName[house].clear();
 	}
 	LastHeartbeat = now - HEARTBEAT_INTERVAL_MS;
+	OpenedAt = now;
 }
 
 
@@ -25,6 +27,7 @@ void DesyncClass::Heard(int house, std::int64_t now)
 {
 	if (Is_House(house)) {
 		LastHeard[house] = now;
+		HasCome[house] = true;
 	}
 }
 
@@ -32,6 +35,12 @@ void DesyncClass::Heard(int house, std::int64_t now)
 bool DesyncClass::Is_Silent(int house, std::int64_t now) const
 {
 	return(Is_House(house) && now - LastHeard[house] > HEARTBEAT_TIMEOUT_MS);
+}
+
+
+bool DesyncClass::Never_Came(int house, std::int64_t now) const
+{
+	return(Is_House(house) && !HasCome[house] && now - OpenedAt >= COMPANY_MS);
 }
 
 
@@ -47,6 +56,20 @@ void DesyncClass::Heartbeat_Sent(std::int64_t now)
 }
 
 
+void DesyncClass::Decided_Early(std::int64_t now)
+{
+	EarlyDecision = now;
+}
+
+
+bool DesyncClass::Take_Early_Decision(std::int64_t now)
+{
+	bool const valid = EarlyDecision >= 0 && now - EarlyDecision < EARLY_DECISION_MS;
+	EarlyDecision = -1;
+	return(valid);
+}
+
+
 void DesyncClass::Mark_Left(int house, char const * name)
 {
 	if (!Is_House(house)) {
@@ -55,6 +78,14 @@ void DesyncClass::Mark_Left(int house, char const * name)
 	HasLeft[house] = true;
 	if (name != NULL && name[0] != '\0') {
 		LeftName[house] = name;
+	}
+}
+
+
+void DesyncClass::Mark_Back(int house)
+{
+	if (Is_House(house)) {
+		HasLeft[house] = false;
 	}
 }
 

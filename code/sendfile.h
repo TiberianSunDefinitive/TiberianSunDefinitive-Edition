@@ -21,5 +21,8 @@ bool Get_Scenario_File_From_Host(char *return_name);
 bool Find_Local_Scenario (char *filename, unsigned int length, char *digest, bool official);
 bool Get_File_From_Host(char *return_name, size_t return_size, bool show_progress);
 
+// Does a map of the player's own, one that no host sent, stand in the way of this name?
+bool Own_Map_In_The_Way(char const * file_name);
+
 // Writes the digest of a map file's whole content (mapdigest.h) for a map that has no [Digest].
 bool Scenario_File_Digest(char const * filename, char * out, size_t size);

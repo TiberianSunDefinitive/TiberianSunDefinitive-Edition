@@ -27,37 +27,51 @@
 #include "_zbuffer.h"
 #include "abuffer.h"
 #include "alphalighting.h"
+#include "ambience.h"
 #include "animtype.h"
 #include "ccfile.h"
 #include "ccini.h"
 #include "cell.h"
 #include "compositedirty.h"
 #include "conquer.h"
+#include "daylift.h"
 #include "dbgprint.h"
 #include "draw.h"
 #include "dsurface.h"
 #include "gamedirs.h"
+#include "gasvents.h"
 #include "globals.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "groundplants.h"
 #include "isotile.h"
 #include "latgensets.h"
 #include "halfcliff.h"
 #include "lightcon.h"
+#include "mapgen.h"
 #include "mixfile.h"
 #include "narrowhigh.h"
 #include "palette.h"
+#include "railtraffic.h"
 #include "rawfile.h"
+#include "rmgcoast.h"
+#include "rmgpeaks.h"
 #include "rmgveinhole.h"
+#include "rockrise.h"
+#include "treelift.h"
 #include "savestamps.h"
 #include "tileallowlist.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "shapeset.h"
+#include "spritefx.h"
 #include "sun.h"
 #include "swizzle.h"
+#include "theatertraits.h"
+#include "tiledigest.h"
 #include "tracker.h"
+#include "tunnelroof.h"
 #include "vector.h"
 #include "zbuffer.h"
 
@@ -98,6 +112,14 @@ extern void Clamp_Tile_RGB(int & r, int & g, int & b);
 
 
 PaletteClass IsoTilePalette;
+
+// The ground colours of the theatre the loaded one builds on, for the art it takes from there.
+static PaletteClass BorrowedPalette;
+bool IsometricTileTypeClass::IsBorrowingPalette = false;
+int IsometricTileTypeClass::LoadCount = 0;
+
+DayLiftStruct TheaterDayLift;
+std::vector<GroundPlants::Picture> TheaterPlants;
 
 DynamicVectorClass<IsometricTileTypeClass::TileInsertType *> IsometricTileTypeClass::TileInsertTypes;
 
@@ -191,6 +213,9 @@ IsometricTileType IsometricTileTypeClass::CliffSet;
 IsometricTileType IsometricTileTypeClass::HalfCliffSet;
 IsometricTileType IsometricTileTypeClass::HalfCliffRamps;
 bool IsometricTileTypeClass::IsGenerateVeinholesInRMG = true;
+int IsometricTileTypeClass::ArchBridgeShare = 0;
+int IsometricTileTypeClass::SuspensionBridgeShare = 0;
+bool IsometricTileTypeClass::TreeFudge = true;
 int IsometricTileTypeClass::HalfCliffSetCount = 0;
 int IsometricTileTypeClass::HalfCliffRampsCount = 0;
 unsigned int IsometricTileTypeClass::TheaterDigest = 0;
@@ -228,6 +253,19 @@ IsometricTileType IsometricTileTypeClass::Rocks;
 IsometricTileType IsometricTileTypeClass::CrystalTile;
 IsometricTileType IsometricTileTypeClass::ClearToCrystalLat;
 IsometricTileType IsometricTileTypeClass::CrystalCliff;
+IsometricTileType IsometricTileTypeClass::DryShoreSet = ISOTILE_INVALID;
+IsometricTileType IsometricTileTypeClass::DryRiverSet = ISOTILE_INVALID;
+IsometricTileType IsometricTileTypeClass::SwampPatchSet = ISOTILE_INVALID;
+IsometricTileType IsometricTileTypeClass::BeachPieceSet = ISOTILE_INVALID;
+IsometricTileType IsometricTileTypeClass::MountainSet = ISOTILE_INVALID;
+int IsometricTileTypeClass::SwampPatchCount = 0;
+int IsometricTileTypeClass::BeachPieceCount = 0;
+int IsometricTileTypeClass::MountainCount = 0;
+int IsometricTileTypeClass::PeakChance = RMGPeaks::DEFAULT_CHANCE;
+int IsometricTileTypeClass::PeakCascadesWeight = RMGPeaks::DEFAULT_CASCADES_WEIGHT;
+int IsometricTileTypeClass::PeakOlympicsWeight = RMGPeaks::DEFAULT_OLYMPICS_WEIGHT;
+int IsometricTileTypeClass::PeakGaribaldiWeight = RMGPeaks::DEFAULT_GARIBALDI_WEIGHT;
+int IsometricTileTypeClass::FurtherSetCounts[HalfCliff::FURTHER_COUNT];
 IsometricTileType IsometricTileTypeClass::SwampTile;
 IsometricTileType IsometricTileTypeClass::WaterToSwampLat;
 IsometricTileType IsometricTileTypeClass::BlueMoldTile;
@@ -287,6 +325,7 @@ IsometricTileTypeClass::IsometricTileTypeClass(IsometricTileType type, int unkno
 	//Filename(),
 	IsAllowBurrowing(true),
 	IsAllowTiberium(false),
+	IsAllowBuilding(true),
 	IsAllowVeins(true),
 	IsWaterTunnel(false),
 	AllowedTiberiumsRaw(),
@@ -567,6 +606,13 @@ IsometricTileType IsometricTileTypeClass::Fixup_Tile_Type(IsometricTileType curr
 		&& HalfCliff::Role_Of_Tile(int(current_type)) != HalfCliff::Role::NONE) {
 		return(new_type);
 	}
+	// The narrow bridge set stands at fixed numbers behind them, and the further sets behind that.
+	if (NarrowBridgeSet == HalfCliff::FIXED_END && current_type >= HalfCliff::FIXED_END && current_type < HalfCliff::FIXED_END + NarrowHigh::SET_COUNT) {
+		return(new_type);
+	}
+	if (Further_Set(current_type) >= 0) {
+		return(new_type);
+	}
 
 	for (int i = 0; i < TileInsertTypes.Count(); i++) {
 		TileInsertType *tileinsert = TileInsertTypes[i];
@@ -690,6 +736,27 @@ bool IsometricTileTypeClass::Free_Unused_Drawers(int drawer_budget, bool force)
 	}
 
 	return(more);
+}
+
+
+/// <summary>
+/// Fetches the drawer for art the theatre takes from the one it builds on.
+/// It gives the light of the drawer named, in the colors that art was painted for.
+/// </summary>
+/// <param name="drawer">The tile drawer for the light at that place, or NULL.</param>
+/// <returns>Returns with the drawer named when the theatre has no art in other colors than its own.</returns>
+LightConvertClass * IsometricTileTypeClass::Borrowed_Drawer(LightConvertClass * drawer)
+{
+	return(IsBorrowingPalette && drawer != NULL ? drawer->Twin_For(BorrowedPalette) : drawer);
+}
+
+
+/// <summary>
+/// Fetches the colors of the ground, for a picture made for this theater or for one it borrows art from.
+/// </summary>
+PaletteClass const & IsometricTileTypeClass::Ground_Palette(bool is_borrowed)
+{
+	return(IsBorrowingPalette && is_borrowed ? BorrowedPalette : IsoTilePalette);
 }
 
 
@@ -829,6 +896,41 @@ struct EmptyTileRun {
 static std::vector<EmptyTileRun> EmptyTileRuns;
 
 
+// The animations the tiles of this theater carry, by name: the types behind the numbers change with the rules.
+struct TileAnim {
+	IsometricTileTypeClass * Tile;
+	std::string Name;
+};
+static std::vector<TileAnim> TileAnims;
+
+
+/// <summary>
+/// Finds the animation a tile of the theater carries. One the rules do not list, such as the roof of a further tunnel
+/// set, is made here and reads its own section of the art file; without that section a roof lies as the stock roofs do.
+/// </summary>
+static AnimTypeClass * Find_Tile_Anim(char const * name)
+{
+	int const known = AnimTypes.Count();
+	AnimTypeClass * const type = AnimTypeClass::Find_Or_Make(name);
+	if (type == NULL || AnimTypes.Count() == known || type->Read_INI(ArtINI) || !TunnelRoof::Is_Roof(name)) {
+		return(type);
+	}
+	type->IsTheater = true;
+	type->IsNormalized = true;
+	type->IsGroundLayer = true;
+	type->IsFlat = true;
+	type->IsDemandLoad = true;
+	type->IsShouldFogRemove = false;
+	type->YSortAdjust = 1000;
+	type->LoopStart = 0;
+	type->LoopEnd = 0;
+	type->Loops = -1;
+	type->Delay = 0;
+	type->DetailLevel = 0;
+	return(type);
+}
+
+
 static bool Is_Empty_Tile(int tile)
 {
 	for (EmptyTileRun const & run : EmptyTileRuns) {
@@ -837,6 +939,147 @@ static bool Is_Empty_Tile(int tile)
 		}
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// Which of the further sets of fixed numbers (halfcliff.h FURTHER_SETS) holds this tile?
+/// </summary>
+/// <param name="tile">The tile type to ask about.</param>
+/// <returns>Returns with the set's place in FURTHER_SETS, or -1 when no loaded one holds it.</returns>
+int IsometricTileTypeClass::Further_Set(IsometricTileType tile)
+{
+	int const set = HalfCliff::Further_Of_Tile(int(tile));
+	return(set >= 0 && int(tile) < HalfCliff::FURTHER_SETS[set].FirstTile + FurtherSetCounts[set] ? set : -1);
+}
+
+
+/// <summary>
+/// Which tile does this one stand for? A shore or a half cliff with a wall on it, a shore with a quay, a shore a creek runs out of, a
+/// cliff it falls over and a slope behave as the plain piece (halfcliff.h). Any other tile stands for itself.
+/// </summary>
+/// <param name="tile">The tile type to ask about.</param>
+/// <returns>Returns with the plain piece's tile, or with the tile itself.</returns>
+IsometricTileType IsometricTileTypeClass::Plain_Twin(IsometricTileType tile)
+{
+	int const set = tile < HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_CREEKS].FirstTile ? -1 : Further_Set(tile);
+	if (set < 0) {
+		return(tile);
+	}
+	HalfCliff::PlainPiece const plain = HalfCliff::Plain_Piece(set, int(tile) - HalfCliff::FURTHER_SETS[set].FirstTile);
+	switch (plain.Set) {
+	case HalfCliff::PlainSet::SHORE:
+		return(ShorePieces == ISOTILE_INVALID ? tile : IsometricTileType(ShorePieces + plain.Piece));
+	case HalfCliff::PlainSet::HALF_CLIFF:
+		return(HalfCliffSet == ISOTILE_INVALID ? tile : IsometricTileType(HalfCliffSet + plain.Piece));
+	case HalfCliff::PlainSet::CLIFF:
+		return(CliffSet == ISOTILE_INVALID ? tile : IsometricTileType(CliffSet + plain.Piece));
+	case HalfCliff::PlainSet::RAMP:
+		return(SlopeSetPieces == ISOTILE_INVALID || plain.Piece < 0 || plain.Piece >= SLOPE_COUNT ? tile : IsometricTileType(SlopeSetPieces + plain.Piece));
+	case HalfCliff::PlainSet::HALF_RAMP:
+		return(HalfCliffRamps == ISOTILE_INVALID || plain.Piece < 0 || plain.Piece >= HalfCliffRampsCount ? tile : IsometricTileType(HalfCliffRamps + plain.Piece));
+	case HalfCliff::PlainSet::NARROW_BRIDGE:
+		return(NarrowBridgeSet == ISOTILE_INVALID ? tile : IsometricTileType(NarrowBridgeSet + plain.Piece));
+	default:
+		return(tile);
+	}
+}
+
+
+/// <summary>
+/// For an intact breakable slope (set 129, CSLOPE), returns its fallen partner (tile + 1) only if
+/// both the intact and fallen tiles are loaded and have non-null image data; otherwise ISOTILE_INVALID.
+/// </summary>
+IsometricTileType IsometricTileTypeClass::Breakable_Partner(IsometricTileType tile)
+{
+	int const set = Further_Set(tile);
+	if (set != HalfCliff::FURTHER_BREAKABLE_SLOPES) {
+		return(ISOTILE_INVALID);
+	}
+	int const piece = int(tile) - HalfCliff::FURTHER_SETS[set].FirstTile;
+	if (!HalfCliff::Is_Breakable_Intact(set, piece)) {
+		return(ISOTILE_INVALID);
+	}
+	int const partner = int(tile) + 1;
+	if (int(tile) < 0 || int(tile) >= IsometricTileTypes.Count() || partner < 0 || partner >= IsometricTileTypes.Count()) {
+		return(ISOTILE_INVALID);
+	}
+	if (Further_Set(IsometricTileType(partner)) != HalfCliff::FURTHER_BREAKABLE_SLOPES) {
+		return(ISOTILE_INVALID);
+	}
+	IsometricTileTypeClass * const intact_type = IsometricTileTypes[tile];
+	IsometricTileTypeClass * const fallen_type = IsometricTileTypes[partner];
+	if (intact_type == nullptr || fallen_type == nullptr) {
+		return(ISOTILE_INVALID);
+	}
+	if ((intact_type->IsFileLoaded && intact_type->Filename[0] == '\0')
+		|| (fallen_type->IsFileLoaded && fallen_type->Filename[0] == '\0')) {
+		return(ISOTILE_INVALID);
+	}
+	if (intact_type->Get_Image_Data() == nullptr || fallen_type->Get_Image_Data() == nullptr) {
+		return(ISOTILE_INVALID);
+	}
+	return(IsometricTileType(partner));
+}
+
+
+/// <summary>
+/// How high is the cliff this cell of a landslide lies in the place of?
+/// </summary>
+/// <param name="tile">The tile type to ask about.</param>
+/// <param name="subtile">The cell of the tile.</param>
+/// <returns>Returns with the levels from its rim to its low rock, or 0 when the tile is no landslide or the cell lies behind the rim or before the low rock.</returns>
+int IsometricTileTypeClass::Slide_Levels(IsometricTileType tile, int subtile)
+{
+	int const set = Further_Set(tile);
+	return(set < 0 ? 0 : HalfCliff::Slide_Face_Levels(set, int(tile) - HalfCliff::FURTHER_SETS[set].FirstTile, subtile));
+}
+
+
+/// <summary>
+/// Does the theatre hold no tile under this number of the further sets, only the room kept for one?
+/// </summary>
+bool IsometricTileTypeClass::Is_Lost_Further_Tile(IsometricTileType tile)
+{
+	return(HalfCliff::Further_Of_Tile(int(tile)) >= 0 && Further_Set(tile) < 0 && (int(tile) >= IsometricTileTypes.Count() || Is_Empty_Tile(int(tile))));
+}
+
+
+/// <summary>
+/// Which piece of a tunnel mouth is this tile, and what runs through it? The one place that knows every set of tunnels.
+/// </summary>
+/// <param name="tile">The tile type to ask about.</param>
+/// <returns>Returns with the piece, or with none when the tile belongs to no tunnel (tunnelset.h).</returns>
+TunnelSet::Tile IsometricTileTypeClass::Tunnel_At(IsometricTileType tile)
+{
+	if (tile < ISOTILE_FIRST || tile >= IsometricTileTypes.Count()) {
+		return(TunnelSet::Tile());
+	}
+	if ((int)tile >= HalfCliff::CLIFF_FIRST_TILE) {
+		int const set = Further_Set(tile);
+		if (set >= 0) {
+			return(TunnelSet::In_Further(set, (int)tile - HalfCliff::FURTHER_SETS[set].FirstTile));
+		}
+	}
+	struct Named
+	{
+		IsometricTileType First;
+		TunnelSet::Bed Is;
+	};
+	Named const named[] = {
+		{Tunnels, TunnelSet::Bed::ROAD},
+		{TrackTunnels, TunnelSet::Bed::RAIL},
+		{DirtTunnels, TunnelSet::Bed::ROAD},
+		{DirtTrackTunnels, TunnelSet::Bed::RAIL},
+	};
+	for (Named const & set : named) {
+		TunnelSet::Tile const found = TunnelSet::In_Named(set.Is, set.First == ISOTILE_INVALID ? -1 : (int)set.First, (int)tile);
+		if (found.Is_Tunnel()) {
+			return(found);
+		}
+	}
+	IsometricTileTypeClass const * const type = IsometricTileTypes[tile];
+	return(TunnelSet::By_File(type->Filename, (int)tile - type->TileSetBaseID));
 }
 
 
@@ -929,6 +1172,7 @@ static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool fr
 			family.TemplateTile = ramp_first;
 			family.Morphable = ini.Get_Bool(section, "Morphable", false);
 			family.AllowTiberium = ini.Get_Bool(section, "AllowTiberium", false);
+			family.AllowBuilding = ini.Get_Bool(section, "AllowBuilding", true);
 			family.AllowBurrowing = ini.Get_Bool(section, "AllowBurrowing", true);
 			family.AllowVeins = ini.Get_Bool(section, "AllowVeins", true);
 			family.WaterTunnel = ini.Get_Bool(section, "WaterTunnel", false);
@@ -958,6 +1202,7 @@ static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool fr
 				tile->GivenName = given_name;
 				tile->IsMorphable = family.Morphable;
 				tile->IsAllowTiberium = family.AllowTiberium;
+				tile->IsAllowBuilding = family.AllowBuilding;
 				tile->IsAllowBurrowing = family.AllowBurrowing;
 				tile->IsAllowVeins = family.AllowVeins;
 				tile->IsWaterTunnel = family.WaterTunnel;
@@ -984,6 +1229,7 @@ static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool fr
 		sprintf(section, "TileSet%04d", family.PlainSet);
 		family.Morphable = ini.Get_Bool(section, "Morphable", false);
 		family.AllowTiberium = ini.Get_Bool(section, "AllowTiberium", false);
+		family.AllowBuilding = ini.Get_Bool(section, "AllowBuilding", true);
 		family.AllowBurrowing = ini.Get_Bool(section, "AllowBurrowing", true);
 		family.AllowVeins = ini.Get_Bool(section, "AllowVeins", true);
 		family.WaterTunnel = ini.Get_Bool(section, "WaterTunnel", false);
@@ -1013,6 +1259,7 @@ static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool fr
 			tile->GivenName = given_name;
 			tile->IsMorphable = family.Morphable;
 			tile->IsAllowTiberium = family.AllowTiberium;
+			tile->IsAllowBuilding = family.AllowBuilding;
 			tile->IsAllowBurrowing = family.AllowBurrowing;
 			tile->IsAllowVeins = family.AllowVeins;
 			tile->IsWaterTunnel = family.WaterTunnel;
@@ -1031,6 +1278,83 @@ static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool fr
 		setid++;
 	}
 	LatGen_Export_Editor_Files();
+}
+
+
+namespace
+{
+struct IsoMixStreamCache
+{
+	struct Entry
+	{
+		MFCD * Mix = nullptr;
+		std::unique_ptr<CCFileClass> Stream;
+	};
+	std::vector<Entry> Entries;
+
+	CCFileClass * Get_Or_Open(MFCD * mixfile)
+	{
+		if (mixfile == nullptr) {
+			return(nullptr);
+		}
+		for (Entry const & entry : Entries) {
+			if (entry.Mix == mixfile) {
+				return(entry.Stream.get());
+			}
+		}
+		auto opened = std::make_unique<CCFileClass>(mixfile->Filename);
+		if (!opened->Open(FileClass::READ)) {
+			opened.reset();
+		} else if (!opened->Is_Resident()) {
+			opened->Bias(0);
+		}
+		CCFileClass * raw = opened.get();
+		Entries.push_back({mixfile, std::move(opened)});
+		return(raw);
+	}
+};
+}
+
+
+static_assert(offsetof(IsoTileRecord, Height) == TileDigest::RECORD_HEIGHT && offsetof(IsoTileRecord, TileType) == TileDigest::RECORD_LAND
+	&& offsetof(IsoTileRecord, RampType) == TileDigest::RECORD_RAMP, "tiledigest.h reads these bytes of the record");
+
+
+/// <summary>
+/// Folds the ground every tile file of the theater stands for into its digest (tiledigest.h).
+/// The lettered alternates are left out: a cell's land type, height and ramp come from its tile's first picture.
+/// </summary>
+static unsigned int Fold_Tile_Ground(unsigned int digest)
+{
+	IsoMixStreamCache streams;
+	std::vector<unsigned char> bytes;
+	for (int index = 0; index < IsometricTileTypes.Count(); index++) {
+		char filename[sizeof(IsometricTileTypeClass::Filename)];
+		strcpy(filename, IsometricTileTypes[index]->Filename);
+
+		bytes.clear();
+		void * pointer = nullptr;
+		MFCD * mixfile = nullptr;
+		int start = 0;
+		int length = 0;
+		std::string const * loose = Find_Loose_Tile_Path(filename);
+		if (loose != nullptr) {
+			RawFileClass raw(loose->c_str());
+			bytes.resize(std::max(raw.Size(), 0));
+			raw.Read(bytes.data(), int(bytes.size()));
+		} else if (filename[0] != '\0' && MFCD::Offset(filename, &pointer, &mixfile, &start, &length) && length > 0) {
+			bytes.resize(length);
+			CCFileClass * const stream = pointer == nullptr ? streams.Get_Or_Open(mixfile) : nullptr;
+			if (pointer != nullptr) {
+				memcpy(bytes.data(), pointer, length);
+			} else if (stream != nullptr) {
+				stream->Seek(start, SEEK_SET);
+				stream->Read(bytes.data(), length);
+			}
+		}
+		digest = TileDigest::Fold_Ground(digest, bytes.data(), bytes.size());
+	}
+	return(digest);
 }
 
 
@@ -1086,41 +1410,46 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		}
 	}
 
-	char slopzname[32];
-	sprintf(slopzname, "SLOP01Z.%s", Theaters[theater].Suffix);
-	CCFileClass slopz(slopzname);
-
-	SlopeZShapes[0] = (ShapeSet *)new char[slopz.Size()];
-	slopz.Read(SlopeZShapes[0], slopz.Size());
-
-	slopzname[5] = '2';
-	slopz.Set_Name(slopzname);
-	SlopeZShapes[1] = (ShapeSet *)new char[slopz.Size()];
-	slopz.Read(SlopeZShapes[1], slopz.Size());
-
-	slopzname[5] = '3';
-	slopz.Set_Name(slopzname);
-	SlopeZShapes[2] = (ShapeSet *)new char[slopz.Size()];
-	slopz.Read(SlopeZShapes[2], slopz.Size());
-
-	slopzname[5] = '4';
-	slopz.Set_Name(slopzname);
-	SlopeZShapes[3] = (ShapeSet *)new char[slopz.Size()];
-	slopz.Read(SlopeZShapes[3], slopz.Size());
+	for (i = 0; i < ARRAY_SIZE(SlopeZShapes); i++) {
+		char stem[16];
+		char slopzname[32];
+		sprintf(stem, "SLOP%02dZ", i + 1);
+		_makepath(slopzname, NULL, NULL, stem, Theater_Art_Suffix(stem, theater));
+		CCFileClass slopz(slopzname);
+		SlopeZShapes[i] = (ShapeSet *)new char[slopz.Size()];
+		slopz.Read(SlopeZShapes[i], slopz.Size());
+	}
 
 	while (IsometricTileTypes.Count() != 0) {
 		delete IsometricTileTypes[0];
 	}
 
+	TheaterType const base = Theater_Traits(theater).Base;
 	char palname[32];
 	sprintf(palname, "ISO%s.PAL", Theaters[theater].Suffix);
 	CCFileClass palette(palname);
-	if (palette.Is_Available()) {
-		palette.Read(&IsoTilePalette, sizeof(IsoTilePalette));
-		unsigned char * color = (unsigned char *)IsoTilePalette;
-		for (i = 0; i < sizeof(PaletteClass); i++) {
+	if (base != THEATER_NONE && !palette.Is_Available()) {
+		sprintf(palname, "ISO%s.PAL", Theaters[base].Suffix);
+		palette.Set_Name(palname);
+	}
+	auto read_palette = [](CCFileClass & file, PaletteClass & into) {
+		file.Read(&into, sizeof(into));
+		unsigned char * color = (unsigned char *)into;
+		for (int index = 0; index < sizeof(PaletteClass); index++) {
 			*color <<= 2;
 			color++;
+		}
+	};
+	if (palette.Is_Available()) {
+		read_palette(palette, IsoTilePalette);
+	}
+	LoadCount++;
+	IsBorrowingPalette = false;
+	if (stricmp(palname, Theater_Traits(theater).ArtPalette) != 0) {
+		CCFileClass borrowed(Theater_Traits(theater).ArtPalette);
+		if (borrowed.Is_Available()) {
+			read_palette(borrowed, BorrowedPalette);
+			IsBorrowingPalette = true;
 		}
 	}
 	IsometricTileTypeClass::Init_Drawers();
@@ -1189,11 +1518,30 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	IsometricTileType _CrystalTile = (IsometricTileType)ini.Get_Int("General", "CrystalTile", ISOTILE_INVALID);
 	IsometricTileType _ClearToCrystalLat = (IsometricTileType)ini.Get_Int("General", "ClearToCrystalLat", ISOTILE_INVALID);
 	IsometricTileType _CrystalCliff = (IsometricTileType)ini.Get_Int("General", "CrystalCliff", ISOTILE_INVALID);
+	IsometricTileType _DryShoreSet = (IsometricTileType)ini.Get_Int("General", "DryShoreSet", ISOTILE_INVALID);
+	IsometricTileType _DryRiverSet = (IsometricTileType)ini.Get_Int("General", "DryRiverSet", ISOTILE_INVALID);
+	IsometricTileType _SwampPatchSet = (IsometricTileType)ini.Get_Int("General", "SwampPatchSet", ISOTILE_INVALID);
+	IsometricTileType _BeachPieceSet = (IsometricTileType)ini.Get_Int("General", "BeachPieceSet", ISOTILE_INVALID);
+	IsometricTileType _MountainSet = (IsometricTileType)ini.Get_Int("General", "MountainSet", ISOTILE_INVALID);
 	IsometricTileType _SwampTile = (IsometricTileType)ini.Get_Int("General", "SwampTile", ISOTILE_INVALID);
 	IsometricTileType _WaterToSwampLat = (IsometricTileType)ini.Get_Int("General", "WaterToSwampLat", ISOTILE_INVALID);
 	IsometricTileType _BlueMoldTile = (IsometricTileType)ini.Get_Int("General", "BlueMoldTile", ISOTILE_INVALID);
 	IsometricTileType _ClearToBlueMoldLat = (IsometricTileType)ini.Get_Int("General", "ClearToBlueMoldLat", ISOTILE_INVALID);
-	IsGenerateVeinholesInRMG = ini.Get_Bool("General", "IsGenerateVeinholesInRMG", RMGVeinhole::Default_For_Theater((int)theater, (int)THEATER_TEMPERATE));
+	IsGenerateVeinholesInRMG = ini.Get_Bool("General", "IsGenerateVeinholesInRMG", RMGVeinhole::Default_For_Theater(theater));
+	ArchBridgeShare = ini.Get_Int("General", "ArchBridgeShare", 0);
+	SuspensionBridgeShare = ini.Get_Int("General", "SuspensionBridgeShare", 0);
+	TreeFudge = ini.Get_Bool("General", "TreeFudge", true);
+	TheaterDayLift.Set(static_cast<float>(ini.Get_Float("Look", "DayGain", 1.0)), static_cast<float>(ini.Get_Float("Look", "DayContrast", 1.0)));
+	TheaterPlants.clear();
+	for (int line = 0; line < ini.Entry_Count("GroundPlants"); line++) {
+		std::string const text = ini.Get_String("GroundPlants", ini.Get_Entry("GroundPlants", line));
+		GroundPlants::Picture picture;
+		if (TheaterPlants.size() < static_cast<std::size_t>(GroundPlants::PICTURES) && GroundPlants::Parse(text, picture)) {
+			TheaterPlants.push_back(picture);
+		} else {
+			DebugString("[PLANTS] ERROR %s: \"%s\" of [GroundPlants] is left out\n", Theaters[theater].Name, text.c_str());
+		}
+	}
 
 	RampStart = ISOTILE_INVALID;
 	RampSmooth = ISOTILE_INVALID;
@@ -1218,6 +1566,8 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	HalfCliffRamps = ISOTILE_INVALID;
 	HalfCliffSetCount = 0;
 	HalfCliffRampsCount = 0;
+	for (int & count : FurtherSetCounts) count = 0;
+	TileAnims.clear();
 	EmptyTileRuns.clear();
 	ShorePieces = ISOTILE_INVALID;
 	WaterSet = ISOTILE_INVALID;
@@ -1253,6 +1603,20 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	CrystalTile = ISOTILE_INVALID;
 	ClearToCrystalLat = ISOTILE_INVALID;
 	CrystalCliff = ISOTILE_INVALID;
+	DryShoreSet = ISOTILE_INVALID;
+	DryRiverSet = ISOTILE_INVALID;
+	SwampPatchSet = ISOTILE_INVALID;
+	BeachPieceSet = ISOTILE_INVALID;
+	MountainSet = ISOTILE_INVALID;
+	SwampPatchCount = 0;
+	BeachPieceCount = 0;
+	MountainCount = 0;
+	PeakChance = RMGPeaks::DEFAULT_CHANCE;
+	PeakCascadesWeight = RMGPeaks::DEFAULT_CASCADES_WEIGHT;
+	PeakOlympicsWeight = RMGPeaks::DEFAULT_OLYMPICS_WEIGHT;
+	PeakGaribaldiWeight = RMGPeaks::DEFAULT_GARIBALDI_WEIGHT;
+	int dry_shore_count = 0;
+	int dry_river_count = 0;
 	SwampTile = ISOTILE_INVALID;
 	WaterToSwampLat = ISOTILE_INVALID;
 	BlueMoldTile = ISOTILE_INVALID;
@@ -1359,6 +1723,26 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		if (setid == _CrystalTile) CrystalTile = (IsometricTileType)heapid;
 		if (setid == _ClearToCrystalLat) ClearToCrystalLat = (IsometricTileType)heapid;
 		if (setid == _CrystalCliff) CrystalCliff = (IsometricTileType)heapid;
+		if (setid == _DryShoreSet) {
+			DryShoreSet = (IsometricTileType)heapid;
+			dry_shore_count = tiles_in_set;
+		}
+		if (setid == _DryRiverSet) {
+			DryRiverSet = (IsometricTileType)heapid;
+			dry_river_count = tiles_in_set;
+		}
+		if (setid == _SwampPatchSet) {
+			SwampPatchSet = (IsometricTileType)heapid;
+			SwampPatchCount = tiles_in_set;
+		}
+		if (setid == _BeachPieceSet) {
+			BeachPieceSet = (IsometricTileType)heapid;
+			BeachPieceCount = tiles_in_set;
+		}
+		if (setid == _MountainSet) {
+			MountainSet = (IsometricTileType)heapid;
+			MountainCount = tiles_in_set;
+		}
 		if (setid == _SwampTile) SwampTile = (IsometricTileType)heapid;
 		if (setid == _WaterToSwampLat) WaterToSwampLat = (IsometricTileType)heapid;
 		if (setid == _BlueMoldTile) BlueMoldTile = (IsometricTileType)heapid;
@@ -1385,6 +1769,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		bool _AllowToPlace = ini.Get_Bool(section, "AllowToPlace", true);
 		bool _AllowBurrowing = ini.Get_Bool(section, "AllowBurrowing", true);
 		bool _AllowTiberium = ini.Get_Bool(section, "AllowTiberium", false);
+		bool _AllowBuilding = ini.Get_Bool(section, "AllowBuilding", true);
 		bool _AllowVeins = ini.Get_Bool(section, "AllowVeins", true);
 		bool _WaterTunnel = ini.Get_Bool(section, "WaterTunnel", false);
 		std::string _AllowedTiberiumsRaw;
@@ -1398,7 +1783,12 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 				_AllowedSmudgesRaw = TileAllowlist::Normalize_List(list_buf);
 			}
 		}
-		bool _RequiredForRMG = ini.Get_Bool(section, "RequiredForRMG", false);
+		// The sets the random map generator is told of by name are for it alone, so they stay loaded unless they say otherwise.
+		bool const is_generators = setid == _DryShoreSet || setid == _DryRiverSet || setid == _SwampPatchSet || setid == _BeachPieceSet || setid == _MountainSet
+			|| setid == _MonorailSlopes || setid == _TrainBridgeSet || setid == _NarrowBridgeSet
+			|| setid == HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_STONE_RAIL_TUNNELS].Set
+			|| setid == HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_LIT_RAIL_TUNNELS].Set;
+		bool _RequiredForRMG = ini.Get_Bool(section, "RequiredForRMG", is_generators);
 		IsometricTileType _ToSnowTheater = (IsometricTileType)ini.Get_Int(section, "ToSnowTheater", ISOTILE_INVALID);
 		IsometricTileType _ToTemperateTheater = (IsometricTileType)ini.Get_Int(section, "ToTemperateTheater", ISOTILE_INVALID);
 
@@ -1432,6 +1822,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 
 			IsoTileSet * mixfile_set = NULL;
 			bool found_image = false;
+			char const * art_suffix = Theaters[theater].Suffix;
 
 			do {
 				char letter_suffix[2];
@@ -1464,6 +1855,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					tile->IsAllowToPlace = _AllowToPlace;
 					tile->IsAllowBurrowing = _AllowBurrowing;
 					tile->IsAllowTiberium = _AllowTiberium;
+					tile->IsAllowBuilding = _AllowBuilding;
 					tile->IsAllowVeins = _AllowVeins;
 					tile->IsWaterTunnel = _WaterTunnel;
 					tile->AllowedTiberiumsRaw = _AllowedTiberiumsRaw;
@@ -1488,8 +1880,9 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 						char anim_name[128];
 						if (ini.Get_String(anim_section, entry, (const char *)"", anim_name, sizeof(anim_name))) {
 
-							AnimTypeClass * animtype = AnimTypeClass::Find_Or_Make(anim_name);
+							AnimTypeClass * animtype = Find_Tile_Anim(anim_name);
 							if (animtype != NULL) {
+								TileAnims.push_back({tile, anim_name});
 								tile->Anim = (AnimType)animtype->Fetch_Heap_ID();
 								sprintf(entry, "Tile%02dXOffset", i + 1);
 								tile->Offset.X = ini.Get_Int(anim_section, entry, tile->Offset.X);
@@ -1507,7 +1900,16 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 				}
 
 				char file_path[512];
-				_makepath(file_path, NULL, NULL, tile_name, Theaters[theater].Suffix);
+				_makepath(file_path, NULL, NULL, tile_name, art_suffix);
+				if (tile_count == 0 && base != THEATER_NONE && !Tile_File_Available(file_path)) {
+					// The whole tile is the base theater's then: its lettered alternates are never mixed with this one's.
+					char base_path[512];
+					_makepath(base_path, NULL, NULL, tile_name, Theaters[base].Suffix);
+					if (Tile_File_Available(base_path)) {
+						art_suffix = Theaters[base].Suffix;
+						strcpy(file_path, base_path);
+					}
+				}
 
 				mixfile_set = NULL;
 				found_image = false;
@@ -1524,11 +1926,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					}
 				}
 				if (!found_image && _NonMarbleMadness) {
-					if (theater == THEATER_TEMPERATE) {
-						_makepath(file_path, NULL, NULL, tile_name, ".MMT");
-					} else {
-						_makepath(file_path, NULL, NULL, tile_name, ".MMS");
-					}
+					_makepath(file_path, NULL, NULL, tile_name, Theater_Traits(theater).MarbleSuffix);
 					if (from_ccfile) {
 						found_image = Tile_File_Available(file_path);
 						if (found_image && tile_count == 0) {
@@ -1555,6 +1953,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					tile->IsAllowToPlace = _AllowToPlace;
 					tile->IsAllowBurrowing = _AllowBurrowing;
 					tile->IsAllowTiberium = _AllowTiberium;
+					tile->IsAllowBuilding = _AllowBuilding;
 					tile->IsAllowVeins = _AllowVeins;
 					tile->IsWaterTunnel = _WaterTunnel;
 					tile->AllowedTiberiumsRaw = _AllowedTiberiumsRaw;
@@ -1604,6 +2003,36 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	while (read_set()) {
 	}
 
+	if (DryShoreSet != ISOTILE_INVALID || DryRiverSet != ISOTILE_INVALID) {
+		RMGCoast::TileSet const banks = {(int)DryShoreSet, dry_shore_count};
+		RMGCoast::TileSet const bed = {(int)DryRiverSet, dry_river_count};
+		if (!RMGCoast::Is_Dry_Pair({(int)ShorePieces, SHORE_PIECES_COUNT}, {(int)WaterSet, WATER_COUNT}, banks, bed)) {
+			DebugString("[COAST] ERROR %s: DryShoreSet (first tile %d, %d tiles) and DryRiverSet (first tile %d, %d tiles) cannot stand in for ShorePieces (%d tiles) and WaterSet (%d tiles); no river runs dry\n",
+				Theaters[theater].Name, banks.First, banks.Count, bed.First, bed.Count, SHORE_PIECES_COUNT, WATER_COUNT);
+			DryShoreSet = ISOTILE_INVALID;
+			DryRiverSet = ISOTILE_INVALID;
+		}
+	}
+	if (DryShoreSet != ISOTILE_INVALID || SwampPatchCount > 0 || BeachPieceCount > 0 || MountainCount > 0) {
+		DebugString("[COAST] %s: dry banks at tile %d, dry bed at %d, swamp patches at %d (%d), beach pieces at %d (%d), mountains at %d (%d)\n",
+			Theaters[theater].Name, (int)DryShoreSet, (int)DryRiverSet, (int)SwampPatchSet, SwampPatchCount, (int)BeachPieceSet, BeachPieceCount, (int)MountainSet, MountainCount);
+	}
+	GasVents::Read_Theater(ini);
+	RailTraffic::Read_Theater(ini);
+	PeakChance = std::clamp(ini.Get_Int("Mountains", "PeakChance", RMGPeaks::DEFAULT_CHANCE), 0, 100);
+	PeakCascadesWeight = std::max(ini.Get_Int("Mountains", "PeakCascadesWeight", RMGPeaks::DEFAULT_CASCADES_WEIGHT), 0);
+	PeakOlympicsWeight = std::max(ini.Get_Int("Mountains", "PeakOlympicsWeight", RMGPeaks::DEFAULT_OLYMPICS_WEIGHT), 0);
+	PeakGaribaldiWeight = std::max(ini.Get_Int("Mountains", "PeakGaribaldiWeight", RMGPeaks::DEFAULT_GARIBALDI_WEIGHT), 0);
+	RMG_Read_Mountains(ini, Theaters[theater].Name);
+	Ambience::Read_Theater(ini, Theaters[theater].Name);
+	RMG_Read_Undergrowth(ini, Theaters[theater].Name);
+	RMG_Read_Roadside(ini, Theaters[theater].Name);
+	SpriteFx_Read_Motion(ini, Theaters[theater].Name);
+	RMG_Read_Town(ini, Theaters[theater].Name);
+	RMG_Read_Farms(ini, Theaters[theater].Name);
+	RMG_Read_Harbors(ini, Theaters[theater].Name);
+	RMG_Read_Airports(ini, Theaters[theater].Name);
+
 	Append_Generated_Sets(theater, ini, from_ccfile, setid, heapid, [&](int base, int count) {
 		tile_set_lookup.push_back({ base, count });
 	}, [&](int set) {
@@ -1621,10 +2050,46 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		int FirstTile;
 		int Room;
 	};
+	static_assert(HalfCliff::FURTHER_SETS[0].FirstTile == HalfCliff::FIXED_END + NarrowHigh::SET_COUNT);
 	FixedSet const fixed_sets[] = {
 		{ "HalfCliffSet", _HalfCliffSet, &HalfCliffSet, HalfCliff::CLIFF_FIRST_TILE, HalfCliff::CLIFF_TILES },
 		{ "HalfCliffRamps", _HalfCliffRamps, &HalfCliffRamps, HalfCliff::RAMP_FIRST_TILE, HalfCliff::FIXED_END - HalfCliff::RAMP_FIRST_TILE },
 		{ "NarrowBridgeSet", _NarrowBridgeSet, &NarrowBridgeSet, HalfCliff::FIXED_END, NarrowHigh::SET_COUNT },
+	};
+	auto read_placed_set = [&](char const * key, HalfCliff::Placement const & place) -> bool {
+		if (place.EmptyTiles > 0) {
+			int const first = heapid;
+			EmptyTileRuns.push_back({ first, place.EmptyTiles });
+			for (int n = 0; n < place.EmptyTiles; n++) {
+				IsometricTileTypeClass * const empty = new IsometricTileTypeClass((IsometricTileType)heapid++, 3, 0, "HCNONE", false);
+				empty->IsAllowToPlace = false;
+				empty->IsFileLoaded = true;
+				empty->TileSetBaseID = first;
+				empty->PreviewTiles.Clear();
+			}
+		}
+		for (int n = 0; n < place.EmptySets; n++) {
+			tile_set_lookup.push_back({ heapid, 0 });
+			setid++;
+		}
+		int const first = heapid;
+		int const set_number = setid;
+		if (!read_set()) {
+			return(false);
+		}
+		int missing = 0;
+		for (int n = first; n < heapid; n++) {
+			if (from_ccfile && IsometricTileTypes[n]->Filename[0] == '\0') {
+				missing++;
+			}
+		}
+		DebugString("[HALFCLIFF] %s: %s set %d tiles %d..%d, after %d empty sets and %d empty tiles\n",
+			Theaters[theater].Name, key, set_number, first, heapid - 1, place.EmptySets, place.EmptyTiles);
+		if (missing > 0) {
+			DebugString("[HALFCLIFF] ERROR %s: %d of the %d tile files of set %d are missing; those pieces have no image and no land type\n",
+				Theaters[theater].Name, missing, heapid - first, set_number);
+		}
+		return(true);
 	};
 	for (FixedSet const & fixed : fixed_sets) {
 		if (fixed.Wanted == ISOTILE_INVALID) {
@@ -1645,39 +2110,58 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 				Theaters[theater].Name, fixed.Key, int(fixed.Wanted), HalfCliff::Fit_Text(place.Result), setid, heapid, section, tiles_in_set, fixed.FirstTile);
 			continue;
 		}
-		if (place.EmptyTiles > 0) {
-			int const first = heapid;
-			EmptyTileRuns.push_back({ first, place.EmptyTiles });
-			for (int n = 0; n < place.EmptyTiles; n++) {
-				IsometricTileTypeClass * const empty = new IsometricTileTypeClass((IsometricTileType)heapid++, 3, 0, "HCNONE", false);
-				empty->IsAllowToPlace = false;
-				empty->IsFileLoaded = true;
-				empty->TileSetBaseID = first;
-				empty->PreviewTiles.Clear();
+		read_placed_set(fixed.Key, place);
+	}
+
+	/*
+	 * The sets behind them, in the theatres whose control file has their sections. One that is missing or does not fit
+	 * keeps its numbers empty, so the others stay where maps expect them. The roads and footpaths come together.
+	 */
+	{
+		char section[64];
+		bool present[HalfCliff::FURTHER_COUNT];
+		bool has_roads = false;
+		for (int n = 0; n < HalfCliff::FURTHER_COUNT; n++) {
+			sprintf(section, "TileSet%04d", HalfCliff::FURTHER_SETS[n].Set);
+			present[n] = ini.Is_Present(section) && setid <= HalfCliff::FURTHER_SETS[n].Set;
+			has_roads = has_roads || (present[n] && n <= HalfCliff::FURTHER_FOOTPATHS);
+		}
+		for (int n = 0; n < HalfCliff::FURTHER_COUNT; n++) {
+			HalfCliff::FurtherSet const & further = HalfCliff::FURTHER_SETS[n];
+			sprintf(section, "TileSet%04d", further.Set);
+			if (!present[n]) {
+				if (has_roads && n <= HalfCliff::FURTHER_FOOTPATHS) {
+					DebugString("[HALFCLIFF] ERROR %s: there is no [%s], tiles %d..%d stay empty\n", Theaters[theater].Name, section, further.FirstTile, further.FirstTile + further.Room - 1);
+				}
+				continue;
+			}
+			int const tiles_in_set = ini.Get_Int(section, "TilesInSet", 0);
+			HalfCliff::Placement const place = HalfCliff::Place_Further(setid, heapid, further, tiles_in_set);
+			if (place.Result != HalfCliff::Fit::OK) {
+				DebugString("[HALFCLIFF] ERROR %s: [%s] not loaded: %s (theatre holds %d sets and %d tiles, TilesInSet=%d, fixed first tile %d, room for %d)\n",
+					Theaters[theater].Name, section, HalfCliff::Fit_Text(place.Result), setid, heapid, tiles_in_set, further.FirstTile, further.Room);
+				continue;
+			}
+			if (read_placed_set("further", place)) {
+				FurtherSetCounts[n] = tiles_in_set;
 			}
 		}
-		for (int n = 0; n < place.EmptySets; n++) {
-			tile_set_lookup.push_back({ heapid, 0 });
-			setid++;
-		}
-		int const first = heapid;
-		int const set_number = setid;
-		if (!read_set()) {
-			continue;
-		}
-		int missing = 0;
-		for (int n = first; n < heapid; n++) {
-			if (from_ccfile && IsometricTileTypes[n]->Filename[0] == '\0') {
-				missing++;
+		// Nothing surfaces on a mouth, a fall or a slope that could not on the shore or the cliff before, and falls and slopes cast the shadow of their cliff.
+		for (int set = 0; set < HalfCliff::FURTHER_COUNT; set++) {
+			if (set != HalfCliff::FURTHER_CREEKS && !HalfCliff::Is_Full_Slope(set) && !HalfCliff::Is_Half_Slope(set) && set != HalfCliff::FURTHER_SLOPE_FLANKS) continue;
+			for (int piece = 0; piece < FurtherSetCounts[set]; piece++) {
+				IsometricTileType const tile = IsometricTileType(HalfCliff::FURTHER_SETS[set].FirstTile + piece);
+				IsometricTileType const original = Plain_Twin(tile);
+				if (original != tile) {
+					IsometricTileTypes[tile]->IsAllowBurrowing = IsometricTileTypes[original]->IsAllowBurrowing;
+					IsometricTileTypes[tile]->IsShadowCaster = IsometricTileTypes[original]->IsShadowCaster;
+				}
 			}
-		}
-		DebugString("[HALFCLIFF] %s: %s set %d tiles %d..%d, after %d empty sets and %d empty tiles\n",
-			Theaters[theater].Name, fixed.Key, set_number, first, heapid - 1, place.EmptySets, place.EmptyTiles);
-		if (missing > 0) {
-			DebugString("[HALFCLIFF] ERROR %s: %d of the %d tile files of set %d are missing; those pieces have no image and no land type\n",
-				Theaters[theater].Name, missing, heapid - first, set_number);
 		}
 	}
+
+	RockRise_Read(ini, Theaters[theater].Name);
+	TreeLift_Read(ini, Theaters[theater].Name);
 
 	/*
 	 * What two machines must share to play this theatre together: the control file, where the half cliff sets
@@ -1735,6 +2219,9 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 					files++;
 				}
 			}
+		}
+		if (Theater_Traits(theater).IsTileDigest) {
+			digest = Fold_Tile_Ground(digest);
 		}
 		TheaterDigest = digest;
 		DebugString("[HALFCLIFF] %s: theatre digest %08X (control file, %d half cliff tile files, %d absent)\n", Theaters[theater].Name, digest, files, absent);
@@ -1801,41 +2288,6 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 }
 
 
-namespace
-{
-struct IsoMixStreamCache
-{
-	struct Entry
-	{
-		MFCD * Mix = nullptr;
-		std::unique_ptr<CCFileClass> Stream;
-	};
-	std::vector<Entry> Entries;
-
-	CCFileClass * Get_Or_Open(MFCD * mixfile)
-	{
-		if (mixfile == nullptr) {
-			return(nullptr);
-		}
-		for (Entry const & entry : Entries) {
-			if (entry.Mix == mixfile) {
-				return(entry.Stream.get());
-			}
-		}
-		auto opened = std::make_unique<CCFileClass>(mixfile->Filename);
-		if (!opened->Open(FileClass::READ)) {
-			opened.reset();
-		} else if (!opened->Is_Resident()) {
-			opened->Bias(0);
-		}
-		CCFileClass * raw = opened.get();
-		Entries.push_back({mixfile, std::move(opened)});
-		return(raw);
-	}
-};
-}
-
-
 /// <summary>
 /// Loads the tile artwork that the scenario needs.
 /// This routine walks the map to find which tile types are actually in use, loads the
@@ -1858,7 +2310,7 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 			int index = 0;
 			int num;
 
-			if (type != ISOTILE_NONE && type < (IsometricTileType)IsometricTileTypes.Count()) {
+			if (type != ISOTILE_NONE && type >= ISOTILE_FIRST && type < (IsometricTileType)IsometricTileTypes.Count()) {
 				ptr = IsometricTileTypes[type];
 
 				if (ptr->NumTileTypesInSet > 1) {
@@ -2039,6 +2491,11 @@ int IsometricTileTypeClass::Load_Tile_Data(bool invalidate, void * mix_streams_p
 /// </summary>
 void IsometricTileTypeClass::Clear_Use_Counts(void)
 {
+	// The rules may have made the animation types anew since the theater was read, and then hold only those they name.
+	for (TileAnim const & anim : TileAnims) {
+		anim.Tile->Anim = (AnimType)Find_Tile_Anim(anim.Name.c_str())->Fetch_Heap_ID();
+	}
+
 	IsometricTileTypeClass * t;
 	for (int i = 0; i < IsometricTileTypes.Count(); i++) {
 		for (t = IsometricTileTypes[i]; t != NULL; t = t->NextTileTypeInSet) {
@@ -2135,7 +2592,7 @@ void IsometricTileTypeClass::Draw_Shadow_Caster(int index, Surface * surf, Point
 	int frame;
 	int caster_index;
 
-	int tiletype = HeapID;
+	int tiletype = Plain_Twin(HeapID);
 
 	bool flat = false;
 
@@ -2259,8 +2716,8 @@ Cell const * IsometricTileTypeClass::Shadow_Caster_List(void) const
 		};
 
 		for (int i = 0; i < ARRAY_SIZE(ShadowCasterTiles); i++) {
-			int idx = HeapID - ShadowCasterTiles[i];
-			if (idx >= 0 && HeapID - ShadowCasterTiles[i] < CLIFF_COUNT) {
+			int idx = Plain_Twin(HeapID) - ShadowCasterTiles[i];
+			if (idx >= 0 && idx < CLIFF_COUNT) {
 				return(_list[idx]);
 			}
 		}
@@ -3651,6 +4108,11 @@ void IsometricTileTypeClass::Serialize(SaveStreamClass & stream)
 		AllowedTiberiumsRaw.clear();
 		AllowedSmudgesRaw.clear();
 	}
+	if (stream.Version() >= SaveStamps::Tile_Allow_Building) {
+		stream.Serialize(IsAllowBuilding);
+	} else if (stream.Is_Loading()) {
+		IsAllowBuilding = true;
+	}
 }
 
 
@@ -3705,11 +4167,17 @@ unsigned short IsometricTileTypeClass::Preview_Tile_Color(int tile, int level, b
 /// </summary>
 /// <param name="tile">The sub-tile index within this tile set.</param>
 /// <param name="level">The lighting level to fetch the preview colors for.</param>
-/// <returns>Returns with a pointer to the low and high preview colors for that level.</returns>
+/// <returns>Returns with a pointer to the low and high preview colors for that level. A sub-tile
+/// the set does not have is black.</returns>
 unsigned short *IsometricTileTypeClass::Preview_Tile(int tile, int level)
 {
+	static unsigned short _none[2] = {0, 0};
+
 	Load_Tile_Image();
-	return(&PreviewTiles[tile][level * 2]);
+	if (tile < 0 || tile >= PreviewTiles.Count() || PreviewTiles[tile] == NULL) {
+		return(_none);
+	}
+	return(&PreviewTiles[tile][std::clamp(level, 0, 12) * 2]);
 }
 
 

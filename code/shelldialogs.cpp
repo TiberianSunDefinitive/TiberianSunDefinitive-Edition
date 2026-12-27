@@ -383,7 +383,7 @@ int GameMenuClass::Click(int id, int arg, int direction)
 		case GM_LOAD:
 			if (Single) {
 				LoadOptionsClass::Request_List(Session.Type == GAME_NORMAL ? SaveListKind::Campaign : (Session.IsWDT ? SaveListKind::Wdt : SaveListKind::Skirmish), false);
-				if (LoadOptionsClass().Load()) {
+				if (LoadOptionsClass().Load() || PlayerPtr == NULL) {
 					return(IDC_LOAD_GAME);
 				}
 				Refresh();

@@ -74,6 +74,8 @@ void Press(Point2D const & view_point, Cell const & cell, ObjectClass * object, 
 // A group move press is held (shown or not yet). Showing: the preview shows (the drag then neither bands nor scrolls).
 bool Pending(void);
 bool Showing(void);
+// The active preview plan while Showing() is true, else nullptr. Read-only.
+Plan const * Active_Plan(void);
 // Every input poll while a pending press is held: the cell and object under the pointer (CELL_NONE off the map), and
 // whether the drag has become a band box or a scroll, which ends a press not yet shown.
 void Held(Cell const & cell, ObjectClass * object, bool dragging);

@@ -157,11 +157,14 @@ void Test_Event_Contract(void)
 		&& EventClass::DROP_RELAY == 55, "the drop agreement events follow the highest event in use");
 	Check(EventClass::LIGHT_MODE == 56, "the Light Tower mode order follows them");
 	Check(EventClass::UPGRADE_SELL == 57 && EventClass::CLIFF_JUMP == 58 && EventClass::DONATE == 59
-		&& EventClass::EJECT_PASSENGER == 60 && EventClass::LAST_EVENT == 61,
-		"the one-upgrade sale order follows the Light Tower mode order, then the cliff jump, the gift of credits and the selective passenger eject");
+		&& EventClass::EJECT_PASSENGER == 60 && EventClass::FLARE_DROP == 61 && EventClass::LAST_EVENT == 62,
+		"the one-upgrade sale order follows the Light Tower mode order, then the cliff jump, the gift of credits, the selective passenger eject and tactical flare drop");
 	Check(EventClass::EventLength[EventClass::EJECT_PASSENGER] == sizeof(std::declval<EventClass>().Data.NavCom)
 		&& std::strcmp(EventClass::EventNames[EventClass::EJECT_PASSENGER], "EJECT_PASSENGER") == 0,
 		"the selective passenger eject carries the host and the passenger, and is named in the event table");
+	Check(EventClass::EventLength[EventClass::FLARE_DROP] == sizeof(std::declval<EventClass>().Data.Beacon)
+		&& std::strcmp(EventClass::EventNames[EventClass::FLARE_DROP], "FLARE_DROP") == 0,
+		"the tactical flare drop carries kind and cell in the Beacon payload, and is named in the event table");
 	Check(EventClass::EventLength[EventClass::DONATE] == sizeof(std::declval<EventClass>().Data.Gift) && std::strcmp(EventClass::EventNames[EventClass::DONATE], "DONATE") == 0,
 		"the gift carries the receiver and the credits, and is named in the event table");
 	Check(EventClass::EventLength[EventClass::CLIFF_JUMP] == sizeof(std::declval<EventClass>().Data.NavCom), "the cliff jump carries the soldier and the landing cell");
@@ -383,7 +386,7 @@ void Test_Full_Compressed_Table(void)
 		std::uint8_t const type = static_cast<std::uint8_t>(index);
 		if (type == EventClass::FRAMEINFO || type == EventClass::FRAMESYNC || type == EventClass::DROP_CUTOFF
 			|| type == EventClass::DROP_REPORT || type == EventClass::DROP_QUERY || type == EventClass::DROP_NEED
-			|| type == EventClass::DROP_RELAY) {
+			|| type == EventClass::DROP_RELAY || type == EventClass::REMOVEPLAYER) {
 			continue;
 		}
 
@@ -1010,10 +1013,28 @@ void Test_Relay(void)
 	Check(!NetPacket::Decode_Event_Packet(packet, NetPacket::Encoding::UNCOMPRESSED, Sender).Succeeded(),
 		"an uncompressed stream carries no relays");
 
+	Bytes several = packet;
+	EventClass second;
+	std::memset(&second, 0, sizeof(second));
+	second.Type = EventClass::OPTIONS;
+	std::array<std::byte, 64> second_body{};
+	std::size_t const second_length = NetPacket::Encode_Relay_Body(second, second_body);
+	Append_Bytes(several, std::span<std::byte const>(second_body.data(), second_length));
+	Append_Bytes(several, std::span<std::byte const>(body.data(), body_length));
+	result = NetPacket::Decode_Event_Packet(several, NetPacket::Encoding::COMPRESSED, Sender);
+	Check(result.Succeeded() && result.Events.size() == 4 && result.Events[1].Event.Type == EventClass::SELL
+		&& result.Events[2].Event.Type == EventClass::OPTIONS && result.Events[3].Event.Type == EventClass::SELL,
+		"a relay carries several commands in the player's order");
+	Check(result.Succeeded() && result.Events.size() == 4 && result.Events[3].Event.ID == 1 && result.Events[3].Event.Frame == 140,
+		"all of them have the owner and the frame the envelope names");
+	several.pop_back();
+	Check_Error(NetPacket::Decode_Event_Packet(several, NetPacket::Encoding::COMPRESSED, Sender),
+		NetPacket::DecodeError::TRUNCATED_EVENT, "a relay cut short in its last command is refused as a whole");
+
 	Bytes trailing = packet;
 	trailing.push_back(std::byte{0});
 	Check_Error(NetPacket::Decode_Event_Packet(trailing, NetPacket::Encoding::COMPRESSED, Sender),
-		NetPacket::DecodeError::TRAILING_BYTES, "a relay carries exactly one command");
+		NetPacket::DecodeError::INVALID_EVENT_TYPE, "nothing but commands may follow the envelope of a relay");
 
 	Bytes truncated = packet;
 	truncated.pop_back();
@@ -1024,8 +1045,8 @@ void Test_Relay(void)
 	Check_Error(NetPacket::Decode_Event_Packet(empty, NetPacket::Encoding::COMPRESSED, Sender),
 		NetPacket::DecodeError::TRUNCATED_EVENT, "a relay with no command is refused");
 
-	std::array<std::uint8_t, 6> const refused = {EventClass::FRAMEINFO, EventClass::FRAMESYNC, EventClass::DROP_CUTOFF, EventClass::DROP_RELAY,
-		EventClass::ADDPLAYER, EventClass::LAST_EVENT};
+	std::array<std::uint8_t, 7> const refused = {EventClass::FRAMEINFO, EventClass::FRAMESYNC, EventClass::DROP_CUTOFF, EventClass::DROP_RELAY,
+		EventClass::ADDPLAYER, EventClass::REMOVEPLAYER, EventClass::LAST_EVENT};
 	for (std::uint8_t bad : refused) {
 		Bytes forged = Relay_Envelope(Sender, 140, 77, 1);
 		forged.push_back(static_cast<std::byte>(bad));
@@ -1058,6 +1079,52 @@ void Test_Relay(void)
 	Check(NetPacket::Encode_Relay_Body(command, tiny) == 0, "a body that does not fit is not written");
 }
 
+
+void Test_Removal_Stays_Local(void)
+{
+	Bytes const packet = Valid_Compressed_Event(EventClass::REMOVEPLAYER);
+	Check_Error(NetPacket::Decode_Event_Packet(packet, NetPacket::Encoding::COMPRESSED, Sender),
+		NetPacket::DecodeError::INVALID_EVENT_TYPE, "a removal every machine adds itself does not travel in a compressed stream");
+
+	EventClass removal;
+	std::memset(&removal, 0, sizeof(removal));
+	removal.Type = EventClass::REMOVEPLAYER;
+	removal.ID = Sender;
+	removal.Frame = 100;
+	Bytes stream;
+	Append_Bytes(stream, std::as_bytes(std::span<EventClass const>(&removal, 1)));
+	Check(!NetPacket::Decode_Event_Packet(stream, NetPacket::Encoding::UNCOMPRESSED, Sender).Succeeded(), "nor in an uncompressed one");
+	Check(!NetPacket::Is_Relayable(EventClass::REMOVEPLAYER), "nor in a relay");
+}
+
+
+void Test_Envelope_Sender(void)
+{
+	Bytes packet = Compressed_Packet();
+	Check(NetPacket::Envelope_Sender(packet) == Sender, "a frame packet names the player it speaks for");
+	packet.insert(packet.end(), 40, std::byte{0});
+	Check(NetPacket::Envelope_Sender(packet) == Sender, "whatever follows its envelope");
+	Bytes cut(packet.begin(), packet.begin() + EnvelopeSize - 1);
+	Check(NetPacket::Envelope_Sender(cut) == -1 && NetPacket::Envelope_Sender(std::span<std::byte const>()) == -1, "an envelope cut short names nobody");
+	Check(NetPacket::Envelope_Sender(Relay_Envelope(Sender, 140, 77, 1)) == -1, "a packet of the drop agreement speaks for its sender only");
+}
+
+
+void Test_Own_Affairs(void)
+{
+	bool fits = true;
+	for (int index = 0; index < 256; index++) {
+		std::uint8_t const type = static_cast<std::uint8_t>(index);
+		fits = fits && (!NetPacket::Is_Own_Affair(type) || NetPacket::Is_Relayable(type));
+	}
+	Check(fits, "every command that concerns only its player may be relayed");
+	Check(NetPacket::Is_Own_Affair(EventClass::MEGAMISSION) && NetPacket::Is_Own_Affair(EventClass::PRODUCE) && NetPacket::Is_Own_Affair(EventClass::EXIT),
+		"orders to the own units, production and the own exit concern only their player");
+	Check(!NetPacket::Is_Own_Affair(EventClass::ALLY) && !NetPacket::Is_Own_Affair(EventClass::DONATE) && !NetPacket::Is_Own_Affair(EventClass::SPECIAL_PLACE)
+		&& !NetPacket::Is_Own_Affair(EventClass::SELL) && !NetPacket::Is_Own_Affair(EventClass::DESTRUCT) && !NetPacket::Is_Own_Affair(EventClass::REMOVEPLAYER),
+		"alliances, gifts, support powers and sales concern others or cannot be taken back");
+}
+
 }	// namespace
 
 int main(void)
@@ -1069,6 +1136,9 @@ int main(void)
 	Test_Event_Semantics();
 	Test_Full_Compressed_Table();
 	Test_Relay();
+	Test_Removal_Stays_Local();
+	Test_Envelope_Sender();
+	Test_Own_Affairs();
 	Test_Mega_Mission();
 	Test_Reverse_Move();
 	Test_Add_Player();

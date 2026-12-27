@@ -15,6 +15,7 @@
 
 #include "netdlg2.h"
 
+#include "_theater.h"
 #include "_map.h"
 #include "_rand.h"
 #include "_rules.h"
@@ -31,6 +32,7 @@
 #include "init.h"
 #include "ipxmgr.h"
 #include "language/language.h"
+#include "lobbyrules.h"
 #include "mapgen.h"
 #include "mplayer.h"
 #include "msgbox.h"
@@ -52,6 +54,8 @@
 #include "wsproto.h"
 
 #include <algorithm>
+#include <string>
+#include <vector>
 
 
 /*
@@ -61,6 +65,7 @@ static int Request_To_Join(int join_index);
 static void Unjoin_Game(int game_index);
 static void Send_Join_Queries(int gamenow, int playernow, int chatnow, int init = 0);
 static void Get_Join_Responses(void);
+static bool Lobby_Is_Host(void);
 
 INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 INT_PTR CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -73,6 +78,20 @@ JoinStateType JoinState;
 char SerialNumber[23];
 bool Net2IsGameListActive = true;
 bool Net2GameStarted = false;
+
+// This guest has pressed Accept in this room. Later options may ask for it again.
+static bool GuestAccepted = false;
+
+// When this machine last asked to join a room.
+static unsigned int JoinAsked = 0;
+
+// The players this host has put out. The lobby loop frees their seats.
+static std::vector<std::string> PutOut;
+
+// Shown when the player's own map keeps the host's map of the same name out.
+static char const OWN_MAP_TEXT[] = "You have a different map named %s. Rename yours to take the host's.";
+
+static_assert(SeatLimit::MAX_SEATS == MAX_PLAYERS && SeatLimit::MAX_SEATS == CONNECT_MAX + 1);
 
 int RulesID;
 int ArtID;
@@ -104,6 +123,46 @@ int Net2FirstFreeColor(int reqcolor, int index)
 	}
 	int const color = PlayerColors::Free_From(reqcolor, taken);
 	return(color >= 0 ? color : 0);
+}
+
+
+/*
+ * Holds the computer players to the houses the host's start check counts with. The host does this
+ * before its last options go out and a guest as it starts, so that all play with the same number.
+ */
+static void Limit_Computer_Players(void)
+{
+	Session.Options.AIPlayers = std::min(Session.Options.AIPlayers, MAX_PLAYERS + 1 - Session.Players.Count());
+}
+
+
+// The host's seats have changed: every guest is asked again, and the next list shows the new seats.
+static void Host_Seats_Changed(void)
+{
+	for (int i = 1; i < Session.Players.Count(); i++) {
+		Session.Players[i]->Player.Status = 0;
+	}
+	LobbySeatsSince = LobbyList + 1;
+}
+
+
+// Frees the seats of the players this host has put out. Only for a place where nothing holds a seat number.
+static void Free_Put_Out_Seats(void)
+{
+	if (PutOut.empty() || !Lobby_Is_Host()) {
+		return;
+	}
+	for (int i = Session.Players.Count() - 1; i > 0; i--) {
+		NodeNameType * const seat = Session.Players[i];
+		if (std::find(PutOut.begin(), PutOut.end(), seat->Name) != PutOut.end()) {
+			Session.Players.Delete_Index(i);
+			delete seat;
+		}
+	}
+	PutOut.clear();
+	Host_Seats_Changed();
+	Net2DisplayUsers();
+	PumpGameopts(true, true);
 }
 
 
@@ -187,19 +246,20 @@ void _Net2DisplayUsers(void)
 				type = 1;
 			}
 
-			sprintf(info, "%s", Session.Players[i]->Name);
+			snprintf(info, sizeof(info), "%s", Session.Players[i]->Name);
 
 			if (Session.Players[i]->Player.House == HOUSE_GOOD) {
-				sprintf(hname, "%s", Fetch_String(TXT_GDI));
+				snprintf(hname, sizeof(hname), "%s", Fetch_String(TXT_GDI));
 				surf = SurfaceCache.GetSurface("gdii.pcx");
 			} else {
-				sprintf(hname, "%s", Fetch_String(TXT_NOD));
+				snprintf(hname, sizeof(hname), "%s", Fetch_String(TXT_NOD));
 				surf = SurfaceCache.GetSurface("nodi.pcx");
 			}
 
 			SendDlgItemMessage(win, IDC_USERS, LB_INSERTSTRING, (WPARAM) -1, (LPARAM)info);
 
-			color = PlayerColorTable[Session.Players[i]->Player.Color];
+			int const held = Session.Players[i]->Player.Color;
+			color = PlayerColorTable[PlayerColors::Is_Valid(held) ? held : 0];
 
 			thecell.type = OwnerDraw::CellData::PRIMARY;
 			thecell.color = color;
@@ -277,6 +337,9 @@ void Net2ServiceGameList(void)
 				DebugString("Game '%s' has timed out\n", Session.Games[i]->Name);
 				delete Session.Games[i];
 				Session.Games.Delete(Session.Games[i]);
+				if (CurGame > i) {
+					CurGame--;
+				}
 
 				Net2DisplayGameList();
 				if (i <= CurGame) {
@@ -340,9 +403,9 @@ void Net2DisplayGameList(void)
 	for (int i = 1; i < Session.Games.Count(); i++) {
 		NodeNameType *node = Session.Games[i];
 		if (node->Game.IsOpen) {
-			sprintf(buffer, Fetch_String(TXT_THATGUYS_GAME), node);
+			snprintf(buffer, sizeof(buffer), Fetch_String(TXT_THATGUYS_GAME), node->Name);
 		} else {
-			sprintf(buffer, Fetch_String(TXT_THATGUYS_GAME_BRACKET), node);
+			snprintf(buffer, sizeof(buffer), Fetch_String(TXT_THATGUYS_GAME_BRACKET), node->Name);
 		}
 		SendDlgItemMessage(window, IDC_GAMELIST, LB_INSERTSTRING, -1, (LPARAM)buffer);
 	}
@@ -364,14 +427,14 @@ void Net2DisplayGameList(void)
 /// agrees on the rules, the scenario, and who is playing what.
 /// </summary>
 /// <param name="out">Buffer to build the encoded option string within.</param>
-/// <remarks>Be sure the destination buffer is big enough for the options and an entry for
-/// every player in the game.</remarks>
+/// <remarks>Be sure the destination buffer holds GAMEOPT_TEXT_SIZE characters.</remarks>
 void Net2EncodeGameopt(char *out)
 {
-	static char useroptions[MAX_PLAYERS * (MPLAYER_NAME_MAX + 24)];
-
-	sprintf(out,"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
+	int length = snprintf(out, GAMEOPT_TEXT_SIZE, "%d,%d,"
+		"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
 		"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%s,%s:",
+		LobbyList,
+		LobbySeatsSince,
 		Session.Options.UnitCount,
 		BuildLevel,
 		Session.Options.Credits,
@@ -404,20 +467,25 @@ void Net2EncodeGameopt(char *out)
 		Session.Options.ShrinkingZone,
 		Session.Options.FriendlyFire,
 		Session.Options.SharedCredits,
-		Session.Options.ScenarioDescription,
+		LobbyRules::To_Listed(Session.Options.ScenarioDescription).c_str(),
 		Session.ScenarioIsOfficial,
 		Session.ScenarioFileLength,
-		Session.ScenarioFileName,
-		Session.ScenarioDigest);
-
-	memset(useroptions, 0, sizeof(useroptions));
-
-	for (int i = 0; i < Session.Players.Count(); i++) {
-		sprintf(useroptions + strlen(useroptions), "%s,%d,%d,", Session.Players[i]->Name, Session.Players[i]->Player.House,
-				Session.Players[i]->Player.Color);
+		LobbyRules::To_Listed(Session.ScenarioFileName).c_str(),
+		LobbyRules::To_Listed(Session.ScenarioDigest).c_str());
+	if (length < 0 || length >= GAMEOPT_TEXT_SIZE) {
+		return;
 	}
 
-	strcat(out, useroptions);
+	for (int i = 0; i < Session.Players.Count(); i++) {
+		int const room = GAMEOPT_TEXT_SIZE - length;
+		int const written = snprintf(out + length, room, "%s,%d,%d,", LobbyRules::To_Listed(Session.Players[i]->Name).c_str(),
+				Session.Players[i]->Player.House, Session.Players[i]->Player.Color);
+		if (written < 0 || written >= room) {
+			out[length] = '\0';
+			return;
+		}
+		length += written;
+	}
 }
 
 
@@ -428,7 +496,7 @@ void Net2EncodeGameopt(char *out)
  */
 bool Net2_Gameopt_Fits(void)
 {
-	static char buffer[4096];
+	static char buffer[GAMEOPT_TEXT_SIZE];
 	memset(buffer, '\0', sizeof(buffer));
 	Net2EncodeGameopt(buffer);
 	return(strlen(buffer) < GAMEOPT_BUF_LEN);
@@ -774,6 +842,7 @@ bool Net2Remote_Connect(void)
 
 			Call_Back();
 			Shell_Lobby_Frame();
+			Free_Put_Out_Seats();
 			if (_netresponse != 0) {
 				break;
 			}
@@ -781,6 +850,11 @@ bool Net2Remote_Connect(void)
 			if (WS_Top_Window()) {
 				Send_Join_Queries(false, false, false, false);
 				Get_Join_Responses();
+				// A host that does not answer leaves nothing pending.
+				if (JoinState == JOIN_WAIT_CONFIRM && TickCount - JoinAsked > 10 * TIMER_SECOND) {
+					JoinState = JOIN_NOTHING;
+					PMessagePrintf(ColorSystem, Fetch_String(TXT_SYSTEM_NOT_RESPONDING));
+				}
 				if (WS_Top_Window_ID() == IDD_MPLAYER_HOST) {
 					PumpGameopts(false);
 				}
@@ -827,7 +901,7 @@ bool Net2Remote_Connect(void)
 				if (JoinState == JOIN_CONFIRMED) {
 					Unjoin_Game(CurGame);
 					JoinState = JOIN_NOTHING;
-				} else {
+				} else if (JoinState != JOIN_NOTHING) {
 					//...............................................................
 					// If I'm not joined to a game, send a SIGN_OFF to all players
 					// in my Chat vector (but not to myself, index 0)
@@ -883,6 +957,7 @@ bool Net2Remote_Connect(void)
 
 			if (Request_To_Join(CurGame)) {
 				JoinState = JOIN_WAIT_CONFIRM;
+				JoinAsked = TickCount;
 			}
 		}
 
@@ -905,7 +980,7 @@ bool Net2Remote_Connect(void)
 			// Ensure name is unique
 			//...............................................................
 			for (int i = 0; i < Session.Games.Count(); i++) {
-				if (ok && !strcmp(Session.Games[i]->Name, Session.Handle)) {
+				if (ok && !stricmp(Session.Games[i]->Name, Session.Handle)) {
 					ODMessageBox(Fetch_String(TXT_GAMENAME_MUSTBE_UNIQUE), 0, Net2Callback);
 					ok = false;
 					break;
@@ -946,7 +1021,6 @@ bool Net2Remote_Connect(void)
 
 				NodeNameType * game = new NodeNameType;
 				strcpy(game->Name, Session.Handle);
-				game->Address = Session.GAddress;
 				game->Game.IsOpen = true;
 				game->Game.LastTime = TickCount;
 				game->Game.Addon = Addon_Enabled(ADDON_FIRESTORM);
@@ -968,6 +1042,7 @@ bool Net2Remote_Connect(void)
 
 		if (_netresponse != 1 || WS_Top_Window_ID() != IDD_MPLAYER_GUEST) {
 			if (_netresponse == IDC_GO) {
+				Free_Put_Out_Seats();
 				Net2GameStarted = 0;
 				Session.Write_MultiPlayer_Settings();
 				if (_netresponse == IDC_GO) {
@@ -1037,8 +1112,8 @@ bool Net2Remote_Connect(void)
 		if (GameModes::At(Session.Options.GameMode).SoleSurvivor) {
 			waypoints = GameModes::At(Session.Options.GameMode).MaxPlayers;
 		}
-		if (waypoints < playing) {
-			PMessagePrintf(-1, Fetch_String(TXT_SCENARIO_TOO_SMALL));
+		if (_netresponse == IDC_GO && waypoints < playing) {
+			PMessagePrintf(-1, Fetch_String(TXT_SCENARIO_TOO_SMALL), waypoints);
 			EnableWindow(GetDlgItem(WS_Top_Window(), IDC_GO), TRUE);
 			_netresponse = 0;
 		} else if (_netresponse == IDC_GO && (playing < 2 || playing > MAX_PLAYERS || Session.Players.Count() + ai_players > MAX_PLAYERS + 1)) {
@@ -1068,7 +1143,14 @@ bool Net2Remote_Connect(void)
 			} else {
 				Net2GameStarted = 1;
 
+				Limit_Computer_Players();
 				PumpGameopts(true, true);
+
+				// The last options are in every guest's hands before the start goes out.
+				CDTimerClass<SystemTimerClass> options_timer = TIMER_SECOND * 8;
+				while (Ipx.Global_Num_Send() > 0 && options_timer) {
+					Call_Back();
+				}
 
 				if (MultiplayerMapPreview != NULL) {
 					delete MultiplayerMapPreview;
@@ -1128,9 +1210,9 @@ bool Net2Remote_Connect(void)
 
 				do {
 					Call_Back();
-					int retcode = Ipx.Get_Global_Message(&Session.GPacket, sizeof(Session.GPacket), &Session.GPacketlen, &Session.GAddress, &Session.GProductID);
-					if (retcode && Session.GProductID == IPXGlobalConnClass::COMMAND_AND_CONQUER2) {
-						for (int i = 1; i < Session.Players.Count(); i++) {
+					bool const received = Lobby_Get_Packet(Session.GPacket, Session.GPacketlen, Session.GAddress, Session.GProductID);
+					if (received && Session.GProductID == IPXGlobalConnClass::COMMAND_AND_CONQUER2) {
+						for (int i = 1; i < Session.Players.Count() && i < MAX_PLAYERS; i++) {
 							if (Session.Players[i]->Address == Session.GAddress) {
 								if (!responses[i]) {
 									if (Session.GPacket.Command == NET_REQ_SCENARIO) {
@@ -1156,12 +1238,12 @@ bool Net2Remote_Connect(void)
 				if (send_scenario) {
 					memset(Session.ScenarioRequests, 0, sizeof(Session.ScenarioRequests));
 					Session.RequestCount = 0;
-					for (int i = 1; i < Session.Players.Count(); i++) {
+					for (int i = 1; i < Session.Players.Count() && i < MAX_PLAYERS; i++) {
 						if (responses[i] == NET_REQ_SCENARIO) {
 							Session.ScenarioRequests[Session.RequestCount++] = i;
 						}
 					}
-					Send_Remote_File(Scen->ScenarioName, false, true);
+					Send_Remote_File(Session.Scenarios[Session.Options.ScenarioIndex]->Get_Filename(), false, true);
 				}
 
 				//------------------------------------------------------------------------
@@ -1240,7 +1322,7 @@ INT_PTR CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM
 
 			SendDlgItemMessage(window, IDC_YOURNAME, WM_GETTEXT, 63, (LPARAM)name_buf);
 
-			if (strcmp(name_buf, Session.Handle)) {
+			if (JoinState <= JOIN_NOTHING && strcmp(name_buf, Session.Handle)) {
 				strcpy(Session.Handle, name_buf);
 				Send_Join_Queries(0, 0, 1, 0);
 				_Net2DisplayUsers();
@@ -1278,7 +1360,7 @@ INT_PTR CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM
 
 					gpacket.Command = NET_MESSAGE;
 					strcpy(gpacket.Name, Session.Handle);
-					strcpy(gpacket.Message.Buf, text);
+					snprintf(gpacket.Message.Buf, sizeof(gpacket.Message.Buf), "%s", text);
 					gpacket.Message.Color = Session.ColorIdx;
 					gpacket.Message.NameCRC = Compute_Name_CRC(Session.GameName);
 
@@ -1315,7 +1397,7 @@ INT_PTR CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM
 			int old_game = CurGame;
 			LRESULT sel = SendDlgItemMessage(window, IDC_GAMELIST, LB_GETCURSEL, 0, 0);
 
-			if (sel >= 0 && Net2IsGameListActive) {
+			if (sel >= 0 && sel < Session.Games.Count() && Net2IsGameListActive) {
 				CurGame = sel;
 				strcpy(Session.GameName, Session.Games[sel]->Name);
 			}
@@ -1614,6 +1696,8 @@ INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 	case WM_INITDIALOG: {
 		VerNum.Init_Clipping();
 
+		PutOut.clear();
+
 		srand(NonCriticalRandomNumber(1, 0x7FFF));
 		Seed = rand();
 
@@ -1711,7 +1795,7 @@ INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 
 			gpacket.Command = NET_MESSAGE;
 			strcpy(gpacket.Name, Session.Handle);
-			strcpy(gpacket.Message.Buf, text);
+			snprintf(gpacket.Message.Buf, sizeof(gpacket.Message.Buf), "%s", text);
 			gpacket.Message.Color = Session.ColorIdx;
 			gpacket.Message.NameCRC = Compute_Name_CRC(Session.GameName);
 
@@ -1825,6 +1909,8 @@ INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 		 */
 		case IDC_KICK:
 		{
+			if (Net2GameStarted) return(0);
+
 			HWND userwin = GetDlgItem(WS_Find_Dialog(IDD_MPLAYER_HOST), IDC_USERS);
 
 			Wstring name;
@@ -1850,6 +1936,7 @@ INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 						Session.GPacket.Command = NET_REJECT_JOIN;
 						Session.GPacket.Reject.Why = (int)REJECT_BY_OWNER;
 						Ipx.Send_Global_Message(&Session.GPacket, 455, 1, &Session.Players[index]->Address);
+						PutOut.push_back(Session.Players[index]->Name);
 					}
 				}
 			}
@@ -2006,7 +2093,7 @@ static int Request_To_Join(int join_index)
 		Sound_Effect(Rule->SystemError);
 		return(false);
 	}
-	if ( (Session.Games.Count()<=1) || CurGame > Session.Games.Count()) {
+	if ( (Session.Games.Count()<=1) || CurGame >= Session.Games.Count()) {
 		PMessagePrintf(ColorSystem, Fetch_String(TXT_NOTHING_TO_JOIN));
 		Sound_Effect(Rule->SystemError);
 		return(false);
@@ -2072,6 +2159,8 @@ static int Request_To_Join(int join_index)
 	DebugString("RuleINI ID = %lX\n", RuleINI->Get_Unique_ID());
 	DebugString("FSRuleINI = %lX\n", FSRuleINI.Get_Unique_ID());
 
+	// Until this player asks for another room, only the machine at this address speaks as its host.
+	Session.HostAddress = Session.Games[CurGame]->Address;
 	Ipx.Send_Global_Message(&Session.GPacket, sizeof(GlobalPacketType), 1, &(Session.Games[CurGame]->Address));
 
 	return(true);
@@ -2246,8 +2335,8 @@ static void Send_Join_Queries(int gamenow, int playernow, int chatnow, int init)
 	// expired and there is a currently-selected game, or we're told to do it
 	// right now
 	//------------------------------------------------------------------------
-	if ( ((CurGame > 0) && (CurGame < Session.Games.Count()) &&
-		!player_timer) || playernow) {
+	if ((CurGame >= 0) && (CurGame < Session.Games.Count()) &&
+		(((CurGame > 0) && !player_timer) || playernow)) {
 
 		player_timer = PLAYER_QUERY_TIME;
 
@@ -2366,6 +2455,31 @@ bool Process_Global_Packet(GlobalPacketType *packet, IPXAddressClass *address)
 }	/* end of Process_Global_Packet */
 
 
+static bool Lobby_Is_Host(void)
+{
+	return(WS_Find_Dialog(IDD_MPLAYER_HOST) != NULL);
+}
+
+
+// Did the packet in hand come from the host of the room this machine asked to join or sits in?
+static bool Lobby_From_Host(void)
+{
+	return(!Lobby_Is_Host() && Session.GAddress == Session.HostAddress);
+}
+
+
+// Did the packet in hand come from one of the other seats?
+static bool Lobby_From_Seat(void)
+{
+	for (int i = 1; i < Session.Players.Count(); i++) {
+		if (Session.Players[i]->Address == Session.GAddress) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
 /***********************************************************************************************
  * Get_Join_Responses -- sends queries for the Join Dialog                                     *
  *                                                                                             *
@@ -2407,7 +2521,6 @@ bool Process_Global_Packet(GlobalPacketType *packet, IPXAddressClass *address)
  *=============================================================================================*/
 static void Get_Join_Responses(void)
 {
-	int rc;
 	NodeNameType *who;				// node to add to Games or Players
 	int i;
 	int found;
@@ -2422,8 +2535,9 @@ static void Get_Join_Responses(void)
 	//------------------------------------------------------------------------
 	// If there is no incoming packet, just return
 	//------------------------------------------------------------------------
-	for (Call_Back(); (rc = Ipx.Get_Global_Message (&Session.GPacket, sizeof(Session.GPacket),
-		&Session.GPacketlen, &Session.GAddress, &Session.GProductID)) != 0; Call_Back()) {
+	// Once the host has started the match its seats stand; what still comes belongs to the match.
+	int left = IPXManagerClass::GLOBAL_PER_PASS;
+	for (Call_Back(); left-- > 0 && JoinState < JOIN_GAME_START && Lobby_Get_Packet(Session.GPacket, Session.GPacketlen, Session.GAddress, Session.GProductID); Call_Back()) {
 		if (Session.GProductID != IPXGlobalConnClass::COMMAND_AND_CONQUER2) {
 			continue;
 		}
@@ -2437,18 +2551,30 @@ static void Get_Join_Responses(void)
 		}
 
 		if (Session.GPacket.Command==NET_PREVIEW_MODE) {
-			if (WS_Top_Window_ID() == IDD_MPLAYER_GUEST) {
+			if (WS_Top_Window_ID() == IDD_MPLAYER_GUEST && Lobby_From_Host()) {
 				Receive_Random_Map_Preview();
 			}
 			continue;
 		}
 
 		if (Session.GPacket.Command==NET_REQ_PREVIEW) {
-			if (WS_Top_Window_ID() == IDD_MPLAYER_HOST) {
+			if (WS_Top_Window_ID() == IDD_MPLAYER_HOST && Lobby_From_Seat()) {
 				Send_Preview_To_Guests();
 			}
 			continue;
 		}
+
+		//------------------------------------------------------------------------
+		// A host learns of no games or players this way: its seats come from the
+		// requests to join.  Elsewhere the name of the room this machine asked to
+		// join or sits in belongs to that room's host.
+		//------------------------------------------------------------------------
+		if ((Session.GPacket.Command==NET_ANSWER_GAME || Session.GPacket.Command==NET_ANSWER_PLAYER) &&
+			(Lobby_Is_Host() || (JoinState > JOIN_NOTHING &&
+			!strcmp(Session.GPacket.Name, Session.GameName) && Session.GAddress != Session.HostAddress))) {
+			continue;
+		}
+
 		//------------------------------------------------------------------------
 		// NET_ANSWER_GAME:  Another system is answering our GAME query, so add that
 		// system to our list box if it's new.
@@ -2486,16 +2612,16 @@ static void Get_Join_Responses(void)
 						//............................................................
 						if (JoinState < JOIN_CONFIRMED) {
 							if (Session.Games[i]->Game.IsOpen) {
-								wsprintf(txt,Fetch_String(TXT_S_FORMED_NEW_GAME),
+								snprintf(txt, sizeof(txt), Fetch_String(TXT_S_FORMED_NEW_GAME),
 									Session.GPacket.Name);
 								Sound_Effect(Rule->GameForming);
 							}
 							else {
-								wsprintf(txt,Fetch_String(TXT_GAME_NOW_IN_PROGRESS),
+								snprintf(txt, sizeof(txt), Fetch_String(TXT_GAME_NOW_IN_PROGRESS),
 									Session.GPacket.Name);
 								Sound_Effect(Rule->GameClosed);
 							}
-							PMessagePrintf(ColorSystem, txt);
+							PMessagePrintf(ColorSystem, "%s", txt);
 						}
 					}
 					break;
@@ -2505,13 +2631,13 @@ static void Get_Join_Responses(void)
 			//.....................................................................
 			//	name not found (or addresses are different); add it to 'Games'
 			//.....................................................................
-			if (found==0) {
+			if (found==0 && Session.Games.Count() < 200) {
 
 				//..................................................................
 				// Create a new node structure, fill it in, add it to 'Games'
 				//..................................................................
 				who = new NodeNameType;
-				strcpy(who->Name, Session.GPacket.Name);
+				snprintf(who->Name, sizeof(who->Name), "%s", Session.GPacket.Name);
 				who->Address = Session.GAddress;
 				who->Game.IsOpen = Session.GPacket.GameInfo.IsOpen;
 				who->Game.Addon = Session.GPacket.GameInfo.IsFirestorm;
@@ -2534,9 +2660,9 @@ static void Get_Join_Responses(void)
 				// now available.
 				//..................................................................
 				if (Session.GPacket.GameInfo.IsOpen && JoinState < JOIN_CONFIRMED) {
-					wsprintf(txt,Fetch_String(TXT_S_FORMED_NEW_GAME),
+					snprintf(txt, sizeof(txt), Fetch_String(TXT_S_FORMED_NEW_GAME),
 						Session.GPacket.Name);
-					PMessagePrintf(ColorSystem, txt);
+					PMessagePrintf(ColorSystem, "%s", txt);
 					Sound_Effect(Rule->GameForming);
 				}
 
@@ -2562,10 +2688,18 @@ static void Get_Join_Responses(void)
 				// house into the existing entry, in case they've changed it without
 				//	our knowledge; set the 'found' flag so we won't create a new entry.
 				//..................................................................
-				if (Session.Players[i]->Address==Session.GAddress) {
+				if (Session.Players[i]->Address==Session.GAddress ||
+					!strcmp(Session.Players[i]->Name, Session.GPacket.Name)) {
 					found = 1;
 					break;
 				}
+			}
+
+			//.....................................................................
+			// Don't add this player if every seat is taken.
+			//.....................................................................
+			if (!LobbyRules::Has_Room(Session.Players.Count())) {
+				found = 1;
 			}
 
 			//.....................................................................
@@ -2573,6 +2707,13 @@ static void Get_Join_Responses(void)
 			//.....................................................................
 			if (Session.Games.Count() && Session.GPacket.PlayerInfo.NameCRC !=
 				Compute_Name_CRC(Session.GameName)) {
+				found = 1;
+			}
+
+			//.....................................................................
+			// In a room the host's list says who has a seat.
+			//.....................................................................
+			if (JoinState >= JOIN_CONFIRMED && !Lobby_Is_Listed_Player(Session.GPacket.Name)) {
 				found = 1;
 			}
 
@@ -2593,11 +2734,11 @@ static void Get_Join_Responses(void)
 				// Create & add a node to the Vector
 				//..................................................................
 				who = new NodeNameType;
-				strcpy(who->Name, Session.GPacket.Name);
-				strcpy(who->Player.Serial, Session.GPacket.Serial);
+				snprintf(who->Name, sizeof(who->Name), "%s", Session.GPacket.Name);
+				snprintf(who->Player.Serial, sizeof(who->Player.Serial), "%s", Session.GPacket.Serial);
 				who->Address = Session.GAddress;
-				who->Player.House = Session.GPacket.PlayerInfo.House;
-				who->Player.Color = Session.GPacket.PlayerInfo.Color;
+				who->Player.House = Lobby_Valid_House(Session.GPacket.PlayerInfo.House);
+				who->Player.Color = PlayerColors::Is_Valid(Session.GPacket.PlayerInfo.Color) ? Session.GPacket.PlayerInfo.Color : 0;
 				Session.Players.Add (who);
 
 				//..................................................................
@@ -2637,10 +2778,10 @@ static void Get_Join_Responses(void)
 		// as being confirmed, and start answering queries from other systems
 		//------------------------------------------------------------------------
 		if (Session.GPacket.Command==NET_CONFIRM_JOIN) {
-			if ( JoinState != JOIN_CONFIRMED) {
+			if ( JoinState == JOIN_WAIT_CONFIRM && Lobby_From_Host()) {
 				JoinState = JOIN_CONFIRMED;
-				strcpy (Session.GameName, Session.GPacket.Name);
-				Lobby_Take_Local_House(Session.GPacket.PlayerInfo.House);
+				snprintf(Session.GameName, sizeof(Session.GameName), "%s", Session.GPacket.Name);
+				Lobby_Take_Local_House(Lobby_Valid_House(Session.GPacket.PlayerInfo.House));
 				Session.ColorIdx = PlayerColors::Is_Valid(Session.GPacket.PlayerInfo.Color) ? Session.GPacket.PlayerInfo.Color : 0;
 
 				//...............................................................
@@ -2664,6 +2805,11 @@ static void Get_Join_Responses(void)
 				display_users = true;
 
 				Send_Join_Queries(1, 1, 1, 0);
+			} else if (JoinState <= JOIN_NOTHING || !Lobby_From_Host()) {
+				// The answer to a request this player no longer waits for: its host frees the seat again.
+				GlobalPacketType packet = {};
+				packet.Command = NET_SIGN_OFF;
+				Ipx.Send_Global_Message(&packet, sizeof(packet), 0, &Session.GAddress);
 			}
 			continue;
 		}
@@ -2673,6 +2819,9 @@ static void Get_Join_Responses(void)
 		// the dialog state to its first pop-up state.
 		//------------------------------------------------------------------------
 		if (Session.GPacket.Command==NET_REJECT_JOIN) {
+			if (!Lobby_From_Host() || (JoinState != JOIN_WAIT_CONFIRM && JoinState != JOIN_CONFIRMED)) {
+				continue;
+			}
 			why = REJECT_DUPLICATE_NAME;
 			//.....................................................................
 			// If we're confirmed in a game, broadcast a sign-off to tell all other
@@ -2756,6 +2905,8 @@ static void Get_Join_Responses(void)
 					ODMessageBox(item, 0, Net2Callback, 0);
 				}
 				if ( WS_Top_Window_ID() != IDD_MPLAYER_GAME_LIST ) {
+					// The sign-off is out. A second one could reach the host after the next request to join.
+					JoinState = JOIN_NOTHING;
 					_netresponse = IDCANCEL;
 				}
 				Send_Join_Queries (0, 0, 1, 0);
@@ -2763,12 +2914,20 @@ static void Get_Join_Responses(void)
 			continue;
 		}
 
+		//------------------------------------------------------------------------
+		// NET_PUB_GAMEOPT: A guest is ready or no longer ready, which only the
+		// machine in that seat can say, or the host is sending the game options.
+		//------------------------------------------------------------------------
 		if (Session.GPacket.Command==NET_PUB_GAMEOPT) {
+			bool const ready_mark = Session.GPacket.Options.Buf[0] == 'A';
 			for (i = 0; i < Session.Players.Count(); i++) {
 				if (!strcmp(Session.Players[i]->Name,Session.GPacket.Name)) {
-					if (i != -1 && !Net2GameStarted) {
-						Session.HostAddress = Session.GAddress;
-						DecodePubGameopt(Session.GPacket.Message.Buf, Session.GPacket.Name);
+					if (JoinState == JOIN_CONFIRMED &&
+						(ready_mark ? Session.Players[i]->Address == Session.GAddress : Lobby_From_Host())) {
+						DecodePubGameopt(Session.GPacket.Options.Buf, Session.GPacket.Name);
+						if (!ready_mark && !Lobby_Seats_Known()) {
+							Send_Join_Queries(0, 1, 0, 0);
+						}
 					}
 					break;
 				}
@@ -2776,10 +2935,16 @@ static void Get_Join_Responses(void)
 			continue;
 		}
 
+		//------------------------------------------------------------------------
+		// NET_PRIV_GAMEOPT: A guest is asking the host for another side or color.
+		//------------------------------------------------------------------------
 		if (Session.GPacket.Command==NET_PRIV_GAMEOPT) {
-			char *opts = strdup(Session.GPacket.Message.Buf + 1);
+			if (!Lobby_Is_Host()) {
+				continue;
+			}
+			char *opts = strdup(Session.GPacket.Options.Buf + 1);
 			for (i = 1; i < Session.Players.Count(); i++) {
-				if (!strcmp(Session.Players[i]->Name,Session.GPacket.Name)) {
+				if (!strcmp(Session.Players[i]->Name,Session.GPacket.Name) && Session.Players[i]->Address == Session.GAddress) {
 
 					if (i != -1 && Net2GameStarted != 1) {
 						int oldhouse = Session.Players[i]->Player.House;
@@ -2790,7 +2955,7 @@ static void Get_Join_Responses(void)
 
 						tok = strtok(opts, ",");
 						if (tok) {
-							newhouse = atol(tok);
+							newhouse = Lobby_Valid_House(atol(tok));
 							Session.Players[i]->Player.House = newhouse;
 						}
 
@@ -2855,6 +3020,7 @@ static void Get_Join_Responses(void)
 					if ( JoinState > JOIN_NOTHING && i==CurGame) {
 						JoinState = JOIN_REJECTED;
 						why = REJECT_DISBANDED;
+						PMessagePrintf(ColorSystem, Fetch_String(TXT_GAME_CANCELLED));
 					}
 
 					//...............................................................
@@ -2877,6 +3043,9 @@ static void Get_Join_Responses(void)
 
 					if (CurGame > i) {
 						CurGame--;
+					} else if (CurGame == i) {
+						CurGame = 0;
+						Session.GameName[0] = '\0';
 					}
 					display_games = true;
 					Send_Join_Queries(0, 1, 1, 0);
@@ -2885,9 +3054,11 @@ static void Get_Join_Responses(void)
 
 			bool player_removed = false;
 			//.....................................................................
-			// Remove this name from the list of players
+			// Remove this name from the list of players. In a room the host's list
+			// says who has left, so that all start with the same seats.
 			//.....................................................................
-			for (i = 0; i < Session.Players.Count(); i++) {
+			bool const host_lists = JoinState >= JOIN_CONFIRMED && !Lobby_Is_Host();
+			for (i = 0; !host_lists && i < Session.Players.Count(); i++) {
 
 				//..................................................................
 				//	Name found; remove it
@@ -2939,6 +3110,10 @@ static void Get_Join_Responses(void)
 						EnableWindow(GetDlgItem(GameoptWindow(), IDC_ACCEPT), TRUE);
 					}
 				}
+				if (Lobby_Is_Host()) {
+					Host_Seats_Changed();
+					PumpGameopts(true, true);
+				}
 			}
 
 			display_users = true;
@@ -2948,10 +3123,10 @@ static void Get_Join_Responses(void)
 		//------------------------------------------------------------------------
 		// NET_GO: The game's owner is signalling us to start playing.
 		//------------------------------------------------------------------------
-		else if (Session.GPacket.Command==NET_GO || Session.GPacket.Command==NET_LOADGAME) {
-			if ( JoinState==JOIN_CONFIRMED) {
-				Session.MaxAhead = Session.GPacket.ResponseTime.OneWay;
-				Session.HostAddress = Session.GAddress;
+		else if (Session.GPacket.Command==NET_GO) {
+			if ( JoinState==JOIN_CONFIRMED && GuestAccepted && Lobby_From_Host()) {
+				Session.MaxAhead = LobbyRules::Max_Ahead(Session.GPacket.ResponseTime.OneWay);
+				Limit_Computer_Players();
 				Session.NumPlayers = Session.Players.Count();
 				_netresponse = IDOK;
 				if (Session.GPacket.Command==NET_GO) {
@@ -2962,9 +3137,6 @@ static void Get_Join_Responses(void)
 					} else {
 						Net2GameStarted = true;
 					}
-				} else if (Session.GPacket.Command==NET_LOADGAME) {
-					JoinState = JOIN_GAME_START_LOAD;
-					Net2ReadyToGo(1);
 				}
 			}
 			continue;
@@ -2991,7 +3163,7 @@ static void Get_Join_Responses(void)
 			else {
 				for (i = 0; i < Session.Chat.Count(); i++) {
 					if (Session.Chat[i]->Address==Session.GAddress) {
-						strcpy (Session.Chat[i]->Name, Session.GPacket.Name);
+						snprintf(Session.Chat[i]->Name, sizeof(Session.Chat[i]->Name), "%s", Session.GPacket.Name);
 						Session.Chat[i]->Chat.LastTime = TickCount;
 						Session.Chat[i]->Chat.LastChance = 0;
 						Session.Chat[i]->Chat.Color = Session.GPacket.Chat.Color;
@@ -3003,9 +3175,9 @@ static void Get_Join_Responses(void)
 			//.....................................................................
 			// Add a new node to the list
 			//.....................................................................
-			if (!found) {
+			if (!found && Session.Chat.Count() < 200) {
 				who = new NodeNameType;
-				strcpy (who->Name, Session.GPacket.Name);
+				snprintf(who->Name, sizeof(who->Name), "%s", Session.GPacket.Name);
 				who->Address = Session.GAddress;
 				who->Chat.LastTime = TickCount;
 				who->Chat.LastChance = 0;
@@ -3053,7 +3225,7 @@ static void Get_Join_Responses(void)
 			// If we're in a game, the sender must be in our game.
 			//.....................................................................
 			if ( JoinState==JOIN_CONFIRMED) {
-				if (Session.GPacket.Message.NameCRC ==
+				if ((Lobby_From_Host() || Lobby_From_Seat()) && Session.GPacket.Message.NameCRC ==
 					Compute_Name_CRC(Session.GameName)) {
 					PMessagePrintf(ColorUser, "[%s] %s", Session.GPacket.Name, Session.GPacket.Message.Buf);
 					Sound_Effect(Rule->IncomingMessage, 1.0, 0);
@@ -3075,7 +3247,8 @@ static void Get_Join_Responses(void)
 		if (Session.GPacket.Command==NET_QUERY_JOIN) {
 			GlobalPacketType packet = {};
 
-			if (!Session.Players.Count()) {
+			// A room is joined through its host.
+			if (!Lobby_Is_Host() || !Session.Players.Count()) {
 				memset (&packet, 0, sizeof(GlobalPacketType));
 				packet.Command = NET_REJECT_JOIN;
 				packet.Reject.Why = (int)REJECT_DISBANDED;
@@ -3085,17 +3258,28 @@ static void Get_Join_Responses(void)
 			}
 
 			//.....................................................................
+			// A machine that asks to join sits nowhere yet: a seat it still has here
+			// is from before its game was restarted.
+			//.....................................................................
+			for (i = Session.Players.Count() - 1; i > 0; i--) {
+				NodeNameType * const seat = Session.Players[i];
+				if (seat->Address == Session.GAddress) {
+					Session.Players.Delete_Index(i);
+					delete seat;
+					Host_Seats_Changed();
+					display_users = true;
+				}
+			}
+
+			//.....................................................................
 			// See if this name is unique:
 			// - If the name matches, but the address is different, reject this player
-			// - If the name & address match, this packet must be a re-send of a
-			//	  previous request; in this case, do nothing.  The other player must have
-			//   received my CONFIRM_JOIN packet (since it was sent with an ACK
-			//   required), so we can ignore this resend.
+			// - The name & address cannot both match any more, see above.
 			//.....................................................................
 			found = 0;
 			resend = 0;
 			for (i = 1; i < Session.Players.Count(); i++) {
-				if (!strcmp(Session.Players[i]->Name,Session.GPacket.Name)) {
+				if (!stricmp(Session.Players[i]->Name,Session.GPacket.Name)) {
 					if (Session.Players[i]->Address != Session.GAddress) {
 						found = 1;
 					}
@@ -3108,7 +3292,7 @@ static void Get_Join_Responses(void)
 			//.....................................................................
 			// If his name is the same as mine, treat it like a duplicate name
 			//.....................................................................
-			if (!strcmp (Session.Players[0]->Name, Session.GPacket.Name)) {
+			if (!stricmp (Session.Players[0]->Name, Session.GPacket.Name)) {
 				found = 1;
 			}
 
@@ -3163,7 +3347,7 @@ static void Get_Join_Responses(void)
 			}
 			int dups = 0;
 			for (i = 0; i < Session.Players.Count(); i++) {
-				if (!strcmp(Session.Players[i]->Player.Serial, Session.GPacket.Serial)) {
+				if (LobbyRules::Is_Full_Serial(Session.GPacket.Serial) && !strcmp(Session.Players[i]->Player.Serial, Session.GPacket.Serial)) {
 					dups++;
 				}
 			}
@@ -3234,10 +3418,10 @@ static void Get_Join_Responses(void)
 				// Add node to the Vector list
 				//..................................................................
 				who = new NodeNameType;
-				strcpy(who->Name, Session.GPacket.Name);
+				snprintf(who->Name, sizeof(who->Name), "%s", Session.GPacket.Name);
 				who->Address = Session.GAddress;
-				who->Player.House = Session.GPacket.PlayerInfo.House;
-				strcpy(who->Player.Serial, Session.GPacket.Serial);
+				who->Player.House = Lobby_Valid_House(Session.GPacket.PlayerInfo.House);
+				snprintf(who->Player.Serial, sizeof(who->Player.Serial), "%s", Session.GPacket.Serial);
 
 				//..................................................................
 				//	Set player's color; if requested color isn't used, give it to him;
@@ -3252,11 +3436,9 @@ static void Get_Join_Responses(void)
 				who->Player.Color = newcolor;
 				Session.Players.Add (who);
 
-				for (i = 0; i < Session.Players.Count(); i++) {
-					if (strcmp(Session.Players[i]->Name, Session.GameName)) {
-						Session.Players[i]->Player.Status = 0;
-					}
-				}
+				// Putting him out was meant for the seat he had before.
+				std::erase(PutOut, who->Name);
+				Host_Seats_Changed();
 
 				//..................................................................
 				// Send a confirmation packet
@@ -3307,8 +3489,7 @@ static void Get_Join_Responses(void)
 }	/* end of Get_Join_Responses */
 
 
-/// The load_game argument separates NET_GO from NET_LOADGAME, but both cases are treated
-/// alike here, so the argument is vestigial.
+// The load_game argument is vestigial: the only caller passes 0, and nothing here reads it.
 
 /// <summary>
 /// Determines if this machine is ready for the game to begin.
@@ -3325,6 +3506,37 @@ bool Net2ReadyToGo(int load_game)
 
 	Ipx.Set_Timing(Ipx.Global_Response_Time() + 2 > 30 ? Ipx.Global_Response_Time () + 2 : 30, (unsigned int) -1, 1000);
 
+	auto sign_off = [&](void) {
+		memset (&packet, 0, sizeof(packet));
+
+		packet.Command = NET_SIGN_OFF;
+		strcpy (packet.Name, Session.Handle);
+
+		//..................................................................
+		// Don't send myself the message.
+		//..................................................................
+		for (i = 1; i < Session.Chat.Count(); i++) {
+			Ipx.Send_Global_Message (&packet, sizeof(packet), 1, &(Session.Chat[i]->Address));
+			Call_Back();
+		}
+
+		Ipx.Send_Global_Message(&packet, sizeof (packet), 0, NULL);
+		while (Ipx.Global_Num_Send() > 0 && Ipx.Service() != 0) {
+			Call_Back();
+		}
+	};
+	// A map whose landscape is not installed here is refused, whether it was here already or came from the host.
+	auto is_theater_missing = [&](void) {
+		TheaterType const theater = Map_File_Theater(Session.ScenarioFileName);
+		if (Theater_Is_Installed(theater)) {
+			return(false);
+		}
+		Session.Options.ScenarioIndex = -1;
+		WWMessageBox().Process(Theater_Missing_Text(Session.ScenarioFileName, theater).c_str(), TXT_OK);
+		sign_off();
+		return(true);
+	};
+
 	/*
 	**	If the scenario that the host wants to play doesnt exist locally then we
 	**	need to request that it is sent. If we can identify the scenario locally then
@@ -3332,6 +3544,9 @@ bool Net2ReadyToGo(int load_game)
 	*/
 	if (Find_Local_Scenario (Session.ScenarioFileName, Session.ScenarioFileLength, Session.ScenarioDigest, Session.ScenarioIsOfficial) == true) {
 		DebugString("Found local scenario, file name is %s\n", Session.ScenarioFileName);
+		if (is_theater_missing()) {
+			return(false);
+		}
 
 		/*
 		** We have the scenario. Tell the host that I am ready to go.
@@ -3352,24 +3567,17 @@ bool Net2ReadyToGo(int load_game)
 
 		if ((Session.ScenarioIsOfficial && strcmpi(Session.ScenarioFileName, RANDOM_MAP_FILE_NAME) != 0) || !Get_File_From_Host(Session.ScenarioFileName, sizeof(Session.ScenarioFileName), true)) {
 			Session.Options.ScenarioIndex = -1;
-			WWMessageBox().Process(TXT_UNABLE_PLAY_WAAUGH, TXT_OK);
-			memset (&packet, 0, sizeof(packet));
-
-			packet.Command = NET_SIGN_OFF;
-			strcpy (packet.Name, Session.Handle);
-
-			//..................................................................
-			// Don't send myself the message.
-			//..................................................................
-			for (i = 1; i < Session.Chat.Count(); i++) {
-				Ipx.Send_Global_Message (&packet, sizeof(packet), 1, &(Session.Chat[i]->Address));
-				Call_Back();
+			if (!Session.ScenarioIsOfficial && Own_Map_In_The_Way(Session.ScenarioFileName)) {
+				char text[LobbyRules::MAX_NAME_LENGTH + 128];
+				snprintf(text, sizeof(text), OWN_MAP_TEXT, Session.ScenarioFileName);
+				WWMessageBox().Process(text, TXT_OK);
+			} else {
+				WWMessageBox().Process(TXT_UNABLE_PLAY_WAAUGH, TXT_OK);
 			}
-
-			Ipx.Send_Global_Message(&packet, sizeof (packet), 0, NULL);
-			while (Ipx.Global_Num_Send() > 0 && Ipx.Service() != 0) {
-				Call_Back();
-			}
+			sign_off();
+			return(false);
+		}
+		if (is_theater_missing()) {
 			return(false);
 		}
 	}
@@ -3377,7 +3585,7 @@ bool Net2ReadyToGo(int load_game)
 	//---------------------------------------------------------------------
 	// Prepare to load the scenario.
 	//---------------------------------------------------------------------
-	strcpy(Scen->ScenarioName, Session.ScenarioFileName);
+	snprintf(Scen->ScenarioName, sizeof(Scen->ScenarioName), "%s", Session.ScenarioFileName);
 	int retrydelta = Ipx.Global_Response_Time();
 	if (retrydelta < 20) {
 		DebugString("IPX.Global_Response_Time() == %d. Adjusting to 20\n", retrydelta);
@@ -3407,6 +3615,9 @@ INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wpa
 	switch (message) {
 
 	case WM_INITDIALOG: {
+		GuestAccepted = false;
+		LobbyList = 0;
+		LobbySeatsSince = 0;
 		SendDlgItemMessage(window, IDC_YOURSIDE, CB_RESETCONTENT, 0, 0);
 
 		int sel_index2 = 0;
@@ -3449,10 +3660,36 @@ INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wpa
 		switch (LOWORD(wparam)) {
 
 		case IDC_ACCEPT: {
-			Session.Players[0]->Player.Status = 1;
+			if (Session.Players.Count() == 0) return(0);
+
+			if (!Lobby_Seats_Known()) {
+				PMessagePrintf(ColorSystem, "Not every player is known yet. Try again in a moment.");
+				return(0);
+			}
+
+			// The host's map cannot be stored over a different one of the player's own: say so before the start.
+			bool const found = Find_Local_Scenario(Session.ScenarioFileName, Session.ScenarioFileLength, Session.ScenarioDigest, Session.ScenarioIsOfficial);
+			if (!found && !Session.ScenarioIsOfficial && Is_Listed_Map(Session.ScenarioFileName) && Own_Map_In_The_Way(Session.ScenarioFileName)) {
+				PMessagePrintf(ColorSystem, OWN_MAP_TEXT, Session.ScenarioFileName);
+				return(0);
+			}
+			// A random map comes with the start only; Net2ReadyToGo looks at it then.
+			TheaterType const theater = stricmp(Session.ScenarioFileName, RANDOM_MAP_FILE_NAME) != 0 ? Map_File_Theater(Session.ScenarioFileName) : THEATER_TEMPERATE;
+			if (!Theater_Is_Installed(theater)) {
+				PMessagePrintf(ColorSystem, "%s", Theater_Missing_Text(Session.ScenarioFileName, theater).c_str());
+				return(0);
+			}
+			// One of the game's own maps is never sent.
+			if (!found && Session.ScenarioIsOfficial && strcmpi(Session.ScenarioFileName, RANDOM_MAP_FILE_NAME) != 0) {
+				PMessagePrintf(ColorSystem, Fetch_String(TXT_UNABLE_PLAY_WAAUGH));
+				return(0);
+			}
+
+			GuestAccepted = true;
+			Session.Players[0]->Player.Status = LobbyList;
 
 			char dest[64];
-			sprintf(dest, "A1");
+			sprintf(dest, "A%d", LobbyList);
 			SendPublicGameopts(dest);
 
 			EnableWindow(GetDlgItem(window, IDC_ACCEPT), FALSE);
@@ -3507,7 +3744,7 @@ INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wpa
 
 					gpacket.Command = NET_MESSAGE;
 					strcpy(gpacket.Name, Session.Handle);
-					strcpy(gpacket.Message.Buf, text);
+					snprintf(gpacket.Message.Buf, sizeof(gpacket.Message.Buf), "%s", text);
 					gpacket.Message.Color = Session.ColorIdx;
 					gpacket.Message.NameCRC = Compute_Name_CRC(Session.GameName);
 
@@ -3700,7 +3937,8 @@ void Net2_Shell_Select_Game(int sel, bool join)
 
 void Net2_Shell_Set_Name(char const * name)
 {
-	if (name == NULL || name[0] == '\0' || strcmp(name, Session.Handle) == 0) {
+	// The host seats a player under the name he asked with.
+	if (JoinState > JOIN_NOTHING || name == NULL || name[0] == '\0' || strcmp(name, Session.Handle) == 0) {
 		return;
 	}
 	strncpy(Session.Handle, name, sizeof(Session.Handle) - 1);
@@ -3886,7 +4124,7 @@ void Net2_Shell_Set_Scenario(int index)
 /// </summary>
 void Net2_Shell_Kick(int index)
 {
-	if (WS_Find_Dialog(IDD_MPLAYER_HOST) == NULL || index <= 0 || index >= Session.Players.Count()) {
+	if (Net2GameStarted || WS_Find_Dialog(IDD_MPLAYER_HOST) == NULL || index <= 0 || index >= Session.Players.Count()) {
 		return;
 	}
 	if (strcmp(Session.Players[index]->Name, Session.Handle) == 0) {
@@ -3896,5 +4134,6 @@ void Net2_Shell_Kick(int index)
 	Session.GPacket.Command = NET_REJECT_JOIN;
 	Session.GPacket.Reject.Why = (int)REJECT_BY_OWNER;
 	Ipx.Send_Global_Message(&Session.GPacket, 455, 1, &Session.Players[index]->Address);
+	PutOut.push_back(Session.Players[index]->Name);
 	_Net2DisplayUsers();
 }

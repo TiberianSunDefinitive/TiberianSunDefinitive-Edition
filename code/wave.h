@@ -21,7 +21,7 @@ class WaveClass : public ObjectClass
 		typedef ObjectClass BASECLASS;
 
 	public:
-		WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target);
+		WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, AbstractClass * target);
 		WaveClass(void);
 		virtual ~WaveClass(void) override;
 
@@ -57,6 +57,7 @@ class WaveClass : public ObjectClass
 		double Fetch_Fade_Progress(void) const { return FadeProgress; }
 		bool Is_Wave_Active(void) const { return IsWaveActive; }
 		int Fetch_Wave_Life(void) const { return WaveEC; }
+		TechnoClass const * Fetch_Source(void) const { return Source; }
 
 	private:
 		void Set_Sonic_Pixel(int x, int xoff, int y, int yscreen, unsigned short * buffer, Rect const & cliprect) const;
@@ -75,10 +76,10 @@ class WaveClass : public ObjectClass
 
 	private:
 		/*
-		 * This is the object that the wave was fired at. A sonic wave stays tethered to it,
+		 * This is what the wave was fired at, an object or a cell. A sonic wave stays tethered to it,
 		 * and stops growing and fades once the firer stops aiming at it or it strays too far.
 		 */
-		TechnoClass * Target;
+		AbstractClass * Target;
 
 		/*
 		 * This specifies what kind of wave this is. It selects the drawing and logic

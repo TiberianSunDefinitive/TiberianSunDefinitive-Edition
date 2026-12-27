@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <bcrypt.h>
+#include <wincrypt.h>
 
 #include <fcntl.h>
 #include <io.h>
@@ -426,6 +427,7 @@ struct SavedAuthTokens {
     std::string refreshToken;
     discordpp::AuthorizationTokenType tokenType = discordpp::AuthorizationTokenType::Bearer;
     int64_t expiresAt = 0;
+    bool saveFailed = false;   // The rewrite of an old file did not work.
 };
 
 int64_t NowEpochSeconds()
@@ -452,68 +454,55 @@ std::filesystem::path Utf8ToPath(std::string_view utf8)
     return std::filesystem::path(u8);
 }
 
-SavedAuthTokens LoadAuthTokens(std::string const& path)
+// The two sign-in values are stored as this mark and the base64 of their protected bytes.
+constexpr std::string_view kProtectedMark = "dpapi1:";
+constexpr char const* kNotSavedText = "The Discord sign-in could not be saved; sign in again in Options after the next start.";
+
+// Only the current Windows user on this computer can open the result. Empty means it could not be protected.
+std::string ProtectValue(std::string const& plain)
 {
-    SavedAuthTokens result;
-    if (path.empty()) return result;
-
-    std::ifstream in(Utf8ToPath(path), std::ios::binary);
-    if (!in.is_open()) return result;
-
-    std::string line;
-    bool inSection = false;
-    while (std::getline(in, line)) {
-        std::string trimmed = TrimAscii(line);
-        if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#') continue;
-        if (trimmed.front() == '[' && trimmed.back() == ']') {
-            inSection = (trimmed == "[DiscordAuth]");
-            continue;
-        }
-        if (!inSection) continue;
-        size_t eq = trimmed.find('=');
-        if (eq == std::string::npos) continue;
-        std::string key = TrimAscii(trimmed.substr(0, eq));
-        std::string val = TrimAscii(trimmed.substr(eq + 1));
-        if (key == "AccessToken") {
-            result.accessToken = val;
-        } else if (key == "RefreshToken") {
-            result.refreshToken = val;
-        } else if (key == "TokenType") {
-            if (val == "0") result.tokenType = discordpp::AuthorizationTokenType::User;
-            else result.tokenType = discordpp::AuthorizationTokenType::Bearer;
-        } else if (key == "ExpiresAt" && !val.empty()) {
-            try { result.expiresAt = std::stoll(val); } catch (...) { result.expiresAt = 0; }
+    DATA_BLOB in{ static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE*>(const_cast<char*>(plain.data())) };
+    DATA_BLOB out{};
+    if (!CryptProtectData(&in, L"discord-bridge", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
+    DWORD const flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    DWORD size = 0;
+    std::string text;
+    if (CryptBinaryToStringA(out.pbData, out.cbData, flags, nullptr, &size) && size > 0) {
+        text.resize(size);
+        if (CryptBinaryToStringA(out.pbData, out.cbData, flags, text.data(), &size)) {
+            text.resize(size);
+            text.insert(0, kProtectedMark);
+        } else {
+            text.clear();
         }
     }
-    return result;
+    LocalFree(out.pbData);
+    return text;
 }
 
-bool SaveAuthTokens(std::string const& path, SavedAuthTokens const& tokens)
+// Empty when the value is not a protected one, is damaged, or belongs to another user or computer.
+std::string UnprotectValue(std::string const& stored)
 {
-    if (path.empty()) return false;
-    try {
-        std::filesystem::path filePath = Utf8ToPath(path);
-        if (filePath.has_parent_path()) {
-            std::filesystem::create_directories(filePath.parent_path());
-        }
-        std::ofstream out(filePath, std::ios::binary | std::ios::trunc);
-        if (!out.is_open()) return false;
-        out << "[DiscordAuth]\r\n";
-        if (!tokens.accessToken.empty()) {
-            out << "AccessToken=" << tokens.accessToken << "\r\n";
-        }
-        if (!tokens.refreshToken.empty()) {
-            out << "RefreshToken=" << tokens.refreshToken << "\r\n";
-        }
-        out << "TokenType=" << (tokens.tokenType == discordpp::AuthorizationTokenType::User ? "0" : "1") << "\r\n";
-        if (tokens.expiresAt > 0) {
-            out << "ExpiresAt=" << tokens.expiresAt << "\r\n";
-        }
-        out.flush();
-        return out.good();
-    } catch (...) {
-        return false;
-    }
+    if (stored.compare(0, kProtectedMark.size(), kProtectedMark) != 0) return {};
+    char const* text = stored.c_str() + kProtectedMark.size();
+    DWORD const length = static_cast<DWORD>(stored.size() - kProtectedMark.size());
+    DWORD size = 0;
+    if (length == 0 || !CryptStringToBinaryA(text, length, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr) || size == 0) return {};
+    std::vector<BYTE> bytes(size);
+    if (!CryptStringToBinaryA(text, length, CRYPT_STRING_BASE64, bytes.data(), &size, nullptr, nullptr)) return {};
+    DATA_BLOB in{ size, bytes.data() };
+    DATA_BLOB out{};
+    if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
+    std::string plain(reinterpret_cast<char const*>(out.pbData), out.cbData);
+    SecureZeroMemory(out.pbData, out.cbData);
+    LocalFree(out.pbData);
+    return plain;
+}
+
+std::filesystem::path AuthTempPath(std::filesystem::path path)
+{
+    path += ".new";
+    return path;
 }
 
 void ClearAuthTokens(std::string const& path)
@@ -523,8 +512,118 @@ void ClearAuthTokens(std::string const& path)
         std::filesystem::path filePath = Utf8ToPath(path);
         std::error_code ec;
         std::filesystem::remove(filePath, ec);
+        std::filesystem::remove(AuthTempPath(filePath), ec);
     } catch (...) {
     }
+}
+
+// Writes a new file and puts it in place of the old one. A file that could not be replaced is removed if it can be.
+bool SaveAuthTokens(std::string const& path, SavedAuthTokens const& tokens)
+{
+    if (path.empty()) return false;
+    try {
+        std::string const access = tokens.accessToken.empty() ? std::string() : ProtectValue(tokens.accessToken);
+        std::string const refresh = tokens.refreshToken.empty() ? std::string() : ProtectValue(tokens.refreshToken);
+        if (access.empty() != tokens.accessToken.empty() || refresh.empty() != tokens.refreshToken.empty()) {
+            ClearAuthTokens(path);
+            return false;
+        }
+        std::filesystem::path filePath = Utf8ToPath(path);
+        if (filePath.has_parent_path()) {
+            std::filesystem::create_directories(filePath.parent_path());
+        }
+        std::filesystem::path const tempPath = AuthTempPath(filePath);
+        bool written = false;
+        {
+            std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
+            if (out.is_open()) {
+                out << "[DiscordAuth]\r\n";
+                out << "Version=2\r\n";
+                if (!access.empty()) {
+                    out << "AccessToken=" << access << "\r\n";
+                }
+                if (!refresh.empty()) {
+                    out << "RefreshToken=" << refresh << "\r\n";
+                }
+                out << "TokenType=" << (tokens.tokenType == discordpp::AuthorizationTokenType::User ? "0" : "1") << "\r\n";
+                if (tokens.expiresAt > 0) {
+                    out << "ExpiresAt=" << tokens.expiresAt << "\r\n";
+                }
+                out.flush();
+                written = out.good();
+            }
+        }
+        // Another program may hold either file for a moment.
+        for (int attempt = 0; written && attempt < 10; ++attempt) {
+            if (attempt > 0) Sleep(50);
+            if (MoveFileExW(tempPath.c_str(), filePath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                return true;
+            }
+        }
+        ClearAuthTokens(path);
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
+// A file from an earlier build holds the values readable: it is taken over and rewritten protected.
+// Values that cannot be opened count as not signed in.
+SavedAuthTokens LoadAuthTokens(std::string const& path)
+{
+    SavedAuthTokens result;
+    if (path.empty()) return result;
+
+    bool isProtected = false;
+    {
+        std::ifstream in(Utf8ToPath(path), std::ios::binary);
+        if (!in.is_open()) return result;
+
+        std::string line;
+        bool inSection = false;
+        while (std::getline(in, line)) {
+            std::string trimmed = TrimAscii(line);
+            if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#') continue;
+            if (trimmed.front() == '[' && trimmed.back() == ']') {
+                inSection = (trimmed == "[DiscordAuth]");
+                continue;
+            }
+            if (!inSection) continue;
+            size_t eq = trimmed.find('=');
+            if (eq == std::string::npos) continue;
+            std::string key = TrimAscii(trimmed.substr(0, eq));
+            std::string val = TrimAscii(trimmed.substr(eq + 1));
+            if (key == "Version") {
+                isProtected = true;
+            } else if (key == "AccessToken") {
+                result.accessToken = val;
+            } else if (key == "RefreshToken") {
+                result.refreshToken = val;
+            } else if (key == "TokenType") {
+                if (val == "0") result.tokenType = discordpp::AuthorizationTokenType::User;
+                else result.tokenType = discordpp::AuthorizationTokenType::Bearer;
+            } else if (key == "ExpiresAt" && !val.empty()) {
+                try { result.expiresAt = std::stoll(val); } catch (...) { result.expiresAt = 0; }
+            }
+        }
+    }
+
+    // A protected value in a file that lost its version line is still opened as one.
+    if (result.accessToken.starts_with(kProtectedMark) || result.refreshToken.starts_with(kProtectedMark)) {
+        isProtected = true;
+    }
+    if (isProtected) {
+        std::string const access = UnprotectValue(result.accessToken);
+        std::string const refresh = UnprotectValue(result.refreshToken);
+        if (access.empty() != result.accessToken.empty() || refresh.empty() != result.refreshToken.empty()) {
+            return SavedAuthTokens{};
+        }
+        result.accessToken = access;
+        result.refreshToken = refresh;
+    } else if (!result.accessToken.empty() || !result.refreshToken.empty()) {
+        result.saveFailed = !SaveAuthTokens(path, result);
+    }
+    return result;
 }
 
 // -----------------------------------------------------------------------------
@@ -824,16 +923,22 @@ public:
         cachedRefreshToken_ = saved.refreshToken;
         cachedTokenType_ = saved.tokenType;
         cachedExpiresAt_ = saved.expiresAt;
+        if (saved.saveFailed) {
+            EmitLog("warning", kNotSavedText);
+        }
+        // A saved access token that is still valid is used as it is: a refresh spends both saved
+        // tokens, so it only runs once the access token has expired (or the SDK says it is about to).
         int64_t const nowEpoch = NowEpochSeconds();
         bool const hasValidAccess = !saved.accessToken.empty() &&
             (saved.expiresAt == 0 || nowEpoch + 120 < saved.expiresAt);
-        bool const nearExpiry = saved.expiresAt > 0 && (nowEpoch + 43200 >= saved.expiresAt);
-        if (cfg_.appId != 0 && hasValidAccess && !(nearExpiry && !saved.refreshToken.empty())) {
+        EmitLog("info", std::string("Saved Discord session: access ") +
+            (saved.accessToken.empty() ? "none" : (hasValidAccess ? "valid" : "expired")) +
+            (saved.expiresAt > nowEpoch ? " (" + std::to_string((saved.expiresAt - nowEpoch) / 3600) + " h left)" : std::string()) +
+            ", refresh " + (saved.refreshToken.empty() ? "none" : "present"));
+        if (cfg_.appId != 0 && hasValidAccess) {
             RestoreSavedAccessToken(saved);
         } else if (cfg_.appId != 0 && !saved.refreshToken.empty()) {
-            StartTokenRefresh(saved.refreshToken, false, hasValidAccess);
-        } else if (cfg_.appId != 0 && hasValidAccess) {
-            RestoreSavedAccessToken(saved);
+            StartTokenRefresh(saved.refreshToken, false, false);
         } else {
             EmitAuthState("disconnected", false, false, 0, "", "", "Not connected to Discord account");
         }
@@ -959,7 +1064,7 @@ private:
     SteadyClock::time_point mmStartTime_{};
     std::unordered_map<std::string, std::string> mmMemberMeta_;
 
-    // Active room lobby (`TSRL1...`)
+    // Active room lobby (`TSRL2...`)
     std::string roomSecret_;
     std::string activeRoomSecret_;
     uint64_t roomLobbyId_ = 0;
@@ -1094,7 +1199,7 @@ private:
 
         client_->SetTokenExpirationCallback([this]() {
             if (!cachedRefreshToken_.empty() && cfg_.appId != 0) {
-                StartTokenRefresh(cachedRefreshToken_, true);
+                StartTokenRefresh(cachedRefreshToken_, true, true);
             } else {
                 EmitAuthError("token_expired", "Discord session expired; reconnect required.");
             }
@@ -1236,7 +1341,9 @@ private:
             toSave.refreshToken = cachedRefreshToken_;
             toSave.tokenType = tokenType;
             toSave.expiresAt = cachedExpiresAt_;
-            SaveAuthTokens(cfg_.authFile, toSave);
+            if (!cfg_.authFile.empty() && !SaveAuthTokens(cfg_.authFile, toSave)) {
+                EmitLog("warning", kNotSavedText);
+            }
         }
 
         if (cfg_.gamePid > 0) {
@@ -1322,7 +1429,7 @@ private:
         bool silentExpirationRefresh,
         bool fallbackToCachedAccess = false)
     {
-        if (cfg_.appId == 0 || refreshToken.empty()) return;
+        if (cfg_.appId == 0 || refreshToken.empty() || refreshToken != cachedRefreshToken_) return;
         authInFlight_ = true;
         if (!silentExpirationRefresh) {
             EmitAuthState("refreshing", false, false, currentUserId_, currentUsername_, currentDisplayName_, "Refreshing Discord login...");
@@ -1337,32 +1444,41 @@ private:
                 discordpp::AuthorizationTokenType tokenType,
                 int32_t expiresIn,
                 std::string) {
+                // The player disconnected, or a newer sign-in took this one's place.
+                if (refreshToken != cachedRefreshToken_) return;
                 if (!res.Successful()) {
-                    if (fallbackToCachedAccess && !cachedAccessToken_.empty() &&
-                        (cachedExpiresAt_ == 0 || NowEpochSeconds() + 120 < cachedExpiresAt_)) {
-                        EmitLog("info", "Discord RefreshToken unavailable; continuing with valid saved access token.");
-                        ApplyTokenAndConnect(
-                            cachedAccessToken_,
-                            cachedRefreshToken_,
-                            cachedTokenType_,
-                            cachedExpiresAt_,
-                            false,
-                            false);
+                    std::string err = FormatResultError(res);
+                    bool const accessStillValid = !cachedAccessToken_.empty() &&
+                        (cachedExpiresAt_ == 0 || NowEpochSeconds() + 120 < cachedExpiresAt_);
+                    if (fallbackToCachedAccess && accessStillValid) {
+                        EmitLog("warning", "Discord token refresh failed (" + err + "); the saved access token stays in use until it expires.");
+                        if (!sdkReady_) {
+                            ApplyTokenAndConnect(
+                                cachedAccessToken_,
+                                cachedRefreshToken_,
+                                cachedTokenType_,
+                                cachedExpiresAt_,
+                                false,
+                                false);
+                        }
                         return;
                     }
 
                     authInFlight_ = false;
-                    std::string err = FormatResultError(res);
+                    // Only a refresh token Discord no longer accepts is forgotten. Any other answer
+                    // (invalid_client is an application setting; network errors pass) keeps the saved
+                    // tokens, so the next start tries again instead of asking the player to sign in.
                     std::string body = res.ResponseBody();
                     bool const invalidGrant = ContainsAsciiInsensitive(body, "invalid_grant") ||
                         ContainsAsciiInsensitive(err, "invalid_grant");
-                    if (res.Type() == discordpp::ErrorType::HTTPError &&
-                        (static_cast<int>(res.Status()) == 400 || static_cast<int>(res.Status()) == 401) &&
-                        (invalidGrant || cachedAccessToken_.empty())) {
+                    if (invalidGrant) {
                         cachedAccessToken_.clear();
                         cachedRefreshToken_.clear();
                         cachedExpiresAt_ = 0;
                         ClearAuthTokens(cfg_.authFile);
+                        EmitLog("warning", "Discord no longer accepts the saved session; sign in again in Options.");
+                    } else {
+                        EmitLog("warning", "Discord token refresh failed; the saved session is kept for the next start.");
                     }
                     if (!silentExpirationRefresh) {
                         EmitAuthError("refresh_token", err, res.ErrorCode(), static_cast<int32_t>(res.Status()));
@@ -2534,13 +2650,23 @@ bool ParseArgs(int argc, char** argv, BridgeConfig& cfg)
 
 } // namespace
 
-int main(int argc, char** argv)
+int wmain(int argc, wchar_t** wideArgv)
 {
+    // The arguments arrive as UTF-16; everything here works with UTF-8.
+    std::vector<std::string> args(argc);
+    std::vector<char*> argv(argc);
+    for (int i = 0; i < argc; ++i) {
+        int const size = WideCharToMultiByte(CP_UTF8, 0, wideArgv[i], -1, nullptr, 0, nullptr, nullptr);
+        args[i].resize(size > 0 ? size : 1);
+        WideCharToMultiByte(CP_UTF8, 0, wideArgv[i], -1, args[i].data(), size, nullptr, nullptr);
+        argv[i] = args[i].data();
+    }
+
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 
     BridgeConfig cfg;
-    if (!ParseArgs(argc, argv, cfg)) {
+    if (!ParseArgs(argc, argv.data(), cfg)) {
         std::fprintf(stderr, "Invalid command-line arguments\n");
         return 2;
     }

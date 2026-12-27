@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <iterator>
+#include <map>
 #include <optional>
 #include <span>
 #include <utility>
@@ -25,28 +27,38 @@
 /*
  * The host-arbitrated drop agreement. A machine whose route to a player stays dead no longer removes
  * that player on its own. It holds its frames and reports to the match master; the master asks every
- * machine for the last frame it ran and the number of the player's commands it holds, picks the victim
- * when two players report each other, and announces one cut-off: the highest frame and the highest
- * count anybody reported. A machine that holds more of the player's commands than another relays the
- * missing ones, everybody removes the player's connection and runs on to one agreed removal frame
- * (the first frame after the cut-off that runs the DoList), where the same REMOVEPLAYER executes everywhere.
+ * machine to hold and to say how many of the player's commands it has. Whether the player goes, the
+ * master decides from what it knows itself: the player left, the master no longer hears it either, or it
+ * has held the master up for the whole time limit again and again.
+ * It then collects the commands it lacks from the others and announces one cut-off, a frame no machine
+ * has passed and a count of commands it holds itself. A machine that lacks some asks the others for them,
+ * everybody removes the player's connection and runs on to one agreed removal frame (the first frame
+ * after the cut-off that runs the DoList), where the same REMOVEPLAYER executes everywhere. A machine that
+ * cannot meet the numbers plays on all the same: the checksum tells whether it mattered.
  *
- * Everything here is a function of the reports and the master's announcement, never of a local clock
- * except the time limits, which only decide when a machine stops waiting.
+ * A player only some machines cannot hear stays: detour.h describes how the master helps those out.
+ *
+ * What the machines have to agree on comes from an announced decision, never from a local clock. The time
+ * limits decide when a player counts as silent, and when a machine asks again or stops waiting.
  *
  * Packets (all private, never queued; EventClass::Data.DropCutoff: CutFrame, Count, Delay, House):
  *   DROP_REPORT  machine to master. CutFrame: the highest of the frame this machine is at and the frame of
- *                the player's latest held command. Count: commands of the player held. House: the player,
- *                with FLAG_HEARD when this machine still hears the player and FLAG_QUIT when the player
- *                signed off.
- *   DROP_QUERY   master to everybody except the player: report on House.
+ *                the player's latest held command; the master goes by the frame of the packet itself instead.
+ *                Count: commands of the player held. House: the player, with FLAG_HEARD when this machine still
+ *                hears the player.
+ *   DROP_QUERY   master to everybody except the player: report on House. With FLAG_MISMATCH, any machine to
+ *                all others: the checksum of House differs from the sender's.
  *   DROP_CUTOFF  the master's decision. House: the victim, with FLAG_REPRIEVE for a player that stays.
- *                CutFrame and Count are the agreed cut-off. FLAG_FORWARDED marks a copy a survivor passed on
- *                to a victim the master cannot reach.
- *   DROP_NEED    machine to every other survivor: it holds Count of the victim's commands and wants the rest.
- *   DROP_RELAY   one command of the victim, sent by a survivor that holds it (the decoder accepts commands
- *                from another connection only inside this packet). CutFrame: the command's frame; Count: its
- *                one-based number, low 16 bits.
+ *                CutFrame and Count are the agreed cut-off. FLAG_FORWARDED marks a copy that a machine with the
+ *                decision passes on to everybody or sends to one that missed it, and the notice that a player's
+ *                own exit has run.
+ *   DROP_NEED    to the master, from the master to the player, or for a player who goes to whoever may hold more:
+ *                the sender holds Count of House's commands and wants the rest. CutFrame: the latest frame it has
+ *                heard from House, 0 for a player who goes. With FLAG_STUCK it needs House's packets even when the
+ *                master has only a little more of them, and CutFrame is 0 while a command is missing.
+ *   DROP_RELAY   commands of House that follow each other and run at one frame, sent in answer to a DROP_NEED
+ *                (apart from the whole packets the master passes on, the only place where a machine takes another
+ *                player's commands). CutFrame: their frame; Count: the one-based number of the first, low 16 bits.
  */
 
 namespace DropCut {
@@ -55,17 +67,22 @@ constexpr int MAX_HOUSE = 31;
 constexpr std::uint8_t HOUSE_MASK = 0x1F;
 constexpr std::uint8_t FLAG_HEARD = 0x20;		// Report: the reporter still hears the player.
 constexpr std::uint8_t FLAG_REPRIEVE = 0x20;	// Decision: the player stays.
-constexpr std::uint8_t FLAG_QUIT = 0x40;		// Report: the player signed off from the menu.
+constexpr std::uint8_t FLAG_STUCK = 0x20;		// Need: the player has held the sender up without a break, or already comes through the master.
 constexpr std::uint8_t FLAG_FORWARDED = 0x40;	// Decision: passed on by a survivor.
+constexpr std::uint8_t FLAG_MISMATCH = 0x80;	// Query: the sender's checksum differs from this house's.
 
-constexpr long long GRACE_MS = 1500;			// The master waits this long for a counter-report before it decides.
-constexpr long long COLLECT_LIMIT_MS = 6000;	// A machine that has not reported by now is left out of the cut-off.
-constexpr long long HOLD_LIMIT_MS = 12000;		// A machine that has heard no decision by now treats the master as lost.
-constexpr long long SETTLE_LIMIT_MS = 10000;	// A machine that still lacks commands by now cannot stay in the game.
-constexpr int MAX_STRIKES = 2;					// Reports of a player every machine still hears, before it is dropped anyway.
-constexpr unsigned int RELAY_BATCH = 24;		// Commands sent per request.
-constexpr std::size_t LOG_CAPACITY = 1024;		// Commands kept per player for relaying.
-constexpr unsigned int PROTOCOL_REVISION = 0x0D200001u;		// Folded into the match identity: older drop handling cannot meet this.
+constexpr long long GRACE_MS = 1500;			// The master decides no sooner than this after it has asked, so that every machine can say what it holds.
+constexpr long long COLLECT_LIMIT_MS = 6000;	// A machine that is heard and has not reported by now is left out of the cut-off.
+constexpr long long GATHER_LIMIT_MS = 6000;		// The master announces once the commands it lacks have stopped coming this long.
+constexpr long long GATHER_WHOLE_MS = 20000;	// It collects no longer than this, however many still come.
+constexpr long long HEARD_MS = 2000;			// The master answers a report at once about a player heard this recently.
+constexpr long long HOLD_LIMIT_MS = 12000;		// A machine that has heard no decision by now gives up on a master it has lost.
+constexpr long long SETTLE_LIMIT_MS = 10000;	// A machine goes on without the commands it lacks once they have stopped coming this long.
+constexpr int MAX_STRIKES = 2;					// How often a player the master still hears may hold it up for the whole time limit; the next time the player goes.
+constexpr int RELAY_PACKETS = 16;				// Packets of commands sent per request.
+constexpr std::size_t LOG_CAPACITY = 4096;		// Commands kept per player for relaying.
+constexpr std::size_t KEEP_LIMIT = std::size_t{1} << 18;	// Commands of one player that wait at the most where this machine leads; elsewhere twice as many, so the machine that leads refuses first.
+constexpr unsigned int PROTOCOL_REVISION = 0x0D200002u;		// Folded into the match identity: older drop handling cannot meet this.
 
 constexpr std::uint8_t Pack_House(int house, std::uint8_t flags)
 {
@@ -102,26 +119,28 @@ inline int Elect_Master(std::uint32_t roster, std::uint32_t excluded)
 }
 
 
-/// Picks the player to remove when two players report each other. The master is never chosen, so the
-/// machine that arbitrates stays; then the player more machines cannot hear; then an observer before a
-/// player; then the higher seat. Every machine that holds the same reports gets the same answer.
-inline int Choose_Victim(int a, int b, int unreachable_a, int unreachable_b, std::uint32_t observers, int master)
+// One connection that keeps this machine from moving on.
+struct Wait {
+	int Index = -1;
+	bool Silent = false;			// Nothing has come from it within the time that counts as alive.
+	bool Owes = false;				// Commands it has sent are missing here.
+	int Frame = 0;
+};
+
+
+// Picks the connection a time limit is charged to: a silent one, then one whose commands are missing, then the one
+// furthest behind. The caller lists only connections that hold this machine up; the answer is -1 when there are none.
+inline int Choose_Blocker(std::span<Wait const> waits)
 {
-	if (a == master) {
-		return(b);
+	Wait const * chosen = nullptr;
+	for (Wait const & wait : waits) {
+		if (chosen == nullptr || wait.Silent > chosen->Silent
+			|| (wait.Silent == chosen->Silent && wait.Owes > chosen->Owes)
+			|| (wait.Silent == chosen->Silent && wait.Owes == chosen->Owes && wait.Frame < chosen->Frame)) {
+			chosen = &wait;
+		}
 	}
-	if (b == master) {
-		return(a);
-	}
-	if (unreachable_a != unreachable_b) {
-		return(unreachable_a > unreachable_b ? a : b);
-	}
-	bool const observer_a = (observers & Bit(a)) != 0;
-	bool const observer_b = (observers & Bit(b)) != 0;
-	if (observer_a != observer_b) {
-		return(observer_a ? a : b);
-	}
-	return(std::max(a, b));
+	return(chosen != nullptr ? chosen->Index : -1);
 }
 
 
@@ -152,16 +171,26 @@ constexpr int Limit_Ticks(long long limit_ms, long long spent_ms)
 }
 
 
-/// What the master knows about one suspect.
+// What the master knows itself about a suspect when it decides.
+enum class Evidence {
+	LEFT,				// The player signed off, was voted out, or is out of step with this machine.
+	SILENT,				// Nothing has come from the player within the time that counts as alive.
+	HEARD				// The player still answers here.
+};
+
+
+// The master's collection for one suspect.
 struct Slot {
 	int Suspect = -1;
 	long long Opened = 0;
+	long long AwayAt = 0;				// When a machine that has not reported was silent last.
+	bool Stalled = false;				// The suspect held the master itself up to the time limit.
 	bool Decided = false;
+	bool Goes = false;					// What was decided.
 	long long DecidedAt = 0;
 	std::uint32_t Reported = 0;			// Reporters heard from, one bit per house.
 	std::uint32_t Heard = 0;			// Reporters that still hear the suspect.
-	std::uint32_t Quit = 0;				// Reporters that say the suspect signed off.
-	std::array<unsigned int, MAX_HOUSE + 1> Frame{};
+	int Frame = 0;						// The latest frame a reporter is held at.
 	std::array<unsigned int, MAX_HOUSE + 1> Count{};
 };
 
@@ -169,10 +198,7 @@ struct Slot {
 /// The master's decision for one suspect.
 struct Verdict {
 	int Suspect = -1;
-	int Victim = -1;					// The house to remove, or -1 when the suspect stays.
-	int Spared = -1;					// The other player of a mutual pair that stays, or the suspect itself.
-	unsigned int CutFrame = 0;
-	unsigned int Count = 0;
+	bool Goes = false;
 };
 
 
@@ -186,15 +212,26 @@ public:
 		Strikes.fill(0);
 	}
 
-	/// Opens the collection for a suspect. Returns false when one is open, or was decided so recently that a
-	/// late repeat of the old reports is more likely than a new stall.
-	bool Open(int suspect, long long now_ms)
+	// Drops every collection, as when another machine leads from now on. How often a player has held this machine up stays.
+	void Close(void)
+	{
+		Slots.clear();
+	}
+
+	// Opens the collection for a suspect. Returns false when one is open, or was decided so recently that a
+	// late repeat of the old reports is more likely than a new stall. A player who was to stay and has `left`
+	// since then is taken up again at once.
+	bool Open(int suspect, bool stalled, long long now_ms, bool left = false)
 	{
 		if (suspect < 0 || suspect > MAX_HOUSE) {
 			return(false);
 		}
-		if (Slot const * old = Find(suspect)) {
-			if (!old->Decided || now_ms < old->DecidedAt + HOLD_LIMIT_MS) {
+		if (Slot * old = Find(suspect)) {
+			if (!old->Decided) {
+				old->Stalled = old->Stalled || stalled;
+				return(false);
+			}
+			if (now_ms < old->DecidedAt + HOLD_LIMIT_MS && (old->Goes || !left)) {
 				return(false);
 			}
 			std::erase_if(Slots, [suspect](Slot const & slot) { return(slot.Suspect == suspect); });
@@ -202,6 +239,8 @@ public:
 		Slot slot;
 		slot.Suspect = suspect;
 		slot.Opened = now_ms;
+		slot.AwayAt = now_ms;
+		slot.Stalled = stalled;
 		Slots.push_back(slot);
 		return(true);
 	}
@@ -218,45 +257,36 @@ public:
 		return(Find(suspect));
 	}
 
-	bool Is_Decided(int suspect) const
-	{
-		Slot const * slot = Find(suspect);
-		return(slot != nullptr && slot->Decided);
-	}
-
 	/// Takes a machine's report. A repeat keeps the highest values, so a late or repeated packet changes nothing.
-	void Note(int suspect, int reporter, bool heard, bool quit, unsigned int frame, unsigned int count)
+	void Note(int suspect, int reporter, bool heard, int frame, unsigned int count)
 	{
 		Slot * slot = Find(suspect);
 		if (slot == nullptr || slot->Decided || reporter < 0 || reporter > MAX_HOUSE || reporter == suspect) {
 			return;
 		}
 		std::uint32_t const bit = Bit(reporter);
-		if ((slot->Reported & bit) != 0) {
-			slot->Frame[reporter] = std::max(slot->Frame[reporter], frame);
-			slot->Count[reporter] = std::max(slot->Count[reporter], count);
-		} else {
-			slot->Frame[reporter] = frame;
-			slot->Count[reporter] = count;
-		}
+		slot->Frame = std::max(slot->Frame, frame);
+		slot->Count[reporter] = std::max(slot->Count[reporter], count);
 		slot->Reported |= bit;
 		slot->Heard = heard ? (slot->Heard | bit) : (slot->Heard & ~bit);
-		slot->Quit = quit ? (slot->Quit | bit) : slot->Quit;
 	}
 
-	/// True once every machine in the roster but the suspect has reported and the grace period is over,
-	/// or the collection has gone on too long.
-	bool Ready(int suspect, std::uint32_t roster, long long now_ms) const
+	// True once every machine in the roster but the suspect has reported and the grace period is over. One that does not report
+	// is left out after a while, but that time does not run while it is `away`: silent for the moment, so its report may still come.
+	bool Ready(int suspect, std::uint32_t roster, long long now_ms, std::uint32_t away = 0)
 	{
-		Slot const * slot = Find(suspect);
+		Slot * slot = Find(suspect);
 		if (slot == nullptr || slot->Decided) {
 			return(false);
 		}
-		std::uint32_t const expected = roster & ~Bit(suspect);
-		if (now_ms >= slot->Opened + COLLECT_LIMIT_MS) {
-			return(true);
+		std::uint32_t const missing = roster & ~Bit(suspect) & ~slot->Reported;
+		if (missing == 0) {
+			return(now_ms >= slot->Opened + GRACE_MS);
 		}
-		return((expected & ~slot->Reported) == 0 && now_ms >= slot->Opened + GRACE_MS);
+		if ((missing & away) != 0) {
+			slot->AwayAt = now_ms;
+		}
+		return(now_ms >= slot->AwayAt + COLLECT_LIMIT_MS);
 	}
 
 	/// The suspects that still wait for a decision, in the order they were opened.
@@ -271,91 +301,42 @@ public:
 		return(open);
 	}
 
-	/// Decides one suspect once its collection is ready (and its partner's, when two players report each
-	/// other). Marks the slots decided. Returns nothing while the evidence is still coming in.
-	std::optional<Verdict> Decide(int suspect, std::uint32_t roster, std::uint32_t observers, int master, long long now_ms)
+	// Whether at least two machines, and no fewer than half of those that answered, the asking one among them, still
+	// hear the suspect. A machine that took over from a master the others still hear is the one that is cut off.
+	bool Is_Outvoted(int suspect, std::uint32_t roster) const
+	{
+		Slot const * slot = Find(suspect);
+		if (slot == nullptr) {
+			return(false);
+		}
+		int const heard = std::popcount(slot->Reported & slot->Heard & roster);
+		return(heard >= 2 && 2 * heard >= std::popcount(slot->Reported & roster));
+	}
+
+	// Whether that machine has answered that it no longer hears the suspect either.
+	bool Is_Silent_For(int suspect, int reporter) const
+	{
+		Slot const * slot = Find(suspect);
+		return(slot != nullptr && (slot->Reported & Bit(reporter)) != 0 && (slot->Heard & Bit(reporter)) == 0);
+	}
+
+	// Decides one suspect once its collection is ready. The master goes by what it knows itself; a player it still
+	// hears goes only after holding the master up again and again. Returns nothing while reports are still due.
+	std::optional<Verdict> Decide(int suspect, std::uint32_t roster, Evidence evidence, long long now_ms, std::uint32_t away = 0)
 	{
 		Slot * slot = Find(suspect);
-		if (slot == nullptr || slot->Decided || !Ready(suspect, roster, now_ms)) {
+		if (slot == nullptr || slot->Decided || !Ready(suspect, roster, now_ms, away)) {
 			return(std::nullopt);
-		}
-
-		Verdict verdict;
-		verdict.Suspect = suspect;
-		verdict.Victim = suspect;
-		verdict.Spared = -1;
-
-		std::uint32_t const accusers = Accusers(*slot, roster);
-		if (slot->Quit != 0) {
-			// Signed off: nothing to weigh.
-		} else if (accusers == 0) {
-			// Every machine that answered still hears the player. Stay, until it has been reported often enough.
-			Strikes[suspect]++;
-			if (Strikes[suspect] <= MAX_STRIKES) {
-				verdict.Victim = -1;
-				verdict.Spared = suspect;
-				slot->Decided = true;
-				slot->DecidedAt = now_ms;
-				return(verdict);
-			}
-		} else {
-			Slot * partner = Find_Partner(*slot, accusers);
-			if (partner != nullptr) {
-				if (!Ready(partner->Suspect, roster, now_ms)) {
-					return(std::nullopt);
-				}
-				int const unreachable_suspect = std::popcount(accusers);
-				int const unreachable_partner = std::popcount(Accusers(*partner, roster));
-				verdict.Victim = Choose_Victim(suspect, partner->Suspect, unreachable_suspect, unreachable_partner, observers, master);
-				verdict.Spared = verdict.Victim == suspect ? partner->Suspect : suspect;
-				partner->Decided = true;
-				partner->DecidedAt = now_ms;
-			}
-		}
-
-		Slot const * source = Find(verdict.Victim);
-		if (source == nullptr) {
-			source = slot;
-		}
-		for (int reporter = 0; reporter <= MAX_HOUSE; reporter++) {
-			if ((source->Reported & Bit(reporter)) != 0 && reporter != verdict.Victim) {
-				verdict.CutFrame = std::max(verdict.CutFrame, source->Frame[reporter]);
-				verdict.Count = std::max(verdict.Count, source->Count[reporter]);
-			}
 		}
 		slot->Decided = true;
 		slot->DecidedAt = now_ms;
-		if (Slot * victim_slot = Find(verdict.Victim)) {
-			victim_slot->Decided = true;
-			victim_slot->DecidedAt = now_ms;
-		}
-		return(verdict);
+		slot->Goes = evidence != Evidence::HEARD || (slot->Stalled && ++Strikes[suspect] > MAX_STRIKES);
+		return(Verdict{suspect, slot->Goes});
 	}
 
 private:
 	std::vector<Slot> Slots;
 	std::array<int, MAX_HOUSE + 1> Strikes{};
-
-	static std::uint32_t Accusers(Slot const & slot, std::uint32_t roster)
-	{
-		return(slot.Reported & ~slot.Heard & ~Bit(slot.Suspect) & roster);
-	}
-
-	// The accuser that the suspect accuses back, lowest house first.
-	Slot * Find_Partner(Slot const & slot, std::uint32_t accusers)
-	{
-		for (int other = 0; other <= MAX_HOUSE; other++) {
-			if ((accusers & Bit(other)) == 0) {
-				continue;
-			}
-			Slot * candidate = Find(other);
-			if (candidate != nullptr && !candidate->Decided
-				&& (candidate->Reported & Bit(slot.Suspect)) != 0 && (candidate->Heard & Bit(slot.Suspect)) == 0) {
-				return(candidate);
-			}
-		}
-		return(nullptr);
-	}
 
 	Slot * Find(int suspect)
 	{
@@ -379,15 +360,212 @@ private:
 };
 
 
-/// Why a relayed command was taken or refused.
-enum class RelayResult {
-	ACCEPT,
-	NO_CUT,				// No cut-off is agreed for that player here.
-	FROM_VICTIM,		// The relayer is the player itself.
-	BAD_TYPE,			// A command that must not travel in a relay.
-	NOT_NEXT,			// Not the next one in the player's order.
-	BEYOND_COUNT,		// Past the agreed count.
-	BEYOND_FRAME		// Scheduled after the agreed cut-off frame.
+// The commands of a player that cannot be taken yet, kept under their numbers: those behind a gap in what the player or the
+// master sends, and for a player who goes those that only other machines hold. What the player or the master gave counts by
+// itself, what other machines give when two of them give the same. A command that concerns nobody but the leaving player
+// needs no second copy when there is none to be had.
+template<typename T>
+class Gathering {
+public:
+	void Clear(void)
+	{
+		Rounds.fill(Round());
+	}
+
+	// Forgets everything that was kept about a player.
+	void Close(int house)
+	{
+		if (Round * round = Find(house)) {
+			*round = Round();
+		}
+	}
+
+	// Somebody else leads from now on, so this machine collects for nobody. What it has is kept.
+	void Stop(void)
+	{
+		for (Round & round : Rounds) {
+			round.Expected = round.Expected || round.Decided;
+			round.Decided = false;
+		}
+	}
+
+	// Other machines' copies of a player's commands are kept from now on. They count for nothing until the player goes.
+	void Expect(int house)
+	{
+		if (Round * round = Find(house)) {
+			round->Expected = true;
+		}
+	}
+
+	bool Is_Expected(int house) const
+	{
+		Round const * round = Find(house);
+		return(round != nullptr && (round->Expected || round->Decided));
+	}
+
+	// The player goes and this machine announces the cut-off: `claimed` is how many commands each machine says it holds.
+	void Open(int house, std::array<unsigned int, MAX_HOUSE + 1> const & claimed, long long now_ms)
+	{
+		Round * round = Find(house);
+		if (round != nullptr && !round->Decided) {
+			round->Decided = true;
+			round->Opened = now_ms;
+			round->Moved = now_ms;
+			round->Claimed = claimed;
+		}
+	}
+
+	bool Is_Open(int house) const
+	{
+		Round const * round = Find(house);
+		return(round != nullptr && round->Decided);
+	}
+
+	std::vector<int> Open_Houses(void) const
+	{
+		std::vector<int> houses;
+		for (int house = 0; house <= MAX_HOUSE; house++) {
+			if (Rounds[house].Decided) {
+				houses.push_back(house);
+			}
+		}
+		return(houses);
+	}
+
+	// Keeps one sender's copy of a command past the held count. The first copy of a number a sender gives stands.
+	void Note(int house, int sender, unsigned int held, unsigned int ordinal, T const & order)
+	{
+		Round * round = Find(house);
+		if (round != nullptr && sender >= 0 && sender <= MAX_HOUSE && ordinal > held && ordinal - held <= LOG_CAPACITY) {
+			round->Copies.erase(round->Copies.begin(), round->Copies.lower_bound({held + 1, 0}));
+			round->Copies.try_emplace({ordinal, sender}, order);
+		}
+	}
+
+	// The copy of the command with this number that one of these senders gave, or null.
+	T const * From(int house, unsigned int ordinal, std::uint32_t senders) const
+	{
+		if (Round const * round = Find(house)) {
+			auto const end = round->Copies.lower_bound({ordinal + 1, 0});
+			for (auto at = round->Copies.lower_bound({ordinal, 0}); at != end; ++at) {
+				if ((senders & Bit(at->first.second)) != 0) {
+					return(&at->second);
+				}
+			}
+		}
+		return(nullptr);
+	}
+
+	// The command with this number once two machines have given the same copy, or null. `same` tells whether two copies are the
+	// same command. With `single_counts` one copy is enough where `alone` says so. Copies that differ confirm nothing.
+	template<typename Alone, typename Same>
+	T const * Confirmed(int house, unsigned int ordinal, bool single_counts, Alone alone, Same same) const
+	{
+		Round const * round = Find(house);
+		if (round == nullptr) {
+			return(nullptr);
+		}
+		T const * single = nullptr;
+		int copies = 0;
+		auto const end = round->Copies.lower_bound({ordinal + 1, 0});
+		for (auto at = round->Copies.lower_bound({ordinal, 0}); at != end; ++at) {
+			for (auto other = std::next(at); other != end; ++other) {
+				if (same(at->second, other->second)) {
+					return(&at->second);
+				}
+			}
+			single = &at->second;
+			copies++;
+		}
+		return(copies == 1 && single_counts && alone(*single) ? single : nullptr);
+	}
+
+	// The machines that say they hold the command with this number, or have sent it.
+	std::uint32_t Holders(int house, unsigned int ordinal) const
+	{
+		return(Claimants(house, ordinal) | Senders(house, ordinal));
+	}
+
+	// The machines in the roster that say they hold it and have not sent it.
+	std::uint32_t Lacking(int house, unsigned int ordinal, std::uint32_t roster) const
+	{
+		return(Claimants(house, ordinal) & ~Senders(house, ordinal) & roster);
+	}
+
+	// The command with this number has been taken, so the copies up to it are not needed any more.
+	void Taken(int house, unsigned int ordinal, long long now_ms)
+	{
+		if (Round * round = Find(house)) {
+			round->Copies.erase(round->Copies.begin(), round->Copies.lower_bound({ordinal + 1, 0}));
+			round->Moved = now_ms;
+		}
+	}
+
+	// True when it is time to ask for what is missing, at most once in the interval.
+	bool Ask_Is_Due(int house, long long now_ms, long long interval_ms)
+	{
+		Round * round = Find(house);
+		if (round == nullptr || (round->AskedAt >= 0 && now_ms < round->AskedAt + interval_ms)) {
+			return(false);
+		}
+		round->AskedAt = now_ms;
+		return(true);
+	}
+
+	// True once nothing has come for a while, or the collection has gone on too long.
+	bool Is_Expired(int house, long long now_ms) const
+	{
+		Round const * round = Find(house);
+		return(round == nullptr || now_ms >= round->Moved + GATHER_LIMIT_MS || now_ms >= round->Opened + GATHER_WHOLE_MS);
+	}
+
+private:
+	struct Round {
+		bool Expected = false;
+		bool Decided = false;
+		long long Opened = 0;
+		long long Moved = 0;			// When the last command was taken.
+		long long AskedAt = -1;
+		std::array<unsigned int, MAX_HOUSE + 1> Claimed{};
+		std::map<std::pair<unsigned int, int>, T> Copies;		// By number, then by sender.
+	};
+
+	std::array<Round, MAX_HOUSE + 1> Rounds;
+
+	Round * Find(int house)
+	{
+		return(house >= 0 && house <= MAX_HOUSE ? &Rounds[house] : nullptr);
+	}
+
+	Round const * Find(int house) const
+	{
+		return(house >= 0 && house <= MAX_HOUSE ? &Rounds[house] : nullptr);
+	}
+
+	std::uint32_t Claimants(int house, unsigned int ordinal) const
+	{
+		std::uint32_t mask = 0;
+		if (Round const * round = Find(house)) {
+			for (int machine = 0; machine <= MAX_HOUSE; machine++) {
+				if (round->Claimed[machine] >= ordinal) {
+					mask |= Bit(machine);
+				}
+			}
+		}
+		return(mask);
+	}
+
+	std::uint32_t Senders(int house, unsigned int ordinal) const
+	{
+		std::uint32_t mask = 0;
+		if (Round const * round = Find(house)) {
+			auto const end = round->Copies.lower_bound({ordinal + 1, 0});
+			for (auto at = round->Copies.lower_bound({ordinal, 0}); at != end; ++at) {
+				mask |= Bit(at->first.second);
+			}
+		}
+		return(mask);
+	}
 };
 
 
@@ -398,33 +576,8 @@ struct Cut {
 	unsigned int Count = 0;
 	unsigned int Held = 0;				// Commands of the victim this machine holds now.
 	long long Decided = 0;
+	long long Moved = 0;				// When the last command came.
 };
-
-
-/// Checks a relayed command of a dropped player against the agreed cut-off. A relay is accepted only
-/// as the next command, inside the count and the frame, so it can never add anything the cut-off left out.
-inline RelayResult Check_Relay(Cut const * cut, int relayer, unsigned int ordinal, unsigned int frame, bool relayable_type)
-{
-	if (cut == nullptr) {
-		return(RelayResult::NO_CUT);
-	}
-	if (relayer == cut->Victim) {
-		return(RelayResult::FROM_VICTIM);
-	}
-	if (!relayable_type) {
-		return(RelayResult::BAD_TYPE);
-	}
-	if (ordinal != cut->Held + 1) {
-		return(RelayResult::NOT_NEXT);
-	}
-	if (ordinal > cut->Count) {
-		return(RelayResult::BEYOND_COUNT);
-	}
-	if (frame > cut->CutFrame) {
-		return(RelayResult::BEYOND_FRAME);
-	}
-	return(RelayResult::ACCEPT);
-}
 
 
 /// The commands received from each player, kept by number so a machine that lacks some can be sent them.
@@ -438,8 +591,9 @@ public:
 		}
 	}
 
-	/// Remembers a player's one-based command number. A number out of order is ignored.
-	void Add(int house, unsigned int ordinal, T const & value)
+	// Remembers a player's one-based command number. A number that is not past the last one is ignored, and one that skips some
+	// starts the list anew.
+	void Add(int house, unsigned int ordinal, T const & value, int keep_from)
 	{
 		if (house < 0 || house > MAX_HOUSE) {
 			return;
@@ -452,7 +606,18 @@ public:
 			list.clear();
 		}
 		list.emplace_back(ordinal, value);
-		if (list.size() > LOG_CAPACITY) {
+		Trim(house, keep_from);
+	}
+
+	// Lets a player's oldest commands beyond the capacity go, but none that is dated `keep_from` or later, since another machine
+	// may still have to run it.
+	void Trim(int house, int keep_from)
+	{
+		if (house < 0 || house > MAX_HOUSE) {
+			return;
+		}
+		auto & list = Lists[house];
+		while (list.size() > LOG_CAPACITY && list.front().second.Frame < keep_from) {
 			list.pop_front();
 		}
 	}
@@ -467,6 +632,12 @@ public:
 			return(nullptr);
 		}
 		return(&list[ordinal - list.front().first].second);
+	}
+
+	// How many of a player's commands are kept.
+	std::size_t Kept(int house) const
+	{
+		return(house >= 0 && house <= MAX_HOUSE ? Lists[house].size() : 0);
 	}
 
 	/// Shifts queued non-frameinfo commands inside (after_frame, before_frame) to target_frame.
@@ -495,14 +666,13 @@ public:
 		int Suspect = -1;
 		long long Opened = 0;
 		unsigned int Frame = 0;			// The frame this machine is held at.
-		bool Quit = false;
 	};
 
 	void Clear(void)
 	{
 		Holds.clear();
 		Cuts.clear();
-		Excluded = 0;
+		Former.clear();
 		HeardAt.fill(-1);
 	}
 
@@ -524,7 +694,7 @@ public:
 	}
 
 	/// Starts holding frames for a suspect. Returns false when a hold or an agreed cut-off exists.
-	bool Open_Hold(int suspect, long long now_ms, unsigned int frame, bool quit)
+	bool Open_Hold(int suspect, long long now_ms, unsigned int frame)
 	{
 		if (suspect < 0 || suspect > MAX_HOUSE || Find_Hold(suspect) != nullptr || Find_Cut(suspect) != nullptr) {
 			return(false);
@@ -533,7 +703,6 @@ public:
 		hold.Suspect = suspect;
 		hold.Opened = now_ms;
 		hold.Frame = frame;
-		hold.Quit = quit;
 		Holds.push_back(hold);
 		return(true);
 	}
@@ -599,6 +768,7 @@ public:
 		cut.Count = count;
 		cut.Held = std::min(held, count);
 		cut.Decided = now_ms;
+		cut.Moved = now_ms;
 		Cuts.push_back(cut);
 		return(true);
 	}
@@ -629,11 +799,21 @@ public:
 	}
 
 	/// Notes one relayed command taken in.
-	void Note_Relayed(int victim)
+	void Note_Relayed(int victim, long long now_ms)
 	{
 		Cut * cut = Find_Cut(victim);
 		if (cut != nullptr) {
 			cut->Held++;
+			cut->Moved = now_ms;
+		}
+	}
+
+	// The commands nobody has sent are left out here.
+	void Do_Without(int victim)
+	{
+		Cut * cut = Find_Cut(victim);
+		if (cut != nullptr) {
+			cut->Count = cut->Held;
 		}
 	}
 
@@ -642,9 +822,10 @@ public:
 		return(cut.Held >= cut.Count);
 	}
 
-	bool Cut_Expired(Cut const & cut, long long now_ms) const
+	// True once no command has come for a while, or the whole wait has gone on for `whole_ms`.
+	bool Cut_Expired(Cut const & cut, long long now_ms, long long whole_ms) const
 	{
-		return(now_ms >= cut.Decided + SETTLE_LIMIT_MS);
+		return(now_ms >= cut.Moved + SETTLE_LIMIT_MS || now_ms >= cut.Decided + std::max(whole_ms, SETTLE_LIMIT_MS));
 	}
 
 	/// True while this machine must not run frames: a wait is open, or an agreed cut-off still lacks commands.
@@ -671,19 +852,217 @@ public:
 	/// Gives up on a master that did not answer; the next election leaves it out.
 	void Exclude_Master(int house)
 	{
-		Excluded |= Bit(house);
+		if ((Excluded_Masters() & Bit(house)) == 0) {
+			Former.push_back(house);
+		}
 	}
 
 	std::uint32_t Excluded_Masters(void) const
 	{
-		return(Excluded);
+		std::uint32_t mask = 0;
+		for (int house : Former) {
+			mask |= Bit(house);
+		}
+		return(mask);
+	}
+
+	// The first master this machine gave up on that is still seated, or -1.
+	int Former_Master(std::uint32_t roster) const
+	{
+		for (int house : Former) {
+			if ((roster & Bit(house)) != 0) {
+				return(house);
+			}
+		}
+		return(-1);
+	}
+
+	// Takes a master back that was given up on. The ones given up on after it were only next in line.
+	void Restore_Master(int house)
+	{
+		auto const at = std::find(Former.begin(), Former.end(), house);
+		Former.erase(at, Former.end());
+	}
+
+	// Forgets every master given up on, once the first of them has been removed.
+	void Clear_Former_Masters(void)
+	{
+		Former.clear();
 	}
 
 private:
 	std::vector<Hold> Holds;
 	std::vector<Cut> Cuts;
-	std::uint32_t Excluded = 0;
+	std::vector<int> Former;			// Masters this machine gave up on, the first one first.
 	std::array<long long, MAX_HOUSE + 1> HeardAt = []{ std::array<long long, MAX_HOUSE + 1> a; a.fill(-1); return(a); }();
+};
+
+
+// Decisions that did not come from this machine's own master, and the exits others have already run. They count for a
+// machine that has lost its master, once enough of those it still hears have told it the same.
+class Hearsay {
+public:
+	struct Entry {
+		int House = -1;					// Who goes.
+		int Decider = -1;				// The machine whose own decision it was, once that one has said so itself.
+		std::uint32_t By = 0;			// Who has told it, one bit per house.
+		unsigned int CutFrame = 0;
+		unsigned short Count = 0;
+	};
+
+	// What a machine knows itself when it weighs what others have told.
+	struct View {
+		int Self = -1;
+		int Master = -1;
+		unsigned int Frame = 0;
+		std::uint32_t Heard = 0;		// Machines heard within the time that counts as alive.
+		std::uint32_t Silent = 0;		// Machines not heard for the whole time limit.
+		std::uint32_t Left = 0;			// Players this machine knows to have left.
+		std::uint32_t Passing = 0;		// Players whose own exit is about to run here, so nothing about them is followed.
+	};
+
+	void Clear(void)
+	{
+		Entries.clear();
+		Deciders = 0;
+	}
+
+	// Drops what was told about a house, once it has been carried out.
+	void Close(int house)
+	{
+		std::erase_if(Entries, [house](Entry const & entry) { return(entry.House == house); });
+	}
+
+	// Drops a player who left: what was told about that player, and what that player told.
+	void Forget(int house)
+	{
+		Close(house);
+		Withdraw(house);
+	}
+
+	// Whether that machine has put somebody out on its own authority. Unless it leads here, it runs another match
+	// from then on, and what it sends after that point does not belong to this one.
+	bool Is_Apart(int house) const
+	{
+		return((Deciders & Bit(house)) != 0);
+	}
+
+	// That machine leads here now, so its decisions are this machine's too.
+	void Rejoin(int house)
+	{
+		Deciders &= ~Bit(house);
+	}
+
+	// The master goes on with this player, so what the player has told or decided does not count.
+	void Take_Back(int house)
+	{
+		Rejoin(house);
+		Withdraw(house);
+	}
+
+	// The machines whose own decision was not carried out here before its removal frame had passed. They have left this
+	// match for another one.
+	std::uint32_t Left_Behind(unsigned int frame) const
+	{
+		std::uint32_t mask = 0;
+		for (Entry const & entry : Entries) {
+			if (frame > Removal_Frame(entry.CutFrame)) {
+				mask |= Bit(entry.Decider);
+			}
+		}
+		return(mask);
+	}
+
+	// Notes one machine's word. Its last word about a house counts; what others have told stays. True when the machine
+	// has not told these numbers before.
+	bool Note(int house, int teller, bool forwarded, unsigned int cut_frame, unsigned short count)
+	{
+		auto const matches = [=](Entry const & entry) { return(entry.House == house && entry.CutFrame == cut_frame && entry.Count == count); };
+		auto entry = std::find_if(Entries.begin(), Entries.end(), matches);
+		bool const is_new = entry == Entries.end() || (entry->By & Bit(teller)) == 0;
+		if (is_new) {
+			Withdraw(teller, house);
+			entry = std::find_if(Entries.begin(), Entries.end(), matches);
+			if (entry == Entries.end()) {
+				entry = Entries.insert(Entries.end(), Entry{house, -1, 0, cut_frame, count});
+			}
+			entry->By |= Bit(teller);
+		}
+		if (!forwarded) {
+			entry->Decider = teller;
+			Deciders |= Bit(teller);
+		}
+		return(is_new);
+	}
+
+	bool Is_Empty(void) const
+	{
+		return(Entries.empty());
+	}
+
+	// What most have told about a house, or null.
+	Entry const * Told(int house) const
+	{
+		Entry const * most = nullptr;
+		for (Entry const & entry : Entries) {
+			if (entry.House == house && (most == nullptr || std::popcount(entry.By) > std::popcount(most->By))) {
+				most = &entry;
+			}
+		}
+		return(most);
+	}
+
+	// The first decision that machine has told, or null.
+	Entry const * Told_By(int teller, std::uint32_t passing = 0) const
+	{
+		for (Entry const & entry : Entries) {
+			if ((entry.By & Bit(teller)) != 0 && (passing & Bit(entry.House)) == 0) {
+				return(&entry);
+			}
+		}
+		return(nullptr);
+	}
+
+	// The first decision that counts for a machine that has lost its master, or null. About another player two of the machines
+	// it still hears have to tell it, or the only one when that player has left or been silent for the whole time limit. About
+	// this machine every one it still hears has to, and there have to be two, or the master has been silent that long; it
+	// lapses once this machine has passed the frame, since nobody could have come so far without the others.
+	Entry const * Settled(View const & view) const
+	{
+		for (Entry const & entry : Entries) {
+			std::uint32_t const asked = view.Heard & ~Bit(entry.House);
+			bool const all = (asked & ~entry.By) == 0;
+			bool counts = false;
+			if (entry.House == view.Self) {
+				counts = all && view.Frame <= Removal_Frame(entry.CutFrame)
+					&& (std::popcount(entry.By) >= 2 || (view.Silent & Bit(view.Master)) != 0);
+			} else {
+				counts = std::popcount(asked & entry.By) >= 2 || (asked != 0 && all && ((view.Silent | view.Left) & Bit(entry.House)) != 0);
+			}
+			if (counts && (view.Passing & Bit(entry.House)) == 0) {
+				return(&entry);
+			}
+		}
+		return(nullptr);
+	}
+
+private:
+	std::vector<Entry> Entries;
+	std::uint32_t Deciders = 0;			// Machines that have decided something themselves without leading here.
+
+	// Takes back what a machine has told, about one house or about all.
+	void Withdraw(int teller, int house = -1)
+	{
+		for (Entry & entry : Entries) {
+			if (house < 0 || entry.House == house) {
+				entry.By &= ~Bit(teller);
+				if (entry.Decider == teller) {
+					entry.Decider = -1;
+				}
+			}
+		}
+		std::erase_if(Entries, [](Entry const & entry) { return(entry.By == 0); });
+	}
 };
 
 

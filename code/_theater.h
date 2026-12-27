@@ -16,3 +16,7 @@
 #include "theater.h"
 
 extern TheaterDataType const Theaters[THEATER_COUNT];
+
+bool Theater_Is_Installed(TheaterType theater);
+char const * Theater_Art_Suffix(char const * name, TheaterType theater);
+bool Is_Borrowed_Art(char const * filename, TheaterType theater);

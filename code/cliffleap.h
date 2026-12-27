@@ -274,7 +274,7 @@ namespace CliffLeap
 	}
 
 	// Which nodes reach which over one-way edges (a drop from the first node to the second). Only nodes that touch
-	// an edge are indexed, so the table stays small (a few cliffs join a few zones); a node reaches itself.
+	// an edge are indexed; a node reaches itself. What a node reaches is kept until another node is asked about.
 	class Reach
 	{
 		public:
@@ -290,26 +290,10 @@ namespace CliffLeap
 						}
 					}
 				}
-				std::vector<std::vector<int>> out(Count);
+				Out.resize(Count);
 				for (std::pair<int, int> const & edge : edges) {
 					if (edge.first < 0 || edge.second < 0 || edge.first >= (int)Index.size() || edge.second >= (int)Index.size()) continue;
-					out[Index[edge.first]].push_back(Index[edge.second]);
-				}
-				Table.assign((size_t)Count * Count, 0);
-				std::vector<int> queue;
-				for (int source = 0; source < Count; source++) {
-					unsigned char * row = &Table[(size_t)source * Count];
-					queue.clear();
-					queue.push_back(source);
-					row[source] = 1;
-					for (size_t at = 0; at < queue.size(); at++) {
-						for (int other : out[queue[at]]) {
-							if (!row[other]) {
-								row[other] = 1;
-								queue.push_back(other);
-							}
-						}
-					}
+					Out[Index[edge.first]].push_back(Index[edge.second]);
 				}
 			}
 
@@ -321,14 +305,30 @@ namespace CliffLeap
 				int const a = Index[from];
 				int const b = Index[to];
 				if (a < 0 || b < 0) return(false);
-				return(Table[(size_t)a * Count + b] != 0);
+				if (a != Source) {
+					Source = a;
+					Row.assign(Count, 0);
+					Row[a] = 1;
+					std::vector<int> queue(1, a);
+					for (size_t at = 0; at < queue.size(); at++) {
+						for (int other : Out[queue[at]]) {
+							if (!Row[other]) {
+								Row[other] = 1;
+								queue.push_back(other);
+							}
+						}
+					}
+				}
+				return(Row[b] != 0);
 			}
 
 			int Nodes(void) const {return(Count);}
 
 		private:
 			std::vector<int> Index;
-			std::vector<unsigned char> Table;
+			std::vector<std::vector<int>> Out;
+			mutable std::vector<unsigned char> Row;		// what the node in Source reaches
+			mutable int Source = -1;
 			int Count = 0;
 	};
 

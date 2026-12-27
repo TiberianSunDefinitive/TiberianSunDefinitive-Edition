@@ -10,4 +10,4 @@ when_omitted:
 
 Only the set's first tile is used, as the unbroken crystal that [`ClearToCrystalLat`](/keys/cleartocrystallat/) blends against and the tile a crystal cell reverts to when crystal surrounds it.
 
-Crystal is a mutated-biome feature of the random map generator, which maps to the temperate theater: the generator floods a spread of cells with this tile, then makes up to five random draws among those cells, dressing each drawn cell that is still plain crystal — and not reserved for something else — with a crystal terrain object.
+The random map generator places crystal on mutated maps, which are built in the temperate theater, and with the Firestorm addon in a few patches on Pacific Northwest maps. It floods a spread of cells with this tile, then makes up to five random draws among those cells, dressing each drawn cell that is still plain crystal — and not reserved for something else — with a crystal terrain object.

@@ -153,6 +153,9 @@ bool Addon_Installed(AddonType addon)
 		return((AvailableAddOns & ~(1 << ADDON_BASE_GAME)) != false);
 	}
 
+	if (addon < ADDON_BASE_GAME || addon >= ADDON_COUNT) {
+		return(false);
+	}
 	return((AvailableAddOns & (1 << addon)) != false);
 }
 

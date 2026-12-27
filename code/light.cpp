@@ -14,6 +14,8 @@
 
 #include "_map.h"
 #include "_tactica.h"
+#include "building.h"
+#include "builtype.h"
 #include "cell.h"
 #include "crc.h"
 #include "globals.h"
@@ -26,8 +28,12 @@
 #include "scenario.h"
 #include "sun.h"
 #include "tactical.h"
+#include "terrain.h"
+#include "terrainlight.h"
+#include "theatertraits.h"
 #include "tracker.h"
 #include "vector.h"
+#include "viewdiag.h"
 
 #include <algorithm>
 #include <cmath>
@@ -73,9 +79,11 @@ struct EnabledLightRec
 	int BlueTint;
 	LightFalloffType Falloff;
 	bool IsGpu3DLight;
+	bool IsNegative;
 };
 
 static DynamicVectorClass<EnabledLightRec> EnabledLights;
+static DynamicVectorClass<TerrainClass *> NightTerrain;
 static unsigned char PendingQueued[MAP_CELL_TOTAL];
 static bool HasNegativeLights = false;
 static bool HasCellBaseLights = false;
@@ -83,7 +91,46 @@ static bool HasCellBaseLights = false;
 
 static inline bool Is_Negative_Light_Rec(EnabledLightRec const & rec)
 {
-	return rec.Intensity <= 0 || rec.RedTint < 0 || rec.GreenTint < 0 || rec.BlueTint < 0;
+	return rec.IsNegative;
+}
+
+
+/// Marks the lights that shine by night only: terrain lamps/plants (all where the theatre has IsNightLamps, living
+/// plants anywhere) and visible positive-tint buildings where IsNightLamps is set, and lists the night terrain objects.
+static bool Mark_Night_Lights(void)
+{
+	NightTerrain.Clear();
+	for (int i = 0; i < LightSources.Count(); i++) {
+		if (LightSources[i] != NULL) {
+			LightSources[i]->IsNightLight = false;
+		}
+	}
+	bool on = false;
+	if (Scen != NULL && (Viewdiag_Effects_Off() & VIEWDIAG_OFF_NIGHT_LAMPS) == 0) {
+		bool const all = Theater_Traits(Scen->Theater).IsNightLamps;
+		for (int i = 0; i < Terrains.Count(); i++) {
+			TerrainClass * terrain = Terrains[i];
+			if (terrain != NULL && terrain->Light_Source() != NULL && (all || terrain->Class->Is_Living())) {
+				on = true;
+				terrain->Light_Source()->IsNightLight = true;
+				if (terrain->Light_Source()->Is_Enabled()) {
+					NightTerrain.Add(terrain);
+				}
+			}
+		}
+		if (all) {
+			for (int i = 0; i < Buildings.Count(); i++) {
+				BuildingClass * b = Buildings[i];
+				if (b != NULL && b->Class != NULL && b->LightSource != NULL
+					&& TerrainLight::Is_Night_Building_Light(true, b->Class->IsInvisibleInGame,
+						b->LightSource->Intensity, b->LightSource->RedTint, b->LightSource->GreenTint, b->LightSource->BlueTint)) {
+					on = true;
+					b->LightSource->IsNightLight = true;
+				}
+			}
+		}
+	}
+	return(on);
 }
 
 
@@ -92,9 +139,13 @@ static void Refresh_Enabled_Lights_Internal(void)
 	EnabledLights.Clear();
 	HasNegativeLights = false;
 	HasCellBaseLights = false;
+	int const night = Mark_Night_Lights() ? IonStormClass::Night_Lamp_Level() : 0;
 	for (int i = 0; i < LightSources.Count(); i++) {
 		LightSourceClass * light = LightSources[i];
 		if (light != NULL && light->Is_Enabled() && light->Visibility > 0) {
+			if (light->IsNightLight && night <= 0) {
+				continue;
+			}
 			EnabledLightRec rec;
 			rec.X = light->Position.X;
 			rec.Y = light->Position.Y;
@@ -105,7 +156,14 @@ static void Refresh_Enabled_Lights_Internal(void)
 			rec.BlueTint = light->BlueTint;
 			rec.Falloff = light->Falloff;
 			rec.IsGpu3DLight = light->IsGpu3DLight;
-			bool const is_neg = Is_Negative_Light_Rec(rec);
+			bool const is_neg = rec.Intensity <= 0 || rec.RedTint < 0 || rec.GreenTint < 0 || rec.BlueTint < 0;
+			rec.IsNegative = is_neg;
+			if (light->IsNightLight) {
+				rec.Intensity = rec.Intensity * night / TerrainLight::FULL_NIGHT;
+				rec.RedTint = rec.RedTint * night / TerrainLight::FULL_NIGHT;
+				rec.GreenTint = rec.GreenTint * night / TerrainLight::FULL_NIGHT;
+				rec.BlueTint = rec.BlueTint * night / TerrainLight::FULL_NIGHT;
+			}
 			if (is_neg) {
 				HasNegativeLights = true;
 			}
@@ -190,7 +248,8 @@ LightSourceClass::LightSourceClass(Coord coord, int visibility, int intensity, i
 	Visibility(visibility),
 	Falloff(falloff),
 	IsEnabled(false),
-	IsGpu3DLight(false)
+	IsGpu3DLight(false),
+	IsNightLight(false)
 {
 	LightSources.Add(this);
 }
@@ -211,7 +270,8 @@ LightSourceClass::LightSourceClass(void) :
 	Visibility(0),
 	Falloff(FALLOFF_INVERSE_SQUARE),
 	IsEnabled(false),
-	IsGpu3DLight(false)
+	IsGpu3DLight(false),
+	IsNightLight(false)
 {
 	LightSources.Add(this);
 }
@@ -251,6 +311,7 @@ void LightSourceClass::Reset(void)
 	PendingCells.Clear();
 	std::memset(PendingQueued, 0, sizeof(PendingQueued));
 	EnabledLights.Clear();
+	NightTerrain.Clear();
 	HasNegativeLights = false;
 	DynamicLights.Clear();
 
@@ -287,12 +348,38 @@ void LightSourceClass::Relight_Map(void)
 {
 	Refresh_Enabled_Lights_Internal();
 
-	Map.Reset_Iterator();
-	CellClass * cptr = Map.Iterate();
-	while (cptr != NULL) {
-		cptr->Init_Drawer();
-		cptr = Map.Iterate();
+	/*
+	 * Most cells lie outside the reach of every light, and there the height alone settles the result: the first
+	 * cell of a height works it out and the others take it over. The day light runs this pass every 45 frames, and
+	 * a large map has 460,000 cells. The cells within reach are marked by a square one cell wider than the light.
+	 */
+	static std::vector<unsigned char> _reached;
+	_reached.assign(MAP_CELL_TOTAL, 0);
+	for (int i = 0; i < EnabledLights.Count(); i++) {
+		EnabledLightRec const & light = EnabledLights[i];
+		long long const reach = static_cast<long long>(light.Visibility) + CELL_LEPTON;
+		int const x0 = static_cast<int>(std::clamp<long long>((light.X - reach) / CELL_LEPTON - 1, 0, MAP_CELL_W - 1));
+		int const x1 = static_cast<int>(std::clamp<long long>((light.X + reach) / CELL_LEPTON + 1, 0, MAP_CELL_W - 1));
+		int const y0 = static_cast<int>(std::clamp<long long>((light.Y - reach) / CELL_LEPTON - 1, 0, MAP_CELL_H - 1));
+		int const y1 = static_cast<int>(std::clamp<long long>((light.Y + reach) / CELL_LEPTON + 1, 0, MAP_CELL_H - 1));
+		for (int y = y0; y <= y1; y++) {
+			std::memset(&_reached[Cell_Index(Cell(x0, y))], 1, static_cast<size_t>(x1 - x0 + 1));
+		}
 	}
+
+	CellClass const * models[64] = {};
+	Map.For_Each_Cell([&models](CellClass & cell) {
+		int const height = cell.Height;
+		int const index = Cell_Index(cell.CellID);
+		if (index <= 0 || index >= MAP_CELL_TOTAL || _reached[index] != 0 || height < 0 || height >= static_cast<int>(ARRAY_SIZE(models))) {
+			cell.Init_Drawer();
+		} else if (models[height] == NULL) {
+			cell.Init_Drawer();
+			models[height] = &cell;
+		} else {
+			cell.Init_Drawer_As(*models[height]);
+		}
+	});
 
 	Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 }
@@ -469,6 +556,13 @@ bool LightSourceClass::Has_Cell_Base_Lights(void)
 void LightSourceClass::Refresh_Enabled_Lights(void)
 {
 	Refresh_Enabled_Lights_Internal();
+}
+
+
+/// The terrain whose light shines by night only and is switched on. The list is made anew whenever a light is switched.
+DynamicVectorClass<TerrainClass *> const & LightSourceClass::Night_Terrain(void)
+{
+	return NightTerrain;
 }
 
 

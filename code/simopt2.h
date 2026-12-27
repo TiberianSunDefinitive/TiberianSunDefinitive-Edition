@@ -30,7 +30,7 @@ namespace SimOpt2
 	/*=========================================================================
 	 * 2.1a: 16x16 Wall-Chunk Counter + Per-Cell Wall Bitset
 	 *=======================================================================*/
-	template <int MapW = 512, int MapH = 512, int ChunkShift = 4>
+	template <int MapW, int MapH, int ChunkShift = 4>
 	class WallChunkGrid
 	{
 	public:
@@ -169,7 +169,7 @@ namespace SimOpt2
 		return static_cast<int>(len);
 	}
 
-	template <int MapW = 512, int MapH = 512, int ChunkShift = 4, int MaxStampRange = 32>
+	template <int MapW, int MapH, int ChunkShift = 4, int MaxStampRange = 32>
 	class VisionStampGrid
 	{
 	public:
@@ -589,7 +589,7 @@ namespace SimOpt2
 	/*=========================================================================
 	 * 2.4a: 0-ULP Bit-Exact A* Hypotenuse Table
 	 *=======================================================================*/
-	template <int Dim = 512>
+	template <int Dim>
 	class HypotTable2D
 	{
 	public:

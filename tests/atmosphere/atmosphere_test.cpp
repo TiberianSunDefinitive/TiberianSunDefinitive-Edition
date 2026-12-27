@@ -241,12 +241,12 @@ void Test_Character(void)
 	KindInfo const & haze = Info(KIND_TIB_HAZE);
 	Check(haze.Fog > 0.2f && haze.Fog <= 0.3f && haze.FogRgb[1] > haze.FogRgb[0] && haze.SeaRain == 0.0f, "thick Tiberium haze is a dense green fog");
 	Check(Kind_From_Name("Ash fall") == KIND_NONE && Kind_From_Name("Ember drift") == KIND_NONE && Kind_From_Name("Sulphur haze") == KIND_NONE && Kind_From_Name("Tiberium gas") == KIND_TIB_GAS && Kind_From_Name("Tiberium haze") == KIND_TIB_HAZE, "the generic ash, ember and sulphur kinds are gone");
-	bool five = true;
+	bool complete = true;
 	for (int e = 0; e < ENV_COUNT; e++) {
 		Profile const & pe = Get_Profile(static_cast<Env>(e));
-		five = five && pe.Name != nullptr && pe.SlotSeconds > 0.0f && Survey(static_cast<Env>(e), MODE_VARIED, 5u).EventShare > 0.0f;
+		complete = complete && pe.Name != nullptr && pe.SlotSeconds > 0.0f && Survey(static_cast<Env>(e), MODE_VARIED, 5u).EventShare > 0.0f;
 	}
-	Check(ENV_COUNT == 5 && five, "five environments each have a name, a schedule and events");
+	Check(ENV_COUNT == 7 && complete, "seven environments each have a name, a schedule and events");
 	Profile const & temp = Get_Profile(ENV_TEMPERATE);
 	bool pollen = temp.Dust[0].What != KIND_NONE || temp.Dust[1].What != KIND_NONE;
 	for (int i = 0; i < ATMO_MAX_EVENTS; i++) pollen = pollen || temp.Events[i].What == KIND_POLLEN;
@@ -262,6 +262,17 @@ void Test_Character(void)
 	Census taiga = Survey(ENV_TAIGA, MODE_VARIED, 5u);
 	Check(taiga.Seen[KIND_VALLEY_MIST] > 0.0f && taiga.Seen[KIND_SLEET] > 0.0f && taiga.Seen[KIND_WHITEOUT] == 0.0f, "the taiga has valley mist and sleet but no whiteout");
 	Check(Get_Profile(ENV_DESERT).SlotSeconds < Get_Profile(ENV_TUNDRA).SlotSeconds, "the desert changes more often than the tundra");
+	Census const coast = Survey(ENV_PACIFICNW, MODE_VARIED, 5u);
+	Check(coast.Seen[KIND_RIVER_FOG] > 0.0f && coast.Seen[KIND_RAIN] > coast.Seen[KIND_SPORE_BLOOM] && coast.Seen[KIND_OLIVE_CHARGE] > 0.0f
+		&& coast.Seen[KIND_ACID_SHOWER] == 0.0f && coast.Seen[KIND_ION_CHARGE] == 0.0f, "the Pacific Northwest has fog, long rain, spores and an olive charge");
+	Check(coast.DawnSeen[KIND_RIVER_FOG] / 4.0f > coast.DaySeen[KIND_RIVER_FOG] / 8.0f, "its fog comes most at dawn");
+	bool elsewhere = false;
+	for (int e = 0; e < ENV_COUNT; e++) {
+		for (EventEntry const & en : Get_Profile(static_cast<Env>(e)).Events) elsewhere = elsewhere || (e != ENV_PACIFICNW && en.What == KIND_POISON_GAS);
+	}
+	Check(coast.Seen[KIND_POISON_GAS] > 0.0f && !elsewhere && Info(KIND_POISON_GAS).Fog == 0.0f, "and it alone has poison gas, which veils nothing but where it lies");
+	KindInfo const & olive = Info(KIND_OLIVE_CHARGE);
+	Check(olive.FogRgb[0] > olive.FogRgb[2] * 1.5f && olive.FogRgb[1] > olive.FogRgb[2] * 1.5f && olive.Look.FlashRgb[2] < olive.Look.FlashRgb[1], "its charge casts yellow-olive light");
 }
 
 void Test_Ramps(void)
@@ -303,17 +314,21 @@ void Test_Override(void)
 	}
 	Check(none, "a quiet scenario keeps only the dusting");
 	Check(Kind_From_Name("Dust Devil") == KIND_DUST_DEVIL && Kind_From_Name("dust_devil") == KIND_DUST_DEVIL && Kind_From_Name("nonsense") == KIND_NONE, "kind names parse");
-	Check(Env_From_Name("Desert", ENV_TEMPERATE) == ENV_DESERT && Env_From_Name("x", ENV_TAIGA) == ENV_TAIGA, "environment names parse");
+	Check(Env_From_Name("Desert", ENV_TEMPERATE) == ENV_DESERT && Env_From_Name("PacificNW", ENV_TEMPERATE) == ENV_PACIFICNW
+		&& Env_From_Name("Tokyo", ENV_TEMPERATE) == ENV_TOKYO && Env_From_Name("x", ENV_TAIGA) == ENV_TAIGA, "environment names parse");
 }
 
 void Test_Resolve_And_Hooks(void)
 {
-	Check(Resolve_Env(-1, -1, false) == ENV_TEMPERATE && Resolve_Env(-1, -1, true) == ENV_TUNDRA, "a plain theatre maps to Temperate or Tundra");
-	Check(Resolve_Env(-1, 3, false) == ENV_DESERT && Resolve_Env(ENV_TAIGA, 3, false) == ENV_TAIGA, "a biome in the file, then an explicit request, win");
-	Check(Resolve_Env(9, 9, false) == ENV_TEMPERATE, "out of range values fall back to the theatre");
-	Check(Resolve_Env(-1, 0, true) == ENV_TUNDRA && Resolve_Env(-1, 1, true) == ENV_TAIGA
-		&& Resolve_Env(-1, 2, false) == ENV_TEMPERATE && Resolve_Env(-1, 3, false) == ENV_DESERT
-		&& Resolve_Env(-1, 4, false) == ENV_MUTATED, "every RandomMap biome 0..4 resolves deterministically");
+	Check(Resolve_Env(-1, -1, ENV_TEMPERATE) == ENV_TEMPERATE && Resolve_Env(-1, -1, ENV_TUNDRA) == ENV_TUNDRA
+		&& Resolve_Env(-1, -1, ENV_PACIFICNW) == ENV_PACIFICNW, "a plain theatre has its own environment");
+	Check(Resolve_Env(-1, 3, ENV_TEMPERATE) == ENV_DESERT && Resolve_Env(ENV_TAIGA, 3, ENV_TEMPERATE) == ENV_TAIGA, "a biome in the file, then an explicit request, win");
+	Check(Resolve_Env(9, 9, ENV_TEMPERATE) == ENV_TEMPERATE, "out of range values fall back to the theatre");
+	Check(Resolve_Env(-1, 0, ENV_TUNDRA) == ENV_TUNDRA && Resolve_Env(-1, 1, ENV_TUNDRA) == ENV_TAIGA
+		&& Resolve_Env(-1, 2, ENV_TEMPERATE) == ENV_TEMPERATE && Resolve_Env(-1, 3, ENV_TEMPERATE) == ENV_DESERT
+		&& Resolve_Env(-1, 4, ENV_TEMPERATE) == ENV_MUTATED && Resolve_Env(-1, 5, ENV_PACIFICNW) == ENV_PACIFICNW
+		&& Resolve_Env(-1, 6, ENV_TOKYO) == ENV_TOKYO,
+		"every RandomMap biome 0..6 resolves deterministically");
 	Check(Storm_Suppression(0.0f) == 1.0f && Storm_Suppression(1.0f) == 0.0f && Storm_Suppression(0.5f) < 1.0f, "a storm hides the atmosphere");
 	Clock const clock = Day_Clock();
 	bool bounded = true;
@@ -333,13 +348,52 @@ void Test_Resolve_And_Hooks(void)
 	Check(noclock.Night < 0.1f, "a map without a clock is at noon");
 }
 
+// The moonlight that lets the dark ground of the Pacific Northwest be read, and how much of it each brightness takes.
+void Test_Moonlight(void)
+{
+	Clock noon = Day_Clock();
+	noon.StartHour = 12.0f;
+	Clock midnight = Day_Clock();
+	midnight.StartHour = 0.0f;
+	State const day = Evaluate(ENV_PACIFICNW, MODE_VARIED, 0, 1u, noon, Override());
+	State const night = Evaluate(ENV_PACIFICNW, MODE_VARIED, 0, 1u, midnight, Override());
+	Check(day.MoonLift[0] == 0.0f && day.MoonLift[1] == 0.0f && day.MoonLift[2] == 0.0f, "no moonlight is added by day");
+	Check(night.MoonLift[1] > 0.0f && night.MoonLift[2] > night.MoonLift[0] && night.MoonLift[2] > night.MoonLift[1], "at night it is, cool and silvery");
+	State const storm = Apply_Storm(night, 1.0f, 0.0f);
+	Check(storm.MoonLift[1] > 0.0f && storm.MoonLift[1] < night.MoonLift[1], "a storm's clouds let a part of it through");
+	State const plain = Evaluate(ENV_PACIFICNW, MODE_OFF, 0, 1u, midnight, Override());
+	Check(plain.MoonLift[1] > 0.0f && plain.MoonLift[1] < night.MoonLift[1] && plain.GradeMix == 0.0f && Evaluate(ENV_PACIFICNW, MODE_OFF, 0, 1u, noon, Override()).MoonLift[1] == 0.0f,
+		"it is there with the atmosphere off too, at night only");
+	bool others = true;
+	for (int e = 0; e < ENV_COUNT; e++) {
+		if (e != ENV_PACIFICNW && e != ENV_TOKYO) {
+			State const s = Evaluate(static_cast<Env>(e), MODE_VARIED, 0, 1u, midnight, Override());
+			others = others && s.MoonLift[0] == 0.0f && s.MoonLift[1] == 0.0f && s.MoonLift[2] == 0.0f && Get_Profile(static_cast<Env>(e)).TiberiumLess == 0.0f;
+		}
+	}
+	Check(others, "the nights of the other environments stay as they are");
+	Check(Get_Profile(ENV_PACIFICNW).TiberiumLess > 0.0f && Get_Profile(ENV_PACIFICNW).TiberiumLess < 0.8f, "Tiberium's light reaches less far there");
+
+	bool rising = true;
+	float before = 0.0f;
+	for (int i = 0; i <= 255; i++) {
+		float const luma = static_cast<float>(i) / 255.0f;
+		float const added = MoonLiftLook::Added(luma, 0.0f);
+		float const shown = luma + added * night.MoonLift[2];
+		rising = rising && added >= 0.0f && added <= luma && (i == 0 || shown > before);
+		before = shown;
+	}
+	Check(rising, "a brighter place stays the brighter one under it");
+	Check(MoonLiftLook::Added(0.08f, 0.05f) > 0.0f && MoonLiftLook::Added(0.08f, 0.3f) == 0.0f && MoonLiftLook::Added(0.5f, 0.0f) == 0.0f, "what Tiberium dyes or a lamp lights takes none");
+}
+
 void Test_Round2(void)
 {
 	// Round 2 (critic of the first runtime shots): visible events, a bank style for mists, per-environment light.
 	KindInfo const & whiteout = Info(KIND_WHITEOUT);
 	Check(whiteout.Fog >= 0.45f && whiteout.FogRgb[2] >= whiteout.FogRgb[0] && whiteout.Look.Len > 0.0f, "a whiteout is a cool muted veil of wind-driven streaks");
 	bool banks = true;
-	Kind const mists[] = {KIND_ICE_FOG, KIND_VALLEY_MIST, KIND_GROUND_MIST, KIND_TIB_GAS};
+	Kind const mists[] = {KIND_ICE_FOG, KIND_VALLEY_MIST, KIND_GROUND_MIST, KIND_TIB_GAS, KIND_RIVER_FOG, KIND_MIRE_GAS};
 	for (Kind k : mists) {
 		banks = banks && Info(k).Draw == STYLE_BANK && Info(k).Fog >= 0.08f && Info(k).Count > 0.0f;
 	}
@@ -616,7 +670,7 @@ void Test_Features(void)
 			State none = s;
 			Apply_Air(0u, static_cast<Env>(env), MODE_LIGHT, clock.Hour_At(f), none);
 			untouched = untouched && Same_State(s, none);
-			if (env != ENV_TEMPERATE && env != ENV_DESERT) {
+			if (env != ENV_TEMPERATE && env != ENV_DESERT && env != ENV_PACIFICNW && env != ENV_TOKYO) {
 				State every = s;
 				Apply_Air(all, static_cast<Env>(env), MODE_LIGHT, clock.Hour_At(f), every);
 				quiet_elsewhere = quiet_elsewhere && Same_State(s, every);
@@ -634,6 +688,20 @@ void Test_Features(void)
 	}
 	Check(untouched, "with every option off the atmosphere is unchanged");
 	Check(quiet_elsewhere, "the options change nothing on Tundra, Taiga or Mutated");
+	State fog = Evaluate(ENV_PACIFICNW, MODE_LIGHT, 0, 31u, Clock(), Override());
+	Apply_Air(Bit(OPT_MIST) | Bit(OPT_SAND), ENV_PACIFICNW, MODE_LIGHT, 6.0f, fog);
+	Check(fog.Dust[0] == KIND_PNW_SPORES && fog.Dust[1] == KIND_RIVER_FOG && fog.DustLevel[1] > 0.3f && Dew_Wet(all, ENV_PACIFICNW, 6.0f) > 0.0f
+		&& Dust_Film(all, ENV_PACIFICNW, 12.0f) == 0.0f, "the Pacific Northwest takes Temperate's options, with river fog at dawn beside its canopy spores");
+
+	State tky_dawn = Evaluate(ENV_TOKYO, MODE_LIGHT, 0, 31u, Clock(), Override());
+	Apply_Air(Bit(OPT_MIST) | Bit(OPT_HAZE) | Bit(OPT_SAND), ENV_TOKYO, MODE_LIGHT, 6.0f, tky_dawn);
+	float tky_ground[GROUND_PARAMS];
+	float const day_mix_tky[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+	bool const tky_has_relief = Ground_Params(all, ENV_TOKYO, day_mix_tky, 31u, 1.0f, tky_ground);
+	Check(tky_dawn.Dust[0] == KIND_AUTUMN_LEAVES && tky_dawn.Dust[1] == KIND_HARBOR_MIST && tky_dawn.DustLevel[1] > 0.3f
+		&& tky_has_relief && tky_ground[0] > 0.0f && tky_ground[3] == 0.0f
+		&& Glow_Share(all, ENV_TOKYO, 0.0f) == 1.0f && Dew_Wet(all, ENV_TOKYO, 6.0f) > 0.0f && Dust_Film(all, ENV_TOKYO, 12.0f) == 0.0f,
+		"Tokyo takes clean Blue-Zone options: harbor mist, haze, relief and dew, with no swamp patches or mutated glow");
 
 	State off = Evaluate(ENV_TEMPERATE, MODE_OFF, 3000, 31u, clock, Override());
 	State off_on = off;
@@ -776,6 +844,134 @@ void Test_Event_Weather_Inputs(void)
 
 }	// namespace
 
+void Test_PacificNW_Suite(void)
+{
+	Profile const & pnw = Get_Profile(ENV_PACIFICNW);
+	int count = 0;
+	for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
+		if (pnw.Events[i].What != KIND_NONE) count++;
+	}
+	Check(count == ATMO_MAX_EVENTS && pnw.Dust[0].What == KIND_PNW_SPORES && pnw.Dust[1].What == KIND_NONE && Info(KIND_PNW_SPORES).Look.Cluster > 0.0f,
+		"Pacific Northwest fills all weather slots with clustered canopy spores and open dawn fog slot");
+	Check(Info(KIND_RIVER_FOG).Fog >= 0.25f && Info(KIND_RIVER_FOG).Look.Edge > 0.0f,
+		"river fog carries a rich veil and layered core");
+	KindInfo const & squall = Info(KIND_COASTAL_SQUALL);
+	State sq_state;
+	sq_state.Event = KIND_COASTAL_SQUALL;
+	sq_state.EventLevel = 1.0f;
+	sq_state.SeaWind = squall.SeaWind;
+	sq_state.SeaRain = squall.SeaRain;
+	sq_state.Wind = squall.Wind;
+	WeatherInputs const sq_wi = Event_Weather_Inputs(sq_state);
+	Check(squall.Draw == STYLE_RAIN && squall.Strikes == 0.0f && squall.SeaWind >= 0.6f && squall.SeaRain >= 0.7f
+		&& sq_wi.Rain >= 0.8f && sq_wi.Wind >= 0.65f && sq_wi.CloudFloor >= 0.85f,
+		"coastal squall drives heavy rain, onshore wind, sea state and clouds without lightning");
+	KindInfo const & mire = Info(KIND_MIRE_GAS);
+	Check(mire.Draw == STYLE_BANK && mire.Alpha <= 0.22f && mire.Look.Cluster > 0.0f
+		&& pnw.Events[4].What == KIND_MIRE_GAS && pnw.Events[4].Weight[3] > pnw.Events[4].Weight[1],
+		"mire gas stays within the unit readability opacity cap and favours hollows and night");
+
+	Clock dusk_clk;
+	dusk_clk.DayFrames = 45.0f * 60.0f * FRAMES_PER_SECOND;
+	dusk_clk.StartHour = 18.0f;
+	State const pnw_dusk = Evaluate(ENV_PACIFICNW, MODE_VARIED, 0, 7u, dusk_clk, Override());
+	State const pnw_noon = Evaluate(ENV_PACIFICNW, MODE_VARIED, 0, 7u, Clock(), Override());
+	Check(pnw_dusk.GradeSun[0] > pnw_dusk.GradeSun[2] + 0.4f && pnw_dusk.GradeSky[2] > pnw_dusk.GradeSky[0] + 0.3f
+		&& pnw_noon.GradeSun[1] > pnw_noon.GradeSun[0],
+		"Pacific Northwest shifts from cool silver-green noon to a vibrant copper-and-indigo sunset");
+
+	CoastalLook const other = Evaluate_Coastal_Look(ENV_TEMPERATE, pnw_dusk, 18.0f, 0.5f, 0.0f, 0.3f, 0.0f);
+	CoastalLook const sunset = Evaluate_Coastal_Look(ENV_PACIFICNW, pnw_dusk, 18.0f, 0.2f, 0.0f, 0.3f, 0.0f);
+	State olive_st = pnw_noon;
+	olive_st.Event = KIND_OLIVE_CHARGE;
+	olive_st.EventLevel = 0.9f;
+	CoastalLook const charge = Evaluate_Coastal_Look(ENV_PACIFICNW, olive_st, 12.0f, 0.1f, 0.0f, 0.5f, 0.0f);
+	Check(other.RichFog == 0.0f && other.Vibrance == 0.0f && other.OliveShift == 0.0f
+		&& sunset.RichFog > 0.9f && sunset.Vibrance > 0.15f && sunset.FogHeightLo > 1.4f && sunset.FogHeightHi <= 0.25f
+		&& sunset.FogSunRgb[0] > sunset.FogSunRgb[2] + 0.3f && charge.OliveShift > 0.4f,
+		"coastal color-space look stays off elsewhere, boosts sunset vibrance/scatter and sours on olive charge");
+
+	State const pnw_night = Evaluate(ENV_PACIFICNW, MODE_VARIED, 0, 7u, dusk_clk, Override());
+	CoastalLook const dark = Evaluate_Coastal_Look(ENV_PACIFICNW, pnw_night, 23.0f, 0.8f, 0.0f, 0.3f, 0.0f);
+	Check(dark.RichFog < 0.001f && Sunbreak_Rays(ENV_PACIFICNW, 0.8f, 0.0f, 0.3f, 0.2f, 0.0f, 0.0f, 0.0f) == 0.0f,
+		"at full night the coastal fog and the sunbeams rest");
+
+	float const r_other = Sunbreak_Rays(ENV_TEMPERATE, 0.8f, 0.0f, 0.3f, 0.1f, 1.0f, 0.0f, 0.0f);
+	float const r_dry   = Sunbreak_Rays(ENV_PACIFICNW, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+	float const r_ion   = Sunbreak_Rays(ENV_PACIFICNW, 0.8f, 0.0f, 0.3f, 0.2f, 1.0f, 0.8f, 0.6f);
+	float const r_break = Sunbreak_Rays(ENV_PACIFICNW, 0.8f, 0.0f, 0.32f, 0.1f, 1.0f, 0.0f, 0.0f);
+	float const r_over  = Sunbreak_Rays(ENV_PACIFICNW, 0.8f, 0.0f, 0.68f, 0.035f, 1.0f, 0.0f, 0.0f);
+	float const r_rain  = Sunbreak_Rays(ENV_PACIFICNW, 1.0f, 0.33f, 0.83f, 0.03f, 1.0f, 0.0f, 0.0f);
+	float const r_dusk  = Sunbreak_Rays(ENV_PACIFICNW, 0.1f, 0.0f, 0.25f, 0.22f, 0.7f, 0.85f, 0.0f);
+	Check(r_other == 0.0f && r_dry == 0.0f && r_ion == 0.0f && r_break > 0.5f && r_over > 0.5f && r_rain == 0.0f && r_dusk > 0.4f,
+		"targeted sunbreak rays fire only in Pacific Northwest rain breaks and misty twilight");
+}
+
+void Test_Tokyo_Suite(void)
+{
+	Profile const & tky = Get_Profile(ENV_TOKYO);
+	int count = 0;
+	bool clean_blue_zone = true;
+	for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
+		Kind const k = tky.Events[i].What;
+		if (k != KIND_NONE) {
+			count++;
+			if (k == KIND_TIB_SPORES || k == KIND_PNW_SPORES || k == KIND_SPORE_BLOOM || k == KIND_TIB_GAS
+				|| k == KIND_MIRE_GAS || k == KIND_POISON_GAS || k == KIND_ION_CHARGE || k == KIND_OLIVE_CHARGE) {
+				clean_blue_zone = false;
+			}
+		}
+	}
+	Check(count == 4 && clean_blue_zone && tky.Dust[0].What == KIND_AUTUMN_LEAVES && tky.Dust[1].What == KIND_NONE
+		&& Info(KIND_AUTUMN_LEAVES).Draw == STYLE_LEAF && tky.Dim == 0.0f && tky.Desat == 0.0f,
+		"Tokyo Blue Zone uses tumbling autumn leaves and clean coastal/typhoon weather with zero spores or gas");
+
+	KindInfo const & rain = Info(KIND_AUTUMN_RAIN);
+	KindInfo const & squall = Info(KIND_TYPHOON_SQUALL);
+	State sq_st;
+	sq_st.Event = KIND_TYPHOON_SQUALL;
+	sq_st.EventLevel = 1.0f;
+	sq_st.SeaWind = squall.SeaWind;
+	sq_st.SeaRain = squall.SeaRain;
+	sq_st.Wind = squall.Wind;
+	WeatherInputs const sq_wi = Event_Weather_Inputs(sq_st);
+	Check(rain.Draw == STYLE_RAIN && rain.Strikes == 0.0f && squall.Draw == STYLE_RAIN && squall.Strikes == 0.0f
+		&& sq_wi.Rain >= 0.9f && sq_wi.Wind >= 0.75f && sq_wi.CloudFloor >= 0.9f,
+		"Tokyo autumn rain and typhoon squall drive clean rain, wind and sea state with zero lightning");
+
+	Clock dusk_clk;
+	dusk_clk.DayFrames = 45.0f * 60.0f * FRAMES_PER_SECOND;
+	dusk_clk.StartHour = 18.0f;
+	Clock night_clk = dusk_clk;
+	night_clk.StartHour = 23.0f;
+	State const tky_noon = Evaluate(ENV_TOKYO, MODE_VARIED, 0, 11u, Clock(), Override());
+	State const tky_dusk = Evaluate(ENV_TOKYO, MODE_VARIED, 0, 11u, dusk_clk, Override());
+	State const tky_night = Evaluate(ENV_TOKYO, MODE_VARIED, 0, 11u, night_clk, Override());
+	Check(tky_dusk.GradeSun[0] > tky_dusk.GradeSun[2] + 0.5f && tky_dusk.GradeSky[2] > tky_dusk.GradeSky[0] + 0.4f
+		&& tky_night.WorldTint[2] > tky_night.WorldTint[0] && tky_night.MoonLift[2] > tky_night.MoonLift[0]
+		&& tky_night.MoonLift[1] < Get_Profile(ENV_PACIFICNW).MoonLift[1],
+		"Tokyo grades crisp autumn day, vermilion-indigo dusk, and deep navy-slate neon night");
+
+	Override mist_ovr;
+	mist_ovr.What = KIND_HARBOR_MIST;
+	mist_ovr.Level = 1.0f;
+	State const mist_dawn = Evaluate(ENV_TOKYO, MODE_VARIED, 0, 11u, Clock(), mist_ovr);
+	State const mist_night = Evaluate(ENV_TOKYO, MODE_VARIED, 0, 11u, night_clk, mist_ovr);
+	Check(mist_dawn.Fog > mist_night.Fog * 1.5f, "harbor mist thins at night so neon signage stays sharp");
+
+	CoastalLook const tky_sunset = Evaluate_Coastal_Look(ENV_TOKYO, tky_dusk, 18.0f, 0.2f, 0.0f, 0.3f, 0.0f);
+	CoastalLook const tky_dark = Evaluate_Coastal_Look(ENV_TOKYO, tky_night, 23.0f, 0.8f, 0.4f, 0.6f, 0.0f);
+	Check(tky_sunset.RichFog > 0.9f && tky_sunset.Vibrance > 0.08f && tky_sunset.OliveShift == 0.0f
+		&& tky_sunset.FogSunRgb[0] > tky_sunset.FogSunRgb[2] + 0.4f
+		&& tky_dark.RichFog > 0.3f && tky_dark.OliveShift == 0.0f && tky_dark.FogSunRgb[2] > tky_dark.FogSunRgb[0],
+		"Tokyo linear fog stays free of Yellow-Zone olive souring and uses vermilion dusk / navy night scatter");
+
+	Check(Sunbreak_Rays(ENV_TOKYO, 0.8f, 0.0f, 0.35f, 0.12f, 1.0f, 0.0f, 0.0f) > 0.5f
+		&& Sunbreak_Rays(ENV_TOKYO, 0.1f, 0.0f, 0.25f, 0.20f, 0.7f, 0.85f, 0.0f) > 0.4f
+		&& Sunbreak_Rays(ENV_TOKYO, 0.8f, 0.0f, 0.3f, 0.2f, 0.0f, 0.0f, 0.0f) == 0.0f,
+		"Tokyo fires targeted sunbreak rays on post-rain breaks and golden hour, never at night");
+}
+
 int main()
 {
 	using WeatherWind::Heading;
@@ -826,6 +1022,7 @@ int main()
 	Test_Ramps();
 	Test_Override();
 	Test_Resolve_And_Hooks();
+	Test_Moonlight();
 	Test_Round2();
 	Test_Round3();
 	Test_Execution();
@@ -834,6 +1031,8 @@ int main()
 	Test_Clustered_Shroud_And_Zoom_Invariance();
 	Test_Gas_Look();
 	Test_Event_Weather_Inputs();
+	Test_PacificNW_Suite();
+	Test_Tokyo_Suite();
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;
 }

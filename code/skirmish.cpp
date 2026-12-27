@@ -474,8 +474,9 @@ bool Skirmish_Mode_Dialog(void)
 	}
 
 	// Legacy non-shell fallback: build and render previews only when the vector shell didn't run.
-	ModeMaps::Build_Missing();
-	MapPreviewClass::Render_Missing_Previews();
+	if (ModeMaps::Build_Missing()) {
+		MapPreviewClass::Render_Missing_Previews();
+	}
 
 	Hide_Mouse();
 	Draw_Menu_Background();

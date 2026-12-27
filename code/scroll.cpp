@@ -54,6 +54,7 @@
 #include "command.h"
 #include "commandeerpick.h"
 #include "dbgprint.h"
+#include "edgescenery.h"
 #include "gametime.h"
 #include "globals.h"
 #include "goptions.h"
@@ -296,11 +297,11 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 	coord = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Coord(point + TacticalRect.TopLeft) : COORD_NONE;
 
 	/*
-	 * The map outside the playable area is drawn under the soft edge's shroud but is not part of the
-	 * play: its ground cannot be selected, targeted or ordered to. An object on the map whose art
+	 * The map outside the playable area is drawn under the soft edge's shroud, or as land beyond the edge, but is
+	 * not part of the play: its ground cannot be selected, targeted or ordered to. An object on the map whose art
 	 * reaches over it can still be picked there.
 	 */
-	bool apron = cell != CELL_NONE && !Map.In_Playable_Radar(cell) && ShroudFX_Is_Apron(cell);
+	bool apron = cell != CELL_NONE && !Map.In_Playable_Radar(cell) && (ShroudFX_Is_Apron(cell) || EdgeScenery::Shows(cell));
 
 	if (apron) {
 		object = (TacticalMap != NULL && Map.In_Radar(coord)) ? TacticalMap->Get_Selectable_Object(point) : NULL;

@@ -115,7 +115,8 @@ Coord Coord_Scatter(Coord const & coord, int distance, bool lock)
 
 	unsigned int cell_x = newcoord.X / CELL_LEPTON_W;
 	unsigned int cell_y = newcoord.Y / CELL_LEPTON_H;
-	if (cell_x >= MAP_CELL_W || cell_y >= MAP_CELL_H) newcoord = coord;
+	unsigned int const side = Map.Table_Side();
+	if (cell_x >= side || cell_y >= side) newcoord = coord;
 
 	if (lock) {
 		newcoord = Coord_Snap(newcoord);

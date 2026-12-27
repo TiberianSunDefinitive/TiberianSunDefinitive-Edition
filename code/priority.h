@@ -273,7 +273,7 @@ void PriorityQueueClass<T>::Serialize(S & stream, T * nodes)
 	 * a different one, or more nodes than fit, cannot be read into this queue.
 	 */
 	if (stream.Is_Loading()) {
-		if (size != Size || count < 0 || count > Size) {
+		if (size != Size || count < 0 || (count > 0 && count >= Size)) {
 			stream.Fail();
 			return;
 		}
@@ -285,6 +285,11 @@ void PriorityQueueClass<T>::Serialize(S & stream, T * nodes)
 		stream.Serialize(index);
 
 		if (stream.Is_Loading()) {
+			// A slot past the last node is never read and may hold any number.
+			if (slot > 0 && slot <= ActiveCount && (index < 0 || index >= Size)) {
+				stream.Fail();
+				return;
+			}
 			Heap[slot] = &nodes[index];
 
 			if ((uintptr_t)Heap[slot] > MaxNodePointer) {

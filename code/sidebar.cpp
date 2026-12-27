@@ -2058,7 +2058,7 @@ void SidebarClass::StripClass::One_Time(int )
 ShapeSet const * SidebarClass::StripClass::Get_Special_Cameo(SuperWeaponType type)
 {
 	if ((unsigned)type < (unsigned)SuperWeaponTypes.Count()) {
-		return(SuperWeaponTypes[type]->CameoData);
+		return(SuperWeaponTypes[type]->Cameo_For_House(PlayerPtr));
 	}
 	return(NULL);
 }
@@ -3874,7 +3874,8 @@ void Print_Cameo_Text(char const * string, Point2D const & point, Rect const & c
 						len++;
 					}
 
-					if (buffer[len] == '\0') {
+					// A hyphen that ends the line is no place to break it.
+					if (buffer[len] == '\0' || (buffer[len] == '-' && buffer[len + 1] == '\0')) {
 						len = 0;
 						break;
 					}
@@ -3898,7 +3899,7 @@ void Print_Cameo_Text(char const * string, Point2D const & point, Rect const & c
 					len++;
 				}
 
-				Fancy_Text_Print(&buffer[len], *SidebarSurface, cliprect, drawpoint, Fetch_Scheme_By_Name("LightGrey"), TBLACK, TextPrintType(TPF_FULLSHADOW|TPF_EFNT));
+				Fancy_Text_Print("%s", *SidebarSurface, cliprect, drawpoint, Fetch_Scheme_By_Name("LightGrey"), TBLACK, TextPrintType(TPF_FULLSHADOW|TPF_EFNT), &buffer[len]);
 				buffer[len] = '\0';
 				drawpoint.Y -= font->Get_Height();
 				w = font->String_Pixel_Width(buffer);
@@ -3911,7 +3912,7 @@ void Print_Cameo_Text(char const * string, Point2D const & point, Rect const & c
 			finish:;
 		}
 
-		Fancy_Text_Print(string, *SidebarSurface, cliprect, drawpoint, Fetch_Scheme_By_Name("LightGrey"), TBLACK, TextPrintType(TPF_FULLSHADOW|TPF_EFNT));
+		Fancy_Text_Print("%s", *SidebarSurface, cliprect, drawpoint, Fetch_Scheme_By_Name("LightGrey"), TBLACK, TextPrintType(TPF_FULLSHADOW|TPF_EFNT), string);
 	}
 }
 
@@ -3970,6 +3971,9 @@ void SidebarClass::StripClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Slid);
 	stream.Serialize(LastSlid);
 	stream.Serialize(BuildableCount);
+	if (stream.Is_Loading()) {
+		BuildableCount = std::clamp(BuildableCount, 0, (int)MAX_BUILDABLES);
+	}
 	stream.Serialize(Buildables);
 
 	/*

@@ -18,14 +18,21 @@
 #include "cell.h"
 #include "foot.h"
 #include "inline.h"
+#include "ion.h"
+#include "map.h"
 #include "mouse.h"
 #include "particle.h"
 #include "partsys.h"
 #include "psystype.h"
 #include "rules.h"
 #include "savestream.h"
+#include "techtype.h"
+#include "terrain.h"
+#include "unit.h"
+#include "unittype.h"
 
 #include "layer.hh"
+#include "wildlife.h"
 
 
 LevitateLocomotionClass::GlobalControlsStruct LevitateLocomotionClass::GlobalControls = {
@@ -103,11 +110,12 @@ void LevitateLocomotionClass::Hover_AI(void)
 {
 	int height = LinkedTo->HeightAGL;
 	int target_height = height;
+	int const hover_height = LinkedTo->TClass->WildTraits.Height > 0 ? LinkedTo->TClass->WildTraits.Height : Rule->HoverHeight;
 
 	if (LinkedTo->Path[0] != FACING_NONE) {
 		int here_terrain = Map.Get_Height_GL(LinkedTo->PositionCoord);
 		if (Map.Get_Height_GL(Adjacent_Cell(LinkedTo->PositionCoord, (FacingType)LinkedTo->Path[0])) > here_terrain) {
-			target_height = height - Rule->HoverHeight;
+			target_height = height - hover_height;
 		}
 	}
 
@@ -133,11 +141,11 @@ void LevitateLocomotionClass::Hover_AI(void)
 	LinkedTo->Set_Height_AGL(final_height);
 	LinkedTo->IsDown = was_down;
 
-	if (target_height < Rule->HoverHeight) {
+	if (target_height < hover_height) {
 		if (BASECLASS::Is_Powered()) {
-			Dampen = ((double)Rule->HoverHeight + (double)Rule->HoverHeight - (double)target_height) / (double)Rule->HoverHeight * (double)Rule->Gravity + Dampen;
+			Dampen = ((double)hover_height + (double)hover_height - (double)target_height) / (double)hover_height * (double)Rule->Gravity + Dampen;
 		}
-		if (target_height < Rule->HoverHeight / 4) {
+		if (target_height < hover_height / 4) {
 			Dampen = (double)(Rule->Gravity / 3) + Dampen;
 		}
 	}
@@ -473,7 +481,8 @@ void LevitateLocomotionClass::Accelerate(double & angle)
 	MoveY -= GlobalControls.InitialBoost * sine;
 	Update_Speed();
 
-	if (LinkedTo != NULL) {
+	// The floater's gas belongs to it; the animals of a habitat leave none behind.
+	if (LinkedTo != NULL && !LinkedTo->TClass->HabitatTerms.IsLocked) {
 		int const psys_idx = ParticleSystemTypeClass::From_Name("GasPuffSys");
 		if (psys_idx >= 0 && psys_idx < ParticleSystemTypes.Count()) {
 			ParticleSystemClass * psys = new ParticleSystemClass(ParticleSystemTypes[psys_idx], LinkedTo->PositionCoord);
@@ -692,7 +701,8 @@ void LevitateLocomotionClass::Move_AI(void)
 
 		if (BlockTriesRemaining-- <= 0) {
 			BlockTriesRemaining = GlobalControls.MaxBlockCount;
-			if (Needs_New_Target()) {
+			// An animal gives up what it cannot get to, and looks for something else to do.
+			if (Needs_New_Target() || LinkedTo->TClass->HabitatTerms.IsLocked) {
 				LinkedTo->NavCom = NULL;
 			}
 		}
@@ -754,10 +764,10 @@ bool LevitateLocomotionClass::Can_Move_Here(Coord const & coord)
 	CellClass * here_cellptr = &Map[(Coord const &)LinkedTo->PositionCoord];
 	CellClass * there_cellptr = &Map[coord];
 	FacingType facing = FACING_NW;
-	/// The loop test can never fire -- the step below only ever yields a facing of 0 to 7 --
-	/// so a destination cell that is not adjacent spins here forever.
+	// A cell that is not one of the eight neighbors cannot be entered.
 	while (facing != FACING_NONE) {
 		if (&here_cellptr->Adjacent_Cell(facing) == there_cellptr) break;
+		if (facing == FACING_N) return(false);
 		facing = Facing_Sub(facing, FACING_45);
 	}
 
@@ -779,7 +789,7 @@ bool LevitateLocomotionClass::Can_Move_Here(Coord const & coord)
 					occupier = NULL;
 				}
 				while (all_foot && occupier != NULL) {
-					if (occupier->IsActive && occupier->IsDown) {
+					if (occupier->IsActive && occupier->IsDown && !Is_Ground_Cover(occupier)) {
 						all_foot = occupier->Is_Foot();
 					}
 					occupier = occupier->Next;
@@ -833,6 +843,44 @@ bool LevitateLocomotionClass::Needs_New_Target(void)
 
 
 /// <summary>
+/// One frame of an animal of the storm: the wind carries it over whatever stands below, off the far edge of the map.
+/// Once the storm is over it sinks where it is and is gone.
+/// </summary>
+void LevitateLocomotionClass::Wind_AI(void)
+{
+	bool const is_dying = LinkedTo->RTTI == RTTI_UNIT && static_cast<UnitClass *>(LinkedTo)->DeathCounter >= 0;
+	bool const is_drying = Wildlife::Is_Drying(*LinkedTo);
+	Coord coord = LinkedTo->PositionCoord;
+	if (!is_dying && !is_drying) {
+		int const facing = IonStormClass::Sim_Wind_Direction();
+		WildRules::Step const step = WildRules::Drift_Step(facing, IonStormClass::Sim_Wind_Speed());
+		coord.X += step.X;
+		coord.Y += step.Y;
+		if (!Map.In_Radar(coord.As_Cell())) {
+			LinkedTo->Mark(MARK_UP);
+			LinkedTo->Delete_Me();
+			return;
+		}
+		LinkedTo->PrimaryFacing.Set_Desired(DirType(Dir256(facing * 32)));
+	}
+	int const ground = Map.Get_Height_GL(coord);
+	int const wanted = ground + (is_drying ? 0 : LinkedTo->TClass->WildTraits.Height);
+	coord.Z = std::max(ground, WildRules::Follow_Height(coord.Z, wanted, is_drying ? 5 : 10));
+	bool const is_new_cell = Is_Not_On_Cell(coord);
+	if (is_new_cell) {
+		LinkedTo->Mark(MARK_UP);
+	}
+	Set_Coord(coord);
+	if (is_new_cell) {
+		LinkedTo->Mark(MARK_DOWN);
+	}
+	if (is_drying && !is_dying && coord.Z <= ground && LinkedTo->RTTI == RTTI_UNIT) {
+		static_cast<UnitClass *>(LinkedTo)->DeathCounter = 0;
+	}
+}
+
+
+/// <summary>
 /// ILocomotion per-frame tick. Runs the horizontal state machine (State_AI), integrates horizontal
 /// movement (Move_AI), spawns a water wake every tenth frame while moving over water, then updates
 /// the vertical hover (Hover_AI).
@@ -840,11 +888,29 @@ bool LevitateLocomotionClass::Needs_New_Target(void)
 /// <returns>True while the unit is still moving.</returns>
 boolean LevitateLocomotionClass::Process(void)
 {
+	if (LinkedTo->TClass->HabitatTerms.IsLocked) {
+		if (LinkedTo->TClass->WildTraits.Behavior == WildRules::BEHAVIOR_DRIFT) {
+			Wind_AI();
+			return(true);
+		}
+		if (LinkedTo->RTTI == RTTI_UNIT && static_cast<UnitClass *>(LinkedTo)->DeathCounter >= 0) {
+			return(false);
+		}
+		if (Speed > 0.5 && LinkedTo->TarCom == NULL) {
+			Coord ahead = LinkedTo->PositionCoord;
+			ahead.X += (int)(MoveX * 64.0);
+			ahead.Y += (int)(MoveY * 64.0);
+			LinkedTo->PrimaryFacing.Set_Desired(Direction(LinkedTo->PositionCoord, ahead));
+		} else if (LinkedTo->TarCom != NULL) {
+			LinkedTo->PrimaryFacing.Set_Desired(Direction(LinkedTo->PositionCoord, LinkedTo->TarCom->Center_Coord()));
+		}
+	}
+
 	State_AI();
 
 	Move_AI();
 	if (Is_Moving_Now() && (Frame % 10) == 0) {
-		if (!LinkedTo->IsOnBridge && LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER && Rule->Wake != NULL) {
+		if (!LinkedTo->IsOnBridge && !LinkedTo->TClass->HabitatTerms.IsLocked && LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER && Rule->Wake != NULL) {
 			new AnimClass(Rule->Wake, LinkedTo->PositionCoord);
 		}
 
@@ -951,7 +1017,7 @@ void LevitateLocomotionClass::Serialize(SaveStreamClass & stream)
 /// <returns>LAYER_GROUND.</returns>
 LayerType LevitateLocomotionClass::In_Which_Layer(void)
 {
-	return(LAYER_GROUND);
+	return(LinkedTo != NULL && LinkedTo->TClass->WildTraits.Behavior == WildRules::BEHAVIOR_DRIFT ? LAYER_TOP : LAYER_GROUND);
 }
 
 

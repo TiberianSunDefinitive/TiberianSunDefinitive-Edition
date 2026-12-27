@@ -23,6 +23,7 @@
 #include "rmghalfcliff.h"
 #include "rmgsymmetry.h"
 #include "scenario.h"
+#include "session.h"
 
 #include "ramp.hh"
 
@@ -39,6 +40,7 @@ struct LaidCell
 	IsometricTileType Tile;		// ISOTILE_NONE for ground a plateau stands on or beside, whose dressing may change.
 	int Height;
 	RampType Ramp;
+	bool IsRock;
 };
 
 std::vector<LaidCell> Laid;
@@ -168,7 +170,11 @@ void Lay_Site(Site const & site, std::vector<unsigned char> & open)
 			open[at.Y * MapCellStride + at.X] = 0;
 			data.HillFlat = true;
 			cell.Height = site.Base + part.Level();
-			if (part.From != Set::NONE) {
+			if (part.From == Set::CURVED_RAMP) {
+				cell.SubTile = part.Sub;
+				cell.ITType = (IsometricTileType)(HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_CURVED_RAMPS].FirstTile + part.Tile);
+				cell.Ramp = part.CurvedRamp;
+			} else if (part.From != Set::NONE) {
 				cell.SubTile = part.Sub;
 				cell.ITType = (IsometricTileType)(part.Tile + (part.From == Set::CLIFF ? (int)IsometricTileTypeClass::HalfCliffSet
 					: part.From == Set::RAMP ? (int)IsometricTileTypeClass::HalfCliffRamps : (int)IsometricTileTypeClass::RampStart));
@@ -178,7 +184,7 @@ void Lay_Site(Site const & site, std::vector<unsigned char> & open)
 					cell.Ramp = _ramps[(part.From == Set::RAMP ? _types[part.Tile / 2] : part.Tile + 1) - 1];
 				}
 			}
-			Laid.push_back(LaidCell{at, part.From != Set::NONE ? cell.ITType : ISOTILE_NONE, cell.Height, (RampType)cell.Ramp});
+			Laid.push_back(LaidCell{at, part.From != Set::NONE ? cell.ITType : ISOTILE_NONE, cell.Height, (RampType)cell.Ramp, part.Is_Rock()});
 
 			// Ground cover stays off the rock's edge and off the ramps and the way to them.
 			for (int ny = y - 3; ny <= y + 3 && !data.Inviolate; ny++) {
@@ -275,8 +281,12 @@ void RMG_Generate_Half_Cliffs(unsigned terrain_seed)
 
 	RMGSymmetry::Mode const symmetry = (RMGSymmetry::Mode)RMGSymmetry::Clamp_Mode(settings.Symmetry);
 	int const copies = RMGSymmetry::Copy_Count(symmetry);
-	int const centre_sum = RMGSymmetry::Center_Sum(RandomMapGen.LocalWidth, RandomMapGen.LocalHeight);
-	int const target = RMGHalfCliff::Target_Count(settings.Cliffs, cells);
+	int const centre_sum = RMGSymmetry::Center_Sum(RandomMapGen.LocalWidth, RandomMapGen.LocalHeight, Map.LocalRect.X, Map.LocalRect.Y);
+	int const most = settings.Is_Large_Map() ? RandomMapGen.Scaled_Content(RMGHalfCliff::COUNT_MAX) : RMGHalfCliff::COUNT_MAX;
+	int const target = RMGHalfCliff::Target_Count(settings.Cliffs, cells, most);
+
+	bool const organic = Rulesets::Is_Definitive() && settings.Is_Mended() && !Session.IsWDT;
+	bool const allow_curved = organic && settings.Biome == BIOME_PACIFICNW && RMG_Are_Curved_Ramps_Loaded();
 
 	for (int tries = target * 200; tries > 0 && LaidPlateaus < target && !corners.empty(); tries--) {
 		Cell const corner = corners[random(0, (int)corners.size() - 1)];
@@ -289,8 +299,11 @@ void RMG_Generate_Half_Cliffs(unsigned terrain_seed)
 		// Somewhat past the square, since an outline may be longer one way and its corners are cut.
 		int const largest = std::clamp(side - 2 * RMGHalfCliff::MARGIN + 2, RMGHalfCliff::TOP_MIN, RMGHalfCliff::TOP_MAX);
 		RMGHalfCliff::Shape shape;
-		if (!RMGHalfCliff::Draw_Shape(shape, largest, random(0, 99) < settings.Accessibility ? 3 : 2, random)) {
+		if (!RMGHalfCliff::Draw_Shape(shape, largest, random(0, 99) < settings.Accessibility ? 3 : 2, random, organic)) {
 			continue;
+		}
+		if (allow_curved) {
+			RMGHalfCliff::Try_Pick_Curved_Ramps(shape, random);
 		}
 
 		Cell const at = centre - Cell(shape.W / 2, shape.H / 2);
@@ -300,7 +313,7 @@ void RMG_Generate_Half_Cliffs(unsigned terrain_seed)
 			Site site;
 			RMGSymmetry::Point const point = RMGSymmetry::Transform_Footprint(RMGSymmetry::Point{at.X, at.Y}, shape.W, shape.H, centre_sum, symmetry, copy);
 			site.At = Cell(point.X, point.Y);
-			good = RMGHalfCliff::Make_Plan(site.Plan, RMGHalfCliff::Turned(shape, copy), random);
+			good = RMGHalfCliff::Make_Plan(site.Plan, RMGHalfCliff::Turned(shape, copy), random, allow_curved);
 			if (good) {
 				Find_Ground(site);
 				good = Is_Site_Open(site, open);
@@ -320,12 +333,25 @@ void RMG_Generate_Half_Cliffs(unsigned terrain_seed)
 }
 
 
+// Takes the pieces that are there now for those that were laid.
+void RMG_Renew_Half_Cliffs(void)
+{
+	// A stepped escarpment has other heights than the half cliff it took the place of.
+	std::erase_if(Laid, [](LaidCell const & laid) { return(Map[laid.At].Is_Tile_Rock_Step()); });
+	for (LaidCell & laid : Laid) {
+		if (laid.Tile != ISOTILE_NONE && Map[laid.At].Is_Half_Cliff_Rock()) {
+			laid.Tile = Map[laid.At].ITType;
+		}
+	}
+}
+
+
 /*
  * Looks at the finished map once more: the ground under and beside every half plateau must stand as it was laid.
  */
 void RMG_Audit_Half_Cliffs(void)
 {
-	if (LaidPlateaus == 0) {
+	if (LaidPlateaus == 0 || Laid.empty()) {
 		return;
 	}
 	int rock = 0;
@@ -334,14 +360,14 @@ void RMG_Audit_Half_Cliffs(void)
 	int land = 0;
 	for (LaidCell const & laid : Laid) {
 		CellClass const & cell = Map[laid.At];
-		bool const is_rock = laid.Tile != ISOTILE_NONE && laid.Ramp == RAMP_NONE;
+		bool const is_rock = laid.Tile != ISOTILE_NONE && laid.IsRock;
 		rock += is_rock ? 1 : 0;
 		if (laid.Tile != ISOTILE_NONE && cell.ITType != laid.Tile && tile < 4) {
 			DebugString("[HALFCLIFF] tile %d at %d,%d is now %d\n", (int)laid.Tile, laid.At.X, laid.At.Y, (int)cell.ITType);
 		}
 		tile += (laid.Tile != ISOTILE_NONE && cell.ITType != laid.Tile) ? 1 : 0;
 		height += (cell.Height != laid.Height || cell.Ramp != laid.Ramp) ? 1 : 0;
-		land += ((is_rock && cell.Land_Type() != LAND_ROCK) || (laid.Ramp != RAMP_NONE && (cell.Land_Type() == LAND_ROCK || cell.Cell_Occupier() != NULL))) ? 1 : 0;
+		land += ((is_rock && cell.Land_Type() != LAND_ROCK) || (!is_rock && laid.Tile != ISOTILE_NONE && (cell.Land_Type() == LAND_ROCK || cell.Cell_Occupier() != NULL))) ? 1 : 0;
 	}
 	DebugString("[HALFCLIFF] finished map: plateaus=%d cells=%d rock=%d changed_tile=%d changed_height=%d wrong_land=%d first=%d,%d\n",
 		LaidPlateaus, (int)Laid.size(), rock, tile, height, land, Laid.front().At.X + RMGHalfCliff::PAD, Laid.front().At.Y + RMGHalfCliff::PAD);

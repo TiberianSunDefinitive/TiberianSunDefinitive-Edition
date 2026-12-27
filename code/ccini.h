@@ -46,6 +46,7 @@
 #include "action.hh"
 #include "anim.hh"
 #include "armor.hh"
+#include "attackctrl.hh"
 #include "bsize.hh"
 #include "bullet.hh"
 #include "category.hh"
@@ -158,6 +159,7 @@ class CCINIClass : public INIClass
 		HSVClass Get_HSVClass(char const * section, char const * entry, HSVClass const & defvalue) const;
 		BSizeType Get_BSizeType(char const * section, char const * entry, BSizeType defvalue) const;
 		MZoneType Get_MZoneType(char const * section, char const * entry, MZoneType defvalue) const;
+		AttackControllerType Get_AttackControllerType(char const * section, char const * entry, AttackControllerType defvalue) const;
 		ActionType Get_ActionType(char const * section, char const * entry, ActionType defvalue) const;
 		SuperWeaponType Get_SuperWeaponType(char const * section, char const * entry, SuperWeaponType defvalue) const;
 		VoxType Get_VoxType(char const * section, char const * entry, VoxType defvalue) const;
@@ -174,6 +176,7 @@ class CCINIClass : public INIClass
 		static TypeList<int> Get_VocType_List(CCINIClass const & ini, const char * section, const char * entry, TypeList<int> defvalue);
 
 		static TypeList<int> Get_BuildingType_List(CCINIClass const & ini, char const * section, char const * entry, TypeList<int> defvalue);
+		static TypeList<int> Get_OverlayType_List(CCINIClass const & ini, char const * section, char const * entry, TypeList<int> defvalue);
 		AbilityFlagsType Get_Abilities(char const * section, char const * entry, AbilityFlagsType const & defvalue) const;
 		TypeList<RGBClass> Get_RGBClass_List(const char * section, const char * entry, TypeList<RGBClass> defvalue) const;
 

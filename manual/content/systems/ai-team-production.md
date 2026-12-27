@@ -206,9 +206,7 @@ In a campaign game the flag tested is simply the one matching the scenario's dif
 
 The per-difficulty lists in `[General]` get no second inversion. Each is indexed with the raw slot, so entry 0 is the hardest game setting and entry 2 the easiest: [`TeamDelays`](/keys/teamdelays/), [`TotalAITeamCap`](/keys/totalaiteamcap/), [`MinimumAIDefensiveTeams`](/keys/minimumaidefensiveteams/), [`MaximumAIDefensiveTeams`](/keys/maximumaidefensiveteams/), [`FillEarliestTeamProbability`](/keys/fillearliestteamprobability/) and [`AIHateDelays`](/keys/aihatedelays/).
 
-:::danger[An omitted list is not a fallback]
-None of those six keys carries a built-in list. When no rules layer sets one it stays empty, and the difficulty slot is used to index it anyway, reading storage that was never allocated. Give each of them one entry per difficulty.
-:::
+None of those six keys carries a built-in list. One that no rules layer sets holds `0` for every difficulty, and a list shorter than three entries repeats its last entry for the slots past its end.
 
 :::caution[More than one human player shifts the slot]
 Outside a campaign, a computer house whose slot is not already 0 drops one slot when the session holds more than one human player and [`CompEasyBonus=yes`](/keys/compeasybonus/). The list index and the difficulty flag that is tested both move with it, so a Medium game with two human players reads entry 0 of each list and tests each trigger's Hard flag.

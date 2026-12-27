@@ -25,16 +25,20 @@
 #include "cell.h"
 #include "dbgprint.h"
 #include "devoptions.h"
+#include "edgescenery.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpucfx.h"
 #include "gpulight.h"
 #include "gpupost.h"
 #include "gputerrain.h"
+#include "halfcliff.h"
 #include "ion.h"
 #include "isotype.h"
 #include "isotype.hh"
+#include "rampcorners.h"
 #include "renderinterp.h"
+#include "softterrain.h"
 #include "rgb.h"
 #include "scenario.h"
 #include "session.h"
@@ -73,6 +77,7 @@ struct Event
 	int FallCX = 0, FallCY = 1;		// Fall direction in cells.
 	float FallSX = 0.0f, FallSY = 1.0f;
 	float Scale = 1.0f;
+	int Kind = CM::COLLAPSE_ROCK;
 	Coord Centre;
 	Coord Foot;
 	CM::Material Mat = {};
@@ -109,7 +114,7 @@ bool Visible(Coord const & c)
 		return true;
 	}
 	if (MainWindow) {
-		if (!Map.In_Local_Radar(cell, true) || (!Session.ObiWan && !Map[cell].IsMapped)) {
+		if (!EdgeScenery::Is_Uncovered(cell)) {
 			return false;
 		}
 	}
@@ -345,16 +350,18 @@ float Strength(void)
 // The first frames of an event, before its cliff has let go: stones and dust trickle down the face.
 void Draw_Trickle(Event & ev, float age, float now, float dev)
 {
-	if (age < 0.0f || age > CL::SHUDDER_S + CL::RELEASE_SPREAD_S || ev.Pieces.empty()) {
+	CM::CollapseStyle const & style = CM::Style_For(ev.Kind);
+	if (age < 0.0f || age > (CL::SHUDDER_S + CL::RELEASE_SPREAD_S) * style.TrickleTimeMult || ev.Pieces.empty()) {
 		return;
 	}
+	float const trickle_life = 0.9f * style.TrickleTimeMult;
 	int const n = static_cast<int>(std::min(14.0f, 7.0f * ev.Scale));
 	for (int i = 0; i < n; ++i) {
 		unsigned const s = CM::Mix(ev.Seed, 40u + static_cast<unsigned>(i));
 		Piece const & p = ev.Pieces[s % ev.Pieces.size()];
-		float const t0 = H(s, 1u) * (CL::SHUDDER_S * 0.9f);
+		float const t0 = H(s, 1u) * (CL::SHUDDER_S * 0.9f * style.TrickleTimeMult);
 		float const t = age - t0;
-		if (t < 0.0f || t > 0.9f) {
+		if (t < 0.0f || t > trickle_life) {
 			continue;
 		}
 		Coord c = Cell_Centre(p.CellX, p.CellY);
@@ -366,8 +373,8 @@ void Draw_Trickle(Event & ev, float age, float now, float dev)
 		if (!Visible(c)) {
 			continue;
 		}
-		float const u = t / 0.9f;
-		Puff(c, CL::CHUNK_PX * (0.8f + H(s, 4u)), ev.Mat.ChunkR, ev.Mat.ChunkG, ev.Mat.ChunkB, CL::CHUNK_A * (1.0f - u * u) * dev, u, H(s, 5u), now, 0.2f, 14.0f);
+		float const u = t / trickle_life;
+		Puff(c, CL::CHUNK_PX * style.ChunkSizeMult * (0.8f + H(s, 4u)), ev.Mat.ChunkR, ev.Mat.ChunkG, ev.Mat.ChunkB, CL::CHUNK_A * (1.0f - u * u) * dev, u, H(s, 5u), now, 0.2f, 14.0f);
 		Coord d = c;
 		d.Z = static_cast<int>(ground + 20.0f + 90.0f * u);
 		Puff(d, 5.0f + 7.0f * u, ev.Mat.DustR, ev.Mat.DustG, ev.Mat.DustB, CL::TRICKLE_A * ev.Mat.DustA * CM::Puff_Envelope(u) * dev, u, H(s, 6u), now, 0.6f, 16.0f);
@@ -414,7 +421,8 @@ void Draw_Fall(Event & ev, CM::Timeline const & tl, float now, float dev)
 		}
 	}
 
-	int const chunks = static_cast<int>(std::min(60.0f, static_cast<float>(CL::CHUNKS_FULL) * ev.Scale));
+	CM::CollapseStyle const & style = CM::Style_For(ev.Kind);
+	int const chunks = static_cast<int>(std::min(96.0f, static_cast<float>(CL::CHUNKS_FULL) * ev.Scale * style.ChunkCountMult));
 	for (int i = 0; i < chunks; ++i) {
 		unsigned const s = CM::Mix(ev.Seed, 2000u + static_cast<unsigned>(i));
 		Piece const & p = ev.Pieces[s % ev.Pieces.size()];
@@ -432,7 +440,7 @@ void Draw_Fall(Event & ev, CM::Timeline const & tl, float now, float dev)
 			continue;
 		}
 		float const fade = (t > 2.0f) ? (2.4f - t) / 0.4f : 1.0f;
-		float const rad = CL::CHUNK_PX * (0.8f + 1.4f * H(s, 5u));
+		float const rad = CL::CHUNK_PX * style.ChunkSizeMult * (0.8f + 1.4f * H(s, 5u));
 		float const shade = 0.75f + 0.5f * H(s, 6u);
 		Puff(c, rad, ev.Mat.ChunkR * shade, ev.Mat.ChunkG * shade, ev.Mat.ChunkB * shade, CL::CHUNK_A * fade * dev, 0.0f, H(s, 7u), now, 0.2f, 14.0f);
 	}
@@ -578,7 +586,7 @@ namespace SL = SoilMath::Look;
 
 struct SoilTile
 {
-	int ITType = 0, SubTile = 0, Icon = 0, Height = 0;
+	int ITType = 0, SubTile = 0, Icon = 0, Height = 0, Ramp = 0;
 };
 
 struct SoilCell
@@ -587,6 +595,8 @@ struct SoilCell
 	float Delay = 0.0f;				// Seconds after the event's first cell.
 	SoilTile Old;
 	float OldMean = 0.0f, NewMean = 0.0f;
+	bool SoftHandled = false;
+	int CornerMask = 15;
 };
 
 struct SoilEvent
@@ -600,6 +610,7 @@ struct SoilEvent
 	SM::LookKind Look = SM::LOOK_COLLAPSE;
 	int AnchorX = 0, AnchorY = 0;
 	float Scale = 1.0f;
+	int Kind = CM::COLLAPSE_ROCK;
 	Coord Centre;
 	CM::Material Mat = {};
 	std::vector<SoilCell> Cells;
@@ -611,9 +622,36 @@ struct SoilPending
 	int CellX = 0, CellY = 0;
 	SoilTile Old;
 	float Mean = 0.0f;
+	float OldCorner[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 };
 
 SoilEvent _Soil[SL::EVENT_POOL];
+std::vector<SoftTerrain::SlumpEntry> _SoftSlumps;
+
+void Fill_Cell_Corners(CellClass const & cc, float out_c[4])
+{
+	int const h = static_cast<int>(cc.Height);
+	int const r = static_cast<int>(cc.Ramp);
+	if (r >= 0 && r < RampCorners::COUNT) {
+		for (int k = 0; k < 4; ++k) {
+			out_c[k] = static_cast<float>(h + RampCorners::Levels[r][k]);
+		}
+	} else {
+		for (int k = 0; k < 4; ++k) {
+			out_c[k] = static_cast<float>(h);
+		}
+	}
+}
+
+bool Has_Active_Soft_Slump(int cx, int cy, float now_s)
+{
+	for (SoftTerrain::SlumpEntry const & e : _SoftSlumps) {
+		if (e.CellX == cx && e.CellY == cy && !SoftTerrain::Slump_Expired(e, now_s, 0.0f)) {
+			return true;
+		}
+	}
+	return false;
+}
 int _SoilHead = 0;
 int _SoilCause = -1;					// The cause of the scope alive now, -1 outside every scope.
 int _LastCause = SM::CAUSE_EXPLOSION;	// A crater's deferred half (MapClass::Terrain_Deformation_AI) keeps its first half's cause.
@@ -633,6 +671,7 @@ SoilTile Soil_Tile_Of(CellClass const & cc)
 	t.SubTile = subtile;
 	t.Icon = icon;
 	t.Height = static_cast<int>(cc.Height);
+	t.Ramp = static_cast<int>(cc.Ramp);
 	return t;
 }
 
@@ -809,12 +848,28 @@ void Draw_Soil_Raise(SoilEvent & ev, float age, float now, float dev)
 // The old surface of lowered ground, or the raised surface heaving, as ghost pieces for the terrain pass.
 int Soil_Ghosts(CliffFX::GhostPiece * out, int count, int max)
 {
+	bool const soft_mesh = GpuTerrain_Soft_Mesh_Active();
+	float const now_s = Clock();
 	for (SoilEvent & ev : _Soil) {
-		if (!ev.Used || !Soil_Visible(ev)) {
+		if (!ev.Used) {
+			continue;
+		}
+		if (soft_mesh) {
+			for (SoilCell & c : ev.Cells) {
+				if (!c.SoftHandled && GpuTerrain_Soft_Cell_Meshed(c.CellX, c.CellY) && Has_Active_Soft_Slump(c.CellX, c.CellY, now_s)) {
+					c.SoftHandled = true;
+				}
+			}
+		}
+		if (!Soil_Visible(ev)) {
 			continue;
 		}
 		float const age = Soil_Age(ev);
 		for (SoilCell const & c : ev.Cells) {
+			// Once the soft terrain mesh animates this cell's slump, suppress the old slab ghost for the event's lifetime.
+			if (soft_mesh && c.SoftHandled) {
+				continue;
+			}
 			float const a = age - c.Delay;
 			bool const raise = ev.Look == SM::LOOK_RAISE;
 			if (raise ? !SM::Heave_Shown(a) : !SM::Old_Surface_Shown(a)) {
@@ -824,15 +879,17 @@ int Soil_Ghosts(CliffFX::GhostPiece * out, int count, int max)
 			if (!Map.In_Radar(cell) || !Visible(Map[cell].Cell_Coord())) {
 				continue;
 			}
-			unsigned const seed = Soil_Cell_Seed(ev, c);
+			unsigned const seed = raise ? Soil_Cell_Seed(ev, c) : ev.Seed;
 			SoilTile const tile = raise ? Soil_Tile_Of(Map[cell]) : c.Old;
-			CliffFX::GhostPiece g;
+			CliffFX::GhostPiece g {};
 			g.CellX = c.CellX;
 			g.CellY = c.CellY;
 			g.ITType = tile.ITType;
 			g.SubTile = tile.SubTile;
 			g.Icon = tile.Icon;
 			g.Height = tile.Height;
+			g.Soil = true;
+			g.CornerMask = raise ? 15 : c.CornerMask;
 			bool moving = !raise;
 			float const amp = SM::Heave_Amplitude(c.NewMean - c.OldMean);
 			float const drop_px = (c.OldMean - c.NewMean) * static_cast<float>(LEVEL_PIXEL_H_1);
@@ -882,6 +939,7 @@ void CliffFX::Clear(void)
 	}
 	_SoilHead = 0;
 	_SoilPending.Valid = false;
+	_SoftSlumps.clear();
 	_LastCauseFrame = -100000;
 }
 
@@ -943,6 +1001,7 @@ void CliffFX::Collapse_Begin(CellClass const * cptr)
 
 	int const cx = point.X + w / 2;
 	int const cy = point.Y + h / 2;
+	GpuTerrain_Note_Ground_Change(point.Y - 1, point.Y + h + 1);
 	ev.Centre = Cell_Centre(cx, cy);
 	ev.Centre.Z = ev.Pieces[0].Height * LEVEL_LEPTON_H;
 	float const reach = 0.5f * static_cast<float>(std::max(w, h)) + 1.5f;
@@ -974,8 +1033,18 @@ void CliffFX::Collapse_Begin(CellClass const * cptr)
 		gg = cg;
 		gb = cb;
 	}
+	int const further = IsometricTileTypeClass::Further_Set(cptr->ITType);
+	if (further == HalfCliff::FURTHER_BREAKABLE_SLOPES) {
+		int const bpiece = int(cptr->ITType) - HalfCliff::FURTHER_SETS[further].FirstTile;
+		switch (HalfCliff::Breakable_Kind(bpiece)) {
+		case HalfCliff::SlopeKind::GRAVEL: ev.Kind = CM::COLLAPSE_GRAVEL; break;
+		case HalfCliff::SlopeKind::PALE_GRAVEL: ev.Kind = CM::COLLAPSE_PALE_GRAVEL; break;
+		case HalfCliff::SlopeKind::FOREST: ev.Kind = CM::COLLAPSE_FOREST; break;
+		default: ev.Kind = CM::COLLAPSE_ROCK; break;
+		}
+	}
 	bool const snow = Scen != nullptr && Scen->Theater == THEATER_SNOW;
-	ev.Mat = CM::Material_For(snow, Map.In_Radar(foot) ? Ground_Kind_At(foot.X, foot.Y) : CM::DUSTGROUND_ROCK, cr, cg, cb, gr, gg, gb);
+	ev.Mat = CM::Material_For_Style(snow, Map.In_Radar(foot) ? Ground_Kind_At(foot.X, foot.Y) : CM::DUSTGROUND_ROCK, ev.Kind, cr, cg, cb, gr, gg, gb);
 
 	// Neighbouring sections still standing: a one cell ring round the footprint.
 	for (int y = -1; y <= h; ++y) {
@@ -1027,15 +1096,19 @@ int CliffFX::Ghost_Pieces(GhostPiece * out, int max)
 			g.SubTile = p.SubTile;
 			g.Icon = p.Icon;
 			g.Height = p.Height;
+			g.Soil = false;
+			g.CornerMask = 15;
+			CM::CollapseStyle const & style = CM::Style_For(ev.Kind);
 			for (int k = 0; k < CL::SLABS; ++k) {
+				int const slab_idx = style.SlabCracks ? k : 0;
 				int dx = 0;
 				int dy = 0;
 				if (tl.Started) {
-					CM::Slab_Offset(tl.FallAge, ev.Seed, k, ev.FallSX, ev.FallSY, ev.Scale, dx, dy);
+					CM::Slab_Offset(tl.FallAge, ev.Seed, slab_idx, ev.FallSX, ev.FallSY, ev.Scale, dx, dy);
 				}
 				g.Dx[k] = dx + jx;
 				g.Dy[k] = dy + jy;
-				g.Q[k] = tl.Started ? CM::Slab_Q(tl, ev.Seed, k) : 0;
+				g.Q[k] = tl.Started ? CM::Slab_Q_Styled(tl, ev.Seed, slab_idx, ev.Kind) : 0;
 			}
 		}
 	}
@@ -1208,6 +1281,7 @@ void CliffFX::Soil_Begin(CellClass const & cell)
 	_SoilPending.CellY = id.Y;
 	_SoilPending.Old = Soil_Tile_Of(cell);
 	_SoilPending.Mean = SM::Mean_Level(static_cast<int>(cell.Height), static_cast<int>(cell.Ramp));
+	Fill_Cell_Corners(cell, _SoilPending.OldCorner);
 }
 
 
@@ -1219,6 +1293,47 @@ void CliffFX::Soil_End(CellClass const & cell)
 		return;
 	}
 	_SoilPending.Valid = false;
+	float new_corner[4];
+	Fill_Cell_Corners(cell, new_corner);
+	bool corner_changed = false;
+	for (int k = 0; k < 4; ++k) {
+		if (new_corner[k] != _SoilPending.OldCorner[k]) {
+			corner_changed = true;
+			break;
+		}
+	}
+	if (corner_changed) {
+		float const now_s = Clock();
+		// Prune expired entries first.
+		for (size_t i = 0; i < _SoftSlumps.size(); ) {
+			if (SoftTerrain::Slump_Expired(_SoftSlumps[i], now_s)) {
+				_SoftSlumps[i] = _SoftSlumps.back();
+				_SoftSlumps.pop_back();
+			} else {
+				++i;
+			}
+		}
+		bool updated = false;
+		for (SoftTerrain::SlumpEntry & e : _SoftSlumps) {
+			if (e.CellX == id.X && e.CellY == id.Y) {
+				SoftTerrain::Retarget_Slump(e, now_s, new_corner, SoftTerrain::SLUMP_DURATION_S);
+				updated = true;
+				break;
+			}
+		}
+		if (!updated && _SoftSlumps.size() < 256u) {
+			SoftTerrain::SlumpEntry e;
+			e.CellX = id.X;
+			e.CellY = id.Y;
+			e.StartS = now_s;
+			e.DurationS = SoftTerrain::SLUMP_DURATION_S;
+			for (int k = 0; k < 4; ++k) {
+				e.OldCorner[k] = _SoilPending.OldCorner[k];
+				e.NewCorner[k] = new_corner[k];
+			}
+			_SoftSlumps.push_back(e);
+		}
+	}
 	float const mean = SM::Mean_Level(static_cast<int>(cell.Height), static_cast<int>(cell.Ramp));
 	if (mean == _SoilPending.Mean) {
 		return;
@@ -1237,10 +1352,40 @@ void CliffFX::Soil_End(CellClass const & cell)
 	SM::LookKind const look = SM::Look_Of(cause, _SoilPending.Mean, mean);
 
 	SoilEvent * event = nullptr;
+	SoilCell * entry = nullptr;
 	for (SoilEvent & ev : _Soil) {
-		if (ev.Used && ev.Look == look && SM::Joins(id.X - ev.AnchorX, id.Y - ev.AnchorY, Frame - ev.LastFrame)) {
-			event = &ev;
+		if (!ev.Used || ev.Look != look) {
+			continue;
+		}
+		float const ev_age = (ev.Start >= 0.0f)
+			? Soil_Age(ev)
+			: (static_cast<float>(Frame - ev.FirstFrame) / static_cast<float>(TICKS_PER_SECOND));
+		for (SoilCell & c : ev.Cells) {
+			if (c.CellX == id.X && c.CellY == id.Y) {
+				float const ca = ev_age - c.Delay;
+				bool const live = (look == SM::LOOK_RAISE) ? SM::Heave_Shown(ca) : SM::Old_Surface_Shown(ca);
+				if (live) {
+					event = &ev;
+					entry = &c;
+					break;
+				}
+			}
+		}
+		if (event != nullptr) {
 			break;
+		}
+	}
+	if (event == nullptr) {
+		for (SoilEvent & ev : _Soil) {
+			if (!ev.Used || ev.Look != look) {
+				continue;
+			}
+			int const gap = Frame - ev.LastFrame;
+			Cell const ccell = ev.Centre.As_Cell();
+			if (SM::Joins(id.X - ev.AnchorX, id.Y - ev.AnchorY, gap) || SM::Joins(id.X - ccell.X, id.Y - ccell.Y, gap)) {
+				event = &ev;
+				break;
+			}
 		}
 	}
 	bool const fresh = event == nullptr;
@@ -1262,11 +1407,12 @@ void CliffFX::Soil_End(CellClass const & cell)
 	}
 	event->LastFrame = Frame;
 
-	SoilCell * entry = nullptr;
-	for (SoilCell & c : event->Cells) {
-		if (c.CellX == id.X && c.CellY == id.Y) {
-			entry = &c;
-			break;
+	if (entry == nullptr) {
+		for (SoilCell & c : event->Cells) {
+			if (c.CellX == id.X && c.CellY == id.Y) {
+				entry = &c;
+				break;
+			}
 		}
 	}
 	if (entry == nullptr) {
@@ -1281,10 +1427,40 @@ void CliffFX::Soil_End(CellClass const & cell)
 		c.OldMean = _SoilPending.Mean;
 		event->Cells.push_back(c);
 		entry = &event->Cells.back();
+	} else {
+		entry->SoftHandled = false;
 	}
 	entry->NewMean = mean;
+	entry->CornerMask = SM::Corner_Mask(entry->Old.Height, entry->Old.Ramp, static_cast<int>(cell.Height), static_cast<int>(cell.Ramp));
+	GpuTerrain_Note_Ground_Change(id.Y - 1, id.Y + 1);
 	Soil_Recentre(*event);
 	if (fresh) {
 		DebugString("[SOILFX] %s %s at %d,%d: mean level %.2f -> %.2f\n", SM::Cause_Name(cause), (look == SM::LOOK_RAISE) ? "raise" : "collapse", id.X, id.Y, _SoilPending.Mean, mean);
 	}
+}
+
+
+int CliffFX::Active_Soil_Slumps(SoftTerrain::SlumpEntry * out, int max, float & out_now_s)
+{
+	out_now_s = Clock();
+	// Prune expired entries lazily on read.
+	for (size_t i = 0; i < _SoftSlumps.size(); ) {
+		if (SoftTerrain::Slump_Expired(_SoftSlumps[i], out_now_s)) {
+			_SoftSlumps[i] = _SoftSlumps.back();
+			_SoftSlumps.pop_back();
+		} else {
+			++i;
+		}
+	}
+	if (out == nullptr || max <= 0) {
+		return 0;
+	}
+	int n = 0;
+	for (SoftTerrain::SlumpEntry const & e : _SoftSlumps) {
+		if (n >= max) {
+			break;
+		}
+		out[n++] = e;
+	}
+	return n;
 }

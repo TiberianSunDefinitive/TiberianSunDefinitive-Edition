@@ -7,7 +7,7 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-// Tests CnCNetPacing (the send credit refill, which queued room lines a newer one replaces, what a room
+// Tests CnCNetPacing (the send credit refill, what a line costs, which queued room lines a newer one replaces, what a room
 // left at once drops from the queue) and CnCNetSeats (seats grown for AI and given back).
 
 #include "cncnetpacing.h"
@@ -69,6 +69,20 @@ void Test_Refill(void)
 	last = 0xFFFFF000u;
 	CnCNetPacing::Refill(credit, last, 0x00000800u, 5, 2000);
 	Check(credit == 3, "the tick counter wrapping still refills");
+}
+
+void Test_Line_Cost(void)
+{
+	Check(CnCNetPacing::Line_Cost("PART #cncnet-ts-game1") == 2 && CnCNetPacing::Line_Cost(std::string(119, 'x')) == 2, "a short line costs two seconds");
+	Check(CnCNetPacing::Line_Cost(std::string(120, 'x')) == 3 && CnCNetPacing::Line_Cost(std::string(480, 'x')) == 6, "a long one a second more for every 120 characters");
+
+	int credit = 1;
+	uint32_t last = 1000;
+	credit -= CnCNetPacing::Line_Cost(std::string(480, 'x'));
+	CnCNetPacing::Refill(credit, last, 6000, 10, 1000);
+	Check(credit == 0, "what a line cost beyond the allowance is made up first");
+	CnCNetPacing::Refill(credit, last, 7000, 10, 1000);
+	Check(credit == 1, "and the next line goes out after it");
 }
 
 void Test_Replace_Key(void)
@@ -163,6 +177,7 @@ void Test_Seats(void)
 int main(void)
 {
 	Test_Refill();
+	Test_Line_Cost();
 	Test_Replace_Key();
 	Test_Leave_Now();
 	Test_Seats();

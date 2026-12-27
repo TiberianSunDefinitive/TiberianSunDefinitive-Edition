@@ -68,6 +68,7 @@
 #include "spawner.h"
 #include "surface.h"
 #include "textlabelstyle.h"
+#include "textwrap.h"
 #include "txtlabel.h"
 #include "uicontrol.h"
 #include "vector.h"
@@ -325,40 +326,14 @@ TextLabelClass * MessageListClass::Add_Message(char const * name, int id, char c
 	//char temp[MAX_MESSAGE_LENGTH + 30];
 	int print_this_pass;
 
-	if (strlen(txt) + 1 > sizeof(message)) {
+	// How much of a name is shown, far more than any name the game makes has; `prefix` adds the ": " behind it.
+	static int const NAME_SHOWN_MAX = 64;
+	std::size_t const prefix = name ? std::min<std::size_t>(strlen(name), NAME_SHOWN_MAX) + 2 : 0;
 
-		int _len = 0;
-		int _width = 0;
+	if (prefix + strlen(txt) + 1 > sizeof(message)) {
 
-		while (_len < int(sizeof(message)-2)) {
-			if (_width > Width) {
-				break;
-			}
-			if (txt[_len] == '\n' || txt[_len] == '\0') {
-				break;
-			}
-			_width += font->Char_Pixel_Width(txt[_len++]);
-		}
-
-		int _olen = _len;
-
-		while (_len > 0) {
-			if (txt[_len] == ' ') {
-				break;
-			}
-			_len--;
-		}
-
-		if (_len == 0) {
-			_len = _olen;
-			while (_len > 0) {
-				if (_width <= Width) {
-					break;
-				}
-				_width -= font->Char_Pixel_Width(txt[_len--]);
-
-			}
-		}
+		int _len = TextWrap::Long_Text_Cut(txt, int(sizeof(message) - 2 - prefix), Width,
+			[font](char ch) {return(font->Char_Pixel_Width(ch));});
 
 		strncpy(message, txt, _len);
 		message[_len] = '\0';
@@ -380,7 +355,7 @@ TextLabelClass * MessageListClass::Add_Message(char const * name, int id, char c
 	// Combine the name & message text, if there's a name given
 	//------------------------------------------------------------------------
 	if (name) {
-		sprintf(message, "%s: %s", name, txt);
+		snprintf(message, sizeof(message), "%.*s: %s", NAME_SHOWN_MAX, name, txt);
 	} else {
 		strcpy(message, txt);
 	}
@@ -404,27 +379,20 @@ TextLabelClass * MessageListClass::Add_Message(char const * name, int id, char c
 			charw += font->Char_Pixel_Width(message[i++]);
 		}
 
-		if (charw > Width) {
+		if (charw > Width && i > 0) {
 			i--;
-			print_this_pass = i;
-			if (i > 0) {
-				while (i > 0) {
-					if (message[i] == '\0' || message[i] == ' ' || message[i] == '\n') {
-						break;
-					}
-					charw -= font->Char_Pixel_Width(message[i--]);
-				}
-				if (i > 0) {
-					print_this_pass = i;
-				}
-			}
+			std::size_t const length = strlen(message);
+			std::size_t const cut = TextWrap::Cut_Position(message, length, i, prefix);
 
 			//------------------------------------------------------------------------
 			// Prematurely terminate the string so it doesn't all print.
 			// We will re-enter at the end to print the rest.
 			//------------------------------------------------------------------------
-			save = message [print_this_pass];
-			message [print_this_pass] = 0;
+			if (cut < length) {
+				print_this_pass = static_cast<int>(cut);
+				save = message [print_this_pass];
+				message [print_this_pass] = 0;
+			}
 		}
 	}
 
@@ -506,7 +474,7 @@ TextLabelClass * MessageListClass::Add_Message(char const * name, int id, char c
 	// add a new message with the rest of the string.
 	//------------------------------------------------------------------------
 	if (print_this_pass > 0) {
-		if (save > 32) {
+		if (static_cast<unsigned char>(save) > 32) {
 			message [print_this_pass] = save;
 		} else {
 			print_this_pass++;

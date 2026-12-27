@@ -49,6 +49,7 @@
 #include "always.h"
 
 #include "infatype.h"
+#include "flarelogic.h"
 
 #include "_map.h"
 #include "_rules.h"
@@ -310,7 +311,7 @@ void InfantryTypeClass::Read_Sequence_INI(void)
 			if (ArtINI.Get_String(seqname, SequenceName[i], "", dostring, sizeof(dostring)) > 0) {
 				DoInfoStruct * doinfo = &control[i];
 
-				sscanf(dostring, "%d,%d,%d,%s", &doinfo->Frame, &doinfo->Count, &doinfo->Jump, facing);
+				sscanf(dostring, "%d,%d,%d,%9s", &doinfo->Frame, &doinfo->Count, &doinfo->Jump, facing);
 				if (strcmp("N", facing) == 0) {
 					doinfo->Facing = FACING_N;
 				} else if (strcmp("NE", facing) == 0) {
@@ -378,6 +379,13 @@ bool InfantryTypeClass::Read_INI(CCINIClass const & ini)
 		IsCommandeer = ini.Get_Bool(Name(), "Commandeer", IsCommandeer);
 		MineType = TGet_Class(ini, Name(), "MineType", MineType);
 		MaxMines = std::clamp(ini.Get_Int(Name(), "Mines", MaxMines), 0, 10);
+		{
+			char flare_buf[32] = "";
+			if (ini.Get_String(Name(), "FlareType", "", flare_buf, sizeof(flare_buf)) > 0) {
+				FlareKind = static_cast<unsigned char>(FlareLogic::Parse_Kind_Name(flare_buf));
+			}
+			MaxFlares = std::clamp(ini.Get_Int(Name(), "Flares", MaxFlares), 0, 10);
+		}
 		IsCrawling = ArtINI.Get_Bool(Graphic_Name(), "Crawls", IsCrawling);
 		FireLaunch = ArtINI.Get_Int(Graphic_Name(), "FireUp", FireLaunch);
 		ProneLaunch = ArtINI.Get_Int(Graphic_Name(), "FireProne", ProneLaunch);
@@ -470,6 +478,10 @@ void InfantryTypeClass::Compute_CRC(CRCEngine & crc) const
 		crc(MineType->HeapID);
 		crc(MaxMines);
 	}
+	if (FlareKind != 0 && MaxFlares > 0) {
+		crc(FlareKind);
+		crc(MaxFlares);
+	}
 }
 
 
@@ -535,6 +547,13 @@ void InfantryTypeClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		MineType = NULL;
 		MaxMines = 0;
+	}
+	if (stream.Version() >= SaveStamps::Tactical_Flares) {
+		stream.Serialize(FlareKind);
+		stream.Serialize(MaxFlares);
+	} else if (stream.Is_Loading()) {
+		FlareKind = 0;
+		MaxFlares = 0;
 	}
 }
 

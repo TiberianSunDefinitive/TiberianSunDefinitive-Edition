@@ -9,6 +9,8 @@
 
 #include "netsemantic.h"
 
+#include "nettiming.h"
+
 
 namespace NetSemantic
 {
@@ -85,11 +87,25 @@ namespace NetSemantic
 	/// <summary>Checks synchronized frame-rate and scheduling bounds.</summary>
 	bool Timing_Values_Are_Valid(unsigned int desired_frame_rate, unsigned int max_ahead, unsigned int frame_send_rate) noexcept
 	{
-		if (desired_frame_rate == 0 || desired_frame_rate > 60 || frame_send_rate == 0 || frame_send_rate > 10) {
+		if (desired_frame_rate < static_cast<unsigned int>(NetTiming::MIN_FRAME_RATE) || desired_frame_rate > 60 || frame_send_rate == 0 || frame_send_rate > 10) {
 			return(false);
 		}
 
 		unsigned int const minimum_max_ahead = frame_send_rate == 1 ? 4 : 3 * frame_send_rate;
 		return(max_ahead >= minimum_max_ahead && max_ahead <= 250 && max_ahead % frame_send_rate == 0);
+	}
+
+
+	/// <summary>Checks that a removal names its own sender or a player who has already left the match.</summary>
+	bool Removal_Is_Allowed(int sender, int removed, bool has_left) noexcept
+	{
+		return(sender >= 0 && (sender == removed || has_left));
+	}
+
+
+	/// <summary>Checks that a cell packed as X + 1000 * Y lies inside a cell array of the given size.</summary>
+	bool Packed_Cell_Is_Valid(int packed, int width, int height) noexcept
+	{
+		return(packed >= 0 && packed % 1000 < width && packed / 1000 < height);
 	}
 }

@@ -14,10 +14,14 @@
 #include <stdint.h>
 #include <vector>
 
+// Is the object of the kind a pointer slot names? The flag says which of the two saved roots it has.
+typedef bool (*SwizzleKindTest)(void * object, bool locomotor);
+
+
 class SwizzlePointerClass
 {
 	public:
-		SwizzlePointerClass(uintptr_t id = 0, void * pointer = NULL) : ID(id), Pointer(pointer) {}
+		SwizzlePointerClass(uintptr_t id = 0, void * pointer = NULL, bool locomotor = false) : ID(id), Pointer(pointer), IsLocomotor(locomotor) {}
 
 	public:
 		/*
@@ -30,14 +34,17 @@ class SwizzlePointerClass
 		 * This is where the object was loaded to.
 		 */
 		void * Pointer;
+
+		// Is it a locomotor, rather than an object of the game?
+		bool IsLocomotor;
 };
 
 
 class SwizzleRequestClass
 {
 	public:
-		SwizzleRequestClass(uintptr_t id = 0, void * pointer = NULL, char const * ownertype = NULL, uintptr_t ownerid = 0, char const * slottype = NULL, char const * file = NULL, unsigned int line = 0) :
-			ID(id), Pointer(pointer), OwnerType(ownertype), OwnerID(ownerid), SlotType(slottype), File(file), Line(line) {}
+		SwizzleRequestClass(uintptr_t id = 0, void * pointer = NULL, char const * ownertype = NULL, uintptr_t ownerid = 0, char const * slottype = NULL, char const * file = NULL, unsigned int line = 0, SwizzleKindTest fits = NULL) :
+			ID(id), Pointer(pointer), OwnerType(ownertype), OwnerID(ownerid), SlotType(slottype), File(file), Line(line), Fits(fits) {}
 
 	public:
 		/*
@@ -59,6 +66,9 @@ class SwizzleRequestClass
 		char const * SlotType;
 		char const * File;
 		unsigned int Line;
+
+		// The test for the kind the slot names, or NULL when any object will do.
+		SwizzleKindTest Fits;
 };
 
 
@@ -70,8 +80,8 @@ class SwizzleManagerClass
 		void Assign_ID(void const * pointer, uintptr_t id);
 		uintptr_t ID_Of(void const * pointer) const;
 
-		void Swizzle(void ** pointer, char const * ownertype = NULL, uintptr_t ownerid = 0, char const * slottype = NULL, char const * file = NULL, unsigned int line = 0);
-		void Here_I_Am(uintptr_t id, void * pointer);
+		void Swizzle(void ** pointer, char const * ownertype = NULL, uintptr_t ownerid = 0, char const * slottype = NULL, char const * file = NULL, unsigned int line = 0, SwizzleKindTest fits = NULL);
+		void Here_I_Am(uintptr_t id, void * pointer, bool locomotor = false);
 
 		bool Resolve(void);
 		void Discard(void);

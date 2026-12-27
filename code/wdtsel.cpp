@@ -1110,6 +1110,8 @@ bool WDT_Commit_Territory(int index)
 	Session.Options.MultipleQueues = Options.CampaignBuildQueues;
 	Session.Options.FriendlyFire = true;
 	Session.Options.SharedCredits = false;
+	Session.Options.AmbientTrains = false;
+	Session.Options.UrbanCivilians = false;
 	Session.Options.GameMode = 0;
 	Session.Options.TimeLimit = 0;
 	Session.Options.Ruleset = RULESET_DEFINITIVE;

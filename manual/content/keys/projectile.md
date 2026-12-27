@@ -25,6 +25,6 @@ The choice also decides whether the weapon's own [`Speed=`](/keys/speed/#scope-w
 
 A name the game does not already know is registered as a new projectile of that name rather than rejected, so a misspelling produces a projectile with none of the intended settings instead of an error. Writing the key with nothing after the `=` is a different thing again: the read finds no value and keeps whatever an earlier rules file set.
 
-:::danger[A weapon with no projectile crashes the game]
-`Projectile=none`, and leaving the key unwritten, both leave the weapon with nothing to fire, and none of the paths that ask about a shot check for that first. Merely considering a target reads the projectile's anti-air flag; measuring range reads its arcing flag; filling in what an object may scan for reads its anti-vehicle flag; and rating a structure's base defenses reads its anti-ground flag. Any of them stops the game, and a structure marked [`IsBaseDefense=yes`](/keys/isbasedefense/) has its projectile's anti-air flag read while the rules are still being loaded, so the game stops before the scenario opens. Every weapon that an object can hold needs a projectile named, whether or not it is meant to be fired.
+:::caution[A weapon with no projectile cannot be fired]
+`Projectile=none`, and leaving the key unwritten, both leave the weapon with nothing to fire. Its holder counts as armed but can fire at nothing with it, and the weapon adds nothing to the ratings a computer house gives a defense. A [`Spawner=yes`](/keys/spawner/) weapon still launches its aircraft, except from a vehicle. Uses that read only the warhead and the damage, such as a hunter-seeker's detonation or [`DropPodWeapon`](/keys/droppodweapon/), work without a projectile.
 :::

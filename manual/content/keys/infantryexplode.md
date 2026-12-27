@@ -24,6 +24,4 @@ Four deaths reach it, and one non-death:
 
 Because the forced-kill case is a separate test rather than part of the chain, a falling cyborg that is forced to die while prone and not standing low over water creates the animation twice on the same frame.
 
-:::danger[An unset animation crashes the game at the first cyborg or jumpjet death]
-The explosion is created without first checking that an animation was named. Even a mod that never sets `InfDeath=3` reaches it through the cyborg and jumpjet paths, so leaving the key unset crashes the game the first time either dies.
-:::
+With the key unset all five happen without an explosion.

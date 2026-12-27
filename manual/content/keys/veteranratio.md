@@ -11,6 +11,6 @@ Each credited kill adds the destroyed type's cost divided by the product of the 
 
 Lowering the value speeds every promotion by the same factor; raising it slows them. It has no bearing on the ranks handed out by crates, armories, reinforcements, or drop pods.
 
-:::caution[Zero divides]
-The kill formula divides by this value multiplied by the killer's own cost, and neither figure is guarded. A `VeteranRatio` of `0`, or a killer type whose [`Cost`](/keys/cost/) is `0`, divides by zero.
+:::caution[Zero promotes on the first kill]
+The kill formula divides by this value multiplied by the killer's own cost. With a `VeteranRatio` of `0`, or a killer type whose [`Cost`](/keys/cost/) is `0`, the first kill worth anything takes the killer straight to the [`VeteranCap`](/keys/veterancap/) ceiling, and a kill worth nothing leaves it with no rank at all.
 :::

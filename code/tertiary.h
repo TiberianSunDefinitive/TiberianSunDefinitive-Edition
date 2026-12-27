@@ -72,10 +72,90 @@ namespace TertiaryWeapon
 	}
 
 
+	// With TertiaryWhileMoving=yes the weapon is a contact weapon on the nose: it reaches only what the hull
+	// touches or nearly touches, and works while the vehicle drives, while its main weapon streams, and while
+	// a burrower levels out at the surface.
+
+	// May it work now? The locomotor allows fire on the surface; a burrower's allows none in its dig cycle, of
+	// which a contact weapon gets the last phase, on the ground. A cloaked vehicle stays hidden and idle.
+	constexpr bool Contact_Ready(bool locomotor_allows_fire, bool emerging, bool cloaked)
+	{
+		return((locomotor_allows_fire || emerging) && !cloaked);
+	}
+
+
+	// The reach of a weapon range between centres, less the third of a cell the engine's range test takes off.
+	constexpr int Contact_Reach(int range)
+	{
+		return(range - 256 / 3);
+	}
+
+
+	// The most a touched target may stand above or below, in leptons: one and a half height levels, so a
+	// slope is crossed and a ledge is not.
+	constexpr int Contact_Height = 156;
+
+	// Is a point at this offset from the vehicle's centre within a contact weapon's reach? A structure is
+	// measured to each cell of its footprint, so its size neither adds reach nor takes it away.
+	constexpr bool Within_Contact(int dx, int dy, int dz, int reach)
+	{
+		if (reach <= 0 || dz > Contact_Height || dz < -Contact_Height) {
+			return(false);
+		}
+		return((long long)dx * dx + (long long)dy * dy + (long long)dz * dz <= (long long)reach * reach);
+	}
+
+
+	// The strength of one bite at a wall. A wall loses a level by a chance of damage over its own strength, made for
+	// single heavy shells; at that rate a stream of light bites takes longer over sandbags than over a tank.
+	constexpr int Wall_Bite_Scale = 8;
+
+	constexpr int Wall_Bite(int damage)
+	{
+		return(damage * Wall_Bite_Scale);
+	}
+
+
+	// May the weapon work on this overlay? Only on a wall of a kind TertiaryChewsWalls= names, whose owner is an
+	// enemy that is not a bystander house and with whom no truce holds.
+	constexpr bool Chews_Wall(bool is_wall, bool named, bool has_owner, bool ally, bool bystander, bool truce)
+	{
+		return(is_wall && named && has_owner && !ally && !bystander && !truce);
+	}
+
+
+	// Is a structure a part of a wall? A contact weapon leaves those alone: it neither picks them nor hurts them
+	// when it works beside them. A gate is an ordinary structure.
+	constexpr bool Wall_Part(bool laser_fence, bool laser_fence_post, bool firestorm_wall)
+	{
+		return(laser_fence || laser_fence_post || firestorm_wall);
+	}
+
+
+	// Does a contact weapon leave what it is working on for what a new scan found? A wall is a stopgap. The
+	// vehicle's own order target comes first, and a structure gives way to a vehicle or soldier that comes up to
+	// the nose; two targets of the same kind never swap, so the damage is not split between them.
+	constexpr bool Contact_Switches(bool held_wall, bool held_structure, bool held_ordered, bool found_ordered, bool found_mobile)
+	{
+		if (held_wall) {
+			return(true);
+		}
+		return(!held_ordered && (found_ordered || (held_structure && found_mobile)));
+	}
+
+
 	// A scan keeps the first of equal candidates, which are met nearest first.
 	constexpr bool Better_Candidate(int value, int best_value)
 	{
 		return(value > best_value);
+	}
+
+
+	// How far a bearing lies off the facing, 0 (dead ahead) to 128 (behind). Facings are 0..255 around the circle.
+	constexpr int Bearing_Off(int facing, int bearing)
+	{
+		int const diff = ((bearing - facing) & 255);
+		return(diff > 128 ? 256 - diff : diff);
 	}
 
 
@@ -86,10 +166,6 @@ namespace TertiaryWeapon
 		if (omni_fire || arc_degrees >= 360) {
 			return(true);
 		}
-		int diff = ((bearing - facing) & 255);
-		if (diff > 128) {
-			diff = 256 - diff;
-		}
-		return(diff * 720 <= arc_degrees * 256);
+		return(Bearing_Off(facing, bearing) * 720 <= arc_degrees * 256);
 	}
 }

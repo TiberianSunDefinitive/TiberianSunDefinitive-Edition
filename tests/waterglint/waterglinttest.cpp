@@ -222,6 +222,59 @@ int main()
 	Check(lowest >= 0.6f && highest <= 1.3f, "the light path weighs 0.6 to 1.3");
 	Check(average, "and 1 on average over the view, at every aspect");
 
+	// Water light diffusion: SunUp, MoonStrength, virtual telephoto view cone, and GGX localization.
+	Check(At(6.0f, Lunar::PHASE_FULL).SunUp > 0.99f && At(12.0f, Lunar::PHASE_FULL).SunUp > 0.99f
+		&& At(18.0f, Lunar::PHASE_FULL).SunUp > 0.99f && At(23.0f, Lunar::PHASE_FULL).SunUp == 0.0f,
+		"SunUp is full from 06:00 through 18:00 and zero at full night");
+	Check(At(12.0f, Lunar::PHASE_FULL).MoonStrength == 0.0f && At(18.0f, Lunar::PHASE_FULL).MoonStrength == 0.0f
+		&& At(23.0f, Lunar::PHASE_FULL).MoonStrength > 0.85f && At(23.0f, Lunar::PHASE_NEW).MoonStrength == 0.0f
+		&& At(2.0f, Lunar::PHASE_FIRST_QUARTER).MoonStrength == 0.0f,
+		"MoonStrength follows lunar phase and rise/set with zero daytime leak");
+
+	bool diff_smooth = true;
+	for (int phase = 0; phase < Lunar::PHASE_COUNT; phase++) {
+		Look prev = At(23.0f + 59.0f / 60.0f, phase);
+		for (int minute = 0; minute < 24 * 60; minute++) {
+			Look const cur = At(static_cast<float>(minute) / 60.0f, phase);
+			if (std::fabs(cur.SunUp - prev.SunUp) > 0.04f || std::fabs(cur.MoonStrength - prev.MoonStrength) > 0.04f) {
+				diff_smooth = false;
+			}
+			prev = cur;
+		}
+	}
+	Check(diff_smooth, "SunUp and MoonStrength have no jumps at any minute or moon phase");
+
+	bool cone_ok = true;
+	for (float s : { -6.0f / 7.0f, 0.0f, 6.0f / 7.0f }) {
+		float ldir[3];
+		Arc(s, ldir);
+		float const ll = std::sqrt(Dot(ldir, ldir));
+		ldir[0] /= ll;
+		ldir[1] /= ll;
+		ldir[2] /= ll;
+		float best_ggx = 0.0f;
+		float worst_ggx = 1.0f;
+		for (int iy = -10; iy <= 10; iy++) {
+			for (int ix = -10; ix <= 10; ix++) {
+				float vdir[3];
+				View_Dir(static_cast<float>(ix) * 0.1f, static_cast<float>(iy) * 0.1f, DIFF_FOV_Y, 16.0f / 9.0f, vdir);
+				float const vlen = std::sqrt(Dot(vdir, vdir));
+				if (std::fabs(vlen - 1.0f) > 1.0e-4f || vdir[2] <= 0.0f) {
+					cone_ok = false;
+				}
+				float h[3] = { ldir[0] + vdir[0], ldir[1] + vdir[1], ldir[2] + vdir[2] };
+				float const hl = std::sqrt(Dot(h, h));
+				float const g = Ggx_Norm(std::clamp(h[2] / hl, 0.0f, 1.0f), 0.19f);
+				best_ggx = std::max(best_ggx, g);
+				worst_ggx = std::min(worst_ggx, g);
+			}
+		}
+		if (best_ggx < 0.85f || worst_ggx > 0.05f) {
+			cone_ok = false;
+		}
+	}
+	Check(cone_ok, "virtual telephoto GGX cone peaks inside the viewport and falls cleanly to corners");
+
 	std::printf("%s\n", Failures == 0 ? "PASSED" : "FAILED");
 	return(Failures == 0 ? 0 : 1);
 }

@@ -10,15 +10,33 @@
 #pragma once
 
 #include "loaddlg.h"
+#include "mapbounds.h"
 
 #include "isotype.hh"
+#include "rmgcoast.h"
+#include "theater.hh"
+#include "rmgplaced.h"
+#include "rmgsize.h"
+#include "rmgstarts.h"
+#include "rmgsymmetry.h"
+#include "struct.hh"
+#include "sun.h"
+
+#include <algorithm>
+#include <functional>
+#include <string>
+#include <vector>
 
 class CellClass;
 class MapPreviewClass;
+class TerrainTypeClass;
 struct CellNode;
+struct RegionCellList;
 template<typename T> class PriorityQueueClass;
 
 #define RANDOM_MAP_FILE_NAME "RandMap.Sed"
+
+bool Is_Shared_Map_File(char const * file_name);
 
 enum BiomeType {
 	BIOME_TUNDRA,
@@ -26,10 +44,15 @@ enum BiomeType {
 	BIOME_TEMPERATE,
 	BIOME_DESERT,
 	BIOME_MUTATED,
+	BIOME_PACIFICNW,
+	BIOME_TOKYO,
 	BIOME_COUNT,
 
 	BIOME_FIRST = 0,
 };
+
+TheaterType Biome_Theater(int biome);
+bool Biome_Is_Offered(int biome);
 
 enum TimeOfDayType {
 	TIME_OF_DAY_MORNING,
@@ -46,10 +69,20 @@ enum MapSizeType {
 	MAPSIZE_MEDIUM,
 	MAPSIZE_LARGE,
 	MAPSIZE_VERY_LARGE,
+	MAPSIZE_HUGE,
+	MAPSIZE_GIGANTIC,
+	MAPSIZE_COLOSSAL,
 	MAPSIZE_COUNT,
 
 	MAPSIZE_FIRST = 0,
 };
+static_assert(MAPSIZE_COUNT == RMGSize::STEPS && MAPSIZE_HUGE == RMGSize::CLASSIC_STEPS, "a side in rmgsize.h for every size step");
+
+// How many of the size steps, from MAPSIZE_SMALL on, this build offers and generates; a larger setting becomes the
+// largest of them. A step held back stands in the place of MAPSIZE_COUNT, and so do all that follow it.
+// MAPSIZE_COLOSSAL is held back: with seven computer players its longest simulation step came to 117 ms (100 of them
+// on the processor) against a limit of 100, and the memory asked for to 4111 MB against a limit of 4096.
+int const MAPSIZE_OFFERED = std::min<int>(MAPSIZE_COLOSSAL, RMGSize::Fitting_Steps(MAP_CELL_W));
 
 enum SymmetryType {
 	SYMMETRY_NONE,
@@ -58,6 +91,15 @@ enum SymmetryType {
 	SYMMETRY_COUNT,
 
 	SYMMETRY_FIRST = 0,
+};
+
+
+// What body of water a cell of a Pacific Northwest map was laid down for.
+enum WaterBodyType : unsigned char {
+	WATER_BODY_NONE,
+	WATER_BODY_RIVER,
+	WATER_BODY_LAKE,
+	WATER_BODY_SEA,
 };
 
 
@@ -122,6 +164,8 @@ public:
 		 */
 		bool Inviolate;
 
+		bool StartGround;            /// Is this cell kept clear for a player's start?
+
 		/*
 		 * If a half-height plateau stands on or beside this cell, then this flag will be true and the
 		 * hill height walk leaves the ground level here.
@@ -157,6 +201,28 @@ public:
 		 * does the absorbing; wiping a region's cells clears it again.
 		 */
 		bool CanExpand;
+
+		/*
+		 * This is the body of water the cell was laid down for, kept up only on a map that has
+		 * coasts (MapGeneratorClass::Has_Coasts). Wiping a region's cells clears it again.
+		 */
+		WaterBodyType WaterBody;
+
+		/*
+		 * If the cell belongs to a river without water, then this flag will be true. Its tile is a wet
+		 * one until RMG_Turn_Dry_Rivers, since every pass before that treats the river as water.
+		 */
+		bool IsDryRiver;
+
+		/*
+		 * This is the kind of beach RMG_Plan_Beaches wants on the cell, and RMG_Lay_Beaches lays.
+		 */
+		RMGCoast::Coast Beach;
+
+		/*
+		 * Cliff stretch kind written by RMGTopo before Build_All_Cliffs (RMGCliffTile::StretchKind).
+		 */
+		unsigned char CliffStretch;
 
 		CellData(void);
 
@@ -211,7 +277,7 @@ public:
 		/*
 		 * Region shape and growth operations.
 		 */
-		void Recount_Cells(void);
+		static void Recount_All_Cells(void);
 		void Clear_Cells(int new_id, int cell_height);
 		DynamicVectorClass<Cell> *Build_Border_Cell_List(void);
 		DynamicVectorClass<Cell> *Build_Border_Cell_List2(void);
@@ -226,8 +292,9 @@ public:
 		/*
 		 * Region connections: neighbors, bridges and ramps.
 		 */
-		void Build_Neighbor_Regions(void);
+		static void Build_Neighbor_Regions(std::vector<RegionCellList> & region_cells);
 		void Make_Region_Connections(void);
+		static void Join_Cut_Off_Regions(void);
 		unsigned Build_Neighbor_Region_Mask(Cell const & cell, bool & valid, int unknown);
 		bool Connect_Regions_With_Bridge(MapRegionClass * region1, MapRegionClass * region2);
 		bool Is_Bridge_Allowed(Rect const & rect) const;
@@ -381,6 +448,12 @@ class MapSeedClass : public LoadOptionsClass
 		// Start positions the map is built with: NumPlayers, at most MAX_START_POSITIONS.
 		int Start_Count(void) const;
 
+		// Is either side set past MAPSIZE_VERY_LARGE?
+		bool Is_Large_Map(void) const;
+
+		// Does the map get the fixes that change what a seed builds (RMGSize::Mended)?
+		bool Is_Mended(void) const;
+
 		// Copies the generator settings (Biome through UseTransitions) and leaves the file list alone.
 		void Copy_Settings(MapSeedClass const & source);
 
@@ -443,8 +516,9 @@ class MapSeedClass : public LoadOptionsClass
 		int Cities;
 
 		/*
-		 * These are the map's proportions, a MapSizeType each. They do not give the playfield
-		 * size outright -- they choose it within the range the player count allows.
+		 * These are the map's proportions, a MapSizeType each. The steps to MAPSIZE_VERY_LARGE
+		 * choose the playfield size within the range the player count allows; those above it
+		 * give it outright (rmgsize.h).
 		 */
 		int Width;
 		int Height;
@@ -539,14 +613,15 @@ class MapGeneratorClass
 		// Returns false when no start layout could be found for every player, on the map's own terrain or on
 		// any of the RMGStarts::TERRAIN_RETRIES fresh terrains after it.
 		bool Generate_Random_Map(bool full_init, HWND dialog);
-		// One build on the terrain laid out from terrain_seed (RMGStarts::Terrain_Seed).
-		bool Build_Random_Map(bool full_init, HWND dialog, unsigned terrain_seed);
+		// One build on the terrain of a retry (RMGStarts::Terrain_Seed), given up when is_taken says no to its verdict so far.
+		bool Build_Random_Map(bool full_init, HWND dialog, int retry, std::function<bool(void)> const & is_taken, RMGStarts::Verdict & verdict);
 		void Init_Map(bool full_init);
 		void Cleanup(void);
 		void Update_Progress(int percent_progress);
 
 		// The next full build starts from scratch: rules, houses, theater and type tables are set up again.
 		void Forget_Kept_Map(void);
+		static void Invalidate_Init_Cache(void);
 
 		/*
 		 * Cell-data grid access.
@@ -563,10 +638,10 @@ class MapGeneratorClass
 		void Init_Regions(void);
 		bool Make_Regions(void);
 		bool Expand_All_High_Ground(void);
-		bool Grow_Region(int id, int rings, Rect rect, char set_height, char height);
+		bool Grow_Region(int id, int rings, Rect rect, char set_height, char height, Rect const * area = NULL);
 		bool Clear_Region_Border(int id, int rings, int new_id);
-		void Clear_Region_Cells(int id, int new_id, int cell_height);
-		DynamicVectorClass<Cell> *Build_Region_Border_Cell_List(int id);
+		void Clear_Region_Cells(int id, int new_id, int cell_height, Rect const * area = NULL);
+		DynamicVectorClass<Cell> *Build_Region_Border_Cell_List(int id, Rect const * area = NULL);
 		static bool Region_Cell_Count_At_Least(Rect const & rect, int region_id, int, int count);
 		void Set_Height_Of_ID(int id, char cell_height);
 		void Increase_Height_Of_ID(int id, char cell_height);
@@ -576,7 +651,13 @@ class MapGeneratorClass
 		 * Water, ice and swamps.
 		 */
 		void Seed_Water(void);
-		bool Seed_Lake(const Cell & cell);
+		void Seed_Coast_Water(void);
+		int Paint_Sea(int region_id);
+		bool Build_Shores(int region_id, Rect const * area = NULL);
+		bool Settle_Water(int region_id, bool is_sinking);
+		bool Raise_Land_Round_Water(int region_id, Cell const & origin);
+		bool Has_Coasts(void) const { return(SeedData.Biome == BIOME_PACIFICNW); }
+		bool Seed_Lake(const Cell & cell, bool again = false);
 		bool Seed_Arctic_Lake(const Cell & cell);
 		bool Seed_River(const Cell & cell, double start_angle, bool is_branch);
 		bool Seed_Arctic_River(const Cell & cell, double start_angle);
@@ -601,6 +682,7 @@ class MapGeneratorClass
 		void Seed_Arctic_Vegetation(void);
 		void Generate_Vegetation(void);
 		void Generate_Arctic_Vegetation(void);
+		void Generate_Rain_Forest(void);
 		void Place_Forest(CellClass const * cellptr, int count, double density);
 		void Place_Tile_Patch(CellClass * cellptr, IsometricTileType ittype, int count, int origin_id, bool on_pavement);
 		void Generate_Mold(void);
@@ -610,6 +692,7 @@ class MapGeneratorClass
 		 * Tiberium and wildlife.
 		 */
 		void Create_Tiberium(void);
+		void Raise_Poor_Starts(void);
 		void Create_Tiberium_Patch(Cell const &cell, int count, int patch_id, bool use_primary_tiberium, bool place_tree, bool spawn_wildlife);
 
 		/*
@@ -663,6 +746,9 @@ class MapGeneratorClass
 		 */
 		bool Init_Start_Points(int & placed);
 
+		// A content count grown with the map's area; unchanged on any map of the first four size steps.
+		int Scaled_Content(int count) const;
+
 	public:
 		/*
 		 * These are the settings the next map is to be built from, as the random map dialog
@@ -711,6 +797,12 @@ class MapGeneratorClass
 		int StartsPlaced;
 
 		/*
+		 * This is what the map on hand has of the things that may come out fewer or more than asked. Do_Random_Map
+		 * sets it for a cached picture too.
+		 */
+		RMGPlaced::Counts Placed;
+
+		/*
 		 * This is the level the whole map is laid out flat at before any hills are raised, and
 		 * the level a wiped region is flattened back to.
 		 */
@@ -721,6 +813,17 @@ class MapGeneratorClass
 		 * rolled once per map, so a map either has them or it does not.
 		 */
 		bool PlaceWaterfall;
+
+		/*
+		 * This is what waters a map with coasts is given, rolled once per map.
+		 */
+		RMGCoast::WaterPlan Waters;
+
+		/*
+		 * This is the region of a sea that already has its shores while a dry river is drawn beside it,
+		 * or zero.
+		 */
+		int SeaRegionID;
 };
 
 extern MapGeneratorClass RandomMapGen;
@@ -740,7 +843,7 @@ inline bool My_In_Radar(Cell const &cell)
 bool Do_Random_Map(HWND, bool (*callback)());
 
 // Raise whenever the generator's output for a given seed changes, so cached previews of generated maps are rebuilt.
-int const RMG_OUTPUT_REVISION = 10;
+int const RMG_OUTPUT_REVISION = 36;
 
 // Generates the map RandomMapGen.SeedData describes and writes its full-colour preview with start
 // markers to path (MapPreviewClass::Write_Raw). Nothing else is written; RandMap.img and the rmcache stay as they were.
@@ -761,6 +864,9 @@ extern bool RMGBenchNoCache;
 // that two builds give the same map.
 unsigned long long RMG_Map_Checksum(void);
 
+// The same without the light and the vein frames, which do not decide what a match computes. Part of the match identity.
+unsigned long long RMG_Ground_Checksum(void);
+
 // Bench only (RMGSweep): logs the vein cells of the map in Map with their OverlayData, and the map's
 // RMG_Map_Checksum with every vein cell's OverlayData set to 0, so two builds can be compared apart from the vein frames.
 void RMG_Log_Vein_Cells(int case_number);
@@ -776,9 +882,195 @@ struct RMGHutAudit
 // Bench only ([Benchmark] RMGBench, spawner.cpp): checks every placed bridge repair hut on Map.
 RMGHutAudit RMG_Audit_Bridge_Huts(bool test_repair_round_trip);
 
-// The generator's half-height plateaus (rmghalfcliff.cpp): placing them, and a check of the finished map.
+// The generator's half-height plateaus (rmghalfcliff.cpp): placing them, and a check of the finished map. A pass that puts
+// other pieces in the place of some calls Renew, so that the check looks for those.
 void RMG_Generate_Half_Cliffs(unsigned terrain_seed);
+void RMG_Renew_Half_Cliffs(void);
 void RMG_Audit_Half_Cliffs(void);
+
+// Curved ramps (rmgramps.cpp): record straight ramps during Make_Regions and exchange some before Build_All_Cliffs.
+bool RMG_Are_Curved_Ramps_Loaded(void);
+void RMG_Clear_Straight_Ramps(void);
+void RMG_Note_Region_Ramp(int hi_id, int lo_id);
+void RMG_Record_Straight_Ramp_Group(RMGSymmetry::RampSpec const * specs, Rect const * bounds, int const * hi_ids, int const * lo_ids, int count);
+void RMG_Lay_Curved_Ramps(unsigned terrain_seed);
+
+// How many starts ground units can reach from the first one, that one included.
+int RMG_Joined_Starts(void);
+
+// The dry rivers, beaches and swamp pools of a map with coasts (rmgcoast.cpp), in the order the generator calls them. A
+// pass that lays something on or beside a planned beach clears it there.
+bool RMG_Has_Dry_River_Tiles(void);
+void RMG_Turn_Dry_Rivers(void);
+void RMG_Plan_Beaches(void);
+void RMG_Clear_Beach(Cell const & cell);
+void RMG_Keep_Beach_Bare(Cell const & cell);
+void RMG_Lay_Beaches(void);
+void RMG_Plant_Dry_Rivers(void);
+void RMG_Place_Swamp_Pools(void);
+void RMG_Log_Coasts(void);
+
+// The land beyond the edge of the playable area, on a map with EdgeScenery (rmgedge.cpp): what belongs to it, and dressing it.
+MapBounds::CellArea RMG_Playable_Cells(void);
+bool RMG_Is_Beyond_Edge(Cell const & cell);
+Rect RMG_Seed_Area(void);
+int RMG_Plant_Room(Cell const & cell);
+void RMG_Guard_Edge(void);
+void RMG_Dress_Edge(unsigned terrain_seed);
+
+// Its mountains (rmgmountain.cpp).
+bool RMG_Choose_Peak_Massif(unsigned terrain_seed, bool allow_peaks, int local_width, int local_height, int most_sum, int & out_top_margin);
+bool RMG_Peak_Suppresses_Tree(Cell const & cell, int above_rows);
+void RMG_Plan_Edge_Mountains(void);
+void RMG_Raise_Edge_Mountains(std::vector<Cell> const & fields);
+void RMG_Set_Edge_Rocks(void);
+
+// The mountains (rmgmountain.cpp): the blocks of a theater's control file, and putting them on the map, in the order the generator calls them.
+void RMG_Read_Mountains(CCINIClass const & ini, char const * theater);
+std::vector<bool> RMG_Flowing_Mountains(void);
+void RMG_Prepare_Mountains(unsigned terrain_seed);
+void RMG_Shape_Sea_Cliffs(int region_id);
+Cell RMG_Shape_Fall(int region_id, double & angle);
+void RMG_Claim_Cliff_Ground(int region_id);
+void RMG_Forget_Sea_Cliffs(int region_id);
+bool RMG_Is_Near_Sea_Cliff(Cell const & cell);
+bool RMG_Is_On_Sea_Cliff(Rect const & area);
+void RMG_Raise_Mountains(std::vector<Cell> const & fields);
+bool RMG_Next_Mountain_Crystal(Cell & cell);
+void RMG_Log_Mountains(void);
+
+// The creeks (rmgcreek.cpp): first those that pass under a road, before the hills, and the others once the woods stand.
+void RMG_Lay_Road_Creeks(unsigned terrain_seed);
+void RMG_Lay_Creeks(unsigned terrain_seed);
+
+// The undergrowth (rmgundergrowth.cpp): the plants of a theater's control file, and planting them.
+void RMG_Read_Undergrowth(CCINIClass const & ini, char const * theater);
+bool RMG_Has_Undergrowth(void);
+void RMG_Plant_Undergrowth(unsigned terrain_seed);
+void RMG_Plant_Xeno_Flora(unsigned terrain_seed);
+
+// The things beside the roads (rmgroadside.cpp).
+void RMG_Read_Roadside(CCINIClass const & ini, char const * theater);
+bool RMG_Is_Roadside(TerrainTypeClass const * type);
+void RMG_Place_Roadside(unsigned terrain_seed);
+
+// Walk paths of the Pacific Northwest (rmgpaths.cpp): replaces set 105 ways and lays wandering nets with sets 200 to 204.
+void RMG_Lay_Paths(unsigned terrain_seed);
+
+// The ways along the sea, the roads across country and the walls beside them (rmgways.cpp).
+void RMG_Lay_Ways(unsigned terrain_seed);
+
+// The small harbors (rmgharbor.cpp): laying them once the ways are there, and taking those back that the woods cut off.
+void RMG_Read_Harbors(CCINIClass const & ini, char const * theater);
+void RMG_Lay_Harbors(unsigned terrain_seed);
+void RMG_Finish_Harbors(void);
+
+// Cohesive vehicular road networks, hamlets, water-crossing bridges, post-tunnel stitching, DRSLPE slopes, and dead-end mending (rmgroadnet.cpp, mapgen.cpp).
+bool RMG_Can_Stamp_Water_Bridge(Rect const & bridge, bool horizontal, std::vector<Rect> const & existing_planned);
+bool RMG_Stamp_Water_Bridge(Rect const & bridge, bool horizontal);
+bool RMG_Build_Compact_Hamlet(Cell const & center, unsigned hamlet_seed);
+void RMG_Stitch_Tunnel_Roads(unsigned terrain_seed);
+void RMG_Stamp_Dirt_Road_Slopes(unsigned terrain_seed);
+void RMG_Mend_Vehicular_Road_Ends(unsigned terrain_seed);
+void RMG_Mend_Dirt_Road_Ends(unsigned terrain_seed);
+
+// The road tunnels (rmgtunnels.cpp).
+void RMG_Lay_Tunnels(unsigned terrain_seed);
+
+// The static continuous railway corridors (rmgrails.cpp): Phase A plans softly before roads and lonely houses,
+// Phase B re-validates and stamps after roads and road tunnels and before hills, creeks, roadside props, and slopes.
+void RMG_Clear_Planned_Rails(void);
+void RMG_Plan_Rail_Corridor(unsigned terrain_seed);
+void RMG_Lay_Rails(unsigned terrain_seed);
+bool RMG_Is_Planned_Rail(Cell const & cell);
+bool RMG_Can_Road_Cross_Rail(Cell const & cell, int side);
+
+// The cliff or the ground that a mouth of a tunnel took the place of, and all cells that the tunnels need as they are.
+struct RMGGroundStruct
+{
+	IsometricTileType Tile;
+	int SubTile;
+	int Height;
+	int Foot;
+	bool IsCliff;
+};
+bool RMG_Ground_Before_Mouth(Cell const & cell, RMGGroundStruct & ground);
+std::vector<Cell> RMG_Ground_Of_Tunnels(void);
+
+// The slopes of fallen rock in the place of cliffs (rmgslopes.cpp), on the finished map.
+void RMG_Lay_Slopes(unsigned terrain_seed);
+bool RMG_Rollback_Last_Slope_Run(void);
+void RMG_Clear_Slope_Snapshots(void);
+
+// The terrain seed of the build currently under way (RMGStarts::Terrain_Seed).
+unsigned RMG_Terrain_Seed(void);
+
+// The small towns and the buildings that stand alone (rmgtown.cpp), in the order the generator calls them.
+void RMG_Read_Town(CCINIClass const & ini, char const * theater);
+void RMG_Prepare_Towns(unsigned terrain_seed);
+bool RMG_Build_Town(int settlement, Cell & middle);
+bool RMG_Is_In_Town(Cell const & cell);
+struct RMGWaterHouse
+{
+	Cell At;
+	std::string Kind;
+};
+std::vector<RMGWaterHouse> RMG_Water_Houses(void);
+std::vector<Cell> RMG_Sawmills(void);
+int RMG_Waterfront_House(Cell const & cell);
+bool RMG_Is_Waterfront(Cell const & cell);
+void RMG_Build_Lonely_Houses(void);
+void RMG_Finish_Towns(void);
+
+// Buildings that a pass of the generator puts up, one on each side of a symmetric map (rmgtown.cpp).
+struct RMGHouse
+{
+	StructType Type;
+	Cell At;
+};
+bool RMG_Is_Way_Left_By(std::vector<RMGHouse> const & houses);
+bool RMG_Raise_Houses(std::vector<RMGHouse> const & houses);
+
+// The farms (rmgfarm.cpp), in the order the generator calls them: their ground and buildings before the hills, and what
+// stands on them once everything has grown.
+void RMG_Read_Farms(CCINIClass const & ini, char const * theater);
+void RMG_Prepare_Farms(unsigned terrain_seed);
+void RMG_Lay_Farms(void);
+bool RMG_Is_On_Farm(Cell const & cell);
+void RMG_Finish_Farms(void);
+
+// The small civilian airports (rmgairport.cpp): flat pads, buildings and road spurs after ways, props after undergrowth.
+void RMG_Read_Airports(CCINIClass const & ini, char const * theater);
+void RMG_Prepare_Airports(void);
+void RMG_Lay_Airports(unsigned terrain_seed);
+bool RMG_Is_On_Airport(Cell const & cell);
+void RMG_Finish_Airports(void);
+
+// Logged forests and slash piles (rmglogging.cpp): runs after Generate_Vegetation and before the creeks.
+void RMG_Lay_Logging(unsigned terrain_seed);
+
+// The last look for bare places on a generated map (rmgholes.cpp). Remember the levels before the hills are drawn, mend once everything stands.
+struct RMGHoleReport
+{
+	int Found = 0;
+	int Mended = 0;
+	int Left = 0;
+	int LeftPixels = 0;
+	int LargestPixels = 0;
+};
+// Ground a bridge head was stamped over that a hole beside it may want back.
+struct RMGBankCell
+{
+	Cell At;
+	IsometricTileType Tile;
+	unsigned char SubTile;
+	char Height;
+	unsigned char Ramp;
+};
+extern std::vector<RMGBankCell> RMGBankCells;
+void RMG_Remember_Levels(void);
+void RMG_Mend_Holes(void);
+extern RMGHoleReport RMGHoleCount;		// Of the last map generated.
 
 // Does the generator fold ION.INI into this map? The lobby's ion storm rule and the settings decide it together.
 bool RMG_Ion_Storms_Applied(MapSeedClass const & seed);

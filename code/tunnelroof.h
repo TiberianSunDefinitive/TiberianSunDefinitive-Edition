@@ -11,39 +11,65 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 
 /*
- * Tunnel roofs: the TUNTOP01..04 animations a tunnel tile attaches to its cell. 01 and 02 cover the back
- * views (dtunn01/02), 03 and 04 the front views (dtunn03/04), whose roof continues the plateau over the
- * mouth.
+ * Tunnel roofs: the animations a tunnel tile attaches to its cell, four for each family of tunnels. 01 and 02 cover the
+ * back views (dtunn01/02), 03 and 04 the front views (dtunn03/04), whose roof continues the plateau over the mouth. The
+ * families of the sets 115 to 118 have front roofs alone.
  */
 namespace TunnelRoof
 {
-	// 0 none, 1 back roof (TUNTOP01, TUNTOP02), 2 front roof (TUNTOP03, TUNTOP04).
-	inline int Kind_Of(char const * name)
+	// The names of the roofs without their number: stock, sets 115..118 (tunnelset.h), then rail/Tokyo sets 215..222.
+	constexpr char const * STEMS[] = {
+		"TUNTOP0", "PTOPA0", "PTOPB0", "PTOPC0", "PTOPD0",
+		"RTTOPA0", "RTTOPB0", "RTTOPC0",
+		"HRTOPA0", "HRTOPB0", "HRTOPC0",
+		"TKTOPD0", "HKTOPD0"
+	};
+
+	// 1..4 for the roofs 01..04 of any family, else 0. Family is the place of its stem, -1 for none.
+	inline int Roof_Number(char const * name, int * family = nullptr)
 	{
+		if (family != nullptr) {
+			*family = -1;
+		}
 		if (name == nullptr) {
 			return 0;
 		}
-		char const * const stem = "TUNTOP0";
-		for (int i = 0; i < 7; ++i) {
-			if (std::toupper(static_cast<unsigned char>(name[i])) != stem[i]) {
-				return 0;
+		for (int f = 0; f < int(std::size(STEMS)); ++f) {
+			char const * const stem = STEMS[f];
+			int i = 0;
+			while (stem[i] != '\0' && std::toupper(static_cast<unsigned char>(name[i])) == stem[i]) {
+				++i;
+			}
+			if (stem[i] == '\0') {
+				bool const is_roof = name[i] >= '1' && name[i] <= '4' && name[i + 1] == '\0';
+				if (is_roof && family != nullptr) {
+					*family = f;
+				}
+				return is_roof ? name[i] - '0' : 0;
 			}
 		}
-		if (name[7] == '\0' || name[8] != '\0') {
-			return 0;
-		}
-		switch (name[7]) {
-			case '1':
-			case '2':
-				return 1;
-			case '3':
-			case '4':
-				return 2;
-			default:
-				return 0;
-		}
+		return 0;
+	}
+
+	inline int Family_Of(char const * name)
+	{
+		int family = -1;
+		Roof_Number(name, &family);
+		return family;
+	}
+
+	// 0 none, 1 back roof (01, 02), 2 front roof (03, 04).
+	inline int Kind_Of(char const * name)
+	{
+		return (Roof_Number(name) + 1) / 2;
+	}
+
+	inline bool Is_Roof(char const * name)
+	{
+		return Roof_Number(name) != 0;
 	}
 
 	// No tile set of the theatre attaches this roof.
@@ -74,9 +100,27 @@ namespace TunnelRoof
 	constexpr int GRID = 4;					// Sun grid samples per axis over a roof's footprint on the plateau.
 	constexpr int LEVEL_PX = 15;			// Screen pixels per height level.
 
+	inline int Back_Depth(char const * name)
+	{
+		if (name != nullptr) {
+			unsigned char const c0 = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(name[0])));
+			unsigned char const c1 = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(name[1])));
+			if ((c0 == 'H' && c1 == 'R') || (c0 == 'H' && c1 == 'K')) {
+				return 2;
+			}
+		}
+		return BACK_DEPTH;
+	}
+
 	inline int Plateau_Level(int kind, int anchor_level)
 	{
 		return (kind == 1) ? anchor_level + BACK_DEPTH : anchor_level;
+	}
+
+	inline int Plateau_Level(char const * name, int anchor_level)
+	{
+		int const kind = Kind_Of(name);
+		return (kind == 1) ? anchor_level + Back_Depth(name) : anchor_level;
 	}
 
 	// The record's code in parameter texel 4 w: 2 + slot + 16 level + 512 (ground class + 1). Other records keep
@@ -112,7 +156,7 @@ namespace TunnelRoof
 	 * The ground band of a roof's art (FIX b of the diagnosis's challenge). The band of rubble and ground lies over the
 	 * tunnel's own cells, so the map cannot tell it from the slab; the split is a property of the art. Each roof's
 	 * frame 0 is split by straight lines in its own pixels (lx, ly from the frame rectangle's top left, pixel centres),
-	 * fitted to TUNTOP01-04 in both theatres (same rectangles): side(l) = smoothstep(-w, w, a lx + b ly + c), and
+	 * fitted to TUNTOP01-04 in both theatres (same rectangles), and for the narrower roofs of the sets 115 to 118 to theirs: side(l) = smoothstep(-w, w, a lx + b ly + c), and
 	 *   band = max(side(line 1), side(line 2)) * side(gate).
 	 * Front roofs: one line along the slab's far edge. Back roofs: the block top's long edge and its end; the gate keeps
 	 * the block's vertical end face out of the band. Unused lines are (0, 0, -1, 1) (never band) and (0, 0, 1, 1) (always).
@@ -120,25 +164,28 @@ namespace TunnelRoof
 	 */
 	constexpr int BAND_LINE_FLOATS = 12;
 
-	// 1..4 for TUNTOP01..04, else 0.
-	inline int Roof_Number(char const * name)
+	inline bool Band_Lines(char const * name, float (&out)[BAND_LINE_FLOATS])
 	{
-		return (Kind_Of(name) != 0) ? (name[7] - '0') : 0;
-	}
-
-	inline bool Band_Lines(int number, float (&out)[BAND_LINE_FLOATS])
-	{
-		static float const lines[4][BAND_LINE_FLOATS] = {
+		static float const lines[8][BAND_LINE_FLOATS] = {
 			{ 1.0f, 2.0f, -158.0f, 6.0f,   1.0f, 0.0f, -108.0f, 3.0f,   1.0f, 0.0f, -32.0f, 1.5f },	// TUNTOP01: block top x + 2y < 158, x < 108; face x < 32
 			{ -1.0f, 2.0f, 20.0f, 6.0f,   -1.0f, 0.0f, 66.0f, 3.0f,   -1.0f, 0.0f, 143.0f, 1.5f },	// TUNTOP02: mirrored: 2y - x < -20, x > 66; face x > 143
 			{ -1.0f, -2.0f, 124.0f, 8.0f,   0.0f, 0.0f, -1.0f, 1.0f,   0.0f, 0.0f, 1.0f, 1.0f },	// TUNTOP03: band x + 2y < 124
 			{ 1.0f, -2.0f, -25.0f, 8.0f,   0.0f, 0.0f, -1.0f, 1.0f,   0.0f, 0.0f, 1.0f, 1.0f },	// TUNTOP04: band 2y - x < -25
+			{ -1.0f, -2.0f, 163.2f, 6.0f,   0.0f, 0.0f, -1.0f, 1.0f,   0.0f, 0.0f, 1.0f, 1.0f },	// PTOPA03, over two lanes
+			{ 1.0f, -2.0f, 49.2f, 6.0f,   0.0f, 0.0f, -1.0f, 1.0f,   0.0f, 0.0f, 1.0f, 1.0f },	// PTOPA04
+			{ -1.0f, -2.0f, 139.2f, 6.0f,   0.0f, 0.0f, -1.0f, 1.0f,   0.0f, 0.0f, 1.0f, 1.0f },	// PTOPB03 to PTOPD03, over one lane
+			{ 1.0f, -2.0f, 49.2f, 6.0f,   0.0f, 0.0f, -1.0f, 1.0f,   0.0f, 0.0f, 1.0f, 1.0f },	// PTOPB04 to PTOPD04
 		};
-		if (number < 1 || number > 4) {
+		int const number = Roof_Number(name);
+		int const family = Family_Of(name);
+		if (number < 1 || (family >= 1 && family <= 4 && number < 3)) {
 			return false;
 		}
+		int const line = (family == 0 || (family >= 5 && number <= 2))
+			? (number - 1)
+			: (number + (family == 1 ? 1 : 3));
 		for (int i = 0; i < BAND_LINE_FLOATS; ++i) {
-			out[i] = lines[number - 1][i];
+			out[i] = lines[line][i];
 		}
 		return true;
 	}

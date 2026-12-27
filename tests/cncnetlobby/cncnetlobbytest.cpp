@@ -193,6 +193,42 @@ void Test_Nick_Channel_And_Unread_Helpers(void)
 	Check(!sm.Slot(3).Unread && sm.Unread_Count() == 1, "Switch clears unread flag on newly focused lobby");
 }
 
+
+void Test_Line_And_Launch_Text(void)
+{
+	Check(First_Line("PRIVMSG #room :hello") == "PRIVMSG #room :hello", "an ordinary line is kept as it is");
+	Check(First_Line("first\nsecond") == "first" && First_Line("first\r\nsecond") == "first", "a message ends at its first line break");
+	Check(First_Line("\n").empty() && First_Line("").empty(), "a message with no first line is empty");
+	std::string const coded = "\x01" "ACTION \x02\x03" "4\x0F\x16\x1D\x1F" "waves" "\x01";
+	Check(First_Line(coded) == coded, "the codes chat uses are kept");
+	Check(First_Line("a\tb\x1B" "c\x7F" "d") == "abcd", "other control characters are left out");
+	Check(First_Line("Jos\xC3\xA9 \xE9") == "Jos\xC3\xA9 \xE9", "bytes above ASCII are kept");
+
+	Check(Launch_Text("Commander Keen") == "Commander Keen", "an ordinary name is kept as it is");
+	Check(Launch_Text("a\r\n\x01" "b\tc\x7F") == "abc", "a launch file value holds no control character");
+	Check(Launch_Text("Jos\xC3\xA9") == "Jos\xC3\xA9", "a launch file value keeps bytes above ASCII");
+}
+
+
+void Test_Room_Channel(void)
+{
+	Check(Is_Room_Channel("#cncnet-ts-game1000000") && Is_Room_Channel("#cncnet-ts-game9999999"), "a room's channel is the game's name for it and seven digits");
+	Check(!Is_Room_Channel("#cncnet-ts-game123456") && !Is_Room_Channel("#cncnet-ts-game12345678"), "neither fewer nor more digits");
+	Check(!Is_Room_Channel("#cncnet-ts-game123456a") && !Is_Room_Channel("#cncnet-ts-game12345 7"), "and nothing but digits");
+	Check(!Is_Room_Channel("#cncnet-ts") && !Is_Room_Channel("#cncnet-ts-games") && !Is_Room_Channel(""), "the lobby's own channels are not rooms");
+}
+
+
+void Test_Passing_Lines(void)
+{
+	Check(Is_Passing_Line(":a!b@c PRIVMSG #cncnet-ts :hello") && Is_Passing_Line(":a!b@c NOTICE #cncnet-ts-games :\x01GAME x\x01"), "chat and adverts can be missed");
+	Check(Is_Passing_Line(":a!b@c JOIN #cncnet") && Is_Passing_Line(":a!b@c JOIN :#cncnet") && Is_Passing_Line(":a!lan JOIN #cncnet-ts 1.2.3.4"), "and who comes to a lobby");
+	Check(!Is_Passing_Line(":a!b@c NOTICE #cncnet-ts-game1234567 :\x01R 1\x01") && !Is_Passing_Line(":a!b@c JOIN :#cncnet-ts-game1234567"), "not what concerns a room");
+	Check(!Is_Passing_Line(":a!b@c PRIVMSG Slavik :hello"), "nor a private message");
+	Check(!Is_Passing_Line(":a!b@c QUIT :gone") && !Is_Passing_Line(":a!b@c NICK d") && !Is_Passing_Line(":a!b@c PART #cncnet-ts") && !Is_Passing_Line(":a!b@c KICK #cncnet-ts d"), "nor who leaves or takes another name");
+	Check(!Is_Passing_Line(":server 366 Slavik #cncnet-ts :End") && !Is_Passing_Line("PING :x") && !Is_Passing_Line(":a JOIN") && !Is_Passing_Line("") && !Is_Passing_Line(" "), "nor what the server says");
+}
+
 }
 
 
@@ -205,6 +241,9 @@ int main(void)
 	Test_Throttled_Home_Lobby_Retries_While_Registering();
 	Test_Error_On_Joined_Lobby_Ignored();
 	Test_Nick_Channel_And_Unread_Helpers();
+	Test_Line_And_Launch_Text();
+	Test_Room_Channel();
+	Test_Passing_Lines();
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

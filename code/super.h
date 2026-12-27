@@ -68,6 +68,7 @@ class SuperClass : public AbstractClass
 		void Restore_Charge(int parts, int of);
 		void Place(Cell const & cell, bool player);
 		void Drop_Pods(Cell const & cell) const;
+		int Drop_Pod_Payload(Cell const & cell) const;
 		int Launch_Support_Aircraft(Cell const & cell, AbstractClass * target) const;
 		bool Launch_Support_Transport(Cell const & cell) const;
 		static bool Is_Support_Loaner(FootClass const * foot);
@@ -80,6 +81,7 @@ class SuperClass : public AbstractClass
 		static bool Support_Loaner_AI(FootClass * foot);
 		static AbstractClass * Support_Next_Target(FootClass const * foot);
 		static Cell Support_Landing_Cell(SuperWeaponTypeClass const * type, Cell const & want);
+		static Cell Drop_Pod_Landing_Cell(SuperWeaponTypeClass const * type, Cell const & want);
 		static void Support_Leaves(FootClass const * foot);
 		static void Support_Notice(SuperWeaponTypeClass const * type, char const * text);
 		void Deactivate_Firestorm(int, bool player) const;

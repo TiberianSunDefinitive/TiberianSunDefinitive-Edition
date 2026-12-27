@@ -52,10 +52,13 @@ uniform vec4 u_wfPuddle2;	// x sky sheen, y scorch / wet soil darkening, z ring 
 uniform vec4 u_wfRing;		// x ring cell, y ring radius, z ring rate, w ring density.
 uniform vec4 u_wfMist;		// x level x opacity (0: off), y cap, z bank wave number, w drift speed.
 uniform vec4 u_wfMist2;		// x night 0..1, y waterfall mist strength (wetness boost), z its outline irregularity, w its churn per game frame.
-uniform vec4 u_wfOcc;		// x 1 / (256 x 512), y pixels below the view's top over which a reflection fades in, z leptons per unit, w occluder on.
+uniform vec4 u_wfOcc;		// x 1 / (256 x the field's side), y pixels below the view's top over which a reflection fades in, z leptons per unit, w occluder on.
 // Reflections (gputerrain.h GpuWaterLook REFLECT_*).
 SAMPLER2D(s_wfMirror, 5);	// The mirror copies, premultiplied, the world target's size.
 SAMPLER2D(s_wfGround, 6);	// The ground field's first square: B the ice share, A cracked ice (snow theatre).
+// Displaced water as the terrain pass reads it (fs_gputerrain.sc u_waterDisp).
+SAMPLER2D(s_wfDisp, 8);
+uniform vec4 u_wfDisp;
 SAMPLER2D(s_wfGeom, 7);		// The G-buffer: A the material id x 32, B the terrain's depth key low byte (fs_gputerrain.sc).
 uniform vec4 u_wfRefl;		// x share on water (0: none), y longest reflection (px), z wave wobble (px per unit of slope), w tolerance (px; negative: nothing from the picture).
 uniform vec4 u_wfRefl2;		// x share in a puddle (times wetness; 0: none), y on wet pavement (times wetness), z on ice, w longest reflection on these (px).
@@ -126,7 +129,7 @@ float Refl_Kind_Geom(vec2 q, float key)
 		} else if (cliff_face > 0.5) {
 			kind = 6.0;	// Flat-Z rocky cliff face inside a diamond.
 		} else {
-			kind = 1.0 + 2.0 * min(bits, 1.5);
+			kind = (bits > 2.5) ? 1.0 : 1.0 + 2.0 * min(bits, 1.5);	// 3: still water, level as the ground round it.
 		}
 #endif
 	}
@@ -579,6 +582,17 @@ vec3 Mist_Slabs(float h)
 }
 #endif
 
+// Displaced water at a map position (leptons): slope over the ground, height, foam.
+vec4 Wf_Disp(vec2 lep)
+{
+	vec4 v = vec4(0.0, 0.0, 0.0, 0.0);
+	if (u_wfDisp.x > 0.0) {
+		v = texture2DLod(s_wfDisp, lep * (u_wfDisp.y / 256.0), 0.0) * vec4(u_wfDisp.xxx, u_wfDisp.w);
+		v.xy *= 1.0 / (1.0 + 0.6 * length(v.xy));
+	}
+	return v;
+}
+
 void main()
 {
 #ifndef WATERFX_ROCK
@@ -626,8 +640,8 @@ void main()
 		discard;
 	}
 	float share = u_wfRefl.x * (1.0 - u_wfRefl4.w) * vis;
-	vec2 slope = Wc_Surface(g, t, u_wfTime.yz, u_wfWave[0], u_wfWave[1], u_wfWave[2], vec4(u_wfWave[3].xyz, 0.0),
-		vec4(u_wfWave[3].w, 0.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 0.0)) * u_wfRefl.z;
+	vec2 slope = (Wf_Disp(wp.xy).xy + Wc_Surface(g, t, u_wfTime.yz, u_wfWave[0], u_wfWave[1], u_wfWave[2], vec4(u_wfWave[3].xyz, 0.0),
+		vec4(u_wfWave[3].w, 0.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 0.0))) * u_wfRefl.z;
 	vec2 wslope = slope / max(u_wfRefl.z, 1.0);
 	share *= clamp(0.92 - length(wslope) * 0.45 + 0.50 * wslope.y, 0.52, 1.15);
 	vec2 mp = floor(at + slope + 0.5);
@@ -673,7 +687,7 @@ void main()
 		if (under.a > 5.5 / 255.0 || u_wfOcc.w < 0.5 || wp.z - Occ_Height(wp.xy) >= 24.0) {
 			discard;
 		}
-		float fa = texture2DLod(s_wfField, wp.xy * (1.0 / (256.0 * 512.0)), 0.0).a;
+		float fa = texture2DLod(s_wfField, WATER_FIELD_UV(wp.xy * (1.0 / 256.0)), 0.0).a;
 		if (fa < 0.12) {
 			discard;
 		}
@@ -698,12 +712,17 @@ void main()
 		// Mist: three slabs of drifting banks lying over the water. A pixel is veiled only by the
 		// part of each slab above the surface it shows, so decks, units on them and tall objects
 		// stand clear of it, and the mist is thicker toward open water.
-		vec4 fld = texture2DLod(s_wfField, wp.xy * (1.0 / (256.0 * 512.0)), 0.0);
+		vec4 fld = texture2DLod(s_wfField, WATER_FIELD_UV(wp.xy * (1.0 / 256.0)), 0.0);
 		float lvl = u_wfMist.x * smoothstep(0.0, 1.0, fld.b) * vis * (0.45 + 0.55 * smoothstep(0.05, 0.75, fld.r));
 		if (lvl < 0.002) {
 			discard;
 		}
 		float ground = (u_wfOcc.w > 0.5) ? Occ_Height(wp.xy) : wp.z;
+		// The land's own pixel stands over the ground of its cell: a mountain's rock (rockrise.h) rises out of the mist.
+		vec4 gm = floor(texture2DLod(s_wfGeom, uv, 0.0) * 255.0 + 0.5);
+		if (u_wfOcc.w > 0.5 && u_wfRefl.w >= 0.0 && gm.a > 31.5 && gm.a < 63.5 && abs(mod(key, 256.0) - gm.b) < 0.5) {
+			ground = texture2DLod(s_wfOcc, wp.xy * u_wfOcc.xx, 0.0).b * u_wfOcc.z;
+		}
 		vec2 texel = 1.0 / u_wfView.zw;
 		vec2 o1 = vec2(5.0, 3.0);
 		vec2 o2 = vec2(-5.0, -3.0);
@@ -772,8 +791,8 @@ void main()
 			discard;
 		}
 		float share = u_wfRefl.x * (1.0 - u_wfRefl4.w) * vis;
-		vec2 slope = Wc_Surface(g, t, u_wfTime.yz, u_wfWave[0], u_wfWave[1], u_wfWave[2], vec4(u_wfWave[3].xyz, 0.0),
-			vec4(u_wfWave[3].w, 0.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 0.0)) * u_wfRefl.z;
+		vec2 slope = (Wf_Disp(wp.xy).xy + Wc_Surface(g, t, u_wfTime.yz, u_wfWave[0], u_wfWave[1], u_wfWave[2], vec4(u_wfWave[3].xyz, 0.0),
+			vec4(u_wfWave[3].w, 0.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 0.0))) * u_wfRefl.z;
 		vec2 mp = floor(at + slope + 0.5);
 		float wline = -1.0;
 		LOOP
@@ -856,6 +875,7 @@ void main()
 		float scatter = 0.0;
 		vec2 slope = vec2(0.0, 0.0);
 		bool is_water = false;
+		bool is_pave = false;
 		bool surface = under.a <= 5.5 / 255.0 && u_wfOcc.w > 0.5;
 		bool deck_top = false;		// A wet high deck's top (Wet_Deck_Top): wet pavement above the ground.
 		BRANCH
@@ -876,29 +896,46 @@ void main()
 				// shore's water (a low bridge's deck) keeps the water mark: the shore's G-buffer key then is not the depth's.
 				vec4 gw = floor(texture2DLod(s_wfGeom, uv, 0.0) * 255.0 + 0.5);
 				bool covered = floor(gw.a / 32.0) > 0.5 && floor(gw.a / 32.0) < 1.5 && abs(mod(key, 256.0) - gw.b) > 0.5;
+				bool still = abs(gw.a - 35.0) < 0.5;	// A bog, a pool, a puddle (fs_gputerrain.sc): out of the wind, only rain stirs it.
 				is_water = !covered;
-				share = covered ? 0.0 : u_wfRefl.x * (1.0 - u_wfRefl4.w) * vis;
+				share = covered ? 0.0 : u_wfRefl.x * (still ? 1.0 : 1.0 - u_wfRefl4.w) * vis;
 				// The shore line: the terrain pass writes the water's coverage round a shore pixel into its mark (3: most of it, 1: the
 				// line itself; fs_gputerrain.sc Shore_Cover), so the mirror fades out over a few pixels instead of on the art's steps.
 				share *= (under.a < 1.5 / 255.0) ? 0.45 : ((under.a > 2.5 / 255.0) ? 0.75 : 1.0);
 				reach = u_wfRefl.y;
 				BRANCH
 				if (share >= 0.004) {
-					slope = Wc_Surface(g, t, u_wfTime.yz, u_wfWave[0], u_wfWave[1], u_wfWave[2], vec4(u_wfWave[3].xyz, 0.0),
-						vec4(u_wfWave[3].w, 0.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 0.0)) * u_wfRefl.z;
+					share *= 1.0 - 0.75 * min(Wf_Disp(wp.xy).w, 1.0);
+					BRANCH
+					if (still) {
+						BRANCH
+						if (u_wfTime.w > 0.01) {
+							slope = Wc_Still_Rings(g, t, u_wfRing.z, u_wfRing.w * u_wfTime.w) * (u_wfPuddle2.z * u_wfRefl.z);
+						}
+					} else {
+						slope = (Wf_Disp(wp.xy).xy + Wc_Surface(g, t, u_wfTime.yz, u_wfWave[0], u_wfWave[1], u_wfWave[2], vec4(u_wfWave[3].xyz, 0.0),
+							vec4(u_wfWave[3].w, 0.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 0.0))) * u_wfRefl.z;
+					}
 					vec2 wslope = slope / max(u_wfRefl.z, 1.0);
 					share *= clamp(0.92 - length(wslope) * 0.45 + 0.50 * wslope.y, 0.52, 1.15);
 				}
 			} else if (under.a > 4.5 / 255.0) {
-				// Wet pavement: strongest in the terrain pass's puddle patches (fs_gputerrain.sc, same pattern).
+				// Wet pavement: strongest in the terrain pass's puddle patches (fs_gputerrain.sc, same pattern),
+				// rippled by live falling raindrops when u_wfRefl6.z > 0.
+				is_pave = true;
 				vec2 pq = px * u_wfRefl3.x;
 				float patch = 0.5 + 0.25 * (sin(pq.x + 1.7 * sin(pq.y * 0.7)) + sin(pq.y * 1.3 - 1.3 * sin(pq.x * 0.9)));
-				share = u_wfRefl2.y * mix(u_wfRefl3.y, 1.0, smoothstep(0.45, 0.75, patch)) * vis;
+				float pmask = smoothstep(0.45, 0.75, patch);
+				share = u_wfRefl2.y * mix(u_wfRefl3.y, 1.0, pmask) * vis;
+				BRANCH
+				if (u_wfRefl6.z > 0.001 && u_wfTime.w > 0.01 && share >= 0.004) {
+					slope = Wc_Still_Rings(g, t, u_wfRing.z, u_wfRing.w * u_wfTime.w) * (u_wfRefl6.z * u_wfRefl.z * mix(0.45, 1.0, pmask));
+				}
 			} else {
 				// Open ground: a puddle (the same shape as kind 0 draws) or ice.
 				BRANCH
 				if (u_wfRefl2.x > 0.0) {
-					float fa = texture2DLod(s_wfField, wp.xy * (1.0 / (256.0 * 512.0)), 0.0).a;
+					float fa = texture2DLod(s_wfField, WATER_FIELD_UV(wp.xy * (1.0 / 256.0)), 0.0).a;
 					BRANCH
 					if (fa >= 0.12) {
 						share = u_wfRefl2.x * Wc_Puddle(fa, g, u_wfPuddle.y, u_wfPuddle.z) * vis;
@@ -910,7 +947,7 @@ void main()
 				}
 				BRANCH
 				if (u_wfRefl4.y > 0.5) {
-					vec4 gf = texture2DLod(s_wfGround, vec2(wp.x * (0.5 / (256.0 * 512.0)), wp.y * (1.0 / (256.0 * 512.0))), 0.0);
+					vec4 gf = texture2DLod(s_wfGround, wp.xy * (u_field.wy * (1.0 / 256.0)), 0.0);
 					/*
 					 * One sheet of ice: an ice cell takes the full share out to its edge (the field's bilinear ice share is a half
 					 * there), and ice painted on a water tile (the terrain pass's ice mark, fs_gputerrain.sc) takes the same, so
@@ -935,7 +972,7 @@ void main()
 			 * bright copy is gone from the plunge pool and only calm water further out still mirrors them. The fade's contour
 			 * is bent by slow drifting noise, so it follows no cell.
 			 */
-			float churn = texture2DLod(s_wfField, wp.xy * (1.0 / (256.0 * 512.0)), 0.0).g;
+			float churn = texture2DLod(s_wfField, WATER_FIELD_UV(wp.xy * (1.0 / 256.0)), 0.0).g;
 			BRANCH
 			if (churn > 0.002) {
 				float cb = (Wc_Noise(g * u_wfRefl5.w + vec2(2.3 + t * 0.0021, 6.1 - t * 0.0013)) - 0.5) * u_wfRefl5.z;
@@ -1217,7 +1254,10 @@ void main()
 					vec3 u12 = (face.y >= 14.0) ? Refl_Raw(face.xy - vec2(0.0, 12.0)) : vec3(0.0, 0.0, 0.0);
 					float e4 = (u4.z > 0.5) ? clamp(u4.x - face.z, 0.0, 4.0) : 0.0;
 					float e12 = (u12.z > 0.5) ? clamp(u12.x - face.z, 0.0, 12.0) : 0.0;
-					hit *= smoothstep(0.0, u_wfRefl6.x, (e4 > 3.5) ? max(e4, e12) : e4);
+					// On a sloping wall the short probe alternates between three and four rows of lift.
+					// Crossfade to the long probe while the face continues, keeping the plateau edge soft.
+					float rows = mix(e4, max(e4, e12), smoothstep(1.0, 3.0, e4));
+					hit *= smoothstep(0.0, u_wfRefl6.x, rows);
 				} else if (hit_mode > 0.5 && hit_mode < 1.5 && hit_sfoot > base + 2.5 && u_wfOcc.w > 0.5) {
 					// A sprite set back on a high cliff plateau fades near the plateau edge instead of floating detached below the cliff fade.
 					vec2 foot_q = vec2(hit_q1.x, hit_q1.y + 0.75 * (hit_r1.x - hit_sfoot));
@@ -1250,11 +1290,29 @@ void main()
 			k = share * (copy.a + hit * (1.0 - copy.a));
 			if (is_water && k > 0.004) {
 				vec3 refl_rgb = col / k;
+				float rmax = max(refl_rgb.r, max(refl_rgb.g, refl_rgb.b));
+				float rmin = min(refl_rgb.r, min(refl_rgb.g, refl_rgb.b));
+				float rsat = rmax - rmin;
+				float neon_k = clamp(u_wfRefl6.w * smoothstep(0.14, 0.36, rsat) * smoothstep(0.20, 0.55, rmax), 0.0, 1.0);
 				vec3 water_tint = clamp(vec3(0.45, 0.45, 0.45) + 0.85 * under.rgb, vec3(0.35, 0.35, 0.35), vec3(1.12, 1.12, 1.12));
-				refl_rgb = mix(refl_rgb, refl_rgb * water_tint, 0.34);
+				refl_rgb = mix(refl_rgb, refl_rgb * water_tint, 0.34 * (1.0 - 0.75 * neon_k));
 				float refl_lum = dot(refl_rgb, vec3(0.299, 0.587, 0.114));
-				refl_rgb = mix(refl_rgb, mix(refl_rgb, under.rgb * 1.15 + refl_rgb * 0.45, 0.35), smoothstep(0.45, 1.0, refl_lum) * 0.42);
-				col = refl_rgb * k;
+				refl_rgb = mix(refl_rgb, mix(refl_rgb, under.rgb * 1.15 + refl_rgb * 0.45, 0.35), smoothstep(0.45, 1.0, refl_lum) * 0.42 * (1.0 - neon_k));
+				// Sun- and moon-lit glints add over reflected banks rather than being extinguished by dark wall reflections.
+				float under_lum = dot(under.rgb, vec3(0.299, 0.587, 0.114));
+				k *= mix(1.0, 0.45, smoothstep(0.24, 0.62, under_lum) * (1.0 - neon_k));
+				col = min(refl_rgb * (k * (1.0 + 0.65 * neon_k)), vec3(1.0, 1.0, 1.0));
+				k = min(k * (1.0 + 0.35 * neon_k), 0.88);
+			} else if (is_pave && u_wfRefl6.w > 0.001 && k > 0.004) {
+				vec3 refl_rgb = col / k;
+				float rmax = max(refl_rgb.r, max(refl_rgb.g, refl_rgb.b));
+				float rmin = min(refl_rgb.r, min(refl_rgb.g, refl_rgb.b));
+				float rsat = rmax - rmin;
+				float neon_k = clamp(u_wfRefl6.w * smoothstep(0.14, 0.36, rsat) * smoothstep(0.20, 0.55, rmax), 0.0, 1.0);
+				float bright_k = clamp(u_wfRefl6.w * smoothstep(0.55, 0.90, rmax) * 0.45, 0.0, 0.45);
+				float punch = max(neon_k, bright_k);
+				col = min(refl_rgb * (k * (1.0 + 1.10 * punch)), vec3(1.0, 1.0, 1.0));
+				k = min(k * (1.0 + 0.45 * punch), 0.85);
 			}
 		}
 #ifndef WATERFX_BASIC
@@ -1329,7 +1387,8 @@ void main()
 		}
 		scene *= 1.0 / 9.0;
 		float lit = clamp(dot(scene, vec3(0.299, 0.587, 0.114)) * 3.0, 0.0, 1.0);
-		vec3 tint = mix(vec3(0.80, 0.84, 0.88), vec3(0.20, 0.24, 0.30), u_wfMist2.x);
+		// v_color0.b: 1 spray, 0 the steam over liquid Tiberium.
+		vec3 tint = mix(mix(vec3(0.74, 0.86, 0.42), vec3(0.24, 0.36, 0.10), u_wfMist2.x), mix(vec3(0.80, 0.84, 0.88), vec3(0.20, 0.24, 0.30), u_wfMist2.x), v_color0.b);
 		vec3 col = min(tint * (0.45 + 0.4 * lit) + scene * 0.3, vec3(1.0, 1.0, 1.0));
 		dens = min(dens, 0.85);
 		gl_FragColor = vec4(col * dens, 1.0 - dens);

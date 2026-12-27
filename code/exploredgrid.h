@@ -16,18 +16,29 @@
 #include <vector>
 
 /// <summary>
-/// One bit per map cell with a running digest of the bits set. Holds no storage until the first bit is set.
+/// One bit per cell of a square with a running digest of the bits set. Holds no storage until the first bit is set.
+/// The side of the square decides the digest and the saved words, so it follows the map (MapBounds::Table_Side).
 /// </summary>
-template<int W, int H>
 class ExploredGrid
 {
 	public:
+		explicit ExploredGrid(int side = 512) : Side(side) {}
+
+		/// Takes on another side. What was explored on ground of the old size is forgotten.
+		void Fit(int side)
+		{
+			if (side != Side) {
+				Clear();
+				Side = side;
+			}
+		}
+
 		bool Test(int x, int y) const
 		{
 			if (Words.empty() || !Inside(x, y)) {
 				return(false);
 			}
-			int const at = y * W + x;
+			int const at = y * Side + x;
 			return(((Words[at >> 5] >> (at & 31)) & 1u) != 0);
 		}
 
@@ -37,9 +48,9 @@ class ExploredGrid
 				return;
 			}
 			if (Words.empty()) {
-				Words.assign((W * H + 31) / 32, 0);
+				Words.assign(Word_Count(), 0);
 			}
-			int const at = y * W + x;
+			int const at = y * Side + x;
 			uint32_t const bit = 1u << (at & 31);
 			if ((Words[at >> 5] & bit) == 0) {
 				Words[at >> 5] |= bit;
@@ -49,8 +60,8 @@ class ExploredGrid
 
 		void Set_All(void)
 		{
-			for (int y = 0; y < H; y++) {
-				for (int x = 0; x < W; x++) {
+			for (int y = 0; y < Side; y++) {
+				for (int x = 0; x < Side; x++) {
 					Set(x, y);
 				}
 			}
@@ -81,21 +92,23 @@ class ExploredGrid
 		{
 			Clear();
 			for (auto const & [index, word] : pairs) {
-				if (index < 0 || index >= (W * H + 31) / 32) {
+				if (index < 0 || index >= Word_Count()) {
 					continue;
 				}
 				for (int bit = 0; bit < 32; bit++) {
 					if ((((uint32_t)word >> bit) & 1u) != 0) {
 						int const at = index * 32 + bit;
-						Set(at % W, at / W);
+						Set(at % Side, at / Side);
 					}
 				}
 			}
 		}
 
 	private:
-		static bool Inside(int x, int y) { return(x >= 0 && y >= 0 && x < W && y < H); }
+		bool Inside(int x, int y) const { return(x >= 0 && y >= 0 && x < Side && y < Side); }
+		int Word_Count(void) const { return((Side * Side + 31) / 32); }
 
+		int Side;
 		std::vector<uint32_t> Words;
 		uint32_t Sum = 0;
 };

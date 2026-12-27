@@ -13,13 +13,18 @@
 
 #include "bgfxbackend.h"
 #include "devoptions.h"
+#include "flightattitude.h"
+#include "vehicleattitude.h"
 #include "turretsink.h"
+#include "infantryphysicsfx.h"
+#include "hdpictures.h"
 #include "display.h"
 #include "framesmooth.h"
 #include "gameclock.h"
 #include "globals.h"
 #include "idleanim.h"
 #include "ilocos.h"
+#include "infantry.h"
 #include "layer.h"
 #include "goptions.h"
 #include "object.h"
@@ -28,6 +33,8 @@
 #include "turnsmooth.h"
 #include "unit.h"
 #include "unittype.h"
+#include "building3d.h"
+#include "vehicle3d.h"
 #include "wheel.h"
 #include "win.h"
 
@@ -52,6 +59,7 @@ namespace
 		Coord At;
 		unsigned short Body = 0;
 		unsigned short Turret = 0;
+		InfantryFrames::Moment Soldier;	// Infantry only.
 	};
 
 	int const HISTORY = FrameSmooth::PRESENT_HISTORY;
@@ -113,10 +121,42 @@ namespace
 	}
 
 
-	bool Is_Interpolated_Kind(RTTIType rtti)
+	bool Is_Interpolated(ObjectClass const & object)
 	{
+		if (object.RTTI == RTTI_INFANTRY) {
+			return(static_cast<InfantryClass const &>(object).Has_Glide_Art());
+		}
 		// Projectiles too: shells and missiles glide between ticks instead of stepping.
-		return(FrameSmooth::Is_Interpolated_Kind(rtti));
+		return(FrameSmooth::Is_Interpolated_Kind(object.RTTI));
+	}
+
+
+	InterpEntry const * Find_Entry(ObjectClass const * object)
+	{
+		if (object == nullptr) {
+			return(nullptr);
+		}
+		auto found = _Entries.find(object->ID);
+		if (found == _Entries.end() || found->second.Object != object) {
+			return(nullptr);
+		}
+		if (object->RTTI == RTTI_INFANTRY && !static_cast<InfantryClass const *>(object)->Is_Gliding()) {
+			return(nullptr);
+		}
+		return(&found->second);
+	}
+
+
+	InfantryFrames::Moment Soldier_Moment(InfantryClass const & soldier)
+	{
+		InfantryFrames::Moment moment;
+		moment.Doing = soldier.Doing;
+		moment.Stage = soldier.Fetch_Stage();
+		moment.Timer = soldier.Fetch_Timer();
+		moment.Rate = soldier.Fetch_Rate();
+		moment.Slot = soldier.Shape_Slot();
+		moment.Turn = static_cast<float>(moment.Slot);
+		return(moment);
 	}
 
 
@@ -163,7 +203,7 @@ void RenderInterp::Capture(int frame, double tick_ms)
 	for (int layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
 		for (int i = 0; i < DisplayClass::Layer[layer].Count(); i++) {
 			ObjectClass const * object = DisplayClass::Layer[layer][i];
-			if (object == nullptr || object->ID <= 0 || !Is_Interpolated_Kind(object->RTTI)) {
+			if (object == nullptr || object->ID <= 0 || !Is_Interpolated(*object)) {
 				continue;
 			}
 
@@ -192,6 +232,12 @@ void RenderInterp::Capture(int frame, double tick_ms)
 			state.At = coord;
 			state.Body = body;
 			state.Turret = turret;
+			if (object->RTTI == RTTI_INFANTRY) {
+				state.Soldier = Soldier_Moment(*static_cast<InfantryClass const *>(object));
+				if (!snap) {
+					state.Soldier.Turn = InfantryFrames::Turn_Step(entry.At(_CaptureCount - 1).Soldier, state.Soldier.Doing, state.Soldier.Slot);
+				}
+			}
 			entry.Object = object;
 			if (snap) {
 				for (InterpState & slot : entry.Ring) {
@@ -316,12 +362,8 @@ double RenderInterp::Game_Seconds(void)
 
 bool RenderInterp::Lerp(ObjectClass const * object, Coord & coord, unsigned short * body, unsigned short * turret)
 {
-	if (object == nullptr) {
-		return(false);
-	}
-
-	auto found = _Entries.find(object->ID);
-	if (found == _Entries.end() || found->second.Object != object) {
+	InterpEntry const * const found = Find_Entry(object);
+	if (found == nullptr) {
 		return(false);
 	}
 
@@ -329,7 +371,7 @@ bool RenderInterp::Lerp(ObjectClass const * object, Coord & coord, unsigned shor
 	 * The picture lies Behind() ticks before the latest capture: between capture hi - 1 and hi, alpha of the
 	 * way. While frames come faster than ticks this is the last two captures, as it always was.
 	 */
-	InterpEntry const & entry = found->second;
+	InterpEntry const & entry = *found;
 	double const behind = Behind();
 	long long const back = static_cast<long long>(std::floor(behind));
 	long long const hi = static_cast<long long>(_CaptureCount) - back;
@@ -398,6 +440,30 @@ bool RenderInterp::Lerp(ObjectClass const * object, Coord & coord, unsigned shor
 }
 
 
+bool RenderInterp::Soldier_Pose(InfantryClass const & soldier, InfantryFrames::Moment & moment, float & share)
+{
+	InterpEntry const * const entry = Find_Entry(&soldier);
+	if (entry == nullptr) {
+		return(false);
+	}
+
+	// The tick at or before the one shown: the same moment Lerp places the body at, and never a stage it has not reached.
+	double const behind = Behind();
+	long long const back = static_cast<long long>(std::ceil(behind));
+	long long const lo = static_cast<long long>(_CaptureCount) - back;
+	long long const first = static_cast<long long>(entry->SnapCapture);
+	share = (lo >= first) ? static_cast<float>(static_cast<double>(back) - behind) : 0.0f;
+	moment = entry->At(std::max(lo, first)).Soldier;
+	if (share > 0.0f) {
+		InfantryFrames::Moment const & next = entry->At(lo + 1).Soldier;
+		if (next.Doing == moment.Doing) {
+			moment.Turn = InfantryFrames::Wrap_Turn(moment.Turn + InfantryFrames::Turn_Difference(moment.Turn, next.Turn) * share);
+		}
+	}
+	return(true);
+}
+
+
 bool RenderInterp::Turn_Motion(ObjectClass const * object, double & speed, double & yaw16)
 {
 	speed = 0.0;
@@ -461,4 +527,10 @@ void RenderInterp::Clear(void)
 	DrawOffset = Point2D(0, 0);
 	IdleAnim::Clear();	// Vehicle idle state is the same kind of per-object presentation memory.
 	TurretSink::Clear();
+	InfantryPhysicsFX::Clear();
+	HdPictures::Clear();
+	FlightAttitude::Clear();
+	VehicleAttitude::Clear();
+	Vehicle3D::Clear();
+	Building3D::Clear();
 }

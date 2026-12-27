@@ -40,6 +40,7 @@
 #include "builtype.h"
 #include "cell.h"
 #include "devoptions.h"
+#include "edgescenery.h"
 #include "globals.h"
 #include "gpucfx.h"
 #include "gpulight.h"
@@ -49,6 +50,7 @@
 #include "infatype.h"
 #include "renderinterp.h"
 #include "rules.h"
+#include "vehicle3d.h"
 #include "scenario.h"
 #include "session.h"
 #include "tactical.h"
@@ -56,6 +58,7 @@
 #include "unit.h"
 #include "unittype.h"
 #include "warhead.h"
+#include "waterdisp.h"
 #include "viewdiag.h"
 
 #include <algorithm>
@@ -119,7 +122,7 @@ bool Visible(Coord const & c)
 		return true;
 	}
 	if (MainWindow) {
-		if (!Map.In_Local_Radar(cell, true) || (!Session.ObiWan && !Map[cell].IsMapped)) {
+		if (!EdgeScenery::Is_Uncovered(cell)) {
 			return false;
 		}
 	}
@@ -187,13 +190,12 @@ bool Is_Wooden_Civilian_Building(BuildingTypeClass const * t)
 
 // The structure look's material for a building: only genuinely wooden civilian buildings take MATERIAL_WOOD;
 // military/industrial/tech structures with Armor=wood route cleanly to concrete (pads/urban blocks) or steel.
-int Building_Material(BuildingClass const * b, float & scale)
+int Type_Material(BuildingTypeClass const * t, float & scale)
 {
 	scale = 1.0f;
-	if (!Options.DamageDetail || b->Class == nullptr || b->Class->IsFirestormWall) {
+	if (t == nullptr || t->IsFirestormWall) {
 		return DL::MATERIAL_METAL;
 	}
-	BuildingTypeClass const * t = b->Class;
 	int const armor = static_cast<int>(t->Armor);
 	bool const gate = t->IsGate || t->IsWall || t->IsLaserFencePost;
 	int const kind = gate ? DL::KIND_WALL : DL::KIND_STRUCTURE;
@@ -213,6 +215,16 @@ int Building_Material(BuildingClass const * b, float & scale)
 		return DL::Material_Of(armor, kind, false);
 	}
 	return DL::MATERIAL_METAL;
+}
+
+
+int Building_Material(BuildingClass const * b, float & scale)
+{
+	if (!Options.DamageDetail) {
+		scale = 1.0f;
+		return DL::MATERIAL_METAL;
+	}
+	return Type_Material(b->Class, scale);
 }
 
 
@@ -406,6 +418,7 @@ struct BloodPool
 	int Frame;
 	unsigned Seed;
 	float AwayX, AwayY;	// Unit direction away from the blast, screen pixels.
+	bool Crushed;
 	bool Used;
 };
 
@@ -413,7 +426,7 @@ BloodPool _Pools[LD::POOLS] = {};
 int _PoolHead = 0;
 
 
-void Add_Blood(ShaderFX::HitInfo const & hit)
+void Add_Blood(ShaderFX::HitInfo const & hit, bool crushed = false)
 {
 	Coord at = hit.Center;
 	int const ground = Map.Get_Height_GL(at);
@@ -442,6 +455,7 @@ void Add_Blood(ShaderFX::HitInfo const & hit)
 	}
 	p.AwayX = sx;
 	p.AwayY = sy;
+	p.Crushed = crushed;
 	p.Used = true;
 }
 
@@ -479,7 +493,9 @@ void Draw_Blood(float now, float alpha, float dev)
 		if (age < 0.0f || !Visible(p.At)) {
 			continue;
 		}
-		float const in = std::clamp((age - 3.0f) / LD::POOL_IN_FRAMES, 0.0f, 1.0f);
+		float const in = p.Crushed
+			? std::clamp((age - 1.0f) / LD::CRUSH_POOL_IN_FRAMES, 0.0f, 1.0f)
+			: std::clamp((age - 3.0f) / LD::POOL_IN_FRAMES, 0.0f, 1.0f);
 		float const out = std::clamp((life - age) / (life * LD::POOL_FADE), 0.0f, 1.0f);
 		float const k = in * out * dev;
 		if (k <= 0.0f) {
@@ -491,20 +507,46 @@ void Draw_Blood(float now, float alpha, float dev)
 		y += 0.5f;
 		float const depth = Ground_Depth(p.At, 3.0f);
 		float const spread = 0.45f + 0.55f * std::sqrt(in);
-		float const rad = LD::POOL_PX * (0.85f + 0.3f * Hash(p.Seed, 6u)) * spread;
-		Stain(GPU_CFX_GROUND, x, y, rad, rad * 0.5f, LD::BLOOD_R, LD::BLOOD_G, LD::BLOOD_B, LD::POOL_A * k, Hash(p.Seed, 7u), 0.9f, now, depth);
-		float const drop_in = std::clamp((age - 2.0f) / 4.0f, 0.0f, 1.0f);
-		for (int d = 0; d < LD::POOL_DROPS; d++) {
-			unsigned const ds = Mix(p.Seed, 20u + static_cast<unsigned>(d));
-			float const spread_ang = (Hash(ds, 1u) - 0.5f) * 1.6f;
-			float const ca = std::cos(spread_ang);
-			float const sa = std::sin(spread_ang);
-			float const dx = p.AwayX * ca - p.AwayY * 2.0f * sa;
-			float const dy = (p.AwayX * sa + p.AwayY * 2.0f * ca) * 0.5f;
-			float const reach = LD::DROP_REACH_MIN + (LD::DROP_REACH_MAX - LD::DROP_REACH_MIN) * Hash(ds, 2u);
-			float const dr = LD::DROP_PX_MIN + (LD::DROP_PX_MAX - LD::DROP_PX_MIN) * Hash(ds, 3u);
-			Stain(GPU_CFX_GROUND, x + dx * reach, y + dy * reach, dr, dr * 0.6f, LD::BLOOD_R, LD::BLOOD_G, LD::BLOOD_B,
-				LD::DROP_A * drop_in * out * dev, Hash(ds, 4u), 0.5f, now, depth);
+		if (p.Crushed) {
+			float const rad = LD::CRUSH_POOL_PX * (0.85f + 0.3f * Hash(p.Seed, 6u)) * spread;
+			float const sm_rad = LD::CRUSH_SMEAR_PX * (0.85f + 0.3f * Hash(p.Seed, 8u)) * spread;
+			Stain(GPU_CFX_GROUND, x, y, rad, rad * 0.5f, LD::CRUSH_BLOOD_R, LD::CRUSH_BLOOD_G, LD::CRUSH_BLOOD_B,
+				LD::CRUSH_POOL_A * k, Hash(p.Seed, 7u), 0.9f, now, depth);
+			Stain(GPU_CFX_GROUND, x + p.AwayX * LD::CRUSH_SMEAR_FWD_PX, y + p.AwayY * LD::CRUSH_SMEAR_FWD_PX * 0.5f,
+				sm_rad, sm_rad * 0.48f, LD::CRUSH_BLOOD_R, LD::CRUSH_BLOOD_G, LD::CRUSH_BLOOD_B,
+				LD::CRUSH_POOL_A * k * 0.85f, Hash(p.Seed, 9u), 0.85f, now, depth);
+			Stain(GPU_CFX_GROUND, x - p.AwayX * LD::CRUSH_SMEAR_BACK_PX, y - p.AwayY * LD::CRUSH_SMEAR_BACK_PX * 0.5f,
+				sm_rad * 0.78f, sm_rad * 0.38f, LD::CRUSH_BLOOD_R, LD::CRUSH_BLOOD_G, LD::CRUSH_BLOOD_B,
+				LD::CRUSH_POOL_A * k * 0.78f, Hash(p.Seed, 10u), 0.85f, now, depth);
+			float const drop_in = std::clamp((age - 1.0f) / 3.0f, 0.0f, 1.0f);
+			for (int d = 0; d < LD::CRUSH_POOL_DROPS; d++) {
+				unsigned const ds = Mix(p.Seed, 20u + static_cast<unsigned>(d));
+				float const spread_ang = (Hash(ds, 1u) - 0.5f) * 2.2f;
+				float const ca = std::cos(spread_ang);
+				float const sa = std::sin(spread_ang);
+				float const dx = p.AwayX * ca - p.AwayY * 2.0f * sa;
+				float const dy = (p.AwayX * sa + p.AwayY * 2.0f * ca) * 0.5f;
+				float const reach = LD::CRUSH_DROP_REACH_MIN + (LD::CRUSH_DROP_REACH_MAX - LD::CRUSH_DROP_REACH_MIN) * Hash(ds, 2u);
+				float const dr = LD::CRUSH_DROP_PX_MIN + (LD::CRUSH_DROP_PX_MAX - LD::CRUSH_DROP_PX_MIN) * Hash(ds, 3u);
+				Stain(GPU_CFX_GROUND, x + dx * reach, y + dy * reach, dr, dr * 0.6f, LD::CRUSH_BLOOD_R, LD::CRUSH_BLOOD_G, LD::CRUSH_BLOOD_B,
+					LD::CRUSH_DROP_A * drop_in * out * dev, Hash(ds, 4u), 0.5f, now, depth);
+			}
+		} else {
+			float const rad = LD::POOL_PX * (0.85f + 0.3f * Hash(p.Seed, 6u)) * spread;
+			Stain(GPU_CFX_GROUND, x, y, rad, rad * 0.5f, LD::BLOOD_R, LD::BLOOD_G, LD::BLOOD_B, LD::POOL_A * k, Hash(p.Seed, 7u), 0.9f, now, depth);
+			float const drop_in = std::clamp((age - 2.0f) / 4.0f, 0.0f, 1.0f);
+			for (int d = 0; d < LD::POOL_DROPS; d++) {
+				unsigned const ds = Mix(p.Seed, 20u + static_cast<unsigned>(d));
+				float const spread_ang = (Hash(ds, 1u) - 0.5f) * 1.6f;
+				float const ca = std::cos(spread_ang);
+				float const sa = std::sin(spread_ang);
+				float const dx = p.AwayX * ca - p.AwayY * 2.0f * sa;
+				float const dy = (p.AwayX * sa + p.AwayY * 2.0f * ca) * 0.5f;
+				float const reach = LD::DROP_REACH_MIN + (LD::DROP_REACH_MAX - LD::DROP_REACH_MIN) * Hash(ds, 2u);
+				float const dr = LD::DROP_PX_MIN + (LD::DROP_PX_MAX - LD::DROP_PX_MIN) * Hash(ds, 3u);
+				Stain(GPU_CFX_GROUND, x + dx * reach, y + dy * reach, dr, dr * 0.6f, LD::BLOOD_R, LD::BLOOD_G, LD::BLOOD_B,
+					LD::DROP_A * drop_in * out * dev, Hash(ds, 4u), 0.5f, now, depth);
+			}
 		}
 	}
 }
@@ -1050,14 +1092,22 @@ void Draw_Welds(float now, float alpha, float dev)
 {
 	for (Weld const & w : _Welds) {
 		int const slot = Frame / LD::WELD_SLOT;
-		Coord const at = Weld_Point(w, slot);
+		Coord at = Weld_Point(w, slot);
+		float level = w.Level;
+		float burn = 1.0f;
+		if (Vehicle3D::Repair_Weld(w.Id, at, burn)) {
+			if (burn <= 0.01f) {
+				continue;
+			}
+			level *= burn;
+		}
 		if (!Visible(at)) {
 			continue;
 		}
 		float const age = static_cast<float>(Frame - slot * LD::WELD_SLOT) + alpha;
 		float const flick = 0.55f + 0.45f * Hash(w.Id, static_cast<unsigned>(now * 30.0f));
-		Glow(at, LD::WELD_GLOW_PX * (0.8f + 0.4f * flick), LD::WELD_R, LD::WELD_G, LD::WELD_B, LD::WELD_GLOW_A * w.Level * flick * dev, 20.0f, now);
-		Sparks(at, Map.Get_Height_GL(at), Mix(w.Id, static_cast<unsigned>(slot)), LD::WELD_SPARKS, 4.0f, 7.0f, 6.0f, age, 1.0f, 0.90f, 0.62f, 0.9f * w.Level * dev, now);
+		Glow(at, LD::WELD_GLOW_PX * (0.8f + 0.4f * flick), LD::WELD_R, LD::WELD_G, LD::WELD_B, LD::WELD_GLOW_A * level * flick * dev, 20.0f, now);
+		Sparks(at, Map.Get_Height_GL(at), Mix(w.Id, static_cast<unsigned>(slot)), LD::WELD_SPARKS, 4.0f, 7.0f, 6.0f, age, 1.0f, 0.90f, 0.62f, 0.9f * level * dev, now);
 	}
 }
 
@@ -1316,6 +1366,11 @@ void Draw_Fallen_Pieces(float now, float alpha, float dev)
 			ground.Y = piece.SplashCentre.Y;
 		}
 		if (piece.Water && piece.SplashCount && landed >= 0.0f) {
+			if (landed < 8.0f) {
+				float const heavy = 1.0f + 0.25f * static_cast<float>(std::min(piece.SplashCount, 5) - 1);
+				WaterDisp::Impact(WaterDisp::Key(WaterDisp::FALLEN, piece.Seed), static_cast<float>(ground.X) / CELL_LEPTON_W, static_cast<float>(ground.Y) / CELL_LEPTON_H,
+					0.55f * heavy, 7.0f * heavy, 0.6f);
+			}
 			for (int k = 0; k < 3; k++) {
 				unsigned const ks = Mix(piece.Seed, 200u + static_cast<unsigned>(k));
 				float const u = (landed - 5.0f * static_cast<float>(k)) / 34.0f;
@@ -2731,6 +2786,13 @@ void DamageFX::Cell_Hit(Coord const & at, int strength, WarheadTypeClass const *
 }
 
 
+int DamageFX::Structure_Material(BuildingTypeClass const & type)
+{
+	float scale;
+	return Type_Material(&type, scale);
+}
+
+
 bool DamageFX::Begin(ObjectClass * object)
 {
 	if (object == nullptr || TacticalMap == nullptr || !GpuSprite_Skip_Cpu || !GpuCfx_Recording()) {
@@ -2869,6 +2931,47 @@ void DamageFX::Object_Hit(ShaderFX::HitInfo const & hit, ObjectClass const * obj
 	st.HitDZ = std::max(0, std::min(hit.Blast.Z - hit.Center.Z, lift * 2)) + lift / 2;
 	st.HitTier = Damage_Tier(damage);
 	st.HitDir = (object != nullptr) ? Body_Dir(object) : -1;
+}
+
+
+void DamageFX::Object_Crushed(ShaderFX::HitInfo const & hit)
+{
+	if (!hit.Valid || TacticalMap == nullptr || hit.Rtti != static_cast<int>(RTTI_INFANTRY) || hit.Cyborg) {
+		return;
+	}
+	Add_Blood(hit, true);
+}
+
+
+void DamageFX::Corpse_Landed(Coord const & at, unsigned id, float vx, float vy)
+{
+	if (TacticalMap == nullptr || !GpuCfx_Recording() || !Map.In_Radar(at.As_Cell())) {
+		return;
+	}
+	int const ground = Map.Get_Height_GL(at);
+	if (at.Z - ground > 100 || Map[at.As_Cell()].Land_Type() == LAND_WATER || !Visible(at)) {
+		return;
+	}
+	BloodPool & p = _Pools[_PoolHead];
+	_PoolHead = (_PoolHead + 1) % LD::POOLS;
+	p.At = Coord(at.X, at.Y, ground);
+	p.Frame = Frame;
+	p.Seed = Mix(id ^ 0x5A17u, static_cast<unsigned>(Frame));
+	float sx = vx - vy;
+	float sy = (vx + vy) * 0.5f;
+	float const len = std::sqrt(sx * sx + sy * sy);
+	if (len < 0.1f) {
+		float const ang = TWO_PI * Hash(p.Seed, 5u);
+		sx = std::cos(ang);
+		sy = std::sin(ang) * 0.5f;
+	} else {
+		sx /= len;
+		sy /= len;
+	}
+	p.AwayX = sx;
+	p.AwayY = sy;
+	p.Crushed = false;
+	p.Used = true;
 }
 
 

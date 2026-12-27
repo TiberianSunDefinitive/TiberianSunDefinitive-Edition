@@ -59,7 +59,7 @@ With the stage skipped the cell search is free to spread anywhere on the playfie
 :::caution[A corridor of more than 500 blocks is abandoned]
 Each of the three block sizes has a list of 500 entries to record its chain in. A chain longer than the list is refused, and the cell search runs unrestricted instead.
 
-The 2-by-2 chain is the long one. A route crosses about one 2-by-2 block every two cells, and four cells of route is the most that can ever fall inside a single block, so 500 of them is a walk of roughly a thousand cells -- half of what it takes to fill the move list at the foot of this page. A journey that long gives up the corridor and prices every cell it passes, which costs more effort than a corridor would have.
+The 2-by-2 chain is the long one. A route crosses about one 2-by-2 block every two cells, and four cells of route is the most that can ever fall inside a single block, so 500 of them is a walk of roughly a thousand cells -- half of [the longest route the search lays](#effort-retries-and-failure). A journey that long gives up the corridor and prices every cell it passes, which costs more effort than a corridor would have.
 
 The block stage runs before the cell search, so this is settled before a single cell has been priced. It also runs on its own whenever the game measures how far an object would have to walk between two cells, and that measurement takes none of the skips above.
 :::
@@ -74,7 +74,9 @@ A cell outside the corridor is passed over, with two exceptions: one reached up 
 
 ### Effort, retries and failure
 
-One pass of the cell stage may take up at most 65,527 cells, and a pass that reaches that limit yields no route.
+One pass of the cell stage may take up at most 65,527 cells, and a pass that reaches that limit yields no route. This limit and the others on this page are those of maps whose width and height come to at most 511 together. On a larger map a corridor may have 2,048 blocks, the limits on cells grow with the map so that all of its cells fit, and the ten-thousandth cell below is not treated differently.
+
+A route holds at most 2,000 cells, the one the object starts in included, and the search does not extend a route past that. Where every way to the destination is longer, the object gets no route.
 
 Where a pass fails and a corridor was in force, the block links the search choked on are struck out and both stages run again, to a limit of five passes. Where the search stalled inside a block rather than at a link between two, the links around it are struck out as well; and where that leaves no alternative chain at all, the corridor is abandoned and the passes still to come search the map unrestricted.
 
@@ -156,14 +158,6 @@ Three switches inside the search are set once, when the pathfinder is created, a
 
 - **Bridge avoidance** is off. The step cost carries a branch that would multiply a step onto a bridge by ten where the span does not continue and by two where it does, so that routes shy away from bridges; the branch never runs and a bridge step is priced exactly like a ground step.
 - **The cost multiplier** is fixed at `1`. Every step's price passes through it before the direction sliver is added, and it changes nothing. It is the figure that would let what stands in the way weigh more heavily against distance.
-- **The locomotor question** is on, and this one leaves nothing unreachable. A vehicle's per-step test ends by putting the cell to the object's own travel routine, and the switch decides whether it bothers; the search always has it ask. [Nine of the ten locomotors accept every cell](/systems/movement-and-terrain/#why-a-cell-refuses-a-vehicle) and the tunnelling one does not, so what is actually settled here is that a tunnelling vehicle is held to the burrowing test while its route is being plotted as well as while it drives. Taking the cell without asking is the setting several parts of the game outside movement use, and never the one the search uses.
+- **The locomotor question** is on, and this one leaves nothing unreachable. A vehicle's per-step test ends by putting the cell to the object's own travel routine, and the switch decides whether it bothers; the search always has it ask. [Every locomotor but the tunnel and ship ones accepts every cell](/systems/movement-and-terrain/#why-a-cell-refuses-a-vehicle), so what is actually settled here is that a tunneling vehicle is held to the burrowing test, and a ship to water, while the route is being plotted as well as while the vehicle moves. Taking the cell without asking is the setting several parts of the game outside movement use, and never the one the search uses.
 
-Two figures the search is handed are not read. The one routine that asks for a route names a ceiling of 2,000 steps on the list it will accept, and names a clear cell as the worst verdict it is prepared to walk into; neither reaches the search, which sizes the route by what it finds and prices worse verdicts rather than refusing them. The search also records the type's [`Speed=`](/keys/speed/) as it starts and consults it nowhere.
-
-:::danger[A route of 2,000 cells or more overruns the list it is written into]
-The list handed to the search holds 2,000 entries, and the ceiling named alongside it is the figure that would have bounded the write. A route of 2,000 cells fills that list exactly — 1,999 steps and the marker that ends the list — and the second straightening pass then finishes by filling the tail of the list with that marker and fills one entry past the end. Every further cell on the route puts another entry past the end again, over the storage of the routine that asked for the route. The heights that go with the route are kept in a separate list of the same size, and a route of 2,002 cells or more runs off the end of that one as well.
-
-Nothing holds a route to 2,000 cells. A single pass may take up more than thirty times that many, so a map on which the walk between two points has to wind far enough to run 2,000 cells produces one.
-
-A route that long cannot fit in a corridor of fewer than 500 blocks, and ordinarily needs one of about a thousand. Where a corridor is in force it has therefore given way first, and this case is what is left for a route plotted without one.
-:::
+Two figures the search is handed are not read. The routine that asks for an object's route names the size of the list it will accept, and names a clear cell as the worst verdict it is prepared to walk into; neither reaches the search, which keeps to a limit of its own and prices worse verdicts rather than refusing them. The search also records the type's [`Speed=`](/keys/speed/) as it starts and consults it nowhere.

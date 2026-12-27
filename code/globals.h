@@ -232,6 +232,7 @@ extern HouseClass *					PlayerPtr;
 extern int							BuildLevel;
 extern unsigned int				ScenarioCRC;
 extern unsigned int				ScenarioMapDigest;
+extern unsigned long long		ScenarioGround;
 
 #ifdef _DEBUG
 extern Cell 						CurrentCell;

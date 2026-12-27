@@ -50,6 +50,12 @@ class TunnelLocomotionClass : public LocomotionClass
 		virtual FireErrorType STDMETHODCALLTYPE Can_Fire(void) override;
 		virtual boolean STDMETHODCALLTYPE Is_Surfacing(void) override;
 
+		/// Is the unit in the last phase of the dig cycle, back on the ground and levelling out?
+		bool Is_Emerging(void) const {return(State == STATE_EMERGING);}
+
+		/// Is the unit cutting through earth, from the dig-in turn until it has levelled out at the surface?
+		bool Is_Burrowing(void) const {return(State >= STATE_DIGGING_IN && State <= STATE_EMERGING);}
+
 		void Process_Turning(void);
 		void Process_Digging_In(void);
 		void Process_Descending(void);

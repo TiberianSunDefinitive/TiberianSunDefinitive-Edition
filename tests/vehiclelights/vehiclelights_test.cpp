@@ -209,6 +209,51 @@ int main()
 	float const far_edge = HeadlightLook::Dual_Lobe_Weight(40.0f, 36.0f, 40.0f, 0.28f, 400.0f, true);
 	Check(near_peak > near_center * 1.4f && far_center >= far_edge, "Dual_Lobe_Weight shows twin bumper peaks merging downrange");
 
+	// Tokyo Blue-Zone 17-vehicle mixed-era fleet lighting bounds & LED/halogen profiles.
+	char const * const tokyo_all[] = {
+		"TKKBOX", "TKKOBV", "TKKTR", "TKSHOB", "TKAMBU", "TKKEI", "TKTAXI", "TKDELV", "TKCLNR",
+		"TKMAIV", "TKSHTL", "TKSEDN", "TKHATC", "TKMPV", "TKCPEX", "TKCVAN", "TKCROS"
+	};
+	for (char const * name : tokyo_all) {
+		VehicleLightDef const * ld = Find_Named(VehicleLightDefs, name);
+		VehicleLampDef const * pd = Find_Named(VehicleLampDefs, name);
+		bool const ok_light = (ld != nullptr) && ld->HeadFwd >= 60 && ld->HeadHalf >= 20 && ld->Pool1Reach >= 240;
+		bool const ok_lamp = (pd != nullptr) && pd->Fwd >= 40 && pd->Side >= 20 && pd->Height >= 15 && ((pd->Flags & VLAMP_PAIR) != 0);
+		bool const ok_found = (std::strcmp(name, "TKMAIV") == 0) || ((pd != nullptr) && ((pd->Flags & VLAMP_FOUND) != 0));
+		char msg[128];
+		std::snprintf(msg, sizeof(msg), "Tokyo vehicle %s has valid VehicleLightDefs & VehicleLampDefs", name);
+		Check(ok_light && ok_lamp && ok_found, msg);
+	}
+	HeadlightLook::HeadlightProfile const p_tk_classic = HeadlightLook::Classify_Unit("TKKBOX", false, false, false, false, true, false);
+	HeadlightLook::HeadlightProfile const p_tk_ev = HeadlightLook::Classify_Unit("TKSEDN", false, false, false, false, true, false);
+	HeadlightLook::HeadlightProfile const p_tk_util = HeadlightLook::Classify_Unit("TKCLNR", false, false, false, false, true, false);
+	Check(p_tk_classic.Archetype == HeadlightLook::BeamArchetype::Civilian && p_tk_classic.WarmFilament && p_tk_classic.B < 0.65f,
+		"Classify_Unit gives classic Tokyo Kei warm halogen civilian beam");
+	Check(p_tk_ev.Archetype == HeadlightLook::BeamArchetype::Civilian && !p_tk_ev.WarmFilament && p_tk_ev.B > 0.95f,
+		"Classify_Unit gives 2030 Tokyo EV cool-white LED civilian beam");
+	Check(p_tk_util.Archetype == HeadlightLook::BeamArchetype::HeavyArmor && p_tk_util.Tight && !p_tk_util.WarmFilament,
+		"Classify_Unit gives Tokyo municipal utility rigs tight LED work beam");
+
+	// Japanese conventional twin-rail rolling stock: lead cabs have forward rail beams (VLF_NO_TAIL), coupled cars VLF_NONE.
+	for (char const * cab : { "JPEMU1", "JPEXP1", "JPLOC1", "JPFRTL" }) {
+		VehicleLightDef const * ld = Find_Named(VehicleLightDefs, cab);
+		VehicleLampDef const * pd = Find_Named(VehicleLampDefs, cab);
+		char msg[128];
+		std::snprintf(msg, sizeof(msg), "Japanese rail cab %s has forward rail beams without rear spill", cab);
+		Check(ld != nullptr && (ld->Flags & VLF_NO_TAIL) != 0 && (ld->Flags & VLF_NONE) == 0 && ld->HeadFwd >= 160
+			&& pd != nullptr && pd->Height >= 30 && pd->Height <= 48 && ((pd->Flags & VLAMP_PAIR) != 0), msg);
+	}
+	for (char const * car : { "JPEMU2", "JPEXP2", "JPFRTC", "JPFRTT" }) {
+		VehicleLightDef const * ld = Find_Named(VehicleLightDefs, car);
+		char msg[128];
+		std::snprintf(msg, sizeof(msg), "Japanese coupled railcar %s suppresses vehicle head/tail glows (VLF_NONE)", car);
+		Check(ld != nullptr && (ld->Flags & VLF_NONE) != 0, msg);
+	}
+	HeadlightLook::HeadlightProfile const p_jp_emu = HeadlightLook::Classify_Unit("JPEMU1", false, false, false, false, true, false);
+	HeadlightLook::HeadlightProfile const p_jp_loc = HeadlightLook::Classify_Unit("JPLOC1", false, false, false, false, true, false);
+	Check(p_jp_emu.Tight && !p_jp_emu.WarmFilament && p_jp_loc.Tight && p_jp_loc.WarmFilament,
+		"Classify_Unit gives JPEMU1 tight LED rail beam and JPLOC1 tight warm halogen rail beam");
+
 	std::printf("%s\n", Failures == 0 ? "all checks passed" : "CHECKS FAILED");
 	return(Failures == 0 ? 0 : 1);
 }

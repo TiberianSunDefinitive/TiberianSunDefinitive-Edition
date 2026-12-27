@@ -18,6 +18,4 @@ The hour settles the map's ambient light — three quarters at morning and at du
 
 With [`UseTransitions`](/keys/usetransitions/) set the hour also names the settings file loaded into the map.
 
-:::danger[A figure outside 0 through 3 reads past a table]
-The map generator dialog offers the four hours only, and the settings taken off it are held to that range, but a seed file read as the game starts goes through neither. A figure written by hand indexes the four-entry light-level table, which is read before anything is built. The map's ambient light is then set from whatever that read returns.
-:::
+The figure is held to `0` through `3`, and one outside that range counts as the nearer end.

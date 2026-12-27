@@ -37,7 +37,8 @@ void Test_Sapc_Bypass_And_Archetypes()
 	Check(!Should_Bypass_Husk("SUBTANK"), "SUBTANK does not bypass drill-stall chassis");
 	Check(!Should_Bypass_Husk("HARV"), "HARV does not bypass husk");
 
-	for (char const * name : {"BGGY", "BIKE", "PICK", "CAR", "TDJEEP"}) {
+	for (char const * name : {"BGGY", "BIKE", "PICK", "CAR", "TDJEEP",
+		"TKKBOX", "TKKOBV", "TKKTR", "TKSHOB", "TKAMBU", "TKKEI", "TKDELV", "TKSEDN", "TKHATC", "TKMPV", "TKCPEX", "TKCVAN", "TKCROS"}) {
 		UnitProfile p;
 		p.IniName = name;
 		p.IsVoxel = true;
@@ -45,14 +46,14 @@ void Test_Sapc_Bypass_And_Archetypes()
 		Check(Classify_Archetype(p) == UnitArchetype::LightWheeled, "light wheeled/cycle classified correctly");
 	}
 
-	for (char const * name : {"4TNK", "TD4TNK", "TD2TNK", "TD1TNK", "TTNK", "HARV", "MCV", "NMCV", "SONIC", "STNK", "ART2", "TDARTY", "TDMLRS", "TDM113", "TDFTNK", "WEED", "REPAIR", "FV"}) {
+	for (char const * name : {"4TNK", "TD4TNK", "TD2TNK", "TD1TNK", "TTNK", "HARV", "MCV", "NMCV", "SONIC", "STNK", "ART2", "TDARTY", "TDMLRS", "TDM113", "TDFTNK", "WEED", "REPAIR", "FV", "TKCLNR", "TKMAIV"}) {
 		UnitProfile p;
 		p.IniName = name;
 		p.IsVoxel = true;
 		Check(Classify_Archetype(p) == UnitArchetype::HeavyArmor, "heavy armor/siege/harvester/MCV classified correctly");
 	}
 
-	for (char const * name : {"HVR", "LPST", "NLPST"}) {
+	for (char const * name : {"HVR", "LPST", "NLPST", "TKTAXI", "TKSHTL"}) {
 		UnitProfile p;
 		p.IniName = name;
 		p.IsHover = true;
@@ -94,7 +95,7 @@ void Test_Turret_Detachment_Eligibility()
 		auto const spec = Evaluate_Turret_Detachment(p, UnitArchetype::HeavyArmor);
 		Check(spec.HasTurretPop && !spec.UseHullBlowout, "FV pops modular turret");
 	}
-	for (char const * name : {"TDMLRS", "4TNK", "TTNK", "SONIC", "TDJEEP"}) {
+	for (char const * name : {"TDMLRS", "4TNK", "TTNK", "SONIC", "TDJEEP", "TKCLNR", "TKMAIV"}) {
 		UnitProfile p;
 		p.IniName = name;
 		p.IsVoxel = true;

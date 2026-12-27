@@ -51,8 +51,10 @@
 #include "_keyboar.h"
 #include "_map.h"
 #include "_rules.h"
+#include "_theater.h"
 #include "addon.h"
 #include "ccini.h"
+#include "ccmapini.h"
 #include "profile.h"
 #include "conquer.h"
 #include "convert.h"
@@ -84,6 +86,8 @@
 #include <algorithm>
 #include <ctime> // for station ID computation
 #include <dos.h> // for station ID computation
+#include <map>
+#include <string>
 
 
 /***************************** Globals *************************************/
@@ -185,6 +189,8 @@ SessionClass::SessionClass(void)
 	Options.FriendlyFire=true;
 	Options.SharedCredits=false;
 	Options.BuildOffAlly=false;
+	Options.AmbientTrains=true;
+	Options.UrbanCivilians=true;
 	Options.MCVRedeploy=false;
 	Options.CoachMode = false;
 	Options.AITakeover = true;
@@ -228,6 +234,7 @@ SessionClass::SessionClass(void)
 
 	ConnTimeout = 60 * TIMER_SECOND;
 	ReconnectTimeout = 40 * TIMER_SECOND;
+	LoadReports = 0;
 
 	memset(ConnectionStats, 0, sizeof(ConnectionStats));
 
@@ -385,6 +392,11 @@ int SessionClass::Create_Connections(void)
 		return(0);
 	}
 
+	// Only a launch file names a host; in any other match the lowest seat leads, whoever led the one before.
+	if (!Spawner_Is_Active()) {
+		Adopt_Master(-1, "");
+	}
+
 	//------------------------------------------------------------------------
 	// Loop through all entries in 'Players'
 	//------------------------------------------------------------------------
@@ -476,7 +488,7 @@ int SessionClass::Master_Player_ID(void) const
 
 /// <summary>
 /// Tells every seat that this machine is the host. Sent once the connections exist and again
-/// after an in-place load, since a seat learns the host from nothing else.
+/// after an in-place load, for the seats whose launch file does not name the host.
 /// </summary>
 void SessionClass::Announce_Master(void)
 {
@@ -559,6 +571,8 @@ static void Load_Host_Rules(SessionClass & session)
 	flag("MultipleQueues", session.Options.MultipleQueues);
 	flag("FriendlyFire", session.Options.FriendlyFire);
 	flag("SharedCredits", session.Options.SharedCredits);
+	flag("AmbientTrains", session.Options.AmbientTrains);
+	flag("UrbanCivilians", session.Options.UrbanCivilians);
 	flag("MCVRedeploy", session.Options.MCVRedeploy);
 	flag("Bridges", session.Options.BridgeDestruction);
 	flag("CoachMode", session.Options.CoachMode);
@@ -597,6 +611,8 @@ static void Store_Host_Rules(SessionClass const & session)
 	ConfigINI.Put_Bool("HostGame", "MultipleQueues", session.Options.MultipleQueues);
 	ConfigINI.Put_Bool("HostGame", "FriendlyFire", session.Options.FriendlyFire);
 	ConfigINI.Put_Bool("HostGame", "SharedCredits", session.Options.SharedCredits);
+	ConfigINI.Put_Bool("HostGame", "AmbientTrains", session.Options.AmbientTrains);
+	ConfigINI.Put_Bool("HostGame", "UrbanCivilians", session.Options.UrbanCivilians);
 	ConfigINI.Put_Bool("HostGame", "MCVRedeploy", session.Options.MCVRedeploy);
 	ConfigINI.Put_Bool("HostGame", "Bridges", session.Options.BridgeDestruction);
 	ConfigINI.Put_Bool("HostGame", "CoachMode", session.Options.CoachMode);
@@ -736,6 +752,8 @@ bool SessionClass::Log_To_File(FILE *out)
 	fprintf(out,"Options.ShrinkingZone = %d\n", Options.ShrinkingZone);
 	fprintf(out,"Options.FriendlyFire = %d\n", Options.FriendlyFire);
 	fprintf(out,"Options.SharedCredits = %d\n", Options.SharedCredits);
+	fprintf(out,"Options.AmbientTrains = %d\n", Options.AmbientTrains);
+	fprintf(out,"Options.UrbanCivilians = %d\n", Options.UrbanCivilians);
 	fprintf(out,"ObiWan = %d\n", ObiWan);
 	fprintf(out,"AIOnly = %d\n", AIOnly);
 
@@ -794,6 +812,29 @@ static void Loose_Map_Digest(INIClass & ini, char const * file_name, char * dige
 		std::snprintf(digest, size, "%s", MapDigest::PLACEHOLDER);
 	}
 }
+
+/// <summary>
+/// Takes the maps off the list whose theater is not installed. Reads no map where every theater is.
+/// </summary>
+static void Drop_Maps_Without_Theater(DynamicVectorClass<MultiMission *> & maps)
+{
+	static std::map<std::string, TheaterType> _theaters;		// The list is made anew with every screen that shows it.
+	bool is_complete = true;
+	for (int theater = THEATER_FIRST; theater < THEATER_COUNT; theater++) {
+		is_complete = is_complete && Theater_Is_Installed((TheaterType)theater);
+	}
+	for (int index = maps.Count() - 1; index >= 0 && !is_complete; index--) {
+		std::string const name = maps[index]->Get_Filename();
+		auto const known = _theaters.find(name);
+		TheaterType const theater = known != _theaters.end() ? known->second : (_theaters[name] = Map_File_Theater(name.c_str()));
+		if (!Theater_Is_Installed(theater)) {
+			DebugString("Map %s is not offered: theater %s is not installed\n", name.c_str(), Theaters[theater].Name);
+			delete maps[index];
+			maps.Delete_Index(index);
+		}
+	}
+}
+
 
 /***************************************************************************
  * SessionClass::Read_Scenario_Descriptions -- reads scen. descriptions    *
@@ -896,7 +937,7 @@ void SessionClass::Read_Scenario_Descriptions(void)
 	for (std::string const & file_name : Search_Files("*.MPR")) {
 		file.Set_Name(file_name.c_str());
 		ini.Clear();
-		ini.Load(file);
+		Load_Map_INI_Header(file, ini, false);
 
 		ini.Get_String("Basic", "Name", "No Name", name_buffer, sizeof(name_buffer) );
 		Loose_Map_Digest(ini, file_name.c_str(), digest_buffer, sizeof(digest_buffer));
@@ -915,11 +956,13 @@ void SessionClass::Read_Scenario_Descriptions(void)
 		if (dup) continue;
 		file.Set_Name(file_name.c_str());
 		ini.Clear();
-		ini.Load(file);
+		Load_Map_INI_Header(file, ini, false);
 		ini.Get_String("Basic", "Name", file_name.c_str(), name_buffer, sizeof(name_buffer));
 		Loose_Map_Digest(ini, file_name.c_str(), digest_buffer, sizeof(digest_buffer));
 		Scenarios.Add(new MultiMission(file_name.c_str(), name_buffer, digest_buffer, ini.Get_Bool("Basic", "Official", false)));
 	}
+
+	Drop_Maps_Without_Theater(Scenarios);
 
 	Options.ScenarioIndex = 0;
 }
@@ -1225,7 +1268,7 @@ MultiMission::MultiMission(INIClass const & ini, char const * name)
 		strcpy(Filename, name);
 		strcat(Filename, ".MAP");
 
-		ini.Get_String(name, "Description", "", ScenarioDescription, sizeof(ScenarioDescription));
+		ini.Get_String(name, "Description", name, ScenarioDescription, sizeof(ScenarioDescription));
 		MinPlayers = ini.Get_Int(name, "MinPlayers", MinPlayers);
 		MaxPlayers = ini.Get_Int(name, "MaxPlayers", MaxPlayers);
 		if (GameModes::Is_Sole_Survivor_Map_Name(Filename) || ini.Get_Bool(name, "SoleSurvivor", false)) {
@@ -1669,6 +1712,16 @@ void GameOptionsType::Serialize(SaveStreamClass & stream)
 		stream.Serialize(BuildOffAlly);
 	} else if (stream.Is_Loading()) {
 		BuildOffAlly = false;
+	}
+	if (stream.Version() >= SaveStamps::Rail_Traffic) {
+		stream.Serialize(AmbientTrains);
+	} else if (stream.Is_Loading()) {
+		AmbientTrains = false;
+	}
+	if (stream.Version() >= SaveStamps::Urban_Civilians_WaveC) {
+		stream.Serialize(UrbanCivilians);
+	} else if (stream.Is_Loading()) {
+		UrbanCivilians = (stream.Version() >= SaveStamps::Sim_Crowds);
 	}
 }
 

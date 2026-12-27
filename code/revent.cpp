@@ -403,7 +403,7 @@ bool RadarEventClass::Load(IStream * stream)
 	int count = 0;
 	savestream.Serialize(count);
 
-	for (int index = 0; index < count; index++) {
+	for (int index = 0; index < count && !savestream.Was_Error(); index++) {
 		RadarEventClass * event = new RadarEventClass(RADAREVENT_NONE, Cell(0, 0));
 		event->Serialize(savestream);
 	}

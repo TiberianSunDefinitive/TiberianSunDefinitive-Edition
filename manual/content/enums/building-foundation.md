@@ -31,6 +31,12 @@ values:
   - { constant: BSIZE_34, value: 19, input: "3x4", meaning: "Three cells wide by four cells tall." }
   - { constant: BSIZE_64, value: 20, input: "6x4", meaning: "Six cells wide by four cells tall." }
   - { constant: BSIZE_00, value: 21, input: "0x0", meaning: "Zero-cell footprint." }
+  - { constant: BSIZE_24, value: 22, input: "2x4", meaning: "Two cells wide by four cells tall." }
+  - { constant: BSIZE_41, value: 23, input: "4x1", meaning: "Four cells wide by one cell tall." }
+  - { constant: BSIZE_52, value: 24, input: "5x2", meaning: "Five cells wide by two cells tall." }
+  - { constant: BSIZE_62, value: 25, input: "6x2", meaning: "Six cells wide by two cells tall." }
+  - { constant: BSIZE_72, value: 26, input: "7x2", meaning: "Seven cells wide by two cells tall." }
+  - { constant: BSIZE_27, value: 27, input: "2x7", meaning: "Two cells wide by seven cells tall." }
 ---
 
-A name is looked up rather than read as a pair of dimensions, so nothing works a block of cells out from the digits and a size not on this list resolves to `1x1`: `Foundation=7x7` gives a single-cell object rather than a footprint of another shape. The block a name stands for is also not the same for every object: a structure has a cell list for all twenty-two, while a TerrainType has one only for the first eight, which [`Foundation`](/keys/foundation/#scope-terraintype) covers.
+A name is looked up rather than read as a pair of dimensions, so nothing works a block of cells out from the digits and a size not on this list resolves to `1x1`: `Foundation=7x7` gives a single-cell object rather than a footprint of another shape. The block a name stands for is also not the same for every object: a TerrainType stands on its own cell under `0x0`, where a structure stands on none.

@@ -24,8 +24,9 @@ Every machine in a network game checksums its own copy of the game each frame an
 value to the others. When a machine receives a checksum that disagrees with the one it computed
 for the same frame, the two games have diverged: they are out of sync, and from that point they
 are playing different games. The engine writes a report describing its own state at that frame so
-the divergence can be tracked down, and only then asks the players what to do;
-[out-of-sync recovery](/systems/out-of-sync-recovery/) owns the dialog that follows.
+the divergence can be tracked down. A dialog then asks the players what to do, except where only
+one of three or more machines found a difference;
+[out-of-sync recovery](/systems/out-of-sync-recovery/) owns when it opens and what it offers.
 
 ## Where it is written
 
@@ -37,10 +38,10 @@ Debug/SYNC_H0_02-09-2026_18-42-07_F1530.LOG
 ```
 
 Each frame produces at most one report however many players disagreed on it, a player already
-reported is not reported again, and a single game writes at most a few, so a game that diverges
-and is continued does not fill the folder. Reports older than thirty days are removed at startup.
-If the `Debug` folder cannot be created the report falls back to a `SYNC<n>.TXT` in the working
-directory.
+reported is not reported again while the difference lasts, and a single game writes at most
+three, so a game that diverges and goes on does not fill the folder. Reports older than thirty
+days are removed at startup. If the `Debug` folder cannot be created the report falls back to a
+`SYNC<n>.TXT` in the working directory.
 
 Two players reporting the same divergence usually name different frames in their file names, since
 each compares against the delay the other reported. Match a pair by the session identity, seed and

@@ -48,7 +48,7 @@ With bases on, each house is given one [`BaseUnit`](/keys/baseunit/), on the sta
 
 ## Spending the budget
 
-The house draws objects one at a time until the budget is spent or nothing is left to draw, charging each placed object its own `Cost`. While less than two thirds of the budget is spent and the vehicle list holds anything, the draw is a vehicle chosen at random from that list; otherwise it is an infantry type chosen at random. An object the search cannot place is discarded without being charged, and the draw is repeated. A placed object is put on guard, or on area guard for a computer house, and [`InitialVeteran`](/keys/initialveteran/) makes it [elite](/systems/veterancy/) as it is created; the base unit is not covered. Objects stay where they are put.
+The house draws objects one at a time until the budget is spent, nothing is left to draw or 1,000 draws have been made, charging each placed object its own `Cost`. While less than two thirds of the budget is spent and the vehicle list holds anything, the draw is a vehicle chosen at random from that list; otherwise it is an infantry type chosen at random. An object the search cannot place is discarded without being charged, and the draw is repeated. A placed object is put on guard, or on area guard for a computer house, and [`InitialVeteran`](/keys/initialveteran/) makes it [elite](/systems/veterancy/) as it is created; the base unit is not covered. Objects stay where they are put.
 
 ## Where an object lands
 
@@ -58,8 +58,10 @@ At each distance the search picks a random compass direction to begin from and t
 
 ## When placement fails
 
-:::danger[A start that cannot hold the budget never finishes loading]
-The search gives up on an object past its farthest distance and the object is discarded without being charged, but the draw is repeated with no limit on attempts. A start position whose surroundings cannot take every object the budget buys keeps drawing and discarding, and the scenario never finishes loading.
+The search gives up on an object past its farthest distance, and the object is discarded without being charged.
+
+:::caution[A crowded start gets a smaller army]
+One army takes at most 1,000 draws, placed or not. A start position whose surroundings cannot take what the budget buys, or a shortlist whose types cost nothing, runs into that limit, and the house starts with what was placed by then.
 :::
 
 :::caution[A house with nothing left to draw stops short of its budget]

@@ -48,6 +48,63 @@ inline std::size_t Utf8_Codepoint_Length(char const * s)
 	return(1);
 }
 
+// Where to cut a line that overflows its area at index `overflow`: at the last space or line
+// break from there back to the end of its first `prefix` characters, else at the overflow itself.
+// Cutting there always uses up a character after the prefix. Returns `length` for no cut.
+inline std::size_t Cut_Position(char const * line, std::size_t length, std::size_t overflow, std::size_t prefix)
+{
+	if (prefix >= length || overflow >= length) {
+		return(length);
+	}
+
+	std::size_t cut = overflow;
+	for (std::size_t at = overflow; at > 0 && at >= prefix; at--) {
+		if (line[at] == ' ' || line[at] == '\n') {
+			cut = at;
+			break;
+		}
+	}
+
+	// A space at the cut is dropped; any other character there starts the next line.
+	if (cut < prefix || (cut == prefix && (static_cast<unsigned char>(line[cut]) > ' ' || prefix == 0))) {
+		cut = prefix + 1;
+	}
+	return(cut);
+}
+
+// How many characters of a text too long for one message buffer go into the next message: at
+// most `room`, cut at a space where there is one. The text left over is always shorter.
+template <typename MeasureCharFn>
+inline int Long_Text_Cut(char const * text, int room, int area_width, MeasureCharFn && measure_char)
+{
+	int length = 0;
+	int width = 0;
+	while (length < room) {
+		if (width > area_width || text[length] == '\n' || text[length] == '\0') {
+			break;
+		}
+		width += measure_char(text[length++]);
+	}
+
+	int const measured = length;
+	while (length > 0 && text[length] != ' ') {
+		length--;
+	}
+
+	if (length == 0) {
+		length = measured;
+		while (length > 0 && width > area_width) {
+			width -= measure_char(text[length--]);
+		}
+	}
+
+	// A leading blank is skipped by the caller; anything else has to be taken here.
+	if (length == 0 && (text[0] < '\0' || text[0] > ' ')) {
+		length = 1;
+	}
+	return(length);
+}
+
 template <typename MeasureByteFn>
 inline int Measure_Codepoint(char const * s, std::size_t len, MeasureByteFn && measure_byte)
 {

@@ -13,6 +13,7 @@
 
 
 class LightConvertClass;
+class TerrainClass;
 template<class T> class DynamicVectorClass;
 
 
@@ -97,6 +98,7 @@ class LightSourceClass : public AbstractClass
 		static bool Has_Negative_Lights(void);
 		static bool Has_Cell_Base_Lights(void);
 		static void Refresh_Enabled_Lights(void);
+		static DynamicVectorClass<TerrainClass *> const & Night_Terrain(void);
 
 		// Dynamic lighting and weather orchestration
 		static void Register_Dynamic_Light(Coord const & coord, int visibility, int intensity, int red, int green, int blue, int duration_frames = 1, LightFalloffType falloff = FALLOFF_INVERSE_SQUARE, int glow_radius = 0, DynamicLightKind kind = DLIGHT_GENERIC);
@@ -199,6 +201,12 @@ class LightSourceClass : public AbstractClass
 		 * radial illumination is replaced by a GPU 3D post/dome light (GALITE, GATECH).
 		 */
 		bool IsGpu3DLight;
+
+		/*
+		 * Render-only marker (transient, set while the lights are listed): true for a light of the terrain that shines by
+		 * night only (terrainlight.h).
+		 */
+		bool IsNightLight;
 
 	private:
 		/*

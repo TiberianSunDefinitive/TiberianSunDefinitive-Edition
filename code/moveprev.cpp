@@ -15,6 +15,7 @@
 #include "_rect.h"
 #include "_rules.h"
 #include "_tactica.h"
+#include "aircraft.h"
 #include "armor.hh"
 #include "beacon.h"
 #include "category.hh"
@@ -450,6 +451,12 @@ void MovePreview::Detach(AbstractClass const * target)
 }
 
 
+MovePreview::Plan const * MovePreview::Active_Plan(void)
+{
+	return (_State == PREVIEW_SHOWN && _HasPlan) ? &_Plan : nullptr;
+}
+
+
 void MovePreview::Draw_Ghosts(void)
 {
 	if (_State != PREVIEW_SHOWN || !_HasPlan || !GpuSprite_Skip_Cpu || TacticalMap == NULL) {
@@ -504,7 +511,7 @@ void MovePreview::Bench_Configure(INIClass const & ini)
 
 /*
  * Bench only: at PreviewFrame the local house's first PreviewCount units that can move (no
- * harvesters) are selected; with PreviewHold above 0 a preview to cell PreviewX,PreviewY is held
+ * harvesters; aircraft last) are selected; with PreviewHold above 0 a preview to cell PreviewX,PreviewY is held
  * for that many frames, as a held order button would hold it, and with PreviewRelease the order
  * is then given through Active_Click. PreviewHold=0 selects only (the control run for the
  * simulation checksum).
@@ -528,6 +535,12 @@ void MovePreview::Bench_Tick(void)
 		for (int index = 0; index < Infantry.Count() && picked < _BenchCount; index++) {
 			InfantryClass * infantry = Infantry[index];
 			if (infantry != NULL && !infantry->IsInLimbo && infantry->IsDown && infantry->House == PlayerPtr && infantry->Can_Player_Move() && infantry->Select()) {
+				picked++;
+			}
+		}
+		for (int index = 0; index < Aircraft.Count() && picked < _BenchCount; index++) {
+			AircraftClass * craft = Aircraft[index];
+			if (craft != NULL && !craft->IsInLimbo && craft->IsDown && craft->House == PlayerPtr && craft->Can_Player_Move() && craft->Select()) {
 				picked++;
 			}
 		}

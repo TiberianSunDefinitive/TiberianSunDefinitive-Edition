@@ -31,9 +31,11 @@
 
 #pragma once
 
+#include "packetseal.h"
 #include "wsproto.h"
 
 #include <nspapi.h>
+#include <vector>
 
 
 /*
@@ -78,6 +80,12 @@ class UDPInterfaceClass : public WinsockInterfaceClass {
 		 */
 		void Configure_Tunnel_V3(unsigned long local_id, unsigned long tunnel_ip, unsigned short tunnel_port);
 
+		/*
+		 * Seals every datagram with the key of the player it goes to, and takes only sealed ones.
+		 * Without keys the datagrams go out and come in as they are.
+		 */
+		void Configure_Seal(std::vector<PacketSeal::PeerType> const & peers);
+
 		virtual ProtocolEnum Get_Protocol (void) override {
 			return(PROTOCOL_UDP);
 		};
@@ -94,8 +102,13 @@ class UDPInterfaceClass : public WinsockInterfaceClass {
 			return(LocalAddresses[index]);
 		};
 
+	protected:
+
+		virtual void Fetch_Packets(void) override;
+
 	private:
 
+		bool Take_Packet(void);
 		void Register_Local_Addresses();
 
 		/*
@@ -131,6 +144,8 @@ class UDPInterfaceClass : public WinsockInterfaceClass {
 		bool TunnelV3;
 		unsigned long TunnelID3;
 		unsigned long LastRegister;
+
+		PacketSeal::SealClass MatchSeal;
 };
 
 // What a version 3 tunnel peer carries where the port goes, so its address is told apart.

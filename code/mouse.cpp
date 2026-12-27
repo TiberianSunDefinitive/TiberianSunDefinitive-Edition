@@ -48,6 +48,7 @@
 #include "ccfile.h"
 #include "ccini.h"
 #include "cell.h"
+#include "classlist.h"
 #include "data.h"
 #include "savestamps.h"
 #include "shiploco_rules.h"
@@ -493,7 +494,7 @@ HRESULT MouseClass::Load(IStream * stream)
 		for (i = 0; i < SUBZONE_COUNT; i++) {
 			int v = (1 << (i + 1));
 			SubzoneTracking[i].Clear();
-			SubzoneTracking[i].Set_Growth_Step((4 * PlayRect.Width * PlayRect.Height) / (v * v));
+			SubzoneTracking[i].Set_Growth_Step(std::max(1, (4 * PlayRect.Width * PlayRect.Height) / (v * v)));
 		}
 
 		/*
@@ -522,6 +523,10 @@ HRESULT MouseClass::Load(IStream * stream)
 			}
 			ZoneIds::Widen_Cell_Records(narrow, CellZones, CellZoneCount);
 			delete [] narrow;
+		}
+
+		if (!ZoneIds::Records_Fit(CellZones, PlayRect.Width + PlayRect.Height + 1, ZoneCount, PASSABLE_OUTSIDE)) {
+			return(E_FAIL);
 		}
 
 		int const saved_zones = ShipLocoRules::Saved_Zone_Layer_Count(savestream.Version());
@@ -566,9 +571,16 @@ HRESULT MouseClass::Load(IStream * stream)
 		if (FAILED(result)) {
 			return(result);
 		}
+		// Every cell of the map is saved once.
+		if (count != PlayRect.Height * (2 * PlayRect.Width - 1)) {
+			return(E_FAIL);
+		}
 		for (i = 0; i < count; i++) {
 			LPVOID ptr;
-			OleLoadFromStream(stream, IID_IUnknown, &ptr);
+			result = Load_Object(stream, IID_IUnknown, &ptr, CLSID_CellClass);
+			if (FAILED(result)) {
+				return(result);
+			}
 		}
 
 		TerrainTypeClass::Init(Scen->Theater);

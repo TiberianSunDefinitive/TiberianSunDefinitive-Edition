@@ -55,6 +55,9 @@ struct DevOptionsType
 	bool InfantryAnimLog = false;
 	int InfantryAnimLogFrames = 300;
 	bool HtolDemo = false;
+	bool InfantryPhysics = true;	// Deterministic infantry collisions and knockback (infantryphysics.h); skirmish toggle under Developer mode.
+	bool FlightDynamics = true;		// Flight inertia, smooth 3D attitude, separation, wind drift, and crash arcs (flightdynamics.h). Off only in Developer mode.
+	bool VehicleDynamics = true;	// Ground vehicle mass/payload, hill momentum, traction, hover drift, and 3D suspension (vehicledynamics.h). Off only in Developer mode.
 	bool CliffJump = true;	// Soldiers clicked off a cliff ten times jump (cliffjump.h): whether this machine counts the clicks. Off only in Developer mode.
 	int NetBenchProfile = 0;
 	float Look[DEVLOOK_COUNT] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
@@ -107,4 +110,58 @@ inline bool Dev_Htol_Demo_Enabled(void)
 inline bool Dev_Htol_Rule_Active(bool is_definitive, bool is_skirmish, bool dev_enabled, bool dev_htol_demo, bool bench_htol_test)
 {
 	return(is_definitive && is_skirmish && ((dev_enabled && dev_htol_demo) || bench_htol_test));
+}
+
+// Whether flight dynamics are enabled in Developer options (defaults to on when Developer mode is off).
+inline bool Dev_Flight_Dynamics_Enabled(void)
+{
+	return(!DevOptions.Enabled || DevOptions.FlightDynamics);
+}
+
+// Pure predicate governing flight dynamics simulation: default on in Definitive Skirmish/WDT and Multiplayer.
+inline bool Dev_Flight_Dynamics_Sim_Active(
+	bool is_definitive,
+	bool is_skirmish,
+	bool is_multiplayer,
+	bool dev_enabled,
+	bool dev_flight_dynamics,
+	bool bench_flight_test)
+{
+	if (!is_definitive) {
+		return(false);
+	}
+	if (is_multiplayer) {
+		return(true);
+	}
+	if (is_skirmish) {
+		return((!dev_enabled || dev_flight_dynamics) || bench_flight_test);
+	}
+	return(false);
+}
+
+// Whether ground vehicle dynamics are enabled in Developer options (defaults to on when Developer mode is off).
+inline bool Dev_Vehicle_Dynamics_Enabled(void)
+{
+	return(!DevOptions.Enabled || DevOptions.VehicleDynamics);
+}
+
+// Pure predicate governing ground vehicle dynamics simulation: default on in Definitive Skirmish/WDT and Multiplayer.
+inline bool Dev_Vehicle_Dynamics_Sim_Active(
+	bool is_definitive,
+	bool is_skirmish,
+	bool is_multiplayer,
+	bool dev_enabled,
+	bool dev_vehicle_dynamics,
+	bool bench_vehicle_test)
+{
+	if (!is_definitive) {
+		return(false);
+	}
+	if (is_multiplayer) {
+		return(true);
+	}
+	if (is_skirmish) {
+		return((!dev_enabled || dev_vehicle_dynamics) || bench_vehicle_test);
+	}
+	return(false);
 }

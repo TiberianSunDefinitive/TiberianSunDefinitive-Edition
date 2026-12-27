@@ -14,10 +14,15 @@
 #include "_map.h"
 #include "_rules.h"
 #include "aivision.h"
+#include "benchplay.h"
 #include "building.h"
 #include "builtype.h"
 #include "cell.h"
+#include "crc.h"
+#include "devoptions.h"
+#include "flightdynamics.h"
 #include "foot.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
@@ -27,6 +32,7 @@
 #include "jumpjetconfig.h"
 #include "mouse.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "session.h"
 
@@ -171,13 +177,15 @@ boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 		if (!LinkedTo->IsDiscoveredByPlayer && LinkedTo->House != PlayerPtr) {
 			if (Session.Type == GAME_NORMAL) {
 				LinkedTo->Revealed_If_Seen_By_Player();
-			} else if (!Map.Is_Shrouded(LinkedTo->PositionCoord)) {
+			} else if (Session.Type != GAME_SKIRMISH || !Map.Is_Shrouded(LinkedTo->PositionCoord)) {
+				// A network match does not wait for this machine's own shroud to open.
 				LinkedTo->Revealed(PlayerPtr);
 			}
 		}
 	}
 
-	if (In_Which_Layer() != layer) {
+	// A soldier who died or left the map on touching down belongs to no layer.
+	if (LinkedTo->IsActive && !LinkedTo->IsInLimbo && In_Which_Layer() != layer) {
 		Map.Submit(LinkedTo);
 	}
 
@@ -316,6 +324,31 @@ void JumpjetLocomotionClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(FlightLevel);
 	stream.Serialize(CurrentWobble);
 	stream.Serialize(IsLanding);
+	if (stream.Version() >= SaveStamps::Flight_And_Vehicle_Dynamics) {
+		stream.Serialize(VelX_Q8);
+		stream.Serialize(VelY_Q8);
+		stream.Serialize(RemX_Q8);
+		stream.Serialize(RemY_Q8);
+		stream.Serialize(HasFlightVel);
+	} else if (stream.Is_Loading()) {
+		VelX_Q8 = 0;
+		VelY_Q8 = 0;
+		RemX_Q8 = 0;
+		RemY_Q8 = 0;
+		HasFlightVel = false;
+	}
+}
+
+
+void JumpjetLocomotionClass::Compute_CRC(CRCEngine & crc) const
+{
+	if (HasFlightVel || VelX_Q8 != 0 || VelY_Q8 != 0 || RemX_Q8 != 0 || RemY_Q8 != 0) {
+		crc(VelX_Q8);
+		crc(VelY_Q8);
+		crc(RemX_Q8);
+		crc(RemY_Q8);
+		crc(HasFlightVel);
+	}
 }
 
 
@@ -335,7 +368,8 @@ LayerType STDMETHODCALLTYPE JumpjetLocomotionClass::In_Which_Layer(void)
 		}
 	}
 
-	if (height == 0) {
+	// At the height of a deck the cell lists a unit only once it stands on that deck.
+	if (LinkedTo->HeightAGL == 0) {
 		return(LAYER_GROUND);
 	} else if (height < Effective_Cruise_Height()) {
 		return(LAYER_AIR);
@@ -430,6 +464,11 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 	if (distance < 20) {
 		CurrentSpeed = 0;
 		TargetSpeed = 0;
+		VelX_Q8 = 0;
+		VelY_Q8 = 0;
+		RemX_Q8 = 0;
+		RemY_Q8 = 0;
+		HasFlightVel = false;
 		position.X = HeadToCoord.X;
 		position.Y = HeadToCoord.Y;
 		bool down = LinkedTo->IsDown;
@@ -488,7 +527,18 @@ void JumpjetLocomotionClass::Process_Descent(void)
 
 		if (height == 0) {
 			LinkedTo->Set_Speed(0.0);
+			VelX_Q8 = 0;
+			VelY_Q8 = 0;
+			RemX_Q8 = 0;
+			RemY_Q8 = 0;
+			HasFlightVel = false;
 			LinkedTo->Mark(MARK_UP);
+
+			// The ground or the bridge at the spot may have changed since the spot was chosen.
+			int const ground = Map.Get_Height_GL(HeadToCoord);
+			if (HeadToCoord.Z != ground && (!Map[HeadToCoord].IsUnderBridge || HeadToCoord.Z != ground + BRIDGE_LEPTON_HEIGHT)) {
+				HeadToCoord.Z = LinkedTo->PositionCoord.Z;
+			}
 			LinkedTo->Set_Coord(HeadToCoord);
 
 			if (LinkedTo->PositionCoord.Z > Map.Get_Height_GL(LinkedTo->PositionCoord)) {
@@ -559,11 +609,8 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	bool need_to_mark = CurrentState != HOVERING && CurrentState != CRUISING;
 	bool was_down = LinkedTo->IsDown;
 
-	if (need_to_mark) {
-		LinkedTo->Mark(MARK_UP);
-	} else {
-		LinkedTo->IsDown = false;
-	}
+	// A change of owner may have listed a low flyer in its cell, so every unit is lifted before it moves.
+	LinkedTo->Mark(MARK_UP);
 
 	Facing.Set_ROT(Effective_Turn_Rate());
 	int const effective_speed = Effective_Speed();
@@ -648,7 +695,70 @@ void JumpjetLocomotionClass::Movement_AI(void)
 		}
 	}
 
-	Coord new_coord = Move_Coord(LinkedTo->PositionCoord, Facing.Current(), CurrentSpeed);
+	Coord new_coord = LinkedTo->PositionCoord;
+	bool const flight_dyn = (Rule != NULL && Rule->IsFlightDynamics);
+	if (flight_dyn && (CurrentState == CRUISING || CurrentState == HOVERING || CurrentState == ASCENDING)) {
+		uint16_t const facing16 = static_cast<uint16_t>(Facing.Current().As_Int() & 0xFFFF);
+		if (!HasFlightVel && CurrentSpeed > 0.0) {
+			int fx = 0;
+			int fy = 0;
+			FlightDynamics::Heading_Unit_Q12(facing16, fx, fy);
+			int const seed_spd = static_cast<int>(std::lround(CurrentSpeed));
+			VelX_Q8 = static_cast<int>((int64_t(fx) * seed_spd * FlightDynamics::Q8) / FlightDynamics::Q12);
+			VelY_Q8 = static_cast<int>((int64_t(fy) * seed_spd * FlightDynamics::Q8) / FlightDynamics::Q12);
+			HasFlightVel = true;
+		}
+		int const dist_to_dest = (HeadToCoord != COORD_NONE)
+			? Point2D(LinkedTo->PositionCoord).Distance_To(Point2D(HeadToCoord))
+			: 0;
+		int wind_x = 0;
+		int wind_y = 0;
+		if (IonStormClass::Weather_Is_Active() && !(CurrentState == HOVERING && dist_to_dest < 32)) {
+			FlightDynamics::Compute_Wind_Push_Q8(
+				FlightDynamics::CraftKind::Jumpjet,
+				IonStormClass::Sim_Wind_Direction(),
+				IonStormClass::Sim_Wind_Speed(),
+				effective_speed,
+				false,
+				wind_x,
+				wind_y);
+		}
+		bool const landing_or_docking = (CurrentState == HOVERING) || (CurrentState == CRUISING && dist_to_dest < CELL_LEPTON);
+		int step_x = 0;
+		int step_y = 0;
+		FlightDynamics::Step_Horizontal(
+			FlightDynamics::CraftKind::Jumpjet,
+			false,
+			facing16,
+			0,
+			static_cast<int>(std::lround(CurrentSpeed)),
+			dist_to_dest,
+			landing_or_docking,
+			false,
+			0,
+			0,
+			wind_x,
+			wind_y,
+			VelX_Q8,
+			VelY_Q8,
+			step_x,
+			step_y,
+			RemX_Q8,
+			RemY_Q8);
+		HasFlightVel = true;
+		Coord const old_coord = LinkedTo->PositionCoord;
+		Coord cand(old_coord.X + step_x, old_coord.Y + step_y, old_coord.Z);
+		if (!Map.In_Radar(old_coord.As_Cell()) || Map.In_Radar(cand.As_Cell())) {
+			new_coord = cand;
+		} else {
+			VelX_Q8 = 0;
+			VelY_Q8 = 0;
+			RemX_Q8 = 0;
+			RemY_Q8 = 0;
+		}
+	} else {
+		new_coord = Move_Coord(LinkedTo->PositionCoord, Facing.Current(), CurrentSpeed);
+	}
 	LinkedTo->Set_Coord(new_coord);
 
 	if (LinkedTo != NULL) {

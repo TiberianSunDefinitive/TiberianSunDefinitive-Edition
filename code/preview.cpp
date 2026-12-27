@@ -12,11 +12,14 @@
 #include "preview.h"
 #include "previewscale.h"
 
+#include "_keyboar.h"
 #include "_map.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "abuffer.h"
 #include "ccfile.h"
 #include "ccini.h"
+#include "ccmapini.h"
 #include "cell.h"
 #include "dbgprint.h"
 #include "dsurface.h"
@@ -24,26 +27,34 @@
 #include "house.h"
 #include "imagefallback.h"
 #include "inline.h"
+#include "keyboard.h"
 #include "pngsurface.h"
 #include "isotype.h"
 #include "language/language.h"
 #include "lightcon.h"
 #include "lzopipe.h"
 #include "lzostraw.h"
+#include "overlayhost.h"
 #include "overtype.h"
 #include "ownrdraw.h"
 #include "pcx.h"
 #include "mainopt.h"
 #include "mapgen.h"
+#include "maptrial.h"
 #include "mplayer.h"
 #include "scenario.h"
 #include "session.h"
+#include "shelldialogs.h"
+#include "shellload.h"
+#include "shellscreen.h"
 #include "surface.h"
 #include "tactical.h"
 #include "terrain.h"
+#include "version.h"
 #include "windlg.h"
 #include "xpipe.h"
 #include "xstraw.h"
+#include "zbuffer.h"
 
 #include "color.hh"
 
@@ -281,15 +292,13 @@ bool MapPreviewClass::Create_Rendered_Preview(int scale)
 		return(false);
 	}
 
-	// Every 16-bit pixel value to 8-bit channels once, so the format of the surface need not be assumed.
-	static std::vector<unsigned char> channels;
-	if (channels.empty()) {
-		channels.resize(65536 * 3);
+	// Every 16-bit pixel value to linear light once, so the format of the surface need not be assumed.
+	static std::vector<PreviewScale::Accumulator::Light> linear;
+	if (linear.empty()) {
+		linear.resize(65536);
 		for (int value = 0; value < 65536; value++) {
 			RGBClass const rgb = DSurface::Deconstruct_Hicolor_Pixel(value);
-			channels[value * 3 + 0] = (unsigned char)rgb.Get_Red();
-			channels[value * 3 + 1] = (unsigned char)rgb.Get_Green();
-			channels[value * 3 + 2] = (unsigned char)rgb.Get_Blue();
+			linear[value] = { PreviewScale::To_Linear(rgb.Get_Red()), PreviewScale::To_Linear(rgb.Get_Green()), PreviewScale::To_Linear(rgb.Get_Blue()) };
 		}
 	}
 
@@ -306,12 +315,14 @@ bool MapPreviewClass::Create_Rendered_Preview(int scale)
 	}
 
 	PreviewScale::Accumulator average(world.Width, world.Height, scale);
+	ZBuffer scratch_depth(Rect(0, 0, TILE_W, TILE_H));
+	ABuffer scratch_alpha(Rect(0, 0, TILE_W, TILE_H));
 
 	for (int ty = 0; ty < world.Height; ty += TILE_H) {
 		for (int tx = 0; tx < world.Width; tx += TILE_W) {
 			int const w = std::min(TILE_W, world.Width - tx);
 			int const h = std::min(TILE_H, world.Height - ty);
-			if (!TacticalMap->Render_Snapshot(Rect(world.X + tx, world.Y + ty, w, h), tile)) {
+			if (!TacticalMap->Render_Snapshot(Rect(world.X + tx, world.Y + ty, w, h), tile, &scratch_depth, &scratch_alpha)) {
 				return(false);
 			}
 
@@ -321,11 +332,7 @@ bool MapPreviewClass::Create_Rendered_Preview(int scale)
 			}
 			int const stride = tile.Stride();
 			for (int y = 0; y < h; y++) {
-				unsigned short const * line = (unsigned short const *)(base + y * stride);
-				for (int x = 0; x < w; x++) {
-					unsigned char const * rgb = &channels[line[x] * 3];
-					average.Add(tx + x, ty + y, rgb[0], rgb[1], rgb[2]);
-				}
+				average.Add_Row(tx, ty + y, w, (unsigned short const *)(base + y * stride), linear.data());
 			}
 			tile.Unlock();
 		}
@@ -375,7 +382,7 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 {
 	CellClass *cptr;
 
-	scale = std::clamp(scale, 1, PreviewScale::MAP_PIXELS_PER_PREVIEW_PIXEL);
+	scale = PreviewScale::Fit_Scale(Map.LocalRect.Width * ISO_TILE_PIXEL_W, Map.LocalRect.Height * ISO_TILE_PIXEL_H, scale);
 	if (rendered && Create_Rendered_Preview(scale)) {
 		return;
 	}
@@ -508,7 +515,8 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 				if (optr != NULL && optr->What_Am_I() == RTTI_TERRAIN) {
 					hasradarcolor = true;
 					level = 75;
-					radarcolor = DSurface::Build_Hicolor_Pixel(optr->Class->RadarColor.Get_Red(), optr->Class->RadarColor.Get_Green(), optr->Class->RadarColor.Get_Blue());
+					RGBClass const & own = optr->Class->Radar_Color();
+					radarcolor = DSurface::Build_Hicolor_Pixel(own.Get_Red(), own.Get_Green(), own.Get_Blue());
 				}
 			}
 
@@ -688,7 +696,8 @@ bool MapPreviewClass::Write_INI(CCINIClass & ini)
 
 	ini.Put_Rect(PREVIEW, "Size", SurfacePtr->Get_Rect());
 
-	BufferPipe bpipe(AlternateSurface->Lock(), AlternateSurface->Get_Width() * AlternateSurface->Get_Height() * AlternateSurface->Bytes_Per_Pixel());
+	std::vector<unsigned char> packed(LZOPipe::Worst_Size((std::size_t)SurfacePtr->Get_Width() * SurfacePtr->Get_Height() * sizeof(RGBClass)));
+	BufferPipe bpipe(packed.data(), (int)packed.size());
 	LZOPipe comp(LZOPipe::COMPRESS);
 	comp.Put_To(&bpipe);
 
@@ -709,11 +718,8 @@ bool MapPreviewClass::Write_INI(CCINIClass & ini)
 	total += comp.End();
 	ini.Clear(PREVIEWPACK);
 	if (total > 0) {
-		ini.Put_UUBlock(PREVIEWPACK, AlternateSurface->Lock(), total);
-		AlternateSurface->Unlock();
+		ini.Put_UUBlock(PREVIEWPACK, packed.data(), total);
 	}
-
-	AlternateSurface->Unlock();
 
 	if (created) {
 		delete SurfacePtr;
@@ -736,25 +742,28 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 
 	if (SurfacePtr != NULL) {
 		delete SurfacePtr;
+		SurfacePtr = NULL;
 	}
 
 	Rect rect = ini.Get_Rect(PREVIEW, "Size", Map.LocalRect);
-	if (rect.Width <= 0 || rect.Height <= 0) {
+	if (!PreviewScale::Is_Stored_Size(rect.Width, rect.Height)) {
 		return(false);
 	}
 
 	SurfacePtr = new DSurface(rect.Width, rect.Height);
-	SurfacePtr->Fill(0);
-
-	int size = AlternateSurface->Get_Width() * AlternateSurface->Get_Height() * AlternateSurface->Bytes_Per_Pixel();
-	unsigned char * buffer = (unsigned char *)AlternateSurface->Lock();
-	if (buffer == NULL) {
+	if (SurfacePtr->Lock() == NULL) {
+		delete SurfacePtr;
+		SurfacePtr = NULL;
 		return(false);
 	}
-	int length = ini.Get_UUBlock(PREVIEWPACK, buffer, size);
+	SurfacePtr->Unlock();
+	SurfacePtr->Fill(0);
+
+	std::vector<unsigned char> packed(LZOPipe::Worst_Size((std::size_t)rect.Width * rect.Height * 3));
+	int length = ini.Get_UUBlock(PREVIEWPACK, packed.data(), (int)packed.size());
 
 	if (length > 0) {
-		BufferStraw bstraw(buffer, length);
+		BufferStraw bstraw(packed.data(), length);
 		LZOStraw uncomp(LZOStraw::DECOMPRESS);
 		uncomp.Get_From(&bstraw);
 		unsigned char rgb[3] = {0,0,0};
@@ -766,7 +775,6 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 			for (int x = 0; x < SurfacePtr->Get_Width(); x++) {
 				if (uncomp.Get(rgb, sizeof(rgb)) != sizeof(rgb)) {
 					SurfacePtr->Unlock();
-					AlternateSurface->Unlock();
 					return(false);
 				}
 				SurfacePtr->Put_Pixel(Point2D(x,y), DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
@@ -782,7 +790,6 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 		}
 
 		SurfacePtr->Unlock();
-		AlternateSurface->Unlock();
 
 		// Stored previews bake veinholes, bridges and railways in as pure black. Chunky blobs are
 		// veinholes, thin runs are spans, and black joined to the image border is background.
@@ -853,6 +860,11 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 			SurfacePtr->Unlock();
 		}
 
+		// A picture with far more red than a few markers has no markers to find.
+		if (raw_red_pts.size() > PreviewScale::MARKER_PIXELS_MAX) {
+			raw_red_pts.clear();
+		}
+
 		// Cluster connected red pixels into start position dots
 		struct DetectedDot {
 			float cx;
@@ -898,11 +910,12 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 
 		Rect map_size = ini.Get_Rect("Map", "Size", Rect(0, 0, 100, 100));
 		Rect local_size = ini.Get_Rect("Map", "LocalSize", map_size);
-		int lx = local_size.X;
-		int ly = local_size.Y;
-		int lw = local_size.Width > 0 ? local_size.Width : 100;
-		int lh = local_size.Height > 0 ? local_size.Height : 100;
-		int mw = map_size.Width > 0 ? map_size.Width : 100;
+		int const limit = PreviewScale::STORED_SIDE_MAX;
+		int lx = std::clamp(local_size.X, -limit, limit);
+		int ly = std::clamp(local_size.Y, -limit, limit);
+		int lw = (local_size.Width > 0 && local_size.Width <= limit) ? local_size.Width : 100;
+		int lh = (local_size.Height > 0 && local_size.Height <= limit) ? local_size.Height : 100;
+		int mw = (map_size.Width > 0 && map_size.Width <= limit) ? map_size.Width : 100;
 
 		// Exact isometric bounds of the playable LocalRect within cell space (px - py and px + py)
 		float const min_d = (float)(2 * lx - mw);
@@ -998,8 +1011,6 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 			Waypoints[i].NormY = std::clamp(exp_ny[i], 0.05f, 0.95f);
 			Waypoints[i].Valid = true;
 		}
-	} else {
-		AlternateSurface->Unlock();
 	}
 
 	return(true);
@@ -1092,42 +1103,9 @@ bool MapPreviewClass::Read_INI_Preview(char const * filename)
 	}
 
 	CCFileClass file(filename);
-	if (file.Is_Available() && file.Open(FileClass::READ)) {
-		int percent_load = 0;
-		char * buffer = NULL;
-
-		while (percent_load < 100) {
-			percent_load += 25;
-
-			int length = percent_load * file.Size() / 100;
-			if (buffer != NULL) {
-				delete [] buffer;
-			}
-			buffer = new char[length + 1];
-			if (buffer == NULL) {
-				return(false);
-			}
-
-			file.Seek(0, 0);
-			file.Read(buffer, length);
-			buffer[length] = '\0';
-
-			char * section = strstr(buffer, "[IsoMapPack");
-			if (section == NULL) section = strstr(buffer, "[MapPack");
-			if (section == NULL) section = strstr(buffer, "[OverlayPack");
-			if (section != NULL || percent_load >= 100) {
-				if (section != NULL) {
-					section[0] = '\0';
-				}
-				CCINIClass ini;
-				BufferStraw straw(buffer, (section != NULL) ? (int)(section - buffer) : length);
-				ini.Load(straw, false);
-				bool result = Read_INI(ini);
-				delete [] buffer;
-				return(result);
-			}
-		}
-		delete [] buffer;
+	CCINIClass ini;
+	if (Load_Map_INI_Header(file, ini, true)) {
+		return(Read_INI(ini));
 	}
 	return(false);
 }
@@ -1362,15 +1340,28 @@ static bool Preview_Fail_Path(char const * filename, char * path, int size)
 }
 
 
+bool MapPreviewClass::Trial_Marker_Path(char const * filename, char * path, int size)
+{
+	char cache[MAX_PATH];
+	if (!Preview_Cache_Path(filename, cache, sizeof(cache))) {
+		return(false);
+	}
+	// The version in the name lets each release try again.
+	int const wrote = _snprintf(path, size, "%s.%s.try", cache, Version_Name());
+	path[size - 1] = '\0';
+	return(wrote > 0 && wrote < size);
+}
+
+
 /// <summary>
 /// Renders a full-fidelity preview for every multiplayer map that does not have one yet.
 /// Maps that fail to load get a per-map failure marker so broken maps are not retried every
 /// launch while newly added, converted, or expansion maps still get previews rendered.
 /// </summary>
-void MapPreviewClass::Render_Missing_Previews(void)
+bool MapPreviewClass::Render_Missing_Previews(void)
 {
 	if (Session.Type != GAME_SKIRMISH) {
-		return;
+		return(true);
 	}
 
 	/*
@@ -1389,12 +1380,34 @@ void MapPreviewClass::Render_Missing_Previews(void)
 		if (Preview_Cache_Path(filename, path, sizeof(path)) &&
 			GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES &&
 			(!Preview_Fail_Path(filename, failpath, sizeof(failpath)) || GetFileAttributesA(failpath) == INVALID_FILE_ATTRIBUTES)) {
-			missing.push_back(index);
+			char marker[MAX_PATH] = "";
+			Trial_Marker_Path(filename, marker, sizeof(marker));
+			if (MapTrial::Is_Blocked(marker)) {
+				DebugString("No preview for %s: preparing it did not finish before\n", filename);
+			} else {
+				missing.push_back(index);
+			}
 		}
 	}
 	if (missing.empty()) {
-		return;
+		return(true);
 	}
+
+	// Group missing maps by theater so consecutive preview renders reuse theater assets.
+	std::vector<int> theaters;
+	theaters.reserve(missing.size());
+	for (int entry : missing) {
+		theaters.push_back(static_cast<int>(Map_File_Theater(Session.Scenarios[entry]->Get_Filename())));
+	}
+	std::vector<size_t> order(missing.size());
+	for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+	std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+		return theaters[a] < theaters[b];
+	});
+	std::vector<int> sorted_missing;
+	sorted_missing.reserve(missing.size());
+	for (size_t idx : order) sorted_missing.push_back(missing[idx]);
+	missing.swap(sorted_missing);
 
 	CreateDirectoryA("Cache", NULL);
 	CreateDirectoryA("Cache\\Previews", NULL);
@@ -1432,15 +1445,49 @@ void MapPreviewClass::Render_Missing_Previews(void)
 	int const old_ai_players = Session.Options.AIPlayers;
 	Session.Options.AIPlayers = 1;
 
+	// A press of Esc from before the batch must not stop it.
+	GetAsyncKeyState(VK_ESCAPE);
+	if (Keyboard != nullptr) Keyboard->Clear();
+
+	auto cancel_requested = []() -> bool {
+		bool cancel = false;
+		if (Keyboard != nullptr) {
+			while (Keyboard->Check() != 0) {
+				if (Keyboard->Get() == KN_ESC) cancel = true;
+			}
+		}
+		if (GameInFocus && !Overlay_Is_Active() && (GetAsyncKeyState(VK_ESCAPE) & 0x8001) != 0) cancel = true;
+		return(cancel);
+	};
+
+	bool const show_batch = Shell_Dialogs_Available();
+	int const total = (int)missing.size();
+	int done = 0;
+	bool canceled = false;
 	for (int entry : missing) {
+		if (cancel_requested()) {
+			DebugString("Preview batch: stopped after %d of %d\n", done, total);
+			canceled = true;
+			break;
+		}
 		char const * filename = Session.Scenarios[entry]->Get_Filename();
+		if (show_batch) {
+			char count[48];
+			snprintf(count, sizeof(count), "MAP %d OF %d: ", done + 1, total);
+			std::string const line = count + Shell_From_Ansi(Session.Scenarios[entry]->Description()) + " " SHELL_DOT " ESC STOPS; THE REST ARE MADE NEXT TIME";
+			Shell_Load_Screen_Batch("PREPARING MAP PREVIEWS", line.c_str(), (double)done / total, (double)(done + 1) / total);
+		}
 		DebugString("Rendering preview for %s\n", filename);
 		bool cached = false;
+		char marker[MAX_PATH] = "";
+		Trial_Marker_Path(filename, marker, sizeof(marker));
+		MapTrial::Begin(marker);
 		if (Read_Scenario(filename)) {
 			Cache_Loaded_Map(filename);
 			char cachepath[MAX_PATH];
 			cached = Preview_Cache_Path(filename, cachepath, sizeof(cachepath)) && GetFileAttributesA(cachepath) != INVALID_FILE_ATTRIBUTES;
 		}
+		MapTrial::End(marker);
 		if (!cached) {
 			char failpath[MAX_PATH];
 			if (Preview_Fail_Path(filename, failpath, sizeof(failpath))) {
@@ -1450,6 +1497,11 @@ void MapPreviewClass::Render_Missing_Previews(void)
 				}
 			}
 		}
+		done++;
+	}
+	if (show_batch) {
+		Shell_Load_Screen_Batch(nullptr, nullptr, 0.0, 1.0);
+		Shell_Load_Screen_End();
 	}
 
 	Session.Options.AIPlayers = old_ai_players;
@@ -1459,7 +1511,9 @@ void MapPreviewClass::Render_Missing_Previews(void)
 	for (NodeNameType * node : saved_computers) Session.Computers.Add(node);
 	PlayerPtr = NULL;
 
+	if (Keyboard != nullptr) Keyboard->Clear();
 	Enter_Menu_Display_Mode();
+	return(!canceled);
 }
 
 

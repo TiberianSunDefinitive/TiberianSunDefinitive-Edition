@@ -52,20 +52,13 @@ test('map-seed and theater-control references cover every extracted scope', () =
 		entry.scopes.map((scope) => ({ key, scope })));
 	const mapSeeds = scopes.filter(({ scope }) => scope.file === 'map seed file');
 	const theaterControls = scopes.filter(({ scope }) => scope.file === 'theater control file');
-	const theaterGeneral = theaterControls.filter(({ scope }) =>
-		sectionSelectorKey(scope.section) === 'literal:General');
-	const theaterTileSets = theaterControls.filter(({ scope }) =>
-		sectionSelectorKey(scope.section) === 'identifier:tile-set');
-
 	assert.ok(mapSeeds.length > 0);
 	assert.ok(mapSeeds.every(({ scope }) => sectionSelectorKey(scope.section) === 'literal:RandomMap'));
 	assert.ok(theaterControls.length > 0);
-	/* Coverage is the claim, so the two selector families have to account for every
-	   theater-control scope between them. A third family arriving unannounced is the
-	   regression a total would only have reported as a different number. */
-	assert.ok(theaterGeneral.length > 0);
-	assert.ok(theaterTileSets.length > 0);
-	assert.equal(theaterGeneral.length + theaterTileSets.length, theaterControls.length);
+	assert.deepEqual(
+		new Set(theaterControls.map(({ scope }) => sectionSelectorKey(scope.section))),
+		new Set(['literal:General', 'identifier:tile-set', 'literal:GasVents', 'literal:Look', 'literal:Ambience']),
+	);
 });
 test('canonical key routes are unique', () => {
 	const routes = Object.entries(keys).map(([name, entry]) => keySlug(name, entry));

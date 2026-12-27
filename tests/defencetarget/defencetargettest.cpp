@@ -102,7 +102,7 @@ int main(void)
 	Check(every_period, "a look falls in every guard period, at most two");
 	Check(Look_Due(1, 0, 0) && Look_Due(3, 0, 1), "a guard rate of nothing looks on every frame");
 
-	ExploredGrid<512, 512> ground;
+	ExploredGrid ground;
 	Check(!ground.Test(10, 10) && ground.Digest() == 0, "no ground is explored at first");
 	ground.Set(10, 10);
 	ground.Set(511, 511);
@@ -113,11 +113,11 @@ int main(void)
 	ground.Set(10, 10);
 	Check(digest != 0 && ground.Digest() == digest, "seeing the same ground again changes nothing");
 
-	ExploredGrid<512, 512> other;
+	ExploredGrid other;
 	other.Set(511, 511);
 	other.Set(10, 10);
 	Check(other.Digest() == digest, "the digest does not depend on the order");
-	ExploredGrid<512, 512> loaded;
+	ExploredGrid loaded;
 	loaded.Set(3, 3);
 	loaded.Set_Pairs(ground.Pairs());
 	Check(loaded.Digest() == digest && loaded.Test(10, 10) && loaded.Test(511, 511) && !loaded.Test(3, 3), "saved ground comes back as it was");
@@ -125,6 +125,19 @@ int main(void)
 	Check(ground.Digest() == 0 && !ground.Test(10, 10) && ground.Pairs().empty(), "cleared ground is dark");
 	ground.Set_All();
 	Check(ground.Test(0, 0) && ground.Test(511, 511) && ground.Test(300, 17), "a revealed map is explored everywhere");
+
+	ExploredGrid small;
+	ExploredGrid wide(1024);
+	small.Set(300, 17);
+	wide.Set(300, 17);
+	wide.Set(998, 750);
+	Check(wide.Test(998, 750) && !small.Test(998, 750), "the ground of a larger map is explored past 512");
+	wide.Fit(1024);
+	Check(wide.Test(300, 17), "ground fitted to its own size stays explored");
+	wide.Fit(512);
+	Check(wide.Digest() == 0 && !wide.Test(300, 17), "ground fitted to another size is dark");
+	wide.Set_Pairs(small.Pairs());
+	Check(wide.Digest() == small.Digest() && wide.Test(300, 17), "a small map's saved ground and digest do not depend on what came before");
 
 	std::printf("%d failures\n", Failures);
 	return(Failures == 0 ? 0 : 1);

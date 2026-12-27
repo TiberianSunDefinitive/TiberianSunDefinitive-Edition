@@ -1,6 +1,6 @@
 ---
 key: PlayerLeft
-summary: Sound played in a network lobby when a player drops out of the game being set up.
+summary: Sound played in the classic network lobby when a player drops out of the game being set up.
 see_also: [PlayerJoined, GameForming, GameClosed, OptionsChanged]
 when_omitted:
   kind: value
@@ -12,4 +12,4 @@ when_omitted:
 PlayerLeft=PLYRLEFT ; a sound ID registered in SOUND.INI
 ```
 
-The sound belongs to the LAN lobby and is played without a position. It marks a sign-off arriving for somebody in the player list, and only once the local player's own join has been confirmed; a sign-off from someone who was in the chat list rather than the game is silent. It plays once per matching entry removed.
+The sound belongs to the [classic network lobby](/systems/cncnet-lobby/#classic-network-lobby) and is played without a position. The host hears it when a player in the game signs off, and a guest hears it when the host's list no longer names a player the guest's list still had. It plays once for each player removed. The host hears nothing when it kicks a player, and a player who leaves the chat list is silent for everybody.

@@ -62,8 +62,30 @@ struct Decoded {
 	std::list<int>::iterator Lru;
 };
 
+struct PackFile {
+	FILE * Handle = nullptr;
+	PackFile(void) = default;
+	PackFile(PackFile const &) = delete;
+	PackFile & operator=(PackFile const &) = delete;
+	PackFile(PackFile && other) noexcept : Handle(other.Handle) { other.Handle = nullptr; }
+	PackFile & operator=(PackFile && other) noexcept
+	{
+		if (this != &other) {
+			if (Handle != nullptr) std::fclose(Handle);
+			Handle = other.Handle;
+			other.Handle = nullptr;
+		}
+		return *this;
+	}
+	~PackFile(void)
+	{
+		if (Handle != nullptr) std::fclose(Handle);
+	}
+};
+
 bool _Indexed = false;
 std::vector<std::string> _PackPaths;
+std::vector<PackFile> _PackFiles;
 std::vector<PackEntry> _Entries;
 std::unordered_map<std::string, int> _ByName;
 // Retrieved art: pointer -> (entry, name hash), -1 for "no entry". The hash catches shape memory
@@ -136,6 +158,7 @@ void Index_Dir(std::string const & dir)
 		}
 		int const pack = int(_PackPaths.size());
 		_PackPaths.push_back(path);
+		_PackFiles.emplace_back();
 		for (uint32_t k = 0; k < hdr[1]; ++k) {
 			uint8_t const * p = index.data() + size_t(k) * ENTRY_SIZE;
 			char name[33] = {};
@@ -242,8 +265,15 @@ bool Decompress(uint8_t codec, std::vector<uint8_t> const & src, std::vector<uin
 	}
 	if (decompress == nullptr || wss == nullptr) return false;
 	ULONG cw = 0, fw = 0;
-	if (wss(USHORT(codec), &cw, &fw) != 0) return false;
-	std::vector<uint8_t> work(std::max<ULONG>(fw, 1));
+	static ULONG work_size[5] = {};
+	static std::vector<uint8_t> work;
+	if (work_size[codec] == 0) {
+		if (wss(USHORT(codec), &cw, &fw) != 0) return false;
+		work_size[codec] = std::max<ULONG>(fw, 1);
+	}
+	if (work.size() < work_size[codec]) {
+		work.resize(work_size[codec]);
+	}
 	ULONG final_size = 0;
 	LONG const st = decompress(USHORT(codec), dst.data(), ULONG(dst.size()), const_cast<PUCHAR>(src.data()), ULONG(src.size()), &final_size, work.data());
 	return st == 0 && final_size == dst.size();
@@ -273,12 +303,17 @@ Decoded * Decode(int entry)
 		return &found->second;
 	}
 	PackEntry const & e = _Entries[size_t(entry)];
-	if (e.Raw == 0 || e.Raw > 64u * 1024u * 1024u || e.Pack < 0) return nullptr;
+	if (e.Raw == 0 || e.Raw > 64u * 1024u * 1024u || e.Pack < 0 || size_t(e.Pack) >= _PackFiles.size()) return nullptr;
+	PackFile & pf = _PackFiles[size_t(e.Pack)];
+	if (pf.Handle == nullptr) {
+		pf.Handle = std::fopen(_PackPaths[size_t(e.Pack)].c_str(), "rb");
+		if (pf.Handle == nullptr) return nullptr;
+	}
 	std::vector<uint8_t> packed(e.Packed);
-	FILE * f = std::fopen(_PackPaths[size_t(e.Pack)].c_str(), "rb");
-	if (f == nullptr) return nullptr;
-	bool ok = std::fseek(f, long(e.Offset), SEEK_SET) == 0 && std::fread(packed.data(), 1, packed.size(), f) == packed.size();
-	std::fclose(f);
+	bool ok = _fseeki64(pf.Handle, static_cast<__int64>(e.Offset), SEEK_SET) == 0 && std::fread(packed.data(), 1, packed.size(), pf.Handle) == packed.size();
+	if (!ok) {
+		std::clearerr(pf.Handle);
+	}
 	Decoded d;
 	d.Bytes.resize(e.Raw);
 	if (!ok || !Decompress(e.Codec, packed, d.Bytes)) {
@@ -315,6 +350,21 @@ Decoded * Decode(int entry)
 	stored.Lru = _LruList.begin();
 	Evict_To(GpuMaterialLook::RESIDENT_BUDGET, entry);
 	return &_Decoded[entry];
+}
+
+bool Frame_Of(int entry, int frame, GpuMaterialFrame & out)
+{
+	Decoded * d = Decode(entry);
+	if (d == nullptr || frame < 0 || frame >= int(d->Frames.size())) return false;
+	DecodedFrame const & fr = d->Frames[size_t(frame)];
+	if (fr.W <= 0 || fr.H <= 0) return false;
+	out.X = fr.X;
+	out.Y = fr.Y;
+	out.W = fr.W;
+	out.H = fr.H;
+	out.Category = _Entries[size_t(entry)].Category;
+	out.Texels = d->Bytes.data() + fr.At;
+	return true;
 }
 
 }	// namespace
@@ -370,17 +420,19 @@ bool GpuMaterial_Find_Frame(void const * shp_memory, int frame, GpuMaterialFrame
 	if (hdr[1] != short(pe.CanvasW) || hdr[2] != short(pe.CanvasH) || hdr[3] != short(pe.Frames) || frame < 0 || frame >= int(pe.Frames)) {
 		return false;		// Memory reused for other art since: no material.
 	}
-	Decoded * d = Decode(entry);
-	if (d == nullptr || frame >= int(d->Frames.size())) return false;
-	DecodedFrame const & fr = d->Frames[size_t(frame)];
-	if (fr.W <= 0 || fr.H <= 0) return false;
-	out.X = fr.X;
-	out.Y = fr.Y;
-	out.W = fr.W;
-	out.H = fr.H;
-	out.Category = pe.Category;
-	out.Texels = d->Bytes.data() + fr.At;
-	return true;
+	return Frame_Of(entry, frame, out);
+}
+
+
+bool GpuMaterial_Find_Named(char const * name, int canvas_w, int canvas_h, int frames, int frame, GpuMaterialFrame & out)
+{
+	if (name == nullptr) return false;
+	Ensure_Indexed();
+	auto const it = _ByName.find(Upper(name));
+	if (it == _ByName.end()) return false;
+	PackEntry const & pe = _Entries[size_t(it->second)];
+	if (int(pe.CanvasW) != canvas_w || int(pe.CanvasH) != canvas_h || int(pe.Frames) != frames) return false;
+	return Frame_Of(it->second, frame, out);
 }
 
 
@@ -412,6 +464,7 @@ void GpuMaterial_Reset(void)
 {
 	_Indexed = false;
 	_PackPaths.clear();
+	_PackFiles.clear();
 	_Entries.clear();
 	_ByName.clear();
 	_Seen.clear();

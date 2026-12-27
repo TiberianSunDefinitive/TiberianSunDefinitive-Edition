@@ -340,7 +340,7 @@ HRESULT LocomotionClass::Load_Members(IStream * stream)
 	}
 
 	assert(id != 0);
-	Swizzle_Here_I_Am(id, this);
+	Swizzler.Here_I_Am(id, this, true);
 
 	savestream.Set_Context(typeid(*this).name(), id);
 	Serialize(savestream);

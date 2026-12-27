@@ -7,6 +7,7 @@
 #include "_map.h"
 #include "cell.h"
 #include "dbgprint.h"
+#include "gpufield.h"
 #include "globals.h"
 #include "house.h"
 #include "infantry.h"
@@ -16,6 +17,7 @@
 #include "unit.h"
 #include <bgfx/bgfx.h>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -34,8 +36,7 @@
 
 namespace {
 
-constexpr int FIELD_CELLS = 512;
-constexpr int FIELD_N = FIELD_CELLS * GpuGrassLook::FIELD_PER_CELL;
+int FIELD_N = GpuField::SIDE_SMALL * GpuGrassLook::FIELD_PER_CELL;		// Texels a side; follows gpufield.h Side (Field_Reset).
 constexpr float KIND_GREEN = GpuGroundLook::KIND_FIRST + float(GROUND_GREEN);
 constexpr float KIND_LAT_GREEN = GpuGroundLook::KIND_FIRST + float(GROUND_LAT_GREEN);
 constexpr int INSTANCE_FLOATS = 12;
@@ -68,7 +69,7 @@ struct Trail
 	float Strength;		// 0 .. 1 at that stamp.
 };
 std::unordered_map<uint32_t, Trail> _Trails;
-int _DirtyX0 = FIELD_N, _DirtyY0 = FIELD_N, _DirtyX1 = -1, _DirtyY1 = -1;
+int _DirtyX0 = INT_MAX, _DirtyY0 = INT_MAX, _DirtyX1 = -1, _DirtyY1 = -1;
 bool _FieldFull = true;
 double _LastSeconds = -1.0;
 
@@ -82,6 +83,7 @@ void Dirty(int x, int y)
 
 void Field_Reset(void)
 {
+	FIELD_N = GpuField::Side * GpuGrassLook::FIELD_PER_CELL;
 	_Field.assign(size_t(FIELD_N) * size_t(FIELD_N) * 2u, 0);
 	for (size_t i = 0; i < _Field.size(); i += 2) {
 		_Field[i] = 255;
@@ -195,7 +197,7 @@ void Field_Upload(void)
 		}
 		bgfx::updateTexture2D(_FieldTex, 0, 0, uint16_t(_DirtyX0), uint16_t(_DirtyY0), uint16_t(w), uint16_t(h), mem);
 	}
-	_DirtyX0 = _DirtyY0 = FIELD_N;
+	_DirtyX0 = _DirtyY0 = INT_MAX;
 	_DirtyX1 = _DirtyY1 = -1;
 }
 
@@ -318,10 +320,21 @@ void GpuGrass_Shutdown(void)
 }
 
 
-void GpuGrass_Prepare(float const * instances, uint32_t count, bool on)
+void GpuGrass_Drop_Field(void)
+{
+	Release(_FieldTex);
+	std::vector<uint8_t>().swap(_Field);
+	_Trails.clear();
+	_DirtyX0 = _DirtyY0 = INT_MAX;
+	_DirtyX1 = _DirtyY1 = -1;
+}
+
+
+void GpuGrass_Prepare(float const * instances, uint32_t count, bool on,
+	float const * extra_instances, uint32_t extra_count)
 {
 	_Blades.clear();
-	if (!_Ready || !on || instances == nullptr) {
+	if (!_Ready || !on || (instances == nullptr && extra_instances == nullptr)) {
 		static int off_count = 0;
 		if ((off_count++ % 600) == 0) {
 			DebugString("[GRASS] no blades this frame (ready %d, ground shading %d)\n", _Ready ? 1 : 0, on ? 1 : 0);
@@ -329,35 +342,40 @@ void GpuGrass_Prepare(float const * instances, uint32_t count, bool on)
 		return;
 	}
 	double const now = RenderInterp::Game_Seconds();
-	if (_LastSeconds >= 0.0 && now < _LastSeconds - 1.0) {
-		Field_Reset();		// A new game or a load: no trail carries over.
+	if (_Field.empty() || (_LastSeconds >= 0.0 && now < _LastSeconds - 1.0)) {
+		Field_Reset();		// A new game or a load: no trail carries over. Empty: the fields' side changed.
 	}
 	_LastSeconds = now;
 
-	for (uint32_t i = 0; i < count; ++i) {
-		float const * t = instances + size_t(i) * INSTANCE_FLOATS;
-		int const flags = int(t[10]);
-		float const code = t[11];
-		float const rest = std::floor(code / 64.0f);
-		float const kind = code - rest * 64.0f;
-		bool const use_z = (flags & 1) != 0;
-		bool const extra = (flags & 2) != 0;
-		int const ramp = (flags >> 2) & 31;
-		bool const inside = (flags & 128) != 0;
-		if (!use_z || extra || ramp != 0 || !inside || (kind != KIND_GREEN && kind != KIND_LAT_GREEN)) {
-			continue;
+	auto add_batch = [&](float const * buf, uint32_t n) {
+		if (buf == nullptr || n == 0) {
+			return;
 		}
-		int const cy = int(rest) / FIELD_CELLS;
-		int const cx = int(rest) - cy * FIELD_CELLS;
-		Cell const c(cx, cy);
-		if (!Map.Is_Valid(c)) {
-			continue;
+		for (uint32_t i = 0; i < n; ++i) {
+			float const * t = buf + size_t(i) * INSTANCE_FLOATS;
+			int const flags = int(t[10]);
+			int const kind = GpuField::Instance_Kind(t[9]);
+			bool const use_z = (flags & 1) != 0;
+			bool const extra = (flags & 2) != 0;
+			int const ramp = (flags >> 2) & 31;
+			bool const inside = (flags & 128) != 0;
+			if (!use_z || extra || ramp != 0 || !inside || (kind != int(KIND_GREEN) && kind != int(KIND_LAT_GREEN))) {
+				continue;
+			}
+			int cx, cy;
+			GpuField::Instance_Cell(t[11], cx, cy);
+			Cell const c(cx, cy);
+			if (!Map.Is_Valid(c)) {
+				continue;
+			}
+			CellClass const & cc = Map[c];
+			bool const clear = cc.Overlay == OVERLAY_NONE && cc.Smudge == SMUDGE_NONE && cc.Cell_Building() == nullptr && cc.Cell_Terrain() == nullptr;
+			Set_Mask(cx, cy, clear);
+			_Blades.insert(_Blades.end(), t, t + INSTANCE_FLOATS);
 		}
-		CellClass const & cc = Map[c];
-		bool const clear = cc.Overlay == OVERLAY_NONE && cc.Smudge == SMUDGE_NONE && cc.Cell_Building() == nullptr && cc.Cell_Terrain() == nullptr;
-		Set_Mask(cx, cy, clear);
-		_Blades.insert(_Blades.end(), t, t + INSTANCE_FLOATS);
-	}
+	};
+	add_batch(instances, count);
+	add_batch(extra_instances, extra_count);
 
 	Stamp_Movers(Units, GpuGrassLook::TRAMPLE_RADIUS_VEHICLE, now);
 	Stamp_Movers(Infantry, GpuGrassLook::TRAMPLE_RADIUS_INFANTRY, now);
@@ -421,6 +439,7 @@ void GpuGrass_Submit(GpuGrassFrame const & f)
 	bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LEQUAL
 		| BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_SRC_ALPHA));
 	bgfx::setUniform(_Params, p, UNIFORM_ROWS);
+	GpuField_Bind();
 	bgfx::setVertexBuffer(0, _Vb);
 	bgfx::setIndexBuffer(_Ib);
 	bgfx::setInstanceDataBuffer(&idb);
@@ -435,6 +454,7 @@ void GpuGrass_Submit(GpuGrassFrame const & f)
 
 void GpuGrass_Init(void) {}
 void GpuGrass_Shutdown(void) {}
+void GpuGrass_Drop_Field(void) {}
 void GpuGrass_Prepare(float const *, uint32_t, bool) {}
 void GpuGrass_Stamp_Burrow(int, int, float) {}
 void GpuGrass_Submit(GpuGrassFrame const &) {}

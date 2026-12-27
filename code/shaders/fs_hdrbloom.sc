@@ -156,6 +156,13 @@ void main()
 		float beam = clamp(acc / 195.0, 0.0, 1.0);
 		float gnd_lit = smoothstep(se0.x - 32.0, se0.x + 32.0, wp.z);
 		beam *= mix(1.0, 0.55, gnd_lit);
+		if (u_grColor.z > 0.001) {
+			vec2 gpos = ws * vec2(1.0, 2.0) * (1.0 / 980.0) + vec2(clk * 0.011 + u_grColor.w, -clk * 0.007 + u_grColor.w * 0.61);
+			float g1 = Gr_Noise(gpos);
+			float g2 = Gr_Noise(gpos * 2.1 + vec2(17.3, 9.1));
+			float gap_pool = smoothstep(0.46, 0.78, 0.68 * g1 + 0.32 * g2);
+			beam *= mix(1.0, gap_pool, u_grColor.z);
+		}
 		gl_FragColor = vec4(beam, key / 65535.0, 0.0, 1.0);
 		return;
 	}

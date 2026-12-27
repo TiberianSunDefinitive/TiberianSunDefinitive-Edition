@@ -57,13 +57,16 @@ struct GpuGrassFrame
 
 void GpuGrass_Init(void);
 void GpuGrass_Shutdown(void);
+// Forgets the trample field and its texture: the fields' side has changed (GpuField_Follow_Map).
+void GpuGrass_Drop_Field(void);
 /*
  * Called when a frame's recording ends, while the game state it shows is current: picks the grass diamonds out of the
  * frame's terrain instances (12 floats each, gputerrain.cpp TerrainInstance), masks the cells the blades must leave alone
  * (overlays, smudges, structures, terrain objects) and stamps the trails of the ground units in view. on: the frame draws
  * the ground shading (true colour, Modern HD, not a compare frame) outside the snow theatre.
  */
-void GpuGrass_Prepare(float const * instances, uint32_t count, bool on);
+void GpuGrass_Prepare(float const * instances, uint32_t count, bool on,
+	float const * extra_instances = nullptr, uint32_t extra_count = 0);
 // Stamps a burrow disturbance into the grass trample field (render-only; blades flatten radially and recover over time).
 void GpuGrass_Stamp_Burrow(int lepton_x, int lepton_y, float radius_cells);
 // Submits the blades into the frame's object view, before any sprite; nothing when Prepare found no grass.

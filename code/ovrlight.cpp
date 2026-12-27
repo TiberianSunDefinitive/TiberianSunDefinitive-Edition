@@ -261,6 +261,9 @@ void SpotLightClass::Draw_It(void)
 			if (index < SpotLightClass::SPOTLIGHT_SURFACE_COUNT) {
 				index = index * Size / SpotLightClass::SPOTLIGHT_SURFACE_COUNT;
 			}
+			if (index < 0 || index >= SPOTLIGHT_SURFACE_COUNT + SPOTLIGHT_EXTRA_SURFACE_COUNT) {
+				return;
+			}
 			Surface * ssurf = SpotLightSurfaces[index];
 			int stride = dsurf->Stride();
 			bool overlapped = false;

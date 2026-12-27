@@ -212,6 +212,19 @@ int LeapFX::Sprite_Walk_Frame(UnitClass const & unit, int walk_frames)
 }
 
 
+LeapFXMath::Legs LeapFX::Legs_Of(UnitClass const & unit)
+{
+	Leap const * const leap = Find(unit);
+	if (leap == nullptr || !leap->Spring) {
+		return(LeapFXMath::Legs());
+	}
+	if (leap->Land >= 0 && Since(leap->Land) >= 0.0f) {
+		return(LeapFXMath::Spring_Legs_Land(Since(leap->Land), leap->Power));
+	}
+	return(LeapFXMath::Spring_Legs(Since(leap->Start), leap->Lead, leap->Air));
+}
+
+
 void LeapFX::Clear(void)
 {
 	_Leaps.clear();

@@ -160,6 +160,21 @@ void UDPInterfaceClass::Configure_Tunnel_V3(unsigned long local_id, unsigned lon
 
 
 /// <summary>
+/// Gives the interface the keys of the players it plays with.
+/// </summary>
+/// <param name="peers">One entry for each other player, or none for datagrams without a seal.</param>
+void UDPInterfaceClass::Configure_Seal(std::vector<PacketSeal::PeerType> const & peers)
+{
+	MatchSeal.Configure(peers);
+	if (MatchSeal.Is_Active()) {
+		DebugString("Every datagram of this match carries a seal, for %d other player(s)\n", static_cast<int>(peers.size()));
+	} else {
+		DebugString("The datagrams of this match carry no seal\n");
+	}
+}
+
+
+/// <summary>
 /// Tells a version 3 tunnel where this machine is: the header alone, naming nobody as the
 /// recipient. The tunnel forgets a quiet machine, so this is repeated every few seconds.
 /// </summary>
@@ -251,6 +266,7 @@ int UDPInterfaceClass::Receive_From(char *buffer, int buffer_len, sockaddr_in *s
 		char tunnelled[TUNNEL_V3_HEADER_SIZE + WS_RECEIVE_BUFFER_LEN];
 		int rc = recvfrom(Socket, tunnelled, sizeof(tunnelled), 0, reinterpret_cast<sockaddr *>(source), &address_len);
 		if (rc == SOCKET_ERROR) return(SOCKET_ERROR);
+		if (source->sin_addr.s_addr != TunnelIP || source->sin_port != TunnelPort) return(SOCKET_ERROR);
 
 		// Only game data addressed to us: the tunnel's own messages and others' are dropped.
 		unsigned long header[2];
@@ -271,13 +287,14 @@ int UDPInterfaceClass::Receive_From(char *buffer, int buffer_len, sockaddr_in *s
 	int rc = recvfrom(Socket, tunnelled, sizeof(tunnelled), 0, reinterpret_cast<sockaddr *>(source), &address_len);
 
 	if (rc == SOCKET_ERROR) return(SOCKET_ERROR);
+	if (source->sin_addr.s_addr != TunnelIP || source->sin_port != TunnelPort) return(SOCKET_ERROR);
 
 	unsigned short header[2];
 	if (rc < (int)sizeof(header)) return(SOCKET_ERROR);
 	std::memcpy(header, tunnelled, sizeof(header));
 
-	// Anything too short to carry a header, or addressed to somebody else, is not ours.
-	if (rc <= TUNNEL_HEADER_SIZE || header[1] != TunnelID) {
+	// Anything too short to carry a header, addressed to somebody else or from nobody, is not ours.
+	if (rc <= TUNNEL_HEADER_SIZE || header[1] != TunnelID || header[0] == 0) {
 		return(SOCKET_ERROR);
 	}
 
@@ -374,6 +391,16 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 	LINGER ling;
 	struct 	sockaddr_in addr;
 
+	// A match with keys has one for every player it sends to.
+	if (MatchSeal.Is_Active()) {
+		for ( int i=0 ; i<BroadcastAddresses.Count() ; i++ ) {
+			if ( !MatchSeal.Knows(BroadcastAddresses[i]->Get_IP(), BroadcastAddresses[i]->Get_Port()) ) {
+				DebugString("No key for the player at %s\n", BroadcastAddresses[i]->As_String());
+				return(false);
+			}
+		}
+	}
+
 	/*
 	**	If Winsock is not initialised then do it now.
 	*/
@@ -402,6 +429,14 @@ bool UDPInterfaceClass::Open_Socket ( SOCKET )
 
 	if ( bind (Socket, (LPSOCKADDR)&addr, sizeof(addr) ) == SOCKET_ERROR) {
 		DebugString("Failed to bind the UDP socket - error code %d\n", LAST_ERROR);
+		Close_Socket ();
+		return(false);
+	}
+
+	// Fetch_Packets takes packets until none is left. An empty socket must not keep it waiting for the next one.
+	u_long nonblocking = 1;
+	if ( ioctlsocket (Socket, FIONBIO, &nonblocking) == SOCKET_ERROR ) {
+		DebugString("Failed to set the UDP socket to non-blocking - error code %d\n", LAST_ERROR);
 		Close_Socket ();
 		return(false);
 	}
@@ -551,6 +586,10 @@ void UDPInterfaceClass::Broadcast (void *buffer, int buffer_len)
 		return;
 	}
 
+	// A message handled between two of the addresses can put another packet in the caller's buffer.
+	char copy[WS_INTERNET_BUFFER_LEN];
+	memcpy ( copy, buffer, buffer_len );
+
 	for ( int i=0 ; i<BroadcastAddresses.Count() ; i++ ) {
 
 		/*
@@ -564,7 +603,7 @@ void UDPInterfaceClass::Broadcast (void *buffer, int buffer_len)
 		/*
 		**	Copy the packet into the holding buffer.
 		*/
-		memcpy ( packet->Buffer, buffer, buffer_len );
+		memcpy ( packet->Buffer, copy, buffer_len );
 		packet->BufferLen = buffer_len;
 
 		/*
@@ -598,6 +637,98 @@ void UDPInterfaceClass::Broadcast (void *buffer, int buffer_len)
 }
 
 
+/// <summary>
+/// Takes the oldest packet that waits at the socket and puts it among those to be read, unless it is refused.
+/// </summary>
+/// <returns>bool; Was there one, so that more may wait?</returns>
+bool UDPInterfaceClass::Take_Packet(void)
+{
+	sockaddr_in addr;
+
+	// Receive_From gives the same answer for an empty socket and for a packet it refuses. The error tells them apart.
+	WSASetLastError (0);
+	int rc = Receive_From ( (char*)ReceiveBuffer, sizeof (ReceiveBuffer), &addr );
+	if (rc == SOCKET_ERROR) {
+		int const error = LAST_ERROR;
+		if (error == WSAEWOULDBLOCK) return(false);
+		Clear_Socket_Error (Socket);
+		return(error == 0 || error == WSAEMSGSIZE || error == WSAECONNRESET || error == WSAENETRESET);
+	}
+
+	if (MatchSeal.Is_Active()) {
+		std::uint32_t address = addr.sin_addr.s_addr;
+		std::uint16_t port = addr.sin_port;
+		std::span<unsigned char const> const sealed(ReceiveBuffer, static_cast<std::size_t>(rc));
+		rc = static_cast<int>(MatchSeal.Open(address, port, sealed));
+		if (rc == 0) {
+			Record_Packet_Drop(MatchSeal.Is_Repeat(address, port, sealed) ? WS_DROP_SEEN_BEFORE : WS_DROP_BAD_SEAL);
+			return(true);
+		}
+		addr.sin_addr.s_addr = address;
+		addr.sin_port = port;
+	}
+
+	std::span<std::byte const> const datagram(reinterpret_cast<std::byte const *>(ReceiveBuffer), rc > 0 ? static_cast<std::size_t>(rc) : 0);
+	NetAdmission::DatagramResult const admission = NetAdmission::Admit_Datagram(datagram, WS_INTERNET_BUFFER_LEN);
+	if (!admission.Succeeded()) {
+		switch (admission.ErrorCode) {
+			case NetAdmission::Error::DATAGRAM_TOO_LARGE:
+				Record_Packet_Drop(WS_DROP_RECEIVE_TOO_LARGE);
+				break;
+			case NetAdmission::Error::BAD_CRC:
+				Record_Packet_Drop(WS_DROP_BAD_CRC);
+				break;
+			default:
+				Record_Packet_Drop(WS_DROP_RECEIVE_TOO_SHORT);
+				break;
+		}
+		return(true);
+	}
+
+	/*
+	**	Make sure this packet didn't come from us. If it did then throw it away. A seal
+	**	says that already, and another player's copy may run on this computer.
+	*/
+	for ( int i=0 ; !MatchSeal.Is_Active() && i<LocalAddresses.Count() ; i++ ) {
+		if ( ! memcmp (LocalAddresses[i], &addr.sin_addr.s_addr, 4) ) return(true);
+	}
+
+	/*
+	**	Create a new buffer and store this packet in it.
+	*/
+	WinsockBufferType * const packet = (WinsockBufferType *)Get_New_In_Buffer();
+	if (packet == NULL) {
+		return(true);
+	}
+	packet->BufferLen = static_cast<int>(admission.Payload.size());
+	packet->CRC = admission.WireCRC;
+	memcpy(packet->Buffer, admission.Payload.data(), admission.Payload.size());
+
+	/*
+	**	Copy the address data into the holding buffer address area.
+	*/
+	IPXAddressClass source(addr.sin_addr.s_addr, addr.sin_port);
+	memset ( packet->Address, 0, sizeof (packet->Address) );
+	memcpy ( packet->Address, &source, sizeof (source) );
+
+	/*
+	**	Add the holding buffer to the packet list.
+	*/
+	InBuffers.Add (packet);
+	return(true);
+}
+
+
+/// <summary>
+/// Puts the packets that wait at the socket among those to be read. Only so many at once, so that a flood
+/// cannot keep the game here.
+/// </summary>
+void UDPInterfaceClass::Fetch_Packets(void)
+{
+	for (int i = 0; i < WS_MAX_FETCH && Take_Packet(); i++) {}
+}
+
+
 /***********************************************************************************************
  * TMC::Message_Handler -- Message handler function for Winsock related messages               *
  *                                                                                             *
@@ -612,11 +743,10 @@ void UDPInterfaceClass::Broadcast (void *buffer, int buffer_len)
  * HISTORY:                                                                                    *
  *    3/20/96 3:05PM ST : Created                                                              *
  *=============================================================================================*/
-int UDPInterfaceClass::Message_Handler(HWND, UINT message, UINT, LONG lParam)
+int UDPInterfaceClass::Message_Handler(HWND window, UINT message, UINT, LONG lParam)
 {
 	struct 	sockaddr_in addr;
 	int	 	rc;
-	int		addr_len;
 	WinsockBufferType *packet;
 
 	/*
@@ -642,64 +772,20 @@ int UDPInterfaceClass::Message_Handler(HWND, UINT message, UINT, LONG lParam)
 				return(0);;
 			}
 
-			/*
-			**	Call the Winsock recvfrom function to get the outstanding packet.
-			*/
-			rc = Receive_From ( (char*)ReceiveBuffer, sizeof (ReceiveBuffer), &addr );
-			if (rc == SOCKET_ERROR) {
-				Clear_Socket_Error (Socket);
-				return(0);;
-			}
-
-			std::span<std::byte const> const datagram(reinterpret_cast<std::byte const *>(ReceiveBuffer), rc > 0 ? static_cast<std::size_t>(rc) : 0);
-			NetAdmission::DatagramResult const admission = NetAdmission::Admit_Datagram(datagram, WS_INTERNET_BUFFER_LEN);
-			if (!admission.Succeeded()) {
-				switch (admission.ErrorCode) {
-					case NetAdmission::Error::DATAGRAM_TOO_LARGE:
-						Record_Packet_Drop(WS_DROP_RECEIVE_TOO_LARGE);
-						break;
-					case NetAdmission::Error::BAD_CRC:
-						Record_Packet_Drop(WS_DROP_BAD_CRC);
-						break;
-					default:
-						Record_Packet_Drop(WS_DROP_RECEIVE_TOO_SHORT);
-						break;
+			// Winsock sends another of these messages for each packet taken while more wait, so a fetch leaves many of them
+			// behind. This one stands for all: with several under way the message loop would go on as long as packets come.
+			MSG more;
+			while ( PeekMessage (&more, window, WM_UDPASYNCEVENT, WM_UDPASYNCEVENT, PM_REMOVE) ) {
+				if ( more.message == WM_QUIT ) {
+					// Windows gives this one out whatever it is asked for. It goes back for the loop it is meant for.
+					PostQuitMessage (static_cast<int>(more.wParam));
+					break;
 				}
-				return(0);
-			}
-
-			{
-
-				/*
-				**	Make sure this packet didn't come from us. If it did then throw it away.
-				*/
-				for ( int i=0 ; i<LocalAddresses.Count() ; i++ ) {
-					if ( ! memcmp (LocalAddresses[i], &addr.sin_addr.s_addr, 4) ) return(0);
+				if ( WSAGETSELECTEVENT(more.lParam) != FD_READ ) {
+					Message_Handler (window, more.message, static_cast<UINT>(more.wParam), static_cast<LONG>(more.lParam));
 				}
-
-				/*
-				**	Create a new buffer and store this packet in it.
-				*/
-				packet = (WinsockBufferType *)Get_New_In_Buffer();
-				if (packet == NULL) {
-					return(0);
-				}
-				packet->BufferLen = static_cast<int>(admission.Payload.size());
-				packet->CRC = admission.WireCRC;
-				memcpy(packet->Buffer, admission.Payload.data(), admission.Payload.size());
-
-					/*
-					**	Copy the address data into the holding buffer address area.
-					*/
-					IPXAddressClass source(addr.sin_addr.s_addr, addr.sin_port);
-					memset ( packet->Address, 0, sizeof (packet->Address) );
-					memcpy ( packet->Address, &source, sizeof (source) );
-
-					/*
-					**	Add the holding buffer to the packet list.
-					*/
-					InBuffers.Add (packet);
 			}
+			Take_Packet();
 			return(0);
 		}
 
@@ -742,19 +828,21 @@ int UDPInterfaceClass::Message_Handler(HWND, UINT message, UINT, LONG lParam)
 			addr.sin_port = destination.Get_Port() != 0 ? destination.Get_Port()
 				: (unsigned short) htons ( DestinationPortSet ? DestinationPort : (unsigned short)WestwoodOnline_PortNumber );
 
-			/*
-			**	Send it.
-			**	If we get a WSAWOULDBLOCK error it means that Winsock is unable to accept the packet
-			**	at this time. In this case, we clear the socket error and just exit. Winsock will
-			**	send us another WRITE message when it is ready to receive more data.
-			*/
-			rc = Send_To ( ((char const *)packet->Buffer) - sizeof(packet->CRC), packet->BufferLen + sizeof(packet->CRC), &addr );
+			// Send it. A datagram Windows does not take, because its buffer is full or the network is away, counts as lost: kept,
+			// it would hold up all the later ones.
+			if (MatchSeal.Is_Active()) {
+				unsigned char sealed[sizeof(packet->CRC) + WS_INTERNET_BUFFER_LEN + PacketSeal::TRAILER_SIZE];
+				std::size_t length = packet->BufferLen + sizeof(packet->CRC);
+				memcpy (sealed, packet->Buffer - sizeof(packet->CRC), length);
+				length = MatchSeal.Seal(addr.sin_addr.s_addr, addr.sin_port, sealed, length);
+				if (length == 0) Record_Packet_Drop(WS_DROP_SEND_ADDRESS);
+				rc = length > 0 ? Send_To ((char const *)sealed, static_cast<int>(length), &addr) : 0;
+			} else {
+				rc = Send_To ( ((char const *)packet->Buffer) - sizeof(packet->CRC), packet->BufferLen + sizeof(packet->CRC), &addr );
+			}
 
-			if (rc == SOCKET_ERROR){
-				if (LAST_ERROR != WSAEWOULDBLOCK) {
-					Clear_Socket_Error (Socket);
-					return(0);
-				}
+			if (rc == SOCKET_ERROR && LAST_ERROR != WSAEWOULDBLOCK) {
+				Clear_Socket_Error (Socket);
 			}
 
 			/*

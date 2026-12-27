@@ -24,6 +24,8 @@
 #include "mark.hh"
 #include "move.hh"
 
+class CRCEngine;
+
 class HoverLocomotionClass : public LocomotionClass
 {
 		typedef LocomotionClass BASECLASS;
@@ -39,6 +41,7 @@ class HoverLocomotionClass : public LocomotionClass
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
+		void Compute_CRC(CRCEngine & crc) const;
 
 		virtual HRESULT STDMETHODCALLTYPE Link_To_Object(void *pointer) override;
 		virtual boolean STDMETHODCALLTYPE Is_Moving(void) override;
@@ -62,6 +65,9 @@ class HoverLocomotionClass : public LocomotionClass
 
 		void Fire(void);
 		void Set_Throttle(double throttle) {Acceleration = throttle;}
+		int Drift_X_Q8(void) const { return(DriftX_Q8); }
+		int Drift_Y_Q8(void) const { return(DriftY_Q8); }
+		bool Has_Hover_Dyn(void) const { return(HasHoverDyn); }
 
 	private:
 
@@ -141,6 +147,12 @@ class HoverLocomotionClass : public LocomotionClass
 
 		// Frame before which a RestsOnGround unit may not settle, pushed on while it is in combat.
 		int CombatHoldUntil;
+
+		// Deterministic Q8 sub-cell cushion drift state (vehicledynamics.h), saved at Flight_And_Vehicle_Dynamics.
+		int DriftX_Q8;
+		int DriftY_Q8;
+		unsigned short PrevMoveDir16;
+		bool HasHoverDyn;
 
 		/*---------------------------------------------------------------------
 		**	Member function prototypes.

@@ -14,8 +14,10 @@ The generator carves the map into regions and then repeatedly splits any dry reg
 RegionSize=20
 ```
 
-A region is split while it holds more cells than a tenth of the playable area's width times its height, plus a hundredth of that product per point. The playable area holds about twice that product in cells, so the limit works out at roughly a twentieth of the map at `0` and a little over half of it at `100`. A region small enough to keep is marked so that it is never examined again, and a region holding water is never split at all.
+The higher the figure, the more cliffs. A region is split while it holds more cells than a tenth of the playable area's width times its height, plus a hundredth of that product for every point the figure stays below `100`. The playable area holds about twice that product in cells, so the limit works out at a little over half of the map at `0` and roughly a twentieth of it at `100`. On the Pacific Northwest biome it is half of that. A region small enough to keep is marked so that it is never examined again, and a region holding water is never split at all.
+
+The figure also gives the number of [half plateaus](/systems/map-generation/#half-plateaus) and [mountain ranges](/systems/map-generation/#mountains). A higher one gives more of both, and `0` gives none.
 
 :::caution[The setting does nothing at all on the tundra biome]
-The splitting pass is skipped outright when [`Biome`](/keys/biome/) is `0`, the tundra, so on a tundra map the figure changes nothing whatever it is set to. On every other biome the figure stays live across its whole range: even at `100` the limit reaches only a little over half the map, so a single large region is still broken up.
+The splitting pass is skipped outright when [`Biome`](/keys/biome/) is `0`, the tundra, so on a tundra map the figure changes nothing whatever it is set to. On every other biome the figure stays live across its whole range: even at `0` the limit reaches only a little over half the map, so a single large region is still broken up.
 :::

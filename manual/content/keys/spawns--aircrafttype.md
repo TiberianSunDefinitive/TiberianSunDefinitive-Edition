@@ -9,7 +9,7 @@ when_omitted:
   value: "none"
 ---
 
-Read from the techno type's `RULES.INI` section. Names the `AircraftType` created and launched by this unit or building when a `Spawner=yes` weapon fires. Requires a positive `SpawnsNumber=` to activate.
+Read from the techno type's `RULES.INI` section. Names the `AircraftType` created and launched by this unit or building when a `Spawner=yes` weapon fires. Requires a positive `SpawnsNumber=` to activate. An aircraft that names its own type here, or whose craft lead back to it, launches none.
 
 ```ini title="rules.ini"
 [CARRIER]

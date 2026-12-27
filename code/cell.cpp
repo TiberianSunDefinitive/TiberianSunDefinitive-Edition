@@ -77,6 +77,8 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "ambience.h"
+#include "archbridge.h"
+#include "suspension.h"
 
 #include "cell.h"
 #include "cheats.h"
@@ -132,9 +134,11 @@
 #include "narrowhigh.h"
 #include "bridgeimpact.h"
 #include "objecttint.h"
+#include "occupychain.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "rules.h"
+#include "rmgramps_tables.h"
 #include "veinslope.h"
 #include "savestream.h"
 #include "scheme.h"
@@ -143,6 +147,7 @@
 #include "shapeset.h"
 #include "spritefx.h"
 #include "damagefx.h"
+#include "elevrail.h"
 #include "cratetally.h"
 #include "cratefallback.h"
 #include "smudtype.h"
@@ -153,13 +158,16 @@
 #include "survivorpick.h"
 #include "tactical.h"
 #include "tag.h"
+#include "tc_engine_glue.h"
 #include "terrain.h"
+#include "theatertraits.h"
 #include "tiberium.h"
 #include "tiboverlay.h"
 #include "tibspreadstage.h"
 #include "tileallowlist.h"
 #include "tracker.h"
 #include "tube.h"
+#include "tunnelroof.h"
 #include "tunneltraffic.h"
 #include "wallslope.h"
 #include "watertunnel.h"
@@ -175,6 +183,7 @@
 #include "ramp.hh"
 #include "tube.hh"
 #include "halfcliff.h"
+#include "leaverubble.h"
 
 #include <algorithm>
 #include <cmath>
@@ -374,7 +383,7 @@ int CellClass::Preview_Cell_Color(unsigned char & unknown, bool terrainonly) con
 	unknown = 0;
 	BuildingClass * obj = Cell_Building();
 
-	if (!terrainonly && obj != NULL && !obj->Class->IsInvisible && !obj->Class->IsInvisibleInGame && obj->Visual_Character() != VISUAL_HIDDEN) {
+	if (!terrainonly && obj != NULL && !obj->Class->IsInvisible && !obj->Class->IsInvisibleInGame && !obj->IsRubble && obj->Visual_Character() != VISUAL_HIDDEN) {
 		ColorScheme * owner_scheme = ColorSchemes[obj->House->Scheme];
 		unsigned int color = owner_scheme->Converter->Convert_Pixel(owner_scheme->Color);
 		return((color << 16) | color);
@@ -468,15 +477,12 @@ IsoTileRecord const * CellClass::Terrain_Art(void) const
  *=============================================================================================*/
 void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 {
-	static const float _arr1[] = { 1.0f, 0.8f };
-	static const float _arr2[] = { 1.6f, 1.1f };
-
 	/*
 	 * A terrain object (tree, etc.) overrides the cell color with its own radar color.
 	 */
 	TerrainClass * tptr = Cell_Terrain();
 	if (tptr != NULL) {
-		highcolor = lowcolor = tptr->Class->RadarColor;
+		highcolor = lowcolor = tptr->Class->Radar_Color();
 		return;
 	}
 
@@ -513,6 +519,9 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 		 */
 		if (otype->CellAnim != NULL) {
 			ShapeSet * shape = (ShapeSet *)otype->CellAnim->Get_Image_Data();
+			if (shape == NULL) {
+				return;
+			}
 			highcolor = lowcolor = shape->Get_Color(OverlayData);
 			return;
 		}
@@ -577,18 +586,20 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 		next->Load_Tile_Image();
 	}
 
-	if (((IsoTileSet *)next->ImageData)->Fetch_Record_Pointer_Unsafe(SubTile) != NULL) {
-		IsoTileRecord const * record = ((IsoTileSet *)next->ImageData)->Fetch_Record_Pointer_Unsafe(SubTile);
+	IsoTileSet const * const set = (IsoTileSet const *)next->ImageData;
+	IsoTileRecord const * const record = (set != NULL && SubTile < set->Tile_Count()) ? set->Fetch_Record_Pointer_Unsafe(SubTile) : NULL;
+	if (record != NULL) {
 		RGBClass lowest(record->LowColor.Red, record->LowColor.Green, record->LowColor.Blue);
 		RGBClass highest(record->HighColor.Red, record->HighColor.Green, record->HighColor.Blue);
 
-		lowest = RGBClass().Set(lowest, _arr1[Scen->Theater]);
-		highest = RGBClass().Set(highest, _arr1[Scen->Theater]);
+		TheaterTraitsType const & traits = Theater_Traits(Scen->Theater);
+		lowest = RGBClass().Set(lowest, traits.RadarLight);
+		highest = RGBClass().Set(highest, traits.RadarLight);
 
 		RGBClass lowres;
 		RGBClass hires;
-		lowres.Set(lowest, _arr2[Scen->Theater]);
-		hires.Set(highest, _arr2[Scen->Theater]);
+		lowres.Set(lowest, traits.RadarHeightLight);
+		hires.Set(highest, traits.RadarHeightLight);
 
 		lowcolor = RGBClass().Lerp(lowest, lowres, (double)Height / 12.0);
 		highcolor = RGBClass().Lerp(highest, hires, (double)Height / 12.0);
@@ -729,6 +740,35 @@ TerrainClass * CellClass::Cell_Terrain(bool bridge) const
 }
 
 
+/// <summary>
+/// Fetches the terrain object that stands in the way in this cell, passing over ground cover.
+/// </summary>
+/// <returns>Returns with a pointer to the terrain object, or NULL if there is none.</returns>
+TerrainClass * CellClass::Cell_Solid_Terrain(void) const
+{
+	for (ObjectClass * object = Cell_Terrain(); object != NULL; object = object->Next) {
+		if (object->RTTI == RTTI_TERRAIN && !Is_Ground_Cover(object)) {
+			return((TerrainClass *)object);
+		}
+	}
+	return(NULL);
+}
+
+
+/// <summary>
+/// Fetches the first object on the ground of this cell that stands in the way, passing over ground cover.
+/// </summary>
+/// <returns>Returns with a pointer to the object, or NULL if the cell is free.</returns>
+ObjectClass * CellClass::Cell_Solid_Occupier(void) const
+{
+	ObjectClass * object = Cell_Occupier();
+	while (Is_Ground_Cover(object)) {
+		object = object->Next;
+	}
+	return(object);
+}
+
+
 /***********************************************************************************************
  * CellClass::Cell_Object -- Returns with clickable object in cell.                            *
  *                                                                                             *
@@ -767,7 +807,7 @@ ObjectClass * CellClass::Cell_Object(Point2D const & xy, bool bridge) const
 	if (ptr) {
 		return(ptr);
 	}
-	ptr = Cell_Terrain();
+	ptr = Cell_Solid_Terrain();
 	return(ptr);
 }
 
@@ -806,7 +846,7 @@ bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, Hous
 				return(false);
 			}
 
-			if (Cell_Terrain() != NULL) {
+			if (Cell_Solid_Terrain() != NULL) {
 				return(false);
 			}
 
@@ -925,7 +965,8 @@ bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, Hous
 		bool const slope_wall = what != NULL && what->IsWall && what->ToOverlay != NULL && what->ToOverlay->IsWall
 			&& Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && RuleGate::Walls_On_Slopes() && who != NULL && who->Is_Human_Player();
 		// ignore_ramp asks whether the cell would take pavement once levelled (paveplan.h).
-		if (Is_Bridge_Here() || WasUnderBridge || (Ramp != RAMP_NONE && !slope_wall && !ignore_ramp)) {
+		if (Is_Bridge_Here() || WasUnderBridge || (Ramp != RAMP_NONE && !slope_wall && !ignore_ramp)
+			|| Is_Tile_Closed_To_Building()) {
 			return(false);
 		}
 
@@ -936,7 +977,8 @@ bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, Hous
 		if (::Ground[Land_Type()].Cost[loco] == 0) {
 			return(false);
 		}
-		return(true);
+		// What moves by water passes a quay and lies at it; a structure placed on water does not stand there.
+		return(what == NULL || !Is_Set_Closed_To_Building());
 	}
 
 	return(true);
@@ -1032,6 +1074,11 @@ bool CellClass::Fixup_LAT(void)
 
 	IsometricTileType old_ittype = ITType;
 
+	// Walk paths (sets 200 to 204) are never overwritten by LAT fixups; neighbours still count them by Path_Ground.
+	if (HalfCliff::Is_Walk_Path(IsometricTileTypeClass::Further_Set(old_ittype))) {
+		return(false);
+	}
+
 	/*
 	 * Fix up rough LAT transition tiles.
 	 */
@@ -1042,6 +1089,7 @@ bool CellClass::Fixup_LAT(void)
 			CellClass const & cptr = Adjacent_Cell((FacingType)facing);
 			IsometricTileType ittype = cptr.ITType;
 			if (ittype != IsometricTileTypeClass::RoughTile && (ittype < cleartorough1 || ittype > cleartorough2)
+			&& HalfCliff::Path_Ground(IsometricTileTypeClass::Further_Set(ittype)) != HalfCliff::PathGround::ROUGH
 			&& !LatGen_Joins(ittype, IsometricTileTypeClass::RoughTile)) {
 				offset |= 1 << i;
 			}
@@ -1055,8 +1103,10 @@ bool CellClass::Fixup_LAT(void)
 	}
 
 	/*
-	 * Fix up sand LAT transition tiles.
+	 * Fix up sand LAT transition tiles. The pieces of a beach are drawn on sand and count as sand.
 	 */
+	IsometricTileType const beach1 = IsometricTileTypeClass::BeachPieceSet;
+	IsometricTileType const beach2 = IsometricTileType(beach1 + IsometricTileTypeClass::BeachPieceCount - 1);
 	IsometricTileType type;
 	if (cleartosand1 != ISOTILE_INVALID) {
 		type = ITType;
@@ -1067,6 +1117,9 @@ bool CellClass::Fixup_LAT(void)
 				CellClass const & cptr = Adjacent_Cell((FacingType)facing);
 				IsometricTileType ittype = cptr.ITType;
 				if (ittype != IsometricTileTypeClass::SandTile && (ittype < cleartosand1 || ittype > cleartosand2)
+				&& (beach1 == ISOTILE_INVALID || ittype < beach1 || ittype > beach2)
+				&& IsometricTileTypeClass::Further_Set(ittype) != HalfCliff::FURTHER_BEACH
+				&& HalfCliff::Path_Ground(IsometricTileTypeClass::Further_Set(ittype)) != HalfCliff::PathGround::SAND
 				&& !LatGen_Joins(ittype, IsometricTileTypeClass::SandTile)) {
 					offset |= 1 << i;
 				}
@@ -1092,6 +1145,7 @@ bool CellClass::Fixup_LAT(void)
 				CellClass const & cptr = Adjacent_Cell((FacingType)facing);
 				IsometricTileType ittype = cptr.ITType;
 				if (ittype != IsometricTileTypeClass::GreenTile && (ittype < cleartogreen1 || ittype > cleartogreen2)
+				&& HalfCliff::Path_Ground(IsometricTileTypeClass::Further_Set(ittype)) != HalfCliff::PathGround::GREEN
 				&& !LatGen_Joins(ittype, IsometricTileTypeClass::GreenTile)) {
 					offset |= 1 << i;
 				}
@@ -1362,7 +1416,7 @@ void CellClass::Recalc_Attributes(int cell_height)
 	if (overlay != OVERLAY_NONE) {
 		Land = OverlayTypes[overlay]->Land;
 		if (Land == LAND_WALL || Land == LAND_RAILROAD || OverlayTypes[overlay]->IsNoUseTileLandType) {
-			if (ITType != ISOTILE_NONE && ITType < IsometricTileTypes.Count()) {
+			if (ITType != ISOTILE_NONE && ITType >= ISOTILE_FIRST && ITType < IsometricTileTypes.Count()) {
 				IsometricTileTypeClass * itype = IsometricTileTypes[ITType];
 				Ramp = itype->Ramp_Type(SubTile);
 			}
@@ -1374,11 +1428,11 @@ void CellClass::Recalc_Attributes(int cell_height)
 				|| (Height + 4 <= Map[CellID + Cell(-1, +1)].Height)
 				|| (Height + 4 <= Map[CellID + Cell(+1, -1)].Height)) {
 					if (Rule->CliffBackImpassability == 2) {
-						Land = LAND_ROCK;
+						Land = Land_Behind_Cliff();
 					}
 				}
 				if (Rule->CliffBackImpassability == 2 && Is_Behind_Half_Cliff()) {
-					Land = LAND_ROCK;
+					Land = Land_Behind_Cliff();
 				}
 			}
 			Recalc_Passability();
@@ -1389,7 +1443,7 @@ void CellClass::Recalc_Attributes(int cell_height)
 		}
 	}
 
-	if (ITType >= IsometricTileTypes.Count()) {
+	if (ITType < ISOTILE_FIRST || ITType >= IsometricTileTypes.Count()) {
 		ITType = ISOTILE_NONE;
 	}
 
@@ -1418,11 +1472,11 @@ void CellClass::Recalc_Attributes(int cell_height)
 				|| (Height + 4 <= Map[CellID + Cell(-1, +1)].Height)
 				|| (Height + 4 <= Map[CellID + Cell(+1, -1)].Height)) {
 					if (Rule->CliffBackImpassability == 2 && Land == LAND_CLEAR) {
-						Land = LAND_ROCK;
+						Land = Land_Behind_Cliff();
 					}
 				}
 				if (Rule->CliffBackImpassability == 2 && Is_Behind_Half_Cliff()) {
-					Land = LAND_ROCK;
+					Land = Land_Behind_Cliff();
 				}
 			}
 			Recalc_Passability();
@@ -1452,29 +1506,9 @@ void CellClass::Recalc_Attributes(int cell_height)
 
 		if (Land == LAND_TUNNEL) {
 			if (Tube < TUBE_FIRST || Tube >= Tubes.Count()) {
-				int tile = ISOTILE_INVALID;
-				bool tunnel = false;
-
-				if (ITType >= IsometricTileTypeClass::Tunnels && ITType <= IsometricTileTypeClass::Tunnels + 3) {
-					tile = IsometricTileTypeClass::Tunnels;
-					tunnel = true;
-				} else if (ITType >= IsometricTileTypeClass::TrackTunnels && ITType <= IsometricTileTypeClass::TrackTunnels + 3) {
-					tile = IsometricTileTypeClass::TrackTunnels;
-					tunnel = true;
-				} else if (ITType >= IsometricTileTypeClass::DirtTunnels && ITType <= IsometricTileTypeClass::DirtTunnels + 3) {
-					tile = IsometricTileTypeClass::DirtTunnels;
-					tunnel = true;
-				} else if (ITType >= IsometricTileTypeClass::DirtTrackTunnels && ITType <= IsometricTileTypeClass::DirtTrackTunnels + 3) {
-					tile = IsometricTileTypeClass::DirtTrackTunnels;
-					tunnel = true;
-				}
-
-				if (tunnel) {
-					static FacingType _facings[5] = { FACING_E, FACING_S, FACING_W, FACING_N, FACING_NONE };
-					int tunnel_dir = ITType - tile;
-					if (tunnel_dir != -1) {
-						new TubeClass(CellID, _facings[tunnel_dir]);
-					}
+				TunnelSet::Tile const tunnel = IsometricTileTypeClass::Tunnel_At(ITType);
+				if (tunnel.Is_Floor()) {
+					new TubeClass(CellID, (FacingType)TunnelSet::Way_In(tunnel.Piece));
 				}
 			}
 		}
@@ -1490,11 +1524,9 @@ void CellClass::Recalc_Attributes(int cell_height)
 		if (!IsAnimAttached && itype->Anim != ANIM_NONE && itype->AttachesTo == SubTile) {
 			Coord anim_coord = Coord(CellID, LEVEL_LEPTON_H * Height) + TacticalMap->Pixel_To_Coord_Absolute(itype->Offset);
 			AnimTypeClass const * animtype = AnimTypes[itype->Anim];
-			bool const is_tuntop_back = animtype != NULL && (_stricmp(animtype->Name(), "TUNTOP01") == 0 || _stricmp(animtype->Name(), "TUNTOP02") == 0);
-			bool const is_tuntop_front = animtype != NULL && (_stricmp(animtype->Name(), "TUNTOP03") == 0 || _stricmp(animtype->Name(), "TUNTOP04") == 0);
 			ShapeFlags_Type anim_flags = ShapeFlags_Type(SHAPE_ZREAD | SHAPE_WIN_REL | SHAPE_CENTER);
 			int anim_zadjust = itype->ZAdjust;
-			if (is_tuntop_back || is_tuntop_front) {
+			if (animtype != NULL && TunnelRoof::Is_Roof(animtype->Name())) {
 				// Keep SHAPE_ZREAD only (no SHAPE_ZWRITE) so TUNTOP covers tunnel-mouth units without
 				// depth-occluding L6 plateau units or LAYER_TOP aircraft flying over the tunnel.
 				// The value is saved and in the anim's sync checksum, so it stays -45; a front roof is
@@ -1537,13 +1569,13 @@ void CellClass::Recalc_Attributes(int cell_height)
 		|| (Height + 4 <= Map[CellID + Cell(+1, -1)].Height)) {
 			if (Rule->CliffBackImpassability == 2) {
 				if (Land == LAND_CLEAR || Land == LAND_WATER || Land == LAND_BEACH || Land == LAND_ICE) {
-					Land = LAND_ROCK;
+					Land = Land_Behind_Cliff();
 				}
 			}
 		}
 		// The same row behind a half cliff, which stands two levels high (halfcliff.h).
 		if (Rule->CliffBackImpassability == 2 && (Land == LAND_CLEAR || Land == LAND_WATER || Land == LAND_BEACH || Land == LAND_ICE) && Is_Behind_Half_Cliff()) {
-			Land = LAND_ROCK;
+			Land = Land_Behind_Cliff();
 		}
 	}
 
@@ -1597,7 +1629,7 @@ void CellClass::Destroy_Bridge(BridgePart part, int lanes)
 			coord.Y += Random_Double(-0.5, 0.5) * 50;
 
 			bool const metal = Random_Double(0.0, 1.0) < 0.5;
-			if (lanes == 3 ? metal : lanes == 1) {
+			if ((lanes == 3 ? metal : lanes == 1) && Rule->MetallicDebris.Count() > 0) {
 				new AnimClass(Rule->MetallicDebris[Random_Pick(0, Rule->MetallicDebris.Count() - 1)], coord);
 			}
 
@@ -1751,7 +1783,10 @@ void CellClass::Set_Under_Bridge(FacingType facing, bool state, int lanes)
 	 */
 	if (facing == FACING_W) {
 		CellClass * back2 = &back->Adjacent_Cell(FACING_E);
-		back2->BridgeDeckCell = state ? this : NULL;
+		// A cell under another bridge keeps that bridge's deck.
+		if (!back2->IsUnderBridge) {
+			back2->BridgeDeckCell = state ? this : NULL;
+		}
 		back2->IsOvershadowed = state;
 	}
 }
@@ -1882,9 +1917,19 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 	 */
 	if (facing == FACING_W) {
 		CellClass * back2 = &back->Adjacent_Cell(FACING_E);
-		back2->BridgeDeckCell = state ? this : NULL;
+		// A cell under another bridge keeps that bridge's deck.
+		if (!back2->IsUnderBridge) {
+			back2->BridgeDeckCell = state ? this : NULL;
+		}
 		back2->IsOvershadowed = state;
 	}
+}
+
+
+/// Is this a terrain object that stands on more than the one cell it is placed at?
+static bool Has_Several_Cells(ObjectClass const * object)
+{
+	return(object->RTTI == RTTI_TERRAIN && object->Occupy_List()[0] != REFRESH_EOL && object->Occupy_List()[1] != REFRESH_EOL);
 }
 
 
@@ -1925,6 +1970,8 @@ void CellClass::Occupy_Down(ObjectClass * object, bool bridge)
 		}
 		optr->Next = object;
 		object->Next = NULL;
+	} else if (Has_Several_Cells(object)) {
+		OccupyChain::Put_Last(bridge ? BridgeOccupierPtr : OccupierPtr, object);
 	} else if (bridge) {
 		if (optr == NULL || optr->Next != object) {
 			object->Next = optr;
@@ -1953,7 +2000,7 @@ void CellClass::Occupy_Down(ObjectClass * object, bool bridge)
 	**	Special occupy bit set.
 	*/
 	if (object->RTTI != RTTI_INFANTRY && object->Occupies_Cells()) {
-		if (object->RTTI == RTTI_BUILDING) {
+		if (object->RTTI == RTTI_BUILDING || object->RTTI == RTTI_TERRAIN) {
 			object->Set_Occupy_Bit(CellID);
 		} else {
 			object->Set_Occupy_Bit(object->Get_Coord());
@@ -2012,7 +2059,7 @@ void CellClass::Occupy_Up(ObjectClass * object, bool bridge)
 	**	Special occupy bit clear.
 	*/
 	if (object->RTTI != RTTI_INFANTRY && object->Occupies_Cells()) {
-		if (object->RTTI == RTTI_BUILDING) {
+		if (object->RTTI == RTTI_BUILDING || object->RTTI == RTTI_TERRAIN) {
 			object->Clear_Occupy_Bit(CellID);
 		} else {
 			object->Clear_Occupy_Bit(object->Get_Coord());
@@ -2594,11 +2641,22 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 	int yoffset = LEVEL_PIXEL_H_1 * Height;
 
 	OverlayTypeClass const * overlay = OverlayTypes[Overlay];
+	ShapeSet const * shape = (ShapeSet const *)overlay->Get_Image_Data();
+	bool is_hung = false;
+	if (IsBridgeDeck && Suspension::Is_Hung_Deck(CellID)) {
+		ShapeSet const * const deck_shape = Suspension::Deck_Shapes();
+		if (deck_shape != NULL) {
+			shape = deck_shape;
+			is_hung = true;
+		}
+	}
 	if (overlay->IsTiberium) {
 		TiberiumType tibtype = Tiberium_Type_Here();
 		if (tibtype == TIBERIUM_NONE) return;
 		ShapeSet const * tiberium_image = Tiberium_Overlay_Image(*this, *Tiberiums[tibtype]);
 		if (tiberium_image == NULL || OverlayData >= tiberium_image->Get_Count() / 2) return;
+		// The body is drawn from another picture of the run than the cell names; under HD crystals that shows.
+		if (Tc32_Sprite(tiberium_image) != NULL) shape = tiberium_image;
 	}
 
 	// GPU world view: while the sun shadow casts the span's own shadow from its deck (docs/gpu_lighting.md section 27), the deck's painted shadow is not drawn as well.
@@ -2606,14 +2664,12 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 		return;
 	}
 
-	ShapeSet *shape = (ShapeSet *)overlay->Get_Image_Data();
-
 	Point2D point = Overlay_Draw_Offset();
 
 	point = point + xpoint;
 	point -= cliprect.Top_Left();
 
-	if (IsBridgeDeck) {
+	if (IsBridgeDeck && !Overlay_Is_Elevated_Rail(Overlay)) {
 		if (OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1 && OverlayData <= OVERLAYDATA_BRIDGE_NS_END2) {
 			point += Point2D(-(ISO_TILE_PIXEL_W / 4), ISO_TILE_PIXEL_H / 4);
 		}
@@ -2631,6 +2687,9 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 		return;
 	}
 	bool const crate_shadow_fx = overlay->IsCrate && SpriteFx_Tag_Crate_Shadow(*this);
+	if (is_hung) {
+		GpuSprite_Set_Alpha_Shadow(true);
+	}
 	Draw_Shape(
 		*LogicalSurface,
 		*Drawer,
@@ -2642,6 +2701,9 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 		0,
 		-2 - yoffset
 		);
+	if (is_hung) {
+		GpuSprite_Set_Alpha_Shadow(false);
+	}
 	SpriteFx_Clear(crate_shadow_fx);
 }
 
@@ -2820,6 +2882,7 @@ bool CellClass::Draw_Stock_Wreck(Point2D const & xpoint, Rect const & cliprect)
 void CellClass::Draw_Span_Wreck(Point2D const & xpoint, Rect const & cliprect)
 {
 	enum { SET = 30, STUBS = 60, NEAR_BIAS = 24, SINK = 7, SINK_WATER = 12 };
+	ArchBridge::Draw(*this, xpoint, cliprect);
 	if (Draw_Stock_Wreck(xpoint, cliprect)) {
 		return;
 	}
@@ -2837,8 +2900,12 @@ void CellClass::Draw_Span_Wreck(Point2D const & xpoint, Rect const & cliprect)
 	} else if (!NarrowHigh::Fallen_At(*this, span, index)) {
 		return;
 	}
-	ShapeSet const * const wreck = NarrowHigh::Wreck_Shapes(span.Lanes);
+	bool const hung = Suspension::Is_Hung_Span(span);
+	ShapeSet const * const wreck = hung ? Suspension::Wreck_Shapes() : NarrowHigh::Wreck_Shapes(span.Lanes);
 	if (wreck == NULL) {
+		if (hung && !IsBridgeDeck) {
+			Suspension::Draw_Deck_Extras(*this, xpoint, cliprect, true);
+		}
 		return;
 	}
 	if (Drawer == NULL) {
@@ -2878,47 +2945,51 @@ void CellClass::Draw_Span_Wreck(Point2D const & xpoint, Rect const & cliprect)
 
 	float const age = IsBridgeDeck ? 1.0e6f : NarrowHigh::Fall_Age(span, index);
 	if (age < float(NarrowHigh::FALL_FRAMES)) {
-		float const fallen = std::max(age, 0.0f) / float(NarrowHigh::FALL_FRAMES);
-		int const drop = int(float(rise) * fallen * fallen);
-		ShapeSet const * const whole = (ShapeSet const *)OverlayTypes[span.Deck()]->Get_Image_Data();
-		Point2D const at(deck.X, deck.Y + drop);
-		if (whole != NULL) {
-			GpuSprite_Set_Deck(span.Lanes == 1 ? 2 : 1);
-			if (span.Lanes == 1) {
-				int const frame = ((span.IsEastWest ? 0 : 2 * SET) + SET + first + slice) * 2;
-				Draw_Shape(*LogicalSurface, *base_drawer, whole, span.IsRail ? NarrowHigh::RAIL_TRUSS_FRAMES + frame / 2 : frame, at, cliprect, flags, 0, high + drop, ZGRAD_GROUND, base_alt_brightness);
-				Draw_Shape(*LogicalSurface, *base_drawer, whole, frame + 1, at, cliprect, flags, 0, high + drop - NEAR_BIAS, ZGRAD_90DEG, base_alt_brightness);
-			} else {
-				Draw_Shape(*LogicalSurface, *base_drawer, whole, (span.IsRail ? NarrowHigh::RAIL_DECK_FRAMES : 0) + (span.IsEastWest ? OVERLAYDATA_BRIDGE_EW_DAMAGED : OVERLAYDATA_BRIDGE_NS_DAMAGED), at, cliprect, flags, 0, high + drop, ZGRAD_GROUND, base_alt_brightness);
+		if (!hung || age >= 0.0f) {
+			float const fallen = std::max(age, 0.0f) / float(NarrowHigh::FALL_FRAMES);
+			int const drop = int(float(rise) * fallen * fallen);
+			ShapeSet const * const whole = hung ? Suspension::Deck_Shapes() : (ShapeSet const *)OverlayTypes[span.Deck()]->Get_Image_Data();
+			Point2D const at(deck.X, deck.Y + drop);
+			if (whole != NULL) {
+				GpuSprite_Set_Deck(span.Lanes == 1 ? 2 : 1);
+				if (span.Lanes == 1) {
+					int const frame = ((span.IsEastWest ? 0 : 2 * SET) + SET + first + slice) * 2;
+					Draw_Shape(*LogicalSurface, *base_drawer, whole, span.IsRail ? NarrowHigh::RAIL_TRUSS_FRAMES + frame / 2 : frame, at, cliprect, flags, 0, high + drop, ZGRAD_GROUND, base_alt_brightness);
+					Draw_Shape(*LogicalSurface, *base_drawer, whole, frame + 1, at, cliprect, flags, 0, high + drop - NEAR_BIAS, ZGRAD_90DEG, base_alt_brightness);
+				} else {
+					Draw_Shape(*LogicalSurface, *base_drawer, whole, (span.IsRail && !hung ? NarrowHigh::RAIL_DECK_FRAMES : 0) + (span.IsEastWest ? OVERLAYDATA_BRIDGE_EW_DAMAGED : OVERLAYDATA_BRIDGE_NS_DAMAGED), at, cliprect, flags, 0, high + drop, ZGRAD_GROUND, base_alt_brightness);
+				}
+				GpuSprite_Set_Deck(0);
 			}
-			GpuSprite_Set_Deck(0);
 		}
-	} else if (!NarrowHigh::Sinks_At(*this) || age < float(NarrowHigh::FALL_FRAMES + NarrowHigh::SINK_FRAMES)) {
-		/*
-		 * A long span lies in several wrecks, one behind the other, of three to five cells each.
-		 */
-		int const wrecks = std::max(1, (length + 4) / 5);
-		int const each = length / wrecks;
-		int const longer = length % wrecks;		// So many of them, the first ones, are a cell longer.
-		int part = each;
-		int at = index;
-		if (at < longer * (each + 1)) {
-			part = each + 1;
-			at %= part;
-		} else {
-			at = (at - longer * (each + 1)) % part;
+	} else if (!hung || !NarrowHigh::Sinks_At(*this)) {
+		if (!NarrowHigh::Sinks_At(*this) || age < float(NarrowHigh::FALL_FRAMES + NarrowHigh::SINK_FRAMES)) {
+			/*
+			 * A long span lies in several wrecks, one behind the other, of three to five cells each.
+			 */
+			int const wrecks = std::max(1, (length + 4) / 5);
+			int const each = length / wrecks;
+			int const longer = length % wrecks;		// So many of them, the first ones, are a cell longer.
+			int part = each;
+			int at = index;
+			if (at < longer * (each + 1)) {
+				part = each + 1;
+				at %= part;
+			} else {
+				at = (at - longer * (each + 1)) % part;
+			}
+			part = std::max(part, int(NarrowHigh::TRUSS_SHORTEST));
+			int piece = 0;
+			for (int shorter = NarrowHigh::TRUSS_SHORTEST; shorter < part; shorter++) {
+				piece += shorter + 2;
+			}
+			bool const sinks = NarrowHigh::Sinks_At(*this);
+			float const gone = sinks ? (age - float(NarrowHigh::FALL_FRAMES)) / float(NarrowHigh::SINK_FRAMES) : clearing;
+			Point2D const lying(ground.X, ground.Y + int(gone * float(sinks ? SINK_WATER : SINK)));
+			bool const fading = gone > 0.0f && SpriteFx_Tag_Frame_Blend(1.0f - gone);
+			Draw_Shape(*LogicalSurface, *base_drawer, wreck, rails + (span.IsEastWest ? 0 : SET) + piece + at + 1, lying, cliprect, flags, 0, low, ZGRAD_GROUND, base_alt_brightness);
+			SpriteFx_Clear(fading);
 		}
-		part = std::max(part, int(NarrowHigh::TRUSS_SHORTEST));
-		int piece = 0;
-		for (int shorter = NarrowHigh::TRUSS_SHORTEST; shorter < part; shorter++) {
-			piece += shorter + 2;
-		}
-		bool const sinks = NarrowHigh::Sinks_At(*this);
-		float const gone = sinks ? (age - float(NarrowHigh::FALL_FRAMES)) / float(NarrowHigh::SINK_FRAMES) : clearing;
-		Point2D const lying(ground.X, ground.Y + int(gone * float(sinks ? SINK_WATER : SINK)));
-		bool const fading = gone > 0.0f && SpriteFx_Tag_Frame_Blend(1.0f - gone);
-		Draw_Shape(*LogicalSurface, *base_drawer, wreck, rails + (span.IsEastWest ? 0 : SET) + piece + at + 1, lying, cliprect, flags, 0, low, ZGRAD_GROUND, base_alt_brightness);
-		SpriteFx_Clear(fading);
 	}
 
 	for (int end = 0; end < 2 && clearing <= 0.0f; end++) {
@@ -2932,6 +3003,9 @@ void CellClass::Draw_Span_Wreck(Point2D const & xpoint, Rect const & cliprect)
 			Draw_Shape(*LogicalSurface, *base_drawer, wreck, frame + 1, deck, cliprect, flags, 0, high - NEAR_BIAS, ZGRAD_90DEG, base_alt_brightness);
 		}
 		GpuSprite_Set_Deck(0);
+	}
+	if (hung && !IsBridgeDeck) {
+		Suspension::Draw_Deck_Extras(*this, xpoint, cliprect, true);
 	}
 }
 
@@ -2956,13 +3030,14 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 
 	OverlayTypeClass * otype = OverlayTypes[Overlay];
 	DamageCellScope const damage_look(*this);	// GPU world view: damage look of bridges and walls by their own stage (render only).
+	TheaterArtScope const theater_art(!otype->IsTiberium && !otype->IsWall);
 
 	ShapeSet const * shape = (ShapeSet const *)otype->Get_Image_Data();
 
 	Point2D point = Overlay_Draw_Offset();
 
 	point = point + xpoint;
-	int yoffset = LEVEL_PIXEL_H_1 * (Height + (IsBridgeDeck ? BRIDGE_CELL_HEIGHT : 0));
+	int yoffset = LEVEL_PIXEL_H_1 * (Height + (IsBridgeDeck ? Bridge_Height_Levels() : 0));
 	point -= cliprect.Top_Left();
 
 	if (Drawer == NULL) {
@@ -2981,13 +3056,14 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			base_drawer = Drawer;
 		}
 	}
+	base_drawer = otype->Ground_Drawer(base_drawer);
 
 	if (IsBridgeDeck) {
 		// The GPU view rebuilds its sprite records on every render, so the deck is recorded each time.
 		if (GpuSprite_Skip_Cpu || LastBridgeDrawFrame != Frame || LastBridgeDrawRedraws != Map.Redraws || LastBridgeDrawRect != cliprect) {
 
 			int shapenum = OverlayData;
-			if (shapenum == 0 || shapenum == 9) {
+			if (!Overlay_Is_Elevated_Rail(Overlay) && (shapenum == 0 || shapenum == 9)) {
 				/// A 4x4 variation lookup keyed on the low bits of the cell position. It nudges
 				/// the bridge overlay frame by 0 - 3 so that a run of them does not visibly repeat.
 				static int _bridge_variation[16] = {
@@ -3000,20 +3076,34 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			}
 
 			NarrowHigh::SpanStruct span;
-			if (Overlay_Is_Narrow_High_Bridge(Overlay) && !Overlay_Is_Truss(Overlay) && NarrowHigh::Span_At(CellID, span) && span.IsRail) {
+			bool const is_hung = Overlay_Is_Narrow_High_Bridge(Overlay) && !Overlay_Is_Truss(Overlay) && Suspension::Is_Hung_Deck(CellID);
+			ShapeSet const * deck_shape = shape;
+			if (is_hung) {
+				ShapeSet const * const susp_deck = Suspension::Deck_Shapes();
+				if (susp_deck != NULL) {
+					deck_shape = susp_deck;
+				}
+			} else if (Overlay_Is_Narrow_High_Bridge(Overlay) && !Overlay_Is_Truss(Overlay) && NarrowHigh::Span_At(CellID, span) && span.IsRail) {
 				shapenum += NarrowHigh::RAIL_DECK_FRAMES;
 			}
 
 			// Exempt elevated bridge decks from synthetic sprite snow frosting (keeping wetness/rain sheen intact) so spans match BRIDGE.SNO heads cleanly.
 			WeatheringState const bridge_wx = Gpu_Weathering_For_Overlay(true, 0, 0, true);
 			WeatheringScope const bridge_weather(bridge_wx, bridge_wx.active);
-			GpuSprite_Set_Deck(Overlay_Is_Truss(Overlay) ? 2 : 1);
+			GpuSprite_Set_Deck((Overlay_Is_Truss(Overlay) || is_hung) ? 2 : 1);
 			if (Overlay_Is_Truss(Overlay)) {
 				Draw_Truss(*base_drawer, shape, point, cliprect, -2 - yoffset, base_alt_brightness);
 			} else {
-				Draw_Shape(*LogicalSurface, *base_drawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, base_alt_brightness);
+				// Elevated rail decks carry side glass barriers and acoustic hoods: bias -6 so adjacent buildings
+				// 1 cell behind the track never clip the viaduct, while buildings 1 cell in front and trains riding
+				// on the viaduct still cleanly win the depth test.
+				int const deck_bias = Overlay_Is_Elevated_Rail(Overlay) ? -6 : -2;
+				Draw_Shape(*LogicalSurface, *base_drawer, deck_shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, deck_bias - yoffset, ZGRAD_GROUND, base_alt_brightness);
 			}
 			GpuSprite_Set_Deck(0);
+			if (is_hung) {
+				Suspension::Draw_Deck_Extras(*this, xpoint, cliprect, false);
+			}
 			LastBridgeDrawFrame = Frame;
 			LastBridgeDrawRect = TacticalRect;
 			LastBridgeDrawRedraws = Map.Redraws;
@@ -3154,10 +3244,13 @@ Rect CellClass::Overlay_Render_Rect(void) const
 {
 	if (Overlay == OVERLAY_NONE) {
 		if (Has_Span_Wreck()) {
-			enum { WIDE = 240, UP = 190, DOWN = 80 };		// Covers the wreck, the torn end above it and the deck on its way down.
 			Point2D middle;
 			TacticalMap->Coord_To_Pixel(Coord_Whole(CellID), middle);
 			middle += Point2D(0, ISO_TILE_PIXEL_H / 2 + TacticalRect.Y - LEVEL_PIXEL_H_1 * Height);
+			if (Suspension::Is_Hung_Deck(CellID)) {
+				return(Suspension::Render_Rect(middle));
+			}
+			enum { WIDE = 240, UP = 190, DOWN = 80 };		// Covers the wreck, the torn end above it and the deck on its way down.
 			return(Rect(middle.X - WIDE / 2, middle.Y - UP, WIDE, UP + DOWN));
 		}
 		return(Rect(0, 0, 0, 0));
@@ -3181,6 +3274,12 @@ Rect CellClass::Overlay_Render_Rect(void) const
 		}
 	} else {
 		image = (ShapeSet const *)overlay->Get_Image_Data();
+		if (IsBridgeDeck && Suspension::Is_Hung_Deck(CellID)) {
+			ShapeSet const * const deck_shape = Suspension::Deck_Shapes();
+			if (deck_shape != NULL) {
+				image = deck_shape;
+			}
+		}
 	}
 
 	Point2D point;
@@ -3210,7 +3309,7 @@ Rect CellClass::Overlay_Render_Rect(void) const
 		**	Draw_Overlay picks deck frames 0 and 9 from a 4-frame variation set (_bridge_variation),
 		**	so cover every frame it may draw here.
 		*/
-		if (OverlayData == 0 || OverlayData == 9) {
+		if (!Overlay_Is_Elevated_Rail(Overlay) && (OverlayData == 0 || OverlayData == 9)) {
 			for (int v = 1; v < 4 && OverlayData + v < image->Get_Count(); v++) {
 				rect = Union(rect, image->Get_Rect(OverlayData + v) + rect_point);
 			}
@@ -3225,6 +3324,18 @@ Rect CellClass::Overlay_Render_Rect(void) const
 		*/
 		rect.Y -= LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
 		rect.Height += LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
+		if (ArchBridge::Is_Arch(CellID)) {
+			Point2D middle;
+			TacticalMap->Coord_To_Pixel(Coord_Whole(CellID), middle);
+			middle.Y += ISO_TILE_PIXEL_H / 2 + TacticalRect.Y - LEVEL_PIXEL_H_1 * Height;
+			rect = Union(rect, ArchBridge::Render_Rect(middle));
+		}
+		if (Suspension::Is_Hung_Deck(CellID)) {
+			Point2D middle;
+			TacticalMap->Coord_To_Pixel(Coord_Whole(CellID), middle);
+			middle.Y += ISO_TILE_PIXEL_H / 2 + TacticalRect.Y - LEVEL_PIXEL_H_1 * Height;
+			rect = Union(rect, Suspension::Render_Rect(middle));
+		}
 	}
 	if (overlay->IsWall && Wall_Follows_Slope(*this)) {
 		// Drawn along the slope: a column stands up to two levels higher (steep ground).
@@ -3255,6 +3366,12 @@ Rect CellClass::Overlay_Shadow_Render_Rect(void) const
 			if (tiberium_image == NULL || OverlayData >= tiberium_image->Get_Count() / 2) return(Rect(0, 0, 0, 0));
 		}
 		image = (ShapeSet const *)overlay->Get_Image_Data();
+		if (IsBridgeDeck && Suspension::Is_Hung_Deck(CellID)) {
+			ShapeSet const * const deck_shape = Suspension::Deck_Shapes();
+			if (deck_shape != NULL) {
+				image = deck_shape;
+			}
+		}
 	}
 
 	if (!image) {
@@ -3269,13 +3386,19 @@ Rect CellClass::Overlay_Shadow_Render_Rect(void) const
 	point += Overlay_Draw_Offset();
 	point.X -= ISO_TILE_PIXEL_W / 2;
 
-	if (IsBridgeDeck) {
+	if (IsBridgeDeck && !Overlay_Is_Elevated_Rail(Overlay)) {
 		if (OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1 && OverlayData <= OVERLAYDATA_BRIDGE_NS_END2) {
 			point += Point2D(-(ISO_TILE_PIXEL_W / 4), ISO_TILE_PIXEL_H / 4);
 		}
 	}
 
 	Rect rect = image->Get_Rect(frame) + (point - Point2D(image->Get_Width() / 2, image->Get_Height() / 2));
+	if (IsBridgeDeck && Suspension::Is_Hung_Deck(CellID)) {
+		Point2D middle;
+		TacticalMap->Coord_To_Pixel(Coord_Whole(CellID), middle);
+		middle.Y += ISO_TILE_PIXEL_H / 2 + TacticalRect.Y - LEVEL_PIXEL_H_1 * Height;
+		rect = Union(rect, Suspension::Render_Rect(middle));
+	}
 	if (OverlayTypes[Overlay]->IsWall && Wall_Follows_Slope(*this)) {
 		// Drawn along the slope: a column stands up to two levels higher (steep ground).
 		rect.Y -= 2 * LEVEL_PIXEL_H_1;
@@ -3318,7 +3441,7 @@ Rect CellClass::Cell_Render_Rect(void) const
 		}
 		subtile = std::min(subtile, image->Tile_Count() - 1);
 		IsoTileRecord const * tile = image->Fetch_Record_Pointer_Unsafe(subtile);
-		if (tile->IsHasExtraData) {
+		if (tile != NULL && tile->IsHasExtraData) {
 			int dy = std::max(0, tile->Y - tile->ExtraY);
 			rect.Y -= dy;
 			rect.Height += dy;
@@ -3343,7 +3466,7 @@ int CellClass::Render_Rise(void) const
 		IsoTileSet const * image = (IsoTileSet const *)IsometricTileTypes[ITType]->Get_Image_Data();
 		if (image != NULL) {
 			IsoTileRecord const * tile = image->Fetch_Record_Pointer_Unsafe(std::min((int)SubTile, image->Tile_Count() - 1));
-			if (tile->IsHasExtraData) {
+			if (tile != NULL && tile->IsHasExtraData) {
 				rise += std::max(0, tile->Y - tile->ExtraY);
 			}
 		}
@@ -3362,9 +3485,13 @@ Point2D CellClass::Overlay_Draw_Offset(void) const
 {
 	Point2D offset = ::Overlay_Draw_Offset(Overlay);
 	if (IsBridgeDeck) {
-		offset.Y -= ISO_TILE_PIXEL_H / 2 + 1;
-		if (OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1 && OverlayData <= OVERLAYDATA_BRIDGE_NS_END2) {
-			offset.Y -= ISO_TILE_PIXEL_H / 2;
+		if (Overlay_Is_Elevated_Rail(Overlay)) {
+			offset.Y -= LEVEL_PIXEL_H_1 * ElevRail::Overlay_Visual_Lift_Levels(Overlay);
+		} else {
+			offset.Y -= ISO_TILE_PIXEL_H / 2 + 1;
+			if (OverlayData >= OVERLAYDATA_BRIDGE_NS_FULL1 && OverlayData <= OVERLAYDATA_BRIDGE_NS_END2) {
+				offset.Y -= ISO_TILE_PIXEL_H / 2;
+			}
 		}
 	}
 	offset.Y += TacticalRect.Y - LEVEL_PIXEL_H_1 * Height;
@@ -4304,7 +4431,8 @@ int CellClass::Tiberium_Adjust(bool pregame)
 		static int _adj[13] = {0,1,3,4,6,7,8,10,11,7,0,1,6};
 
 		TiberiumType tibtype = Tiberium_Type_Here();
-		if (tibtype != TIBERIUM_NONE) {
+		// A type without an overlay set has no frames to choose from.
+		if (tibtype != TIBERIUM_NONE && Tiberiums[tibtype]->FrameCount > 0) {
 			TiberiumClass * tiberium = Tiberiums[tibtype];
 			int	count = 0;
 
@@ -4436,6 +4564,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 			*/
 			if (object->House->CurBuildings == 0 &&
 					object->House->Available_Money() > 1500 &&
+					Rule->Base_Unit_For(object->House->Class->HeapID) != NULL &&
 					object->House->UQuantity.Value(Rule->Base_Unit_For(object->House->Class->HeapID)->HeapID) == 0 &&
 					Session.Options.Bases) {
 				powerup = CRATE_UNIT;
@@ -4547,7 +4676,9 @@ bool CellClass::Goodie_Check(FootClass * object)
 		Achievements_Note_Crate(object->House, powerup == CRATE_UNIT || powerup == CRATE_SQUAD);
 
 		// Orbital Drop's super weapon crate holds the drop pods, which only Firestorm rules define.
-		if (powerup == CRATE_ICBM && GameModes::Is_Drop_Active() && SuperWeaponTypeClass::From_Action(ACTION_DROP_POD) == NULL) {
+		if (powerup == CRATE_ICBM && GameModes::Is_Drop_Active()
+			&& SuperWeaponTypeClass::From_Name("DropPodSpecial") == SUPER_NONE
+			&& SuperWeaponTypeClass::From_Action(ACTION_DROP_POD) == NULL) {
 			powerup = CRATE_MONEY;
 		}
 
@@ -4655,11 +4786,23 @@ bool CellClass::Goodie_Check(FootClass * object)
 				}
 
 				/*
-				**	If no unit type has been determined, then pick one at random.
+				**	If no unit type has been determined, then pick one at random. With no type to
+				**	pick from the crate holds money.
 				*/
+				auto const is_goodie = [object](UnitTypeClass const * type) {
+					return(type->IsCrateGoodie && (type->Ownable & (1 << object->Owner_HouseClass()->Class->HeapID)) && (Session.Options.Bases || !Rule->Is_Base_Unit(type)));
+				};
+				bool has_goodie = utp != NULL;
+				for (int i = 0; i < UnitTypes.Count() && !has_goodie; i++) {
+					has_goodie = is_goodie(UnitTypes[i]);
+				}
+				if (!has_goodie) {
+					powerup = CRATE_MONEY;
+					goto crate_money;
+				}
 				while (utp == NULL) {
 					utp = UnitTypes[Random_Pick(UNIT_FIRST, (UnitType)(UnitTypes.Count()-1))];
-					if (utp->IsCrateGoodie && (utp->Ownable & (1 << object->Owner_HouseClass()->Class->HeapID)) && (Session.Options.Bases || !Rule->Is_Base_Unit(utp))) {
+					if (is_goodie(utp)) {
 						break;
 					}
 					utp = NULL;
@@ -4842,7 +4985,13 @@ crate_heal:
 			case CRATE_ICBM: {
 				bool const pods = GameModes::Is_Drop_Active();
 				DebugString("Crate at %d,%d contains %s\n", CellID.X, CellID.Y, pods ? "drop pods" : "ICBM");
-				SuperWeaponTypeClass * super = SuperWeaponTypeClass::From_Action(pods ? ACTION_DROP_POD : ACTION_NUKE_BOMB);
+				SuperWeaponTypeClass * super = NULL;
+				if (pods) {
+					SuperWeaponType const pod_id = SuperWeaponTypeClass::From_Name("DropPodSpecial");
+					super = (pod_id != SUPER_NONE) ? SuperWeaponTypes[pod_id] : SuperWeaponTypeClass::From_Action(ACTION_DROP_POD);
+				} else {
+					super = SuperWeaponTypeClass::From_Action(ACTION_NUKE_BOMB);
+				}
 				int sindex = -1;
 				for (index = 0; index < object->House->SuperWeapon.Count(); index++) {
 					if (object->House->SuperWeapon[index]->Class->Type == SUPER_FIRST) {
@@ -5073,7 +5222,12 @@ bool CellClass::Is_Clear_To_Move(SpeedType loco, bool ignoreinfantry, bool ignor
 	if (ignorevehicles) {
 		composite &= 0x5F;			// Drop the vehicle/building bit.
 	}
-	if (composite != 0) {
+	bool has_rubble = false;
+	if (loco == SPEED_FOOT && !bridge && (composite & LeaveRubble::Occupy_Building_Bit) != 0) {
+		BuildingClass const * bldg = Cell_Building();
+		has_rubble = (bldg != NULL && bldg->IsRubble);
+	}
+	if (LeaveRubble::Mask_Occupy_For_Foot(loco == SPEED_FOOT && !bridge, has_rubble, composite) != 0) {
 		return(false);
 	}
 
@@ -5339,6 +5493,10 @@ void CellClass::Serialize(SaveStreamClass & stream)
 
 	ShroudSync::Touch_All();
 	stream.Serialize(CellID);
+	if (stream.Is_Loading() && (!Map.In_Radar(CellID) || Map.Is_Valid(CellID))) {
+		stream.Fail();
+		return;
+	}
 
 	/*
 	 * The snapshot list is built only once something standing here has been fogged over,
@@ -5375,6 +5533,9 @@ void CellClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(OccupierPtr);
 	stream.Serialize(BridgeOccupierPtr);
 	stream.Serialize(Land);
+	if (stream.Is_Loading() && (Land < LAND_FIRST || Land >= LAND_COUNT)) {
+		Land = LAND_CLEAR;
+	}
 	stream.Serialize(Intensity);
 	stream.Serialize(Ambient);
 	stream.Serialize(Brightness);
@@ -5389,6 +5550,9 @@ void CellClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(SubTile);
 	stream.Serialize(Height);
 	stream.Serialize(Ramp);
+	if (stream.Is_Loading() && Ramp >= RAMP_COUNT) {
+		Ramp = RAMP_NONE;
+	}
 	stream.Serialize(Elevation);
 	stream.Serialize(OverlayData);
 	stream.Serialize(SmudgeData);
@@ -5448,7 +5612,7 @@ void CellClass::Post_Load(void)
 {
 	BASECLASS::Post_Load();
 
-	int id = CellID.X + (CellID.Y << 9);
+	int id = CellID.X + CellID.Y * MAP_CELL_W;
 	if (Map.Array[id] != NULL) {
 		delete Map.Array[id];
 		Map.Array[id] = NULL;
@@ -5518,9 +5682,10 @@ void CellClass::Recalc_Passability(void)
 				break;
 
 			case RTTI_TERRAIN:
-				if ((Scen->Theater == THEATER_TEMPERATE && ((TerrainClass *)occupier)->Class->TemperateOccupationBits != 7) ||
-					(Scen->Theater == THEATER_SNOW && ((TerrainClass *)occupier)->Class->SnowOccupationBits != 7)) {
-
+				if (Is_Ground_Cover(occupier)) {
+					break;
+				}
+				if (((TerrainClass *)occupier)->Class->Occupation_Bits(Scen->Theater) != 7) {
 					Passability = PASSABLE_PARTIALLY_BLOCKED;
 					return;
 				}
@@ -5633,6 +5798,38 @@ void CellClass::Init_Drawer(LightConvertClass * drawer, int intensity, int ambie
 	BlueTint = NORMAL_LIGHT;
 	Intensity = 0x10000;
 	Ambient = 0;
+}
+
+
+/// <summary>
+/// Gives this cell the lighting that Init_Drawer has just worked out for another one.
+/// Only for two cells of the same height that no light source reaches: nothing else enters
+/// that work, so the result is the very one Init_Drawer would reach here.
+/// </summary>
+/// <param name="model">The cell whose lighting was worked out in the same pass.</param>
+void CellClass::Init_Drawer_As(CellClass const & model)
+{
+	if (Drawer != model.Drawer || Drawer == NULL) {
+		int red = model.RedTint, green = model.GreenTint, blue = model.BlueTint;
+		Clamp_Tile_RGB(red, green, blue);
+		if (Drawer == NULL || Drawer->NormalRedTint != red || Drawer->NormalGreenTint != green || Drawer->NormalBlueTint != blue) {
+			if (Drawer != NULL) {
+				Dec_Drawer_Ref_Count(Drawer);
+			}
+			Drawer = IsometricTileTypeClass::Find_Or_Make_Drawer(model.RedTint, model.GreenTint, model.BlueTint);
+			if (Drawer != NULL) {
+				Inc_Drawer_Ref_Count(Drawer);
+			}
+		}
+	}
+	Intensity = model.Intensity;
+	Ambient = model.Ambient;
+	Brightness = model.Brightness;
+	TileBrightness = model.TileBrightness;
+	AltBrightness = model.AltBrightness;
+	RedTint = model.RedTint;
+	GreenTint = model.GreenTint;
+	BlueTint = model.BlueTint;
 }
 
 
@@ -6259,7 +6456,7 @@ TiberiumType CellClass::Tiberium_Type_Here(void) const
 
 	TerrainClass * terrain = Cell_Terrain();
 	if (terrain) {
-		if (terrain->Class && terrain->Class->IsTiberiumSpawn) {
+		if (terrain->Class && terrain->Class->IsTiberiumSpawn && terrain->Class->TiberiumToSpawn >= 0 && terrain->Class->TiberiumToSpawn < Tiberiums.Count()) {
 			return(TiberiumType(terrain->Class->TiberiumToSpawn));
 		}
 	}
@@ -6290,6 +6487,8 @@ int CellClass::Tiberium_Value(void) const
 #define IS_SET_VALID(setname) (IsometricTileTypeClass::setname != ISOTILE_INVALID)
 #define IS_TILE_IN_SET(setname, setsize) (ITType >= IsometricTileTypeClass::setname && ITType < IsometricTileTypeClass::setname + setsize)
 #define IS_TILE_IN_VALID_SET(setname, setsize) (IS_SET_VALID(setname) && IS_TILE_IN_SET(setname, setsize))
+// The same for the tile this one stands for (IsometricTileTypeClass::Plain_Twin).
+#define IS_TWIN_IN_VALID_SET(plain, setname, setsize) (IS_SET_VALID(setname) && (plain) >= IsometricTileTypeClass::setname && (plain) < IsometricTileTypeClass::setname + (setsize))
 
 
 /// <summary>
@@ -6541,14 +6740,14 @@ int CellClass::Get_Veinhole_Dummy_Vein_Data(void) const
 /// <summary>
 /// May veins spread onto this cell?
 /// This routine is used by the veinhole growth logic to decide where the vein field is
-/// allowed to creep next. Water, rock, ice and beach turn it away, as does any overlay
+/// allowed to creep next. Water, creeks, sea walls, rock, ice and beach turn it away, as does any overlay
 /// that is not itself vein, and the cardinal neighbors must be just as hospitable.
 /// </summary>
 /// <returns>bool; May veins be placed here?</returns>
 bool CellClass::Can_Place_Veins(void)
 {
 	int const tile_idx = TileAllowlist::Fallback_Tile_Index(ITType, IsometricTileTypes.Count(), ISOTILE_FIRST);
-	if (tile_idx >= 0 && !IsometricTileTypes[tile_idx]->IsAllowVeins) {
+	if ((tile_idx >= 0 && !IsometricTileTypes[tile_idx]->IsAllowVeins) || Is_Tile_Closed_To_Building()) {
 		return(false);
 	}
 	if (Ramp <= RAMP_STEEP_SW) {
@@ -6561,7 +6760,7 @@ bool CellClass::Can_Place_Veins(void)
 							return(false);
 						}
 					}
-					if (adjacent.Land == LAND_WATER || adjacent.Land == LAND_ROCK || adjacent.Land == LAND_ICE || adjacent.Land == LAND_BEACH) {
+					if (adjacent.Land == LAND_WATER || adjacent.Land == LAND_ROCK || adjacent.Land == LAND_ICE || adjacent.Land == LAND_BEACH || adjacent.Is_Tile_Creek()) {
 						return(false);
 					}
 					if (adjacent.Overlay != OVERLAY_NONE && !OverlayTypes[adjacent.Overlay]->IsVeins) {
@@ -6777,24 +6976,42 @@ bool CellClass::Is_Tile_Ramp(void) const
 }
 
 
-/// <summary>
-/// Is this cell a rock cell of the half cliff set or of its ramp set (not the lane of a ramp piece)?
-/// </summary>
-bool CellClass::Is_Half_Cliff_Rock(void) const
+// Does the tile file give this land type to a cell of the tile?
+static bool Is_Land_Of_Tile(IsometricTileType tile, int subtile, LandType land)
 {
-	if (!IS_TILE_IN_VALID_SET(HalfCliffSet, IsometricTileTypeClass::HalfCliffSetCount) && !IS_TILE_IN_VALID_SET(HalfCliffRamps, IsometricTileTypeClass::HalfCliffRampsCount)) {
+	if (tile < 0 || tile >= IsometricTileTypes.Count()) {
 		return(false);
 	}
-	if (ITType < 0 || ITType >= IsometricTileTypes.Count()) {
-		return(false);
-	}
-	IsometricTileTypeClass const * const type = IsometricTileTypes[ITType];
+	IsometricTileTypeClass const * const type = IsometricTileTypes[tile];
 	if (type->IsFileLoaded && type->Filename[0] == '\0') {
 		// The piece's tile file is missing (the theatre load logged it): no land type to ask, and asking would
 		// try the file again on every sight scan.
 		return(false);
 	}
-	return(type->Land_Type(SubTile) == LAND_ROCK);
+	return(type->Land_Type(subtile) == land);
+}
+
+
+/// <summary>
+/// Is this cell a rock cell of the half cliff set, of its ramp set (not the lane of a ramp piece) or of a landslide in the place of a half cliff?
+/// </summary>
+bool CellClass::Is_Half_Cliff_Rock(void) const
+{
+	int const further = IsometricTileTypeClass::Further_Set(ITType);
+	if (further == HalfCliff::FURTHER_CURVED_RAMPS) {
+		int const piece = int(ITType) - HalfCliff::FURTHER_SETS[further].FirstTile;
+		return(RMGRamps::Is_Half_Bank_Cell(piece, SubTile) && Is_Land_Of_Tile(ITType, SubTile, LAND_ROCK));
+	}
+	int const bpiece = further == HalfCliff::FURTHER_BREAKABLE_SLOPES ? int(ITType) - HalfCliff::FURTHER_SETS[further].FirstTile : -1;
+	bool const is_half_breakable = bpiece >= 0 && bpiece < HalfCliff::BREAKABLE_USED_COUNT && !HalfCliff::Is_Breakable_Full(bpiece);
+	IsometricTileType const plain = IsometricTileTypeClass::Plain_Twin(ITType);
+	if (!IS_TWIN_IN_VALID_SET(plain, HalfCliffSet, IsometricTileTypeClass::HalfCliffSetCount)
+		&& !IS_TWIN_IN_VALID_SET(plain, HalfCliffRamps, IsometricTileTypeClass::HalfCliffRampsCount)
+		&& !is_half_breakable
+		&& IsometricTileTypeClass::Slide_Levels(ITType, SubTile) != HalfCliff::LEVELS) {
+		return(false);
+	}
+	return(Is_Land_Of_Tile(ITType, SubTile, LAND_ROCK));
 }
 
 
@@ -6819,17 +7036,57 @@ bool CellClass::Is_Behind_Half_Cliff(void) const
 
 
 /// <summary>
+/// Does a lane of a tunnel mouth of the further sets run over this cell at the back of its cliff?
+/// These are the cells right before a mouth that opens to the west or the north, with rock on both sides of the lanes.
+/// </summary>
+bool CellClass::Is_Lane_Behind_Cliff(void) const
+{
+	constexpr struct { int X; int Y; int Floor; } MOUTHS[] = {{1, 0, TunnelSet::OPEN_WEST}, {0, 1, TunnelSet::OPEN_NORTH}};
+	for (auto const & mouth : MOUTHS) {
+		CellClass const & other = Map[CellID + Cell(mouth.X, mouth.Y)];
+		if (IsometricTileTypeClass::Further_Set(other.ITType) >= 0 && other.Height == Height && IsometricTileTypeClass::Tunnel_At(other.ITType).Piece == mouth.Floor) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// What becomes of the ground on this cell when a cliff hides it from the player's sight?
+/// It turns to rock, but for the cells before a tunnel mouth of the further sets: their lanes go underground right at the
+/// back of the cliff, so that the way in would be closed. The stock mouths reach out far enough by themselves.
+/// </summary>
+/// <returns>Returns with the land type of the cell from now on.</returns>
+LandType CellClass::Land_Behind_Cliff(void) const
+{
+	return(Is_Lane_Behind_Cliff() ? Land : LAND_ROCK);
+}
+
+
+/// <summary>
 /// Is the tile on this cell a cliff?
 /// This routine covers every rock face the theater provides -- plain cliffs, cliff ramps,
-/// water caves, waterfalls, destroyable cliffs and the bridge pieces cut into them. The
-/// walkable subtiles at the ends of a waterfall are the one exception.
+/// water caves, waterfalls, destroyable cliffs, the bridge pieces cut into them, the falls of
+/// a creek, the slopes and the landslides. The walkable subtiles at the ends of a waterfall are the one exception.
 /// </summary>
 /// <returns>bool; Is this a cliff tile?</returns>
 bool CellClass::Is_Tile_Cliff(void) const
 {
-	if (IS_TILE_IN_VALID_SET(CliffSet, CLIFF_COUNT)) return(true);
-	if (IS_TILE_IN_VALID_SET(HalfCliffSet, IsometricTileTypeClass::HalfCliffSetCount)) return(true);
-	if (IS_TILE_IN_VALID_SET(HalfCliffRamps, IsometricTileTypeClass::HalfCliffRampsCount)) return(true);
+	int const further = IsometricTileTypeClass::Further_Set(ITType);
+	if (further == HalfCliff::FURTHER_CURVED_RAMPS) {
+		int const piece = int(ITType) - HalfCliff::FURTHER_SETS[further].FirstTile;
+		return(RMGRamps::Is_Bank_Cell(piece, SubTile));
+	}
+	if (further == HalfCliff::FURTHER_BREAKABLE_SLOPES) {
+		int const piece = int(ITType) - HalfCliff::FURTHER_SETS[further].FirstTile;
+		return(HalfCliff::Is_Breakable_Intact(further, piece));
+	}
+	IsometricTileType const plain = IsometricTileTypeClass::Plain_Twin(ITType);
+	if (IS_TWIN_IN_VALID_SET(plain, CliffSet, CLIFF_COUNT)) return(true);
+	if (IS_TWIN_IN_VALID_SET(plain, HalfCliffSet, IsometricTileTypeClass::HalfCliffSetCount)) return(true);
+	if (IS_TWIN_IN_VALID_SET(plain, HalfCliffRamps, IsometricTileTypeClass::HalfCliffRampsCount)) return(true);
+	if (IsometricTileTypeClass::Slide_Levels(ITType, SubTile) > 0) return(true);
 
 	if (IS_TILE_IN_VALID_SET(WaterfallEast, WATERFALL_EAST_COUNT)) {
 		if (ITType == IsometricTileTypeClass::WaterfallEast || ITType == IsometricTileTypeClass::WaterfallEast + WATERFALL_EAST_COUNT-1) {
@@ -6880,16 +7137,23 @@ bool CellClass::Is_Tile_Cliff(void) const
 
 
 /// <summary>
-/// Is the tile on this cell a shoreline piece?
+/// Is the tile on this cell a shoreline piece? One a creek runs out of is one too.
 /// </summary>
 /// <returns>bool; Is this a shore tile?</returns>
 bool CellClass::Is_Tile_Shore(void) const
 {
-	if (IS_TILE_IN_SET(ShorePieces, SHORE_PIECES_COUNT)) {
-		return(true);
-	}
+	IsometricTileType const plain = IsometricTileTypeClass::Plain_Twin(ITType);
+	return(plain >= IsometricTileTypeClass::ShorePieces && plain < IsometricTileTypeClass::ShorePieces + SHORE_PIECES_COUNT);
+}
 
-	return(false);
+
+/// <summary>
+/// Is the tile on this cell a piece of a river without water, a bank or the bed?
+/// </summary>
+/// <returns>bool; Is this a tile of a dry river?</returns>
+bool CellClass::Is_Tile_Dry_River(void) const
+{
+	return(IS_TILE_IN_VALID_SET(DryShoreSet, SHORE_PIECES_COUNT) || IS_TILE_IN_VALID_SET(DryRiverSet, WATER_COUNT));
 }
 
 
@@ -7016,7 +7280,7 @@ bool CellClass::Is_Tile_Paved_Road_End(void) const
 /// <returns>bool; Is this a paved road slope tile?</returns>
 bool CellClass::Is_Tile_Paved_Road_Slope(void) const
 {
-	if (IS_TILE_IN_SET(PavedRoadSlopes, PAVED_ROAD_SLOPES_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(PavedRoadSlopes, PAVED_ROAD_SLOPES_COUNT)) {
 		return(true);
 	}
 
@@ -7035,6 +7299,124 @@ bool CellClass::Is_Tile_Road_Median(void) const
 		return(true);
 	}
 
+	return(false);
+}
+
+
+/// <summary>
+/// Which kind of narrow road does this cell carry, by itself, on a sea wall or over a small bridge?
+/// </summary>
+/// <returns>Returns with the place of its set in HalfCliff::FURTHER_SETS (wide roads, narrow roads or footpaths), or
+/// -1 when no such road runs here.</returns>
+int CellClass::Road_Set_Here(void) const
+{
+	int const set = IsometricTileTypeClass::Further_Set(ITType);
+	switch (set) {
+	case HalfCliff::FURTHER_WIDE_ROADS:
+	case HalfCliff::FURTHER_NARROW_ROADS:
+	case HalfCliff::FURTHER_FOOTPATHS:
+		return(set);
+	case HalfCliff::FURTHER_WIDE_CROSSWALKS:
+		return(HalfCliff::FURTHER_WIDE_ROADS);
+	case HalfCliff::FURTHER_NARROW_CROSSWALKS:
+		return(HalfCliff::FURTHER_NARROW_ROADS);
+	case HalfCliff::FURTHER_SMALL_BRIDGES:
+		return(HalfCliff::Road_Over_Bridge(int(ITType) - HalfCliff::FURTHER_SETS[set].FirstTile));
+	case HalfCliff::FURTHER_SEA_WALLS:
+	case HalfCliff::FURTHER_SEA_PATHS:
+		if (!Is_Land_Of_Tile(ITType, SubTile, LAND_ROAD)) {
+			return(-1);
+		}
+		return(set == HalfCliff::FURTHER_SEA_WALLS ? HalfCliff::FURTHER_NARROW_ROADS : HalfCliff::FURTHER_FOOTPATHS);
+	default:
+		// Walk paths (sets 200 to 204) are ground, not roads.
+		return(-1);
+	}
+}
+
+
+/// <summary>
+/// Is the tile on this cell a paved road of one or two lanes, narrower than the paved roads?
+/// </summary>
+bool CellClass::Is_Tile_Narrow_Road(void) const
+{
+	int const road = Road_Set_Here();
+	return(road == HalfCliff::FURTHER_WIDE_ROADS || road == HalfCliff::FURTHER_NARROW_ROADS);
+}
+
+
+/// <summary>
+/// Is the tile on this cell a footpath? It is a road to whatever moves over it, but nothing paves it.
+/// </summary>
+bool CellClass::Is_Tile_Footpath(void) const
+{
+	return(Road_Set_Here() == HalfCliff::FURTHER_FOOTPATHS);
+}
+
+
+/// <summary>
+/// Is the tile on this cell a piece of a creek? Units wade through one, but nothing can be built on it.
+/// </summary>
+bool CellClass::Is_Tile_Creek(void) const
+{
+	return(IsometricTileTypeClass::Further_Set(ITType) == HalfCliff::FURTHER_CREEKS);
+}
+
+
+/// <summary>
+/// Is this cell of a slope: a cliff or half cliff that has come down, the foot such a slope runs out in, a landslide, or a step or a shelf of an escarpment?
+/// All of it is fixed ground, and nothing drives over it but the edges of a landslide. Whatever bends or smooths the ground must leave it as it is.
+/// </summary>
+/// <returns>bool; Is the tile one of the rock slopes?</returns>
+bool CellClass::Is_Tile_Rock_Slope(void) const
+{
+	int const set = IsometricTileTypeClass::Further_Set(ITType);
+	if (set == HalfCliff::FURTHER_BREAKABLE_SLOPES) {
+		int const piece = int(ITType) - HalfCliff::FURTHER_SETS[set].FirstTile;
+		return(HalfCliff::Is_Breakable_Intact(set, piece) || Is_Land_Of_Tile(ITType, SubTile, LAND_ROCK));
+	}
+	if (set == HalfCliff::FURTHER_SLOPE_FLANKS) {
+		return(Is_Land_Of_Tile(ITType, SubTile, LAND_ROCK));
+	}
+	return(HalfCliff::Is_Slope_Rock(set));
+}
+
+
+/// <summary>
+/// Is this cell a step or a shelf of a stepped escarpment? A step has the corners of a ramp and is no way up.
+/// </summary>
+/// <returns>bool; Is the tile a rock step or a rock shelf?</returns>
+bool CellClass::Is_Tile_Rock_Step(void) const
+{
+	return(HalfCliff::Is_Step_Rock(IsometricTileTypeClass::Further_Set(ITType)));
+}
+
+
+/// <summary>
+/// Is this a tile that carries no structure, whatever its land type allows?
+/// These are the creeks, the sea walls, the retaining walls, the small bridges, the quays and wharves, the edges of the landslides and the
+/// lanes of the tunnel mouths, which a single structure would close. Nothing deploys on them, no mine is laid
+/// there and no veins spread over them either.
+/// </summary>
+/// <returns>bool; Is the tile closed to all of that?</returns>
+bool CellClass::Is_Tile_Closed_To_Building(void) const
+{
+	return(Is_Set_Closed_To_Building() || Is_Lane_Behind_Cliff());
+}
+
+
+/// <summary>
+/// Does this tile belong to a set that carries no structure, on its water either?
+/// A quay's outer cells are open water, and a shipyard there would stand on its wall.
+/// </summary>
+bool CellClass::Is_Set_Closed_To_Building(void) const
+{
+	if (HalfCliff::Is_Closed_To_Building(IsometricTileTypeClass::Further_Set(ITType))) {
+		return(true);
+	}
+	if (ITType >= ISOTILE_FIRST && ITType < IsometricTileTypes.Count()) {
+		return(!IsometricTileTypes[ITType]->IsAllowBuilding);
+	}
 	return(false);
 }
 
@@ -7074,7 +7456,7 @@ bool CellClass::Is_Tile_Bridge(void) const
 /// <returns>bool; Is this a train bridge tile?</returns>
 bool CellClass::Is_Tile_Train_Bridge(void) const
 {
-	if (IS_TILE_IN_SET(TrainBridgeSet, TRAIN_BRIDGE_COUNT)) {
+	if (IS_TILE_IN_VALID_SET(TrainBridgeSet, TRAIN_BRIDGE_COUNT)) {
 		return(true);
 	}
 
@@ -7088,7 +7470,63 @@ bool CellClass::Is_Tile_Train_Bridge(void) const
 /// <returns>bool; Is this one of the narrow bridge tiles?</returns>
 bool CellClass::Is_Tile_Narrow_Bridge(void) const
 {
-	return(IS_TILE_IN_VALID_SET(NarrowBridgeSet, NarrowHigh::SET_COUNT));
+	IsometricTileType const plain = IsometricTileTypeClass::Plain_Twin(ITType);
+	return(IS_TWIN_IN_VALID_SET(plain, NarrowBridgeSet, NarrowHigh::SET_COUNT));
+}
+
+
+bool CellClass::Is_Tile_Rail_Tunnel(void) const
+{
+	int const further = IsometricTileTypeClass::Further_Set(ITType);
+	return(HalfCliff::Is_ElevRail_Tunnel(further));
+}
+
+
+int CellClass::Bridge_Height_Levels(void) const
+{
+	if (Overlay_Is_Elevated_Rail(Overlay)) {
+		return(ElevRail::Deck_Height_Levels(Overlay, OverlayData));
+	}
+	if (BridgeDeckCell != NULL && Overlay_Is_Elevated_Rail(BridgeDeckCell->Overlay)) {
+		return(ElevRail::Deck_Height_Levels(BridgeDeckCell->Overlay, BridgeDeckCell->OverlayData));
+	}
+	return(BRIDGE_CELL_HEIGHT);
+}
+
+
+int CellClass::Bridge_Height_Leptons(Coord const & at) const
+{
+	if (Overlay_Is_Elevated_Rail(Overlay)) {
+		return(ElevRail::Z_Offset_Leptons(Overlay, OverlayData, at.X & 0xFF, at.Y & 0xFF, LEVEL_LEPTON_H));
+	}
+	if (BridgeDeckCell != NULL && Overlay_Is_Elevated_Rail(BridgeDeckCell->Overlay)) {
+		return(ElevRail::Z_Offset_Leptons(BridgeDeckCell->Overlay, BridgeDeckCell->OverlayData, at.X & 0xFF, at.Y & 0xFF, LEVEL_LEPTON_H));
+	}
+	return(BRIDGE_LEPTON_HEIGHT);
+}
+
+
+int CellClass::Bridge_Height_Leptons(void) const
+{
+	if (Overlay_Is_Elevated_Rail(Overlay)) {
+		return(ElevRail::Deck_Height_Levels(Overlay, OverlayData) * LEVEL_LEPTON_H);
+	}
+	if (BridgeDeckCell != NULL && Overlay_Is_Elevated_Rail(BridgeDeckCell->Overlay)) {
+		return(ElevRail::Deck_Height_Levels(BridgeDeckCell->Overlay, BridgeDeckCell->OverlayData) * LEVEL_LEPTON_H);
+	}
+	return(BRIDGE_LEPTON_HEIGHT);
+}
+
+
+void CellClass::Set_Elevated_Rail(bool state)
+{
+	IsBridgeDeck = state;
+	IsUnderBridge = state;
+	IsBridgeTraversable = state;
+	IsBridgeSurface = state;
+	IsOvershadowed = state;
+	WasUnderBridge = !state;
+	Map.Radar_Background(CellID);
 }
 
 
@@ -7201,6 +7639,10 @@ bool CellClass::Is_Tile_Destroyable_Cliff(void) const
 	}
 
 	if (ITType == IsometricTileTypeClass::DestroyableCliffs + DESTROYABLE_CLIFFS_COUNT-1) {
+		return(true);
+	}
+
+	if (IsometricTileTypeClass::Breakable_Partner(ITType) != ISOTILE_INVALID) {
 		return(true);
 	}
 
@@ -7342,6 +7784,22 @@ void CellClass::Remove_Fogged_Objects(void)
 
 
 /// <summary>
+/// Takes the ground cover out of this cell, for something that is built in its place.
+/// </summary>
+void CellClass::Remove_Ground_Cover(void)
+{
+	ObjectClass * object = Cell_Occupier();
+	while (object != NULL) {
+		ObjectClass * const next = object->Next;
+		if (Is_Ground_Cover(object)) {
+			object->Delete_Me();
+		}
+		object = next;
+	}
+}
+
+
+/// <summary>
 /// Fetches the pattern of neighboring cells occupied by the house specified.
 /// This routine is used where the shape of a house's presence around a cell matters, such
 /// as when deciding how a wall or fence should connect to its neighbors.
@@ -7414,7 +7872,7 @@ bool CellClass::Can_Burrow_Here(void) const
 			if (Cell_Building() != NULL) {
 				return(false);
 			}
-			if (Cell_Terrain() != NULL) {
+			if (Cell_Solid_Terrain() != NULL) {
 				return(false);
 			}
 			return(true);
@@ -7659,13 +8117,13 @@ void CellClass::Kill_Illegal_Occupiers(void)
 
 /// <summary>
 /// Can a structure be placed on this cell?
-/// This routine is used by the building placement logic. Sloped ground, a cell that is
+/// This routine is used by the building placement logic. Sloped ground, a creek or a wall, a cell that is
 /// already built upon, and land that does not support construction are all refused.
 /// </summary>
 /// <returns>bool; Can something be built here?</returns>
 bool CellClass::Can_Build_Here(void) const
 {
-	if (Ramp) {
+	if (Ramp || Is_Tile_Closed_To_Building()) {
 		return(false);
 	}
 

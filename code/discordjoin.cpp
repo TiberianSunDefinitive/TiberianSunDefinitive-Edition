@@ -245,7 +245,7 @@ namespace {
 uint64_t const EVENT_SPACING_MS = 2000;
 uint64_t const OFFER_LIFE_MS = 120000;
 uint64_t const OPENING_LIFE_MS = 90000;
-uint64_t const SEARCH_LIFE_MS = 25000;
+uint64_t const SEARCH_LIFE_MS = 45000;	// A host repeats its advert every 30 seconds.
 uint64_t const ASK_LIFE_MS = 120000;
 }
 

@@ -13,8 +13,8 @@
 
 #include <algorithm>
 
-// The atmosphere options of the Temperate and Desert environments, one bit per Option. None changes anything on
-// the Mutated or the snow environments. Picture only: nothing here is saved, hashed or read by the simulation.
+// The atmosphere options of the Temperate, Pacific Northwest and Desert environments, one bit per Option. None changes
+// anything on the Mutated or the snow environments. Picture only: nothing here is saved, hashed or read by the simulation.
 // With the atmosphere off (a bench run's ShotWx mode 0) none of them draws (Active_Mask).
 namespace AtmosFeatures
 {
@@ -35,8 +35,9 @@ namespace AtmosFeatures
 
 	struct OptionInfo {
 		bool Ground;
-		bool Temperate;			// Shows on the Temperate environment ...
-		bool Desert;			// ... and on the Desert one.
+		bool Temperate;			// Shows on the Temperate and the Pacific Northwest environments ...
+		bool Desert;			// ... on the Desert one ...
+		bool Urban;				// ... and on clean Blue-Zone Tokyo (no swamp patches or mutated Tiberium daytime glow).
 		float Strength;			// Its strength: 1 is the look the owner chose (100 percent).
 	};
 
@@ -52,14 +53,14 @@ namespace AtmosFeatures
 	inline OptionInfo const & Info(int option)
 	{
 		static OptionInfo const table[OPT_COUNT] = {
-			{false, true,  true,  STRENGTH_HAZE},
-			{false, true,  false, STRENGTH_MIST},
-			{false, false, true,  STRENGTH_SAND},
-			{true,  true,  true,  STRENGTH_RELIEF},
-			{true,  true,  true,  STRENGTH_PATCHES},
-			{true,  true,  true,  STRENGTH_GLOW},
-			{true,  true,  false, STRENGTH_DEW},
-			{true,  false, true,  STRENGTH_DUST},
+			{false, true,  true,  true,  STRENGTH_HAZE},
+			{false, true,  false, true,  STRENGTH_MIST},
+			{false, false, true,  false, STRENGTH_SAND},
+			{true,  true,  true,  true,  STRENGTH_RELIEF},
+			{true,  true,  true,  false, STRENGTH_PATCHES},
+			{true,  true,  true,  false, STRENGTH_GLOW},
+			{true,  true,  false, true,  STRENGTH_DEW},
+			{true,  false, true,  false, STRENGTH_DUST},
 		};
 		return table[std::clamp(option, 0, static_cast<int>(OPT_COUNT) - 1)];
 	}
@@ -76,7 +77,8 @@ namespace AtmosFeatures
 			return false;
 		}
 		OptionInfo const & info = Info(option);
-		return (env == Atmosphere::ENV_TEMPERATE && info.Temperate) || (env == Atmosphere::ENV_DESERT && info.Desert);
+		bool const green = (env == Atmosphere::ENV_TEMPERATE || env == Atmosphere::ENV_PACIFICNW);
+		return (green && info.Temperate) || (env == Atmosphere::ENV_DESERT && info.Desert) || (env == Atmosphere::ENV_TOKYO && info.Urban);
 	}
 
 	/// The options in force under an atmosphere mode: none with it off.
@@ -121,8 +123,11 @@ namespace AtmosFeatures
 		if (On(mask, OPT_HAZE, env)) {
 			static float const temperate[3] = {0.60f, 0.68f, 0.80f};
 			static float const desert[3] = {0.80f, 0.64f, 0.44f};
-			float const * rgb = (env == ENV_DESERT) ? desert : temperate;
-			float const haze = std::clamp(((env == ENV_DESERT) ? HAZE_DESERT : HAZE_TEMPERATE) * scale * STRENGTH_HAZE, 0.0f, 0.3f);
+			static float const coast[3] = {0.66f, 0.76f, 0.72f};
+			static float const tokyo[3] = {0.68f, 0.76f, 0.88f};
+			float const * rgb = (env == ENV_DESERT) ? desert : ((env == ENV_PACIFICNW) ? coast : ((env == ENV_TOKYO) ? tokyo : temperate));
+			float const base_haze = (env == ENV_DESERT) ? HAZE_DESERT : ((env == ENV_TOKYO) ? 0.025f : HAZE_TEMPERATE);
+			float const haze = std::clamp(base_haze * scale * STRENGTH_HAZE, 0.0f, 0.3f);
 			if (s.Fog < haze) {
 				float const share = s.Fog / (s.Fog + haze);
 				for (int c = 0; c < 3; c++) {
@@ -133,7 +138,8 @@ namespace AtmosFeatures
 			s.HazeFog = std::max(s.HazeFog, haze);
 		}
 		if (On(mask, OPT_MIST, env)) {
-			Put_Dusting(s, KIND_GROUND_MIST, MIST_LEVEL * (mix[0] + 0.4f * mix[3]) * scale * STRENGTH_MIST);
+			Kind const mist_kind = (env == ENV_PACIFICNW) ? KIND_RIVER_FOG : ((env == ENV_TOKYO) ? KIND_HARBOR_MIST : KIND_GROUND_MIST);
+			Put_Dusting(s, mist_kind, MIST_LEVEL * (mix[0] + 0.4f * mix[3]) * scale * STRENGTH_MIST);
 		}
 		if (On(mask, OPT_SAND, env)) {
 			Put_Dusting(s, KIND_SAND_DRIFT, SAND_LEVEL * (0.4f + 0.6f * s.Gust) * (1.0f - 0.80f * mix[3]) * scale * STRENGTH_SAND);
@@ -166,6 +172,9 @@ namespace AtmosFeatures
 		keep = std::clamp(keep, 0.0f, 1.0f);
 		static float const gap_temperate[3] = {1.10f, 1.05f, 0.92f};
 		static float const gap_desert[3] = {1.16f, 1.03f, 0.84f};
+		static float const gap_coast[3] = {1.03f, 1.07f, 0.97f};
+		static float const gap_tokyo[3] = {1.08f, 1.02f, 0.92f};
+		float const * gap = desert ? gap_desert : ((env == ENV_PACIFICNW) ? gap_coast : ((env == ENV_TOKYO) ? gap_tokyo : gap_temperate));
 		static float const damp[3] = {0.84f, 0.93f, 0.80f};
 		static float const bleach[3] = {1.14f, 1.10f, 1.02f};
 		if (relief) {
@@ -177,7 +186,7 @@ namespace AtmosFeatures
 			p[3] = std::clamp(PATCH_SHARE * STRENGTH_PATCHES, 0.0f, 1.0f) * keep;
 		}
 		for (int c = 0; c < 3; c++) {
-			p[4 + c] = desert ? gap_desert[c] : gap_temperate[c];
+			p[4 + c] = gap[c];
 			p[8 + c] = desert ? bleach[c] : damp[c];
 		}
 		p[11] = PATCH_CUT;

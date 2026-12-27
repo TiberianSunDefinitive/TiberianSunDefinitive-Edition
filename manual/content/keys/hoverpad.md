@@ -15,4 +15,4 @@ The flag is also the last of the structure tests behind [the rating a computer h
 Accepting an aircraft as a docking target, and being approached at a docking cell, are what [`Helipad=yes`](/keys/helipad/) gives a structure. The two are read independently, so a structure carrying only this one hands out an aircraft that has nowhere of its own to land.
 :::
 
-The free aircraft comes from the first entry of [`PadAircraft`](/keys/padaircraft/), which must name at least one type — an empty list crashes the game before a match starts, whether or not any structure carries this flag.
+The free aircraft comes from the first entry of [`PadAircraft`](/keys/padaircraft/), which must name at least one type: with an empty list the game crashes as the structure opens.

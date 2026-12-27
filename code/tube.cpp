@@ -17,12 +17,16 @@
 #include "cell.h"
 #include "coord.h"
 #include "crc.h"
+#include "dbgprint.h"
 #include "foot.h"
 #include "globals.h"
 #include "infantry.h"
 #include "inline.h"
+#include "isotype.h"
+#include "maprules.h"
 #include "savestream.h"
 #include "tracker.h"
+#include "tunnelset.h"
 #include "tunneltraffic.h"
 #include "unit.h"
 #include "unittype.h"
@@ -96,6 +100,19 @@ void TubeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(EnterDir);
 	stream.Serialize(Dirs);
 	stream.Serialize(Count);
+	if (stream.Is_Loading()) {
+		for (FacingType & dir : Dirs) {
+			if (dir < FACING_FIRST || dir >= FACING_COUNT) {
+				dir = FACING_NONE;
+			}
+		}
+		Count = MapRules::End_Path(Dirs, FACING_NONE);
+
+		// A tunnel that does not fit the map leads nowhere.
+		if (!Fits_Map()) {
+			Enter = Exit = CELL_NONE;
+		}
+	}
 	// INI_NAME -- a map file section name shared by every tunnel.
 }
 
@@ -159,8 +176,8 @@ void TubeClass::Write_INI(CCINIClass & ini)
 
 /// <summary>
 /// Reads the tunnels in from the map file.
-/// A tunnel is created for every entry found, and the cell each one is entered from is
-/// stamped with the index of the tunnel that leads out of it.
+/// A tunnel is created for every entry that is complete and fits the map, and the cell each
+/// one is entered from is stamped with the index of the tunnel that leads out of it.
 /// </summary>
 void TubeClass::Read_INI(CCINIClass const & ini)
 {
@@ -173,6 +190,10 @@ void TubeClass::Read_INI(CCINIClass const & ini)
 
 		char const * entry = ini.Get_Entry(INI_NAME, index);
 		std::string line = ini.Get_String(INI_NAME, entry);
+		if (MapRules::Field_Count(line) < MapRules::TUBE_FIELDS) {
+			DebugString("[%s] entry %s is incomplete and is skipped\n", INI_NAME, entry);
+			continue;
+		}
 
 		TubeClass * tube = new TubeClass(Cell(0,0));
 
@@ -182,15 +203,42 @@ void TubeClass::Read_INI(CCINIClass const & ini)
 		tube->Exit.X = field(strtok(NULL, ","), 0);
 		tube->Exit.Y = field(strtok(NULL, ","), 0);
 
-		tube->Count = -1;
-		for (int dir = 0; dir < 100; dir++) {
+		for (int dir = 0; dir < ARRAY_SIZE(tube->Dirs); dir++) {
 			tube->Dirs[dir] = (FacingType)field(strtok(NULL, ","), (int)FACING_NONE);
-			tube->Count++;
 			if (tube->Dirs[dir] == FACING_NONE) break;
 		}
+		tube->Count = MapRules::End_Path(tube->Dirs, FACING_NONE);
+		if (!tube->Fits_Map()) {
+			DebugString("[%s] entry %s does not fit the map and is skipped\n", INI_NAME, entry);
+			delete tube;
+			continue;
+		}
 
-		Map[tube->Enter].Tube = index;
+		Map[tube->Enter].Tube = Tubes.ID(tube);
 	}
+}
+
+
+/// <summary>
+/// Does this tunnel fit the map?
+/// Both ends and every step between them have to lie on the map. A tunnel without a step has
+/// to be its own exit, which is how a mouth that leads nowhere is written.
+/// </summary>
+/// <returns>bool; Can the tunnel be used on this map?</returns>
+bool TubeClass::Fits_Map(void) const
+{
+	if (!MapRules::Path_Usable(Dirs, Count, Exit == Enter) || !Map.Is_Valid(Enter) || !Map.Is_Valid(Exit)) {
+		return(false);
+	}
+
+	Cell cell = Enter;
+	for (int step = 0; step < Count; step++) {
+		cell = Adjacent_Cell(cell, Dirs[step]);
+		if (!Map.Is_Valid(cell)) {
+			return(false);
+		}
+	}
+	return(true);
 }
 
 
@@ -460,6 +508,89 @@ bool TubeClass::Has_Exiting_Yield_Conflict(int enter_tube_index, Cell const & en
 	}
 	for (int i = 0; i < Infantry.Count(); i++) {
 		if (conflicts(Infantry[i])) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Does somebody hold a tunnel of one lane for the other direction?
+/// Only the narrow tunnels of the further sets are asked for: the stock ones have lanes to spare. An object that is in the
+/// lane between the rocks already goes on, so that it never blocks the way out for those who come. A train never waits, its
+/// cars would stand in the lane while the engine does.
+/// </summary>
+/// <param name="tube_index">The tube that the object wants to take.</param>
+/// <param name="ahead">How many steps the object is from its way in. It can come into the lane from the side as well.</param>
+/// <param name="foot">The object that wants to go in.</param>
+/// <returns>bool; Is the lane taken?</returns>
+bool TubeClass::Is_Lane_Taken(int tube_index, int ahead, FootClass const * foot)
+{
+	if (tube_index < TUBE_FIRST || tube_index >= Tubes.Count() || Tubes[tube_index] == NULL) {
+		return(false);
+	}
+	struct Mouth
+	{
+		Cell In;
+		int Floor;
+
+		bool Has(Cell const & cell) const
+		{
+			Cell own = In;
+			for (int i = 0; i < TunnelSet::Shape::Lane_Length(Floor); i++) {
+				if (own == cell) {
+					return(true);
+				}
+				own = ::Adjacent_Cell(own, (FacingType)((TunnelSet::Way_In(Floor) + 4) % FACING_COUNT));
+			}
+			return(false);
+		}
+	};
+	auto mouth_at = [](Cell const & cell) { return(Mouth{cell, IsometricTileTypeClass::Tunnel_At(Map[cell].ITType).Piece}); };
+	Mouth const near_mouth = mouth_at(Tubes[tube_index]->Enter);
+	Mouth const far_mouth = mouth_at(Tubes[tube_index]->Exit);
+	int const set = IsometricTileTypeClass::Further_Set(Map[near_mouth.In].ITType);
+	if (set < 0 || TunnelSet::Shape_Of_Further(set).Lanes != 1 || TunnelSet::Way_In(near_mouth.Floor) < 0 || TunnelSet::Way_In(far_mouth.Floor) < 0
+		|| foot == NULL || foot->TClass->IsTrain || ahead >= TunnelSet::Shape::Lane_Length(near_mouth.Floor) + TunnelSet::Shape::ROOM_TO_LEAVE || near_mouth.Has(foot->Get_Cell())) {
+		return(false);
+	}
+
+	auto is_against = [&](FootClass const * other) {
+		if (other == NULL || other == foot || !other->IsActive || other->IsInLimbo) {
+			return(false);
+		}
+		if (other->CurrentTube >= TUBE_FIRST && other->CurrentTube < Tubes.Count()) {
+			return(TunnelTraffic::Is_Against(Cell(Tubes[other->CurrentTube]->Enter) == far_mouth.In, false, false, false, false));
+		}
+		if (other->IsOnBridge || other->In_Air() || other->In_Which_Layer() == LAYER_UNDERGROUND) {
+			return(false);
+		}
+		Cell const at = other->Get_Cell();
+		bool is_near = near_mouth.Has(at);
+		bool is_far = far_mouth.Has(at);
+		if (other->Locomotion != NULL && TunnelTraffic::Chebyshev(at.X, at.Y, near_mouth.In.X, near_mouth.In.Y) <= TunnelSet::Shape::LANE_MOST + 1) {
+			is_near = is_near || near_mouth.Has(other->Locomotion->Head_To_Coord().As_Cell());
+		}
+		if (other->Locomotion != NULL && TunnelTraffic::Chebyshev(at.X, at.Y, far_mouth.In.X, far_mouth.In.Y) <= TunnelSet::Shape::LANE_MOST + 1) {
+			is_far = is_far || far_mouth.Has(other->Locomotion->Head_To_Coord().As_Cell());
+		}
+		if (!is_near && !is_far) {
+			return(false);
+		}
+		bool is_going_in = false;
+		for (int step = 0; step <= TunnelSet::Shape::LANE_MOST && other->Path[step] != FACING_NONE; step++) {
+			is_going_in = is_going_in || other->Path[step] == FACING_COUNT;
+		}
+		return(TunnelTraffic::Is_Against(false, is_near, is_far, is_going_in, other->Path[0] == FACING_NONE && other->NavCom != NULL));
+	};
+	for (int i = 0; i < Units.Count(); i++) {
+		if (is_against(Units[i])) {
+			return(true);
+		}
+	}
+	for (int i = 0; i < Infantry.Count(); i++) {
+		if (is_against(Infantry[i])) {
 			return(true);
 		}
 	}

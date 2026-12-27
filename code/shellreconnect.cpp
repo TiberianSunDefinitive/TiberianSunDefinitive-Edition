@@ -204,19 +204,19 @@ std::string ReconnectScreenClass::Outcome_Text(void) const
 			break;
 	}
 	if (Model.DropRow < 0 || Model.DropRow >= (int)Model.Rows.size()) {
-		return("At zero the player furthest behind is dropped.");
+		return("At zero it is decided whether the player furthest behind stays.");
 	}
 	Row const & row = Model.Rows[(size_t)Model.DropRow];
 	std::string const name = Shell_From_Ansi(row.Name.c_str());
 	switch (Model.Fate) {
 		case BaseFate::Computer:
-			return("At zero " + name + " is dropped and the computer takes over their base.");
+			return("At zero it is decided whether " + name + " stays. If " + name + " goes, the computer takes over their base.");
 		case BaseFate::Destroyed:
-			return("At zero " + name + " is dropped and their base is destroyed.");
+			return("At zero it is decided whether " + name + " stays. If " + name + " goes, their base is destroyed.");
 		case BaseFate::None:
 			break;
 	}
-	return("At zero " + name + " is removed from the match.");
+	return("At zero it is decided whether " + name + " stays in the match.");
 }
 
 
@@ -302,7 +302,7 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 		};
 		if (row.Host) add_tag("HOST");
 		if (row.Observer) add_tag("OBSERVER");
-		if (row.NextToDrop && !settling) add_tag("NEXT TO BE DROPPED");
+		if (row.NextToDrop && !settling) add_tag("MAY BE DROPPED");
 		if (row.Local && row.Votes > 0) add_tag("VOTES AGAINST YOU");
 		if (!tags.empty()) {
 			unsigned const tagink = row.NextToDrop ? SHELL_RED : SHELL_AMBER;
@@ -361,7 +361,7 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 		}
 	}
 
-	// The countdown to the automatic drop.
+	// The countdown to the decision.
 	float const cy = listy + listh + 36.0f;
 	char label[96];
 	if (settling) {
@@ -371,7 +371,7 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 	} else if (Model.Result == Outcome::WaitAgain) {
 		std::snprintf(label, sizeof(label), "WAITS AGAIN IN %d S", Model.SecondsLeft);
 	} else {
-		std::snprintf(label, sizeof(label), "AUTOMATIC DROP IN %d S", Model.SecondsLeft);
+		std::snprintf(label, sizeof(label), "DECISION IN %d S", Model.SecondsLeft);
 	}
 	canvas.Text(lx, cy, label, SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
 	float const bx = lx + 820.0f;

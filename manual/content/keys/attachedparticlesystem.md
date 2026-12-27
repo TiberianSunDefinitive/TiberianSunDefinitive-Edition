@@ -19,10 +19,8 @@ Damage=0
 
 A name the game does not already know is registered as a new particle system of that name rather than rejected, so a misspelling produces a system with none of the type's settings filled in instead of an error. Only `<none>` and an empty value resolve to nothing, and both leave whatever an earlier rules file set in place rather than clearing it.
 
+A weapon that carries one of the flags with no system named fires without the effect. A railgun still deals the damage along its beam.
+
 :::caution[The value is cut off after nineteen characters]
 The name is read into a twenty-character buffer, so a longer one is truncated before it is looked up. The truncated text is then registered as a particle system of its own, and the weapon spawns that empty system instead of the one intended.
-:::
-
-:::danger[A flame, spark or railgun weapon with no system named crashes the game]
-None of the three flags checks that a system was named before spawning one. The first time such a weapon fires, the engine reads the settings of a type that is not there and the game stops. Give every weapon carrying one of those flags an `AttachedParticleSystem=`.
 :::

@@ -8,9 +8,14 @@
  ******************************************************************************/
 
 #include "always.h"
+#include "accessoptions.h"
 #include "beacondelete.h"
 
 #include "beacon.h"
+#include "flare.h"
+#include "flarelogic.h"
+#include "gpulight.h"
+#include "teambeacon_art.h"
 
 #include <objidl.h>
 
@@ -338,6 +343,135 @@ int Pulse_Phase(void)
 int Shade(RGBClass const & color, int level)
 {
 	return(DSurface::Build_Hicolor_Pixel((color.Get_Red() * level) >> 8, (color.Get_Green() * level) >> 8, (color.Get_Blue() * level) >> 8));
+}
+
+
+/// <summary>
+/// Alpha-blends one RGB pixel onto `surface` at composite pixel `(x, y)` inside `TacticalRect`.
+/// </summary>
+void Blend_Pixel(Surface & surface, int x, int y, int r, int g, int b, int alpha_255)
+{
+	if (alpha_255 <= 0) {
+		return;
+	}
+	Point2D const pt(x, y);
+	if (!TacticalRect.Is_Point_Within(Point2D(x + TacticalRect.X, y + TacticalRect.Y))) {
+		return;
+	}
+	if (alpha_255 >= 252) {
+		surface.Put_Pixel(pt, DSurface::Build_Hicolor_Pixel(std::clamp(r, 0, 255), std::clamp(g, 0, 255), std::clamp(b, 0, 255)));
+		return;
+	}
+	int const existing = surface.Get_Pixel(pt);
+	RGBClass const dst = DSurface::Deconstruct_Hicolor_Pixel(static_cast<unsigned short>(existing));
+	int const inv = 255 - alpha_255;
+	int const nr = (r * alpha_255 + static_cast<int>(dst.Get_Red()) * inv + 127) / 255;
+	int const ng = (g * alpha_255 + static_cast<int>(dst.Get_Green()) * inv + 127) / 255;
+	int const nb = (b * alpha_255 + static_cast<int>(dst.Get_Blue()) * inv + 127) / 255;
+	surface.Put_Pixel(pt, DSurface::Build_Hicolor_Pixel(std::clamp(nr, 0, 255), std::clamp(ng, 0, 255), std::clamp(nb, 0, 255)));
+}
+
+
+/// <summary>
+/// Additive/screen blend for a soft strobe halo around the transponder crown.
+/// </summary>
+void Add_Glow_Pixel(Surface & surface, int x, int y, int r, int g, int b, int alpha_255)
+{
+	if (alpha_255 <= 0) {
+		return;
+	}
+	Point2D const pt(x, y);
+	if (!TacticalRect.Is_Point_Within(Point2D(x + TacticalRect.X, y + TacticalRect.Y))) {
+		return;
+	}
+	RGBClass const dst = DSurface::Deconstruct_Hicolor_Pixel(static_cast<unsigned short>(surface.Get_Pixel(pt)));
+	int const dr = static_cast<int>(dst.Get_Red());
+	int const dg = static_cast<int>(dst.Get_Green());
+	int const db = static_cast<int>(dst.Get_Blue());
+	int const ar = (r * alpha_255) / 255;
+	int const ag = (g * alpha_255) / 255;
+	int const ab = (b * alpha_255) / 255;
+	int const nr = dr + ((255 - dr) * ar) / 255;
+	int const ng = dg + ((255 - dg) * ag) / 255;
+	int const nb = db + ((255 - db) * ab) / 255;
+	surface.Put_Pixel(pt, DSurface::Build_Hicolor_Pixel(std::clamp(nr, 0, 255), std::clamp(ng, 0, 255), std::clamp(nb, 0, 255)));
+}
+
+
+/// <summary>
+/// Alpha-blends a translucent FieldHUD slate rectangle onto `surface`.
+/// </summary>
+void Blend_Fill_Rect(Surface & surface, Rect const & rect, int r, int g, int b, int alpha_255)
+{
+	int const x0 = std::max(0, rect.X);
+	int const y0 = std::max(0, rect.Y);
+	int const x1 = std::min(TacticalRect.Width, rect.X + rect.Width);
+	int const y1 = std::min(TacticalRect.Height, rect.Y + rect.Height);
+	for (int y = y0; y < y1; y++) {
+		for (int x = x0; x < x1; x++) {
+			Blend_Pixel(surface, x, y, r, g, b, alpha_255);
+		}
+	}
+}
+
+
+/// <summary>
+/// Draws the pre-rendered folding-tripod tactical transponder sprite tinted to `house_color`,
+/// using crisp opaque compositing (CompositeSurface is 1-bit color-keyed over the GPU world, so
+/// soft alpha halos are emitted in the GPU additive light pass via Beacon_Add_Lights).
+/// </summary>
+void Draw_Transponder_Hardware(
+	Surface & surface,
+	Point2D const & base,
+	int scale,
+	RGBClass const & house_color,
+	float crown_pulse,
+	bool urgent)
+{
+	TeamBeaconArt::Sprite const & sp = TeamBeaconArt::For_Scale(scale);
+	int const ox = base.X - sp.AnchorX;
+	int const oy = base.Y - sp.AnchorY;
+
+	int const hr = urgent ? 255 : static_cast<int>(house_color.Get_Red());
+	int const hg = urgent ? std::min(88, static_cast<int>(house_color.Get_Green())) : static_cast<int>(house_color.Get_Green());
+	int const hb = urgent ? std::min(72, static_cast<int>(house_color.Get_Blue())) : static_cast<int>(house_color.Get_Blue());
+
+	for (int sy = 0; sy < sp.Height; sy++) {
+		int const dy = oy + sy;
+		if (dy < 0 || dy >= TacticalRect.Height) continue;
+		for (int sx = 0; sx < sp.Width; sx++) {
+			int const dx = ox + sx;
+			if (dx < 0 || dx >= TacticalRect.Width) continue;
+			uint8_t const * p = sp.Pixels + ((sy * sp.Width + sx) * 5);
+			int const a = static_cast<int>(p[3]);
+			// Crisp alpha cutout avoids dark fringe rings against the GPU world's color-keyed composite surface.
+			if (a < 105) continue;
+			int r = static_cast<int>(p[0]);
+			int g = static_cast<int>(p[1]);
+			int b = static_cast<int>(p[2]);
+			int const acc = static_cast<int>(p[4]);
+			if (acc > 0) {
+				float const lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255.0f;
+				float const k = 0.55f + 0.90f * lum * (0.65f + 0.55f * crown_pulse);
+				int const tr = std::clamp(static_cast<int>(hr * k + 120.0f * crown_pulse * lum), 0, 255);
+				int const tg = std::clamp(static_cast<int>(hg * k + 120.0f * crown_pulse * lum), 0, 255);
+				int const tb = std::clamp(static_cast<int>(hb * k + 120.0f * crown_pulse * lum), 0, 255);
+				r = (r * (255 - acc) + tr * acc) / 255;
+				g = (g * (255 - acc) + tg * acc) / 255;
+				b = (b * (255 - acc) + tb * acc) / 255;
+			} else {
+				// Lift steel silhouette gently so it reads cleanly over dark night terrain.
+				r = std::min(255, r + 24);
+				g = std::min(255, g + 26);
+				b = std::min(255, b + 30);
+			}
+			// Never write exact 0,0,0 key color on an opaque hardware pixel.
+			if (r == 0 && g == 0 && b == 0) {
+				r = 12; g = 14; b = 18;
+			}
+			surface.Put_Pixel(Point2D(dx, dy), DSurface::Build_Hicolor_Pixel(r, g, b));
+		}
+	}
 }
 
 
@@ -1260,6 +1394,10 @@ int Beacon_Wheel_Place(BeaconWheelType const & wheel, char const * words)
 	Queue_Beacon_Event(EventClass::BEACON_PLACE, slot, wheel.Where, 0, NULL, 0);
 	if (words != NULL && words[0] != '\0') {
 		Beacon_Wheel_Set_Label(slot, words);
+		int const glyph = BeaconMessage::Index_Of(words);
+		if (FlareLogic::Team_Beacon_Is_Urgent(glyph) && wheel.HasCell && Map.In_Local_Radar(wheel.Where) && Map[wheel.Where].IsMapped) {
+			Flare::Queue_Local_Drop(FlareLogic::FlareKind::EMERGENCY, wheel.Where);
+		}
 	}
 	return(slot);
 }
@@ -1392,19 +1530,31 @@ void Beacon_Draw(Surface & surface)
 		int const outer = BEACON_RING_OUTER * scale;
 		char const * name = (char const *)owner->IniName;
 
-		// Name what may be touched (composite pixels): the ring, the mast and the plate.
-		Video_Ui_Scope_Rect(TacticalRect.X + base.X - outer - 4, TacticalRect.Y + top.Y - 8, 2 * outer + 8, mast + outer / 2 + 16);
+		// Name what may be touched (composite pixels): the ring, the transponder hardware and the plate.
+		Video_Ui_Scope_Rect(TacticalRect.X + base.X - outer - 12, TacticalRect.Y + top.Y - 18 * scale, 2 * outer + 24, mast + outer / 2 + 30 * scale);
 		Video_Ui_Scope_Rect(TacticalRect.X + plate.X - 4, TacticalRect.Y + plate.Y - 4, plate.Width + 8, plate.Height + 8);
 
 		RGBClass const color = owner->RemapColorRGB;
-		int const bright = Shade(color, 256);
-		int const dark = DSurface::Build_Hicolor_Pixel(6, 10, 14);
+		bool const urgent = FlareLogic::Team_Beacon_Is_Urgent(layout.Glyph);
+		bool const reduced = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
+		float const crown_pulse = FlareLogic::Team_Beacon_Crown_Pulse(phase, urgent, reduced);
+		RGBClass const ring_col = urgent ? RGBClass(255, 72, 56) : color;
+		int const bright = Shade(ring_col, 256);
+		int const slate_border = DSurface::Build_Hicolor_Pixel(64, 78, 92);
 
-		// The ring: a steady inner diamond and one that spreads from it and fades.
+		// Concentric tactical ground reticle: steady inner diamond, pulsing outer diamond, and corner ticks.
 		int const spread = BEACON_RING_INNER * scale + (((BEACON_RING_OUTER - BEACON_RING_INNER) * scale) * phase) / 1024;
-		Draw_Ground_Ring(surface, base, spread, Shade(color, 256 - (phase * 176) / 1024));
+		Draw_Ground_Ring(surface, base, spread, Shade(ring_col, 240 - (phase * 185) / 1024));
 		Draw_Ground_Ring(surface, base, BEACON_RING_INNER * scale, bright);
-		Draw_Ground_Ring(surface, base, BEACON_RING_INNER * scale - 1, bright);
+		Draw_Ground_Ring(surface, base, BEACON_RING_INNER * scale - 1, Shade(ring_col, 190));
+
+		// Subtle tactical corner chevron ticks on the outer ground ring.
+		int const tick = 3 * scale;
+		int const outer_h = outer / 2;
+		surface.Draw_Line(TacticalRect, Point2D(base.X - outer - tick, base.Y), Point2D(base.X - outer + tick, base.Y), Shade(ring_col, 180));
+		surface.Draw_Line(TacticalRect, Point2D(base.X + outer - tick, base.Y), Point2D(base.X + outer + tick, base.Y), Shade(ring_col, 180));
+		surface.Draw_Line(TacticalRect, Point2D(base.X, base.Y - outer_h - tick / 2), Point2D(base.X, base.Y - outer_h + tick / 2), Shade(ring_col, 180));
+		surface.Draw_Line(TacticalRect, Point2D(base.X, base.Y + outer_h - tick / 2), Point2D(base.X, base.Y + outer_h + tick / 2), Shade(ring_col, 180));
 
 		if (is_selected) {
 			int const white = DSurface::Build_Hicolor_Pixel(255, 255, 255);
@@ -1412,25 +1562,16 @@ void Beacon_Draw(Surface & surface)
 			Draw_Ground_Ring(surface, base, outer + 2 * scale + 1, white);
 		}
 
-		// The mast, edged dark so it reads over any ground, and the pennant at its head.
-		surface.Fill_Rect(TacticalRect, Rect(top.X - scale, top.Y - 1, 2 * scale + 2, mast + 2), dark);
-		surface.Fill_Rect(TacticalRect, Rect(top.X - scale + 1, top.Y, 2 * scale, mast), bright);
-		int const pennant_height = BEACON_PENNANT_HEIGHT * scale;
-		int const pennant_width = BEACON_PENNANT_WIDTH * scale;
-		for (int row = 0; row < pennant_height; row++) {
-			int const from_middle = std::abs(row * 2 - (pennant_height - 1));
-			int const length = (pennant_width * (pennant_height - from_middle)) / pennant_height;
-			if (length > 0) {
-				surface.Fill_Rect(TacticalRect, Rect(top.X + scale + 1, top.Y + row, length, 1), bright);
-			}
-		}
+		// Reworked folding-tripod tactical transponder hardware with house-tinted Fresnel strobe crown.
+		Draw_Transponder_Hardware(surface, base, scale, color, crown_pulse, urgent);
 
-		// The plate: the owner's name and, under it, the label. It would lie across the beacon's own open ring.
+		// The plate: sleek translucent FieldHUD slate beside the crown. It would lie across the beacon's own open ring.
 		if (is_own && beacon.Slot == ring_slot) {
 			continue;
 		}
-		surface.Fill_Rect(TacticalRect, plate, dark);
-		surface.Fill_Rect(TacticalRect, Rect(plate.X, plate.Y, 2, plate.Height), bright);
+		Blend_Fill_Rect(surface, plate, 10, 14, 20, 212);
+		surface.Draw_Rect(TacticalRect, plate, slate_border);
+		surface.Fill_Rect(TacticalRect, Rect(plate.X, plate.Y, 2 * scale, plate.Height), bright);
 		if (is_selected) {
 			surface.Draw_Rect(TacticalRect, Rect(plate.X - 1, plate.Y - 1, plate.Width + 2, plate.Height + 2), DSurface::Build_Hicolor_Pixel(255, 255, 255));
 		}
@@ -1452,6 +1593,68 @@ void Beacon_Draw(Surface & surface)
 
 	if (_SelectedSlot >= 0 && Find_Beacon(PlayerPtr->HeapID, _SelectedSlot) < 0) {
 		_SelectedSlot = -1;
+	}
+}
+
+
+/// <summary>
+/// Submits clean additive GPU crown flares for visible team map beacons standing on explored
+/// ground (never on shrouded/fogged cells, so team beacons never leak shroud).
+/// </summary>
+void Beacon_Add_Lights(void)
+{
+	if (_Beacons.empty() || PlayerPtr == NULL || TacticalMap == NULL || Debug_Map || !GpuLight_Is_Available()) {
+		return;
+	}
+	int const phase = Pulse_Phase();
+	bool const reduced = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
+	for (size_t index = 0; index < _Beacons.size(); index++) {
+		BeaconType const & beacon = _Beacons[index];
+		if (!Is_Visible_Here(beacon)) {
+			continue;
+		}
+		Coord at = beacon.Where.As_Coord();
+		at.Z = Map.Get_Height_GL(at);
+		if (!Map.In_Local_Radar(beacon.Where) || Map.Is_Shrouded_Apparent(at) || Map.Is_Fogged_Apparent(at)) {
+			continue;
+		}
+		MarkerLayoutType layout;
+		if (!Marker_Layout(beacon, NULL, layout)) {
+			continue;
+		}
+		HouseClass const * owner = Houses[beacon.House];
+		bool const urgent = FlareLogic::Team_Beacon_Is_Urgent(layout.Glyph);
+		float const pulse = FlareLogic::Team_Beacon_Crown_Pulse(phase, urgent, reduced);
+		RGBClass const col = urgent ? RGBClass(255, 68, 52) : owner->RemapColorRGB;
+		float const r = static_cast<float>(col.Get_Red()) / 255.0f;
+		float const g = static_cast<float>(col.Get_Green()) / 255.0f;
+		float const b = static_cast<float>(col.Get_Blue()) / 255.0f;
+
+		TeamBeaconArt::Sprite const & sp = TeamBeaconArt::For_Scale(layout.Scale);
+		float const cx = static_cast<float>(layout.Base.X - sp.AnchorX + sp.DomeX);
+		float const cy = static_cast<float>(layout.Base.Y - sp.AnchorY + sp.DomeY);
+		float const depth_row = static_cast<float>(at.X + at.Y) * (12.0f / 256.0f) - static_cast<float>(TacticalMap->TacPixelY) + 96.0f;
+		float const str = pulse * (reduced ? 0.55f : 0.90f);
+
+		GpuWorldLight halo;
+		halo.Kind = GPU_LIGHT_FLARE;
+		halo.Flags = GPU_LIGHT_UNIT_FLARE;
+		halo.X = cx;
+		halo.Y = cy;
+		halo.Z = depth_row;
+		halo.Reach = (layout.Scale >= 2) ? 14.0f : 9.0f;
+		halo.R = r * str * 0.45f;
+		halo.G = g * str * 0.45f;
+		halo.B = b * str * 0.45f;
+		GpuLight_Add(GPU_LIGHT_WORLD, halo);
+
+		GpuWorldLight core = halo;
+		core.Flags = GPU_LIGHT_UNIT_FLARE | (!reduced ? GPU_LIGHT_STREAK : 0);
+		core.Reach = (layout.Scale >= 2) ? 6.0f : 4.0f;
+		core.R = (0.55f + 0.45f * r) * str;
+		core.G = (0.55f + 0.45f * g) * str;
+		core.B = (0.55f + 0.45f * b) * str;
+		GpuLight_Add(GPU_LIGHT_WORLD, core);
 	}
 }
 

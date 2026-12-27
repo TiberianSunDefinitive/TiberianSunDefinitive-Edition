@@ -39,6 +39,13 @@ int main()
 	s.DirY = 1.0f;
 	s.Seed = Cell_Seed(100, 40);
 
+	Check(Mountain_Plunge(true, true, 0.43f, 0.0f, 4, 6, 8) == PLUNGE_WATER && Mountain_Plunge(true, true, 0.04f, 0.0f, 4, 7, 8) == PLUNGE_NONE
+		&& Mountain_Plunge(true, false, 0.47f, 0.0f, 4, 3, 8) == PLUNGE_NONE && Mountain_Plunge(true, true, 0.0f, 0.43f, 5, 7, 8) == PLUNGE_NONE,
+		"a mountain's fall comes down where its pool is painted white");
+	Check(Mountain_Plunge(false, false, 0.12f, 0.50f, 4, 6, 8) == PLUNGE_STEAM && Mountain_Plunge(false, false, 0.13f, 0.50f, 4, 3, 8) == PLUNGE_NONE
+		&& Mountain_Plunge(false, false, 0.58f, 0.13f, 6, 7, 8) == PLUNGE_NONE, "a spring steams where its pool lies, not on its way down");
+	Check(Liquid_Likeness(0.45f, 0.85f, 0.15f) == 1.0f && Liquid_Likeness(0.30f, 0.38f, 0.12f) == 0.0f && Liquid_Likeness(0.80f, 0.86f, 0.83f) == 0.0f, "moss and foam are no liquid Tiberium");
+
 	// The same game time gives the same puff: a paused game stands still, every machine draws the same mist.
 	bool same = true;
 	for (int k = 0; k < PUFFS; k++) {

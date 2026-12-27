@@ -18,4 +18,4 @@ AnimationProbability=.02 ; one restart every 50 frames on average
 SpawnsTiberium=yes
 ```
 
-The random draw carries six digits of resolution and never quite reaches `1`, so `1` and anything above it restarts the animation on every frame that finds it stopped. Anything at or below `0` never restarts it, which leaves an animation that has run its course stopped for good.
+The random draw carries six digits of resolution and never quite reaches `1`, so `1` and anything above it restarts the animation on every frame that finds it stopped. An object without [`SpawnsTiberium=yes`](/keys/spawnstiberium/) plays without a break at such a figure. Anything at or below `0` never restarts it, which leaves an animation that has run its course stopped for good.

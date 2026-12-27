@@ -15,6 +15,122 @@ reader_exclusions:
     reason: The overlay pack fields are compressed scenario payloads, not authored scalar settings.
 
 site_exclusions:
+  - path: code/rmgmountain.cpp
+    function: RMG_Read_Mountains
+    keys: [MountainSet]
+    classification: duplicate
+    canonical_key: MountainSet
+    reason: The table of the mountain blocks is compared with the role; IsometricTileTypeClass::Read_Control_File is the main read.
+
+  - path: code/rmgmountain.cpp
+    function: RMG_Read_Mountains
+    keys: [Set]
+    classification: excluded
+    reason: The number of the set a table of mountain blocks is written for belongs to that table and is documented with it on the theater control file page.
+
+  - path: code/isotype.cpp
+    function: IsometricTileTypeClass::Read_Control_File
+    keys: [PeakChance, PeakCascadesWeight, PeakOlympicsWeight, PeakGaribaldiWeight]
+    classification: excluded
+    reason: Belongs to the [Mountains] section of a theater control file (high mountain massif chance and family weights) and is documented with it on the theater control file page.
+
+  - path: code/rmgfarm.cpp
+    function: RMG_Read_Farms
+    keys: [PerMap]
+    classification: excluded
+    reason: Belongs to the [Farms] table of a theater control file and is documented with it on the theater control file page.
+
+  - path: code/rmgharbor.cpp
+    function: RMG_Read_Harbors
+    keys: [Chance, Cannery, Style]
+    classification: excluded
+    reason: Belongs to the [Harbors] table of a theater control file and is documented with it on the theater control file page.
+
+  - path: code/rmgairport.cpp
+    function: RMG_Read_Airports
+    keys: [PerMap, Chance, MunicipalWeight, BushWeight, ClosedWeight, Style]
+    classification: excluded
+    reason: Belongs to the [Airports] table of a theater control file and is documented in pnw-small-civilian-airport.md and tokyo-port-and-airport-lanes.md.
+
+  - path: code/terrtype.cpp
+    function: TerrainTypeClass::Read_Traffic_Signal
+    keys: [TrafficSignal]
+    classification: excluded
+    reason: Presentation-only BC traffic signal and crossing state mode documented in pnw-bc-traffic-and-crossings.md.
+
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [NumberOfDocks]
+    classification: duplicate
+    canonical_key: NumberOfDocks
+    reason: Reloads multi-dock capacity on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [DockingOffset0]
+    classification: duplicate
+    canonical_key: DockingOffset0
+    reason: Reloads multi-dock slot 0 offset on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [DockingOffset1]
+    classification: duplicate
+    canonical_key: DockingOffset1
+    reason: Reloads multi-dock slot 1 offset on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [DockingOffset2]
+    classification: duplicate
+    canonical_key: DockingOffset2
+    reason: Reloads multi-dock slot 2 offset on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [DockingOffset3]
+    classification: duplicate
+    canonical_key: DockingOffset3
+    reason: Reloads multi-dock slot 3 offset on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [DockingOffset4]
+    classification: duplicate
+    canonical_key: DockingOffset4
+    reason: Reloads multi-dock slot 4 offset on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [DockingOffset5]
+    classification: duplicate
+    canonical_key: DockingOffset5
+    reason: Reloads multi-dock slot 5 offset on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [DockingOffset6]
+    classification: duplicate
+    canonical_key: DockingOffset6
+    reason: Reloads multi-dock slot 6 offset on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [DockingOffset7]
+    classification: duplicate
+    canonical_key: DockingOffset7
+    reason: Reloads multi-dock slot 7 offset on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [AerialRefinery]
+    classification: duplicate
+    canonical_key: AerialRefinery
+    reason: Reloads aerial refinery flag on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [DockingAltitude]
+    classification: duplicate
+    canonical_key: DockingAltitude
+    reason: Reloads elevated aerial dock altitude on save load; BuildingTypeClass::Read_INI is the primary read.
+  - path: code/builtype.cpp
+    function: BuildingTypeClass::Read_Multi_Dock
+    keys: [FreeUnitOnCapture]
+    classification: duplicate
+    canonical_key: FreeUnitOnCapture
+    reason: Reloads first-capture free-unit flag on save load; BuildingTypeClass::Read_INI is the primary read.
+
   - path: code/movie.cpp
     function: Movie_Parity_Wanted
     keys: [MovieParity]
@@ -107,9 +223,9 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [CfxBudget, GroundShift, RicochetDemo, TxTest, WakeDemo]
+    keys: [CfxBudget, EmpDemo, GroundShift, LiquidTibDemo, NukeDemo, RicochetDemo, TxTest, WakeDemo]
     classification: excluded
-    reason: Benchmark harness switches that play a transmission and press its keys, raise shrouded ground, make wakes and raised small-arms hits, and cap the shader effect quads, to capture regression fixes; they are not authored settings.
+    reason: Benchmark harness switches that play a transmission and press its keys, trigger isolated EMP, nuclear, and liquid Tiberium detonation visual demos, raise shrouded ground, make wakes and raised small-arms hits, and cap the shader effect quads, to capture regression fixes and showcases; they are not authored settings.
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
@@ -122,6 +238,12 @@ site_exclusions:
     keys: [ContactDebug]
     classification: excluded
     reason: A benchmark harness switch that paints the contact shadow field's debug views (ground height, footprint, contact field) over the ground; it is not an authored setting.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [SoftTerrain]
+    classification: excluded
+    reason: A benchmark harness switch that forces soft terrain slopes off or on for captures; it is not an authored setting.
 
   - path: code/moveprev.cpp
     function: MovePreview::Bench_Configure
@@ -147,6 +269,12 @@ site_exclusions:
     keys: [EffectsOff, IonStrength, MutatedLook]
     classification: excluded
     reason: Benchmark harness switches that draw the picture without named effects, scale the ion storm's strength or pick the Mutated light's variant for a capture; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [GasHaste, GasLog]
+    classification: excluded
+    reason: Benchmark harness switches that let the growth's mouths off more often for pictures and log whom the ground vents hurt; they are not authored settings.
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
@@ -195,6 +323,12 @@ site_exclusions:
     keys: [UpgradeDropLook, UpgradeDropTrace, VisualModeToggle]
     classification: excluded
     reason: Benchmark harness switches that pick the upgrade drop's look, log each drop pose and switch the visual mode at a chosen frame, for captures; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [Dump, FlareShowcase, ForceGroup]
+    classification: excluded
+    reason: Benchmark harness switches that trigger harvester dump captures, stage tactical flare showcases, and assign ForceSelect units to a control group; they are not authored settings.
 
   - path: code/viewdiag.cpp
     function: Shroud_Bench_Configure
@@ -414,7 +548,7 @@ site_exclusions:
     reason: Each names one seat of a match inside a section the CnCNet client numbers per seat, not an authored game-data setting.
   - path: code/spawnerconfig.cpp
     function: SpawnerConfigClass::Read_INI
-    keys: [AIDifficulty, AIPlayers, AlliesAllowed, AttackNeutralUnits, AIPersonality, AutoSaveGame, AutoSurrender, Bases, BridgeDestroy, BuildOffAlly, CampaignID, CoachMode, ConnTimeout, Crates, Credits, DifficultyBasedAINames, DifficultyModeComputer, DifficultyModeHuman, Firestorm, FogOfWar, FriendlyFire, GameID, GameSpeed, HarvesterTruce, HordeSetup, Host, IonStorms, IsSinglePlayer, LoadSaveGame, MCVRedeploy, MultipleQueues, MultiEngineer, NextSPAutoSaveId, NextSkirmishAutoSaveId, PlayMoviesInMultiplayer, Port, QuickMatch, ReconnectTimeout, ScrapMetal, Seed, SharedCredits, ShortGame, Shroud, SkipScoreScreen, SupportPowers, TechLevel, TimeLimit, Tournament, UnitCount, Version, Weather, WriteStatistics]
+    keys: [AIDifficulty, AIPlayers, AlliesAllowed, AmbientTrains, AttackNeutralUnits, AIPersonality, AutoSaveGame, AutoSurrender, Bases, BridgeDestroy, BuildOffAlly, CampaignID, CoachMode, ConnTimeout, Crates, Credits, DifficultyBasedAINames, DifficultyModeComputer, DifficultyModeHuman, Firestorm, FogOfWar, FriendlyFire, GameID, GameSpeed, HarvesterTruce, HordeSetup, Host, IonStorms, IsSinglePlayer, LoadSaveGame, MCVRedeploy, MultipleQueues, MultiEngineer, NextSPAutoSaveId, NextSkirmishAutoSaveId, PlayMoviesInMultiplayer, Port, QuickMatch, ReconnectTimeout, ScrapMetal, Seed, SharedCredits, ShortGame, Shroud, SkipScoreScreen, SupportPowers, TechLevel, TimeLimit, Tournament, UnitCount, UrbanCivilians, Version, Weather, WriteStatistics]
     classification: excluded
     reason: The CnCNet client writes these per launch to describe one match, so they are not part of the authored game-data key catalog.
 
@@ -552,9 +686,15 @@ site_exclusions:
 
   - path: code/soakinject.cpp
     function: Soak_Inject_Configure
-    keys: [InjectEvery, InjectFriendlyFire, InjectSeed]
+    keys: [DesyncAnswer, DesyncFrame, DesyncStays, InjectEvery, InjectFriendlyFire, InjectSeed, LeaveFrame, LoadFrame, VoteAgainst]
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
+
+  - path: code/shellcncnet.cpp
+    function: Shell_LAN_Room_Run
+    keys: [LanRoom, LanRoomMap, LanRoomPassword, LanRoomPorts, LanRoomSeats, Name]
+    classification: excluded
+    reason: Test harness switches of an unattended background run through the local network lobby; they are not authored settings.
 
   - path: code/spawner.cpp
     function: Spawner_Prepare
@@ -705,7 +845,7 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, ContrailOff, CursorDump, DepotTest, DrawEvery, DriveCount, DriveCross, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonOwner, GarrisonShow, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinCensus, VeinDump, VeinholeKill, VeinholeWake, WallSlope, WeatherTrace, Zoom]
+    keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, ContrailOff, CursorDump, DepotTest, DrawEvery, DriveCount, DriveCross, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonOwner, GarrisonShow, HdToggle, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, TwinLog, VeinCensus, VeinDump, VeinholeKill, VeinholeWake, WallSlope, WeatherTrace, Zoom]
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
 
@@ -887,6 +1027,27 @@ site_exclusions:
     keys: [IonStorms]
     classification: duplicate
     canonical_key: IonStorms
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/netshare.cpp
+    function: Map_Has_Ion_Storms
+    keys: [Environment]
+    classification: duplicate
+    canonical_key: Environment
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/netshare.cpp
+    function: Map_Has_Ion_Storms
+    keys: [Biome]
+    classification: duplicate
+    canonical_key: Biome
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/netshare.cpp
+    function: Map_Has_Ion_Storms
+    keys: [Theater]
+    classification: duplicate
+    canonical_key: Theater
     reason: The same setting is read again here; the catalog already holds its main read.
 
   - path: code/preview.cpp
@@ -1425,9 +1586,9 @@ site_exclusions:
 
   - path: code/benchplay.cpp
     function: Benchplay_Configure
-    keys: [HtolTest, PlayLog]
+    keys: [AirHarvTest, BiteLog, FlightTest, HtolTest, InfantryPhysics, InfantryPhysicsTest, MapCost, PlayLog, VehicleTest]
     classification: excluded
-    reason: Hidden benchmark harness switches for HTOL verification and gameplay logging during unattended runs; they are not supported settings.
+    reason: Hidden benchmark harness switches for aerial harvester, HTOL, flight dynamics, infantry physics, ground vehicle dynamics verification and gameplay logging during unattended runs; they are not supported settings.
 
   - path: code/benchplay.cpp
     function: Benchplay_Configure
@@ -1443,7 +1604,7 @@ site_exclusions:
 
   - path: code/isotype.cpp
     function: Append_Generated_Sets
-    keys: [AllowBurrowing, AllowTiberium, AllowVeins, AllowedSmudges, AllowedTiberiums, Morphable, RampBase, TilesInSet, WaterTunnel]
+    keys: [AllowBuilding, AllowBurrowing, AllowTiberium, AllowVeins, AllowedSmudges, AllowedTiberiums, Morphable, RampBase, TilesInSet, WaterTunnel]
     classification: excluded
     reason: A generated tile set takes these flags from the theatre tile set of its ground (a slope set from the theatre's ramp set, named by RampBase), whose section the catalog already holds; the section is chosen by number at run time.
 
@@ -1503,7 +1664,7 @@ site_exclusions:
 
   - path: code/spawner.cpp
     function: Spawner_RMG_Bench
-    keys: [RMGBench, RMGBenchWDT, RMGSweep]
+    keys: [RMGBench, RMGBenchPlay, RMGBenchWDT, RMGMaps, RMGSweep]
     classification: excluded
     reason: Benchmark harness switches that build random maps, a sweep of generator settings or every tour territory from fixed seeds and log whether every start fitted; they are not authored settings.
 
@@ -1705,6 +1866,13 @@ site_exclusions:
     classification: duplicate
     canonical_key: ShowTimer
     reason: Save-game restoration re-reads the same ShowTimer setting extracted from SuperWeaponTypeClass::Read_INI.
+
+  - path: code/suprtype.cpp
+    function: SuperWeaponTypeClass::Read_Local_Presentation
+    keys: [NodSidebarImage]
+    classification: duplicate
+    canonical_key: NodSidebarImage
+    reason: Save-game restoration re-reads the same NodSidebarImage setting extracted from SuperWeaponTypeClass::Read_INI.
 
   - path: code/unittype.cpp
     function: UnitTypeClass::Read_Local_Idle_Art
@@ -1934,6 +2102,34 @@ site_exclusions:
     canonical_key: SeesOverWalls
     reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
 
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SelfHealInfantryAmount]
+    classification: duplicate
+    canonical_key: SelfHealInfantryAmount
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SelfHealInfantryFrames]
+    classification: duplicate
+    canonical_key: SelfHealInfantryFrames
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SelfHealUnitAmount]
+    classification: duplicate
+    canonical_key: SelfHealUnitAmount
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SelfHealUnitFrames]
+    classification: duplicate
+    canonical_key: SelfHealUnitFrames
+    reason: Save-game restoration re-reads this setting to match the save's ruleset; the catalog holds its main read.
+
   - path: code/shellholo.cpp
     function: Holo_Shot
     keys: [HudTrialTag]
@@ -1987,3 +2183,61 @@ site_exclusions:
     classification: duplicate
     canonical_key: ToTile
     reason: Post-read tile fixup re-reads the same ToTile setting extracted from BuildingTypeClass::Read_INI.
+
+  - path: code/wildbench.cpp
+    function: Wildbench_Configure
+    keys: [WildAttack, WildBolt, WildHide, WildKill, WildLog, WildNear, WildOrders, WildPlace, WildPod, WildPrey, WildStorm, WildTry]
+    classification: excluded
+    reason: Benchmark harness switches that place and order habitat-bound creatures and count the ones off their ground during unattended runs; they are not authored settings.
+
+  - path: code/infantry.cpp
+    function: Read_In_Betweens
+    keys: [Stock]
+    classification: excluded
+    reason: INFFRAMES.INI describes the picture order of an infantry sheet and is written with the art; its format is documented with the sheets, not in the key catalog.
+
+  - path: code/railtraffic.cpp
+    function: RailTraffic::Read_Rules
+    keys: [BrakeForHeavy]
+    classification: excluded
+    reason: Optional [RailTraffic] layered policy override (rules, theater, map) documented in manual/changes/live-rmg-trains.md rather than a RulesClass flat catalog key.
+
+  - path: code/railtraffic.cpp
+    function: RailTraffic::Read_Theater
+    keys: [BrakeForHeavy]
+    classification: excluded
+    reason: Optional [RailTraffic] layered policy override (rules, theater, map) documented in manual/changes/live-rmg-trains.md rather than a theater tile-control catalog key.
+
+  - path: code/railtraffic.cpp
+    function: RailTraffic::Read_Map
+    keys: [BrakeForHeavy]
+    classification: excluded
+    reason: Optional [RailTraffic] layered policy override (rules, theater, map) documented in manual/changes/live-rmg-trains.md rather than a scenario catalog key.
+
+  - path: code/rules.cpp
+    function: RulesClass::Read_Vehicle_Drop_Pod
+    keys: [VehicleDropPod]
+    classification: duplicate
+    canonical_key: VehicleDropPod
+    reason: Save-game load re-reads VehicleDropPod extracted from RulesClass::Audio_Visual_Rules.
+
+  - path: code/rules.cpp
+    function: RulesClass::Read_Vehicle_Drop_Pod
+    keys: [VehicleDropPodWeapon]
+    classification: duplicate
+    canonical_key: VehicleDropPodWeapon
+    reason: Save-game load re-reads VehicleDropPodWeapon extracted from RulesClass::General.
+
+  - path: code/suprtype.cpp
+    function: Super_Read_Drop_Pod_Rules
+    keys: [DropPodPickCount]
+    classification: duplicate
+    canonical_key: DropPodPickCount
+    reason: Save-game load re-reads DropPodPickCount extracted from SuperWeaponTypeClass::Read_INI.
+
+  - path: code/suprtype.cpp
+    function: Super_Read_Drop_Pod_Rules
+    keys: [DropPodElite]
+    classification: duplicate
+    canonical_key: DropPodElite
+    reason: Save-game load re-reads DropPodElite extracted from SuperWeaponTypeClass::Read_INI.

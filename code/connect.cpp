@@ -49,6 +49,7 @@
 
 #include "netbundle.h"
 #include "nettiming.h"
+#include "netwindow.h"
 
 #include <cstdio>
 #include <cstring>
@@ -289,6 +290,31 @@ int ConnectionClass::Send_Packet (void * buf, int buflen, int ack_req)
 }	/* end of Send_Packet */
 
 
+/// <summary>
+/// Frees a place in a full receive queue by giving up the oldest packet that asks for no acknowledgement. What a player
+/// sent last says more than what came before it, so after a long standstill the newest ones are there to be read.
+/// </summary>
+/// <returns>false if every packet in the queue asks for one</returns>
+bool ConnectionClass::Make_Room(void)
+{
+	for (int i = 0; i < Queue->Num_Receive(); i++) {
+		ReceiveQueueType const * const entry = Queue->Get_Receive(i);
+		CommHeaderType header;
+		if (entry == NULL || entry->BufLen < static_cast<int>(sizeof(header))) {
+			continue;
+		}
+		std::memcpy(&header, entry->Buffer, sizeof(header));
+		if (header.Code == PACKET_DATA_NOACK) {
+			if (!entry->IsRead) {
+				MissedOverall++;
+			}
+			return(Queue->UnQueue_Receive(NULL, NULL, i, NULL, NULL) != 0);
+		}
+	}
+	return(false);
+}
+
+
 /***************************************************************************
  * ConnectionClass::Receive_Packet -- adds packet to receive queue         *
  *                                                                         *
@@ -402,8 +428,9 @@ int ConnectionClass::Receive_Packet (void * buf, int buflen)
 	else if (packet->Code == PACKET_DATA_NOACK) {
 		/*.....................................................................
 		If there's only one slot left, don't tie up the queue with this packet
+		unless an older one of its kind goes for it.
 		.....................................................................*/
-		if (Queue->Max_Receive() - Queue->Num_Receive() <= 1) {
+		if (Queue->Max_Receive() - Queue->Num_Receive() <= 1 && !Make_Room()) {
 			MissedOverall++;
 			return(0);
 		}
@@ -421,7 +448,7 @@ int ConnectionClass::Receive_Packet (void * buf, int buflen)
 
 		NumLost = packet->PacketID - NumRecNoAck + 1;
 		if (packet->PacketID) {
-			PercentLost = 100 - (100 * NumRecNoAck) / (unsigned int)(packet->PacketID + 1);
+			PercentLost = NetTiming::Percent_Lost(NumRecNoAck, packet->PacketID);
 		}
 
 		return(1);
@@ -469,6 +496,12 @@ int ConnectionClass::Receive_Packet (void * buf, int buflen)
 			}
 		}	/* end of scan for resend */
 
+		// The packets behind a missing one take no more than half the queue; those further on wait for
+		// their sender to repeat them.
+		if (save_packet && !NetWindow::Within_Reach(packet->PacketID, LastSeqID, Queue->Max_Receive() / 2)) {
+			return(1);
+		}
+
 		/*.....................................................................
 		Queue the packet & update our LastSeqID value.
 		.....................................................................*/
@@ -478,7 +511,7 @@ int ConnectionClass::Receive_Packet (void * buf, int buflen)
 			if this packet will let us increment our LastSeqID; otherwise, we'll
 			get stuck, forever unable to increment LastSeqID.
 			..................................................................*/
-			if (Queue->Max_Receive() - Queue->Num_Receive() <= 1) {
+			if (Queue->Max_Receive() - Queue->Num_Receive() <= 1 && !Make_Room()) {
 				if (packet->PacketID != (LastSeqID + 1) ) {
 					return(0);
 				}
@@ -785,7 +818,6 @@ int ConnectionClass::Service (void)
 int ConnectionClass::Service_Send_Queue (void)
 {
 	int i;
-	int num_entries;
 	SendQueueType *send_entry;  // ptr to send queue entry
 	CommHeaderType *packet_hdr; // packet header
 	unsigned int curtime;      // current time
@@ -825,9 +857,8 @@ int ConnectionClass::Service_Send_Queue (void)
 	Loop through all entries in the Send queue.  [Re]Send any entries that
 	need it.
 	------------------------------------------------------------------------*/
-	num_entries = Queue->Num_Send();
-
-	for (i = 0; i < num_entries; i++) {
+	// Writing a packet looks after the window's messages too, and one of those can come back here and shorten the queue.
+	for (i = 0; i < Queue->Num_Send(); i++) {
 		send_entry = Queue->Get_Send(i);
 
 		if (send_entry->IsACK) {
@@ -841,11 +872,6 @@ int ConnectionClass::Service_Send_Queue (void)
 		.....................................................................*/
 		curtime = Time();
 		if (curtime - send_entry->LastTime > NetTiming::Retry_Interval(RetryDelta, send_entry->SendCount)) {
-
-			/*..................................................................
-			Send the message
-			..................................................................*/
-			Send_With_Bundle(send_entry);
 
 			/*..................................................................
 			Fill in Time fields
@@ -885,6 +911,13 @@ int ConnectionClass::Service_Send_Queue (void)
 				bad_conn = 1;
 				send_entry->IsUndeliverable = true;
 			}
+
+			/*..................................................................
+			Send the message
+			..................................................................*/
+			// This comes last: a message handled meanwhile can serve this queue again, and the place of an entry that is done
+			// goes to the next packet.
+			Send_With_Bundle(send_entry);
 		}
 	}
 

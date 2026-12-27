@@ -176,6 +176,19 @@ void GpuShell_Clear_Hud_Super(void);
 bool GpuShell_Hud_Super_Active(void);
 void GpuShell_Submit_Hud_Super(uint16_t view, int framewidth, int frameheight);
 
+// GPU-compressed (BC7 / BC1) DDS animated HUD cameo sprite-sheet pool & active slot renderer.
+// Each active slot draws its compressed DDS atlas frame (zero CPU decode, zero per-frame upload)
+// followed by an optional cached premultiplied BGRA8 badge overlay (scrim, progress, rank, count).
+int const GPUSHELL_HUD_CAMEO_SLOTS = 64;
+bool GpuShell_Upload_Cameo_Dds(char const * stem, uint8_t const * dds_bytes, size_t dds_size);
+bool GpuShell_Has_Cameo_Dds(char const * stem);
+void GpuShell_Set_Hud_Cameo_Slot(int slot, char const * stem, int x, int y, int width, int height,
+	uint32_t phase_offset_ms, uint32_t const * overlay_pixels, int overlay_stride, int overlay_w, int overlay_h);
+void GpuShell_Clear_Hud_Cameo_Slot(int slot);
+void GpuShell_Clear_Hud_Cameos(void);
+void GpuShell_Set_Hud_Cameos_Visible(bool visible);
+void GpuShell_Submit_Hud_Cameos(uint16_t view, int framewidth, int frameheight);
+
 // The globe's textures: base (R land, G coast and lines, B territory edges; row 0 south), the id
 // raster (slot + 1, 16 bits: RG8 low byte first), the state row of GPUSHELL_STATE_TEXELS (texel
 // slot + 1: r = owner code x 40, g = highlight), the corona energies. Base and ids are kept on the

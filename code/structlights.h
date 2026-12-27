@@ -9,8 +9,10 @@
 
 #pragma once
 
+#include "gpumaterial.h"
 #include "structlightrules.h"
 
+#include <cstdint>
 #include <vector>
 
 class ShapeSet;
@@ -78,7 +80,7 @@ struct StructureAnimLamps
  * first .. last - 1 is the animation's loop: with it, house colour pixels that flash over the loop count too
  * (Flash_Masks in structlightrules.h). A glow of STRUCTURE_NO_FLASH, or no loop, turns that test off.
  */
-std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int frame, bool overlay, int glow = 0, int first = -1, int last = -1);
+std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int frame, bool overlay, int glow = 0, int first = -1, int last = -1, LampPalette palette = LampPalette::UNIT);
 
 /*
  * Extra lamps for the GPU world view from the baked emissive maps (gpumaterial.h, docs/gpu_material_maps.md
@@ -86,7 +88,37 @@ std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int f
  * (none within the merge distance of one), at most a few, with a low Weight. Empty without a map for the
  * frame. Cached like Structure_Lamps; same DX/DY frame.
  */
-std::vector<StructureLamp> const & Structure_Glow_Lamps(ShapeSet const * shape, int frame);
+std::vector<StructureLamp> const & Structure_Glow_Lamps(ShapeSet const * shape, int frame, LampPalette palette = LampPalette::UNIT);
+
+/*
+ * Classifies one emissive texel of a true-colour FF_PANES / FF_NEON frame into its spill-lamp colour
+ * and weight. Achromatic dark glass stays pure GpuWindowLook::RGB (PNW/Temperate parity); chromatic
+ * neon texels (or any texel when force_neon is true) preserve their true RGB hue with boosted weight.
+ * Returns the neon share in [0..1].
+ */
+inline float Structure_Pane_Classify_Texel(uint8_t r, uint8_t g, uint8_t b, uint8_t emissive, bool force_neon,
+	float & out_r, float & out_g, float & out_b, float & out_weight)
+{
+	float const rf = float(r) / 255.0f;
+	float const gf = float(g) / 255.0f;
+	float const bf = float(b) / 255.0f;
+	float const neon_share = force_neon ? 1.0f : GpuWindowLook::Neon_Share(rf, gf, bf);
+	float const hi = std::max(rf, std::max(gf, bf));
+	float const nr = (hi > 0.001f) ? (rf / hi) : 1.0f;
+	float const ng = (hi > 0.001f) ? (gf / hi) : 1.0f;
+	float const nb = (hi > 0.001f) ? (bf / hi) : 1.0f;
+	out_r = GpuWindowLook::RGB[0] * (1.0f - neon_share) + nr * neon_share;
+	out_g = GpuWindowLook::RGB[1] * (1.0f - neon_share) + ng * neon_share;
+	out_b = GpuWindowLook::RGB[2] * (1.0f - neon_share) + nb * neon_share;
+	out_weight = (float(emissive) / 255.0f) * (1.0f + 0.85f * neon_share);
+	return(neon_share);
+}
+
+/*
+ * The lamps of a body frame that is drawn in true colour now and whose glow marks lit window panes (tc32/tc32.hpp FF_PANES) or neon (FF_NEON):
+ * its brightest groups of panes/signs, preserving saturated neon colour and using warm window light for achromatic dark glass.
+ */
+std::vector<StructureLamp> const * Structure_Pane_Lamps(ShapeSet const * shape, int frame, bool is_house = false);
 
 /*
  * True when any frame of an overlay shape (of the loop first .. last - 1 when given) has a lamp, so the overlay is a

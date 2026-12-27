@@ -15,8 +15,8 @@ Foundation=4x3
 ZShapePointMove=24,-12
 ```
 
-A structure six or more cells wide is drawn with no depth shape at all, so the offset has nothing to move; the [`6x4`](/keys/foundation/#the-irregular-sizes) footprint is the only one that reaches that width. The fogged copy of a structure applies no width test, so a `6x4` structure does take the shared shape, and this offset with it, for as long as it is drawn fogged. The offset is also computed and then discarded for the frames a [`Gate=yes`](/keys/gate/) structure draws while its gate is open or moving.
+A structure six or more cells wide is drawn with no depth shape at all, so the offset has nothing to move; the [`6x4`](/keys/foundation/) footprint is the only one that reaches that width. The fogged copy of a structure applies no width test, so a `6x4` structure does take the shared shape, and this offset with it, for as long as it is drawn fogged. The offset is also computed and then discarded for the frames a [`Gate=yes`](/keys/gate/) structure draws while its gate is open or moving.
 
-:::caution[A value with one number leaves the second offset unread]
-Both figures are taken from a single value in `x,y` form. A value carrying only one number sets the horizontal offset and leaves the vertical one unset, so the depth shape is displaced by an unpredictable amount instead of staying level.
+:::note[A value with fewer than two components reads as the default]
+`ZShapePointMove=24` is short of the two components an offset needs, so the key reads as its default and the debug log records the line; [INI syntax](/formats/ini-syntax/#malformed-values) has the rule.
 :::

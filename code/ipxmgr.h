@@ -166,7 +166,7 @@ class IPXManagerClass : public ConnManClass
 		void Configure_Direct();
 		void Configure_Tunnel(unsigned short local_id, unsigned long tunnel_ip, unsigned short tunnel_port);
 		void Configure_Tunnel_V3(unsigned long local_id, unsigned long tunnel_ip, unsigned short tunnel_port);
-		void Configure_Direct_Peers(unsigned short listen_port);
+		void Configure_Direct_Peers(unsigned short listen_port, unsigned int game = 0);
 		void Add_Peer(const IPXAddressClass &address);
 		void Shutdown();
 
@@ -201,6 +201,9 @@ class IPXManagerClass : public ConnManClass
 			IPXAddressClass *address = NULL);
 		int Get_Global_Message (void *buf, int capacity, int *buflen, IPXAddressClass *address,
 			unsigned short *product_id);
+
+		// Most global messages to handle in one go. More come in meanwhile; those wait for the next time.
+		static constexpr int GLOBAL_PER_PASS = 16;
 
 		virtual int Send_Private_Message (void *buf, int buflen,
 			int ack_req = 1, int conn_id = CONNECTION_NONE) override;

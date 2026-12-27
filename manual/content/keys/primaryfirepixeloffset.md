@@ -16,6 +16,4 @@ PrimaryFirePixelOffset=2,-38 ; the beam leaves 38 pixels above the draw point
 
 The offset is projected back onto the ground rather than applied as a height, so the shot appears exactly that many pixels from the artwork, at the building's own height. It also outranks the barrel: a [`BarrelAnimIsVoxel=yes`](/keys/barrelanimisvoxel/) building with this set fires from the fixed screen point rather than from the end of its barrel, and [`PrimaryFireFLH`](/keys/primaryfireflh/) covers the offsets it displaces.
 
-:::danger[Write both numbers]
-The test that switches the offset on is against the exact pair `65535,65535`, and a value with only one number leaves the second unset: the offset is then whatever the parsing scratch space held, which need not be the same figure from one run to the next or on two machines playing together.
-:::
+A value that does not hold two numbers is ignored, and the offset the type had stays in force.

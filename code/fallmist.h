@@ -43,6 +43,31 @@ namespace FallMist
 		uint32_t Seed = 0;
 	};
 
+	/*
+	 * Where the water of a mountain comes down into its pool (a block of tiles; [Mountains] of the theatre's control file, kinds fall and
+	 * spring). All cells of a block stand at the level of the ground, so their heights tell nothing; their art does. The pool of a fall is
+	 * water, and the plunge is painted on it. A spring of liquid Tiberium has no water, and its pool lies on the front half of the block.
+	 */
+	enum PlungeType : uint8_t { PLUNGE_NONE, PLUNGE_WATER, PLUNGE_STEAM };
+
+	constexpr float PLUNGE_WHITE = 0.20f;	// The share of white water in the art of a cell where it falls,
+	constexpr float PLUNGE_GREEN = 0.30f;	// that of liquid Tiberium.
+
+	/// How much an unlit colour of the art (0 .. 1 a channel) is that of liquid Tiberium.
+	inline float Liquid_Likeness(float r, float g, float b)
+	{
+		return (g > 0.45f && g > 1.3f * b && g > 1.15f * r) ? 1.0f : 0.0f;
+	}
+
+	/// has_pool: the block has cells of water. is_water: this one is. x, y: its place in a block that is width cells wide.
+	inline PlungeType Mountain_Plunge(bool has_pool, bool is_water, float white, float green, int x, int y, int width)
+	{
+		if (has_pool) {
+			return (is_water && white >= PLUNGE_WHITE) ? PLUNGE_WATER : PLUNGE_NONE;
+		}
+		return (x + y >= width && green >= PLUNGE_GREEN) ? PLUNGE_STEAM : PLUNGE_NONE;
+	}
+
 	struct Puff
 	{
 		float X = 0.0f;			// Ground position, cells.

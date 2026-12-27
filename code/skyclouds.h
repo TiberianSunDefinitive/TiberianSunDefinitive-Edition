@@ -35,6 +35,8 @@ namespace SkyClouds
 	constexpr float NIGHT_KEEP = 0.15f;		// Share of the opacity left at full night.
 	constexpr float MUTATED_KEEP = 0.55f;	// Share left on Mutated maps, whose own light and storm clouds lead.
 	constexpr float MUTATED_TINT[3] = {0.90f, 0.95f, 0.82f};	// A sickly cast there instead of clean white.
+	constexpr float COASTAL_TINT[3] = {0.94f, 0.98f, 0.98f};	// Cool silver-mist marine layer for Pacific Northwest.
+	constexpr float URBAN_TINT[3] = {0.97f, 0.98f, 1.00f};		// Clean crisp autumn Tokyo sky wisps.
 	constexpr float BASE_RGB[3] = {0.97f, 0.98f, 1.0f};		// The layer's own colour in a white noon sun.
 
 	// What the weather and the view are doing this frame (all 0..1 unless noted).
@@ -49,6 +51,8 @@ namespace SkyClouds
 		float Ion = 0.0f;				// Ion storm look (clamped to 1).
 		float Fog = 0.0f;				// DaylightLookType::Fog, 0 .. 0.3 (more from an environment mist).
 		bool Mutated = false;			// The map wears the Mutated look.
+		bool Coastal = false;			// Pacific Northwest coastal marine layer.
+		bool Urban = false;				// Tokyo autumn Blue-Zone high sky layer.
 		float Zoom = 1.0f;				// Camera zoom, 1 .. 4.
 		float Gain = 1.0f;				// Developer page weather slider.
 	};
@@ -75,7 +79,8 @@ namespace SkyClouds
 		a *= 1.0f - (1.0f - NIGHT_KEEP) * std::clamp(in.Night, 0.0f, 1.0f);
 		// The overcast layer's own shadows take over as the cover closes; rain, dust and the ion storm own the sky outright.
 		a *= Smooth(0.0f, 0.35f, in.Cover);
-		a *= 1.0f - 0.85f * Smooth(0.15f, 0.8f, in.Cover);
+		float const cover_hi = in.Coastal ? 0.90f : (in.Urban ? 0.86f : 0.80f);
+		a *= 1.0f - 0.85f * Smooth(0.15f, cover_hi, in.Cover);
 		a *= 1.0f - std::max({std::clamp(in.Ion, 0.0f, 1.0f), std::clamp(in.Dust, 0.0f, 1.0f), Smooth(0.0f, 0.6f, in.Precip)});
 		a *= 1.0f - 0.8f * Smooth(0.0f, 0.3f, in.Fog);
 		if (in.Mutated) {
@@ -85,13 +90,18 @@ namespace SkyClouds
 		a /= 1.0f + ZOOM_THIN * (zoom - 1.0f);
 		out.Alpha = std::clamp(a, 0.0f, 1.0f);
 
-		// Lit by the hour's sun or moon: warm at dusk, grey under a weak sun, dim by moonlight.
+		// Lit by the hour's sun or moon: warm at dusk (full sunset undersides on coastal/autumn clouds), grey under weak sun.
 		float const light = 0.45f + 0.55f * std::clamp(in.SunStrength, 0.0f, 1.0f);
+		float const sun_weight = (in.Coastal || in.Urban) ? 1.0f : 0.7f;
 		for (int c = 0; c < 3; c++) {
-			float const sun = 1.0f + (std::clamp(in.Sun[c], 0.0f, 2.0f) - 1.0f) * 0.7f;
+			float const sun = 1.0f + (std::clamp(in.Sun[c], 0.0f, 2.0f) - 1.0f) * sun_weight;
 			float rgb = BASE_RGB[c] * sun * light;
 			if (in.Mutated) {
 				rgb *= MUTATED_TINT[c];
+			} else if (in.Coastal) {
+				rgb *= COASTAL_TINT[c];
+			} else if (in.Urban) {
+				rgb *= URBAN_TINT[c];
 			}
 			out.Rgb[c] = std::clamp(rgb, 0.0f, 1.0f);
 		}

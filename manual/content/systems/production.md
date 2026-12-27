@@ -192,11 +192,11 @@ Putting a build on hold moves no money and keeps the step it had reached. Cancel
 
 ## The queue
 
-Queues belong to a player's slots; a computer house's factory holds one object and nothing behind it. Ordering something while its slot is busy adds it to that slot's queue rather than starting it. The queue has no length limit. An order refused because the type is at its build limit is dropped, and plays [`ScoldSound`](/keys/scoldsound/) for a player-controlled house. Holding Shift on a vehicle, infantry or aircraft cameo raises five orders at once; holding Shift on a right click removes every outstanding copy of that type. [Clicking a cameo](/systems/sidebar/#clicking-a-cameo) owns those gestures.
+Queues belong to a player's slots; a computer house's factory holds one object and nothing behind it. Ordering something while its slot is busy adds it to that slot's queue rather than starting it. The queue has no length limit. An order refused because the type is at its build limit is dropped, and plays [`ScoldSound`](/keys/scoldsound/) for a player-controlled house. Holding Shift on a vehicle, infantry or aircraft cameo raises five orders at once; holding Shift on a right click removes every outstanding copy of that type. [Clicking a cameo](/systems/sidebar/#clicking-a-build-cameo) owns those gestures.
 
 A slot that has been put on hold queues new orders too, with one exception: ordering the very type that is sitting on hold resumes it instead of queuing a second copy. When the object in progress leaves, is canceled, or becomes unbuildable, the head of the queue is taken and started as though it had just been ordered.
 
-Structures never queue. A second structure order is refused outright while any structure order is outstanding, whether the first is building, on hold, or finished and waiting to be placed — the [sidebar](/systems/sidebar/#clicking-a-cameo) turns the click away before it becomes an order. A held structure order can in principle be abandoned in favor of a new one, but nothing reaches that path: the sidebar is the only thing that raises a structure order in the first place. While a house has any structure on order, every structure cameo on its sidebar is drawn darkened.
+Structures never queue. A second structure order is refused outright while any structure order is outstanding, whether the first is building, on hold, or finished and waiting to be placed — the [sidebar](/systems/sidebar/#clicking-a-build-cameo) turns the click away before it becomes an order. A held structure order can in principle be abandoned in favor of a new one, but nothing reaches that path: the sidebar is the only thing that raises a structure order in the first place. While a house has any structure on order, every structure cameo on its sidebar is drawn darkened.
 
 ### A queue for each factory
 
@@ -220,7 +220,7 @@ A player's completed vehicle, aircraft or infantry announces itself and asks its
 
 The exit attempt itself reports success, a temporary blockage, or a permanent failure. Success hands the object to the house and clears the slot. On a player's path anything else cancels a vehicle, aircraft or infantry and refunds it, so a blockage the factory would have cleared costs the order; a structure is never canceled that way and stays in the slot to be placed by hand.
 
-A structure placed by hand is put down on the chosen cell, plays the placement sound and clears the cursor, and when its type is a firestorm wall or lays a wall overlay it also fills the gap between itself and a nearby wall of the same house. A cell that refuses the structure leaves it in the slot.
+A structure placed by hand is put down on the chosen cell, plays the placement sound and clears the cursor, and when its type is a firestorm wall or lays a wall overlay it also fills the gap between itself and a nearby wall of the same house. A cell that refuses the structure leaves it in the slot. So does a cell that is out of [the base's reach](/systems/base-adjacency/) by the time the order is carried out, as when the structure it relied on has just been lost.
 
 What letting the object out involves depends on the factory:
 

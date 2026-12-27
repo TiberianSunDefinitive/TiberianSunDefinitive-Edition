@@ -878,6 +878,12 @@
 #define TXT_SCREENSHOT_FAILED           1120
 #define TXT_LOAD_GAME                   1121
 #define TXT_NO_SAVED_GAMES              1122
+#define TXT_BIOME_PACIFICNW             1123
+#define TXT_MAPSIZE_HUGE                1124
+#define TXT_MAPSIZE_GIGANTIC            1125
+#define TXT_MAPSIZE_COLOSSAL            1126
+#define TXT_THEATER_MISSING             1127
+#define TXT_BIOME_TOKYO                 1129
 #define IDC_LADDER_TYPE                 1043
 #define IDC_LADDER_LOCATION             1044
 #define IDC_FINDGAME_LOCATION           1046

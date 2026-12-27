@@ -16,10 +16,105 @@ void Check(bool ok, char const * msg)
 	}
 }
 
+
+// Overlays in a cell array of any width, written and read as OverlayClass does: the file's own side decides the rows.
+struct Grid
+{
+	int Side;
+	std::vector<int> Cells;
+
+	explicit Grid(int side) : Side(side), Cells(static_cast<size_t>(side) * side, -1) {}
+
+	int Get(int x, int y) const { return(x < Side && y < Side ? Cells[static_cast<size_t>(y) * Side + x] : -1); }
+	void Set(int x, int y, int value) { Cells[static_cast<size_t>(y) * Side + x] = value; }
+};
+
+
+std::vector<uint8_t> Write_Pack(Grid const & grid, int width, int height)
+{
+	std::vector<uint8_t> pack;
+	int const side = OverlayPack::File_Side(width, height);
+	for (int y = 0; y < side; y++) {
+		for (int x = 0; x < side; x++) {
+			uint8_t raw[2];
+			OverlayPack::Encode_Cell_16(grid.Get(x, y), raw);
+			pack.insert(pack.end(), raw, raw + 2);
+		}
+	}
+	return(pack);
 }
+
+
+void Read_Pack(std::vector<uint8_t> const & pack, Grid & grid, int width, int height)
+{
+	int const side = OverlayPack::File_Side(width, height);
+	for (int y = 0; y < side; y++) {
+		for (int x = 0; x < side; x++) {
+			bool invalid = false;
+			int const value = OverlayPack::Decode_Cell_16(&pack[(static_cast<size_t>(y) * side + x) * 2], 60000, invalid);
+			if (value >= 0) {
+				grid.Set(x, y, value);
+			}
+		}
+	}
+}
+
+
+void Fill(Grid & grid, int width, int height)
+{
+	for (int y = 0; y < width + height; y++) {
+		for (int x = 0; x < width + height; x++) {
+			if (x + y > width && x - y < width && y - x < width && x + y <= width + 2 * height) {
+				grid.Set(x, y, (x * 31 + y * 17) % 400 - 1);
+			}
+		}
+	}
+}
+
+
+bool Same_Cells(Grid const & a, Grid const & b, int extent)
+{
+	for (int y = 0; y < extent; y++) {
+		for (int x = 0; x < extent; x++) {
+			if (a.Get(x, y) != b.Get(x, y)) {
+				return(false);
+			}
+		}
+	}
+	return(true);
+}
+
+}
+
 
 int main()
 {
+	Check(OverlayPack::File_Side(1, 1) == 512 && OverlayPack::File_Side(256, 256) == 512, "a pack of a map up to a sum of 512 lists 512 by 512 cells");
+	Check(OverlayPack::File_Side(256, 257) == 1024 && OverlayPack::File_Side(499, 500) == 1024, "a pack of a larger map lists 1024 by 1024 cells");
+	{
+		Grid small(512);
+		Grid wide(1024);
+		Fill(small, 200, 311);
+		Fill(wide, 200, 311);
+		std::vector<uint8_t> const from_small = Write_Pack(small, 200, 311);
+		std::vector<uint8_t> const from_wide = Write_Pack(wide, 200, 311);
+		Check(from_small.size() == 512u * 512u * 2u && from_small == from_wide, "a small map is written byte for byte the same from either cell array");
+		std::vector<uint8_t> whole(512u * 512u * 2u);
+		OverlayPack::Encode_Grid(small.Cells.data(), small.Cells.size(), 5, whole.data(), whole.size());
+		Check(from_small == whole, "and the same as the original's dump of its whole 512 cell array");
+		Grid read_small(512);
+		Grid read_wide(1024);
+		Read_Pack(from_small, read_small, 200, 311);
+		Read_Pack(from_small, read_wide, 200, 311);
+		Check(Same_Cells(read_small, small, 512) && Same_Cells(read_wide, small, 1024), "a pack of 512 cell rows reads into the same cells of either cell array");
+
+		Grid large(1024);
+		Grid read_large(1024);
+		Fill(large, 499, 500);
+		Read_Pack(Write_Pack(large, 499, 500), read_large, 499, 500);
+		Check(Same_Cells(large, read_large, 1024) && read_large.Get(700, 750) == 49, "a map of 499 by 500 comes back whole");
+	}
+
 	Check(!OverlayPack::Is_Extended_Format(4) && OverlayPack::Bytes_Per_Cell(4) == 1, "format 4 uses 1 byte per cell");
 	Check(OverlayPack::Is_Extended_Format(5) && OverlayPack::Bytes_Per_Cell(5) == 2, "format 5 uses 2 bytes per cell");
 	Check(OverlayPack::Choose_Write_Format(4, -1) == 4, "empty legacy map writes format 4");

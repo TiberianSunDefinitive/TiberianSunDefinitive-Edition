@@ -29,6 +29,13 @@ class RegisteredCommandTests(unittest.TestCase):
             and record["category"].strip()
             for record in self.registered))
 
+    def test_namespaced_flare_factories_resolve_overridden_methods(self):
+        by_id = {record["id"]: record for record in self.registered}
+        for identifier in ("DropIllumFlare", "DropEmergencyFlare"):
+            record = by_id[identifier]
+            self.assertEqual(record["_provenance"]["source"], "code/flare.cpp")
+            self.assertEqual(record["_provenance"]["class"], identifier + "CommandClass")
+
     def test_numbered_team_families_expand_through_ten(self):
         ids = {record["id"] for record in self.registered}
         for prefix in ("TeamCreate", "TeamSelect", "TeamAddSelect", "TeamCenter"):

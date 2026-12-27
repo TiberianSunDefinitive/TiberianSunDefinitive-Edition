@@ -52,6 +52,7 @@ namespace SunShadow
 	inline constexpr float MARCH_GROW = 1.25f;
 	inline constexpr int MARCH_STEPS = 18;				// 24.6 cells: past the whole shadow of a fourteen level cliff, the tallest a map holds, at stretch 1.3 (18 cells).
 	inline constexpr int MARCH_REFINE = 3;				// Halvings round the best sample: the cliff's edge is found to an eighth of a step, or the shadow's edge shows the steps as bands.
+	inline constexpr int MARCH_REFINE_ROCK = 5;			// And on a map with mountains: their crests lie many cells off, where the steps are long.
 	inline constexpr float BIAS = 96.0f;				// Leptons the occluder must stand above the receiver: a ramp (104 a cell) shades nothing.
 	inline constexpr float SOFT = 0.15f;					// Half width of the edge, in units of the threshold slope: keeps 1-level ramps lit (1 - SOFT = 0.85) while widening edges 1.5x.
 	inline constexpr float CAST_INNER_SOFT = 0.25f;			// Minimum inward penumbra width on cast shadows (keeps 4+ level and dusk shadows softly feathered while preserving hour stretch ratio).
@@ -153,9 +154,30 @@ namespace SunShadow
 	 */
 	inline constexpr float BRIDGE_LEPTONS = 416.0f;		// globals BRIDGE_LEPTON_HEIGHT: the deck above the cell's ground.
 	inline constexpr float DECK_THICK = 280.0f;			// Deck top to the span's underside (the art's girder: about 30 of its 48 pixels).
+	inline constexpr float DECK_THICK_THIN = 70.0f;		// Thin suspension deck slab (about 8 screen rows).
+	inline constexpr uint16_t DECK_THIN_MARK = 1u;		// Lowest bit of a deck height code: set for thin suspension slabs (heights are integer leptons x OCC_SCALE).
 	inline constexpr float DECK_BIAS = 16.0f;			// A receiver must lie this far below the underside to take the slab's shadow.
+
+	/// Encodes the thin-slab flag into bit 0 of a deck code (0 stays 0).
+	inline constexpr uint16_t Pack_Deck_Code(uint16_t code, bool thin)
+	{
+		uint16_t const base = static_cast<uint16_t>(code & ~DECK_THIN_MARK);
+		return (base == 0) ? uint16_t(0) : (thin ? static_cast<uint16_t>(base | DECK_THIN_MARK) : base);
+	}
+
+	inline constexpr bool Deck_Code_Is_Thin(uint16_t code)
+	{
+		return (code & DECK_THIN_MARK) != 0;
+	}
+
+	inline constexpr float Deck_Code_Top(uint16_t code)
+	{
+		return static_cast<float>(code & ~DECK_THIN_MARK) * (1.0f / OCC_SCALE);
+	}
 	inline constexpr int DECK_SAMPLES = 4;				// Samples of the deck's footprint over the stretch of the ray that lies at the slab's height.
 	inline constexpr int DECK_REACH = 10;				// Cells toward the sun the deck reach looks: a deck 416 above the receiver shades at most 4.8 cells away at stretch 1.5, and the slack.
+	inline constexpr float DECK_SHELTER = 0.65f;		// Shade under a deck where the sun reaches, as a share of the full shadow: the span shuts out most of the sky there.
+	inline constexpr float DECK_SHELTER_REACH = 0.5f;	// Cells from the receiver to the four samples of the deck's footprint for it: it begins at the deck's edge and is whole about half a cell further in.
 
 	// Painted shadows of objects drawn with a soft edge (fs_gpusprite.sc Shadow_Soft_Cover): the edge's radius in pixels.
 	inline constexpr float PENUMBRA_MIN = 0.5f;			// At the caster's foot.
@@ -178,6 +200,7 @@ namespace SunShadow
 		float SunX = 0.0f;			// Map direction toward the sun (unit), the opposite of the way shadows fall.
 		float SunY = 1.0f;
 		float Tan = CLIFF_TAN;		// Shadow length per unit of height now.
+		float Shelter = DECK_SHELTER;	// Shade under the deck of an elevated span.
 		float Dark = DARK_NOON;		// Share of the light a shadow removes now.
 	};
 
@@ -224,19 +247,28 @@ namespace SunShadow
 		return t * t * (3.0f - 2.0f * t);
 	}
 
-	// The ground heights, one per cell (the light pass's ground map).
+	// Lowest bit of a cell's height code: the cell belongs to a mountain whose rock the code holds (rockrise.h RockRise::MARK).
+	inline constexpr uint16_t ROCK_MARK = 1;
+
+	// The ground heights, one per cell (the light pass's ground map, with the mountains' rock on it).
 	struct Field
 	{
 		int W = 0;
 		int H = 0;
 		uint16_t const * Cells = nullptr;	// Row-major, leptons x OCC_SCALE.
+		bool Marks = false;					// The map has mountains: every fine texel says in its lowest bit whether it lies at one (ROCK_MARK).
 	};
 
-	inline float Cell_Height(Field const & f, int x, int y)
+	inline uint16_t Cell_Code(Field const & f, int x, int y)
 	{
 		x = std::clamp(x, 0, f.W - 1);
 		y = std::clamp(y, 0, f.H - 1);
-		return static_cast<float>(f.Cells[static_cast<size_t>(y) * static_cast<size_t>(f.W) + static_cast<size_t>(x)]) * (1.0f / OCC_SCALE);
+		return f.Cells[static_cast<size_t>(y) * static_cast<size_t>(f.W) + static_cast<size_t>(x)];
+	}
+
+	inline float Cell_Height(Field const & f, int x, int y)
+	{
+		return static_cast<float>(Cell_Code(f, x, y)) * (1.0f / OCC_SCALE);
 	}
 
 	/// Bilinear height between four cell heights (a at the lower x and y, b beyond it in x, c in y, d in both), tx and ty of the way across.
@@ -265,13 +297,13 @@ namespace SunShadow
 		return lo + (hi - lo) * std::clamp(4.0f * (hb - lo) / (hi - lo) - 1.5f, 0.0f, 1.0f);
 	}
 
-	/// The fine field's value (leptons) between four cell heights: bilinear, and a wall where they span CLIFF_STEP or more.
-	inline float Fine_Mix(float a, float b, float c, float d, float tx, float ty)
+	/// The fine field's value (leptons) between four cell heights: bilinear, and a wall where they span CLIFF_STEP or more. slope: all four lie in a mountain, whose rock slopes from cell to cell.
+	inline float Fine_Mix(float a, float b, float c, float d, float tx, float ty, bool slope = false)
 	{
 		float const hb = Fine_Blend(a, b, c, d, tx, ty);
 		float const lo = std::min(std::min(a, b), std::min(c, d));
 		float const hi = std::max(std::max(a, b), std::max(c, d));
-		if (hi - lo < CLIFF_STEP) {
+		if (slope || hi - lo < CLIFF_STEP) {
 			return hb;
 		}
 		return Fine_Step(hb, lo, hi);
@@ -286,13 +318,28 @@ namespace SunShadow
 		float const iy = std::floor(py);
 		int const x = static_cast<int>(ix);
 		int const y = static_cast<int>(iy);
-		return Fine_Mix(Cell_Height(f, x, y), Cell_Height(f, x + 1, y), Cell_Height(f, x, y + 1), Cell_Height(f, x + 1, y + 1), px - ix, py - iy);
+		bool const slope = (Cell_Code(f, x, y) & Cell_Code(f, x + 1, y) & Cell_Code(f, x, y + 1) & Cell_Code(f, x + 1, y + 1) & ROCK_MARK) != 0;
+		return Fine_Mix(Cell_Height(f, x, y), Cell_Height(f, x + 1, y), Cell_Height(f, x, y + 1), Cell_Height(f, x + 1, y + 1), px - ix, py - iy, slope);
 	}
 
 	/// A fine field value as the maps store it (leptons x OCC_SCALE).
 	inline uint16_t Fine_Code(float leptons)
 	{
 		return static_cast<uint16_t>(std::clamp(leptons * OCC_SCALE + 0.5f, 0.0f, 65535.0f));
+	}
+
+	/// A fine texel's value with the mark of the cells round it (cells: their codes, or-ed) in its lowest bit.
+	inline uint16_t Fine_Marked(uint16_t code, int cells)
+	{
+		return static_cast<uint16_t>((code & ~int(ROCK_MARK)) | (cells & int(ROCK_MARK)));
+	}
+
+	/// The codes of the four cells round fine texel (fx, fy), or-ed.
+	inline int Fine_Cells(Field const & f, int fx, int fy)
+	{
+		int const x = static_cast<int>(std::floor((static_cast<float>(fx) + 0.5f) * (1.0f / FINE) - 0.5f));
+		int const y = static_cast<int>(std::floor((static_cast<float>(fy) + 0.5f) * (1.0f / FINE) - 0.5f));
+		return Cell_Code(f, x, y) | Cell_Code(f, x + 1, y) | Cell_Code(f, x, y + 1) | Cell_Code(f, x + 1, y + 1);
 	}
 
 	/// Fills the fine texels of cells [x0, x1) x [y0, y1) of a square fine map `side` cells wide, one value a texel (leptons x OCC_SCALE).
@@ -306,7 +353,8 @@ namespace SunShadow
 		for (int fy = y0 * FINE; fy < y1 * FINE; ++fy) {
 			uint16_t * row = out + static_cast<size_t>(fy) * pitch;
 			for (int fx = x0 * FINE; fx < x1 * FINE; ++fx) {
-				row[fx] = Fine_Code(Fine_Value(f, fx, fy));
+				uint16_t const code = Fine_Code(Fine_Value(f, fx, fy));
+				row[fx] = f.Marks ? Fine_Marked(code, Fine_Cells(f, fx, fy)) : code;
 			}
 		}
 	}
@@ -347,7 +395,9 @@ namespace SunShadow
 				bool const same = h[qy][qx] == h[qy][qx + 1] && h[qy][qx] == h[qy + 1][qx] && h[qy][qx] == h[qy + 1][qx + 1];
 				float const lo = std::min(std::min(a, b), std::min(c, d));
 				float const hi = std::max(std::max(a, b), std::max(c, d));
-				bool const wall = !(hi - lo < CLIFF_STEP);
+				bool const slope = (h[qy][qx] & h[qy][qx + 1] & h[qy + 1][qx] & h[qy + 1][qx + 1] & ROCK_MARK) != 0;
+				bool const wall = !(slope || hi - lo < CLIFF_STEP);
+				int const marks = h[qy][qx] | h[qy][qx + 1] | h[qy + 1][qx] | h[qy + 1][qx + 1];
 				for (int ty = qy * 2; ty < qy * 2 + 2; ++ty) {
 					for (int tx = qx * 2; tx < qx * 2 + 2; ++tx) {
 						if (same) {
@@ -355,7 +405,8 @@ namespace SunShadow
 							continue;
 						}
 						float const hb = Fine_Blend(a, b, c, d, PART[tx], PART[ty]);
-						out[ty * FINE + tx] = Fine_Code(wall ? Fine_Step(hb, lo, hi) : hb);
+						uint16_t const code = Fine_Code(wall ? Fine_Step(hb, lo, hi) : hb);
+						out[ty * FINE + tx] = f.Marks ? Fine_Marked(code, marks) : code;
 					}
 				}
 			}
@@ -460,6 +511,7 @@ namespace SunShadow
 
 	// The fine map: square, `Side` cells wide, FINE x FINE texels a cell (Build_Fine), and the cell heights it was built from (Side x Side).
 	// Decks and DeckReach (optional, Side x Side, leptons x OCC_SCALE): the deck top of an intact elevated span over the cell (0: none), and the deck reach (Ground::Deck_Reach_Cell).
+	// Own (optional, OwnPitch cells a row, at least Side rows): the cells' own heights, for the cells whose height in Cells is a mountain's rock.
 	struct Fine
 	{
 		int Side = 0;
@@ -467,6 +519,9 @@ namespace SunShadow
 		uint16_t const * Cells = nullptr;
 		uint16_t const * Decks = nullptr;
 		uint16_t const * DeckReach = nullptr;
+		uint16_t const * Own = nullptr;
+		int OwnPitch = 0;
+		bool Marks = false;			// Field::Marks of the texels.
 	};
 
 	inline float Fine_Texel(Fine const & f, int fx, int fy)
@@ -495,7 +550,19 @@ namespace SunShadow
 		return (a + (b - a) * tx) * (1.0f - ty) + (c + (d - c) * tx) * ty;
 	}
 
-	/// The own height (leptons) of the cell that holds a position in cells; zero outside the map.
+	/// True where the fine texel that holds a position in cells lies at a mountain.
+	inline bool Rock_At(Fine const & f, float cx, float cy)
+	{
+		if (!f.Marks) {
+			return false;
+		}
+		int const n = f.Side * FINE;
+		int const fx = std::clamp(static_cast<int>(std::floor(cx * FINE)), 0, n - 1);
+		int const fy = std::clamp(static_cast<int>(std::floor(cy * FINE)), 0, n - 1);
+		return (f.Texels[static_cast<size_t>(fy) * static_cast<size_t>(n) + static_cast<size_t>(fx)] & ROCK_MARK) != 0;
+	}
+
+	/// The own height (leptons) of the cell that holds a position in cells, without the rock of a mountain on it; zero outside the map.
 	inline float Cell_At(Fine const & f, float cx, float cy)
 	{
 		int const x = static_cast<int>(std::floor(cx));
@@ -503,7 +570,11 @@ namespace SunShadow
 		if (x < 0 || y < 0 || x >= f.Side || y >= f.Side) {
 			return 0.0f;
 		}
-		return static_cast<float>(f.Cells[static_cast<size_t>(y) * static_cast<size_t>(f.Side) + static_cast<size_t>(x)]) * (1.0f / OCC_SCALE);
+		uint16_t code = f.Cells[static_cast<size_t>(y) * static_cast<size_t>(f.Side) + static_cast<size_t>(x)];
+		if ((code & ROCK_MARK) != 0 && f.Own != nullptr) {
+			code = f.Own[static_cast<size_t>(y) * static_cast<size_t>(f.OwnPitch) + static_cast<size_t>(x)];
+		}
+		return static_cast<float>(code) * (1.0f / OCC_SCALE);
 	}
 
 	/// The steepest slope (rise over run, leptons) up toward the sun over the fine field from a receiver at (cx, cy) cells and height z, plus the distance `out_dist` (leptons, 0 for buried/open) to that occluding edge.
@@ -554,7 +625,8 @@ namespace SunShadow
 			return (w * rr) / dd;
 		};
 		float half = best_step * 0.5f;
-		for (int k = 0; k < MARCH_REFINE; ++k) {
+		int const halvings = f.Marks ? MARCH_REFINE_ROCK : MARCH_REFINE;
+		for (int k = 0; k < halvings; ++k) {
 			float const lo = std::max(best_d - half, 8.0f);
 			float const hi = best_d + half;
 			float const r_lo = refine_slope(lo);
@@ -579,7 +651,7 @@ namespace SunShadow
 		return Horizon_Slope_Hit(f, cx, cy, z, s, hit_d, limit);
 	}
 
-	/// Grazing attenuation of a wall's cast shadow from its uphill alignment with the sun at the hit point `dist` leptons along the ray.
+	/// Grazing attenuation of a wall's cast shadow from its uphill alignment with the sun at the hit point `dist` leptons along the ray. A mountain is no wall: its shadow is whole from every side.
 	inline float Graze_Factor(Fine const & f, float cx, float cy, State const & s, float slope, float dist)
 	{
 		if (slope <= 0.0f || dist <= 0.0f) {
@@ -588,6 +660,9 @@ namespace SunShadow
 		float const dc = dist * (1.0f / CELL_LEPTONS);
 		float const hx = cx + s.SunX * dc;
 		float const hy = cy + s.SunY * dc;
+		if (Rock_At(f, hx, hy)) {
+			return 1.0f;
+		}
 		float const rn = 0.50f;
 		float const near_x = Fine_At(f, hx + rn, hy) - Fine_At(f, hx - rn, hy);
 		float const near_y = Fine_At(f, hx, hy + rn) - Fine_At(f, hx, hy - rn);
@@ -661,7 +736,16 @@ namespace SunShadow
 	/// The deck reach at a position in cells, leptons (the deck page's G channel; the fine page's G holds the larger of it and the reach).
 	inline float Deck_Top_At(Fine const & f, float cx, float cy)
 	{
-		return Cell_Texels_At(f.Side, cx, cy, [&](size_t i) { return static_cast<float>(f.DeckReach[i]) * (1.0f / OCC_SCALE); });
+		return Cell_Texels_At(f.Side, cx, cy, [&](size_t i) { return Deck_Code_Top(f.DeckReach[i]); });
+	}
+
+	/// True when the cell's deck reach code carries the thin-slab bit (point-sampled so bilinear filtering never corrupts bit 0).
+	inline bool Deck_Thin_At(Fine const & f, float cx, float cy)
+	{
+		int const n = f.Side * FINE;
+		int const fx = std::clamp(static_cast<int>(std::floor(cx * FINE)), 0, n - 1);
+		int const fy = std::clamp(static_cast<int>(std::floor(cy * FINE)), 0, n - 1);
+		return Deck_Code_Is_Thin(f.DeckReach[static_cast<size_t>(fy / FINE) * static_cast<size_t>(f.Side) + static_cast<size_t>(fx / FINE)]);
 	}
 
 	/// Share of a receiver at (cx, cy) cells and height z in the shadow of an elevated span's slab. The ray toward the sun lies at the slab's height over [(underside - z) tan, (top - z) tan]; that stretch, widened by the edge's share of the distance, is averaged over the deck's footprint, so a ray that passes under the span is lit and the edge widens with the distance from the deck.
@@ -671,7 +755,8 @@ namespace SunShadow
 			return 0.0f;
 		}
 		float const top = Deck_Top_At(f, cx, cy);
-		float const under = top - DECK_THICK;
+		float const thick = Deck_Thin_At(f, cx, cy) ? DECK_THICK_THIN : DECK_THICK;
+		float const under = top - thick;
 		if (top <= 0.0f || z + DECK_BIAS >= under) {
 			return 0.0f;
 		}
@@ -685,12 +770,28 @@ namespace SunShadow
 		return sum / static_cast<float>(DECK_SAMPLES);
 	}
 
+	/// Share of the light a receiver at (cx, cy) cells and height z lacks because the deck of an elevated span lies over it, wherever the sun stands. An east-west span's shadow falls behind the span: without this the ground seen under it would be as light as the open ground.
+	inline float Deck_Shelter(Fine const & f, float cx, float cy, float z, State const & s)
+	{
+		if (s.Shelter <= 0.0f || f.Decks == nullptr || f.DeckReach == nullptr || f.Side <= 0) {
+			return 0.0f;
+		}
+		float const top = Deck_Top_At(f, cx, cy);
+		float const thick = Deck_Thin_At(f, cx, cy) ? DECK_THICK_THIN : DECK_THICK;
+		if (top <= 0.0f || z + DECK_BIAS >= top - thick) {
+			return 0.0f;
+		}
+		float const r = DECK_SHELTER_REACH;
+		float const over = Deck_At(f, cx - r, cy) + Deck_At(f, cx + r, cy) + Deck_At(f, cx, cy - r) + Deck_At(f, cx, cy + r);
+		return s.Shelter * std::clamp(0.5f * over - 1.0f, 0.0f, 1.0f);
+	}
+
 	/// Share of a ground point in shadow.
 	inline float Ground_Cover(Fine const & f, float cx, float cy, float z, State const & s)
 	{
 		float hit_d = 0.0f;
 		float const slope = Horizon_Slope_Hit(f, cx, cy, z, s, hit_d);
-		return std::max(Occlusion_Cast(f, cx, cy, s, slope, hit_d), Deck_Cover(f, cx, cy, z, s));
+		return std::max(std::max(Occlusion_Cast(f, cx, cy, s, slope, hit_d), Deck_Cover(f, cx, cy, z, s)), Deck_Shelter(f, cx, cy, z, s));
 	}
 
 	/// Share in shade of a pixel of an upright image (a cliff face, a rock) at plan position (cx, cy) and height z. A pixel between the low and the high ground of a wall is a face: it is shaded when the wall is turned away from the sun, and takes other cliffs' shadows from a point in front of its wall. Any other pixel is shaded as ground at its height.
@@ -921,6 +1022,15 @@ namespace SunShadow
 		return s.Dark * SPRITE_SHARE * Ground_Cover(f, cx, cy, Cell_At(f, cx, cy) + std::max(lift, 0.0f), s);
 	}
 
+	/// What an object in the shadow keeps of its colour, a factor for each channel, as fs_gpusprite.sc works it out for a sprite's pixels. deficit: Sprite_Deficit. snow_day: how much of a snow theatre's daylight there is, 0 .. 1 (its shadows are blue).
+	inline void Object_Factor(float deficit, float snow_day, float (&rgb)[3])
+	{
+		constexpr float BLUE[3] = { 1.06f, 1.0f, 0.84f };
+		for (int c = 0; c < 3; ++c) {
+			rgb[c] = std::clamp(1.0f - (1.0f + (BLUE[c] - 1.0f) * snow_day) * deficit, FACTOR_MIN, 1.0f);
+		}
+	}
+
 	// A rectangle of cells, [X0, X1) x [Y0, Y1).
 	struct Rect
 	{
@@ -948,6 +1058,7 @@ namespace SunShadow
 
 		int Side = 0;
 		int MinSide = 0;							// The map's width in cells as last given: a change of it is a new map.
+		bool Marks = false;							// Field::Marks as last given: a change of it builds everything again.
 		std::vector<uint16_t> Cells;				// The ground heights the maps were built from, Side x Side.
 		std::vector<uint16_t> Texels;				// Build_Fine.
 		std::vector<uint16_t> High;					// Build_High.
@@ -976,6 +1087,7 @@ namespace SunShadow
 				f.Cells = Cells.data();
 				f.Decks = Decks.data();
 				f.DeckReach = DeckReach.data();
+				f.Marks = Marks;
 			}
 			return f;
 		}
@@ -1016,6 +1128,7 @@ namespace SunShadow
 			f.W = Side;
 			f.H = Side;
 			f.Cells = Cells.data();
+			f.Marks = Marks;
 			return f;
 		}
 
@@ -1055,6 +1168,8 @@ namespace SunShadow
 			}
 			int const limit = std::min(f.W, f.H);
 			int want = Side;
+			bool const new_marks = f.Marks != Marks && Side > 0;
+			Marks = f.Marks;
 			bool const new_map = min_side != MinSide;
 			if (new_map) {
 				MinSide = min_side;
@@ -1089,10 +1204,10 @@ namespace SunShadow
 				Rebuild(f);
 				return;
 			}
-			if (differ == 0) {
+			if (differ == 0 && !new_marks) {
 				return;
 			}
-			if (differ * 8 > Cells.size()) {
+			if (new_marks || differ * 8 > Cells.size()) {
 				Rebuild(f);
 				return;
 			}
@@ -1555,10 +1670,10 @@ namespace SunShadow
 		}
 	};
 
-	/// The terrain shader's four vec4 uniforms (u_sunShadow). side: the fine map's width in cells; reach: the texture carries the reach map.
-	inline void Pack_Uniforms(State const & s, int side, bool reach, float out[16])
+	/// The terrain shader's four vec4 uniforms (u_sunShadow). side: the fine map's width in cells; reach: the texture carries the reach map; marks: Field::Marks of the texels.
+	inline void Pack_Uniforms(State const & s, int side, bool reach, float out[16], bool marks = false)
 	{
-		out[0] = (s.On && side > 0) ? 1.0f : 0.0f;
+		out[0] = (s.On && side > 0) ? (marks ? 2.0f : 1.0f) : 0.0f;
 		out[1] = s.SunX;
 		out[2] = s.SunY;
 		out[3] = MARCH_GROW;

@@ -13,8 +13,8 @@ pointerkey 1 anim.cpp
 pointerkey 6 building.cpp
 pointerkey 1 gpulight.cpp
 pointerkey 1 gpumaterial.cpp
-pointerkey 2 gpusprite.cpp
-pointerkey 6 gputerrain.cpp
+pointerkey 4 gpusprite.cpp
+pointerkey 7 gputerrain.cpp
 pointerkey 2 hud.cpp
 pointerkey 1 init.cpp
 pointerkey 1 ion.cpp
@@ -36,13 +36,15 @@ threads 5 dsaudio.cpp
 threads 3 dsaudio.h
 threads 8 except.cpp
 threads 4 fileerrorlog.cpp
+threads 1 gpumesh.cpp
 threads 2 ionradiogame.cpp
 threads 11 keyhold.cpp
 threads 1 keyholdthread.cpp
+threads 9 readahead.h
 threads 6 renderjobs.cpp
 threads 9 renderthread.cpp
 threads 1 saveload.cpp
-threads 14 shellcncnet.cpp
+threads 15 shellcncnet.cpp
 threads 3 shellmapsel.cpp
 threads 2 shellholo.cpp
 threads 5 shellsetup.cpp
@@ -70,7 +72,8 @@ wallclock 2 except.cpp
 wallclock 1 frameprof.h
 wallclock 8 gamemode.cpp
 wallclock 2 gametime.cpp
-wallclock 3 gpushell.cpp
+wallclock 2 gpumesh.cpp
+wallclock 6 gpushell.cpp
 wallclock 2 gscreen.cpp
 wallclock 3 horde.cpp
 wallclock 42 hud.cpp
@@ -101,7 +104,7 @@ wallclock 1 savemgr.cpp
 wallclock 1 scenario.cpp
 wallclock 1 scheme.cpp
 wallclock 1 session.cpp
-wallclock 30 shellcncnet.cpp
+wallclock 42 shellcncnet.cpp
 wallclock 1 shellcredits.cpp
 wallclock 6 shellcutscenes.cpp
 wallclock 3 shelldebrief.cpp
@@ -114,7 +117,7 @@ wallclock 1 shellkeys.cpp
 wallclock 7 shellload.cpp
 wallclock 3 shelllobby.cpp
 wallclock 20 shellmapsel.cpp
-wallclock 27 shellmenu.cpp
+wallclock 29 shellmenu.cpp
 wallclock 1 shellprofile.cpp
 wallclock 4 shellscore.cpp
 wallclock 15 shellscreen.cpp

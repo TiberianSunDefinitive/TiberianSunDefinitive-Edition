@@ -10,6 +10,4 @@ Every object keeps a running count of animation steps taken, and that count adva
 
 A larger figure holds each step longer, so the stock Titan's `WalkRate=2` strides at half the frame rate and the Core Defender's `WalkRate=4` at a quarter. Because the test is against the game frame counter rather than a counter of the object's own, every object sharing a figure steps in unison.
 
-:::danger[A figure of zero divides by zero]
-The frame counter is divided by this figure once per frame for every moving object on the map, with no guard. Writing `WalkRate=0` therefore brings the game down the moment an object of that type starts to move, whether or not anything draws its walk cycle.
-:::
+A figure below `1` is ignored, and the rate the type had stays in force.

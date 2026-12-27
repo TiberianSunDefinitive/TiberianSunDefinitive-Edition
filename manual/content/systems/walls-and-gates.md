@@ -73,9 +73,7 @@ Placement legality for the structure itself is the ordinary building test with o
 
 The proximity rule that lets a wall run start away from a structure is covered by [base placement and adjacency](/systems/base-adjacency/#placement-decision-order): for a wall, a scanned cell owned by the same house satisfies the check on its own, with no building standing there. [`WallBuildSpeedCoefficient`](/keys/wallbuildspeedcoefficient/) and the sidebar side of placement are covered by [production](/systems/production/#how-long-it-takes).
 
-:::danger[A wall with no `ToOverlay` crashes on placement]
-The conversion reads the type's `ToOverlay` without checking it. A BuildingType carrying `Wall=yes` and no `ToOverlay=` in its art entry crashes the game the first time one of them reaches a cell it is allowed to occupy.
-:::
+A BuildingType carrying `Wall=yes` and no `ToOverlay=` in its art entry is refused in every cell.
 
 ## Filling the gap to the next wall
 
@@ -188,11 +186,12 @@ The sell cursor offers a sale over a cell meeting **all of**:
 
 The sale itself then needs **all of**, in this order:
 
-- the cell's stored owner is a house a human is playing;
+- the cell's stored owner is the house giving the order or, in a campaign game, any house under player control;
+- that owner is a house a human is playing;
 - the cell holds a wall overlay;
 - **All of:** at least one BuildingType in the rules names that overlay in its `ToOverlay`, and the first such type declared is not [`Unsellable=yes`](/keys/unsellable/).
 
-The two ownership tests are not the same test. They coincide in a campaign game; outside one, the cursor asks whether the cell belongs to the local player's own house, while the sale asks only whether it belongs to a house some human is playing.
+Outside a campaign game a house therefore sells only its own walls, whatever the cursor showed when the order was given.
 
 Only that first BuildingType is consulted, so where several of them lay the same overlay, the one declared earliest decides whether the overlay is sellable at all. The sale then clears the cell and rebuilds the connection frames around it.
 

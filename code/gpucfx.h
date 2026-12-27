@@ -12,6 +12,7 @@
 #include "gpupost.h"
 
 #include <cstdint>
+#include <vector>
 
 /*
  * GPU world view combat effects: the shared shader effects layer (docs/gpu_combat_effects.md).
@@ -80,11 +81,26 @@ enum {
 	GPU_CFX_BURROW = 32,
 	GPU_CFX_CRUST_SHARD = 33,
 	GPU_CFX_BOW_WAVE = 34,
-	GPU_CFX_CONTRAIL = 35
+	GPU_CFX_CONTRAIL = 35,
+	GPU_CFX_TORRENT = 36,
+	GPU_CFX_GAS_RAG = 37,
+	GPU_CFX_LAMP_DUST = 38,
+	GPU_CFX_BIRD = 39,
+	GPU_CFX_EMP_DOME = 40,
+	GPU_CFX_NUKE = 41,
+	GPU_CFX_LIQTIB = 42,
+	GPU_CFX_CROWD = 43
 };
 
 // A depth offset below this draws without a depth test.
 static constexpr float GPU_CFX_NO_DEPTH = -100000.0f;
+
+/*
+ * A shape that comes out of a flier (its jet, its engine's light, its vapour trail) is covered by what is nearer among the fliers
+ * alone (gpusprite.h GpuSprite_Set_Air_Cover) as well as by the world. A JET says so with P[2], the radius of the mouth it leaves
+ * by; a GLOW, a HEAT and a CONTRAIL with P[4] = GPU_CFX_FLIER. Among the fliers it stands at its own depth plus Age (JET) or P[3].
+ */
+static constexpr float GPU_CFX_FLIER = 64.0f;
 
 // Quads per frame, all lists together; past it effects are dropped (counted).
 static constexpr int GPU_CFX_MAX_QUADS = 96000;
@@ -143,6 +159,22 @@ struct GpuCfxCorner
 };
 void GpuCfx_Corners(int list, int blend, int kind, GpuCfxCorner const (&corners)[4]);
 
+// The frames GPU_CFX_GAS_RAG is drawn from (fs_cfx.sc): four puffs of 48 frames, each puff 8 x 6 frames of 128 pixels, the puffs 2 x 2 in one
+// picture. Set takes that picture and its smaller sizes, each half of the one before, as RGBA rows from the top; empty ones take the frames away.
+static constexpr int GPU_CFX_GAS_PUFFS = 4;
+static constexpr int GPU_CFX_GAS_FRAMES = 48;
+static constexpr int GPU_CFX_GAS_FRAME_SIZE = 128;
+static constexpr int GPU_CFX_GAS_WIDTH = 2 * 8 * GPU_CFX_GAS_FRAME_SIZE;
+static constexpr int GPU_CFX_GAS_HEIGHT = 2 * 6 * GPU_CFX_GAS_FRAME_SIZE;
+static constexpr int GPU_CFX_GAS_SIZES = 4;
+void GpuCfx_Set_Gas_Frames(std::vector<uint8_t> const (&sizes)[GPU_CFX_GAS_SIZES]);
+bool GpuCfx_Has_Gas_Frames(void);
+
+// Has this frame such shapes, so that the fliers' depth has to be drawn? The depth texture of this frame and its size, or an invalid one for none.
+bool GpuCfx_Wants_Air(void);
+void GpuCfx_Set_Air_Depth(uint16_t tex_idx, int w, int h);
+uint16_t GpuCfx_Get_Air_Depth(void);
+
 int GpuCfx_Count(int list);
 int GpuCfx_Remaining_Quads(void);
 bool GpuCfx_Can_Record(int needed = 1);
@@ -156,7 +188,7 @@ bool GpuCfx_Terrain_Copy_Bounds(float & x0, float & y0, float & x1, float & y1);
 
 // Only called by bgfx renderer translation units (gpupost.cpp): draws one list into view_id,
 // vertices moved by (dx, dy). GROUND / WORLD: into the world target (hardware depth test),
-// optionally binding the pre-sprite terrain colour copy (ground_tex_idx, ground_w, ground_h).
+// optionally binding the pre-sprite terrain colour copy (ground_tex_idx; ground_w x ground_h world pixels of ground_ss texels each way).
 // LIGHT: onto the scene, pieces as scissors, tested in the shader against depth_tex_idx with the
 // world target at (dx, dy) in frame pixels and of size (w, h).
-void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness = 1.0f, uint16_t ground_tex_idx = 0xFFFFu, int ground_w = 0, int ground_h = 0);
+void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness = 1.0f, uint16_t ground_tex_idx = 0xFFFFu, int ground_w = 0, int ground_h = 0, int ground_ss = 1);

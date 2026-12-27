@@ -190,7 +190,9 @@ enum {
 	WDT_WIRE_DESERT,
 	WDT_WIRE_TAIGA,
 	WDT_WIRE_TEMPERATE,
-	WDT_WIRE_MUTATED
+	WDT_WIRE_MUTATED,
+	WDT_WIRE_PACIFICNW,
+	WDT_WIRE_TOKYO
 };
 
 enum {
@@ -412,6 +414,8 @@ static bool WDT_Load_Rule_File(int map_id, WDTState * state)
 		if (stricmp(buffer, "Desert") == 0) territory->Biome = WDT_WIRE_DESERT;
 		if (stricmp(buffer, "Taiga") == 0) territory->Biome = WDT_WIRE_TAIGA;
 		if (stricmp(buffer, "Mutated") == 0) territory->Biome = Addon_Enabled(ADDON_FIRESTORM) ? WDT_WIRE_MUTATED : WDT_WIRE_TEMPERATE;
+		if (stricmp(buffer, "PacificNW") == 0) territory->Biome = Biome_Is_Offered(BIOME_PACIFICNW) ? WDT_WIRE_PACIFICNW : WDT_WIRE_TEMPERATE;
+		if (stricmp(buffer, "Tokyo") == 0) territory->Biome = Biome_Is_Offered(BIOME_TOKYO) ? WDT_WIRE_TOKYO : WDT_WIRE_TEMPERATE;
 
 		WDT_Rule_String(ini, section, profile, "Time", "Afternoon", buffer, sizeof(buffer));
 		territory->Time = WDT_WIRE_AFTERNOON;
@@ -1361,9 +1365,9 @@ static void WDT_Describe_Continent(int part, unsigned char const * stored, WDTTo
 			}
 		}
 		if (territory != NULL) {
-			static char const * const biomes[] = {"Tundra", "Desert", "Taiga", "Temperate", "Mutated"};
+			static char const * const biomes[] = {"Tundra", "Desert", "Taiga", "Temperate", "Mutated", "Pacific Northwest"};
 			static char const * const times[] = {"Afternoon", "Dusk", "Morning", "Night"};
-			strncpy(info.Biome, territory->Biome < 5 ? biomes[territory->Biome] : "", sizeof(info.Biome) - 1);
+			strncpy(info.Biome, territory->Biome < ARRAY_SIZE(biomes) ? biomes[territory->Biome] : "", sizeof(info.Biome) - 1);
 			strncpy(info.Time, territory->Time < 4 ? times[territory->Time] : "", sizeof(info.Time) - 1);
 		}
 		WDTChallengeType const challenge = WDT_Rule_Challenge(rule, territory);

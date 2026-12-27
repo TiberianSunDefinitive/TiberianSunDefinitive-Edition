@@ -35,14 +35,20 @@ Options that shape a run:
 | Option | Effect |
 |---|---|
 | `-Instances N` | Human seats, 2 to 16; `-AIPlayers` computer seats are added, up to sixteen seats in all. |
-| `-WindowWidth`, `-WindowHeight`, `-SettingsExtra` | Each copy's window size (default 960 by 540; smaller lets more copies run), and extra `SPAWN.INI` `[Settings]` lines, comma separated. |
+| `-WindowWidth`, `-WindowHeight`, `-SettingsExtra` | Each copy's window size (default 960 by 540; smaller lets more copies run), and extra `SPAWN.INI` `[Settings]` lines, comma separated, each in the place of the script's own line for that key. |
 | `-Frames N` | Each copy exits by itself after N frames. |
+| `-Seal` | Hands each copy keys for the others in its environment, as a room of the local network lobby does, so the match's datagrams carry a seal. Works with the relay. |
+| `-LanRoom` | The copies meet in the local network lobby first: copy 0 hosts a room, the others join it and say ready, and the room starts the match. Everything goes over 127.0.0.1. The room chooses the match's rules, ports and keys, so the switches for these and the relay do not apply. The room seats eight, and `-Map` has to be a map of its list. `-LanRoomPassword X` gives the room a password. |
 | `-InjectEvery N` | Each copy gives one order (move, scatter or stop of one of its own units) about every N frames, through the ordinary event queue, so real command traffic is carried. Written as `[Soak] InjectEvery=` in `SPAWN.INI`; the generator is private to the injector and never draws from the scenario generator. |
+| `-SoakExtra 'K:Key=Value;...'` | Extra `[Soak]` lines for copy K, so that it does what a player would press a button for. `LeaveFrame=N` leaves the match at frame N as the options menu does. `LoadFrame=N` on the host asks everybody at frame N to load the first save of the match (the match needs `-SettingsExtra AutoSaveGame=F`). `DesyncFrame=N` spoils the copy's own checksum once, at frame N; with `DesyncStays=yes` it spoils every one from there on, as a real difference would. `DesyncAnswer=continue`, `load` or `quit` is what the copy chooses on the out-of-sync screen after five seconds; the first two count on the machine that decides. `VoteAgainst=H` votes to remove house H when the reconnect screen opens. |
 | `-UnitCount N`, `-FriendlyFire no`, `-Allies 'A-B;C-D'`, `-InjectFriendlyFire` | Friendly fire runs. `-UnitCount` gives every house starting units (default 0). `-FriendlyFire no` writes `FriendlyFire=no` into every `SPAWN.INI`. `-Allies` allies the seat pairs (seat numbers from 0: the humans, then the computers) through `[MultiN_Alliances]`. `-InjectFriendlyFire` makes about half the injected orders an attack on a unit of the player's own house or an ally, so with the option off the copies meet damage from allies. Every copy logs `FriendlyFire: hit N turned away` lines; the lines must be the same on every copy and the copies must stay in step. |
 | `-HeapFill CD,00,AB` | Sets `OPENTS_HEAP_FILL` per copy. `heapfill.cpp` then fills every block the game allocates with that byte, so a field a constructor forgot to set holds different garbage on each copy. Unset, allocation is the plain runtime's. |
 | `-Loss`, `-Delay`, `-Jitter`, `-Reorder`, `-Blackout start,length` | Put `tools\netsoak\relay.py` between the copies. Loss and reorder are percentages, times are milliseconds and seconds. |
-| `-Cut 'I-J,START[,LENGTH]'` | Kills the route between copies I and J (both directions) from START seconds for LENGTH seconds, or for good; the other routes stay up. Separate several with `;`. |
+| `-Cut 'I-J,START[,LENGTH]'` | Kills the route between copies I and J (both directions) from START seconds for LENGTH seconds, or for good; the other routes stay up. `ItoJ,START[,LENGTH]` kills only what I sends to J. Separate several with `;`. |
 | `-DropInstance K -DropAfterSec S` | Stops copy K, one the script started, S seconds in: the drop of a player in a game of three. |
+| `-ReconnectTicks N` | `ReconnectTimeout` of every copy, in sixtieths of a second (default 900). |
+| `-HostCopy N` | The copy whose launch file says `Host=yes` (default 0). No effect with `-LanRoom`. |
+| `-BenchExtra 'Key=Value,...'` | Extra `SPAWN.INI` `[Benchmark]` lines, comma separated. |
 | `-Renderer N`, `-RenderWidth`, `-RenderHeight` | Scratch `SUN.INI` only: 0 auto, 1 Direct3D 11, 2 Direct3D 12, and the render size. |
 | `-DryRun` | Builds the scratch directories and prints the commands; launches nothing (it may run outside the private desktop). |
 
@@ -120,7 +126,7 @@ and must show no out-of-sync line.
 ## Scenarios for the drop agreement
 
 The host-arbitrated drop agreement (`code/dropcut.h`, `Drop_*` in `code/queue.cpp`; its change record is
-`manual/changes/drop-agreement-by-master.md`) is proved by these runs. Each uses `-InjectEvery 90
+`manual/changes/drop-agreement-by-master.md`) is checked by these runs. Each uses `-InjectEvery 90
 -ReconnectTicks 900 -Frames 8000`; `-Cut` times count from the relay's first datagram, and the game's
 frame 0 comes 55 to 80 seconds later, so start a cut at 100 seconds or later. In every run, `compare_fcrc.py`
 must show every shared SIMCRC frame equal between the surviving copies, and no copy that stays may log
@@ -128,40 +134,65 @@ must show every shared SIMCRC frame equal between the surviving copies, and no c
 frame and, for the removed copy, that it leaves the match. A removed copy stops by itself and is not compared
 past the frame it stopped at.
 
+Only the master's own knowledge removes a player: the player left, or the master hears nothing from it either. Two
+copies that cannot hear each other play on as long as the master hears both. After three seconds each asks the
+master for the other's packets (`Passing the packets of house N on to house M`, `The packets of house N come
+through house 0`), and once their own route has carried everything for half a minute they use it again (`House N is
+back on its own line`).
+
 | Scenario | Run | Expected |
 |---|---|---|
 | Cut pair, 3 copies | `-Instances 3 -Cut '0-1,100'` | One victim: copy 1 (copy 0 is the master and stays). Copies 0 and 2 log the same cut-off frame, count and removal frame, finish 8000 frames and agree on every frame. Copy 1 logs that it is removed and stops. |
-| Cut pair between two seats other than the master | `-Instances 3 -Cut '1-2,100'` | Copy 0 hears both and picks the higher seat, copy 2. Copies 0 and 1 agree on every frame. |
+| Cut pair between two seats other than the master | `-Instances 3 -Cut '1-2,100'` | Nobody is removed. Copies 1 and 2 stand still for three to five seconds once, copy 0 logs that it passes both on, and all three finish 8000 frames and agree on every frame. |
+| The same pair, healed after half a minute | `-Instances 3 -Cut '1-2,100,30' -Frames 12000` | As above, and copies 1 and 2 both log that the other is back on its own line, about half a minute after the route is up again. |
+| The same pair, one direction only | `-Instances 3 -Cut '1to2,100'` | Copy 2 asks first; copy 0 logs that it passes house 1 on to house 2. The acknowledgements of copy 1 are lost too: once 32 packets with orders of copy 2 wait for them, copy 1 stands still for a few seconds and asks as well, and copy 0 passes house 2 on to house 1. Nobody is removed, all three agree. |
+| The same pair with many orders | `-Instances 3 -Cut '1-2,100' -InjectEvery 1` | As the first run of this pair; the pause is shorter than six seconds. |
 | Cut pair healed before the timeout | `-Instances 3 -Cut '0-1,100,8'` | No `Drop agreement` line, no removal, all copies agree on all frames. |
 | Cut pair that includes the master | `-Instances 3 -Cut '0-2,100'` | Copy 2 cannot reach the master, which copy 1 still hears: copy 2 leaves, copies 0 and 1 agree. |
 | Cut pair with 20 percent loss | `-Instances 3 -Cut '0-1,100' -Loss 20 -Reorder 10` | As the first run; the reports and the decision are resent until they are heard. |
 | Four copies, one cut pair | `-Instances 4 -Cut '0-1,100'` | Copy 1 is removed; copies 0, 2 and 3 agree. |
+| Four copies, one cut pair, many orders | `-Instances 4 -Cut '0-1,100' -InjectEvery 1` | As the run before; copy 0 may first take the orders of copy 1 it lacks from the others, which adds a few seconds at most. |
 | One player gone (regression) | `-Instances 3 -DropInstance 2 -DropAfterSec 150` | Copies 0 and 1 log one decision for house 2 and one removal frame, and agree on every frame to 8000. |
-| Master gone | `-Instances 3 -DropInstance 0 -DropAfterSec 150` | After about twelve seconds copy 1 logs that it takes over as master; copy 2 follows it; house 0 is removed and copies 1 and 2 agree. |
+| Master gone | `-Instances 3 -DropInstance 0 -DropAfterSec 150` | About 27 seconds after the stop (the 15 of `-ReconnectTicks 900` and the twelve a copy waits for a decision) copy 1 logs that it takes over as master; copy 2 follows it; house 0 is removed and copies 1 and 2 agree. |
+| The host is not the first seat | `-Instances 3 -HostCopy 1 -SettingsExtra HostName=Soak1` | Copies 0 and 2 log `Soak1 (house 1) hosts the match`, no copy logs that a house takes over, and all three agree on every frame. |
+| The same without the name in the launch file | `-Instances 3 -HostCopy 1` | As above. |
+| The same host gone | `-Instances 3 -HostCopy 1 -SettingsExtra HostName=Soak1 -DropInstance 1 -DropAfterSec 150` | As the master gone, with copy 0 taking over and house 1 removed; copies 0 and 2 agree. |
 | Two copies, one stopped | `-Instances 2 -DropInstance 1 -DropAfterSec 150` | Copy 0 settles it alone: one decision at its own frame and count, and it plays on. |
 | One player gone with 10 percent loss | `-Instances 3 -DropInstance 2 -DropAfterSec 150 -Loss 10` | As the plain drop. |
-| Two cut pairs at once | `-Instances 4 -Cut '0-1,100;2-3,100'` | One copy of each pair leaves (copy 1, and copy 3 by the higher seat); the two that stay agree on every frame. |
+| One direction of a pair with the master | `-Instances 4 -Cut '0to1,100'` | Copy 1 no longer hears the master, which copies 2 and 3 still do: copy 1 leaves about thirty seconds after the cut, copies 0, 2 and 3 agree. (With three copies copy 1 plays on alone, and its frames differ from there on.) |
+| Two cut pairs at once | `-Instances 4 -Cut '0-1,100;2-3,100'` | Copy 1 leaves. Copies 2 and 3 play on through copy 0; copies 0, 2 and 3 agree on every frame. |
+| The master gone while it passes packets on | `-Instances 4 -Cut '2-3,100' -DropInstance 0 -DropAfterSec 200` | Copy 1 takes over, house 0 is removed at one frame, and copies 2 and 3 now come through copy 1. Copies 1, 2 and 3 agree on every frame. |
+| A copy gone while the match loads | `-Instances 3 -DropInstance 2 -DropAfterSec 20 -BenchExtra 'BackgroundWaitSec=240'` | Copies 0 and 1 log that house 2 no longer answers, start without it, and remove it a few seconds after the start at one frame. They agree on every frame. |
 | A second drop during the first | `-Instances 4 -Cut '0-1,100' -DropInstance 3 -DropAfterSec 100` (both stalls begin together, so the two agreements overlap) | Copies 1 and 3 are both removed, each at one frame that copies 0 and 2 log alike, and copies 0 and 2 agree. |
+| A player leaves by the menu | `-Instances 3 -SoakExtra '2:LeaveFrame=2000'` | Copies 0 and 1 log one `Executing REMOVEPLAYER event` with the same frame and no `Drop agreement` line, finish 8000 frames and agree on every frame. |
+| The master leaves by the menu | `-Instances 3 -SoakExtra '0:LeaveFrame=2000'` | The same for house 0; copy 1 is the master from there on, and no copy collects reports. |
+| The same with 15 percent loss | `-Instances 3 -SoakExtra '0:LeaveFrame=2000' -Loss 15 -Reorder 10 -ReconnectTicks 2400` | As above. The longer wait is for the start: the first drawn frame takes long on a busy computer, and what is lost before it is not sent again meanwhile. |
+| One of two leaves | `-Instances 2 -SoakExtra '1:LeaveFrame=2000'` | Copy 0 logs the removal of house 1 and plays on to 8000 frames. |
+| One copy out of step, the master goes on | `-Instances 3 -SoakExtra '2:DesyncFrame=2000;2:DesyncStays=yes;0:DesyncAnswer=continue'` | The out-of-sync screen opens on every copy. After the answer of copy 0, house 2 is removed at one frame and copies 0 and 1 agree on every frame. |
+| The master out of step | `-Instances 3 -SoakExtra '0:DesyncFrame=2000;0:DesyncStays=yes;0:DesyncAnswer=continue'` | House 0 is removed at one frame; copies 1 and 2 go on and agree on every frame. |
+| A vote against a player nobody reaches | `-Instances 3 -Cut '0-2,100;1-2,100' -SoakExtra '0:VoteAgainst=2;1:VoteAgainst=2'` | Copy 0 logs `Kicking player Soak2 from the game due to 2 votes` before the wait is over; house 2 is removed at one frame, copies 0 and 1 agree. |
+| Everybody loads the first save | `-Instances 3 -SettingsExtra AutoSaveGame=1000 -SoakExtra '0:LoadFrame=2500'` | Every copy logs `Loading ... in place of the running match`, and all three agree on every frame from the save on. |
+| The same as the answer to the out-of-sync screen | `-Instances 3 -SettingsExtra AutoSaveGame=1000 -SoakExtra '1:DesyncFrame=2500;0:DesyncAnswer=load'` | As above, with nobody removed. |
 
 In every run that removes a player, each copy that stays logs `Drop agreement: house N is removed at frame F`
-with the same F, and F is a frame that runs the DoList (a multiple of the frame send rate). A run that ends
-in `packet received too late` is a failure.
+with the same F, and F is a frame that runs the DoList (a multiple of the frame send rate). A log with
+`came too late`, or with `is for frame` on the copy that leads, is a failure: an order reached that copy after
+its frame and did not run there.
 
-Not yet run with the launcher: a menu quit of one of three copies (the injector has no order that signs a copy
-off, so `-DropInstance` stops the process instead of signing off), and a cut whose far side is a single
-direction of one pair (the relay's `--cut` blocks both directions). Both are covered by the unit tests of
-the decision logic only. Nothing in this section has been run by the author of the change: the runs need a
-free machine and a display. `tests/dropcut` (the decision, the victim rule, the election, the relay checks)
-and `tests/netpacket` (the packet contract, including relay packets) run in ctest.
+`-DropInstance` stops a process. A copy that leaves through the menu, loads a save or answers the out-of-sync
+screen is run with `-SoakExtra`. The logic also has unit tests that run in ctest: `tests/dropcut` (the decision, the
+election, the gathering, the detour, what other machines have told), `tests/desync` (when the out-of-sync screen
+opens), `tests/netbench` (cut routes through the real packet code) and `tests/netpacket` (the packet contract,
+including relay packets).
 
 ## Status
 
 The relay, the injector's schedule, the packet bundling and the drop agreement have unit tests. The
 launcher has been run end to end on 2026-11-27 (two copies clean, three with a drop, two and three with 20
 percent loss and 10 percent reordering, 3000 frames each): every copy's SIMCRC line matched on every shared
-frame in every run. The injector gives move, scatter and stop orders only, and replaying a recorded
-command file is not implemented. A run on a copy that loses the keyboard focus writes gaps in its FCRC
-lines; read the SIMCRC lines.
+frame in every run. The injector gives move, scatter and stop orders, attacks with `-InjectFriendlyFire`, and what
+`-SoakExtra` names; replaying a recorded command file is not implemented. A run on a copy that loses the keyboard focus
+writes gaps in its FCRC lines; read the SIMCRC lines.
 
 ## Promoting the fingerprint fields to the compared checksum
 

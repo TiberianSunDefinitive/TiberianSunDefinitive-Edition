@@ -10,7 +10,7 @@
 #include "netbench.h"
 
 #include "adaptdelay.h"
-#include "cmdcount.h"
+#include "detour.h"
 #include "dropcut.h"
 #include "event.h"
 #include "latencyview.h"
@@ -45,6 +45,9 @@ namespace NetBench
 		constexpr std::size_t ENVELOPE_SIZE = offsetof(EventClass, Data) + sizeof(decltype(std::declval<EventClass>().Data.FrameInfo));
 		constexpr std::size_t RELAY_HEAD_SIZE = offsetof(EventClass, Data) + sizeof(decltype(std::declval<EventClass>().Data.DropCutoff));
 		constexpr std::uint64_t DROP_ALIVE_WINDOW_MS = 2000;
+		constexpr std::uint64_t DROP_AFTER_MS = 4000;		// A silent peer is reported after this, later than its packets are asked for.
+		constexpr int PRIVATE_QUEUE_SIZE = 32;
+		constexpr int COMMANDS_PER_RELAY = 20;
 		constexpr int MAP_TIBERIUM_CELLS = 256;
 
 		static_assert(sizeof(decltype(std::declval<EventClass>().Data.DropCutoff)) == sizeof(decltype(std::declval<EventClass>().Data.FrameInfo)));
@@ -81,8 +84,8 @@ namespace NetBench
 				DatagramsSent++;
 
 				bool const cut_pair = ((from == Profile.CutPeerA && to == Profile.CutPeerB)
-					|| (from == Profile.CutPeerB && to == Profile.CutPeerA));
-				if (cut_pair && Profile.CutAtMs > 0 && now_ms >= Profile.CutAtMs) {
+					|| (!Profile.CutOneWay && from == Profile.CutPeerB && to == Profile.CutPeerA));
+				if (cut_pair && Profile.CutAtMs > 0 && now_ms >= Profile.CutAtMs && (Profile.CutEndMs == 0 || now_ms < Profile.CutEndMs)) {
 					DatagramsDropped++;
 					DatagramsDroppedCut++;
 					return;
@@ -203,6 +206,7 @@ namespace NetBench
 			std::uint64_t PlainDatagrams = 0;
 			std::uint64_t AdmissionErrors = 0;
 			std::uint64_t MalformedBundles = 0;
+			std::uint64_t PacketsPassed = 0;
 			std::vector<int> RttSamplesMs;
 		};
 
@@ -213,6 +217,9 @@ namespace NetBench
 			void Send_App(std::span<std::byte const> app_payload, bool ack_required, std::uint64_t now_ms,
 				VirtualMesh & mesh, int from_peer, int to_peer, ChannelStats & stats)
 			{
+				if (std::count_if(SendQueue.begin(), SendQueue.end(), [](ReliableEntry const & entry) { return(!entry.Acked); }) >= PRIVATE_QUEUE_SIZE) {
+					return;		// A full line takes no packet of either kind; what is missing is asked for by its number.
+				}
 				if (ack_required) {
 					std::uint32_t const id = ++NextSendAckId;
 					ReliableEntry entry;
@@ -485,16 +492,6 @@ namespace NetBench
 		}
 
 
-		std::vector<std::byte> Encode_Drop_Relay_Packet(EventClass const & env, EventClass const & cmd)
-		{
-			std::vector<std::byte> out = Encode_Standalone_Envelope(env);
-			std::array<std::byte, sizeof(EventClass) + 8> body{};
-			std::size_t const body_len = NetPacket::Encode_Relay_Body(cmd, body);
-			out.insert(out.end(), body.begin(), body.begin() + static_cast<std::ptrdiff_t>(body_len));
-			return(out);
-		}
-
-
 		struct PeerSimState
 		{
 			int Id = 0;
@@ -531,6 +528,11 @@ namespace NetBench
 			DropCut::Member DropMember;
 			DropCut::Arbiter DropArbiter;
 			DropCut::OrderLog<EventClass> DropLog;
+			DropCut::Gathering<EventClass> DropGathering;
+			DropCut::Hearsay DropHearsay;
+			Detour::Intake Intake;
+			Detour::Desk Desk;
+			std::uint64_t NextDropRequestMs = 0;
 			SoakPlan Plan;
 
 			std::array<unsigned int, CRC_RING_SIZE> CrcRing{};
@@ -636,20 +638,14 @@ namespace NetBench
 
 
 		void Send_Drop_Packet(PeerSimState & peer, std::uint8_t type, int house, std::uint8_t flags,
-			unsigned int cut_frame, unsigned int count, int target_peer, std::uint64_t now_ms,
+			unsigned int cut_frame, unsigned int count, int target_peer, bool ack, std::uint64_t now_ms,
 			VirtualMesh & mesh, ChannelStats & stats)
 		{
 			EventClass const ev = Make_Drop_Packet(peer, type, house, flags, cut_frame, count);
 			std::vector<std::byte> const bytes = Encode_Standalone_Envelope(ev);
-			if (target_peer >= 0) {
-				if ((peer.ActiveMask & DropCut::Bit(target_peer)) != 0 && target_peer != peer.Id) {
-					peer.Channels[target_peer].Send_App(bytes, true, now_ms, mesh, peer.Id, target_peer, stats);
-				}
-			} else {
-				for (int j = 0; j < MAX_PEERS; j++) {
-					if (j != peer.Id && (peer.ActiveMask & DropCut::Bit(j)) != 0) {
-						peer.Channels[j].Send_App(bytes, true, now_ms, mesh, peer.Id, j, stats);
-					}
+			for (int j = 0; j < MAX_PEERS; j++) {
+				if (j != peer.Id && (target_peer < 0 || j == target_peer) && (peer.ActiveMask & DropCut::Bit(j)) != 0) {
+					peer.Channels[j].Send_App(bytes, ack, now_ms, mesh, peer.Id, j, stats);
 				}
 			}
 		}
@@ -667,22 +663,118 @@ namespace NetBench
 		}
 
 
-		void Send_Drop_Report(PeerSimState & peer, DropCut::Member::Hold const & hold, std::uint64_t now_ms,
+		unsigned int Peer_Commands_Held(PeerSimState const & peer, int house)
+		{
+			if (house == peer.Id) {
+				return(peer.SentCommandCount);
+			}
+			DropCut::Cut const * cut = peer.DropMember.Find_Cut(house);
+			return(cut != nullptr ? cut->Held : peer.TheirRecv[house]);
+		}
+
+
+		bool Peer_Is_Alive(PeerSimState const & peer, int house, std::uint64_t now_ms, std::uint64_t window_ms = DROP_ALIVE_WINDOW_MS)
+		{
+			return(peer.DropMember.Is_Alive(house, static_cast<long long>(now_ms), static_cast<long long>(window_ms)));
+		}
+
+
+		bool Peer_Holds_Up(PeerSimState const & peer, int house)
+		{
+			return(peer.FrameZeroReady
+				&& (peer.TheirRecv[house] < peer.TheirSent[house] || peer.Frame >= peer.TheirFrame[house] + peer.MaxAhead));
+		}
+
+
+		void Take_Peer_Command(PeerSimState & peer, int house, EventClass const & order)
+		{
+			EventClass queued = order;
+			queued.ID = house;
+			queued.IsExecuted = false;
+			peer.DoList.push_back(queued);
+			peer.TheirRecv[house]++;
+			peer.TheirSent[house] = std::max(peer.TheirSent[house], peer.TheirRecv[house]);
+			peer.DropLog.Add(house, peer.TheirRecv[house], queued, peer.Frame - 3 * peer.MaxAhead);
+		}
+
+
+		void Take_Kept_Commands(PeerSimState & peer, int house, long long now)
+		{
+			std::uint32_t const givers = DropCut::Bit(house) | (peer.Intake.Is_Open(house, now) ? DropCut::Bit(peer.MasterId) : 0u);
+			while (EventClass const * copy = peer.DropGathering.From(house, peer.TheirRecv[house] + 1, givers)) {
+				Take_Peer_Command(peer, house, *copy);
+				peer.DropGathering.Taken(house, peer.TheirRecv[house], now);
+			}
+		}
+
+
+		void Send_Drop_Report(PeerSimState & peer, int suspect, int target_peer, bool ack, std::uint64_t now_ms,
 			VirtualMesh & mesh, ChannelStats & stats)
 		{
-			if (peer.MasterId == peer.Id || (peer.ActiveMask & DropCut::Bit(peer.MasterId)) == 0) {
+			Send_Drop_Packet(peer, EventClass::DROP_REPORT, suspect,
+				Peer_Is_Alive(peer, suspect, now_ms) ? DropCut::FLAG_HEARD : static_cast<std::uint8_t>(0),
+				Peer_Frame_Held(peer, suspect), Peer_Commands_Held(peer, suspect), target_peer, ack, now_ms, mesh, stats);
+		}
+
+
+		void Open_Drop_Slot(PeerSimState & peer, int suspect, bool stalled, std::uint64_t now_ms,
+			VirtualMesh & mesh, ChannelStats & stats)
+		{
+			if (!peer.DropArbiter.Open(suspect, stalled, static_cast<long long>(now_ms))) {
 				return;
 			}
-			std::uint8_t flags = 0;
-			if (peer.DropMember.Is_Alive(hold.Suspect, static_cast<long long>(now_ms), static_cast<long long>(DROP_ALIVE_WINDOW_MS))) {
-				flags |= DropCut::FLAG_HEARD;
+			peer.DropMember.Open_Hold(suspect, static_cast<long long>(now_ms), static_cast<unsigned int>(peer.Frame));
+			for (int k = 0; k < MAX_PEERS; k++) {
+				if (k != suspect) {
+					Send_Drop_Packet(peer, EventClass::DROP_QUERY, suspect, 0, 0, 0, k, true, now_ms, mesh, stats);
+				}
 			}
-			if (hold.Quit) {
-				flags |= DropCut::FLAG_QUIT;
+			peer.DropArbiter.Note(suspect, peer.Id, Peer_Is_Alive(peer, suspect, now_ms), peer.Frame, peer.TheirRecv[suspect]);
+		}
+
+
+		bool One_Copy_Is_Enough(EventClass const & order)
+		{
+			return(NetPacket::Is_Own_Affair(order.Type));
+		}
+
+
+		bool Is_Same_Command(EventClass const & first, EventClass const & second)
+		{
+			return(first.Type == second.Type && first.Frame == second.Frame && std::memcmp(&first.Data, &second.Data, sizeof(first.Data)) == 0);
+		}
+
+
+		// Takes what a peer lacks of an agreed cut-off as far as it counts by now, and asks for the rest.
+		void Fill_Peer_Cut(PeerSimState & peer, int house, std::uint64_t now_ms, VirtualMesh & mesh, ChannelStats & stats)
+		{
+			long long const now = static_cast<long long>(now_ms);
+			DropCut::Cut const * cut = peer.DropMember.Find_Cut(house);
+			while (!peer.DropMember.Cut_Complete(*cut)) {
+				EventClass const * copy = peer.DropGathering.From(house, cut->Held + 1, DropCut::Bit(house) | DropCut::Bit(peer.MasterId));
+				if (copy == nullptr) {
+					copy = peer.DropGathering.Confirmed(house, cut->Held + 1, !Peer_Is_Alive(peer, peer.MasterId, now_ms, DropCut::GATHER_LIMIT_MS),
+						One_Copy_Is_Enough, Is_Same_Command);
+				}
+				if (copy == nullptr) {
+					break;
+				}
+				EventClass queued = *copy;
+				queued.ID = house;
+				queued.IsExecuted = false;
+				peer.DoList.push_back(queued);
+				peer.DropLog.Add(house, cut->Held + 1, queued, peer.Frame - 3 * peer.MaxAhead);
+				peer.DropMember.Note_Relayed(house, now);
+				peer.DropGathering.Taken(house, cut->Held, now);
 			}
-			Send_Drop_Packet(peer, EventClass::DROP_REPORT, hold.Suspect, flags,
-				Peer_Frame_Held(peer, hold.Suspect), peer.TheirRecv[hold.Suspect],
-				peer.MasterId, now_ms, mesh, stats);
+			if (!peer.DropMember.Cut_Complete(*cut) && peer.DropMember.Cut_Expired(*cut, now, 2 * static_cast<long long>(DROP_ALIVE_WINDOW_MS))) {
+				peer.DropMember.Do_Without(house);
+			}
+			if (peer.DropMember.Cut_Complete(*cut)) {
+				peer.DropGathering.Close(house);
+			} else if (peer.DropGathering.Ask_Is_Due(house, now, Detour::ASK_AGAIN_MS)) {
+				Send_Drop_Packet(peer, EventClass::DROP_NEED, house, 0, 0, cut->Held, -1, false, now_ms, mesh, stats);
+			}
 		}
 
 
@@ -696,82 +788,162 @@ namespace NetBench
 			if (peer.DropMember.Find_Cut(victim) != nullptr) {
 				return;
 			}
-			if (pass_on && (peer.ActiveMask & DropCut::Bit(victim)) != 0) {
-				Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, victim, DropCut::FLAG_FORWARDED,
-					cut_frame, count, victim, now_ms, mesh, stats);
+			std::uint8_t const flags = pass_on ? DropCut::FLAG_FORWARDED : std::uint8_t(0);
+			if (pass_on) {
+				Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, victim, flags, cut_frame, count, -1, true, now_ms, mesh, stats);
 			}
-			unsigned int const held = std::min(peer.TheirRecv[victim], count);
+			for (int copy = 0; copy < 4; copy++) {
+				Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, victim, flags, cut_frame, count, victim, false, now_ms, mesh, stats);
+			}
+			unsigned int held = peer.TheirRecv[victim];
+			if (held > count) {
+				std::vector<unsigned char> candidate(peer.DoList.size(), 0);
+				for (std::size_t i = 0; i < peer.DoList.size(); i++) {
+					candidate[i] = peer.DoList[i].ID == victim && peer.DoList[i].Type != EventClass::FRAMEINFO;
+				}
+				for (std::size_t index : DropCut::Select_Tail(candidate, held - count).Indices) {
+					peer.DoList[index].IsExecuted = true;
+				}
+				held = count;
+			}
 			peer.DropMember.Begin_Cut(victim, cut_frame, count, held, static_cast<long long>(now_ms));
 			peer.DropMember.Close_Hold(victim);
+			peer.Intake.Forget(victim);
+			peer.Desk.Forget(victim);
+			peer.DropHearsay.Forget(victim);
 			peer.ActiveMask &= ~DropCut::Bit(victim);
+			Fill_Peer_Cut(peer, victim, now_ms, mesh, stats);
+		}
 
-			DropCut::Cut const * cut = peer.DropMember.Find_Cut(victim);
-			if (cut != nullptr && !peer.DropMember.Cut_Complete(*cut)) {
+
+		unsigned int Peer_Reach(PeerSimState const & peer, int house)
+		{
+			int ahead = peer.MaxAhead;
+			int const base = std::min(peer.TheirFrame[house], peer.Frame + ahead);
+			for (EventClass const & ev : peer.DoList) {
+				if (ev.Type == EventClass::TIMING && !ev.IsExecuted && ev.Frame <= base + ahead) {
+					ahead = std::max(ahead, static_cast<int>(ev.Data.Timing.MaxAhead));
+				}
+			}
+			return(static_cast<unsigned int>(std::max(base + ahead, 0)));
+		}
+
+
+		void Gather_Peer_Commands(PeerSimState & peer, std::uint64_t now_ms, VirtualMesh & mesh, ChannelStats & stats)
+		{
+			long long const now = static_cast<long long>(now_ms);
+			for (int house : peer.DropGathering.Open_Houses()) {
+				std::uint32_t lacking = 0;
+				for (;;) {
+					unsigned int const next = peer.TheirRecv[house] + 1;
+					lacking = peer.DropGathering.Is_Expired(house, now) ? 0 : peer.DropGathering.Lacking(house, next, peer.ActiveMask);
+					EventClass const * copy = peer.DropGathering.From(house, next, DropCut::Bit(house));
+					if (copy == nullptr) {
+						copy = peer.DropGathering.Confirmed(house, next, lacking == 0, One_Copy_Is_Enough, Is_Same_Command);
+					}
+					if (copy == nullptr) {
+						break;
+					}
+					Take_Peer_Command(peer, house, *copy);
+					peer.DropGathering.Taken(house, peer.TheirRecv[house], now);
+				}
+				if (lacking != 0) {
+					if (peer.DropGathering.Ask_Is_Due(house, now, Detour::ASK_AGAIN_MS)) {
+						for (int j = 0; j < MAX_PEERS; j++) {
+							if ((lacking & DropCut::Bit(j)) != 0) {
+								Send_Drop_Packet(peer, EventClass::DROP_NEED, house, 0, 0, peer.TheirRecv[house], j, false, now_ms, mesh, stats);
+							}
+						}
+					}
+					continue;
+				}
+				unsigned int cut_frame = std::max(Peer_Frame_Held(peer, house), Peer_Reach(peer, house));
+				if (DropCut::Slot const * slot = peer.DropArbiter.Peek(house)) {
+					cut_frame = std::max(cut_frame, static_cast<unsigned int>(slot->Frame));
+				}
 				for (int j = 0; j < MAX_PEERS; j++) {
-					if (j != peer.Id && (peer.ActiveMask & DropCut::Bit(j)) != 0) {
-						Send_Drop_Packet(peer, EventClass::DROP_NEED, victim, 0, 0, cut->Held, j, now_ms, mesh, stats);
+					if (j != peer.Id && j != house && (peer.ActiveMask & DropCut::Bit(j)) != 0) {
+						cut_frame = std::max(cut_frame, static_cast<unsigned int>(std::max(peer.TheirFrame[j], 0)));
 					}
 				}
+				peer.DropGathering.Close(house);
+				Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, house, 0, cut_frame, peer.TheirRecv[house], -1, true, now_ms, mesh, stats);
+				Apply_Drop_Decision(peer, house, cut_frame, peer.TheirRecv[house], false, now_ms, mesh, stats);
 			}
 		}
 
 
-		void Handle_Drop_Packet(PeerSimState & peer, int sender, NetPacket::DecodeResult const & decoded,
+		// Sends the commands `first` to `last` of a player, as many in a packet as run at one frame.
+		void Send_Drop_Relays(PeerSimState & peer, int house, unsigned int first, unsigned int last, int target_peer,
+			std::uint64_t now_ms, VirtualMesh & mesh, ChannelStats & stats)
+		{
+			unsigned int ordinal = first;
+			for (int packet = 0; packet < DropCut::RELAY_PACKETS && ordinal <= last; packet++) {
+				EventClass const * logged = peer.DropLog.Get(house, ordinal);
+				if (logged == nullptr) {
+					return;
+				}
+				int const frame = logged->Frame;
+				std::vector<std::byte> bytes = Encode_Standalone_Envelope(Make_Drop_Packet(peer, EventClass::DROP_RELAY, house, 0,
+					static_cast<unsigned int>(frame), ordinal));
+				for (int orders = 0; orders < COMMANDS_PER_RELAY && logged != nullptr && logged->Frame == frame && ordinal <= last; orders++) {
+					std::array<std::byte, sizeof(EventClass) + 8> body{};
+					std::size_t const length = NetPacket::Encode_Relay_Body(*logged, body);
+					bytes.insert(bytes.end(), body.begin(), body.begin() + static_cast<std::ptrdiff_t>(length));
+					logged = peer.DropLog.Get(house, ++ordinal);
+				}
+				peer.Channels[target_peer].Send_App(bytes, false, now_ms, mesh, peer.Id, target_peer, stats);
+			}
+		}
+
+
+		void Handle_Drop_Packet(PeerSimState & peer, int sender, int reported, NetPacket::DecodeResult const & decoded,
 			std::uint64_t now_ms, VirtualMesh & mesh, ChannelStats & stats)
 		{
 			EventClass const & ev = decoded.Envelope;
 			std::uint8_t const flags = static_cast<std::uint8_t>(ev.Data.DropCutoff.House & ~DropCut::HOUSE_MASK);
 			int const house = DropCut::House_Of(ev.Data.DropCutoff.House);
+			unsigned short const count16 = ev.Data.DropCutoff.Count;
+			bool const is_master = peer.MasterId == peer.Id;
+			if (house < 0 || house >= MAX_PEERS || (house == sender && ev.Type != EventClass::DROP_RELAY)) {
+				return;
+			}
 
 			if (ev.Type == EventClass::DROP_QUERY) {
-				if (house < 0 || house >= MAX_PEERS || house == peer.Id || peer.DropMember.Find_Cut(house) != nullptr) {
+				if (house == peer.Id) {
 					return;
 				}
-				if (sender == peer.MasterId) {
-					peer.DropMember.Open_Hold(house, static_cast<long long>(now_ms), static_cast<unsigned int>(peer.Frame), false);
+				if (sender == peer.MasterId && peer.DropMember.Find_Cut(house) == nullptr) {
+					peer.DropMember.Open_Hold(house, static_cast<long long>(now_ms), static_cast<unsigned int>(peer.Frame));
 				}
-				DropCut::Member::Hold hold;
-				hold.Suspect = house;
-				if (DropCut::Member::Hold const * held = peer.DropMember.Find_Hold(house)) {
-					hold = *held;
-				}
-				Send_Drop_Report(peer, hold, now_ms, mesh, stats);
+				Send_Drop_Report(peer, house, sender, false, now_ms, mesh, stats);
 				return;
 			}
 
 			if (ev.Type == EventClass::DROP_REPORT) {
-				if (peer.MasterId != peer.Id || house < 0 || house >= MAX_PEERS || house == peer.Id) {
+				if (!is_master || house == peer.Id || peer.DropGathering.Is_Open(house)) {
 					return;
 				}
 				if (DropCut::Cut const * cut = peer.DropMember.Find_Cut(house)) {
-					Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, house, 0, cut->CutFrame, cut->Count, sender, now_ms, mesh, stats);
+					Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, house, 0, cut->CutFrame, cut->Count, sender, false, now_ms, mesh, stats);
 					return;
 				}
-				bool const heard = (flags & DropCut::FLAG_HEARD) != 0;
-				bool const quit = (flags & DropCut::FLAG_QUIT) != 0;
 				if (!peer.DropArbiter.Is_Open(house)) {
-					if (peer.DropArbiter.Open(house, static_cast<long long>(now_ms))) {
-						peer.DropMember.Open_Hold(house, static_cast<long long>(now_ms), static_cast<unsigned int>(peer.Frame), quit);
-						for (int j = 0; j < MAX_PEERS; j++) {
-							if (j != peer.Id && j != house && (peer.ActiveMask & DropCut::Bit(j)) != 0) {
-								Send_Drop_Packet(peer, EventClass::DROP_QUERY, house, 0, 0, 0, j, now_ms, mesh, stats);
-							}
-						}
-						bool const self_heard = peer.DropMember.Is_Alive(house, static_cast<long long>(now_ms), static_cast<long long>(DROP_ALIVE_WINDOW_MS));
-						peer.DropArbiter.Note(house, peer.Id, self_heard, quit, Peer_Frame_Held(peer, house), peer.TheirRecv[house]);
+					if (Peer_Is_Alive(peer, house, now_ms, DropCut::HEARD_MS)) {
+						Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, house, DropCut::FLAG_REPRIEVE, 0, 0, sender, true, now_ms, mesh, stats);
+						return;
 					}
+					Open_Drop_Slot(peer, house, false, now_ms, mesh, stats);
 				}
-				unsigned int const widened = DropCut::Widen_Near(peer.TheirRecv[house], ev.Data.DropCutoff.Count);
-				peer.DropArbiter.Note(house, sender, heard, quit, ev.Data.DropCutoff.CutFrame, widened);
+				unsigned int const held = peer.TheirRecv[house];
+				unsigned int const told = DropCut::Widen_Near(held, count16);
+				peer.DropArbiter.Note(house, sender, (flags & DropCut::FLAG_HEARD) != 0, reported,
+					told <= held + DropCut::LOG_CAPACITY ? told : 0);
 				return;
 			}
 
 			if (ev.Type == EventClass::DROP_CUTOFF) {
 				bool const reprieve = (flags & DropCut::FLAG_REPRIEVE) != 0;
-				bool const forwarded = !reprieve && (flags & DropCut::FLAG_FORWARDED) != 0;
-				if (house < 0 || house >= MAX_PEERS || house == sender) {
-					return;
-				}
 				if (sender == peer.MasterId) {
 					peer.DropMember.Master_Answered(peer.MasterId);
 				}
@@ -781,62 +953,60 @@ namespace NetBench
 					}
 					return;
 				}
-				if (sender != peer.MasterId && !(forwarded && house == peer.Id)) {
+				bool const forwarded = (flags & DropCut::FLAG_FORWARDED) != 0;
+				if (sender != peer.MasterId || (forwarded && house != peer.Id)) {
+					peer.DropHearsay.Note(house, sender, forwarded, ev.Data.DropCutoff.CutFrame, count16);
 					return;
 				}
-				if (sender != peer.MasterId
-					&& peer.DropMember.Is_Alive(peer.MasterId, static_cast<long long>(now_ms), static_cast<long long>(DROP_ALIVE_WINDOW_MS))) {
-					return;
-				}
-				unsigned int const count = DropCut::Widen_Near(peer.TheirRecv[house], ev.Data.DropCutoff.Count);
-				Apply_Drop_Decision(peer, house, ev.Data.DropCutoff.CutFrame, count, sender == peer.MasterId, now_ms, mesh, stats);
+				Apply_Drop_Decision(peer, house, ev.Data.DropCutoff.CutFrame, DropCut::Widen_Near(Peer_Commands_Held(peer, house), count16),
+					true, now_ms, mesh, stats);
 				return;
 			}
 
 			if (ev.Type == EventClass::DROP_NEED) {
-				if (house < 0 || house >= MAX_PEERS || house == peer.Id || house == sender) {
-					return;
-				}
-				unsigned int limit = peer.TheirRecv[house];
+				unsigned int limit = Peer_Commands_Held(peer, house);
 				if (DropCut::Cut const * cut = peer.DropMember.Find_Cut(house)) {
 					limit = std::min(limit, cut->Count);
 				}
-				unsigned int sent = 0;
-				unsigned int const start = DropCut::Widen_Near(limit, ev.Data.DropCutoff.Count) + 1;
-				for (unsigned int ordinal = start; ordinal <= limit && sent < DropCut::RELAY_BATCH; ordinal++, sent++) {
-					EventClass const * logged = peer.DropLog.Get(house, ordinal);
-					if (logged == nullptr) {
-						break;
-					}
-					EventClass const head = Make_Drop_Packet(peer, EventClass::DROP_RELAY, house, 0,
-						static_cast<unsigned int>(logged->Frame), ordinal);
-					std::vector<std::byte> const relay_bytes = Encode_Drop_Relay_Packet(head, *logged);
-					peer.Channels[sender].Send_App(relay_bytes, true, now_ms, mesh, peer.Id, sender, stats);
+				unsigned int const asked = DropCut::Widen_Near(limit, count16);
+				if (peer.Desk.May_Answer(sender, house, static_cast<long long>(now_ms))) {
+					Send_Drop_Relays(peer, house, asked + 1, limit, sender, now_ms, mesh, stats);
+				}
+				if (is_master && house != peer.Id && (peer.ActiveMask & DropCut::Bit(house)) != 0) {
+					bool const stuck = (flags & DropCut::FLAG_STUCK) != 0;
+					int const ahead = stuck ? 0 : peer.MaxAhead - 1;
+					bool const more = (stuck && limit > asked) || peer.TheirFrame[house] > static_cast<int>(ev.Data.DropCutoff.CutFrame) + ahead;
+					peer.Desk.Ask(sender, house, more, static_cast<long long>(now_ms));
 				}
 				return;
 			}
 
-			if (ev.Type == EventClass::DROP_RELAY && decoded.Events.size() == 2) {
-				EventClass const & command = decoded.Events[1].Event;
+			if (ev.Type == EventClass::DROP_RELAY && decoded.Events.size() > 1 && house != peer.Id) {
 				DropCut::Cut const * cut = peer.DropMember.Find_Cut(house);
-				unsigned int const ordinal = DropCut::Widen_Near(cut != nullptr ? cut->Held + 1 : 0, ev.Data.DropCutoff.Count);
-				DropCut::RelayResult const res = DropCut::Check_Relay(cut, sender, ordinal,
-					static_cast<unsigned int>(command.Frame), NetPacket::Is_Relayable(command.Type));
-				if (res != DropCut::RelayResult::ACCEPT || house == peer.Id) {
+				if (cut != nullptr && peer.DropMember.Cut_Complete(*cut)) {
 					return;
 				}
-				EventClass queued = command;
-				queued.ID = house;
-				queued.IsExecuted = false;
-				peer.DoList.push_back(queued);
-				peer.DropLog.Add(house, ordinal, queued);
-				peer.DropMember.Note_Relayed(house);
+				bool const asked = (sender == peer.MasterId || sender == house) && peer.Intake.Is_Open(house, static_cast<long long>(now_ms));
+				if (cut == nullptr && !asked && !peer.DropGathering.Is_Expected(house)) {
+					return;
+				}
+				unsigned int const held = cut != nullptr ? cut->Held : peer.TheirRecv[house];
+				unsigned int ordinal = DropCut::Widen_Near(held + 1, count16);
+				for (std::size_t i = 1; i < decoded.Events.size(); i++) {
+					peer.DropGathering.Note(house, sender, held, ordinal++, decoded.Events[i].Event);
+				}
+				if (cut != nullptr) {
+					Fill_Peer_Cut(peer, house, now_ms, mesh, stats);
+				} else {
+					Take_Kept_Commands(peer, house, static_cast<long long>(now_ms));
+				}
 			}
 		}
 
 
 		void Deliver_Peer_Incoming(PeerSimState & peer, std::uint64_t now_ms, VirtualMesh & mesh, ChannelStats & stats)
 		{
+			long long const now = static_cast<long long>(now_ms);
 			std::vector<InFlightDatagram> dgrams = mesh.Take_Due(peer.Id, now_ms);
 			for (InFlightDatagram const & dgram : dgrams) {
 				if (dgram.FromPeer < 0 || dgram.FromPeer >= MAX_PEERS) {
@@ -846,7 +1016,18 @@ namespace NetBench
 				peer.Channels[dgram.FromPeer].Receive_Datagram(dgram.Bytes, now_ms, mesh, peer.Id, dgram.FromPeer, app_packets, stats);
 
 				for (std::vector<std::byte> const & app : app_packets) {
-					NetPacket::DecodeResult decoded = NetPacket::Decode_Event_Packet(app, NetPacket::Encoding::COMPRESSED, dgram.FromPeer);
+
+					// The master passes a player's packets on, as they are, to a machine that has asked for them.
+					int source = dgram.FromPeer;
+					if (dgram.FromPeer == peer.MasterId) {
+						int const named = NetPacket::Envelope_Sender(app);
+						if (named != peer.Id && peer.Intake.Is_Open(named, now)) {
+							source = named;
+						}
+					}
+					bool const passed = source != dgram.FromPeer;
+
+					NetPacket::DecodeResult decoded = NetPacket::Decode_Event_Packet(app, NetPacket::Encoding::COMPRESSED, source);
 					if (!decoded.Succeeded() || !decoded.HasEnvelope) {
 						stats.AdmissionErrors++;
 						continue;
@@ -857,39 +1038,78 @@ namespace NetBench
 						stats.AdmissionErrors++;
 						continue;
 					}
-
-					peer.DropMember.Note_Heard(dgram.FromPeer, static_cast<long long>(now_ms));
-
-					int const rep_frame = static_cast<int>(*reported);
-					if (peer.TheirFrame[dgram.FromPeer] < rep_frame) {
-						peer.TheirFrame[dgram.FromPeer] = rep_frame;
-					}
-
-					if (env.Type == EventClass::DROP_CUTOFF || env.Type == EventClass::DROP_REPORT
-						|| env.Type == EventClass::DROP_QUERY || env.Type == EventClass::DROP_NEED
-						|| env.Type == EventClass::DROP_RELAY) {
-						Handle_Drop_Packet(peer, dgram.FromPeer, decoded, now_ms, mesh, stats);
+					if ((peer.ActiveMask & DropCut::Bit(source)) == 0) {
 						continue;
 					}
 
-					unsigned int const widened = CommandCount::Widen(peer.TheirSent[dgram.FromPeer], env.Data.FrameInfo.CommandCount);
-					if (widened > peer.TheirSent[dgram.FromPeer]) {
-						peer.TheirSent[dgram.FromPeer] = widened;
+					peer.DropMember.Note_Heard(dgram.FromPeer, now);
+
+					int const rep_frame = static_cast<int>(*reported);
+					if (env.Type == EventClass::DROP_CUTOFF || env.Type == EventClass::DROP_REPORT
+						|| env.Type == EventClass::DROP_QUERY || env.Type == EventClass::DROP_NEED
+						|| env.Type == EventClass::DROP_RELAY) {
+						Handle_Drop_Packet(peer, dgram.FromPeer, rep_frame, decoded, now_ms, mesh, stats);
+						continue;
+					}
+
+					if (passed && peer.Intake.Note_Passed(source, now)) {
+						peer.TheirFrame[source] = std::max(peer.Frame - peer.MaxAhead, 0);
+						peer.TheirSent[source] = peer.TheirRecv[source];
+					}
+					bool const counts = passed || !peer.Intake.Is_Supplied(source);
+					unsigned int const commands = decoded.Events.empty() ? 0 : static_cast<unsigned int>(decoded.Events.size() - 1);
+					unsigned int const base = DropCut::Widen_Near(peer.TheirRecv[source], env.Data.FrameInfo.CommandCount);
+					if (counts) {
+						peer.TheirFrame[source] = std::max(peer.TheirFrame[source], rep_frame);
+						peer.TheirSent[source] = std::max(peer.TheirSent[source], base + commands);
 					}
 
 					if (env.Type != EventClass::FRAMESYNC) {
-						unsigned int ordinal = peer.TheirRecv[dgram.FromPeer];
-						for (NetPacket::DecodedEvent const & item : decoded.Events) {
-							EventClass queued = item.Event;
-							queued.IsExecuted = false;
-							if (queued.Type != EventClass::FRAMEINFO) {
-								ordinal++;
-								peer.DropLog.Add(dgram.FromPeer, ordinal, queued);
-							}
-							peer.DoList.push_back(queued);
+						Detour::Share const share = Detour::Split(peer.TheirRecv[source], base, commands);
+						if (!decoded.Events.empty()) {
+							peer.DoList.push_back(decoded.Events[0].Event);
 						}
-						peer.TheirRecv[dgram.FromPeer] = ordinal;
+						for (unsigned int i = share.Skip; i < share.Skip + share.Take; i++) {
+							Take_Peer_Command(peer, source, decoded.Events[i + 1].Event);
+						}
+						for (unsigned int i = 1; share.Gap && i <= commands; i++) {
+							peer.DropGathering.Note(source, dgram.FromPeer, peer.TheirRecv[source], base + i, decoded.Events[i].Event);
+						}
+						Take_Kept_Commands(peer, source, now);
 					}
+
+					if (!passed) {
+						peer.Intake.Note_Direct(source, peer.TheirRecv[source] >= base + commands, now);
+						std::uint32_t const askers = peer.MasterId == peer.Id ? peer.Desk.Askers(source, now) : 0;
+						for (int j = 0; j < MAX_PEERS; j++) {
+							if ((askers & DropCut::Bit(j)) != 0) {
+								peer.Channels[j].Send_App(app, commands > 0, now_ms, mesh, peer.Id, j, stats);
+								stats.PacketsPassed++;
+							}
+						}
+					}
+				}
+			}
+		}
+
+
+		void Ask_For_Packets(PeerSimState & peer, std::uint64_t now_ms, VirtualMesh & mesh, ChannelStats & stats)
+		{
+			long long const now = static_cast<long long>(now_ms);
+			for (int j = 0; j < MAX_PEERS; j++) {
+				if (j != peer.Id && (peer.ActiveMask & DropCut::Bit(j)) != 0) {
+					peer.Intake.Note_Blocked(j, Peer_Holds_Up(peer, j), now);
+				}
+			}
+			peer.Intake.Service(now);
+			for (int j = 0; j < MAX_PEERS; j++) {
+				if (j != peer.Id && (peer.ActiveMask & DropCut::Bit(j)) != 0 && peer.Intake.Is_Due(j, now)) {
+					peer.Intake.Note_Asked(j, now);
+					bool const stuck = peer.Intake.Is_Supplied(j) || peer.Intake.Is_Stuck(j, now);
+					std::uint8_t const flags = stuck ? DropCut::FLAG_STUCK : std::uint8_t(0);
+					int const heard = stuck && peer.TheirRecv[j] < peer.TheirSent[j] ? 0 : std::max(peer.TheirFrame[j], 0);
+					Send_Drop_Packet(peer, EventClass::DROP_NEED, j, flags, static_cast<unsigned int>(heard),
+						peer.TheirRecv[j], peer.MasterId == peer.Id ? j : peer.MasterId, false, now_ms, mesh, stats);
 				}
 			}
 		}
@@ -984,13 +1204,10 @@ namespace NetBench
 									ev.Data.Timing.MaxAhead, ev.Data.Timing.FrameSendRate)) {
 								int const new_ahead = static_cast<int>(ev.Data.Timing.MaxAhead);
 								int const new_rate = static_cast<int>(ev.Data.Timing.FrameSendRate);
-								if (new_ahead > peer.MaxAhead || new_rate > peer.FrameSendRate) {
-									peer.NewMaxAheadFrame1 = peer.Frame;
-									peer.NewMaxAheadFrame2 = new_rate * ((new_rate + new_ahead + peer.Frame - 1) / new_rate);
-								} else {
-									peer.NewMaxAheadFrame1 = 0;
-									peer.NewMaxAheadFrame2 = 0;
-								}
+								NetTiming::Changeover const period = NetTiming::Change_Timing({peer.NewMaxAheadFrame1, peer.NewMaxAheadFrame2}, peer.Frame,
+									peer.MaxAhead, peer.FrameSendRate, new_ahead, new_rate);
+								peer.NewMaxAheadFrame1 = period.Begin;
+								peer.NewMaxAheadFrame2 = period.End;
 								peer.DesiredFrameRate = static_cast<int>(ev.Data.Timing.DesiredFrameRate);
 								peer.MaxAhead = new_ahead;
 								peer.MaxAheadPeak = std::max(peer.MaxAheadPeak, new_ahead);
@@ -1103,7 +1320,7 @@ namespace NetBench
 					batch.push_back(ev);
 					peer.DoList.push_back(ev);
 					peer.SentCommandCount++;
-					peer.DropLog.Add(peer.Id, peer.SentCommandCount, ev);
+					peer.DropLog.Add(peer.Id, peer.SentCommandCount, ev, peer.Frame - 3 * peer.MaxAhead);
 					idx++;
 				}
 
@@ -1115,7 +1332,7 @@ namespace NetBench
 				env.ID = peer.Id;
 				env.Data.FrameInfo.CRC = peer.CrcRing[ring_idx];
 				env.Data.FrameInfo.Parts = peer.PartsRing[ring_idx].Hint();
-				env.Data.FrameInfo.CommandCount = static_cast<unsigned short>(peer.SentCommandCount);
+				env.Data.FrameInfo.CommandCount = static_cast<unsigned short>(peer.SentCommandCount - batch.size());
 				env.Data.FrameInfo.Delay = static_cast<std::uint8_t>(peer.MaxAhead);
 
 				std::vector<std::byte> const wire = Encode_Compressed_Frame_Packet(env, batch);
@@ -1154,49 +1371,67 @@ namespace NetBench
 		void Service_Peer_Drop(PeerSimState & peer, LinkProfile const & profile, std::uint64_t now_ms,
 			VirtualMesh & mesh, ChannelStats & stats)
 		{
-			if (profile.CutAtMs == 0 || now_ms < profile.CutAtMs + DROP_ALIVE_WINDOW_MS) {
+			if (profile.MiscountAtMs != 0 && now_ms == profile.MiscountAtMs && peer.Id == profile.CutPeerB) {
+				peer.TheirSent[profile.CutPeerA] += 40;
+			}
+			Ask_For_Packets(peer, now_ms, mesh, stats);
+			for (DropCut::Cut const & cut : peer.DropMember.All_Cuts()) {
+				if (!peer.DropMember.Cut_Complete(cut)) {
+					Fill_Peer_Cut(peer, cut.Victim, now_ms, mesh, stats);
+				}
+			}
+			if (profile.CutAtMs == 0 || now_ms < profile.CutAtMs + DROP_AFTER_MS) {
 				return;
 			}
+			bool const time_is_up = now_ms >= peer.NextDropRequestMs;
 			for (int j = 0; j < profile.PeerCount; j++) {
-				if (j == peer.Id || (peer.ActiveMask & DropCut::Bit(j)) == 0) {
+				if (!time_is_up || j == peer.Id || (peer.ActiveMask & DropCut::Bit(j)) == 0 || Peer_Is_Alive(peer, j, now_ms, DROP_AFTER_MS)
+					|| !Peer_Holds_Up(peer, j) || peer.DropMember.Find_Hold(j) != nullptr || peer.DropMember.Find_Cut(j) != nullptr) {
 					continue;
 				}
-				if (!peer.DropMember.Is_Alive(j, static_cast<long long>(now_ms), static_cast<long long>(DROP_ALIVE_WINDOW_MS))
-					&& peer.DropMember.Find_Hold(j) == nullptr
-					&& peer.DropMember.Find_Cut(j) == nullptr) {
-					if (peer.Id == peer.MasterId) {
-						if (peer.DropArbiter.Open(j, static_cast<long long>(now_ms))) {
-							peer.DropMember.Open_Hold(j, static_cast<long long>(now_ms), static_cast<unsigned int>(peer.Frame), false);
-							for (int k = 0; k < MAX_PEERS; k++) {
-								if (k != peer.Id && k != j && (peer.ActiveMask & DropCut::Bit(k)) != 0) {
-									Send_Drop_Packet(peer, EventClass::DROP_QUERY, j, 0, 0, 0, k, now_ms, mesh, stats);
-								}
-							}
-							peer.DropArbiter.Note(j, peer.Id, false, false, Peer_Frame_Held(peer, j), peer.TheirRecv[j]);
-						}
-					} else if (peer.DropMember.Open_Hold(j, static_cast<long long>(now_ms), static_cast<unsigned int>(peer.Frame), false)) {
-						DropCut::Member::Hold const * hold = peer.DropMember.Find_Hold(j);
-						if (hold != nullptr) {
-							Send_Drop_Report(peer, *hold, now_ms, mesh, stats);
-						}
-					}
+				peer.NextDropRequestMs = now_ms + DROP_AFTER_MS;
+				if (peer.Id == peer.MasterId) {
+					Open_Drop_Slot(peer, j, true, now_ms, mesh, stats);
+				} else if (peer.DropMember.Open_Hold(j, static_cast<long long>(now_ms), static_cast<unsigned int>(peer.Frame)) && j != peer.MasterId) {
+					Send_Drop_Report(peer, j, peer.MasterId, true, now_ms, mesh, stats);
 				}
 			}
 
 			if (peer.Id == peer.MasterId) {
 				for (int suspect : peer.DropArbiter.Open_Suspects()) {
-					std::optional<DropCut::Verdict> const verdict = peer.DropArbiter.Decide(
-						suspect, peer.ActiveMask, 0u, peer.MasterId, static_cast<long long>(now_ms));
-					if (verdict) {
-						if (verdict->Spared >= 0) {
-							Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, verdict->Spared, DropCut::FLAG_REPRIEVE, 0, 0, -1, now_ms, mesh, stats);
-							peer.DropMember.Close_Hold(verdict->Spared);
-						}
-						if (verdict->Victim >= 0) {
-							Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, verdict->Victim, 0, verdict->CutFrame, verdict->Count, -1, now_ms, mesh, stats);
-							Apply_Drop_Decision(peer, verdict->Victim, verdict->CutFrame, verdict->Count, false, now_ms, mesh, stats);
-						}
+					auto const claims = peer.DropArbiter.Peek(suspect)->Count;
+					std::optional<DropCut::Verdict> const verdict = peer.DropArbiter.Decide(suspect, peer.ActiveMask,
+						Peer_Is_Alive(peer, suspect, now_ms) ? DropCut::Evidence::HEARD : DropCut::Evidence::SILENT, static_cast<long long>(now_ms));
+					if (!verdict) {
+						continue;
 					}
+					if (verdict->Goes) {
+						peer.DropGathering.Open(suspect, claims, static_cast<long long>(now_ms));
+					} else {
+						Send_Drop_Packet(peer, EventClass::DROP_CUTOFF, suspect, DropCut::FLAG_REPRIEVE, 0, 0, -1, true, now_ms, mesh, stats);
+						peer.DropMember.Close_Hold(suspect);
+					}
+				}
+				Gather_Peer_Commands(peer, now_ms, mesh, stats);
+				return;
+			}
+
+			// A machine that has lost the master goes by what enough of the others tell it.
+			if (!Peer_Is_Alive(peer, peer.MasterId, now_ms)) {
+				DropCut::Hearsay::View view;
+				view.Self = peer.Id;
+				view.Master = peer.MasterId;
+				view.Frame = static_cast<unsigned int>(peer.Frame);
+				for (int j = 0; j < MAX_PEERS; j++) {
+					if (Peer_Is_Alive(peer, j, now_ms)) {
+						view.Heard |= DropCut::Bit(j);
+					} else if (!Peer_Is_Alive(peer, j, now_ms, 2 * DROP_ALIVE_WINDOW_MS)) {
+						view.Silent |= DropCut::Bit(j);
+					}
+				}
+				DropCut::Hearsay::Entry const * told = peer.DropHearsay.Settled(view);
+				if (told != nullptr && told->House == peer.Id) {
+					peer.DroppedSelf = true;
 				}
 			}
 		}
@@ -1448,23 +1683,14 @@ namespace NetBench
 						if (peer.MasterId != peer.Id) {
 							for (DropCut::Member::Hold const & hold : peer.DropMember.All_Holds()) {
 								if (hold.Suspect != peer.MasterId) {
-									Send_Drop_Report(peer, hold, sim_ms, mesh, stats);
+									Send_Drop_Report(peer, hold.Suspect, peer.MasterId, false, sim_ms, mesh, stats);
 								}
 							}
 						} else {
 							for (int suspect : peer.DropArbiter.Open_Suspects()) {
 								for (int k = 0; k < cfg.PeerCount; k++) {
-									if (k != peer.Id && k != suspect && (peer.ActiveMask & DropCut::Bit(k)) != 0) {
-										Send_Drop_Packet(peer, EventClass::DROP_QUERY, suspect, 0, 0, 0, k, sim_ms, mesh, stats);
-									}
-								}
-							}
-						}
-						for (DropCut::Cut const & cut : peer.DropMember.All_Cuts()) {
-							if (!peer.DropMember.Cut_Complete(cut)) {
-								for (int k = 0; k < cfg.PeerCount; k++) {
-									if (k != peer.Id && (peer.ActiveMask & DropCut::Bit(k)) != 0) {
-										Send_Drop_Packet(peer, EventClass::DROP_NEED, cut.Victim, 0, 0, cut.Held, k, sim_ms, mesh, stats);
+									if (k != suspect) {
+										Send_Drop_Packet(peer, EventClass::DROP_QUERY, suspect, 0, 0, 0, k, false, sim_ms, mesh, stats);
 									}
 								}
 							}
@@ -1477,7 +1703,9 @@ namespace NetBench
 					int const wait_ms = static_cast<int>(sim_ms - peer.StallStartMs);
 					peer.StallMs += static_cast<std::uint64_t>(wait_ms);
 					peer.Waiting = false;
-					if (peer.Id == peer.MasterId) {
+					bool const waits = std::any_of(peer.DoList.begin(), peer.DoList.end(), [&peer](EventClass const & event) {
+						return(event.Type == EventClass::TIMING && event.ID == peer.Id && !event.IsExecuted); });
+					if (peer.Id == peer.MasterId && !waits) {
 						int const req = peer.StallDelay.On_Wait(
 							wait_ms, static_cast<long long>(sim_ms), peer.MaxAhead, peer.DesiredFrameRate, peer.FrameSendRate);
 						if (req > 0) {
@@ -1510,6 +1738,9 @@ namespace NetBench
 			}
 			if (!peer.DroppedSelf) {
 				survivors.push_back(&peer);
+				for (int j = 0; j < MAX_PEERS; j++) {
+					metrics.DetoursEnd += peer.Intake.Is_Supplied(j) ? 1 : 0;
+				}
 			} else if (metrics.VictimDropped < 0) {
 				metrics.VictimDropped = peer.Id;
 			}
@@ -1558,6 +1789,7 @@ namespace NetBench
 		metrics.BundlesSent = stats.BundlesSent;
 		metrics.BundlePartsSent = stats.BundlePartsSent;
 		metrics.PlainDatagrams = stats.PlainDatagrams;
+		metrics.PacketsPassed = stats.PacketsPassed;
 
 		if (!stats.RttSamplesMs.empty()) {
 			std::sort(stats.RttSamplesMs.begin(), stats.RttSamplesMs.end());

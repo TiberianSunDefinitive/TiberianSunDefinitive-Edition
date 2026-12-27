@@ -16,4 +16,4 @@ NumPlayers=2
 Symmetry=1
 ```
 
-In the skirmish generator UI and Map Seed dialog, 2- and 4-player maps default to `1` (180-degree symmetry) unless overridden, while other player counts default to `0` (Off). Loading an older seed file that omits `Symmetry` falls back to `0` so legacy seeds keep their original layout. Out-of-range values are clamped to `[0, 2]` through the dialog settings checks.
+In the skirmish generator UI and Map Seed dialog, 2- and 4-player maps default to `1` (180-degree symmetry) unless overridden, while other player counts default to `0` (Off). Loading an older seed file that omits `Symmetry` falls back to `0` so legacy seeds keep their original layout. A figure outside `0` through `2` counts as the nearer end.

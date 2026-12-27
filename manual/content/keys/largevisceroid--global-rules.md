@@ -12,4 +12,4 @@ The named UnitType is what a small visceroid turns into when another merges into
 
 Nothing checks that the named type carries [`LargeVisceroid=yes`](/keys/largevisceroid/#scope-unittype) itself, so the two settings can name different things: a merge produces whatever is named here, and that result behaves as a large visceroid only if its own section says so.
 
-A name that matches no declared UnitType does not resolve to no type; a UnitType of that name is brought into existence instead, configured by a section of the same name if the rules go on to supply one and left blank if they do not. The literals `none` and `<none>` are the exception: those do resolve to no type.
+A name that matches no declared UnitType does not resolve to no type; a UnitType of that name is brought into existence instead, configured by a section of the same name if the rules go on to supply one and left blank if they do not. The literals `none` and `<none>` are the exception: those do resolve to no type, and small visceroids then do not merge.

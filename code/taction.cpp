@@ -522,7 +522,7 @@ void TActionClass::Read_INI(void)
 				Team = NULL;
 			} else {
 				if (strlen(text) < 3) {
-					Team = TeamTypes[val];
+					Team = val >= 0 && val < TeamTypes.Count() ? TeamTypes[val] : NULL;
 				} else {
 					Team = TeamTypeClass::Find_Or_Make(text);
 				}
@@ -534,7 +534,7 @@ void TActionClass::Read_INI(void)
 				Trigger = NULL;
 			} else {
 				if (strlen(text) < 3) {
-					Trigger = TriggerTypes[val];
+					Trigger = val >= 0 && val < TriggerTypes.Count() ? TriggerTypes[val] : NULL;
 				} else {
 					Trigger = TriggerTypeClass::Find_Or_Make(text);
 				}
@@ -545,7 +545,7 @@ void TActionClass::Read_INI(void)
 				Tag = NULL;
 			} else {
 				if (strlen(text) < 3) {
-					Tag = TagTypes[val];
+					Tag = val >= 0 && val < TagTypes.Count() ? TagTypes[val] : NULL;
 				} else {
 					Tag = TagTypeClass::Find_Or_Make(text);
 				}
@@ -902,6 +902,10 @@ bool TActionClass::TAction_REMOVE_PARTICLE_ANIM(HouseClass * , ObjectClass * , T
 /// </summary>
 bool TActionClass::TAction_PARTICLE_ANIM(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Data.PAnim < 0 || Data.PAnim >= ParticleSystemTypes.Count()) {
+		return(false);
+	}
+
 	Cell cell2 = Scen->Get_Waypoint_Cell(EffectLocation);
 	Coord coord = Coord(cell2);
 	coord.Z = Map.Get_Height_GL(cell2);
@@ -1679,8 +1683,10 @@ bool TActionClass::TAction_PLAY_SPEECH(HouseClass * , ObjectClass * , TriggerCla
 {
 	if (!TextKey.empty()) {
 		Speak_By_Name(TextKey.c_str());
-	} else {
+	} else if (Data.Speech >= VOX_NONE && Data.Speech < VOX_COUNT) {
 		Speak(Data.Speech);
+	} else {
+		return(false);
 	}
 	return(true);
 }
@@ -1693,6 +1699,10 @@ bool TActionClass::TAction_PLAY_SPEECH(HouseClass * , ObjectClass * , TriggerCla
 /// </summary>
 bool TActionClass::TAction_1_SPECIAL(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Data.Special < 0 || Data.Special >= house->SuperWeapon.Count()) {
+		return(false);
+	}
+
 	house->SuperWeapon[Data.Special]->Enable(true, false);
 
 	if (PlayerPtr == house) {
@@ -1711,6 +1721,10 @@ bool TActionClass::TAction_1_SPECIAL(HouseClass * house, ObjectClass * , Trigger
 /// </summary>
 bool TActionClass::TAction_FULL_SPECIAL(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Data.Special < 0 || Data.Special >= house->SuperWeapon.Count()) {
+		return(false);
+	}
+
 	house->SuperWeapon[Data.Special]->Enable(false, false);
 	house->SuperWeapon[Data.Special]->NeedsBuilding = false;
 
@@ -1988,10 +2002,13 @@ bool TActionClass::TAction_DESTROY_OBJECT(HouseClass * , ObjectClass * , Trigger
 			TechnoClass * techno = Technos[index];
 			if (techno->Strength > 0 && techno->IsActive && techno->IsDown && !techno->IsInLimbo && techno->Tag != NULL && techno->Tag->Is_Trigger_Attached(trig)) {
 				int damage = techno->Strength;
-				techno->Take_Damage(damage, 0, Rule->C4Warhead, 0, true);
-				any = true;
-				process = true;
-				index--;
+
+				// An object that the blow does nothing to is left standing.
+				if (techno->Take_Damage(damage, 0, Rule->C4Warhead, 0, true) != RESULT_NONE) {
+					any = true;
+					process = true;
+					index--;
+				}
 			}
 		}
 	}
@@ -2030,7 +2047,13 @@ bool TActionClass::TAction_CHANGE_ZOOM(HouseClass * , ObjectClass * , TriggerCla
 /// </summary>
 bool TActionClass::TAction_RESIZE_PLAYER_VIEW(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	Rect const before = Map.LocalRect;
 	Map.Set_Local_Dimensions(TriggerRect);
+
+	// Where the new area holds no cell, the old one stays.
+	if (!Map.LocalRect.Is_Valid()) {
+		Map.Set_Local_Dimensions(before);
+	}
 	Map.Reset_Radar();
 
 	Map.Reset_Iterator();
@@ -2068,6 +2091,10 @@ bool TActionClass::TAction_RESIZE_PLAYER_VIEW(HouseClass * , ObjectClass * , Tri
 /// </summary>
 bool TActionClass::TAction_PLAY_ANIM(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Data.Anim < 0 || Data.Anim >= AnimTypes.Count()) {
+		return(false);
+	}
+
 	Cell waypoint = Scen->Get_Waypoint_Cell(EffectLocation);
 	Coord coord = Coord (waypoint);
 	coord.Z = Map.Get_Height_GL(coord);
@@ -2088,6 +2115,10 @@ bool TActionClass::TAction_PLAY_ANIM(HouseClass * , ObjectClass * , TriggerClass
 /// </summary>
 bool TActionClass::TAction_DO_EXPLOSION(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Data.Weapon < 0 || Data.Weapon >= Weapons.Count()) {
+		return(false);
+	}
+
 	Cell waypoint = Scen->Get_Waypoint_Cell(EffectLocation);
 	Coord coord = Coord (waypoint);
 	coord.Z = Map.Get_Height_GL(coord);
@@ -2106,7 +2137,7 @@ bool TActionClass::TAction_DO_EXPLOSION(HouseClass * , ObjectClass * , TriggerCl
 
 	Combat_Lighting(coord, damage, Weapons[weapon]->WarheadPtr);
 	Explosion_Damage(coord, damage, NULL, Weapons[weapon]->WarheadPtr);
-	if (stricmp(ww->IniName, "empulseweapon") == 0) {
+	if (stricmp(ww->IniName, "empulseweapon") == 0 && ww->WarheadPtr != NULL) {
 		new EMPulseClass(coord.As_Cell(), ww->WarheadPtr->SpreadFactor, damage, NULL);
 	}
 	return(true);
@@ -2120,6 +2151,10 @@ bool TActionClass::TAction_DO_EXPLOSION(HouseClass * , ObjectClass * , TriggerCl
 /// </summary>
 bool TActionClass::TAction_METEOR_IMPACT(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Data.VAnim < 0 || Data.VAnim >= VoxelAnimTypes.Count()) {
+		return(false);
+	}
+
 	Cell waypoint = Scen->Get_Waypoint_Cell(EffectLocation);
 	Coord coord = Coord (waypoint);
 	coord.Z = Map.Get_Height_GL(coord);
@@ -2345,12 +2380,22 @@ bool TActionClass::TAction_DESTROY_TAG(HouseClass * , ObjectClass * , TriggerCla
 /// </summary>
 bool TActionClass::TAction_FORCE_TRIGGER(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
-	if (Trigger != NULL) {
-		for (int index = 0; index < Triggers.Count(); index++) {
+	// Triggers that force one another have to come to an end.
+	static int _depth = 0;
+	static int _forced = 0;
+	if (_depth == 0) {
+		_forced = 0;
+	}
+
+	if (Trigger != NULL && _depth < 32) {
+		_depth++;
+		for (int index = 0; index < Triggers.Count() && _forced < 1000; index++) {
 			if (Triggers[index]->Class == Trigger) {
+				_forced++;
 				Triggers[index]->Spring(NULL, CELL_NONE);
 			}
 		}
+		_depth--;
 	}
 	return(true);
 }
@@ -2399,6 +2444,10 @@ bool TActionClass::TAction_DISABLE_TRIGGER(HouseClass * , ObjectClass * , Trigge
 /// </summary>
 bool TActionClass::TAction_RADAR_EVENT(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Data.RadarEvent < RADAREVENT_FIRST || Data.RadarEvent >= RADAREVENT_COUNT) {
+		return(false);
+	}
+
 	Submit_Radar_Event(Data.RadarEvent, Scen->Get_Waypoint_Cell(EffectLocation));
 	return(true);
 }
@@ -2437,6 +2486,10 @@ bool TActionClass::TAction_METEOR_SHOWER(HouseClass * , ObjectClass * , TriggerC
 {
 	static const int _scale = 70;
 	static int _counts[SHOWER_COUNT] = {1, 5, 9, 15};
+
+	if (Data.MeteorShower < SHOWER_FIRST || Data.MeteorShower >= SHOWER_COUNT) {
+		return(false);
+	}
 
 	Cell waypoint = Scen->Get_Waypoint_Cell(EffectLocation);
 	Coord coord = Coord (waypoint);

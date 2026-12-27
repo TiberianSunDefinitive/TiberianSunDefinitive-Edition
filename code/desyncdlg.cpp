@@ -30,8 +30,10 @@
 #include "netdlg.h"
 #include "netglobal.h"
 #include "ownrdraw.h"
+#include "queue.h"
 #include "savemgr.h"
 #include "session.h"
+#include "soakinject.h"
 #include "spawner.h"
 #include "srfcache.h"
 #include "syncreport.h"
@@ -75,6 +77,12 @@ namespace {
 /// </summary>
 DesyncDialogClass::OutcomeType DesyncDialogClass::Run(void)
 {
+	// The master may have decided before this machine came to open its screen.
+	if (!Session.Am_I_Master() && State.Take_Early_Decision(Monotonic_Milliseconds())) {
+		DebugString("The master has already chosen to continue, frame %d\n", Frame);
+		return(OutcomeType::Continue);
+	}
+
 	DebugString("Out-of-sync dialog opening on frame %d\n", Frame);
 
 	// A raised suspension makes a nested dialog's pump service the network instead of the game.
@@ -89,6 +97,12 @@ DesyncDialogClass::OutcomeType DesyncDialogClass::Run(void)
 	ChatBacklog.clear();
 	OpenedAt = Monotonic_Milliseconds();
 	State.Begin(OpenedAt);
+	// Who left before this screen opened is listed as gone.
+	for (int index = 1; index < Session.Players.Count(); index++) {
+		if (Session.Players[index]->Player.Absence == SEAT_LEFT) {
+			State.Mark_Left(Session.Players[index]->Player.ID, Session.Players[index]->Name);
+		}
+	}
 	LoadCheckedAt = INT64_MIN;
 
 	ShellShown = Shell_Desync_Begin();
@@ -122,6 +136,21 @@ DesyncDialogClass::OutcomeType DesyncDialogClass::Run(void)
 					std::snprintf(buffer, sizeof(buffer), "%s", line.c_str());
 					Chat_Send(buffer);
 				}
+			}
+
+			// A soak copy presses the button by itself, as soon as the screen has it.
+			switch (Soak_Desync_Answer(Monotonic_Milliseconds() - OpenedAt)) {
+				case SoakAnswerType::Continue:
+					if (IsHostDialog && !CountdownActive) Decision = IDC_DESYNC_CONTINUE;
+					break;
+				case SoakAnswerType::Load:
+					if (IsHostDialog) SaveManager.Multiplayer_Load_Request(0);
+					break;
+				case SoakAnswerType::Quit:
+					if (IsHostDialog || QuitEnabled) Decision = IDC_DESYNC_QUIT;
+					break;
+				case SoakAnswerType::None:
+					break;
 			}
 
 			if (Decision == IDC_DESYNC_QUIT) {
@@ -161,6 +190,9 @@ DesyncDialogClass::OutcomeType DesyncDialogClass::Run(void)
 					EnableWindow(Window, TRUE);
 					SetFocus(GetDlgItem(Window, IDC_DESYNC_PLAYER_LIST));
 				}
+			} else if (Is_Alone(now)) {
+				outcome = OutcomeType::Alone;
+				break;
 			}
 
 			Decision = 0;
@@ -181,6 +213,27 @@ DesyncDialogClass::OutcomeType DesyncDialogClass::Run(void)
 
 	DebugString("Out-of-sync dialog closed with outcome %d\n", (int)outcome);
 	return(outcome);
+}
+
+
+/// <summary>
+/// Reports whether nobody to decide with has opened the dialog: the master for any other machine, and for the master every
+/// other player. Two players always decide between them.
+/// </summary>
+bool DesyncDialogClass::Is_Alone(std::int64_t now) const
+{
+	if (Session.Players.Count() <= 2) {
+		return(false);
+	}
+	if (!Session.Am_I_Master()) {
+		return(State.Never_Came(Session.Master_Player_ID(), now));
+	}
+	for (int index = 1; index < Session.Players.Count(); index++) {
+		if (!State.Never_Came(Session.Players[index]->Player.ID, now)) {
+			return(false);
+		}
+	}
+	return(true);
 }
 
 
@@ -233,6 +286,7 @@ void DesyncDialogClass::Notify_Player_Left(int house, char const * name)
 void DesyncDialogClass::Notify_Continue(void)
 {
 	if (!Is_Active()) {
+		State.Decided_Early(Monotonic_Milliseconds());
 		return;
 	}
 
@@ -486,7 +540,7 @@ void DesyncDialogClass::Update_Player_List(void)
 			continue;
 		}
 
-		// The roster entry is gone by now, so the kept name is the only copy while the list rebuilds.
+		// The computer renames a house it takes over, so the name noted at that moment is shown.
 		char const * name = left && State.Left_Name(house)[0] != '\0' ? State.Left_Name(house) : housep->IniName.c_str();
 		int const row = ListBox_AddString(list, name);
 		if (row < 0) {
@@ -646,25 +700,34 @@ void DesyncDialogClass::Send_Continue(void)
 
 
 /// <summary>
-/// Drops the seats that have fallen silent, so a machine that died without a sign-off neither
-/// holds up the decision nor lingers in the seats a later load reconciles.
+/// Sets the seats aside that have fallen silent, so a machine that died without a sign-off does
+/// not hold up the decision. The match takes their players out once it runs on.
 /// </summary>
 void DesyncDialogClass::Check_Timeouts(void)
 {
 	std::int64_t const now = Monotonic_Milliseconds();
 
 	for (int index = Session.Players.Count() - 1; index >= 1; index--) {
-		int const house = Session.Players[index]->Player.ID;
-		if (!State.Is_Silent(house, now)) {
+		NodeNameType & seat = *Session.Players[index];
+		int const house = seat.Player.ID;
+		bool const silent = State.Is_Silent(house, now);
+
+		// One who was only silent and sends again is back.
+		if (seat.Player.Absence == SEAT_LOST && !silent && State.Has_Left(house)) {
+			seat.Player.Absence = SEAT_PRESENT;
+			State.Mark_Back(house);
+			Update_Player_List();
+			continue;
+		}
+		if (seat.Player.Absence != SEAT_PRESENT || !silent) {
 			continue;
 		}
 
-		DebugString("No heartbeat from %s (house %d) for %d seconds; dropping the seat\n",
-			Session.Players[index]->Name, house, (int)(DesyncClass::HEARTBEAT_TIMEOUT_MS / 1000));
+		DebugString("No heartbeat from %s (house %d) for %d seconds; setting the seat aside\n",
+			seat.Name, house, (int)(DesyncClass::HEARTBEAT_TIMEOUT_MS / 1000));
 
-		std::string const name = Session.Players[index]->Name;
-		Destroy_Connection(house, 1);
-		Notify_Player_Left(house, name.c_str());
+		Drop_Note_Absent(seat, SEAT_LOST);
+		Notify_Player_Left(house, seat.Name);
 	}
 }
 

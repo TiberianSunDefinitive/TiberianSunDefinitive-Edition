@@ -2158,7 +2158,7 @@ bool AIBaseControl::Layout_Rejects_Placement(HouseClass const * house, BuildingT
 				return(true);
 			}
 			CellClass const & c = Map[lc];
-			if (c.Cell_Building() != NULL || c.Cell_Terrain() != NULL) {
+			if (c.Cell_Building() != NULL || c.Cell_Solid_Terrain() != NULL) {
 				return(true);
 			}
 			if (!c.Is_Clear_To_Move(exit_speed, true, true, -1, MZONE_NORMAL, base_h)) {

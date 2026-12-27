@@ -34,7 +34,7 @@ What follows is the machinery around that offer: how an event is satisfied, whic
 
 The map editor presents a trigger as a single object with an owner, a list of events, a list of actions and a persistence setting. The engine splits that into two records, and which of the two carries what decides most of the behavior below.
 
-A **trigger** carries the [house](/glossary/#house) that owns it, its events, its actions, whether it starts enabled, and an optional link to a second trigger. A **tag** names one trigger — or the head of a chain of linked triggers — and carries the persistence. The tag is the part that rides on something. Nothing offers an event to a trigger directly: everything is offered to a tag, which passes it along the chain.
+A **trigger** carries the [house](/glossary/#house) that owns it, its events, its actions, whether it starts enabled, and an optional link to a second trigger. [Trigger lines](/formats/scenario-objects/#trigger-lines) covers a line that is incomplete and a chain that leads back to itself. A **tag** names one trigger — or the head of a chain of linked triggers — and carries the persistence. The tag is the part that rides on something. Nothing offers an event to a trigger directly: everything is offered to a tag, which passes it along the chain.
 
 ```ini title="map file"
 [Tags]
@@ -152,17 +152,13 @@ Semi-persistent is the lifetime for going off on the last of a group rather than
 The count a semi-persistent tag waits on counts objects and map cells only. Placement on a house list, on the general list or on the zone list adds nothing to it, so a semi-persistent tag that rides on neither an object nor a cell sits at a count of zero and never reaches the count of one it fires at. Every offer it takes leaves it exactly as it was, for the whole scenario. Elapsed time, credit totals, global variables and every other event with nowhere to ride need a volatile or a persistent tag.
 :::
 
-A destroyed tag and its triggers are not disposed of on the spot. They stop taking offers immediately and are released at the point in the frame where nothing is still walking a list of them. The triggers that fired go first and the tag follows, and each trigger released this way unhooks itself from the tag on the way out, moving the tag's link on to the next trigger in its chain. A tag that carried a single trigger therefore reaches its own release naming nothing at all. That ordering is what the next section turns on.
+A destroyed tag and its triggers are not disposed of on the spot. They stop taking offers immediately and are released at the point in the frame where nothing is still walking a list of them. The triggers that fired go first and the tag follows, and each trigger released this way unhooks itself from the tag on the way out, moving the tag's link on to the next trigger in its chain. A tag that carried a single trigger therefore reaches its own release naming nothing at all.
 
 ## Holding back the victory
 
-[Allow Win](/mapping/actions/taction-allowwin/) is the one action whose outcome a tag's disposal settles, and it is what makes the three lifetimes above worth reading closely. The action does nothing at all when it runs: the hold it places on its house's victory is counted before the first frame, and the only thing that lifts it is the tag being disposed of while it still names a trigger. That page owns the count and the disposal that does clear it.
+[Allow Win](/mapping/actions/taction-allowwin/) is the one action whose outcome a tag's disposal settles, and it is what makes the three lifetimes above worth reading closely. The action does nothing at all when it runs: the hold it places on its house's victory is counted before the first frame, and the only thing that lifts it is the disposal of the tag. Firing disposes of a volatile or semi-persistent tag, so it lifts the hold. That page owns the count and names the house that is credited.
 
-:::danger[Dying on firing does not lift the hold]
-The release order above decides this. A tag carrying a single trigger — the ordinary shape — has lost its link to that trigger before its own release runs, so firing disposes of the tag and leaves the hold standing. Only a tag carrying a chain that keeps a trigger through its own release lifts the hold by firing.
-:::
-
-Everything that keeps such a tag from being disposed of at all holds the victory the same way, and there are several. A persistent tag never dies. Neither does a volatile or semi-persistent tag whose trigger is never satisfied, one that is left disabled, or one declared in the map and placed on nothing that ever receives an offer. The trap worth naming twice is a semi-persistent tag riding on neither an object nor a cell: it takes offers, its trigger is satisfied, and it still neither fires nor dies, because the count it waits on never reaches one. Each of these leaves the house the hold is charged to unable to win the mission for the rest of the game.
+Everything that keeps such a tag from being disposed of leaves the hold standing, and there are several. A persistent tag never dies. Neither does a volatile or semi-persistent tag whose trigger is never satisfied, one that is left disabled, or one declared in the map and placed on nothing that ever receives an offer. The trap worth naming twice is a semi-persistent tag riding on neither an object nor a cell: it takes offers, its trigger is satisfied, and it still neither fires nor dies, because the count it waits on never reaches one. Each of these leaves the house the hold is charged to unable to win the mission for the rest of the game.
 
 ## Reaching a trigger from another trigger
 

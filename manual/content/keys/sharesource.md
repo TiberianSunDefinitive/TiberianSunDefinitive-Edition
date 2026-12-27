@@ -25,6 +25,4 @@ MaxAngularVelocity=14.0
 
 A name matching nothing in those four lists leaves the animation holding no model, and so does a named type that has no model for the part asked for — a type drawn from shapes rather than voxels, or a vehicle without a turret, which has neither turret nor barrel model. Such a piece is still created, still bounces, still damages what it lands on and still expires; it is simply never drawn.
 
-:::danger[Dropping the borrowing in a later file frees the lender's model]
-A borrowed model belongs to the type it came from: while the borrowing stands the animation only drops its reference to it and never frees it. A later rules or map file that declares the section again without repeating the sharing flag turns the borrowing off, and the section is then read as an owner: the borrowed model is released and one of the animation's own is loaded in its place. The lending object type is then drawn out of freed memory, and its motion data is released a second time when the game shuts down, corrupting the heap.
-:::
+A later section of the type that writes none of the sharing flags, or sets one without naming a source, keeps the borrowed model. One that writes a flag and sets none of them to `yes` ends the borrowing: the type loads a model of its own, and the lender keeps the one it has.

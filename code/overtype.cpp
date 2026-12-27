@@ -59,6 +59,7 @@
 #include "_surface.h"
 #include "_theater.h"
 #include "animtype.h"
+#include "artfile.h"
 #include "ccfile.h"
 #include "ccini.h"
 #include "data.h"
@@ -76,7 +77,22 @@
 #include "shapeset.h"
 #include "sun.h"
 #include "swizzle.h"
+#include "tc_engine_glue.h"
 #include "tracker.h"
+
+
+/// <summary>
+/// Fetches an overlay's shape data out of the mix files.
+/// Tiberium that is another one's art in other colors gets a copy, for HD art of that file would show the other one's colors.
+/// </summary>
+static void const * Retrieve_Shape(OverlayTypeClass const & type, char const * filename)
+{
+	void const * data = MFCD::Retrieve(filename);
+	if (type.IsTiberium && stricmp(type.Name(), type.Graphic_Name()) != 0) {
+		data = Tc32_Own_Copy(type.Name(), filename, data);
+	}
+	return(data);
+}
 
 
 /// <summary>
@@ -84,6 +100,7 @@
 /// </summary>
 static void Free_Demand_Loaded_Shape(void const *& data)
 {
+	Tc32_On_Shp_Freed(data);
 	delete [] (char *)data;
 	data = NULL;
 }
@@ -302,13 +319,13 @@ void OverlayTypeClass::Init(TheaterType theater)
 		char fullname[_MAX_FNAME+_MAX_EXT];
 		if (!overlay.DemandLoad) {
 			if (overlay.IsTheater) {
-				_makepath(fullname, NULL, NULL, overlay.GraphicName, Theaters[theater].Suffix);
-				overlay.ImageData = MFCD::Retrieve(fullname);
+				_makepath(fullname, NULL, NULL, overlay.GraphicName, Theater_Art_Suffix(overlay.GraphicName, theater));
+				overlay.ImageData = Retrieve_Shape(overlay, fullname);
 
 			} else if (overlay.IsNewTheater) {
 				_makepath(fullname, NULL, NULL, overlay.GraphicName, ".SHP");
 				overlay.Theater_Naming_Convention(fullname, theater);
-				overlay.ImageData = MFCD::Retrieve(fullname);
+				overlay.ImageData = Retrieve_Shape(overlay, fullname);
 			}
 		} else {
 			if (overlay.IsTheater || overlay.IsNewTheater) {
@@ -341,7 +358,8 @@ bool OverlayTypeClass::Read_INI(CCINIClass const & ini)
 	}
 
 	if (BASECLASS::Read_INI(ini)) {
-		Land = ini.Get_LandType(IniName, "Land", Land);
+		LandType const land = ini.Get_LandType(IniName, "Land", Land);
+		if (land != LAND_NONE) Land = land;		// An unknown name changes nothing.
 		DamagePoints = ini.Get_Int(IniName, "Strength", DamagePoints);
 		IsWall = ini.Get_Bool(IniName, "Wall", IsWall);
 		IsHigh = ini.Get_Bool(IniName, "High", IsHigh);
@@ -368,7 +386,7 @@ bool OverlayTypeClass::Read_INI(CCINIClass const & ini)
 
 		if (!IsTheater && !DemandLoad) {
 			_makepath(fullname, NULL, NULL, GraphicName, ".SHP");
-			ImageData = MFCD::Retrieve(fullname);
+			ImageData = Retrieve_Shape(*this, fullname);
 		}
 
 		IsNoUseTileLandType = ini.Get_Bool(IniName, "NoUseTileLandType", IsNoUseTileLandType);
@@ -448,13 +466,13 @@ void OverlayTypeClass::Post_Load(void)
 		Fetch_Normal_Image();
 		char fullname[_MAX_FNAME+_MAX_EXT];
 		if (IsTheater) {
-			_makepath(fullname, NULL, NULL, GraphicName, Theaters[Scen->Theater].Suffix);
+			_makepath(fullname, NULL, NULL, GraphicName, Theater_Art_Suffix(GraphicName, Scen->Theater));
 		} else {
 			_makepath(fullname, NULL, NULL, GraphicName, ".SHP");
 			Theater_Naming_Convention(fullname, Scen->Theater);
 		}
 
-		ImageData = MFCD::Retrieve(fullname);
+		ImageData = Retrieve_Shape(*this, fullname);
 	}
 }
 
@@ -576,7 +594,7 @@ void const * OverlayTypeClass::Get_Image_Data(void) const
 
 	DebugString("Demand loading image for %s\n", (char const *)GivenName);
 	if (IsTheater) {
-		_makepath(fullname, NULL, NULL, GraphicName, Theaters[Scen->Theater].Suffix);
+		_makepath(fullname, NULL, NULL, GraphicName, Theater_Art_Suffix(GraphicName, Scen->Theater));
 	} else {
 		_makepath(fullname, NULL, NULL, GraphicName, ".SHP");
 		if (IsNewTheater) {
@@ -584,11 +602,12 @@ void const * OverlayTypeClass::Get_Image_Data(void) const
 		}
 	}
 
-	CCFileClass file (fullname);
+	ArtFileClass file (fullname);
 
 	_this->ImageData = Load_Alloc_Data(file);
 	if (_this->ImageData != NULL) {
 		GpuMaterial_On_Shp_Retrieved(fullname, _this->ImageData);
+		Tc32_On_Shp_Demand_Loaded(fullname, _this->ImageData);
 	}
 
 	return(ImageData);

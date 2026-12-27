@@ -30,7 +30,7 @@ Two houses are a team while each is allied with the other. A one-sided alliance 
 - A spy steals a share of what the owner of the building holds, not of the pool.
 - The credits spent in the score belong to the house that bought.
 
-The row is in the skirmish setup and in the LAN and CnCNet rooms. It is part of the identity machines compare when a match starts. `spawn.ini` carries it as `SharedCredits=` in `[Settings]`, and saves carry it from save format 0x000251; an older save loads with it off. An XWIS room and a World Domination battle always play with it off. A game mode can fix the row with `Force.SharedCredits=` in its section of `MODES.INI`.
+The row is in the skirmish setup and in the LAN and CnCNet rooms. It is part of the identity machines compare when a match starts. `spawn.ini` carries it as `SharedCredits=` in `[Settings]`, and saves carry it from save format 0x000251; an older save loads with it off. A World Domination battle always plays with it off. A game mode can fix the row with `Force.SharedCredits=` in its section of `MODES.INI`.
 
 ## Giving credits
 

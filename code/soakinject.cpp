@@ -20,10 +20,13 @@
 #include "house.h"
 #include "target.h"
 #include "infantry.h"
+#include "queue.h"
+#include "savemgr.h"
 #include "session.h"
 #include "soakplan.h"
 #include "unit.h"
 
+#include <string>
 #include <vector>
 
 
@@ -34,6 +37,34 @@ SoakPlan Plan;
 // [Soak] InjectFriendlyFire=yes: about half the orders are an attack on a unit of the player's own house or an ally,
 // so a match with friendly fire off meets damage from allies through the ordinary event queue.
 bool FireOnAllies = false;
+
+// What the copy does where a player would press a button. 0 and -1 stand for nothing.
+struct ActionsType {
+	int LeaveFrame = 0;
+	int LoadFrame = 0;
+	int VoteAgainst = -1;
+	bool IsSpoiledForGood = false;
+	SoakAnswerType Answer = SoakAnswerType::None;
+};
+
+ActionsType Actions;
+
+constexpr long long ANSWER_AFTER_MS = 5000;
+
+
+void Act_For_Player(void)
+{
+	if (Actions.LeaveFrame > 0 && Frame >= Actions.LeaveFrame) {
+		Actions.LeaveFrame = 0;
+		DebugString("[Soak] Leaving the match, frame %d\n", Frame);
+		Queue_Exit();
+	}
+	if (Actions.LoadFrame > 0 && Frame >= Actions.LoadFrame) {
+		Actions.LoadFrame = 0;
+		bool const asked = SaveManager.Multiplayer_Load_Request(0);
+		DebugString("[Soak] The load of the first save is %s, frame %d\n", asked ? "asked for" : "refused", Frame);
+	}
+}
 
 }
 
@@ -47,11 +78,58 @@ void Soak_Inject_Configure(CCINIClass const & ini, int house)
 	if (Plan.Enabled()) {
 		DebugString("[Soak] Injecting an order about every %d frames, seed %d\n", every, seed);
 	}
+
+	Actions = ActionsType();
+	Actions.LeaveFrame = ini.Get_Int("Soak", "LeaveFrame", 0);
+	Actions.LoadFrame = ini.Get_Int("Soak", "LoadFrame", 0);
+	Actions.VoteAgainst = ini.Get_Int("Soak", "VoteAgainst", -1);
+	std::string const answer = ini.Get_String("Soak", "DesyncAnswer");
+	if (answer == "continue") {
+		Actions.Answer = SoakAnswerType::Continue;
+	} else if (answer == "load") {
+		Actions.Answer = SoakAnswerType::Load;
+	} else if (answer == "quit") {
+		Actions.Answer = SoakAnswerType::Quit;
+	}
+	int const spoil = ini.Get_Int("Soak", "DesyncFrame", 0);
+	if (spoil > 0) {
+		Session.ForceDesyncFrame = spoil;
+	}
+	Actions.IsSpoiledForGood = ini.Get_Bool("Soak", "DesyncStays", false);
+}
+
+
+SoakAnswerType Soak_Desync_Answer(long long standing_ms)
+{
+	if (standing_ms < ANSWER_AFTER_MS) {
+		return(SoakAnswerType::None);
+	}
+	SoakAnswerType const answer = Actions.Answer;
+	if (answer == SoakAnswerType::Load) {
+		Actions.Answer = SoakAnswerType::None;
+	}
+	return(answer);
+}
+
+
+bool Soak_Desync_Stays(void)
+{
+	return(Actions.IsSpoiledForGood);
+}
+
+
+int Soak_Vote_Against(void)
+{
+	return(Actions.VoteAgainst);
 }
 
 
 void Soak_Inject_Events(void)
 {
+	if (PlayerPtr != NULL && (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET)) {
+		Act_For_Player();
+	}
+
 	// A skirmish takes orders only for the friendly fire runs, which compare two of them frame by frame.
 	if (!Plan.Enabled() || PlayerPtr == NULL || Session.Type == GAME_NORMAL || (Session.Type == GAME_SKIRMISH && !FireOnAllies) || !Plan.Due(Frame)) {
 		return;

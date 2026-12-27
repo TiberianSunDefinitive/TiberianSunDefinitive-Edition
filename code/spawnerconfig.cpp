@@ -294,6 +294,8 @@ int SpawnerConfigClass::Session_Identity_CRC(void) const
 	crc(MultipleQueues);
 	crc(FriendlyFire);
 	crc(SharedCredits);
+	crc(AmbientTrains);
+	crc(UrbanCivilians);
 	crc(MCVRedeploy);
 	crc(Seed);
 	crc(TechLevel);
@@ -534,6 +536,15 @@ bool SpawnerConfigClass::Is_Playable(int countries, int colors, std::string & fa
 }
 
 
+bool SpawnerConfigClass::Is_Local_File(std::string_view name)
+{
+	if (name.find(':') != std::string_view::npos) {
+		return(false);
+	}
+	return(name.empty() || (name.front() != '\\' && name.front() != '/'));
+}
+
+
 /// <summary>
 /// Reads what the client asked the game to launch. Reading cannot fail: an unwritten key has
 /// a settled meaning, an unusable value keeps it, and an unknown key is passed over.
@@ -542,11 +553,15 @@ void SpawnerConfigClass::Read_INI(INIClass const & ini)
 {
 	IsCampaign = ini.Get_Bool(SETTINGS, "IsSinglePlayer", IsCampaign);
 	IsHost = ini.Get_Bool(SETTINGS, "Host", IsHost);
+	HostName = Read_Text(ini, SETTINGS, "HostName", HostName).substr(0, HOUSE_NAME_MAX - 1);
 	CampaignID = ini.Get_Int(SETTINGS, "CampaignID", CampaignID);
 	Tournament = ini.Get_Int(SETTINGS, "Tournament", Tournament);
 	GameID = ini.Get_Int(SETTINGS, "GameID", GameID);
 
 	ScenarioName = Read_Text(ini, SETTINGS, "Scenario", ScenarioName);
+	if (!Is_Local_File(ScenarioName)) {
+		ScenarioName = REFUSED_SCENARIO;
+	}
 	MapName = Read_Text(ini, SETTINGS, "UIMapName", MapName);
 
 	LoadSaveGame = ini.Get_Bool(SETTINGS, "LoadSaveGame", LoadSaveGame);
@@ -573,7 +588,7 @@ void SpawnerConfigClass::Read_INI(INIClass const & ini)
 	BuildOffAlly = ini.Get_Bool(SETTINGS, "BuildOffAlly", BuildOffAlly);
 	GameSpeed = ini.Get_Int(SETTINGS, "GameSpeed", GameSpeed);
 	MultiEngineer = ini.Get_Bool(SETTINGS, "MultiEngineer", MultiEngineer);
-	UnitCount = ini.Get_Int(SETTINGS, "UnitCount", UnitCount);
+	UnitCount = std::clamp(ini.Get_Int(SETTINGS, "UnitCount", UnitCount), 0, UNIT_COUNT_MAX);
 	AIPlayers = ini.Get_Int(SETTINGS, "AIPlayers", AIPlayers);
 	AIDifficulty = ini.Get_Int(SETTINGS, "AIDifficulty", AIDifficulty);
 	AIStyle = ini.Get_Int(SETTINGS, "AIPersonality", AIStyle);
@@ -593,9 +608,11 @@ void SpawnerConfigClass::Read_INI(INIClass const & ini)
 	MultipleQueues = ini.Get_Bool(SETTINGS, "MultipleQueues", MultipleQueues);
 	FriendlyFire = ini.Get_Bool(SETTINGS, "FriendlyFire", FriendlyFire);
 	SharedCredits = ini.Get_Bool(SETTINGS, "SharedCredits", SharedCredits);
+	AmbientTrains = ini.Get_Bool(SETTINGS, "AmbientTrains", AmbientTrains);
+	UrbanCivilians = ini.Get_Bool(SETTINGS, "UrbanCivilians", UrbanCivilians);
 	MCVRedeploy = ini.Get_Bool(SETTINGS, "MCVRedeploy", MCVRedeploy);
 	Seed = ini.Get_Int(SETTINGS, "Seed", Seed);
-	TechLevel = ini.Get_Int(SETTINGS, "TechLevel", TechLevel);
+	TechLevel = std::clamp(ini.Get_Int(SETTINGS, "TechLevel", TechLevel), TECH_LEVEL_MIN, TECH_LEVEL_MAX);
 	Firestorm = ini.Get_Bool(SETTINGS, "Firestorm", Firestorm);
 	CampaignDifficulty = ini.Get_Int(SETTINGS, "DifficultyModeHuman", CampaignDifficulty);
 	CampaignCDifficulty = ini.Get_Int(SETTINGS, "DifficultyModeComputer", CampaignCDifficulty);
@@ -624,6 +641,9 @@ void SpawnerConfigClass::Read_INI(INIClass const & ini)
 	ScrapMetal = ini.Get_Bool(SETTINGS, "ScrapMetal", ScrapMetal);
 	PlayMoviesInMultiplayer = ini.Get_Bool(SETTINGS, "PlayMoviesInMultiplayer", PlayMoviesInMultiplayer);
 	CustomLoadScreen = Read_Text(ini, SETTINGS, "CustomLoadScreen", CustomLoadScreen);
+	if (!Is_Local_File(CustomLoadScreen)) {
+		CustomLoadScreen.clear();
+	}
 	DifficultyName = Read_Text(ini, SETTINGS, "DifficultyName", DifficultyName);
 
 	std::string position = Read_Text(ini, SETTINGS, "CustomLoadScreenPos", "");

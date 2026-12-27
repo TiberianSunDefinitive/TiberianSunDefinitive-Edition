@@ -21,6 +21,7 @@
 #include "object.h"
 #include "scenario.h"
 #include "techno.h"
+#include "terrain.h"
 
 #include <cstdlib>
 
@@ -149,10 +150,13 @@ namespace
 			if (cptr->Ramp != 0 || land == LAND_ROCK || land == LAND_WATER || land == LAND_ICE || land == LAND_TIBERIUM) {
 				return(false);
 			}
-			if (cptr->Overlay != OVERLAY_NONE || cptr->Cell_Building() != NULL || cptr->Cell_Terrain() != NULL) {
+			if (cptr->Overlay != OVERLAY_NONE || cptr->Cell_Building() != NULL || cptr->Cell_Solid_Terrain() != NULL) {
 				return(false);
 			}
 			for (ObjectClass * object = cptr->Cell_Occupier(); object != NULL; object = object->Next) {
+				if (Is_Ground_Cover(object)) {
+					continue;
+				}
 				if (object->RTTI != RTTI_INFANTRY && object->RTTI != RTTI_UNIT && object->RTTI != RTTI_AIRCRAFT) {
 					return(false);
 				}

@@ -37,6 +37,7 @@ class SaveManagerClass
 		void Quick_Save_Begin_Match(void);
 		bool Quick_Load_In_Progress(void) const {return(QuickLoadInProgress);}
 		bool Request_Multiplayer_Save(char const * descr, bool quiet);
+		bool Request_Player_Save(void);
 		void Post_Save_Notice(int text);
 
 		void Reset_Multiplayer_Save_State(void);
@@ -49,8 +50,6 @@ class SaveManagerClass
 		bool Multiplayer_Load_Request(int slot);
 		void Multiplayer_Load_Receive(int slot);
 		bool Multiplayer_Load_Is_Pending(void) const;
-		bool Multiplayer_Load_Is_In_Progress(void) const;
-		void Multiplayer_Load_Unseat(int index);
 
 		// The frame-boundary save and load work, in the order the main loop ran it.
 		void Service(void);
@@ -68,7 +67,7 @@ class SaveManagerClass
 		bool MultiplayerSavingAllowed = true;
 		bool MultiplayerSavePending = false;
 		bool MultiplayerSaveQuiet = false;
-		bool MultiplayerLoadInProgress = false;
+		int LastPlayerSaveFrame = -1;
 		bool SpawnCopyPending = false;
 		std::string PendingSaveFileName;
 		std::string PendingSaveDescription;

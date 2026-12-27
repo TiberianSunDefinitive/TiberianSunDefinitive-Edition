@@ -11,8 +11,8 @@ A drift sets the unit's speed to this figure outright, clears any thrust in prog
 
 The figure is in leptons per frame — 256 leptons to a cell, 15 frames to the second — so a value of `12` carries the unit about two thirds of a cell each second and one of `0.3` about a cell a minute.
 
-:::danger[A drift of more than a cell per frame can hang the game]
-The step that decides whether a levitating unit may enter the cell it is moving into first works out which of the eight neighbors that cell is, and the search never gives up: a destination more than one cell away leaves it spinning, and the game stops responding. A movement whose horizontal or vertical component exceeds 256 leptons in one frame can land two cells away and reach that state; the figure is a speed split between the two axes, so the direction of travel decides whether it does. This figure and the speeds a thrust builds must therefore stay well below 256. Nothing in the section clamps them.
+:::caution[A movement of more than a cell per frame is refused]
+A levitating unit enters neighboring cells only. A movement whose horizontal or vertical component exceeds 256 leptons in one frame can land two cells away, and it then counts as a blocked move: the unit drifts back to the middle of its own cell. The figure is a speed split between the two axes, so the direction of travel decides whether it does. Nothing in the section clamps this figure or the speeds a thrust builds, so keep both well below 256.
 :::
 
 [`Drag`](/keys/drag/) covers which objects read this section and the `[General]` section a file must carry for any of it to be read at all.

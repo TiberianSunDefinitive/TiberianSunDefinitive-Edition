@@ -212,10 +212,6 @@ void TrigSound::Serialize(SaveStreamClass & stream)
 			}
 			items[index].Handle = -1;
 		}
-		// Drop unattached entries after load since loaded handles are reset to -1.
-		items.erase(std::remove_if(items.begin(), items.end(), [](Entry const & entry) {
-			return(entry.Target == nullptr);
-		}), items.end());
 	} else {
 		for (int index = 0; index < count; index++) {
 			stream.Serialize(items[index].Target);
@@ -336,6 +332,10 @@ void TrigSound::Update_Object_Position(ObjectClass * target, Coord const & coord
 void TrigSound::Resume_After_Load(void)
 {
 	std::vector<Registry<ObjectClass *>::Entry> & items = State.Items();
+	// A sound without an owner is not started again. The owners are known only after the pointers are resolved.
+	std::erase_if(items, [](Registry<ObjectClass *>::Entry const & entry) {
+		return(entry.Target == nullptr);
+	});
 	for (auto & entry : items) {
 		if (entry.Handle >= 0) {
 			continue;

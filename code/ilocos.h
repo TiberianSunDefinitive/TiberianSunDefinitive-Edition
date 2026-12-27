@@ -28,8 +28,10 @@ EXTERN_C const CLSID CLSID_MechLocomotion;
 EXTERN_C const CLSID CLSID_JumpjetLocomotion;
 EXTERN_C const CLSID CLSID_LevitateLocomotion;
 EXTERN_C const CLSID CLSID_LeapLocomotion;
+EXTERN_C const CLSID CLSID_KnockbackLocomotion;
 EXTERN_C const CLSID CLSID_ShipLocomotion;
 EXTERN_C const CLSID CLSID_RocketLocomotion;
+EXTERN_C const CLSID CLSID_AirHarvLocomotion;
 
 #ifdef __cplusplus
 // The car-mode wheeled locomotors: Wheeled and its Motorcycle subclass.

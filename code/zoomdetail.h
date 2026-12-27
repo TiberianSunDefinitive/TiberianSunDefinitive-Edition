@@ -27,6 +27,10 @@ struct ZoomDetailSprite
 	float LightRow = 0.0f;					// First row in the TC32 light table.
 	bool DarkLamps = false;
 	bool BuildingAnim = false;				// A structure's animation or lights.
+	float Glow[4] = { 0.0f, 0.0f, 0.0f, 0.0f };	// GpuSprite_Set_Glow, as the sprite pass has it.
+	tc32::TcFrameRT const * Next = nullptr;	// The frame it turns into, of the same crop, and how far it has (GpuSprite_Set_Frame_Mix).
+	int NextPageX = 0, NextPageY = 0;
+	float Share = 0.0f;
 };
 
 // What the sprite pass shares with the detail pass each time it draws.
@@ -78,3 +82,4 @@ void ZoomDetail_Submit(uint16_t view, uint16_t scene, int scene_w, int scene_h, 
 void ZoomDetail_Set_Debug(bool paint, int every, bool small_page);
 void ZoomDetail_Release(void);				// Gives every texture and program back.
 void ZoomDetail_Forget_Target(void);		// The world's colour or depth target is about to go.
+void ZoomDetail_Forget_Art(void);			// Frames of true-colour art are gone, which the page knows by their address.

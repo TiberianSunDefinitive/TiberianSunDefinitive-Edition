@@ -104,7 +104,7 @@ inline HeadlightProfile Classify_Unit(char const * name, bool infantry, bool mec
 
 	if (infantry) {
 		static char const * const cyborgs[] = { "CYBORG", "CYC2" };
-		static char const * const stealth_or_mutant[] = { "CHAMSPY", "GHOST", "MHIJACK", "MUTANT", "MUTANT3", "MWMN", "UMAGON" };
+		static char const * const stealth_or_mutant[] = { "CHAMSPY", "GHOST", "MGRUNT", "MHIJACK", "MMEDIC", "MUTANT", "MUTANT3", "MWMN", "UMAGON" };
 		if (Name_In(n, cyborgs)) {
 			p.Archetype = BeamArchetype::Cyborg;
 			p.R = 1.00f; p.G = 0.22f; p.B = 0.16f;
@@ -165,7 +165,10 @@ inline HeadlightProfile Classify_Unit(char const * name, bool infantry, bool mec
 		return p;
 	}
 
-	static char const * const civilian_td[] = { "CAR", "BUS", "WINI", "PICK", "TRUCKA", "TRUCKB", "TDJEEP", "TDM113" };
+	static char const * const civilian_td[] = {
+		"CAR", "BUS", "WINI", "PICK", "TRUCKA", "TRUCKB", "TDJEEP", "TDM113",
+		"TKKBOX", "TKKTR", "TKCVAN", "TKCROS"
+	};
 	if (Name_In(n, civilian_td)) {
 		p.Archetype = BeamArchetype::Civilian;
 		p.R = 1.00f; p.G = 0.84f; p.B = 0.54f;
@@ -175,6 +178,37 @@ inline HeadlightProfile Classify_Unit(char const * name, bool infantry, bool mec
 		p.ReachScale = 1.00f;
 		p.Tight = false;
 		p.WarmFilament = true;
+		return p;
+	}
+
+	// 2030 Tokyo Blue-Zone EVs, emergency vehicles, and hover transit: crisp modern white LED optics.
+	static char const * const tokyo_led[] = {
+		"TKSEDN", "TKHATC", "TKMPV", "TKCPEX",
+		"TKKOBV", "TKSHOB", "TKAMBU", "TKKEI", "TKTAXI", "TKDELV", "TKSHTL"
+	};
+	if (Name_In(n, tokyo_led)) {
+		p.Archetype = BeamArchetype::Civilian;
+		p.R = 0.94f; p.G = 0.96f; p.B = 1.00f;
+		p.SpreadMin = 0.32f; p.SpreadMax = 0.48f;
+		p.W0Scale = 1.02f;
+		p.StrengthScale = 1.04f;
+		p.ReachScale = 1.02f;
+		p.Tight = false;
+		p.WarmFilament = false;
+		return p;
+	}
+
+	// 2030 Tokyo municipal utility/sonic work rigs and modern LED rail cabs: tight cool-white LED beam.
+	static char const * const tokyo_utility[] = { "TKCLNR", "TKMAIV", "JPEMU1", "JPEXP1" };
+	if (Name_In(n, tokyo_utility)) {
+		p.Archetype = BeamArchetype::HeavyArmor;
+		p.R = 0.95f; p.G = 0.97f; p.B = 1.00f;
+		p.SpreadMin = 0.24f; p.SpreadMax = 0.36f;
+		p.W0Scale = 0.98f;
+		p.StrengthScale = 1.08f;
+		p.ReachScale = 1.06f;
+		p.Tight = true;
+		p.WarmFilament = false;
 		return p;
 	}
 
@@ -219,6 +253,8 @@ inline HeadlightProfile Classify_Unit(char const * name, bool infantry, bool mec
 	static char const * const heavy_armor[] = {
 		"4TNK", "SONIC", "HARV", "HORV", "MCV", "NMCV", "ICBM", "SGEN",
 		"MOBWARG", "MOBWARN", "MOBILEMP", "CMOBILEMP", "WEED", "LOCOMOTIVE",
+		"JPLOC1", "JPFRTL",
+		"TKSHNK", "TKCOMM", "TKMAINT",
 		"TD1TNK", "TD2TNK", "TD4TNK", "TDARTY", "TDMLRS"
 	};
 	if (tracked || Name_In(n, heavy_armor)) {

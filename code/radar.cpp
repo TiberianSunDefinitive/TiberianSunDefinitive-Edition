@@ -95,6 +95,7 @@
 #include "draw.h"
 #include "dsaudio.h"
 #include "dsurface.h"
+#include "edgescenery.h"
 #include "goptions.h"
 #include "house.h"
 #include "houstype.h"
@@ -932,7 +933,7 @@ void RadarClass::Draw_Names(void)
 			txt[18] = '.';
 			txt[19] = '\0';
 		}
-		Fancy_Text_Print(txt, *SidebarSurface, SidebarSurface->Get_Rect(), Point2D(RadX + RadOffX, y), color, TBLACK, style);
+		Fancy_Text_Print("%s", *SidebarSurface, SidebarSurface->Get_Rect(), Point2D(RadX + RadOffX, y), color, TBLACK, style, txt);
 
 		kills = 0;
 		for (h = HOUSE_FIRST; h < ARRAY_SIZE(ptr->UnitsKilled); h++) {
@@ -2268,6 +2269,17 @@ void RadarClass::Render_Radar(void)
 	RadarViewRect.Width = ((2 * TacticalRect.Width) / (ISO_TILE_PIXEL_W / ZoomFactor) + 1.0f);
 	RadarViewRect.Height = ((2 * TacticalRect.Height) / (ISO_TILE_PIXEL_H / ZoomFactor));
 	RadarViewRect -= Point2D(TacticalRect.Width / (ISO_TILE_PIXEL_W / ZoomFactor), (2 * TacticalRect.Height) / (ISO_TILE_PIXEL_H / ZoomFactor) * 0.5f);
+
+	// A view over the land beyond the edge shows less of the playable area, which is all the radar has: the frame keeps that part.
+	if (EdgeScenery::Open_Sides() != 0) {
+		int const left = std::max(RadarViewRect.X, RadarRect.X);
+		int const top = std::max(RadarViewRect.Y, RadarRect.Y);
+		int const right = std::min(RadarViewRect.X + RadarViewRect.Width, RadarRect.X + RadarRect.Width - 1);
+		int const bottom = std::min(RadarViewRect.Y + RadarViewRect.Height, RadarRect.Y + RadarRect.Height - 1);
+		if (right > left + 1 && bottom > top + 1) {
+			RadarViewRect = Rect(left, top, right - left, bottom - top);
+		}
+	}
 
 	if (RadarViewRect.Width > RadarRect.Width) {
 		RadarViewRect.Width = RadarRect.Width;

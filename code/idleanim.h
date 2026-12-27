@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -70,7 +71,8 @@ namespace IdleAnim
 		CAN_ROTATE = 2,		// A voxel body: yaw, pitch and roll.
 		CAN_WALK = 4,		// A walk cycle (sprite walk frames or voxel motion frames).
 		CAN_LIFT = 8,		// A body drawn apart from its shadow.
-		CAN_GUN = 16		// A voxel turret whose gun (its barrel, or the turret itself) can be raised.
+		CAN_GUN = 16,		// A voxel turret whose gun (its barrel, or the turret itself) can be raised.
+		CAN_CIRCLE = 32		// A turret free to turn all the way round (no TurretArc= in the rules).
 	};
 
 	struct AnimInfo
@@ -100,7 +102,7 @@ namespace IdleAnim
 			{"squat", true, 3.0f, CAN_LIFT},
 			{"doughnut", true, 3.2f, CAN_ROTATE},
 			{"wheelie", true, 2.8f, CAN_ROTATE},
-			{"turretspin", true, 3.0f, CAN_TURRET},
+			{"turretspin", true, 3.0f, CAN_TURRET | CAN_CIRCLE},
 			{"nod", true, 3.2f, CAN_ROTATE},
 			{"shake", true, 1.8f, CAN_ROTATE},
 			{"sigh", true, 3.6f, CAN_ROTATE},
@@ -611,6 +613,23 @@ namespace IdleAnim
 
 
 	/*
+	 * The same glance for a soldier whose sheet has pictures between the facings: it turns aside and back over
+	 * INFANTRY_GLANCE_TURN seconds each. The result runs from -1 to +1 facing steps.
+	 */
+	constexpr double INFANTRY_GLANCE_TURN = 0.25;
+
+	inline float Infantry_Glance_Turn(uint32_t id, double clock)
+	{
+		int const side = Infantry_Glance(id, clock);
+		if (side == 0) {
+			return(0.0f);
+		}
+		double const t = clock - Slot_At(id, clock, 12.0, 24.0, SALT_GLANCE).Start;
+		return(static_cast<float>(side * std::clamp(std::min(t, INFANTRY_GLANCE - t) / INFANTRY_GLANCE_TURN, 0.0, 1.0)));
+	}
+
+
+	/*
 	 * Engine side (idleanim.cpp). A draw pose is a pose resolved for one unit's drawing this
 	 * frame: angles as above, TurretFacing the drawn turret's turn (body and turret yaw) as a
 	 * DirType step (for choices the drawing makes by facing), the slide and lift in screen
@@ -661,6 +680,7 @@ namespace IdleAnim
 	 * or +1. Render use only, as above; nonzero only in a standing sequence.
 	 */
 	int Infantry_Draw_Glance(InfantryClass const & infantry);
+	float Infantry_Draw_Glance_Turn(InfantryClass const & infantry);	// Infantry_Glance_Turn, under the same conditions.
 
 	/*
 	 * The idle pose to draw the unit with this frame; the rest pose (Active false) when the

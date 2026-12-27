@@ -155,6 +155,18 @@ int main(void)
 	Put_I32(bad_off, 8 + 20, 4);	// Points inside header.
 	Check(!ShroudArt::Validate_Shape_Data(bad_off.data(), bad_off.size(), bad_dig), "frame data offset inside header rejected");
 
+	// The same settings, and the ground two machines built from them.
+	unsigned long long const ground = 0x0123456789ABCDEFull;
+	Check(RulesMatch::Map_Identity(77, 0) == 77, "a map that is read keeps the digest of its file");
+	Check(RulesMatch::Map_Identity(77, ground) == RulesMatch::Map_Identity(77, ground), "the same ground matches");
+	Check(RulesMatch::Map_Identity(77, ground) != RulesMatch::Map_Identity(77, 0), "a map that is built does not match one that is read");
+	bool caught = true;
+	for (int bit = 0; bit < 64; bit++) {
+		caught = caught && RulesMatch::Map_Identity(77, ground ^ (1ull << bit)) != RulesMatch::Map_Identity(77, ground);
+	}
+	Check(caught, "a ground that differs in any one bit of its checksum is refused");
+	Check(RulesMatch::Map_Identity(78, ground) != RulesMatch::Map_Identity(77, ground), "the settings still count");
+
 	if (Failures != 0) {
 		std::printf("%d check(s) failed\n", Failures);
 		return(1);

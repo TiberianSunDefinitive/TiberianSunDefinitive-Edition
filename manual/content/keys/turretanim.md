@@ -20,6 +20,4 @@ TurretAnim=MYTWRTUR ; drawn from MYTWRTUR.VXL, its barrel from MYTWRBARL.VXL
 
 The building named by [`WallTower`](/keys/walltower/) starts from this setting like any other, but its first upgrade takes over: from then on its turret animation is its own Image ID with `_B`, `_C` or `_D` appended, stepping to the next letter each time an upgrade is plugged in and wrapping back to `_B` after the third.
 
-:::danger[A charging weapon crashes without this animation]
-A building whose primary weapon is [`Charges=yes`](/keys/charges/) reaches into its turret animation the moment it begins to charge, without checking that it has one. If this key is unset, or names an animation that is not registered, the game crashes as that building starts charging at its first target.
-:::
+If the key is unset, or names an animation that is not registered, a building whose primary weapon is [`Charges=yes`](/keys/charges/) charges through twelve stages with nothing to show and then fires.

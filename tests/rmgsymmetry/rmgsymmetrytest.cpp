@@ -10,6 +10,7 @@
 // Verifies the coordinate, footprint, facing, ramp, and canonical orbit invariants
 // used by symmetric random map generation.
 
+#include "rmgheights.h"
 #include "rmgsymmetry.h"
 
 #include <cstdio>
@@ -60,6 +61,9 @@ int main()
 	Check(RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Mode::FourWay, 2) == 0, "4-way with 2 players is one 180-degree pair");
 	Check(RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Mode::FourWay, 6) == 0, "4-way with 6 players is a group of 4 and a pair");
 	Check(RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Mode::FourWay, 7) == 1, "4-way with 7 players leaves one alone");
+	Check(RMGSymmetry::Paired_Starts(RMGSymmetry::Mode::FourWay, 2) == 2 && RMGSymmetry::Paired_Starts(RMGSymmetry::Mode::FourWay, 6) == 2, "4-way with 2 or 6 players says so of the pair");
+	Check(RMGSymmetry::Paired_Starts(RMGSymmetry::Mode::FourWay, 4) == 0 && RMGSymmetry::Paired_Starts(RMGSymmetry::Mode::FourWay, 8) == 0, "4-way with 4 or 8 players has only groups of four");
+	Check(RMGSymmetry::Paired_Starts(RMGSymmetry::Mode::Rot180, 6) == 0 && RMGSymmetry::Paired_Starts(RMGSymmetry::Mode::None, 2) == 0, "180-degree is made of pairs, and Off has none");
 
 	Check(RMGSymmetry::Clamp_Mode(-5) == RMGSymmetry::Mode::None, "negative symmetry mode clamped");
 	Check(RMGSymmetry::Clamp_Mode(99) == RMGSymmetry::Mode::FourWay, "oversize symmetry mode clamped");
@@ -189,6 +193,200 @@ int main()
 		}
 		Check(ramp_inv, "all 8 ramp builders are 180-degree involutions");
 		Check(ramp_group, "all 8 ramp builders obey 4-way X<->Y group closure");
+	}
+
+	{
+		// Healthy 4-level transitions stay untouched.
+		RMGHeights::Grid clean;
+		clean.Set_Size(20, 20);
+		for (int y = 0; y < 20; y++) {
+			for (int x = 0; x < 20; x++) {
+				int const i = clean.Index(x, y);
+				clean.Valid[i] = 1;
+				clean.Height[i] = (x < 6) ? 0 : (x < 14 ? 4 : 8);
+			}
+		}
+		bool const moved_clean = RMGHeights::Separate_Steep(clean, RMGSymmetry::Mode::Rot180, 19);
+		Check(!moved_clean && !RMGHeights::Has_Steep_Jump(clean), "grid with only 4-level transitions stays untouched");
+
+		// Rot180 seam with 8 meeting 0 (seed 405 geometry) terraces symmetrically with >= 4 cells of height 4.
+		RMGHeights::Grid seam;
+		seam.Set_Size(32, 32);
+		int const csum = 31;
+		for (int y = 0; y < 32; y++) {
+			for (int x = 0; x < 32; x++) {
+				int const i = seam.Index(x, y);
+				seam.Valid[i] = 1;
+				if (x + y <= csum / 2 * 2) {
+					seam.Height[i] = (x > y) ? 8 : 0;
+				}
+			}
+		}
+		for (int y = 0; y < 32; y++) {
+			for (int x = 0; x < 32; x++) {
+				if (!RMGSymmetry::Is_Canonical_Cell({x, y}, csum, RMGSymmetry::Mode::Rot180)) continue;
+				RMGSymmetry::Point const twin = RMGSymmetry::Transform_Cell({x, y}, csum, RMGSymmetry::Mode::Rot180, 1);
+				seam.Height[seam.Index(twin.X, twin.Y)] = seam.Height[seam.Index(x, y)];
+			}
+		}
+		Check(RMGHeights::Has_Steep_Jump(seam), "mirrored 0/8 halves produce a steep seam before separation");
+		bool const moved_seam = RMGHeights::Separate_Steep(seam, RMGSymmetry::Mode::Rot180, csum);
+		bool sym_kept = true;
+		int min_dist_8_to_0 = 99;
+		for (int y = 0; y < 32; y++) {
+			for (int x = 0; x < 32; x++) {
+				RMGSymmetry::Point const twin = RMGSymmetry::Transform_Cell({x, y}, csum, RMGSymmetry::Mode::Rot180, 1);
+				if (seam.Height[seam.Index(x, y)] != seam.Height[seam.Index(twin.X, twin.Y)]) sym_kept = false;
+				if (seam.Height[seam.Index(x, y)] == 8) {
+					for (int ny = 0; ny < 32; ny++) {
+						for (int nx = 0; nx < 32; nx++) {
+							if (seam.Height[seam.Index(nx, ny)] == 0) {
+								int const d = std::max(std::abs(x - nx), std::abs(y - ny));
+								if (d < min_dist_8_to_0) min_dist_8_to_0 = d;
+							}
+						}
+					}
+				}
+			}
+		}
+		Check(moved_seam && !RMGHeights::Has_Steep_Jump(seam), "Separate_Steep eliminates every >4-level jump on Rot180 seam");
+		Check(sym_kept, "Separate_Steep preserves exact Rot180 height symmetry");
+		Check(min_dist_8_to_0 >= RMGHeights::TERRACE_BUFFER + 1, "height 8 and height 0 stay at least 4 cells apart");
+
+		// Multi-tier 12-to-0 jump converges cleanly with fixed water cells untouched.
+		RMGHeights::Grid multi;
+		multi.Set_Size(24, 10);
+		for (int y = 0; y < 10; y++) {
+			for (int x = 0; x < 24; x++) {
+				int const i = multi.Index(x, y);
+				multi.Valid[i] = 1;
+				if (x < 4) {
+					multi.Height[i] = 0;
+					multi.Fixed[i] = 1;
+				} else {
+					multi.Height[i] = 12;
+				}
+			}
+		}
+		bool const moved_multi = RMGHeights::Separate_Steep(multi, RMGSymmetry::Mode::None, 0);
+		bool water_kept = true;
+		for (int y = 0; y < 10; y++) {
+			for (int x = 0; x < 4; x++) {
+				if (multi.Height[multi.Index(x, y)] != 0) water_kept = false;
+			}
+		}
+		Check(moved_multi && !RMGHeights::Has_Steep_Jump(multi) && water_kept, "multi-tier 12-to-0 jump terraces without moving fixed water");
+
+		// Rot180 0|8|8|8|12|12 must lower 12->8 once (not double-lower 12->8->4 across twins).
+		RMGHeights::Grid rot12;
+		rot12.Set_Size(24, 24);
+		int const csum12 = 23;
+		for (int y = 0; y < 24; y++) {
+			for (int x = 0; x < 24; x++) {
+				int const i = rot12.Index(x, y);
+				rot12.Valid[i] = 1;
+				int const s = x + y;
+				if (s <= 11) {
+					rot12.Height[i] = 0;
+				} else if (s <= 14) {
+					rot12.Height[i] = 8;
+				} else if (s <= 23) {
+					rot12.Height[i] = 12;
+				}
+			}
+		}
+		for (int y = 0; y < 24; y++) {
+			for (int x = 0; x < 24; x++) {
+				if (!RMGSymmetry::Is_Canonical_Cell({x, y}, csum12, RMGSymmetry::Mode::Rot180)) continue;
+				RMGSymmetry::Point const twin = RMGSymmetry::Transform_Cell({x, y}, csum12, RMGSymmetry::Mode::Rot180, 1);
+				rot12.Height[rot12.Index(twin.X, twin.Y)] = rot12.Height[rot12.Index(x, y)];
+			}
+		}
+		RMGHeights::Separate_Steep(rot12, RMGSymmetry::Mode::Rot180, csum12);
+		bool rot12_sym = true;
+		for (int y = 0; y < 24; y++) {
+			for (int x = 0; x < 24; x++) {
+				RMGSymmetry::Point const twin = RMGSymmetry::Transform_Cell({x, y}, csum12, RMGSymmetry::Mode::Rot180, 1);
+				if (rot12.Height[rot12.Index(x, y)] != rot12.Height[rot12.Index(twin.X, twin.Y)]) rot12_sym = false;
+			}
+		}
+		Check(!RMGHeights::Has_Steep_Jump(rot12) && rot12_sym, "Rot180 0/8/12 profile lowers once per orbit without creating 4/12 jumps");
+
+		// FourWay self-symmetric diagonals (x==y and x+y==csum) with 0/8/12 must not double-step.
+		RMGHeights::Grid fw;
+		fw.Set_Size(21, 21);
+		int const csum_fw = 20;
+		for (int y = 0; y < 21; y++) {
+			for (int x = 0; x < 21; x++) {
+				int const i = fw.Index(x, y);
+				fw.Valid[i] = 1;
+				int const dist_center = std::max(std::abs(x - 10), std::abs(y - 10));
+				fw.Height[i] = (dist_center <= 2) ? 12 : ((dist_center <= 5) ? 8 : 0);
+			}
+		}
+		RMGHeights::Separate_Steep(fw, RMGSymmetry::Mode::FourWay, csum_fw);
+		bool fw_sym = true;
+		for (int y = 0; y < 21; y++) {
+			for (int x = 0; x < 21; x++) {
+				for (int copy = 1; copy < 4; copy++) {
+					RMGSymmetry::Point const pt = RMGSymmetry::Transform_Cell({x, y}, csum_fw, RMGSymmetry::Mode::FourWay, copy);
+					if (fw.Height[fw.Index(x, y)] != fw.Height[fw.Index(pt.X, pt.Y)]) fw_sym = false;
+				}
+			}
+		}
+		Check(!RMGHeights::Has_Steep_Jump(fw) && fw_sym, "FourWay diagonal and center cells do not double-step");
+
+		// Narrow land strip between fixed high water (12) and fixed low water (0) must converge cleanly.
+		RMGHeights::Grid squeeze;
+		squeeze.Set_Size(12, 8);
+		for (int y = 0; y < 8; y++) {
+			for (int x = 0; x < 12; x++) {
+				int const i = squeeze.Index(x, y);
+				squeeze.Valid[i] = 1;
+				if (x < 4) {
+					squeeze.Height[i] = 12;
+					squeeze.Fixed[i] = 1;
+				} else if (x >= 8) {
+					squeeze.Height[i] = 0;
+					squeeze.Fixed[i] = 1;
+				} else {
+					squeeze.Height[i] = 0;
+				}
+			}
+		}
+		RMGHeights::Separate_Steep(squeeze, RMGSymmetry::Mode::None, 0);
+		Check(!RMGHeights::Has_Steep_Jump(squeeze)
+			&& squeeze.Height[squeeze.Index(0, 4)] == 12 && squeeze.Height[squeeze.Index(10, 4)] == 0,
+			"Step B caps raises near lower fixed water without oscillating");
+
+		// Vertical (+1,+1) and horizontal (+1,-1) staircase cliffs are broken symmetrically.
+		RMGHeights::Grid stairs;
+		stairs.Set_Size(36, 36);
+		int const csum_s = 35;
+		for (int y = 0; y < 36; y++) {
+			for (int x = 0; x < 36; x++) {
+				int const i = stairs.Index(x, y);
+				stairs.Valid[i] = 1;
+				stairs.Height[i] = (x + y <= csum_s) ? ((x - y >= 0) ? 4 : 0) : 0;
+			}
+		}
+		for (int y = 0; y < 36; y++) {
+			for (int x = 0; x < 36; x++) {
+				if (!RMGSymmetry::Is_Canonical_Cell({x, y}, csum_s, RMGSymmetry::Mode::Rot180)) continue;
+				RMGSymmetry::Point const twin = RMGSymmetry::Transform_Cell({x, y}, csum_s, RMGSymmetry::Mode::Rot180, 1);
+				stairs.Height[stairs.Index(twin.X, twin.Y)] = stairs.Height[stairs.Index(x, y)];
+			}
+		}
+		bool const broke_stairs = RMGHeights::Break_Staircase_Cliffs(stairs, RMGSymmetry::Mode::Rot180, csum_s);
+		bool stairs_sym = true;
+		for (int y = 0; y < 36; y++) {
+			for (int x = 0; x < 36; x++) {
+				RMGSymmetry::Point const twin = RMGSymmetry::Transform_Cell({x, y}, csum_s, RMGSymmetry::Mode::Rot180, 1);
+				if (stairs.Height[stairs.Index(x, y)] != stairs.Height[stairs.Index(twin.X, twin.Y)]) stairs_sym = false;
+			}
+		}
+		Check(broke_stairs && stairs_sym && !RMGHeights::Has_Steep_Jump(stairs),
+			"Break_Staircase_Cliffs breaks long diagonal cliffs symmetrically without steep jumps");
 	}
 
 	std::printf("%s\n", Failures == 0 ? "PASS" : "FAIL");

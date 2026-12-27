@@ -72,6 +72,9 @@ class RadioClass : public MissionClass
 		static char const * Messages[RADIO_COUNT];
 #endif
 
+	protected:
+		void Set_Radio_Contact(RadioClass * radio) {Radio = radio;};
+
 	public:
 
 		/*---------------------------------------------------------------------

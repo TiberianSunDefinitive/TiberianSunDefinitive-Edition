@@ -244,12 +244,16 @@ foreach(_opents_bgfx_tu
     "${CMAKE_CURRENT_SOURCE_DIR}/gpucompare.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpusprite.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpulight.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpufield.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/waterdisp.cpp"
 )
     set_source_files_properties("${_opents_bgfx_tu}" PROPERTIES
         INCLUDE_DIRECTORIES
@@ -299,6 +303,7 @@ if(OPENTS_GPU_SHADERS)
 
     set(OPENTS_SHADER_JOBS
         "vertex|vs_gputerrain|varying_gputerrain.def.sc"
+        "vertex|vs_gputerrain_mesh|varying_gputerrain_mesh.def.sc"
         "fragment|fs_gputerrain|varying_gputerrain.def.sc"
         "fragment|fs_gputerrain_land|varying_gputerrain.def.sc"
         "fragment|fs_gputerrain_snow|varying_gputerrain.def.sc"
@@ -352,10 +357,19 @@ if(OPENTS_GPU_SHADERS)
         "fragment|fs_grassblade|varying_grassblade.def.sc"
         "fragment|fs_zoommask|varying_shroud.def.sc"
         "fragment|fs_zoomdetail|varying_shroud.def.sc"
+        "vertex|vs_gpumesh|varying_gpumesh.def.sc"
+        "fragment|fs_gpumesh|varying_gpumesh.def.sc"
+        "fragment|fs_gpumesh_zoom|varying_gpumesh.def.sc"
+        "vertex|vs_gpumuzzle|varying_gpumuzzle.def.sc"
+        "fragment|fs_gpumuzzle|varying_gpumuzzle.def.sc"
+        "fragment|fs_wdstep|varying_gpupost.def.sc"
+        "fragment|fs_wdpush|varying_gpupost.def.sc"
+        "fragment|fs_wdresolve|varying_gpupost.def.sc"
+        "fragment|fs_wdsplat|varying_gpupost.def.sc"
     )
 
     set(OPENTS_SHADER_HEADERS "")
-    set(OPENTS_SHADER_SOURCES "${OPENTS_SHADER_VARYING}" "${OPENTS_SHADER_DIR}/varying_cfx.def.sc" "${OPENTS_SHADER_DIR}/varying_gpulight.def.sc" "${OPENTS_SHADER_DIR}/varying_gpupost.def.sc" "${OPENTS_SHADER_DIR}/varying_gpusprite.def.sc" "${OPENTS_SHADER_DIR}/varying_shroud.def.sc")
+    set(OPENTS_SHADER_SOURCES "${OPENTS_SHADER_VARYING}" "${OPENTS_SHADER_DIR}/varying_gputerrain_mesh.def.sc" "${OPENTS_SHADER_DIR}/varying_cfx.def.sc" "${OPENTS_SHADER_DIR}/varying_gpulight.def.sc" "${OPENTS_SHADER_DIR}/varying_gpupost.def.sc" "${OPENTS_SHADER_DIR}/varying_gpusprite.def.sc" "${OPENTS_SHADER_DIR}/varying_shroud.def.sc")
     foreach(job ${OPENTS_SHADER_JOBS})
         string(REPLACE "|" ";" job_fields "${job}")
         list(GET job_fields 0 stage)
@@ -419,6 +433,14 @@ if(OPENTS_GPU_SHADERS)
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp" APPEND PROPERTY
@@ -434,6 +456,10 @@ if(OPENTS_GPU_SHADERS)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/waterdisp.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/waterdisp.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
 endif()
 
@@ -446,10 +472,13 @@ if(NOT OPENTS_GPU_SHADERS AND EXISTS "${OPENTS_PRECOMPILED_SHADER_DIR}/dxil/vs_g
         "${CMAKE_CURRENT_SOURCE_DIR}/gpulight.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpumesh.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpumuzzle.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/zoomdetail.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/waterdisp.cpp"
     )
         set_property(SOURCE "${_opents_shader_tu}" APPEND PROPERTY
             INCLUDE_DIRECTORIES "${OPENTS_PRECOMPILED_SHADER_DIR}")
@@ -520,6 +549,12 @@ if(MSVC)
         "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/sun.manifest"
         /MANIFEST:EMBED
     )
+endif()
+
+# A movement zone is filled one call deeper for every run of cells, and a run can be a single
+# cell, so the main stack holds a fill through every cell of the largest map.
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_link_options(OpenTS PRIVATE /STACK:33554432)
 endif()
 
 #

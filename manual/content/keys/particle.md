@@ -14,10 +14,6 @@ An ordinary blast creates a system of the named type at the impact and has it re
 Particle=MyGasSys ; example ParticleSystemType
 ```
 
-A [`Webby=yes`](/keys/webby/) warhead uses the setting on a different path: it releases one particle in every cell the web covers rather than one at the impact, and the gas substitution above is not made there.
+A [`Webby=yes`](/keys/webby/) warhead uses the setting on a different path: it releases one particle in every cell the web covers rather than one at the impact, and the gas substitution above is not made there. With no system named the web still covers those cells, and only the particles are missing.
 
 A name no particle system declares is registered as a new system rather than refused.
-
-:::danger[A web warhead without this setting crashes]
-The web path builds its per-cell system without first checking that a type was named. A [`Webby=yes`](/keys/webby/) warhead that leaves `Particle` unset crashes the game the first time a shot carrying it detonates. Ordinary blasts test for the missing type and simply release nothing. A negative [`WebRadius`](/keys/webradius/) leaves the per-cell loops with nothing to run, so no system is built and nothing crashes.
-:::

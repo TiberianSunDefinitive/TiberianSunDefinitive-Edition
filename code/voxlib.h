@@ -114,6 +114,7 @@ class VoxelLibrary
 		unsigned int Get_Layer_Count(void) const { return(LayerCount); }
 		unsigned int Get_Layer_Info_Count(void) const { return(LayerInfoCount); }
 		int Get_Data_Size(void) const { return(DataSize); }
+		char const * Get_Source_Name(void) const { return(SourceName); }
 
 	private:
 		/*
@@ -121,6 +122,7 @@ class VoxelLibrary
 		 * The library is left empty in that case, so a caller must check it before drawing.
 		 */
 		bool LoadFailed;
+		char SourceName[32];
 
 		unsigned int LayerCount;		/// Layer header count.
 		unsigned int LayerInfoCount;	/// Layer info count (these info can be reused).

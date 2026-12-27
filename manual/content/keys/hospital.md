@@ -14,12 +14,8 @@ A building with this flag offers the enter cursor to a player-controlled infantr
 - it is not already servicing someone;
 - it still holds ammunition.
 
-Admission costs one point of the building's [`Ammo`](/keys/ammo/) pool, and a hospital is exempt from the instant restock that refills every other building's ammunition, so the pool only ever goes down.
+Admission costs one point of the building's [`Ammo`](/keys/ammo/) pool, and a hospital is exempt from the instant restock that refills every other building's ammunition, so the pool only ever goes down. A type that names no `Ammo` spends nothing and treats patients without limit.
 
 Healing then runs on [`IRepairRate`](/keys/irepairrate/): each time the counter elapses the occupant gains [`IRepairStep`](/keys/irepairstep/) strength at no charge, and it is released once it reaches full strength. An occupant that turns out to need nothing is released at the first count, having still spent the admission point.
 
 Omitting [`Capturable`](/keys/capturable/) on this type leaves the structure capturable. An explicit `Capturable=no` still refuses capture.
-
-:::caution[An unset ammunition pool allows exactly one visit]
-A building type that names no `Ammo` starts its pool at `-1`, which passes the non-zero entry test; the decrement on the first admission then clamps the pool to zero, and the enter cursor is refused from then on. Give the type an explicit `Ammo` count for the number of patients it should treat.
-:::

@@ -18,6 +18,4 @@ PowersUpBuilding=MYPOWR
 Power=50
 ```
 
-:::danger[Three plugs is the hard limit]
-A runtime instance keeps room for three plugs. A type that advertises more lets a fourth be installed, and that fourth plug is stored one slot past the end of that store — over the record of the last superweapon the structure launched. A structure that afterwards launches a superweapon reads that record as a position in the declared list, without checking it, and the game crashes. Its art entries land in the [first active animation slot](/systems/building-animations/#the-upgrade-slots-and-the-active-slots-share-one-array) at the same time, overwriting whatever that slot was configured with. Keep the value at 3 or below.
-:::
+Three plugs is the limit. A larger value is read as `3` and a negative one as `0`.

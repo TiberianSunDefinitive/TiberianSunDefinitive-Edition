@@ -61,8 +61,8 @@ A crate kept this way is placed while the scenario is still loading, which suppr
 Each placement attempt draws a uniformly random cell from the map rectangle — the upright square of cells that encloses the playfield — and applies no legality test to that draw at all. Up to 1000 attempts run before the request is abandoned. An attempt then proceeds as follows.
 
 1. The cell must lie inside the playable area. A cell outside it fails the attempt outright, and the next attempt draws again.
-2. While the cell already carries an overlay of any kind, a fresh random cell is drawn and moved to a nearby cell passable to tracked movement, chosen from the candidates around it rather than the closest one. Tiberium, veins, walls, bridges, and an existing crate all force that redraw, and because the redraw starts from a new random cell it does not stay near the rejected one.
-3. The overlay is created at the surviving cell — always the one named by `WoodCrateImg`. `CrateImg` is never placed by the engine; it exists for map authors and for the campaign result lookup.
+2. While the cell already carries an overlay of any kind, a fresh random cell is drawn and moved to a nearby cell passable to tracked movement, chosen from the candidates around it rather than the closest one. Tiberium, veins, walls, bridges, and an existing crate all force that redraw, and because the redraw starts from a new random cell it does not stay near the rejected one. After a hundred redraws without a free cell the attempt fails.
+3. The overlay is created at the surviving cell — always the one named by `WoodCrateImg`. With none named there, no crate is placed. `CrateImg` is never placed by the engine; it exists for map authors and for the campaign result lookup.
 4. The overlay draws itself into the cell on **all of**, in this order:
 
    - the cell is flat or carries one of the four standard ramps;
@@ -133,8 +133,8 @@ Explosion=38,<none>,500 ; share 38, no animation, 500 raw damage per blast
 Veteran=15,VETERAN,1    ; share 15, plays VETERAN, one promotion step per object
 ```
 
-:::danger[A partial Powerups section erases every result it omits]
-Each entry is read against a hard-coded fallback of `0,NONE` rather than against the value already in force. As soon as any loaded rules layer or map contains a `[Powerups]` section, every result that section does not list has its share set to `0` and its animation cleared; only the third field survives. Listing four results does not adjust four results, it disables the other fifteen. If the surviving shares total zero the draw comes out as 0 or 1: a 0 lands on the first entry and pays money, while a 1 walks past the last entry and reads one position beyond the result tables.
+:::caution[A partial Powerups section erases every result it omits]
+Each entry is read against a hard-coded fallback of `0,NONE` rather than against the value already in force. As soon as any loaded rules layer or map contains a `[Powerups]` section, every result that section does not list has its share set to `0` and its animation cleared; only the third field survives. Listing four results does not adjust four results, it disables the other fifteen. If the surviving shares total zero, every crate collected outside a campaign pays money.
 :::
 
 ## Choosing the result
@@ -155,7 +155,7 @@ An override then replaces the draw outright. The collector's house takes the uni
 
 - it owns no buildings;
 - it has more than 1500 credits available;
-- it owns no vehicle of the [`BaseUnit`](/keys/baseunit/) type;
+- it owns no vehicle of the [`BaseUnit`](/keys/baseunit/) type, and the rules name one;
 - bases are enabled for the match.
 
 The override raises the flag that later turns that vehicle into an MCV, but it runs before the conversions below rather than after them, so a house holding more than 50 vehicles has the unit result turned straight back into money and never reaches the MCV the flag was raised for.
@@ -182,7 +182,7 @@ The third field of a result's `[Powerups]` row is the only per-result number the
 | Result | What the third field sets |
 | --- | --- |
 | `Money` | Credits paid, before a random bonus of up to 900 |
-| `Unit` | Credits paid when no vehicle can be placed |
+| `Unit` | Credits paid when no vehicle can be found or placed |
 | `Explosion` | Raw damage of the direct hit on the collector and of each of the five blasts |
 | `Napalm` | Raw damage of the direct hit on the collector and of the blast |
 | `Gas` | Raw damage applied to each of the nine cells |
@@ -211,7 +211,7 @@ The unit result picks a vehicle type in this order:
 Step 3 overwrites whatever steps 1 and 2 chose, so naming a type there suppresses the free MCV given to a house that has lost its base and the free harvester given to a house that has lost its last one. Leaving `UnitCrateType=none` is what keeps both rescues reachable.
 :::
 
-The chosen vehicle is created for the collector's house in [limbo](/glossary/#limbo) and then taken out of it onto the crate cell, or onto a nearby cell its own speed type can occupy. Either success refuses the collector entry into the crate's cell, so the collector stops short of it. If neither placement succeeds the vehicle never leaves limbo: it is deleted and money is paid instead, and outside a campaign that figure is drawn from the `Unit` row's third field rather than the `Money` row's.
+The chosen vehicle is created for the collector's house in [limbo](/glossary/#limbo) and then taken out of it onto the crate cell, or onto a nearby cell its own speed type can occupy. Either success refuses the collector entry into the crate's cell, so the collector stops short of it. If neither placement succeeds the vehicle never leaves limbo: it is deleted and money is paid instead, and outside a campaign that figure is drawn from the `Unit` row's third field rather than the `Money` row's. A random draw with no acceptable type to find pays money in the same way.
 
 ### Results that sweep a radius
 
@@ -221,8 +221,8 @@ The armor multiplier divides incoming damage while the speed and firepower multi
 
 The armor sweep changes only an object whose armor multiplier is exactly `1`. An object an earlier armor crate has already boosted is therefore left as it is, and a collector whose armor multiplier has already changed can convert the whole result to money before this sweep runs.
 
-:::caution[An armor value of zero leaves a zero divisor]
-The armor value is not clamped. Ordinary positive damage divides by the stored multiplier, so do not set the `Armor` row's third field to `0`.
+:::caution[An armor value of zero cuts every hit to one point]
+The armor value is not clamped. Ordinary positive damage is divided by the stored multiplier and then raised to at least 1, so with a multiplier of `0` every hit goes into the warhead's [`Verses`](/keys/verses/) table as a single point, however heavy the shot was.
 :::
 
 ### Results that reach the whole map

@@ -117,8 +117,8 @@ A weapon that becomes available while its house is already below full power, or 
 
 Two paths hand out a single-use weapon. The [Add 1-time special weapon](/mapping/actions/taction-1-special/) trigger action names the position of a weapon in the declared list; a [missile crate](/systems/crates/#what-each-result-does) picks one of its own. A one-time weapon is forced to full charge the instant it is granted, is never suspended, and is taken away from the house the moment it discharges.
 
-:::danger[The ICBM crate tests one section and hands out another]
-The crate looks through the opening house for a weapon whose `Type=MultiMissile`, discards what it found, and then hands out the first section in the declared list whose [`Action=Nuke`](/keys/action/#scope-superweapontype). When a `Type=MultiMissile` section exists and no section declares `Action=Nuke`, that second lookup returns nothing and the crate uses the result anyway, which faults. Keep the two on one section, as the shipped rules do.
+:::caution[The ICBM crate tests one section and hands out another]
+The crate looks through the opening house for a weapon whose `Type=MultiMissile`, discards what it found, and then hands out the first section in the declared list whose [`Action=Nuke`](/keys/action/#scope-superweapontype). When no section declares `Action=Nuke`, the crate hands out nothing. Keep the two on one section, as the shipped rules do.
 :::
 
 ### Granted outright

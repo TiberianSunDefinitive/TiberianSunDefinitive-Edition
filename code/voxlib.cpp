@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstring>
 
 int VPLLUTCount;	// Lookup-table rows in VOXELS.VPL; set by voxdrsys.cpp when the VPL loads.
 
@@ -545,7 +546,7 @@ VoxelLibrary::VoxelLibrary(void) :
 	LayerInfos(NULL),
 	Data(NULL)
 {
-
+	SourceName[0] = '\0';
 }
 
 
@@ -565,6 +566,18 @@ VoxelLibrary::VoxelLibrary(FileClass & file, int load_file_palette) :
 	LayerInfos(NULL),
 	Data(NULL)
 {
+	SourceName[0] = '\0';
+	char const * fname = file.File_Name();
+	if (fname != NULL) {
+		char const * base = fname;
+		for (char const * p = fname; *p != '\0'; ++p) {
+			if (*p == '\\' || *p == '/') {
+				base = p + 1;
+			}
+		}
+		std::strncpy(SourceName, base, sizeof(SourceName) - 1);
+		SourceName[sizeof(SourceName) - 1] = '\0';
+	}
 	if (!Read_File(file, load_file_palette)) {
 		LoadFailed = true;
 	}

@@ -80,6 +80,9 @@ namespace BuildPlan
 	// The structure lets the specified house build adjacent to it (own base or eligible mutual ally).
 	bool Is_Build_Anchor_For(BuildingClass const * building, HouseClass const * house);
 
+	// The structure would stand within its Adjacent= reach of the house's base; the cursor and the placement order both ask this.
+	bool Is_Near_Base(HouseClass const * house, BuildingTypeClass const * type, Cell const & cell);
+
 	// Simulation.
 	void Wall_Plan_Event(HouseClass * house, int type, int mode, Cell const & from, Cell const & to);
 	bool Units_Block_Only(HouseClass const * house, BuildingTypeClass const * type, Cell const & cell);

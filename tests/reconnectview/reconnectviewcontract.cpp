@@ -109,6 +109,10 @@ void Test_Who_Is_Dropped(void)
 	view = Build_View(input);
 	Check(view.DropRow == 1, "a player who never reported is the furthest behind");
 
+	input.Blocker = 2;
+	Check(Build_View(input).DropRow == 3, "the connection the caller names is marked, whatever the frames say");
+	input.Blocker = -1;
+
 	input.Players[1] = Seat("Ann", 1, -1, 5, 30);
 	view = Build_View(input);
 	Check(view.DropRow == 2, "a closed connection cannot be dropped");

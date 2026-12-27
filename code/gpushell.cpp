@@ -10,6 +10,7 @@
 #include "gpushell.h"
 
 #include "dbgprint.h"
+#include "hudanimcameo.h"
 #include "transientbuf.h"
 
 #include <bgfx/bgfx.h>
@@ -19,6 +20,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 // A checkout whose generated shader headers predate the holotable still builds: GpuShell_Init then reports false
@@ -98,6 +101,29 @@ bgfx::UniformHandle _SatSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _LayerSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _UvSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _LayerInfoUniform = BGFX_INVALID_HANDLE;
+
+struct CameoAtlasTex {
+	bgfx::TextureHandle Tex = BGFX_INVALID_HANDLE;
+	HudAnimCameo::DdsMeta Meta;
+	uint64_t LastUsed = 0;
+};
+
+struct HudCameoSlot {
+	bool Active = false;
+	std::string Stem;
+	int X = 0, Y = 0, W = 0, H = 0;
+	uint32_t PhaseOffsetMs = 0;
+	bgfx::TextureHandle OverlayTex = BGFX_INVALID_HANDLE;
+	int OverlayTexW = 0, OverlayTexH = 0;
+	int OverlayW = 0, OverlayH = 0;
+};
+
+std::unordered_map<std::string, CameoAtlasTex> _CameoAtlases;
+size_t _CameoAtlasBytes = 0;
+uint64_t _CameoClockSeq = 0;
+HudCameoSlot _HudCameoSlots[GPUSHELL_HUD_CAMEO_SLOTS];
+bool _HudCameosVisible = false;
+std::chrono::steady_clock::time_point _HudCameoEpoch = std::chrono::steady_clock::now();
 
 LayerTex _Layers[HOLO_LAYER_COUNT];
 bgfx::TextureHandle _BaseTex = BGFX_INVALID_HANDLE;
@@ -191,11 +217,30 @@ void Destroy_Layer(LayerTex & layer)
 }
 
 
+void Destroy_Cameo_Resources(void)
+{
+	for (auto & kv : _CameoAtlases) {
+		Destroy(kv.second.Tex);
+	}
+	_CameoAtlases.clear();
+	_CameoAtlasBytes = 0;
+	for (HudCameoSlot & s : _HudCameoSlots) {
+		Destroy(s.OverlayTex);
+		s.Active = false;
+		s.Stem.clear();
+		s.OverlayTexW = s.OverlayTexH = 0;
+		s.OverlayW = s.OverlayH = 0;
+	}
+	_HudCameosVisible = false;
+}
+
+
 void Destroy_Textures(void)
 {
 	for (LayerTex & layer : _Layers) {
 		Destroy_Layer(layer);
 	}
+	Destroy_Cameo_Resources();
 	Destroy(_BaseTex);
 	Destroy(_IdsTex);
 	Destroy(_StateTex);
@@ -902,6 +947,220 @@ void GpuShell_Submit_Hud_Super(uint16_t view, int framewidth, int frameheight)
 		bgfx::setTexture(1, _UvSampler, _WhiteTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
 		bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
 		bgfx::submit(view, _LayerProg);
+	}
+}
+
+
+static void Trim_Cameo_Atlases(size_t incoming)
+{
+	while (_CameoAtlasBytes + incoming > HudAnimCameo::GPU_VRAM_BUDGET_BYTES && !_CameoAtlases.empty()) {
+		auto oldest = _CameoAtlases.end();
+		for (auto it = _CameoAtlases.begin(); it != _CameoAtlases.end(); ++it) {
+			bool in_use = false;
+			for (HudCameoSlot const & s : _HudCameoSlots) {
+				if (s.Active && s.Stem == it->first) {
+					in_use = true;
+					break;
+				}
+			}
+			if (in_use) continue;
+			if (oldest == _CameoAtlases.end() || it->second.LastUsed < oldest->second.LastUsed) {
+				oldest = it;
+			}
+		}
+		if (oldest == _CameoAtlases.end()) {
+			break;
+		}
+		_CameoAtlasBytes -= std::min(_CameoAtlasBytes, oldest->second.Meta.PayloadSize);
+		Destroy(oldest->second.Tex);
+		_CameoAtlases.erase(oldest);
+	}
+}
+
+
+bool GpuShell_Upload_Cameo_Dds(char const * stem, uint8_t const * dds_bytes, size_t dds_size)
+{
+	if (!_Ready || stem == nullptr || stem[0] == '\0' || dds_bytes == nullptr || dds_size == 0) {
+		return(false);
+	}
+	std::string const key(stem);
+	auto existing = _CameoAtlases.find(key);
+	if (existing != _CameoAtlases.end() && bgfx::isValid(existing->second.Tex)) {
+		existing->second.LastUsed = ++_CameoClockSeq;
+		return(true);
+	}
+
+	HudAnimCameo::DdsMeta meta;
+	if (!HudAnimCameo::Parse_Dds(dds_bytes, dds_size, meta)) {
+		return(false);
+	}
+	bgfx::TextureFormat::Enum const fmt = (meta.Format == HudAnimCameo::DdsFormat::BC7)
+		? bgfx::TextureFormat::BC7
+		: bgfx::TextureFormat::BC1;
+	if (!bgfx::isTextureValid(0, false, 1, fmt, 0)) {
+		return(false);
+	}
+
+	Trim_Cameo_Atlases(meta.PayloadSize);
+	bgfx::Memory const * mem = bgfx::copy(dds_bytes + meta.PayloadOffset, static_cast<uint32_t>(meta.PayloadSize));
+	bgfx::TextureHandle tex = bgfx::createTexture2D(
+		static_cast<uint16_t>(meta.Width),
+		static_cast<uint16_t>(meta.Height),
+		false,
+		1,
+		fmt,
+		BGFX_SAMPLER_UVW_CLAMP,
+		mem);
+	if (!bgfx::isValid(tex)) {
+		return(false);
+	}
+
+	if (existing != _CameoAtlases.end()) {
+		_CameoAtlasBytes -= std::min(_CameoAtlasBytes, existing->second.Meta.PayloadSize);
+		Destroy(existing->second.Tex);
+	}
+	CameoAtlasTex entry;
+	entry.Tex = tex;
+	entry.Meta = meta;
+	entry.LastUsed = ++_CameoClockSeq;
+	_CameoAtlases[key] = entry;
+	_CameoAtlasBytes += meta.PayloadSize;
+	return(true);
+}
+
+
+bool GpuShell_Has_Cameo_Dds(char const * stem)
+{
+	if (!_Ready || stem == nullptr || stem[0] == '\0') return(false);
+	auto it = _CameoAtlases.find(stem);
+	return(it != _CameoAtlases.end() && bgfx::isValid(it->second.Tex));
+}
+
+
+void GpuShell_Set_Hud_Cameo_Slot(int slot, char const * stem, int x, int y, int width, int height,
+	uint32_t phase_offset_ms, uint32_t const * overlay_pixels, int overlay_stride, int overlay_w, int overlay_h)
+{
+	if (!_Ready || slot < 0 || slot >= GPUSHELL_HUD_CAMEO_SLOTS) return;
+	if (stem == nullptr || stem[0] == '\0' || width <= 0 || height <= 0) {
+		GpuShell_Clear_Hud_Cameo_Slot(slot);
+		return;
+	}
+	HudCameoSlot & s = _HudCameoSlots[slot];
+	s.Stem = stem;
+	s.X = x;
+	s.Y = y;
+	s.W = width;
+	s.H = height;
+	s.PhaseOffsetMs = phase_offset_ms;
+	s.OverlayW = 0;
+	s.OverlayH = 0;
+
+	if (overlay_pixels != nullptr && overlay_w > 0 && overlay_h > 0 && overlay_stride >= overlay_w) {
+		if (!bgfx::isValid(s.OverlayTex) || s.OverlayTexW < overlay_w || s.OverlayTexH < overlay_h) {
+			int const tw = std::max(s.OverlayTexW, overlay_w);
+			int const th = std::max(s.OverlayTexH, overlay_h);
+			Destroy(s.OverlayTex);
+			s.OverlayTex = bgfx::createTexture2D(
+				static_cast<uint16_t>(tw), static_cast<uint16_t>(th),
+				false, 1, bgfx::TextureFormat::BGRA8, BGFX_SAMPLER_UVW_CLAMP);
+			s.OverlayTexW = tw;
+			s.OverlayTexH = th;
+		}
+		if (bgfx::isValid(s.OverlayTex)) {
+			bgfx::Memory const * mem = bgfx::alloc(static_cast<uint32_t>(overlay_w * overlay_h * 4));
+			for (int row = 0; row < overlay_h; ++row) {
+				std::memcpy(mem->data + (size_t)row * (size_t)overlay_w * 4u,
+					overlay_pixels + (size_t)row * (size_t)overlay_stride,
+					(size_t)overlay_w * 4u);
+			}
+			bgfx::updateTexture2D(s.OverlayTex, 0, 0, 0, 0,
+				static_cast<uint16_t>(overlay_w), static_cast<uint16_t>(overlay_h), mem);
+			s.OverlayW = overlay_w;
+			s.OverlayH = overlay_h;
+		}
+	}
+	s.Active = true;
+}
+
+
+void GpuShell_Clear_Hud_Cameo_Slot(int slot)
+{
+	if (slot < 0 || slot >= GPUSHELL_HUD_CAMEO_SLOTS) return;
+	_HudCameoSlots[slot].Active = false;
+	_HudCameoSlots[slot].Stem.clear();
+	_HudCameoSlots[slot].OverlayW = 0;
+	_HudCameoSlots[slot].OverlayH = 0;
+}
+
+
+void GpuShell_Clear_Hud_Cameos(void)
+{
+	for (int i = 0; i < GPUSHELL_HUD_CAMEO_SLOTS; ++i) {
+		GpuShell_Clear_Hud_Cameo_Slot(i);
+	}
+	_HudCameosVisible = false;
+}
+
+
+void GpuShell_Set_Hud_Cameos_Visible(bool visible)
+{
+	_HudCameosVisible = visible;
+}
+
+
+void GpuShell_Submit_Hud_Cameos(uint16_t view, int framewidth, int frameheight)
+{
+	if (!_Ready || !_HudCameosVisible || (_Armed && _Frame.Active) || framewidth <= 0 || frameheight <= 0) {
+		return;
+	}
+	uint64_t const now_ms = static_cast<uint64_t>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - _HudCameoEpoch).count());
+
+	uint64_t const blend = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
+		| BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+
+	for (int i = 0; i < GPUSHELL_HUD_CAMEO_SLOTS; ++i) {
+		HudCameoSlot const & s = _HudCameoSlots[i];
+		if (!s.Active || s.W <= 0 || s.H <= 0) continue;
+		auto it = _CameoAtlases.find(s.Stem);
+		if (it == _CameoAtlases.end() || !bgfx::isValid(it->second.Tex)) continue;
+
+		CameoAtlasTex & atlas = it->second;
+		atlas.LastUsed = ++_CameoClockSeq;
+		bool const ping_pong = (atlas.Meta.Flags & HudAnimCameo::FLAG_PINGPONG) != 0u;
+		int const frame = HudAnimCameo::Frame_Index(now_ms + s.PhaseOffsetMs, atlas.Meta.FrameCount, atlas.Meta.Fps, ping_pong);
+		float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+		HudAnimCameo::Frame_Uv(frame, atlas.Meta.Cols, atlas.Meta.Rows, atlas.Meta.Width, atlas.Meta.Height, u0, v0, u1, v1);
+
+		float const x0 = static_cast<float>(s.X);
+		float const y0 = static_cast<float>(s.Y);
+		float const x1 = static_cast<float>(s.X + s.W);
+		float const y1 = static_cast<float>(s.Y + s.H);
+
+		// Pass 1: GPU-compressed BC7/BC1 DDS cameo frame (opaque, zero CPU decode/upload).
+		if (Quad(x0, y0, x1, y1, u0, v0, u1, v1, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f)) {
+			float const info[4] = {static_cast<float>(atlas.Meta.Width), static_cast<float>(atlas.Meta.Height), 0.0f, 0.0f};
+			bgfx::setUniform(_LayerInfoUniform, info);
+			bgfx::setTexture(0, _LayerSampler, atlas.Tex, BGFX_SAMPLER_UVW_CLAMP);
+			bgfx::setTexture(1, _UvSampler, _WhiteTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
+			bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+			bgfx::submit(view, _LayerProg);
+		}
+
+		// Pass 2: Cached premultiplied BGRA8 badge overlay (scrim, progress wash, %, READY, xN, rank, border).
+		if (bgfx::isValid(s.OverlayTex) && s.OverlayW > 0 && s.OverlayH > 0 && s.OverlayTexW > 0 && s.OverlayTexH > 0) {
+			float const ou1 = static_cast<float>(s.OverlayW) / static_cast<float>(s.OverlayTexW);
+			float const ov1 = static_cast<float>(s.OverlayH) / static_cast<float>(s.OverlayTexH);
+			if (Quad(x0, y0, x1, y1, 0.0f, 0.0f, ou1, ov1, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f)) {
+				float const oinfo[4] = {static_cast<float>(s.OverlayTexW), static_cast<float>(s.OverlayTexH), 0.0f, 0.0f};
+				bgfx::setUniform(_LayerInfoUniform, oinfo);
+				bgfx::setTexture(0, _LayerSampler, s.OverlayTex, BGFX_SAMPLER_UVW_CLAMP);
+				bgfx::setTexture(1, _UvSampler, _WhiteTex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
+				bgfx::setState(blend);
+				bgfx::submit(view, _LayerProg);
+			}
+		}
 	}
 }
 

@@ -29,6 +29,13 @@
 **	dominated the last sample (Riparius when none) in one random empty adjacent cell, only
 **	where Tiberium may germinate and only when the scenario allows Tiberium to spread.
 **
+**	Undergrowth. A theater with an [Undergrowth] table has belts of changed plants and trees
+**	round every field from the start of a random map, hundreds of them. There Tiberium still
+**	changes them step by step, but none adds exposure to itself, seeds, or becomes a blossom
+**	tree, so the belts bring a map no more Tiberium. The rule holds for the whole theater: a
+**	map keeps nothing of its flora but the types, so nobody can tell who changed a tree.
+**	These are the only theaters where LogicClass::AI makes the visits.
+**
 **	Determinism. Visiting order is the terrain list order restricted to index % interval ==
 **	Frame % interval; RNG draws happen only in that order; all maths is integer. The state is
 **	two ints in TerrainClass that are saved and CRC'd in the slots of the old Unused1/Unused2.
@@ -48,6 +55,7 @@
 #include "globals.h"
 #include "ini.h"
 #include "lightcon.h"
+#include "mapgen.h"
 #include "rules.h"
 #include "scenario.h"
 #include "scheme.h"
@@ -70,11 +78,13 @@ namespace
 		bool HasFlora = false;
 		std::vector<signed char> Stage;
 		std::vector<short> Next;
+		std::vector<short> Previous;
 		std::vector<short> BlossomTypes;
 		TiberiumFlora::SettingsStruct Settings{};
 	};
 
 	TableStruct _Table;
+	int _Revision = 0;
 
 
 	void Read_Settings(CCINIClass const & ini, TiberiumFlora::SettingsStruct & s)
@@ -99,8 +109,8 @@ namespace
 
 
 	/*
-	**	Builds the per-type table from the rules the game is running with. It is keyed on the
-	**	rules database and the number of terrain types, so a new rule set rebuilds it.
+	**	Builds the per-type table from the rules and terrain types the game is running with. It is kept until
+	**	Rules_Changed drops it.
 	*/
 	TableStruct const & Table(void)
 	{
@@ -115,6 +125,7 @@ namespace
 		_Table.HasFlora = false;
 		_Table.Stage.assign(std::max(count, 0), 0);
 		_Table.Next.assign(std::max(count, 0), -1);
+		_Table.Previous.assign(std::max(count, 0), -1);
 		_Table.BlossomTypes.clear();
 		TiberiumFlora::SettingsStruct defaults{};
 		_Table.Settings = defaults;
@@ -168,6 +179,7 @@ namespace
 						!ntype->IsVeinhole &&
 						!type->IsTiberiumSpawn && !type->IsVeinhole) {
 						_Table.Next[i] = (short)next;
+						if (_Table.Previous[next] < 0) _Table.Previous[next] = (short)i;
 					} else {
 						DebugString("TiberiumFlora: %s -> %s refused (foundation/type incompatible).\n", type->Name(), buffer);
 					}
@@ -191,6 +203,20 @@ TiberiumFlora::SettingsStruct const & TiberiumFlora::Settings(void)
 }
 
 
+void TiberiumFlora::Rules_Changed(void)
+{
+	_Table.Source = NULL;
+	_Table.TypeCount = -1;
+	_Revision++;
+}
+
+
+int TiberiumFlora::Revision(void)
+{
+	return(_Revision);
+}
+
+
 int TiberiumFlora::Stage(TerrainTypeClass const * type)
 {
 	if (type == NULL) return(0);
@@ -211,6 +237,20 @@ TerrainTypeClass * TiberiumFlora::Next(TerrainTypeClass const * type)
 }
 
 
+TerrainTypeClass const * TiberiumFlora::First(TerrainTypeClass const * type)
+{
+	if (type == NULL) return(NULL);
+	TableStruct const & t = Table();
+	int id = type->HeapID;
+	if (id < 0 || id >= (int)t.Previous.size()) return(type);
+	// The rules may name a ring of types, so no more steps than a chain has.
+	for (int steps = 0; steps < 3 && t.Previous[id] >= 0; steps++) {
+		id = t.Previous[id];
+	}
+	return(TerrainTypes[id]);
+}
+
+
 bool TiberiumFlora::Any(void)
 {
 	return(Table().HasFlora);
@@ -220,7 +260,36 @@ bool TiberiumFlora::Any(void)
 ConvertClass * TiberiumFlora::Drawer(CellClass const & cell)
 {
 	if (Tiberiums.Count() <= TIBERIUM_RIPARIUS) return(NULL);
-	TiberiumClass const * tib = Tiberiums[TIBERIUM_RIPARIUS];
+	// Sample the cell and its 5-cell blight neighborhood (covering containment curbs & decon shoulders)
+	// so mutated flora beside Blue Tiberium (Vinifera/Cruentus) reflects the local field's colour scheme.
+	TiberiumType chosen = TIBERIUM_RIPARIUS;
+	Cell const center = cell.CellID;
+	if (Map.In_Radar(center)) {
+		constexpr int REACH = 5;
+		int weights[4] = { 0, 0, 0, 0 };
+		for (int dy = -REACH; dy <= REACH; ++dy) {
+			for (int dx = -REACH; dx <= REACH; ++dx) {
+				Cell const probe(center.X + dx, center.Y + dy);
+				if (!Map.In_Radar(probe)) continue;
+				TiberiumType const t = Map[probe].Tiberium_Type_Here();
+				if (t >= 0 && t < 4 && t < Tiberiums.Count()) {
+					int const dist = std::max(std::abs(dx), std::abs(dy));
+					weights[t] += (REACH + 1 - dist);
+				}
+			}
+		}
+		int best = weights[TIBERIUM_RIPARIUS];
+		for (int t = 0; t < 4 && t < Tiberiums.Count(); ++t) {
+			if (weights[t] > best) {
+				best = weights[t];
+				chosen = static_cast<TiberiumType>(t);
+			}
+		}
+	}
+	TiberiumClass const * tib = Tiberiums[chosen];
+	if (tib == NULL || tib->Color < 0 || tib->Color >= ColorSchemes.Count()) {
+		tib = Tiberiums[TIBERIUM_RIPARIUS];
+	}
 	if (tib == NULL || tib->Color < 0 || tib->Color >= ColorSchemes.Count()) return(NULL);
 	ColorScheme * scheme = ColorSchemes[tib->Color];
 	if (scheme == NULL) return(NULL);
@@ -229,6 +298,12 @@ ConvertClass * TiberiumFlora::Drawer(CellClass const & cell)
 	ConvertClass * drawer = scheme->Converter_For_Tint(r_tint, g_tint, b_tint);
 	if (drawer == NULL) drawer = scheme->Converter;
 	return(drawer);
+}
+
+
+void TiberiumFlora::Reset(void)
+{
+	_Table = TableStruct();
 }
 
 
@@ -259,8 +334,9 @@ void TerrainClass::Tiberium_Flora_Logic(void)
 	TableStruct const & t = Table();
 	int const stage = TiberiumFlora::Stage(Class);
 	TerrainTypeClass * next = TiberiumFlora::Next(Class);
-	bool const can_blossom = (next == NULL && stage == 2 && Can_Blossom_Into_Riparius(Class, t));
-	if (stage == 0 && next == NULL && !can_blossom) return;
+	bool const is_barren = RMG_Has_Undergrowth();
+	bool const can_blossom = (next == NULL && stage == 2 && !is_barren && Can_Blossom_Into_Riparius(Class, t));
+	if (next == NULL && !can_blossom && (stage == 0 || is_barren)) return;
 
 	TiberiumFlora::SettingsStruct const & s = t.Settings;
 
@@ -290,9 +366,9 @@ void TerrainClass::Tiberium_Flora_Logic(void)
 			if (tib >= 0 && tib < 4) species_weight[tib] += weighted;
 		}
 	}
-	if (stage == 1) {
+	if (stage == 1 && !is_barren) {
 		sample += s.InfestedSelfExposure;
-	} else if (stage == 2 && (next != NULL || can_blossom)) {
+	} else if (stage == 2 && !is_barren && (next != NULL || can_blossom)) {
 		sample += s.CrystalSelfExposure;
 	}
 
@@ -328,7 +404,7 @@ void TerrainClass::Tiberium_Flora_Logic(void)
 	/*
 	**	Mutated vegetation seeds Tiberium next to itself now and then.
 	*/
-	if (stage > 0 && Scen->Special.IsTSpread) {
+	if (stage > 0 && !is_barren && Scen->Special.IsTSpread) {
 		int const chance = (stage == 1) ? s.InfestedSeedChance : s.CrystalSeedChance;
 		if (chance > 0 && Scen->RandomNumber(0, 999) < chance) {
 			FacingType facing = FacingType(Scen->RandomNumber(0, FACING_COUNT - 1));
@@ -359,28 +435,39 @@ void TerrainClass::Tiberium_Flora_Logic(void)
 /// Swaps this terrain object to another type in place: same cell, footprint and occupation
 /// (checked when the table is built), health ratio kept, flora state reset. The area it
 /// draws into is dirtied so the cached background redraws it.
+/// Low growth may turn into something that blocks its cell. That waits until nobody is in the
+/// cell or on the way into it, and the zones follow.
 /// </summary>
 bool TerrainClass::Mutate_To(TerrainTypeClass * type)
 {
 	if (type == NULL || type == Class || Class == NULL) return(false);
 
-	int const old_bits = (Scen->Theater == THEATER_TEMPERATE) ? Class->TemperateOccupationBits : Class->SnowOccupationBits;
-	int const new_bits = (Scen->Theater == THEATER_TEMPERATE) ? type->TemperateOccupationBits : type->SnowOccupationBits;
+	int const old_bits = Class->Occupation_Bits(Scen->Theater);
+	int const new_bits = type->Occupation_Bits(Scen->Theater);
 	bool const bits_changed = (old_bits != new_bits);
 	bool const was_down = IsDown;
 	Cell const cell = Get_Cell();
+	Cell const * const footprint = Occupy_List();
 
 	/*
 	**	If the successor changes infantry sub-position occupation bits (e.g. a regular tree
 	**	mutating into a Riparius blossom tree), wait while any other occupier stands on this
 	**	cell so we never clobber its occupation bits.
 	*/
-	if (bits_changed && was_down && Map.In_Radar(cell)) {
+	for (Cell const * list = footprint; bits_changed && was_down && *list != REFRESH_EOL; list++) {
+		Cell const place = cell + *list;
+		if (!Map.In_Radar(place)) {
+			continue;
+		}
 		unsigned char const new_mask = (unsigned char)(((new_bits & ~old_bits) & 7) << 2);
-		if ((Map[cell].Flag.Composite & new_mask) != 0) {
+		if ((Map[place].Flag.Composite & new_mask) != 0) {
 			return(false);
 		}
-		for (ObjectClass const * occ = Map[cell].Cell_Occupier(); occ != NULL; occ = occ->Next) {
+		// Vehicles drive over low growth. One on its way in has marked this cell but is listed in the one it comes from.
+		if (old_bits == 0 && Map[place].Flag.Occupy.Vehicle) {
+			return(false);
+		}
+		for (ObjectClass const * occ = Map[place].Cell_Occupier(); occ != NULL; occ = occ->Next) {
 			if (occ != this) {
 				return(false);
 			}
@@ -388,6 +475,10 @@ bool TerrainClass::Mutate_To(TerrainTypeClass * type)
 	}
 
 	Rect old_rect = Get_Render_Rect();
+	std::vector<int> old_passability;
+	for (Cell const * list = footprint; *list != REFRESH_EOL; list++) {
+		old_passability.push_back(Map[cell + *list].Passability);
+	}
 
 	if (bits_changed && was_down) {
 		Mark(MARK_UP);
@@ -413,12 +504,29 @@ bool TerrainClass::Mutate_To(TerrainTypeClass * type)
 
 	if (bits_changed && was_down) {
 		Mark(MARK_DOWN);
+		for (size_t i = 0; !ScenarioInit && i < old_passability.size(); i++) {
+			Cell const place = cell + footprint[i];
+			if (Map[place].Passability == old_passability[i]) {
+				continue;
+			}
+			if (new_bits == 0) {
+				Map.Update_Cell_Zone(place);
+			} else {
+				Map.Update_Cell_Zone_Constructively(place);
+			}
+			Map.Update_Cell_Subzones(place);
+		}
+	}
+
+	// The changed plant glows as its new type does.
+	if (!IsInLimbo) {
+		Renew_Light_Source();
 	}
 
 	if (TacticalMap != NULL) {
 		TacticalMap->Coord_To_Pixel(Render_Coord(), RenderPixelPos);
 		RenderPixelPos += Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
-		RenderPixelPos.Y += Class->YDrawFudge;
+		RenderPixelPos.Y += Class->Draw_Fudge();
 
 		Rect new_rect = Get_Render_Rect();
 		Rect area = old_rect;

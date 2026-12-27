@@ -88,6 +88,10 @@ Rules taken from tc_engine_glue.cpp, tc32/tc_blit.hpp, tc_light.hpp, tc_registry
   1-level drawers stay on the 8-bit frame as on the CPU). Atlas 2048x2048 RGBA8 + RG8, kept for
   the session, restart-on-full like the 8-bit page.
 - Not copied on purpose: the CPU's ordered 565 dither (a 565 artefact).
+- The Nod Laser Turret's lift and gun (`NTLASRUP`/`NALASRUP`, `LASERGUN`; `turretsink.cpp`, 2026-12-22) are
+  drawn only when each has its twin; else the voxel gun. The registry is keyed by the SHP's address in memory, so
+  a module that reads such a picture itself calls `TcRegistry::Forget` before `Tc32_On_Shp_Loaded`: a freed
+  address would hand the new picture an old answer. [V] See sinking_laser_turrets.md.
 
 ### 1.6 Compare frames stay CPU-exact
 

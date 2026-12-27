@@ -111,6 +111,13 @@ class Random2Class {
 		{
 			stream.Serialize(Index1);
 			stream.Serialize(Index2);
+			// Both positions lie inside the table.
+			if (stream.Is_Loading() && ((unsigned)Index1 >= TABLE_SIZE || (unsigned)Index2 >= TABLE_SIZE)) {
+				Index1 = 0;
+				Index2 = 103;
+				stream.Fail();
+				return;
+			}
 			stream.Serialize(Table);
 		}
 
@@ -207,7 +214,13 @@ int Pick_Random_Number(T & generator, int minval, int maxval)
 	**	limited to the range of significant bits returned by the
 	**	random number algorithm.
 	*/
-	int magnitude = maxval - minval;
+	int magnitude = int(unsigned(maxval) - unsigned(minval));
+
+	// A range too wide for an int is cut to one that fits.
+	if (magnitude < 0) {
+		magnitude = 0x7FFFFFFE;
+	}
+
 	int highbit = T::SIGNIFICANT_BITS-1;
 	while ((magnitude & (1 << highbit)) == 0 && highbit > 0) {
 		highbit--;

@@ -42,4 +42,4 @@ The loop survives a deletion: the waypoint the path returns to keeps its place w
 
 ## Sending objects along a path
 
-An order given by clicking a waypoint's cell with objects selected becomes an order along that path, starting at that waypoint: a move order follows the path, an attack or harvest order attacks along it, an enter or capture order enters along it, and the guard-area order, with Control and Alt held, patrols it. The object then repeats the same click at each waypoint in turn, shifting it to a nearby cell when the waypoint's own cell is occupied or cannot be reached.
+An order given by clicking a waypoint's cell with objects selected becomes an order along that path, starting at that waypoint: a move order follows the path, an attack or harvest order attacks along it, an enter or capture order enters along it, and the guard-area order, with Control and Alt held, patrols it. The object then repeats the same click at each waypoint in turn, shifting it to a nearby cell when the waypoint's own cell is occupied or cannot be reached. An object on patrol that finds no such cell does not set out for that waypoint.

@@ -205,6 +205,13 @@ struct MPlayerScoreType {
 	int Score[MAX_MULTI_GAMES];
 };
 
+// Whether a seat's player is still there, as far as this machine knows.
+enum SeatAbsenceType : unsigned char {
+	SEAT_PRESENT,					// or nothing known
+	SEAT_LOST,						// silent on the loading or the out-of-sync screen; settled once the match runs
+	SEAT_LEFT						// signed off, voted out, or out of step with this machine
+};
+
 #pragma pack(1)
 //...........................................................................
 // This is a "node", used for the lists of available games & players.  The
@@ -232,6 +239,7 @@ struct NodeNameType {
 			int Personality;			// playing style asked for (AIPersonalityIndex); -1 = the session default
 			unsigned AlliesMask;		// seats allied with, one bit per seat index
 			bool IsObserver;			// watches rather than plays; the house it becomes starts defeated
+			SeatAbsenceType Absence;	// the seat stays until the running match removes the player
 		} Player;
 		struct {
 			unsigned int LastTime;		// last time we heard from this guy
@@ -482,6 +490,8 @@ struct GameOptionsType {
 	bool		FriendlyFire;		// Damage from the victim's own house or an ally lands (the original game); off turns it away (FriendlyFire::Spares). Only a multiplayer or skirmish match offers it.
 	bool		SharedCredits;		// Mutual allies spend from one pool of credits (teamfunds.h). Only a multiplayer or skirmish match offers it.
 	bool		BuildOffAlly;		// Mutual allies may build adjacent to eligible allied structures (allybuild.h).
+	bool		AmbientTrains;		// Live ambient trains run along map railways in Definitive skirmish and multiplayer matches (railtraffic.h).
+	bool		UrbanCivilians;		// Urban pedestrian crowds, civilian traffic, and emergency responders run in Definitive skirmish and multiplayer matches (simcrowd.h, roadtraffic.h).
 	bool		ShrinkingZone;		// Sole Survivor: the safe zone shrinks and what stays outside is destroyed (ZoneMode); the lobby row "Shrinking zone".
 	bool		MCVRedeploy;		/// A construction yard can be sold back into an MCV.
 	bool		CoachMode;			// A defeated player keeps allied vision and private chat, and gets no map reveal.
@@ -627,8 +637,12 @@ class SessionClass
 
 		// How long this machine waits on another, in game ticks. Each machine keeps its own: the
 		// waits decide when this machine gives up, never what the match computes.
-		int ConnTimeout;			/// no loading progress from a machine before it is dropped
+		int ConnTimeout;			/// no loading progress from a machine before it is marked as lost
 		int ReconnectTimeout;		/// silence from a machine, once playing, before it is dropped
+
+		// Counts the reports of machines that are still loading. One that lays out a random map again
+		// sends the same figure for a long time, so each report is a sign of life, whatever it says.
+		unsigned LoadReports;
 
 		int			DesiredFrameRate;
 
@@ -658,8 +672,9 @@ class SessionClass
 
 		/*
 		 * These identify the host of an internet game, the machine that hands the network
-		 * timings down to everyone else. The name is learned from the chat channel and the
-		 * ID is filled in once that name is matched to a player, so it is -1 until then.
+		 * timings down to everyone else. The name comes from the launch file, or from the host's
+		 * announcement when the file has none, and the ID is filled in once that name is matched
+		 * to a player, so it is -1 until then. When the host has gone they name its successor.
 		 */
 		char MasterPlayerName[MPLAYER_NAME_MAX + 1];
 		int MasterPlayerID;

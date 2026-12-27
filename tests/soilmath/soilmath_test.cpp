@@ -40,6 +40,24 @@ int main()
 	Check(Mean_Level(3, 13) == 4.0f, "a steep ramp lifts it by a level");
 	Check(Mean_Level(2, 99) == 2.0f && Mean_Level(2, -1) == 2.0f, "a ramp outside the table counts as flat");
 
+	Check(Corner_Mask(10, 0, 9, 0) == 15, "full crater floor cell marks all four corners");
+	Check(Corner_Mask(10, 0, 9, 9) == 1, "one-corner crater rim (10.0 -> 9.75) marks only the dropped corner");
+	Check(Corner_Mask(10, 0, 9, 1) == 9, "two-corner crater wall marks only the two dropped corners");
+	Check(Corner_Mask(10, 0, 10, 0) == 15, "unchanged fallback returns full mask");
+
+	bool ghost_flags_ok = true;
+	for (int k = 0; k < CliffMath::Look::SLABS; ++k) {
+		for (int qv = 0; qv <= CliffMath::Look::Q_STEPS; ++qv) {
+			float const sf = Soil_Ghost_Flag(k, qv);
+			int dk = -1, dq = -1;
+			bool is_soil = false;
+			ghost_flags_ok = ghost_flags_ok && sf <= 16777216.0f && Soil_Ghost_Decode(sf, dk, dq, is_soil) && is_soil && dk == k && dq == qv;
+			float const cf = CliffMath::Ghost_Flag(k, qv);
+			ghost_flags_ok = ghost_flags_ok && Soil_Ghost_Decode(cf, dk, dq, is_soil) && !is_soil && dk == k && dq == qv;
+		}
+	}
+	Check(ghost_flags_ok, "soil and cliff ghost flags round-trip exactly in 24-bit float integers");
+
 	Check(Look_Of(CAUSE_EXPLOSION, 4.0f, 3.0f) == LOOK_COLLAPSE, "a crater that lowers the ground collapses");
 	Check(Look_Of(CAUSE_STORM, 4.0f, 3.75f) == LOOK_COLLAPSE, "a storm bolt's crater collapses");
 	Check(Look_Of(CAUSE_METEOR, 4.0f, 3.5f) == LOOK_COLLAPSE, "a meteor's crater collapses");

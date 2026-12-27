@@ -32,6 +32,7 @@ struct SpawnRoomType
 {
 	std::string Self;
 	bool Host = false;
+	std::string HostName;	// The Name of the host's seat in Players; empty when it is not known.
 	int GameID = 0;
 	int Seed = 0;
 	std::string MapName;

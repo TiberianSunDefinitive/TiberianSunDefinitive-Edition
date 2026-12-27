@@ -65,9 +65,7 @@ Structures costing enough relative to [`[AudioVisual] ShakeScreen`](/keys/shakes
 
 A vehicle whose artwork declares [`DeathFrames`](/keys/deathframes/) is not finished by the hit. It is put back to one point of strength, left standing where it is, and plays a wreck animation until its counter passes [`MaxDeathCounter`](/keys/maxdeathcounter/); only then is the explosion animation created and the vehicle taken off the map. Nothing else in this section is reached on that path — no passengers thrown clear, no crew, no crate — and [`CrewEscape`](/keys/crewescape/) covers the survivor that is passed over.
 
-:::danger[A wreck playing a death animation can be killed over and over]
-The wreck is still on the map, still holding its cell, and nothing records that it has already died. Every further hit that takes its one point off drives it to zero again, books the kill again — score for the attacker, experience toward the attacker's next rank, and another entry in both houses' loss and kill tallies — runs the whole shared step again, and puts the wreck back to one point. A vehicle standing in sustained fire therefore sheds a fresh batch of [`DebrisTypes`](/keys/debristypes/) wreckage, and an `Explodes=yes` one a fresh collateral blast, for every hit it absorbs while the animation plays. The destroyed trigger event is spared this, because a vehicle never springs it.
-:::
+Further hits while the animation plays do nothing to the wreck. They book no second kill, throw no fresh wreckage and set off no further blast.
 
 A vehicle finished outright takes one of three exits, and the first that applies wins:
 

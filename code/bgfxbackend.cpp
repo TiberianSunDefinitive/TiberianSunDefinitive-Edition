@@ -45,7 +45,10 @@
 #include "gputerrain.h"
 #include "hdrdisplay.h"
 #include "hdrencode.h"
+#include "waterdisp.h"
 #include "worldfilter.h"
+#include "gpumesh.h"
+#include "gpumuzzle.h"
 #include "zoomdetail.h"
 
 #include "opents/subsystems/rhi_framegraph.hpp"
@@ -87,43 +90,54 @@ static const bgfx::EmbeddedShader _EmbeddedShaders[] = {
 // interface sprite layer, overlay lines and keyed CPU overlay in the GPU world view), then the
 // soft shroud. So no weather grade reaches the interface, the tracers or the glows.
 static const bgfx::ViewId VIEW_SCENE_UPLOAD  = 0;
-static const bgfx::ViewId VIEW_LIGHT         = 1;
-static const bgfx::ViewId VIEW_WORLD         = 2;
-static const bgfx::ViewId VIEW_OBJECTS       = 3;	// Shadow-mode sprites over the GPU terrain (gpusprite.cpp).
+// Displaced water (waterdisp.h): its fixed steps and the resolve, WaterDisp::VIEWS views, before all that draws water.
+static const bgfx::ViewId VIEW_WAVES         = 1;	// ... to 6.
+static const bgfx::ViewId VIEW_LIGHT         = 7;
+static const bgfx::ViewId VIEW_WORLD         = 8;
+// Directional orthographic shadow map for 3D buildings and vehicles (gpumesh.h).
+static const bgfx::ViewId VIEW_MESH_SHADOW   = 9;
+// Pictures of the 3D vehicles that are laid into the object view as pictures: cloaked and digging ones (gpumesh.h).
+static const bgfx::ViewId VIEW_MESH_TILES    = 10;
+// GPU world view: the depth of what flies, alone, for its own jets, lights and trails (gpusprite.h GpuSprite_Set_Air_Cover); first of the
+// sprites' views, so it makes the voxels' images the later ones draw. The views after these two moved by two (2026-12-24).
+static const bgfx::ViewId VIEW_AIR           = 11;
+static const bgfx::ViewId VIEW_OBJECTS       = 12;	// Shadow-mode sprites over the GPU terrain (gpusprite.cpp).
 // GPU world view: sprites' baked material maps into the partial G-buffer, after the object view
 // (gpusprite.cpp; docs/gpu_material_maps.md section 4). Views 4 and up moved by one (2026-11-15).
-static const bgfx::ViewId VIEW_MATERIAL      = 4;
+static const bgfx::ViewId VIEW_MATERIAL      = 13;
 // GPU world view: units, infantry and aircraft upside down for the reflection pass (gpusprite.h GpuSprite_Set_Mirror;
 // drawn before the world view shows, which reads them). Views 5 and up moved by one (2026-12-04).
-static const bgfx::ViewId VIEW_MIRROR        = 5;
-static const bgfx::ViewId VIEW_UI_SPRITES    = 6;	// GPU world view: the interface sprite layer (gpusprite.cpp).
-static const bgfx::ViewId VIEW_WORLD_BASE    = 7;	// GPU world view: the world target and water reflections into RT_SCENE, before VIEW_MUTANT_FX/VIEW_WORLD_SHOW.
-static const bgfx::ViewId VIEW_MUTANT_FX     = 8;	// Quarter-res Mutated light field prepass, before VIEW_WORLD_SHOW.
-static const bgfx::ViewId VIEW_GODRAYS       = 9;	// Half-res volumetric god-ray march (Method A), before VIEW_WORLD_SHOW.
-static const bgfx::ViewId VIEW_WORLD_SHOW    = 10;	// GPU world view: scene FX, world lights, and the weather into RT_SCENE.
-static const bgfx::ViewId VIEW_POST_HAZE     = 11;
-static const bgfx::ViewId VIEW_POST          = 12;
+static const bgfx::ViewId VIEW_MIRROR        = 14;
+static const bgfx::ViewId VIEW_UI_SPRITES    = 15;	// GPU world view: the interface sprite layer (gpusprite.cpp).
+static const bgfx::ViewId VIEW_WORLD_1X      = 16;	// Native HD zoom: box-downsample supersampled _RtWorldColor into 1x _ZoomBaseTarget.
+static const bgfx::ViewId VIEW_WORLD_BASE    = 17;	// GPU world view: the world target and water reflections into RT_SCENE, before VIEW_MUTANT_FX/VIEW_WORLD_SHOW.
+static const bgfx::ViewId VIEW_MUTANT_FX     = 18;	// Quarter-res Mutated light field prepass, before VIEW_WORLD_SHOW.
+static const bgfx::ViewId VIEW_GODRAYS       = 19;	// Half-res volumetric god-ray march (Method A), before VIEW_WORLD_SHOW.
+static const bgfx::ViewId VIEW_WORLD_SHOW    = 20;	// GPU world view: scene FX, world lights, and the weather into RT_SCENE.
+static const bgfx::ViewId VIEW_POST_HAZE     = 21;
+static const bgfx::ViewId VIEW_POST          = 22;
 // GPU world view, simulated HDR (gpulight.h GpuLight_Submit_Hdr): the FLASH lights' energy into
 // a float target, then the bloom chain (four levels down, three up). Read by the resolve in
 // VIEW_POST_OVERLAYS. Nothing is submitted to them without a flash in view.
-static const bgfx::ViewId VIEW_HDR_ENERGY    = 13;
-static const bgfx::ViewId VIEW_HDR_BLOOM0    = 14;	// ... to 20 (GPU_LIGHT_BLOOM_VIEWS).
+static const bgfx::ViewId VIEW_HDR_ENERGY    = 23;
+static const bgfx::ViewId VIEW_HDR_BLOOM0    = 24;	// ... to 30 (GPU_LIGHT_BLOOM_VIEWS).
 // Dim the finished scene before VIEW_POST_OVERLAYS so blits in VIEW_POST_OVERLAYS (such as
 // GpuLight_Submit_Hdr_Resolve's _BaseCopy) read the already-dimmed scene instead of the full-bright copy.
-static const bgfx::ViewId VIEW_WORLD_DIM     = 21;
-static const bgfx::ViewId VIEW_POST_OVERLAYS = 22;
-static const bgfx::ViewId VIEW_ZOOM          = 23;	// Observer camera zoom: the finished scene magnified (Submit_Tactical_Zoom).
-static const bgfx::ViewId VIEW_PRESCALE      = 24;
-static const bgfx::ViewId VIEW_PRESENT       = 25;
+static const bgfx::ViewId VIEW_WORLD_DIM     = 31;
+static const bgfx::ViewId VIEW_POST_OVERLAYS = 32;
+static const bgfx::ViewId VIEW_ZOOM          = 33;	// Observer camera zoom: the finished scene magnified (Submit_Tactical_Zoom).
+static const bgfx::ViewId VIEW_PRESCALE      = 34;
+static const bgfx::ViewId VIEW_PRESENT       = 35;
 // Movie frame reconstruction (gpumovie.cpp) and its read-back copy. The views keep their natural
 // order: bgfx::setViewOrder shifts every blit relative to the draws, so a blit would run after
 // its own view's draws (or, in a movie frame, before every draw). The read-back takes the last
 // view id so it runs after the movie draw.
-static const bgfx::ViewId VIEW_MOVIE         = 26;
+static const bgfx::ViewId VIEW_MOVIE         = 36;
 static const bgfx::ViewId VIEW_MOVIE_READ    = 255;
 // HDR10 output: VIEW_PRESENT draws the SDR frame into _SdrTarget and this view encodes it into the
 // back buffer (its blit, which runs before its draw, copies a screenshot out of _SdrTarget).
-static const bgfx::ViewId VIEW_HDR_ENCODE    = 27;
+static const bgfx::ViewId VIEW_HDR_ENCODE    = 37;
+static_assert(VIEW_WAVES + WaterDisp::VIEWS == VIEW_LIGHT, "the water steps' views end where the light view begins");
 
 /*
  * HDR10 output (hdrencode.h, docs: modernization/docs/hdr_output.md). Off, or on a renderer without
@@ -305,11 +319,15 @@ static int _ShroudW = 0;
 static int _ShroudH = 0;
 static float _ShroudUV[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 static unsigned int _ShroudHaze = 0xFFFFFFFF;
-static float _ShroudParams[7 * 4] = {};				// fs_shroud.sc: u_shMask, u_shEdge, u_shBorder, u_shRamp, u_shApron, u_shInner, u_shOuter (Backend_Set_Shroud_Params).
+static float _ShroudParams[9 * 4] = {};				// fs_shroud.sc: u_shMask, u_shEdge, u_shBorder, u_shRamp, u_shApron, u_shInner, u_shOuter, u_shOpen, u_shHaze (Backend_Set_Shroud_Params).
 static bgfx::UniformHandle _SharpUniform = BGFX_INVALID_HANDLE;	// fs_present_sharp.sc: u_sharp.
 static bgfx::UniformHandle _SharpClampUniform = BGFX_INVALID_HANDLE;	// fs_present_sharp.sc: u_sharpClamp.
-static int const SHROUD_VEC4 = 7;
-static bgfx::UniformHandle _ShroudUniforms[SHROUD_VEC4 + 1] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };	// Seven vec4 and the mask sampler (s_mask, stage 1).
+static bgfx::UniformHandle _ZoomHdUniform = BGFX_INVALID_HANDLE;	// fs_present_sharp.sc: u_zoomHd.
+static bgfx::UniformHandle _ZoomHdScaleUniform = BGFX_INVALID_HANDLE;	// fs_present_sharp.sc: u_zoomHdScale.
+static bgfx::UniformHandle _ZoomWorldHdSampler = BGFX_INVALID_HANDLE;	// fs_present_sharp.sc: s_zoomWorldHd (slot 1).
+static bgfx::UniformHandle _ZoomWorld1xSampler = BGFX_INVALID_HANDLE;	// fs_present_sharp.sc: s_zoomWorld1x (slot 2).
+static int const SHROUD_VEC4 = 9;
+static bgfx::UniformHandle _ShroudUniforms[SHROUD_VEC4 + 1] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };	// Nine vec4 and the mask sampler (s_mask, stage 1).
 static int _ShroudFreshPresents = 0;
 static bool _ShroudHeld = false;
 // The soft shroud's wide tail (Soft edge width past 1.2): RG8 coverage on the mask's texel grid, fs_shroud.sc s_wide, stage 2.
@@ -367,6 +385,12 @@ static int _ZoomDst[4] = { 0, 0, 0, 0 };
 static bgfx::FrameBufferHandle _ZoomTarget = BGFX_INVALID_HANDLE;
 static int _ZoomTargetW = 0;
 static int _ZoomTargetH = 0;
+static bgfx::FrameBufferHandle _ZoomBaseTarget = BGFX_INVALID_HANDLE;
+static int _ZoomBaseW = 0;
+static int _ZoomBaseH = 0;
+static bool _ZoomBaseReady = false;
+static int _ZoomWorldSs = 1;
+static bool _HdZoomActive = false;
 // Camera zoom under a pop-up (Backend_Set_Tactical_Zoom_Popup): the battlefield behind a dialog
 // or shell screen is the last zoomed frame presented without one, kept in _ZoomTarget, and the
 // pop-up present is drawn into its own target so that picture survives.
@@ -1265,7 +1289,10 @@ static void Build_Convert_Table(void)
 /// clamp is the min and max texture coordinate the taps may reach, or null for the whole texture.
 /// </summary>
 /// <returns>False, with nothing submitted, when the program is not available.</returns>
-static bool Submit_Sharp(bgfx::ViewId view, float const * sharpparams, float const * clamp)
+static bool Submit_Sharp(bgfx::ViewId view, float const * sharpparams, float const * clamp,
+	float const * zoomhd = nullptr, float const * zoomhd_scale = nullptr,
+	bgfx::TextureHandle tex_hd = BGFX_INVALID_HANDLE, uint32_t flags_hd = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP,
+	bgfx::TextureHandle tex_1x = BGFX_INVALID_HANDLE, uint32_t flags_1x = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP)
 {
 	uint16_t sharp_idx = bgfx::kInvalidHandle;
 	if (!GpuPost_Get_Present_Sharp_Program(&sharp_idx)) {
@@ -1277,9 +1304,26 @@ static bool Submit_Sharp(bgfx::ViewId view, float const * sharpparams, float con
 	if (!bgfx::isValid(_SharpClampUniform)) {
 		_SharpClampUniform = bgfx::createUniform("u_sharpClamp", bgfx::UniformType::Vec4);
 	}
-	float const none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };	// z <= x: no clamp.
+	if (!bgfx::isValid(_ZoomHdUniform)) {
+		_ZoomHdUniform = bgfx::createUniform("u_zoomHd", bgfx::UniformType::Vec4);
+	}
+	if (!bgfx::isValid(_ZoomHdScaleUniform)) {
+		_ZoomHdScaleUniform = bgfx::createUniform("u_zoomHdScale", bgfx::UniformType::Vec4);
+	}
+	if (!bgfx::isValid(_ZoomWorldHdSampler)) {
+		_ZoomWorldHdSampler = bgfx::createUniform("s_zoomWorldHd", bgfx::UniformType::Sampler);
+	}
+	if (!bgfx::isValid(_ZoomWorld1xSampler)) {
+		_ZoomWorld1xSampler = bgfx::createUniform("s_zoomWorld1x", bgfx::UniformType::Sampler);
+	}
+	float const none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };	// z <= x: no clamp; u_zoomHd.x == 0: normal sharp bilinear.
 	bgfx::setUniform(_SharpUniform, sharpparams);
 	bgfx::setUniform(_SharpClampUniform, clamp != nullptr ? clamp : none);
+	bgfx::setUniform(_ZoomHdUniform, zoomhd != nullptr ? zoomhd : none);
+	bgfx::setUniform(_ZoomHdScaleUniform, zoomhd_scale != nullptr ? zoomhd_scale : none);
+	bgfx::TextureHandle const fallback = bgfx::isValid(_FrameTexture) ? _FrameTexture : tex_hd;
+	bgfx::setTexture(1, _ZoomWorldHdSampler, bgfx::isValid(tex_hd) ? tex_hd : fallback, flags_hd);
+	bgfx::setTexture(2, _ZoomWorld1xSampler, bgfx::isValid(tex_1x) ? tex_1x : fallback, flags_1x);
 	bgfx::ProgramHandle const sharp_program = { sharp_idx };
 	bgfx::submit(view, sharp_program);
 	return(true);
@@ -2149,7 +2193,7 @@ static void Submit_Shroud_Overlay(bgfx::ViewId view, int destx, int desty, int d
 		return;
 	}
 	bgfx::ProgramHandle const mask_program = { program_idx };
-	static char const * const names[SHROUD_VEC4] = { "u_shMask", "u_shEdge", "u_shBorder", "u_shRamp", "u_shApron", "u_shInner", "u_shOuter" };
+	static char const * const names[SHROUD_VEC4] = { "u_shMask", "u_shEdge", "u_shBorder", "u_shRamp", "u_shApron", "u_shInner", "u_shOuter", "u_shOpen", "u_shHaze" };
 	for (int i = 0; i < SHROUD_VEC4; i++) {
 		if (!bgfx::isValid(_ShroudUniforms[i])) {
 			_ShroudUniforms[i] = bgfx::createUniform(names[i], bgfx::UniformType::Vec4);
@@ -2470,7 +2514,9 @@ static void Submit_World_View(bgfx::ViewId view, OverlayPiece const * pieces, in
 	Set_View_Transform(view, _FrameWidth, _FrameHeight);
 	bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
 
-	bgfx::TextureHandle const world = { tex_idx };
+	bgfx::TextureHandle const world = (_ZoomBaseReady && bgfx::isValid(_ZoomBaseTarget))
+		? bgfx::getTexture(_ZoomBaseTarget)
+		: bgfx::TextureHandle{ tex_idx };
 	bool const flipv = bgfx::getCaps()->originBottomLeft;
 	uint64_t const state = BGFX_STATE_WRITE_RGB;
 	bool const shaken = (_WorldShakeX != 0 || _WorldShakeY != 0);
@@ -2675,6 +2721,14 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 		}
 		if (light_count > 0) {
 			GpuPost_Submit_Light_Fx(view, world_x, world_y, light_pieces, light_count, brightness);
+			// The 3D vehicles' muzzle flames; those over the magnified 1x scene are drawn with their guns (GpuMesh_Submit_Zoom).
+			if (GpuMuzzle_Has_Draws() && (_HdZoomActive || !Zoom_Detail_On())) {
+				uint16_t flame_depth = bgfx::kInvalidHandle;
+				if (!GpuTerrain_Get_World_Depth(&flame_depth)) {
+					flame_depth = bgfx::kInvalidHandle;
+				}
+				GpuMuzzle_Submit_World(view, world_x, world_y, light_pieces, light_count, flame_depth, _WorldW, _WorldH, brightness);
+			}
 			GpuPost_Submit_Zone_Tint(view, world_x, world_y, light_pieces, light_count, brightness);
 		}
 	}
@@ -2690,9 +2744,9 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 	 */
 	Submit_Shroud_Overlay(view, 0, 0, _FrameWidth, _FrameHeight);
 
-	// With a world filter on, the world is alpha 0 here and every interface layer below writes its
-	// coverage into alpha, so the filter leaves the interface to the standard zoom (Submit_World_Filter).
-	bool const mark_interface = World_Filter_On() || Zoom_Detail_On();
+	// With a world filter or the HD resolve on, the world is alpha 0 here and every interface layer below writes
+	// its coverage into alpha, so both leave the interface to the standard zoom (Submit_Tactical_Zoom).
+	bool const mark_interface = World_Filter_On() || Zoom_Detail_On() || _HdZoomActive;
 	if (mark_interface && Ensure_Dim_Texture()) {
 		for (int pi = 0; pi < piece_count; pi++) {
 			OverlayPiece const & piece = pieces[pi];
@@ -2930,10 +2984,10 @@ static bool World_Filter_On(void)
 }
 
 
-/// Does this present's magnified battlefield get its full-detail structures? They read the scene's interface mark too.
+/// Does this present's magnified battlefield get its full-detail structures or 3D vehicles? They read the scene's interface mark too.
 static bool Zoom_Detail_On(void)
 {
-	return(_ZoomOn && !_ZoomPopup && ZoomDetail_Ready());
+	return(_ZoomOn && !_ZoomPopup && (ZoomDetail_Ready() || GpuMesh_Has_Draws()));
 }
 
 
@@ -3176,8 +3230,104 @@ void Backend_Take_Screen_Ui_Stats(unsigned int * tiles, unsigned int * updates, 
 }
 
 
+static void Destroy_Zoom_Base_Target(void)
+{
+	if (bgfx::isValid(_ZoomBaseTarget)) {
+		bgfx::destroy(_ZoomBaseTarget);
+		_ZoomBaseTarget = BGFX_INVALID_HANDLE;
+	}
+	_ZoomBaseW = 0;
+	_ZoomBaseH = 0;
+	_ZoomBaseReady = false;
+	_ZoomWorldSs = 1;
+}
+
+
+static bool Ensure_Zoom_Base_Target(int width, int height)
+{
+	if (bgfx::isValid(_ZoomBaseTarget) && _ZoomBaseW == width && _ZoomBaseH == height) {
+		return(true);
+	}
+	Destroy_Zoom_Base_Target();
+	const bgfx::Caps * caps = bgfx::getCaps();
+	if (width <= 0 || height <= 0 || width > caps->limits.maxTextureSize || height > caps->limits.maxTextureSize) {
+		return(false);
+	}
+	_ZoomBaseTarget = bgfx::createFrameBuffer((uint16_t)width, (uint16_t)height, bgfx::TextureFormat::BGRA8,
+		BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+	if (!bgfx::isValid(_ZoomBaseTarget)) {
+		return(false);
+	}
+	_ZoomBaseW = width;
+	_ZoomBaseH = height;
+	return(true);
+}
+
+
+static void Submit_World_1x_Downsample(int world_piece_count)
+{
+	_ZoomBaseReady = false;
+	_ZoomWorldSs = 1;
+#if OPENTS_GPU_TERRAIN
+	if (world_piece_count <= 0 || _WorldW <= 0 || _WorldH <= 0) {
+		return;
+	}
+	int const ss = GpuTerrain_Get_World_Supersample();
+	if (ss <= 1) {
+		return;
+	}
+	uint16_t world_idx = bgfx::kInvalidHandle;
+	if (!GpuTerrain_Get_World_Texture(&world_idx, nullptr, nullptr) || !Ensure_Zoom_Base_Target(_WorldW, _WorldH)) {
+		return;
+	}
+	bgfx::setViewFrameBuffer(VIEW_WORLD_1X, _ZoomBaseTarget);
+	bgfx::setViewRect(VIEW_WORLD_1X, 0, 0, uint16_t(_WorldW), uint16_t(_WorldH));
+	bgfx::setViewClear(VIEW_WORLD_1X, BGFX_CLEAR_NONE);
+	Set_View_Transform(VIEW_WORLD_1X, _WorldW, _WorldH);
+	bgfx::setViewMode(VIEW_WORLD_1X, bgfx::ViewMode::Sequential);
+
+	bgfx::TextureHandle const world_rt = { world_idx };
+	bool const flipv = bgfx::getCaps()->originBottomLeft;
+	unsigned int const bilinear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+	uint64_t const state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
+	float const vtop = flipv ? 1.0f : 0.0f;
+	float const vbot = flipv ? 0.0f : 1.0f;
+	if (ss >= 4 && GpuPost_Get_Present_Sharp_Program(nullptr) && TransientBuf::Avail_Vertices(6, _VertexLayout) >= 6) {
+		bgfx::TransientVertexBuffer buffer;
+		bgfx::allocTransientVertexBuffer(&buffer, 6, _VertexLayout);
+		BackendVertex * v = (BackendVertex *)buffer.data;
+		unsigned int const white = 0xFFFFFFFFu;
+		float const w = (float)_WorldW;
+		float const h = (float)_WorldH;
+		v[0] = { 0.0f, 0.0f, 0.0f, vtop, white };
+		v[1] = { w,    0.0f, 1.0f, vtop, white };
+		v[2] = { w,    h,    1.0f, vbot, white };
+		v[3] = { 0.0f, 0.0f, 0.0f, vtop, white };
+		v[4] = { w,    h,    1.0f, vbot, white };
+		v[5] = { 0.0f, h,    0.0f, vbot, white };
+		bgfx::setVertexBuffer(0, &buffer);
+		bgfx::setTexture(0, _TextureSampler, world_rt, bilinear);
+		bgfx::setState(state);
+		float const ds_sharp[4] = { float(_WorldW * ss), float(_WorldH * ss), 1.0f, 1.0f };
+		float const ds_mode[4] = { -1.0f, 0.0f, 0.0f, 0.0f };
+		if (Submit_Sharp(VIEW_WORLD_1X, ds_sharp, nullptr, ds_mode)) {
+			_ZoomBaseReady = true;
+			_ZoomWorldSs = ss;
+			return;
+		}
+	}
+	Submit_Quad(VIEW_WORLD_1X, world_rt, 0.0f, 0.0f, (float)_WorldW, (float)_WorldH, bilinear, flipv, state);
+	_ZoomBaseReady = true;
+	_ZoomWorldSs = ss;
+#else
+	(void)world_piece_count;
+#endif
+}
+
+
 static void Destroy_Zoom_Target(void)
 {
+	Destroy_Zoom_Base_Target();
 	if (bgfx::isValid(_ZoomTarget)) {
 		bgfx::destroy(_ZoomTarget);
 		_ZoomTarget = BGFX_INVALID_HANDLE;
@@ -3203,8 +3353,19 @@ static bool Ensure_Zoom_Target(int width, int height)
 	if (width <= 0 || height <= 0 || width > caps->limits.maxTextureSize || height > caps->limits.maxTextureSize) {
 		return(false);
 	}
-	_ZoomTarget = bgfx::createFrameBuffer((uint16_t)width, (uint16_t)height, bgfx::TextureFormat::BGRA8,
+	bgfx::TextureHandle const z_color = bgfx::createTexture2D((uint16_t)width, (uint16_t)height, false, 1, bgfx::TextureFormat::BGRA8,
 		BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+	bgfx::TextureHandle const z_depth = bgfx::createTexture2D((uint16_t)width, (uint16_t)height, false, 1, bgfx::TextureFormat::D24S8,
+		BGFX_TEXTURE_RT_WRITE_ONLY);
+	if (bgfx::isValid(z_color) && bgfx::isValid(z_depth)) {
+		bgfx::TextureHandle const atts[2] = { z_color, z_depth };
+		_ZoomTarget = bgfx::createFrameBuffer(2, atts, true);
+	} else {
+		if (bgfx::isValid(z_color)) bgfx::destroy(z_color);
+		if (bgfx::isValid(z_depth)) bgfx::destroy(z_depth);
+		_ZoomTarget = bgfx::createFrameBuffer((uint16_t)width, (uint16_t)height, bgfx::TextureFormat::BGRA8,
+			BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+	}
 	if (!bgfx::isValid(_ZoomTarget)) {
 		DebugString("Zoom target creation failed for %dx%d BGRA8\n", width, height);
 		return(false);
@@ -3240,7 +3401,10 @@ static bool Ensure_Zoom_Popup_Target(void)
 /// </summary>
 static void Submit_Region_Quad(bgfx::ViewId view, bgfx::TextureHandle texture, float x0, float y0, float x1, float y1,
 	float u0, float v0, float u1, float v1, unsigned int samplerflags, uint64_t state,
-	float const * sharpparams = nullptr, float const * sharpclamp = nullptr)
+	float const * sharpparams = nullptr, float const * sharpclamp = nullptr,
+	float const * zoomhd = nullptr, float const * zoomhd_scale = nullptr,
+	bgfx::TextureHandle tex_hd = BGFX_INVALID_HANDLE, uint32_t flags_hd = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP,
+	bgfx::TextureHandle tex_1x = BGFX_INVALID_HANDLE, uint32_t flags_1x = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP)
 {
 	if (TransientBuf::Avail_Vertices(6, _VertexLayout) < 6) {
 		return;
@@ -3258,7 +3422,7 @@ static void Submit_Region_Quad(bgfx::ViewId view, bgfx::TextureHandle texture, f
 	bgfx::setVertexBuffer(0, &buffer);
 	bgfx::setTexture(0, _TextureSampler, texture, samplerflags);
 	bgfx::setState(state);
-	if (sharpparams != nullptr && Submit_Sharp(view, sharpparams, sharpclamp)) {
+	if (sharpparams != nullptr && Submit_Sharp(view, sharpparams, sharpclamp, zoomhd, zoomhd_scale, tex_hd, flags_hd, tex_1x, flags_1x)) {
 		return;
 	}
 	bgfx::submit(view, _Program);
@@ -3471,7 +3635,7 @@ static bgfx::TextureHandle Submit_Tactical_Zoom(bgfx::TextureHandle scene)
 
 	bgfx::setViewFrameBuffer(VIEW_ZOOM, _ZoomTarget);
 	bgfx::setViewRect(VIEW_ZOOM, 0, 0, uint16_t(_FrameWidth), uint16_t(_FrameHeight));
-	bgfx::setViewClear(VIEW_ZOOM, BGFX_CLEAR_NONE);
+	bgfx::setViewClear(VIEW_ZOOM, BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
 	Set_View_Transform(VIEW_ZOOM, _FrameWidth, _FrameHeight);
 	bgfx::setViewMode(VIEW_ZOOM, bgfx::ViewMode::Sequential);
 
@@ -3496,7 +3660,16 @@ static bgfx::TextureHandle Submit_Tactical_Zoom(bgfx::TextureHandle scene)
 	float const zy = (float)_ZoomDst[3] / _ZoomSrc[3];
 	auto const whole = [](float value) { return(std::fabs(value - std::round(value)) < 0.001f); };
 	bool const exact = whole(zx) && whole(zy) && whole(_ZoomSrc[0]) && whole(_ZoomSrc[1]);
-	bool const sharp = !exact && GpuPost_Get_Present_Sharp_Program(nullptr);
+	bool const mark_world = Hdr_Raises_Highlights();
+	uint16_t world_hd_idx = bgfx::kInvalidHandle;
+#if OPENTS_GPU_TERRAIN
+	bool const has_hd_tex = _HdZoomActive && _ZoomBaseReady && bgfx::isValid(_ZoomBaseTarget)
+		&& _WorldW > 0 && _WorldH > 0 && GpuTerrain_Get_World_Texture(&world_hd_idx, nullptr, nullptr);
+#else
+	bool const has_hd_tex = false;
+#endif
+	bool const hd_zoom = has_hd_tex && GpuPost_Get_Present_Sharp_Program(nullptr);
+	bool const sharp = hd_zoom || (!exact && GpuPost_Get_Present_Sharp_Program(nullptr));
 	float const sharp_params[4] = { fw, fh, zx, zy };
 	float const left = std::floor(_ZoomSrc[0]) + 0.5f;
 	float const right = std::ceil(_ZoomSrc[0] + _ZoomSrc[2] - 0.001f) - 0.5f;
@@ -3506,26 +3679,70 @@ static bgfx::TextureHandle Submit_Tactical_Zoom(bgfx::TextureHandle scene)
 	float const vbottom = flipv ? 1.0f - bottom / fh : bottom / fh;
 	float const sharp_clamp[4] = { left / fw, std::min(vtop, vbottom), std::max(left / fw, right / fw), std::max(vtop, vbottom) };
 	unsigned int const bilinear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+
+	float zoom_hd_params[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	float zoom_hd_scale[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	bgfx::TextureHandle tex_hd = BGFX_INVALID_HANDLE;
+	bgfx::TextureHandle tex_1x = BGFX_INVALID_HANDLE;
+	uint32_t flags_hd = bilinear;
+	if (hd_zoom) {
+		float const wx = float(_WorldX + _WorldShakeX);
+		float const wy = float(_WorldY + _WorldShakeY);
+		float const ww = float(_WorldW);
+		float const wh = float(_WorldH);
+		float const ss = float(std::max(_ZoomWorldSs, 1));
+		bool const exact_hd = whole(zx / ss) && whole(zy / ss)
+			&& whole((_ZoomSrc[0] - wx) * ss) && whole((_ZoomSrc[1] - wy) * ss);
+		zoom_hd_params[0] = 1.0f;
+		zoom_hd_params[1] = world_marked ? 1.0f : 0.0f;
+		zoom_hd_params[2] = fw / ww;
+		zoom_hd_params[3] = fh / wh;
+		zoom_hd_scale[0] = -wx / ww;
+		zoom_hd_scale[1] = flipv ? (1.0f - (fh - wy) / wh) : (-wy / wh);
+		zoom_hd_scale[2] = mark_world ? 1.0f : 0.0f;
+		zoom_hd_scale[3] = 0.0f;
+		tex_hd = bgfx::TextureHandle{ world_hd_idx };
+		tex_1x = bgfx::getTexture(_ZoomBaseTarget);
+		flags_hd = exact_hd ? point : bilinear;
+	}
+
 	Submit_Region_Quad(VIEW_ZOOM, scene,
 		(float)_ZoomDst[0], (float)_ZoomDst[1], (float)(_ZoomDst[0] + _ZoomDst[2]), (float)(_ZoomDst[1] + _ZoomDst[3]),
 		u0, v0, u1, v1, sharp ? bilinear : point, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A,
-		sharp ? sharp_params : nullptr, sharp ? sharp_clamp : nullptr);
-	Submit_World_Filter(scene, zx, zy, exact, world_marked);
-	if (world_marked && Zoom_Detail_On()) {
-		bool const snap = WorldFilter::Active(_WfScaler, _WfSharpen) && WorldFilter::Snaps_Origin(_WfScaler);
-		ZoomDetail_Submit(VIEW_ZOOM, scene.idx, _FrameWidth, _FrameHeight,
-			_ZoomSrc[0] + (snap ? (float)WorldFilter::Snap_Shift(_WfOriginX, zx) : 0.0f), _ZoomSrc[1] + (snap ? (float)WorldFilter::Snap_Shift(_WfOriginY, zy) : 0.0f), zx, zy,
-			_WorldX + _WorldShakeX, _WorldY + _WorldShakeY, _ZoomDst[0], _ZoomDst[1], _ZoomDst[2], _ZoomDst[3]);
+		sharp ? sharp_params : nullptr, sharp ? sharp_clamp : nullptr,
+		hd_zoom ? zoom_hd_params : nullptr, hd_zoom ? zoom_hd_scale : nullptr,
+		tex_hd, flags_hd, tex_1x, bilinear);
+	// The HD resolve shows the battlefield at its own detail; the passes below draw from the 1x scene and would cover it.
+	if (!hd_zoom) {
+		Submit_World_Filter(scene, zx, zy, exact, world_marked);
+		if (world_marked && Zoom_Detail_On()) {
+			bool const snap = WorldFilter::Active(_WfScaler, _WfSharpen) && WorldFilter::Snaps_Origin(_WfScaler);
+			float const zsrc_x = _ZoomSrc[0] + (snap ? (float)WorldFilter::Snap_Shift(_WfOriginX, zx) : 0.0f);
+			float const zsrc_y = _ZoomSrc[1] + (snap ? (float)WorldFilter::Snap_Shift(_WfOriginY, zy) : 0.0f);
+			if (ZoomDetail_Ready()) {
+				ZoomDetail_Submit(VIEW_ZOOM, scene.idx, _FrameWidth, _FrameHeight,
+					zsrc_x, zsrc_y, zx, zy,
+					_WorldX + _WorldShakeX, _WorldY + _WorldShakeY, _ZoomDst[0], _ZoomDst[1], _ZoomDst[2], _ZoomDst[3]);
+			}
+			if (GpuMesh_Has_Draws()) {
+				uint16_t wdepth_idx = bgfx::kInvalidHandle;
+				if (GpuTerrain_Get_World_Depth(&wdepth_idx)) {
+					GpuMesh_Submit_Zoom(VIEW_ZOOM, bgfx::getTexture(_ZoomTarget).idx, scene.idx, wdepth_idx,
+						_FrameWidth, _FrameHeight, _WorldW, _WorldH,
+						zsrc_x, zsrc_y, zx, zy,
+						_WorldX + _WorldShakeX, _WorldY + _WorldShakeY, _ZoomDst[0], _ZoomDst[1], _ZoomDst[2], _ZoomDst[3]);
+				}
+			}
+		}
 	}
 
 	/*
 	 * HDR10 with highlights raised: the scene's alpha is the world mask (Submit_World_Interface). The sharp
-	 * program writes alpha 1, so the mask is magnified once more, point sampled, alpha only, and the
-	 * interface layer below writes its coverage: the same pixels are raised at every zoom, and never the
-	 * interface. Without HDR10 nothing here changes.
+	 * program writes alpha 1 (unless hd_zoom already wrote ui_cov), so the mask is magnified once more, point
+	 * sampled, alpha only, and the interface layer below writes its coverage: the same pixels are raised at
+	 * every zoom, and never the interface. Without HDR10 nothing here changes.
 	 */
-	bool const mark_world = Hdr_Raises_Highlights();
-	if (mark_world && sharp) {
+	if (mark_world && sharp && !hd_zoom) {
 		Submit_Region_Quad(VIEW_ZOOM, scene,
 			(float)_ZoomDst[0], (float)_ZoomDst[1], (float)(_ZoomDst[0] + _ZoomDst[2]), (float)(_ZoomDst[1] + _ZoomDst[3]),
 			u0, v0, u1, v1, point, BGFX_STATE_WRITE_A);
@@ -3542,6 +3759,7 @@ static bgfx::TextureHandle Submit_Tactical_Zoom(bgfx::TextureHandle scene)
 
 	// Menus and dialogs painted over the battlefield are not part of it: they stay as drawn.
 	Submit_Zoom_Exclusions(fw, fh);
+	GpuShell_Submit_Hud_Cameos(VIEW_ZOOM, _FrameWidth, _FrameHeight);
 	GpuShell_Submit_Hud_Super(VIEW_ZOOM, _FrameWidth, _FrameHeight);
 	_ZoomHeldValid = true;
 
@@ -4040,13 +4258,11 @@ void Backend_Shutdown(void)
 			uniform = BGFX_INVALID_HANDLE;
 		}
 	}
-	if (bgfx::isValid(_SharpUniform)) {
-		bgfx::destroy(_SharpUniform);
-		_SharpUniform = BGFX_INVALID_HANDLE;
-	}
-	if (bgfx::isValid(_SharpClampUniform)) {
-		bgfx::destroy(_SharpClampUniform);
-		_SharpClampUniform = BGFX_INVALID_HANDLE;
+	for (bgfx::UniformHandle * u : { &_SharpUniform, &_SharpClampUniform, &_ZoomHdUniform, &_ZoomHdScaleUniform, &_ZoomWorldHdSampler, &_ZoomWorld1xSampler }) {
+		if (bgfx::isValid(*u)) {
+			bgfx::destroy(*u);
+			*u = BGFX_INVALID_HANDLE;
+		}
 	}
 	for (bgfx::UniformHandle & uniform : _WfUniform) {
 		if (bgfx::isValid(uniform)) {
@@ -4972,7 +5188,10 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 		GpuSprite_Set_Ui_View(VIEW_UI_SPRITES);
 		GpuSprite_Set_Material_View(VIEW_MATERIAL);
 		GpuSprite_Set_Mirror_View(VIEW_MIRROR);
-		GpuTerrain_Submit_Shadow(VIEW_LIGHT, VIEW_WORLD, VIEW_OBJECTS, VIEW_PRESENT);
+		GpuMesh_Set_Shadow_View(VIEW_MESH_SHADOW);
+		GpuMesh_Set_Tile_View(VIEW_MESH_TILES, (_ZoomOn && !_ZoomPopup && _ZoomSrc[2] > 0.0f) ? (float)_ZoomDst[2] / _ZoomSrc[2] : 1.0f);
+		GpuSprite_Set_Air_View(VIEW_AIR);
+		GpuTerrain_Submit_Shadow(VIEW_WAVES, VIEW_LIGHT, VIEW_WORLD, VIEW_OBJECTS, VIEW_PRESENT);
 		// GPU world view effects drawn over the sprites into the world target (smoke, dust,
 		// sparks, flashes, rings, glow lines): nothing unless the sprite pass drew this present.
 		GpuPost_Submit_World_Fx();
@@ -4991,6 +5210,9 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 	Flush_Frame_Uploads(world_pieces, _WorldOverlayKeyed ? 0 : world_piece_count);
 
 	if (use_scene) {
+		Submit_World_1x_Downsample(world_piece_count);
+		_HdZoomActive = _ZoomBaseReady && _ZoomOn && !_ZoomPopup && GpuPost_Get_Present_Sharp_Program(nullptr);
+
 		bgfx::setViewFrameBuffer(VIEW_SCENE_UPLOAD, _SceneTarget);
 		bgfx::setViewRect(VIEW_SCENE_UPLOAD, 0, 0, uint16_t(_FrameWidth), uint16_t(_FrameHeight));
 		bgfx::setViewClear(VIEW_SCENE_UPLOAD, BGFX_CLEAR_COLOR, 0x000000FF);
@@ -5052,7 +5274,10 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 			// World lights, volumetric god rays (Method A), and water mist/plumes at full brightness; one dim quad scales the world before Submit_World_Interface.
 			if (lit_count > 0) {
 				GpuLight_Submit(GPU_LIGHT_WORLD, VIEW_WORLD_SHOW, world_x, world_y, depth_idx, world_idx, light_pieces, lit_count, 1.0f);
-				// Volumetric god rays deprecated and disabled.
+				// Sunbeams after rain and in misty twilight: wanted in the Pacific Northwest alone (tactical.cpp Gpu_GodRays_Enabled).
+				if (GpuLight_God_Rays_Wanted() && GpuLight_Submit_God_Rays_March(VIEW_GODRAYS, _WorldW, _WorldH, depth_idx)) {
+					GpuLight_Submit_God_Rays_Composite(VIEW_WORLD_SHOW, world_x, world_y, depth_idx, light_pieces, lit_count, 1.0f);
+				}
 				GpuTerrain_Submit_Water_Fx(1, VIEW_WORLD_SHOW, world_x, world_y, light_pieces, lit_count);
 			}
 		}
@@ -5125,6 +5350,13 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 			// The Tiberium haze and the glows are cut at the map edge here as well as where they are made, so no source
 			// whatever its reach can show them in the black beyond it.
 			int const post_count = Clip_Pieces_To_Map(post_pieces, piece_count);
+			uint16_t geom_idx = bgfx::kInvalidHandle;
+#if OPENTS_GPU_TERRAIN
+			if (world_piece_count <= 0 || !GpuTerrain_Get_World_Geom(&geom_idx)) {
+				geom_idx = bgfx::kInvalidHandle;
+			}
+#endif
+			GpuPost_Set_Haze_World(geom_idx, _WorldX + _WorldShakeX, _WorldY + _WorldShakeY, _WorldW, _WorldH);
 			GpuPost_Submit(VIEW_POST_HAZE, VIEW_POST, _SceneTarget.idx, _FrameWidth, _FrameHeight, post_count > 0 ? post_pieces : nullptr, post_count);
 		} else {
 			GpuPost_Submit(VIEW_POST_HAZE, VIEW_POST, _SceneTarget.idx, _FrameWidth, _FrameHeight, nullptr, 0);
@@ -5236,6 +5468,7 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 		if (bgfx::isValid(zoomed)) {
 			source = zoomed;
 		} else {
+			GpuShell_Submit_Hud_Cameos(VIEW_POST_OVERLAYS, _FrameWidth, _FrameHeight);
 			GpuShell_Submit_Hud_Super(VIEW_POST_OVERLAYS, _FrameWidth, _FrameHeight);
 			GpuShell_Submit_Ingame_Modal(VIEW_POST_OVERLAYS, _FrameWidth, _FrameHeight);
 		}
@@ -5495,10 +5728,14 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 			switch (vs.view) {
 				case VIEW_LIGHT: s = FrameProf::S_Gv_Light; break;
 				case VIEW_WORLD: s = FrameProf::S_Gv_World; break;
+				case VIEW_MESH_SHADOW:
+				case VIEW_MESH_TILES:
+				case VIEW_AIR:
 				case VIEW_OBJECTS: s = FrameProf::S_Gv_Objects; break;
 				case VIEW_MATERIAL: s = FrameProf::S_Gv_Material; break;
 				case VIEW_MIRROR: s = FrameProf::S_Gv_Mirror; break;
 				case VIEW_UI_SPRITES: s = FrameProf::S_Gv_Ui; break;
+				case VIEW_WORLD_1X: s = FrameProf::S_Gv_Show; break;
 				case VIEW_WORLD_BASE: s = FrameProf::S_Gv_Show; break;
 				case VIEW_MUTANT_FX: s = FrameProf::S_Gv_Show; break;
 				case VIEW_GODRAYS: s = FrameProf::S_Gv_Show; break;
@@ -5508,6 +5745,9 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 				case VIEW_WORLD_DIM: s = FrameProf::S_Gv_Other; break;
 				case VIEW_POST_OVERLAYS: s = FrameProf::S_Gv_Overlays; break;
 				default:
+					if (vs.view >= VIEW_WAVES && vs.view < VIEW_LIGHT) {
+						s = FrameProf::S_Gv_Waves;
+					}
 					if (vs.view >= VIEW_HDR_ENERGY && vs.view < VIEW_WORLD_DIM) {
 						s = FrameProf::S_Gv_Hdr;
 					}

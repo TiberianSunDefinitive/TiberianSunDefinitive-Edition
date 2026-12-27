@@ -50,6 +50,6 @@ The table names every entry a sequence section may carry and the action each one
 
 Four of these are never started by anything: `Guard`, `Die3`, `Die4` and `Tumble`. Frames cut for them are never drawn.
 
-:::danger[An infantry type with no sequence brings the game down]
-Omitting the key leaves the type with no animation table at all, and the per-frame animation update reads that table without checking it, so the first update of any instance of such a type crashes. Naming a section the file does not carry is a different failure: every action is then left with a frame count of `0`, the soldier starts no action and stands on the first frame of its artwork, and that same update reads outside the table on every pass. A type registered only by being named elsewhere — the case [`Crew`](/keys/crew/) describes — has no section of its own and so falls into the first of these.
+:::caution[An infantry type with no sequence is never animated]
+Omitting the key, or naming a section the file does not carry, leaves every action with a frame count of `0`. The soldier then starts no action and stands on the first frame of its artwork. A type registered only by being named elsewhere — the case [`Crew`](/keys/crew/) describes — has no section of its own and is one of these.
 :::

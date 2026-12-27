@@ -189,8 +189,8 @@ namespace
 	{
 		CliffsScanned = true;
 		Cliffs.clear();
-		for (int y = 0; y < MAP_CELL_H; y++) {
-			for (int x = 0; x < MAP_CELL_W; x++) {
+		for (int y = 0; y < Map.Cell_Extent(); y++) {
+			for (int x = 0; x < Map.Cell_Extent(); x++) {
 				Cell const cell(x, y);
 				if (Map.In_Local_Radar(cell, false) && Map[cell].Is_Tile_Destroyable_Cliff()) {
 					Cliffs.push_back(cell);
@@ -314,13 +314,13 @@ namespace
 			if (seen) {
 				continue;
 			}
-			looked.push_back(cell);
 
 			Cell low;
 			Cell high;
 			if (!Cliff_Sides(cell, low, high)) {
 				continue;
 			}
+			looked.push_back(cell);
 			int lowzone = Ground_Zone(low);
 			int highzone = Ground_Zone(high);
 

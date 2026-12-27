@@ -11,8 +11,8 @@ The coefficient multiplies the distance from the candidate to the edge of weapon
 
 Range comes from the weapon this object would choose against that candidate, and falls back to [`GuardRange`](/keys/guardrange/) when no weapon resolves.
 
-:::caution[The penalty is far heavier on a full-map scan]
-Range is always counted in cells. Distance is counted in cells on the ring scans used by Guard, Guard Area, Patrol, Move and every building, but in leptons — 256 to the cell — on the full-map scan used by Hunt, Rescue and team attack missions. The same coefficient therefore produces a penalty roughly 256 times larger on the full-map scan than on a ring scan.
+:::caution[Under original rules the penalty is far heavier on a full-map scan]
+Range is always counted in cells. Under original rules distance is counted in cells on the ring scans used by Guard, Guard Area, Patrol, Move and every building, but in leptons — 256 to the cell — on the full-map scan used by Hunt, Rescue and team attack missions, so the same coefficient produces a penalty roughly 256 times larger on the full-map scan than on a ring scan. Under the Definitive rules, which a campaign always uses, every scan counts distance in cells.
 :::
 
 :::caution[Zero cannot be pinned on one type]

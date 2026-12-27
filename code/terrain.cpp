@@ -63,20 +63,25 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "anim.h"
+#include "builtype.h"
 #include "ccrand.h"
 #include "cell.h"
 #include "combat.h"
 #include "draw.h"
 #include "findmake.h"
+#include "gasvents.h"
 #include "globals.h"
 #include "gpusprite.h"
+#include "groundblock.h"
 #include "incdec.h"
 #include "inline.h"
 #include "ion.h"
 #include "gamemode.h"
 #include "light.h"
+#include "trafficsignal.h"
 #include "weathersurface.h"
 #include "lightcon.h"
+#include "picturerow.h"
 #include "raindouse.h"
 #include "rect.h"
 #include "rules.h"
@@ -90,19 +95,29 @@
 #include "damagefx.h"
 #include "sun.h"
 #include "tactical.h"
+#include "tc_engine_glue.h"
+#include "terrainanim.h"
 #include "terrainlight.h"
 #include "terrainspreader.h"
 #include "terrtype.h"
+#include "theatertraits.h"
 #include "tiberium.h"
 #include "wallsight.h"
 #include "tibflora.h"
 #include "tracker.h"
+#include "treelift.h"
 #include "warhead.h"
 
 #include "draw.hh"
+#include "ramp.hh"
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
+
+// How much brighter than its art a living plant that seeds Tiberium glows at full night.
+static constexpr float SEEDER_GLOW = 1.0f;
+static constexpr float SEEDER_LIFT = 0.35f;		// And how much of the color of its light comes on top.
 
 
 char const * const TerrainClass::INI_NAME = "Terrain";
@@ -144,6 +159,19 @@ void TerrainClass::Destroy_Light_Source(void)
 		LightSource->Disable(false);
 		delete LightSource;
 		LightSource = NULL;
+	}
+}
+
+
+/// <summary>
+/// Gives this terrain object the light its type has, in place of the one it had.
+/// </summary>
+void TerrainClass::Renew_Light_Source(void)
+{
+	Destroy_Light_Source();
+	if (Class != NULL && TerrainLight::Should_Emit_Light(Class->IsLightEnabled, Class->LightIntensity, Class->LightVisibility)) {
+		LightSource = new LightSourceClass(Center_Coord(), Class->LightVisibility, Class->LightIntensity, Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint);
+		LightSource->Enable();
 	}
 }
 
@@ -339,6 +367,18 @@ bool TerrainClass::Mark(MarkType mark)
 
 
 /// <summary>
+/// Tells whether an object is low growth or the like that fills none of its cell. Nothing bumps into it, and whatever
+/// is built in its place takes it away.
+/// </summary>
+/// <param name="object">The object to examine, or NULL for none.</param>
+/// <returns>bool; May everything pass and be built as if the object were not there?</returns>
+bool Is_Ground_Cover(ObjectClass const * object)
+{
+	return(object != NULL && object->RTTI == RTTI_TERRAIN && ((TerrainClass const *)object)->Class->Occupation_Bits(Scen->Theater) == 0);
+}
+
+
+/// <summary>
 /// Clears the occupation bits for this terrain object in the cell.
 /// This routine releases the sub-positions of the cell that the terrain object was
 /// filling, so that infantry may stand there once the object is gone. Which
@@ -347,7 +387,7 @@ bool TerrainClass::Mark(MarkType mark)
 /// <param name="coord">The coordinate of the cell to clear.</param>
 void TerrainClass::Clear_Occupy_Bit(Coord const & coord)
 {
-	int bits = Scen->Theater == THEATER_TEMPERATE ? Class->TemperateOccupationBits : Class->SnowOccupationBits;
+	int bits = Class->Occupation_Bits(Scen->Theater);
 
 	CellClass &cell = Map[coord.As_Cell()];
 
@@ -374,7 +414,7 @@ void TerrainClass::Clear_Occupy_Bit(Coord const & coord)
 /// <param name="coord">The coordinate of the cell to mark.</param>
 void TerrainClass::Set_Occupy_Bit(Coord const & coord)
 {
-	int bits = Scen->Theater == THEATER_TEMPERATE ? Class->TemperateOccupationBits : Class->SnowOccupationBits;
+	int bits = Class->Occupation_Bits(Scen->Theater);
 
 	CellClass &cell = Map[coord.As_Cell()];
 
@@ -389,6 +429,57 @@ void TerrainClass::Set_Occupy_Bit(Coord const & coord)
 	if (bits & 4) {
 		cell.Flag.Composite |= (1 << 4);
 	}
+}
+
+
+/// <summary>
+/// Does a unit stand on the ground of this cell?
+/// </summary>
+static bool Is_Foot_In_Cell(CellClass const & cell)
+{
+	for (ObjectClass const * object = cell.Cell_Occupier(); object != NULL; object = object->Next) {
+		if (object->Is_Foot()) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Is this something hard that fills its cells, as a wreck, a barrier, or a multi-cell pile does?
+/// </summary>
+static bool Is_Block(TerrainTypeClass const & type)
+{
+	if (type.IsAnimated || type.IsTiberiumSpawn || type.Occupation_Bits(Scen->Theater) != 7) {
+		return(false);
+	}
+	if (type.IsImmune) {
+		return(true);
+	}
+	return(type.Foundation >= BSIZE_FIRST && type.Foundation < BSIZE_COUNT
+		&& (BuildingTypeClass::SizeWidth[type.Foundation] > 1 || BuildingTypeClass::SizeHeight[type.Foundation] > 1));
+}
+
+
+/// <summary>
+/// Which of the forms of its true-colour picture does a thing show in this cell? It hangs on the cell and on the healthy plant alone, so a
+/// plant keeps its form when it sickens.
+/// </summary>
+static int Picture_Form(TerrainTypeClass const & type, Cell const & cell)
+{
+	TerrainTypeClass const * const first = TiberiumFlora::First(&type);
+	int forms = (first != NULL) ? Tc32_Forms((ShapeSet const *)first->Get_Image_Data()) : 1;
+	if (forms < 2 && first != &type) {
+		forms = Tc32_Forms((ShapeSet const *)type.Get_Image_Data());
+	}
+	return(PictureRow::Pick(cell.X, cell.Y, 1, 1, forms));
+}
+
+
+int TerrainClass::Shown_Form(void) const
+{
+	return(Picture_Form(*Class, Get_Coord().As_Cell()));
 }
 
 
@@ -421,12 +512,21 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	shapedata = (ShapeSet const *)Get_Image_Data();
 	if (shapedata) {
 		int	shapenum = 0;
+		bool const is_signal = Class->Has_Traffic_Signal();
+		bool const is_living = !is_signal && Class->Is_Living();
+		LivingRound::Moment moment;
 
 		/*
 		**	Determine the animation stage to render the terrain object. If it is crumbling, then
 		**	it will display the crumbling animation.
 		*/
-		if (Class->IsAnimated) {
+		if (is_signal) {
+			shapenum = Class->Traffic_Signal_Frame(cell, std::max(1, shapedata->Get_Count() / 2));
+		} else if (is_living) {
+			// All its body frames belong to its round, so it has none for being hurt or crumbling.
+			moment = Class->Living_Moment(cell);
+			shapenum = moment.Frame;
+		} else if (Class->IsAnimated) {
 			shapenum = Fetch_Stage();
 			// GPU world view: art whose frames loop (the blue Tiberium tree's shimmer) plays it on the render clock.
 			shapenum = SpriteFx_Flora_Frame(*Class, int(cell.X), int(cell.Y), shapenum);
@@ -445,8 +545,19 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			cellptr.Init_Drawer();
 		}
 
-		drawpoint.Y += Class->YDrawFudge;
-		zadjust += Class->YDrawFudge / 3;
+		drawpoint.Y += Class->Draw_Fudge();
+		zadjust += Class->Draw_Fudge() / 3;
+
+		// On a slope a tree stands on the ground that is painted there (treelift.h).
+		int const lift = TreeLift_Pixels(cellptr);
+		drawpoint.Y -= lift;
+		zadjust += TreeLift::Depth(lift);
+
+		bool is_overhead_span = false;
+		bool const is_overhead = TrafficSignal::Is_Rail_Overhead_Prop(Class->IniName, &is_overhead_span);
+		// Ground cover lies flat while a unit stands in its cell, so that it hides no part of it.
+		// Overhead railway catenary and Kosenkyo pedestrian overpasses arch above trains instead.
+		bool const is_flat = !is_overhead && Is_Ground_Cover(this) && Is_Foot_In_Cell(cellptr);
 
 		int tint;
 		ConvertClass * drawer;
@@ -455,12 +566,12 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		int base_b, base_tb, base_ab, base_r, base_g, base_bl;
 		cellptr.Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
 
-		if (Class->IsTiberiumSpawn) {
+		if (Class->IsTiberiumSpawn && !Class->Is_Living()) {
 			drawer = TiberiumDrawer;
 			tint = base_b;
 			drawpoint -= Point2D(0,16);
 		} else {
-			drawer = (base_drawer != NULL) ? base_drawer : cellptr.Drawer;
+			drawer = Class->Ground_Drawer((base_drawer != NULL) ? base_drawer : cellptr.Drawer);
 			tint = base_tb;
 
 			/*
@@ -472,28 +583,106 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				ConvertClass * flora = TiberiumFlora::Drawer(cellptr);
 				if (flora != NULL) drawer = flora;
 			}
+			if (is_living && !Class->IsTheater) {
+				ConvertClass * const living = Class->Living_Drawer(cellptr);
+				if (living != NULL) drawer = living;
+			}
 		}
 
 		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA);
-		if (!Is_Animating()) {
+		if (!Is_Animating() || (is_living && GpuSprite_Skip_Cpu)) {
 			flags = ShapeFlags_Type(flags | SHAPE_ZWRITE);
 		}
 		/*
 		**	GPU world view: living trees sway (spritefx.cpp). The tag covers the tree sprite only; its shadow
-		**	is a separate, untagged draw and stays still. Not while crumbling, dying or animating.
+		**	is a separate, untagged draw. Not while crumbling, dying or animating.
 		*/
-		bool const fx = Strength >= 2 && !IsCrumbling && !Class->IsAnimated && !Is_Animating()
+		bool const fx = !is_signal && !is_living && Strength >= 2 && !IsCrumbling && !Class->IsAnimated && !Is_Animating()
 			&& SpriteFx_Tag_Foliage(*Class, int(cell.X), int(cell.Y));
 		// Tiberium flora: its crystals light and pulse like the field; it sways while the simulation plays none of its frames.
-		bool const flora_fx = !fx && Strength >= 2 && !IsCrumbling
+		bool const flora_fx = !is_signal && !fx && Strength >= 2 && !IsCrumbling
 			&& SpriteFx_Tag_Flora(*Class, int(cell.X), int(cell.Y), !Class->IsAnimated || (Fetch_Rate() == 0 && Fetch_Stage() == 0));
 		bool const damage_look = DamageFX::Begin_Terrain(*this);	// Damage marks by health (render only).
-		Draw_Shape(*LogicalSurface, *drawer, shapedata, shapenum, drawpoint, cliprect, flags, NULL, zadjust - 12, ZGRAD_90DEG, tint);
+		TheaterArtScope const theater_art(true);
+		Tc32FormScope const form(Picture_Form(*Class, cell));
+		// Only the art of a theatre that builds on another one has soil painted around it, and that of the living plants. On a slope a plant's
+		// stays upright.
+		bool const own_art = Theater_Traits(Scen->Theater).Base != THEATER_NONE || is_living;
+		bool const is_block = Is_Block(*Class) && !Class->IsRailPillar;
+		bool const is_slope = cellptr.Is_Tile_Rock_Slope();
+		bool const has_soil = own_art && !is_flat && !is_overhead && !is_slope && !Class->IsRailPillar && (is_block || cellptr.Ramp == RAMP_NONE);
+		int const ground_z = -TacticalMap->Z_Lepton_To_Pixel(Height);
+		if (has_soil) {
+			GpuSprite_Set_Block(is_block ? BuildingTypeClass::SizeWidth[Class->Foundation] : 0, is_block ? BuildingTypeClass::SizeHeight[Class->Foundation] : 0,
+				cliprect.X + point.X, cliprect.Y + (is_block ? point.Y : drawpoint.Y), ground_z - GroundBlock::NEARER);
+		}
+		// The head of a worn lamp goes out together with its light on the ground (tactical.cpp Gpu_Light_Terrain_Lamps).
+		float const lamp = SpriteFx_Lamp_Share(*Class, int(cell.X), int(cell.Y));
+		if (lamp < 1.0f) {
+			GpuSprite_Set_Emissive(lamp);
+		}
+		if (is_living) {
+			GpuSprite_Set_Frame_Mix(moment.Next, moment.Share);
+		}
+		// One that seeds Tiberium stands in the light of its own field, which would drown its glow at night.
+		float const night = (is_living && Class->IsTiberiumSpawn) ? std::clamp(float(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f) : 0.0f;
+		if (night > 0.0f) {
+			int const tints[3] = { Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint };
+			int const least = std::min({tints[0], tints[1], tints[2]});
+			int const most = std::max({tints[0], tints[1], tints[2]});
+			float lift[3] = { 0.0f, 0.0f, 0.0f };
+			for (int c = 0; c < 3 && least >= 0 && most > least; c++) {		// Without a color of its own it has none.
+				lift[c] = SEEDER_LIFT * night * float(tints[c]) / float(most);
+			}
+			GpuSprite_Set_Glow(lift, 1.0f + SEEDER_GLOW * night, night, true);
+		}
+		// Rail pillars support elevated viaducts from underneath: use ZGRAD_GROUND at zadjust - 3 (like ArchBridge::Draw
+		// PART_WALL) so the base beats ground/water while the shaft and cap always sit behind elevated rail decks and trains.
+		bool const ground_depth = is_flat || Class->IsRailPillar;
+		int draw_z = zadjust - (ground_depth ? 3 : 12);
+		if (is_overhead) {
+			// Mirror archbridge.cpp draw_upright(): elevated overpass/catenary sprites have their lowest
+			// opaque row well above the cell's near ground edge, so lift their depth closer to the camera
+			// to arch cleanly over rolling stock passing underneath on the same cell.
+			Rect const rect = shapedata->Get_Rect(shapenum);
+			int const bottom_rel = rect.Y + rect.Height - shapedata->Get_Height() / 2;
+			int const lift_over = std::max(ISO_TILE_PIXEL_H / 2 - bottom_rel, 0);
+			draw_z -= lift_over + (is_overhead_span ? 8 : 5);
+		}
+		Draw_Shape(*LogicalSurface, *drawer, shapedata, shapenum, drawpoint, cliprect, flags, NULL, draw_z, ground_depth ? ZGRAD_GROUND : ZGRAD_90DEG, tint);
+		if (night > 0.0f) {
+			GpuSprite_Set_Glow(NULL, 0.0f, 0.0f);
+		}
+		if (lamp < 1.0f) {
+			GpuSprite_Set_Emissive(0.0f);
+		}
+		if (has_soil) {
+			GpuSprite_Clear_Block();
+		}
 		DamageFX::End(damage_look);
 		SpriteFx_Clear(fx || flora_fx);
 		if (DrawShapeShadows) {
-			Draw_Shape(*LogicalSurface, *cellptr.Drawer, shapedata, shapenum + shapedata->Get_Count() / 2, drawpoint, cliprect, ShapeFlags_Type(flags|SHAPE_DARKEN), NULL, zadjust - 2);
+			// The shadow of a living plant goes over its soil, which fades out so softly that a bright rim would be left between the two.
+			int const shadow_z = has_soil ? ground_z - (is_living ? GroundBlock::NEARER + 1 : GroundBlock::SHADOW_NEARER)
+				: zadjust - (is_slope ? TreeLift::SHADOW_NEARER : 2);
+			// There a shadow leaves the depth alone, as a unit's does: the roof of a tunnel, drawn after it, would have a hole where it falls.
+			if (own_art && (flags & SHAPE_ZWRITE) != 0) {
+				flags = ShapeFlags_Type((flags & ~SHAPE_ZWRITE) | SHAPE_ZGRAD);
+			}
+			// There a shadow moves with its plant, half as much.
+			bool const is_moving = own_art && Strength >= 2 && !IsCrumbling;
+			if (is_moving) {
+				GpuSprite_Set_Shadow_Pull(SpriteFx_Shadow_Pull(*Class, int(cell.X), int(cell.Y), *shapedata, shapenum));
+			}
+			if (is_living) {
+				GpuSprite_Set_Frame_Mix(moment.Next + shapedata->Get_Count() / 2, moment.Share);
+			}
+			Draw_Shape(*LogicalSurface, *cellptr.Drawer, shapedata, shapenum + shapedata->Get_Count() / 2, drawpoint, cliprect, ShapeFlags_Type(flags|SHAPE_DARKEN), NULL, shadow_z);
+			if (is_moving) {
+				GpuSprite_Set_Shadow_Pull(0.0f);
+			}
 		}
+		GpuSprite_Set_Frame_Mix(-1, 0.0f);
 	}
 }
 
@@ -522,7 +711,11 @@ void TerrainClass::Editor_Draw_It(Point2D const & point, Rect const & cliprect) 
 		**	Determine the animation stage to render the terrain object. If it is crumbling, then
 		**	it will display the crumbling animation.
 		*/
-		if (IsCrumbling) {
+		if (Class->Has_Traffic_Signal()) {
+			shapenum = Class->Traffic_Signal_Frame(cell, std::max(1, shapedata->Get_Count() / 2));
+		} else if (Class->Is_Living()) {
+			shapenum = Class->Living_Moment(cell).Frame;
+		} else if (IsCrumbling) {
 			shapenum = Fetch_Stage() + IsCrumbling;
 		}
 
@@ -533,23 +726,30 @@ void TerrainClass::Editor_Draw_It(Point2D const & point, Rect const & cliprect) 
 			cellptr.Init_Drawer();
 		}
 
-		drawpoint.Y += Class->YDrawFudge;
-		zadjust += Class->YDrawFudge;
+		int const lift = TreeLift_Pixels(cellptr);
+		drawpoint.Y += Class->Draw_Fudge() - lift;
+		zadjust += Class->Draw_Fudge() + TreeLift::Depth(lift);
 
 		int tint;
 		ConvertClass * drawer;
 
-		if (Class->IsTiberiumSpawn) {
+		if (Class->IsTiberiumSpawn && !Class->Is_Living()) {
 			drawer = TiberiumDrawer;
 			tint = cellptr.Brightness;
 			drawpoint -= Point2D(0,16);
 		} else {
-			drawer = cellptr.Drawer;
+			drawer = Class->Ground_Drawer(cellptr.Drawer);
 			tint = cellptr.TileBrightness;
+			if (Class->Is_Living()) {
+				ConvertClass * const living = Class->Living_Drawer(cellptr);
+				if (living != NULL) drawer = living;
+			}
 		}
 
 		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA);
-		Draw_Shape(*LogicalSurface, *drawer, shapedata, shapenum, drawpoint, cliprect, flags, NULL, zadjust - 4, ZGRAD_90DEG, tint);
+		Tc32FormScope const form(Picture_Form(*Class, cell));
+		bool const ground_depth = Class->IsRailPillar;
+		Draw_Shape(*LogicalSurface, *drawer, shapedata, shapenum, drawpoint, cliprect, flags, NULL, zadjust - (ground_depth ? 3 : 4), ground_depth ? ZGRAD_GROUND : ZGRAD_90DEG, tint);
 		if (DrawShapeShadows) {
 			flags = ShapeFlags_Type(flags & ~SHAPE_ALPHA);
 			Draw_Shape(*LogicalSurface, *cellptr.Drawer, shapedata, shapenum + shapedata->Get_Count() / 2, drawpoint, cliprect, ShapeFlags_Type(flags|SHAPE_DARKEN), NULL, zadjust - 2);
@@ -581,12 +781,19 @@ MoveType TerrainClass::Can_Enter_Cell(CellClass const * cell, FacingType, int ce
 	Cell location = cell->CellID;
 
 	while (*offset != REFRESH_EOL) {
+		CellClass const & target = Map[location + *offset++];
+		if (Class->IsRailPillar) {
+			if (!Map.In_Radar(target.CellID) || target.Flag.Occupy.Building || target.Flag.Occupy.Monolith) {
+				return(MOVE_NO);
+			}
+			continue;
+		}
 		if (Class->IsWaterBased) {
-			if (!Map[location + *offset++].Is_Clear_To_Build(SPEED_FLOAT)) {
+			if (!target.Is_Clear_To_Build(SPEED_FLOAT)) {
 				return(MOVE_NO);
 			}
 		} else {
-			if (!Map[location + *offset++].Is_Clear_To_Build()) {
+			if (!target.Is_Clear_To_Build()) {
 				return(MOVE_NO);
 			}
 		}
@@ -616,7 +823,9 @@ bool TerrainClass::Catch_Fire(void)
 {
 	if (!IsCrumbling && !IsOnFire && Class->Armor == ARMOR_WOOD && !Class->IsTiberiumSpawn && TiberiumFlora::Stage(Class) < 2) {
 		int randomnum = Scen->RandomNumber();
-		AnimClass * anim = new AnimClass(Rule->TreeFire[randomnum & 1], Center_Coord() + Coord(0, 0, 80), 0, 255);
+		AnimTypeClass const * fire = Rule->TreeFire.Pick(randomnum & 1);
+		if (fire == NULL) return(false);
+		AnimClass * anim = new AnimClass(fire, Center_Coord() + Coord(0, 0, 80), 0, 255);
 		if (anim) {
 			anim->Attach_To(this);
 		}
@@ -679,6 +888,10 @@ void TerrainClass::AI(void)
 {
 	BASECLASS::AI();
 
+	if (Class->IsGasVent) {
+		GasVents::AI(*this);
+	}
+
 	if (Class->IsAnimated) {
 		if (Fetch_Rate() == 0) {
 			double r = (abs(Scen->RandomNumber()) % 1000000) / 1000000.0;
@@ -695,12 +908,24 @@ void TerrainClass::AI(void)
 		**	If the terrain object is in the process of crumbling, then when at the
 		**	last stage of the crumbling animation, delete the terrain object.
 		*/
-		if (IsCrumbling && Fetch_Stage() == (((ShapeSet const *)Class->Get_Image_Data())->Get_Count())-1) {
+		ShapeSet const * const shape = (ShapeSet const *)Class->Get_Image_Data();
+		if (IsCrumbling && (shape == NULL || Fetch_Stage() == shape->Get_Count()-1)) {
 			Delete_Me();
 			return;
 		}
 
-		if (Class->IsTiberiumSpawn && Class->IsAnimated && Fetch_Stage() == (((ShapeSet const *)Class->Get_Image_Data())->Get_Count() / 2)) {
+		/*
+		**	Animated terrain that spawns no Tiberium starts its pictures again, at once unless its rules leave that to chance.
+		*/
+		if (Class->IsAnimated && !Class->IsTiberiumSpawn && !IsCrumbling && shape != NULL
+			&& TerrainAnim::Is_Cycle_Over(Fetch_Stage(), shape->Get_Count())) {
+			Set_Stage(0);
+			if (Class->AnimationProbability < 1.0) {
+				Set_Rate(0);
+			}
+		}
+
+		if (Class->IsTiberiumSpawn && Class->IsAnimated && shape != NULL && Fetch_Stage() == (shape->Get_Count() / 2)) {
 			Set_Stage(0);
 			Set_Rate(0);
 			TerrainSpreader::Config const cfg = TerrainSpreader::Sanitize(TerrainSpreader::Config{
@@ -889,24 +1114,41 @@ bool TerrainClass::Limbo(void)
 {
 	Destroy_Light_Source();
 	if (!IsInLimbo) {
-		Cell cell = Get_Cell();
-		FacingType facing = FACING_FIRST;
-		while (facing < FACING_COUNT) {
-			CellClass & c = Map[Adjacent_Cell(cell, facing)];
-			c.AdjacentObjectCount--;
-			facing++;
-		}
+		Count_Next_To(-1);
 		Map[Get_Coord()].Flag.Occupy.Monolith = false;
 	}
 	Cell cell = Get_Cell();
 	bool result = BASECLASS::Limbo();
-	Map[cell].Recalc_Attributes();
+	for (Cell const * list = Occupy_List(); *list != REFRESH_EOL; list++) {
+		Map[cell + *list].Recalc_Attributes();
+	}
 	if (!ScenarioInit) {
-		Map.Update_Cell_Zone(cell);
-		Map.Update_Cell_Subzones(cell);
-		Map.Radar_Background(cell);
+		for (Cell const * list = Occupy_List(); *list != REFRESH_EOL; list++) {
+			Map.Update_Cell_Zone(cell + *list);
+			Map.Update_Cell_Subzones(cell + *list);
+			Map.Radar_Background(cell + *list);
+		}
 	}
 	return(result);
+}
+
+
+/// <summary>
+/// Counts this object in or out of the cells round its foundation, which the path search does not leave out.
+/// </summary>
+/// <param name="by">1 as it is placed, -1 as it goes.</param>
+void TerrainClass::Count_Next_To(int by)
+{
+	Cell const cell = Get_Cell();
+	int const width = std::max(BuildingTypeClass::SizeWidth[Class->Foundation], 1);
+	int const height = std::max(BuildingTypeClass::SizeHeight[Class->Foundation], 1);
+	for (int y = -1; y <= height; y++) {
+		for (int x = -1; x <= width; x++) {
+			if (x != 0 || y != 0) {
+				Map[cell + Cell(x, y)].AdjacentObjectCount += by;
+			}
+		}
+	}
 }
 
 
@@ -1108,12 +1350,13 @@ void TerrainClass::Serialize(SaveStreamClass & stream)
 /// Is this terrain object animating?
 /// A terrain type flagged as animated always is, and so is any object that has begun to
 /// crumble. The draw routines consult this to decide whether the object is allowed to
-/// write into the Z buffer.
+/// write into the Z buffer. Outside of the Modern HD view, which draws everything anew each frame, a
+/// living plant counts as well; it keeps its depth where the GPU builds that anew.
 /// </summary>
 /// <returns>bool; Is the terrain object animating?</returns>
 bool TerrainClass::Is_Animating(void) const
 {
-	return(Class->IsAnimated || IsCrumbling);
+	return(Class->IsAnimated || IsCrumbling || (Class->Is_Living() && !SpriteFx_Active()));
 }
 
 
@@ -1183,25 +1426,18 @@ bool TerrainClass::Unlimbo(Coord const & coord, Dir256 dir)
 {
 	if (BASECLASS::Unlimbo(coord, dir)) {
 		Cell cell = coord.As_Cell();
-		for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing++) {
-			CellClass * cptr = &Map[Adjacent_Cell(cell, facing)];
-			cptr->AdjacentObjectCount++;
-		}
+		Count_Next_To(1);
 
 		TacticalMap->Coord_To_Pixel(Render_Coord(), RenderPixelPos);
 		RenderPixelPos += Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
-		RenderPixelPos.Y += Class->YDrawFudge;
+		RenderPixelPos.Y += Class->Draw_Fudge();
 
 		if (Class->IsTiberiumSpawn) {
 			Map[coord].Overlay = OVERLAY_NONE;
 			Map[coord].OverlayData = 0;
 			WallSight::Sync_Cell(cell);
 		}
-		if (Class != NULL && TerrainLight::Should_Emit_Light(Class->IsLightEnabled, Class->LightIntensity, Class->LightVisibility)) {
-			Destroy_Light_Source();
-			LightSource = new LightSourceClass(Center_Coord(), Class->LightVisibility, Class->LightIntensity, Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint);
-			LightSource->Enable();
-		}
+		Renew_Light_Source();
 		return(true);
 	}
 	return(false);
@@ -1229,7 +1465,7 @@ Rect TerrainClass::Get_Render_Rect(void)
 {
 	Point2D drawpoint;
 	TacticalMap->Coord_To_Pixel(Render_Coord(), drawpoint);
-	drawpoint.Y += Class->YDrawFudge;
+	drawpoint.Y += Class->Draw_Fudge() - TreeLift_Pixels(Map[Get_Cell()]);
 	ShapeSet const * sdata = (ShapeSet const *)TerrainClass::Get_Image_Data();
 	if (sdata == NULL) {
 		return(RECT_NONE);

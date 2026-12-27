@@ -147,6 +147,13 @@ void Test_Slope_Files()
 	Check(!Slope_File("slope01.tem") && !Slope_File("wslop") && !Slope_File("water01.tem") && !Slope_File(nullptr), "other files are not");
 }
 
+void Test_Bank_Files()
+{
+	Check(Bank_File("Shore01.PNW") && Bank_File("DBANK12.PNW") && Bank_File("beach07a.pnw"), "the pieces of a bank are known by their files in any case");
+	Check(!Bank_File("shore") && !Bank_File("mshore01.pnw") && !Bank_File("shorty1.pnw") && !Bank_File("bank01.pnw") && !Bank_File("") && !Bank_File(nullptr),
+		"other files are no banks");
+}
+
 }	// namespace
 
 int main(void)
@@ -156,6 +163,7 @@ int main(void)
 	Test_Wide_Beach();
 	Test_Art();
 	Test_Slope_Files();
+	Test_Bank_Files();
 
 	if (Failures != 0) {
 		std::printf("%d check(s) failed\n", Failures);

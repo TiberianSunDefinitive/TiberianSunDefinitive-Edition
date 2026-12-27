@@ -30,22 +30,36 @@ int main()
 	int const TPM = 900; // 15 ticks/s * 60
 	int const TPS = 15;
 
-	// 1. 0% Temperate dust storms over 10,000 transitions + frontal invariants across all biomes.
+	// 1. 0% Temperate, Pacific Northwest, and Tokyo dust storms over 10,000 transitions each + frontal invariants across all biomes.
 	{
 		int temp_dust = 0;
+		int pnw_dust = 0;
+		int tokyo_dust = 0;
+		int temp_rain = 0, pnw_rain = 0;
+		int pnw_ion = 0, mut_ion = 0;
 		bool clear_to_heavy_or_ion = false;
 		bool heavy_to_clear = false;
 		bool ion_to_clear = false;
 		int tundra_bliz = 0, taiga_bliz = 0;
 		int desert_warm_dust = 0, desert_night_dust = 0;
 
-		for (int biome = BIOME_TUNDRA; biome <= BIOME_MUTATED; ++biome) {
+		for (int biome = BIOME_TUNDRA; biome <= BIOME_TOKYO; ++biome) {
 			for (int band = BAND_NIGHT; band <= BAND_DUSK; ++band) {
 				int prev = SYS_CLEAR;
 				for (unsigned k = 0; k < 2500u; ++k) {
 					unsigned const roll = WeatherWind::Weather_Hash(static_cast<unsigned>(biome * 100 + band), k, 0xA11u);
 					int const next = Next_System(prev, biome, band, true, roll);
 					if (biome == BIOME_TEMPERATE && next == SYS_DUST) temp_dust++;
+					if (biome == BIOME_PACIFICNW && next == SYS_DUST) pnw_dust++;
+					if (biome == BIOME_TOKYO && next == SYS_DUST) tokyo_dust++;
+					if (next == SYS_LIGHT || next == SYS_HEAVY) {
+						if (biome == BIOME_TEMPERATE) temp_rain++;
+						if (biome == BIOME_PACIFICNW) pnw_rain++;
+					}
+					if (next == SYS_ION) {
+						if (biome == BIOME_PACIFICNW) pnw_ion++;
+						if (biome == BIOME_MUTATED) mut_ion++;
+					}
 					if (prev == SYS_CLEAR && (next == SYS_HEAVY || next == SYS_ION || next == SYS_STORM)) clear_to_heavy_or_ion = true;
 					if ((prev == SYS_HEAVY || prev == SYS_STORM) && next == SYS_CLEAR) heavy_to_clear = true;
 					if (prev == SYS_ION && next == SYS_CLEAR) ion_to_clear = true;
@@ -58,6 +72,14 @@ int main()
 			}
 		}
 		Check(temp_dust == 0, "Temperate never produces dust storms over 10,000 transitions");
+		Check(pnw_dust == 0, "Pacific Northwest never produces dust storms either");
+		Check(tokyo_dust == 0, "Tokyo Blue Zone never produces dust storms");
+		Check(pnw_rain > temp_rain && System_Length_Ticks(SYS_LIGHT, BIOME_PACIFICNW, 0u, TPM) > System_Length_Ticks(SYS_LIGHT, BIOME_TEMPERATE, 0u, TPM),
+			"it rains more often there than on Temperate, and longer");
+		Check(Has_Own_Ion_Storms(BIOME_MUTATED) && Has_Own_Ion_Storms(BIOME_PACIFICNW) && !Has_Own_Ion_Storms(BIOME_TUNDRA) && !Has_Own_Ion_Storms(BIOME_TAIGA)
+			&& !Has_Own_Ion_Storms(BIOME_TEMPERATE) && !Has_Own_Ion_Storms(BIOME_DESERT) && !Has_Own_Ion_Storms(BIOME_TOKYO) && !Has_Own_Ion_Storms(-1),
+			"only Mutated and Pacific Northwest have ion storms of their own (Tokyo Blue Zone stays off on Auto)");
+		Check(pnw_ion > 0 && pnw_ion < mut_ion, "Pacific Northwest gets rogue ion storms less often than Mutated");
 		Check(!clear_to_heavy_or_ion, "Clear never jumps directly to Heavy, Storm, or Ion");
 		Check(!heavy_to_clear, "Heavy/Storm never jumps directly to Clear");
 		Check(!ion_to_clear, "Ion never jumps directly to Clear");
@@ -100,6 +122,14 @@ int main()
 		Check(t == SYS_DUST, "scripted Dust starts in Dust on Desert");
 		Initial_System(BIOME_TEMPERATE, true, false, START_FOG, 42u, t, len, inten, TPM);
 		Check(t == SYS_CLEAR && len >= 3 * TPM, "scripted Fog starts in Clear system for opening fog veil");
+		Initial_System(BIOME_PACIFICNW, true, false, START_BLIZZARD, 42u, t, len, inten, TPM);
+		Check(t == SYS_HEAVY, "scripted Blizzard is heavy rain in the Pacific Northwest");
+		Initial_System(BIOME_TOKYO, true, false, START_BLIZZARD, 42u, t, len, inten, TPM);
+		Check(t == SYS_HEAVY, "scripted Blizzard is heavy rain in Tokyo");
+		int t7 = 0, l7 = 0, i7 = 0;
+		Initial_System(BIOME_TOKYO + 1, true, true, START_AUTO, 7u, t7, l7, i7, TPM);
+		Initial_System(BIOME_TEMPERATE, true, true, START_AUTO, 7u, t, len, inten, TPM);
+		Check(t7 == t && l7 == len && i7 == inten, "an unknown biome starts as Temperate does");
 	}
 
 	// 3. Wind_Speed bounds, monotonicity with storm levels, determinism.

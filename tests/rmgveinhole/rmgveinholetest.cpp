@@ -27,17 +27,20 @@ void Check(bool condition, char const * what)
 
 int main()
 {
-	// Default matches stock: temperate enabled, snow and other theaters disabled.
-	Check(RMGVeinhole::Default_For_Theater(0, 0), "temperate defaults to veinholes enabled");
-	Check(!RMGVeinhole::Default_For_Theater(1, 0), "snow defaults to veinholes disabled");
-	Check(!RMGVeinhole::Default_For_Theater(2, 0), "other theaters default to veinholes disabled");
+	// Default matches stock: temperate enabled, snow disabled. Pacific Northwest follows temperate.
+	Check(RMGVeinhole::Default_For_Theater(THEATER_TEMPERATE), "temperate defaults to veinholes enabled");
+	Check(!RMGVeinhole::Default_For_Theater(THEATER_SNOW), "snow defaults to veinholes disabled");
+	Check(RMGVeinhole::Default_For_Theater(THEATER_PACIFICNW), "pacific northwest defaults to veinholes enabled");
 
 	// Should_Generate honors overrides and falls back when omitted.
-	Check(RMGVeinhole::Should_Generate(false, false, 0, 0), "omitted temperate generates veinholes");
-	Check(!RMGVeinhole::Should_Generate(false, true, 1, 0), "omitted snow skips veinholes");
-	Check(!RMGVeinhole::Should_Generate(true, false, 0, 0), "explicit false disables temperate veinholes");
-	Check(RMGVeinhole::Should_Generate(true, true, 1, 0), "explicit true enables snow veinholes");
-	Check(RMGVeinhole::Should_Generate(true, true, 2, 0), "explicit true enables custom theater veinholes");
+	Check(RMGVeinhole::Should_Generate(false, false, THEATER_TEMPERATE), "omitted temperate generates veinholes");
+	Check(!RMGVeinhole::Should_Generate(false, true, THEATER_SNOW), "omitted snow skips veinholes");
+	Check(!RMGVeinhole::Should_Generate(true, false, THEATER_TEMPERATE), "explicit false disables temperate veinholes");
+	Check(RMGVeinhole::Should_Generate(true, true, THEATER_SNOW), "explicit true enables snow veinholes");
+	Check(!RMGVeinhole::Should_Generate(true, false, THEATER_PACIFICNW), "explicit false disables pacific northwest veinholes");
+
+	Check(RMGVeinhole::Start_Distance(0, 200) == 25 && RMGVeinhole::Start_Distance(149, 200) == 25, "a veinhole first keeps 25 cells from the starts");
+	Check(RMGVeinhole::Start_Distance(150, 200) == 16 && RMGVeinhole::Start_Distance(199, 200) == 16, "the last tries take a place just clear of a base");
 
 	std::printf("%s\n", Failures == 0 ? "PASS" : "FAIL");
 	return(Failures == 0 ? 0 : 1);

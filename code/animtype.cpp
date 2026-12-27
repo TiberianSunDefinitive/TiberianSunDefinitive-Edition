@@ -48,6 +48,7 @@
 #include "_mixfile.h"
 #include "_rules.h"
 #include "_theater.h"
+#include "artfile.h"
 #include "ccfile.h"
 #include "data.h"
 #include "dbgprint.h"
@@ -64,7 +65,9 @@
 #include "shapeset.h"
 #include "sun.h"
 #include "swizzle.h"
+#include "tc_engine_glue.h"
 #include "tracker.h"
+#include "tunnelroof.h"
 #include "warhead.h"
 
 
@@ -73,6 +76,7 @@
 /// </summary>
 static void Free_Demand_Loaded_Shape(void const *& data)
 {
+	Tc32_On_Shp_Freed(data);
 	delete [] (char *)data;
 	data = NULL;
 }
@@ -135,6 +139,9 @@ AnimTypeClass::AnimTypeClass(char const *ininame) :
 	ZAdjust(0),
 	Layer(LAYER_NONE),
 	IsShadow(false),
+	IsWeatherForecast(false),
+	IsScreenNoise(false),
+	IsNeonFlicker(false),
 	DamageRate(-1),
 	ExplosionDamage(0),
 	HasExplicitMiddleFrames(false),
@@ -249,7 +256,7 @@ void AnimTypeClass::Init(TheaterType theater)
 			if (!anim->IsDemandLoad) {
 				if (anim->IsTheater) {
 					char fullname[_MAX_FNAME+_MAX_EXT];	// Fully constructed iconset name.
-					_makepath(fullname, NULL, NULL, anim->Name(), Theaters[theater].Suffix);
+					_makepath(fullname, NULL, NULL, anim->Name(), Theater_Art_Suffix(anim->Name(), theater));
 					anim->ImageData = MFCD::Retrieve(fullname);
 					if (anim->ImageData == NULL) {
 						_makepath(fullname, NULL, NULL, anim->Name(), ".SHP");
@@ -296,7 +303,7 @@ void AnimTypeClass::Init_Theater(TheaterType theater)
 			}
 		} else {
 			char fullname[_MAX_FNAME+_MAX_EXT];	// Fully constructed iconset name.
-			_makepath(fullname, NULL, NULL, Name(), Theaters[theater].Suffix);
+			_makepath(fullname, NULL, NULL, Name(), Theater_Art_Suffix(Name(), theater));
 			ImageData = MFCD::Retrieve(fullname);
 		}
 	}
@@ -418,6 +425,9 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 
 	if (BASECLASS::Read_INI(ini)) {
 		IsShadow = ini.Get_Bool(Name(), "Shadow", IsShadow);
+		IsWeatherForecast = ini.Get_Bool(Name(), "WeatherForecast", IsWeatherForecast);
+		IsScreenNoise = ini.Get_Bool(Name(), "ScreenNoise", IsScreenNoise);
+		IsNeonFlicker = ini.Get_Bool(Name(), "NeonFlicker", IsNeonFlicker);
 		if (!GraphicName.empty()) {
 			if (ImageData == NULL) {
 				IsTheater = ArtINI.Get_Bool(Name(), "Theater", IsTheater);
@@ -509,8 +519,7 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 				Layer = AnimStyle::Parse_Layer_Name(layer_name, Layer);
 			}
 		}
-		if (_stricmp(Name(), "TUNTOP01") == 0 || _stricmp(Name(), "TUNTOP02") == 0
-			|| _stricmp(Name(), "TUNTOP03") == 0 || _stricmp(Name(), "TUNTOP04") == 0) {
+		if (TunnelRoof::Is_Roof(Name())) {
 			IsGroundLayer = true;
 			YSortAdjust = 1000;
 		}
@@ -631,7 +640,7 @@ void AnimTypeClass::Post_Load(void)
 		Fetch_Normal_Image();
 		if (IsTheater) {
 			char fullname[_MAX_FNAME+_MAX_EXT];	// Fully constructed iconset name.
-			_makepath(fullname, NULL, NULL, Name(), Theaters[Scen->Theater].Suffix);
+			_makepath(fullname, NULL, NULL, Name(), Theater_Art_Suffix(Name(), Scen->Theater));
 			ImageData = MFCD::Retrieve(fullname);
 		} else if (IsNewTheater) {
 			Load_Image(Scen->Theater);
@@ -891,14 +900,16 @@ void const * AnimTypeClass::Get_Image_Data(void) const
 		_makepath(fullname, NULL, NULL, !GraphicName.empty() ? Graphic_Name() : Name(), ".SHP");
 
 		if (IsTheater) {
-			_makepath(fullname, NULL, NULL, Name(), Theaters[Scen->Theater].Suffix);
+			_makepath(fullname, NULL, NULL, Name(), Theater_Art_Suffix(Name(), Scen->Theater));
 		} else if (IsNewTheater) {
 			Theater_Naming_Convention(fullname, Scen->Theater);
 		}
 
-		CCFileClass file(fullname);
+		ArtFileClass file(fullname);
 		((void const *&)ImageData) = Load_Alloc_Data(file);
-		if (ImageData == NULL) {
+		if (ImageData != NULL) {
+			Tc32_On_Shp_Demand_Loaded(fullname, ImageData);
+		} else {
 			char temperate[MAX_PATH];
 			temperate[0] = '\0';
 			((void const *&)ImageData) = Fetch_Temperate_Fallback(fullname, Scen->Theater, true, temperate, sizeof(temperate));

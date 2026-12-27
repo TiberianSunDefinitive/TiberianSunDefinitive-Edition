@@ -194,6 +194,16 @@ int main(void)
 	}
 
 	/*
+	 * Saves the players ask for in a network match keep their distance in frames.
+	 */
+	{
+		Check(Player_Save_Is_Spaced(0, -1) && Player_Save_Is_Spaced(5000, -1), "the first request of a match is written");
+		Check(!Player_Save_Is_Spaced(1000, 1000) && !Player_Save_Is_Spaced(1000 + PLAYER_SAVE_SPACING_FRAMES - 1, 1000), "a request inside the spacing is not");
+		Check(Player_Save_Is_Spaced(1000 + PLAYER_SAVE_SPACING_FRAMES, 1000), "the next one after the spacing is");
+		Check(Player_Save_Is_Spaced(200, 1000), "a match gone back to an earlier frame starts over");
+	}
+
+	/*
 	 * A quick save keeps one file per kind of game, so a skirmish never writes over a campaign.
 	 */
 	Check(Quick_Save_File_Name(KindType::Campaign) == "QUICKSAVE.SAV",

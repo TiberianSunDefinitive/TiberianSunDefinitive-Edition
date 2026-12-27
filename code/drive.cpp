@@ -70,6 +70,7 @@
 #include "cell.h"
 #include "cheats.h"
 #include "chasemomentum.h"
+#include "classlist.h"
 #include "drivestop.h"
 #include "rulegate.h"
 #include "reversemove.h"
@@ -81,17 +82,21 @@
 #include "moverecovery.h"
 #include "overtype.h"
 #include "partsys.h"
+#include "railtraffic.h"
 #include "rules.h"
 #include "savestream.h"
+#include "terrain.h"
 #include "tube.h"
 #include "unit.h"
 #include "unittype.h"
+#include "vehicledynamics.h"
 #include "wakeanim.h"
 #include "wave.h"
 #include "wheelturn.h"
 
 #include "layer.hh"
 #include "tube.hh"
+#include "ramp.hh"
 
 #include <algorithm>
 #include <cassert>
@@ -217,6 +222,10 @@ void DriveLocomotionClass::Serialize(SaveStreamClass & stream)
 
 	stream.Serialize(CurrentRamp);
 	stream.Serialize(PreviousRamp);
+	if (stream.Is_Loading() && ((unsigned)CurrentRamp >= RAMP_COUNT || (unsigned)PreviousRamp >= RAMP_COUNT)) {
+		CurrentRamp = RAMP_NONE;
+		PreviousRamp = RAMP_NONE;
+	}
 	stream.Serialize(RampTimer);
 	stream.Serialize(DestinationCoord);
 	stream.Serialize(HeadToCoord);
@@ -231,6 +240,27 @@ void DriveLocomotionClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsRocking);
 	stream.Serialize(IsLocomotorUnlocked);
 
+	// A track in progress is one of the game's, and its step lies on it.
+	if (stream.Is_Loading() && TrackNumber != -1) {
+		int track = 0;
+		if (TrackNumber >= 0 && TrackNumber < ARRAY_SIZE(TrackControl)) {
+			track = IsOnShortTrack ? TrackControl[TrackNumber].StartTrack : TrackControl[TrackNumber].Track;
+		}
+		int step = 0;
+		while (track > 0 && step < TrackIndex && (step == 0 || RawTracks[track - 1].Track[step].Offset != Point2D(0, 0))) {
+			step++;
+		}
+		if (track <= 0 || step != TrackIndex) {
+			// A curve given up before it began leaves its number behind. A standing vehicle has no step on it, nor has one
+			// that has come through a tunnel and never drove a curve; without the number they go on from where they are.
+			if (IsDriving && TrackIndex != -1) {
+				stream.Fail();
+				return;
+			}
+			TrackNumber = -1;
+		}
+	}
+
 	bool haspiggy = (Piggybacker != NULL);
 	stream.Serialize(haspiggy);
 
@@ -239,7 +269,9 @@ void DriveLocomotionClass::Serialize(SaveStreamClass & stream)
 			IPersistStreamPtr persist(Piggybacker);
 			OleSaveToStream(persist, stream.Get_Stream());
 		} else {
-			OleLoadFromStream(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker);
+			if (FAILED(Load_Object(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker))) {
+				stream.Fail();
+			}
 		}
 	}
 	// TrackControl -- constant tables shared by every driver.
@@ -445,7 +477,7 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Move_To(Coord to)
 		DestinationCoord = to;
 		if (Coord(to) != COORD_NONE) {
 			if (Map[to].IsUnderBridge) {
-				DestinationCoord.Z += BRIDGE_LEPTON_HEIGHT;
+				DestinationCoord.Z += Map[to].Bridge_Height_Leptons(to);
 			}
 
 			// Clear stale idle body rotation so turretless vehicles (e.g. BGGY) never block new move orders.
@@ -621,10 +653,19 @@ Matrix3D STDMETHODCALLTYPE DriveLocomotionClass::Draw_Matrix(int *key)
 /// <summary>
 /// Handles the unit being placed onto the map.
 /// The driver adopts the slope of the cell the vehicle appears on straight away, so that
-/// a unit unlimboed onto a ramp is never seen tilting itself into place.
+/// a unit unlimboed onto a ramp is never seen tilting itself into place. A track it was lifted
+/// from half way is forgotten: it would leave the vehicle beside the cell center for good,
+/// always "moving", so that it never deployed.
 /// </summary>
 void STDMETHODCALLTYPE DriveLocomotionClass::Unlimbo(void)
 {
+	if (IsDriving) {
+		TrackNumber = -1;
+		TrackIndex = 0;
+		IsOnShortTrack = false;
+		IsDriving = false;
+		HeadToCoord = COORD_NONE;
+	}
 	Force_New_Slope(LinkedTo->Get_Cell_Ptr()->Ramp);
 }
 
@@ -675,7 +716,7 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 			Coord target_coord = nav->Destination_Coord();
 			if (target_coord != COORD_NONE) {
 				if (Map[target_coord].IsUnderBridge) {
-					target_coord.Z += BRIDGE_LEPTON_HEIGHT;
+					target_coord.Z += Map[target_coord].Bridge_Height_Leptons(target_coord);
 				}
 				if (DestinationCoord != target_coord) {
 					DestinationCoord = target_coord;
@@ -1003,7 +1044,7 @@ bool DriveLocomotionClass::Is_Normal_Movement_Track(int track_number)
 double DriveLocomotionClass::Compute_Move_Target_Speed(Coord const & dest) const
 {
 	Cell const destcell = dest.As_Cell();
-	int const cell_height = Map[(Coord const &)LinkedTo->PositionCoord].Height + (LinkedTo->IsOnBridge ? BRIDGE_CELL_HEIGHT : 0);
+	int const cell_height = Map[(Coord const &)LinkedTo->PositionCoord].Height + (LinkedTo->IsOnBridge ? Map[(Coord const &)LinkedTo->PositionCoord].Bridge_Height_Levels() : 0);
 
 	LandType ground;
 	if (abs(cell_height - Map[destcell].Height) < 2) {
@@ -1017,20 +1058,25 @@ double DriveLocomotionClass::Compute_Move_Target_Speed(Coord const & dest) const
 
 	int const destheight = Map.Get_Height_GL(Map[destcell].Cell_Coord());
 	int const unitheight = Map.Get_Height_GL(LinkedTo->PositionCoord);
-	if (destheight > unitheight) {
-		if (LinkedTo->RTTI == RTTI_UNIT) {
-			if (LinkedTo->TClass->Speed == SPEED_TRACK) {
-				speed *= Rule->TrackedUphill;
-			} else {
-				speed *= Rule->WheeledUphill;
+	bool const use_veh_dyn = (Rule != NULL && Rule->IsVehicleDynamics
+		&& LinkedTo->RTTI == RTTI_UNIT && !LinkedTo->TClass->IsTrain
+		&& !LinkedTo->IsTethered && !IsOnShortTrack && TrackNumber < BACKUP_INTO_REFINERY);
+	if (!use_veh_dyn) {
+		if (destheight > unitheight) {
+			if (LinkedTo->RTTI == RTTI_UNIT) {
+				if (LinkedTo->TClass->Speed == SPEED_TRACK) {
+					speed *= Rule->TrackedUphill;
+				} else {
+					speed *= Rule->WheeledUphill;
+				}
 			}
-		}
-	} else if (destheight < unitheight) {
-		if (LinkedTo->RTTI == RTTI_UNIT) {
-			if (LinkedTo->TClass->Speed == SPEED_TRACK) {
-				speed *= Rule->TrackedDownhill;
-			} else {
-				speed *= Rule->WheeledDownhill;
+		} else if (destheight < unitheight) {
+			if (LinkedTo->RTTI == RTTI_UNIT) {
+				if (LinkedTo->TClass->Speed == SPEED_TRACK) {
+					speed *= Rule->TrackedDownhill;
+				} else {
+					speed *= Rule->WheeledDownhill;
+				}
 			}
 		}
 	}
@@ -1118,7 +1164,8 @@ void DriveLocomotionClass::Apply_Substep_Motion(TrackType const * ptr, int, int)
 		if (coord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
 			LinkedTo->Mark(MARK_UP);
 			LinkedTo->PositionCoord = coord;
-			if (newcellptr->Height == oldcellptr->Height - BRIDGE_CELL_HEIGHT && newcellptr->IsUnderBridge) {
+			if (newcellptr->IsUnderBridge && (newcellptr->Height == oldcellptr->Height - newcellptr->Bridge_Height_Levels()
+				|| (LinkedTo->TClass->IsTrain && newcellptr->Is_Overlay_Elevated_Rail()))) {
 				LinkedTo->IsOnBridge = true;
 			}
 			if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
@@ -1299,7 +1346,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 		bool not_passive = LinkedTo->RTTI != RTTI_UNIT || !((UnitClass *)LinkedTo)->Class->IsPassive;
 		if (!IsOnShortTrack && DestinationCoord != COORD_NONE && TrackNumber < BACKUP_INTO_REFINERY && not_passive) {
 			Coord dest_coord = DestinationCoord;
-			dest_coord.Z = Map.Get_Height_GL(dest_coord) + (Map[dest_coord].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+			dest_coord.Z = Map.Get_Height_GL(dest_coord) + (Map[dest_coord].IsUnderBridge ? Map[dest_coord].Bridge_Height_Leptons(dest_coord) : 0);
 			int distance = (LinkedTo->PositionCoord - dest_coord).Length();//LinkedTo->PositionCoord.Distance_To(dest_coord);
 
 			bool forced_speed = false;
@@ -1308,23 +1355,96 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 			TechnoTypeClass const * tclass = LinkedTo->TClass;
 			int maxspeed = LinkedTo->Get_Max_Speed();
 
-			if (distance < tclass->SlowdownDistance && !(RuleGate::Chase_Momentum() && LinkedTo->Is_Chasing_Mover())) {
-				forced_speed = true;
-				speed = std::max(_deaccel, speed - maxspeed * tclass->DeaccelerationFactor);
-			} else if (LinkedTo->IsSinking) {
-				speed = std::max(_sinking, speed - maxspeed * _sinking_scale);
-				forced_speed = true;
-			}
+			bool const use_veh_dyn = (Rule != NULL && Rule->IsVehicleDynamics
+				&& LinkedTo->RTTI == RTTI_UNIT && !LinkedTo->IsTethered && !LinkedTo->TClass->IsTrain);
+			if (use_veh_dyn) {
+				UnitClass const * unit = static_cast<UnitClass const *>(LinkedTo);
+				int const base_w_q8 = static_cast<int>(std::lround(static_cast<double>(tclass->Weight) * VehicleDynamics::Q8));
+				int cargo_fill_q8 = 0;
+				if (unit->Class->IsToHarvest && unit->Class->Capacity > 0) {
+					cargo_fill_q8 = std::clamp((unit->Storage.Get_Total_Amount() * VehicleDynamics::Q8) / unit->Class->Capacity, 0, VehicleDynamics::Q8);
+				} else if (unit->Class->Max_Passengers() > 0) {
+					cargo_fill_q8 = std::clamp((unit->Cargo.Total_Size() * VehicleDynamics::Q8) / unit->Class->Max_Passengers(), 0, VehicleDynamics::Q8);
+				}
+				int const eff_w_q8 = VehicleDynamics::Effective_Weight_Q8(
+					base_w_q8, cargo_fill_q8, unit->Class->IsToHarvest, unit->Class->Max_Passengers() > 0);
 
-			if (LinkedTo->IsCrushing) {
-				TargetSpeed = std::min(TargetSpeed, 0.2);
-				LinkedTo->Set_Speed(TargetSpeed);
-			} else if (forced_speed) {
-				LinkedTo->Set_Speed(speed);
-			} else if (LinkedTo->Speed < TargetSpeed) {
-				LinkedTo->Set_Speed(std::min(TargetSpeed, LinkedTo->Speed + tclass->AccelerationFactor));
-			} else if (LinkedTo->Speed > TargetSpeed) {
-				LinkedTo->Set_Speed(std::max(TargetSpeed, LinkedTo->Speed - maxspeed * tclass->DeaccelerationFactor));
+				int wetness = 0;
+				int snow = 0;
+				if (IonStormClass::Weather_Is_Active()) {
+					wetness = IonStormClass::Sim_Wetness();
+					snow = IonStormClass::Sim_Snow_Cover();
+				}
+				VehicleDynamics::SurfaceKind surf = VehicleDynamics::SurfaceKind::Clear;
+				if (LinkedTo->IsOnBridge) {
+					surf = VehicleDynamics::SurfaceKind::Road;
+				} else {
+					LandType const land = Map[LinkedTo->PositionCoord].Land_Type();
+					if (land == LAND_ROAD || land == LAND_TUNNEL) {
+						surf = VehicleDynamics::SurfaceKind::Road;
+					} else if (land == LAND_ICE) {
+						surf = VehicleDynamics::SurfaceKind::Ice;
+					} else if (land == LAND_ROUGH || land == LAND_BEACH || land == LAND_WEEDS) {
+						surf = VehicleDynamics::SurfaceKind::Rough;
+					} else if (wetness > 250 || snow > 250) {
+						surf = VehicleDynamics::SurfaceKind::MudOrSnow;
+					}
+				}
+				int const mu_q8 = VehicleDynamics::Surface_Friction_Q8(surf, wetness, snow);
+
+				int const ctrl_idx = Effective_Track_Control_Index();
+				int const active_track = (ctrl_idx >= 0 && ctrl_idx < ARRAY_SIZE(TrackControl))
+					? static_cast<int>(TrackControl[ctrl_idx].Track) : 1;
+				int const track_cap_q8 = VehicleDynamics::Track_Turn_Cap_Q8(active_track, eff_w_q8, mu_q8);
+
+				int grade_delta = 0;
+				if (HeadToCoord != COORD_NONE) {
+					grade_delta = Map.Get_Height_GL(HeadToCoord) - Map.Get_Height_GL(LinkedTo->PositionCoord);
+				}
+				bool const chasing = (RuleGate::Chase_Momentum() && LinkedTo->Is_Chasing_Mover());
+				bool const stopping_here = !chasing && (distance < 320);
+
+				VehicleDynamics::DriveStepInput din{};
+				din.Chassis = (tclass->Speed == SPEED_WHEEL)
+					? (tclass->Weight >= 2.2f ? VehicleDynamics::ChassisKind::HeavyWheeled : VehicleDynamics::ChassisKind::LightWheeled)
+					: VehicleDynamics::ChassisKind::Tracked;
+				din.CurSpeedQ8 = static_cast<int>(std::lround(LinkedTo->Speed * VehicleDynamics::Q8));
+				din.FlatTargetQ8 = static_cast<int>(std::lround(TargetSpeed * VehicleDynamics::Q8));
+				din.GradeDeltaLep = grade_delta;
+				din.UphillRuleQ8 = static_cast<int>(std::lround((tclass->Speed == SPEED_TRACK ? Rule->TrackedUphill : Rule->WheeledUphill) * VehicleDynamics::Q8));
+				din.DownhillRuleQ8 = static_cast<int>(std::lround((tclass->Speed == SPEED_TRACK ? Rule->TrackedDownhill : Rule->WheeledDownhill) * VehicleDynamics::Q8));
+				din.EffectiveWeightQ8 = eff_w_q8;
+				din.SurfaceMuQ8 = mu_q8;
+				din.TrackCapQ8 = track_cap_q8;
+				din.StopDistLep = stopping_here ? distance : -1;
+				din.IsCrushing = LinkedTo->IsCrushing;
+				din.IsSinking = LinkedTo->IsSinking;
+
+				int const next_q8 = VehicleDynamics::Step_Drive_Speed_Q8(din);
+				LinkedTo->Set_Speed(static_cast<double>(next_q8) / static_cast<double>(VehicleDynamics::Q8));
+				// Ensure a moving vehicle never truncates to 0 leptons/tick before reaching cell center.
+				if (LinkedTo->Current_Speed() <= 0 && LinkedTo->Speed < 1.0) {
+					LinkedTo->Set_Speed(std::min(1.0, 1.0 / std::max(1, maxspeed) + 0.01));
+				}
+			} else {
+				if (distance < tclass->SlowdownDistance && !(RuleGate::Chase_Momentum() && LinkedTo->Is_Chasing_Mover())) {
+					forced_speed = true;
+					speed = std::max(_deaccel, speed - maxspeed * tclass->DeaccelerationFactor);
+				} else if (LinkedTo->IsSinking) {
+					speed = std::max(_sinking, speed - maxspeed * _sinking_scale);
+					forced_speed = true;
+				}
+
+				if (LinkedTo->IsCrushing) {
+					TargetSpeed = std::min(TargetSpeed, 0.2);
+					LinkedTo->Set_Speed(TargetSpeed);
+				} else if (forced_speed) {
+					LinkedTo->Set_Speed(speed);
+				} else if (LinkedTo->Speed < TargetSpeed) {
+					LinkedTo->Set_Speed(std::min(TargetSpeed, LinkedTo->Speed + tclass->AccelerationFactor));
+				} else if (LinkedTo->Speed > TargetSpeed) {
+					LinkedTo->Set_Speed(std::max(TargetSpeed, LinkedTo->Speed - maxspeed * tclass->DeaccelerationFactor));
+				}
 			}
 
 			if (LinkedTo->RTTI == RTTI_UNIT) {
@@ -1355,7 +1475,8 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 	int actual;			// Working movement addition value.
 	actual = SpeedAccum + (just_started ? 0 : maxspeed);
 
-	if (nextface == FACING_COUNT && TrackNumber == -1) {
+	// The number of a curve that was given up does not keep a standing vehicle out of the tunnel.
+	if (nextface == FACING_COUNT && (TrackNumber == -1 || !IsDriving)) {
 		TubeType tubenum = (TubeType)LinkedTo->Get_Cell_Ptr()->Tube;
 		if (tubenum >= TUBE_FIRST && tubenum < Tubes.Count()) {
 			if (!LinkedTo->Get_Cell_Ptr()->Can_Enter_Tunnel(LinkedTo)) {
@@ -1472,7 +1593,8 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					LinkedTo->PositionCoord = newcoord;
 					CellClass * oldcellptr = &Map[oldcell];
 					CellClass * newcellptr = &Map[newcell];
-					if (newcellptr->Height == oldcellptr->Height - BRIDGE_CELL_HEIGHT && newcellptr->IsUnderBridge) {
+					if (newcellptr->IsUnderBridge && (newcellptr->Height == oldcellptr->Height - newcellptr->Bridge_Height_Levels()
+						|| (LinkedTo->TClass->IsTrain && newcellptr->Is_Overlay_Elevated_Rail()))) {
 						LinkedTo->IsOnBridge = true;
 					}
 					if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
@@ -1480,33 +1602,37 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					}
 					if (LinkedTo->TClass->IsTrain && !((UnitClass *)LinkedTo)->IsFollowing) {
 						bool is_bridge = LinkedTo->IsOnBridge || (LinkedTo->PositionCoord.Z >= (Map.Get_Height_GL(LinkedTo->PositionCoord) + BRIDGE_LEPTON_HEIGHT));
-						ObjectClass * occupier;
-						if (is_bridge) {
-							occupier = Map[newcell].Cell_Occupier(true);
+						if (RailTraffic::Should_Brake_For_Heavy((UnitClass const *)LinkedTo, newcell, is_bridge)) {
+							Stop_Moving();
 						} else {
-							occupier = Map[newcell].Cell_Occupier(false);
-						}
-						while (occupier != NULL) {
-							ObjectClass * next = occupier->Next;
-							bool own_car = false;
-							if (RuleGate::Train_Cars_Follow_Route() && occupier->RTTI == RTTI_UNIT) {
-								UnitClass * car = ((UnitClass *)LinkedTo)->FollowingMe;
-								for (int hops = 0; car != NULL && hops < Units.Count(); hops++) {
-									if (car == occupier) {
-										own_car = true;
-										break;
+							ObjectClass * occupier;
+							if (is_bridge) {
+								occupier = Map[newcell].Cell_Occupier(true);
+							} else {
+								occupier = Map[newcell].Cell_Occupier(false);
+							}
+							while (occupier != NULL) {
+								ObjectClass * next = occupier->Next;
+								bool own_car = false;
+								if (RuleGate::Train_Cars_Follow_Route() && occupier->RTTI == RTTI_UNIT) {
+									UnitClass * car = ((UnitClass *)LinkedTo)->FollowingMe;
+									for (int hops = 0; car != NULL && hops < Units.Count(); hops++) {
+										if (car == occupier) {
+											own_car = true;
+											break;
+										}
+										if (car == car->FollowingMe) break;
+										car = car->FollowingMe;
 									}
-									if (car == car->FollowingMe) break;
-									car = car->FollowingMe;
 								}
+								if (!occupier->Class_Of()->IsCrushable && !own_car && !Cheats::Spares(occupier) && !Is_Ground_Cover(occupier)) {
+									int strength = 10000;
+									occupier->Take_Damage(strength, 0, Rule->C4Warhead, NULL, true, true);
+									strength = 20;
+									LinkedTo->Take_Damage(strength, 0, Rule->C4Warhead, NULL, true, false);
+								}
+								occupier = next;
 							}
-							if (!occupier->Class_Of()->IsCrushable && !own_car && !Cheats::Spares(occupier)) {
-								int strength = 10000;
-								occupier->Take_Damage(strength, 0, Rule->C4Warhead, NULL, true, true);
-								strength = 20;
-								LinkedTo->Take_Damage(strength, 0, Rule->C4Warhead, NULL, true, false);
-							}
-							occupier = next;
 						}
 					}
 					if (!LinkedTo->IsActive) return(false);
@@ -2020,7 +2146,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 	*/
 	Coord dest = Adjacent_Cell(LinkedTo->PositionCoord, facing);
 
-	int cell_height = Map[(Coord const &)LinkedTo->PositionCoord].Height + (LinkedTo->IsOnBridge ? BRIDGE_CELL_HEIGHT : 0);
+	int cell_height = Map[(Coord const &)LinkedTo->PositionCoord].Height + (LinkedTo->IsOnBridge ? Map[(Coord const &)LinkedTo->PositionCoord].Bridge_Height_Levels() : 0);
 
 	/*
 	 * If this move crosses a bridge transition, force a full scan next process.
@@ -2067,7 +2193,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		*/
 		Cell destcell = dest.As_Cell();
 		CellClass * destptr = &Map[destcell];
-		if (LinkedTo->Path[1] == FACING_COUNT && destptr->Has_Tunnel() && !destptr->Can_Enter_Tunnel(LinkedTo)) {
+		if (LinkedTo->Is_Tunnel_Shut(*destptr)) {
 			Stop_Driver();
 			LinkedTo->Set_Speed(0.0);
 			LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);

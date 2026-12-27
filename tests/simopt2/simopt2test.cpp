@@ -593,15 +593,17 @@ namespace
 				}
 			}
 
-			// 4b: Bin into 32x32 16x16-cell sectors + OOB bucket, expand outward from searcher's sector with pruning,
-			// and verify 100% identical winning Technos index!
-			std::vector<int> sectors[32][32];
+			// 4b: Bin into 16x16-cell sectors + OOB bucket, expand outward from searcher's sector with pruning,
+			// and verify 100% identical winning Technos index, for the sectors of a 512 and a 1024 cell array and for
+			// those of a map that fills only part of the array.
+			for (int const across : { 32, 64, 11 }) {
+			std::vector<std::vector<int>> sectors((size_t)across * across);
 			std::vector<int> oob;
 			for (int i = 0; i < n_targets; i++) {
 				int const cx = targets[i].X / 256;
 				int const cy = targets[i].Y / 256;
-				if ((unsigned)cx < 512u && (unsigned)cy < 512u) {
-					sectors[cy >> 4][cx >> 4].push_back(i);
+				if ((unsigned)cx < across * 16u && (unsigned)cy < across * 16u) {
+					sectors[(size_t)(cy >> 4) * across + (cx >> 4)].push_back(i);
 				} else {
 					oob.push_back(i);
 				}
@@ -628,12 +630,12 @@ namespace
 			};
 
 			eval_bucket(oob);
-			int const sx0 = std::clamp((ref_x / 256) >> 4, 0, 31);
-			int const sy0 = std::clamp((ref_y / 256) >> 4, 0, 31);
+			int const sx0 = std::clamp((ref_x / 256) >> 4, 0, across - 1);
+			int const sy0 = std::clamp((ref_y / 256) >> 4, 0, across - 1);
 
 			auto visit_sec = [&](int sx, int sy) {
-				if ((unsigned)sx >= 32u || (unsigned)sy >= 32u) return;
-				std::vector<int> const & b = sectors[sy][sx];
+				if ((unsigned)sx >= (unsigned)across || (unsigned)sy >= (unsigned)across) return;
+				std::vector<int> const & b = sectors[(size_t)sy * across + sx];
 				if (b.empty()) return;
 				if (opt_has_best) {
 					int const score_min_d = SimOpt2::Sector_Min_Lepton_Distance(ref_x, ref_y, sx, sy, 4);
@@ -647,7 +649,7 @@ namespace
 			};
 
 			visit_sec(sx0, sy0);
-			for (int r = 1; r < 32; r++) {
+			for (int r = 1; r < across; r++) {
 				for (int sx = sx0 - r; sx <= sx0 + r; sx++) {
 					visit_sec(sx, sy0 - r);
 					visit_sec(sx, sy0 + r);
@@ -661,6 +663,7 @@ namespace
 			CHECK(opt_best_idx == brute_best_idx && opt_best_val == brute_best_val,
 				"Sector Hunt tie-break/pruning mismatch trial=%d: got idx=%d(val=%d) vs brute idx=%d(val=%d)",
 				trial, opt_best_idx, opt_best_val, brute_best_idx, brute_best_val);
+			}
 
 			// 4c: Verify ring-pruning parity vs unpruned ring scan (including multi-cell/bibbed buildings,
 			// !keep_best no-score-pruning, and Aircraft pre-pass best_idx = -1 tie-break priority).

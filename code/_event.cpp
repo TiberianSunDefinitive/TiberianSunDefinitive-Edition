@@ -82,6 +82,7 @@ unsigned char EventClass::EventLength[EventClass::LAST_EVENT] = {
 	size_of(EventClass, Data.NavCom),                // CLIFF_JUMP
 	size_of(EventClass, Data.Gift),                  // DONATE
 	size_of(EventClass, Data.NavCom),                // EJECT_PASSENGER
+	size_of(EventClass, Data.Beacon),                // FLARE_DROP
 };
 
 char const * EventClass::EventNames[EventClass::LAST_EVENT] = {
@@ -146,6 +147,7 @@ char const * EventClass::EventNames[EventClass::LAST_EVENT] = {
 	"CLIFF_JUMP",
 	"DONATE",
 	"EJECT_PASSENGER",
+	"FLARE_DROP",
 };
 
 static_assert(offsetof(EventClass, Data.DropCutoff.Delay) - offsetof(EventClass, Data.DropCutoff) ==

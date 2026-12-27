@@ -12,5 +12,5 @@ Two parts of a dig read this value. Once a unit whose [`Locomotor`](/keys/locomo
 Nothing else in the dig consults it. A unit under the ground advances 19 leptons a frame toward its destination however this is set, unless its type sets [`BurrowSpeed`](/keys/burrowspeed/) or [`BurrowSpeedModifier`](/keys/burrowspeedmodifier/), and the wait it serves while righting itself on the surface is `64 ÷ ROT` frames undivided. Raising the value shortens the dig-in and the two vertical legs and leaves the length of the underground crossing exactly as it was.
 
 :::caution[The vertical rate has a floor]
-A descent or ascent of fewer than five leptons a frame is raised to five. Lowering this value therefore cannot stall a dig, and once a unit's travel speed times the value falls under that floor, lowering it further changes nothing. `0` is the exception: the dig-in timer divides by this figure, so a zero divides by zero.
+A descent or ascent of fewer than five leptons a frame is raised to five. Lowering this value therefore cannot stall a dig, and once a unit's travel speed times the value falls under that floor, lowering it further changes nothing. With `0` the dig-in wait is over the moment it begins, and both vertical legs run at that floor.
 :::

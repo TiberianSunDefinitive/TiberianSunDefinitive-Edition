@@ -245,6 +245,13 @@ void Test_Precedence_And_Header_Checks(std::string const & root)
 	Check(!GpuMaterial_Find_Frame(hdr, -1, out), "negative frame rejected");
 	Check(!GpuMaterial_Find_Frame(hdr, 2, out), "out-of-range frame rejected");
 
+	// Maps that belong to no art file are found by their name.
+	Check(GpuMaterial_Find_Named("second.shp", 16, 16, 1, 0, out) && out.Category == GpuMaterialLook::MAT_INFANTRY && out.Texels[0] == 0x77,
+		"entry found by name");
+	Check(!GpuMaterial_Find_Named("SECOND.SHP", 16, 17, 1, 0, out) && !GpuMaterial_Find_Named("SECOND.SHP", 16, 16, 2, 0, out)
+		&& !GpuMaterial_Find_Named("SECOND.SHP", 16, 16, 1, 1, out) && !GpuMaterial_Find_Named("THIRD.SHP", 16, 16, 1, 0, out),
+		"named entry of another size, frame or name refused");
+
 	// Strict header checks: canvas or frame count mismatch rejects match.
 	short bad_w[4] = { 0, 31, 24, 2 };
 	short bad_h[4] = { 0, 32, 25, 2 };
@@ -309,6 +316,73 @@ void Test_DataDir_Fallback(std::string const & root)
 	Check(out.Category == GpuMaterialLook::MAT_SMUDGE && out.Texels != nullptr && out.Texels[0] == 0x99, "CWD precedence beats -DATADIR fallback");
 }
 
+
+void Test_Lamp_Reach(void)
+{
+	using namespace GpuMaterialLook;
+	Check(Lamp_Side_Reach(500.0f) == 850.0f, "a street lamp lights a wall further out than the ground");
+	Check(Lamp_Side_Reach(800.0f) == LAMP_SIDE_MOST, "but not without end");
+	Check(Lamp_Side_Reach(1440.0f) == 1440.0f, "and never less far than its pool");
+}
+
+void Test_Corrupt_Entry_Does_Not_Poison_Pack(std::string const & root)
+{
+	std::string const cwd = root + "\\corrupt_cwd";
+	std::string const mats = cwd + "\\MatMaps";
+	Check(CreateDirectoryA(cwd.c_str(), NULL) != 0, "create corrupt_cwd");
+	Check(CreateDirectoryA(mats.c_str(), NULL) != 0, "create corrupt_cwd MatMaps");
+	Check(SetCurrentDirectoryA(cwd.c_str()) != 0, "chdir corrupt_cwd");
+	Set_Data_Directory("");
+
+	PackEntrySpec bad;
+	bad.Name = "BADOFF.SHP";
+	bad.CanvasW = 8;
+	bad.CanvasH = 8;
+	bad.Frames = 1;
+	bad.Category = GpuMaterialLook::MAT_OBJECT;
+	bad.F0W = 1;
+	bad.F0H = 1;
+	bad.F0Fill[0] = 0x10;
+
+	PackEntrySpec good;
+	good.Name = "GOOD.SHP";
+	good.CanvasW = 8;
+	good.CanvasH = 8;
+	good.Frames = 1;
+	good.Category = GpuMaterialLook::MAT_STRUCTURE;
+	good.F0W = 1;
+	good.F0H = 1;
+	good.F0Fill[0] = 0xAB;
+	good.F0Fill[3] = 0xCD;
+
+	std::string const pack_path = mats + "\\MIXED.MATP";
+	Check(Write_Valid_Pack(pack_path, { bad, good }), "write MIXED.MATP");
+
+	// Patch entry 0's offset past EOF so fread fails before decoding entry 1 via the same persistent FILE*.
+	FILE * fp = std::fopen(pack_path.c_str(), "rb+");
+	Check(fp != nullptr, "open MIXED.MATP for offset patch");
+	if (fp != nullptr) {
+		std::fseek(fp, 0, SEEK_END);
+		long const sz = std::ftell(fp);
+		std::vector<uint8_t> bytes(static_cast<size_t>(sz));
+		std::fseek(fp, 0, SEEK_SET);
+		size_t const rd = std::fread(bytes.data(), 1, bytes.size(), fp);
+		if (rd == bytes.size() && bytes.size() >= 16u + 2u * 56u) {
+			Patch_U32(bytes, bytes.size() - 2u * 56u + 32u, 0x7FFF0000u);
+			std::fseek(fp, 0, SEEK_SET);
+			std::fwrite(bytes.data(), 1, bytes.size(), fp);
+		}
+		std::fclose(fp);
+	}
+
+	GpuMaterial_Reset();
+	Check(GpuMaterial_Available(), "MIXED.MATP loads");
+	GpuMaterialFrame out;
+	Check(!GpuMaterial_Find_Named("BADOFF.SHP", 8, 8, 1, 0, out), "corrupt entry offset fails cleanly");
+	Check(GpuMaterial_Find_Named("GOOD.SHP", 8, 8, 1, 0, out) && out.Texels != nullptr && out.Texels[0] == 0xAB && out.Texels[3] == 0xCD,
+		"healthy entry in same pack decodes after corrupt entry");
+}
+
 }	// namespace
 
 int main(void)
@@ -327,9 +401,11 @@ int main(void)
 	Remove_Tree(root);
 	Check(CreateDirectoryA(root.c_str(), NULL) != 0, "create test temp root");
 
+	Test_Lamp_Reach();
 	Test_Validation(root);
 	Test_Precedence_And_Header_Checks(root);
 	Test_DataDir_Fallback(root);
+	Test_Corrupt_Entry_Does_Not_Poison_Pack(root);
 
 	Set_Data_Directory("");
 	GpuMaterial_Reset();

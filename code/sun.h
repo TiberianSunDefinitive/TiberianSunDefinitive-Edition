@@ -76,9 +76,13 @@
 */
 
 // Size of the map in cells.
-#define	MAP_CELL_W				512
-#define	MAP_CELL_H				512
+#define	MAP_CELL_W				1024
+#define	MAP_CELL_H				1024
 #define	MAP_CELL_TOTAL			(MAP_CELL_W*MAP_CELL_H)
+
+// The most that a map's width and height may come to together. The cell array holds the cells of such a map, and scenario
+// files write a cell as Y * 1000 + X, so neither coordinate may reach 1000.
+#define	MAP_SIZE_SUM_MAX		(MAP_CELL_W < 1000 ? MAP_CELL_W : 999)
 
 #define	REFRESH_EOL				Cell(32767, 32767)	// This number ends a refresh/occupy offset list.
 
@@ -102,8 +106,9 @@
 */
 #define	REGION_WIDTH		4
 #define	REGION_HEIGHT		4
-#define	MAP_REGION_WIDTH	(((MAP_CELL_W + (REGION_WIDTH -1)) / REGION_WIDTH)+2)
-#define	MAP_REGION_HEIGHT	(((MAP_CELL_H + (REGION_WIDTH -1)) / REGION_HEIGHT)+2)
+#define	REGION_STRIDE(cells)	((((cells) + (REGION_WIDTH -1)) / REGION_WIDTH)+2)
+#define	MAP_REGION_WIDTH	REGION_STRIDE(MAP_CELL_W)
+#define	MAP_REGION_HEIGHT	REGION_STRIDE(MAP_CELL_H)
 #define  MAP_TOTAL_REGIONS	(MAP_REGION_WIDTH * MAP_REGION_HEIGHT)
 
 

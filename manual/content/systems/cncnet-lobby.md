@@ -1,6 +1,6 @@
 ---
 title: CnCNet and local network lobbies
-summary: "The lobby screens for CnCNet and local network games: chat channels, the game list, room rules, the player's online settings and the Discord status."
+summary: "The lobbies for CnCNet and local network games: chat, the game list, rooms and their start, player names, online settings, Discord status, and the classic network lobby."
 category: multiplayer-networking
 keys: []
 related:
@@ -26,9 +26,31 @@ The list of open games has column headings for name, host, map, players and, on 
 
 Every new skirmish, local network and CnCNet match is played on the Definitive rules. A room has a **Game** line with the mode and the game, Tiberian Sun or Firestorm. The host picks it and guests see it; a guest without Firestorm installed cannot ready up for a Firestorm room. The room also carries a **Time limit** line, and rules such as Multiple build queues. With Orbital Drop picked, every seat shows as GDI. The room's rules reach the guests with the rest of the match options.
 
+## Joining and starting
+
+A room takes only players with the same version of the game. The host of a CnCNet room is the operator of its channel. A listed game whose host is not in its channel is not entered: the lobby says "Could not join: The game is no longer open." When the server does not make a player the operator of a new room, the lobby says "The game could not be created. Try again."
+
+A guest's game starts only when the guest has said ready in that room and the host's list shows the seat ready. On CnCNet the start also has to name the relay the room showed. Otherwise the guest leaves the room and the lobby gives the reason.
+
+On CnCNet the host's lobby stays open after **START GAME** until the server has taken the start, usually for some seconds and at most until 30 seconds after the last line went out. A guest who leaves or takes back their ready before the start has gone out calls it off, and the host's lobby says so. Sides and colors that were left to chance are then random again, and after somebody has left, every guest has to say ready again. A player who comes in once the start is on its way is put out of the room. While a version 2 relay is still being asked for the ports, a newcomer gets a seat instead: the start is called off, and everybody has to say ready again. When the host's connection is lost before the start has gone out, no match starts and the host is out of the room.
+
+Lines to CnCNet go out at the pace the server takes them. Each line counts two seconds, and one more for every 120 characters, and the lobby runs about ten seconds ahead of that count. The start can therefore reach a guest some seconds after the click when several players have just said ready.
+
+**LEAVE** and Escape leave a room at once, also while lines wait to be sent. The host cannot leave while the start is on its way. After a stay as a guest the player's own choice of relay applies again.
+
+## Local network lobby
+
+A lobby on the local network makes a key when it opens and signs every line with it. A name belongs to the first computer heard using it, until that player leaves or has been silent for 12 seconds. A player who comes online under a name in use gets another one, the first 14 characters of the name and two digits, and can pick a new name afterwards; a name in use is refused. When two players go on under one name, the lobby says so.
+
+A guest enters a room when its host lets them in, and the lobby gives up a game that does not answer within 15 seconds. The password of a room is not sent over the network; the guest proves that they know it. A player can neither say ready nor start while their own lobby does not know the computer behind every seat, or while another computer uses the name of a seated player as well. The message names that player.
+
+A guest who is missing from the host's list of seats leaves the room. So does a guest who has heard nothing from the host for 15 seconds, and reads "The host has closed the game."
+
+The lobby stays closed when another program uses its port or when Windows cannot make the key, and its window gives the reason. Players and rooms of version 26.12.19 and older are not listed; the lobby says once that another version is on the network.
+
 ## Online settings
 
-The Online page of the options and the lobby's settings window carry the settings of the CnCNet client's own CnCNet tab: skipping the name prompt, staying connected outside the lobby, writing the game's folder to the registry, detailed Discord status, game invitations from friends only, no pop-ups for private messages, who may send private messages, and which other games' rooms to list. The player's name and the local network's lobby and match ports are typed in on the same page; every machine on a network must use the same ports. In the lobby, clicking a player starts a private message, and the chat takes `/msg`, `/friend`, `/unfriend`, `/invite` and `/help`.
+The Online page of the options and the lobby's settings window carry the settings of the CnCNet client's own CnCNet tab: skipping the name prompt, staying connected outside the lobby, writing the game's folder to the registry, detailed Discord status, game invitations from friends only, no pop-ups for private messages, who may send private messages, and which other games' rooms to list. The player's name and the local network's lobby and match ports are typed in on the same page. Every machine on a network must use the same lobby port; a match is played on the match port its host set. In the lobby, clicking a player starts a private message, and the chat takes `/msg`, `/friend`, `/unfriend`, `/invite` and `/help`.
 
 ## Discord
 
@@ -36,9 +58,21 @@ With the Discord app running on the same machine, local Discord IPC shows what y
 
 When the optional `Discord/discord-bridge.exe` companion is installed, the CnCNet lobby also integrates with Discord Social SDK `v1.10.19337`:
 
-- **CONNECT DISCORD** (on Options -> Interface -> DISCORD, or when prompted in CnCNet) connects your Discord account via OAuth2 PKCE (`Profiles/discord_auth.ini`).
+- **CONNECT DISCORD** (on Options -> Interface -> DISCORD, or when prompted in CnCNet) connects your Discord account via OAuth2 PKCE (`Discord/Profiles/discord_auth.ini`).
 - **INVITE DISCORD** inside a room opens a Discord friend browser with one-click invite sending, while incoming invites display an in-game **DISCORD INVITE** Join/Decline dialog.
-- Active online rooms bind to a synchronized Discord lobby (`TSRL1`) and relay Discord lobby chat messages into room chat as `[Discord] <author>: <text>`.
+- Active online rooms bind to a synchronized Discord lobby (`TSRL2`) and relay Discord lobby chat messages into room chat as `[Discord] <author>: <text>`.
 - **DISCORD MATCH** in the online CnCNet lobby searches or creates a deterministic matchmaking lobby (`TSMM1-<build>-<rules>`), elects a host to create a 2-player CnCNet room, and moves both matched players together into the room automatically.
 
 [Discord invites](/using/discord-invites/) and [the Discord overlay](/using/discord-overlay/) cover setup, settings, and troubleshooting.
+
+## Classic network lobby
+
+At a [play resolution](/keys/screenwidth/) of 640 by 400 or less, or when the menu screens cannot be drawn, the game shows its classic main menu, and the network entry of that menu opens the classic network lobby. Its rooms and those of the local network lobby are separate: neither lobby lists the other's. Matches that are already running are not listed.
+
+The host's list decides who has a seat. A player the host kicks loses the seat at once. A player who asks to join again gets a new seat in place of the old one. Names are compared without regard to upper and lower case. The host refuses a name the room already has, a game of another version, and a game with other rules, art or AI data. At most two players can have the same serial number; a game without one is not counted. A request to join ends after 10 seconds without an answer ("Other system not responding!"). When the host leaves, the room closes, and a player waiting to enter it reads "Game was cancelled."
+
+A guest can accept once their machine knows every player on the host's list; until then the lobby says "Not every player is known yet. Try again in a moment." Accepting is also refused when the room plays one of the game's own maps that the guest does not have, or when the guest's list holds a different map of their own under the same file name; the message then asks the guest to rename theirs. After a change of seats every guest has to accept again. The start waits until every guest has the last options, 8 seconds at most. At most 16 can play, and the people in the room and the computer players take 17 seats at most.
+
+The host sends any other map to the guests who do not have it, and the picture of a random map to all of them. A map can be 12 MiB at most and is stored only when all of it has arrived, in the [user data directory](/using/command-line/user-directory/) or, when none is named, beside the game. `LANMAPS.TXT` in the same folder lists the maps that came from a host. A map of the player's own is never replaced.
+
+The other players read the first 111 characters of a chat line.

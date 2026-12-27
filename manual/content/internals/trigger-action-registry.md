@@ -32,7 +32,7 @@ An `[Actions]` line holds `count` followed by one group of eight fields per acti
 
 ## Numbers are serialized identities
 
-Action numbers are stored in maps and saves. Append new enumerators before `TACTION_COUNT`; never reorder or reuse existing values. Numbers `0` through `105` are the stock Tiberian Sun and Firestorm set, ending at Talk Bubble. OpenTS adds actions `106` through `118`. `tests/actionids` pins the last stock action and each added action.
+Action numbers are stored in maps and saves. Append new enumerators before `TACTION_COUNT`; never reorder or reuse existing values. Numbers `0` through `105` are the stock Tiberian Sun and Firestorm set, ending at Talk Bubble. OpenTS adds actions `106` through `118`. Numbers `119` through `139` are Vinifera's, and those whose title says unsupported do nothing. `tests/actionids` pins the last stock action and `106` through `118`.
 
 An unknown action number does nothing when dispatched.
 

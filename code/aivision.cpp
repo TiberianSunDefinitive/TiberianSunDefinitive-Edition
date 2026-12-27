@@ -49,7 +49,13 @@ namespace
 {
 	/// Ground is tracked in square sectors this many cells wide.
 	constexpr int SECTOR = 6;
-	constexpr int SECTORS_ACROSS = (512 + SECTOR - 1) / SECTOR;
+
+	// The width of the sector table, which numbers the sectors. It follows the map's table side, so a map keeps its numbers
+	// in the saves, in the frame check and in the scouting scores whatever the width of the cell array.
+	inline int Across(void)
+	{
+		return((Map.Table_Side() + SECTOR - 1) / SECTOR);
+	}
 
 	/// How often (frames) each house refreshes its view.
 	constexpr int UPDATE_PERIOD = 6;
@@ -131,7 +137,7 @@ namespace
 
 	void Ensure_Grid(int slot)
 	{
-		const size_t count = (size_t)SECTORS_ACROSS * SECTORS_ACROSS;
+		const size_t count = (size_t)Across() * Across();
 		if (SeenSector[slot].size() != count) {
 			SeenSector[slot].assign(count, 0);
 			ClaimedSector[slot].assign(count, 0);
@@ -142,10 +148,11 @@ namespace
 	{
 		int sx = cellx / SECTOR;
 		int sy = celly / SECTOR;
-		if (sx < 0 || sy < 0 || sx >= SECTORS_ACROSS || sy >= SECTORS_ACROSS) {
+		int const across = Across();
+		if (sx < 0 || sy < 0 || sx >= across || sy >= across) {
 			return(-1);
 		}
-		return(sy * SECTORS_ACROSS + sx);
+		return(sy * across + sx);
 	}
 }
 
@@ -315,15 +322,15 @@ void AIVision::Update(HouseClass * house)
 		**	Ground covered by real sight counts as seen for scouting.
 		*/
 		const int minx = std::max(0, (cell.X - range) / SECTOR);
-		const int maxx = std::min(SECTORS_ACROSS - 1, (cell.X + range) / SECTOR);
+		const int maxx = std::min(Across() - 1, (cell.X + range) / SECTOR);
 		const int miny = std::max(0, (cell.Y - range) / SECTOR);
-		const int maxy = std::min(SECTORS_ACROSS - 1, (cell.Y + range) / SECTOR);
+		const int maxy = std::min(Across() - 1, (cell.Y + range) / SECTOR);
 		for (int sy = miny; sy <= maxy; sy++) {
 			for (int sx = minx; sx <= maxx; sx++) {
 				const int cx = sx * SECTOR + SECTOR / 2;
 				const int cy = sy * SECTOR + SECTOR / 2;
 				if (::Distance(cell, Cell(cx, cy)) <= range + SECTOR / 2) {
-					Set_Sector(SeenSector[slot], SumSeen[slot], KIND_SEEN, sy * SECTORS_ACROSS + sx, Frame + 1);
+					Set_Sector(SeenSector[slot], SumSeen[slot], KIND_SEEN, sy * Across() + sx, Frame + 1);
 				}
 			}
 		}
@@ -352,15 +359,15 @@ void AIVision::Update(HouseClass * house)
 			}
 			Cell const sc((short)scan_x, (short)scan_y);
 			int const minx = std::max(0, (scan_x - scan_range) / SECTOR);
-			int const maxx = std::min(SECTORS_ACROSS - 1, (scan_x + scan_range) / SECTOR);
+			int const maxx = std::min(Across() - 1, (scan_x + scan_range) / SECTOR);
 			int const miny = std::max(0, (scan_y - scan_range) / SECTOR);
-			int const maxy = std::min(SECTORS_ACROSS - 1, (scan_y + scan_range) / SECTOR);
+			int const maxy = std::min(Across() - 1, (scan_y + scan_range) / SECTOR);
 			for (int sy = miny; sy <= maxy; sy++) {
 				for (int sx = minx; sx <= maxx; sx++) {
 					int const cx = sx * SECTOR + SECTOR / 2;
 					int const cy = sy * SECTOR + SECTOR / 2;
 					if (::Distance(sc, Cell(cx, cy)) <= scan_range + SECTOR / 2) {
-						Set_Sector(SeenSector[slot], SumSeen[slot], KIND_SEEN, sy * SECTORS_ACROSS + sx, Frame + 1);
+						Set_Sector(SeenSector[slot], SumSeen[slot], KIND_SEEN, sy * Across() + sx, Frame + 1);
 					}
 				}
 			}
@@ -563,9 +570,10 @@ bool AIVision::Pick_Scout_Cell(FootClass const * scout, Cell & result, bool (*av
 	int bestscore = 0x7FFFFFFF;
 	int bestindex = -1;
 	Cell bestcell(0, 0);
-	for (int sy = 0; sy < SECTORS_ACROSS; sy++) {
-		for (int sx = 0; sx < SECTORS_ACROSS; sx++) {
-			const int sector = sy * SECTORS_ACROSS + sx;
+	int const across = Across();
+	for (int sy = 0; sy * SECTOR < Map.Cell_Extent(); sy++) {
+		for (int sx = 0; sx * SECTOR < Map.Cell_Extent(); sx++) {
+			const int sector = sy * across + sx;
 			Cell center(sx * SECTOR + SECTOR / 2, sy * SECTOR + SECTOR / 2);
 			if (!Map.In_Local_Radar(center, false)) {
 				continue;
@@ -609,7 +617,12 @@ bool AIVision::Pick_Scout_Cell(FootClass const * scout, Cell & result, bool (*av
 
 int AIVision::Sector_Count(void)
 {
-	return(SECTORS_ACROSS * SECTORS_ACROSS);
+	return(Across() * Across());
+}
+
+int AIVision::Sectors_Across(void)
+{
+	return(Across());
 }
 
 int AIVision::Sector_At(int cellx, int celly)

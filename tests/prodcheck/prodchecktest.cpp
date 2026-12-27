@@ -54,6 +54,9 @@ enum {
 
 bool Allow_Begin_Production(bool is_human, int tech_level, int house_tech_level, bool debug_cheat, bool social_engineering)
 {
+	if (is_human && tech_level == -1) {
+		return(false);
+	}
 	if (is_human && tech_level != -1) {
 		int effective_level = house_tech_level;
 		if (debug_cheat) {
@@ -100,13 +103,15 @@ struct ActiveQueueRetry {
 
 void Test_Tech_Level_And_Held_Retries(void)
 {
-	// #285: Human production rejects above tech level, permits <= level, honors Social Engineering, preserves -1 and AI.
+	// #285: Human production rejects above tech level, permits <= level, honors Social Engineering, never builds level -1, leaves the AI alone.
 	Check(!Allow_Begin_Production(true, 6, 3, false, false), "human rejects tech level 6 when house level is 3");
 	Check(Allow_Begin_Production(true, 3, 3, false, false), "human accepts tech level 3 when house level is 3");
 	Check(Allow_Begin_Production(true, 10, 3, false, true), "Social Engineering unlocks up to OPEN_TECH_LEVEL (10)");
 	Check(!Allow_Begin_Production(true, 11, 3, false, true), "Social Engineering still rejects level 11 > 10 when debug cheat off");
 	Check(Allow_Begin_Production(true, 11, 3, true, false), "Debug_Cheat raises effective level to 98");
-	Check(Allow_Begin_Production(true, -1, 0, false, false), "Level == -1 check remains unchanged in Begin_Production");
+	Check(!Allow_Begin_Production(true, -1, 0, false, false), "human rejects a type with tech level -1");
+	Check(!Allow_Begin_Production(true, -1, 10, true, true), "no cheat lifts tech level -1");
+	Check(Allow_Begin_Production(false, -1, 0, false, false), "computer houses are not asked");
 	Check(Allow_Begin_Production(false, 10, 0, false, false), "computer houses remain unrestricted by human tech check");
 
 	// #195: Active factory completes on Frame 10, speaks once on Frame 11, retries without extra VOX_UNIT_READY.
@@ -199,6 +204,58 @@ void Test_Source_Contracts(void)
 	Check(neutral_returns >= 5, "all remaining mapgen.cpp Neutral lookups guard neutral == NULL");
 }
 
+
+void Test_Order_Contracts(void)
+{
+	std::string const h_cpp = Read_Source("code/house.cpp");
+	std::string const e_cpp = Read_Source("code/event.cpp");
+	std::string const d_cpp = Read_Source("code/display.cpp");
+	std::string const s_cpp = Read_Source("code/super.cpp");
+	std::string const g_cpp = Read_Source("code/gamemode.cpp");
+	std::string const i_cpp = Read_Source("code/init.cpp");
+	Check(!h_cpp.empty() && !e_cpp.empty() && !d_cpp.empty() && !s_cpp.empty() && !g_cpp.empty() && !i_cpp.empty(), "order sources are readable");
+
+	auto const asks_first = [](std::string const & block, char const * question, char const * act) {
+		std::size_t const asked = block.find(question);
+		std::size_t const acted = block.find(act);
+		return(asked != std::string::npos && acted != std::string::npos && asked < acted);
+	};
+
+	std::string const begin_prod = Extract_Block(h_cpp, "ProdFailType HouseClass::Begin_Production(", "ProdFailType HouseClass::Suspend_Production(");
+	Check(asks_first(begin_prod, "tech->IsUnbuildable", "Who_Can_Build_Me(") && asks_first(begin_prod, "tech->Level == -1", "Who_Can_Build_Me("),
+		"Begin_Production asks for the types a house can never build first");
+
+	std::string const place_obj = Extract_Block(h_cpp, "bool HouseClass::Place_Object(", "void HouseClass::Just_Built(");
+	Check(asks_first(place_obj, "BuildPlan::Is_Near_Base(", "Defer_Place(") && asks_first(place_obj, "BuildPlan::Is_Near_Base(", "Level_Pad(")
+		&& asks_first(place_obj, "BuildPlan::Is_Near_Base(", "tech->Unlimbo("), "Place_Object asks for the reach before anything is paid or moved");
+	std::string const cursor = Extract_Block(d_cpp, "bool DisplayClass::Passes_Proximity_Check(", "bool DisplayClass::Passes_Shroud_Check(");
+	Check(cursor.find("BuildPlan::Is_Near_Base(") != std::string::npos, "the placement cursor asks the same function");
+
+	std::string const discharged = Extract_Block(s_cpp, "bool SuperClass::Discharged(", "bool SuperClass::AI(");
+	Check(asks_first(discharged, "!IsPresent || IsSuspended", "ChargeDrainState == FIRESTORM_ON"), "the firestorm asks for its generator first");
+
+	std::string const observer = Extract_Block(e_cpp, "if (house->IsObserver) {", "EventRejectReason::ObserverGameplay");
+	Check(observer.find("case EXIT:") != std::string::npos && observer.find("LATENCYFUDGE") == std::string::npos, "an observer has no say in the latency");
+	std::string const ally = Extract_Block(e_cpp, "EventRejectReason::InvalidAllyHouse, Type", "case DESTRUCT:");
+	Check(asks_first(ally, "Can_Change_Alliance(", "Make_Enemy("), "an alliance order asks whether alliances may change");
+	std::string const removal = Extract_Block(e_cpp, "EventRejectReason::InvalidRemovedHouse, Type", "case LATENCYFUDGE:");
+	Check(asks_first(removal, "Removal_Is_Allowed(", "Disable_Multiplayer_Saving("), "a removal order asks whether the player has left");
+	std::string const mission = Extract_Block(e_cpp, "case MEGAMISSION:", "case IDLE:");
+	Check(asks_first(mission, "Destination.Is_Off_Map()", "Assign_Mission("), "a unit order asks for a cell of the map");
+	std::string const archive = Extract_Block(e_cpp, "case ARCHIVE:", "case ALLY:");
+	Check(asks_first(archive, "Is_Off_Map()", "ArchiveTarget ="), "a rally order asks for a cell of the map");
+	std::string const power = Extract_Block(e_cpp, "case SPECIAL_PLACE:", "case EXIT:");
+	Check(asks_first(power, "Map.Is_Valid(aim)", "Place_Special_Blast("), "a support power order asks for a cell of the map");
+	Check(e_cpp.find("SaveManager.Request_Player_Save()") != std::string::npos, "a player's save order is spaced");
+
+	std::string const identity = Extract_Block(g_cpp, "unsigned int Rulesets::Match_Hash(", "unsigned int Rulesets::Lobby_Hash(");
+	Check(identity.find("\"AlliesAllowed=yes\"") != std::string::npos && identity.find("\"BuildOffAlly=yes\"") != std::string::npos
+		&& identity.find("\"AITakeover=no\"") != std::string::npos, "the options that decide about orders are part of the match identity");
+	std::string const fresh = Extract_Block(i_cpp, "About to load a %d player game", "Start_Scenario() changes the palette");
+	Check(fresh.find("Session.Options.BuildOffAlly = false;") != std::string::npos && fresh.find("Session.Options.AITakeover = true;") != std::string::npos,
+		"a match set up in the menu starts with the same values of the options its lobby does not send");
+}
+
 }
 
 
@@ -206,6 +263,7 @@ int main(void)
 {
 	Test_Tech_Level_And_Held_Retries();
 	Test_Source_Contracts();
+	Test_Order_Contracts();
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

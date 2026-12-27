@@ -345,6 +345,31 @@ int main(void)
 		Check(fields.size() == 2 && fields[0].Cells == 9 && fields[1].Cells == 9,
 			"Stage 1b Cluster_Fields groups Tiberium patches into compact centres and drops stray cells");
 
+		// Cells in row order take the short way, which ends at the first row out of reach. A far stray cell at the end breaks
+		// the order and forces the long way over every cell; the fields must come out the same.
+		uint32_t seed = 12345;
+		bool same = true;
+		for (int round = 0; round < 40; round++) {
+			std::vector<std::pair<int, int>> rows;
+			int const side = 40 + round * 4;
+			for (int y = 0; y < side; y++) {
+				for (int x = 0; x < side; x++) {
+					seed = seed * 1664525u + 1013904223u;
+					if ((seed >> 24) < 20u + (uint32_t)((x / 9 + y / 7) % 5) * 30u) {
+						rows.emplace_back(x + 100, y + 100);
+					}
+				}
+			}
+			std::vector<AISearch::FieldPoint> const quick = AISearch::Cluster_Fields(rows, 3 + round % 12, 6, 64);
+			rows.emplace_back(0, 0);
+			std::vector<AISearch::FieldPoint> const slow = AISearch::Cluster_Fields(rows, 3 + round % 12, 6, 64);
+			same = same && !quick.empty() && quick.size() == slow.size();
+			for (size_t i = 0; same && i < quick.size(); i++) {
+				same = quick[i].X == slow[i].X && quick[i].Y == slow[i].Y && quick[i].Cells == slow[i].Cells;
+			}
+		}
+		Check(same, "Cluster_Fields finds the same fields by rows as by looking at every cell");
+
 		std::vector<std::pair<int, int>> const anchors = { { 90, 20 } };
 		std::vector<AISearch::Landmark> const lms = {
 			{ AISearch::LANDMARK_FIELD, 50, 20, -1, false, true },	// claimed by ally

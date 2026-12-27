@@ -5,7 +5,7 @@ label: Scenario lighting
 see_also: [Ambient, AmbientChangeRate, "system:ion-storms"]
 when_omitted:
   kind: context-dependent
-  note: The value this scenario's Ambient key sets in the same section, read immediately before it. With neither key present that is 1, full daylight.
+  note: The value this scenario's Ambient key sets in the same section, read immediately before it. With neither key present that is 1, full daylight. A Pacific Northwest map that sets none of IonAmbient, IonRed, IonGreen and IonBlue gets three fifths of Ambient, held between 0.3 and 0.6.
 ---
 
 ```ini title="map file"

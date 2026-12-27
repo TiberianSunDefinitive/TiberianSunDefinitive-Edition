@@ -12,9 +12,11 @@
 #include "mapbounds.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 
@@ -143,11 +145,98 @@ ShroudScene Shroud_Scene(int w, int h, float fill)
 }
 
 
+// The walk of MapClass::Reset_Iterator and Iterate over a cell array `side` wide. Counts the cells that are met a second
+// time or lie off the map, and the places the walk would read outside the array.
+struct WalkResult
+{
+	int Cells = 0;
+	int Wrong = 0;
+	int Outside = 0;
+};
+
+
+WalkResult Walk_Map(int width, int height, int side)
+{
+	int const length = side * side + side + 1;
+	std::vector<unsigned char> seen((size_t)length, 0);
+	auto on_map = [&](int x, int y) {
+		return(x + y > width && x - y < width && y - x < width && x + y <= width + 2 * height);
+	};
+	WalkResult result;
+	int x = 1;
+	int y = width;
+	int column = width - 1;
+	int slot = x + y * side;
+	while (true) {
+		if (slot < 0 || slot > length) {
+			result.Outside++;
+			return(result);
+		}
+		// The place past the array stands for the engine's end marker, an empty cell like one off the map.
+		if (slot == length || !on_map(slot % side, slot / side)) {
+			return(result);
+		}
+		result.Cells++;
+		result.Wrong += seen[slot] || slot != x + y * side ? 1 : 0;
+		seen[slot] = 1;
+		if (column != 0) {
+			x++;
+			y--;
+			column--;
+			slot -= side - 1;
+			continue;
+		}
+		std::swap(x, y);
+		if ((x + y - (width + 1)) % 2) {
+			y++;
+			column = width - 1;
+		} else {
+			x++;
+			column = width - 2;
+		}
+		int const next = x + y * side;
+		slot = next < length ? next : length;
+	}
+}
+
+
 }
 
 
 int main()
 {
+	// The size rule of the map reader, for the 512 cell array.
+	Check(MapBounds::Size_Fits(1, 1, 512), "the smallest size fits");
+	Check(MapBounds::Size_Fits(179, 187, 512), "the largest generated map fits");
+	Check(MapBounds::Size_Fits(256, 256, 512) && MapBounds::Size_Fits(511, 1, 512), "width plus height of 512 fits");
+	Check(!MapBounds::Size_Fits(256, 257, 512) && !MapBounds::Size_Fits(512, 1, 512), "width plus height of 513 does not fit");
+	Check(!MapBounds::Size_Fits(0, 100, 512) && !MapBounds::Size_Fits(100, 0, 512), "a side of zero does not fit");
+	Check(!MapBounds::Size_Fits(-100, 100, 512) && !MapBounds::Size_Fits(100, -100, 512), "a negative side does not fit");
+	Check(!MapBounds::Size_Fits(INT_MAX, 1, 512) && !MapBounds::Size_Fits(1, INT_MAX, 512)
+		&& !MapBounds::Size_Fits(INT_MAX, INT_MAX, 512), "huge sides do not fit");
+	Check(MapBounds::Size_Fits(255, 256, 512) && MapBounds::Size_Fits(499, 500, 999) && MapBounds::Size_Fits(998, 1, 999), "511 fits, and 999 fits the larger limit");
+	Check(!MapBounds::Size_Fits(500, 500, 999) && !MapBounds::Size_Fits(INT_MIN, INT_MAX, 999) && !MapBounds::Size_Fits(INT_MAX, INT_MIN, 999), "1000 does not fit, nor do sides of both extremes");
+
+	Check(MapBounds::Table_Side(0, 0) == 512 && MapBounds::Table_Side(256, 256) == 512, "tables are 512 wide for every map up to a sum of 512");
+	Check(MapBounds::Table_Side(256, 257) == 1024 && MapBounds::Table_Side(499, 500) == 1024, "tables are 1024 wide above that");
+	Check(MapBounds::Middle_Cell(50, 50) == 256 && MapBounds::Middle_Cell(255, 256) == 256, "maps up to a sum of 511 keep the point 256,256 as their middle");
+	Check(MapBounds::Middle_Cell(499, 500) == 499, "a larger map has a middle of its own");
+
+	{
+		struct Case { int W, H, Side; };
+		Case const cases[] = {{1, 1, 512}, {50, 50, 512}, {328, 121, 512}, {255, 256, 512}, {256, 256, 512}, {511, 1, 512}, {2, 510, 512},
+			{50, 50, 1024}, {256, 256, 1024}, {499, 500, 1024}, {500, 499, 1024}, {998, 1, 1024}, {2, 997, 1024}};
+		bool whole = true;
+		bool inside = true;
+		for (Case const & c : cases) {
+			WalkResult const walk = Walk_Map(c.W, c.H, c.Side);
+			whole = whole && walk.Wrong == 0 && walk.Cells == c.H * (2 * c.W - 1);
+			inside = inside && walk.Outside == 0;
+		}
+		Check(whole, "the map walk meets every cell once, H * (2W - 1) of them");
+		Check(inside, "the map walk ends inside the cell array or on its end marker");
+	}
+
 	// The original Clamp_To_Tactical_Rect, with its top six half rows above the tips.
 	struct Map { int pw, ph, lx, ly, lw, lh; };
 	Map const maps[] = {
@@ -687,6 +776,144 @@ int main()
 			}
 		}
 		Check(same, "widths up to 1.2 draw the one-cell edge alone");
+	}
+
+	// A walk over a view reaches every cell that shows in it, wherever its corner lies in a cell: also a mountain whose
+	// foot lies below the view. Rises: flat ground, a tall cliff, the 98 pixels of a peak on level 11, the highest giant.
+	{
+		bool all_seen = true;
+		bool from_above = true;
+		int spare = 1000;
+		for (int height : { 270, 515, 540, 1030, 1080, 2160 }) {
+			for (int rise : { 0, 1, 119, 156, 157, 230, 264, 287 }) {
+				int const rows = MapBounds::Walk_Rows(height, rise);
+				for (int py = 4800; py < 4824; py++) {
+					for (int px = -48; px < 48; px++) {
+						int const x = int(std::floor((px / 24.0 + py / 12.0) / 2.0));
+						int const y = int(std::floor((py / 12.0 - px / 24.0) / 2.0));
+						int const first = x + y - MapBounds::WALK_ROWS_ABOVE;
+						all_seen = all_seen && 12 * (first + rows) - rise >= py + height;
+						from_above = from_above && 12 * (first - 1) + 24 <= py;
+						spare = std::min(spare, (12 * (first + rows) - rise - py - height) / 12);
+					}
+				}
+			}
+		}
+		Check(all_seen, "no cell past the last row of a walk reaches up into the view");
+		Check(from_above, "nor does one before its first row reach down into it");
+		Check(spare == 0, "and the walk goes no row further than the worst place of the view needs");
+		Check(MapBounds::Walk_Rows(1080, 0) == 1080 / 12 + 28 && MapBounds::Walk_Rows(1080, 156) == 1080 / 12 + 28 && MapBounds::Walk_Rows(1080, 230) == 1080 / 12 + 35,
+			"a map without mountains is walked as it always was");
+	}
+
+	// Land beyond the edge. The map of a random game: 64 x 72 playable, 9 cells of land to each side, 16 above, 12 below.
+	{
+		using namespace MapBounds;
+		int const LX = 9, LY = 16, LW = 64, LH = 72;
+		int const W = LW + 2 * LX, H = LH + LY + 12;
+		unsigned const ALL = Side_Bit(SIDE_LEFT) | Side_Bit(SIDE_RIGHT) | Side_Bit(SIDE_TOP) | Side_Bit(SIDE_BOTTOM);
+		Box const play = Play_Area(W, LX, LY, LW, LH);
+		Box const map = Map_Area(W, H);
+		Box const line = Edge_Box(play);
+		int const LEFT = SCENERY_REACH[SIDE_LEFT], RIGHT = SCENERY_REACH[SIDE_RIGHT], TOP = SCENERY_TOP_LEGACY_REACH, BOTTOM = SCENERY_REACH[SIDE_BOTTOM];
+
+		Check(Side_Margin(play, map, SIDE_LEFT) == 9 * 48 && Side_Margin(play, map, SIDE_RIGHT) == 9 * 48 && Side_Margin(play, map, SIDE_TOP) == 16 * 24
+			&& Side_Margin(play, map, SIDE_BOTTOM) == 11 * 24, "the margin is counted from the playable area's edge line to the end of the map's whole cells");
+		Check(Scenery_Reach(play, map, SIDE_LEFT) == LEFT && Scenery_Reach(play, map, SIDE_RIGHT) == RIGHT && Scenery_Reach(play, map, SIDE_TOP) == TOP
+			&& Scenery_Reach(play, map, SIDE_BOTTOM) == BOTTOM, "where the map has land enough the view runs the whole reach (legacy 16-cell top stays 312)");
+		int const LY_PEAK = 25;
+		int const H_PEAK = LH + LY_PEAK + 12;
+		Box const peak_play = Play_Area(W, LX, LY_PEAK, LW, LH);
+		Box const peak_map = Map_Area(W, H_PEAK);
+		Check(Scenery_Reach(peak_play, peak_map, SIDE_TOP) == 540 && SCENERY_REACH[SIDE_TOP] == 540,
+			"a 25-cell upper margin opens the full 540 px upper scenery reach");
+		Box const old_play = Play_Area(LW + 4, 2, 5, LW, LH);
+		Box const old_map = Map_Area(LW + 4, LH + 12);
+		Check(Scenery_Reach(old_play, old_map, SIDE_LEFT) == 36 && Scenery_Reach(old_play, old_map, SIDE_TOP) == 60 && Scenery_Reach(old_play, old_map, SIDE_BOTTOM) == 84,
+			"and on a map with the usual narrow margin no nearer than 60 pixels to its end");
+		Check(Scenery_Reach(Play_Area(LW + 2, 1, 2, LW, LH), Map_Area(LW + 2, LH + 4), SIDE_LEFT) == 0, "and not at all where there is less than that");
+
+		SoftEdge const shut = Soft_Edge(play, map, 36, 18);
+		SoftEdge const open = Soft_Edge(play, map, 36, 18, NO_BOTTOM_REACH, NO_TOP_REACH, ALL);
+		auto const same = [](Box const & a, Box const & b) { return(a.X == b.X && a.Y == b.Y && a.Width == b.Width && a.Height == b.Height); };
+		Check(shut.Open == 0 && same(shut.Outer, line) && same(shut.Haze, shut.Outer), "without open sides the edge is what it was");
+		Check(open.Open == ALL && open.Outer.X == line.X - LEFT && open.Outer.X + open.Outer.Width == line.X + line.Width + RIGHT
+			&& open.Outer.Y == line.Y - TOP && open.Outer.Y + open.Outer.Height == line.Y + line.Height + BOTTOM && same(open.Inner, open.Outer),
+			"on open sides the view's box lies the reach past the edge line");
+		Check(same(open.Haze, Box{ open.Outer.X - 72, open.Outer.Y - 72, open.Outer.Width + 144, open.Outer.Height + 144 }), "and the haze is complete 72 pixels further out");
+
+		// Nothing but land up to the box, haze alone past it, and the haze only grows on the way out.
+		bool clear = true;
+		bool hazed = true;
+		bool grows = true;
+		for (int y = open.Haze.Y - 40; y <= open.Haze.Y + open.Haze.Height + 40; y += 7) {
+			float last = 2.0f;
+			for (int x = open.Haze.X - 40; x <= open.Haze.X + open.Haze.Width / 2; x += 5) {
+				float const haze = Scenery_Haze(open, float(x), float(y));
+				bool const inside = x >= open.Outer.X && y >= open.Outer.Y && y <= open.Outer.Y + open.Outer.Height;
+				bool const past = x <= open.Haze.X || y <= open.Haze.Y || y >= open.Haze.Y + open.Haze.Height;
+				clear = clear && Soft_Edge_Cover(open, float(x), float(y)) == 0.0f && (!inside || haze == 0.0f);
+				hazed = hazed && (!past || haze == 1.0f);
+				grows = grows && haze <= last;
+				last = haze;
+			}
+		}
+		Check(clear, "no shroud closes over the land beyond an open side, and no haze lies on what the view can reach");
+		Check(hazed && grows, "past the reach the haze closes steadily and is complete on its line");
+
+		// Two open sides, two closed ones: the closed ones keep their shroud, also over the corner they share with an open one.
+		unsigned const two = Side_Bit(SIDE_LEFT) | Side_Bit(SIDE_BOTTOM);
+		SoftEdge const half = Soft_Edge(play, map, 36, 18, NO_BOTTOM_REACH, NO_TOP_REACH, two);
+		Check(half.Open == two && half.Outer.X == open.Outer.X && half.Outer.Y == shut.Outer.Y && half.Inner.Y == shut.Inner.Y
+			&& half.Outer.X + half.Outer.Width == shut.Outer.X + shut.Outer.Width && half.Inner.X + half.Inner.Width == shut.Inner.X + shut.Inner.Width
+			&& half.Outer.Y + half.Outer.Height == open.Outer.Y + open.Outer.Height, "a map can show land beyond some of its sides only");
+		Check(Soft_Edge_Cover(half, float(line.X - 100), float(line.Y)) == 1.0f && Soft_Edge_Cover(half, float(line.X - 100), float(line.Y + 200)) == 0.0f
+			&& Soft_Edge_Cover(half, float(line.X + line.Width), float(line.Y + line.Height + 50)) == 1.0f, "the shroud of a closed side also covers the corners beyond it");
+
+		// Mission areas (cells): what a trigger can still open stays hidden.
+		Box const whole{ 4, 6, 80, 60 };
+		Check(Open_Sides(whole, whole) == ALL, "a play area that never grows shows the land on every side");
+		Check(Open_Sides(Box{ 4, 6, 40, 60 }, whole) == (ALL & ~Side_Bit(SIDE_RIGHT)) && Open_Sides(Box{ 20, 30, 64, 36 }, whole) == (Side_Bit(SIDE_RIGHT) | Side_Bit(SIDE_BOTTOM))
+			&& Open_Sides(Box{ 20, 30, 10, 10 }, whole) == 0, "a side it can still grow on stays closed");
+
+		// The rim: each cell beyond the area takes the state of the nearest playable cell, straight in along the view's axes.
+		CellArea const area = Play_Cells(W, LX, LY, LW, LH);
+		auto const playable = [&](int x, int y) {	// MapClass::In_Local_Radar on flat ground.
+			return(x + y > W + 2 * LY && x + y <= W + 2 * (LY + LH + 1) && x - y < 2 * (LX + LW) - W && y - x < W - 2 * LX);
+		};
+		bool agrees = true;
+		bool lands = true;
+		bool nearest = true;
+		bool shut_out = true;
+		for (int y = 0; y < W + H; y++) {
+			for (int x = 0; x < W + H; x++) {
+				if (x + y <= W || x - y >= W || y - x >= W || x + y > W + 2 * H) {
+					continue;
+				}
+				unsigned const past = Sides_Past(area, x, y);
+				agrees = agrees && (past == 0) == playable(x, y);
+				int rx = x;
+				int ry = y;
+				bool const moved = Rim_Cell(area, ALL, rx, ry);
+				lands = lands && moved == (past != 0) && playable(rx, ry) && (moved || (rx == x && ry == y));
+				int const column = std::clamp(x - y, area.FirstColumn, area.LastColumn);
+				int const row = std::clamp(x + y, area.FirstRow, area.LastRow);
+				nearest = nearest && std::abs(rx - ry - column) + std::abs(rx + ry - row) <= 1;
+				int cx = x;
+				int cy = y;
+				bool const partly = Rim_Cell(area, two, cx, cy);
+				shut_out = shut_out && partly == (past != 0 && (past & ~two) == 0) && (partly || (cx == x && cy == y));
+			}
+		}
+		Check(agrees, "the cells of the playable area are those the map class counts");
+		Check(lands, "a cell beyond the edge finds a playable cell, and one inside stands for itself");
+		Check(nearest, "and it is the nearest one straight in");
+		Check(shut_out, "a cell beyond a closed side stands for itself, so nothing of locked ground shows");
+
+		// The camera: a view as large as the box or smaller never shows past the reach.
+		Limits const limits = Camera_Limits(open.Outer, 1920, 1080);
+		Check(limits.MinX - 960 == line.X - LEFT && limits.MaxX + 960 == line.X + line.Width + RIGHT && limits.MinY - 540 == line.Y - TOP && limits.MaxY + 540 == line.Y + line.Height + BOTTOM,
+			"the view stops at the end of the reach");
 	}
 
 	std::printf("%d failure(s)\n", Failures);

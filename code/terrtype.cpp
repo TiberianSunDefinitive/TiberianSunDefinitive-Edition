@@ -53,53 +53,54 @@
 #include "_mixfile.h"
 #include "_rules.h"
 #include "_theater.h"
+#include "artfile.h"
+#include "builtype.h"
 #include "ccfile.h"
+#include "cell.h"
 #include "data.h"
+#include "dbgprint.h"
 #include "findmake.h"
 #include "globals.h"
 #include "gpumaterial.h"
+#include "halfcliff.h"
+#include "house.h"
 #include "incdec.h"
+#include "isotype.h"
+#include "lightcon.h"
 #include "mixfile.h"
+#include "railfx.h"
+#include "railtraffic.h"
+#include "renderinterp.h"
 #include "rules.h"
 #include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "scheme.h"
 #include "shapeset.h"
 #include "sun.h"
+#include "tc_engine_glue.h"
 #include "terrain.h"
 #include "terrainlight.h"
 #include "terrainspreader.h"
 #include "terrtype.h"
+#include "theatertraits.h"
 #include "tracker.h"
+#include "trafficsignal.h"
+#include "unit.h"
+#include "unittype.h"
 
+#include <algorithm>
 #include <cctype>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
-static Cell const _OccupyLists[BSIZE_COUNT][10] = {
-	/* BSIZE_11,	*/	{ Cell(0, 0), REFRESH_EOL },
-	/* BSIZE_21,	*/	{ Cell(0, 0), Cell(1, 0), REFRESH_EOL },
-	/* BSIZE_12,	*/	{ Cell(0, 0), Cell(0, 1), REFRESH_EOL },
-	/* BSIZE_22,	*/	{ Cell(0, 0), Cell(1, 0), Cell(0, 1), Cell(1, 1), REFRESH_EOL },
-	/* BSIZE_23,	*/	{ Cell(0, 0), Cell(1, 0), Cell(0, 1), Cell(1, 1), Cell(0, 2), Cell(1, 2), REFRESH_EOL },
-	/* BSIZE_32,	*/	{ Cell(0, 0), Cell(1, 0), Cell(2, 0), Cell(0, 1), Cell(1, 1), Cell(2, 1), REFRESH_EOL },
-	/* BSIZE_33,	*/	{ Cell(0, 0), Cell(1, 0), Cell(2, 0), Cell(0, 1), Cell(1, 1), Cell(2, 1), Cell(0, 2), Cell(1, 2), Cell(2, 2), REFRESH_EOL },
-	/* BSIZE_35,	*/	{ Cell(0, 0), Cell(1, 0), Cell(2, 0), Cell(3, 0), Cell(0, 1), Cell(1, 1), Cell(2, 1), Cell(3, 1), REFRESH_EOL },
-	/* BSIZE_42,	*/	/// NOT SET
-	/* BSIZE_33_REF	*/	/// NOT SET
-	/* BSIZE_13,	*/	/// NOT SET
-	/* BSIZE_31,	*/	/// NOT SET
-	/* BSIZE_43,	*/	/// NOT SET
-	/* BSIZE_14,	*/	/// NOT SET
-	/* BSIZE_15,	*/	/// NOT SET
-	/* BSIZE_26,	*/	/// NOT SET
-	/* BSIZE_25,	*/	/// NOT SET
-	/* BSIZE_53,	*/	/// NOT SET
-	/* BSIZE_44,	*/	/// NOT SET
-	/* BSIZE_34,	*/	/// NOT SET
-	/* BSIZE_64,	*/	/// NOT SET
-	/* BSIZE_00,	*/	/// NOT SET
-};
+/// The cells a terrain object of that foundation stands on: those of a structure of the same size, and its own cell where such a structure has none.
+static Cell const * Foundation_Cells(BSizeType size)
+{
+	static Cell const _own_cell[] = { Cell(0, 0), REFRESH_EOL };
+	return((size == BSIZE_00) ? _own_cell : BuildingTypeClass::OccupyLists[size]);
+}
 
 
 /***********************************************************************************************
@@ -129,10 +130,14 @@ TerrainTypeClass::TerrainTypeClass(char const * ininame) :
 	YDrawFudge(0),
 	TiberiumToSpawn(0),
 	IsWaterBased(false),
+	IsRailPillar(false),
 	IsTiberiumSpawn(false),
 	IsFlammable(false),
 	IsAnimated(false),
 	IsVeinhole(false),
+	IsGasVent(false),
+	LivingSeconds(0.0),
+	TrafficSignalMode(TrafficSignal::Mode::NONE),
 	IsLightEnabled(false),
 	LightVisibility(TerrainLight::DEFAULT_VISIBILITY),
 	LightIntensity(TerrainLight::DEFAULT_INTENSITY),
@@ -146,7 +151,9 @@ TerrainTypeClass::TerrainTypeClass(char const * ininame) :
 	TiberiumSpawnCountMin(1),
 	TiberiumSpawnCountMax(1),
 	IsTiberiumScatterSpawn(false),
-	Occupy(NULL)
+	Occupy(NULL),
+	IsImageOwn(false),
+	IsImageSought(false)
 
 {
 	Create_ID();
@@ -172,6 +179,7 @@ TerrainTypeClass::TerrainTypeClass(char const * ininame) :
 /// </summary>
 TerrainTypeClass::~TerrainTypeClass(void)
 {
+	Free_Image();
 	Detach_This_From_All(this, true);
 	TerrainTypes.Delete(this);
 }
@@ -195,13 +203,13 @@ static ShapeSet const * Terrain_Image(char const * filename)
 	if (found != _loose.end()) return(found->second);
 
 	ShapeSet const * loaded = NULL;
-	CCFileClass file(filename);
+	ArtFileClass file(filename);
 	if (file.Is_Available()) {
 		loaded = (ShapeSet const *)Load_Alloc_Data(file);
 	}
 	_loose[key] = loaded;
 	if (loaded != NULL) {
-		GpuMaterial_On_Shp_Retrieved(filename, loaded);	// Baked maps (MatMaps\LOOSE.MATP) by file name.
+		Tc32_On_Shp_Retrieved(filename, loaded);	// HD art (HD\Terrain\<suffix>\Items) and baked maps.
 	}
 	return(loaded);
 }
@@ -240,7 +248,7 @@ void TerrainTypeClass::Init(TheaterType theater)
 				/*
 				**	Load in the appropriate object shape data.
 				*/
-				_makepath(fullname, NULL, NULL, terrain->Name(), Theaters[theater].Suffix);
+				_makepath(fullname, NULL, NULL, terrain->Name(), Theater_Art_Suffix(terrain->Name(), theater));
 				terrain->ImageData = Terrain_Image(fullname);
 
 			}
@@ -363,7 +371,11 @@ Cell const * TerrainTypeClass::Occupy_List(bool ) const
 /// <returns>bool; Was the terrain type data read?</returns>
 bool TerrainTypeClass::Read_INI(CCINIClass const & ini)
 {
+	Free_Image();		// The rules may name other art.
 	if (BASECLASS::Read_INI(ini)) {
+
+		Read_Living_Round(ini);
+		Read_Traffic_Signal(ini);
 
 		if (MaxStrength == -1) {
 			MaxStrength = Rule->TreeStrength;
@@ -376,11 +388,12 @@ bool TerrainTypeClass::Read_INI(CCINIClass const & ini)
 		}
 
 		IsWaterBased = ini.Get_Bool(Name(), "WaterBound", IsWaterBased);
+		IsRailPillar = ini.Get_Bool(Name(), "RailPillar", IsRailPillar);
 		IsTiberiumSpawn = ini.Get_Bool(Name(), "SpawnsTiberium", IsTiberiumSpawn);
 		IsFlammable = ini.Get_Bool(Name(), "IsFlammable", IsFlammable);
 
 		Foundation = ArtINI.Get_BSizeType(Graphic_Name(), "Foundation", Foundation);
-		Occupy = _OccupyLists[Foundation];
+		Occupy = Foundation_Cells(Foundation);
 
 		if (!IsTheater) {
 			char filename[512];
@@ -388,7 +401,7 @@ bool TerrainTypeClass::Read_INI(CCINIClass const & ini)
 			ImageData = (ShapeSet const *)MFCD::Retrieve(filename);
 		}
 
-		ShapeSet const * image = (ShapeSet const *)Get_Image_Data();
+		ShapeSet const * image = (ShapeSet const *)ImageData;
 		if (image) {
 			RadarColor = image->Get_Color(0);
 		}
@@ -435,9 +448,218 @@ bool TerrainTypeClass::Read_INI(CCINIClass const & ini)
 		TiberiumSpawnCountMax = spreader.CountMax;
 		IsTiberiumScatterSpawn = spreader.Scattered;
 
+		Read_Gas_Vent(ini);
+
 		return(true);
 	}
 	return(false);
+}
+
+
+void TerrainTypeClass::Read_Gas_Vent(CCINIClass const & ini)
+{
+	IsGasVent = ini.Get_Bool(Name(), "GasVent", IsGasVent);
+}
+
+
+void TerrainTypeClass::Read_Living_Round(CCINIClass const & ini)
+{
+	LivingSeconds = ini.Get_Float(Name(), "LivingRound", LivingSeconds);
+	LivingSeconds = LivingRound::Seconds_Of(LivingSeconds);
+}
+
+
+void TerrainTypeClass::Read_Traffic_Signal(CCINIClass const & ini)
+{
+	char buf[32] = {};
+	if (ini.Get_String(Name(), "TrafficSignal", "", buf, sizeof(buf)) > 0) {
+		TrafficSignalMode = TrafficSignal::Parse_Mode(buf);
+	} else {
+		TrafficSignalMode = TrafficSignal::Mode::NONE;
+	}
+}
+
+
+/// <summary>
+/// Fetches the artwork of this type. That of a plant with a living round is read here when it is first asked for, so a map
+/// without one never costs its memory.
+/// </summary>
+void const * TerrainTypeClass::Get_Image_Data(void) const
+{
+	if (ImageData == NULL && Is_Living() && !IsTheater && !IsImageSought) {
+		IsImageSought = true;		// The draw routines ask for every plant and frame, and a missing file stays missing.
+		char fullname[_MAX_FNAME + _MAX_EXT];
+		_makepath(fullname, NULL, NULL, Graphic_Name(), ".SHP");
+		ArtFileClass file(fullname);
+		if (file.Is_Available()) {
+			TerrainTypeClass * const self = const_cast<TerrainTypeClass *>(this);
+			self->ImageData = Load_Alloc_Data(file);
+			self->IsImageOwn = ImageData != NULL;
+			if (IsImageOwn) {
+				self->RadarColor = ((ShapeSet const *)ImageData)->Get_Color(0);
+				Tc32_On_Shp_Demand_Loaded(fullname, ImageData);
+			}
+		}
+	}
+	return(ImageData);
+}
+
+
+void TerrainTypeClass::Free_Image(void)
+{
+	IsImageSought = false;
+	if (IsImageOwn) {
+		Tc32_Drop_Twin(ImageData);
+		delete [] (char *)ImageData;
+		ImageData = NULL;
+		IsImageOwn = false;
+	}
+}
+
+
+/// <summary>
+/// Reads the art of the living plants that stand on the map, with its true-colour twins, so that none is read in the middle of a match.
+/// </summary>
+void TerrainTypeClass::Load_Living_Art(void)
+{
+	int plants = 0;
+	std::vector<TerrainTypeClass const *> types;
+	for (int index = 0; index < Terrains.Count(); index++) {
+		TerrainTypeClass const * const type = Terrains[index]->Class;
+		if (type->Is_Living()) {
+			plants++;
+			if (std::find(types.begin(), types.end(), type) == types.end()) {
+				types.push_back(type);
+				Tc32_Has_Twin(type->Get_Image_Data());
+			}
+		}
+	}
+	if (plants > 0) {
+		DebugString("[LIVINGROUND] %d plants of %d types stand on the map\n", plants, (int)types.size());
+	}
+}
+
+
+void TerrainTypeClass::Free_Living_Art(void)
+{
+	for (int index = 0; index < TerrainTypes.Count(); index++) {
+		TerrainTypes[index]->Free_Image();
+	}
+}
+
+
+/// <summary>
+/// What a living plant in this cell shows now.
+/// </summary>
+LivingRound::Moment TerrainTypeClass::Living_Moment(Cell const & cell) const
+{
+	ShapeSet const * const image = (ShapeSet const *)Get_Image_Data();
+	return(LivingRound::At(RenderInterp::Game_Seconds(), LivingSeconds, image != NULL ? image->Get_Count() / 2 : 0, cell.X, cell.Y));
+}
+
+
+namespace {
+
+bool Query_Rail_Approach_Near(Cell const & cell, float & dist01)
+{
+	dist01 = 1.0f;
+	std::vector<Cell> warned;
+	RailTraffic::Collect_Warning_Crossings(warned);
+	Cell nearest_crossing;
+	bool found_crossing = false;
+	int best_cross_dist = 99;
+	for (Cell const & wc : warned) {
+		int const d = std::max(abs(int(wc.X) - int(cell.X)), abs(int(wc.Y) - int(cell.Y)));
+		if (d <= 2 && d < best_cross_dist) {
+			best_cross_dist = d;
+			nearest_crossing = wc;
+			found_crossing = true;
+		}
+	}
+
+	int const r = RailFX::CROSSING_APPROACH_CELLS;
+	int best_train_dist = r + 1;
+	bool train_near = false;
+	for (int i = 0; i < Units.Count(); ++i) {
+		UnitClass const * u = Units[i];
+		if (u == nullptr || !u->IsActive || u->IsInLimbo || u->Strength <= 0 || u->Class == nullptr || !u->Class->IsTrain) {
+			continue;
+		}
+		Cell const uc = u->Get_Cell();
+		int const ref_x = found_crossing ? int(nearest_crossing.X) : int(cell.X);
+		int const ref_y = found_crossing ? int(nearest_crossing.Y) : int(cell.Y);
+		int const d = std::max(abs(int(uc.X) - ref_x), abs(int(uc.Y) - ref_y));
+		if (d <= r && d < best_train_dist) {
+			best_train_dist = d;
+			train_near = true;
+		}
+	}
+	if (!found_crossing && !train_near) {
+		return(false);
+	}
+	if (train_near) {
+		dist01 = std::clamp(static_cast<float>(best_train_dist) / static_cast<float>(r), 0.0f, 1.0f);
+	} else {
+		dist01 = 0.5f;
+	}
+	return(true);
+}
+
+}
+
+
+int TerrainTypeClass::Traffic_Signal_Frame(Cell const & cell, int body_frames) const
+{
+	if (TrafficSignalMode == TrafficSignal::Mode::NONE || body_frames <= 1) {
+		return(0);
+	}
+	bool rail_near = false;
+	float rail_dist01 = 1.0f;
+	if (TrafficSignalMode == TrafficSignal::Mode::RAIL_GATE) {
+		rail_near = Query_Rail_Approach_Near(cell, rail_dist01);
+	}
+	int x = cell.X;
+	int y = cell.Y;
+	if (TrafficSignalMode == TrafficSignal::Mode::CYCLE_EW || TrafficSignalMode == TrafficSignal::Mode::CYCLE_NS) {
+		TrafficSignal::Tokyo_Junction_Origin(Name(), x, y, [](int cx, int cy) {
+			Cell const corner(cx, cy);
+			if (!Map.In_Radar(corner)) return 0;
+			int const tile = Map[corner].ITType;
+			int const wide = HalfCliff::FURTHER_SETS[HalfCliff::FURTHER_WIDE_ROADS].FirstTile;
+			if (tile >= wide + 6 && tile <= wide + 10) return 2;
+			int const paved = IsometricTileTypeClass::PavedRoads;
+			return paved != ISOTILE_INVALID && tile == paved + 2 ? 3 : 0;
+		});
+	}
+	return(TrafficSignal::Frame_Of(TrafficSignalMode, RenderInterp::Game_Seconds(), x, y, body_frames, rail_near, rail_dist01));
+}
+
+
+/// <summary>
+/// Fetches the drawer of a living plant: the unit palette in the light of its cell. Its art leaves the remap colors out, so any
+/// color scheme gives that, and the player's shares its converters with the veins.
+/// </summary>
+/// <returns>Returns with the drawer, or NULL without a color scheme.</returns>
+ConvertClass * TerrainTypeClass::Living_Drawer(CellClass const & cell) const
+{
+	if (PlayerPtr == NULL || PlayerPtr->Scheme < 0 || PlayerPtr->Scheme >= ColorSchemes.Count()) {
+		return(NULL);
+	}
+	ColorScheme * const scheme = ColorSchemes[PlayerPtr->Scheme];
+	int red, green, blue;
+	cell.Display_Tint(red, green, blue);
+	ConvertClass * const drawer = scheme->Converter_For_Tint(red, green, blue);
+	return(drawer != NULL ? drawer : scheme->Converter);
+}
+
+
+/// <summary>
+/// Fetches the color this type has on the radar and on a map's preview. It comes from the art.
+/// </summary>
+RGBClass const & TerrainTypeClass::Radar_Color(void) const
+{
+	Get_Image_Data();
+	return(RadarColor);
 }
 
 
@@ -467,12 +689,18 @@ void TerrainTypeClass::Compute_CRC(CRCEngine &crc) const
 	BASECLASS::Compute_CRC(crc);
 	crc(HeapID);
 	crc(IsWaterBased);
+	if (IsRailPillar) {
+		crc(IsRailPillar);
+	}
 	crc(IsTiberiumSpawn);
 	crc(IsFlammable);
 	crc(Foundation);
 	crc(IsAnimated);
 	crc(AnimationRate);
 	crc(AnimationProbability);
+	if (IsGasVent) {
+		crc(IsGasVent);
+	}
 	if (TerrainLight::Has_Non_Default_Light_Config(IsLightEnabled, LightVisibility, LightIntensity, LightRedTint, LightGreenTint, LightBlueTint)) {
 		crc(IsLightEnabled);
 		crc(LightVisibility);
@@ -503,6 +731,16 @@ void TerrainTypeClass::Compute_CRC(CRCEngine &crc) const
 
 
 /// <summary>
+/// Fetches the infantry sub-positions this terrain object fills in the theater given.
+/// </summary>
+/// <returns>Returns with a three bit mask, 7 for the whole cell.</returns>
+int TerrainTypeClass::Occupation_Bits(TheaterType theater) const
+{
+	return(Theater_Traits(theater).IsSnow ? SnowOccupationBits : TemperateOccupationBits);
+}
+
+
+/// <summary>
 /// Re-attaches the artwork and occupy list this terrain type names.
 /// The artwork is fetched again once the members have been read, and the occupy list is
 /// picked back out of the static table that the restored foundation selects.
@@ -515,10 +753,10 @@ void TerrainTypeClass::Post_Load(void)
 	Fetch_Normal_Image();
 	if (ImageData == NULL && IsTheater) {
 		char fullname[_MAX_FNAME+_MAX_EXT];
-		_makepath(fullname, NULL, NULL, Name(), Theaters[Scen->Theater].Suffix);
+		_makepath(fullname, NULL, NULL, Name(), Theater_Art_Suffix(Name(), Scen->Theater));
 		ImageData = Terrain_Image(fullname);
 	}
-	Occupy = _OccupyLists[Foundation];
+	Occupy = Foundation_Cells(Foundation);
 }
 
 
@@ -532,6 +770,10 @@ void TerrainTypeClass::Serialize(SaveStreamClass & stream)
 
 	stream.Serialize(HeapID);
 	stream.Serialize(Foundation);
+	if (stream.Is_Loading() && (Foundation < BSIZE_FIRST || Foundation >= BSIZE_COUNT)) {
+		stream.Fail();
+		return;
+	}
 	stream.Serialize(RadarColor);
 	stream.Serialize(AnimationRate);
 	stream.Serialize(AnimationProbability);
@@ -642,4 +884,18 @@ RTTIType TerrainTypeClass::Fetch_RTTI(void) const
 int TerrainTypeClass::Fetch_Heap_ID(void) const
 {
 	return(HeapID);
+}
+
+
+/***********************************************************************************************
+ * TerrainTypeClass::Draw_Fudge -- The vertical offset this type is drawn with.                *
+ *=============================================================================================*/
+int TerrainTypeClass::Draw_Fudge(void) const
+{
+	if (YDrawFudge == 0 || IsometricTileTypeClass::TreeFudge) {
+		return YDrawFudge;
+	}
+
+	std::string_view const name = Name();
+	return name.starts_with("TREE") && name.ends_with("TC") ? 0 : YDrawFudge;
 }

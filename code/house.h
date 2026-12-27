@@ -777,6 +777,7 @@ class HouseClass : public AbstractClass
 		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
+		void Serialize_Regions(SaveStreamClass & stream);
 
 		virtual ULONG STDMETHODCALLTYPE AddRef(void) override;
 		virtual ULONG STDMETHODCALLTYPE Release(void) override;
@@ -801,6 +802,7 @@ class HouseClass : public AbstractClass
 		Cell Random_Cell_In_Zone(ZoneType zone) const;
 		static void Computer_Paranoid(void);
 		bool Is_Allowed_To_Ally(HouseClass * house) const;
+		bool Can_Change_Alliance(HouseClass const * house) const;
 		void Super_Weapon_Handler(void);
 		int * Factory_Counter(RTTIType rtti);
 		int Factory_Count(RTTIType rtti) const;
@@ -1003,6 +1005,7 @@ class HouseClass : public AbstractClass
 		int Granted_Veterancy(void) const;
 		int Granted_Veterancy_Rank(void) const;
 		void Apply_Granted_Veterancy(TechnoClass * techno) const;
+		double Unit_Build_Speed_Multiplier(void) const;
 
 		bool Can_Make_Money(void);
 

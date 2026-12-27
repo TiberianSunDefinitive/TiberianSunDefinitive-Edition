@@ -852,8 +852,8 @@ namespace
 				bool const deck = bridges && cptr.IsUnderBridge && cptr.IsBridgeTraversable;
 				bool walk = !cptr.IsUnderBridge && !cptr.Is_Bridge_Here()
 					&& land != LAND_TUNNEL && land > LAND_NONE && land < LAND_COUNT && ::Ground[land].Cost[speed] > 0
-					&& cptr.Cell_Terrain() == NULL && (building == NULL || Is_Player(building->House));
-				walk = walk || (deck && cptr.Cell_Terrain() == NULL && building == NULL);
+					&& cptr.Cell_Solid_Terrain() == NULL && (building == NULL || Is_Player(building->House));
+				walk = walk || (deck && cptr.Cell_Solid_Terrain() == NULL && building == NULL);
 				int const at = grid.Index(x, y);
 				grid.Walk[at] = walk ? 1 : 0;
 				grid.Level[at] = (signed char)(deck ? cptr.Height + BRIDGE_CELL_HEIGHT : cptr.Height);
@@ -1084,7 +1084,7 @@ namespace
 				int const at = Grid_Index(cell);
 				if (at < 0 || at >= (int)dist.size() || dist[at] < 0 || !Map.In_Local_Radar(cell)) continue;
 				CellClass & cptr = Map[cell];
-				if (cptr.IsUnderBridge || cptr.Cell_Occupier() != NULL || !cptr.Is_Clear_To_Move(SPEED_TRACK, false, false)) continue;
+				if (cptr.IsUnderBridge || cptr.Cell_Solid_Occupier() != NULL || !cptr.Is_Clear_To_Move(SPEED_TRACK, false, false)) continue;
 				// A ship unloads only onto a neighbour a soldier can step on; walls and buildings do not count.
 				bool exit = false;
 				for (int ny = -1; ny <= 1 && !exit; ny++) {
@@ -1435,7 +1435,7 @@ namespace
 			int const at = order[idx];
 			Cell const cell(at % width, at / width);
 			CellClass & cptr = Map[cell];
-			if (cptr.Cell_Occupier() != NULL) continue;
+			if (cptr.Cell_Solid_Occupier() != NULL) continue;
 			if (!cptr.Is_Clear_To_Move(speed, false, false)) continue;
 			ScenarioInit++;
 			bool const placed = vehicle->Unlimbo(cptr.Cell_Coord(), DIR_N);
@@ -1588,7 +1588,7 @@ namespace
 		Cell const to = yard->Center_Coord().As_Cell();
 		int x = from.X;
 		int y = from.Y;
-		for (int step = 0; step < 512 && (x != to.X || y != to.Y); step++) {
+		for (int step = 0; step < Map.Table_Side() && (x != to.X || y != to.Y); step++) {
 			int const ax = std::abs(to.X - x);
 			int const ay = std::abs(to.Y - y);
 			int const sx = Sign(to.X - x);
@@ -1791,7 +1791,7 @@ namespace
 	bool Wounded(InfantryClass const * medic, InfantryClass const * patient)
 	{
 		return(patient != medic && patient->House == medic->House && patient->IsActive && !patient->IsInLimbo && patient->Strength > 0
-			&& patient->HealthRatio < Rule->ConditionGreen && !patient->In_Air());
+			&& patient->HealthRatio < Rule->ConditionGreen && !patient->In_Air() && medic->Can_Heal_Target(patient));
 	}
 
 	// The nearest wounded horde soldier within LeashCells of a medic that the engine lets it treat; NULL when none is.

@@ -61,4 +61,22 @@ inline void Widen_Layer(unsigned short const * source, int * destination, int co
 	}
 }
 
+/// Does every zone record of a save hold numbers its tables have, with the rim outside the map?
+template<typename Cell>
+bool Records_Fit(Cell const * records, int side, int zones, int outside)
+{
+	for (int y = 0; y < side; y++) {
+		for (int x = 0; x < side; x++) {
+			Cell const & record = records[x + y * side];
+			if (record.ZoneID < 0 || record.ZoneID >= zones || record.Passability > outside) {
+				return(false);
+			}
+			if ((x == 0 || y == 0 || x == side - 1 || y == side - 1) && record.Passability != outside) {
+				return(false);
+			}
+		}
+	}
+	return(true);
+}
+
 }

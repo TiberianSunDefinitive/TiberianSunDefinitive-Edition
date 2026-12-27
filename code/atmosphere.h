@@ -27,14 +27,16 @@
 namespace Atmosphere {
 
 // The environments a game is played in: the random map generator's biomes (mapgen.h BiomeType) in the
-// same order. Tundra and Taiga are the snow theatre, Temperate and Desert the temperate theatre, and
-// Mutated is the Firestorm environment (also on the temperate theatre).
+// same order. Tundra and Taiga are the snow theatre, Temperate and Desert the temperate theatre,
+// Mutated is the Firestorm environment (also on the temperate theatre) and Pacific Northwest is its own.
 enum Env {
 	ENV_TUNDRA = 0,
 	ENV_TAIGA,
 	ENV_TEMPERATE,
 	ENV_DESERT,
 	ENV_MUTATED,
+	ENV_PACIFICNW,
+	ENV_TOKYO,
 	ENV_COUNT
 };
 
@@ -79,6 +81,16 @@ enum Kind {
 	KIND_TIB_HAZE,			// Thick Tiberium haze: a dense green-teal fog that dims the light.
 	KIND_RAIN,				// Ordinary rain: neutral water streaks under an ordinary overcast.
 	KIND_SAND_DRIFT,		// Fine sand skittering along the ground (atmosdemo.h demonstrator; no profile uses it).
+	KIND_RIVER_FOG,			// Pale silver-green fog off the water and the forest floor.
+	KIND_OLIVE_CHARGE,		// Ion charge under a yellow-olive sky: pale yellow motes and silent sky flickers.
+	KIND_POISON_GAS,		// Thin yellow-green gas over swamp, in hollows and round vents, in puffs of its own (gasground.h).
+	KIND_PNW_SPORES,		// Localized canopy spores drifting from infested coastal groves and Tiberium fields.
+	KIND_COASTAL_SQUALL,	// Brisk onshore Pacific gale and slanted silver-grey rain, driving surf and puddles.
+	KIND_MIRE_GAS,			// Low mossy yellow-green vent and bog haze pooling in hollows and wetlands.
+	KIND_AUTUMN_LEAVES,		// Tumbling crimson maple, golden ginkgo and burnt-amber autumn leaves drifting on the wind.
+	KIND_HARBOR_MIST,		// Crisp silver-blue morning mist lifting off Tokyo Bay, concrete canals and wooded hills.
+	KIND_AUTUMN_RAIN,		// Clean neutral-cool akisame autumn rain driving wet-asphalt and canal neon reflections.
+	KIND_TYPHOON_SQUALL,	// Brisk late-autumn Pacific typhoon front with slanted rain, high wind and bay whitecaps.
 	KIND_COUNT
 };
 
@@ -94,7 +106,8 @@ enum Style {
 	STYLE_GLINT,		// Stationary additive glint that twinkles.
 	STYLE_DEVIL,		// Particles orbiting a centre that crosses the view.
 	STYLE_BANK,			// Large soft puff lying low on the ground, so a mist or gas reads as low and patchy.
-	STYLE_SHARD			// Sharp angular glint that drifts and turns, as a crystal fragment.
+	STYLE_SHARD,		// Sharp angular glint that drifts and turns, as a crystal fragment.
+	STYLE_LEAF			// Tumbling autumn foliage disc with crimson/gold/amber variation and fluttering sway.
 };
 
 // Drawing extras of a kind. Len multiplies streak length (0 = 1), Slant the lean of rain (0 = 1), Edge is the opacity
@@ -210,6 +223,16 @@ inline KindInfo const * Kinds()
 			{"Tiberium haze",  STYLE_MOTE,        {0.40f, 0.82f, 0.44f},    true,  160,  1.4f, -3,    0.5f, 0.40f, 14, 1.4f, 0.30f, {0.30f, 0.56f, 0.34f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.02f},
 			{"Rain",           STYLE_RAIN,        {0.67f, 0.73f, 0.83f},    false, 4100, 0.55f, 520,  0.4f, 0.50f, 2,  1.0f, 0.10f, {0.44f, 0.49f, 0.57f}, 0, 0,    0.0f, 0.45f, 0.0f, 0.12f, {0, 0, 0, {0, 0, 0}, 0, 0.12f}},
 			{"Sand drift",     STYLE_WIND_STREAK, {0.76f, 0.66f, 0.48f},    false, 2600, 0.9f, 260,   1.0f, 0.26f, 3,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {1.6f, 0, 0, {0, 0, 0}, 0}},
+			{"River fog",      STYLE_BANK,        {0.74f, 0.86f, 0.82f},    false, 520,  155.0f, 0,   0.32f, 0.48f, 16, 1.10f, 0.28f, {0.68f, 0.80f, 0.78f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0.35f, {0.38f, 0.52f, 0.52f}, 0}},
+			{"Olive charge",   STYLE_MOTE,        {0.94f, 0.88f, 0.40f},    true,  180,  1.1f, -4,    0.6f, 0.55f, 12, 1.8f, 0.16f, {0.62f, 0.60f, 0.30f}, 0, 5.0f,  0.1f, 0.0f, 0.0f, 0.10f, {0, 0, 0, {0, 0, 0}, 0.20f, 0, 0, {0.98f, 0.92f, 0.55f}}},
+			{"Poison gas",     STYLE_NONE,        {1.00f, 1.00f, 0.55f},    false, 0,    0,    0,     0.0f, 0.00f, 10, 1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
+			{"Canopy spores",  STYLE_MOTE,        {0.46f, 0.94f, 0.44f},    true,  950,  1.3f, -7,    0.7f, 0.76f, 14, 2.1f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0, {0, 0, 0}, 0, 0, 2.5f}},
+			{"Coastal squall", STYLE_RAIN,        {0.60f, 0.70f, 0.80f},    false, 5400, 0.65f, 620,  0.65f, 0.60f, 2, 1.0f, 0.18f, {0.42f, 0.50f, 0.56f}, 0, 0,    0.65f, 0.72f, 0.0f, 0.45f, {1.4f, 1.9f, 0, {0, 0, 0}, 0, 0.18f}},
+			{"Mire gas",       STYLE_BANK,        {0.64f, 0.78f, 0.30f},    false, 320,  135.0f, 0,   0.45f, 0.21f, 15, 1.25f, 0.10f, {0.46f, 0.56f, 0.28f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.02f, {0, 0, 0.45f, {0.28f, 0.36f, 0.14f}, 0, 0, 3.5f}},
+			{"Autumn leaves",  STYLE_LEAF,        {0.94f, 0.48f, 0.16f},    false, 900,  1.75f, 24,   1.35f, 0.88f, 12, 0.70f, 0.0f, {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.06f},
+			{"Harbor mist",    STYLE_BANK,        {0.74f, 0.82f, 0.92f},    false, 420,  150.0f, 0,   0.35f, 0.40f, 15, 0.85f, 0.22f, {0.66f, 0.76f, 0.88f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0.28f, {0.38f, 0.48f, 0.62f}, 0}},
+			{"Autumn rain",    STYLE_RAIN,        {0.68f, 0.76f, 0.90f},    false, 4400, 0.55f, 540,  0.45f, 0.54f, 2, 1.0f, 0.11f, {0.42f, 0.50f, 0.64f}, 0, 0,    0.0f, 0.52f, 0.0f, 0.14f, {0, 0, 0, {0, 0, 0}, 0, 0.16f}},
+			{"Typhoon squall", STYLE_RAIN,        {0.58f, 0.68f, 0.84f},    false, 5800, 0.65f, 650,  0.75f, 0.64f, 2, 1.0f, 0.18f, {0.36f, 0.44f, 0.58f}, 0, 0,    0.75f, 0.82f, 0.0f, 0.55f, {1.5f, 2.1f, 0, {0, 0, 0}, 0, 0.22f}},
 		};
 	return table;
 }
@@ -432,7 +455,7 @@ inline Kind Kind_From_Name(char const * name)
 
 inline Env Env_From_Name(char const * name, Env fallback)
 {
-	static char const * const names[ENV_COUNT] = {"tundra", "taiga", "temperate", "desert", "mutated"};
+	static char const * const names[ENV_COUNT] = {"tundra", "taiga", "temperate", "desert", "mutated", "pacificnw", "tokyo"};
 	if (name == nullptr) {
 		return fallback;
 	}
@@ -465,7 +488,8 @@ struct Dusting {
 	float Level;		// The default level 0..1: thin, slow and low-contrast.
 };
 
-constexpr int ATMO_MAX_EVENTS = 6;
+constexpr int ATMO_MAX_EVENTS = 7;
+constexpr float NIGHT_FOG_LESS = 0.54f;		// The share of its veil river fog loses at full night, which it would light up.
 
 /// Everything that makes one environment's weather its own.
 struct Profile {
@@ -489,6 +513,32 @@ struct Profile {
 	float Dim;					// Share of the sun's strength the environment's air takes at all times, 0 .. 0.3.
 	float DayTint[3];			// Multiplies the whole picture by day and at full night: a map's night ambient is blue, this turns it to the environment's own.
 	float NightTint[3];
+	float MoonLift[3];			// The moonlight added at full night, for each part of brightness the picture has there (MoonLiftLook). 0 none.
+	float TiberiumLess;			// The share of its reach the light of Tiberium loses on the ground, 0 none.
+	float DawnSun[3];			// Optional twilight highlights and shadows (0 = unused, keeps GradeSun/GradeSky).
+	float DawnSky[3];
+	float DuskSun[3];
+	float DuskSky[3];
+};
+
+/*
+ * Moonlight that lets the ground be read at night (fs_worldfx_scene.sc). It is added in its own colour in proportion to the brightness of
+ * the picture, so black stays black and the ground keeps its relief. What a lamp lights or Tiberium dyes takes less of it or none.
+ */
+struct MoonLiftLook {
+	static constexpr float HELD_FROM = 0.10f;	// It grows with the brightness of the picture up to here,
+	static constexpr float NONE_FROM = 0.30f;	// and is gone from here on.
+	static constexpr float COLOUR_FROM = 0.10f;	// A place this coloured (its strongest channel less its weakest) takes less of it,
+	static constexpr float COLOUR_NONE = 0.26f;	// and one this coloured none.
+	static constexpr float PLAIN = 0.75f;		// The share of it with the atmosphere off,
+	static constexpr float CLOUDED = 0.60f;		// and the share that comes through the clouds of rain and storms.
+
+	/// What a place of this brightness and this much colour gains for each part of moonlight. No darker place comes out brighter than it.
+	static float Added(float luma, float colour)
+	{
+		float const t = std::clamp((colour - COLOUR_FROM) / (COLOUR_NONE - COLOUR_FROM), 0.0f, 1.0f);
+		return std::min(luma, HELD_FROM) * std::clamp((NONE_FROM - luma) / (NONE_FROM - HELD_FROM), 0.0f, 1.0f) * (1.0f - t * t * (3.0f - 2.0f * t));
+	}
 };
 
 inline Profile const & Get_Profile(Env env)
@@ -557,6 +607,42 @@ inline Profile const & Get_Profile(Env env)
 				{1.26f, 0.98f, 0.70f}, {0.88f, 0.90f, 1.06f}, {1.0f, 1.0f, 1.0f, 0.7f}, 0.28f,
 				{0.96f, 0.98f, 1.12f}, {0.86f, 0.90f, 1.16f}, 0.0f,
 				{1.06f, 0.99f, 0.92f}, {1.06f, 0.98f, 1.08f}},
+		// Pacific Northwest: a clean coast slipping into Tiberium's grip. Deep river fog, long rain and squalls off the sea, spores of the
+		// infested trees, mire gas in the hollows and puffs of poison gas over swamp, and a yellow-olive charge before a rare storm.
+		// Copper and indigo sunsets, silver-green daylight, a little dimmed by the overcast and never greyed, and silvery moonlight.
+		{"Pacific Northwest", {{KIND_PNW_SPORES, 0.16f}, {KIND_NONE, 0.0f}}, 330.0f, 0.72f,
+			{{KIND_RIVER_FOG,      {3.2f, 0.5f, 1.5f, 1.6f}, 0.45f, 0.90f, 110, 230},
+			 {KIND_RAIN,           {1.6f, 2.2f, 2.0f, 1.8f}, 0.40f, 0.90f, 140, 280},
+			 {KIND_COASTAL_SQUALL, {0.8f, 1.3f, 1.4f, 1.1f}, 0.45f, 1.00f, 70,  150},
+			 {KIND_SPORE_BLOOM,    {0.6f, 1.1f, 1.2f, 1.0f}, 0.40f, 0.88f, 40,  90},
+			 {KIND_MIRE_GAS,       {1.3f, 0.3f, 1.3f, 1.8f}, 0.45f, 0.95f, 90,  190},
+			 {KIND_OLIVE_CHARGE,   {0.4f, 0.6f, 1.2f, 1.4f}, 0.45f, 0.95f, 80,  170},
+			 {KIND_POISON_GAS,     {1.6f, 0.8f, 1.6f, 2.4f}, 0.70f, 1.00f, 140, 290}},
+			0.75f, 0.90f, 0.25f, 0.9f, 0.0f, {1.0f, 1.0f, 1.0f},
+				{0.97f, 1.05f, 0.96f}, {0.90f, 1.06f, 1.00f}, {0.95f, 0.70f, 1.00f, 0.90f}, 0.0f,
+				{0.80f, 1.08f, 1.00f}, {0.66f, 1.12f, 1.04f}, 0.10f,
+				{0.99f, 1.03f, 0.98f}, {0.86f, 1.10f, 1.00f},
+				{1.30f, 1.04f, 1.40f}, 0.40f,
+				{1.26f, 0.98f, 0.78f}, {0.90f, 1.01f, 0.99f},
+				{1.42f, 0.92f, 0.62f}, {0.72f, 0.80f, 1.24f}},
+		// Tokyo (Autumn Blue Zone): clean GDI metropolis in late autumn (koyo). Tumbling maple & ginkgo leaves,
+		// silver-blue harbor dawn mist, crisp neutral-cool akisame rain and Pacific typhoon squalls; zero spores,
+		// gas or ion-storm grime. Crisp autumn daylight, vermilion-indigo sunsets, and deep navy-slate neon nights.
+		{"Tokyo", {{KIND_AUTUMN_LEAVES, 0.18f}, {KIND_NONE, 0.0f}}, 330.0f, 0.65f,
+			{{KIND_HARBOR_MIST,    {3.0f, 0.3f, 1.0f, 1.2f}, 0.40f, 0.85f, 100, 220},
+			 {KIND_AUTUMN_LEAVES,  {1.2f, 2.2f, 2.0f, 0.6f}, 0.45f, 1.00f, 90,  210},
+			 {KIND_AUTUMN_RAIN,    {1.4f, 1.6f, 2.0f, 2.2f}, 0.40f, 0.90f, 120, 260},
+			 {KIND_TYPHOON_SQUALL, {0.5f, 0.7f, 1.2f, 1.1f}, 0.50f, 1.00f, 60,  140},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0}},
+			0.85f, 1.00f, 0.22f, 0.65f, 0.0f, {1.0f, 1.0f, 1.0f},
+				{1.03f, 1.00f, 0.95f}, {0.92f, 0.96f, 1.07f}, {0.95f, 0.75f, 1.00f, 0.95f}, 0.0f,
+				{0.84f, 0.94f, 1.16f}, {0.70f, 0.82f, 1.24f}, 0.0f,
+				{1.00f, 1.00f, 0.99f}, {0.84f, 0.93f, 1.14f},
+				{0.82f, 0.92f, 1.18f}, 0.25f,
+				{1.28f, 0.98f, 0.80f}, {0.82f, 0.92f, 1.12f},
+				{1.32f, 0.94f, 0.68f}, {0.76f, 0.82f, 1.22f}},
 	};
 	return table[std::clamp(static_cast<int>(env), 0, static_cast<int>(ENV_COUNT) - 1)];
 }
@@ -628,6 +714,7 @@ struct State {
 	float Desat = 0.0f;
 	float Dim = 0.0f;
 	float WorldTint[3] = {1.0f, 1.0f, 1.0f};	// The picture's multiply now, between DayTint and NightTint.
+	float MoonLift[3] = {0.0f, 0.0f, 0.0f};		// The moonlight added now.
 	float StormKeep = 1.0f;				// How much of the environment's look a director's storm leaves, 1 none .. 0.
 };
 
@@ -777,19 +864,36 @@ inline SlotEvent Slot_Event(Env env, Mode mode, int slot, std::uint32_t seed, Cl
 inline State Evaluate(Env env, Mode mode, int frame, std::uint32_t seed, Clock const & clock, Override const & ovr)
 {
 	State s;
+	Profile const & p = Get_Profile(env);
+	frame = std::max(frame, 0);
+	float const night = Night_At(clock.Hour_At(frame));
+	// The ground has to be read at night without an atmosphere too. The light then brings the tint of the night, which nothing else gives.
+	for (int c = 0; c < 3; c++) {
+		s.MoonLift[c] = p.MoonLift[c] * std::clamp(night, 0.0f, 1.0f) * ((mode == MODE_OFF) ? MoonLiftLook::PLAIN * p.NightTint[c] : 1.0f);
+	}
 	if (mode == MODE_OFF) {
 		return s;
 	}
-	Profile const & p = Get_Profile(env);
 	ModeScale const ms = Get_Mode_Scale(mode);
-	frame = std::max(frame, 0);
 	float const sec = static_cast<float>(frame) / static_cast<float>(FRAMES_PER_SECOND);
 	float hour_mix[4];
 	Daypart_Mix(clock.Hour_At(frame), hour_mix);
-	s.Night = Night_At(clock.Hour_At(frame));
+	s.Night = night;
+	bool const has_dawn = (p.DawnSun[0] + p.DawnSun[1] + p.DawnSun[2]) > 0.01f;
+	bool const has_dusk = (p.DuskSun[0] + p.DuskSun[1] + p.DuskSun[2]) > 0.01f;
 	for (int c = 0; c < 3; c++) {
-		s.GradeSun[c] = p.GradeSun[c] + (p.NightSun[c] - p.GradeSun[c]) * s.Night;
-		s.GradeSky[c] = p.GradeSky[c] + (p.NightSky[c] - p.GradeSky[c]) * s.Night;
+		float sun = p.GradeSun[c] + (p.NightSun[c] - p.GradeSun[c]) * s.Night;
+		float sky = p.GradeSky[c] + (p.NightSky[c] - p.GradeSky[c]) * s.Night;
+		if (has_dawn && hour_mix[0] > 0.0f) {
+			sun += (p.DawnSun[c] - sun) * hour_mix[0];
+			sky += (p.DawnSky[c] - sky) * hour_mix[0];
+		}
+		if (has_dusk && hour_mix[2] > 0.0f) {
+			sun += (p.DuskSun[c] - sun) * hour_mix[2];
+			sky += (p.DuskSky[c] - sky) * hour_mix[2];
+		}
+		s.GradeSun[c] = sun;
+		s.GradeSky[c] = sky;
 	}
 	for (int i = 0; i < 4; i++) {
 		s.GradeMix += hour_mix[i] * p.GradeGain[i];
@@ -811,7 +915,8 @@ inline State Evaluate(Env env, Mode mode, int frame, std::uint32_t seed, Clock c
 		s.Dust[i] = p.Dust[i].What;
 		float night_k = night_keep;
 		if (p.Dust[i].What == KIND_DIAMOND_DUST || p.Dust[i].What == KIND_TEAL_SPORES
-			|| p.Dust[i].What == KIND_TIB_SPORES || p.Dust[i].What == KIND_VINIFERA_SPORES) {
+			|| p.Dust[i].What == KIND_TIB_SPORES || p.Dust[i].What == KIND_VINIFERA_SPORES
+			|| p.Dust[i].What == KIND_PNW_SPORES) {
 			night_k = 1.0f;		// These glow in the dark.
 		}
 		s.DustLevel[i] = std::clamp(p.Dust[i].Level * ms.DustScale * breath * night_k, 0.0f, 1.0f);
@@ -851,7 +956,7 @@ inline State Evaluate(Env env, Mode mode, int frame, std::uint32_t seed, Clock c
 		KindInfo const & ki = Info(event);
 		s.Event = event;
 		s.EventLevel = level;
-		s.Fog = ki.Fog * level;
+		s.Fog = ki.Fog * level * ((event == KIND_RIVER_FOG || event == KIND_HARBOR_MIST) ? 1.0f - NIGHT_FOG_LESS * night : 1.0f);
 		for (int c = 0; c < 3; c++) {
 			s.FogRgb[c] = ki.FogRgb[c];
 		}
@@ -875,8 +980,8 @@ inline State Evaluate(Env env, Mode mode, int frame, std::uint32_t seed, Clock c
 }
 
 /// The environment a game is in: an explicit request wins, then a biome the scenario file names
-/// (the random map generator's), then the theatre (snow: Tundra; otherwise Temperate).
-inline Env Resolve_Env(int requested, int biome, bool snow_theatre)
+/// (the random map generator's), then the theatre's own (theatertraits.h).
+inline Env Resolve_Env(int requested, int biome, Env of_theatre)
 {
 	if (requested >= 0 && requested < ENV_COUNT) {
 		return static_cast<Env>(requested);
@@ -884,7 +989,7 @@ inline Env Resolve_Env(int requested, int biome, bool snow_theatre)
 	if (biome >= 0 && biome < ENV_COUNT) {
 		return static_cast<Env>(biome);
 	}
-	return snow_theatre ? ENV_TUNDRA : ENV_TEMPERATE;
+	return of_theatre;
 }
 
 /// Hook for an ion storm (or any storm the director raises): how much of the atmosphere survives it.
@@ -907,6 +1012,7 @@ inline State Apply_Storm(State s, float storm_events, float storm_dust)
 	s.Dim *= k;
 	for (int c = 0; c < 3; c++) {
 		s.WorldTint[c] = 1.0f + (s.WorldTint[c] - 1.0f) * k;
+		s.MoonLift[c] *= MoonLiftLook::CLOUDED + (1.0f - MoonLiftLook::CLOUDED) * k;
 	}
 	s.HazeFog *= k;
 	s.Fog *= k;
@@ -950,6 +1056,23 @@ inline WeatherInputs Event_Weather_Inputs(State const & st)
 			out.Rain = std::max(out.Rain, 0.70f * lv);
 			out.CloudFloor = std::max(out.CloudFloor, 0.75f * lv);
 			break;
+		case KIND_AUTUMN_RAIN:
+			out.Rain = std::max(out.Rain, 0.75f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.78f * lv);
+			break;
+		case KIND_COASTAL_SQUALL:
+			out.Rain = std::max(out.Rain, 0.85f * lv);
+			out.Wind = std::max(out.Wind, 0.70f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.90f * lv);
+			break;
+		case KIND_TYPHOON_SQUALL:
+			out.Rain = std::max(out.Rain, 0.92f * lv);
+			out.Wind = std::max(out.Wind, 0.80f * lv);
+			out.CloudFloor = std::max(out.CloudFloor, 0.94f * lv);
+			break;
+		case KIND_MIRE_GAS:
+			out.CloudFloor = std::max(out.CloudFloor, 0.22f * lv);
+			break;
 		case KIND_ACID_DRIZZLE:
 			out.Rain = std::max(out.Rain, 0.35f * lv);
 			out.CloudFloor = std::max(out.CloudFloor, 0.55f * lv);
@@ -992,12 +1115,117 @@ inline WeatherInputs Event_Weather_Inputs(State const & st)
 		case KIND_ICE_FOG:
 		case KIND_VALLEY_MIST:
 		case KIND_TIB_HAZE:
+		case KIND_RIVER_FOG:
+		case KIND_HARBOR_MIST:
 			out.CloudFloor = std::max(out.CloudFloor, 0.25f * lv);
+			break;
+		case KIND_OLIVE_CHARGE:
+			out.CloudFloor = std::max(out.CloudFloor, 0.45f * lv);
 			break;
 		default:
 			break;
 	}
 	return out;
+}
+
+// Color-space and rich-fog tuning for the Pacific Northwest Blue-to-Yellow transition (render-only, pure).
+struct CoastalLook {
+	float RichFog = 0.0f;						// 0 off (other environments and full night), 0..1 linear Beer-Lambert two-tone fog.
+	float Vibrance = 0.0f;						// Selective chroma boost (+0.22 sunset, +0.12 sunbreak) or drop in rain/fog.
+	float OliveShift = 0.0f;					// Subtle Blue->Yellow midtone olive souring during mire gas / olive charge.
+	float FogHeightLo = 1.30f;					// Valley density multiplier (1.55 in PNW).
+	float FogHeightHi = 0.45f;					// Ridge density floor (0.20 in PNW).
+	float FogSunRgb[3] = {0.92f, 0.90f, 0.84f};	// Sunlit/backlit upper fog scatter colour (luma-matched to the hour).
+};
+
+inline CoastalLook Evaluate_Coastal_Look(Env env, State const & st, float hour, float wet, float precip, float cloud, float ion)
+{
+	CoastalLook out;
+	if (env != ENV_PACIFICNW && env != ENV_TOKYO) {
+		return out;
+	}
+	float const keep = std::clamp(st.StormKeep * (1.0f - std::clamp(ion, 0.0f, 1.0f)), 0.0f, 1.0f);
+	float mix[4];
+	Daypart_Mix(hour, mix);
+	float const dawn = mix[0];
+	float const dusk = mix[2];
+	float const night = mix[3];
+	float const day = 1.0f - night;
+
+	// Post-rain sunbreak: wet ground steaming as rain clears and clouds open.
+	float const sunbreak = Smooth((wet - 0.30f) / 0.40f) * (1.0f - Smooth((precip - 0.05f) / 0.17f))
+		* Smooth((cloud - 0.10f) / 0.25f) * (1.0f - Smooth((cloud - 0.62f) / 0.26f)) * day;
+
+	if (env == ENV_TOKYO) {
+		// Tokyo Autumn Blue Zone: linear Beer-Lambert fog across day/twilight (and modest linear neon punch-through
+		// in misty/rainy nights), crisp autumn vibrance, rich vermilion-indigo sunsets, and zero Yellow-Zone olive souring.
+		out.RichFog = std::clamp(0.35f + 0.65f * day, 0.0f, 1.0f);
+		out.FogHeightLo = 1.40f;
+		out.FogHeightHi = 0.28f;
+		float vib = 0.06f * day + 0.10f * dusk + 0.05f * dawn + 0.06f * sunbreak
+			- 0.05f * std::clamp(precip, 0.0f, 1.0f) - 0.05f * Smooth((st.Fog - 0.14f) / 0.20f);
+		out.Vibrance = std::clamp(vib * keep, -0.12f, 0.28f);
+		out.OliveShift = 0.0f;
+
+		static float const tky_day[3]   = {0.88f, 0.93f, 0.98f};
+		static float const tky_dawn[3]  = {0.98f, 0.84f, 0.72f};
+		static float const tky_dusk[3]  = {1.00f, 0.62f, 0.42f};
+		static float const tky_night[3] = {0.24f, 0.34f, 0.50f};
+		for (int c = 0; c < 3; c++) {
+			float const rgb = mix[0] * tky_dawn[c] + mix[1] * tky_day[c] + mix[2] * tky_dusk[c] + mix[3] * tky_night[c];
+			out.FogSunRgb[c] = std::clamp(rgb, 0.0f, 1.0f);
+		}
+		return out;
+	}
+
+	out.RichFog = day;
+	out.FogHeightLo = 1.55f;
+	out.FogHeightHi = 0.20f;
+
+	// Selective vibrance: lush copper-indigo sunset, fresh rain-washed sunbreak, gentler cool rain/fog.
+	float vib = 0.06f * day + 0.18f * dusk + 0.08f * dawn + 0.10f * sunbreak - 0.12f * std::clamp(precip, 0.0f, 1.0f)
+		- 0.10f * Smooth((st.Fog - 0.14f) / 0.20f);
+	out.Vibrance = std::clamp(vib * keep, -0.20f, 0.28f);
+
+	// Subtle Blue->Yellow chromatic souring during Mire gas and Olive charge before a full storm takes over.
+	float olive = 0.0f;
+	if (st.Event == KIND_MIRE_GAS) {
+		olive = std::max(olive, 0.42f * st.EventLevel);
+	} else if (st.Event == KIND_OLIVE_CHARGE) {
+		olive = std::max(olive, 0.65f * st.EventLevel);
+	}
+	out.OliveShift = std::clamp(olive * keep, 0.0f, 0.75f);
+
+	// Upper-fog backlit scatter colour: cool silver-mist by day, copper-peach at sunset, warm mist at dawn, silver-blue at night.
+	static float const day_rgb[3]   = {0.88f, 0.94f, 0.92f};
+	static float const dawn_rgb[3]  = {0.98f, 0.84f, 0.68f};
+	static float const dusk_rgb[3]  = {1.00f, 0.66f, 0.44f};
+	static float const night_rgb[3] = {0.42f, 0.52f, 0.58f};
+	static float const olive_rgb[3] = {0.72f, 0.74f, 0.36f};
+	for (int c = 0; c < 3; c++) {
+		float rgb = mix[0] * dawn_rgb[c] + mix[1] * day_rgb[c] + mix[2] * dusk_rgb[c] + mix[3] * night_rgb[c];
+		rgb += (olive_rgb[c] - rgb) * (0.55f * out.OliveShift);
+		out.FogSunRgb[c] = std::clamp(rgb, 0.0f, 1.0f);
+	}
+	return out;
+}
+
+// Targeted sunbreak and misty twilight volumetric shafts (PNW and Tokyo autumn rain breaks / golden hour; pure, render-only).
+inline float Sunbreak_Rays(Env env, float wet, float precip, float cloud, float fog, float daylight, float low_sun, float ion)
+{
+	if ((env != ENV_PACIFICNW && env != ENV_TOKYO) || ion > 0.35f) {
+		return 0.0f;
+	}
+	float const ion_keep = 1.0f - Smooth(ion / 0.35f);
+	float const sun_up = Smooth((daylight - 0.25f) / 0.35f);
+	// Window 1: post-rain sunbreak through parting clouds over wet valleys. An overcast that follows rain covers about 0.68 of the sky
+	// and is open to it; rain itself covers 0.83 and more.
+	float const cloud_break = Smooth((cloud - 0.08f) / 0.20f) * (1.0f - Smooth((cloud - 0.62f) / 0.26f));
+	float const post_rain = Smooth((wet - 0.28f) / 0.38f) * (1.0f - Smooth((precip - 0.04f) / 0.18f)) * cloud_break * sun_up;
+	// Window 2: vibrant low-sun dawn/sunset rays cutting through coastal mist and broken clouds.
+	float const misty_twilight = Smooth((low_sun - 0.25f) / 0.45f) * (0.35f + 0.65f * Smooth((fog - 0.05f) / 0.16f))
+		* (1.0f - Smooth((cloud - 0.45f) / 0.25f)) * (1.0f - Smooth((precip - 0.15f) / 0.25f)) * sun_up;
+	return std::clamp(std::max(post_rain * 1.0f, misty_twilight * 0.85f) * ion_keep, 0.0f, 1.0f);
 }
 
 }	// namespace Atmosphere

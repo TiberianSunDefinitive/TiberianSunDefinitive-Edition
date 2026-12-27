@@ -5,7 +5,7 @@ label: Packet list entry
 see_also: [CD, MinPlayers]
 when_omitted:
   kind: computed
-  note: An empty entry. The read writes its own empty default into the description and nothing supplies a substitute, so the map is listed under a blank line.
+  note: The name of the section, which is the map's file name without `.MAP`.
 ---
 
 A scenario packet lists its maps in `[MultiMaps]`, and each entry names the section the map describes itself in. The text read from that section is the row the map occupies in the multiplayer scenario list, and it is what the host sends to the other machines as the scenario name.

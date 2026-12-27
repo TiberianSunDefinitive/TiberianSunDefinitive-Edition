@@ -10,6 +10,6 @@ when_omitted:
 
 One path reads this role, and it is the marble madness mirror of the substitution that [`RampBase`](/keys/rampbase/) receives. Stamping the sixth piece of [`SlopeSetPieces2`](/keys/slopesetpieces2/) onto a cell whose subtile is `0`, `3`, `6` or `9` replaces it with the second piece from this role, and stamping the ninth piece onto a subtile below `4` replaces it with the first. Nothing else consults it. [Theater control files](/formats/theater-control/) explains how a `[General]` role is resolved to a live tile index, and covers the marble madness artwork the second set draws on.
 
-:::danger[The derived tile index is never checked]
-The substitution writes the index into the cell without testing that the role resolved. In a theater that resolves `SlopeSetPieces2` but leaves this one unresolved, stamping the ninth piece on a low subtile writes `-1` into the cell, and the cell then hands that index to the tile heap; stamping the sixth piece silently turns the cell into the theater's first tile instead.
+:::caution[The derived tile index is never checked]
+The substitution writes the index into the cell without testing that the role resolved. In a theater that resolves `SlopeSetPieces2` but leaves this one unresolved, stamping the sixth piece turns the cell into the theater's first tile, and stamping the ninth piece on a low subtile leaves the cell without its ramp.
 :::

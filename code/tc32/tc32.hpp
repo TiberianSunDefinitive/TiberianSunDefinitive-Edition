@@ -55,12 +55,16 @@ enum FrameFlags : uint32_t {
     FF_HAS_EMISSIVE = 1u << 3,
     FF_PARTIAL_ALPHA = 1u << 4,
     FF_HAS_LEGACY = 1u << 5,
+    FF_PANES = 1u << 6,        // The emissive plane marks lit window panes, whose colour shows the glass dark (gpumaterial.h GpuWindowLook).
+    FF_NEON = 1u << 7,         // Pure true-color neon emissive plane: keeps exact RGB and spawns colored spill lamps.
 };
 enum FileFlags : uint32_t {
     FL_ANY_ACCENT = 1u << 0,
     FL_ANY_EMISSIVE = 1u << 1,
     FL_SHADOW_HALF = 1u << 2,
     FL_HAS_LEGACY = 1u << 3,
+    FL_ANY_PANES = 1u << 4,
+    FL_ANY_NEON = 1u << 5,
 };
 
 struct Tc32Frame {
@@ -90,6 +94,9 @@ struct Tc32File {
 
     bool Parse(const uint8_t* data, size_t size, std::string& err);
     std::vector<uint8_t> Serialize() const;
+    // Whether the alpha of a shadow frame is the strength of the shadow. It is not in the art made for the palettes of Temperate
+    // and Snow: there a solid shadow is 128 in one file and 255 in the next, and every texel above zero stands for all of it.
+    bool SoftShadows() const;
 };
 
 // -------------------------------------------------------------- conversion ---

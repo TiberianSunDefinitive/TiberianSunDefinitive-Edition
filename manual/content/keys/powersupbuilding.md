@@ -11,6 +11,6 @@ A type that names a host is placed onto an existing structure instead of onto th
 
 Once absorbed, the plug's [`Power=`](/keys/power/#scope-buildingtype) is added to the host's contribution before the host's health scales it, so a turbine on a half-destroyed plant delivers half of its own rating too.
 
-:::caution[Installing a plug rewrites the host type's animation slot]
-The plug's art name is copied into the host BuildingType's animation entry for the slot being filled. The entry belongs to the type, not to the structure, so every later host of that type shows the art of whichever plug was installed last.
+:::note[The plug's Image ID names the animation in its slot]
+The slot a plug fills runs the animation named after the plug's own Image ID, whatever the host's `PowerUp<n>Anim=` says. [How the upgrade slots are filled](/systems/building-animations/#how-the-upgrade-slots-are-filled) covers it.
 :::

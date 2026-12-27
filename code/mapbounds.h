@@ -10,7 +10,8 @@
 #pragma once
 
 // The playable area of a map in world pixels and the scroll limits of the view, from the map file's Size and
-// LocalSize. Pure: no engine types. Presentation only.
+// LocalSize. Pure: no engine types. Presentation only, apart from Size_Fits and the table sizes, which the map reader and
+// the game logic apply.
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,36 @@ namespace MapBounds
 	// The rows the original game lets the view run above the top tips, in half rows, so that tall art standing on
 	// the first playable row can be seen and clicked.
 	int const TOP_HALF_ROWS = 6;
+
+	// Tables of cells that feed the simulation, a save or a file are this wide. Every map that fits the first width keeps
+	// it, whatever the width of the cell array, so such a map plays, saves and is written the same in any build.
+	int const SMALL_SIDE = 512;
+	int const LARGE_SIDE = 1024;
+
+	// Limits that were too low for larger maps keep their old values up to this sum of width and height.
+	int const SMALL_SUM_MAX = SMALL_SIDE - 1;
+
+
+	// A map's Size fits a cell array `cells` wide when both sides are at least 1 and together at most `cells`: the
+	// highest cell number on an axis is width plus height minus 1.
+	inline bool Size_Fits(int width, int height, int cells)
+	{
+		return(width >= 1 && height >= 1 && width <= cells - height);
+	}
+
+
+	inline int Table_Side(int width, int height)
+	{
+		return(width + height <= SMALL_SIDE ? SMALL_SIDE : LARGE_SIDE);
+	}
+
+
+	// The cell coordinate, on both axes, that stands for the middle of the map when nothing better is known.
+	inline int Middle_Cell(int width, int height)
+	{
+		return(width + height <= SMALL_SUM_MAX ? SMALL_SIDE / 2 : (width + height) / 2);
+	}
+
 
 	struct Box
 	{
@@ -83,15 +114,141 @@ namespace MapBounds
 	}
 
 
+	// The sides of the playable area as the view shows it, and the bit that stands for one in a set of them.
+	enum Side { SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM, SIDE_COUNT };
+
+	constexpr unsigned Side_Bit(int side)
+	{
+		return(1u << side);
+	}
+
+
+	// Land beyond the edge (a map with EdgeScenery): how far past the playable area's edge line (Edge_Box) the view may
+	// run on each side, in pixels at 1x. The map's own last SCENERY_KEEP pixels stay out of it, where the art of the cells
+	// it does not have would be missing. A side whose margin leaves nothing to show stays closed. At the top there is room
+	// for a range with its ridge (312 px on legacy 16-cell margins, up to 540 px on 25-cell massif margins), at the sides
+	// for a mountain beyond a belt of trees.
+	constexpr int SCENERY_REACH[SIDE_COUNT] = { 240, 240, 540, 96 };
+	constexpr int SCENERY_TOP_LEGACY_MARGIN = 16 * TILE_H;
+	constexpr int SCENERY_TOP_LEGACY_REACH = 312;
+	constexpr int SCENERY_KEEP = 60;
+
+	// Past the reach, seen only in a view larger than the map, the land fades into haze over this many pixels.
+	constexpr int SCENERY_FADE = 72;
+
+
+	// The room between the playable area's edge line and the end of the map's whole cells on one side.
+	inline int Side_Margin(Box const & play, Box const & map, int side)
+	{
+		Box const from = Edge_Box(play);
+		Box const to = Edge_Box(map);
+		switch (side) {
+			case SIDE_LEFT:		return(from.X - to.X);
+			case SIDE_RIGHT:	return(to.X + to.Width - from.X - from.Width);
+			case SIDE_TOP:		return(from.Y - to.Y);
+			case SIDE_BOTTOM:	return(to.Y + to.Height - from.Y - from.Height);
+		}
+		return(0);
+	}
+
+
+	constexpr int Scenery_Limit(int side, int margin)
+	{
+		return(side == SIDE_TOP && margin <= SCENERY_TOP_LEGACY_MARGIN ? SCENERY_TOP_LEGACY_REACH : SCENERY_REACH[side]);
+	}
+
+
+	constexpr int Scenery_Reach_For_Margin(int side, int margin)
+	{
+		return(std::clamp(margin - SCENERY_KEEP, 0, Scenery_Limit(side, margin)));
+	}
+
+
+	inline int Scenery_Reach(Box const & play, Box const & map, int side)
+	{
+		return(Scenery_Reach_For_Margin(side, Side_Margin(play, map, side)));
+	}
+
+
+	// Which sides of the present playable area lie on the sides of the whole area the map can ever open (cells, as the
+	// map file's LocalSize): there the land goes on. A side further in borders on locked ground and stays closed.
+	inline unsigned Open_Sides(Box const & present, Box const & whole)
+	{
+		unsigned open = 0;
+		open |= present.X <= whole.X ? Side_Bit(SIDE_LEFT) : 0;
+		open |= present.X + present.Width >= whole.X + whole.Width ? Side_Bit(SIDE_RIGHT) : 0;
+		open |= present.Y <= whole.Y ? Side_Bit(SIDE_TOP) : 0;
+		open |= present.Y + present.Height >= whole.Y + whole.Height ? Side_Bit(SIDE_BOTTOM) : 0;
+		return(open);
+	}
+
+
+	// The flat playable area in cells: x - y runs across the view (columns), x + y down it (rows), the first and the last of each.
+	struct CellArea
+	{
+		int FirstColumn = 0;
+		int LastColumn = 0;
+		int FirstRow = 0;
+		int LastRow = 0;
+	};
+
+	inline CellArea Play_Cells(int play_width, int local_x, int local_y, int local_width, int local_height)
+	{
+		CellArea area;
+		area.FirstColumn = 2 * local_x - play_width + 1;
+		area.LastColumn = 2 * (local_x + local_width) - play_width - 1;
+		area.FirstRow = play_width + 2 * local_y + 1;
+		area.LastRow = play_width + 2 * (local_y + local_height + 1);
+		return(area);
+	}
+
+
+	// The sides of the playable area a cell lies beyond, 0 for a cell inside.
+	inline unsigned Sides_Past(CellArea const & area, int x, int y)
+	{
+		int const column = x - y;
+		int const row = x + y;
+		return((column < area.FirstColumn ? Side_Bit(SIDE_LEFT) : 0) | (column > area.LastColumn ? Side_Bit(SIDE_RIGHT) : 0)
+			| (row < area.FirstRow ? Side_Bit(SIDE_TOP) : 0) | (row > area.LastRow ? Side_Bit(SIDE_BOTTOM) : 0));
+	}
+
+
+	// Moves a cell beyond open sides to the playable cell nearest to it along the view's axes, whose explored state it
+	// shares. Columns and rows of a cell are both even or both odd, so the way in may end one row or column further.
+	// Returns false, and leaves the cell alone, when it lies inside or beyond a closed side.
+	inline bool Rim_Cell(CellArea const & area, unsigned open, int & x, int & y)
+	{
+		unsigned const past = Sides_Past(area, x, y);
+		if (past == 0 || (past & ~open) != 0) {
+			return(false);
+		}
+		int column = std::clamp(x - y, area.FirstColumn, area.LastColumn);
+		int row = std::clamp(x + y, area.FirstRow, area.LastRow);
+		if (((column ^ row) & 1) != 0) {
+			if ((past & (Side_Bit(SIDE_TOP) | Side_Bit(SIDE_BOTTOM))) != 0) {
+				row += (past & Side_Bit(SIDE_TOP)) != 0 ? 1 : -1;
+			} else {
+				column += (past & Side_Bit(SIDE_LEFT)) != 0 ? 1 : -1;
+			}
+		}
+		x = (row + column) / 2;
+		y = (row - column) / 2;
+		return(true);
+	}
+
+
 	// The soft edge: the map outside the playable area lies under complete shroud, and the shroud closes over the
 	// playable area's own border on the way there. It starts on Inner and is complete on Outer; the view, lights,
-	// glows and particles stop on Outer.
+	// glows and particles stop on Outer. On an Open side the land goes on beyond the playable area: Outer lies as far
+	// out as the view may run there, no shroud closes on the way, and the haze past it is complete on Haze.
 	struct SoftEdge
 	{
 		Box Inner;
 		Box Outer;
+		Box Haze;
 		int FeatherX = 0;
 		int FeatherY = 0;
+		unsigned Open = 0;
 	};
 
 
@@ -216,8 +373,9 @@ namespace MapBounds
 	// cells that far out the line moves in with Edge_Box(map). `bottom_reach` is the furthest down any column's
 	// ground goes (Bottom_Ground_End); the bottom never lies below it. `top_reach` is the highest any column's top
 	// line goes (Top_Art_Line); the top rises to it, never past the map's own whole cells, so raised playable ground
-	// and art on the first rows stay in view. The feather never takes more than half the box.
-	inline SoftEdge Soft_Edge(Box const & play, Box const & map, int feather_x, int feather_y, int bottom_reach = NO_BOTTOM_REACH, int top_reach = NO_TOP_REACH)
+	// and art on the first rows stay in view. The feather never takes more than half the box. `open` names the sides
+	// (Side_Bit) the land goes on beyond: there Outer lies Scenery_Reach past the edge line and Inner on it.
+	inline SoftEdge Soft_Edge(Box const & play, Box const & map, int feather_x, int feather_y, int bottom_reach = NO_BOTTOM_REACH, int top_reach = NO_TOP_REACH, unsigned open = 0)
 	{
 		Box const base = Edge_Box(play);
 		Box const whole = {
@@ -227,17 +385,43 @@ namespace MapBounds
 			base.Height + 2 * PLAY_EDGE_RECESS_Y
 		};
 		Box const filled = Edge_Box(map);
-		int const outer_left = std::max(whole.X, filled.X);
-		int const outer_right = std::min(whole.X + whole.Width, filled.X + filled.Width);
-		int const outer_top = std::max(std::min(std::max(whole.Y, filled.Y), top_reach), filled.Y);
-		int const outer_bottom = std::min(std::min(whole.Y + whole.Height, filled.Y + filled.Height), bottom_reach);
+		int outer_left = std::max(whole.X, filled.X);
+		int outer_right = std::min(whole.X + whole.Width, filled.X + filled.Width);
+		int outer_top = std::max(std::min(std::max(whole.Y, filled.Y), top_reach), filled.Y);
+		int outer_bottom = std::min(std::min(whole.Y + whole.Height, filled.Y + filled.Height), bottom_reach);
+
+		// The open sides: Outer at the end of the reach, and the room the haze has behind it.
+		int haze[SIDE_COUNT] = {};
+		for (int side = 0; side < SIDE_COUNT; side++) {
+			int const reach = (open & Side_Bit(side)) != 0 ? Scenery_Reach(play, map, side) : 0;
+			if (reach <= 0) {
+				open &= ~Side_Bit(side);
+				continue;
+			}
+			haze[side] = std::min(SCENERY_FADE, Side_Margin(play, map, side) - reach);
+			switch (side) {
+				case SIDE_LEFT:		outer_left = base.X - reach; break;
+				case SIDE_RIGHT:	outer_right = base.X + base.Width + reach; break;
+				case SIDE_TOP:		outer_top = base.Y - reach; break;
+				case SIDE_BOTTOM:	outer_bottom = base.Y + base.Height + reach; break;
+			}
+		}
+		auto const closed = [open](int side, int feather) { return((open & Side_Bit(side)) != 0 ? 0 : feather); };
+
 		int const fx = std::min(std::max(feather_x, 0), std::max((outer_right - outer_left - 2) / 2, 0));
 		int const fy = std::min(std::max(feather_y, 0), std::max((outer_bottom - outer_top - 2) / 2, 0));
+		int const inner_left = outer_left + closed(SIDE_LEFT, fx);
+		int const inner_right = outer_right - closed(SIDE_RIGHT, fx);
+		int const inner_top = outer_top + closed(SIDE_TOP, fy);
+		int const inner_bottom = outer_bottom - closed(SIDE_BOTTOM, fy);
 		SoftEdge edge;
 		edge.Outer = Box{ outer_left, outer_top, std::max(outer_right - outer_left, 0), std::max(outer_bottom - outer_top, 0) };
-		edge.Inner = Box{ outer_left + fx, outer_top + fy, std::max(outer_right - outer_left - 2 * fx, 0), std::max(outer_bottom - outer_top - 2 * fy, 0) };
+		edge.Inner = Box{ inner_left, inner_top, std::max(inner_right - inner_left, 0), std::max(inner_bottom - inner_top, 0) };
+		edge.Haze = Box{ outer_left - haze[SIDE_LEFT], outer_top - haze[SIDE_TOP],
+			edge.Outer.Width + haze[SIDE_LEFT] + haze[SIDE_RIGHT], edge.Outer.Height + haze[SIDE_TOP] + haze[SIDE_BOTTOM] };
 		edge.FeatherX = fx;
 		edge.FeatherY = fy;
+		edge.Open = open;
 		return(edge);
 	}
 
@@ -374,17 +558,36 @@ namespace MapBounds
 
 	// How far the shroud of the soft edge has closed at a world pixel: 0 on and inside Inner, 1 on and past
 	// Outer, eased between them, with round corners. `bottom_ramp` is the column's ramp at y: the larger of its
-	// Bottom_Ramp and Top_Ramp (the shroud mask's alpha). fs_shroud.sc computes the same.
+	// Bottom_Ramp and Top_Ramp (the shroud mask's alpha). No shroud closes on an open side. fs_shroud.sc computes the same.
 	inline float Soft_Edge_Cover(SoftEdge const & edge, float x, float y, float bottom_ramp = 0.0f)
 	{
-		auto const side = [](float inner, float outer, float at) {
+		auto const side = [&edge](int which, float inner, float outer, float at) {
+			if ((edge.Open & Side_Bit(which)) != 0) {
+				return(0.0f);
+			}
 			float const span = outer - inner;
 			return(span == 0.0f ? (at == inner ? 0.0f : 1.0f) : (at - inner) / span);
 		};
 		Box const & in = edge.Inner;
 		Box const & out = edge.Outer;
-		float const tx = std::max(std::max(side(float(in.X), float(out.X), x), side(float(in.X + in.Width), float(out.X + out.Width), x)), 0.0f);
-		float const ty = std::max(std::max(std::max(side(float(in.Y), float(out.Y), y), side(float(in.Y + in.Height), float(out.Y + out.Height), y)), bottom_ramp), 0.0f);
+		float const tx = std::max(std::max(side(SIDE_LEFT, float(in.X), float(out.X), x), side(SIDE_RIGHT, float(in.X + in.Width), float(out.X + out.Width), x)), 0.0f);
+		float const ty = std::max(std::max(std::max(side(SIDE_TOP, float(in.Y), float(out.Y), y), side(SIDE_BOTTOM, float(in.Y + in.Height), float(out.Y + out.Height), y)), bottom_ramp), 0.0f);
+		float const t = std::min(std::sqrt(tx * tx + ty * ty), 1.0f);
+		return(t * t * (3.0f - 2.0f * t));
+	}
+
+
+	// How far the haze has closed over the land beyond the open sides at a world pixel: 0 up to Outer, 1 on and past
+	// Haze, eased between them, with round corners. fs_shroud.sc computes the same.
+	inline float Scenery_Haze(SoftEdge const & edge, float x, float y)
+	{
+		auto const side = [&edge](int which, float from, float to, float at) {
+			return((edge.Open & Side_Bit(which)) != 0 && to != from ? (at - from) / (to - from) : 0.0f);
+		};
+		Box const & out = edge.Outer;
+		Box const & end = edge.Haze;
+		float const tx = std::max(std::max(side(SIDE_LEFT, float(out.X), float(end.X), x), side(SIDE_RIGHT, float(out.X + out.Width), float(end.X + end.Width), x)), 0.0f);
+		float const ty = std::max(std::max(side(SIDE_TOP, float(out.Y), float(end.Y), y), side(SIDE_BOTTOM, float(out.Y + out.Height), float(end.Y + end.Height), y)), 0.0f);
 		float const t = std::min(std::sqrt(tx * tx + ty * ty), 1.0f);
 		return(t * t * (3.0f - 2.0f * t));
 	}
@@ -396,6 +599,20 @@ namespace MapBounds
 	{
 		int const cell = position / cell_size;
 		return((position % cell_size != 0 && position < 0) ? cell - 1 : cell);
+	}
+
+
+	// How many rows of cells, half a cell apart on the screen, a walk over a view takes in. It starts WALK_ROWS_ABOVE
+	// rows before the cell in the view's top left corner. High ground and art above its cell are drawn up the screen, so
+	// a mountain shows its top in a view that ends above its foot: the walk goes on as far below the view as `rise`, the
+	// most pixels any cell of the map reaches above its flat ground, and never less than WALK_ROWS_BELOW rows.
+	int const WALK_ROWS_ABOVE = 12;
+	int const WALK_ROWS_BELOW = 16;
+
+	inline int Walk_Rows(int view_height, int rise)
+	{
+		int const half = TILE_H / 2;
+		return(view_height / half + WALK_ROWS_ABOVE + std::max(WALK_ROWS_BELOW, (rise + half - 1) / half + 3));
 	}
 
 
@@ -411,6 +628,24 @@ namespace MapBounds
 		box.Y = y0;
 		box.Width = std::max(x1 - x0, 0);
 		box.Height = std::max(y1 - y0, 0);
+		return(box);
+	}
+
+
+	// The smallest box that holds both; an empty box adds nothing.
+	inline Box Union(Box const & a, Box const & b)
+	{
+		if (a.Width <= 0 || a.Height <= 0) {
+			return(b);
+		}
+		if (b.Width <= 0 || b.Height <= 0) {
+			return(a);
+		}
+		Box box;
+		box.X = std::min(a.X, b.X);
+		box.Y = std::min(a.Y, b.Y);
+		box.Width = std::max(a.X + a.Width, b.X + b.Width) - box.X;
+		box.Height = std::max(a.Y + a.Height, b.Y + b.Height) - box.Y;
 		return(box);
 	}
 

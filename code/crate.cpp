@@ -151,10 +151,16 @@ bool CrateClass::Put_Crate(Cell & cell)
 	int old = ScenarioInit;
 	ScenarioInit = 0;
 
-	if (Map.In_Local_Radar(cell)) {
+	if (Rule->WoodCrateImg != NULL && Map.In_Local_Radar(cell)) {
 		CellClass * cellptr = &Map[cell];
 
+		int draws = 0;
 		while (cellptr->Overlay != OVERLAY_NONE && !cellptr->Is_Clear_To_Build(SPEED_FLOAT) && !cellptr->Is_Clear_To_Build(SPEED_FOOT)) {
+			// After a hundred draws without a free cell no crate is placed.
+			if (++draws > 100) {
+				ScenarioInit = old;
+				return(false);
+			}
 			cell = Map.Pick_Random_Location();
 			cell = Map.Nearby_Location(cell, SPEED_TRACK);
 			if (cell != CELL_NONE) {

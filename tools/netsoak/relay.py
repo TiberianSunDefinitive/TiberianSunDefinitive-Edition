@@ -6,7 +6,8 @@
 # (listen_base + j * 16 + i), so instance j sees it arrive from the address it recorded for instance i.
 #
 # Usage: py -I relay.py --peers 3 --listen-base 41000 --game-base 42000 --loss 20 --delay 20 --jitter 30
-#                       --reorder 10 --seed 1 [--blackout 40,3] [--cut 0-1,60,8] [--duration 1800] [--stats relay_stats.json]
+#                       --reorder 10 --seed 1 [--blackout 40,3] [--cut 0-1,60,8] [--cut 0to1,60,8] [--duration 1800]
+#                       [--stats relay_stats.json]
 #        py -I relay.py --selftest
 # Stop it with Ctrl+C or --duration; it then writes the per-pair counts as JSON to --stats. The harness ends it
 # with a forced stop that no handler sees, so the counts are also written to --stats about once a second.
@@ -39,8 +40,8 @@ class Impairment:
         self.jitter = jitter
         self.reorder = reorder
         self.blackout = blackout  # (start seconds, length seconds) after the first datagram, or None
-        # Dead routes: (i, j, start seconds, length seconds or None for good) after the first datagram.
-        # Both directions of the pair i-j are dropped inside the window; every other pair is untouched.
+        # Dead routes: (i, j, start seconds, length seconds or None for good, both directions) after the first datagram.
+        # Inside the window what i sends to j is dropped, and with `both` what j sends to i; every other pair is untouched.
         self.cuts = list(cuts or [])
         self.rng = random.Random(seed)
         self.started = None
@@ -50,8 +51,8 @@ class Impairment:
         if self.started is None:
             self.started = now
         if src is not None and dst is not None:
-            for i, j, start, length in self.cuts:
-                if {i, j} == {src, dst}:
+            for i, j, start, length, both in self.cuts:
+                if (i, j) == (src, dst) or (both and (j, i) == (src, dst)):
                     begin = self.started + start
                     if now >= begin and (length is None or now < begin + length):
                         return None
@@ -79,12 +80,15 @@ class Relay:
         self.queue = []
         self.counter = 0
         self.stats = {}
+        self.slowest = 0.0
         self.stop = threading.Event()
         for i in range(peers):
             for j in range(peers):
                 if i == j:
                     continue
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                # On a busy computer the relay may not run for a moment; what comes meanwhile waits here.
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
                 s.bind((HOST, relay_port(listen_base, i, j)))
                 s.setblocking(False)
                 self.sockets[(i, j)] = s
@@ -96,7 +100,8 @@ class Relay:
         side = path + ".tmp"
         try:
             with open(side, "w") as handle:
-                json.dump(self.stats, handle, indent=2)
+                # A pass takes 50 ms at the most while the relay gets its share of the processor.
+                json.dump(dict(self.stats, slowest_pass_ms=round(1000 * self.slowest)), handle, indent=2)
             os.replace(side, path)
         except OSError:
             pass
@@ -109,6 +114,7 @@ class Relay:
         end = None if duration is None else time.monotonic() + duration
         readable = list(self.sockets.values())
         next_stats = 0.0
+        last_pass = time.monotonic()
         while not self.stop.is_set():
             now = time.monotonic()
             if end is not None and now >= end:
@@ -121,6 +127,8 @@ class Relay:
                 timeout = max(0.0, min(timeout, self.queue[0][0] - now))
             ready, _, _ = select.select(readable, [], [], timeout)
             now = time.monotonic()
+            self.slowest = max(self.slowest, now - last_pass)
+            last_pass = now
             for s in ready:
                 src, dst = self.by_socket[s]
                 key = "%d>%d" % (src, dst)
@@ -147,12 +155,13 @@ class Relay:
 
 
 def parse_cut(text):
-    """'I-J,START[,LENGTH]' -> (i, j, start, length or None)."""
+    """'I-J,START[,LENGTH]' for both directions, 'ItoJ,START[,LENGTH]' for what I sends to J."""
     pair, *times = text.split(",")
-    i, j = pair.split("-")
+    both = "to" not in pair
+    i, j = pair.split("-" if both else "to")
     if not 1 <= len(times) <= 2:
-        raise ValueError("--cut wants I-J,START[,LENGTH]")
-    return (int(i), int(j), float(times[0]), float(times[1]) if len(times) > 1 else None)
+        raise ValueError("--cut wants I-J,START[,LENGTH] or ItoJ,START[,LENGTH]")
+    return (int(i), int(j), float(times[0]), float(times[1]) if len(times) > 1 else None, both)
 
 
 def selftest():
@@ -193,10 +202,13 @@ def selftest():
     check(cutter.decide(1.5, 0, 2) is not None and cutter.decide(1.5, 2, 1) is not None, "other pairs pass during the cut")
     check(cutter.decide(3.5, 0, 1) is not None, "a cut with a length heals afterwards")
     check(cutter.decide(11.0, 1, 2) is None and cutter.decide(500.0, 2, 1) is None, "a cut without a length lasts for good")
+    one_way = Impairment(seed=9, cuts=[parse_cut("1to2,1")])
+    one_way.decide(0.0, 0, 2)
+    check(one_way.decide(1.5, 1, 2) is None and one_way.decide(1.5, 2, 1) is not None, "a one-way cut drops one direction only")
     check(Impairment(seed=1, blackout=(1.0, 1.0)).decide(0.0, 0, 1) is not None, "default behaviour is unchanged")
 
     # A real loopback check of the addressing between three peers; the 0-1 route is cut, 0>2 and 2>1 still arrive.
-    relay = Relay(3, 41600, 42600, Impairment(seed=8, cuts=[(0, 1, 0.0, None)]))
+    relay = Relay(3, 41600, 42600, Impairment(seed=8, cuts=[(0, 1, 0.0, None, True)]))
     thread = threading.Thread(target=relay.run, kwargs={"duration": 2.0})
     thread.start()
     game = {}
@@ -262,7 +274,7 @@ def main():
     parser.add_argument("--reorder", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--blackout", default=None, help="start,length in seconds after the first datagram")
-    parser.add_argument("--cut", action="append", default=[], help="I-J,START[,LENGTH]: drop both directions of that pair; repeatable")
+    parser.add_argument("--cut", action="append", default=[], help="I-J,START[,LENGTH]: drop both directions of that pair; ItoJ,...: only what I sends to J; repeatable")
     parser.add_argument("--duration", type=float, default=None)
     parser.add_argument("--stats", default=None)
     args = parser.parse_args()

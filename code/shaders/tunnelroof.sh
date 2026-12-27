@@ -1,8 +1,9 @@
 /*
  * Tunnel roofs (tunnelroofgpu.h, tunnelroof.h; included by fs_gpusprite.sc). True colour only. A roof record has
  * parameter texel 4 w = 2 + slot + 16 level + 512 (ground class + 1) (TunnelRoof::Pack_Code) and is drawn through the
- * terrain's one colour table. Each pixel is placed on the plane of the plateau the roof lies on (the terrain's
- * extra-image placement) and takes, as the terrain gives the plateau at that map point:
+ * terrain's one colour table, an HD roof (TC32) through that table's level scales, as the terrain lights its HD tiles.
+ * Each pixel is placed on the plane of the plateau the roof lies on (the terrain's extra-image placement) and takes, as
+ * the terrain gives the plateau at that map point:
  *   - the cell light (fs_gputerrain.sc Cell_Light): the ground band at the plateau's level (where no cell within two
  *     levels of it is under the pixel, the nearest such cells within three cells light it); the slab and the block at
  *     the level of the cell they lie over, as their side walls are lit; blended by the band weight;
@@ -43,10 +44,10 @@ uniform vec4 u_spriteRoofLine[48];
 
 vec4 Roof_Ground_Field(vec2 cells, float square)
 {
-	return texture2DLod(s_worldDepth, vec2((clamp(cells.x, 0.5, 511.5) + 512.0 * square) * (1.0 / 1024.0), cells.y * (1.0 / 512.0)), 0.0);
+	return texture2DLod(s_worldDepth, vec2(clamp(cells.x, 0.5, u_field.z) + u_field.x * square, cells.y) * u_field.wy, 0.0);
 }
 
-// s_roofHeight is the terrain's height and fine depth atlas: the cell heights in its top-left 512 x 512 texels
+// s_roofHeight is the terrain's height and fine depth atlas: the cell heights in its top-left N x N texels
 // (fs_gputerrain.sc CELL_H_UV).
 float Roof_Height(vec2 c)
 {
@@ -78,7 +79,7 @@ vec4 Roof_Cell_Light(vec2 place, float level, out float near, out bool blended, 
 		float h = Roof_Height(c);
 		float w = bw * clamp(2.0 - abs(h - level), 0.0, 1.0) * step(h, 254.5);
 		sum += l * w;
-		asum += texture2DLod(s_roofAo, (c + 0.5) * (1.0 / 512.0), 0.0).r * w;
+		asum += texture2DLod(s_roofAo, (c + 0.5) * u_field.y, 0.0).r * w;
 		gsum += Roof_Ground_Field(c + 0.5, 0.0) * w;
 		wsum += w;
 		if (w > 0.0) {
@@ -104,7 +105,7 @@ vec4 Roof_Cell_Light(vec2 place, float level, out float near, out bool blended, 
 			vec2 d = c + 0.5 - place;
 			float w = clamp(2.0 - abs(h - level), 0.0, 1.0) * step(h, 254.5) / (0.25 + dot(d, d) * dot(d, d));
 			sum += texture2DLod(s_roofLight, (c + 0.5) * u_spriteRoof[0].y, 0.0) * w;
-			asum += texture2DLod(s_roofAo, (c + 0.5) * (1.0 / 512.0), 0.0).r * w;
+			asum += texture2DLod(s_roofAo, (c + 0.5) * u_field.y, 0.0).r * w;
 			gsum += Roof_Ground_Field(c + 0.5, 0.0) * w;
 			wsum += w;
 		}
@@ -115,7 +116,7 @@ vec4 Roof_Cell_Light(vec2 place, float level, out float near, out bool blended, 
 		gf = gsum / wsum;
 		return sum / wsum;
 	}
-	ao = texture2DLod(s_roofAo, place * (1.0 / 512.0), 0.0).r;
+	ao = texture2DLod(s_roofAo, place * u_field.y, 0.0).r;
 	gf = Roof_Ground_Field(place, 0.0);
 	return texture2DLod(s_roofLight, (own + 0.5) * u_spriteRoof[0].y, 0.0);
 }
@@ -153,10 +154,11 @@ float Roof_Sun(float slot, vec2 place, out float outside)
 }
 
 /*
- * The roof pixel's colour: palette index pal through the colour table slot lut_z (the terrain's), band table band_tab,
- * the light target's value light, at tactical pixel tp (centre) and frame pixel lp (centre). code is the record's roof code.
+ * The roof pixel's colour: palette index pal through the colour table slot lut_z (the terrain's), or with tex.a = 1 the
+ * HD texel tex.rgb through the TC32 light slot lut_z; band table band_tab, the light target's value light, at tactical
+ * pixel tp (centre) and pixel lp (centre) of the 8-bit frame. code is the record's roof code.
  */
-vec3 Roof_Colour(float code, float pal, float lut_z, float band_tab, float light, vec2 tp, vec2 lp)
+vec3 Roof_Colour(float code, float pal, vec4 tex, float lut_z, float band_tab, float light, vec2 tp, vec2 lp)
 {
 	float v = floor(code + 0.5) - 2.0;
 	float cls = floor(v / 512.0) - 1.0;
@@ -209,15 +211,24 @@ vec3 Roof_Colour(float code, float pal, float lut_z, float band_tab, float light
 		cl.rgb = held;
 	}
 	float row0 = floor(band_f);
-	vec2 uv0 = Lut_Uv(lut_z, row0, pal);
-	vec3 c0 = texture2DLod(s_spriteLut, uv0, 0.0).rgb;
-	vec3 c1 = texture2DLod(s_spriteLut, vec2(uv0.x, uv0.y + u_spriteLut.x), 0.0).rgb;
-	vec3 rgb = mix(c0, c1, band_f - row0);
-	vec3 sat = step(vec3(254.5 / 255.0, 254.5 / 255.0, 254.5 / 255.0), max(c0, c1)) * step(cl.rgb, vec3(0.9999, 0.9999, 0.9999));
-	rgb *= cl.rgb;
-	if (sat.x + sat.y + sat.z > 0.0 && mid > 0.5) {
-		vec3 cm = texture2DLod(s_spriteLut, Lut_Uv(lut_z, mid, pal), 0.0).rgb;
-		rgb = mix(rgb, cm * (band_f / mid) * cl.rgb, sat);
+	vec3 rgb;
+	if (tex.a > 0.5) {
+		// The scales are not capped as the table's colours are, so nothing is lost where the light would take the texel past full.
+		float sc_v = (lut_z + 1.5) * u_spriteTc.y;
+		vec3 s0 = texture2DLod(s_tcLight, vec2((row0 + 0.5) / 256.0, sc_v), 0.0).rgb;
+		vec3 s1 = texture2DLod(s_tcLight, vec2((min(row0 + 1.0, 255.0) + 0.5) / 256.0, sc_v), 0.0).rgb;
+		rgb = tex.rgb * mix(s0, s1, band_f - row0) * cl.rgb;
+	} else {
+		vec2 uv0 = Lut_Uv(lut_z, row0, pal);
+		vec3 c0 = texture2DLod(s_spriteLut, uv0, 0.0).rgb;
+		vec3 c1 = texture2DLod(s_spriteLut, vec2(uv0.x, uv0.y + u_spriteLut.x), 0.0).rgb;
+		rgb = mix(c0, c1, band_f - row0);
+		vec3 sat = step(vec3(254.5 / 255.0, 254.5 / 255.0, 254.5 / 255.0), max(c0, c1)) * step(cl.rgb, vec3(0.9999, 0.9999, 0.9999));
+		rgb *= cl.rgb;
+		if (sat.x + sat.y + sat.z > 0.0 && mid > 0.5) {
+			vec3 cm = texture2DLod(s_spriteLut, Lut_Uv(lut_z, mid, pal), 0.0).rgb;
+			rgb = mix(rgb, cm * (band_f / mid) * cl.rgb, sat);
+		}
 	}
 	if (lit_k > 1.0 || max(tint_k.r, max(tint_k.g, tint_k.b)) > 1.0) {
 		vec3 lit = rgb * lit_k * tint_k;
@@ -277,8 +288,8 @@ vec3 Roof_Colour(float code, float pal, float lut_z, float band_tab, float light
 				g = mix(g, vec3(sl, sl, sl) * u_spriteRoof[5].xyz, u_spriteRoof[4].x * sk) * (1.0 - u_spriteRoof[4].y * sk);
 			}
 		}
-		// 6. Ground variation's context tint: wear, a cliff's foot and lip (plain ground only).
-		if (u_spriteRoof[4].w > 0.5 && u_spriteRoofClass[ci].x > 0.0 && abs(u_spriteRoof[9].z - 7.0) > 0.5) {
+		// 6. Ground variation's context tint: wear, a cliff's foot and lip (plain ground only; HD art holds its own, as on the terrain's HD tiles).
+		if (tex.a < 0.5 && u_spriteRoof[4].w > 0.5 && u_spriteRoofClass[ci].x > 0.0 && abs(u_spriteRoof[9].z - 7.0) > 0.5) {
 			vec2 cvp = place + u_spriteRoof[8].xy;
 			float irreg = 0.35 + 1.3 * Wc_Noise(cvp * 1.9 + vec2(14.1, 6.3));
 			if (field_on && u_spriteRoof[6].x > 0.0) {

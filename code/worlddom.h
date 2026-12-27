@@ -76,7 +76,7 @@ struct WDTTourTerritoryType
 	bool Superweapons;
 	bool IonStorms;
 	bool Capital;
-	char Biome[12];			// WDTRULES.INI Biome= and Time=, for the screen's pills.
+	char Biome[20];			// WDTRULES.INI Biome= and Time=, for the screen's pills.
 	char Time[12];
 	int AdjacentCount;		// Neighbours (Adjacent=), as indices inside the territory's theatre.
 	unsigned char Adjacent[WDT_RULES_VIEW_MAX_ADJACENT];

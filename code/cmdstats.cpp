@@ -84,6 +84,7 @@ namespace
 			case EventClass::CLIFF_JUMP:
 			case EventClass::DONATE:
 			case EventClass::EJECT_PASSENGER:
+			case EventClass::FLARE_DROP:
 				return(true);
 
 			default:

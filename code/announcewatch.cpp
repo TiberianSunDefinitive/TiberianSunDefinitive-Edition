@@ -32,14 +32,21 @@ namespace
 	int const SENSOR_DELAY = TIMER_SECOND * 45;
 	int const LIGHT_DELAY = TIMER_SECOND * 30;
 	int const LIFEFORM_DELAY = TIMER_SECOND * 180;
+	int const ICE_CRACK_MSG_DELAY = TIMER_SECOND * 45;
+	int const ICE_CRACK_VOX_DELAY = TIMER_SECOND * 180;
+	int const ICE_BREAK_MSG_DELAY = TIMER_SECOND * 20;
 
 	CDTimerClass<SystemTimerClass> SensorDelay;
 	CDTimerClass<SystemTimerClass> LightDelay;
 	CDTimerClass<SystemTimerClass> LifeformDelay;
+	CDTimerClass<SystemTimerClass> IceCrackMsgDelay;
+	CDTimerClass<SystemTimerClass> IceCrackVoxDelay;
+	CDTimerClass<SystemTimerClass> IceBreakMsgDelay;
 
 	std::unordered_set<int> InRange;
 	std::unordered_set<int> LifeformsInView;
 	int LastScanFrame = -1;
+	int LastIceFrame = -1;
 
 	bool Watching(void)
 	{
@@ -197,4 +204,49 @@ void AnnounceWatch::Light_Caught(TechnoClass const * tower, TechnoClass const * 
 	LightDelay = LIGHT_DELAY;
 	Message("Light tower has caught an enemy.", PlayerPtr);
 	Speak(VOX_ENEMY_SPOTTED);
+}
+
+
+void AnnounceWatch::Ice_Cracked(FootClass const * mover)
+{
+	if (mover == NULL || PlayerPtr == NULL || PlayerPtr->IsObserver || mover->House != PlayerPtr) {
+		return;
+	}
+	if (Frame < LastIceFrame) {
+		IceCrackMsgDelay = 0;
+		IceCrackVoxDelay = 0;
+		IceBreakMsgDelay = 0;
+	}
+	LastIceFrame = Frame;
+
+	if (IceCrackMsgDelay == 0) {
+		IceCrackMsgDelay = ICE_CRACK_MSG_DELAY;
+		Message("Warning: Thin ice cracking under heavy vehicle.", PlayerPtr);
+	}
+	if (Session.Type != GAME_NORMAL && Options.IsExtendedAnnouncer && IceCrackVoxDelay == 0) {
+		VoxType const voice = Restored_Voice_Or(VOX_38_N028, VOX_NONE);
+		if (voice != VOX_NONE) {
+			IceCrackVoxDelay = ICE_CRACK_VOX_DELAY;
+			Speak(voice);
+		}
+	}
+}
+
+
+void AnnounceWatch::Ice_Broken(FootClass const * mover)
+{
+	if (mover == NULL || PlayerPtr == NULL || PlayerPtr->IsObserver || mover->House != PlayerPtr) {
+		return;
+	}
+	if (Frame < LastIceFrame) {
+		IceCrackMsgDelay = 0;
+		IceCrackVoxDelay = 0;
+		IceBreakMsgDelay = 0;
+	}
+	LastIceFrame = Frame;
+
+	if (IceBreakMsgDelay == 0) {
+		IceBreakMsgDelay = ICE_BREAK_MSG_DELAY;
+		Message("Warning: Ice broke under your vehicle!", PlayerPtr);
+	}
 }

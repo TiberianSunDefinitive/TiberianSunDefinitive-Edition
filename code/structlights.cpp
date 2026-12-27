@@ -15,8 +15,11 @@
 #include "_palette.h"
 #include "dbgprint.h"
 #include "gpumaterial.h"
+#include "isotype.h"
 #include "palette.h"
 #include "shapeset.h"
+#include "tc32/tc_registry.hpp"
+#include "tc_engine_glue.h"
 
 #include <algorithm>
 #include <climits>
@@ -45,11 +48,14 @@ struct FrameFingerprint
 		return(Count == o.Count && Width == o.Width && Height == o.Height && RX == o.RX && RY == o.RY && RW == o.RW && RH == o.RH && Hash == o.Hash);
 	}
 };
-struct LampEntry { FrameFingerprint Print; int First = -1; int Last = -1; std::vector<StructureLamp> Lamps; };
+// Load: the theatre load whose ground colours the entry was scanned with, 0 for the units' palette.
+struct LampEntry { FrameFingerprint Print; int First = -1; int Last = -1; LampPalette Palette = LampPalette::UNIT; int Load = 0; tc32::TcSprite const * Art = NULL; std::vector<StructureLamp> Lamps; };
 struct MaskEntry { FrameFingerprint Print; StructureMask Mask; };
 static std::unordered_map<uint64_t, LampEntry> _Lamps;
 static std::unordered_map<uint64_t, MaskEntry> _Masks;
 static std::unordered_map<uint64_t, LampEntry> _Glows;
+struct PaneEntry { FrameFingerprint Print; tc32::TcSprite const * Art = NULL; std::vector<StructureLamp> Lamps; };
+static std::unordered_map<uint64_t, PaneEntry> _Panes;
 
 static const int MAX_LAMPS = 8;					// Lamps kept per frame.
 static const int MAX_LAMP_PIXELS = 48;			// A bigger lit patch is a bright surface, not a lamp.
@@ -59,6 +65,16 @@ static const int SITE_DISTANCE = 4;				// A lit pixel counts for the fixed site 
 static const int OVERLAY_MAX_LAMPS = 14;		// Lamps kept per overlay frame.
 static const int LAMP_SPRITE_PIXELS = 400;		// matbake.py emissive_stage2: a frame this small is a lamp sprite.
 
+
+static PaletteClass const & Colours_Of(LampPalette palette)
+{
+	return(palette == LampPalette::UNIT ? SchemePalette : IsometricTileTypeClass::Ground_Palette(palette == LampPalette::BORROWED_GROUND));
+}
+
+static int Load_Of(LampPalette palette)
+{
+	return(palette == LampPalette::UNIT ? 0 : IsometricTileTypeClass::LoadCount);
+}
 
 static uint64_t Key(ShapeSet const * shape, int frame, int extra)
 {
@@ -155,12 +171,12 @@ static bool Frame_Pixels(ShapeSet const * shape, int frame, std::vector<unsigned
 /// Is this palette entry a lit colour? Rules in structlightrules.h: near white or a strong colour on a body, and on an
 /// overlay animation also the lamp block and the glow ramp steps of the animation (glow = highest house ramp index).
 /// </summary>
-static bool Is_Lit_Index(int index, bool overlay, int glow, float & r, float & g, float & b, float & bright, bool * ramp = NULL, bool * coloured = NULL, bool flash = false, bool * house = NULL, bool * flash_only = NULL)
+static bool Is_Lit_Index(PaletteClass const & colours, int index, bool overlay, int glow, float & r, float & g, float & b, float & bright, bool * ramp = NULL, bool * coloured = NULL, bool flash = false, bool * house = NULL, bool * flash_only = NULL)
 {
 	if (index <= 0) {
 		return(false);
 	}
-	RGBClass const & c = SchemePalette[index];
+	RGBClass const & c = colours[index];
 	LampPixel lp;
 	bool only_flash = false;
 	if (!Lamp_Pixel(index, c.Get_Red(), c.Get_Green(), c.Get_Blue(), overlay, glow, lp)) {
@@ -299,13 +315,15 @@ bool Structure_Frame_Is_Lamp_Sprite(ShapeSet const * shape, int frame)
 			opaque += (p != 0) ? 1 : 0;
 		}
 	}
-	bool const small = opaque > 0 && opaque <= LAMP_SPRITE_PIXELS;
-	_Small[key] = SmallEntry{ print, small };
-	return(small);
+	bool const is_small = opaque > 0 && opaque <= LAMP_SPRITE_PIXELS;
+	_Small[key] = SmallEntry{ print, is_small };
+	return(is_small);
 }
 
 
-std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int frame, bool overlay, int glow, int first, int last)
+static void Tc32_Overlay_Lamps(ShapeSet const * shape, int frame, std::vector<StructureLamp> & lamps);
+
+std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int frame, bool overlay, int glow, int first, int last, LampPalette palette)
 {
 	static std::vector<StructureLamp> const _None;
 	if (shape == NULL || frame < 0 || frame >= shape->Get_Count()) {
@@ -319,15 +337,21 @@ std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int f
 	}
 	uint64_t const key = Loop_Key(Key(shape, frame, Scan_Extra(overlay, glow)), first, last);
 	FrameFingerprint const print = Fingerprint(shape, frame);
+	tc32::TcSprite const * const cur_art = overlay ? Tc32_Sprite(shape) : NULL;
 	auto found = _Lamps.find(key);
-	if (found != _Lamps.end() && found->second.Print == print && found->second.First == first && found->second.Last == last) {
+	if (found != _Lamps.end() && found->second.Print == print && found->second.First == first && found->second.Last == last
+		&& found->second.Palette == palette && found->second.Load == Load_Of(palette) && found->second.Art == cur_art) {
 		return(found->second.Lamps);
 	}
 
+	PaletteClass const & colours = Colours_Of(palette);
 	LampEntry & entry = _Lamps[key];
 	entry.Print = print;
+	entry.Palette = palette;
+	entry.Load = Load_Of(palette);
 	entry.First = first;
 	entry.Last = last;
+	entry.Art = cur_art;
 	entry.Lamps.clear();
 	std::vector<StructureLamp> & lamps = entry.Lamps;
 
@@ -357,7 +381,7 @@ std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int f
 	for (size_t i = 0; i < pixels.size(); i++) {
 		float r, g, b, br;
 		bool coloured = false;
-		if (Is_Lit_Index(pixels[i], overlay, glow, r, g, b, br, NULL, &coloured, flash != NULL && flash[i] != 0)) {
+		if (Is_Lit_Index(colours, pixels[i], overlay, glow, r, g, b, br, NULL, &coloured, flash != NULL && flash[i] != 0)) {
 			cls[i] = (overlay && coloured) ? 2 : 1;
 		}
 	}
@@ -378,7 +402,7 @@ std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int f
 			bool pramp = false;
 			bool phouse = false;
 			bool pflash = false;
-			Is_Lit_Index(pixels[at], overlay, glow, pr, pg, pb, pbr, &pramp, NULL, flash != NULL && flash[at] != 0, &phouse, &pflash);
+			Is_Lit_Index(colours, pixels[at], overlay, glow, pr, pg, pb, pbr, &pramp, NULL, flash != NULL && flash[at] != 0, &phouse, &pflash);
 			int const x = at % w;
 			int const y = at / w;
 			patch.SumX += float(x);
@@ -420,10 +444,10 @@ std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int f
 			for (int xx = std::max(0, x0 - span); xx <= std::min(w - 1, x0 + span); xx++) {
 				unsigned char const index = pixels[yy * w + xx];
 				float tr, tg, tb, tbr;
-				if (index == 0 || Is_Lit_Index(index, overlay, glow, tr, tg, tb, tbr, NULL, NULL, flash != NULL && flash[yy * w + xx] != 0)) {
+				if (index == 0 || Is_Lit_Index(colours, index, overlay, glow, tr, tg, tb, tbr, NULL, NULL, flash != NULL && flash[yy * w + xx] != 0)) {
 					continue;
 				}
-				RGBClass const & c = SchemePalette[index];
+				RGBClass const & c = colours[index];
 				int const hi = std::max({int(c.Get_Red()), int(c.Get_Green()), int(c.Get_Blue())});
 				int const lo = std::min({int(c.Get_Red()), int(c.Get_Green()), int(c.Get_Blue())});
 				ring += float(hi) / 255.0f;
@@ -506,76 +530,56 @@ std::vector<StructureLamp> const & Structure_Lamps(ShapeSet const * shape, int f
 		lamp.House = float(p.House) / float(p.Count);
 		lamps.push_back(lamp);
 	}
+	if (overlay && lamps.empty()) {
+		Tc32_Overlay_Lamps(shape, frame, lamps);
+	}
 	return(lamps);
 }
 
 
-std::vector<StructureLamp> const & Structure_Glow_Lamps(ShapeSet const * shape, int frame)
+/*
+ * Glowing pixels summed on a coarse grid; a cell is a window or sign when it holds enough of them.
+ */
+struct GlowCluster { float Sum, X, Y, R, G, B; };
+static int const GLOW_CELL = 6;
+static int const MAX_GLOW_LAMPS = 4;
+static int const MAX_NEON_GLOW_LAMPS = 10;
+
+struct GlowGrid
 {
-	static std::vector<StructureLamp> const _None;
-	if (shape == NULL || frame < 0 || frame >= shape->Get_Count()) {
-		return(_None);
-	}
-	uint64_t const key = Key(shape, frame, 0);
-	FrameFingerprint const print = Fingerprint(shape, frame);
-	auto found = _Glows.find(key);
-	if (found != _Glows.end() && found->second.Print == print) {
-		return(found->second.Lamps);
-	}
-	LampEntry & entry = _Glows[key];
-	entry.Print = print;
-	entry.Lamps.clear();
-	std::vector<StructureLamp> & lamps = entry.Lamps;
+	GlowGrid(int w, int h) : Width((w + GLOW_CELL - 1) / GLOW_CELL), Cells(size_t(Width) * size_t((h + GLOW_CELL - 1) / GLOW_CELL), GlowCluster{ 0, 0, 0, 0, 0, 0 }) {}
 
-	GpuMaterialFrame map;
-	Rect const rect = shape->Get_Rect(frame);
-	if (!GpuMaterial_Find_Frame(shape, frame, map) || map.Texels == NULL || map.Category != GpuMaterialLook::MAT_STRUCTURE
-		|| map.X != rect.X || map.Y != rect.Y || map.W != rect.Width || map.H != rect.Height) {
-		return(lamps);
+	void Add(int x, int y, float glow, float r, float g, float b)
+	{
+		GlowCluster & cell = Cells[size_t(y / GLOW_CELL) * size_t(Width) + size_t(x / GLOW_CELL)];
+		cell.Sum += glow;
+		cell.X += glow * float(x);
+		cell.Y += glow * float(y);
+		cell.R += glow * r;
+		cell.G += glow * g;
+		cell.B += glow * b;
 	}
-	std::vector<unsigned char> pixels;
-	int w = 0;
-	int h = 0;
-	if (!Frame_Pixels(shape, frame, pixels, w, h) || w != map.W || h != map.H) {
-		return(lamps);
-	}
-	int const origin_x = rect.X - shape->Get_Width() / 2;
-	int const origin_y = rect.Y - shape->Get_Height() / 2;
-	std::vector<StructureLamp> const & found_lamps = Structure_Lamps(shape, frame, false);
 
-	// Emissive pixels summed on a coarse grid; a cell is a window or sign when it holds enough of them.
-	int const cell = 6;
-	int const gw = (w + cell - 1) / cell;
-	int const gh = (h + cell - 1) / cell;
-	struct Cluster { float Sum, X, Y, R, G, B; };
-	std::vector<Cluster> grid(size_t(gw) * size_t(gh), Cluster{ 0, 0, 0, 0, 0, 0 });
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			int const em = map.Texels[(size_t(y) * size_t(w) + size_t(x)) * 4 + 3] & 31;
-			if (em < 8 || pixels[size_t(y) * size_t(w) + size_t(x)] == 0) {
-				continue;
-			}
-			float const v = float(em) / 31.0f;
-			RGBClass const & c = SchemePalette[pixels[size_t(y) * size_t(w) + size_t(x)]];
-			Cluster & g = grid[size_t(y / cell) * size_t(gw) + size_t(x / cell)];
-			g.Sum += v;
-			g.X += v * float(x);
-			g.Y += v * float(y);
-			g.R += v * float(c.Get_Red());
-			g.G += v * float(c.Get_Green());
-			g.B += v * float(c.Get_Blue());
-		}
-	}
-	std::vector<Cluster> picked;
-	for (Cluster const & g : grid) {
+	int Width;
+	std::vector<GlowCluster> Cells;
+};
+
+
+/// <summary>
+/// The strongest cells of the grid as faint lamps, none near another or near one of the lamps already found.
+/// </summary>
+static void Glow_Lamps(GlowGrid const & grid, std::vector<StructureLamp> const & found_lamps, int origin_x, int origin_y, std::vector<StructureLamp> & lamps, int max_lamps = MAX_GLOW_LAMPS)
+{
+	std::vector<GlowCluster> picked;
+	for (GlowCluster const & g : grid.Cells) {
 		if (g.Sum >= 2.0f) {
 			picked.push_back(g);
 		}
 	}
-	std::sort(picked.begin(), picked.end(), [](Cluster const & a, Cluster const & b) { return(a.Sum > b.Sum); });
+	std::sort(picked.begin(), picked.end(), [](GlowCluster const & a, GlowCluster const & b) { return(a.Sum > b.Sum); });
 	float const top = picked.empty() ? 1.0f : picked.front().Sum;
-	for (Cluster const & g : picked) {
-		if (lamps.size() >= 4) {
+	for (GlowCluster const & g : picked) {
+		if (lamps.size() >= size_t(max_lamps)) {
 			break;
 		}
 		short const dx = short(int(g.X / g.Sum + 0.5f) + origin_x);
@@ -602,6 +606,155 @@ std::vector<StructureLamp> const & Structure_Glow_Lamps(ShapeSet const * shape, 
 		lamp.House = 0.0f;
 		lamps.push_back(lamp);
 	}
+}
+
+
+static void Tc32_Overlay_Lamps(ShapeSet const * shape, int frame, std::vector<StructureLamp> & lamps)
+{
+	tc32::TcSprite const * const art = (shape != NULL && frame >= 0 && frame < shape->Get_Count()) ? Tc32_Sprite(shape) : NULL;
+	tc32::TcFrameRT const * const picture = (art != NULL) ? art->GetFrame(frame) : NULL;
+	if (picture == NULL || !picture->present || picture->shadow) {
+		return;
+	}
+	int const s = std::max(1, int(art->file.scale));
+	float const inv_area = 1.0f / float(s * s);
+	GlowGrid grid((picture->w + s - 1) / s, (picture->h + s - 1) / s);
+	for (int y = 0; y < picture->h; y++) {
+		for (int x = 0; x < picture->w; x++) {
+			tc32::TcTexel const & t = picture->texels[size_t(y) * size_t(picture->w) + size_t(x)];
+			if (t.emissive >= 120 && t.a >= 96) {
+				float const w = (float(t.emissive) / 255.0f) * inv_area;
+				grid.Add(x / s, y / s, w, float(t.r) / 255.0f, float(t.g) / 255.0f, float(t.b) / 255.0f);
+			}
+		}
+	}
+	std::vector<GlowCluster> picked;
+	for (GlowCluster const & g : grid.Cells) {
+		if (g.Sum >= 1.2f) {
+			picked.push_back(g);
+		}
+	}
+	std::sort(picked.begin(), picked.end(), [](GlowCluster const & a, GlowCluster const & b) { return(a.Sum > b.Sum); });
+	float const top = picked.empty() ? 1.0f : std::max(0.001f, picked.front().Sum);
+	int const ox = picture->x / s - shape->Get_Width() / 2;
+	int const oy = picture->y / s - shape->Get_Height() / 2;
+	for (GlowCluster const & g : picked) {
+		if (lamps.size() >= size_t(MAX_GLOW_LAMPS)) {
+			break;
+		}
+		short const dx = short(int(g.X / g.Sum + 0.5f) + ox);
+		short const dy = short(int(g.Y / g.Sum + 0.5f) + oy);
+		bool near_other = false;
+		for (StructureLamp const & l : lamps) {
+			near_other = near_other || (int(l.DX - dx) * int(l.DX - dx) + int(l.DY - dy) * int(l.DY - dy) <= MERGE_DISTANCE * MERGE_DISTANCE);
+		}
+		if (near_other) {
+			continue;
+		}
+		float const hi = std::max({ g.R, g.G, g.B, 0.001f });
+		StructureLamp lamp;
+		lamp.DX = dx;
+		lamp.DY = dy;
+		lamp.Red = g.R / hi;
+		lamp.Green = g.G / hi;
+		lamp.Blue = g.B / hi;
+		lamp.Weight = 0.78f * std::clamp(g.Sum / top, 0.40f, 1.0f);
+		lamp.Pixels = std::max(1, int(std::lround(g.Sum)));
+		lamp.House = 0.0f;
+		lamps.push_back(lamp);
+	}
+}
+
+
+std::vector<StructureLamp> const * Structure_Pane_Lamps(ShapeSet const * shape, int frame, bool is_house)
+{
+	static std::vector<StructureLamp> const _Dark;
+	tc32::TcSprite const * const art = (shape != NULL && frame >= 0 && frame < shape->Get_Count()) ? Tc32_Sprite(shape) : NULL;
+	tc32::TcFrameRT const * const picture = (art != NULL) ? art->GetFrame(frame) : NULL;
+	if (picture == NULL || !picture->present) {
+		return(NULL);
+	}
+	if (!picture->panes && !picture->neon) {
+		return(is_house ? &_Dark : NULL);
+	}
+	PaneEntry & entry = _Panes[Key(shape, frame, 0)];
+	FrameFingerprint const print = Fingerprint(shape, frame);
+	if (entry.Art != art || !(entry.Print == print)) {
+		entry.Art = art;
+		entry.Print = print;
+		entry.Lamps.clear();
+		int const s = std::max(1, int(art->file.scale));
+		float const inv_area = 1.0f / float(s * s);
+		GlowGrid grid((picture->w + s - 1) / s, (picture->h + s - 1) / s);
+		bool has_neon = picture->neon;
+		for (int y = 0; y < picture->h; y++) {
+			for (int x = 0; x < picture->w; x++) {
+				tc32::TcTexel const & t = picture->texels[size_t(y) * size_t(picture->w) + size_t(x)];
+				if (t.emissive >= 64 && t.a >= 128) {
+					float lr = 0.0f, lg = 0.0f, lb = 0.0f, lw = 0.0f;
+					float const ns = Structure_Pane_Classify_Texel(t.r, t.g, t.b, t.emissive, picture->neon, lr, lg, lb, lw);
+					if (ns > 0.25f) {
+						has_neon = true;
+					}
+					grid.Add(x / s, y / s, lw * inv_area, lr, lg, lb);
+				}
+			}
+		}
+		Glow_Lamps(grid, {}, picture->x / s - shape->Get_Width() / 2, picture->y / s - shape->Get_Height() / 2, entry.Lamps,
+			has_neon ? MAX_NEON_GLOW_LAMPS : MAX_GLOW_LAMPS);
+	}
+	return(&entry.Lamps);
+}
+
+
+std::vector<StructureLamp> const & Structure_Glow_Lamps(ShapeSet const * shape, int frame, LampPalette palette)
+{
+	static std::vector<StructureLamp> const _None;
+	if (shape == NULL || frame < 0 || frame >= shape->Get_Count()) {
+		return(_None);
+	}
+	uint64_t const key = Key(shape, frame, 0);
+	FrameFingerprint const print = Fingerprint(shape, frame);
+	auto found = _Glows.find(key);
+	if (found != _Glows.end() && found->second.Print == print && found->second.Palette == palette && found->second.Load == Load_Of(palette)) {
+		return(found->second.Lamps);
+	}
+	LampEntry & entry = _Glows[key];
+	entry.Print = print;
+	entry.Palette = palette;
+	entry.Load = Load_Of(palette);
+	entry.Lamps.clear();
+	std::vector<StructureLamp> & lamps = entry.Lamps;
+
+	GpuMaterialFrame map;
+	Rect const rect = shape->Get_Rect(frame);
+	if (!GpuMaterial_Find_Frame(shape, frame, map) || map.Texels == NULL || map.Category != GpuMaterialLook::MAT_STRUCTURE
+		|| map.X != rect.X || map.Y != rect.Y || map.W != rect.Width || map.H != rect.Height) {
+		return(lamps);
+	}
+	std::vector<unsigned char> pixels;
+	int w = 0;
+	int h = 0;
+	if (!Frame_Pixels(shape, frame, pixels, w, h) || w != map.W || h != map.H) {
+		return(lamps);
+	}
+	int const origin_x = rect.X - shape->Get_Width() / 2;
+	int const origin_y = rect.Y - shape->Get_Height() / 2;
+	std::vector<StructureLamp> const & found_lamps = Structure_Lamps(shape, frame, false, 0, -1, -1, palette);
+	PaletteClass const & colours = Colours_Of(palette);
+
+	GlowGrid grid(w, h);
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			int const em = map.Texels[(size_t(y) * size_t(w) + size_t(x)) * 4 + 3] & 31;
+			if (em < 8 || pixels[size_t(y) * size_t(w) + size_t(x)] == 0) {
+				continue;
+			}
+			RGBClass const & c = colours[pixels[size_t(y) * size_t(w) + size_t(x)]];
+			grid.Add(x, y, float(em) / 31.0f, float(c.Get_Red()), float(c.Get_Green()), float(c.Get_Blue()));
+		}
+	}
+	Glow_Lamps(grid, found_lamps, origin_x, origin_y, lamps);
 	return(lamps);
 }
 
@@ -764,7 +917,7 @@ StructureAnimSites const & Structure_Anim_Lamp_Sites(ShapeSet const * shape, int
 			for (int y = 0; y < h; y++) {
 				for (int x = 0; x < w; x++) {
 					float r, g, b, br;
-					if (!Is_Lit_Index(pixels[size_t(y) * size_t(w) + size_t(x)], true, glow, r, g, b, br, NULL, NULL, site_flash != NULL && site_flash[size_t(y) * size_t(w) + size_t(x)] != 0)) {
+					if (!Is_Lit_Index(SchemePalette, pixels[size_t(y) * size_t(w) + size_t(x)], true, glow, r, g, b, br, NULL, NULL, site_flash != NULL && site_flash[size_t(y) * size_t(w) + size_t(x)] != 0)) {
 						continue;
 					}
 					int nearest = -1;

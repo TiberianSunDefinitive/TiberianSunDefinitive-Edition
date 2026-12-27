@@ -196,16 +196,12 @@ Only the first 15 characters of an animation name are kept, and where a slot's s
 
 Everything but the turret slot reads its remaining settings only once the slot holds a name, healthy or damaged; on a structure that names neither, those settings are not read at all. The turret slot reads its four unconditionally.
 
-## The upgrade slots and the active slots share one array
+## How the upgrade slots are filled
 
-The thirteen slots are one array with the three upgrade slots at its head, and two paths walk into it by number rather than by name.
+The art file is read one declared upgrade at a time — `PowerUp1Anim=` and its companions into the first slot, `PowerUp2Anim=` and its companions into the second — up to the type's [`Upgrades=`](/keys/upgrades/) count, which is never more than the three slots there are.
 
-The art file is read one declared upgrade at a time — `PowerUp1Anim=` and its companions into the first slot, `PowerUp2Anim=` and its companions into the second — and the walk is bounded by [`Upgrades=`](/keys/upgrades/) rather than by the number of upgrade slots. A type declaring four upgrades therefore has its fourth plug's six art assignments read over the first active slot's two names, its offset and both of its biases, each field only where that plug's assignment is present. A fifth, sixth and seventh declared upgrade reach active slots two, three and four in turn.
-
-:::danger[Installing a plug rewrites the host type's animation name]
-Placing a plug copies the plug type's own Image ID into the host **type**'s slot for the upgrade level being installed, not into the structure that received it. Every structure of the host type shows that name in that slot from then on, including ones already standing and ones that never received a plug. The first three plugs write into upgrade slots, where that is the intended behavior; a fourth plug writes into the first active slot instead, and the host's `ActiveAnim=` is lost for the rest of the session.
-
-The copy is made without a length check. A plug whose Image ID runs to sixteen characters or more is written into the sixteen-byte slot with no terminator, so the stored name runs on into the damaged name stored immediately after it.
+:::note[A plug's own Image ID names its animation]
+An upgrade slot in its healthy form runs the animation named after the Image ID of the plug installed in it, whatever `PowerUp<n>Anim=` says. As the plug is placed, that name is looked up under its first 15 characters, so a plug with a longer Image ID goes in without an animation.
 :::
 
 ## The structure's own frames

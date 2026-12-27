@@ -24,10 +24,12 @@
 
 template<class T> class DynamicVectorClass;
 namespace ShroudSync { struct Band; }
+class ABuffer;
 class CellClass;
 class Cell;
 class ShadowControlClass;
 class Surface;
+class ZBuffer;
 
 /*
  * Identifies which rendering pass Tactical::Render() should perform. A frame is composed from a
@@ -204,7 +206,7 @@ class Tactical : public AbstractClass
 		void Render_Terrain(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw);
 		void Render_Outside_Map(Surface & surface);
 		void Render(Surface & surface, bool fullredraw, int drawpass);
-		bool Render_Snapshot(Rect const & area, Surface & surface);
+		bool Render_Snapshot(Rect const & area, Surface & surface, ZBuffer * scratch_depth = NULL, ABuffer * scratch_alpha = NULL);
 		void Flash_Visual_Mode_Banner(char const * message);
 		bool Blit_Tiles(void);
 
@@ -217,7 +219,8 @@ class Tactical : public AbstractClass
 		void Draw_Shroud(Rect const & area, bool alpha_is_neutral = false);
 		void Sync_Shroud_Frames(Rect const & area);
 		ShroudSync::Band Shroud_Band(Rect const & area);
-		int Scan_Max_Cover_Rise(void);
+		int Scan_Max_Cover_Rise(int first_row, int end_row);
+		int Cover_Rise(void);
 		void Draw_Tiles(Rect const & area, Rect const & cliprect);
 		void Draw_Tile_Shadows(Rect const & area, Rect const & cliprect);
 		void Draw_Tiles(Cell const & cell, Rect const & cliprect);
@@ -451,6 +454,7 @@ class Tactical : public AbstractClass
  */
 class BuildingClass;
 class ObjectClass;
+bool Gpu_Building_Is_Quarantined(BuildingClass const * b);
 float Gpu_Building_Glow_Level(BuildingClass const * b);
 float Gpu_Building_Heat(BuildingClass const * b);
 WeatheringState Gpu_Weathering_For(ObjectClass * obj);

@@ -46,6 +46,7 @@
 #include "surface.h"
 #include "tactical.h"
 #include "techno.h"
+#include "terrain.h"
 #include "unit.h"
 #include "unittype.h"
 #include "video.h"
@@ -169,7 +170,7 @@ namespace
 	bool Near_Base(Cell const & cell, HouseClass const * house, BuildingTypeClass const * type)
 	{
 		bool const walls_not_base = RuleGate::Walls_Not_Base();
-		int const adj = type->Adjacent + 1;
+		int const adj = std::clamp(type->Adjacent, -1, MAP_CELL_W) + 1;
 		for (int dy = -adj; dy <= adj; dy++) {
 			for (int dx = -adj; dx <= adj; dx++) {
 				if (dx == 0 && dy == 0) {
@@ -228,12 +229,12 @@ namespace
 			return(VERDICT_OK);
 		}
 
-		// Units standing there are waited for; anything else refuses the wall.
+		// Units standing there are waited for and low growth goes with the wall; anything else refuses it.
 		if (Horde::Blocks_Build(cell) || !cellref.Is_Clear_To_Build(type->Speed, NULL, house)) {
 			return(VERDICT_BLOCKED);
 		}
 		for (ObjectClass const * object = cellref.Cell_Occupier(false); object != NULL; object = object->Next) {
-			if (!object->Is_Foot()) {
+			if (!object->Is_Foot() && !Is_Ground_Cover(object)) {
 				return(VERDICT_BLOCKED);
 			}
 		}
@@ -295,7 +296,8 @@ namespace
 	 */
 	void Perimeter_Cells(HouseClass const * house, BuildingTypeClass const * type, std::vector<Cell> & out)
 	{
-		int const reach = type->Adjacent + 1;
+		// The reach is at least none and at most the map.
+		int const reach = std::clamp(type->Adjacent, -1, MAP_CELL_W) + 1;
 		std::vector<Cell> feet;
 		for (int index = 0; index < Buildings.Count(); index++) {
 			BuildingClass const * building = Buildings[index];
@@ -606,17 +608,17 @@ namespace
 	}
 
 
-	// The cell holds nothing but units that will move off (or the occupation marks of units passing).
+	// The cell holds nothing but units that will move off (or the occupation marks of units passing) and low growth.
 	bool Units_Only(CellClass const & cellref, HouseClass const * house, BuildingTypeClass const * type, bool hide)
 	{
 		if (cellref.Cell_Building() != NULL || Horde::Blocks_Build(cellref.CellID)) {
 			return(false);
 		}
-		if (!cellref.Is_Clear_To_Build(type->Speed, NULL, (HouseClass *)house)) {
+		if (!cellref.Is_Clear_To_Build(type->Speed, NULL, (HouseClass *)house) || cellref.Is_Set_Closed_To_Building()) {
 			return(false);
 		}
 		for (ObjectClass const * object = cellref.Cell_Occupier(false); object != NULL; object = object->Next) {
-			if (Will_Move(object, house)) {
+			if (Will_Move(object, house) || Is_Ground_Cover(object)) {
 				continue;
 			}
 			// The cursor does not give away an object the player cannot see.
@@ -1252,6 +1254,28 @@ bool BuildPlan::Is_Build_Anchor_For(BuildingClass const * building, HouseClass c
 		building->Class->IsBase,
 		building->Class->CanBeOccupied,
 		AllyBuild::From_Raw(building->Class->EligibleForAllyBuilding)));
+}
+
+
+bool BuildPlan::Is_Near_Base(HouseClass const * house, BuildingTypeClass const * type, Cell const & cell)
+{
+	if (house == NULL || type == NULL) {
+		return(false);
+	}
+
+	// A levelling pad may pave under the player's structures, so its own cells count too (paveplan.h).
+	bool const inside_counts = type->ToTile != NULL && type->IsPaveLevels && RuleGate::Pavement_Levels();
+	bool const walls_not_base = RuleGate::Walls_Not_Base();
+	int const reach = std::clamp(type->Adjacent, -MAP_CELL_W, MAP_CELL_W) + 1;
+	return(WallReach::Any_Cell_In_Reach(cell.X, cell.Y, type->Width(), type->Height(), reach, inside_counts, MAP_CELL_W, MAP_CELL_H,
+		[house, type, walls_not_base](int x, int y) {
+			Cell const around(x, y);
+			if (!Map.Is_Valid(around)) {
+				return(false);
+			}
+			CellClass const & cellref = Map[around];
+			return(WallReach::Is_Source(type->IsWall, cellref.Owner == house->HeapID, Is_Base_Source(cellref, house), walls_not_base));
+		}));
 }
 
 

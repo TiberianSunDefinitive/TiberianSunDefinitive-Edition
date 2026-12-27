@@ -35,6 +35,9 @@ static VehicleLampDef const VehicleLampDefs[] = {
 	{ "REPAIR", 90, 40, 79, 0, 4 },	// voxel bounds, hull top at the lamp
 	{ "HORV", 145, 38, 81, 0, 4 },	// voxel bounds
 	{ "LOCOMOTIVE", 157, 28, 46, 0, 4 },	// voxel bounds
+	{ "TKSHNK", 162, 26, 44, 0, 4 },	// Shinkansen express monorail locomotive
+	{ "TKCOMM", 152, 28, 48, 0, 4 },	// Yurikamome commuter lead cab
+	{ "TKMAINT", 150, 26, 48, 0, 4 },	// Doctor-Yellow track inspection car
 	{ "SUBTANK", 128, 51, 55, 0, 4 },	// voxel bounds
 	{ "BGGY", 98, 33, 56, 0, 5 },	// 2 lamp voxels
 	{ "JEEP", 100, 50, 29, 0, 4 },	// voxel bounds
@@ -77,9 +80,34 @@ static VehicleLampDef const VehicleLampDefs[] = {
 	{ "UMAGON", 30, 0, 133, 0, 0 },	// infantry sprite height
 	{ "MUTANT", 30, 0, 141, 0, 0 },	// infantry sprite height
 	{ "MUTANT3", 30, 0, 148, 0, 0 },	// infantry sprite height
+	{ "MGRUNT", 30, 0, 145, 0, 0 },	// infantry sprite height
+	{ "MMEDIC", 30, 0, 141, 0, 0 },	// infantry sprite height
 	{ "MHIJACK", 30, 0, 126, 0, 0 },	// infantry sprite height
 	{ "SLAV", 30, 0, 141, 0, 0 },	// infantry sprite height
 	{ "OXANNA", 30, 0, 126, 0, 0 },	// infantry sprite height
 	{ "TRATOS", 30, 0, 133, 0, 0 },	// infantry sprite height
 	{ "HUEY", 30, 0, 178, 0, 0 },	// infantry sprite height
+	// Tokyo Blue-Zone 17-vehicle mixed-era fleet (L = 6.0 leptons/unit from baked 2048 lamp meshes)
+	{ "TKKBOX", 73, 28, 34, 0, 5 },	// Hako-EV Kei micro-wagon (lamp mesh)
+	{ "TKKOBV", 74, 24, 34, 0, 5 },	// Koban-EV panda patrol (wheeled, lamp mesh)
+	{ "TKKTR", 77, 25, 31, 0, 5 },	// Kari-30 cab-over keitora (lamp mesh)
+	{ "TKSHOB", 97, 29, 31, 0, 5 },	// Keishobo-30 alley rescue (lamp mesh)
+	{ "TKKEI", 67, 21, 28, 0, 5 },	// Mame-Pod hubless capsule (lamp mesh)
+	{ "TKTAXI", 70, 32, 22, 0, 5 },	// Andon-Glider hover-taxi (lamp mesh)
+	{ "TKDELV", 46, 20, 53, 0, 5 },	// Hako-Runner wheel-leg courier (lamp mesh)
+	{ "TKCLNR", 98, 25, 19, 0, 5 },	// Hibiki-Sweep sonic neutralizer (lamp mesh)
+	{ "TKMAIV", 93, 30, 44, 0, 4 },	// Kiri-Yellow quad-track rig (mesh bounds)
+	{ "TKSHTL", 119, 23, 27, 0, 5 },	// Kaze-Loop bidirectional hover-shuttle (lamp mesh)
+	{ "TKSEDN", 92, 27, 28, 0, 5 },	// Sakura-S 3-box sedan (lamp mesh)
+	{ "TKHATC", 83, 31, 31, 0, 5 },	// Mikan-EV 5-door hatchback (lamp mesh)
+	{ "TKMPV", 103, 37, 37, 0, 5 },	// Kumo-V executive MPV (lamp mesh)
+	{ "TKCPEX", 94, 35, 24, 0, 5 },	// Hayabusa-GT fastback coupe (lamp mesh)
+	{ "TKCVAN", 100, 29, 32, 0, 5 },	// Hako-Van cab-over van (lamp mesh)
+	{ "TKCROS", 82, 25, 32, 0, 5 },	// Yama-EV micro-4x4 crossover (lamp mesh)
+	{ "TKAMBU", 100, 29, 31, 0, 5 },	// HiMedic-30 Tokyo ambulance (lamp mesh)
+	// Japanese conventional twin-rail lead cabs (low-nose twin rail lamps)
+	{ "JPEMU1", 168, 30, 36, 0, 5 },	// Modern commuter EMU lead cab
+	{ "JPEXP1", 168, 30, 36, 0, 5 },	// Limited express lead cab
+	{ "JPLOC1", 162, 30, 36, 0, 5 },	// Suburban regional lead railcar
+	{ "JPFRTL", 162, 32, 38, 0, 5 },	// JRF electric freight locomotive
 };

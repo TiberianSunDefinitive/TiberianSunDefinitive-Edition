@@ -46,7 +46,9 @@
 #include "_map.h"
 #include "ccini.h"
 #include "cell.h"
+#include "dbgprint.h"
 #include "globals.h"
+#include "maprules.h"
 #include "savestream.h"
 #include "sun.h"
 #include "tracker.h"
@@ -201,6 +203,10 @@ void SmudgeClass::Read_INI(CCINIClass const & ini)
 		SmudgeType	smudge;		// Smudge type.
 
 		ini.Get_String(INI_NAME, entry, NULL, buf, sizeof(buf));
+		if (MapRules::Field_Count(buf) < MapRules::SMUDGE_FIELDS) {
+			DebugString("[%s] entry %s is incomplete and is skipped\n", INI_NAME, entry);
+			continue;
+		}
 		smudge = SmudgeTypeClass::From_Name(strtok(buf, ","));
 		if (smudge != SMUDGE_NONE) {
 			char * ptr = strtok(NULL, ",");
@@ -249,8 +255,8 @@ void SmudgeClass::Write_INI(CCINIClass & ini)
 	**	Find all templates and write them to the file.
 	*/
 	int index = 0;
-	for (int y = 0; y < MAP_CELL_H; y++) {
-		for (int x = 0; x < MAP_CELL_W; x++) {
+	for (int y = 0; y < Map.Cell_Extent(); y++) {
+		for (int x = 0; x < Map.Cell_Extent(); x++) {
 			CellClass * ptr;
 
 			ptr = &Map[Cell(x, y)];

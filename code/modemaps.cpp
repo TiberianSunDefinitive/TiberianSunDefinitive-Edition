@@ -28,6 +28,7 @@
 #include "keyboard.h"
 #include "mainopt.h"
 #include "mapgen.h"
+#include "maptrial.h"
 #include "mplayer.h"
 #include "overlayhost.h"
 #include "overlay.h"
@@ -72,7 +73,7 @@ bool Is_Derrick_Economy(GameModeType const & mode)
 }
 
 ConversionType const _Conversions[] = {
-	{"Tiberium to Tiberium Spikes", Is_Derrick_Economy, Convert_Tiberium_To_Spikes, 1},
+	{"Tiberium to Tiberium Spikes", Is_Derrick_Economy, Convert_Tiberium_To_Spikes, 2},
 };
 
 // Raise when the layout of the cache files changes.
@@ -627,10 +628,10 @@ int ModeMaps::Convert_Loaded_Map(void)
 /// converted copy. Like the preview batch it loads each map through the game's own loader in a
 /// head to head skirmish set up for the purpose, and puts the session back afterwards.
 /// </summary>
-void ModeMaps::Build_Missing(void)
+bool ModeMaps::Build_Missing(void)
 {
 	if (_Running || (Session.Type != GAME_SKIRMISH && Session.Type != GAME_NORMAL)) {
-		return;
+		return(true);
 	}
 
 	struct WorkType {
@@ -647,13 +648,37 @@ void ModeMaps::Build_Missing(void)
 				continue;
 			}
 			if (!Is_Current(mode, filename, true)) {
-				work.push_back({mode, index});
+				char marker[MAX_PATH] = "";
+				MapPreviewClass::Trial_Marker_Path(filename, marker, sizeof(marker));
+				if (MapTrial::Is_Blocked(marker)) {
+					DebugString("Mode maps: %s skipped, preparing it did not finish before\n", filename);
+				} else {
+					work.push_back({mode, index});
+				}
 			}
 		}
 	}
 	if (work.empty()) {
-		return;
+		return(true);
 	}
+
+	// Group by theater first so consecutive conversions avoid reloading theater assets.
+	std::vector<int> theaters;
+	theaters.reserve(work.size());
+	for (WorkType const & item : work) {
+		char const * filename = Session.Scenarios[item.Scenario]->Get_Filename();
+		theaters.push_back(static_cast<int>(Map_File_Theater(filename)));
+	}
+	std::vector<size_t> order(work.size());
+	for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+	std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+		if (theaters[a] != theaters[b]) return theaters[a] < theaters[b];
+		return work[a].Mode < work[b].Mode;
+	});
+	std::vector<WorkType> sorted_work;
+	sorted_work.reserve(work.size());
+	for (size_t idx : order) sorted_work.push_back(work[idx]);
+	work.swap(sorted_work);
 
 	_Running = true;
 	DebugString("Mode maps: %d maps to convert\n", (int)work.size());
@@ -698,9 +723,11 @@ void ModeMaps::Build_Missing(void)
 
 	int const total = (int)work.size();
 	int done = 0;
+	bool canceled = false;
 	for (WorkType const & item : work) {
 		if (Cancel_Requested()) {
 			DebugString("Mode maps: stopped after %d of %d\n", done, total);
+			canceled = true;
 			break;
 		}
 
@@ -746,6 +773,11 @@ void ModeMaps::Build_Missing(void)
 		_Pass = PASS_CAPTURE;
 		Shell_Load_Screen_Batch(title.c_str(), line.c_str(), (double)done / total, (done + 0.5) / total);
 		DebugString("Mode maps: converting %s for %s\n", filename, GameModes::At(mode).ID);
+		// One mark covers both loads, so a map that stops the game on either of them is counted.
+		char marker[MAX_PATH] = "";
+		MapPreviewClass::Trial_Marker_Path(filename, marker, sizeof(marker));
+		CreateDirectoryA("Cache\\Previews", NULL);
+		MapTrial::Begin(marker);
 		bool loaded = Read_Scenario(filename) && job.Captured;
 
 		if (loaded) {
@@ -755,6 +787,7 @@ void ModeMaps::Build_Missing(void)
 			if (!Read_Scenario(copy.c_str())) job.Verified = false;
 			if (!job.Verified) DeleteFileA(copy.c_str());
 		}
+		MapTrial::End(marker);
 		_Pass = PASS_NONE;
 		_Job = nullptr;
 
@@ -780,6 +813,7 @@ void ModeMaps::Build_Missing(void)
 	if (Keyboard != nullptr) Keyboard->Clear();
 	Enter_Menu_Display_Mode();
 	_Running = false;
+	return(!canceled);
 }
 
 

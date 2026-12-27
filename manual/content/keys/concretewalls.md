@@ -9,4 +9,4 @@ when_omitted:
 
 The first entry this house may own is the type every wall node of a [planned perimeter](/systems/ai-base-building/#walls-and-gates) is created from, and it is the type the defense planner clears away when a base defense placed along a finished wall takes a cell a wall was already planned for.
 
-The engine builds those nodes from that entry without checking that the list held one this house may own.
+With no entry this house may own, no wall node is created from this list.

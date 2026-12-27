@@ -72,14 +72,18 @@ bool Phase2_Optimisations = true;
 #include "ionblast.h"
 #include "laser.h"
 #include "light.h"
+#include "mapgen.h"
 #include "mono.h"
 #include "object.h"
 #include "ovrlight.h"
 #include "partsys.h"
 #include "rules.h"
 #include "scenario.h"
+#include "roadtraffic.h"
 #include "session.h"
+#include "simcrowd.h"
 #include "gamemode.h"
+#include "flare.h"
 #include "tactical.h"
 #include "tag.h"
 #include "terrain.h"
@@ -91,6 +95,9 @@ bool Phase2_Optimisations = true;
 #include "wave.h"
 
 #include "bench.hh"
+#include "railtraffic.h"
+#include "simcrowd.h"
+#include "wildlife.h"
 
 #include <algorithm>
 
@@ -258,6 +265,7 @@ void LogicClass::AI(void)
 	FramesThisSecond++;
 
 	GameModes::AI();
+	Flare::AI();
 	BuildingClass::Anticipate_Gates();
 	AnnounceWatch::Sensor_AI();
 	BuildPlan::AI();	// Queued wall plans and placements waiting for units (buildplan.h).
@@ -401,6 +409,10 @@ void LogicClass::AI(void)
 	EBoltDrawClass::Update_All();
 	KamikazeTracker::AI();
 	IonStormClass::AI();
+	Wildlife::Tick();
+	RailTraffic::Tick();
+	SimCrowd::Tick();
+	RoadTraffic::Tick();
 	StealthEngineClass::AI();
 	if (Frame <= 1) {
 		GroundMarkSystem::Clear();
@@ -432,12 +444,23 @@ void LogicClass::AI(void)
 		//	index--;
 		//}
 	}
+
+	/*
+	**	Tiberium changes the trees and plants beside it, a slice of them each frame. So far only in a theater whose random
+	**	maps begin with changed ones; in the others the flora stands still.
+	*/
+	if (RMG_Has_Undergrowth()) {
+		TiberiumFlora::AI();
+	}
 //	HouseClass::Recalc_Attributes();
 
-	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && MoveFlashes.Count() > 0) {
+		// The markers belong to this machine alone, so the shared random numbers are left as they were.
+		Random2Class const random = Scen->RandomNumber;
 		for (index = 0; index < MoveFlashes.Count(); index++) {
 			MoveFlashes[index]->AI();
 		}
+		Scen->RandomNumber = random;
 	}
 
 	IonBlastClass::Update_All();

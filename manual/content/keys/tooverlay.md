@@ -16,6 +16,4 @@ A [`Wall=yes`](/keys/wall/#scope-buildingtype) BuildingType [converts into this 
 
 A name that matches no registered OverlayType registers a new, unconfigured overlay under that name rather than failing. The values `none` and `<none>` resolve to nothing at all, exactly as if the key had been left out.
 
-:::danger[A wall structure with no overlay named crashes on placement]
-The conversion reads this setting without checking it. A BuildingType carrying `Wall=yes` and either no `ToOverlay=` or `ToOverlay=none` crashes the game the first time one of them is placed. A computer house does not get that far: a base plan holding such a type reads the same empty setting while the plan is still being laid, before anything reaches a cell.
-:::
+A BuildingType carrying `Wall=yes` with no overlay named here is refused wherever it is placed.

@@ -117,7 +117,6 @@
 #include "netglobal.h"
 #include "queue.h"
 #include "rules.h"
-#include "savemgr.h"
 #include "session.h"
 #include "stats.h"
 #include "stimer.h"
@@ -214,13 +213,13 @@ void Shutdown_Network (void)
 /***********************************************************************************************
  * Destroy_Connection -- destroys the given connection                                         *
  *                                                                                             *
- * Call this routine when a connection goes bad, or another player signs off.                  *
+ * Call this routine when a player's EXIT runs or the machines have agreed to drop a player.   *
+ * The house is the caller's concern.                                                          *
  *                                                                                             *
  * INPUT:                                                                                      *
  *      id         connection ID to destroy; this should be the HousesType of the player       *
  *             on this connection                                                              *
- *      error      0 = user signed off; 1 = connection error; otherwise, no error is shown.    *
- *      queue_removal  false when the caller adds the REMOVEPLAYER at an agreed frame itself.   *
+ *      error      0 = user signed off; 1 = connection error.                                  *
  *                                                                                             *
  * OUTPUT:                                                                                     *
  *      none.                                                                                  *
@@ -231,7 +230,7 @@ void Shutdown_Network (void)
  * HISTORY:                                                                                    *
  *   04/22/1995 BR : Created.                                                                  *
  *=============================================================================================*/
-void Destroy_Connection(int id, int error, bool queue_removal)
+void Destroy_Connection(int id, int error)
 {
 	int i;
 	HouseClass *housep;
@@ -240,12 +239,12 @@ void Destroy_Connection(int id, int error, bool queue_removal)
 	housep = Houses[(HousesType)id];
 
 	//------------------------------------------------------------------------
-	// Do nothing if the house isn't human.
+	// Do nothing if the house isn't human and has no connection.
 	//------------------------------------------------------------------------
-	if (!housep || !housep->IsHuman)
+	if (!housep || (!housep->IsHuman && Ipx.Connection_Index(id) < 0))
 		return;
 
-	SaveManager.Disable_Multiplayer_Saving();
+	bool const was_master = Session.Master_Player_ID() == id;
 
 	if (Debug_Print_Events) {
 		DebugString("Destroying connection for house %d (%s)\n",
@@ -258,7 +257,7 @@ void Destroy_Connection(int id, int error, bool queue_removal)
 	txt[0] = '\0';
 	if (error==1) {
 		sprintf(txt,Fetch_String(TXT_CONNECTION_LOST), housep->IniName.c_str());
-	} else if (error==0) {
+	} else {
 		sprintf(txt,Fetch_String(TXT_LEFT_GAME), housep->IniName.c_str());
 	}
 
@@ -278,20 +277,15 @@ void Destroy_Connection(int id, int error, bool queue_removal)
 		}
 	}
 
-	if (Session.Type == GAME_INTERNET && ! stricmp(Session.MasterPlayerName, housep->IniName)) {
-		Session.MasterPlayerID = -1;
-		Session.MasterPlayerName[0] = '\0';
+	// The next one is named at once, so a running match is never without a known master.
+	if (was_master) {
+		Drop_Adopt_Master(Session.Master_Player_ID());
 	}
 
 	//------------------------------------------------------------------------
 	// Delete the IPX connection
 	//------------------------------------------------------------------------
-	Ipx.Delete_Connection(id);
-
-	// Every survivor reports the departure; execution makes later copies no-ops.
-	if (queue_removal && PlayerPtr != NULL) {
-		OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::REMOVEPLAYER, id));
-	}
+	Remove_Connection(id);
 
 	Session.NumPlayers--;
 
@@ -376,13 +370,20 @@ void Clear_Listbox(ListClass * list)
 
 /// <summary>
 /// Tells every seat this machine is leaving the match and waits, briefly, for the word to go
-/// out. Used where the game ends on this machine alone: quitting the out-of-sync dialog, and
-/// a multiplayer load that failed here.
+/// out. Used where the game ends on this machine alone: leaving by the reconnect or the
+/// out-of-sync screen, a removal the others have agreed on, and a multiplayer load that
+/// failed here.
 /// </summary>
 void Sign_Off_Match(void)
 {
 	if (Session.Players.Count() == 0) {
 		return;
+	}
+
+	// What this machine has told the others before arrives ahead of the word that it leaves.
+	CDTimerClass<SystemTimerClass> before = TIMER_SECOND / 2;
+	while (Ipx.Private_Num_Send() > 0 && before > 0) {
+		Ipx.Service();
 	}
 
 	GlobalPacketType packet;

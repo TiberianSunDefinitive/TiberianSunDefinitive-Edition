@@ -613,15 +613,21 @@ int LoadScreenClass::Wait_Ready(void)
 	Loaded = true;
 	Refresh_Briefing();
 
-	// The map as loaded, which is truer than any preview stored with it.
+	// The map as loaded, which is truer than any preview stored with it. Cache campaign briefings on disk.
 	{
 		std::vector<uint32_t> stored;
 		stored.swap(PreviewPixels);
 		int storedw = PreviewWidth;
 		int storedh = PreviewHeight;
 		PreviewWidth = PreviewHeight = 0;
+		bool const use_cache = !Restate && Scen != nullptr && !Scen->IsRandom && Scen->ScenarioName[0] != '\0';
 		MapPreviewClass preview;
-		preview.Create_Preview();
+		if (!use_cache || !preview.Read_Cache(Scen->ScenarioName)) {
+			preview.Create_Preview();
+			if (use_cache && preview.Get_Preview_Surface() != NULL) {
+				preview.Write_Cache(Scen->ScenarioName);
+			}
+		}
 		Preview_From_Surface(preview.Get_Preview_Surface());
 		if (Is_Blank(PreviewPixels) && !stored.empty()) {
 			PreviewPixels.swap(stored);

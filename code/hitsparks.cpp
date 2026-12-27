@@ -32,6 +32,7 @@
 #include "cell.h"
 #include "dbgprint.h"
 #include "devoptions.h"
+#include "edgescenery.h"
 #include "fxaudio.h"
 #include "globals.h"
 #include "goptions.h"
@@ -109,7 +110,7 @@ bool Visible(Coord const & c)
 		return true;
 	}
 	if (MainWindow) {
-		if (!Map.In_Local_Radar(cell, true) || Map.Is_Shrouded_Apparent(c)) {
+		if ((!Map.In_Local_Radar(cell, true) && !EdgeScenery::Shows(cell)) || Map.Is_Shrouded_Apparent(c)) {
 			return false;
 		}
 	}

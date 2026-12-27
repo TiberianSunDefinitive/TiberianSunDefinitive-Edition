@@ -72,6 +72,7 @@
 #include "ccrand.h"
 #include "cheats.h"
 #include "command.h"
+#include "crowdmath.h"
 #include "dbgprint.h"
 #include "dsurface.h"
 #include "globals.h"
@@ -91,6 +92,7 @@
 #include "shellsetup.h"
 #include "shroudfx.h"
 #include "spatialaudio.h"
+#include "spawner.h"
 #include "techno.h"
 #include "theme.h"
 #include "vector.h"
@@ -231,22 +233,32 @@ OptionsClass::OptionsClass(void) :
 	IsoSort(true),
 	ShowHiddenObjects(true),
 	BuildingNightLights(true),
+	EmergencyFlares(true),
 	HeadlightBeams(true),
 	SmoothStructureAnims(true),
 	BlendGround(true),
+	SoftTerrain(true),
 	Reflections(true),
 	WaterDepth(false),	// Off until its 4K cost is shown within 2 percent (docs/gpu_water_stealth.md section 3.19).
 	WaterDepthStrength(0.8f),
+	WaterDisplacement(true),
+	EdgeScenery(true),
 	GroundVariation(true),
 	GrassBlades(true),
+	CrowdDensity(CrowdMath::DENSITY_STANDARD),
+	HdArtwork(false),
 	GarrisonArt(true),
 	ZoomDetail(true),
 	DamageDetail(true),
 	BuildingCollapse(true),
 	CollapseStyle(1),
 	VehicleDestruction(true),
+	InfantryRagdolls(true),
 	ImpactSparks(1),
 	VoxelSupersample(true),
+	Vehicle3D(true),
+	Building3D(true),
+	Vehicle3DGait(1),
 	SmoothTurning(true),
 	VehicleIdleAnimations(2),
 	GodRays(false),
@@ -649,16 +661,26 @@ void OptionsClass::Load_Settings(void)
 	IsoSort = ConfigINI.Get_Bool("Video", "IsoSort", IsoSort);
 	ShowHiddenObjects = ConfigINI.Get_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	BuildingNightLights = ConfigINI.Get_Bool("Video", "BuildingNightLights", BuildingNightLights);
+	EmergencyFlares = ConfigINI.Get_Bool("Video", "EmergencyFlares", EmergencyFlares);
 	HeadlightBeams = ConfigINI.Get_Bool("Video", "HeadlightBeams", HeadlightBeams);
 	SmoothStructureAnims = ConfigINI.Get_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
 	BlendGround = ConfigINI.Get_Bool("Video", "BlendGround", BlendGround);
+	SoftTerrain = ConfigINI.Get_Bool("Video", "SoftTerrain", SoftTerrain);
 	GroundVariation = ConfigINI.Get_Bool("Video", "GroundVariation", GroundVariation);
 	GrassBlades = ConfigINI.Get_Bool("Video", "GrassBlades", GrassBlades);
+	{
+		char crowd_buf[16];
+		ConfigINI.Get_String("Video", "CrowdDensity", CrowdMath::Density_Name(CrowdDensity), crowd_buf, sizeof(crowd_buf));
+		CrowdDensity = static_cast<int>(CrowdMath::Density_From_Name(crowd_buf));
+	}
+	HdArtwork = ConfigINI.Get_Bool("Video", "HdArtwork", HdArtwork);
 	GarrisonArt = ConfigINI.Get_Bool("Video", "GarrisonArt", GarrisonArt);
 	ZoomDetail = ConfigINI.Get_Bool("Video", "ZoomDetail", ZoomDetail);
 	Reflections = ConfigINI.Get_Bool("Video", "Reflections", Reflections);
 	WaterDepth = ConfigINI.Get_Bool("Video", "WaterDepth", WaterDepth);
 	WaterDepthStrength = std::clamp(static_cast<float>(ConfigINI.Get_Float("Video", "WaterDepthStrength", WaterDepthStrength)), 0.0f, 1.0f);
+	WaterDisplacement = ConfigINI.Get_Bool("Video", "WaterDisplacement", WaterDisplacement);
+	EdgeScenery = ConfigINI.Get_Bool("Video", "EdgeScenery", EdgeScenery);
 	DamageDetail = ConfigINI.Get_Bool("Video", "DamageDetail", DamageDetail);
 	BuildingCollapse = ConfigINI.Get_Bool("Video", "BuildingCollapse", BuildingCollapse);
 	{
@@ -667,12 +689,16 @@ void OptionsClass::Load_Settings(void)
 		CollapseStyle = _stricmp(style, "Classic") == 0 ? 0 : (_stricmp(style, "Fall") == 0 ? 2 : 1);
 	}
 	VehicleDestruction = ConfigINI.Get_Bool("Video", "VehicleDestruction", VehicleDestruction);
+	InfantryRagdolls = ConfigINI.Get_Bool("Video", "InfantryRagdolls", InfantryRagdolls);
 	{
 		char sparks[16];
 		ConfigINI.Get_String("Video", "ImpactSparks", "Normal", sparks, sizeof(sparks));
 		ImpactSparks = _stricmp(sparks, "Off") == 0 ? 0 : (_stricmp(sparks, "Strong") == 0 ? 2 : 1);
 	}
 	VoxelSupersample = ConfigINI.Get_Bool("Video", "VoxelSupersample", VoxelSupersample);
+	Vehicle3D = ConfigINI.Get_Bool("Video", "Vehicle3D", Vehicle3D);
+	Building3D = ConfigINI.Get_Bool("Video", "Building3D", Building3D);
+	Vehicle3DGait = std::clamp(ConfigINI.Get_Int("Video", "Vehicle3DGait", Vehicle3DGait), 0, 4);
 	SmoothTurning = ConfigINI.Get_Bool("Video", "SmoothTurning", SmoothTurning);
 	{
 		char idle[16];
@@ -848,21 +874,31 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "IsoSort", IsoSort);
 	ConfigINI.Put_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	ConfigINI.Put_Bool("Video", "BuildingNightLights", BuildingNightLights);
+	ConfigINI.Put_Bool("Video", "EmergencyFlares", EmergencyFlares);
 	ConfigINI.Put_Bool("Video", "HeadlightBeams", HeadlightBeams);
 	ConfigINI.Put_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
 	ConfigINI.Put_Bool("Video", "BlendGround", BlendGround);
+	ConfigINI.Put_Bool("Video", "SoftTerrain", SoftTerrain);
 	ConfigINI.Put_Bool("Video", "GroundVariation", GroundVariation);
 	ConfigINI.Put_Bool("Video", "GrassBlades", GrassBlades);
+	ConfigINI.Put_String("Video", "CrowdDensity", CrowdMath::Density_Name(CrowdDensity));
+	ConfigINI.Put_Bool("Video", "HdArtwork", HdArtwork);
 	ConfigINI.Put_Bool("Video", "GarrisonArt", GarrisonArt);
 	ConfigINI.Put_Bool("Video", "ZoomDetail", ZoomDetail);
 	ConfigINI.Put_Bool("Video", "Reflections", Reflections);
 	ConfigINI.Put_Bool("Video", "WaterDepth", WaterDepth);
+	ConfigINI.Put_Bool("Video", "WaterDisplacement", WaterDisplacement);
+	ConfigINI.Put_Bool("Video", "EdgeScenery", EdgeScenery);
 	ConfigINI.Put_Bool("Video", "DamageDetail", DamageDetail);
 	ConfigINI.Put_Bool("Video", "BuildingCollapse", BuildingCollapse);
 	ConfigINI.Put_String("Video", "CollapseStyle", CollapseStyle <= 0 ? "Classic" : (CollapseStyle == 2 ? "Fall" : "Crush"));
 	ConfigINI.Put_Bool("Video", "VehicleDestruction", VehicleDestruction);
+	ConfigINI.Put_Bool("Video", "InfantryRagdolls", InfantryRagdolls);
 	ConfigINI.Put_String("Video", "ImpactSparks", ImpactSparks <= 0 ? "Off" : (ImpactSparks == 1 ? "Normal" : "Strong"));
 	ConfigINI.Put_Bool("Video", "VoxelSupersample", VoxelSupersample);
+	ConfigINI.Put_Bool("Video", "Vehicle3D", Vehicle3D);
+	ConfigINI.Put_Bool("Video", "Building3D", Building3D);
+	ConfigINI.Put_Int("Video", "Vehicle3DGait", Vehicle3DGait);
 	ConfigINI.Put_Bool("Video", "SmoothTurning", SmoothTurning);
 	ConfigINI.Put_String("Video", "VehicleIdleAnimations", VehicleIdleAnimations <= 0 ? "Off" : (VehicleIdleAnimations == 1 ? "Subtle" : "All"));
 	ConfigINI.Put_Bool("Video", "LowPowerInterference", LowPowerInterference);
@@ -1000,7 +1036,7 @@ int OptionsClass::Normalize_Delay(int delay) const
 		{5,4,4,3,3,2,2,1},
 		{7,6,5,4,4,4,3,2}
 	};
-	if (delay) {
+	if (delay > 0) {
 		if (delay < 5) {
 			delay = _adjust[delay-1][GameSpeed];
 		} else {
@@ -1303,7 +1339,8 @@ int OptionsClass::Get_Scroll_Method(void) const
 
 /// <summary>
 /// Puts the automatic saving settings in force at once: the interval the game reads is worked
-/// out again, and the timer for the next save starts over from now.
+/// out again, and the timer for the next save starts over from now. A network match keeps the
+/// interval of its launch file, which its machines share.
 /// </summary>
 void OptionsClass::Apply_AutoSave(void)
 {
@@ -1311,6 +1348,9 @@ void OptionsClass::Apply_AutoSave(void)
 	AutoSaveCount = std::clamp(AutoSaveCount, 0, 9);
 	AutoSaveInterval = AutoSave ? AutoSaveMinutes * AUTOSAVE_FRAMES_PER_MINUTE : 0;
 	SaveManager.Autosave.Set_Slot_Count(AutoSaveCount);
+	if (Spawner_Is_Active() && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+		return;
+	}
 	SaveManager.Autosave.Set_Interval(AutoSaveInterval);
 	SaveManager.Autosave.Schedule(Frame);
 }

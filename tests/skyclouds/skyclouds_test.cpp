@@ -98,6 +98,13 @@ int main()
 		Look const dusk = Evaluate(in);
 		Check(dusk.Rgb[0] > dusk.Rgb[2], "a dusk sun warms the layer");
 		Check(dusk.Rgb[1] < Evaluate(Inputs()).Rgb[1], "a weak sun greys it");
+		in.Cover = 0.70f;
+		float const plain_over = Evaluate(in).Alpha;
+		in.Coastal = true;
+		Look const coast_dusk = Evaluate(in);
+		Check(coast_dusk.Alpha > plain_over && (coast_dusk.Rgb[0] - coast_dusk.Rgb[2]) > (dusk.Rgb[0] - dusk.Rgb[2]),
+			"coastal marine clouds persist further into overcast and warm more strongly at sunset");
+		in.Coastal = false;
 	}
 
 	// Drift, parallax and zoom growth.

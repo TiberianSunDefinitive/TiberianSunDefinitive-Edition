@@ -66,6 +66,9 @@ class DropshipLoadoutClass
 			stream.Serialize(Unused2);
 			stream.Serialize(UnusedBool1);
 			stream.Serialize(EntryCount);
+			if (stream.Is_Loading() && (EntryCount < 0 || EntryCount > MAX_ENTRIES)) {
+				EntryCount = 0;
+			}
 			stream.Serialize(Entries);
 			stream.Serialize(TotalCost);
 		}

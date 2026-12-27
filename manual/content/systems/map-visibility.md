@@ -66,7 +66,7 @@ A **look** is the scan an object takes of the cells around itself, lifting cover
 - the local player has spied the looking house's radar;
 - the looking house is an ally of the local player and [`AllyReveal=yes`](/keys/allyreveal/) holds.
 
-A computer house has no cover to see through and none to hide behind. What it knows is a flag on each object, not a map. The [Goto nearby shroud](/mapping/missions/tmission-goto-shroud/) team mission is written against that asymmetry: it sends its scouts toward cells that are shrouded for the local player.
+A computer house has no cover to see through and none to hide behind. What it knows is a flag on each object, not a map. The [Goto nearby shroud](/mapping/missions/tmission-goto-shroud/) team mission is written against that asymmetry: it sends its scouts toward cells that are shrouded for the local player. In a network match it sends them nowhere.
 :::
 
 ## Cell state
@@ -85,14 +85,10 @@ Height is folded into every shroud and fog query. The coordinate's height in lev
 
 [`Sight=`](/keys/sight/) is a plain count of cells, not a lepton distance like a weapon's [`Range=`](/keys/range/). A type that leaves it at zero takes no ordinary look at all; only the aircraft path below does anything with a zero sight range.
 
-A veteran or an elite starts from the type's own [`VeteranSight`](/keys/veteransight/#scope-aircrafttype) or [`EliteSight`](/keys/elitesight/) when the type sets one. Two multipliers are then applied in order. Height comes first: an object gains 10 per cent for each whole [`LeptonsPerSightIncrease`](/keys/leptonspersightincrease/) leptons of elevation it carries. One height level is 104 leptons and the engine default is 50, so a whole level buys two increments — a unit one level up sees a fifth further, and one four levels up eighty per cent further. A rise in that bonus makes that same look a full scan rather than an incremental one. The `SIGHT` [veteran ability](/systems/veterancy/#abilities) then multiplies the widened figure through [`VeteranSight`](/keys/veteransight/#scope-global-rules).
+A veteran or an elite starts from the type's own [`VeteranSight`](/keys/veteransight/#scope-aircrafttype) or [`EliteSight`](/keys/elitesight/) when the type sets one. Two multipliers are then applied in order. Height comes first: an object gains 10 per cent for each whole [`LeptonsPerSightIncrease`](/keys/leptonspersightincrease/) leptons of elevation it carries. One height level is 104 leptons and the engine default is 50, so a whole level buys two increments — a unit one level up sees a fifth further, and one four levels up eighty per cent further. `LeptonsPerSightIncrease=0` gives no bonus by height. A rise in that bonus makes that same look a full scan rather than an incremental one. The `SIGHT` [veteran ability](/systems/veterancy/#abilities) then multiplies the widened figure through [`VeteranSight`](/keys/veteransight/#scope-global-rules).
 
 :::caution[The result is capped at ten cells]
 Whatever `Sight=`, the height bonus and the veteran multiplier produce, the scan clamps the radius to ten cells before it starts, because the ring tables it walks stop at ring ten. Any sight range above ten is spent.
-:::
-
-:::danger[A zero divisor crashes the look]
-`LeptonsPerSightIncrease` is used as a divisor with no guard. `LeptonsPerSightIncrease=0` divides by zero on the next look any object takes.
 :::
 
 ### The scan
@@ -190,7 +186,7 @@ Three further conditions govern the pane rather than the terrain. Nothing at all
 
 ## What the other houses know
 
-Discovery is per object, not per cell. One flag records that the local player has seen the object; a single second flag records that some house other than the player's has, shared by all of them and never cleared. Discovering an object of another house springs the [Discovered by player](/mapping/events/tevent-discovered/) event on its tag, and a discovered object takes a fresh look — one of the player's own in a campaign, any object outside one. The spring is withheld while the scenario is still being set up. Play leaves the map unshrouded, so a campaign does not treat every mapped cell as a discovery: after setup finishes, an object of a house that does not answer to the local player is discovered when a player-controlled infantry, vehicle, aircraft or structure has it inside its sight range, and objects already inside that range are offered once. The player's flag is given up again in two places: an object of a computer house loses it whenever it goes into [limbo](/glossary/#limbo), boarding a transport for instance, and any object unlimboed outside the playable area starts undiscovered. An object of a human house never gives it up that first way.
+Discovery is per object, not per cell. One flag records that the local player has seen the object; a single second flag records that some house other than the player's has, shared by all of them and never cleared. Discovering an object of another house springs the [Discovered by player](/mapping/events/tevent-discovered/) event on its tag, and a discovered object takes a fresh look — one of the player's own in a campaign, any object outside one. The spring is withheld while the scenario is still being set up, and in a network match it is made only for an object whose house no player controls. Play leaves the map unshrouded, so a campaign does not treat every mapped cell as a discovery: after setup finishes, an object of a house that does not answer to the local player is discovered when a player-controlled infantry, vehicle, aircraft or structure has it inside its sight range, and objects already inside that range are offered once. The player's flag is given up again in two places: an object of a computer house loses it whenever it goes into [limbo](/glossary/#limbo), boarding a transport for instance, and any object unlimboed outside the playable area starts undiscovered. An object of a human house never gives it up that first way.
 
 Campaign rules are stricter than the rest. Outside a campaign every object is revealed the moment it is placed on a cell and every structure the moment it is unlimboed. In a campaign a placed object of another house waits for a player-controlled object's sight range rather than for its cell to leave the shroud, and a player-controlled house's threat evaluation skips an object of another house it has not discovered — an aircraft excepted.
 

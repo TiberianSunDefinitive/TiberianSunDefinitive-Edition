@@ -66,6 +66,7 @@
 #include "cell.h"
 #include "combat.h"
 #include "combatfx.h"
+#include "rollerfx.h"
 #include "conquer.h"
 #include "convert.h"
 #include "defenceresponse.h"
@@ -79,8 +80,10 @@
 #include "inline.h"
 #include "ion.h"
 #include "weathersurface.h"
+#include "flare.h"
 #include "lightcon.h"
 #include "map.h"
+#include "maprules.h"
 #include "missile.h"
 #include "overtype.h"
 #include "partsys.h"
@@ -100,6 +103,7 @@
 #include "tracker.h"
 #include "trailercadence.h"
 #include "unit.h"
+#include "vehicle3d.h"
 #include "voxdrsys.h"
 #include "warhead.h"
 #include "weapon.h"
@@ -145,7 +149,7 @@ Coord BulletClass::Night_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeCl
 	if (dark <= 0) return none;
 	if (target_cell != nullptr && Rule->LightCountersNightPenalty > 0 && Rulesets::Is_Definitive() && Map.Is_Valid(*target_cell)) {
 		int const amb_boost = std::max(0, static_cast<int>(Map[*target_cell].Ambient));
-		int const light_boost = std::clamp((amb_boost * 1024) / NORMAL_LIGHT, 0, 1024);
+		int const light_boost = std::max(std::clamp((amb_boost * 1024) / NORMAL_LIGHT, 0, 1024), Flare::Light_Boost_At(*target_cell));
 		if (light_boost > 0) {
 			dark = WeatherSurface::Night_Light_Relief(dark, light_boost, Rule->LightCountersNightPenalty);
 			if (dark <= 0) return none;
@@ -1104,9 +1108,14 @@ int BulletClass::Shape_Number(void) const
  *   06/27/1994 JLB : Takes a window clipping parameter.                                       *
  *   01/08/1995 JLB : Handles translucent colors if necessary.                                 *
  *=============================================================================================*/
-void BulletClass::Draw_It(Point2D const & point, Rect const & cliprect) const
+void BulletClass::Draw_It(Point2D const & true_point, Rect const & cliprect) const
 {
 	if (Scen->Special.IsFogOfWar && Map.Is_Fogged_Apparent(PositionCoord)) return;
+
+	// One that left a machine drawn as a 3D model is on its way from the model's muzzle to its true path (vehicle3d.h).
+	Coord const shown = Vehicle3D::Shot_Place(*this);
+	Point2D const point = (shown == PositionCoord) ? true_point
+		: true_point + TacticalMap->Coord_To_Pixel_Absolute(shown) - TacticalMap->Coord_To_Pixel_Absolute(PositionCoord);
 
 	/*
 	**	Certain projectiles aren't visible. This includes small bullets (which are actually
@@ -1117,6 +1126,8 @@ void BulletClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	if (ShaderFX::Replaces_Bullet_Sprite(*this)) return;
 
 	if (Class->IsVoxel) {
+		if (Class->Voxel.VoxLib == NULL) return;
+
 		Matrix3D matrix(true);
 		matrix.Rotate_Z(Velocity.Get_Yaw().As_Radian32());
 		matrix.Rotate_Y(-Velocity.Get_Pitch().As_Radian32());
@@ -1495,7 +1506,7 @@ void BulletClass::Bullet_Explodes(bool forced)
 		}
 	}
 
-	if (!Warhead->IsEMEffect) {
+	if (Warhead == NULL || !Warhead->IsEMEffect) {
 		if (!Class->IsSplits) {
 			if (!forced && !Class->IsArcing && !Is_Homing() && Fuse.Fuse_Target() != COORD_NONE) {
 				coord = Fuse.Fuse_Target();
@@ -1511,6 +1522,12 @@ void BulletClass::Bullet_Explodes(bool forced)
 				}
 			}
 		}
+	}
+
+	// A contact weapon's hit lands on the footprint cell it touches: at a structure's centre a vehicle in a dock or
+	// factory exit would take the direct hit's place and the bite would do nothing.
+	if (TarCom != NULL && TarCom->RTTI == RTTI_BUILDING && Payback != NULL && Payback->Is_Contact_Bite(Warhead)) {
+		Payback->Tertiary_Touches(TarCom, false, &coord);
 	}
 
 	if (!Class->IsSplits) {
@@ -1540,13 +1557,13 @@ void BulletClass::Detonate(Coord const & coord)
 {
 	WarheadTypeClass * warhead = Warhead;
 
-	if (warhead->IsEMEffect) {
+	if (warhead != NULL && warhead->IsEMEffect) {
 		int const credit = GameModes::Arena_Credit(PaybackHouse);
 		new EMPulseClass(coord.As_Cell(), Warhead->SpreadFactor, Strength, Payback);
 		GameModes::Arena_Credit(credit);
 	}
 
-	else if (warhead->IsWebby) {
+	else if (warhead != NULL && warhead->IsWebby) {
 		int radius = warhead->WebRadius;
 		int radius_squared = radius * radius;
 		Cell center = Center_Coord().As_Cell();
@@ -1565,8 +1582,10 @@ void BulletClass::Detonate(Coord const & coord)
 							particle_coord = cellptr->As_Coord();
 							occupier = cellptr->Cell_Occupier(true);
 						}
-						ParticleSystemClass * psys = new ParticleSystemClass(Warhead->Particle, particle_coord);
-						psys->Spawn_Held_Particle(particle_coord, particle_coord);
+						if (Warhead->Particle != NULL) {
+							ParticleSystemClass * psys = new ParticleSystemClass(Warhead->Particle, particle_coord);
+							psys->Spawn_Held_Particle(particle_coord, particle_coord);
+						}
 						while (occupier != NULL) {
 							ObjectClass * next = occupier->Next;
 							if (occupier->IsActive && occupier->IsDown && occupier->Strength > 0) {
@@ -1628,8 +1647,11 @@ void BulletClass::Detonate(Coord const & coord)
 	}
 
 	// Cosmetic layers (sparks, dust, splash, ring, smoke column); render-side pool, no sim state.
-	CombatFX::Impact(blast_coord, Strength, Warhead, land, IsBright);
-	ShaderFX::Impact_Note(blast_coord, Strength, Warhead, anim);
+	// Crusher rollers draw their own work (rollerfx.h).
+	if (!RollerFX::Is_Bite(Payback, Warhead)) {
+		CombatFX::Impact(blast_coord, Strength, Warhead, land, IsBright);
+		ShaderFX::Impact_Note(blast_coord, Strength, Warhead, anim);
+	}
 
 	if (anim != NULL) {
 		AnimClass * aptr = new AnimClass(anim, blast_coord, 0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), Get_Explosion_Z(blast_coord));
@@ -1648,7 +1670,11 @@ void BulletClass::Detonate(Coord const & coord)
 		}
 	}
 
-	if (Class->IsSplits) {
+	// A projectile whose bomblets lead back to itself releases none.
+	auto const bomblet = [](BulletTypeClass const * type) -> BulletTypeClass const * {
+		return(type->IsSplits && type->AirburstWeapon != NULL ? type->AirburstWeapon->Bullet : NULL);
+	};
+	if (bomblet(Class) != NULL && !MapRules::Chain_Reaches(bomblet(Class), (BulletTypeClass const *)Class, BulletTypes.Count(), bomblet)) {
 		DynamicVectorClass<AbstractClass *> targets;
 
 		Coord split_coord = PositionCoord;
@@ -1826,6 +1852,10 @@ bool BulletClass::Passes_Ground(Coord const & coord) const
 /// made.</returns>
 BulletClass * Create_Bullet(BulletTypeClass const *type, AbstractClass *target, TechnoClass *payback, int strength, WarheadTypeClass const *warhead, int max_speed, int range, bool bright)
 {
+	if (type == NULL) {
+		return(NULL);
+	}
+
 	LPVOID unk = NULL;
 	if (FAILED(CoCreateInstance(CLSID_BulletClass, NULL, CLSCTX_INPROC_SERVER|CLSCTX_INPROC_HANDLER|CLSCTX_LOCAL_SERVER, IID_IUnknown, &unk))) {
 		return(NULL);

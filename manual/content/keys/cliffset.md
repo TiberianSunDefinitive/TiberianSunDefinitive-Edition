@@ -12,6 +12,6 @@ The forty pieces are ordered by shape, and every cliff decision is written as a 
 
 Every path that reads the role belongs to random map generation. A cliff placed on a hand-authored map still stops movement, because that comes from the land type the cliff artwork itself carries rather than from this setting.
 
-:::danger[An unresolved role is used as a tile index anyway]
-The cliff pass indexes the tile heap directly with this role plus the shape it chose, without first testing that the role resolved. With the role unresolved every placement lands two tiles below where its shape number points, and the first of the forty shapes indexes the heap at `-1`. Leaving this role out while [`CrystalCliff`](/keys/crystalcliff/) resolves is worse: the crystal substitution then derives its shape by subtracting an unresolved figure, and the fixed table of forty shape offsets is read past its end by however large the crystal role's own index is.
+:::caution[Without the role a generated map has no cliff faces]
+The cliff pass lays no piece while the role is unresolved. The ground it would have walled still rises.
 :::

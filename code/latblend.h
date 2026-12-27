@@ -620,6 +620,48 @@ namespace LatBlend
 	}
 
 	/*
+	 * The ground under a tile of the shore where the ground is HD: sand or stones when the nearest of them lies no more than BEACH_LEAD cells
+	 * further from the place than any other ground. So a beach meets its water, and ends along the shore instead of at the edge of a tile.
+	 */
+	int const BEACH_REACH = 3;			// Rings of cells looked at.
+	float const BEACH_LEAD = 1.0f;
+
+	class BeachSearch
+	{
+	public:
+		/// Takes in the ground of the cell dx, dy away; NONE says nothing.
+		void See(int group, int dx, int dy)
+		{
+			if (group > NONE && group < GROUP_COUNT) {
+				Nearest[group] = std::min(Nearest[group], std::sqrt(float(dx * dx + dy * dy)));
+			}
+		}
+
+		/// Nothing in this ring of cells or beyond it changes the answer any more.
+		bool Is_Settled(int ring) const
+		{
+			return Beach() < FAR_OFF || Other() + BEACH_LEAD < float(ring);
+		}
+
+		/// SAND or ROUGH where a beach runs on, else NONE.
+		int Ground(void) const
+		{
+			if (Beach() >= FAR_OFF || Beach() > Other() + BEACH_LEAD) {
+				return NONE;
+			}
+			return Nearest[SAND] <= Nearest[ROUGH] ? SAND : ROUGH;
+		}
+
+	private:
+		static constexpr float FAR_OFF = 1000.0f;
+
+		float Beach(void) const { return std::min(Nearest[SAND], Nearest[ROUGH]); }
+		float Other(void) const { return std::min({ Nearest[CLEAR], Nearest[GREEN], Nearest[CRYSTAL], Nearest[MOLD] }); }
+
+		float Nearest[GROUP_COUNT] = { FAR_OFF, FAR_OFF, FAR_OFF, FAR_OFF, FAR_OFF, FAR_OFF, FAR_OFF };
+	};
+
+	/*
 	 * The ground of a square map: each cell's group, whether its tile is a transition piece, its share mask slot
 	 * and the group a cell that is not open stands in for; from those, the fields the shader reads, in one image
 	 * 2 * Dimension() wide and 3 * Dimension() high. Rows 0 to 2 * Dimension() - 1 are the fine field (FINE texels
@@ -686,6 +728,9 @@ namespace LatBlend
 		void Set_Painted(unsigned groups) { PaintedGroups = groups; }
 		unsigned Painted(void) const { return PaintedGroups; }
 		bool Is_Painted(int group) const { return (PaintedGroups >> group & 1u) != 0; }
+
+		/// Do cells that stand in for a family count as ground of it for the open cells round them (the beaches of HD ground)? Set it before the cells.
+		void Set_Beaches(bool on) { IsBeaches = on; }
 		bool Pure(int x, int y) const { return Inside(x, y) && Pures[Index(x, y)] != 0; }
 
 		/// Records the mean share of each quarter of the piece in a mask slot (Piece_Subs). Set a slot before the cells that use it are finished.
@@ -843,6 +888,17 @@ namespace LatBlend
 			return Groups[at] != NONE ? 1 : (StandIns[at] != NONE ? STAND_IN_WEIGHT : 0);
 		}
 
+		// Does a cell that stands in for the family lie beside this quarter of a piece on a beach? The family's ground runs on there, so the piece does not fade out.
+		bool Runs_On(int x, int y, int quarter_x, int quarter_y, int group) const
+		{
+			if (!IsBeaches) {
+				return false;
+			}
+			int const dx = quarter_x != 0 ? 1 : -1;
+			int const dy = quarter_y != 0 ? 1 : -1;
+			return Stand_In(x + dx, y) == group || Stand_In(x, y + dy) == group || Stand_In(x + dx, y + dy) == group;
+		}
+
 		// The painted coverage, 0 to 255, of a family in the fine texel (fx, fy).
 		int Raw(int fx, int fy, int group) const
 		{
@@ -854,7 +910,7 @@ namespace LatBlend
 			size_t const at = Index(x, y);
 			int const share = Pieces[at] != 0 ? SlotSubs[size_t(Slots[at]) * size_t(FINE_SUBS) + size_t(fx % FINE) + size_t(fy % FINE) * size_t(FINE)] : 255;
 			if (Groups[at] == uint8_t(group)) {
-				return share;
+				return (share < 255 && Runs_On(x, y, fx % FINE, fy % FINE, group)) ? 255 : share;
 			}
 			if (Pieces[at] != 0 && BaseGroups[at] == uint8_t(group)) {
 				return 255 - share;
@@ -866,7 +922,7 @@ namespace LatBlend
 		{
 			for (int dy = -reach; dy <= reach; ++dy) {
 				for (int dx = -reach; dx <= reach; ++dx) {
-					if (Group(x + dx, y + dy) > CLEAR || Base_Group(x + dx, y + dy) > CLEAR) {
+					if (Group(x + dx, y + dy) > CLEAR || Base_Group(x + dx, y + dy) > CLEAR || (IsBeaches && Stand_In(x + dx, y + dy) > CLEAR)) {
 						return true;
 					}
 				}
@@ -1173,6 +1229,7 @@ namespace LatBlend
 
 		int Size = 0;
 		unsigned PaintedGroups = 0;
+		bool IsBeaches = false;
 		std::vector<uint8_t> Groups;
 		std::vector<uint8_t> BaseGroups;
 		std::vector<uint8_t> Pieces;

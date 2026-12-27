@@ -13,21 +13,25 @@
 #include "spawner.h"
 #include "viewdiag.h"
 #include "benchplay.h"
+#include "wildbench.h"
 #include "menuprobe.h"
 #include "soakinject.h"
 
 #include "spawnerconfig.h"
 #include "aiseat.h"
 
+#include "_map.h"
 #include "addon.h"
 #include "savemgr.h"
 #include "campaign.h"
+#include "cell.h"
 #include "ccfile.h"
 #include "ccini.h"
 #include "computerlevel.h"
 #include "conquer.h"
 #include "dbgprint.h"
 #include "enviro.h"
+#include "frameprof.h"
 #include "globals.h"
 #include "goptions.h"
 #include "houstype.h"
@@ -40,11 +44,15 @@
 #include "mplayer.h"
 #include "netshare.h"
 #include "msgbox.h"
+#include "rmgsymmetry.h"
+#include "packetseal.h"
+#include "rulesmatch.h"
 #include "saveload.h"
 #include "savever.h"
 #include "scenario.h"
 #include "session.h"
 #include "gamemode.h"
+#include "shellcncnet.h"
 #include "keyhold.h"
 #include "stimer.h"
 #include "worlddom.h"
@@ -251,7 +259,11 @@ static bool Spawner_Refuse(char const * fault, ...)
 	va_end(args);
 
 	DebugString("[Spawner] Refusing to launch: %s\n", buffer);
+
+	// The box must not run a match that is gone or not agreed on.
+	Session.Suspended++;
 	WWMessageBox().Process(buffer, TXT_OK);
+	Session.Suspended--;
 
 	return(false);
 }
@@ -267,6 +279,19 @@ static bool Spawner_RMG_Sweep_Build(bool & built)
 		return(false);
 	}
 	return(true);
+}
+
+
+// [Benchmark] RMGMaps=yes: every map a sweep or a tour run builds is left beside the game.
+static bool RMGBenchMaps = false;
+
+
+static void Spawner_RMG_Write_Map(char const * kind, int number)
+{
+	if (RMGBenchMaps) {
+		std::string const name = kind + std::to_string(number) + ".MAP";
+		Write_Scenario_INI(name.c_str(), true);
+	}
 }
 
 
@@ -387,9 +412,10 @@ static void Spawner_RMG_Sweep(int first, int count)
 		}
 
 		unsigned long long const checksum = built ? RMG_Map_Checksum() : 0ull;
-		DebugString("[RMGSWEEP] end n=%d result=%s starts=%d/%d ms=%u map=%016llX\n",
-			n, !survived ? "crashed" : (built ? "built" : "failed"), RandomMapGen.StartsPlaced, data.Start_Count(), took, checksum);
+		DebugString("[RMGSWEEP] end n=%d result=%s starts=%d/%d joined=%d holes=%d ms=%u map=%016llX\n",
+			n, !survived ? "crashed" : (built ? "built" : "failed"), RandomMapGen.StartsPlaced, data.Start_Count(), built ? RMG_Joined_Starts() : 0, RMGHoleCount.Left, took, checksum);
 		if (built) {
+			Spawner_RMG_Write_Map("RMGSWEEP", n);
 			RMG_Log_Vein_Cells(n);
 		}
 	}
@@ -401,21 +427,27 @@ static void Spawner_RMG_Sweep(int first, int count)
 /// <summary>
 /// Bench only (SPAWN.INI [Benchmark] RMGBench): builds the random maps listed, as the skirmish
 /// screen's generator does, and logs one "[RMGBENCH]" line for each with its build time and a
-/// checksum of the map (RMG_Map_Checksum); the launch then ends without a match. Entries are
+/// checksum of the map (RMG_Map_Checksum); the launch then ends without a match, or goes on to
+/// the match of the file with RMGBenchPlay=yes. Entries are
 /// separated by '/', at most 20: seed:biome:width:height:players[:flags]. Flag 'c' lets the entry
 /// be served from the rmcache (to time a hit), flag 'f' forgets what the generator kept from the
 /// map before, so the entry is built from a fresh start, flag 's' builds it with Sole Survivor as
-/// the game mode (whose player limit is up to 16), flag 'm' writes it to RMGBench<n>.map. The other settings are fixed middling
-/// values, as a player might leave them.
+/// the game mode (whose player limit is up to 16), flag 'm' writes it to RMGBench<n>.map, flag 'g' builds it a second time
+/// and logs whether a match would take the two for one map, before and after the height of one cell is changed. Flag 'u'
+/// sets Cities to 80 and 'z' to 0, 'w' sets Water to 90, as a map by the sea needs, and 'q' asks for four equal quarters. The
+/// other settings are fixed middling values, as a player might leave them. "joined" counts the starts ground units can reach
+/// from the first one on the finished map.
 /// RMGBenchWDT=all builds every tour territory once from its fixed seed and settings, as the tour
 /// deploys it (WDT_Bench_Territory), and logs one "[RMGBENCH] wdt=" line for each with whether
 /// every start fitted; RMGBenchWDT=f:3,41 builds the territories listed with the fallback seeds.
 /// Entries may also be ranges (90-119), theatre tokens or codes (Arctic, OC), or "new" for every
 /// theatre after the first three (WDT_Parse_Bench_List).
+/// RMGMaps=yes leaves every map of a sweep or a tour run beside the game (RMGSWEEP<n>.MAP, RMGWDT<n>.MAP).
 /// </summary>
-/// <returns>bool; Was a bench asked for (and run)?</returns>
+/// <returns>bool; Was a bench run that ends the launch?</returns>
 static bool Spawner_RMG_Bench(CCINIClass const & ini)
 {
+	RMGBenchMaps = ini.Get_Bool("Benchmark", "RMGMaps", false);
 	std::string const wdt = ini.Get_String("Benchmark", "RMGBenchWDT");
 	if (!wdt.empty()) {
 		std::vector<int> territories;
@@ -432,9 +464,12 @@ static bool Spawner_RMG_Bench(CCINIClass const & ini)
 			RMGBenchNoCache = false;
 			if (result.Seed != 0 && !result.Built) failed++;
 			RMGHutAudit const huts = result.Built ? RMG_Audit_Bridge_Huts(false) : RMGHutAudit{};
-			DebugString("[RMGBENCH] wdt=%d seed=%d used=%d biome=%d size=%d,%d players=%d built=%d starts=%d huts=%d linked=%d unlinked=%d ms=%u map=%016llX\n",
+			DebugString("[RMGBENCH] wdt=%d seed=%d used=%d biome=%d size=%d,%d players=%d built=%d starts=%d huts=%d linked=%d unlinked=%d holes=%d ms=%u map=%016llX\n",
 				territory, result.Seed, result.Used, result.Biome, result.Width, result.Height, result.Players,
-				result.Built ? 1 : 0, RandomMapGen.StartsPlaced, huts.Huts, huts.Linked, huts.Unlinked, took, result.Checksum);
+				result.Built ? 1 : 0, RandomMapGen.StartsPlaced, huts.Huts, huts.Linked, huts.Unlinked, RMGHoleCount.Left, took, result.Checksum);
+			if (result.Built) {
+				Spawner_RMG_Write_Map("RMGWDT", territory);
+			}
 		}
 		DebugString("[RMGBENCH] done wdt=%d failed=%d fallback=%d\n", (int)territories.size(), failed, fallback ? 1 : 0);
 		return(true);
@@ -456,6 +491,7 @@ static bool Spawner_RMG_Bench(CCINIClass const & ini)
 		return(false);
 	}
 
+	std::string const scenario = Scen->ScenarioName;
 	int count = 0;
 	char * next = nullptr;
 	for (char * entry = strtok_s(text, "/", &next); entry != nullptr && count < 20; entry = strtok_s(nullptr, "/", &next), count++) {
@@ -488,13 +524,16 @@ static bool Spawner_RMG_Bench(CCINIClass const & ini)
 		data.Height = height;
 		data.NumPlayers = players;
 		data.Symmetry = MapSeedClass::Default_Symmetry_For_Players(players);
+		if (strchr(flags, 'q') != nullptr) {
+			data.Symmetry = (int)RMGSymmetry::Mode::FourWay;
+		}
 		data.Hills = 50;
 		data.Cliffs = 40;
-		data.WaterAmount = 30;
+		data.WaterAmount = (strchr(flags, 'w') != nullptr) ? 90 : 30;
 		data.Tiberium = 50;
 		data.TiberiumLayout = 50;
 		data.Vegetation = 50;
-		data.Cities = (strchr(flags, 'u') != nullptr) ? 80 : 30;
+		data.Cities = (strchr(flags, 'u') != nullptr) ? 80 : (strchr(flags, 'z') != nullptr) ? 0 : 30;
 		data.Accessibility = 50;
 		data.Time = TIME_OF_DAY_AFTERNOON;
 		data.Fixup_Settings();
@@ -505,31 +544,50 @@ static bool Spawner_RMG_Bench(CCINIClass const & ini)
 		RMGBenchNoCache = strchr(flags, 'c') == nullptr;
 		RMGQuietProgress = true;
 		RMGProgressPercent = 0;
+		FrameProf::Cycles_To_Ms(0);
+		unsigned long long const cpu_began = FrameProf::Thread_Cycles();
 		unsigned const began = Spawner_Render_Clock_Ms();
 		bool const built = Do_Random_Map(NULL, MapGen_Call_Back);
 		unsigned const took = Spawner_Render_Clock_Ms() - began;
+		double const cpu_took = FrameProf::Cycles_To_Ms(FrameProf::Thread_Cycles() - cpu_began);
 		RMGQuietProgress = false;
 		RMGBenchNoCache = false;
 
 		unsigned long long const checksum = (!built || RMGCacheHit) ? 0ull : RMG_Map_Checksum();
-		// Flag 'm': leaves the map beside the game as RMGBENCH<n>.MAP.
-		if (built && !RMGCacheHit && strchr(flags, 'm') != nullptr) {
-			char mapname[32];
-			snprintf(mapname, sizeof(mapname), "RMGBENCH%d.MAP", count);
-			Write_Scenario_INI(mapname, true);
-		}
 		RMGHutAudit const huts = (!built || RMGCacheHit) ? RMGHutAudit{} : RMG_Audit_Bridge_Huts(strchr(flags, 'h') != nullptr);
-		DebugString("[RMGBENCH] n=%d seed=%d biome=%d size=%d,%d players=%d set=%d starts=%d mode=%s flags=%s built=%d hit=%d huts=%d linked=%d unlinked=%d rt=%d ms=%u map=%016llX\n",
+		DebugString("[RMGBENCH] n=%d seed=%d biome=%d size=%d,%d players=%d set=%d starts=%d joined=%d mode=%s flags=%s built=%d hit=%d huts=%d linked=%d unlinked=%d rt=%d holes=%d ms=%u map=%016llX cpu=%.0f\n",
 			count, seed, biome, width, height, players, data.NumPlayers, RMGCacheHit ? data.Start_Count() : RandomMapGen.StartsPlaced,
+			(built && !RMGCacheHit) ? RMG_Joined_Starts() : 0,
 			GameModes::Active().ID, flags, built ? 1 : 0, RMGCacheHit ? 1 : 0,
-			huts.Huts, huts.Linked, huts.Unlinked, huts.RoundTripOk, took, checksum);
+			huts.Huts, huts.Linked, huts.Unlinked, huts.RoundTripOk, RMGCacheHit ? -1 : RMGHoleCount.Left, took, checksum, cpu_took);
 		if (built && !RMGCacheHit && strchr(flags, 'm') != nullptr) {
 			std::string const name = "RMGBench" + std::to_string(count) + ".map";
 			Write_Scenario_INI(name.c_str(), true);
 		}
+		if (built && !RMGCacheHit && strchr(flags, 'g') != nullptr) {
+			unsigned long long const ground = RMG_Ground_Checksum();
+			unsigned const host = RulesMatch::Map_Identity(ScenarioMapDigest, ground);
+			RMGBenchNoCache = true;
+			bool const again = Do_Random_Map(NULL, MapGen_Call_Back);
+			RMGBenchNoCache = false;
+			unsigned const guest = RulesMatch::Map_Identity(ScenarioMapDigest, RMG_Ground_Checksum());
+			Cell const cell = Scen->Get_Waypoint_Cell(WAYPOINT(0));
+			Map[cell].Height++;
+			unsigned const changed = RulesMatch::Map_Identity(ScenarioMapDigest, RMG_Ground_Checksum());
+			Map[cell].Height--;
+			DebugString("[RMGBENCH] ground n=%d again=%d ground=%016llX host=%08X guest=%08X %s, cell %d,%d one level up: guest=%08X %s\n",
+				count, again ? 1 : 0, ground, host, guest, host == guest ? "accepted" : "refused",
+				cell.X, cell.Y, changed, host == changed ? "accepted" : "refused");
+		}
 		Session.Options.GameMode = mode_before;
 	}
+	Benchplay_Log_Memory("rmgbench");
 	DebugString("[RMGBENCH] done entries=%d\n", count);
+	if (ini.Get_Bool("Benchmark", "RMGBenchPlay", false)) {
+		// The match asked for follows, as one follows the previews of the skirmish screen.
+		Scen->Set_Scenario_Name(scenario.c_str());
+		return(false);
+	}
 	return(true);
 }
 
@@ -707,6 +765,8 @@ static void Spawner_Bind_Options(void)
 	Session.Options.FriendlyFire = SpawnConfig.FriendlyFire;
 	Session.Options.SharedCredits = SpawnConfig.SharedCredits;
 	Session.Options.BuildOffAlly = SpawnConfig.BuildOffAlly;
+	Session.Options.AmbientTrains = SpawnConfig.AmbientTrains;
+	Session.Options.UrbanCivilians = SpawnConfig.UrbanCivilians;
 	// SPAWN.INI has no key for it, and a value left by a skirmish or an older save would fail the match hash.
 	Session.Options.ShrinkingZone = true;
 	Session.Options.MCVRedeploy = SpawnConfig.MCVRedeploy;
@@ -715,9 +775,6 @@ static void Spawner_Bind_Options(void)
 	// The file names what a departing player does; the session names what becomes of the seat.
 	Session.Options.AITakeover = !SpawnConfig.AutoSurrender;
 
-	/*
-	 * Only a match against other machines commits this to the simulation; a skirmish never does.
-	 */
 	Session.Options.HarvTruce = SpawnConfig.HarvesterTruce;
 
 	// These live outside the session's option block.
@@ -731,20 +788,19 @@ static void Spawner_Bind_Options(void)
 	CustomSeed = SpawnConfig.Seed;
 
 	/*
-	 * Read, not honored. Every field the reader carries is bound above, consulted when a launch
-	 * is refused, or listed here, so a new field forces a decision. A contract test enforces it.
+	 * Read, not honored. Every field the reader carries is bound here or in the functions around
+	 * this one, consulted when a launch is refused, or listed here, so a new field forces a decision.
 	 *
 	 *   MapName                       - shown while loading; bound with the scenario below.
 	 *   IsCampaign, LoadSaveGame,
 	 *   SaveGameName                  - read to decide the kind of launch and name the save.
-	 *   Tournament, GameID,
-	 *   WriteStatistics               - naming a match and reporting how it went.
-	 *   BuildOffAlly, AttackNeutralUnits,
+	 *   Tournament, WriteStatistics   - naming a match and reporting how it went.
+	 *   AttackNeutralUnits,
 	 *   ScrapMetal                    - options the game has no setting of its own for yet.
 	 *   QuickMatch                    - what a player is shown around the match.
 	 *
 	 * Spawner_Bind_Presentation binds SkipScoreScreen, CustomLoadScreen, CustomLoadScreenX,
-	 * CustomLoadScreenY and DifficultyName.
+	 * CustomLoadScreenY and DifficultyName. The network takes GameID when it opens.
 	 */
 }
 
@@ -775,14 +831,29 @@ static void Spawner_Bind_Autosave(void)
 
 
 /// <summary>
-/// Names this machine the host when its launch file says so. The other seats learn it from
-/// the announcement once the connections exist, and the lowest seat stands in until then.
+/// Names the host the launch file gives: this machine, or the seat with the host's name. A file
+/// without that name leaves it to the host's announcement once the connections exist, and the
+/// lowest seat stands in until then.
 /// </summary>
 static void Spawner_Bind_Master(void)
 {
 	if (SpawnConfig.IsHost && Session.Players.Count() > 0) {
 		Session.Adopt_Master(Session.Players[0]->Player.ID, Session.Players[0]->Name);
+		return;
 	}
+
+	// A host left from an earlier match does not count. The seats get their houses later, so only the name is set here.
+	Session.Adopt_Master(-1, "");
+	if (SpawnConfig.HostName.empty()) {
+		return;
+	}
+	for (int index = 0; index < Session.Players.Count(); index++) {
+		if (_stricmp(Session.Players[index]->Name, SpawnConfig.HostName.c_str()) == 0) {
+			Session.Adopt_Master(-1, Session.Players[index]->Name);
+			return;
+		}
+	}
+	DebugString("[Spawner] SPAWN.INI names %s as the host, and no seat has that name\n", SpawnConfig.HostName.c_str());
 }
 
 
@@ -829,7 +900,7 @@ static bool Spawner_Wire_Network(void)
 		Ipx.Configure_Tunnel(htons((unsigned short)SpawnConfig.TunnelId),
 			inet_addr(SpawnConfig.TunnelAddress.c_str()), htons((unsigned short)SpawnConfig.TunnelPort));
 	} else {
-		Ipx.Configure_Direct_Peers((unsigned short)SpawnConfig.ListenPort);
+		Ipx.Configure_Direct_Peers((unsigned short)SpawnConfig.ListenPort, (unsigned)SpawnConfig.GameID);
 	}
 
 	// The local seat is first, so every seat after it is another machine.
@@ -1001,6 +1072,7 @@ static void Spawner_Setup_Session(void)
 void Spawner_Request(void)
 {
 	SpawnRequested = true;
+	PacketSeal::Take_Over();
 }
 
 
@@ -1055,6 +1127,11 @@ bool Spawner_Prepare(bool & gameloaded)
 		return(false);
 	}
 
+	// A test run may go through the local network lobby first, which writes the file read below.
+	if (!Shell_LAN_Room_Run()) {
+		return(false);
+	}
+
 	CCFileClass file("SPAWN.INI");
 	if (!file.Is_Available()) {
 		return(Spawner_Refuse("SPAWN.INI is missing, and it says what to launch."));
@@ -1063,14 +1140,21 @@ bool Spawner_Prepare(bool & gameloaded)
 	CCINIClass ini;
 	ini.Load(file, false);
 	SpawnConfig.Read_INI(ini);
+	if (SpawnConfig.ScenarioName == SpawnerConfigClass::REFUSED_SCENARIO) {
+		DebugString("[Spawner] The scenario SPAWN.INI names is not a file on this machine.\n");
+	}
 
 	BenchmarkFrames = std::max(0, ini.Get_Int("Benchmark", "BenchmarkFrames", 0));
 	FrameChecksum = ini.Get_Bool("Benchmark", "FrameChecksum", false);
 	BackgroundMode = ini.Get_Bool("Benchmark", "Background", false);
 	AudioLogMode = BackgroundMode && ini.Get_Bool("Benchmark", "AudioLog", false);
-	bool const is_mp = (SpawnConfig.Launch_Type() == SpawnerConfigClass::LaunchType::Multiplayer);
+	// Resuming the save of a match against other machines counts as such a match.
+	SpawnerConfigClass::LaunchType const launch = SpawnConfig.Launch_Type();
+	bool const is_mp = launch == SpawnerConfigClass::LaunchType::Multiplayer
+		|| (launch == SpawnerConfigClass::LaunchType::Resume && SpawnConfig.HumanCount > 1);
 	if (!is_mp || Spawner_Is_Loopback_Only(SpawnConfig)) {
 		Soak_Inject_Configure(ini, SpawnConfig.LocalSlot);
+		Wildbench_Configure(ini);
 	}
 	Viewdiag_Configure(ini);
 	if (!is_mp) {

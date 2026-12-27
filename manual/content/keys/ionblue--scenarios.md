@@ -5,7 +5,7 @@ label: Scenario lighting
 see_also: [Blue, IonRed, IonGreen, "system:ion-storms"]
 when_omitted:
   kind: context-dependent
-  note: The value this scenario's Blue key sets in the same section, read immediately before it. With neither key present that is 1, leaving the blue channel unchanged.
+  note: The value this scenario's Blue key sets in the same section, read immediately before it. With neither key present that is 1, leaving the blue channel unchanged. A Pacific Northwest map that sets none of IonAmbient, IonRed, IonGreen and IonBlue gets 0.42.
 ---
 
 The three ion tints are applied to every tinted terrain palette the map has built, and to every color scheme with more than one intensity level, on the frame the storm breaks, and reversed on the frame it ends. Neither change is faded, so the whole map switches color in one step while its [ambient level](/keys/ionambient/) is still traveling.

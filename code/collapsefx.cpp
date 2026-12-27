@@ -25,17 +25,21 @@
 #include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
+#include "artfile.h"
 #include "building.h"
+#include "foundryart.h"
 #include "builtype.h"
 #include "ccfile.h"
 #include "cell.h"
 #include "collapsemath.h"
 #include "collapsesurf.h"
 #include "combat.h"
+#include "dambreakmath.h"
 #include "damagelook.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "devoptions.h"
+#include "edgescenery.h"
 #include "draw.h"
 #include "globals.h"
 #include "goptions.h"
@@ -43,6 +47,8 @@
 #include "gpulight.h"
 #include "gpumaterial.h"
 #include "gpusprite.h"
+#include "gputerrain.h"
+#include "hdpictures.h"
 #include "house.h"
 #include "ilocos.h"
 #include "ion.h"
@@ -59,14 +65,18 @@
 #include "stimer.h"
 #include "tactical.h"
 #include "tiberium.h"
+#include "tc_engine_glue.h"
 #include "turretsink.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vanimtype.h"
+#include "vehicle3d.h"
 #include "voxdrsys.h"
 #include "voxel.h"
 #include "wallrisemath.h"
 #include "warhead.h"
+#include "waterdisp.h"
+#include "waterdispmath.h"
 #include "weapon.h"
 
 #include <algorithm>
@@ -76,7 +86,7 @@
 #include <vector>
 
 // tactical.cpp: the light pass's body box, as the boxes a structure breaks by (collapsesurf.h).
-bool Collapse_Body_Box(BuildingTypeClass const * type, CollapseSurf::Box & out);
+bool Collapse_Body_Box(BuildingTypeClass const * type, HouseClass const * house, CollapseSurf::Box & out);
 
 
 namespace
@@ -111,6 +121,9 @@ struct Part
 	bool IsGroundFlat = false;			// Ground bib / under-door pad: stays flat on ground rather than toppling/flying.
 	std::vector<short> Base;			// The frame's lowest opaque row in each column (-1 empty), frame rect rows.
 	int Top = 0;						// The frame's highest opaque row in its rect.
+	ShapeSet const * Stock = nullptr;	// For a picture only the HD artwork has: the 1999 one it stands in for,
+	int StockFrame = 0;					// and its frame.
+	int StockZAdjust = 0;				// The body's depth offset with its 1999 picture.
 };
 
 /*
@@ -169,6 +182,7 @@ struct Collapse
 	Coord Centre;
 	Cell At;							// BuildingClass::PositionCell, for its cell drawer.
 	int Scheme = -1;					// House colour scheme (-1: the cell drawer, a terrain-palette structure).
+	BuildingTypeClass const * Type = nullptr;
 	int W = 1;
 	int H = 1;
 	CollapseMath::Kind Kind = CollapseMath::KIND_SMALL;
@@ -195,6 +209,8 @@ struct Collapse
 	std::vector<DebrisFragment> Debris;
 	std::vector<VoxelChunk> VoxelChunks;
 	CollapseSurf::Box Surf;				// The boxes the body breaks by; Variant VARIANT_NONE: today's upright slabs.
+	bool IsDam = false;					// Breaks as dambreakmath.h has it.
+	float DamLake = 0.0f;				// Leptons the lake behind the dam stands over its foot; 0 for none.
 };
 
 std::vector<Collapse> _Collapses;
@@ -220,7 +236,7 @@ bool Visible(Coord const & c)
 		return true;
 	}
 	if (MainWindow) {
-		if (!Map.In_Local_Radar(cell, true) || (!Session.ObiWan && !Map[cell].IsMapped)) {
+		if (!EdgeScenery::Is_Uncovered(cell)) {
 			return false;
 		}
 	}
@@ -321,10 +337,10 @@ ConvertClass * Body_Converter(Collapse const & c)
 		int base_b, base_tb, base_ab, base_r, base_g, base_bl;
 		cell.Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
 		if (base_drawer != nullptr) {
-			return base_drawer;
+			return c.Type->Ground_Drawer(base_drawer);
 		}
 	}
-	return cell.Drawer;
+	return c.Type->Ground_Drawer(cell.Drawer);
 }
 
 
@@ -998,6 +1014,7 @@ void Draw_Voxel_Chunks(Collapse const & c, ConvertClass & convert, float t, int 
 
 
 void Draw_Surface_Picture(Collapse const & c, float t, ConvertClass & convert, float const * damage_params);
+unsigned int Dissolve_Fade_Flags(float dissolve_u, bool & out_tagged_fx);
 
 
 void Draw_Picture(Collapse const & c, float t)
@@ -1141,7 +1158,8 @@ void Fan(Box const & box, Poly poly, float ox, float oy, float w, float h, float
 
 
 /// A part's frame drawn piece by piece.
-void Draw_Piece(Collapse const & c, Part const & part, ConvertClass & convert, Poly const & poly, float const * A, V2 B, float cut, int z, int light)
+void Draw_Piece(Collapse const & c, Part const & part, ConvertClass & convert, Poly const & poly, float const * A, V2 B, float cut, int z, int light,
+	unsigned int extra = 0)
 {
 	ShapeSet const * shape = part.Shape;
 	if (shape == nullptr) {
@@ -1157,7 +1175,7 @@ void Draw_Piece(Collapse const & c, Part const & part, ConvertClass & convert, P
 	TacticalMap->Coord_To_Pixel(c.Draw, point);
 	Point2D const at(point.X + part.Offset.X, point.Y + part.Offset.Y);
 	// The body writes depth as today's slabs do, so the glows behind it stay hidden (diag-collapse-2211 section 3).
-	ShapeFlags_Type const flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD | (part.ZWrite ? SHAPE_ZWRITE : 0));
+	ShapeFlags_Type const flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD | (part.ZWrite ? SHAPE_ZWRITE : 0) | extra);
 	Fan(c.Surf, poly, ox, oy, static_cast<float>(rect.Width), static_cast<float>(rect.Height), A, B, cut, [&](float const * sv, float const * lv) {
 		GpuSprite_Set_Warp(sv, lv);
 		Draw_Shape(*LogicalSurface, convert, shape, part.Frame, at, TacticalRect, flags, nullptr, z, part.Grad, light);
@@ -1226,6 +1244,75 @@ void Draw_Voxel_Riding(Collapse const & c, VoxelPart const & part, ConvertClass 
 }
 
 }	// namespace SurfDraw
+
+
+/*
+ * The dam (dambreakmath.h): the wall's blocks, each a piece of its own picture with some depth of concrete behind it, and the
+ * river painted at its foot, which gives way to the river itself.
+ */
+void Draw_Dam_Picture(Collapse const & c, float t)
+{
+	using namespace CollapseSurf;
+	ConvertClass * convert = Body_Converter(c);
+	if (convert == nullptr) {
+		return;
+	}
+	Part part = c.Parts[0];
+	int const z0 = -Tactical::Z_Lepton_To_Pixel(c.Draw.Z) + part.ZAdjust - 2;
+	float const ident[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+	float const half_w = 0.5f * DamBreakMath::ART_W, half_h = 0.5f * DamBreakMath::ART_H;
+
+	float const fade = std::clamp((t - 0.25f) / 0.9f, 0.0f, 1.0f);
+	if (fade < 0.98f) {
+		Part flat = part;
+		flat.ZWrite = false;
+		bool tagged = false;
+		unsigned int const flags = Dissolve_Fade_Flags(fade, tagged);
+		for (int col = 0; col <= DamBreakMath::COLS; col++) {
+			bool const past = col == DamBreakMath::COLS;
+			float const x0 = DamBreakMath::COLUMN_PX[col];
+			float const x1 = past ? static_cast<float>(DamBreakMath::ART_W) : DamBreakMath::COLUMN_PX[col + 1];
+			Poly p;
+			p.Push({ x0 - half_w, (past ? 0.0f : DamBreakMath::Foot_Row(x0)) - half_h });
+			p.Push({ x1 - half_w, (past ? 0.0f : DamBreakMath::Foot_Row(x1)) - half_h });
+			p.Push({ x1 - half_w, half_h });
+			p.Push({ x0 - half_w, half_h });
+			SurfDraw::Draw_Piece(c, flat, *convert, p, ident, { 0.0f, 0.0f }, -1.0f, z0, part.Light, flags);
+		}
+		SpriteFx_Clear(tagged);
+	}
+
+	for (int i = 0; i < DamBreakMath::BLOCKS; i++) {
+		DamBreakMath::Block const b = DamBreakMath::Make_Block(i / DamBreakMath::ROWS, i % DamBreakMath::ROWS, c.Surf.Zpx, c.Seed);
+		DamBreakMath::Pose const pose = DamBreakMath::Block_Pose(b, t);
+		if (pose.Gone || (b.Washed && t > b.Start + 0.20f)) {
+			continue;
+		}
+		Panel q;
+		for (int k = 0; k < 4; k++) {
+			DamBreakMath::Plane_Point(b.Plane, c.Surf.Zpx, b.Cut.v[k], q.P[k]);
+		}
+		// The broken sides: the same piece again, darker, a little further in each time.
+		int const layers = (t > b.Start - 0.5f) ? 7 : 0;
+		float const waterline = pose.Moving ? std::max(pose.At[0], 0.0f) : -1.0f;
+		float const face = pose.Moving ? 1.15f - 0.40f * std::sin(pose.Tilt) : 1.0f;
+		for (int layer = layers; layer >= 0; layer--) {
+			q.M = Mul(pose.M, Translate(-8.5f * static_cast<float>(layer), 0.0f, 0.0f));
+			float A[4];
+			V2 B;
+			bool back = false;
+			if (!Panel_Map(c.Surf, q, A, B, back)) {
+				continue;
+			}
+			float after[3];
+			Apply(q.M, b.Mid, after);
+			float const shade = (layer > 0) ? (pose.Moving ? 1.0f : 0.62f) : (back ? 0.8f : face);
+			int const light = std::clamp(static_cast<int>(std::lround(static_cast<float>(part.Light) * shade + (pose.Moving ? 110.0f : 0.0f))), 120, 1450);
+			SurfDraw::Draw_Piece(c, part, *convert, b.Cut, A, B, waterline, z0 + Key_Shift(c.Surf, b.Mid, after) + layer, light);
+		}
+	}
+	Draw_Debris_Fragments(c, t, Clock());
+}
 
 
 /// World-space unit sun vector derived from GpuSprite_Get_Sun (fallback VoxelLightSource).
@@ -2233,6 +2320,133 @@ void Draw_Surface_Effects(Collapse const & c, float t, float now, float dr, floa
 }
 
 
+/// The flood through the broken dam, the blocks' splashes in the river and the dust off the breaking wall.
+void Draw_Dam_Effects(Collapse const & c, float t)
+{
+	using namespace CollapseSurf;
+	float const now = Clock();
+	Point2D origin(0, 0);
+	TacticalMap->Coord_To_Pixel(c.Draw, origin);
+	float const ox = static_cast<float>(origin.X);
+	float const oy = static_cast<float>(origin.Y);
+	float const base_z = Depth(c.Draw, 0.0f);
+	auto seen = [&](float x, float y) {
+		Coord at = c.Draw + Coord(static_cast<int>(x), static_cast<int>(y), 0);
+		at.Z = Map.Get_Height_GL(at);
+		return Visible(at);
+	};
+	auto place = [&](float x, float y, float z, float & sx, float & sy, float & sz) {
+		float const p3[3] = { x, y, z };
+		V2 const p = Proj(c.Surf, p3);
+		sx = ox + p.x + 0.5f;
+		sy = oy + p.y + 0.5f;
+		sz = base_z - z * c.Surf.Zpx * 1.333f;
+	};
+
+	// White water is as bright as the scene lets it be.
+	float const day = 0.15f + 0.58f * std::clamp(static_cast<float>(c.Parts[0].Light) / static_cast<float>(NORMAL_LIGHT), 0.0f, 1.0f);
+	float const level = (c.DamLake > 0.0f) ? DamBreakMath::Torrent_Level(t) : 0.0f;
+	if (level > 0.01f && GpuCfx_Can_Record(64)) {
+		constexpr int STEPS = 9;
+		constexpr float LIP_S = 0.26f;		// Seconds of water shown on the lake before the lip.
+		float const land = std::sqrt(2.0f * c.DamLake / DamBreakMath::GRAVITY);
+		float y0 = 0.0f, y1 = 0.0f;
+		DamBreakMath::Torrent_Span(t, y0, y1);
+		float const half = 0.5f * (y1 - y0) / CELL_LEPTON;
+		float const front = t - DamBreakMath::FIRST_S;
+		float const speed = DamBreakMath::FLOW_X * (0.55f + 0.45f * level);
+		auto corner = [&](int step, float side) {
+			float const s = -LIP_S + (land + 0.08f + LIP_S) * static_cast<float>(step) / static_cast<float>(STEPS);
+			float const fall = std::max(s, 0.0f);
+			GpuCfxCorner k = {};
+			place(speed * s + 30.0f, 0.5f * (y0 + y1) + side * 0.5f * (y1 - y0) * (1.0f + 0.12f * fall),
+				c.DamLake + 12.0f - 0.5f * DamBreakMath::GRAVITY * fall * fall, k.X, k.Y, k.Z);
+			k.Z -= 3.0f;
+			k.T0[0] = side;
+			k.T0[1] = s;
+			k.T0[2] = half;
+			k.T0[3] = level;
+			k.T1[0] = CollapseMath::Hash01(c.Seed, 8100u);
+			k.T1[1] = front;
+			k.T1[2] = std::fmod(now, 100.0f);
+			k.T2[0] = land;
+			k.Rgba[0] = 0.86f * day;
+			k.Rgba[1] = 0.93f * day;
+			k.Rgba[2] = 0.98f * day;
+			k.Rgba[3] = 1.0f;
+			return k;
+		};
+		for (int i = 0; i < STEPS; i++) {
+			GpuCfxCorner const quad[4] = { corner(i, -1.0f), corner(i, 1.0f), corner(i + 1, 1.0f), corner(i + 1, -1.0f) };
+			GpuCfx_Corners(GPU_CFX_WORLD, GPU_CFX_ALPHA, GPU_CFX_TORRENT, quad);
+		}
+		// Where the sheet strikes the river it boils: foam thrown up along the line and mist drifting off it.
+		float const foot = speed * land + 30.0f;
+		float const boil = level * std::clamp((front - land) / 0.25f, 0.0f, 1.0f);
+		for (int i = 0; i < 34 && boil > 0.02f; i++) {
+			bool const mist = i >= 20;
+			float const life = mist ? 1.5f : 0.55f;
+			float const turn = t / life + CollapseMath::Hash01(c.Seed, 8200u + static_cast<uint32_t>(i));
+			float const u = turn - std::floor(turn);
+			uint32_t const seed = c.Seed ^ (static_cast<uint32_t>(i + 100) * 2654435761u + static_cast<uint32_t>(turn) * 7919u);
+			float const side = CollapseMath::Hash01(seed, 1u) * 2.0f - 1.0f;
+			float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+			float const x = foot + (CollapseMath::Hash01(seed, 2u) - 0.35f) * 110.0f + (mist ? 260.0f : 90.0f) * u;
+			float const y = 0.5f * (y0 + y1) + side * 0.52f * (y1 - y0);
+			if (!seen(x, y)) {
+				continue;
+			}
+			place(x, y, mist ? 60.0f + 190.0f * u : 20.0f + 150.0f * u * (1.0f - u), sx, sy, sz);
+			float const share = std::sin(3.14159265f * u) * boil;
+			if (mist) {
+				Puff(sx, sy, 17.0f + 24.0f * u, 0.28f * share, 0.72f * day, 0.78f * day, 0.82f * day, seed, u, now, sz - 8.0f);
+			} else {
+				Puff(sx, sy, 7.0f + 10.0f * u, 0.42f * share, 0.78f * day, 0.84f * day, 0.88f * day, seed, u, now, sz - 6.0f);
+			}
+		}
+	}
+
+	for (int i = 0; i < DamBreakMath::BLOCKS; i++) {
+		DamBreakMath::Block const b = DamBreakMath::Make_Block(i / DamBreakMath::ROWS, i % DamBreakMath::ROWS, c.Surf.Zpx, c.Seed);
+		uint32_t const seed = c.Seed ^ (static_cast<uint32_t>(i + 1) * 2246822519u);
+		float const run = t - b.Start;
+		if (b.Washed || run < -0.05f) {
+			continue;
+		}
+		DamBreakMath::Pose const pose = DamBreakMath::Block_Pose(b, t);
+		float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+		if (run < 0.95f && (i % 2) == 0) {
+			// Concrete dust out of the break, left hanging where the block tore loose.
+			float const u = std::clamp((run + 0.05f) / 1.0f, 0.0f, 1.0f);
+			place(b.Mid[0] + 40.0f + 90.0f * u, b.Mid[1], b.Mid[2] - 40.0f * u, sx, sy, sz);
+			Lit_Puff(sx, sy, 9.0f + 17.0f * u, 0.46f * std::min(u / 0.12f, 1.0f) * (1.0f - u), 0.62f * day, 0.60f * day, 0.56f * day, seed + 1u, u, now, sz - 4.0f);
+		}
+		if (pose.Wet < 0.0f || pose.Wet > 0.75f || !seen(pose.At[0], pose.At[1])) {
+			continue;
+		}
+		if (pose.Wet < 0.20f && (i % 3) == 0) {
+			WaterDisp::Impact(WaterDisp::Key(WaterDisp::FALLEN, seed), (static_cast<float>(c.Draw.X) + pose.At[0]) / CELL_LEPTON,
+				(static_cast<float>(c.Draw.Y) + pose.At[1]) / CELL_LEPTON, 0.55f, 7.0f, 0.5f);
+		}
+		place(pose.At[0], pose.At[1], 0.0f, sx, sy, sz);
+		float const size = 0.75f + 0.6f * CollapseMath::Hash01(seed, 2u);
+		GpuCfxShape s;
+		s.List = GPU_CFX_WORLD;
+		s.Blend = GPU_CFX_ALPHA;
+		s.Kind = GPU_CFX_SPLASH;
+		s.Seed = CollapseMath::Hash01(seed, 3u);
+		s.Age = pose.Wet / 0.75f;
+		s.Time = now;
+		s.R = 0.60f * day;
+		s.G = 0.70f * day;
+		s.B = 0.76f * day;
+		s.A = 0.50f * day;
+		s.P[0] = 1.0f;
+		GpuCfx_Upright(s, sx, sy + 3.0f, 17.0f * size, 34.0f * size, sz - 6.0f);
+	}
+}
+
+
 /*
  * Dust rolling out round the footprint and billowing off the falling top, dark pieces flung off it, and smoke rising
  * from the wreck for a long while after. The dust is the colour of the ground: grey-tan, pale on snow; the smoke is
@@ -2391,7 +2605,7 @@ namespace
 {
 
 // A part drawn as Techno_Draw_Object draws it (the structure's palette), at the body's draw point.
-bool Add_Object_Part(Collapse & c, ShapeSet const * shape, int frame, int zadjust, ZGradientType grad, bool zwrite, int light, bool ground_flat = false)
+bool Add_Object_Part(Collapse & c, ShapeSet const * shape, int frame, int zadjust, ZGradientType grad, bool zwrite, int light, bool ground_flat = false, Point2D const & offset = Point2D(0, 0))
 {
 	if (shape == nullptr || c.PartCount >= MAX_PARTS || shape->Get_Count() <= 0) {
 		return false;
@@ -2402,6 +2616,7 @@ bool Add_Object_Part(Collapse & c, ShapeSet const * shape, int frame, int zadjus
 	part.ZAdjust = zadjust;
 	part.Light = light;
 	part.Drawer = DRAWER_OBJECT;
+	part.Offset = offset;
 	part.Grad = grad;
 	part.ZWrite = zwrite;
 	part.Wreck = true;
@@ -2426,9 +2641,13 @@ bool Add_Anim_Part(Collapse & c, BuildingClass const & building, AnimClass const
 	if (shape == nullptr || frame < 0 || frame >= shape->Get_Count()) {
 		return false;
 	}
+	HdPictures::Shown shown = { shape, frame };
+	HdPictures::Replace(*type, building.ID, !anim.Is_Disabled(), shown);
 	Part & part = c.Parts[c.PartCount];
-	part.Shape = shape;
-	part.Frame = frame;
+	part.Shape = shown.Shape;
+	part.Frame = shown.Frame;
+	part.Stock = shape;
+	part.StockFrame = frame;
 	// AnimClass::Draw_It: ZAdjust + YDrawOffset less its own height; Draw_Picture adds the structure's height back.
 	part.ZAdjust = anim.ZAdjust + type->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(anim.Height) + TacticalMap->Z_Lepton_To_Pixel(c.Draw.Z);
 	part.Offset = TacticalMap->Coord_To_Pixel_Absolute(anim.Render_Coord()) - TacticalMap->Coord_To_Pixel_Absolute(building.Render_Coord()) + Point2D(0, type->YDrawOffset);
@@ -2449,6 +2668,33 @@ bool Add_Anim_Part(Collapse & c, BuildingClass const & building, AnimClass const
 		return false;
 	}
 	c.PartCount++;
+	return true;
+}
+
+
+/*
+ * The HD artwork was turned off: puts the 1999 pictures back, and leaves out a part that has none. False when the body
+ * itself has none (a laser turret on its lift), so there is nothing to show any more.
+ */
+bool Drop_Hd_Pictures(Collapse & c)
+{
+	if (HdPictures::Is_Hd_Only(c.Parts[0].Shape)) {
+		return false;
+	}
+	c.Parts[0].ZAdjust = c.Parts[0].StockZAdjust;
+	for (int i = 1; i < c.PartCount;) {
+		Part & part = c.Parts[i];
+		if (HdPictures::Is_Hd_Only(part.Shape)) {
+			part.Shape = part.Stock;
+			part.Frame = part.StockFrame;
+			if (!Read_Profile(part)) {
+				std::move(c.Parts + i + 1, c.Parts + c.PartCount, c.Parts + i);
+				c.PartCount--;
+				continue;
+			}
+		}
+		i++;
+	}
 	return true;
 }
 
@@ -2711,12 +2957,13 @@ ShapeSet const * Own_Buildup_Copy(BuildingTypeClass const & type, ShapeSet const
 	} else {
 		BuildupCopy copy;
 		copy.File = key;
-		CCFileClass file(fullname);
+		ArtFileClass file(fullname);
 		if (file.Is_Available()) {
 			shape = static_cast<ShapeSet const *>(Load_Alloc_Data(file));
 			if (shape != nullptr && CollapseMath::Body_Copy_Fits(art.Get_Count(), art.Get_Width(), art.Get_Height(),
 					shape->Get_Count(), shape->Get_Width(), shape->Get_Height())) {
 				GpuMaterial_On_Shp_Retrieved(fullname, shape);
+				Tc32_On_Shp_Demand_Loaded(fullname, shape);
 			} else if (shape != nullptr) {
 				delete [] (char *)shape;	// Not the art the building was drawn with: never handed out, so freed at once.
 				shape = nullptr;
@@ -2736,8 +2983,159 @@ ShapeSet const * Own_Buildup_Copy(BuildingTypeClass const & type, ShapeSet const
 }
 
 
+namespace
+{
+
+// A broken dam: the wave down the river (waterdisp.h) and the mist over the foot of the breach. Render only.
+struct DamBreak
+{
+	int StartFrame = 0;
+	uint32_t Seed = 0;
+	Coord Centre;
+	int LakeZ = 0;						// Leptons.
+	float UpX = 0.0f, UpY = 0.0f, DownX = 0.0f, DownY = 0.0f;	// First water on either side, cells.
+	float DirX = 1.0f, DirY = 0.0f;
+	float Half = 1.0f;
+};
+std::vector<DamBreak> _DamBreaks;
+
+constexpr int DAM_REACH = 8;			// Cells looked at on every side for the river.
+constexpr float DAM_MIST_S = 4.5f;
+
+
+/// <summary>
+/// Takes note of a dam that is destroyed in sight with a lake behind it and a river at its foot; null for anything else.
+/// </summary>
+DamBreak const * Note_Dam(BuildingClass const & building)
+{
+	BuildingTypeClass const & type = *building.Class;
+	if ((!Options.WaterDisplacement && !Options.BuildingCollapse) || type.IniName != "CTDAM" || !Visible(building.Center_Coord())) {
+		return nullptr;
+	}
+	Cell const at = building.PositionCoord.As_Cell();
+	int const x0 = at.X;
+	int const y0 = at.Y;
+	int const x1 = x0 + std::max(1, type.Width()) - 1;
+	int const y1 = y0 + std::max(1, type.Height()) - 1;
+	WaterDispMath::DamSides const sides = WaterDispMath::Find_Dam_Sides(x0, y0, x1, y1, DAM_REACH, [](int x, int y) {
+		WaterDispMath::DamCell c;
+		Cell const cell(x, y);
+		c.Valid = Map.In_Radar(cell);
+		if (c.Valid) {
+			CellClass const & cc = Map[cell];
+			c.Water = GpuTerrain_Cell_Is_Water(cc);
+			c.Height = cc.Height;
+		}
+		return c;
+	});
+	if (!sides.Found || !sides.DownWater || !sides.UpWater || sides.UpHeight <= sides.DownHeight) {
+		return nullptr;
+	}
+	bool const along_x = sides.DownX != 0.0f;
+	float const mid_x = 0.5f * static_cast<float>(x0 + x1 + 1);
+	float const mid_y = 0.5f * static_cast<float>(y0 + y1 + 1);
+	float const deep = 0.5f * static_cast<float>(along_x ? x1 - x0 + 1 : y1 - y0 + 1);
+	float const up = deep + static_cast<float>(std::max(sides.UpCells, 1)) - 0.5f;
+	float const down = deep + static_cast<float>(std::max(sides.DownCells, 1)) - 0.5f;
+	DamBreak d;
+	d.StartFrame = Frame;
+	d.Seed = static_cast<uint32_t>(building.ID) * 2654435761u + 0x5BD1E995u;
+	d.Centre = building.Center_Coord();
+	d.LakeZ = sides.UpHeight * LEVEL_LEPTON_H;
+	d.DirX = sides.DownX;
+	d.DirY = sides.DownY;
+	d.UpX = mid_x - d.DirX * up;
+	d.UpY = mid_y - d.DirY * up;
+	d.DownX = mid_x + d.DirX * down;
+	d.DownY = mid_y + d.DirY * down;
+	d.Half = 0.5f * static_cast<float>(along_x ? y1 - y0 + 1 : x1 - x0 + 1);
+	_DamBreaks.push_back(d);
+	DebugString("[WATERDISP] dam %d,%d gives way toward %.0f,%.0f: water %d cells above it, %d below, levels %d and %d\n",
+		x0, y0, d.DirX, d.DirY, sides.UpCells, sides.DownCells, sides.UpHeight, sides.DownHeight);
+	return &_DamBreaks.back();
+}
+
+
+void Draw_Dam_Breaks(void)
+{
+	float const now = Clock();
+	for (auto it = _DamBreaks.begin(); it != _DamBreaks.end();) {
+		float const t = (static_cast<float>(Frame - it->StartFrame) + RenderInterp::Alpha()) / static_cast<float>(TICKS_PER_SECOND);
+		if (t < -1.0f || t > DAM_MIST_S) {
+			it = _DamBreaks.erase(it);
+			continue;
+		}
+		DamBreak const & d = *it;
+		++it;
+		if (!Visible(d.Centre)) {
+			continue;
+		}
+		if (t < 1.0f) {
+			WaterDisp::Breach(WaterDisp::Key(WaterDisp::DAM, d.Seed), d.UpX, d.UpY, d.DownX, d.DownY, d.DirX, d.DirY, d.Half);
+		}
+		// Spray thrown up where the water falls to the lower river, and mist carried down with it.
+		float const pour = t - 0.35f;
+		if (pour <= 0.0f || !GpuCfx_Can_Record(24)) {
+			continue;
+		}
+		float const force = std::min(pour / 0.25f, 1.0f) * std::clamp(1.0f - pour / (DAM_MIST_S - 0.35f), 0.0f, 1.0f);
+		for (int i = 0; i < 20; i++) {
+			bool const spray = i < 8;
+			float const life = spray ? 0.62f : 1.7f;
+			float const turn = pour / life + CollapseMath::Hash01(d.Seed, 900u + static_cast<uint32_t>(i));
+			float const u = turn - std::floor(turn);
+			if (pour < u * life) {
+				continue;		// Its throw began before the water came.
+			}
+			uint32_t const seed = d.Seed ^ (static_cast<uint32_t>(i) * 2654435761u + static_cast<uint32_t>(turn) * 7919u);
+			float const side = (CollapseMath::Hash01(seed, 1u) * 2.0f - 1.0f) * d.Half * 1.1f;
+			float const along = (CollapseMath::Hash01(seed, 2u) - 0.4f) * 0.9f + u * (spray ? 0.8f : 2.4f);
+			Coord p(static_cast<int>((d.DownX + d.DirX * along - d.DirY * side) * CELL_LEPTON_W), static_cast<int>((d.DownY + d.DirY * along + d.DirX * side) * CELL_LEPTON_H), 0);
+			p.Z = Map.Get_Height_GL(p);
+			if (!Visible(p)) {
+				continue;
+			}
+			float x = 0.0f, y = 0.0f;
+			Project(p, x, y);
+			if (spray) {
+				float const rad = 13.0f + 17.0f * u;
+				float const climb = 34.0f * (1.0f - (1.0f - 2.0f * u) * (1.0f - 2.0f * u)) * (0.6f + 0.6f * CollapseMath::Hash01(seed, 3u));
+				GpuCfxShape s;
+				s.List = GPU_CFX_WORLD;
+				s.Blend = GPU_CFX_ALPHA;
+				s.Kind = GPU_CFX_SPRAY;
+				s.Seed = CollapseMath::Hash01(seed, 4u);
+				s.Age = u;
+				s.Time = now;
+				s.R = 0.84f;
+				s.G = 0.92f;
+				s.B = 0.97f;
+				s.A = 0.70f * force * (1.0f - u);
+				s.P[2] = 0.68f;
+				GpuCfx_Box(s, x + 0.5f, y - climb + 0.5f, rad, rad * 1.1f, Depth(p, 10.0f + climb));
+			} else {
+				float const rise = 6.0f + 30.0f * u;
+				Puff(x, y - rise, 18.0f + 26.0f * u, 0.46f * force * std::sin(3.14159265f * u), 0.82f, 0.88f, 0.92f, seed, u, now, Depth(p, 12.0f + rise));
+			}
+		}
+	}
+}
+
+
+bool Break_Deployed(BuildingClass const & building);
+
+}
+
+
 void CollapseFX::Building_Removed(BuildingClass const & building)
 {
+	DamBreak const * dam = nullptr;
+	if (GpuSprite_Skip_Cpu && TacticalMap != nullptr && building.Class != nullptr && !building.IsInLimbo && building.Strength == 0) {
+		dam = Note_Dam(building);
+		if (Break_Deployed(building)) {
+			return;
+		}
+	}
 	if (!Options.BuildingCollapse || !GpuSprite_Skip_Cpu || TacticalMap == nullptr || building.Class == nullptr || building.IsInLimbo) {
 		return;
 	}
@@ -2750,11 +3148,13 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	}
 	bool const unloading = building.Get_Mission() == MISSION_UNLOAD;
 	ShapeSet const * shape = static_cast<ShapeSet const *>(building.Get_Image_Data());
-	int body_zadjust = type.NormalZAdjust;
+	int body_zadjust = HdPictures::Body_ZAdjust(type, shape);
+	int stock_zadjust = type.NormalZAdjust;
 	if (unloading && type.DeployingAnim != nullptr) {
 		// A factory letting a vehicle out is drawn with its deploying picture (BuildingClass::Draw_It).
 		shape = type.DeployingAnim;
 		body_zadjust = 0;
+		stock_zadjust = 0;
 	}
 	if (shape == nullptr || shape->Get_Count() <= 0) {
 		return;
@@ -2765,6 +3165,7 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	c.Centre = building.Center_Coord();
 	c.At = building.PositionCoord.As_Cell();
 	c.Scheme = (!type.IsTerrainPalette && building.House != nullptr) ? building.House->Scheme : -1;
+	c.Type = &type;
 	c.W = std::max(1, type.Width());
 	c.H = std::max(1, type.Height());
 	c.Seed = static_cast<uint32_t>(building.ID) * 2654435761u + 0x5BD1E995u;
@@ -2789,6 +3190,7 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	body.Shape = shape;
 	body.Frame = (shapenum < shape->Get_Count() / 2) ? shapenum : shape->Get_Count() / 2;
 	body.ZAdjust = body_zadjust;
+	body.StockZAdjust = stock_zadjust;
 	body.Light = brightness;
 	body.ZWrite = true;
 	body.Wreck = true;
@@ -2799,7 +3201,9 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	bool const damaged = building.HealthRatio <= Rule->ConditionYellow;
 	// The bib (a war factory's front, laid over the vehicle leaving it) and, while a vehicle leaves, the floor under the
 	// door and the door itself (BuildingClass::Draw_It, Draw_Extras).
-	bool const bib = building.BState != BSTATE_CONSTRUCTION && Add_Object_Part(c, type.BibShape, shapenum, -1, ZGRAD_GROUND, true, brightness, true);
+	auto const * foundry = FoundryArt::Select(&type, building.House);
+	ShapeSet const * apron = foundry != nullptr ? foundry->Apron : type.BibShape;
+	bool const bib = building.BState != BSTATE_CONSTRUCTION && Add_Object_Part(c, apron, shapenum, -1, ZGRAD_GROUND, true, brightness, true);
 	bool const under = unloading && Add_Object_Part(c, type.UnderDoorAnim, damaged ? 1 : 0, 0, ZGRAD_GROUND, true, brightness, true);
 	bool door = false;
 	if (unloading && type.DoorAnim != nullptr && type.DoorStages > 0) {
@@ -2824,7 +3228,7 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	int anims = 0;
 	for (int i = 0; i < BANIM_COUNT; i++) {
 		AnimClass const * anim = building.Anims[i];
-		if (anim == nullptr) {
+		if (anim == nullptr || (foundry != nullptr && anim->Class != nullptr && FoundryArt::Stock_Animation(anim->Class->IniName))) {
 			continue;
 		}
 		// A voxel barrel's sprite turret is kept hidden and drawn by Draw_Extras; every other hidden one is not drawn.
@@ -2837,6 +3241,13 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 		}
 	}
 	Add_Voxel_Turret(c, building);
+	// A laser turret's gun drawn as a picture of its own, as it was last drawn (turretsink.h).
+	ShapeSet const * gun = nullptr;
+	int gun_frame = 0;
+	int gun_zadjust = 0;
+	if (TurretSink::Gun(&building, false, gun, gun_frame, gun_zadjust)) {
+		Add_Object_Part(c, gun, gun_frame, gun_zadjust, ZGRAD_90DEG, false, brightness, false, type.AnimData[BANIM_TURRET].Location);
+	}
 
 	// The whole picture sinks from its highest part down to the body's base line.
 	int parts_top = c.Top;
@@ -2857,10 +3268,25 @@ void CollapseFX::Building_Removed(BuildingClass const & building)
 	c.DamageMaterial = Building_Material(type);
 	c.IsC4Kill = profile.IsC4Kill;
 	c.BlueTiberium = (c.Effect == CollapseMath::EFFECT_TIBERIUM) && Has_Blue_Tiberium(c.At, c.W, c.H);
+	// The cuts are made for the dam's own picture, whose wall faces +X.
+	c.IsDam = dam != nullptr && dam->DirX > 0.0f && c.ShapeW == DamBreakMath::ART_W && c.ShapeH == DamBreakMath::ART_H;
+	if (c.IsDam) {
+		// Concrete, whatever power a map has it make.
+		c.DamLake = static_cast<float>(std::max(dam->LakeZ - c.Draw.Z, 0));
+		c.Mode = CollapseMath::COLLAPSE_SINK;
+		c.Effect = CollapseMath::EFFECT_NONE;
+		c.DamageMaterial = DamageLook::MATERIAL_CONCRETE;
+	}
 	Populate_Collapse_Chunks(c);
 	// The body breaks by its surfaces (option "Collapse style"); art the box cannot read keeps today's slabs.
 	int const style = std::clamp(Options.CollapseStyle, 0, 2);
-	if (style != 0 && Collapse_Body_Box(&type, c.Surf)) {
+	if (c.IsDam) {
+		Collapse_Body_Box(&type, building.House, c.Surf);
+		// The ground line of a piece is the row of the river under it, along Y.
+		c.Surf.X1 = 0.0f;
+		c.Surf.Y1 = 100000.0f;
+		c.Surf.Variant = CollapseSurf::VARIANT_NONE;
+	} else if (style != 0 && Collapse_Body_Box(&type, building.House, c.Surf)) {
 		c.Surf.Seed = c.Seed;
 		c.Surf.Mode = static_cast<int>(c.Mode);
 		c.Surf.Variant = (style == 2) ? CollapseSurf::VARIANT_FALL : CollapseSurf::VARIANT_CRUSH;
@@ -2959,6 +3385,8 @@ struct VehicleDeath
 	Coord TurretStart;
 	float TurretVx = 0.0f, TurretVy = 0.0f, TurretVz = 0.0f;
 	float TurretWx = 0.0f, TurretWy = 0.0f, TurretWz = 0.0f;
+
+	Vehicle3D::WreckModel Model;	// The 3D model it was drawn as, which breaks in the voxel's place (vehicle3d.h).
 
 	// Multi-layer HMEC VXL snapshot.
 	int HmecLayerCount = 0;
@@ -3443,6 +3871,17 @@ void Draw_Reactive_Water_FX(Coord const & pos, DeathEnvironment env, bool cold_w
 	water_pos.Z = Map.Get_Height_GL(pos);
 	float sx = 0.0f, sy = 0.0f;
 	Project(water_pos, sx, sy);
+
+	if (env == DeathEnvironment::DeepWater || env == DeathEnvironment::ShallowShore || env == DeathEnvironment::BrokenIce) {
+		float const wx = static_cast<float>(pos.X) / CELL_LEPTON_W;
+		float const wy = static_cast<float>(pos.Y) / CELL_LEPTON_H;
+		float const deep = (env == DeathEnvironment::ShallowShore) ? 0.5f : 1.0f;
+		if (sp.PlumeSprayIntensity > 0.02f) {
+			WaterDisp::Impact(WaterDisp::Key(WaterDisp::WRECK, seed), wx, wy, 0.42f * scale, 5.0f * deep * scale, 0.5f * deep);
+		}
+		// The wreck goes on rocking the water as it goes down.
+		WaterDisp::Press(0x80000000u | (seed & 0x7FFFFFFFu), wx, wy, 0.40f * scale, 0.45f * deep * sp.FoamCollarIntensity);
+	}
 
 	// 1. Broken ice radial floes + icy spray chips.
 	if (env == DeathEnvironment::BrokenIce) {
@@ -3949,6 +4388,10 @@ void Draw_Scrap_Pieces(VehicleDeath const & d, ConvertClass & convert, float t, 
 		if (dt < 0.0f || dt > VDL::SCRAP_LIFE_S || sp.Data == nullptr || sp.Data->VoxLib == nullptr) {
 			continue;
 		}
+		// A layer number outside the model draws nothing; Draw_Voxel_At would take it as every layer.
+		if (static_cast<unsigned>(sp.Layer) >= sp.Data->VoxLib->Get_Layer_Count()) {
+			continue;
+		}
 		float const ground_z = static_cast<float>(Map.Get_Height_GL(Coord(
 			sp.Start.X + static_cast<int>(sp.Vx * dt),
 			sp.Start.Y + static_cast<int>(sp.Vy * dt),
@@ -3982,6 +4425,18 @@ void Draw_Scrap_Pieces(VehicleDeath const & d, ConvertClass & convert, float t, 
 	}
 }
 
+// The look the voxel of this wreck has at this moment, for its 3D model.
+Vehicle3D::WreckLook Model_Look(VehicleDeath const & d, int brightness, float damage, float dissolve, int sunk_leptons)
+{
+	Vehicle3D::WreckLook look;
+	look.Brightness = brightness;
+	look.Burnt = damage;
+	look.Seed = std::min(0.999f, CollapseMath::Hash01(d.Seed, 77u));
+	look.Dissolve = dissolve;
+	look.Sunk = sunk_leptons;
+	return look;
+}
+
 void Draw_Detached_Turret(VehicleDeath const & d, ConvertClass & convert, float turret_t, float now)
 {
 	if (!d.HasTurret || turret_t < 0.0f || turret_t > 2.40f || d.TurretData == nullptr) {
@@ -4011,8 +4466,11 @@ void Draw_Detached_Turret(VehicleDeath const & d, ConvertClass & convert, float 
 	float const fade = std::clamp((turret_t - 1.95f) / 0.45f, 0.0f, 1.0f);
 	unsigned int const lucent = Dissolve_Translucent_Flag(fade);
 	int const bright = Dissolve_Brightness(d.Brightness, fade);
-	Draw_Voxel_At(d.TurretData, -1, 0, tmtx, tat, TacticalRect, convert, bright, true, d.Center, d.Seed + 41u, 1.25f, lucent);
-	if (d.BarrelData != nullptr && d.BarrelData->VoxLib != nullptr && !d.BarrelData->VoxLib->Load_Failed()) {
+	bool const as_model = Vehicle3D::Draw_Wreck_Turret(d.Model, tmtx, tat, Model_Look(d, bright, 1.25f, fade, 0));
+	if (!as_model) {
+		Draw_Voxel_At(d.TurretData, -1, 0, tmtx, tat, TacticalRect, convert, bright, true, d.Center, d.Seed + 41u, 1.25f, lucent);
+	}
+	if (!as_model && d.BarrelData != nullptr && d.BarrelData->VoxLib != nullptr && !d.BarrelData->VoxLib->Load_Failed()) {
 		Matrix3D bmtx = tmtx;
 		bmtx.Translate(d.BarrelOff);
 		bmtx.Rotate_Y(-d.BarrelPitchRad);
@@ -4047,6 +4505,32 @@ void Draw_Detached_Turret(VehicleDeath const & d, ConvertClass & convert, float 
 	}
 }
 
+/*
+ * The Mammoth's 3D model breaks into its body, with the head and the railguns on it as in the voxel's one section, and its four
+ * legs. A leg takes the motion the voxel's thigh has (sections 11, 5, 8 and 2) and stays in one piece from hip to foot.
+ */
+bool Draw_Hmec_Model(VehicleDeath const & d, float t, int brightness, float damage, float dissolve, int sunk_leptons)
+{
+	static int const THIGH_LAYER[Vehicle3D::WRECK_PARTS] = { 12, 11, 5, 8, 2 };
+	Vehicle3D::WreckPart parts[Vehicle3D::WRECK_PARTS];
+	for (int p = 0; p < Vehicle3D::WRECK_PARTS; p++) {
+		HmecLayerRole role = HmecLayerRole::Torso;
+		if (THIGH_LAYER[p] < d.HmecLayerCount) {
+			role = d.HmecLayers[THIGH_LAYER[p]].Role;
+		}
+		VehicleDeathMath::HmecLayerPose const lp = VehicleDeathMath::Evaluate_Hmec_Layer(role, t, d.Seed);
+		parts[p].Yaw = lp.YawRad;
+		parts[p].Pitch = lp.PitchRad;
+		parts[p].Roll = lp.RollRad;
+		parts[p].X = lp.OffsetX;
+		parts[p].Y = lp.OffsetY;
+		parts[p].Z = lp.OffsetZ;
+	}
+	Coord at = d.Pos;
+	at.Z -= sunk_leptons;
+	return Vehicle3D::Draw_Wreck_Parts(d.Model, d.HullMatrix, parts, at, Model_Look(d, brightness, damage, dissolve, sunk_leptons));
+}
+
 void Draw_Hmec_Death(VehicleDeath const & d, ConvertClass & convert, float t, float now,
 	VehicleDeathMath::HuskTimelineState const & hs)
 {
@@ -4058,6 +4542,8 @@ void Draw_Hmec_Death(VehicleDeath const & d, ConvertClass & convert, float t, fl
 	int const bright = Dissolve_Brightness(d.Brightness, hs.DissolveFraction);
 	float const dmg = 0.85f + 0.50f * hs.CharFactor;
 	Matrix3D const identity(true);
+	int const sink_px = static_cast<int>(std::lround(hs.SinkFraction * 24.0f * d.Scale));
+	bool const as_model = Draw_Hmec_Model(d, t, bright, dmg, hs.DissolveFraction, sink_px * 12);
 
 	bool slam_pulse = false;
 	for (int l = 0; l < d.HmecLayerCount && l < static_cast<int>(voxlib->Get_Layer_Count()); l++) {
@@ -4082,7 +4568,6 @@ void Draw_Hmec_Death(VehicleDeath const & d, ConvertClass & convert, float t, fl
 		layer_pos.Y -= static_cast<int>(dworld.Y * 8.0f);
 		layer_pos.Z = std::max(Map.Get_Height_GL(layer_pos) - 24, d.Pos.Z + static_cast<int>(dworld.Z * 8.0f));
 
-		int const sink_px = static_cast<int>(std::lround(hs.SinkFraction * 24.0f * d.Scale));
 		Rect hclip = TacticalRect;
 		if (sink_px > 0) {
 			Point2D ground_pt(0, 0);
@@ -4092,8 +4577,10 @@ void Draw_Hmec_Death(VehicleDeath const & d, ConvertClass & convert, float t, fl
 			hclip = Intersect(hclip, Rect(TacticalRect.X, TacticalRect.Y, TacticalRect.Width, std::max(0, cut_row - TacticalRect.Y)));
 		}
 
-		Draw_Voxel_At(d.HullData, l, 0, world_layer, layer_pos, hclip, convert, bright, true, d.Center,
-			d.Seed + 70u + static_cast<uint32_t>(l), dmg, lucent, &identity, hs.DissolveFraction);
+		if (!as_model) {
+			Draw_Voxel_At(d.HullData, l, 0, world_layer, layer_pos, hclip, convert, bright, true, d.Center,
+				d.Seed + 70u + static_cast<uint32_t>(l), dmg, lucent, &identity, hs.DissolveFraction);
+		}
 
 		// Sparks trailing detached railgun pods during flight.
 		if (lp.PodDetached && t < 1.25f) {
@@ -4159,10 +4646,15 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 				int const cut_row = clip.Y + ground_pt.Y + 4;
 				clip = Intersect(clip, Rect(clip.X, clip.Y, clip.Width, std::max(0, cut_row - clip.Y)));
 			}
-			Draw_Voxel_At(d.HullData, -1, d.HullFrame, hull_mtx, hull_at, clip, *convert,
-				Dissolve_Brightness(d.Brightness, shore_diss), true, d.Center, d.Seed, 1.05f, Dissolve_Translucent_Flag(shore_diss), nullptr, shore_diss);
+			Vehicle3D::WreckLook afloat = Model_Look(d, Dissolve_Brightness(d.Brightness, shore_diss), 1.05f, shore_diss, 0);
+			afloat.Floats = true;
+			bool const as_model = Vehicle3D::Draw_Wreck(d.Model, hull_mtx, !d.Detachment.HasTurretPop, hull_at, afloat);
+			if (!as_model) {
+				Draw_Voxel_At(d.HullData, -1, d.HullFrame, hull_mtx, hull_at, clip, *convert,
+					Dissolve_Brightness(d.Brightness, shore_diss), true, d.Center, d.Seed, 1.05f, Dissolve_Translucent_Flag(shore_diss), nullptr, shore_diss);
+			}
 			// On shallow shore, attached intact turret/barrel tilts with sinking chassis if it wasn't blown clear.
-			if (d.HasTurret && !d.Detachment.HasTurretPop && d.TurretData != nullptr) {
+			if (!as_model && d.HasTurret && !d.Detachment.HasTurretPop && d.TurretData != nullptr) {
 				Matrix3D tmtx = hull_mtx;
 				tmtx.Translate_X(d.TurretOffX);
 				tmtx.Rotate_Z(d.TurretYawRad);
@@ -4181,7 +4673,7 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 	// 3. Solid land Option 3A smoldering carcass + fast-clear occupancy latch (100% game-time!).
 	float const settle_s = (d.Archetype == UnitArchetype::HeavyArmor) ? 0.85f
 		: (d.Archetype == UnitArchetype::VoxelMech ? 1.05f : 0.78f);
-	if (!d.FastClearLatched && Map.In_Radar(d.At) && Map[d.At].Cell_Occupier() != nullptr) {
+	if (!d.FastClearLatched && Map.In_Radar(d.At) && Map[d.At].Cell_Solid_Occupier() != nullptr) {
 		d.FastClearLatched = true;
 		d.FastClearStartT = std::max(0.0f, t);
 	}
@@ -4195,9 +4687,10 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 
 		if (d.Archetype == UnitArchetype::VoxelMech && d.HmecLayerCount > 0) {
 			Draw_Hmec_Death(d, *convert, t, now, hs);
-		} else if (d.HullData != nullptr) {
+		} else if (d.HullData != nullptr || d.Model.Name[0] != '\0') {
 			Matrix3D hull_mtx = d.HullMatrix;
 			Coord hull_at = d.Pos;
+			int sunk = 0;		// Leptons it is meant to go into the ground, which its 3D model otherwise lies on.
 			float cook_pop_t = 0.0f;
 			bool pop_ready = d.HasTurret && d.Detachment.HasTurretPop;
 
@@ -4237,6 +4730,7 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 				VehicleDeathMath::SubtankStallPose const ss =
 					VehicleDeathMath::Evaluate_Subtank_Stall(t, d.Seed);
 				hull_at.Z += static_cast<int>(ss.BuryZ * 6.0f);
+				sunk -= static_cast<int>(ss.BuryZ * 6.0f);
 				hull_mtx.Rotate_Y(ss.NoseDownPitchRad + ss.DrillShudder * 0.05f);
 				hull_mtx.Rotate_X(ss.RollRad);
 				if (ss.SoilEruptIntensity > 0.04f) {
@@ -4296,14 +4790,19 @@ void Draw_Voxel_Death(VehicleDeath const & d, float t, float now)
 				Point2D ground_pt(0, 0);
 				TacticalMap->Coord_To_Pixel(hull_at, ground_pt);
 				hull_at.Z -= sink_px * 12;
+				sunk += sink_px * 12;
 				int const cut_row = TacticalRect.Y + ground_pt.Y + 4;
 				hull_clip = Intersect(hull_clip, Rect(TacticalRect.X, TacticalRect.Y, TacticalRect.Width, std::max(0, cut_row - TacticalRect.Y)));
 			}
 
-			Draw_Voxel_At(d.HullData, -1, d.HullFrame, hull_mtx, hull_at, hull_clip, *convert, bright, true, d.Center, d.Seed, dmg_amt, lucent, nullptr, hs.DissolveFraction);
+			bool const as_model = Vehicle3D::Draw_Wreck(d.Model, hull_mtx, !d.Detachment.HasTurretPop || !pop_ready, hull_at,
+				Model_Look(d, bright, dmg_amt, hs.DissolveFraction, sunk));
+			if (!as_model && d.HullData != nullptr) {
+				Draw_Voxel_At(d.HullData, -1, d.HullFrame, hull_mtx, hull_at, hull_clip, *convert, bright, true, d.Center, d.Seed, dmg_amt, lucent, nullptr, hs.DissolveFraction);
+			}
 
 			// Attached turret sits on hull cleanly during cook-off window until pop_ready triggers detachment!
-			if (d.HasTurret && d.TurretData != nullptr && (!d.Detachment.HasTurretPop || !pop_ready)) {
+			if (!as_model && d.HasTurret && d.TurretData != nullptr && (!d.Detachment.HasTurretPop || !pop_ready)) {
 				Matrix3D tmtx = hull_mtx;
 				tmtx.Translate_X(d.TurretOffX);
 				tmtx.Rotate_Z(d.TurretYawRad);
@@ -4429,7 +4928,7 @@ void Draw_Walker_Death(VehicleDeath const & d, float t, float now)
 		return;
 	}
 
-	if (!d.FastClearLatched && Map.In_Radar(d.At) && Map[d.At].Cell_Occupier() != nullptr) {
+	if (!d.FastClearLatched && Map.In_Radar(d.At) && Map[d.At].Cell_Solid_Occupier() != nullptr) {
 		d.FastClearLatched = true;
 		d.FastClearStartT = std::max(0.0f, t);
 	}
@@ -4721,6 +5220,53 @@ LiveSinkEntry & Upsert_Live_Sink(UnitClass const & unit)
 	return _LiveSinks.back();
 }
 
+/*
+ * A deployed machine that is drawn as its 3D model (vehicle3d.h) breaks as the machine does, not as a structure: false for all others.
+ * With vehicle destruction off it is simply gone, as a machine is.
+ */
+bool Break_Deployed(BuildingClass const & building)
+{
+	if (!Vehicle3D::Stands_In(building)) {
+		return false;
+	}
+	if (!Options.VehicleDestruction || !Visible(building.Center_Coord())) {
+		return true;
+	}
+	VehicleDeath d;
+	d.StartFrame = Frame;
+	d.Pos = building.PositionCoord;
+	d.Center = building.Center_Coord();
+	d.At = building.PositionCoord.As_Cell();
+	d.Scheme = (building.House != nullptr) ? building.House->Scheme : -1;
+	d.Seed = static_cast<uint32_t>(building.ID) * 2654435761u ^ static_cast<uint32_t>(Frame) * 0x5BD1E995u;
+	d.IsVoxel = true;
+	d.Brightness = building.TechnoClass::Apparent_Brightness(
+		Map[d.At].Display_Object_Brightness() + (Map[d.At].IsOvershadowed ? -500 : 0) + Rule->ExtraUnitLight);
+
+	double const heading = VoxelFacing::Exact_Radian(DirType(building.Class->Deploy_Facing()));
+	d.FwdX = static_cast<float>(std::cos(heading));
+	d.FwdY = static_cast<float>(-std::sin(heading));
+	d.HullMatrix.Make_Identity();
+	d.HullMatrix.Rotate_Z(static_cast<float>(heading));
+	if (!Vehicle3D::Take_Wreck(building, d.HullMatrix, d.Model)) {
+		return true;
+	}
+
+	UnitTypeClass const & type = *building.Class->UndeploysInto;
+	if (type.IsVoxel && type.Voxel.VoxLib != nullptr && !type.Voxel.VoxLib->Load_Failed()) {
+		d.HullData = &type.Voxel;		// Should the 3D models be switched off while the wreck lies there.
+	}
+	Populate_Unit_Scrap(d, type, type.MaxDebris > 0 ? std::min(3, type.MaxDebris) : 2);
+	d.TotalLife = 1.05f + VDL::HUSK_LINGER_S + VDL::HUSK_DISSOLVE_S + 0.85f;
+
+	if (static_cast<int>(_VehicleDeaths.size()) >= VDL::MAX_DEATHS) {
+		_VehicleDeaths.erase(_VehicleDeaths.begin());
+	}
+	Ambience::On_Vehicle_Death(d.Center, static_cast<int>(d.Archetype), static_cast<int>(d.Env), static_cast<int>(d.Warhead), false);
+	_VehicleDeaths.push_back(std::move(d));
+	return true;
+}
+
 }
 
 
@@ -4730,7 +5276,7 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 		return;
 	}
 	UnitTypeClass const & type = *unit.Class;
-	if (type.IsInvisible || type.IsSmallVisceroid || type.IsLargeVisceroid || type.IsJellyfish || type.IsLimpetDrone) {
+	if (type.IsInvisible || type.IsSmallVisceroid || type.IsLargeVisceroid || type.IsJellyfish || type.IsLimpetDrone || type.HabitatTerms.IsLocked) {
 		return;
 	}
 	Coord const center = unit.Center_Coord();
@@ -4911,6 +5457,7 @@ void CollapseFX::Unit_Removed(UnitClass const & unit, WarheadTypeClass const * w
 			d.TurretWy = (CollapseMath::Hash01(d.Seed, 35u) * 2.0f - 1.0f) * 6.5f;
 			d.TurretWz = (CollapseMath::Hash01(d.Seed, 36u) * 2.0f - 1.0f) * 5.0f;
 		}
+		Vehicle3D::Take_Wreck(unit, d.HullMatrix, d.Pos, d.HasTurret, d.TurretOffX, d.TurretYawRad, d.IsWater, d.Model);
 	} else {
 		ShapeSet const * shape = static_cast<ShapeSet const *>(unit.Get_Image_Data());
 		if (shape == nullptr || shape->Get_Count() <= 0) {
@@ -5151,6 +5698,7 @@ void CollapseFX::Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeCl
 	}
 	d.HullData = &type.Voxel;
 	d.HullFrame = 0;
+	Vehicle3D::Take_Wreck(aircraft, d.HullMatrix, d.Pos, false, 0.0f, 0.0f, false, d.Model);
 
 	if (!d.IsWater) {
 		VoxelAnimTypeClass const * piece_type = Find_Scrap_Type("PIECE");
@@ -5203,7 +5751,7 @@ int CollapseFX::Collect_Smoldering_Fires(Coord * out_coords, bool * out_large, i
 	}
 	for (Collapse const & c : _Collapses) {
 		if (n >= max_count) break;
-		if (!Visible(c.Centre)) continue;
+		if (c.IsDam || !Visible(c.Centre)) continue;
 		float const age = static_cast<float>(std::max(0, static_cast<int>(Frame) - c.StartFrame)) / static_cast<float>(TICKS_PER_SECOND);
 		if (age >= 0.5f && age < 6.5f) {
 			out_coords[n] = c.Centre;
@@ -5343,7 +5891,7 @@ void CollapseFX::Add_Lights(void)
 	float const flash_scale = Building_Flash_Scale();
 	for (Collapse const & c : _Collapses) {
 		float const t = Seconds(c);
-		if (t < 0.0f || !Visible(c.Centre)) {
+		if (t < 0.0f || c.IsDam || !Visible(c.Centre)) {
 			continue;
 		}
 		CollapseMath::LightPulse const pulse = CollapseMath::Eval_Building_Light(
@@ -5374,13 +5922,16 @@ void CollapseFX::Add_Lights(void)
 void CollapseFX::Draw(void)
 {
 	Draw_Vehicles();
+	if (!_DamBreaks.empty() && GpuSprite_Skip_Cpu && GpuCfx_Recording() && TacticalMap != nullptr && LogicalSurface != nullptr) {
+		Draw_Dam_Breaks();
+	}
 	if (_Collapses.empty()) {
 		return;
 	}
 	for (size_t i = 0; i < _Collapses.size();) {
-		Collapse const & c = _Collapses[i];
+		Collapse & c = _Collapses[i];
 		float const t = Seconds(c);
-		if (t < -1.0f || t > CollapseMath::Mode_Life(c.Mode, c.Kind) || !Options.BuildingCollapse) {
+		if (t < -1.0f || t > CollapseMath::Mode_Life(c.Mode, c.Kind) || !Options.BuildingCollapse || (!Tc32_Is_Shown() && !Drop_Hd_Pictures(c))) {
 			_Collapses.erase(_Collapses.begin() + static_cast<std::ptrdiff_t>(i));
 			continue;
 		}
@@ -5394,9 +5945,37 @@ void CollapseFX::Draw(void)
 			continue;
 		}
 		float const t = std::max(0.0f, Seconds(c));
+		if (c.IsDam) {
+			Draw_Dam_Picture(c, t);
+			Draw_Dam_Effects(c, t);
+			continue;
+		}
 		Draw_Picture(c, t);
 		Draw_Dust(c, t);
 	}
+}
+
+
+bool CollapseFX::Is_Drowned(Coord const & at)
+{
+	for (Collapse const & c : _Collapses) {
+		if (c.IsDam && at.X > c.Draw.X - CELL_LEPTON && at.Y > c.Draw.Y - CELL_LEPTON && at.X < c.Draw.X + (c.W + 1) * CELL_LEPTON && at.Y < c.Draw.Y + (c.H + 1) * CELL_LEPTON) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+float CollapseFX::Blast_Share(Coord const & at)
+{
+	for (Collapse const & c : _Collapses) {
+		if (c.IsDam && Seconds(c) < DamBreakMath::TORRENT_S && at.X > c.Draw.X - CELL_LEPTON && at.Y > c.Draw.Y - CELL_LEPTON && at.X < c.Draw.X + (c.W + 1) * CELL_LEPTON
+			&& at.Y < c.Draw.Y + (c.H + 1) * CELL_LEPTON) {
+			return 0.22f;
+		}
+	}
+	return 1.0f;
 }
 
 
@@ -5410,11 +5989,17 @@ void CollapseFX::Shake(int & dx, int & dy)
 	float sum_x = 0.0f;
 	float sum_y = 0.0f;
 	for (Collapse const & c : _Collapses) {
-		if (c.Surf.Variant == CollapseSurf::VARIANT_NONE || !Visible(c.Centre)) {
+		if ((c.Surf.Variant == CollapseSurf::VARIANT_NONE && !c.IsDam) || !Visible(c.Centre)) {
 			continue;
 		}
 		float const t = Seconds(c);
 		if (t < 0.0f) {
+			continue;
+		}
+		if (c.IsDam) {
+			float const amp = 2.2f * std::clamp((t - DamBreakMath::FIRST_S) / 0.3f, 0.0f, 1.0f) * std::clamp((3.2f - t) / 2.0f, 0.0f, 1.0f);
+			sum_x += std::sin(61.0f * t) * amp;
+			sum_y += std::cos(47.0f * t) * amp;
 			continue;
 		}
 		float wx = 0.0f, wy = 0.0f;
@@ -5437,6 +6022,7 @@ void CollapseFX::Shake(int & dx, int & dy)
 void CollapseFX::Clear(void)
 {
 	_Collapses.clear();
+	_DamBreaks.clear();
 	_VehicleDeaths.clear();
 	_AircraftCrashes.clear();
 	_LiveSinks.clear();

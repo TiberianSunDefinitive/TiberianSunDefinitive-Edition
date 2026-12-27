@@ -72,6 +72,7 @@ class INIClass {
 		*/
 		int Load(FileClass & file, bool keepcomments = false);
 		int Load(Straw & file, bool keepcomments = false);
+		int Load_Named(Straw & file, char const * source, bool keepcomments = false);
 
 		/*
 		**	A reader for the files that [$Include] and [$Inherit] name. It fills the text of

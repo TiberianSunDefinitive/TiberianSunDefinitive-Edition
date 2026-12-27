@@ -46,12 +46,16 @@
 
 #include "mixfile.h"
 
+#include "_mixfile.h"
+#include "artfile.h"
 #include "bsearch.h"
 #include "buff.h"
 #include "ccfile.h"
 #include "conquer.h"
 #include "crc.h"
+#include "dbgprint.h"
 #include "globals.h"
+#include "maprules.h"
 #include "pk.h"
 #include "pkstraw.h"
 #include "shastraw.h"
@@ -242,6 +246,21 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 	DataStart = file.Seek(0, SEEK_CUR) + file.BiasStart;
 //	DataStart = file.Seek(0, SEEK_CUR);
 
+	// The data and every entry of it must lie inside the archive.
+	long long const room = (long long)file.Size() - (long long)file.Seek(0, SEEK_CUR);
+	bool inside = DataSize <= room;
+	for (int index = 0; inside && index < Count; index++) {
+		inside = MapRules::Entry_Inside(HeaderBuffer[index].Offset, HeaderBuffer[index].Size, DataSize);
+	}
+	if (!inside) {
+		DebugString("%s: the archive index does not fit the file, the archive is not used\n", Filename);
+		delete [] HeaderBuffer;
+		HeaderBuffer = NULL;
+		Count = 0;
+		DataSize = 0;
+		return;
+	}
+
 	/*
 	**	Attach to list of mixfiles.
 	*/
@@ -361,7 +380,7 @@ void const * MixFileClass::Retrieve(char const * filename)
 /// mixfiles, so art shipped as a loose file in the game folder (e.g. WEEDGUY.SHP, CHEMFLAM.SHP,
 /// CHEMSPLT.SHP) came back NULL and the object drew nothing. A loose file is read once and kept
 /// for the whole session (never freed: callers must not hand the pointer to a demand-load free).
-/// Misses are remembered so they are not probed on disk again.
+/// Misses are remembered so they are not probed on disk again, each for the theater it was missed in.
 /// </summary>
 void const * MixFileClass::Retrieve_Or_Loose(char const * filename)
 {
@@ -371,11 +390,19 @@ void const * MixFileClass::Retrieve_Or_Loose(char const * filename)
 	static std::unordered_map<std::string, void const *> _loose;
 	std::string key(filename);
 	for (char & c : key) c = (char)toupper((unsigned char)c);
+
+	// What the theater's own archive holds, or no archive at all, is remembered for this theater alone.
+	MixFileClass * owner = NULL;
+	Offset(filename, NULL, &owner);
+	if (IsometricTheaterData != NULL && (owner == NULL || owner == IsometricTheaterData)) {
+		key += IsometricTheaterData->Filename;
+	}
+
 	auto found = _loose.find(key);
 	if (found != _loose.end()) return(found->second);
 
 	void * data = NULL;
-	CCFileClass file(filename);
+	ArtFileClass file(filename);
 	if (file.Is_Available()) {
 		int size = file.Size();
 		if (size > 0) {

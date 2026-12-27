@@ -9,8 +9,12 @@
 
 #pragma once
 
+#include "rmgsize.h"
+
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <queue>
 #include <vector>
 
 // Which tech structures the random map generator places, how many of each, and how fair a site
@@ -25,7 +29,8 @@ namespace RMGTech
 		Civic,			// In or at the edge of a settlement.
 		Industrial,		// Beside a road or pavement.
 		Standalone,		// Clear of every civilian building.
-		Tiberium		// Beside a Tiberium field; standalone on a map without Tiberium.
+		Tiberium,		// Beside a Tiberium field; standalone on a map without Tiberium.
+		Water			// On coastal water reachable from shore; skipped on dry maps.
 	};
 
 	constexpr int SLIDER_MIN = 1;
@@ -48,6 +53,13 @@ namespace RMGTech
 	constexpr int MIN_ACCESS = 3;				// Open cells around the footprint.
 	constexpr int PAIR_CANDIDATES = 24;			// Best own-side sites tried when mirroring a pair.
 
+	// Substantial water-body thresholds for offshore processing rigs (CAPLAT*) and Tokyo urban tech spacing.
+	constexpr int SUBSTANTIAL_WATER_MIN_CELLS = 120;	// Rejects narrow 4-cell urban canals and small park ponds.
+	constexpr int SUBSTANTIAL_WATER_MIN_SPAN  = 6;		// Minimum minor orthogonal water span across a 3x3 rig center.
+	constexpr int SUBSTANTIAL_WATER_MAJOR_SPAN = 8;		// Minimum major orthogonal water span across a 3x3 rig center.
+	constexpr int OPEN_BAY_WATER_MIN_CELLS    = 260;	// Massive bay / giant lake threshold allowing open-water rigs.
+	constexpr int TOKYO_SILO_RIG_SPACING      = 18;		// Allows adjacent walled compounds / bay coves to each host silos/rigs.
+
 	inline int Clamp_Count(int count)
 	{
 		return(std::clamp(count, SLIDER_MIN, SLIDER_MAX));
@@ -58,11 +70,11 @@ namespace RMGTech
 		return(Clamp_Count(total) <= SINGLE_COPY_TOTAL ? 1 : MAX_COPIES);
 	}
 
-	// The order roles are tried in: every role once in a shuffled order, then, when the cap
-	// allows a second copy, every role again in the same order. pick(lo, hi) returns an inclusive
+	// The order roles are tried in: every role once in a shuffled order, then every role again in
+	// the same order for each further copy the cap allows. pick(lo, hi) returns an inclusive
 	// random integer and is called role_count - 1 times.
 	template<class Pick>
-	std::vector<int> Plan_Slots(int role_count, int total, Pick && pick, int reserved_role = -1)
+	std::vector<int> Plan_Slots(int role_count, int cap, Pick && pick, int reserved_role = -1)
 	{
 		std::vector<int> order;
 		for (int role = 0; role < role_count; role++) {
@@ -80,7 +92,6 @@ namespace RMGTech
 		}
 
 		std::vector<int> slots;
-		int const cap = Role_Cap(total);
 		for (int copy = 0; copy < cap; copy++) {
 			slots.insert(slots.end(), order.begin(), order.end());
 		}
@@ -90,9 +101,9 @@ namespace RMGTech
 	// Whether a role's first copy should be a mirrored pair, one on each side of a two-player
 	// map, rather than one contested structure. Each role still to come in the first pass keeps
 	// a place in the budget.
-	inline bool Want_Pair(int starts, int total, int budget_left, int roles_after)
+	inline bool Want_Pair(int starts, int cap, int budget_left, int roles_after)
 	{
-		return(starts == 2 && Role_Cap(total) >= 2 && budget_left - roles_after >= 2);
+		return(starts == 2 && cap >= 2 && budget_left - roles_after >= 2);
 	}
 
 	inline int Tolerance(int distance)
@@ -183,17 +194,35 @@ namespace RMGTech
 		return(civilian_buildings >= LARGE_SETTLEMENT_BUILDINGS ? 2 : 1);
 	}
 
-	inline bool Fits_Setting(Setting setting, int civilians_near, int civilians_close, bool roadside, bool tiberium_near = false)
+	inline int Effective_Settlement_Cap(int civilian_buildings, bool is_tokyo_urban)
+	{
+		if (!is_tokyo_urban) {
+			return(Settlement_Cap(civilian_buildings));
+		}
+		return(civilian_buildings >= LARGE_SETTLEMENT_BUILDINGS ? 4 : 2);
+	}
+
+	inline int Effective_Role_Spacing(int base_spacing, int role_key, bool is_tokyo_urban)
+	{
+		if (is_tokyo_urban && (role_key == 6 || role_key == 7 || role_key == 8)) {
+			return(std::max(TECH_SPACING, std::min(base_spacing, TOKYO_SILO_RIG_SPACING)));
+		}
+		return(base_spacing);
+	}
+
+	inline bool Fits_Setting(Setting setting, int civilians_near, int civilians_close, bool roadside, bool tiberium_near = false, bool water_site = false, bool urban_containment_pad = false)
 	{
 		switch (setting) {
 			case Setting::Civic:
-				return(civilians_near >= SETTLEMENT_MIN_BUILDINGS);
+				return(!water_site && civilians_near >= SETTLEMENT_MIN_BUILDINGS);
 			case Setting::Industrial:
-				return(roadside);
+				return(!water_site && roadside);
 			case Setting::Standalone:
-				return(civilians_close == 0);
+				return(!water_site && civilians_close == 0);
 			case Setting::Tiberium:
-				return(tiberium_near && civilians_close == 0);
+				return(!water_site && tiberium_near && (civilians_close == 0 || urban_containment_pad));
+			case Setting::Water:
+				return(water_site);
 		}
 		return(false);
 	}
@@ -237,6 +266,9 @@ namespace RMGTech
 		bool MechBay = false;
 		bool OilDerrick = false;
 		bool Income = false;			// ProduceCashAmount=, the Tiberium Spike.
+		bool Silo = false;				// Storage= above 0, the Civilian Silo.
+		bool BlueSilo = false;			// Storage= above 0 with InitialTiberium=Vinifera, the OLL Silo.
+		bool Water = false;				// WaterBound=yes (Speed=SPEED_FLOAT), offshore platforms.
 		bool CivilianArray = false;
 		bool UnitFactory = false;		// Factory=UnitType, the Abandoned War Factory.
 	};
@@ -250,13 +282,235 @@ namespace RMGTech
 	// Types with one key share a role; any other type is a role of its own, keyed 100 + its type index.
 	inline Role Role_Of(TypeKind const & kind, int type_index)
 	{
+		if (kind.Water) return(Role{7, Setting::Water});
+		if (kind.UnitFactory) return(Role{100 + type_index, Setting::Industrial});
 		if (kind.Hospital) return(Role{1, Setting::Civic});
 		if (kind.Armory) return(Role{2, Setting::Standalone});
 		if (kind.MechBay) return(Role{3, Setting::Industrial});
 		if (kind.OilDerrick) return(Role{4, Setting::Industrial});
 		if (kind.Income) return(Role{5, Setting::Tiberium});
+		if (kind.BlueSilo) return(Role{8, Setting::Tiberium});
+		if (kind.Silo) return(Role{6, Setting::Tiberium});
 		if (kind.CivilianArray) return(Role{100 + type_index, Setting::Standalone});
-		if (kind.UnitFactory) return(Role{100 + type_index, Setting::Industrial});
 		return(Role{100 + type_index, Setting::Civic});
+	}
+
+	// Shallow shore edge tiles separating walkable land from deep water in TS shorelines.
+	inline bool Is_Coastal_Shallow_Shore(bool is_beach, bool is_tile_shore, bool is_water)
+	{
+		return(is_beach || (is_tile_shore && is_water));
+	}
+
+	// Elevation step rule matching FootClass::Can_Reach for scoring coastal water approaches.
+	inline bool Can_Step_Shore_Height(int height_a, int ramp_a, int height_b, int ramp_b)
+	{
+		if (height_a == height_b) {
+			return(true);
+		}
+		if (height_a == height_b + 1) {
+			return(ramp_b != 0);
+		}
+		if (height_b == height_a + 1) {
+			return(ramp_a != 0);
+		}
+		return(false);
+	}
+
+	// Initial bails pre-stored in a newly placed neutral or civilian tech silo.
+	inline int Initial_Tech_Silo_Bails(bool is_tech_building, bool passive_owner, int capacity)
+	{
+		if (!is_tech_building || !passive_owner || capacity <= 0) {
+			return(0);
+		}
+		return(capacity / 2);
+	}
+
+	// Which Tiberium heap index a tech silo pre-stocks (falls back to Riparius = 0 if out of range).
+	inline int Initial_Tech_Silo_Tiberium(int configured, int tiberium_count)
+	{
+		if (configured >= 0 && configured < tiberium_count) {
+			return(configured);
+		}
+		return(0);
+	}
+
+	// Once a dedicated machine-shop Tech Mech Bay (CAMACH) is available in the theater, drop the
+	// gas-station placeholder mech bays (ABAN16/CITY19) from the random map generator pool.
+	inline bool Is_Superseded_Mech_Bay(bool is_mech_bay, bool is_machine_shop, bool has_machine_shop)
+	{
+		return(is_mech_bay && !is_machine_shop && has_machine_shop);
+	}
+
+	// Deterministic 4-connected flood-fill labeling every water cell with its contiguous basin ID and cell count.
+	inline void Compute_Water_Basin_Sizes(
+		int width,
+		int height,
+		std::vector<uint8_t> const & water_mask,
+		std::vector<int> & out_basin_id,
+		std::vector<int> & out_basin_cells)
+	{
+		size_t const total = (width > 0 && height > 0) ? (size_t(width) * size_t(height)) : 0;
+		out_basin_id.assign(total, -1);
+		out_basin_cells.assign(total, 0);
+		if (total == 0 || water_mask.size() < total) {
+			return;
+		}
+
+		int next_id = 0;
+		std::vector<size_t> comp;
+		std::queue<std::pair<int, int>> q;
+		for (int y = 0; y < height; ++y) {
+			for (int x = 0; x < width; ++x) {
+				size_t const k0 = size_t(y) * size_t(width) + size_t(x);
+				if (water_mask[k0] == 0 || out_basin_id[k0] >= 0) continue;
+				int const bid = next_id++;
+				comp.clear();
+				out_basin_id[k0] = bid;
+				q.push({ x, y });
+				while (!q.empty()) {
+					auto const [cx, cy] = q.front();
+					q.pop();
+					comp.push_back(size_t(cy) * size_t(width) + size_t(cx));
+					static int const DX[4] = { 1, -1, 0, 0 };
+					static int const DY[4] = { 0, 0, 1, -1 };
+					for (int d = 0; d < 4; ++d) {
+						int const nx = cx + DX[d];
+						int const ny = cy + DY[d];
+						if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+						size_t const nk = size_t(ny) * size_t(width) + size_t(nx);
+						if (water_mask[nk] != 0 && out_basin_id[nk] < 0) {
+							out_basin_id[nk] = bid;
+							q.push({ nx, ny });
+						}
+					}
+				}
+				int const sz = int(comp.size());
+				for (size_t idx : comp) {
+					out_basin_cells[idx] = sz;
+				}
+			}
+		}
+	}
+
+	inline bool Has_Any_Substantial_Water(std::vector<int> const & basin_cells, int min_cells = SUBSTANTIAL_WATER_MIN_CELLS)
+	{
+		for (int c : basin_cells) {
+			if (c >= min_cells) return(true);
+		}
+		return(false);
+	}
+
+	// Verifies that an offshore platform (3x3 CAPLAT*) sits inside a substantial open water body
+	// (>= SUBSTANTIAL_WATER_MIN_CELLS and wide enough across both axes that it cannot jam narrow canals).
+	inline bool Is_Substantial_Water_Site(
+		int width,
+		int height,
+		std::vector<uint8_t> const & water_mask,
+		std::vector<int> const & basin_cells,
+		int anchor_x,
+		int anchor_y,
+		int foot_w = 3,
+		int foot_h = 3)
+	{
+		if (width <= 0 || height <= 0 || foot_w <= 0 || foot_h <= 0) return(false);
+		size_t const total = size_t(width) * size_t(height);
+		if (water_mask.size() < total || basin_cells.size() < total) return(false);
+		if (anchor_x < 0 || anchor_y < 0 || anchor_x + foot_w > width || anchor_y + foot_h > height) return(false);
+
+		for (int dy = 0; dy < foot_h; ++dy) {
+			for (int dx = 0; dx < foot_w; ++dx) {
+				size_t const k = size_t(anchor_y + dy) * size_t(width) + size_t(anchor_x + dx);
+				if (water_mask[k] == 0 || basin_cells[k] < SUBSTANTIAL_WATER_MIN_CELLS) {
+					return(false);
+				}
+			}
+		}
+
+		int const cx = anchor_x + foot_w / 2;
+		int const cy = anchor_y + foot_h / 2;
+		int span_x = 1;
+		for (int step = 1; step <= 24 && cx - step >= 0 && water_mask[size_t(cy) * size_t(width) + size_t(cx - step)] != 0; ++step) ++span_x;
+		for (int step = 1; step <= 24 && cx + step < width && water_mask[size_t(cy) * size_t(width) + size_t(cx + step)] != 0; ++step) ++span_x;
+
+		int span_y = 1;
+		for (int step = 1; step <= 24 && cy - step >= 0 && water_mask[size_t(cy - step) * size_t(width) + size_t(cx)] != 0; ++step) ++span_y;
+		for (int step = 1; step <= 24 && cy + step < height && water_mask[size_t(cy + step) * size_t(width) + size_t(cx)] != 0; ++step) ++span_y;
+
+		int const minor_s = std::min(span_x, span_y);
+		int const major_s = std::max(span_x, span_y);
+		return(minor_s >= SUBSTANTIAL_WATER_MIN_SPAN && major_s >= SUBSTANTIAL_WATER_MAJOR_SPAN);
+	}
+
+	// Tokyo Blue-Zone tech budget & OLL / Civilian Silo / Offshore Rig prioritization.
+	struct TokyoRoleMeta
+	{
+		int Key = 0;
+		bool IsOllFactory = false;
+	};
+
+	inline int Tokyo_Total_Budget(int base_total, int playable_cells, bool has_substantial_water)
+	{
+		int const bonus_base = 4 + (has_substantial_water ? 2 : 0);
+		return(std::max(1, base_total) + RMGSize::Scaled(bonus_base, playable_cells));
+	}
+
+	inline int Tokyo_Role_Cap(int base_cap, int role_key, bool is_oll_factory, int playable_cells)
+	{
+		if (role_key == 6 || role_key == 8) {
+			// Civilian Riparius Silos (CASILO*) and OLL Vinifera Silos (CAOSLO*): at least 4 on Classic, scaled up on Giant maps.
+			return(std::max(base_cap, RMGSize::Scaled(4, playable_cells)));
+		}
+		if (role_key == 7 || is_oll_factory) {
+			// Offshore OLL Processing Platforms (CAPLAT*) and OLL War Factory (GAOLLW): at least 2 on Classic, scaled up on Giant maps.
+			return(std::max(base_cap, RMGSize::Scaled(2, playable_cells)));
+		}
+		return(base_cap);
+	}
+
+	// Priority slot planner for BIOME_TOKYO: front-loads OLL Blue Silos (8), Civilian Silos (6),
+	// OLL War Factory (GAOLLW), Offshore Water Rigs (7), and Tech Mech Bay (3), then offers all
+	// remaining roles once in shuffled order before interleaving repeated OLL/Silo/Rig copies.
+	template<class Pick>
+	std::vector<int> Plan_Tokyo_Slots(std::vector<TokyoRoleMeta> const & metas, int max_cap, Pick && pick)
+	{
+		int const n = int(metas.size());
+		std::vector<int> slots;
+		if (n <= 0 || max_cap <= 0) {
+			return(slots);
+		}
+
+		auto is_priority = [&](int r) -> int {
+			if (metas[size_t(r)].Key == 8) return(1);			// OLL Blue-Tiberium Silo (CAOSLO*)
+			if (metas[size_t(r)].Key == 6) return(2);			// Civilian Tiberium Silo (CASILO*)
+			if (metas[size_t(r)].IsOllFactory) return(3);		// OLL War Factory (GAOLLW)
+			if (metas[size_t(r)].Key == 7) return(4);			// Offshore OLL Water Rig (CAPLAT*)
+			if (metas[size_t(r)].Key == 3) return(5);			// Tech Machine Shop (CAMACH)
+			return(0);
+		};
+
+		std::vector<int> pri;
+		std::vector<int> rest;
+		for (int r = 0; r < n; ++r) {
+			if (is_priority(r) > 0) pri.push_back(r);
+			else rest.push_back(r);
+		}
+		std::sort(pri.begin(), pri.end(), [&](int a, int b) {
+			int const pa = is_priority(a), pb = is_priority(b);
+			return(pa < pb || (pa == pb && a < b));
+		});
+		for (int i = int(rest.size()) - 1; i > 0; --i) {
+			int const j = pick(0, i);
+			std::swap(rest[size_t(i)], rest[size_t(j)]);
+		}
+
+		std::vector<int> full_pass;
+		full_pass.reserve(size_t(n));
+		full_pass.insert(full_pass.end(), pri.begin(), pri.end());
+		full_pass.insert(full_pass.end(), rest.begin(), rest.end());
+
+		for (int copy = 0; copy < max_cap; ++copy) {
+			slots.insert(slots.end(), full_pass.begin(), full_pass.end());
+		}
+		return(slots);
 	}
 }

@@ -24,17 +24,22 @@
 #include "anim.h"
 #include "animtype.h"
 #include "building.h"
+#include "foundryart.h"
 #include "builtype.h"
 #include "cell.h"
 #include "dbgprint.h"
 #include "factory.h"
 #include "devoptions.h"
+#include "edgescenery.h"
 #include "gameclock.h"
 #include "globals.h"
 #include "gpucfx.h"
 #include "goptions.h"
 #include "gpulight.h"
 #include "house.h"
+#include "lampdustmath.h"
+#include "lamppost.h"
+#include "light.h"
 #include "mission.h"
 #include "ownbodylight.h"
 #include "ion.h"
@@ -45,11 +50,15 @@
 #include "spritefx.h"
 #include "shapeset.h"
 #include "tactical.h"
+#include "terrain.h"
+#include "terrainlight.h"
+#include "terrtype.h"
 #include "unit.h"
 #include "viewdiag.h"
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 
 
@@ -179,7 +188,7 @@ bool Visible(Coord const & c)
 		return(true);
 	}
 	if (MainWindow) {
-		if (!Map.In_Local_Radar(cell, true) || (!Session.ObiWan && !Map[cell].IsMapped)) {
+		if (!EdgeScenery::Is_Uncovered(cell)) {
 			return(false);
 		}
 	}
@@ -238,7 +247,10 @@ bool Vent_Building(BuildingClass const * b, SM::VentSet const * & set)
 	if (b == nullptr || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || b->Class == nullptr) {
 		return(false);
 	}
-	set = SM::Vents_For(b->Class->Graphic_Name());
+	static constexpr SM::VentSet foundry = {
+		"GAREFN", SM::VENT_STEAM, 2, {{-33.0f, -18.0f, 2.6f, -133.0f}, {-27.7f, -20.5f, 2.6f, -133.0f}}
+	};
+	set = FoundryArt::Select(b->Class, b->House) != nullptr ? &foundry : SM::Vents_For(b->Class->Graphic_Name());
 	if (set == nullptr) {
 		set = SM::Factory_Vents_For(b->Class->Graphic_Name());
 	}
@@ -268,7 +280,7 @@ void Gather(void)
 		VentSpot spot;
 		spot.Building = b;
 		spot.Set = set;
-		spot.Dump = SM::Dump_Vents_For(b->Class->Graphic_Name());
+		spot.Dump = SM::Dump_Vents_For(set->Graphic);
 		spot.At = at;
 		Project(at, spot.X, spot.Y);
 		spot.H = static_cast<float>(Tactical::Z_Lepton_To_Pixel(at.Z));
@@ -761,6 +773,252 @@ void Draw_Upgrade_Sparks(float k, float now)
 }
 
 
+struct LampDustFade
+{
+	float Level = 1.0f;
+	unsigned Gen = 0;
+};
+
+std::unordered_map<int, LampDustFade> _LampDustFade;
+unsigned _LampDustFadeGen = 0;
+double _LampDustFadeLast = 0.0;
+bool _LampDustFadeInit = false;
+
+float Lamp_Damage_Waver(unsigned seed, float now)
+{
+	float const phase = now * GpuLightLook::LAMP_DAMAGE_HZ;
+	unsigned const step = static_cast<unsigned>(std::floor(phase));
+	float const f = phase - std::floor(phase);
+	float const u = f * f * (3.0f - 2.0f * f);
+	float const a = Hash(seed, 501u + step);
+	float const b = Hash(seed, 502u + step);
+	return(a + (b - a) * u);
+}
+
+
+void Draw_Lamp_Post_Dust(float now, PlumeWind const & wind)
+{
+	namespace LD = LampDustMath;
+	if (Options.DetailLevel == 0 || Dev_Look(DEVLOOK_LIGHTS) <= 0.0f || Viewdiag_Lamps_Off()) {
+		return;
+	}
+	int const render_night = IonStormClass::Render_Night_Level();
+	int const lamp_night_raw = IonStormClass::Night_Lamp_Level();
+	float const bld_night = LD::Night_Share(static_cast<float>(std::max(render_night, lamp_night_raw)) / static_cast<float>(TerrainLight::FULL_NIGHT));
+	float const ter_night = LD::Night_Share(static_cast<float>(lamp_night_raw) / static_cast<float>(TerrainLight::FULL_NIGHT));
+	if (bld_night <= 0.0f && ter_night <= 0.0f) {
+		return;
+	}
+
+	float wet = 0.0f;
+	float rain = 0.0f;
+	float snow = 0.0f;
+	float dust = 0.0f;
+	IonStormClass::Render_Surface_State(wet, rain, snow, dust);
+	float const weather_share = LD::Weather_Share(rain, snow, dust, IonStormClass::Render_Ion_Storm(), 0.0f);
+	float const twinkle_k = LD::Twinkle_Scale(AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
+	float const drift_speed = 0.03f + 0.16f * wind.Level;
+	float const wind_dx = wind.X * drift_speed;
+	float const wind_dy = wind.Y * drift_speed;
+	float const view_w = static_cast<float>(TacticalRect.Width);
+	float const view_h = static_cast<float>(TacticalRect.Height);
+
+	unsigned const gen = ++_LampDustFadeGen;
+	float const fade_dt = GameClock::Step_Dt(RenderInterp::Game_Seconds(), _LampDustFadeLast, _LampDustFadeInit, 0.1f);
+
+	// Building lamp posts (GALITE, REDLAMP, GRENLAMP, BLUELAMP, YELWLAMP, PURPLAMP, TSTLAMP).
+	if (bld_night > 0.0f) {
+		for (int i = 0; i < Buildings.Count(); i++) {
+			BuildingClass const * b = Buildings[i];
+			if (b == nullptr || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || b->Class == nullptr) {
+				continue;
+			}
+			bool const hidden = (MainWindow && !Debug_Map && b->Visual_Character() == VISUAL_HIDDEN);
+			bool const light_enabled = (b->LightSource != nullptr && b->LightSource->Is_Enabled());
+			bool const has_alpha = (b->Class->AlphaImageData != nullptr);
+			if (!LD::Building_Is_Visible_Lamp_Post(
+					b->Class->Graphic_Name(),
+					b->Class->IsInvisibleInGame,
+					b->Class->IsWall,
+					b->BState == BSTATE_CONSTRUCTION,
+					b->IsDown,
+					hidden,
+					b->Class->LightIntensity,
+					light_enabled,
+					has_alpha)) {
+				continue;
+			}
+			Coord const center = b->Center_Coord();
+			if (!Visible(center)) {
+				continue;
+			}
+
+			float const target = (b->Lights_Dark() || b->StunDuration > 0) ? 0.0f : 1.0f;
+			auto it = _LampDustFade.find(b->ID);
+			if (it == _LampDustFade.end()) {
+				it = _LampDustFade.emplace(b->ID, LampDustFade{ target, gen }).first;
+			}
+			LampDustFade & st = it->second;
+			st.Gen = gen;
+			st.Level = LD::Fade_Step(st.Level, target, fade_dt);
+			if (st.Level <= 0.01f) {
+				continue;
+			}
+
+			float cloak = 1.0f;
+			if (b->TranslucencyLevel > 0) {
+				cloak = 1.0f - std::clamp(static_cast<float>(b->TranslucencyLevel) / 15.0f, 0.0f, 1.0f);
+			}
+			bool const damaged = (b->Shape_Number() != 0);
+			float const waver = damaged ? Lamp_Damage_Waver(static_cast<unsigned>(b->ID), now) : 1.0f;
+			float const strength = LD::Post_Strength(bld_night, st.Level, cloak, weather_share, damaged, waver, LD::BASE_STRENGTH);
+			if (strength <= LD::MIN_VISIBLE) {
+				continue;
+			}
+
+			Coord const at = b->Render_Coord();
+			float bx = 0.0f, by = 0.0f;
+			Project(at, bx, by);
+			float const cx = bx + LD::GALITE_OFFSET_X;
+			float const cy = by + LD::GALITE_OFFSET_Y;
+			if (cx < -LD::GALITE_RX - 8.0f || cy < -LD::GALITE_RY - 8.0f
+				|| cx > view_w + LD::GALITE_RX + 8.0f || cy > view_h + LD::GALITE_RY + 8.0f) {
+				continue;
+			}
+
+			float r = LD::ALPHA_POST_R;
+			float g = LD::ALPHA_POST_G;
+			float bl = LD::ALPHA_POST_B;
+			if (b->Class->LightIntensity > 0) {
+				int const rr = std::max(0, b->Class->LightIntensity + b->Class->LightRedTint);
+				int const rg = std::max(0, b->Class->LightIntensity + b->Class->LightGreenTint);
+				int const rb = std::max(0, b->Class->LightIntensity + b->Class->LightBlueTint);
+				int const tint_max = std::max({ rr, rg, rb });
+				if (tint_max <= 0) {
+					continue;
+				}
+				float const inv = 1.0f / static_cast<float>(tint_max);
+				r = static_cast<float>(rr) * inv;
+				g = static_cast<float>(rg) * inv;
+				bl = static_cast<float>(rb) * inv;
+				if (LampPost::Is_Colorable_Post(b->Class->IniName, b->Class->LightIntensity, b->Class->IsInvisibleInGame)) {
+					LampPost::Resolve_Tint(b->LampColor, r, g, bl, r, g, bl);
+				}
+			}
+
+			float front_gx = 0.0f, front_gy = 0.0f;
+			Project(Coord(at.X + CELL_LEPTON, at.Y + CELL_LEPTON, 0), front_gx, front_gy);
+			float const foot_y = front_gy - static_cast<float>(Tactical::Z_Lepton_To_Pixel(at.Z));
+			float const z = LD::Upright_Depth_Offset(cy, front_gy, foot_y);
+
+			GpuCfxShape s;
+			s.List = GPU_CFX_LIGHT;
+			s.Blend = GPU_CFX_SCREEN;
+			s.Kind = GPU_CFX_LAMP_DUST;
+			s.Seed = Hash(static_cast<unsigned>(b->ID), 613u);
+			s.Age = LD::GALITE_RY;
+			s.Time = now;
+			s.R = r;
+			s.G = g;
+			s.B = bl;
+			s.A = strength;
+			s.P[0] = wind_dx;
+			s.P[1] = wind_dy;
+			s.P[2] = static_cast<float>(damaged ? LD::MODE_TWIN_DAMAGED : LD::MODE_TWIN);
+			s.P[3] = twinkle_k;
+			s.P[4] = LD::GALITE_RX;
+			s.Upright = true;
+			GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, LD::GALITE_RX, LD::GALITE_RY, z);
+		}
+	}
+
+	for (auto it = _LampDustFade.begin(); it != _LampDustFade.end();) {
+		if (it->second.Gen != gen) {
+			it = _LampDustFade.erase(it);
+		} else {
+			++it;
+		}
+	}
+
+	// Terrain street lamps (PNWLAMP01..16).
+	if (ter_night > 0.0f) {
+		using NL = TerrainLight::NightLampLook;
+		DynamicVectorClass<TerrainClass *> const & lamps = LightSourceClass::Night_Terrain();
+		for (int i = 0; i < lamps.Count(); i++) {
+			TerrainClass const * terrain = lamps[i];
+			if (terrain == nullptr || !terrain->IsActive || terrain->IsInLimbo
+				|| terrain->Class == nullptr || terrain->Light_Source() == nullptr) {
+				continue;
+			}
+			LightSourceClass const & rule = *terrain->Light_Source();
+			if (!rule.IsGpu3DLight || rule.Intensity <= 0) {
+				continue;
+			}
+			int way_x = 0;
+			int way_y = 0;
+			if (!TerrainLight::Lamp_Arm(terrain->Class->Name(), way_x, way_y)) {
+				continue;
+			}
+			Coord const at = terrain->Center_Coord();
+			if (Map.Is_Shrouded_Apparent(at)) {
+				continue;
+			}
+			Cell const cell = terrain->Get_Cell();
+			float const lamp_share = SpriteFx_Lamp_Share(*terrain->Class, int(cell.X), int(cell.Y));
+			float const strength = LD::Post_Strength(ter_night, lamp_share, 1.0f, weather_share, false, 1.0f, LD::STREET_STRENGTH);
+			if (strength <= LD::MIN_VISIBLE) {
+				continue;
+			}
+
+			int const foot = Map.Get_Height_GL(at);
+			Coord const head_at(
+				at.X + static_cast<int>(static_cast<float>(way_x * CELL_LEPTON) * NL::HEAD_OUT),
+				at.Y + static_cast<int>(static_cast<float>(way_y * CELL_LEPTON) * NL::HEAD_OUT),
+				foot);
+			float hx = 0.0f, hy_ground = 0.0f;
+			Project(head_at, hx, hy_ground);
+			float const hy = hy_ground - NL::HEAD_ROWS;
+			float const arm_sx = static_cast<float>(way_x - way_y) * 0.89442719f;
+			float const cx = hx + arm_sx * LD::PNW_ARM_SHIFT;
+			float const cy = hy + LD::PNW_OFFSET_Y;
+			if (cx < -LD::PNW_RX - 8.0f || cy < -LD::PNW_RY - 8.0f
+				|| cx > view_w + LD::PNW_RX + 8.0f || cy > view_h + LD::PNW_RY + 8.0f) {
+				continue;
+			}
+
+			TerrainLight::NightLamp const lamp = TerrainLight::Night_Lamp(
+				rule.Visibility, rule.Intensity, rule.RedTint, rule.GreenTint, rule.BlueTint);
+
+			float center_gx = 0.0f, center_gy = 0.0f;
+			Project(Coord(at.X, at.Y, 0), center_gx, center_gy);
+			float const front_gy = center_gy + 12.0f;
+			float const foot_y = front_gy - static_cast<float>(Tactical::Z_Lepton_To_Pixel(foot));
+			float const z = LD::Upright_Depth_Offset(cy, front_gy, foot_y);
+
+			unsigned const tseed = static_cast<unsigned>(cell.X) * 73856093u ^ static_cast<unsigned>(cell.Y) * 19349663u;
+			GpuCfxShape s;
+			s.List = GPU_CFX_LIGHT;
+			s.Blend = GPU_CFX_SCREEN;
+			s.Kind = GPU_CFX_LAMP_DUST;
+			s.Seed = Hash(tseed, 647u);
+			s.Age = LD::PNW_RY;
+			s.Time = now;
+			s.R = lamp.Red;
+			s.G = lamp.Green;
+			s.B = lamp.Blue;
+			s.A = strength;
+			s.P[0] = wind_dx;
+			s.P[1] = wind_dy;
+			s.P[2] = static_cast<float>(LD::MODE_SINGLE);
+			s.P[3] = twinkle_k;
+			s.P[4] = LD::PNW_RX;
+			s.Upright = true;
+			GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, LD::PNW_RX, LD::PNW_RY, z);
+		}
+	}
+}
+
+
 void Add_Upgrade_Spark_Lights(float k)
 {
 	if (_Settling.empty()) {
@@ -932,13 +1190,14 @@ void StructFX::Draw(void)
 	if (!GpuCfx_Recording() || TacticalMap == nullptr) {
 		return;
 	}
+	float const now = static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 10000.0));
+	PlumeWind const wind = Wind();
+	Draw_Lamp_Post_Dust(now, wind);
 	float const k = Strength();
 	if (k <= 0.0f) {
 		return;
 	}
 	Gather();
-	float const now = static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 10000.0));
-	PlumeWind const wind = Wind();
 	// Bench runs only: the wind and each refinery's flame and steam, every 15 game frames, for the captures' records.
 	static int logged = -1;
 	bool const log = Viewdiag_Active() && static_cast<int>(Frame) != logged && Frame % 15 == 0;
@@ -1034,4 +1293,6 @@ void StructFX::Clear(void)
 	_Settling.clear();
 	_Spots.clear();
 	_Refineries.clear();
+	_LampDustFade.clear();
+	_LampDustFadeInit = false;
 }

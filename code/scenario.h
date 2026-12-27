@@ -55,6 +55,7 @@
 
 #include <cstdlib>
 #include <optional>
+#include <string>
 
 #include "runidentity.h"
 #include "scenvarstore.h"
@@ -112,7 +113,7 @@ class ScenarioClass {
 		bool Write_INI(CCINIClass & ini, bool mplayer=false) const;
 
 		void Save(IStream * stream) const;
-		void Load(IStream * stream);
+		bool Load(IStream * stream);
 
 		void Serialize(SaveStreamClass & stream);
 
@@ -628,9 +629,12 @@ enum class ScenarioState {
 	Ok,
 	NotRead,
 	TerrainDamaged,
+	TheaterMissing,
 };
 
 ScenarioState Read_Scenario_INI(char const * root, bool fresh=true);
+TheaterType Map_File_Theater(char const * filename);
+std::string Theater_Missing_Text(char const * map, TheaterType theater);
 ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen=false);
 int Scan_Place_Object(ObjectClass * obj, Cell const & cell, int min_dist = 1, int max_dist = 31);
 void Assign_Houses(void);

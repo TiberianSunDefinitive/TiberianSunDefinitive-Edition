@@ -60,6 +60,8 @@
 #define WS_INTERNET_BUFFER_LEN	768
 
 #define WS_MAX_STATIC_BUFFERS	128
+#define WS_MAX_IN_BUFFERS		4096		// Most datagrams that may wait to be read.
+#define WS_MAX_FETCH			64			// Most datagrams fetched from the socket at once.
 
 #define PLANET_WESTWOOD_HANDLE_MAX 20	// Max length of a WChat handle
 
@@ -94,6 +96,9 @@ class WinsockInterfaceClass {
 			WS_DROP_READ_BUFFER_TOO_SMALL,
 			WS_DROP_SEND_LENGTH,
 			WS_DROP_SEND_ADDRESS,
+			WS_DROP_BAD_SEAL,
+			WS_DROP_SEEN_BEFORE,
+			WS_DROP_QUEUE_FULL,
 			WS_DROP_COUNT
 		};
 
@@ -181,6 +186,11 @@ class WinsockInterfaceClass {
 		*/
 		void *Get_New_Out_Buffer(void);
 		void *Get_New_In_Buffer(void);
+
+		/*
+		**	Puts the packets that wait at the socket among those to be read.
+		*/
+		virtual void Fetch_Packets(void) {}
 
 		/*
 		**	Packet CRCs.

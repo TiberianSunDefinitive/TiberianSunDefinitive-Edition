@@ -18,21 +18,24 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  * Kinds (gpucfx.h GPU_CFX_*):
  *  0 laser beam   xy = (across px, along px), p0 length, p1 core half width (0 or less: no core), p2 glow width, p3 flicker
  *  1 rail core    as 0; sharper core, hotter, colour fringe
- *  2 sonic band   as 0; p2 = wavelength px, p3 = speed px/s
+ *  2 sonic wave   xy = (across px, along px), p0 length, p1/p2 radii at tail/head, p3 phase, p4 spacing px, age = head progress
+ *    coil         p4 = 0, p1 radius, p2 wavelength px, p3 speed px/s
  *  3 curtain      x = -1..1 across, y = 0 (base) .. 1 (top); p0 width px, p1 height px
  *  4 muzzle flash xy = (across px, along px from the muzzle), p0 length, p1 half width, p2 style
  *  5 tracer       xy = (across px, along px from the tail), p0 length, p1 half width
  *  6 puff         xy in radii, p0 radius px, p2 turbulence, p3 warm under-glow 0..1
- *  7 glow dot     xy in radii, p1 core sharpness
+ *  7 glow dot     xy in radii, p1 core sharpness; p3 / p4 of a flier's as kind 35
  *  8 gas cloud    xy in radii (the quad 0.9 as tall as wide, the cell's centre a third of the width below its middle), p0 half width px,
  *                 p2 density, p1 / p3 / p4 the sun in view axes
  *  9 stain        xy in radii, p2 raggedness
  * 10 plasma bolt  xy = (across px, along px from the head backwards), p0 tail length, p1 head radius
- * 11 heat trail   as 5; soft and wide, rippling
+ * 11 heat trail   as 5; soft and wide, rippling; p3 / p4 of a flier's as kind 35
  * 12 spray        xy in radii, p2 droplet count factor
  * 13 mote         xy in radii, twinkling glow; p0 flicker depth, p1 its rate share, p2 = 1 warm core (an ember)
  * 14 ring         xy in radii, p2 band centre (radii), p3 band half width
- * 15 jet          xy = (across px, along px from the nozzle), p0 length, p1 nozzle half width
+ * 15 jet          xy = (across px, along px from the nozzle), p0 length, p1 nozzle half width. A flier's has p2 > 0, the radius of the ring it
+ *                 leaves by, p3 = the angle from that ring's short axis as it is seen to the jet, p4 = half that axis (below 0: the mouth is
+ *                 turned to the viewer), age = what its depth among the fliers is more than its own
  * 16 air cushion  xy in radii (see the branch for p0 .. p4)
  * 17 hover trail  xy = (across px, along px from the stern), p0 length px, p1 width scale, p2 / p3 bits
  * 19 soil         xy in radii (clod, p2 = 0; ground cracks, p2 = 2, age = how far they have run) or across / up a heap of earth (p2 = 1), p0 / p1 / p3 sun in view axes, p4 its level
@@ -49,15 +52,53 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  * 28 crate fx      upright x -1..1 across, y 0 (base) .. 1 (top), p0 mode (0 appear, 1 disappear, 2 capture), p1 width factor
  * 30 shock front   upright piece of an explosion's dust wall: x = angle round the blast (rad), y 0 (ground) .. 1 (top), p0 radius px
  * 31 vein tendril  one cord of a braided tendril: xy = (across px, along px), p0 length, p1 / p2 half width at the start / end,
- *                 p3 cord length before this piece (px), p4 strain 0..1, age = braid shade (1 near side .. 0.7 far side)
+ *                 p3 cord length before this piece (px), p4 strain 0..1, age = braid shade (1 near side .. 0.7 far side),
+ *                 time = game seconds for vehicle grips, -1 for infantry
+ * 37 gas rag       a puff coughed up by a mouth of Tiberium growth (gasfx.cpp): xy in halves of the quad, p0 half its size px, p3 / p4 the mouth from
+ *                 the middle in halves of the quad, texcoord1.w = the mouth's colour (0 green, 1 teal, 2 amber) + its light 0..1. p2 of 8 and up: from
+ *                 the frames of s_cfxGas, p2 = 8 + the puff (0..3) + 4 when mirrored, p1 = how far it is through its frames 0..1 + how bright its motes
+ *                 are (0..15). Else of noise: p2 how much longer it is along the way it was blown, p1 = that way (0..1 of a turn) + its motes;
+ *                 age = how torn it is 0..1
+ * 36 torrent       the flood through a broken dam, every value per corner (GpuCfx_Corners): x = -1..1 across the breach, y = seconds since the
+ *                 water left the lip (below 0 before it), zw = the breach's half width in cells and the flood's strength 0..1, p2 = seconds of the whole fall; age = how far
+ *                 the water's front has come (seconds)
  * 35 contrail      one piece of a trail, every value per corner (GpuCfx_Corners): xy = (across px, along px of the whole trail), zw = half
- *                 width px and strength, age = share of the life gone, texcoord1.w = how torn it is 0..1 (an aircraft flew through); texcoord2.y = 1: a loose puff of it, xy in radii
+ *                 width px and strength, age = share of the life gone, texcoord1.w = how torn it is 0..1 (an aircraft flew through); texcoord2.y = 1: a loose puff of it, xy in radii;
+ *                 p4 = 64 (gpucfx.h GPU_CFX_FLIER): covered by the fliers too, p3 = what its depth among them is more than its own
+ * 38 lamp dust     extremely light atmospheric air shimmer and drifting dust motes beneath visible lamp posts (structfx.cpp): xy in radii (-1..1),
+ *                 p0 / p1 = screen wind drift speed, p2 = mode (0 twin intact, 1 twin damaged, 2 single street lamp), p3 = twinkle scale,
+ *                 p4 = quad half-width px, age = quad half-height px
+ * 39 bird          oriented silhouette (GpuCfx_Oriented): xy = (across px, along px forward), p0 = half wingspan px, p1 = flap [-1..1] (or < -50 for soft shadow),
+ *                 p2 = species (0 jay, 1 raven, 2 gull, 3 eagle, 4 goose), p3 = bank roll [-1..1], p4 = accent strength [0..1] (or flap [-1..1] in shadow mode)
+ * 40 emp dome      volumetric 3D electrical plasma ball / hemisphere expanding to the pulse's full effect area (shaderfx.cpp Draw_Emp_Pulses):
+ *                 xy = normalized dome ground radii (-1.04..1.04, r == 1.0 exact outer boundary), p0 = current ball radius px,
+ *                 p1 = secondary concentric surge wave radius (0..1.02), p2 = central detonation core radius (0..0.48),
+ *                 p3 = flash scale (1 normal, 0.5 reduced flashes), p4 = boundary lock surge (0..1), age = normalized burst age (0..1)
+ * 41 nuke fx       multi-stage nuclear detonation demo shapes (shaderfx.cpp Draw_Nuke_Detonations, p2 selects submode):
+ *                 p2 = 0: 3D boiling Ground Zero fireball hemisphere (xy in -1.04..1.04, p0 radius px, p1 cooling 0..1, p3 flash, p4 double-flash)
+ *                 p2 = 1: full-AOE supersonic Mach shock dome & Wilson vapor cloud (xy in -1.04..1.04, p0 radius px, p1 Wilson vapor, p3 flash, p4 boundary surge)
+ *                 p2 = 2: molten trinitite crater & radial blast scorch apron (xy in -1..1, p0 radius px, p1 molten glow 0..1, p3/p4 sun dir)
+ *                 p2 = 3/4: towering 3D toroidal rising mushroom cloud (x in -1..1, y in 0..1; p0 cap center y, p1 internal fire heat, p3/p4 sun view dir)
+ * 42 liqtib fx     C&C 3-inspired Liquid Tiberium ("Ichor-LQ") missile blast demo shapes (shaderfx.cpp Draw_LiqTib_Detonations, p2 selects submode):
+ *                 p2 = 0: 3D boiling pressurized Liquid-Ichor & dark crystal-crust dome (xy in -1.04..1.04, p0 radius px, p1 cooling 0..1, p3 flash, p4 surge)
+ *                 p2 = 1: full-AOE (11-cell) neon-emerald exothermic shock dome & catalyst ripple (xy in -1.04..1.04, p0 radius px, p1 inner ripple, p3 flash, p4 surge)
+ *                 p2 = 2: bubbling Liquid-Ichor crater cauldron & radial crystal-vein fracture apron (xy in -1..1, p0 radius px, p1 ichor glow 0..1, p3/p4 sun dir)
+ *                 p2 = 3: 30-deg 3D raymarched Sarajevo emerald sky-pillar & dual-torus toxic aerosol vortex plume (x in -1..1, y in 0..1; p0 hw px, p1 lum, p3 sun_x, p4 aspect)
+ * 43 crowd         urban pedestrian figure, ground shadow, fallen casualty, or sprite accessory overlay (gpucrowds.cpp): p2 = mode (0 upright
+ *                 figure x -1..1 y 0..1, 1 elliptical ground shadow xy in radii, 2 fallen/squished/melted casualty xy in radii, 3 standalone rain
+ *                 umbrella / burn flame overlay above a real pedestrian sprite x -1..1 y 0..1), p0 = height/size px, p1 = stride -1..1,
+ *                 p3 = posture or death kind (0 calm/collapse, 1 sprint/fling, 2 cower/burn, 3 burning, 4 zap, 5 melt/squish),
+ *                 p4 = umbrella & facing sign (abs > 0.15 carries umbrella, sign gives horizontal lean)
  */
 SAMPLER2D(s_cfxDepth, 0);
 SAMPLER2D(s_cfxGround, 1);
+SAMPLER2D(s_cfxGas, 2);		// Four puffs of gas, 48 frames each (gpucfx.h GPU_CFX_GAS_*): r lit from above, g from below, b by the sky, a how much it covers.
+SAMPLER2D(s_cfxAir, 3);		// The depth of what flies, alone (gpusprite.h GpuSprite_Set_Air_Cover).
+uniform vec4 u_cfxAir;		// xy = where it lies on this target, zw = 1 / its size here, 0 = there is none this frame.
 uniform vec4 u_cfxDepth;	// xy = world target top left (frame pixels), zw = 1 / its size.
-uniform vec4 u_cfxMode;		// x = 1: test the clip depth against s_cfxDepth (LIGHT list); y = 1: glow cores keep their hue (Light blending not Additive).
-uniform vec4 u_cfxGround;	// xy = 1 / terrain copy size, z = 1 when terrain copy is valid, w = 1 if originBottomLeft.
+uniform vec4 u_cfxMode;		// x = 1: test the clip depth against s_cfxDepth (LIGHT list); y = 1: glow cores keep their hue (Light blending not Additive);
+							// z = world pixels per target pixel (GROUND and WORLD lists; below 1 while HD art draws the world at 2x or 4x).
+uniform vec4 u_cfxGround;	// xy = 1 / terrain copy size in world pixels, z = 1 when terrain copy is valid, w = 1 if originBottomLeft.
 
 float Hash12(vec2 p)
 {
@@ -100,6 +141,313 @@ float Bolt_Kink(float x, float s)
 float Bit(float x, float i)
 {
 	return mod(floor(x / exp2(i)), 2.0);
+}
+
+float Hash13(vec3 p3)
+{
+	p3 = fract(p3 * 0.1031);
+	p3 += dot(p3, p3.zyx + 31.32);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+float Noise3(vec3 p)
+{
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	vec3 u = f * f * (3.0 - 2.0 * f);
+	float n000 = Hash13(i);
+	float n100 = Hash13(i + vec3(1.0, 0.0, 0.0));
+	float n010 = Hash13(i + vec3(0.0, 1.0, 0.0));
+	float n110 = Hash13(i + vec3(1.0, 1.0, 0.0));
+	float n001 = Hash13(i + vec3(0.0, 0.0, 1.0));
+	float n101 = Hash13(i + vec3(1.0, 0.0, 1.0));
+	float n011 = Hash13(i + vec3(0.0, 1.0, 1.0));
+	float n111 = Hash13(i + vec3(1.0, 1.0, 1.0));
+	float nx00 = mix(n000, n100, u.x);
+	float nx10 = mix(n010, n110, u.x);
+	float nx01 = mix(n001, n101, u.x);
+	float nx11 = mix(n011, n111, u.x);
+	return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+// 3D convex cauliflower/cumulus billow noise: rounded protruding 3D domes separated by deep tight creases.
+float Billow3(vec3 p)
+{
+	float b0 = 1.0 - abs(2.0 * Noise3(p) - 1.0);
+	float b1 = 1.0 - abs(2.0 * Noise3(p * 2.13 + vec3(3.7, 7.1, 1.9)) - 1.0);
+	return 0.64 * b0 + 0.36 * b1;
+}
+
+// Lightweight 1-octave 3D shadow density probe for Nuke_Mushroom_Field3D (avoids HLSL ?: evaluating all octaves).
+float Nuke_Shadow_Dens3D(vec3 P, float prog, float cap_y, vec3 sd3)
+{
+	if (P.y < 0.008 || P.y > cap_y + 0.52) {
+		return 0.0;
+	}
+	float r_xz = length(P.xz);
+	float R_maj = 0.41 + 0.13 * smoothstep(0.0, 0.72, prog);
+	float R_tub = 0.175 + 0.040 * smoothstep(0.0, 0.72, prog);
+	float d_torus = length(vec2(r_xz - R_maj, (P.y - cap_y) * 1.18)) - R_tub;
+	vec2 dq = vec2(r_xz / max(R_maj * 0.96, 0.12), (P.y - (cap_y + R_tub * 0.60)) / max(R_tub * 1.05, 0.08));
+	float d_cap_base = min(d_torus, (length(dq) - 1.0) * R_tub);
+	float under_hollow = R_tub * 0.70 - length(vec2((r_xz - R_maj * 0.48) * 0.86, (P.y - (cap_y - R_tub * 0.52)) * 1.25));
+	d_cap_base = max(d_cap_base, under_hollow * 0.74);
+
+	float stem_r = 0.118 + 0.024 * prog + 0.18 * exp(-P.y / 0.12) + 0.078 * smoothstep(cap_y - R_tub - 0.18, cap_y + 0.02, P.y);
+	float d_stem_base = max(r_xz - stem_r, max(0.015 - P.y, P.y - (cap_y + R_tub * 0.40)));
+	float d_dust = length(vec2(r_xz - (0.34 + 0.15 * prog), (P.y - 0.062) * 1.55)) - 0.072 * (1.0 - 0.26 * prog);
+
+	float min_c = min(min(d_cap_base, d_stem_base), d_dust);
+	if (min_c > 0.24) {
+		return 0.0;
+	}
+	float expand_k = 1.0 - 0.30 * prog;
+	vec3 P_cap = vec3(P.x * expand_k, (P.y - cap_y) * (1.0 - 0.18 * prog) + cap_y - prog * 0.48, P.z * expand_k);
+	float b0 = 1.0 - abs(2.0 * Noise3(P_cap * 3.10 + sd3) - 1.0);
+	return smoothstep(0.0, 0.130, -(min_c - 0.105 * (b0 - 0.38)));
+}
+
+// Evaluates 3D nuclear mushroom cloud density & part weights in ISOTROPIC 3D coordinates
+// P = (X_right, Y_up, Z_toward_viewer) where 1.0 unit == plume_hw screen pixels in every axis!
+// Returns vec4(density, fire_core, collar_weight, dust_skirt_weight).
+vec4 Nuke_Mushroom_Field3D(vec3 P, float prog, float cap_y, float t, vec3 sd3)
+{
+	if (P.y < 0.008 || P.y > cap_y + 0.52) {
+		return vec4(0.0, 0.0, 0.0, 0.0);
+	}
+	float r_xz = length(P.xz);
+
+	// 1. Wide overhanging 3D Toroidal vortex mushroom cap + multi-lobed upper crown + recessed 3D underside throat.
+	float R_maj = 0.41 + 0.13 * smoothstep(0.0, 0.72, prog);
+	float R_tub = 0.175 + 0.040 * smoothstep(0.0, 0.72, prog);
+	vec2 tq = vec2(r_xz - R_maj, (P.y - cap_y) * 1.18);
+	float d_torus = length(tq) - R_tub;
+
+	// Upper central 3D crown dome bridging across the top of the torus while keeping the underside ring hollow.
+	vec2 dq = vec2(r_xz / max(R_maj * 0.96, 0.12), (P.y - (cap_y + R_tub * 0.60)) / max(R_tub * 1.05, 0.08));
+	float d_crown = (length(dq) - 1.0) * R_tub;
+	float d_cap_base = min(d_torus, d_crown);
+	// Carve concave 3D underside hollow beneath the torus ring (outside the central stem) so 30-deg camera sees up inside it!
+	float under_hollow = R_tub * 0.70 - length(vec2((r_xz - R_maj * 0.48) * 0.86, (P.y - (cap_y - R_tub * 0.52)) * 1.25));
+	d_cap_base = max(d_cap_base, under_hollow * 0.74);
+
+	// 2. Tall slender 3D Cylindrical helical updraft stem (~4.5x narrower than cap!) plugging UP into the 3D torus throat.
+	float stem_top = cap_y + R_tub * 0.40;
+	float root_fl = 0.18 * exp(-P.y / 0.12);
+	float neck_fl = 0.078 * smoothstep(cap_y - R_tub - 0.18, cap_y + 0.02, P.y);
+	float stem_r = 0.118 + 0.024 * prog + root_fl + neck_fl;
+	vec2 stem_sway = vec2(sin(P.y * 3.4 - t * 1.2 + sd3.x), cos(P.y * 2.9 - t * 0.9 + sd3.z)) * 0.020 * smoothstep(0.08, 0.42, P.y);
+	float r_stem = length(P.xz - stem_sway);
+	float d_stem_base = max(r_stem - stem_r, max(0.015 - P.y, P.y - stem_top));
+
+	// 3. True 3D ring-torus Wilson condensation collar around the exposed upper stem (foreshortened into a 2:1 3D ellipse!).
+	float collar_vis = smoothstep(0.10, 0.24, prog) * (1.0 - smoothstep(0.64, 0.90, prog));
+	float collar_R = 0.29 + 0.058 * prog;
+	float collar_Y = cap_y - R_tub - 0.115;
+	float d_collar = 1.0;
+	if (collar_vis > 0.01 && collar_Y > 0.16) {
+		d_collar = length(vec2(r_xz - collar_R, (P.y - collar_Y) * 1.85)) - 0.038 * collar_vis;
+	}
+
+	// 4. True 3D ground afterwind dust torus resting flat on the Y = 0 ground plane around the stem foot.
+	float dust_R = 0.34 + 0.15 * prog;
+	float d_dust = length(vec2(r_xz - dust_R, (P.y - 0.062) * 1.55)) - 0.072 * (1.0 - 0.26 * prog);
+
+	// Generous coarse bound (>= max displacement 0.22) so protruding 3D cauliflower domes are never flat-clipped!
+	float min_coarse = min(min(d_cap_base, d_stem_base), min(d_collar, d_dust));
+	if (min_coarse > 0.30) {
+		return vec4(0.0, 0.0, 0.0, 0.0);
+	}
+
+	// Pure isotropic 3D Cartesian cauliflower domes (zero rad_dir / polar stretching -> round 3D cumulus puffs everywhere!).
+	float expand_k = 1.0 - 0.30 * prog;
+	vec3 P_cap = vec3(P.x * expand_k, (P.y - cap_y) * (1.0 - 0.18 * prog) + cap_y - prog * 0.48, P.z * expand_k);
+	float b_cap = Billow3(P_cap * 3.10 + sd3);
+	float b_cap_mid = Billow3(P_cap * 6.40 - sd3.zxy + vec3(0.0, -prog * 0.35, 0.0));
+	float b_cap_floret = 1.0 - abs(2.0 * Noise3(P_cap * 12.8 + sd3.yxz) - 1.0);
+	float macro_3d = Noise3(P_cap * 1.75 + sd3.zyx);
+	float disp_cap = 0.115 * (b_cap - 0.36) + 0.052 * (macro_3d - 0.45) + 0.048 * (b_cap_mid - 0.42) + 0.025 * (b_cap_floret - 0.45);
+	float sdf_cap = d_cap_base - disp_cap;
+
+	// Singularity-free 3D Cartesian helical stem billows (bounded twist by prog, never unbounded match clock t).
+	float tw_ang = P.y * 2.6 - prog * 3.2;
+	float cs_t = cos(tw_ang);
+	float sn_t = sin(tw_ang);
+	vec2 xz_stem = P.xz - stem_sway;
+	vec3 P_stem = vec3(
+		xz_stem.x * cs_t - xz_stem.y * sn_t,
+		P.y * 0.95 - prog * 1.35,
+		xz_stem.x * sn_t + xz_stem.y * cs_t
+	);
+	float b_stem = Billow3(P_stem * 5.4 + sd3.yzx);
+	float sdf_stem = d_stem_base - 0.054 * (b_stem - 0.38);
+
+	// 3D collar & ground dust ring billow break-up (driven by bounded prog, never unbounded match clock t).
+	float sdf_collar = d_collar - 0.026 * (b_cap - 0.45);
+	vec3 P_dust = vec3(P.x * 4.2, P.y * 6.0 - prog * 0.9, P.z * 4.2);
+	float b_dust = Billow3(P_dust + sd3);
+	float sdf_dust = d_dust - 0.050 * (b_dust - 0.40);
+
+	float dens_cap = smoothstep(0.0, 0.135, -sdf_cap);
+	float dens_stem = smoothstep(0.0, 0.088, -sdf_stem);
+	float dens_col = smoothstep(0.0, 0.048, -sdf_collar) * 0.88 * collar_vis;
+	float dens_dst = smoothstep(0.0, 0.080, -sdf_dust) * 0.80 * (1.0 - 0.30 * prog);
+
+	float total_dens = max(max(dens_cap, dens_stem), max(dens_col, dens_dst));
+	if (total_dens <= 0.002) {
+		return vec4(0.0, 0.0, 0.0, 0.0);
+	}
+
+	// Internal 3D thermonuclear plasma core (inside the 3D torus tube, underside vortex throat, and stem centerline).
+	float torus_core = exp(-dot(tq, tq) / max(R_tub * R_tub * 0.62, 0.005)) * dens_cap;
+	float stem_core = exp(-(r_stem * r_stem) / max(stem_r * stem_r * 0.58, 0.003)) * dens_stem * smoothstep(0.02, 0.22, P.y);
+	// Deep 3D creases between protruding cauliflower domes expose fierce glowing nuclear fire from inside!
+	float crease_fire = clamp(1.08 - b_cap * 1.42, 0.0, 1.0) * dens_cap * 0.82
+		+ clamp(1.05 - b_stem * 1.38, 0.0, 1.0) * dens_stem * 0.65;
+	float fire_core = max(torus_core, stem_core * 0.92) * (0.58 + 0.78 * clamp(1.12 - b_cap, 0.0, 1.0)) + crease_fire;
+
+	float w_col = clamp(dens_col / max(total_dens, 0.01), 0.0, 1.0) * (1.0 - dens_cap * 0.8);
+	float w_dst = clamp(dens_dst / max(total_dens, 0.01), 0.0, 1.0) * (1.0 - max(dens_cap, dens_stem) * 0.75);
+	return vec4(total_dens, fire_core, w_col, w_dst);
+}
+
+// Signed distance to a 3D starburst cluster of 19 tilted hexagonal emerald Tiberium crystal monoliths
+// erupting radially out of Ground Zero (pure O(1) angular sector folding — zero Noise3 calls, zero smoke!).
+float LiqTib_Crystal_Cluster_Sdf3D(vec3 P, float crystal_grow, vec3 sd3)
+{
+	if (P.y < 0.0 || P.y > 0.50 || crystal_grow <= 0.01) {
+		return 1.0;
+	}
+	float r_xz = length(P.xz);
+	if (r_xz > 0.64) {
+		return r_xz - 0.54;
+	}
+
+	// 1. Primary central tilted hexagonal emerald crystal monolith.
+	vec3 P0 = vec3(P.x - P.y * 0.11, P.y, P.z - P.y * 0.08);
+	float h0 = 0.42 * crystal_grow;
+	float hex0 = max(abs(P0.x), abs(P0.z) * 0.8660254 + abs(P0.x) * 0.50);
+	float u0 = clamp(P.y / max(h0, 0.01), 0.0, 1.0);
+	float w0 = 0.058 * (1.0 - 0.28 * u0) * clamp((h0 - P.y) * 5.2, 0.0, 1.0);
+	float d_c0 = max(hex0 - w0, P.y - h0);
+
+	// 2. Inner ring of 7 tilted 3D hexagonal crystal spires jutting outward at 25..42 degrees.
+	float ang = atan2(P.z, P.x);
+	float sec_w1 = 0.8975979;
+	float ang1 = ang + sd3.x * 0.4;
+	float sec1 = floor(ang1 / sec_w1 + 0.5);
+	float a1 = ang1 - sec1 * sec_w1;
+	float h1a = fract(sin(sec1 * 127.1 + sd3.y) * 43758.5453);
+	float h1b = fract(sin(sec1 * 269.5 + sd3.z) * 24634.6345);
+	float rad1 = r_xz * cos(a1);
+	float lat1 = r_xz * sin(a1);
+	float rb1 = 0.065 + 0.055 * h1b;
+	float tilt1 = 0.44 + 0.28 * h1a;
+	float sx1 = sin(tilt1);
+	float cx1 = cos(tilt1);
+	float sal1 = (rad1 - rb1) * sx1 + P.y * cx1;
+	float spr1 = (rad1 - rb1) * cx1 - P.y * sx1;
+	float len1 = (0.28 + 0.16 * h1a) * crystal_grow;
+	float hex1 = max(abs(lat1), abs(spr1) * 0.8660254 + abs(lat1) * 0.50);
+	float w1 = (0.040 + 0.014 * h1b) * (1.0 - 0.26 * clamp(sal1 / max(len1, 0.01), 0.0, 1.0)) * clamp((len1 - sal1) * 5.6, 0.0, 1.0);
+	float d_c1 = max(hex1 - w1, max(-sal1, sal1 - len1));
+
+	// 3. Outer ring of 11 steeper jagged emerald crystal spikes jutting out at 46..64 degrees.
+	float sec_w2 = 0.5711986;
+	float ang2 = ang + 0.33 + sd3.z * 0.3;
+	float sec2 = floor(ang2 / sec_w2 + 0.5);
+	float a2 = ang2 - sec2 * sec_w2;
+	float h2a = fract(sin(sec2 * 173.3 + sd3.x) * 31415.9265);
+	float h2b = fract(sin(sec2 * 311.7 + sd3.y) * 19283.7463);
+	float rad2 = r_xz * cos(a2);
+	float lat2 = r_xz * sin(a2);
+	float rb2 = 0.18 + 0.14 * h2b;
+	float tilt2 = 0.80 + 0.30 * h2a;
+	float sx2 = sin(tilt2);
+	float cx2 = cos(tilt2);
+	float sal2 = (rad2 - rb2) * sx2 + P.y * cx2;
+	float spr2 = (rad2 - rb2) * cx2 - P.y * sx2;
+	float len2 = (0.17 + 0.13 * h2a) * crystal_grow;
+	float hex2 = max(abs(lat2), abs(spr2) * 0.8660254 + abs(lat2) * 0.50);
+	float w2 = (0.030 + 0.012 * h2b) * clamp((len2 - sal2) * 6.2, 0.0, 1.0);
+	float d_c2 = max(hex2 - w2, max(-sal2, sal2 - len2));
+
+	return min(d_c0, min(d_c1, d_c2));
+}
+
+// Smoke-free 3D C&C 3 Liquid Tiberium ("Ichor-LQ") Eruption Field in isotropic 3D coordinates
+// P = (X_right, Y_up, Z_toward_viewer) where 1.0 unit == plume_hw screen pixels:
+//   x = solid 3D faceted crystal spire SDF (< 0 inside crystal),
+//   y = 3D pressurized liquid-ichor splash crown & fountain ligament emission,
+//   z = soaring 3D Sarajevo triple-helix ion-plasma sky-beacon & fluted vertical aurora emission,
+//   w = 3 razor-thin 3D foreshortened horizontal supersonic catalyst shock-halos.
+vec4 LiqTib_Pillar_Field3D(vec3 P, float prog, float crystal_grow, float splash_env, float pillar_top, vec3 sd3)
+{
+	if (P.y < 0.004 || P.y > pillar_top + 0.10) {
+		return vec4(1.0, 0.0, 0.0, 0.0);
+	}
+	float r_xz = length(P.xz);
+
+	// 1. 3D Faceted Emerald Crystal Spire Cluster at Ground Zero.
+	float d_cryst = LiqTib_Crystal_Cluster_Sdf3D(P, crystal_grow, sd3);
+
+	// 2. 3D Parabolic Pressurized Liquid-Ichor Splash Crown & Fountain Jets (no smoke — pure liquid ligaments & droplets!).
+	float liq_emit = 0.0;
+	if (splash_env > 0.015 && P.y < 0.62 && r_xz < 0.88) {
+		float sp_u = clamp(prog / 0.58, 0.0, 1.0);
+		float r_crown = 0.06 + (0.20 + 0.58 * sp_u) * sqrt(max(P.y, 0.0) * 1.85);
+		float y_crown = 0.14 + 0.44 * splash_env;
+		float d_sheet = max(abs(r_xz - r_crown) - 0.032, P.y - y_crown);
+		if (d_sheet < 0.065) {
+			float n_liq = 1.0 - abs(2.0 * Noise3(vec3(P.x * 9.5, P.y * 5.2 - prog * 11.0, P.z * 9.5) + sd3) - 1.0);
+			float lig = pow(clamp(n_liq, 0.0, 1.0), 2.5);
+			liq_emit = lig * smoothstep(0.060, 0.0, d_sheet) * splash_env * 1.65;
+		}
+	}
+
+	// 3. Towering Sarajevo Triple-Helix Emerald Ion-Plasma Sky-Beacon & Translucent Vertical Aurora Sheath
+	// (TAPERS UPWARD to a sharp orbital beacon spire — NEVER widens into a mushroom cap!).
+	float beacon_emit = 0.0;
+	float taper = 1.0 - 0.55 * smoothstep(0.12, pillar_top, P.y);
+	float base_flare = 0.10 * exp(-P.y / 0.13);
+	float sheath_r = 0.24 * taper + base_flare;
+	if (r_xz < sheath_r + 0.08) {
+		float v_fade = smoothstep(pillar_top + 0.06, pillar_top - 0.24, P.y);
+		float core_beam = exp(-(r_xz * r_xz) / max(0.0026 * taper * taper + 0.0004, 0.0004)) * 1.55;
+
+		float hel_a = P.y * 6.4 - prog * 10.5 + sd3.x;
+		float hel_r = (0.066 + 0.020 * sin(P.y * 3.8 - prog * 5.0)) * taper + base_flare * 0.65;
+		float dh1 = length(P.xz - vec2(cos(hel_a), sin(hel_a)) * hel_r);
+		float dh2 = length(P.xz - vec2(cos(hel_a + 2.094395), sin(hel_a + 2.094395)) * hel_r);
+		float dh3 = length(P.xz - vec2(cos(hel_a + 4.188790), sin(hel_a + 4.188790)) * hel_r);
+		float d_hel = min(dh1, min(dh2, dh3));
+		float hel_strands = exp(-(d_hel * d_hel) / max(0.0015 * taper + 0.0003, 0.0003)) * 1.35;
+
+		float n_aur = 1.0 - abs(2.0 * Noise3(vec3(P.x * 8.2, P.y * 2.0 - prog * 7.5, P.z * 8.2) + sd3.yzx) - 1.0);
+		float aurora = pow(clamp(n_aur, 0.0, 1.0), 2.8) * exp(-r_xz / max(0.105 * taper + base_flare * 0.75, 0.025)) * 0.95;
+
+		beacon_emit = (core_beam + hel_strands + aurora) * v_fade;
+	}
+
+	// 4. Three Razor-Thin 3D Foreshortened Horizontal Supersonic Catalyst Energy Shock-Halos (pure plasma, zero puffy smoke!).
+	float halo_emit = 0.0;
+	if (P.y < 1.02) {
+		float R_a = 0.20 + 0.68 * smoothstep(0.0, 0.78, prog);
+		vec2 qa = vec2(r_xz - R_a, (P.y - 0.075) * 2.8);
+		float ha = exp(-dot(qa, qa) / 0.0018) * (1.0 - 0.42 * prog);
+
+		float R_b = 0.14 + 0.46 * smoothstep(0.04, 0.84, prog);
+		vec2 qb = vec2(r_xz - R_b, (P.y - 0.46) * 3.0);
+		float hb = exp(-dot(qb, qb) / 0.0014) * smoothstep(0.04, 0.16, prog) * (1.0 - 0.36 * prog);
+
+		float R_c = 0.10 + 0.30 * smoothstep(0.10, 0.90, prog);
+		vec2 qc = vec2(r_xz - R_c, (P.y - 0.88) * 3.2);
+		float hc = exp(-dot(qc, qc) / 0.0011) * smoothstep(0.10, 0.24, prog) * (1.0 - 0.32 * prog);
+
+		halo_emit = (ha + hb * 0.92 + hc * 0.85) * 1.30;
+	}
+
+	return vec4(d_cryst, liq_emit, beacon_emit, halo_emit);
 }
 
 // Height of a goo blob at p (radii, ground axes): a dome thinning to the rim with a slow thick ripple drifting on it.
@@ -152,17 +500,17 @@ float Ends(float along, float len, float soft)
 	return clamp((along + soft) / soft, 0.0, 1.0) * clamp((len + soft - along) / soft, 0.0, 1.0);
 }
 
-// Top-down world-target pixel coordinate from gl_FragCoord.xy (handles originBottomLeft cleanly).
+// Top-down world pixel coordinate from gl_FragCoord.xy (handles originBottomLeft cleanly).
 vec2 Cfx_Frag_Px(vec2 raw_frag)
 {
-	vec2 fp = raw_frag;
+	vec2 fp = raw_frag * u_cfxMode.z;
 	if (u_cfxGround.w > 0.5 && u_cfxGround.y > 0.0) {
 		fp.y = (1.0 / u_cfxGround.y) - fp.y;
 	}
 	return fp;
 }
 
-// Converts a top-down world-target pixel coordinate to UV on s_cfxGround.
+// Converts a top-down world pixel coordinate to UV on s_cfxGround.
 vec2 Cfx_Ground_Uv(vec2 px)
 {
 	vec2 uv = px * u_cfxGround.xy;
@@ -293,14 +641,36 @@ float Burrow_Height(
 	return H;
 }
 
+// Distance from point pt to line segment [a, b] (used by kind 39 crowd capsules).
+float Crowd_Seg_Dist(vec2 pt, vec2 a, vec2 b)
+{
+	vec2 ba = b - a;
+	float denom = max(dot(ba, ba), 1.0e-5);
+	float h = clamp(dot(pt - a, ba) / denom, 0.0, 1.0);
+	return length(pt - a - ba * h);
+}
+
 void main()
 {
 	float kind = v_texcoord1.x;
-	if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0 && !(kind > 20.5 && kind < 21.5)) {
+	if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0 && !(kind > 20.5 && kind < 21.5) && kind < 36.5) {
 		vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
 		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 			float buf_z = texture2DLod(s_cfxDepth, uv, 0.0).r;
 			if (!(v_texcoord2.x < buf_z)) {
+				discard;
+			}
+		}
+	}
+
+	// What comes out of a flier is covered by the fliers that are nearer: its own hull first of all.
+	if (u_cfxAir.z > 0.0 && v_texcoord2.x > 0.0) {
+		bool jet = kind > 14.5 && kind < 15.5 && v_texcoord2.y > 0.0;
+		bool other = v_texcoord2.w > 63.5 && v_texcoord2.w < 64.5 && ((kind > 6.5 && kind < 7.5) || (kind > 10.5 && kind < 11.5) || (kind > 34.5 && kind < 35.5));
+		if (jet || other) {
+			vec2 uv = (floor(gl_FragCoord.xy) - u_cfxAir.xy + 0.5) * u_cfxAir.zw;
+			float own = v_texcoord2.x + (jet ? v_texcoord1.z : v_texcoord2.z) / 65535.0;
+			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0 && !(own < texture2DLod(s_cfxAir, uv, 0.0).r)) {
 				discard;
 			}
 		}
@@ -316,6 +686,7 @@ void main()
 	float p3 = v_texcoord2.z;
 	vec3 col = v_color0.rgb;
 	float a = 0.0;
+	float texel = abs(dFdx(v_texcoord0.x));		// Local x across one target pixel (kind 37), taken outside the branches.
 
 	if (kind < 1.5) {
 		// Beams: hot white core, coloured glow falling off softly, energy flicker along the beam.
@@ -330,8 +701,29 @@ void main()
 		vec3 hot = mix(col, vec3(1.0, 1.0, 1.0), clamp(core * (0.85 + 0.15 * rail), 0.0, 1.0));
 		col = hot;
 		a = clamp(lum, 0.0, 1.0) * ends;
+	} else if (kind < 2.5 && v_texcoord2.w > 0.0) {
+		float u = clamp(p.y / max(p0, 1.0), 0.0, 1.0);
+		float radius = mix(p1, p2, u);
+		float x = p.x / radius;
+		float bow = 0.47 * x * x * radius;
+		float along = (p.y + bow) / v_texcoord2.w - p3;
+		// Each compression has a rounded leading lip and a longer, translucent wake.
+		float cycle = fract(along + 0.67) - 0.67;
+		float lip = exp(-cycle * cycle * 115.0);
+		float wake = exp(-cycle * cycle * (cycle < 0.0 ? 8.0 : 48.0));
+		float mist = Noise(vec2(x * 2.4 + seed * 17.0, p.y * 0.08 - t * 4.0));
+		float edge = abs(x) + 0.08 * (mist - 0.5);
+		float body = 1.0 - smoothstep(0.68, 1.0 + 0.12 * wake, edge);
+		float halo = exp(-1.65 * x * x);
+		float front = (p.y - p0 + bow) / radius;
+		float cap = (1.0 - smoothstep(0.0, 0.44, front)) * smoothstep(-0.65, 0.0, (p.y - bow) / radius);
+		float crest = max(lip, exp(-front * front * 9.0));
+		float energy = 0.23 + 0.37 * wake + 0.30 * crest + 0.16 * mist;
+		float hot = 0.48 * crest + 0.26 * wake + 0.32 * u * age;
+		col = mix(col, vec3(0.98, 1.0, 1.0), clamp(hot, 0.0, 1.0) * body);
+		a = min(1.0, body * energy + 0.13 * halo) * cap;
 	} else if (kind < 2.5) {
-		// Sonic band: pressure fronts travelling along the wave, soft across.
+		// Firestorm generator coils.
 		float d = abs(p.x) / max(p1, 0.5);
 		float across = exp(-d * d * 2.2);
 		float bands = 0.55 + 0.45 * sin(6.2831 * (p.y - t * p3) / max(p2, 1.0));
@@ -501,6 +893,15 @@ void main()
 		float core = exp(-dot(p, p) / max(p1 * p1 * 0.8, 0.3));
 		col = mix(col, vec3(1.0, 0.97, 0.88), clamp(core + (1.0 - u) * plume * 0.4, 0.0, 1.0));
 		a = clamp(plume + core * 1.2, 0.0, 1.0) * Ends(p.y, p0, 1.5);
+		float m = v_texcoord2.w;
+		if (p2 > 0.0 && m >= 0.0) {
+			// The near wall of the ring hides all but what comes out below its lower edge, the near half of the mouth's ellipse; the jet starts at the lowest point of it.
+			float c = cos(p3);
+			float s = sin(p3);
+			float ex = (p.x * c - p.y * s) / p2;
+			float ey = p.y * c + p.x * s;
+			a *= smoothstep(-0.25, 0.5, ey + m - m * sqrt(max(1.0 - ex * ex, 0.0)));
+		}
 	} else if (kind < 16.5) {
 		// Air blast under a hover craft (shaderfx.cpp Hover_Cushion). It leaves the hull's outline (an
 		// ellipse along the craft's facing; the 0.38 / 0.25 radii copy ShaderFxLook::Cushion HULL_*),
@@ -573,8 +974,9 @@ void main()
 		float skirt_mist = smoothstep(0.48, 0.90, spray_n * 0.65 + swell_n * 0.45) * exp(-pow((rim - 0.06) / 0.08, 2.0)) * 0.78;
 		float wfoam = clamp((foam_patch + skirt_mist) * dirw, 0.0, 1.0) * edge;
 		float trough = (1.0 - smoothstep(0.0, 0.34, rim)) * (0.26 + 0.14 * (1.0 - swell_n)) * edge;
-		vec3 trough_col = vec3(0.06, 0.20, 0.30);
-		vec3 wcol = vec3(0.86, 0.94, 0.99);
+		float wshade = clamp(1.0 - age, 0.25, 1.0);
+		vec3 trough_col = vec3(0.06, 0.20, 0.30) * wshade;
+		vec3 wcol = vec3(0.86, 0.94, 0.99) * wshade;
 
 		float s = v_color0.a * level;
 		float la = dust * (1.0 - water) * s;
@@ -589,6 +991,1499 @@ void main()
 		vec3 rgb = (dcol * la + wcol * wa + trough_col * da) * scale_a;
 		gl_FragColor = vec4(rgb, alpha);
 		return;
+	} else if (kind > 42.5) {
+		// Render-only urban pedestrian crowd figure, ground shadow, and fallen/blasted/squished casualty (gpucrowds.cpp).
+		float p4 = v_texcoord2.w;
+		float px_h = max(p0, 6.0);
+		float aa = clamp(1.15 / px_h, 0.03, 0.14);
+
+		if (p2 >= 2.5) {
+			// Mode 3: standalone rain umbrella canopy (0 = HD 3D ray-cast, 1 = classic 8-bit 1x pixel-art)
+			// or burning flame overlay (3) layered over real CIV1..3 / TKCIV1..3 sprites.
+			if (p3 >= 2.5) {
+				// Flickering flame tongues over a burning pedestrian sprite.
+				float fl_n = Fbm(vec2(p.x * 4.5 + seed * 19.0, p.y * 4.5 - t * 9.5));
+				float fl_env = (1.0 - smoothstep(0.16, 0.56, abs(p.x))) * smoothstep(0.15, 0.50, p.y) * (1.0 - smoothstep(0.75, 1.02, p.y));
+				float flame = smoothstep(0.28, 0.78, fl_n + fl_env * 0.55) * fl_env;
+				col = mix(vec3(0.96, 0.34, 0.06), vec3(1.0, 0.90, 0.42), clamp(flame * 1.4, 0.0, 1.0));
+				a = clamp(flame * 0.92, 0.0, 1.0);
+			} else if (p3 >= 0.5) {
+				// Classic 8-bit 1x pixel-art umbrella matched to original stock SHP civilians:
+				// quantized strictly to the 1x game-pixel grid, 1-px dark ink outline, 4-stop stepped palette + 2x2 dither, zero 3D gloss.
+				float qw = max(floor(px_h * 0.90 + 0.5), 12.0);
+				float qh = max(floor(px_h + 0.5), 14.0);
+				vec2 pix = floor(vec2((p.x * 0.5 + 0.5) * qw, p.y * qh));
+				float lean_px = floor(clamp(p4, -1.0, 1.0) * 1.2 + 0.5);
+				float cx = floor(qw * 0.5) + lean_px;
+				float cy = floor(qh * 0.64);
+				vec2 dpx = pix - vec2(cx, cy);
+				float adx = abs(dpx.x);
+				float dy = dpx.y;
+
+				// 13x7 px Westwood-proportioned dome arch with 3-lobe scalloped lower brim.
+				float top_y = (adx <= 6.0) ? floor(4.15 * sqrt(max(0.0, 1.0 - (adx * adx) / 39.5)) + 0.35) : -99.0;
+				float in_dome = step(adx, 6.0) * step(0.0, dy) * step(dy, top_y);
+				float in_brim = step(adx, 5.0) * step(-1.5, dy) * step(dy, -0.5) * step(0.5, abs(adx - 2.0));
+				float in_canopy = max(in_dome, in_brim);
+
+				// 1-px dark outline on exposed top and outer-side silhouette pixels.
+				float n_up = step(adx, 6.0) * step(0.0, dy + 1.0) * step(dy + 1.0, top_y);
+				float adx_out = adx + 1.0;
+				float n_side_top = (adx_out <= 6.0) ? floor(4.15 * sqrt(max(0.0, 1.0 - (adx_out * adx_out) / 39.5)) + 0.35) : -99.0;
+				float n_side = max(
+					step(adx_out, 6.0) * step(0.0, dy) * step(dy, n_side_top),
+					step(adx_out, 5.0) * step(-1.5, dy) * step(dy, -0.5) * step(0.5, abs(adx_out - 2.0))
+				);
+				float is_edge = in_canopy * (1.0 - n_up * n_side);
+
+				// 1-px top ferrule nib at (0, +5); lower pole sits behind the character's head/body so never drawn across the face.
+				float is_tip = step(adx, 0.25) * step(4.5, dy) * step(dy, 5.5);
+
+				// Muted 8-bit Tiberian Sun palette (opaque indexed ramps, no smooth translucent 3D Fresnel).
+				float uh = fract(seed * 13.73);
+				vec3 base_col = (uh < 0.22) ? vec3(0.58, 0.61, 0.65)
+					: ((uh < 0.44) ? vec3(0.18, 0.26, 0.44)
+					: ((uh < 0.62) ? vec3(0.24, 0.25, 0.29)
+					: ((uh < 0.78) ? vec3(0.58, 0.19, 0.19)
+					: ((uh < 0.90) ? vec3(0.24, 0.37, 0.25) : vec3(0.64, 0.50, 0.22)))));
+
+				// 4-stop stepped Westwood top-left shading + subtle 2x2 pixel checkerboard dither + 1-px rib lines.
+				float dither = (step(0.5, fract((pix.x + pix.y) * 0.5)) - 0.5) * 0.14;
+				float lit = clamp(0.52 - dpx.x * 0.085 + dy * 0.11 + dither, 0.0, 1.0);
+				float band = floor(lit * 3.999) / 3.0;
+				float shade = 0.42 + 0.66 * band;
+				float is_rib = step(abs(adx - 2.0), 0.25) * step(-0.5, dy) * step(dy, 2.5) * in_dome * (1.0 - is_edge);
+				vec3 fill_rgb = base_col * shade * (1.0 - 0.24 * is_rib);
+				vec3 outline_rgb = base_col * 0.22 + vec3(0.04, 0.04, 0.05);
+				vec3 canopy_rgb = mix(fill_rgb, outline_rgb, max(is_edge * 0.85, in_brim * 0.72));
+
+				vec3 out_c = vec3(0.0, 0.0, 0.0);
+				float out_a = 0.0;
+				if (in_canopy > 0.5) {
+					out_c = canopy_rgb;
+					out_a = 1.0;
+				}
+				if (is_tip > 0.5) {
+					out_c = vec3(0.32, 0.34, 0.38);
+					out_a = 1.0;
+				}
+				col = out_c * v_color0.rgb;
+				a = out_a;
+			} else {
+				// True 3D ray-cast isometric 8-ribbed umbrella (4x HD mode: top dome, scalloped brim, shadowed underside, ferrule tip, handle, drop shadow).
+				float lean_x = clamp(p4, -1.0, 1.0) * 0.22 + (fract(seed * 7.13) - 0.5) * 0.14;
+				float lean_z = clamp(p1, -1.0, 1.0) * 0.16 + (fract(seed * 11.41) - 0.5) * 0.10;
+				// Isometric ~38-deg overhead view: pole axis W points up and tilted toward camera (+Z) + motion lean.
+				vec3 W = normalize(vec3(lean_x, 0.76, 0.65 + lean_z));
+				vec3 V = normalize(cross(vec3(1.0, 0.0, 0.0), W));
+				vec3 U = cross(V, W);
+
+				// Isotropic coordinates q in canopy-radius units centered at the 3D rim plane (half_w = 0.45*h, R = 0.34*h).
+				vec2 q = vec2(p.x * 1.3235 - lean_x * 0.16, (p.y - 0.72) * 2.9412);
+				float aa_q = clamp(1.30 / max(px_h * 0.34, 3.0), 0.035, 0.16);
+
+				// Orthographic ray from camera along -Z into local umbrella frame (u, v, w).
+				vec3 O_w = vec3(q.x, q.y, 2.2);
+				vec3 o = vec3(dot(O_w, U), dot(O_w, V), dot(O_w, W));
+				vec3 d = vec3(-U.z, -V.z, -W.z);
+
+				// Shallow 3D paraboloid dome: w = H_dome * (1 - (u^2 + v^2)).
+				float H_dome = 0.50;
+				float qa = H_dome * (d.x * d.x + d.y * d.y);
+				float qb = d.z + 2.0 * H_dome * (o.x * d.x + o.y * d.y);
+				float qc = o.z - H_dome + H_dome * (o.x * o.x + o.y * o.y);
+				float disc = qb * qb - 4.0 * qa * qc;
+
+				float rot_off = seed * 6.2831853;
+				float outer_mask = 0.0;
+				float inner_mask = 0.0;
+				vec3 hit_o = vec3(0.0, 0.0, 0.0);
+				vec3 hit_i = vec3(0.0, 0.0, 0.0);
+				float r_o = 2.0;
+				float rim_o = 1.0;
+				float ang_o = 0.0;
+
+				if (disc > 0.0 && qa > 1.0e-4) {
+					float sq = sqrt(disc);
+					float s_near = (-qb - sq) / (2.0 * qa);
+					float s_far = (-qb + sq) / (2.0 * qa);
+
+					hit_o = o + s_near * d;
+					r_o = length(hit_o.xy);
+					ang_o = atan2(hit_o.y, hit_o.x) + rot_off;
+					float scallop_o = 1.0 - 0.058 * (1.0 - abs(cos(ang_o * 4.0)));
+					float sil_aa = smoothstep(0.0, max(aa_q * 1.4, 0.06), sq);
+					outer_mask = (1.0 - smoothstep(scallop_o - aa_q, scallop_o + aa_q, r_o)) * sil_aa;
+					rim_o = scallop_o;
+
+					hit_i = o + s_far * d;
+					float r_i = length(hit_i.xy);
+					float ang_i = atan2(hit_i.y, hit_i.x) + rot_off;
+					float scallop_i = 1.0 - 0.058 * (1.0 - abs(cos(ang_i * 4.0)));
+					inner_mask = (1.0 - smoothstep(scallop_i - aa_q, scallop_i + aa_q, r_i)) * (1.0 - outer_mask);
+				}
+
+				// Palette: clear Tokyo vinyl + navy, charcoal, crimson, pine, ochre cloth.
+				float uh = fract(seed * 13.73);
+				float u_is_clear = step(uh, 0.34);
+				vec3 base_col = (uh < 0.34) ? vec3(0.84, 0.89, 0.94)
+					: ((uh < 0.58) ? vec3(0.18, 0.25, 0.42)
+					: ((uh < 0.74) ? vec3(0.24, 0.25, 0.29)
+					: ((uh < 0.86) ? vec3(0.58, 0.17, 0.19)
+					: ((uh < 0.94) ? vec3(0.20, 0.35, 0.25) : vec3(0.68, 0.50, 0.18)))));
+
+				// 8 radial gores & ribs with billowed per-panel 3D normal shading.
+				float gore_u = fract(ang_o * (8.0 / 6.2831853));
+				float rib_dist = min(gore_u, 1.0 - gore_u) * max(r_o, 0.10);
+				float rib_line = (1.0 - smoothstep(0.022, 0.068, rib_dist)) * smoothstep(0.06, 0.20, r_o);
+				float gore_slope = (gore_u - 0.5) * 2.0;
+
+				vec2 tang = vec2(-hit_o.y, hit_o.x) / max(r_o, 0.05);
+				vec3 N_loc = normalize(vec3(2.0 * H_dome * hit_o.x, 2.0 * H_dome * hit_o.y, 1.0)
+					+ vec3(tang * gore_slope * 0.24 * smoothstep(0.08, 0.45, r_o), 0.0));
+				vec3 N_view = normalize(N_loc.x * U + N_loc.y * V + N_loc.z * W);
+
+				// Upper-left wet overcast sky key + specular sheen + Fresnel rim.
+				vec3 L_dir = normalize(vec3(-0.54, 0.60, 0.59));
+				float ndotl = clamp(dot(N_view, L_dir), 0.0, 1.0);
+				float hemi = 0.5 + 0.5 * N_view.y;
+				vec3 H_vec = normalize(L_dir + vec3(0.0, 0.0, 1.0));
+				float spec = pow(max(dot(N_view, H_vec), 0.0), mix(16.0, 34.0, u_is_clear));
+				float fres = pow(1.0 - clamp(N_view.z, 0.0, 1.0), 2.2);
+				float rim_piping = smoothstep(rim_o * 0.80, rim_o, r_o);
+				float apex_cap = 1.0 - smoothstep(0.06, 0.14, r_o);
+
+				// Lit outer cloth vs. translucent frosted vinyl.
+				float shade = 0.36 + 0.46 * ndotl + 0.24 * hemi;
+				vec3 cloth_rgb = base_col * shade * (1.0 - 0.26 * rib_line) * (1.0 - 0.18 * rim_piping)
+					+ vec3(0.28, 0.31, 0.36) * spec * 0.55 + vec3(0.18, 0.20, 0.24) * fres * 0.35;
+				vec3 vinyl_rgb = mix(base_col * (0.64 + 0.34 * ndotl + 0.16 * hemi), vec3(0.95, 0.98, 1.0), fres * 0.55 + rim_piping * 0.45)
+					+ vec3(0.45, 0.48, 0.54) * spec * 0.85;
+				vinyl_rgb = mix(vinyl_rgb, vec3(0.28, 0.31, 0.35), rib_line * 0.58);
+				vec3 outer_rgb = mix(cloth_rgb, vinyl_rgb, u_is_clear);
+				// Small dark metal cap/hub at top apex.
+				outer_rgb = mix(outer_rgb, vec3(0.18, 0.20, 0.23) * (0.7 + 0.5 * ndotl), apex_cap * 0.85);
+				float outer_a = mix(0.96, clamp(0.46 + 0.36 * fres + 0.26 * rib_line + 0.24 * rim_piping + 0.28 * spec, 0.0, 0.90), u_is_clear);
+
+				// Dark shadowed inner underside cavity (depth cue!).
+				float ang_i2 = atan2(hit_i.y, hit_i.x) + rot_off;
+				float rib_i = 1.0 - smoothstep(0.025, 0.075, min(fract(ang_i2 * (8.0 / 6.2831853)), 1.0 - fract(ang_i2 * (8.0 / 6.2831853))) * max(length(hit_i.xy), 0.12));
+				vec3 inner_rgb = mix(base_col * 0.22, vec3(0.32, 0.36, 0.42), u_is_clear * 0.65) * (1.0 - 0.30 * rib_i);
+				float inner_a = mix(0.94, 0.56, u_is_clear);
+
+				// Upper spindle stub strictly inside the shadowed underside cavity (never protruding down across the character's face) + top metallic ferrule nib.
+				vec2 pole_xy = vec2(W.x, W.y);
+				float d_shaft = Crowd_Seg_Dist(q, pole_xy * -0.18, pole_xy * 0.08) - 0.052;
+				float m_shaft = (1.0 - smoothstep(-aa_q, aa_q, d_shaft)) * (1.0 - outer_mask) * inner_mask;
+				float d_tip = Crowd_Seg_Dist(q, pole_xy * (H_dome - 0.02), pole_xy * (H_dome + 0.15)) - 0.048;
+				float m_tip = (1.0 - smoothstep(-aa_q, aa_q, d_tip)) * (1.0 - outer_mask);
+
+				// Soft ambient contact shadow cast over the character's head/shoulders directly beneath the rim.
+				vec2 sh_q = vec2(q.x * 1.12, (q.y + 0.34) * 1.95);
+				float m_drop = (1.0 - smoothstep(0.35, 1.05, length(sh_q))) * (1.0 - outer_mask) * (1.0 - inner_mask) * (1.0 - m_shaft);
+				float drop_a = m_drop * mix(0.32, 0.14, u_is_clear);
+
+				// Composite back-to-front: drop shadow -> inner cavity -> shaft -> outer dome -> tip ferrule.
+				vec3 out_c = vec3(0.05, 0.06, 0.08);
+				float out_a = drop_a;
+
+				float ia = inner_mask * inner_a;
+				out_c = mix(out_c, inner_rgb, ia / max(out_a + ia * (1.0 - out_a), 0.001));
+				out_a = out_a + ia * (1.0 - out_a);
+
+				float sa = m_shaft * 0.88;
+				out_c = mix(out_c, vec3(0.16, 0.17, 0.20), sa / max(out_a + sa * (1.0 - out_a), 0.001));
+				out_a = out_a + sa * (1.0 - out_a);
+
+				float oa = outer_mask * outer_a;
+				out_c = mix(out_c, outer_rgb, oa / max(out_a + oa * (1.0 - out_a), 0.001));
+				out_a = out_a + oa * (1.0 - out_a);
+
+				float ta = m_tip * 0.92;
+				out_c = mix(out_c, vec3(0.38, 0.42, 0.48), ta / max(out_a + ta * (1.0 - out_a), 0.001));
+				out_a = out_a + ta * (1.0 - out_a);
+
+				col = out_c * v_color0.rgb;
+				a = clamp(out_a, 0.0, 1.0);
+			}
+		} else if (p2 > 0.5 && p2 < 1.5) {
+			// Mode 1: soft elliptical ground contact shadow.
+			float widen = (abs(p4) > 0.15) ? 1.18 : 1.0;
+			vec2 sq = vec2(p.x / widen, p.y);
+			float r2 = dot(sq, sq);
+			a = (1.0 - smoothstep(0.18, 1.0, r2));
+			col = vec3(0.04, 0.05, 0.07);
+		} else if (p2 >= 1.5) {
+			// Mode 2: fallen, flung, charred, melted, or squished casualty on the ground (xy in radii).
+			float fade_out = 1.0 - smoothstep(0.72, 1.0, age);
+			if (p3 > 4.5) {
+				// Squished stain under a heavy crusher tread.
+				float n = Noise(p * 3.8 + vec2(seed * 29.0, seed * 13.0));
+				float r = length(vec2(p.x * 0.95, p.y * 1.18)) + (n - 0.5) * 0.24;
+				float stain = 1.0 - smoothstep(0.32, 0.84, r);
+				float core = 1.0 - smoothstep(0.10, 0.42, r);
+				col = mix(vec3(0.18, 0.05, 0.05), vec3(0.32, 0.07, 0.06), core);
+				a = stain * 0.78 * fade_out;
+			} else if (p3 > 3.5) {
+				// Tiberium / chemical melt puddle.
+				float n = Noise(p * 4.2 + vec2(seed * 19.0, seed * 37.0));
+				float r = length(p) + (n - 0.5) * 0.28;
+				float pool = 1.0 - smoothstep(0.28, 0.86, r);
+				float glow = 0.5 + 0.5 * sin(t * 2.5 + seed * 17.0);
+				col = mix(vec3(0.14, 0.34, 0.12), vec3(0.36, 0.72, 0.22), pool * (0.45 + 0.35 * glow));
+				a = pool * 0.74 * fade_out;
+			} else {
+				// Prone collapsed, flung, or charred body silhouette oriented along local +Y.
+				float charred = step(1.5, p3) * (1.0 - step(2.5, p3));
+				float d_leg1 = Crowd_Seg_Dist(p, vec2(-0.11, -0.62), vec2(-0.07, -0.10)) - 0.095;
+				float d_leg2 = Crowd_Seg_Dist(p, vec2(0.13, -0.58), vec2(0.07, -0.10)) - 0.095;
+				float d_legs = min(d_leg1, d_leg2);
+				float d_torso = Crowd_Seg_Dist(p, vec2(0.0, -0.12), vec2(0.02, 0.34)) - 0.19;
+				float d_arm1 = Crowd_Seg_Dist(p, vec2(-0.16, 0.22), vec2(-0.38, 0.06)) - 0.07;
+				float d_arm2 = Crowd_Seg_Dist(p, vec2(0.16, 0.20), vec2(0.34, 0.38)) - 0.07;
+				float d_body = min(d_torso, min(d_arm1, d_arm2));
+				float d_head = length(p - vec2(0.03, 0.54)) - 0.13;
+
+				float m_legs = 1.0 - smoothstep(-aa, aa, d_legs);
+				float m_body = 1.0 - smoothstep(-aa, aa, d_body);
+				float m_head = 1.0 - smoothstep(-aa, aa, d_head);
+				float m_all = max(m_legs, max(m_body, m_head));
+
+				vec3 leg_col = mix(col * 0.42, vec3(0.09, 0.09, 0.10), 0.55);
+				vec3 head_col = vec3(0.66, 0.54, 0.45);
+				vec3 body_col = col * (0.85 + 0.25 * clamp(p.x + 0.5, 0.0, 1.0));
+				vec3 fig_col = leg_col;
+				fig_col = mix(fig_col, body_col, m_body);
+				fig_col = mix(fig_col, head_col, m_head);
+
+				if (charred > 0.5) {
+					float ember = smoothstep(0.45, 0.92, Noise(p * 7.0 + vec2(seed * 13.0, t * 2.2))) * (1.0 - smoothstep(0.0, 0.45, age));
+					fig_col = mix(vec3(0.11, 0.10, 0.10), vec3(0.95, 0.38, 0.08), ember * 0.75);
+				}
+
+				// Faint impact/blood halo beneath collapsed or flung body.
+				float r_halo = length(vec2(p.x * 1.1, p.y * 0.95));
+				float halo = (1.0 - smoothstep(0.25, 0.85, r_halo)) * (charred > 0.5 ? 0.35 : 0.28);
+				vec3 halo_col = (charred > 0.5) ? vec3(0.08, 0.07, 0.07) : vec3(0.24, 0.06, 0.06);
+				col = mix(halo_col, fig_col, clamp(m_all, 0.0, 1.0));
+				a = clamp(max(m_all * 0.95, halo), 0.0, 1.0) * fade_out;
+			}
+		} else {
+			// Mode 0: upright walking, sprinting, cowering, burning, electrocuted, or melting pedestrian (x -1..1, y 0..1).
+			float facing = (p4 >= 0.0) ? 1.0 : -1.0;
+			float has_umb = step(0.15, abs(p4));
+			float is_sprint = step(0.5, p3) * (1.0 - step(1.5, p3));
+			float is_cower = step(1.5, p3) * (1.0 - step(2.5, p3));
+			float is_burn = step(2.5, p3) * (1.0 - step(3.5, p3));
+			float is_zap = step(3.5, p3) * (1.0 - step(4.5, p3));
+			float is_melt = step(4.5, p3);
+
+			// Slight forward lean when sprinting or cowering; melt slumps vertically with age.
+			float lean_amt = (is_sprint * 0.16 + is_cower * 0.12 + is_burn * 0.10) * facing;
+			float y_scale = mix(1.0, 0.74, is_cower);
+			if (is_melt > 0.5) {
+				y_scale = mix(1.0, 0.25, clamp(age, 0.0, 1.0));
+			}
+			vec2 q = vec2(p.x - lean_amt * max(p.y - 0.15, 0.0), p.y / max(y_scale, 0.20));
+			float stride = p1 * (1.0 - is_cower * 0.85) * (1.0 - is_zap * 0.90);
+
+			// Legs (dark slacks / trousers).
+			vec2 hip_l = vec2(-0.08, 0.36);
+			vec2 hip_r = vec2(0.08, 0.36);
+			vec2 foot_l = vec2(-0.08 - stride * 0.20, 0.04 + max(0.0, stride) * 0.06);
+			vec2 foot_r = vec2(0.08 + stride * 0.20, 0.04 + max(0.0, -stride) * 0.06);
+			float d_legs = min(Crowd_Seg_Dist(q, hip_l, foot_l), Crowd_Seg_Dist(q, hip_r, foot_r)) - 0.095;
+
+			// Torso / jacket capsule.
+			float d_torso = Crowd_Seg_Dist(q, vec2(0.0, 0.36), vec2(0.0, 0.64)) - 0.21;
+
+			// Arms: swing opposite stride, raised near head when cowering or burning.
+			float arm_raise = clamp(is_cower + is_burn, 0.0, 1.0);
+			float burn_wave = is_burn * sin(t * 20.0 + seed * 31.0) * 0.14;
+			vec2 hand_l = mix(vec2(-0.24 + stride * 0.12, 0.34), vec2(-0.20, 0.74 + burn_wave), arm_raise);
+			vec2 hand_r = mix(vec2(0.24 - stride * 0.12, 0.34), vec2(0.20, 0.74 - burn_wave), arm_raise);
+			float d_arms = min(Crowd_Seg_Dist(q, vec2(-0.18, 0.60), hand_l), Crowd_Seg_Dist(q, vec2(0.18, 0.60), hand_r)) - 0.072;
+
+			// Head and dark hair cap.
+			vec2 head_c = vec2(0.02 * facing, 0.75);
+			float d_head = length(q - head_c) - 0.125;
+
+			float m_legs = 1.0 - smoothstep(-aa, aa, d_legs);
+			float m_arms = 1.0 - smoothstep(-aa, aa, d_arms);
+			float m_torso = 1.0 - smoothstep(-aa, aa, d_torso);
+			float m_head = 1.0 - smoothstep(-aa, aa, d_head);
+
+			// Directional isometric shading across the coat (upper-left sun highlight, subtle shadow hem).
+			float sun_sh = clamp(0.84 - q.x * 0.45 + (q.y - 0.45) * 0.32, 0.58, 1.18);
+			vec3 leg_col = mix(col * 0.38, vec3(0.09, 0.10, 0.13), 0.58) * sun_sh;
+			vec3 coat_col = col * sun_sh;
+			// Small light collar/shirt V near neck for urban commuter readability.
+			float collar = smoothstep(0.55, 0.64, q.y) * (1.0 - smoothstep(0.02, 0.12, abs(q.x)));
+			coat_col = mix(coat_col, vec3(0.86, 0.87, 0.89), collar * 0.48);
+
+			vec3 skin_col = vec3(0.76, 0.63, 0.53) * sun_sh;
+			float hair_mask = smoothstep(head_c.y - 0.01, head_c.y + 0.05, q.y);
+			vec3 hair_col = mix(vec3(0.10, 0.09, 0.09), vec3(0.20, 0.15, 0.12), fract(seed * 7.13));
+			vec3 head_col = mix(skin_col, hair_col, hair_mask * 0.90);
+
+			vec3 fig_col = leg_col;
+			float fig_a = m_legs;
+			fig_col = mix(fig_col, coat_col * 0.92, m_arms);
+			fig_a = max(fig_a, m_arms);
+			fig_col = mix(fig_col, coat_col, m_torso);
+			fig_a = max(fig_a, m_torso);
+			fig_col = mix(fig_col, head_col, m_head);
+			fig_a = max(fig_a, m_head);
+
+			// Rain umbrella canopy drawn cleanly over head and shoulders when raining (not while burning/zapped/melting).
+			float show_umb = has_umb * (1.0 - is_burn) * (1.0 - is_zap) * (1.0 - is_melt);
+			if (show_umb > 0.5) {
+				vec2 uq = vec2(p.x - facing * 0.06, p.y - 0.83);
+				float dome_w = 0.62;
+				float dome_h = 0.15;
+				float ux = uq.x / dome_w;
+				float top_y = dome_h * sqrt(max(1.0 - ux * ux, 0.0));
+				float bot_y = -0.025 + 0.025 * ux * ux;
+				float inside_x = 1.0 - smoothstep(dome_w - aa, dome_w + aa, abs(uq.x));
+				float inside_y = smoothstep(bot_y - aa, bot_y + aa, uq.y) * (1.0 - smoothstep(top_y - aa, top_y + aa, uq.y));
+				float m_umb = inside_x * inside_y;
+
+				// Deterministic umbrella hue from seed (clear Tokyo vinyl, navy, charcoal, crimson, forest).
+				float uh = fract(seed * 13.73);
+				vec3 ucol = (uh < 0.36) ? vec3(0.76, 0.80, 0.85)
+					: ((uh < 0.60) ? vec3(0.18, 0.23, 0.34)
+					: ((uh < 0.78) ? vec3(0.24, 0.25, 0.28)
+					: ((uh < 0.90) ? vec3(0.52, 0.20, 0.20) : vec3(0.23, 0.32, 0.25))));
+				float u_is_clear = step(uh, 0.36);
+				float u_spec = smoothstep(0.03, 0.13, uq.y) * (1.0 - smoothstep(0.0, 0.42, abs(uq.x + 0.14)));
+				ucol = ucol * (0.80 + 0.30 * clamp(uq.y / dome_h, 0.0, 1.0)) + vec3(0.22, 0.24, 0.26) * u_spec;
+				float u_opacity = mix(0.95, 0.72, u_is_clear);
+				fig_col = mix(fig_col, ucol, m_umb * u_opacity);
+				fig_a = max(fig_a, m_umb * u_opacity);
+			}
+
+			// Special death overlays (burn flames, electric zap flash, Tiberium melt tint).
+			if (is_burn > 0.5) {
+				float fl_n = Fbm(vec2(q.x * 5.0 + seed * 19.0, q.y * 5.0 - t * 9.0));
+				float fl_env = (1.0 - smoothstep(0.18, 0.52, abs(q.x))) * smoothstep(0.28, 0.65, q.y) * (1.0 - smoothstep(0.78, 1.02, q.y));
+				float flame = smoothstep(0.32, 0.78, fl_n + fl_env * 0.55) * fl_env;
+				vec3 fcol = mix(vec3(0.95, 0.32, 0.06), vec3(1.0, 0.88, 0.38), clamp(flame * 1.4, 0.0, 1.0));
+				fig_col = mix(fig_col * 0.45, fcol, clamp(flame * 1.15, 0.0, 1.0));
+				fig_a = max(fig_a, flame * 0.92);
+			} else if (is_zap > 0.5) {
+				float flash = 0.5 + 0.5 * sin(t * 42.0 + seed * 19.0);
+				float skel = smoothstep(0.25, 0.85, flash);
+				fig_col = mix(vec3(0.16, 0.36, 0.62), vec3(0.82, 0.96, 1.0), skel);
+				fig_a *= 0.85 + 0.15 * skel;
+			} else if (is_melt > 0.5) {
+				fig_col = mix(fig_col, vec3(0.32, 0.72, 0.22), clamp(0.45 + 0.50 * age, 0.0, 1.0));
+			}
+
+			col = fig_col;
+			a = clamp(fig_a, 0.0, 1.0);
+		}
+	} else if (kind > 41.5) {
+		// C&C 3-inspired Liquid Tiberium ("Ichor-LQ") missile blast demo shapes (shaderfx.cpp Draw_LiqTib_Detonations, GPU_CFX_LIQTIB = 41).
+		float p4 = v_texcoord2.w;
+		vec2 sd = vec2(seed * 59.0, seed * 131.0);
+
+		if (p2 < 0.5) {
+			// Submode 0: 3D boiling pressurized Liquid-Ichor & dark obsidian-crystal crust dome (LIGHT list, premultiplied ALPHA).
+			float r = length(p);
+			if (r >= 1.04) {
+				discard;
+			}
+			float fade = 1.0;
+			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
+				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+					fade = smoothstep(-6.5, 6.5, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
+				}
+			}
+			if (fade <= 0.002) {
+				discard;
+			}
+
+			float cool = clamp(p1, 0.0, 1.0);
+			float flash_k = clamp(p3, 0.35, 1.2);
+			float surge = clamp(p4, 0.0, 1.0);
+			float rc = min(r, 1.0);
+			float zn = sqrt(max(1.0 - rc * rc, 0.0));
+			vec2 sp = p / (0.38 + 0.62 * zn);
+			float ang = atan2(p.y, p.x);
+
+			float lobe_n = Fbm(vec2(ang * 5.5 + sd.x, t * 1.6 + sd.y)) - 0.5;
+			float lobe_hi = Noise(vec2(ang * 15.0 - sd.y, t * 3.0 + sd.x)) - 0.5;
+			float rw = r + (lobe_n * 0.110 + lobe_hi * 0.045) * (0.42 + 0.58 * cool);
+			float outer_cut = 1.0 - smoothstep(0.75, 1.02, rw);
+			if (outer_cut <= 0.002) {
+				discard;
+			}
+
+			float detail = clamp(p0 / 92.0, 0.9, 2.2);
+			vec2 bq = sp * (2.40 * detail) + sd - vec2(0.0, t * 1.35);
+			vec2 warp = vec2(
+				Fbm(bq * 0.95 + vec2(t * 0.85, -t * 1.05)) - 0.5,
+				Fbm(bq * 0.95 + vec2(-t * 0.95, t * 0.80) + vec2(4.7, 8.1)) - 0.5
+			) * 0.90;
+			float boil = Fbm(bq * 1.40 + warp);
+			// Sharp crystalline facet seams & translucent refractive Liquid-Ichor bubble (LIGHT, SCREEN — zero dark soot plates!).
+			float cr_a = 1.0 - abs(2.0 * Noise(bq * 2.35 + warp * 1.50) - 1.0);
+			float cr_b = 1.0 - abs(2.0 * Noise(bq.yx * 3.90 - warp * 1.65 + vec2(t * 1.1, -t * 1.4)) - 1.0);
+			float fissures = pow(clamp(cr_a, 0.0, 1.0), 4.0) * 0.95 + pow(clamp(cr_a * cr_b, 0.0, 1.0), 3.0) * 1.10;
+			float fresnel_b = pow(clamp(1.0 - zn, 0.0, 1.0), 1.85);
+
+			float lum_b = (fissures * 0.95 + fresnel_b * 0.52 + boil * 0.24 + surge * flash_k * 0.45) * (1.0 - 0.32 * cool) * outer_cut * v_color0.a * fade;
+			if (lum_b <= 0.003) {
+				discard;
+			}
+
+			vec3 c_viridian = vec3(0.02, 0.56, 0.20);
+			vec3 c_emerald = vec3(0.10, 0.98, 0.32);
+			vec3 c_lime = vec3(0.58, 1.00, 0.44);
+			vec3 c_mint_white = vec3(0.92, 1.00, 0.94);
+
+			vec3 ic_col = mix(c_viridian, c_emerald, smoothstep(0.12, 0.46, lum_b));
+			ic_col = mix(ic_col, c_lime, smoothstep(0.44, 0.80, lum_b));
+			ic_col = mix(ic_col, c_mint_white, smoothstep(0.78, 1.18, lum_b) * mix(0.62, 1.0, flash_k));
+
+			vec3 out_rgb = min(ic_col * lum_b, vec3(1.0, 1.0, 1.0));
+			float out_a = clamp(lum_b, 0.0, 0.95);
+			gl_FragColor = vec4(out_rgb, max(out_a, max(max(out_rgb.r, out_rgb.g), out_rgb.b) * 0.65));
+			return;
+		} else if (p2 < 1.5) {
+			// Submode 1: Full-AOE (11-cell) C&C 3 neon-emerald exothermic shock dome & crystalline catalyst fracture wave (LIGHT, SCREEN).
+			float r = length(p);
+			if (r >= 1.04) {
+				discard;
+			}
+			float fade = 1.0;
+			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
+				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+					fade = smoothstep(-6.0, 6.0, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
+				}
+			}
+			if (fade <= 0.002) {
+				discard;
+			}
+
+			float u = clamp(age, 0.0, 1.0);
+			float cat_r = p1;
+			float flash_k = clamp(p3, 0.35, 1.2);
+			float lock_k = clamp(p4, 0.0, 1.0);
+			float ang = atan2(p.y, p.x);
+
+			float rc = min(r, 1.0);
+			float zn = sqrt(max(1.0 - rc * rc, 0.0));
+			vec2 sp = p / (0.40 + 0.60 * zn);
+
+			float rim_jit = (Noise(vec2(ang * 11.0 + sd.x, t * 3.8 + sd.y)) - 0.5) * 0.024
+				+ (Noise(vec2(ang * 25.0 - sd.y, t * 5.6 + sd.x)) - 0.5) * 0.013;
+			float rw = r + rim_jit;
+			float outer_cut = 1.0 - smoothstep(0.992, 1.032, rw);
+			if (outer_cut <= 0.002) {
+				discard;
+			}
+
+			// 1. Razor-sharp C&C 3 emerald exothermic shock crest right at r = 0.984..1.000 (100% of the 11-cell AOE!).
+			float shock_crest = exp(-pow((rw - 0.983) / (0.023 - 0.005 * lock_k), 2.0));
+			float shock_sheath = exp(-pow((rw - 0.935) / 0.082, 2.0));
+			float fresnel = pow(clamp(1.0 - zn, 0.0, 1.0), 2.05) * smoothstep(0.30, 0.94, rw);
+
+			// 2. Angular crystalline resonance fracture filaments racing across the 3D emerald dome!
+			float detail = clamp(p0 / 130.0, 0.9, 2.5);
+			vec2 cq = sp * (2.15 * detail) + sd;
+			float cr1 = 1.0 - abs(2.0 * Noise(cq * 2.3 + vec2(t * 1.4, -t * 1.8)) - 1.0);
+			float cr2 = 1.0 - abs(2.0 * Noise(cq.yx * 3.8 + vec2(-t * 2.1, t * 1.5)) - 1.0);
+			float crystal_veins = (pow(clamp(cr1, 0.0, 1.0), 6.2) * 0.72 + pow(clamp(cr1 * cr2, 0.0, 1.0), 4.0) * 0.95)
+				* (0.38 + 0.62 * fresnel) * (1.0 - 0.28 * u);
+
+			// 3. Secondary concentric inner catalyst chain-reaction ripple (p1).
+			float cat_wave = (cat_r > 0.03 && cat_r < 1.02)
+				? exp(-pow((rw - cat_r) / 0.046, 2.0)) * (0.42 + 0.78 * pow(clamp(cr1, 0.0, 1.0), 2.4))
+				: 0.0;
+
+			float bm1 = clamp((p2 - 1.0) * 2.2222, 0.0, 1.0);
+			vec3 c_deep_jade = mix(vec3(0.02, 0.56, 0.22), vec3(0.03, 0.30, 0.90), bm1);
+			vec3 c_neon_emerald = mix(vec3(0.10, 0.98, 0.32), vec3(0.12, 0.78, 1.00), bm1);
+			vec3 c_lime_cyan = mix(vec3(0.54, 1.00, 0.52), vec3(0.54, 0.95, 1.00), bm1);
+			vec3 c_white_mint = mix(vec3(0.90, 1.00, 0.94), vec3(0.92, 0.99, 1.00), bm1);
+
+			float tot_i = (shock_crest * (0.98 + 0.36 * lock_k) + shock_sheath * 0.36 + fresnel * 0.26 + crystal_veins + cat_wave * 0.75)
+				* outer_cut * v_color0.a * fade;
+			if (tot_i <= 0.003) {
+				discard;
+			}
+
+			vec3 sc = mix(c_deep_jade, c_neon_emerald, clamp(shock_sheath * 0.8 + fresnel * 0.6 + cat_wave * 0.7, 0.0, 1.0));
+			sc = mix(sc, c_lime_cyan, clamp(crystal_veins * 0.85 + shock_crest * 0.65 + cat_wave * 0.45, 0.0, 1.0));
+			sc = mix(sc, c_white_mint, clamp((shock_crest * 0.82 + crystal_veins * 0.55) * flash_k, 0.0, 1.0));
+
+			vec3 out_rgb = min(sc * tot_i, vec3(1.0, 1.0, 1.0));
+			float out_a = clamp(tot_i, 0.0, 0.96);
+			gl_FragColor = vec4(out_rgb, max(out_a, max(max(out_rgb.r, out_rgb.g), out_rgb.b) * 0.65));
+			return;
+		} else if (p2 < 2.5) {
+			// Submode 2: Bubbling Liquid-Ichor Ground Zero cauldron & radial emerald crystal-vein fracture apron (GROUND, ALPHA).
+			float r = length(p);
+			if (r >= 1.0) {
+				discard;
+			}
+			float ang = atan2(p.y, p.x);
+			float ichor_k = clamp(p1, 0.0, 1.0);
+			vec2 sun_d = normalize(vec2(p3, p4) + vec2(0.0001, 0.0001));
+
+			float rays = Fbm(vec2(ang * 10.0 + sd.x, r * 4.0 - 0.5));
+			float fine_rays = Noise(vec2(ang * 26.0 - sd.y, r * 7.0));
+			float apron_edge = 0.74 + 0.21 * rays + 0.06 * fine_rays;
+			float apron = 1.0 - smoothstep(apron_edge - 0.25, apron_edge, r);
+			if (apron <= 0.003) {
+				discard;
+			}
+
+			float bowl = 1.0 - smoothstep(0.0, 0.34, r);
+			float rim_ring = exp(-pow((r - 0.30 + (rays - 0.5) * 0.04) / 0.052, 2.0));
+			vec2 rdir = p / max(r, 0.001);
+			float sun_dot = dot(rdir, sun_d);
+			float relief = clamp(0.5 - 0.36 * sun_dot * smoothstep(0.04, 0.28, r) * bowl + 0.32 * sun_dot * rim_ring, 0.16, 1.15);
+
+			// Bubbling Liquid-Ichor cauldron at Ground Zero + radial crystalline emerald veins (vitreous jade glass, zero grey nuclear ash!).
+			vec2 cq = p * 10.5 + sd;
+			float f1 = 1.0 - abs(2.0 * Noise(cq + vec2(rays * 0.85, -t * 0.25)) - 1.0);
+			float f2 = 1.0 - abs(2.0 * Noise(cq.yx * 2.35 + vec2(3.9, t * 0.30)) - 1.0);
+			float veins = pow(clamp(f1, 0.0, 1.0), 5.2) * 0.95 + pow(clamp(f1 * f2, 0.0, 1.0), 3.4) * 1.15;
+			float bubble_rip = 0.65 + 0.35 * sin(r * 42.0 - t * 4.2 + f1 * 3.5);
+			float ichor_pool = exp(-r * r / 0.032) * (0.52 + 0.48 * f1 * bubble_rip);
+			float lum = ichor_k * (ichor_pool * 1.05 + veins * smoothstep(0.76, 0.06, r));
+
+			float bm2 = clamp((p2 - 2.0) * 2.2222, 0.0, 1.0);
+			vec3 c_vitreous_jade = mix(vec3(0.015, 0.11, 0.048), vec3(0.018, 0.075, 0.18), bm2) * (0.70 + 0.40 * relief);
+			vec3 c_ichor_deep = mix(vec3(0.03, 0.58, 0.20), vec3(0.04, 0.34, 0.92), bm2);
+			vec3 c_ichor_neon = mix(vec3(0.14, 1.00, 0.34), vec3(0.14, 0.80, 1.00), bm2);
+			vec3 c_ichor_white = mix(vec3(0.84, 1.00, 0.88), vec3(0.88, 0.98, 1.00), bm2);
+			vec3 glow_c = mix(c_ichor_deep, c_ichor_neon, smoothstep(0.12, 0.54, lum));
+			glow_c = mix(glow_c, c_ichor_white, smoothstep(0.54, 0.98, lum));
+
+			float glass_a = clamp(apron * (0.42 * bowl + 0.36 * veins * smoothstep(0.78, 0.08, r)) * v_color0.a, 0.0, 0.58);
+			float glow_a = clamp(lum * 1.24 * v_color0.a, 0.0, 0.96);
+			if (glass_a <= 0.003 && glow_a <= 0.003) {
+				discard;
+			}
+			float out_a = max(glass_a, glow_a * 0.72);
+			gl_FragColor = vec4(min(c_vitreous_jade * glass_a + glow_c * glow_a, vec3(1.0, 1.0, 1.0)), out_a);
+			return;
+		} else {
+			// Submode 3: Smoke-Free 30-degree 3D Volumetric Raymarched C&C 3 Liquid-Tiberium Crystal Spire Cluster,
+			// Pressurized Liquid-Ichor Splash Crown, Sarajevo Triple-Helix Ion-Plasma Sky-Beacon & Horizontal Energy Shock-Halos!
+			float sx = p.x;
+			float sy_quad = p.y;
+			float r_bound = 0.95;
+			if (abs(sx) >= r_bound || sy_quad <= 0.005 || sy_quad >= 0.995) {
+				discard;
+			}
+
+			float is_tac = step(3.5, p2);
+			float bm3 = clamp((p2 - (3.0 + is_tac)) * 2.2222, 0.0, 1.0);
+			float prog = clamp(age, 0.0, 1.0);
+			float plume_hw_px = max(p0, 24.0);
+			float aspect_y = clamp(p4, 0.9, 4.5);
+			float lum_k = clamp(p1, 0.0, 1.0);
+			vec3 sd3 = vec3(seed * 41.0, seed * 83.0, seed * 137.0);
+
+			// Tactical Harvester/Silo ruptures (p2 >= 3.5) produce a compact transient 3D crystal & liquid-vat blowout flare
+			// that shatters/dissolves cleanly over ~2.5s rather than leaving a giant superweapon spire.
+			float tac_cryst = sin(clamp(prog / 0.92, 0.0, 1.0) * 3.14159265) * 0.72;
+			float crystal_grow = mix(smoothstep(0.0, 0.16, prog), tac_cryst, is_tac);
+			float demo_splash = sin(clamp(prog / 0.65, 0.0, 1.0) * 3.14159265) * (1.0 - smoothstep(0.45, 0.68, prog));
+			float tac_splash = sin(clamp(prog / 0.86, 0.0, 1.0) * 3.14159265);
+			float splash_env = mix(demo_splash, tac_splash, is_tac);
+			float demo_top = mix(0.72, 1.66, 1.0 - pow(max(1.0 - clamp(prog / 0.30, 0.0, 1.0), 0.0), 2.4));
+			float tac_top = mix(0.46, 0.98, 1.0 - pow(max(1.0 - clamp(prog / 0.32, 0.0, 1.0), 0.0), 2.1)) * (1.0 - 0.32 * smoothstep(0.55, 1.0, prog));
+			float pillar_top = mix(demo_top, tac_top, is_tac);
+			float y_max_3d = pillar_top + 0.10;
+
+			vec3 sun_3d = normalize(vec3(p3, 0.56, 0.42));
+
+			float sy_iso = (sy_quad - 0.17) * aspect_y;
+			float z_span = sqrt(max(r_bound * r_bound - sx * sx, 0.0));
+			float z_top_hit = 2.0 * (y_max_3d * 0.8660254 - sy_iso);
+			float z_bot_hit = 2.0 * (0.004 * 0.8660254 - sy_iso);
+			float z_near = min(z_span, z_top_hit);
+			float z_far = max(-z_span, z_bot_hit);
+			if (z_near <= z_far + 0.01) {
+				discard;
+			}
+
+			// Above the upper energy shock-halo (Y > 1.02), only the narrow tapering Sarajevo sky-beacon exists (|sx| < 0.34).
+			float y_lo = min((sy_iso + 0.5 * z_near) * 1.1547005, (sy_iso + 0.5 * z_far) * 1.1547005);
+			if (abs(sx) > 0.36 && y_lo > 1.00) {
+				discard;
+			}
+
+			float step_len = (2.0 * z_span) / 34.0;
+			float ign = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+			float trans = 1.0;
+			vec3 accum_rgb = vec3(0.0, 0.0, 0.0);
+			float z_weighted = 0.0;
+			float w_sum = 0.0;
+
+			vec3 e_jade = mix(vec3(0.02, 0.56, 0.20), vec3(0.03, 0.30, 0.90), bm3);
+			vec3 e_neon = mix(vec3(0.08, 1.00, 0.30), vec3(0.12, 0.78, 1.00), bm3);
+			vec3 e_cyan_lime = mix(vec3(0.46, 1.00, 0.54), vec3(0.54, 0.95, 1.00), bm3);
+			vec3 e_mint_white = mix(vec3(0.92, 1.00, 0.95), vec3(0.92, 0.99, 1.00), bm3);
+			vec3 cryst_glass = mix(vec3(0.02, 0.24, 0.08), vec3(0.02, 0.14, 0.38), bm3);
+
+			LOOP
+			for (int st = 0; st < 34; ++st) {
+				float z = z_span - (float(st) + 0.32 + 0.36 * ign) * step_len;
+				if (z > z_near || z < z_far) {
+					continue;
+				}
+				float y3 = (sy_iso + 0.50 * z) * 1.1547005;
+				vec3 P = vec3(sx, y3, z);
+				vec4 fld = LiqTib_Pillar_Field3D(P, prog, crystal_grow, splash_env, pillar_top, sd3);
+
+				// A. Solid/refractive 3D Faceted Emerald Crystal Monoliths at Ground Zero (only crystals have physical occlusion!).
+				float d_cr = fld.x;
+				if (d_cr < 0.014) {
+					float eps = 0.008;
+					vec3 n_cr = normalize(vec3(
+						LiqTib_Crystal_Cluster_Sdf3D(P + vec3(eps, 0.0, 0.0), crystal_grow, sd3) - d_cr,
+						LiqTib_Crystal_Cluster_Sdf3D(P + vec3(0.0, eps, 0.0), crystal_grow, sd3) - d_cr,
+						LiqTib_Crystal_Cluster_Sdf3D(P + vec3(0.0, 0.0, eps), crystal_grow, sd3) - d_cr
+					) + vec3(0.0, 0.0001, 0.0));
+					float ndl = clamp(dot(n_cr, sun_3d), 0.0, 1.0);
+					vec3 h_vec = normalize(sun_3d + vec3(0.0, 0.50, 0.8660254));
+					float spec = pow(clamp(dot(n_cr, h_vec), 0.0, 1.0), 14.0);
+					float rim = pow(clamp(1.0 - abs(dot(n_cr, vec3(0.0, 0.50, 0.8660254))), 0.0, 1.0), 2.2);
+
+					// Deep refractive crystal facet + subsurface glow + crisp ridge highlight!
+					vec3 cryst_c = cryst_glass * v_color0.rgb * (0.45 + 0.85 * ndl)
+						+ e_neon * (0.34 + 0.52 * lum_k + 0.45 * rim)
+						+ e_mint_white * (spec * 1.15 + rim * 0.30);
+
+					float cr_cov = smoothstep(0.014, -0.018, d_cr);
+					float cr_a = 1.0 - exp(-cr_cov * step_len * 42.0);
+					float cr_w = trans * cr_a;
+					accum_rgb += cr_w * cryst_c;
+					z_weighted += cr_w * z;
+					w_sum += cr_w;
+					trans *= (1.0 - cr_a * 0.88);
+				}
+
+				// B. Pure Translucent / Emissive Liquid-Ichor Splash Crown, Sarajevo Ion-Plasma Sky-Beacon & Shock-Halos (ZERO smoke!).
+				float liq_e = fld.y;
+				float bcn_e = fld.z;
+				float hlo_e = fld.w;
+				float tot_e = (liq_e * 1.15 + bcn_e + hlo_e) * (0.45 + 0.75 * lum_k);
+				if (tot_e > 0.012) {
+					vec3 pc = mix(e_jade, e_neon, smoothstep(0.05, 0.45, tot_e));
+					pc = mix(pc, e_cyan_lime, smoothstep(0.42, 0.95, tot_e + liq_e * 0.35));
+					pc = mix(pc, e_mint_white, smoothstep(0.90, 1.65, tot_e + hlo_e * 0.30));
+
+					float emit_gain = tot_e * step_len * 3.10;
+					accum_rgb += trans * pc * emit_gain;
+					// Tiny translucent plasma veil (capped low so it NEVER looks like opaque smoke, only glowing energy!).
+					float veil_a = min(0.018, emit_gain * 0.045);
+					z_weighted += trans * emit_gain * z;
+					w_sum += trans * emit_gain;
+					trans *= (1.0 - veil_a);
+				}
+
+				if (trans < 0.04) {
+					break;
+				}
+			}
+
+			vec3 scaled_rgb = min(accum_rgb * v_color0.a, vec3(1.0, 1.0, 1.0));
+			float phys_a = clamp((1.0 - trans) * v_color0.a, 0.0, 0.90);
+			float peak_c = max(scaled_rgb.r, max(scaled_rgb.g, scaled_rgb.b));
+			if (phys_a <= 0.003 && peak_c <= 0.004) {
+				discard;
+			}
+
+			float z_hit = (w_sum > 0.001) ? (z_weighted / w_sum) : 0.0;
+			float fade = 1.0;
+			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
+				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+					float z_shift = (z_hit * plume_hw_px * 0.55) / 65535.0;
+					float ray_clip_z = clamp(v_texcoord2.x - z_shift, 0.0, 1.0);
+					fade = smoothstep(-9.0, 9.0, (texture2DLod(s_cfxDepth, uv, 0.0).r - ray_clip_z) * 65535.0);
+				}
+			}
+			if (fade <= 0.003) {
+				discard;
+			}
+
+			gl_FragColor = vec4(scaled_rgb * fade, phys_a * fade);
+			return;
+		}
+	} else if (kind > 40.5) {
+		// Multi-stage procedural nuclear detonation shapes (shaderfx.cpp Draw_Nuke_Detonations, GPU_CFX_NUKE = 40).
+		float p4 = v_texcoord2.w;
+		vec2 sd = vec2(seed * 53.0, seed * 127.0);
+
+		if (p2 < 0.5) {
+			// Submode 0: 3D boiling incandescent Ground Zero nuclear fireball hemisphere (LIGHT list, premultiplied ALPHA).
+			float r = length(p);
+			if (r >= 1.04) {
+				discard;
+			}
+			float fade = 1.0;
+			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
+				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+					fade = smoothstep(-6.5, 6.5, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
+				}
+			}
+			if (fade <= 0.002) {
+				discard;
+			}
+
+			float cool = clamp(p1, 0.0, 1.0);
+			float flash_k = clamp(p3, 0.35, 1.2);
+			float dflash = clamp(p4, 0.0, 1.0);
+			float rc = min(r, 1.0);
+			float zn = sqrt(max(1.0 - rc * rc, 0.0));
+			vec2 sp = p / (0.38 + 0.62 * zn);
+			float ang = atan2(p.y, p.x);
+
+			// Boiling Rayleigh-Taylor convective lobes perturbing the 3D hemisphere limb (soft billowing edge, never a hard oval).
+			float lobe_n = Fbm(vec2(ang * 5.0 + sd.x, t * 1.5 + sd.y)) - 0.5;
+			float lobe_hi = Noise(vec2(ang * 14.0 - sd.y, t * 2.8 + sd.x)) - 0.5;
+			float rw = r + (lobe_n * 0.115 + lobe_hi * 0.042) * (0.45 + 0.55 * cool);
+			float outer_cut = 1.0 - smoothstep(0.76, 1.02, rw);
+			if (outer_cut <= 0.002) {
+				discard;
+			}
+
+			float detail = clamp(p0 / 95.0, 0.9, 2.2);
+			vec2 bq = sp * (2.25 * detail) + sd - vec2(0.0, t * 1.15);
+			vec2 warp = vec2(
+				Fbm(bq * 0.90 + vec2(t * 0.75, -t * 0.95)) - 0.5,
+				Fbm(bq * 0.90 + vec2(-t * 0.85, t * 0.70) + vec2(4.1, 7.3)) - 0.5
+			) * 0.95;
+			float boil = Fbm(bq * 1.35 + warp);
+			float cell_a = abs(2.0 * Noise(bq * 2.15 + warp * 1.45) - 1.0);
+			float cell_b = abs(2.0 * Noise(bq.yx * 3.60 - warp * 1.60 + vec2(t * 0.9, -t * 1.3)) - 1.0);
+			// Rounded bright convective cells separated by cooling dark slag/soot seams.
+			float cell_dome = smoothstep(0.06, 0.68, cell_a) * (0.65 + 0.35 * smoothstep(0.05, 0.62, cell_b));
+			float slag_seam = (1.0 - cell_dome) * smoothstep(0.14, 0.82, cool);
+
+			float temp = (0.46 + 0.44 * zn + 0.34 * boil + 0.32 * cell_dome + 0.38 * dflash * flash_k)
+				* (1.0 - 0.42 * cool) - 0.52 * slag_seam;
+
+			vec3 c_slag = vec3(0.09, 0.06, 0.055);
+			vec3 c_crimson = vec3(0.86, 0.16, 0.03);
+			vec3 c_orange = vec3(1.00, 0.54, 0.10);
+			vec3 c_gold = vec3(1.00, 0.86, 0.42);
+			vec3 c_white = vec3(1.00, 0.99, 0.93);
+
+			vec3 fb_col = mix(c_slag, c_crimson, smoothstep(0.08, 0.34, temp));
+			fb_col = mix(fb_col, c_orange, smoothstep(0.32, 0.64, temp));
+			fb_col = mix(fb_col, c_gold, smoothstep(0.62, 0.92, temp));
+			fb_col = mix(fb_col, c_white, smoothstep(0.88, 1.24, temp) * mix(0.62, 1.0, flash_k));
+
+			// Hot ionized plasma limb glow along the expanding fireball surface.
+			float limb_fire = pow(clamp(1.0 - zn, 0.0, 1.0), 2.1) * (1.0 - 0.65 * cool) * 0.42;
+			fb_col = min(fb_col + vec3(1.0, 0.62, 0.18) * limb_fire, vec3(1.0, 1.0, 1.0));
+
+			float alpha = clamp(outer_cut * v_color0.a * fade * (0.96 - 0.18 * cool * (1.0 - zn)), 0.0, 0.97);
+			if (alpha <= 0.003) {
+				discard;
+			}
+			float emissive = 1.0 + 0.25 * clamp(temp - 0.75, 0.0, 0.6) * flash_k;
+			vec3 out_rgb = min(fb_col * alpha * emissive, vec3(1.0, 1.0, 1.0));
+			gl_FragColor = vec4(out_rgb, alpha);
+			return;
+		} else if (p2 < 1.5) {
+			// Submode 1: Full-AOE (11-cell) supersonic Mach thermal shock dome & transonic Wilson vapor cloud (LIGHT list, SCREEN).
+			float r = length(p);
+			if (r >= 1.04) {
+				discard;
+			}
+			float fade = 1.0;
+			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
+				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+					fade = smoothstep(-6.0, 6.0, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
+				}
+			}
+			if (fade <= 0.002) {
+				discard;
+			}
+
+			float u = clamp(age, 0.0, 1.0);
+			float wilson_k = clamp(p1, 0.0, 1.0);
+			float flash_k = clamp(p3, 0.35, 1.2);
+			float lock_k = clamp(p4, 0.0, 1.0);
+			float ang = atan2(p.y, p.x);
+
+			float rc = min(r, 1.0);
+			float zn = sqrt(max(1.0 - rc * rc, 0.0));
+			vec2 sp = p / (0.40 + 0.60 * zn);
+
+			float rim_turb = (Noise(vec2(ang * 10.0 + sd.x, t * 3.4 + sd.y)) - 0.5) * 0.024
+				+ (Noise(vec2(ang * 23.0 - sd.y, t * 5.2 + sd.x)) - 0.5) * 0.012;
+			float rw = r + rim_turb;
+			float outer_cut = 1.0 - smoothstep(0.992, 1.032, rw);
+			if (outer_cut <= 0.002) {
+				discard;
+			}
+
+			// 1. Supersonic Mach compressed air-plasma shock crest right at r = 0.985..1.000 (exact 11-cell perimeter).
+			float mach_crest = exp(-pow((rw - 0.982) / (0.024 - 0.005 * lock_k), 2.0));
+			float mach_sheath = exp(-pow((rw - 0.935) / 0.082, 2.0));
+			float mach_rays = 0.62 + 0.58 * Fbm(vec2(ang * 9.5 + sd.x, rw * 6.0 - t * 3.8));
+			float fresnel = pow(clamp(1.0 - zn, 0.0, 1.0), 1.95) * smoothstep(0.32, 0.92, rw);
+
+			// Secondary reflected thermal Mach wave sweeping behind the primary shock front.
+			float refl_r = clamp(u * 1.32 - 0.14, 0.0, 1.02);
+			float refl_wave = (refl_r > 0.05 && refl_r < 0.98)
+				? exp(-pow((rw - refl_r) / 0.052, 2.0)) * 0.42 * mach_rays
+				: 0.0;
+
+			// 2. Fleeting white transonic Wilson condensation vapor cloud forming behind the hemispherical pressure drop.
+			float vap_tex = Fbm(sp * 3.1 + sd - vec2(0.0, t * 0.9));
+			float vap_shell = wilson_k
+				* (0.26 + 0.74 * pow(clamp(1.0 - zn, 0.0, 1.0), 1.35))
+				* smoothstep(0.34, 0.72, rw)
+				* (1.0 - smoothstep(0.86, 0.965, rw))
+				* smoothstep(0.24, 0.82, vap_tex);
+
+			vec3 c_shock_hot = vec3(1.00, 0.95, 0.78);
+			vec3 c_shock_mid = vec3(1.00, 0.52, 0.12);
+			vec3 c_shock_deep = vec3(0.92, 0.24, 0.04);
+			vec3 c_vapor = vec3(0.94, 0.96, 1.00);
+
+			float shock_i = (mach_crest * (0.92 + 0.34 * lock_k) + mach_sheath * 0.38 + fresnel * 0.24 + refl_wave)
+				* mach_rays * (1.0 - 0.22 * u);
+			vec3 shock_c = mix(c_shock_deep, c_shock_mid, clamp(mach_sheath * 0.85 + fresnel * 0.55 + refl_wave, 0.0, 1.0));
+			shock_c = mix(shock_c, c_shock_hot, clamp(mach_crest * (0.78 + 0.22 * lock_k) * flash_k, 0.0, 1.0));
+
+			float vap_i = vap_shell * 0.78;
+			float tot_i = (shock_i + vap_i) * outer_cut * v_color0.a * fade;
+			if (tot_i <= 0.003) {
+				discard;
+			}
+			vec3 out_rgb = min((shock_c * shock_i + c_vapor * vap_i) * outer_cut * v_color0.a * fade, vec3(1.0, 1.0, 1.0));
+			float out_a = clamp(tot_i, 0.0, 0.95);
+			gl_FragColor = vec4(out_rgb, max(out_a, max(max(out_rgb.r, out_rgb.g), out_rgb.b) * 0.65));
+			return;
+		} else if (p2 < 2.5) {
+			// Submode 2: Ground Zero molten trinitite crater & radial blast scorch apron (GROUND list, ALPHA).
+			float r = length(p);
+			if (r >= 1.0) {
+				discard;
+			}
+			float ang = atan2(p.y, p.x);
+			float molten_k = clamp(p1, 0.0, 1.0);
+			vec2 sun_d = normalize(vec2(p3, p4) + vec2(0.0001, 0.0001));
+
+			// Radial blast ejecta rays & ragged ash apron so there is never a hard geometric circle edge.
+			float rays = Fbm(vec2(ang * 9.0 + sd.x, r * 3.8 - 0.5));
+			float fine_rays = Noise(vec2(ang * 24.0 - sd.y, r * 6.5));
+			float apron_edge = 0.74 + 0.22 * rays + 0.06 * fine_rays;
+			float apron = 1.0 - smoothstep(apron_edge - 0.26, apron_edge, r);
+			if (apron <= 0.003) {
+				discard;
+			}
+
+			// Inner Ground Zero crater bowl (r < 0.34) with raised ejecta lip shaded by sun direction.
+			float bowl = 1.0 - smoothstep(0.0, 0.34, r);
+			float rim_ring = exp(-pow((r - 0.31 + (rays - 0.5) * 0.04) / 0.055, 2.0));
+			vec2 rdir = p / max(r, 0.001);
+			float sun_dot = dot(rdir, sun_d);
+			// Inner wall facing away from sun is lit (-sun_dot); raised outer lip facing toward sun is lit (+sun_dot).
+			float relief = clamp(0.5 - 0.38 * sun_dot * smoothstep(0.04, 0.28, r) * bowl + 0.32 * sun_dot * rim_ring, 0.15, 1.15);
+
+			// Molten magma / glowing trinitite fracture network cooling at Ground Zero.
+			vec2 cq = p * 9.5 + sd;
+			float f1 = 1.0 - abs(2.0 * Noise(cq + vec2(rays * 0.8, -rays * 0.6)) - 1.0);
+			float f2 = 1.0 - abs(2.0 * Noise(cq.yx * 2.15 + vec2(3.7, 1.9)) - 1.0);
+			float cracks = pow(clamp(f1, 0.0, 1.0), 4.5) * 0.85 + pow(clamp(f1 * f2, 0.0, 1.0), 3.2) * 0.95;
+			float magma_pool = exp(-r * r / 0.022) * (0.45 + 0.55 * f1);
+			float heat = molten_k * (magma_pool * 0.92 + cracks * smoothstep(0.42, 0.08, r));
+
+			vec3 c_soot = vec3(0.042, 0.038, 0.036);
+			vec3 c_ash = vec3(0.16, 0.14, 0.13) * relief;
+			vec3 scorch_c = mix(c_soot, c_ash, clamp(rim_ring * 0.65 + (1.0 - bowl) * rays * 0.48, 0.0, 1.0));
+
+			vec3 c_magma_red = vec3(0.88, 0.16, 0.02);
+			vec3 c_magma_gold = vec3(1.00, 0.68, 0.18);
+			vec3 c_magma_white = vec3(1.00, 0.95, 0.72);
+			vec3 glow_c = mix(c_magma_red, c_magma_gold, smoothstep(0.18, 0.62, heat));
+			glow_c = mix(glow_c, c_magma_white, smoothstep(0.58, 0.98, heat));
+
+			float scorch_a = clamp(apron * (0.46 + 0.48 * (1.0 - r * 0.75)) * v_color0.a, 0.0, 0.92);
+			float glow_a = clamp(heat * 1.15 * v_color0.a, 0.0, 0.95);
+			float out_a = max(scorch_a, glow_a * 0.75);
+			vec3 out_rgb = min(scorch_c * scorch_a + glow_c * glow_a, vec3(1.0, 1.0, 1.0));
+			gl_FragColor = vec4(out_rgb, out_a);
+			return;
+		} else {
+			// Submode 3: True 30-degree isometric 3D volumetric raymarched Mushroom Cloud (LIGHT list, premultiplied ALPHA).
+			// Uses isotropic pixel-true 3D coordinates (1.0 unit == plume_hw px in X, Y, and Z) so the overhanging 3D
+			// toroidal cap, hollow underside cavity, tall cylindrical stem, and 2:1 elliptical Wilson collar have exact 3D proportions.
+			float sx = p.x;
+			float sy_quad = p.y;
+			float r_bound = 0.95;
+			if (abs(sx) >= r_bound || sy_quad <= 0.005 || sy_quad >= 0.995) {
+				discard;
+			}
+
+			float prog = clamp(age, 0.0, 1.0);
+			float plume_hw_px = max(p0, 40.0);
+			float aspect_y = clamp(p4, 1.0, 4.0);
+			// Buoyant rapid ascent so the tall 3D cylindrical stem & 2:1 3D collar ring stand clearly exposed beneath the cap!
+			float rise_curve = 1.0 - pow(max(1.0 - clamp(prog / 0.52, 0.0, 1.0), 0.0), 2.1);
+			float cap_y = mix(0.32, 0.94, rise_curve);
+			float y_max_3d = cap_y + 0.50;
+			float fire_k = clamp(p1, 0.0, 1.0);
+			vec3 sd3 = vec3(seed * 37.0, seed * 73.0, seed * 119.0);
+
+			// 3D sun vector in (X_right, Y_up, Z_toward_viewer).
+			vec3 sun_3d = normalize(vec3(p3, 0.52, 0.38));
+
+			// Ground Zero (0, 0, 0) sits at sy_quad = 0.18; convert vertical screen offset into isotropic plume_hw units!
+			float sy_iso = (sy_quad - 0.18) * aspect_y;
+			float z_span = sqrt(max(r_bound * r_bound - sx * sx, 0.0));
+			float z_top_hit = 2.0 * (y_max_3d * 0.8660254 - sy_iso);
+			float z_bot_hit = 2.0 * (0.008 * 0.8660254 - sy_iso);
+			float z_near = min(z_span, z_top_hit);
+			float z_far = max(-z_span, z_bot_hit);
+			if (z_near <= z_far + 0.01) {
+				discard;
+			}
+
+			// Fast skip outside the narrow central stem corridor (between ground dust torus and overhanging 3D cap).
+			float y_at_near = (sy_iso + 0.5 * z_near) * 1.1547005;
+			float y_at_far = (sy_iso + 0.5 * z_far) * 1.1547005;
+			float y_hi = max(y_at_near, y_at_far);
+			float y_lo = min(y_at_near, y_at_far);
+			if (abs(sx) > 0.56 && y_lo > 0.18 && y_hi < cap_y - 0.34) {
+				discard;
+			}
+
+			// Step z across the sx-only cylinder slab [+z_span .. -z_span] (independent of sy_iso!) so steps never lock to horizontal Y-pancakes!
+			float step_len = (2.0 * z_span) / 30.0;
+			float ign = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+			float trans = 1.0;
+			vec3 accum_rgb = vec3(0.0, 0.0, 0.0);
+			float z_weighted = 0.0;
+			float w_sum = 0.0;
+
+			vec3 c_shadow = vec3(0.045, 0.042, 0.054);
+			vec3 c_mid = vec3(0.22, 0.20, 0.195) * v_color0.rgb;
+			vec3 c_sunlit = vec3(0.76, 0.70, 0.62) * v_color0.rgb;
+			vec3 c_dust = vec3(0.50, 0.43, 0.34) * v_color0.rgb;
+			vec3 c_collar = vec3(0.90, 0.91, 0.94) * v_color0.rgb;
+
+			vec3 f_red = vec3(0.90, 0.14, 0.02);
+			vec3 f_orange = vec3(1.00, 0.50, 0.08);
+			vec3 f_gold = vec3(1.00, 0.86, 0.38);
+			vec3 f_white = vec3(1.00, 0.98, 0.90);
+
+			LOOP
+			for (int st = 0; st < 30; ++st) {
+				float z = z_span - (float(st) + 0.15 + 0.70 * ign) * step_len;
+				if (z > z_near || z < z_far) {
+					continue;
+				}
+				float y3 = (sy_iso + 0.50 * z) * 1.1547005;
+				vec3 P = vec3(sx, y3, z);
+				vec4 fld = Nuke_Mushroom_Field3D(P, prog, cap_y, t, sd3);
+				float dens = fld.x;
+				if (dens > 0.008) {
+					float occ_sun = Nuke_Shadow_Dens3D(P + sun_3d * 0.15, prog, cap_y, sd3);
+					float occ_up = Nuke_Shadow_Dens3D(P + vec3(0.0, 0.16, 0.0), prog, cap_y, sd3);
+					float sun_lit = exp(-occ_sun * 4.2);
+					float sky_lit = exp(-occ_up * 2.8);
+					float light_lvl = clamp(sun_lit * 0.78 + sky_lit * 0.24, 0.0, 1.0);
+
+					vec3 albedo = mix(c_shadow, c_mid, smoothstep(0.04, 0.44, light_lvl));
+					albedo = mix(albedo, c_sunlit, smoothstep(0.44, 0.94, sun_lit) * (0.50 + 0.50 * sky_lit));
+					// Warm molten-crater uplighting glowing onto the recessed 3D overhanging underside of the torus & stem neck!
+					float under_bounce = (1.0 - sky_lit) * smoothstep(0.04, cap_y + 0.05, P.y) * (0.35 + 0.65 * fire_k);
+					albedo += vec3(0.96, 0.36, 0.07) * under_bounce * 0.36;
+
+					albedo = mix(albedo, c_dust * (0.32 + 0.74 * light_lvl), fld.w);
+					albedo = mix(albedo, c_collar * (0.45 + 0.65 * light_lvl), fld.z);
+
+					float f_val = fire_k * fld.y * 1.45;
+					vec3 fire_c = mix(f_red, f_orange, smoothstep(0.05, 0.34, f_val));
+					fire_c = mix(fire_c, f_gold, smoothstep(0.32, 0.68, f_val));
+					fire_c = mix(fire_c, f_white, smoothstep(0.66, 1.10, f_val));
+					vec3 emit = fire_c * clamp(f_val * 1.50, 0.0, 1.40);
+
+					float step_a = 1.0 - exp(-dens * step_len * 18.5);
+					float contrib = trans * step_a;
+					accum_rgb += contrib * (albedo * (1.0 - clamp(f_val * 0.45, 0.0, 0.62)) + emit);
+					z_weighted += contrib * z;
+					w_sum += contrib;
+					trans *= (1.0 - step_a);
+					if (trans < 0.020) {
+						break;
+					}
+				}
+			}
+
+			float cloud_a = clamp((1.0 - trans) * v_color0.a, 0.0, 0.97);
+			if (cloud_a <= 0.004) {
+				discard;
+			}
+
+			float z_hit = (w_sum > 0.001) ? (z_weighted / w_sum) : 0.0;
+			float fade = 1.0;
+			if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
+				vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+				if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+					float z_shift = (z_hit * plume_hw_px * 0.55) / 65535.0;
+					float ray_clip_z = clamp(v_texcoord2.x - z_shift, 0.0, 1.0);
+					fade = smoothstep(-9.0, 9.0, (texture2DLod(s_cfxDepth, uv, 0.0).r - ray_clip_z) * 65535.0);
+				}
+			}
+			if (fade <= 0.003) {
+				discard;
+			}
+
+			float out_a = cloud_a * fade;
+			vec3 out_rgb = min(accum_rgb * v_color0.a * fade, vec3(1.0, 1.0, 1.0));
+			gl_FragColor = vec4(out_rgb, out_a);
+			return;
+		}
+	} else if (kind > 39.5) {
+		// Volumetric 3D electrical plasma ball / dome (shaderfx.cpp Draw_Emp_Pulses, GPU_CFX_EMP_DOME = 39):
+		// p in normalized dome radii where r == 1.0 is the exact expanding boundary reaching 100% of the pulse's effect area.
+		float r = length(p);
+		if (r >= 1.04) {
+			discard;
+		}
+		float fade = 1.0;
+		if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
+			vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+				fade = smoothstep(-5.5, 5.5, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
+			}
+		}
+		if (fade <= 0.002) {
+			discard;
+		}
+
+		float u = clamp(age, 0.0, 1.0);
+		float flash_k = clamp(p3, 0.35, 1.2);
+		float lock_k = clamp(v_texcoord2.w, 0.0, 1.0);
+		float detail_k = clamp(p0 / 140.0, 0.90, 2.60);
+		float step_hz = mix(11.0, 26.0, clamp((flash_k - 0.5) * 2.0, 0.0, 1.0));
+		float jt = floor(t * step_hz) * 0.23;
+		float ang = atan2(p.y, p.x);
+
+		// Project 2D radial point onto the curved 3D hemisphere surface so plasma veins & arcs foreshorten around the 3D limb.
+		float rc = min(r, 1.0);
+		float zn = sqrt(max(1.0 - rc * rc, 0.0));
+		vec2 sp = p / (0.40 + 0.60 * zn);
+		vec2 sd = vec2(seed * 47.0, seed * 113.0);
+
+		// Crisp high-voltage rim flutter tightly anchored around r = 1.00 (exact effect-area boundary).
+		float rim_jit = (Noise(vec2(ang * 12.0 + sd.x, jt * 2.7 + sd.y)) - 0.5) * 0.022
+			+ (Noise(vec2(ang * 27.0 - sd.y, jt * 4.3 + sd.x)) - 0.5) * 0.012;
+		float rw = r + rim_jit;
+		float outer_cut = 1.0 - smoothstep(0.994, 1.032, rw);
+		if (outer_cut <= 0.002) {
+			discard;
+		}
+
+		// 1. 3D spherical plasma shell Fresnel limb + razor-sharp electric shock crest right at r = 0.985..1.000.
+		float shell_fresnel = pow(clamp(1.0 - zn, 0.0, 1.0), 2.15) * smoothstep(0.36, 0.94, rw);
+		float rim_crest = exp(-pow((rw - 0.982) / (0.022 - 0.005 * lock_k), 2.0));
+		float rim_sheath = exp(-pow((rw - 0.945) / 0.078, 2.0));
+		float rim_arc_n = 1.0 - abs(2.0 * Noise(vec2(ang * (9.0 + 4.0 * detail_k) + sd.x, jt * 2.3 + rw * 8.0)) - 1.0);
+		float rim_arcs = pow(clamp(rim_arc_n, 0.0, 1.0), 4.8) * exp(-pow((rw - 0.978) / 0.038, 2.0));
+
+		// 2. Domain-warped 3D ridged electrical filaments & Lichtenberg plasma cage spanning the entire hemisphere.
+		vec2 wq = sp * (2.05 * detail_k) + sd;
+		vec2 warp = vec2(
+			Fbm(wq * 0.95 + vec2(t * 0.95, -t * 0.75)) - 0.5,
+			Fbm(wq * 0.95 + vec2(-t * 0.80, t * 1.00) + vec2(5.3, 2.9)) - 0.5
+		) * 0.82;
+		float turb = Fbm(wq * 1.30 + warp - vec2(0.0, t * 1.2));
+		float r1 = 1.0 - abs(2.0 * Noise(wq * 2.55 + warp * 1.60 + vec2(jt * 1.05, -t * 2.1)) - 1.0);
+		float r2 = 1.0 - abs(2.0 * Noise(wq.yx * 4.20 - warp * 1.90 + vec2(-t * 2.7, jt * 1.55)) - 1.0);
+		float web_major = pow(clamp(r1, 0.0, 1.0), 6.8);
+		float web_minor = pow(clamp(r2, 0.0, 1.0), 7.5);
+		float web_nodes = pow(clamp(r1 * r2, 0.0, 1.0), 4.2);
+
+		// 3. Secondary concentric inner plasma surge wave (p1) & structured central plasma sphere (p2).
+		float w2_band = (p1 > 0.02 && p1 < 1.02)
+			? exp(-pow((rw - p1) / 0.048, 2.0)) * (0.35 + 0.85 * pow(clamp(r1, 0.0, 1.0), 2.8)) * smoothstep(0.02, 0.16, p1)
+			: 0.0;
+		float core_sheath = (p2 > 0.01)
+			? exp(-pow(r / max(p2 * 1.15, 0.05), 2.0) * 1.8) * (0.42 + 0.48 * pow(clamp(r1, 0.0, 1.0), 2.4))
+			: 0.0;
+		float core_hot = (p2 > 0.01)
+			? exp(-pow(r / max(p2 * 0.52, 0.03), 2.0) * 2.2) * 0.82 * flash_k
+			: 0.0;
+
+		// High-contrast chromatic separation: deep cobalt-violet 3D plasma dome framing crisp white-cyan electrical veins & rim crest.
+		float dome_aura = (0.06 + 0.11 * turb + 0.24 * shell_fresnel + 0.28 * rim_sheath) * (1.0 - 0.32 * u);
+		float veins = (web_major * 0.78 + web_minor * 0.42 + web_nodes * 1.15)
+			* (0.48 + 0.62 * shell_fresnel + 0.32 * (1.0 - u));
+		float rim_energy = rim_crest * (0.72 + 0.30 * lock_k) * (0.65 + 0.45 * turb) + rim_arcs * (1.05 + 0.35 * lock_k);
+
+		float hot = clamp(rim_arcs * 0.96 + rim_crest * 0.56 + web_nodes * 0.95 + web_major * 0.58 + core_hot * 0.92 + w2_band * 0.40, 0.0, 1.0);
+		float cyan_mix = clamp(shell_fresnel * 0.48 + veins * 0.68 + w2_band * 0.72 + rim_crest * 0.65 + core_sheath * 0.55, 0.0, 1.0);
+		float violet_swirl = smoothstep(0.26, 0.76, turb);
+
+		vec3 c_cobalt = vec3(0.11, 0.26, 1.00);
+		vec3 c_violet = vec3(0.48, 0.18, 1.00);
+		vec3 c_cyan = vec3(0.22, 0.76, 1.00);
+		vec3 c_white = vec3(0.92, 0.98, 1.00);
+
+		vec3 base_c = mix(c_cobalt, c_violet, violet_swirl * 0.62);
+		vec3 mid_c = mix(base_c, c_cyan, cyan_mix);
+		vec3 final_c = mix(mid_c, c_white, hot * mix(0.65, 0.95, flash_k));
+
+		float total_i = (dome_aura + veins + rim_energy + w2_band * 0.68 + core_sheath * 0.55 + core_hot * 0.85) * outer_cut;
+		float out_a = clamp(total_i * v_color0.a * fade, 0.0, 0.96);
+		if (out_a <= 0.003) {
+			discard;
+		}
+		vec3 out_rgb = min(final_c * min(total_i, 1.25) * v_color0.a * fade, vec3(1.0, 1.0, 1.0));
+		gl_FragColor = vec4(out_rgb, max(out_a, max(max(out_rgb.r, out_rgb.g), out_rgb.b) * 0.62));
+		return;
+	} else if (kind > 38.5) {
+		// Ambient and reactive bird silhouettes (gpubirds.cpp, birdmath.h).
+		float span = max(p0, 2.0);
+		vec2 q = p / span;
+		bool is_shadow = (p1 < -50.0);
+		float p4 = v_texcoord2.w;
+		float flap = clamp(is_shadow ? p4 : p1, -1.0, 1.0);
+		float bank = clamp(p3, -1.0, 1.0);
+		float sp = p2;
+
+		float side = (q.x >= 0.0) ? 1.0 : -1.0;
+		float bank_s = clamp(1.0 - side * bank * 0.28, 0.55, 1.25);
+		float flap_s = 1.0 - 0.16 * abs(flap);
+		float wing_scale = max(bank_s * flap_s, 0.35);
+		float wx = abs(q.x) / wing_scale;
+		float tw = clamp(wx, 0.0, 1.0);
+
+		float body_rx = 0.15;
+		float body_ry = 0.30;
+		float body_cy = 0.02;
+		float head_r = 0.095;
+		float head_cy = 0.32;
+		float tail_y0 = -0.18;
+		float tail_y1 = -0.52;
+		float tail_w0 = 0.08;
+		float tail_w1 = 0.14;
+		float tail_wedge = 0.0;
+		float wy_mid = 0.05;
+		float hc = 0.18;
+		float wing_max_x = 1.0;
+		float neck_d = 9.0;
+
+		if (sp < 0.5) {
+			// Steller's Jay: compact body, narrow rounded swept wings, long slender tail.
+			body_rx = 0.14;
+			body_ry = 0.30;
+			body_cy = 0.02;
+			head_r = 0.10;
+			head_cy = 0.31;
+			tail_y0 = -0.18;
+			tail_y1 = -0.68;
+			tail_w0 = 0.07;
+			tail_w1 = 0.11;
+			wing_max_x = 0.96;
+			wy_mid = 0.06 - 0.12 * tw - 0.08 * tw * tw + flap * 0.08 * tw;
+			hc = mix(0.18, 0.06, tw * tw) * (1.0 - 0.25 * smoothstep(0.82, 1.0, tw));
+		} else if (sp < 1.5) {
+			// Raven / Crow: broad rounded wings, wedge tail.
+			body_rx = 0.16;
+			body_ry = 0.32;
+			body_cy = 0.02;
+			head_r = 0.10;
+			head_cy = 0.33;
+			tail_y0 = -0.16;
+			tail_y1 = -0.58;
+			tail_w0 = 0.09;
+			tail_w1 = 0.18;
+			tail_wedge = 1.0;
+			wy_mid = 0.08 - 0.06 * tw - 0.14 * tw * tw + flap * 0.09 * tw;
+			hc = (0.24 - 0.04 * tw - 0.10 * tw * tw) * (1.0 - 0.30 * smoothstep(0.80, 1.0, tw));
+		} else if (sp < 2.5) {
+			// Coastal Gull: angled "M" elbow wing, slender body.
+			body_rx = 0.11;
+			body_ry = 0.30;
+			body_cy = 0.0;
+			head_r = 0.075;
+			head_cy = 0.31;
+			tail_y0 = -0.18;
+			tail_y1 = -0.46;
+			tail_w0 = 0.06;
+			tail_w1 = 0.13;
+			float inner_y = mix(0.04, 0.18, clamp(tw / 0.42, 0.0, 1.0));
+			float outer_y = mix(0.18, -0.22, clamp((tw - 0.42) / 0.58, 0.0, 1.0));
+			wy_mid = mix(inner_y, outer_y, step(0.42, tw)) + flap * 0.10 * tw;
+			float elbow = exp(-pow((tw - 0.42) / 0.18, 2.0));
+			hc = mix(0.15, 0.045, tw) * (1.0 + 0.15 * elbow);
+		} else if (sp < 3.5) {
+			// Bald Eagle / Osprey: broad deep-chord plank wings, broad fanned tail.
+			body_rx = 0.14;
+			body_ry = 0.30;
+			body_cy = 0.02;
+			head_r = 0.085;
+			head_cy = 0.34;
+			tail_y0 = -0.18;
+			tail_y1 = -0.50;
+			tail_w0 = 0.10;
+			tail_w1 = 0.21;
+			wy_mid = 0.05 - 0.03 * tw + flap * 0.05 * tw;
+			hc = 0.25 * (1.0 - 0.18 * smoothstep(0.84, 1.0, tw));
+		} else {
+			// Migrating Goose: elongated neck, pointed swept-back V wings.
+			body_rx = 0.14;
+			body_ry = 0.28;
+			body_cy = -0.02;
+			head_r = 0.068;
+			head_cy = 0.56;
+			tail_y0 = -0.16;
+			tail_y1 = -0.40;
+			tail_w0 = 0.09;
+			tail_w1 = 0.11;
+			wy_mid = 0.04 - 0.26 * tw - 0.06 * tw * tw + flap * 0.11 * tw;
+			hc = mix(0.20, 0.035, tw);
+			float ny_c = clamp(q.y, 0.20, 0.56);
+			neck_d = length(vec2(q.x, q.y - ny_c)) - 0.052;
+		}
+
+		body_rx = max(body_rx, 0.75 / span);
+		hc = max(hc, 0.65 / span);
+
+		vec2 bp = vec2(q.x / body_rx, (q.y - body_cy) / body_ry);
+		float d_body = (length(bp) - 1.0) * min(body_rx, body_ry);
+		float d_head = length(vec2(q.x, q.y - head_cy)) - head_r;
+		d_body = min(min(d_body, d_head), neck_d);
+
+		float ty = clamp((tail_y0 - q.y) / max(tail_y0 - tail_y1, 0.01), 0.0, 1.0);
+		float tail_hw = mix(tail_w0, tail_w1, ty);
+		if (tail_wedge > 0.5) {
+			float tip_t = smoothstep(0.60, 1.0, ty);
+			tail_hw = mix(tail_hw, 0.03, tip_t);
+		}
+		float dy_tail = max(q.y - tail_y0, tail_y1 - q.y);
+		float dx_tail = abs(q.x) - tail_hw;
+		float d_tail = length(max(vec2(dx_tail, dy_tail), vec2(0.0, 0.0))) + min(max(dx_tail, dy_tail), 0.0);
+
+		vec2 wd = vec2(wx - wing_max_x, abs(q.y - wy_mid) - hc);
+		float d_wing = (length(max(wd, vec2(0.0, 0.0))) + min(max(wd.x, wd.y), 0.0)) * wing_scale;
+
+		float d = min(min(d_body, d_tail), d_wing);
+		a = is_shadow
+			? (1.0 - smoothstep(-0.50 / span, 2.20 / span, d))
+			: (1.0 - smoothstep(-0.30 / span, 0.70 / span, d));
+
+		if (!is_shadow) {
+			float accent = clamp(p4, 0.0, 1.0);
+			if (sp < 0.5) {
+				float wing_trail = smoothstep(-0.08, 0.10, wy_mid - q.y) * smoothstep(0.18, 0.55, tw);
+				float tail_mask = smoothstep(-0.18, -0.40, q.y);
+				col = mix(col, vec3(0.24, 0.34, 0.48), accent * clamp(wing_trail + tail_mask, 0.0, 1.0));
+			} else if (sp > 1.5 && sp < 2.5) {
+				float tip_mask = smoothstep(0.58, 0.80, tw);
+				col = mix(col, col * 0.34, accent * tip_mask);
+			} else if (sp > 2.5 && sp < 3.5) {
+				float pale_mask = clamp(smoothstep(0.26, 0.38, q.y) + smoothstep(-0.30, -0.45, q.y), 0.0, 1.0);
+				col = mix(col, vec3(0.52, 0.51, 0.49), accent * 0.45 * pale_mask);
+			}
+		}
+	} else if (kind > 37.5) {
+		// Lamp post atmospheric dust motes and whisper-soft downward air shimmer (structfx.cpp).
+		// Soft depth fade keeps foreground buildings, cliffs and vehicles cleanly in front without harsh cutouts.
+		float fade = 1.0;
+		if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
+			vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+				fade = smoothstep(-4.0, 4.0, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
+			}
+		}
+		float uy_q = clamp(p.y * 0.5 + 0.5, 0.0, 1.0);
+		float qedge = (1.0 - smoothstep(0.76, 1.0, abs(p.x)))
+			* smoothstep(0.0, 0.14, uy_q)
+			* (1.0 - smoothstep(0.72, 1.0, uy_q));
+		if (fade * qedge <= 0.002) {
+			discard;
+		}
+
+		float rx = max(v_texcoord2.w, 8.0);
+		float ry = max(age, 8.0);
+		float twinkle_k = clamp(p3, 0.0, 1.0);
+		bool single_head = p2 > 1.5;
+		bool damaged_twin = (!single_head && p2 > 0.5);
+
+		// Layer 1: Feather-soft hooded downward Tyndall air shimmer directly beneath the lens panel(s).
+		float hood_mask = smoothstep(-0.88, -0.46, p.y);
+		vec2 drift_n = vec2(p0, p1) * (t * 2.2);
+		float n_shimmer = Noise(p * vec2(2.6, 2.2) - drift_n + vec2(seed * 37.0, seed * 71.0));
+		float breath = mix(1.0, 0.84 + 0.32 * n_shimmer, 0.45 + 0.55 * twinkle_k);
+		float veil = 0.0;
+		if (single_head) {
+			vec2 d = (p - vec2(0.0, -0.24)) * vec2(1.42, 1.05);
+			veil = exp(-dot(d, d) * 3.1);
+		} else {
+			vec2 dL = (p - vec2(-0.23, -0.28)) * vec2(1.95, 1.18);
+			vec2 dR = (p - vec2(0.23, -0.28)) * vec2(1.95, 1.18);
+			float wL = damaged_twin ? 0.30 : 1.0;
+			veil = wL * exp(-dot(dL, dL) * 3.2) + exp(-dot(dR, dR) * 3.2);
+		}
+		float veil_a = min(veil, 1.15) * hood_mask * qedge * breath * 0.072;
+
+		// Layer 2: Sparse pinpoint drifting dust motes catching light inside the downward cone.
+		float min_px = max(texel * rx * 0.85, 0.58);
+		float motes = 0.0;
+		for (int i = 0; i < 11; ++i) {
+			float fi = float(i);
+			float h1 = Hash12(vec2(fi * 7.3 + 1.1, seed * 313.0 + 2.7));
+			float h2 = Hash12(vec2(fi * 4.1 + 5.3, seed * 197.0 + 9.1));
+			float h3 = Hash12(vec2(fi * 9.7 + 2.9, seed * 431.0 + 4.3));
+			float h4 = Hash12(vec2(fi * 3.1 + 8.7, seed * 263.0 + 6.5));
+
+			float spd = 0.030 + 0.028 * h3;
+			float ph = h4 * 6.2831853;
+			float raw_x = (h1 * 2.0 - 1.0) + t * p0 * (0.65 + 0.60 * h3) + sin(t * (0.48 + 0.25 * h2) + ph) * (0.07 + 0.06 * h2);
+			float raw_y = h2 + t * (spd + p1 * 0.45) + cos(t * (0.38 + 0.20 * h1) + ph * 1.3) * 0.035;
+
+			float uy = fract(raw_y);
+			float ux = fract(raw_x * 0.5 + 0.5) * 2.0 - 1.0;
+			float cone_w = single_head ? mix(0.34, 0.80, uy) : mix(0.42, 0.86, uy);
+			vec2 mp = vec2(ux * cone_w, -0.66 + uy * 1.44);
+
+			vec2 dpx = (p - mp) * vec2(rx, ry);
+			float rad = max(0.60 + 0.52 * h3, min_px);
+			float r2 = dot(dpx, dpx) / (rad * rad);
+			if (r2 < 14.0) {
+				float ex = max(0.0, 1.0 - ux * ux);
+				float top_f = smoothstep(0.0, 0.12, uy);
+				float bot_f = 1.0 - smoothstep(0.36, 1.0, uy);
+				float env = ex * ex * top_f * bot_f * bot_f;
+				if (damaged_twin) {
+					env *= mix(0.35, 1.0, smoothstep(-0.35, 0.25, ux));
+				}
+				float tw = mix(1.0, 0.52 + 0.48 * sin(t * (1.1 + 1.3 * h1) + ph * 2.7), twinkle_k);
+				float dot_v = exp(-r2 * 1.45) * 0.84 + exp(-r2 * 0.26) * 0.16;
+				motes += dot_v * env * tw;
+			}
+		}
+		float mote_a = min(motes, 1.35) * qedge * 0.62;
+
+		float k_out = fade * v_color0.a;
+		float out_a = clamp((veil_a + mote_a) * k_out, 0.0, 0.95);
+		if (out_a <= 0.002) {
+			discard;
+		}
+		vec3 mote_col = mix(col, vec3(1.0, 0.99, 0.95), 0.44);
+		vec3 out_rgb = (col * veil_a + mote_col * mote_a) * k_out;
+		gl_FragColor = vec4(out_rgb, out_a);
+		return;
+	} else if (kind > 36.5) {
+		// A rag of gas: whole and narrow when it is coughed up, then it opens, tears and thins out. Things in front cover it softly, the wall
+		// behind its mouth does not cut it.
+		float fade = 1.0;
+		if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
+			vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
+			if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+				float soft = 1.5 + 0.16 * p0;
+				fade = smoothstep(-soft, soft, (texture2DLod(s_cfxDepth, uv, 0.0).r - v_texcoord2.x) * 65535.0);
+			}
+		}
+		float edge = 1.0 - smoothstep(0.72, 1.0, length(p));
+		if (fade * edge <= 0.002) {
+			discard;
+		}
+		float far = length(p - vec2(p3, v_texcoord2.w)) * p0;		// Pixels from the mouth.
+		float dens;		// How much covers what is behind it,
+		float lit;		// its light from above and all sides,
+		float below;	// and how much of the mouth's light it catches at night.
+		if (p2 > 7.5) {
+			float which = floor(p2) - 8.0;
+			float mirror = (which > 3.5) ? -1.0 : 1.0;
+			which -= (which > 3.5) ? 4.0 : 0.0;
+			float frame = clamp((fract(p1) - 0.002) / 0.996, 0.0, 1.0) * 46.999;
+			float f0 = floor(frame);
+			float f1 = f0 + 1.0;
+			vec2 at = (vec2(p.x * mirror, p.y) * 0.5 + 0.5) * 126.0 + 1.0 + vec2(which - 2.0 * floor(which * 0.5), floor(which * 0.5)) * vec2(1024.0, 768.0);
+			float lod = clamp(log2(max(texel * 64.0, 1.0)), 0.0, 3.0);
+			vec4 g = mix(
+				texture2DLod(s_cfxGas, (at + vec2(f0 - 8.0 * floor(f0 * 0.125), floor(f0 * 0.125)) * 128.0) / vec2(2048.0, 1536.0), lod),
+				texture2DLod(s_cfxGas, (at + vec2(f1 - 8.0 * floor(f1 * 0.125), floor(f1 * 0.125)) * 128.0) / vec2(2048.0, 1536.0), lod),
+				frame - f0);
+			dens = g.a * edge;
+			lit = pow(max(g.r * 0.80 + g.b * 0.55, 0.0001), 0.4545);
+			below = 0.95 * pow(max(g.g, 0.0001), 0.4545) * exp(-far / 14.0) + 0.45 * exp(-far / 7.0);
+		} else {
+			// The noise is fixed to the rag and swells with it, so no pattern slides over it.
+			float ang = fract(p1) * 6.2831853;
+			vec2 way = vec2(cos(ang), sin(ang));
+			vec2 q = vec2(dot(p, way), dot(p, vec2(-way.y, way.x)) * p2);
+			vec2 o = vec2(seed * 57.0, seed * 131.0);
+			vec2 warp = vec2(Fbm(q * 1.6 + o + vec2(age * 0.8, 0.0)), Fbm(q * 1.6 + o.yx - vec2(0.0, age * 0.7))) - 0.5;
+			vec2 w = q + warp * (0.30 + 0.80 * age);
+			float n = mix(Fbm(w * 2.1 + o), Fbm(w * 5.6 - o.yx + warp * 1.4), 0.36 * smoothstep(3.0, 10.0, p0));
+			float x = (1.0 - length(w) * 1.12) * 1.30 + (n - 0.5) * (0.9 + 1.7 * age) - 0.20 * age;
+			dens = smoothstep(0.04, 0.80, x) * edge;
+			lit = 0.92 - 0.20 * p.y + (n - 0.5) * 0.9 - 0.10 * dens;
+			below = exp(-far / 8.0) * (0.50 + 0.80 * n);
+		}
+		a = dens * v_color0.a * fade;
+		float code = floor(t);
+		vec3 light = (code < 0.5) ? vec3(0.376, 0.941, 0.329) : ((code < 1.5) ? vec3(0.275, 0.925, 0.729) : vec3(1.0, 0.659, 0.243));
+		float glow = clamp((t - code - 0.005) / 0.985, 0.0, 1.0);
+		vec3 rgb = col * (max(lit, 0.0) * a) + light * (glow * dens * below * fade);
+
+		// Two or three motes ride in it.
+		float bright = floor(p1) / 15.0;
+		if (bright > 0.01) {
+			float grain = max(0.34, 0.60 * texel * p0);
+			float life = (p2 > 7.5) ? fract(p1) : age;
+			float motes = 0.0;
+			for (int i = 0; i < 3; ++i) {
+				float h = Hash12(vec2(float(i) * 7.1 + 1.7, seed * 443.0 + 3.1));
+				float h2 = Hash12(vec2(float(i) * 3.3 + 5.9, seed * 271.0 + 1.3));
+				float turn = h * 6.2831853 + life * (1.2 + h2);
+				vec2 d = (p - vec2(cos(turn), sin(turn) * 0.8) * (0.10 + 0.34 * h2)) * p0 / grain;
+				float r2 = dot(d, d);
+				motes += (exp(-0.5 * r2) + 0.10 * exp(-0.07 * r2)) * ((i < 2 || seed > 0.45) ? 1.0 : 0.0) * (0.50 + 0.35 * sin(life * 17.0 + h * 40.0));
+			}
+			rgb += mix(light, vec3(1.0, 1.0, 0.95), 0.25) * (motes * bright * fade);
+		}
+		if (a <= 0.002 && dot(rgb, vec3(0.333, 0.333, 0.333)) <= 0.002) {
+			discard;
+		}
+		float dn = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+		gl_FragColor = vec4(max(rgb + vec3_splat(dn), vec3_splat(0.0)), clamp(a + dn, 0.0, 1.0));
+		return;
+	} else if (kind > 35.5) {
+		// The flood through a broken dam: a sheet that leaves the lip smooth and dark, tears into white ropes as it falls and is
+		// ragged at the breach's sides and at its front. The noise is fixed to the falling water, so it speeds up as that does.
+		float x = p.x * p0;
+		float s = p.y - t;
+		float drop = clamp(p.y / 0.6, 0.0, 1.0);
+		vec2 o = vec2(seed * 37.0, seed * 91.0);
+		float sway = Fbm(vec2(x * 0.8, s * 1.6) + o) - 0.5;
+		float rope = Fbm(vec2(x * 4.2 + sway * 2.4, s * 2.3) + o);
+		float fine = Fbm(vec2(x * 13.0 + sway * 5.0, s * 6.5) + o.yx);
+		float side = abs(p.x) + sway * 0.34 + (fine - 0.5) * 0.20;
+		float edge = 1.0 - smoothstep(0.80, 0.98, side);
+		float front = 1.0 - smoothstep(-0.10, 0.03, p.y - age + (rope - 0.5) * 0.20);
+		float white = smoothstep(0.30, 0.72, rope * 0.62 + fine * 0.38 + 0.30 * drop - 0.08);
+		// As the lake runs down the sheet breaks into separate falls.
+		float cover = smoothstep(0.92 - 1.15 * p1, 1.10 - 0.75 * p1, rope * 0.75 + fine * 0.25 + 0.25);
+		float fold = 0.72 + 0.56 * fine;
+		col *= mix(vec3(0.20, 0.34, 0.40), vec3(0.94, 0.98, 1.0), white) * fold;
+		float foot = 1.0 - smoothstep(-0.05, 0.04, p.y - p2 + (rope - 0.5) * 0.16);
+		a = edge * front * foot * cover * mix(0.86, 0.98, white) * smoothstep(-0.26, -0.12, p.y);
 	} else if (kind > 34.5) {
 		// Aircraft contrail (shaderfx.cpp Draw_Contrails): a dense, finely streaked line when fresh that billows, frays and breaks
 		// into drifting wisps. The noise is fixed to the trail and turns over slowly with age, so nothing crawls along it.
@@ -885,10 +2780,7 @@ void main()
 			a = ground_a;
 		}
 	} else if (kind > 30.5) {
-		// Vein tendril cord (kind 31): one piece of one sinew cord of a braided tendril (shaderfx.cpp Draw_Tendril), a capsule
-		// from along 0 to p0. Dark red-brown muscle with pale tendon fibres winding along it; matte, no highlight. A taut cord
-		// pales toward the tendon colour and its fine striations spread. Age carries the braid shade (1 on the near side of the
-		// tendril's path). The tendon colour is ShaderFxLook::VeinTendril::TENDON_R/G/B.
+		// Each capsule is a piece of one cord. Use the distance from the root so the sheen crosses the joints.
 		float len = max(p0, 0.001);
 		float s = clamp(p.y / len, 0.0, 1.0);
 		float w = max(mix(p1, p2, s), 0.3);
@@ -909,6 +2801,16 @@ void main()
 		vec3 tissue = mix(flesh, tendon * (0.82 + 0.18 * mottle), pale);
 		tissue = mix(tissue, tendon * 0.85, strain * 0.35);
 		float shade = (0.40 + 0.52 * nz + 0.08 * nx) * clamp(age, 0.0, 1.0);
+		if (t >= 0.0) {
+			// A warm glint runs from the ground to the hull, strongest on the ridges facing the light.
+			float wave = cos(along * 0.18 - t * 5.0 + seed * 6.2831853);
+			float surge = smoothstep(0.35, 1.0, wave);
+			float ridge = 1.0 - smoothstep(0.04, 0.46, abs(nx + 0.28 - wind * 0.42));
+			vec3 copper = vec3(0.98, 0.52, 0.23);
+			tissue = mix(flesh * vec3(1.14, 0.78, 0.64), copper, pale * (0.62 + 0.22 * surge));
+			tissue += ridge * (0.36 + 0.38 * surge) * mix(copper, tendon, 0.32 + 0.45 * strain);
+			tissue += copper * nz * (0.065 + 0.15 * surge);
+		}
 		col = tissue * shade;
 		a = edge;
 	} else if (kind > 29.5) {
@@ -1348,12 +3250,16 @@ void main()
 		float tip_fade = 1.0 - 0.55 * pow(u, 2.2);
 		float dens = clamp(sheath * tip_fade * ends, 0.0, 1.0);
 
-		// Liquid chemical palette: deep toxic viridian -> vivid Tiberium emerald -> caustic lime highlight -> bright pressurized sheen.
+		// Liquid chemical / Tiberium slurry palette: toxic emerald-lime by default, or electric sapphire-cyan for Blue Tiberium!
 		float conc = clamp(core * 0.92 + body * 0.42 * stream_n + drop * 0.65, 0.0, 1.0);
-		vec3 c = mix(vec3(0.03, 0.24, 0.06), vec3(0.12, 0.78, 0.18), smoothstep(0.05, 0.42, conc));
-		c = mix(c, vec3(0.54, 1.0, 0.28), smoothstep(0.42, 0.76, conc));
-		c = mix(c, vec3(0.84, 1.0, 0.58), smoothstep(0.76, 1.0, conc));
-		c *= col;
+		float blue_s = step(col.g + 0.05, col.b);
+		vec3 cg = mix(vec3(0.03, 0.24, 0.06), vec3(0.12, 0.78, 0.18), smoothstep(0.05, 0.42, conc));
+		cg = mix(cg, vec3(0.54, 1.0, 0.28), smoothstep(0.42, 0.76, conc));
+		cg = mix(cg, vec3(0.84, 1.0, 0.58), smoothstep(0.76, 1.0, conc));
+		vec3 cb = mix(vec3(0.03, 0.16, 0.38), vec3(0.10, 0.68, 1.00), smoothstep(0.05, 0.42, conc));
+		cb = mix(cb, vec3(0.48, 0.93, 1.00), smoothstep(0.42, 0.76, conc));
+		cb = mix(cb, vec3(0.88, 0.99, 1.00), smoothstep(0.76, 1.0, conc));
+		vec3 c = mix(cg * col, cb, blue_s);
 
 		float s = v_color0.a;
 		float alpha = clamp(dens * 0.88 * s, 0.0, 1.0);
@@ -1798,8 +3704,9 @@ void main()
 		float fleck = smoothstep(0.62, 0.94, Noise(vec2(p.y * 0.55 - t * 6.5 + ph, x * 0.55))) * across * (1.0 - u) * 0.65;
 		float watera = clamp(strip * 0.75 * start + arm * 0.65 + fleck * start + landa * 0.50, 0.0, 0.88);
 
+		float wshade = clamp(1.0 - age, 0.25, 1.0);
 		a = min(mix(landa * v_texcoord2.w, watera, water) * level, 0.9);
-		col = mix(lcol, vec3(0.88, 0.95, 1.0), water);
+		col = mix(lcol, vec3(0.88, 0.95, 1.0) * wshade, water);
 	}
 
 	a *= v_color0.a;

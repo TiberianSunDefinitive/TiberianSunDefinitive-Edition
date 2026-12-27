@@ -29,7 +29,7 @@ related:
     id: ion-storms
 ---
 
-An observer is a seat that watches a skirmish or network game from its first frame. A client marks the seat in [the launch file](/formats/spawn-ini/#who-is-playing); the menu lobbies cannot seat one. The observer's house plays the country the client wrote for it, which the CnCNet client picks at random, so the sidebar art and the EVA voice follow that country. The house starts defeated, is given no start position, construction vehicle or units, and holds no alliances: its own alliance entries and any naming it are ignored, and nobody can ally with it during play. Its view opens on the start position of a random playing house, or on the middle of the map when no house plays.
+An observer is a seat that watches a skirmish or network game from its first frame. The skirmish setup and the [classic network lobby](/systems/cncnet-lobby/#classic-network-lobby) offer Observer after the sides, and a client marks the seat in [the launch file](/formats/spawn-ini/#who-is-playing). A CnCNet or local network room seats none. The sidebar art and the EVA voice follow the country the client wrote for the seat, which the CnCNet client picks at random; in the skirmish setup and the classic network lobby they follow the side chosen last there. The house starts defeated, is given no start position, construction vehicle or units, and holds no alliances: its own alliance entries and any naming it are ignored, and nobody can ally with it during play. Its view opens on the start position of a random playing house, or on the middle of the map when no house plays.
 
 Starting defeated is what keeps the house out of the contest. It is never tested for defeat, never counted among the houses or people still alive, never asked whether everyone left is allied, and cannot surrender or change an alliance. It is also left out of three places a defeated player still appears in: the [score screen](/systems/multiplayer-score-screen/), the radar pane's name and kill list, and the statistics report. The house survives a [saved game](/formats/save-games/) as an observer, and a launch file that resumes the save must still mark the seat as watching.
 
@@ -46,7 +46,7 @@ An observer is given the whole map, and so is a defeated player outside [coach m
 | Disguises | Kept, as from every player but the owner |
 | Chat | Messages to everyone only, and for an observer to the other observers as well; a private or team message to a player is refused ([in-game chat](/systems/chat/)) |
 
-A player given the whole map owns nothing, so every click is a look rather than an order.
+A player given the whole map owns nothing, so every click is a look rather than an order. Of the orders an observer's machine sends, only leaving, saving, the game speed and the network timings count; the Connection slider of the classic options dialog has no effect.
 
 ## What an observer hears
 

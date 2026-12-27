@@ -53,6 +53,20 @@ void Test_Classification()
 	Check(Can_Treat_Kind(omni, true, false, false, true, false, false)
 		&& Can_Treat_Kind(omni, false, false, true, true, false, false),
 		"dual-modifier heal warhead treats both infantry and vehicles");
+
+	unsigned char const tib_medic = Classify(true, true, true, false, true, true);
+	Check(tib_medic == KIND_TIBERIUM_ORGANIC, "TiberiumHealOnly organic warhead classifies as Tiberium-only healer");
+	Check(Treats_Infantry(medic) && Treats_Infantry(tib_medic) && !Treats_Infantry(repair) && !Treats_Infantry(KIND_NONE),
+		"Treats_Infantry includes both regular and Tiberium-only organic healers");
+	Check(Can_Treat_Kind(tib_medic, true, false, false, true, false, false, true),
+		"Tiberium medic treats Tiberium-healable infantry");
+	Check(!Can_Treat_Kind(tib_medic, true, false, false, true, false, false, false),
+		"Tiberium medic refuses non-Tiberium-healable infantry");
+	Check(!Can_Treat_Kind(tib_medic, false, false, true, true, false, false, true),
+		"Tiberium medic rejects vehicles even if Tiberium-healable");
+	Check(Can_Treat_Kind(medic, true, false, false, true, false, false, false)
+		&& Can_Treat_Kind(medic, true, false, false, true, false, false, true),
+		"regular medic treats both human and Tiberium-healable infantry");
 }
 
 

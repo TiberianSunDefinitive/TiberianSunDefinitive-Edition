@@ -2409,17 +2409,24 @@ Snow light posts (owner picture, NOD12B: snow and Tiberium bleached to flat whit
 
 Light Tower modes (Definitive rules): clicking the player's selected Light Tower (`BuildingClass::What_Action` / `Active_Click_With`, ACTION_SELF) or Deploy (`DeployCommandClass`) sends `EventClass::LIGHT_MODE` (appended after `DROP_RELAY`, number 56, `Data.Stance`: the tower and the mode), which steps the light's idle behaviour circle -> sweep -> hold -> circle (`spotlight.h`, new `LIGHT_BEHAVIOR_HOLD` = 4). Circle hunts the nearest enemy as before; sweep swings across the arc in front of the tower and starts from where the beam points; hold keeps the beam where it is. Neither of the latter hunts by itself; scenario spotlight triggers fire in all three. The hover label adds "(sweep)" or "(hold)". The behaviour is the existing saved and CRC'd `IdleBehavior` / `Behavior`, so the save format is unchanged (no stamp). Bench: `[Benchmark] LightMode=<frame>[:<frame>...]` sends the order for each of the local house's towers. Test: `tests/spotlight`.
 
-## Tiberium field glow by density (tibfx-1602, 2026-12-05)
+## Tiberium field glow by density (tibfx-1602, 2026-12-05; layered vapor haze 2026-12-26)
 
-The GPU Tiberium haze is now a density glow (`code/tibglow.h`, `gpupost.cpp`, `fs_haze_splat.sc`, `fs_haze_resolve.sc`).
+The GPU Tiberium haze is a layered atmospheric density haze (`code/tibglow.h`, `gpupost.cpp`, `fs_haze_splat.sc`, `fs_haze_resolve.sc`).
 Each source the Tiberium scan visits (cells by growth, glowing plants, crystal cliffs; weights unchanged) is splatted as a
-bell (1 - d^2)^3 of 18 x 9 samples half size (three cells each way) into an 8 px grid. The sum is divided by `FULL` (the sum
-under a field of grown cells, 3618) and turned into a level (1 - exp(-x)) / (1 - exp(-1)): 1 over a grown field, more over
-a large dense middle, about 0.6 at a field's edge, about 0.1 over a lone cell. Colour by species (mint green, cyan blue,
-red), 35 percent toward white over the densest middle. Breathing: world-anchored value noise of two octaves, parts about 7
-cells across, +-7 percent, drifting 0.045 noise steps a game second. Peak 0.05 by day to 0.45 at full night (raised from 0.32 on the owner's answer, 2026-12-05; the densest middle at the top of its breathing then reaches 0.76 of white per channel, so it does not clip), screen blend,
-before the shroud and the interface (so both clip it). The classic view's haze (TibHaze_*) is unchanged. Tests:
-`tests/tibglow` (no cell ripple inside a field, no hard edge across its border, level by density, spark counts).
+bell `(1 - d^2)^3` of 18 x 9 samples half size (three cells each way) into an 8 px grid. The sum is divided by `FULL` (the sum
+under a field of grown cells, 3619) and mapped through `(1 - exp(-x)) / (1 - exp(-1))`. In `fs_haze_resolve.sc`, that density
+drives three presentation-only layers anchored in world cell coordinates and drifting along the match-constant wind axis
+(`IonStormClass::Render_Base_Wind`) plus gentle upward buoyancy on `Game_Seconds`:
+- a compact ground-hugging core (`lvl^1.85`, 0.05 day / 0.24 night) that keeps the perimeter from reading as a flat halo;
+- domain-warped rolling ground mist banks (rotated 3-octave C2 noise, `HAZE_WARP_SAMPLES = 3.0`, 0.85 day / 0.68 night) that break the field border into drifting clouds; and
+- buoyant airborne vapor plumes lifted 1.4 samples upward in less-foreshortened coordinates (0.165 cells/s, 1.15 day / 0.52 night) that shear across the lower mist.
+
+Species colours stay unchanged (Riparius mint green, Vinifera / Cruentus cyan blue, red), with whitening lowered to 0.07 on bright
+plume crests so dense fields keep their colour instead of washing toward white. On HD crystals (`s_hazeGeom` tag 31), the core
+spares 95 percent, low mist spares 80 percent, and airborne plumes spare 45 percent so vapor drifts softly across crystal clusters.
+Peak runs from 0.085 by day to 0.46 at full night (screen blend, dithered for 8-bit output, before the shroud and interface). The
+classic view's haze (`TibHaze_*`) is unchanged. Tests: `tests/tibglow` (lattice uniformity, edge smoothness, peak bounds,
+day/night haze layer contrast, spark counts).
 
 ## 31. A structure's lights on its own body (structlight-3007, 2026-12-13)
 
@@ -2446,3 +2453,38 @@ panels, at the lamp's drawn pixel, reach 384 leptons; per building the 3 stronge
 lamps light their body through the key light as before. The refinery flame: a copy of its light on the FLASH list, same
 place (the stack's mouth) and reach (2.6 cells), refinery key. Strength, one for all: `OwnBodyLight::SHARE` 0.5 of what the
 lamp or flame throws on the ground. Ground light unchanged.
+
+## 32. Tactical flares, landing zones, emergency strobes, and beacon rework (2026-12-23)
+
+Deterministic tactical flares (`code/flarelogic.h`, `code/flare.h`, `code/flare.cpp`), ambient emergency and landing-zone
+VFX, the 4x HD `BEACON.TC32` map asset, and the reworked player team map beacon (`code/beacon.cpp`, `code/teambeacon_art.h`)
+share a four-way colour hierarchy so illumination, distress, landing zones, and map beacons stay distinct at a glance:
+
+- **Illumination flares** (4600K warm white): parachute canister descending from 760 leptons (`FlareLogic::Illum_Height_Leptons`)
+  with a shadowed `GPU_LIGHT_WORLD` point pool (reach 1720 leptons), an additive `GPU_LIGHT_FLARE` star at the burning
+  payload, and a glowing canopy/smoke trail drawn in `Flare::Draw_FX`. Burning flares feed `Flare::Light_Boost_At` into
+  `BulletClass::Night_Aim_Offset` (`LightCountersNightPenalty`) so night firing accuracy responds to flare light. Deployed
+  via `EventClass::FLARE_DROP` (ID 61), `DropIllumFlare`, `SUPER_ILLUM_FLARE` (`"IllumFlare"`), or infantry `FlareType=` /
+  `Flares=` INI carry.
+- **Emergency flares** (crimson): ground pyrotechnic flare with deterministic sputtering (`FlareLogic::Emergency_Flicker`),
+  ground point pool (reach 820 leptons), hot core flare, embers, and crimson smoke. Visible to all players on explored
+  ground (`FlareLogic::Is_Visible_To_Enemies`); never leaks shroud. Ambient crash-site road flares (`CAARMY`, `GAOLDCC*`,
+  `CABHUT`, crashed dropship/heli debris) and critical-damage or blackout structure emergency strobes are render-only and
+  gated by `Options.EmergencyFlares` (`[Video] EmergencyFlares`, Visuals -> "Emergency flares", default on).
+- **Landing flares & upgraded `SMOKLAND`** (emerald/amber): `SMOKLAND` (`code/shaderfx.cpp`, `SMOKE_STYLE_SIGNAL`) draws an
+  8-lobe cohesive swirling emerald signal plume with base-only under-glow, an LZ perimeter ring, and hovering aircraft
+  downwash deflection, paired with a synchronized emerald ground pool in `Flare::Add_Lights`. Active `StartDelivery`,
+  Orbital Drop, Dropship, and Carryall drop zones emit matching automatic LZ corner strobes and ground pools.
+- **Reworked `BEACON.TC32` & Team Map Beacon**: `BEACON.SHP` (`DropZoneAnim=BEACON`) gains a 4x HD 5-frame Blender-rendered
+  `BEACON.TC32` sidecar (`modernization/tools/flares/build_beacon_assets.py` + `pack_beacon_assets.py`, staged to
+  `game-src/PCACHE/BEACON.TC32`) synced to a cold xenon dome-tip strobe (`Z + 116`) and ground pool. Player team map
+  beacons (`code/beacon.cpp`) use a 1x/2x Blender folding-tripod sprite (`code/teambeacon_art.h`) drawn with crisp opaque
+  cutouts on the 1-bit color-keyed `CompositeSurface`, dynamic house-colour dome tinting (crimson double-strobe on urgent
+  callouts), FieldHUD callout plate, and additive GPU crown flares submitted via `Beacon_Add_Lights` (allied-only, explored
+  ground only).
+
+Persistence and network: `SaveStamps::Tactical_Flares = 0x00026A` (`FLARES` stream + infantry flare count), `EventClass::FLARE_DROP`
+(ID 61, `Is_Own_Affair`). Bench hook: `[Benchmark] FlareShowcase=yes` (`code/viewdiag.cpp`, bench-only).
+Tests: `tests/flarelogic`, `tests/netpacket`, `tests/saveident` (542/542 passing). Verified visually in isolated night and
+day captures (`flares_night2` 89.91 avg FPS / 0.14 ms median GPU, `flares_day2` 68.68 avg FPS / 0.20 ms median GPU, 0
+isolation violations).

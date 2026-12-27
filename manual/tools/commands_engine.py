@@ -133,7 +133,7 @@ def class_bodies(text):
 
 
 def method_body(class_body, method):
-    match = re.search(rf"\b{re.escape(method)}\s*\(\s*void\s*\)\s*const\s*\{{", class_body)
+    match = re.search(rf"\b{re.escape(method)}\s*\(\s*(?:void)?\s*\)\s*const(?:\s+override)?\s*\{{", class_body)
     if not match:
         return None
     opening = class_body.find("{", match.start(), match.end())
@@ -168,22 +168,24 @@ def _method_text(class_name, body, method, resources, team=None, fallback=None,
         except (TypeError, ValueError) as error:
             raise ValueError(f"{class_name}.{method}: unsupported format {template!r}") from error
 
-    fetched = re.search(
-        r"return\s*\(\s*Fetch_String\s*\(\s*\(?\s*(TXT_[A-Z0-9_]+)\s*\)?\s*\)\s*\)",
-        source,
-    )
+    # A return expression can be bare or wrapped in parentheses.
+    def returned(expression):
+        return re.search(r"\breturn\s*(?P<outer>\()?\s*" + expression
+                         + r"\s*(?(outer)\))\s*;", source)
+
+    fetched = returned(r"Fetch_String\s*\(\s*\(?\s*(TXT_[A-Z0-9_]+)\s*\)?\s*\)")
     if fetched:
-        token = fetched.group(1)
+        token = fetched.group(2)
         if token not in resources:
             raise ValueError(f"{class_name}.{method}: missing language token {token}")
         return resources[token]
 
-    literal = re.search(r'return\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)', source)
+    literal = returned(r'"((?:[^"\\]|\\.)*)"')
     if literal:
-        return _decode_rc_string(literal.group(1))
-    member = re.search(r"return\s*\(\s*(\w+)\s*\)", source)
-    if member and members and member.group(1) in members:
-        return members[member.group(1)]
+        return _decode_rc_string(literal.group(2))
+    member = returned(r"(\w+)")
+    if member and members and member.group(2) in members:
+        return members[member.group(2)]
     raise ValueError(f"{class_name}.{method}: unsupported metadata expression")
 
 
@@ -251,10 +253,18 @@ def _factory_command(factory, arguments):
     one, to its value.
     """
 
+    scope, _, name = factory.rpartition("::")
+    definition = re.compile(
+        rf"CommandClass\s+const\s*\*\s*{re.escape(name)}\s*\(([^)]*)\)\s*\{{")
     for path in sorted(CODE.rglob("*.cpp")):
         text = extract_engine.strip_comments(read(path))
-        match = re.search(
-            rf"CommandClass\s+const\s*\*\s*{re.escape(factory)}\s*\(([^)]*)\)\s*\{{", text)
+        if scope:
+            blocks = re.finditer(rf"\bnamespace\s+{re.escape(scope)}\s*\{{", text)
+            match = next((found for block in blocks
+                          if (found := definition.search(
+                              text, block.end(), matching_brace(text, block.end() - 1)))), None)
+        else:
+            match = definition.search(text)
         if not match:
             continue
         opening = text.find("{", match.start(), match.end())
@@ -336,14 +346,14 @@ def _registrations(text, function):
     factories = {}
     for match in re.finditer(
             r"(?:CommandClass\s*\*|CommandClass\s+const\s*\*)\s*(\w+)\s*=\s*"
-            r"(\w+)\s*\(([^;()]*)\)\s*;", body):
+            r"((?:\w+::)*\w+)\s*\(([^;()]*)\)\s*;", body):
         factories[match.group(1)] = (match.group(2), match.group(3).strip())
 
     records = []
     for match in re.finditer(r"AllCommands\.Add\s*\(\s*([^;]+?)\s*\)\s*;", body):
         argument = match.group(1).strip()
         direct = re.fullmatch(r"new\s+(\w+CommandClass)\s*(?:\(([^()]*)\))?", argument)
-        called = re.fullmatch(r"(\w+)\s*\(([^()]*)\)", argument)
+        called = re.fullmatch(r"((?:\w+::)*\w+)\s*\(([^()]*)\)", argument)
         factory = None
         if argument in factories:
             factory = factories[argument]

@@ -24,6 +24,7 @@
 #include "_pk.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "artfile.h"
 #include "building.h"
 #include "builtype.h"
 #include "ccfile.h"
@@ -33,12 +34,14 @@
 #include "dbgprint.h"
 #include "globals.h"
 #include "house.h"
+#include "isotype.h"
 #include "mixfile.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "shapeset.h"
 #include "tc_engine_glue.h"
+#include "theatertraits.h"
 #include "unittype.h"
 #include "vector.h"
 #include "voc.h"
@@ -362,7 +365,7 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 			if (RTTI == RTTI_AIRCRAFTTYPE && building->Class->IsAirstrip != ((AircraftTypeClass const *)this)->IsHTOL) {
 				continue;
 			}
-			if (intheory || !building->In_Radio_Contact() || RTTI != RTTI_AIRCRAFTTYPE) {
+			if (intheory || building->Has_Free_Dock() || RTTI != RTTI_AIRCRAFTTYPE) {
 				if (building->IsLeader) return(building);
 				freebuilding = building;
 			} else {
@@ -405,7 +408,7 @@ bool Load_Voxel_Part(char const * base_name, VoxelDataStruct & part)
 
 	char name[260];
 	_makepath(name, 0, 0, base_name, ".VXL");
-	CCFileClass vxl(name);
+	ArtFileClass vxl(name);
 	if (!vxl.Is_Available()) {
 		return(false);
 	}
@@ -417,7 +420,7 @@ bool Load_Voxel_Part(char const * base_name, VoxelDataStruct & part)
 	}
 
 	_makepath(name, 0, 0, base_name, ".HVA");
-	CCFileClass hva(name);
+	ArtFileClass hva(name);
 	part.MotLib = new MotionLibrary(hva);
 	if (part.MotLib == NULL || part.MotLib->Load_Failed()) {
 		Clear_Voxel_Part(part);
@@ -527,33 +530,9 @@ void ObjectTypeClass::Fetch_Normal_Image(void)
 	_makepath(fullname, NULL, NULL, GraphicName, ".SHP");
 
 	if (IsTheater) {
-		_makepath(fullname, NULL, NULL, GraphicName, Theaters[Scen->Theater].Suffix);
+		_makepath(fullname, NULL, NULL, GraphicName, Theater_Art_Suffix(GraphicName, Scen->Theater));
 	} else if (IsNewTheater) {
-		TheaterType theater = Scen->Theater;
-		char prefix[4];
-
-		if (theater != THEATER_NONE) {
-			strncpy(prefix, fullname, 2);
-			prefix[2] = 0;
-			if (stricmp(prefix, "ga") == 0 ||
-				stricmp(prefix, "na") == 0 ||
-				stricmp(prefix, "gt") == 0 ||
-				stricmp(prefix, "nt") == 0 ||
-				stricmp(prefix, "ca") == 0 ||
-				stricmp(prefix, "ct") == 0)
-			{
-				switch (theater) {
-					case THEATER_TEMPERATE:
-						fullname[1] = 'T';
-						break;
-					case THEATER_SNOW:
-						fullname[1] = 'A';
-						break;
-					default:
-						break;
-				}
-			}
-		}
+		Theater_Naming_Convention(fullname, Scen->Theater);
 	}
 
 	/*
@@ -644,7 +623,7 @@ void ObjectTypeClass::Read_Local_Water_Alt(CCINIClass const & ini)
 /// <summary>
 /// Converts an artwork name to the current theater's spelling.
 /// This routine handles the new theater naming convention, where the second letter of a
-/// structure's artwork name selects the temperate or the snow version of the art. Names
+/// structure's artwork name selects the version of the art that suits the theater. Names
 /// that do not follow the convention are left untouched.
 /// </summary>
 /// <param name="name">The artwork name to adjust in place.</param>
@@ -662,18 +641,48 @@ void ObjectTypeClass::Theater_Naming_Convention(char * name, TheaterType theater
 			stricmp(prefix, "ca") == 0 ||
 			stricmp(prefix, "ct") == 0)
 		{
-			switch (theater) {
-				case THEATER_TEMPERATE:
-					name[1] = 'T';
-					break;
-				case THEATER_SNOW:
-					name[1] = 'A';
-					break;
-				default:
-					break;
-			}
+			name[1] = Theater_Traits(theater).BuildingLetter;
 		}
 	}
+}
+
+
+/// <summary>
+/// Fetches the drawer for this type's picture where it is drawn in the colors of the ground.
+/// </summary>
+/// <param name="drawer">The tile drawer for the light at that place, or NULL.</param>
+/// <returns>Returns with that drawer, or for a picture made for another theater with the one that gives the same light
+/// in that theater's colors.</returns>
+LightConvertClass * ObjectTypeClass::Ground_Drawer(LightConvertClass * drawer) const
+{
+	return(Is_Ground_Art_Borrowed() ? IsometricTileTypeClass::Borrowed_Drawer(drawer) : drawer);
+}
+
+
+/// <summary>
+/// Was this type's picture made for the ground colors of another theater?
+/// </summary>
+bool ObjectTypeClass::Is_Ground_Art_Borrowed(void) const
+{
+	if (!IsometricTileTypeClass::IsBorrowingPalette) {
+		return(false);
+	}
+	if (BorrowedArtLoad != IsometricTileTypeClass::LoadCount) {
+		BorrowedArtLoad = IsometricTileTypeClass::LoadCount;
+		int const kind = What_Am_I();
+		char fullname[MAX_PATH];
+		if (kind == RTTI_BUILDINGTYPE) {
+			std::snprintf(fullname, sizeof(fullname), "%s", ((BuildingTypeClass const *)this)->TheaterImageFile);
+		} else if (IsTheater) {
+			char const * const stem = (kind == RTTI_TERRAINTYPE || kind == RTTI_ANIMTYPE) ? Name() : Graphic_Name();
+			_makepath(fullname, NULL, NULL, stem, Theater_Art_Suffix(stem, Scen->Theater));
+		} else {
+			_makepath(fullname, NULL, NULL, Graphic_Name(), ".SHP");
+			Theater_Naming_Convention(fullname, Scen->Theater);
+		}
+		IsArtBorrowed = Is_Borrowed_Art(fullname, Scen->Theater);
+	}
+	return(IsArtBorrowed);
 }
 
 
@@ -700,7 +709,7 @@ void const * ObjectTypeClass::Fetch_Temperate_Fallback(char const * fullname, Th
 
 	void const * data = NULL;
 	if (demand_load) {
-		CCFileClass file(temperate);
+		ArtFileClass file(temperate);
 		void * copy = Load_Alloc_Data(file);
 		if (copy == NULL) {
 			copy = MFCD::Copy_From(root_mix, temperate, &FastKey);
@@ -732,9 +741,9 @@ void const * ObjectTypeClass::Fetch_Temperate_Fallback(char const * fullname, Th
 void const * ObjectTypeClass::Retrieve_With_Temperate_Fallback(char const * fullname, TheaterType theater, bool allow_loose) const
 {
 	void const * data = allow_loose ? MFCD::Retrieve_Or_Loose(fullname) : MFCD::Retrieve(fullname);
-	if (data == NULL && theater != THEATER_NONE && Theaters[theater].IsoRoot[0] != '\0') {
+	for (TheaterType from = theater; data == NULL && from != THEATER_NONE; from = Theater_Traits(from).Base) {
 		char isomix[32];
-		std::snprintf(isomix, sizeof(isomix), "%s.MIX", Theaters[theater].IsoRoot);
+		std::snprintf(isomix, sizeof(isomix), "%s.MIX", Theaters[from].IsoRoot);
 		data = MFCD::Retrieve_From(isomix, fullname, &FastKey);
 	}
 	if (data == NULL) {

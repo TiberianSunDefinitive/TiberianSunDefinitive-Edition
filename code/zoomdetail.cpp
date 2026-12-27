@@ -27,6 +27,7 @@
 #include "goptions.h"
 #include "gputerrain.h"
 #include "tc32/tc_registry.hpp"
+#include "tc_engine_glue.h"
 #include "transientbuf.h"
 #include "zoomdetailmath.h"
 
@@ -63,7 +64,7 @@ int const IDLE_FRAMES = 3600;						// Frames without a magnified view before the
 int const CROWDED_WAIT = 120;						// Frames between two times a block in use is emptied, when all of them are.
 int const UNDER_REACH = 64;							// Sprites back that the structure under an overlay is looked for.
 int const SAMPLERS = 9;
-int const UNIFORM_ROWS = 15;
+int const UNIFORM_ROWS = 18;
 
 struct PageEntry
 {
@@ -79,6 +80,8 @@ struct ListEntry
 	PageEntry Art;
 	int Number = 0;
 	int W = 0, H = 0;								// The reduced image.
+	PageEntry NextArt;								// Of the frame it turns into,
+	float NextShare = 0.0f;							// and how far the full image has: 0 while that frame is not on the page.
 	bool HasOver = false;							// A second frame of the same file over it: the mark on a garrison's banner.
 	ZoomDetailSprite Over;
 	PageEntry OverArt;
@@ -369,7 +372,7 @@ bool Joins(ListEntry const & entry, ZoomDetailSprite const & s)
 	return(!entry.HasOver && s.Frame->file != nullptr && s.Frame->file == base.Frame->file && s.Frame != base.Frame
 		&& s.X >= base.X && s.Y >= base.Y && s.X + s.Frame->w <= base.X + entry.W && s.Y + s.Frame->h <= base.Y + entry.H
 		&& s.Lit == base.Lit && s.ShadeRow == base.ShadeRow && s.BandTable == base.BandTable && s.UnlitLevel == base.UnlitLevel
-		&& s.LightRow == base.LightRow && s.DarkLamps == base.DarkLamps);
+		&& s.LightRow == base.LightRow && s.DarkLamps == base.DarkLamps && std::equal(std::begin(s.Glow), std::end(s.Glow), base.Glow));
 }
 
 
@@ -404,7 +407,7 @@ void Find_Under(ListEntry & entry)
 
 void ZoomDetail_Set_View(bool on, float zoom, float x, float y, float w, float h)
 {
-	_ViewOn = on && zoom > 1.01f && Options.ZoomDetail;
+	_ViewOn = on && zoom > 1.01f && Tc32_Is_Shown() && Options.ZoomDetail;
 	_Zoom = zoom;
 	_ViewX = x;
 	_ViewY = y;
@@ -497,6 +500,10 @@ int ZoomDetail_Add(ZoomDetailSprite const & sprite)
 			return(0);
 		}
 	}
+	if (sprite.Next != nullptr && sprite.Next->source != nullptr && Place(sprite.Next, entry.Art.Level, entry.NextArt)
+		&& entry.NextArt.W == entry.Art.W && entry.NextArt.H == entry.Art.H) {
+		entry.NextShare = sprite.Share;
+	}
 	entry.Sprite = sprite;
 	entry.W = frame->w;
 	entry.H = frame->h;
@@ -544,6 +551,16 @@ void ZoomDetail_Forget_Target(void)
 	Destroy_Target();
 	_SourceSet = false;
 	_MaskBound = false;
+}
+
+
+void ZoomDetail_Forget_Art(void)
+{
+	_List.clear();
+	_SolidCache.clear();
+	for (int i = 0; i < int(_Blocks.size()); i++) {
+		Empty_Block(i);
+	}
 }
 
 
@@ -642,13 +659,16 @@ void ZoomDetail_Submit(uint16_t view, uint16_t scene, int scene_w, int scene_h, 
 			{ zoom_x, zoom_y, 1.0f / float(_Source.TactW), 1.0f / float(_Source.TactH) },
 			{ float(world_x), float(world_y), 1.0f / float(scene_w), 1.0f / float(scene_h) },
 			{ _Source.TcAtlasTexel, _Source.TcLightTexel, 1.0f / float(_PageW), 1.0f / float(_PageH) },
-			{ _Source.BandTexel, entry.Overlay ? 1.0f : 0.0f, 0.0f, 0.0f },
+			{ _Source.BandTexel, entry.Overlay ? 1.0f : 0.0f, (s.Next != nullptr) ? s.Share : 0.0f, entry.NextShare },
 			{ float(entry.Over.PageX), float(entry.Over.PageY), entry.HasOver ? float(entry.Over.Frame->w) : 0.0f, entry.HasOver ? float(entry.Over.Frame->h) : 0.0f },
 			{ float(entry.OverArt.X), float(entry.OverArt.Y), float(entry.Over.X - s.X), float(entry.Over.Y - s.Y) },
 			{ float(u.PageX), float(u.PageY), float(under.W), float(under.H) },
 			{ float(under.Art.X), float(under.Art.Y), float(u.X - s.X), float(u.Y - s.Y) },
 			{ u.Lit, u.ShadeRow, u.BandTable, u.UnlitLevel },
-			{ u.LightRow, u.DarkLamps ? 1.0f : 0.0f, float(under.Art.Level), float(under.Number) }
+			{ u.LightRow, u.DarkLamps ? 1.0f : 0.0f, float(under.Art.Level), float(under.Number) },
+			{ s.Glow[0], s.Glow[1], s.Glow[2], s.Glow[3] },
+			{ u.Glow[0], u.Glow[1], u.Glow[2], u.Glow[3] },
+			{ float(s.NextPageX), float(s.NextPageY), float(entry.NextArt.X), float(entry.NextArt.Y) }
 		};
 		bgfx::setUniform(_Uniform, params, UNIFORM_ROWS);
 		for (int i = 0; i < SAMPLERS; i++) {

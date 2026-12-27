@@ -49,6 +49,7 @@
 #include "savestamps.h"
 #include "startdelivery.h"
 #include "tacitus.h"
+#include "terrain.h"
 #include "trucestatuslogic.h"
 #include "unit.h"
 #include "unittype.h"
@@ -82,7 +83,7 @@ namespace
 	char const * const RuleKeys[MODERULE_COUNT] = {
 		"Force.Bases", "Force.Crates", "Force.Fog", "Force.Shroud", "Force.Bridges", "Force.MCVRedeploy",
 		"Force.ShortGame", "Force.MultiEngineer", "Force.HarvesterTruce", "Force.Allies", "Force.Weather", "Force.SupportPowers",
-		"Force.MultipleQueues", "Force.FriendlyFire", "Force.SharedCredits"
+		"Force.MultipleQueues", "Force.FriendlyFire", "Force.SharedCredits", "Force.AmbientTrains", "Force.UrbanCivilians"
 	};
 
 	// Tacitus Fragments is disabled: set to true to offer it again (MODES.INI still holds the mode).
@@ -255,6 +256,8 @@ namespace
 			case MODERULE_BUILDQUEUES: return(&options.MultipleQueues);
 			case MODERULE_FRIENDLYFIRE: return(&options.FriendlyFire);
 			case MODERULE_SHAREDCREDITS: return(&options.SharedCredits);
+			case MODERULE_AMBIENTTRAINS: return(&options.AmbientTrains);
+			case MODERULE_URBANCIVILIANS: return(&options.UrbanCivilians);
 			case MODERULE_BRIDGES: return(&options.BridgeDestruction);
 			case MODERULE_REDEPLOY: return(&options.MCVRedeploy);
 			case MODERULE_SHORT: return(&options.ShortGame);
@@ -692,6 +695,22 @@ unsigned int Rulesets::Match_Hash(unsigned int map_digest)
 	}
 	if (Session.Type != GAME_NORMAL && Session.Options.SharedCredits) {
 		hash = RulesMatch::Fold_Text(hash, "SharedCredits=yes");
+	}
+	if (Session.Type != GAME_NORMAL && !Session.Options.AmbientTrains) {
+		hash = RulesMatch::Fold_Text(hash, "AmbientTrains=no");
+	}
+	if (Session.Type != GAME_NORMAL && !Session.Options.UrbanCivilians) {
+		hash = RulesMatch::Fold_Text(hash, "UrbanCivilians=no");
+	}
+	// These options decide what an order does, so every machine must hold the same values.
+	if (Session.Type != GAME_NORMAL && Session.Options.AlliesAllowed) {
+		hash = RulesMatch::Fold_Text(hash, "AlliesAllowed=yes");
+	}
+	if (Session.Type != GAME_NORMAL && Session.Options.BuildOffAlly) {
+		hash = RulesMatch::Fold_Text(hash, "BuildOffAlly=yes");
+	}
+	if (Session.Type != GAME_NORMAL && !Session.Options.AITakeover) {
+		hash = RulesMatch::Fold_Text(hash, "AITakeover=no");
 	}
 	hash = RulesMatch::Fold(hash, map_digest);
 	hash = RulesMatch::Fold(hash, ShroudArt::Digest());
@@ -2134,7 +2153,7 @@ namespace
 				}
 				bool has_ally = false;
 				for (ObjectClass const * occ = cptr.Cell_Occupier(); occ != NULL; occ = occ->Next) {
-					if (occ == ignore) continue;
+					if (occ == ignore || Is_Ground_Cover(occ)) continue;
 					if (occ->Is_Foot() && occ->RTTI != RTTI_AIRCRAFT && house->Is_Ally(occ)) {
 						has_ally = true;
 					} else {
@@ -3891,7 +3910,7 @@ void GameModes::Place_Drop_Spikes(int per_player)
 		bool const walk = !cptr.IsUnderBridge && !cptr.Is_Bridge_Here()
 			&& land != LAND_ROCK && land != LAND_WATER && land != LAND_WALL && land != LAND_TUNNEL
 			&& cptr.Is_Clear_To_Move(SPEED_FOOT, true, true, -1, MZONE_NORMAL, -1, false)
-			&& cptr.Cell_Building() == NULL && cptr.Cell_Terrain() == NULL;
+			&& cptr.Cell_Building() == NULL && cptr.Cell_Solid_Terrain() == NULL;
 		grid.Walk[index] = walk ? 1 : 0;
 		grid.Level[index] = (signed char)cptr.Height;
 		grid.Ramp[index] = cptr.Ramp != 0 ? 1 : 0;
@@ -4943,14 +4962,9 @@ void GameModes::Serialize(SaveStreamClass & stream)
 		Session.Options.TimeLimit = (int)(TimedLimitMs / 60000LL);
 	}
 
-	// Kills already scored are not announced again after a load.
+	// Kills already scored are not announced again after a load. The houses load later, so the next pass counts them.
 	if (stream.Is_Loading()) {
-		for (int index = 0; index < Houses.Count(); index++) {
-			HouseClass const * house = Houses[index];
-			if (house != NULL && house->HeapID >= 0 && house->HeapID < HOLD_SLOTS) {
-				LastKills[house->HeapID] = Kills_Of(house);
-			}
-		}
+		std::fill(std::begin(LastKills), std::end(LastKills), INT_MAX);
 	}
 
 	// Horde Defence (save format 0x000221). An older save loads with none.

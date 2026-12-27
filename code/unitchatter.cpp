@@ -13,6 +13,7 @@
 #include "_rect.h"
 #include "_rules.h"
 #include "_tactica.h"
+#include "addon.h"
 #include "aircraft.h"
 #include "building.h"
 #include "builtype.h"
@@ -384,6 +385,8 @@ struct OrderNote {
 };
 
 bool _Loaded = false;
+bool _LoadedFirestorm = false;
+bool _SessionDirty = false;
 bool _Available = false;
 bool _SamplesChecked = false;
 bool _HasSamples = false;
@@ -534,6 +537,7 @@ int Seconds_To_Ms(CCINIClass & ini, char const * section, char const * entry, in
 void Load(void)
 {
 	_Loaded = true;
+	_LoadedFirestorm = Addon_Enabled(ADDON_FIRESTORM);
 	_Available = false;
 	_Set = SettingsType();
 	for (int i = 0; i < EV_COUNT; i++) _Set.Chance[i] = 100;
@@ -734,7 +738,12 @@ void Load(void)
 
 bool Ensure_Loaded(void)
 {
-	if (!_Loaded) Load();
+	bool const firestorm = Addon_Enabled(ADDON_FIRESTORM);
+	if (!_Loaded || _LoadedFirestorm != firestorm) {
+		_SamplesChecked = false;
+		_HasSamples = false;
+		Load();
+	}
 	return(_Available);
 }
 
@@ -1649,9 +1658,14 @@ void UnitChatter::Reset(void)
 	_LastIdleAt = NEVER;
 	_LastConversationAt = NEVER;
 	_LastFrame = -1;
-	_Loaded = false;
-	_SamplesChecked = false;
-	_HasSamples = false;
+	_SessionDirty = false;
+	_ProfileCache.clear();
+	_Eligible.clear();
+	if (!_Loaded || _LoadedFirestorm != Addon_Enabled(ADDON_FIRESTORM)) {
+		_Loaded = false;
+		_SamplesChecked = false;
+		_HasSamples = false;
+	}
 }
 
 
@@ -1665,7 +1679,7 @@ void UnitChatter::Update(void)
 	bool const idle = Options.IsIdleChatter;
 	if ((!voices && !idle) || !Spatial.Available() || !ScenarioActive || PlayerPtr == NULL || TacticalMap == NULL || Debug_Map
 			|| TacticalRect.Width <= 0 || TacticalRect.Height <= 0) {
-		if (_Loaded) UnitChatter::Reset();
+		if (_SessionDirty) UnitChatter::Reset();
 		return;
 	}
 
@@ -1676,6 +1690,7 @@ void UnitChatter::Update(void)
 	long const frame = (long)Frame;
 	if (_LastFrame >= 0 && (frame < _LastFrame || frame - _LastFrame > TICKS_PER_SECOND * 60)) UnitChatter::Reset();
 	if (!Ensure_Loaded()) return;
+	_SessionDirty = true;
 	Spatial.Set_Voice_Level(Bus_Level());
 
 	// Back from a gap in updates (the window lost focus while the match ran on): queued reactions are stale.
@@ -1809,6 +1824,7 @@ bool UnitChatter::Response(TechnoClass * techno, ResponseType kind)
 	bool const comms = Comms_Filtered_Unit(techno);
 	int const handle = Spatial.Play_Voice(line->File.c_str(), NULL, _Set.ResponseLevel * _Sets[set].Level, Radio_User(techno), comms, flat_pan);
 	if (handle == SpatialAudio::INVALID_EMITTER) return(false);
+	_SessionDirty = true;
 	_ResponseHandle = handle;
 	_ResponseAt = wall;
 
@@ -1853,6 +1869,7 @@ void UnitChatter::Note_Order(TechnoClass const * techno, MissionType mission, Ab
 {
 	if (techno == NULL || !(Options.IsExtendedUnitVoices || Options.IsIdleChatter)) return;
 	if (!Ensure_Loaded()) return;
+	_SessionDirty = true;
 	_State[techno->ID].LastOrder = _Clock;
 
 	_Order = OrderNote();
@@ -1879,6 +1896,7 @@ void UnitChatter::Note_Order(TechnoClass const * techno, MissionType mission, Ab
 void UnitChatter::Note_Fire(TechnoClass const * techno, AbstractClass const *)
 {
 	if (!Active() || techno == NULL) return;
+	_SessionDirty = true;
 	if (_Shots.size() >= 256) _Shots.pop_front();
 	_Shots.push_back(Shot{techno->Center_Coord(), _Clock});
 
@@ -1902,6 +1920,7 @@ void UnitChatter::Note_Fire(TechnoClass const * techno, AbstractClass const *)
 void UnitChatter::Note_Damage(TechnoClass const * victim, TechnoClass const * source)
 {
 	if (!Active() || victim == NULL) return;
+	_SessionDirty = true;
 	auto found = _State.find(victim->ID);
 	long long previous = NEVER;
 	if (found != _State.end()) {
@@ -1928,6 +1947,7 @@ void UnitChatter::Note_Damage(TechnoClass const * victim, TechnoClass const * so
 void UnitChatter::Note_Kill(TechnoClass const * victim, TechnoClass const * source)
 {
 	if (!Active() || victim == NULL || !Options.IsExtendedUnitVoices) return;
+	_SessionDirty = true;
 	if (victim->TClass != NULL && victim->TClass->IsInsignificant) return;
 
 	if (victim->House == PlayerPtr && victim->RTTI == RTTI_INFANTRY && _Fallen.size() < 16) {
@@ -1960,6 +1980,7 @@ void UnitChatter::Note_Kill(TechnoClass const * victim, TechnoClass const * sour
 void UnitChatter::Note_Crush(TechnoClass const * crusher)
 {
 	if (!Active() || crusher == NULL || crusher->House != PlayerPtr) return;
+	_SessionDirty = true;
 	_State[crusher->ID].CrushAt = _Clock;
 }
 
@@ -1968,6 +1989,7 @@ void UnitChatter::Note_Produced(TechnoClass const * techno)
 {
 	if (!Active() || !Options.IsExtendedUnitVoices || techno == NULL || techno->House != PlayerPtr) return;
 	if (Profile_For(techno) < 0) return;
+	_SessionDirty = true;
 	Queue(techno, EV_PRODUCED, SIDE_NONE, 0, 8000);
 }
 
@@ -2084,7 +2106,7 @@ void UnitChatter::Building_Select(TechnoClass * techno)
 
 bool UnitChatter::Has_Audio_Samples(void)
 {
-	if (!_Loaded) Load();
+	if (!Ensure_Loaded()) return(false);
 	if (!_Available) return(false);
 	if (_SamplesChecked) return(_HasSamples);
 	_SamplesChecked = true;

@@ -40,6 +40,7 @@ class VoxelAnimTypeClass : public ObjectTypeClass
 		static VoxelAnimTypeClass * Find_Or_Make(char const * name);
 		static VoxelAnimType From_Name(char const * name);
 		static char const * Name_From(VoxelAnimType anim);
+		static void Follow_Source(ObjectTypeClass const & owner, VoxelLibrary const * const (&old_models)[3]);
 
 		virtual void Detach(AbstractClass const * target, bool all = true) override;
 

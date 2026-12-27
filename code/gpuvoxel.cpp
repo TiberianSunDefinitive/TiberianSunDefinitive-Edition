@@ -35,11 +35,15 @@
 #include "frameprof.h"
 
 #include "bgfxbackend.h"
+#include "ccfile.h"
 #include "dbgprint.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "hdvoxel.h"
+#include "ramfile.h"
+#include "rawfile.h"
 #include "rect.h"
 #include "voxdrsys.h"
 #include "voxlib.h"
@@ -50,7 +54,9 @@
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -82,6 +88,7 @@
 #endif
 
 extern void (*VoxelLibrary_Clear_Hook)(VoxelLibrary const * library);	// voxlib.cpp
+extern VoxelLibrary * (*VoxelDraw_Resolve_Hook)(VoxelLibrary * library);	// voxdrsys.cpp
 
 namespace {
 
@@ -276,8 +283,80 @@ bgfx::ProgramHandle Make_Program(bgfx::ShaderHandle cs)
 #endif
 
 
+struct HdVoxelSidecar
+{
+	bool Checked = false;
+	std::unique_ptr<VoxelLibrary> Lib;
+};
+std::unordered_map<uintptr_t, HdVoxelSidecar> _HdVoxels;
+
+static_assert(sizeof(VoxelHeaderStruct) == HdVoxel::HEADER_BYTES && sizeof(VoxelLayerHeaderStruct) == HdVoxel::LAYER_BYTES
+	&& sizeof(VoxelLayerInfoStruct) == HdVoxel::INFO_BYTES, "the check of HD voxel files reads them as VoxelLibrary does");
+
+
+// The HD model of a library from HD\Voxels; null when there is none, or it is damaged or not made of the same layers.
+std::unique_ptr<VoxelLibrary> Load_Hd_Library(VoxelLibrary & lib)
+{
+	char path[96];
+	std::snprintf(path, sizeof(path), "HD\\Voxels\\%s", lib.Get_Source_Name());
+	RawFileClass loose(path);
+	CCFileClass mixed(path);
+	FileClass & file = loose.Is_Available() ? static_cast<FileClass &>(loose) : static_cast<FileClass &>(mixed);
+	int const size = file.Is_Available() ? file.Size() : 0;
+	if (size <= 0) {
+		return nullptr;
+	}
+	std::vector<uint8_t> bytes;
+	if (size_t(size) <= HdVoxel::FILE_BYTES_MAX) {
+		bytes.resize(size_t(size));
+		if (file.Read(bytes.data(), size) != size) {
+			bytes.clear();
+		}
+	}
+	std::unique_ptr<VoxelLibrary> hd;
+	if (HdVoxel::File_Is_Sound(bytes.data(), bytes.size())) {
+		RAMFileClass memory(bytes.data(), size);
+		hd = std::make_unique<VoxelLibrary>(memory, false);
+	}
+	bool fits = hd != nullptr && !hd->Load_Failed() && hd->Get_Layer_Count() == lib.Get_Layer_Count()
+		&& hd->Get_Layer_Info_Count() == lib.Get_Layer_Info_Count();
+	for (unsigned int i = 0; fits && i < hd->Get_Layer_Count(); i++) {
+		fits = hd->Get_Layer(int(i)).InfoIndex == lib.Get_Layer(int(i)).InfoIndex;
+	}
+	if (!fits) {
+		DebugString("[GPUVOXEL] %s is damaged or does not fit the original model; not used\n", path);
+		return nullptr;
+	}
+	return hd;
+}
+
+
+VoxelLibrary * Resolve_Hd_Library(VoxelLibrary * lib)
+{
+	if (lib == nullptr || !Options.HdArtwork || !GpuSprite_Skip_Cpu || Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) {
+		return lib;
+	}
+	char const * name = lib->Get_Source_Name();
+	if (name == nullptr || name[0] == '\0') {
+		return lib;
+	}
+	HdVoxelSidecar & entry = _HdVoxels[reinterpret_cast<uintptr_t>(lib)];
+	if (!entry.Checked) {
+		entry.Checked = true;
+		entry.Lib = Load_Hd_Library(*lib);
+	}
+	return (entry.Lib != nullptr) ? entry.Lib.get() : lib;
+}
+
+
 void Forget_Library(VoxelLibrary const * library)
 {
+	auto const hit = _HdVoxels.find(reinterpret_cast<uintptr_t>(library));
+	if (hit != _HdVoxels.end()) {
+		std::unique_ptr<VoxelLibrary> owned = std::move(hit->second.Lib);
+		_HdVoxels.erase(hit);
+		owned.reset();
+	}
 	for (auto it = _Sections.begin(); it != _Sections.end();) {
 		if (it->first.Lib == library) {
 			if (bgfx::isValid(it->second.Buffer)) {
@@ -331,6 +410,7 @@ bool Init_Once(void)
 	_NeedFullClear = true;
 	_ScratchPack.Init(SCRATCH_W, SCRATCH_H, 0);
 	VoxelLibrary_Clear_Hook = &Forget_Library;
+	VoxelDraw_Resolve_Hook = &Resolve_Hd_Library;
 	_Ready = true;
 	DebugString("[GPUVOXEL] ready: scratch %d x %d (%u KB), compute voxel rendering on\n", SCRATCH_W, SCRATCH_H, unsigned(cells * 12u / 1024u));
 #endif
@@ -1298,9 +1378,13 @@ void GpuVoxel_Shutdown(void)
 	_Baked.Clear();
 	_BakedPending = false;
 	_CurrentJob = -1;
+	if (VoxelDraw_Resolve_Hook == &Resolve_Hd_Library) {
+		VoxelDraw_Resolve_Hook = nullptr;
+	}
 	if (VoxelLibrary_Clear_Hook == &Forget_Library) {
 		VoxelLibrary_Clear_Hook = nullptr;
 	}
+	_HdVoxels.clear();
 	_Ready = false;
 	_Tried = false;
 	_VplSerial = 0;

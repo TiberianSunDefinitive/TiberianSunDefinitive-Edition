@@ -129,6 +129,7 @@
 #include "session.h"
 #include "shellload.h"
 #include "shellholo.h"
+#include "shellmenu.h"
 #include "sidebar.h"
 #include "sounddlg.h"
 #include "spawner.h"
@@ -280,9 +281,13 @@ void Ingame_Menu_Dialog(void)
 							Map.Flag_To_Redraw(GS_REDRAW_ALL);
 							SpecialDialog = SDLG_NONE;
 						} else {
-							// The scenario may already be gone, so the player is left in the options menu as a failed dialog load leaves them.
+							// The scenario may already be gone. Then the match is over; otherwise the player is left in the options menu.
 							WWMessageBox().Process(TXT_ERROR_LOADING_GAME, TXT_OK, TXT_NONE, TXT_NONE);
 							SpecialDialog = SDLG_OPTIONS;
+							if (PlayerPtr == NULL) {
+								GameActive = false;
+								SpecialDialog = SDLG_NONE;
+							}
 						}
 					}
 					break;
@@ -565,7 +570,7 @@ void Main_Game(int argc, char * argv[])
 		 */
 		// With the v2 menus the display stays at the play resolution and the v2 standby screen
 		// covers the moment; the old title art is only for the old menus.
-		if (Shell_Holo_Available()) {
+		if (GameActive && !Spawner_Is_Requested() && Shell_Menu_Wanted() && Shell_Holo_Available()) {
 			HoloShellClass::Get().Start_Globe();
 		}
 		if (!Shell_Transition_Screen("RETURNING TO COMMAND")) {
@@ -752,7 +757,7 @@ void IPX_Call_Back(void)
 	**	messages from the connection dialogs.
 	*/
 	if (!Session.NetOpen) {
-		while (Ipx.Get_Global_Message (&Session.GPacket, sizeof(Session.GPacket), &Session.GPacketlen, &Session.GAddress, &Session.GProductID)) {
+		for (int left = IPXManagerClass::GLOBAL_PER_PASS; left > 0 && Ipx.Get_Global_Message (&Session.GPacket, sizeof(Session.GPacket), &Session.GPacketlen, &Session.GAddress, &Session.GProductID); left--) {
 
 			if (Session.GProductID == IPXGlobalConnClass::COMMAND_AND_CONQUER2) {
 				int sender_index = -1;
@@ -768,9 +773,9 @@ void IPX_Call_Back(void)
 					Record_Global_Packet_Rejection(error);
 				} else {
 					switch (Session.GPacket.Command) {
+						// The lobby's questions have no answer while a match runs.
 						case NET_QUERY_GAME:
 						case NET_QUERY_PLAYER:
-							Process_Global_Packet(&Session.GPacket, &Session.GAddress);
 							break;
 
 						case NET_PROPOSE_KICK:
@@ -780,35 +785,22 @@ void IPX_Call_Back(void)
 							}
 							break;
 
-						case NET_SIGN_OFF: {
-							int const house = sender->Player.ID;
-							std::string const name = sender->Name;
-							if (Drop_Handle_Sign_Off(house)) {
-								// A running match removes the player at one frame everywhere, through the drop agreement.
-								DesyncDialog.Notify_Player_Left(house, name.c_str());
-							} else if (Ipx.Connection_Index(house) >= 0) {
-								Forget_Kick_Player(house);
-								Destroy_Connection(house, 0);
-								DesyncDialog.Notify_Player_Left(house, name.c_str());
-							} else if (SaveManager.Multiplayer_Load_Is_In_Progress()) {
-								// The connections are rebuilt after the load, so the seat itself goes.
-								SaveManager.Multiplayer_Load_Unseat(sender_index);
-							}
+						case NET_SIGN_OFF:
+							// The running match removes the player at one frame everywhere, through the drop agreement.
+							Drop_Note_Absent(*sender, SEAT_LEFT);
+							DesyncDialog.Notify_Player_Left(sender->Player.ID, sender->Name);
 							break;
-						}
 
 						case NET_MESSAGE:
 							Chat_Receive(Session.GPacket, Session.GAddress);
 							break;
 
 						case NET_HOST_ANNOUNCE:
-							if (Session.MasterPlayerID == -1 || Session.MasterPlayerID == sender->Player.ID) {
-								DebugString("Adopting %s (house %d) as master\n", sender->Name, sender->Player.ID);
-								Session.Adopt_Master(sender->Player.ID, sender->Name);
-								DesyncDialog.Notify_Master_Changed();
+							if (Drop_Host_Announced(*sender)) {
+								DebugString("%s (house %d) hosts the match\n", sender->Name, sender->Player.ID);
 							} else {
-								DebugString("Ignoring a host announcement from %s while %s is master\n",
-									sender->Name, Session.MasterPlayerName);
+								DebugString("Ignoring a host announcement from %s while house %d is master\n",
+									sender->Name, Session.Master_Player_ID());
 							}
 							break;
 
@@ -827,6 +819,9 @@ void IPX_Call_Back(void)
 						case NET_PROGRESS_REPORT:
 							DebugString("Received progress message - %d%% from %s\n", Session.GPacket.Progress.Percent, sender->Name);
 							Progress.Set_Progress_Percent(sender_index, Session.GPacket.Progress.Percent);
+							if (Session.GPacket.Progress.Percent < 100) {
+								Session.LoadReports++;
+							}
 							break;
 
 						case NET_READY_TO_GO:

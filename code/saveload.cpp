@@ -44,6 +44,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "habitatmap.h"
 #include "simcache.h"
 
 #include "saveload.h"
@@ -58,6 +59,7 @@
 #include "_rules.h"
 #include "_script.h"
 #include "_tactica.h"
+#include "_theater.h"
 #include "_uicontrol.h"
 #include "_vanim.h"
 #include "_warhead.h"
@@ -69,14 +71,21 @@
 #include "horde.h"
 #include "aircraft.h"
 #include "beacon.h"
+#include "flare.h"
 #include "buildplan.h"
 #include "paveplan.h"
 #include "wallrise.h"
 #include "collapsefx.h"
+#include "infantryphysicsfx.h"
 #include "structfx.h"
 #include "hitsparks.h"
+#include "rollerfx.h"
 #include "amphibfx.h"
 #include "leapfx.h"
+#include "gpubirds.h"
+#include "gpucrowds.h"
+#include "roadtraffic.h"
+#include "simcrowd.h"
 #include "shaderfx.h"
 #include "spritefx.h"
 #include "cmdstats.h"
@@ -91,7 +100,9 @@
 #include "builtype.h"
 #include "bullet.h"
 #include "bullettype.h"
+#include "cell.h"
 #include "cheats.h"
+#include "classlist.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "empulse.h"
@@ -127,12 +138,15 @@
 #include "savestream.h"
 #include "savever.h"
 #include "savethumb.h"
+#include "simcrowd.h"
+#include "msgbox.h"
 #include "scenario.h"
 #include "script.h"
 #include "session.h"
 #include "side.h"
 #include "sidebar.h"
 #include "smudtype.h"
+#include "spawnerconfig.h"
 #include "stimer.h"
 #include "sun.h"
 #include "super.h"
@@ -169,6 +183,8 @@
 #include "wave.h"
 #include "waypoint.h"
 #include "weapon.h"
+#include "railtraffic.h"
+#include "wildlife.h"
 #include "worlddom.h"
 #include "wdtchallengectl.h"
 
@@ -713,8 +729,59 @@ static unsigned int const SaveFormat_RocketSpawnerAndReveal = 0x000262;
 static unsigned int const SaveFormat_AllyBuildSortAndSiloPhases = 0x000263;
 static unsigned int const SaveFormat_ModernQueuesAndStartOptions = 0x000264;
 static unsigned int const SaveFormat_AuditStateAndCRC = 0x000265;
+static unsigned int const SaveFormat_TertiaryContact = 0x000266;
+static unsigned int const SaveFormat_Habitats = 0x000267;
+static unsigned int const SaveFormat_WideMaps = 0x000268;
+static unsigned int const SaveFormat_EdgeScenery = 0x000269;
+static unsigned int const SaveFormat_TacticalFlares = 0x00026A;
+static unsigned int const SaveFormat_RailTraffic = 0x00026B;
+static unsigned int const SaveFormat_LeaveRubble = 0x00026C;
+static unsigned int const SaveFormat_UpstreamSync1226 = 0x00026D;
+static unsigned int const SaveFormat_InfantryPhysics = 0x00026E;
+static unsigned int const SaveFormat_FlightAndVehicleDynamics = 0x00026F;
+static unsigned int const SaveFormat_AerialHarvester = 0x000270;
+static unsigned int const SaveFormat_SimCrowds = 0x000271;
+static unsigned int const SaveFormat_RoadTraffic = 0x000272;
+static unsigned int const SaveFormat_RoadTrafficCivic = 0x000273;
+static unsigned int const SaveFormat_UrbanCiviliansWaveC = 0x000274;
+static unsigned int const SaveFormat_UrbanCiviliansWaveE = 0x000275;
+static unsigned int const SaveFormat_TileAllowBuilding = 0x000276;
 
-static_assert(SaveFormat_AuditStateAndCRC == SaveStamps::Newest && SaveFormat_AuditStateAndCRC == SaveStamps::Audit_State_And_CRC, "the newest stamp constant and savestamps.h must agree");
+static_assert(SaveFormat_TileAllowBuilding == SaveStamps::Newest && SaveFormat_TileAllowBuilding == SaveStamps::Tile_Allow_Building, "the newest stamp constant and savestamps.h must agree");
+static_assert(SaveFormat_UrbanCiviliansWaveE + 1 == SaveFormat_TileAllowBuilding, "stamps are consecutive");
+static_assert(SaveFormat_UrbanCiviliansWaveE == SaveStamps::Urban_Civilians_WaveE, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_UrbanCiviliansWaveC + 1 == SaveFormat_UrbanCiviliansWaveE, "stamps are consecutive");
+static_assert(SaveFormat_UrbanCiviliansWaveC == SaveStamps::Urban_Civilians_WaveC, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_RoadTrafficCivic + 1 == SaveFormat_UrbanCiviliansWaveC, "stamps are consecutive");
+static_assert(SaveFormat_RoadTrafficCivic == SaveStamps::Road_Traffic_Civic, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_RoadTraffic + 1 == SaveFormat_RoadTrafficCivic, "stamps are consecutive");
+static_assert(SaveFormat_RoadTraffic == SaveStamps::Road_Traffic, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_SimCrowds + 1 == SaveFormat_RoadTraffic, "stamps are consecutive");
+static_assert(SaveFormat_SimCrowds == SaveStamps::Sim_Crowds, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_AerialHarvester + 1 == SaveFormat_SimCrowds, "stamps are consecutive");
+static_assert(SaveFormat_AerialHarvester == SaveStamps::Aerial_Harvester, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_FlightAndVehicleDynamics + 1 == SaveFormat_AerialHarvester, "stamps are consecutive");
+static_assert(SaveFormat_FlightAndVehicleDynamics == SaveStamps::Flight_And_Vehicle_Dynamics, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_InfantryPhysics + 1 == SaveFormat_FlightAndVehicleDynamics, "stamps are consecutive");
+static_assert(SaveFormat_InfantryPhysics == SaveStamps::Infantry_Physics, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_UpstreamSync1226 + 1 == SaveFormat_InfantryPhysics, "stamps are consecutive");
+static_assert(SaveFormat_UpstreamSync1226 == SaveStamps::Upstream_Sync_1226, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_LeaveRubble + 1 == SaveFormat_UpstreamSync1226, "stamps are consecutive");
+static_assert(SaveFormat_LeaveRubble == SaveStamps::Leave_Rubble, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_RailTraffic + 1 == SaveFormat_LeaveRubble, "stamps are consecutive");
+static_assert(SaveFormat_RailTraffic == SaveStamps::Rail_Traffic, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_TacticalFlares + 1 == SaveFormat_RailTraffic, "stamps are consecutive");
+static_assert(SaveFormat_TacticalFlares == SaveStamps::Tactical_Flares, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_EdgeScenery + 1 == SaveFormat_TacticalFlares, "stamps are consecutive");
+static_assert(SaveFormat_EdgeScenery == SaveStamps::Edge_Scenery, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_WideMaps + 1 == SaveFormat_EdgeScenery, "stamps are consecutive");
+static_assert(SaveFormat_WideMaps == SaveStamps::Wide_Maps, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_Habitats + 1 == SaveFormat_WideMaps, "stamps are consecutive");
+static_assert(SaveFormat_Habitats == SaveStamps::Habitats, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_TertiaryContact + 1 == SaveFormat_Habitats, "stamps are consecutive");
+static_assert(SaveFormat_TertiaryContact == SaveStamps::Tertiary_Contact, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_AuditStateAndCRC + 1 == SaveFormat_TertiaryContact, "stamps are consecutive");
+static_assert(SaveFormat_AuditStateAndCRC == SaveStamps::Audit_State_And_CRC, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_ModernQueuesAndStartOptions + 1 == SaveFormat_AuditStateAndCRC, "stamps are consecutive");
 static_assert(SaveFormat_ModernQueuesAndStartOptions == SaveStamps::Modern_Queues_And_Start_Options, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_AllyBuildSortAndSiloPhases + 1 == SaveFormat_ModernQueuesAndStartOptions, "stamps are consecutive");
@@ -918,8 +985,9 @@ _COM_SMARTPTR_TYPEDEF(ILinkStream, __uuidof(ILinkStream));
 /// objects are not handed back -- each one reattaches itself to its own heap as it is
 /// constructed, which is what refills the game's vectors.
 /// </summary>
+/// <param name="id">The class of every object in the vector.</param>
 /// <returns>Returns with S_OK, or the failure code of the read that went wrong.</returns>
-__forceinline HRESULT Load_Vector(IStream * stream)
+__forceinline HRESULT Load_Vector(IStream * stream, CLSID const & id)
 {
 	int count;
 	int index;
@@ -930,7 +998,7 @@ __forceinline HRESULT Load_Vector(IStream * stream)
 		return(result);
 	}
 	for (index = 0; index < count; index++) {
-		result = OleLoadFromStream(stream, IID_IUnknown, &obj);
+		result = Load_Object(stream, IID_IUnknown, &obj, id);
 		if (FAILED(result)) {
 			return(result);
 		}
@@ -1073,6 +1141,11 @@ void Add_Heap_Fingerprints(SyncFingerprint & print)
  *=============================================================================================*/
 static bool Put_All(IStream *stream, int save_net)
 {
+	// The markers of this machine's own orders are in no saved list, so they end before anything is written.
+	for (int index = MoveFlashes.Count() - 1; index >= 0; index--) {
+		delete MoveFlashes[index];
+	}
+
 	/*
 	**	Save the scenario global information.
 	*/
@@ -1423,7 +1496,29 @@ static bool Put_All(IStream *stream, int save_net)
 static bool Get_All(IStream *stream, bool save_net)
 {
 	Clear_Scenario();
-	Scen->Load(stream);
+	if (!Scen->Load(stream)) {
+		DebugString("Get_All: Scenario load failed\n");
+		return(false);
+	}
+	// The mission file lies on this machine, as the launch file demands too.
+	if (!SpawnerConfigClass::Is_Local_File(Scen->ScenarioName)) {
+		DebugString("Get_All: the mission file does not lie on this machine\n");
+		return(false);
+	}
+	if (Scen->Theater < THEATER_FIRST || Scen->Theater >= THEATER_COUNT) {
+		DebugString("Get_All: the theater is not one of the game's theaters\n");
+		return(false);
+	}
+	// Another theater's tiles would let units go where they could not in the saved game.
+	if (!Theater_Is_Installed(Scen->Theater)) {
+		DebugString("Get_All: the files of the theater %s are not all there\n", Theaters[Scen->Theater].Name);
+		WWMessageBox().Process(Theater_Missing_Text(Scen->Description, Scen->Theater).c_str(), TXT_OK);
+		return(false);
+	}
+	// Without its campaign the save is a single mission.
+	if (Scen->Campaign < CAMPAIGN_NONE || Scen->Campaign >= Campaigns.Count()) {
+		Scen->Campaign = CAMPAIGN_NONE;
+	}
 	Disable_Addon(ADDON_ANY);
 	Set_Required_Addon(Scen->RequiredAddOn);
 	if (!Addon_Installed(Scen->RequiredAddOn)) {
@@ -1455,7 +1550,9 @@ static bool Get_All(IStream *stream, bool save_net)
 
 	Map.Set_View_Dimensions(temp);
 
-	Environment.Load(stream);
+	if (FAILED(Environment.Load(stream))) {
+		return(false);
+	}
 
 	Init_Theater(Scen->Theater);
 
@@ -1485,14 +1582,17 @@ static bool Get_All(IStream *stream, bool save_net)
 		}
 	}
 
-	if (FAILED(Load_Vector(stream))) {	/// AnimTypes
+	if (FAILED(Load_Vector(stream, CLSID_AnimTypeClass))) {	/// AnimTypes
 		DebugString("Get_All: AnimTypes load failed\n");
 		return(false);
 	}
 
-	Map.Load(stream);
+	if (FAILED(Map.Load(stream))) {
+		DebugString("Get_All: Map load failed\n");
+		return(false);
+	}
 
-	if (FAILED(Load_Vector(stream))) {	/// Tubes
+	if (FAILED(Load_Vector(stream, CLSID_TubeClass))) {	/// Tubes
 		DebugString("Get_All: Tubes load failed\n");
 		return(false);
 	}
@@ -1503,162 +1603,190 @@ static bool Get_All(IStream *stream, bool save_net)
 	}
 
 	Map.Reset_All_Subzones();
-	Logic.Load(stream);
+	if (FAILED(Logic.Load(stream))) {
+		return(false);
+	}
 
 	if (TacticalMap != NULL) {
 		delete TacticalMap;
 		TacticalMap = NULL;
 	}
 	Tactical * old_tactical;
-	if (FAILED(OleLoadFromStream(stream, IID_IUnknown, (LPVOID *)&old_tactical))) {
+	if (FAILED(Load_Object(stream, IID_IUnknown, (LPVOID *)&old_tactical, CLSID_TacticalMapClass))) {
 		return(false);
 	}
 
-	if (FAILED(Load_Vector(stream))) {	/// HouseTypes
+	if (FAILED(Load_Vector(stream, CLSID_HouseTypeClass))) {	/// HouseTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Houses
+	if (FAILED(Load_Vector(stream, CLSID_HouseClass))) {	/// Houses
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Units
+	if (FAILED(Load_Vector(stream, CLSID_UnitClass))) {	/// Units
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// UnitTypes
+	if (FAILED(Load_Vector(stream, CLSID_UnitTypeClass))) {	/// UnitTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// InfantryTypes
+	if (FAILED(Load_Vector(stream, CLSID_InfantryTypeClass))) {	/// InfantryTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Infantry
+	if (FAILED(Load_Vector(stream, CLSID_InfantryClass))) {	/// Infantry
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// BuildingTypes
+	if (FAILED(Load_Vector(stream, CLSID_BuildingTypeClass))) {	/// BuildingTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Buildings
+	if (FAILED(Load_Vector(stream, CLSID_BuildingClass))) {	/// Buildings
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// AircraftTypes
+	if (FAILED(Load_Vector(stream, CLSID_AircraftTypeClass))) {	/// AircraftTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Aircraft
+	if (FAILED(Load_Vector(stream, CLSID_AircraftClass))) {	/// Aircraft
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Anims
+	if (FAILED(Load_Vector(stream, CLSID_AnimClass))) {	/// Anims
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// TaskForces
+	if (FAILED(Load_Vector(stream, CLSID_TaskForceClass))) {	/// TaskForces
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// TeamTypes
+	if (FAILED(Load_Vector(stream, CLSID_TeamTypeClass))) {	/// TeamTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Teams
+	if (FAILED(Load_Vector(stream, CLSID_TeamClass))) {	/// Teams
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// ScriptTypes
+	if (FAILED(Load_Vector(stream, CLSID_ScriptTypeClass))) {	/// ScriptTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Scripts
+	if (FAILED(Load_Vector(stream, CLSID_ScriptClass))) {	/// Scripts
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// TagTypes
+	if (FAILED(Load_Vector(stream, CLSID_TagTypeClass))) {	/// TagTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Tags
+	if (FAILED(Load_Vector(stream, CLSID_TagClass))) {	/// Tags
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// TriggerTypes
+	if (FAILED(Load_Vector(stream, CLSID_TriggerTypeClass))) {	/// TriggerTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Triggers
+	if (FAILED(Load_Vector(stream, CLSID_TriggerClass))) {	/// Triggers
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// AITriggerTypes
+	if (FAILED(Load_Vector(stream, CLSID_AITriggerTypeClass))) {	/// AITriggerTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Actions
+	if (FAILED(Load_Vector(stream, CLSID_ActionClass))) {	/// Actions
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Events
+	if (FAILED(Load_Vector(stream, CLSID_EventClass))) {	/// Events
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Factories
+	if (FAILED(Load_Vector(stream, CLSID_FactoryClass))) {	/// Factories
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// VoxelAnimTypes
+	if (FAILED(Load_Vector(stream, CLSID_VoxelAnimTypeClass))) {	/// VoxelAnimTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// VoxelAnims
+	if (FAILED(Load_Vector(stream, CLSID_VoxelAnimClass))) {	/// VoxelAnims
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Warheads
+	if (FAILED(Load_Vector(stream, CLSID_WarheadTypeClass))) {	/// Warheads
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Weapons
+	if (FAILED(Load_Vector(stream, CLSID_WeaponTypeClass))) {	/// Weapons
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// ParticleTypes
+	if (FAILED(Load_Vector(stream, CLSID_ParticleTypeClass))) {	/// ParticleTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Particles
+	if (FAILED(Load_Vector(stream, CLSID_ParticleClass))) {	/// Particles
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// ParticleSystemTypes
+	if (FAILED(Load_Vector(stream, CLSID_ParticleSystemTypeClass))) {	/// ParticleSystemTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// ParticleSystems
+	if (FAILED(Load_Vector(stream, CLSID_ParticleSystemClass))) {	/// ParticleSystems
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// BulletTypes
+	if (FAILED(Load_Vector(stream, CLSID_BulletTypeClass))) {	/// BulletTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Bullets
+	if (FAILED(Load_Vector(stream, CLSID_BulletClass))) {	/// Bullets
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// WaypointPaths
+	if (FAILED(Load_Vector(stream, CLSID_WaypointPath))) {	/// WaypointPaths
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// SmudgeTypes
+	if (FAILED(Load_Vector(stream, CLSID_SmudgeTypeClass))) {	/// SmudgeTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// OverlayTypes
+	if (FAILED(Load_Vector(stream, CLSID_OverlayTypeClass))) {	/// OverlayTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// LightSources
+	// The cells load ahead of the lists their overlay and smudge numbers count in.
+	for (int index = 0; index < Map.Array.Length(); index++) {
+		CellClass * cell = Map.Array[index];
+		if (cell == NULL) {
+			continue;
+		}
+		if (cell->Overlay < OVERLAY_NONE || cell->Overlay >= OverlayTypes.Count()) {
+			cell->Overlay = OVERLAY_NONE;
+			cell->OverlayData = 0;
+		}
+		if (cell->Smudge < SMUDGE_NONE || cell->Smudge >= SmudgeTypes.Count()) {
+			cell->Smudge = SMUDGE_NONE;
+			cell->SmudgeData = 0;
+		}
+		if (cell->ITType != ISOTILE_NONE && (cell->ITType < ISOTILE_FIRST || cell->ITType >= IsometricTileTypes.Count())) {
+			cell->ITType = ISOTILE_NONE;
+			cell->SubTile = 0;
+		}
+	}
+	if (FAILED(Load_Vector(stream, CLSID_LightSource))) {	/// LightSources
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// BuildingLights
+	if (FAILED(Load_Vector(stream, CLSID_BuildingLightClass))) {	/// BuildingLights
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Sides
+	if (FAILED(Load_Vector(stream, CLSID_SideClass))) {	/// Sides
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Tiberiums
+	if (FAILED(Load_Vector(stream, CLSID_TiberiumClass))) {	/// Tiberiums
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// EMPulseClass::EMPulses
+	if (FAILED(Load_Vector(stream, CLSID_EMPulseClass))) {	/// EMPulseClass::EMPulses
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// SuperWeaponTypes
+	if (FAILED(Load_Vector(stream, CLSID_SuperWeaponTypeClass))) {	/// SuperWeaponTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// SuperWeapons
+	// The buildings load ahead of the list that a silo's weapon number counts in.
+	for (int index = 0; index < Buildings.Count(); index++) {
+		int & weapon = Buildings[index]->LastSuperWeaponIndex;
+		if (weapon < 0 || weapon >= SuperWeaponTypes.Count()) {
+			weapon = -1;
+		}
+	}
+	if (FAILED(Load_Vector(stream, CLSID_SuperWeaponClass))) {	/// SuperWeapons
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// TerrainTypes
+	if (FAILED(Load_Vector(stream, CLSID_TerrainTypeClass))) {	/// TerrainTypes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Terrains
+	if (FAILED(Load_Vector(stream, CLSID_TerrainClass))) {	/// Terrains
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// FoggedObjectClass::FoggyObjects
+	if (FAILED(Load_Vector(stream, CLSID_FoggedObjectClass))) {	/// FoggedObjectClass::FoggyObjects
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// AlphaShapes
+	if (FAILED(Load_Vector(stream, CLSID_AlphaShapeClass))) {	/// AlphaShapes
 		return(false);
 	}
-	if (FAILED(Load_Vector(stream))) {	/// Waves
+	if (FAILED(Load_Vector(stream, CLSID_WaveClass))) {	/// Waves
 		return(false);
 	}
 	if (!VeinholeMonsterClass::Load_All(stream)) {
@@ -1716,6 +1844,15 @@ static bool Get_All(IStream *stream, bool save_net)
 
 	// The alert list flag is display only and not saved, so it comes from the rules every time.
 	Super_Read_Alert_List_Flags(*RuleINI);
+	Super_Read_Drop_Pod_Rules(*RuleINI);
+	Rule->Read_Vehicle_Drop_Pod(*RuleINI);
+	{
+		CCINIClass drop_mode_ini;
+		if (GameModes::Rules_Overlay(drop_mode_ini)) {
+			Super_Read_Drop_Pod_Rules(drop_mode_ini);
+			Rule->Read_Vehicle_Drop_Pod(drop_mode_ini);
+		}
+	}
 
 	// An older save does not carry the aircraft attack rules, so it takes them from that ruleset.
 	if (LoadedSaveVersion < SaveFormat_AircraftRules) {
@@ -1732,9 +1869,27 @@ static bool Get_All(IStream *stream, bool save_net)
 			Warheads[index]->Read_Garrison_Damage(*RuleINI);
 		}
 	}
-	// VisceroidChance= is not saved: every load takes it from the ruleset the save was played on.
+	// VisceroidChance= and TiberiumHealOnly= are not saved: every load takes them from the ruleset.
 	for (int index = 0; index < Warheads.Count(); index++) {
 		Warheads[index]->Read_Visceroid_Chance(*RuleINI);
+		Warheads[index]->Read_Tiberium_Heal_Only(*RuleINI);
+	}
+	// Neither are GasVent=, LivingRound=, and TrafficSignal=.
+	for (int index = 0; index < TerrainTypes.Count(); index++) {
+		TerrainTypes[index]->Read_Gas_Vent(*RuleINI);
+		TerrainTypes[index]->Read_Living_Round(*RuleINI);
+		TerrainTypes[index]->Read_Traffic_Signal(*RuleINI);
+	}
+	// Multi-pad dock capacity and pad offsets come from the active ruleset on every load.
+	{
+		CCINIClass modeini;
+		bool const overlay = GameModes::Rules_Overlay(modeini);
+		for (int index = 0; index < BuildingTypes.Count(); index++) {
+			BuildingTypes[index]->Read_Multi_Dock(*RuleINI);
+			if (overlay) {
+				BuildingTypes[index]->Read_Multi_Dock(modeini);
+			}
+		}
 	}
 
 	// An older save's seeding warhead never found its Tiberium type and plants nothing, so the name is looked up again.
@@ -1828,7 +1983,7 @@ static bool Get_All(IStream *stream, bool save_net)
 		}
 	}
 	{
-		// The movement keys only the Definitive overlay sets are not saved; the ruleset the save was played on decides them.
+		// The movement keys only the Definitive overlay sets, the base units' names and the pace of the civilian hospital and repair bay are not saved; the ruleset the save was played on decides them.
 		CCINIClass modeini;
 		bool const overlay = GameModes::Rules_Overlay(modeini);
 		Rule->ContinuousDestinationCheck = false;
@@ -1846,6 +2001,11 @@ static bool Get_All(IStream *stream, bool save_net)
 		Rule->ReverseMove = false;
 		Rule->ReverseSpeed = 0.75;
 		Rule->ReverseFireArc = 22.5;
+		Rule->BaseUnitNameCount = 0;
+		Rule->SelfHealInfantryAmount = 20;
+		Rule->SelfHealInfantryFrames = 50;
+		Rule->SelfHealUnitAmount = 5;
+		Rule->SelfHealUnitFrames = 75;
 		for (int pass = 0; pass < (overlay ? 2 : 1); pass++) {
 			CCINIClass const & ini = (pass == 0) ? *RuleINI : modeini;
 			Rule->ContinuousDestinationCheck = ini.Get_Bool("General", "ContinuousDestinationCheck", Rule->ContinuousDestinationCheck);
@@ -1865,6 +2025,11 @@ static bool Get_All(IStream *stream, bool save_net)
 			Rule->ReverseMove = ini.Get_Bool("General", "ReverseMove", Rule->ReverseMove);
 			Rule->ReverseSpeed = std::clamp(ini.Get_Float("General", "ReverseSpeed", Rule->ReverseSpeed), 0.1, 1.0);
 			Rule->ReverseFireArc = std::clamp(ini.Get_Float("General", "ReverseFireArc", Rule->ReverseFireArc), 0.0, 90.0);
+			Rule->Read_Base_Unit_Names(ini);
+			Rule->SelfHealInfantryAmount = ini.Get_Int("General", "SelfHealInfantryAmount", Rule->SelfHealInfantryAmount);
+			Rule->SelfHealInfantryFrames = ini.Get_Int("General", "SelfHealInfantryFrames", Rule->SelfHealInfantryFrames);
+			Rule->SelfHealUnitAmount = ini.Get_Int("General", "SelfHealUnitAmount", Rule->SelfHealUnitAmount);
+			Rule->SelfHealUnitFrames = ini.Get_Int("General", "SelfHealUnitFrames", Rule->SelfHealUnitFrames);
 		}
 	}
 	{
@@ -2130,8 +2295,7 @@ bool Save_Game(const char *file_name, char const * descr)
 
 	DebugString("Linking content stream to compressor\n");
 	ILinkStreamPtr link;
-	link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC|CLSCTX_LOCAL_SERVER);
-	if (FAILED(link->Link_Stream(content))) {
+	if (FAILED(link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC_SERVER)) || FAILED(link->Link_Stream(content))) {
 		DebugString("\t***** FAILED!\n");
 		return(false);
 	}
@@ -2180,6 +2344,13 @@ bool Save_Game(const char *file_name, char const * descr)
 		IStreamPtr beacons;
 		if (FAILED(storage->CreateStream(L"BEACONS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &beacons)) || !Beacon_Save(beacons)) {
 			DebugString("	***** FAILED to write the beacons stream\n");
+		}
+	}
+
+	{
+		IStreamPtr flares;
+		if (FAILED(storage->CreateStream(L"FLARES", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &flares)) || !Flare::Save(flares)) {
+			DebugString("\t***** FAILED to write the flares stream\n");
 		}
 	}
 
@@ -2312,8 +2483,9 @@ static void Retire_Excavators(void)
  *      true = OK, false = error                                           *
  *                                                                         *
  * WARNINGS:                                                               *
- *      If this routine returns false, the entire game will be in an       *
- *      unknown state, so the scenario will have to be re-initialized.     *
+ *      If this routine returns false and PlayerPtr is not NULL, the file  *
+ *      was refused before the running game was touched. With PlayerPtr    *
+ *      NULL that game is gone, and the match has to end.                  *
  *                                                                         *
  * HISTORY:                                                                *
  *   12/28/1994 BR : Created.                                              *
@@ -2351,8 +2523,9 @@ bool Load_Game(const char *file_name)
 
 	LoadedSaveVersion = info.Get_Internal_Version();
 
-	Session.Type = (GameType)info.Get_Game_Type();
-	Swizzler.Discard();
+	if (info.Get_Game_Type() < GAME_NORMAL || info.Get_Game_Type() > GAME_WDT) {
+		return(false);
+	}
 
 	/*
 	**	Open the file
@@ -2371,13 +2544,15 @@ bool Load_Game(const char *file_name)
 		return(false);
 	}
 
-	IUnknown *pUnknown = NULL;
 	ILinkStreamPtr link;
-	link.CreateInstance(CLSID_CompressStream, pUnknown,CLSCTX_INPROC|CLSCTX_LOCAL_SERVER);
-	if (FAILED(link->Link_Stream(content))) {
+	if (FAILED(link.CreateInstance(CLSID_CompressStream, NULL, CLSCTX_INPROC_SERVER)) || FAILED(link->Link_Stream(content))) {
 		return(false);
 	}
 	IStreamPtr stream(link);
+
+	// Up to here a refusal leaves the running game as it is; what follows replaces it.
+	Session.Type = (GameType)info.Get_Game_Type();
+	Swizzler.Discard();
 
 	bool res = Get_All(stream, false);
 
@@ -2416,9 +2591,21 @@ bool Load_Game(const char *file_name)
 		}
 	}
 
+	{
+		IStreamPtr flares;
+		if (SUCCEEDED(storage->OpenStream(L"FLARES", 0, STGM_SHARE_EXCLUSIVE, 0, &flares))) {
+			Flare::Load(flares);
+		}
+	}
+
 	Swizzle_Here_I_Am(BlubCellID, &BlubCell);
 	if (!Swizzler.Resolve()) {
 		DebugString("\t***** FAILED! (pointers left unresolved)\n");
+		PlayerPtr = NULL;	// Tells the callers that the running game is gone.
+		return(false);
+	}
+	if (PlayerPtr == NULL) {
+		DebugString("\t***** FAILED! (the save names no player)\n");
 		return(false);
 	}
 
@@ -2537,6 +2724,13 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 			CrateData[crate] = 0;
 		}
 	}
+	if (stream.Is_Loading()) {
+		for (AnimType & anim : CrateAnims) {
+			if (anim < ANIM_NONE || anim >= AnimTypes.Count()) {
+				anim = ANIM_NONE;
+			}
+		}
+	}
 	stream.Serialize(MissionControl);
 	if (stream.Version() >= 0x000200) {
 		stream.Serialize(Session.ObiWan);
@@ -2576,12 +2770,16 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 		PavePlan::Clear();	// A pavement drag is interface state and is not saved (paveplan.h).
 		WallRise::Clear();	// Sections rising when the game was saved load standing (wallrise.h).
 		CollapseFX::Clear();	// Structures collapsing when the game was saved are not saved (collapsefx.h).
+		InfantryPhysicsFX::Clear();	// Flung/crushed infantry ragdolls are render-only.
 		StructFX::Clear();	// Upgrades settling when the game was saved load in place (structfx.h).
 		LeapFX::Clear();	// Cliff leaps drawn in progress (leapfx.h).
 		AmphibFX::Clear();	// Amphibious shoreline transitions and splashes (amphibfx.h).
 		HitSparks::Clear();	// Impact sparks in flight are not saved (hitsparks.h).
+		RollerFX::Clear();	// Turning drums and their sparks are not saved (rollerfx.h).
 		ShaderFX::Crate_Clear();	// Crate appear/disappear/capture visual state is render-only.
 		ShaderFX::Contrail_Clear();	// Contrails are not saved.
+		GpuBirds::Clear();
+		GpuCrowds::Clear();	// Render-only urban crowds are not saved.
 		SpriteFx_Crate_Clear();
 	}
 
@@ -2606,6 +2804,11 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 	if (stream.Is_Loading()) {
 		TemplatedText::Clear();
 	}
+	Habitat::Serialize(stream);
+	Wildlife::Serialize(stream);
+	RailTraffic::Serialize(stream);
+	SimCrowd::Serialize(stream);
+	RoadTraffic::Serialize(stream);
 }
 
 

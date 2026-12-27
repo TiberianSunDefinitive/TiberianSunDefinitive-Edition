@@ -37,9 +37,8 @@
 
 /*
 **	This class handles LCW compression/decompression to the data stream that is drawn through
-**	this class. Note that for compression, two internal buffers are required. For decompression
-**	only one buffer is required. This changes the memory footprint of this class depending on
-**	the process desired.
+**	this class. Note that two internal buffers are required, one for the packed block and one
+**	for the plain one.
 */
 class LCWStraw : public Straw
 {
@@ -56,12 +55,17 @@ class LCWStraw : public Straw
 
 		virtual int Get(void * source, int slen) override;
 
+		bool Is_Damaged(void) const {return(Damaged);}
+
 	private:
 
 		/*
 		**	This tells the pipe if it should be decompressing or compressing the data stream.
 		*/
 		CompControl Control;
+
+		// Set by a block the compressor could not have written. It ends the data.
+		bool Damaged;
 
 		/*
 		**	The number of bytes accumulated into the staging buffer.
@@ -79,10 +83,7 @@ class LCWStraw : public Straw
 		*/
 		int BlockSize;
 
-		/*
-		**	LCW compression requires a safety margin when decompressing over itself. This
-		**	margin is only for the worst case situation (very rare).
-		*/
+		// The bytes a block may grow by when it is compressed.
 		int SafetyMargin;
 
 		/*

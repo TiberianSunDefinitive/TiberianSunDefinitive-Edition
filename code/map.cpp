@@ -65,7 +65,9 @@
 #include "map.h"
 #include "rulegate.h"
 #include "shiploco_rules.h"
+#include "zonefill.h"
 #include "zoneids.h"
+#include "mapbounds.h"
 
 #include "_alpha.h"
 #include "_map.h"
@@ -85,8 +87,12 @@
 #include "cheats.h"
 #include "collapsefx.h"
 #include "conquer.h"
+#include "creekway.h"
 #include "dbgprint.h"
+#include "edgescenery.h"
 #include "foot.h"
+#include "frameprof.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
@@ -97,6 +103,7 @@
 #include "lcwstraw.h"
 #include "lzopipe.h"
 #include "lzostraw.h"
+#include "mapbounds.h"
 #include "mapgen.h"
 #include "narrowhigh.h"
 #include "bridgeimpact.h"
@@ -105,7 +112,9 @@
 #include "partsys.h"
 #include "psystype.h"
 #include "rulegate.h"
+#include "rmgramps_tables.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "session.h"
 #include "shaderfx.h"
@@ -118,6 +127,7 @@
 #include "tag.h"
 #include "tiberium.h"
 #include "tube.h"
+#include "tunneltraffic.h"
 #include "unit.h"
 #include "wallsight.h"
 #include "vein.h"
@@ -128,13 +138,19 @@
 #include "shroudsync.h"
 #include "simcache.h"
 
+#include "announcewatch.h"
 #include "cliffcollapse.h"
+#include "gputerrain.h"
 #include "halfcliff.h"
+#include "icefx.h"
+#include "random.h"
+#include "rmgclifftile.h"
 
 #include <algorithm>
 #include <new>
 #include <vector>
 #include <utility>
+#include <xmmintrin.h>
 
 Cell const MapClass::RadiusOffset[] = {
 	/* 0  */	Cell(0,0),
@@ -279,6 +295,10 @@ MapClass::~MapClass(void)
 }
 
 
+// The Size of the cell array in saves older than SaveStamps::Wide_Maps, and in those of any build with that array.
+static int const SAVED_CELLS_512 = 512 * 512;
+
+
 /// <summary>
 /// Lists the members the map holds.
 /// The zone and subzone tables are raw blocks whose size the archive itself establishes, so
@@ -303,10 +323,23 @@ void MapClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(PendingBridgeCells);
 	stream.Serialize(DirtyIceCells);
 	stream.Serialize(PlayRect);
+	// The size fits the cell array, and the zone tables fit the size.
+	if (stream.Is_Loading() && (!MapBounds::Size_Fits(PlayRect.Width, PlayRect.Height, MAP_SIZE_SUM_MAX)
+		|| CellZoneCount != (PlayRect.Width + PlayRect.Height + 1) * (PlayRect.Width + PlayRect.Height + 1)
+		|| ZoneCount < 1 || ZoneCount > CellZoneCount)) {
+		stream.Fail();
+		return;
+	}
 	if (stream.Is_Loading()) {
 		Cliff_Leap_Reset();
 	}
 	stream.Serialize(LocalRect);
+	if (stream.Version() >= SaveStamps::Edge_Scenery) {
+		stream.Serialize(IsEdgeScenery);
+		stream.Serialize(SceneryRect);
+	} else if (stream.Is_Loading()) {
+		Set_Edge_Scenery(false);
+	}
 
 	// IterX -- the cell iterators, which name a slot of a cell array that the load throws away.
 	// Reset_Iterator establishes them before any walk.
@@ -330,6 +363,17 @@ void MapClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(XSize);
 	stream.Serialize(YSize);
 	stream.Serialize(Size);
+
+	// A save made with a cell array of another width holds the same cells: each comes back by its own cell number.
+	if (stream.Is_Loading()) {
+		if (Size != MAP_CELL_TOTAL && Size != SAVED_CELLS_512) {
+			stream.Fail();
+			return;
+		}
+		XSize = MAP_CELL_W;
+		YSize = MAP_CELL_H;
+		Size = MAP_CELL_TOTAL;
+	}
 	stream.Serialize(Crates);
 	stream.Serialize(Redraws);
 	stream.Serialize(TaggedCells);
@@ -586,12 +630,20 @@ void MapClass::Init_Clear(void)
 	DeformCell = CELL_NONE;
 	DeformMask = 0;
 	CrackedIce.Clear();
+	DirtyIceCells.Clear();
+	PendingBridgeCells.Clear();
+	TaggedCells.Clear();
+	TotalValue = 0;
 	for (int index = 0; index < ARRAY_SIZE(Crates); index++) {
 		Crates[index].Init();
 	}
 	Redraws = 0;
 	DebugString("MapClass::Init_Clear done\n");
 }
+
+
+// On the largest map the path search and the bridge walks look one row past the last cell, so the array holds an empty row more.
+static int const ARRAY_CELLS = MAP_CELL_TOTAL + MAP_CELL_W + 1;
 
 
 /***********************************************************************************************
@@ -619,9 +671,9 @@ void MapClass::Alloc_Cells(void)
 	**	(it may have been loaded from a save-game file), so zero it out first.
 	*/
 	new (&Array) VectorClass<CellClass *>;
-	Array.Resize(Size);
+	Array.Resize(ARRAY_CELLS);
 
-	for (int i = 0; i < Size; i++) {
+	for (int i = 0; i < Array.Length(); i++) {
 		Array[i] = NULL;
 	}
 	WallSight::Reset();
@@ -670,8 +722,8 @@ void MapClass::Free_Cells(void)
 
 	IsometricTileTypeClass::Free_Unused_Drawers(0, true);
 
-	if (Array.Length() < MAP_CELL_TOTAL) {
-		Array.Resize(MAP_CELL_TOTAL);
+	if (Array.Length() < ARRAY_CELLS) {
+		Array.Resize(ARRAY_CELLS);
 		for (i = 0; i < Array.Length(); i++) {
 			Array[i] = NULL;
 		}
@@ -932,7 +984,9 @@ void MapClass::Set_Map_Dimensions(Rect const & rect, bool reset_cells, int cell_
 		while (cptr != NULL) {
 			if (cptr->IsBridgeDeck && cptr->BridgeDeckCell == NULL) {
 				FacingType facing = cptr->IsBridgeEastWest ? FACING_N : FACING_E;
-				if (Overlay_Is_Narrow_High_Bridge(cptr->Overlay)) {
+				if (Overlay_Is_Elevated_Rail(cptr->Overlay)) {
+					cptr->Set_Elevated_Rail(true);
+				} else if (Overlay_Is_Narrow_High_Bridge(cptr->Overlay)) {
 					cptr->Set_Under_Bridge(High_Bridge_Facing(cptr->Overlay), true, High_Bridge_Lanes(cptr->Overlay));
 				} else if (cptr->Overlay == OVERLAY_BRIDGE1 || cptr->Overlay == OVERLAY_BRIDGE2) {
 					cptr->Set_Under_Bridge(facing);
@@ -999,7 +1053,7 @@ void MapClass::Fresh_Map(void)
 
 	for (i = 0; i < SUBZONE_COUNT; i++) {
 		int v = (1 << (i + 1));
-		SubzoneTracking[i].Set_Growth_Step((4 * PlayRect.Width * PlayRect.Height) / (v * v));
+		SubzoneTracking[i].Set_Growth_Step(std::max(1, (4 * PlayRect.Width * PlayRect.Height) / (v * v)));
 	}
 
 	Cliff_Leap_Reset();
@@ -1007,6 +1061,34 @@ void MapClass::Fresh_Map(void)
 	Compute_Zone_Connections();
 	Zone_Reset();
 	Reset_All_Subzones();
+}
+
+
+/// <summary>
+/// Trims a local view rectangle to what this playfield can hold.
+/// </summary>
+/// <param name="size">The desired local view rectangle.</param>
+/// <returns>Returns with the rectangle clipped to the playfield, a couple of cells inside its edges.</returns>
+Rect MapClass::Clip_Local_Rect(Rect const & size) const
+{
+	Rect rect = Intersect(size, PlayRect);
+	rect.X = std::max(rect.X, 2);
+	rect.Y = std::max(rect.Y, 2);
+	rect.Width = std::min(rect.Width, PlayRect.Width - rect.X - 2);
+	rect.Height = std::min(rect.Height, PlayRect.Height - rect.Y - (2 * 3));
+	return(rect);
+}
+
+
+/// <summary>
+/// Turns the land beyond the playable edge on or off for a new map (edgescenery.h). Call it before the map's first
+/// Set_Local_Dimensions: it forgets the ground earlier play areas covered.
+/// </summary>
+/// <param name="on">Does the view show the map past the playable edge?</param>
+void MapClass::Set_Edge_Scenery(bool on)
+{
+	IsEdgeScenery = on;
+	SceneryRect = Rect();
 }
 
 
@@ -1019,11 +1101,11 @@ void MapClass::Fresh_Map(void)
 /// <param name="size">The desired local view rectangle; it is clipped to the playfield.</param>
 void MapClass::Set_Local_Dimensions(Rect const & size)
 {
-	LocalRect = Intersect(size, PlayRect);
-	LocalRect.X = std::max(LocalRect.X, 2);
-	LocalRect.Y = std::max(LocalRect.Y, 2);
-	LocalRect.Width = std::min(LocalRect.Width, PlayRect.Width - LocalRect.X - 2);
-	LocalRect.Height = std::min(LocalRect.Height, PlayRect.Height - LocalRect.Y - (2 * 3));
+	LocalRect = Clip_Local_Rect(size);
+	MapBounds::Box const seen = MapBounds::Union(MapBounds::Box{ SceneryRect.X, SceneryRect.Y, SceneryRect.Width, SceneryRect.Height },
+		MapBounds::Box{ LocalRect.X, LocalRect.Y, LocalRect.Width, LocalRect.Height });
+	SceneryRect = Rect(seen.X, seen.Y, seen.Width, seen.Height);
+	EdgeScenery::Refresh();
 
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	for (int i = 0; i < Technos.Count(); i++) {
@@ -1128,7 +1210,7 @@ void MapClass::Sight_From(Coord const & xcoord, int sightrange, HouseClass * hou
 		&& (IsometricTileTypeClass::HalfCliffSet != ISOTILE_INVALID || IsometricTileTypeClass::HalfCliffRamps != ISOTILE_INVALID);
 	auto const half_face = [](int x, int y) {
 		Cell const at((short)x, (short)y);
-		return(Map.In_Radar(at) && Map[at].Is_Half_Cliff_Rock());
+		return(Map.In_Radar(at) && (Map[at].Is_Half_Cliff_Rock() || Map[at].Is_Tile_Rock_Step()));
 	};
 	auto const on_top = [cell_height](int x, int y) {
 		Cell const at((short)x, (short)y);
@@ -1177,7 +1259,8 @@ void MapClass::Sight_From(Coord const & xcoord, int sightrange, HouseClass * hou
 			for (int above = HalfCliff::LEVELS; above <= 3; above++) {
 				int const rows = HalfCliff::Rows_Up_Screen(cell_height + above);
 				Cell const shown = newcell + Cell((short)rows, (short)rows);
-				if (In_Radar(shown) && Map[shown].Height == cell_height + above) {
+				// A stepped escarpment is a face all the way up.
+				if (In_Radar(shown) && Map[shown].Height == cell_height + above && !Map[shown].Is_Tile_Rock_Step()) {
 					int edgex = 0;
 					int edgey = 0;
 					if (HalfCliff::Find_Edge(realcell.X, realcell.Y, shown.X, shown.Y, half_face, on_top, edgex, edgey)
@@ -1345,6 +1428,8 @@ int MapClass::Overpass(void)
 {
 	int i;
 	int value = 0;
+
+	CreekWay::Look_At_Map();	// This is another map, with creeks of its own (creekway.h).
 
 	for (i = 0; i < Anims.Count(); i++) {
 		if (Anims[i]->IsToDeleteOnOverpass) {
@@ -2267,6 +2352,7 @@ struct LostHalfCliff
 {
 	int Cliff = 0;
 	int Ramp = 0;
+	int Further = 0;
 	std::vector<CellClass *> Cells;
 
 	void Count(CellClass * cell)
@@ -2275,7 +2361,9 @@ struct LostHalfCliff
 			int(IsometricTileTypeClass::HalfCliffRamps), IsometricTileTypeClass::HalfCliffRampsCount);
 		if (role == HalfCliff::Role::CLIFF) Cliff++;
 		if (role == HalfCliff::Role::RAMP) Ramp++;
-		if (role != HalfCliff::Role::NONE) {
+		bool const further = IsometricTileTypeClass::Is_Lost_Further_Tile(cell->ITType);
+		if (further) Further++;
+		if (role != HalfCliff::Role::NONE || further) {
 			Cells.push_back(cell);
 		}
 	}
@@ -2292,8 +2380,24 @@ struct LostHalfCliff
 				Ramp, HalfCliff::RAMP_FIRST_TILE, HalfCliff::FIXED_END - 1,
 				Cliff > 0 && Ramp > 0 ? "the two sets" : Cliff > 0 ? "HalfCliffSet" : "HalfCliffRamps");
 		}
+		if (Further > 0) {
+			DebugString("[HALFCLIFF] ERROR the map holds %d cells of tiles from %d on that this theatre holds no piece for: the cells are read as clear ground\n", Further, HalfCliff::FURTHER_SETS[0].FirstTile);
+		}
 	}
 };
+
+
+// A tile number outside the theatre's list is clear ground.
+static IsometricTileType Listed_Tile_Type(IsometricTileType type)
+{
+	return(type >= ISOTILE_FIRST && type < IsometricTileTypes.Count() ? type : ISOTILE_NONE);
+}
+
+
+// The first form of the map template data always lists a square of this side.
+static int const BINARY_1_SIDE = 128;
+static int const BINARY_1_CELLS = BINARY_1_SIDE * BINARY_1_SIDE;
+
 
 /***********************************************************************************************
  * MapClass::Read_Binary -- Reads the binary data from the straw specified.                    *
@@ -2317,20 +2421,21 @@ bool MapClass::Read_Binary_1(Straw & straw)
 
 	int i;
 
-	for (i = 0; i < MAP_CELL_TOTAL/16; i++) {
-		CellClass * cellptr = &(*this)[Cell(i % 128, i / 128)];
+	for (i = 0; i < BINARY_1_CELLS; i++) {
+		CellClass * cellptr = &(*this)[Cell(i % BINARY_1_SIDE, i / BINARY_1_SIDE)];
 		if (cellptr != NULL) {
 			cellptr->ITType = ISOTILE_NONE;
 			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType)/2);
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
 			lost_half.Count(cellptr);
+			cellptr->ITType = Listed_Tile_Type(cellptr->ITType);
 		} else {
 			decomp.Get(&BlubCell.ITType, sizeof(BlubCell.ITType)/2);
 		}
 	}
 
-	for (i = 0; i < MAP_CELL_TOTAL/16; i++) {
-		CellClass * cellptr = &(*this)[Cell(i % 128, i / 128)];
+	for (i = 0; i < BINARY_1_CELLS; i++) {
+		CellClass * cellptr = &(*this)[Cell(i % BINARY_1_SIDE, i / BINARY_1_SIDE)];
 		if (cellptr != NULL) {
 			decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
 		} else {
@@ -2338,8 +2443,8 @@ bool MapClass::Read_Binary_1(Straw & straw)
 		}
 	}
 
-	for (i = 0; i < MAP_CELL_TOTAL/16; i++) {
-		CellClass * cellptr = &(*this)[Cell(i % 128, i / 128)];
+	for (i = 0; i < BINARY_1_CELLS; i++) {
+		CellClass * cellptr = &(*this)[Cell(i % BINARY_1_SIDE, i / BINARY_1_SIDE)];
 		if (cellptr != NULL) {
 			decomp.Get(&cellptr->Height, sizeof(cellptr->Height));
 		} else {
@@ -2349,7 +2454,7 @@ bool MapClass::Read_Binary_1(Straw & straw)
 
 	new (&BlubCell) CellClass;
 	lost_half.Report();
-	return(true);
+	return(!decomp.Is_Damaged());
 }
 
 
@@ -2359,14 +2464,15 @@ bool MapClass::Read_Binary_1(Straw & straw)
 /// read past and thrown away.
 /// </summary>
 /// <param name="straw">The straw supplying the compressed map data.</param>
-/// <returns>bool; Was the map read? This routine always succeeds.</returns>
+/// <returns>bool; Was the map read? False if a block of it was damaged, in which case the
+/// cells read before that point are still in place.</returns>
 bool MapClass::Read_Binary_2(Straw & straw)
 {
 	LostHalfCliff lost_half;
 	LCWStraw decomp(LCWStraw::DECOMPRESS);
 	decomp.Get_From(&straw);
 
-	Cell cell;
+	Cell cell = CELL_NONE;
 	decomp.Get(&cell, sizeof(cell));
 
 	while (cell != CELL_NONE) {
@@ -2376,6 +2482,7 @@ bool MapClass::Read_Binary_2(Straw & straw)
 			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType));
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
 			lost_half.Count(cellptr);
+			cellptr->ITType = Listed_Tile_Type(cellptr->ITType);
 			decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
 			decomp.Get(&cellptr->Height, sizeof(cellptr->Height));
 		} else {
@@ -2387,7 +2494,7 @@ bool MapClass::Read_Binary_2(Straw & straw)
 	}
 	new (&BlubCell) CellClass;
 	lost_half.Report();
-	return(true);
+	return(!decomp.Is_Damaged());
 }
 
 
@@ -2401,7 +2508,7 @@ bool MapClass::Read_Binary_2(Straw & straw)
 bool MapClass::Read_Binary_3(Straw & straw)
 {
 	LostHalfCliff lost_half;
-	Cell cell;
+	Cell cell = CELL_NONE;
 	straw.Get(&cell, sizeof(cell));
 
 	while (cell != CELL_NONE) {
@@ -2411,6 +2518,7 @@ bool MapClass::Read_Binary_3(Straw & straw)
 			straw.Get(&cellptr->ITType, sizeof(cellptr->ITType));
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
 			lost_half.Count(cellptr);
+			cellptr->ITType = Listed_Tile_Type(cellptr->ITType);
 			straw.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
 			straw.Get(&cellptr->Height, sizeof(cellptr->Height));
 		} else {
@@ -2456,6 +2564,7 @@ bool MapClass::Read_Binary_4(Straw & straw)
 			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType));
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
 			lost_half.Count(cellptr);
+			cellptr->ITType = Listed_Tile_Type(cellptr->ITType);
 			decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
 			decomp.Get(&cellptr->Height, sizeof(cellptr->Height));
 		} else {
@@ -2500,6 +2609,7 @@ bool MapClass::Read_Binary_5(Straw & straw)
 			decomp.Get(&cellptr->ITType, sizeof(cellptr->ITType));
 			cellptr->ITType = IsometricTileTypeClass::Fixup_Tile_Type(cellptr->ITType);
 			lost_half.Count(cellptr);
+			cellptr->ITType = Listed_Tile_Type(cellptr->ITType);
 			decomp.Get(&cellptr->SubTile, sizeof(cellptr->SubTile));
 			decomp.Get(&cellptr->Height, sizeof(cellptr->Height));
 			decomp.Get(&cellptr->IsIceGrowthAllowed, sizeof(cellptr->IsIceGrowthAllowed));
@@ -2578,7 +2688,7 @@ void MapClass::Logic(void)
  *=============================================================================================*/
 int MapClass::Cell_Region(Cell const & cell)
 {
-	return((cell.X / REGION_WIDTH) + 1) + (((cell.Y / REGION_HEIGHT) + 1) * MAP_REGION_WIDTH);
+	return((cell.X / REGION_WIDTH) + 1) + (((cell.Y / REGION_HEIGHT) + 1) * Region_Stride());
 }
 
 
@@ -3014,6 +3124,7 @@ struct ZoneNeighborGraph {
 
 int MapClass::Zone_Reset(void)
 {
+	FrameProf::Scope prof(FrameProf::S_Zone_Reset);
 	int i;
 	int bestzone = -1;
 	int bestspan = -1;
@@ -3203,7 +3314,7 @@ void MapClass::Rebuild_Movement_Zone_Layer(MZoneType mzone)
  *                                                                                             *
  * OUTPUT:  Returns with the number of cells marked by this routine.                           *
  *                                                                                             *
- * WARNINGS:   This routine is slow and recursive. Only use when necessary.                    *
+ * WARNINGS:   This routine is slow. Only use when necessary.                                  *
  *                                                                                             *
  * HISTORY:                                                                                    *
  *   09/25/1995 JLB : Created.                                                                 *
@@ -3211,127 +3322,13 @@ void MapClass::Rebuild_Movement_Zone_Layer(MZoneType mzone)
  *=============================================================================================*/
 int MapClass::Zone_Span(CellZoneStruct * data, int zone, int & skip)
 {
-	int passability = data->Passability;
-	bool nopass = passability == PASSABLE_NO;
-	int cell_height = data->Height;
+	static ZoneFill<CellZoneStruct> _fill;
 
-	CellZoneStruct * begin = data;
-	CellZoneStruct * end = data;
-
-	/*
-	**	Find the full extent of the current span by first scanning leftward
-	**	until a boundary is reached.
-	*/
-	while (begin->Passability == passability) {
-		if (abs(begin->Height - cell_height) >= 2) {
-			break;
-		}
-		begin->ZoneID = zone;
-		cell_height = begin->Height;
-		begin--;
-	}
-
-	int begin_zone = begin->ZoneID;
-	if (begin_zone != 0 && (abs(begin->Height - cell_height) < 2 || nopass) && begin_zone != LastAdjacentZone && begin_zone != zone) {
-		ZoneAdjacency.emplace(begin_zone, zone);
-		LastAdjacentZone = begin_zone;
-	}
-
-	/*
-	 * Scan rightward until a boundary is reached. This will then define the
-	 * extent of the current span. The end pointer advances, so its ZoneID is
-	 * the active zone boundary; data remains fixed at the seed cell.
-	 */
-	while (end->Passability == passability) {
-		if (abs(end->Height - cell_height) >= 4) {
-			break;
-		}
-		end->ZoneID = zone;
-		cell_height = end->Height;
-		end++;
-	}
-
-	int end_zone = end->ZoneID;
-	if (end_zone != 0 && (abs(end->Height - cell_height) < 2 || nopass) && end_zone != LastAdjacentZone && end_zone != zone) {
-		ZoneAdjacency.emplace(end_zone, zone);
-		LastAdjacentZone = end_zone;
-	}
-
-	int filled = end - begin - 1;
-	begin++;
-	int skip1 = 0;
-	int skip2 = 0;
-	skip = end - data - 1;
-	end--;
-
-	int stride = PlayRect.Height + PlayRect.Width + 1;
-	int diag = stride + 1;
-
-	CellZoneStruct * fbegin = begin - diag;
-	CellZoneStruct * fbegin2 = begin + stride - 1;
-	CellZoneStruct * fend2 = end + diag;
-	CellZoneStruct * fend = end - stride + 1;
-
-	/*
-	**	At this point we know the bounds of the current span. Fill in the zone values
-	**	for the entire span.
-	*/
-	while (fbegin <= fend) {
-		int zzone = fbegin->ZoneID;
-		CellZoneStruct * adjacent;
-		if (fbegin < fend - 1) {
-			adjacent = fbegin + diag;
-		} else {
-			adjacent = fbegin == fend - 1 ? fbegin + stride : fbegin - 1 + stride;
-		}
-		if (zzone == 0) {
-			if (fbegin->Passability == passability && abs(fbegin->Height - adjacent->Height) < 2) {
-				filled += Zone_Span(fbegin, zone, skip1);
-				fbegin += skip1;
-			} else {
-				fbegin++;
-			}
-		} else {
-			if (zzone != zone && zzone != LastAdjacentZone && (abs(fbegin->Height - adjacent->Height) < 2 || nopass)) {
-				ZoneAdjacency.emplace(zzone, zone);
-				LastAdjacentZone = zzone;
-			}
-			fbegin++;
-		}
-	}
-
-	/*
-	**	Now scan the upper and lower shadow rows. If any of these rows contain
-	**	candidate cells, then recursively call the span process for them. Take
-	**	note that the adjacent span scanning starts one cell wider on each
-	**	end of the scan. This is necessary because diagonals are considered
-	**	adjacent.
-	*/
-	while (fbegin2 <= fend2) {
-		int id = fbegin2->ZoneID;
-		CellZoneStruct * adjacent;
-		if (fbegin2 < fend2 - 1) {
-			adjacent = fbegin2 - stride + 1;
-		} else {
-			adjacent = fbegin2 == fend2 - 1 ? fbegin2 - stride : fbegin2 - diag;
-		}
-		if (id == 0) {
-			if (fbegin2->Passability == passability && abs(fbegin2->Height - adjacent->Height) < 2) {
-				filled += MapClass::Zone_Span(fbegin2, zone, skip2);
-				fbegin2 += skip2;
-			} else {
-				fbegin2++;
-			}
-		} else {
-			if (id != zone && id != LastAdjacentZone && (abs(fbegin2->Height - adjacent->Height) < 2 || nopass)) {
-				ZoneAdjacency.emplace(id, zone);
-				LastAdjacentZone = id;
-			}
-			fbegin2++;
-		}
-	}
-
-	return(filled);
+	int const stride = PlayRect.Height + PlayRect.Width + 1;
+	ZoneFill<CellZoneStruct>::Result const result = _fill.Run(data, zone, stride, PASSABLE_NO, LastAdjacentZone,
+		[this](int from, int to) {ZoneAdjacency.emplace(from, to);});
+	skip = result.Skip;
+	return(result.Filled);
 }
 
 
@@ -3419,7 +3416,8 @@ int MapClass::Get_Cell_Zone(Cell const & cell, MZoneType mzone, bool bridge)
 			} else {
 				CellClass * cptr = &Map[cell];
 				FacingType facing = connection.From.X == connection.To.X ? FACING_S : FACING_E;
-				while (cptr->IsUnderBridge) {
+				// No longer than the map: a deck that runs off it has no end there.
+				for (int steps = MAP_CELL_W + MAP_CELL_H; steps > 0 && cptr->IsUnderBridge; steps--) {
 					cptr = &cptr->Adjacent_Cell(facing);
 				}
 				if (cptr->Is_Tile_High_Bridge() && cptr->Land_Type() != LAND_ROCK) {
@@ -3428,6 +3426,8 @@ int MapClass::Get_Cell_Zone(Cell const & cell, MZoneType mzone, bool bridge)
 					p = &connection.From;
 				}
 			}
+		} else if (Map[cell].Is_Overlay_Elevated_Rail()) {
+			p = &cell;
 		} else {
 			return(-1);
 		}
@@ -3479,7 +3479,12 @@ int MapClass::Get_Cell_Zone_Index(Cell const & cell)
 /// <returns>The flat array index for the cell.</returns>
 int MapClass::Get_Cell_Subzone_Index(Cell const & cell)
 {
-	return(cell.X + cell.Y * (PlayRect.Height + PlayRect.Width + 1));
+	int const side = PlayRect.Height + PlayRect.Width + 1;
+	// Entry 0 lies outside the map and stands for every place beyond the table.
+	if (cell.X < 0 || cell.Y < 0 || cell.X >= side || cell.Y >= side) {
+		return(0);
+	}
+	return(cell.X + cell.Y * side);
 }
 
 
@@ -3492,6 +3497,11 @@ int MapClass::Get_Cell_Subzone_Index(Cell const & cell)
 void MapClass::Update_Cell_Zone(Cell const & cell)
 {
 	Search.Invalidate_Walk_Memo();
+
+	// A cell off the map has no zone.
+	if (!Is_Valid(cell)) {
+		return;
+	}
 	CellZoneStruct * cell_data = &CellZones[Get_Cell_Zone_Index(cell)];
 
 	/*
@@ -3683,11 +3693,15 @@ void MapClass::Compute_Zone_Connections(void)
 
 			/*
 			 * A tunnel entrance pairs with its exit cell; record the connection once,
-			 * from the lower numbered cell of the pair.
+			 * from the lower numbered cell of the pair. One lane of a mouth speaks for all of them.
 			 */
 			if (cptr->Has_Tunnel()) {
-				if ((cptr->Adjacent_Cell(FACING_E).Has_Tunnel() && cptr->Adjacent_Cell(FACING_W).Has_Tunnel()) ||
-					(cptr->Adjacent_Cell(FACING_S).Has_Tunnel() && cptr->Adjacent_Cell(FACING_N).Has_Tunnel())) {
+				auto lanes = [cptr](FacingType facing) {
+					CellClass const & beside = cptr->Adjacent_Cell(facing);
+					return(!beside.Has_Tunnel() ? 0 : beside.Adjacent_Cell(facing).Has_Tunnel() ? 2 : 1);
+				};
+				if (TunnelTraffic::Is_Joining_Lane(lanes(FACING_W), lanes(FACING_E)) || TunnelTraffic::Is_Joining_Lane(lanes(FACING_N), lanes(FACING_S))
+					|| (lanes(FACING_W) + lanes(FACING_E) + lanes(FACING_N) + lanes(FACING_S) == 0)) {
 
 					Cell cell = cptr->Get_Tunnel()->Exit;
 					if (Map_Cell_Index(cptr->CellID) < Map_Cell_Index(cell)) {
@@ -5142,7 +5156,11 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 			}
 
 			Cell middle_cell = bridge_deck_cell->CellID;
-			while (subtile != 2) {
+			// A bridge piece without its middle cell takes no damage.
+			for (int step = 0; subtile != 2; step++) {
+				if (step == 2) {
+					return(false);
+				}
 				if (subtile < 2) {
 					middle_cell = Adjacent_Cell(middle_cell, FACING_E);
 				} else {
@@ -5224,7 +5242,11 @@ bool MapClass::Damage_Train_Bridge(Cell const & cell)
 		}
 
 		Cell middle_cell = bridge_deck_cell->CellID;
-		while (subtile != 4) {
+		// A bridge piece without its middle cell takes no damage.
+		for (int step = 0; subtile != 4; step++) {
+			if (step == 2) {
+				return(false);
+			}
 			if (subtile < 4) {
 				middle_cell = Adjacent_Cell(middle_cell, FACING_S);
 			} else {
@@ -6414,7 +6436,11 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 			if (subtile <= 4) {
 
 				Cell middle_cell = bridge_deck_cell->CellID;
-				while (subtile != 2) {
+				// A bridge piece without its middle cell takes no damage.
+				for (int step = 0; subtile != 2; step++) {
+					if (step == 2) {
+						return(false);
+					}
 					if (subtile < 2) {
 						middle_cell = Adjacent_Cell(middle_cell, FACING_E);
 					} else {
@@ -6498,7 +6524,11 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 		}
 
 		Cell middle_cell = bridge_deck_cell->CellID;
-		while (subtile != 4) {
+		// A bridge piece without its middle cell takes no damage.
+		for (int step = 0; subtile != 4; step++) {
+			if (step == 2) {
+				return(false);
+			}
 			if (subtile < 4) {
 				middle_cell = Adjacent_Cell(middle_cell, FACING_S);
 			} else {
@@ -6959,9 +6989,11 @@ CellClass * MapClass::Iterate(void)
 	}
 
 	/*
-	 * Advance the iterated cell pointer.
+	 * Advance the iterated cell pointer. On the largest map the place after the last row lies past the array.
 	 */
-	IterCell = &Array[IterX + (IterY * MAP_CELL_H)];
+	static CellClass * _end = NULL;
+	int const next = IterX + (IterY * MAP_CELL_H);
+	IterCell = next < Array.Length() ? &Array[next] : &_end;
 
 	return(*iter);
 }
@@ -6977,6 +7009,18 @@ void MapClass::Reset_Iterator(void)
 	IterY = PlayRect.Width;
 	IterColumn = PlayRect.Width - 1;
 	IterCell = &Array[IterX + (IterY * MAP_CELL_H)];
+}
+
+
+/// <summary>
+/// Asks the processor for the parts of a cell that a pass over the lighting reads and writes.
+/// </summary>
+void MapClass::Fetch_Ahead(CellClass const * cell)
+{
+	_mm_prefetch(reinterpret_cast<char const *>(&cell->CellID), _MM_HINT_T0);
+	_mm_prefetch(reinterpret_cast<char const *>(&cell->Drawer), _MM_HINT_T0);
+	_mm_prefetch(reinterpret_cast<char const *>(&cell->Intensity), _MM_HINT_T0);
+	_mm_prefetch(reinterpret_cast<char const *>(&cell->Height), _MM_HINT_T0);
 }
 
 
@@ -7811,6 +7855,14 @@ bool MapClass::Crack_Ice(CellClass * cellptr, FootClass * object)
 						unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cellptr->CellID.X) * 17u + static_cast<unsigned>(cellptr->CellID.Y)) % 3u;
 						Sound_Effect(fallback_crack[cidx], cellptr->Cell_Coord());
 					}
+
+					Cell const cid = cellptr->Fetch_CellID();
+					GpuTerrain_Note_Ice_Change(cid.X, cid.Y, false);
+					Map.Radar_Cell(cid);
+					IceFX::Note_Crack(cid, cellptr->Cell_Coord(), object != NULL);
+					if (object != NULL) {
+						AnnounceWatch::Ice_Cracked(object);
+					}
 				}
 				return(false);
 			}
@@ -7876,18 +7928,6 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 		Cell cell = cellptr->Fetch_CellID();
 
 		int x, y;
-		{
-			Coord const ice_at = cellptr->Cell_Coord();
-			if (Rule->IceCrackSounds.Count() > 0) {
-				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % static_cast<unsigned>(Rule->IceCrackSounds.Count());
-				Sound_Effect((VocType)Rule->IceCrackSounds[cidx], ice_at);
-			} else {
-				static VocType const fallback_crack[3] = { VOC_ICECRAK1, VOC_ICECRAK2, VOC_ICECRAK3 };
-				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % 3u;
-				Sound_Effect(fallback_crack[cidx], ice_at);
-			}
-		}
-
 		for (x = 0; x < 2; x++) {
 			for (y = 0; y < 2; y++) {
 				Cell newcell = Cell(x * _directions[facing].X, y * _directions[facing].Y) + cell;
@@ -7910,6 +7950,10 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 			}
 		}
 
+		Cell broken_cells[4];
+		int broken_count = 0;
+		long sum_x = 0;
+		long sum_y = 0;
 		for (x = 0; x < 2; x++) {
 			for (y = 0; y < 2; y++) {
 				Cell newcell = Cell(x * _directions[facing].X, y * _directions[facing].Y) + cell;
@@ -7921,21 +7965,17 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 
 				Smoothen_Ice(newcellptr->Fetch_CellID(), false);
 				newcellptr->Recalc_Attributes();
+
+				broken_cells[broken_count++] = newcell;
+				Coord const cpos = newcellptr->Cell_Coord();
+				sum_x += cpos.X;
+				sum_y += cpos.Y;
+				GpuTerrain_Note_Ice_Change(newcell.X, newcell.Y, true);
+				Map.Radar_Cell(newcell);
 			}
 		}
 
-		{
-			Coord const ice_at = cellptr->Cell_Coord();
-			if (Rule->IceCrackSounds.Count() > 0) {
-				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % static_cast<unsigned>(Rule->IceCrackSounds.Count());
-				Sound_Effect((VocType)Rule->IceCrackSounds[cidx], ice_at);
-			} else {
-				static VocType const fallback_crack[3] = { VOC_ICECRAK1, VOC_ICECRAK2, VOC_ICECRAK3 };
-				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % 3u;
-				Sound_Effect(fallback_crack[cidx], ice_at);
-			}
-		}
-
+		bool any_splash_played = false;
 		for (x = 0; x < 2; x++) {
 			for (y = 0; y < 2; y++) {
 				Cell newcell = Cell(x * _directions[facing].X, y * _directions[facing].Y) + cell;
@@ -7962,6 +8002,7 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 								if (!already_sinking) {
 									unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(foot->ID) * 13u + static_cast<unsigned>(newcell.X) * 7u + static_cast<unsigned>(newcell.Y)) % 3u;
 									Sound_Effect(splash_vocs[sidx], foot->PositionCoord);
+									any_splash_played = true;
 									if (Rule->SplashList.Count() > 0) {
 										new AnimClass(Rule->SplashList[0], foot->PositionCoord + Coord(0, 0, 3));
 									}
@@ -7976,6 +8017,7 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 							}
 							unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(foot->ID) * 13u + static_cast<unsigned>(newcell.X) * 7u + static_cast<unsigned>(newcell.Y)) % 3u;
 							Sound_Effect(splash_vocs[sidx], foot->PositionCoord);
+							any_splash_played = true;
 							if (Rule->SplashList.Count() > 0) {
 								new AnimClass(Rule->SplashList[0], foot->PositionCoord + Coord(0, 0, 3));
 							}
@@ -7985,6 +8027,22 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 					}
 				}
 			}
+		}
+
+		Coord break_center = cellptr->Cell_Coord();
+		if (broken_count > 0) {
+			break_center.X = static_cast<LEPTON>(sum_x / broken_count);
+			break_center.Y = static_cast<LEPTON>(sum_y / broken_count);
+			break_center.Z = Get_Height_GL(break_center);
+		}
+		if (!any_splash_played) {
+			static VocType const splash_vocs[3] = { VOC_SSPLASH1, VOC_SSPLASH2, VOC_SSPLASH3 };
+			unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(cell.X) * 7u + static_cast<unsigned>(cell.Y) * 13u) % 3u;
+			Sound_Effect(splash_vocs[sidx], break_center);
+		}
+		IceFX::Note_Break(broken_cells, broken_count, break_center, object != NULL);
+		if (object != NULL) {
+			AnnounceWatch::Ice_Broken(object);
 		}
 		return(true);
 	}
@@ -8033,7 +8091,10 @@ bool MapClass::Ice_Growth_AI(void)
 				IsometricTileType tile = iter->ITType;
 				if (tile > ice1_cracked && tile < ice2_lat || tile > ice2_cracked) {
 					iter->ITType = ice11;
-					Smoothen_Ice(iter->Fetch_CellID(), false);
+					Cell const cid = iter->Fetch_CellID();
+					Smoothen_Ice(cid, false);
+					GpuTerrain_Note_Ice_Change(cid.X, cid.Y, true);
+					Map.Radar_Cell(cid);
 					smoothed = true;
 				}
 				iter->IsToGrowIce = false;
@@ -8119,6 +8180,9 @@ void MapClass::Ice_Solidification_AI(void)
 						CellClass * adjacent = &Map[cracked_cell].Adjacent_Cell(FacingType(facing));
 						if (adjacent->ITType == ice1_cracked || adjacent->ITType == ice2_cracked || adjacent->ITType == ice3_cracked) {
 							adjacent->ITType = Pick_Ice_Tile_Set();
+							Cell const aid = adjacent->Fetch_CellID();
+							GpuTerrain_Note_Ice_Change(aid.X, aid.Y, false);
+							Map.Radar_Cell(aid);
 						}
 					}
 
@@ -8129,6 +8193,9 @@ void MapClass::Ice_Solidification_AI(void)
 					TacticalMap->Register_Dirty_Area(dirty);
 
 					Map[cracked_cell].Recalc_Attributes();
+					GpuTerrain_Note_Ice_Change(cracked_cell.X, cracked_cell.Y, false);
+					Map.Radar_Cell(cracked_cell);
+					IceFX::Note_Refreeze(cracked_cell, Map[cracked_cell].Cell_Coord());
 
 					for (int ffacing = FACING_FIRST; ffacing < FACING_COUNT; ffacing += FACING_90) {
 						CellClass * adjacent = &Map[cracked_cell].Adjacent_Cell(FacingType(ffacing));
@@ -8224,6 +8291,7 @@ Cell MapClass::Local_Sector_Index_To_Cell(int index)
 /// <returns>True if the tile is a shore piece; false otherwise.</returns>
 bool MapClass::Is_Tile_Shore(IsometricTileType tile)
 {
+	tile = IsometricTileTypeClass::Plain_Twin(tile);
 	if (IS_TILE_IN_SET(ShorePieces, SHORE_PIECES_COUNT)) return(true);
 
 	return(false);
@@ -8241,9 +8309,20 @@ bool MapClass::Is_Tile_Shore(IsometricTileType tile)
 /// <returns>bool; Is the tile a cliff?</returns>
 bool MapClass::Is_Tile_Cliff(IsometricTileType tile, int subtile)
 {
+	int const further = IsometricTileTypeClass::Further_Set(tile);
+	if (further == HalfCliff::FURTHER_CURVED_RAMPS) {
+		int const piece = int(tile) - HalfCliff::FURTHER_SETS[further].FirstTile;
+		return(RMGRamps::Is_Bank_Cell(piece, subtile));
+	}
+	if (further == HalfCliff::FURTHER_BREAKABLE_SLOPES) {
+		int const piece = int(tile) - HalfCliff::FURTHER_SETS[further].FirstTile;
+		return(HalfCliff::Is_Breakable_Intact(further, piece));
+	}
+	tile = IsometricTileTypeClass::Plain_Twin(tile);
 	if (IS_TILE_IN_SET(CliffSet, CLIFF_COUNT)) return(true);
 	if (IsometricTileTypeClass::HalfCliffSet != ISOTILE_INVALID && IS_TILE_IN_SET(HalfCliffSet, IsometricTileTypeClass::HalfCliffSetCount)) return(true);
 	if (IsometricTileTypeClass::HalfCliffRamps != ISOTILE_INVALID && IS_TILE_IN_SET(HalfCliffRamps, IsometricTileTypeClass::HalfCliffRampsCount)) return(true);
+	if (IsometricTileTypeClass::Slide_Levels(tile, subtile) > 0) return(true);
 
 	if (IS_TILE_IN_SET(WaterfallEast, WATERFALL_EAST_COUNT)) {
 		if (tile == IsometricTileTypeClass::WaterfallEast || tile == IsometricTileTypeClass::WaterfallEast + WATERFALL_EAST_COUNT-1) {
@@ -8287,6 +8366,96 @@ bool MapClass::Is_Tile_Cliff(IsometricTileType tile, int subtile)
 }
 
 
+namespace {
+
+struct CliffTileContext
+{
+	bool Active = false;
+	Random2Class Stream;
+	RMGCliffTile::HistoryPicker InNW;
+	RMGCliffTile::HistoryPicker OutNW;
+	RMGCliffTile::HistoryPicker OutSE;
+	RMGCliffTile::HistoryPicker Cliff01;
+	RMGCliffTile::HistoryPicker Cliff21;
+	RMGCliffTile::HistoryPicker Straight[4];	// 0=N, 1=E, 2=S, 3=W
+
+	int Roll(int lo, int hi) { return(Stream(lo, hi)); }
+};
+
+CliffTileContext _CliffTileCtx;
+
+
+void Sync_Straight_Contour(Cell const & pos, Cell const & step, int const (&two_pool)[3], int one_variant, RMGCliffTile::HistoryPicker & picker)
+{
+	if (IsometricTileTypeClass::CliffSet == ISOTILE_INVALID) {
+		return;
+	}
+	int variants[4];
+	int spans[4];
+	int count = 0;
+	int last_ax = -9999;
+	int last_ay = -9999;
+
+	for (int d = 1; d <= 6 && count < 4; d++) {
+		Cell const c = pos + Cell(step.X * d, step.Y * d);
+		if (!Map.In_Radar(c)) {
+			break;
+		}
+		CellClass const & cell = Map[c];
+		int const tile = (int)cell.ITType;
+		int const cliff_first = (int)IsometricTileTypeClass::CliffSet;
+		if (tile < cliff_first || tile >= cliff_first + CLIFF_COUNT) {
+			break;
+		}
+		int const v = tile - cliff_first + 1;
+		bool const is_one = (v == one_variant);
+		bool const is_two = (v == two_pool[0] || v == two_pool[1] || v == two_pool[2]);
+		if (!is_one && !is_two) {
+			break;
+		}
+		int const w = std::max(1, (int)IsometricTileTypes[cell.ITType]->Width);
+		int const ax = c.X - (int)cell.SubTile % w;
+		int const ay = c.Y - (int)cell.SubTile / w;
+		if (ax == last_ax && ay == last_ay) {
+			continue;
+		}
+		last_ax = ax;
+		last_ay = ay;
+		variants[count] = v;
+		spans[count] = is_one ? 1 : 2;
+		count++;
+	}
+
+	if (count == 0) {
+		picker.LastSpan = 0;
+		picker.TwosInRun = 0;
+		picker.TargetTwos = 0;
+		return;
+	}
+
+	int const last_span = spans[0];
+	int twos_in_run = 0;
+	for (int i = 0; i < count && spans[i] == 2; i++) {
+		twos_in_run++;
+	}
+	int prev1 = -1;
+	int prev2 = -1;
+	for (int i = 0; i < count; i++) {
+		if (spans[i] == 2) {
+			if (prev1 == -1) {
+				prev1 = variants[i];
+			} else if (prev2 == -1) {
+				prev2 = variants[i];
+				break;
+			}
+		}
+	}
+	picker.Seed_Contour(prev1, prev2, last_span, twos_in_run);
+}
+
+}
+
+
 /// <summary>
 /// Squares off the map's high ground and fences it with cliffs.
 /// This routine is used by the random map generator once the terrain heights have settled.
@@ -8321,6 +8490,13 @@ bool MapClass::Build_All_Cliffs(int, int region_id)
 		cptr = Map.Iterate();
 	}
 
+	bool const use_cliff_picker = Rulesets::Is_Definitive() && RandomMapGen.SeedData.Is_Mended() && !Session.IsWDT;
+	if (use_cliff_picker) {
+		_CliffTileCtx = CliffTileContext();
+		_CliffTileCtx.Active = true;
+		_CliffTileCtx.Stream = Random2Class(RMG_Terrain_Seed() ^ 0x434C4654u);
+	}
+
 	Map.Reset_Iterator();
 	cptr = Map.Iterate();
 	while (cptr != NULL && expanded) {
@@ -8329,6 +8505,8 @@ bool MapClass::Build_All_Cliffs(int, int region_id)
 		}
 		cptr = Map.Iterate();
 	}
+
+	_CliffTileCtx.Active = false;
 
 	ObjectClass * obj = Map.PendingObjectPtr;
 	Map.PendingObject = NULL;
@@ -8347,6 +8525,37 @@ bool MapClass::Build_All_Cliffs(int, int region_id)
 
 
 /// <summary>
+/// Spreads a fill from a cell to its neighbors, each neighbor's own neighbors first.
+/// The cells still to be spread from are kept on a stack here, so a fill may cover the largest map.
+/// </summary>
+/// <param name="visit">Told of every neighbor. Returns whether the fill took it and goes on from there.</param>
+template<typename Visit>
+static void Spread_To_Neighbors(CellClass * cellptr, Visit && visit)
+{
+	struct Step
+	{
+		CellClass * From;
+		FacingType Next;
+	};
+	std::vector<Step> stack;
+
+	stack.push_back({cellptr, FACING_FIRST});
+	while (!stack.empty()) {
+		Step & step = stack.back();
+		if (step.Next >= FACING_COUNT) {
+			stack.pop_back();
+			continue;
+		}
+		CellClass * adjptr = &step.From->Adjacent_Cell(step.Next);
+		step.Next++;
+		if (visit(adjptr)) {
+			stack.push_back({adjptr, FACING_FIRST});
+		}
+	}
+}
+
+
+/// <summary>
 /// Raises a cell and its neighbors to join the high ground.
 /// The generator grows its plateaus with this routine. A cell is taken when the high ground
 /// around it says it ought to be high too, which squares off ragged edges and fills the notches
@@ -8358,6 +8567,27 @@ bool MapClass::Build_All_Cliffs(int, int region_id)
 /// <returns>bool; Was the cell free to join this region? A cell already claimed by another
 /// region halts the fill.</returns>
 bool MapClass::Expand_High_Ground(CellClass * cellptr, int region_id)
+{
+	bool is_raised = false;
+	bool const is_free = Raise_To_High_Ground(cellptr, region_id, is_raised);
+
+	if (is_raised) {
+		Spread_To_Neighbors(cellptr, [this, region_id](CellClass * adjptr) {
+			bool is_adjacent_raised = false;
+			Raise_To_High_Ground(adjptr, region_id, is_adjacent_raised);
+			return(is_adjacent_raised);
+		});
+	}
+	return(is_free);
+}
+
+
+/// <summary>
+/// Raises one cell if the high ground around it says it ought to be high too.
+/// </summary>
+/// <param name="is_raised">Set when the cell was raised.</param>
+/// <returns>bool; Was the cell free to join this region?</returns>
+bool MapClass::Raise_To_High_Ground(CellClass * cellptr, int region_id, bool & is_raised)
 {
 	bool expand = false;
 	int mask = Get_High_Ground_Mask(cellptr);
@@ -8430,9 +8660,7 @@ bool MapClass::Expand_High_Ground(CellClass * cellptr, int region_id)
 		}
 		cellptr->Height += 4;
 		RandomMapGen.Set_Cell_Data_Region(cellptr->Fetch_CellID(), region_id);
-		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
-			Expand_High_Ground(&cellptr->Adjacent_Cell(dir), region_id);
-		}
+		is_raised = true;
 	}
 	return(true);
 }
@@ -8462,10 +8690,14 @@ const Cell CliffVariantOffsets[] = {
 /// <returns>bool; Did the cliff piece go down without a clash?</returns>
 bool MapClass::Place_Cliff(CellClass * cellptr, int region_id)
 {
-	int random6 = Pick_Random_UInt(0, 5);
+	bool const use_picker = _CliffTileCtx.Active && Rulesets::Is_Definitive() && RandomMapGen.SeedData.Is_Mended() && !Session.IsWDT;
+	auto roll = [](int lo, int hi) { return(_CliffTileCtx.Roll(lo, hi)); };
+	int random6 = use_picker ? 0 : Pick_Random_UInt(0, 5);
 	int mask = Get_High_Ground_Mask(cellptr);
 
 	bool crystal = Addon_Enabled(ADDON_FIRESTORM) && RandomMapGen.SeedData.Biome == BIOME_MUTATED && !Debug_Map;
+	bool const is_sheer = use_picker && RMGCellData != NULL
+		&& MapRegionClass::Get_Cell_Data(cellptr->Fetch_CellID()).CliffStretch == static_cast<unsigned char>(RMGCliffTile::StretchKind::SHEER);
 
 	int variant = -1;
 	int south;
@@ -8483,9 +8715,9 @@ bool MapClass::Place_Cliff(CellClass * cellptr, int region_id)
 		if ((south & MG_FACINGF_W) != 0 || (east & MG_FACINGF_N) != 0) {
 			variant = 34;
 		} else {
-			variant = random6 % 3 + 9;
+			variant = use_picker ? _CliffTileCtx.InNW.Pick_Variant(RMGCliffTile::IN_NW_POOL, 3, roll) : (random6 % 3 + 9);
 			if (crystal) {
-				if (Random_Fraction() < 0.05) {
+				if (use_picker ? (roll(0, 99) < 5) : (Random_Fraction() < 0.05)) {
 					variant = IsometricTileTypeClass::CrystalCliff - IsometricTileTypeClass::CliffSet + 4;
 				}
 			}
@@ -8512,11 +8744,16 @@ bool MapClass::Place_Cliff(CellClass * cellptr, int region_id)
 			southeast = Get_High_Ground_Mask(&Map[cellptr->Fetch_CellID() + Cell(1, 1)]);
 
 			if ((mask & MG_FACINGF_SE) != 0 && (mask & (MG_FACINGF_SW | MG_FACINGF_S)) == 0 && (south & (MG_FACINGF_E | MG_FACINGF_S)) != (MG_FACINGF_E | MG_FACINGF_S)) {
-				variant = random6 % 3 + 35;
-			} else if ((mask & (MG_FACINGF_SE | MG_FACINGF_S)) != 0 || (southeast & MG_FACINGF_E) != 0 || (random6 & 1) == 0) {
+				if (use_picker) {
+					Sync_Straight_Contour(cellptr->Fetch_CellID(), Cell(0, -1), RMGCliffTile::EAST_TWO_POOL, RMGCliffTile::EAST_ONE, _CliffTileCtx.Straight[1]);
+					variant = RMGCliffTile::Pick_Straight(_CliffTileCtx.Straight[1], RMGCliffTile::EAST_TWO_POOL, RMGCliffTile::EAST_ONE, true, roll);
+				} else {
+					variant = random6 % 3 + 35;
+				}
+			} else if ((mask & (MG_FACINGF_SE | MG_FACINGF_S)) != 0 || (southeast & MG_FACINGF_E) != 0 || (use_picker ? (roll(0, 1) == 0) : ((random6 & 1) == 0))) {
 				variant = 38;
 			} else {
-				variant = 1;
+				variant = use_picker ? RMGCliffTile::Pick_Cliff01(_CliffTileCtx.Cliff01, is_sheer, roll) : 1;
 			}
 
 		} else if ((mask & MG_FACINGF_W) != 0) {
@@ -8525,6 +8762,9 @@ bool MapClass::Place_Cliff(CellClass * cellptr, int region_id)
 
 			if ((mask & MG_FACINGF_SW) == 0 || (mask & (MG_FACINGF_SE | MG_FACINGF_S)) != 0 || (south & (MG_FACINGF_S | MG_FACINGF_W)) == (MG_FACINGF_S | MG_FACINGF_W)) {
 				variant = 18;
+			} else if (use_picker) {
+				Sync_Straight_Contour(cellptr->Fetch_CellID(), Cell(0, -1), RMGCliffTile::WEST_TWO_POOL, RMGCliffTile::WEST_ONE, _CliffTileCtx.Straight[3]);
+				variant = RMGCliffTile::Pick_Straight(_CliffTileCtx.Straight[3], RMGCliffTile::WEST_TWO_POOL, RMGCliffTile::WEST_ONE, true, roll);
 			} else {
 				variant = random6 % 3 + 15;
 			}
@@ -8535,11 +8775,14 @@ bool MapClass::Place_Cliff(CellClass * cellptr, int region_id)
 			southeast = Get_High_Ground_Mask(&Map[cellptr->Fetch_CellID() + Cell(1, 1)]);
 
 			if ((mask & MG_FACINGF_SE) == 0 || (mask & (MG_FACINGF_NE | MG_FACINGF_E)) != 0 || (east & (MG_FACINGF_E | MG_FACINGF_S)) == (MG_FACINGF_E | MG_FACINGF_S)) {
-				if ((mask & (MG_FACINGF_E | MG_FACINGF_SE)) != 0 || (southeast & MG_FACINGF_S) != 0 || (random6 & 1) == 0) {
+				if ((mask & (MG_FACINGF_E | MG_FACINGF_SE)) != 0 || (southeast & MG_FACINGF_S) != 0 || (use_picker ? (roll(0, 1) == 0) : ((random6 & 1) == 0))) {
 					variant = 26;
 				} else {
-					variant = 21;
+					variant = use_picker ? RMGCliffTile::Pick_Cliff21(_CliffTileCtx.Cliff21, is_sheer, roll) : 21;
 				}
+			} else if (use_picker) {
+				Sync_Straight_Contour(cellptr->Fetch_CellID(), Cell(-1, 0), RMGCliffTile::SOUTH_TWO_POOL, RMGCliffTile::SOUTH_ONE, _CliffTileCtx.Straight[2]);
+				variant = RMGCliffTile::Pick_Straight(_CliffTileCtx.Straight[2], RMGCliffTile::SOUTH_TWO_POOL, RMGCliffTile::SOUTH_ONE, true, roll);
 			} else {
 				variant = random6 % 3 + 23;
 			}
@@ -8550,6 +8793,9 @@ bool MapClass::Place_Cliff(CellClass * cellptr, int region_id)
 
 			if ((mask & MG_FACINGF_NE) == 0 || (mask & (MG_FACINGF_E | MG_FACINGF_SE)) != 0 || (east & (MG_FACINGF_N | MG_FACINGF_E)) == (MG_FACINGF_N | MG_FACINGF_E)) {
 				variant = 8;
+			} else if (use_picker) {
+				Sync_Straight_Contour(cellptr->Fetch_CellID(), Cell(-1, 0), RMGCliffTile::NORTH_TWO_POOL, RMGCliffTile::NORTH_ONE, _CliffTileCtx.Straight[0]);
+				variant = RMGCliffTile::Pick_Straight(_CliffTileCtx.Straight[0], RMGCliffTile::NORTH_TWO_POOL, RMGCliffTile::NORTH_ONE, true, roll);
 			} else {
 				variant = random6 % 3 + 5;
 			}
@@ -8565,15 +8811,15 @@ bool MapClass::Place_Cliff(CellClass * cellptr, int region_id)
 			variant = 2;
 
 		} else if ((mask & MG_FACINGF_SE) != 0) {
-			variant = (random6 & 1) + 29;
+			variant = use_picker ? _CliffTileCtx.OutSE.Pick_Variant(RMGCliffTile::OUT_SE_POOL, 2, roll) : ((random6 & 1) + 29);
 
 		} else if ((mask & MG_FACINGF_SW) != 0) {
 			variant = 22;
 
 		} else if ((mask & MG_FACINGF_NW) != 0) {
-			variant = random6 % 3 + 12;
+			variant = use_picker ? _CliffTileCtx.OutNW.Pick_Variant(RMGCliffTile::OUT_NW_POOL, 3, roll) : (random6 % 3 + 12);
 			if (crystal) {
-				if (Random_Fraction() < 0.05) {
+				if (use_picker ? (roll(0, 99) < 5) : (Random_Fraction() < 0.05)) {
 					variant = IsometricTileTypeClass::CrystalCliff - IsometricTileTypeClass::CliffSet + 3;
 				}
 			}
@@ -8583,7 +8829,13 @@ bool MapClass::Place_Cliff(CellClass * cellptr, int region_id)
 		}
 	}
 
-	if (variant <= 0) {
+	if (variant <= 0 || IsometricTileTypeClass::CliffSet == ISOTILE_INVALID) {
+		return(true);
+	}
+
+	// The corner tables hold no crystal piece, so this corner stays bare here; RMG_Mend_Holes gives it a rock one at the end, when nothing after it
+	// can come out differently.
+	if (variant > (int)ARRAY_SIZE(CliffVariantOffsets)) {
 		return(true);
 	}
 
@@ -8665,8 +8917,10 @@ int MapClass::Get_High_Ground_Mask(CellClass * cellptr)
 /// pieces from the land side and the water side in turn.
 /// </summary>
 /// <param name="region_id">The region the flooded cells are marked as belonging to.</param>
+/// <param name="area">The cells to look at, when the water built is known to lie well inside them; NULL for the
+/// whole map.</param>
 /// <returns>bool; Did every pass complete without running into another region?</returns>
-bool MapClass::Build_All_Shores(int region_id)
+bool MapClass::Build_All_Shores(int region_id, Rect const * area)
 {
 	Map.Set_Cursor_Shape(NULL);
 
@@ -8678,38 +8932,40 @@ bool MapClass::Build_All_Shores(int region_id)
 
 	int r = MapCellStride;
 	int s = r * r;
-	for (int i = 0; i < s; i++) {
-		MapRegionClass::Get_Cell_Data(i).WaterMask = -1;
+	// A mask is kept for one call only, so the whole grid is cleared unless no cell outside the area is asked.
+	if (area == NULL) {
+		for (int i = 0; i < s; i++) {
+			MapRegionClass::Get_Cell_Data(i).WaterMask = -1;
+		}
+	} else {
+		for (int y = std::max(0, area->Y - 8); y < std::min(r, area->Y + area->Height + 8); y++) {
+			for (int x = std::max(0, area->X - 8); x < std::min(r, area->X + area->Width + 8); x++) {
+				MapRegionClass::Get_Cell_Data(y * r + x).WaterMask = -1;
+			}
+		}
 	}
 
-	Map.Reset_Iterator();
-	CellClass * cptr = Map.Iterate();
 	bool expanded = true;
-	while (cptr != NULL && expanded) {
-		expanded = Expand_Water(cptr, region_id);
-		cptr = Map.Iterate();
-	}
-
-	Map.Reset_Iterator();
-	cptr = Map.Iterate();
-	while (cptr != NULL && expanded) {
-		Prune_Water(cptr);
-		cptr = Map.Iterate();
-	}
-
-	Map.Reset_Iterator();
-	cptr = Map.Iterate();
-	while (cptr != NULL && expanded) {
-		expanded = Place_Shore(cptr, 1, region_id);
-		cptr = Map.Iterate();
-	}
-
-	Map.Reset_Iterator();
-	cptr = Map.Iterate();
-	while (cptr != NULL && expanded) {
-		expanded = Place_Shore(cptr, 2, region_id);
-		cptr = Map.Iterate();
-	}
+	auto each_cell = [area, &expanded](auto const & visit) {
+		if (area == NULL) {
+			Map.Reset_Iterator();
+			for (CellClass * cptr = Map.Iterate(); cptr != NULL && expanded; cptr = Map.Iterate()) {
+				visit(cptr);
+			}
+			return;
+		}
+		for (int y = area->Y; y < area->Y + area->Height; y++) {
+			for (int x = area->X; x < area->X + area->Width && expanded; x++) {
+				if (My_In_Radar(Cell(x, y))) {
+					visit(&Map[Cell(x, y)]);
+				}
+			}
+		}
+	};
+	each_cell([&](CellClass * cptr) { expanded = Expand_Water(cptr, region_id); });
+	each_cell([&](CellClass * cptr) { Prune_Water(cptr); });
+	each_cell([&](CellClass * cptr) { expanded = Place_Shore(cptr, 1, region_id); });
+	each_cell([&](CellClass * cptr) { expanded = Place_Shore(cptr, 2, region_id); });
 
 	ObjectClass * obj = Map.PendingObjectPtr;
 	Map.PendingObject = NULL;
@@ -8774,6 +9030,30 @@ void MapClass::Prune_Water(CellClass * cellptr)
 /// region halts the fill.</returns>
 bool MapClass::Expand_Water(CellClass * cellptr, int region_id)
 {
+	bool is_flooded = false;
+	bool const is_free = Flood_Cell(cellptr, region_id, is_flooded);
+
+	if (is_flooded) {
+		Spread_To_Neighbors(cellptr, [this, region_id](CellClass * adjptr) {
+			bool is_adjacent_flooded = false;
+			if (My_In_Radar(adjptr->Fetch_CellID())) {
+				MapRegionClass::Get_Cell_Data(adjptr->Fetch_CellID()).WaterMask = -1;
+				Flood_Cell(adjptr, region_id, is_adjacent_flooded);
+			}
+			return(is_adjacent_flooded);
+		});
+	}
+	return(is_free);
+}
+
+
+/// <summary>
+/// Floods one cell if the water around it says it ought to be water too.
+/// </summary>
+/// <param name="is_flooded">Set when the cell was flooded.</param>
+/// <returns>bool; Was the cell free to join this region?</returns>
+bool MapClass::Flood_Cell(CellClass * cellptr, int region_id, bool & is_flooded)
+{
 	bool expand = false;
 
 	MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(cellptr->Fetch_CellID());
@@ -8837,13 +9117,7 @@ bool MapClass::Expand_Water(CellClass * cellptr, int region_id)
 			cellptr->ITType = IsometricTileType(IsometricTileTypeClass::WaterSet);
 			cellptr->SubTile = 0;
 			RandomMapGen.Set_Cell_Data_Region(cellptr->Fetch_CellID(), region_id);
-			for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
-				CellClass * adjptr = &cellptr->Adjacent_Cell(dir);
-				if (My_In_Radar(adjptr->Fetch_CellID())) {
-					MapRegionClass::Get_Cell_Data(adjptr->Fetch_CellID()).WaterMask = -1;
-					Expand_Water(adjptr, region_id);
-				}
-			}
+			is_flooded = true;
 		}
 	}
 	return(true);
@@ -9840,6 +10114,10 @@ CellClass * MapClass::Find_Nearby_Shroud(FootClass * foot)
 	Cell cells[24];
 
 	Cell center = foot->Center_Coord().As_Cell();
+	// Each machine has its own shroud, so in a network match the unit stays where it is.
+	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+		return(&Map[center]);
+	}
 	int xx = center.X;
 	int yy = center.Y;
 
@@ -9975,9 +10253,152 @@ void MapClass::Shutdown(void)
 /// <param name="cptr">Cell holding the destroyable cliff tile that came down.</param>
 void MapClass::Collapse_Cliff(CellClass * cptr)
 {
+	if (cptr == NULL) {
+		return;
+	}
+	IsometricTileType const intact_tile = cptr->ITType;
+	bool const is_breakable = IsometricTileTypeClass::Further_Set(intact_tile) == HalfCliff::FURTHER_BREAKABLE_SLOPES;
+	IsometricTileType const partner_tile = is_breakable ? IsometricTileTypeClass::Breakable_Partner(intact_tile) : ISOTILE_INVALID;
+	if (is_breakable && partner_tile == ISOTILE_INVALID) {
+		return;
+	}
+
 	CliffFX::Collapse_Begin(cptr);	// Render only: keeps the intact face for the collapse effect; touches no game state.
 
-	if (cptr->ITType == IsometricTileTypeClass::DestroyableCliffs + DESTROYABLE_CLIFFS_COUNT-2) {
+	if (is_breakable) {
+
+		IsometricTileTypeClass * const intact_type = IsometricTileTypes[intact_tile];
+		IsometricTileTypeClass * const partner_type = IsometricTileTypes[partner_tile];
+		IsoTileSet const * const intact_image = (IsoTileSet const *)intact_type->Get_Image_Data();
+		IsoTileSet const * const partner_image = (IsoTileSet const *)partner_type->Get_Image_Data();
+		if (intact_image == NULL || partner_image == NULL || intact_type->Width <= 0 || intact_type->Height <= 0
+			|| partner_type->Width != intact_type->Width || partner_type->Height != intact_type->Height) {
+			return;
+		}
+
+		int const w = intact_type->Width;
+		int const h = intact_type->Height;
+		Cell const point = Cell(-(cptr->SubTile % w), -(cptr->SubTile / w)) + cptr->CellID;
+		Ambience::Event(Ambience::EVENT_COLLAPSE, cptr->Cell_Coord());	// Sound only; queues, touches no game state.
+
+		/*
+		 * Swap every cell holding this intact piece to its fallen partner, keeping SubTile,
+		 * preserving low ground elevation, applying partner RampType, and clearing overlay/smudge.
+		 */
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				int const sub = x + y * w;
+				IsoTileRecord const * const intact_rec = intact_image->Fetch_Record_Pointer_Unsafe(sub);
+				IsoTileRecord const * const partner_rec = partner_image->Fetch_Record_Pointer_Unsafe(sub);
+				if (intact_rec == NULL || partner_rec == NULL) {
+					continue;
+				}
+				Cell const cell = point + Cell(x, y);
+				if (!In_Radar(cell)) {
+					continue;
+				}
+				CellClass & cc = Map[cell];
+				if (cc.ITType != intact_tile || cc.SubTile != sub) {
+					continue;
+				}
+				int const low_ground = cc.Height - intact_rec->Height;
+				int const new_height = low_ground + partner_rec->Height;
+				cc.ITType = partner_tile;
+				cc.SubTile = (unsigned char)sub;
+				cc.Height = (char)new_height;
+				cc.Ramp = (unsigned char)partner_rec->RampType;
+				cc.Overlay = OVERLAY_NONE;
+				cc.OverlayData = 0;
+				cc.Smudge = SMUDGE_NONE;
+				cc.SmudgeData = 0;
+			}
+		}
+
+		/*
+		 * After all cells are written: Fixup_LAT and Recalc_Attributes on piece + 2-cell border,
+		 * then rebuild zones, cliff leaps, subzones, targets, and radar background.
+		 */
+		for (int y = -2; y < h + 2; y++) {
+			for (int x = -2; x < w + 2; x++) {
+				Cell const cell = point + Cell(x, y);
+				if (In_Radar(cell)) {
+					Map[cell].Fixup_LAT();
+					if (In_Local_Radar(cell, true)) {
+						CellSubzones[Get_Cell_Subzone_Index(cell)].SubzoneID[SUBZONE_FINE] = 0;
+					}
+					Map[cell].Recalc_Attributes();
+				}
+			}
+		}
+
+		Zone_Reset();
+		Cliff_Leap_Reset();
+
+		for (int y = -2; y < h + 2; y++) {
+			for (int x = -2; x < w + 2; x++) {
+				Cell const cell = point + Cell(x, y);
+				if (In_Local_Radar(cell, true) && CellSubzones[Get_Cell_Subzone_Index(cell)].SubzoneID[SUBZONE_FINE] == 0) {
+					Update_Cell_Subzones(cell);
+				}
+			}
+		}
+
+		for (int y = -2; y < h + 2; y++) {
+			for (int x = -2; x < w + 2; x++) {
+				Cell const cell = point + Cell(x, y);
+				if (In_Local_Radar(cell, true)) {
+					TechnoClass::Remove_Target(&Map[cell]);
+					Map.Radar_Background(cell);
+				}
+			}
+		}
+
+		if (TacticalMap != NULL) {
+			Point2D pixel1;
+			TacticalMap->Coord_To_Pixel(Coord(point, LEVEL_LEPTON_H * Map[point].Height), pixel1);
+			Cell const far_cell = point + Cell(w - 1, h - 1);
+			Point2D pixel2;
+			TacticalMap->Coord_To_Pixel(Coord(far_cell, LEVEL_LEPTON_H * Map[far_cell].Height), pixel2);
+			int const min_x = std::min(pixel1.X, pixel2.X);
+			int const max_x = std::max(pixel1.X, pixel2.X);
+			int const min_y = std::min(pixel1.Y, pixel2.Y);
+			int const max_y = std::max(pixel1.Y, pixel2.Y);
+			Rect dirty;
+			dirty.X = min_x - 2 * ISO_TILE_PIXEL_W;
+			dirty.Y = min_y - 2 * ISO_TILE_PIXEL_H;
+			dirty.Width = (max_x - min_x) + 4 * ISO_TILE_PIXEL_W;
+			dirty.Height = (max_y - min_y) + 4 * ISO_TILE_PIXEL_H;
+			TacticalMap->Register_Dirty_Area(dirty, false);
+		}
+
+		/*
+		 * Fixed-order deterministic debris spawns (separate statements per RNG draw).
+		 */
+		AnimTypeClass * med1 = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("XGRYMED1"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count());
+		AnimTypeClass * med2 = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("XGRYMED2"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count());
+		AnimTypeClass * sml1 = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("XGRYSML1"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count());
+
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				Cell const cell = point + Cell(x, y);
+				if (!In_Radar(cell) || intact_image->Fetch_Record_Pointer_Unsafe(x + y * w) == NULL) {
+					continue;
+				}
+				for (int i = 0; i < 2; i++) {
+					int const pick = Scen->RandomNumber(0, 2);
+					AnimTypeClass * type = pick == 0 ? med1 : pick == 1 ? med2 : sml1;
+					int const ox = Scen->RandomNumber(-12, 12);
+					int const oy = Scen->RandomNumber(-8, 8);
+					int const delay = Random_Pick(0, 2);
+					Coord const pos = Coord(cell, LEVEL_LEPTON_H * Map[cell].Height) + Coord(ox, oy, 0);
+					if (type != NULL) {
+						new AnimClass(type, pos, delay, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL), 0);
+					}
+				}
+			}
+		}
+
+	} else if (cptr->ITType == IsometricTileTypeClass::DestroyableCliffs + DESTROYABLE_CLIFFS_COUNT-2) {
 
 		Cell point = Cell(-(cptr->SubTile % 6), cptr->SubTile / -6) + cptr->CellID;
 		Ambience::Event(Ambience::EVENT_COLLAPSE, cptr->Cell_Coord());	// Sound only; queues, touches no game state.
@@ -10332,7 +10753,7 @@ void MapClass::Reset_Subzone(int subzone)
 			added->ParentSubzoneID = parent;
 			added->Passability = (PassabilityType)passability;
 			added->Connections.Set_Growth_Step(16);
-			added->ThreatRegion = X / REGION_WIDTH + MAP_REGION_WIDTH * (Y / REGION_HEIGHT) + (MAP_REGION_WIDTH + 1);
+			added->ThreatRegion = X / REGION_WIDTH + Region_Stride() * (Y / REGION_HEIGHT) + (Region_Stride() + 1);
 
 			zoneptr = &zoneptr[count];
 			entry_count++;
@@ -10386,13 +10807,15 @@ int MapClass::Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subz
 	int x = cell.X;
 	int y = cell.Y;
 
-	int xmin = bounds.X;
-	int ymin = bounds.Y;
+	// The rim of the table lies outside the map, so a span never enters it.
+	int const last = PlayRect.Width + PlayRect.Height - 1;
+	int xmin = std::max(bounds.X, 1);
+	int ymin = std::max(bounds.Y, 1);
 	int last_adjacent = -1;
 	int begin_x = x;
-	int xmax = bounds.Width + bounds.X - 1;
+	int xmax = std::min(bounds.Width + bounds.X - 1, last);
 	int end_x = x;
-	int ymax = bounds.Height + bounds.Y - 1;
+	int ymax = std::min(bounds.Height + bounds.Y - 1, last);
 
 	ZoneLinkStaging & staging = SubzoneConnectionStaging[subzone_level];
 	int prev_height = seed->Height;
@@ -10648,7 +11071,11 @@ void MapClass::Register_Zone_Connection_Entries(ZoneConnectionClass & connection
 		newcell1 = newcell2 = Narrow_Bridge_Other_Lane(*cell1ptr, to);
 	} else if (!cell1ptr->Is_Tile_Bridge() && !cell1ptr->Is_Tile_Train_Bridge()) {
 
-		FacingType enter_dir = cell1ptr->Get_Tunnel()->EnterDir;
+		TubeClass const * tunnel = cell1ptr->Get_Tunnel();
+		if (tunnel == NULL) {
+			return;
+		}
+		FacingType enter_dir = tunnel->EnterDir;
 		enter1 = Adjacent_Cell(from, (FacingType)(enter_dir + FACING_90));
 		enter2 = Adjacent_Cell(from, (FacingType)(enter_dir - FACING_90));
 
@@ -10657,8 +11084,14 @@ void MapClass::Register_Zone_Connection_Entries(ZoneConnectionClass & connection
 		CellClass * enterptr2 = &Map[enter2];
 		TubeClass * tube2 = enterptr2->Get_Tunnel();
 
-		if (tube1 == NULL || tube2 == NULL) {
-			return;
+		// A mouth of one or two lanes has no lane there: the one that joins stands in for it.
+		if (tube1 == NULL) {
+			enter1 = from;
+			tube1 = cell1ptr->Get_Tunnel();
+		}
+		if (tube2 == NULL) {
+			enter2 = from;
+			tube2 = cell1ptr->Get_Tunnel();
 		}
 
 		newcell1 = Follow_Path(enter1, tube1->Count, tube1->Dirs);
@@ -10730,7 +11163,7 @@ void MapClass::Register_Staged_Subzone_Connections(int subzone)
 /// <param name="cptr">The cell to resolve.</param>
 /// <param name="isbridge">Should a cell beneath a bridge be lifted onto the deck?</param>
 /// <returns>Returns with the deck cell to use, or the cell's own position when it is not
-/// beneath a bridge.</returns>
+/// beneath a bridge or the bridge has no end in the playable area.</returns>
 Cell MapClass::Get_Bridge_Zone_Connection_Cell(CellClass * cptr, bool isbridge)
 {
 	Cell ncell;
@@ -10739,9 +11172,7 @@ Cell MapClass::Get_Bridge_Zone_Connection_Cell(CellClass * cptr, bool isbridge)
 		int cidx = Map.Zone_Connection_Index(cptr->CellID, 2, 0);
 		if (cidx == -1) {
 			ncell = Find_Bridge_Span_End_Cell(cptr->CellID, cptr->CellID);
-			if (ncell != CELL_NONE) {
-				return(ncell);
-			}
+			return(ncell != CELL_NONE ? ncell : cptr->CellID);
 		}
 
 		ZoneConnectionClass *zcon = &Map.ZoneConnections[cidx];
@@ -10759,7 +11190,8 @@ Cell MapClass::Get_Bridge_Zone_Connection_Cell(CellClass * cptr, bool isbridge)
 			}
 		} else {
 			FacingType facing = zcon->From.X != zcon->To.X ? FACING_E : FACING_S;
-			while (cptr->IsUnderBridge) {
+			// No longer than the map: a deck that runs off it has no end there.
+			for (int steps = MAP_CELL_W + MAP_CELL_H; steps > 0 && cptr->IsUnderBridge; steps--) {
 				cptr = &cptr->Adjacent_Cell(facing);
 			}
 			if (cptr->Is_Tile_High_Bridge() && cptr->Land_Type() != LAND_ROCK) {
@@ -10801,7 +11233,8 @@ Cell MapClass::Get_Zone_Connection_Destination(Cell const & cell, Cell const & r
 		} else {
 			FacingType facing = zcon->From.X != zcon->To.X ? FACING_E : FACING_S;
 			CellClass *cptr = &Map[cell];
-			while (cptr->IsUnderBridge) {
+			// No longer than the map: a deck that runs off it has no end there.
+			for (int steps = MAP_CELL_W + MAP_CELL_H; steps > 0 && cptr->IsUnderBridge; steps--) {
 				cptr = &cptr->Adjacent_Cell(facing);
 			}
 			if (cptr->Is_Tile_High_Bridge() && cptr->Land_Type() != LAND_ROCK) {
@@ -10848,7 +11281,8 @@ Cell MapClass::Find_Bridge_Span_End_Cell(Cell const & cell, Cell const & referen
 	Cell fresult = CELL_NONE;
 	Cell bresult = CELL_NONE;
 
-	while (true) {
+	// No longer than the map: a deck that runs off it has no end there.
+	for (int steps = MAP_CELL_W + MAP_CELL_H; steps > 0; steps--) {
 
 		if (fcell->IsUnderBridge) {
 			fcell = &fcell->Adjacent_Cell(fwd);
@@ -10924,7 +11358,8 @@ Cell MapClass::Find_Bridge_End_Cell_For_Subzone(Cell const & cell, int subzone_l
 	CellClass * cptr1 = cellptr;
 	CellClass * cptr2 = cellptr;
 
-	while (true) {
+	// No longer than the map: a deck that runs off it has no end there.
+	for (int steps = MAP_CELL_W + MAP_CELL_H; steps > 0; steps--) {
 		if (cptr1->IsUnderBridge) {
 			cptr1 = &cptr1->Adjacent_Cell(facing);
 			if (!cptr1->IsUnderBridge && cptr1->Is_Tile_High_Bridge() && cptr1->Land_Type() != LAND_ROCK) {
@@ -11116,7 +11551,7 @@ bool MapClass::Build_Reachable_Subzones(CellClass * cptr, int subzone_level, Dyn
 /// <param name="cell">The cell whose terrain has changed.</param>
 void MapClass::Update_Cell_Subzones(Cell const & cell)
 {
-	if (In_Local_Radar(cell)) {
+	if (Is_Valid(cell) && In_Local_Radar(cell)) {
 
 		int y;
 		int x;
@@ -11223,7 +11658,7 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 							added->ParentSubzoneID = parent;
 							added->Passability = (PassabilityType)passability;
 							added->Connections.Set_Growth_Step(16);
-							added->ThreatRegion = x / REGION_WIDTH + MAP_REGION_WIDTH * (y / REGION_HEIGHT) + (MAP_REGION_WIDTH + 1);
+							added->ThreatRegion = x / REGION_WIDTH + Region_Stride() * (y / REGION_HEIGHT) + (Region_Stride() + 1);
 
 							entry_count++;
 							if (entry_count == 0) {
@@ -11344,8 +11779,8 @@ void MapClass::Unregister_Subzone_Connection(ZoneConnectionClass * connection)
 		}
 
 		{
-			int sidx1 = CellSubzones[from_adj2.X + from_adj2.Y * (PlayRect.Width + PlayRect.Height + 1)].SubzoneID[i];
-			int sidx2 = CellSubzones[to_adj2.X + to_adj2.Y * (PlayRect.Width + PlayRect.Height + 1)].SubzoneID[i];
+			int sidx1 = CellSubzones[Get_Cell_Subzone_Index(from_adj2)].SubzoneID[i];
+			int sidx2 = CellSubzones[Get_Cell_Subzone_Index(to_adj2)].SubzoneID[i];
 
 			SubzoneConnectionStruct conn1;
 			conn1.SubzoneID = sidx2;
@@ -11425,7 +11860,7 @@ void MapClass::Register_Subzone_Connection(ZoneConnectionClass * connection)
 
 		{
 			int sidx1 = CellSubzones[Get_Cell_Subzone_Index(from_adj2)].SubzoneID[i];
-			int sidx2 = CellSubzones[to_adj2.X + to_adj2.Y * (PlayRect.Height + PlayRect.Width + 1)].SubzoneID[i];
+			int sidx2 = CellSubzones[Get_Cell_Subzone_Index(to_adj2)].SubzoneID[i];
 
 			SubzoneConnectionStruct conn1;
 			conn1.SubzoneID = sidx2;
@@ -11742,8 +12177,8 @@ int MapClass::Region_Threat(HouseClass * house, int level, int from_subzone, int
 		case 2: {
 			int from_region = Map.SubzoneTracking[level][from_subzone].ThreatRegion;
 			int index = from_region - 1;
-			int col = index % MAP_REGION_WIDTH;
-			int row = (from_region - col) / MAP_REGION_HEIGHT;
+			int col = index % Region_Stride();
+			int row = (from_region - col) / Region_Stride();
 			int from_x = REGION_WIDTH * col;
 			int from_y = REGION_HEIGHT * (row - 1);
 
@@ -11752,8 +12187,8 @@ int MapClass::Region_Threat(HouseClass * house, int level, int from_subzone, int
 
 			int to_region = Map.SubzoneTracking[level][to_subzone].ThreatRegion;
 			index = to_region - 1;
-			col = index % MAP_REGION_WIDTH;
-			row = (to_region - col) / MAP_REGION_HEIGHT;
+			col = index % Region_Stride();
+			row = (to_region - col) / Region_Stride();
 			int to_x = REGION_WIDTH * col;
 			int to_y = REGION_HEIGHT * (row - 1);
 
@@ -11819,7 +12254,7 @@ bool MapClass::Is_Something_Nearby(Cell const & cell, int radius)
 	for (int y = cell.Y - radius; y <= cell.Y + radius; y++) {
 		for (int x = cell.X - radius; x <= cell.X + radius; x++) {
 			CellClass * cptr = &Map[Cell(x,y)];
-			if (cptr->Cell_Occupier() != NULL) {
+			if (cptr->Cell_Solid_Occupier() != NULL) {
 				return(true);
 			}
 		}
@@ -11903,6 +12338,8 @@ bool MapClass::Is_Fogged(Coord const & coord)
 
 static CellClass const & Shroud_Stand_In(int x, int y)
 {
+	// Land shown beyond the playable edge is as explored as the rim before it.
+	EdgeScenery::To_Rim(x, y);
 	ShroudProxy::Stand_In(x, y, [](int cx, int cy, bool height_aware) {
 		return(Map.In_Local_Radar(Cell(cx, cy), height_aware));
 	});
@@ -11914,7 +12351,7 @@ static bool Observer_Off_Map(Coord const & coord)
 {
 	Cell const cell = coord.As_Cell();
 	return(ShroudProxy::Is_Off_Map(cell.X, cell.Y, coord.Z / LEVEL_LEPTON_H, [](int x, int y, bool height_aware) {
-		return(Map.In_Local_Radar(Cell(x, y), height_aware));
+		return(Map.In_Local_Radar(Cell(x, y), height_aware) || EdgeScenery::Shows(Cell(x, y)));
 	}));
 }
 
@@ -11984,7 +12421,8 @@ void MapClass::Reveal_Nearby_Technos(CellClass * cptr, HouseClass * house, bool 
 			if (t != NULL) {
 				if (Session.Type == GAME_NORMAL && !Debug_Map) {
 					t->Revealed_If_Seen_By_Player();
-				} else {
+				} else if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH || t->House->Is_Human_Player()) {
+					// In a network match a computer player's object waits until it moves: each machine uncovers cells of its own.
 					t->Revealed(house);
 				}
 			}
@@ -12227,19 +12665,22 @@ Cell MapClass::Clip_To_Map(Cell const & cell)
 		}
 	}
 
+	// Where the walk meets no cell of the area, the cell is handed back as it was asked for.
+	int steps = MAP_CELL_W + MAP_CELL_H;
+
 	if (x + y <= cell_height + PlayRect.Width + 2 * LocalRect.Y) {
 		do {
 			x++;
 			y++;
-		} while (!In_Local_Radar(Cell(x,y)));
+		} while (--steps > 0 && !In_Local_Radar(Cell(x,y)));
 	} else if (x + y > cell_height + PlayRect.Width + 2 * (LocalRect.Y + LocalRect.Height) + 2) {
 		do {
 			x--;
 			y--;
-		} while (!In_Local_Radar(Cell(x,y)));
+		} while (--steps > 0 && !In_Local_Radar(Cell(x,y)));
 	}
 
-	return(Cell(x,y));
+	return(steps > 0 ? Cell(x,y) : cell);
 }
 
 
@@ -12300,7 +12741,10 @@ Cell MapClass::Closest_Passable_Cell(Cell const & tarcell, Cell const & objcell)
 void MapClass::Recalc_Ice_Cells(void)
 {
 	for (int i = DirtyIceCells.Count() - 1; i >= 0; i--) {
-		Map[DirtyIceCells[i]].Recalc_Attributes();
+		Cell const cid = DirtyIceCells[i];
+		Map[cid].Recalc_Attributes();
+		GpuTerrain_Note_Ice_Change(cid.X, cid.Y, false);
+		Map.Radar_Cell(cid);
 	}
 	Zone_Reset();
 	Recalc_Cells_In_List(DirtyIceCells);
@@ -12437,7 +12881,8 @@ bool MapClass::Can_Repair_Bridge(Cell const & cell)
 		Cell search = entry;
 
 		if (dir != FACING_NONE) {
-			while (true) {
+			// The walk passes each connection once.
+			for (int step = 0; step <= ZoneConnections.Count(); step++) {
 				int index = Zone_Connection_Index(search, 3, 0);
 				if (index < 0) {
 					break;

@@ -1,6 +1,6 @@
 ---
 key: TemperateOccupationBits
-summary: Which of a cell's three infantry standing places a terrain object fills in the temperate theater.
+summary: Which of a cell's three infantry standing places a terrain object fills in every theater but snow.
 see_also: [SnowOccupationBits, Foundation]
 when_omitted:
   kind: value
@@ -16,10 +16,10 @@ TemperateOccupationBits=4    ; only the south-east standing place is filled
 SnowOccupationBits=4
 ```
 
-The figure has a second effect that is not read bit by bit. A cell holding a terrain object is classed as fully blocked when the figure is exactly `7`, and as partly blocked for any other figure — including `0`. The two classes are crossable by different [movement zones](/reference/enums/movement-zone/), so moving off `7` changes which of them can cross the cell: `Infantry` gains it, while `Destroyer`, `AmphibiousDestroyer` and `Subterannean` lose it. `InfantryDestroyer` and `Fly` cross either class, and `Normal`, `Crusher`, `Amphibious` and `AmphibiousCrusher` cross neither.
+The figure has a second effect that is not read bit by bit. A cell holding a terrain object is classed as fully blocked when the figure is exactly `7`, and as partly blocked for any figure from `1` to `6`. The two classes are crossable by different [movement zones](/reference/enums/movement-zone/), so moving off `7` changes which of them can cross the cell: `Infantry` gains it, while `Destroyer`, `AmphibiousDestroyer` and `Subterannean` lose it. `InfantryDestroyer` and `Fly` cross either class, and `Normal`, `Crusher`, `Amphibious` and `AmphibiousCrusher` cross neither.
 
-The figure applies in the temperate theater alone. [`SnowOccupationBits`](/keys/snowoccupationbits/) is consulted in the snow theater, and a type that sets one without the other changes behavior in one theater only.
+At `0` the object is ground cover, such as a fern or a crack in the ground. Its cell is classed as if the object were not there: every vehicle and infantryman passes, aircraft land on it, and structures, walls and pavement are placed on it. What is built there takes the object off the map; only a mine leaves it.
 
-:::caution[Only the object's own cell gets standing places filled]
-The standing places are marked on the cell the terrain object is anchored to, once for each cell of its [`Foundation`](/keys/foundation/#scope-terraintype). The remaining cells of a larger object never receive a mark, whatever the figure says, so on any figure other than `7` they are ground infantry may path into with all three places standing open.
-:::
+The figure applies in the temperate and Pacific Northwest theaters. [`SnowOccupationBits`](/keys/snowoccupationbits/) is consulted in the snow theater, and a type that sets one without the other behaves differently there.
+
+An object larger than one cell fills the same places in each cell of its [`Foundation`](/keys/foundation/#scope-terraintype).

@@ -83,6 +83,7 @@ VALUE_TYPES = {
     "RGBClass": "colour (R,G,B)",
     "IntList": "list of integers",
     "ArmorType": "ArmorType",
+    "AttackControllerType": "AttackControllerType",
     "CategoryType": "CategoryType",
     "PipScaleType": "PipScaleType",
     "BSizeType": "BSizeType",

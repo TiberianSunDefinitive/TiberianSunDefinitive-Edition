@@ -81,6 +81,8 @@
 #include "surface.h"
 #include "tactical.h"
 #include "video.h"
+#include "building3d.h"
+#include "vehicle3d.h"
 #include "dbgprint.h"
 #include "ftimer.h"
 #include "win.h"
@@ -105,6 +107,7 @@
 #include <cstdio>
 #include "cliffcollapse.h"
 #include "collapsefx.h"
+#include "icefx.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -395,8 +398,8 @@ static void Log_Frame_Checksum(Surface & surface)
 	if (Frame == 50) {
 		unsigned tiles = 2166136261u;
 		int cells = 0;
-		for (int y = 0; y < MAP_CELL_H; y++) {
-			for (int x = 0; x < MAP_CELL_W; x++) {
+		for (int y = 0; y < Map.Cell_Extent(); y++) {
+			for (int x = 0; x < Map.Cell_Extent(); x++) {
 				Cell const cell(x, y);
 				if (!Map.Is_Valid(cell)) {
 					continue;
@@ -423,10 +426,13 @@ static int Drawn_Shake_X(void)
 	int coll_x = 0;
 	int coll_y = 0;
 	CollapseFX::Shake(coll_x, coll_y);
+	int ice_x = 0;
+	int ice_y = 0;
+	IceFX::Shake(ice_x, ice_y);
 	int destr_x = 0;
 	int destr_y = 0;
 	Destruction_Shake_Offset(destr_x, destr_y);
-	return(AccessOptions.ScreenShake ? Map.ScreenX + cliff_x + coll_x + destr_x : 0);
+	return(AccessOptions.ScreenShake ? Map.ScreenX + cliff_x + coll_x + ice_x + destr_x : 0);
 }
 
 
@@ -438,10 +444,13 @@ static int Drawn_Shake_Y(void)
 	int coll_x = 0;
 	int coll_y = 0;
 	CollapseFX::Shake(coll_x, coll_y);
+	int ice_x = 0;
+	int ice_y = 0;
+	IceFX::Shake(ice_x, ice_y);
 	int destr_x = 0;
 	int destr_y = 0;
 	Destruction_Shake_Offset(destr_x, destr_y);
-	return(AccessOptions.ScreenShake ? Map.ScreenY + cliff_y + coll_y + destr_y : 0);
+	return(AccessOptions.ScreenShake ? Map.ScreenY + cliff_y + coll_y + ice_y + destr_y : 0);
 }
 
 
@@ -895,6 +904,8 @@ void GScreenClass::Render(void)
 	DiagPasses++;
 	Video_Sync_Overlay_Brightness();
 	GpuSprite_Begin_Frame();
+	Vehicle3D::Preload();
+	Building3D::Preload();
 	if (GpuSprite_Active) {
 		if (GpuTerrain_Want_Compare(Frame)) {
 			DrawFlags = GS_REDRAW_ALL;

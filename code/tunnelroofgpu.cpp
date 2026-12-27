@@ -119,7 +119,7 @@ void TunnelRoofGpuScope::Begin(AnimClass const & anim, Point2D const & point, Sh
 	}
 	int const kind = TunnelRoof::Kind_Of(anim.Class->Name());
 	float lines[TunnelRoof::BAND_LINE_FLOATS];
-	if (kind == 0 || frame != 0 || !TunnelRoof::Band_Lines(TunnelRoof::Roof_Number(anim.Class->Name()), lines)) {
+	if (kind == 0 || frame != 0 || !TunnelRoof::Band_Lines(anim.Class->Name(), lines)) {
 		return;
 	}
 	LightConvertClass * const base = GpuTerrain_Roof_Base_Drawer();
@@ -132,7 +132,7 @@ void TunnelRoofGpuScope::Begin(AnimClass const & anim, Point2D const & point, Sh
 		return;
 	}
 	int const anchor_level = int(Map[anchor].Height);
-	int const level = TunnelRoof::Plateau_Level(kind, anchor_level);
+	int const level = TunnelRoof::Plateau_Level(anim.Class->Name(), anchor_level);
 
 	/*
 	 * The sun grid: the shadow of the ground at the plateau's height over the box the frame covers on the plateau.

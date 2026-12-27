@@ -9,10 +9,13 @@
 
 #pragma once
 
+#include <algorithm>
+
 
 /*
- * What lets a structure be placed near the house's own: DisplayClass::Passes_Proximity_Check and
- * its copies in buildgrid.cpp, buildplan.cpp and paveplan.cpp. In the original game a wall being
+ * What lets a structure be placed near the house's own: BuildPlan::Is_Near_Base, which the placement
+ * cursor and the placement order both ask, and the copies in buildgrid.cpp, paveplan.cpp and the wall
+ * plans of buildplan.cpp. In the original game a wall being
  * placed also counts every cell the house owns, and each wall section owns its cell, so walls creep:
  * every section lets the next go further out. With walls_not_base (the Definitive rules) no wall,
  * gate or fence post is base and owned cells do not count, so walls reach only as far as the
@@ -38,5 +41,22 @@ namespace WallReach
 	inline bool Plan_Chains(bool placing_wall, bool walls_not_base)
 	{
 		return(placing_wall && !walls_not_base);
+	}
+
+
+	// Asks the test for each cell within reach of the footprint that the map array holds, and tells whether one passed.
+	// The footprint's own cells are asked only with inside_counts.
+	template<class TEST>
+	bool Any_Cell_In_Reach(int x, int y, int width, int height, int reach, bool inside_counts, int map_width, int map_height, TEST const & test)
+	{
+		for (int cx = std::max(0, x - reach); cx < std::min(map_width, x + width + reach); cx++) {
+			for (int cy = std::max(0, y - reach); cy < std::min(map_height, y + height + reach); cy++) {
+				bool const inside = cx >= x && cx < x + width && cy >= y && cy < y + height;
+				if ((!inside || inside_counts) && test(cx, cy)) {
+					return(true);
+				}
+			}
+		}
+		return(false);
 	}
 }

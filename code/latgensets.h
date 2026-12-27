@@ -46,6 +46,7 @@ struct LatGenFamily
 	int StockTile;			// The first tile of StockSet.
 	bool Morphable;
 	bool AllowTiberium;
+	bool AllowBuilding = true;
 	bool AllowBurrowing;
 	bool AllowVeins;
 	bool WaterTunnel;

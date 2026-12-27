@@ -64,6 +64,7 @@ namespace AIVision
 	 * full frame numbers, -1 for never. Restoring is for a load only.
 	 */
 	int Sector_Count(void);
+	int Sectors_Across(void);				// sectors in one row of the table; a sector's number is row * across + column
 	int Sector_At(int cellx, int celly);		// the sector of a cell, -1 off the grid
 	int Sector_Size(void);					// cells across one sector
 	int Sector_Seen(int slot, int sector);

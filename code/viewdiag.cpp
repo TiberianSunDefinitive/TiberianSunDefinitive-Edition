@@ -19,7 +19,13 @@
 #include "dbgprint.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "ambience.h"
 #include "anim.h"
+#include "animtype.h"
+#include "beacon.h"
+#include "empulse.h"
+#include "event.h"
+#include "flare.h"
 #include "bgfxbackend.h"
 #include "shroudfx.h"
 #include "ion.h"
@@ -72,13 +78,20 @@
 #include "cheats.h"
 #include "combat.h"
 #include "conquer.h"
+#include "damagefx.h"
 #include "debug.h"
 #include "globals.h"
+#include "hitsparks.h"
 #include "ini.h"
+#include "liqtibfxmath.h"
+#include "nukefxmath.h"
 #include "observerzoom.h"
 #include "paveplan.h"
 #include "ramp.hh"
+#include "startdelivery.h"
+#include "tiberium.h"
 #include "vein.h"
+#include "voc.h"
 #include "particle.h"
 #include "partsys.h"
 #include "ptype.h"
@@ -208,8 +221,8 @@ std::vector<UpgradeTest> _UpgradeTests;
 // of the structure when the pick finds nothing or the rule is off. UpgradeSellHover<n>=TYPE:x:y:frame holds the mouse there in
 // sell mode from frame on, so the hover mark shows (render only).
 std::vector<UpgradeTest> _UpgradeSellTests;
-// Bench only: [Benchmark] VisualModeToggle=<frame> switches between Modern HD and Classic 1999 on that frame, as the key does.
-int _VisualModeToggleAt = 0;
+// Bench only: [Benchmark] VisualModeToggle=<frame>[:<frame>] switches between Modern HD and Classic 1999 on those frames, as the key does.
+int _VisualModeToggleAt[2] = {};
 
 // Bench only: [Benchmark] Place<n>=TYPE:x:y[:select[:lamp_color]] puts a finished structure of that type for the local house ('!TYPE' for the first non-allied combat house) at cell x,y on frame 5; select=1 keeps it selected; lamp_color sets GALITE LampColor (0..7). Changes the simulation of that run.
 struct PlaceTest
@@ -313,6 +326,36 @@ struct FaceTest
 	bool Done;
 };
 std::vector<FaceTest> _FaceTests;
+// Bench only: [Benchmark] Fly<n>=TYPE:x:y:toX:toY:frame[:CARGO] puts an aircraft of the local house in the air over cell x,y on frame and
+// sends it to cell toX,toY (the same cell: it hovers or lands there); CARGO is a vehicle on its hook or in its hold.
+// Dump=x:y keeps the harvester at that cell in the state of unloading; Dump=x:y:1 fills it on frame 30 and sends it to a refinery. Wreck<n>=TYPE:frame destroys the local house's first of that type.
+// Each changes the simulation of that run.
+struct FlyTest
+{
+	char Type[24];
+	char Cargo[24];
+	int X, Y, ToX, ToY, Frame;
+};
+std::vector<FlyTest> _FlyTests;
+// Bench only: [Benchmark] Air<n>=TYPE[#k]:order:x:y:frame gives the local house's k-th aircraft of that type (0, the first,
+// if none is named) an order on frame, as the player's click would: go (fly to the cell), on (what a click on the thing at
+// the cell does: a pad is entered, a vehicle picked up), fire (attack what stands there, or the ground), out (unload), in
+// (its infantry within four cells of x,y board it).
+struct AirOrder
+{
+	char Type[24];
+	char Order[8];
+	int Which, X, Y, Frame;
+};
+std::vector<AirOrder> _AirOrders;
+struct WreckTest
+{
+	char Type[24];
+	int Frame;
+};
+std::vector<WreckTest> _WreckTests;
+Cell _DumpCell(0, 0);
+bool _DumpHome = false;
 // Bench only: [Benchmark] WallSlope=TYPE:x:y:radius lays, from frame 5, short wall runs of the local house across up to
 // six sloped cells within radius of cell x,y (x < 0: the house's first structure or else unit, once it has one), alternately along X and Y, and logs
 // each run's cell and ramp. Changes the simulation of that run.
@@ -383,11 +426,11 @@ struct BurnTest
 };
 std::vector<BurnTest> _BurnTests;
 
-// Bench only: [Benchmark] Kill<n>=x:y:frame destroys the structure standing on cell x,y at that frame, as a forced C4 charge
-// would. Changes the simulation of that run.
+// Bench only: [Benchmark] Kill<n>=x:y:frame[:tib_slot:fill_pct] destroys the structure or unit at/near cell x,y at that frame
+// (optionally pre-filling its Tiberium storage on frame 25: tib_slot 0=Green, 1=Blue, 2=Mixed). Changes the simulation of that run.
 struct KillTest
 {
-	int X, Y, Frame;
+	int X = 0, Y = 0, Frame = 0, TibSlot = -1, FillPct = 0;
 };
 std::vector<KillTest> _KillTests;
 std::vector<KillTest> _IonStrikes;
@@ -455,10 +498,13 @@ std::string _ShotDir;
 std::string _DetailType;
 bool _SlotReserve = true;
 int _EffectsOff = 0;
+std::vector<std::pair<int, int>> _EffectsOffAt;	// A frame, and the values of EffectsOff from there on.
 int _IonStrength = 100;
 int _MutatedLook = MutatedLook::VARIANT_DEFAULT;
 int _GodRays = -1;
 float _GodRaysGain = 1.0f;
+int _GasHaste = 1;
+bool _IsGasLog = false;
 bool _RevealAll = false;
 bool _LampDebug = false;
 bool _LampMarks = false;
@@ -471,6 +517,7 @@ bool _AirClearOff = false;
 int _DriveCross = 0;
 int _EdgeDebug = 0;
 int _ContactDebug = 0;
+int _SoftTerrain = -1;
 int _ReflectDebug = 0;
 int _EdgeOverscroll = 0;
 int _ZoomTestUntil = -1;				// ShotViews entry 901:n: the last frame of the camera zoom test.
@@ -514,6 +561,8 @@ int _BannerFrame = -1;
 // at those frames as the options page does (hdrmenu-3002: the HDR10 to SDR switch in a match).
 int _HdrToggleAt[4] = {};
 int _HdrToggleTo[4] = {};
+int _HdToggleAt[4] = {};		// Bench only: HdToggle=frame:value:... turns the HD artwork on or off as the options row does.
+int _HdToggleTo[4] = {};
 bool _CampaignProbe = false;
 // Bench only: [Benchmark] MissionStartProbe=yes logs at frame 5 how every mission of the campaigns
 // of the rules in force (Tiberian Sun or Firestorm) starts from the mission record: the stage it
@@ -537,6 +586,7 @@ HudDemoConfig _HudDemo;
 char _WheelDemoScript[32] = "";
 int _WheelDemoFrame = -1;
 int _SelectEvery = 1;
+int _ForceGroup = 0;		// ForceGroup=<n> puts what ForceSelect selects into group n (1..10).
 float _Zoom = 1.0f;
 size_t _Next = 0;
 int _ArmedFrame = -1;
@@ -706,7 +756,10 @@ void Force_Indicators(void)
 	int spread = 0;
 	int picked = 0;
 	auto pick = [&](TechnoClass * object) {
-		if (_ForceSelect && (picked++ % _SelectEvery) == 0) object->IsSelected = true;
+		if (_ForceSelect && (picked++ % _SelectEvery) == 0) {
+			object->IsSelected = true;
+			if (_ForceGroup > 0) object->Group = _ForceGroup - 1;
+		}
 		else if (_ForceSelect) object->IsSelected = false;
 	};
 	auto wound = [&](TechnoClass * object) {
@@ -746,6 +799,13 @@ void Force_Indicators(void)
 			wound(infantry);
 		}
 	}
+	for (int index = 0; index < Aircraft.Count(); index++) {
+		AircraftClass * craft = Aircraft[index];
+		if (craft != NULL && !craft->IsInLimbo && craft->IsDown) {
+			pick(craft);
+			wound(craft);
+		}
+	}
 }
 
 }
@@ -781,6 +841,33 @@ struct GroundShiftState
 	bool Done = false;
 };
 GroundShiftState _GroundShift;
+
+struct EmpDemoState
+{
+	int Frame = 0;
+	int X = -1;
+	int Y = -1;
+	int Spread = 10;
+	int Duration = 300;
+	bool Done = false;
+};
+EmpDemoState _EmpDemo;
+
+struct NukeDemoState
+{
+	int Frame = 0;
+	int X = -1;
+	int Y = -1;
+	int Radius = NukeFxMath::DEFAULT_RADIUS_CELLS;
+	int Damage = NukeFxMath::DEFAULT_PEAK_DAMAGE;
+	bool Armed = false;
+	bool Done = false;
+	int LastStep = -1;
+	Cell Target = CELL_NONE;
+	std::vector<unsigned> HitObjects;
+};
+NukeDemoState _NukeDemo;
+NukeDemoState _LiqTibDemo;
 
 struct WakeDemoState
 {
@@ -851,6 +938,486 @@ void Regress_Bench_Tick(void)
 		_TxTest.Queued = true;
 		Play_Ingame_Movie(_TxTest.Movie);
 		DebugString("[TXTEST] queued %s at frame %d: %d in the queue\n", _TxTest.Movie, (int)Frame, IngameVQ.Count());
+	}
+	if (_EmpDemo.Frame > 0 && !_EmpDemo.Done && Frame >= _EmpDemo.Frame) {
+		_EmpDemo.Done = true;
+		Cell const target(_EmpDemo.X, _EmpDemo.Y);
+		if (Map.In_Radar(target)) {
+			new EMPulseClass(target, std::clamp(_EmpDemo.Spread, 1, 30), std::clamp(_EmpDemo.Duration, 15, 2000), NULL);
+			DebugString("[EMPDEMO] fired EMPulse at cell %d,%d spread=%d duration=%d on frame %d\n",
+				(int)target.X, (int)target.Y, _EmpDemo.Spread, _EmpDemo.Duration, (int)Frame);
+		}
+	}
+	if (_NukeDemo.Frame > 0 && !_NukeDemo.Done) {
+		int const arm_frame = std::max(1, _NukeDemo.Frame - static_cast<int>(NukeFxMath::REENTRY_FRAMES));
+		if (!_NukeDemo.Armed && Frame >= arm_frame) {
+			_NukeDemo.Armed = true;
+			Cell target(_NukeDemo.X, _NukeDemo.Y);
+			if (_NukeDemo.X < 0 && !Player_Centre(target)) {
+				_NukeDemo.Done = true;
+			} else if (Map.In_Radar(target)) {
+				if (StartDelivery::Is_Active()) {
+					StartDelivery::Reset();
+				}
+				_NukeDemo.Target = target;
+				ShaderFX::Nuke_Detonation(target.As_Coord(), _NukeDemo.Radius, _NukeDemo.Frame);
+				Sound_Effect(VOC_ICBM1, target.As_Coord(), WORLD_WEAPON);
+				DebugString("[NUKEDEMO] armed warhead re-entry toward cell %d,%d radius=%d damage=%d detonate_frame=%d\n",
+					(int)target.X, (int)target.Y, _NukeDemo.Radius, _NukeDemo.Damage, _NukeDemo.Frame);
+			} else {
+				_NukeDemo.Done = true;
+			}
+		}
+		if (!_NukeDemo.Done && _NukeDemo.Armed && Frame >= _NukeDemo.Frame && Map.In_Radar(_NukeDemo.Target)) {
+			int const cur_step = std::min(static_cast<int>(Frame - _NukeDemo.Frame), NukeFxMath::BLAST_STEPS);
+			Coord center = _NukeDemo.Target.As_Coord();
+			center.Z = Map.Get_Height_GL(center);
+
+			WarheadTypeClass const * wh_he = WarheadTypeClass::From_Name("HE");
+			if (wh_he == NULL && Rule != NULL) {
+				wh_he = Rule->C4Warhead;
+			}
+			WarheadTypeClass const * wh_super = (Rule != NULL && Rule->C4Warhead != NULL) ? Rule->C4Warhead : wh_he;
+			WarheadTypeClass const * wh_fire = WarheadTypeClass::From_Name("Fire");
+			if (wh_fire == NULL) {
+				wh_fire = wh_he;
+			}
+
+			if (_NukeDemo.LastStep < 0) {
+				for (int dy = -2; dy <= 2; dy++) {
+					for (int dx = -2; dx <= 2; dx++) {
+						if (dx * dx + dy * dy <= 4) {
+							Cell const c(_NukeDemo.Target.X + dx, _NukeDemo.Target.Y + dy);
+							if (Map.In_Radar(c)) {
+								Map.Deform_Terrain(c, false);
+							}
+						}
+					}
+				}
+				Shake_The_Screen(8);
+				Sound_Effect(VOC_METHIT1, center, WORLD_EXPLOSION);
+				if (wh_he != NULL) {
+					Combat_Lighting(center, std::max(_NukeDemo.Damage, 800), wh_he, true);
+					if (AnimTypeClass const * gz_anim = Combat_Anim(900, wh_he, Map[center].Land_Type(), center)) {
+						new AnimClass(gz_anim, center);
+					}
+				}
+			}
+
+			if (_NukeDemo.Damage > 0 && cur_step > _NukeDemo.LastStep && wh_he != NULL) {
+				int const prev_lep = (_NukeDemo.LastStep < 0) ? -1 : NukeFxMath::Blast_Band_Radius_Leptons(_NukeDemo.LastStep, _NukeDemo.Radius);
+				int const curr_lep = NukeFxMath::Blast_Band_Radius_Leptons(cur_step, _NukeDemo.Radius);
+				int const max_lep = std::max(1, _NukeDemo.Radius * CELL_LEPTON);
+
+				auto dist_2d = [](Coord const & a, Coord const & b) -> int {
+					long long const dx = static_cast<long long>(a.X) - static_cast<long long>(b.X);
+					long long const dy = static_cast<long long>(a.Y) - static_cast<long long>(b.Y);
+					return static_cast<int>(std::sqrt(static_cast<double>(dx * dx + dy * dy)));
+				};
+
+				auto mark_hit = [&](int rtti, int id) -> bool {
+					unsigned const key = (static_cast<unsigned>(rtti) << 24) | (static_cast<unsigned>(id) & 0xFFFFFFu);
+					for (unsigned k : _NukeDemo.HitObjects) {
+						if (k == key) {
+							return false;
+						}
+					}
+					_NukeDemo.HitObjects.push_back(key);
+					return true;
+				};
+
+				struct BlastTarget
+				{
+					ObjectClass * Obj = NULL;
+					int Rtti = 0;
+					int Id = 0;
+					int Dist = 0;
+				};
+				std::vector<BlastTarget> wave_hits;
+
+				for (int i = 0; i < Buildings.Count(); i++) {
+					BuildingClass * b = Buildings[i];
+					if (b == NULL || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || (b->Class != NULL && b->Class->IsInvisibleInGame)) {
+						continue;
+					}
+					int best_d = dist_2d(center, b->Center_Coord());
+					Cell const * occ = b->Occupy_List();
+					for (int k = 0; occ != NULL && occ[k] != REFRESH_EOL; k++) {
+						Coord const cc = Cell(b->PositionCell + occ[k]).As_Coord();
+						best_d = std::min(best_d, dist_2d(center, cc));
+					}
+					if (best_d <= curr_lep && best_d <= max_lep && mark_hit(b->RTTI, b->Fetch_ID())) {
+						wave_hits.push_back(BlastTarget{ b, b->RTTI, b->Fetch_ID(), best_d });
+					}
+				}
+				for (int i = 0; i < Units.Count(); i++) {
+					UnitClass * u = Units[i];
+					if (u == NULL || !u->IsActive || u->IsInLimbo || u->Strength <= 0) {
+						continue;
+					}
+					int const d = dist_2d(center, u->Center_Coord());
+					if (d <= curr_lep && d <= max_lep && mark_hit(u->RTTI, u->Fetch_ID())) {
+						wave_hits.push_back(BlastTarget{ u, u->RTTI, u->Fetch_ID(), d });
+					}
+				}
+				for (int i = 0; i < Infantry.Count(); i++) {
+					InfantryClass * inf = Infantry[i];
+					if (inf == NULL || !inf->IsActive || inf->IsInLimbo || inf->Strength <= 0) {
+						continue;
+					}
+					int const d = dist_2d(center, inf->Center_Coord());
+					if (d <= curr_lep && d <= max_lep && mark_hit(inf->RTTI, inf->Fetch_ID())) {
+						wave_hits.push_back(BlastTarget{ inf, inf->RTTI, inf->Fetch_ID(), d });
+					}
+				}
+				for (int i = 0; i < Terrains.Count(); i++) {
+					TerrainClass * tr = Terrains[i];
+					if (tr == NULL || !tr->IsActive || tr->IsInLimbo || tr->Strength <= 0) {
+						continue;
+					}
+					int const d = dist_2d(center, tr->Center_Coord());
+					if (d <= curr_lep && d <= max_lep && mark_hit(tr->RTTI, tr->Fetch_ID())) {
+						wave_hits.push_back(BlastTarget{ tr, tr->RTTI, tr->Fetch_ID(), d });
+					}
+				}
+
+				for (BlastTarget const & bt : wave_hits) {
+					// Re-validate in case a neighboring explosion chain-destroyed this object earlier in the loop.
+					bool still_alive = false;
+					if (bt.Rtti == RTTI_BUILDING) {
+						for (int i = 0; i < Buildings.Count(); i++) if (Buildings[i] == bt.Obj) { still_alive = true; break; }
+					} else if (bt.Rtti == RTTI_UNIT) {
+						for (int i = 0; i < Units.Count(); i++) if (Units[i] == bt.Obj) { still_alive = true; break; }
+					} else if (bt.Rtti == RTTI_INFANTRY) {
+						for (int i = 0; i < Infantry.Count(); i++) if (Infantry[i] == bt.Obj) { still_alive = true; break; }
+					} else if (bt.Rtti == RTTI_TERRAIN) {
+						for (int i = 0; i < Terrains.Count(); i++) if (Terrains[i] == bt.Obj) { still_alive = true; break; }
+					}
+					if (!still_alive || bt.Obj == NULL || !bt.Obj->IsActive || bt.Obj->IsInLimbo || bt.Obj->Strength <= 0) {
+						continue;
+					}
+
+					float const ratio = static_cast<float>(bt.Dist) / static_cast<float>(max_lep);
+					int const raw_dmg = NukeFxMath::Blast_Damage_At_Ratio(ratio, _NukeDemo.Damage);
+					if (raw_dmg <= 0) {
+						continue;
+					}
+
+					if (bt.Rtti == RTTI_TERRAIN) {
+						TerrainClass * tree = static_cast<TerrainClass *>(bt.Obj);
+						if (tree->Catch_Fire()) {
+							ShaderFX::Tree_Lit(*tree, center);
+						}
+						if (ratio < 0.42f && wh_fire != NULL) {
+							int tdmg = raw_dmg;
+							tree->Take_Damage(tdmg, 0, wh_fire, NULL);
+						}
+						continue;
+					}
+
+					WarheadTypeClass const * wh = wh_he;
+					if (bt.Rtti == RTTI_INFANTRY && ratio > 0.30f && wh_fire != NULL) {
+						wh = wh_fire;
+					} else if (ratio <= 0.84f && wh_super != NULL) {
+						wh = wh_super;
+					}
+					int dealt = raw_dmg;
+					ShaderFX::HitInfo const fx_hit = ShaderFX::Hit_Prepare(*bt.Obj, center);
+					ResultType const res = bt.Obj->Take_Damage(dealt, 0, wh, NULL, true);
+					ShaderFX::Object_Hit(fx_hit, dealt, wh, res == RESULT_DESTROYED);
+					DamageFX::Object_Hit(fx_hit, (res == RESULT_DESTROYED) ? NULL : bt.Obj, dealt, wh, res == RESULT_DESTROYED);
+					HitSparks::Struck(fx_hit, dealt, wh, NULL);
+
+					if (res == RESULT_DESTROYED && wh_he != NULL) {
+						if (AnimTypeClass const * ka = Combat_Anim(std::min(raw_dmg, 450), wh_he, Map[fx_hit.Center].Land_Type(), fx_hit.Center)) {
+							new AnimClass(ka, fx_hit.Center);
+						}
+					} else if (res != RESULT_DESTROYED && bt.Rtti == RTTI_UNIT) {
+						UnitClass * u = static_cast<UnitClass *>(bt.Obj);
+						if (u->IsActive && !u->IsInLimbo && u->Strength > 0) {
+							u->Rock(center, std::clamp(static_cast<double>(raw_dmg) * 0.012, 0.9, 3.8));
+						}
+					}
+				}
+
+				// Shatter walls and explosive barrels as the circular shockfront crosses their cells.
+				int const r_cells = _NukeDemo.Radius;
+				for (int dy = -r_cells; dy <= r_cells; dy++) {
+					for (int dx = -r_cells; dx <= r_cells; dx++) {
+						Cell const c(_NukeDemo.Target.X + dx, _NukeDemo.Target.Y + dy);
+						if (!Map.In_Radar(c)) {
+							continue;
+						}
+						Coord cc = c.As_Coord();
+						int const cd = dist_2d(center, cc);
+						if (cd <= prev_lep || cd > curr_lep || cd > max_lep) {
+							continue;
+						}
+						CellClass const & cell = Map[c];
+						if (cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay] != NULL
+							&& (OverlayTypes[cell.Overlay]->IsWall || OverlayTypes[cell.Overlay]->IsExplosive)) {
+							cc.Z = Map.Get_Height_GL(cc);
+							int const odmg = NukeFxMath::Blast_Damage_At_Ratio(static_cast<float>(cd) / static_cast<float>(max_lep), _NukeDemo.Damage);
+							Explosion_Damage(cc, std::min(odmg, 260), NULL, wh_he, true);
+						}
+					}
+				}
+
+				if (cur_step == 12) {
+					Shake_The_Screen(4);
+				}
+			}
+
+			_NukeDemo.LastStep = cur_step;
+			if (cur_step >= NukeFxMath::BLAST_STEPS) {
+				_NukeDemo.Done = true;
+				DebugString("[NUKEDEMO] completed %d-cell radial blast wave at cell %d,%d (%d objects struck) on frame %d\n",
+					_NukeDemo.Radius, (int)_NukeDemo.Target.X, (int)_NukeDemo.Target.Y, (int)_NukeDemo.HitObjects.size(), (int)Frame);
+			}
+		}
+	}
+	if (_LiqTibDemo.Frame > 0 && !_LiqTibDemo.Done) {
+		int const arm_frame = std::max(1, _LiqTibDemo.Frame - static_cast<int>(LiqTibFxMath::MISSILE_FRAMES));
+		if (!_LiqTibDemo.Armed && Frame >= arm_frame) {
+			_LiqTibDemo.Armed = true;
+			Cell target(_LiqTibDemo.X, _LiqTibDemo.Y);
+			if (_LiqTibDemo.X < 0 && !Player_Centre(target)) {
+				_LiqTibDemo.Done = true;
+			} else if (Map.In_Radar(target)) {
+				if (StartDelivery::Is_Active()) {
+					StartDelivery::Reset();
+				}
+				_LiqTibDemo.Target = target;
+				ShaderFX::Liquid_Tiberium_Detonation(target.As_Coord(), _LiqTibDemo.Radius, _LiqTibDemo.Frame);
+				Sound_Effect(VOC_ICBM1, target.As_Coord(), WORLD_WEAPON);
+				DebugString("[LIQTIBDEMO] armed Liquid-T missile toward cell %d,%d radius=%d damage=%d detonate_frame=%d\n",
+					(int)target.X, (int)target.Y, _LiqTibDemo.Radius, _LiqTibDemo.Damage, _LiqTibDemo.Frame);
+			} else {
+				_LiqTibDemo.Done = true;
+			}
+		}
+		if (!_LiqTibDemo.Done && _LiqTibDemo.Armed && Frame >= _LiqTibDemo.Frame && Map.In_Radar(_LiqTibDemo.Target)) {
+			int const cur_step = std::min(static_cast<int>(Frame - _LiqTibDemo.Frame), LiqTibFxMath::BLAST_STEPS);
+			Coord center = _LiqTibDemo.Target.As_Coord();
+			center.Z = Map.Get_Height_GL(center);
+
+			WarheadTypeClass const * wh_he = WarheadTypeClass::From_Name("HE");
+			if (wh_he == NULL && Rule != NULL) {
+				wh_he = Rule->C4Warhead;
+			}
+			WarheadTypeClass const * wh_super = (Rule != NULL && Rule->C4Warhead != NULL) ? Rule->C4Warhead : wh_he;
+			WarheadTypeClass const * wh_gas = WarheadTypeClass::From_Name("Gas");
+			if (wh_gas == NULL) {
+				wh_gas = WarheadTypeClass::From_Name("Slimer");
+			}
+			TiberiumClass const * riparius = (Tiberiums.Count() > TIBERIUM_RIPARIUS) ? Tiberiums[TIBERIUM_RIPARIUS] : NULL;
+
+			if (_LiqTibDemo.LastStep < 0) {
+				for (int dy = -2; dy <= 2; dy++) {
+					for (int dx = -2; dx <= 2; dx++) {
+						if (dx * dx + dy * dy <= 4) {
+							Cell const c(_LiqTibDemo.Target.X + dx, _LiqTibDemo.Target.Y + dy);
+							if (Map.In_Radar(c)) {
+								Map.Deform_Terrain(c, false);
+							}
+						}
+					}
+				}
+				Shake_The_Screen(9);
+				Sound_Effect(VOC_METHIT1, center, WORLD_EXPLOSION);
+				if (riparius != NULL) {
+					Spawn_Tiberium_Crystal_Shards(riparius, center, Map[center].Brightness, 20);
+				}
+				if (GasSystem != NULL) {
+					for (int k = 0; k < 6; k++) {
+						float const ang = 6.2831853f * static_cast<float>(k) / 6.0f;
+						Coord gc = center + Coord(static_cast<int>(std::cos(ang) * 180.0f), static_cast<int>(std::sin(ang) * 180.0f), 0);
+						gc.Z = Map.Get_Height_GL(gc);
+						GasSystem->Spawn_Held_Particle(gc, gc);
+					}
+				}
+			}
+
+			if (_LiqTibDemo.Damage > 0 && cur_step > _LiqTibDemo.LastStep && wh_he != NULL) {
+				int const prev_lep = (_LiqTibDemo.LastStep < 0) ? -1 : LiqTibFxMath::Blast_Band_Radius_Leptons(_LiqTibDemo.LastStep, _LiqTibDemo.Radius);
+				int const curr_lep = LiqTibFxMath::Blast_Band_Radius_Leptons(cur_step, _LiqTibDemo.Radius);
+				int const max_lep = std::max(1, _LiqTibDemo.Radius * CELL_LEPTON);
+
+				auto dist_2d = [](Coord const & a, Coord const & b) -> int {
+					long long const dx = static_cast<long long>(a.X) - static_cast<long long>(b.X);
+					long long const dy = static_cast<long long>(a.Y) - static_cast<long long>(b.Y);
+					return static_cast<int>(std::sqrt(static_cast<double>(dx * dx + dy * dy)));
+				};
+
+				auto mark_hit = [&](int rtti, int id) -> bool {
+					unsigned const key = (static_cast<unsigned>(rtti) << 24) | (static_cast<unsigned>(id) & 0xFFFFFFu);
+					for (unsigned k : _LiqTibDemo.HitObjects) {
+						if (k == key) {
+							return false;
+						}
+					}
+					_LiqTibDemo.HitObjects.push_back(key);
+					return true;
+				};
+
+				struct BlastTarget
+				{
+					ObjectClass * Obj = NULL;
+					int Rtti = 0;
+					int Dist = 0;
+				};
+				std::vector<BlastTarget> wave_hits;
+
+				for (int i = 0; i < Buildings.Count(); i++) {
+					BuildingClass * b = Buildings[i];
+					if (b == NULL || !b->IsActive || b->IsInLimbo || b->Strength <= 0 || (b->Class != NULL && b->Class->IsInvisibleInGame)) {
+						continue;
+					}
+					int best_d = dist_2d(center, b->Center_Coord());
+					Cell const * occ = b->Occupy_List();
+					for (int k = 0; occ != NULL && occ[k] != REFRESH_EOL; k++) {
+						best_d = std::min(best_d, dist_2d(center, Cell(b->PositionCell + occ[k]).As_Coord()));
+					}
+					if (best_d <= curr_lep && best_d <= max_lep && mark_hit(b->RTTI, b->Fetch_ID())) {
+						wave_hits.push_back(BlastTarget{ b, b->RTTI, best_d });
+					}
+				}
+				for (int i = 0; i < Units.Count(); i++) {
+					UnitClass * u = Units[i];
+					if (u != NULL && u->IsActive && !u->IsInLimbo && u->Strength > 0) {
+						int const d = dist_2d(center, u->Center_Coord());
+						if (d <= curr_lep && d <= max_lep && mark_hit(u->RTTI, u->Fetch_ID())) {
+							wave_hits.push_back(BlastTarget{ u, u->RTTI, d });
+						}
+					}
+				}
+				for (int i = 0; i < Infantry.Count(); i++) {
+					InfantryClass * inf = Infantry[i];
+					if (inf != NULL && inf->IsActive && !inf->IsInLimbo && inf->Strength > 0) {
+						int const d = dist_2d(center, inf->Center_Coord());
+						if (d <= curr_lep && d <= max_lep && mark_hit(inf->RTTI, inf->Fetch_ID())) {
+							wave_hits.push_back(BlastTarget{ inf, inf->RTTI, d });
+						}
+					}
+				}
+				for (int i = 0; i < Terrains.Count(); i++) {
+					TerrainClass * tr = Terrains[i];
+					if (tr != NULL && tr->IsActive && !tr->IsInLimbo && tr->Strength > 0) {
+						int const d = dist_2d(center, tr->Center_Coord());
+						if (d <= curr_lep && d <= max_lep && mark_hit(tr->RTTI, tr->Fetch_ID())) {
+							wave_hits.push_back(BlastTarget{ tr, tr->RTTI, d });
+						}
+					}
+				}
+
+				for (BlastTarget const & bt : wave_hits) {
+					bool still_alive = false;
+					if (bt.Rtti == RTTI_BUILDING) {
+						for (int i = 0; i < Buildings.Count(); i++) if (Buildings[i] == bt.Obj) { still_alive = true; break; }
+					} else if (bt.Rtti == RTTI_UNIT) {
+						for (int i = 0; i < Units.Count(); i++) if (Units[i] == bt.Obj) { still_alive = true; break; }
+					} else if (bt.Rtti == RTTI_INFANTRY) {
+						for (int i = 0; i < Infantry.Count(); i++) if (Infantry[i] == bt.Obj) { still_alive = true; break; }
+					} else if (bt.Rtti == RTTI_TERRAIN) {
+						for (int i = 0; i < Terrains.Count(); i++) if (Terrains[i] == bt.Obj) { still_alive = true; break; }
+					}
+					if (!still_alive || bt.Obj == NULL || !bt.Obj->IsActive || bt.Obj->IsInLimbo || bt.Obj->Strength <= 0) {
+						continue;
+					}
+
+					float const ratio = static_cast<float>(bt.Dist) / static_cast<float>(max_lep);
+					int const raw_dmg = LiqTibFxMath::Blast_Damage_At_Ratio(ratio, _LiqTibDemo.Damage);
+					if (raw_dmg <= 0) {
+						continue;
+					}
+
+					if (bt.Rtti == RTTI_TERRAIN) {
+						TerrainClass * tree = static_cast<TerrainClass *>(bt.Obj);
+						if (ratio < 0.65f && wh_super != NULL) {
+							int tdmg = raw_dmg;
+							tree->Take_Damage(tdmg, 0, wh_super, NULL, true);
+						}
+						continue;
+					}
+
+					WarheadTypeClass const * wh = wh_he;
+					if (bt.Rtti == RTTI_INFANTRY && wh_gas != NULL) {
+						wh = wh_gas;
+					} else if ((bt.Rtti == RTTI_BUILDING || ratio <= 0.85f) && wh_super != NULL) {
+						wh = wh_super;
+					}
+					int dealt = (bt.Rtti == RTTI_BUILDING) ? std::max(raw_dmg, 1200) : raw_dmg;
+					ShaderFX::HitInfo const fx_hit = ShaderFX::Hit_Prepare(*bt.Obj, center);
+					ResultType const res = bt.Obj->Take_Damage(dealt, 0, wh, NULL, true);
+					ShaderFX::Object_Hit(fx_hit, dealt, wh, res == RESULT_DESTROYED);
+					DamageFX::Object_Hit(fx_hit, (res == RESULT_DESTROYED) ? NULL : bt.Obj, dealt, wh, res == RESULT_DESTROYED);
+					HitSparks::Struck(fx_hit, dealt, wh, NULL);
+
+					if (res == RESULT_DESTROYED) {
+						if (riparius != NULL) {
+							Spawn_Tiberium_Crystal_Shards(riparius, fx_hit.Center, Map[fx_hit.Center].Brightness, (bt.Rtti == RTTI_BUILDING) ? 12 : 6);
+						}
+					} else if (bt.Rtti == RTTI_UNIT) {
+						UnitClass * u = static_cast<UnitClass *>(bt.Obj);
+						if (u->IsActive && !u->IsInLimbo && u->Strength > 0) {
+							u->Rock(center, std::clamp(static_cast<double>(raw_dmg) * 0.012, 0.9, 3.8));
+						}
+					}
+				}
+
+				// C&C 3 Catalyst Chain-Reaction on existing Tiberium cells + Fallout Riparius Crystal Seeding in the crater wake!
+				int const r_cells = _LiqTibDemo.Radius;
+				for (int dy = -r_cells; dy <= r_cells; dy++) {
+					for (int dx = -r_cells; dx <= r_cells; dx++) {
+						Cell const c(_LiqTibDemo.Target.X + dx, _LiqTibDemo.Target.Y + dy);
+						if (!Map.In_Radar(c)) {
+							continue;
+						}
+						Coord cc = c.As_Coord();
+						int const cd = dist_2d(center, cc);
+						if (cd <= prev_lep || cd > curr_lep || cd > max_lep) {
+							continue;
+						}
+						CellClass & cell = Map[c];
+						float const cratio = static_cast<float>(cd) / static_cast<float>(max_lep);
+
+						TiberiumType const existing_tib = cell.Tiberium_Type_Here();
+						if (existing_tib != TIBERIUM_NONE && Tiberiums.Count() > existing_tib && Tiberiums[existing_tib] != NULL) {
+							// Exothermic catalyst sympathetic detonation on existing Tiberium deposits!
+							cc.Z = Map.Get_Height_GL(cc);
+							Spawn_Tiberium_Crystal_Shards(Tiberiums[existing_tib], cc, cell.Brightness, 4);
+							continue;
+						}
+
+						if (cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay] != NULL
+							&& (OverlayTypes[cell.Overlay]->IsWall || OverlayTypes[cell.Overlay]->IsExplosive)) {
+							cc.Z = Map.Get_Height_GL(cc);
+							int const odmg = LiqTibFxMath::Blast_Damage_At_Ratio(cratio, _LiqTibDemo.Damage);
+							Explosion_Damage(cc, std::min(odmg, 260), NULL, wh_he, true);
+							continue;
+						}
+
+						// Seed fresh glowing Riparius Tiberium crystals across bare scorched Ground Zero & mid-ring earth!
+						uint32_t const chash = static_cast<uint32_t>(c.X) * 73856093u ^ static_cast<uint32_t>(c.Y) * 19349663u ^ 0x51C0FFEEu;
+						int seed_stage = 0;
+						if (LiqTibFxMath::Should_Seed_Fallout_Crystal(cratio, chash, seed_stage)) {
+							cell.Place_Tiberium(TIBERIUM_RIPARIUS, seed_stage);
+						}
+					}
+				}
+
+				if (cur_step == 10) {
+					Shake_The_Screen(5);
+				}
+			}
+
+			_LiqTibDemo.LastStep = cur_step;
+			if (cur_step >= LiqTibFxMath::BLAST_STEPS) {
+				_LiqTibDemo.Done = true;
+				DebugString("[LIQTIBDEMO] completed %d-cell Liquid Tiberium blast wave at cell %d,%d (%d objects struck) on frame %d\n",
+					_LiqTibDemo.Radius, (int)_LiqTibDemo.Target.X, (int)_LiqTibDemo.Target.Y, (int)_LiqTibDemo.HitObjects.size(), (int)Frame);
+			}
+		}
 	}
 	if (_GroundShift.Frame > 0 && !_GroundShift.Done && Frame >= _GroundShift.Frame && PlayerPtr != NULL) {
 		_GroundShift.Done = true;
@@ -1051,6 +1618,64 @@ bool Viewdiag_Occluder_Log(void)
 }
 
 
+static bool _FlareShowcase = false;
+static bool _FlareShowcaseDone = false;
+
+static void Flare_Showcase_Tick(void)
+{
+	if (!_FlareShowcase || _FlareShowcaseDone || Frame < 18 || PlayerPtr == nullptr || TacticalMap == nullptr) {
+		return;
+	}
+	_FlareShowcaseDone = true;
+	Cell base = TacticalMap->Pixel_To_Cell(Point2D(TacticalRect.Width / 2, TacticalRect.Height / 2));
+	if (!Map.In_Local_Radar(base)) {
+		return;
+	}
+	auto clamp_cell = [&](int dx, int dy) -> Cell {
+		Cell c(static_cast<short>(base.X + dx), static_cast<short>(base.Y + dy));
+		return Map.In_Local_Radar(c) ? c : base;
+	};
+	int const hid = PlayerPtr->HeapID;
+	// 1. Reworked BEACON.TC32 drop-zone strobe bollard.
+	if (Rule != nullptr && Rule->FlareAnim != nullptr) {
+		Cell const c = clamp_cell(-1, -1);
+		Coord at = c.As_Coord();
+		at.Z = Map.Get_Height_GL(at);
+		AnimClass * a = new AnimClass(Rule->FlareAnim, at);
+		if (a != nullptr) a->IsInert = true;
+	}
+	// 2. Upgraded SMOKLAND landing zone smoke animation.
+	AnimType const smok_id = AnimTypeClass::From_Name("SMOKLAND");
+	if (smok_id != ANIM_NONE && AnimTypes[smok_id] != nullptr) {
+		Cell const c = clamp_cell(3, -1);
+		Coord at = c.As_Coord();
+		at.Z = Map.Get_Height_GL(at);
+		AnimClass * a = new AnimClass(AnimTypes[smok_id], at);
+		if (a != nullptr) a->IsInert = true;
+	}
+	// 3. Illumination parachute flare, crimson emergency road flare, and contested amber landing flare.
+	Flare::Spawn(hid, FlareLogic::FlareKind::ILLUMINATION, clamp_cell(-3, -4), 500, 0);
+	Flare::Spawn(hid, FlareLogic::FlareKind::EMERGENCY, clamp_cell(-4, 2), 500, 0);
+	Flare::Spawn(hid, FlareLogic::FlareKind::LANDING, clamp_cell(4, 2), 500, FlareLogic::FLARE_FLAG_CONTESTED);
+	// 4. Two reworked Team Map Beacons: steady tactical ("Defend here") + urgent ("Need help here").
+	auto place_team_beacon = [&](int slot, Cell const & c, char const * label) {
+		EventClass ev;
+		std::memset(&ev, 0, sizeof(ev));
+		ev.Type = static_cast<unsigned char>(EventClass::BEACON_PLACE);
+		ev.ID = hid;
+		ev.Frame = Frame;
+		ev.Data.Beacon.Slot = static_cast<unsigned char>(slot);
+		ev.Data.Beacon.Where = c;
+		Beacon_Execute_Event(ev);
+		ev.Type = static_cast<unsigned char>(EventClass::BEACON_TEXT);
+		ev.Data.Beacon.Offset = 0;
+		std::strncpy(ev.Data.Beacon.Text, label, sizeof(ev.Data.Beacon.Text));
+		Beacon_Execute_Event(ev);
+	};
+	place_team_beacon(0, clamp_cell(-1, 3), "Defend here");
+	place_team_beacon(1, clamp_cell(5, -3), "Need help here");
+}
+
 void Viewdiag_Configure(INIClass const & ini)
 {
 	char frames[2048];
@@ -1064,6 +1689,8 @@ void Viewdiag_Configure(INIClass const & ini)
 	_ScrollSpeed = std::max(1, std::min(64, ini.Get_Int("Benchmark", "ScrollSpeed", 6)));
 	_RevealAll = ini.Get_Bool("Benchmark", "RevealAll", false);
 	Shroud_Bench_Configure(ini);
+	_FlareShowcase = ini.Get_Bool("Benchmark", "FlareShowcase", false);
+	_FlareShowcaseDone = false;
 	_LampDebug = ini.Get_Bool("Benchmark", "LampDebug", false);
 	_LampMarks = ini.Get_Bool("Benchmark", "LampMarks", false);
 	_LampsOff = ini.Get_Bool("Benchmark", "LampsOff", false);
@@ -1101,6 +1728,7 @@ void Viewdiag_Configure(INIClass const & ini)
 	_CellProbeEvery = std::max(0, ini.Get_Int("Benchmark", "CellProbeEvery", 0));
 	_EdgeDebug = std::clamp(ini.Get_Int("Benchmark", "EdgeDebug", 0), 0, 9);
 	_ContactDebug = std::clamp(ini.Get_Int("Benchmark", "ContactDebug", 0), 0, 4);
+	_SoftTerrain = std::clamp(ini.Get_Int("Benchmark", "SoftTerrain", -1), -1, 2);
 	_ReflectDebug = std::clamp(ini.Get_Int("Benchmark", "ReflectDebug", 0), 0, 3);
 	_ZoomTestUntil = -1;
 	_EdgeOverscroll = std::clamp(ini.Get_Int("Benchmark", "EdgeOverscroll", 0), 0, 512);
@@ -1177,6 +1805,11 @@ void Viewdiag_Configure(INIClass const & ini)
 		for (int i = 0; i < 4; i++) _HdrToggleAt[i] = _HdrToggleTo[i] = 0;
 		std::sscanf(text, "%d:%d:%d:%d:%d:%d:%d:%d", &_HdrToggleAt[0], &_HdrToggleTo[0], &_HdrToggleAt[1], &_HdrToggleTo[1],
 			&_HdrToggleAt[2], &_HdrToggleTo[2], &_HdrToggleAt[3], &_HdrToggleTo[3]);
+		GpuSprite_Set_Twin_Log(ini.Get_Bool("Benchmark", "TwinLog", false));
+		ini.Get_String("Benchmark", "HdToggle", "", text, sizeof(text));
+		for (int i = 0; i < 4; i++) _HdToggleAt[i] = _HdToggleTo[i] = 0;
+		std::sscanf(text, "%d:%d:%d:%d:%d:%d:%d:%d", &_HdToggleAt[0], &_HdToggleTo[0], &_HdToggleAt[1], &_HdToggleTo[1],
+			&_HdToggleAt[2], &_HdToggleTo[2], &_HdToggleAt[3], &_HdToggleTo[3]);
 	}
 	_PauseAt = ini.Get_Int("Benchmark", "PauseAt", 0);
 	_PauseHold = std::clamp(ini.Get_Int("Benchmark", "PauseHold", 90), 4, 5000);
@@ -1214,6 +1847,18 @@ void Viewdiag_Configure(INIClass const & ini)
 	}
 	_SlotReserve = ini.Get_Bool("Benchmark", "SlotReserve", true);
 	_EffectsOff = ini.Get_Int("Benchmark", "EffectsOff", 0);
+	_EffectsOffAt.clear();
+	for (int n = 1; n <= 16; n++) {
+		char key[16];
+		char text[32];
+		int frame = 0;
+		int values = 0;
+		std::snprintf(key, sizeof(key), "EffectsOff%d", n);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		if (std::sscanf(text, "%d:%d", &frame, &values) == 2) {
+			_EffectsOffAt.emplace_back(frame, values);
+		}
+	}
 	_IonStrength = std::clamp(ini.Get_Int("Benchmark", "IonStrength", 100), 25, 250);
 	_MutatedLook = std::clamp(ini.Get_Int("Benchmark", "MutatedLook", MutatedLook::VARIANT_DEFAULT), 0, MutatedLook::VARIANT_COUNT - 1);
 	{
@@ -1222,8 +1867,10 @@ void Viewdiag_Configure(INIClass const & ini)
 	}
 	_GodRaysGain = std::clamp(static_cast<float>(ini.Get_Float("Benchmark", "GodRaysGain", 1.0)), 0.1f, 4.0f);
 	if (ini.Is_Present("Benchmark", "GodRays") || ini.Is_Present("Benchmark", "GodRaysGain")) {
-		DebugString("Viewdiag: [Benchmark] GodRays and GodRaysGain are ignored: god rays are switched off\n");
+		DebugString("Viewdiag: [Benchmark] GodRays and GodRaysGain are ignored: the weather decides on god rays\n");
 	}
+	_GasHaste = std::clamp(ini.Get_Int("Benchmark", "GasHaste", 1), 1, 20);
+	_IsGasLog = ini.Get_Bool("Benchmark", "GasLog", false);
 	_ForceSelect = ini.Get_Bool("Benchmark", "ForceSelect", false);
 	_ForceDamage = ini.Get_Bool("Benchmark", "ForceDamage", false);
 	_ForceRepair = ini.Get_Bool("Benchmark", "ForceRepair", false);
@@ -1278,6 +1925,7 @@ void Viewdiag_Configure(INIClass const & ini)
 		}
 	}
 	_SelectEvery = std::max(1, ini.Get_Int("Benchmark", "SelectEvery", 1));
+	_ForceGroup = std::clamp(ini.Get_Int("Benchmark", "ForceGroup", 0), 0, 10);
 	Backend_Set_Screenshot_Full(ini.Get_Bool("Benchmark", "ShotFull", false));
 	_Zoom = std::max(1.0f, std::min(4.0f, (float)ini.Get_Int("Benchmark", "Zoom", 1)));
 	_DetailType = ini.Get_String("Benchmark", "ShotType", "");
@@ -1328,7 +1976,12 @@ void Viewdiag_Configure(INIClass const & ini)
 			_UpgradeTests.push_back(t);
 		}
 	}
-	_VisualModeToggleAt = ini.Get_Int("Benchmark", "VisualModeToggle", 0);
+	{
+		char toggles[32];
+		ini.Get_String("Benchmark", "VisualModeToggle", "", toggles, sizeof(toggles));
+		_VisualModeToggleAt[0] = _VisualModeToggleAt[1] = 0;
+		std::sscanf(toggles, "%d:%d", &_VisualModeToggleAt[0], &_VisualModeToggleAt[1]);
+	}
 	_UpgradeSellTests.clear();
 	for (int i = 0; i < 8; i++) {
 		char key[32];
@@ -1452,6 +2105,47 @@ void Viewdiag_Configure(INIClass const & ini)
 			_FaceTests.push_back(t);
 		}
 	}
+	_AirOrders.clear();
+	for (int i = 0; i < 24; i++) {
+		char key[32];
+		char text[96];
+		snprintf(key, sizeof(key), "Air%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		AirOrder order = {};
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%7[^:]:%d:%d:%d", order.Type, order.Order, &order.X, &order.Y, &order.Frame) == 5) {
+			char * const mark = strchr(order.Type, '#');
+			if (mark != NULL) {
+				order.Which = atoi(mark + 1);
+				*mark = 0;
+			}
+			_AirOrders.push_back(order);
+		}
+	}
+	_FlyTests.clear();
+	_WreckTests.clear();
+	for (int i = 0; i < 16; i++) {
+		char key[32];
+		char text[96];
+		snprintf(key, sizeof(key), "Fly%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		FlyTest fly = {};
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d:%d:%d:%23s", fly.Type, &fly.X, &fly.Y, &fly.ToX, &fly.ToY, &fly.Frame, fly.Cargo) >= 6) {
+			_FlyTests.push_back(fly);
+		}
+		snprintf(key, sizeof(key), "Wreck%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		WreckTest wreck = {};
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d", wreck.Type, &wreck.Frame) == 2) {
+			_WreckTests.push_back(wreck);
+		}
+	}
+	{
+		char text[96];
+		int x = 0, y = 0, home = 0;
+		ini.Get_String("Benchmark", "Dump", "", text, sizeof(text));
+		_DumpCell = (sscanf(text, "%d:%d:%d", &x, &y, &home) >= 2) ? Cell(x, y) : Cell(0, 0);
+		_DumpHome = home != 0;
+	}
 	{
 		char text[96];
 		_WallSlope = {};
@@ -1519,7 +2213,8 @@ void Viewdiag_Configure(INIClass const & ini)
 		snprintf(key, sizeof(key), "Kill%d", i);
 		ini.Get_String("Benchmark", key, "", text, sizeof(text));
 		KillTest k = {};
-		if (text[0] != 0 && sscanf(text, "%d:%d:%d", &k.X, &k.Y, &k.Frame) == 3) {
+		if (text[0] != 0 && sscanf(text, "%d:%d:%d:%d:%d", &k.X, &k.Y, &k.Frame, &k.TibSlot, &k.FillPct) >= 3) {
+			k.FillPct = std::clamp(k.FillPct, 0, 100);
 			_KillTests.push_back(k);
 		}
 		snprintf(key, sizeof(key), "IonStrike%d", i);
@@ -1678,6 +2373,45 @@ void Viewdiag_Configure(INIClass const & ini)
 			_TxTest.Frame = 0;
 		}
 		_TxTest.PlayMs = std::clamp(_TxTest.PlayMs, 200, 20000);
+		_EmpDemo = {};
+		ini.Get_String("Benchmark", "EmpDemo", "", text, sizeof(text));
+		if (text[0] != 0 && sscanf(text, "%d:%d:%d:%d:%d", &_EmpDemo.Frame, &_EmpDemo.X, &_EmpDemo.Y, &_EmpDemo.Spread, &_EmpDemo.Duration) != 5) {
+			_EmpDemo.Frame = 0;
+		}
+		_NukeDemo = {};
+		ini.Get_String("Benchmark", "NukeDemo", "", text, sizeof(text));
+		if (text[0] != 0) {
+			int const n = sscanf(text, "%d:%d:%d:%d:%d", &_NukeDemo.Frame, &_NukeDemo.X, &_NukeDemo.Y, &_NukeDemo.Radius, &_NukeDemo.Damage);
+			if (n < 3) {
+				_NukeDemo.Frame = 0;
+			} else {
+				if (n < 4) {
+					_NukeDemo.Radius = NukeFxMath::DEFAULT_RADIUS_CELLS;
+				}
+				if (n < 5) {
+					_NukeDemo.Damage = NukeFxMath::DEFAULT_PEAK_DAMAGE;
+				}
+				_NukeDemo.Radius = std::clamp(_NukeDemo.Radius, 3, 25);
+				_NukeDemo.Damage = std::clamp(_NukeDemo.Damage, 0, 5000);
+			}
+		}
+		_LiqTibDemo = {};
+		ini.Get_String("Benchmark", "LiquidTibDemo", "", text, sizeof(text));
+		if (text[0] != 0) {
+			int const n = sscanf(text, "%d:%d:%d:%d:%d", &_LiqTibDemo.Frame, &_LiqTibDemo.X, &_LiqTibDemo.Y, &_LiqTibDemo.Radius, &_LiqTibDemo.Damage);
+			if (n < 3) {
+				_LiqTibDemo.Frame = 0;
+			} else {
+				if (n < 4) {
+					_LiqTibDemo.Radius = LiqTibFxMath::DEFAULT_RADIUS_CELLS;
+				}
+				if (n < 5) {
+					_LiqTibDemo.Damage = LiqTibFxMath::DEFAULT_PEAK_DAMAGE;
+				}
+				_LiqTibDemo.Radius = std::clamp(_LiqTibDemo.Radius, 3, 25);
+				_LiqTibDemo.Damage = std::clamp(_LiqTibDemo.Damage, 0, 5000);
+			}
+		}
 		_GroundShift = {};
 		ini.Get_String("Benchmark", "GroundShift", "", text, sizeof(text));
 		if (text[0] != 0 && sscanf(text, "%d:%d:%d:%d:%d", &_GroundShift.Frame, &_GroundShift.X, &_GroundShift.Y, &_GroundShift.Radius, &_GroundShift.Levels) != 5) {
@@ -2260,8 +2994,14 @@ static void Log_Voice_Seeds(char const * when)
 void Viewdiag_Tick(void)
 {
 	Regress_Bench_Tick();
+	Flare_Showcase_Tick();
 	Campaign_Probe_Tick();
 	Mission_Start_Probe_Tick();
+	for (std::pair<int, int> const & at : _EffectsOffAt) {
+		if ((int)Frame >= at.first) {
+			_EffectsOff = at.second;
+		}
+	}
 	if (_CheatFlags != 0 && Frame == _CheatFrame) {
 		Cheats::Bench_Turn_On(_CheatFlags);
 	}
@@ -2307,6 +3047,11 @@ void Viewdiag_Tick(void)
 			Options.HdrOutput = std::clamp(_HdrToggleTo[i], 0, 2);
 			Video_Apply_Display_Options();
 			DebugString("[VIEWDIAG] HDR output setting %d at frame %d\n", Options.HdrOutput, (int)Frame);
+		}
+		if (_HdToggleAt[i] > 0 && Frame == _HdToggleAt[i] && Options.HdArtwork != (_HdToggleTo[i] != 0)) {
+			Options.HdArtwork = _HdToggleTo[i] != 0;
+			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			DebugString("[VIEWDIAG] HD artwork %d at frame %d\n", Options.HdArtwork ? 1 : 0, (int)Frame);
 		}
 	}
 	if (_HudTabCycle > 0 && Frame >= _HudTabCycle && ((Frame - _HudTabCycle) % 60) == 0) {
@@ -3015,6 +3760,104 @@ void Viewdiag_Tick(void)
 			DebugString("[VIEWDIAG] face made %s at %d,%d dir=%d\n", t.Type, t.X, t.Y, t.Dir & 255);
 		} else if (unit != NULL) {
 			delete unit;
+		}
+	}
+	for (FlyTest const & t : _FlyTests) {
+		if (PlayerPtr == NULL || Frame != t.Frame) continue;
+		AircraftType const id = AircraftTypeClass::From_Name(t.Type);
+		if (id == AIRCRAFT_NONE) continue;
+		AircraftClass * craft = (AircraftClass *)AircraftTypes[(int)id]->Create_One_Of(PlayerPtr);
+		if (craft == NULL) continue;
+		UnitType const load = UnitTypeClass::From_Name(t.Cargo);
+		if (load != UNIT_NONE) {
+			UnitClass * unit = (UnitClass *)UnitTypes[(int)load]->Create_One_Of(PlayerPtr);
+			if (unit != NULL) {
+				unit->IsInTransport = true;
+				craft->Cargo.Attach(unit);
+			}
+		}
+		Coord from(Cell(t.X, t.Y), 0);
+		Coord const to(Cell(t.ToX, t.ToY), 0);
+		from.Z = Map.Get_Height_GL(from) + craft->TClass->Flight_Level();
+		Dir256 const facing = (t.X == t.ToX && t.Y == t.ToY) ? DIR_E : (Dir256)(DirType(std::atan2((double)(from.Y - to.Y), (double)(to.X - from.X))).Round_To_256() & 255);
+		if (craft->Unlimbo(from, facing)) {
+			craft->Assign_Mission(MISSION_MOVE);
+			craft->Assign_Destination(&Map[Cell(t.ToX, t.ToY)]);
+			craft->Commence();
+			DebugString("[VIEWDIAG] fly %s over %d,%d height=%d cargo=%s\n", t.Type, t.X, t.Y, (int)craft->HeightAGL, t.Cargo);
+		} else {
+			delete craft;
+		}
+	}
+	for (AirOrder const & t : _AirOrders) {
+		if (PlayerPtr == NULL || Frame != t.Frame) continue;
+		AircraftClass * craft = NULL;
+		for (int index = 0, which = 0; index < Aircraft.Count() && craft == NULL; index++) {
+			AircraftClass * const each = Aircraft[index];
+			if (each != NULL && each->IsActive && !each->IsInLimbo && each->House == PlayerPtr && _stricmp(each->Class->IniName.c_str(), t.Type) == 0 && which++ == t.Which) {
+				craft = each;
+			}
+		}
+		if (craft == NULL) {
+			DebugString("[VIEWDIAG] air %s#%d is not there\n", t.Type, t.Which);
+			continue;
+		}
+		Cell const cell(t.X, t.Y);
+		TechnoClass * there = Map[cell].Cell_Techno();
+		if (there == craft) there = Map[cell].Cell_Building();
+		int action = -1;
+		size_t const queued = OutList.size();
+		if (strcmp(t.Order, "in") == 0) {
+			action = 0;
+			for (int index = 0; index < Infantry.Count(); index++) {
+				InfantryClass * soldier = Infantry[index];
+				if (soldier == NULL || !soldier->IsActive || soldier->IsInLimbo || soldier->House != PlayerPtr) continue;
+				Cell const at = soldier->Center_Coord().As_Cell();
+				if (std::max(std::abs(at.X - cell.X), std::abs(at.Y - cell.Y)) <= 4 && soldier->Active_Click_With(soldier->What_Action(craft, false), craft, false)) {
+					action++;
+				}
+			}
+		} else if (strcmp(t.Order, "out") == 0) {
+			craft->Player_Assign_Mission(MISSION_UNLOAD, NULL, NULL);
+		} else if (strcmp(t.Order, "fire") == 0) {
+			craft->Player_Assign_Mission(MISSION_ATTACK, there != NULL ? (AbstractClass *)there : (AbstractClass *)&Map[cell], NULL);
+		} else if (strcmp(t.Order, "on") == 0 && there != NULL) {
+			action = (int)craft->What_Action(there, false);
+			craft->Active_Click_With((ActionType)action, there, false);
+		} else {
+			action = (int)craft->What_Action(cell, false, false);
+			craft->Active_Click_With((ActionType)action, cell, false);
+		}
+		// Carried out here: a bench run takes no orders from the list of the player's own.
+		int orders = 0;
+		for (; OutList.size() > queued; orders++) {
+			EventClass event = OutList[queued];
+			OutList.erase(OutList.begin() + queued);
+			event.Execute();
+		}
+		DebugString("[VIEWDIAG] air %s#%d %s %d,%d on %s action=%d orders=%d mission=%d next=%d going=%d height=%d\n", t.Type, t.Which, t.Order, t.X, t.Y,
+			there != NULL ? there->TClass->IniName.c_str() : "ground", action, orders, (int)craft->Mission, (int)craft->MissionQueue, (int)(craft->NavCom != NULL), (int)craft->HeightAGL);
+	}
+	if (_DumpCell.X > 0 && (_DumpHome ? Frame == 30 : Frame > 12)) {
+		UnitClass * unit = Map[_DumpCell].Cell_Unit(false);
+		if (unit != NULL && unit->Class->IsToHarvest) {
+			if (_DumpHome) {
+				unit->Storage.Increase_Amount(unit->Class->Capacity, 0);
+				unit->Assign_Mission(MISSION_HARVEST);
+			} else {
+				unit->IsDumping = true;
+			}
+		}
+	}
+	for (WreckTest const & t : _WreckTests) {
+		if (PlayerPtr == NULL || Frame != t.Frame) continue;
+		for (int index = 0; index < Technos.Count(); index++) {
+			TechnoClass * techno = Technos[index];
+			if (techno == NULL || !techno->IsActive || techno->IsInLimbo || techno->House != PlayerPtr || _stricmp(techno->TClass->IniName.c_str(), t.Type) != 0) continue;
+			int damage = techno->Strength + 1;
+			ResultType const r = techno->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
+			DebugString("[VIEWDIAG] wreck %s result=%d\n", t.Type, (int)r);
+			break;
 		}
 	}
 	if (_ForceFirestorm && Frame == 30) {
@@ -3886,6 +4729,7 @@ void Viewdiag_Tick(void)
 		_SaveLoad.LoadDone = true;
 		int const ask_frame = (int)Frame;
 		_ArmedIndex = -1;
+		Clear_Active_Playthrough_Run();	// Read as from the main menu: the save may be another run's.
 		bool const ok = Load_Game("_BENCH_CAMP.SAV");
 		if (_RevealAll) {
 			_Revealed = false;
@@ -4100,11 +4944,50 @@ void Viewdiag_Tick(void)
 		}
 	}
 	for (KillTest const & k : _KillTests) {
+		if (!Map.In_Radar(Cell(k.X, k.Y))) continue;
+		auto find_target = [&]() -> TechnoClass * {
+			BuildingClass * b = Map[Cell(k.X, k.Y)].Cell_Building();
+			if (b != NULL && b->IsActive && !b->IsInLimbo && b->Strength > 0) return b;
+			UnitClass * best_u = NULL;
+			int best_d = 512;
+			Coord const c0 = Cell(k.X, k.Y).As_Coord();
+			for (int ui = 0; ui < Units.Count(); ui++) {
+				UnitClass * u = Units[ui];
+				if (u == NULL || !u->IsActive || u->IsInLimbo || u->Strength <= 0) continue;
+				int const d = Point2D(u->Center_Coord().X, u->Center_Coord().Y).Distance_To(Point2D(c0.X, c0.Y));
+				if (d < best_d) { best_d = d; best_u = u; }
+			}
+			return best_u;
+		};
+		auto fill_target = [&](TechnoClass * t) {
+			if (t == NULL || k.FillPct <= 0 || k.TibSlot < 0) return;
+			StorageClass * st = (t->RTTI == RTTI_BUILDING) ? &static_cast<BuildingClass *>(t)->Storage
+				: (t->RTTI == RTTI_UNIT ? &static_cast<UnitClass *>(t)->Storage : NULL);
+			int const cap = (t->RTTI == RTTI_BUILDING) ? static_cast<BuildingClass *>(t)->Class->Capacity
+				: (t->RTTI == RTTI_UNIT ? static_cast<UnitClass *>(t)->Class->Capacity : 0);
+			if (st == NULL || cap <= 0) return;
+			int const want = cap * k.FillPct / 100 - st->Get_Total_Amount();
+			if (want > 0) {
+				if (k.TibSlot == 2) {
+					st->Increase_Amount(want - want / 2, 0);
+					st->Increase_Amount(want / 2, 1);
+				} else {
+					st->Increase_Amount(want, std::clamp(k.TibSlot, 0, 3));
+				}
+			}
+		};
+		if (Frame == 25 && k.FillPct > 0) {
+			fill_target(find_target());
+		}
 		if (Frame != k.Frame) continue;
-		BuildingClass * building = Map.In_Radar(Cell(k.X, k.Y)) ? Map[Cell(k.X, k.Y)].Cell_Building() : NULL;
-		int damage = (building != NULL) ? (int)building->Strength : 0;
-		ResultType const r = (building != NULL && damage > 0) ? building->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true) : RESULT_NONE;
-		DebugString("[VIEWDIAG] kill structure at %d,%d: %s result=%d\n", k.X, k.Y, building != NULL ? building->Class->IniName.c_str() : "none", (int)r);
+		if (StartDelivery::Is_Active()) {
+			StartDelivery::Reset();
+		}
+		TechnoClass * target = find_target();
+		fill_target(target);
+		int damage = (target != NULL) ? ((int)target->Strength + 500) : 0;
+		ResultType const r = (target != NULL && damage > 0) ? target->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true) : RESULT_NONE;
+		DebugString("[VIEWDIAG] kill target at %d,%d: %s result=%d\n", k.X, k.Y, target != NULL ? target->TClass->IniName.c_str() : "none", (int)r);
 	}
 	for (JumpjetTest & j : _JumpjetTests) {
 		if (PlayerPtr == NULL) break;
@@ -4261,7 +5144,7 @@ void Viewdiag_Tick(void)
 		}
 		DebugString("[VIEWDIAG] upgrade %s at %d,%d frame=%d: %s\n", t.Type, t.X, t.Y, (int)Frame, done ? "installed" : "refused");
 	}
-	if (_VisualModeToggleAt > 0 && Frame == _VisualModeToggleAt) {
+	if (Frame > 0 && (Frame == _VisualModeToggleAt[0] || Frame == _VisualModeToggleAt[1])) {
 		Toggle_Visual_Mode();
 		DebugString("[VIEWDIAG] visual mode toggled frame=%d\n", (int)Frame);
 	}
@@ -4513,6 +5396,9 @@ void Viewdiag_Tick(void)
 				(int)Frame, (int)at.X, (int)at.Y, (int)here.ITType, (int)here.SubTile, (int)here.Height, (int)here.Ramp, (int)here.Land_Type(), (int)here.Passability,
 				here.Is_Clear_To_Build() ? 1 : 0, here.IsMapped ? 1 : 0, here.IsVisible ? 1 : 0, here.Is_Half_Cliff_Rock() ? 1 : 0, here.Is_Behind_Half_Cliff() ? 1 : 0,
 				techno != NULL ? techno->Class_Of()->Name() : "none");
+			if (Frame == _CellProbeFrame) {
+				Ambience::Log_Environment(at);
+			}
 		}
 	}
 	if (_Shots.empty() || TacticalMap == NULL) {
@@ -4684,6 +5570,12 @@ int Viewdiag_Contact_Debug(void)
 }
 
 
+int Viewdiag_Soft_Terrain(void)
+{
+	return(_SoftTerrain);
+}
+
+
 int Viewdiag_Reflect_Debug(void)
 {
 	return(_ReflectDebug);
@@ -4743,6 +5635,18 @@ int Viewdiag_Hud_Weather_Cycle(void)
 int Viewdiag_Effects_Off(void)
 {
 	return(_EffectsOff);
+}
+
+
+int Viewdiag_Gas_Haste(void)
+{
+	return(_GasHaste);
+}
+
+
+bool Viewdiag_Gas_Log(void)
+{
+	return(_IsGasLog);
 }
 
 

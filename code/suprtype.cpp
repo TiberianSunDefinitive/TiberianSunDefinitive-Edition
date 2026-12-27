@@ -31,6 +31,7 @@
 #include "startdelivery.h"
 #include "super.h"
 #include "supportcheck.h"
+#include "vehdroppod.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "house.h"
@@ -77,6 +78,24 @@ static int Read_Number_List(CCINIClass const & ini, char const * section, char c
 
 
 // UpgradeScore=, UpgradeStrength=, UpgradeArea=: one entry per level above the first.
+static ShapeSet const * Load_Nod_Cameo_Data(TStringID<24> const & stem)
+{
+	char const * name = (char const *)stem;
+	if (name == NULL || name[0] == '\0') {
+		return(NULL);
+	}
+	char fullname[_MAX_FNAME + _MAX_EXT];
+	_makepath(fullname, NULL, NULL, name, ".SHP");
+	return((ShapeSet const *)MFCD::Retrieve_Or_Loose(fullname));
+}
+
+
+static bool House_Uses_Nod_Cameo(HouseClass const * house)
+{
+	return(house != NULL && (house->ActLike == HOUSE_BAD || (house->Class != NULL && (house->Class->Side == SIDE_NOD || house->Class->House == HOUSE_BAD))));
+}
+
+
 static void Read_Upgrades(CCINIClass const & ini, char const * section, SuperWeaponTypeClass & type)
 {
 	int const max = SuperWeaponTypeClass::UPGRADE_MAX;
@@ -123,7 +142,8 @@ SuperWeaponType Special_From_Name(char const * name)
 		"SupportDrop",
 		"AirRaid",
 		"RadarScan",
-		"SeedTiberium"
+		"SeedTiberium",
+		"IllumFlare"
 	};
 
 	for (int i = SUPER_FIRST; i < SUPER_COUNT; i++) {
@@ -155,10 +175,12 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	Weapon(NULL),
 	RechargeTime(4500),
 	CameoData(NULL),
+	NodCameoData(NULL),
 	Action(ACTION_NONE),
 	ActionOutOfRange(ACTION_NONE),
 	AuxBuilding(NULL),
 	SidebarImage(),
+	NodSidebarImage(),
 	UseChargeDrain(false),
 	IsPowered(true),
 	IsManualControl(false),
@@ -170,6 +192,8 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	AircraftCount(1),
 	Transport(NULL),
 	Payload(),
+	DropPodPickCount(0),
+	DropPodElite(false),
 	RevealRadius(0),
 	RevealWaveFrames(ScanWave::FRAMES_UNSET),
 	RevealWaveMs(ScanWave::DEFAULT_MS),
@@ -232,6 +256,7 @@ void SuperWeaponTypeClass::Post_Load(void)
 	if (CameoData == NULL) {
 		CameoData = (ShapeSet *)MFCD::Retrieve("XXICON.SHP");
 	}
+	NodCameoData = Load_Nod_Cameo_Data(NodSidebarImage);
 }
 
 
@@ -338,6 +363,10 @@ void SuperWeaponTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsSupportPower);
 	crc(AircraftCount);
 	crc(Payload.Count());
+	if (DropPodPickCount > 0 || DropPodElite) {
+		crc(DropPodPickCount);
+		crc(DropPodElite);
+	}
 	crc(RevealRadius);
 	crc(RevealWaveFrames);
 	crc(RevealWaveMs);
@@ -415,6 +444,8 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		AircraftCount = std::clamp(ini.Get_Int(IniName, "AircraftCount", AircraftCount), 1, 10);
 		Transport = Techno_Type_Named(ini, IniName, "Transport", Transport);
 		Payload = ini.Get_TechnoType_List(IniName, "Payload", Payload);
+		DropPodPickCount = VehDropPod::Clamp_Pick_Count(ini.Get_Int(IniName, "DropPodPickCount", DropPodPickCount));
+		DropPodElite = ini.Get_Bool(IniName, "DropPodElite", DropPodElite);
 		RevealRadius = std::clamp(ini.Get_Int(IniName, "RevealRadius", RevealRadius), 0, 10);
 		bool const has_wave_seconds = ini.Is_Present(IniName, "RevealWaveSeconds");
 		bool const has_wave_frames = ini.Is_Present(IniName, "RevealWaveFrames");
@@ -445,7 +476,7 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		AreaRadius = std::clamp(ini.Get_Int(IniName, "AreaRadius", AreaRadius), -1, 10);
 		Read_Upgrades(ini, IniName, *this);
 
-		float recharge = ini.Get_Float(IniName, "RechargeTime");
+		double recharge = ini.Get_Float(IniName, "RechargeTime");
 		if (recharge != 0.0) {
 			RechargeTime = recharge * TICKS_PER_MINUTE;
 		}
@@ -458,6 +489,9 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		if (CameoData == NULL) {
 			CameoData = (ShapeSet *)MFCD::Retrieve("XXICON.SHP");
 		}
+
+		ini.Get_String(IniName, "NodSidebarImage", NodSidebarImage);
+		NodCameoData = Load_Nod_Cameo_Data(NodSidebarImage);
 
 		return(true);
 	}
@@ -477,6 +511,12 @@ bool SuperWeaponTypeClass::Shows_In_Alert_List(void) const
 /// <summary>
 /// Re-reads ShowInAlertList= for every type after a load, since the flag is not saved.
 /// </summary>
+bool SuperWeaponTypeClass::Has_Drop_Pod_Payload(void) const
+{
+	return(Type == SUPER_DROP_PODS && VehDropPod::Has_Custom_Payload(Payload.Count()));
+}
+
+
 void Super_Read_Alert_List_Flags(CCINIClass const & ini)
 {
 	for (int index = 0; index < SuperWeaponTypes.Count(); index++) {
@@ -486,12 +526,45 @@ void Super_Read_Alert_List_Flags(CCINIClass const & ini)
 }
 
 
+void Super_Read_Drop_Pod_Rules(CCINIClass const & ini)
+{
+	for (int index = 0; index < SuperWeaponTypes.Count(); index++) {
+		SuperWeaponTypeClass * type = SuperWeaponTypes[index];
+		if (ini.Is_Present(type->IniName)) {
+			type->DropPodPickCount = VehDropPod::Clamp_Pick_Count(ini.Get_Int(type->IniName, "DropPodPickCount", type->DropPodPickCount));
+			type->DropPodElite = ini.Get_Bool(type->IniName, "DropPodElite", type->DropPodElite);
+		}
+	}
+}
+
+
 void SuperWeaponTypeClass::Read_Local_Presentation(CCINIClass const & ini)
 {
 	if (ini.Is_Present(IniName)) {
 		ActionOutOfRange = ini.Get_ActionType(IniName, "ActionOutOfRange", ActionOutOfRange);
 		IsShowTimer = ini.Get_Bool(IniName, "ShowTimer", IsShowTimer);
+		ini.Get_String(IniName, "NodSidebarImage", NodSidebarImage);
+		NodCameoData = Load_Nod_Cameo_Data(NodSidebarImage);
 	}
+}
+
+
+char const * SuperWeaponTypeClass::Sidebar_Image_For_House(HouseClass const * house) const
+{
+	char const * nod_name = (char const *)NodSidebarImage;
+	if (House_Uses_Nod_Cameo(house) && nod_name != NULL && nod_name[0] != '\0') {
+		return(nod_name);
+	}
+	return((char const *)SidebarImage);
+}
+
+
+ShapeSet const * SuperWeaponTypeClass::Cameo_For_House(HouseClass const * house) const
+{
+	if (House_Uses_Nod_Cameo(house) && NodCameoData != NULL) {
+		return(NodCameoData);
+	}
+	return(CameoData);
 }
 
 
@@ -586,6 +659,12 @@ int SuperWeaponTypeClass::Support_Refusal(Cell const & cell, HouseClass const * 
 		}
 		// A tunnelling transport surfaces where it lands; an aircraft sets down.
 		return(Transport->RTTI == RTTI_AIRCRAFTTYPE ? SupportCheck::REFUSE_NO_LANDING : SupportCheck::REFUSE_NO_SURFACE);
+	}
+	if (Has_Drop_Pod_Payload()) {
+		if (SuperClass::Drop_Pod_Landing_Cell(this, cell) != CELL_NONE) {
+			return(SupportCheck::REFUSE_NONE);
+		}
+		return(SupportCheck::REFUSE_NO_LANDING);
 	}
 	if (Type == SUPER_SEED_TIBERIUM) {
 		int const radius = Area_Radius(house);
@@ -696,6 +775,9 @@ int SuperWeaponTypeClass::Area_Radius(void) const
 	if (Type == SUPER_RADAR_SCAN) {
 		return(RevealRadius);
 	}
+	if (Type == SUPER_ILLUM_FLARE) {
+		return(RevealRadius > 0 ? RevealRadius : 5);
+	}
 	if (Type == SUPER_SEED_TIBERIUM) {
 		WarheadTypeClass const * warhead = Seed_Warhead();
 		if (warhead != NULL) {
@@ -708,6 +790,7 @@ int SuperWeaponTypeClass::Area_Radius(void) const
 	switch (Type) {
 		case SUPER_AIR_RAID: return(3);
 		case SUPER_SUPPORT_DROP: return(3);
+		case SUPER_DROP_PODS: return(Has_Drop_Pod_Payload() ? 3 : 0);
 		case SUPER_SEED_TIBERIUM: return(2);
 		default: return(0);
 	}
@@ -867,7 +950,7 @@ bool SuperWeaponTypeClass::Can_Target_EM_Pulse(Cell const & cell, ObjectClass co
 
 ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * object)
 {
-	if (IsSupportPower) {
+	if (IsSupportPower || Has_Drop_Pod_Payload()) {
 		return(Cursor_Refusal(cell) == SupportCheck::REFUSE_NONE ? Action : ACTION_SUPPORT_NO);
 	}
 

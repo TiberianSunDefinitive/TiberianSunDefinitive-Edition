@@ -16,41 +16,58 @@
 #include "_tactica.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "airharv.h"
+#include "airharvloco.h"
 #include "aivision.h"
+#include "anim.h"
+#include "animtype.h"
 #include "building.h"
 #include "builtype.h"
 #include "bullettype.h"
 #include "cell.h"
+#include "combat.h"
+#include "crc.h"
 #include "dbgprint.h"
 #include "factory.h"
 #include "fly.h"
+#include "flightdynamics.h"
 #include "event.h"
 #include "foot.h"
+#include "frameprof.h"
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
+#include "hover.h"
 #include "infantry.h"
+#include "infantryphysics.h"
 #include "infatype.h"
 #include "ini.h"
 #include "inline.h"
+#include "jumpjet.h"
 #include "observerview.h"
+#include "overtype.h"
 #include "queue.h"
 #include "rules.h"
 #include "saveload.h"
 #include "scenario.h"
 #include "session.h"
+#include "startdelivery.h"
 #include "standplayer.h"
 #include "super.h"
 #include "suprtype.h"
 #include "tactical.h"
 #include "unit.h"
 #include "unittype.h"
+#include "warhead.h"
+#include "vehicledynamics.h"
 #include "weapon.h"
 
 #include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <vector>
+
+#include <psapi.h>
 
 
 namespace {
@@ -72,7 +89,59 @@ int _WatchIndex = 0;
 int _RowReach = 0;		// RowReach=n: a colour row moves a thing up to n cells down or up the screen to level ground.
 int _LogEvery = 0;
 bool _AIWatch = false;		// AIWatch=yes: the decision log's measurement lines (ailog.h); log only.
-bool _HtolTest = false;
+	bool _HtolTest = false;
+	bool _InfPhysTest = false;
+int _InfPhysOverride = -1;
+int _InfPhysStage = 0;
+int _InfPhysTimer = 0;
+Cell _InfPhysPatch = CELL_NONE;
+int _InfPhysVehId = -1;
+int _InfPhysIdA = -1;
+int _InfPhysIdB = -1;
+int _InfPhysIdC = -1;
+int _InfPhysStartYA = 0;
+int _InfPhysStartYB = 0;
+int _InfPhysStartYC = 0;
+int _InfPhysAllyPrevX = 0;
+int _InfPhysAllyPrevY = 0;
+int _InfPhysAllyMaxStep = 0;
+int _InfPhysStartHpA = 0;
+int _InfPhysStartHpB = 0;
+int _InfPhysStartHpC = 0;
+bool _InfPhysSawKbA = false;
+bool _InfPhysSawKbB = false;
+bool _InfPhysSpawned = false;
+bool _InfPhysSaved = false;
+bool _InfPhysReloadedKb = false;
+bool _InfPhysPass[4] = { false, false, false, false };
+bool _FlightTest = false;
+bool _VehicleTest = false;
+int _VehStage = 0;
+int _VehTimer = 0;
+int _VehIds[5] = { -1, -1, -1, -1, -1 };	// 0=BGGY, 1=TTNK, 2=HARV, 3=HVR, 4=MMCH
+int _VehFoeId = -1;
+int _VehMaxHoverDrift = 0;
+int _VehMovedMask = 0;
+int _VehSavedDriftX = 0;
+int _VehSavedDriftY = 0;
+bool _VehSavedHasDyn = false;
+bool _VehSavedLoaded = false;
+Cell _VehWayA = CELL_NONE;
+Cell _VehWayB = CELL_NONE;
+bool _AirHarvTest = false;
+int _AirHarvStage = 0;
+int _AirHarvTimer = 0;
+int _AirHarvRigId = -1;
+int _AirHarvUnitId = -1;
+int _AirHarvUnit2Id = -1;
+int _AirHarvCreditsBefore = 0;
+bool _AirHarvSawAirOut = false;
+bool _AirHarvSawWheelHarv = false;
+bool _AirHarvSaved = false;
+bool _AirHarvLoaded = false;
+bool _AirHarvSawHoverWait = false;
+bool _BiteLog = false;		// BiteLog=yes: Benchplay_Bite writes its line; log only.
+int _MapCostFrame = -1;
 int _SaveLoad[4] = { -1, -1, -1, -1 };	// SaveLoad<n>=frame (bench only): save and reload the game on that frame, then find the Go units again by ID.
 int _HtolStage = 0;
 int _HtolTimer = 0;
@@ -89,6 +158,29 @@ bool _HtolLoaded = false;
 bool _HtolSpawnedOrca = false;
 bool _HtolSpawnedFoe = false;
 Coord _HtolRollOrigin = COORD_NONE;
+int _FlightStage = 0;
+int _FlightTimer = 0;
+int _FlightOrcaIds[4] = { -1, -1, -1, -1 };
+int _FlightPadIds[4] = { -1, -1, -1, -1 };
+int _FlightJumpjetIds[3] = { -1, -1, -1 };
+int _FlightCarryId = -1;
+int _FlightTankId = -1;
+int _FlightCrashId = -1;
+int _FlightBestMinPair = 0;
+int _FlightBestMaxPair = 0;
+int _FlightCruiseTicks = 0;
+int _FlightDockSettle = 0;
+int _FlightCrashMaxPerp = 0;
+int _FlightCrashFwdX = 0;
+int _FlightCrashFwdY = 0;
+bool _FlightCarryOrdered = false;
+bool _FlightCarryToted = false;
+Coord _FlightCrashOrigin = COORD_NONE;
+Coord _FlightCrashLast = COORD_NONE;
+Cell _FlightTargetCell = CELL_NONE;
+bool _FlightSaved = false;
+bool _FlightLoaded = false;
+bool _FlightCrashStarted = false;
 
 // Go<n>=TYPE:fromX:fromY:toX:toY:frame[:stance] (bench only): a unit, soldier or aircraft of the local house made at
 // frame 10 near from and given a move order to the cell at frame, through the same Move_Order a click uses; the
@@ -322,7 +414,7 @@ BuildingClass * Stand_Building(BuildingTypeClass * type, Cell const & want, int 
 				for (int y = 0; y < height && vacant; y++) {
 					for (int x = 0; x < width && vacant; x++) {
 						CellClass const & cell = Map[Cell(at.X + x, at.Y + y)];
-						vacant = cell.Cell_Occupier() == NULL && cell.Cell_Occupier(true) == NULL;
+						vacant = cell.Cell_Solid_Occupier() == NULL && cell.Cell_Occupier(true) == NULL;
 					}
 				}
 				if (!vacant) continue;
@@ -584,6 +676,33 @@ void Log_Defence_Targets(void)
 }
 
 
+// BiteLog: every wall and structure within three cells of a local vehicle with a contact weapon. Reads game state only.
+void Log_Bite_Surroundings(void)
+{
+	for (int index = 0; index < Units.Count(); index++) {
+		UnitClass const * unit = Units[index];
+		if (unit == NULL || unit->IsInLimbo || unit->House != PlayerPtr || !unit->Has_Contact_Tertiary()) continue;
+		Cell const at = unit->Center_Coord().As_Cell();
+		for (int dy = -3; dy <= 3; dy++) {
+			for (int dx = -3; dx <= 3; dx++) {
+				Cell const near_cell(at.X + dx, at.Y + dy);
+				if (!Map.In_Radar(near_cell)) continue;
+				CellClass const & cell = Map[near_cell];
+				if (cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay]->IsWall) {
+					DebugString("[BENCHPLAY] frame=%d near #%d wall %s at=%d,%d owner=%d damage=%d\n", (int)Frame, unit->Fetch_ID(),
+						OverlayTypes[cell.Overlay]->IniName.c_str(), (int)near_cell.X, (int)near_cell.Y, (int)cell.Owner, cell.OverlayData >> 4);
+				}
+				BuildingClass const * building = cell.Cell_Building();
+				if (building != NULL && building->PositionCell == near_cell) {
+					DebugString("[BENCHPLAY] frame=%d near #%d structure %s at=%d,%d owner=%d strength=%d\n", (int)Frame, unit->Fetch_ID(),
+						building->Class->Name(), (int)near_cell.X, (int)near_cell.Y, (int)building->House->HeapID, building->Strength);
+				}
+			}
+		}
+	}
+}
+
+
 void Site_Fire(void)
 {
 	BuildingClass * shooter = NULL;
@@ -821,8 +940,56 @@ void Benchplay_Configure(INIClass const & ini)
 		}
 	}
 	_RepairWatch = CELL_NONE;
+	_MapCostFrame = ini.Get_Int("Benchmark", "MapCost", -1);
 	_AIWatch = ini.Get_Bool("Benchmark", "AIWatch", false);
 	_HtolTest = ini.Get_Bool("Benchmark", "HtolTest", false);
+	_InfPhysTest = ini.Get_Bool("Benchmark", "InfantryPhysicsTest", false);
+	_InfPhysOverride = -1;
+	if (_InfPhysTest) {
+		_InfPhysOverride = 1;
+	} else {
+		char ip_val[16] = {};
+		ini.Get_String("Benchmark", "InfantryPhysics", "", ip_val, sizeof(ip_val));
+		if (ip_val[0] != '\0') {
+			if (_stricmp(ip_val, "yes") == 0 || _stricmp(ip_val, "true") == 0 || ip_val[0] == '1') {
+				_InfPhysOverride = 1;
+			} else if (_stricmp(ip_val, "no") == 0 || _stricmp(ip_val, "false") == 0 || ip_val[0] == '0') {
+				_InfPhysOverride = 0;
+			}
+		}
+	}
+	_InfPhysStage = 0;
+	_InfPhysTimer = 0;
+	_InfPhysPatch = CELL_NONE;
+	_InfPhysVehId = -1;
+	_InfPhysIdA = -1;
+	_InfPhysIdB = -1;
+	_InfPhysIdC = -1;
+	_InfPhysSawKbA = false;
+	_InfPhysSawKbB = false;
+	_InfPhysAllyPrevX = 0;
+	_InfPhysAllyPrevY = 0;
+	_InfPhysAllyMaxStep = 0;
+	_InfPhysSpawned = false;
+	_InfPhysSaved = false;
+	_InfPhysReloadedKb = false;
+	for (bool & p : _InfPhysPass) p = false;
+	_FlightTest = ini.Get_Bool("Benchmark", "FlightTest", false);
+	_VehicleTest = ini.Get_Bool("Benchmark", "VehicleTest", false);
+	_VehStage = 0;
+	_VehTimer = 0;
+	for (int & id : _VehIds) id = -1;
+	_VehFoeId = -1;
+	_VehMaxHoverDrift = 0;
+	_VehMovedMask = 0;
+	_VehSavedDriftX = 0;
+	_VehSavedDriftY = 0;
+	_VehSavedHasDyn = false;
+	_VehSavedLoaded = false;
+	_VehWayA = CELL_NONE;
+	_VehWayB = CELL_NONE;
+	_AirHarvTest = ini.Get_Bool("Benchmark", "AirHarvTest", false);
+	_BiteLog = ini.Get_Bool("Benchmark", "BiteLog", false);
 	for (int index = 0; index < 4; index++) {
 		char key[32];
 		std::snprintf(key, sizeof(key), "SaveLoad%d", index);
@@ -843,6 +1010,472 @@ void Benchplay_Configure(INIClass const & ini)
 	_HtolSpawnedOrca = false;
 	_HtolSpawnedFoe = false;
 	_HtolRollOrigin = COORD_NONE;
+	_FlightStage = 0;
+	_FlightTimer = 0;
+	for (int & id : _FlightOrcaIds) id = -1;
+	for (int & id : _FlightPadIds) id = -1;
+	for (int & id : _FlightJumpjetIds) id = -1;
+	_FlightCarryId = -1;
+	_FlightTankId = -1;
+	_FlightCrashId = -1;
+	_FlightBestMinPair = 0;
+	_FlightBestMaxPair = 0;
+	_FlightCruiseTicks = 0;
+	_FlightDockSettle = 0;
+	_FlightCrashMaxPerp = 0;
+	_FlightCrashFwdX = 0;
+	_FlightCrashFwdY = 0;
+	_FlightCarryOrdered = false;
+	_FlightCarryToted = false;
+	_FlightCrashOrigin = COORD_NONE;
+	_FlightCrashLast = COORD_NONE;
+	_FlightTargetCell = CELL_NONE;
+	_FlightSaved = false;
+	_FlightLoaded = false;
+	_FlightCrashStarted = false;
+	_AirHarvStage = 0;
+	_AirHarvTimer = 0;
+	_AirHarvRigId = -1;
+	_AirHarvUnitId = -1;
+	_AirHarvUnit2Id = -1;
+	_AirHarvCreditsBefore = 0;
+	_AirHarvSawAirOut = false;
+	_AirHarvSawWheelHarv = false;
+	_AirHarvSaved = false;
+	_AirHarvLoaded = false;
+	_AirHarvSawHoverWait = false;
+}
+
+static UnitClass * InfPhys_Find_Unit(int id)
+{
+	if (id < 0) return(NULL);
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass * u = Units[i];
+		if (u != NULL && u->IsActive && !u->IsInLimbo && u->Fetch_ID() == id) return(u);
+	}
+	return(NULL);
+}
+
+static InfantryClass * InfPhys_Find_Infantry(int id)
+{
+	if (id < 0) return(NULL);
+	for (int i = 0; i < Infantry.Count(); i++) {
+		InfantryClass * inf = Infantry[i];
+		if (inf != NULL && inf->IsActive && !inf->IsInLimbo && inf->Fetch_ID() == id) return(inf);
+	}
+	return(NULL);
+}
+
+static bool InfPhys_Is_Flat_Clear(Cell const & origin, int w, int h)
+{
+	if (!Map.In_Local_Radar(origin)) return(false);
+	int const ref_h = Map[origin].Height;
+	for (int dy = 0; dy < h; dy++) {
+		for (int dx = 0; dx < w; dx++) {
+			Cell const c(origin.X + dx, origin.Y + dy);
+			if (!Map.In_Local_Radar(c)) return(false);
+			CellClass const & cell = Map[c];
+			if (cell.Height != ref_h || cell.Ramp != 0 || cell.IsUnderBridge) return(false);
+			LandType const lt = cell.Land_Type();
+			if (lt != LAND_CLEAR && lt != LAND_ROAD && lt != LAND_ROUGH) return(false);
+			if (cell.Cell_Building() != NULL || cell.Cell_Occupier(false) != NULL) return(false);
+			if (cell.Overlay != OVERLAY_NONE || cell.Flag.Occupy.Monolith) return(false);
+		}
+	}
+	return(true);
+}
+
+static Cell InfPhys_Find_Clear_Patch(void)
+{
+	Cell anchor = Cell(Map.LocalRect.X + Map.LocalRect.Width / 2, Map.LocalRect.Y + Map.LocalRect.Height / 2);
+	Stand_Start(anchor);
+	for (int ring = 0; ring <= 40; ring++) {
+		for (int dy = -ring; dy <= ring; dy++) {
+			for (int dx = -ring; dx <= ring; dx++) {
+				if (std::max(std::abs(dx), std::abs(dy)) != ring) continue;
+				Cell const origin(anchor.X + dx - 6, anchor.Y + dy - 3);
+				if (InfPhys_Is_Flat_Clear(origin, 14, 7)) {
+					return(origin);
+				}
+			}
+		}
+	}
+	return(CELL_NONE);
+}
+
+static UnitClass * InfPhys_Spawn_Unit(char const * name, HouseClass * house, Coord const & at, Dir256 dir)
+{
+	UnitType const id = UnitTypeClass::From_Name(name);
+	if (id == UNIT_NONE || house == NULL) return(NULL);
+	UnitClass * u = (UnitClass *)UnitTypes[(int)id]->Create_One_Of(house);
+	if (u == NULL) return(NULL);
+	ScenarioInit++;
+	bool const ok = u->Unlimbo(at, dir);
+	ScenarioInit--;
+	if (!ok) {
+		delete u;
+		return(NULL);
+	}
+	u->IsTeamRecruitable = false;
+	u->IsAutocreateRecruitable = false;
+	u->Stance = STANCE_HOLD_FIRE;
+	u->Assign_Mission(MISSION_GUARD);
+	return(u);
+}
+
+static InfantryClass * InfPhys_Spawn_Infantry(char const * name, HouseClass * house, Coord const & at, Dir256 dir)
+{
+	InfantryType const id = InfantryTypeClass::From_Name(name);
+	if (id == INFANTRY_NONE || house == NULL) return(NULL);
+	InfantryClass * inf = (InfantryClass *)InfantryTypes[(int)id]->Create_One_Of(house);
+	if (inf == NULL) return(NULL);
+	ScenarioInit++;
+	bool const ok = inf->Unlimbo(at, dir);
+	ScenarioInit--;
+	if (!ok) {
+		delete inf;
+		return(NULL);
+	}
+	inf->IsTeamRecruitable = false;
+	inf->IsAutocreateRecruitable = false;
+	inf->Assign_Mission(MISSION_SLEEP);
+	return(inf);
+}
+
+static Coord InfPhys_Cell_Coord(Cell const & base, int dx, int dy, int sub_x = 128, int sub_y = 128)
+{
+	Coord c((base.X + dx) * CELL_LEPTON + sub_x, (base.Y + dy) * CELL_LEPTON + sub_y, 0);
+	c.Z = Map.Get_Height_GL(c);
+	return(c);
+}
+
+static void InfPhys_Clear_Patch(Cell const & base)
+{
+	if (base == CELL_NONE) return;
+	for (int i = Units.Count() - 1; i >= 0; i--) {
+		UnitClass * u = Units[i];
+		if (u == NULL || !u->IsActive || u->IsInLimbo) continue;
+		Cell const c = u->Center_Coord().As_Cell();
+		if (c.X >= base.X - 4 && c.X <= base.X + 18 && c.Y >= base.Y - 4 && c.Y <= base.Y + 11) {
+			u->Mark(MARK_UP);
+			u->Limbo();
+			u->Delete_Me();
+		}
+	}
+	for (int i = Infantry.Count() - 1; i >= 0; i--) {
+		InfantryClass * inf = Infantry[i];
+		if (inf == NULL || !inf->IsActive || inf->IsInLimbo) continue;
+		Cell const c = inf->Center_Coord().As_Cell();
+		if (c.X >= base.X - 4 && c.X <= base.X + 18 && c.Y >= base.Y - 4 && c.Y <= base.Y + 11) {
+			inf->Mark(MARK_UP);
+			inf->Limbo();
+			inf->Delete_Me();
+		}
+	}
+	for (int y = base.Y - 2; y <= base.Y + 9; y++) {
+		for (int x = base.X - 2; x <= base.X + 16; x++) {
+			Cell const c(x, y);
+			if (!Map.In_Radar(c)) continue;
+			if (BuildingClass * b = Map[c].Cell_Building()) {
+				b->Mark(MARK_UP);
+				b->Limbo();
+				b->Delete_Me();
+			}
+			if (Map[c].Overlay != OVERLAY_NONE && OverlayTypes[Map[c].Overlay]->IsWall) {
+				Map[c].Overlay = OVERLAY_NONE;
+				Map[c].OverlayData = 0;
+				Map[c].Flag.Occupy.Monolith = 0;
+			}
+		}
+	}
+}
+
+static int InfPhys_Audit_Occupy_Bits(Cell const & base)
+{
+	if (base == CELL_NONE) return(-1);
+	int mismatch = 0;
+	for (int y = base.Y - 2; y <= base.Y + 9; y++) {
+		for (int x = base.X - 2; x <= base.X + 16; x++) {
+			Cell const c(x, y);
+			if (!Map.In_Radar(c)) continue;
+			CellClass const & cell = Map[c];
+			if (cell.IsUnderBridge || cell.Cell_Building() != NULL) continue;
+			unsigned char expected = 0;
+			bool skip = false;
+			for (int i = 0; i < Infantry.Count(); i++) {
+				InfantryClass const * inf = Infantry[i];
+				if (inf == NULL || !inf->IsActive || inf->IsInLimbo || !inf->IsDown || inf->Strength <= 0) continue;
+				if (inf->Center_Coord().As_Cell() != c) continue;
+				if (inf->Is_Knocked_Back() || (inf->Locomotion != NULL && inf->Locomotion->Is_Moving_Now())) {
+					skip = true;
+					break;
+				}
+				expected |= static_cast<unsigned char>(1u << CellClass::Spot_Index(inf->PositionCoord));
+			}
+			if (skip) continue;
+			unsigned char const actual = cell.Flag.Composite & 0x1C;
+			if (actual != (expected & 0x1C)) {
+				mismatch++;
+				DebugString("[INFPHYSTEST] occ_mismatch cell=%d,%d actual=0x%02x expected=0x%02x\n", x, y, (unsigned)actual, (unsigned)(expected & 0x1C));
+			}
+		}
+	}
+	return(mismatch);
+}
+
+static BuildingClass * Htol_Place_Instant_Building(HouseClass * house, char const * name, Cell fallback = CELL_NONE);
+
+static void Step_Infantry_Physics_Bench(void)
+{
+	if (_InfPhysStage >= 90 || PlayerPtr == NULL || Rival_House() == NULL || Frame < 20) {
+		return;
+	}
+	HouseClass * foe = Rival_House();
+	if (_InfPhysStage == 0 && (StartDelivery::Is_Shielded(PlayerPtr) || StartDelivery::Is_Shielded(foe))) {
+		return;
+	}
+
+	if (_InfPhysStage == 0) {
+		_InfPhysPatch = InfPhys_Find_Clear_Patch();
+		if (_InfPhysPatch == CELL_NONE) {
+			DebugString("[INFPHYSTEST] ERROR no clear patch ALL_PASSED=0\n");
+			_InfPhysStage = 99;
+			return;
+		}
+		if (TacticalMap != NULL) {
+			TacticalMap->Set_Tactical_Position(InfPhys_Cell_Coord(_InfPhysPatch, 6, 3));
+		}
+		InfPhys_Clear_Patch(_InfPhysPatch);
+		InfantryClass * e_center = InfPhys_Spawn_Infantry("E1", foe, InfPhys_Cell_Coord(_InfPhysPatch, 4, 3, 128, 128), DIR_W);
+		InfantryClass * e_fender = InfPhys_Spawn_Infantry("E1", foe, InfPhys_Cell_Coord(_InfPhysPatch, 5, 3, 128, 223), DIR_W);
+		UnitClass * mmch = InfPhys_Spawn_Unit("MMCH", PlayerPtr, InfPhys_Cell_Coord(_InfPhysPatch, 1, 3, 128, 128), DIR_E);
+		if (e_center == NULL || e_fender == NULL || mmch == NULL) {
+			DebugString("[INFPHYSTEST] ERROR stage=1 spawn failed ALL_PASSED=0\n");
+			_InfPhysStage = 99;
+			return;
+		}
+		_InfPhysVehId = mmch->Fetch_ID();
+		_InfPhysIdA = e_center->Fetch_ID();
+		_InfPhysIdB = e_fender->Fetch_ID();
+		_InfPhysStartYB = e_fender->PositionCoord.Y;
+		_InfPhysStartHpB = e_fender->Strength;
+		_InfPhysSawKbB = false;
+		Cell const dest(_InfPhysPatch.X + 10, _InfPhysPatch.Y + 3);
+		mmch->Assign_Mission(MISSION_MOVE);
+		mmch->Assign_Destination(&Map[dest]);
+		DebugString("[INFPHYSTEST] stage=1 start patch=%d,%d frame=%d rule_on=%d\n", (int)_InfPhysPatch.X, (int)_InfPhysPatch.Y, (int)Frame, (int)Rule->IsInfantryPhysics);
+		_InfPhysStage = 1;
+		_InfPhysTimer = 0;
+		return;
+	}
+
+	if (_InfPhysStage == 1) {
+		_InfPhysTimer++;
+		UnitClass * mmch = InfPhys_Find_Unit(_InfPhysVehId);
+		InfantryClass * e_fender = InfPhys_Find_Infantry(_InfPhysIdB);
+		if (e_fender != NULL && e_fender->Is_Knocked_Back()) _InfPhysSawKbB = true;
+		bool const arrived = (mmch == NULL) || (mmch->Center_Coord().As_Cell().X >= _InfPhysPatch.X + 8);
+		if (arrived || _InfPhysTimer >= 220) {
+			InfantryClass * e_center = InfPhys_Find_Infantry(_InfPhysIdA);
+			int const c_alive = (e_center != NULL && e_center->Strength > 0) ? 1 : 0;
+			int const f_alive = (e_fender != NULL && e_fender->Strength > 0) ? 1 : 0;
+			int const f_hp = e_fender != NULL ? e_fender->Strength : -1;
+			int const f_dy = e_fender != NULL ? (e_fender->PositionCoord.Y - _InfPhysStartYB) : 0;
+			int crush_corpse = 0;
+			Cell const crush_cell(_InfPhysPatch.X + 4, _InfPhysPatch.Y + 3);
+			for (int i = 0; i < Anims.Count(); i++) {
+				AnimClass const * a = Anims[i];
+				if (a == NULL || !a->IsActive || a->IsInLimbo) continue;
+				if (a->Center_Coord().As_Cell() != crush_cell) continue;
+				for (int j = 0; j < Rule->DeadBodies.Count(); j++) {
+					if (Rule->DeadBodies[j] == a->Class) {
+						crush_corpse++;
+						break;
+					}
+				}
+			}
+			_InfPhysPass[0] = (c_alive == 0) && (crush_corpse >= 1) && (f_alive == 1) && (f_hp < _InfPhysStartHpB) && (_InfPhysSawKbB || std::abs(f_dy) > 12);
+			DebugString("[INFPHYSTEST] stage=1 done frame=%d pass=%d center_alive=%d crush_corpse=%d fender_alive=%d fender_hp=%d/%d fender_dy=%d fender_kb=%d\n",
+				(int)Frame, (int)_InfPhysPass[0], c_alive, crush_corpse, f_alive, f_hp, _InfPhysStartHpB, f_dy, (int)_InfPhysSawKbB);
+
+			InfPhys_Clear_Patch(_InfPhysPatch);
+			UnitClass * bike = InfPhys_Spawn_Unit("BIKE", PlayerPtr, InfPhys_Cell_Coord(_InfPhysPatch, 1, 3, 128, 128), DIR_E);
+			if (bike == NULL) {
+				DebugString("[INFPHYSTEST] ERROR stage=2 spawn failed ALL_PASSED=0\n");
+				_InfPhysStage = 99;
+				return;
+			}
+			_InfPhysVehId = bike->Fetch_ID();
+			_InfPhysIdA = -1;
+			_InfPhysIdB = -1;
+			_InfPhysSawKbA = false;
+			_InfPhysSawKbB = false;
+			_InfPhysSpawned = false;
+			Cell const dest(_InfPhysPatch.X + 11, _InfPhysPatch.Y + 3);
+			bike->Assign_Mission(MISSION_MOVE);
+			bike->Assign_Destination(&Map[dest]);
+			DebugString("[INFPHYSTEST] stage=2 start frame=%d\n", (int)Frame);
+			_InfPhysStage = 2;
+			_InfPhysTimer = 0;
+		}
+		return;
+	}
+
+	if (_InfPhysStage == 2) {
+		_InfPhysTimer++;
+		UnitClass * bike = InfPhys_Find_Unit(_InfPhysVehId);
+		if (!_InfPhysSpawned && bike != NULL && bike->Center_Coord().As_Cell().X >= _InfPhysPatch.X + 2) {
+			InfantryClass * ally = InfPhys_Spawn_Infantry("E1", PlayerPtr, InfPhys_Cell_Coord(_InfPhysPatch, 5, 3, 128, 128), DIR_W);
+			InfantryClass * enemy = InfPhys_Spawn_Infantry("E1", foe, InfPhys_Cell_Coord(_InfPhysPatch, 8, 3, 128, 128), DIR_W);
+			if (ally == NULL || enemy == NULL) {
+				DebugString("[INFPHYSTEST] ERROR stage=2 dummy spawn failed ALL_PASSED=0\n");
+				_InfPhysStage = 99;
+				return;
+			}
+			_InfPhysIdA = ally->Fetch_ID();
+			_InfPhysIdB = enemy->Fetch_ID();
+			_InfPhysStartYA = ally->PositionCoord.Y;
+			_InfPhysStartYB = enemy->PositionCoord.Y;
+			_InfPhysAllyPrevX = ally->PositionCoord.X;
+			_InfPhysAllyPrevY = ally->PositionCoord.Y;
+			_InfPhysAllyMaxStep = 0;
+			_InfPhysStartHpA = ally->Strength;
+			_InfPhysStartHpB = enemy->Strength;
+			_InfPhysSpawned = true;
+		}
+		InfantryClass * ally = InfPhys_Find_Infantry(_InfPhysIdA);
+		InfantryClass * enemy = InfPhys_Find_Infantry(_InfPhysIdB);
+		if (ally != NULL) {
+			if (ally->Is_Knocked_Back()) _InfPhysSawKbA = true;
+			int const step_dx = ally->PositionCoord.X - _InfPhysAllyPrevX;
+			int const step_dy = ally->PositionCoord.Y - _InfPhysAllyPrevY;
+			int const step_xy = InfantryPhysics::Isqrt(int64_t(step_dx) * step_dx + int64_t(step_dy) * step_dy);
+			if (step_xy > _InfPhysAllyMaxStep) _InfPhysAllyMaxStep = step_xy;
+			_InfPhysAllyPrevX = ally->PositionCoord.X;
+			_InfPhysAllyPrevY = ally->PositionCoord.Y;
+		}
+		if (enemy != NULL && enemy->Is_Knocked_Back()) _InfPhysSawKbB = true;
+		bool const arrived = _InfPhysSpawned && ((bike == NULL) || (bike->Center_Coord().As_Cell().X >= _InfPhysPatch.X + 10));
+		if (arrived || _InfPhysTimer >= 220) {
+			int const a_hp = ally != NULL ? ally->Strength : -1;
+			int const a_dy = ally != NULL ? std::abs(ally->PositionCoord.Y - _InfPhysStartYA) : 0;
+			int const e_hp = enemy != NULL ? enemy->Strength : 0;
+			int const e_dy = enemy != NULL ? std::abs(enemy->PositionCoord.Y - _InfPhysStartYB) : 0;
+			_InfPhysPass[1] = _InfPhysSpawned && (a_hp == _InfPhysStartHpA) && _InfPhysSawKbA
+				&& (a_dy >= 60 && a_dy <= 220) && (_InfPhysAllyMaxStep <= 24)
+				&& (e_hp < _InfPhysStartHpB) && (_InfPhysSawKbB || e_dy > 8);
+			DebugString("[INFPHYSTEST] stage=2 done frame=%d pass=%d ally_hp=%d/%d ally_dy=%d ally_kb=%d ally_max_step=%d enemy_hp=%d/%d enemy_dy=%d enemy_kb=%d\n",
+				(int)Frame, (int)_InfPhysPass[1], a_hp, _InfPhysStartHpA, a_dy, (int)_InfPhysSawKbA, _InfPhysAllyMaxStep, e_hp, _InfPhysStartHpB, e_dy, (int)_InfPhysSawKbB);
+
+			InfPhys_Clear_Patch(_InfPhysPatch);
+			Htol_Place_Instant_Building(foe, "GAWALL", Cell(_InfPhysPatch.X + 4, _InfPhysPatch.Y + 4));
+			Htol_Place_Instant_Building(foe, "GAWALL", Cell(_InfPhysPatch.X + 4, _InfPhysPatch.Y + 2));
+			UnitClass * mmch = InfPhys_Spawn_Unit("MMCH", PlayerPtr, InfPhys_Cell_Coord(_InfPhysPatch, 1, 3, 128, 128), DIR_E);
+			if (mmch == NULL) {
+				DebugString("[INFPHYSTEST] ERROR stage=3 spawn failed ALL_PASSED=0\n");
+				_InfPhysStage = 99;
+				return;
+			}
+			_InfPhysVehId = mmch->Fetch_ID();
+			_InfPhysIdA = -1;
+			_InfPhysSawKbA = false;
+			_InfPhysSpawned = false;
+			Cell const dest(_InfPhysPatch.X + 10, _InfPhysPatch.Y + 3);
+			mmch->Assign_Mission(MISSION_MOVE);
+			mmch->Assign_Destination(&Map[dest]);
+			DebugString("[INFPHYSTEST] stage=3 start frame=%d\n", (int)Frame);
+			_InfPhysStage = 3;
+			_InfPhysTimer = 0;
+		}
+		return;
+	}
+
+	if (_InfPhysStage == 3) {
+		_InfPhysTimer++;
+		UnitClass * mmch = InfPhys_Find_Unit(_InfPhysVehId);
+		if (!_InfPhysSpawned && mmch != NULL && mmch->Center_Coord().As_Cell().X >= _InfPhysPatch.X + 2) {
+			InfantryClass * cyb = InfPhys_Spawn_Infantry("CYBORG", foe, InfPhys_Cell_Coord(_InfPhysPatch, 4, 3, 128, 128), DIR_W);
+			if (cyb == NULL) {
+				DebugString("[INFPHYSTEST] ERROR stage=3 dummy spawn failed ALL_PASSED=0\n");
+				_InfPhysStage = 99;
+				return;
+			}
+			_InfPhysIdA = cyb->Fetch_ID();
+			_InfPhysStartHpA = cyb->Strength;
+			_InfPhysSpawned = true;
+		}
+		InfantryClass * cyb = InfPhys_Find_Infantry(_InfPhysIdA);
+		if (cyb != NULL && cyb->Is_Knocked_Back()) _InfPhysSawKbA = true;
+		bool const arrived = _InfPhysSpawned && ((mmch == NULL) || (mmch->Center_Coord().As_Cell().X >= _InfPhysPatch.X + 8));
+		if ((_InfPhysSawKbA && _InfPhysTimer >= 45 && arrived) || _InfPhysTimer >= 220) {
+			int const c_alive = (cyb != NULL && cyb->Strength > 0) ? 1 : 0;
+			int const c_hp = cyb != NULL ? cyb->Strength : -1;
+			_InfPhysPass[2] = _InfPhysSpawned && (c_alive == 1) && (c_hp < _InfPhysStartHpA) && _InfPhysSawKbA;
+			DebugString("[INFPHYSTEST] stage=3 done frame=%d pass=%d cyb_alive=%d cyb_hp=%d/%d cyb_kb=%d\n",
+				(int)Frame, (int)_InfPhysPass[2], c_alive, c_hp, _InfPhysStartHpA, (int)_InfPhysSawKbA);
+
+			InfPhys_Clear_Patch(_InfPhysPatch);
+			InfantryClass * a = InfPhys_Spawn_Infantry("E1", foe, InfPhys_Cell_Coord(_InfPhysPatch, 5, 3, 200, 128), DIR_W);
+			InfantryClass * b = InfPhys_Spawn_Infantry("E1", foe, InfPhys_Cell_Coord(_InfPhysPatch, 5, 3, 56, 128), DIR_E);
+			InfantryClass * c = InfPhys_Spawn_Infantry("E1", foe, InfPhys_Cell_Coord(_InfPhysPatch, 5, 3, 128, 200), DIR_N);
+			if (a == NULL || b == NULL || c == NULL) {
+				DebugString("[INFPHYSTEST] ERROR stage=4 spawn failed ALL_PASSED=0\n");
+				_InfPhysStage = 99;
+				return;
+			}
+			_InfPhysIdA = a->Fetch_ID();
+			_InfPhysIdB = b->Fetch_ID();
+			_InfPhysIdC = c->Fetch_ID();
+			_InfPhysSaved = false;
+			_InfPhysReloadedKb = false;
+			WarheadTypeClass const * he = WarheadTypeClass::From_Name("ARTYHE");
+			if (he == NULL) he = WarheadTypeClass::From_Name("HE");
+			if (he == NULL) he = Rule->C4Warhead;
+			Explosion_Damage(InfPhys_Cell_Coord(_InfPhysPatch, 5, 3, 128, 128), 50, NULL, he, false);
+			DebugString("[INFPHYSTEST] stage=4 start frame=%d warhead=%s\n", (int)Frame, he ? he->IniName.c_str() : "null");
+			_InfPhysStage = 4;
+			_InfPhysTimer = 0;
+		}
+		return;
+	}
+
+	if (_InfPhysStage == 4) {
+		_InfPhysTimer++;
+		if (!_InfPhysSaved) {
+			InfantryClass * a = InfPhys_Find_Infantry(_InfPhysIdA);
+			InfantryClass * b = InfPhys_Find_Infantry(_InfPhysIdB);
+			InfantryClass * c = InfPhys_Find_Infantry(_InfPhysIdC);
+			bool const any_kb = (a && a->Is_Knocked_Back()) || (b && b->Is_Knocked_Back()) || (c && c->Is_Knocked_Back());
+			if (any_kb) {
+				_InfPhysSaved = true;
+				bool const saved = Save_Game("INFPHYS.SAV", "InfPhys Bench");
+				Clear_Active_Playthrough_Run();
+				bool const loaded = saved && Load_Game("INFPHYS.SAV");
+				a = InfPhys_Find_Infantry(_InfPhysIdA);
+				b = InfPhys_Find_Infantry(_InfPhysIdB);
+				c = InfPhys_Find_Infantry(_InfPhysIdC);
+				_InfPhysReloadedKb = loaded && ((a && a->Is_Knocked_Back()) || (b && b->Is_Knocked_Back()) || (c && c->Is_Knocked_Back()));
+				DebugString("[INFPHYSTEST] stage=4 saveload saved=%d loaded=%d reloaded_kb=%d\n", (int)saved, (int)loaded, (int)_InfPhysReloadedKb);
+			} else if (_InfPhysTimer >= 40) {
+				DebugString("[INFPHYSTEST] stage=4 no knockback triggered from HE blast\n");
+				_InfPhysSaved = true;
+			}
+			return;
+		}
+
+		InfantryClass * a = InfPhys_Find_Infantry(_InfPhysIdA);
+		InfantryClass * b = InfPhys_Find_Infantry(_InfPhysIdB);
+		InfantryClass * c = InfPhys_Find_Infantry(_InfPhysIdC);
+		bool const any_kb = (a && a->Is_Knocked_Back()) || (b && b->Is_Knocked_Back()) || (c && c->Is_Knocked_Back());
+		if (!any_kb || _InfPhysTimer >= 160) {
+			int const occ_mismatch = InfPhys_Audit_Occupy_Bits(_InfPhysPatch);
+			_InfPhysPass[3] = _InfPhysReloadedKb && !any_kb && (occ_mismatch == 0);
+			bool const all = _InfPhysPass[0] && _InfPhysPass[1] && _InfPhysPass[2] && _InfPhysPass[3];
+			DebugString("[INFPHYSTEST] ALL_PASSED=%d s1=%d s2=%d s3=%d s4=%d occ_mismatch=%d\n",
+				(int)all, (int)_InfPhysPass[0], (int)_InfPhysPass[1], (int)_InfPhysPass[2], (int)_InfPhysPass[3], occ_mismatch);
+			_InfPhysStage = 90;
+		}
+	}
 }
 
 static BuildingClass * Htol_Find_Strip(HouseClass * house)
@@ -891,7 +1524,7 @@ static Cell Htol_Find_Build_Cell(HouseClass * house, BuildingTypeClass const * b
 	return(CELL_NONE);
 }
 
-static BuildingClass * Htol_Place_Instant_Building(HouseClass * house, char const * name, Cell fallback = CELL_NONE)
+static BuildingClass * Htol_Place_Instant_Building(HouseClass * house, char const * name, Cell fallback)
 {
 	StructType const id = BuildingTypeClass::From_Name(name);
 	if (id == STRUCT_NONE || house == NULL) return(NULL);
@@ -1213,16 +1846,1185 @@ static void Step_Htol_Bench(void)
 }
 
 
+static Cell AirHarv_Find_Water_Site(Cell const & anchor, int min_dist_from_used, std::vector<Cell> const & used)
+{
+	Cell best = CELL_NONE;
+	int best_d = INT_MAX;
+	int const x0 = Map.LocalRect.X + 4;
+	int const y0 = Map.LocalRect.Y + 4;
+	int const x1 = Map.LocalRect.X + Map.LocalRect.Width - 7;
+	int const y1 = Map.LocalRect.Y + Map.LocalRect.Height - 7;
+	for (int y = y0; y <= y1; y++) {
+		for (int x = x0; x <= x1; x++) {
+			bool ok = true;
+			for (int dy = 0; dy < 3 && ok; dy++) {
+				for (int dx = 0; dx < 3 && ok; dx++) {
+					Cell const c((short)(x + dx), (short)(y + dy));
+					if (!Map.In_Local_Radar(c)) { ok = false; break; }
+					CellClass const & cell = Map[c];
+					if (cell.Land_Type() != LAND_WATER || cell.Cell_Building() != NULL || cell.IsUnderBridge) {
+						ok = false;
+						break;
+					}
+				}
+			}
+			if (!ok) continue;
+			Cell const cand((short)x, (short)y);
+			bool far_enough = true;
+			for (Cell const & u : used) {
+				if (std::abs(cand.X - u.X) < min_dist_from_used && std::abs(cand.Y - u.Y) < min_dist_from_used) {
+					far_enough = false;
+					break;
+				}
+			}
+			if (!far_enough) continue;
+			int const d = std::abs(cand.X - anchor.X) + std::abs(cand.Y - anchor.Y);
+			if (d >= 5 && d < best_d) {
+				best_d = d;
+				best = cand;
+			}
+		}
+	}
+	return best;
+}
+
+
+static Cell AirHarv_Find_Tiberium_Near_Water(Cell & out_water)
+{
+	std::vector<Cell> none;
+	Cell best_tib = CELL_NONE;
+	Cell best_water = CELL_NONE;
+	int best_dist = INT_MAX;
+	int const x0 = Map.LocalRect.X + 4;
+	int const y0 = Map.LocalRect.Y + 4;
+	int const x1 = Map.LocalRect.X + Map.LocalRect.Width - 5;
+	int const y1 = Map.LocalRect.Y + Map.LocalRect.Height - 5;
+	for (int y = y0; y <= y1; y += 2) {
+		for (int x = x0; x <= x1; x += 2) {
+			Cell const c((short)x, (short)y);
+			if (!Map.In_Local_Radar(c) || Map[c].Land_Type() != LAND_TIBERIUM) continue;
+			Cell const w = AirHarv_Find_Water_Site(c, 0, none);
+			if (w == CELL_NONE) continue;
+			int const d = std::abs(w.X - c.X) + std::abs(w.Y - c.Y);
+			if (d >= 6 && d < best_dist) {
+				best_dist = d;
+				best_tib = c;
+				best_water = w;
+			}
+		}
+	}
+	out_water = best_water;
+	return best_tib;
+}
+
+
+static UnitClass * AirHarv_Find_Unit(int id)
+{
+	for (int i = 0; i < Units.Count(); i++) {
+		if (Units[i] != NULL && Units[i]->IsActive && !Units[i]->IsInLimbo && Units[i]->Fetch_ID() == id) {
+			return Units[i];
+		}
+	}
+	return NULL;
+}
+
+
+static BuildingClass * AirHarv_Find_Rig(int id)
+{
+	for (int i = 0; i < Buildings.Count(); i++) {
+		if (Buildings[i] != NULL && Buildings[i]->IsActive && !Buildings[i]->IsInLimbo && Buildings[i]->Fetch_ID() == id) {
+			return Buildings[i];
+		}
+	}
+	return NULL;
+}
+
+
+static int AirHarv_Count_Owned(HouseClass const * house, UnitType oh07_id)
+{
+	int count = 0;
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass const * u = Units[i];
+		if (u != NULL && u->IsActive && !u->IsInLimbo && u->House == house && u->Class->HeapID == (int)oh07_id) {
+			count++;
+		}
+	}
+	return count;
+}
+
+
+static HouseClass * AirHarv_Neutral_House(void)
+{
+	for (int i = 0; i < Houses.Count(); i++) {
+		if (Houses[i] != NULL && Houses[i]->Class != NULL && Houses[i]->Class->IsMultiplayPassive) {
+			return Houses[i];
+		}
+	}
+	return Rival_House();
+}
+
+
+static BuildingClass * AirHarv_Place_Water_Rig(char const * name, HouseClass * owner, Cell const & at)
+{
+	StructType const sid = BuildingTypeClass::From_Name(name);
+	if (sid == STRUCT_NONE || owner == NULL || at == CELL_NONE) return NULL;
+	BuildingClass * b = new BuildingClass(BuildingTypes[(int)sid], owner);
+	if (b == NULL) return NULL;
+	ScenarioInit++;
+	bool const ok = b->Unlimbo(at.As_Coord(), DIR_N);
+	ScenarioInit--;
+	if (!ok) {
+		delete b;
+		return NULL;
+	}
+	return b;
+}
+
+
+static void Step_AirHarv_Bench(void)
+{
+	if (PlayerPtr == NULL || Frame < 15 || _AirHarvStage >= 5) return;
+
+	UnitType const oh07_id = UnitTypeClass::From_Name("OH07");
+	StructType const caplat_id = BuildingTypeClass::From_Name("CAPLAT");
+	UnitType const harv_id = UnitTypeClass::From_Name("HARV");
+	if (oh07_id == UNIT_NONE || caplat_id == STRUCT_NONE || harv_id == UNIT_NONE) {
+		if (_AirHarvStage == 0) {
+			DebugString("[AIRHARVTEST] ERROR missing types oh07=%d caplat=%d harv=%d\n", (int)oh07_id, (int)caplat_id, (int)harv_id);
+			_AirHarvStage = 99;
+		}
+		return;
+	}
+	UnitTypeClass const * oh07_type = UnitTypes[(int)oh07_id];
+
+	if (_AirHarvStage == 0) {
+		Cell water_site = CELL_NONE;
+		Cell const tib_site = AirHarv_Find_Tiberium_Near_Water(water_site);
+		if (tib_site == CELL_NONE || water_site == CELL_NONE) {
+			DebugString("[AIRHARVTEST] ERROR could not find coastal water near Tiberium\n");
+			_AirHarvStage = 99;
+			return;
+		}
+
+		PlayerPtr->Refund_Money(20000);
+		BuildingClass * powr = Htol_Place_Instant_Building(PlayerPtr, "GAPOWR", tib_site);
+		BuildingClass * fact = Htol_Place_Instant_Building(PlayerPtr, "GAOLLW", tib_site);
+		if (fact == NULL) {
+			fact = Htol_Place_Instant_Building(PlayerPtr, "GAWEAP", tib_site);
+		}
+		Map.Sight_From(water_site, 24, PlayerPtr, false);
+		Map.Sight_From(tib_site, 24, PlayerPtr, false);
+		PlayerPtr->Recalc_Power_Drain();
+		PlayerPtr->IsRecalcNeeded = true;
+
+		HouseClass * neutral = AirHarv_Neutral_House();
+		if (neutral == NULL) {
+			DebugString("[AIRHARVTEST] ERROR no Neutral house found\n");
+			_AirHarvStage = 99;
+			return;
+		}
+		BuildingClass * rig = AirHarv_Place_Water_Rig("CAPLAT", neutral, water_site);
+		if (rig == NULL) {
+			DebugString("[AIRHARVTEST] ERROR failed to place CAPLAT at %d,%d\n", (int)water_site.X, (int)water_site.Y);
+			_AirHarvStage = 99;
+			return;
+		}
+		// Pre-stock like RMG so we also test neutral tank fill (30 -> 58) and captured overflow.
+		if (rig->Storage.Get_Total_Amount() == 0 && rig->Class->Capacity >= 60) {
+			rig->Storage.Increase_Amount(30, 0);
+			neutral->Tiberium.Increase_Amount(30, 0);
+		}
+
+		int const pre_cap_build = PlayerPtr->Can_Build(oh07_type, false, false);
+		UnitClass * stock_harv = dynamic_cast<UnitClass *>(Make_Techno("HARV", PlayerPtr, tib_site));
+		int const harv_rejected = (stock_harv != NULL && stock_harv->Transmit_Message(RADIO_CAN_LOAD, rig) != RADIO_ROGER) ? 1 : 0;
+		if (stock_harv != NULL) {
+			stock_harv->Assign_Mission(MISSION_GUARD);
+		}
+
+		UnitClass * spawned = NULL;
+		int neutral_cnt = 0;
+		int player_cnt = 0;
+		for (int i = 0; i < Units.Count(); i++) {
+			UnitClass * u = Units[i];
+			if (u != NULL && u->IsActive && !u->IsInLimbo && u->Class->HeapID == (int)oh07_id) {
+				if (u->House == neutral) {
+					neutral_cnt++;
+					spawned = u;
+				} else if (u->House == PlayerPtr) {
+					player_cnt++;
+				}
+			}
+		}
+
+		// Verify indestructibility against both normal and forced damage.
+		int indestr_ok = 0;
+		if (spawned != NULL) {
+			int const hp0 = spawned->Strength;
+			int dmg1 = 500;
+			int dmg2 = spawned->Strength * 2;
+			ResultType const r1 = spawned->Take_Damage(dmg1, 0, Rule->C4Warhead, NULL, false, false);
+			ResultType const r2 = spawned->Take_Damage(dmg2, 0, Rule->C4Warhead, NULL, true, true);
+			if (r1 == RESULT_NONE && r2 == RESULT_NONE && spawned->IsActive && spawned->Strength == hp0 && hp0 > 0) {
+				indestr_ok = 1;
+			}
+		}
+
+		int const vox_ok = (oh07_type->Voxel.VoxLib != NULL && oh07_type->Voxel.MotLib != NULL) ? 1 : 0;
+		int const hva_frames = (oh07_type->Voxel.MotLib != NULL) ? (int)oh07_type->Voxel.MotLib->Get_Frame_Count() : 0;
+		int const perched_ok = (spawned != NULL && spawned->Is_Aerial_Perched()
+			&& Point2D(spawned->PositionCoord).Distance_To(Point2D(rig->Docking_Coord())) <= 16) ? 1 : 0;
+		int const pad_agl = (spawned != NULL) ? spawned->HeightAGL : -1;
+
+		if (TacticalMap != NULL) {
+			TacticalMap->Set_Tactical_Position(rig->Docking_Coord());
+		}
+
+		DebugString("[AIRHARVTEST] stage=0 frame=%d rig=%d,%d tib=%d,%d powr=%d fact=%d neutral_cnt=%d player_cnt=%d perched=%d pad_agl=%d pre_build=%d harv_rej=%d indestr=%d vox=%d hva=%d\n",
+			(int)Frame, (int)water_site.X, (int)water_site.Y, (int)tib_site.X, (int)tib_site.Y,
+			(int)(powr != NULL), (int)(fact != NULL), neutral_cnt, player_cnt, perched_ok, pad_agl,
+			pre_cap_build, harv_rejected, indestr_ok, vox_ok, hva_frames);
+
+		if (neutral_cnt != 1 || player_cnt != 0 || !perched_ok || pre_cap_build != 0 || !harv_rejected || !indestr_ok || !vox_ok || hva_frames != 16) {
+			DebugString("[AIRHARVTEST] ERROR stage=0 invariant failed\n");
+			_AirHarvStage = 99;
+			return;
+		}
+		_AirHarvRigId = rig->Fetch_ID();
+		_AirHarvUnitId = spawned->Fetch_ID();
+		_AirHarvCreditsBefore = rig->Storage.Get_Total_Amount();
+		_AirHarvStage = 1;
+		_AirHarvTimer = 0;
+		return;
+	}
+
+	BuildingClass * rig = AirHarv_Find_Rig(_AirHarvRigId);
+	UnitClass * oh07 = AirHarv_Find_Unit(_AirHarvUnitId);
+	HouseClass * neutral = AirHarv_Neutral_House();
+	if (rig == NULL || oh07 == NULL || neutral == NULL) {
+		DebugString("[AIRHARVTEST] ERROR frame=%d lost rig=%d or oh07=%d in stage=%d\n", (int)Frame, (int)(rig != NULL), (int)(oh07 != NULL), _AirHarvStage);
+		_AirHarvStage = 99;
+		return;
+	}
+
+	if (_AirHarvStage == 1) {
+		_AirHarvTimer++;
+		Map.Sight_From(oh07->Center_Coord().As_Cell(), 10, PlayerPtr, false);
+		if (TacticalMap != NULL && _AirHarvTimer >= 12) {
+			TacticalMap->Set_Tactical_Position(oh07->Is_Aerial_Perched() ? rig->Docking_Coord() : oh07->Center_Coord());
+		}
+		if (oh07->Is_Aerial_Flight_Active() && !oh07->Is_Aerial_Perched() && oh07->HeightAGL >= 300) {
+			if (!_AirHarvSawAirOut) {
+				_AirHarvSawAirOut = true;
+				DebugString("[AIRHARVTEST] stage=1 frame=%d outbound_flight agl=%d\n", (int)Frame, oh07->HeightAGL);
+			}
+		}
+		if (_AirHarvSawAirOut && !oh07->Is_Aerial_Flight_Active() && oh07->HeightAGL == 0 && oh07->Tiberium_Load() > 0.0) {
+			if (!_AirHarvSawWheelHarv) {
+				_AirHarvSawWheelHarv = true;
+				DebugString("[AIRHARVTEST] stage=1 frame=%d wheeled_harvest load=%.2f harvesting=%d\n",
+					(int)Frame, oh07->Tiberium_Load(), (int)oh07->IsHarvesting);
+			}
+		}
+		// Wait for full autonomous neutral harvest + return + unload into the neutral rig.
+		if (_AirHarvSawAirOut && _AirHarvSawWheelHarv && oh07->Is_Aerial_Perched() && oh07->Tiberium_Load() == 0.0) {
+			int const rig_bails_after = rig->Storage.Get_Total_Amount();
+			int const rig_gained = rig_bails_after - _AirHarvCreditsBefore;
+			int const pad_dist = Point2D(oh07->PositionCoord).Distance_To(Point2D(rig->Docking_Coord()));
+
+			// Capture the rig while the civilian OH-07 is actively perched on it!
+			bool const cap_ok = rig->Captured(PlayerPtr);
+			PlayerPtr->Recalc_Power_Drain();
+			int const post_cap_build = PlayerPtr->Can_Build(oh07_type, false, false);
+			int const still_neutral = (oh07->House == neutral) ? 1 : 0;
+			int const neutral_after = AirHarv_Count_Owned(neutral, oh07_id);
+			int const player_after = AirHarv_Count_Owned(PlayerPtr, oh07_id);
+
+			DebugString("[AIRHARVTEST] stage=1 frame=%d neutral_unload bails=%d->%d (+%d) pad_dist=%d cap=%d still_neutral=%d n_cnt=%d p_cnt=%d post_build=%d\n",
+				(int)Frame, _AirHarvCreditsBefore, rig_bails_after, rig_gained, pad_dist,
+				(int)cap_ok, still_neutral, neutral_after, player_after, post_cap_build);
+
+			if (rig_gained <= 0 || pad_dist > 24 || !cap_ok || !still_neutral || neutral_after != 1 || player_after != 0 || post_cap_build != 0) {
+				DebugString("[AIRHARVTEST] ERROR stage=1 neutral unload or capture invariant failed\n");
+				_AirHarvStage = 99;
+				return;
+			}
+
+			// Stage 2: let the civilian OH-07 automatically fly out, harvest, mid-flight save/load, and unload at the CAPTURED rig.
+			_AirHarvCreditsBefore = PlayerPtr->Available_Money();
+			_AirHarvStage = 2;
+			_AirHarvTimer = 0;
+		} else if (_AirHarvTimer > 1600) {
+			DebugString("[AIRHARVTEST] ERROR stage=1 timeout air_out=%d wheel_harv=%d load=%.2f agl=%d air=%d perched=%d mission=%d\n",
+				(int)_AirHarvSawAirOut, (int)_AirHarvSawWheelHarv, oh07->Tiberium_Load(), oh07->HeightAGL,
+				(int)oh07->Is_Aerial_Flight_Active(), (int)oh07->Is_Aerial_Perched(), (int)oh07->Get_Mission());
+			_AirHarvStage = 99;
+		}
+		return;
+	}
+
+	if (_AirHarvStage == 2) {
+		_AirHarvTimer++;
+		Map.Sight_From(oh07->Center_Coord().As_Cell(), 10, PlayerPtr, false);
+		if (TacticalMap != NULL) {
+			TacticalMap->Set_Tactical_Position(oh07->Is_Aerial_Perched() ? rig->Docking_Coord() : oh07->Center_Coord());
+		}
+
+		// Save/Load round-trip while cruising back to the CAPTURED rig with full payload.
+		if (!_AirHarvSaved && oh07->Tiberium_Load() >= 0.9 && oh07->Is_Aerial_Flight_Active() && !oh07->Is_Aerial_Perched() && oh07->HeightAGL >= 350) {
+			_AirHarvSaved = Save_Game("AIRHARVBENCH.SAV", "AirHarv Bench");
+			DebugString("[AIRHARVTEST] stage=2 frame=%d midflight_saved=%d agl=%d load=%.2f\n",
+				(int)Frame, (int)_AirHarvSaved, oh07->HeightAGL, oh07->Tiberium_Load());
+			return;
+		}
+		if (_AirHarvSaved && !_AirHarvLoaded) {
+			_AirHarvLoaded = true;
+			bool const loaded = Load_Game("AIRHARVBENCH.SAV");
+			oh07 = AirHarv_Find_Unit(_AirHarvUnitId);
+			rig = AirHarv_Find_Rig(_AirHarvRigId);
+			neutral = AirHarv_Neutral_House();
+			DebugString("[AIRHARVTEST] stage=2 frame=%d midflight_loaded=%d oh07=%d rig=%d agl=%d air=%d load=%.2f neutral=%d\n",
+				(int)Frame, (int)loaded, (int)(oh07 != NULL), (int)(rig != NULL),
+				oh07 ? oh07->HeightAGL : -1, oh07 ? (int)oh07->Is_Aerial_Flight_Active() : -1,
+				oh07 ? oh07->Tiberium_Load() : -1.0, (oh07 && neutral && oh07->House == neutral) ? 1 : 0);
+			if (!loaded || oh07 == NULL || rig == NULL || !oh07->Is_Aerial_Flight_Active() || oh07->Tiberium_Load() < 0.9 || oh07->House != neutral) {
+				DebugString("[AIRHARVTEST] ERROR stage=2 save/load check failed\n");
+				_AirHarvStage = 99;
+			}
+			return;
+		}
+
+		if (_AirHarvLoaded && oh07->Is_Aerial_Perched() && oh07->Tiberium_Load() == 0.0) {
+			int const credits_after = PlayerPtr->Available_Money();
+			int const gained = credits_after - _AirHarvCreditsBefore;
+			int const pad_dist = Point2D(oh07->PositionCoord).Distance_To(Point2D(rig->Docking_Coord()));
+			int const still_neutral = (oh07->House == neutral) ? 1 : 0;
+			DebugString("[AIRHARVTEST] stage=2 frame=%d captured_unload_done gained=%d pad_dist=%d agl=%d still_neutral=%d\n",
+				(int)Frame, gained, pad_dist, oh07->HeightAGL, still_neutral);
+			if (gained <= 0 || pad_dist > 24 || !still_neutral) {
+				DebugString("[AIRHARVTEST] ERROR stage=2 unload credits=%d pad_dist=%d still_neutral=%d\n", gained, pad_dist, still_neutral);
+				_AirHarvStage = 99;
+				return;
+			}
+
+			// Stage 3 setup: top up civilian oh07 #1 and spawn a second loaded civilian OH07 so both contend for the captured CAPLAT.
+			oh07->Storage.Increase_Amount(28, 0);
+			oh07->Assign_Mission(MISSION_HARVEST);
+			UnitClass * oh07_2 = new UnitClass(const_cast<UnitTypeClass *>(oh07_type), neutral);
+			if (oh07_2 != NULL) {
+				Coord spawn_pt = rig->Docking_Coord();
+				spawn_pt.X += 640;
+				spawn_pt.Y += 320;
+				ScenarioInit++;
+				bool const ok2 = oh07_2->Unlimbo(spawn_pt, DIR_NW);
+				ScenarioInit--;
+				if (ok2) {
+					oh07_2->Storage.Increase_Amount(28, 0);
+					oh07_2->Engage_Aerial_Flight(spawn_pt, false, true);
+					oh07_2->Assign_Mission(MISSION_HARVEST);
+					oh07_2->Commence();
+					_AirHarvUnit2Id = oh07_2->Fetch_ID();
+				} else {
+					delete oh07_2;
+				}
+			}
+			_AirHarvCreditsBefore = PlayerPtr->Available_Money();
+			_AirHarvStage = 3;
+			_AirHarvTimer = 0;
+		} else if (_AirHarvTimer > 1600) {
+			DebugString("[AIRHARVTEST] ERROR stage=2 timeout saved=%d loaded=%d load=%.2f agl=%d perched=%d air=%d mission=%d\n",
+				(int)_AirHarvSaved, (int)_AirHarvLoaded, oh07->Tiberium_Load(), oh07->HeightAGL,
+				(int)oh07->Is_Aerial_Perched(), (int)oh07->Is_Aerial_Flight_Active(), (int)oh07->Get_Mission());
+			_AirHarvStage = 99;
+		}
+		return;
+	}
+
+	if (_AirHarvStage == 3) {
+		_AirHarvTimer++;
+		if (TacticalMap != NULL) {
+			TacticalMap->Set_Tactical_Position(rig->Docking_Coord());
+		}
+		UnitClass * oh07_2 = AirHarv_Find_Unit(_AirHarvUnit2Id);
+		if (oh07_2 == NULL) {
+			DebugString("[AIRHARVTEST] ERROR stage=3 missing second OH07\n");
+			_AirHarvStage = 99;
+			return;
+		}
+		if (oh07_2->Is_Aerial_Flight_Active() && !oh07_2->Is_Aerial_Perched() && oh07->Is_Aerial_Perched()) {
+			_AirHarvSawHoverWait = true;
+		}
+		if (oh07_2->Is_Aerial_Perched() && oh07_2->Tiberium_Load() == 0.0) {
+			int const gained2 = PlayerPtr->Available_Money() - _AirHarvCreditsBefore;
+			DebugString("[AIRHARVTEST] stage=3 frame=%d second_harv_unloaded hover_wait=%d gained2=%d\n",
+				(int)Frame, (int)_AirHarvSawHoverWait, gained2);
+
+			// Stage 4: verify all 3 remaining orientations (CAPLATE, CAPLATW, CAPLATN) auto-spawn 1 Neutral OH07,
+			// recapture does not duplicate or flip OH07, and destroying a rig spares its indestructible perched OH07.
+			std::vector<Cell> used;
+			used.push_back(rig->PositionCell);
+			HouseClass * rival = Rival_House();
+			char const * const orients[3] = { "CAPLATE", "CAPLATW", "CAPLATN" };
+			int orient_ok = 0;
+			int recapture_ok = 1;
+			int destroy_surv_ok = 0;
+			for (int k = 0; k < 3; k++) {
+				Cell const site = AirHarv_Find_Water_Site(rig->PositionCell, 4, used);
+				if (site == CELL_NONE) continue;
+				used.push_back(site);
+				int const before_n = AirHarv_Count_Owned(neutral, oh07_id);
+				BuildingClass * b = AirHarv_Place_Water_Rig(orients[k], neutral, site);
+				if (b == NULL) continue;
+				Coord const dc = b->Docking_Coord();
+				Coord const cc = b->Center_Coord();
+				int const dx = dc.X - cc.X;
+				int const dy = dc.Y - cc.Y;
+				int const dz = dc.Z - Map.Get_Height_GL(b->PositionCoord);
+				int const after_place = AirHarv_Count_Owned(neutral, oh07_id);
+
+				UnitClass * pad_unit = NULL;
+				for (int u = 0; u < Units.Count(); u++) {
+					UnitClass * cand = Units[u];
+					if (cand != NULL && cand->IsActive && !cand->IsInLimbo && cand->Class->HeapID == (int)oh07_id
+						&& Point2D(cand->PositionCoord).Distance_To(Point2D(dc)) <= 32) {
+						pad_unit = cand;
+						break;
+					}
+				}
+
+				b->Captured(PlayerPtr);
+				if (k == 0 && rival != NULL) {
+					b->Captured(rival);
+					b->Captured(PlayerPtr);
+				}
+				int const after_cap_n = AirHarv_Count_Owned(neutral, oh07_id);
+				int const after_cap_p = AirHarv_Count_Owned(PlayerPtr, oh07_id);
+				if (after_cap_n != after_place || after_cap_p != 0 || (pad_unit != NULL && pad_unit->House != neutral)) {
+					recapture_ok = 0;
+				}
+				if (k == 2 && pad_unit != NULL) {
+					int const hp_before = pad_unit->Strength;
+					int kill = b->Strength * 2;
+					b->Take_Damage(kill, 0, Rule->C4Warhead, NULL, true, true);
+					if (pad_unit->IsActive && !pad_unit->IsInLimbo && pad_unit->Strength == hp_before) {
+						destroy_surv_ok = 1;
+					}
+				}
+				DebugString("[AIRHARVTEST] stage=4 orient=%s dx=%d dy=%d dz=%d init_spawn=%d recap_ok=%d destroy_surv=%d\n",
+					orients[k], dx, dy, dz, after_place - before_n, recapture_ok, destroy_surv_ok);
+				if (dz == 295 && after_place == before_n + 1) {
+					orient_ok++;
+				}
+			}
+			if (gained2 > 0 && orient_ok == 3 && recapture_ok == 1 && destroy_surv_ok == 1) {
+				DebugString("[AIRHARVTEST] frame=%d ALL_PASSED=1\n", (int)Frame);
+				_AirHarvStage = 5;
+			} else {
+				DebugString("[AIRHARVTEST] ERROR stage=4 gained2=%d orient_ok=%d recap_ok=%d destroy_surv=%d\n",
+					gained2, orient_ok, recapture_ok, destroy_surv_ok);
+				_AirHarvStage = 99;
+			}
+		} else if (_AirHarvTimer > 1200) {
+			DebugString("[AIRHARVTEST] ERROR stage=3 timeout oh07_2 load=%.2f agl=%d air=%d perched=%d\n",
+				oh07_2->Tiberium_Load(), oh07_2->HeightAGL, (int)oh07_2->Is_Aerial_Flight_Active(), (int)oh07_2->Is_Aerial_Perched());
+			_AirHarvStage = 99;
+		}
+	}
+}
+
+
+void Benchplay_Log_Memory(char const * when)
+{
+	PROCESS_MEMORY_COUNTERS memory = {};
+	if (K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory))) {
+		DebugString("BENCH memory when=%s frame=%d working=%uMB peak_working=%uMB commit=%uMB peak_commit=%uMB\n", when, (int)Frame,
+			(unsigned)(memory.WorkingSetSize >> 20), (unsigned)(memory.PeakWorkingSetSize >> 20),
+			(unsigned)(memory.PagefileUsage >> 20), (unsigned)(memory.PeakPagefileUsage >> 20));
+	}
+}
+
+
+static AircraftClass * Flight_Find_Aircraft_By_ID(int id)
+{
+	if (id < 0) return(NULL);
+	for (int i = 0; i < Aircraft.Count(); i++) {
+		AircraftClass * a = Aircraft[i];
+		if (a != NULL && a->IsActive && !a->IsInLimbo && a->Fetch_ID() == id) {
+			return(a);
+		}
+	}
+	return(NULL);
+}
+
+static BuildingClass * Flight_Find_Building_By_ID(int id)
+{
+	if (id < 0) return(NULL);
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass * b = Buildings[i];
+		if (b != NULL && b->IsActive && !b->IsInLimbo && b->Fetch_ID() == id) {
+			return(b);
+		}
+	}
+	return(NULL);
+}
+
+static InfantryClass * Flight_Find_Infantry_By_ID(int id)
+{
+	if (id < 0) return(NULL);
+	for (int i = 0; i < Infantry.Count(); i++) {
+		InfantryClass * inf = Infantry[i];
+		if (inf != NULL && inf->IsActive && !inf->IsInLimbo && inf->Fetch_ID() == id) {
+			return(inf);
+		}
+	}
+	return(NULL);
+}
+
+static Cell Flight_Find_Target_Cell(Cell const & origin, int dx, int dy)
+{
+	int const steps = std::max(1, std::max(std::abs(dx), std::abs(dy)));
+	for (int s = steps; s >= 0; s--) {
+		Cell const c(origin.X + (dx * s) / steps, origin.Y + (dy * s) / steps);
+		if (Map.In_Local_Radar(c) && Map[c].Is_Clear_To_Move(SPEED_TRACK, true, true)) {
+			return(c);
+		}
+	}
+	return(origin);
+}
+
+struct FlightOrcaSnap {
+	Coord Pos = COORD_NONE;
+	int VelX = 0;
+	int VelY = 0;
+	int VelZ = 0;
+	int RemX = 0;
+	int RemY = 0;
+	int RemZ = 0;
+	unsigned int CRC = 0;
+};
+static FlightOrcaSnap _FlightSnap[4];
+
+static FlightOrcaSnap Flight_Snapshot(AircraftClass const * orca)
+{
+	FlightOrcaSnap s;
+	s.Pos = orca->PositionCoord;
+	if (FlyLocomotionClass const * fly = dynamic_cast<FlyLocomotionClass const *>(orca->Locomotion.GetInterfacePtr())) {
+		s.VelX = fly->Vel_X_Q8();
+		s.VelY = fly->Vel_Y_Q8();
+		s.VelZ = fly->Vel_Z_Q8();
+		CRCEngine crc;
+		fly->Compute_CRC(crc);
+		s.CRC = crc();
+	}
+	return(s);
+}
+
+static UnitClass * Flight_Find_Unit_By_ID(int id)
+{
+	if (id < 0) return(NULL);
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass * u = Units[i];
+		if (u != NULL && u->IsActive && !u->IsInLimbo && u->Fetch_ID() == id) {
+			return(u);
+		}
+	}
+	return(NULL);
+}
+
+static void Step_Flight_Bench(void)
+{
+	if (PlayerPtr == NULL || Frame < 15 || _FlightStage >= 5) return;
+
+	if (_FlightStage == 0) {
+		if (PlayerPtr->ConYards.Count() == 0) {
+			for (int i = 0; i < Units.Count(); i++) {
+				UnitClass * u = Units[i];
+				if (u != NULL && u->IsActive && !u->IsInLimbo && u->House == PlayerPtr && u->Class->DeploysInto != NULL) {
+					if (u->Get_Mission() != MISSION_UNLOAD) {
+						u->Assign_Mission(MISSION_UNLOAD);
+					}
+					return;
+				}
+			}
+			Htol_Place_Instant_Building(PlayerPtr, "GACNST",
+				Cell(Map.LocalRect.X + Map.LocalRect.Width / 2, Map.LocalRect.Y + Map.LocalRect.Height / 2));
+			return;
+		}
+		BuildingClass * yard = PlayerPtr->ConYards[0];
+		if (yard == NULL || yard->Get_Mission() == MISSION_CONSTRUCTION) {
+			return;
+		}
+		PlayerPtr->Refund_Money(25000);
+		Cell const cy = yard->Center_Coord().As_Cell();
+		Htol_Place_Instant_Building(PlayerPtr, "GAPOWR", Cell(cy.X - 4, cy.Y));
+		Htol_Place_Instant_Building(PlayerPtr, "GARADR", Cell(cy.X, cy.Y - 4));
+		Htol_Place_Instant_Building(PlayerPtr, "GAPILE", Cell(cy.X + 4, cy.Y - 4));
+
+		Cell const pad_offsets[4] = { Cell(-5, 4), Cell(-2, 4), Cell(2, 4), Cell(5, 4) };
+		for (int i = 0; i < 4; i++) {
+			BuildingClass * pad = Htol_Place_Instant_Building(PlayerPtr, "GAHPAD", Cell(cy.X + pad_offsets[i].X, cy.Y + pad_offsets[i].Y));
+			if (pad == NULL) {
+				DebugString("[FLIGHTTEST] ERROR frame=%d stage=0 could not place GAHPAD %d\n", (int)Frame, i);
+				_FlightStage = 99;
+				return;
+			}
+			_FlightPadIds[i] = pad->Fetch_ID();
+			TechnoClass * orca = Make_Techno("ORCA", PlayerPtr, pad->Docking_Coord().As_Cell());
+			if (orca == NULL) {
+				DebugString("[FLIGHTTEST] ERROR frame=%d stage=0 could not spawn ORCA %d\n", (int)Frame, i);
+				_FlightStage = 99;
+				return;
+			}
+			_FlightOrcaIds[i] = orca->Fetch_ID();
+		}
+
+		TechnoClass * carry = Make_Techno("TRNSPORT", PlayerPtr, Cell(cy.X - 8, cy.Y + 4));
+		if (carry != NULL) {
+			_FlightCarryId = carry->Fetch_ID();
+		}
+		TechnoClass * tank = Make_Techno("4TNK", PlayerPtr, Cell(cy.X - 8, cy.Y + 6));
+		if (tank != NULL) {
+			_FlightTankId = tank->Fetch_ID();
+		}
+
+		for (int i = 0; i < 3; i++) {
+			TechnoClass * jj = Make_Techno("JUMPJET", PlayerPtr, Cell(cy.X + 4 + i, cy.Y));
+			if (jj == NULL) {
+				DebugString("[FLIGHTTEST] ERROR frame=%d stage=0 could not spawn JUMPJET %d\n", (int)Frame, i);
+				_FlightStage = 99;
+				return;
+			}
+			_FlightJumpjetIds[i] = jj->Fetch_ID();
+		}
+
+		_FlightTargetCell = Flight_Find_Target_Cell(cy, 16, 2);
+		for (int i = 0; i < 4; i++) {
+			if (AircraftClass * orca = Flight_Find_Aircraft_By_ID(_FlightOrcaIds[i])) {
+				orca->Assign_Mission(MISSION_MOVE);
+				orca->Assign_Destination(&Map[_FlightTargetCell]);
+			}
+		}
+		if (TacticalMap != NULL) {
+			TacticalMap->Set_Tactical_Position(Map[_FlightTargetCell].Center_Coord());
+		}
+		DebugString("[FLIGHTTEST] stage=0 frame=%d spawned=4_orca_3_jj carry=%d tank=%d target=%d,%d\n",
+			(int)Frame, _FlightCarryId, _FlightTankId, (int)_FlightTargetCell.X, (int)_FlightTargetCell.Y);
+		_FlightStage = 1;
+		_FlightTimer = 0;
+		_FlightBestMinPair = 0;
+		_FlightBestMaxPair = 0;
+		_FlightCruiseTicks = 0;
+		return;
+	}
+
+	if (_FlightStage == 1) {
+		_FlightTimer++;
+		AircraftClass * orcas[4] = {};
+		int alive = 0;
+		int airborne = 0;
+		for (int i = 0; i < 4; i++) {
+			orcas[i] = Flight_Find_Aircraft_By_ID(_FlightOrcaIds[i]);
+			if (orcas[i] == NULL) continue;
+			alive++;
+			if (orcas[i]->HeightAGL > 100) airborne++;
+		}
+		if (alive < 4) {
+			DebugString("[FLIGHTTEST] ERROR frame=%d stage=1 lost orca alive=%d\n", (int)Frame, alive);
+			_FlightStage = 99;
+			return;
+		}
+		if (TacticalMap != NULL && orcas[0] != NULL) {
+			TacticalMap->Set_Tactical_Position(orcas[0]->Center_Coord());
+		}
+		if (airborne == 4) {
+			_FlightCruiseTicks++;
+			int min_pair = INT_MAX;
+			int max_pair = 0;
+			for (int i = 0; i < 4; i++) {
+				for (int j = i + 1; j < 4; j++) {
+					int const d = ::Distance(Point2D(orcas[i]->PositionCoord), Point2D(orcas[j]->PositionCoord));
+					min_pair = std::min(min_pair, d);
+					max_pair = std::max(max_pair, d);
+				}
+			}
+			if (min_pair > _FlightBestMinPair) {
+				_FlightBestMinPair = min_pair;
+				_FlightBestMaxPair = max_pair;
+			}
+		}
+		if (_FlightCruiseTicks >= 40) {
+			if (_FlightBestMinPair < 48) {
+				DebugString("[FLIGHTTEST] ERROR frame=%d stage=1 weak separation best_min=%d best_max=%d\n",
+					(int)Frame, _FlightBestMinPair, _FlightBestMaxPair);
+				_FlightStage = 99;
+				return;
+			}
+			DebugString("[FLIGHTTEST] stage=1 frame=%d sep_ok best_min=%d best_max=%d cruise_ticks=%d\n",
+				(int)Frame, _FlightBestMinPair, _FlightBestMaxPair, _FlightCruiseTicks);
+			for (int i = 0; i < 4; i++) {
+				BuildingClass * pad = Flight_Find_Building_By_ID(_FlightPadIds[i]);
+				if (pad != NULL) {
+					orcas[i]->Assign_Mission(MISSION_ENTER);
+					orcas[i]->Assign_Destination(pad);
+				}
+			}
+			if (!_FlightCarryOrdered) {
+				AircraftClass * carry = Flight_Find_Aircraft_By_ID(_FlightCarryId);
+				UnitClass * tank = Flight_Find_Unit_By_ID(_FlightTankId);
+				if (carry != NULL && tank != NULL) {
+					carry->Assign_Mission(MISSION_ENTER);
+					carry->Assign_Destination(tank);
+					_FlightCarryOrdered = true;
+				}
+			}
+			_FlightDockSettle = 0;
+			_FlightStage = 2;
+			_FlightTimer = 0;
+		} else if (_FlightTimer > 900) {
+			DebugString("[FLIGHTTEST] ERROR frame=%d stage=1 timeout airborne=%d cruise_ticks=%d\n", (int)Frame, airborne, _FlightCruiseTicks);
+			_FlightStage = 99;
+		}
+		return;
+	}
+
+	if (_FlightStage == 2) {
+		_FlightTimer++;
+		if (AircraftClass * carry = Flight_Find_Aircraft_By_ID(_FlightCarryId)) {
+			if (carry->Has_Toted_Vehicle()) {
+				_FlightCarryToted = true;
+			}
+		}
+		int docked = 0;
+		for (int i = 0; i < 4; i++) {
+			AircraftClass * orca = Flight_Find_Aircraft_By_ID(_FlightOrcaIds[i]);
+			BuildingClass * pad = Flight_Find_Building_By_ID(_FlightPadIds[i]);
+			if (orca != NULL && pad != NULL && orca->HeightAGL == 0 && orca->Contact_With_Whom() == pad &&
+				::Distance(Point2D(orca->PositionCoord), Point2D(pad->Docking_Coord())) <= 64) {
+				docked++;
+			}
+		}
+		if (docked == 4) {
+			_FlightDockSettle++;
+			if (_FlightDockSettle >= 15) {
+				DebugString("[FLIGHTTEST] stage=2 frame=%d docked=4 carry_toted=%d\n", (int)Frame, (int)_FlightCarryToted);
+				for (int i = 0; i < 4; i++) {
+					if (AircraftClass * orca = Flight_Find_Aircraft_By_ID(_FlightOrcaIds[i])) {
+						orca->Assign_Mission(MISSION_MOVE);
+						orca->Assign_Destination(&Map[_FlightTargetCell]);
+					}
+				}
+				for (int i = 0; i < 3; i++) {
+					if (InfantryClass * jj = Flight_Find_Infantry_By_ID(_FlightJumpjetIds[i])) {
+						Cell const dest = Flight_Find_Target_Cell(_FlightTargetCell, 0, i);
+						jj->Assign_Mission(MISSION_MOVE);
+						jj->Assign_Destination(&Map[dest]);
+					}
+				}
+				_FlightStage = 3;
+				_FlightTimer = 0;
+			}
+		} else if (_FlightTimer > 1200) {
+			DebugString("[FLIGHTTEST] ERROR frame=%d stage=2 docking timeout docked=%d carry_toted=%d\n", (int)Frame, docked, (int)_FlightCarryToted);
+			_FlightStage = 99;
+		}
+		return;
+	}
+
+	if (_FlightStage == 3) {
+		_FlightTimer++;
+		if (!_FlightSaved && _FlightTimer >= 70) {
+			int airborne_with_vel = 0;
+			int jj_airborne = 0;
+			for (int i = 0; i < 4; i++) {
+				if (AircraftClass * orca = Flight_Find_Aircraft_By_ID(_FlightOrcaIds[i])) {
+					FlyLocomotionClass const * fly = dynamic_cast<FlyLocomotionClass const *>(orca->Locomotion.GetInterfacePtr());
+					if (orca->HeightAGL > 100 && fly != NULL && fly->Has_Flight_Vel()) {
+						airborne_with_vel++;
+						_FlightSnap[i] = Flight_Snapshot(orca);
+					}
+				}
+			}
+			for (int i = 0; i < 3; i++) {
+				if (InfantryClass * jj = Flight_Find_Infantry_By_ID(_FlightJumpjetIds[i])) {
+					if (jj->HeightAGL > 20) jj_airborne++;
+				}
+			}
+			if (airborne_with_vel == 4 && jj_airborne >= 1) {
+				_FlightSaved = Save_Game("FLIGHTBENCH.SAV", "Flight Bench");
+				DebugString("[FLIGHTTEST] stage=3 frame=%d saved=%d air_vel=%d jj_air=%d\n",
+					(int)Frame, (int)_FlightSaved, airborne_with_vel, jj_airborne);
+				if (!_FlightSaved) {
+					DebugString("[FLIGHTTEST] ERROR frame=%d stage=3 save failed\n", (int)Frame);
+					_FlightStage = 99;
+				}
+				return;
+			}
+		}
+		if (_FlightSaved && !_FlightLoaded) {
+			_FlightLoaded = true;
+			bool const loaded = Load_Game("FLIGHTBENCH.SAV");
+			int exact_match = 0;
+			for (int i = 0; i < 4; i++) {
+				if (AircraftClass * orca = Flight_Find_Aircraft_By_ID(_FlightOrcaIds[i])) {
+					FlightOrcaSnap const after = Flight_Snapshot(orca);
+					if (after.Pos == _FlightSnap[i].Pos && after.VelX == _FlightSnap[i].VelX &&
+						after.VelY == _FlightSnap[i].VelY && after.VelZ == _FlightSnap[i].VelZ &&
+						after.CRC == _FlightSnap[i].CRC && orca->HeightAGL > 50) {
+						exact_match++;
+					}
+				}
+			}
+			DebugString("[FLIGHTTEST] stage=3 frame=%d loaded=%d exact_match=%d\n",
+				(int)Frame, (int)loaded, exact_match);
+			if (!loaded || exact_match < 4) {
+				DebugString("[FLIGHTTEST] ERROR frame=%d stage=3 reload exact mismatch matched=%d\n", (int)Frame, exact_match);
+				_FlightStage = 99;
+				return;
+			}
+		}
+		if (_FlightLoaded) {
+			int jj_landed = 0;
+			for (int i = 0; i < 3; i++) {
+				if (InfantryClass * jj = Flight_Find_Infantry_By_ID(_FlightJumpjetIds[i])) {
+					if (jj->HeightAGL == 0 && !jj->Locomotion->Is_Moving()) {
+						jj_landed++;
+					}
+				}
+			}
+			if (jj_landed == 3) {
+				DebugString("[FLIGHTTEST] stage=3 frame=%d jj_landed=3\n", (int)Frame);
+				AircraftClass * victim = Flight_Find_Aircraft_By_ID(_FlightOrcaIds[0]);
+				if (victim == NULL) {
+					DebugString("[FLIGHTTEST] ERROR frame=%d stage=3 victim orca missing\n", (int)Frame);
+					_FlightStage = 99;
+					return;
+				}
+				Cell const return_cell = Flight_Find_Target_Cell(_FlightTargetCell, -16, 0);
+				victim->Assign_Mission(MISSION_MOVE);
+				victim->Assign_Destination(&Map[return_cell]);
+				_FlightCrashId = victim->Fetch_ID();
+				_FlightCrashStarted = false;
+				_FlightCrashMaxPerp = 0;
+				_FlightStage = 4;
+				_FlightTimer = 0;
+				return;
+			}
+		}
+		if (_FlightTimer > 1200) {
+			DebugString("[FLIGHTTEST] ERROR frame=%d stage=3 timeout saved=%d loaded=%d\n", (int)Frame, (int)_FlightSaved, (int)_FlightLoaded);
+			_FlightStage = 99;
+		}
+		return;
+	}
+
+	if (_FlightStage == 4) {
+		_FlightTimer++;
+		AircraftClass * victim = Flight_Find_Aircraft_By_ID(_FlightCrashId);
+		if (!_FlightCrashStarted) {
+			if (victim == NULL) {
+				DebugString("[FLIGHTTEST] ERROR frame=%d stage=4 victim gone before crash\n", (int)Frame);
+				_FlightStage = 99;
+				return;
+			}
+			if (TacticalMap != NULL) {
+				TacticalMap->Set_Tactical_Position(victim->Center_Coord());
+			}
+			if (_FlightTimer >= 35 && victim->HeightAGL > 100) {
+				_FlightCrashOrigin = victim->PositionCoord;
+				_FlightCrashLast = victim->PositionCoord;
+				FlightDynamics::Heading_Unit_Q12(static_cast<uint16_t>(victim->PrimaryFacing.Current().As_Int() & 0xFFFF), _FlightCrashFwdX, _FlightCrashFwdY);
+				int dmg = victim->Strength;
+				victim->Take_Damage(dmg, 0, Rule->C4Warhead, NULL, true, true);
+				_FlightCrashStarted = true;
+				_FlightTimer = 0;
+				DebugString("[FLIGHTTEST] stage=4 frame=%d crash_started pos=%d,%d agl=%d\n",
+					(int)Frame, _FlightCrashOrigin.X, _FlightCrashOrigin.Y, victim->HeightAGL);
+			} else if (_FlightTimer > 400) {
+				DebugString("[FLIGHTTEST] ERROR frame=%d stage=4 pre-crash timeout agl=%d\n", (int)Frame, victim->HeightAGL);
+				_FlightStage = 99;
+			}
+			return;
+		}
+		if (victim != NULL) {
+			_FlightCrashLast = victim->PositionCoord;
+			int const dx = _FlightCrashLast.X - _FlightCrashOrigin.X;
+			int const dy = _FlightCrashLast.Y - _FlightCrashOrigin.Y;
+			int const perp = std::abs(static_cast<int>((int64_t(dx) * -_FlightCrashFwdY + int64_t(dy) * _FlightCrashFwdX) / FlightDynamics::Q12));
+			if (perp > _FlightCrashMaxPerp) {
+				_FlightCrashMaxPerp = perp;
+			}
+			if (TacticalMap != NULL) {
+				TacticalMap->Set_Tactical_Position(victim->Center_Coord());
+			}
+			if (_FlightTimer > 600) {
+				DebugString("[FLIGHTTEST] ERROR frame=%d stage=4 crash did not finish agl=%d\n", (int)Frame, victim->HeightAGL);
+				_FlightStage = 99;
+			}
+			return;
+		}
+		int const travel = ::Distance(Point2D(_FlightCrashOrigin), Point2D(_FlightCrashLast));
+		if (travel > 64 && _FlightCrashMaxPerp >= 8) {
+			DebugString("[FLIGHTTEST] stage=4 frame=%d crash_arc_travel=%d max_perp=%d ALL_PASSED=1\n", (int)Frame, travel, _FlightCrashMaxPerp);
+			_FlightStage = 5;
+		} else {
+			DebugString("[FLIGHTTEST] ERROR frame=%d stage=4 crash_arc_failed travel=%d max_perp=%d\n", (int)Frame, travel, _FlightCrashMaxPerp);
+			_FlightStage = 99;
+		}
+	}
+}
+
+
+static UnitClass * Veh_Find_Unit_By_ID(int id)
+{
+	if (id < 0) return(NULL);
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass * u = Units[i];
+		if (u != NULL && u->IsActive && !u->IsInLimbo && u->Fetch_ID() == id) {
+			return(u);
+		}
+	}
+	return(NULL);
+}
+
+
+static void Step_Vehicle_Bench(void)
+{
+	if (!_VehicleTest || PlayerPtr == NULL || Frame < 10) {
+		return;
+	}
+	if (_VehStage >= 5) {
+		return;
+	}
+
+	if (_VehStage == 0) {
+		if (Rule == NULL || !Rule->IsVehicleDynamics || !Rule->IsFlightDynamics) {
+			DebugString("[VEHTEST] ERROR frame=%d expected default-on dynamics veh=%d flight=%d\n",
+				(int)Frame, Rule != NULL ? (int)Rule->IsVehicleDynamics : -1, Rule != NULL ? (int)Rule->IsFlightDynamics : -1);
+			_VehStage = 99;
+			return;
+		}
+		Cell start = CELL_NONE;
+		if (!Stand_Start(start)) {
+			return;
+		}
+		static char const * const kTypes[5] = { "BGGY", "TTNK", "HARV", "HVR", "MMCH" };
+		int spawned = 0;
+		for (int i = 0; i < 5; i++) {
+			Cell spot(start.X + (i - 2) * 2, start.Y + 3);
+			TechnoClass * t = Make_Techno(kTypes[i], PlayerPtr, spot);
+			if (t != NULL && t->RTTI == RTTI_UNIT) {
+				UnitClass * u = static_cast<UnitClass *>(t);
+				_VehIds[i] = u->Fetch_ID();
+				// Seed Harvester with ~75% ore load to exercise loaded-mass scaling.
+				if (i == 2 && u->Class->IsToHarvest && u->Class->Capacity > 0) {
+					int const fill = (u->Class->Capacity * 3) / 4;
+					for (int b = 0; b < fill; b++) {
+						u->Storage.Increase_Amount(1, TIBERIUM_FIRST);
+					}
+				}
+				spawned++;
+			}
+		}
+
+		// Spawn an enemy target within range so TTNK/BGGY exercise azimuthal weapon recoil.
+		HouseClass * rival = NULL;
+		for (int h = 0; h < Houses.Count(); h++) {
+			HouseClass * cand = Houses[h];
+			if (cand != NULL && cand != PlayerPtr && !PlayerPtr->Is_Ally(cand) && !cand->Class->IsMultiplayPassive) {
+				rival = cand;
+				break;
+			}
+		}
+		if (rival != NULL) {
+			Cell foe_spot(start.X + 7, start.Y + 3);
+			TechnoClass * foe = Make_Techno("GAPOWR", rival, foe_spot);
+			if (foe == NULL) {
+				foe = Make_Techno("BGGY", rival, foe_spot);
+			}
+			if (foe != NULL) {
+				_VehFoeId = foe->Fetch_ID();
+			}
+		}
+
+		_VehWayA = Cell(start.X + 6, start.Y + 3);
+		_VehWayB = Cell(start.X + 6, start.Y + 9);
+		if (!Map.In_Radar(_VehWayA)) _VehWayA = start;
+		if (!Map.In_Radar(_VehWayB)) _VehWayB = start;
+
+		for (int i = 0; i < 5; i++) {
+			UnitClass * u = Veh_Find_Unit_By_ID(_VehIds[i]);
+			if (u != NULL) {
+				Cell dest(_VehWayA.X + (i % 3) - 1, _VehWayA.Y + (i / 3));
+				if (Map.In_Radar(dest)) {
+					u->Assign_Destination(&Map[dest]);
+					u->Assign_Mission(MISSION_MOVE);
+				}
+			}
+		}
+		if (TacticalMap != NULL) {
+			TacticalMap->Set_Tactical_Position(Map[start].Cell_Coord());
+		}
+		DebugString("[VEHTEST] stage=0 frame=%d spawned=%d veh_dyn=%d flight_dyn=%d foe=%d\n",
+			(int)Frame, spawned, (int)Rule->IsVehicleDynamics, (int)Rule->IsFlightDynamics, _VehFoeId);
+		if (spawned < 5) {
+			DebugString("[VEHTEST] ERROR frame=%d only spawned %d of 5 archetypes\n", (int)Frame, spawned);
+			_VehStage = 99;
+			return;
+		}
+		_VehStage = 1;
+		_VehTimer = 0;
+		return;
+	}
+
+	if (_VehStage == 1) {
+		++_VehTimer;
+		for (int i = 0; i < 5; i++) {
+			UnitClass * u = Veh_Find_Unit_By_ID(_VehIds[i]);
+			if (u == NULL) continue;
+			if (u->Locomotion != NULL && u->Locomotion->Is_Moving_Now()) {
+				_VehMovedMask |= (1 << i);
+			}
+			if (i == 3 && u->Locomotion != NULL) {
+				if (HoverLocomotionClass const * hover = dynamic_cast<HoverLocomotionClass const *>(u->Locomotion.GetInterfacePtr())) {
+					int const mag = VehicleDynamics::Isqrt64(
+						int64_t(hover->Drift_X_Q8()) * hover->Drift_X_Q8()
+						+ int64_t(hover->Drift_Y_Q8()) * hover->Drift_Y_Q8()) / VehicleDynamics::Q8;
+					_VehMaxHoverDrift = std::max(_VehMaxHoverDrift, mag);
+				}
+			}
+		}
+		if (_VehTimer == 40) {
+			// Turn the whole column 90 degrees south while cruising at full speed to exercise hover cushion drift.
+			for (int i = 0; i < 5; i++) {
+				UnitClass * u = Veh_Find_Unit_By_ID(_VehIds[i]);
+				if (u != NULL) {
+					Cell dest(_VehWayB.X + (i % 3) - 1, _VehWayB.Y + (i / 3));
+					if (Map.In_Radar(dest)) {
+						u->Assign_Destination(&Map[dest]);
+						u->Assign_Mission(MISSION_MOVE);
+					}
+				}
+			}
+		}
+		bool hover_has_live_drift = false;
+		if (_VehTimer > 45) {
+			UnitClass * hvr = Veh_Find_Unit_By_ID(_VehIds[3]);
+			if (hvr != NULL && hvr->Locomotion != NULL) {
+				if (HoverLocomotionClass const * hover = dynamic_cast<HoverLocomotionClass const *>(hvr->Locomotion.GetInterfacePtr())) {
+					hover_has_live_drift = (hover->Drift_X_Q8() != 0 || hover->Drift_Y_Q8() != 0);
+				}
+			}
+		}
+		if ((_VehTimer >= 50 && hover_has_live_drift && _VehMovedMask == 0x1F) || _VehTimer >= 120) {
+			DebugString("[VEHTEST] stage=1 frame=%d moved_mask=0x%x max_hover_drift=%d\n",
+				(int)Frame, _VehMovedMask, _VehMaxHoverDrift);
+			if (_VehMovedMask != 0x1F) {
+				DebugString("[VEHTEST] ERROR frame=%d not all 5 archetypes moved mask=0x%x\n", (int)Frame, _VehMovedMask);
+				_VehStage = 99;
+				return;
+			}
+			if (_VehMaxHoverDrift <= 0 || _VehMaxHoverDrift > VehicleDynamics::MAX_HOVER_DRIFT_LEP) {
+				DebugString("[VEHTEST] ERROR frame=%d hover drift out of expected range: %d\n", (int)Frame, _VehMaxHoverDrift);
+				_VehStage = 99;
+				return;
+			}
+			_VehStage = 2;
+			_VehTimer = 0;
+		}
+		return;
+	}
+
+	if (_VehStage == 2) {
+		// Mid-move save/load roundtrip verifying exact bit-for-bit Q8 Hover drift & latched rule flags.
+		UnitClass * hvr = Veh_Find_Unit_By_ID(_VehIds[3]);
+		_VehSavedDriftX = 0;
+		_VehSavedDriftY = 0;
+		_VehSavedHasDyn = false;
+		if (hvr != NULL && hvr->Locomotion != NULL) {
+			if (HoverLocomotionClass const * hover = dynamic_cast<HoverLocomotionClass const *>(hvr->Locomotion.GetInterfacePtr())) {
+				_VehSavedDriftX = hover->Drift_X_Q8();
+				_VehSavedDriftY = hover->Drift_Y_Q8();
+				_VehSavedHasDyn = hover->Has_Hover_Dyn();
+			}
+		}
+		bool const saved = Save_Game("VEH_DYN_TEST.SAV", "Vehicle dynamics bench save");
+		Clear_Active_Playthrough_Run();
+		bool const loaded = saved && Load_Game("VEH_DYN_TEST.SAV");
+		bool match = loaded && (Rule != NULL && Rule->IsVehicleDynamics && Rule->IsFlightDynamics);
+		int after_dx = 0;
+		int after_dy = 0;
+		bool after_has = false;
+		UnitClass * hvr_after = Veh_Find_Unit_By_ID(_VehIds[3]);
+		if (hvr_after != NULL && hvr_after->Locomotion != NULL) {
+			if (HoverLocomotionClass const * hover = dynamic_cast<HoverLocomotionClass const *>(hvr_after->Locomotion.GetInterfacePtr())) {
+				after_dx = hover->Drift_X_Q8();
+				after_dy = hover->Drift_Y_Q8();
+				after_has = hover->Has_Hover_Dyn();
+				if (after_dx != _VehSavedDriftX || after_dy != _VehSavedDriftY || after_has != _VehSavedHasDyn) {
+					match = false;
+				}
+			}
+		} else {
+			match = false;
+		}
+		DebugString("[VEHTEST] stage=2 frame=%d saved=%d loaded=%d exact_match=%d drift_before=%d,%d drift_after=%d,%d\n",
+			(int)Frame, (int)saved, (int)loaded, (int)match, _VehSavedDriftX, _VehSavedDriftY, after_dx, after_dy);
+		if (!match) {
+			DebugString("[VEHTEST] ERROR frame=%d save/load mismatch\n", (int)Frame);
+			_VehStage = 99;
+			return;
+		}
+		_VehSavedLoaded = true;
+		_VehStage = 3;
+		_VehTimer = 0;
+		return;
+	}
+
+	if (_VehStage == 3) {
+		++_VehTimer;
+		int alive = 0;
+		int settled = 0;
+		for (int i = 0; i < 5; i++) {
+			UnitClass * u = Veh_Find_Unit_By_ID(_VehIds[i]);
+			if (u != NULL) {
+				alive++;
+				if (u->Locomotion == NULL || !u->Locomotion->Is_Moving()) {
+					settled++;
+				}
+			}
+		}
+		if (settled >= alive || _VehTimer >= 280) {
+			DebugString("[VEHTEST] stage=3 frame=%d alive=%d settled=%d max_hover_drift=%d saveload=%d ALL_PASSED=1\n",
+				(int)Frame, alive, settled, _VehMaxHoverDrift, (int)_VehSavedLoaded);
+			_VehStage = 5;
+		}
+	}
+}
+
+
 void Benchplay_Tick(void)
 {
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 		return;
 	}
+	if (_MapCostFrame >= 0 && (int)Frame == _MapCostFrame) {
+		for (int pass = 0; pass < 3; pass++) {
+			FrameProf::Clock::time_point const began = FrameProf::Now();
+			Map.Zone_Reset();
+			DebugString("[BENCHPLAY] frame=%d zone_reset ms=%.2f zones=%d size=%dx%d\n", (int)Frame, FrameProf::Ms_Since(began), Map.ZoneCount,
+				Map.PlayRect.Width, Map.PlayRect.Height);
+		}
+		Benchplay_Log_Memory("mapcost");
+	}
 	for (int & at : _SaveLoad) {
 		if (at < 0 || (int)Frame != at) continue;
 		at = -1;
+		FrameProf::Clock::time_point const began = FrameProf::Now();
 		bool const saved = Save_Game("BENCHPLAY.SAV", "Bench save");
+		double const save_ms = FrameProf::Ms_Since(began);
+		Clear_Active_Playthrough_Run();	// Read as from the main menu: a save carries no run identity (savever.cpp), and a running match refuses it.
 		bool const loaded = saved && Load_Game("BENCHPLAY.SAV");
+		DebugString("[BENCHPLAY] frame=%d saveload save_ms=%.0f load_ms=%.0f\n", (int)Frame, save_ms, FrameProf::Ms_Since(began) - save_ms);
 		int found = 0;
 		for (GoOrder & order : _Goes) {
 			order.Unit = NULL;
@@ -1288,8 +3090,8 @@ void Benchplay_Tick(void)
 		if (super == NULL) {
 			continue;
 		}
-		if (!super->Is_Ready() && (super->Class->Type == SUPER_ION_CANNON || super->Class->Type == SUPER_EM_PULSE)) {
-			// An Ion Cannon or EMP order fires on its frame, as if the weapon had finished charging (bench only).
+		if (!super->Is_Ready() && (super->Class->Type == SUPER_ION_CANNON || super->Class->Type == SUPER_EM_PULSE || super->Class->Type == SUPER_DROP_PODS)) {
+			// An Ion Cannon, EMP or Drop Pod order fires on its frame, as if the weapon had finished charging (bench only).
 			super->Enable();
 			super->Forced_Charge(false);
 		}
@@ -1297,7 +3099,10 @@ void Benchplay_Tick(void)
 	}
 	for (PlayOrder const & order : _Foes) {
 		if ((int)Frame != order.Frame) continue;
-		TechnoClass * techno = Make_Techno(order.Type, Rival_House(), Cell(order.X, order.Y));
+		bool const forced = order.Type[0] == '!';
+		ScenarioInit += forced;
+		TechnoClass * techno = Make_Techno(order.Type + forced, Rival_House(), Cell(order.X, order.Y));
+		ScenarioInit -= forced;
 		if (techno != NULL) {
 			techno->Assign_Mission(MISSION_GUARD);
 			Cell const at = techno->Center_Coord().As_Cell();
@@ -1536,6 +3341,9 @@ void Benchplay_Tick(void)
 	if (_LogEvery > 0 && (int)Frame % _LogEvery == 0) {
 		Log_State();
 	}
+	if (_BiteLog && (int)Frame % 30 == 0) {
+		Log_Bite_Surroundings();
+	}
 	for (SiteOrder const & order : _Sites) {
 		if ((int)Frame == order.Frame) {
 			Site_Run(order);
@@ -1554,6 +3362,44 @@ void Benchplay_Tick(void)
 	if (_HtolTest) {
 		Step_Htol_Bench();
 	}
+	if (_InfPhysTest) {
+		Step_Infantry_Physics_Bench();
+	}
+	if (_FlightTest) {
+		Step_Flight_Bench();
+	}
+	if (_VehicleTest) {
+		Step_Vehicle_Bench();
+	}
+	if (_AirHarvTest) {
+		Step_AirHarv_Bench();
+	}
+}
+
+
+void Benchplay_Bite(TechnoClass const & source, AbstractClass const * target)
+{
+	if (!_BiteLog || target == NULL || !source.Is_Foot()) {
+		return;
+	}
+	FootClass const & foot = static_cast<FootClass const &>(source);
+	Coord const from = source.Center_Coord();
+	Coord const to = target->Center_Coord();
+	char what[64];
+	int strength = 0;
+	if (Is_Target_Cell(target)) {
+		CellClass const * cell = static_cast<CellClass const *>(target);
+		std::snprintf(what, sizeof(what), "wall %s owner=%d", cell->Overlay != OVERLAY_NONE ? OverlayTypes[cell->Overlay]->IniName.c_str() : "none", (int)cell->Owner);
+		strength = cell->OverlayData >> 4;
+	} else {
+		TechnoClass const * techno = static_cast<TechnoClass const *>(target);
+		std::snprintf(what, sizeof(what), "%s #%d", techno->Class_Of()->Name(), techno->Fetch_ID());
+		strength = techno->Strength;
+	}
+	DebugString("[BENCHPLAY] frame=%d bite %s #%d at=%d,%d facing=%d on %s at=%d,%d strength=%d moving=%d surface=%d flame=%d order=%d\n", (int)Frame,
+		source.Class_Of()->Name(), source.Fetch_ID(), from.X, from.Y, (int)source.PrimaryFacing.Current().As_Dir256(), what, to.X, to.Y, strength,
+		(int)foot.Locomotion->Is_Moving(), (int)(foot.Locomotion->Can_Fire() == FIRE_OK),
+		(int)(source.ParticleSystems[ATTACHED_PARTICLE_FIRE] != NULL), (int)(target == (AbstractClass const *)source.TarCom));
 }
 
 
@@ -1566,6 +3412,24 @@ bool Benchplay_AI_Watch(void)
 bool Benchplay_Is_Htol_Test(void)
 {
 	return(_HtolTest);
+}
+
+
+int Benchplay_Infantry_Physics_Override(void)
+{
+	return(_InfPhysOverride);
+}
+
+
+bool Benchplay_Is_Flight_Test(void)
+{
+	return(_FlightTest);
+}
+
+
+bool Benchplay_Is_Vehicle_Test(void)
+{
+	return(_VehicleTest);
 }
 
 

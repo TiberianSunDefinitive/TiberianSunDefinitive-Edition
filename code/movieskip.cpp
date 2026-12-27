@@ -148,7 +148,7 @@ namespace MovieSkip
 			for (int index = 0; index < Session.Players.Count(); index++) {
 				NodeNameType const * node = Session.Players[index];
 				int const id = node != NULL ? node->Player.ID : -1;
-				if (id < 0 || id >= MAX_PLAYERS) {
+				if (id < 0 || id >= MAX_PLAYERS || node->Player.Absence != SEAT_PRESENT) {
 					continue;
 				}
 				players++;

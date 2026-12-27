@@ -268,6 +268,7 @@ bool TiberiumClass::Process(CCINIClass const & ini)
 		char const * index = ini.Get_Entry("Tiberiums", i);
 		if (ini.Get_String("Tiberiums", index, "", buffer, sizeof(buffer)) > 0) {
 			int tibindex = atoi(index);
+			if (tibindex < 0) continue;
 			TiberiumClass * tib;
 			if (tibindex < Tiberiums.Count()) {
 				tib = Tiberiums[tibindex];

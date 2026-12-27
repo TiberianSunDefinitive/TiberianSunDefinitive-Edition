@@ -32,11 +32,11 @@ namespace RMGSymmetry
 		constexpr bool operator!=(Point const & rhs) const { return(!(*this == rhs)); }
 	};
 
-	// PlayRect is (0, 0, LocalWidth + 4, LocalHeight + 12), so the diamond coordinate sum
-	// C = LocalWidth + LocalHeight + 15 aligns the 180-degree midpoint with the playable bounds.
-	constexpr int Center_Sum(int local_width, int local_height)
+	// The diamond coordinate sum that aligns the 180-degree midpoint with the playable bounds. LocalRect begins at
+	// (2, 5) on most generated maps, and further in where the land goes on beyond its edge.
+	constexpr int Center_Sum(int local_width, int local_height, int local_x = 2, int local_y = 5)
 	{
-		return(local_width + local_height + 15);
+		return(local_width + local_height + 2 * local_x + 2 * local_y + 1);
 	}
 
 	constexpr int Copy_Count(Mode mode)
@@ -58,6 +58,12 @@ namespace RMGSymmetry
 	constexpr int Unmirrored_Starts(Mode mode, int num_players)
 	{
 		return((mode != Mode::None && num_players > 0 && (num_players % 2) != 0) ? 1 : 0);
+	}
+
+	// Starts a 4-way map mirrors only onto each other, for want of two more: those of 2 players, and 2 of 6.
+	constexpr int Paired_Starts(Mode mode, int num_players)
+	{
+		return((mode == Mode::FourWay && num_players > 0 && num_players % 4 >= 2) ? 2 : 0);
 	}
 
 	constexpr Mode Clamp_Mode(int raw)

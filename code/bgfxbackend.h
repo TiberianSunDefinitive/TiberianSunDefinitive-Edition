@@ -155,7 +155,7 @@ void Backend_Update_Shroud_Mask(int x, int y, int width, int height, unsigned in
 // fs_shroud.sc stage 2. Size 0 destroys it. Returns as Set_Shroud_Mask_Size.
 int Backend_Set_Shroud_Wide_Size(int width, int height);
 void Backend_Update_Shroud_Wide(int x, int y, int width, int height, unsigned short const * texels, int pitch);
-// Constants for fs_shroud.sc (28 floats: u_shMask, u_shEdge, u_shBorder, u_shRamp, u_shApron, u_shInner, u_shOuter), see shroudfx.cpp.
+// Constants for fs_shroud.sc (36 floats: u_shMask, u_shEdge, u_shBorder, u_shRamp, u_shApron, u_shInner, u_shOuter, u_shOpen, u_shHaze), see shroudfx.cpp.
 void Backend_Set_Shroud_Params(float const * params);
 void Backend_Set_Shroud_Overlay(int x, int y, int width, int height, float const * uv, float hazer, float hazeg, float hazeb);
 

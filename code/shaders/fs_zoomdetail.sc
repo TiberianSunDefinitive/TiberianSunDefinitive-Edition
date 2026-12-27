@@ -31,13 +31,17 @@ $input v_color0, v_texcoord0
  * u_zd[5]  screen pixels per game pixel x, y; 1 / tactical size
  * u_zd[6]  the tactical view's top left in the scene, 1 / scene size
  * u_zd[7]  1 / TC32 page size, 1 / TC32 light table height, 1 / detail page width, height
- * u_zd[8]  1 / band table rows, 1 for an overlay
+ * u_zd[8]  1 / band table rows, 1 for an overlay, how far the sprite has turned into the frame of u_zd[17] in the scene, and in the full image
  * u_zd[9]  a second sprite over it in the same light: its reduced image x, y in the TC32 page, width (0 none), height
  * u_zd[10]  its full image x, y in the detail page, its top left in the first one's reduced image
  * u_zd[11]  the structure under an overlay: its reduced image x, y in the TC32 page, width (0 none), height
  * u_zd[12]  its full image x, y in the detail page, its top left in the overlay's reduced image
  * u_zd[13]  its lit, shade row, band table, unlit level
  * u_zd[14]  its first row in the TC32 light table, lamps dark, texels per game pixel, number
+ * u_zd[15]  an animal's own light (gpusprite.h GpuSprite_Set_Glow): lift, code (0 none)
+ * u_zd[16]  the same of the picture under an overlay
+ * u_zd[17]  the frame the sprite turns into (gpusprite.h GpuSprite_Set_Frame_Mix), of the same size: its reduced image x, y in the TC32 page,
+ *           its full image x, y in the detail page
  */
 SAMPLER2D(s_tex,      0);
 SAMPLER2D(s_zdMask,   1);
@@ -48,17 +52,22 @@ SAMPLER2D(s_zdAux,    5);
 SAMPLER2D(s_tcLight,  6);
 SAMPLER2D(s_lightRt,  7);
 SAMPLER2D(s_bandRemap, 8);
-uniform vec4 u_zd[15];
+uniform vec4 u_zd[18];
 
 // The art's colour in the house's colour and the cell's light, as the sprite pass makes it (fs_gpusprite.sc, TcShade).
-// row is the first row in the light table and lamps dark.
-vec3 Shade(vec3 rgb, vec2 aux, vec4 s, vec2 row)
+// row is the first row in the light table and lamps dark, glow as u_zd[15].
+vec3 Shade(vec3 rgb, vec2 aux, vec4 s, vec2 row, vec4 glow)
 {
 	vec3 base = rgb;
 	if (aux.r > 0.0) {
 		float luma = floor(dot(rgb, vec3(0.299, 0.587, 0.114)) * 255.0 + 0.01);
 		vec3 ramp = texture2DLod(s_tcLight, vec2((luma + 0.5) / 256.0, (row.x + 0.5) * u_zd[7].y), 0.0).rgb;
 		base = mix(base, ramp, aux.r);
+	}
+	if (glow.w > 0.5) {
+		float em = aux.g * (glow.w - 1.0 - 4.0 * floor((glow.w - 1.0) * 0.25));
+		vec3 held = max(mix(s.rgb, vec3(s.a, s.a, s.a), min(em, 1.0)), vec3(em, em, em));
+		return min(base * held + glow.rgb * em, vec3(1.0, 1.0, 1.0));
 	}
 	vec3 sc = mix(s.rgb, vec3(s.a, s.a, s.a), aux.g);
 	if (row.y > 0.5) {
@@ -101,16 +110,34 @@ vec4 Box_Taps(float lo, float width)
 	return vec4(i0 + 0.5 + a1 / max(w0, 1.0e-4), i0 + 1.5 + a2 / max(w1, 1.0e-4), w0, w1) / vec4(1.0, 1.0, width, width);
 }
 
+// A texel of the reduced picture, straight alpha, mixed with the next frame as the sprite pass does it (fs_gpusprite.sc).
+vec4 Low_Texel(vec2 q, out vec2 aux)
+{
+	vec2 uv = (u_zd[0].xy + q + 0.5) * u_zd[7].x;
+	vec4 lo = texture2DLod(s_tcAtlas, uv, 0.0);
+	aux = texture2DLod(s_tcAux, uv, 0.0).rg;
+	if (u_zd[8].z > 0.0) {
+		uv = (u_zd[17].xy + q + 0.5) * u_zd[7].x;
+		vec4 to = texture2DLod(s_tcAtlas, uv, 0.0);
+		float a = mix(lo.a, to.a, u_zd[8].z);
+		float part = (a > 0.0) ? clamp(u_zd[8].z * to.a / a, 0.0, 1.0) : 0.0;
+		lo = vec4(mix(lo.rgb, to.rgb, part), a);
+		aux = mix(aux, texture2DLod(s_tcAux, uv, 0.0).rg, part);
+	}
+	return lo;
+}
+
 // A texel of the reduced picture in its light, straight alpha; q a whole position in the reduced image.
 vec4 Reduced(vec2 q, vec4 light)
 {
 	if (q.x < 0.0 || q.y < 0.0 || q.x >= u_zd[0].z || q.y >= u_zd[0].w) {
 		return vec4(0.0, 0.0, 0.0, 0.0);
 	}
-	vec2 uv = (u_zd[0].xy + q + 0.5) * u_zd[7].x;
-	vec4 lo = texture2DLod(s_tcAtlas, uv, 0.0);
+	vec2 uv;
+	vec2 lo_aux;
+	vec4 lo = Low_Texel(q, lo_aux);
 	if (lo.a > 0.5 / 255.0) {
-		lo.rgb = Shade(lo.rgb, texture2DLod(s_tcAux, uv, 0.0).rg, light, u_zd[4].xy);
+		lo.rgb = Shade(lo.rgb, lo_aux, light, u_zd[4].xy, u_zd[15]);
 	} else {
 		lo.rgb = vec3(0.0, 0.0, 0.0);
 	}
@@ -119,7 +146,7 @@ vec4 Reduced(vec2 q, vec4 light)
 		uv = (u_zd[9].xy + o + 0.5) * u_zd[7].x;
 		vec4 over = texture2DLod(s_tcAtlas, uv, 0.0);
 		if (over.a > 0.5 / 255.0) {
-			lo.rgb = mix(lo.rgb, Shade(over.rgb, texture2DLod(s_tcAux, uv, 0.0).rg, light, u_zd[4].xy), over.a);
+			lo.rgb = mix(lo.rgb, Shade(over.rgb, texture2DLod(s_tcAux, uv, 0.0).rg, light, u_zd[4].xy, u_zd[15]), over.a);
 		}
 	}
 	return lo;
@@ -137,7 +164,7 @@ vec4 Reduced_Under(vec2 q, vec4 light)
 	if (lo.a < 0.5 / 255.0) {
 		return vec4(0.0, 0.0, 0.0, 0.0);
 	}
-	return vec4(Shade(lo.rgb, texture2DLod(s_tcAux, uv, 0.0).rg, light, u_zd[14].xy), lo.a);
+	return vec4(Shade(lo.rgb, texture2DLod(s_tcAux, uv, 0.0).rg, light, u_zd[14].xy, u_zd[16]), lo.a);
 }
 
 // The overlay's reduced texel over the structure's, straight alpha.
@@ -158,8 +185,9 @@ bool Owns(vec4 mk, float top, float under)
 }
 
 // The full art of one image under the screen pixel, weighed by area, in its light; premultiplied. p a position in its
-// reduced image, place its place in the detail page, size its full size, level its texels per game pixel.
-vec4 Full(vec2 p, vec2 place, vec2 size, float level, vec4 light, vec2 row)
+// reduced image, place its place in the detail page, size its full size, level its texels per game pixel. next is the place of
+// the frame it turns into and how far it has.
+vec4 Full(vec2 p, vec2 place, vec2 size, float level, vec4 light, vec2 row, vec4 glow, vec3 next)
 {
 	vec2 width = level / u_zd[5].xy;
 	vec4 tx = Box_Taps(p.x * level - 0.5 * width.x, width.x);
@@ -172,14 +200,22 @@ vec4 Full(vec2 p, vec2 place, vec2 size, float level, vec4 light, vec2 row)
 		bool right = (j == 1 || j == 3);
 		bool low = (j > 1);
 		float w = (right ? tx.w : tx.z) * (low ? ty.w : ty.z);
-		vec2 uv = (place + vec2(right ? tx.y : tx.x, low ? ty.y : ty.x)) * u_zd[7].zw;
-		art += w * texture2DLod(s_zdArt, uv, 0.0);
-		aux += w * texture2DLod(s_zdAux, uv, 0.0).rg;
+		vec2 at = vec2(right ? tx.y : tx.x, low ? ty.y : ty.x);
+		vec2 uv = (place + at) * u_zd[7].zw;
+		vec4 tap = texture2DLod(s_zdArt, uv, 0.0);
+		vec2 tap_aux = texture2DLod(s_zdAux, uv, 0.0).rg;
+		if (next.z > 0.0) {
+			uv = (next.xy + at) * u_zd[7].zw;
+			tap = mix(tap, texture2DLod(s_zdArt, uv, 0.0), next.z);
+			tap_aux = mix(tap_aux, texture2DLod(s_zdAux, uv, 0.0).rg, next.z);
+		}
+		art += w * tap;
+		aux += w * tap_aux;
 	}
 	if (art.a < 0.5 / 255.0) {
 		return vec4(0.0, 0.0, 0.0, 0.0);
 	}
-	return vec4(Shade(art.rgb / art.a, aux / art.a, light, row) * art.a, art.a);
+	return vec4(Shade(art.rgb / art.a, aux / art.a, light, row, glow) * art.a, art.a);
 }
 
 void main()
@@ -199,7 +235,8 @@ void main()
 		discard;
 	}
 	float self = u_zd[2].w;
-	float cover = texture2DLod(s_tcAtlas, (u_zd[0].xy + ip + 0.5) * u_zd[7].x, 0.0).a;
+	vec2 cover_aux;
+	float cover = Low_Texel(ip, cover_aux).a;
 	float owner = m.g / m.r * 1024.0;
 	bool overlay = u_zd[8].y > 0.5;
 	bool has_under = overlay && u_zd[11].z > 0.5;
@@ -226,16 +263,16 @@ void main()
 		cover = cover + under_a * (1.0 - cover);
 	}
 
-	vec4 art = Full(p, u_zd[1].xy, u_zd[1].zw, u_zd[2].z, light, u_zd[4].xy);
+	vec4 art = Full(p, u_zd[1].xy, u_zd[1].zw, u_zd[2].z, light, u_zd[4].xy, u_zd[15], vec3(u_zd[17].zw, u_zd[8].w));
 	vec2 op = p - u_zd[10].zw;
 	if (op.x > -1.0 && op.y > -1.0 && op.x < u_zd[9].z + 1.0 && op.y < u_zd[9].w + 1.0 && u_zd[9].z > 0.5) {
-		vec4 over = Full(op, u_zd[10].xy, u_zd[9].zw * u_zd[2].z, u_zd[2].z, light, u_zd[4].xy);
+		vec4 over = Full(op, u_zd[10].xy, u_zd[9].zw * u_zd[2].z, u_zd[2].z, light, u_zd[4].xy, u_zd[15], vec3(0.0, 0.0, 0.0));
 		art.rgb = over.rgb * art.a + art.rgb * (1.0 - over.a);
 	}
 	if (has_under) {
 		vec2 bp = p - u_zd[12].zw;
 		if (bp.x > -1.0 && bp.y > -1.0 && bp.x < u_zd[11].z + 1.0 && bp.y < u_zd[11].w + 1.0) {
-			art += Full(bp, u_zd[12].xy, u_zd[11].zw * u_zd[14].z, u_zd[14].z, light_under, u_zd[14].xy) * (1.0 - art.a);
+			art += Full(bp, u_zd[12].xy, u_zd[11].zw * u_zd[14].z, u_zd[14].z, light_under, u_zd[14].xy, u_zd[16], vec3(0.0, 0.0, 0.0)) * (1.0 - art.a);
 		}
 	}
 	if (cover < 0.5 / 255.0 && art.a < 0.5 / 255.0) {

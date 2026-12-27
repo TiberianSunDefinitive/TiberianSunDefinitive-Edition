@@ -7,7 +7,7 @@ when_omitted:
   value: "no"
 ---
 
-The wave takes the shot's damage over entirely. A sonic weapon's projectile is created with its firepower forced to nothing, so [`Damage=`](/keys/damage/#scope-weapontype) is never delivered and everything the weapon does is done by [`AmbientDamage`](/keys/ambientdamage/) as the wave passes.
+Blue-white pulses widen as they travel from the muzzle to the target. The pulses show the direction of travel. The wave deals [`AmbientDamage`](/keys/ambientdamage/) every frame it covers a cell, even between pulses. The projectile delivers no [`Damage=`](/keys/damage/#scope-weapontype).
 
 ```ini title="rules.ini"
 [MySonicGun] ; example WeaponType

@@ -39,10 +39,12 @@
 #include "cheats.h"
 #include "dbgprint.h"
 #include "devoptions.h"
+#include "edgescenery.h"
 #include "house.h"
 #include "shroudnoise.h"
 #include "globals.h"
 #include "gputerrain.h"
+#include "ion.h"
 #include "mapbounds.h"
 #include "renderinterp.h"
 #include "rulegate.h"
@@ -62,7 +64,8 @@
 namespace {
 
 const int MAX_SUB = 4;							// Texels per cell along an axis, at most.
-const int MAX_TEXTURE = 2048;					// The mask never exceeds this many texels per side (keeps sub=4 on all map sizes).
+const int MAX_TEXTURE = 4096;					// The mask never exceeds this many texels per side (keeps sub=4 on all map sizes).
+static_assert(MAX_SUB * (999 + 2) <= MAX_TEXTURE, "the largest map (width + height 999) keeps every texel a cell has");
 const int MAX_RADIUS = 4;							// Cells whose shroud/fog can reach a texel.
 const int MAX_SPAN = MAX_RADIUS * 2 + 1;
 const float REVEAL_TICKS = 2.0f;				// Simulation ticks for a cell's shroud or fog to clear (0.13 s at 15 ticks/s), under the 5 ticks a Speed=20 Orca takes per cell.
@@ -149,8 +152,9 @@ float _EdgeLeft = 0.0f;
 float _EdgeRight = 0.0f;
 float _EdgeTop = 0.0f;
 float _EdgeBottom = 0.0f;
-float _SoftInner[4] = {};						// The soft edge's Inner and Outer boxes: left, right, top, bottom.
+float _SoftInner[4] = {};						// The soft edge's Inner and Haze boxes: left, right, top, bottom. On a closed side Haze is the Outer line.
 float _SoftOuter[4] = {};
+float _SoftOpen[4] = {};						// 1 on the sides the land goes on beyond (edgescenery.h): haze closes there, not shroud.
 bool _HasSoftEdge = false;
 std::vector<int> _GroundEnd;					// Per cell column (x - y, from 1 - map width up): where the map's ground ends at the bottom, world pixels, smoothed (Refresh_Ground_End).
 int _GroundReach = MapBounds::NO_BOTTOM_REACH;	// The furthest down the ground goes in any column between the playable sides.
@@ -358,10 +362,13 @@ void Update_Border_Metrics(void)
 		_SoftInner[1] = (float)(soft.Inner.X + soft.Inner.Width);
 		_SoftInner[2] = (float)soft.Inner.Y;
 		_SoftInner[3] = (float)(soft.Inner.Y + soft.Inner.Height);
-		_SoftOuter[0] = (float)soft.Outer.X;
-		_SoftOuter[1] = (float)(soft.Outer.X + soft.Outer.Width);
-		_SoftOuter[2] = (float)soft.Outer.Y;
-		_SoftOuter[3] = (float)(soft.Outer.Y + soft.Outer.Height);
+		_SoftOuter[0] = (float)soft.Haze.X;
+		_SoftOuter[1] = (float)(soft.Haze.X + soft.Haze.Width);
+		_SoftOuter[2] = (float)soft.Haze.Y;
+		_SoftOuter[3] = (float)(soft.Haze.Y + soft.Haze.Height);
+		for (int side = 0; side < MapBounds::SIDE_COUNT; side++) {
+			_SoftOpen[side] = (soft.Open & MapBounds::Side_Bit(side)) != 0 ? 1.0f : 0.0f;
+		}
 	}
 }
 
@@ -881,7 +888,9 @@ bool ShroudFX_Raised_Top_Cell(Cell const & cell)
 
 bool ShroudFX_Soft_Edge(MapBounds::SoftEdge & edge)
 {
-	if (!_ReplaceEdges || !GpuTerrain_World_View_Active() || Map.PlayRect.Width <= 0 || Map.PlayRect.Height <= 0) {
+	// Land beyond the edge shows in the 8-bit view too.
+	unsigned const open = EdgeScenery::Open_Sides();
+	if (!_ReplaceEdges || (open == 0 && !GpuTerrain_World_View_Active()) || Map.PlayRect.Width <= 0 || Map.PlayRect.Height <= 0) {
 		return(false);
 	}
 	MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
@@ -890,7 +899,7 @@ bool ShroudFX_Soft_Edge(MapBounds::SoftEdge & edge)
 	float const feather = MapBounds::Border_Feather_Cells(_BorderCells);
 	int const feather_x = (int)std::lround(feather * (float)ISO_TILE_PIXEL_W);
 	int const feather_y = (int)std::lround(feather * (float)ISO_TILE_PIXEL_H);
-	MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, MapBounds::Map_Area(Map.PlayRect.Width, Map.PlayRect.Height), feather_x, feather_y, _GroundReach, _TopReach);
+	MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, MapBounds::Map_Area(Map.PlayRect.Width, Map.PlayRect.Height), feather_x, feather_y, _GroundReach, _TopReach, open);
 	if (soft.Inner.Width <= 0 || soft.Inner.Height <= 0) {
 		return(false);
 	}
@@ -906,7 +915,7 @@ bool ShroudFX_Map_Clip_Params(float * out)
 	}
 	MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
 	MapBounds::SoftEdge soft;
-	MapBounds::Box const edge = ShroudFX_Soft_Edge(soft) ? soft.Outer : MapBounds::Edge_Box(play);
+	MapBounds::Box const edge = ShroudFX_Soft_Edge(soft) ? soft.Haze : MapBounds::Edge_Box(play);
 	if (edge.Width <= 0 || edge.Height <= 0) {
 		return(false);
 	}
@@ -1040,7 +1049,7 @@ static void Log_Edge_State(Rect const & tacticalrect, int tacpixelx, int tacpixe
 	MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
 	MapBounds::SoftEdge soft;
 	bool const has_soft = ShroudFX_Soft_Edge(soft);
-	MapBounds::Box const clip = MapBounds::To_View(has_soft ? soft.Outer : MapBounds::Edge_Box(play), tacticalrect.X, tacticalrect.Y, tacpixelx, tacpixely);
+	MapBounds::Box const clip = MapBounds::To_View(has_soft ? soft.Haze : MapBounds::Edge_Box(play), tacticalrect.X, tacticalrect.Y, tacpixelx, tacpixely);
 	// How many columns between the playable sides have ground that ends above the soft edge's bottom line, and above the playable tips,
 	// and how many have a top line lifted above the flat one (raised ground or cliff art on the first rows).
 	int columns = 0;
@@ -1059,16 +1068,35 @@ static void Log_Edge_State(Rect const & tacticalrect, int tacpixelx, int tacpixe
 			top_lifted += _TopLine[(size_t)(c + w - 1)] < flat_top ? 1 : 0;
 		}
 	}
-	DebugString("[EDGE_STATE] frame=%d replace_edges=%d overlay_available=%d obiwan=%d no_shroud=%d world_view=%d has_border=%d soft_edge=%d play=%d,%d,%d,%d soft_inner=%d,%d,%d,%d soft_outer=%d,%d,%d,%d bottom_reach=%d columns=%d ground_short_of_outer=%d ground_short_of_play=%d top_reach=%d top_lifted=%d edge_clip_in_view=%d,%d,%d,%d view=%d,%d,%d,%d pixel=%d,%d\n",
+	DebugString("[EDGE_STATE] frame=%d replace_edges=%d overlay_available=%d obiwan=%d no_shroud=%d world_view=%d has_border=%d soft_edge=%d play=%d,%d,%d,%d soft_inner=%d,%d,%d,%d soft_outer=%d,%d,%d,%d bottom_reach=%d columns=%d ground_short_of_outer=%d ground_short_of_play=%d top_reach=%d top_lifted=%d open_sides=%X edge_clip_in_view=%d,%d,%d,%d view=%d,%d,%d,%d pixel=%d,%d\n",
 		Frame, _ReplaceEdges ? 1 : 0, Video_Shroud_Overlay_Available() ? 1 : 0, Session.ObiWan ? 1 : 0, No_Shroud_Session() ? 1 : 0,
 		GpuTerrain_World_View_Active() ? 1 : 0, _HasBorder ? 1 : 0, has_soft ? 1 : 0,
 		play.X, play.Y, play.Width, play.Height,
 		has_soft ? soft.Inner.X : 0, has_soft ? soft.Inner.Y : 0, has_soft ? soft.Inner.Width : 0, has_soft ? soft.Inner.Height : 0,
 		has_soft ? soft.Outer.X : 0, has_soft ? soft.Outer.Y : 0, has_soft ? soft.Outer.Width : 0, has_soft ? soft.Outer.Height : 0,
 		_GroundReach == MapBounds::NO_BOTTOM_REACH ? -1 : _GroundReach, columns, short_of_outer, short_of_play,
-		_TopReach == MapBounds::NO_TOP_REACH ? -1 : _TopReach, top_lifted,
+		_TopReach == MapBounds::NO_TOP_REACH ? -1 : _TopReach, top_lifted, has_soft ? soft.Open : 0u,
 		clip.X, clip.Y, clip.Width, clip.Height,
 		tacticalrect.X, tacticalrect.Y, tacticalrect.Width, tacticalrect.Height, tacpixelx, tacpixely);
+}
+
+
+// The haze the land beyond the edge fades into where the view is larger than the map: the fog colour of the hour and
+// the weather, somewhat cooler, soft by day and dark at night. These are the brightness of the finished picture.
+float const EDGE_HAZE_DAY = 0.42f;
+float const EDGE_HAZE_NIGHT = 0.10f;
+float const EDGE_HAZE_OVERCAST = 0.80f;			// What is left of it under a closed sky.
+float const EDGE_HAZE_TINT[3] = {0.94f, 1.01f, 1.06f};
+
+static void Edge_Haze_Color(float (& rgb)[3])
+{
+	DaylightLookType look;
+	IonStormClass::Render_Daylight_Look(look);
+	float const luma = std::max(0.2126f * look.FogRgb[0] + 0.7152f * look.FogRgb[1] + 0.0722f * look.FogRgb[2], 0.05f);
+	float const light = (EDGE_HAZE_DAY + (EDGE_HAZE_NIGHT - EDGE_HAZE_DAY) * look.Moon) * (1.0f + (EDGE_HAZE_OVERCAST - 1.0f) * look.Cover);
+	for (int i = 0; i < 3; i++) {
+		rgb[i] = std::clamp(look.FogRgb[i] / luma * look.SkyRel[i] * EDGE_HAZE_TINT[i] * light, 0.0f, 1.0f);
+	}
 }
 
 
@@ -1356,14 +1384,20 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 	 * darken ground that is not on an edge; the border box is the one the old bake used.
 	 */
 	_WorldClip = _HasSoftEdge;
-	float const params[28] = {
+	float edge_haze[3] = {};
+	if (_HasSoftEdge && EdgeScenery::Open_Sides() != 0) {
+		Edge_Haze_Color(edge_haze);
+	}
+	float const params[36] = {
 		(float)_TW, (float)_N, _DriftPhase, std::min(DRIFT_AMPLITUDE, 0.4f * _RampLow),
 		_EdgeLeft, _EdgeRight, _EdgeTop, _EdgeBottom,
 		_BorderPxX, _BorderPxY, _HasBorder ? 1.0f : 0.0f, FOG_DIM,
 		_RampLow, _RampHigh, 1.0f, (_WideRadius > 0 && _WideTexture && !_WideTexels.empty()) ? 1.0f : 0.0f,	// u_shRamp.w: the wide tail.
 		_WorldClip ? 1.0f : 0.0f, (float)_TW, (float)_N, 0.0f,
 		_SoftInner[0], _SoftInner[1], _SoftInner[2], _SoftInner[3],
-		_SoftOuter[0], _SoftOuter[1], _SoftOuter[2], _SoftOuter[3]
+		_SoftOuter[0], _SoftOuter[1], _SoftOuter[2], _SoftOuter[3],
+		_SoftOpen[0], _SoftOpen[1], _SoftOpen[2], _SoftOpen[3],
+		edge_haze[0], edge_haze[1], edge_haze[2], 0.0f
 	};
 	Video_Set_Shroud_Params(params);
 

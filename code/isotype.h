@@ -14,8 +14,10 @@
 
 #pragma once
 
+#include "halfcliff.h"
 #include "objtype.h"
 #include "rgb.h"
+#include "tunnelset.h"
 #include "vector.h"
 
 #include "anim.hh"
@@ -226,6 +228,13 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		static LightConvertClass * Find_Or_Make_Drawer(int r, int g, int b);
 		static bool Free_Unused_Drawers(int drawer_budget, bool force);
 		static void Init_Drawers(void);
+		static LightConvertClass * Borrowed_Drawer(LightConvertClass * drawer);
+		static PaletteClass const & Ground_Palette(bool is_borrowed);
+
+		// Does the loaded theatre borrow art painted for other ground colours than its own?
+		static bool IsBorrowingPalette;
+		// Counts the theatres loaded, for what is worked out once in each.
+		static int LoadCount;
 		static void Read_Control_File(TheaterType theater, bool from_ccfile);
 		static void Load_Tiles(bool,bool);
 		int Load_Tile_Data(bool invalidate = true, void * mix_streams = nullptr);
@@ -368,12 +377,29 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		 * stays barren however much Tiberium surrounds it.
 		 */
 		bool IsAllowTiberium;
+		bool IsAllowBuilding;
 		bool IsAllowVeins;
 		bool IsWaterTunnel;
 		std::string AllowedTiberiumsRaw;
 		std::string AllowedSmudgesRaw;
 
 		static bool IsGenerateVeinholesInRMG;
+
+		/*
+		 * How many of a hundred elevated road bridges stand on arches (archbridge.h).
+		 */
+		static int ArchBridgeShare;
+
+		/*
+		 * How many of a hundred eligible two-lane elevated crossings become suspension bridges (suspension.h).
+		 */
+		static int SuspensionBridgeShare;
+
+		/*
+		 * Do the crystal stages of the trees keep the vertical offset of their type? A theater whose
+		 * art stands every stage of a tree on the same foot point says no.
+		 */
+		static bool TreeFudge;
 
 		/*
 		 * This is the number of cells on the map that use this tile type, counted once the map
@@ -461,9 +487,19 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		static int HalfCliffSetCount;
 		static int HalfCliffRampsCount;
 
+		// How many tiles this theatre holds of each further set of fixed numbers (halfcliff.h FURTHER_SETS).
+		static int FurtherSetCounts[HalfCliff::FURTHER_COUNT];
+		static int Further_Set(IsometricTileType tile);
+		static IsometricTileType Plain_Twin(IsometricTileType tile);
+		static IsometricTileType Breakable_Partner(IsometricTileType tile);
+		static int Slide_Levels(IsometricTileType tile, int subtile);
+		static bool Is_Lost_Further_Tile(IsometricTileType tile);
+		static TunnelSet::Tile Tunnel_At(IsometricTileType tile);
+
 		/*
 		 * A digest of the loaded theatre's control file and of the half cliff sets' tile files, for the
-		 * multiplayer match check (Rulesets::Match_Hash). Zero before a theatre is read.
+		 * multiplayer match check (Rulesets::Match_Hash). In a theatre the original game did not have it
+		 * also covers the ground of every other tile file. Zero before a theatre is read.
 		 */
 		static unsigned int TheaterDigest;
 		static unsigned int Theater_Digest(void) { return(TheaterDigest); }
@@ -628,6 +664,34 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		 * crystal, so the transition code counts it as crystal on those subtiles alone.
 		 */
 		static IsometricTileType CrystalCliff;
+
+		/*
+		 * These are the sets a dry river is made of: the banks have the shapes and the order of
+		 * ShorePieces, the bed those of WaterSet, so a wet tile's dry twin has the same place in its
+		 * set. Both stay ISOTILE_INVALID unless both sets hold as many tiles as their wet twins.
+		 */
+		static IsometricTileType DryShoreSet;
+		static IsometricTileType DryRiverSet;
+
+		/*
+		 * These are the first of the pools that lie by themselves on open ground, the first of the
+		 * pieces strewn on a beach and the first of the mountain blocks, with the number of tiles
+		 * each set holds. A theater without them leaves ISOTILE_INVALID and 0.
+		 */
+		static IsometricTileType SwampPatchSet;
+		static IsometricTileType BeachPieceSet;
+		static IsometricTileType MountainSet;
+		static int SwampPatchCount;
+		static int BeachPieceCount;
+		static int MountainCount;
+
+		/*
+		 * High mountain massif chance and family weights from [Mountains] in the theater control file.
+		 */
+		static int PeakChance;
+		static int PeakCascadesWeight;
+		static int PeakOlympicsWeight;
+		static int PeakGaribaldiWeight;
 
 		/*
 		 * This is the solid swamp tile, the piece a cell shows when swamp surrounds it on

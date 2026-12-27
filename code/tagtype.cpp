@@ -172,7 +172,9 @@ void TagTypeClass::Read_All(CCINIClass const & ini)
 			continue;
 		}
 		TagTypeClass * tag = Find_Or_Make(entry);
-		assert(tag != NULL);
+		if (tag == NULL) {
+			continue;
+		}
 
 		Swizzle_Here_I_Am(ahtoi(entry), tag);
 		tag->Read_INI(ini);

@@ -137,7 +137,22 @@ int main()
 	Ring_Look({}, {}, {}, shown, frame);
 	Check(shown.empty() && frame.empty(), "an empty ring draws nothing");
 
-	// Garrison art: the mark frames, the ink and the depth.
+	// The front edges of a foundation, whose corners lie at (0, 0), (width, width / 2), (-height, height / 2) and at the sum of both, in steps of 24 pixels.
+	for (int width = 1; width <= 6; width++) {
+		for (int height = 1; height <= 6; height++) {
+			FrontEdgesStruct const edges = Front_Edges(width, height);
+			int const from_left = edges.X - edges.Left + height * 24;
+			int const from_right = width * 24 - edges.X - edges.Right;
+			Check(from_left == 12 && from_right == 12, "both edges end a little inside the foundation's outer corners");
+			Check((width + height) * 12 - edges.Y == 6 && edges.X == (width - height) * 24, "and meet a little above its lower one");
+		}
+	}
+	Check(Front_Edges(4, 2).Left == 84 && Front_Edges(4, 2).Right == 36, "a wide foundation has the long edge on the left");
+	Check(Front_Edges(2, 4).Left == 36 && Front_Edges(2, 4).Right == 84, "and a deep one on the right");
+
+	// Garrison art: the body frames, the mark frames, the ink and the depth.
+	Check(Art_Body_Frame(true, false) == ART_BODY && Art_Body_Frame(true, true) == ART_BODY_DAMAGED, "fortified body frames select intact and damaged");
+	Check(Art_Body_Frame(false, false) == ART_CLEAN && Art_Body_Frame(false, true) == ART_CLEAN_DAMAGED && ART_CLEAN_DAMAGED == ART_CLEAN_FRAMES - 1, "unfortified body frames select clean intact and damaged");
 	Check(Art_Mark_Frame(BANNER_PLAIN, false, false) == -1 && Art_Mark_Frame(BANNER_PLAIN, true, true) == -1, "plain cloth has no mark frame");
 	Check(Art_Mark_Frame(BANNER_GDI, false, false) == 2 && Art_Mark_Frame(BANNER_NOD, true, false) == 5, "the marks of the intact banner");
 	Check(Art_Mark_Frame(BANNER_GDI, false, true) == 6 && Art_Mark_Frame(BANNER_NOD, true, true) == ART_FRAMES - 1, "the marks of the damaged banner");

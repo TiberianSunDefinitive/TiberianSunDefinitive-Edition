@@ -8,7 +8,7 @@ when_omitted:
   value: "no"
 ---
 
-Once the scenario's theater is settled, the animation's artwork is resolved as its own AnimType ID with the theater's extension — `.TEM` in temperate, `.SNO` in snow — and falls back to `<AnimType ID>.SHP` when that file is absent. The animation is re-resolved on every later theater change unless it is loaded on demand.
+Once the scenario's theater is settled, the animation's artwork is resolved as its own AnimType ID with the theater's extension — `.TEM` in temperate, `.SNO` in snow, `.PNW` or else `.TEM` in Pacific Northwest — and falls back to `<AnimType ID>.SHP` when that file is absent. The animation is re-resolved on every later theater change unless it is loaded on demand.
 
 ```ini title="art.ini"
 [MYBLAST] ; an AnimType ID

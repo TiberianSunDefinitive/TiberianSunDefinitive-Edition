@@ -18,6 +18,9 @@ source_files:
   - code/aircraft.h
   - code/techtype.h
   - code/techtype.cpp
+  - code/classlist.cpp
+  - code/savestream.h
+  - code/startup.cpp
 ---
 
 `AbstractClass` is the common base for persistent engine entities. Map objects and INI-backed type definitions are separate branches of that hierarchy. A runtime instance stores state for one object in the current match; a type definition stores data shared by every instance with the same INI identifier.
@@ -123,6 +126,8 @@ Direct `AbstractTypeClass` families do not describe map objects. A weapon, warhe
 | `Fetch_Heap_ID()` | Returns the slot in a family-specific heap when the concrete class overrides it; the base implementation returns zero. |
 
 An RTTI value selects a class family; a heap ID selects one object within that family's heap; an ObjectType ID is the textual INI name.
+
+A save names the class of each object by its CLSID, which `GetClassID` returns. `RegisterClasses` registers the persistent classes at startup, and `Load_Object` creates no others when a save is loaded. Every list of the save takes objects of its own class only, and a saved pointer takes only an object of its declared type or of one derived from it. Anything else fails the load. A new persistent class therefore needs a registration, and a pointer that can lead to several kinds of object is declared with their common base.
 
 Most INI-backed `ObjectClass` families expose their shared definition through `Class_Of()`; techno instances also expose it through `Techno_Type_Class()`. This is not a universal retained pointer. `BuildingLightClass` and `WaveClass` return null, while `VeinholeMonsterClass` obtains its rules-owned type through global state.
 

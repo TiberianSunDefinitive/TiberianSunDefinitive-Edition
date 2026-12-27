@@ -13,6 +13,6 @@ Each bomblet carries the named weapon's own [`Projectile`](/keys/projectile/), [
 
 The name is resolved by registering a weapon of that name if one is not already known, so a name that matches no weapon section produces an empty weapon rather than an error. `none` and `<none>` are the two names not resolved that way; both leave the setting holding no weapon at all.
 
-:::danger[A splitting projectile with no usable weapon here crashes the game]
-The split reads the weapon and its projectile without testing either, so a `Splits=yes` projectile crashes the game the moment it detonates if this key is absent, set to `none` or `<none>`, misspelled, or naming a weapon that has no `Projectile`. Both placeholders resolve to no weapon at all and crash exactly as an absent key does, and a misspelling registers an empty weapon, which has no projectile.
+:::caution[A splitting projectile with no usable weapon here releases nothing]
+A `Splits=yes` projectile applies its warhead once and releases no bomblets if this key is absent, set to `none` or `<none>`, or naming a weapon that has no `Projectile`. A misspelled name is one of those: it registers an empty weapon, which has no projectile. A weapon whose projectile is the carrier itself, or splits back into the carrier, releases none either.
 :::

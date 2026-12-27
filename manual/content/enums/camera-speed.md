@@ -19,5 +19,5 @@ values:
 A scripted pan covers a fixed fraction of the whole journey each frame, so the setting fixes how long the view takes to arrive rather than how fast it travels, whatever the distance. The pan is linear, with no easing at either end. The five rates are built into the engine and no rules setting reaches them.
 
 :::caution[There is no sixth rate]
-The five rates are the whole of this domain and the engine holds no rate beyond them. A sixth setting or higher, or a negative one, therefore takes its pan rate from outside the table, so the view may crawl, arrive in a single frame, or never arrive at all. Both a [scripted camera move](/mapping/actions/taction-center-viewpoint/) and the [team script mission](/mapping/missions/tmission-center-viewpoint/) reach the same rate the same way.
+The five rates are the whole of this domain and the engine holds no rate beyond them. A setting of `5` or higher is ignored and the view stays where it is; a negative one puts the view at the destination at once. Both a [scripted camera move](/mapping/actions/taction-center-viewpoint/) and the [team script mission](/mapping/missions/tmission-center-viewpoint/) reach the same rate the same way.
 :::

@@ -100,6 +100,9 @@ void CnCNet_Save_Settings(void);
 int Shell_LAN_Lobby_Port(void);
 int Shell_LAN_Game_Port(void);
 
+// Test only (SPAWN.INI [Benchmark] LanRoom= of a background run): goes through the local network lobby without a
+// screen. Returns false when it did not get as far as a launch file; true at once when no such run was asked for.
+bool Shell_LAN_Room_Run(void);
 // Test only (-SHELLSHOT=): pictures of a hosted CnCNet room of eight and sixteen seats; never connects.
 void Shell_CnCNet_Shoot(char const * folder);
 // Test only (HoloShot, HoloShotSet=p2a): the CnCNet and LAN lobbies and a room on the holotable, made-up data.

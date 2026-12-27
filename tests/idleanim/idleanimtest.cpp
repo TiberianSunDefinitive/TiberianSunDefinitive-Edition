@@ -178,6 +178,7 @@ int main(void)
 	gun.GunPitch = 0.1f;
 	Check(Mask(gun, CAN_TURRET).GunPitch == 0.0f && Mask(gun, CAN_TURRET | CAN_GUN).GunPitch == 0.1f, "a gun lift needs a voxel turret");
 	Check(Can_Play(IDLE_SWEEP, CAN_TURRET) && !Can_Play(IDLE_LIFT, CAN_TURRET) && Can_Play(IDLE_LIFT, CAN_GUN), "sweep needs a turret, lift a gun");
+	Check(Can_Play(IDLE_TURRETSPIN, CAN_TURRET | CAN_CIRCLE) && !Can_Play(IDLE_TURRETSPIN, CAN_TURRET | CAN_GUN) && Can_Play(IDLE_WAVE, CAN_TURRET), "a turret with an arc looks about but never spins");
 	bool sweep_left = false;
 	bool sweep_right = false;
 	for (float t = 0.0f; t <= Info(IDLE_SWEEP).Duration; t += 0.05f) {
@@ -242,6 +243,18 @@ int main(void)
 	Check(left > 0 && right > 0, "infantry glance to both sides");
 	Check(glancing > 0.04 && glancing < 0.13, "a standing infantry unit glances aside a small part of the time");
 	Check(Infantry_Glance(7, 1234.5) == Infantry_Glance(7, 1234.5), "the glance is a function of ID and clock");
+
+	bool turn_ok = true;
+	bool turned = false;
+	for (uint32_t id = 1; id <= 50; id++) {
+		for (int i = 0; i < samples; i++) {
+			int const glance = Infantry_Glance(id, i / 15.0);
+			float const turn = Infantry_Glance_Turn(id, i / 15.0);
+			if (glance == 0 ? turn != 0.0f : (turn * glance < 0.0f || turn * glance > 1.0f)) turn_ok = false;
+			if (turn * glance == 1.0f) turned = true;
+		}
+	}
+	Check(turn_ok && turned, "the eased glance turns to the same side, up to the whole step");
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

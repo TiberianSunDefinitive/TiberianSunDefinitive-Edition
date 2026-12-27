@@ -9,6 +9,7 @@
 
 #include "tunneltraffic.h"
 
+#include <algorithm>
 #include <cstdio>
 
 
@@ -116,6 +117,31 @@ int main()
 	Check(!TunnelTraffic::Should_Advance_Tunnel_Anim(true, false)
 		&& !TunnelTraffic::Should_Advance_Tunnel_Anim(false, false),
 		"Walking animation pauses when finished/stalled at exit or step is invalid");
+
+	// 6. One lane of a mouth joins the zones, however many it has.
+	bool is_one = true;
+	for (int lanes = 1; lanes <= 3; lanes++) {
+		int joining = 0;
+		for (int lane = 0; lane < lanes; lane++) {
+			int const before = std::min(lane, 2);
+			int const after = std::min(lanes - 1 - lane, 2);
+			joining += TunnelTraffic::Is_Joining_Lane(before, after) || before + after == 0 ? 1 : 0;
+		}
+		is_one = is_one && joining == 1;
+	}
+	Check(is_one && TunnelTraffic::Is_Joining_Lane(1, 1) && !TunnelTraffic::Is_Joining_Lane(0, 2),
+		"One lane speaks for a mouth of one, two or three lanes, the middle one of three");
+
+	/*
+	**	One lane between the rocks: who goes in at the near mouth waits for those who come out of it, for those under
+	**	the hill who come this way, and for those who go in at the far mouth, and for nobody who goes the same way.
+	*/
+	Check(TunnelTraffic::Is_Against(true, false, false, false, false), "A one-lane tunnel is taken by who comes through it");
+	Check(!TunnelTraffic::Is_Against(false, true, false, true, false) && TunnelTraffic::Is_Against(false, true, false, false, false),
+		"At the near mouth those who go in are followed, and those who come out are waited for");
+	Check(TunnelTraffic::Is_Against(false, false, true, true, false) && !TunnelTraffic::Is_Against(false, false, true, false, false),
+		"At the far mouth those who go in are waited for, and those who left the tunnel are not");
+	Check(TunnelTraffic::Is_Against(false, false, true, false, true), "One who looks for a way at the far mouth may go in");
 
 	std::printf("\n%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

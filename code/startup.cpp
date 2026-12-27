@@ -69,6 +69,7 @@
 #include "cell.h"
 #include "chatspeech.h"
 #include "classfactory.h"
+#include "classlist.h"
 #include "command.h"
 #include "conquer.h"
 #include "cstream.h"
@@ -104,7 +105,9 @@
 #include "ipxmgr.h"
 #include "isotype.h"
 #include "jumpjet.h"
+#include "knockback.h"
 #include "language/language.h"
+#include "airharvloco.h"
 #include "leap.h"
 #include "levitate.h"
 #include "light.h"
@@ -188,6 +191,7 @@
 #include <cctype>
 #include <cfloat>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 extern	HINSTANCE LanguageResources;
@@ -302,8 +306,10 @@ static bool RegisterClasses(void)
 	#define REGISTER_CLASS(_class, _clsid) \
 		{ \
 			t = new TClassFactory<_class>; \
-			CoRegisterClassObject(_clsid, t, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &dwRegister); \
-			RegisteredClasses.Add(dwRegister); \
+			if (SUCCEEDED(CoRegisterClassObject(_clsid, t, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &dwRegister))) { \
+				RegisteredClasses.Add(dwRegister); \
+				ClassList::Add(_clsid, std::is_base_of_v<ILocomotion, _class>); \
+			} \
 		} \
 
 	REGISTER_CLASS(CStreamClass, CLSID_CompressStream);
@@ -364,6 +370,8 @@ static bool RegisterClasses(void)
 	REGISTER_CLASS(MechLocomotionClass, CLSID_MechLocomotion);
 	REGISTER_CLASS(LevitateLocomotionClass, CLSID_LevitateLocomotion);
 	REGISTER_CLASS(LeapLocomotionClass, CLSID_LeapLocomotion);
+	REGISTER_CLASS(KnockbackLocomotionClass, CLSID_KnockbackLocomotion);
+	REGISTER_CLASS(AirHarvLocomotionClass, CLSID_AirHarvLocomotion);
 	REGISTER_CLASS(ShipLocomotionClass, CLSID_ShipLocomotion);
 	REGISTER_CLASS(RocketLocomotionClass, CLSID_RocketLocomotion);
 	REGISTER_CLASS(BulletClass, CLSID_BulletClass);
@@ -1060,6 +1068,10 @@ void __cdecl Prog_End(void)
 		delete IsometricTheaterData;
 		IsometricTheaterData = NULL;
 	}
+	for (MFCD * & mix : BaseTheaterMix) {
+		delete mix;
+		mix = NULL;
+	}
 
 	if (IsometricTileTypeClass::CellShadowShapes != NULL) {
 		delete IsometricTileTypeClass::CellShadowShapes;
@@ -1212,6 +1224,7 @@ void __cdecl Prog_End(void)
 		CoRevokeClassObject((DWORD)RegisteredClasses[i]);
 	}
 	RegisteredClasses.Clear();
+	ClassList::Clear();
 
 	if (LanguageResources) {
 		FreeLibrary(LanguageResources);

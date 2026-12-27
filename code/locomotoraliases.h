@@ -19,6 +19,7 @@ enum class LocomotorKind {
 	Jumpjet,
 	Levitate,
 	Leap,
+	Knockback,
 	Ship,
 	Rocket,
 };
@@ -75,6 +76,7 @@ inline LocomotorKind Resolve_Alias(char const * raw)
 	if (Equals_Ignore_Case(name, "Jumpjet")) return LocomotorKind::Jumpjet;
 	if (Equals_Ignore_Case(name, "Levitate")) return LocomotorKind::Levitate;
 	if (Equals_Ignore_Case(name, "Leap")) return LocomotorKind::Leap;
+	if (Equals_Ignore_Case(name, "Knockback")) return LocomotorKind::Knockback;
 	if (Equals_Ignore_Case(name, "Ship")) return LocomotorKind::Ship;
 	if (Equals_Ignore_Case(name, "Rocket")) return LocomotorKind::Rocket;
 	return LocomotorKind::None;

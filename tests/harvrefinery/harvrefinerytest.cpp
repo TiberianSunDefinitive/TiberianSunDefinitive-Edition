@@ -1,4 +1,5 @@
 #include "harvrefinery.h"
+#include "foundrylogic.h"
 
 #include <cstdio>
 
@@ -56,6 +57,44 @@ int main(void)
 		bool const expected = enabled && has_ref && active && !limbo;
 		CHECK(Can_Use_Refinery(enabled, has_ref, active, limbo) == expected);
 	}
+
+	// Only an unambiguous GDI owner uses the new art on the shared building.
+	for (int mask = 0; mask < 8; ++mask) {
+		CHECK(FoundryLogic::Use_Foundry((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0) == (mask == 1));
+	}
+
+	// The return stroke retraces the pickup, including each timer rollover.
+	using namespace FoundryLogic;
+	for (int period = 1; period <= 16; ++period) {
+		CHECK(Loader_Frame(0, period, period, false) == FIRST);
+		CHECK(Loader_Frame(4, period, period, true) == STORED);
+		int previous = PARKED;
+		for (int stage = 0; stage < 4; ++stage) {
+			for (int tick = 0; tick <= period; ++tick) {
+				int const inward = Loader_Frame(stage, period, period - tick, false);
+				CHECK(inward >= previous && inward <= STORED);
+				CHECK(inward == Loader_Frame(stage + 1, period, tick, true));
+				previous = inward;
+			}
+			CHECK(previous == Loader_Frame(stage + 1, period, period, false));
+		}
+		CHECK(Loader_Frame(1, period, 0, true) == FIRST);
+	}
+	CHECK(Body_Pair(true, true, false, true));
+	CHECK(!Body_Pair(false, true, true, true));
+	CHECK(!Body_Pair(true, true, true, false));
+	CHECK(Body_Pair(false, false, true, false));
+	CHECK(!Body_Pair(false, false, false, true));
+	CHECK(Cab_Travel(PARKED) == 0 && Cab_Travel(FIRST) == 0);
+	CHECK(Cab_Travel(5) > 0 && Cab_Travel(5) < Cab_Travel(9));
+	CHECK(Cab_Travel(9) == Cab_Travel(STORED));
+	CHECK(Use_Empty_Body(PARKED, false));
+	for (int frame = FIRST; frame <= STORED; ++frame) {
+		CHECK(!Use_Empty_Body(frame, false));
+		CHECK(Use_Empty_Body(frame, true) == (frame >= 15));
+	}
+	CHECK(Loader_Frame(-1, 0, 0, true) == FIRST);
+	CHECK(Loader_Frame(5, 0, -1, false) == STORED);
 
 	if (g_failures > 0) {
 		std::fprintf(stderr, "HarvRefineryTest FAILED (%d failures)\n", g_failures);

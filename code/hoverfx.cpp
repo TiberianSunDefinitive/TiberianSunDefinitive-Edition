@@ -139,7 +139,7 @@ void Hover_Ellipse(HoverPatch const & patch, float cx, float cy, float rx, float
 }
 
 
-void HoverFX::Draw_Ground_Effect(Surface & surface, Rect const & window, Point2D const & ground, bool water, bool moving, int dir8, unsigned seed, float strength)
+void HoverFX::Draw_Ground_Effect(Surface & surface, Rect const & window, Point2D const & ground, bool water, bool moving, int dir8, unsigned seed, float strength, UnitClass const * unit)
 {
 	if (surface.Bytes_Per_Pixel() != 2) {
 		return;
@@ -157,7 +157,7 @@ void HoverFX::Draw_Ground_Effect(Surface & surface, Rect const & window, Point2D
 	// GPU world view: the air cushion shader (shaderfx.h) replaces these shapes; same caller,
 	// same on/off rules (it is only reached with a strength above zero, uncloaked).
 	if (gpu && ShaderFX::Hover_Cushion(float(window.X + ground.X - TacticalRect.X), float(window.Y + ground.Y - TacticalRect.Y),
-		water, moving, dir8, seed, strength)) {
+		water, moving, dir8, seed, strength, 1.0f, unit)) {
 		return;
 	}
 

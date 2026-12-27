@@ -130,7 +130,9 @@
 
 #include "always.h"
 #include "dontscoretally.h"
+#include "habitatmap.h"
 #include "ironcurtain.h"
+#include "maprules.h"
 #include "walltarget.h"
 #include "zerorangetarget.h"
 #include "observerview.h"
@@ -153,6 +155,7 @@
 #include "rocketlogic.h"
 #include "rocketloco.h"
 #include "kamikazetracker.h"
+#include "simcrowd.h"
 #include "techno.h"
 
 #include "accessoptions.h"
@@ -179,6 +182,7 @@
 #include "barreltip.h"
 #include "battleoverlay.h"
 #include "bench.h"
+#include "benchplay.h"
 #include "bgfxbackend.h"
 #include "blit.h"
 #include "bsurface.h"
@@ -227,6 +231,7 @@
 #include "ordermode.h"
 #include "houstype.h"
 #include "idleanim.h"
+#include "infantryphysicsfx.h"
 #include "leapfx.h"
 #include "infantry.h"
 #include "civpaint.h"
@@ -268,7 +273,11 @@
 #include "swizzle.h"
 #include "syncrechook.h"
 #include "tactical.h"
+#include "tc_engine_glue.h"
 #include "trainheal.h"
+#include "rollerfx.h"
+#include "tunnel.h"
+#include "tunnelroof.h"
 #include "tag.h"
 #include "team.h"
 #include "techtype.h"
@@ -285,6 +294,7 @@
 #include "unittype.h"
 #include "veteranlogic.h"
 #include "vanim.h"
+#include "vehicle3d.h"
 #include "vein.h"
 #include "video.h"
 #include "voc.h"
@@ -305,6 +315,9 @@
 #include "unitindlogic.h"
 #include "turretsink.h"
 #include "hitsparks.h"
+#include "wildlife.h"
+#include "wildlight.h"
+#include "leaverubble.h"
 
 #include <algorithm>
 #include <intrin.h>
@@ -716,6 +729,12 @@ int TechnoClass::Combat_Damage(int which) const
 }
 
 
+bool TechnoClass::Is_Tiberium_Healable(void) const
+{
+	return(TClass->IsTiberiumHeal || Has_Ability(ABILITY_TIBERIUM_HEAL));
+}
+
+
 bool TechnoClass::Is_Tiberium_Friendly(void) const
 {
 	if (TClass->IsTiberiumHeal || Has_Ability(ABILITY_TIBERIUM_HEAL) || Has_Ability(ABILITY_TIBERIUM_PROOF)) {
@@ -749,7 +768,8 @@ unsigned char TechnoClass::Heal_Kind(int which) const
 		wh != NULL,
 		wh != NULL && wh->Modifier[ARMOR_NONE] > 0.0,
 		wh != NULL && wh->Modifier[ARMOR_STEEL] > 0.0,
-		RTTI == RTTI_INFANTRY));
+		RTTI == RTTI_INFANTRY,
+		wh != NULL && wh->IsTiberiumHealOnly));
 }
 
 
@@ -773,7 +793,8 @@ bool TechnoClass::Can_Heal_Target(TechnoClass const * target, int which) const
 		target->Considered_Vehicle(),
 		target->Not_Underground(),
 		altitude_ok,
-		on_building));
+		on_building,
+		target->Is_Tiberium_Healable()));
 }
 
 
@@ -1091,6 +1112,9 @@ int TechnoClass::Time_To_Build_For(TechnoTypeClass const & type, HouseClass cons
 
 	val *= house.BuildSpeedBias;
 	val = BuildTimeMult::Apply(val, type.BuildTimeMultiplier);
+	if (type.RTTI == RTTI_UNITTYPE) {
+		val = BuildTimeMult::Apply(val, house.Unit_Build_Speed_Multiplier());
+	}
 
 	/*
 	**	Adjust the time to build based on the power output of the owning house.
@@ -1157,10 +1181,15 @@ bool TechnoClass::Revealed(HouseClass * house)
 
 		if (house == PlayerPtr) {
 			IsDiscoveredByPlayer = true;
-			House->RecalcPower = true;
-			House->RecalcRadar = true;
+			// In a network match only a structure asks for a new count: it is revealed on every machine in the same frame.
+			if (RTTI == RTTI_BUILDING || Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+				House->RecalcPower = true;
+				House->RecalcRadar = true;
+			}
 
-			if (!IsOwnedByPlayer) {
+			// Between machines only what a computer owns is announced, so that every machine answers alike.
+			bool const is_own = (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) ? IsOwnedByPlayer : House->Is_Human_Player();
+			if (!is_own) {
 
 				/*
 				**	If there is a trigger event associated with this object, then process
@@ -1687,7 +1716,8 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 
 	} else {
 
-		bool hovered = Map.HoverObject == this && Class_Of()->IsSelectable && !IsALoaner;
+		bool const is_rubble = RTTI == RTTI_BUILDING && ((BuildingClass const *)this)->IsRubble;
+		bool hovered = Map.HoverObject == this && Class_Of()->IsSelectable && !IsALoaner && LeaveRubble::Is_Interactive(is_rubble);
 
 		/*
 		**	A wounded friendly infantryman keeps showing his remaining health, selected or not,
@@ -1703,7 +1733,7 @@ void TechnoClass::Draw_Post_Render(Point2D const & point, Rect const & cliprect)
 		bool wounded_building = AccessOptions.HealthBars >= ACCESS_BARS_DAMAGED && allied && RTTI == RTTI_BUILDING
 			&& Strength > 0 && Strength * 100 < (int)TClass->MaxStrength * 95;
 		// Only on the surface: a bar must not follow an enemy unit that is travelling underground.
-		bool every_object = AccessOptions.HealthBars == ACCESS_BARS_ALL && Strength > 0 && Class_Of()->IsSelectable && !IsALoaner && HeightAGL >= -4;
+		bool every_object = AccessOptions.HealthBars == ACCESS_BARS_ALL && Strength > 0 && Class_Of()->IsSelectable && !IsALoaner && HeightAGL >= -4 && LeaveRubble::Is_Interactive(is_rubble);
 
 		if ((hovered || allied || every_object) && Is_Decoration_Visible()) {
 			if (hovered || wounded_infantry || wounded_vehicle || wounded_building || every_object) {
@@ -1837,7 +1867,7 @@ void TechnoClass::Draw_Pre_Render(Point2D const & point, Rect const & cliprect) 
 bool TechnoClass::Is_Decoration_Visible(void) const
 {
 	if (!IsOwnedByPlayer) {
-		if (Visual_Character() == VISUAL_HIDDEN || TClass->IsInvisible) {
+		if (Visual_Character() == VISUAL_HIDDEN || TClass->IsInvisible || Wildlife::Is_Hidden(this)) {
 			return(false);
 		}
 	}
@@ -2290,6 +2320,10 @@ bool TechnoClass::In_Range(AbstractClass * target, int which) const
 		return(true);
 	}
 
+	if (which == TertiaryWeapon::Slot && Has_Contact_Tertiary()) {
+		return(Tertiary_Touches(target, false));
+	}
+
 	Coord coord = Center_Coord();
 	if (In_Air()) {
 		coord.Z = target->Center_Coord().Z;
@@ -2433,8 +2467,10 @@ static bool Hostile_Lifeform_To(HouseClass const * house, TechnoClass const * ob
 	if (house == NULL || object == NULL || object->House == NULL || !house->Is_Human_Player()) {
 		return(false);
 	}
-	bool lifeform = false;
-	if (object->RTTI == RTTI_UNIT) {
+	bool lifeform = object->TClass->HabitatTerms.IsLocked;
+	if (lifeform) {
+		// Every animal bound to a habitat is one.
+	} else if (object->RTTI == RTTI_UNIT) {
 		UnitTypeClass const * type = ((UnitClass const *)object)->Class;
 		lifeform = type->IsSmallVisceroid || type->IsLargeVisceroid || type->IsJellyfish;
 	} else if (object->RTTI == RTTI_INFANTRY) {
@@ -2497,6 +2533,12 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 	**	An object in limbo can never be a valid target.
 	*/
 	if (object == NULL || object->IsInLimbo || object->Strength == 0) {
+		BEnd(BENCH_EVAL_OBJECT);
+		return(false);
+	}
+
+	// An animal looks for prey in its own way, and a hidden one is nobody's prey (wildlife.h).
+	if (TClass->WildTraits.Behavior != WildRules::BEHAVIOR_NONE || Wildlife::Is_Hidden(object)) {
 		BEnd(BENCH_EVAL_OBJECT);
 		return(false);
 	}
@@ -2646,6 +2688,12 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 		}
 	}
 
+	// An animal bound to a habitat never starts for prey it could not follow.
+	if (!Habitat::Can_Hunt(*this, (TechnoClass *)object)) {
+		BEnd(BENCH_EVAL_OBJECT);
+		return(false);
+	}
+
 	/*
 	**	If the object is further away than allowed, bail.
 	*/
@@ -2684,7 +2732,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 		return(false);
 	}
 
-	if (object->RTTI == RTTI_BUILDING && ((BuildingClass *)object)->Class->IsInvisibleInGame) {
+	if (object->RTTI == RTTI_BUILDING && (((BuildingClass *)object)->Class->IsInvisibleInGame || ((BuildingClass *)object)->IsRubble)) {
 		BEnd(BENCH_EVAL_OBJECT);
 		return(false);
 	}
@@ -2720,7 +2768,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 		}
 	}
 
-	if (tclass->IsTrain && RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsVehicleThief) {
+	if ((tclass->IsTrain || tclass->IsImmune) && RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsVehicleThief) {
 		BEnd(BENCH_EVAL_OBJECT);
 		return(false);
 	}
@@ -3378,7 +3426,7 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 	unsigned char const heal_kind = Heal_Kind();
 	if (heal_kind != HealerTriage::KIND_NONE) {
 		int heal_threats = THREAT_ALLIES | (method & (THREAT_RANGE | THREAT_AREA));
-		if (heal_kind & HealerTriage::KIND_ORGANIC) {
+		if (HealerTriage::Treats_Infantry(heal_kind)) {
 			heal_threats |= THREAT_INFANTRY;
 		}
 		if (heal_kind & HealerTriage::KIND_MECHANICAL) {
@@ -3822,12 +3870,13 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 			}
 
 			Cell const origin_cell = ref_coord.As_Cell();
-			int const sx0 = std::clamp(origin_cell.X >> SimCache::SECTOR_SHIFT, 0, SimCache::SECTORS_W - 1);
-			int const sy0 = std::clamp(origin_cell.Y >> SimCache::SECTOR_SHIFT, 0, SimCache::SECTORS_H - 1);
-			int const max_srad = std::max({ sx0, SimCache::SECTORS_W - 1 - sx0, sy0, SimCache::SECTORS_H - 1 - sy0 });
+			int const across = SimCache::Sectors_Across();
+			int const sx0 = std::clamp(origin_cell.X >> SimCache::SECTOR_SHIFT, 0, across - 1);
+			int const sy0 = std::clamp(origin_cell.Y >> SimCache::SECTOR_SHIFT, 0, across - 1);
+			int const max_srad = std::max({ sx0, across - 1 - sx0, sy0, across - 1 - sy0 });
 
 			auto visit_sector = [&](int sx, int sy) {
-				if ((unsigned)sx >= (unsigned)SimCache::SECTORS_W || (unsigned)sy >= (unsigned)SimCache::SECTORS_H) {
+				if ((unsigned)sx >= (unsigned)across || (unsigned)sy >= (unsigned)across) {
 					return;
 				}
 				SimCache::TechnoSectorBucket const & bucket = SimCache::Sector_Bucket(sx, sy);
@@ -4551,7 +4600,8 @@ bool TechnoClass::Select(void)
 
 		if (House != NULL && House->Is_Player_Control()) {
 			TargetClass const self(this);
-			if (!Debug_Map && Tag != NULL) {
+			// A selection happens on one machine, so in a network match it springs nothing.
+			if (!Debug_Map && Tag != NULL && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
 				Tag->Spring(TEVENT_SELECTED, this);
 			}
 			if (AllowVoice && self.As_Techno() == this && IsActive && !IsInLimbo && IsSelected && House != NULL && House->Is_Player_Control()) {
@@ -4624,6 +4674,10 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int which) const
 		goto CANT_FIRE;
 	}
 
+	if (Wildlife::Is_Hidden(techno)) {
+		goto CANT_FIRE;
+	}
+
 	/*
 	**	A falling object is too busy falling to fire.
 	*/
@@ -4674,7 +4728,8 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int which) const
 	}
 
 	other_weapon = Get_Class_Weapon_Data(which == 0 ? 1 : 0)->Weapon;
-	if (other_weapon != NULL) {
+	// A contact weapon works beside the main weapon's stream.
+	if (other_weapon != NULL && !(which == TertiaryWeapon::Slot && Has_Contact_Tertiary())) {
 		if ((other_weapon->UseFireParticles && ParticleSystems[ATTACHED_PARTICLE_FIRE])
 			|| (other_weapon->IsRailgun && ParticleSystems[ATTACHED_PARTICLE_RAILGUN])
 			|| (other_weapon->UseSparkParticles && ParticleSystems[ATTACHED_PARTICLE_SPARK])
@@ -4810,6 +4865,10 @@ void TechnoClass::Assign_Target(AbstractClass * target)
 	}
 
 	AbstractClass * old_target = TarCom;
+
+	if (!Wildlife::May_Target(*this, target)) {
+		target = NULL;
+	}
 
 	if (target == TarCom) return;
 
@@ -5013,7 +5072,10 @@ void TechnoClass::Laser_Zap(AbstractClass * target, int which, WeaponTypeClass c
 
 	LaserDrawClass * const laser_draw = new LaserDrawClass(source, dest, zadjust, true, weapon->LaserInnerColor, weapon->LaserOuterColor, weapon->LaserOuterSpread, duration, false, false, 1.0, 0.0);
 	laser_draw->FxStyle = weapon->IsBigLaser ? LaserDrawClass::FX_BIG_LASER : LaserDrawClass::FX_LASER;	// Render-only (shaderfx.h).
-	new WaveClass(source, dest, this, weapon->IsBigLaser ? WAVE_BIG_LASER : WAVE_LASER, (TechnoClass *)target);
+	if (RTTI == RTTI_BUILDING && source_coord == COORD_NONE) {
+		laser_draw->FxSource = ID;	// Render-only (turretsink.h).
+	}
+	new WaveClass(source, dest, this, weapon->IsBigLaser ? WAVE_BIG_LASER : WAVE_LASER, target);
 }
 
 
@@ -5165,7 +5227,9 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		target_coord = target->As_Coord();
 	}
 
-	BarrelPitch.Set_Desired(Barrel_Pitch(target));
+	if (PrimaryWeapon != NULL) {
+		BarrelPitch.Set_Desired(Barrel_Pitch(target));
+	}
 
 	/*
 	**	Get the location where the projectile should appear.
@@ -5385,16 +5449,31 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					}
 				}
 
-				if (weapon->UseFireParticles && ParticleSystems[ATTACHED_PARTICLE_FIRE] == NULL) {
+				// For the eye only: a machine drawn as a 3D model shows its shots leaving the model's own muzzle (vehicle3d.h).
+				Coord model_muzzle;
+				bool const from_model = Vehicle3D::Muzzle(*this, weapon->IsRailgun, which, BurstIndex, model_muzzle);
+				if (from_model && bullet->IsActive) {
+					Vehicle3D::Note_Shot(*bullet, model_muzzle, target_coord);
+				}
+
+				if (weapon->UseFireParticles && ParticleSystems[ATTACHED_PARTICLE_FIRE] == NULL && weapon->AttachedParticleSystem != NULL) {
 					ParticleSystems[ATTACHED_PARTICLE_FIRE] = new ParticleSystemClass(weapon->AttachedParticleSystem, Fire_Coord(which), target, this);
 				}
-				if (weapon->UseSparkParticles && ParticleSystems[ATTACHED_PARTICLE_SPARK] == NULL) {
+				if (weapon->UseSparkParticles && ParticleSystems[ATTACHED_PARTICLE_SPARK] == NULL && weapon->AttachedParticleSystem != NULL) {
 					ParticleSystems[ATTACHED_PARTICLE_SPARK] = new ParticleSystemClass(weapon->AttachedParticleSystem, Fire_Coord(which), target, this);
+					if (from_model) {
+						Vehicle3D::Note_Beam(Fire_Coord(which), target_coord, model_muzzle);		// The sparks fly from the tool it has as a model.
+					}
 				}
 				if (weapon->IsRailgun && ParticleSystems[ATTACHED_PARTICLE_RAILGUN] == NULL) {
 					Coord start = Fire_Coord(which);
 					Coord end = Railgun_Beam_Damage(start, target, (WeaponTypeClass *)weapon);
-					ParticleSystems[ATTACHED_PARTICLE_RAILGUN] = new ParticleSystemClass(weapon->AttachedParticleSystem, start, NULL, this, end);
+					if (weapon->AttachedParticleSystem != NULL) {
+						ParticleSystems[ATTACHED_PARTICLE_RAILGUN] = new ParticleSystemClass(weapon->AttachedParticleSystem, start, NULL, this, end);
+						if (from_model) {
+							Vehicle3D::Note_Beam(start, end, model_muzzle);
+						}
+					}
 				}
 
 				int const pre_shot_burst_index = BurstIndex;
@@ -5427,7 +5506,15 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 					weapon->IsSingleBurstReport, weapon->Burst, pre_shot_burst_index, which == TertiaryWeapon::Slot)) {
 					Sound_Effect((VocType)weapon->Sound.Pick(SoundRandomSeed), fire_coord, Ambience::Is_Lifeform(this) ? WORLD_LIFEFORM : WORLD_WEAPON, weapon->Name());
 				}
-				UnitChatter::Note_Fire(this, target);	// Presentation only: records the shot, changes nothing the game reads.
+				// Presentation only: a contact weapon bites several times a second and has its own look (rollerfx.h), so it is no
+				// shot to the unit chatter, the muzzle glow or the muzzle smoke.
+				bool const contact_bite = which == TertiaryWeapon::Slot && Has_Contact_Tertiary();
+				if (!contact_bite) {
+					UnitChatter::Note_Fire(this, target);	// Presentation only: records the shot, changes nothing the game reads.
+				}
+				if (weapon->IsRailgun) {
+					Vehicle3D::Note_Railgun(*this, pre_shot_burst_index);	// Likewise: the barrel of its 3D model steps back.
+				}
 
 				/*
 				**	If there is a special firing animation, then create and attach it
@@ -5445,12 +5532,15 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 						anim->Attach_To(this);
 					}
 					fire_anim = anim;
+					if (from_model) {
+						Vehicle3D::Note_Flash(*anim, model_muzzle);
+					}
 				}
 
 				bool const free_fall_bomb = weapon->Bullet != NULL && (weapon->Bullet->IsDropping
 					|| SpriteReplace::Is_Free_Fall_Bomb_Bullet(weapon->Bullet->IniName));
 				// Render-only muzzle glow, sized so infantry flashes stay small
-				if (!free_fall_bomb) {
+				if (!free_fall_bomb && !contact_bite) {
 					int flash_reach = CELL_LEPTON + CELL_LEPTON / 4;
 					int flash_frames = 2;
 					if (RTTI == RTTI_INFANTRY) {
@@ -5495,13 +5585,15 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 							flash_b = 280;
 						}
 					}
-					LightSourceClass::Register_Muzzle_Flash(Fire_Coord(which), flash_reach, flash_r, flash_g, flash_b, flash_frames);
+					LightSourceClass::Register_Muzzle_Flash(from_model ? model_muzzle : Fire_Coord(which), flash_reach, flash_r, flash_g, flash_b, flash_frames);
 				}
 				// Render-only. GPU world view: the shader muzzle flash, tracers and barrel smoke
 				// (shaderfx.h) replace the muzzle puffs for the weapon classes they cover.
 				bool gpu_flash = false;
-				if (!free_fall_bomb && !ShaderFX::Weapon_Fired(*this, *weapon, Fire_Coord(which), target_coord, &gpu_flash)) {
-					Spawn_Muzzle_Particulates(Fire_Coord(which), PrimaryFacing.Current().As_Dir256(), Is_Heavy_Vehicle(this));
+				// A laser turret's gun with a picture of its own glows at its lens instead (turretsink.h).
+				bool const lens_glow = weapon->IsLaser && RTTI == RTTI_BUILDING && TurretSink::Has_Lens(ID);
+				if (!free_fall_bomb && !contact_bite && !ShaderFX::Weapon_Fired(*this, *weapon, from_model ? model_muzzle : Fire_Coord(which), target_coord, &gpu_flash) && !lens_glow) {
+					Spawn_Muzzle_Particulates(from_model ? model_muzzle : Fire_Coord(which), PrimaryFacing.Current().As_Dir256(), Is_Heavy_Vehicle(this));
 				}
 				// All firing flashes (GUNFIRE and 8-way MGUN) give way to the shader's directional flash on GPU frames.
 				// Render only: the simulation animation object still exists and runs normally.
@@ -5510,7 +5602,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				}
 
 				if (weapon->IsSonic) {
-					Wave = new WaveClass(Fire_Coord(which), target_coord, this, WAVE_SONIC, (TechnoClass *)target);
+					Wave = new WaveClass(Fire_Coord(which), target_coord, this, WAVE_SONIC, target);
 				}
 
 				if (TClass->IsTargetLaser) {
@@ -5700,6 +5792,9 @@ void TechnoClass::Player_Assign_Mission(MissionType mission, AbstractClass * tar
 ActionType TechnoClass::What_Action(ObjectClass const * object, bool disallow_force) const
 {
 	if (object != NULL) {
+		if (object->RTTI == RTTI_BUILDING && !LeaveRubble::Is_Interactive(((BuildingClass const *)object)->IsRubble)) {
+			return(ACTION_NONE);
+		}
 
 		/*
 		**	Return the ACTION_SELF flag if clicking on itself. However, if this
@@ -5762,7 +5857,9 @@ ActionType TechnoClass::What_Action(ObjectClass const * object, bool disallow_fo
 		*/
 		TechnoTypeClass const * ttype = TClass;
 		bool stealthed_from_house = object->Is_Techno() && ((TechnoClass const *)object)->Visual_Character(true, House) == VISUAL_HIDDEN;
-		bool const hostile_lifeform = object->Is_Techno() && Hostile_Lifeform_To(House, (TechnoClass const *)object);
+		// An unarmed animal is never shot at unasked, but an order needs no forced fire.
+		bool const hostile_lifeform = object->Is_Techno() && (Hostile_Lifeform_To(House, (TechnoClass const *)object)
+			|| ((TechnoClass const *)object)->TClass->WildTraits.Behavior != WildRules::BEHAVIOR_NONE);
 		HouseClass const * object_house = object->Owner_HouseClass();
 		bool const passive_owner = object_house != NULL && object_house->Class != NULL && object_house->Class->IsMultiplayPassive;
 		if (object->Not_Underground() && !stealthed_from_house && House->Is_Player_Control() && (ctrldown || !LifeformThreat::Counts_As_Neutral(House->Is_Ally(object), passive_owner, Session.Type == GAME_NORMAL, hostile_lifeform)) && (ctrldown || object->Class_Of()->IsLegalTarget || SuperClass::Is_Borrowed_Dropship(object) || (Rule->IsTreeTarget && object->RTTI == RTTI_TERRAIN))) {
@@ -6021,13 +6118,23 @@ bool TechnoClass::Can_Attack_Now(void) const
 /// <returns>bool; Can the object deploy now?</returns>
 bool TechnoClass::Can_Deploy_Now(void) const
 {
+	BuildingClass const * building = dynamic_cast<BuildingClass const *>(this);
+	if (building != NULL) {
+		return(building->Class->CanBeOccupied && building->Cargo.How_Many() > 0 && !Is_Immobilized());
+	}
+
 	UnitClass const * unit = dynamic_cast<UnitClass const *>(this);
 	bool blocked = false;
 
 	if (unit != NULL) {
 		blocked = unit->Is_Immobilized() || unit->CurrentTube >= TUBE_FIRST;
-		bool const carries = unit->Class->Max_Passengers() > 0 || unit->CommandeeredFrom != HOUSE_NONE;
+		bool const has_capacity = unit->Class->Max_Passengers() > 0;
+		bool const carries = has_capacity || unit->CommandeeredFrom != HOUSE_NONE;
 		bool const transforms = UnitTransform::Uses_Transform(unit->Class->DeploysInto != NULL, unit->Class->TransformsInto != NULL);
+		// Do_MISSION_UNLOAD only unloads a vehicle with passenger capacity, so an empty transport cannot deploy.
+		if (has_capacity && unit->CommandeeredFrom == HOUSE_NONE && !unit->Cargo.Is_Something_Attached()) {
+			blocked = true;
+		}
 		if (unit->Class->DeploysInto == NULL && !carries && !transforms && !unit->Class->IsMobileEMP) {
 			blocked = true;
 		}
@@ -6064,23 +6171,7 @@ bool TechnoClass::Can_Deploy_Now(void) const
 			}
 		}
 	} else {
-		blocked = Is_Immobilized();
-		bool const air_carryall = (RTTI == RTTI_AIRCRAFT && static_cast<AircraftClass const *>(this)->Class->IsCarryall);
-		if (!AirDeploy::Allows_Aircraft_Can_Deploy_Now(air_carryall, TClass->Max_Passengers())) {
-			blocked = true;
-		}
-	}
-
-	BuildingClass const * building = dynamic_cast<BuildingClass const *>(this);
-	if (building != NULL && building->Class->Can_Always_Undeploy()) {
-		blocked = false;
-	}
-
-	/*
-	**	A garrisoned civilian structure "deploys" by evacuating its occupants.
-	*/
-	if (building != NULL && building->Class->CanBeOccupied && building->Cargo.How_Many() > 0) {
-		return(!Is_Immobilized());
+		blocked = true;
 	}
 
 	Cell cell = PositionCell;
@@ -6380,6 +6471,11 @@ bool TechnoClass::Captured(HouseClass * newowner)
 			cptr->Adjust_Threat(newowner->HeapID, Risk());
 		}
 
+		// A control group is a number of one machine alone, so it does not go along to another house.
+		if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && House->Is_Human_Player()) {
+			Group = -1;
+		}
+
 		/*
 		**	Change ownership now.
 		*/
@@ -6508,6 +6604,10 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	}
 
 	bool negative = damage < 0;
+	if (negative && warhead != NULL && warhead->IsTiberiumHealOnly && !Is_Tiberium_Healable()) {
+		damage = 0;
+		return(RESULT_NONE);
+	}
 
 	/*
 	 * God mode (cheats.h): nothing hurts the house's objects except the forced damage the game
@@ -6670,7 +6770,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			/*
 			 * Tiberium-healing objects spew tiberium into the adjacent cells when destroyed.
 			 */
-			if (TClass->IsTiberiumHeal) {
+			if (TClass->IsTiberiumHeal && TClass->WildTraits.Behavior != WildRules::BEHAVIOR_DRIFT) {
 				static FacingType _heal_facing[] = {FACING_NONE, FACING_N, FACING_E, FACING_S, FACING_W};
 
 				Cell center = Center_Coord().As_Cell();
@@ -6713,7 +6813,9 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 							break;
 						}
 
-						int count = abs(Scen->RandomNumber) % (TClass->DebrisMaximums[index] + 1);
+						// A debris type the list gives no maximum for throws none.
+						int const maximum = index < TClass->DebrisMaximums.Count() ? std::max(TClass->DebrisMaximums[index], 0) : 0;
+						int count = abs(Scen->RandomNumber) % MapRules::Divisor(maximum + 1);
 						if (count >= remaining) {
 							count = remaining;
 						}
@@ -6724,7 +6826,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 					}
 				} else {
 					int count = Scen->RandomNumber(0, TClass->MaxDebris);
-					for (int index = 0; index < count; index++) {
+					for (int index = 0; index < count && Rule->MetallicDebris.Count() > 0; index++) {
 						new AnimClass(Rule->MetallicDebris[Scen->RandomNumber(0, Rule->MetallicDebris.Count() - 1)], Center_Coord() + Coord(0, 0, 20), 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL), 0);
 					}
 				}
@@ -7256,8 +7358,18 @@ void TechnoClass::Do_Shimmer(void)
  *=============================================================================================*/
 VisualType TechnoClass::Visual_Character(bool raw, HouseClass const * house) const
 {
-	if (TClass->IsInvisible && IsOwnedByPlayer) return(VISUAL_NORMAL);
-	if (TClass->IsInvisible && !IsOwnedByPlayer && !Debug_Map) return(VISUAL_HIDDEN);
+	if (raw && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+		// The answer for a house steers its objects, so it must be the same on every machine of a match.
+		if (TClass->IsInvisible && house != NULL) return(house == House ? VISUAL_NORMAL : VISUAL_HIDDEN);
+	} else {
+		if (TClass->IsInvisible && IsOwnedByPlayer) return(VISUAL_NORMAL);
+		if (TClass->IsInvisible && !IsOwnedByPlayer && !Debug_Map) return(VISUAL_HIDDEN);
+	}
+
+	// It is still drawn, as the ripple or the lump it lies under.
+	if (raw && Wildlife::Is_Hidden(this)) {
+		return(VISUAL_HIDDEN);
+	}
 
 	if (!raw && Cloak == CLOAKED && !Is_Cloak_Visible_To_Local_Player()) {
 		return(VISUAL_HIDDEN);
@@ -7420,11 +7532,11 @@ ConvertClass * TechnoClass::Object_Converter(void) const
 			int base_b, base_tb, base_ab, base_r, base_g, base_bl;
 			cptr->Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
 			if (base_drawer != NULL) {
-				return(base_drawer);
+				return(((BuildingClass const *)this)->Class->Ground_Drawer(base_drawer));
 			}
 		}
 		if (cptr->Drawer != NULL) {
-			return(cptr->Drawer);
+			return(((BuildingClass const *)this)->Class->Ground_Drawer(cptr->Drawer));
 		}
 	}
 
@@ -7514,7 +7626,7 @@ bool TechnoClass::Is_Z_Fudge_Bridge(void) const
 	Cell cell = Get_Cell();
 	CellClass * cptr = &Map[cell];
 
-	if (cptr != NULL && !IsOnBridge) {
+	if (cptr != NULL && !IsOnBridge && !TClass->IsTrain) {
 		CellClass * south = &Map[Adjacent_Cell(cell, FACING_S)];
 		CellClass * north = &Map[Adjacent_Cell(cell, FACING_N)];
 		CellClass * east = &Map[Adjacent_Cell(cell, FACING_E)];
@@ -7545,7 +7657,7 @@ bool TechnoClass::Was_Z_Fudge_Bridge(void) const
 	Cell cell = Get_Cell();
 	CellClass * cptr = &Map[cell];
 
-	if (cptr != NULL && !IsOnBridge) {
+	if (cptr != NULL && !IsOnBridge && !TClass->IsTrain) {
 		CellClass * south = &Map[Adjacent_Cell(cell, FACING_S)];
 		CellClass * north = &Map[Adjacent_Cell(cell, FACING_N)];
 		CellClass * east = &Map[Adjacent_Cell(cell, FACING_E)];
@@ -7650,8 +7762,7 @@ int TechnoClass::Get_Z_Fudge_Tunnel(void) const
 				IsometricTileTypeClass const * it = IsometricTileTypes[cc.ITType];
 				if (it != NULL && it->Anim != ANIM_NONE && int(it->Anim) < AnimTypes.Count()) {
 					AnimTypeClass const * at = AnimTypes[it->Anim];
-					if (at != NULL && (_stricmp(at->Name(), "TUNTOP01") == 0 || _stricmp(at->Name(), "TUNTOP02") == 0
-						|| _stricmp(at->Name(), "TUNTOP03") == 0 || _stricmp(at->Name(), "TUNTOP04") == 0)) {
+					if (at != NULL && TunnelRoof::Is_Roof(at->Name())) {
 						is_tuntop = true;
 						return true;
 					}
@@ -7673,8 +7784,12 @@ int TechnoClass::Get_Z_Fudge_Tunnel(void) const
 		}
 
 		if (tuncell != CELL_NONE) {
+			CellClass const & tunnel = Map[tuncell];
 			if (tuntop) {
 				fudge = 1;
+			} else if (IsometricTileTypeClass::Further_Set(tunnel.ITType) >= 0 && IsometricTileTypeClass::Tunnel_At(tunnel.ITType).Is_Floor()) {
+				// A mouth of the further sets may have one lane. Only those that are seen from the front have a roof.
+				fudge = TunnelSet::Shape::Is_Open_To_View(IsometricTileTypeClass::Tunnel_At(tunnel.ITType).Piece) ? 1 : 0;
 			} else {
 				static Cell const _mouth_siblings[4] = { Cell(0, -1), Cell(0, 1), Cell(-1, 0), Cell(1, 0) };
 				for (Cell const & step : _mouth_siblings) {
@@ -8012,10 +8127,15 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 		int zadjust = xzadjust;
 		int idle_lift = 0;
 
+		// An animal's shadow comes from its own frames; an original creature's only with a true-colour picture of both.
+		bool const sidecar_off = RTTI == RTTI_INFANTRY && (((InfantryClass const *)this)->Sidecar_Flags(shapefile) & SHAPE_NO_TC32) != 0;
+		bool const own_shadow = TClass->HabitatTerms.IsLocked || (!sidecar_off && WildLight::Is_Original(*this) && Tc32_Will_Draw(converter, shapefile, shapenum, false)
+			&& Tc32_Will_Draw(converter, shapefile, shapenum + shapefile->Get_Count() / 2, true));
+
 		switch ((RTTIType)RTTI) {
 			case RTTI_UNIT:
 				if (((UnitClass *)this)->Class->IsSmallVisceroid || ((UnitClass *)this)->Class->IsLargeVisceroid) {
-					shadow = false;
+					shadow = shadow && own_shadow;
 				}
 				if (HeightAGL == 0) {
 					zadjust += Get_Z_Adjust();
@@ -8051,12 +8171,8 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 
 		flags = ShapeFlags_Type((flags & ~negflags) | addflags);
 
-		// If Nod E1 is still using the shared E1.SHP (no E1NOD.SHP loaded), bypass E1.TC32 so it uses standard E1.SHP.
-		if (RTTI == RTTI_INFANTRY && ((InfantryClass const *)this)->Class->HeapID == INFANTRY_E1 &&
-		    shapefile == (ShapeSet const *)((InfantryClass const *)this)->Class->Get_Image_Data() &&
-		    House != NULL && House->Class != NULL &&
-		    (House->Class->Side == SIDE_NOD || House->Class->House == HOUSE_BAD || House->ActLike == HOUSE_BAD)) {
-			flags = ShapeFlags_Type(flags | SHAPE_NO_TC32);
+		if (RTTI == RTTI_INFANTRY) {
+			flags = ShapeFlags_Type(flags | ((InfantryClass const *)this)->Sidecar_Flags(shapefile));
 		}
 
 		if (RTTI == RTTI_UNIT && ((UnitClass const *)this)->IsCompositingToEightBitSurface) {
@@ -8071,10 +8187,17 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 
 		brightness = Apparent_Brightness(brightness);
 
-		bool const proj_infantry_shadow = (RTTI == RTTI_INFANTRY && HeightAGL == 0 && GpuSprite_Skip_Cpu
+		bool const proj_infantry_shadow = (RTTI == RTTI_INFANTRY && HeightAGL == 0 && (!own_shadow || TClass->HabitatTerms.IsLocked) && GpuSprite_Skip_Cpu
 			&& GpuSprite_Ui_Depth == 0 && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD);
+		// A sheet with its own shadows: the body picture stood on edge is wrong for a man lying down, and a muzzle flash throws one.
+		bool const sheet_shadow = (RTTI == RTTI_INFANTRY && ((InfantryClass const *)this)->Has_Own_Shadows(shapefile));
 		auto draw_shadow = [&](Point2D shadow_point, ShapeFlags_Type shadow_flags) {
 			int shadow_zadjust = -2 - TacticalMap->Z_Lepton_To_Pixel(Height);
+			// A floating animal is drawn at its height; its shadow stays on the ground.
+			if (RTTI == RTTI_UNIT && HeightAGL > 0 && own_shadow) {
+				shadow_point.Y += TacticalMap->Z_Lepton_To_Pixel(HeightAGL);
+				shadow_zadjust += TacticalMap->Z_Lepton_To_Pixel(HeightAGL);
+			}
 			if (proj_infantry_shadow && !IsOnBridge) {
 				Cell const c = Get_Cell();
 				if (Map.In_Radar(c)) {
@@ -8098,36 +8221,41 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 			if (IsInTransport && IsInLimbo) {
 				shadow_point.Y -= 14;
 			}
-			ProjectedShadowScope proj_scope(shapefile, shapenum, proj_infantry_shadow);
+			ProjectedShadowScope proj_scope(shapefile, shapenum, proj_infantry_shadow && !sheet_shadow);
+			GpuSprite_Set_Alpha_Shadow(own_shadow);
 			Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum + shapefile->Get_Count() / 2, shadow_point, rect, ShapeFlags_Type(shadow_flags|SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL), NULL, shadow_zadjust - 2);
+			GpuSprite_Set_Alpha_Shadow(false);
 		};
+		// An animal's shadow lies under its body as well, not over it.
+		bool const shadow_first = proj_infantry_shadow || own_shadow || sheet_shadow;
 
+		WildLight::Begin_Body(*this);
 		switch (visual) {
 			case VISUAL_NORMAL:
-				// Modern HD projected infantry shadows are anchored at the boots and drawn before the body so the body sits cleanly on top.
-				if (shadow && proj_infantry_shadow) {
+				// Modern HD infantry shadows are anchored at the boots and drawn before the body so the body sits cleanly on top.
+				if (shadow && shadow_first) {
 					draw_shadow(drawpoint, flags);
 				}
 				// The idle weight shift raises the body and leaves the shadow, drawn below, in place.
 				{
-					bool const bent = Bend_Leaper(this, shapefile, shapenum);
+					bool const bent = Bend_Leaper(this, shapefile, shapenum) || InfantryPhysicsFX::Apply_Live_Warp(this, shapefile, shapenum);
 					Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum, Point2D(drawpoint.X, drawpoint.Y - idle_lift), rect, ShapeFlags_Type(flags|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2, zgrad, brightness, zshapefile, zshapenum, zoff);
 					if (bent) {
 						GpuSprite_Clear_Warp();
 					}
 				}
-				if (shadow && !proj_infantry_shadow) {
+				if (shadow && !shadow_first) {
 					draw_shadow(drawpoint, flags);
 				}
 				break;
 
 			case VISUAL_INDISTINCT:
-				if (DrawShapeShadows && proj_infantry_shadow) {
+				if (DrawShapeShadows && shadow_first) {
 					draw_shadow(drawpoint, ShapeFlags_Type(flags & ~SHAPE_TRANSLUCENT75));
 				}
 				Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum, drawpoint, rect, ShapeFlags_Type(flags|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2, zgrad, brightness, zshapefile, zshapenum, zoff);
 				Gpu_Cloak_Tag_Shape(this, rect, drawpoint, shapefile);
-				if (DrawShapeShadows && !proj_infantry_shadow) {
+				if (DrawShapeShadows && !shadow_first) {
 					draw_shadow(drawpoint, ShapeFlags_Type(flags & ~SHAPE_TRANSLUCENT75));
 				}
 				break;
@@ -8143,6 +8271,7 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 				Gpu_Cloak_Tag_Shape(this, rect, drawpoint, shapefile);
 				break;
 		}
+		WildLight::End_Body();
 	}
 }
 
@@ -9246,7 +9375,8 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 			**	Don't allow a response if it doesn't have a weapon that will affect the
 			**	enemy object.
 			*/
-			if (infantry->Get_Class_Weapon_Data(0)->Weapon->WarheadPtr->Armor_Modifier(enemy->TClass->Armor) == 0) {
+			WarheadTypeClass const * warhead = infantry->Get_Class_Weapon_Data(0)->Weapon->WarheadPtr;
+			if (warhead == NULL || warhead->Armor_Modifier(enemy->TClass->Armor) == 0) {
 				continue;
 			}
 			if (air && !Can_Answer_Aircraft(infantry, enemy)) continue;
@@ -9339,7 +9469,8 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 			**	Don't allow a response if it doesn't have a weapon that will affect the
 			**	enemy object.
 			*/
-			if (unit->Get_Class_Weapon_Data(0)->Weapon->WarheadPtr->Armor_Modifier(enemy->TClass->Armor) == 0) {
+			WarheadTypeClass const * warhead = unit->Get_Class_Weapon_Data(0)->Weapon->WarheadPtr;
+			if (warhead == NULL || warhead->Armor_Modifier(enemy->TClass->Armor) == 0) {
 				continue;
 			}
 			if (air && !Can_Answer_Aircraft(unit, enemy)) continue;
@@ -9548,6 +9679,7 @@ bool TechnoClass::Is_Allowed_To_Retaliate(TechnoClass const * source, WarheadTyp
 	TechnoTypeClass const * ttype = TClass;
 	int which = What_Weapon_Should_I_Use((AbstractClass *)source);
 	WeaponDataStruct const * wdata = Get_Class_Weapon_Data(which);
+	if (wdata->Weapon == NULL) return(false);
 	if (wdata->Weapon->WarheadPtr != NULL &&
 		(wdata->Weapon->WarheadPtr->Armor_Modifier(source->TClass->Armor) == 0 ||
 		 !wdata->Weapon->WarheadPtr->Can_Retaliate_Armor(source->TClass->Armor))) {
@@ -9557,7 +9689,7 @@ bool TechnoClass::Is_Allowed_To_Retaliate(TechnoClass const * source, WarheadTyp
 	/*
 	**	Don't allow retaliation if it isn't equipped with a weapon that can deal with the threat.
 	*/
-	if (source->RTTI == RTTI_AIRCRAFT && !wdata->Weapon->Bullet->IsAntiAircraft) return(false);
+	if (source->RTTI == RTTI_AIRCRAFT && (wdata->Weapon->Bullet == NULL || !wdata->Weapon->Bullet->IsAntiAircraft)) return(false);
 
 	/*
 	**	Tanya is not allowed to retaliate against buildings in the normal sense while in guard mode. That
@@ -9953,12 +10085,7 @@ bool TechnoClass::Can_Retain_Auto_Target(bool require_range) const
 
 	bool healed_friendly = false;
 	if (Combat_Damage() < 0) {
-		if (RTTI == RTTI_INFANTRY) {
-			InfantryClass const * targ_inf = TarCom->As_InfantryClass();
-			healed_friendly = (targ_inf == NULL || targ_inf->HealthRatio >= Rule->ConditionGreen);
-		} else if (RTTI == RTTI_UNIT) {
-			healed_friendly = (tar_techno == NULL || !tar_techno->Considered_Vehicle() || tar_techno->HealthRatio >= Rule->ConditionGreen);
-		}
+		healed_friendly = (!Can_Heal_Target(tar_techno) || tar_techno->HealthRatio >= Rule->ConditionGreen);
 	}
 	if (!healed_friendly && RTTI == RTTI_INFANTRY && Is_Tiberium_Healer()) {
 		if (tar_techno != NULL && tar_techno->Is_Tiberium_Friendly() && House->Is_Ally(tar_techno) && tar_techno->HealthRatio >= Rule->ConditionGreen) {
@@ -10142,7 +10269,189 @@ bool TechnoClass::Tertiary_Can_Hit(TechnoClass const * target) const
 	if (fire == FIRE_CANT || fire == FIRE_ILLEGAL || fire == FIRE_RANGE) {
 		return(false);
 	}
+	if (Has_Contact_Tertiary()) {
+		return(!Contact_Weapon_Spares(target) && Tertiary_Touches(target, true));
+	}
 	return(TertiaryWeapon::In_Arc((int)PrimaryFacing.Current().As_Dir256(), (int)Direction((AbstractClass const *)target).As_Dir256(), TClass->TertiaryArc, weapon->IsOmniFire));
+}
+
+
+// A vehicle whose independent tertiary weapon is a contact weapon on its nose (TertiaryWhileMoving=, tertiary.h).
+bool TechnoClass::Has_Contact_Tertiary(void) const
+{
+	return(TClass->IsTertiaryWhileMoving && Has_Independent_Tertiary());
+}
+
+
+// Is a hit of this vehicle's with this warhead one of its contact weapon's?
+bool TechnoClass::Is_Contact_Bite(WarheadTypeClass const * warhead) const
+{
+	return(warhead != NULL && Has_Contact_Tertiary() && Get_Class_Weapon_Data(TertiaryWeapon::Slot)->Weapon->WarheadPtr == warhead);
+}
+
+
+// The structures a contact weapon never harms: laser fences, their posts and firestorm wall sections (tertiary.h Wall_Part).
+bool TechnoClass::Contact_Weapon_Spares(ObjectClass const * object)
+{
+	if (object == NULL || object->RTTI != RTTI_BUILDING) {
+		return(false);
+	}
+	BuildingTypeClass const * type = static_cast<BuildingClass const *>(object)->Class;
+	return(TertiaryWeapon::Wall_Part(type->IsLaserFence, type->IsLaserFencePost, type->IsFirestormWall));
+}
+
+
+bool TechnoClass::Tertiary_Contact_Ready(void) const
+{
+	FootClass const * foot = (FootClass const *)this;
+	TunnelLocomotionClass const * tunnel = dynamic_cast<TunnelLocomotionClass const *>(foot->Locomotion.GetInterfacePtr());
+	return(!IsFalling && TertiaryWeapon::Contact_Ready(foot->Locomotion->Can_Fire() == FIRE_OK,
+		tunnel != NULL && tunnel->Is_Emerging(), Cloak != UNCLOAKED && TClass->IsDecloakToFire));
+}
+
+
+// Does the contact weapon reach the target, a structure by any cell of its footprint? With `in_arc` the same
+// point must also lie inside the weapon's arc. `where` receives the point, a structure's nearest such cell.
+bool TechnoClass::Tertiary_Touches(AbstractClass const * target, bool in_arc, Coord * where) const
+{
+	WeaponTypeClass const * weapon = Get_Class_Weapon_Data(TertiaryWeapon::Slot)->Weapon;
+	if (weapon == NULL || target == NULL) {
+		return(false);
+	}
+	int const reach = TertiaryWeapon::Contact_Reach(weapon->Range);
+	int const facing = (int)PrimaryFacing.Current().As_Dir256();
+	Coord const center = Center_Coord();
+	auto touches = [&](Coord const & at) {
+		return(TertiaryWeapon::Within_Contact(at.X - center.X, at.Y - center.Y, at.Z - center.Z, reach)
+			&& (!in_arc || TertiaryWeapon::In_Arc(facing, (int)::Direction(center, at).As_Dir256(), TClass->TertiaryArc, weapon->IsOmniFire)));
+	};
+
+	BuildingClass const * building = target->RTTI == RTTI_BUILDING ? static_cast<BuildingClass const *>(target) : NULL;
+	if (building == NULL) {
+		if (where != NULL) {
+			*where = target->Center_Coord();
+		}
+		return(touches(target->Center_Coord()));
+	}
+	int best = INT_MAX;
+	for (Cell const * list = building->Occupy_List(); list != NULL && *list != REFRESH_EOL; list++) {
+		Coord at = Cell(building->PositionCell + *list).As_Coord();
+		at.Z = building->PositionCoord.Z;
+		if (!touches(at)) {
+			continue;
+		}
+		if (where == NULL) {
+			return(true);
+		}
+		int const distance = (at.X - center.X) * (at.X - center.X) + (at.Y - center.Y) * (at.Y - center.Y);
+		if (distance < best) {
+			best = distance;
+			*where = at;
+		}
+	}
+	return(best != INT_MAX);
+}
+
+
+// May the contact weapon work on the wall in this cell now: of a kind it is made for, an enemy's, in reach and inside the arc.
+bool TechnoClass::Tertiary_Chews(CellClass const * cell) const
+{
+	if (cell == NULL || cell->Overlay == OVERLAY_NONE) {
+		return(false);
+	}
+	bool const has_owner = WallTarget::Owner_Index_Valid((int)cell->Owner, Houses.Count()) && Houses[cell->Owner] != NULL;
+	HouseClass const * owner = has_owner ? Houses[cell->Owner] : NULL;
+	return(TertiaryWeapon::Chews_Wall(OverlayTypes[cell->Overlay]->IsWall, TClass->TertiaryChewsWalls.Is_In_List((int)cell->Overlay), has_owner,
+			has_owner && House->Is_Ally(owner),
+			has_owner && LifeformThreat::Passive_Owner_Skipped(owner->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL, false),
+			has_owner && GameModes::Truce_Between(House, owner))
+		&& Tertiary_Touches(cell, true));
+}
+
+
+// What the contact weapon should work on: the vehicle's own order target when it is an enemy in the bite, else the
+// best enemy there by the engine's target evaluation, else the enemy wall of a kind in TertiaryChewsWalls= most nearly ahead.
+AbstractClass * TechnoClass::Tertiary_Contact_Threat(void) const
+{
+	TechnoClass const * ordered = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)TarCom);
+	if (ordered != NULL && ordered != this && ordered->IsActive && !ordered->IsInLimbo && ordered->Strength > 0
+		&& !LifeformThreat::Counts_As_Ally(House->Is_Ally(ordered), Hostile_Lifeform_To(House, ordered)) && Tertiary_Can_Hit(ordered)) {
+		return((AbstractClass *)ordered);
+	}
+	if (TClass->IsNoAutoFire && (House->Is_Human_Player() || Rulesets::Is_Definitive())) {
+		return(NULL);
+	}
+
+	ThreatType const method = ThreatType(THREAT_RANGE | THREAT_INFANTRY | THREAT_VEHICLES | THREAT_BUILDINGS);
+	int const mask = (1 << RTTI_BUILDING) | (1 << RTTI_INFANTRY) | (1 << RTTI_UNIT) | (1 << RTTI_AIRCRAFT);
+	int const facing = (int)PrimaryFacing.Current().As_Dir256();
+	Coord const center = Center_Coord();
+	Cell const origin = center.As_Cell();
+	int const radius_max = std::max(0, TertiaryWeapon::Contact_Reach(Weapon_Range(TertiaryWeapon::Slot))) / CELL_LEPTON + 1;
+
+	TechnoClass const * best = NULL;
+	int best_value = -1;
+	CellClass const * wall = NULL;
+	int wall_off = INT_MAX;
+	for (int radius = 0; radius <= radius_max; radius++) {
+		for (int y = -radius; y <= radius; y++) {
+			for (int x = -radius; x <= radius; x++) {
+				Cell const cell = origin + Cell(x, y);
+				if (std::max(std::abs(x), std::abs(y)) != radius || !Map.In_Radar(cell)) {
+					continue;
+				}
+				CellClass const * cellptr = &Map[cell];
+				for (int deck = 0; deck < 2; deck++) {
+					for (ObjectClass const * object = cellptr->Cell_Occupier(deck != 0); object != NULL; object = object->Next) {
+						TechnoClass const * techno = object != this ? Dynamic_Cast<TechnoClass const *>(object) : NULL;
+						int value = 0;
+						// The reach test is this weapon's own, so the evaluation is asked without a range.
+						if (techno != NULL && Tertiary_Can_Hit(techno) && Evaluate_Object(method, mask, -1, techno, value)
+							&& TertiaryWeapon::Better_Candidate(value, best_value)) {
+							best = techno;
+							best_value = value;
+						}
+					}
+				}
+				if (Tertiary_Chews(cellptr)) {
+					int const off = TertiaryWeapon::Bearing_Off(facing, (int)::Direction(center, cellptr->Center_Coord()).As_Dir256());
+					if (off < wall_off) {
+						wall = cellptr;
+						wall_off = off;
+					}
+				}
+			}
+		}
+	}
+	return(best != NULL ? (AbstractClass *)best : (AbstractClass *)wall);
+}
+
+
+// One bite at a wall, through the damage the engine gives a wall hit. The warhead needs no Wall=yes, which would
+// also make the weapon damage the bridge it fights on.
+void TechnoClass::Tertiary_Chew_Wall(CellClass * cell)
+{
+	WeaponTypeClass const * weapon = Get_Class_Weapon_Data(TertiaryWeapon::Slot)->Weapon;
+	int strength = (int)(House->FirepowerBias * FirepowerBias * weapon->Attack);
+	if (Has_Ability(ABILITY_FIREPOWER)) {
+		strength = VeteranLogic::Firepower(strength, Rule->VeteranCombat);
+	}
+
+	int const burst_index = BurstIndex;
+	BurstIndex = weapon->Burst;
+	TertiaryArm = Rearm_Delay(TertiaryWeapon::Slot);
+	BurstIndex = burst_index;
+
+	Coord const at = cell->Center_Coord();
+	if (weapon->Sound.Count() > 0) {
+		Sound_Effect((VocType)weapon->Sound.Pick(SoundRandomSeed), at, WORLD_WEAPON, weapon->Name());
+	}
+	RollerFX::Bite(*this, cell);	// Render-only.
+	cell->Reduce_Wall(TertiaryWeapon::Wall_Bite(strength));
+	if (cell->Overlay == OVERLAY_NONE) {
+		TertiaryTarget = NULL;
+		TechnoClass::Remove_Target(cell);
+	}
 }
 
 
@@ -10272,12 +10581,19 @@ void TechnoClass::Tertiary_AI(void)
 	FootClass const * foot = (FootClass const *)this;
 	bool const disabled = IsInLimbo || IsInTransport || Strength == 0 || Is_Immobilized() || foot->IsDeploying || foot->CurrentTube >= TUBE_FIRST
 		|| !foot->Locomotion->Is_Powered();
-	if (!TertiaryWeapon::Operational(foot->Stance, disabled)) {
+	bool const contact = Has_Contact_Tertiary();
+	if (!TertiaryWeapon::Operational(foot->Stance, disabled) || (contact && !Tertiary_Contact_Ready())) {
 		TertiaryTarget = NULL;
 		return;
 	}
 
-	if (TertiaryTarget != NULL) {
+	CellClass * wall = contact && Is_Target_Cell(TertiaryTarget) ? static_cast<CellClass *>(TertiaryTarget) : NULL;
+	if (wall != NULL) {
+		if (!Tertiary_Chews(wall)) {
+			TertiaryTarget = NULL;
+			wall = NULL;
+		}
+	} else if (TertiaryTarget != NULL) {
 		TechnoClass const * target = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)TertiaryTarget);
 		bool const alive = target != NULL && target->IsActive && !target->IsInLimbo && target->Strength > 0;
 		bool const ally = alive && LifeformThreat::Counts_As_Ally(House->Is_Ally(target), Hostile_Lifeform_To(House, target));
@@ -10289,16 +10605,34 @@ void TechnoClass::Tertiary_AI(void)
 		}
 	}
 
-	if (TertiaryWeapon::Scan_Due(TertiaryTarget != NULL, TertiaryScan)) {
+	// A contact weapon goes on looking while it works on anything but the vehicle's own order target.
+	bool const settled = TertiaryTarget != NULL && (!contact || TertiaryTarget == TarCom);
+	if (TertiaryWeapon::Scan_Due(settled, TertiaryScan)) {
 		TertiaryScan = TertiaryWeapon::Scan_Delay(Fetch_ID());
-		TertiaryTarget = Tertiary_Threat();
+		AbstractClass * const found = contact ? Tertiary_Contact_Threat() : Tertiary_Threat();
+		if (TertiaryTarget == NULL || TertiaryWeapon::Contact_Switches(wall != NULL, TertiaryTarget->RTTI == RTTI_BUILDING,
+				TertiaryTarget == TarCom, found != NULL && found == TarCom,
+				found != NULL && !Is_Target_Cell(found) && found->RTTI != RTTI_BUILDING)) {
+			TertiaryTarget = found;
+		}
 	}
 
-	if (TertiaryTarget == NULL || TertiaryArm != 0 || foot->Locomotion->Can_Fire() != FIRE_OK) {
+	if (TertiaryTarget == NULL || TertiaryArm != 0 || (!contact && foot->Locomotion->Can_Fire() != FIRE_OK)) {
 		return;
 	}
 	if (TechnoClass::Can_Fire(TertiaryTarget, TertiaryWeapon::Slot) != FIRE_OK) {
 		return;
+	}
+	if (contact) {
+		Benchplay_Bite(*this, TertiaryTarget);
+	}
+	if (Is_Target_Cell(TertiaryTarget)) {
+		Tertiary_Chew_Wall(static_cast<CellClass *>(TertiaryTarget));
+		return;
+	}
+
+	if (contact) {
+		RollerFX::Bite(*this, TertiaryTarget);	// Render-only, while the target still stands.
 	}
 
 	// Fire_At aims by TarCom; the order target is put back at once, with the main barrel's aim and recoil.
@@ -10765,11 +11099,16 @@ BuildingClass * TechnoClass::Find_Docking_Bay(BuildingTypeClass const * b, bool 
 {
 	BuildingClass * best = 0;
 
+	bool const civ_aerial_harv = (RTTI == RTTI_UNIT
+		&& static_cast<UnitClass const *>(this)->Class->IsAerialHarvester
+		&& House != NULL && House->Class != NULL && House->Class->IsMultiplayPassive
+		&& b != NULL && b->IsAerialRefinery);
+
 	/*
 	**	First check to see if there are ANY buildings of the specified
-	**	type in this house's inventory (or skip when allied bays are allowed).
+	**	type in this house's inventory (or skip when allied bays or civilian aerial docks are allowed).
 	*/
-	if (friendly || House->BQuantity.Value(b->HeapID) != 0) {
+	if (friendly || civ_aerial_harv || House->BQuantity.Value(b->HeapID) != 0) {
 		long long bestval = -1;
 
 		/*
@@ -10782,12 +11121,15 @@ BuildingClass * TechnoClass::Find_Docking_Bay(BuildingTypeClass const * b, bool 
 			/*
 			**	Check to see if the building qualifies (preliminary scan).
 			*/
+			bool const owner_ok = civ_aerial_harv
+				? true
+				: (friendly ? building->House->Is_Ally(this) : building->House == House);
 			if (building != NULL &&
-				(friendly ? building->House->Is_Ally(this) : building->House == House) &&
+				owner_ok &&
 				!building->IsInLimbo &&
 				building->Class == b &&
-				(!evenoccupied || !building->In_Radio_Contact()) &&
-				(RTTI == RTTI_AIRCRAFT || Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), building->Center_Coord().As_Cell(), TClass->MZone, Is_Moving_Onto_Bridge(), false, false)) &&
+				(!evenoccupied || building->Has_Free_Dock(const_cast<TechnoClass *>(this))) &&
+				(RTTI == RTTI_AIRCRAFT || civ_aerial_harv || Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), building->Center_Coord().As_Cell(), TClass->MZone, Is_Moving_Onto_Bridge(), false, false)) &&
 				((TechnoClass *)this)->Transmit_Message(RADIO_CAN_LOAD, building) == RADIO_ROGER) {
 
 				/*
@@ -10882,13 +11224,13 @@ int TechnoClass::Anti_Air(void) const
 	if (Is_Weapon_Equipped()) {
 
 		WeaponTypeClass const * weapon = PrimaryWeapon;
-		if (AIFix::Anti_Air_Secondary() && Rule->AIAntiAirSecondWeapon && !weapon->Bullet->IsAntiAircraft && SecondaryWeapon != NULL) {
+		if (AIFix::Anti_Air_Secondary() && Rule->AIAntiAirSecondWeapon && (weapon->Bullet == NULL || !weapon->Bullet->IsAntiAircraft) && SecondaryWeapon != NULL) {
 			weapon = SecondaryWeapon;
 		}
 		BulletTypeClass const * bullet = weapon->Bullet;
 		WarheadTypeClass const * warhead = weapon->WarheadPtr;
 
-		if (bullet->IsAntiAircraft) {
+		if (bullet != NULL && warhead != NULL && bullet->IsAntiAircraft && weapon->ROF > 0) {
 			int value = ((weapon->Attack * warhead->Modifier[ARMOR_ALUMINUM]) * weapon->Range) / weapon->ROF;
 
 			if (TClass->Is_Two_Shooter()) {
@@ -11070,14 +11412,15 @@ void TechnoClass::Discover_Seen_Objects(int sight_range)
 		int const y0 = here.Y - sight_range;
 		int const y1 = here.Y + sight_range;
 
-		if (x0 < 0 || x1 >= MAP_CELL_W || y0 < 0 || y1 >= MAP_CELL_H) {
+		int const across = SimCache::Sectors_Across();
+		if (x0 < 0 || x1 >= across << SimCache::SECTOR_SHIFT || y0 < 0 || y1 >= across << SimCache::SECTOR_SHIFT) {
 			any_new_seen = bucket_has_unseen(SimCache::Out_Of_Bounds_Bucket());
 		}
 		if (!any_new_seen) {
 			int const sx0 = std::max(0, x0 >> SimCache::SECTOR_SHIFT);
-			int const sx1 = std::min(SimCache::SECTORS_W - 1, x1 >> SimCache::SECTOR_SHIFT);
+			int const sx1 = std::min(across - 1, x1 >> SimCache::SECTOR_SHIFT);
 			int const sy0 = std::max(0, y0 >> SimCache::SECTOR_SHIFT);
-			int const sy1 = std::min(SimCache::SECTORS_H - 1, y1 >> SimCache::SECTOR_SHIFT);
+			int const sy1 = std::min(across - 1, y1 >> SimCache::SECTOR_SHIFT);
 			for (int sy = sy0; sy <= sy1 && !any_new_seen; sy++) {
 				for (int sx = sx0; sx <= sx1; sx++) {
 					if (bucket_has_unseen(SimCache::Sector_Bucket(sx, sy))) {
@@ -11700,6 +12043,15 @@ void TechnoClass::Spawner_AI(void)
 	if (ScenarioInit || !IsActive || IsInLimbo || TClass == NULL || TClass->Spawns == NULL || TClass->SpawnsNumber <= 0) {
 		return;
 	}
+
+	// A craft whose own craft lead back to it launches none.
+	auto const craft = [](TechnoTypeClass const * type) -> TechnoTypeClass const * {
+		return(type->SpawnsNumber > 0 ? type->Spawns : NULL);
+	};
+	if (MapRules::Chain_Reaches(craft(TClass), (TechnoTypeClass const *)TClass, AircraftTypes.Count(), craft)) {
+		return;
+	}
+
 	Init_Spawner();
 	if (SpawnNodes.empty()) {
 		return;
@@ -12046,6 +12398,14 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 						Map.Collapse_Cliff(&Map[final_impact]);
 					}
 				}
+				int crowd_damage = weapon->AmbientDamage;
+				if (crowd_damage > 0) {
+					crowd_damage = (int)(House->FirepowerBias * FirepowerBias * crowd_damage);
+					if (Has_Ability(ABILITY_FIREPOWER)) {
+						crowd_damage = VeteranLogic::Firepower(crowd_damage, Rule->VeteranCombat);
+					}
+					SimCrowd::On_Beam_Damage(coord, final_impact, crowd_damage, this, weapon->WarheadPtr, Rule->RailgunDamageRadius);
+				}
 				return(final_impact);
 			}
 		}
@@ -12073,6 +12433,15 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 		}
 		HitSparks::Struck_Direct(*targets[j], coord, weapon, weapon->WarheadPtr);	// Render-only.
 		targets[j]->Take_Damage(damage, 0, weapon->WarheadPtr, this);
+	}
+
+	int crowd_damage = weapon->AmbientDamage;
+	if (crowd_damage > 0) {
+		crowd_damage = (int)(House->FirepowerBias * FirepowerBias * crowd_damage);
+		if (Has_Ability(ABILITY_FIREPOWER)) {
+			crowd_damage = VeteranLogic::Firepower(crowd_damage, Rule->VeteranCombat);
+		}
+		SimCrowd::On_Beam_Damage(coord, center, crowd_damage, this, weapon->WarheadPtr, Rule->RailgunDamageRadius);
 	}
 
 	/// If the impact was a cell and contains a collapseable cliff, try to collapse it.
@@ -12295,7 +12664,7 @@ bool TechnoClass::Is_Radar_Visible(DetectedType & detected) const
 		bool is_shrouded = Map.Is_Shrouded_Apparent(Get_Coord()) && MainWindow;
 		bool is_fogged = Scen->Special.IsFogOfWar && Map.Is_Fogged_Apparent(Get_Coord());
 
-		if (!is_fogged && Visual_Character() != VISUAL_HIDDEN && height >= -20 && !ability_radar_invisible && !is_shrouded) {
+		if (!is_fogged && Visual_Character() != VISUAL_HIDDEN && !Wildlife::Is_Hidden(this) && height >= -20 && !ability_radar_invisible && !is_shrouded) {
 			return(true);
 		}
 

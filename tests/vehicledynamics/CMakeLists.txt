@@ -1,0 +1,5 @@
+add_executable(VehicleDynamicsTest vehicledynamicstest.cpp)
+target_include_directories(VehicleDynamicsTest PRIVATE "${CMAKE_SOURCE_DIR}/code")
+target_compile_features(VehicleDynamicsTest PRIVATE cxx_std_20)
+set_target_properties(VehicleDynamicsTest PROPERTIES FOLDER "Tests")
+add_test(NAME vehicledynamics COMMAND VehicleDynamicsTest)

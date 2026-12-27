@@ -17,6 +17,7 @@
 #include "_rules.h"
 #include "anim.h"
 #include "cell.h"
+#include "classlist.h"
 #include "combat.h"
 #include "coord.h"
 #include "foot.h"
@@ -27,7 +28,11 @@
 #include "savestream.h"
 #include "shaderfx.h"
 #include "sun.h"
+#include "vehdroppod.h"
+#include "voc.h"
 #include "weapon.h"
+
+#include <cmath>
 
 #include "layer.hh"
 
@@ -85,34 +90,36 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 {
 	Coord coord = LinkedTo->PositionCoord;
 	Coord smoke_coord = coord;
+	FootClass * linked = LinkedTo;
+	bool const is_vehicle = (linked != NULL && linked->RTTI == RTTI_UNIT);
+	int const height = linked->HeightAGL;
 
-	int speed = LinkedTo->HeightAGL / 10 + 2;
-	if (Rule->DropPodSpeed > speed) {
-		speed = Rule->DropPodSpeed;
-	}
-
-	double horspeed = std::cos(Rule->DropPodAngle) * speed;
+	int const speed = VehDropPod::Descent_Speed(height, Rule->DropPodSpeed, is_vehicle);
+	double const horspeed = std::cos(Rule->DropPodAngle) * speed;
+	double const vertspeed = std::sin(Rule->DropPodAngle) * speed;
+	int const hor_step = is_vehicle ? static_cast<int>(std::lround(horspeed)) : static_cast<int>(horspeed);
+	int const vert_step = is_vehicle ? static_cast<int>(std::lround(vertspeed)) : static_cast<int>(vertspeed);
 
 	switch (Direction) {
 		case DPOD_DIR_NE:
 		default:
-			coord.X -= horspeed;
+			coord.X -= hor_step;
 			break;
 		case DPOD_DIR_NW:
-			coord.X += horspeed;
+			coord.X += hor_step;
 			break;
 		case DPOD_DIR_SE:
-			coord.Y -= horspeed;
+			coord.Y -= hor_step;
 			break;
 		case DPOD_DIR_SW:
-			coord.Y += horspeed;
+			coord.Y += hor_step;
 			break;
 	}
 
-	coord.Z -= std::sin(Rule->DropPodAngle) * speed;
-
-	int height = LinkedTo->HeightAGL;
-	FootClass * linked = LinkedTo;
+	coord.Z -= vert_step;
+	if (is_vehicle && DestinationCoord != COORD_NONE && coord.Z <= DestinationCoord.Z) {
+		coord = DestinationCoord;
+	}
 
 	if (height <= 0) {
 		linked->HeightAGL = 0;
@@ -120,7 +127,26 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 		linked->Limbo();
 
 		AddRef();
-		End_Piggyback(&LinkedTo->Locomotion);
+		if (Is_Piggybacking()) {
+			End_Piggyback(&LinkedTo->Locomotion);
+		} else {
+			// A type whose rules name the pod as its own locomotor has none to be given back.
+			ILocomotionPtr locomotion = Create_Locomotor(CLSID_TeleportLocomotion);
+			locomotion->Link_To_Object(linked);
+			linked->Locomotion = locomotion;
+		}
+
+		// Fire kinetic touchdown slam while the vehicle is still in limbo so it cannot hurt itself
+		// and enemy infantry on the landing cell are cleared before Unlimbo.
+		if (is_vehicle && Rule->VehicleDropPodWeapon != NULL && Rule->VehicleDropPodWeapon->WarheadPtr != NULL) {
+			if (Map[coord.As_Cell()].Cell_Building() == NULL) {
+				WeaponTypeClass const * slam = Rule->VehicleDropPodWeapon;
+				if (slam->Sound.Count() > 0) {
+					Sound_Effect((VocType)slam->Sound.Pick(NonCriticalRandomNumber), coord, WORLD_WEAPON, slam->Name());
+				}
+				Explosion_Damage(coord, slam->Attack, linked, slam->WarheadPtr);
+			}
+		}
 
 		if (!linked->Unlimbo(coord, DIR_N)) {
 			Explosion_Damage(coord, 100, LinkedTo, Rule->C4Warhead);
@@ -129,8 +155,12 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 			}
 			linked->Delete_Me();
 		} else {
-			new AnimClass(Rule->DropPod[Direction % Rule->DropPod.Count()], coord);
-			ShaderFX::Drop_Pod_Land(coord);
+			if (is_vehicle && Rule->VehicleDropPod != NULL) {
+				new AnimClass(Rule->VehicleDropPod, coord);
+			} else if (Rule->DropPod.Count() > 0) {
+				new AnimClass(Rule->DropPod[Direction % Rule->DropPod.Count()], coord);
+			}
+			ShaderFX::Drop_Pod_Land(coord, is_vehicle);
 			linked->Mark(MARK_DOWN);
 			linked->HeightAGL = 0;
 			linked->Enter_Idle_Mode();
@@ -140,17 +170,27 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 		Release();
 	} else {
 		LinkedTo->PositionCoord = coord;
+		int const new_height = LinkedTo->HeightAGL;
+		bool const retro_ignited = VehDropPod::Just_Ignited_Retro(height, new_height, is_vehicle);
+		bool const retro_active = VehDropPod::Is_Retro_Burning(new_height, is_vehicle);
+		if (retro_ignited) {
+			VocType const retro_voc = VocClass::From_Name("FLAMTNK1");
+			if (retro_voc != VOC_NONE) {
+				Sound_Effect(retro_voc, coord, WORLD_WEAPON, "VehDropRetro");
+			}
+		}
 		WeaponTypeClass const * weapon = Rule->DropPodWeapon;
 
-		if (weapon != NULL) {
-			if (Frame % 6 == 0) {
+		if (weapon != NULL || is_vehicle) {
+			int const smoke_period = retro_active ? 4 : 6;
+			if (retro_ignited || Frame % smoke_period == 0) {
 				if (AnimTypeClass const * smoke_type = AnimCreate::Resolve_Indexed(AnimTypeClass::From_Name("SMOKEY"), AnimTypes.Count() > 0 ? &AnimTypes[0] : nullptr, AnimTypes.Count())) {
 					if (AnimClass * smoke = new AnimClass(smoke_type, smoke_coord)) {
 						smoke->Mark_Gpu_Trailer();
 					}
 				}
 			}
-			if (Frame % 3 == 0) {
+			if (weapon != NULL && VehDropPod::Should_Strafe_On_Descent(is_vehicle) && Frame % 3 == 0) {
 				if (!LinkedTo->House->Is_Ally(Map[DestinationCoord].Cell_Techno())) {
 					Coord scattered_coord = Coord_Scatter(DestinationCoord, CELL_LEPTON / 3, false);
 					Sound_Effect((VocType)weapon->Sound.Pick(NonCriticalRandomNumber), coord, WORLD_WEAPON, weapon->Name());
@@ -248,6 +288,9 @@ void DropPodLocomotionClass::Serialize(SaveStreamClass & stream)
 	BASECLASS::Serialize(stream);
 
 	stream.Serialize(Direction);
+	if (stream.Is_Loading() && (Direction < DPOD_DIR_NE || Direction > DPOD_DIR_SW)) {
+		Direction = DPOD_DIR_NE;
+	}
 	stream.Serialize(DestinationCoord);
 
 	bool haspiggy = (Piggybacker != NULL);
@@ -258,7 +301,9 @@ void DropPodLocomotionClass::Serialize(SaveStreamClass & stream)
 			IPersistStreamPtr persist(Piggybacker);
 			OleSaveToStream(persist, stream.Get_Stream());
 		} else {
-			OleLoadFromStream(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker);
+			if (FAILED(Load_Object(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker))) {
+				stream.Fail();
+			}
 		}
 	}
 }
@@ -401,5 +446,6 @@ HRESULT STDMETHODCALLTYPE DropPodLocomotionClass::Piggyback_CLSID(GUID * classid
 /// </summary>
 int STDMETHODCALLTYPE DropPodLocomotionClass::Drawing_Code(void)
 {
-	return((unsigned)Direction % 2);
+	bool const is_vehicle = (LinkedTo != NULL && LinkedTo->RTTI == RTTI_UNIT);
+	return(VehDropPod::Drawing_Frame(Direction, is_vehicle));
 }

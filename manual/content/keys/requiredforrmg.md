@@ -5,6 +5,7 @@ see_also: [AllowToPlace, TilesInSet]
 when_omitted:
   kind: value
   value: "no"
+  note: Yes for the sets named by DryShoreSet, DryRiverSet, SwampPatchSet, BeachPieceSet and MountainSet, which only the generator uses.
 ---
 
 Tile artwork is trimmed after the map has been read: the loader counts how many cells use each tile type and throws away the image of every type the count leaves at zero, so only the part of a theater a scenario actually needs stays resident. On a generated map that count is misleading, because the generator goes on placing tiles after the trim. A set carrying this flag is exempt from the trim on a generated map, and its artwork is loaded instead of discarded.

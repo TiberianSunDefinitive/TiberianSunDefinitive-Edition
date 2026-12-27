@@ -15,6 +15,7 @@
 #include "shaderfx.h"
 
 class AnimClass;
+class BuildingTypeClass;
 class CellClass;
 class TerrainClass;
 class ObjectClass;
@@ -74,6 +75,17 @@ namespace DamageFxLook {
 	static constexpr float DROP_REACH_MIN = 5.0f, DROP_REACH_MAX = 13.0f;	// Pixels from the pool's centre.
 	static constexpr float DROP_A = 0.60f;
 	static constexpr float BLOOD_R = 0.24f, BLOOD_G = 0.02f, BLOOD_B = 0.02f;
+	static constexpr float CRUSH_POOL_IN_FRAMES = 6.0f;
+	static constexpr float CRUSH_POOL_PX = 13.5f;
+	static constexpr float CRUSH_POOL_A = 0.76f;
+	static constexpr float CRUSH_SMEAR_PX = 11.0f;
+	static constexpr float CRUSH_SMEAR_FWD_PX = 7.5f;
+	static constexpr float CRUSH_SMEAR_BACK_PX = 4.5f;
+	static constexpr int CRUSH_POOL_DROPS = 10;
+	static constexpr float CRUSH_DROP_PX_MIN = 1.3f, CRUSH_DROP_PX_MAX = 2.6f;
+	static constexpr float CRUSH_DROP_REACH_MIN = 7.0f, CRUSH_DROP_REACH_MAX = 21.0f;
+	static constexpr float CRUSH_DROP_A = 0.76f;
+	static constexpr float CRUSH_BLOOD_R = 0.34f, CRUSH_BLOOD_G = 0.025f, CRUSH_BLOOD_B = 0.02f;
 	// Bullet hits on the ground (PIFF and PIFFPIFF art replaced on GPU frames).
 	static constexpr int POCKS = 640;
 	static constexpr float POCK_LIFE_S = 1.8f;
@@ -130,11 +142,17 @@ namespace DamageFX {
 	void Low_Piece_Fell(Cell const & cell);
 	// TerrainClass::Draw_It, round the body: trees, rocks and other terrain objects by their health.
 	bool Begin_Terrain(TerrainClass const & terrain);
+	// What a structure is made of, a DamageLook::Material: concrete or wood by its look, else metal.
+	int Structure_Material(BuildingTypeClass const & type);
 	// combat.cpp Explosion_Damage: a blast on a cell with a wall or a low bridge (a deck is Bridge_Hit's).
 	void Cell_Hit(Coord const & at, int strength, WarheadTypeClass const * warhead);
 	// combat.cpp Explosion_Damage, after Take_Damage: a hit (damage > 0), a repair (damage < 0) or a kill.
 	// object is read only when it was not destroyed.
 	void Object_Hit(ShaderFX::HitInfo const & hit, ObjectClass const * object, int damage, WarheadTypeClass const * warhead, bool destroyed);
+	// unit.cpp Process_Infantry_Collisions / Overrun_Square: heavy crush blood pool and tread smear.
+	void Object_Crushed(ShaderFX::HitInfo const & hit);
+	// infantryphysicsfx.cpp: blood pool where a flung ragdoll touches down.
+	void Corpse_Landed(Coord const & at, unsigned id, float vx, float vy);
 	// combat.cpp Explosion_Damage: a detonation on a bridge deck.
 	void Bridge_Hit(Coord const & at, int strength, WarheadTypeClass const * warhead);
 	// combat.cpp Explosion_Damage: read-only notification for bridge & adjacent-span stress/scorch accumulation.

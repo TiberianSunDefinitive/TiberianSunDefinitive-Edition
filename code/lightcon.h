@@ -33,6 +33,8 @@ class LightConvertClass : public ConvertClass
 		void Add_Reference(void) {ReferenceCount++;}
 		void Remove_Reference(void) {ReferenceCount--;}
 
+		LightConvertClass * Twin_For(PaletteClass const & artpalette);
+
 	private:
 		/*
 		 * This is the palette that the artwork being drawn was authored in. Every color of
@@ -45,6 +47,12 @@ class LightConvertClass : public ConvertClass
 		PaletteClass const & ScreenPalette;
 
 		bool * TintMask; /// colors with "true" are tinted, colors with "false" are just shaded
+
+		/*
+		 * This converter gives the same light to art that was authored in another palette. It is
+		 * made when it is first asked for, takes every change of the tint and goes with this one.
+		 */
+		LightConvertClass * Twin;
 	public:
 		/// TC32 true-colour lighting scales, rebuilt in Apply_Tint from the same steps as the 8-bit tables.
 		tc32::TcLight TcLighting;

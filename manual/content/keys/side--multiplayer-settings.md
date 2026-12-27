@@ -8,8 +8,8 @@ when_omitted:
   note: The side already chosen this run, which is the first house in the rules when the game starts.
 ---
 
-The value is a house identifier, matched without regard to letter case against both the section names and the display names of the loaded houses. What gets stored is that house's position in the list, and the LAN and skirmish dialogs use the position to preselect their side box, which offers only the houses marked as multiplayable.
+The value is a house identifier, matched without regard to letter case against both the section names and the display names of the loaded houses. What gets stored is that house's position in the list. The skirmish setup and the [classic network lobby](/systems/cncnet-lobby/#classic-network-lobby) use the position to preselect the side, and they offer only the houses marked as multiplayable.
 
 :::caution[An unknown house name is invented rather than rejected]
-A name that matches no loaded house creates a house under that name and stores its position, which lies past the end of the multiplayable list. The LAN side box then opens with nothing selected, while the skirmish dialog clamps the position to its second entry. The invented house stays in the list for the rest of the run.
+A name that matches no loaded house creates a house under that name and stores its position, which lies past the end of the multiplayable list. The first multiplayable house is then preselected. The invented house stays in the list for the rest of the run.
 :::

@@ -126,7 +126,7 @@ RuleCheckType const RuleChecks[] = {
 // take the host's choice (sent with the other options); otherwise it shows what the map itself does.
 bool Lobby_Ion_Storms(bool weather, bool & enabled)
 {
-	bool const map = Map_Has_Ion_Storms(Session.ScenarioFileName, Session.ScenarioDigest);
+	bool const map = Map_Has_Ion_Storms(Session.ScenarioFileName, Session.ScenarioDigest, Session.Options.Ruleset == RULESET_DEFINITIVE);
 	enabled = weather && Session.Options.Ruleset == RULESET_DEFINITIVE;
 	if (!enabled) {
 		return(weather && map);
@@ -402,7 +402,8 @@ void LobbyScreenClass::Render_Chat(ShellCanvasClass & canvas, float x, float y, 
 void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 {
 	int current = Net2_Shell_Current_Game();
-	int join = Net2_Shell_Join_State();
+	// A refused request leaves nothing pending.
+	int join = std::max(Net2_Shell_Join_State(), (int)JOIN_NOTHING);
 
 	char online[16];
 	snprintf(online, sizeof(online), "%d", Session.Chat.Count());

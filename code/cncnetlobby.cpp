@@ -40,6 +40,58 @@ static bool Tick_Reached(uint32_t now, uint32_t target)
 }
 
 
+static bool Is_Control(char ch)
+{
+	unsigned char const value = static_cast<unsigned char>(ch);
+	return(value < 0x20 || value == 0x7F);
+}
+
+
+std::string First_Line(std::string_view text)
+{
+	std::string out;
+	for (char ch : text) {
+		if (ch == '\r' || ch == '\n') break;
+		// CTCP and the mIRC formatting codes.
+		if (!Is_Control(ch) || ch == 0x01 || ch == 0x02 || ch == 0x03 || ch == 0x0F || ch == 0x16 || ch == 0x1D || ch == 0x1F) {
+			out.push_back(ch);
+		}
+	}
+	return(out);
+}
+
+
+std::string Launch_Text(std::string_view text)
+{
+	std::string out;
+	for (char ch : text) {
+		if (!Is_Control(ch)) out.push_back(ch);
+	}
+	return(out);
+}
+
+
+bool Is_Room_Channel(std::string_view channel)
+{
+	std::string_view constexpr head = "#cncnet-ts-game";
+	return(channel.size() == head.size() + 7 && channel.substr(0, head.size()) == head
+		&& std::all_of(channel.begin() + head.size(), channel.end(), [](char ch) {return(ch >= '0' && ch <= '9');}));
+}
+
+
+bool Is_Passing_Line(std::string_view line)
+{
+	std::size_t const command = line.find(' ');
+	std::size_t const target = command == std::string_view::npos ? command : line.find(' ', command + 1);
+	if (target == std::string_view::npos || line[0] != ':') return(false);
+	std::string_view const word = line.substr(command + 1, target - command - 1);
+	std::string_view channel = line.substr(target + 1);
+	channel = channel.substr(0, channel.find(' '));
+	if (channel.substr(0, 1) == ":") channel.remove_prefix(1);
+	return((word == "JOIN" || word == "PRIVMSG" || word == "NOTICE") && channel.substr(0, 1) == "#" && !Is_Room_Channel(channel));
+}
+
+
 bool Same_Nick(std::string const & a, std::string const & b)
 {
 	return(!a.empty() && _stricmp(a.c_str(), b.c_str()) == 0);

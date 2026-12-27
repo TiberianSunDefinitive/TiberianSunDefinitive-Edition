@@ -7,7 +7,7 @@ when_omitted:
   value: "the value of [Map] Size after clipping"
 ---
 
-The rectangle is clipped into the playfield, its origin is pushed to at least two cells in on both axes, and its far edges are pulled back two cells horizontally and six vertically. Everything outside the result is the border a scenario keeps around its playable ground.
+The rectangle is clipped into the playfield, its origin is pushed to at least two cells in on both axes, and its far edges are pulled back two cells horizontally and six vertically. Everything outside the result is the border a scenario keeps around its playable ground. A map whose result holds no cell does not load, and the game reports that its map data is damaged.
 
 The clipped rectangle is read all over the engine — it bounds scrolling, off-map deletion, reinforcement entry, crate and drop-pod placement and more — and three of its uses shape what a player sees. Every object is locked or unlocked against it as it changes, and only a locked object reveals terrain, so an object that has never been inside the playable area sees nothing. The radar picture is fitted to the cells inside it rather than to the whole playfield. And the shroud-seeking [team mission](/mapping/missions/tmission-goto-shroud/) and the [Reveal zone of waypoint...](/mapping/actions/taction-reveal-zone/) action both consider only cells inside it.
 

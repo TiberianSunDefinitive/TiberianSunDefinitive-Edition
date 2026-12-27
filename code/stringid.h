@@ -152,6 +152,7 @@ struct TStringID
 		void Serialize(S & stream)
 		{
 			stream.Serialize(StringBuffer);
+			StringBuffer[SIZE] = '\0';
 		}
 
 	private:

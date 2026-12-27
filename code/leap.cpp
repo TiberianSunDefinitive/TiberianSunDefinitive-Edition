@@ -16,6 +16,7 @@
 #include "anim.h"
 #include "animtype.h"
 #include "cell.h"
+#include "classlist.h"
 #include "cliffleap.h"
 #include "crc.h"
 #include "foot.h"
@@ -496,7 +497,9 @@ void LeapLocomotionClass::Serialize(SaveStreamClass & stream)
 			IPersistStreamPtr persist(Piggybacker);
 			OleSaveToStream(persist, stream.Get_Stream());
 		} else {
-			OleLoadFromStream(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker);
+			if (FAILED(Load_Object(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker))) {
+				stream.Fail();
+			}
 		}
 	}
 }

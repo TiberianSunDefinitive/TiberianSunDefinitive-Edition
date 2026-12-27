@@ -38,6 +38,14 @@ static VehicleLightDef const VehicleLightDefs[] = {
 	{ "HORV", 145, 38, 112, 42, 55, 341, 279, 593, 419, 1.12f, 0 },	// HORV
 	{ "LOCOMOTIVE", 157, 28, 144, 31, 55, 385, 327, 679, 490, 1.12f, 0 },	// MONOENG
 	{ "TRAINCAR", 148, 28, 153, 31, 55, 377, 328, 672, 491, 1.12f, 1 },	// MONOCAR
+	{ "TKSHNK", 162, 26, 148, 29, 55, 410, 340, 710, 510, 1.16f, 0 },	// Shinkansen express
+	{ "TKCOMM", 152, 28, 150, 30, 55, 385, 327, 679, 490, 1.12f, 0 },	// Yurikamome commuter lead
+	{ "TKPASS", 148, 28, 153, 31, 55, 377, 328, 672, 491, 1.12f, 1 },	// Tokyo commuter coach
+	{ "TKDOUB", 148, 28, 153, 31, 55, 377, 328, 672, 491, 1.12f, 1 },	// Double-deck observation coach
+	{ "TKCONT", 148, 28, 153, 31, 55, 377, 328, 672, 491, 1.12f, 1 },	// Intermodal container car
+	{ "TKTANK", 148, 28, 153, 31, 55, 377, 328, 672, 491, 1.12f, 1 },	// Pressurized containment tanker
+	{ "TKARMD", 148, 28, 153, 31, 55, 377, 328, 672, 491, 1.12f, 1 },	// GDI armored escort car
+	{ "TKMAINT", 150, 26, 148, 29, 55, 380, 325, 665, 480, 1.10f, 0 },	// Track inspection car
 	{ "SUBTANK", 128, 51, 128, 56, 55, 322, 277, 572, 416, 1.12f, 0 },	// SUBTANK
 	{ "BGGY", 86, 42, 89, 46, 55, 219, 240, 389, 380, 0.94f, 0 },	// BGGY
 	{ "JEEP", 100, 50, 100, 55, 55, 300, 280, 560, 420, 1.00f, 0 },	// JEEP
@@ -87,6 +95,8 @@ static VehicleLightDef const VehicleLightDefs[] = {
 	{ "UMAGON", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
 	{ "MUTANT", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
 	{ "MUTANT3", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
+	{ "MGRUNT", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
+	{ "MMEDIC", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
 	{ "MHIJACK", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
 	{ "SLAV", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
 	{ "OXANNA", 30, 0, 0, 0, 28, 110, 150, 0, 0, 0.45f, 6 },	// infantry
@@ -100,4 +110,31 @@ static VehicleLightDef const VehicleLightDefs[] = {
 	{ "APACHE", 106, 33, 154, 0, 55, 261, 269, 0, 0, 1.09f, 40 },	// APACHE
 	{ "SCRIN", 100, 90, 60, 0, 63, 195, 240, 0, 0, 0.85f, 40 },	// SCRIN
 	{ "DSHP", 232, 108, 291, 0, 77, 545, 460, 0, 0, 1.20f, 40 },	// DSHP
+	// Tokyo Blue-Zone 17-vehicle mixed-era fleet (L = 6.0 leptons/unit, gen_vehicle_lights.py formula)
+	{ "TKKBOX", 69, 22, 67, 24, 55, 172, 240, 305, 380, 0.87f, 0 },	// Hako-EV Kei micro-wagon
+	{ "TKKOBV", 71, 22, 68, 24, 55, 176, 240, 312, 380, 0.87f, 0 },	// Koban-EV panda patrol (wheeled)
+	{ "TKKTR", 72, 22, 71, 24, 55, 181, 240, 321, 380, 0.87f, 0 },	// Kari-30 cab-over keitora
+	{ "TKSHOB", 90, 25, 88, 28, 55, 226, 240, 401, 380, 0.95f, 0 },	// Keishobo-30 alley rescue
+	{ "TKKEI", 63, 24, 60, 26, 55, 155, 240, 275, 380, 0.87f, 0 },	// Mame-Pod hubless capsule
+	{ "TKTAXI", 69, 23, 71, 25, 55, 176, 240, 313, 380, 0.87f, 0 },	// Andon-Glider hover-taxi
+	{ "TKDELV", 60, 23, 60, 25, 55, 148, 240, 261, 380, 0.87f, 0 },	// Hako-Runner wheel-leg courier
+	{ "TKCLNR", 95, 27, 84, 30, 55, 232, 240, 408, 380, 0.95f, 0 },	// Hibiki-Sweep sonic neutralizer
+	{ "TKMAIV", 90, 29, 91, 32, 55, 228, 240, 405, 380, 0.95f, 0 },	// Kiri-Yellow quad-track rig
+	{ "TKSHTL", 111, 26, 111, 29, 55, 280, 241, 497, 380, 1.06f, 0 },	// Kaze-Loop bidirectional hover-shuttle
+	{ "TKSEDN", 86, 26, 87, 29, 55, 218, 240, 387, 380, 0.93f, 0 },	// Sakura-S 3-box sedan
+	{ "TKHATC", 77, 26, 77, 28, 55, 194, 240, 344, 380, 0.88f, 0 },	// Mikan-EV 5-door hatchback
+	{ "TKMPV", 97, 29, 95, 32, 55, 243, 240, 431, 380, 0.98f, 0 },	// Kumo-V executive MPV
+	{ "TKCPEX", 89, 26, 89, 28, 55, 224, 240, 398, 380, 0.95f, 0 },	// Hayabusa-GT fastback coupe
+	{ "TKCVAN", 94, 28, 93, 31, 55, 236, 240, 419, 380, 0.97f, 0 },	// Hako-Van cab-over van
+	{ "TKCROS", 78, 28, 83, 30, 55, 200, 240, 358, 380, 0.90f, 0 },	// Yama-EV micro-4x4 crossover
+	{ "TKAMBU", 96, 28, 96, 31, 55, 240, 240, 426, 380, 0.98f, 0 },	// HiMedic-30 Tokyo ambulance
+	// Japanese conventional twin-rail fleet (lead cabs: forward rail beams only; coupled mid/tail cars: VLF_NONE)
+	{ "JPEMU1", 168, 30, 0, 0, 55, 382, 300, 680, 440, 1.12f, 2 },	// Modern commuter EMU lead cab (VLF_NO_TAIL)
+	{ "JPEMU2", 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.00f, 16 },	// Modern commuter EMU coupled coach (VLF_NONE)
+	{ "JPEXP1", 168, 30, 0, 0, 55, 382, 300, 680, 440, 1.12f, 2 },	// Limited express lead cab (VLF_NO_TAIL)
+	{ "JPEXP2", 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.00f, 16 },	// Limited express coupled coach (VLF_NONE)
+	{ "JPLOC1", 162, 30, 0, 0, 55, 373, 280, 664, 420, 1.06f, 2 },	// Suburban regional lead railcar (VLF_NO_TAIL)
+	{ "JPFRTL", 162, 32, 0, 0, 55, 373, 300, 664, 440, 1.12f, 2 },	// JRF electric freight locomotive (VLF_NO_TAIL)
+	{ "JPFRTC", 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.00f, 16 },	// JRF coupled container flatcar (VLF_NONE)
+	{ "JPFRTT", 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.00f, 16 },	// JRF coupled cylindrical tank car (VLF_NONE)
 };

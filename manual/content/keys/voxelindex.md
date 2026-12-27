@@ -13,6 +13,6 @@ A voxel model holds one or more sections and a voxel animation draws exactly one
 The lighting lookup a piece is shaded through is precalculated from section zero however this is set. A model whose sections do not all use the same normal set therefore shades every section but the first through the wrong table.
 :::
 
-:::danger[An index past the last section reads outside the model]
-Nothing measures the index against the number of sections the model holds. An index beyond the last one, or a negative one, takes the piece's bounding box from whatever memory lies outside the section table: the piece is drawn at a size and position that come from unrelated data, and an address far enough outside the tables faults and stops the game.
+:::caution[An index past the last section draws nothing]
+An index beyond the model's last section, or a negative one, leaves the piece and its shadow undrawn. The piece still flies, bounces and does its damage.
 :::

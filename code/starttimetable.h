@@ -75,4 +75,42 @@ namespace StartTimetable
 		int const out = (step + 1) / 2;
 		return((step & 1) ? out : (8 - out) % 8);
 	}
+
+	// Cardinal sides a transport can approach from (N, W, E, S); the rear hatch opens onto the same side.
+	inline constexpr int APPROACH_SIDES[4][2] = {{0, -1}, {-1, 0}, {1, 0}, {0, 1}};
+
+	// Orders the four cardinal approach sides so the rear hatch opens as closely toward home as possible.
+	// dx, dy are landing minus home. Ties keep the canonical N, W, E, S order.
+	constexpr void Approach_Order(int dx, int dy, int order[4])
+	{
+		int const dots[4] = {
+			-(dx * APPROACH_SIDES[0][0] + dy * APPROACH_SIDES[0][1]),
+			-(dx * APPROACH_SIDES[1][0] + dy * APPROACH_SIDES[1][1]),
+			-(dx * APPROACH_SIDES[2][0] + dy * APPROACH_SIDES[2][1]),
+			-(dx * APPROACH_SIDES[3][0] + dy * APPROACH_SIDES[3][1])
+		};
+		for (int i = 0; i < 4; i++) order[i] = i;
+		for (int i = 1; i < 4; i++) {
+			int const side = order[i];
+			int j = i - 1;
+			while (j >= 0 && dots[order[j]] < dots[side]) {
+				order[j + 1] = order[j];
+				j--;
+			}
+			order[j + 1] = side;
+		}
+	}
+
+	// Lower is better: prefers landing spots whose rear hatch opens right beside home on flat ground.
+	constexpr int Landing_Score(int dx, int dy, bool sloped_ring, int adjacent_seats)
+	{
+		int order[4] = {};
+		Approach_Order(dx, dy, order);
+		int const side = order[0];
+		int const ex = dx + APPROACH_SIDES[side][0];
+		int const ey = dy + APPROACH_SIDES[side][1];
+		int const hatch_d2 = ex * ex + ey * ey;
+		int const land_d2 = dx * dx + dy * dy;
+		return(hatch_d2 * 16 + land_d2 * 4 + side + (sloped_ring ? 160 : 0) + adjacent_seats * 24);
+	}
 }

@@ -172,8 +172,8 @@ void TeamMissionClass::Fill_In(char const * entry)
 {
 	if (entry != NULL) {
 
-		TeamMissionType tmission;
-		int value;
+		TeamMissionType tmission = TMISSION_NONE;
+		int value = 0;
 
 		sscanf(entry, "%d,%d", &tmission, &value);
 

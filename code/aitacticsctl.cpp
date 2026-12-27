@@ -321,26 +321,41 @@ namespace
 		edit.SetupNodMask = Compute_Public_Setup_Nod_Mask(house);
 	}
 
+	// The Tiberium fields of the map as found on this frame. Every computer asks for them on the frame its match opens:
+	// the first one looks the map over and the others take its answer.
+	std::vector<AISearch::FieldPoint> FoundFields;
+	int FoundFieldsFrame = -1;
+
+	std::vector<AISearch::FieldPoint> const & Fields_Now(void)
+	{
+		if (FoundFieldsFrame == (int)Frame) {
+			return(FoundFields);
+		}
+		std::vector<std::pair<int, int>> tib_cells;
+		for (int y = 0; y < Map.Cell_Extent(); y++) {
+			for (int x = 0; x < Map.Cell_Extent(); x++) {
+				Cell const c((short)x, (short)y);
+				CellClass const & cell = Map[c];
+				// Bare ground, most of any map, is out at the first look.
+				if (cell.Land_Type() != LAND_TIBERIUM && cell.Overlay == OVERLAY_NONE && cell.Cell_Occupier() == NULL) {
+					continue;
+				}
+				if (Map.In_Local_Radar(c) && (cell.Land_Type() == LAND_TIBERIUM || cell.Tiberium_Type_Here() != TIBERIUM_NONE)) {
+					tib_cells.emplace_back(x, y);
+				}
+			}
+		}
+		FoundFields = AISearch::Cluster_Fields(tib_cells, Rule->Tactics.SearchFieldRadius, 6, AITactics::MAX_FIELDS);
+		FoundFieldsFrame = (int)Frame;
+		return(FoundFields);
+	}
+
 	void Ensure_Fields_State(HouseState & state)
 	{
 		if (state.Record.FieldsKnown != 0) {
 			return;
 		}
-		std::vector<std::pair<int, int>> tib_cells;
-		for (int y = 0; y < MAP_CELL_H; y++) {
-			for (int x = 0; x < MAP_CELL_W; x++) {
-				Cell const c((short)x, (short)y);
-				if (!Map.In_Local_Radar(c)) {
-					continue;
-				}
-				CellClass const & cell = Map[c];
-				if (cell.Land_Type() == LAND_TIBERIUM || cell.Tiberium_Type_Here() != TIBERIUM_NONE) {
-					tib_cells.emplace_back(x, y);
-				}
-			}
-		}
-		std::vector<AISearch::FieldPoint> const clustered = AISearch::Cluster_Fields(
-			tib_cells, Rule->Tactics.SearchFieldRadius, 6, AITactics::MAX_FIELDS);
+		std::vector<AISearch::FieldPoint> const & clustered = Fields_Now();
 		AITactics::Record & edit = Edit(state);
 		edit.FieldsKnown = 1;
 		edit.Fields.clear();
@@ -1236,8 +1251,8 @@ namespace
 				int fy = dc.Y;
 				AITactics::Fallback_Point(threat_cell.X, threat_cell.Y, dc.X, dc.Y, has_home ? home.X : dc.X,
 					has_home ? home.Y : dc.Y, 3, fx, fy);
-				fx = std::clamp(fx, 1, MAP_CELL_W - 2);
-				fy = std::clamp(fy, 1, MAP_CELL_H - 2);
+				fx = std::clamp(fx, 1, Map.Table_Side() - 2);
+				fy = std::clamp(fy, 1, Map.Table_Side() - 2);
 				int const zone = Map.Get_Cell_Zone(here, foot->TClass->MZone, foot->IsOnBridge);
 				Cell dest = Map.Nearby_Location(Cell((short)fx, (short)fy), foot->TClass->Speed, zone, foot->TClass->MZone);
 				if (dest == CELL_NONE) {
@@ -1349,7 +1364,7 @@ namespace
 			return(false);
 		}
 		CellClass const & here = Map[c];
-		return(here.Can_Burrow_Here() && here.Cell_Occupier() == NULL && here.Is_Clear_To_Move(SPEED_TRACK, true, true));
+		return(here.Can_Burrow_Here() && here.Cell_Solid_Occupier() == NULL && here.Is_Clear_To_Move(SPEED_TRACK, true, true));
 	}
 
 	bool Find_Burrow_Cell_Near(HouseClass const * house, Cell const & around, int min_ring, int max_ring, Cell & out)
@@ -1981,6 +1996,7 @@ namespace
 			AITactics::Read(state->Record, in);
 			state->Dirty = true;
 		}
+		FoundFieldsFrame = -1;
 	}
 
 	void Clear_Record(HouseClass * house)
@@ -1989,6 +2005,7 @@ namespace
 		if (state != NULL) {
 			*state = HouseState{};
 		}
+		FoundFieldsFrame = -1;
 	}
 
 	uint32_t Digest_Record(HouseClass const * house)

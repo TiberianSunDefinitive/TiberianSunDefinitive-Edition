@@ -13,6 +13,7 @@
 #include "vanimtype.h"
 
 #include "animtype.h"
+#include "artfile.h"
 #include "ccfile.h"
 #include "ccini.h"
 #include "findmake.h"
@@ -154,6 +155,19 @@ bool VoxelAnimTypeClass::Read_INI(CCINIClass const & ini)
 		Warhead = TGet_Class(ini, IniName, "Warhead", Warhead);
 		AttachedSystem = TGet_Class(ini, IniName, "AttachedSystem", AttachedSystem);
 
+		// A later section that names no other source leaves the model as it is.
+		bool const names_sharing = ini.Is_Present(IniName, "ShareBodyData") || ini.Is_Present(IniName, "ShareTurretData")
+			|| ini.Is_Present(IniName, "ShareBarrelData");
+		bool const shares = share_body_data || share_turret_data || share_barrel_data;
+		if (IsSharesSourceData && (!names_sharing || (shares && !ini.Is_Present(IniName, "ShareSource")))) {
+			return(true);
+		}
+
+		// A borrowed model belongs to the other type, so it is let go of and not deleted.
+		if (IsSharesSourceData) {
+			Voxel.VoxLib = NULL;
+			Voxel.MotLib = NULL;
+		}
 		IsSharesSourceData = share_body_data || share_barrel_data || share_turret_data;
 
 		if (IsSharesSourceData) {
@@ -174,7 +188,7 @@ bool VoxelAnimTypeClass::Read_INI(CCINIClass const & ini)
 		} else {
 			char path[512];
 			_makepath(path, NULL, NULL, GraphicName, ".VXL");
-			CCFileClass file(path);
+			ArtFileClass file(path);
 			if (Voxel.VoxLib) {
 				delete Voxel.VoxLib;
 			}
@@ -183,6 +197,22 @@ bool VoxelAnimTypeClass::Read_INI(CCINIClass const & ini)
 		return(true);
 	}
 	return(false);
+}
+
+
+// A debris type that borrows one of the owner's models takes the new one.
+void VoxelAnimTypeClass::Follow_Source(ObjectTypeClass const & owner, VoxelLibrary const * const (&old_models)[3])
+{
+	VoxelDataStruct const * const new_models[] = {&owner.Voxel, &owner.AuxVoxel, &owner.AuxVoxel2};
+	for (int index = 0; index < VoxelAnimTypes.Count(); index++) {
+		VoxelAnimTypeClass * debris = VoxelAnimTypes[index];
+		for (int part = 0; debris->IsSharesSourceData && part < ARRAY_SIZE(old_models); part++) {
+			if (old_models[part] != NULL && debris->Voxel.VoxLib == old_models[part]) {
+				debris->Voxel = *new_models[part];
+				break;
+			}
+		}
+	}
 }
 
 

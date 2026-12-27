@@ -8,7 +8,7 @@ when_omitted:
   note: The section name, copied into the display name as the type is created.
 ---
 
-Every registered type carries two names: the section it is declared under, which is what everything else in the rules refers to it by, and this one, which is what a person is shown. The value is held in a 49-byte field, so it is cut off after 48 characters, and it is displayed literally rather than being looked up as a translatable label.
+Every registered type carries two names: the section it is declared under, which is what everything else in the rules refers to it by, and this one, which is what a person is shown. The value is held in a 49-byte field, so it is cut off after 48 characters, and it is displayed literally, percent signs included, rather than being looked up as a translatable label.
 
 ```ini title="rules.ini"
 [GAPOWR]

@@ -55,6 +55,7 @@ bool Build_Spawn_Ini(SpawnRoomType const & room, std::string & ini, std::string 
 	out += "Seed=" + number(room.Seed) + "\n";
 	out += "GameID=" + number(room.GameID) + "\n";
 	out += std::string("Host=") + yes(room.Host) + "\n";
+	if (!room.HostName.empty()) out += "HostName=" + room.HostName + "\n";
 	out += "Port=" + number(self->Port) + "\n";
 	out += std::string("Bases=") + yes(room.Bases) + "\n";
 	out += std::string("Crates=") + yes(room.Crates) + "\n";

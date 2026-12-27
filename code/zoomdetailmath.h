@@ -231,13 +231,15 @@ namespace ZoomDetailMath
 
 
 	// The side of the art page for the video memory left, in megabytes (below 0: not known). 0: too little, no pass.
-	// A page of w x h texels takes 6 bytes a texel.
+	// A page of w x h texels takes 6 bytes a texel. Plants that live hold all frames of their round there, so a colony of big ones
+	// seen on a large screen wants the double page, 400 MB.
 	inline void Page_Size(int64_t free_mb, int max_texture, int & width, int & height)
 	{
 		width = 8192;
-		height = 4096;
+		height = (free_mb >= 4000) ? 8192 : 4096;
 		if (max_texture < 8192 || (free_mb >= 0 && free_mb < 800)) {
 			width = 4096;
+			height = 4096;
 		}
 		if (max_texture < 4096 || (free_mb >= 0 && free_mb < 400)) {
 			width = 0;

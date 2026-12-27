@@ -7,7 +7,7 @@ when_omitted:
   note: The read passes the current setting through, and the generator's settings outlive one map, so an omitted assignment keeps whatever the last map built in this session left behind.
 ---
 
-The figure is a budget rather than a share. It is multiplied by the playable area and by a factor chosen per biome, and a hundred cells are added on top; the river and lake passes spend against that total and stop when it runs out. The per-biome factor is what makes the same figure wetter on tundra than on temperate and far drier on desert, which is given a third of what the next driest biome gets and a quarter of what tundra gets. [Map seed files](/formats/map-seed/) covers the section it is written in.
+The figure is a budget rather than a share. It is multiplied by the playable area and by a factor chosen per biome, and a hundred cells are added on top; the river and lake passes spend against that total and stop when it runs out. The per-biome factor is what makes the same figure wetter on tundra than on temperate and far drier on desert, which is given a third of what the next driest biome gets and a quarter of what tundra gets. Pacific Northwest is given the most. [Map seed files](/formats/map-seed/) covers the section it is written in.
 
 ```ini title="map seed file"
 [RandomMap]
@@ -15,4 +15,4 @@ Biome=2
 WaterAmount=45
 ```
 
-At `0` the whole water pass is skipped and the map is left dry. Above `0` a lake is attempted, up to ten times before the generator gives up and settles for a drier map than was asked for. A river is attempted first, on the same ten-try basis, but only above `20` and never on the desert biome. The figure also widens the river's brush and lengthens an arctic river as it rises.
+At `0` the whole water pass is skipped and the map is left dry. Above `0` a lake is attempted, up to ten times before the generator gives up and settles for a drier map than was asked for. A river is attempted first, on the same ten-try basis, but only above `20` and never on the desert biome. A Pacific Northwest map that ends up with no water repeats both, up to twelve times, and from `50` up one such map in two has [the open sea](/systems/map-generation/#the-sea-and-dry-rivers-of-the-pacific-northwest) along one or two of its sides. The figure also widens the river's brush and lengthens an arctic river as it rises.

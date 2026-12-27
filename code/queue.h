@@ -61,7 +61,15 @@ NetGlobal::DecodeError Kick_Packet_Received(int kicker, int kickee);
 
 void Forget_Kick_Player(int player);
 
-bool Drop_Handle_Sign_Off(int house);
+struct NodeNameType;
+enum SeatAbsenceType : unsigned char;
+
+void Drop_Note_Absent(NodeNameType & seat, SeatAbsenceType how);
+bool Drop_Host_Announced(NodeNameType const & seat);
+void Drop_Adopt_Master(int house);
+int Drop_Timing_Master(void);
+void Remove_Connection(int house);
+void Queue_Prepare_Load(void);
 
 namespace DropCut { struct Progress; }
 bool Drop_Agreement_Progress(DropCut::Progress & progress);

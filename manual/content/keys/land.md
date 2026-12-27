@@ -12,7 +12,7 @@ when_omitted:
 Land=Wall
 ```
 
-An overlay replaces the [land type](/reference/enums/land-type/) its cell would otherwise take from the tile underneath, and that land type is what the movement cost table and the buildable test read. `Wall` and `Railroad` settle the cell's land in a single step, subject only to the [cliff-back rule](/keys/cliffbackimpassability/) that can force `Rock` beneath a sufficiently higher neighbor; any other value survives only while the overlay keeps [`NoUseTileLandType=yes`](/keys/nousetilelandtype/), and with that turned off the tile's own land type wins instead.
+An overlay replaces the [land type](/reference/enums/land-type/) its cell would otherwise take from the tile underneath, and that land type is what the movement cost table and the buildable test read. A value that matches no token is ignored, and the overlay keeps the land type it had. `Wall` and `Railroad` settle the cell's land in a single step, subject only to the [cliff-back rule](/keys/cliffbackimpassability/) that can force `Rock` beneath a sufficiently higher neighbor; any other value survives only while the overlay keeps [`NoUseTileLandType=yes`](/keys/nousetilelandtype/), and with that turned off the tile's own land type wins instead.
 
 Two rules rewrite the value. [`Tiberium=yes`](/keys/tiberium/#scope-overlaytype) promotes a `Clear` setting to `Tiberium` as the section is read, and an overlay that turns `NoUseTileLandType` off and leaves `Land` at `Clear` reports `Tiberium` on a cell where Tiberium is growing.
 

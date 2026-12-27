@@ -71,6 +71,7 @@
 #include "dialog.h"
 #include "globals.h"
 #include "house.h"
+#include "packetseal.h"
 #include "queue.h"
 #include "scheme.h"
 #include "session.h"
@@ -284,13 +285,15 @@ void IPXManagerClass::Configure_Tunnel_V3(unsigned long local_id, unsigned long 
 /// was given rather than one discovered by asking the network who is out there.
 /// </summary>
 /// <param name="listen_port">Port to play over, in host order.</param>
-void IPXManagerClass::Configure_Direct_Peers(unsigned short listen_port)
+/// <param name="game">The match's number, by which it finds the keys its lobby left for it.</param>
+void IPXManagerClass::Configure_Direct_Peers(unsigned short listen_port, unsigned int game)
 {
 	Shutdown();
 
 	UDPInterfaceClass *udp = new UDPInterfaceClass;
 	udp->Set_Local_Port(listen_port);
 	udp->Set_Destination_Port(listen_port);
+	udp->Configure_Seal(PacketSeal::Keys_For(game));
 
 	PacketTransport = udp;
 	TransportMode = TRANSPORT_DIRECT_PEERS;
@@ -510,7 +513,7 @@ int IPXManagerClass::Create_Connection(int id, char *name,
 	// Create new connection
 	//------------------------------------------------------------------------
 	Connection[NumConnections] = new IPXConnClass(Pvt_NumPackets,
-		Pvt_NumPackets, Pvt_MaxPacketLen, ProductID, address, id, name);
+		Pvt_NumPackets * 2, Pvt_MaxPacketLen, ProductID, address, id, name);
 	if (!Connection[NumConnections]) {
 		return(0);
 	}
@@ -838,7 +841,7 @@ int IPXManagerClass::Get_Global_Message(void *buf, int capacity, int *buflen,
  *      ack_req      1 = ACK required; 0 = no ACK required                 *
  *                                                                         *
  * OUTPUT:                                                                 *
- *      1 = OK, 0 = error                                                  *
+ *      1 = OK, 0 = error; sending to all, 0 when one of them had no room  *
  *                                                                         *
  * WARNINGS:                                                               *
  *      none.                                                              *
@@ -865,23 +868,21 @@ int IPXManagerClass::Send_Private_Message(void *buf, int buflen, int ack_req,
 	//------------------------------------------------------------------------
 	if (conn_id==CONNECTION_NONE) {
 		//.....................................................................
-		// Check for room in all connections
+		// Send packet to all connections that have room. One that has filled up
+		// is passed over: a player who no longer answers must not keep the
+		// packet from the others, and what is missing there is asked for again.
 		//.....................................................................
+		int all = 1;
 		for (i = 0; i < NumConnections; i++) {
 			if (Connection[i]->Queue->Num_Send() ==
 				Connection[i]->Queue->Max_Send()) {
 				SendOverflows++;
-				return(0);
+				all = 0;
+				continue;
 			}
-		}
-
-		//.....................................................................
-		// Send packet to all connections
-		//.....................................................................
-		for (i = 0; i < NumConnections; i++) {
 			Connection[i]->Send_Packet (buf, buflen, ack_req);
 		}
-		return(1);
+		return(all);
 	}
 
 	//------------------------------------------------------------------------
@@ -1016,6 +1017,7 @@ int IPXManagerClass::Service(void)
 
 	if ( PacketTransport ) {
 
+		int left = 64;					// Packets one call takes at most. The others wait for the next one.
 		do {
 			temp_receive_buffer_len = sizeof (temp_receive_buffer);
 			temp_address_len = sizeof (temp_address);
@@ -1041,7 +1043,9 @@ int IPXManagerClass::Service(void)
 					*/
 					if (!GlobalChannel->Receive_Packet (temp_receive_buffer, packetlen, &address)) {
 						ReceiveOverflows++;
-						DebugString("GlobalChannel recive buffer overflow %d\n", ReceiveOverflows);
+						if ((ReceiveOverflows & (ReceiveOverflows - 1)) == 0) {
+							DebugString("GlobalChannel recive buffer overflow %d\n", ReceiveOverflows);
+						}
 						break;
 					}
 				} else {
@@ -1060,16 +1064,17 @@ int IPXManagerClass::Service(void)
 						if (found_address) {
 							if (!Connection[i]->Receive_Packet (temp_receive_buffer, packetlen)) {
 								ReceiveOverflows++;
-								DebugString("Recive buffer overflow %d\n", ReceiveOverflows);
-								packetlen = 0;
-								break;
+								if ((ReceiveOverflows & (ReceiveOverflows - 1)) == 0) {
+									DebugString("Recive buffer overflow %d\n", ReceiveOverflows);
+								}
+								continue;		// The other players' packets behind this one still get in.
 							}
 						}
 					}
 				}
 			}
 
-		} while (packetlen);
+		} while (packetlen && --left > 0);
 
 	}
 
@@ -1085,11 +1090,18 @@ int IPXManagerClass::Service(void)
 			rc = 0;
 		}
 	}
+	static unsigned int bad[CONNECT_MAX] = {};		// Reports of each connection since its send queue was last empty.
 	for (i = 0; i < NumConnections; i++) {
+		if (Connection[i]->Queue->Num_Send() == 0) {
+			bad[i] = 0;
+		}
 		if (!Connection[i]->Service()) {
 			rc = 0;
 			BadConnection = Connection[i]->ID;
-			DebugString("Error - Connection %d has gone bad\n", BadConnection);
+			bad[i]++;
+			if ((bad[i] & (bad[i] - 1)) == 0) {
+				DebugString("Error - Connection %d has gone bad (%u reports so far)\n", BadConnection, bad[i]);
+			}
 		}
 	}
 
@@ -1451,7 +1463,7 @@ void IPXManagerClass::Multiplayer_Debug_Print(void)
 		if (house != NULL && house != PlayerPtr) {
 			int scheme = house->Scheme;
 
-			Fancy_Text_Print(Connection[i]->Name, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 402), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			Fancy_Text_Print("%s", *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 402), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW), Connection[i]->Name);
 
 			int avg = Connection[i]->Queue->Avg_Response_Time();
 			sprintf(buffer, "Average  : %d", 1000 * avg / TIMER_SECOND);

@@ -12,6 +12,7 @@
 #include "simcache.h"
 #include "airtrack.h"
 
+#include "_map.h"
 #include "_rules.h"
 #include "_warhead.h"
 #include "aircraft.h"
@@ -50,6 +51,7 @@ namespace
 	SimCache::TechnoSectorBucket Sectors[SimCache::SECTORS_H][SimCache::SECTORS_W];
 	SimCache::TechnoSectorBucket OutOfBoundsSector;
 	bool SectorsValid = false;
+	int SectorsInUse = 0;
 
 	SimCache::GlobalTypeBounds TypeBounds;
 
@@ -66,9 +68,15 @@ namespace
 		return(pos.As_Cell());
 	}
 
+	bool In_Sectors(Cell const & c)
+	{
+		unsigned const side = (unsigned)SectorsInUse << SimCache::SECTOR_SHIFT;
+		return((unsigned)c.X < side && (unsigned)c.Y < side);
+	}
+
 	SimCache::TechnoSectorBucket & Bucket_For_Cell(Cell const & c)
 	{
-		if ((unsigned)c.X < (unsigned)MAP_CELL_W && (unsigned)c.Y < (unsigned)MAP_CELL_H) {
+		if (In_Sectors(c)) {
 			return(Sectors[c.Y >> SimCache::SECTOR_SHIFT][c.X >> SimCache::SECTOR_SHIFT]);
 		}
 		return(OutOfBoundsSector);
@@ -395,8 +403,8 @@ void SimCache::On_Object_Coord_Changing(ObjectClass * object, Coord const & old_
 	Cell const old_cell = Compute_Techno_Center_Cell_For_Pos(object, old_pos);
 	Cell const new_cell = Compute_Techno_Center_Cell_For_Pos(object, new_pos);
 
-	bool const old_in = (unsigned)old_cell.X < (unsigned)MAP_CELL_W && (unsigned)old_cell.Y < (unsigned)MAP_CELL_H;
-	bool const new_in = (unsigned)new_cell.X < (unsigned)MAP_CELL_W && (unsigned)new_cell.Y < (unsigned)MAP_CELL_H;
+	bool const old_in = In_Sectors(old_cell);
+	bool const new_in = In_Sectors(new_cell);
 	if (old_in && new_in
 		&& (old_cell.X >> SECTOR_SHIFT) == (new_cell.X >> SECTOR_SHIFT)
 		&& (old_cell.Y >> SECTOR_SHIFT) == (new_cell.Y >> SECTOR_SHIFT)) {
@@ -439,12 +447,13 @@ void SimCache::Ensure_Techno_Sectors(void)
 	if (SectorsValid) {
 		return;
 	}
-	for (int sy = 0; sy < SECTORS_H; sy++) {
-		for (int sx = 0; sx < SECTORS_W; sx++) {
+	for (int sy = 0; sy < SectorsInUse; sy++) {
+		for (int sx = 0; sx < SectorsInUse; sx++) {
 			Sectors[sy][sx].Clear();
 		}
 	}
 	OutOfBoundsSector.Clear();
+	SectorsInUse = std::clamp((Map.Cell_Extent() + SECTOR_CELLS - 1) >> SECTOR_SHIFT, 1, std::min(SECTORS_W, SECTORS_H));
 
 	int const count = Technos.Count();
 	for (int idx = 0; idx < count; idx++) {
@@ -458,6 +467,12 @@ void SimCache::Ensure_Techno_Sectors(void)
 		Accumulate_Bucket_Stats(bucket, techno);
 	}
 	SectorsValid = true;
+}
+
+
+int SimCache::Sectors_Across(void)
+{
+	return(SectorsInUse);
 }
 
 

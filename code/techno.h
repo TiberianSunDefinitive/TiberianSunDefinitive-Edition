@@ -637,6 +637,9 @@ class TechnoClass :	public RadioClass,
 		virtual bool Is_Players_Army(void) const override;
 		int Combat_Damage(int which=-1) const;
 
+		/// Is this an object Tiberium heals (TiberiumHeal or the matching veteran ability)?
+		bool Is_Tiberium_Healable(void) const;
+
 		/// Is this an object Tiberium heals or cannot hurt (TiberiumHeal, TiberiumProof or the matching veteran ability)?
 		bool Is_Tiberium_Friendly(void) const;
 
@@ -701,6 +704,14 @@ class TechnoClass :	public RadioClass,
 		bool Has_Independent_Tertiary(void) const;
 		AbstractClass * Tertiary_Threat(void) const;
 		bool Tertiary_Can_Hit(TechnoClass const * target) const;
+		bool Has_Contact_Tertiary(void) const;
+		bool Is_Contact_Bite(WarheadTypeClass const * warhead) const;
+		static bool Contact_Weapon_Spares(ObjectClass const * object);
+		bool Tertiary_Contact_Ready(void) const;
+		bool Tertiary_Touches(AbstractClass const * target, bool in_arc, Coord * where = NULL) const;
+		bool Tertiary_Chews(CellClass const * cell) const;
+		AbstractClass * Tertiary_Contact_Threat(void) const;
+		void Tertiary_Chew_Wall(CellClass * cell);
 		virtual void Stun(void);
 		virtual bool In_Range(Coord const & coord, int which=0) const override;
 		virtual bool In_Range(AbstractClass * target, int which=0) const;

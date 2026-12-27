@@ -61,6 +61,7 @@ struct DaylightLookType
 	int MoonPhase = 4;				// Tonight's phase (lunar.h); full when no cycle runs.
 	float Cover = 0.0f;				// How much of the sun or moon the weather hides, 0 clear .. 1 heavy cloud, rain, snow, dust, fog or ion storm.
 	float Grade = 0.0f;				// Share of the environment's own light colour (atmosphere.h) in SkyRel and SunRel, 0 .. 1.
+	float MoonLift[3] = {0.0f, 0.0f, 0.0f};	// The environment's moonlight (atmosphere.h MoonLift) now.
 };
 
 /*
@@ -71,6 +72,7 @@ struct DaylightLookType
 enum StormKindType {
 	STORM_KIND_ORDINARY = 0,	// Thunderstorms and bolts outside an ion storm: blue-white lightning and flashes.
 	STORM_KIND_TIBERIUM,		// Any ion storm: Tiberium-charged, green-sheathed lightning, green-teal sky.
+	STORM_KIND_OLIVE,			// The ion storm of a theater whose own is yellow-olive (stormlight.h); stands in for STORM_KIND_TIBERIUM there.
 	STORM_KIND_COUNT
 };
 
@@ -78,7 +80,11 @@ struct StormPaletteType
 {
 	float Bolt[3];			// Lightning glow around its white core (0..1).
 	float BoltAfter[3];		// The glow it fades into.
+	bool IsBoltGreen;		// Does a charged bolt show the green of the effects shader (fs_cfx.sc)? Else its own colours above.
 	float StrikeLight[3];	// Light a strike throws on ground, buildings and units.
+	float StrikeCore[3];	// The glow where a bolt meets the ground, ...
+	float StrikeDome[3];	// ... the wide faint one round it ...
+	float StrikeRing[3];	// ... and the ring that runs outward.
 	float Flash[3];			// GPU screen flash gain per channel.
 	float CpuFlash[3];		// Classic view flash target per channel, share of full white.
 	float Cloud[3];			// Storm cloud layer: the colour it darkens toward.
@@ -146,6 +152,7 @@ class IonStormClass
 		static int Sim_Wetness(void);							// Sim: surface wetness 0..1024 (0 on snow maps).
 		static int Sim_Snow_Cover(void);						// Sim: accumulated snow cover 0..1024 on snow maps (0 otherwise).
 		static int Render_Night_Level(void);					// Render-only: 0 day .. 1024 night.
+		static int Night_Lamp_Level(void);						// How much of their light lamps that shine by night only give, 0 by day .. 1024.
 		static float Render_Storm_Darkness(void);				// Render-only: 0 clear .. 1 ion storm, heavy rain/snow or dust storm (drives headlights).
 		static float Render_Cloud_Shadow(void);				// Render-only: GPU cloud shadow strength 0 .. 0.22.
 		static float Render_Fair_Cloud_Shadow(void);			// Render-only: fair-weather cloud patches 0 .. 0.11 (clear sky).
@@ -161,7 +168,13 @@ class IonStormClass
 		static int Sim_Wind_Direction();	// Nearest map facing the wind blows toward.
 		static void Render_Wind(float & east, float & north);
 		static void Render_Base_Wind(float & east, float & north);	// Match-constant wind axis for spatial shader projections.
+		static int Sim_Env(void);								// Sim: environment (atmosphere.h Atmosphere::Env) from deterministic map/scenario state.
+		static int Sim_Crowds_Mode(void);						// Sim: [Weather] / [Basic] Crowds override (CrowdMath::ModeOverride).
+		static bool Sim_Ion_Approaching(void);					// Sim: true during an ion storm, warning countdown, ion ramp, or within 45 s before a scheduled WSYS_ION.
 		static int Render_Env(void);							// Render-only: the environment (atmosphere.h Atmosphere::Env).
+		static int Render_Birds_Mode(void);						// Render-only: [Weather] Birds override (BirdMath::Mode).
+		static int Render_Crowds_Mode(void);					// Render-only: [Weather] / [Basic] Crowds override (CrowdMath::ModeOverride).
+		static bool Render_Ion_Approaching(void);				// Render-only: true during an ion storm, warning countdown, ion ramp, or within 45 s before a scheduled WSYS_ION.
 		static float Render_Wind_Storm(void);					// Render-only: light wind storm 0..1 with its gusts (a pure function of Frame, weather seed and [Weather] WindStorms); 0 most of the time.
 		static void Bench_Set_Atmosphere(char const * env, char const * kind, int level, int hour, int mode);	// Bench only (viewdiag.cpp): force environment, pinned event, level 0..100, hour and atmosphere mode.
 		static void Bench_Set_Moon(int phase);							// Bench only (viewdiag.cpp): force tonight's moon phase (lunar.h).
@@ -175,6 +188,7 @@ class IonStormClass
 		static int Night_Object_Brightness(int brightness);		// Render-only object brightness floor.
 		static float Render_Night_Headroom(bool object);		// Daylight colour over the colour drawn now (1 by day); object: with the floor above.
 		static void Render_Night_Tint(float rgb[3]);			// Render-only: per channel, daylight tint over the tint drawn now.
+		static void Render_Bright_Tint(float rgb[3]);			// Render-only: per channel, what the finished picture makes of a bright light in the environment's colours of this hour.
 		static bool Ion_Tint_In_Drawers(void);					// Render-only: storm tint is baked into the drawers (CPU path), not a GPU grade.
 		static void Render_Daylight_Look(DaylightLookType & look);	// Render-only: this frame's hour and weather look.
 		static bool Clock_Phase(int & phase, bool & running);	// Read-only (HUD clock): the day phase 0..65535; false when the map has no time of day.
@@ -185,11 +199,13 @@ class IonStormClass
 		static bool Render_Ion_Calm(void);						// Render-only: Reduce flashes asks for no flicker, arcs or flash-lit cloud.
 		static float Render_Lightning_Flash(void);				// Render-only: the lightning flash envelope 0..1 of the last drawn frame, any storm; 0 with Reduce flashes.
 		static bool Render_Ion_Strike(unsigned & serial, unsigned & since_ms, float & x, float & y);	// Render-only: the latest bolt of an ion storm for charged objects: its number, its age on the render clock and its place in view pixels; false without one in the last 1.5 s or with Reduce flashes.
-		static StormPaletteType const & Storm_Palette(StormKindType kind);	// The fixed palette of one storm kind.
+		static StormPaletteType const & Storm_Palette(StormKindType kind);	// The fixed palette of one storm kind; STORM_KIND_TIBERIUM gives the map's own kind of ion storm.
 		static float Render_Tiberium_Charge(void);				// Render-only: storm kind 0 ordinary .. 1 Tiberium-charged (any ion storm), eased over seconds of game time.
+		static float Render_Tiberium_Reach(void);				// Render-only: how far the light of Tiberium reaches on the ground, as a share of its usual reach (atmosphere.h TiberiumLess).
 		static float Render_Tiberium_Share(bool added);			// Render-only: Tiberium's brightness in an ion storm as a share of its storm-free brightness, 1 without a storm. added: for its haze and light, which are drawn after the storm's dim and so take that too.
 		static void Render_Ground_Film(float & dew, float & dust);	// Render-only: dew and dust of the atmosphere options on open ground now, 0..1 (Temperate dawn, Desert day).
 		static float Render_Storm_Cast(float green[3], float amber[3]);	// Render-only: the ion storm's colour on the scene: its share now (0 without a storm) and the two colours it drifts between, each a multiply per channel at full share and at luma 1.
+		static bool Render_Is_Storm_Split(void);					// Render-only: is the storm of this map its theatre's own, which parts the picture into lit and shaded tones (stormlight.h SplitLook)?
 		static void Render_Storm_Palette(StormPaletteType & palette);	// Render-only: the two palettes blended by Render_Tiberium_Charge.
 
 	private:

@@ -56,14 +56,14 @@
  *                                                                                             *
  * OUTPUT:  none                                                                               *
  *                                                                                             *
- * WARNINGS:   It takes two buffers of the blocksize specified if compression is to be         *
- *             performed.                                                                      *
+ * WARNINGS:   It takes two buffers of the blocksize specified.                                *
  *                                                                                             *
  * HISTORY:                                                                                    *
  *   07/04/1996 JLB : Created.                                                                 *
  *=============================================================================================*/
 LCWStraw::LCWStraw(CompControl control, int blocksize) :
 		Control(control),
+		Damaged(false),
 		Counter(0),
 		Buffer(NULL),
 		Buffer2(NULL),
@@ -71,9 +71,8 @@ LCWStraw::LCWStraw(CompControl control, int blocksize) :
 {
 	SafetyMargin = LCW_Comp_Bound(BlockSize) - BlockSize;
 	Buffer = new char[BlockSize+SafetyMargin];
-	if (control == COMPRESS) {
-		Buffer2 = new char[BlockSize+SafetyMargin+sizeof(BlockHeader)];
-	}
+	// The compressed or decompressed block, whichever is not in Buffer.
+	Buffer2 = new char[BlockSize+SafetyMargin+sizeof(BlockHeader)];
 }
 
 
@@ -153,22 +152,27 @@ int LCWStraw::Get(void * destbuf, int slen)
 			Counter -= len;
 			total += len;
 		}
-		if (slen == 0) break;
+		if (slen == 0 || Damaged) break;
 
 		if (Control == DECOMPRESS) {
 			int incount = BASECLASS::Get(&BlockHeader, sizeof(BlockHeader));
 			if (incount != sizeof(BlockHeader)) break;
 
-			// The counts are stream data; a block the compressor could not have written
-			// would start before the buffer or expand past it.
-			if (BlockHeader.CompCount == 0 || BlockHeader.CompCount > BlockSize+SafetyMargin) break;
-			if (BlockHeader.UncompCount == 0 || BlockHeader.UncompCount > BlockSize) break;
+			// The counts and the block are stream data; a block the compressor could not have
+			// written is not used.
+			Damaged = BlockHeader.CompCount == 0 || BlockHeader.CompCount > BlockSize+SafetyMargin
+				|| BlockHeader.UncompCount == 0 || BlockHeader.UncompCount > BlockSize;
+			if (Damaged) break;
 
-			void * ptr = &Buffer[(BlockSize+SafetyMargin) - BlockHeader.CompCount];
-			incount = BASECLASS::Get(ptr, BlockHeader.CompCount);
+			incount = BASECLASS::Get(Buffer2, BlockHeader.CompCount);
 			if (incount != BlockHeader.CompCount) break;
 
-			LCW_Uncomp(ptr, Buffer, BlockHeader.UncompCount);
+			// Cleared so that a copy from a place the block has not written gives the same bytes everywhere.
+			std::memset(Buffer, 0, BlockHeader.UncompCount);
+			unsigned long written = 0;
+			Damaged = !LCW_Uncomp_Checked(Buffer2, BlockHeader.CompCount, Buffer, BlockHeader.UncompCount, &written)
+				|| written != BlockHeader.UncompCount;
+			if (Damaged) break;
 			Counter = BlockHeader.UncompCount;
 		} else {
 			BlockHeader.UncompCount = (unsigned short)BASECLASS::Get(Buffer, BlockSize);

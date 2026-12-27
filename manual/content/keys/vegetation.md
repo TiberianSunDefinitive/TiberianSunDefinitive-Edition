@@ -15,6 +15,6 @@ Biome=2
 Vegetation=70
 ```
 
-The chances are small even at the full figure, and differ per biome: a temperate or mutated cell then has one chance in fifty of green ground and about one in three hundred of a wood, while a desert cell has no chance of green ground at all and is given sand instead. A cell on a shoreline is treated far more generously — its green and wood chances are the scaled figures multiplied by ten, which is what puts the trees along the water.
+The chances are small even at the full figure, and differ per biome: a temperate or mutated cell then has one chance in fifty of green ground and about one in three hundred of a wood, while a desert cell has no chance of green ground at all and is given sand instead. A Pacific Northwest cell has about one chance in seventeen of green ground and one in forty-five of a wood. On such a map the figure also raises the number of [swamp pools](/keys/swamppatchset/) and, up to `50`, the number of plants in the [undergrowth](/systems/map-generation/#undergrowth). A cell on a shoreline is treated far more generously — its green and wood chances are the scaled figures multiplied by ten, which is what puts the trees along the water.
 
 At `0` no green ground and no woods are seeded anywhere, and the map is left with only its rough patches, its sand and whatever the settlement and tiberium passes add.

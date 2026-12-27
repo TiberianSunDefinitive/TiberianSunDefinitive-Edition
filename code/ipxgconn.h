@@ -186,6 +186,11 @@ class IPXGlobalConnClass : public IPXConnClass
 		unsigned int *LastPacketID;	/// array of last packet ID's
 		int MaxRXIndex;
 		int LastRXIndex;						// index of next avail pos
+
+		//.....................................................................
+		// The number of this channel's first packet.
+		//.....................................................................
+		unsigned int FirstPacketID;
 };
 
 

@@ -36,6 +36,7 @@ extern MFCD * GameMix;
 extern MFCD * TheaterData;
 extern MFCD * TheaterDat;
 extern MFCD * IsometricTheaterData;
+extern MFCD * BaseTheaterMix[3];		// The same three archives of the theater the current one builds on, NULL when it stands alone.
 extern MFCD * MoviesMix;
 
 extern MFCD * ScoresMix;

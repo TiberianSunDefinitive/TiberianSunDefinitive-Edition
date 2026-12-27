@@ -23,19 +23,24 @@
 #include "compositedirty.h"
 #include "devoptions.h"
 #include "dsurface.h"
+#include "edgescenery.h"
 #include "foot.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpucfx.h"
 #include "gpupost.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "house.h"
+#include "ilocos.h"
 #include "inline.h"
 #include "ion.h"
 #include "laser.h"
 #include "light.h"
+#include "maprules.h"
 #include "matrix3d.h"
 #include "mechprint.h"
+#include "meshvehicle.h"
 #include "motlib.h"
 #include "ovrlight.h"
 #include "particle.h"
@@ -51,6 +56,8 @@
 #include "unit.h"
 #include "unittype.h"
 #include "vector.h"
+#include "vehicledustmath.h"
+#include "vehicle3d.h"
 #include "voxlib.h"
 #include "wave.h"
 
@@ -167,9 +174,9 @@ ParticleSystemClass::~ParticleSystemClass(void)
 	Limbo();
 
 	while (SystemParticles.Count()) {
-		delete SystemParticles[0];
-		ObjectsToDelete.Delete(SystemParticles[0]);
-		SystemParticles.Delete(SystemParticles[0]);
+		ParticleClass * particle = SystemParticles[0];
+		SystemParticles.Delete(particle);
+		delete particle;
 	}
 
 	Class = NULL;
@@ -364,10 +371,10 @@ void ParticleSystemClass::Spark_AI(void)
 {
 	if (SparkSpawnFrames > 0) {
 
-		if (SparkSpawnFrames == 1 || Random_Double(0.0, 1.0) <= Class->SpawnSparkPercentage) {
+		if ((SparkSpawnFrames == 1 || Random_Double(0.0, 1.0) <= Class->SpawnSparkPercentage) && Class->HoldsWhat != PARTICLE_NONE) {
 
 			int random = Scen->RandomNumber();
-			int count = Class->ParticleCap / 2 + abs(random) % (Class->ParticleCap / 2);
+			int count = Class->ParticleCap / 2 + abs(random) % MapRules::Divisor(Class->ParticleCap / 2);
 
 			ParticleTypeClass * held = ParticleTypes[Class->HoldsWhat];
 
@@ -456,6 +463,9 @@ void ParticleSystemClass::Spark_AI(void)
 /// </summary>
 void ParticleSystemClass::Smoke_AI(void)
 {
+	// A chain doubles the particles at every link and can lead back to its own start, so on a map this full none is replaced.
+	static int const SUCCESSOR_LIMIT = 2000;
+
 	int i;
 
 	if (Source->As_ObjectClass() != NULL && Source->What_Am_I() != RTTI_BUILDING) {
@@ -469,13 +479,13 @@ void ParticleSystemClass::Smoke_AI(void)
 	for (i = SystemParticles.Count() - 1; i >= 0; i--) {
 		ParticleClass *spart = SystemParticles[i];
 		if (spart->IsToDie) {
-			if (spart->Class->NextParticle != PARTICLE_NONE) {
+			if (spart->Class->NextParticle != PARTICLE_NONE && ::Particles.Count() < SUCCESSOR_LIMIT) {
 				Coord coord = spart->Get_Coord();
 				int x = coord.X;
 				int y = coord.Y;
 				int z = coord.Z;
 
-				int xspread = spart->Class->Radius >> 3;
+				int xspread = MapRules::Divisor(spart->Class->Radius >> 3);
 				int xrand = Scen->RandomNumber() % xspread;
 				if (xrand <= 0) {
 					xrand = xrand - xspread;
@@ -484,7 +494,7 @@ void ParticleSystemClass::Smoke_AI(void)
 				}
 
 				ParticleTypeClass const *type = spart->Class;
-				int yspread = type->Radius >> 3;
+				int yspread = MapRules::Divisor(type->Radius >> 3);
 				int yrand = Scen->RandomNumber() % yspread;
 				if (yrand <= 0) {
 					yrand = yrand - yspread;
@@ -524,7 +534,7 @@ void ParticleSystemClass::Smoke_AI(void)
 		}
 	}
 
-	if (!IsMarkedForDeletion && IsActive && (Frame % (int)SpawnFrames) == 0) {
+	if (!IsMarkedForDeletion && IsActive && (Frame % MapRules::Divisor((int)SpawnFrames)) == 0) {
 		FootClass *foot = Source->As_FootClass();
 		if (foot == NULL || foot->CurrentTube < 0) {
 			int xrand = Scen->RandomNumber();
@@ -622,6 +632,7 @@ void ParticleSystemClass::Railgun_AI(void)
 				Coord particle_pos = ic + Lerp(PositionCoord, SpawnCoord, frac);
 
 				ParticleClass * particle = Spawn_Held_Particle(particle_pos, particle_pos);
+				if (particle == NULL) break;		// The system holds no particle type.
 
 				particle->MovementDirection = spiral;
 				particle->MovementDirection += Vector3(Random_Double(-0.5, 0.5) * Class->MovementPerturbationCoefficient, Random_Double(-0.5, 0.5) * Class->MovementPerturbationCoefficient, Random_Double(-0.5, 0.5) * Class->MovementPerturbationCoefficient);
@@ -990,12 +1001,14 @@ struct VisualPuffEntry {
 	int16_t InitialLifetime;
 	int16_t RemainingFrames;
 	VisualPuffKind Kind;
+	bool IsVehicleDust;
 	bool Active;
 };
 
-static const int MAX_VISUAL_PUFFS = 512;
+static const int MAX_VISUAL_PUFFS = 2048;
 static VisualPuffEntry _VisualPuffs[MAX_VISUAL_PUFFS] = {};
 static int _VisualPuffHead = 0;
+static bool _GpuDrawsVehicleDust = false;
 static int _LastGroundMarkUpdateFrame = -1;
 static uint32_t _VisualVfxRng = 0xA53C9E21u;
 
@@ -1327,19 +1340,24 @@ static void Vfx_Gpu_Iso_Ring(float ox, float oy, int cx, int cy, int rx, int ry,
 	if (alpha_256 <= 0 || rx <= 1 || ry <= 0) return;
 	float const x = static_cast<float>(cx) - ox + 0.5f;
 	float const y = static_cast<float>(cy) - oy + 0.5f;
+	float const * const sh = _GpuShade;
+	float const night_a = NightShade::Alpha(NightShade::Luma(sh));
+	float const cr = r * sh[0] / 255.0f;
+	float const cg = g * sh[1] / 255.0f;
+	float const cb = b * sh[2] / 255.0f;
 	// The rim, and the pixel row below it at half strength.
-	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y, static_cast<float>(rx), static_cast<float>(ry), r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(alpha_256, 256)) / 256.0f, _MarkDepth);
-	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y + 1.0f, static_cast<float>(rx), static_cast<float>(ry), r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(alpha_256 >> 1, 256)) / 256.0f, _MarkDepth);
+	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y, static_cast<float>(rx), static_cast<float>(ry), cr, cg, cb, static_cast<float>(std::min(alpha_256, 256)) / 256.0f * night_a, _MarkDepth);
+	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y + 1.0f, static_cast<float>(rx), static_cast<float>(ry), cr, cg, cb, static_cast<float>(std::min(alpha_256 >> 1, 256)) / 256.0f * night_a, _MarkDepth);
 }
 
-static void Vfx_Gpu_Soft_Puff(float ox, float oy, int cx, int cy, int rad, int r, int g, int b, int peak_alpha_256)
+static void Vfx_Gpu_Soft_Puff(float ox, float oy, int cx, int cy, int rad, int r, int g, int b, int peak_alpha_256, float z = GPU_FX_NO_DEPTH)
 {
 	if (peak_alpha_256 <= 0 || rad <= 0) return;
 	int const ry = std::max(1, (rad * 4 + 2) / 5);
 	float const * const sh = _GpuShade;
 	float const a = static_cast<float>(std::min(peak_alpha_256, 256)) / 256.0f * NightShade::Alpha(NightShade::Luma(sh));
 	GpuPost_Fx_Ellipse(GPU_FX_WORLD, GPU_FX_ALPHA, static_cast<float>(cx) - ox + 0.5f, static_cast<float>(cy) - oy + 0.5f,
-		static_cast<float>(rad), static_cast<float>(ry), 2.0f, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, a);
+		static_cast<float>(rad), static_cast<float>(ry), 2.0f, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, a, z);
 }
 
 /// GPU world view: true the first time this rendered frame (serial from gpupost.h), so a draw
@@ -1365,7 +1383,7 @@ static bool Vfx_Is_Cell_Revealed_For_Marks(Cell const & cell)
 {
 	if (!Map.In_Radar(cell)) return false;
 	if (Debug_Map || Debug_Unshroud) return true;
-	CellClass const * cellptr = &Map[cell];
+	CellClass const * cellptr = &Map[EdgeScenery::Rim_Of(cell)];
 	if (Scen != NULL && Scen->Special.IsFogOfWar) {
 		return cellptr->IsFogVisible || cellptr->IsFogMapped;
 	}
@@ -1376,7 +1394,7 @@ static bool Vfx_Is_Cell_Actively_Visible(Cell const & cell)
 {
 	if (!Map.In_Radar(cell)) return false;
 	if (Debug_Map || Debug_Unshroud) return true;
-	CellClass const * cellptr = &Map[cell];
+	CellClass const * cellptr = &Map[EdgeScenery::Rim_Of(cell)];
 	if (Scen != NULL && Scen->Special.IsFogOfWar) {
 		return cellptr->IsFogVisible;
 	}
@@ -1628,6 +1646,7 @@ void GroundMarkSystem::Clear(void)
 	Head = 0;
 	std::memset(_VisualPuffs, 0, sizeof(_VisualPuffs));
 	_VisualPuffHead = 0;
+	_GpuDrawsVehicleDust = false;
 	_TrackGauges.clear();
 	_TrackPrev.clear();
 	_NextTrackSerial = 0;
@@ -1636,7 +1655,18 @@ void GroundMarkSystem::Clear(void)
 
 TrackGauge GroundMarkSystem::Track_Gauge(TechnoClass const * vehicle)
 {
-	if (vehicle == NULL || vehicle->TClass == NULL || !vehicle->TClass->IsVoxel || vehicle->TClass->Voxel.VoxLib == NULL) {
+	if (vehicle == NULL) {
+		return Fixed_Track_Gauge(vehicle);
+	}
+	int ml = 0, mr = 0, mc = 0;
+	if (Vehicle3D::Track_Gauge(*vehicle, ml, mr, mc)) {
+		TrackGauge g;
+		g.Left = static_cast<short>(ml);
+		g.Right = static_cast<short>(mr);
+		g.Contact = static_cast<short>(mc);
+		return g;
+	}
+	if (vehicle->TClass == NULL || !vehicle->TClass->IsVoxel || vehicle->TClass->Voxel.VoxLib == NULL) {
 		return Fixed_Track_Gauge(vehicle);
 	}
 	VoxelLibrary const * key = vehicle->TClass->Voxel.VoxLib;
@@ -1663,7 +1693,7 @@ void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge 
 
 	CellClass const * cellptr = &Map[cell];
 	int ground_z = Map.Get_Height_GL(coord);
-	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (BRIDGE_LEPTON_HEIGHT / 2));
+	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (cellptr->Bridge_Height_Leptons(coord) / 2));
 
 	if (!on_bridge) {
 		LandType land = cellptr->Land_Type();
@@ -1805,7 +1835,7 @@ void GroundMarkSystem::Add_Footprint(Coord const & coord, Dir256 facing, bool le
 
 	CellClass const * cellptr = &Map[cell];
 	int ground_z = Map.Get_Height_GL(coord);
-	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (BRIDGE_LEPTON_HEIGHT / 2));
+	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (cellptr->Bridge_Height_Leptons(coord) / 2));
 	if (on_bridge) return;
 
 	LandType land = cellptr->Land_Type();
@@ -1866,17 +1896,21 @@ void GroundMarkSystem::Update(void)
 			continue;
 		}
 		if (p.Kind == VPUFF_EXHAUST) {
-			float const drift = 2.4f * std::min(1.0f, (p.InitialLifetime - p.RemainingFrames) / 8.0f);
-			p.X += drift * east;
-			p.Y -= drift * north;
+			float const age_ramp = std::min(1.0f, (p.InitialLifetime - p.RemainingFrames) / 8.0f);
+			float const breeze_e = (std::fabs(east) + std::fabs(north) < 0.15f) ? 0.45f : east;
+			float const breeze_n = (std::fabs(east) + std::fabs(north) < 0.15f) ? 0.20f : north;
+			p.X += 2.2f * age_ramp * breeze_e + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.25f;
+			p.Y += -2.2f * age_ramp * breeze_n + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.25f;
 		}
 		p.X += p.VelX;
 		p.Y += p.VelY;
 		p.Z += p.VelZ;
-		p.VelX *= 0.96f;
-		p.VelY *= 0.96f;
+		p.VelX *= 0.94f;
+		p.VelY *= 0.94f;
 		if (p.Kind == VPUFF_DUST) {
 			p.VelZ *= 0.92f;
+		} else if (p.Kind == VPUFF_EXHAUST) {
+			p.VelZ *= 0.84f;
 		} else if (p.Kind == VPUFF_CLOD) {
 			p.VelZ -= 2.4f;
 		}
@@ -1895,7 +1929,7 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 	 */
 	bool const gpu = GpuPost_Fx_Recording();
 	if (gpu && !Vfx_Gpu_First_Call(_GpuMarksSerial)) return;
-	if (gpu) Vfx_Gpu_Update_Shade();
+	Vfx_Gpu_Update_Shade();
 	float const gox = static_cast<float>(TacticalRect.X);	// Absolute composite pixels to view pixels.
 	float const goy = static_cast<float>(TacticalRect.Y);
 
@@ -2160,10 +2194,15 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 			Vfx_Gpu_Iso_Ring(gox, goy, px.X + cliprect.X, px.Y + cliprect.Y, rx, ry, p.R, p.G, p.B, alpha);
 			continue;
 		}
+		float const night_a = NightShade::Alpha(NightShade::Luma(_GpuShade));
+		int const cr = std::clamp(static_cast<int>(p.R * _GpuShade[0]), 0, 255);
+		int const cg = std::clamp(static_cast<int>(p.G * _GpuShade[1]), 0, 255);
+		int const cb = std::clamp(static_cast<int>(p.B * _GpuShade[2]), 0, 255);
+		int const ca = static_cast<int>(static_cast<float>(alpha) * night_a);
 		Vfx_Draw_Iso_Ring(
 			buffer, stride, clip,
 			px.X + cliprect.X, px.Y + cliprect.Y,
-			rx, ry, p.R, p.G, p.B, alpha);
+			rx, ry, cr, cg, cb, ca);
 		CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(px.X + cliprect.X - rx - 2, px.Y + cliprect.Y - ry - 2, rx * 2 + 5, ry * 2 + 5)));
 	}
 
@@ -2175,13 +2214,19 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 
 void GroundMarkSystem::Render_Particles(Rect const & cliprect)
 {
-	if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) return;
+	if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) {
+		_GpuDrawsVehicleDust = false;
+		return;
+	}
 	if (TacticalMap == NULL) return;
 
 	// GPU world view: the puffs go to the GPU's world list (over the sprites), once per frame.
 	bool const gpu = GpuPost_Fx_Recording();
 	if (gpu && !Vfx_Gpu_First_Call(_GpuPuffsSerial)) return;
-	if (gpu) Vfx_Gpu_Update_Shade();
+	bool const gpu_cfx = gpu && GpuCfx_Recording();
+	_GpuDrawsVehicleDust = gpu_cfx;
+	Vfx_Gpu_Update_Shade();
+	float const night_a = NightShade::Alpha(NightShade::Luma(_GpuShade));
 	float const gox = static_cast<float>(TacticalRect.X);
 	float const goy = static_cast<float>(TacticalRect.Y);
 
@@ -2207,6 +2252,7 @@ void GroundMarkSystem::Render_Particles(Rect const & cliprect)
 		VisualPuffEntry const & p = _VisualPuffs[idx];
 		if (!p.Active || p.RemainingFrames <= 0 || p.InitialLifetime <= 0) continue;
 		if (p.Kind != VPUFF_DUST && p.Kind != VPUFF_EXHAUST && p.Kind != VPUFF_MUZZLE && p.Kind != VPUFF_CLOD) continue;
+		if (gpu_cfx && p.IsVehicleDust) continue;
 
 		Coord c(static_cast<int>(p.X), static_cast<int>(p.Y), static_cast<int>(p.Z));
 		if (!Vfx_Is_Cell_Actively_Visible(c.As_Cell())) continue;
@@ -2222,13 +2268,20 @@ void GroundMarkSystem::Render_Particles(Rect const & cliprect)
 
 		// Coord_To_Pixel is relative to the view, as for the ground marks above.
 		if (gpu) {
-			Vfx_Gpu_Soft_Puff(gox, goy, px.X + cliprect.X, px.Y + cliprect.Y, rad, p.R, p.G, p.B, alpha);
+			int const ry = std::max(1, (rad * 4 + 2) / 5);
+			float const z = 32768.0f - static_cast<float>(px.Y) - static_cast<float>(Tactical::Z_Lepton_To_Pixel(c.Z)) - (static_cast<float>(ry) + 6.0f);
+			Vfx_Gpu_Soft_Puff(gox, goy, px.X + cliprect.X, px.Y + cliprect.Y, rad, p.R, p.G, p.B, alpha, z);
 			continue;
 		}
+		bool const lit = (p.Kind != VPUFF_MUZZLE);
+		int const cr = lit ? std::clamp(static_cast<int>(p.R * _GpuShade[0]), 0, 255) : p.R;
+		int const cg = lit ? std::clamp(static_cast<int>(p.G * _GpuShade[1]), 0, 255) : p.G;
+		int const cb = lit ? std::clamp(static_cast<int>(p.B * _GpuShade[2]), 0, 255) : p.B;
+		int const ca = lit ? static_cast<int>(static_cast<float>(alpha) * night_a) : alpha;
 		Vfx_Draw_Soft_Puff(
 			buffer, stride, clip,
 			px.X + cliprect.X, px.Y + cliprect.Y,
-			rad, p.R, p.G, p.B, alpha);
+			rad, cr, cg, cb, ca);
 		CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(px.X + cliprect.X - rad - 1, px.Y + cliprect.Y - rad - 1, rad * 2 + 3, rad * 2 + 3)));
 	}
 
@@ -2254,8 +2307,12 @@ bool Is_Heavy_Vehicle(TechnoClass const * vehicle)
 	UnitTypeClass const * utype = unit->Class;
 	if (utype == NULL) return false;
 	if (utype->IsNonVehicle || utype->IsSmallVisceroid || utype->IsLargeVisceroid ||
-	    utype->IsJellyfish || utype->IsLimpetDrone) {
+	    utype->IsJellyfish || utype->IsLimpetDrone || utype->IsTrain) {
 		return false;
+	}
+
+	if (utype->IsTrain) {
+		return true;
 	}
 
 	switch (utype->HeapID) {
@@ -2298,6 +2355,17 @@ bool Is_Heavy_Vehicle(TechnoClass const * vehicle)
 		    Vfx_Contains_Ignore_Case(name, "MAMM") ||
 		    Vfx_Contains_Ignore_Case(name, "HARV") ||
 		    Vfx_Contains_Ignore_Case(name, "MCV") ||
+		    Vfx_Contains_Ignore_Case(name, "NMCV") ||
+		    Vfx_Contains_Ignore_Case(name, "NLPST") ||
+		    Vfx_Contains_Ignore_Case(name, "MNTK") ||
+		    Vfx_Contains_Ignore_Case(name, "TD4TNK") ||
+		    Vfx_Contains_Ignore_Case(name, "TD2TNK") ||
+		    Vfx_Contains_Ignore_Case(name, "TDARTY") ||
+		    Vfx_Contains_Ignore_Case(name, "TDFTNK") ||
+		    Vfx_Contains_Ignore_Case(name, "TDMLRS") ||
+		    Vfx_Contains_Ignore_Case(name, "TRUCKA") ||
+		    Vfx_Contains_Ignore_Case(name, "TRUCKB") ||
+		    Vfx_Contains_Ignore_Case(name, "BUS") ||
 		    Vfx_Contains_Ignore_Case(name, "ART") ||
 		    Vfx_Contains_Ignore_Case(name, "JUGG") ||
 		    Vfx_Contains_Ignore_Case(name, "SUBT") ||
@@ -2313,15 +2381,29 @@ bool Is_Heavy_Vehicle(TechnoClass const * vehicle)
 
 void Spawn_Vehicle_Dust(TechnoClass * vehicle, Coord const & coord, Dir256 facing, double speed)
 {
+	if (_GpuDrawsVehicleDust) return;
 	if (vehicle == NULL || speed <= 0.02) return;
 	if (!vehicle->Considered_Vehicle()) return;
+	if (vehicle->TClass != NULL && vehicle->TClass->IsTrain) return;
+	if (TacticalMap != NULL) {
+		Point2D view_px;
+		TacticalMap->Coord_To_Pixel(coord, view_px);
+		if (!VehicleDustMath::In_View_Margin(
+			static_cast<float>(view_px.X),
+			static_cast<float>(view_px.Y),
+			static_cast<float>(TacticalRect.Width),
+			static_cast<float>(TacticalRect.Height),
+			VehicleDustMath::EMIT_MARGIN_PX)) {
+			return;
+		}
+	}
 
 	Cell cell = coord.As_Cell();
 	if (!Map.In_Radar(cell)) return;
 
 	CellClass const * cellptr = &Map[cell];
 	int ground_z = Map.Get_Height_GL(coord);
-	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (BRIDGE_LEPTON_HEIGHT / 2));
+	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (cellptr->Bridge_Height_Leptons(coord) / 2));
 	if (on_bridge) return;
 
 	LandType land = cellptr->Land_Type();
@@ -2357,14 +2439,23 @@ void Spawn_Vehicle_Dust(TechnoClass * vehicle, Coord const & coord, Dir256 facin
 
 	float speed_scale = std::clamp(static_cast<float>(speed), 0.25f, 1.25f);
 	DirType rear_dir(static_cast<Dir256>((static_cast<int>(facing) + 128) & 0xFF));
-	Coord rear_base = Move_Coord(coord, rear_dir, heavy ? 78 : 56);
+	int m_back = 0, m_side = 0;
+	bool m_single = false;
+	float m_width = 1.0f;
+	bool const is_rev = (vehicle->RTTI == RTTI_UNIT || vehicle->RTTI == RTTI_INFANTRY || vehicle->RTTI == RTTI_AIRCRAFT)
+		&& static_cast<FootClass const *>(vehicle)->IsReverseDriving;
+	bool const have_3d = Vehicle3D::Dust_Contact(*vehicle, is_rev, m_back, m_side, m_single, m_width);
+	Coord rear_base = Move_Coord(coord, rear_dir, have_3d ? m_back : (heavy ? 78 : 56));
 	rear_base.Z = ground_z + 6;
 
-	int puff_count = heavy ? 2 : 1;
+	int puff_count = (have_3d && m_single) ? 1 : (heavy ? 2 : 1);
 	for (int i = 0; i < puff_count; i++) {
-		int side_sign = ((Frame + vehicle->Fetch_ID() + i) & 1) ? 64 : 192;
-		DirType side_dir(static_cast<Dir256>((static_cast<int>(facing) + side_sign) & 0xFF));
-		Coord spawn = Move_Coord(rear_base, side_dir, (heavy ? 48 : 34) + Vfx_Visual_Random(16));
+		Coord spawn = rear_base;
+		if (!(have_3d && m_single)) {
+			int side_sign = ((Frame + vehicle->Fetch_ID() + i) & 1) ? 64 : 192;
+			DirType side_dir(static_cast<Dir256>((static_cast<int>(facing) + side_sign) & 0xFF));
+			spawn = Move_Coord(rear_base, side_dir, (have_3d ? m_side : (heavy ? 48 : 34)) + Vfx_Visual_Random(12));
+		}
 
 		double rear_rad = rear_dir.As_Radian();
 		VisualPuffEntry p = {};
@@ -2374,8 +2465,9 @@ void Spawn_Vehicle_Dust(TechnoClass * vehicle, Coord const & coord, Dir256 facin
 		p.VelX = static_cast<float>(std::cos(rear_rad)) * (1.2f * speed_scale) + static_cast<float>(Vfx_Visual_Random(9) - 4) * 0.15f;
 		p.VelY = static_cast<float>(-std::sin(rear_rad)) * (1.2f * speed_scale) + static_cast<float>(Vfx_Visual_Random(9) - 4) * 0.15f;
 		p.VelZ = (heavy ? 0.95f : 0.70f) + static_cast<float>(Vfx_Visual_Random(6)) * 0.08f;
-		p.StartRadius = heavy ? 3.0f : 2.2f;
-		p.EndRadius = (heavy ? 8.5f : 6.0f) * (0.8f + 0.3f * speed_scale);
+		float const w_mul = have_3d ? m_width : 1.0f;
+		p.StartRadius = (heavy ? 3.0f : 2.2f) * (0.6f + 0.4f * w_mul);
+		p.EndRadius = (heavy ? 8.5f : 6.0f) * (0.8f + 0.3f * speed_scale) * (0.6f + 0.4f * w_mul);
 		int tone_jitter = Vfx_Visual_Random(17) - 8;
 		p.R = static_cast<uint8_t>(std::clamp(static_cast<int>(dust_r) + tone_jitter, 0, 255));
 		p.G = static_cast<uint8_t>(std::clamp(static_cast<int>(dust_g) + tone_jitter, 0, 255));
@@ -2385,6 +2477,7 @@ void Spawn_Vehicle_Dust(TechnoClass * vehicle, Coord const & coord, Dir256 facin
 		p.InitialLifetime = life;
 		p.RemainingFrames = life;
 		p.Kind = VPUFF_DUST;
+		p.IsVehicleDust = true;
 		p.Active = true;
 		Vfx_Push_Puff(p);
 	}
@@ -2531,15 +2624,20 @@ void Spawn_Leap_Dust(Coord const & coord, float heading, float bias, int puffs, 
 void Spawn_Vehicle_Exhaust(TechnoClass * vehicle, Coord const & coord, Dir256 facing, bool accelerating_or_turning)
 {
 	if (vehicle == NULL || !vehicle->Considered_Vehicle()) return;
+	if (vehicle->TClass != NULL && vehicle->TClass->IsTrain) return;
 
 	bool heavy = Is_Heavy_Vehicle(vehicle);
-	if (!heavy && !accelerating_or_turning) return;
+	bool const moving = vehicle->Is_Foot() && static_cast<FootClass const *>(vehicle)->Speed > 0.05;
+	if (!heavy && (!accelerating_or_turning || !moving)) return;
 
 	if (vehicle->RTTI == RTTI_UNIT) {
 		UnitClass const * u = static_cast<UnitClass const *>(vehicle);
 		if (u->Class != NULL &&
 		    (u->Class->IsNonVehicle || u->Class->IsSmallVisceroid || u->Class->IsLargeVisceroid ||
-		     u->Class->IsJellyfish || u->Class->IsLimpetDrone)) {
+		     u->Class->IsJellyfish || u->Class->IsLimpetDrone ||
+		     u->Class->Speed == SPEED_HOVER ||
+		     u->Class->Locomotor == CLSID_HoverLocomotion ||
+		     u->Class->Locomotor == CLSID_LevitateLocomotion)) {
 			return;
 		}
 	}
@@ -2547,11 +2645,77 @@ void Spawn_Vehicle_Exhaust(TechnoClass * vehicle, Coord const & coord, Dir256 fa
 	Cell cell = coord.As_Cell();
 	if (!Map.In_Radar(cell)) return;
 
+	float mass_alpha_k = 1.0f;
+	if (TacticalMap != NULL) {
+		Point2D view_px;
+		TacticalMap->Coord_To_Pixel(coord, view_px);
+		float const sx = static_cast<float>(view_px.X);
+		float const sy = static_cast<float>(view_px.Y);
+		if (!VehicleDustMath::In_View_Margin(
+			sx, sy,
+			static_cast<float>(TacticalRect.Width),
+			static_cast<float>(TacticalRect.Height),
+			VehicleDustMath::EMIT_MARGIN_PX)) {
+			return;
+		}
+		static int _ExhaustBucketFrame = -1;
+		static uint16_t _ExhaustBuckets[VehicleDustMath::MassGrid::ROWS][VehicleDustMath::MassGrid::COLS] = {};
+		if (_ExhaustBucketFrame != Frame) {
+			_ExhaustBucketFrame = Frame;
+			std::memset(_ExhaustBuckets, 0, sizeof(_ExhaustBuckets));
+		}
+		int bx = 0, by = 0;
+		if (VehicleDustMath::MassGrid::To_Bucket(sx, sy, bx, by)) {
+			uint16_t const count = ++_ExhaustBuckets[by][bx];
+			if (count >= 4) {
+				return;
+			}
+			mass_alpha_k = 1.0f / std::sqrt(static_cast<float>(count));
+		}
+	}
+
+	Coord ex_pos[2];
+	float ex_dx[2] = {}, ex_dy[2] = {};
+	GpuMeshPose::ExhaustStyle ex_style = GpuMeshPose::EXHAUST_DEFAULT;
+	float ex_scale = 1.0f;
+	int const ex_n = Vehicle3D::Exhausts(*vehicle, ex_pos, ex_dx, ex_dy, ex_style, ex_scale);
+	if (ex_n == 0) {
+		return;		// Suppressed (train, hover, drone, mine).
+	}
+	if (ex_n > 0) {
+		for (int i = 0; i < ex_n; i++) {
+			VisualPuffEntry p = {};
+			p.X = static_cast<float>(ex_pos[i].X + Vfx_Visual_Random(7) - 3);
+			p.Y = static_cast<float>(ex_pos[i].Y + Vfx_Visual_Random(7) - 3);
+			p.Z = static_cast<float>(ex_pos[i].Z + Vfx_Visual_Random(4));
+			float const push = (ex_style == GpuMeshPose::EXHAUST_STACK) ? (accelerating_or_turning ? 0.55f : 0.25f)
+				: (ex_style == GpuMeshPose::EXHAUST_SIDE ? (accelerating_or_turning ? 1.55f : 0.9f) : (accelerating_or_turning ? 1.35f : 0.8f));
+			p.VelX = ex_dx[i] * push + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.12f;
+			p.VelY = ex_dy[i] * push + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.12f;
+			p.VelZ = ((ex_style == GpuMeshPose::EXHAUST_STACK) ? (accelerating_or_turning ? 2.6f : 1.75f) : (accelerating_or_turning ? 1.4f : 0.9f))
+				+ static_cast<float>(Vfx_Visual_Random(5)) * 0.10f;
+			p.StartRadius = (heavy ? 1.8f : 1.3f) * ex_scale;
+			p.EndRadius = (heavy ? (accelerating_or_turning ? 8.2f : 6.4f) : 4.6f) * ex_scale;
+			int soot = (heavy ? (accelerating_or_turning ? 36 : 52) : 74) + Vfx_Visual_Random(14);
+			p.R = static_cast<uint8_t>(soot);
+			p.G = static_cast<uint8_t>(soot + 2);
+			p.B = static_cast<uint8_t>(soot + 5);
+			p.MaxAlpha = static_cast<uint8_t>(std::clamp(static_cast<int>((heavy ? (accelerating_or_turning ? 142 : 102) : 64) * std::min(ex_scale, 1.15f) * mass_alpha_k), 24, 152));
+			int16_t life = static_cast<int16_t>((heavy ? 32 : 20) + Vfx_Visual_Random(10));
+			p.InitialLifetime = life;
+			p.RemainingFrames = life;
+			p.Kind = VPUFF_EXHAUST;
+			p.Active = true;
+			Vfx_Push_Puff(p);
+		}
+		return;
+	}
+
 	DirType rear_dir(static_cast<Dir256>((static_cast<int>(facing) + 128) & 0xFF));
 	DirType side_dir(static_cast<Dir256>((static_cast<int>(facing) + 64) & 0xFF));
-	Coord stack_coord = Move_Coord(coord, rear_dir, heavy ? 68 : 52);
+	Coord stack_coord = Move_Coord(coord, rear_dir, heavy ? 68 : 54);
 	stack_coord = Move_Coord(stack_coord, side_dir, heavy ? 22 : 14);
-	stack_coord.Z = coord.Z + (heavy ? 46 : 30);
+	stack_coord.Z = coord.Z + (heavy ? 40 : 22);
 
 	int puffs = (heavy && accelerating_or_turning) ? 2 : 1;
 	double rear_rad = rear_dir.As_Radian();
@@ -2562,22 +2726,24 @@ void Spawn_Vehicle_Exhaust(TechnoClass * vehicle, Coord const & coord, Dir256 fa
 			? Move_Coord(stack_coord, DirType(static_cast<Dir256>((static_cast<int>(facing) + 192) & 0xFF)), 44)
 			: stack_coord;
 
-		p.X = static_cast<float>(c.X + Vfx_Visual_Random(11) - 5);
-		p.Y = static_cast<float>(c.Y + Vfx_Visual_Random(11) - 5);
-		p.Z = static_cast<float>(c.Z + Vfx_Visual_Random(8));
-		p.VelX = static_cast<float>(std::cos(rear_rad)) * (accelerating_or_turning ? 1.1f : 0.6f) + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.14f;
-		p.VelY = static_cast<float>(-std::sin(rear_rad)) * (accelerating_or_turning ? 1.1f : 0.6f) + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.14f;
-		p.VelZ = (accelerating_or_turning ? 2.2f : 1.5f) + static_cast<float>(Vfx_Visual_Random(6)) * 0.12f;
-		p.StartRadius = heavy ? 2.0f : 1.5f;
-		p.EndRadius = heavy ? (accelerating_or_turning ? 9.0f : 7.0f) : 5.0f;
+		p.X = static_cast<float>(c.X + Vfx_Visual_Random(13) - 6);
+		p.Y = static_cast<float>(c.Y + Vfx_Visual_Random(13) - 6);
+		p.Z = static_cast<float>(c.Z + Vfx_Visual_Random(6));
+		float const aft_speed = heavy ? (accelerating_or_turning ? 2.6f : 1.8f) : 2.8f;
+		p.VelX = static_cast<float>(std::cos(rear_rad)) * aft_speed + static_cast<float>(Vfx_Visual_Random(9) - 4) * 0.28f;
+		p.VelY = static_cast<float>(-std::sin(rear_rad)) * aft_speed + static_cast<float>(Vfx_Visual_Random(9) - 4) * 0.28f;
+		p.VelZ = (heavy ? (accelerating_or_turning ? 1.25f : 0.85f) : 0.65f) + static_cast<float>(Vfx_Visual_Random(5)) * 0.08f;
+		p.StartRadius = heavy ? 1.8f : 1.3f;
+		p.EndRadius = heavy ? (accelerating_or_turning ? 6.8f : 5.4f) : 3.8f;
 
-		int soot = (heavy ? (accelerating_or_turning ? 36 : 52) : 74) + Vfx_Visual_Random(14);
+		int soot = (heavy ? (accelerating_or_turning ? 58 : 74) : 108) + Vfx_Visual_Random(16);
 		p.R = static_cast<uint8_t>(soot);
-		p.G = static_cast<uint8_t>(soot + 2);
-		p.B = static_cast<uint8_t>(soot + 5);
-		p.MaxAlpha = static_cast<uint8_t>(heavy ? (accelerating_or_turning ? 146 : 106) : 68);
+		p.G = static_cast<uint8_t>(soot + 3);
+		p.B = static_cast<uint8_t>(soot + 7);
+		int const base_alpha = heavy ? (accelerating_or_turning ? 74 : 48) : 28;
+		p.MaxAlpha = static_cast<uint8_t>(std::clamp(static_cast<int>(base_alpha * mass_alpha_k), 10, 96));
 
-		int16_t life = static_cast<int16_t>((heavy ? 34 : 22) + Vfx_Visual_Random(10));
+		int16_t life = static_cast<int16_t>((heavy ? 20 : 13) + Vfx_Visual_Random(6));
 		p.InitialLifetime = life;
 		p.RemainingFrames = life;
 		p.Kind = VPUFF_EXHAUST;
@@ -2668,6 +2834,7 @@ void Spawn_Rotor_Wash(Coord const & ground_coord, bool over_water, int strength_
 		p.InitialLifetime = life;
 		p.RemainingFrames = life;
 		p.Kind = VPUFF_DUST;
+		p.IsVehicleDust = true;
 		p.Active = true;
 		Vfx_Push_Puff(p);
 	}

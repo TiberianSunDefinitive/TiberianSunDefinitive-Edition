@@ -19,6 +19,8 @@
 #include "spritefx.h"
 #include "cratemath.h"
 #include "florastruct.h"
+#include "plantglow.h"
+#include "plantmotion.h"
 #include "shapeset.h"
 #include "structlights.h"
 #include "veinowner.h"
@@ -30,6 +32,7 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "accessoptions.h"
+#include "anim.h"
 #include "animtype.h"
 #include "astar.h"
 #include "bgfxbackend.h"
@@ -40,6 +43,7 @@
 #include "crate.h"
 #include "devoptions.h"
 #include "draw.h"
+#include "empulse.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpupost.h"
@@ -49,6 +53,7 @@
 #include "infantry.h"
 #include "inline.h"
 #include "ion.h"
+#include "ionblast.h"
 #include "isotype.h"
 #include "lightcon.h"
 #include "map.h"
@@ -57,12 +62,18 @@
 #include "palette.h"
 #include "renderinterp.h"
 #include "rules.h"
+#include "scenario.h"
 #include "shaderfx.h"
 #include "shapeset.h"
+#include "signinterference.h"
 #include "structlights.h"
 #include "stimer.h"
 #include "tactical.h"
+#include "tc32/tc_registry.hpp"
+#include "tc_engine_glue.h"
+#include "terrainlight.h"
 #include "terrtype.h"
+#include "theatertraits.h"
 #include "tibflora.h"
 #include "unit.h"
 #include "unittype.h"
@@ -72,6 +83,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -104,6 +116,7 @@ namespace
 	float _ClockPrev = -1.0f;
 	float _Storm = 0.0f;			// 0 .. 1, smoothed over game frames.
 	float _FlutterPhase = 0.0f;		// Integrated, so a change of storm (a gust) speeds the sway up without jumping it.
+	float _WindX = 0.0f;			// The wind across the screen, as the shader has it.
 	GroundVar::PhaseClock _FlutterClock;
 	int _Serial = 0;				// Rendered frames that tagged something.
 	int _TacX = 0, _TacY = 0;		// This frame's scroll, and last frame's.
@@ -112,6 +125,9 @@ namespace
 	int _PrevTacW = 0, _PrevTacH = 0;
 	bool _HavePrevTac = false;
 	float _TibCrystalTag = 0.0f;	// Per-frame cached field crystal glow parameter.
+
+	// How far a cell lies along the wind (screen axes of the cell grid).
+	float Wind_Along(int cx, int cy);
 
 	float Game_Clock(void)
 	{
@@ -187,6 +203,7 @@ namespace
 		} else {
 			_FlutterPhase = float(_FlutterClock.Wrapped(_Clock, 6.283185307179586));
 		}
+		_WindX = wx;
 		put(0, _Clock, wx, wy, storm);
 		put(1, std::clamp(wet, 0.0f, 1.0f), std::clamp(rain, 0.0f, 1.0f), night, GpuFloaterLook::SWAY_PX);
 		put(2, GpuFoliageLook::SHIFT_PX, GpuFoliageLook::REF_H, GpuFoliageLook::BEND_EXP, GpuFoliageLook::MAX_SHIFT);
@@ -201,6 +218,8 @@ namespace
 		put(10, GpuVeinLook::AGIT_GAIN, GpuVeinLook::AGIT_STEPS, GpuFloaterLook::GLOW, GpuFloaterLook::CLEAR);
 		put(11, GpuVeinLook::BREATH_AMOUNT, GpuFloaterLook::FLASH, GpuVeinLook::EXCITE_SPEED, GpuVeinLook::EXCITE_AMOUNT - 1.0f);
 		put(12, GpuVeinLook::FLOW_SPEED, GpuVeinLook::FLOW_GAIN, GpuVeinLook::FLOW_NOISE_KEEP, GpuVeinLook::FLOW_GLOW);
+		put(13, GpuWaterfallLook::PICTURE_FOAM, GpuWaterfallLook::PICTURE_STREAK, GpuCrystalLook::SOIL, GpuCrystalLook::DEEP);
+		put(14, GpuCrystalLook::FACET_FROM, GpuCrystalLook::FACET_TO, GpuCrystalLook::RIM, GpuCrystalLook::FACET);
 		GpuSprite_Set_Fx_Frame(v);
 		float const glow = ((Viewdiag_Effects_Off() & VIEWDIAG_OFF_TIBERIUM_GLOW) != 0)
 			? 0.0f
@@ -236,9 +255,17 @@ void SpriteFx_Clear(bool tagged)
 
 namespace
 {
-	std::vector<signed char> _Sways;
-	int _SwayCount = -1;
-	void const * _SwayRules = nullptr;
+	struct MotionSlot
+	{
+		PlantMotion::Motion Usual;			// By the rule below.
+		PlantMotion::Motion Given;			// By the type's rules or the theatre's control file, where one of them says something.
+		bool IsGiven = false;
+		bool IsFlickering = false;
+	};
+	std::vector<MotionSlot> _Motions;
+	CCINIClass const * _MotionRules = nullptr;
+	int _MotionRevision = -1;
+	std::unordered_map<std::string, PlantMotion::Motion> _TheaterMotions;
 }
 
 /*
@@ -249,31 +276,148 @@ namespace
 **	(TiberiumFloraStage 1 or 2: blighted and crystallised trees). Rocks, boxes, ice floes, signs,
 **	lamp posts and the Tiberium trees therefore stand still. Nothing depends on a name.
 */
-bool SpriteFx_Type_Sways(TerrainTypeClass const & type)
+static bool Is_Vegetation(TerrainTypeClass const & type)
 {
+	return type.IsFlammable && !type.IsAnimated && !type.IsTiberiumSpawn && !type.IsVeinhole && !type.IsWaterBased && TiberiumFlora::Stage(&type) == 0;
+}
+
+
+static MotionSlot const & Motion_Slot(TerrainTypeClass const & type)
+{
+	static MotionSlot const _none = {};
 	int const count = TerrainTypes.Count();
-	if (_SwayCount != count || _SwayRules != static_cast<void const *>(RuleINI)) {
-		_Sways.assign(size_t(std::max(count, 0)), signed char(-1));
-		_SwayCount = count;
-		_SwayRules = static_cast<void const *>(RuleINI);
+	if (int(_Motions.size()) != count || _MotionRules != RuleINI || _MotionRevision != TiberiumFlora::Revision()) {
+		_MotionRules = RuleINI;
+		_MotionRevision = TiberiumFlora::Revision();
+		_Motions.assign(size_t(std::max(count, 0)), MotionSlot());
+		int ways[PlantMotion::WRITHE + 1] = {};
+		for (int i = 0; i < count; i++) {
+			TerrainTypeClass const * const one = TerrainTypes[i];
+			if (one == nullptr || one->IsVeinhole) {
+				continue;
+			}
+			MotionSlot & slot = _Motions[size_t(i)];
+			slot.Usual.How = Is_Vegetation(*one) ? PlantMotion::SWAY : PlantMotion::STILL;
+			slot.Given.How = slot.Usual.How;
+			if (RuleINI != nullptr) {
+				int const percent = RuleINI->Get_Int(one->Name(), "MotionAmount", 100);
+				slot.IsGiven = PlantMotion::Parse_Way(RuleINI->Get_String(one->Name(), "Motion"), slot.Given.How) || percent != 100;
+				slot.Given.Amount = PlantMotion::Amount_Of(percent);
+				slot.IsFlickering = RuleINI->Get_Bool(one->Name(), "Flickers", false);
+			}
+			auto const line = _TheaterMotions.find(one->Name());
+			if (line != _TheaterMotions.end()) {
+				slot.Given = line->second;
+				slot.IsGiven = true;
+			}
+			ways[slot.IsGiven ? slot.Given.How : slot.Usual.How]++;
+		}
+		DebugString("[MOTION] terrain types: %d stand still, %d sway, %d breathe, %d writhe; the theatre names %d\n",
+			ways[PlantMotion::STILL], ways[PlantMotion::SWAY], ways[PlantMotion::BREATHE], ways[PlantMotion::WRITHE], int(_TheaterMotions.size()));
 	}
 	int const id = int(type.HeapID);
-	if (id < 0 || id >= count) {
-		return false;
+	return (id >= 0 && id < count) ? _Motions[size_t(id)] : _none;
+}
+
+
+/// Do the type's rules or the theatre say how the picture that is shown moves?
+static bool Is_Motion_Given(TerrainTypeClass const & type)
+{
+	return Motion_Slot(type).IsGiven && Tc32_Sprite(static_cast<ShapeSet const *>(type.Get_Image_Data())) != nullptr;
+}
+
+
+PlantMotion::Motion SpriteFx_Motion(TerrainTypeClass const & type)
+{
+	return Is_Motion_Given(type) ? Motion_Slot(type).Given : Motion_Slot(type).Usual;
+}
+
+
+void SpriteFx_Read_Motion(CCINIClass const & ini, char const * theater)
+{
+	_TheaterMotions.clear();
+	_Motions.clear();
+	int const lines = ini.Entry_Count("Motion");
+	for (int i = 0; i < lines; i++) {
+		char const * const name = ini.Get_Entry("Motion", i);
+		PlantMotion::Motion motion;
+		if (name == nullptr) {
+			continue;
+		}
+		if (PlantMotion::Parse(ini.Get_String("Motion", name), motion)) {
+			_TheaterMotions[name] = motion;
+		} else {
+			DebugString("[MOTION] ERROR %s: the line of %s names no way to move\n", theater, name);
+		}
 	}
-	signed char & slot = _Sways[size_t(id)];
-	if (slot < 0) {
-		bool const sways = type.IsFlammable && !type.IsAnimated && !type.IsTiberiumSpawn && !type.IsVeinhole && !type.IsWaterBased
-			&& TiberiumFlora::Stage(&type) == 0;
-		slot = sways ? 1 : 0;
+}
+
+
+float SpriteFx_Lamp_Share(TerrainTypeClass const & type, int cx, int cy)
+{
+	if (!SpriteFx_Active() || !Motion_Slot(type).IsFlickering || IonStormClass::Render_Ion_Calm()
+		|| Tc32_Sprite(static_cast<ShapeSet const *>(type.Get_Image_Data())) == nullptr) {
+		return 1.0f;
 	}
-	return slot == 1;
+	return TerrainLight::Flicker(cx, cy, RenderInterp::Game_Seconds());
+}
+
+
+/// How far the wind bends the top of a plant aside, pixels: fs_gpusprite.sc Fx_Foliage_Shift at that height.
+static float Sway_Of_Top(int cx, int cy, float strength, float height)
+{
+	using L = GpuFoliageLook;
+	float const turn = 6.2831853f;
+	float const t = _Clock / L::GAME_FPS;
+	float const along = Wind_Along(cx, cy);
+	float const first = 0.5f + 0.5f * std::sin(turn * (along - t * L::GUST_SPEED) / L::GUST_WAVELENGTH);
+	float const second = 0.5f + 0.5f * std::sin(turn * (along - t * L::GUST_SPEED * 1.35f) / (L::GUST_WAVELENGTH * 0.38f) + 1.7f);
+	float gust = first + (second - first) * 0.3f;
+	gust = gust * gust * (3.0f - 2.0f * gust);
+	float const lean = _WindX * (L::LEAN + (1.0f - L::LEAN) * gust);
+	float const flutter = std::sin(Hash01(cx, cy) * TWO_PI + _FlutterPhase) * L::FLUTTER * (0.4f + 0.6f * gust);
+	float const bend = std::pow(std::max(height - L::FOOT_PX, 0.0f) / L::REF_H, L::BEND_EXP);
+	return std::clamp((lean + flutter) * (1.0f + L::STORM_GAIN * _Storm) * L::SHIFT_PX * strength * bend, -L::MAX_SHIFT, L::MAX_SHIFT);
+}
+
+
+float SpriteFx_Shadow_Pull(TerrainTypeClass const & type, int cx, int cy, ShapeSet const & shapes, int frame)
+{
+	using L = PlantMotion::Look;
+	if (!SpriteFx_Active() || Tc32_Sprite(&shapes) == nullptr) {
+		return 0.0f;
+	}
+	PlantMotion::Motion const motion = SpriteFx_Motion(type);
+	if (motion.How == PlantMotion::STILL) {
+		return 0.0f;
+	}
+	Ensure_Frame();
+	// Its foot is the middle of the canvas. From there the picture goes up and the shadow to the right.
+	float const height = float(shapes.Get_Height() / 2 - shapes.Get_Rect(frame).Y);
+	Rect const shadow = shapes.Get_Rect(frame + shapes.Get_Count() / 2);
+	float const length = float(shadow.X + shadow.Width - shapes.Get_Width() / 2);
+	if (height < 8.0f || length < 8.0f) {
+		return 0.0f;
+	}
+	float const turn = Hash01(cx, cy);
+	double const seconds = RenderInterp::Game_Seconds();
+	float pull = 0.0f;
+	if (motion.How == PlantMotion::BREATHE) {
+		pull = L::BREATH_TALLER * PlantMotion::Breath(turn, 1.0f, seconds) * motion.Amount;
+	} else if (motion.How == PlantMotion::WRITHE) {
+		pull = PlantMotion::Writhe(turn, 1.0f, seconds) * motion.Amount * height / length;
+	} else {
+		pull = Sway_Of_Top(cx, cy, motion.Amount, height) / length;
+	}
+	return std::clamp(L::SHADOW * pull, -0.08f, 0.08f);
 }
 
 
 bool SpriteFx_Tag_Foliage(TerrainTypeClass const & type, int cx, int cy)
 {
-	if (!SpriteFx_Active() || !SpriteFx_Type_Sways(type)) {
+	PlantMotion::Motion const motion = SpriteFx_Active() ? SpriteFx_Motion(type) : PlantMotion::Motion();
+	// The changed plants of the rules move with the effect of their crystals (SpriteFx_Tag_Flora).
+	if (motion.How == PlantMotion::STILL || TiberiumFlora::Stage(&type) > 0) {
 		return false;
 	}
 	Ensure_Frame();
@@ -293,7 +437,7 @@ bool SpriteFx_Tag_Foliage(TerrainTypeClass const & type, int cx, int cy)
 	float const along = sx * wx + sy * wy;
 	float const phase = Hash01(cx, cy) * TWO_PI;
 	float const strength = 1.0f + GpuFoliageLook::VARIATION * (2.0f * Hash01(cy + 7919, cx + 104729) - 1.0f);
-	GpuSprite_Set_Fx(GPU_FX_FOLIAGE, along, phase, strength);
+	GpuSprite_Set_Fx(GPU_FX_FOLIAGE, along, phase + GPU_FX_WAY_STEP * float(motion.How - PlantMotion::SWAY), strength * motion.Amount);
 	return true;
 }
 
@@ -363,6 +507,13 @@ bool SpriteFx_Tag_Waterfall(AnimTypeClass const & type, int cx, int cy, float op
 	float const alpha = (share >= 1.0f) ? 1.0f : (1.0f - std::pow(1.0f - o, share)) / o;
 	GpuSprite_Set_Fx(GPU_FX_WATERFALL, Hash01(cx, cy) * 64.0f, std::clamp(alpha, 0.0f, 1.0f), 0.0f);
 	return true;
+}
+
+
+int SpriteFx_Waterfall_Nearer(ShapeSet const & shapes)
+{
+	tc32::TcSprite const * const picture = Tc32_Sprite(&shapes);
+	return (picture != nullptr && Tc32_Is_Theater_Art(*picture)) ? GpuWaterfallLook::PICTURE_NEARER : 0;
 }
 
 
@@ -1477,7 +1628,7 @@ namespace
 		float const cx = (total > 0.0f) ? sx / total : float(w) * 0.5f;
 		float const cy = (total > 0.0f) ? sy / total : float(h) * 0.5f;
 		out.OffsetX = int(std::lround(float(ox) + cx));
-		out.OffsetY = int(std::lround(float(oy) + cy)) + type.YDrawFudge - (type.IsTiberiumSpawn ? 16 : 0);
+		out.OffsetY = int(std::lround(float(oy) + cy)) + type.Draw_Fudge() - (type.IsTiberiumSpawn ? 16 : 0);
 		// An animated type whose picture frames all keep frame 0's rectangle is a loop (BIGBLUE3's shimmer); frames that
 		// change shape are a one-shot the simulation plays (TIBTRE's spore puff).
 		int const frames = shapes->Get_Count() / 2;
@@ -1521,8 +1672,8 @@ namespace
 
 SpriteFxFlora const * SpriteFx_Flora(TerrainTypeClass const & type)
 {
-	if (!SpriteFx_Active()) {
-		return nullptr;
+	if (!SpriteFx_Active() || type.Is_Living()) {
+		return nullptr;		// A living plant's art brings its own light and is not of the theatre's palette.
 	}
 	int const count = TerrainTypes.Count();
 	if (_FloraCount != count || _FloraRules != static_cast<void const *>(RuleINI)) {
@@ -1549,6 +1700,91 @@ SpriteFxFlora const * SpriteFx_Flora(TerrainTypeClass const & type)
 }
 
 
+bool SpriteFx_Plants_By_Picture(void)
+{
+	return SpriteFx_Active() && Scen != nullptr && Theater_Traits(Scen->Theater).IsNightLamps;
+}
+
+
+SpriteFxPlantGlow const * SpriteFx_Plant_Glow(TerrainTypeClass const & type, float const (&night)[3])
+{
+	struct GlowSlot {
+		std::string Name;		// Art read anew can lie where other art lay.
+		tc32::TcSprite const * Art = nullptr;
+		SpriteFxPlantGlow Info = {};
+		float Rgb[3] = { 0.0f, 0.0f, 0.0f };
+		float Night[3] = { 0.0f, 0.0f, 0.0f };		// The haze was mixed under these colours.
+	};
+	static std::vector<GlowSlot> _slots;
+
+	int const id = int(type.HeapID);
+	if (id < 0 || type.IsVeinhole || !SpriteFx_Plants_By_Picture()) {
+		return nullptr;
+	}
+	ShapeSet const * const shapes = static_cast<ShapeSet const *>(type.Get_Image_Data());
+	tc32::TcSprite const * const art = (shapes != nullptr) ? Tc32_Sprite(shapes) : nullptr;
+	if (art == nullptr) {
+		return nullptr;
+	}
+	if (size_t(id) >= _slots.size()) {
+		_slots.resize(size_t(id) + 1);
+	}
+	GlowSlot & slot = _slots[size_t(id)];
+	if (slot.Art != art || slot.Name != art->name) {
+		slot.Art = art;
+		slot.Name = art->name;
+		slot.Info = SpriteFxPlantGlow();
+		slot.Night[1] = 0.0f;		// No night has this, so the haze is mixed below.
+		tc32::TcFrameRT const * const picture = art->GetFrame(0);
+		if (picture != nullptr && picture->present) {
+			float light = 0.0f, sx = 0.0f, sy = 0.0f;
+			float bright = 0.0f;
+			float shade = 0.0f;
+			float glowing[3] = { 0.0f, 0.0f, 0.0f };
+			float dark[3] = { 0.0f, 0.0f, 0.0f };
+			for (int y = 0; y < picture->h; y++) {
+				for (int x = 0; x < picture->w; x++) {
+					tc32::TcTexel const & t = picture->texels[size_t(y) * size_t(picture->w) + size_t(x)];
+					float const k = float(t.emissive) * float(t.a) / (255.0f * 255.0f);
+					light += k;
+					sx += k * (float(x) + 0.5f);
+					sy += k * (float(y) + 0.5f);
+					float const b = k * float(t.emissive) / 255.0f;		// The brightest spots give the light its colour.
+					float const d = std::max(0.0f, 1.0f - float(t.emissive) / (255.0f * PlantGlow::LIT)) * float(t.a) / 255.0f;
+					bright += b;
+					shade += d;
+					int const texel[3] = { t.r, t.g, t.b };
+					for (int c = 0; c < 3; c++) {
+						glowing[c] += b * float(texel[c]) / 255.0f;
+						dark[c] += d * float(texel[c]) / 255.0f;
+					}
+				}
+			}
+			slot.Info.Weight = PlantGlow::Weight(light, TiberiumFlora::Stage(&type) == 1);
+			if (slot.Info.Weight > 0) {
+				for (int c = 0; c < 3; c++) {
+					glowing[c] /= bright;
+					dark[c] = (shade > 0.0f) ? dark[c] / shade : 0.0f;
+				}
+				PlantGlow::Colour(glowing, dark, slot.Rgb);
+				PlantGlow::Mix(slot.Rgb, slot.Info.Mix);
+				slot.Info.OffsetX = int(std::lround(float(picture->x - shapes->Get_Width() / 2) + sx / light));
+				slot.Info.OffsetY = int(std::lround(float(picture->y - shapes->Get_Height() / 2) + sy / light)) + type.Draw_Fudge() - ((type.IsTiberiumSpawn && !type.Is_Living()) ? 16 : 0);
+			}
+		}
+	}
+	if (slot.Info.Weight > 0 && std::fabs(night[0] - slot.Night[0]) + std::fabs(night[1] - slot.Night[1]) + std::fabs(night[2] - slot.Night[2]) > 0.01f) {
+		float rgb[3];
+		for (int c = 0; c < 3; c++) {
+			slot.Night[c] = night[c];
+			rgb[c] = slot.Rgb[c] * night[c];
+		}
+		PlantGlow::Mix(rgb, slot.Info.HazeMix, PlantGlow::HAZE_RGB);
+	}
+	return &slot.Info;
+}
+
+
 bool SpriteFx_Tag_Flora(TerrainTypeClass const & type, int cx, int cy, bool idle)
 {
 	SpriteFxFlora const * flora = SpriteFx_Flora(type);
@@ -1564,6 +1800,14 @@ bool SpriteFx_Tag_Flora(TerrainTypeClass const & type, int cx, int cy, bool idle
 	bool const breathes = idle && (flora->Form == 1 || flora->Form == 2);
 	float const amp = breathes ? std::clamp((flora->Form == 1 ? GpuFloraLook::BREATH_POD : GpuFloraLook::BREATH_STALK) * vary, 0.0f, GpuFloraLook::BREATH_MAX) : 0.0f;
 	float const pod = breathes ? float(flora->Form) : 0.0f;
+	if (idle && flora->LoopFrames == 0 && Is_Motion_Given(type)) {
+		// As its rules or the theatre want it, in place of the sway and the breath above.
+		PlantMotion::Motion const motion = SpriteFx_Motion(type);
+		float const strength = (motion.How != PlantMotion::STILL) ? std::clamp(motion.Amount * vary, 0.0f, 1.25f) : 0.0f;
+		GpuSprite_Set_Fx(GPU_FX_FLORA, Wind_Along(cx, cy), phase + 8.0f * float(flora->Mask) + GPU_FX_WAY_STEP * float(std::max(motion.How - PlantMotion::SWAY, 0)),
+			std::round(strength * 200.0f) + 256.0f * std::round(glow * 255.0f));
+		return true;
+	}
 	GpuSprite_Set_Fx(GPU_FX_FLORA, Wind_Along(cx, cy), phase + 8.0f * float(flora->Mask) + 32.0f * pod,
 		std::round(sway * 200.0f) + 256.0f * std::round(glow * 255.0f) + 65536.0f * std::round(amp * 4000.0f));
 	return true;
@@ -1892,7 +2136,7 @@ void SpriteFx_Draw_Crate_Ghosts(void)
 		GpuSprite_Set_Fx(GPU_FX_CRATE, static_cast<float>(g.Mode), prog, seed);
 		Draw_Shape(
 			*LogicalSurface,
-			*cellref.Drawer,
+			*otype->Ground_Drawer(cellref.Drawer),
 			shape,
 			g.Data,
 			point,
@@ -1906,4 +2150,68 @@ void SpriteFx_Draw_Crate_Ghosts(void)
 		SpriteFx_Clear(true);
 	}
 }
+
+
+bool SpriteFx_Tag_Sign_Interference(AnimClass const & anim, BuildingClass const * owner)
+{
+	if (!SpriteFx_Active() || anim.Class == NULL) {
+		return false;
+	}
+	bool const is_screen = anim.Class->IsScreenNoise;
+	bool const is_neon = anim.Class->IsNeonFlicker;
+	if (!is_screen && !is_neon) {
+		return false;
+	}
+
+	Coord const where = (owner != NULL) ? owner->Center_Coord() : anim.Center_Coord();
+	Cell const cell = where.As_Cell();
+
+	SignInterference::Inputs in;
+	in.IonStormActive = IonStormClass::Is_Ion_Storm_Active();
+	in.IonLevel = IonStormClass::Weather_Ion_Level();
+	in.BuildingStunFrames = (owner != NULL) ? owner->StunDuration : 0;
+
+	for (int i = 0; i < IonBlastClass::IonBlasts.Count(); i++) {
+		Coord bpos;
+		int blife = 0;
+		if (IonBlastClass::Fetch_Render_State(i, bpos, blife)) {
+			float const dx = static_cast<float>(bpos.X - where.X) / static_cast<float>(CELL_LEPTON_W);
+			float const dy = static_cast<float>(bpos.Y - where.Y) / static_cast<float>(CELL_LEPTON_H);
+			float const d = std::sqrt(dx * dx + dy * dy);
+			if (d < in.IonBlastDistCells) {
+				in.IonBlastDistCells = d;
+			}
+		}
+	}
+
+	for (int i = 0; i < EMPulseClass::EMPulses.Count(); i++) {
+		EMPulseClass const * pulse = EMPulseClass::EMPulses[i];
+		if (pulse == NULL || pulse->Radius_Cells() <= 0) {
+			continue;
+		}
+		Cell const pcell = pulse->Center_Cell();
+		float const dx = static_cast<float>(pcell.X - cell.X);
+		float const dy = static_cast<float>(pcell.Y - cell.Y);
+		float const d = std::sqrt(dx * dx + dy * dy);
+		if (d < in.EmpDistCells) {
+			in.EmpDistCells = d;
+			in.EmpSpreadCells = static_cast<float>(pulse->Radius_Cells());
+		}
+	}
+
+	SignInterference::State const st = SignInterference::Evaluate(in);
+	if (st.Strength <= 0.01f) {
+		return false;
+	}
+
+	Ensure_Frame();
+	int const mode = is_screen ? SignInterference::MODE_SCREEN_NOISE : SignInterference::MODE_NEON_FLICKER;
+	bool const reduce = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
+	float const packed = SignInterference::Pack_Param(st, reduce);
+	int const id_salt = (owner != NULL) ? owner->ID : static_cast<int>(anim.Class->HeapID);
+	float const seed = Hash01(cell.X * 17 + (id_salt & 255), cell.Y * 31 + ((id_salt >> 8) & 255));
+	GpuSprite_Set_Fx(GPU_FX_SIGN_FX, static_cast<float>(mode), packed, seed);
+	return true;
+}
+
 

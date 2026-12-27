@@ -9,6 +9,9 @@
 
 #include "ambience.h"
 #include "announceduckgame.h"
+#include "birdmath.h"
+#include "gpubirds.h"
+#include "gpucrowds.h"
 
 #include "_infantr.h"
 #include "aircraft.h"
@@ -27,6 +30,7 @@
 #include "ccfile.h"
 #include "ccini.h"
 #include "clockface.h"
+#include "creekset.h"
 #include "dsaudio.h"
 #include "cell.h"
 #include "dbgprint.h"
@@ -39,14 +43,21 @@
 #include "hudaudiologic.h"
 #include "infantry.h"
 #include "infatype.h"
+#include "inline.h"
 #include "ion.h"
 #include "isotype.h"
 #include "latgensets.h"
 #include "lifesound.h"
+#include "mapgen.h"
 #include "movie.h"
+#include "narrowhigh.h"
 #include "observerzoom.h"
 #include "overlay.h"
 #include "overtype.h"
+#include "railfx.h"
+#include "railtraffic.h"
+#include "roadtraffic.h"
+#include "simcrowd.h"
 #include "reversemove.h"
 #include "scenario.h"
 #include "shellscreen.h"
@@ -55,7 +66,9 @@
 #include "terrain.h"
 #include "terrtype.h"
 #include "theme.h"
+#include "tibflora.h"
 #include "tiberium.h"
+#include "tube.hh"
 #include "unit.h"
 #include "unitactivity.h"
 #include "unitchatter.h"
@@ -69,6 +82,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -181,6 +195,8 @@ struct Cluster {
 	Coord Pos;
 	float Intensity;
 	float Level;
+	float GainMul = 1.0f;
+	float PitchMul = 1.0f;
 	int Count;
 	float Score;
 	int Surface;
@@ -258,6 +274,20 @@ unsigned long Wall_Ms(void)
 	return(GetTickCount());
 }
 
+struct TrainTrack {
+	bool Known = false;
+	bool InLocalRadar = false;
+	int Tube = TUBE_NONE;
+	float LastSpeed = 0.0f;
+	bool HasHorn = false;
+	unsigned long LastHornMs = 0;
+	bool HasBrake = false;
+	unsigned long LastBrakeMs = 0;
+	long Seen = 0;
+};
+std::unordered_map<uint32_t, TrainTrack> _TrainTracks;
+RailFX::EventLimiter _RailLimiter;
+
 struct Happening {
 	int Kind;
 	Coord At;
@@ -314,7 +344,7 @@ unsigned _IdleSeed = 0x517CC1B7u;	// Presentation only; the simulation's random 
 char const * const _EnvProfile[EnvSound::KIND_COUNT] = {
 	"Env_Shore", "Env_River", "Env_Sea", "Env_Fall", "Env_Tiberium", "Env_TiberiumBlue",
 	"Env_Vein", "Env_Veinhole", "Env_Flora", "Env_Mold",
-	"Env_Swamp", "Env_Cave", "Env_TreesDay", "Env_Ice", "Env_Sand"
+	"Env_Swamp", "Env_Cave", "Env_TreesDay", "Env_Ice", "Env_Sand", "Env_UrbanDay", "Env_Shrine"
 };
 char const * const _EnvFamilyName[EnvSound::FAMILY_COUNT] = { "Water", "Fall", "Tiberium", "Contaminated", "Biome" };
 uint16_t const ENV_VOID = 0xFFFF;		// Static code of a place with no cell.
@@ -323,6 +353,8 @@ uint16_t const ENV_SWAMP = 0x0200;		// Static flag: a swamp / green-goop tile.
 uint16_t const ENV_CAVE = 0x0400;		// Static flag: a water cave mouth tile.
 uint16_t const ENV_ICE = 0x0800;		// Static flag: a snow-theater ice sheet tile.
 uint16_t const ENV_SAND = 0x1000;		// Static flag: a desert sand tile.
+uint16_t const ENV_CREEK = 0x2000;		// Static flag: a piece of a creek, small water.
+uint16_t const ENV_MOUNTAIN = 0x4000;	// Static flag: a cell of a mountain a fall or a spring runs down.
 
 struct EnvMap {
 	bool Built = false;
@@ -344,8 +376,9 @@ std::array<std::vector<EnvSound::Voice>, EnvSound::FAMILY_COUNT> _EnvVoice;
 VoiceMap _EnvSounds;				// Environment beds, by voice.
 VoiceMap _EnvLayers;				// Surf and flies added on top of a bed.
 VoiceMap _EnvDetails;				// Zoomed-in radiation scintillation and coastal gull layers.
-std::unordered_map<void const *, bool> _FloraCache;
+std::unordered_map<void const *, EnvSound::Plant> _PlantCache;
 std::vector<std::string> _EnvFlora = { "FONA" };	// Terrain type name prefixes heard as Tiberium flora.
+std::vector<std::string> _TheaterFlora;	// More of them, named by the loaded theater.
 int _EnvCap[EnvSound::FAMILY_COUNT] = { 2, 1, 2, 1, 2 };
 float _EnvLevel[EnvSound::FAMILY_COUNT] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.7f };
 float _EnvHalf[EnvSound::FAMILY_COUNT] = { 40.0f, 4.0f, 24.0f, 12.0f, 24.0f };
@@ -400,8 +433,74 @@ std::vector<std::string> Split(std::string const & value)
 /// [Units]: "TYPE=LoopProfile,StartProfile,StopProfile,Pitch,T|W".
 /// [Infantry]: "TYPE=FixedStepProfile,Pitch,Level"; a profile of "none" silences the type.
 /// </summary>
+void On_Rail_Traffic_Event(RailTraffic::EventKind kind, Coord const & at)
+{
+	switch (kind) {
+		case RailTraffic::EventKind::Horn:
+			Ambience::Event(Ambience::EVENT_TRAIN_HORN, at);
+			break;
+		case RailTraffic::EventKind::CrossingBell:
+			Ambience::Event(Ambience::EVENT_TRAIN_CROSSING_BELL, at);
+			break;
+		case RailTraffic::EventKind::Brake:
+			Ambience::Event(Ambience::EVENT_TRAIN_BRAKE, at);
+			break;
+	}
+}
+
+void On_Road_Traffic_Event(RoadTraffic::EventKind kind, Coord const & at)
+{
+	switch (kind) {
+		case RoadTraffic::EventKind::PoliceSiren:
+			Ambience::Event(Ambience::EVENT_ROAD_SIREN_POLICE, at);
+			break;
+		case RoadTraffic::EventKind::FireSiren:
+			Ambience::Event(Ambience::EVENT_ROAD_SIREN_FIRE, at);
+			break;
+		case RoadTraffic::EventKind::AmbulanceSiren:
+			Ambience::Event(Ambience::EVENT_ROAD_SIREN_AMBULANCE, at);
+			break;
+		case RoadTraffic::EventKind::Horn:
+			Ambience::Event(Ambience::EVENT_ROAD_HORN, at);
+			break;
+		case RoadTraffic::EventKind::WaterSpray:
+			Ambience::Event(Ambience::EVENT_ROAD_WATER_SPRAY, at);
+			break;
+		case RoadTraffic::EventKind::TriageChime:
+			Ambience::Event(Ambience::EVENT_ROAD_TRIAGE_CHIME, at);
+			break;
+		case RoadTraffic::EventKind::CivicLockdown:
+			Ambience::Event(Ambience::EVENT_ROAD_CIVIC_LOCKDOWN, at);
+			break;
+	}
+}
+
+void On_Sim_Crowd_Event(SimCrowd::EventKind kind, Coord const & at)
+{
+	switch (kind) {
+		case SimCrowd::EventKind::CrowdPanic:
+			Ambience::Event(Ambience::EVENT_ROAD_CROWD_PANIC, at);
+			break;
+		case SimCrowd::EventKind::CrosswalkChime:
+			Ambience::Event(Ambience::EVENT_ROAD_CROSSWALK_CHIME, at);
+			break;
+	}
+}
+
+void Bind_Rail_Event_Sink(void)
+{
+	static bool _Bound = false;
+	if (!_Bound) {
+		RailTraffic::Set_Event_Sink(On_Rail_Traffic_Event);
+		RoadTraffic::Set_Event_Sink(On_Road_Traffic_Event);
+		SimCrowd::Set_Event_Sink(On_Sim_Crowd_Event);
+		_Bound = true;
+	}
+}
+
 void Load(void)
 {
+	Bind_Rail_Event_Sink();
 	_Loaded = true;
 	_Sounds.clear();
 	_ByType.clear();
@@ -517,7 +616,7 @@ void Load(void)
 	for (int f = 0; f < EnvSound::FAMILY_COUNT; f++) {
 		_EnvVoice[f].assign(size_t(_EnvCap[f]) * 2, EnvSound::Voice());
 	}
-	_FloraCache.clear();
+	_PlantCache.clear();
 	_EnvMap = EnvMap();
 
 	/*
@@ -599,6 +698,10 @@ int Surface_At(Coord const & at, bool on_bridge)
 	if (Overlay_Is_Any_Low_Bridge(cell.Overlay)) return(SURF_WOOD);
 	if (cell.Overlay == OVERLAY_VEINS || cell.Land_Type() == LAND_WEEDS) return(SURF_VEIN);
 	int const surf = Land_Surface(cell.Land_Type());
+	if (LastTheater == THEATER_TOKYO && surf == SURF_GRASS && cell.ITType >= ISOTILE_FIRST && cell.ITType < IsometricTileTypes.Count()
+		&& !IsometricTileTypes[cell.ITType]->IsAllowBuilding) {
+		return(SURF_CONCRETE);
+	}
 	if ((surf == SURF_GRASS || surf == SURF_DIRT) && Spatial.Has_Profile("Step_Mud")) {
 		float wet = 0.0f, rain = 0.0f, snow = 0.0f, dust = 0.0f;
 		IonStormClass::Render_Surface_State(wet, rain, snow, dust);
@@ -617,6 +720,9 @@ int Ground_Under(Coord const & at)
 	CellClass const & cell = Map[at];
 	if (cell.ITType != ISOTILE_NONE && cell.ITType < IsometricTileTypes.Count()) {
 		int const surface = Land_Surface(IsometricTileTypes[cell.ITType]->Land_Type(cell.SubTile));
+		if (LastTheater == THEATER_TOKYO && surface == SURF_GRASS && !IsometricTileTypes[cell.ITType]->IsAllowBuilding) {
+			return(SURF_CONCRETE);
+		}
 		if (surface != SURF_TIBERIUM && surface != SURF_VEIN) return(surface);
 	}
 	return(LastTheater == THEATER_SNOW ? SURF_SNOW : SURF_GRASS);
@@ -826,6 +932,155 @@ bool Turret_Rotating(AircraftClass const *) { return(false); }
 bool Is_Heavy_Turret(UnitClass const * u) { return(u->Class->MaxStrength >= 450); }
 bool Is_Heavy_Turret(AircraftClass const *) { return(false); }
 
+bool Is_Train_Unit(UnitClass const * u) { return(u->Class->IsTrain); }
+bool Is_Train_Unit(AircraftClass const *) { return(false); }
+
+bool Is_Locomotive_Unit(UnitClass const * u)
+{
+	if (!u->Class->IsTrain) return(false);
+	if (u->Class->HeapID == UNIT_LOCOMOTIVE) return(true);
+	char const * name = u->Class->Name();
+	if (name != NULL && (_stricmp(name, "LOCOMOTIVE") == 0
+		|| _stricmp(name, "TKSHNK") == 0
+		|| _stricmp(name, "TKCOMM") == 0
+		|| _stricmp(name, "TKMAINT") == 0)) {
+		return(true);
+	}
+	bool const is_towed_car = (name != NULL && (_stricmp(name, "TRAINCAR") == 0
+		|| _stricmp(name, "CARGOCAR") == 0
+		|| _stricmp(name, "TKPASS") == 0
+		|| _stricmp(name, "TKDOUB") == 0
+		|| _stricmp(name, "TKCONT") == 0
+		|| _stricmp(name, "TKTANK") == 0
+		|| _stricmp(name, "TKARMD") == 0));
+	return(!u->IsFollowing && !is_towed_car);
+}
+
+bool Is_Grade_Crossing_Cell(Cell const & cell_id)
+{
+	if (!Map.In_Radar(cell_id)) return(false);
+	CellClass const & cell = Map[cell_id];
+	if (Overlay_Is_Elevated_Rail(cell.Overlay)) return(false);
+	bool const is_rail = (cell.Land_Type() == LAND_RAILROAD)
+		|| (cell.Overlay >= OVERLAY_TRAIN_FIRST && cell.Overlay <= OVERLAY_TRAIN_LAST);
+	if (!is_rail) return(false);
+	static int const ox[4] = { 1, -1, 0, 0 };
+	static int const oy[4] = { 0, 0, 1, -1 };
+	for (int d = 0; d < 4; ++d) {
+		Cell const nb(static_cast<short>(cell_id.X + ox[d]), static_cast<short>(cell_id.Y + oy[d]));
+		if (Map.In_Radar(nb) && Map[nb].Land_Type() == LAND_ROAD) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+void Observe_Train_Unit(UnitClass const * u, Coord const & at, bool visible, bool in_reach, bool under_way, long frame, unsigned long now_ms, float & gain_mul, float & pitch_mul)
+{
+	gain_mul = 1.0f;
+	pitch_mul = 1.0f;
+	if (!u->Class->IsTrain) return;
+
+	bool const is_loco = Is_Locomotive_Unit(u);
+	Cell const cell_id = at.As_Cell();
+	bool const valid_cell = Map.In_Radar(cell_id);
+	bool const in_local = valid_cell && Map.In_Local_Radar(cell_id, true);
+	bool const in_tunnel = (u->CurrentTube >= TUBE_FIRST);
+	bool near_tunnel = false;
+	bool on_rail_bridge = u->IsOnBridge;
+	if (valid_cell) {
+		CellClass const & cell = Map[cell_id];
+		if (!on_rail_bridge) {
+			on_rail_bridge = NarrowHigh::Is_Rail_Deck(cell) || cell.Is_Overlay_Rail_Bridge();
+		}
+		if (!in_tunnel) {
+			if (cell.Land_Type() == LAND_TUNNEL) {
+				near_tunnel = true;
+			} else {
+				static int const ox[4] = { 1, -1, 0, 0 };
+				static int const oy[4] = { 0, 0, 1, -1 };
+				for (int d = 0; d < 4; ++d) {
+					Cell const nb(static_cast<short>(cell_id.X + ox[d]), static_cast<short>(cell_id.Y + oy[d]));
+					if (Map.In_Radar(nb) && Map[nb].Land_Type() == LAND_TUNNEL) {
+						near_tunnel = true;
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	float const speed01 = under_way ? std::clamp(static_cast<float>(u->Speed), 0.0f, 1.0f) : 0.0f;
+	RailFX::AcousticMix const mix = RailFX::Combine_Train_Mix(is_loco, speed01, on_rail_bridge, in_tunnel, near_tunnel);
+	gain_mul = mix.Gain;
+	pitch_mul = mix.Pitch;
+
+	TrainTrack & tt = _TrainTracks[static_cast<uint32_t>(u->ID)];
+	if (is_loco && tt.Known && visible && in_reach) {
+		bool const horn_ready = !tt.HasHorn || (now_ms >= tt.LastHornMs && (now_ms - tt.LastHornMs) >= RailFX::HORN_UNIT_COOLDOWN_MS);
+		bool const entered_map = !tt.InLocalRadar && in_local;
+		bool const exited_tunnel = (tt.Tube >= TUBE_FIRST) && !in_tunnel;
+		if ((entered_map || exited_tunnel) && horn_ready) {
+			Ambience::Event(Ambience::EVENT_TRAIN_HORN, at);
+			tt.HasHorn = true;
+			tt.LastHornMs = now_ms;
+		}
+
+		bool const brake_ready = !tt.HasBrake || (now_ms >= tt.LastBrakeMs && (now_ms - tt.LastBrakeMs) >= RailFX::BRAKE_UNIT_COOLDOWN_MS);
+		if (tt.LastSpeed >= 0.30f && speed01 <= 0.05f && !in_tunnel && brake_ready) {
+			Ambience::Event(Ambience::EVENT_TRAIN_BRAKE, at);
+			tt.HasBrake = true;
+			tt.LastBrakeMs = now_ms;
+		}
+
+		if (under_way && speed01 > 0.02f && !in_tunnel && valid_cell) {
+			Coord const ahead = Move_Coord(at, u->PrimaryFacing.Current(), CELL_LEPTON);
+			float const dir_x = static_cast<float>(ahead.X - at.X);
+			float const dir_y = static_cast<float>(ahead.Y - at.Y);
+			bool found_crossing = false;
+			int const r = RailFX::CROSSING_APPROACH_CELLS;
+			for (int dy = -r; dy <= r && !found_crossing; ++dy) {
+				for (int dx = -r; dx <= r; ++dx) {
+					int const cx = static_cast<int>(cell_id.X) + dx;
+					int const cy = static_cast<int>(cell_id.Y) + dy;
+					if (!RailFX::Is_Approaching_Crossing(cell_id.X, cell_id.Y, dir_x, dir_y, speed01, cx, cy, r)) {
+						continue;
+					}
+					Cell const cross_cell(static_cast<short>(cx), static_cast<short>(cy));
+					if (!Is_Grade_Crossing_Cell(cross_cell)) {
+						continue;
+					}
+					Coord const cross_coord = Map[cross_cell].Cell_Coord();
+					if (Map.Is_Shrouded_Apparent(cross_coord) || Map.Is_Fogged_Apparent(cross_coord)) {
+						continue;
+					}
+					Ambience::Event(Ambience::EVENT_TRAIN_CROSSING_BELL, cross_coord);
+					bool const approach_horn_ready = !tt.HasHorn || (now_ms >= tt.LastHornMs && (now_ms - tt.LastHornMs) >= RailFX::HORN_UNIT_COOLDOWN_MS);
+					if (approach_horn_ready) {
+						Ambience::Event(Ambience::EVENT_TRAIN_HORN, at);
+						tt.HasHorn = true;
+						tt.LastHornMs = now_ms;
+					}
+					found_crossing = true;
+					break;
+				}
+			}
+		}
+	}
+
+	tt.Known = true;
+	tt.InLocalRadar = in_local;
+	tt.Tube = u->CurrentTube;
+	tt.LastSpeed = speed01;
+	tt.Seen = frame;
+}
+
+void Observe_Train_Unit(AircraftClass const *, Coord const &, bool, bool, bool, long, unsigned long, float & gain_mul, float & pitch_mul)
+{
+	gain_mul = 1.0f;
+	pitch_mul = 1.0f;
+}
+
 
 /// <summary>
 /// Vehicles and aircraft: an engine loop per group that follows speed and settles on the
@@ -856,24 +1111,27 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 		**	silent for everybody, the owner included, and so is anything the player cannot see.
 		*/
 		bool const under = !air && !u->Not_Underground();
-		if (under) {
-			if (!ally) continue;
-		} else {
-			if (u->Cloak != UNCLOAKED || u->Visual_Character() != VISUAL_NORMAL) continue;
-			if (Map.Is_Shrouded_Apparent(at) || Map.Is_Fogged_Apparent(at)) continue;
-		}
+		bool const visible = under
+			? ally
+			: (u->Cloak == UNCLOAKED && u->Visual_Character() == VISUAL_NORMAL && !Map.Is_Shrouded_Apparent(at) && !Map.Is_Fogged_Apparent(at));
 
 		float dx, dy;
 		Outside_View(at, dx, dy);
 		bool const on_screen = (dx <= 0.0f && dy <= 0.0f);
 		bool const in_reach = (dx <= (float)_ScreenMargin && dy <= (float)_ScreenMargin);
+		bool const under_way = UnitActivity::Under_Way(u);
+
+		float train_gain_mul = 1.0f;
+		float train_pitch_mul = 1.0f;
+		if (!air && Is_Train_Unit(u)) {
+			Observe_Train_Unit(u, at, visible, in_reach, under_way, frame, now_ms, train_gain_mul, train_pitch_mul);
+		}
+		if (!visible) continue;
 
 		if (on_screen && !under && Options.IsFoleyDestruction && Turret_Rotating(u) && now_ms - _LastTurretServoMs >= 650ul) {
 			Play(Is_Heavy_Turret(u) ? "Turret_ServoHeavy" : "Turret_ServoLight", at, master * side * 0.45f, 1.0f);
 			_LastTurretServoMs = now_ms;
 		}
-
-		bool const under_way = UnitActivity::Under_Way(u);
 
 		/*
 		**	Walkers: gathered here, stepped below.
@@ -971,6 +1229,8 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 				c.Count++;
 				c.Intensity = std::max(c.Intensity, intensity);
 				c.Level = std::max(c.Level, level * side);
+				c.GainMul = std::max(c.GainMul, train_gain_mul);
+				if (train_pitch_mul != 1.0f) c.PitchMul = train_pitch_mul;
 				if (c.Work == 0 && work != 0) c.Work = work;
 				if (u->IsSelected) c.Score += 0.5f;
 				joined = true;
@@ -985,6 +1245,8 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 		c.Pos = at;
 		c.Intensity = intensity;
 		c.Level = level * side;
+		c.GainMul = train_gain_mul;
+		c.PitchMul = train_pitch_mul;
 		c.Count = 1;
 		c.Score = level + (on_screen ? 1.0f : 0.0f) + (u->IsSelected ? 2.0f : 0.0f) + (own ? 1.0f : (ally ? 0.5f : 0.0f)) + intensity * 0.5f;
 		c.Surface = air ? SURF_GRASS : Surface_At(at, u->IsOnBridge);
@@ -1014,7 +1276,10 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 			if (!def.Under.empty()) Sustain(engines, c.Leader, 1000 + c.Sound, def.Under, c.Pos, c.Intensity, gain, 1.0f);
 			continue;
 		}
-		Sustain(engines, c.Leader, c.Sound, def.Loop, c.Pos, c.Intensity, gain, def.Pitch);
+		float const engine_gain = gain * c.GainMul;
+		if (engine_gain > 0.005f) {
+			Sustain(engines, c.Leader, c.Sound, def.Loop, c.Pos, c.Intensity, engine_gain, def.Pitch * c.PitchMul);
+		}
 
 		if (!air) {
 			if (c.Work != 0) {
@@ -1453,7 +1718,7 @@ void Scan_Weather(unsigned long now_ms, float master)
 	if (atmo_kind == Atmosphere::KIND_SLEET && atmo_level > 0.05f) {
 		Sustain(_Weather, &_owners[5], 12, "Weather_Sleet", centre, atmo_level, gain * 0.85f, 1.0f);
 	}
-	if (atmo_kind == Atmosphere::KIND_ION_CHARGE && atmo_level > 0.05f) {
+	if ((atmo_kind == Atmosphere::KIND_ION_CHARGE || atmo_kind == Atmosphere::KIND_OLIVE_CHARGE) && atmo_level > 0.05f) {
 		Sustain(_Weather, &_owners[6], 13, "Weather_IonCharge", centre, atmo_level, gain * 0.80f, 1.0f);
 	}
 	Sweep(_Weather);
@@ -1493,6 +1758,23 @@ void Scan_Weather(unsigned long now_ms, float master)
 bool In_Tile_Set(IsometricTileType type, IsometricTileType first, int count)
 {
 	return(first != ISOTILE_INVALID && type >= first && type < first + count);
+}
+
+
+/// Is this cell part of a mountain a waterfall or a spring runs down?
+bool Env_Mountain_Fall(CellClass const & cell, std::vector<bool> const & flowing)
+{
+	int const place = (int)cell.ITType - (int)IsometricTileTypeClass::MountainSet;
+	return(place >= 0 && place < (int)flowing.size() && flowing[(size_t)place]);
+}
+
+
+/// The sound of a creek's cell, KIND_NONE for any other: it runs like a river, two of its pieces fall.
+uint8_t Env_Creek(CellClass const & cell)
+{
+	int const tile = (int)cell.ITType;
+	if (!RMG_Has_Undergrowth() || !CreekSet::Is_Running(tile, cell.SubTile)) return((uint8_t)EnvSound::KIND_NONE);
+	return((uint8_t)(CreekSet::Is_Fall(tile) ? EnvSound::KIND_FALL : EnvSound::KIND_RIVER));
 }
 
 
@@ -1563,17 +1845,18 @@ bool Env_Is_Daytime(void)
 }
 
 
-bool Env_Is_Flora(TerrainTypeClass const * type)
+EnvSound::Plant Env_Plant(TerrainTypeClass const * type)
 {
-	auto cached = _FloraCache.find(type);
-	if (cached != _FloraCache.end()) return(cached->second);
-	bool flora = type->IsTiberiumSpawn;
+	auto cached = _PlantCache.find(type);
+	if (cached != _PlantCache.end()) return(cached->second);
 	std::string const name = Upper(type->Name());
-	for (std::string const & prefix : _EnvFlora) {
-		if (name.compare(0, prefix.size(), prefix) == 0) flora = true;
-	}
-	_FloraCache[type] = flora;
-	return(flora);
+	auto const is_named = [&name](std::string const & prefix) { return(name.compare(0, prefix.size(), prefix) == 0); };
+	bool const covered = RMG_Has_Undergrowth();
+	EnvSound::Plant const plant = EnvSound::Plant_Of(type->IsTiberiumSpawn
+			|| std::any_of(_EnvFlora.begin(), _EnvFlora.end(), is_named) || std::any_of(_TheaterFlora.begin(), _TheaterFlora.end(), is_named),
+		type->IsFlammable && !type->IsWaterBased, covered, covered ? TiberiumFlora::Stage(type) : 0, covered && type->Occupation_Bits(LastTheater) == 0);
+	_PlantCache[type] = plant;
+	return(plant);
 }
 
 
@@ -1586,6 +1869,7 @@ void Env_Build(void)
 	EnvMap & m = _EnvMap;
 	m = EnvMap();
 	m.Built = true;
+	_PlantCache.clear();
 	m.Name = Scen != NULL ? Scen->ScenarioName : "";
 	m.Area = Map.MapRect;
 	m.Theater = (int)LastTheater;
@@ -1608,16 +1892,20 @@ void Env_Build(void)
 
 	std::vector<uint8_t> ground(size_t(m.W) * size_t(m.H), EnvSound::GROUND_VOID);
 	std::vector<uint8_t> kinds;
+	std::vector<bool> const flowing = RMG_Flowing_Mountains();
 	m.Static.assign(ground.size(), ENV_VOID);
 	for (int y = 0; y < m.H; y++) {
 		for (int x = 0; x < m.W; x++) {
 			Cell const where(m.X0 + x, m.Y0 + y);
 			if (!Map.Is_Valid(where)) continue;
 			CellClass const & cell = Map[where];
-			ground[size_t(y) * size_t(m.W) + size_t(x)] = Env_Ground(cell);
+			bool const is_mountain_fall = Env_Mountain_Fall(cell, flowing);
+			ground[size_t(y) * size_t(m.W) + size_t(x)] = is_mountain_fall ? (uint8_t)EnvSound::GROUND_FALL : Env_Ground(cell);
 			uint16_t flags = 0;
+			if (is_mountain_fall) flags |= ENV_MOUNTAIN;
+			if (Env_Creek(cell) != EnvSound::KIND_NONE) flags |= ENV_CREEK;
 			if (Env_Poisoned(cell)) flags |= ENV_POISONED;
-			if (cell.Is_Tile_Swamp()) flags |= ENV_SWAMP;
+			if (cell.Is_Tile_Swamp() || In_Tile_Set(cell.ITType, IsometricTileTypeClass::SwampPatchSet, IsometricTileTypeClass::SwampPatchCount)) flags |= ENV_SWAMP;
 			if (Env_Cave(cell)) flags |= ENV_CAVE;
 			if (Env_Ice(cell)) flags |= ENV_ICE;
 			if (Env_Sand(cell)) flags |= ENV_SAND;
@@ -1626,7 +1914,11 @@ void Env_Build(void)
 	}
 	EnvSound::Classify_Water(ground, m.W, m.H, _EnvChannelCells, kinds);
 	for (size_t i = 0; i < kinds.size(); i++) {
-		if (m.Static[i] != ENV_VOID) m.Static[i] |= (uint16_t)kinds[i];
+		if (m.Static[i] == ENV_VOID) continue;
+		if ((m.Static[i] & ENV_CREEK) != 0) {
+			kinds[i] = Env_Creek(Map[Cell(m.X0 + (int)(i % size_t(m.W)), m.Y0 + (int)(i / size_t(m.W)))]);
+		}
+		m.Static[i] |= (uint16_t)kinds[i];
 	}
 	m.BW = (m.W + _EnvBlockCells - 1) / _EnvBlockCells;
 	m.BH = (m.H + _EnvBlockCells - 1) / _EnvBlockCells;
@@ -1634,8 +1926,58 @@ void Env_Build(void)
 }
 
 
-/// Counts what one block shows the player now: water, cave, swamp, ice, sand and poisoned ground from
-/// the static map, Tiberium, veins, the veinhole, flora and trees from the cells, nothing under the shroud.
+/// What a cell of the box holds now: water, cave, swamp, ice, sand and poisoned ground from the static map, Tiberium,
+/// veins, the veinhole, flora and trees from the cell itself.
+EnvSound::CellFacts Env_Facts(uint16_t code, CellClass const & cell)
+{
+	EnvSound::CellFacts facts;
+	facts.Water = (uint8_t)(code & 0x00FF);
+	facts.WaterShare = (code & ENV_CREEK) != 0 ? EnvSound::CREEK_SHARE : (code & ENV_MOUNTAIN) != 0 ? EnvSound::MOUNTAIN_FALL_SHARE : 1.0f;
+	facts.Mold = (code & ENV_POISONED) != 0;
+	facts.Swamp = (code & ENV_SWAMP) != 0;
+	facts.Cave = (code & ENV_CAVE) != 0;
+	facts.Ice = (code & ENV_ICE) != 0;
+	facts.Sand = (code & ENV_SAND) != 0;
+	if (cell.Overlay == OVERLAY_VEINHOLE || cell.Overlay == OVERLAY_VEINHOLE_DUMMY) {
+		facts.VeinHole = true;
+	} else if (cell.Overlay == OVERLAY_VEINS) {
+		facts.Vein = true;
+	} else if (cell.Overlay != OVERLAY_NONE) {
+		TiberiumType const tib = Which_Tiberium_Type(cell.Overlay);
+		if (tib != TIBERIUM_NONE && (int)tib < Tiberiums.Count()) {
+			// The first Tiberium (Riparius) is the green one; the others are drawn blue.
+			facts.Tiberium = ((int)tib != 0 && Tiberiums[(int)tib]->Color != Tiberiums[0]->Color) ? 2 : 1;
+			facts.Ripe = (float)(std::min((int)cell.OverlayData, OVERLAYDATA_TIBERIUM_MAX) + 1) / (float)(OVERLAYDATA_TIBERIUM_MAX + 1);
+		}
+	}
+	TerrainClass const * terrain = cell.Cell_Terrain();
+	if (terrain != NULL && terrain->Class != NULL) {
+		if (terrain->Class->IsVeinhole) {
+			facts.VeinHole = true;
+		} else {
+			EnvSound::Plant const plant = Env_Plant(terrain->Class);
+			facts.Flora = plant == EnvSound::PLANT_FLORA;
+			facts.Tree = plant == EnvSound::PLANT_TREE;
+			facts.LowPlant = plant == EnvSound::PLANT_LOW;
+		}
+	}
+	if (LastTheater == THEATER_TOKYO) {
+		BuildingClass const * b = cell.Cell_Building();
+		if (b != NULL && b->Strength > 0 && b->Class != NULL) {
+			char const * bname = b->Class->Name();
+			if (bname != NULL && (std::strncmp(bname, "TKSHRN", 6) == 0 || std::strncmp(bname, "TKTMPL", 6) == 0
+				|| std::strncmp(bname, "TKPAGD", 6) == 0 || std::strncmp(bname, "TKTORI", 6) == 0)) {
+				facts.Shrine = true;
+			} else if (b->Class->IsInsignificant || b->Class->CanBeOccupied) {
+				facts.Urban = true;
+			}
+		}
+	}
+	return(facts);
+}
+
+
+/// Counts what one block shows the player now, nothing under the shroud.
 void Env_Count(int index)
 {
 	EnvMap & m = _EnvMap;
@@ -1650,37 +1992,7 @@ void Env_Count(int index)
 			if (code == ENV_VOID) continue;
 			CellClass const & cell = Map[Cell(m.X0 + x, m.Y0 + y)];
 			if (Map.Is_Shrouded_Apparent(cell.Cell_Coord())) continue;
-
-			EnvSound::CellFacts facts;
-			facts.Water = (uint8_t)(code & 0x00FF);
-			facts.Mold = (code & ENV_POISONED) != 0;
-			facts.Swamp = (code & ENV_SWAMP) != 0;
-			facts.Cave = (code & ENV_CAVE) != 0;
-			facts.Ice = (code & ENV_ICE) != 0;
-			facts.Sand = (code & ENV_SAND) != 0;
-			if (cell.Overlay == OVERLAY_VEINHOLE || cell.Overlay == OVERLAY_VEINHOLE_DUMMY) {
-				facts.VeinHole = true;
-			} else if (cell.Overlay == OVERLAY_VEINS) {
-				facts.Vein = true;
-			} else if (cell.Overlay != OVERLAY_NONE) {
-				TiberiumType const tib = Which_Tiberium_Type(cell.Overlay);
-				if (tib != TIBERIUM_NONE && (int)tib < Tiberiums.Count()) {
-					// The first Tiberium (Riparius) is the green one; the others are drawn blue.
-					facts.Tiberium = ((int)tib != 0 && Tiberiums[(int)tib]->Color != Tiberiums[0]->Color) ? 2 : 1;
-					facts.Ripe = (float)(std::min((int)cell.OverlayData, OVERLAYDATA_TIBERIUM_MAX) + 1) / (float)(OVERLAYDATA_TIBERIUM_MAX + 1);
-				}
-			}
-			TerrainClass const * terrain = cell.Cell_Terrain();
-			if (terrain != NULL && terrain->Class != NULL) {
-				if (terrain->Class->IsVeinhole) {
-					facts.VeinHole = true;
-				} else if (Env_Is_Flora(terrain->Class)) {
-					facts.Flora = true;
-				} else if (terrain->Class->IsFlammable && !terrain->Class->IsWaterBased) {
-					facts.Tree = true;
-				}
-			}
-			EnvSound::Add_Cell(block, x, y, facts);
+			EnvSound::Add_Cell(block, x, y, Env_Facts(code, cell));
 		}
 	}
 }
@@ -1852,6 +2164,18 @@ void Scan_Environment(unsigned long now_ms, float master)
 					++tree_slot;
 				}
 				continue;
+			} else if (voice.Kind == EnvSound::KIND_URBAN) {
+				float const urban_base = family * voice.Level;
+				if (dw.DayTrees > 0.02f) {
+					Sustain(_EnvSounds, &voice, voice.Kind * 2, "Env_UrbanDay", at, intensity, urban_base * dw.DayTrees * storm_quiet, 1.0f);
+				}
+				if (dw.NightTrees > 0.02f) {
+					Sustain(_EnvLayers, &voice, voice.Kind * 2 + 1, "Env_UrbanNight", at, intensity, urban_base * dw.NightTrees, 1.0f);
+				}
+				Sustain(_EnvDetails, &voice, voice.Kind * 2 + 1, "Env_NeonHum", at, intensity, urban_base * (0.35f + 0.65f * dw.NightTrees) * (0.35f + 0.65f * zoom_detail), 1.0f);
+				continue;
+			} else if (voice.Kind == EnvSound::KIND_SHRINE) {
+				bed_gain *= storm_quiet;
 			} else if (voice.Kind == EnvSound::KIND_ICE || voice.Kind == EnvSound::KIND_SAND) {
 				bed_gain *= (0.25f + 0.75f * zoom_detail);
 			}
@@ -1967,20 +2291,60 @@ void Scan_Battle_Bed(unsigned long now_ms, float master)
 
 
 /// <summary>
-/// Plays what Ambience::Event queued: a collapse is heard if the player can see the place,
-/// and no more often than the gap allows (a bridge comes down a cell at a time).
+/// Plays what Ambience::Event queued: collapses and train spatial audio cues are heard if
+/// the player can see the place and the per-event cooldown allows.
 /// </summary>
-void Play_Events(unsigned long now_ms, float master)
+void Play_Events(unsigned long now_ms, float weather_master, float vehicle_master)
 {
 	for (Happening const & h : _Events) {
-		if (h.Kind != Ambience::EVENT_COLLAPSE) continue;
-		if (now_ms - _LastCollapse < (unsigned long)_CollapseGap) continue;
 		if (Map.Is_Shrouded_Apparent(h.At)) continue;
 		float dx, dy;
 		Outside_View(h.At, dx, dy);
 		if (dx > (float)_ScreenMargin || dy > (float)_ScreenMargin) continue;
-		Play("Collapse", h.At, master, 1.0f);
-		_LastCollapse = now_ms;
+
+		if (h.Kind == Ambience::EVENT_COLLAPSE) {
+			if (now_ms - _LastCollapse < (unsigned long)_CollapseGap) continue;
+			Play("Collapse", h.At, weather_master, 1.0f);
+			_LastCollapse = now_ms;
+			continue;
+		}
+
+		if (Map.Is_Fogged_Apparent(h.At)) continue;
+		Cell const cell = h.At.As_Cell();
+		if (h.Kind == Ambience::EVENT_TRAIN_HORN) {
+			uint64_t const key = RailFX::Pack_Cell_Key(cell.X / 8, cell.Y / 8);
+			if (_RailLimiter.Allow(RailFX::RailEventKind::Horn, key, static_cast<uint64_t>(now_ms))) {
+				Play("Train_Horn", h.At, vehicle_master, 1.0f);
+			}
+		} else if (h.Kind == Ambience::EVENT_TRAIN_CROSSING_BELL) {
+			uint64_t const key = RailFX::Pack_Cell_Key(cell.X, cell.Y);
+			if (_RailLimiter.Allow(RailFX::RailEventKind::CrossingBell, key, static_cast<uint64_t>(now_ms))) {
+				Play("Train_CrossingBell", h.At, vehicle_master * 0.90f, 1.0f);
+			}
+		} else if (h.Kind == Ambience::EVENT_TRAIN_BRAKE) {
+			uint64_t const key = RailFX::Pack_Cell_Key(cell.X / 8, cell.Y / 8);
+			if (_RailLimiter.Allow(RailFX::RailEventKind::Brake, key, static_cast<uint64_t>(now_ms))) {
+				Play("Train_Brake", h.At, vehicle_master * 0.85f, 1.0f);
+			}
+		} else if (h.Kind >= Ambience::EVENT_ROAD_SIREN_POLICE && h.Kind <= Ambience::EVENT_ROAD_CROSSWALK_CHIME) {
+			static unsigned long _LastRoadMs[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+			static unsigned long const ROAD_GAP_MS[9] = { 4200, 4200, 4200, 3200, 1800, 2200, 18000, 3800, 5200 };
+			static char const * const ROAD_PROFILES[9] = {
+				"Road_Siren_Police", "Road_Siren_Fire", "Road_Siren_Ambulance",
+				"Road_Horn", "Road_WaterSpray", "Road_Triage",
+				"Road_Civic_Lockdown", "Road_Crowd_Panic", "Road_Crosswalk_Chime"
+			};
+			int const idx = static_cast<int>(h.Kind) - static_cast<int>(Ambience::EVENT_ROAD_SIREN_POLICE);
+			if (idx >= 0 && idx < 9 && (now_ms - _LastRoadMs[idx] >= ROAD_GAP_MS[idx])) {
+				if (h.Kind == Ambience::EVENT_ROAD_CROSSWALK_CHIME && Camera_Zoom() < 1.0f) {
+					continue;
+				}
+				_LastRoadMs[idx] = now_ms;
+				float const scale = (h.Kind == Ambience::EVENT_ROAD_CROSSWALK_CHIME) ? 0.65f
+					: ((h.Kind == Ambience::EVENT_ROAD_CIVIC_LOCKDOWN) ? 0.90f : 0.80f);
+				Play(ROAD_PROFILES[idx], h.At, vehicle_master * scale, 1.0f);
+			}
+		}
 	}
 	_Events.clear();
 }
@@ -1990,7 +2354,7 @@ void Play_Events(unsigned long now_ms, float master)
 
 void Ambience::Event(EventType kind, Coord const & at)
 {
-	if (!Options.IsAmbient || _Events.size() >= 16) return;
+	if (!Options.IsAmbient || _Events.size() >= 32) return;
 	Happening h;
 	h.Kind = kind;
 	h.At = at;
@@ -2124,8 +2488,52 @@ void Update_Low_Power_Audio(bool active, bool paused)
 }
 
 
+/// Reads the terrain type names a theater's control file adds to the Tiberium flora of SPATIAL.INI.
+void Ambience::Read_Theater(CCINIClass const & ini, char const * theater)
+{
+	_TheaterFlora.clear();
+	_PlantCache.clear();
+	for (std::string const & prefix : Split(ini.Get_String("Ambience", "EnvFlora"))) {
+		if (!prefix.empty()) _TheaterFlora.push_back(Upper(prefix));
+	}
+	if (!_TheaterFlora.empty()) {
+		DebugString("[AMBIENCE] %s: %d more beginnings of names are heard as Tiberium flora\n", theater, (int)_TheaterFlora.size());
+	}
+}
+
+
+void Ambience::Log_Environment(Cell const & cell)
+{
+	Env_Build();
+	EnvMap const & m = _EnvMap;
+	if (m.Blocks.empty()) return;
+	int const column = ((int)cell.X - m.X0) / _EnvBlockCells;
+	int const row = ((int)cell.Y - m.Y0) / _EnvBlockCells;
+	EnvSound::Block here;
+	EnvSound::Block all;
+	for (int y = 0; y < m.H; y++) {
+		for (int x = 0; x < m.W; x++) {
+			uint16_t const code = m.Static[size_t(y) * size_t(m.W) + size_t(x)];
+			if (code == ENV_VOID) continue;
+			EnvSound::CellFacts const facts = Env_Facts(code, Map[Cell(m.X0 + x, m.Y0 + y)]);
+			EnvSound::Add_Cell(all, x, y, facts);
+			if (x / _EnvBlockCells == column && y / _EnvBlockCells == row) EnvSound::Add_Cell(here, x, y, facts);
+		}
+	}
+	std::string text;
+	for (int k = 0; k < EnvSound::KIND_COUNT; k++) {
+		if (all.K[k].Weight <= 0.0f) continue;
+		char part[64];
+		std::snprintf(part, sizeof(part), " %s %.2f of %.2f,", _EnvProfile[k] + 4, here.K[k].Weight, all.K[k].Weight);
+		text += part;
+	}
+	DebugString("[AMBIENCE] weights of the block of cell %d,%d and of the whole map:%s %d by %d blocks\n", (int)cell.X, (int)cell.Y, text.c_str(), m.BW, m.BH);
+}
+
+
 void Ambience::Reset(void)
 {
+	Bind_Rail_Event_Sink();
 	_Events.clear();
 	_LowPower = -1;
 	_FlashSeen = -1;
@@ -2147,6 +2555,8 @@ void Ambience::Reset(void)
 	_Jets.clear();
 	_Tracks.clear();
 	_Steps.clear();
+	_TrainTracks.clear();
+	_RailLimiter.Reset();
 	_WaterEntries.clear();
 	_WaterPruneFrame = -1;
 	_LastIdleAt = 0;
@@ -2179,6 +2589,7 @@ void Ambience::End_Match(bool cut_voice)
 bool Ambience::Is_Lifeform(TechnoClass const * techno)
 {
 	if (techno == NULL) return(false);
+	if (techno->TClass != NULL && techno->TClass->HabitatTerms.IsLocked) return(true);
 	if (techno->What_Am_I() == RTTI_INFANTRY) return(static_cast<InfantryClass const *>(techno)->Class->IsDoggie);
 	if (techno->What_Am_I() == RTTI_UNIT) {
 		UnitTypeClass const * type = static_cast<UnitClass const *>(techno)->Class;
@@ -2209,6 +2620,7 @@ void Ambience::Lifeform_Sound(VocClass & voc, Coord const & at, char const * con
 
 void Ambience::Update(void)
 {
+	Bind_Rail_Event_Sink();
 	unsigned long now_ms = Wall_Ms();
 	if (now_ms - _LastScan < 100) return;
 	_LastScan = now_ms;
@@ -2248,13 +2660,17 @@ void Ambience::Update(void)
 		return;
 	}
 
-	if (frame - _PruneFrame > TICKS_PER_SECOND * 30 || _Tracks.size() > 4096 || _Steps.size() > 4096) {
+	if (frame - _PruneFrame > TICKS_PER_SECOND * 30 || _Tracks.size() > 4096 || _Steps.size() > 4096 || _TrainTracks.size() > 512) {
 		for (auto it = _Tracks.begin(); it != _Tracks.end(); ) {
 			it = (frame - it->second.Seen > TICKS_PER_SECOND * 10) ? _Tracks.erase(it) : std::next(it);
 		}
 		for (auto it = _Steps.begin(); it != _Steps.end(); ) {
 			it = (frame - it->second.Seen > TICKS_PER_SECOND * 10) ? _Steps.erase(it) : std::next(it);
 		}
+		for (auto it = _TrainTracks.begin(); it != _TrainTracks.end(); ) {
+			it = (frame - it->second.Seen > TICKS_PER_SECOND * 10) ? _TrainTracks.erase(it) : std::next(it);
+		}
+		_RailLimiter.Prune(static_cast<uint64_t>(now_ms));
 		_PruneFrame = frame;
 	}
 
@@ -2273,7 +2689,7 @@ void Ambience::Update(void)
 	Sweep(_Columns);
 	if (_StepVoices > 0 || _JetVoices > 0) Scan_Infantry(frame, now_ms, std::clamp(Options.AmbientInfantry, 0.0f, 1.0f));
 	Scan_Weather(now_ms, std::clamp(Options.AmbientWeather, 0.0f, 1.0f));
-	Play_Events(now_ms, std::clamp(Options.AmbientWeather, 0.0f, 1.0f));
+	Play_Events(now_ms, std::clamp(Options.AmbientWeather, 0.0f, 1.0f), std::clamp(Options.AmbientVehicles, 0.0f, 1.0f));
 	if (_BaseVoices > 0) Scan_Base(now_ms, std::clamp(Options.AmbientBase, 0.0f, 1.0f));
 	Scan_Environment(now_ms, std::clamp(Options.AmbientEnvironment, 0.0f, 1.0f));
 	Scan_Monsters(std::clamp(Options.AmbientEnvironment, 0.0f, 1.0f));
@@ -2390,6 +2806,12 @@ void Ambience::On_Vehicle_Idle_Move(Coord const & at, bool heavy)
 void Ambience::Note_Visible_Combat(Coord const & at, float weight)
 {
 	Theme.Note_Combat_Event(weight * 0.5f);
+	if (weight >= 0.35f) {
+		GpuBirds::Disturb(at, std::clamp(weight, 0.35f, 1.0f), 6.0f);
+	}
+	if (weight >= 0.25f) {
+		GpuCrowds::Disturb(at, std::clamp(weight, 0.25f, 1.0f), 8.0f);
+	}
 	if (TacticalMap == NULL || !Spatial.Available() || TacticalRect.Width <= 0 || TacticalRect.Height <= 0) return;
 	float dx = 0.0f, dy = 0.0f;
 	Outside_View(at, dx, dy);
@@ -2410,4 +2832,36 @@ void Ambience::Lightning_At(Coord const & at)
 {
 	_ThunderCoord = at;
 	_HasThunderCoord = true;
+}
+
+
+void Ambience::Bird_Call(int species, Coord const & at)
+{
+	if (!Options.IsAmbient || !Spatial.Available() || Debug_Quiet || Options.SoundVolume <= 0.0f || Options.AmbientEnvironment <= 0.0f) {
+		return;
+	}
+	char const * prof = nullptr;
+	float level = 0.38f;
+	switch (static_cast<BirdMath::Species>(species)) {
+		case BirdMath::SPECIES_RAVEN:
+			prof = "Env_BirdCrow";
+			level = 0.42f;
+			break;
+		case BirdMath::SPECIES_EAGLE:
+			prof = "Env_BirdHawk";
+			level = 0.34f;
+			break;
+		case BirdMath::SPECIES_GULL:
+			prof = "Env_BirdGull";
+			level = 0.36f;
+			break;
+		default:
+			return;
+	}
+	if (!Spatial.Has_Profile(prof)) {
+		return;
+	}
+	float const gain = std::clamp(Options.AmbientEnvironment * Options.AmbientVolume, 0.0f, 1.0f) * level;
+	float const pitch = 0.94f + 0.12f * Idle_Rand();
+	Play(prof, at, gain, pitch);
 }

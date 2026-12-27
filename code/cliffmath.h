@@ -127,6 +127,45 @@ enum GroundKind {
 	DUSTGROUND_ICE
 };
 
+// Collapse presentation style chosen by breakable piece kind (presentation only; rock = stock behaviour).
+enum CollapseKind {
+	COLLAPSE_ROCK = 0,
+	COLLAPSE_GRAVEL,
+	COLLAPSE_PALE_GRAVEL,
+	COLLAPSE_FOREST,
+	COLLAPSE_KIND_COUNT
+};
+
+struct CollapseStyle
+{
+	bool SlabCracks;		// Whether slabs split visually along fracture lines.
+	float SlabFadeEnd;		// Fraction of slab travel over which intact face fades out (1.0 = full fall).
+	float ChunkCountMult;	// Multiplier on bouncing stone count.
+	float ChunkSizeMult;	// Multiplier on stone radius.
+	float TrickleTimeMult;	// Multiplier on lead-in trickle duration.
+	float DustAlphaMult;	// Multiplier on dust/haze/ring opacity.
+	float DustLifeMult;		// Multiplier on dust hanging duration.
+	float Brightness;		// Tint multiplier (1.0 = unchanged, < 1.0 darker).
+	float EarthMix;			// Share of earth tone blended into dust (0 = none).
+	float EarthR, EarthG, EarthB;
+};
+
+static constexpr CollapseStyle COLLAPSE_STYLES[COLLAPSE_KIND_COUNT] = {
+	// Rock: stock behaviour.
+	{ true,  1.00f, 1.0f, 1.0f, 1.00f, 1.00f, 1.00f, 1.00f, 0.00f, 0.00f, 0.00f, 0.00f },
+	// Gravel: no slab cracks, slabs fade in first third, 2x stones at 0.5x size, earth tint, longer trickle.
+	{ false, 0.33f, 2.0f, 0.5f, 1.60f, 1.05f, 1.15f, 0.96f, 0.32f, 0.54f, 0.44f, 0.32f },
+	// Pale gravel: same motion as gravel with lighter dusty earth tint.
+	{ false, 0.33f, 2.0f, 0.5f, 1.60f, 1.05f, 1.15f, 1.04f, 0.25f, 0.68f, 0.63f, 0.54f },
+	// Forest: as gravel, darker, wet, less dust.
+	{ false, 0.33f, 2.0f, 0.5f, 1.60f, 0.65f, 0.72f, 0.72f, 0.38f, 0.36f, 0.30f, 0.20f },
+};
+
+inline CollapseStyle const & Style_For(int collapse_kind)
+{
+	return COLLAPSE_STYLES[(collapse_kind >= 0 && collapse_kind < COLLAPSE_KIND_COUNT) ? collapse_kind : COLLAPSE_ROCK];
+}
+
 using DamageLook::Clamp01;
 using DamageLook::Hash01;
 using DamageLook::Mix;
@@ -186,6 +225,22 @@ inline int Slab_Q(Timeline const & tl, unsigned seed, int slab)
 		return static_cast<int>(std::lround(tl.Shudder * static_cast<float>(Look::Q_SHUDDER_TOP)));
 	}
 	float const t = Slab_T(tl.FallAge, seed, slab);
+	int const span = Look::Q_STEPS - Look::Q_SHUDDER_TOP - 1;
+	return Look::Q_SHUDDER_TOP + 1 + static_cast<int>(std::lround(t * static_cast<float>(span)));
+}
+
+// Timeline code adjusted by collapse style (gravel/pale/forest fade out over the first third of the fall).
+inline int Slab_Q_Styled(Timeline const & tl, unsigned seed, int slab, int collapse_kind)
+{
+	CollapseStyle const & style = Style_For(collapse_kind);
+	if (style.SlabFadeEnd >= 0.99f) {
+		return Slab_Q(tl, seed, slab);
+	}
+	bool const released = tl.FallAge > Slab_Release(seed, slab);
+	if (!released) {
+		return static_cast<int>(std::lround(tl.Shudder * static_cast<float>(Look::Q_SHUDDER_TOP)));
+	}
+	float const t = Clamp01(Slab_T(tl.FallAge, seed, slab) / style.SlabFadeEnd);
 	int const span = Look::Q_STEPS - Look::Q_SHUDDER_TOP - 1;
 	return Look::Q_SHUDDER_TOP + 1 + static_cast<int>(std::lround(t * static_cast<float>(span)));
 }
@@ -333,6 +388,27 @@ inline Material Material_For(bool snow, int ground, float cliff_r, float cliff_g
 	m.DustR = std::clamp(r, 0.18f, 0.97f);
 	m.DustG = std::clamp(g, 0.18f, 0.97f);
 	m.DustB = std::clamp(b, 0.18f, 0.97f);
+	return m;
+}
+
+// Material adjusted for a breakable slope's collapse style (earth tint, wetness, brightness).
+inline Material Material_For_Style(bool snow, int ground, int collapse_kind, float cliff_r, float cliff_g, float cliff_b, float ground_r, float ground_g, float ground_b)
+{
+	Material m = Material_For(snow, ground, cliff_r, cliff_g, cliff_b, ground_r, ground_g, ground_b);
+	CollapseStyle const & style = Style_For(collapse_kind);
+	if (style.EarthMix > 0.0f) {
+		m.DustR = m.DustR + (style.EarthR - m.DustR) * style.EarthMix;
+		m.DustG = m.DustG + (style.EarthG - m.DustG) * style.EarthMix;
+		m.DustB = m.DustB + (style.EarthB - m.DustB) * style.EarthMix;
+	}
+	m.DustR = std::clamp(m.DustR * style.Brightness, 0.10f, 0.97f);
+	m.DustG = std::clamp(m.DustG * style.Brightness, 0.10f, 0.97f);
+	m.DustB = std::clamp(m.DustB * style.Brightness, 0.10f, 0.97f);
+	m.ChunkR = std::clamp(m.ChunkR * style.Brightness, 0.05f, 0.90f);
+	m.ChunkG = std::clamp(m.ChunkG * style.Brightness, 0.05f, 0.90f);
+	m.ChunkB = std::clamp(m.ChunkB * style.Brightness, 0.05f, 0.90f);
+	m.DustA *= style.DustAlphaMult;
+	m.Life *= style.DustLifeMult;
 	return m;
 }
 

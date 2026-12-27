@@ -40,12 +40,13 @@ namespace MutatedMap
 		return((c.Cells > 0) ? static_cast<int>((static_cast<long long>(Mutated_Cells(c)) * 1000) / c.Cells) : 0);
 	}
 
-	// Mutated lands lie on the temperate theatre only; a snow map stays a snow land whatever it holds.
+	// Mutated lands lie on the temperate theatre only; a theatre with an environment of its own (own_land: snow, the
+	// Pacific Northwest) keeps it whatever the map holds.
 	// At least one mutated Firestorm ground cell (Crystal, Swamp, or Blue Mold) is required so clear maps
 	// with FONA* flora alone stay Temperate; otherwise >= 5 permille of Firestorm mutated terrain qualifies.
-	constexpr bool Is_Mutated(Counts const & c, bool snow_theatre)
+	constexpr bool Is_Mutated(Counts const & c, bool own_land)
 	{
-		if (snow_theatre || c.Cells <= 0) {
+		if (own_land || c.Cells <= 0) {
 			return(false);
 		}
 		if ((c.Crystal + c.Swamp + c.Mold) <= 0) {
@@ -57,10 +58,10 @@ namespace MutatedMap
 	// The same rule over the mutated ground only, for decisions the simulation reads (Auto ion storms).
 	// Flora can be destroyed during a match and the map is counted again after a load, so counting it
 	// could give a loaded game a different verdict from the one that was saved.
-	constexpr bool Is_Mutated_Ground(Counts const & c, bool snow_theatre)
+	constexpr bool Is_Mutated_Ground(Counts const & c, bool own_land)
 	{
 		Counts ground = c;
 		ground.Flora = 0;
-		return(Is_Mutated(ground, snow_theatre));
+		return(Is_Mutated(ground, own_land));
 	}
 }

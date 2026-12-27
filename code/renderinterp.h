@@ -10,15 +10,18 @@
 #pragma once
 
 #include "coord.h"
+#include "infantryframes.h"
 
 
+class InfantryClass;
 class ObjectClass;
 
 
 /*
  * Render-only smoothing of mobile objects between simulation ticks. After every tick the
- * positions and facings of units, infantry and aircraft are recorded; a frame drawn before
- * the next tick shows them part of the way from the previous tick's state to this one's.
+ * positions and facings of units, aircraft and gliding infantry (InfantryFrames::GLIDE_RULE)
+ * are recorded; a frame drawn before the next tick shows them part of the way from the
+ * previous tick's state to this one's.
  *
  * Nothing here is saved, checksummed or read by the simulation. Hit testing, selection and
  * every game rule keep using the simulation's own coordinates.
@@ -76,6 +79,12 @@ namespace RenderInterp
 	 * body and turret facings. Returns false when the object is not tracked.
 	 */
 	bool Lerp(ObjectClass const * object, Coord & coord, unsigned short * body = nullptr, unsigned short * turret = nullptr);
+
+	/*
+	 * Fetches what a gliding soldier was doing at the moment Lerp places it: the recorded tick at or before
+	 * that moment and the share of a tick (0 to under 1) since. Returns false when the soldier does not glide.
+	 */
+	bool Soldier_Pose(InfantryClass const & soldier, InfantryFrames::Moment & moment, float & share);
 
 	/*
 	 * The motion of a tracked object around the moment the frame shows, averaged over the last few

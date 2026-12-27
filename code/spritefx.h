@@ -14,8 +14,12 @@
 
 #pragma once
 
+#include "plantmotion.h"
+
 class TerrainTypeClass;
 class AnimTypeClass;
+class AnimClass;
+class CCINIClass;
 class CellClass;
 class VeinholeMonsterClass;
 class UnitClass;
@@ -31,7 +35,7 @@ class Cell;
  * in the weather director's wind direction; each tree has its own phase from its map position;
  * storms (ion storm, blizzard, dust, rain) strengthen it. The depth footprint the tree writes is
  * kept (see the doc): colour sways, a pixel that held the tree's depth keeps writing it. The
- * tree's own shadow stays still.
+ * tree's own shadow stays still, but for HD art in a theatre with art of its own (SpriteFx_Shadow_Pull).
  */
 struct GpuFoliageLook
 {
@@ -73,6 +77,29 @@ struct GpuWaterfallLook
 	static constexpr float HALO_GAIN = 0.22f;			// Additive streak brightness there, at most.
 	static constexpr float SPECK = 0.30f;				// Share of per-pixel sparkle in the foam.
 	static constexpr float NIGHT_DIM = 0.60f;			// The additive light dims by this much at night.
+	/*
+	 * A true-colour picture of falling water holds foam and streaks of its own: over it goes this share of the foam, in the picture's own hue,
+	 * and of the streaks' gain. It lies this many rows nearer than its depth says, so that it is not cut along the coarse depth of the raised
+	 * pictures of the tiles beside it.
+	 */
+	static constexpr float PICTURE_FOAM = 0.33f;
+	static constexpr float PICTURE_STREAK = 0.5f;
+	static constexpr int PICTURE_NEARER = 12;
+};
+
+/*
+ * The crystals of a Tiberium field on true-colour pictures at night (fs_gpusprite.sc Fx_Painted_Crystal): at most as bright as by day, their
+ * facets as far apart, and spared most of the light the field lays over the ground round them. The bounds are brightnesses of the art.
+ */
+struct GpuCrystalLook
+{
+	static constexpr float SOIL = 0.45f;		// What the soil round a crystal keeps of its brightness at full night,
+	static constexpr float DEEP = 0.96f;		// what its dark facets keep,
+	static constexpr float FACET = 0.86f;		// and what its light ones do.
+	static constexpr float FACET_FROM = 0.20f;	// A facet is dark up to here
+	static constexpr float FACET_TO = 0.62f;	// and light from here on.
+	static constexpr float RIM = 0.80f;			// How far a pale rim takes the Tiberium's colour.
+	static constexpr float SPARED = 0.95f;		// The share of the light pass and of the haze a crystal is spared.
 };
 
 /*
@@ -158,8 +185,16 @@ bool SpriteFx_Active(void);
 // Ends a tag made by one of the functions below (only if it returned true).
 void SpriteFx_Clear(bool tagged);
 
-// 1. Foliage. Does this terrain object type sway (vegetation)? (Rule in the doc.)
-bool SpriteFx_Type_Sways(TerrainTypeClass const & type);
+// 1. Foliage. How the picture of this terrain object type moves (plantmotion.h). What burns sways (rule in the doc) unless the type's rules or the
+// [Motion] section of the theatre's control file say something else, which counts for an HD picture only.
+PlantMotion::Motion SpriteFx_Motion(TerrainTypeClass const & type);
+// Reads that section, when the tiles of a theatre are loaded.
+void SpriteFx_Read_Motion(CCINIClass const & ini, char const * theater);
+// How far the painted shadow of the thing in this cell stretches away from its foot now, as a share of its length, to go with the thing; frame is
+// the picture's.
+float SpriteFx_Shadow_Pull(TerrainTypeClass const & type, int cx, int cy, ShapeSet const & shapes, int frame);
+// How much of its light the lamp in this cell gives now: 1, or less for a moment where the rules say Flickers=yes (terrainlight.h Flicker).
+float SpriteFx_Lamp_Share(TerrainTypeClass const & type, int cx, int cy);
 // Tags the records made next as a swaying plant at map cell (cx, cy). Returns false if nothing was tagged.
 bool SpriteFx_Tag_Foliage(TerrainTypeClass const & type, int cx, int cy);
 
@@ -168,6 +203,8 @@ bool SpriteFx_Anim_Is_Waterfall(AnimTypeClass const & type);
 // opacity (0..1) is the share of the records made next in a two-frame spray cross-fade (1: the frame alone); it is
 // raised so the two passes together keep the spray's coverage through the fade.
 bool SpriteFx_Tag_Waterfall(AnimTypeClass const & type, int cx, int cy, float opacity = 1.0f);
+/// How many rows nearer than its depth says falling water of these pictures is drawn (GpuWaterfallLook::PICTURE_NEARER), 0 for 8-bit ones.
+int SpriteFx_Waterfall_Nearer(ShapeSet const & shapes);
 // The spray frame pair for [first, last) of a waterfall animation's shapes, from the wall clock: the cycle skips
 // the art's non-spray frame, wraps with no jump, and blend (0..1) is how far frame_b has taken over from frame_a.
 // False if the range has no usable frame.
@@ -283,6 +320,20 @@ struct SpriteFxFlora
 };
 // The type's flora description, or null when it is not Tiberium flora (GPU world view frames only; null otherwise).
 SpriteFxFlora const * SpriteFx_Flora(TerrainTypeClass const & type);
+
+// What a plant's HD picture gives of light, from its glow plane (plantglow.h).
+struct SpriteFxPlantGlow
+{
+	int Weight;				// As SpriteFxFlora's; 0: the picture does not glow.
+	float Mix[3];			// The shares of the three Tiberium colours in its light,
+	float HazeMix[3];		// and in its haze.
+	int OffsetX, OffsetY;	// The glow's centre from the cell centre's screen point, pixels.
+};
+// Does this theatre light its plants by their HD pictures (theatertraits.h IsNightLamps)? Its ground cover glows too, which sets no occupation bits.
+bool SpriteFx_Plants_By_Picture(void);
+// Null where it does not, and for a plant that is shown without an HD picture. The haze is drawn over the finished picture, so it takes the
+// colours of the night here (IonStormClass::Render_Bright_Tint).
+SpriteFxPlantGlow const * SpriteFx_Plant_Glow(TerrainTypeClass const & type, float const (&night)[3]);
 // Tags the records made next (the plant's sprite, not its shadow). idle: the simulation is not playing the art's
 // own animation. Returns false if nothing was tagged.
 bool SpriteFx_Tag_Flora(TerrainTypeClass const & type, int cx, int cy, bool idle);
@@ -314,3 +365,6 @@ void SpriteFx_Crate_Clear(void);
 bool SpriteFx_Tag_Crate(CellClass const & cell);
 bool SpriteFx_Tag_Crate_Shadow(CellClass const & cell);
 void SpriteFx_Draw_Crate_Ghosts(void);
+
+// 13. City screens & neon signage under Ion events or EMP (signinterference.h): GPU static noise / ballast flicker.
+bool SpriteFx_Tag_Sign_Interference(AnimClass const & anim, BuildingClass const * owner);

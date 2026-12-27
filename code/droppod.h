@@ -50,6 +50,7 @@ class DropPodLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual boolean STDMETHODCALLTYPE Is_Ok_To_End(void) override;
 		virtual HRESULT STDMETHODCALLTYPE Piggyback_CLSID(GUID * classid) override;
 		virtual boolean STDMETHODCALLTYPE Is_Piggybacking(void) override {return(Piggybacker != NULL);}
+		int Get_Direction(void) const {return(Direction);}
 
 	private:
 		enum DropPodDirType {

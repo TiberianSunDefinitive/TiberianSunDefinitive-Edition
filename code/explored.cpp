@@ -48,11 +48,17 @@ namespace
 	/// Higher ground than this many levels above the looker stays hidden (MapClass::Sight_From).
 	constexpr int HEIGHT_SEEN = 3;
 
-	ExploredGrid<MAP_CELL_W, MAP_CELL_H> SeenGround[AIVision::HOUSE_SLOTS];
+	ExploredGrid SeenGround[AIVision::HOUSE_SLOTS];
 
 	// What each object (by its place in Technos) saw from last time, so that one standing still costs no second look. The
 	// value holds everything the look depends on, so another object in the same place with the same value saw the same.
 	std::vector<uint64_t> LookedFrom[AIVision::HOUSE_SLOTS];
+
+	ExploredGrid & Seen_Ground(int slot)
+	{
+		SeenGround[slot].Fit(Map.Table_Side());
+		return(SeenGround[slot]);
+	}
 
 	int Slot_Of(HouseClass const * house)
 	{
@@ -78,7 +84,7 @@ namespace
 		for (int dy = -range; dy <= range; dy++) {
 			for (int dx = -range; dx <= range; dx++) {
 				Cell const cell(from.X + dx, from.Y + dy);
-				if (::Distance(cell, from) > range || !Map.In_Radar(cell) || SeenGround[slot].Test(cell.X, cell.Y)) {
+				if (::Distance(cell, from) > range || !Map.In_Radar(cell) || Seen_Ground(slot).Test(cell.X, cell.Y)) {
 					continue;
 				}
 				if (by_height && Rule->IsRevealByHeight && Map[cell].Height > top) {
@@ -87,21 +93,21 @@ namespace
 				if (walled != NULL && WallSight::Blocked(from, cell, walled->House)) {
 					continue;
 				}
-				SeenGround[slot].Set(cell.X, cell.Y);
+				Seen_Ground(slot).Set(cell.X, cell.Y);
 			}
 		}
 	}
 
 	void Write_Ground(HouseClass const * house, AIBlock::Writer & out)
 	{
-		AIBlock::Put_Pairs(out, SeenGround[Slot_Of(house)].Pairs());
+		AIBlock::Put_Pairs(out, Seen_Ground(Slot_Of(house)).Pairs());
 	}
 
 	void Read_Ground(HouseClass * house, AIBlock::Reader & in)
 	{
 		std::vector<std::pair<int, int>> pairs;
 		AIBlock::Get_Pairs(in, pairs);
-		SeenGround[Slot_Of(house)].Set_Pairs(pairs);
+		Seen_Ground(Slot_Of(house)).Set_Pairs(pairs);
 	}
 
 	void Clear_Ground(HouseClass * house)
@@ -112,7 +118,7 @@ namespace
 
 	uint32_t Digest_Ground(HouseClass const * house)
 	{
-		return(SeenGround[Slot_Of(house)].Digest());
+		return(Seen_Ground(Slot_Of(house)).Digest());
 	}
 
 	bool const Registered = AIMemory::Register({ AIBlock::Tag('X', 'P', 'L', 'R'), Write_Ground, Read_Ground, Clear_Ground, Digest_Ground, true });
@@ -183,7 +189,7 @@ void Explored::Note_Shot(Coord const & shooter, HouseClass const * target_owner)
 		return;
 	}
 	Cell const cell = shooter.As_Cell();
-	if (!SeenGround[Slot_Of(target_owner)].Test(cell.X, cell.Y)) {
+	if (!Seen_Ground(Slot_Of(target_owner)).Test(cell.X, cell.Y)) {
 		Look(Slot_Of(target_owner), shooter, 2, true, NULL);
 	}
 }
@@ -192,7 +198,7 @@ void Explored::Note_Shot(Coord const & shooter, HouseClass const * target_owner)
 void Explored::Note_Map_Revealed(HouseClass const * house)
 {
 	if (house != NULL && Is_Kept_For(house)) {
-		SeenGround[Slot_Of(house)].Set_All();
+		Seen_Ground(Slot_Of(house)).Set_All();
 	}
 }
 
@@ -218,7 +224,7 @@ bool Explored::Has_Seen(HouseClass const * house, BuildingClass const * building
 	Cell const corner = building->Get_Cell();
 	for (int y = 0; y < building->Class->Height(); y++) {
 		for (int x = 0; x < building->Class->Width(); x++) {
-			if (SeenGround[slot].Test(corner.X + x, corner.Y + y)) {
+			if (Seen_Ground(slot).Test(corner.X + x, corner.Y + y)) {
 				return(true);
 			}
 		}

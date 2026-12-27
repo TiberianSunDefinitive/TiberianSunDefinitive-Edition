@@ -22,8 +22,10 @@ class WarheadTypeClass;
 class ObjectClass;
 class BulletClass;
 class AircraftClass;
+class FootClass;
 class InfantryClass;
 class TerrainClass;
+class Matrix3D;
 
 /*
  * GPU world view combat effects: what is drawn and what it hangs on
@@ -57,11 +59,12 @@ namespace ShaderFxLook {
 		static constexpr float RAIL_STRENGTH = 1.0f;
 		static constexpr float RAIL_COIL_PX = 1.6f;			// Railgun coil particles: soft glow radius (was one pixel).
 		static constexpr float RAIL_COIL_STRENGTH = 0.85f;
-		static constexpr float SONIC_HALF_PX = 9.0f;		// Disruptor band half width near the emitter ...
-		static constexpr float SONIC_HALF_GROW_PX = 7.0f;	// ... plus this at the far end.
-		static constexpr float SONIC_WAVELENGTH_PX = 15.0f;	// Pressure fronts along the band.
-		static constexpr float SONIC_SPEED_PX = 160.0f;		// Fronts travel this many pixels per second.
-		static constexpr float SONIC_STRENGTH = 0.32f;
+		static constexpr float SONIC_HALF_PX = 6.5f;
+		static constexpr float SONIC_HALF_GROW_PX = 6.0f;
+		static constexpr float SONIC_WAVELENGTH_PX = 28.0f;
+		static constexpr float SONIC_SPEED_PX = 98.0f;
+		static constexpr float SONIC_STRENGTH = 0.92f;
+		static constexpr float SONIC_IMPACT_DEPTH_MARGIN = 44.0f;	// Clear the front face of the target structure.
 		static constexpr float PLASMA_HEAD_PX = 3.0f;		// Plasma bolt head radius (halo round the bullet art).
 		static constexpr float PLASMA_TAIL_PX = 12.0f;		// Tail behind the head.
 		static constexpr float PLASMA_STRENGTH = 0.75f;
@@ -266,9 +269,11 @@ namespace ShaderFxLook {
 		static constexpr float GDI_R = 0.86f, GDI_G = 0.91f, GDI_B = 0.98f;
 		static constexpr float BANSHEE_A = 0.34f;			// Banshee: cooler plasma glow, stronger.
 		static constexpr float BANSHEE_R = 0.45f, BANSHEE_G = 0.85f, BANSHEE_B = 1.0f;
-		static constexpr float ENGINE_GLOW_PX = 3.0f;		// Hot spot at each exhaust.
-		static constexpr float ENGINE_BACK_LEPTONS = 40.0f;	// Exhaust behind the aircraft's centre ...
-		static constexpr float ENGINE_SIDE_LEPTONS = 72.0f;	// ... and to each side (Orca fans, the rotor disc hubs).
+		static constexpr float ENGINE_GLOW_PX = 3.0f;		// The hot spot in an engine at the rear of the hull, seen only from there (Banshee, Firehawk). A lift fan's heat is in its jet.
+		static constexpr float ENGINE[4] = { -10.5f, 0.0f, 3.4f, 0.0f };	// The Banshee's engine: ahead, left and up of the draw point, voxels, as Jet's mouths.
+		static constexpr float SLOTS[2][4] = { { -10.7f, 5.4f, 2.0f, 0.0f }, { -10.7f, -5.4f, 2.0f, 0.0f } };	// The nozzles in the rear edge of its 3D model, two slots one above the other on each side.
+		static constexpr float EXHAUSTS[2][4] = { { -22.0f, 3.5f, 4.5f, 0.0f }, { -22.0f, -3.5f, 4.5f, 0.0f } };	// The two in the rear face of the Firehawk, which has no lift fans.
+		static constexpr float ENGINE_SEEN_SIDE = 0.4f, ENGINE_SEEN_BEHIND = 1.2f;	// Share of the spot seen from the side, and what is added the more the engine is turned to the viewer.
 		static constexpr float DEPTH_MARGIN = 1.0f;			// Heat trails and hot spots sit at the ground depth below the engine, this far toward the viewer.
 	}
 
@@ -278,14 +283,9 @@ namespace ShaderFxLook {
 		static constexpr int MAX_PIECES = 36000;			// Pieces drawn a frame.
 		static constexpr float A = 0.50f;
 		static constexpr float R = 0.93f, G = 0.95f, B = 0.98f;
-		// Where each hull sheds its pair of trails, measured on the stock voxels (1 voxel = 7.54 leptons): leptons behind the
-		// centre, to each side and up, and the half width in pixels at the exhaust.
-		struct Source { int Back, Side, Up; float HalfPx; };
-		static constexpr Source ORCA = { 75, 38, 60, 2.0f };			// The two fans behind the wing.
-		static constexpr Source ORCAB = { 45, 106, 50, 3.0f };			// The wingtip fans.
-		static constexpr Source ORCATRAN = { 185, 109, 70, 2.8f };		// The aft lift ducts.
-		static constexpr Source CARRYALL = { 155, 98, 80, 3.6f };		// The aft lift ducts.
-		static constexpr Source BANSHEE = { 45, 100, 40, 1.5f };		// The trailing edges of the crescent.
+		// Each hull sheds a pair of trails from behind the mouths of its last lift ducts (Jet's mouths): the half width in pixels there.
+		static constexpr float ORCA_PX = 2.0f, ORCAB_PX = 3.0f, ORCATRAN_PX = 2.8f, CARRYALL_PX = 3.6f, BANSHEE_PX = 1.5f;
+		static constexpr float BANSHEE[2][4] = { { -5.5f, 13.3f, 3.5f, 0.0f }, { -5.5f, -13.3f, 3.5f, 0.0f } };	// The trailing edges of the crescent.
 		static constexpr float BANSHEE_R = 0.78f, BANSHEE_G = 0.93f, BANSHEE_B = 0.99f;
 		// Night share of the colour and strength: the night grade lifts pale shapes to a blue glow otherwise.
 		static constexpr float NIGHT_R = 0.44f, NIGHT_G = 0.40f, NIGHT_B = 0.36f, NIGHT_A = 0.65f;
@@ -309,6 +309,7 @@ namespace ShaderFxLook {
 		// JUMPJET.SHP fly frames (292-339): the exhaust sits behind the body, 5 to 8 pixels above the feet.
 		static constexpr float PACK_BACK_LEPTONS = 28.0f;
 		static constexpr float PACK_LIFT_PX = 7.0f;
+		static constexpr float PACK_NEARER = 1.0f;			// Before the soldier's picture where he is seen from the side.
 		static constexpr float TRAIL_PX = 40.0f;			// Contrail length at full speed ...
 		static constexpr float TRAIL_MIN_PX = 6.0f;			// ... and hovering.
 		static constexpr float TRAIL_W_PX = 1.4f;
@@ -380,6 +381,45 @@ namespace ShaderFxLook {
 		static constexpr float JUGG_LIGHT_REACH_LEPTONS = 140.0f;
 		static constexpr float JUGG_LIGHT_STRENGTH = 0.18f;
 	}
+	// Multi-stage Nuclear Detonation Demo (shaderfx.cpp Draw_Nuke_Detonations; demo only, not a buildable superweapon):
+	// atmospheric re-entry streak, bhangmeter double-flash, 3D boiling Ground Zero fireball, full-AOE (11-cell) supersonic
+	// Mach shock dome & Wilson vapor cloud, terrain-climbing Mach dust wall, molten crater, and 3D toroidal mushroom cloud.
+	namespace Nuke {
+		static constexpr int NUKE_SLOTS = 8;
+		static constexpr int DOME_SLICES = 32;
+		static constexpr int FRONT_PIECES = 32;
+		static constexpr int DUST_BILLOWS = 22;
+		static constexpr int PLUME_EMBERS = 18;
+		static constexpr int WAVE_LIGHTS = 6;
+		static constexpr float REENTRY_DX_PX = -94.0f;
+		static constexpr float REENTRY_DY_PX = -540.0f;
+		static constexpr float REENTRY_WAKE_PX = 165.0f;
+		static constexpr float BEND_HALF_PX = 34.0f;
+		static constexpr float BEND_PX = 14.5f;
+		static constexpr float FLASH_LIGHT_STRENGTH = 1.35f;
+		static constexpr float PLUME_LIGHT_STRENGTH = 0.92f;
+		static constexpr float WAVE_LIGHT_STRENGTH = 0.62f;
+	}
+	// C&C 3-inspired Liquid Tiberium ("Ichor-LQ") Missile Blast Demo (shaderfx.cpp Draw_LiqTib_Detonations; demo only):
+	// emerald liquid-vapor warhead descent, sub-critical implosion pinch, full-AOE (11-cell) neon-emerald shock dome,
+	// ballistic crystal shard sprays, bubbling Ichor crater, and 30-deg 3D raymarched Sarajevo sky-pillar & vortex rings.
+	namespace LiqTib {
+		static constexpr int SLOTS = 8;
+		static constexpr int DOME_SLICES = 32;
+		static constexpr int FRONT_PIECES = 32;
+		static constexpr int VAPOR_BILLOWS = 22;
+		static constexpr int CRYSTAL_SHARDS = 32;
+		static constexpr int PLUME_MOTES = 22;
+		static constexpr int WAVE_LIGHTS = 6;
+		static constexpr float MISSILE_DX_PX = 86.0f;
+		static constexpr float MISSILE_DY_PX = -535.0f;
+		static constexpr float MISSILE_WAKE_PX = 160.0f;
+		static constexpr float BEND_HALF_PX = 36.0f;
+		static constexpr float BEND_PX = 15.5f;
+		static constexpr float FLASH_LIGHT_STRENGTH = 1.38f;
+		static constexpr float PILLAR_LIGHT_STRENGTH = 0.96f;
+		static constexpr float WAVE_LIGHT_STRENGTH = 0.68f;
+	}
 	namespace Tib {
 		static constexpr int MAX_MOTES = 9600;				// Motes a frame (4x cap; was 800 with a third of the motes per cell).
 		static constexpr float MOTE_PER_CELL = 2.6f;		// Motes per cell at full growth, x richness (was 0.55 + 0.5 above richness 0.85: about 1.05). Fine drifting shimmer, not a few blobs.
@@ -417,6 +457,14 @@ namespace ShaderFxLook {
 		static constexpr float SPARK_WHITE = 0.55f;			// Share of the way from the species colour to white.
 		static constexpr float SPARK_PLANT_CHANCE = 2.5f;	// A glowing plant's slot sparks this much more often than a cell (x its weight / 256).
 		static constexpr float SPARK_PLANT_LIFT = 70.0f;	// A plant's sparks leave its crown, this high.
+		// Sparks that wander over bogs and beside changed growth on clear nights (growthlight.h Wisp_At).
+		static constexpr int MAX_SPARK_WISPS = 60;			// So many in view,
+		static constexpr float SPARK_WISP_SHARE = 0.33f;	// and this share of the cells has one.
+		static constexpr float SPARK_WISP_PX = 1.5f;		// The half width of the light,
+		static constexpr float SPARK_WISP_A = 0.75f;		// its strength,
+		static constexpr float SPARK_WISP_HALO_PX = 6.5f;	// and those of the shine round it.
+		static constexpr float SPARK_WISP_HALO_A = 0.20f;
+		static constexpr float SPARK_WISP_RGB[2][3] = { { 0.42f, 0.95f, 0.72f }, { 0.68f, 0.95f, 0.40f } };	// From one to the other by hash.
 		// Gas clouds (BEHAVIOR_GAS particles: veinhole gas, chemical and Tiberium gas weapons).
 		// One particle damages its own cell: the cloud covers that cell diamond.
 		static constexpr int MAX_CLOUDS = 1200;
@@ -455,9 +503,6 @@ namespace ShaderFxLook {
 	// Follow-up round (2026-11-15): Orca jets, hover air cushion, vehicle dust, heat shimmer.
 	namespace Jet {
 		// Replaces the Orca fan blur discs (aircraft.cpp Draw_Rotor_Blur_Disc, is_orca) in the GPU view.
-		static constexpr float HUB_SIDE_LEPTONS = 72.0f;	// The fan hubs, as aircraft.cpp places the discs ...
-		static constexpr float HUB_LIFT_PX = 5.0f;			// ... and as many pixels up.
-		static constexpr float DEPTH_BIAS = 3.0f;			// The plume lies this far behind the hub's depth so the Orca's body covers it.
 		static constexpr float LEN_HOVER_PX = 7.0f;			// Plume length hovering in flight ...
 		static constexpr float LEN_SPEED_PX = 8.0f;			// ... plus this at full speed ...
 		static constexpr float LEN_CLIMB_PX = 6.0f;			// ... plus this climbing or descending at full rate.
@@ -466,12 +511,16 @@ namespace ShaderFxLook {
 		static constexpr float A_HOVER = 0.50f, A_SPEED = 0.25f, A_CLIMB = 0.20f;	// Strength parts.
 		static constexpr float R = 0.74f, G = 0.86f, B = 1.0f;	// A clean pale blue engine glow, not flame.
 		static constexpr float AFT_TILT = 0.9f;				// Thrust leans aft with speed (0 straight down).
-		// The same jet under the four lift ducts of the Orca Transport and the Carryall, at the duct centres measured on the
-		// stock voxels (ORCATRAN.VXL, TRNSPORT.VXL with their HVA offsets; 1 voxel = 7.54 leptons, duct bottom height x 0.866 px).
-		static constexpr int ORCATRAN_FORE = 190, ORCATRAN_FORE_SIDE = 75, ORCATRAN_AFT = 157, ORCATRAN_AFT_SIDE = 109;
-		static constexpr float ORCATRAN_LIFT_PX = 5.8f;
-		static constexpr int CARRYALL_FORE = 125, CARRYALL_FORE_SIDE = 78, CARRYALL_AFT = 118, CARRYALL_AFT_SIDE = 98;
-		static constexpr float CARRYALL_LIFT_PX = 8.3f;
+		// The mouths the jets leave by (airjet.h): the lower edge of the ring round each lift fan, measured on the stock voxels with their
+		// HVA offsets. Ahead of the draw point, left of it, up, and the radius, in voxels (one is a pixel or 7.54 leptons); port before
+		// starboard, the front pair first. A 3D model's are measured when it is loaded (meshvehicle.h, Measure_Ducts).
+		static constexpr float ORCA[2][4] = { { -7.0f, 5.0f, 6.2f, 3.3f }, { -7.0f, -5.0f, 6.2f, 3.3f } };
+		static constexpr float ORCAB[2][4] = { { -2.0f, 14.1f, 4.0f, 5.3f }, { -2.0f, -14.1f, 4.0f, 5.3f } };
+		static constexpr float ORCATRAN[4][4] = { { 25.5f, 10.0f, 6.4f, 3.3f }, { 25.5f, -9.0f, 6.4f, 3.3f }, { -21.0f, 14.5f, 6.4f, 3.7f }, { -21.0f, -13.5f, 6.4f, 3.7f } };
+		static constexpr float CARRYALL[4][4] = { { 16.8f, 10.8f, 9.6f, 5.1f }, { 16.8f, -10.8f, 9.6f, 5.1f }, { -16.1f, 12.7f, 9.6f, 5.1f }, { -16.1f, -12.7f, 9.6f, 5.1f } };
+		// A voxel carrier's load is drawn in front of it by its depth. The jets on the viewer's side pass before the load all the same.
+		static constexpr float LOAD_NEARER = 23.0f;			// GpuMeshPose::STACK_OVER_VOXEL.
+		static constexpr float LOAD_BEHIND = 2.0f;			// And those on the far side lie this far behind it.
 	}
 	namespace Wake {
 		// Amphibious and floating hulls in water reuse the cushion's water shapes as a wake.
@@ -508,7 +557,7 @@ namespace ShaderFxLook {
 		static constexpr float TRAIL_A_WATER = 0.65f;
 		static constexpr float TRAIL_MIN_K = 0.06f;			// Below this speed share no trail is drawn.
 		static constexpr float HAZE_PX = 1.1f;				// Heat haze behind the fans: shift at full lift (45% resting, full moving).
-		static constexpr float HAZE_BACK_LEPTONS = 110.0f;	// Fans sit this far aft of the centre ...
+		static constexpr float HAZE_BACK_LEPTONS = 160.0f;	// The fans blow this far aft of the centre, behind the hull (139) ...
 		static constexpr float HAZE_LIFT_PX = 9.0f;			// ... and this high.
 		static constexpr float HAZE2_BACK_LEPTONS = 260.0f;	// A second, weaker patch further aft while moving.
 		static constexpr float HAZE_RX = 11.0f, HAZE_RY = 8.0f;
@@ -529,11 +578,11 @@ namespace ShaderFxLook {
 		static constexpr float SNOW_R = 0.95f, SNOW_G = 0.97f, SNOW_B = 1.0f;
 	}
 	namespace Dust {
-		// Light ground vehicles: SpeedType Wheel (1.0); Track with MaxSpeed >= 6 (0.55);
-		// harvesters (IsToHarvest) 0.25; slower tracked vehicles, hover, air: none;
+		// Ground vehicles: SpeedType Wheel (1.0); fast Track/Amphibious with MaxSpeed >= _Scale_To_256(6) (0.58);
+		// slower heavy Track/Amphibious (0.34, low loft); harvesters & weeders (0.30); hover, air, non-vehicles: none;
 		// walkers (SpeedType Foot): scaled radial burst on footfalls (Walker_Dust).
-		static constexpr int TRACK_MIN_SPEED = 6;
-		static constexpr float WHEEL_K = 1.0f, TRACK_K = 0.55f, HARVEST_K = 0.25f;
+		static constexpr int TRACK_MIN_SPEED = 15;
+		static constexpr float WHEEL_K = 1.0f, TRACK_K = 0.58f, HARVEST_K = 0.30f;
 		// A footfall raises a low, faint kick of dust round the foot, not a cloud: Titans, Wolverines and Mammoth Mk IIs walk
 		// all the time, so the bursts add up across a group.
 		static constexpr float WALKER_MIN_SPEED = 2.0f;
@@ -546,6 +595,8 @@ namespace ShaderFxLook {
 		static constexpr float WALKER_SCALE_BASE = 0.55f, WALKER_SCALE_FOOT = 0.3f;	// Puff size: base + this x the foot's size over a 7 px foot.
 		static constexpr int POOL = 3072;					// Puffs alive at once (ring; oldest overwritten).
 		static constexpr int MAX_DRAWN = 2560;
+		static constexpr int CONVOY_POOL = 384;				// Under-hull ground dust veils for massed convoys.
+		static constexpr int CONVOY_MAX_DRAWN = 256;
 		static constexpr int EMIT_EVERY = 2;				// Game frames between puffs per vehicle (alternate sides).
 		static constexpr float MIN_SPEED = 3.0f;			// Leptons per game frame below which nothing is raised.
 		static constexpr float FULL_SPEED = 24.0f;			// ... and at which it is full.
@@ -571,8 +622,8 @@ namespace ShaderFxLook {
 		static constexpr float NOZZLE_FORE_SIDE = 131.0f;	// ... and each side.
 		static constexpr float NOZZLE_AFT = 161.0f;			// Aft pair behind the centre (leptons) ...
 		static constexpr float NOZZLE_AFT_SIDE = 131.0f;	// ... and each side.
-		static constexpr float NOZZLE_LIFT_PX = 9.1f;
-		static constexpr float DEPTH_BIAS = 3.0f;			// The plume lies this far behind the nozzle's depth so the hull covers it (as Jet::DEPTH_BIAS).
+		// The same nozzles as the jets' mouths (Jet::ORCA): the undersides of the pods, on the stock voxel.
+		static constexpr float NOZZLES[NOZZLE_COUNT][4] = { { 14.6f, 17.3f, 12.5f, 4.5f }, { 14.6f, -17.3f, 12.5f, 4.5f }, { -21.4f, 17.3f, 10.5f, 4.5f }, { -21.4f, -17.3f, 10.5f, 4.5f } };
 		// Engine thrust 0..1 from what the ship does: hovering, speed, climbing, braking down.
 		static constexpr float THRUST_BASE = 0.55f, THRUST_SPEED = 0.20f, THRUST_CLIMB = 0.30f, THRUST_DESCENT = 0.20f;
 		static constexpr float FULL_SPEED = 30.0f;			// Leptons per game frame.
@@ -757,6 +808,12 @@ namespace ShaderFxLook {
 		static constexpr float LIGHT_PULSE_HZ = 0.14f;
 		static constexpr float LIGHT_HEIGHT = 90.0f;		// Leptons above the ground.
 	}
+	// The light under an animal with WildGlow= (wildlight.h); colour, strength and reach come from its art.
+	namespace Fauna {
+		static constexpr int MAX_LIGHTS = 32;
+		static constexpr float LIGHT_HEIGHT = 140.0f;		// Leptons above the ground, less for a short reach.
+		static constexpr float LIGHT_HEIGHT_SHARE = 0.4f;	// Most of the reach the height may be.
+	}
 	// Footprints and track marks pressed into snow-theatre snow (clear and rough ground only).
 	// Timed on the wall clock; the snow clock runs faster while it snows.
 	namespace Prints {
@@ -811,33 +868,49 @@ namespace ShaderFxLook {
 		static constexpr float CORE_PX = 0.7f, GLOW_PX = 1.6f, FLICKER = 0.5f;
 		static constexpr float R = 0.70f, G = 1.0f, B = 0.80f;
 	}
-	// EM Pulse cannon: the PulsPr plasma ball in flight, the expanding ring of the burst, arcs over what it stuns.
+	// EM Pulse cannon: the PulsPr plasma ball in flight, the 3D electrical plasma ball burst, arcs over what it stuns.
 	namespace Emp {
-		static constexpr float HEAD_PX = 5.0f;				// Ball halo radius.
-		static constexpr float TAIL_PX = 22.0f;				// Ionised trail behind the ball.
-		static constexpr float HALO_A = 0.85f;
-		static constexpr float TRAIL_A = 0.45f;
-		static constexpr int BALL_ARCS = 3;					// Arcs crawling from the ball.
-		static constexpr float BALL_ARC_PX = 13.0f;
+		static constexpr float HEAD_PX = 6.2f;				// Ball halo radius in flight.
+		static constexpr float TAIL_PX = 26.0f;				// Ionised trail behind the ball.
+		static constexpr float HALO_A = 0.92f;
+		static constexpr float TRAIL_A = 0.54f;
+		static constexpr int BALL_ARCS = 5;					// Arcs crawling from the ball in flight.
+		static constexpr float BALL_ARC_PX = 16.0f;
 		static constexpr float ARC_STEP_HZ = 30.0f;			// The arcs are redrawn this often.
-		static constexpr float ARC_CORE_PX = 0.44f, ARC_GLOW_PX = 0.95f, ARC_FLICKER = 0.8f;
-		static constexpr float ARC_A = 0.9f;
-		static constexpr float R = 0.62f, G = 0.82f, B = 1.0f;
-		static constexpr float GROUND_GLOW_PX = 46.0f;		// Moving glow on the ground under the ball (flattened 2:1).
-		static constexpr float GROUND_GLOW_A = 0.30f;
-		static constexpr float BALL_LIGHT = 0.55f;			// FLASH light strength under the ball.
-		static constexpr float BALL_LIGHT_REACH = 3.0f;		// Cells.
-		static constexpr float RING_FRAMES = 26.0f;			// The ring's expansion, game frames.
-		static constexpr float RING_A = 0.75f;
+		static constexpr float ARC_CORE_PX = 0.52f, ARC_GLOW_PX = 1.25f, ARC_FLICKER = 0.8f;
+		static constexpr float BOLT_CORE_PX = 0.82f, BOLT_GLOW_PX = 2.35f;	// Heavy tendrils across the detonation dome.
+		static constexpr float ARC_A = 0.95f;
+		static constexpr float R = 0.54f, G = 0.80f, B = 1.0f;
+		static constexpr float VIOLET_R = 0.44f, VIOLET_G = 0.30f, VIOLET_B = 1.0f;
+		static constexpr float GROUND_GLOW_PX = 54.0f;		// Moving glow on the ground under the ball (flattened 2:1).
+		static constexpr float GROUND_GLOW_A = 0.38f;
+		static constexpr float BALL_LIGHT = 0.68f;			// FLASH light strength under the ball.
+		static constexpr float BALL_LIGHT_REACH = 3.5f;		// Cells.
+		static constexpr int DOME_SLICES = 32;				// Azimuthal slices (must be even) of the terrain-following 3D dome.
+		static constexpr float DOME_A = 0.94f;				// Peak strength of the 3D electrical plasma dome.
+		static constexpr float CORONA_WALL_PX = 24.0f;		// Upright electrical corona crest height along the outer front.
+		static constexpr float CORONA_FAR = 0.52f;			// Far-side share of the upright perimeter corona height.
+		static constexpr float CORONA_A = 0.78f;
+		static constexpr int RADIAL_TENDRILS = 12;			// 3D dome-arching lightning tendrils reaching the outer boundary.
+		static constexpr int RIM_ARCS = 12;					// Tangential lightning arcs crackling along the outer boundary.
+		static constexpr int AFTER_ARCS = 8;				// Residual ground ionization arcs across the area after dome peak.
+		static constexpr float BEND_HALF_PX = 22.0f;		// Refractive EM pressure band half-width at the outer front.
+		static constexpr float BEND_PX = 3.2f;				// Scene refraction displacement (px) riding the expanding front.
+		static constexpr float RING_FRAMES = 38.0f;			// Full 3D electrical ball burst duration, game frames.
+		static constexpr float RING_A = 0.85f;
 		static constexpr float RING2_DELAY = 5.0f;
-		static constexpr float FLASH_FRAMES = 10.0f;		// Burst light and centre glow.
-		static constexpr float FLASH_REACH = 7.0f;			// Cells.
-		static constexpr float FLASH_STRENGTH = 0.9f;
+		static constexpr float FLASH_FRAMES = 34.0f;		// Detonation center & wavefront illumination duration.
+		static constexpr float FLASH_REACH = 12.5f;			// Cells (scales with Radius_Cells() up to full pulse area).
+		static constexpr float FLASH_STRENGTH = 0.95f;
+		static constexpr int WAVE_LIGHTS = 6;				// Perimeter flash lights riding the expanding wavefront to the edge.
+		static constexpr float WAVE_LIGHT_REACH = 3.4f;		// Cells per wavefront light node.
+		static constexpr float WAVE_LIGHT_STRENGTH = 0.52f;
 		static constexpr int MAX_STUNNED = 192;				// Stunned objects given arcs a frame.
-		static constexpr int STUN_ARCS = 2;					// Arc bursts per stunned object.
-		static constexpr float STUN_ARC_PX = 8.0f;			// Arc reach for a unit; buildings scale with their size.
-		static constexpr float STUN_KEEP = 0.65f;			// Share of arc steps that show an arc (they flicker in and out).
-		static constexpr float JAG_PX = 2.4f;
+		static constexpr int STUN_ARCS = 3;					// Arc bursts per stunned object.
+		static constexpr float STUN_ARC_PX = 9.0f;			// Arc reach for a unit; buildings scale with their size.
+		static constexpr float STUN_KEEP = 0.70f;			// Share of arc steps that show an arc (they flicker in and out).
+		static constexpr float JAG_PX = 2.8f;
+		static constexpr float BOLT_JAG_PX = 4.6f;
 	}
 	// Meteor storms (anims with IsMeteor: METLARGE / METSMALL from the shower action, METEOR01 / METEOR02 voxels from the impact action). Times in game frames, sizes in view pixels at native 4K.
 	namespace Meteor {
@@ -1298,8 +1371,9 @@ namespace ShaderFX {
 	void Bench_Jumpjet_Trails(bool on);
 	// Bench only ([Benchmark] ContrailOff): aircraft leave no lingering contrail (for before/after pictures).
 	void Bench_Contrails(bool on);
-	// AircraftClass::Draw_It: the pixels the body was raised over a tall structure (airclear.h), which its contrail follows.
-	void Note_Air_Lift(int id, int lift);
+	// AircraftClass::Draw_It: how the body was drawn in this frame, for what comes out of it: its hull's matrix, the point the voxel or
+	// the model stands about (window relative) and its depth, and the pixels it was raised over a tall structure (airclear.h).
+	void Note_Aircraft(AircraftClass const & aircraft, Matrix3D const & hull, Point2D const & drawn, int zadjust, int lift, bool as_model);
 	// Forgets every contrail: a new scenario or a loaded game.
 	void Contrail_Clear(void);
 	// combatfx.cpp: 0..1, how much a live fireball near this point lights the underside of smoke there.
@@ -1337,21 +1411,32 @@ namespace ShaderFX {
 	// drop-pod landing, Tiberium twinkle, blossom spore, and vein attack sprites cleanly with GPU shaders.
 	bool Replaced_Anim(AnimClass const & anim, int zadjust = 0);
 	// UnitClass::Draw_It: replaces HARVESTR.SHP crystal scoop overlay with GPU crystal dust/sparks/glints.
-	bool Harvester_Scoop(UnitClass const & harvester, Coord const & scoop_coord, int zadjust);
-	// InfantryClass::Draw_It / DropPodLocomotionClass: records active descending pods and touchdown flashes.
-	void Drop_Pod_Track(InfantryClass const & pod);
-	void Drop_Pod_Land(Coord const & coord);
+	bool Harvester_Scoop(UnitClass const & harvester, Coord const & scoop_coord, int zadjust, bool blue = false);
+	// InfantryClass/UnitClass::Draw_It & DropPodLocomotionClass: records active descending pods and touchdown flashes.
+	void Drop_Pod_Track(FootClass const & pod);
+	void Drop_Pod_Land(Coord const & coord, bool heavy = false);
 	// leapfx.cpp: a low ring of dust and bent air round a vehicle leaping off or coming down at 'at'. size as an
 	// explosion's (1 = 100 px art), strength 0..1 of the wall's height, dust and bend.
 	void Leap_Front(Coord const & at, float size, float strength);
 	// hoverfx.cpp Draw_Ground_Effect, GPU world view: the air cushion drawn here (true) at view
 	// pixel (vx, vy) with the caller's own water / moving / facing / strength.
 	// radius_scale shrinks the patch (the amphibious wake draws it from Render, not from hover code).
-	bool Hover_Cushion(float vx, float vy, bool water, bool moving, int dir8, unsigned seed, float strength, float radius_scale = 1.0f);
+	bool Hover_Cushion(float vx, float vy, bool water, bool moving, int dir8, unsigned seed, float strength, float radius_scale = 1.0f, UnitClass const * unit = nullptr);
 
 	// Map crates: GPU-side appear beam, disappear mist, capture burst, and scenario reset cleanup.
 	void Crate_Appear(Coord const & coord, Cell const & cell);
 	void Crate_Disappear(Coord const & coord, Cell const & cell);
 	void Crate_Capture(Coord const & coord, int crate_type, bool is_silver);
 	void Crate_Clear(void);
+
+	// Nuclear Detonation Demo ([Benchmark] NukeDemo in viewdiag.cpp; render-side visual stages only, not a superweapon).
+	void Nuke_Detonation(Coord const & center, int radius_cells, int detonate_frame);
+	void Nuke_Clear(void);
+
+	// Liquid Tiberium Missile Blast Demo ([Benchmark] LiquidTibDemo in viewdiag.cpp; render-side visual stages only).
+	void Liquid_Tiberium_Detonation(Coord const & center, int radius_cells, int detonate_frame);
+	void Liquid_Tiberium_Clear(void);
+
+	// Tactical loaded-Harvester and Tiberium-Silo storage rupture FX (borrowed lightly from Liquid Tiberium; render-only).
+	void Tiberium_Storage_Rupture(Coord const & center, int total_amount, int blue_amount, int capacity, bool is_silo, bool is_refinery = false);
 }

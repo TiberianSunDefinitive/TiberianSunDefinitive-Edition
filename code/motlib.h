@@ -30,7 +30,13 @@ class MotionLibrary
 		bool Load_Failed() const { return(LoadFailed); }
 		int Get_Layer_Count() const { return(LayerCount); }
 		int Get_Frame_Count() const { return(FrameCount); }
-		Matrix3D const & Get_Layer_Matrix(int layer, unsigned frame) const {return(LayerMatrices[layer + Get_Layer_Count() * (frame % Get_Frame_Count())]);}
+		Matrix3D const & Get_Layer_Matrix(int layer, unsigned frame) const
+		{
+			// A model may have more layers than its motion file: past the last matrix a layer is not moved.
+			static Matrix3D const _unmoved(true);
+			unsigned const index = (FrameCount != 0) ? layer + LayerCount * (frame % FrameCount) : 0;
+			return((index < LayerCount * FrameCount) ? LayerMatrices[index] : _unmoved);
+		}
 
 	private:
 		/*

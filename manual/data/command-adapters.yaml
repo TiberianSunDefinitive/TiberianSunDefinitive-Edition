@@ -521,7 +521,10 @@ fixed_exclusions:
     reason: World Domination Tour territory-screen polling and hit-testing.
   - site: { file: code/winstub.cpp, function: Create_Main_Window, expression: VK_M }
     reason: Registers a Windows hotkey that has no WM_HOTKEY handler in the current source tree.
-
+  - sites:
+      - { file: code/preview.cpp, function: MapPreviewClass::Render_Missing_Previews, expression: KN_ESC }
+      - { file: code/preview.cpp, function: MapPreviewClass::Render_Missing_Previews, expression: VK_ESCAPE }
+    reason: Escape cancels batch preview rendering while map previews are being generated; it is not a persistent gameplay command.
   - site: { file: code/beacon.cpp, function: Beacon_Keyboard, expression: KN_NONE }
     reason: Input sentinel meaning no key was pressed, not a control.
   - sites:
@@ -545,6 +548,12 @@ fixed_exclusions:
     reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
   - site: { file: code/dropmode.cpp, function: Drop_LZ_Keyboard, expression: KN_ESC }
     reason: Escape cancelling drop-zone placement while that mode is active; it belongs to the mode.
+  - site: { file: code/flare.cpp, function: Keyboard, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/flare.cpp, function: Keyboard, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - site: { file: code/flare.cpp, function: Keyboard, expression: KN_ESC }
+    reason: Escape cancelling flare placement while that mode is active; it belongs to the mode.
   - site: { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_NONE }
     reason: Input sentinel meaning no key was pressed, not a control.
   - sites:
@@ -593,6 +602,10 @@ fixed_exclusions:
     reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
   - site: { file: code/hud.cpp, function: Hud_Input, expression: KN_NONE }
     reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/hud.cpp, function: Squad_Click, expression: VK_CONTROL }
+    reason: Modifier read while a card of the squad panel is clicked; it belongs to that panel.
+  - site: { file: code/shellmapsel.cpp, function: "MapSelectScreenClass::Tick", expression: VK_LBUTTON }
+    reason: Mouse button held while the globe of the mission selection page is dragged; it belongs to that page.
   - site: { file: code/hud.cpp, function: Wheel_Keyboard, expression: KN_NONE }
     reason: Input sentinel meaning no key was pressed, not a control.
   - sites:

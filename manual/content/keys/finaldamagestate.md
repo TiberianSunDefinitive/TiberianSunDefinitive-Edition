@@ -9,10 +9,6 @@ when_omitted:
 
 A [`Fire`](/keys/behaveslike/#scope-particletype) particle checks its state against this one before it applies [`Damage`](/keys/damage/#scope-particletype), so a flame that has burned past the state named here drifts on and scorches nothing. Since a state only ever climbs, the check is one-way: once a flame is past it, it never damages again. `Gas` and `Web` particles run their own damage paths and never consult it.
 
-A flame marked [`Normalized=yes`](/keys/normalized/#scope-particletype) also uses the figure to pace itself, dividing its flight time by one more than this value. A value at or above the state the flame actually reaches leaves the sequence damaging for its whole length.
-
-:::danger[A normalized flame given -1 stops the game]
-A flame marked `Normalized=yes` divides its flight time by one more than this figure, so `-1` divides by zero. The result is stored as an interval of `0` frames, and half the flames of the type — those whose creation order makes no adjustment to it — then divide by zero on their first logic frame and the game stops, exactly as [`StateAIAdvance=0`](/keys/stateaiadvance/) does.
-:::
+A flame marked [`Normalized=yes`](/keys/normalized/#scope-particletype) also uses the figure to pace itself, dividing its flight time by one more than this value. A figure of `-1` gives it an interval of one frame between states. A value at or above the state the flame actually reaches leaves the sequence damaging for its whole length.
 
 The default is not a fixed number but whatever [`EndStateAI`](/keys/endstateai/) holds in the same section, taken as that key is read. A layer that changes the end state and does not repeat this key moves both together; a layer that reopens the section for any other reason and omits both keys returns this one to the end state, discarding a shorter damage window set earlier.

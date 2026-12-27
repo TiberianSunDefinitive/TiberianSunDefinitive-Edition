@@ -77,6 +77,9 @@ char const * Packet_Drop_Name(WinsockInterfaceClass::PacketDropReasonType reason
 		case WinsockInterfaceClass::WS_DROP_READ_BUFFER_TOO_SMALL: return("transport-output-too-small");
 		case WinsockInterfaceClass::WS_DROP_SEND_LENGTH: return("transport-send-length");
 		case WinsockInterfaceClass::WS_DROP_SEND_ADDRESS: return("transport-send-address");
+		case WinsockInterfaceClass::WS_DROP_BAD_SEAL: return("udp-bad-seal");
+		case WinsockInterfaceClass::WS_DROP_SEEN_BEFORE: return("udp-seen-before");
+		case WinsockInterfaceClass::WS_DROP_QUEUE_FULL: return("udp-queue-full");
 		default: return("transport-unknown");
 	}
 }
@@ -540,6 +543,11 @@ void *WinsockInterfaceClass::Get_New_In_Buffer(void)
 
 	fw_assert (InBuffersUsed <= WS_MAX_STATIC_BUFFERS);
 
+	if (InBuffers.Count() >= WS_MAX_IN_BUFFERS) {
+		Record_Packet_Drop(WS_DROP_QUEUE_FULL);
+		return(NULL);
+	}
+
 	/*
 	**	If there are no more free buffers in the heap then allocate one.
 	*/
@@ -596,6 +604,12 @@ int WinsockInterfaceClass::Read(void *buffer, int &buffer_len, void *address, in
 	**	Call the message loop in case there are any outstanding winsock READ messages.
 	*/
 	Keyboard->Check();
+
+	// Winsock tells of a packet only some time after the one before it was taken. Those that have arrived by now are fetched
+	// here; one for each look at the messages falls behind in a loop that draws between two looks.
+	if ( InBuffers.Count() == 0 ) {
+		Fetch_Packets();
+	}
 
 	/*
 	**	If there are no available packets then return 0

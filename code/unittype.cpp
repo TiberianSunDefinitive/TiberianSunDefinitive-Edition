@@ -71,6 +71,7 @@
 #include "tracker.h"
 #include "unit.h"
 #include "wakeanim.h"
+#include "wildframes.h"
 
 #include "color.hh"
 
@@ -125,6 +126,7 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 	IsPassive(false),
 	IsCrateGoodie(false),
 	IsToHarvest(false),
+	IsAerialHarvester(false),
 	IsToVeinHarvest(false),
 	IsFireAnim(false),
 	IsTilter(true),
@@ -401,6 +403,7 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		IsNoFireWhileMoving = ini.Get_Bool(Name(), "NoMovingFire", IsNoFireWhileMoving);
 		IsDeployToFire = ini.Get_Bool(Name(), "DeployToFire", IsDeployToFire);
 		IsToHarvest = ini.Get_Bool(Name(), "Harvester", IsToHarvest);
+		IsAerialHarvester = ini.Get_Bool(Name(), "AerialHarvester", IsAerialHarvester);
 		IsToVeinHarvest = ini.Get_Bool(Name(), "Weeder", IsToVeinHarvest);
 
 		/*
@@ -504,6 +507,18 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		if (StartFiringFrame == -1) {
 			StartFiringFrame = FiringFrames == 0 ? StartStandFrame : Facings * (StandingFrames + WalkFrames);
 		}
+
+		HideFrames = std::max(0, ArtINI.Get_Int(Graphic_Name(), "HideFrames", HideFrames));
+		// The layout follows from the counts at every reading: the type may be read once before its art keys are there.
+		if (HabitatTerms.IsLocked) {
+			StartWalkFrame = 0;
+			StartStandFrame = StandingFrames > 0 ? WildFrames::Start_Stand(Facings, WalkFrames) : 0;
+			StartFiringFrame = FiringFrames > 0 ? WildFrames::Start_Firing(Facings, WalkFrames, StandingFrames) : StartStandFrame;
+			StartHideFrame = HideFrames > 0 ? WildFrames::Start_Hide(Facings, WalkFrames, StandingFrames, FiringFrames) : -1;
+			StartDeathFrame = DeathFrames > 0 ? WildFrames::Start_Death(Facings, WalkFrames, StandingFrames, FiringFrames, HideFrames) : -1;
+			MaxDeathCounter = DeathFrames > 0 ? DeathFrames * DeathFrameRate : -1;
+		}
+		StartHideFrame = ArtINI.Get_Int(Graphic_Name(), "StartHideFrame", StartHideFrame);
 
 		if (StartDeathFrame == -1) {
 			StartDeathFrame = DeathFrames ? Facings * (FiringFrames + WalkFrames + 1) : -1;
@@ -624,6 +639,9 @@ void UnitTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsPassive);
 	crc(IsCrateGoodie);
 	crc(IsToHarvest);
+	if (IsAerialHarvester) {
+		crc(IsAerialHarvester);
+	}
 	crc(IsToVeinHarvest);
 	crc(IsFireAnim);
 	crc(IsLockTurret);
@@ -801,6 +819,18 @@ void UnitTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IsRestsOnGround);
 	} else if (stream.Is_Loading()) {
 		IsRestsOnGround = false;
+	}
+	if (stream.Version() >= SaveStamps::Habitats) {
+		stream.Serialize(HideFrames);
+		stream.Serialize(StartHideFrame);
+	} else if (stream.Is_Loading()) {
+		HideFrames = 0;
+		StartHideFrame = -1;
+	}
+	if (stream.Version() >= SaveStamps::Aerial_Harvester) {
+		stream.Serialize(IsAerialHarvester);
+	} else if (stream.Is_Loading()) {
+		IsAerialHarvester = false;
 	}
 }
 

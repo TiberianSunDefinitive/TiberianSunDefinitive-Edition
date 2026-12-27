@@ -47,6 +47,7 @@
 #include "sun.h"
 #include "swizzle.h"
 #include "tactical.h"
+#include "tc_engine_glue.h"
 #include "terrtype.h"
 #include "tiberium.h"
 #include "tracker.h"
@@ -58,6 +59,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 
 DynamicVectorClass<VeinholeMonsterClass *> VeinholeMonsterClass::VeinholeMonsters;
 
@@ -423,12 +425,14 @@ void VeinholeMonsterClass::AI(void)
 	case ATTACKING:
 		if (Control.Fetch_Stage() >= 0 && _state_to_mouth_frame[CurrentState][Control.Fetch_Stage()] == 11) {
 			if (!IsToPuffGas) {
-				Coord coord = Coord(CellID, Map.Get_Height_GL(CellID) + 400);
-				ParticleClass * particle = GasSystem->Spawn_Particle(ParticleTypes[ParticleTypeClass::From_Name("GasCloudM1")], coord);
-				particle->GasDrift.Z = 12;
-				double angle = Random_Double(0.0, 1.0) * DEG_TO_RAD(360);
-				particle->GasDrift.X = std::cos(angle) * 8;
-				particle->GasDrift.Y = std::sin(angle) * 8;
+				if (GasSystem != NULL) {
+					Coord coord = Coord(CellID, Map.Get_Height_GL(CellID) + 400);
+					ParticleClass * particle = GasSystem->Spawn_Particle(ParticleTypes[ParticleTypeClass::From_Name("GasCloudM1")], coord);
+					particle->GasDrift.Z = 12;
+					double angle = Random_Double(0.0, 1.0) * DEG_TO_RAD(360);
+					particle->GasDrift.X = std::cos(angle) * 8;
+					particle->GasDrift.Y = std::sin(angle) * 8;
+				}
 				IsToPuffGas = true;
 			}
 		} else {
@@ -536,7 +540,7 @@ void VeinholeMonsterClass::Draw_All(void)
 void VeinholeMonsterClass::Init(TheaterType theater)
 {
 	char buffer[32];
-	sprintf(buffer, "VEINHOLE.%s", Theaters[theater].Suffix);
+	sprintf(buffer, "VEINHOLE.%s", Theater_Art_Suffix("VEINHOLE", theater));
 	MonsterShape = (ShapeSet *)MixFileClass::Retrieve(buffer);
 }
 
@@ -573,7 +577,10 @@ void VeinholeMonsterClass::Draw_It(void)
 		}
 		// GPU world view: slow breathing, quicker when hit or puffing (spritefx.cpp). Not under fog.
 		bool const fx = SpriteFx_Tag_Veinhole(*this);
-		Draw_Shape(*LogicalSurface, *drawer, shape, frame, drawpoint, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), 0, -2 - LEVEL_PIXEL_H_1 - height, ZGRAD_GROUND, Map[coord].Display_Tile_Brightness());
+		// A theatre's own true-colour picture spreads its arms over the veins in the pit, which are drawn 12 rows nearer than the ground (CellClass::Draw_Overlay).
+		tc32::TcSprite const * const picture = Tc32_Sprite(shape);
+		int const over_veins = (picture != NULL && Tc32_Is_Theater_Art(*picture)) ? 14 : 0;
+		Draw_Shape(*LogicalSurface, *drawer, shape, frame, drawpoint, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), 0, -2 - over_veins - LEVEL_PIXEL_H_1 - height, ZGRAD_GROUND, Map[coord].Display_Tile_Brightness());
 		SpriteFx_Clear(fx);
 	}
 }
@@ -644,6 +651,11 @@ void VeinholeMonsterClass::Play_Monster_Sound(char const * profile) const
 /// <returns>bool; Can the monster go here?</returns>
 bool VeinholeMonsterClass::Can_Monster_Go_Here(Cell const & cell)
 {
+	// A monster takes its strength and armor from this type.
+	if (Rule->VeinholeTypeClass == NULL) {
+		return(false);
+	}
+
 	if (ScenarioInit > 0) {
 		return(true);
 	}
@@ -1227,6 +1239,9 @@ void VeinholeMonsterClass::Serialize(SaveStreamClass & stream)
 	BASECLASS::Serialize(stream);
 
 	stream.Serialize(GrowthCount);
+	if (stream.Is_Loading()) {
+		GrowthCount = std::clamp(GrowthCount, 0, std::max(0, Rule->MaxVeinholeGrowth));
+	}
 	// GrowthQueue -- pools sized to the map and the growth limit in the rules. The monster
 	// allocates them for itself, and Load_All and Save_All carry their contents alongside this
 	// record.

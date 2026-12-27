@@ -16,6 +16,7 @@
 #include "techtype.h"
 
 #include "aircraft.hh"
+#include "attackctrl.hh"
 
 
 /****************************************************************************
@@ -77,11 +78,13 @@ class AircraftTypeClass : public TechnoTypeClass
 		bool IsMissileSpawn;
 
 		/*
-		 * CurleyShuffle= and ReloadRate= override the [General] values for this type. Negative
-		 * means the type sets none and the [General] value applies.
+		 * CurleyShuffle= and ReloadRate= override the [General] values for this type; negative
+		 * means unset. Salvo= limits shots per round of ammunition when positive.
 		 */
 		int CurleyShuffleOverride;
 		double ReloadRateOverride;
+		AttackControllerType AttackController;
+		int Salvo;
 
 		bool Is_Curley_Shuffle(void) const;
 		double Reload_Rate(void) const;

@@ -25,10 +25,8 @@ Whether a successor appears at all is decided by the system holding the particle
 
 The successor inherits the speed its predecessor had reached, and in a gas or web system its accumulated drift as well, so a chain keeps its momentum rather than restarting. It does not inherit anything else: lifetime, damage, behavior and artwork all come from the successor's own section. `NextParticle=<none>` clears the setting; `NextParticle=none` does not — that name, like any other the game has not heard of, silently registers a new particle type with nothing configured in it, so its particles do nothing and vanish on their first frame.
 
-:::danger[A Fire successor stops the game when it damages]
-Successors are created outside the system that spawns them, and a `Fire` particle asks its system which object to spare when it applies damage. Naming a `Fire` particle as a successor therefore stops the game the first time one of those flames comes to apply damage with a live object in its cell; a flame given no [`Damage`](/keys/damage/#scope-particletype) never reaches that step. A `Fire` type is unaffected as the particle a system holds directly, and only exposed as the successor of another.
-:::
+A `Fire` particle that its system created itself spares the object that system belongs to when it applies [`Damage`](/keys/damage/#scope-particletype). One created as a successor spares nothing and damages every object in its cell.
 
-:::danger[In a smoke system every link doubles the particle count]
-Each expiring particle is replaced by two, so a chain of three types turns one particle into four, and a fourth link into eight. A chain that leads back to a type already in it never terminates: the count doubles every generation until the game runs out of memory. Gas, weak gas and web systems replace one with one, so a loop there holds the count steady but leaves a cloud that never finishes dying.
+:::caution[In a smoke system every link doubles the particle count]
+Each expiring particle is replaced by two, so a chain of three types turns one particle into four, and a fourth link into eight. While the map holds 2,000 particles or more, a smoke system replaces none of those that expire, which is all that holds back a chain leading back to a type already in it. Gas, weak gas and web systems replace one with one, so a loop there holds the count steady but leaves a cloud that never finishes dying.
 :::

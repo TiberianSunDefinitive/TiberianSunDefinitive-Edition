@@ -51,6 +51,8 @@
 #include "building.h"
 #include "builtype.h"
 #include "cell.h"
+#include "dbgprint.h"
+#include "maprules.h"
 #include "overtype.h"
 #include "savestream.h"
 #include "vector.h"
@@ -175,7 +177,7 @@ bool BaseClass::Is_Built(int index) const
 		if (btype->IsWall) {
 
 			CellClass & cellptr = Map[Nodes[index].CellID];
-			if (cellptr.Overlay == btype->ToOverlay->HeapID) {
+			if (btype->ToOverlay != NULL && cellptr.Overlay == btype->ToOverlay->HeapID) {
 				return(true);
 			}
 
@@ -466,12 +468,25 @@ void BaseClass::Read_INI(CCINIClass const & ini, char const * hname)
 		*/
 		sprintf(uname,"%03d",i);
 		ini.Get_String(hname, uname, NULL, buf, sizeof(buf));
+		if (MapRules::Field_Count(buf) < MapRules::NODE_FIELDS) {
+			DebugString("[%s] node %s is missing or incomplete and is skipped\n", hname, uname);
+			// The list ends where an entry is absent, however large NodeCount is.
+			if (buf[0] == '\0') {
+				break;
+			}
+			continue;
+		}
 
 		/*
 		**	Set the node's building type
 		*/
 		if (buf[0] == '-') {
-			node.Type = (StructType)atoi(strtok(buf, ","));
+			int const number = atoi(strtok(buf, ","));
+			// The base planner knows the negative numbers -1 (defense), -2 (stop) and -3 (wall) only.
+			if (number < -3) {
+				continue;
+			}
+			node.Type = (StructType)number;
 		} else {
 			node.Type = BuildingTypeClass::From_Name(strtok(buf,","));
 		}

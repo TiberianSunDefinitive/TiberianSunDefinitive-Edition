@@ -37,6 +37,8 @@ namespace EnvSound {
 		KIND_TREES,			// Non-Tiberium forest / tree groves.
 		KIND_ICE,			// Frozen ice sheet expanses.
 		KIND_SAND,			// Desert sand dunes.
+		KIND_URBAN,			// Dense urban city blocks (Tokyo Blue Zone).
+		KIND_SHRINE,		// Shinto shrines, temples, pagodas, torii gates.
 		KIND_COUNT,
 		KIND_NONE = KIND_COUNT
 	};
@@ -62,7 +64,9 @@ namespace EnvSound {
 			case KIND_TIB_BLUE:		return(FAMILY_TIBERIUM);
 			case KIND_TREES:
 			case KIND_ICE:
-			case KIND_SAND:			return(FAMILY_BIOME);
+			case KIND_SAND:
+			case KIND_URBAN:
+			case KIND_SHRINE:		return(FAMILY_BIOME);
 			default:				break;
 		}
 		return(FAMILY_CONTAMINATED);
@@ -149,9 +153,30 @@ namespace EnvSound {
 		}
 	}
 
+	/// What a terrain object is to the ear.
+	enum Plant : uint8_t {
+		PLANT_NONE,				// A rock, a street lamp, a plant that sickens: silent.
+		PLANT_TREE,
+		PLANT_LOW,				// A fern or a shrub nothing has to walk round.
+		PLANT_FLORA				// Tiberium flora.
+	};
+
+	/// <summary>
+	/// What a terrain type is heard as. Named flora is flora everywhere. Where the ground has a cover of plants
+	/// (covered), one that Tiberium has changed (stage 2) is flora too, one that it changes is no grove any more, and
+	/// one that leaves the whole cell free (is_open) is low.
+	/// </summary>
+	inline Plant Plant_Of(bool is_named, bool is_tree, bool covered, int stage, bool is_open)
+	{
+		if (is_named || (covered && stage >= 2)) return(PLANT_FLORA);
+		if (!is_tree || (covered && stage > 0)) return(PLANT_NONE);
+		return(covered && is_open ? PLANT_LOW : PLANT_TREE);
+	}
+
 	/// What one cell gives the environment, as the player is shown it.
 	struct CellFacts {
 		uint8_t Water = KIND_NONE;	// From Classify_Water.
+		float WaterShare = 1.0f;	// How much of a cell of that water it holds.
 		bool Hidden = false;		// Under the shroud: gives nothing at all.
 		uint8_t Tiberium = 0;		// 0 none, 1 green, 2 blue.
 		float Ripe = 0.0f;			// How far the Tiberium has grown, 0..1.
@@ -162,8 +187,11 @@ namespace EnvSound {
 		bool Swamp = false;
 		bool Cave = false;
 		bool Tree = false;
+		bool LowPlant = false;
 		bool Ice = false;
 		bool Sand = false;
+		bool Urban = false;
+		bool Shrine = false;
 	};
 
 	struct Amount {
@@ -183,7 +211,15 @@ namespace EnvSound {
 	float const VEINHOLE_WEIGHT = 6.0f;
 	float const FLORA_WEIGHT = 3.0f;
 	float const TREE_WEIGHT = 3.0f;
+	float const LOW_PLANT_WEIGHT = TREE_WEIGHT * 0.25f;	// A bank of ferns is not a forest of birds.
 	float const CAVE_WEIGHT = 8.0f;
+	float const URBAN_WEIGHT = 1.5f;
+	float const SHRINE_WEIGHT = 4.0f;
+
+	/// Shares of a cell of water: a creek is a quarter of a river, its fall a quarter of a river's; the block of a
+	/// mountain with a fall is eight cells square, and all of it together is one.
+	float const CREEK_SHARE = 0.25f;
+	float const MOUNTAIN_FALL_SHARE = 0.125f;
 
 	inline void Clear(Block & block)
 	{
@@ -203,7 +239,7 @@ namespace EnvSound {
 	inline void Add_Cell(Block & block, int x, int y, CellFacts const & c)
 	{
 		if (c.Hidden) return;
-		if (c.Water < KIND_COUNT) Add(block, c.Water, x, y, 1.0f);
+		if (c.Water < KIND_COUNT) Add(block, c.Water, x, y, c.WaterShare);
 		if (c.Tiberium != 0) Add(block, c.Tiberium == 2 ? KIND_TIB_BLUE : KIND_TIB_GREEN, x, y, 1.0f, std::clamp(c.Ripe, 0.0f, 1.0f));
 		if (c.VeinHole) {
 			Add(block, KIND_VEINHOLE, x, y, VEINHOLE_WEIGHT);
@@ -215,8 +251,11 @@ namespace EnvSound {
 		if (c.Swamp) Add(block, KIND_SWAMP, x, y, 1.0f);
 		if (c.Cave) Add(block, KIND_CAVE, x, y, CAVE_WEIGHT);
 		if (c.Tree) Add(block, KIND_TREES, x, y, TREE_WEIGHT);
+		if (c.LowPlant) Add(block, KIND_TREES, x, y, LOW_PLANT_WEIGHT);
 		if (c.Ice) Add(block, KIND_ICE, x, y, 1.0f);
 		if (c.Sand) Add(block, KIND_SAND, x, y, 1.0f);
+		if (c.Urban) Add(block, KIND_URBAN, x, y, URBAN_WEIGHT);
+		if (c.Shrine) Add(block, KIND_SHRINE, x, y, SHRINE_WEIGHT);
 	}
 
 	/// How strongly zoomed-in terrain detail layers are heard: 0 at <= 1.1x zoom, rising smoothly to 1 at >= 2.0x.

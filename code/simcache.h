@@ -126,6 +126,7 @@ namespace SimCache
 	void On_Object_Coord_Changing(ObjectClass * object, Coord const & old_pos, Coord const & new_pos);
 
 	void Ensure_Techno_Sectors(void);
+	int Sectors_Across(void);	// The sectors, on both axes, that cover the map; what lies past them is out of bounds.
 	TechnoSectorBucket const & Sector_Bucket(int sx, int sy);
 	TechnoSectorBucket const & Out_Of_Bounds_Bucket(void);
 	GlobalTypeBounds const & Ensure_Global_Type_Bounds(void);

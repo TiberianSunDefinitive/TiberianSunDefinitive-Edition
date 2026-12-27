@@ -520,6 +520,16 @@ map-space field. The bed colour is one per theatre/environment, not the colour o
   low sun's path no longer takes the weather through the shadow length, so heavy weather at dawn and dusk leaves a fifth.
 - Without the hourly clock: the old direction and strength, no band, no weather term. `u_waterSky[2].z` is still the old LowSun; grass reads it.
 
+### 3.21 Water light diffusion (water-diffusion, 2026-12-25; built, seen at 1440p)
+
+Replaces the flat orthographic water glint (`Wc_View()`) with localized three-tier GGX light diffusion over shingled capillary ripples, driven by the existing `WaterGlint` clock and shadow occlusion. Render-only; no simulation state or uniform-buffer growth.
+
+- **Virtual telephoto view cone** (`waterglint.h` `DIFF_*`, `View_Dir`; `water_common.sh` `Wc_Iso_View`): sweeps `vdir` smoothly across the shown viewport (`vp` in `[-1, 1]^2`, `DIFF_FOV_Y = 0.40`, `DIFF_ASPECT_SCALE = 0.68`, `DIFF_ASPECT_MAX = 1.18`) from an orthonormal basis angled gently toward the sun arc (`DIFF_VIEW_0 = (0.382, 0.806, 0.452)`), so sunlit and moonlit water forms a localized luminous swath that shifts east-to-west by hour and fades to cool slate-blue outside the cone.
+- **Dual-scale wave normals** (`water_common.sh` `Wc_Capillary`; `fs_gputerrain.sc`): damped macro swell (`wgrad * 0.12`) drives the smooth broad diffusion cushion (`nrm_swell`), while `wgrad * 0.42 + cap_grad` (two crossed anisotropic capillary layers, flow-advected on rivers) drives crisp shingled ripples at 1x and 2x zoom.
+- **3-tier GGX diffusion & shadow cutouts** (`water_common.sh` `Wc_Ggx`; `fs_gputerrain.sc`): normalized Trowbridge-Reitz lobes at `alpha = 0.40 / 0.21 / 0.092` (sun) and `0.42 / 0.22 / 0.095` (moon) with grazing Schlick Fresnel boost, albedo-decoupled `spec_vis` (still gated by shroud/fog `light_val` and low-luminance blackout), soft exponential highlight shoulder, and direct occlusion by `sun_vis = 1 - sun_shade_ao` (`Sun_Cast_Occlusion` + `Sun_Deck_Cover`) so bridges and cliffs carve sharp shadows through the swath and caustics.
+- **Palettes, weather & reflections**: `u_waterSky[7]` packs `DIFF_STRENGTH * Dev_Look(DEVLOOK_WATER)`, `DIFF_FOV_Y`, `SunUp`, and `MoonStrength`. Twilight warmth (`twilight_low`) holds copper-amber to champagne-gold through dawn/dusk on temperate and desert maps, `TERRAIN_SHEETS` (Pacific Northwest) preserves cool jade-bronze depth with coastal amber-champagne highlights and preserved capillary ripples in narrow streams, and `TERRAIN_SNOW` (`u_water[7].w > 0.5`) uses a cooler arctic rose-slate base and pale winter apricot-champagne sheen with preserved capillary ripples in narrow ice channels. Overcast rain, snow, and ion storms suppress both broad and sharp tiers (`weather_broad = clear_sky^2 * 0.85 + clear_sky * 0.15`, `weather_sharp = clear_sky^2`). Planar reflections (`fs_waterfx.sc`) ease back to `0.45x` opacity on peak sunlit water (`under_lum` 0.24..0.62) while keeping full strength in shadow.
+- **Measured (2560x1440, `run_isolated.ps1`, 0 violations)**: `sup_bh_r` 190:122 `median_gpu` `3.285 ms` vs `3.30 ms` baseline; `tread_l` clear snow sunset `3.37 ms`; `pentagrm` sand shore `2.92 ms`; `sup_bh_r` IonStorm `5.09 ms`; 2x zoom `1.42 ms`.
+
 ## Wake sprites in the GPU view
 
 

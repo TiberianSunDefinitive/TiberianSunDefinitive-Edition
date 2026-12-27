@@ -45,7 +45,7 @@ template<class T> class DynamicVectorClass;
 class FileEntryClass {
 	public:
 		char Descr[128];    // save-game description
-		char Filename[32];
+		char Filename[MAX_PATH];
 		unsigned Scenario;  // scenario #
 		HousesType House;   // house
 		char PlayerName[64];

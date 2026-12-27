@@ -48,4 +48,12 @@ inline unsigned int Fold_Text(unsigned int value, char const * text)
 
 inline constexpr unsigned int Seed = 2166136261u;
 
+/// The identity of the map of a match. A random map's file holds only its settings, so the checksum of the ground
+/// each machine built from them is part of it; 0 stands for a map that is read rather than built.
+inline constexpr unsigned int Map_Identity(unsigned int file_digest, unsigned long long ground)
+{
+	if (ground == 0) return(file_digest);
+	return(Fold(Fold(file_digest, (unsigned int)ground), (unsigned int)(ground >> 32)));
+}
+
 }

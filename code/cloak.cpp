@@ -21,6 +21,7 @@
 #include "compositedirty.h"
 #include "dsurface.h"
 #include "globals.h"
+#include "gpumesh.h"
 #include "gpupost.h"
 #include "gpusprite.h"
 #include "house.h"
@@ -286,6 +287,59 @@ OpticalCamouflageParams StealthEngineClass::Evaluate_Camouflage(TechnoClass cons
 	return(params);
 }
 
+namespace {
+
+// An enemy's cloaked machine that nothing gives away.
+bool Is_Unseen(OpticalCamouflageParams const & params)
+{
+	return(!params.IsFriendly && !params.IsRevealed && params.Alpha <= 0.001f);
+}
+
+// The scene pass's four values (gpupost.h GpuPost_Fx_Scene_Cloak): phase, strength, edge, sweep.
+void Scene_Values(OpticalCamouflageParams const & params, float (&out)[4])
+{
+	out[0] = params.ShimmerWavePhase - 0.085f * (1.0f - RenderInterp::Alpha());
+	out[1] = params.DistortionStrength;
+	out[2] = std::clamp(params.Alpha + params.ChromaticAberration * 2.0f, 0.0f, 1.0f);
+	out[3] = params.EnergySweepProgress;
+}
+
+}	// namespace
+
+
+void StealthEngineClass::Model_Look(TechnoClass const & object, GpuMeshInstance & inst)
+{
+	if (object.Cloak == UNCLOAKED) {
+		return;
+	}
+	inst.Card = true;
+	switch (object.Visual_Character()) {
+		case VISUAL_NORMAL:
+			inst.Share = 1.0f;
+			break;
+
+		case VISUAL_INDISTINCT:
+			inst.Share = 0.75f;
+			break;
+
+		case VISUAL_RIPPLE:
+			inst.Share = (object.CloakingDevice.Fetch_Stage() == 0) ? 0.75f : 0.5f;
+			break;
+
+		default:
+			inst.Share = 0.5f;
+			break;
+	}
+	if (!object.Is_Cloak_Visible_To_Local_Player() && (Map.Is_Shrouded_Apparent(object.PositionCoord) || Map.Is_Fogged_Apparent(object.PositionCoord))) {
+		return;
+	}
+	OpticalCamouflageParams const params = Evaluate_Camouflage(&object, PlayerPtr);
+	if (params.IsModernHD && Is_Modern_HD() && !Is_Unseen(params)) {
+		Scene_Values(params, inst.Shimmer);
+	}
+}
+
+
 /// <summary>
 /// Renders optical camouflage distortion, chromatic aberration, and energy ripple sweep.
 /// In Modern HD mode, samples the underlying buffer with refractive wave offsets and color
@@ -301,7 +355,7 @@ void StealthEngineClass::Render_Optical_Camouflage(Surface & surface, Rect const
 	}
 
 	// Enemy units not revealed are 100% invisible: skip drawing and leave underlying buffer clean
-	if (!params.IsFriendly && !params.IsRevealed && params.Alpha <= 0.001f) {
+	if (Is_Unseen(params)) {
 		return;
 	}
 
@@ -345,11 +399,11 @@ void StealthEngineClass::Render_Optical_Camouflage(Surface & surface, Rect const
 			 * render interpolation, so a paused game holds still. Only if no image could be
 			 * tagged does the old elliptical field below stand in.
 			 */
-			float const phase = params.ShimmerWavePhase - 0.085f * (1.0f - RenderInterp::Alpha());
-			float const edge = std::clamp(params.Alpha + params.ChromaticAberration * 2.0f, 0.0f, 1.0f);
+			float values[4];
+			Scene_Values(params, values);
 			if (GpuSprite_Tag_Cloak(render_rect.X - TacticalRect.X, render_rect.Y - TacticalRect.Y,
 				render_rect.X + render_rect.Width - TacticalRect.X, render_rect.Y + render_rect.Height - TacticalRect.Y,
-				phase, params.DistortionStrength, edge, params.EnergySweepProgress)) {
+				values[0], values[1], values[2], values[3])) {
 				return;
 			}
 			static unsigned s_serial = 0;

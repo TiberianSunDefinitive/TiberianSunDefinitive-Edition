@@ -264,6 +264,13 @@ class TeamClass : public AbstractClass
 		 */
 		bool Succeeded;
 
+		/*
+		 * If the team was disbanded from outside, then this flag will be true. Such a team has left
+		 * every list and holds nobody, but its memory is only given back when the frame's logic is
+		 * over, because its own turn may still be running. The flag is never saved.
+		 */
+		bool IsDisbanded;
+
 		//------------------------------------------------------------
 		/*
 		 * Constructors, destructors, and persistence.
@@ -293,6 +300,7 @@ class TeamClass : public AbstractClass
 		 * Per frame processing and teardown.
 		 */
 		void AI(void);
+		void Disband(void);
 		void Detach(AbstractClass const * target, bool all);
 		void Took_Damage(FootClass * obj, ResultType result, TechnoClass * source);
 
@@ -315,6 +323,8 @@ class TeamClass : public AbstractClass
 #endif
 
 	private:
+
+		void Leave_Game(void);
 
 		/*
 		 * The team mission handlers, one for each TeamMissionType. They are declared in

@@ -556,6 +556,8 @@ class CellClass : public AbstractClass
 		ObjectClass * Cell_Bridge_Occupier(void) const { return(BridgeOccupierPtr); }
 		TechnoClass * Cell_Techno(Point2D const & xy=Point2D(0, 0), bool bridge=false, TechnoClass const * notthis=NULL) const;
 		TerrainClass * Cell_Terrain(bool bridge=false) const;
+		TerrainClass * Cell_Solid_Terrain(void) const;
+		ObjectClass * Cell_Solid_Occupier(void) const;
 		UnitClass * Cell_Unit(bool bridge=false) const;
 		bool Goodie_Check(FootClass * object);
 		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL, HouseClass * who = NULL, bool ignore_ramp = false, bool ignore_structure = false) const;
@@ -604,7 +606,10 @@ class CellClass : public AbstractClass
 		bool Is_Tile_Cliff(void) const;
 		bool Is_Half_Cliff_Rock(void) const;
 		bool Is_Behind_Half_Cliff(void) const;
+		bool Is_Lane_Behind_Cliff(void) const;
+		LandType Land_Behind_Cliff(void) const;
 		bool Is_Tile_Shore(void) const;
+		bool Is_Tile_Dry_River(void) const;
 		bool Is_Tile_With_Water(void) const;
 		bool Is_Tile_Swamp(void) const;
 		bool Is_Tile_Misc_Pavement(void) const;
@@ -614,10 +619,26 @@ class CellClass : public AbstractClass
 		bool Is_Tile_Paved_Road_End(void) const;
 		bool Is_Tile_Paved_Road_Slope(void) const;
 		bool Is_Tile_Road_Median(void) const;
+		bool Is_Tile_Narrow_Road(void) const;
+		bool Is_Tile_Footpath(void) const;
+		int Road_Set_Here(void) const;
+		bool Is_Tile_Creek(void) const;
+		bool Is_Tile_Closed_To_Building(void) const;
+		bool Is_Set_Closed_To_Building(void) const;
+		bool Is_Tile_Rock_Slope(void) const;
+		bool Is_Tile_Rock_Step(void) const;
 		bool Is_Tile_Ice(void) const;
 		bool Is_Tile_Bridge(void) const;
 		bool Is_Tile_Train_Bridge(void) const;
 		bool Is_Tile_Narrow_Bridge(void) const;
+		bool Is_Tile_Rail_Tunnel(void) const;
+
+		/// Elevated monorail deck/ramp helpers (elevrail.h).
+		bool Is_Overlay_Elevated_Rail(void) const { return(Overlay_Is_Elevated_Rail(Overlay)); }
+		int Bridge_Height_Levels(void) const;
+		int Bridge_Height_Leptons(Coord const & at) const;
+		int Bridge_Height_Leptons(void) const;
+		void Set_Elevated_Rail(bool state = true);
 
 		/// A tile of any elevated bridge: road, railway or narrow road.
 		bool Is_Tile_High_Bridge(void) const { return(Is_Tile_Bridge() || Is_Tile_Train_Bridge() || Is_Tile_Narrow_Bridge()); }
@@ -654,6 +675,7 @@ class CellClass : public AbstractClass
 		bool Casts_Tile_Shadow(void) const;
 		void Draw_It(Point2D const & xy, Rect const & cliprect, bool objects=false) const;
 		void Shimmer(void);
+		void Init_Drawer_As(CellClass const & model);
 		void Init_Drawer(LightConvertClass * drawer = NULL, int intensity = 0x10000, int ambient = 0, int brightness = 1000, int tile_brightness = 1000, int alt_brightness = 1000);
 		void Pick_Drawer(LightConvertClass * & drawer, int & intensity, int & ambient, int & brightness, int & tile_brightness, int & alt_brightness) const;
 		void Pick_Gpu_Base_Drawer(LightConvertClass * & drawer, int & brightness, int & tile_brightness, int & alt_brightness, int & red_tint, int & green_tint, int & blue_tint) const;
@@ -736,6 +758,7 @@ class CellClass : public AbstractClass
 		void Fog_Cell(void);
 		void Unfog_Cell(void);
 		void Remove_Fogged_Objects(void);
+		void Remove_Ground_Cover(void);
 
 		void Register_For_Redraw(void);
 

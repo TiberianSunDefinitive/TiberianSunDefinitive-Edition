@@ -139,7 +139,7 @@ A BuildingType is a candidate for that category while all of this holds:
 - its `TechLevel` is within the house's reach;
 - its prerequisites are met by the non-defense buildings the house owns, plus `WallTower` for GDI.
 
-An empty list falls back to anti-armor, then anti-infantry, then anti-air, and all three empty deletes the node. One candidate is drawn at random, weighted by `10000 / cost + its value in that category`, so cheap defenses dominate. It consumes the best-scoring cell of the threat ring where one was supplied, and takes the placement search's result otherwise.
+An empty list falls back to anti-armor, then anti-infantry, then anti-air, and all three empty deletes the node. One candidate is drawn at random, weighted by `10000 / cost + its value in that category`, so cheap defenses dominate; a cost of `0` counts as `1`. It consumes the best-scoring cell of the threat ring where one was supplied, and takes the placement search's result otherwise.
 
 What the node then receives depends on which kind of node it is. A `-1` placeholder takes both the chosen type and the chosen cell. A `WallTower` node keeps its own type and takes only the cell, and the chosen defense is written into the node after it at that same cell — but only while that following node is still a `-1` placeholder. In that case a wall node already claiming the cell is deleted as well, and only when a threat ring was supplied.
 

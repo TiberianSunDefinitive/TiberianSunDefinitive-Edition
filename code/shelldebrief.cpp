@@ -36,6 +36,7 @@
 #include "shelldraw.h"
 #include "shellholo.h"
 #include "shellscreen.h"
+#include "simcrowd.h"
 #include "surface.h"
 #include "theme.h"
 #include "timer.h"
@@ -377,6 +378,20 @@ void DebriefScreenClass::Calculate(void)
 		Rows = {ubuilt, ukilled, ulost, sbuilt, skilled, slost};
 	} else {
 		Rows = {ukilled, ulost, skilled, slost};
+	}
+	if (SimCrowd::Total_Casualties() > 0) {
+		MirrorRowType civcas = {"CIVILIANS KILLED", 0, 0};
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass * house = Houses[index];
+			if (house == nullptr) continue;
+			long const killed = static_cast<long>(SimCrowd::House_Stats(index).Killed);
+			if (Is_Friendly(house)) {
+				civcas.Friendly += killed;
+			} else {
+				civcas.Hostile += killed;
+			}
+		}
+		Rows.push_back(civcas);
 	}
 
 	// The graph shows the two sides' armies; houses that sit out the fighting are left off.

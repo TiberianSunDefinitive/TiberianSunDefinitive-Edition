@@ -77,8 +77,8 @@ Once the flag is acted on, the steps below run in this order, and the whole of i
 
 Steps 7 and 10 sit either side of the load for a reason. The state is read out of the outgoing mission but the terms on which it is handed over — the share of money, the ceiling on it and whether the timer is inherited — are read out of the **incoming** one, because by step 10 the new scenario file has already been read. A mission reachable by two different routes therefore carries the same share over from either.
 
-:::caution[An allow-win tag holds the victory for good]
-The blockage count goes up once for each such tag as the scenario is read, and a tag carrying a single trigger — the ordinary shape — does not bring it back down by firing, so a campaign house carrying one can be flagged to win and never receive the win. [Allow win](/mapping/actions/taction-allowwin/) owns the count, why firing leaves it standing, and the disposal that does clear it.
+:::caution[An allow-win tag that stays in place holds the victory for good]
+The blockage count goes up once for each such tag as the scenario is read and comes down when the tag is disposed of, which firing does to a volatile or semi-persistent tag. A campaign house whose allow-win tag never fires, or is persistent, can be flagged to win and never receive the win. [Allow win](/mapping/actions/taction-allowwin/) owns the count and the action that destroys such a tag.
 :::
 
 ## What survives the boundary
@@ -87,7 +87,7 @@ Five things are copied out of the won mission and put back into the next one. Ev
 
 | Carried | Taken from the won mission | Put into the next mission |
 | --- | --- | --- |
-| The 50 global flags | Their values as the mission ended | Set one at a time, before the first logic frame runs |
+| The 500 global flags | Their values as the mission ended | Set one at a time, before the first logic frame runs |
 | Spare money | The player's available credits | Granted as credits, and added to the house's recorded starting credits |
 | The mission timer | Its remaining count | Restored and restarted, and only where [`TimerInherit=yes`](/keys/timerinherit/) and the count is above zero |
 | Difficulty | The player's own [difficulty slot](/systems/difficulty/#when-a-house-is-re-handicapped) | Re-applied to the player's house after the money |
@@ -115,7 +115,7 @@ Because the mission name is cleared before the search, a name matching none of t
 Three earlier failures behave differently, because they return before the name is cleared: a `Player=` house with no section in `MAPSEL.INI`, a control file that will not load, and a stage number the list does not reach all leave the current mission's name in place, and the mission the player has just won is loaded again.
 :::
 
-Whichever route chose it, the settled stage's own scenario name is uppercased and opened as a file path directly. A name whose file cannot be opened at all shows the game's own message and abandons the load with the mission just won still in memory, because the teardown does not begin until the file has been read. A file that opens and then fails later — a mission demanding an expansion that is not installed, or one whose side or speech archives will not mount — is abandoned after the teardown, and the win sequence goes on to grant the carry-over money through a player house the teardown has already cleared. Neither outcome is guarded: the sequence never asks whether the load succeeded.
+Whichever route chose it, the settled stage's own scenario name is uppercased and opened as a file path directly. A mission that cannot be read shows the game's own message, and the game returns to the main menu. That covers a missing file, an expansion that is not installed, side or speech archives that will not mount, an unknown theater, and a [`Player`](/keys/player/#scope-scenarios) that names a house the mission does not contain. The campaign can be resumed at that mission.
 
 ## Losing and restarting
 

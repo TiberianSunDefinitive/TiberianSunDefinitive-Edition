@@ -95,6 +95,8 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 	IsMissileSpawn(false),
 	CurleyShuffleOverride(-1),
 	ReloadRateOverride(-1.0),
+	AttackController(ATTACKCTRL_AUTO),
+	Salvo(-1),
 	HeapID(AIRCRAFT_NONE)
 {
 	Create_ID();
@@ -287,6 +289,8 @@ bool AircraftTypeClass::Read_INI(CCINIClass const & ini)
 			CurleyShuffleOverride = ini.Get_Bool(Name(), "CurleyShuffle", false) ? 1 : 0;
 		}
 		ReloadRateOverride = ini.Get_Float(Name(), "ReloadRate", ReloadRateOverride);
+		AttackController = ini.Get_AttackControllerType(Name(), "AttackController", AttackController);
+		Salvo = ini.Get_Int(Name(), "Salvo", Salvo);
 		IsRotorEquipped = ArtINI.Get_Bool(Graphic_Name(), "Rotors", IsRotorEquipped);
 		IsRotorCustom = ArtINI.Get_Bool(Graphic_Name(), "CustomRotor", IsRotorCustom);
 		return(true);
@@ -325,15 +329,22 @@ void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 	if (IsMissileSpawn) {
 		crc(IsMissileSpawn);
 	}
+	if (AttackController != ATTACKCTRL_AUTO) {
+		crc(AttackController);
+	}
+	if (Salvo > 0) {
+		crc(Salvo);
+	}
 }
 
 
 /// <summary>
-/// Whether this aircraft shuffles its position between shots, as its own CurleyShuffle= or [General] sets.
+/// Whether this aircraft shuffles its position between salvos, honoring AttackController=
+/// before per-type CurleyShuffle= and [General] CurleyShuffle=.
 /// </summary>
 bool AircraftTypeClass::Is_Curley_Shuffle(void) const
 {
-	return(DamageKeys::Flag_Or_Default(CurleyShuffleOverride, Rule->IsCurleyShuffle));
+	return(AttackCtrl::Resolve_Shuffle(AttackController, CurleyShuffleOverride, Rule->IsCurleyShuffle));
 }
 
 
@@ -394,6 +405,13 @@ void AircraftTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IsMissileSpawn);
 	} else if (stream.Is_Loading()) {
 		IsMissileSpawn = false;
+	}
+	if (stream.Version() >= SaveStamps::Upstream_Sync_1226) {
+		stream.Serialize(AttackController);
+		stream.Serialize(Salvo);
+	} else if (stream.Is_Loading()) {
+		AttackController = ATTACKCTRL_AUTO;
+		Salvo = -1;
 	}
 }
 

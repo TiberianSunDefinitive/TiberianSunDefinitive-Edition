@@ -377,6 +377,18 @@ class BuildingClass : public TechnoClass
 
 		int LastFlameSpawnFrame;
 
+		bool IsRubble;
+
+		// Prevents FreeUnitOnCapture= structures from spawning additional free units on recapture.
+		bool IsCaptureFreeUnitSpawned;
+
+		/*
+		 * Runtime multi-pad dock table for buildings with NumberOfDocks > 1 (not serialized;
+		 * reconstructed in Post_Load_Multi_Docks from docked aircraft radio pointers).
+		 */
+		RadioClass * DockSlots[MultiDock::MAX_SLOTS] = {};
+		int DockReloadTimers[MultiDock::MAX_SLOTS] = {};
+
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
 		*/
@@ -460,6 +472,21 @@ class BuildingClass : public TechnoClass
 		*/
 		virtual Coord Target_Coord(void) const override;
 		virtual Coord Docking_Coord(void) const override;
+		bool Is_Multi_Dock(void) const;
+		int Dock_Capacity(void) const;
+		int Find_Dock_Slot(RadioClass const * obj) const;
+		int Find_Free_Dock_Slot(void) const;
+		int Count_Occupied_Docks(void) const;
+		bool Has_Free_Dock(RadioClass const * requester = NULL) const;
+		bool Is_In_Dock_Contact(RadioClass const * obj) const;
+		bool Establish_Dock_Contact(RadioClass * obj, int preferred_slot = -1);
+		void Release_Dock_Slot(RadioClass const * obj);
+		void Release_All_Docks(bool non_allies_only = false);
+		void Rebuild_Dock_Slot_From_Load(RadioClass * obj);
+		static void Post_Load_Multi_Docks(void);
+		Coord Docking_Coord_For_Slot(int slot) const;
+		Coord Docking_Coord_For(RadioClass const * visitor) const;
+		void Multi_Dock_Reload_AI(void);
 		virtual Coord Render_Coord(void) const override;
 		virtual Coord Fire_Coord(int which) const override;
 		virtual Coord Center_Coord(void) const override;
@@ -571,6 +598,7 @@ class BuildingClass : public TechnoClass
 		virtual void Cloaking_AI(bool fast) override;
 		virtual void Assign_Target(AbstractClass * target) override;
 		virtual void Do_Destruction(TechnoClass * last_contact, TechnoClass * source, bool forced, Cell const * offset);
+		void Turn_Into_Rubble(void);
 		virtual bool Toggle_Primary(void);
 		virtual unsigned entry_380(void); /// Returns 0. A reserved vtable slot that nothing implements.
 		void Turn_On(bool by_owner = false);
@@ -600,6 +628,7 @@ class BuildingClass : public TechnoClass
 		virtual int Do_MISSION_MISSILE(void) override;
 		virtual int Do_MISSION_OPEN(void) override;
 		bool Can_Be_Undeployed(void);
+		bool Should_Enable_AI_Repair(void) const;
 		virtual int Apparent_Brightness(int brightness = 1000) const override;
 		virtual void Assign_Destination(AbstractClass * target, bool = true) override;
 		bool Assign_Rally_Point(Cell const & cell);
@@ -679,6 +708,7 @@ int Tech_Structure_Count(HouseClass const * house, int kind);
 bool Tech_Prerequisite_Met(HouseClass const * house, BuildingTypeClass const * btype);
 void Tech_Structure_Heal_AI(HouseClass * house);
 int Tech_Heal_Indicator(TechnoClass const * techno);
+bool Tech_Flag_Replaces_Armory_Anim(BuildingClass const * building);
 void Garrison_Look_Dump(void);
 enum {
 	TECHKIND_HOSPITAL,

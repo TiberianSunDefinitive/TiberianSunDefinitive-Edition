@@ -673,6 +673,31 @@ int main(void)
 		INIClass::Set_Include_Reader(NULL);
 	}
 
+	{
+		struct HitCase {
+			int Damage;
+			char const * Text;
+			int Expected;
+		};
+		HitCase const cases[] = {
+			{ 100, "57%", 57 },
+			{ 20, "35%", 7 },
+			{ 10, "70%", 7 },
+			{ 20, "0.35", 7 },
+		};
+		for (HitCase const & c : cases) {
+			INIClass pct;
+			Read(pct, (std::string("[V]\nM=") + c.Text + "\n").c_str());
+			Check(static_cast<int>(c.Damage * pct.Get_Float("V", "M")) == c.Expected, "Get_Float keeps double precision for truncated percentages");
+		}
+
+		INIClass delay;
+		Read(delay, "[V]\nD=.03\nR=0.1\n");
+		Check(static_cast<int>(900 * delay.Get_Float("V", "D")) == 27, "Get_Float preserves fractional minute delays without float rounding");
+		double const recharge = delay.Get_Float("V", "R");
+		Check(static_cast<int>(recharge * 900.0) == 90, "double RechargeTime calculation preserves whole frames");
+	}
+
 	std::printf("\n%s\n", Failures == 0 ? "PASSED" : "FAILED");
 	return(Failures == 0 ? 0 : 1);
 }

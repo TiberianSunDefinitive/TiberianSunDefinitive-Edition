@@ -13,6 +13,4 @@ The span between the two radii is graded in tenths, and every tenth the beam has
 
 A beam [set to follow a target](/mapping/actions/taction-change-spotlight-behavior/) holds onto it only while the target is nearer to the structure than this figure.
 
-:::danger[A dropped target leaves the beam nowhere]
-A following beam reverts to sweeping the moment it has no target — because none was found when the behavior was taken up, or because the one it had was destroyed or passed this distance — and on that frame its position is written from an indeterminate value instead of from where it stood. Because the beam now counts as sweeping, the intruder scan runs on that same frame, testing the map cells around wherever that coordinate has landed.
-:::
+A following beam with no target — because none was found when the behavior was taken up, or because the one it had was destroyed or passed this distance — returns to its [idle behavior](/reference/enums/spotlight-behavior/).

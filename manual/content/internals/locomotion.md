@@ -12,13 +12,15 @@ source_files:
   - code/techtype.cpp
   - code/droppod.h
   - code/droppod.cpp
+  - code/classlist.h
+  - code/classlist.cpp
 ---
 
 `FootClass::Locomotion` is the current `ILocomotion` COM interface for one mobile runtime instance. The locomotor is a separate object linked to the `FootClass`; it is not a behavioral base class of `FootClass`.
 
 ## Object locomotion
 
-`TechnoTypeClass::Locomotor` stores the CLSID used to create a type's ordinary locomotor. Concrete `FootClass` constructors create that COM object, call `Link_To_Object`, and assign it to `FootClass::Locomotion`.
+`TechnoTypeClass::Locomotor` stores the CLSID used to create a type's ordinary locomotor. The reader of [`Locomotor=`](/keys/locomotor/) and the load of a save accept only a locomotor registered at startup, and keep the previous CLSID instead of any other. Concrete `FootClass` constructors create that COM object through `Create_Locomotor`, call `Link_To_Object`, and assign it to `FootClass::Locomotion`.
 
 Movement, destination, layer, occupation, and locomotor-specific drawing queries go through the current interface. Code must therefore inspect the runtime `Locomotion` pointer when temporary locomotion is possible; the type's `Locomotor` CLSID describes the ordinary implementation, not necessarily the one currently in control.
 
@@ -38,6 +40,6 @@ Callers that perform opportunistic restoration first consult `Is_Ok_To_End`. The
 
 ## Persistence identity
 
-`FootClass::Serialize` writes the active locomotor through `IPersistStream` when saving and restores it through `OleLoadFromStream` when loading. A piggyback-capable locomotor writes whether it carries another locomotor and serializes that nested COM object when present. A save made during a temporary movement state therefore retains both the active locomotor and the one to restore.
+`FootClass::Serialize` writes the active locomotor through `IPersistStream` when saving and restores it through `Load_Object` when loading. A piggyback-capable locomotor writes whether it carries another locomotor and serializes that nested COM object when present; `Load_Object` reads it back as well. For a locomotor slot, `Load_Object` accepts only a class registered as a locomotor; any other class fails the load of the save. A save made during a temporary movement state therefore retains both the active locomotor and the one to restore.
 
 `GetClassID` identifies the active locomotor implementation. `Piggyback_CLSID` returns the carried locomotor's `GetClassID` while piggybacking and the active locomotor's ID otherwise. These identities are distinct while a temporary locomotor is in control.

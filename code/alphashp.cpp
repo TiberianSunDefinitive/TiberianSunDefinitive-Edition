@@ -161,6 +161,7 @@ void AlphaShapeClass::Detach(AbstractClass const * target, bool all)
 {
 	if (target == Owner) {
 		IsToDelete = true;
+		Owner = NULL;
 	}
 }
 

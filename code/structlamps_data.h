@@ -51,6 +51,18 @@ static StructurePlacedLamp const StructurePlacedLamps[] = {
 	{ "GAAIRS", -44, 32, 1.0f, 0.72f, 0.32f, 0.55f, 0, 1 },		// GDI Airstrip: left apron marker.
 	{ "GAAIRS", 8, 44, 1.0f, 0.75f, 0.35f, 0.55f, 0, 1 },		// GDI Airstrip: runway edge marker.
 	{ "GAAIRS", 56, 38, 1.0f, 0.72f, 0.32f, 0.55f, 0, 1 },		// GDI Airstrip: right apron marker.
+	{ "GAAIRC", 22, -9, 1.0f, 0.78f, 0.42f, 0.78f, 0, 1 },		// GDI Heliport: control tower cab windows.
+	{ "GAAIRC", 34, 16, 1.0f, 0.78f, 0.42f, 0.46f, 0, 1 },		// GDI Heliport: observation dome visor.
+	{ "GAAIRC", -17, 25, 0.76f, 0.90f, 1.0f, 0.62f, 0, 1 },		// GDI Heliport: NW pad tactical strobe pool.
+	{ "GAAIRC", 36, 52, 0.76f, 0.90f, 1.0f, 0.62f, 0, 1 },		// GDI Heliport: NE pad tactical strobe pool.
+	{ "GAAIRC", -56, 45, 0.76f, 0.90f, 1.0f, 0.62f, 0, 1 },		// GDI Heliport: SW pad tactical strobe pool.
+	{ "GAAIRC", -3, 71, 0.76f, 0.90f, 1.0f, 0.62f, 0, 1 },		// GDI Heliport: SE pad tactical strobe pool.
+	{ "NAAIRC", 26, 2, 1.0f, 0.86f, 0.78f, 0.36f, 0, 1, 0.65f },		// Nod Heliport: stealth ATC visor & brow floodlights.
+	{ "NAAIRC", -4, 48, 1.0f, 0.90f, 0.72f, 0.42f, 0, 1, 0.0f },		// Nod Heliport: central corridor chase strobe pool.
+	{ "NAAIRC", -17, 25, 1.0f, 0.94f, 0.90f, 0.72f, 0, 1, 0.90f },		// Nod Heliport: NW house-colored launch-well ring glow.
+	{ "NAAIRC", 36, 52, 1.0f, 0.94f, 0.90f, 0.72f, 0, 1, 0.90f },		// Nod Heliport: NE house-colored launch-well ring glow.
+	{ "NAAIRC", -56, 45, 1.0f, 0.94f, 0.90f, 0.72f, 0, 1, 0.90f },		// Nod Heliport: SW house-colored launch-well ring glow.
+	{ "NAAIRC", -3, 71, 1.0f, 0.94f, 0.90f, 0.72f, 0, 1, 0.90f },		// Nod Heliport: SE house-colored launch-well ring glow.
 	{ "GADROP", -14, -4, 1.0f, 0.80f, 0.45f, 0.7f, 0, 1 },		// Dropship Bay: gantry tower light.
 	{ "GADROP", -32, 26, 1.0f, 0.84f, 0.50f, 0.6f, 0, 1 },		// Dropship Bay: left pad beacon.
 	{ "GADROP", 34, 24, 1.0f, 0.84f, 0.50f, 0.6f, 0, 1 },		// Dropship Bay: right pad beacon.

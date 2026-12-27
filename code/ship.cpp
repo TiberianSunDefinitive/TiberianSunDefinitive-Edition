@@ -15,6 +15,7 @@
 #include "_rules.h"
 #include "anim.h"
 #include "cell.h"
+#include "classlist.h"
 #include "crc.h"
 #include "facing.h"
 #include "foot.h"
@@ -103,7 +104,9 @@ void ShipLocomotionClass::Serialize(SaveStreamClass & stream)
 			IPersistStreamPtr persist(Piggybacker);
 			OleSaveToStream(persist, stream.Get_Stream());
 		} else {
-			OleLoadFromStream(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker);
+			if (FAILED(Load_Object(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker))) {
+				stream.Fail();
+			}
 		}
 	}
 }
@@ -696,7 +699,13 @@ void ShipLocomotionClass::Movement_AI(bool first_pass)
 		return;
 	}
 
-	LinkedTo->IsOnBridge = false;
+	// A ship keeps to the water, and the cell lists it under the deck or on it by this flag.
+	if (LinkedTo->IsOnBridge) {
+		LinkedTo->Mark(MARK_UP);
+		LinkedTo->IsOnBridge = false;
+		LinkedTo->Set_Height_AGL(0);
+		LinkedTo->Mark(MARK_DOWN);
+	}
 
 	if (HeadToCoord == COORD_NONE) {
 		if (!Start_Next_Step(first_pass)) {

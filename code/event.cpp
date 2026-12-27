@@ -54,6 +54,7 @@
 #include "_rules.h"
 #include "anim.h"
 #include "beacon.h"
+#include "flare.h"
 #include "building.h"
 #include "blight.h"
 #include "cell.h"
@@ -74,6 +75,8 @@
 #include "language/language.h"
 #include "mouse.h"
 #include "netsemantic.h"
+#include "nettiming.h"
+#include "queue.h"
 #include "rules.h"
 #include "rulegate.h"
 #include "savemgr.h"
@@ -81,6 +84,8 @@
 #include "session.h"
 #include "startdelivery.h"
 #include "stats.h"
+#include "super.h"
+#include "suprtype.h"
 #include "surface.h"
 #include "taunt.h"
 #include "teamfunds.h"
@@ -115,6 +120,11 @@ namespace {
 		UnauthorizedTiming,
 		InvalidTimingValues,
 		ObserverGameplay,
+		NotInNetworkGames,
+		RemovalNotAllowed,
+		AllianceNotAllowed,
+		SaveTooSoon,
+		TargetOffMap,
 		Count,
 	};
 
@@ -135,6 +145,11 @@ namespace {
 		"unauthorized timing",
 		"invalid timing values",
 		"gameplay order from an observer",
+		"order not used in network games",
+		"removal of a player who has not left",
+		"alliance change not allowed in this match",
+		"match save too soon after the last one",
+		"target off the map",
 	};
 
 	static_assert(ARRAY_SIZE(EventRejectReasonNames) == (int)EventRejectReason::Count);
@@ -186,6 +201,29 @@ namespace {
 			return(Production_Type_Is_Valid(type));
 		}
 		return(Fetch_Techno_Type(type, id) != NULL);
+	}
+
+
+	/// <summary>Is this a mission a player's order gives? The game assigns the others itself, such as a weapon's launch, a sale or a retreat.</summary>
+	bool Is_Ordered_Mission(MissionType mission)
+	{
+		switch (mission) {
+			case MISSION_ATTACK:
+			case MISSION_MOVE:
+			case MISSION_QMOVE:
+			case MISSION_GUARD:
+			case MISSION_ENTER:
+			case MISSION_CAPTURE:
+			case MISSION_HARVEST:
+			case MISSION_GUARD_AREA:
+			case MISSION_UNLOAD:
+			case MISSION_SABOTAGE:
+			case MISSION_PATROL:
+				return(true);
+
+			default:
+				return(false);
+		}
 	}
 
 
@@ -731,7 +769,6 @@ void EventClass::Execute(void)
 			case SAVEGAME:
 			case ADDPLAYER:
 			case REMOVEPLAYER:
-			case LATENCYFUDGE:
 			case TIMING:
 			case PROCESS_TIME:
 				break;
@@ -797,6 +834,10 @@ void EventClass::Execute(void)
 		**	Update the archive target for this building.
 		*/
 		case ARCHIVE:
+			if (Data.NavCom.Where.Is_Off_Map()) {
+				Log_Event_Rejection(EventRejectReason::TargetOffMap, Type, ID, (int)Data.NavCom.Where.Value());
+				break;
+			}
 			techno = Data.NavCom.Whom.As_Techno();
 			if (techno && techno->IsActive) {
 				if (techno->Mission == MISSION_DECONSTRUCTION || techno->MissionQueue == MISSION_DECONSTRUCTION) {
@@ -813,6 +854,10 @@ void EventClass::Execute(void)
 			index = Data.General.Value;
 			if (!NetSemantic::Index_Is_Valid(index, Houses.Count()) || Houses[index] == NULL) {
 				Log_Event_Rejection(EventRejectReason::InvalidAllyHouse, Type, ID, index);
+				break;
+			}
+			if (!house->Can_Change_Alliance(Houses[index])) {
+				Log_Event_Rejection(EventRejectReason::AllianceNotAllowed, Type, ID, index);
 				break;
 			}
 			hptr = Houses[index];
@@ -837,6 +882,10 @@ void EventClass::Execute(void)
 		**	game play, then all players are informed that options have changed.
 		*/
 		case SPECIAL:
+			if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+				Log_Event_Rejection(EventRejectReason::NotInNetworkGames, Type, ID, Type);
+				break;
+			}
 			if (house != NULL) {
 				Special = Data.Options.Data;
 				Scen->Special = Data.Options.Data;
@@ -881,9 +930,18 @@ void EventClass::Execute(void)
 		**	Tells the wall at the specified location to sell off.
 		*/
 		case SELLCELL:
+		{
 //			cell = Data.SellCell.Cell;
-			house->Sell_Wall(Cell(Data.SellCell.Where.X, Data.SellCell.Where.Y), false);
+			Cell const wall(Data.SellCell.Where.X, Data.SellCell.Where.Y);
+			if (Map.Is_Valid(wall)) {
+				HousesType const owner = Map[wall].Owner;
+				// A wall is sold by its owner; in the campaign also by the player for another house under his control.
+				if (owner == house->HeapID || (Session.Type == GAME_NORMAL && owner != HOUSE_NONE && Houses[owner]->Is_Player_Control())) {
+					house->Sell_Wall(wall, false);
+				}
+			}
 			break;
+		}
 
 		/*
 		**	This even is used to trigger an animation that is generated as a direct
@@ -891,6 +949,10 @@ void EventClass::Execute(void)
 		*/
 		case ANIMATION:
 		{
+			if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+				Log_Event_Rejection(EventRejectReason::NotInNetworkGames, Type, ID, Type);
+				break;
+			}
 			int const animation_type = (int)Data.Anim.What;
 			int const owner = (int)Data.Anim.Owner;
 			if (!NetSemantic::Animation_Type_Is_Valid(animation_type, ANIM_NONE, AnimTypes.Count()) ||
@@ -998,8 +1060,12 @@ void EventClass::Execute(void)
 			// Fall thru to next case...
 
 		case MEGAMISSION:
-			if (!NetSemantic::Mission_Is_Valid(Data.MegaMission.Mission, MISSION_NONE, MISSION_COUNT)) {
+			if (!NetSemantic::Mission_Is_Valid(Data.MegaMission.Mission, MISSION_NONE, MISSION_COUNT) || !Is_Ordered_Mission(Data.MegaMission.Mission)) {
 				Log_Event_Rejection(EventRejectReason::InvalidMission, Type, ID, Data.MegaMission.Mission);
+				break;
+			}
+			if (Data.MegaMission.Target.Is_Off_Map() || Data.MegaMission.Destination.Is_Off_Map()) {
+				Log_Event_Rejection(EventRejectReason::TargetOffMap, Type, ID, Data.MegaMission.Mission);
 				break;
 			}
 			//if (Debug_Print_Events) {
@@ -1213,10 +1279,15 @@ void EventClass::Execute(void)
 					((FootClass *)techno)->Stance = Stance::After_Stop(((FootClass *)techno)->Stance);
 					if (((FootClass *)techno)->EscortGroupFrame >= 0) {
 						techno->ArchiveTarget = &Map[techno->PositionCoord.As_Cell()];
+					} else {
+						techno->Assign_Archive_Target(NULL);
 					}
 					((FootClass *)techno)->EscortGroupFrame = -1;
 					((FootClass *)techno)->EscortPost = Cell(0, 0);
+				} else {
+					techno->Assign_Archive_Target(NULL);
 				}
+				techno->NearbyObject = NULL;
 				techno->Transmit_Message(RADIO_OVER_OUT);
 				techno->Assign_Destination(NULL);
 				techno->Assign_Target(NULL);
@@ -1240,19 +1311,17 @@ void EventClass::Execute(void)
 				*/
 				if (techno->RTTI == RTTI_BUILDING) {
 					BuildingClass * garrison = (BuildingClass *)techno;
-					if (garrison->Class->CanBeOccupied && garrison->Cargo.How_Many() > 0) {
-						if (garrison->House == house) {
-							garrison->Evacuate_Garrison();
-						}
-						break;
+					if (garrison->Class->CanBeOccupied && garrison->Cargo.How_Many() > 0 && garrison->House == house) {
+						garrison->Evacuate_Garrison();
 					}
-				}
-
-				if (techno->RTTI == RTTI_UNIT && !techno->Can_Deploy_Now()) {
 					break;
 				}
 
-				if (!techno->IsOnBridge) {
+				if (!techno->Can_Deploy_Now()) {
+					break;
+				}
+
+				if (techno->On_Ground() && !techno->IsOnBridge) {
 					if (!Map[(Coord const &)techno->PositionCoord].Ramp != 0 && techno->Is_On_Elevation()) {
 						break;
 					}
@@ -1263,13 +1332,15 @@ void EventClass::Execute(void)
 						techno->RTTI == RTTI_AIRCRAFT,
 						techno->TClass->Max_Passengers() > 0,
 						techno->RTTI == RTTI_AIRCRAFT && static_cast<AircraftClass const *>(techno)->Class->IsCarryall,
-						techno->Cargo.How_Many())) {
+						techno->Cargo.How_Many(),
+						techno->On_Ground(),
+						techno->PositionCell != CELL_NONE && Map[techno->PositionCell].Cell_Building() != NULL)) {
 					break;
 				}
 
 				bool should_unload = false;
 				Cell cell = techno->PositionCell;
-				if (cell == CELL_NONE) {
+				if (cell == CELL_NONE || !techno->On_Ground()) {
 					should_unload = true;
 				} else {
 					building = Map[cell].Cell_Building();
@@ -1308,13 +1379,21 @@ void EventClass::Execute(void)
 		**	If we are placing down the ion cannon blast then lets take
 		**	care of it.
 		*/
-		case SPECIAL_PLACE:
+		case SPECIAL_PLACE: {
 			if (!NetSemantic::Index_Is_Valid(Data.Special.ID, house->SuperWeapon.Count())) {
 				Log_Event_Rejection(EventRejectReason::InvalidSuperWeapon, Type, ID, Data.Special.ID);
 				break;
 			}
-			house->Place_Special_Blast((SuperWeaponType)Data.Special.ID, Cell(Data.Special.Where.X, Data.Special.Where.Y));
+
+			// A power without a targeting cursor is ordered with no cell.
+			Cell const aim(Data.Special.Where.X, Data.Special.Where.Y);
+			if (!Map.Is_Valid(aim) && (aim != CELL_NONE || house->SuperWeapon[Data.Special.ID]->Class->Action != ACTION_NONE)) {
+				Log_Event_Rejection(EventRejectReason::TargetOffMap, Type, ID, Data.Special.ID);
+				break;
+			}
+			house->Place_Special_Blast((SuperWeaponType)Data.Special.ID, aim);
 			break;
+		}
 
 		/*
 		**	Exit the game.
@@ -1365,7 +1444,7 @@ void EventClass::Execute(void)
 		*/
 		case RESPONSE_TIME:
 		{
-			int const master = Session.Master_Player_ID();
+			int const master = Drop_Timing_Master();
 			if (!Session.Play && !NetSemantic::Timing_Authority_Is_Valid(ID, master)) {
 				Log_Event_Rejection(EventRejectReason::UnauthorizedTiming, Type, ID, master);
 				break;
@@ -1383,7 +1462,13 @@ void EventClass::Execute(void)
 		**	Save a multiplayer game (this event is only generated in multiplayer mode)
 		*/
 		case SAVEGAME:
-			SaveManager.Request_Multiplayer_Save(Fetch_String(TXT_MULTIPLAYER_GAME), false);
+			if (!SaveManager.Request_Player_Save()) {
+				Log_Event_Rejection(EventRejectReason::SaveTooSoon, Type, ID, ::Frame);
+				// Only the machine that asked shows the note.
+				if (house == PlayerPtr) {
+					Session.Messages.Add_Message(NULL, 0, "The match was saved moments ago.", house->Scheme, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
+				}
+			}
 			break;
 
 		/*
@@ -1411,6 +1496,11 @@ void EventClass::Execute(void)
 				break;
 			}
 			if (!Houses[index]->Is_Human_Player()) {
+				break;
+			}
+			// A player is removed by the agreed order in his own name, or once his own EXIT has run.
+			if (!NetSemantic::Removal_Is_Allowed(ID, index, Houses[index]->IsGiverUpper)) {
+				Log_Event_Rejection(EventRejectReason::RemovalNotAllowed, Type, ID, index);
 				break;
 			}
 
@@ -1455,7 +1545,7 @@ void EventClass::Execute(void)
 		//
 		case TIMING:
 		{
-			int const master = Session.Master_Player_ID();
+			int const master = Drop_Timing_Master();
 			if (!Session.Play && !NetSemantic::Timing_Authority_Is_Valid(ID, master)) {
 				Log_Event_Rejection(EventRejectReason::UnauthorizedTiming, Type, ID, master);
 				break;
@@ -1479,14 +1569,14 @@ void EventClass::Execute(void)
 			// this TIMING event, but before it executes.  So, record the
 			// period of vulnerability's frame start & end values, so we
 			// can reschedule these events to execute after it's over.
+			// The same goes for a new send rate, with which events given
+			// before can be dated for a frame that runs none any more.
 			//
-			if (max_ahead > Session.MaxAhead || Data.Timing.FrameSendRate > Session.FrameSendRate) {
-				NewMaxAheadFrame1 = Frame;
-				NewMaxAheadFrame2 = Data.Timing.FrameSendRate * ((Data.Timing.FrameSendRate + max_ahead + Frame - 1) / Data.Timing.FrameSendRate);
-			} else {
-				NewMaxAheadFrame1 = 0;
-				NewMaxAheadFrame2 = 0;
-			}
+			NetTiming::Changeover const period = NetTiming::Change_Timing({NewMaxAheadFrame1, NewMaxAheadFrame2}, Frame,
+				static_cast<int>(Session.MaxAhead), static_cast<int>(Session.FrameSendRate),
+				static_cast<int>(max_ahead), static_cast<int>(Data.Timing.FrameSendRate));
+			NewMaxAheadFrame1 = period.Begin;
+			NewMaxAheadFrame2 = period.End;
 #endif
 
 			ul = Session.MaxMaxAhead;
@@ -1617,7 +1707,8 @@ void EventClass::Execute(void)
 			if (foot->House != house && !(Session.Type == GAME_NORMAL && foot->House->Is_Player_Control())) {
 				break;
 			}
-			if (!foot->House->Is_Human_Player() || !foot->Can_Player_Move() || !foot->Can_Player_Fire() || foot->Is_Renovator()) {
+			// Can_Player_Move and Can_Player_Fire answer for the local player alone, so their other conditions are asked here.
+			if (!foot->House->Is_Human_Player() || foot->Is_Immobilized() || foot->PrimaryWeapon == NULL || foot->Is_Renovator()) {
 				break;
 			}
 			foot->Stance = (StanceType)Data.Stance.IsOn;
@@ -1702,6 +1793,10 @@ void EventClass::Execute(void)
 			host->Eject_Passenger(passenger);
 			break;
 		}
+
+		case FLARE_DROP:
+			Flare::Execute_Event(*this);
+			break;
 
 		/*
 		**	Default: do nothing.

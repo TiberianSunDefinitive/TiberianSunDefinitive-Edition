@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <numeric>
+#include <string_view>
 
 namespace tc32 {
 
@@ -254,6 +255,7 @@ bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err) {
     if (scale < 1 || scale > 4) return Fail(err, "TC32 bad scale");
     if ((size_t)table_off + n * kFrameRecSize > size || data_off > size) return Fail(err, "TC32 frame table out of range");
     frames.assign(n, Tc32Frame());
+    size_t total = 0;
     for (size_t i = 0; i < n; ++i) {
         const uint8_t* r = d + table_off + i * kFrameRecSize;
         Tc32Frame& f = frames[i];
@@ -277,6 +279,8 @@ bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err) {
         if (f.flags & FF_HAS_LEGACY) want += px;
         if (dsz != want) return Fail(err, "TC32 frame data size inconsistent");
         if ((size_t)off < data_off || (size_t)off + dsz > size) return Fail(err, "TC32 frame data out of range");
+        total += dsz;  // Frames sharing data would let a small file ask for any amount of memory.
+        if (total > size) return Fail(err, "TC32 frames overlap");
         const uint8_t* p = d + off;
         if (f.flags & FF_SHADOW) { f.alpha.assign(p, p + px); p += px; }
         else { f.rgba.assign(p, p + px * 4); p += px * 4; }
@@ -285,6 +289,11 @@ bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err) {
         if (f.flags & FF_HAS_LEGACY) { f.legacy.assign(p, p + px); p += px; }
     }
     return true;
+}
+
+bool Tc32File::SoftShadows() const {
+    const std::string_view name(palette_name);
+    return !name.ends_with("TEM.PAL") && !name.ends_with("SNO.PAL");
 }
 
 // -------------------------------------------------------------- conversion ---

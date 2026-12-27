@@ -160,10 +160,11 @@ void Test_Source_Contracts(void)
 		"EventClass::Execute case ARCHIVE guards MISSION_DECONSTRUCTION");
 
 	std::string const dep = Extract_Block(e_cpp, "case DEPLOY:", "case SELL:");
-	Check(dep.find("if (techno->RTTI == RTTI_UNIT && !techno->Can_Deploy_Now())") != std::string::npos,
-		"EventClass::Execute case DEPLOY guards RTTI_UNIT with !techno->Can_Deploy_Now()");
+	Check(dep.find("if (!techno->Can_Deploy_Now())") != std::string::npos
+		|| dep.find("if (techno->RTTI == RTTI_UNIT && !techno->Can_Deploy_Now())") != std::string::npos,
+		"EventClass::Execute case DEPLOY guards deploy with !techno->Can_Deploy_Now()");
 	Check(dep.find("Evacuate_Garrison()") < dep.find("Can_Deploy_Now()"),
-		"case DEPLOY places RTTI_UNIT Can_Deploy_Now() guard after RTTI_BUILDING garrison block");
+		"case DEPLOY places Can_Deploy_Now() guard after RTTI_BUILDING garrison block");
 }
 
 }

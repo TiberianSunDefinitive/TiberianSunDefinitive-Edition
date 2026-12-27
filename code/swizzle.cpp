@@ -101,7 +101,7 @@ uintptr_t SwizzleManagerClass::ID_Of(void const * pointer) const
 /// <param name="ownertype">The type of the record being read, for the failure report.</param>
 /// <param name="ownerid">The swizzle ID of the record being read.</param>
 /// <param name="slottype">The type the pointer slot names.</param>
-void SwizzleManagerClass::Swizzle(void ** pointer, char const * ownertype, uintptr_t ownerid, char const * slottype, char const * file, unsigned int line)
+void SwizzleManagerClass::Swizzle(void ** pointer, char const * ownertype, uintptr_t ownerid, char const * slottype, char const * file, unsigned int line, SwizzleKindTest fits)
 {
 	if (pointer == NULL) {
 		return;
@@ -112,7 +112,7 @@ void SwizzleManagerClass::Swizzle(void ** pointer, char const * ownertype, uintp
 		return;
 	}
 
-	RequestTable.emplace_back(id, pointer, ownertype, ownerid, slottype, file, line);
+	RequestTable.emplace_back(id, pointer, ownertype, ownerid, slottype, file, line, fits);
 
 	*pointer = NULL;
 }
@@ -126,9 +126,9 @@ void SwizzleManagerClass::Swizzle(void ** pointer, char const * ownertype, uintp
 /// </summary>
 /// <param name="id">The swizzle ID the object was saved under.</param>
 /// <param name="pointer">The address the object now resides at.</param>
-void SwizzleManagerClass::Here_I_Am(uintptr_t id, void * pointer)
+void SwizzleManagerClass::Here_I_Am(uintptr_t id, void * pointer, bool locomotor)
 {
-	PointerTable.emplace_back(id, pointer);
+	PointerTable.emplace_back(id, pointer, locomotor);
 }
 
 
@@ -169,12 +169,13 @@ bool SwizzleManagerClass::Resolve(void)
 		auto entry = std::lower_bound(PointerTable.begin(), PointerTable.end(), request.ID,
 			[](SwizzlePointerClass const & left, uintptr_t id) { return(left.ID < id); });
 
-		if (entry != PointerTable.end() && entry->ID == request.ID) {
+		if (entry != PointerTable.end() && entry->ID == request.ID
+			&& (request.Fits == NULL || request.Fits(entry->Pointer, entry->IsLocomotor))) {
 			*(uintptr_t *)request.Pointer = (uintptr_t)entry->Pointer;
 			continue;
 		}
 
-		DebugString("SWIZZLE: Nothing announced ID %08IX, wanted by a %s slot in %s record %08IX, serialized at %s(%u).\n",
+		DebugString("SWIZZLE: Nothing of the kind announced ID %08IX, wanted by a %s slot in %s record %08IX, serialized at %s(%u).\n",
 			request.ID,
 			request.SlotType != NULL ? request.SlotType : "<unknown>",
 			request.OwnerType != NULL ? request.OwnerType : "<unknown>",

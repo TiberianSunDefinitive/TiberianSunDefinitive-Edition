@@ -7,4 +7,4 @@ when_omitted:
   note: "Uses [JumpjetControls] CruiseHeight."
 ---
 
-Overrides `[JumpjetControls] CruiseHeight` for this techno type. Negative values clamp to `0`.
+Overrides `[JumpjetControls] CruiseHeight` for this techno type. Values below `1` clamp to `1`.

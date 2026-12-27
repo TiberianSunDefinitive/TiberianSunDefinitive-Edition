@@ -53,6 +53,12 @@ int main(void)
 	Check(!Lamp_Pixel(20, 200, 30, 30, false, 24, p), "a body never takes a glow ramp");
 	Check(Lamp_Pixel(24, 200, 30, 30, true, 24, p) && p.Red == 1.0f && p.Green < 0.2f, "glow colour is normalised to the brightest channel");
 
+	// The palette a body's pixels are looked up in.
+	Check(Lamp_Palette_For(true, true, false) == LampPalette::GROUND, "palette: a terrain palette structure of a theatre with night lamps goes by the ground");
+	Check(Lamp_Palette_For(true, true, true) == LampPalette::BORROWED_GROUND, "palette: one painted for another theatre by that one's ground");
+	Check(Lamp_Palette_For(true, false, true) == LampPalette::UNIT, "palette: any other structure by the units' palette");
+	Check(Lamp_Palette_For(false, true, false) == LampPalette::UNIT && Lamp_Palette_For(false, true, true) == LampPalette::UNIT, "palette: the other theatres keep the units' palette");
+
 	// Patch limits and the glow table.
 	Check(Lamp_Patch_Limit(false, false) == 48, "body patch limit");
 	Check(Lamp_Patch_Limit(true, false) > 48, "overlay patch limit is larger");

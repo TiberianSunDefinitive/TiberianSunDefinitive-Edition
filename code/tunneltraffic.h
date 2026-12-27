@@ -89,6 +89,29 @@ namespace TunnelTraffic
 
 
 	/*
+	**	Does this lane join the ground at both ends of its tunnel for the search for a way? A lane between two others
+	**	does, and the first of a mouth of two. Before and after count the lanes on its sides, 2 for more than one. A
+	**	lane with none on any side is a mouth of its own and joins as well.
+	*/
+	inline constexpr bool Is_Joining_Lane(int before, int after)
+	{
+		return((before > 0 && after > 0) || (before == 0 && after == 1));
+	}
+
+
+	/*
+	**	A tunnel of one lane is taken by those who go one way at a time, for in the lane between the rocks nobody gets
+	**	past anybody. Does this object stand against one that wants to go in at the near mouth? It does when it is on
+	**	its way through from the far side, when it stands in the lane of the near mouth without going in itself, and
+	**	when it stands in the lane of the far mouth and goes in there, or is about to look for its way.
+	*/
+	inline constexpr bool Is_Against(bool is_in_tube, bool is_at_near, bool is_at_far, bool is_going_in, bool is_looking)
+	{
+		return(is_in_tube || (is_at_near && !is_going_in) || (is_at_far && (is_going_in || is_looking)));
+	}
+
+
+	/*
 	**	Exiting-beats-entering yield check:
 	**	If an active underground unit in another tube is approaching or stalled at an exit
 	**	adjacent to this entrance, entering traffic yields outside unless the entering unit is

@@ -32,6 +32,7 @@
 #include "cheats.h"
 #include "computerlevel.h"
 #include "conquer.h"
+#include "crowdmath.h"
 #include "data.h"
 #include "devoptions.h"
 #include "zoomdemo.h"
@@ -39,6 +40,7 @@
 #include "discordrpc.h"
 #include "discordsocial.h"
 #include "dsaudio.h"
+#include "edgescenery.h"
 #include "gamedirs.h"
 #include "ini.h"
 #include "mixfile.h"
@@ -248,9 +250,10 @@ bool Is_Firestorm_Map(char const * filename)
 	return(std::find(FirestormMaps.begin(), FirestormMaps.end(), map) != FirestormMaps.end());
 }
 
-int const BiomeText[BIOME_COUNT] = {TXT_BIOME_TUNDRA, TXT_BIOME_TAIGA, TXT_BIOME_TEMPERATE, TXT_BIOME_DESERT, TXT_BIOME_MUTATED};
+int const BiomeText[BIOME_COUNT] = {TXT_BIOME_TUNDRA, TXT_BIOME_TAIGA, TXT_BIOME_TEMPERATE, TXT_BIOME_DESERT, TXT_BIOME_MUTATED, TXT_BIOME_PACIFICNW, TXT_BIOME_TOKYO};
 int const TimeText[TIME_OF_DAY_COUNT] = {TXT_TIME_MORNING, TXT_TIME_AFTERNOON, TXT_TIME_DUSK, TXT_TIME_NIGHT};
-int const SizeText[MAPSIZE_COUNT] = {TXT_MAPSIZE_SMALL, TXT_MAPSIZE_MEDIUM, TXT_MAPSIZE_LARGE, TXT_MAPSIZE_VERY_LARGE};
+int const SizeText[MAPSIZE_COUNT] = {TXT_MAPSIZE_SMALL, TXT_MAPSIZE_MEDIUM, TXT_MAPSIZE_LARGE, TXT_MAPSIZE_VERY_LARGE,
+	TXT_MAPSIZE_HUGE, TXT_MAPSIZE_GIGANTIC, TXT_MAPSIZE_COLOSSAL};
 char const * const SymmetryName[SYMMETRY_COUNT] = {"OFF", "180\xC2\xB0", "4-WAY"};
 
 // The generator's sliders, with the span the generator dialog gives each.
@@ -311,19 +314,23 @@ enum SkirmishRuleType {
 	SKR_BUILDQUEUES,
 	SKR_FRIENDLYFIRE,
 	SKR_SHAREDCREDITS,
+	SKR_AMBIENTTRAINS,
+	SKR_URBANCIVILIANS,
 
 	SKR_COUNT
 };
 
 char const * const RuleName[SKR_COUNT] = {
 	"Bases", "Crates", "Fog of war", "Shroud", "Destroyable bridges", "MCV redeploy", "Short game", "Multi-engineer",
-	"Harvester truce", "Alliances", "Active weather", "Support powers", "Multiple build queues", "Friendly fire", "Shared credits"
+	"Harvester truce", "Alliances", "Active weather", "Support powers", "Multiple build queues", "Friendly fire", "Shared credits",
+	"Ambient trains", "Urban civilians"
 };
 
 // A mode names the rules it fixes in the same order the screen lists them.
 static_assert((int)SKR_COUNT == (int)MODERULE_COUNT && (int)SKR_BASES == (int)MODERULE_BASES && (int)SKR_SHROUD == (int)MODERULE_SHROUD
 	&& (int)SKR_SHORT == (int)MODERULE_SHORT && (int)SKR_TRUCE == (int)MODERULE_TRUCE && (int)SKR_ALLIES == (int)MODERULE_ALLIES && (int)SKR_WEATHER == (int)MODERULE_WEATHER && (int)SKR_SUPPORTPOWERS == (int)MODERULE_SUPPORTPOWERS
-	&& (int)SKR_BUILDQUEUES == (int)MODERULE_BUILDQUEUES && (int)SKR_FRIENDLYFIRE == (int)MODERULE_FRIENDLYFIRE && (int)SKR_SHAREDCREDITS == (int)MODERULE_SHAREDCREDITS,
+	&& (int)SKR_BUILDQUEUES == (int)MODERULE_BUILDQUEUES && (int)SKR_FRIENDLYFIRE == (int)MODERULE_FRIENDLYFIRE && (int)SKR_SHAREDCREDITS == (int)MODERULE_SHAREDCREDITS && (int)SKR_AMBIENTTRAINS == (int)MODERULE_AMBIENTTRAINS
+	&& (int)SKR_URBANCIVILIANS == (int)MODERULE_URBANCIVILIANS,
 	"the skirmish rule list and the mode rule list must stay in step");
 
 struct SlotType
@@ -349,6 +356,39 @@ static void Holo_Input_Check(char const * page, char const * scheme, char const 
 {
 	DebugString("HoloInput: %s %s %s: %s\n", page, scheme, what, ok ? "ok" : "FAILED");
 }
+
+
+// While one of these stands, the generator's settings are those the game now chosen can use: Tiberian Sun alone has no
+// veinholes, Tiberium life, ion storms, blue Tiberium or changing light. What the player set comes back after it.
+class PlayedSettingsClass {
+	public:
+		PlayedSettingsClass(void)
+		{
+			MapSeedClass & seed = RandomMapGen.SeedData;
+			Kept.Copy_Settings(seed);
+			if (!Addon_Enabled(ADDON_FIRESTORM)) {
+				seed.TiberiumWildlife = 0;
+				seed.VeinholeMonsters = 0;
+				seed.UseIonStorms = false;
+				seed.UseTransitions = false;
+				seed.UseBlueTiberium = false;
+			}
+		}
+		~PlayedSettingsClass(void)
+		{
+			MapSeedClass & seed = RandomMapGen.SeedData;
+			seed.TiberiumWildlife = Kept.TiberiumWildlife;
+			seed.VeinholeMonsters = Kept.VeinholeMonsters;
+			seed.UseIonStorms = Kept.UseIonStorms;
+			seed.UseTransitions = Kept.UseTransitions;
+			seed.UseBlueTiberium = Kept.UseBlueTiberium;
+		}
+		PlayedSettingsClass(PlayedSettingsClass const &) = delete;
+		PlayedSettingsClass & operator = (PlayedSettingsClass const &) = delete;
+
+	private:
+		MapSeedClass Kept;
+};
 
 
 class SkirmishScreenClass : public ShellScreenClass
@@ -503,6 +543,7 @@ class SkirmishScreenClass : public ShellScreenClass
 		DWORD GenLastFrame;
 		bool GenFailed;						// The last build could not place every start.
 		int GenShownSeed;					// The seed of the generated map this screen built, or -1.
+		RMGPlaced::Counts GenPlaced;		// What that map has of the things that may come out fewer or more than asked.
 
 		bool GenChanged;					// A setting was changed since the map on show was built.
 
@@ -549,6 +590,9 @@ std::string LastSkirmishMap;
 
 // The same for the ready-made maps alone: what the maps tab goes back to.
 std::string LastListedMap;
+
+// Missing-only mode-map and preview batch completion per expansion (0 = Tiberian Sun, 1 = Firestorm).
+static bool _PreviewsBuiltForExpansion[2] = {false, false};
 
 
 SkirmishScreenClass::SkirmishScreenClass(void) :
@@ -654,6 +698,8 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	Rules[SKR_BUILDQUEUES] = Session.Options.MultipleQueues;
 	Rules[SKR_FRIENDLYFIRE] = Session.Options.FriendlyFire;
 	Rules[SKR_SHAREDCREDITS] = Session.Options.SharedCredits;
+	Rules[SKR_AMBIENTTRAINS] = Session.Options.AmbientTrains;
+	Rules[SKR_URBANCIVILIANS] = Session.Options.UrbanCivilians;
 	Rules[SKR_BRIDGES] = Session.Options.BridgeDestruction;
 	Rules[SKR_REDEPLOY] = Session.Options.MCVRedeploy;
 	Rules[SKR_SHORT] = Session.Options.ShortGame;
@@ -672,15 +718,12 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	Load_Setup();
 
 	// The game picked here last time is put in force before the maps are listed, since each
-	// game lists its own. Run one missing-only preview pass per expansion (and on expansion switch).
-	static bool _PreviewsBuiltForExpansion[2] = {false, false};
-	bool const exp_changed = Shell_Set_Expansion(GameFirestorm);
+	// game lists its own. Run one missing-only preview pass per expansion.
+	Shell_Set_Expansion(GameFirestorm);
 	GameFirestorm = Addon_Enabled(ADDON_FIRESTORM);
 	int const exp_slot = GameFirestorm ? 1 : 0;
-	if (exp_changed || !_PreviewsBuiltForExpansion[exp_slot]) {
-		ModeMaps::Build_Missing();
-		MapPreviewClass::Render_Missing_Previews();
-		_PreviewsBuiltForExpansion[exp_slot] = true;
+	if (!_PreviewsBuiltForExpansion[exp_slot]) {
+		_PreviewsBuiltForExpansion[exp_slot] = ModeMaps::Build_Missing() && MapPreviewClass::Render_Missing_Previews();
 	}
 
 	memset(Waypoints, 0, sizeof(Waypoints));
@@ -778,7 +821,7 @@ bool SkirmishScreenClass::Ion_Storms_Value(bool & enabled) const
 {
 	bool const weather = Rule_Value(SKR_WEATHER);
 	bool const map = MapIndex >= 0 && MapIndex < Session.Scenarios.Count()
-		&& Map_Has_Ion_Storms(Session.Scenarios[MapIndex]->Get_Filename(), Session.Scenarios[MapIndex]->Get_Digest());
+		&& Map_Has_Ion_Storms(Session.Scenarios[MapIndex]->Get_Filename(), Session.Scenarios[MapIndex]->Get_Digest(), Session.Options.Ruleset == RULESET_DEFINITIVE);
 	enabled = weather && Session.Options.Ruleset == RULESET_DEFINITIVE;
 	if (!enabled) {
 		return(weather && map);
@@ -1061,9 +1104,14 @@ void SkirmishScreenClass::Restore_Random_Map(void)
 	MapSeedClass & seed = RandomMapGen.SeedData;
 	MapSeedClass set;
 	set.Copy_Settings(seed);
-	char * digest = CalcRandomMapDigest();
-	std::string const wanted = digest;
-	delete [] digest;
+	char * digest = nullptr;
+	std::string wanted;
+	{
+		PlayedSettingsClass const played;
+		digest = CalcRandomMapDigest();
+		wanted = digest;
+		delete [] digest;
+	}
 	bool const read = seed.Load_File(RANDOM_MAP_FILE_NAME);
 	digest = CalcRandomMapDigest();
 	std::string const held = digest;
@@ -1148,12 +1196,13 @@ void SkirmishScreenClass::Select_Map(int index)
 
 	XSurface * surface = preview.Get_Preview_Surface();
 	if (surface != nullptr && surface->Bytes_Per_Pixel() == 2 && surface->Get_Width() > 0 && surface->Get_Height() > 0) {
-		PreviewWidth = surface->Get_Width();
-		PreviewHeight = surface->Get_Height();
-		PreviewPixels.assign((size_t)PreviewWidth * PreviewHeight, 0xFF000000u);
-		bool is565 = Shell_Surface_Is_565();
+		// A surface that could not be created does not lock, whatever size it reports.
 		uint8_t const * base = (uint8_t const *)surface->Lock();
 		if (base != nullptr) {
+			PreviewWidth = surface->Get_Width();
+			PreviewHeight = surface->Get_Height();
+			PreviewPixels.assign((size_t)PreviewWidth * PreviewHeight, 0xFF000000u);
+			bool is565 = Shell_Surface_Is_565();
 			int stride = surface->Stride();
 			for (int y = 0; y < PreviewHeight; y++) {
 				uint16_t const * row = (uint16_t const *)(base + y * stride);
@@ -1533,7 +1582,7 @@ void SkirmishScreenClass::Render_Random_Tab(ShellCanvasClass & canvas, float x, 
 {
 	MapSeedClass const & seed = RandomMapGen.SeedData;
 	int biome = std::clamp(seed.Biome, 0, BIOME_COUNT - 1);
-	if (biome == BIOME_MUTATED && !Addon_Enabled(ADDON_FIRESTORM)) biome = BIOME_TEMPERATE;
+	if (!Biome_Is_Offered(biome)) biome = BIOME_TEMPERATE;
 	std::string const size = std::string(Fetch_String(SizeText[std::clamp(seed.Width, 0, MAPSIZE_COUNT - 1)])) + " " SHELL_TIMES " "
 		+ Fetch_String(SizeText[std::clamp(seed.Height, 0, MAPSIZE_COUNT - 1)]);
 	struct {
@@ -2777,8 +2826,11 @@ int SkirmishScreenClass::Click(int id, int arg, int direction)
 	if (Editing && id != SK_SLOT_NAME) {
 		Editing = false;
 	}
-	// A seed being typed is applied with Enter; a click anywhere else drops it.
+	// A seed being typed is applied with Enter, GENERATE or PLAY; a click anywhere else drops it.
 	if (SeedEditing && id != SK_GEN_SEED) {
+		if (id == SK_GEN_GENERATE || id == SK_PLAY) {
+			Apply_Typed_Seed();
+		}
 		SeedEditing = false;
 	}
 	TabFocus = MapTabs::FOCUS_NONE;
@@ -3561,6 +3613,8 @@ bool SkirmishScreenClass::Start_Game(void)
 	Session.Options.MultipleQueues = Rules[SKR_BUILDQUEUES];
 	Session.Options.FriendlyFire = Rules[SKR_FRIENDLYFIRE];
 	Session.Options.SharedCredits = Rules[SKR_SHAREDCREDITS];
+	Session.Options.AmbientTrains = Rules[SKR_AMBIENTTRAINS];
+	Session.Options.UrbanCivilians = Rules[SKR_URBANCIVILIANS];
 	Session.Options.BridgeDestruction = Rules[SKR_BRIDGES];
 	Session.Options.MCVRedeploy = Rules[SKR_REDEPLOY];
 	Session.Options.ShortGame = Rules[SKR_SHORT];
@@ -3616,8 +3670,10 @@ void SkirmishScreenClass::Set_Game(bool firestorm)
 		return;
 	}
 	GameFirestorm = Addon_Enabled(ADDON_FIRESTORM);
-	ModeMaps::Build_Missing();
-	MapPreviewClass::Render_Missing_Previews();
+	int const exp_slot = GameFirestorm ? 1 : 0;
+	if (!_PreviewsBuiltForExpansion[exp_slot]) {
+		_PreviewsBuiltForExpansion[exp_slot] = ModeMaps::Build_Missing() && MapPreviewClass::Render_Missing_Previews();
+	}
 
 	MapCounts.assign(Session.Scenarios.Count(), -1);
 	MapKinds.assign(Session.Scenarios.Count(), -1);
@@ -3756,15 +3812,7 @@ void SkirmishScreenClass::Apply_Typed_Seed(void)
 void SkirmishScreenClass::Gen_Apply_Rules(void)
 {
 	MapSeedClass & seed = RandomMapGen.SeedData;
-	if (Addon_Enabled(ADDON_FIRESTORM)) {
-		seed.UseBlueTiberium = (double)seed.Tiberium > 0.75;
-	} else {
-		seed.TiberiumWildlife = 0;
-		seed.VeinholeMonsters = 0;
-		seed.UseIonStorms = false;
-		seed.UseTransitions = false;
-		seed.UseBlueTiberium = false;
-	}
+	seed.UseBlueTiberium = (double)seed.Tiberium > 0.75;
 	seed.Fixup_Settings();
 	GenStale = true;
 	GenFailed = false;
@@ -3798,6 +3846,7 @@ bool SkirmishScreenClass::Live_Preview_Allowed(void) const
 */
 std::string SkirmishScreenClass::Gen_Settings_Key(void) const
 {
+	PlayedSettingsClass const played;
 	char * digest = CalcRandomMapDigest(true);
 	char key[64];
 	snprintf(key, sizeof(key), "%s/%d/%d", digest, Session.Options.Ruleset, Addon_Enabled(ADDON_FIRESTORM) ? 1 : 0);
@@ -3865,19 +3914,19 @@ void SkirmishScreenClass::Gen_Cycle(int which, int direction)
 {
 	MapSeedClass & seed = RandomMapGen.SeedData;
 	switch (which) {
-		case 0: {
-			int count = Addon_Enabled(ADDON_FIRESTORM) ? BIOME_COUNT : BIOME_MUTATED;
-			seed.Biome = (seed.Biome + direction + count) % count;
+		case 0:
+			do {
+				seed.Biome = (seed.Biome + (direction < 0 ? BIOME_COUNT - 1 : 1)) % BIOME_COUNT;
+			} while (!Biome_Is_Offered(seed.Biome));
 			break;
-		}
 		case 1:
 			seed.Time = (seed.Time + direction + TIME_OF_DAY_COUNT) % TIME_OF_DAY_COUNT;
 			break;
 		case 2:
-			seed.Width = (seed.Width + direction + MAPSIZE_COUNT) % MAPSIZE_COUNT;
+			seed.Width = (seed.Width + direction + MAPSIZE_OFFERED) % MAPSIZE_OFFERED;
 			break;
 		case 3:
-			seed.Height = (seed.Height + direction + MAPSIZE_COUNT) % MAPSIZE_COUNT;
+			seed.Height = (seed.Height + direction + MAPSIZE_OFFERED) % MAPSIZE_OFFERED;
 			break;
 		case 4:
 			seed.Symmetry = (seed.Symmetry + direction + SYMMETRY_COUNT) % SYMMETRY_COUNT;
@@ -3936,6 +3985,7 @@ bool SkirmishScreenClass::Generate(char const * why)
 		seed.Seed = (int)((GetTickCount() * 2654435761u) >> 16) & 0xFFFF;
 	}
 	seed.Fixup_Settings();
+	PlayedSettingsClass const played;
 
 	GenPending = false;
 	DWORD began = GetTickCount();
@@ -3997,6 +4047,7 @@ bool SkirmishScreenClass::Generate(char const * why)
 	GenChanged = false;
 	GenShownKey = Gen_Settings_Key();
 	GenShownSeed = seed.Seed;
+	GenPlaced = RandomMapGen.Placed;
 	Select_Map(index);
 	Dirty = true;
 	return(true);
@@ -4058,6 +4109,7 @@ void SkirmishScreenClass::Save_Generated(char const * name)
 		return;
 	}
 
+	PlayedSettingsClass const played;
 	std::string file = Saved_File_Name();
 
 	// Another map saved under this name keeps it: this one is numbered, so the list tells them apart.
@@ -4091,6 +4143,7 @@ void SkirmishScreenClass::Save_Generated(char const * name)
 */
 std::string SkirmishScreenClass::Saved_File_Name(void) const
 {
+	PlayedSettingsClass const played;
 	MapSeedClass const & seed = RandomMapGen.SeedData;
 	unsigned int hash = 2166136261u;
 	int const fields[] = {seed.Width, seed.Height, seed.NumPlayers, seed.Seed, seed.Biome, seed.Time, seed.Cliffs,
@@ -4181,7 +4234,6 @@ void SkirmishScreenClass::Load_Saved_File(int saved)
 		return;
 	}
 	seed.Fixup_Settings();
-	GenSymmetryCustom = true;
 	std::string name = seed.MapDescription;
 	LoadedSaved.clear();
 	if (!Generate("load")) {
@@ -4334,27 +4386,31 @@ void SkirmishScreenClass::Render_Generator(ShellCanvasClass & canvas, float x, f
 	snprintf(seedtext, sizeof(seedtext), "%d", seed.Seed);
 	SeedArrowX = x + 32.0f + seedw - SHELL_CYCLER_ARROW;
 	if (SeedEditing) {
-		// The seed being typed, in a field like the map name's; Enter puts it in force.
+		// The seed being typed, in a field like the map name's.
 		Shell_Entry_Ground(canvas, x + 32.0f, sy + 26.0f, seedw, 58.0f, true, false);
 		float tw = canvas.Text(x + 32.0f + SHELL_CYCLER_ARROW, sy + 26.0f + 11.0f, SeedText.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
 		canvas.Fill(x + 32.0f + SHELL_CYCLER_ARROW + tw + 4.0f, sy + 26.0f + 10.0f, 3.0f, 38.0f, SHELL_WHITE);
 		Hit(x + 32.0f, sy + 26.0f, seedw, 58.0f, SK_GEN_SEED, 0);
 	} else {
 		Cycler(canvas, x + 32.0f, sy + 26.0f, seedw, 58.0f, seedtext, SK_GEN_SEED, 0);
-		Tip(x + 32.0f + SHELL_CYCLER_ARROW, sy + 26.0f, seedw - 2.0f * SHELL_CYCLER_ARROW, 58.0f, "Click the number to type a seed, 0 to 65535; Enter puts it in force");
+		Tip(x + 32.0f + SHELL_CYCLER_ARROW, sy + 26.0f, seedw - 2.0f * SHELL_CYCLER_ARROW, 58.0f, "Click the number to type a seed, 0 to 65535; Enter, GENERATE or PLAY takes it");
 	}
 	Button(canvas, x + 32.0f + seedw + 16.0f, sy + 26.0f, rerollw, 58.0f, "REROLL", SK_GEN_REROLL, 0, false);
 
 	float symx = x + 32.0f + colw + 24.0f;
-	// An odd count of starts leaves one without a mirrored twin; the label says so.
+	// An odd count of starts leaves one without a mirrored twin, and a 4-way map of 2 or 6 players two that mirror only
+	// each other; the label says so.
 	int const lone = RMGSymmetry::Unmirrored_Starts(RMGSymmetry::Clamp_Mode(seed.Symmetry), seed.Start_Count());
+	int const paired = RMGSymmetry::Paired_Starts(RMGSymmetry::Clamp_Mode(seed.Symmetry), seed.Start_Count());
 	char symlabel[64];
 	if (lone > 0) {
 		snprintf(symlabel, sizeof(symlabel), "SYMMETRY " DOT " %dP LEAVES ONE START UNMIRRORED", seed.NumPlayers);
+	} else if (paired > 0) {
+		snprintf(symlabel, sizeof(symlabel), "SYMMETRY " DOT " %dP LEAVES TWO STARTS AS A PAIR", seed.NumPlayers);
 	} else {
 		strcpy(symlabel, "SYMMETRY");
 	}
-	canvas.Text(symx, sy, symlabel, SHELL_FONT_MONO, 20.0f, lone > 0 ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	canvas.Text(symx, sy, symlabel, SHELL_FONT_MONO, 20.0f, lone > 0 || paired > 0 ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	Cycler(canvas, symx, sy + 26.0f, colw, 58.0f, SymmetryName[std::clamp(seed.Symmetry, 0, SYMMETRY_COUNT - 1)], SK_GEN_CYCLE, 4);
 
 	float ry = sy + 26.0f + 58.0f + 26.0f;
@@ -4371,9 +4427,19 @@ void SkirmishScreenClass::Render_Generator(ShellCanvasClass & canvas, float x, f
 		canvas.Text(sx, rowy + 8.0f, entry.Label, SHELL_FONT_BODY, 26.0f, enabled ? SHELL_WHITE : SHELL_RULE2);
 		float fraction = (value - entry.Min) / (float)std::max(1, smax - entry.Min);
 		Slider(canvas, sx + 220.0f, rowy + 26.0f, colw - 220.0f - 84.0f, fraction, SK_GEN_SLIDER, index, enabled);
-		char text[16];
-		snprintf(text, sizeof(text), enabled ? "%d" : "OFF", value);
-		canvas.Text(sx + colw, rowy + 10.0f, text, SHELL_FONT_MONO, 24.0f, enabled ? SHELL_WHITE : SHELL_RULE2, SHELL_ALIGN_RIGHT);
+		// A count that came out another way than asked shows both, while the map on show is the one of these settings.
+		int placed = -1;
+		if (enabled && !GenStale && MapIndex >= 0 && MapIndex == Random_Index()) {
+			if (entry.Field == &MapSeedClass::TechStructures) placed = GenPlaced.Tech;
+			if (entry.Field == &MapSeedClass::VeinholeMonsters) placed = GenPlaced.Veinholes;
+		}
+		std::string const text = enabled ? RMGPlaced::Shown(value, placed) : "OFF";
+		canvas.Text(sx + colw, rowy + 10.0f, text.c_str(), SHELL_FONT_MONO, 24.0f, enabled ? SHELL_WHITE : SHELL_RULE2, SHELL_ALIGN_RIGHT);
+		if (placed >= 0 && placed != value) {
+			char tip[96];
+			snprintf(tip, sizeof(tip), "Asked for %d, and this map has %d", value, placed);
+			Tip(sx + colw - 84.0f, rowy, 84.0f, 52.0f, tip);
+		}
 		shown++;
 	}
 	ry += ((shown + 1) / 2) * 56.0f + 8.0f;
@@ -4382,17 +4448,25 @@ void SkirmishScreenClass::Render_Generator(ShellCanvasClass & canvas, float x, f
 	struct {
 		int Name;
 		bool On;
+		bool Enabled;
 	} checks[4];
 	int check_count = 0;
-	checks[check_count++] = {3, seed.UseTechStructures};
+	checks[check_count++] = {3, seed.UseTechStructures, true};
 	if (firestorm) {
-		checks[check_count++] = {0, seed.TiberiumWildlife > 0};
-		checks[check_count++] = {1, seed.UseIonStorms};
-		checks[check_count++] = {2, seed.UseTransitions};
+		// Ion storms follow this box only on Mutated ground and while the match option leaves them to the map.
+		bool const ion_box = seed.Biome == BIOME_MUTATED && Session.Options.IonStorms < 0;
+		checks[check_count++] = {0, seed.TiberiumWildlife > 0, true};
+		checks[check_count++] = {1, ion_box ? seed.UseIonStorms : RMG_Ion_Storms_Applied(seed), ion_box};
+		checks[check_count++] = {2, seed.UseTransitions, true};
 	}
 	float checkw = (w - 64.0f) / (float)check_count;
 	for (int index = 0; index < check_count; index++) {
-		Checkbox(canvas, x + 32.0f + index * checkw, ry, checkw - 16.0f, GenCheckName[checks[index].Name], checks[index].On, SK_GEN_CHECK, checks[index].Name);
+		float const checkx = x + 32.0f + index * checkw;
+		Checkbox(canvas, checkx, ry, checkw - 16.0f, GenCheckName[checks[index].Name], checks[index].On, SK_GEN_CHECK, checks[index].Name, checks[index].Enabled);
+		if (!checks[index].Enabled) {
+			Tip(checkx, ry - 10.0f, checkw - 16.0f, 64.0f, Session.Options.IonStorms < 0 ? "Only Mutated maps have ion storms of their own"
+				: "The match option for ion storms decides here");
+		}
 	}
 
 	float bh = 84.0f;
@@ -4423,7 +4497,8 @@ void SkirmishScreenClass::Render_Generator(ShellCanvasClass & canvas, float x, f
 
 	// GENERATE is for a map not built yet: the map on show already matches the settings unless
 	// they changed since, and a size too slow for live preview can always be built again.
-	bool const shown_matches = !GenStale && MapIndex >= 0 && MapIndex == Random_Index();
+	bool const typed = SeedEditing && !SeedText.empty();
+	bool const shown_matches = !GenStale && !typed && MapIndex >= 0 && MapIndex == Random_Index();
 	bool const can_save = !Generating && !GenStale;
 	bool const can_delete = !Generating && Saved_Index_For_Current() >= 0;
 	float const savex = x + 32.0f + (bw + gap) * 2.0f;
@@ -4532,18 +4607,26 @@ enum OptionSettingType {
 	OS_INTEGER,
 	OS_HIDDEN_OBJECTS,
 	OS_NIGHT_LIGHTS,
+	OS_EMERGENCY_FLARES,
 	OS_SMOOTH_STRUCT,
 	OS_BLEND_GROUND,
+	OS_SOFT_TERRAIN,
 	OS_GROUND_VARIATION,
 	OS_GRASS_BLADES,
+	OS_CROWD_DENSITY,
+	OS_HD_ARTWORK,
 	OS_GARRISON_ART,
+	OS_BUILDING_3D,
 	OS_ZOOM_DETAIL,
 	OS_REFLECTIONS,
 	OS_WATER_DEPTH,
+	OS_WATER_DISPLACEMENT,
+	OS_EDGE_SCENERY,
 	OS_DAMAGE_DETAIL,
 	OS_BUILDING_COLLAPSE,
 	OS_COLLAPSE_STYLE,
 	OS_VEHICLE_DESTRUCTION,
+	OS_INFANTRY_RAGDOLLS,
 	OS_IMPACT_SPARKS,
 	OS_VOXEL_SMOOTH,
 	OS_SMOOTH_TURNING,
@@ -4606,6 +4689,9 @@ enum OptionSettingType {
 	OS_DEV_STATS,
 	OS_DEV_ANIMLOG,
 	OS_DEV_HTOL,
+	OS_DEV_INFANTRY_PHYSICS,
+	OS_DEV_FLIGHT_DYNAMICS,
+	OS_DEV_VEHICLE_DYNAMICS,
 	OS_DEV_CLIFFJUMP,
 	OS_DEV_BENCH_PROFILE,
 	OS_DEV_BENCH_RUN,
@@ -4713,11 +4799,20 @@ static char const * Option_Tip(int setting)
 		case OS_DETAIL:				return("Lower settings leave out some animations and draw fewer sparks, less smoke and simpler lasers.");
 		case OS_REFLECTIONS:		return("Water, wet ground and ice mirror what stands behind them.");
 		case OS_WATER_DEPTH:		return("Shows the ground under shallow water and vehicles standing in it. Can slow the game at 4K.");
+		case OS_WATER_DISPLACEMENT:	return("Vehicles leave wakes, explosions send rings out over the water, and a broken dam floods the river below it.");
+		case OS_EDGE_SCENERY:		return("On maps made for it the land goes on past the edge of the playable area: mountains, sea and forest. Off: the black border.");
 		case OS_NIGHT_LIGHTS:		return("Structures have lit windows and glowing lamps when it is dark.");
+		case OS_EMERGENCY_FLARES:	return("Crash sites burn crimson road flares and critically damaged or blacked-out base structures pulse a warning strobe.");
 		case OS_LOW_POWER_INTERFERENCE:	return("While your base is short of power, the screen shows faint lines and static and you hear a hum.");
 		case OS_BLEND_GROUND:		return("Softens the visible seams between neighbouring pieces of ground.");
+		case OS_SOFT_TERRAIN:		return("Rounds sloped ground and craters into smoother terrain without changing cliffs or gameplay. Only with the Modern HD look.");
 		case OS_GROUND_VARIATION:	return("Gives plain ground large lighter and warmer patches, so it looks less uniform.");
-		case OS_GRASS_BLADES:		return("Grass that sways in the wind and bends where units pass. Only on Temperate maps with the Modern HD look.");
+		case OS_GRASS_BLADES:		return("Grass that sways in the wind and bends where units pass. Only on Temperate and Pacific Northwest maps with the Modern HD look.");
+		case OS_CROWD_DENSITY:		return("Pedestrians on city streets and sidewalks who flee combat, shelter indoors, and scatter from blasts and heavy vehicles. Visual only.");
+		case OS_HD_ARTWORK:			return("Uses optional high-resolution true-colour artwork where available, including fortified and clean civilian buildings. Off keeps original sprites.");
+		case OS_GARRISON_ART:		return("Garrisoned buildings show fortified artwork with the holder's banner and matching clean art when empty. Off uses sandbags and window plates.");
+		case OS_BUILDING_3D:		return("Draws structures as real-time 3D models where available in Modern HD view. Off uses 2D building sprites.");
+		case OS_ZOOM_DETAIL:		return("Zoomed in, structures with high-resolution artwork show all of its detail. Off enlarges them like the rest of the view.");
 		case OS_SMOOTH_STRUCT:		return("Structures, effects and walking units move fluidly instead of in visible steps.");
 		case OS_VOXEL_SMOOTH:		return("Gives vehicles and aircraft clean edges instead of jagged ones.");
 		case OS_SMOOTH_TURNING:		return("Vehicles turn through every angle instead of jumping from one direction to the next.");
@@ -4726,6 +4821,7 @@ static char const * Option_Tip(int setting)
 		case OS_BUILDING_COLLAPSE:	return("A destroyed structure sinks into its own dust cloud instead of vanishing.");
 		case OS_COLLAPSE_STYLE:		return("Crush folds the walls floor by floor, Fall drops them outward and Classic sinks the structure in slabs.");
 		case OS_VEHICLE_DESTRUCTION:	return("Destroyed vehicles throw off turrets and scrap, or spark and buckle, instead of vanishing.");
+		case OS_INFANTRY_RAGDOLLS:		return("Knocked-back infantry tumble through the air and fatal rams or blasts fling ragdoll corpses.");
 		case OS_IMPACT_SPARKS:		return("Sparks and electric arcs fly off vehicles and structures hit by lasers, railguns and cannons.");
 
 		// Audio
@@ -4825,6 +4921,9 @@ static char const * Option_Tip(int setting)
 		case OS_DEV_STATS:			return("Writes frame times and graphics card figures over the picture.");
 		case OS_DEV_ANIMLOG:		return("Notes soldiers whose animation has stopped moving in the debug log.");
 		case OS_DEV_HTOL:			return("Skirmishes with the Definitive rules get the runway aircraft and their airstrip. This changes play, not only looks.");
+		case OS_DEV_INFANTRY_PHYSICS:return("Enables deterministic infantry collisions, fender deflection, blast knockback, and allied nudging in skirmish.");
+		case OS_DEV_FLIGHT_DYNAMICS:return("Aircraft inertia, smooth 3D attitude, terrain look-ahead, separation, wind drift, and ballistic crash arcs. On by default in Definitive skirmish and multiplayer.");
+		case OS_DEV_VEHICLE_DYNAMICS:return("Ground vehicle payload mass, momentum hill torque, traction on mud and ice, hover drift, walker gait, and 3D suspension/recoil. On by default in Definitive skirmish and multiplayer.");
 		case OS_DEV_CLIFFJUMP:		return("Ten clicks in a row on the ground below a cliff send your soldier over its edge to his death. Off: he never jumps.");
 		case OS_DEV_BENCH_PROFILE:	return("The kind of network connection the test below imitates, from a clean one to one that drops out.");
 		case OS_WORLD_SHARPEN:		return("Makes the zoomed-in battlefield crisper. Menus and the sidebar stay as they are.");
@@ -7048,21 +7147,22 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				snprintf(buffer, sizeof(buffer), "%.1f", feather);
 				Row_Slider(canvas, cx, y, cw, "Soft edge width", (feather - MapBounds::SHROUD_FEATHER_MIN) / (MapBounds::SHROUD_FEATHER_MAX - MapBounds::SHROUD_FEATHER_MIN), OS_SHROUD_FEATHER, buffer);
 
-				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 10);
+				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 12);
 				char const * const detail[] = {"Low", "Medium", "High"};
 				int level = std::clamp(Options.DetailLevel, 0, OptionsClass::MAX_DETAIL_SETTING - 1);
 				Row_Slider(canvas, c2, y, cw, "Detail", level / (float)(OptionsClass::MAX_DETAIL_SETTING - 1), OS_DETAIL, detail[level]);
 				Row_Toggle(canvas, c2, y, cw, "Water reflections", Options.Reflections, OS_REFLECTIONS);
 				Row_Toggle(canvas, c2, y, cw, "Water depth", Options.WaterDepth, OS_WATER_DEPTH);
+				Row_Toggle(canvas, c2, y, cw, "Moving water", Options.WaterDisplacement, OS_WATER_DISPLACEMENT);
+				Row_Toggle(canvas, c2, y, cw, "Land beyond the edge", Options.EdgeScenery, OS_EDGE_SCENERY);
 				Row_Toggle(canvas, c2, y, cw, "Building lights at night", Options.BuildingNightLights, OS_NIGHT_LIGHTS);
+				Row_Toggle(canvas, c2, y, cw, "Emergency flares", Options.EmergencyFlares, OS_EMERGENCY_FLARES);
 				Row_Toggle(canvas, c2, y, cw, "Low-power interference", Options.LowPowerInterference, OS_LOW_POWER_INTERFERENCE);
 				Row_Toggle(canvas, c2, y, cw, "Blend ground tiles", Options.BlendGround, OS_BLEND_GROUND);
+				Row_Toggle(canvas, c2, y, cw, "Soft terrain slopes", Options.SoftTerrain, OS_SOFT_TERRAIN);
 				Row_Toggle(canvas, c2, y, cw, "Ground variation", Options.GroundVariation, OS_GROUND_VARIATION);
 				Row_Toggle(canvas, c2, y, cw, "Grass blades", Options.GrassBlades, OS_GRASS_BLADES);
-				Row_Tip(c2, y, cw, "Garrisoned buildings show their own fortified artwork with the holder's banner. Off: sandbags and window plates around them");
-				Row_Toggle(canvas, c2, y, cw, "Fortified buildings", Options.GarrisonArt, OS_GARRISON_ART);
-				Row_Tip(c2, y, cw, "Zoomed in, structures with high-resolution artwork show all of its detail. Off: they are enlarged like the rest of the view");
-				Row_Toggle(canvas, c2, y, cw, "Full detail when zoomed", Options.ZoomDetail, OS_ZOOM_DETAIL);
+				Row_Cycler(canvas, c2, y, cw, "Urban crowds", CrowdMath::Density_Name(Options.CrowdDensity), OS_CROWD_DENSITY);
 			} else {
 				float y = Group(canvas, cx, SHELL_BODY_Y, cw, "ANI", "ANIMATION", SHELL_BLUE, 4);
 				Row_Toggle(canvas, cx, y, cw, "Smooth animation", Options.SmoothStructureAnims, OS_SMOOTH_STRUCT);
@@ -7071,12 +7171,19 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				char const * const idle[] = {"Off", "Subtle", "All"};
 				Row_Cycler(canvas, cx, y, cw, "Vehicle idle animations", idle[std::clamp(Options.VehicleIdleAnimations, 0, 2)], OS_IDLE_ANIM);
 
-				y = Group(canvas, c2, SHELL_BODY_Y, cw, "DST", "DESTRUCTION", SHELL_AMBER, 5);
+				y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "HD", "HD ARTWORK", SHELL_BLUE, 4);
+				Row_Toggle(canvas, cx, y, cw, "HD artwork", Options.HdArtwork, OS_HD_ARTWORK);
+				Row_Toggle(canvas, cx, y, cw, "Fortified buildings", Options.GarrisonArt, OS_GARRISON_ART, nullptr, Options.HdArtwork);
+				Row_Toggle(canvas, cx, y, cw, "3D buildings", Options.Building3D, OS_BUILDING_3D, nullptr, Options.HdArtwork);
+				Row_Toggle(canvas, cx, y, cw, "Full detail when zoomed", Options.ZoomDetail, OS_ZOOM_DETAIL, nullptr, Options.HdArtwork);
+
+				y = Group(canvas, c2, SHELL_BODY_Y, cw, "DST", "DESTRUCTION", SHELL_AMBER, 6);
 				Row_Toggle(canvas, c2, y, cw, "Damage detail", Options.DamageDetail, OS_DAMAGE_DETAIL);
 				Row_Toggle(canvas, c2, y, cw, "Building collapse", Options.BuildingCollapse, OS_BUILDING_COLLAPSE);
 				char const * const collapse[] = {"Classic", "Crush", "Fall"};
 				Row_Cycler(canvas, c2, y, cw, "Collapse style", collapse[std::clamp(Options.CollapseStyle, 0, 2)], OS_COLLAPSE_STYLE, Options.BuildingCollapse);
 				Row_Toggle(canvas, c2, y, cw, "Vehicle destruction", Options.VehicleDestruction, OS_VEHICLE_DESTRUCTION);
+				Row_Toggle(canvas, c2, y, cw, "Infantry ragdolls", Options.InfantryRagdolls, OS_INFANTRY_RAGDOLLS);
 				char const * const sparks[] = {"Off", "Normal", "Strong"};
 				Row_Cycler(canvas, c2, y, cw, "Impact sparks", sparks[std::clamp(Options.ImpactSparks, 0, 2)], OS_IMPACT_SPARKS);
 			}
@@ -7378,20 +7485,24 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				snprintf(buffer, sizeof(buffer), "%d%%", (int)std::lround(value * 100.0f));
 				Row_Slider(canvas, x, y, cw, Dev_Look_Label(group), value / DEVLOOK_MAX, OS_DEV_LOOK + group, buffer, true, row_height);
 			};
-			float const light_row = 76.0f;
+			float const light_row = 72.0f;
 			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "LGT", "LIGHT AND SHADING", SHELL_AMBER, (int)std::size(light_rows), light_row);
 			for (int group : light_rows) look_row(cx, y, group, light_row);
 
-			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "DBG", "TOOLS", SHELL_WHITE, 5);
-			Row_Toggle(canvas, cx, y, cw, "Frame stats overlay", DevOptions.FrameStats, OS_DEV_STATS);
-			Row_Toggle(canvas, cx, y, cw, "Log stuck infantry animations", DevOptions.InfantryAnimLog, OS_DEV_ANIMLOG, "Log");
-			Row_Toggle(canvas, cx, y, cw, "HTOL demo", DevOptions.HtolDemo, OS_DEV_HTOL);
-			Row_Toggle(canvas, cx, y, cw, "Soldiers jump off cliffs", DevOptions.CliffJump, OS_DEV_CLIFFJUMP);
+			float const tools_row = 66.0f;
+			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "DBG", "TOOLS", SHELL_WHITE, 8, tools_row);
+			Row_Toggle(canvas, cx, y, cw, "Frame stats overlay", DevOptions.FrameStats, OS_DEV_STATS, nullptr, true, tools_row);
+			Row_Toggle(canvas, cx, y, cw, "Log stuck infantry animations", DevOptions.InfantryAnimLog, OS_DEV_ANIMLOG, "Log", true, tools_row);
+			Row_Toggle(canvas, cx, y, cw, "HTOL demo", DevOptions.HtolDemo, OS_DEV_HTOL, nullptr, true, tools_row);
+			Row_Toggle(canvas, cx, y, cw, "Infantry physics (sim)", DevOptions.InfantryPhysics, OS_DEV_INFANTRY_PHYSICS, nullptr, true, tools_row);
+			Row_Toggle(canvas, cx, y, cw, "Flight dynamics", DevOptions.FlightDynamics, OS_DEV_FLIGHT_DYNAMICS, nullptr, true, tools_row);
+			Row_Toggle(canvas, cx, y, cw, "Ground vehicle dynamics", DevOptions.VehicleDynamics, OS_DEV_VEHICLE_DYNAMICS, nullptr, true, tools_row);
+			Row_Toggle(canvas, cx, y, cw, "Soldiers jump off cliffs", DevOptions.CliffJump, OS_DEV_CLIFFJUMP, nullptr, true, tools_row);
 			Row(canvas, cx, y, cw, "Every scale to 100%");
-			Row_Tip(cx, y, cw, "Puts every slider on this page back to the normal look.");
-			Button(canvas, cx + cw - 32.0f - 360.0f, y + 18.0f, 360.0f, 64.0f, "RESET ALL", OP_SETTING, OS_DEV_RESET, false);
-			Row_Rule(canvas, cx + 32.0f, y + 98.0f, cw - 64.0f);
-			y += 100.0f;
+			Row_Tip(cx, y, cw, "Puts every slider on this page back to the normal look.", tools_row);
+			Button(canvas, cx + cw - 32.0f - 360.0f, y + (tools_row - 56.0f) * 0.5f, 360.0f, 56.0f, "RESET ALL", OP_SETTING, OS_DEV_RESET, false);
+			Row_Rule(canvas, cx + 32.0f, y + tools_row - 2.0f, cw - 64.0f);
+			y += tools_row;
 
 			y = Group(canvas, c2, SHELL_BODY_Y, cw, "FX", "EFFECTS", SHELL_BLUE, (int)std::size(effect_rows), 94.0f);
 			for (int group : effect_rows) look_row(c2, y, group, 94.0f);
@@ -8217,6 +8328,18 @@ void OptionsScreenClass::Change(int setting, int direction)
 			DevOptions.HtolDemo = !DevOptions.HtolDemo;
 			break;
 
+		case OS_DEV_INFANTRY_PHYSICS:
+			DevOptions.InfantryPhysics = !DevOptions.InfantryPhysics;
+			break;
+
+		case OS_DEV_FLIGHT_DYNAMICS:
+			DevOptions.FlightDynamics = !DevOptions.FlightDynamics;
+			break;
+
+		case OS_DEV_VEHICLE_DYNAMICS:
+			DevOptions.VehicleDynamics = !DevOptions.VehicleDynamics;
+			break;
+
 		case OS_DEV_CLIFFJUMP:
 			DevOptions.CliffJump = !DevOptions.CliffJump;
 			break;
@@ -8355,6 +8478,10 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.BuildingNightLights = !Options.BuildingNightLights;	// Render-only; read each frame by tactical.cpp.
 			break;
 
+		case OS_EMERGENCY_FLARES:
+			Options.EmergencyFlares = !Options.EmergencyFlares;	// Render-only; read each frame by flare.cpp.
+			break;
+
 		case OS_DISCORD_STATUS:
 		case OS_DISCORD_INVITES: {
 			DiscordSettingsType const & discord = Discord_Settings();
@@ -8425,12 +8552,27 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.VehicleDestruction = !Options.VehicleDestruction;	// Render-only; read by collapsefx.cpp.
 			break;
 
+		case OS_INFANTRY_RAGDOLLS:
+			Options.InfantryRagdolls = !Options.InfantryRagdolls;	// Render-only; read by infantryphysicsfx.cpp.
+			break;
+
 		case OS_GROUND_VARIATION:
 			Options.GroundVariation = !Options.GroundVariation;	// Render-only; read each frame by gputerrain.cpp.
 			break;
 
+		case OS_HD_ARTWORK:
+			Options.HdArtwork = !Options.HdArtwork;	// Render-only; read through Tc32_Is_Shown (tc_engine_glue.h).
+			if (InGame) {
+				Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			}
+			break;
+
 		case OS_GARRISON_ART:
 			Options.GarrisonArt = !Options.GarrisonArt;	// Render-only; read by building.cpp each time a structure is drawn.
+			break;
+
+		case OS_BUILDING_3D:
+			Options.Building3D = !Options.Building3D;	// Render-only; read by building3d.cpp each time a structure is drawn.
 			break;
 
 		case OS_ZOOM_DETAIL:
@@ -8441,8 +8583,16 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.GrassBlades = !Options.GrassBlades;	// Render-only; read each frame by gputerrain.cpp.
 			break;
 
+		case OS_CROWD_DENSITY:
+			Options.CrowdDensity = ((std::clamp(Options.CrowdDensity, 0, 3) + direction) % 4 + 4) % 4;	// Render-only (gpucrowds.h).
+			break;
+
 		case OS_BLEND_GROUND:
 			Options.BlendGround = !Options.BlendGround;	// Render-only; read each frame by gputerrain.cpp.
+			break;
+
+		case OS_SOFT_TERRAIN:
+			Options.SoftTerrain = !Options.SoftTerrain;	// Render-only; read each frame by gputerrain.cpp.
 			break;
 
 		case OS_REFLECTIONS:
@@ -8451,6 +8601,15 @@ void OptionsScreenClass::Change(int setting, int direction)
 
 		case OS_WATER_DEPTH:
 			Options.WaterDepth = !Options.WaterDepth;	// Render-only; read each frame by gputerrain.cpp and tactical.cpp.
+			break;
+
+		case OS_WATER_DISPLACEMENT:
+			Options.WaterDisplacement = !Options.WaterDisplacement;	// Render-only; read each frame by gputerrain.cpp.
+			break;
+
+		case OS_EDGE_SCENERY:
+			Options.EdgeScenery = !Options.EdgeScenery;	// Render-only; read each frame by edgescenery.cpp.
+			EdgeScenery::Option_Changed();
 			break;
 
 		case OS_SMOOTH_TURNING:

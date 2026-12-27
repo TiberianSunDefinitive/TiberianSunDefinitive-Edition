@@ -95,6 +95,21 @@ inline bool Flag_Foot(unsigned char const * pixels, int w, int h, int column, in
 }
 
 
+// The two front edges of a foundation, for a structure whose walls nobody has measured, in pixels from the draw point and a
+// little inside the outline: the corner where they meet, and the horizontal extent of each. The left one runs along the
+// foundation's width, the right one along its height.
+struct FrontEdgesStruct
+{
+	int X, Y;
+	int Left, Right;
+};
+
+constexpr FrontEdgesStruct Front_Edges(int width, int height)
+{
+	return(FrontEdgesStruct{ (width - height) * 24, (width + height) * 12 - 6, width * 24 - 12, height * 24 - 12 });
+}
+
+
 // How many pixels of the foot of a sandbag segment whose ground point is (x, y) the art covers.
 inline int Bag_Foot_Cover(unsigned char const * pixels, int w, int h, int x, int y)
 {
@@ -192,8 +207,18 @@ enum ArtFrameType : int
 	ART_BODY = 0,
 	ART_BODY_DAMAGED = 1,
 	ART_MARK = 2,			// Banner marks: per state (intact, damaged), side (GDI, Nod) and ink (black, white).
-	ART_FRAMES = 10
+	ART_FRAMES = 10,
+	ART_CLEAN = 10,			// Unfortified clean body: intact and damaged, shown when unoccupied.
+	ART_CLEAN_DAMAGED = 11,
+	ART_CLEAN_FRAMES = 12
 };
+
+// The body frame drawn for this state (fortified or unoccupied clean, intact or damaged).
+inline int Art_Body_Frame(bool fortified, bool damaged)
+{
+	if (fortified) return(damaged ? ART_BODY_DAMAGED : ART_BODY);
+	return(damaged ? ART_CLEAN_DAMAGED : ART_CLEAN);
+}
 
 // Whose mark the banner carries.
 enum BannerSideType : int

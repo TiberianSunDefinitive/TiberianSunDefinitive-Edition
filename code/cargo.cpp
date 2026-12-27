@@ -322,6 +322,11 @@ int CargoClass::Fire_Open_Topped(TechnoClass * transporter, AbstractClass * targ
 			if (passenger->Can_Fire(target, 0) == FIRE_OK) {
 				passenger->Fire_At(target, 0);
 				fired++;
+
+				// The shot may have brought the transporter down: go on only while the passenger is inside.
+				if (!transporter->Has_Passenger(passenger)) {
+					break;
+				}
 			}
 		}
 		passenger = (FootClass *)passenger->Next;

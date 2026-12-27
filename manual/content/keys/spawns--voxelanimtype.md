@@ -14,6 +14,6 @@ The branch belongs to [`IsMeteor=yes`](/keys/ismeteor/#scope-voxelanimtype) alon
 
 A value naming no registered voxel animation is not refused: a type of that name is created on the spot, holding no artwork and every setting at its built-in value, and the impact spawns pieces of it.
 
-:::caution[A type that spawns itself never runs out]
-A meteor naming its own type here, or any cycle of meteor types that leads back to it, replaces itself at every impact. At a count of `1` each impact replaces the piece on average; at `2` or more the population grows with every generation, and each piece deforms the ground it lands on in turn.
+:::caution[A type that leads back to itself spawns nothing]
+A meteor naming its own type here, or any cycle of meteor types that leads back to it, breaks into no pieces. The impact still deforms the ground.
 :::

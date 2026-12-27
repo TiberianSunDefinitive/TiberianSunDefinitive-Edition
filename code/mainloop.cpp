@@ -34,6 +34,7 @@
 #include "beacon.h"
 #include "buildplan.h"
 #include "dropmode.h"
+#include "flare.h"
 #include "ordermode.h"
 #include "scoutorder.h"
 #include "bench.h"
@@ -77,6 +78,7 @@
 #include "spawner.h"
 #include "viewdiag.h"
 #include "benchplay.h"
+#include "wildbench.h"
 #include "menuprobe.h"
 #include "shellholo.h"
 #include "connect.h"
@@ -435,6 +437,7 @@ bool Main_Loop(void)
 	}
 	FrameProf::Begin_Iteration(Frame);
 	FrameProf::Clock::time_point const prof_body = FrameProf::Now();
+	unsigned long long const cpu_body = FrameProf::Get().On ? FrameProf::Thread_Cycles() : 0;
 	FrameProf::Clock::time_point prof_at = prof_body;
 
 	/*
@@ -573,6 +576,7 @@ bool Main_Loop(void)
 	**	AI logic operations are performed here.
 	*/
 	FrameProf::Clock::time_point const prof_sim = FrameProf::Now();
+	unsigned long long const cpu_sim = FrameProf::Get().On ? FrameProf::Thread_Cycles() : 0;
 	Logic.AI();
 	FrameProf::Add_Since(FrameProf::S_Sim_Ai, prof_sim);
 	prof_at = FrameProf::Now();
@@ -713,6 +717,7 @@ bool Main_Loop(void)
 		 */
 		Viewdiag_Tick();
 		Benchplay_Tick();
+		Wildbench_Tick();
 		Menuprobe_Tick();
 		Holo_Shot_Match_Tick();	// test only: HoloShotSet=p2cmatch (queue/w2/holopages-2520.md)
 		Holo_Shot_Briefing_Tick();	// test only: HoloShotSet=s3001 (queue/w2/wave-3000.md)
@@ -729,6 +734,7 @@ bool Main_Loop(void)
 				unsigned int elapsed = timeGetTime() - bench_start_time;
 				double avgfps = elapsed > 0 ? (double)(Frame - bench_start_frame) * 1000.0 / (double)elapsed : 0.0;
 				DebugString("BENCH_DONE frames=%d avgfps=%.2f elapsed_ms=%u\n", Frame, avgfps, elapsed);
+				Benchplay_Log_Memory("end");
 				// A harness match that runs out of frames gets the match summary a decided match gets.
 				AI_Log_Match_End();
 				if (Spawner_Frame_Checksum()) {
@@ -742,6 +748,11 @@ bool Main_Loop(void)
 	BEnd(BENCH_GAME_FRAME);
 	FrameProf::Add_Since(FrameProf::S_Sim_Total, prof_sim);
 	FrameProf::Add_Since(FrameProf::S_Body, prof_body);
+	if (FrameProf::Get().On) {
+		unsigned long long const cpu_now = FrameProf::Thread_Cycles();
+		FrameProf::Add(FrameProf::S_Sim_Cpu, FrameProf::Cycles_To_Ms(cpu_now - cpu_sim));
+		FrameProf::Add(FrameProf::S_Body_Cpu, FrameProf::Cycles_To_Ms(cpu_now - cpu_body));
+	}
 	FrameProf::End_Iteration();
 
 	InMainLoop = false;
@@ -856,6 +867,10 @@ void Keyboard_Process(KeyNumType & input)
 
 	// Escape leaves Orbital Drop landing zone mode (dropmode.h).
 	if (Drop_LZ_Keyboard(input)) {
+		input = KN_NONE;
+		return;
+	}
+	if (Flare::Keyboard(input)) {
 		input = KN_NONE;
 		return;
 	}

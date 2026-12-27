@@ -12,6 +12,7 @@
 #include "gpuspritebatch.h"
 #include "projshadowmath.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -475,8 +476,61 @@ void Test_Building_Anim_Batches(void)
 	Check(GpuSprite_World_Bucket(dish) == 3 && GpuSprite_World_Bucket(plain) == 2, "a building animation has its own bucket after plain depth-test sprites");
 }
 
+void Test_Mesh_Batches(void)
+{
+	// A house, a 3D vehicle in front of it, a beam and smoke over the vehicle, and another vehicle and sprite apart.
+	std::vector<GpuSpriteWorldItem> items;
+	items.push_back({ 0u, 100, 100, 250, 250, 2, false, false, false, false, false, false }); // 0: the house
+	GpuSpriteWorldItem machine;
+	machine.X0 = 200;
+	machine.Y0 = 200;
+	machine.X1 = 300;
+	machine.Y1 = 300;
+	machine.DepthMode = 2;
+	machine.Mesh = 4;
+	items.push_back(machine);                                                                 // 1: the vehicle
+	items.push_back({ 4u, 220, 220, 280, 280, 0, false, false, false, false, false, false }); // 2: a beam over it
+	items.push_back({ 8u, 230, 230, 290, 290, 1, false, false, false, false, false, false }); // 3: smoke over both
+	machine.X0 = 800;
+	machine.X1 = 900;
+	machine.Mesh = 0;														// The first mesh of a frame is one too.
+	items.push_back(machine);                                                                 // 4: another vehicle, apart
+	items.push_back({ 12u, 600, 100, 700, 200, 2, false, false, false, false, false, false }); // 5: another house, apart
+	std::vector<uint32_t> indices;
+	std::vector<GpuSpriteBatchDesc> batches;
+	GpuSpriteConsolidateScratch scratch;
+	GpuSprite_Consolidate_World_Batches(items, 1920, 1080, indices, batches, scratch);
+
+	// What each batch draws, in order: an item's number.
+	std::vector<int> drawn;
+	bool plain = true;
+	for (GpuSpriteBatchDesc const & b : batches) {
+		if (b.Mesh >= 0) {
+			plain = plain && b.IndexCount == 0 && !b.DepthPass && !b.VoxDepth && !b.HasDecal && !b.BldAnim;
+			plain = plain && GpuSprite_Mat_Main_Mode(b, true) == -1;
+			drawn.push_back(b.Mesh == 4 ? 1 : 4);
+			continue;
+		}
+		for (uint32_t k = 0; k < b.IndexCount; k += 6u) {
+			uint32_t const base = indices[size_t(b.StartIndex + k)];
+			for (size_t i = 0; i < items.size(); ++i) {
+				if (items[i].Mesh < 0 && items[i].BaseVertex == base) {
+					drawn.push_back(int(i));
+				}
+			}
+		}
+	}
+	auto const place = [&drawn](int item) {
+		return std::find(drawn.begin(), drawn.end(), item) - drawn.begin();
+	};
+	Check(drawn.size() == items.size() && indices.size() == 4u * 6u, "every quad and every 3D vehicle is drawn once");
+	Check(place(0) < place(1) && place(1) < place(2) && place(2) < place(3), "a 3D vehicle keeps its place between what it hides and what lies over it");
+	Check(plain, "a 3D vehicle has a batch of its own without quads, which writes nothing into the material view");
+}
+
 int main(void)
 {
+	Test_Mesh_Batches();
 	Test_Bridge_Deck_Shadows();
 	Test_Translucent_And_Equal_Depth_Ties();
 	Test_Building_Anim_Batches();

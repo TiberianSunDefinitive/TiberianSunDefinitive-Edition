@@ -61,6 +61,10 @@ namespace CollapseFX
 	int Collect_Smoldering_Fires(Coord * out_coords, bool * out_large, int max_count);
 	// gscreen.cpp: damped secondary impact shake in pixels from active collapsing structures.
 	void Shake(int & dx, int & dy);
+	// Share of a blast's glow left at a point: the fires of a dam that is breaking are drowned by the water.
+	float Blast_Share(Coord const & at);
+	// Whether a point lies on a dam that has broken, where ground fires are not drawn.
+	bool Is_Drowned(Coord const & at);
 	// A new scenario or a load: forget every collapse.
 	void Clear(void);
 }

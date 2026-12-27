@@ -11,6 +11,4 @@ An object whose owning house belongs to no side yields this type for every survi
 
 The flag the label rides on does a little more than label: it also bars the soldier from being picked up as a civilian evacuee and leaves it out of its house's infantry tally. A structure's survivor is displayed under the engine's "Technician" string whenever its own type is [`Nominal=yes`](/keys/nominal/), whichever of the three types produced it; a sold structure marks every survivor that way and a destroyed one only while it has build-up artwork. A vehicle's escaping crew is never marked.
 
-:::danger[Leaving this unset can end a sale]
-The value starts as no type at all, and the survivor loop a sale runs reads each pick before testing it for nothing. An armed [`Crewed=yes`](/keys/crewed/) structure reaches this type on 15% of its survivors, and one owned by a house that belongs to no side reaches it on every one.
-:::
+With no type named here, a survivor that would be of this type does not appear. An armed [`Crewed=yes`](/keys/crewed/) structure loses 15% of its survivors that way, and one owned by a house that belongs to no side loses every survivor the engineer roll does not supply.

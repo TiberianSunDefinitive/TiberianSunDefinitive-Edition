@@ -100,6 +100,9 @@ namespace NetBench
 		int CutPeerA = -1;
 		int CutPeerB = -1;
 		std::uint64_t CutAtMs = 0;
+		std::uint64_t CutEndMs = 0;		// 0: the line stays cut
+		bool CutOneWay = false;			// only what A sends to B is lost
+		std::uint64_t MiscountAtMs = 0;	// B then expects commands of A that were never sent
 		std::uint32_t InitialCommandCount = 0;
 		int BurstPerSendCycle = 0;
 		std::uint64_t Seed = 1;
@@ -133,6 +136,8 @@ namespace NetBench
 		int StallCount = 0;
 		std::uint64_t StallMs = 0;
 		int VictimDropped = -1;
+		std::uint64_t PacketsPassed = 0;	// by the master, for two peers whose own line is cut
+		int DetoursEnd = 0;					// peers served that way when the run ends
 		std::uint32_t CommandsTotal = 0;
 		std::string FailureDetail;
 	};

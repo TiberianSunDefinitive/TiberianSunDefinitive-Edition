@@ -38,6 +38,10 @@ namespace LeapFXMath
 	constexpr float GIVE = 0.19f;				// Landing give before damping; the body loses about a tenth of its height.
 	constexpr float PUSH_SHARE = 0.45f;			// Share of the flight the legs stay extended.
 
+	constexpr float LEGS_READY = 0.8f;			// Share of the lead by which a machine with legs is all the way down.
+	constexpr float LEGS_TICKS = 2.5f;			// Its feet leave the ground, and find it again, in this time.
+	constexpr float LEGS_GIVE = 0.6f;			// Share of its crouch the legs give by at a landing of power 1.
+
 
 	inline float Smooth(float x)
 	{
@@ -109,6 +113,47 @@ namespace LeapFXMath
 			body.Height = 1.0f - CROUCH * (1.0f - release) + STRETCH * release * (1.0f - Smooth((since - 2.0f) / 6.0f));
 		}
 		return(body);
+	}
+
+
+	// How a machine whose legs move by themselves (a 3D model, vehicle3d.h) stands or hangs in its leap.
+	struct Legs
+	{
+		float Crouch = 0.0f;	// 0 .. 1
+		float Air = 0.0f;		// 0 = the feet are on the ground, 1 = they hang from the body.
+		float Leap = 0.5f;		// 0 .. 1 of the flight behind it.
+		bool Flies = false;		// It is off the ground.
+	};
+
+
+	// t ticks into a spring leap: down between the planted feet over lead, then off and through the air.
+	inline Legs Spring_Legs(float t, int lead, int air)
+	{
+		Legs legs;
+		float const since = t - (float)lead;
+		if (since < 0.0f) {
+			legs.Crouch = std::clamp(t / (LEGS_READY * (float)lead), 0.0f, 1.0f);
+			return(legs);
+		}
+		legs.Flies = true;
+		legs.Air = std::min(since / LEGS_TICKS, 1.0f);
+		legs.Crouch = (lead > 0) ? 1.0f - legs.Air : 0.0f;
+		legs.Leap = std::min(since / (float)std::max(air, 1), 1.0f);
+		return(legs);
+	}
+
+
+	// t ticks after a spring landing: the feet take the ground, the legs give and stretch again.
+	inline Legs Spring_Legs_Land(float t, float power)
+	{
+		Legs legs;
+		if (t < 0.0f || t >= SPRING_TICKS) {
+			return(legs);
+		}
+		legs.Air = 1.0f - std::min(t / LEGS_TICKS, 1.0f);
+		legs.Leap = 1.0f;
+		legs.Crouch = LEGS_GIVE * power * Smooth(t / LEGS_TICKS) * (1.0f - Smooth((t - LEGS_TICKS) / (SPRING_TICKS - LEGS_TICKS)));
+		return(legs);
 	}
 
 

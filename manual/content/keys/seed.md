@@ -20,5 +20,5 @@ NumPlayers=4
 `-1` is the request for a fresh number: the map generator dialog replaces it with a draw from `0` through `65535` as it opens, and the preview and generate buttons replace it again if it has somehow survived. The dialog's randomize button draws from the same range, and the settings taken off the dialog are held to it.
 
 :::caution[A seed file taken at the start of a scenario is not given a fresh number]
-The replacement and the range check both belong to the dialog. A scenario that starts from a seed file goes through neither, so a `Seed` of `-1` in such a file is handed to the random sequence as the number `-1`, and a figure above `65535` is handed over as written. Each still gives a map that is reproducible; it is simply not the map the same file would produce through the dialog.
+The replacement belongs to the dialog. A scenario that starts from a seed file goes without it, so a `Seed` of `-1` in such a file is handed to the random sequence as the number `-1`. The map is still reproducible; it is simply not the map the same file would produce through the dialog. Any other figure outside `0` through `65535` counts as the nearer end.
 :::

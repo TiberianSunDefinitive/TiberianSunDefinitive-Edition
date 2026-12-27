@@ -8,7 +8,7 @@ when_omitted:
   value: "1x1"
 ---
 
-The value is one of 22 fixed size names, matched without regard to case. Twenty-one are `WxH` spellings — `1x1`, `2x1`, `1x2`, `2x2`, `2x3`, `3x2`, `3x3`, `3x5`, `4x2`, `1x3`, `3x1`, `4x3`, `1x4`, `1x5`, `2x6`, `2x5`, `5x3`, `4x4`, `3x4`, `6x4` and `0x0` — and the twenty-second is `3x3Refinery`. Anything else is not a size at all and resolves to `1x1`.
+The value is one of 23 fixed size names, matched without regard to case. Twenty-two are `WxH` spellings — `1x1`, `2x1`, `1x2`, `2x2`, `2x3`, `3x2`, `3x3`, `3x5`, `4x2`, `1x3`, `3x1`, `4x3`, `1x4`, `1x5`, `2x6`, `2x5`, `5x3`, `4x4`, `3x4`, `6x4`, `0x0` and `2x4` — and the twenty-third is `3x3Refinery`. Anything else is not a size at all and resolves to `1x1`.
 
 The name is the only thing that fixes a structure's shape on the map. From it come the list of cells the structure occupies and marks as its own, the ring of cells a finished object is sent out to, the width and height every other rule asks for, and the diamond the structure is stamped as on the radar.
 

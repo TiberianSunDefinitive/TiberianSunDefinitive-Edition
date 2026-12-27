@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "gpufield.h"
 #include "gpupost.h"
 
 #include <algorithm>
@@ -377,6 +378,10 @@ struct GpuLightView {
 	int Height = 0;
 	float DepthBias = 0.0f;		// World depth = 0x8000 - ground row + bias (calibrated as the weather does).
 	float ZPixPerLepton = 0.0f;	// Screen pixels per lepton of height.
+	// How many times as much the normals of houses and of terrain things count for the lights (gpumaterial.h LAMP_NIGHT_*).
+	// Above 1 the lamp posts (GPU_LIGHT_PANEL) light them by the side that is turned to the lamp.
+	float ReliefHouses = 1.0f;
+	float ReliefThings = 1.0f;
 	// Water glints (docs/gpu_water_stealth.md section 3): lights glint on water pixels (the terrain
 	// pass marks them in the world alpha). On the same render clock as the terrain's water.
 	bool Water = false;
@@ -385,6 +390,7 @@ struct GpuLightView {
 	// pass marked as wet. Wetness and falling rain 0..1 (IonStormClass::Render_Surface_State); 0: off.
 	float PaveWet = 0.0f;
 	float PaveRain = 0.0f;
+	bool UrbanRain = false;		// True on THEATER_TOKYO: stronger wet-road neon/streetlamp glare & canal ribbons (rainlook.h).
 	// Lamp light (GpuLightLook LAMP_LIFT_MAX): daylight colour over the colour drawn now, for the ground and
 	// terrain objects, and for technos (drawn with the night floor). 1 by day.
 	float NightHeadroom = 1.0f;
@@ -510,13 +516,13 @@ int GpuLight_Count(int list);
 void GpuLight_Submit(int list, uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, uint16_t color_tex_idx, GpuPostRect const * pieces, int piece_count, float brightness = 1.0f);
 
 /*
- * Occluder height map for the shadows: one value per map cell (MAP_CELL_W x MAP_CELL_H), the
+ * Occluder height map for the shadows: one value per map cell (as many a side as the other fields, gpufield.h), the
  * height in leptons that blocks light there (ground, or a visible structure's top). tactical.cpp
  * keeps it (render-only reads of the map) and marks what it changed; the next submit uploads
  * that rectangle. Shadows are traced only once the map has been filled (GpuLight_Occluders_Ready).
  */
-int const GPU_LIGHT_OCC_W = 512;
-int const GPU_LIGHT_OCC_H = 512;
+inline int const & GPU_LIGHT_OCC_W = GpuField::Side;
+inline int const & GPU_LIGHT_OCC_H = GpuField::Side;
 float const GPU_LIGHT_OCC_SCALE = 16.0f;		// Stored value = leptons x this (R16, at most 4095 leptons).
 uint16_t * GpuLight_Occluders(void);			// GPU_LIGHT_OCC_W x GPU_LIGHT_OCC_H, row-major by cell y.
 // The tower beams' copy (same layout and marks): structures stand on their body cells only, as high as their art;
@@ -529,8 +535,11 @@ uint16_t * GpuLight_Ground_Occluders(void);
 // stands. Same scale; marked for upload like the others.
 uint16_t * GpuLight_Low_Occluders(void);
 void GpuLight_Occluders_Changed(int x0, int y0, int x1, int y1);	// Cells, x1 / y1 exclusive.
-// The cells changed since the last call (x0, y0, x1, y1, exclusive), for one reader: the contact field (gputerrain.cpp).
-bool GpuLight_Take_Occluders_Changed(int rect[4]);
+// The cells changed since the same reader's last call (x0, y0, x1, y1, exclusive; gputerrain.cpp).
+enum GpuLightOccReader { GPU_LIGHT_OCC_CONTACT, GPU_LIGHT_OCC_AO, GPU_LIGHT_OCC_READERS };
+bool GpuLight_Take_Occluders_Changed(GpuLightOccReader reader, int rect[4]);
+// Forgets the maps and their textures: the fields' side has changed (GpuField_Follow_Map).
+void GpuLight_Drop_Occluders(void);
 void GpuLight_Occluders_Set_Ready(bool ready);
 // The occluder height map as a texture (RGBA16, value x 65535 / GPU_LIGHT_OCC_SCALE = leptons; R the map, G the
 // tower beams' copy), when it is ready; the water effects (gputerrain.cpp, crater puddles) read R to stay on the
@@ -569,6 +578,8 @@ struct GpuGodRaysParams {
 	float BeamRgb[3] = { 1.0f, 0.95f, 0.85f };	// SunRel * (1.00, 0.95, 0.85).
 	float Strength = 0.0f;				// Peak energy budget scaled by day/night & dust/event level.
 	float Clock = 0.0f;					// Game seconds for gentle dust drift.
+	float GapMask = 0.0f;				// 0 = full field, 0..1 = targeted drifting cloud-gap sunbeam pools.
+	float GapShift = 0.0f;				// Map-seeded phase offset for the cloud-gap pools.
 };
 void GpuLight_Set_God_Rays(GpuGodRaysParams const & params);
 bool GpuLight_God_Rays_Wanted(void);

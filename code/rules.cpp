@@ -112,6 +112,7 @@
 #include "teamtype.h"
 #include "terrtype.h"
 #include "tiberium.h"
+#include "tibflora.h"
 #include "techcapture.h"
 #include "trim.h"
 #include "uicontrol.h"
@@ -127,10 +128,14 @@
 #include "warhead.h"
 #include "weapon.h"
 #include "halfcliff.h"
+#include "maprules.h"
+#include "railtraffic.h"
 
 #include "bench.hh"
+#include "revent.hh"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -185,7 +190,10 @@ namespace
 			return;
 		}
 		static char const * const _wheeled_units[] = {
-			"BIKE", "BGGY", "TRUCKA", "TRUCKB", "BUS", "PICK", "CAR", "WINI"
+			"BIKE", "BGGY", "TRUCKA", "TRUCKB", "BUS", "PICK", "CAR", "WINI",
+			// Tokyo Blue-Zone wheeled fleet (smooth car steering & cornering lean)
+			"TKKBOX", "TKKOBV", "TKKTR", "TKSHOB", "TKAMBU", "TKKEI", "TKDELV", "TKCLNR",
+			"TKSEDN", "TKHATC", "TKMPV", "TKCPEX", "TKCVAN", "TKCROS"
 		};
 		for (char const * name : _wheeled_units) {
 			UnitType const id = UnitTypeClass::From_Name(name);
@@ -198,6 +206,25 @@ namespace
 
 
 void Difficulty_Get(CCINIClass const & ini, DifficultyClass & diff, char const * section, bool keep_defaults = false);
+
+
+// A list read by a fixed number holds that many values; a shorter one repeats its last.
+static TypeList<int> Fill_List(TypeList<int> list, int count)
+{
+	while (list.Count() < count) {
+		int const last = list.Count() > 0 ? list[list.Count() - 1] : 0;
+		list.Add(last);
+	}
+	return(list);
+}
+
+
+// A list the game needs an entry of keeps the old one when the new one is empty.
+template<typename T>
+static TypeList<T> Or_Keep(TypeList<T> const & list, TypeList<T> const & old)
+{
+	return(list.Count() > 0 ? list : old);
+}
 
 /***********************************************************************************************
  * _Scale_To_256 -- Scales a 1..100 number into a 1..255 number.                               *
@@ -260,6 +287,7 @@ RulesClass::RulesClass(void) :
 	RefineryLimit(4),
 	HarvestersPerRefinery(),
 	IsAIOneHarvesterInSingleplayer(true),
+	IsAIRepairBaseNodes(false),
 	RefineryRatio(.16),
 	BaseSizeAdd(3),
 	PowerSurplus(50),
@@ -323,6 +351,9 @@ RulesClass::RulesClass(void) :
 	IsSortSuperWeaponsByRecharge(false),
 	IsTiberiumModernQueues(false),
 	IsRankedRandomStartPositions(false),
+	IsInfantryPhysics(false),
+	IsFlightDynamics(false),
+	IsVehicleDynamics(false),
 	AtomDamage(1000),
 	Diff(),
 	IsComputerParanoid(true),
@@ -557,6 +588,7 @@ RulesClass::RulesClass(void) :
 	WoodCrateImg(NULL),
 	CrateImg(NULL),
 	DropPod(),
+	VehicleDropPod(NULL),
 	DeadBodies(),
 	MetallicDebris(),
 	BridgeExplosions(),
@@ -597,6 +629,7 @@ RulesClass::RulesClass(void) :
 	MissileSpeedVar(.25),
 	MissileROTVar(.25),
 	DropPodWeapon(NULL),
+	VehicleDropPodWeapon(NULL),
 	DropPodHeight(1500),
 	DropPodSpeed(40),
 	DropPodAngle(M_PI/2), /// 90 deg
@@ -912,7 +945,12 @@ void RulesClass::Initialize(CCINIClass const & ini)
 
 	Apply_Base_Art_Overlays();
 
-	// Every ruleset starts from the code default, so a value one ruleset sets does not carry over.
+	// Every scenario starts from the code defaults, so a value one ruleset or one map sets does not carry over.
+	*this = RulesClass();
+	std::fill(std::begin(MissionControl), std::end(MissionControl), MissionControlClass());
+	std::fill(std::begin(Ground), std::end(Ground), GroundType());
+	std::fill(std::begin(CrateData), std::end(CrateData), 0.0);
+	StartDelivery::Default_Settings();
 	EngineerCaptureLevel = EngineerMulti::DEFAULT_CAPTURE_LEVEL;
 	EngineerDamage = EngineerMulti::DEFAULT_DAMAGE;
 	EscortRange = AreaGuardEscort::UNSET;
@@ -924,6 +962,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	PlayerNormal = Diff[DIFF_NORMAL];
 	HarvestersPerRefinery.Clear();
 	IsAIOneHarvesterInSingleplayer = true;
+	IsAIRepairBaseNodes = false;
 	IsUseBridgeHealth = false;
 	BridgeArmor = ARMOR_NONE;
 	IronCurtains.Clear();
@@ -994,6 +1033,9 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	IsSortSuperWeaponsByRecharge = false;
 	IsTiberiumModernQueues = false;
 	IsRankedRandomStartPositions = false;
+	IsInfantryPhysics = Rulesets::Is_Definitive();
+	IsFlightDynamics = false;
+	IsVehicleDynamics = false;
 	GrantedVeterancyCap = 2;
 	RankBonusesGrantedVeterancyCap = -1;
 	RankBonuses = true;
@@ -1046,6 +1088,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	SpyMoneyStealPercent = 50;
 	SpyMoneyStealMax = 5000;
 
+	RailTraffic::Reset_Rules();
 	Heap_Maximums(ini);
 	Addition(ini);
 	Sidebar_Order_Reset();
@@ -1155,6 +1198,25 @@ void RulesClass::Initialize(CCINIClass const & ini)
 		}
 	}
 
+	bool const is_skirmish_mode = (Session.Type == GAME_SKIRMISH || Session.Type == GAME_WDT);
+	bool const is_mp_mode = (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET);
+
+	IsFlightDynamics = Dev_Flight_Dynamics_Sim_Active(
+		Rulesets::Is_Definitive(),
+		is_skirmish_mode,
+		is_mp_mode,
+		DevOptions.Enabled,
+		DevOptions.FlightDynamics,
+		Benchplay_Is_Flight_Test());
+
+	IsVehicleDynamics = Dev_Vehicle_Dynamics_Sim_Active(
+		Rulesets::Is_Definitive(),
+		is_skirmish_mode,
+		is_mp_mode,
+		DevOptions.Enabled,
+		DevOptions.VehicleDynamics,
+		Benchplay_Is_Vehicle_Test());
+
 	// The match's mode has the last word on the rules.
 	CCINIClass modeini;
 	if (GameModes::Rules_Overlay(modeini)) {
@@ -1163,6 +1225,14 @@ void RulesClass::Initialize(CCINIClass const & ini)
 		}
 		Addition(modeini);
 		Sidebar_Order_Read(modeini);
+	}
+
+	IsInfantryPhysics = ini.Get_Bool("General", "InfantryPhysics", Rulesets::Is_Definitive());
+	int const infphys_override = Benchplay_Infantry_Physics_Override();
+	if (infphys_override >= 0) {
+		IsInfantryPhysics = (infphys_override == 1);
+	} else if (Session.Type == GAME_SKIRMISH && DevOptions.Enabled && !DevOptions.InfantryPhysics) {
+		IsInfantryPhysics = false;
 	}
 
 	Apply_Definitive_Wheeled_Defaults();
@@ -1226,7 +1296,9 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	if (ini.Is_Present("Hover")) {
 		PreserveGlideOnFire = ini.Get_Bool("Hover", "PreserveGlideOnFire", PreserveGlideOnFire);
 	}
+	RailTraffic::Read_Rules(ini);
 	bool result = TiberiumClass::Process(ini);
+	TiberiumFlora::Rules_Changed();
 
 	BEnd(BENCH_RULES);
 
@@ -1291,6 +1363,19 @@ bool RulesClass::Special_Weapons(CCINIClass const & ini)
 /// and the extra lighting the various object kinds are drawn with.
 /// </summary>
 /// <returns>bool; Was an audio visual section found in the control file?</returns>
+void RulesClass::Read_Vehicle_Drop_Pod(CCINIClass const & ini)
+{
+	static char const * const AUDIOVISUAL = "AudioVisual";
+	static char const * const GENERAL = "General";
+	if (ini.Is_Present(AUDIOVISUAL)) {
+		VehicleDropPod = TGet_Class(ini, AUDIOVISUAL, "VehicleDropPod", VehicleDropPod);
+	}
+	if (ini.Is_Present(GENERAL)) {
+		VehicleDropPodWeapon = TGet_Class(ini, GENERAL, "VehicleDropPodWeapon", VehicleDropPodWeapon);
+	}
+}
+
+
 bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 {
 	static char const * const AUDIOVISUAL = "AudioVisual";
@@ -1306,6 +1391,7 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		FlamingInfantry = TGet_Class(ini, AUDIOVISUAL, "FlamingInfantry", FlamingInfantry);
 		VeinAttack = TGet_Class(ini, AUDIOVISUAL, "VeinAttack", VeinAttack);
 		DropPod = TGet_TypeList<AnimTypeClass>(ini, AUDIOVISUAL, "DropPod", DropPod);
+		VehicleDropPod = TGet_Class(ini, AUDIOVISUAL, "VehicleDropPod", VehicleDropPod);
 		DigSound = ini.Get_VocType(AUDIOVISUAL, "DigSound", DigSound);
 		Dig = TGet_Class(ini, AUDIOVISUAL, "Dig", Dig);
 		IonBlast = TGet_Class(ini, AUDIOVISUAL, "IonBlast", IonBlast);
@@ -1612,6 +1698,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		MissileROTVar = ini.Get_Float(GENERAL, "MissileROTVar", MissileROTVar);
 		MissileSpeedVar = ini.Get_Float(GENERAL, "MissileSpeedVar", MissileSpeedVar);
 		DropPodWeapon = TGet_Class(ini, GENERAL, "DropPodWeapon", DropPodWeapon);
+		VehicleDropPodWeapon = TGet_Class(ini, GENERAL, "VehicleDropPodWeapon", VehicleDropPodWeapon);
 		DropPodHeight = ini.Get_Int(GENERAL, "DropPodHeight", DropPodHeight);
 		DropPodSpeed = ini.Get_Int(GENERAL, "DropPodSpeed", DropPodSpeed);
 		DropPodAngle = ini.Get_Float(GENERAL, "DropPodAngle", DropPodAngle);
@@ -1620,7 +1707,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		CrewEscape = ini.Get_Float(GENERAL, "CrewEscape", CrewEscape);
 		TunnelSpeed = ini.Get_Float(GENERAL, "TunnelSpeed", TunnelSpeed);
 		HoverDampen = ini.Get_Float(GENERAL, "HoverDampen", HoverDampen);
-		HoverBob = ini.Get_Float(GENERAL, "HoverBob", HoverBob);
+		HoverBob = std::max(ini.Get_Float(GENERAL, "HoverBob", HoverBob), 1.0 / TICKS_PER_MINUTE);		// One frame shows no bob.
 		HoverHeight = ini.Get_Int(GENERAL, "HoverHeight", HoverHeight);
 		HoverBoost = ini.Get_Float(GENERAL, "HoverBoost", HoverBoost);
 		HoverAcceleration = ini.Get_Float(GENERAL, "HoverAcceleration", HoverAcceleration);
@@ -1675,27 +1762,13 @@ bool RulesClass::General(CCINIClass const & ini)
 		/*
 		**	BaseUnit can list one base unit per side ("MCV,NMCV"); the first entry is BaseUnit.
 		*/
-		{
-			char basebuf[BASE_UNIT_NAMES_MAX * BASE_UNIT_NAME_LEN];
-			if (ini.Get_String(GENERAL, "BaseUnit", "", basebuf, sizeof(basebuf)) != 0) {
-				int count = 0;
-				char * context = NULL;
-				for (char * token = strtok_s(basebuf, ", \t", &context); token != NULL && count < BASE_UNIT_NAMES_MAX; token = strtok_s(NULL, ", \t", &context)) {
-					if (token[0] == '\0') continue;
-					strncpy(BaseUnitNames[count], token, BASE_UNIT_NAME_LEN - 1);
-					BaseUnitNames[count][BASE_UNIT_NAME_LEN - 1] = '\0';
-					// Only the first entry is made here (as before); the others are looked up by
-					// name when needed, so the type list order is left as [VehicleTypes] gives it.
-					if (count == 0) {
-						BaseUnit = UnitTypeClass::Find_Or_Make(BaseUnitNames[0]);
-					}
-					count++;
-				}
-				if (count > 0) BaseUnitNameCount = count;
-			}
+		if (Read_Base_Unit_Names(ini)) {
+			// Only the first entry is made here; the others are looked up by name when needed, so the
+			// type list order is left as [VehicleTypes] gives it.
+			BaseUnit = UnitTypeClass::Find_Or_Make(BaseUnitNames[0]);
 		}
-		HarvesterUnit = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "HarvesterUnit", HarvesterUnit);
-		PadAircraft = TGet_TypeList<AircraftTypeClass>(ini, GENERAL, "PadAircraft", PadAircraft);
+		HarvesterUnit = Or_Keep(TGet_TypeList<UnitTypeClass>(ini, GENERAL, "HarvesterUnit", HarvesterUnit), HarvesterUnit);
+		PadAircraft = Or_Keep(TGet_TypeList<AircraftTypeClass>(ini, GENERAL, "PadAircraft", PadAircraft), PadAircraft);
 		Paratrooper = TGet_Class(ini, GENERAL, "Paratrooper", Paratrooper);
 		Disguise = TGet_Class(ini, GENERAL, "Disguise", Disguise);
 		Engineer = TGet_Class(ini, GENERAL, "Engineer", Engineer);
@@ -1704,31 +1777,31 @@ bool RulesClass::General(CCINIClass const & ini)
 		Crew = TGet_Class(ini, GENERAL, "Crew", Crew);
 		IsCurleyShuffle = ini.Get_Bool(GENERAL, "CurleyShuffle", IsCurleyShuffle);
 		IsFineDifficulty = ini.Get_Bool(GENERAL, "FineDiffControl", IsFineDifficulty);
-		TeamDelays = ini.Get_IntList(GENERAL, "TeamDelays", TeamDelays);
-		AIHateDelays = ini.Get_IntList(GENERAL, "AIHateDelays", AIHateDelays);
+		TeamDelays = Fill_List(ini.Get_IntList(GENERAL, "TeamDelays", TeamDelays), DIFF_COUNT);
+		AIHateDelays = Fill_List(ini.Get_IntList(GENERAL, "AIHateDelays", AIHateDelays), DIFF_COUNT);
 		AIAlternateProductionCreditCutoff = ini.Get_Int(GENERAL, "AIAlternateProductionCreditCutoff", AIAlternateProductionCreditCutoff);
 		AIUseTurbineUpgradeChance = ini.Get_Float(GENERAL, "AIUseTurbineUpgradeProbability", AIUseTurbineUpgradeChance);
 		NodAIBuildsWalls = ini.Get_Bool(GENERAL, "NodAIBuildsWalls", NodAIBuildsWalls);
 		AIBuildsWalls = ini.Get_Bool(GENERAL, "AIBuildsWalls", AIBuildsWalls);
-		FillEarliestTeamProbability = ini.Get_IntList(GENERAL, "FillEarliestTeamProbability", FillEarliestTeamProbability);
-		MinimumAIDefensiveTeams = ini.Get_IntList(GENERAL, "MinimumAIDefensiveTeams", MinimumAIDefensiveTeams);
-		MaximumAIDefensiveTeams = ini.Get_IntList(GENERAL, "MaximumAIDefensiveTeams", MaximumAIDefensiveTeams);
-		TotalAITeamCap = ini.Get_IntList(GENERAL, "TotalAITeamCap", TotalAITeamCap);
+		FillEarliestTeamProbability = Fill_List(ini.Get_IntList(GENERAL, "FillEarliestTeamProbability", FillEarliestTeamProbability), DIFF_COUNT);
+		MinimumAIDefensiveTeams = Fill_List(ini.Get_IntList(GENERAL, "MinimumAIDefensiveTeams", MinimumAIDefensiveTeams), DIFF_COUNT);
+		MaximumAIDefensiveTeams = Fill_List(ini.Get_IntList(GENERAL, "MaximumAIDefensiveTeams", MaximumAIDefensiveTeams), DIFF_COUNT);
+		TotalAITeamCap = Fill_List(ini.Get_IntList(GENERAL, "TotalAITeamCap", TotalAITeamCap), DIFF_COUNT);
 		UseMinDefenseRule = ini.Get_Bool(GENERAL, "UseMinDefenseRule", UseMinDefenseRule);
 		DissolveUnfilledTeamDelay = ini.Get_Int(GENERAL, "DissolveUnfilledTeamDelay", DissolveUnfilledTeamDelay);
-		MultiplayerAICreditMultipliers = ini.Get_IntList(GENERAL, "MultiplayerAICM", MultiplayerAICreditMultipliers);
-		AIIonCannonConYardValue = ini.Get_IntList(GENERAL, "AIIonCannonConYardValue", AIIonCannonConYardValue);
-		AIIonCannonWarFactoryValue = ini.Get_IntList(GENERAL, "AIIonCannonWarFactoryValue", AIIonCannonWarFactoryValue);
-		AIIonCannonPowerValue = ini.Get_IntList(GENERAL, "AIIonCannonPowerValue", AIIonCannonPowerValue);
-		AIIonCannonEngineerValue = ini.Get_IntList(GENERAL, "AIIonCannonEngineerValue", AIIonCannonEngineerValue);
-		AIIonCannonThiefValue = ini.Get_IntList(GENERAL, "AIIonCannonThiefValue", AIIonCannonThiefValue);
-		AIIonCannonHarvesterValue = ini.Get_IntList(GENERAL, "AIIonCannonHarvesterValue", AIIonCannonHarvesterValue);
-		AIIonCannonMCVValue = ini.Get_IntList(GENERAL, "AIIonCannonMCVValue", AIIonCannonMCVValue);
-		AIIonCannonAPCValue = ini.Get_IntList(GENERAL, "AIIonCannonAPCValue", AIIonCannonAPCValue);
-		AIIonCannonBaseDefenseValue = ini.Get_IntList(GENERAL, "AIIonCannonBaseDefenseValue", AIIonCannonBaseDefenseValue);
-		AIIonCannonPlugValue = ini.Get_IntList(GENERAL, "AIIonCannonPlugValue", AIIonCannonPlugValue);
-		AIIonCannonHelipadValue = ini.Get_IntList(GENERAL, "AIIonCannonHelipadValue", AIIonCannonHelipadValue);
-		AIIonCannonTempleValue = ini.Get_IntList(GENERAL, "AIIonCannonTempleValue", AIIonCannonTempleValue);
+		MultiplayerAICreditMultipliers = Fill_List(ini.Get_IntList(GENERAL, "MultiplayerAICM", MultiplayerAICreditMultipliers), DIFF_COUNT);
+		AIIonCannonConYardValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonConYardValue", AIIonCannonConYardValue), DIFF_COUNT);
+		AIIonCannonWarFactoryValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonWarFactoryValue", AIIonCannonWarFactoryValue), DIFF_COUNT);
+		AIIonCannonPowerValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonPowerValue", AIIonCannonPowerValue), DIFF_COUNT);
+		AIIonCannonEngineerValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonEngineerValue", AIIonCannonEngineerValue), DIFF_COUNT);
+		AIIonCannonThiefValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonThiefValue", AIIonCannonThiefValue), DIFF_COUNT);
+		AIIonCannonHarvesterValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonHarvesterValue", AIIonCannonHarvesterValue), DIFF_COUNT);
+		AIIonCannonMCVValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonMCVValue", AIIonCannonMCVValue), DIFF_COUNT);
+		AIIonCannonAPCValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonAPCValue", AIIonCannonAPCValue), DIFF_COUNT);
+		AIIonCannonBaseDefenseValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonBaseDefenseValue", AIIonCannonBaseDefenseValue), DIFF_COUNT);
+		AIIonCannonPlugValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonPlugValue", AIIonCannonPlugValue), DIFF_COUNT);
+		AIIonCannonHelipadValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonHelipadValue", AIIonCannonHelipadValue), DIFF_COUNT);
+		AIIonCannonTempleValue = Fill_List(ini.Get_IntList(GENERAL, "AIIonCannonTempleValue", AIIonCannonTempleValue), DIFF_COUNT);
 		CloakDelay = ini.Get_Float(GENERAL, "CloakDelay", CloakDelay);
 		GameSpeedBias = ini.Get_Float(GENERAL, "GameSpeedBias", GameSpeedBias);
 		NervousBias = ini.Get_Float(GENERAL, "BaseBias", NervousBias);
@@ -1765,6 +1838,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		IsBlendedFog = ini.Get_Bool(GENERAL, "BlendedFog", IsBlendedFog);
 		AttackingAircraftSightRange = ini.Get_Int(GENERAL, "AttackingAircraftSightRange", AttackingAircraftSightRange);
 		LeptonsPerSightIncrease = ini.Get_Int(GENERAL, "LeptonsPerSightIncrease", LeptonsPerSightIncrease);
+		if (LeptonsPerSightIncrease == 0) LeptonsPerSightIncrease = INT_MAX;		// No bonus by height.
 		TiberiumTransmogrify = ini.Get_Int(GENERAL, "TiberiumTransmogrify", TiberiumTransmogrify);
 		LightningFrequency = int(ini.Get_Float(GENERAL, "IonLightningFrequency", LightningFrequency / 10) * 10);
 		LightningRandomness = ini.Get_Int(GENERAL, "IonLightningRandomness", LightningRandomness);
@@ -1796,13 +1870,13 @@ bool RulesClass::General(CCINIClass const & ini)
 		AITriggerFailureWeightDelta = ini.Get_Float(GENERAL, "AITriggerFailureWeightDelta", AITriggerFailureWeightDelta);
 		AITriggerTrackRecordCoefficient = ini.Get_Float(GENERAL, "AITriggerTrackRecordCoefficient", AITriggerTrackRecordCoefficient);
 		WeedCapacity = ini.Get_Int(GENERAL, "WeedCapacity", WeedCapacity);
-		FlashFrameTime = ini.Get_Int(GENERAL, "FlashFrameTime", FlashFrameTime);
+		FlashFrameTime = MapRules::Divisor(ini.Get_Int(GENERAL, "FlashFrameTime", FlashFrameTime));
 		RadarCombatFlashTime = ini.Get_Int(GENERAL, "RadarCombatFlashTime", RadarCombatFlashTime);
 		RadarEventSpeed = (float)ini.Get_Float(GENERAL, "RadarEventSpeed", RadarEventSpeed);
 		RadarEventRotationSpeed = (float)ini.Get_Float(GENERAL, "RadarEventRotationSpeed", RadarEventRotationSpeed);
-		RadarEventSuppressionDistances = ini.Get_IntList(GENERAL, "RadarEventSuppressionDistances", RadarEventSuppressionDistances);
-		RadarEventVisibilityDurations = ini.Get_IntList(GENERAL, "RadarEventVisibilityDurations", RadarEventVisibilityDurations);
-		RadarEventDurations = ini.Get_IntList(GENERAL, "RadarEventDurations", RadarEventDurations);
+		RadarEventSuppressionDistances = Fill_List(ini.Get_IntList(GENERAL, "RadarEventSuppressionDistances", RadarEventSuppressionDistances), RADAREVENT_COUNT);
+		RadarEventVisibilityDurations = Fill_List(ini.Get_IntList(GENERAL, "RadarEventVisibilityDurations", RadarEventVisibilityDurations), RADAREVENT_COUNT);
+		RadarEventDurations = Fill_List(ini.Get_IntList(GENERAL, "RadarEventDurations", RadarEventDurations), RADAREVENT_COUNT);
 		RadarEventMinRadius = ini.Get_Int(GENERAL, "RadarEventMinRadius", RadarEventMinRadius);
 		RadarEventColorSpeed = (float)ini.Get_Float(GENERAL, "RadarEventColorSpeed", RadarEventColorSpeed);
 		HunterSeekerDetonateProximity = ini.Get_Int(GENERAL, "HunterSeekerDetonateProximity", HunterSeekerDetonateProximity);
@@ -1845,7 +1919,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		DumbTargetDistanceCoefficient = ini.Get_Float(GENERAL, "DumbTargetDistanceCoefficient", DumbTargetDistanceCoefficient);
 		EnemyHouseThreatBonus = ini.Get_Float(GENERAL, "EnemyHouseThreatBonus", EnemyHouseThreatBonus);
 		VeinholeMonsterStrength = ini.Get_Int(GENERAL, "VeinholeMonsterStrength", VeinholeMonsterStrength);
-		MaxVeinholeGrowth = ini.Get_Int(GENERAL, "MaxVeinholeGrowth", MaxVeinholeGrowth);
+		MaxVeinholeGrowth = std::max(0, ini.Get_Int(GENERAL, "MaxVeinholeGrowth", MaxVeinholeGrowth));
 		VeinholeGrowthRate = ini.Get_Int(GENERAL, "VeinholeGrowthRate", VeinholeGrowthRate);
 		VeinholeShrinkRate = ini.Get_Int(GENERAL, "VeinholeShrinkRate", VeinholeShrinkRate);
 		VeinDamage = ini.Get_Int(GENERAL, "VeinDamage", VeinDamage);
@@ -2344,12 +2418,12 @@ bool RulesClass::AI(CCINIClass const & ini)
 {
 	static char const * const AI = "AI";
 	if (ini.Is_Present(AI)) {
-		BuildConst = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildConst", BuildConst);
+		BuildConst = Or_Keep(TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildConst", BuildConst), BuildConst);
 		BuildPower = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildPower", BuildPower);
-		BuildRefinery = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildRefinery", BuildRefinery);
+		BuildRefinery = Or_Keep(TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildRefinery", BuildRefinery), BuildRefinery);
 		BuildBarracks = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildBarracks", BuildBarracks);
 		BuildTech = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildTech", BuildTech);
-		BuildWeapons = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildWeapons", BuildWeapons);
+		BuildWeapons = Or_Keep(TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildWeapons", BuildWeapons), BuildWeapons);
 		BuildDefense = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildDefense", BuildDefense);
 		BuildPDefense = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildPDefense", BuildPDefense);
 		BuildAA = TGet_TypeList<BuildingTypeClass>(ini, AI, "BuildAA", BuildAA);
@@ -2375,6 +2449,7 @@ bool RulesClass::AI(CCINIClass const & ini)
 		RefineryLimit = ini.Get_Int(AI, "RefineryLimit", RefineryLimit);
 		HarvestersPerRefinery = ini.Get_IntList(AI, "HarvestersPerRefinery", HarvestersPerRefinery);
 		IsAIOneHarvesterInSingleplayer = ini.Get_Bool(AI, "AIOneHarvesterInSingleplayer", IsAIOneHarvesterInSingleplayer);
+		IsAIRepairBaseNodes = ini.Get_Bool(AI, "AIRepairBaseNodes", IsAIRepairBaseNodes);
 		BarracksRatio = ini.Get_Float(AI, "BarracksRatio", BarracksRatio);
 		BarracksLimit = ini.Get_Int(AI, "BarracksLimit", BarracksLimit);
 		WarRatio = ini.Get_Float(AI, "WarRatio", WarRatio);
@@ -2410,8 +2485,8 @@ bool RulesClass::AI(CCINIClass const & ini)
 		AISearch.BaseReach = ini.Get_Int(AI, "AISearchBaseReach", AISearch.BaseReach);
 		AISearch.GoneWait = ini.Get_Int(AI, "AISearchGoneWait", AISearch.GoneWait);
 		AISearch.LookMargin = ini.Get_Int(AI, "AISearchLookMargin", AISearch.LookMargin);
-		AISearch.RecheckMin = ini.Get_Int(AI, "AISearchRecheckMin", AISearch.RecheckMin);
-		AISearch.RecheckMax = ini.Get_Int(AI, "AISearchRecheckMax", AISearch.RecheckMax);
+		AISearch.RecheckMin = std::clamp(ini.Get_Int(AI, "AISearchRecheckMin", AISearch.RecheckMin), 0, 1 << 20);
+		AISearch.RecheckMax = std::clamp(ini.Get_Int(AI, "AISearchRecheckMax", AISearch.RecheckMax), 0, 1 << 20);
 		AISearch.RecheckMargin = ini.Get_Int(AI, "AISearchRecheckMargin", AISearch.RecheckMargin);
 		AISearch.EmptyNeedsSensor = ini.Get_Bool(AI, "AISearchEmptyNeedsSensor", AISearch.EmptyNeedsSensor);
 		AISearch.FixedStartsKnown = ini.Get_Bool(AI, "AISearchFixedStartsKnown", AISearch.FixedStartsKnown);
@@ -3008,6 +3083,28 @@ void RulesClass::Save(IStream * stream)
 {
 	SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
 	Serialize(savestream);
+}
+
+
+/// <summary>
+/// Reads the names of the base units. A file without the key leaves them as they are.
+/// </summary>
+/// <returns>bool; Did the file name a base unit?</returns>
+bool RulesClass::Read_Base_Unit_Names(CCINIClass const & ini)
+{
+	char basebuf[BASE_UNIT_NAMES_MAX * BASE_UNIT_NAME_LEN];
+	int count = 0;
+	if (ini.Get_String("General", "BaseUnit", "", basebuf, sizeof(basebuf)) != 0) {
+		char * context = NULL;
+		for (char * token = strtok_s(basebuf, ", \t", &context); token != NULL && count < BASE_UNIT_NAMES_MAX; token = strtok_s(NULL, ", \t", &context)) {
+			if (token[0] == '\0') continue;
+			strncpy(BaseUnitNames[count], token, BASE_UNIT_NAME_LEN - 1);
+			BaseUnitNames[count][BASE_UNIT_NAME_LEN - 1] = '\0';
+			count++;
+		}
+		if (count > 0) BaseUnitNameCount = count;
+	}
+	return(count > 0);
 }
 
 
@@ -3685,6 +3782,18 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 		IsTiberiumModernQueues = false;
 		IsRankedRandomStartPositions = false;
 	}
+	if (stream.Version() >= SaveStamps::Infantry_Physics) {
+		stream.Serialize(IsInfantryPhysics);
+	} else if (stream.Is_Loading()) {
+		IsInfantryPhysics = false;
+	}
+	if (stream.Version() >= SaveStamps::Flight_And_Vehicle_Dynamics) {
+		stream.Serialize(IsFlightDynamics);
+		stream.Serialize(IsVehicleDynamics);
+	} else if (stream.Is_Loading()) {
+		IsFlightDynamics = false;
+		IsVehicleDynamics = false;
+	}
 	if (stream.Version() >= SaveStamps::Rocket_Spawner_And_Reveal) {
 		int rocket_count = RocketTypes.Count();
 		stream.Serialize(rocket_count);
@@ -3724,6 +3833,11 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 		}
 	} else if (stream.Is_Loading()) {
 		RocketTypes.Reset();
+	}
+	if (stream.Version() >= SaveStamps::Upstream_Sync_1226) {
+		stream.Serialize(IsAIRepairBaseNodes);
+	} else if (stream.Is_Loading()) {
+		IsAIRepairBaseNodes = false;
 	}
 }
 
@@ -3947,6 +4061,9 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == DropPodWeapon) {
 		DropPodWeapon = NULL;
 	}
+	if (target == VehicleDropPodWeapon) {
+		VehicleDropPodWeapon = NULL;
+	}
 	if (target == FlameDamage) {
 		FlameDamage = NULL;
 	}
@@ -4144,6 +4261,9 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	}
 	if (target == DropPodPuff) {
 		DropPodPuff = NULL;
+	}
+	if (target == VehicleDropPod) {
+		VehicleDropPod = NULL;
 	}
 	if (target == IonStormWarhead) {
 		IonStormWarhead = NULL;
@@ -4416,6 +4536,12 @@ void RulesClass::Load_Art_INI(void)
 		ArtINI.Load(art, false);
 	}
 	++_ArtGeneration;
+}
+
+
+unsigned RulesClass::Art_Generation(void)
+{
+	return(_ArtGeneration);
 }
 
 

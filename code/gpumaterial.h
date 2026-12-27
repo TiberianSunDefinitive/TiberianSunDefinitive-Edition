@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -59,6 +61,23 @@ float const SPEC_DRY = 0.15f;
 float const STRUCTURE[4] = { 0.60f, 0.50f, 0.35f, 0.80f };
 float const INFANTRY[4] = { 0.30f, 0.20f, 0.20f, 0.00f };
 float const OBJECT[4] = { 0.45f, 0.40f, 0.25f, 0.60f };
+/*
+ * Where the nights are made of lamps (the Pacific Northwest) the normals of houses and of terrain things count so many times as much for every light,
+ * and a lamp post lights what stands up by the side that is turned to it (fs_worldlight.sc Panel_Side) instead of giving it a softened share of the
+ * pool on the ground. It reaches further out there, LAMP_SIDE_REACH times the pool and at most LAMP_SIDE_MOST leptons: rays that only graze the
+ * ground meet a wall squarely.
+ */
+float const LAMP_NIGHT_HOUSES = 3.0f;
+float const LAMP_NIGHT_THINGS = 4.0f;
+float const LAMP_SIDE_REACH = 1.7f;
+float const LAMP_SIDE_MOST = 960.0f;
+
+/// How far a lamp post with a pool of this radius lights what stands up, leptons.
+inline float Lamp_Side_Reach(float reach)
+{
+	return(std::max(reach, std::min(reach * LAMP_SIDE_REACH, LAMP_SIDE_MOST)));
+}
+
 // SHP units shade their per-object light like infantry (the sprite pass, never the light pass).
 float const UNIT[4] = { 0.40f, 0.25f, 0.00f, 0.00f };
 // Smudges: normal strength and AO strength on the ground factor (the light pass).
@@ -98,6 +117,10 @@ float const EM_FLARE_DAMP = 0.55f;
 // shows in daylight, and lifts EM_LAMP_LIFT x EM_LIFT (fs_gpusprite.sc hard-codes the factor 3).
 float const EM_LAMP_DAY = 0.60f;
 float const EM_LAMP_LIFT = 3.0f;
+// More in the glow level of a true-colour frame whose glow marks lit window panes (GpuWindowLook), as a lamp frame adds 2.
+float const EM_PANES = 4.0f;
+// More in the glow level of a true-colour frame whose glow marks true-color neon signs (tc32.hpp FF_NEON).
+float const EM_NEON = 8.0f;
 
 /*
  * Sun shading (b26-matmaps-sun; docs/gpu_material_maps.md section 14). The sun is the engine's voxel light
@@ -201,6 +224,50 @@ size_t const RESIDENT_BUDGET = size_t(192) * 1024 * 1024;
 }	// namespace GpuMaterialLook
 
 
+/*
+ * Lit window panes of true-colour pictures (tc32/tc32.hpp FF_PANES, drawn by fs_gpusprite.sc). Their art shows the glass dark, so in the dark, while
+ * the structure's windows are lit, a pane takes this light and not its own colour: RGB x (FAINT up to 1 with its glow) x (BARS up to 1 with the
+ * brightness of its art, whole from GLASS on, which leaves the bars of the window darker). Art brighter than LAMP[0] is a lamp, wholly from LAMP[1]
+ * on, and keeps its colour. The colours of the night are laid over the whole picture afterwards; WARM is the share of them that is taken out of the
+ * light beforehand, or lamplight would look green in a green night (IonStormClass::Render_Bright_Tint).
+ */
+namespace GpuWindowLook {
+
+float const RGB[3] = { 1.00f, 0.84f, 0.58f };
+float const WARM = 0.75f;
+float const FAINT = 0.50f;
+float const BARS = 0.72f;
+float const GLASS = 0.35f;
+float const LAMP[2] = { 0.45f, 0.60f };
+float const NEON_CHROMA[2] = { 0.14f, 0.24f };
+float const NEON_LIFT = 0.28f;
+
+/// Smoothly classifies whether an RGB texel (0..1) is saturated colored neon (1.0) vs achromatic dark glass (0.0).
+inline float Neon_Share(float r, float g, float b)
+{
+	float const hi = std::max(r, std::max(g, b));
+	float const lo = std::min(r, std::min(g, b));
+	float const chroma = hi - lo;
+	float const t = std::clamp((chroma - NEON_CHROMA[0]) / (NEON_CHROMA[1] - NEON_CHROMA[0]), 0.0f, 1.0f);
+	return(t * t * (3.0f - 2.0f * t));
+}
+
+/// The light of a pane as it is drawn under a night of this tint, its brightest channel 1.
+inline void Pane_Light(float const (&tint)[3], float (&rgb)[3])
+{
+	float most = 0.0f;
+	for (int c = 0; c < 3; ++c) {
+		rgb[c] = RGB[c] * std::pow(std::max(tint[c], 0.05f), -WARM);
+		most = std::max(most, rgb[c]);
+	}
+	for (int c = 0; c < 3; ++c) {
+		rgb[c] /= std::max(most, 0.001f);
+	}
+}
+
+}	// namespace GpuWindowLook
+
+
 /// Called for every file retrieved from a mixfile (beside the TC32 sidecar hook): remembers which
 /// loaded art has a material entry. No file is read here beyond the pack indices (once).
 void GpuMaterial_On_Shp_Retrieved(char const * filename, void const * shp_memory);
@@ -216,6 +283,10 @@ struct GpuMaterialFrame {
 /// The material frame for a drawn SHP frame, or false (no pack, no entry, a frame without data,
 /// or art that does not match: canvas or frame count different). Never an error.
 bool GpuMaterial_Find_Frame(void const * shp_memory, int frame, GpuMaterialFrame & out);
+
+/// The same for a further form of a HD picture (tc32/tc_registry.hpp), which has no art file: its entry is found by name, "TREE01~B.PNW".
+/// Canvas and frame count are those of the art file it stands for.
+bool GpuMaterial_Find_Named(char const * name, int canvas_w, int canvas_h, int frames, int frame, GpuMaterialFrame & out);
 
 /// True when at least one pack with entries was found (reads the pack indices once).
 bool GpuMaterial_Available(void);

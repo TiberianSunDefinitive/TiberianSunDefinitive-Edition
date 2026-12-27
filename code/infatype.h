@@ -74,6 +74,11 @@ class InfantryTypeClass : public TechnoTypeClass
 		BuildingTypeClass * MineType = nullptr;
 		int MaxMines = 0;
 
+		// Tactical flare carried by this soldier (FlareType=IllumFlare|EmergencyFlare|LandingFlare, Flares=0..10).
+		// Refilled at a friendly barracks alongside mines.
+		unsigned char FlareKind = 0;
+		int MaxFlares = 0;
+
 		/*
 		 * If this infantry type is immune to fear, then this flag will be true. Such a soldier
 		 * never accumulates Fear, so it will neither cower nor run from what is shooting it.

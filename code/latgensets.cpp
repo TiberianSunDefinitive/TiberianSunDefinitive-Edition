@@ -829,9 +829,9 @@ int LatGen_Export(char const * folder)
 			}
 		}
 		_snprintf(text, sizeof(text),
-			"[TileSet%04d]\r\nSetName=%s\r\nFileName=%s\r\nTilesInSet=%d\r\nMorphable=%s\r\nAllowToPlace=yes\r\nAllowBurrowing=%s\r\nAllowTiberium=%s\r\n\r\n",
+			"[TileSet%04d]\r\nSetName=%s\r\nFileName=%s\r\nTilesInSet=%d\r\nMorphable=%s\r\nAllowToPlace=yes\r\nAllowBurrowing=%s\r\nAllowTiberium=%s\r\nAllowBuilding=%s\r\n\r\n",
 			family.SetNumber, family.SetName, family.FileName, family.Count, family.Morphable ? "true" : "false",
-			family.AllowBurrowing ? "true" : "false", family.AllowTiberium ? "true" : "false");
+			family.AllowBurrowing ? "true" : "false", family.AllowTiberium ? "true" : "false", family.AllowBuilding ? "true" : "false");
 		text[sizeof(text) - 1] = '\0';
 		sections += text;
 		if (family.Slopes) {

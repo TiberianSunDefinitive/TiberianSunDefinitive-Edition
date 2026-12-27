@@ -402,6 +402,9 @@ char const * Armor_Name_From_Type(ArmorType armor)
  *=============================================================================================*/
 ThreatType WeaponTypeClass::Allowed_Threats(void) const
 {
+	if (Bullet == NULL) {
+		return(THREAT_NORMAL);
+	}
 	if (Bullet->IsAntiVehicle) {
 		return(THREAT_VEHICLES);
 	}

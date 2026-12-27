@@ -410,6 +410,9 @@ unsigned int ScenarioCRC;
 // The digest of the scenario INI as loaded, folded into the match identity. Zero until one loads.
 unsigned int ScenarioMapDigest = 0;
 
+// The checksum of the ground this machine built for a random map (RMG_Ground_Checksum), zero for a map that was read.
+unsigned long long ScenarioGround = 0;
+
 char Debug_ScenarioName[128];
 
 

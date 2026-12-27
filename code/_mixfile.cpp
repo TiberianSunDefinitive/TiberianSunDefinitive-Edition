@@ -29,6 +29,7 @@ MFCD * GameMix = NULL;
 MFCD * TheaterData = NULL;
 MFCD * TheaterDat = NULL;
 MFCD * IsometricTheaterData = NULL;
+MFCD * BaseTheaterMix[3] = {};
 MFCD * MoviesMix = NULL;
 MFCD * ScoresMix = NULL;
 MFCD * MainMix = NULL;

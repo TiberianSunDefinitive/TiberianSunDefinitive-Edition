@@ -269,6 +269,10 @@ void VoxelDrawSystem::Prep_For_Shadow(VoxelLibrary * voxlib, int layer, int info
 }
 
 
+/// GPU voxels (gpuvoxel.cpp) may name another library to draw a model from. Render-only.
+VoxelLibrary * (*VoxelDraw_Resolve_Hook)(VoxelLibrary * library) = nullptr;
+
+
 /// <summary>
 /// Prepares one voxel object for the next render.
 /// This routine transforms the model's bounding box into view space and hands it to the
@@ -280,6 +284,9 @@ void VoxelDrawSystem::Prep_For_Shadow(VoxelLibrary * voxlib, int layer, int info
 /// <remarks>Reset must be called before the first object of a frame is prepared.</remarks>
 void VoxelDrawSystem::Prep_For_Object(VoxelLibrary * voxlib, int layer, int info, Matrix3D const & transform)
 {
+	if (voxlib != nullptr && VoxelDraw_Resolve_Hook != nullptr) {
+		voxlib = VoxelDraw_Resolve_Hook(voxlib);
+	}
 	VoxelLibrary::LayerInfoStruct const & layer_info = voxlib->Get_Layer_Info(layer, info);
 
 	VoxelRenderStruct & data = VoxelRenderData[VoxelRenderDataCount];

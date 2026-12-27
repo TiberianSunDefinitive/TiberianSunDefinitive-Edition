@@ -116,6 +116,9 @@ class LaserDrawClass : public StageClass
 		// Render-only: the strike point of an FX_LIGHTNING bolt, which decides the bolt's visibility.
 		Coord FxAnchor;
 
+		// Render-only: the ID of the building whose weapon fired it, or -1. A gun drawn as a picture of its own is where its beam starts (turretsink.h).
+		int FxSource = -1;
+
 		/*
 		 * This is the master list of every beam that is currently active. A beam adds
 		 * itself here when it is created and removes itself when it is deleted, so the

@@ -27,6 +27,7 @@
 #include "playstats.h"
 #include "mpscore.h"
 #include "profile.h"
+#include "roadtraffic.h"
 #include "scenario.h"
 #include "session.h"
 #include "achievements.h"
@@ -39,6 +40,7 @@
 #include "shelldraw.h"
 #include "shellholo.h"
 #include "shellscreen.h"
+#include "simcrowd.h"
 #include "video.h"
 #include "techno.h"
 #include "techtype.h"
@@ -103,6 +105,11 @@ struct MatchType
 	int HillHolder = -1;
 	bool HillTaken = false;
 	bool HillWon = false;
+	bool CivicEmergencyNoted = false;
+	bool CivicLockdownNoted = false;
+	bool RiotNoted = false;
+	bool StationLostNoted = false;
+	bool EvacNoted = false;
 };
 
 MatchType Match;
@@ -369,6 +376,37 @@ void Shell_Score_Sample(void)
 		if (GameModes::Hill_Decided() && !Match.HillWon && holder >= 0 && holder < Houses.Count()) {
 			Match.HillWon = true;
 			Note(seconds, holder, House_Name(Houses[holder]) + " is king of the hill");
+		}
+	}
+
+	if (RoadTraffic::Is_Active() && Frame % SAMPLE_FRAMES == 0) {
+		int standing = 0;
+		for (int other = 0; other < Houses.Count() && other < (int)Match.Houses.size(); other++) {
+			standing += Takes_Part(Houses[other]) && !Match.Houses[other].Defeated ? 1 : 0;
+		}
+		int const reserve = standing + (AIProfileControl::Has_Active_Memory() ? 2 : 1) + (WDT_Challenge_In_Play() ? 1 : 0);
+		auto can_note_civic = [&]() { return (int)Match.Moments.size() + reserve < MOMENTS_MAX; };
+
+		RoadTrafficMath::CivicAlertLevel const alert = RoadTraffic::Civic_Alert_Level();
+		if (!Match.CivicEmergencyNoted && alert >= RoadTrafficMath::ALERT_EMERGENCY && can_note_civic()) {
+			Match.CivicEmergencyNoted = true;
+			Note(seconds, -1, "City enters emergency response");
+		}
+		if (!Match.CivicLockdownNoted && alert >= RoadTrafficMath::ALERT_LOCKDOWN && can_note_civic()) {
+			Match.CivicLockdownNoted = true;
+			Note(seconds, -1, "Citywide lockdown declared");
+		}
+		if (!Match.RiotNoted && RoadTraffic::Riot_Dispatches() > 0u && can_note_civic()) {
+			Match.RiotNoted = true;
+			Note(seconds, -1, "Riot police mobilized against urban aggressors");
+		}
+		if (!Match.StationLostNoted && RoadTraffic::Stations_Destroyed() > 0u && can_note_civic()) {
+			Match.StationLostNoted = true;
+			Note(seconds, -1, "Civic emergency station destroyed " SHELL_EN_DASH " mutual aid active");
+		}
+		if (!Match.EvacNoted && RoadTraffic::Patients_Delivered() > 0u && can_note_civic()) {
+			Match.EvacNoted = true;
+			Note(seconds, -1, "Ambulances complete first hospital evacuation");
 		}
 	}
 
@@ -707,6 +745,13 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 		ApmCurves.push_back(curve);
 	}
 	StatRows = {apm, peak, commands, ubuilt, ulost, ukilled, sbuilt, slost, skilled, harvested, spent, army};
+	if (SimCrowd::Total_Casualties() > 0) {
+		RowType civcas = {"CIVILIANS KILLED", {}, false};
+		for (ScoreSideType const & side : Sides) {
+			civcas.Values.push_back(static_cast<long>(SimCrowd::House_Stats(side.House).Killed));
+		}
+		StatRows.push_back(civcas);
+	}
 
 	if (Match.Started) {
 		std::string const & prof_note = AIProfileControl::Last_Score_Note();

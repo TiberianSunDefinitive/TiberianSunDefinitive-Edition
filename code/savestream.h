@@ -146,7 +146,18 @@ class SaveStreamClass
 
 			if (Is_Loading() && !Was_Error()) {
 				pointer = (T *)id;
-				Swizzler.Swizzle((void **)&pointer, OwnerType, OwnerID, typeid(T).name(), where.file_name(), where.line());
+				Swizzler.Swizzle((void **)&pointer, OwnerType, OwnerID, typeid(T).name(), where.file_name(), where.line(), &Is_Kind<T>);
+			}
+		}
+
+		// Is this loaded object of the kind the slot names? Each root announces the address of its own part.
+		template<typename T>
+		static bool Is_Kind(void * object, bool locomotor)
+		{
+			if constexpr (std::is_base_of_v<LocomotionClass, std::remove_cv_t<T>>) {
+				return(locomotor && dynamic_cast<T *>((LocomotionClass *)object) != NULL);
+			} else {
+				return(!locomotor && dynamic_cast<T *>((AbstractClass *)object) != NULL);
 			}
 		}
 
@@ -177,6 +188,12 @@ class SaveStreamClass
 		{
 			if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) {
 				Serialize_Bytes(array, sizeof(array));
+				// Every char array in a save is a text.
+				if constexpr (std::is_same_v<T, char>) {
+					if (Is_Loading()) {
+						array[N - 1] = '\0';
+					}
+				}
 			} else {
 				for (int index = 0; index < N; index++) {
 					Serialize_Element(array[index], where);

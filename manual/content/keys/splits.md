@@ -11,8 +11,8 @@ An ordinary projectile applies its warhead [`Cluster`](/keys/cluster/) times, sc
 
 Three of the adjustments that move an ordinary detonation are skipped: it is not pulled back onto the point the fuse was aimed at, and neither of the close-range snaps onto an airborne or a ground target is applied. The walk onto a target it went off within 32 leptons of still happens, because that one is keyed to [`Airburst`](/keys/airburst/) rather than to this setting.
 
-:::danger[A splitting projectile with no `AirburstWeapon` crashes the game]
-The split reads the named weapon's projectile without first checking that a weapon was named, so the game crashes the moment such a projectile detonates. Because the stored value comes from [`Airburst`](/keys/airburst/), this reaches any projectile marked `Airburst=yes` that does not also name a weapon.
+:::caution[A splitting projectile with no usable `AirburstWeapon` releases nothing]
+With no weapon named, or with one that has no [`Projectile`](/keys/projectile/), the projectile applies its warhead once and nothing follows. Because the stored value comes from [`Airburst`](/keys/airburst/), this reaches any projectile marked `Airburst=yes` that does not also name a weapon.
 :::
 
 :::caution[A later rules file resets this key]

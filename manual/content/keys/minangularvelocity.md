@@ -11,6 +11,4 @@ Degrees per frame, converted to radians as it is read. A piece is given one tumb
 
 A value of exactly `0` is discarded rather than stored: the rate already held stands, which for a type no earlier file touched is zero as well.
 
-:::danger[A minimum written without a maximum usually crashes the game]
-An unwritten [`MaxAngularVelocity`](/keys/maxangularvelocity/) leaves minus one degree per frame stored rather than the built-in ten. A section that writes this key and not that one therefore leaves a maximum below its minimum, and the divisor the pick uses — the truncated whole number of radians between the two, plus one — comes out zero for any minimum above minus one degree and below about 113.5. The division faults, and the game stops the moment a piece of the type is created. Only writing both settings, or neither, avoids it.
-:::
+An unwritten [`MaxAngularVelocity`](/keys/maxangularvelocity/) counts as minus one degree per frame rather than the built-in ten, and a maximum below the minimum by less than about 172 degrees leaves every piece at the minimum.

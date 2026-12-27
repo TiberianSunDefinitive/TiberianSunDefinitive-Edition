@@ -22,6 +22,7 @@
 #include "bgfxbackend.h"
 #include "building.h"
 #include "cell.h"
+#include "classlist.h"
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
@@ -384,7 +385,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 				LinkedTo->IsPlanningToLook = true;
 			}
 
-			if (LinkedTo->Path[1] == FACING_COUNT && Map[cell].Has_Tunnel() && !Map[cell].Can_Enter_Tunnel(LinkedTo)) {
+			if (LinkedTo->Is_Tunnel_Shut(Map[cell])) {
 				IsReallyMoving = false;
 				LinkedTo->Stop_Movement_Animation();
 				LinkedTo->Set_Speed(0.0);
@@ -747,7 +748,9 @@ void WalkLocomotionClass::Serialize(SaveStreamClass & stream)
 			IPersistStreamPtr persist(Piggybacker);
 			OleSaveToStream(persist, stream.Get_Stream());
 		} else {
-			OleLoadFromStream(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker);
+			if (FAILED(Load_Object(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker))) {
+				stream.Fail();
+			}
 		}
 	}
 }

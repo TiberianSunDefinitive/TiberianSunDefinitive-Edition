@@ -101,12 +101,19 @@ int main(void)
 		"hud.cpp probes Cameos\\<STEM>.PNG -> CCFileClass PNG -> CCFileClass PCX -> ShapeSet");
 	Check(hud.find("Cameo_Stem_For_Player") != std::string::npos
 		&& hud.find("Cameo_Stem_For_House") != std::string::npos
-		&& hud.find("SidebarImage") != std::string::npos,
+		&& hud.find("Sidebar_Image_For_House") != std::string::npos,
 		"hud.cpp passes configured CameoFilename / SidebarImage stems for SHP-less cameos");
 	Check(hud.find("Fetch_Cameo(card.Stem, card.Cameo)") != std::string::npos
 		&& hud.find("Fetch_Cameo(item.Stem, item.Cameo)") != std::string::npos
 		&& hud.find("Fetch_Cameo(entry.Stem, entry.Cameo)") != std::string::npos,
 		"hud.cpp passes explicit stems across cards, queue, and superweapon panels");
+
+	std::string const supr = Read_Text("code/suprtype.cpp");
+	std::string const sidebar = Read_Text("code/sidebar.cpp");
+	Check(supr.find("NodSidebarImage") != std::string::npos
+		&& supr.find("Sidebar_Image_For_House") != std::string::npos
+		&& sidebar.find("Cameo_For_House") != std::string::npos,
+		"superweapons support NodSidebarImage per-side cameo override");
 
 	if (Failures != 0) {
 		std::printf("%d check(s) failed\n", Failures);

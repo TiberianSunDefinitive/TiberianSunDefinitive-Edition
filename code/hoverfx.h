@@ -13,6 +13,7 @@
 
 
 class Surface;
+class UnitClass;
 
 
 namespace HoverFX
@@ -24,5 +25,5 @@ namespace HoverFX
 	 * dir8 is the body facing (0 north .. 7 north-west); seed varies the swirl per vehicle.
 	 * strength (0..1) scales the whole effect: 0 draws nothing, for a craft resting on the ground.
 	 */
-	void Draw_Ground_Effect(Surface & surface, Rect const & window, Point2D const & ground, bool water, bool moving, int dir8, unsigned seed, float strength = 1.0f);
+	void Draw_Ground_Effect(Surface & surface, Rect const & window, Point2D const & ground, bool water, bool moving, int dir8, unsigned seed, float strength = 1.0f, UnitClass const * unit = nullptr);
 }

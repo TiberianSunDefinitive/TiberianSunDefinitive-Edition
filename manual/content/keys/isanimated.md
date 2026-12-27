@@ -19,6 +19,4 @@ AnimationProbability=.02
 SpawnsTiberium=yes
 ```
 
-:::caution[Only a Tiberium-spawning type stops at the end of its artwork]
-An animated [`SpawnsTiberium=yes`](/keys/spawnstiberium/) object returns to its first frame and halts when it reaches the middle of its shape file — the point where the shadow frames begin — and seeds the ground as it does so. On any other animated terrain type nothing stops the count. The frame number walks on into the shadow frames, so the object shows its own shadow artwork as its body, and then past the last frame the file holds, after which every draw asks for a frame that is not there and puts nothing on the screen.
-:::
+The artwork ends in the middle of the shape file, where the shadow frames begin. There the object returns to its first frame and stops until the next roll succeeds, and a [`SpawnsTiberium=yes`](/keys/spawnstiberium/) one seeds the ground as it does so. An object that spawns no Tiberium does not stop when its [`AnimationProbability`](/keys/animationprobability/) is `1` or more: it starts over at once.

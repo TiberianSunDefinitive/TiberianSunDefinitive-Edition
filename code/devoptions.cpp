@@ -82,6 +82,9 @@ void DevOptionsType::Load(INIClass const & ini)
 	InfantryAnimLog = ini.Get_Bool(SECTION, "InfantryAnimLog", false);
 	InfantryAnimLogFrames = std::clamp(ini.Get_Int(SECTION, "InfantryAnimLogFrames", 300), 30, 100000);
 	HtolDemo = ini.Get_Bool(SECTION, "HtolDemo", false);
+	InfantryPhysics = ini.Get_Bool(SECTION, "InfantryPhysics", true);
+	FlightDynamics = ini.Get_Bool(SECTION, "FlightDynamics", true);
+	VehicleDynamics = ini.Get_Bool(SECTION, "VehicleDynamics", true);
 	CliffJump = ini.Get_Bool(SECTION, "CliffJump", true);
 	NetBenchProfile = std::clamp(ini.Get_Int(SECTION, "NetBenchProfile", 0), 0, 6);
 	char scaler[32] = {};
@@ -108,6 +111,9 @@ void DevOptionsType::Save(INIClass & ini) const
 	ini.Put_Bool(SECTION, "InfantryAnimLog", InfantryAnimLog);
 	ini.Put_Int(SECTION, "InfantryAnimLogFrames", InfantryAnimLogFrames);
 	ini.Put_Bool(SECTION, "HtolDemo", HtolDemo);
+	ini.Put_Bool(SECTION, "InfantryPhysics", InfantryPhysics);
+	ini.Put_Bool(SECTION, "FlightDynamics", FlightDynamics);
+	ini.Put_Bool(SECTION, "VehicleDynamics", VehicleDynamics);
 	ini.Put_Bool(SECTION, "CliffJump", CliffJump);
 	ini.Put_Int(SECTION, "NetBenchProfile", std::clamp(NetBenchProfile, 0, 6));
 	ini.Put_String(SECTION, "WorldScaler", WorldFilter::Name(WorldScaler));

@@ -78,6 +78,9 @@ class WarheadTypeClass : public AbstractTypeClass
 		// Takes VisceroidChance from the rules given, keeping the current value if they do not set it.
 		void Read_Visceroid_Chance(CCINIClass const & ini);
 
+		// Takes TiberiumHealOnly from the rules given, keeping the current value if they do not set it.
+		void Read_Tiberium_Heal_Only(CCINIClass const & ini);
+
 		static WarheadTypeClass *Find_Or_Make(const char *name);
 		static WarheadTypeClass *From_Name(char const * name);
 
@@ -278,6 +281,16 @@ class WarheadTypeClass : public AbstractTypeClass
 		 * not saved.
 		 */
 		int VisceroidChance;
+
+		// -1 = auto from warhead flags, 0 = disabled, 1..300 = explicit impulse scale percent.
+		int Knockback;
+
+		/*
+		 * If true (TiberiumHealOnly=yes), negative-damage healing through this warhead only applies
+		 * to targets that Tiberium heals (TechnoClass::Is_Tiberium_Healable). Non-Tiberium-healable
+		 * infantry cannot be targeted or healed by it. Read from the rules on every load, not saved.
+		 */
+		bool IsTiberiumHealOnly;
 
 		/*
 		 * The least damage a close hit deals (MinDamage=). Negative, the default, uses

@@ -114,6 +114,7 @@ class xTargetClass
 
 		void Invalidate(void) {RTTI = RTTI_NONE; /*ID  = 0*/;}
 		bool Is_Valid(void) const {return(RTTI != RTTI_NONE);}
+		bool Is_Off_Map(void) const;
 
 		int Encode(void)
 		{

@@ -376,8 +376,11 @@ class HoloShellClass
 		ShellCanvasClass & Begin_Page(int width, int height, float scale, float offx, float offy);
 		// Sends the page drawn since Begin_Page; it fades in over seconds (0: at once) over the one before.
 		void Commit_Page(double seconds);
-		// True when the active front page texture can be partially updated without clearing or crossfading.
-		bool Can_Reuse_Page(int width, int height) const;
+		// Every screen draws into the same page. Claim_Page marks the one just committed as owner's; the next Begin_Page
+		// clears the mark, so a screen that comes back finds out that another drew over its page.
+		void Claim_Page(void const * owner) {PageOwner = owner;}
+		// True when the front page is still owner's and can be partially updated without clearing or crossfading.
+		bool Can_Reuse_Page(int width, int height, void const * owner) const;
 		ShellCanvasClass & Reuse_Page(int width, int height, float scale, float offx, float offy);
 		void Commit_Page_Rects(HoloRectType const * rects, int count);
 		// The next page belongs to another screen (menu <-> tour): it crossfades .4 s (.screen, template.html:22).
@@ -485,6 +488,7 @@ class HoloShellClass
 
 	private:
 		HoloShellClass(void);
+		~HoloShellClass(void);
 		void Fill_Lattice(bool globe);
 
 		long long Origin;
@@ -497,6 +501,7 @@ class HoloShellClass
 
 		ShellCanvasClass Page;
 		int PageFront;			// HOLO_PAGE_A or HOLO_PAGE_B: the newest page
+		void const * PageOwner = nullptr;	// the screen whose page this is (Claim_Page); compared, never followed
 		bool PageValid[2];
 		double PageStart;
 		double PageLength;
@@ -663,6 +668,7 @@ bool Holo_Shot_Options(void);
 // Test only: [Benchmark] HoloShotSet=unbox (queue/w2/wave-3600.md, unbox-3608): Options, Skirmish and the campaign page
 // with their hovered, open and claimed states.
 bool Holo_Shot_Open(void);
+bool Holo_Shot_Back(void);
 // Test only: [Benchmark] HoloShotSet=p2cmatch: the match hand-over from Skirmish (part 2 group C): the menu opens the
 // skirmish setup on the holotable, START is clicked through Step, and Holo_Shot_Match_Tick (each pass of the game's
 // main loop) takes the first game frame and the 60th, then ends the run.

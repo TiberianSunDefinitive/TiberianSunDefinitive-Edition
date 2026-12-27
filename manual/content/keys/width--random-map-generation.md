@@ -8,7 +8,7 @@ when_omitted:
   note: The read passes the current setting through, and the generator's settings outlive one map, so an omitted assignment keeps whatever the last map built in this session left behind.
 ---
 
-The figure is a size index rather than a cell count, and it is turned into one exactly as [`Height`](/keys/height/#scope-random-map-generation) describes, from the same figures: the two share their minimum and maximum tables, so a square pair of indices gives a square playable area. The generated map itself is four columns wider than the playable area. [Map seed files](/formats/map-seed/) covers the section it is written in.
+The figure is a size index rather than a cell count, and it is turned into one exactly as [`Height`](/keys/height/#scope-random-map-generation) describes, from the same figures: the two share their minimum and maximum tables, so a square pair of indices gives a square playable area. The indices `4`, `5` and `6` stand for 230, 350 and 480 cells whatever the player count; `6` is not offered yet and is read as `5`. The generated map itself is four columns wider than the playable area. [Map seed files](/formats/map-seed/) covers the section it is written in.
 
 ```ini title="map seed file"
 [RandomMap]
@@ -20,4 +20,4 @@ The index is also compared directly, alongside the height and the player count, 
 
 On a mutated map the two indices are added to one another as small whole numbers to scale the growths: the mold count is drawn from three up to a quarter of `(Width + 1) × (Height + 1)` plus four, and the crystal count from six up to that product plus eight.
 
-The figure is held to `0` through `3` on the same paths as the height, and left alone on the same one — a seed file read as the game starts.
+The figure is held to the steps the build offers on the same paths as the height.

@@ -58,6 +58,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "habitatmap.h"
 #include "startpospick.h"
 #include "campaignloadside.h"
 #include "loseprompt.h"
@@ -80,7 +81,11 @@
 #include "startdelivery.h"
 #include "cliffjump.h"
 #include "cliffcollapse.h"
+#include "infantryphysicsfx.h"
+#include "icefx.h"
 #include "narrowhigh.h"
+#include "archbridge.h"
+#include "suspension.h"
 #include "upgradesell.h"
 #include "taunt.h"
 #include "explored.h"
@@ -109,6 +114,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_theater.h"
 #include "_timer.h"
 #include "_tooltip.h"
 #include "_wsproto.h"
@@ -126,17 +132,24 @@
 #include "playstats.h"
 #include "achievements.h"
 #include "beacon.h"
+#include "flare.h"
 #include "dropmode.h"
 #include "buildplan.h"
 #include "paveplan.h"
 #include "wallrise.h"
 #include "wallsight.h"
+#include "creekway.h"
+#include "roadtraffic.h"
 #include "simcache.h"
+#include "simcrowd.h"
 #include "collapsefx.h"
 #include "structfx.h"
 #include "hitsparks.h"
+#include "rollerfx.h"
 #include "amphibfx.h"
 #include "leapfx.h"
+#include "gpubirds.h"
+#include "gpucrowds.h"
 #include "shaderfx.h"
 #include "spritefx.h"
 #include "ordermode.h"
@@ -165,6 +178,9 @@
 #include "egos.h"
 #include "empulse.h"
 #include "enviro.h"
+#include "gamedirs.h"
+#include "gasfx.h"
+#include "gasvents.h"
 #include "getcpu.h"
 #include "globals.h"
 #include "goptions.h"
@@ -188,6 +204,8 @@
 #include "mapfix.h"
 #include "mapgen.h"
 #include "mapsel.h"
+#include "mapiniheader.h"
+#include "maptheater.h"
 #include "misc.h"
 #include "modemaps.h"
 #include "mouse.h"
@@ -212,6 +230,7 @@
 #include "shellscreen.h"
 #include "psystype.h"
 #include "queue.h"
+#include "railtraffic.h"
 #include "random.h"
 #include "objective.h"
 #include "renderinterp.h"
@@ -227,12 +246,14 @@
 #include "side.h"
 #include "uicontrol.h"
 #include "_uicontrol.h"
+#include "wildlife.h"
 #include "worlddom.h"
 #include "wdtchallengectl.h"
 #include "smudge.h"
 #include "spawnhouse.h"
 #include "spatialaudio.h"
 #include "stats.h"
+#include "stormlight.h"
 #include "surface.h"
 #include "swizzle.h"
 #include "syncrechook.h"
@@ -245,6 +266,7 @@
 #include "terrain.h"
 #include "theme.h"
 #include "tiberium.h"
+#include "tibflora.h"
 #include "tracker.h"
 #include "trigger.h"
 #include "trigsound.h"
@@ -353,6 +375,10 @@ ScenarioClass::ScenarioClass(void)
 /// </summary>
 void ScenarioClass::Reset(void)
 {
+	// A match starts from the flags of a fresh program; a mission keeps what the one before it set.
+	if (Session.Type != GAME_NORMAL) {
+		Special.Init();
+	}
 	Home = WAYPT_HOME;
 	AltHome = WAYPT_HOME;
 	UniqueID = 1000 * 1000;
@@ -484,6 +510,8 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 		Session.Options.MultipleQueues = Options.CampaignBuildQueues;
 		Session.Options.FriendlyFire = true;
 		Session.Options.SharedCredits = false;
+		Session.Options.AmbientTrains = false;
+		Session.Options.UrbanCivilians = false;
 	}
 
 	Theme.Stop();
@@ -609,7 +637,7 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	/*
 	**	If there's no briefing movie, restate the mission at the beginning.
 	*/
-	char buffer[25];
+	char buffer[64];
 	bool has_briefing_movie = Scen->BriefMovie != VQ_NONE;
 
 	if (has_briefing_movie) {
@@ -639,7 +667,8 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 		Theme.Stop(true);
 	}
 
-	if (Scen->StartingDropships > 0) {
+	// The dropship screen is for a player alone against the computer.
+	if (Scen->StartingDropships > 0 && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
 		Dropship_Screen();
 	}
 
@@ -811,8 +840,9 @@ void Unlock_Scenario_Input(void)
 /// <summary>
 /// Waits for the other players to finish loading the scenario.
 /// The network is kept alive and the progress display updated until every machine reports
-/// that it is ready. A player who stops making progress is dropped rather than being
-/// allowed to hold the game up forever. Solo and skirmish games have nobody to wait for.
+/// that it is ready. A player whose machine reports nothing any more is marked as lost, so nobody
+/// holds the game up forever; the running match takes the player out. Solo and skirmish games have
+/// nobody to wait for.
 /// </summary>
 /// <returns>bool; Did everyone make it into the game?</returns>
 bool Wait_For_Players_To_Load(void)
@@ -826,6 +856,7 @@ bool Wait_For_Players_To_Load(void)
 
 	wait_timeout = Session.ConnTimeout;
 	double last_progress = Progress.Get_Current_Progress();
+	unsigned last_reports = Session.LoadReports;
 	unsigned const wait_began = GetTickCount();
 
 	for (;;) {
@@ -838,11 +869,11 @@ bool Wait_For_Players_To_Load(void)
 		}
 
 		if (wait_timeout <= 0) {
+			// Every seat stays; the running match removes these players at one frame everywhere.
 			for (int i = 1; i < Session.Players.Count(); i++) {
 				if (Progress.Get_Current_Progress(i) != 1.0) {
-					DebugString("Player %s failed to make it into the game. Dropping %s\n", Session.Players[i]->Name, Session.Players[i]->Name);
-					Destroy_Connection(Session.Players[i]->Player.ID, 1);
-					i--;
+					DebugString("Player %s failed to make it into the game\n", Session.Players[i]->Name);
+					Drop_Note_Absent(*Session.Players[i], SEAT_LOST);
 				}
 			}
 			return(false);
@@ -854,9 +885,10 @@ bool Wait_For_Players_To_Load(void)
 			break;
 		}
 
-		if (current_progress != last_progress) {
+		if (current_progress != last_progress || Session.LoadReports != last_reports) {
 			wait_timeout = Session.ConnTimeout;
 			last_progress = current_progress;
+			last_reports = Session.LoadReports;
 		}
 
 		if (timer <= 0) {
@@ -893,6 +925,60 @@ static void Apply_Custom_Load_Screen(char const * & background, Point2D & bar)
 		bar = Point2D(Session.LoadScreenX, Session.LoadScreenY)
 			+ Point2D((VisibleRect.Width - width) / 2, (VisibleRect.Height - height) / 2);
 	}
+}
+
+
+/// <summary>
+/// Finds the theater a map file asks for without loading the map.
+/// </summary>
+/// <param name="filename">The map, or the settings of a random one.</param>
+/// <returns>Returns with the theater. A file that is not there or names none counts as temperate.</returns>
+TheaterType Map_File_Theater(char const * filename)
+{
+	std::string const owned_name = Saved_Game_Name(filename);
+	CCFileClass shared(filename);
+	RawFileClass owned(owned_name.c_str());
+	char const * const extension = strrchr(filename, '.');
+	bool const is_random = extension != NULL && stricmp(extension, ".SED") == 0;
+	// The settings of a random map come from where MapSeedClass::Load_File reads them.
+	bool const is_shared = is_random ? Is_Shared_Map_File(filename) : shared.Is_Available() != 0;
+	FileClass & file = is_shared ? (FileClass &)shared : (FileClass &)owned;
+	if (!file.Is_Available() || !file.Open()) {
+		return(THEATER_TEMPERATE);
+	}
+	if (is_random) {
+		std::string text((size_t)std::max(0, (int)file.Size()), '\0');
+		text.resize((size_t)std::max(0, (int)file.Read(text.data(), (int)text.size())));
+		file.Close();
+		int const biome = MapTheater::Biome_Of(text);
+		return(biome < 0 ? THEATER_TEMPERATE : Biome_Theater(biome));
+	}
+	std::string const text = MapIniHeader::Strip_Bulk_Sections([&](char * buf, std::size_t cap) -> std::size_t {
+		int const got = file.Read(buf, static_cast<int>(cap));
+		return(got > 0 ? static_cast<std::size_t>(got) : 0);
+	}, false);
+	file.Close();
+	std::string const name(MapTheater::Value_Of(text, "Map", "Theater"));
+	TheaterType const theater = Theater_From_Name(name.c_str());
+	return(theater == THEATER_NONE ? THEATER_TEMPERATE : theater);
+}
+
+
+/// <summary>
+/// Tells why a map cannot be played whose theater is not installed.
+/// </summary>
+std::string Theater_Missing_Text(char const * map, TheaterType theater)
+{
+	char const * const landscape = (theater == THEATER_PACIFICNW) ? Fetch_String(TXT_BIOME_PACIFICNW)
+		: ((theater == THEATER_TOKYO) ? Fetch_String(TXT_BIOME_TOKYO) : Theaters[theater].Name);
+	// An older language library answers with an empty string.
+	char const * format = Fetch_String(TXT_THEATER_MISSING);
+	if (format[0] == '\0') {
+		format = "Unable to play %s: the files of its landscape, %s, are not in this game folder.";
+	}
+	char text[_MAX_PATH + 256];
+	snprintf(text, sizeof(text), format, map, landscape[0] != '\0' ? landscape : Theaters[theater].Name);
+	return(text);
 }
 
 
@@ -936,7 +1022,8 @@ bool Read_Scenario(char const * fname)
 	Scen->IsReadingScenario = true;
 	ScenarioInit++;
 
-	char * ext = name + strlen(name) - 4;
+	size_t const length = strlen(name);
+	char const * ext = (length >= 4) ? name + length - 4 : "";
 
 	if (stricmp((ext), ".SED") == 0) {
 		Scen->IsRandom = true;
@@ -987,10 +1074,16 @@ bool Read_Scenario(char const * fname)
 
 	ScenarioState state = ScenarioState::Ok;
 
+	ScenarioGround = 0;
 	if (Scen->IsRandom) {
-		if (RandomMapGen.SeedData.Load(name)) {
+		// Its settings would make another map of it here than on the other machines.
+		if (!Theater_Is_Installed(Map_File_Theater(name))) {
+			state = ScenarioState::TheaterMissing;
+		} else if (RandomMapGen.SeedData.Load(name)) {
 			// Every player builds the same map from the file, so a map without all its starts stops every player alike.
 			if (RandomMapGen.Generate_Random_Map(false, NULL)) {
+				ScenarioGround = RMG_Ground_Checksum();
+				DebugString("[RMG] built ground %016llX, vein frames and light left out\n", ScenarioGround);
 				Multiplayer_Last_Minute_Fixups();
 			} else {
 				state = ScenarioState::NotRead;
@@ -1007,6 +1100,12 @@ bool Read_Scenario(char const * fname)
 	if (state != ScenarioState::Ok) {
 		char message[_MAX_PATH + 256];
 		char const * text = NULL;
+		std::string missing;
+
+		if (state == ScenarioState::TheaterMissing) {
+			missing = Theater_Missing_Text(name, Map_File_Theater(name));
+			text = missing.c_str();
+		}
 
 		if (state == ScenarioState::TerrainDamaged) {
 			// An older language library answers with an empty string, which would show a
@@ -1051,7 +1150,11 @@ bool Read_Scenario(char const * fname)
 
 	FrameProf::Load_Mark("message_init");
 	Fill_In_Data();
+	NarrowHigh::Read_Wrecks();
+	ArchBridge::Read_Map();
+	Suspension::Read_Map();
 	UnitChatter::Has_Audio_Samples();	// Warm chatter/build-selection INI tables during load, not on first unit click.
+	TerrainTypeClass::Load_Living_Art();
 	FrameProf::Load_Mark("fill_in_data");
 
 	Session.Update_Progress(100 + (Scen->IsRandom ? 100 : 0));
@@ -1266,6 +1369,10 @@ void Fill_In_Data(void)
 	Map.Zone_Reset();
 	Map.Reset_All_Subzones();
 	Map.Set_WasUnderBridge_Flags();
+	Habitat::Build();
+	RailTraffic::Init();
+	SimCrowd::Init();
+	RoadTraffic::Init();
 
 	if (GasSystem == NULL) {
 		GasSystem = new ParticleSystemClass(ParticleSystemTypes[ParticleSystemTypeClass::From_Name("GasCloudSys")], Cell(10, 10));
@@ -1296,9 +1403,12 @@ void Post_Load_Game(void)
 {
 	BuildingTypeClass::Post_Load_Game();
 	TiberiumClass::Post_Load_Game();
+	TiberiumFlora::Rules_Changed();
+	TerrainTypeClass::Load_Living_Art();
 	VeinholeMonsterClass::Init(Scen->Theater);
 
 	Map.Post_Load_Radar_Fixup();
+	Habitat::Post_Load();
 
 	TechnoClass::ActionLineTimer.Stop();
 	TechnoClass::ActionLineTimer.Start();
@@ -1307,6 +1417,7 @@ void Post_Load_Game(void)
 	WallSight::Reset();
 	SimCache::Reset_All();
 	Search.Invalidate_Walk_Memo();
+	CreekWay::Look_At_Map();	// And which way the creeks run, which is not saved (creekway.h).
 
 	/*
 	 * The weather director saves only its [Weather] options: restore them (from the scenario
@@ -1317,6 +1428,9 @@ void Post_Load_Game(void)
 	IonStormClass::Apply_Secondary_Effect(false);
 
 	AnimClass::Post_Load_Game();
+	NarrowHigh::Read_Wrecks();
+	ArchBridge::Read_Map();
+	Suspension::Read_Map();
 	TrigSound::Resume_After_Load();
 
 	// A save made during a replayed mission carries on as one; any other does not.
@@ -1327,6 +1441,7 @@ void Post_Load_Game(void)
 			Buildings[i]->Restore_Light_Source();
 		}
 	}
+	BuildingClass::Post_Load_Multi_Docks();
 	LightSourceClass::Relight_Map();
 
 	Scen->ScorePlayerColor.reset();
@@ -1366,18 +1481,31 @@ void Post_Load_Game(void)
  *=============================================================================================*/
 void Clear_Scenario(void)
 {
+	// The objects deleted below may draw random numbers; the scenario to come goes on with the numbers as they were.
+	Random2Class const random = Scen->RandomNumber;
+
 	Sync_Recorder_Disarm();
+	MapGeneratorClass::Invalidate_Init_Cache();
 	RenderInterp::Clear();
 	Objective::Clear();
 	TutorialText.Clear_Overrides();
 	TrigSound::Clear();
 	KamikazeTracker::Clear();
+	Habitat::Reset();
+	Wildlife::Reset();
+	RailTraffic::Reset();
+	SimCrowd::Reset();
+	RoadTraffic::Reset();
+	GasVents::Clear();
+	GasFX::Clear();
 	TemplatedText::Clear();
 	HarvesterWarning::Reset();
 	Beacon_Clear();		// Team beacons belong to the match being cleared (beacon.h).
+	Flare::Clear();		// Tactical flares belong to the match being cleared (flare.h).
 	StartDelivery::Reset();
 	CliffJump::Clear();
 	CliffFX::Clear();
+	IceFX::Clear();
 	NarrowHigh::Clear();
 	UpgradeSell::Clear();
 	Taunt_Clear();
@@ -1387,12 +1515,16 @@ void Clear_Scenario(void)
 	PavePlan::Clear();	// And a pavement drag in progress (paveplan.h).
 	WallRise::Clear();	// And the walls drawn rising (wallrise.h).
 	CollapseFX::Clear();	// And the structures drawn collapsing (collapsefx.h).
+	InfantryPhysicsFX::Clear();	// And flung/crushed infantry ragdolls.
 	StructFX::Clear();	// And the upgrades drawn settling (structfx.h).
 	LeapFX::Clear();	// Cliff leaps drawn in progress (leapfx.h).
 	AmphibFX::Clear();	// Amphibious shoreline transitions and splashes (amphibfx.h).
 	HitSparks::Clear();	// And the impact sparks in flight (hitsparks.h).
+	RollerFX::Clear();	// And the turning drums and their sparks (rollerfx.h).
 	ShaderFX::Crate_Clear();	// And map crate appear/disappear/capture visual events.
 	ShaderFX::Contrail_Clear();
+	GpuBirds::Clear();
+	GpuCrowds::Clear();
 	SpriteFx_Crate_Clear();
 	CommandStats::Clear();	// And every house's command counts (cmdstats.h).
 	Order_Mode_Clear();	// And a latched command bar order mode (ordermode.h).
@@ -1406,6 +1538,7 @@ void Clear_Scenario(void)
 	AIOpportunity::Reset();	// And the computers' cliff and veinhole records, saved in AIMemory under OPPO (aiopportunity.h).
 	Explored::Reset();	// And the ground the players have explored (explored.h).
 	AIMemory::Reset();	// And every record of the computers' memory, the later records too; a load reads it back afterwards (aimemory.h).
+	TiberiumFlora::Reset();	// And the flora table, built from the terrain types of one scenario (tibflora.h).
 	WallSight::Reset();
 	SimCache::Reset_All();
 	Search.Invalidate_Walk_Memo();
@@ -1431,6 +1564,7 @@ void Clear_Scenario(void)
 		}
 	}
 	Delete_All_Objects();
+	TerrainTypeClass::Free_Living_Art();
 	Reset_Selection_Filters();
 	for (index = 0; index < IsometricTileTypes.Count(); index++) {
 		AbstractTypes.Add(IsometricTileTypes[index]);
@@ -1509,6 +1643,7 @@ void Clear_Scenario(void)
 	}
 
 	Scen->UniqueID = 1000 * 1000;
+	Scen->RandomNumber = random;
 
 	Set_Speech_State(true);
 }
@@ -1790,12 +1925,13 @@ void Do_Win(void)
 		bool const started = Start_Scenario(Scen->ScenarioName, true, Scen->Campaign);
 		Shell_Load_Screen_Back(nullptr, nullptr);
 		CampaignHopStepType const step = Campaign_Hop_Step(started, Start_Scenario_Went_Back(), choice);
-		if (step == HOP_STEP_CONTINUE) {
+		if (started) {
 			break;
 		}
-		if (step == HOP_STEP_MAIN_MENU) {
-			// No directive map was shown on the way here, so the way back is the main menu. The
-			// mission to come is already on record for the campaign to resume at.
+		if (step != HOP_STEP_REOPEN_MAP) {
+			// No directive map was shown on the way here, or the mission could not be read, so the
+			// way back is the main menu. The mission to come is already on record for the campaign
+			// to resume at.
 			GameActive = false;
 			Show_Mouse();
 			return;
@@ -2410,7 +2546,7 @@ void Multiplayer_Last_Minute_Fixups(bool official)
 /// <returns>bool; Was the scenario read successfully?</returns>
 ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 {
-	char buffer[32];
+	char buffer[_MAX_PATH];
 
 	ScenarioInit++;
 
@@ -2482,6 +2618,17 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	*/
 	DebugString("Initializing Theater\n");
 	Scen->Theater = ini.Get_TheaterType("Map", "Theater", THEATER_TEMPERATE);
+	if (Scen->Theater == THEATER_NONE) {
+		DebugString("The map's theater is not one of the game's theaters\n");
+		ScenarioInit--;
+		return(ScenarioState::TerrainDamaged);
+	}
+	if (!Theater_Is_Installed(Scen->Theater)) {
+		DebugString("The files of the map's theater, %s, are not all there\n", Theaters[Scen->Theater].Name);
+		Scen->Theater = THEATER_NONE;
+		ScenarioInit--;
+		return(ScenarioState::TheaterMissing);
+	}
 	Init_Theater(Scen->Theater);
 	FrameProf::Load_Mark("init_theater");
 	IonStormClass::Weather_Read_Scenario_INI(ini);
@@ -2567,7 +2714,14 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	}
 
 	DebugString("Calling Rule->Addition() with scenario overrides\n");
+	MapGeneratorClass::Invalidate_Init_Cache();
+	AnimTypeClass const * const marker = Rule->MoveFlash;
 	Rule->Addition(ini);
+	// The marker of a move order appears on the machine that gives the order and on no other, so a match against other
+	// machines keeps the one the rules files name.
+	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
+		Rule->MoveFlash = marker;
+	}
 	Rule->Mirror_Split_Bans(ini);
 	Fold_Rank_Bonuses();
 	FrameProf::Load_Mark("rules_and_overrides");
@@ -2613,9 +2767,7 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	if (Session.Type == GAME_NORMAL) {
 		Special.IsMCVDeploy = Scen->Special.IsMCVDeploy;
 	} else {
-		if (!Session.Options.BridgeDestruction) {
-			Special.IsDestroyBridges = Session.Options.BridgeDestruction;
-		}
+		Special.IsDestroyBridges = Session.Options.BridgeDestruction;
 	}
 
 	// A skirmish never goes through the network setup that copies the truce across, so the
@@ -2701,6 +2853,8 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 		ScenarioInit--;
 		return(ScenarioState::TerrainDamaged);
 	}
+	GasVents::Read_Map(ini);	// Over the theatre's values, which came with its control file just now.
+	RailTraffic::Read_Map(ini);
 	FrameProf::Load_Mark("map_read");
 	Call_Back();
 
@@ -2798,10 +2952,12 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	*/
 	CCINIClass mini;
 	CCFileClass cfile;
+	int const vein_cells = Rule->MaxVeinholeGrowth;
 
 	if (Session.Type == GAME_NORMAL) {
-		_splitpath(Scen->ScenarioName, NULL, NULL, buffer, NULL);
-		strcat(buffer, ".INI");
+		char base[_MAX_FNAME];
+		_splitpath(Scen->ScenarioName, NULL, NULL, base, NULL);
+		snprintf(buffer, sizeof(buffer), "%s.INI", base);
 		cfile.Set_Name(buffer);
 
 		if (cfile.Is_Available() == true) {
@@ -2846,6 +3002,9 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 			}
 		}
 	}
+
+	// The vein tables are made by now, so rules added here do not lengthen them.
+	Rule->MaxVeinholeGrowth = std::min(Rule->MaxVeinholeGrowth, vein_cells);
 
 	// A campaign mission's own INI or Just4Fun's may have named ability lists again.
 	Fold_Rank_Bonuses();
@@ -3964,7 +4123,8 @@ static void Limit_Spikes(DynamicVectorClass<Cell> const & homes, int cap)
 /*
  * Megawealth plays without Tiberium. Every Tiberium tree becomes one Tiberium Spike at or beside
  * its cell, and so does every Tiberium field of at least MIN_FIELD_CELLS cells that no tree
- * feeds; then all Tiberium overlay and the trees are cleared. Only the loaded map is read, in
+ * feeds; then all Tiberium overlay and the trees are cleared. A living plant that seeds a field is
+ * cleared too, but counts as a cell of that field and not as a tree. Only the loaded map is read, in
  * cell and terrain list order, so every machine converts it the same way. Returns the spikes
  * placed.
  */
@@ -3977,11 +4137,12 @@ int Convert_Tiberium_To_Spikes(void)
 
 	std::vector<TerrainClass *> trees;
 	std::vector<Cell> sites;
+	std::vector<Cell> plants;
 	for (int index = 0; index < Terrains.Count(); index++) {
 		TerrainClass * terrain = Terrains[index];
 		if (terrain != NULL && terrain->Class != NULL && !terrain->IsInLimbo && terrain->Class->IsTiberiumSpawn) {
 			trees.push_back(terrain);
-			sites.push_back(terrain->Get_Cell());
+			(terrain->Class->Is_Living() ? plants : sites).push_back(terrain->Get_Cell());
 		}
 	}
 	size_t const tree_sites = sites.size();
@@ -4015,7 +4176,12 @@ int Convert_Tiberium_To_Spikes(void)
 				}
 			}
 		}
-		if ((int)field.size() < MIN_FIELD_CELLS) continue;
+		int const grown = (int)std::count_if(plants.begin(), plants.end(), [&](Cell const & plant) {
+			return(std::any_of(field.begin(), field.end(), [&](Cell const & cell) {
+				return(std::abs(cell.X - plant.X) <= 1 && std::abs(cell.Y - plant.Y) <= 1);
+			}));
+		});
+		if ((int)field.size() + grown < MIN_FIELD_CELLS) continue;
 
 		long long sum_x = 0;
 		long long sum_y = 0;
@@ -4146,6 +4312,10 @@ static void Start_Army_Rank(TechnoClass * tobj)
 }
 
 
+// The most draws for one starting army. A start with no room left, or types that cost nothing, never use up the value.
+static constexpr int MAX_ARMY_DRAWS = 1000;
+
+
 /// <summary>
 /// Places a starting army drawn for this house alone, as the original game does: random unit
 /// types (with replacement) up to two thirds of the value, then random infantry, counting only
@@ -4155,7 +4325,7 @@ static void Place_Drawn_Army(HouseClass * hptr, DynamicVectorClass<UnitTypeClass
 {
 	int deployed_value = 0;
 
-	while (deployed_value < max_value) {
+	for (int draw = 0; draw < MAX_ARMY_DRAWS && deployed_value < max_value; draw++) {
 
 		TechnoTypeClass const * tech = NULL;
 
@@ -4376,8 +4546,9 @@ static void Create_Units(bool official)
 			*/
 //			scaleval = 1;
 			// Each side starts with its own base unit (GDI: MCV, Nod: NMCV; see BaseUnit=).
-			TechnoClass * obj = new UnitClass(Rule->Base_Unit_For(hptr->Class->HeapID), hptr);
-			if (!obj->Unlimbo(Coord(spawn))) {
+			UnitTypeClass const * base_type = Rule->Base_Unit_For(hptr->Class->HeapID);
+			TechnoClass * obj = base_type != NULL ? new UnitClass(base_type, hptr) : NULL;
+			if (obj != NULL && !obj->Unlimbo(Coord(spawn))) {
 				if (!Scan_Place_Object(obj, spawn)) {
 					delete obj;
 					obj = NULL;
@@ -4470,7 +4641,7 @@ static void Create_Units(bool official)
 				constexpr int BAYLESS_UNITS = 5;
 				bool const bayless = Session.Type != GAME_NORMAL && mode.DropshipMode;
 				int const roster_value = bayless ? std::max(max_value, BAYLESS_UNITS * average_cost) : max_value;
-				while (drawn_value < roster_value) {
+				for (int draw = 0; draw < MAX_ARMY_DRAWS && drawn_value < roster_value; draw++) {
 					TechnoTypeClass const * pick = NULL;
 					if (drawn_value < (roster_value * 2) / 3 && units.Count() > 0) {
 						if (unit_bag.Count() == 0) {
@@ -4899,7 +5070,7 @@ void ScenarioClass::Save(IStream * stream) const
 /// The elapsed mission clock is halted across the read for the same reason it is halted
 /// across the write, so that it does not advance over the value coming back in.
 /// </summary>
-void ScenarioClass::Load(IStream * stream)
+bool ScenarioClass::Load(IStream * stream)
 {
 	ElapsedTimer.Stop();
 
@@ -4909,6 +5080,7 @@ void ScenarioClass::Load(IStream * stream)
 
 	ElapsedTimer.Start();
 	DebugString("Scenario Load: ElapsedTimer = %d\n", (int)ElapsedTimer);
+	return(!savestream.Was_Error());
 }
 
 
@@ -5481,7 +5653,7 @@ bool ScenarioClass::Read_INI(CCINIClass const & ini)
 	IsMoneyTiberium = ini.Get_Bool(BASIC, "FillSilos", IsMoneyTiberium);
 	IsIgnoreGlobalAITriggers = ini.Get_Bool(BASIC, "IgnoreGlobalAITriggers", IsIgnoreGlobalAITriggers);
 	Percent = ini.Get_Int(BASIC, "Percent", Percent);
-	StartingDropships = ini.Get_Int(BASIC, "StartingDropships", StartingDropships);
+	StartingDropships = std::clamp(ini.Get_Int(BASIC, "StartingDropships", StartingDropships), 0, 3);
 	AllowableUnits = ini.Get_TechnoType_List(BASIC, "AllowableUnits", AllowableUnits);
 	AllowableUnitMaximums = ini.Get_IntList(BASIC, "AllowableUnitMaximums", AllowableUnitMaximums);
 	IsTibGrowth = ini.Get_Bool(BASIC, "TiberiumGrowthEnabled", IsTibGrowth);
@@ -5498,7 +5670,7 @@ bool ScenarioClass::Read_INI(CCINIClass const & ini)
 
 	ini.Get_Bool(BASIC, "CivEvac", false);
 
-	for (i = 0; i < AllowableUnits.Count() - AllowableUnitMaximums.Count(); i++) {
+	while (AllowableUnitMaximums.Count() < AllowableUnits.Count()) {
 		AllowableUnitMaximums.Add(-1);
 	}
 
@@ -5525,6 +5697,13 @@ bool ScenarioClass::Read_INI(CCINIClass const & ini)
 	IonBlueTint     = (int)(100.0 * ini.Get_Float(LIGHTING, "IonBlue", BlueTint / 100.0));
 	IonGroundLight  = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "IonGround", GroundLight / NORMAL_LIGHT));
 	IonLevelLight   = (int)(NORMAL_LIGHT * ini.Get_Float(LIGHTING, "IonLevel", LevelLight / NORMAL_LIGHT));
+	StormLight::Tint const * const storm = StormLight::For_Theater(Theater);
+	if (storm != NULL && !ini.Is_Present(LIGHTING, "IonAmbient") && !ini.Is_Present(LIGHTING, "IonRed") && !ini.Is_Present(LIGHTING, "IonGreen") && !ini.Is_Present(LIGHTING, "IonBlue")) {
+		IonAmbientLight = StormLight::Ambient(AmbientLight);
+		IonRedTint = storm->Red;
+		IonGreenTint = storm->Green;
+		IonBlueTint = storm->Blue;
+	}
 
 	Session.Update_Progress(55);
 	Call_Back();
@@ -5540,6 +5719,10 @@ bool ScenarioClass::Read_INI(CCINIClass const & ini)
 		}
 		PlayerHouse = house;
 		PlayerPtr = House_From_HousesType(house);
+		if (PlayerPtr == NULL) {
+			DebugString("[Basic] Player names a house the map does not have\n");
+			return(false);
+		}
 
 	} else {
 		Assign_Houses();
@@ -5613,8 +5796,8 @@ bool ScenarioClass::Write_INI(CCINIClass & ini, bool mplayer) const
 	ini.Put_String(BASIC, "AltNextScenario", AltNextScenarioName);
 	ini.Put_String(BASIC, "Name", Description);
 	int max_overlay_id = -1;
-	for (int y = 0; y < MAP_CELL_H; y++) {
-		for (int x = 0; x < MAP_CELL_W; x++) {
+	for (int y = 0; y < Map.Cell_Extent(); y++) {
+		for (int x = 0; x < Map.Cell_Extent(); x++) {
 			int const ov = static_cast<int>(Map[Cell(x, y)].Overlay);
 			if (ov > max_overlay_id) {
 				max_overlay_id = ov;

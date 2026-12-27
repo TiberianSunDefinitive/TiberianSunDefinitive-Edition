@@ -11,6 +11,4 @@ The value is a fraction of a minute: the engine multiplies it by 900 frames and 
 
 The two paths cannot be timed apart. A service depot has [`URepairRate`](/keys/urepairrate/) and the infantry buildings have [`IRepairRate`](/keys/irepairrate/), but nothing separates a structure under the wrench from an object mending itself.
 
-:::danger[A value below one nine-hundredth crashes the game]
-The interval is truncated to a whole number of frames and then used as a divisor. Anything between zero and `1/900` truncates to zero, and the first repairing structure or self-healing object divides by it.
-:::
+A value below `1/900` counts as one frame, so both paths then step on every frame.

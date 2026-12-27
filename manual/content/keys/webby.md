@@ -7,7 +7,7 @@ when_omitted:
   value: "no"
 ---
 
-A projectile carrying such a warhead replaces its blast with a web. Every cell within [`WebRadius`](/keys/webradius/) of the impact releases one particle from the warhead's [`Particle`](/keys/particle/) system and hands zero damage to each object standing in it. No blast damage is worked out at all, so [`Verses`](/keys/verses/), [`Spread`](/keys/spread/#scope-warheadtype) and the crater roll play no part in what a web does; the impact animation and the flash still play as they would for any other shot.
+A projectile carrying such a warhead replaces its blast with a web. Every cell within [`WebRadius`](/keys/webradius/) of the impact releases one particle from the warhead's [`Particle`](/keys/particle/) system and hands zero damage to each object standing in it. A warhead that names no system covers the cells all the same, without the particles. No blast damage is worked out at all, so [`Verses`](/keys/verses/), [`Spread`](/keys/spread/#scope-warheadtype) and the crater roll play no part in what a web does; the impact animation and the flash still play as they would for any other shot.
 
 ```ini title="rules.ini"
 [MyWebWH] ; example WarheadType
@@ -25,8 +25,4 @@ Weapon choice reads the flag too: [which weapon the score assumes](/systems/targ
 
 :::caution[The flag gates the other three web settings]
 [`WebDuration`](/keys/webduration/), [`WebDurationVariation`](/keys/webdurationvariation/) and [`WebRadius`](/keys/webradius/) are read only while this one is on, and they are read after it within the same section. A section that sets them without setting this flag leaves all three at whatever they already held.
-:::
-
-:::danger[A web warhead with no particle system crashes]
-The per-cell particle release is made without checking that [`Particle`](/keys/particle/) named a system. Setting this flag on a warhead that has none crashes the game the first time a shot carrying it detonates. A negative [`WebRadius`](/keys/webradius/) leaves the per-cell loops with nothing to run, so no system is built and nothing crashes.
 :::

@@ -98,7 +98,7 @@ namespace
 	bool TableKnown = false;
 	int TableFrame = -1;
 	std::vector<int> ZoneMemo;
-	std::vector<int> Walk;
+	std::vector<unsigned char> WalkGround;	// The heights the walk of a row goes over.
 
 	uint32_t Allied_Start_Claims(HouseClass const * house, int slot, int does)
 	{
@@ -218,7 +218,11 @@ namespace
 
 	int Zone_At(int x, int y)
 	{
-		size_t const at = (size_t)y * MAP_CELL_W + x;
+		int const side = Map.Cell_Extent();
+		if (x < 0 || y < 0 || x >= side || y >= side) {
+			return(-1);
+		}
+		size_t const at = (size_t)y * side + x;
 		if (ZoneMemo[at] == INT_MIN) {
 			Cell const cell(x, y);
 			ZoneMemo[at] = Map.In_Radar(cell) ? Map.Get_Cell_Zone(cell, MZONE_NORMAL, false) : -1;
@@ -256,23 +260,37 @@ namespace
 		if (spot >= MAX_STARTS) {
 			return(true);
 		}
-		if (ZoneMemo.size() != (size_t)MAP_CELL_W * MAP_CELL_H) {
-			ZoneMemo.assign((size_t)MAP_CELL_W * MAP_CELL_H, INT_MIN);
+		int const side = Map.Cell_Extent();
+		if (ZoneMemo.size() != (size_t)side * side) {
+			ZoneMemo.assign((size_t)side * side, INT_MIN);
 		}
 		Cell const from = Scen->Get_Waypoint_Cell((WAYPOINT)spot);
 		int const zone = Zone_At(from.X, from.Y);
 		if (zone > 0) {
-			Travel_From(MAP_CELL_W, MAP_CELL_H, from.X, from.Y, Walk, [zone](int x1, int y1, int x2, int y2) {
-				if (Zone_At(x2, y2) != zone) {
-					return(false);
+			int const stride = side + 2;
+			WalkGround.assign((size_t)stride * stride, NO_GROUND);
+			for (int y = 0; y < side; y++) {
+				for (int x = 0; x < side; x++) {
+					if (Zone_At(x, y) == zone) {
+						WalkGround[(size_t)(y + 1) * stride + x + 1] = Ground_Level(Map[Cell(x, y)].Height);
+					}
 				}
-				return(std::abs((int)Map[Cell(x1, y1)].Height - (int)Map[Cell(x2, y2)].Height) < 2);
-			});
+			}
+			std::vector<int> spots;
+			std::vector<int> cells;
 			for (int other = 0; other < MAX_STARTS; other++) {
 				if ((TableDeclared >> other) & 1u) {
 					Cell const to = Scen->Get_Waypoint_Cell((WAYPOINT)other);
-					Table[spot][other] = Walk[(size_t)to.Y * MAP_CELL_W + to.X];
+					if (to.X >= 0 && to.Y >= 0 && to.X < side && to.Y < side) {
+						spots.push_back(other);
+						cells.push_back((to.Y + 1) * stride + to.X + 1);
+					}
 				}
+			}
+			std::vector<int> steps;
+			Travel_Steps(stride, WalkGround, (from.Y + 1) * stride + from.X + 1, cells, steps);
+			for (size_t index = 0; index < spots.size(); index++) {
+				Table[spot][spots[index]] = steps[index];
 			}
 		}
 		Table[spot][spot] = 0;
@@ -715,7 +733,7 @@ void AISearchControl::Reset(void)
 	TableDeclared = 0;
 	TableFrame = -1;
 	ZoneMemo.clear();
-	Walk.clear();
+	WalkGround.clear();
 	(void)Registered;
 }
 
@@ -1701,14 +1719,14 @@ bool AISearchControl::Pick_Secondary(FootClass const * scout, Cell & result, boo
 
 	// Age-weighed unseen/stale sectors across the rest of the map, splitting claims with allied computers.
 	int const sec_size = std::max(1, AIVision::Sector_Size());
-	int const across = (512 + sec_size - 1) / sec_size;
+	int const across = AIVision::Sectors_Across();
 	uint32_t const seed = (uint32_t)Frame * 31u + (uint32_t)(slot * 17 + scout->ID);
 	for (int pass = 0; pass < 2; pass++) {
 		int best_score = 0x7FFFFFFF;
 		Cell best_cell(0, 0);
 		bool any = false;
-		for (int sy = 0; sy < across; sy++) {
-			for (int sx = 0; sx < across; sx++) {
+		for (int sy = 0; sy * sec_size < Map.Cell_Extent(); sy++) {
+			for (int sx = 0; sx * sec_size < Map.Cell_Extent(); sx++) {
 				int const sector = sy * across + sx;
 				Cell const center((short)(sx * sec_size + sec_size / 2), (short)(sy * sec_size + sec_size / 2));
 				if (!Map.In_Local_Radar(center, false)) {

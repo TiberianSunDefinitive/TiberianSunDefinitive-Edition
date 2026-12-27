@@ -76,10 +76,21 @@ BOOL MotionLibrary::Read_File(FileClass & file)
 
 	VoxelAnimFileHeaderStruct header;
 
-	file.Read(&header, sizeof(header));
+	if (file.Read(&header, sizeof(header)) != sizeof(header)) {
+		file.Close();
+		return(false);
+	}
+
+	// The file must hold a name for every layer and a matrix for every layer of every frame.
+	long long const rest = static_cast<long long>(file.Size()) - static_cast<long long>(sizeof(header));
+	long long const layer_bytes = MAX_VOXEL_NAME_LENGTH + static_cast<long long>(header.FrameCount) * static_cast<long long>(sizeof(float[12]));
+	if (header.LayerCount < 1 || header.FrameCount < 1 || header.LayerCount > rest / layer_bytes) {
+		file.Close();
+		return(false);
+	}
+
 	LayerCount = header.LayerCount;
 	FrameCount = header.FrameCount;
-
 
 	int count = LayerCount * FrameCount;
 	LayerMatrices = new Matrix3D[count];
@@ -139,4 +150,6 @@ void MotionLibrary::Clear()
 		delete [] LayerMatrices;
 	}
 	LayerMatrices = NULL;
+	LayerCount = 0;
+	FrameCount = 0;
 }

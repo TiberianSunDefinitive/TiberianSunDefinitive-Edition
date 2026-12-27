@@ -222,6 +222,41 @@ void Test_Reach(void)
 	Check(Wall_Creep(5, true) == 5, "under the Definitive rules walls stop at the base's reach");
 }
 
+
+bool Reaches(bool inside_counts, int at_x, int at_y)
+{
+	// A structure of 3 by 2 cells at 100,100 with Adjacent=2, which reaches three cells.
+	return(WallReach::Any_Cell_In_Reach(100, 100, 3, 2, 3, inside_counts, 512, 512, [at_x, at_y](int x, int y) { return(x == at_x && y == at_y); }));
+}
+
+
+int Cells_Asked(int x, int y, int width, int height, int reach, bool inside_counts)
+{
+	int count = 0;
+	bool off_map = false;
+	WallReach::Any_Cell_In_Reach(x, y, width, height, reach, inside_counts, 512, 512, [&count, &off_map](int cx, int cy) {
+		count++;
+		off_map = off_map || cx < 0 || cy < 0 || cx >= 512 || cy >= 512;
+		return(false);
+	});
+	return(off_map ? -1 : count);
+}
+
+
+void Test_Structure_Reach(void)
+{
+	Check(Reaches(false, 97, 100) && !Reaches(false, 96, 100), "the reach ends three cells to the west");
+	Check(Reaches(false, 105, 101) && !Reaches(false, 106, 101), "the reach ends three cells to the east");
+	Check(Reaches(false, 100, 97) && !Reaches(false, 100, 96), "the reach ends three cells to the north");
+	Check(Reaches(false, 100, 104) && !Reaches(false, 100, 105), "the reach ends three cells to the south");
+	Check(Reaches(false, 97, 97) && Reaches(false, 105, 104), "the corners count");
+	Check(!Reaches(false, 101, 101) && Reaches(true, 101, 101), "the structure's own cells count only for a levelling pad");
+	Check(Cells_Asked(100, 100, 3, 2, 3, false) == 9 * 8 - 6, "every other cell in reach is asked once");
+	Check(Cells_Asked(0, 0, 1, 1, 3, false) == 15 && Cells_Asked(511, 511, 1, 1, 3, false) == 15, "no cell outside the map is asked");
+	Check(Cells_Asked(100, 100, 2, 2, 513, false) == 512 * 512 - 4, "a very large reach covers the map and no more");
+	Check(Cells_Asked(100, 100, 2, 2, 0, false) == 0 && Cells_Asked(100, 100, 2, 2, -4, true) == 0, "without a reach nothing is asked");
+}
+
 }
 
 
@@ -284,6 +319,7 @@ int main(void)
 	Test_Plan_Stage();
 	Test_Snapped_Label();
 	Test_Reach();
+	Test_Structure_Reach();
 	Test_Cell_Price();
 	Test_Pavement_Brush();
 	Test_Cell_Build_Time();

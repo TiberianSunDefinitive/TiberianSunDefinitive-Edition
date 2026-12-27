@@ -107,7 +107,7 @@ UnitTrackerClass::~UnitTrackerClass (void)
  *=============================================================================================*/
 void UnitTrackerClass::Increment_Unit_Total(int unit_type)
 {
-	if (unit_type < UnitCount) {
+	if (unit_type >= 0 && unit_type < UnitCount) {
 		UnitTotals[unit_type]++;
 	}
 }
@@ -129,7 +129,7 @@ void UnitTrackerClass::Increment_Unit_Total(int unit_type)
  *=============================================================================================*/
 void UnitTrackerClass::Decrement_Unit_Total(int unit_type)
 {
-	if (unit_type < UnitCount) {
+	if (unit_type >= 0 && unit_type < UnitCount) {
 		UnitTotals[unit_type]--;
 	}
 }

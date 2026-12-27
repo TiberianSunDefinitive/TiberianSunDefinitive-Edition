@@ -46,6 +46,7 @@ class LevitateLocomotionClass : public LocomotionClass
 		**	Member function prototypes.
 		*/
 		void Hover_AI(void);
+		void Wind_AI(void);
 
 		void State_AI(void);
 		void Process_Idle(void);

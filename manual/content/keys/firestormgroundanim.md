@@ -11,6 +11,4 @@ It is created at the wall section's own position rather than the victim's, cente
 
 The [approach sweep](/systems/laser-fences/#what-a-raised-section-destroys) is the one lethal path that produces no animation at all: something destroyed while walking toward a raised section, rather than in its cell, dies without either of these.
 
-:::danger[An unset value faults the moment the animation is due]
-The animation is built from this setting without checking that it resolved to anything. With no value set the pointer is empty, and the first time a raised section catches something at or below that height, the engine builds an animation from it and reads through that empty pointer straight away.
-:::
+With the key unset whatever the wall catches at or below that height goes without an animation.

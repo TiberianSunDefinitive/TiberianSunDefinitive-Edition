@@ -82,7 +82,13 @@
 #define INCLUDE_COM
 #include "always.h"
 
+#include "droppod.h"
+#include "vehicle3d.h"
+
+#include "habitatmap.h"
 #include "infantry.h"
+#include "flare.h"
+#include "simcrowd.h"
 
 #include "_bench.h"
 #include "_convert.h"
@@ -105,6 +111,7 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "cheats.h"
+#include "classlist.h"
 #include "combat.h"
 #include "data.h"
 #include "draw.h"
@@ -112,12 +119,15 @@
 #include "fly.h"
 #include "fog.h"
 #include "goptions.h"
+#include "gpumaterial.h"
 #include "gpusprite.h"
 #include "horde.h"
 #include "house.h"
 #include "houstype.h"
 #include "idleanim.h"
 #include "infantryanim.h"
+#include "infantryframes.h"
+#include "infantryphysicsfx.h"
 #include "devoptions.h"
 #include "dbgprint.h"
 #include "gamemode.h"
@@ -131,11 +141,13 @@
 #include "language/language.h"
 #include "lifeformthreat.h"
 #include "lightcon.h"
+#include "maprules.h"
 #include "mixfile.h"
 #include "mono.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "partsys.h"
+#include "renderinterp.h"
 #include "rulegate.h"
 #include "rules.h"
 #include "tibavoid.h"
@@ -146,12 +158,14 @@
 #include "simcache.h"
 #include "shaderfx.h"
 #include "shapeset.h"
+#include "spawner.h"
 #include "spritefx.h"
 #include "spydisguise.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "syncrechook.h"
 #include "tactical.h"
+#include "tc_engine_glue.h"
 #include "tag.h"
 #include "tagtype.h"
 #include "team.h"
@@ -166,11 +180,16 @@
 #include "vox.h"
 #include "warhead.h"
 #include "weapon.h"
+#include "wildlight.h"
 
 #include "bench.hh"
+#include "leaverubble.h"
 
 #include <algorithm>
+#include <deque>
 #include <intrin.h>
+#include <string>
+#include <unordered_map>
 
 
 int const InfantryClass::HumanShape[32] = {7,7,6,6,6,6,5,5,5,5,4,4,4,4,3,3,3,3,2,2,2,2,1,1,1,1,0,0,0,0,7,7};
@@ -281,7 +300,7 @@ InfantryClass::InfantryClass(InfantryTypeClass const * type, HouseClass * house)
 	Init();
 
 	if (Class != NULL) {
-		Locomotion.CreateInstance(Class->Locomotor, NULL, CLSCTX_ALL);
+		Locomotion = Create_Locomotor(Class->Locomotor);
 		Locomotion->Link_To_Object(this);
 	}
 
@@ -322,6 +341,7 @@ void InfantryClass::Init(void)
 		*/
 		Ammo = Class->MaxAmmo;
 		Mines = Class->MaxMines;
+		Flares = Class->MaxFlares;
 
 		IsCloakable = Class->IsCloakable;
 	}
@@ -345,7 +365,7 @@ void InfantryClass::Init(void)
  *=============================================================================================*/
 InfantryClass::~InfantryClass(void)
 {
-	if (GameActive && Class != NULL) {
+	if (GameActive && Class != NULL && House != NULL) {
 
 		if (House->Can_Build(Class, false, false) == -1) {
 			House->IsRecalcNeeded = true;
@@ -477,7 +497,7 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(ID) * 13u + static_cast<unsigned>(PositionCoord.X) + static_cast<unsigned>(PositionCoord.Y)) % 3u;
 			Sound_Effect(splash_vocs[sidx], PositionCoord);
 			new AnimClass(Rule->Wake, PositionCoord);
-			new AnimClass(Rule->SplashList[0], PositionCoord + Coord(0,0,3));
+			new AnimClass(Rule->SplashList.Pick(0), PositionCoord + Coord(0,0,3));
 			delthis = true;
 		} else if (Class->IsCyborg && IsProne) {
 			new AnimClass(Rule->InfantryExplode, PositionCoord);
@@ -563,8 +583,9 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		}
 
 		// Same visceroid and owner as the death in Tiberium; a cell holding a vehicle gets none.
-		if (leaves_visceroid && (Map[death_coord].Flag.Composite & 0x020) == 0) {
-			UnitClass * visceroid = new UnitClass(Rule->SmallVisceroid, House_From_HousesType(HouseTypeClass::From_Name("Neutral")));
+		HouseClass * const neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+		if (leaves_visceroid && Rule->SmallVisceroid != NULL && neutral != NULL && (Map[death_coord].Flag.Composite & 0x020) == 0) {
+			UnitClass * visceroid = new UnitClass(Rule->SmallVisceroid, neutral);
 			if (visceroid) {
 				ScenarioInit++;
 				bool const placed = visceroid->Unlimbo(Map[death_coord].Cell_Coord());
@@ -668,25 +689,12 @@ int InfantryClass::Shape_Number(void) const
 	*/
 	int shapenum = Fetch_Stage() % std::max(Class->DoControls[doit].Count, 1);
 
-	if (Is_JumpJet() && InfantryAnim::Jumpjet_Faces_Target(TarCom != NULL, Locomotion != NULL && Locomotion->Is_Really_Moving_Now(), IsFiring)) {
-
-		/*
-		**	If facing makes a difference, then the shape number will be incremented
-		**	by the facing accordingly.
-		*/
-		if (Class->DoControls[doit].Jump > 0) {
-			shapenum += HumanShape[Direction(TarCom).As_Dir32()] * Class->DoControls[doit].Jump;
-		}
-
-	} else {
-
-		/*
-		**	If facing makes a difference, then the shape number will be incremented
-		**	by the facing accordingly.
-		*/
-		if (Class->DoControls[doit].Jump > 0) {
-			shapenum += HumanShape[DirType(PrimaryFacing.Current()).As_Dir32()] * Class->DoControls[doit].Jump;
-		}
+	/*
+	**	If facing makes a difference, then the shape number will be incremented
+	**	by the facing accordingly.
+	*/
+	if (Class->DoControls[doit].Jump > 0) {
+		shapenum += Shape_Slot() * Class->DoControls[doit].Jump;
 	}
 
 	/*
@@ -699,6 +707,19 @@ int InfantryClass::Shape_Number(void) const
 	**	Return with the final infantry shape number.
 	*/
 	return(shapenum);
+}
+
+
+/// <summary>
+/// Fetches which of the eight facings of its sheet this soldier shows: toward the target where a jumpjet soldier
+/// faces that, else its own facing.
+/// </summary>
+int InfantryClass::Shape_Slot(void) const
+{
+	if (Is_JumpJet() && InfantryAnim::Jumpjet_Faces_Target(TarCom != NULL, Locomotion != NULL && Locomotion->Is_Really_Moving_Now(), IsFiring)) {
+		return(HumanShape[Direction(TarCom).As_Dir32()]);
+	}
+	return(HumanShape[DirType(PrimaryFacing.Current()).As_Dir32()]);
 }
 
 
@@ -724,10 +745,24 @@ int InfantryClass::Shape_Number(void) const
  *=============================================================================================*/
 void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 {
+	if (Strength <= 0 && GpuSprite_Skip_Cpu && Options.InfantryRagdolls && InfantryPhysicsFX::Has_Active_Corpse_For(Fetch_ID())) {
+		return;
+	}
 	static int _zadj = -10;
 
+	Tc32WearerScope const wearer(Fetch_ID());
 	Point2D point = xpoint;
 	Cell cell = Get_Target_Cell();
+
+	// Clicks find a gliding soldier where the simulation has it.
+	Point2D glide(0, 0);
+	int glide_height = 0;
+	Coord drawn;
+	if (RenderInterp::Lerp(this, drawn)) {
+		Coord const at = Center_Coord();
+		glide = TacticalMap->Coord_To_Pixel_Absolute(drawn) - TacticalMap->Coord_To_Pixel_Absolute(at);
+		glide_height = drawn.Z - at.Z;
+	}
 
 	// In a map tunnel the body is drawn only for the covered-unit outline (gpu_hidden_objects.md 3.1); the hill hides it.
 	if (CurrentTube == -1 || GpuSprite_Hidden_Outline_Open()) {
@@ -741,6 +776,10 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			}
 
 			ShaderFX::Drop_Pod_Track(*this);
+			DropPodLocomotionClass const * const dpod_loco = dynamic_cast<DropPodLocomotionClass const *>(Locomotion.GetInterfacePtr());
+			if (dpod_loco != NULL && Vehicle3D::Draw_Drop_Pod_Fall(*this, xpoint, cliprect, dpod_loco->Get_Direction())) {
+				return;
+			}
 			ShapeSet const * shapefile = (ShapeSet const *)MFCD::Retrieve("POD.SHP");
 			Point2D spoint = xpoint + Point2D(Locomotion->Shadow_Point());
 			Draw_Shape(
@@ -776,7 +815,7 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 
 			Cell tcell = Get_Target_Cell();
 
-			TacticalMap->Add_To_Selectables((ObjectClass *)this, point);
+			TacticalMap->Add_To_Selectables((ObjectClass *)this, point - glide);
 
 			int brightness;
 			if (IsOnBridge || (Map[(Coord const &)PositionCoord].IsOvershadowed && PositionCoord.Z > Map.Get_Height_GL(PositionCoord) + (BRIDGE_LEPTON_HEIGHT / 2))) {
@@ -799,39 +838,38 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				}
 			}
 
-			int render_shape = Shape_Number();
-			int const glance = IdleAnim::Infantry_Draw_Glance(*this);
-			if (glance != 0 && Class->DoControls[Doing].Jump > 0) {
-				int const facing = HumanShape[DirType(PrimaryFacing.Current()).As_Dir32()];
-				render_shape += (((facing + glance) & 7) - facing) * Class->DoControls[Doing].Jump;
-			}
+			int const render_shape = Render_Shape_Number();
+			ShapeFlags_Type const sidecar_flags = Sidecar_Flags(shapefile);
+			bool const is_pictured = Class->IsDoggie && (sidecar_flags & SHAPE_NO_TC32) == 0 && Tc32_Will_Draw(Object_Converter(), shapefile, render_shape, false);
 			if (height > 0) {
-				ShapeFlags_Type shadow_flags = ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_DARKEN);
-				if (Class->HeapID == INFANTRY_E1 && shapefile == (ShapeSet const *)Class->Get_Image_Data() &&
-				    House != NULL && House->Class != NULL &&
-				    (House->Class->Side == SIDE_NOD || House->Class->House == HOUSE_BAD || House->ActLike == HOUSE_BAD)) {
-					shadow_flags = ShapeFlags_Type(shadow_flags | SHAPE_NO_TC32);
-				}
+				ShapeFlags_Type const shadow_flags = ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_DARKEN|sidecar_flags);
+				int const shadow_frame = render_shape + shapefile->Get_Count() / 2;
+				bool const own_shadow = is_pictured && Tc32_Will_Draw(Object_Converter(), shapefile, shadow_frame, true);
+				GpuSprite_Set_Alpha_Shadow(own_shadow);
 				Draw_Shape(
 					*LogicalSurface,
-					*NormalDrawer,
+					own_shadow ? *Object_Converter() : *NormalDrawer,
 					shapefile,
-					render_shape,
-					point + Point2D(0, -IonBlastYDrawOffset) + Point2D(0, TacticalMap->Z_Lepton_To_Pixel(height)),
+					own_shadow ? shadow_frame : render_shape,
+					point + Point2D(0, -IonBlastYDrawOffset) + Point2D(0, TacticalMap->Z_Lepton_To_Pixel(std::max(height + glide_height, 0))),
 					cliprect,
 					shadow_flags,
 					NULL,
 					-5 - TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z - height)
 				);
+				GpuSprite_Set_Alpha_Shadow(false);
 			}
 
-			// GPU world view: the Fiend's crystal glint, night glow and attack flare (spritefx.cpp).
-			bool const fx = (Class->IsDoggie && SpriteFx_Tag_Fiend(*this)) || (Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this));
+			// GPU world view: the Fiend's crystal glint, night glow and attack flare (spritefx.cpp), without a true-colour picture.
+			bool const fx = !is_pictured && ((Class->IsDoggie && SpriteFx_Tag_Fiend(*this)) || (Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this)));
+			// In the air his picture also covers the jet and the light of the pack on his back when he faces the viewer (gpusprite.h GpuSprite_Set_Air_Cover).
+			GpuSprite_Set_Air_Cover(Class->IsJumpJet && height > 0, point.Y - IonBlastYDrawOffset, -TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z + glide_height));
 			Draw_Object(shapefile, render_shape, point + Point2D(0, -IonBlastYDrawOffset), cliprect, DIR_N, 256, _zadj, ZGRAD_90DEG, false, brightness);
+			GpuSprite_Set_Air_Cover(false);
 			SpriteFx_Clear(fx);
 		}
 	} else {
-		TacticalMap->Add_To_Selectables((ObjectClass *)this, point);
+		TacticalMap->Add_To_Selectables((ObjectClass *)this, point - glide);
 	}
 
 	BASECLASS::Draw_It(point, cliprect);
@@ -1107,6 +1145,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 					NavCom = NULL;
 					Limbo();
 					techno->Cargo.Attach(this);
+					SimCrowd::On_Building_Garrisoned((BuildingClass *)techno, this);
 					BEnd(BENCH_PCP);
 					return;
 				}
@@ -1275,8 +1314,9 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 				if (damage <= 1) damage = 1;
 				Coord coord = Get_Coord();
 				if (Take_Damage(damage, 0, Rule->C4Warhead, NULL, true) == RESULT_DESTROYED) {
-					if (Scen->IsTiberiumDeathToVisceroid) {
-						UnitClass * visceroid = new UnitClass(Rule->SmallVisceroid, House_From_HousesType(HouseTypeClass::From_Name("Neutral")));
+					HouseClass * const neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+					if (Scen->IsTiberiumDeathToVisceroid && Rule->SmallVisceroid != NULL && neutral != NULL) {
+						UnitClass * visceroid = new UnitClass(Rule->SmallVisceroid, neutral);
 						if (visceroid) {
 							Coord cell_coord = Map[coord].Cell_Coord();
 							if ((Map[cell_coord].Flag.Composite & 0x020) == 0) {
@@ -1347,6 +1387,8 @@ void InfantryClass::Detach(AbstractClass const * target, bool all)
  *=============================================================================================*/
 void InfantryClass::Assign_Destination(AbstractClass * target, bool immediate)
 {
+	target = Habitat::Destination_For(*this, target);
+
 	/*
 	**	Special flag so that infantry will start heading in the right direction immediately.
 	*/
@@ -1394,6 +1436,18 @@ void InfantryClass::Assign_Destination(AbstractClass * target, bool immediate)
 		} else if (!In_Radio_Contact()) {
 			TechnoClass * techno = Dynamic_Cast<TechnoClass *>(target);
 			if (techno != NULL) {
+				bool is_service_queue = false;
+				if (techno->RTTI == RTTI_BUILDING) {
+					BuildingClass * building = static_cast<BuildingClass *>(techno);
+					if (building->Class->IsHospital || building->Class->IsArmory) {
+						is_service_queue = true;
+						if (building->Ammo != 0) {
+							Assign_Archive_Target(building);
+							NearbyObject = building;
+							Assign_Mission(MISSION_MOVE);
+						}
+					}
+				}
 
 				/*
 				**	Determine if the transport is already in radio contact. If so, then just move
@@ -1402,10 +1456,10 @@ void InfantryClass::Assign_Destination(AbstractClass * target, bool immediate)
 				if (techno->In_Radio_Contact()) {
 // TCTCTC -- call for an update from the transport to get a good rendezvous position.
 
-					if (techno->RTTI == RTTI_BUILDING) {
+					if (techno->RTTI == RTTI_BUILDING && !is_service_queue) {
 						ArchiveTarget = NULL;
 						target = NULL;
-					} else {
+					} else if (!is_service_queue) {
 						ArchiveTarget = target;
 					}
 				} else {
@@ -1464,7 +1518,7 @@ void InfantryClass::Assign_Destination(AbstractClass * target, bool immediate)
 						piggy->End_Piggyback(&Locomotion);
 					}
 				}
-				ILocomotionPtr walk(CLSID_WalkLocomotion);
+				ILocomotionPtr walk = Create_Locomotor(CLSID_WalkLocomotion);
 				walk->Link_To_Object(this);
 				piggy = IPiggybackPtr(walk);
 				if (piggy != NULL) {
@@ -1871,6 +1925,9 @@ void InfantryClass::AI(void)
  *=============================================================================================*/
 MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, int cell_height, CellClass const * adj_cellptr, bool) const
 {
+	if (Class->HabitatTerms.IsLocked && !Habitat::Allows_Step(*Class, *cellptr, dir, Habitat::On_Deck(*cellptr, cell_height))) {
+		return(MOVE_NO);
+	}
 	if (IsInLimbo && Locomotion != NULL && Locomotion->In_Which_Layer() == LAYER_AIR) {
 		return(MOVE_OK);
 	}
@@ -2018,7 +2075,7 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 				return(MOVE_NO);
 			}
 
-			if (Class->IsVehicleThief && obj->Considered_Vehicle() && NavCom == obj && !obj->TClass->IsTrain) {
+			if (Class->IsVehicleThief && obj->Considered_Vehicle() && NavCom == obj && !obj->TClass->IsTrain && !obj->Class_Of()->IsImmune) {
 				return(MOVE_OK);
 			}
 
@@ -2027,7 +2084,7 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 			*/
 			if (obj->RTTI == RTTI_BUILDING) {
 				BuildingClass *building = (BuildingClass *)obj;
-				if (building->Class->IsInvisibleInGame || building->Class->IsLandmine) {
+				if (building->Class->IsInvisibleInGame || building->Class->IsLandmine || LeaveRubble::Allows_Infantry(building->IsRubble)) {
 					obj = obj->Next;
 					continue;
 				}
@@ -2660,7 +2717,7 @@ bool InfantryClass::Do_Action(DoType todo, bool force, bool randomize)
 			Set_Rate(MasterDoControls[Doing].Rate);
 		}
 		if (randomize) {
-			Set_Stage(Sim_Random_Pick(0,std::max((int)Class->DoControls[todo].Count, 1) - 1));
+			Set_Stage((Frame + Fetch_ID()) % std::max((int)Class->DoControls[todo].Count, 1));	// Every machine starts at the same picture.
 		} else {
 			Set_Stage(0);
 		}
@@ -3013,6 +3070,10 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 {
 	assert(object != NULL);
 
+	if (object->RTTI == RTTI_BUILDING && LeaveRubble::Allows_Infantry(((BuildingClass const *)object)->IsRubble)) {
+		return(ACTION_MOVE);
+	}
+
 	ActionType action = BASECLASS::What_Action(object, disallow_force);
 
 	/*
@@ -3065,7 +3126,8 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 		if (House->Is_Ally(object)) {
 			if (object->RTTI == RTTI_INFANTRY) {
 				if (object != this) {
-					if (object->HealthRatio < Rule->ConditionGreen) {
+					TechnoClass const * patient = Dynamic_Cast<TechnoClass const *>(object);
+					if (Can_Heal_Target(patient) && object->HealthRatio < Rule->ConditionGreen) {
 						return(ACTION_HEAL);
 					}
 				} else {
@@ -3089,7 +3151,7 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 	**	See if it's a thief attacking an enemy vehicle, let him CAPTURE it.
 	*/
 	if (House->Is_Player_Control() && Class->IsVehicleThief && object->RTTI != RTTI_BUILDING && object->Considered_Vehicle()) {
-		if (object->TClass->IsTrain) {
+		if (object->TClass->IsTrain || object->Class_Of()->IsImmune) {
 			return(ACTION_SELECT);
 		}
 		if (!House->Is_Ally(object)) {
@@ -3105,38 +3167,18 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 
 	if (object->RTTI == RTTI_BUILDING && House->Is_Ally(object) && House->Is_Player_Control()) {
 		BuildingClass const * bldg = (BuildingClass *)object;
-		if (bldg->Class->IsHospital) {
-			if (Strength < Class->MaxStrength) {
-				switch (((InfantryClass *)this)->Transmit_Message(RADIO_CAN_LOAD, (RadioClass *)object)) {
-					case RADIO_ROGER:
-						action = ACTION_ENTER;
-						break;
+		if (bldg->Class->IsHospital || bldg->Class->IsArmory) {
+			switch (((InfantryClass *)this)->Transmit_Message(RADIO_CAN_LOAD, (RadioClass *)object)) {
+				case RADIO_ROGER:
+					action = ACTION_ENTER;
+					break;
 
-					case RADIO_NEGATIVE:
-						action = ACTION_NO_ENTER;
-						break;
-				}
-			} else {
-				action = ACTION_NO_ENTER;
-			}
-		}
-	}
+				case RADIO_NEGATIVE:
+					action = ACTION_NO_ENTER;
+					break;
 
-	if (object->RTTI == RTTI_BUILDING && House->Is_Ally(object) && House->Is_Player_Control()) {
-		BuildingClass const * bldg = (BuildingClass *)object;
-		if (bldg->Class->IsArmory) {
-			if (!Veterancy.Is_Elite()) {
-				switch (((InfantryClass *)this)->Transmit_Message(RADIO_CAN_LOAD, (RadioClass *)object)) {
-					case RADIO_ROGER:
-						action = ACTION_ENTER;
-						break;
-
-					case RADIO_NEGATIVE:
-						action = ACTION_NO_ENTER;
-						break;
-				}
-			} else {
-				action = ACTION_NO_ENTER;
+				default:
+					break;
 			}
 		}
 	}
@@ -3191,7 +3233,7 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 	**	There is no self-select action available for infantry types, but a mine layer with mines left deploys one.
 	*/
 	if (action == ACTION_SELF) {
-		if (Is_Mine_Layer() && Mines > 0) {
+		if ((Is_Mine_Layer() && Mines > 0) || (Is_Flare_Carrier() && Flares > 0)) {
 			return(Can_Deploy_Now() ? ACTION_SELF : ACTION_NO_DEPLOY);
 		}
 		action = ACTION_NONE;
@@ -3555,6 +3597,10 @@ void InfantryClass::Read_INI(CCINIClass const & ini)
 		**	Get an infantry entry
 		*/
 		ini.Get_String(INI_Name, entry, NULL, buf, sizeof(buf));
+		if (MapRules::Field_Count(buf) < MapRules::Infantry_Fields(NewINIFormat >= 4)) {
+			DebugString("[%s] entry %s is incomplete and is skipped\n", INI_Name, entry);
+			continue;
+		}
 
 		/*
 		**	1st token: house name.
@@ -3597,7 +3643,7 @@ void InfantryClass::Read_INI(CCINIClass const & ini)
 					**	5th token: cell sub-location.
 					*/
 					int sub = atoi(strtok(NULL, ","));
-					coord = Coord_Whole(coord) + StoppingCoordAbs[sub];
+					coord = Coord_Whole(coord) + StoppingCoordAbs[MapRules::Sub_Cell(sub)];
 
 					/*
 					**	Fetch the mission and facing.
@@ -3651,7 +3697,7 @@ void InfantryClass::Read_INI(CCINIClass const & ini)
 						infantry->IsAutocreateRecruitable = atoi(validation) != 0;
 					}
 
-					if (&Map[coord] != &BlubCell && infantry->Unlimbo(coord, dir)) {
+					if (Map.Is_Valid(cell) && infantry->Unlimbo(coord, dir)) {
 						infantry->Strength = infantry->Class->MaxStrength * (strength / 256.0);
 						if (infantry->Strength > infantry->Class->MaxStrength-3) infantry->Strength = infantry->Class->MaxStrength;
 						if (infantry->Strength < 1) infantry->Strength = 1;
@@ -4123,7 +4169,7 @@ void InfantryClass::Firing_AI(void)
 			}
 
 			const WeaponDataStruct * wdata = Get_Class_Weapon_Data(0);
-			if (wdata->Weapon->MaxSpeed < Rule->Incoming) {
+			if (TarCom != NULL && wdata->Weapon != NULL && wdata->Weapon->MaxSpeed < Rule->Incoming) {
 				Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 			}
 		}
@@ -4197,7 +4243,7 @@ void InfantryClass::Doing_AI(void)
 						unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(ID) * 13u + static_cast<unsigned>(PositionCoord.X) + static_cast<unsigned>(PositionCoord.Y)) % 3u;
 						Sound_Effect(splash_vocs[sidx], PositionCoord);
 						new AnimClass(Rule->Wake, PositionCoord);
-						new AnimClass(Rule->SplashList[0], PositionCoord + Coord(0, 0, 3));
+						new AnimClass(Rule->SplashList.Pick(0), PositionCoord + Coord(0, 0, 3));
 					} else {
 						new AnimClass(Rule->InfantryExplode, PositionCoord);
 					}
@@ -4213,7 +4259,11 @@ void InfantryClass::Doing_AI(void)
 			case DO_FIRE_DEATH:
 				if (Fetch_Stage() >= Class->DoControls[Doing].Count) {
 					if (!Class->IsDoggie) {
-						new AnimClass(Rule->DeadBodies.Pick(Scen->RandomNumber), Center_Coord());
+						AnimClass * const corpse = new AnimClass(Rule->DeadBodies.Pick(Scen->RandomNumber), Center_Coord());
+						// Saved and part of the checksum, so it is set whatever this computer draws.
+						if (corpse != NULL && House != NULL) {
+							corpse->OwnerHouse = House->HeapID;
+						}
 					}
 					Delete_Me();
 					return;
@@ -4306,6 +4356,204 @@ void InfantryClass::Movement_AI(void)
 }
 
 
+static InfantryFrames::Sequence Sequence_Of(InfantryTypeClass const & type, DoType doing)
+{
+	DoInfoStruct const & info = type.DoControls[doing];
+	return(InfantryFrames::Sequence{info.Frame, info.Count, info.Jump});
+}
+
+
+// HD sheets that stand in for the stock picture, loose or in a MIX file: <sheet>GDI.SHP and <sheet>NOD.SHP for a soldier with
+// a picture per side, <sheet>HD.SHP for any other. Further looks are sheets of their own, <art>HD_2.SHP and so on, under
+// the INFFRAMES.INI section of the first, or else true-colour files of the first sheet. Presentation only.
+struct SideArtStruct
+{
+	std::string Art;
+	std::string Sheet;				// InfantryFrames::Sheet_Of.
+	bool Split;						// A picture per side? Else both entries hold the same one.
+	ShapeSet const * Image[2][tc32::kMaxLooks];		// GDI, Nod; by look.
+	bool Tried[2];
+	InfantryFrames::Table InBetweens[2];	// Stock is 0 where INFFRAMES.INI has no usable section for the sheet.
+};
+
+
+static SideArtStruct * Find_Side_Art(InfantryTypeClass const & type)
+{
+	static std::deque<SideArtStruct> _arts = {{"E1", "E1", true}, {"ENGINEER", "ENGINEER", true}};		// Entries keep their address: callers hold on to a table.
+	InfantryFrames::SheetName const sheet = InfantryFrames::Sheet_Of(type.Graphic_Name(), type.Name(), type.Full_Name());
+	for (SideArtStruct & art : _arts) {
+		if (stricmp(type.Graphic_Name(), art.Art.c_str()) == 0 && stricmp(sheet.Stem.c_str(), art.Sheet.c_str()) == 0) return(&art);
+	}
+	_arts.push_back({type.Graphic_Name(), sheet.Stem, sheet.Split});
+	return(&_arts.back());
+}
+
+
+// Everyone who is not Nod, civilians and mutants included, takes the GDI picture.
+static bool Is_Nod_Look(HouseClass const * house)
+{
+	return(house != NULL && house->Class != NULL &&
+		(house->Class->Side == SIDE_NOD || house->Class->House == HOUSE_BAD || house->ActLike == HOUSE_BAD));
+}
+
+
+// The classic look keeps the original sprites.
+static bool Is_Classic_Look(void)
+{
+	return(!Tc32_Is_Shown());
+}
+
+
+static InfantryFrames::Table Read_In_Betweens(char const * sheet)
+{
+	static CCINIClass _ini;
+	static bool _loaded = false;
+	if (!_loaded) {
+		_loaded = true;
+		CCFileClass file("INFFRAMES.INI");
+		if (file.Is_Available()) {
+			_ini.Load(file, false);
+		}
+		CCFileClass tk_file("INFFRAMES_TOKYO.INI");
+		if (tk_file.Is_Available()) {
+			_ini.Load(tk_file, false);
+		}
+	}
+
+	InfantryFrames::Table table;
+	for (int i = 0; i < InfantryFrames::RUN_COUNT; i++) {
+		char text[64];
+		if (_ini.Get_String(sheet, InfantryFrames::RUN_NAMES[i], "", text, sizeof(text)) > 0 && !InfantryFrames::Parse_Run(text, table.Runs[i])) {
+			DebugString("[INFFRAMES] [%s] %s=%s is not first,sub: the section is not used\n", sheet, InfantryFrames::RUN_NAMES[i], text);
+			return(InfantryFrames::Table());
+		}
+	}
+	table.Stock = _ini.Get_Int(sheet, "Stock", 0);
+	return(table);
+}
+
+
+// May this sheet be drawn in place of the stock one? own_table tells whether it does so by the table of in-betweens.
+static bool Sheet_Fits(InfantryTypeClass const & type, ShapeSet const * image, ShapeSet const * stock, InfantryFrames::Table const & table, bool & own_table)
+{
+	own_table = false;
+	// Soldiers are drawn about the middle of their canvas, so a larger one leaves the feet where they were.
+	if (image == NULL || image->Get_Width() < stock->Get_Width() || image->Get_Height() < stock->Get_Height()) return(false);
+	if (image->Get_Count() == stock->Get_Count()) return(true);
+	if (image->Get_Count() < stock->Get_Count() || (image->Get_Count() & 1) != 0) return(false);
+
+	InfantryFrames::Sequence sequences[DO_COUNT];
+	for (int doing = DO_FIRST; doing < DO_COUNT; doing++) {
+		sequences[doing] = Sequence_Of(type, DoType(doing));
+	}
+	own_table = InfantryFrames::Fits(table, stock->Get_Count() / 2, image->Get_Count() / 2, sequences);
+	return(own_table);
+}
+
+
+static void Load_Side_Art(SideArtStruct & art, bool nod, ShapeSet const * stock)
+{
+	std::string sheet = art.Sheet + (!art.Split ? "HD" : nod ? "NOD" : "GDI");
+	// A character whose own sheet is not there looks like the soldier it borrows the picture of.
+	if (stricmp(art.Sheet.c_str(), art.Art.c_str()) != 0 && MFCD::Retrieve_Or_Loose((sheet + ".SHP").c_str()) == NULL) {
+		sheet = art.Art + "HD";
+	}
+	art.InBetweens[nod] = Read_In_Betweens(sheet.c_str());
+	// Looks count up to the first number missing, except where they answer to the numbers of the stock picture's looks.
+	bool const by_stock = Tc32_Looks(stock) > 1;
+	for (int look = 0; look < tc32::kMaxLooks; look++) {
+		std::string const file = sheet + (look > 0 ? "_" + std::to_string(look + 1) : "") + ".SHP";
+		ShapeSet const * const image = (ShapeSet const *)MFCD::Retrieve_Or_Loose(file.c_str());
+		art.Image[nod][look] = image;
+		if (image == NULL) {
+			if (!by_stock) break;
+			continue;
+		}
+		if (look > 0) {
+			Tc32_Keep_First_Look(image);
+			Tc32_Keep_First_Look(art.Image[nod][0]);
+		}
+
+		// The baked material maps go by file name: a picture without its own takes the stock sheet's.
+		GpuMaterialFrame frame;
+		if (!GpuMaterial_Find_Frame(image, 0, frame)) {
+			GpuMaterial_On_Shp_Retrieved((art.Art + ".SHP").c_str(), image);
+		}
+	}
+}
+
+
+/// <summary>
+/// Fetches the picture of a type for a side and the soldier with this number (Fetch_ID), or NULL where the type has none
+/// or it does not fit the stock sheet. A sheet with more pictures than the stock one fits only with a valid INFFRAMES.INI
+/// section, given in in_betweens (else NULL).
+/// </summary>
+static ShapeSet const * Side_Image(InfantryTypeClass const & type, bool nod, int id, InfantryFrames::Table const ** in_betweens = NULL)
+{
+	if (in_betweens != NULL) *in_betweens = NULL;
+	if (Is_Classic_Look()) return(NULL);
+	SideArtStruct * const art = Find_Side_Art(type);
+	ShapeSet const * const stock = (ShapeSet const *)type.Get_Image_Data();
+	if (stock == NULL) return(NULL);
+
+	if (!art->Tried[nod]) {
+		art->Tried[nod] = true;
+		Load_Side_Art(*art, nod, stock);
+	}
+
+	bool usable[tc32::kMaxLooks];
+	bool with_table[tc32::kMaxLooks];
+	for (int look = 0; look < tc32::kMaxLooks; look++) {
+		usable[look] = Sheet_Fits(type, art->Image[nod][look], stock, art->InBetweens[nod], with_table[look]);
+	}
+	int const look = InfantryFrames::Pick_Sheet((unsigned int)id, Tc32_Looks(stock), Tc32_Look_Of(stock, id), Tc32_Look_Of(art->Image[nod][0], id), usable);
+	if (look < 0) return(NULL);
+	if (in_betweens != NULL && with_table[look]) *in_betweens = &art->InBetweens[nod];
+	return(art->Image[nod][look]);
+}
+
+
+static ShapeSet const * Anim_Sheet(AnimTypeClass const & type, char const * suffix)
+{
+	if (Is_Classic_Look()) return(NULL);
+	static std::unordered_map<std::string, ShapeSet const *> _sheets;
+	std::string const art = std::string(*type.Graphic_Name() != '\0' ? type.Graphic_Name() : type.Name()) + suffix;
+	auto found = _sheets.find(art);
+	if (found == _sheets.end()) {
+		found = _sheets.emplace(art, (ShapeSet const *)MFCD::Retrieve_Or_Loose((art + ".SHP").c_str())).first;
+	}
+	ShapeSet const * const sheet = found->second;
+	ShapeSet const * const stock = sheet != NULL ? (ShapeSet const *)type.Get_Image_Data() : NULL;
+	bool const fits = stock != NULL && InfantryFrames::Fits_Anim(stock->Get_Width(), stock->Get_Height(), stock->Get_Count(),
+		sheet->Get_Width(), sheet->Get_Height(), sheet->Get_Count());
+	return(fits ? sheet : NULL);
+}
+
+
+ShapeSet const * Infantry_Anim_Sheet(AnimTypeClass const & type)
+{
+	return(Anim_Sheet(type, "HD"));
+}
+
+
+ShapeSet const * Infantry_Corpse_Sheet(AnimClass const & anim)
+{
+	if (anim.OwnerHouse == HOUSE_NONE || (unsigned)anim.OwnerHouse >= (unsigned)Houses.Count() || Rule == NULL) return(NULL);
+	for (int i = 0; i < Rule->DeadBodies.Count(); i++) {
+		if (Rule->DeadBodies[i] == anim.Class) {
+			return(Anim_Sheet(*anim.Class, Is_Nod_Look(Houses[anim.OwnerHouse]) ? "NOD" : "GDI"));
+		}
+	}
+	return(NULL);
+}
+
+
+ShapeSet const * Infantry_Visual_Sheet(InfantryTypeClass const & type, int wearer_id, InfantryFrames::Table const ** in_betweens)
+{
+	return(Side_Image(type, false, wearer_id, in_betweens));
+}
+
+
 /***********************************************************************************************
  * InfantryClass::Get_Image_Data -- Fetches the image data for this infantry unit.             *
  *                                                                                             *
@@ -4324,43 +4572,142 @@ void InfantryClass::Movement_AI(void)
 void const * InfantryClass::Get_Image_Data(void) const
 {
 	if (Doing == DO_STRUGGLE && Rule->WebbedInfantry != NULL) {
-		return(Rule->WebbedInfantry->Get_Image_Data());
+		ShapeSet const * const sheet = Infantry_Anim_Sheet(*Rule->WebbedInfantry);
+		return(sheet != NULL ? sheet : Rule->WebbedInfantry->Get_Image_Data());
 	}
-	if (Is_Disguise_Shown() && Rule->Disguise != NULL) {
-		return(Rule->Disguise->ImageData);
-	}
-	if (Class->HeapID == INFANTRY_E1) {
-		bool is_nod = (House != NULL && House->Class != NULL &&
-		    (House->Class->Side == SIDE_NOD || House->Class->House == HOUSE_BAD || House->ActLike == HOUSE_BAD));
-		if (is_nod) {
-			static void const * _nod_e1_shp = NULL;
-			static bool _nod_e1_tried = false;
-			if (!_nod_e1_tried) {
-				_nod_e1_tried = true;
-				_nod_e1_shp = MFCD::Retrieve_Or_Loose("E1NOD.SHP");
-			}
-			if (_nod_e1_shp != NULL) {
-				return(_nod_e1_shp);
-			}
-		} else {
-			static void const * _gdi_e1_shp = NULL;
-			static bool _gdi_e1_tried = false;
-			if (!_gdi_e1_tried) {
-				_gdi_e1_tried = true;
-				_gdi_e1_shp = MFCD::Retrieve_Or_Loose("E1GDI.SHP");
-			}
-			if (_gdi_e1_shp != NULL) {
-				return(_gdi_e1_shp);
-			}
-		}
-	}
-	return(BASECLASS::Get_Image_Data());
+	InfantryTypeClass const * const type = Shown_Class();
+	void const * const stock = type->Get_Image_Data();
+	void const * const side = Side_Image(*type, Is_Nod_Look(Shown_House()), Fetch_ID());
+	return(side != NULL ? side : stock);
 }
 
 
 /// <summary>
-/// Turns a newly created Mutant (MUTANT) into the Mutant, Mutant Soldier (MWMN) or Mutant Sergeant
-/// (MUTANT3), picked from the synchronised random stream, under RuleGate::Mutant_Soldier_Variants.
+/// Fetches the type this soldier is drawn as: the disguise's where the local player sees one, else its own.
+/// </summary>
+InfantryTypeClass const * InfantryClass::Shown_Class(void) const
+{
+	return((Is_Disguise_Shown() && Rule->Disguise != NULL) ? Rule->Disguise : Class);
+}
+
+
+/// <summary>
+/// Fetches the house this soldier is drawn for. A shown disguise wears the viewer's colours (Object_Converter), so it is
+/// the viewer's house, and the spy looks like one of the viewer's own soldiers.
+/// </summary>
+HouseClass const * InfantryClass::Shown_House(void) const
+{
+	HouseClass const * const viewer = Is_Disguise_Shown() ? Disguise_Viewer_House() : NULL;
+	return(viewer != NULL ? viewer : House);
+}
+
+
+/// <summary>
+/// Fetches the flags that keep the true-colour sidecar off an image of this soldier: always in the classic look, and for
+/// Nod on the shared picture, whose sidecar is the GDI soldier.
+/// </summary>
+ShapeFlags_Type InfantryClass::Sidecar_Flags(ShapeSet const * image) const
+{
+	if (Is_Classic_Look()) return(SHAPE_NO_TC32);
+	InfantryTypeClass const * const type = Shown_Class();
+	bool const shared = Find_Side_Art(*type)->Split && image == (ShapeSet const *)type->Get_Image_Data();
+	return(shared && Is_Nod_Look(Shown_House()) ? SHAPE_NO_TC32 : SHAPE_NORMAL);
+}
+
+
+/// <summary>
+/// Does this image hold shadows cast by the soldier's own body? A sheet with in-betweens and the web's HD sheet do: they fall the way the HD
+/// view's painted shadows fall and run on under the body, so they are drawn before it.
+/// </summary>
+bool InfantryClass::Has_Own_Shadows(ShapeSet const * image) const
+{
+	if (image == NULL) return(false);
+	if (Doing == DO_STRUGGLE && Rule->WebbedInfantry != NULL) {
+		return(Infantry_Anim_Sheet(*Rule->WebbedInfantry) == image);
+	}
+	InfantryFrames::Table const * table = NULL;
+	return(Side_Image(*Shown_Class(), Is_Nod_Look(Shown_House()), Fetch_ID(), &table) == image && table != NULL);
+}
+
+
+/// <summary>
+/// Is this soldier drawn from a sheet that lets it glide between simulation ticks (InfantryFrames::GLIDE_RULE)?
+/// </summary>
+bool InfantryClass::Has_Glide_Art(void) const
+{
+	// A drop pod is not the soldier's sheet, and its effects are placed by the tick.
+	if (HeightAGL > 0) {
+		IPersistPtr persist = Locomotion;
+		CLSID clsid;
+		if (persist != NULL && SUCCEEDED(persist->GetClassID(&clsid)) && clsid == CLSID_BallisticLocomotion) {
+			return(false);
+		}
+	}
+
+	InfantryFrames::Table const * table = NULL;
+	if (Doing != DO_STRUGGLE) {		// Drawn from the web's own sheet.
+		Side_Image(*Shown_Class(), Is_Nod_Look(Shown_House()), Fetch_ID(), &table);
+	}
+	return(InfantryFrames::Glides(table != NULL));
+}
+
+
+/// <summary>
+/// Is this soldier drawn gliding now? Never without Smooth animation, in the classic look or in a frame-checksum run,
+/// which draw it as the simulation has it.
+/// </summary>
+bool InfantryClass::Is_Gliding(void) const
+{
+	return(Options.SmoothStructureAnims && !Is_Classic_Look() && !Spawner_Frame_Checksum() && Has_Glide_Art());
+}
+
+
+/// <summary>
+/// Fetches the picture to draw this soldier with. A gliding soldier takes it from the moment its body is drawn at,
+/// in-betweens included; any other takes Shape_Number, turned aside where a standing one glances.
+/// </summary>
+int InfantryClass::Render_Shape_Number(void) const
+{
+	InfantryFrames::Moment moment;
+	float share = 0.0f;
+	bool const gliding = RenderInterp::Soldier_Pose(*this, moment, share);
+	if (gliding && moment.Doing == DO_NOTHING) {
+		moment.Doing = DO_STAND_READY;
+	}
+
+	if (gliding) {
+		InfantryTypeClass const & shown = *Shown_Class();
+		InfantryFrames::Sequence const sequence = Sequence_Of(*Class, moment.Doing);
+		InfantryFrames::Sequence const drawn = Sequence_Of(shown, moment.Doing);
+
+		// A disguise is drawn from another type's sheet: its in-betweens fit only where both types share the sequence.
+		bool const same = sequence.Frame == drawn.Frame && sequence.Count == drawn.Count && sequence.Jump == drawn.Jump;
+		InfantryFrames::Table const * table = NULL;
+		if (same) {
+			Side_Image(shown, Is_Nod_Look(Shown_House()), Fetch_ID(), &table);
+		}
+
+		if (moment.Doing == DO_STAND_READY && table != NULL && table->Runs[InfantryFrames::RUN_TURN].Sub > 1 && sequence.Count == 1 && sequence.Jump > 0) {
+			return(InfantryFrames::Turn_Picture(*table, moment.Turn + IdleAnim::Infantry_Draw_Glance_Turn(*this), sequence));
+		}
+		if (InfantryFrames::Run_Of(moment.Doing) != InfantryFrames::RUN_NONE || moment.Doing != Doing) {
+			return(InfantryFrames::Picture(table, moment, share, sequence));
+		}
+	}
+
+	int shapenum = gliding ? InfantryFrames::Stock_Picture(moment, Sequence_Of(*Class, moment.Doing)) : Shape_Number();
+	int const glance = IdleAnim::Infantry_Draw_Glance(*this);
+	if (glance != 0 && Class->DoControls[Doing].Jump > 0) {
+		int const facing = gliding ? moment.Slot : HumanShape[DirType(PrimaryFacing.Current()).As_Dir32()];
+		shapenum += (((facing + glance) & 7) - facing) * Class->DoControls[Doing].Jump;
+	}
+	return(shapenum);
+}
+
+
+/// <summary>
+/// Turns a newly created Mutant (MUTANT) into the Mutant, Mutant Soldier (MWMN), Mutant Sergeant
+/// (MUTANT3), or Mutant Grunt (MGRUNT), picked from the synchronised random stream, under RuleGate::Mutant_Soldier_Variants.
 /// Any other soldier is left as it is. The house's type counts follow the change.
 /// </summary>
 void InfantryClass::Take_Soldier_Variant(void)
@@ -4369,7 +4716,7 @@ void InfantryClass::Take_Soldier_Variant(void)
 	InfantryType const entry = InfantryTypeClass::From_Name("MUTANT");
 	if (entry == INFANTRY_NONE || Class != InfantryTypes[entry]) return;
 
-	static char const * const _variants[] = {"MUTANT", "MWMN", "MUTANT3"};
+	static char const * const _variants[] = {"MUTANT", "MWMN", "MUTANT3", "MGRUNT"};
 	InfantryTypeClass * choices[ARRAY_SIZE(_variants)];
 	int count = 0;
 	for (char const * name : _variants) {
@@ -4644,6 +4991,11 @@ void InfantryClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		Mines = 0;
 	}
+	if (stream.Version() >= SaveStamps::Tactical_Flares) {
+		stream.Serialize(Flares);
+	} else if (stream.Is_Loading()) {
+		Flares = 0;
+	}
 }
 
 
@@ -4668,13 +5020,51 @@ bool InfantryClass::Can_Lay_Mine(void) const
 	}
 	CellClass const & cptr = Map[cell];
 	return(cptr.Cell_Building() == NULL && cptr.Ramp == 0 && !cptr.IsUnderBridge && cptr.Tube == TUBE_NONE
-		&& Ground[cptr.Land_Type()].Build && HeightAGL <= 0);
+		&& Ground[cptr.Land_Type()].Build && !cptr.Is_Tile_Closed_To_Building() && HeightAGL <= 0);
+}
+
+
+bool InfantryClass::Is_Flare_Carrier(void) const
+{
+	return(Rulesets::Is_Definitive() && FlareLogic::Is_Valid_Kind(Class->FlareKind) && Class->MaxFlares > 0);
+}
+
+
+bool InfantryClass::Can_Deploy_Flare(void) const
+{
+	if (!Is_Flare_Carrier() || Flares <= 0 || IsInLimbo || !IsDown || IsTethered || Is_Immobilized() || Is_Cliff_Leaping()) {
+		return(false);
+	}
+	Cell const cell = PositionCoord.As_Cell();
+	return(Map.In_Local_Radar(cell) && HeightAGL <= 0);
+}
+
+
+bool InfantryClass::Deploy_Flare(void)
+{
+	if (!Can_Deploy_Flare() || House == NULL) {
+		return(false);
+	}
+	Cell const cell = PositionCoord.As_Cell();
+	if (!Flare::Spawn(House->HeapID, static_cast<FlareLogic::FlareKind>(Class->FlareKind), cell)) {
+		return(false);
+	}
+	Flares--;
+	DebugString("[FLARE] frame=%d %s #%d deployed flare kind=%d at %d,%d, %d left\n",
+		(int)Frame, Class->Name(), Fetch_ID(), (int)Class->FlareKind, (int)cell.X, (int)cell.Y, Flares);
+	return(true);
 }
 
 
 bool InfantryClass::Can_Deploy_Now(void) const
 {
-	return(Is_Mine_Layer() ? Can_Lay_Mine() : BASECLASS::Can_Deploy_Now());
+	if (Is_Mine_Layer()) {
+		return(Can_Lay_Mine());
+	}
+	if (Is_Flare_Carrier()) {
+		return(Can_Deploy_Flare());
+	}
+	return(false);
 }
 
 
@@ -4707,15 +5097,23 @@ bool InfantryClass::Lay_Mine(void)
 /// </summary>
 int InfantryClass::Do_MISSION_UNLOAD(void)
 {
-	if (!Is_Mine_Layer()) {
-		return(BASECLASS::Do_MISSION_UNLOAD());
-	}
-	if (Locomotion->Is_Moving()) {
+	if (Is_Mine_Layer()) {
+		if (Locomotion->Is_Moving()) {
+			return(1);
+		}
+		Lay_Mine();
+		Assign_Mission(MISSION_GUARD);
 		return(1);
 	}
-	Lay_Mine();
-	Assign_Mission(MISSION_GUARD);
-	return(1);
+	if (Is_Flare_Carrier()) {
+		if (Locomotion->Is_Moving()) {
+			return(1);
+		}
+		Deploy_Flare();
+		Assign_Mission(MISSION_GUARD);
+		return(1);
+	}
+	return(BASECLASS::Do_MISSION_UNLOAD());
 }
 
 
@@ -4749,7 +5147,7 @@ bool InfantryClass::Wants_Barracks(BuildingClass const * building) const
 	if (!House->Is_Ally(building->House) || !building->House->Is_Ally(House) || (Class->Get_Ownable() & building->Class->Get_Ownable()) == 0) {
 		return(false);
 	}
-	return((Is_Mine_Layer() && Mines < Class->MaxMines) || (RuleGate::Cyborg_Refit() && Is_Legless()));
+	return((Is_Mine_Layer() && Mines < Class->MaxMines) || (Is_Flare_Carrier() && Flares < Class->MaxFlares) || (RuleGate::Cyborg_Refit() && Is_Legless()));
 }
 
 
@@ -4769,6 +5167,9 @@ void InfantryClass::Visit_Barracks(BuildingClass * building)
 	}
 	if (Is_Mine_Layer()) {
 		Mines = Class->MaxMines;
+	}
+	if (Is_Flare_Carrier()) {
+		Flares = Class->MaxFlares;
 	}
 	DebugString("[BARRACKS] frame=%d %s #%d visits %s: legs=%d mines=%d\n", (int)Frame, Class->Name(), Fetch_ID(), building->Class->Name(),
 		(int)refit, Mines);
@@ -4908,6 +5309,7 @@ void InfantryClass::Compute_CRC(CRCEngine & crc) const
 		crc(IsMoveFireShot);
 	}
 	if (Class->MineType != NULL) crc(Mines);
+	if (Class->FlareKind != 0 && Class->MaxFlares > 0) crc(Flares);
 	crc(IsZoneCheat);
 	crc(WasSelected);
 }
@@ -4982,7 +5384,7 @@ bool InfantryClass::JumpJet_To_Walk(void)
 	if (Is_JumpJet()) {
 		IPiggybackPtr piggy(Locomotion);
 		if (piggy != NULL && !piggy->Is_Piggybacking()) {
-			ILocomotionPtr walk(CLSID_WalkLocomotion);
+			ILocomotionPtr walk = Create_Locomotor(CLSID_WalkLocomotion);
 			walk->Link_To_Object(this);
 			piggy = IPiggybackPtr(walk);
 			if (piggy != NULL) {

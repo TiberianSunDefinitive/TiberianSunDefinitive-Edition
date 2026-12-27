@@ -678,12 +678,12 @@ void LoadOptionsClass::Fill_List(HWND window)
 			fdata->Scenario = Scen->Scenario;
 			fdata->House = Scen->PlayerHouse;
 			fdata->Num = Scen->Campaign;
-			strcpy(fdata->PlayerName, PlayerPtr->Class->GivenName);
+			std::snprintf(fdata->PlayerName, sizeof(fdata->PlayerName), "%s", PlayerPtr->Class->GivenName);
 		} else {
 			fdata->Scenario = 0;
 			fdata->House = (HousesType)Session.House;
 			fdata->Num = -1;
-			strcpy(fdata->PlayerName, Session.Handle);
+			std::snprintf(fdata->PlayerName, sizeof(fdata->PlayerName), "%s", Session.Handle);
 		}
 		SYSTEMTIME time;
 		GetSystemTime(&time);
@@ -994,9 +994,20 @@ bool LoadOptionsClass::Load_File(const char * file_name)
 	if (!Can_Load_Savefile_In_Current_Context(file_name, false)) {
 		return(false);
 	}
+	bool const scenario_was_active = ScenarioActive;
+	bool const tactical_was_active = TacticalActive;
 	ScenarioActive = false;
 	TacticalActive = false;
-	return(Load_Game(file_name));
+	if (Load_Game(file_name)) {
+		return(true);
+	}
+
+	// A file refused before the running game was cleared leaves that game in play.
+	if (PlayerPtr != NULL) {
+		ScenarioActive = scenario_was_active;
+		TacticalActive = tactical_was_active;
+	}
+	return(false);
 }
 
 
@@ -1085,10 +1096,10 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 	fdata->Type = (GameType)savever.Get_Game_Type();
 	fdata->Unrated = Savefile_Is_Unrated(ff->cFileName);
 	fdata->IsWDT = Savefile_Is_WDT(ff->cFileName);
-	strcpy(fdata->Filename, ff->cFileName);
-	strcpy(fdata->PlayerName, savever.Get_Player_House());
+	std::snprintf(fdata->Filename, sizeof(fdata->Filename), "%s", ff->cFileName);
+	std::snprintf(fdata->PlayerName, sizeof(fdata->PlayerName), "%s", savever.Get_Player_House());
 	if (strlen(fdata->Filename) == 0) {
-		strcpy(fdata->Filename, ff->cAlternateFileName);
+		std::snprintf(fdata->Filename, sizeof(fdata->Filename), "%s", ff->cAlternateFileName);
 	}
 	fdata->DateTime.dwHighDateTime = ff->ftLastWriteTime.dwHighDateTime;
 	fdata->DateTime.dwLowDateTime = ff->ftLastWriteTime.dwLowDateTime;

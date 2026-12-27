@@ -66,6 +66,7 @@
 #include "newmenu.h"
 #include "opents_build.h"
 #include "ownrdraw.h"
+#include "packetseal.h"
 #include "rect.h"
 #include "session.h"
 #include "shelldraw.h"
@@ -912,7 +913,7 @@ class ShellMenuClass
 		void Render_Holo_Nav(ShellCanvasClass & canvas, HoloPaletteType const & pal);
 		void Render_Holo_Status(ShellCanvasClass & canvas, HoloPaletteType const & pal);
 		void Render_Holo_View(ShellCanvasClass & canvas, HoloPaletteType const & pal);
-		void Holo_Pass(void);
+		void Holo_Pass(LARGE_INTEGER * t_page = nullptr, LARGE_INTEGER * t_scene = nullptr);
 		void Holo_Shoot(char const * folder);
 		bool Holo_Nod(void) const;
 		ShellThemeMode Holo_Theme(void) const;
@@ -1469,6 +1470,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 				return(NSEL_EXIT);
 			}
 			DebugString("Lobby: could not start the spawned game (%lu)\n", GetLastError());
+			PacketSeal::Withdraw();
 			return(-1);
 		}
 
@@ -2055,9 +2057,9 @@ int ShellMenuClass::Run(void)
 		}
 
 		if (Holo) {
-			Holo_Pass();
 			t2 = t1;
 			t3 = t1;
+			Holo_Pass(&t2, &t3);
 		} else {
 			if (StaticDirty) {
 				Render_Static();
@@ -2180,7 +2182,6 @@ void ShellMenuClass::Render_Header(ShellCanvasClass & canvas)
 	Shell_Draw_EVA_Tile(canvas, x - 12.0f, nod);
 	Hits.push_back({x - 12.0f - 300.0f, 96.0f, 300.0f, 104.0f, -1, ACT_LOGO});
 	if (Shell_Logo_Speaking()) StaticDirty = true;
-	Shell_Draw_Version(canvas);
 	for (auto const & tile : tiles) {
 		canvas.Fill(x, 96.0f, width, 104.0f, tile.Background);
 		canvas.Text(x + 18.0f, 110.0f, tile.Code, SHELL_FONT_MONO, 20.0f, tile.Ink, SHELL_ALIGN_LEFT, 0.14f);
@@ -5784,12 +5785,12 @@ void ShellMenuClass::Render_Holo_Page(void)
 		&& HoloBackdropScale == Scale && HoloBackdropOffX == OffX && HoloBackdropOffY == OffY);
 	bool const partial = (Page == PAGE_MAIN && backdrop_ok && !HoloFade && !HoloSchemeFade
 		&& !HoloMarquees.Overflowed && !holo.Layers_Lost()
-		&& holo.Can_Reuse_Page(ScreenWidth, ScreenHeight));
+		&& holo.Can_Reuse_Page(ScreenWidth, ScreenHeight, this));
 
 	static HoloRectType const dirty_rects[3] = {
 		{1700.0f, 32.0f, 2140.0f, 210.0f},		// #head strip + feathered radial halo
 		{150.0f, 500.0f, 1320.0f, 1620.0f},		// #deck + bottom-left links
-		{1750.0f, 1900.0f, 1970.0f, 115.0f},	// bottom-right contextual #message (leaves BUILD at 2030 untouched)
+		{1750.0f, 1900.0f, 1970.0f, 115.0f},	// bottom-right contextual #message
 	};
 
 	ShellCanvasClass & canvas = partial
@@ -5824,8 +5825,6 @@ void ShellMenuClass::Render_Holo_Page(void)
 				canvas.Draw_Image("TSDEF.PNG", 186.0f, 62.0f, 176.0f * width / height, 176.0f);
 			}
 		}
-		// MenuStudio footer: raised 30 D links and version line.
-		canvas.Text(3675.0f, Css_Text(2030.0f, 30.0f), "BUILD " OPENTS_VERSION_DISPLAY, SHELL_FONT_MONO, 30.0f, 0xB0BBB6, SHELL_ALIGN_RIGHT, 0.11f);
 		if (Page == PAGE_MAIN) {
 			canvas.Sync();
 			size_t const px_count = (size_t)ScreenWidth * (size_t)ScreenHeight;
@@ -5867,6 +5866,7 @@ void ShellMenuClass::Render_Holo_Page(void)
 		holo.Commit_Page_Rects(dirty_rects, 3);
 	} else {
 		holo.Commit_Page(HoloSchemeFade ? 0.5 : HoloFade ? 0.14 : 0.0);
+		if (Page == PAGE_MAIN) holo.Claim_Page(this);
 	}
 	HoloFade = false;
 	HoloSchemeFade = false;
@@ -6860,7 +6860,7 @@ float ShellMenuClass::Holo_Page_Line(ShellCanvasClass & canvas, float x, float y
 }
 
 
-void ShellMenuClass::Holo_Pass(void)
+void ShellMenuClass::Holo_Pass(LARGE_INTEGER * t_page, LARGE_INTEGER * t_scene)
 {
 	HoloShellClass & holo = HoloShellClass::Get();
 	double const dt = holo.Tick();
@@ -6884,6 +6884,9 @@ void ShellMenuClass::Holo_Pass(void)
 	if (HoloMarquees.Page_Due(holo.Now())) StaticDirty = true;
 	if (StaticDirty) {
 		Render_Holo_Page();
+	}
+	if (t_page != nullptr) {
+		QueryPerformanceCounter(t_page);
 	}
 
 	holo.Set_Scheme_Theme(theme);
@@ -7084,6 +7087,9 @@ void ShellMenuClass::Holo_Pass(void)
 		HoloRectType const & a = HoloAnnouncer;
 		holo.Add_Fill(a.X, a.Y + a.H - 4.0f, a.W, 4.0f, glow);
 	}
+	if (t_scene != nullptr) {
+		QueryPerformanceCounter(t_scene);
+	}
 	holo.Present();
 }
 
@@ -7262,6 +7268,50 @@ void ShellMenuClass::Holo_Shoot(char const * folder)
 		Windows_Message_Handler();
 		Holo_Pass();
 		Sleep(10);
+	}
+	// Coming back (HoloShotSet=back): in each scheme the menu before, then again after every page opened from it, all at
+	// the same clock. Each back_* still must match its scheme's back_*_before.
+	if (Holo_Shot_Back()) {
+		struct ContextType {char const * Folder; char const * Scheme; bool Nod;};
+		struct PageType {char const * Name; void (*Shoot)(ContextType const & c);};
+		PageType const pages[] = {
+			{"achievements", [](ContextType const & c) {Shell_Achievements_Holo_Shoot(c.Folder, c.Scheme);}},
+			{"stats", [](ContextType const & c) {Shell_Stats_Holo_Shoot(c.Folder, c.Scheme);}},
+			{"cncnet", [](ContextType const & c) {Shell_CnCNet_Holo_Shoot(c.Folder, c.Scheme);}},
+			{"cutscenes", [](ContextType const & c) {Shell_Cutscenes_Holo_Shoot(c.Folder, c.Scheme, c.Nod);}},
+			{"duel", [](ContextType const & c) {Shell_Duel_Holo_Shoot(c.Folder, c.Scheme);}},
+			{"load", [](ContextType const & c) {LoadOptionsClass::Holo_Shoot(c.Folder, c.Scheme, LoadOptionsClass::LOAD);}},
+			{"credits", [](ContextType const & c) {Shell_Credits_Holo_Shoot(c.Folder, c.Scheme);}},
+			{"pages", [](ContextType const & c) {Shell_Pages_Holo_Shoot(c.Folder, c.Scheme);}},
+			{"wdt", [](ContextType const & c) {Shell_WDT_Holo_Shoot(c.Folder);}},
+		};
+		for (int nod = 0; nod < 2; nod++) {
+			ContextType const context = {folder, nod ? "nod" : "gdi", nod == 1};
+			std::string const stem = std::string("back_") + context.Scheme + "_";
+			auto still = [&](char const * name) {
+				HoloSchemeShot = nod;
+				Focus = std::max(0, find(ACT_CAMPAIGN_PAGE));
+				shoot((stem + name).c_str());
+			};
+			still("before");
+			for (PageType const & page : pages) {
+				Holo_Take_Page_Cover();
+				page.Shoot(context);
+				Holo_Back_From_Page();
+				still(page.Name);
+			}
+			// The menu's own pages, left as the player leaves them.
+			for (ShellPageType sub : {PAGE_CAMPAIGN, PAGE_MULTIPLAYER}) {
+				Page = sub;
+				Build_Items();
+				shoot((stem + (sub == PAGE_CAMPAIGN ? "page_campaign" : "page_multiplayer")).c_str(), 60);
+				Page = PAGE_MAIN;
+				Build_Items();
+				still(sub == PAGE_CAMPAIGN ? "from_campaign" : "from_multiplayer");
+			}
+		}
+		HoloSchemeShot = -1;
+		return;
 	}
 	// MenuStudio/Globe full verification set (HoloShotSet=studio).
 	if (Holo_Shot_Studio()) {

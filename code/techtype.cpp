@@ -31,6 +31,7 @@
 #include "bullet.h"
 #include "bullettype.h"
 #include "cell.h"
+#include "classlist.h"
 #include "combat.h"
 #include "conquer.h"
 #include "dbgprint.h"
@@ -41,6 +42,7 @@
 #include "ilocos.h"
 #include "locomotoraliases.h"
 #include "infatype.h"
+#include "maprules.h"
 #include "mixfile.h"
 #include "_pk.h"
 #include "airctype.h"
@@ -66,9 +68,27 @@
 #include <algorithm>
 #include <climits>
 #include <new.h>
+#include <set>
+#include <string>
 
 
-static CLSID Parse_Locomotor_CLSID(char const * buffer, CLSID defvalue)
+static CLSID Own_Locomotor(AbstractTypeClass const & type, CLSID const & id, CLSID const & defvalue)
+{
+	if (ClassList::Contains_Locomotor(id)) {
+		return(id);
+	}
+	static std::set<std::string> _reported;
+	std::string const name(type.Name(), strnlen(type.Name(), type.IniName.capacity()));
+	if (_reported.insert(name).second) {
+		wchar_t text[40];
+		StringFromGUID2(id, text, ARRAY_SIZE(text));
+		DebugString("[%s] Locomotor=%ls is none of the game's locomotors, the default stays\n", name.c_str(), text);
+	}
+	return(defvalue);
+}
+
+
+static CLSID Parse_Locomotor_CLSID(AbstractTypeClass const & type, char const * buffer, CLSID defvalue)
 {
 	if (buffer == NULL || buffer[0] == '\0') {
 		return(defvalue);
@@ -76,8 +96,9 @@ static CLSID Parse_Locomotor_CLSID(char const * buffer, CLSID defvalue)
 	wchar_t olestr[128] = {};
 	MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, buffer, -1, olestr, ARRAY_SIZE(olestr));
 	CLSID parsed = CLSID_NULL;
-	if (SUCCEEDED(CLSIDFromString(olestr, &parsed))) {
-		return(parsed);
+	// CLSIDFromString also looks names up in the registry, which differs between machines.
+	if (SUCCEEDED(IIDFromString(olestr, &parsed))) {
+		return(Own_Locomotor(type, parsed, defvalue));
 	}
 	switch (LocomotorAliases::Resolve_Alias(buffer)) {
 		case LocomotorAliases::LocomotorKind::Drive: return(CLSID_DriveLocomotion);
@@ -92,6 +113,7 @@ static CLSID Parse_Locomotor_CLSID(char const * buffer, CLSID defvalue)
 		case LocomotorAliases::LocomotorKind::Jumpjet: return(CLSID_JumpjetLocomotion);
 		case LocomotorAliases::LocomotorKind::Levitate: return(CLSID_LevitateLocomotion);
 		case LocomotorAliases::LocomotorKind::Leap: return(CLSID_LeapLocomotion);
+		case LocomotorAliases::LocomotorKind::Knockback: return(CLSID_KnockbackLocomotion);
 		case LocomotorAliases::LocomotorKind::Ship: return(CLSID_ShipLocomotion);
 		case LocomotorAliases::LocomotorKind::Rocket: return(CLSID_RocketLocomotion);
 		case LocomotorAliases::LocomotorKind::None:
@@ -250,6 +272,8 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	TurretNotExportedOnGround(false),
 	IsTertiaryIndependent(false),
 	TertiaryArc(360),
+	IsTertiaryWhileMoving(false),
+	TertiaryChewsWalls(),
 	IsTypeImmune(false),
 	IsDetectDisguise(false),
 	IsMoveToShroud(true),
@@ -518,7 +542,7 @@ void const * TechnoTypeClass::Get_Cameo_Data(void) const
  *=============================================================================================*/
 int TechnoTypeClass::Repair_Cost(void) const
 {
-	int cost = (Raw_Cost()/(MaxStrength/Rule->RepairStep)) * Rule->RepairPercent;
+	int cost = (Raw_Cost()/MapRules::Divisor(MaxStrength/MapRules::Divisor(Rule->RepairStep))) * Rule->RepairPercent;
 	return(std::max(cost, 1));
 }
 
@@ -676,7 +700,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		{
 			char loco_buf[128] = {};
 			if (ini.Get_String(IniName, "Locomotor", "", loco_buf, sizeof(loco_buf))) {
-				Locomotor = Parse_Locomotor_CLSID(loco_buf, Locomotor);
+				Locomotor = Parse_Locomotor_CLSID(*this, loco_buf, Locomotor);
 			}
 		}
 		CloakingSpeed = ini.Get_Int(Name(), "CloakingSpeed", CloakingSpeed);
@@ -695,6 +719,8 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		Weapons[3].Weapon = TGet_Class(ini, Name(), "Tertiary", Weapons[3].Weapon);
 		IsTertiaryIndependent = ini.Get_Bool(Name(), "TertiaryIndependent", IsTertiaryIndependent);
 		TertiaryArc = std::clamp(ini.Get_Int(Name(), "TertiaryArc", TertiaryArc), 1, 360);
+		IsTertiaryWhileMoving = ini.Get_Bool(Name(), "TertiaryWhileMoving", IsTertiaryWhileMoving);
+		TertiaryChewsWalls = CCINIClass::Get_OverlayType_List(ini, Name(), "TertiaryChewsWalls", TertiaryChewsWalls);
 		VoiceMove = ini.Get_VocType_List(ini, IniName, "VoiceMove", VoiceMove);
 		VoiceSelect = ini.Get_VocType_List(ini, IniName, "VoiceSelect", VoiceSelect);
 		VoiceAttack = ini.Get_VocType_List(ini, IniName, "VoiceAttack", VoiceAttack);
@@ -726,7 +752,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		IsCloakable = ini.Get_Bool(Name(), "Cloakable", IsCloakable);
 		IsScanner = ini.Get_Bool(Name(), "Sensors", IsScanner);
 		PipScale = ini.Get_PipScaleType(Name(), "PipScale", PipScale);
-		PipWrap = std::max(0, ini.Get_Int(Name(), "PipWrap", PipWrap));
+		PipWrap = std::clamp(ini.Get_Int(Name(), "PipWrap", PipWrap), 0, 100);
 		SpecialPipIndex = ini.Get_Int(Name(), "SpecialPipIndex", SpecialPipIndex);
 		if (ini.Is_Present(Name(), "MaxPips")) {
 			MaxPips = PipStyle::Parse_Type_Max_Pips(ini.Get_Int(Name(), "MaxPips", -1));
@@ -970,11 +996,62 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		}
 		IsSubterranean = MZone == MZONE_SUBTERANNEAN;
 
+		if (RTTI == RTTI_UNITTYPE || RTTI == RTTI_INFANTRYTYPE) {
+			if (ini.Is_Present(Name(), "Habitat")) {
+				int unknown = 0;
+				Habitat::Terms const old = HabitatTerms;
+				HabitatTerms = Habitat::Parse(ini.Get_String(Name(), "Habitat", "").c_str(), &unknown);
+				HabitatTerms.Range = old.Range;
+				HabitatTerms.IsStormOnly = old.IsStormOnly;
+				if (unknown > 0) {
+					DebugString("[%s] Habitat= names %d unknown kinds\n", Name(), unknown);
+				}
+			}
+			HabitatTerms.Range = Habitat::Clamp_Range(ini.Get_Int(Name(), "HabitatRange", HabitatTerms.Range));
+			HabitatTerms.IsStormOnly = ini.Get_Bool(Name(), "HabitatStorm", HabitatTerms.IsStormOnly);
+			if (HabitatTerms.IsLocked) {
+				// What the animal does and how many of it the director places (wildrules.h).
+				if (ini.Is_Present(Name(), "WildBehavior")) {
+					WildTraits.Behavior = WildRules::Parse_Behavior(ini.Get_String(Name(), "WildBehavior", "").c_str());
+				}
+				if (ini.Is_Present(Name(), "WildHunts")) {
+					WildTraits.IsWaterHunter = Habitat::Same_Word(ini.Get_String(Name(), "WildHunts", "").c_str(), "WaterVehicles");
+				}
+				WildTraits.Sense = std::clamp(ini.Get_Int(Name(), "WildSense", WildTraits.Sense), 0, 15);
+				WildTraits.Quiet = std::clamp(ini.Get_Int(Name(), "WildQuiet", WildTraits.Quiet), 0, 600);
+				WildTraits.Slow = std::clamp(ini.Get_Int(Name(), "WildSlow", WildTraits.Slow), 0, 100);
+				WildTraits.SlowTime = std::clamp(ini.Get_Int(Name(), "WildSlowTime", WildTraits.SlowTime), 0, 60);
+				WildTraits.Heal = std::clamp(ini.Get_Int(Name(), "WildHeal", WildTraits.Heal), 0, 1000);
+				WildTraits.Flee = std::clamp(ini.Get_Int(Name(), "WildFlee", WildTraits.Flee), 0, 100);
+				WildTraits.GrowAge = std::clamp(ini.Get_Int(Name(), "WildGrowAge", WildTraits.GrowAge), 0, 1000);
+				WildTraits.GrowMax = std::clamp(ini.Get_Int(Name(), "WildGrowMax", WildTraits.GrowMax), 0, 100);
+				WildTraits.GasPuffs = std::clamp(ini.Get_Int(Name(), "WildGas", WildTraits.GasPuffs), 0, 20);
+				WildTraits.SeedChance = std::clamp(ini.Get_Int(Name(), "WildSeedChance", WildTraits.SeedChance), 0, 100);
+				WildTraits.RodRange = std::clamp(ini.Get_Int(Name(), "WildRodRange", WildTraits.RodRange), 0, 30);
+				WildTraits.RodStrikes = std::clamp(ini.Get_Int(Name(), "WildRodStrikes", WildTraits.RodStrikes), 0, 100);
+				WildTraits.Height = std::clamp(ini.Get_Int(Name(), "WildHeight", WildTraits.Height), 0, 1000);
+				WildTraits.Max = std::clamp(ini.Get_Int(Name(), "WildlifeMax", WildTraits.Max), 0, (int)WildRules::MAX_ANIMALS);
+				WildTraits.CellsPer = std::clamp(ini.Get_Int(Name(), "WildlifeCells", WildTraits.CellsPer), 0, 100000);
+				if (ini.Is_Present(Name(), "WildGrowsInto")) {
+					WildTraits.GrowsInto = (int)UnitTypeClass::From_Name(ini.Get_String(Name(), "WildGrowsInto", "").c_str());
+				}
+				if (ini.Is_Present(Name(), "WildlifePack")) {
+					int low = 1;
+					int high = 1;
+					int const read = sscanf(ini.Get_String(Name(), "WildlifePack", "").c_str(), "%d,%d", &low, &high);
+					WildTraits.PackLow = std::clamp(low, 1, WildRules::MAX_ANIMALS);
+					WildTraits.PackHigh = std::clamp(read < 2 ? WildTraits.PackLow : high, WildTraits.PackLow, WildRules::MAX_ANIMALS);
+				}
+			}
+		}
+
+		VoxelLibrary const * const old_models[] = {Voxel.VoxLib, AuxVoxel.VoxLib, AuxVoxel2.VoxLib};
 		if (IsVoxel) {
 			Fetch_Voxel_Image();
 		} else if (IsTurretEquipped) {
 			Fetch_Aux_Voxel_Image();
 		}
+		VoxelAnimTypeClass::Follow_Source(*this, old_models);
 
 		if (Voxel.VoxLib != NULL && !Voxel.VoxLib->Load_Failed()) {
 			VoxelCenterY = Voxel.VoxLib->Get_Layer_Info(0, 0).YSize * 0.5f + 0.5;
@@ -1148,7 +1225,7 @@ bool TechnoTypeClass::In_Range(Coord const & coord, AbstractClass * target, Weap
 			return(false);
 		}
 
-		if (weapon->Bullet->IsArcing) {
+		if (weapon->Bullet != NULL && weapon->Bullet->IsArcing) {
 			int dist = (Point2D(coord) - Point2D(tcoord)).Length();
 			int height = tcoord.Z - coord.Z;
 			double gravity = weapon->Bullet->IsFloater ? Get_Floater_Gravity() : Rule->Gravity;
@@ -1188,7 +1265,7 @@ bool TechnoTypeClass::In_Range(Coord const & coord, AbstractClass * target, Weap
 			 */
 			Coord coord1 = coord;
 			Coord coord2 = tcoord;
-			if (!weapon->Bullet->IsAntiAircraft) {
+			if (weapon->Bullet != NULL && !weapon->Bullet->IsAntiAircraft) {
 				Point2D dist2d = Point2D(coord1 - coord2);
 				if (tcoord.Z - coord.Z >= dist2d.Length()) {
 					return(false);
@@ -1203,7 +1280,7 @@ bool TechnoTypeClass::In_Range(Coord const & coord, AbstractClass * target, Weap
 			 * the target; it is blocked where the ground along it climbs above the line.
 			 * StreamNeedsClearGround switches it on; the original has no such test.
 			 */
-			if (Rule->StreamNeedsClearGround && weapon->UseFireParticles && !weapon->Bullet->IsAntiAircraft && !target->In_Air()) {
+			if (Rule->StreamNeedsClearGround && weapon->UseFireParticles && weapon->Bullet != NULL && !weapon->Bullet->IsAntiAircraft && !target->In_Air()) {
 				/*
 				 * The jet leaves the nozzle about 60 leptons up and only dies on ground a full
 				 * height level above its line, so a slope below a crest does not block it.
@@ -1326,7 +1403,11 @@ void TechnoTypeClass::Serialize(SaveStreamClass & stream)
 	 * A class identifier is a plain sixteen byte value from the Windows SDK with no member
 	 * of its own to describe, so it travels as its raw image.
 	 */
-	stream.Serialize_Bytes(&Locomotor, sizeof(Locomotor));
+	CLSID locomotor = Locomotor;
+	stream.Serialize_Bytes(&locomotor, sizeof(locomotor));
+	if (stream.Is_Loading()) {
+		Locomotor = Own_Locomotor(*this, locomotor, Locomotor);
+	}
 
 	stream.Serialize(VoxelCenterY);
 	stream.Serialize(VoxelCenterX);
@@ -1606,6 +1687,29 @@ void TechnoTypeClass::Serialize(SaveStreamClass & stream)
 		IsOpenTopped = false;
 		OpenToppedRangeBonus = 0;
 	}
+	if (stream.Version() >= SaveStamps::Tertiary_Contact) {
+		stream.Serialize(IsTertiaryWhileMoving);
+		stream.Serialize(TertiaryChewsWalls);
+	} else if (stream.Is_Loading()) {
+		IsTertiaryWhileMoving = false;
+		TertiaryChewsWalls.Clear();
+	}
+	if (stream.Version() >= SaveStamps::Habitats) {
+		stream.Serialize(HabitatTerms.IsLocked);
+		stream.Serialize(HabitatTerms.IsStormOnly);
+		stream.Serialize(HabitatTerms.Kinds);
+		stream.Serialize(HabitatTerms.Range);
+		stream.Serialize(WildTraits.Behavior);
+		stream.Serialize(WildTraits.IsWaterHunter);
+		for (int * const value : { &WildTraits.Sense, &WildTraits.Quiet, &WildTraits.Slow, &WildTraits.SlowTime, &WildTraits.Heal, &WildTraits.Flee,
+				&WildTraits.GrowsInto, &WildTraits.GrowAge, &WildTraits.GrowMax, &WildTraits.GasPuffs, &WildTraits.SeedChance, &WildTraits.RodRange,
+				&WildTraits.RodStrikes, &WildTraits.Height, &WildTraits.Max, &WildTraits.CellsPer, &WildTraits.PackLow, &WildTraits.PackHigh }) {
+			stream.Serialize(*value);
+		}
+	} else if (stream.Is_Loading()) {
+		HabitatTerms = Habitat::Terms();
+		WildTraits = WildRules::Traits();
+	}
 }
 
 
@@ -1686,6 +1790,24 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	if (IsTertiaryIndependent) {
 		crc(IsTertiaryIndependent);
 		crc(TertiaryArc);
+		if (IsTertiaryWhileMoving) {
+			crc(IsTertiaryWhileMoving);
+			for (int index = 0; index < TertiaryChewsWalls.Count(); index++) {
+				crc(TertiaryChewsWalls[index]);
+			}
+		}
+	}
+	if (HabitatTerms.IsLocked) {
+		crc(HabitatTerms.IsStormOnly);
+		crc((int)HabitatTerms.Kinds);
+		crc((int)HabitatTerms.Range);
+		crc((int)WildTraits.Behavior);
+		crc((int)WildTraits.IsWaterHunter);
+		for (int const value : { WildTraits.Sense, WildTraits.Quiet, WildTraits.Slow, WildTraits.SlowTime, WildTraits.Heal, WildTraits.Flee,
+				WildTraits.GrowsInto, WildTraits.GrowAge, WildTraits.GrowMax, WildTraits.GasPuffs, WildTraits.SeedChance, WildTraits.RodRange,
+				WildTraits.RodStrikes, WildTraits.Height, WildTraits.Max, WildTraits.CellsPer, WildTraits.PackLow, WildTraits.PackHigh }) {
+			crc(value);
+		}
 	}
 	crc(IsDropship);
 	crc(IsToProtect);

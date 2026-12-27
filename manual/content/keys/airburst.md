@@ -18,8 +18,8 @@ It is also exempt from the check that forces a homing projectile which has stopp
 
 A projectile chasing an aircraft never follows the terrain in the first place — it flies straight at its quarry — so on that shot the terrain clearance is what falls away; the horizontal distance measure, the detonation changes and the exemption from the stall check all still apply.
 
-:::danger[This setting also switches splitting on, and a splitting projectile with no weapon crashes the game]
-[`Splits`](/keys/splits/) takes its stored value from this one whenever the projectile's section does not carry `Splits` of its own, so `Airburst=yes` on its own makes the projectile a splitting one. A splitting projectile reads the projectile of its [`AirburstWeapon`](/keys/airburstweapon/) without first checking that a weapon was named, so the game crashes the moment such a projectile detonates. Name an `AirburstWeapon` in the same section, or write `Splits=no` there.
+:::caution[This setting also switches splitting on]
+[`Splits`](/keys/splits/) takes its stored value from this one whenever the projectile's section does not carry `Splits` of its own, so `Airburst=yes` on its own makes the projectile a splitting one. A splitting projectile with no usable [`AirburstWeapon`](/keys/airburstweapon/) applies its warhead once and releases nothing, whatever its [`Cluster`](/keys/cluster/) says. Name an `AirburstWeapon` in the same section, or write `Splits=no` there.
 :::
 
 ```ini title="rules.ini"

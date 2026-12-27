@@ -16,4 +16,4 @@ Two automatic decisions compare zones directly rather than plotting a route.
 - The [base defense call-up](/systems/base-attacked/#which-objects-qualify) drops a candidate whose destination is not in the same zone as the damaged object's.
 - [Target selection](/systems/target-selection/#why-a-candidate-is-rejected) rejects a candidate in a different zone under **All of:** the scan is a ring or full-map scan, the scanner is not a structure, and the scanner is not an aircraft.
 
-Both use the class named by the type doing the moving or looking, never the other type's. A value the engine does not recognize resolves to no zone at all rather than falling back to `Normal`.
+Both use the class named by the type doing the moving or looking, never the other type's. A value the engine does not recognize is ignored, and the type keeps the movement zone it had.

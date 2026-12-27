@@ -30,6 +30,7 @@ class DesyncDialogClass
 			Continue,
 			Load,
 			Quit,
+			Alone,					// The match goes on, since nobody to decide with has opened the dialog.
 		};
 
 		// Blocks until a decision has been made; the network is serviced throughout.
@@ -37,11 +38,11 @@ class DesyncDialogClass
 
 		bool Is_Active(void) const {return(Window != NULL || ShellShown);}
 
-		// Sends the heartbeat and drops silent players; called from the network maintenance
+		// Sends the heartbeat and sets silent players aside; called from the network maintenance
 		// so that both outlive a nested dialog's message loop.
 		void Service(void);
 
-		// Every notification is a no-op while the dialog is not open.
+		// While the dialog is not open only the master's decision is kept, for a short time.
 		void Notify_Chat(char const * name, char const * text);
 		void Notify_Player_Left(int house, char const * name);
 		void Notify_Continue(void);
@@ -63,6 +64,7 @@ class DesyncDialogClass
 		void Send_Heartbeat(void);
 		void Send_Continue(void);
 		void Check_Timeouts(void);
+		bool Is_Alone(std::int64_t now) const;
 		void Start_Countdown(void);
 		void Update_Countdown_Text(void);
 		void Draw_Countdown_Bar(HWND window);

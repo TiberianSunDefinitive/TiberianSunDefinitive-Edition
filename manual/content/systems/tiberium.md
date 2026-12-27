@@ -62,9 +62,7 @@ Each entry in `[Tiberiums]` names a rules section that supplies the type's setti
 
 The slot selects the storage compartment a harvested load occupies, and it raises the growth stage a cell must reach before it spreads.
 
-:::danger[Four slots exist]
-A house and a harvester each track exactly four Tiberium compartments. A fifth registered type is given slot 4, and every deposit or withdrawal made for it writes past the end of that record.
-:::
+A house and a harvester each keep one storage compartment for every registered type, up to 256.
 
 [`Image`](/keys/image/#scope-tiberium) selects the overlay set, and through it two runtime limits: the number of growth stages the set carries, and whether the type is allowed onto sloped ground.
 
@@ -72,8 +70,8 @@ A house and a harvester each track exactly four Tiberium compartments. A fifth r
 [`Image=2`](/keys/image/#scope-tiberium) gives the type one growth stage. Growth requires a cell below the last stage, and seeding a bare cell places stage 5, so a type on that set can neither grow nor be created by spreading; it appears only where the map or an editor puts it — or, for the first registered type, where a destroyed `TiberiumHeal=yes` object spews it.
 :::
 
-:::danger[Every registered type needs an overlay set]
-Identifying the Tiberium in a cell walks the registered types in order and reads each type's overlay set. A type left without one — no [`Image`](/keys/image/#scope-tiberium), or no section — ends that walk in a null read as soon as a cell carries an overlay belonging to a later type.
+:::caution[A type with no overlay set never appears on the map]
+A type takes its overlay set from [`Image`](/keys/image/#scope-tiberium) or [`Overlay`](/keys/overlay/). The game passes over a type without one when it looks up which type an overlay belongs to, and plants none of it. An overlay marked as Tiberium that no type claims counts as the first type's.
 :::
 
 ## Cell state

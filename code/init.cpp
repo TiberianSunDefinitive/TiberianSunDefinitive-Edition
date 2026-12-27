@@ -98,6 +98,7 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include "animtype.h"
 #include "autosave.h"
 #include "beacon.h"
+#include "flare.h"
 #include "devsuite.h"
 #include "dropmode.h"
 #include "horde.h"
@@ -158,6 +159,7 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include "logic.h"
 #include "mainloop.h"
 #include "mainopt.h"
+#include "mapgen.h"
 #include "mixfile.h"
 #include "mixmountorder.h"
 #include "misc.h"
@@ -216,6 +218,7 @@ static ThemeType Fetch_Menu_Theme(bool returning_to_multiplayer);
 #include "techno.h"
 #include "terrain.h"
 #include "terrtype.h"
+#include "theatertraits.h"
 #include "theme.h"
 #include "timer.h"
 #include "tracker.h"
@@ -1203,6 +1206,8 @@ static bool Init_Rules(void)
 	Session.Options.ShrinkingZone = true;
 	Session.Options.FriendlyFire = true;
 	Session.Options.SharedCredits = false;
+	Session.Options.AmbientTrains = true;
+	Session.Options.UrbanCivilians = true;
 	Session.Options.BridgeDestruction = Rule->IsMPBridgeDestruction;
 	Session.Options.Goodies = Rule->IsMPCrates;
 	Session.Options.Bases = Rule->IsMPBasesOn;
@@ -1693,6 +1698,16 @@ restart:
 			Session.Options.AllowSuperweapons = true;
 		}
 
+		// The menu's lobbies send neither of these two, so every machine starts a match set up there with the same values.
+		if (!Spawner_Is_Active() && !Session.Play) {
+			Session.Options.BuildOffAlly = false;
+			Session.Options.AITakeover = true;
+			if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+				Session.Options.AmbientTrains = true;
+				Session.Options.UrbanCivilians = true;
+			}
+		}
+
 		/*
 		**	Start_Scenario() changes the palette; so, fade out & clear the screen
 		**	before calling it.
@@ -1708,8 +1723,12 @@ restart:
 
 		if (Session.Type != GAME_NORMAL && Session.Players.Count() > 0) {
 			int const forced = GameModes::Forced_House_Type();
-			int const side = forced >= 0 ? forced : Session.Players[0]->Player.House;
-			Session.PlayerIsGDI = stricmp(HouseTypes[side]->Name(), "GDI") == 0;
+			int side = forced >= 0 ? forced : Session.Players[0]->Player.House;
+			// A seat that watches has no side until Assign_Houses gives it one.
+			if (side < 0 || side >= HouseTypes.Count()) {
+				side = Session.House;
+			}
+			Session.PlayerIsGDI = side >= 0 && side < HouseTypes.Count() && stricmp(HouseTypes[side]->Name(), "GDI") == 0;
 		}
 
 		// The menu sets the difficulty pair on every path but a client launch, which chose it.
@@ -3366,6 +3385,9 @@ static uint32_t Pack_Game_Options_Flags(GameOptionsType const & opt)
 	if (opt.AllowMCV) f |= (1u << 19);
 	if (opt.AllowSuperweapons) f |= (1u << 20);
 	if (opt.SharedCredits) f |= (1u << 21);
+	if (opt.BuildOffAlly) f |= (1u << 22);
+	if (opt.AmbientTrains) f |= (1u << 23);
+	if (opt.UrbanCivilians) f |= (1u << 24);
 	return(f);
 }
 
@@ -3393,6 +3415,9 @@ static void Unpack_Game_Options_Flags(uint32_t f, GameOptionsType & opt)
 	opt.AllowMCV = (f & (1u << 19)) != 0;
 	opt.AllowSuperweapons = (f & (1u << 20)) != 0;
 	opt.SharedCredits = (f & (1u << 21)) != 0;
+	opt.BuildOffAlly = (f & (1u << 22)) != 0;
+	opt.AmbientTrains = (f & (1u << 23)) != 0;
+	opt.UrbanCivilians = (f & (1u << 24)) != 0;
 }
 
 static ReplayMeta::SeatData Seat_From_Node(NodeNameType const * node)
@@ -7238,6 +7263,12 @@ static void Init_Commands(void)
 	const CommandClass * beaconcmd = Beacon_Create_Command();	// "PlaceBeacon" (beacon.h).
 	AllCommands.Add(beaconcmd);
 
+	const CommandClass * illumflarecmd = Flare::Create_Illum_Command();	// "DropIllumFlare" (flare.h).
+	AllCommands.Add(illumflarecmd);
+
+	const CommandClass * emergflarecmd = Flare::Create_Emergency_Command();	// "DropEmergencyFlare" (flare.h).
+	AllCommands.Add(emergflarecmd);
+
 	const CommandClass * dropzonecmd = Drop_LZ_Create_Command();	// "SetDropZone" (dropmode.h).
 	AllCommands.Add(dropzonecmd);
 
@@ -7495,6 +7526,7 @@ static void Init_Threads(void)
 void Delete_All_Objects(void)
 {
 	ScenarioInit++;
+	MapGeneratorClass::Invalidate_Init_Cache();
 
 	ObjectsToDelete.Clear();
 
@@ -7658,6 +7690,8 @@ void Init_Theater(TheaterType theater)
 	char			shortname[16];
 	char			isofullname[16];
 
+	TheaterType const base = Theater_Traits(theater).Base;
+
 	/*
 	**	Unload old mixfiles, and cache the new ones
 	*/
@@ -7693,6 +7727,24 @@ void Init_Theater(TheaterType theater)
 		}
 		IsometricTheaterData = new MFCD(isofullname, &FastKey);
 
+		/*
+		**	A theater that builds on another takes from it what it has no files for, all the buildings among it. Its
+		**	archives come second, so a file both theaters have is the current theater's.
+		*/
+		for (MFCD * & mix : BaseTheaterMix) {
+			delete mix;
+			mix = NULL;
+		}
+		if (base != THEATER_NONE) {
+			char const * const names[ARRAY_SIZE(BaseTheaterMix)] = {Theaters[base].Root, Theaters[base].Suffix, Theaters[base].IsoRoot};
+			for (int index = 0; index < ARRAY_SIZE(BaseTheaterMix); index++) {
+				wsprintf(fullname, "%s.MIX", names[index]);
+				BaseTheaterMix[index] = new MFCD(fullname, &FastKey);
+			}
+			BaseTheaterMix[0]->Cache();
+			BaseTheaterMix[1]->Cache();
+		}
+
 		Session.Update_Progress(12);
 
 		/*
@@ -7702,6 +7754,10 @@ void Init_Theater(TheaterType theater)
 		wsprintf(fullname, "%s.PAL", Theaters[theater].Root);
 
 		unsigned char * ptr = (unsigned char *)MFCD::Retrieve(fullname);
+		if (ptr == NULL && base != THEATER_NONE) {
+			wsprintf(fullname, "%s.PAL", Theaters[base].Root);
+			ptr = (unsigned char *)MFCD::Retrieve(fullname);
+		}
 
 		assert(ptr != NULL);
 		if (ptr != NULL) {
@@ -7719,36 +7775,25 @@ void Init_Theater(TheaterType theater)
 
 		OriginalPalette = GamePalette;
 
-		PaletteClass * unitpal = NULL;
-		char const * palname = NULL;
-
-		bool valid = false;
-		switch (theater) {
-			case THEATER_TEMPERATE:
-				valid = true;
-				palname ="UNITTEM.PAL";
-				break;
-			case THEATER_SNOW:
-				valid = true;
-				palname = "UNITSNO.PAL";
-				break;
-		};
-
-		if (valid) {
-			unitpal = (PaletteClass *)MFCD::Retrieve(palname);
+		PaletteClass const * unitpal = (PaletteClass const *)MFCD::Retrieve(Theater_Traits(theater).UnitPalette);
+		if (unitpal == NULL && base != THEATER_NONE) {
+			unitpal = (PaletteClass const *)MFCD::Retrieve(Theater_Traits(base).UnitPalette);
 		}
 
 		Call_Back();
 
+		/*
+		**	Without a new palette the old one stays. It is in full range already.
+		*/
 		if (unitpal != NULL) {
 			SchemePalette = *unitpal;
-		}
 
-		for (int index = 0; index < 256; index++) {
-			SchemePalette[index] = RGBClass(
-					(unsigned char)(SchemePalette[index].Get_Red()<<2),
-					(unsigned char)(SchemePalette[index].Get_Green()<<2),
-					(unsigned char)(SchemePalette[index].Get_Blue()<<2));
+			for (int index = 0; index < 256; index++) {
+				SchemePalette[index] = RGBClass(
+						(unsigned char)(SchemePalette[index].Get_Red()<<2),
+						(unsigned char)(SchemePalette[index].Get_Green()<<2),
+						(unsigned char)(SchemePalette[index].Get_Blue()<<2));
+			}
 		}
 
 		int last_percent = 12;
@@ -7906,8 +7951,19 @@ void Collect_Retiring_Side_Pointers(
 
 	for (int i = 0; i < SuperWeaponTypes.Count(); ++i) {
 		SuperWeaponTypeClass * sw = SuperWeaponTypes[i];
-		if (sw != NULL && Mix_List_Contains_Pointer(retiring, sw->CameoData)) {
+		if (sw == NULL) {
+			continue;
+		}
+		bool refresh = false;
+		if (Mix_List_Contains_Pointer(retiring, sw->CameoData)) {
 			sw->CameoData = NULL;
+			refresh = true;
+		}
+		if (Mix_List_Contains_Pointer(retiring, sw->NodCameoData)) {
+			sw->NodCameoData = NULL;
+			refresh = true;
+		}
+		if (refresh) {
 			out.superweapon_cameos.push_back(sw);
 		}
 	}
@@ -8055,7 +8111,7 @@ void Refresh_Retiring_Side_Pointers(RetiringSidePointers const & in)
 				a->Fetch_Normal_Image();
 				if (a->IsTheater) {
 					char fullname[_MAX_FNAME + _MAX_EXT];
-					_makepath(fullname, NULL, NULL, a->Name(), Theaters[theater].Suffix);
+					_makepath(fullname, NULL, NULL, a->Name(), Theater_Art_Suffix(a->Name(), theater));
 					a->ImageData = MFCD::Retrieve(fullname);
 				} else if (a->IsNewTheater && theater != THEATER_NONE) {
 					a->Load_Image(theater);
@@ -8069,7 +8125,7 @@ void Refresh_Retiring_Side_Pointers(RetiringSidePointers const & in)
 				o->Fetch_Normal_Image();
 				char fullname[_MAX_FNAME + _MAX_EXT];
 				if (o->IsTheater) {
-					_makepath(fullname, NULL, NULL, o->Graphic_Name(), Theaters[theater].Suffix);
+					_makepath(fullname, NULL, NULL, o->Graphic_Name(), Theater_Art_Suffix(o->Graphic_Name(), theater));
 				} else {
 					_makepath(fullname, NULL, NULL, o->Graphic_Name(), ".SHP");
 					if (theater != THEATER_NONE) {

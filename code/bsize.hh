@@ -43,6 +43,12 @@ enum BSizeType {
 	BSIZE_34,
 	BSIZE_64,
 	BSIZE_00,
+	BSIZE_24,		// Behind the last one of the original game: saves hold the numbers.
+	BSIZE_41,		// Long maritime / transit footprints (paired with BSIZE_14..BSIZE_26)
+	BSIZE_52,
+	BSIZE_62,
+	BSIZE_72,
+	BSIZE_27,
 
 	BSIZE_COUNT,
 	BSIZE_FIRST = 0,

@@ -263,6 +263,13 @@ class AnimTypeClass : public ObjectTypeClass
 		// Presentation-only flag indicating paired shadow frames occupy the second half (not saved or CRC'd).
 		bool IsShadow;
 
+		// Presentation-only flag: selects frame band from live IonStormClass::Weather_Readout (not saved or CRC'd).
+		bool IsWeatherForecast;
+
+		// Presentation-only flags: GPU CRT/LED static noise (screens) and ballast flicker (neon) under Ion/EMP (not saved or CRC'd).
+		bool IsScreenNoise;
+		bool IsNeonFlicker;
+
 		int DamageRate;
 		int ExplosionDamage;
 		bool HasExplicitMiddleFrames;

@@ -19,6 +19,8 @@
 #include "typelist.h"
 
 #include "empimmunity.h"
+#include "habitat.h"
+#include "wildrules.h"
 
 #include <optional>
 
@@ -468,6 +470,19 @@ class TechnoTypeClass : public ObjectTypeClass
 		 */
 		bool IsTertiaryIndependent;
 		int TertiaryArc;
+
+		/*
+		 * If the independent tertiary weapon is a contact weapon on the nose (TertiaryWhileMoving=,
+		 * tertiary.h), this flag will be true. TertiaryChewsWalls (TertiaryChewsWalls=) lists the wall
+		 * overlays it may work on, an enemy's, when nothing better is in reach.
+		 */
+		bool IsTertiaryWhileMoving;
+		TypeList<int> TertiaryChewsWalls;
+
+		// The kinds of ground a vehicle or infantry type is bound to (Habitat=, HabitatRange=, HabitatStorm=; habitat.h).
+		Habitat::Terms HabitatTerms;
+		// What an animal does (WildBehavior= and the keys beside it; wildrules.h, wildlife.h).
+		WildRules::Traits WildTraits;
 
 		/*
 		 * If this object cannot be harmed by another object of its own type and house, then

@@ -354,20 +354,22 @@ inline UnitArchetype Classify_Archetype(UnitProfile const & p)
 	if (p.IsMech || Equals_Any_ICase(p.IniName, {"MMCH", "SMECH", "JUGG", "REAPER", "DEFENDER"})) {
 		return UnitArchetype::SpriteWalker;
 	}
-	if (p.IsHover || Equals_Any_ICase(p.IniName, {"HVR", "LPST", "NLPST"})) {
+	if (p.IsHover || Equals_Any_ICase(p.IniName, {"HVR", "LPST", "NLPST", "TKTAXI", "TKSHTL"})) {
 		return UnitArchetype::Hovercraft;
 	}
 	if (p.IsSubterranean || Equals_Any_ICase(p.IniName, {"SUBTANK", "SAPC"})) {
 		return UnitArchetype::Subterranean;
 	}
 	if (Equals_Any_ICase(p.IniName, {"4TNK", "TD4TNK", "TD2TNK", "TD1TNK", "TTNK", "HARV", "MCV", "NMCV",
-		"SONIC", "STNK", "ART2", "TDARTY", "TDMLRS", "TDM113", "TDFTNK", "WEED", "REPAIR", "FV", "APC", "TRAM", "ICBM"})) {
+		"SONIC", "STNK", "ART2", "TDARTY", "TDMLRS", "TDM113", "TDFTNK", "WEED", "REPAIR", "FV", "APC", "TRAM", "ICBM",
+		"TKCLNR", "TKMAIV"})) {
 		return UnitArchetype::HeavyArmor;
 	}
 	if (p.IsHarvester || p.IsMCV) {
 		return UnitArchetype::HeavyArmor;
 	}
-	if (Equals_Any_ICase(p.IniName, {"BGGY", "BIKE", "PICK", "CAR", "TDJEEP", "BUS", "TRUCK", "TRUCKA", "TRUCKB", "AMBU", "COP", "4X4"})) {
+	if (Equals_Any_ICase(p.IniName, {"BGGY", "BIKE", "PICK", "CAR", "TDJEEP", "BUS", "TRUCK", "TRUCKA", "TRUCKB", "AMBU", "COP", "4X4",
+		"TKKBOX", "TKKOBV", "TKKTR", "TKSHOB", "TKAMBU", "TKKEI", "TKDELV", "TKSEDN", "TKHATC", "TKMPV", "TKCPEX", "TKCVAN", "TKCROS"})) {
 		return UnitArchetype::LightWheeled;
 	}
 	if (p.IsWheeled && !p.IsTracked && (p.Strength <= 0 || p.Strength <= 260) && p.SpeedVal >= 8) {
@@ -386,7 +388,7 @@ inline TurretDetachmentSpec Evaluate_Turret_Detachment(UnitProfile const & p, Un
 	}
 
 	bool const known_turreted = Equals_Any_ICase(p.IniName,
-		{"4TNK", "TD4TNK", "TD2TNK", "TD1TNK", "TTNK", "SONIC", "TDMLRS", "FV", "HVR", "TDJEEP", "MMCH", "JUGG"});
+		{"4TNK", "TD4TNK", "TD2TNK", "TD1TNK", "TTNK", "SONIC", "TDMLRS", "FV", "HVR", "TDJEEP", "MMCH", "JUGG", "TKCLNR", "TKMAIV"});
 	bool const known_barreled = Equals_Any_ICase(p.IniName,
 		{"4TNK", "TD4TNK", "TD2TNK", "TD1TNK", "TTNK", "MMCH", "JUGG"});
 	bool const has_turret = p.HasVoxelTurret || p.HasShapeTurret || p.HasIfvTurret || p.HasTurretFlag || known_turreted;

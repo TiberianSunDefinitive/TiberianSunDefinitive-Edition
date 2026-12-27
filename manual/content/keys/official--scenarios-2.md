@@ -18,6 +18,4 @@ Marked official, the pass draws from waypoint `0` onward for as many as there ar
 
 A house left over once the eligible waypoints have all been taken starts on a random cell of open ground, found as the scenario finishes loading.
 
-:::danger[A map that cannot host a starting position hangs the load]
-Each open-ground position is searched for until the search succeeds. On a map where no cell can take a starting position the search never ends and the scenario never finishes loading.
-:::
+The search ends after 400 tries, counted over all such houses together, and [`RankedRandomStartPositions=yes`](/keys/rankedrandomstartpositions/) puts a limit of its own in place of that. A house it finds no cell for starts at the center of the map.

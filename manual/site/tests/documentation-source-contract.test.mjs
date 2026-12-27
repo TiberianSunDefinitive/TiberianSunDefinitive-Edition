@@ -76,7 +76,9 @@ test('Drop pod directions retain their hard-coded airborne and landing-art mappi
 		droppod,
 		'int STDMETHODCALLTYPE DropPodLocomotionClass::Drawing_Code(void)',
 	);
-	assert.match(drawingCode, /Direction\s*%\s*2/);
+	const vehDropPod = source('code/vehdroppod.h');
+	assert.match(drawingCode, /VehDropPod::Drawing_Frame\(Direction,\s*is_vehicle\)/);
+	assert.match(vehDropPod, /dir\s*%\s*2u/);
 	assertOrdered(infantry, [
 		'MFCD::Retrieve("POD.SHP")',
 		'Locomotion->Drawing_Code()',
@@ -143,7 +145,7 @@ test('Drop pod superweapon placement draws on one shared 3-per-passenger attempt
 		/int count = Random_Pick\(Rule->DropPodInfantryMinimum, Rule->DropPodInfantryMaximum\);/,
 	);
 	assert.match(dropPods, /int attempts = 3 \* count;/);
-	assert.match(dropPods, /while \(toplace && attempts--\)/);
+	assert.match(dropPods, /while \(toplace > 0 && attempts--\)/);
 });
 
 test('Find_Or_Make reserves the none aliases as null before the registry lookup', () => {
@@ -185,9 +187,9 @@ test('Building main-shape Image is additive to the inherited ObjectType Image re
 	);
 	assertOrdered(fetchImage, [
 		'ArtINI.Get_String(Graphic_Name(), "Image", "", buffer, sizeof(buffer));',
-		'if (strlen(buffer)) {',
-		'_makepath(fullname, NULL, NULL, buffer, ext);',
-		'_makepath(fullname, NULL, NULL, Graphic_Name(), ext);',
+		'char const * const image = strlen(buffer) ? buffer : Graphic_Name();',
+		'_makepath(fullname, NULL, NULL, image, (!IsTheater || theater == THEATER_NONE) ? ".SHP" : Theater_Art_Suffix(image, theater));',
+		'ObjectTypeClass::Theater_Naming_Convention(fullname, theater);',
 		'strncpy(TheaterImageFile, fullname, sizeof(TheaterImageFile) - 1);',
 	], 'Building main-shape selection');
 	assert.doesNotMatch(fetchImage, /\bGraphicName\s*=/);
@@ -395,7 +397,7 @@ test('A campaign spawn writes the game its own state and nothing more', () => {
 		'Scen->Campaign = (CampaignType)SpawnConfig.CampaignID;',
 		'new (&Environment) EnvironmentClass;',
 		'Environment.Globals[index] = val;',
-	], 'a campaign launch lands in the game’s own state');
+	], 'a campaign launch lands in the gameâ€™s own state');
 
 	assertOrdered(functionBody(source('code/init.cpp'), 'bool Select_Game(bool )'), [
 		'Spawner_Is_Active() ? Scen->Campaign : CAMPAIGN_NONE',
@@ -511,13 +513,18 @@ function definitionFrom(text, signature) {
 }
 
 test('An out-of-sync frame is reported before the players are asked to decide', () => {
-	assertOrdered(definitionFrom(source('code/queue.cpp'), 'static int Execute_DoList(int max_houses, HousesType base_house,'), [
+	const queue = source('code/queue.cpp');
+	assertOrdered(definitionFrom(queue, 'static int Execute_DoList(int max_houses, HousesType base_house,'), [
 		'Report_Out_Of_Sync(mismatches, mismatch_count, CRC, ARRAY_SIZE(CRC));',
 		'Multiplayer_Load_Is_Pending()',
-		'DesyncDialog.Run()',
-		'Destroy_Connection(id, -1);',
-		'Sign_Off_Match();',
+		'Out_Of_Step_Screen()',
 	], 'the report describes the frame before any decision changes the session');
+	const screen = 'static RetcodeType Out_Of_Step_Screen(void)';
+	assertOrdered(functionBody(definitionFrom(queue, screen), screen), [
+		'DesyncDialog.Run()',
+		'Sign_Off_Match();',
+		'Drop_Note_Absent(seat, SEAT_LEFT);',
+	], 'the players decide on one screen, and those who are out of step leave through the drop agreement');
 });
 
 test('A multiplayer load replaces the match around the seats it keeps', () => {

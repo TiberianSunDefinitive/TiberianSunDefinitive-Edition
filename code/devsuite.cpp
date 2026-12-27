@@ -453,19 +453,20 @@ namespace DevSuite
 			CheckRunner r("DropCut");
 
 			r.Assert(DropCut::Elect_Master(DropCut::Bit(0) | DropCut::Bit(1) | DropCut::Bit(2), DropCut::Bit(0)) == 1, "Elect_Master skips excluded");
-			r.Assert(DropCut::Choose_Victim(0, 1, 2, 2, 0, 0) == 1, "master is never victim");
+			DropCut::Wait const waits[] = {{0, false, true, 100}, {1, true, false, 120}};
+			r.Assert(DropCut::Choose_Blocker(waits) == 1, "a silent player before one who is slow");
 
 			DropCut::Arbiter arb;
 			std::uint32_t const roster = DropCut::Bit(0) | DropCut::Bit(1) | DropCut::Bit(2);
-			r.Assert(arb.Open(1, 0), "arbiter opens suspect");
-			arb.Note(1, 0, false, false, 160, 30);
-			arb.Note(1, 2, true, false, 166, 32);
-			auto v = arb.Decide(1, roster, 0u, 0, DropCut::GRACE_MS);
-			r.Assert(v && v->Victim == 1 && v->CutFrame == 166 && v->Count == 32 && DropCut::Removal_Frame(v->CutFrame) == 167, "consensus cut-off");
+			r.Assert(arb.Open(1, false, 0), "arbiter opens suspect");
+			arb.Note(1, 0, false, 160, 30);
+			arb.Note(1, 2, true, 166, 32);
+			auto v = arb.Decide(1, roster, DropCut::Evidence::SILENT, DropCut::GRACE_MS);
+			r.Assert(v && v->Suspect == 1 && v->Goes && arb.Peek(1)->Frame == 166 && DropCut::Removal_Frame(166) == 167, "a silent player goes");
 
-			DropCut::Cut cut{1, 166, 32, 31, 1000};
-			r.Assert(DropCut::Check_Relay(&cut, 2, 32, 166, true) == DropCut::RelayResult::ACCEPT, "valid relay accepted");
-			r.Assert(DropCut::Check_Relay(&cut, 2, 32, 167, true) == DropCut::RelayResult::BEYOND_FRAME, "post-cutoff relay refused");
+			DropCut::Gathering<int> kept;
+			kept.Note(1, 0, 31, 32, 7);
+			r.Assert(kept.From(1, 32, DropCut::Bit(0)) != NULL && kept.From(1, 32, DropCut::Bit(2)) == NULL, "a kept command counts for its giver");
 
 			return(r.Finish(Read_Host_Ms(cfg) - t0));
 		}

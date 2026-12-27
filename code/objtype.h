@@ -22,6 +22,7 @@
 #include "voc.hh"
 
 template<class T> class DynamicVectorClass;
+class LightConvertClass;
 
 /***************************************************************************
 **	This the the common base class of game objects. Since these values
@@ -196,6 +197,13 @@ class ObjectTypeClass : public AbstractTypeClass
 		VoxelIndexClass WaterVoxelIndex;
 		VoxelIndexClass NoSpawnVoxelIndex;
 
+		/*
+		 * Was this type's picture made for the ground colors of another theater? This is found
+		 * out once for every theater loaded, when Ground_Drawer first needs it, and not saved.
+		 */
+		mutable int BorrowedArtLoad = -1;
+		mutable bool IsArtBorrowed = false;
+
 		//--------------------------------------------------------------------
 		ObjectTypeClass(char const * ininame = NULL);
 		virtual ~ObjectTypeClass() override;
@@ -233,6 +241,8 @@ class ObjectTypeClass : public AbstractTypeClass
 		void Theater_Naming_Convention(char * name, TheaterType theater) const;
 		void const * Fetch_Temperate_Fallback(char const * fullname, TheaterType theater, bool demand_load, char * out_temperate = NULL, int out_size = 0, bool allow_loose = false) const;
 		void const * Retrieve_With_Temperate_Fallback(char const * fullname, TheaterType theater, bool allow_loose = false) const;
+		LightConvertClass * Ground_Drawer(LightConvertClass * drawer) const;
+		bool Is_Ground_Art_Borrowed(void) const;
 
 		static void Clear_Voxel_Indexes(void);
 

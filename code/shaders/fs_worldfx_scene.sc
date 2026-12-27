@@ -13,9 +13,8 @@ $input v_color0, v_texcoord0, v_texcoord1
  * v_texcoord1.x = kind, .w = depth (z-buffer units of the world pass).
  *  0  gain:  dst * (1 + rgb), drawn with (DST_COLOR, ONE): the laser wave's red gain.
  *  1  sonic: texcoord0 = (TacticalRect.X - point.X, TacticalRect.Y - point.Y), y = WaveEC,
- *            z = column step + 1 + 3 * (row step + 1). WaveClass::Set_Sonic_Pixel: the pixel
- *            is lifted from count strides along the direction (if inside the view) and its
- *            green and blue raised by (110 + 8 * amplitude) / 256.
+ *            z = column step + 1 + 3 * (row step + 1). Refract the scene along the wave.
+ *            The combat pass supplies the colour of the pressure fronts.
  *  5  heat shimmer, 6 shock ring, 7 atmosphere, 8 standing bend: see their branches below.
  *  2  camouflage: texcoord0 = unit bounds top left (composite pixels), y z = its size;
  *            v_color0 = (phase, distortion strength, chromatic aberration, sweep progress).
@@ -31,6 +30,7 @@ SAMPLER2D(s_fxDepth, 1);
 SAMPLER2D(s_fxTable, 2);
 SAMPLER2D(s_fxAtlas, 3);
 SAMPLER2D(s_fxWorld, 5);
+SAMPLER2D(s_fxAir, 6);		// The fliers' depth (gpusprite.h GpuSprite_Set_Air_Cover), of the world depth's extent; read by kind 5 alone.
 uniform vec4 u_fxView;
 uniform vec4 u_fxCopy;
 uniform vec4 u_fxTable;		// z: 1 / sprite atlas size (kind 3).
@@ -70,8 +70,19 @@ uniform vec4 u_fxGroup[33];
  *   [12] the storm's colour where it is greenest (a multiply per channel at luma 1), share of the aurora's colour held back on bright ground
  *   [13] the storm's colour where it is most amber, how far toward it the colour is at the least
  *   [14] topographic fog height mix (0..1), depth bias, z pixels per lepton, fog height span (leptons)
+ *   [15] moonlight added for each part of brightness the picture has (atmosphere.h MoonLiftLook), 1 over the brightness [17] ends at
+ *   [16] the brightness where it begins to be less and where none is added, and the same two for how coloured a place is
+ *   [17] a theatre's own storm (stormlight.h SplitLook): the light of its sky at luma 1, its share (0 none)
+ *   [18] its shadow, how much of its own colour the picture gives up
+ *   [19] the brightness from which on something is lit and from which on fully, gain of the light, gain of strong colours
+ *   [20] coastal color-space: rich linear fog (0 off .. 1), selective vibrance, Blue->Yellow olive shift, valley fog mult
+ *   [21] backlit/sunlit upper fog scatter colour (rgb), ridge fog floor
+ *   [22] 3D colour-grading LUT (colorlut.h): strength (0 off .. 1), cube size (16), neon/emissive protect (0..1), wet asphalt contrast (0..1)
  */
-uniform vec4 u_fxAtmos[15];
+uniform vec4 u_fxAtmos[23];
+#ifndef FX_MUTANT_FIELD
+SAMPLER2D(s_fxLut, 7);
+#endif
 #ifndef FX_MUTANT
 /*
  * Ground light of the Temperate and Desert environments (atmosdemo.h Ground_Params); zero draws nothing:
@@ -225,6 +236,24 @@ float Atmos_In_Map(vec2 at)
 }
 
 #ifndef FX_MUTANT_FIELD
+// Trilinear 2D-strip 3D LUT lookup (256x16 for size 16: slice z spans [z*sz .. (z+1)*sz-1], half-texel inset prevents slice bleed).
+vec3 Sample_Lut3D(vec3 rgb, float sz)
+{
+	vec3 c = clamp(rgb, 0.0, 1.0);
+	float z = c.b * (sz - 1.0);
+	float z0 = floor(z);
+	float z1 = min(z0 + 1.0, sz - 1.0);
+	float fz = z - z0;
+	float inv_sz = 1.0 / max(sz, 1.0);
+	float u_in = (c.r * (sz - 1.0) + 0.5) * inv_sz;
+	float v = (c.g * (sz - 1.0) + 0.5) * inv_sz;
+	vec3 s0 = texture2DLod(s_fxLut, vec2((z0 + u_in) * inv_sz, v), 0.0).rgb;
+	vec3 s1 = texture2DLod(s_fxLut, vec2((z1 + u_in) * inv_sz, v), 0.0).rgb;
+	return mix(s0, s1, fz);
+}
+#endif
+
+#ifndef FX_MUTANT_FIELD
 vec3 Atmos(vec3 c, vec2 at)
 {
 	if (u_fxAtmos[4].w < 0.5) {
@@ -313,6 +342,40 @@ vec3 Atmos(vec3 c, vec2 at)
 		float tox = smoothstep(u_fxGround[2].w, u_fxGround[2].w + 0.18, pn) * u_fxGround[3].w * (1.0 - 0.5 * smoothstep(0.45, 0.90, pl));
 		c *= mix(vec3(1.0, 1.0, 1.0), mix(vec3(1.0, 1.0, 1.0), u_fxGround[2].rgb, clamp(tox, 0.0, 1.5)), u_fxGround[0].w);
 	}
+	float pnw_rich = u_fxAtmos[20].x;
+	float pnw_tib = 0.0;
+	if (pnw_rich > 0.0) {
+		float pnw_lum = dot(c, vec3(0.299, 0.587, 0.114));
+		float pnw_hi = max(c.r, max(c.g, c.b));
+		float pnw_lo = min(c.r, min(c.g, c.b));
+		float pnw_sat = pnw_hi - pnw_lo;
+		pnw_tib = clamp(
+			smoothstep(0.08, 0.21, c.g - max(c.r, c.b)) * smoothstep(0.22, 0.44, pnw_lum) +
+			smoothstep(0.06, 0.18, c.b - max(c.r, c.g)) * smoothstep(0.16, 0.38, pnw_lum),
+			0.0, 1.0);
+		float pnw_keep = clamp(pnw_tib + smoothstep(0.32, 0.54, pnw_sat) * 0.65, 0.0, 1.0);
+		vec3 clin = c * c;
+		vec3 over = max(clin - vec3(0.65, 0.65, 0.65), vec3(0.0, 0.0, 0.0));
+		clin = clin - over * (0.28 * pnw_rich * (1.0 - 0.70 * pnw_tib)) / (vec3(1.0, 1.0, 1.0) + over * 2.0);
+		float vib = u_fxAtmos[20].y * pnw_rich;
+		if (abs(vib) > 0.001) {
+			float llin = dot(clin, vec3(0.2126, 0.7152, 0.0722));
+			float chroma_room = (vib > 0.0) ? (1.0 - smoothstep(0.18, 0.55, pnw_sat)) * (1.0 - pnw_keep) : (1.0 - 0.85 * pnw_tib);
+			clin = max(mix(vec3(llin, llin, llin), clin, 1.0 + vib * chroma_room), vec3(0.0, 0.0, 0.0));
+		}
+		float olive = u_fxAtmos[20].z * pnw_rich;
+		if (olive > 0.001) {
+			float mid_w = smoothstep(0.05, 0.25, pnw_lum) * (1.0 - smoothstep(0.60, 0.90, pnw_lum)) * (1.0 - pnw_keep);
+			clin *= mix(vec3(1.0, 1.0, 1.0), vec3(1.06, 1.03, 0.82), olive * 0.55 * mid_w);
+		}
+		c = sqrt(max(clin, vec3(0.0, 0.0, 0.0)));
+	}
+	if (u_fxAtmos[15].g > 0.0) {
+		float moon_l = dot(c, vec3(0.299, 0.587, 0.114));
+		float moon_c = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+		c += u_fxAtmos[15].rgb * (min(moon_l, u_fxAtmos[16].x) * clamp((u_fxAtmos[16].y - moon_l) / (u_fxAtmos[16].y - u_fxAtmos[16].x), 0.0, 1.0)
+			* (1.0 - smoothstep(u_fxAtmos[16].z, u_fxAtmos[16].w, moon_c)));
+	}
 #endif
 	if (u_fxAtmos[2].y > 0.0) {
 		// Banks drifting slowly over the map: fixed to the ground, without a period.
@@ -324,8 +387,10 @@ vec3 Atmos(vec3 c, vec2 at)
 		}
 #ifdef FX_MUTANT
 		float haze_mod = mix(0.95, 1.05, n);
+		float h_k = 0.0;
 #else
-		float haze_mod = mix(0.7, 1.2, n);
+		float haze_mod = mix(mix(0.7, 1.2, n), mix(0.65, 1.32, n), pnw_rich);
+		float h_k = 0.0;
 #endif
 		if (u_fxAtmos[14].x > 0.0 && u_fxAtmos[14].z > 0.0001) {
 			float fdepth = texture2DLod(s_fxDepth, (at + 0.5) * u_fxCopy.xy, 0.0).r;
@@ -333,11 +398,33 @@ vec3 Atmos(vec3 c, vec2 at)
 				float fkey = floor(fdepth * 65535.0 + 0.125);
 				float fgrow = 32768.0 + u_fxAtmos[14].y - fkey;
 				float h_lep = max((fgrow - at.y) / max(u_fxAtmos[14].z, 0.0001), 0.0);
-				float h_k = clamp(h_lep / max(u_fxAtmos[14].w, 1.0), 0.0, 1.0);
+				h_k = clamp(h_lep / max(u_fxAtmos[14].w, 1.0), 0.0, 1.0);
+#ifndef FX_MUTANT
+				float h_lo = mix(1.30, u_fxAtmos[20].w, pnw_rich);
+				float h_hi = mix(0.45, u_fxAtmos[21].w, pnw_rich);
+				haze_mod *= mix(1.0, mix(h_lo, h_hi, h_k), u_fxAtmos[14].x);
+#else
 				haze_mod *= mix(1.0, mix(1.30, 0.45, h_k), u_fxAtmos[14].x);
+#endif
 			}
 		}
-		c = mix(c, u_fxAtmos[3].rgb, clamp(u_fxAtmos[2].y * haze_mod, 0.0, 0.62));
+		vec3 plain_fog = mix(c, u_fxAtmos[3].rgb, clamp(u_fxAtmos[2].y * haze_mod, 0.0, 0.62));
+#ifndef FX_MUTANT
+		if (pnw_rich > 0.0) {
+			float f_lum = dot(c, vec3(0.299, 0.587, 0.114));
+			float f_hi = max(c.r, max(c.g, c.b));
+			float f_sat = f_hi - min(c.r, min(c.g, c.b));
+			float neon_punch = smoothstep(0.22, 0.50, f_sat) * smoothstep(0.28, 0.62, f_hi) * u_fxAtmos[22].z;
+			float em_punch = clamp(pnw_tib + smoothstep(0.68, 0.94, f_lum) * smoothstep(0.18, 0.45, f_sat) + neon_punch * 0.85, 0.0, 1.0);
+			float punch_share = mix(0.45, 0.68, u_fxAtmos[22].z);
+			float density = clamp(u_fxAtmos[2].y * haze_mod, 0.0, 0.62) * (1.0 - punch_share * em_punch);
+			float scatter_k = clamp(0.55 * h_k + 0.45 * smoothstep(0.22, 0.65, f_lum), 0.0, 1.0);
+			vec3 fog_col = mix(u_fxAtmos[3].rgb, u_fxAtmos[21].rgb, scatter_k);
+			float trans = exp(-density * 1.35);
+			plain_fog = mix(plain_fog, sqrt(max(c * c * trans + fog_col * fog_col * (1.0 - trans), vec3(0.0, 0.0, 0.0))), pnw_rich);
+		}
+#endif
+		c = plain_fog;
 	}
 	if (u_fxAtmos[5].x > 0.0) {
 		/*
@@ -359,6 +446,18 @@ vec3 Atmos(vec3 c, vec2 at)
 		}
 		vec3 storm_rgb = mix(u_fxAtmos[12].rgb, u_fxAtmos[13].rgb, mix(u_fxAtmos[13].w, 1.0, warm));
 		c *= mix(vec3(1.0, 1.0, 1.0), storm_rgb, u_fxAtmos[5].w);
+		if (u_fxAtmos[17].w > 0.0) {
+			// Crystals and the colours of the houses are stronger than any plant's: they keep theirs.
+			float sl = dot(c, vec3(0.299, 0.587, 0.114));
+			float hi_c = max(c.r, max(c.g, c.b));
+			float strong = smoothstep(0.08, 0.21, c.g - max(c.r, c.b)) * smoothstep(0.22, 0.44, sl) + smoothstep(0.10, 0.20, c.b - max(c.r, c.g)) * smoothstep(0.12, 0.30, sl)
+				+ smoothstep(0.30, 0.50, hi_c - min(c.r, min(c.g, c.b)));
+			float lit = smoothstep(u_fxAtmos[19].x, u_fxAtmos[19].y, sl);
+			float held = sl * u_fxAtmos[19].z * u_fxAtmos[15].w;
+			held *= held;
+			vec3 parted = mix(c, vec3(sl, sl, sl), u_fxAtmos[18].w) * mix(u_fxAtmos[18].rgb, u_fxAtmos[17].rgb * (u_fxAtmos[19].z / sqrt(sqrt(1.0 + held * held))), lit);
+			c = mix(c, mix(parted, c * u_fxAtmos[19].w, clamp(strong, 0.0, 1.0)), u_fxAtmos[17].w);
+		}
 		float inside = Atmos_In_Map(at);
 		if (inside > 0.0 && (u_fxAtmos[7].w > 0.0 || u_fxAtmos[5].z > 0.0)) {
 			// The aurora and the flash in the sky are light on what is there: mostly a multiple of the picture's own colour.
@@ -370,6 +469,7 @@ vec3 Atmos(vec3 c, vec2 at)
 			vec2 sd = (at - u_fxAtmos[11].zw) * vec2(1.0, 2.0) * (1.0 / 1200.0);
 			float surge = u_fxAtmos[8].y * exp(-dot(sd, sd));
 			vec3 light = Aurora_Light(g, u_fxAtmos[8].x, surge, warm, wash) * u_fxAtmos[7].w;
+			light = mix(light, u_fxAtmos[17].rgb * dot(light, vec3(0.299, 0.587, 0.114)), u_fxAtmos[17].w);
 			if (u_fxAtmos[5].z > 0.0) {
 				vec2 d = (at - u_fxAtmos[6].xy) * vec2(1.0, 2.0) / 600.0;
 				light += u_fxAtmos[7].rgb * (0.30 * u_fxAtmos[5].z * exp(-2.0 * dot(d, d)) * (0.5 + 0.5 * wash));
@@ -388,6 +488,20 @@ vec3 Atmos(vec3 c, vec2 at)
 			float glow = 0.24 * u_fxAtmos[5].z * exp(-1.8 * dot(d, d)) * inside;
 			c += (c * 0.65 + vec3(0.18, 0.18, 0.18)) * u_fxAtmos[7].rgb * glow;
 		}
+	}
+	float lut_k = u_fxAtmos[22].x;
+	if (lut_k > 0.001) {
+		vec3 lut_c = Sample_Lut3D(c, u_fxAtmos[22].y);
+		c = mix(c, lut_c, lut_k);
+	}
+#ifdef FX_MUTANT
+	float dither_k = lut_k;
+#else
+	float dither_k = max(pnw_rich, lut_k);
+#endif
+	if (dither_k > 0.0) {
+		float dn = dither_k * (fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+		c = max(c + vec3(dn, dn, dn), vec3(0.0, 0.0, 0.0));
 	}
 	return min(c, vec3(1.0, 1.0, 1.0));
 }
@@ -536,8 +650,7 @@ void main()
 		if (src.x >= 0.0 && src.y >= 0.0 && src.x < u_fxCopy.z && src.y < u_fxCopy.w) {
 			c = Scene_At(src);
 		}
-		float mult = (110.0 + 8.0 * amp) / 256.0;
-		gl_FragColor = vec4(c.r, min(c.g * (1.0 + mult), 1.0), min(c.b * (1.0 + mult), 1.0), 1.0);
+		gl_FragColor = vec4(c, 1.0);
 		return;
 	}
 
@@ -619,11 +732,14 @@ void main()
 		// Heat shimmer (gpupost.h GpuPost_Fx_Scene_Heat, docs/gpu_combat_effects.md): the picture
 		// behind a fire, an exhaust or a fresh blast wavers by at most a few pixels, rising.
 		// texcoord0 = offset in radii, y = strength (pixels), z = rise speed (radians per second);
-		// colour = (clock in seconds, seed, unused, unused). Whole-pixel fetches, clamped to the view.
+		// colour = (clock in seconds, seed, depth among the fliers, 1 when it is a flier's own). Whole-pixel fetches, clamped to the view.
 		vec2 q = v_texcoord0;
 		float d2 = dot(q, q);
 		if (d2 >= 1.0) {
 			discard;
+		}
+		if (v_color0.a > 0.5 && !((floor(v_color0.b + 0.5) + 0.25) / 65535.0 < texture2DLod(s_fxAir, (at + 0.5) * u_fxCopy.xy, 0.0).r)) {
+			discard;	// Under the machine it comes out of.
 		}
 		float fall = (1.0 - d2) * (1.0 - d2);
 		float tt = v_color0.r;

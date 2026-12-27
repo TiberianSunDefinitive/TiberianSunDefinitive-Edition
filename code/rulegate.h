@@ -263,4 +263,12 @@ namespace RuleGate
 	// strip above the selection bar that can disembark a specific passenger through EJECT_PASSENGER
 	// (passengerroster.h).
 	inline bool Selective_Passenger_Eject(void) { return(Rulesets::Is_Definitive()); }
+
+	// Deterministic, interactive urban pedestrian civilians that react to combat, blasts, railguns,
+	// sonic waves, building collapses, crushers, and Tiberium without claiming cell occupancy (simcrowd.h).
+	inline bool Interactive_Crowds(void) { return(Rulesets::Is_Definitive()); }
+
+	// Deterministic ambient urban road vehicles and emergency responders (Police, Firefighters,
+	// Ambulances, and optional Tiberium Sweepers) synced on Definitive urban maps (roadtraffic.h).
+	inline bool Urban_Road_Traffic(void) { return(Rulesets::Is_Definitive()); }
 }

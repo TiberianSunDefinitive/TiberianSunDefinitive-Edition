@@ -8,12 +8,18 @@ import { referenceRowsForFile } from '../../../lib/data';
 import { sectionSelectorKey } from '../../../lib/section-selector.mjs';
 
 const rows = referenceRowsForFile('theater control file');
-const general = rows.filter((row) => sectionSelectorKey(row.scope.section) === 'literal:General');
-const tileSets = rows.filter((row) => sectionSelectorKey(row.scope.section) === 'identifier:tile-set');
-if (rows.length !== 89 || general.length !== 70 || tileSets.length !== 19) {
-	throw new Error(
-		`Theater control reference expected 89 scopes (70 General, 19 TileSet); found ${rows.length} (${general.length} General, ${tileSets.length} TileSet)`,
-	);
+const sections = [
+	{ id: 'general', label: 'General', selector: 'literal:General',
+	  description: 'Global indexes identify theater tile sets used for terrain transitions, roads, cliffs, bridges, tunnels, and related map structures.' },
+	{ id: 'tile-set-id', label: '<TileSet ID>', selector: 'identifier:tile-set',
+	  description: 'Each TileSet section defines its file stem, tile range, placement flags, and theater transitions.' },
+	{ id: 'gas-vents', label: 'GasVents', selector: 'literal:GasVents' },
+	{ id: 'look', label: 'Look', selector: 'literal:Look' },
+	{ id: 'ambience', label: 'Ambience', selector: 'literal:Ambience' },
+];
+const selectors = new Set(rows.map((row) => sectionSelectorKey(row.scope.section)));
+if (selectors.size !== sections.length || sections.some(({ selector }) => !selectors.has(selector))) {
+	throw new Error('Theater control sections do not match the sections read by the engine');
 }
 ---
 
@@ -24,13 +30,13 @@ if (rows.length !== 89 || general.length !== 70 || tileSets.length !== 19) {
 	]} />
 	<p class="ots-lede">Settings read from the active theater's control INI file.</p>
 
-	<h2 id="general"><code>[General]</code></h2>
-	<p>Global indexes identify theater tile sets used for terrain transitions, roads, cliffs, bridges, tunnels, and related map structures.</p>
-	<FileReferenceTable file="theater control file" section="literal:General" />
-
-	<h2 id="tile-set-id"><code>{'[<TileSet ID>]'}</code></h2>
-	<p>Each TileSet section defines its file stem, tile range, placement flags, and theater transitions.</p>
-	<FileReferenceTable file="theater control file" section="identifier:tile-set" />
+	{sections.map(({ id, label, selector, description }) => (
+		<>
+			<h2 id={id}><code>[{label}]</code></h2>
+			{description && <p>{description}</p>}
+			<FileReferenceTable file="theater control file" section={selector} />
+		</>
+	))}
 
 	<Feedback title="Theater controls" path="/reference/theater-controls/" />
 </StarlightPage>

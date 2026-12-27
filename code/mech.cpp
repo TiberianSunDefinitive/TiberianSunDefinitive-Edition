@@ -19,6 +19,7 @@
 #include "globals.h"
 #include "house.h"
 #include "inline.h"
+#include "ion.h"
 #include "moverecovery.h"
 #include "overtype.h"
 #include "partsys.h"
@@ -28,6 +29,7 @@
 #include "tactical.h"
 #include "unit.h"
 #include "tube.h"
+#include "vehicledynamics.h"
 
 #include "layer.hh"
 
@@ -369,7 +371,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 				LinkedTo->IsPlanningToLook = true;
 			}
 
-			if (LinkedTo->Path[1] == FACING_COUNT && what_cell->Has_Tunnel() && !what_cell->Can_Enter_Tunnel(LinkedTo)) {
+			if (LinkedTo->Is_Tunnel_Shut(*what_cell)) {
 				LinkedTo->Stop_Movement_Animation();
 				LinkedTo->Set_Speed(0);
 				LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
@@ -677,6 +679,34 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 		LinkedTo->Set_Speed(1.0);
 
 		int speed = LinkedTo->Current_Speed();
+		if (Rule != NULL && Rule->IsVehicleDynamics && LinkedTo->RTTI == RTTI_UNIT && !LinkedTo->IsTethered) {
+			int const grade_delta = Map.Get_Height_GL(HeadToCoord) - Map.Get_Height_GL(LinkedTo->PositionCoord);
+			int wetness = 0;
+			int snow = 0;
+			if (IonStormClass::Weather_Is_Active()) {
+				wetness = IonStormClass::Sim_Wetness();
+				snow = IonStormClass::Sim_Snow_Cover();
+			}
+			VehicleDynamics::SurfaceKind surf = VehicleDynamics::SurfaceKind::Clear;
+			if (LinkedTo->IsOnBridge) {
+				surf = VehicleDynamics::SurfaceKind::Road;
+			} else {
+				LandType const land = Map[LinkedTo->PositionCoord].Land_Type();
+				if (land == LAND_ROAD || land == LAND_TUNNEL) {
+					surf = VehicleDynamics::SurfaceKind::Road;
+				} else if (land == LAND_ICE) {
+					surf = VehicleDynamics::SurfaceKind::Ice;
+				} else if (land == LAND_ROUGH || land == LAND_BEACH || land == LAND_WEEDS) {
+					surf = VehicleDynamics::SurfaceKind::Rough;
+				} else if (wetness > 250 || snow > 250) {
+					surf = VehicleDynamics::SurfaceKind::MudOrSnow;
+				}
+			}
+			int const mu_q8 = VehicleDynamics::Surface_Friction_Q8(surf, wetness, snow);
+			bool const heavy_walker = (LinkedTo->TClass != NULL && LinkedTo->TClass->Weight >= 4.0f);
+			int const pm = VehicleDynamics::Mech_Speed_Permille(LinkedTo->TotalFramesWalked, grade_delta, mu_q8, heavy_walker);
+			speed = std::max(1, (speed * pm + 500) / 1000);
+		}
 
 		// The hull turns rear first while reversing; the step itself still goes toward the cell.
 		DirType desired_facing = ::Direction(LinkedTo->Center_Coord(), HeadToCoord);

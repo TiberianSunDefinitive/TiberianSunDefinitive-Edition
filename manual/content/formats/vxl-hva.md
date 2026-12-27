@@ -34,21 +34,19 @@ An ObjectType marked [`Voxel=yes`](/keys/voxel/) fetches its whole set at once, 
 | `<Image ID>BARL` | The same condition as the turret |
 | `<Image ID>W` | The type is a UnitType without a turret whose ID is exactly `APC` |
 
-Only the `.VXL` decides whether a piece is looked for at all. Once one is present its `.HVA` is opened whether or not it exists. Within this set, a model with no motion file beside it counts as a piece that failed rather than as a piece without motion; the shape-drawn case below is fetched by a separate routine that records no failure.
+Only the `.VXL` decides whether a piece is looked for at all. Once one is present its `.HVA` is opened whether or not it exists. Within this set, a model with no motion file beside it counts as a piece that failed rather than as a piece without motion.
 
 A UnitType that is drawn from shapes rather than voxels still picks up `<Image ID>TUR` and `<Image ID>BARL` when it has a turret and its shape artwork loaded. A building takes its voxel turret and barrel from a base name of its own instead of from its Image ID; [`TurretAnimIsVoxel`](/keys/turretanimisvoxel/) and [`VoxelBarrelFile`](/keys/voxelbarrelfile/) cover how that name is arrived at. A voxel animation type loads a `.VXL` alone and no motion file with it, unless it is set to borrow another type's body, turret or barrel — [`ShareSource`](/keys/sharesource/) covers that — in which case it takes that pair whole. One further pair, `DPOD.VXL` and `DPOD.HVA`, is loaded once at startup under those fixed names.
 
 Both files are found through the ordinary game file layer, so either can sit in a [MIX archive](/formats/mix/) or loose in the game directory.
 
-:::danger[A voxel barrel with no motion file beside it stops the game when the unit is drawn]
-The routine that gives a shape-drawn turreted UnitType its turret and barrel neither records a failure nor releases what it built. A `<Image ID>BARL.VXL` with no `<Image ID>BARL.HVA` beside it therefore leaves the type holding a barrel model paired with a motion library that never loaded and reports no frames, and the shape drawing code accepts that pair on the strength of both pointers being set. Asking it for a frame takes the modulus against that count, and the game stops the first time the unit is drawn. A missing `<Image ID>TUR.HVA` does not reach this, because the shape path draws the barrel and not the turret.
-:::
+A building keeps a turret or barrel model whose motion file is missing or refuses to load, and draws its layers unmoved.
 
 ## When a set fails
 
-If any piece fails — the body model missing, or any model or motion file that is present refusing to load — the body and turret pieces are released and the type is left with no voxel artwork, whatever else loaded successfully. A barrel that loaded is not released with them.
+If the body fails — its model missing, or its model or motion file refusing to load — every piece is released and the type is left with no voxel artwork. Any other piece that fails is released alone, and the object is drawn without it.
 
-Where the whole set loads, the largest X, Y or Z size among the body model's layers, or 8 where that is larger, becomes the size the type reports for its artwork.
+Where the body loads, the largest X, Y or Z size among its model's layers, or 8 where that is larger, becomes the size the type reports for its artwork.
 
 Voxel artwork is not stored in a save game; [save games](/formats/save-games/) covers what a restored type is given in its place.
 
@@ -72,12 +70,12 @@ A normal table selector of zero marks a layer as carrying no usable normals, and
 
 The loader reads a `.HVA` as a header carrying an internal name, the number of frames and the number of layers; then a table of layer names, sixteen bytes each and one per layer, which is stepped over; then, frame by frame, one transform of twelve floating point values for each layer. As the pair is loaded, the translation of every one of those transforms is multiplied by the scale recorded in the model's first layer info, which brings the animation into the model's scale.
 
-Frames are asked for modulo the frame count, so an animation loops rather than running off its end. A file that declares no frames at all still loads, and the modulus against a count of zero is what stops the game the first time the model is drawn.
+Frames are asked for modulo the frame count, so an animation loops rather than running off its end. A file loads only when it declares at least one layer and one frame and holds every name and transform those counts call for. A model layer the motion file has no transform for takes the next one in the table, and past the last one it is drawn unmoved.
 
-:::danger[An empty model or motion file is loaded from uninitialized memory]
-The counts of layers, layer infos and frames are taken from the start of each file without testing that any bytes were read. A file that cannot supply them — an empty file most obviously — is loaded with counts taken from whatever that memory last held, and the tables the loader allocates from them are as large as those counts demand. Allocating for an implausible count is not survivable; where the count is small enough to allocate, the first read the file cannot satisfy abandons the load.
+:::danger[An empty model file is loaded from uninitialized memory]
+The counts of layers and layer infos are taken from the start of the `.VXL` without testing that any bytes were read. A file that cannot supply them — an empty file most obviously — is loaded with counts taken from whatever that memory last held, and the tables the loader allocates from them are as large as those counts demand. Allocating for an implausible count is not survivable; where the count is small enough to allocate, the first read the file cannot satisfy abandons the load.
 :::
 
 :::danger[A model with no first layer is read all the same]
-Loading a pair scales the motion by the scale in the model's first layer info, and nothing checks that the model has one. A `.VXL` that is present but refuses to load, beside a `.HVA` that loads, is read for that scale through a layer table the failed load has already released, and the game stops as the type is read. A model that loads but declares no layers is read past the end of its own empty table instead, and whatever figure comes back scales the entire animation.
+Loading a pair scales the motion by the scale in the model's first layer info, and nothing checks that the model has one. A building's turret or barrel `.VXL` that is present but refuses to load, beside a `.HVA` that loads, is read for that scale through a layer table the failed load has already released, and the game stops as the type is read. A model that loads but declares no layers is read past the end of its own empty table instead, and whatever figure comes back scales the entire animation.
 :::

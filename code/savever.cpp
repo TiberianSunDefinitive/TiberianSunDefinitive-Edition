@@ -360,9 +360,6 @@ HRESULT SaveVersionInfo::Save(IStorage *storage)
 
 	DebugString("Attempting to obtain PropertySetStorage interface\n");
 
-	HasRunID = false;
-	RunID[0] = '\0';
-
 	IPropertySetStoragePtr storageset;
 	HRESULT res;
 
@@ -550,13 +547,13 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 	if (SUCCEEDED(storage->QueryInterface(IID_IPropertySetStorage, (void **)&storageset))
 			&& SUCCEEDED(Load_String_Set(storageset, PIDSI_SCEN_DESCRIP, buf))) {
 
-		strcpy(ScenarioDescription, buf);
+		Set_Scenario_Description(buf);
 
 		res = Load_String_Set(storageset, PIDSI_PLAYER_HOUSE, buf);
 		if (FAILED(res)) {
 			return(res);
 		}
-		strcpy(PlayerHouse, buf);
+		Set_Player_House(buf);
 
 		res = Load_Int_Set(storageset, PIDSI_G_VERSION, &Version);
 		if (FAILED(res)) {
@@ -587,13 +584,13 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 		if (FAILED(res)) {
 			return(res);
 		}
-		strcpy(ExecutableName, buf);
+		Set_Executable_Name(buf);
 
 		res = Load_String_Set(storageset, PIDSI_PLAYER_NAME1, buf);
 		if (FAILED(res)) {
 			return(res);
 		}
-		strcpy(PlayerName, buf);
+		Set_Player_Name(buf);
 
 		res = Load_Int_Set(storageset, PIDSI_SCENARIO_NUM, &ScenarioNumber);
 		if (FAILED(res)) {
@@ -623,14 +620,14 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 			return(res);
 		}
 
-		strcpy(ScenarioDescription, buf);
+		Set_Scenario_Description(buf);
 
 		res = Load_String(storage, PIDSI_PLAYER_HOUSE, buf);
 		if (FAILED(res)) {
 			return(res);
 		}
 
-		strcpy(PlayerHouse, buf);
+		Set_Player_House(buf);
 
 		res = Load_Int(storage, PIDSI_G_VERSION, &Version);
 		if (FAILED(res)) {
@@ -661,13 +658,13 @@ HRESULT SaveVersionInfo::Load(IStorage *storage)
 		if (FAILED(res)) {
 			return(res);
 		}
-		strcpy(ExecutableName, buf);
+		Set_Executable_Name(buf);
 
 		res = Load_String(storage, PIDSI_PLAYER_NAME1, buf);
 		if (FAILED(res)) {
 			return(res);
 		}
-		strcpy(PlayerName, buf);
+		Set_Player_Name(buf);
 
 		res = Load_Int(storage, PIDSI_SCENARIO_NUM, &ScenarioNumber);
 		if (FAILED(res)) {
@@ -739,6 +736,7 @@ HRESULT SaveVersionInfo::Load_String(IStorage *storage, int id, char *string)
 	}
 
 	WideCharToMultiByte(CP_ACP, 0, buf, -1, string, ARRAY_SIZE(buf) - 1, 0, 0);
+	string[ARRAY_SIZE(buf) - 1] = '\0';
 
 	return(S_OK);
 }
@@ -777,6 +775,7 @@ HRESULT SaveVersionInfo::Load_String_Set(IPropertySetStorage *storageset, int id
 
 	if (propvar.vt == VT_LPWSTR) {
 		WideCharToMultiByte(CP_ACP, 0, propvar.pwszVal, -1, string, 128, 0, 0);
+		string[127] = '\0';
 	}
 
 	return(res);

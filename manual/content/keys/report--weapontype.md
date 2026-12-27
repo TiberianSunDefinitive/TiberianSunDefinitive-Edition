@@ -17,8 +17,8 @@ Report=TSGUN4,CHAINGN1,INFGUN3 ; registered sound names
 
 An entry that does not match a registered sound is dropped without complaint, so `Report=none` produces an empty list rather than an error, and a misspelling quietly shortens the list. Writing the key with nothing after the `=` is a different thing: the read finds no value and keeps whatever an earlier rules file set, so an inherited list cannot be cleared that way.
 
-Three other paths play the list, and all three pick from it afresh each time rather than using the object's fixed choice: an EM pulse cannon firing at its stored destination, a Tiberium floater that has just stung something — which plays it again for every cell of the sweep still to come — and a descending drop pod laying [covering fire](/keys/droppodweapon/) on the cell below it.
+Three other paths play the list, and all three pick from it afresh each time rather than using the object's fixed choice: an EM pulse cannon firing at its stored destination, a Tiberium floater that has just stung something — which plays one entry for the whole sweep, however many objects it stings — and a descending drop pod laying [covering fire](/keys/droppodweapon/) on the cell below it.
 
-:::danger[An empty list crashes those three paths]
-The ordinary firing path checks that the list holds something before picking from it. The EM pulse cannon, the floater's sting and the drop pod's covering fire do not, and dividing by the length of an empty list stops the game. A weapon reached by any of those paths must carry at least one entry that resolves to a registered sound.
+:::note[An empty list is not silent on those three paths]
+The ordinary firing path plays nothing when the list is empty. The EM pulse cannon, the floater's sting and the drop pod's covering fire play the first sound registered in `[SoundList]` instead. Give a weapon reached by any of those paths an entry of its own.
 :::

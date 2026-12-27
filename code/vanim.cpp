@@ -27,6 +27,7 @@
 #include "house.h"
 #include "inline.h"
 #include "lightcon.h"
+#include "maprules.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "partsys.h"
@@ -75,17 +76,18 @@ VoxelAnimClass::VoxelAnimClass(VoxelAnimTypeClass const * type, Coord const & co
 		int r2 = Scen->RandomNumber;
 		int r3 = Scen->RandomNumber;
 		int r4 = Scen->RandomNumber;
-		float y = (abs(r3) % int(Class->MaxXYVel + Class->MaxXYVel)) - Class->MaxXYVel;
-		float z = (abs(r2) % int(Class->MaxZVel - Class->MinZVel + 1.0)) + Class->MinZVel;
-		float x = (abs(r4) % int(Class->MaxXYVel + Class->MaxXYVel)) - Class->MaxXYVel;
+		float y = (abs(r3) % MapRules::Divisor(int(Class->MaxXYVel + Class->MaxXYVel))) - Class->MaxXYVel;
+		float z = (abs(r2) % MapRules::Divisor(int(Class->MaxZVel - Class->MinZVel + 1.0))) + Class->MinZVel;
+		float x = (abs(r4) % MapRules::Divisor(int(Class->MaxXYVel + Class->MaxXYVel))) - Class->MaxXYVel;
 
 		Vector3 velocity(x, y, z);
-		double rotation = (abs(r1) % int(Class->MaxAngularVelocity - Class->MinAngularVelocity + 1.0)) + Class->MinAngularVelocity;
+		double rotation = (abs(r1) % MapRules::Divisor(int(Class->MaxAngularVelocity - Class->MinAngularVelocity + 1.0))) + Class->MinAngularVelocity;
 		BounceClass::Init(center, Class->Elasticity, 1.4f, 0.0, velocity, rotation);
 
 	} else {
-		Vector3 velocity((abs(Scen->RandomNumber) % int(Class->MaxXYVel + Class->MaxXYVel)) - Class->MaxXYVel,
-						 (abs(Scen->RandomNumber) % int(Class->MaxXYVel + Class->MaxXYVel)) - Class->MaxXYVel, Class->MinZVel);
+		int const spread = MapRules::Divisor(int(Class->MaxXYVel + Class->MaxXYVel));
+		Vector3 velocity((abs(Scen->RandomNumber) % spread) - Class->MaxXYVel,
+						 (abs(Scen->RandomNumber) % spread) - Class->MaxXYVel, Class->MinZVel);
 
 		if (velocity.X < -velocity.Y) {
 			velocity.X = -velocity.X;
@@ -99,7 +101,7 @@ VoxelAnimClass::VoxelAnimClass(VoxelAnimTypeClass const * type, Coord const & co
 		Coord ucoord(x, y, z);
 		Unlimbo(ucoord);
 		int rnd = Scen->RandomNumber;
-		BounceClass::Init(Center_Coord(), Class->Elasticity, 1.4f, 0.0, velocity, (abs(rnd) % int(Class->MaxAngularVelocity - Class->MinAngularVelocity + 1.0)) + Class->MinAngularVelocity);
+		BounceClass::Init(Center_Coord(), Class->Elasticity, 1.4f, 0.0, velocity, (abs(rnd) % MapRules::Divisor(int(Class->MaxAngularVelocity - Class->MinAngularVelocity + 1.0))) + Class->MinAngularVelocity);
 	}
 
 	if (Class->StartSound != VOC_NONE) {
@@ -206,7 +208,8 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 
 		if (!IsInvisible) {
 			VoxelLibrary * voxlib = Class->Voxel.VoxLib;
-			if (voxlib != NULL) {
+			// The model can be shared and can change after the layer number was read.
+			if (voxlib != NULL && !voxlib->Load_Failed() && static_cast<unsigned>(Class->VoxelIndex) < voxlib->Get_Layer_Count()) {
 
 				Matrix3D matrix;
 				Rect fromrect;
@@ -294,6 +297,29 @@ void VoxelAnimClass::Delete_Me(void)
 
 
 /// <summary>
+/// Removes any reference this animation has to the specified object.
+/// The particle system riding along can run out before the animation does.
+/// </summary>
+/// <param name="target">The object that is going away.</param>
+/// <param name="all">Is the object going away for good, as opposed to merely cloaking?</param>
+void VoxelAnimClass::Detach(AbstractClass const * target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (target == AttachedParticleSys) {
+		AttachedParticleSys = NULL;
+	}
+}
+
+
+// The Tiberium that debris plants, or NULL when it has no overlay set.
+static TiberiumClass * Planted_Tiberium(void)
+{
+	TiberiumType const tib = Which_Tiberium_Type(OVERLAY_TIBERIUM2_01);
+	return((tib != TIBERIUM_NONE && Tiberiums[tib]->Overlay != NULL) ? Tiberiums[tib] : NULL);
+}
+
+
+/// <summary>
 /// Handles the per frame logic for this voxel animation.
 /// This routine ages the animation, emits its trailer effect, and hands the object over
 /// to the bounce physics. When the animation strikes something it plays its bounce
@@ -347,10 +373,10 @@ void VoxelAnimClass::AI(void)
 		 * makes a wake plus a small splash.
 		 */
 		} else if (Class->IsMeteor) {
-			new AnimClass(*(&Rule->SplashList[0] + Rule->SplashList.Count() - 1), Coord(Position) + Coord(0, 0, 5), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
+			new AnimClass(Rule->SplashList.Pick(Rule->SplashList.Count() - 1), Coord(Position) + Coord(0, 0, 5), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
 		} else {
 			new AnimClass(Rule->Wake, Coord(Position), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
-			new AnimClass(Rule->SplashList[0], Position + Coord(0, 0, 10), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
+			new AnimClass(Rule->SplashList.Pick(0), Position + Coord(0, 0, 10), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
 		}
 
 		if (!is_water || is_above_bridge) {
@@ -366,7 +392,11 @@ void VoxelAnimClass::AI(void)
 				/*
 				 * A meteor may spawn a random number of child voxel anims on impact.
 				 */
-				if (Class->Spawns != NULL) {
+				// A meteor whose pieces lead back to itself leaves none.
+				auto const piece = [](VoxelAnimTypeClass const * type) -> VoxelAnimTypeClass const * {
+					return(type->IsMeteor && type->SpawnCount > 0 ? type->Spawns : NULL);
+				};
+				if (Class->Spawns != NULL && !MapRules::Chain_Reaches(piece(Class), (VoxelAnimTypeClass const *)Class, VoxelAnimTypes.Count(), piece)) {
 					int maxspawn = Class->SpawnCount;
 					if (maxspawn > 0) {
 						int count = Scen->RandomNumber(0, maxspawn) + Scen->RandomNumber(0, maxspawn);
@@ -406,15 +436,15 @@ void VoxelAnimClass::AI(void)
 					do {
 						Cell cell = Adjacent_Cell(impact.As_Cell(), (FacingType)i);
 						CellClass * cellptr = &Map[cell];
-						if (cellptr->Can_Tiberium_Germinate(NULL)) {
-							TiberiumClass * tiberium = Tiberiums[Which_Tiberium_Type(OVERLAY_TIBERIUM2_01)];
+						TiberiumClass * tiberium = Planted_Tiberium();
+						if (tiberium != NULL && cellptr->Can_Tiberium_Germinate(NULL)) {
 							int overlay = tiberium->Overlay->HeapID;
 							if (cellptr->Ramp) {
 								overlay += tiberium->Variety + 2 * cellptr->Ramp - 2 + Scen->RandomNumber(0, 1);
 							} else {
 								overlay += Scen->RandomNumber(0, 11);
 							}
-							new OverlayClass(OverlayTypes[overlay], cellptr->CellID, HOUSE_NONE);
+							new OverlayClass(OverlayTypes[std::min(overlay, OverlayTypes.Count() - 1)], cellptr->CellID, HOUSE_NONE);
 							tiberium->Queue_Growth(cellptr->CellID);
 							cellptr->OverlayData = 0;
 
@@ -439,15 +469,15 @@ void VoxelAnimClass::AI(void)
 			 */
 			} else if (Class->IsTiberium && !is_above_bridge) {
 				CellClass * cellptr = &Map[Get_Bounce_Coord()];
-				if (cellptr->Can_Tiberium_Germinate(NULL)) {
-					TiberiumClass * tiberium = Tiberiums[Which_Tiberium_Type(OVERLAY_TIBERIUM2_01)];
+				TiberiumClass * tiberium = Planted_Tiberium();
+				if (tiberium != NULL && cellptr->Can_Tiberium_Germinate(NULL)) {
 					int overlay = tiberium->Overlay->HeapID;
 					if (cellptr->Ramp) {
 						overlay += tiberium->Variety + 2 * cellptr->Ramp - 2 + Scen->RandomNumber(0, 1);
 					} else {
 						overlay += Scen->RandomNumber(0, 11);
 					}
-					new OverlayClass(OverlayTypes[overlay], cellptr->CellID, HOUSE_NONE);
+					new OverlayClass(OverlayTypes[std::min(overlay, OverlayTypes.Count() - 1)], cellptr->CellID, HOUSE_NONE);
 					tiberium->Queue_Growth(cellptr->CellID);
 					cellptr->OverlayData = 0;
 					cellptr->Overlay_Render_Rect();
@@ -563,7 +593,9 @@ void VoxelAnimClass::Compute_CRC(CRCEngine & crc) const
 	if (AttachedParticleSys != NULL) {
 		crc(AttachedParticleSys->Fetch_ID());
 	}
-	crc(House->Fetch_ID());
+	if (House != NULL) {
+		crc(House->Fetch_ID());
+	}
 	crc(IsToDie);
 	crc(IsInvisible);
 	crc(ECCounter);

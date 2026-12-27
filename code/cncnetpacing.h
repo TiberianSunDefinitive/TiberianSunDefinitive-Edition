@@ -38,6 +38,15 @@ inline void Refill(int & credit, uint32_t & last, uint32_t now, int burst, uint3
 
 
 /// <summary>
+/// What a line costs of the allowance: the server counts two seconds, and one more for every 120 characters.
+/// </summary>
+inline int Line_Cost(std::string const & line)
+{
+	return(2 + (int)line.size() / 120);
+}
+
+
+/// <summary>
 /// For a room CTCP that states the whole of something (options, players, relay, ready, a seat
 /// request, or a game list entry for one room), the prefix a newer line for the same thing
 /// shares; an empty string for any other line.

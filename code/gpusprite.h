@@ -69,6 +69,7 @@ extern int GpuSprite_Ui_Depth;
 void GpuSprite_Set_Light_Frame(bool on);
 bool GpuSprite_Light_Frame(void);
 void GpuSprite_Set_Object_Light(bool on, float gain_r, float gain_g, float gain_b);
+void GpuSprite_Get_Object_Light(float (&gain)[3]);		// As set for the records being made now, 0 without one.
 /*
  * Unit shadows from lights (gpulight.h GpuLightCaster, docs/gpu_lighting.md section 16). While
  * count > 0, every world record made (not the interface) carries copies of these casters; at the
@@ -114,10 +115,33 @@ void GpuSprite_Set_Surface_Tint(float r, float g, float b);
 void GpuSprite_Set_Weathering(bool on, int top, int height, float charge = 1.0f, float heat = 0.0f, bool flat_pad = false);
 WeatheringState GpuSprite_Get_Weathering(void);
 void GpuSprite_Set_Weathering_State(WeatheringState const & state);
+// Blue-Zone Tiberium fallout patina (quarantine.h, fs_gpusprite.sc): render-only proximity ash/mineral
+// weathering on opaque structure records near live Tiberium (0 intensity = off). Cleared each frame.
+void GpuSprite_Set_Tiberium_Fallout(float intensity, float blue_share = 0.0f, int top = 0, int height = 0);
 // Bridge decks (cell.cpp): the records drawn while on write the world alpha themselves, 0 when dry and the wet pavement mark when wet.
 // kind: 0 off, 1 a deck with a slab, 2 a steel truss, which carries SPAN_MARK (gpulight.h): the mirror does not search it, its image in
 // the water is a picture of its own (GpuSprite_Set_Mirror_Only).
 void GpuSprite_Set_Deck(int kind);
+
+// Terrain objects and overlays: the true-colour art recorded while on takes the light its theatre gives its own art by day (daylift.h).
+// Pictures that every theatre shares do not.
+void GpuSprite_Set_Theater_Art(bool on);
+
+struct TheaterArtScope
+{
+	explicit TheaterArtScope(bool on)
+	{
+		GpuSprite_Set_Theater_Art(on);
+	}
+
+	~TheaterArtScope()
+	{
+		GpuSprite_Set_Theater_Art(false);
+	}
+
+	TheaterArtScope(TheaterArtScope const &) = delete;
+	TheaterArtScope & operator=(TheaterArtScope const &) = delete;
+};
 
 /// RAII weathering scope: saves the active state and restores it on exit.
 struct WeatheringScope
@@ -200,6 +224,8 @@ void GpuSprite_Set_Damage(float const * params, float build = -1.0f, float build
  * GpuSprite_Set_Emissive: while above 0, every opaque world record made (not the interface) holds
  * its baked emissive pixels at this share of the glow; tactical.cpp and anim.cpp set the building's
  * own level (0 for a building that is dark, under construction, cloaked or not shown), 0 clears.
+ * A TC32 picture glows by its own glow plane, at this level; without one (plants, things) in full, or not at
+ * all while the lamps are marked dark (a structure without power).
  * lamp: a building animation (beacons, blinkers), whose glow keeps GpuMaterialLook::EM_LAMP_DAY of
  * the darkness by day and lifts more (EM_LAMP_LIFT).
  * The scene is cleared by GpuSprite_Begin_Frame.
@@ -235,6 +261,7 @@ bool GpuSprite_Get_Sun(GpuSunState & sun);
  * along its own painted direction (1 = as painted, 1.3 at sunrise and sunset). Set every frame.
  */
 void GpuSprite_Set_Painted_Shadow(float darkness, float stretch, float snow_day = 0.0f);
+void GpuSprite_Get_Painted_Shadow(float & darkness, float & stretch, float & snow_day);
 /*
  * Painted shadows drawn as cast shadows (docs/gpu_lighting.md section 27.5), true colour only: the edge is sharp at
  * the caster's foot and widens with the distance from it and with the caster's height above the ground, as the
@@ -267,8 +294,30 @@ int GpuSprite_Add_Roof(float const * deficits, float const * band_lines, float x
 void GpuSprite_Set_Roof(float code);
 void GpuSprite_Set_Roof_Fields(bool on, uint16_t light_tex, uint16_t height_tex, uint16_t ao_tex, uint16_t ground_tex,
 	float const * params, float const * classes);
+/*
+ * Things painted with soil around them (groundblock.h). Render-only, true-colour world records. Until GpuSprite_Clear_Block
+ * the soil in an opaque record's image lies on the ground, and what is solid stands upright on the front edge of a block of
+ * cells_x x cells_y cells; with 0 cells it keeps the depth of the image. x, y = where the middle of the first cell is drawn,
+ * with 0 cells that of the image; height_offset = the depth offset of what lies there.
+ */
+void GpuSprite_Set_Block(int cells_x, int cells_y, int x, int y, int height_offset);
+void GpuSprite_Clear_Block(void);
 // The painted shadows of the records made until it is set to 0 belong to a caster this many leptons above the ground: their soft edge widens with it (sunshadow.h Penumbra_Px).
 void GpuSprite_Set_Shadow_Lift(float leptons);
+// The painted shadows of TC32 art made until it is set to 0 stretch away from the foot of what throws them, the middle of their canvas, by this share.
+void GpuSprite_Set_Shadow_Pull(float share);
+// The records made until it is set to a frame below 0 show their true-colour frame turning into that one of the same art, by a share of
+// 0 .. 1: an exact cross-fade in one draw, for frames of one crop. Without one the frame stays as it is.
+void GpuSprite_Set_Frame_Mix(int next, float share);
+// The shadow frames of true-colour art drawn until it is set to false darken by the alpha of their pixels instead of a plain half.
+void GpuSprite_Set_Alpha_Shadow(bool on);
+/*
+ * An animal's own light (wildlight.h), true-colour art only: every opaque world record made until it is set to null has
+ * its emissive plane multiplied by factor (0 .. 2) and gains lift (red, green, blue, 0 .. 1) on a full emissive pixel;
+ * dark (0 .. 1) is how much of the sun, the moon and a cliff's shadow such a pixel is spared. With is_spared at night the light
+ * pass and the haze of a Tiberium field leave it alone as they do the field's own crystals (spritefx.h GpuCrystalLook).
+ */
+void GpuSprite_Set_Glow(float const * lift, float factor, float dark, bool is_spared = false);
 /*
  * Waterline, water-plane voxel clipping, and hull exit wetness sheen (docs/gpu_water_stealth.md
  * section 3.19, waterline.h, amphibfx.h): while line_px > 0, clip_on is true, or wet_sheen > 0,
@@ -276,6 +325,38 @@ void GpuSprite_Set_Shadow_Lift(float leptons);
  * wet hull darkening/sheen on exit, and the water's colour + foam line below line_px.
  */
 void GpuSprite_Set_Waterline(float line_px, float clip_px = 0.0f, bool clip_on = false, float wet_sheen = 0.0f);
+/*
+ * What a vehicle's record made now would carry of the above and of the Horde's look: a 3D vehicle drawn in its place
+ * (gpumesh.cpp) puts it on by itself.
+ */
+struct GpuSpriteOverlay
+{
+	float HordePhase = 0.0f;		// GPU_FX_TIBERIUM's parameters; tint and glow 0 without it.
+	float HordeTint = 0.0f;
+	float HordeGlow = 0.0f;
+	float Clock = 0.0f;				// Game frames.
+	float Night = 0.0f;
+	float WaterLine = 0.0f;			// As the voxel records hold them: line px, clip code, wet sheen.
+	float WaterClipCode = 0.0f;
+	float WaterWet = 0.0f;
+	float SunRgb[3] = { 1.0f, 1.0f, 1.0f };	// What a cliff's or a bridge's shadow leaves of its colour (GpuSprite_Set_Sun_Shade).
+	bool WxActive = false;
+	float WxWet = 0.0f;
+	float WxRain = 0.0f;
+	float WxSnow = 0.0f;
+	float WxDust = 0.0f;
+	float WxAmbient = 1.0f;
+	float WxClock = 0.0f;
+	float WxHeat = 0.0f;
+	bool WxNoSnow = false;
+	float WxTint[3] = { 1.0f, 1.0f, 1.0f };
+	float IonArcLevel = 0.0f;		// Effective arc brightness (strength * _IonState[1]), 0 when inactive.
+	float IonEdgeLevel = 0.0f;		// Effective rim flicker brightness (strength * _IonState[3]), 0 when inactive.
+	float IonSeed = 0.0f;
+	float IonSeconds = 0.0f;
+	float IonSheen[3] = { 0.55f, 0.45f, 1.0f };
+};
+void GpuSprite_Get_Overlay(GpuSpriteOverlay & out);
 /*
  * Projected ground infantry shadows (projshadowmath.h): while active on Modern HD world-view
  * frames, a darkening draw of a grounded infantry unit records the unit's body frame as its
@@ -336,13 +417,16 @@ enum GpuSpriteFxKind
 	GPU_FX_FRAME_BLEND = 11,	// The next frame of a structure animation laid over the current one (-, opacity 0..1, -); alpha only.
 	GPU_FX_FRAME_FADE = 12,		// The current frame under it, faded where the next frame does not cover (next frame, share 0..1, -); alpha only.
 	GPU_FX_FLORA = 13,			// Tiberium flora (spritefx.cpp): crystals lit and pulsing, gentle sway (along wind, phase rad + 8 x mask, sway x 200 + 256 x glow x 255).
-	GPU_FX_CRATE = 14			// Map crates (spritefx.cpp): appear materialize, pre-despawn warn pulse, disappear dissolve, capture flash (mode, progress/warn, seed).
+	GPU_FX_CRATE = 14,			// Map crates (spritefx.cpp): appear materialize, pre-despawn warn pulse, disappear dissolve, capture flash (mode, progress/warn, seed).
+	GPU_FX_SIGN_FX = 15			// City screens & neon signage under Ion/EMP (spritefx.cpp): mode 0 screen static/glitch, mode 1 neon ballast flicker (mode, strength+flags, seed).
 };
+// The way a plant moves, on top of its phase in GPU_FX_FOLIAGE and GPU_FX_FLORA: 0 sways, 1 breathes, 2 writhes (plantmotion.h, PlantMotion::Way - SWAY).
+float const GPU_FX_WAY_STEP = 128.0f;
 void GpuSprite_Set_Fx(int kind, float p0, float p1, float p2);
 void GpuSprite_Clear_Fx(void);
 bool GpuSprite_Fx_Frame_Is_Set(void);
 void GpuSprite_Set_Fx_Frame(float const * values);
-static constexpr int GPU_FX_FRAME_FLOATS = 52;		// u_spriteFx[13]
+static constexpr int GPU_FX_FRAME_FLOATS = 60;		// u_spriteFx[15]
 
 /*
  * Show hidden objects (docs/gpu_hidden_objects.md, Options.ShowHiddenObjects). Render-only, GPU
@@ -391,8 +475,11 @@ struct GpuGhostLook
 	static constexpr float FILL = 0.42f;		// Fill opacity at fade 1 (the edge takes twice it, at most 1).
 };
 void GpuSprite_Set_Ghost(float fade, float r, float g, float b);
+bool GpuSprite_Ghost_Open(void);		// Are the records being made now a ghost's?
 // Is an outline set (fade > 0) for the records being made now? A unit riding a map tunnel draws its body only then.
 bool GpuSprite_Hidden_Outline_Open(void);
+// While on, the records made show nothing in the world and give only their outline: the 1999 art of a unit whose 3D model is drawn.
+void GpuSprite_Set_Outline_Only(bool on);
 void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, float b, float fade, float clock);
 
 // The view the interface layer is drawn in (set by the backend, which also orders it after the
@@ -412,9 +499,23 @@ bool GpuSprite_Get_Ui_Texture(uint16_t * tex_idx, int * width, int * height);
  * Render-only.
  */
 void GpuSprite_Set_Mirror(bool on, int row);
+bool GpuSprite_Mirror_Open(void);		// Is a row set for the records being made now?
+// While on, the records made show nothing in the world and give only that copy: the voxel of an aircraft whose 3D model is drawn.
+void GpuSprite_Set_Copy_Only(bool on);
 // While on, world records go into that target alone and as they are: pictures of what still water shows of a thing.
 void GpuSprite_Set_Mirror_Only(bool on);
 void GpuSprite_Set_Mirror_View(uint16_t view_mirror);
+
+/*
+ * The fliers' depth. An aircraft or a soldier in the air writes no depth into the world, so that nothing else changes its order for
+ * it; its own jets, lights and vapour trails then lay over it. While this is on, each opaque record made also goes, as depth alone,
+ * into a target of the world's size, in a view of its own before the sprites': the effect shapes of fliers (gpucfx.h
+ * GpuCfx_Wants_Air) test it, and nothing else does. A GPU voxel stands in it at its own depth in every pixel, any other image as an
+ * upright plane through 'row' (tactical pixels, its draw point's) at the depth adjust 'zadjust'; 'push' puts it farther. Drawn only
+ * in a frame with such shapes; the models that fly go in too (gpumesh.h GpuMesh_Submit_Air). Render-only.
+ */
+void GpuSprite_Set_Air_Cover(bool on, int row = 0, int zadjust = 0, int push = 0);
+void GpuSprite_Set_Air_View(uint16_t view_air);
 
 /*
  * While set, the next world records are drawn as this quad instead of their clipped rectangle, with
@@ -444,6 +545,9 @@ void GpuSprite_Begin_Frame(void);
 // show this draw in the view (the CPU draw may then be skipped): a drawable record wholly inside
 // the tactical rectangle, or any draw into the tile layer, which the view does not show.
 bool GpuSprite_Record_Shape(Surface const & surface, ConvertClass const & convert, ShapeSet const * shapefile, int shapenum, int x, int y, Rect const & window, unsigned int flags, unsigned char const * remap, int height_offset, int zgrad, int intensity, ShapeSet const * z_shapefile, int z_shapenum, int zpoint_x, int zpoint_y);
+
+// Bench only: [Benchmark] TwinLog=yes writes a [TWINLOG] line the first time each true-colour frame is drawn in view.
+void GpuSprite_Set_Twin_Log(bool on);
 
 // The Draw_Shape just recorded was drawn from its true-colour TC32 sidecar instead of the
 // 8-bit frame. base_x/base_y are the position Tc32_Try_Draw_Shape was given.
@@ -497,7 +601,7 @@ void GpuSprite_Set_True_Colour(bool on);
 
 // Draws the frame's records. The handles are bgfx indices owned by the terrain pass.
 // tex_band_remap is no longer read: the sprite pass builds its own band tables per level count.
-void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb_world, uint16_t tex_world_color, uint16_t tex_light, uint16_t tex_band_remap, int tactw, int tacth, float const * proj);
+void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb_world, uint16_t tex_world_color, uint16_t tex_light, uint16_t tex_band_remap, int tactw, int tacth, float const * proj, int world_ss = 1);
 
 /*
  * Record lifetime (2026-11-15). Records point into game data (drawers, remaps, shape sets) that
@@ -512,7 +616,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
  * when no record is pending (then the caller deletes at once, exactly as before). The delete
  * runs once the records are baked or dropped.
  */
-void GpuSprite_Bake(int tactw, int tacth);
+void GpuSprite_Bake(int tactw, int tacth, int world_ss = 1);
 void GpuSprite_End_Recording(void);
 void GpuSprite_Render_Ended(void);
 bool GpuSprite_Is_Recording(void);

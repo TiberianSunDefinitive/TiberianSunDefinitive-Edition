@@ -23,6 +23,6 @@ Its [`Verses`](/keys/verses/) table reaches well past the moment of impact. It i
 
 A name the game does not already know is registered as a new warhead of that name rather than rejected. Such a warhead does full damage against every armor class, spreads over a single cell and draws no explosion at all, so a misspelling produces a shot that lands invisibly rather than an error.
 
-:::danger[A weapon with no warhead crashes the game]
-`Warhead=none`, and leaving the key unwritten, both leave the shot with nothing to detonate, and the detonation path asks the warhead what kind it is before checking that there is one, so the game stops the moment such a shot lands. A weapon in the first slot of an [`IsBaseDefense=yes`](/keys/isbasedefense/) structure never gets that far: its warhead is read while the rules are still being loaded, and the game stops there, before the scenario opens. In any other structure's first slot the warhead is read again whenever the owning house places, loses or captures a building — a reading skipped only while that house holds a single structure costing under 1000 — so in practice the game stops at the first such event.
+:::caution[A weapon with no warhead does nothing where it lands]
+`Warhead=none`, and leaving the key unwritten, both leave the shot with nothing to detonate. It flies as usual and ends with no damage and no explosion, and the weapon adds nothing to the ratings a computer house gives a defense.
 :::

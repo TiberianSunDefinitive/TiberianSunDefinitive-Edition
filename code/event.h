@@ -126,15 +126,16 @@ class EventClass
 			DROP_CUTOFF,		// Private packet like FRAMESYNC, never queued: the match master's agreed cut-off for a dropped player (Data.DropCutoff; dropcut.h).
 			STANCE_SET,			// Give a unit a stance (Data.Stance.Whom, IsOn = StanceType; stance.h). Refused outside the Definitive rules.
 			DROP_REPORT,		// Private packet, never queued: a machine's last frame and command count for a player it may drop (Data.DropCutoff).
-			DROP_QUERY,			// Private packet, never queued: the master asks every machine for such a report (Data.DropCutoff).
-			DROP_NEED,			// Private packet, never queued: a machine asks for the dropped player's commands it lacks (Data.DropCutoff).
-			DROP_RELAY,			// Private packet followed by one command of the dropped player, sent by a machine that holds it (netpacket.h).
+			DROP_QUERY,			// Private packet, never queued: the master asks every machine for such a report, or a machine names a player it is out of step with (Data.DropCutoff).
+			DROP_NEED,			// Private packet, never queued: a machine asks for a player's commands or packets it lacks (Data.DropCutoff).
+			DROP_RELAY,			// Private packet followed by commands of one player that run at one frame, sent by a machine that holds them (netpacket.h).
 
 			LIGHT_MODE,			// Set a Light Tower's mode (spotlight.h) or a Light Post's color (lamppost.h) (Data.Stance.Whom, IsOn).
 			UPGRADE_SELL,		// Sell one upgrade off its host and keep the host (Data.UpgradeSell; upgradesell.h). Refused unless [General] UpgradeSell= is on.
 			CLIFF_JUMP,			// Jump a soldier off the cliff he stands at (Data.NavCom.Whom, Where = the landing cell; cliffjump.h).
 			DONATE,				// Give credits to an ally (Data.Gift; teamfunds.h).
 			EJECT_PASSENGER,	// Disembark a specific passenger from a transport or garrison (Data.NavCom.Whom, Where = passenger; passengerroster.h).
+			FLARE_DROP,			// Deploy a tactical lighting/emergency/landing flare at a cell (Data.Beacon.Slot = kind, Where = cell; flare.h).
 
 			LAST_EVENT,			// one past the last event
 		};
@@ -269,12 +270,12 @@ class EventClass
 			**	events; exactly one of these will be sent each frame, whether there's
 			**	data that frame or not.
 			**	CRC: the game CRC when this packet was generated; used to detect sync errors
-			**	CommandCount: # of commands the sender has sent; used to detect missed packets
+			**	CommandCount: # of commands the sender sent before this packet; used to detect missed packets
 			**	Delay: sender's propagation delay value for this frame
 			*/
 			struct {
 				unsigned int CRC;
-				unsigned short CommandCount;    // # commands sent so far
+				unsigned short CommandCount;    // # commands sent before this packet
 				unsigned char Delay;            // propagation delay used this frame
 														// (Frame - Delay = sender's current frame #)
 				unsigned char Parts;            // two bits of each part digest of CRC (syncparts.h)
@@ -284,9 +285,9 @@ class EventClass
 			// packet envelope checks apply unchanged. dropcut.h says what each one puts in the fields.
 			struct {
 				unsigned int CutFrame;			// A frame number: executed or cut-off, or the first order's frame in a relay.
-				unsigned short Count;			// The dropped player's command count, low 16 bits (CommandCount::Widen restores the rest).
+				unsigned short Count;			// A player's command count, low 16 bits (DropCut::Widen_Near restores the rest).
 				unsigned char Delay;			// As FrameInfo.Delay.
-				unsigned char House;			// The dropped player's house number in the low 5 bits, flags above (dropcut.h).
+				unsigned char House;			// The player's house number in the low 5 bits, flags above (dropcut.h).
 			} DropCutoff;
 
 			/*

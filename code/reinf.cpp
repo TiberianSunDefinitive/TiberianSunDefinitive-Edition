@@ -47,8 +47,10 @@
 #include "airctype.h"
 #include "building.h"
 #include "cell.h"
+#include "dbgprint.h"
 #include "foot.h"
 #include "globals.h"
+#include "habitatmap.h"
 #include "house.h"
 #include "ilocos.h"
 #include "incdec.h"
@@ -425,12 +427,12 @@ bool Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 	/*
 	**	perform some preliminary checks for validity.
 	*/
-	if (!teamtype || !teamtype->TaskForce->ClassCount || teamtype->House == NULL) return(false);
+	if (!teamtype || teamtype->TaskForce == NULL || teamtype->Script == NULL || !teamtype->TaskForce->ClassCount || teamtype->House == NULL) return(false);
 
 	AircraftTypeClass const * dshp = AircraftTypes[AircraftTypeClass::From_Name("DSHP")];
 	if (teamtype->TaskForce->ClassCount == 1 && teamtype->TaskForce->Members[0].Class == dshp && teamtype->House->CurrentDropship < 3) {
 
-		if (!PlayerPtr->DropshipLoadouts[PlayerPtr->CurrentDropship].EntryCount) {
+		if (!teamtype->House->DropshipLoadouts[teamtype->House->CurrentDropship].EntryCount) {
 			return(NULL);
 		}
 
@@ -438,7 +440,7 @@ bool Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 		dropship_taskforce->Members[0] = EnlistedMemberClass(1, dshp);
 
 		int classcount;
-		for (classcount = 1; classcount <= PlayerPtr->DropshipLoadouts[PlayerPtr->CurrentDropship].EntryCount; classcount++) {
+		for (classcount = 1; classcount <= teamtype->House->DropshipLoadouts[teamtype->House->CurrentDropship].EntryCount; classcount++) {
 			TechnoTypeClass const * obj = teamtype->House->DropshipLoadouts[teamtype->House->CurrentDropship].Fetch(classcount - 1);
 			dropship_taskforce->Members[classcount] = EnlistedMemberClass(1, obj);
 		}
@@ -490,7 +492,10 @@ bool Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 		return(false);
 	}
 
-	object->Team->IsDeleteTypeWhenDone = delete_when_done;
+	// The team can have refused the object at the head of the group.
+	if (object->Team != NULL) {
+		object->Team->IsDeleteTypeWhenDone = delete_when_done;
+	}
 
 	Cell origin = teamtype->Get_Origin();
 	if (wp != -1) {
@@ -611,7 +616,29 @@ bool Create_Reinforcement(TeamTypeClass const * teamtype, FootClass * object, Ce
 			*/
 			bool placed = false;
 
-			if (drop_pod) {
+			if (drop_pod && object->TClass->HabitatTerms.IsLocked) {
+
+				// An animal comes down on the nearest ground that suits it, or not at all. The others still land.
+				Cell const landing = Habitat::Landing_Cell(*object->TClass, newcell);
+				if (landing != CELL_NONE) {
+					object->PositionCoord = landing;
+					object->Assign_Destination(&Map[landing]);
+					object->Locomotion->Move_To(landing.As_Coord());
+				}
+				if (object->IsInLimbo) {
+					DebugString("[HABITAT] %s cannot land at %d,%d\n", object->TClass->Name(), newcell.X, newcell.Y);
+					delete object;
+					object = o;
+					if (object != NULL) {
+						o = (FootClass *)(ObjectClass *)object->Next;
+						object->Next = NULL;
+					}
+					ScenarioInit--;
+					continue;
+				}
+				object->Look();
+				placed = true;
+			} else if (drop_pod) {
 				object->PositionCoord = newcell;
 				object->Assign_Destination(&Map[newcell]);
 				object->Locomotion->Move_To(newcell.As_Coord());

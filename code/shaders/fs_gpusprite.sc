@@ -1,6 +1,7 @@
 $input v_texcoord0, v_texcoord1
 
 #include <bgfx_shader.sh>
+#include "day_lift.sh"
 
 // One paletted image (SHP frame, voxel block, cached voxel), drawn the way the CPU blitter
 // chosen for it draws (gpusprite.cpp, Decode_Blitter), or one TC32 true-colour frame drawn
@@ -8,8 +9,8 @@ $input v_texcoord0, v_texcoord1
 //   v_texcoord0: xy = position within the image (pixel centres), z = sprite index
 //   v_texcoord1: xy = light target uv of this pixel
 // Per sprite parameters live in s_spriteData, u_spriteData.x texels per sprite:
-//   0: atlas x, atlas y, first colour table row (TC32: first TC32 light row), index 0 drawn (TC32: full-detail number, 0 none, 2048 more for an overlay; GPU voxel: below 0, the smooth vehicles place)
-//   1: lit, blend (0 opaque, 1 25, 2 50, 3 75, 4 darken), alpha test (1 zero, 2 nonzero), fixed light column or -1
+//   0: atlas x, atlas y, first colour table row (TC32: first TC32 light row), index 0 drawn (TC32: full-detail number, 0 none, 2048 more for an overlay, or below 0 less its texels a pixel: 1, 2 or 4 in the HD world target; GPU voxel: below 0, the smooth vehicles place)
+//   1: lit, blend (0 opaque, 1 25, 2 50, 3 75, 4 darken), alpha test (1 zero, 2 nonzero), fixed light column or -1 (TC32: -2 for a theatre's own art, -3 for a shadow that darkens by the alpha its art gave it)
 //   2: shade row, band table, has z-shape (1), GPU voxel per-pixel depth (2) or drawn over a building's body (-1), TC32 frame (1) or true-colour voxel image (2)
 //   3: depth of the first stepped row, fraction, step denominator, step numerator
 //   4: wrap increment, first stepped row (image relative), TC32 unlit level, -
@@ -18,6 +19,9 @@ $input v_texcoord0, v_texcoord1
 //   6: z-shape origin x, y (Draw_Shape's zpoint), -, -
 //   drawn over a building's body (p2.z = -1): 5 and 6.xy are the body's z-shape and origin, 6.w the body's key less 1,
 //   11 = the body frame's atlas x, y, its image origin in this image's pixels (x + 1024 + 2048 (y + 1024)), w + 4096 h
+//   13 of a TC32 picture: its baked maps on the material page (Map_Uv): their place x + 4096 y, their size w + 4096 h (0 none), where the
+//   picture's crop begins in them; for its painted shadow: px it is drawn longer (Shadow_Tc_Long), 1 + the caster's height above the ground
+//   where its rim is made soft (Shadow_Soft_Cover), below 0 the share of that rim's width for one whose art has a narrow one
 // Colour mode (u_spriteParams.w): 0 parity, the CPU's 565 colours, integer bands and floored
 // blends, which the compare measures; 1 true colour, 8 bits per channel tables, the band as a
 // float interpolated between level rows, exact blends, TC32 frames from their RGBA art.
@@ -48,7 +52,8 @@ uniform vec4 u_spriteTc;
 // Direction-aware light on voxel images (gpulight.h GpuLightLook DIR_*): x wrap, y gain kept on
 // faces turned away, z gain on faces square to the light, w strength. The voxel page's alpha
 // holds each pixel's view-space normal (voxtc.h NormalViewCode: octahedral 15 x 15, 1 .. 225;
-// 0 none); the object light's direction is in p6.zw (x, y) and p4.w (share, signed by z).
+// 0 none); the object light's direction is in p6.zw (x, y) and p4.w (share, signed by z). In a record without
+// that light p4.w above 1.5 is a tunnel roof's code and below -1.5 the size of a block of cells (groundblock.h).
 uniform vec4 u_spriteDir;
 
 /*
@@ -74,7 +79,7 @@ vec2 Lut_Uv(float z, float row, float pal)
  *   [6] snow colour, painted shadow direction x   [7] dust colour, its direction y
  *   [8] ion storm charge on (0 off), arc brightness, clock (game seconds), metal share without a texel
  *   [9] ion storm charge colour, unused
- *   [10] unused
+ *   [10] the theatre's day, for the true-colour art it brings of its own (day_lift.sh)
  *   [11] ion edge flicker brightness, unused; the ninth texel's x holds the object's crackle (ioncharge.h Code) and its w
  *        the image size (w + 4096 h)
  * The painted shadow terms apply to every darkening record, weathered or not (gpusprite.h
@@ -104,7 +109,7 @@ uniform vec4 u_spriteHidden[3];
  * Sprite effects (spritefx.h, docs/gpu_foliage_veins.md). A tagged sprite has p2.w = image kind
  * + 4 x effect kind and, in its ninth parameter texel, three parameters and the image size (w +
  * 4096 h). Effect kinds and their parameters:
- *   1 foliage    (position along the wind in cells, phase rad, strength)
+ *   1 foliage    (position along the wind in cells, phase rad + 128 x way 0 sways, 1 breathes, 2 writhes (Fx_Plant_Alive), strength)
  *   2 waterfall  (seed, -, -)
  *   3 vein       (crest phase rad + 8 x (screen direction 0..15 away from the hole, 16 none, + 17 x crest strength 0..15, 0 none),
  *                scale x 256 + opacity (each 0..255), wither x 8 + agitation step + 2048 x ramp); the noise throb phase is read per pixel from map noise
@@ -118,9 +123,9 @@ uniform vec4 u_spriteHidden[3];
  *  11 frame blend (-, opacity 0..1, -); a radar dish's next frame over the current one, alpha only
  *  12 frame fade  (next frame's atlas place x + 4096 y, share x 255 + 256 its w + 65536 its h, its offset (dx + 2048) + 4096 (dy + 2048));
  *     the dish's current frame under the blend, alpha only
- *  13 flora       (position along the wind in cells, phase rad + 8 x crystal mask 1..3, sway x 200 + 256 x glow x 255); Tiberium
+ *  13 flora       (position along the wind in cells, phase rad + 8 x crystal mask 1..3 + 128 x way, sway x 200 + 256 x glow x 255); Tiberium
  *     plants: the foliage shear at their own strength, crystal pixels at full light with a slow pulse (Fx_Flora_Colour)
- * u_spriteFx[13]:
+ * u_spriteFx[15]:
  *   [0] clock (game frames), wind x, wind y (screen axes, unit), storm 0..1
  *   [1] wetness, rain, night, floater: tendril sway px
  *   [2] foliage: shift px at the reference height, reference height, bend exponent, max shift
@@ -134,8 +139,10 @@ uniform vec4 u_spriteHidden[3];
  *  [10] vein: agitation depth multiplier, agitation steps, floater: glow depth, floater: bladder opacity lost
  *  [11] veinhole: breath amount, floater: discharge flash, excitement speed, excitement amount (the breath phase arrives integrated)
  *  [12] vein flow: crest speed (rad/s), crest gain, share of the noise throb kept under a full crest, crest glow
+ *  [13] on true-colour pictures: the share of a waterfall's foam and of its streaks; field crystals at night: what the soil and the dark facets keep
+ *  [14] field crystals: the art's brightness up to which a facet is dark and from which on it is light, white tips, their brightness
  */
-uniform vec4 u_spriteFx[13];
+uniform vec4 u_spriteFx[15];
 
 float Fx_Hash(vec2 p)
 {
@@ -211,11 +218,51 @@ float Fx_Foliage_Shift(vec2 local, vec2 isz, float x, float phase, float strengt
 	return clamp((lean + flutter) * gain * u_spriteFx[2].x * strength * bend, -u_spriteFx[2].w, u_spriteFx[2].w);
 }
 
+vec2 Snap_Sub(vec2 p_center, float sub_scale)
+{
+	return floor(p_center * sub_scale) / sub_scale;
+}
+
+/*
+ * A plant that moves by itself (code/plantmotion.h, whose numbers stand here again): the place p of the picture is read from. way 1: it swells about its
+ * foot, slowly in and quicker out, the top later than the foot. way 2: two waves run up it and shift it aside, by the square of the height. turn is
+ * the plant's own place in its period, 0..1, st its foot, axis and top (GpuFloraPack).
+ */
+vec2 Fx_Plant_Alive(vec2 p, vec2 isz, vec2 st, float way, float amount, float turn, float t)
+{
+	float base = 0.0;
+	float axis = isz.x * 0.5;
+	float tall = max(isz.y, 1.0);
+	if (st.x > 0.5) {
+		float top = floor(st.x / 65536.0);
+		float rest = st.x - top * 65536.0;
+		base = rest - 256.0 * floor(rest / 256.0);
+		tall = max(top - base, 1.0);
+		float side = st.y - 65536.0 * floor(st.y / 65536.0);
+		axis = side - 256.0 * floor(side / 256.0) + 0.5;
+	}
+	float foot = isz.y - base;
+	float up = clamp((foot - p.y) / tall, 0.0, 1.0);
+	vec2 from = p;
+	if (way < 1.5) {
+		float at = fract(t / mix(4.0, 7.0, fract(turn * 7.31)) + turn - 0.15 * up);
+		float full = (at < 0.6) ? 0.5 - 0.5 * cos(3.1415927 * at / 0.6) : 0.5 + 0.5 * cos(3.1415927 * (at - 0.6) / 0.4);
+		full *= amount * smoothstep(0.0, 0.2, up);
+		from = vec2(axis + (p.x - axis) / (1.0 + 0.025 * full), foot - (foot - p.y) / (1.0 + 0.015 * full));
+	} else {
+		float period = mix(3.0, 5.0, fract(turn * 7.31));
+		float first = sin(6.2831853 * fract(t / period + turn - 0.6 * up));
+		float second = sin(6.2831853 * fract(2.3 * t / period + fract(turn * 3.77) - 0.6 * up));
+		from.x -= amount * 0.03 * tall * up * up * (first + 0.4 * second);
+	}
+	return from;
+}
+
 // Tiberium flora: the foliage shear about the foot at the plant's own strength (p8.z's low byte / 200; none while the
 // art animates). The phase carries the crystal mask in steps of 8, which only offsets the flutter.
-vec2 Fx_Flora_Source(vec2 local_in, vec2 isz, vec4 p8, vec2 st, float t)
+vec2 Fx_Flora_Source(vec2 local_in, vec2 isz, vec4 p8, vec2 st, float t, float sub_scale)
 {
-	vec2 local = local_in;
+	vec2 p = local_in + 0.5;
 	// Breath (pod plants and spore-pod stalks, p8.z / 65536 = amplitude x 4000): the picture swells and settles about its planted
 	// foot, taller by the amplitude at the top and a little narrower, so the foot never moves. The phase is the plant's own.
 	float breath = floor(p8.z / 65536.0) / 4000.0;
@@ -235,22 +282,25 @@ vec2 Fx_Flora_Source(vec2 local_in, vec2 isz, vec4 p8, vec2 st, float t)
 		float sy = 1.0 + breath * sin(t * 1.3 + ph);
 		float sx = 1.0 - 0.5 * (sy - 1.0);
 		float foot = isz.y - fbase;
-		vec2 p = local + 0.5;
-		local = floor(vec2(axis + (p.x - axis) / sx, foot - (foot - p.y) / sy));
+		p = vec2(axis + (p.x - axis) / sx, foot - (foot - p.y) / sy);
+		if (sub_scale < 1.5) {
+			p = floor(p) + 0.5;
+		}
 	}
+	vec2 snapped = Snap_Sub(p, sub_scale);
 	float strength = (p8.z - 256.0 * floor(p8.z / 256.0)) / 200.0;
 	if (strength <= 0.0) {
-		return local;
+		return snapped;
 	}
-	float shift = Fx_Foliage_Shift(local, isz, p8.x, p8.y, strength, st, t);
-	return vec2(floor(local.x + 0.5 - shift), local.y);
+	float shift = Fx_Foliage_Shift(p - 0.5, isz, p8.x, p8.y, strength, st, t);
+	return vec2(floor((p.x - shift) * sub_scale) / sub_scale, snapped.y);
 }
 
 // Map crates (kind 14): mode in p8.x (0 idle gleam, 1 appear materialize, 2 warn pulse, 3 disappear dissolve ghost, 4 capture burst).
-vec2 Fx_Crate_Source(vec2 local, vec2 isz, vec4 p8, float t, out float alpha_mul)
+vec2 Fx_Crate_Source(vec2 local, vec2 isz, vec4 p8, float t, float sub_scale, out float alpha_mul)
 {
 	alpha_mul = 1.0;
-	vec2 src = local;
+	vec2 src = Snap_Sub(local + 0.5, sub_scale);
 	float mode = p8.x;
 	if (mode < 0.5) {
 		return src;
@@ -275,7 +325,7 @@ vec2 Fx_Crate_Source(vec2 local, vec2 isz, vec4 p8, float t, out float alpha_mul
 	if (mode < 3.5) {
 		float prog = clamp(p8.y, 0.0, 1.0);
 		float lift = prog * prog * 6.5;
-		src = vec2(local.x, floor(local.y + lift + 0.5));
+		src = vec2(src.x, floor((local.y + lift + 0.5) * sub_scale) / sub_scale);
 		float ny = clamp(1.0 - (src.y + 0.5) / max(isz.y, 1.0), 0.0, 1.0);
 		float n = Fx_Value_Noise(src * 0.46 + vec2(p8.z * 37.0, t * 1.8));
 		float thresh = prog * 1.24 - 0.10;
@@ -286,7 +336,7 @@ vec2 Fx_Crate_Source(vec2 local, vec2 isz, vec4 p8, float t, out float alpha_mul
 	float prog = clamp(p8.y, 0.0, 1.0);
 	float sc = 1.0 + 0.22 * prog;
 	vec2 c = isz * 0.5;
-	src = floor(c + (local + 0.5 - c) / sc + 0.001);
+	src = Snap_Sub(c + (local + 0.5 - c) / sc + 0.001, sub_scale);
 	alpha_mul = clamp(1.0 - smoothstep(0.05, 1.0, prog), 0.0, 1.0);
 	return src;
 }
@@ -336,16 +386,129 @@ vec3 Fx_Crate_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8, float t)
 	return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 }
 
+// City screens & neon signage under Ion events or EMP (kind 15):
+//   p8.x = mode (0 = screen CRT static/glitch, 1 = neon ballast flicker)
+//   p8.y = strength (0..1) + 2 if EMP + 4 if ReduceFlashes
+//   p8.z = per-building deterministic seed (0..1)
+vec2 Fx_Sign_Source(vec2 local, vec2 isz, vec4 p8, float t, float sub_scale)
+{
+	vec2 src = Snap_Sub(local + 0.5, sub_scale);
+	if (p8.x < 0.5) {
+		float reduce = step(3.5, p8.y);
+		float rem = p8.y - 4.0 * reduce;
+		float is_emp = step(1.5, rem);
+		float strength = clamp(rem - 2.0 * is_emp, 0.0, 1.0);
+		float rate = (reduce > 0.5) ? 6.0 : 16.0;
+		float band_row = floor(local.y * 0.25);
+		float h = Fx_Hash(vec2(band_row, floor(t * rate) + p8.z * 73.1));
+		float thresh = 0.88 - 0.16 * strength - 0.14 * is_emp;
+		if (h > thresh) {
+			float dir = (Fx_Hash(vec2(band_row + 7.0, floor(t * rate) + p8.z * 31.7)) > 0.5) ? 1.0 : -1.0;
+			float mag = (1.0 + 2.0 * is_emp) * strength * (reduce > 0.5 ? 0.5 : 1.0);
+			float sx = clamp(local.x + 0.5 + dir * mag, 0.5, max(isz.x - 0.5, 0.5));
+			src = vec2(floor(sx * sub_scale) / sub_scale, src.y);
+		}
+	}
+	return src;
+}
+
+vec3 Fx_Sign_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8, float t)
+{
+	float mode = p8.x;
+	float reduce = step(3.5, p8.y);
+	float rem = p8.y - 4.0 * reduce;
+	float is_emp = step(1.5, rem);
+	float strength = clamp(rem - 2.0 * is_emp, 0.0, 1.0);
+	float seed = p8.z;
+	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	vec3 res = color;
+
+	if (mode < 0.5) {
+		// Mode 0: Broadcast / propaganda / weather screen CRT static snow + rolling sync bars + EMP dropout
+		float fps = (reduce > 0.5) ? 8.0 : 22.0;
+		float t_step = floor(t * fps);
+		vec2 cell_px = floor(local * vec2(0.5, 1.0));
+		float snow = Fx_Hash(cell_px + vec2(t_step * 17.3, seed * 91.7));
+		float snow2 = Fx_Hash(cell_px * 0.5 + vec2(t_step * 9.1, seed * 43.3));
+		float roll = smoothstep(0.58, 0.98, sin(local.y * 0.16 - t * 9.0 + seed * 23.0));
+		float row_h = Fx_Hash(vec2(floor(local.y * 0.35), floor(t * (reduce > 0.5 ? 6.0 : 15.0)) + seed * 37.0));
+		float tear_bar = step(0.84 - 0.18 * strength - 0.16 * is_emp, row_h);
+		float dark_bar = is_emp * step(0.82, Fx_Hash(vec2(floor(local.y * 0.22), floor(t * 10.0) + seed * 61.0)));
+
+		float scan = 0.86 + 0.14 * step(0.5, fract(local.y * 0.5));
+		vec3 snow_tint = mix(vec3(0.76, 0.96, 1.0), vec3(0.88, 0.95, 1.0), is_emp);
+		vec3 static_col = snow_tint * (0.28 + 0.72 * mix(snow, snow2, 0.35));
+
+		float snow_mix = clamp(strength * (0.26 + 0.30 * roll + 0.34 * tear_bar + 0.24 * is_emp), 0.0, 0.88);
+		if (reduce > 0.5) {
+			snow_mix *= 0.65;
+		}
+		vec3 out_c = mix(color * scan, static_col, snow_mix);
+		if (dark_bar > 0.5) {
+			out_c = mix(out_c * 0.18, vec3(0.68, 0.92, 1.0) * snow, 0.45);
+		}
+		float flash_line = step(0.95 - 0.05 * is_emp, row_h) * strength;
+		out_c += vec3(0.55, 0.88, 1.0) * (flash_line * (reduce > 0.5 ? 0.22 : 0.48));
+		res = clamp(out_c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	} else {
+		// Mode 1: Neon signage ballast flicker (per-building & per-sign-zone independent sputtering + arc restrikes)
+		float zone = floor(local.y / 26.0) + floor(local.x / 34.0) * 7.0;
+		float f_fast = (reduce > 0.5) ? 5.0 : 18.0;
+		float h_fast = Fx_Hash(vec2(floor(t * f_fast) + seed * 137.0, zone * 3.17 + seed * 53.0));
+		float h_slow = Fx_Hash(vec2(floor(t * 6.0) + seed * 71.0, zone * 1.91 + seed * 19.0));
+		float buzz = 0.84 + 0.16 * sin(t * 42.0 + seed * 29.0 + zone * 2.1);
+
+		float gain = 1.0;
+		vec3 arc_add = vec3(0.0, 0.0, 0.0);
+		if (is_emp > 0.5) {
+			if (h_slow < 0.48 * strength) {
+				gain = (h_fast > 0.78) ? 0.85 : 0.10;
+			} else if (h_fast < 0.38 * strength) {
+				gain = 0.14;
+			} else {
+				gain = mix(1.0, 0.58 * buzz, strength);
+			}
+			if (h_fast > 0.91 && reduce < 0.5) {
+				gain = 1.38;
+				arc_add = vec3(0.24, 0.42, 0.62) * (0.45 + 0.55 * lum);
+			}
+		} else {
+			if (h_fast < 0.26 * strength) {
+				gain = mix(1.0, 0.16, strength);
+			} else if (h_slow < 0.24 * strength) {
+				gain = mix(1.0, 0.42 * buzz, strength);
+			} else {
+				gain = mix(1.0, (0.76 + 0.30 * h_fast) * buzz, strength);
+			}
+			if (h_fast > 0.93 && reduce < 0.5) {
+				gain = 1.30;
+				arc_add = vec3(0.18, 0.30, 0.42) * strength * (0.40 + 0.60 * lum);
+			}
+		}
+		if (reduce > 0.5) {
+			gain = mix(0.65, gain, 0.55);
+		}
+		res = clamp(color * gain + arc_add, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+	return res;
+}
+
 // Where the image is read for the pixel at local (a shear, a swell or a creep move the image, never the quad's depth).
-vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, out float alpha_mul)
+vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, float sub_scale, out float alpha_mul)
 {
 	alpha_mul = 1.0;
-	vec2 src = local;
+	vec2 src = Snap_Sub(local + 0.5, sub_scale);
 	float t = u_spriteFx[0].x / 15.0;
-	if (kind > 13.5) {
-		src = Fx_Crate_Source(local, isz, p8, t, alpha_mul);
+	float way = (kind < 1.5 || (kind > 12.5 && kind < 13.5)) ? floor(p8.y / 128.0) : 0.0;
+	if (way > 0.5) {
+		float amount = (kind < 1.5) ? p8.z : (p8.z - 256.0 * floor(p8.z / 256.0)) / 200.0;
+		src = Snap_Sub(Fx_Plant_Alive(local + 0.5, isz, st, way, amount, (p8.y - 8.0 * floor(p8.y / 8.0)) / 6.2831853, t), sub_scale);
+	} else if (kind > 14.5) {
+		src = Fx_Sign_Source(local, isz, p8, t, sub_scale);
+	} else if (kind > 13.5) {
+		src = Fx_Crate_Source(local, isz, p8, t, sub_scale, alpha_mul);
 	} else if (kind > 12.5) {
-		src = Fx_Flora_Source(local, isz, p8, st, t);
+		src = Fx_Flora_Source(local, isz, p8, st, t, sub_scale);
 	} else if (kind > 11.5) {
 		// Frame fade: the current frame of a turning radar dish, whole where the next frame covers the pixel (the
 		// lay-over pass blends there), 1 - share where it does not; together an exact cross-fade of hard-edged art.
@@ -356,7 +519,7 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, out 
 		float nw = floor(nrest / 256.0);
 		float share = (nrest - nw * 256.0) / 255.0;
 		float oy = floor(p8.z / 4096.0);
-		vec2 nl = local + vec2(p8.z - oy * 4096.0, oy) - 2048.0;
+		vec2 nl = floor(local + 0.5) + vec2(p8.z - oy * 4096.0, oy) - 2048.0;
 		float cover = 0.0;
 		if (nl.x >= 0.0 && nl.y >= 0.0 && nl.x < nw && nl.y < nh) {
 			cover = step(0.5 / 255.0, texture2DLod(s_spriteAtlas, (place + nl + 0.5) * u_spriteLut.w, 0.0).r);
@@ -370,14 +533,14 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, out 
 		// Foliage: shear about the foot. Gusts travel along the wind (the sum of two crest trains), each tree
 		// sways round the lean with its own phase; the lowest rows (the foot) never move.
 		float shift = Fx_Foliage_Shift(local, isz, p8.x, p8.y, p8.z, st, t);
-		src.x = floor(local.x + 0.5 - shift);
+		src.x = floor((local.x + 0.5 - shift) * sub_scale) / sub_scale;
 	} else if (kind > 4.5) {
 		// Floater: the tendrils (below 40 percent of the height) sway, growing toward their tips; the whole body bobs.
 		float yf = (local.y + 0.5) / max(isz.y, 1.0);
 		float tend = smoothstep(0.40, 1.0, yf);
 		float sway = sin(t * 1.9 + p8.x + yf * 3.0) * u_spriteFx[1].w * tend * tend;
 		float bob = sin(t * 1.3 + p8.x * 0.7) * u_spriteFx[9].z;
-		src = local - floor(vec2(sway, bob) + 0.5);
+		src = Snap_Sub(local + 0.5 - vec2(sway, bob), sub_scale);
 	} else if (kind > 3.5) {
 		// Veinhole: a slow swell about the image centre; the phase is integrated on the CPU.
 		float amount = u_spriteFx[11].x * (1.0 + u_spriteFx[11].w * p8.y);
@@ -387,7 +550,7 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, out 
 		vec2 nq = rel / max(c, vec2(1.0, 1.0));
 		float w = 1.0 - smoothstep(0.35, 0.75, length(nq));
 		float s = 1.0 + amount * sin(p8.x) * w;
-		src = floor(c + rel / s + 0.001);
+		src = Snap_Sub(c + rel / s + 0.001, sub_scale);
 		/*
 		 * Feather the outer rim organically in ground-plane coordinates instead of the tight 0.14 diamond
 		 * clip, so the painted 3x3 dirt apron melts into real terrain and the connected vein frames on
@@ -426,7 +589,7 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, out 
 		vec2 mcell = vec2(mp.x / 48.0 + mp.y / 24.0, mp.y / 24.0 - mp.x / 48.0);
 		float ph = Fx_Value_Noise(mcell * 0.25) * 6.2831853;
 		vec2 off = vec2(sin(mp.y * 0.45 + t * 1.9 + ph), cos(mp.x * 0.40 + t * 1.6 + ph * 0.7)) * 0.80 * wr;
-		src = floor(c + (local + 0.5 - c) / s + off + 0.001);
+		src = Snap_Sub(c + (local + 0.5 - c) / s + off + 0.001, sub_scale);
 	} else {
 		// Waterfall: the spray is two frames cross-faded; each carries its share in p8.y.
 		alpha_mul = p8.y;
@@ -453,23 +616,48 @@ vec2 Shadow_Source(vec2 local, vec2 isz, vec2 place)
 	return found;
 }
 
-// 1 where the painted shadow has a texel at image pixel q (0 outside the image).
-float Shadow_Texel(vec2 q, vec2 isz, vec2 place)
+// How much the painted shadow takes at image pixel q (0 outside the image): all of it on each texel of an 8-bit image (tc 0), what its art says in
+// a TC32 one, tc its texels a pixel, below 0 where the red holds that.
+float Shadow_Texel(vec2 q, vec2 isz, vec2 place, float tc)
 {
-	vec2 s = floor(q + 0.5);
-	vec2 sc = clamp(s, vec2(0.0, 0.0), isz - 1.0);
+	float n = max(abs(tc), 1.0);
+	vec2 s = floor(q * n + 0.5);
+	vec2 sc = clamp(s, vec2(0.0, 0.0), isz * n - 1.0);
 	float inside = (s.x == sc.x && s.y == sc.y) ? 1.0 : 0.0;
-	return inside * step(0.5 / 255.0, texture2DLod(s_spriteAtlas, (place + sc + 0.5) * u_spriteLut.w, 0.0).r);
+	float cover = 0.0;
+	if (tc != 0.0) {
+		vec4 t = texture2DLod(s_tcAtlas, (place + sc + 0.5) * u_spriteTc.x, 0.0);
+		cover = (tc < 0.0) ? t.r : t.a;
+	} else {
+		cover = step(0.5 / 255.0, texture2DLod(s_spriteAtlas, (place + sc + 0.5) * u_spriteLut.w, 0.0).r);
+	}
+	return inside * cover;
 }
 
 // 1 where the painted shadow, drawn reach px longer along dir (as Shadow_Source draws it), covers image pixel q.
-float Shadow_Hit(vec2 q, vec2 isz, vec2 place, vec2 dir, float reach)
+float Shadow_Hit(vec2 q, vec2 isz, vec2 place, vec2 dir, float reach, float tc)
 {
-	float hit = Shadow_Texel(q, isz, place);
+	float hit = Shadow_Texel(q, isz, place, tc);
 	if (reach > 0.0) {
 		for (int i = 1; i < 9; ++i) {
-			hit = max(hit, Shadow_Texel(q - dir * (reach * float(i) / 8.0), isz, place));
+			hit = max(hit, Shadow_Texel(q - dir * (reach * float(i) / 8.0), isz, place, tc));
 		}
+	}
+	return hit;
+}
+
+// The same for a TC32 picture that brings its own soft rim, which it keeps: the darkest texel on the way back, looked for at every pixel of it, or
+// the thin parts of a finely drawn shadow would show side by side.
+float Shadow_Tc_Long(vec2 q, vec2 isz, vec2 place, float reach, float tc)
+{
+	vec2 dir = vec2(u_spriteWx[6].w, u_spriteWx[7].w);
+	float steps = max(ceil(reach), 1.0);
+	float hit = Shadow_Texel(q, isz, place, tc);
+	for (int i = 1; i < 25; ++i) {
+		if (float(i) > steps) {
+			break;
+		}
+		hit = max(hit, Shadow_Texel(q - dir * (reach * float(i) / steps), isz, place, tc));
 	}
 	return hit;
 }
@@ -477,13 +665,13 @@ float Shadow_Hit(vec2 q, vec2 isz, vec2 place, vec2 dir, float reach)
 // How far the shadow runs from image pixel q back toward its caster, px: the far end of an unbroken row of shadow
 // texels along -dir, sampled every 4 px. The row may begin up to lead px behind q (the lengthened part, and a pixel just
 // past the far end). 0: no shadow on the line.
-float Shadow_Run(vec2 q, vec2 isz, vec2 place, vec2 dir, float lead)
+float Shadow_Run(vec2 q, vec2 isz, vec2 place, vec2 dir, float lead, float tc)
 {
 	float run = 0.0;
 	float state = 0.0;
 	for (int i = 0; i < 14; ++i) {
 		float t = 4.0 * float(i);
-		float hit = Shadow_Texel(q - dir * t, isz, place);
+		float hit = Shadow_Texel(q - dir * t, isz, place, tc);
 		if (hit > 0.5 && state < 1.5) {
 			state = 1.0;
 			run = t + 2.0;
@@ -502,21 +690,20 @@ float Shadow_Run(vec2 q, vec2 isz, vec2 place, vec2 dir, float lead)
  * the shadow leaves a caster on the ground and at most 4.5 px (sunshadow.h Penumbra_Px). A pixel beside the shadow takes
  * the run of the line 4 px to either side of its own.
  */
-float Shadow_Soft_Cover(vec2 q, vec2 isz, vec2 place, float lift)
+float Shadow_Soft_Cover(vec2 q, vec2 isz, vec2 place, float lift, float reach, float tc, float wide)
 {
 	vec2 dir = vec2(u_spriteWx[6].w, u_spriteWx[7].w);
 	vec2 side = vec2(-dir.y, dir.x);
-	float reach = min(isz.x * u_spriteWx[5].w, 24.0);
 	float lead = reach + 4.0;
-	float run = max(Shadow_Run(q, isz, place, dir, lead), max(Shadow_Run(q + side * 4.0, isz, place, dir, lead), Shadow_Run(q - side * 4.0, isz, place, dir, lead)));
+	float run = max(Shadow_Run(q, isz, place, dir, lead, tc), max(Shadow_Run(q + side * 4.0, isz, place, dir, lead, tc), Shadow_Run(q - side * 4.0, isz, place, dir, lead, tc)));
 	float sum = 0.0;
 	if (run > 0.0) {
-		float r = clamp(min(run * 0.25, 1.25) + 0.067 * run + 0.008 * lift, 0.5, 4.5);
-		sum = 2.0 * Shadow_Hit(q, isz, place, dir, reach);
+		float r = clamp(min(run * 0.25, 1.25) + 0.067 * run + 0.008 * lift, 0.5, 4.5) * wide;
+		sum = 2.0 * Shadow_Hit(q, isz, place, dir, reach, tc);
 		for (int i = 0; i < 8; ++i) {
 			float a = 0.7853982 * float(i);
 			float rr = r * ((mod(float(i), 2.0) < 0.5) ? 1.0 : 0.55);
-			sum += Shadow_Hit(q + vec2(cos(a), sin(a)) * rr, isz, place, dir, reach);
+			sum += Shadow_Hit(q + vec2(cos(a), sin(a)) * rr, isz, place, dir, reach, tc);
 		}
 	}
 	return sum * 0.1;
@@ -578,15 +765,26 @@ float Shadow_Proj_Cover(vec2 q, vec2 bsz, vec2 place, float foot_y, vec2 sxy)
 	return sum * 0.1;
 }
 
-float Fall_Streak(vec2 p, float t, float seed)
+float Fall_Streak_Column(float col, float y, float t, float seed)
 {
-	float col = floor(p.x * 0.5);
 	float h = Fx_Hash(vec2(col, seed));
 	float h2 = Fx_Hash(vec2(col + 17.0, seed + 3.0));
-	float v = (p.y - t * u_spriteFx[4].x * mix(0.75, 1.3, h)) / u_spriteFx[4].y + h2 * 7.0;
+	float v = (y - t * u_spriteFx[4].x * mix(0.75, 1.3, h)) / u_spriteFx[4].y + h2 * 7.0;
 	float f = fract(v);
 	float s = smoothstep(0.0, 0.25, f) * (1.0 - smoothstep(0.25, 0.9, f));
 	return s * (0.5 + 0.5 * Fx_Hash(vec2(floor(v), col)));
+}
+
+// The streaks run in columns two map pixels wide. On HD art (sub: its texels a map pixel) each blends into the next, else their
+// edges would lie on it as upright bands.
+float Fall_Streak(vec2 p, float t, float seed, float sub)
+{
+	float col = floor(p.x * 0.5);
+	float s = Fall_Streak_Column(col, p.y, t, seed);
+	if (sub > 1.5) {
+		s = mix(s, Fall_Streak_Column(col + 1.0, p.y, t, seed), smoothstep(0.0, 1.0, p.x * 0.5 - col));
+	}
+	return s;
 }
 
 // The effect's colour change on the pixel's own colour (the lights and weather already applied).
@@ -636,6 +834,7 @@ float Fx_Flora_Mask(float sel, float idx)
 // crystal's own colour. Scaled by the glow level (p8.z's high part). Colour only.
 vec3 Fx_Flora_Colour(vec3 color, vec3 neutral, float idx, vec2 local, vec2 isz, vec4 p8, vec2 fst)
 {
+	p8.y -= 128.0 * floor(p8.y / 128.0);		// Without the way it moves.
 	float u = floor(p8.y / 8.0);
 	float pod = floor(u / 4.0);
 	float sel = u - 4.0 * pod;
@@ -703,6 +902,27 @@ vec3 Fx_Field_Crystal(vec3 color, float idx, vec4 p8)
 	float tip = smoothstep(0.80, 0.98, peak);
 	c = mix(c, vec3(1.0, 1.0, 1.0), 0.60 * night * tip * (0.55 + 0.45 * clamp(p8.x, 0.0, 1.0)));
 	return mix(color, clamp(c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), m);
+}
+
+// How much of a pixel of a field's picture is crystal: its glow, which thins toward the rims, the glass, which is never brown as the soil is, and white tips.
+float Fx_Crystal_Share(vec3 art, float glow)
+{
+	float glass = max(smoothstep(0.0, 0.06, max(art.g, art.b) - art.r), smoothstep(0.55, 0.75, min(art.r, min(art.g, art.b))));
+	return max(smoothstep(0.02, 0.10, glow), glass);
+}
+
+// The same crystals on true-colour art (spritefx.h GpuCrystalLook). By day they stay as painted. At night they are never brighter than that: the
+// soil round them goes down, their facets nearly keep the light of day, and their pale rims take the colour hue of the Tiberium. art: the colour
+// before the light, crystal: how much of the pixel is crystal.
+vec3 Fx_Painted_Crystal(vec3 color, vec3 art, float crystal, vec4 p8, vec3 hue)
+{
+	float night = u_spriteFx[1].z * (floor(p8.z / 256.0) - 256.0 * floor(p8.z / 65536.0)) / 255.0;
+	float l = dot(art, vec3(0.299, 0.587, 0.114));
+	float keep = mix(u_spriteFx[13].z, mix(u_spriteFx[13].w, u_spriteFx[14].w, smoothstep(u_spriteFx[14].x, u_spriteFx[14].y, l)), crystal);
+	hue /= max(dot(hue, vec3(0.299, 0.587, 0.114)), 0.05);
+	float grey = 1.0 - (max(art.r, max(art.g, art.b)) - min(art.r, min(art.g, art.b))) / max(max(art.r, max(art.g, art.b)), 0.02);
+	vec3 c = mix(art, min(hue * l, vec3(1.0, 1.0, 1.0)), u_spriteFx[14].z * smoothstep(0.35, 0.75, grey) * smoothstep(0.40, 0.65, l) * crystal);
+	return mix(color, min(mix(color, c, crystal), art + 0.02) * keep, night);
 }
 
 // Horde Defence: the unit's colours pulled toward Tiberium green, its light and dark kept; 3-pixel
@@ -815,8 +1035,9 @@ vec3 Veinhole_Veins(vec3 color, vec2 q, vec2 px, float half_w, float breath, flo
 	return col;
 }
 
-// mp: the pixel's map position in tactical pixels (screen position plus the scroll).
-vec3 Fx_Colour(float kind, vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 mp)
+// mp: the pixel's map position in tactical pixels (screen position plus the scroll). sub: texels a map pixel in HD art, else 1.
+// painted: 1 for a true-colour picture, which holds a vein hole's veins and a fall's foam and streaks of its own.
+vec3 Fx_Colour(float kind, vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 mp, float sub, float painted)
 {
 	float t = u_spriteFx[0].x / 15.0;
 	float night = u_spriteFx[1].z;
@@ -839,8 +1060,10 @@ vec3 Fx_Colour(float kind, vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 mp)
 		float breath = 0.5 + 0.5 * sin(p8.x);
 		float k = w * (0.7 + 0.8 * p8.y);
 		color *= 1.0 + 0.06 * k * (breath - 0.5);
-		color = Veinhole_Lift(color, q);
-		color = Veinhole_Veins(color, q, local + 0.5 - c, c.x, breath, p8.z);
+		if (painted < 0.5) {
+			color = Veinhole_Lift(color, q);
+			color = Veinhole_Veins(color, q, local + 0.5 - c, c.x, breath, p8.z);
+		}
 		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 	}
 	if (kind < 1.5) {
@@ -899,7 +1122,7 @@ vec3 Fx_Colour(float kind, vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 mp)
 	}
 	// Waterfall: faster, brighter streaks on the animation's own pixels, foam at the top lip and the foot.
 	float inten = u_spriteFx[4].w + u_spriteFx[5].x * max(u_spriteFx[1].x, u_spriteFx[1].y);
-	float st = Fall_Streak(local, t, p8.x);
+	float st = Fall_Streak(local, t, p8.x, sub);
 	float yf = (local.y + 0.5) / max(isz.y, 1.0);
 	float top = 1.0 - smoothstep(0.0, u_spriteFx[5].z, yf);
 	float foot = smoothstep(1.0 - u_spriteFx[6].x, 1.0, yf);
@@ -912,8 +1135,9 @@ vec3 Fx_Colour(float kind, vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 mp)
 	float spk = mix(Fx_Hash(local + sn), Fx_Hash(local + sn1), sph * sph * (3.0 - 2.0 * sph));
 	float sp = 1.0 - u_spriteFx[6].w + u_spriteFx[6].w * spk;
 	float dim = 1.0 - u_spriteFx[7].x * night;
-	color *= max(1.0 + u_spriteFx[4].z * inten * (st * 1.4 - 0.35), 0.0);
-	color += vec3(0.80, 0.90, 1.0) * ((top * u_spriteFx[5].y + foot * u_spriteFx[5].w) * sp * inten * dim);
+	color *= max(1.0 + u_spriteFx[4].z * mix(1.0, u_spriteFx[13].y, painted) * inten * (st * 1.4 - 0.35), 0.0);
+	vec3 foam = mix(vec3(0.80, 0.90, 1.0), color * (u_spriteFx[13].x / max(max(color.r, color.g), max(color.b, 0.25))), painted);
+	color += foam * ((top * u_spriteFx[5].y + foot * u_spriteFx[5].w) * sp * inten * dim);
 	return min(color, vec3(1.0, 1.0, 1.0));
 }
 
@@ -1012,7 +1236,8 @@ float Hidden_Cover(vec2 l, vec2 isz, vec2 place, float is_tc, float is_vtc)
 		return 0.0;
 	}
 	if (is_tc > 0.5) {
-		return step(0.5 / 255.0, texture2DLod(s_tcAtlas, (place + l + 0.5) * u_spriteTc.x, 0.0).a);
+		vec2 tsub = (is_tc > 1.5) ? floor((l + 0.5) * is_tc) : l;
+		return step(0.5 / 255.0, texture2DLod(s_tcAtlas, (place + tsub + 0.5) * u_spriteTc.x, 0.0).a);
 	}
 	if (is_vtc > 0.5) {
 		return step(0.5 / 255.0, texture2DLod(s_voxTc, (place + l + 0.5) * u_spriteTc.z, 0.0).r);
@@ -1057,6 +1282,23 @@ vec4 Sprite_Data(float first, float k)
 	return texture2DLod(s_spriteData, vec2((col + 0.5) * u_spriteData.z, (row + 0.5) * u_spriteData.w), 0.0);
 }
 
+// Where the baked maps of image pixel sloc lie on the material page: under the pixel itself for an 8-bit image, where the fourteenth texel says for
+// a TC32 picture. Below 0 where there are none.
+vec2 Map_Uv(float first, vec2 place, vec2 sloc, float is_tc)
+{
+	if (is_tc < 0.5) {
+		return (place + sloc + 0.5) * u_spriteLut.w;
+	}
+	vec4 p13 = Sprite_Data(first, 13.0);
+	float mh = floor((p13.y + 0.5) / 4096.0);
+	vec2 q = floor(sloc) + p13.zw;
+	if (q.x < 0.0 || q.y < 0.0 || q.x >= p13.y - mh * 4096.0 || q.y >= mh) {
+		return vec2(-1.0, -1.0);
+	}
+	float my = floor((p13.x + 0.5) / 4096.0);
+	return (vec2(p13.x - my * 4096.0, my) + q + 0.5) * u_spriteLut.w;
+}
+
 float Alpha_At(vec2 uv)
 {
 	float light_val = texture2DLod(s_lightRt, uv, 0.0).r;
@@ -1085,8 +1327,11 @@ uniform vec4 u_spriteMat;
  * building's level) holds its baked emissive pixels at the unlit art colour. u_spriteUnit[2].z the glow
  * strength (0 off), [2].w the scene darkness 0 .. 1 (night, storm); [3] x, y the cell darkness (share of
  * the unlit brightness lost) where the hold starts and is full, z the lift of a glowing pixel.
+ * Lit window panes of TC32 pictures (gpumaterial.h GpuWindowLook), whose art shows the glass dark: [4] rgb the light in them, w the share of it a
+ * pane of the faintest glow has; [5] x the share the darkest art keeps of it (the bars of a window), y the art's brightness that takes it whole,
+ * z, w the art's brightness from which on and up to which a glowing texel is a lamp and no pane.
  */
-uniform vec4 u_spriteUnit[4];
+uniform vec4 u_spriteUnit[6];
 
 /*
  * Sun shading (gpumaterial.h SUN_*, docs/gpu_material_maps.md section 14): in light frames in true colour, an
@@ -1110,6 +1355,40 @@ uniform vec4 u_spriteSun[9];
 float Sun_Wrap(float x)
 {
 	return clamp((x + u_spriteSun[2].w) / (1.0 + u_spriteSun[2].w), 0.0, 1.0);
+}
+
+// The baked texel mt of a TC32 picture's pixel sloc again, read between the pixels of the maps where the picture is drawn scale times finer than they
+// are, so that a lamp's light runs over it smoothly. What a neighbour of another material, or none, would add is left out.
+vec4 Map_Smooth(vec4 mt, float first, vec2 sloc, float scale)
+{
+	vec4 p13 = Sprite_Data(first, 13.0);
+	float mh = floor((p13.y + 0.5) / 4096.0);
+	vec2 size = vec2(p13.y - mh * 4096.0, mh);
+	float my = floor((p13.x + 0.5) / 4096.0);
+	vec2 place = vec2(p13.x - my * 4096.0, my);
+	vec2 c = sloc + p13.zw + 0.5 / scale - 0.5;
+	vec2 c0 = floor(c);
+	vec2 f = c - c0;
+	float id = floor(floor(mt.a * 255.0 + 0.5) / 32.0);
+	vec4 sum = vec4(0.0, 0.0, 0.0, 0.0);
+	float w = 0.0;
+	for (int i = 0; i < 4; ++i) {
+		float oy = floor(float(i) * 0.5 + 0.01);
+		float ox = float(i) - 2.0 * oy;
+		vec2 q = c0 + vec2(ox, oy);
+		if (q.x >= 0.0 && q.y >= 0.0 && q.x < size.x && q.y < size.y) {
+			vec4 b = floor(texture2DLod(s_spriteMat, (place + q + 0.5) * u_spriteLut.w, 0.0) * 255.0 + 0.5);
+			float k = mix(1.0 - f.x, f.x, ox) * mix(1.0 - f.y, f.y, oy) * step(abs(floor(b.a / 32.0) - id), 0.5);
+			float ao = floor(b.b / 16.0);
+			sum += k * vec4(b.rg, ao, b.b - 16.0 * ao);
+			w += k;
+		}
+	}
+	if (w < 0.01) {
+		return mt;
+	}
+	sum /= w;
+	return vec4(sum.rg / 255.0, (floor(sum.z + 0.5) * 16.0 + floor(sum.w + 0.5)) / 255.0, mt.a);
 }
 
 // The sun's ratio on a pixel's colour from its baked texel (1 for no texel or a material without maps).
@@ -1537,16 +1816,22 @@ vec3 Damage_Structure(vec3 color, float keep, vec2 g, vec2 q, float cv, float mo
 		) * 4.0;
 		vec2 g_w = g_iso + w_warp;
 		float wdir = smoothstep(0.35, 0.65, Dmg_Noise(g_w / 26.0 + vec2(4.0, 9.0)));
-		vec2 g_plank = mix(g_w * vec2(0.45, 1.0), vec2(g_w.y, g_w.x) * vec2(0.45, 1.0), wdir);
+		// The planks run one way or the other, and where that changes the two patterns blend. Never the two places: they are world
+		// positions far apart, so a place between them would cross the whole noise from one pixel to the next and speckle the deck.
+		vec2 g_along = g_w * vec2(0.45, 1.0);
+		vec2 g_cross = vec2(g_w.y, g_w.x) * vec2(0.45, 1.0);
 		float region = smoothstep(1.0 - 0.46 * max(cv, scorch * 0.5), 1.14 - 0.46 * max(cv, scorch * 0.5), Dmg_Noise(g / 20.0 + vec2(13.0, 5.0)));
-		float split_r = 1.0 - abs(2.0 * Dmg_Noise(g_plank / 5.2 + vec2(51.0, 17.0)) - 1.0);
+		float split_along = 1.0 - abs(2.0 * Dmg_Noise(g_along / 5.2 + vec2(51.0, 17.0)) - 1.0);
+		float split_cross = 1.0 - abs(2.0 * Dmg_Noise(g_cross / 5.2 + vec2(51.0, 17.0)) - 1.0);
+		float split_r = mix(split_along, split_cross, wdir);
 		crack = smoothstep(0.93, 0.985, split_r) * region * smoothstep(0.20, 0.65, cv);
 		color *= 1.0 - 0.42 * min(crack, 1.0) * keep;
-		float spl_n = Dmg_Noise(g_plank / 5.0 + vec2(31.0, 2.0)) * (0.65 + 0.35 * Dmg_Noise(g / 12.0 + vec2(11.0, 19.0)));
+		float spl_n = mix(Dmg_Noise(g_along / 5.0 + vec2(31.0, 2.0)), Dmg_Noise(g_cross / 5.0 + vec2(31.0, 2.0)), wdir) * (0.65 + 0.35 * Dmg_Noise(g / 12.0 + vec2(11.0, 19.0)));
 		chip = smoothstep(0.90 - 0.18 * max(cv - 0.25, 0.0), 1.00 - 0.18 * max(cv - 0.25, 0.0), spl_n) * step(0.25, cv);
 		vec3 raw_splinter = vec3(lum, lum, lum) * vec3(1.10, 0.90, 0.68);
 		color = mix(color, raw_splinter, chip * 0.26 * (1.0 - 0.7 * scorch) * keep);
-		float char_edge = smoothstep(0.84 - 0.36 * max(cv * 0.55, scorch), 1.06 - 0.36 * max(cv * 0.55, scorch), Dmg_Noise(g_plank / 7.0 + vec2(9.0, 3.0)) + 0.30 * soot_pat);
+		float char_n = mix(Dmg_Noise(g_along / 7.0 + vec2(9.0, 3.0)), Dmg_Noise(g_cross / 7.0 + vec2(9.0, 3.0)), wdir);
+		float char_edge = smoothstep(0.84 - 0.36 * max(cv * 0.55, scorch), 1.06 - 0.36 * max(cv * 0.55, scorch), char_n + 0.30 * soot_pat);
 		vec3 char_col = mix(vec3(0.22, 0.14, 0.09), vec3(0.09, 0.075, 0.065), smoothstep(0.25, 0.80, max(scorch, char_edge))) * (0.50 + 0.70 * lum);
 		color = mix(color, char_col, max(char_edge * 0.34, soot * 0.48) * keep);
 	} else {
@@ -1594,7 +1879,12 @@ void Burn_Tree_Front(vec2 q, float seed, vec4 p10, out float behind, out float a
 float Burn_Tree_Cover(vec2 sp, vec2 place, vec2 isz, float is_tc, float is_vtc, float fxk, vec4 p8, vec2 st, float t)
 {
 	if (fxk > 0.5 && fxk < 1.5 && sp.y >= 0.0 && sp.y < isz.y) {
-		sp.x -= Fx_Foliage_Shift(sp, isz, p8.x, p8.y, p8.z, st, t);
+		float way = floor(p8.y / 128.0);
+		if (way > 0.5) {
+			sp = Fx_Plant_Alive(sp + 0.5, isz, st, way, p8.z, (p8.y - 128.0 * way) / 6.2831853, t) - 0.5;
+		} else {
+			sp.x -= Fx_Foliage_Shift(sp, isz, p8.x, p8.y, p8.z, st, t);
+		}
 	}
 	return Hidden_Cover(floor(sp), isz, place, is_tc, is_vtc);
 }
@@ -1790,9 +2080,74 @@ vec3 Sprite_Soft_Clip(vec3 c)
 	return c * (mapped / peak);
 }
 
+/*
+ * The light of a thing's changed growth over its picture (growthlight.h; gpusprite.cpp Emit_Growth_Light). It goes with the picture where that
+ * sways or breathes. Its pool lies on the ground before the foot, so there the depth runs forward with the ground.
+ */
+vec4 Growth_Light_Over(float first, vec2 local, vec2 light_uv, out float depth)
+{
+	vec4 p2 = Sprite_Data(first, 2.0);
+	vec4 p5 = Sprite_Data(first, 5.0);
+	vec4 p6 = Sprite_Data(first, 6.0);
+	float fxk = floor(p2.w * 0.25 + 0.001);
+	vec2 at = local;
+	depth = 1.0;
+	if (fxk > 0.5 && (fxk < 1.5 || (fxk > 12.5 && fxk < 13.5))) {
+		vec4 fx8 = Sprite_Data(first, 8.0);
+		float fih = floor(floor(fx8.w + 0.5) / 4096.0);
+		float keep;
+		at = Fx_Source(fxk, local - 0.5, vec2(floor(fx8.w + 0.5) - fih * 4096.0, fih), fx8, p6.zw, vec2(0.0, 0.0), 64.0, keep);
+	}
+	float foot = floor(p6.x / 8.0);
+	float held = p6.x - foot * 8.0;
+	foot -= 1024.0;
+	float share = p6.y;
+	if (Sprite_Data(first, 4.0).w > 1.5) {		// A tunnel roof (growthlight.h Roof_Word).
+		held = floor(p6.w / 4.0);
+		share = p6.w - 4.0 * held;
+		foot = 4096.0;
+	}
+	float bh = floor(p5.z / 4096.0);
+	vec2 box = vec2(p5.z - bh * 4096.0, bh);
+	float oy = floor(p5.w / 4096.0);
+	vec2 t = at * held - (vec2(p5.w - oy * 4096.0, oy) - 2048.0) - 0.5;
+	if (t.x <= -1.0 || t.y <= -1.0 || t.x >= box.x || t.y >= box.y) {
+		discard;
+	}
+	vec2 i = floor(t);
+	vec2 f = t - i;
+	vec2 a = p5.xy + clamp(i, vec2(0.0, 0.0), box - 1.0) + 0.5;
+	vec2 b = p5.xy + clamp(i + 1.0, vec2(0.0, 0.0), box - 1.0) + 0.5;
+	vec4 m = mix(mix(texture2DLod(s_tcAtlas, a * u_spriteTc.x, 0.0), texture2DLod(s_tcAtlas, vec2(b.x, a.y) * u_spriteTc.x, 0.0), f.x),
+		mix(texture2DLod(s_tcAtlas, vec2(a.x, b.y) * u_spriteTc.x, 0.0), texture2DLod(s_tcAtlas, b * u_spriteTc.x, 0.0), f.x), f.y);
+	// share is the pulse times the share that shows: near enough, as both stay about 1 at night.
+	vec3 light = (1.0 - exp(-4.0 * m.rgb * m.rgb * (m.a * m.a))) * (share * min(texture2DLod(s_lightRt, light_uv, 0.0).r, 1.0));
+	float most = max(light.r, max(light.g, light.b));
+	if (most < 0.0004) {
+		discard;
+	}
+	// What the light, added in linear, does to a dark tone of a night picture in display values; brighter tones take it as a screen, so nothing burns out.
+	vec3 shown = pow(clamp(light + 0.0063, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), vec3(0.4545455, 0.4545455, 0.4545455)) - 0.1;
+	shown = max(shown, vec3(0.0, 0.0, 0.0));
+	float cover = max(shown.r, max(shown.g, shown.b)) * 0.8;
+	vec2 px = floor(local);
+	float z = Sprite_Depth(first, px, p2, Sprite_Data(first, 3.0), Sprite_Data(first, 4.0), vec2(0.0, 0.0)) - max(local.y - foot, 0.0) * 1.3333333 - 1.0;
+	depth = clamp((floor(z + 0.5) + 0.25) / 65535.0, 0.0, 1.0);
+	return vec4(shown, cover);
+}
+
 void main()
 {
 	gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);	// The full-detail mask (fs_zoomdetail.sc); goes nowhere unless the frame has one.
+	if (v_texcoord0.w < -1.5) {
+		if (u_spriteMat.x > 0.5 || u_spriteParams.w < 0.5) {
+			discard;
+		}
+		float light_z;
+		gl_FragData[0] = Growth_Light_Over(floor(v_texcoord0.z + 0.5) * u_spriteData.x, v_texcoord0.xy, v_texcoord1.xy, light_z);
+		gl_FragDepth = light_z;
+		return;
+	}
 	// Burning tree exterior and crown flames (v_texcoord0.w < -0.5; gpusprite.cpp Emit_Burn_Flame).
 	if (v_texcoord0.w < -0.5) {
 		if (u_spriteMat.x > 0.5 || u_spriteParams.w < 0.5) {
@@ -1812,7 +2167,7 @@ void main()
 		float f_fxk = floor(fp2.w * 0.25 + 0.001);
 		float f_img = fp2.w - 4.0 * f_fxk;
 		float f_vtc = step(1.5, f_img);
-		float f_tc = f_img - 2.0 * f_vtc;
+		float f_tc = (f_img - 2.0 * f_vtc > 0.5) ? max(-fp0.w, 1.0) : 0.0;
 		float fsz = floor(fp8.w + 0.5);
 		float fih = floor(fsz / 4096.0);
 		vec2 f_isz = vec2(fsz - fih * 4096.0, fih);
@@ -1884,7 +2239,10 @@ void main()
 	float fxk = floor(p2.w * 0.25 + 0.001);	// Sprite effect kind (0 none, see "Sprite effects").
 	float p2img = p2.w - 4.0 * fxk;
 	float is_vtc = step(1.5, p2img);		// 2: true-colour voxel image.
-	float is_tc = p2img - 2.0 * is_vtc;	// 1: TC32 frame.
+	float is_tc = p2img - 2.0 * is_vtc;	// >= 1: TC32 frame, its texels a pixel (1, 2 or 4; p0.w below 0 holds it).
+	if (is_tc > 0.5) {
+		is_tc = max(-p0.w, 1.0);
+	}
 
 	/*
 	 * Show hidden objects, a covered unit: drawn only where the world depth is in front of this
@@ -1982,7 +2340,8 @@ void main()
 		if (!have_nrm) {
 			float lum = 0.65;
 			if (is_tc > 0.5) {
-				vec3 tc_c = texture2DLod(s_tcAtlas, (p0.xy + hl + 0.5) * u_spriteTc.x, 0.0).rgb;
+				vec2 htc = (is_tc > 1.5) ? floor((hl + 0.5) * is_tc) : hl;
+				vec3 tc_c = texture2DLod(s_tcAtlas, (p0.xy + htc + 0.5) * u_spriteTc.x, 0.0).rgb;
 				lum = dot(tc_c, vec3(0.299, 0.587, 0.114));
 			} else {
 				float p_idx = floor(texture2DLod(s_spriteAtlas, (p0.xy + hl + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
@@ -1996,7 +2355,7 @@ void main()
 		float ndl = clamp(0.42 + 0.68 * dot(nrm, key_dir), 0.24, 1.18);
 		float fres = pow(clamp(1.0 - max(nrm.z, 0.0), 0.0, 1.0), 2.0);
 		float shade = ndl * (0.62 + 0.38 * ao);
-		vec3 hcol = hidden_rgb * u_spriteHidden[0].w;
+		vec3 hcol = hidden_rgb * u_spriteHidden[0].w * mix(1.0, 0.72, u_spriteFx[1].z);
 		vec3 clay = clamp(hcol * shade + (hcol * 0.35 + vec3(0.18, 0.18, 0.16)) * fres, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 		float edge1 = step(0.5, 8.0 - nbr_sum);
 		clay = mix(clay, clamp(hcol * 1.16 + vec3(0.08, 0.08, 0.06), vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), edge1 * 0.45);
@@ -2010,23 +2369,28 @@ void main()
 	}
 
 	vec2 local = floor(v_texcoord0.xy);
+	float tc_sub_scale = (is_tc > 1.5) ? is_tc : 1.0;
 	/*
 	 * Sprite effects: a tagged sprite reads its image at sloc (sheared, swollen or creeping), while the
 	 * depth below stays the quad's own (local). A pixel the image does not cover at sloc is
 	 * transparent; a shifted one whose own pixel held the image still writes its depth, with no colour
 	 * (the depth footprint of a swaying tree keeps standing for the hidden-object overlay).
 	 */
-	vec2 sloc = local;
+	vec2 sloc = (tc_sub_scale > 1.5) ? Snap_Sub(v_texcoord0.xy, tc_sub_scale) : local;
 	/*
 	 * A vein laid onto a slope (veinramp.h): this pixel shows the ground the slope raised into it, so the image is read where
 	 * that ground lies on the flat cell, LEVEL_PIXEL_H_1 rows lower per level. The depth stays the pixel's own (local).
 	 */
-	vec2 vloc = local;
+	vec2 vloc = (tc_sub_scale > 1.5) ? (v_texcoord0.xy - 0.5) : local;
 	vec4 fx8 = vec4(0.0, 0.0, 0.0, 0.0);
 	vec2 fx_isz = vec2(0.0, 0.0);
 	float fx_alpha = 1.0;
 	// Material view only accepts opaque sprites (p1.y <= 0.5); discard shadows/blended quads before any shadow sampling.
 	if (u_spriteMat.x > 0.5 && p1.y > 0.5) {
+		discard;
+	}
+	// Its sub-pass that takes the crystals' mark away is for plants alone.
+	if (u_spriteMat.y > 3.5 && (fxk < 12.5 || fxk > 13.5)) {
 		discard;
 	}
 	// A painted shadow drawn longer (gpusprite.h GpuSprite_Set_Painted_Shadow) reads its image size the same way.
@@ -2048,7 +2412,8 @@ void main()
 	} else if (sh_soft) {
 		float ssz = floor(Sprite_Data(first, 8.0).w + 0.5);
 		float sih = floor(ssz / 4096.0);
-		sh_cover = Shadow_Soft_Cover(local, vec2(ssz - sih * 4096.0, sih), p0.xy, sh_flag - 1.0);
+		vec2 sisz = vec2(ssz - sih * 4096.0, sih);
+		sh_cover = Shadow_Soft_Cover(local, sisz, p0.xy, sh_flag - 1.0, min(sisz.x * u_spriteWx[5].w, 24.0), 0.0, 1.0);
 		if (sh_cover < 1.0 / 255.0) {
 			discard;
 		}
@@ -2061,20 +2426,22 @@ void main()
 		float fsz = floor(fx8.w + 0.5);
 		float fih = floor(fsz / 4096.0);
 		fx_isz = vec2(fsz - fih * 4096.0, fih);
-		if (fxk > 13.5 && p1.y > 3.5) {
-			sloc = local;
+		if (fxk > 13.5 && fxk < 14.5 && p1.y > 3.5) {
+			sloc = (tc_sub_scale > 1.5) ? Snap_Sub(v_texcoord0.xy, tc_sub_scale) : local;
 			fx_alpha = clamp(fx8.y, 0.0, 1.0);
 		} else if (fxk > 0.5) {
 			// The vein's ramp field is the fx8.z already read here (Vein_Ramp_Field); flat veins skip the slope solve.
 			if (fxk > 2.5 && fxk < 3.5 && p2.z < 0.5) {
 				float vrf = floor((fx8.z + 0.5) / 2048.0);
 				if (vrf > 32.5) {
-					vloc.y = local.y + floor(12.0 * Vein_Ramp_H(vrf, first, local) + 0.5);
+					vloc.y = (tc_sub_scale > 1.5)
+						? (vloc.y + 12.0 * Vein_Ramp_H(vrf, first, vloc))
+						: (local.y + floor(12.0 * Vein_Ramp_H(vrf, first, local) + 0.5));
 				}
 			}
-			sloc = Fx_Source(fxk, vloc, fx_isz, fx8, (fxk < 1.5 || (fxk > 12.5 && fxk < 13.5)) ? Sprite_Data(first, 6.0).zw : vec2(0.0, 0.0), fx_mp, fx_alpha);
+			sloc = Fx_Source(fxk, vloc, fx_isz, fx8, (fxk < 1.5 || (fxk > 12.5 && fxk < 13.5)) ? Sprite_Data(first, 6.0).zw : vec2(0.0, 0.0), fx_mp, tc_sub_scale, fx_alpha);
 			// A faded-out pixel of the dish's old frame or a dissolved/unrevealed crate pixel leaves no depth behind it.
-			if (((fxk > 11.5 && fxk < 12.5) || fxk > 13.5) && fx_alpha <= 0.004) {
+			if (((fxk > 11.5 && fxk < 12.5) || (fxk > 13.5 && fxk < 14.5)) && fx_alpha <= 0.004) {
 				discard;
 			}
 		} else if (fsz > 0.5) {
@@ -2083,8 +2450,12 @@ void main()
 			sh_long = 0.0;
 		}
 	}
+	// The painted shadow of a TC32 picture as the hour asks for it (the fourteenth texel); 0, 0 as its art shows it.
+	vec2 tc_sh = (is_tc > 0.5 && p1.y > 3.5 && true_colour > 0.5) ? Sprite_Data(first, 13.0).xy : vec2(0.0, 0.0);
+	bool tc_cast = tc_sh.x > 0.0 || tc_sh.y > 0.5;
+	float tc_wide = (tc_sh.y > 0.5) ? 1.0 : -tc_sh.y;
 	bool fx_clear = false;
-	if ((fxk > 0.5 || sh_long > 0.5) && (sloc.x < 0.0 || sloc.y < 0.0 || sloc.x >= fx_isz.x || sloc.y >= fx_isz.y)) {
+	if ((fxk > 0.5 || sh_long > 0.5) && !tc_cast && (sloc.x < 0.0 || sloc.y < 0.0 || sloc.x >= fx_isz.x || sloc.y >= fx_isz.y)) {
 		fx_clear = true;
 	}
 	float pal_idx = 0.0;
@@ -2094,14 +2465,45 @@ void main()
 	vec2 tc_aux = vec2(0.0, 0.0);
 	if (fx_clear) {
 		// Nothing of the image here (only the depth case below may still draw).
-	} else if (is_tc > 0.5) {
-		// TC32: a == 0 is transparent (and writes no depth), as in TcBlitter.
-		vec2 tc_uv = (p0.xy + sloc + 0.5) * u_spriteTc.x;
-		tc_rgba = texture2DLod(s_tcAtlas, tc_uv, 0.0);
+	} else if (tc_cast) {
+		float csz = floor(Sprite_Data(first, 8.0).w + 0.5);
+		float cih = floor(csz / 4096.0);
+		vec2 cisz = vec2(csz - cih * 4096.0, cih);
+		float ctc = (p1.w < -2.5) ? -is_tc : is_tc;
+		tc_rgba.a = (tc_wide > 0.0) ? Shadow_Soft_Cover(sloc, cisz, p0.xy, max(tc_sh.y - 1.0, 0.0), tc_sh.x, ctc, tc_wide)
+			: Shadow_Tc_Long(sloc, cisz, p0.xy, tc_sh.x, ctc);
+		if (p1.z < -0.0001) {
+			// A shadow that turns into the next one (GpuSprite_Set_Frame_Mix) covers as much as the two of them by their shares.
+			vec2 mix_at = Sprite_Data(first, 5.0).xy;
+			float mix_a = (tc_wide > 0.0) ? Shadow_Soft_Cover(sloc, cisz, mix_at, max(tc_sh.y - 1.0, 0.0), tc_sh.x, ctc, tc_wide)
+				: Shadow_Tc_Long(sloc, cisz, mix_at, tc_sh.x, ctc);
+			tc_rgba.a = mix(tc_rgba.a, mix_a, -p1.z);
+		}
 		if (tc_rgba.a < 0.5 / 255.0) {
 			fx_clear = true;
 		}
+	} else if (is_tc > 0.5) {
+		// TC32: a == 0 is transparent (and writes no depth), as in TcBlitter.
+		vec2 tc_sub = (is_tc > 1.5) ? floor(sloc * is_tc + 0.5) : sloc;
+		vec2 tc_uv = (p0.xy + tc_sub + 0.5) * u_spriteTc.x;
+		tc_rgba = texture2DLod(s_tcAtlas, tc_uv, 0.0);
 		tc_aux = texture2DLod(s_tcAux, tc_uv, 0.0).rg;
+		if (p1.z < -0.0001) {
+			// It turns into the next frame (GpuSprite_Set_Frame_Mix): what both cover stays whole, the colours count by their cover.
+			vec2 mix_uv = (Sprite_Data(first, 5.0).xy + tc_sub + 0.5) * u_spriteTc.x;
+			vec4 mix_rgba = texture2DLod(s_tcAtlas, mix_uv, 0.0);
+			vec2 mix_aux = texture2DLod(s_tcAux, mix_uv, 0.0).rg;
+			float mix_a = mix(tc_rgba.a, mix_rgba.a, -p1.z);
+			float mix_part = (mix_a > 0.0) ? clamp(-p1.z * mix_rgba.a / mix_a, 0.0, 1.0) : 0.0;
+			tc_rgba = vec4(mix(tc_rgba.rgb, mix_rgba.rgb, mix_part), mix_a);
+			tc_aux = mix(tc_aux, mix_aux, mix_part);
+		}
+		if (tc_rgba.a < 0.5 / 255.0) {
+			fx_clear = true;
+		}
+		if (p1.w < -2.5) {
+			tc_rgba.a = tc_rgba.r;		// GpuSprite_Set_Alpha_Shadow: a shadow's texel keeps the alpha of its art in the red.
+		}
 	} else if (is_vtc > 0.5) {
 		// The voxel's own colour index and its continuous shade (voxtc.h); 0 is transparent
 		// exactly where the 8-bit image is.
@@ -2120,7 +2522,20 @@ void main()
 			fx_clear = true;
 		}
 	}
-	if (fxk > 2.5 && fxk < 3.5 && is_tc < 0.5 && is_vtc < 0.5 && (fx_clear || pal_idx < 0.5)
+	if (fxk > 2.5 && fxk < 3.5 && is_tc > 0.5 && fx_clear) {
+		vec2 v_snap = Snap_Sub(vloc + 0.5, tc_sub_scale);
+		if (v_snap.x >= 0.0 && v_snap.y >= 0.0 && v_snap.x < fx_isz.x && v_snap.y < fx_isz.y) {
+			vec2 v_tc_sub = (is_tc > 1.5) ? floor(v_snap * is_tc + 0.5) : v_snap;
+			vec2 v_tc_uv = (p0.xy + v_tc_sub + 0.5) * u_spriteTc.x;
+			vec4 v_rgba = texture2DLod(s_tcAtlas, v_tc_uv, 0.0);
+			if (v_rgba.a >= 0.5 / 255.0) {
+				sloc = v_snap;
+				tc_rgba = v_rgba;
+				tc_aux = texture2DLod(s_tcAux, v_tc_uv, 0.0).rg;
+				fx_clear = false;
+			}
+		}
+	} else if (fxk > 2.5 && fxk < 3.5 && is_tc < 0.5 && is_vtc < 0.5 && (fx_clear || pal_idx < 0.5)
 		&& vloc.x >= 0.0 && vloc.y >= 0.0 && vloc.x < fx_isz.x && vloc.y < fx_isz.y) {
 		float orig_pal = floor(texture2DLod(s_spriteAtlas, (p0.xy + vloc + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
 		if (orig_pal >= 0.5) {
@@ -2134,8 +2549,9 @@ void main()
 			discard;
 		}
 		bool shifted = fxk < 1.5 || (fxk > 3.5 && fxk < 5.5) || (fxk > 12.5 && fxk < 13.5);
-		if (shifted && p1.y < 0.5 && p2.z < 0.5 && Hidden_Cover(local, fx_isz, p0.xy, is_tc, is_vtc) > 0.5) {
+		if (shifted && p1.y < 0.5 && p2.z < 0.5 && is_tc < 0.5 && Hidden_Cover(local, fx_isz, p0.xy, is_tc, is_vtc) > 0.5) {
 			// A swaying tree's footprint: the pixel held the tree before it swayed, so it still stands in the depth (no colour).
+			// True-colour art leaves none: its cover is known here in pixels of the old size only, and what is drawn later behind the tree would be cut in steps.
 			float rz = local.y - p4.y;
 			float zz = p3.x + p4.x * floor((p3.y + rz * p3.z + 0.5) / p3.w);
 			gl_FragDepth = clamp((zz + 0.25) / 65535.0, 0.0, 1.0);
@@ -2156,6 +2572,21 @@ void main()
 			if (local.y >= arow0 && local.y <= arow1 && local.x < p11.x + p11.w * (local.y - arow0)) {
 				apron_key = vec2(1.0, p11.z);
 			}
+		}
+	}
+	// A thing painted with soil around it (gpusprite.h GpuSprite_Set_Block, groundblock.h): the soil lies on the ground. What is
+	// solid of a wreck stands upright on the front edge of its block of cells; a tree, a block of no cells, keeps its own depth.
+	if (p4.w < -1.5 && p1.y < 0.5 && is_vtc < 0.5) {
+		vec4 p11g = Sprite_Data(first, 11.0);
+		float gcells = -2.0 - p4.w;
+		bool gsolid = is_tc < 0.5 || tc_rgba.a > 0.975;
+		if (gcells > 0.5) {
+			float gcells_y = floor((gcells + 0.5) / 16.0);
+			float gside = clamp(local.x + 0.5 - p11g.x, -24.0 * (gcells - 16.0 * gcells_y), 24.0 * gcells_y);
+			float grise = gsolid ? max(p11g.w - 0.5 * abs(gside) - local.y, 0.0) : 0.0;
+			apron_key = vec2(1.0, p11g.z - floor(grise * 4.0 / 3.0));
+		} else if (!gsolid && local.y >= p11g.w) {
+			apron_key = vec2(1.0, p11g.z);
 		}
 	}
 
@@ -2179,6 +2610,14 @@ void main()
 
 	// The depth draw of a per-pixel depth batch (u_spriteVoxHi.w): its coverage and depth only, no colour is written.
 	if (u_spriteVoxHi.w > 0.5) {
+		if (p2.z > 2.5) {
+			if (is_tc > 0.5 && tc_rgba.a < 0.5) {
+				discard;	// The soft rim of a picture covers nothing.
+			}
+			gl_FragDepth = clamp((Sprite_Data(first, 5.0).x + local.y / 3.0 + 0.25) / 65535.0, 0.0, 1.0);
+			gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+			return;
+		}
 		gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
 		gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
 		return;
@@ -2187,14 +2626,24 @@ void main()
 	/*
 	 * Material pass (gpusprite.cpp, docs/gpu_material_maps.md section 4): the same records again,
 	 * into the G-buffer, depth test EQUAL against the finished world depth, so only the surface
-	 * that is visible takes its material. Only opaque, untagged 8-bit images of structures and
-	 * objects with a baked texel write it (the material page holds it at the atlas place);
+	 * that is visible takes its material. Only opaque, untagged images of structures and
+	 * objects with a baked texel write it (the material page holds it at the atlas place; a TC32
+	 * picture's solid pixels take it from there too, with the glow of its own plane);
 	 * everything else is discarded and leaves the G-buffer as the terrain left it. Infantry and
 	 * SHP units write nothing here: their maps shape the per-object light in the colour pass.
 	 * Swaying trees write the texel read at the displaced position (sloc), where their colour came
 	 * from. Decal sub-pass (u_spriteMat.y): only smudge texels, untested, normal and id with the AO in A.
 	 */
 	if (u_spriteMat.x > 0.5) {
+		if (u_spriteMat.y > 3.5) {
+			// A plant with no depth of its own, such as a Tiberium tree: it takes away the mark of the crystals behind it.
+			if (is_tc < 0.5 || tc_rgba.a < 0.9 || floor(fx8.y / 32.0) > 2.5) {
+				discard;
+			}
+			gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
+			gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+			return;
+		}
 		if (u_spriteMat.y > 2.5) {
 			/*
 			 * Bridge decks (u_spriteMat.y 3): raised ground with a flat normal. A's low bits 3 (the terrain never writes them) and
@@ -2216,12 +2665,33 @@ void main()
 			gl_FragData[0] = vec4(vnormal / 255.0, dm.r, dm.g, 160.0 / 255.0);
 			return;
 		}
+		if (is_tc > 0.5 && fxk > 12.5 && fxk < 13.5 && u_spriteMat.y < 0.5 && tc_rgba.a >= 0.5 && abs(floor(fx8.y / 32.0) - 3.0) < 0.5) {
+			// A crystal of a field shines by itself: at night B tells the light pass and the field's haze how much to leave it alone (GpuCrystalLook).
+			gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
+			gl_FragData[0] = vec4(128.0 / 255.0, 128.0 / 255.0, u_spriteFx[1].z * Fx_Crystal_Share(tc_rgba.rgb, tc_aux.g), 31.0 / 255.0);
+			return;
+		}
+		if (is_tc > 0.5 && u_spriteMat.y < 0.5 && p1.y < 0.5 && tc_rgba.a >= 0.5 && Sprite_Data(first, 14.0).w > 255.5) {
+			// A plant that shines in the middle of a field (GpuSprite_Set_Glow): its glowing pixels are left alone like the crystals there.
+			gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
+			gl_FragData[0] = vec4(128.0 / 255.0, 128.0 / 255.0, u_spriteFx[1].z * smoothstep(0.02, 0.20, tc_aux.g), 31.0 / 255.0);
+			return;
+		}
 		bool frame_blend = fxk > 10.5 && fxk < 12.5;
-		if (is_tc > 0.5 || is_vtc > 0.5 || p1.y > 0.5 || (fxk > 1.5 && fxk < 6.5) || (fxk > 7.5 && fxk < 10.5)) {
+		vec2 map_uv = Map_Uv(first, p0.xy, sloc, is_tc);
+		if ((is_tc > 0.5 && tc_rgba.a < 0.5) || is_vtc > 0.5 || p1.y > 0.5 || (fxk > 1.5 && fxk < 6.5) || (fxk > 7.5 && fxk < 10.5) || map_uv.x < 0.0) {
 			discard;
 		}
-		vec4 mt = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
+		vec4 mt = texture2DLod(s_spriteMat, map_uv, 0.0);
 		float mid = floor(floor(mt.a * 255.0 + 0.5) / 32.0);
+		if (is_tc > 0.5 && mid > 0.5) {
+			if (is_tc > 1.5) {
+				mt = Map_Smooth(mt, first, sloc, is_tc);
+			}
+			if (mid < 6.5) {
+				mt.a = (mid * 32.0 + floor(tc_aux.g * 31.0 + 0.5)) / 255.0;
+			}
+		}
 		if (u_spriteMat.y > 1.5) {
 			// Building animation sub-pass (tested LESS, where the animation is seen): its structure texel under the code
 			// GpuMaterialLook::MAT_BLD_ANIM (6), emissive bits kept, so the light pass places it on its building.
@@ -2270,9 +2740,31 @@ void main()
 	}
 
 	float p6_em = (true_colour > 0.5 && p1.y < 0.5 && (fxk < 0.5 || (fxk > 10.5 && fxk < 12.5)) && is_vtc < 0.5) ? Sprite_Data(first, 6.0).z : 0.0;
+	if (is_tc > 0.5 && p4.w != 0.0 && abs(p4.w) < 1.5) {
+		p6_em = 0.0;	// The direction of the light at a unit.
+	}
 	float dark_lamps = (p6_em < -0.5) ? 1.0 : 0.0;
+	// The glow of a TC32 picture: 8 more for pure neon (FF_NEON), 4 more for lit window panes (FF_PANES), 2 more for a lamp frame; whole without a level.
+	float tc_neon = (is_tc > 0.5) ? step(7.5, p6_em) : 0.0;
+	float tc_em_rem = p6_em - 8.0 * tc_neon;
+	float tc_panes = (is_tc > 0.5) ? step(3.5, tc_em_rem) : 0.0;
+	float tc_lamp = (is_tc > 0.5) ? step(1.5, tc_em_rem - 4.0 * tc_panes) : 0.0;
+	float tc_level = (is_tc > 0.5 && p6_em > 0.0) ? tc_em_rem - 4.0 * tc_panes - 2.0 * tc_lamp : 1.0;
+	float tc_lost = 0.0;		// What the cell's darkness takes from the art.
+	// An animal's own light (gpusprite.h GpuSprite_Set_Glow): the lift and the code (0 none).
+	vec4 glow_code = vec4(0.0, 0.0, 0.0, 0.0);
+	float glow_keep = 1.0;	// Share of the sun's ratio and a cliff's shadow the pixel takes.
+	if (is_tc > 0.5 && p1.y < 0.5) {
+		glow_code = Sprite_Data(first, 14.0);
+		glow_code.w -= 256.0 * step(256.0, glow_code.w);	// The material pass alone asks for that.
+		// Texel 6 holds the light's direction there when the unit is lit (gpusprite.cpp, Emit_Tc_Record).
+		if (glow_code.w > 0.5 || Sprite_Data(first, 7.0).a > 0.5) {
+			dark_lamps = 0.0;
+		}
+	}
 
 	vec3 color;
+	vec4 roof_tex = vec4(0.0, 0.0, 0.0, 0.0);		// A true-colour texel before its light, a = 1; an 8-bit pixel leaves it 0.
 	float wx_cell_lit = clamp(band_f / max(u_spriteLut.y, 1.0), 0.0, 1.15);
 	if (is_tc > 0.5) {
 		// TcShade: accent mixes the house ramp (looked up by integer luma) into the art colour,
@@ -2285,7 +2777,7 @@ void main()
 		vec4 s1 = texture2DLod(s_tcLight, vec2((r1 + 0.5) / 256.0, scale_v), 0.0);
 		vec4 s = mix(s0, s1, band_f - r0);
 		wx_cell_lit = clamp(dot(s.rgb, vec3(0.299, 0.587, 0.114)), 0.0, 1.15);
-		vec3 base = tc_rgba.rgb;
+		vec3 base = (p1.w < -1.5) ? Day_Lift(tc_rgba.rgb, u_spriteWx[10]) : tc_rgba.rgb;
 		if (tc_aux.r > 0.0) {
 			vec3 c8 = floor(tc_rgba.rgb * 255.0 + 0.5);
 			float luma = floor((299.0 * c8.r + 587.0 * c8.g + 114.0 * c8.b) / 1000.0);
@@ -2293,13 +2785,22 @@ void main()
 			base = mix(base, ramp, tc_aux.r);
 		}
 		vec3 sc = mix(s.rgb, vec3(s.a, s.a, s.a), tc_aux.g);
-		if (dark_lamps > 0.5) {
+		vec3 lift = vec3(0.0, 0.0, 0.0);
+		if (glow_code.w > 0.5) {
+			float code = floor((glow_code.w - 1.0) * 0.25);
+			float em = tc_aux.g * (glow_code.w - 1.0 - 4.0 * code);
+			sc = max(mix(s.rgb, vec3(s.a, s.a, s.a), min(em, 1.0)), vec3(em, em, em));
+			lift = glow_code.rgb * em;
+			glow_keep = 1.0 - min(em, 1.0) * code / 63.0;
+		} else if (dark_lamps > 0.5) {
 			sc = s.rgb * mix(vec3(1.0, 1.0, 1.0), vec3(0.45, 0.45, 0.45), tc_aux.g);
 		} else if (u_spriteTc.w > 0.5) {
 			// Light pass frames: the emissive mask holds the art's own brightness, however dark the cell.
-			sc = max(sc, vec3(tc_aux.g, tc_aux.g, tc_aux.g));
+			sc = max(sc, vec3(1.0, 1.0, 1.0) * (tc_aux.g * tc_level));
 		}
-		color = min(base * sc, vec3(1.0, 1.0, 1.0));
+		tc_lost = 1.0 - clamp((s.r + s.g + s.b) / 3.0, 0.0, 1.0);
+		color = min(base * sc + lift, vec3(1.0, 1.0, 1.0));
+		roof_tex = vec4(base, 1.0);
 	} else {
 		float row0 = floor(lit_row);
 		vec2 lut_uv = Lut_Uv(p0.z, row0, pal_idx);
@@ -2311,14 +2812,6 @@ void main()
 		}
 		if (dark_lamps > 0.5 && pal_idx > 239.5 && pal_idx < 254.5) {
 			color *= clamp(lit_row / max(u_spriteLut.y, 1.0), 0.15, 1.0) * 0.45;
-		}
-		// A tunnel roof is lit, shaded and grounded per pixel as the plateau it lies on (tunnelroof.sh).
-		if (p4.w > 1.5 && true_colour > 0.5 && u_spriteRoof[0].x > 0.5 && p1.x > 0.5 && is_vtc < 0.5) {
-			vec2 rfrag = floor(gl_FragCoord.xy);
-			if (u_spriteParams.z > 0.5) {
-				rfrag.y = floor(1.0 / u_spriteParams.y + 0.5) - 1.0 - rfrag.y;
-			}
-			color = Roof_Colour(p4.w, pal_idx, p0.z, p2.y, texture2DLod(s_lightRt, light_uv, 0.0).r, rfrag + 0.5, local + 0.5);
 		}
 				// The voxel's light, which the VPL row would have folded into the index: the drawer's
 		// colour (house remap, tint, level) scaled smoothly, capped at full as the VPL caps it.
@@ -2370,6 +2863,13 @@ void main()
 		}
 	}
 
+	// A tunnel roof is lit, shaded and grounded per pixel as the plateau it lies on (tunnelroof.sh). An HD one's crop begins
+	// elsewhere than the 8-bit frame, whose pixels the roof's lines are in: p6.xy leads from one to the other.
+	if (p4.w > 1.5 && true_colour > 0.5 && u_spriteRoof[0].x > 0.5 && p1.x > 0.5 && is_vtc < 0.5) {
+		color = Roof_Colour(p4.w, pal_idx, roof_tex, p0.z, p2.y, texture2DLod(s_lightRt, light_uv, 0.0).r, floor(fx_tp) + 0.5,
+			local + 0.5 + roof_tex.a * Sprite_Data(first, 6.0).xy);
+	}
+
 	/*
 	 * Weather on surfaces: opaque images of uncloaked vehicles, structures, bibs, walls, bridges
 	 * and structural building anims (fxk == 0, 7 dome, 11/12 frame-blend radar). Normal/AO/emissive
@@ -2377,6 +2877,7 @@ void main()
 	 * horizontal bibs/bridge decks force flat_pad; structure heat melts snow and dries strong fire.
 	 */
 	bool wx_fx_ok = fxk < 0.5 || (fxk > 6.5 && fxk < 7.5) || (fxk > 10.5 && fxk < 12.5);
+	bool tc_zshape = is_tc > 0.5 && p2.z > 0.5;		// A TC32 structure's body: its paint has the light of day in it, so its maps serve the material pass alone.
 	if (true_colour > 0.5 && u_spriteWx[1].w > 0.0 && p1.y < 0.5 && wx_fx_ok) {
 		vec4 p8 = Sprite_Data(first, 8.0);
 		vec4 p12w = Sprite_Data(first, 12.0);
@@ -2411,16 +2912,9 @@ void main()
 			float mat_spec = 0.5;
 			float mat_emis = 0.0;
 			bool has_mat = false;
-			if (is_vtc < 0.5 && (is_tc < 0.5 || p2.z < 0.5) && u_spriteUnit[2].y > 0.5) {
-				vec2 muv_w = (p0.xy + sloc + 0.5) * u_spriteLut.w;
-				bool mok_w = true;
-				if (is_tc > 0.5) {
-					vec4 p5w = Sprite_Data(first, 5.0);
-					vec2 qw = sloc + Sprite_Data(first, 6.0).xy;
-					mok_w = p5w.z > 0.5 && qw.x >= 0.0 && qw.y >= 0.0 && qw.x < p5w.z && qw.y < p5w.w;
-					muv_w = (p5w.xy + qw + 0.5) * u_spriteLut.w;
-				}
-				vec4 mtw = mok_w ? texture2DLod(s_spriteMat, muv_w, 0.0) : vec4(0.0, 0.0, 0.0, 0.0);
+			if (is_vtc < 0.5 && !tc_zshape && u_spriteUnit[2].y > 0.5) {
+				vec2 muv_w = Map_Uv(first, p0.xy, sloc, is_tc);
+				vec4 mtw = (muv_w.x > 0.0) ? texture2DLod(s_spriteMat, muv_w, 0.0) : vec4(0.0, 0.0, 0.0, 0.0);
 				vec4 mbw = floor(mtw * 255.0 + 0.5);
 				float mid = floor(mbw.a / 32.0);
 				if ((mid > 1.5 && mid < 2.5) || (mid > 3.5 && mid < 4.5) || (mid > 5.5 && mid < 6.5)) {
@@ -2468,10 +2962,7 @@ void main()
 			// other weathered surfaces get a subtle darkening, richer chroma, and upward cool sky sheen.
 			if (wx_flat > 0.5 && wx_no_snow > 0.5) {
 				float pw = u_spriteWx[0].x * wet_dry;
-				vec2 pfrag = floor(gl_FragCoord.xy);
-				if (u_spriteParams.z > 0.5) {
-					pfrag.y = floor(1.0 / u_spriteParams.y + 0.5) - 1.0 - pfrag.y;
-				}
+				vec2 pfrag = floor(fx_tp);
 				vec2 ppx = pfrag + u_spriteFx[6].yz;
 				color = max(mix(vec3(lum, lum, lum), color, 1.0 + 0.18 * pw), vec3(0.0, 0.0, 0.0)) * (1.0 - 0.10 * pw);
 				vec2 pq = ppx * 0.045;
@@ -2593,15 +3084,10 @@ void main()
 			vec2 dpx = vec2(v_texcoord1.x, (u_spriteParams.z > 0.5) ? 1.0 - v_texcoord1.y : v_texcoord1.y) / max(u_spriteParams.xy, vec2(1.0e-6, 1.0e-6));
 			float dmetal = 0.4;
 			if (floor(p9.y) > 1.5 && u_spriteUnit[2].y > 0.5 && is_vtc < 0.5) {
-				vec2 duv = (p0.xy + sloc + 0.5) * u_spriteLut.w;
-				bool dok = true;
-				if (is_tc > 0.5) {
-					vec4 p5d = Sprite_Data(first, 5.0);
-					vec2 dq = sloc + Sprite_Data(first, 6.0).xy;
-					dok = p5d.z > 0.5 && dq.x >= 0.0 && dq.y >= 0.0 && dq.x < p5d.z && dq.y < p5d.w;
-					duv = (p5d.xy + dq + 0.5) * u_spriteLut.w;
-				}
-				if (dok) {
+				vec2 duv = Map_Uv(first, p0.xy, sloc, is_tc);
+				if (tc_zshape) {
+					dmetal = 0.0;
+				} else if (duv.x > 0.0) {
 					dmetal = floor(texture2DLod(s_spriteMat, duv, 0.0).b * 255.0 + 0.5);
 					dmetal = (dmetal - 16.0 * floor(dmetal / 16.0)) / 15.0;
 				}
@@ -2615,13 +3101,83 @@ void main()
 		}
 	}
 
+	// Blue-Zone Tiberium fallout patina (quarantine.h, GpuSprite_Set_Tiberium_Fallout):
+	// Opaque structures standing within FALLOUT_REACH cells of live Tiberium receive grounded
+	// lower-story volcanic-ash dust, damp mineral-leach ground skirt, vertical rain-runoff
+	// streaks, and restrained base-crevice mineral efflorescence (species-aware Riparius vs Vinifera).
+	// Texel 14 carries (intensity, blue_share, packed_rows, -1.0f sentinel); clean blocks skip cleanly.
+	if (true_colour > 0.5 && p1.y < 0.5 && is_vtc < 0.5 && wx_fx_ok) {
+		vec4 p14f = Sprite_Data(first, 14.0);
+		if (p14f.w < -0.5 && p14f.x > 0.005) {
+			float f = clamp(p14f.x, 0.0, 1.0);
+			float blue_s = clamp(p14f.y, 0.0, 1.0);
+			float fz = floor(p14f.z + 0.5);
+			float fh = max(floor(fz / 4096.0), 1.0);
+			float fdy = (fz - fh * 4096.0) - 2048.0;
+			// row: 0.0 at ground foundation, 1.0 at roof top.
+			float row = clamp(1.0 - (local.y + fdy) / fh, 0.0, 1.0);
+
+			float f_house = (pal_idx > 15.5 && pal_idx < 31.5) ? 1.0 : 0.0;
+			float f_emis = (is_tc < 0.5 && pal_idx > 239.5 && pal_idx < 254.5) ? 1.0 : 0.0;
+			if (is_tc > 0.5) {
+				f_house = tc_aux.r;
+				f_emis = smoothstep(0.08, 0.35, tc_aux.g);
+			}
+			float f_ao = 1.0;
+			if (u_spriteUnit[2].y > 0.5) {
+				vec2 fuv = Map_Uv(first, p0.xy, sloc, is_tc);
+				if (fuv.x > 0.0) {
+					vec4 fmt = floor(texture2DLod(s_spriteMat, fuv, 0.0) * 255.0 + 0.5);
+					float fid = floor(fmt.a / 32.0);
+					if (fid > 1.5 && fid < 2.5) {
+						f_ao = floor(fmt.b / 16.0) / 15.0;
+					}
+				}
+			}
+			float keep = (1.0 - 0.35 * f_house) * (1.0 - 0.85 * f_emis);
+			float lum = dot(color, vec3(0.299, 0.587, 0.114));
+			float lit_k = clamp(wx_cell_lit, 0.12, 1.05);
+
+			// World-locked multi-scale particulate & leaching fields so patina never swims on scroll.
+			float blot = 0.62 * Dmg_Noise(fx_mp / 26.0 + vec2(3.1, 7.4)) + 0.38 * Dmg_Noise(fx_mp / 10.5 + vec2(19.2, 4.7));
+			float streak = Dmg_Noise(vec2(fx_mp.x * 0.26, fx_mp.y * 0.045) + vec2(11.3, 2.7));
+			float crevice = 1.0 - f_ao;
+
+			// 1) Desaturated volcanic-ash particulate veil across lower & mid facade.
+			float lower_fade = 1.0 - smoothstep(0.18, 0.88, row);
+			float ash_desat = f * keep * (0.20 + 0.32 * lower_fade) * (0.72 + 0.45 * blot);
+			color = mix(color, vec3(lum, lum, lum), clamp(ash_desat, 0.0, 0.62));
+			vec3 ash_tone = mix(vec3(0.35, 0.36, 0.33), vec3(0.32, 0.35, 0.39), blue_s) * (0.52 + 0.72 * lum) * lit_k;
+			float ash_dust = f * keep * (0.14 + 0.28 * lower_fade + 0.14 * crevice) * smoothstep(0.22, 0.82, blot);
+			color = mix(color, ash_tone, clamp(ash_dust, 0.0, 0.48));
+
+			// 2) Vertical acid-rain / mineral runoff darkening under ledges & sills.
+			float run_m = smoothstep(0.50, 0.84, streak) * (0.35 + 0.65 * lower_fade) * f * keep;
+			color *= 1.0 - 0.24 * run_m;
+
+			// 3) Dark damp mineral-leach ground skirt rooting the foundation into contaminated ground.
+			float skirt = (1.0 - smoothstep(0.02, 0.34 + 0.16 * blot, row)) * f * keep;
+			vec3 leach_dark = mix(vec3(0.14, 0.155, 0.14), vec3(0.12, 0.145, 0.175), blue_s) * (0.45 + 0.75 * lum) * lit_k;
+			color *= 1.0 - 0.34 * skirt;
+			color = mix(color, leach_dark, clamp(skirt * 0.44, 0.0, 0.44));
+
+			// 4) Restrained hairline base mineral efflorescence / seepage crust strictly in lowest 24% & crevices.
+			float ridge = 1.0 - abs(2.0 * Dmg_Noise(fx_mp / 6.5 + vec2(41.7, 13.3)) - 1.0);
+			float rime_band = (1.0 - smoothstep(0.00, 0.24 + 0.08 * blot, row)) * smoothstep(0.62, 0.90, ridge + 0.25 * crevice);
+			float rime = rime_band * smoothstep(0.30, 0.90, f) * keep;
+			vec3 mineral = mix(vec3(0.26, 0.38, 0.28), vec3(0.22, 0.33, 0.44), blue_s) * (0.55 + 0.65 * lum) * lit_k;
+			color = mix(color, mineral, clamp(rime * 0.42, 0.0, 0.36));
+			color = clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+		}
+	}
+
 	/*
 	 * Building glow: an opaque structure pixel with a baked emissive value keeps the art colour the cell's
 	 * darkness would take from it, by emissive x strength x the building's level x the darkness (the scene's,
 	 * or this cell's own where it is darker than the unlit art), and shines a little brighter than the art.
 	 * Daylight, an unlit building and a pixel without emissive change nothing.
 	 */
-	float sun_share = 1.0;		// Share of the sun's ratio a pixel takes: a glowing window or lamp is its own light.
+	float sun_share = glow_keep;		// Share of the sun's ratio a pixel takes: a glowing window or lamp is its own light.
 	if (true_colour > 0.5 && u_spriteUnit[2].z > 0.0 && u_spriteUnit[2].y > 0.5 && is_tc < 0.5 && is_vtc < 0.5 && p1.y < 0.5 && (fxk < 0.5 || (fxk > 10.5 && fxk < 12.5))) {
 		vec4 me = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
 		float me_a = floor(me.a * 255.0 + 0.5);
@@ -2641,22 +3197,44 @@ void main()
 			color = min(color * (1.0 + u_spriteUnit[3].z * (1.0 + 2.0 * em_lamp) * glow), vec3(1.0, 1.0, 1.0));
 			sun_share = 1.0 - glow;
 		}
+	} else if (is_tc > 0.5 && p6_em > 0.0 && tc_aux.g > 0.0 && u_spriteUnit[2].z > 0.0) {
+		/*
+		 * The glow of a TC32 structure, which holds its art's colour already (above): the same slight lift in the dark. In a picture whose glow marks
+		 * lit window panes the art shows the glass dark, so a pane takes the light behind it instead: warm, weaker on the bars of the window, and
+		 * rising with the glow from nothing, so that no faint edge jumps to a third of it. Art that is light itself is a lamp and keeps its colour.
+		 */
+		float dark = max(u_spriteUnit[2].w, smoothstep(u_spriteUnit[3].x, u_spriteUnit[3].y, tc_lost));
+		float glow = clamp(tc_aux.g * u_spriteUnit[2].z * tc_level * dark, 0.0, 1.0);
+		color = min(color * (1.0 + u_spriteUnit[3].z * (1.0 + 2.0 * tc_lamp) * glow), vec3(1.0, 1.0, 1.0));
+		sun_share = 1.0 - glow;
+		if (tc_panes > 0.5 || tc_neon > 0.5) {
+			float chroma = max(tc_rgba.r, max(tc_rgba.g, tc_rgba.b)) - min(tc_rgba.r, min(tc_rgba.g, tc_rgba.b));
+			float neon_mask = max(tc_neon, smoothstep(0.14, 0.24, chroma));
+			if (tc_panes > 0.5) {
+				float lum = dot(tc_rgba.rgb, vec3(0.299, 0.587, 0.114));
+				vec3 pane = u_spriteUnit[4].rgb * (mix(u_spriteUnit[4].w, 1.0, tc_aux.g) * mix(u_spriteUnit[5].x, 1.0, clamp(lum / u_spriteUnit[5].y, 0.0, 1.0)));
+				float share = smoothstep(0.0, 0.25, tc_aux.g) * clamp(tc_level * dark, 0.0, 1.0)
+					* (1.0 - clamp((lum - u_spriteUnit[5].z) / (u_spriteUnit[5].w - u_spriteUnit[5].z), 0.0, 1.0))
+					* (1.0 - neon_mask);
+				color = mix(color, pane, share);
+				sun_share = min(sun_share, 1.0 - share);
+			}
+			if (neon_mask > 0.0) {
+				vec3 neon_col = min(tc_rgba.rgb * (1.0 + 0.28 * glow), vec3(1.0, 1.0, 1.0));
+				float n_share = neon_mask * glow;
+				color = mix(color, max(color, neon_col), n_share);
+				sun_share = min(sun_share, 1.0 - n_share);
+			}
+		}
 	}
 
 	// Sun shading (u_spriteSun), after the glow (which measures the cell's darkness on the unshaded colour) and before
-	// the per-object light: opaque 8-bit and TC32 images with a baked texel; a TC32 frame reads its 8-bit frame's. The fiend's
+	// the per-object light: opaque 8-bit and TC32 images with a baked texel. The fiend's
 	// effect (kind 6) only recolours, so the texel at sloc is still its own.
 	if (true_colour > 0.5 && u_spriteSun[0].w > 0.0 && u_spriteUnit[2].y > 0.5 && is_vtc < 0.5 && p1.y < 0.5 && (fxk < 1.5 || (fxk > 5.5 && fxk < 7.5) || (fxk > 8.5 && fxk < 12.5) || fxk > 12.5)) {
-		vec2 suv = (p0.xy + sloc + 0.5) * u_spriteLut.w;
-		bool sok = true;
-		if (is_tc > 0.5) {
-			vec4 p5s = Sprite_Data(first, 5.0);
-			vec2 sq = sloc + Sprite_Data(first, 6.0).xy;
-			sok = p5s.z > 0.5 && sq.x >= 0.0 && sq.y >= 0.0 && sq.x < p5s.z && sq.y < p5s.w;
-			suv = (p5s.xy + sq + 0.5) * u_spriteLut.w;
-		}
-		if (sok) {
-			vec4 smt = texture2DLod(s_spriteMat, suv, 0.0);
+		vec2 suv = Map_Uv(first, p0.xy, sloc, is_tc);
+		if (suv.x > 0.0 || tc_zshape) {
+			vec4 smt = tc_zshape ? vec4(0.0, 0.0, 0.0, 0.0) : texture2DLod(s_spriteMat, suv, 0.0);
 			float sid = floor(floor(smt.a * 255.0 + 0.5) / 32.0);
 			bool is_struct = sid > 1.5 && sid < 2.5;
 			if (fxk < 10.5 || fxk > 12.5 || is_struct) {
@@ -2707,16 +3285,8 @@ void main()
 		 * a gain of zero or light from no main direction.
 		 */
 		else if (u_spriteUnit[2].y > 0.5 && is_vtc < 0.5 && p7.a > 0.5 && dshare > 0.0) {
-			// A TC32 frame (E1) reads the maps of its 8-bit frame: p5 its place and size, p6.xy the crop's offset in it.
-			vec2 muv = (p0.xy + sloc + 0.5) * u_spriteLut.w;
-			bool mok = true;
-			if (is_tc > 0.5) {
-				vec4 p5u = Sprite_Data(first, 5.0);
-				vec2 uq = sloc + Sprite_Data(first, 6.0).xy;
-				mok = p5u.z > 0.5 && uq.x >= 0.0 && uq.y >= 0.0 && uq.x < p5u.z && uq.y < p5u.w;
-				muv = (p5u.xy + uq + 0.5) * u_spriteLut.w;
-			}
-			vec4 mu = mok ? texture2DLod(s_spriteMat, muv, 0.0) : vec4(0.0, 0.0, 0.0, 0.0);
+			vec2 muv = Map_Uv(first, p0.xy, sloc, is_tc);
+			vec4 mu = (muv.x > 0.0) ? texture2DLod(s_spriteMat, muv, 0.0) : vec4(0.0, 0.0, 0.0, 0.0);
 			float uid = floor(floor(mu.a * 255.0 + 0.5) / 32.0);
 			if ((uid > 2.5 && uid < 3.5) || (uid > 5.5 && uid < 6.5)) {
 				vec4 us = (uid < 4.5) ? u_spriteUnit[0] : u_spriteUnit[1];
@@ -2738,21 +3308,25 @@ void main()
 	// Cliff shadow on the object (gpusprite.h GpuSprite_Set_Sun_Shade): the thirteenth texel's x, opaque draws only.
 	if (true_colour > 0.5 && p1.y < 0.5) {
 		vec3 sh_rgb = mix(vec3(1.0, 1.0, 1.0), vec3(1.06, 1.0, 0.84), u_spriteWx[9].w);
-		color *= clamp(vec3(1.0, 1.0, 1.0) - sh_rgb * Sprite_Data(first, 12.0).x, 0.35, 1.0);
+		color *= clamp(vec3(1.0, 1.0, 1.0) - sh_rgb * (Sprite_Data(first, 12.0).x * glow_keep), 0.35, 1.0);
 	}
 
 	// Sprite effects: the pixel's own colour changed (waterfall streaks and foam, vein pulse, sheen and wither).
 	if (fxk > 1.5 && (p1.y < 0.5 || fxk > 7.5)) {
-		if (fxk > 13.5) {
+		if (fxk > 14.5) {
+			if (p1.y < 0.5) {
+				color = Fx_Sign_Colour(color, local, fx_isz, fx8, u_spriteFx[0].x / 15.0);
+			}
+		} else if (fxk > 13.5) {
 			if (p1.y < 0.5) {
 				color = Fx_Crate_Colour(color, local, fx_isz, fx8, u_spriteFx[0].x / 15.0);
 			}
 		} else if (fxk > 12.5) {
 			// Tiberium flora: not on a translucent or darkened draw.
-			if (p1.y < 0.5 && is_tc < 0.5 && is_vtc < 0.5) {
-				if (floor(floor(fx8.y / 8.0) / 4.0) > 2.5) {
-					color = Fx_Field_Crystal(color, pal_idx, fx8);
-				} else {
+			if (p1.y < 0.5 && is_vtc < 0.5) {
+				if (abs(floor(fx8.y / 32.0) - 3.0) < 0.5) {
+					color = (is_tc > 0.5) ? Fx_Painted_Crystal(color, roof_tex.rgb, Fx_Crystal_Share(tc_rgba.rgb, tc_aux.g), fx8, texture2DLod(s_tcLight, vec2(170.5 / 256.0, (p0.z + 0.5) * u_spriteTc.y), 0.0).rgb) : Fx_Field_Crystal(color, pal_idx, fx8);
+				} else if (is_tc < 0.5) {
 					vec3 neutral = texture2DLod(s_spriteLut, Lut_Uv(p0.z, u_spriteLut.y, pal_idx), 0.0).rgb;
 					color = Fx_Flora_Colour(color, neutral, pal_idx, local, fx_isz, fx8, Sprite_Data(first, 6.0).zw);
 				}
@@ -2778,7 +3352,7 @@ void main()
 		} else if (fxk > 5.5) {
 			color = Fx_Fiend_Colour(color, local, fx_isz, fx8);
 		} else {
-			color = Fx_Colour(fxk, color, local, fx_isz, fx8, fx_mp);
+			color = Fx_Colour(fxk, color, (fxk > 1.5 && fxk < 2.5) ? sloc : local, fx_isz, fx8, fx_mp, tc_sub_scale, (is_tc > 0.5) ? 1.0 : 0.0);	// Falls: at the texel.
 		}
 		if (fxk > 4.5 && fxk < 5.5) {
 			fx_alpha *= Fx_Floater_Alpha(local, fx_isz, color);
@@ -2826,18 +3400,26 @@ void main()
 
 	// Depth: the CPU's per-row stepping, or a constant less the signed z-shape byte.
 	float z = Sprite_Depth(first, local, p2, p3, p4, apron_key);
+	/*
+	 * A soft shadow of TC32 art: its fainter texels lie a part of a step farther back, so where shadows overlap the darker one shows.
+	 * Else the rim of each, which is hardly seen, would keep the next shadow off the ground and leave its light outline all over a wood.
+	 */
+	if (is_tc > 0.5 && p1.y > 3.5) {
+		z += 0.2 * (step(tc_rgba.a, 0.6) + step(tc_rgba.a, 0.3) + step(tc_rgba.a, 0.1));
+	}
 	// A quarter step above the integer, so a tie with the terrain's own float sum still fails z < buffer.
 	gl_FragDepth = clamp((z + 0.25) / 65535.0, 0.0, 1.0);
 
 	vec4 result = vec4(color, 1.0);
 	if (true_colour > 0.5) {
-		// Exact blends: the blend adds dst * (1 - alpha). TC32 coverage only weights the opaque
-		// draw; translucent and darkened TC32 pixels are whole wherever alpha is not zero.
+		// Exact blends: the blend adds dst * (1 - alpha). TC32 coverage weights the opaque draw and the darkening one, where it is the
+		// strength of the shadow (255 all over where the art has hard ones, tc32.hpp SoftShadows); translucent TC32
+		// pixels are whole wherever alpha is not zero.
 		if (p1.y > 3.5) {
 			float sh_dark = (u_spriteWx[5].z > 0.0) ? u_spriteWx[5].z : 0.5;
 			// An object that stands in a cliff's shadow (the thirteenth texel's x, sunshadow.h SPRITE_SHARE x the darkness x the cover) throws none of its own there, so no ground is darkened twice.
 			float sh_own = 1.0 - clamp(Sprite_Data(first, 12.0).x / (0.8 * sh_dark), 0.0, 1.0);
-			float sh_a = sh_dark * sh_cover * sh_own;
+			float sh_a = sh_dark * sh_cover * sh_own * ((is_tc > 0.5) ? tc_rgba.a : 1.0);
 			float sn = u_spriteWx[9].w;
 			result = vec4(0.0, 0.025 * sh_a * sn, 0.11 * sh_a * sn, sh_a);
 		} else if (p1.y > 2.5) {

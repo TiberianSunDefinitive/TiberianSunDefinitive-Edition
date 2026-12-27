@@ -17,6 +17,6 @@ Secondary=MyMachineGun
 
 Writing `none` or `<none>` empties the slot, and an ID with no section of its own registers a WeaponType carrying only its defaults.
 
-:::danger[An empty second slot can still be chosen]
-When the first slot's warhead is [`Webby=yes`](/keys/webby/), weapon choice answers with the second slot for every target the web weapon could otherwise fire at but cannot web — every vehicle and building, a landed aircraft, and every immobilized or [`IsWebImmune=yes`](/keys/iswebimmune/) infantry. Scoring tolerates an empty slot, but the retaliation test reads the warhead out of it without checking that it is filled, so an object with a web weapon and no second weapon fails as soon as such a target damages it. Always give a web weapon a companion in this slot.
+:::caution[An empty second slot can still be chosen]
+When the first slot's warhead is [`Webby=yes`](/keys/webby/), weapon choice answers with the second slot for every target the web weapon could otherwise fire at but cannot web — every vehicle and building, a landed aircraft, and every immobilized or [`IsWebImmune=yes`](/keys/iswebimmune/) infantry. With that slot empty the object neither fires at such a target nor answers its fire. Give a web weapon a companion in this slot.
 :::

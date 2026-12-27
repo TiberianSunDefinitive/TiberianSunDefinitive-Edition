@@ -88,12 +88,14 @@
 #include "category.h"
 #include "conquer.h"
 #include "coord.h"
+#include "dbgprint.h"
 #include "globals.h"
 #include "houstype.h"
 #include "incdec.h"
 #include "infatype.h"
 #include "movie.h"
 #include "mouse.h"
+#include "overtype.h"
 #include "prereqgroups.h"
 #include "rules.h"
 #include "scheme.h"
@@ -886,7 +888,13 @@ static struct
 	{ "4x4", BSIZE_44 },
 	{ "3x4", BSIZE_34 },
 	{ "6x4", BSIZE_64 },
-	{ "0x0", BSIZE_00 }
+	{ "0x0", BSIZE_00 },
+	{ "2x4", BSIZE_24 },
+	{ "4x1", BSIZE_41 },
+	{ "5x2", BSIZE_52 },
+	{ "6x2", BSIZE_62 },
+	{ "7x2", BSIZE_72 },
+	{ "2x7", BSIZE_27 }
 };
 
 
@@ -946,7 +954,7 @@ const char * _mzones[MZONE_COUNT] = {
 /// This is the movement class that the pathfinding and zone logic use to decide what
 /// terrain an object may travel over.
 /// </summary>
-/// <returns>Returns with the movement zone that matches the name recorded, or MZONE_NONE if
+/// <returns>Returns with the movement zone that matches the name recorded, or the default if
 /// the name is not recognized.</returns>
 MZoneType CCINIClass::Get_MZoneType(char const * section, char const * entry, MZoneType defvalue) const
 {
@@ -958,7 +966,25 @@ MZoneType CCINIClass::Get_MZoneType(char const * section, char const * entry, MZ
 			return(MZoneType)(index);
 		}
 	}
-	return(MZONE_NONE);
+	return(defvalue);		// An unknown name changes nothing.
+}
+
+
+/// <summary>
+/// Fetches an AttackController= value: Auto, Hover, Shuffle or Strafe, in any letter case.
+/// Returns defvalue when the entry is missing or unrecognized, and logs unrecognized text.
+/// </summary>
+AttackControllerType CCINIClass::Get_AttackControllerType(char const * section, char const * entry, AttackControllerType defvalue) const
+{
+	std::string const value = Get_String(section, entry);
+	if (value.empty()) {
+		return(defvalue);
+	}
+	if (AttackCtrl::Is_Valid_Name(value.c_str())) {
+		return(AttackCtrl::Parse_Name(value.c_str(), defvalue));
+	}
+	DebugString("[%s] %s is set to \"%s\", which is no attack controller; ignored.\n", section, entry, value.c_str());
+	return(defvalue);
 }
 
 
@@ -2200,13 +2226,14 @@ bool CCINIClass::Put_Target(char const * section, char const * entry, TargetClas
 /// Fetches a speed type from the INI database.
 /// </summary>
 /// <returns>Returns with the speed type named by the entry. If the entry could not be
-/// found, then the default value is returned.</returns>
+/// found or its name is not recognized, then the default value is returned.</returns>
 SpeedType CCINIClass::Get_SpeedType(char const * section, char const * entry, SpeedType defvalue) const
 {
 	char buffer[128];
 
 	if (Get_String(section, entry, Name_From_Speed(defvalue), buffer, sizeof(buffer))) {
-		return(Speed_From_Name(buffer));
+		SpeedType const speed = Speed_From_Name(buffer);
+		return(speed != SPEED_NONE ? speed : defvalue);
 	}
 	return(defvalue);
 }
@@ -2276,6 +2303,32 @@ TypeList<int> CCINIClass::Get_BuildingType_List(CCINIClass const & ini, char con
 	}
 
 	return(defvalue);
+}
+
+
+/// <summary>
+/// Fetches an overlay type list from the INI database.
+/// This routine will read a comma separated list of overlay names. A name that is no overlay
+/// type is ignored, so "none" gives an empty list.
+/// </summary>
+/// <param name="ini">The INI database to fetch the entry from.</param>
+/// <returns>Returns with the list of overlay types specified. If the entry could not be
+/// found, then the default value is returned.</returns>
+TypeList<int> CCINIClass::Get_OverlayType_List(CCINIClass const & ini, char const * section, char const * entry, TypeList<int> defvalue)
+{
+	std::string value = ini.Get_String(section, entry);
+	if (value.empty()) {
+		return(defvalue);
+	}
+
+	TypeList<int> list;
+	for (char const * token = strtok(value.data(), ", \t"); token != NULL; token = strtok(NULL, ", \t")) {
+		OverlayType const overlay = OverlayTypeClass::From_Name(token);
+		if (overlay != OVERLAY_NONE) {
+			list.Add(overlay);
+		}
+	}
+	return(list);
 }
 
 

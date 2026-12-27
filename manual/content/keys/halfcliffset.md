@@ -30,4 +30,6 @@ A `LastTilesInSet` line in an earlier section shifts the tile numbers an older m
 
 The random map generator builds half-height plateaus from this set and `HalfCliffRamps` when both are loaded whole at their fixed numbers, and leaves them out otherwise. Both sections need [`RequiredForRMG=true`](/keys/requiredforrmg/): without it the artwork is trimmed before a generated map can use it.
 
+The tiles of `[TileSet0109]` are the same pieces with [a wall](/formats/theater-control/#walls-and-small-bridges) for a face, and the game takes each of them for the piece it stands for. The random map generator puts them where a road runs along a half cliff.
+
 The tiles count as cliff wherever the game asks whether a tile is a cliff. What stops movement is the Rock land type the pieces' artwork carries, as with the full cliff set.

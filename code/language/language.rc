@@ -2409,6 +2409,8 @@ BEGIN
     TXT_WDT_REVIEWING_HISTORY "Reviewing History\n"
     TXT_WDT_DAY             "Day : %d"
     TXT_BIOME_MUTATED       "Mutated"
+    TXT_BIOME_PACIFICNW     "Pacific Northwest"
+    TXT_BIOME_TOKYO         "Tokyo"
     TXT_WDT_INVALID_MISSING "Invalid/Missing"
     TXT_WDT_INFO_CORRUPT    "The World Domination Tour information was either not downloaded or is corrupt."
     TXT_WDT_NAME_DESC_RANK  "%s\n%s\nRank : %d"
@@ -2662,6 +2664,10 @@ BEGIN
     TXT_SCREENSHOT_FAILED   "Screenshot capture failed."
     TXT_LOAD_GAME           "Load Game"
     TXT_NO_SAVED_GAMES      "There are no saved games available to load."
+    TXT_MAPSIZE_HUGE        "Huge"
+    TXT_MAPSIZE_GIGANTIC    "Gigantic"
+    TXT_MAPSIZE_COLOSSAL    "Colossal"
+    TXT_THEATER_MISSING     "Unable to play %s: the files of its landscape, %s, are not in this game folder."
 END
 
 #endif    // English (U.S.) resources

@@ -244,7 +244,7 @@ The first term's sign is flipped when the candidate's own target is this object,
 :::
 
 :::caution[The distance term acts only outside weapon range]
-`max(0, distance − range)` is zero for anything the object can already shoot, so `TargetDistanceCoefficient` changes nothing among in-range candidates. Range is always in cells; distance is in cells too, except on the full-map ground scan, which measures it in leptons instead, so the same coefficient bites roughly 256 times harder there than on a ring scan.
+`max(0, distance − range)` is zero for anything the object can already shoot, so `TargetDistanceCoefficient` changes nothing among in-range candidates. Range is always in cells; distance is in cells too, except on the full-map ground scan under original rules, which measures it in leptons instead, so the same coefficient bites roughly 256 times harder there than on a ring scan.
 :::
 
 ### Where the coefficients come from
@@ -288,19 +288,23 @@ An object with a [`Webby=yes`](/keys/webby/) warhead in either slot skips that c
 
 The primary slot is not always [`Primary`](/keys/primary/). An elite object substitutes its [`Elite`](/keys/elite/) weapon into that slot, and a building resolves the slot through its plugged-in upgrades before either; [the elite weapon](/systems/veterancy/#the-elite-weapon) covers both substitutions. Everything on this page that reads "primary weapon" means the weapon that slot resolves to.
 
-:::danger[A web primary with no secondary reads an empty weapon slot]
-When the primary's warhead is `Webby=yes` and the secondary slot is empty, weapon choice returns the secondary slot for every target the web weapon could otherwise fire at but cannot web — every ground cell, vehicle and building, a landed aircraft, and every allied, [`IsWebImmune=yes`](/keys/iswebimmune/) or immobilized infantry. Scoring tolerates the empty slot and falls back to `GuardRange` for the range term, but the retaliation check reads that slot's warhead without testing whether the slot is filled, so such an object fails as soon as it is damaged by anything it cannot web. Give any object with a web primary a secondary weapon.
+:::caution[A web primary with no secondary answers nothing it cannot web]
+When the primary's warhead is `Webby=yes` and the secondary slot is empty, weapon choice returns the secondary slot for every target the web weapon could otherwise fire at but cannot web — every ground cell, vehicle and building, a landed aircraft, and every allied, [`IsWebImmune=yes`](/keys/iswebimmune/) or immobilized infantry. The object then neither fires at such a target nor answers its fire. Give any object with a web primary a secondary weapon.
 :::
 
 ## Picking the winner
 
-:::danger[A ring scan does not rank its candidates]
-The four loops that walk a ring of cells never raise the running best score, so each qualifying candidate simply replaces the one before it and the object returned is the last one visited, not the highest-scoring. Every guard, guard area, patrol, move and building scan is a ring scan. Tuning the coefficients still decides whether a candidate qualifies at all, but among those that qualify it changes nothing; only the full-map scan compares scores.
+:::note[Under original rules a ring scan does not rank its candidates]
+Every guard, guard area, patrol, move and building scan is a ring scan. Under original rules the four loops that walk a ring of cells never raise the running best score, so each qualifying candidate simply replaces the one before it and the object returned is the last one visited, not the highest-scoring. Tuning the coefficients then still decides whether a candidate qualifies at all, but among those that qualify it changes nothing. Under the Definitive rules, which a campaign always uses, a ring scan keeps the highest score. So does the scan of a vehicle, infantry or aircraft on the aggressive stance, whatever the rules.
 :::
 
-When aircraft are wanted, the two passes over the flying layers run before the rings and do keep the highest score. Those passes consider aircraft and [`JumpJet=yes`](/keys/jumpjet/) infantry only — a vehicle flying on a jumpjet locomotor matches neither pass. The ring loops that follow compare against whatever figure those passes left behind, but never update it themselves.
+When aircraft are wanted, the two passes over the flying layers run before the rings and do keep the highest score. Those passes consider aircraft and [`JumpJet=yes`](/keys/jumpjet/) infantry only — a vehicle flying on a jumpjet locomotor matches neither pass. The ring loops that follow compare against whatever figure those passes left behind, but under original rules never update it themselves.
 
-A ring scan stops early: once it holds any object it returns at the ring that is a quarter of the scan radius and again at the ring that is half of it. A landed aircraft is found by the ground rings whenever vehicles are wanted.
+A ring scan stops early: once it holds any object it returns at the ring that is a quarter of the scan radius and again at the ring that is half of it. A landed aircraft is found by the ground rings whenever vehicles are wanted. A scan does not stop there when it belongs to **any of**:
+
+- a vehicle, infantry or aircraft on the aggressive stance;
+- a vehicle or infantry on the guard or hold ground stance, outside a campaign under the Definitive rules;
+- a healer, or an object whose warhead carries [`TiberiumFriendlyHeal`](/keys/tiberiumfriendlyheal/), with [`HealerEscort=yes`](/keys/healerescort/).
 
 While no object has been found, each ring also weighs its cells as wall targets. Wall targeting is computer-only: a human-owned object weighs no cell at all. Beyond that, a cell is weighed only while **none of** these holds, and the first one that does ends the weighing there:
 
@@ -314,7 +318,7 @@ While no object has been found, each ring also weighs its cells as wall targets.
 
 Only the third test reads the weapon chosen against the wall. The three after it read the primary slot whether or not that is the slot that would fire, so a secondary weapon built to break walls never makes a wall a target. A wall that passes all seven is scored by how far inside the primary weapon's range it sits, and ends the scan at the end of the ring that found it.
 
-The full-map scan is the only path that ranks: it walks the aircraft list and then every ground object, keeping the highest score at each step.
+The full-map scan ranks under either rule set: it walks the aircraft list and then every ground object, keeping the highest score at each step.
 
 ## Retaliation
 

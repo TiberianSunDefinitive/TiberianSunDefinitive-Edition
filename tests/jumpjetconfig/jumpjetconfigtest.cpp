@@ -49,7 +49,7 @@ int main()
 
 	Check(Effective_Cruise_Height(UNSET_INT, 500) == 500, "cruise height falls back to rule");
 	Check(Effective_Cruise_Height(800, 500) == 800, "cruise height override wins");
-	Check(Effective_Cruise_Height(-100, 500) == 0, "negative cruise height clamps to zero");
+	Check(Effective_Cruise_Height(-100, 500) == 1, "a cruise height below one counts as one");
 
 	Check(Near(Effective_Acceleration(UNSET_DOUBLE, 2.0), 2.0), "acceleration falls back to rule");
 	Check(Near(Effective_Acceleration(4.25, 2.0), 4.25), "acceleration override wins");

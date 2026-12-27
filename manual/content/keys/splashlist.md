@@ -22,6 +22,4 @@ SplashList=MYSPLASH1,MYSPLASH2,MYSPLASH3 ; AnimTypes registered in [Animations]
 The whole line is read into a 128-character buffer before it is split on commas, so a longer list is truncated there without warning. The name the cut falls inside is registered as an animation of its own, holding no artwork, and takes its place in the list; every name past the cut is lost.
 :::
 
-:::danger[An empty list crashes the game at the first splash]
-Only the explosion path checks that the list holds anything. Every other path reads an entry from it outright, so a rules file that never sets the key at all leaves the list empty and the game crashes the first time anything falls in the water. Leaving the key out of a later rules layer is harmless; the list keeps whatever an earlier one set.
-:::
+An empty list makes no splash on any of the paths. Leaving the key out of a later rules layer keeps what an earlier one set.

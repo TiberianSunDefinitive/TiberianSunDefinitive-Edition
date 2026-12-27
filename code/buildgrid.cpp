@@ -49,6 +49,7 @@
 #include "surface.h"
 #include "tactical.h"
 #include "techno.h"
+#include "terrain.h"
 #include "unit.h"
 #include "wallreach.h"
 #include "unittype.h"
@@ -205,7 +206,7 @@ bool Is_Hidden_From_Player(ObjectClass const * object)
  * road; anything at all for a type that can be placed anywhere. Where only objects hidden from
  * the player stand on the cell, or the cell lies under fog (known ground, unknown occupants),
  * the objects are left out of the test (Is_Clear_To_Build without a type), so the grid shows
- * what the player can know.
+ * what the player can know. Low growth stops no building, so it tells nothing about them.
  */
 bool Is_Cell_Clear(CellClass const * cellptr, BuildingTypeClass * type, bool fogged)
 {
@@ -216,7 +217,7 @@ bool Is_Cell_Clear(CellClass const * cellptr, BuildingTypeClass * type, bool fog
 		return(false);
 	}
 	if (fogged) {
-		return(cellptr->Is_Clear_To_Build(type->Speed, NULL, PlayerPtr));
+		return(cellptr->Is_Clear_To_Build(type->Speed, NULL, PlayerPtr) && !cellptr->Is_Set_Closed_To_Building());
 	}
 	if (cellptr->Is_Clear_To_Build(type->Speed, type, PlayerPtr)) {
 		return(true);
@@ -231,6 +232,9 @@ bool Is_Cell_Clear(CellClass const * cellptr, BuildingTypeClass * type, bool fog
 	}
 	bool hidden = false;
 	for (ObjectClass const * object = cellptr->Cell_Occupier(false); object != NULL; object = object->Next) {
+		if (Is_Ground_Cover(object)) {
+			continue;
+		}
 		if (!Is_Hidden_From_Player(object)) {
 			return(false);
 		}
@@ -239,7 +243,7 @@ bool Is_Cell_Clear(CellClass const * cellptr, BuildingTypeClass * type, bool fog
 	if (!hidden) {
 		return(false);
 	}
-	return(cellptr->Is_Clear_To_Build(type->Speed, NULL, PlayerPtr));
+	return(cellptr->Is_Clear_To_Build(type->Speed, NULL, PlayerPtr) && !cellptr->Is_Set_Closed_To_Building());
 }
 
 
@@ -1606,7 +1610,11 @@ void BuildGrid_Draw_Deploy_Preview(Surface & composite)
 		for (Footprint const & f : shown) {
 			bool const in_box = x >= f.X - f.Reach && x < f.X + f.W + f.Reach && y >= f.Y - f.Reach && y < f.Y + f.H + f.Reach;
 			bool const in_foot = x >= f.X && x < f.X + f.W && y >= f.Y && y < f.Y + f.H;
-			if (in_box && !in_foot && Map[Cell((short)x, (short)y)].Is_Clear_To_Build(f.Loco, NULL, PlayerPtr)) {
+			if (!in_box || in_foot) {
+				continue;
+			}
+			CellClass const & here = Map[Cell((short)x, (short)y)];
+			if (here.Is_Clear_To_Build(f.Loco, NULL, PlayerPtr) && !here.Is_Set_Closed_To_Building()) {
 				return(true);
 			}
 		}

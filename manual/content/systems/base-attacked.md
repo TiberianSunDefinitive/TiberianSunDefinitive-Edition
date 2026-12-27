@@ -193,8 +193,10 @@ Before any candidate is examined, every team the house owns is measured against 
 
 The team object outlives the suspension, but it does not come back. A team carries a mark set the first time it ever reached full strength — the member count its TaskForce asks for, which is a roster figure and nothing to do with health — or the first time it was set in motion, and the mark is never cleared afterward. When the suspension expires, a team carrying that mark is deleted outright for having no members. A team that never earned it gets one pass at recruiting instead, and then falls to [the ordinary rule](/systems/ai-team-production/#recruitment) that dissolves a team still empty a set number of frames after it was created, which applies outside a campaign only. Either way the members freed by the emptying carry no team for the rest of the same call-up, which is what makes them eligible below.
 
-:::danger[At the engine defaults every base attack empties every team]
-`SuspendPriority` defaults to `20` and a TeamType's `Priority` defaults to `7`, so a TeamType that does not state a priority sits below the threshold. With neither key written, every team the house owns — attack teams and scenario-placed teams alike — is stripped of its members every time a call-up actually runs, and stays empty for two minutes. Raise `SuspendPriority` above the priorities that should survive, or give those TeamTypes a priority of their own.
+Under the Definitive rules a computer player outside a campaign spares every team that carries this mark and every team whose TeamType sets [`IsBaseDefense=yes`](/keys/isbasedefense/#scope-teamtype), whatever their priority. Only its teams that are still forming can be emptied.
+
+:::danger[At the engine defaults every base attack in a campaign empties every team]
+`SuspendPriority` defaults to `20` and a TeamType's `Priority` defaults to `7`, so a TeamType that does not state a priority sits below the threshold. With neither key written, every team a campaign house owns — attack teams and scenario-placed teams alike — is stripped of its members every time a call-up actually runs, and stays empty for two minutes. Under original rules the same holds for every computer house. Lower `SuspendPriority` to the lowest priority that should survive, or give those TeamTypes a priority that is not below it.
 :::
 
 ### Which objects qualify

@@ -9,17 +9,23 @@
 
 #pragma once
 
+#include "_rect.h"
 #include "turretsinklogic.h"
 
 
 class BuildingClass;
+class Point2D;
 class ShapeSet;
 
 
 /*
- * Sinking laser turrets (prototype; modernization/docs/sinking_laser_turrets.md). With nothing to
- * shoot at, a Nod Laser Turret lowers into its base: the voxel turret retracts into the pylon, then the
- * pylon goes down by its build-up frames played backward. An enemy near, a target or damage raises it.
+ * Sinking laser turrets (modernization/docs/sinking_laser_turrets.md). With nothing to shoot at, a Nod
+ * Laser Turret lowers into its base; an enemy near, a target or damage raises it. The voxel turret retracts
+ * into the pylon and the pylon goes down by its build-up frames played backward.
+ * While the HD artwork is on and has the pictures of its lift (a body for every step and the gun as a picture
+ * of its own, NTLASRUP/NALASRUP and LASERGUN, all with true-colour twins) the gun folds and rides the lift
+ * instead, a door closes over it, the gun is drawn on the line to what it fires at, and its beam comes out of
+ * its lens.
  *
  * Presentation only: the state here is kept per building on the drawing side, advanced on the game clock
  * from what the drawing reads of the game, and never saved, checksummed or read by the simulation.
@@ -33,7 +39,7 @@ namespace TurretSink
 	 */
 	void Update(BuildingClass const * building);
 
-	// Whether the building is drawn by this module (option on, a type with a profile).
+	// Whether the building is drawn by this module (a type with a profile, not in the Classic visual mode).
 	bool Applies(BuildingClass const * building);
 
 	// The pose for the frame being drawn; the raised pose when the building does not apply.
@@ -45,10 +51,30 @@ namespace TurretSink
 	 */
 	bool Body(BuildingClass const * building, ShapeSet const *& shape, int & frame);
 
+	/*
+	 * The gun's picture, for a turret drawn with the pictures of its lift. False for any other and while nothing of
+	 * the gun shows. It is drawn at the voxel turret's place with ZGRAD_90DEG; zadjust is its depth offset over the
+	 * structure's, for a draw against the building z-shape (zshaped) or one without it.
+	 */
+	bool Gun(BuildingClass const * building, bool zshaped, ShapeSet const *& shape, int & frame, int & zadjust);
+
+	// Draws that picture (BuildingClass::Draw_Extras, with its arguments). The voxel turret is hidden by the pose then.
+	void Draw_Gun(BuildingClass const * building, Point2D const & xy, Rect const & rect);
+
+	/*
+	 * Where a beam fired by the building with this ID starts, in view pixels at zoom 1: the lens of its gun as it is drawn. frame is the
+	 * gun's, for TurretSinkLogic::Beam_Parts. False for any other building and for the voxel turret, whose beams start where the shot does.
+	 * It still answers for a turret destroyed while its beam burns.
+	 */
+	bool Lens(int building_id, float & x, float & y, int & frame);
+
+	// Whether Lens would answer for it.
+	bool Has_Lens(int building_id);
+
 	// Screen pixels (zoom 1) from the building's draw point down to the line the voxel turret is clipped at.
 	int Turret_Foot(BuildingClass const * building);
 
-	// Forgets every turret. Called when a scenario is cleared and after a load.
+	// Forgets every turret and type; the pictures stay. Called when a scenario is cleared and after a load.
 	void Clear(void);
 
 	// Bench only (viewdiag.cpp SinkTune): replaces the profile's turret travel and foot line.

@@ -147,14 +147,14 @@ Within one frame the autopilot takes one of two branches. It follows the terrain
 
 Terrain following samples the ground six frames of travel ahead, holds the projectile a fixed clearance above it by nudging its height 18 leptons at a time, and turns its pitch up, down or level by half the frame's turn allowance. Otherwise the projectile dives: its pitch is turned straight at the target with an allowance so large that it effectively snaps. The clearance the following branch holds, and the distance at which the dive begins, are what [`VeryHigh`](/keys/veryhigh/) and [`Airburst`](/keys/airburst/) change.
 
-The projectile has arrived once the distance still to run is no more than half of one frame's travel, or once it has reached the ground. That distance counts only a quarter of the height difference, and none of it at all for an airburst projectile. A projectile that arrives while still in the air is moved onto the aim point first, unless it is an airburst.
+The projectile has arrived once the distance still to run is no more than half of one frame's travel, or once it has reached the ground. That distance counts only a quarter of the height difference, and none of it at all for an airburst projectile. A projectile that arrives while still in the air is moved onto the aim point first, unless it is an airburst or has lost its target.
 
 A projectile that is not gaining on its target is made to detonate rather than circle it forever. How fast it is closing is accumulated plainly over its first sixty frames of cruise and kept as a decaying average afterwards, and the flight ends once that average lands anywhere between zero and sixty. A projectile that is actually losing ground carries a negative average and is not caught by it, so the test reaches the one that has stopped closing rather than the one that is running away. `Airburst=yes` and `VeryHigh=yes` projectiles are exempt, since both are meant to sit above their targets rather than close on them.
 
 Crossing the plane of a bridge deck, from above or from below, ends the flight at deck height.
 
-:::danger[A homing shot whose target is taken off the map detonates at the corner of the world]
-A projectile is detached from its target when that target is destroyed, enters a transport or a building, or merely cloaks — the detach ignores the flag that separates a permanent loss from a temporary one. The projectile is left with no target and no aim point, and the autopilot answers a missing aim point by holding the projectile still and reporting one lepton left to run. That is inside half a frame's travel for anything moving faster than two leptons a frame, so the projectile counts as having arrived, and the arrival step then moves it onto its aim point — which is now the coordinate `0,0,0`, the corner of the cell array outside the playfield. The blast, its animation and its lighting all happen there, and nothing near the flight path is touched. An [`Airburst=yes`](/keys/airburst/) projectile is spared the move and goes off where it stands.
+:::note[A homing shot that loses its target goes off where it is]
+A projectile is detached from its target when that target is destroyed, enters a transport or a building, or merely cloaks. A steered projectile with no target counts as having arrived as soon as it moves at two leptons a frame, and it detonates where it stands.
 :::
 
 ## Ballistic flight
@@ -176,7 +176,7 @@ Every route to a detonation is gathered here, in the order a single turn tests t
 | What ends the flight | Applies to | Where it goes off |
 | --- | --- | --- |
 | The projectile is [`Dropping=yes`](/keys/dropping/) | Both | Where it stands, which is one frame's travel from the muzzle |
-| It has arrived: no more than half a frame's travel left, or it reached the ground | Steered | On the aim point, unless it is [`Airburst=yes`](/keys/airburst/) or already on the ground |
+| It has arrived: no more than half a frame's travel left, or it reached the ground | Steered | On the aim point, unless it is [`Airburst=yes`](/keys/airburst/), has lost its target or is already on the ground |
 | It has stopped gaining on its target | Steered | Where it stands. `Airburst=yes` and [`VeryHigh=yes`](/keys/veryhigh/) are exempt |
 | It crossed the plane of a bridge deck | Steered | At deck height |
 | It landed, and either is not [`Bouncy=yes`](/keys/bouncy/) or bounced out of a cell holding an object that is not the firer or an ally | Ballistic | On the surface it struck |
@@ -215,6 +215,6 @@ A projectile is the one object type whose image name can be cleared by the file 
 
 The shape artwork survives that, because it was already fetched under the section name by the first read and a failed fetch does not clear what is there. What does not survive is every art section lookup that follows: [`Trailer`](/keys/trailer/) and [`Rotates`](/keys/rotates/) are gated on the same read and are skipped outright, while [`AnimLow`](/keys/animlow/), [`AnimHigh`](/keys/animhigh/), [`AnimRate`](/keys/animrate/) and [`AnimPalette`](/keys/animpalette/) are looked up under an empty section name and quietly keep whatever they held. Those four key pages each record the effect on their own setting; this is the mechanism behind all of them, and the reason a section named after the projectile is not consulted either.
 
-:::danger[A voxel projectile that omits `Image=` has no model left to draw]
-The voxel model is fetched after the name has been cleared rather than before, so the fetch fails, and a failed voxel fetch discards the whole set rather than leaving the previous one in place. The projectile is then left marked [`Voxel=yes`](/keys/voxel/) with nothing behind it. The drawing routine reads the model's layer count without first testing that a model is there, so the game stops the first time such a projectile is drawn — which needs it to be on screen, not fogged, and not [`Inviso=yes`](/keys/inviso/). Give every voxel projectile an `Image=` in its rules section.
+:::caution[A voxel projectile that omits `Image=` is never drawn]
+The voxel model is fetched after the name has been cleared rather than before, so the fetch fails, and a failed voxel fetch discards the whole set rather than leaving the previous one in place. The projectile is then left marked [`Voxel=yes`](/keys/voxel/) with nothing behind it: it flies and hits, and nothing of it is drawn. Give every voxel projectile an `Image=` in its rules section.
 :::

@@ -35,10 +35,15 @@
 #include "dbgprint.h"
 #include "globals.h"
 #include "houstype.h"
+#include "init.h"
 #include "keyboard.h"
 #include "language/language.h"
+#include "lankeys.h"
+#include "lanroster.h"
 #include "modemaps.h"
+#include "msgloop.h"
 #include "netshare.h"
+#include "packetseal.h"
 #include "playercolors.h"
 #include "opents_build.h"
 #include "preview.h"
@@ -95,17 +100,28 @@ wchar_t const * const TUNNEL_LIST_PATH = L"/master-list";
 DWORD const GAME_TIMEOUT = 75000;
 DWORD const BROADCAST_INTERVAL = 30000;
 DWORD const SEND_SPACING = 300;
-int const SEND_BURST = 5;					// GameSurge (ircu) lets a client run about five lines ahead,
-DWORD const SEND_CREDIT_MS = 2000;			// then takes one line every two seconds.
+int const SEND_BURST = 10;					// GameSurge (ircu) lets a client run about ten seconds ahead, and counts two
+DWORD const SEND_CREDIT_MS = 1000;			// seconds for a line and one more for every 120 characters.
+DWORD const START_WAIT = 30000;				// The longest a host's page waits for the server's answer behind his start.
 
 // The local network lobby: every machine shouts on one UDP port, and matches are played
 // straight between the machines on the spawner's own port.
-char const * const LAN_MAGIC = "TSDEFLAN1";
 DWORD const LAN_HEARTBEAT = 3000;
-DWORD const LAN_PEER_TIMEOUT = 12000;
+DWORD const LAN_HEARTBEAT_SOON = 1000;		// The next one comes this soon when somebody has come into the room.
 DWORD const LAN_GAME_TIMEOUT = 10000;
 DWORD const LAN_BROADCAST_INTERVAL = 3000;
+DWORD const LAN_NAME_GRACE = 4000;			// This long a newcomer whose name is in use takes another by itself.
+DWORD const LAN_JOIN_REPEAT = 1000;			// A line can get lost, so a guest asks again,
+DWORD const LAN_JOIN_WAIT = 15000;			// and gives up after this.
+DWORD const ROOM_SECRET_INTERVAL = 30000;	// A room's Discord secret changes no more often than this.
 size_t const LOG_LIMIT = 300;
+
+// Far above what the lobby meets.
+size_t const INBOX_LIMIT = 20000;			// Lines waiting for the main thread.
+size_t const IRC_LINE_LIMIT = 8192;			// A line the IRC server has not ended yet.
+size_t const HTTP_LIMIT = 1024 * 1024;		// The body of a web reply.
+size_t const GAMES_LIMIT = 1000;			// Of this game, and as many of other games.
+size_t const RELAY_LIMIT = 300;
 int const ROOM_MAX = 16;			// Sole Survivor seats sixteen; every other mode refuses more than its own limit at the start.
 
 using CnCNetLobbyLogic::CHAT_KEY;
@@ -113,6 +129,7 @@ using CnCNetLobbyLogic::CHAT_LOBBIES;
 using CnCNetLobbyLogic::CHAT_LOBBY_COUNT;
 using CnCNetLobbyLogic::Chat_Lobby_Index;
 using CnCNetLobbyLogic::GENERAL_LOBBY;
+using CnCNetLobbyLogic::Launch_Text;
 using CnCNetLobbyLogic::Same_Nick;
 
 char const * const GENERAL_CHANNEL = "#cncnet";
@@ -356,6 +373,10 @@ std::string Http_Get(wchar_t const * host, INTERNET_PORT port, wchar_t const * p
 			if (WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(request, nullptr)) {
 				DWORD available = 0;
 				while (WinHttpQueryDataAvailable(request, &available) && available > 0) {
+					if (body.size() + available > HTTP_LIMIT) {
+						body.clear();
+						break;
+					}
 					std::string chunk(available, '\0');
 					DWORD read = 0;
 					if (!WinHttpReadData(request, &chunk[0], available, &read) || read == 0) break;
@@ -521,6 +542,16 @@ int Find_Map(std::string const & sha1)
 // The IRC link
 //---------------------------------------------------------------------------------------
 
+// One line for the game thread. On the local network it carries the id of the key that signed it, this
+// machine's own for what the lobby tells itself; what the link itself reports and what an IRC server
+// sends has none.
+struct InboxLineType
+{
+	std::string Text;
+	std::string Key;
+};
+
+
 /*
 **	What the IRC worker thread shares with the game thread. The worker holds its own
 **	reference, so a lobby closed while it is still connecting leaves it nothing to trip on.
@@ -531,8 +562,9 @@ struct LinkType
 	std::atomic<SOCKET> Socket{INVALID_SOCKET};
 	std::atomic<int> Failure{0};
 	std::atomic<bool> KeepAlive{false};	// Away from the lobby: the link answers the server's pings itself.
+	std::atomic<DWORD> Stepped{0};		// When the page last looked at the inbox.
 	std::mutex InboxLock;
-	std::deque<std::string> Inbox;
+	std::deque<InboxLineType> Inbox;
 	std::mutex SendLock;
 	std::string User;
 	std::string Realname;
@@ -544,38 +576,85 @@ struct LinkType
 
 	// The local network only.
 	bool Lan = false;
-	unsigned Session = 0;
+	LanKeys::KeyPairClass Keys;
 	unsigned Sequence = 0;
 	std::vector<sockaddr_in> Broadcasts;
+	std::vector<int> TestPorts;		// Test only: this copy's own port on this computer, then the other copies'.
 	std::mutex PeerLock;
-	std::map<std::string, std::string> Peers;
-	std::map<unsigned, unsigned> LastSequence;
+	LanRoster::RosterClass Roster;
+	LanRoster::AddressesType Addresses;		// This machine's own.
 };
 
 
+// Puts a line in the inbox. Once that is full the lines missed least go; false when that is not enough.
+bool Link_Deliver(LinkType & link, std::string const & text, std::string const & key = std::string())
+{
+	std::lock_guard<std::mutex> lock(link.InboxLock);
+	if (link.Inbox.size() >= INBOX_LIMIT) {
+		std::erase_if(link.Inbox, [](InboxLineType const & line) {return(CnCNetLobbyLogic::Is_Passing_Line(line.Text));});
+		if (link.Inbox.size() >= INBOX_LIMIT) return(false);
+	}
+	link.Inbox.push_back({text, key});
+	while (link.KeepAlive && link.Inbox.size() > 4000) link.Inbox.pop_front();
+	return(true);
+}
+
+
 /// <summary>
-/// Sends one line to every machine on the local network. Each datagram carries this lobby's
-/// session and a running number, since a machine on two networks hears a line twice.
+/// Sends one line to every machine on the local network, signed with this lobby's key. Each
+/// carries a running number, since a machine on two networks hears a line twice.
 /// </summary>
 void Lan_Broadcast(LinkType & link, std::string const & line)
 {
 	std::lock_guard<std::mutex> lock(link.SendLock);
 	SOCKET socket = link.Socket;
 	if (socket == INVALID_SOCKET) return;
-	char head[64];
-	snprintf(head, sizeof(head), "%s %08x %u\n", LAN_MAGIC, link.Session, ++link.Sequence);
-	std::string datagram = head + line;
+	std::string const datagram = link.Keys.Sign(++link.Sequence, line);
+	if (datagram.empty()) return;
 	for (sockaddr_in const & target : link.Broadcasts) {
 		sendto(socket, datagram.c_str(), (int)datagram.size(), 0, (sockaddr const *)&target, sizeof(target));
 	}
 }
 
 
-std::string Lan_Peer(LinkType & link, std::string const & nick)
+// Notes the addresses this machine has now; they can change while the lobby is open. Windows may
+// take some milliseconds for it, so the link's thread asks.
+void Note_Own_Addresses(LinkType & link)
+{
+	LanRoster::AddressesType addresses;
+	if (!link.TestPorts.empty()) {
+		addresses.push_back(htonl(INADDR_LOOPBACK));
+	} else {
+		ULONG size = 0;
+		GetIpAddrTable(nullptr, &size, FALSE);
+		std::vector<DWORD> buffer(size / sizeof(DWORD) + 1);
+		MIB_IPADDRTABLE * const table = (MIB_IPADDRTABLE *)buffer.data();
+		if (GetIpAddrTable(table, &size, FALSE) != NO_ERROR) return;
+		for (DWORD at = 0; at < table->dwNumEntries && addresses.size() < LanRoster::ADDRESSES_MAX; at++) {
+			DWORD const address = table->table[at].dwAddr;
+			if (address != 0 && (address & 255) != 127) addresses.push_back(address);
+		}
+	}
+	std::lock_guard<std::mutex> lock(link.PeerLock);
+	link.Addresses = std::move(addresses);
+}
+
+
+LanRoster::AddressesType Own_Addresses(LinkType & link)
 {
 	std::lock_guard<std::mutex> lock(link.PeerLock);
-	auto found = link.Peers.find(nick);
-	return(found != link.Peers.end() ? found->second : std::string());
+	return(link.Addresses);
+}
+
+
+// The machine a key id belongs to: its whole key and the address it is heard from.
+bool Lan_Peer(LinkType & link, std::string const & id, LanRoster::EntryType & peer)
+{
+	std::lock_guard<std::mutex> lock(link.PeerLock);
+	LanRoster::EntryType const * found = link.Roster.By_ID(id);
+	if (found == nullptr) return(false);
+	peer = *found;
+	return(true);
 }
 
 
@@ -587,12 +666,13 @@ void Lan_Run(std::shared_ptr<LinkType> link)
 		return;
 	}
 
+	bool const testing = !link->TestPorts.empty();
 	SOCKET socket = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	BOOL on = TRUE;
 	sockaddr_in local = {};
 	local.sin_family = AF_INET;
-	local.sin_port = htons((unsigned short)Settings.LanLobbyPort);
-	local.sin_addr.s_addr = INADDR_ANY;
+	local.sin_port = htons((unsigned short)(testing ? link->TestPorts[0] : Settings.LanLobbyPort));
+	local.sin_addr.s_addr = testing ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
 	if (socket == INVALID_SOCKET
 		|| setsockopt(socket, SOL_SOCKET, SO_BROADCAST, (char const *)&on, sizeof(on)) != 0
 		|| setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, (char const *)&on, sizeof(on)) != 0
@@ -608,9 +688,14 @@ void Lan_Run(std::shared_ptr<LinkType> link)
 	everyone.sin_family = AF_INET;
 	everyone.sin_port = htons((unsigned short)Settings.LanLobbyPort);
 	everyone.sin_addr.s_addr = INADDR_BROADCAST;
-	link->Broadcasts.push_back(everyone);
+	if (!testing) link->Broadcasts.push_back(everyone);
+	for (size_t at = 1; at < link->TestPorts.size(); at++) {
+		sockaddr_in target = local;
+		target.sin_port = htons((unsigned short)link->TestPorts[at]);
+		link->Broadcasts.push_back(target);
+	}
 	ULONG size = 0;
-	if (GetAdaptersInfo(nullptr, &size) == ERROR_BUFFER_OVERFLOW && size > 0) {
+	if (!testing && GetAdaptersInfo(nullptr, &size) == ERROR_BUFFER_OVERFLOW && size > 0) {
 		std::vector<char> buffer(size);
 		IP_ADAPTER_INFO * adapters = (IP_ADAPTER_INFO *)buffer.data();
 		if (GetAdaptersInfo(adapters, &size) == NO_ERROR) {
@@ -627,46 +712,81 @@ void Lan_Run(std::shared_ptr<LinkType> link)
 		}
 	}
 	link->Socket = socket;
-
-	{
-		std::lock_guard<std::mutex> lock(link->InboxLock);
-		link->Inbox.push_back(":lan 001 " + link->Nick + " :Local network");
-	}
+	Note_Own_Addresses(*link);
+	Link_Deliver(*link, ":lan 001 " + link->Nick + " :Local network");
 
 	char buffer[2048];
+	DWORD told = 0;
+	DWORD noted = 0;
+	bool other_version = false;
 	while (!link->Stopping) {
+		// Who has fallen silent is judged only when no line is waiting to be read.
+		fd_set readable;
+		timeval wait = {0, 0};
+		FD_ZERO(&readable);
+		FD_SET(socket, &readable);
+		int ready = select(0, &readable, nullptr, nullptr, &wait);
+		if (ready == 0) {
+			DWORD const quiet = GetTickCount();
+			if (quiet - noted >= LAN_HEARTBEAT) {
+				noted = quiet;
+				Note_Own_Addresses(*link);
+			}
+			// Nobody is given up while this window stands in the background: a player may be heard again before it is back.
+			std::vector<std::string> gone;
+			if ((int)(quiet - link->Stepped) < 1000) {
+				std::lock_guard<std::mutex> lock(link->PeerLock);
+				link->Roster.Release_Silent(quiet, gone);
+			}
+			for (std::string const & line : gone) Link_Deliver(*link, line);
+			wait.tv_usec = 500000;
+			FD_ZERO(&readable);
+			FD_SET(socket, &readable);
+			ready = select(0, &readable, nullptr, nullptr, &wait);
+		}
+		if (ready < 0) Sleep(100);
+		if (ready <= 0) continue;
+
 		sockaddr_in from = {};
 		int fromsize = sizeof(from);
-		int got = recvfrom(socket, buffer, sizeof(buffer) - 1, 0, (sockaddr *)&from, &fromsize);
-		if (got <= 0) {
-			if (link->Stopping) break;
+		int got = recvfrom(socket, buffer, sizeof(buffer), 0, (sockaddr *)&from, &fromsize);
+		if (got <= 0) continue;
+		std::string_view const datagram(buffer, (size_t)got);
+		LanKeys::LineType line;
+		if (!LanKeys::Read_Datagram(datagram, line)) {
+			if (!other_version && datagram.substr(0, LanKeys::MAGIC_FAMILY.size()) == LanKeys::MAGIC_FAMILY && datagram.substr(0, LanKeys::MAGIC.size()) != LanKeys::MAGIC) {
+				other_version = true;
+				Link_Deliver(*link, ":lan NOTE :A computer on this network runs another version of the game. Both need the same version to play together.");
+			}
 			continue;
 		}
-		buffer[got] = '\0';
-		char magic[16] = "";
-		unsigned session = 0;
-		unsigned sequence = 0;
-		char const * newline = strchr(buffer, '\n');
-		if (newline == nullptr || sscanf(buffer, "%15s %x %u", magic, &session, &sequence) != 3 || strcmp(magic, LAN_MAGIC) != 0) continue;
-		if (session == link->Session) continue;
+		if (line.Key == link->Keys.Key()) continue;
+		DWORD const now = GetTickCount();
 		{
 			std::lock_guard<std::mutex> lock(link->PeerLock);
-			unsigned & last = link->LastSequence[session];
-			if (sequence <= last) continue;
-			last = sequence;
+			if (!link->Roster.Is_New(line.Key, line.Number, from.sin_addr.s_addr, now)) continue;
 		}
-		std::string line = newline + 1;
-		if (line.empty()) continue;
+		if (!LanKeys::Is_Signed(datagram, line)) continue;
+		std::string const text = CnCNetLobbyLogic::First_Line(line.Text);
+		LanRoster::LineType parts;
+		if (!LanRoster::Read_Line(text, parts) || Make_Nick(parts.Name.c_str()) != parts.Name) continue;
+		if (parts.Command == "NICK" && Make_Nick(parts.First.c_str()) != parts.First) continue;
 
-		// The sender's name is where the line begins; the address is where it came from.
-		if (line[0] == ':') {
-			size_t end = line.find_first_of("! ");
-			std::string nick = line.substr(1, end == std::string::npos ? std::string::npos : end - 1);
+		std::string const id = LanKeys::Key_ID(line.Key);
+		if (id.empty()) continue;
+		std::vector<std::string> before;
+		LanRoster::TakeType taken;
+		{
 			std::lock_guard<std::mutex> lock(link->PeerLock);
-			link->Peers[nick] = inet_ntoa(from.sin_addr);
+			taken = link->Roster.Take(line.Key, id, line.Number, from.sin_addr.s_addr, parts, now, before);
 		}
-		std::lock_guard<std::mutex> lock(link->InboxLock);
-		link->Inbox.push_back(line);
+		for (std::string const & missed : before) Link_Deliver(*link, missed, id);
+		if (taken == LanRoster::TAKE_LINE) {
+			Link_Deliver(*link, text, id);
+		} else if (taken == LanRoster::TAKE_OWN_NAME && now - told >= 1000) {
+			told = now;
+			Link_Deliver(*link, ":lan 433 " + parts.Name + " :In use");
+		}
 	}
 
 	SOCKET left = link->Socket.exchange(INVALID_SOCKET);
@@ -760,13 +880,14 @@ void Link_Run(std::shared_ptr<LinkType> link)
 	std::string pending;
 	char buffer[4096];
 	int last_got = 0;
-	while (!link->Stopping) {
+	bool full = false;
+	while (!link->Stopping && !full && pending.size() <= IRC_LINE_LIMIT) {
 		int got = recv(socket, buffer, sizeof(buffer), 0);
 		last_got = got;
 		if (got <= 0) break;
 		pending.append(buffer, got);
 		size_t end;
-		while ((end = pending.find('\n')) != std::string::npos) {
+		while (!full && (end = pending.find('\n')) != std::string::npos) {
 			std::string line = pending.substr(0, end);
 			pending.erase(0, end + 1);
 			if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -777,14 +898,14 @@ void Link_Run(std::shared_ptr<LinkType> link)
 				Link_Send(*link, "PONG" + line.substr(4));
 				continue;
 			}
-			std::lock_guard<std::mutex> lock(link->InboxLock);
-			link->Inbox.push_back(line);
-			while (link->KeepAlive && link->Inbox.size() > 4000) link->Inbox.pop_front();
+			full = !Link_Deliver(*link, line);
 		}
 	}
 
 	if (!link->Stopping) {
-		if (last_got == 0) {
+		if (full || pending.size() > IRC_LINE_LIMIT) {
+			DebugString("CnCNet: connection ended here, %s\n", full ? "too many lines were waiting" : "a line had no end");
+		} else if (last_got == 0) {
 			DebugString("CnCNet: the server closed the connection\n");
 		} else {
 			DebugString("CnCNet: connection lost (socket error %d)\n", WSAGetLastError());
@@ -857,6 +978,7 @@ void Tunnel_Survey(std::shared_ptr<TunnelJobType> job)
 		tunnel.Official = atoi(parts[7].c_str()) == 2;
 		tunnel.Version = version;
 		tunnels.push_back(tunnel);
+		if (tunnels.size() >= RELAY_LIMIT) break;
 	}
 
 	// CnCNet's own relays are always pinged, the community's when the player allows it; the
@@ -993,6 +1115,8 @@ struct CnCNetGameType
 	bool Ladder;
 	DWORD LastSeen;
 	std::string Other;		// The code of another game this room belongs to; empty for this one.
+	std::string Key;		// On the local network, the id of the key that signs for the room,
+	std::string Invitation;	// and what shows that it made the room's Discord invitation.
 };
 
 struct RoomPlayerType
@@ -1004,9 +1128,13 @@ struct RoomPlayerType
 	int Color = 0;		// 0 random, otherwise a color plus one.
 	int Start = 0;		// 0 any, otherwise a start position plus one.
 	int Team = 0;		// 0 none, otherwise 1 - 4.
+	bool OpenSide = false;		// The start under way dealt this side,
+	bool OpenColor = false;		// and this color.
 	bool Ready = false;
 	int Port = 0;
 	unsigned TunnelId3 = 0;		// The ID a version 3 tunnel knows this player's machine by.
+	std::string Key;			// On the local network, the id of the player's key,
+	unsigned long Address = 0;	// and the machine's address, found at the start.
 };
 
 
@@ -1018,14 +1146,14 @@ class CnCNetClientClass
 
 		bool const Lan;
 
-		void Start(char const * handle);
+		void Start(char const * handle, std::vector<int> const & testports = {});
 		void Process(void);
 		void Say(std::string const & text);
 		void Change_Nick(std::string const & nick);
 		void Add_Note(std::string const & text) {Add_Log(SHELL_MUTED, text);}
 		void Add_Room_Note(std::string const & text) {Room_Log(SHELL_SOFT, text);}
 
-		void Host_Room(std::string const & name, int maxplayers, std::string const & password);
+		void Host_Room(std::string const & name, int maxplayers, std::string const & password, bool match = false);
 		void Join_Room(CnCNetGameType const & game, std::string const & password);
 		void Leave_Room(void);
 		void Leave_Room_Now(void);
@@ -1044,6 +1172,7 @@ class CnCNetClientClass
 		std::string Mode_Field(void) const;
 		bool Can_Start(std::string & why) const;
 		void Begin_Start(void);
+		bool Start_Is_Out(void) const {return(StartRead || State == CNC_FAILED || (Outbox.empty() && GetTickCount() - LastSend >= START_WAIT));}
 		bool Game_Joinable(CnCNetGameType const & game, std::string & why) const;
 		int My_Index(void) const;
 		int Human_Count(void) const;
@@ -1098,6 +1227,8 @@ class CnCNetClientClass
 		std::string RoomChannel;
 		std::string RoomKey;
 		std::string RoomHost;
+		std::string RoomHostKey;	// On the local network, the id of the key the room's host signs with.
+		std::string RoomSecret;		// A random value only the people in a CnCNet room are told, for its Discord lobby.
 		bool RoomPassworded;
 		int RoomMax;
 		int GrownSeats;		// Seats Add_AI added past the size the room was made with (a Discord match room).
@@ -1122,12 +1253,12 @@ class CnCNetClientClass
 		void Pump_Sends(void);
 		void Flush_Sends(void);
 		void Shrink_Grown_Room(void);
-		void Handle(std::string const & line);
-		void Handle_Game(std::string const & host, std::string const & text, std::string const & other = std::string());
+		void Handle(std::string const & line, std::string const & key = std::string());
+		void Handle_Game(std::string const & host, std::string const & text, std::string const & other = std::string(), std::string const & key = std::string());
 		bool Command(std::string const & text);
 		std::set<std::string> OtherChannels;
-		std::deque<std::string> Pending;	// Lines from the server not handled yet.
-		void Handle_Room_Command(std::string const & from, std::string const & body);
+		std::deque<InboxLineType> Pending;	// Lines from the server not handled yet.
+		void Handle_Room_Command(std::string const & from, std::string const & body, std::string const & key);
 		void Add_Log(unsigned color, std::string const & text);
 		void Lobby_Log(int lobby, unsigned color, std::string const & text);
 		std::deque<CnCNetLineType> & Lobby_Lines(int lobby) {return(lobby == Lobby ? Log : Lobbies[lobby].Log);}
@@ -1145,8 +1276,31 @@ class CnCNetClientClass
 		void Clear_Ready(void);
 		void Reset_Room(void);
 		void Launch(void);
+		bool Call_Off_Start(void);
 		bool Write_Spawn(std::string & fault);
 		int Free_Color(int except) const;
+
+		// A room starts on this machine only once its player has said ready in it.
+		bool SaidReady;
+		bool TookBack;		// The player took that back; the host has not confirmed it yet.
+		bool Agreed_To_Start(void);
+		void Leave_Room_With(std::string const & why);
+
+		// The seats and rules as the host last sent them, to tell whether a start goes with them,
+		// and the start itself.
+		std::string PlayersText;
+		std::string OptionsText;
+		std::string StartText;
+		std::string State_Digest(void) const;
+
+		// The operators of a CnCNet room's channel, from the list of names sent on joining it.
+		std::set<std::string, NickLess> RoomOps;
+		void Find_Room_Host(void);
+		void Open_Own_Room(void);
+		void Seat_Guest(std::string const & name, std::string const & key);
+		void Renew_Room_Secret(void);
+		DWORD RoomSecretAt;
+		bool RoomSecretStale;	// Someone who knows it has left.
 
 		std::shared_ptr<LinkType> Link;
 		std::shared_ptr<TunnelJobType> TunnelJob;
@@ -1154,17 +1308,28 @@ class CnCNetClientClass
 		DWORD LastSend;
 		int SendCredit;
 		uint32_t LastCredit;
+		bool StartRead = true;		// The server has read this host's start.
 		DWORD LastBroadcast;
 		bool BroadcastSoon;
 		bool Joined;
 		bool SettingsDirty;
 		DWORD SettingsSaveAt;
 
-		// The local network has no server to say who has gone, so silence says it.
+		// The local network has no server: its host is a room's door, and the start hands over the match's keys.
 		void Lan_Send(std::string const & line);
 		void Lan_Deliver(std::string const & line);
-		std::map<std::string, DWORD> Seen;
+		void Ask_To_Join(void);
+		void Answer_Guest(std::string const & name, std::string const & key, std::string const & proof, std::string const & asked);
+		std::string Password_Proof(std::string const & id);
+		bool Lan_Rename(std::string const & nick);
+		bool Everyone_Known(std::string & why, bool anew);
+		std::set<std::string> KnownSeats;	// Those found in order: name and key.
+		bool Hand_Over_Keys(std::string & fault);
 		DWORD LastHeartbeat;
+		bool HeartbeatSoon = false;	// Somebody has come into the room, and needs this machine's addresses.
+		DWORD JoinSince;
+		DWORD LastJoinAsk;
+		DWORD HostHeard = 0;		// When the room's host last said something in it.
 };
 
 
@@ -1204,8 +1369,9 @@ CnCNetClientClass::CnCNetClientClass(bool lan) :
 	Joined(false),
 	SettingsDirty(false),
 	SettingsSaveAt(0),
-	Seen(),
-	LastHeartbeat(0)
+	LastHeartbeat(0),
+	JoinSince(0),
+	LastJoinAsk(0)
 {
 	Reset_Room();
 
@@ -1246,12 +1412,25 @@ CnCNetClientClass::~CnCNetClientClass(void)
 
 void CnCNetClientClass::Reset_Room(void)
 {
+	// A guest took the host's relay; back in the lobby the player's own pick applies again.
+	if (Room != ROOM_NONE && !Host) TunnelKnown = false;
 	Room = ROOM_NONE;
 	Host = false;
 	RoomName.clear();
 	RoomChannel.clear();
 	RoomKey.clear();
 	RoomHost.clear();
+	RoomHostKey.clear();
+	RoomSecret.clear();
+	RoomSecretAt = 0;
+	RoomSecretStale = false;
+	RoomOps.clear();
+	SaidReady = false;
+	TookBack = false;
+	PlayersText.clear();
+	OptionsText.clear();
+	StartText.clear();
+	KnownSeats.clear();
 	RoomPassworded = false;
 	RoomMax = 8;
 	GrownSeats = 0;
@@ -1287,9 +1466,10 @@ void CnCNetClientClass::Reset_Room(void)
 }
 
 
-void CnCNetClientClass::Start(char const * handle)
+void CnCNetClientClass::Start(char const * handle, std::vector<int> const & testports)
 {
 	Nick = Make_Nick(handle);
+	Link->TestPorts = testports;
 
 	// The CnCNet client names a machine by a short hash after the game's code.
 	char computer[MAX_COMPUTERNAME_LENGTH + 1] = "";
@@ -1303,7 +1483,11 @@ void CnCNetClientClass::Start(char const * handle)
 	if (Lan) {
 		Status = "STARTING";
 		Link->Lan = true;
-		Link->Session = (unsigned)(GetTickCount() ^ (GetCurrentProcessId() << 16) ^ (unsigned)(uintptr_t)this);
+		Link->Roster.Take_Own_Name(Nick);
+		if (!Link->Keys.Create()) {
+			Link->Failure = 5;
+			return;
+		}
 		DebugString("LAN: listening as %s\n", Nick.c_str());
 		std::thread(Lan_Run, Link).detach();
 		return;
@@ -1323,8 +1507,7 @@ void CnCNetClientClass::Start(char const * handle)
 /// </summary>
 void CnCNetClientClass::Lan_Deliver(std::string const & line)
 {
-	std::lock_guard<std::mutex> lock(Link->InboxLock);
-	Link->Inbox.push_back(line);
+	Link_Deliver(*Link, line, Link->Keys.ID());
 }
 
 
@@ -1341,14 +1524,93 @@ void CnCNetClientClass::Lan_Send(std::string const & line)
 		return;
 	}
 	std::string prefix = ":" + Nick + "!lan ";
-	if (command == "JOIN" && words.size() >= 2 && stricmp(words[1].c_str(), CHAT_CHANNEL) != 0 && stricmp(words[1].c_str(), GAMES_CHANNEL) != 0 && !Host) {
-		Lan_Broadcast(*Link, prefix + "LJOIN " + words[1] + " " + (words.size() >= 3 ? words[2] : std::string()));
+	if (command == "JOIN" && words.size() >= 2 && stricmp(words[1].c_str(), CHAT_CHANNEL) != 0 && stricmp(words[1].c_str(), GAMES_CHANNEL) != 0) {
+		// The password stays on this machine, whoever joins.
+		if (Host) {
+			Lan_Deliver(prefix + "JOIN " + words[1]);
+		} else {
+			JoinSince = GetTickCount();
+			Ask_To_Join();
+		}
 		return;
 	}
 	Lan_Broadcast(*Link, prefix + line);
 	if (command == "JOIN" || command == "PART" || command == "KICK" || command == "NICK") {
 		Lan_Deliver(prefix + line);
 	}
+}
+
+
+/// <summary>
+/// Asks a room's host on the local network to be let in. Asked again until it answers.
+/// </summary>
+void CnCNetClientClass::Ask_To_Join(void)
+{
+	LastJoinAsk = GetTickCount();
+	std::string const proof = RoomPassworded ? Password_Proof(RoomHostKey) : std::string("-");
+	if (proof.empty()) return;
+	Lan_Broadcast(*Link, ":" + Nick + "!lan LJOIN " + RoomChannel + " " + RoomHostKey + " " + proof + " " + std::to_string(JoinSince));
+}
+
+
+// What stands for the room's password between this machine and the one with the given key.
+std::string CnCNetClientClass::Password_Proof(std::string const & id)
+{
+	LanRoster::EntryType peer;
+	LanKeys::SecretType secret;
+	if (!Lan_Peer(*Link, id, peer) || !Link->Keys.Share(peer.Key, secret)) return(std::string());
+	return(LanKeys::Password_Proof(secret, RoomChannel, RoomKey));
+}
+
+
+/// <summary>
+/// The host answers a guest at the door, as an IRC server would: it lets it in or says why not. The
+/// answer repeats the number of the question.
+/// </summary>
+void CnCNetClientClass::Answer_Guest(std::string const & name, std::string const & key, std::string const & proof, std::string const & asked)
+{
+	std::string const prefix = ":" + Nick + "!lan ";
+	std::string const about = " " + name + " " + RoomChannel + " " + asked;
+	auto const seat = std::find_if(Players.begin(), Players.end(), [&](RoomPlayerType const & player) {return(!player.AI && player.Key == key);});
+	bool const seated = seat != Players.end();
+	if (!seated && RoomPassworded) {
+		std::string const wanted = Password_Proof(key);
+		if (wanted.empty() || proof != wanted) {
+			Lan_Broadcast(*Link, prefix + "475" + about + " :Wrong password");
+			return;
+		}
+	}
+	if (!seated && (int)Players.size() >= RoomMax) {
+		Lan_Broadcast(*Link, prefix + "471" + about + " :Full");
+		return;
+	}
+	Lan_Broadcast(*Link, prefix + "ADMIT" + about + " " + key);
+	if (seated) {
+		// The first answer got lost, and so may have what followed it; or he had left and comes back.
+		seat->Ready = false;
+		Broadcast_Options();
+		Broadcast_Players();
+		return;
+	}
+	Room_Log(SHELL_SOFT, name + " joined.");
+	Seat_Guest(name, key);
+	HeartbeatSoon = true;
+}
+
+
+// Gives a newcomer a seat in the host's room; his key is known on the local network only.
+void CnCNetClientClass::Seat_Guest(std::string const & name, std::string const & key)
+{
+	RoomPlayerType guest;
+	guest.Name = name;
+	guest.Key = key;
+	guest.Color = Free_Color(-1) + 1;
+	Players.insert(Players.begin() + Human_Count(), guest);
+	Clear_Ready();
+	Broadcast_Options();
+	Broadcast_Players();
+	Broadcast_Tunnel();
+	BroadcastSoon = true;
 }
 
 
@@ -1385,22 +1647,27 @@ void CnCNetClientClass::Pump_Sends(void)
 	DWORD const now = GetTickCount();
 	CnCNetPacing::Refill(SendCredit, LastCredit, (uint32_t)now, SEND_BURST, (uint32_t)SEND_CREDIT_MS);
 	if (!Outbox.empty() && SendCredit > 0 && now - LastSend >= SEND_SPACING) {
+		SendCredit -= CnCNetPacing::Line_Cost(Outbox.front());
 		Link_Send(*Link, Outbox.front());
 		Outbox.pop_front();
 		LastSend = now;
-		SendCredit--;
 	}
 }
 
 
 /// <summary>
-/// Leaves the room without waiting on the queue, for a screen that is closing while the connection
+/// Leaves the room without waiting on the queue, since the lobby may be closed next while the connection
 /// stays: lines still queued for the room are dropped, and the room's last words (closed in the game
 /// list, PART) go out at once. The main thread does not sleep; other lines keep their place.
 /// </summary>
 void CnCNetClientClass::Leave_Room_Now(void)
 {
-	if (Lan || Room == ROOM_NONE || Room == ROOM_LAUNCH) return;
+	if (Room == ROOM_NONE || Room == ROOM_LAUNCH) return;
+	if (Lan) {
+		// Nothing waits there.
+		Leave_Room();
+		return;
+	}
 	std::string const channel = RoomChannel;
 	std::deque<std::string> waiting;
 	waiting.swap(Outbox);
@@ -1412,7 +1679,7 @@ void CnCNetClientClass::Leave_Room_Now(void)
 	// They count against the burst allowance, so the next queued line waits its turn.
 	for (std::string const & line : leaving) {
 		Link_Send(*Link, line);
-		if (SendCredit > 0) SendCredit--;
+		SendCredit -= CnCNetPacing::Line_Cost(line);
 	}
 }
 
@@ -1544,7 +1811,7 @@ void CnCNetClientClass::Change_Nick(std::string const & nick)
 {
 	if (nick.empty() || nick == Nick || Room != ROOM_NONE) return;
 	if (Lan) {
-		Send("NICK " + nick);
+		if (!Lan_Rename(nick)) Add_Log(SHELL_AMBER, "That name is taken on this network. Pick another.");
 		return;
 	}
 	Link->Nick = nick;
@@ -1556,11 +1823,28 @@ void CnCNetClientClass::Change_Nick(std::string const & nick)
 }
 
 
+/// <summary>
+/// Takes another name on the local network. It is this machine's own before anybody hears of it.
+/// </summary>
+/// <returns>bool; False while another player there holds the name.</returns>
+bool CnCNetClientClass::Lan_Rename(std::string const & nick)
+{
+	{
+		std::lock_guard<std::mutex> lock(Link->PeerLock);
+		if (!Link->Roster.Take_Own_Name(nick)) return(false);
+	}
+	std::string const line = ":" + Nick + "!lan NICK " + nick;
+	Lan_Broadcast(*Link, line);
+	Handle(line, Link->Keys.ID());
+	return(true);
+}
+
+
 void CnCNetClientClass::Say(std::string const & text)
 {
 	if (!text.empty() && text[0] == '/' && Command(text)) return;
 	if (State != CNC_ONLINE || text.empty()) return;
-	if (Room == ROOM_IN || Room == ROOM_STARTING) {
+	if (Room == ROOM_IN || Room == ROOM_STARTING || Room == ROOM_LAUNCH) {
 		Send("PRIVMSG " + RoomChannel + " :" + text);
 		Room_Log(SHELL_GREEN, "[" + Nick + "] " + text);
 		if (!Lan && DiscordSocial::Bridge_Installed() && DiscordSocial::Auth_State().Connected) {
@@ -1625,7 +1909,7 @@ bool CnCNetClientClass::Command(std::string const & text)
 	if (verb == "invite") {
 		if (who.empty()) { Add_Log(SHELL_AMBER, "Use /invite NAME."); return(true); }
 		if (Room != ROOM_IN || RoomChannel.empty()) { Add_Log(SHELL_AMBER, "Host or join a game first."); return(true); }
-		Send("PRIVMSG " + who + " :\x01INVITE " + RoomChannel + ";" + RoomName + ";" + (RoomPassworded ? RoomKey : std::string()) + "\x01");
+		Send("PRIVMSG " + who + " :\x01INVITE " + RoomChannel + ";" + RoomName + ";" + (RoomPassworded && !Lan ? RoomKey : std::string()) + "\x01");
 		Room_Log(SHELL_BLUE, "Invited " + who + ".");
 		return(true);
 	}
@@ -1669,10 +1953,13 @@ int CnCNetClientClass::Human_Count(void) const
 
 void CnCNetClientClass::Process(void)
 {
+	Link->Stepped = GetTickCount();
 	{
 		std::lock_guard<std::mutex> lock(Link->InboxLock);
-		for (std::string & line : Link->Inbox) Pending.push_back(std::move(line));
-		Link->Inbox.clear();
+		while (!Link->Inbox.empty() && Pending.size() < INBOX_LIMIT) {
+			Pending.push_back(std::move(Link->Inbox.front()));
+			Link->Inbox.pop_front();
+		}
 	}
 	{
 		std::lock_guard<std::mutex> lock(Link->StepLock);
@@ -1683,11 +1970,12 @@ void CnCNetClientClass::Process(void)
 	// frame so the screen keeps answering.
 	DWORD started = GetTickCount();
 	while (!Pending.empty() && GetTickCount() - started < 12) {
-		std::string line = std::move(Pending.front());
+		InboxLineType line = std::move(Pending.front());
 		Pending.pop_front();
-		Handle(line);
+		Handle(line.Text, line.Key);
 	}
-	Pump_Sends();
+	// A start goes out only while the connection stands, and after everything that has come in.
+	if (Link->Failure == 0 && (Room != ROOM_LAUNCH || Pending.empty())) Pump_Sends();
 
 	int failure = Link->Failure;
 	if (failure != 0 && State != CNC_FAILED) {
@@ -1697,14 +1985,19 @@ void CnCNetClientClass::Process(void)
 		if (failure == 4) {
 			Steps.push_back("You have disconnected from CnCNet.");
 		}
-		if (Lan) {
+		if (Lan && failure == 5) {
+			Status = "NOT AVAILABLE";
+			Add_Log(SHELL_RED, "Windows could not make the keys this lobby signs with, so it stays closed.");
+		} else if (Lan) {
 			Status = "NETWORK UNAVAILABLE";
 			Add_Log(SHELL_RED, "The local network could not be opened. Another program may be using port " + std::to_string(Settings.LanLobbyPort) + ".");
 		} else {
 			Add_Log(SHELL_RED, "Disconnected from CnCNet: " + Status);
 		}
+		if (Lan) Steps.push_back(Log.back().Text);
 		DebugString("CnCNet: link failed (%d)\n", failure);
-		if (Room != ROOM_LAUNCH) Reset_Room();
+		// A start that still waits here has reached nobody.
+		if (Room != ROOM_LAUNCH || Call_Off_Start()) Reset_Room();
 	}
 
 	DWORD now = GetTickCount();
@@ -1722,19 +2015,24 @@ void CnCNetClientClass::Process(void)
 		else ++it;
 	}
 
-	// On the local network each machine says it is still there, and one that stops is gone.
+	// On the local network each machine says it is still there and at which addresses, and one that stops is gone.
 	if (Lan && State == CNC_ONLINE) {
-		if (now - LastHeartbeat >= LAN_HEARTBEAT) {
+		if (now - LastHeartbeat >= (HeartbeatSoon ? LAN_HEARTBEAT_SOON : LAN_HEARTBEAT)) {
 			LastHeartbeat = now;
-			Lan_Broadcast(*Link, ":" + Nick + "!lan JOIN " + CHAT_CHANNEL);
+			HeartbeatSoon = false;
+			Lan_Broadcast(*Link, ":" + Nick + "!lan JOIN " + CHAT_CHANNEL + " " + LanRoster::Format_Addresses(Own_Addresses(*Link)));
 		}
-		std::vector<std::string> gone;
-		for (auto const & entry : Seen) {
-			if (now - entry.second > LAN_PEER_TIMEOUT) gone.push_back(entry.first);
+		if (Room == ROOM_JOINING && !Host) {
+			if (now - JoinSince >= LAN_JOIN_WAIT) {
+				Add_Log(SHELL_RED, "Could not join: The game did not answer.");
+				Leave_Room();
+			} else if (now - LastJoinAsk >= LAN_JOIN_REPEAT) {
+				Ask_To_Join();
+			}
 		}
-		for (std::string const & nick : gone) {
-			Seen.erase(nick);
-			Handle(":" + nick + "!lan QUIT :Timed out");
+		// A host repeats his room's state every few seconds, so one who says nothing for so long has closed it.
+		if (Room == ROOM_IN && !Host && Pending.empty() && now - HostHeard >= LAN_JOIN_WAIT) {
+			Leave_Room_With("The host has closed the game.");
 		}
 	}
 
@@ -1753,6 +2051,16 @@ void CnCNetClientClass::Process(void)
 		DWORD soon = Lan ? 300 : 4000;
 		if (now - LastBroadcast >= interval || (BroadcastSoon && now - LastBroadcast >= soon)) {
 			Broadcast_Game();
+			if (Lan) {
+				// Lines can get lost there, so the guests hear the room's state again too.
+				Broadcast_Options();
+				Broadcast_Players();
+			}
+		}
+		// A new value waits until the lines that remove somebody have gone out.
+		if (RoomSecretStale && Outbox.empty() && now - RoomSecretAt >= ROOM_SECRET_INTERVAL) {
+			Renew_Room_Secret();
+			Broadcast_Options();
 		}
 	}
 
@@ -1765,8 +2073,10 @@ void CnCNetClientClass::Process(void)
 		}
 		TunnelJob->PortsDone = false;
 		if ((int)ports.size() < Human_Count()) {
-			Room = ROOM_IN;
-			Room_Log(SHELL_RED, "The tunnel server did not answer. Try starting again.");
+			Call_Off_Start();
+			Broadcast_Players();
+			std::string why;
+			Room_Log(SHELL_RED, Can_Start(why) ? "The tunnel server did not answer. Try starting again." : "Somebody came in meanwhile. Everybody has to say ready again.");
 			return;
 		}
 		std::string message = "STARTV2 " + std::to_string(GameID);
@@ -1782,7 +2092,12 @@ void CnCNetClientClass::Process(void)
 }
 
 
-void CnCNetClientClass::Handle(std::string const & raw)
+/// <summary>
+/// Handles one line of the lobby. On the local network the key says who signed it: another
+/// machine's, this machine's own, or none for what the link itself reports. The link has already
+/// seen to it that the name in front belongs to that key.
+/// </summary>
+void CnCNetClientClass::Handle(std::string const & raw, std::string const & key)
 {
 	std::string line = raw;
 	std::string prefix;
@@ -1813,29 +2128,42 @@ void CnCNetClientClass::Handle(std::string const & raw)
 	std::string from = prefix.substr(0, prefix.find('!'));
 	std::string first = !params.empty() ? params[0] : (hastrailing ? trailing : std::string());
 
-	if (Lan && !from.empty() && !Same_Nick(from, Nick) && from != "lan" && command != "QUIT") {
-		Seen[from] = GetTickCount();
-	}
+	// Nobody else speaks for this machine.
+	if (Lan && Same_Nick(from, Nick) && LanRoster::Is_Network_Command(command) && key != Link->Keys.ID()) return;
 
-	// A guest on the local network asks to be let into a room; the host checks the key and
-	// the seats, as an IRC server would, and announces the join or refuses it.
+	// A guest on the local network asks to be let into a room, and the room's host answers it.
 	if (command == "LJOIN") {
-		if (!Lan || !Host || Room != ROOM_IN || params.empty() || _stricmp(params[0].c_str(), RoomChannel.c_str()) != 0) return;
-		std::string key = params.size() >= 2 ? params[1] : std::string();
-		if (RoomPassworded && key != RoomKey) {
-			Lan_Broadcast(*Link, ":lan 475 " + from + " " + RoomChannel + " :Wrong password");
-		} else if ((int)Players.size() >= RoomMax) {
-			Lan_Broadcast(*Link, ":lan 471 " + from + " " + RoomChannel + " :Full");
-		} else {
-			std::string join = ":" + from + "!lan JOIN " + RoomChannel;
-			Lan_Broadcast(*Link, join);
-			Handle(join);
+		if (Lan && Host && Room == ROOM_IN && params.size() >= 4 && params[3].size() <= 10 && _stricmp(params[0].c_str(), RoomChannel.c_str()) == 0 && params[1] == Link->Keys.ID()) {
+			Answer_Guest(from, key, params[2], params[3]);
 		}
+		return;
+	}
+	if (command == "ADMIT") {
+		if (!Lan || Host || params.size() < 4 || key != RoomHostKey || _stricmp(params[1].c_str(), RoomChannel.c_str()) != 0) return;
+		HostHeard = GetTickCount();
+		HeartbeatSoon = true;
+		if (params[3] == Link->Keys.ID()) {
+			// The answer to an earlier try does not count for this one.
+			if (Room == ROOM_JOINING && params[2] == std::to_string(JoinSince)) {
+				Room = ROOM_IN;
+				Room_Log(SHELL_BLUE, "Joined " + RoomName + ".");
+			}
+		} else if (Room == ROOM_IN && std::none_of(Players.begin(), Players.end(), [&](RoomPlayerType const & player) {return(!player.AI && Same_Nick(player.Name, params[0]));})) {
+			Room_Log(SHELL_SOFT, params[0] + " joined.");
+		}
+		return;
+	}
+	if (command == "NOTE" && Lan) {
+		Add_Log(SHELL_AMBER, trailing);
 		return;
 	}
 
 	if (command == "PING") {
 		Send("PONG :" + (hastrailing ? trailing : first), true);
+		return;
+	}
+	if (command == "PONG") {
+		StartRead = true;
 		return;
 	}
 
@@ -1865,6 +2193,20 @@ void CnCNetClientClass::Handle(std::string const & raw)
 		return;
 	}
 
+	if (command == "433" && Lan) {
+		// No server settles it: who was here first is heard again at once, and a newcomer takes another name.
+		if (!Same_Nick(first, Nick)) return;
+		LastHeartbeat = GetTickCount() - LAN_HEARTBEAT;
+		if (Room != ROOM_NONE || (State == CNC_ONLINE && GetTickCount() - OnlineSince >= LAN_NAME_GRACE)) return;
+		Add_Log(SHELL_AMBER, "The name " + Nick + " is in use on this network.");
+		std::string const stem = Nick.substr(0, 14);
+		int const start = (int)(std::random_device{}() % 90);
+		for (int step = 0; step < 90; step++) {
+			std::string const wanted = stem + std::to_string(10 + (start + step) % 90);
+			if (!Same_Nick(wanted, Nick) && Lan_Rename(wanted)) break;
+		}
+		return;
+	}
 	if (command == "433") {
 		// Taken while signing in: a number is added so the connection goes ahead. Taken on a
 		// change: the old name stays and the player is told.
@@ -1890,6 +2232,8 @@ void CnCNetClientClass::Handle(std::string const & raw)
 	if (command == "403" || command == "405" || command == "437" || command == "439"
 		|| command == "471" || command == "473" || command == "474" || command == "475"
 		|| command == "476" || command == "477" || command == "479" || command == "480") {
+		// On the local network only the host this player is asking can refuse him.
+		if (Lan && (key != RoomHostKey || Room != ROOM_JOINING || params.size() < 3 || !Same_Nick(params[0], Nick) || _stricmp(params[1].c_str(), RoomChannel.c_str()) != 0 || params[2] != std::to_string(JoinSince))) return;
 		std::string channel = params.size() >= 2 ? params[1] : std::string();
 		std::string reason = hastrailing ? trailing : command;
 		int lobby = -1;
@@ -1919,11 +2263,25 @@ void CnCNetClientClass::Handle(std::string const & raw)
 				: (command == "439" ? "Server asked to wait before joining another room."
 				: (hastrailing ? trailing.c_str() : "The game is locked.")));
 			Add_Log(SHELL_RED, std::string("Could not join: ") + why);
-			Reset_Room();
+			// A question asked again may have been given a seat since.
+			if (Lan) Leave_Room();
+			else Reset_Room();
 		}
 		return;
 	}
 
+	if (command == "353" && !params.empty() && !RoomChannel.empty() && _stricmp(params.back().c_str(), RoomChannel.c_str()) == 0) {
+		for (std::string const & name : Split(trailing, ' ')) {
+			// The marks stand in front of the name, in any order.
+			size_t const marks = name.find_first_not_of("@+%~&");
+			if (marks != std::string::npos && name.find('@') < marks) RoomOps.insert(name.substr(marks));
+		}
+		return;
+	}
+	if (command == "366" && params.size() >= 2 && !RoomChannel.empty() && _stricmp(params[1].c_str(), RoomChannel.c_str()) == 0) {
+		Find_Room_Host();
+		return;
+	}
 	if (command == "353" && !params.empty()) {
 		int lobby = Chat_Lobby_Index(params.back());
 		if (lobby < 0) return;
@@ -1987,6 +2345,8 @@ void CnCNetClientClass::Handle(std::string const & raw)
 	}
 
 	if (command == "JOIN") {
+		// This lobby's own join may have waited while it took another name.
+		if (Lan && key == Link->Keys.ID()) from = Nick;
 		std::string channel = first;
 		int lobby = Lan ? (_stricmp(channel.c_str(), CHAT_CHANNEL) == 0 ? 0 : -1) : Chat_Lobby_Index(channel);
 		if (lobby > 0) {
@@ -2043,48 +2403,30 @@ void CnCNetClientClass::Handle(std::string const & raw)
 		}
 		if (RoomChannel.empty() || _stricmp(channel.c_str(), RoomChannel.c_str()) != 0) return;
 
-		if (Same_Nick(from, Nick)) {
-			Room = ROOM_IN;
-			if (Host) {
-				// The room is keyed and limited, as the CnCNet client sets its rooms.
-				Send("MODE " + RoomChannel + " +klnNs " + RoomKey + " " + std::to_string(RoomMax));
-				Send("TOPIC " + RoomChannel + " :" + PROTOCOL_REVISION + ";ts");
-				RoomPlayerType me;
-				me.Name = Nick;
-				me.Color = Free_Color(-1) + 1;
-				me.Ready = true;
-				Players.clear();
-				Players.push_back(me);
-				Broadcast_Options();
-				Broadcast_Players();
-				LastBroadcast = GetTickCount() - BROADCAST_INTERVAL + 3000;
-				Room_Log(SHELL_BLUE, "Game created. Waiting for players.");
-			} else {
-				Room_Log(SHELL_BLUE, "Joined " + RoomName + ".");
-			}
+		// On the local network a host's own word opens its room, and with ADMIT it says who comes in.
+		if (Lan) {
+			if (key == Link->Keys.ID() && Host && Room == ROOM_JOINING) Open_Own_Room();
 			return;
 		}
 
+		// Online the names that follow this player's own join say who runs the room.
+		if (Same_Nick(from, Nick) || (Host && Room == ROOM_JOINING)) return;
+
 		Room_Log(SHELL_SOFT, from + " joined.");
 		if (Host) {
-			if ((int)Players.size() >= RoomMax) {
-				Send("KICK " + RoomChannel + " " + from + " :The game is full");
+			// Whoever comes in behind the start gets no seat any more.
+			if ((int)Players.size() >= RoomMax || Room == ROOM_LAUNCH) {
+				Send("KICK " + RoomChannel + " " + from + (Room == ROOM_LAUNCH ? " :The game has started" : " :The game is full"));
+				RoomSecretStale = true;
 				return;
 			}
-			RoomPlayerType guest;
-			guest.Name = from;
-			guest.Color = Free_Color(-1) + 1;
-			Players.insert(Players.begin() + Human_Count(), guest);
-			Clear_Ready();
-			Broadcast_Options();
-			Broadcast_Players();
-			Broadcast_Tunnel();
-			BroadcastSoon = true;
+			Seat_Guest(from, std::string());
 		}
 		return;
 	}
 
 	if (command == "PART" || command == "KICK" || command == "QUIT") {
+		if (Lan && command == "KICK" && (key != RoomHostKey || _stricmp(first.c_str(), RoomChannel.c_str()) != 0)) return;
 		std::string channel = command == "QUIT" ? std::string() : first;
 		std::string who = command == "KICK" && params.size() >= 2 ? params[1] : from;
 		int lobby = command == "QUIT" ? -1 : Chat_Lobby_Index(channel);
@@ -2106,7 +2448,12 @@ void CnCNetClientClass::Handle(std::string const & raw)
 		}
 		if (command == "QUIT" || _stricmp(channel.c_str(), GAMES_CHANNEL) == 0) Games.erase(who);
 		bool roomhit = command == "QUIT" || (!RoomChannel.empty() && _stricmp(channel.c_str(), RoomChannel.c_str()) == 0);
-		if (!roomhit || Room == ROOM_NONE || Room == ROOM_LAUNCH) return;
+		if (!roomhit || Room == ROOM_NONE) return;
+		auto const it = std::find_if(Players.begin(), Players.end(), [&](RoomPlayerType const & p) {return(!p.AI && Same_Nick(p.Name, who));});
+
+		// A player who leaves before the start has gone out calls it off.
+		bool const called_off = it != Players.end() && Call_Off_Start();
+		if (Room == ROOM_LAUNCH) return;
 
 		if (Same_Nick(who, Nick) && command == "KICK") {
 			Add_Log(SHELL_RED, "You were removed from the game.");
@@ -2116,15 +2463,15 @@ void CnCNetClientClass::Handle(std::string const & raw)
 			Send("PART " + RoomChannel);
 			Reset_Room();
 		} else {
-			auto it = std::find_if(Players.begin(), Players.end(), [&](RoomPlayerType const & p) {return(!p.AI && Same_Nick(p.Name, who));});
 			if (it != Players.end()) {
 				Players.erase(it);
-				Room_Log(SHELL_SOFT, who + " left.");
+				Room_Log(SHELL_SOFT, who + (called_off ? " left, so the start was called off." : " left."));
 				if (Host) {
 					if (Room == ROOM_STARTING) Room = ROOM_IN;
 					Clear_Ready();
 					Broadcast_Players();
 					BroadcastSoon = true;
+					RoomSecretStale = !Lan;
 				}
 			}
 		}
@@ -2146,7 +2493,9 @@ void CnCNetClientClass::Handle(std::string const & raw)
 			Nick = to;
 			Link->Nick = to;
 			Add_Log(SHELL_BLUE, "You are now known as " + to + ".");
+			if (Lan) LastHeartbeat = GetTickCount() - LAN_HEARTBEAT;
 		}
+		if (Lan) Games.erase(from);
 		for (RoomPlayerType & player : Players) if (!player.AI && Same_Nick(player.Name, from)) player.Name = to;
 		if (Same_Nick(RoomHost, from)) RoomHost = to;
 		ChatRevision++;
@@ -2163,7 +2512,7 @@ void CnCNetClientClass::Handle(std::string const & raw)
 			std::string lower = target;
 			for (char & ch : lower) ch = (char)tolower((unsigned char)ch);
 			if (_stricmp(target.c_str(), GAMES_CHANNEL) == 0 && body.compare(0, 5, "GAME ") == 0) {
-				Handle_Game(from, body.substr(5));
+				Handle_Game(from, body.substr(5), std::string(), key);
 			} else if (OtherChannels.count(lower) > 0 && body.compare(0, 5, "GAME ") == 0) {
 				for (CnCNetOtherGameType const & other : CnCNet_Other_Games()) {
 					if (_stricmp(other.Channel, target.c_str()) == 0) Handle_Game(from, body.substr(5), other.Code);
@@ -2178,7 +2527,7 @@ void CnCNetClientClass::Handle(std::string const & raw)
 					Raise_Toast(from + " invited you to " + name);
 				}
 			} else if (inroom) {
-				Handle_Room_Command(from, body);
+				Handle_Room_Command(from, body, key);
 			} else if (body.compare(0, 7, "ACTION ") == 0 && Chat_Lobby_Index(target) >= 0) {
 				int lobby = Chat_Lobby_Index(target);
 				Lobby_Log(lobby, SHELL_SOFT, "* " + from + " " + Strip_Formatting(body.substr(7)));
@@ -2222,7 +2571,63 @@ void CnCNetClientClass::Handle(std::string const & raw)
 }
 
 
-void CnCNetClientClass::Handle_Game(std::string const & host, std::string const & text, std::string const & other)
+/// <summary>
+/// The names in a CnCNet room's channel are all here. The host is the channel's operator, whoever
+/// advertised the room; a room of this player's own needs him to be that.
+/// </summary>
+void CnCNetClientClass::Find_Room_Host(void)
+{
+	if (Room != ROOM_JOINING) return;
+	bool const own = RoomOps.erase(Nick) > 0;
+	auto host = RoomOps.find(RoomHost);
+	if (host == RoomOps.end() && RoomOps.size() == 1) host = RoomOps.begin();
+	if (Host ? !own : host == RoomOps.end()) {
+		Add_Log(SHELL_RED, Host ? "The game could not be created. Try again." : "Could not join: The game is no longer open.");
+		Leave_Room();
+		return;
+	}
+	if (Host) {
+		Open_Own_Room();
+		return;
+	}
+	RoomHost = *host;
+	Room = ROOM_IN;
+	Room_Log(SHELL_BLUE, "Joined " + RoomName + ".");
+}
+
+
+// The room this player hosts is open, with him in its first seat.
+void CnCNetClientClass::Open_Own_Room(void)
+{
+	Room = ROOM_IN;
+	// The room is keyed and limited, as the CnCNet client sets its rooms.
+	Send("MODE " + RoomChannel + " +klnNs " + RoomKey + " " + std::to_string(RoomMax));
+	Send("TOPIC " + RoomChannel + " :" + PROTOCOL_REVISION + ";ts");
+	RoomPlayerType me;
+	me.Name = Nick;
+	me.Key = RoomHostKey;
+	me.Color = Free_Color(-1) + 1;
+	me.Ready = true;
+	Players.clear();
+	Players.push_back(me);
+	Broadcast_Options();
+	Broadcast_Players();
+	LastBroadcast = GetTickCount() - BROADCAST_INTERVAL + 3000;
+	Room_Log(SHELL_BLUE, "Game created. Waiting for players.");
+}
+
+
+void CnCNetClientClass::Renew_Room_Secret(void)
+{
+	std::random_device device;
+	RoomSecret.clear();
+	for (int word = 0; word < 4; word++) RoomSecret += DiscordSocialLogic::Format_Hex8((uint32_t)device());
+	RoomSecretAt = GetTickCount();
+	RoomSecretStale = false;
+}
+
+
+void CnCNetClientClass::Handle_Game(std::string const & host, std::string const & text, std::string const & other, std::string const & key)
 {
 	std::vector<std::string> fields = Split(text, ';');
 	if (fields.size() < 9) return;
@@ -2247,12 +2652,15 @@ void CnCNetClientClass::Handle_Game(std::string const & host, std::string const 
 	game.Tunnel = fields.size() > 9 ? fields[9] : std::string();
 	game.LastSeen = GetTickCount();
 	game.Other = other;
+	game.Key = key;
+	game.Invitation = Lan && fields.size() > 15 ? fields[15] : std::string();
 
 	if (game.Closed || Same_Nick(host, Nick)) {
 		Games.erase(host);
 		return;
 	}
 	bool fresh = Games.count(host) == 0;
+	if (fresh && std::count_if(Games.begin(), Games.end(), [&](auto const & entry) {return(entry.second.Other.empty() == other.empty());}) >= (ptrdiff_t)GAMES_LIMIT) return;
 	Games[host] = game;
 
 	// A chime for a game newly hosted, but not for the list that arrives on connecting.
@@ -2346,6 +2754,7 @@ bool CnCNetClientClass::Game_Joinable(CnCNetGameType const & game, std::string &
 		return(false);
 	}
 	if (game.Version != Game_Version()) { why = "NEEDS " + Shell_Upper(game.Version.c_str()); return(false); }
+	if (!CnCNetLobbyLogic::Is_Room_Channel(game.Channel)) { why = "NOT A GAME ROOM"; return(false); }
 	if (game.Locked) { why = "LOCKED"; return(false); }
 	if (game.Loaded) { why = "SAVED GAMES ARE NOT SUPPORTED"; return(false); }
 	if ((int)game.Players.size() >= game.MaxPlayers) { why = "FULL"; return(false); }
@@ -2379,13 +2788,13 @@ int CnCNetClientClass::Free_Color(int except) const
 }
 
 
-void CnCNetClientClass::Host_Room(std::string const & name, int maxplayers, std::string const & password)
+void CnCNetClientClass::Host_Room(std::string const & name, int maxplayers, std::string const & password, bool match)
 {
 	if (State != CNC_ONLINE || Room != ROOM_NONE) return;
 	Reset_Room();
 	std::mt19937 random(GetTickCount() ^ (unsigned)GetCurrentProcessId());
 	std::string digits = std::to_string(1000000 + random() % 9000000);
-	if (Settings.DiscordStatus && Settings.DiscordInvites && Discord_Available) {
+	if (Settings.DiscordStatus && (Settings.DiscordInvites || match) && Discord_Available) {
 		// The channel's number comes from the token, so a friend's invitation finds the room in this lobby.
 		std::random_device device;
 		DiscordJoin::TokenTable::EntryType entry;
@@ -2403,6 +2812,8 @@ void CnCNetClientClass::Host_Room(std::string const & name, int maxplayers, std:
 	RoomName = name.empty() ? Nick + "'s game" : name;
 	RoomMax = std::clamp(maxplayers, 2, ROOM_MAX);
 	RoomHost = Nick;
+	if (Lan) RoomHostKey = Link->Keys.ID();
+	else Renew_Room_Secret();
 	Host = true;
 	Room = ROOM_JOINING;
 	Seed = (int)(random() & 0x7FFFFFFF);
@@ -2425,7 +2836,8 @@ void CnCNetClientClass::Join_Room(CnCNetGameType const & game, std::string const
 	RoomChannel = game.Channel;
 	RoomName = game.Room;
 	RoomHost = game.Host;
-	RoomMax = game.MaxPlayers;
+	RoomHostKey = game.Key;
+	RoomMax = std::clamp(game.MaxPlayers, 2, ROOM_MAX);
 	RoomPassworded = game.Password;
 	RoomKey = game.Password ? password : Sha1_Hex(RoomChannel.data(), RoomChannel.size()).substr(0, 10);
 	Host = false;
@@ -2454,13 +2866,7 @@ void CnCNetClientClass::Leave_Room(void)
 		Broadcast_Game();
 	}
 	Send("PART " + RoomChannel);
-	bool host = Host;
 	Reset_Room();
-
-	// A guest took the host's tunnel; back in the lobby the survey's pick applies again.
-	if (!host) {
-		TunnelKnown = false;
-	}
 }
 
 
@@ -2474,7 +2880,7 @@ void CnCNetClientClass::Clear_Ready(void)
 
 /// <summary>
 /// The host sends every seat: a name (or an AI's level), the team, start, color and side in
-/// one packed number, and a ready flag for people.
+/// one packed number, and for people a ready flag and, on the local network, the id of their key.
 /// </summary>
 void CnCNetClientClass::Broadcast_Players(void)
 {
@@ -2483,8 +2889,9 @@ void CnCNetClientClass::Broadcast_Players(void)
 	for (RoomPlayerType const & player : Players) {
 		message += player.AI ? std::to_string(player.AILevel) : player.Name;
 		message += ";" + std::to_string(Pack_Bytes(player.Team, player.Start, player.Color, player.Side)) + ";";
-		if (!player.AI) message += std::string(player.Ready ? "1" : "0") + ";";
+		if (!player.AI) message += std::string(player.Ready ? "1" : "0") + ";" + (Lan ? player.Key + ";" : std::string());
 	}
+	PlayersText = CnCNetLobbyLogic::First_Line(message.substr(3));
 	Room_CTCP(message);
 }
 
@@ -2507,7 +2914,16 @@ void CnCNetClientClass::Broadcast_Options(void)
 	// The time limit goes out as the minutes the host resolved, so a guest whose MODES.INI differs plays the same limit.
 	message += ";0;" + MapHash + ";" + Mode_Field() + ";7;0;2;" + std::to_string(Seed) + ";0;" + MapName + ";0;-1;" + std::to_string(GameModes::Time_Limit(Mode, TimeLimit));
 	message += ";" + std::to_string(HordeSetup);
+	if (!Lan) message += ";" + RoomSecret;
+	OptionsText = CnCNetLobbyLogic::First_Line(message.substr(3));
 	Room_CTCP(message);
+}
+
+
+// Stands for the seats and the rules as they were sent: equal on the host and on a guest that has both.
+std::string CnCNetClientClass::State_Digest(void) const
+{
+	return(LanKeys::Text_Digest(PlayersText + "\n" + OptionsText));
 }
 
 
@@ -2535,11 +2951,12 @@ void CnCNetClientClass::Broadcast_Game(void)
 	snprintf(flags, sizeof(flags), "%d%d%d00", full || closed ? 1 : 0, RoomPassworded ? 1 : 0, closed ? 1 : 0);
 	std::string message = std::string("GAME ") + PROTOCOL_REVISION + ";" + Game_Version() + ";" + std::to_string(RoomMax) + ";" +
 		RoomChannel + ";" + RoomName + ";" + flags + ";" + players + ";" + MapName + ";" + Mode_Field() + ";" + tunnel + ";0;0;" + MapHash + ";;-1";
+	if (Lan && HasDiscordToken) message += ";" + LanKeys::Invitation_Proof(DiscordToken.Bytes, RoomHostKey);
 	Send(std::string("NOTICE ") + GAMES_CHANNEL + " :\x01" + message + "\x01");
 }
 
 
-void CnCNetClientClass::Handle_Room_Command(std::string const & from, std::string const & body)
+void CnCNetClientClass::Handle_Room_Command(std::string const & from, std::string const & body, std::string const & key)
 {
 	size_t space = body.find(' ');
 	std::string command = body.substr(0, space);
@@ -2547,7 +2964,11 @@ void CnCNetClientClass::Handle_Room_Command(std::string const & from, std::strin
 
 	if (Host) {
 		auto it = std::find_if(Players.begin(), Players.end(), [&](RoomPlayerType const & p) {return(!p.AI && p.Name == from);});
-		if (it == Players.end() || Room != ROOM_IN) return;
+		// Who takes his ready back before the start has gone out calls it off too.
+		if (it != Players.end() && command == "R" && atoi(args.c_str()) <= 0 && Call_Off_Start()) {
+			Room_Log(SHELL_SOFT, from + " is not ready any more, so the start was called off.");
+		}
+		if (it == Players.end() || Room != ROOM_IN || (Lan && it->Key != key)) return;
 
 		if (command == "OR") {
 			RoomPlayerType wanted = *it;
@@ -2560,13 +2981,18 @@ void CnCNetClientClass::Handle_Room_Command(std::string const & from, std::strin
 		return;
 	}
 
-	if (from != RoomHost) return;
+	if (Lan ? key != RoomHostKey : from != RoomHost || Room == ROOM_JOINING) return;
+	HostHeard = GetTickCount();
 
 	if (command == "PO") {
+		PlayersText = args;
 		Apply_Players(args);
+		// The host may have given the seat away while this window was in the background.
+		if (Lan && Room == ROOM_IN && My_Index() < 0) Leave_Room_With("You have no seat in this game any more.");
 	} else if (command == "GO") {
+		OptionsText = args;
 		Apply_Options(args);
-	} else if (command == "CHTNL") {
+	} else if (command == "CHTNL" && !Lan) {
 		std::vector<std::string> address = Split(args, ':');
 		if (address.size() >= 2) {
 			Tunnel = TunnelType();
@@ -2582,29 +3008,38 @@ void CnCNetClientClass::Handle_Room_Command(std::string const & from, std::strin
 	} else if (command == "STARTV2") {
 		std::vector<std::string> parts = Split(args, ';');
 		if (parts.empty() || Room != ROOM_IN) return;
-		GameID = atoi(parts[0].c_str());
+
+		// On the local network the start is sent more than once, each time after the seats and rules it goes with.
+		// The list it goes with counts, whoever has closed the lobby since.
+		if (Lan) {
+			if (parts.back() != State_Digest() || GameID == atoi(parts[0].c_str())) return;
+			Apply_Players(PlayersText);
+		}
+		if (!Agreed_To_Start()) return;
 		for (size_t at = 1; at + 1 < parts.size(); at += 2) {
 			std::vector<std::string> address = Split(parts[at + 1], ':');
 			if (address.size() < 2) continue;
-			for (RoomPlayerType & player : Players) {
-				if (!player.AI && player.Name == parts[at]) player.Port = atoi(address[1].c_str());
+			if (!Lan && parts[at] == Nick && (!TunnelKnown || Tunnel.Address != address[0])) {
+				Leave_Room_With("The host started the game over another relay server than the room showed.");
+				return;
 			}
-			if (parts[at] == Nick && Tunnel.Address != address[0]) {
-				Tunnel.Address = address[0];
-			}
+			for (RoomPlayerType & player : Players) if (!player.AI && player.Name == parts[at]) player.Port = atoi(address[1].c_str());
 		}
+		GameID = atoi(parts[0].c_str());
+		StartText = args;
 		Launch();
-	} else if (command == "STARTV3") {
+	} else if (command == "STARTV3" && !Lan) {
 		// The game ID, the version 3 relay, then each player's name and tunnel ID.
 		std::vector<std::string> parts = Split(args, ';');
 		if (parts.size() < 2 || Room != ROOM_IN) return;
-		GameID = atoi(parts[0].c_str());
 		std::vector<std::string> address = Split(parts[1], ':');
-		if (address.size() < 2) return;
-		Tunnel.Address = address[0];
-		Tunnel.Port = atoi(address[1].c_str());
+		if (address.size() < 2 || !Agreed_To_Start()) return;
+		if (!TunnelKnown || Tunnel.Address != address[0] || Tunnel.Port != atoi(address[1].c_str())) {
+			Leave_Room_With("The host started the game over another relay server than the room showed.");
+			return;
+		}
+		GameID = atoi(parts[0].c_str());
 		Tunnel.Version = 3;
-		TunnelKnown = true;
 		for (size_t at = 2; at + 1 < parts.size(); at += 2) {
 			for (RoomPlayerType & player : Players) {
 				if (!player.AI && player.Name == parts[at]) player.TunnelId3 = (unsigned)std::strtoul(parts[at + 1].c_str(), nullptr, 10);
@@ -2623,7 +3058,7 @@ void CnCNetClientClass::Apply_Players(std::string const & body)
 	}
 	std::vector<RoomPlayerType> players;
 	size_t at = 0;
-	while (at + 1 < parts.size()) {
+	while (at + 1 < parts.size() && (int)players.size() < ROOM_MAX) {
 		RoomPlayerType player;
 		std::string const & name = parts[at];
 		player.AI = All_Digits(name);
@@ -2634,9 +3069,11 @@ void CnCNetClientClass::Apply_Players(std::string const & body)
 			player.Ready = true;
 			at += 2;
 		} else {
-			if (at + 2 >= parts.size()) break;
+			size_t const fields = Lan ? 4 : 3;
+			if (at + fields > parts.size()) break;
 			player.Ready = atoi(parts[at + 2].c_str()) > 0;
-			at += 3;
+			if (Lan) player.Key = parts[at + 3];
+			at += fields;
 		}
 		players.push_back(player);
 	}
@@ -2644,6 +3081,59 @@ void CnCNetClientClass::Apply_Players(std::string const & body)
 	if ((int)Players.size() > RoomMax) {
 		RoomMax = std::min(ROOM_MAX, (int)Players.size());
 	}
+	int const me = My_Index();
+	if (TookBack && me >= 0 && !Players[me].Ready) {
+		SaidReady = false;
+		TookBack = false;
+	}
+}
+
+
+/// <summary>
+/// A guest's game starts only when its player said ready in this room and the host's last list
+/// shows that seat ready. A room that starts without it is left.
+/// </summary>
+bool CnCNetClientClass::Agreed_To_Start(void)
+{
+	int const me = My_Index();
+	if (SaidReady && me >= 0 && Players[me].Ready) return(true);
+	Leave_Room_With(me < 0 ? "The host started the game without you, as you had lost your seat." : "The host started the game before you were ready.");
+	return(false);
+}
+
+
+void CnCNetClientClass::Leave_Room_With(std::string const & why)
+{
+	Add_Log(SHELL_AMBER, why + " You left the room.");
+	Leave_Room();
+}
+
+
+/// <summary>
+/// Does every seat of a local network room belong to the key that uses its name on this machine, or
+/// used it last, and is that player's address known? Asked anew when a player says ready and when the
+/// host starts. What was in order then stays so, since whoever leaves for the match gives his name back.
+/// </summary>
+bool CnCNetClientClass::Everyone_Known(std::string & why, bool anew)
+{
+	if (anew) KnownSeats.clear();
+	std::lock_guard<std::mutex> lock(Link->PeerLock);
+	for (RoomPlayerType const & player : Players) {
+		if (player.AI) continue;
+		bool const own = Same_Nick(player.Name, Nick);
+		std::string const seat = player.Name + ";" + player.Key;
+		LanRoster::EntryType const * const known = KnownSeats.count(seat) > 0 ? Link->Roster.By_ID(player.Key) : Link->Roster.Last_With(player.Name);
+		if (!own && (known == nullptr || known->Address == 0)) {
+			why = "the address of " + player.Name + " is not known.";
+			return(false);
+		}
+		if (player.Key != (own ? Link->Keys.ID() : known->ID)) {
+			why = "another computer uses the name " + player.Name + " too.";
+			return(false);
+		}
+		KnownSeats.insert(seat);
+	}
+	return(true);
 }
 
 
@@ -2661,6 +3151,10 @@ void CnCNetClientClass::Apply_Options(std::string const & body)
 	for (int drop = 0; drop < RD_COUNT; drop++) {
 		Drops[drop] = atoi(parts[1 + drop].c_str());
 	}
+	Drops[RD_CREDITS] = std::clamp(Drops[RD_CREDITS], 0, CreditStepCount - 1);
+	Drops[RD_UNITS] = std::clamp(Drops[RD_UNITS], 0, 100);
+	Drops[RD_TECH] = std::clamp(Drops[RD_TECH], 1, MPLAYER_BUILD_LEVEL_MAX);
+	Drops[RD_SPEED] = std::clamp(Drops[RD_SPEED], 0, 6);
 
 	// The host's game is put in force here too; its maps are then looked through afresh.
 	bool relisted = Apply_Room_Game(Checks[RC_FIRESTORM]);
@@ -2682,6 +3176,7 @@ void CnCNetClientClass::Apply_Options(std::string const & body)
 	// The time limit follows the official client's fields; a host without it plays the mode's own.
 	TimeLimit = (int)parts.size() > at + 11 ? atoi(parts[at + 11].c_str()) : -1;
 	HordeSetup = (int)parts.size() > at + 12 ? atoi(parts[at + 12].c_str()) : -1;
+	RoomSecret = !Lan && (int)parts.size() > at + 13 && parts[at + 13].size() == 32 ? parts[at + 13] : std::string();
 	if (relisted || hash != MapHash) {
 		MapHash = hash;
 		MapIndex = Find_Map(MapHash);
@@ -2747,6 +3242,13 @@ void CnCNetClientClass::Toggle_Ready(void)
 		Room_Log(SHELL_RED, "Firestorm is not installed here, so this match cannot be joined.");
 		return;
 	}
+	std::string why;
+	if (Lan && !Players[index].Ready && !Everyone_Known(why, true)) {
+		Room_Log(SHELL_RED, "You cannot be ready yet: " + why);
+		return;
+	}
+	TookBack = Players[index].Ready;
+	if (!TookBack) SaidReady = true;
 	Room_CTCP(std::string("R ") + (Players[index].Ready ? "0" : "1"));
 }
 
@@ -2999,10 +3501,16 @@ void CnCNetClientClass::Begin_Start(void)
 {
 	std::string why;
 	if (!Host || !Can_Start(why)) return;
+	if (Lan && !Everyone_Known(why, true)) {
+		Room_Log(SHELL_RED, "The game could not be started: " + why);
+		return;
+	}
 
 	std::mt19937 random(Seed ^ GetTickCount());
 	int houses = (int)Room_Houses().size();
 	for (RoomPlayerType & player : Players) {
+		player.OpenSide = player.Side == 0;
+		player.OpenColor = player.Color == 0;
 		if (player.Side == 0 && houses > 0) player.Side = 1 + (int)(random() % houses);
 	}
 	for (int index = 0; index < (int)Players.size(); index++) {
@@ -3011,15 +3519,30 @@ void CnCNetClientClass::Begin_Start(void)
 	GameID = (int)(random() & 0x3FFFFFFF);
 	Broadcast_Players();
 
-	// Machines on one network play straight to each other, each on the spawner's port.
+	// Machines on one network play straight to each other, each on the spawner's port. Copies of the
+	// game on one computer count on from there.
 	if (Lan) {
-		std::string message = "STARTV2 " + std::to_string(GameID);
+		std::string seats = std::to_string(GameID);
+		LanRoster::AddressesType const own = Own_Addresses(*Link);
+		std::map<std::uint32_t, int> copies;
 		for (RoomPlayerType & player : Players) {
 			if (player.AI) continue;
-			player.Port = Settings.LanGamePort;
-			message += ";" + player.Name + ";0.0.0.0:" + std::to_string(player.Port);
+			LanRoster::EntryType peer;
+			Lan_Peer(*Link, player.Key, peer);
+			bool const here = std::find(own.begin(), own.end(), peer.Address) != own.end();
+			int const copy = copies[here ? 0 : peer.Address]++;
+			player.Port = Settings.LanGamePort + (Settings.LanGamePort + copy > 65535 ? -copy : copy);
+			seats += ";" + player.Name + ";0.0.0.0:" + std::to_string(player.Port);
 		}
-		Room_CTCP(message);
+
+		// Lines can get lost, so the start goes out five times, each time after the seats and rules it goes with.
+		for (int round = 0; round < 5; round++) {
+			if (round > 0) Sleep(100);
+			Broadcast_Options();
+			Broadcast_Players();
+			StartText = seats + ";" + State_Digest();
+			Room_CTCP("STARTV2 " + StartText);
+		}
 		Launch();
 		return;
 	}
@@ -3046,6 +3569,29 @@ void CnCNetClientClass::Begin_Start(void)
 	Room_Log(SHELL_BLUE, "Contacting the relay server" SHELL_ELLIPSIS);
 	TunnelJob->PortsDone = false;
 	std::thread(Tunnel_Request_Ports, TunnelJob, Tunnel.Address, Tunnel.Port, Human_Count()).detach();
+}
+
+
+/// <summary>
+/// Takes back a start nobody has heard of: its ports are still being asked for, or it waits here for its turn.
+/// </summary>
+/// <returns>bool; Was there one? The room is open again then.</returns>
+bool CnCNetClientClass::Call_Off_Start(void)
+{
+	if (Room != ROOM_STARTING) {
+		// The start stands right in front of its PING, and STRTD right behind that.
+		auto const ping = std::find(Outbox.begin(), Outbox.end(), "PING :start");
+		if (Room != ROOM_LAUNCH || ping == Outbox.end() || ping == Outbox.begin()) return(false);
+		Outbox.erase(ping - 1, ping + 2);
+	}
+	for (RoomPlayerType & player : Players) {
+		if (player.OpenSide) player.Side = 0;
+		if (player.OpenColor) player.Color = 0;
+	}
+	StartRead = true;
+	Room = ROOM_IN;
+	BroadcastSoon = true;
+	return(true);
 }
 
 
@@ -3085,13 +3631,13 @@ bool CnCNetClientClass::Write_Spawn(std::string & fault)
 	auto yes = [](bool on) {return(on ? "Yes" : "No");};
 	RoomPlayerType const & self = Players[me];
 	fprintf(file, "[Settings]\n");
-	fprintf(file, "Name=%s\n", self.Name.c_str());
+	fprintf(file, "Name=%s\n", Launch_Text(self.Name).c_str());
 	fprintf(file, "Scenario=spawnmap.ini\n");
 	fprintf(file, "UIGameMode=%s\n", Mode == 0 ? GAME_MODE : GameModes::At(Mode).ID);
 	fprintf(file, "Ruleset=%s\n", Rulesets::ID(Ruleset));
 	fprintf(file, "TimeLimit=%d\n", GameModes::Time_Limit(Mode, TimeLimit));
 	fprintf(file, "HordeSetup=%d\n", HordeSetup);
-	fprintf(file, "UIMapName=%s\n", MapName.c_str());
+	fprintf(file, "UIMapName=%s\n", Launch_Text(MapName).c_str());
 	fprintf(file, "PlayerCount=%d\n", humans);
 	fprintf(file, "Side=%d\n", House_Of(self.Side));
 	fprintf(file, "Color=%d\n", self.Color - 1);
@@ -3099,6 +3645,7 @@ bool CnCNetClientClass::Write_Spawn(std::string & fault)
 	fprintf(file, "Seed=%d\n", Seed);
 	fprintf(file, "GameID=%d\n", GameID);
 	fprintf(file, "Host=%s\n", yes(Host));
+	fprintf(file, "HostName=%s\n", Launch_Text(RoomHost).c_str());
 	fprintf(file, "Port=%d\n", self.Port);
 	if (!Lan && Tunnel.Version == 3) {
 		fprintf(file, "TunnelId=%u\n", self.TunnelId3);
@@ -3122,7 +3669,7 @@ bool CnCNetClientClass::Write_Spawn(std::string & fault)
 	fprintf(file, "TechLevel=%d\n", Drops[RD_TECH]);
 	fprintf(file, "GameSpeed=%d\n", Drops[RD_SPEED]);
 	if (!Lan) {
-		fprintf(file, "\n[Tunnel]\nIp=%s\nPort=%d\nVersion=%d\n", Tunnel.Address.c_str(), Tunnel.Port, Tunnel.Version);
+		fprintf(file, "\n[Tunnel]\nIp=%s\nPort=%d\nVersion=%d\n", Launch_Text(Tunnel.Address).c_str(), Tunnel.Port, Tunnel.Version);
 	}
 
 	int other = 1;
@@ -3131,16 +3678,9 @@ bool CnCNetClientClass::Write_Spawn(std::string & fault)
 		if (player.AI || index == me) continue;
 
 		// On the local network each machine is reached at the address its lines came from.
-		std::string address = "0.0.0.0";
-		if (Lan) {
-			address = Lan_Peer(*Link, player.Name);
-			if (address.empty()) {
-				fclose(file);
-				fault = "the address of " + player.Name + " is not known.";
-				return(false);
-			}
-		}
-		fprintf(file, "\n[Other%d]\nName=%s\nSide=%d\nColor=%d\nIp=%s\nPort=%d\n", other, player.Name.c_str(), House_Of(player.Side), player.Color - 1, address.c_str(), player.Port);
+		in_addr address;
+		address.s_addr = player.Address;
+		fprintf(file, "\n[Other%d]\nName=%s\nSide=%d\nColor=%d\nIp=%s\nPort=%d\n", other, Launch_Text(player.Name).c_str(), House_Of(player.Side), player.Color - 1, inet_ntoa(address), player.Port);
 		if (!Lan && Tunnel.Version == 3) {
 			fprintf(file, "TunnelId=%u\n", player.TunnelId3);
 		}
@@ -3182,6 +3722,7 @@ bool CnCNetClientClass::Write_Spawn(std::string & fault)
 		std::string section;
 		for (int with = 0; with < (int)order.size(); with++) {
 			if (with == at || Players[order[with]].Team != team) continue;
+			if (allies >= (int)std::size(_ordinals)) break;
 			section += std::string(_ordinals[allies++]) + "=" + std::to_string(with) + "\n";
 		}
 		if (!section.empty()) fprintf(file, "\n[Multi%d_Alliances]\n%s", at + 1, section.c_str());
@@ -3192,24 +3733,75 @@ bool CnCNetClientClass::Write_Spawn(std::string & fault)
 }
 
 
+/// <summary>
+/// Works out the keys that cover this player's datagrams to and from each other player, and leaves
+/// them for the game that is started next. The launch file does not hold them. The keys come from
+/// the whole start as well, so machines that were told different starts do not reach each other.
+/// </summary>
+bool CnCNetClientClass::Hand_Over_Keys(std::string & fault)
+{
+	if (!Everyone_Known(fault, false)) return(false);
+	std::string const & own = Link->Keys.Key();
+	std::vector<PacketSeal::PeerType> peers;
+	for (RoomPlayerType & player : Players) {
+		if (player.AI) continue;
+		if (player.Port < 1 || player.Port > 65535) {
+			fault = player.Name + " was given no port.";
+			return(false);
+		}
+		if (player.Name == Nick) continue;
+		LanRoster::EntryType known;
+		LanKeys::SecretType secret;
+		if (!Lan_Peer(*Link, player.Key, known) || known.Address == 0 || !Link->Keys.Share(known.Key, secret)) {
+			fault = "the address of " + player.Name + " is not known.";
+			return(false);
+		}
+		player.Address = known.Address;
+		PacketSeal::PeerType peer;
+		peer.Address = known.Address;
+		peer.Port = htons((unsigned short)player.Port);
+		peer.Send = LanKeys::Match_Key(secret, StartText, own, known.Key);
+		peer.Receive = LanKeys::Match_Key(secret, StartText, known.Key, own);
+		if (peer.Send == LanKeys::SecretType() || peer.Receive == LanKeys::SecretType()) {
+			fault = "the match's keys could not be made.";
+			return(false);
+		}
+		peers.push_back(peer);
+	}
+	if (PacketSeal::Hand_Over((uint32_t)GameID, peers)) return(true);
+	fault = "the match's keys could not be handed over.";
+	return(false);
+}
+
+
 void CnCNetClientClass::Launch(void)
 {
 	std::string fault;
-	if (!Write_Spawn(fault)) {
+	PacketSeal::Withdraw();
+	if ((Lan && !Hand_Over_Keys(fault)) || !Write_Spawn(fault)) {
+		PacketSeal::Withdraw();
+		GameID = 0;		// The host's next start line may try again.
 		Room = ROOM_IN;
 		Room_Log(SHELL_RED, "The game could not be started: " + fault);
 		DebugString("CnCNet: launch failed: %s\n", fault.c_str());
 		return;
 	}
 	if (Host) {
-		// The list hears the room has closed; the guests have their start already.
+		// The list hears the room has closed; the guests' start goes out in front of it.
 		Room = ROOM_LAUNCH;
+		if (!Lan) {
+			// The server drops what it has not read when the connection ends, so it is asked to answer once it is this far.
+			Send("PING :start");
+			StartRead = false;
+			Room_Log(SHELL_BLUE, "The game is starting" SHELL_ELLIPSIS);
+		}
 		Room_CTCP("STRTD");
 		Broadcast_Game();
 	}
 	Room = ROOM_LAUNCH;
 	DebugString("CnCNet: match %d written for the spawner\n", GameID);
-	Flush_Sends();
+	// A host's start goes out at the server's pace, since his page stays until it has been read.
+	if (StartRead) Flush_Sends();
 }
 
 
@@ -3695,7 +4287,7 @@ bool CnCNetScreenClass::Tick(DWORD now)
 	// What the player is doing, for their Discord profile.
 	std::string details;
 	std::string where;
-	if (Client->Room == ROOM_IN || Client->Room == ROOM_STARTING) {
+	if (Client->Room == ROOM_IN || Client->Room == ROOM_STARTING || Client->Room == ROOM_LAUNCH) {
 		// The room name is the host's own text and may carry a name, so it is not shown.
 		details = std::string(Client->Host ? "Hosting a " : "In a ") + (Lan ? "local network game" : "CnCNet game");
 		where = std::to_string(Client->Human_Count()) + " of " + std::to_string(Client->RoomMax) + " players";
@@ -3718,6 +4310,15 @@ bool CnCNetScreenClass::Tick(DWORD now)
 		changed = true;
 	}
 	return(changed);
+}
+
+
+// Is this the room a Discord invitation was made for? On the local network the room's key vouches for it.
+static bool Is_Invited_Room(CnCNetGameType const & game, DiscordJoin::TokenType const & token, bool lan)
+{
+	std::string const channel = std::string(CHAT_CHANNEL) + "-game" + DiscordJoin::Channel_Digits(token);
+	if (!game.Other.empty() || _stricmp(game.Channel.c_str(), channel.c_str()) != 0) return(false);
+	return(!lan || (!game.Invitation.empty() && game.Invitation == LanKeys::Invitation_Proof(token.Bytes, game.Key)));
 }
 
 
@@ -3758,8 +4359,8 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 
 	// Bind active online rooms to a Discord Social SDK lobby and bridge Discord lobby chat.
 	if (!Lan && bridge) {
-		if (client.Room == ROOM_IN && !client.RoomChannel.empty()) {
-			std::string const lobby_secret = "TSRL1-" + client.RoomChannel + "-" + DiscordSocialLogic::Format_Hex8(Network_Build_Id());
+		if (client.Room == ROOM_IN && !client.RoomSecret.empty()) {
+			std::string const lobby_secret = "TSRL2-" + client.RoomSecret + "-" + DiscordSocialLogic::Format_Hex8(Network_Build_Id());
 			bool const linked = DiscordSocial::Auth_State().Connected;
 			std::string const sync_key = lobby_secret + "|" + std::to_string(client.Host ? 1 : 0) + "|" +
 				client.RoomName + "|" + client.MapName + "|" + GameModes::At(client.Mode).Name + "|" +
@@ -3799,7 +4400,7 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 				DiscordMatchRoom = true;
 				DiscordMatchPublished = false;
 				DiscordMatchBucket = mm.Bucket;
-				client.Host_Room("Match-" + client.Nick, 2, std::string());
+				client.Host_Room("Match-" + client.Nick, 2, std::string(), true);
 				PreviewMap = -2;
 				changed = true;
 			} else if (client.Room != ROOM_NONE && !DiscordMatchHosting) {
@@ -3807,7 +4408,13 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 			}
 		}
 		if (DiscordMatchHosting) {
-			if (client.Room == ROOM_IN && client.Host && client.HasDiscordToken && !DiscordMatchPublished) {
+			if (client.Room == ROOM_NONE) {
+				// The room was left or could not be made, so there is nothing to be matched with.
+				DiscordSocial::Matchmake_Stop();
+				DiscordMatchHosting = false;
+				DiscordMatchPublished = false;
+				changed = true;
+			} else if (client.Room == ROOM_IN && client.Host && client.HasDiscordToken && !DiscordMatchPublished) {
 				DiscordJoin::SecretType sec;
 				sec.Kind = DiscordJoin::KIND_CNCNET;
 				sec.Token = client.DiscordToken;
@@ -3845,10 +4452,12 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 				} else {
 					std::string const channel = std::string(CHAT_CHANNEL) + "-game" + DiscordJoin::Channel_Digits(sec.Token);
 					bool joined_now = false;
+					bool listed = false;
 					for (auto const & entry : client.Games) {
 						if (!entry.second.Other.empty() || _stricmp(entry.second.Channel.c_str(), channel.c_str()) != 0) continue;
+						listed = true;
 						std::string why;
-						if (client.Game_Joinable(entry.second, why)) {
+						if (!entry.second.Password && client.Game_Joinable(entry.second, why)) {
 							client.Join_Room(entry.second, std::string());
 							DiscordGuestToken = sec.Token;
 							DiscordGuest = true;
@@ -3860,7 +4469,8 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 							break;
 						}
 					}
-					if (!joined_now && now - DiscordMatchFoundAt >= 15000) {
+					// A host repeats its advert every 30 seconds, so a room not listed yet gets longer.
+					if (!joined_now && now - DiscordMatchFoundAt >= (listed ? 15000u : 45000u)) {
 						client.Add_Note("Matched room did not appear in lobby.");
 						DiscordSocial::Matchmake_Stop();
 						DiscordMatchTargetSecret.clear();
@@ -3881,16 +4491,23 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 	if (stage == DiscordJoin::JoinStage::Opening) {
 		joiner.Lobby_Ready(kind, client.State == CNC_ONLINE, client.Room != ROOM_NONE, GetTickCount64());
 	} else if (stage == DiscordJoin::JoinStage::Searching) {
-		std::string const channel = std::string(CHAT_CHANNEL) + "-game" + DiscordJoin::Channel_Digits(joiner.Token());
+		bool found = false;
+		bool joinable = false;
+		std::string reason;
 		for (auto const & entry : client.Games) {
-			if (!entry.second.Other.empty() || _stricmp(entry.second.Channel.c_str(), channel.c_str()) != 0) continue;
+			if (!Is_Invited_Room(entry.second, joiner.Token(), Lan)) continue;
 			std::string why;
-			bool const joinable = client.Game_Joinable(entry.second, why);
+			joinable = client.Game_Joinable(entry.second, why);
+			if (found && !joinable) continue;
+			found = true;
+			reason = why;
 			DiscordRoomName = entry.second.Room;
 			DiscordRoomKey = entry.first;
-			joiner.Room_Found(joinable, why, GetTickCount64());
+			if (joinable) break;
+		}
+		if (found) {
+			joiner.Room_Found(joinable, reason, GetTickCount64());
 			changed = true;
-			break;
 		}
 	}
 	DiscordJoin::JoinStage const now_stage = joiner.Stage();
@@ -3939,7 +4556,7 @@ void CnCNetScreenClass::Render_Discord_Requests(ShellCanvasClass & canvas)
 
 int CnCNetScreenClass::Poll(void)
 {
-	return(Client->Room == ROOM_LAUNCH ? 2 : -1);
+	return(Client->Room == ROOM_LAUNCH && Client->Start_Is_Out() ? 2 : -1);
 }
 
 
@@ -4008,6 +4625,7 @@ void CnCNetScreenClass::Holo_Shoot(char const * folder, char const * scheme)
 	for (int index = 0; index < 3; index++) {
 		CnCNetGameType game = {};
 		game.Host = "Host" + std::to_string(index + 1);
+		game.Channel = std::string(CHAT_CHANNEL) + "-game100000" + std::to_string(index);
 		game.Room = rooms[index];
 		game.Version = Game_Version();
 		game.Map = maps[index];
@@ -4139,7 +4757,8 @@ void CnCNetScreenClass::Render(ShellCanvasClass & canvas)
 	// A private message or invitation, shown for a few seconds over the top of the screen.
 	if (Client->ToastAt != 0 && GetTickCount() - Client->ToastAt < 6000) {
 		float tw = 1800.0f;
-		float tx = (SHELL_DESIGN_WIDTH - tw) / 2.0f;
+		// Clear of the header's status tiles, of which the lobby and the room both have three.
+		float tx = Header_Tiles_X(std::vector<ShellTileType>(3)) - 24.0f - tw;
 		float ty = 110.0f;
 		// On the holotable the page's scrolling lines are put on the page first, so this box covers them.
 		if (Holo_Drawing(canvas)) PageMarquees.Flush(canvas);
@@ -4398,7 +5017,7 @@ void CnCNetScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 			canvas.Text(px + 32.0f, py, player.c_str(), SHELL_FONT_BODY, 26.0f, SHELL_WHITE);
 			py += 40.0f;
 		}
-		if (!can_join) {
+		if (!can_join && client.Room != ROOM_JOINING) {
 			Icon(canvas, SHELL_ICON_WARNING, px + 46.0f, top + height - 48.0f, 14.0f, SHELL_AMBER);
 			Marquee(canvas, px + 76.0f, top + height - 60.0f, pw - 108.0f, why.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_AMBER, 0.12f);
 		}
@@ -5910,7 +6529,8 @@ int CnCNetScreenClass::Click(int id, int arg, int direction)
 					std::string why;
 					joiner.Confirm();
 					Overlay = OVERLAY_NONE;
-					if (found != client.Games.end() && client.Game_Joinable(found->second, why)) {
+					// The room may have closed since the question came up, and its host may have opened another.
+					if (found != client.Games.end() && Is_Invited_Room(found->second, joiner.Token(), Lan) && client.Game_Joinable(found->second, why)) {
 						Selected = DiscordRoomKey;
 						if (found->second.Password) {
 							Overlay = OVERLAY_PASSWORD;
@@ -5922,6 +6542,8 @@ int CnCNetScreenClass::Click(int id, int arg, int direction)
 						}
 						DiscordGuestToken = joiner.Token();
 						DiscordGuest = true;
+					} else {
+						client.Add_Note(why.empty() ? std::string("Could not join: The game is no longer open.") : "The room cannot be joined: " + why);
 					}
 					joiner.Joined();
 				}
@@ -6150,7 +6772,7 @@ int CnCNetScreenClass::Click(int id, int arg, int direction)
 			break;
 
 		case CH_LEAVE:
-			client.Leave_Room();
+			client.Leave_Room_Now();
 			PreviewMap = -2;
 			break;
 
@@ -6298,7 +6920,7 @@ int CnCNetScreenClass::Key(int code, int key)
 				return(-1);
 			}
 			if (Client->Room != ROOM_NONE) {
-				Client->Leave_Room();
+				Client->Leave_Room_Now();
 				PreviewMap = -2;
 				return(-1);
 			}
@@ -6368,6 +6990,107 @@ int Shell_Network_Lobby(bool lan)
 
 	CnCNetScreenClass screen(lan);
 	return(screen.Run());
+}
+
+
+/// <summary>
+/// Test only (SPAWN.INI [Benchmark] LanRoom= of a background run): goes through the local network
+/// lobby without a screen, as a room's host or as a guest, until the room has written the launch
+/// file that takes this one's place.
+/// </summary>
+/// <returns>bool; Is there a launch file to go on with? True at once when no such run was asked for.</returns>
+bool Shell_LAN_Room_Run(void)
+{
+	if (!Spawner_Background()) return(true);
+	CCFileClass file("SPAWN.INI");
+	if (!file.Is_Available()) return(true);
+	CCINIClass ini;
+	ini.Load(file, false);
+	file.Close();
+	std::string const role = ini.Get_String("Benchmark", "LanRoom");
+	bool const host = role == "host";
+	if (!host && role != "join") return(true);
+
+	std::string const password = ini.Get_String("Benchmark", "LanRoomPassword");
+	std::string const map = ini.Get_String("Benchmark", "LanRoomMap");
+	int const seats = std::clamp(ini.Get_Int("Benchmark", "LanRoomSeats", 2), 2, ROOM_MAX);
+	std::vector<int> ports;
+	for (std::string const & port : Split(ini.Get_String("Benchmark", "LanRoomPorts"), ',')) if (!port.empty()) ports.push_back(atoi(port.c_str()));
+
+	// The match is tested as this file says, so these sections move into the room's.
+	std::string tests;
+	for (char const * section : {"Benchmark", "Soak"}) {
+		tests += std::string("\n[") + section + "]\n";
+		for (int index = 0; index < ini.Entry_Count(section); index++) {
+			std::string const entry = ini.Get_Entry(section, index);
+			if (entry.compare(0, 7, "LanRoom") != 0) tests += entry + "=" + ini.Get_String(section, entry.c_str()) + "\n";
+		}
+	}
+
+	Prepare_Side_Roster();
+	Session.Read_Scenario_Descriptions();
+	Load_Settings();
+	DebugString("[LANROOM] %s opens the lobby\n", role.c_str());
+	{
+		CnCNetClientClass client(true);
+		client.Start(ini.Get_String("Settings", "Name", "Tester").c_str(), ports);
+		DWORD const started = GetTickCount();
+		DWORD acted = started;
+		size_t told = 0;
+		size_t room_told = 0;
+		std::string why;
+		while (client.Room != ROOM_LAUNCH && client.State != CNC_FAILED && !Spawner_Background_Quit() && !Spawner_Background_Wait_Expired(started)) {
+			client.Process();
+			Windows_Message_Handler();
+			Sleep(10);
+			for (; told < client.Log.size(); told++) DebugString("[LANROOM] lobby: %s\n", client.Log[told].Text.c_str());
+			room_told = std::min(room_told, client.RoomLog.size());
+			for (; room_told < client.RoomLog.size(); room_told++) DebugString("[LANROOM] room: %s\n", client.RoomLog[room_told].Text.c_str());
+			if (client.State != CNC_ONLINE || GetTickCount() - acted < 500) continue;
+			acted = GetTickCount();
+
+			why.clear();
+			int const me = client.My_Index();
+			if (client.Room == ROOM_NONE && host) {
+				client.Host_Room("Test room", seats, password);
+			} else if (client.Room == ROOM_NONE) {
+				for (auto const & entry : client.Games) {
+					if (!client.Game_Joinable(entry.second, why)) continue;
+					CnCNetGameType const game = entry.second;
+					client.Join_Room(game, password);
+					break;
+				}
+			} else if (client.Room == ROOM_IN && !host) {
+				if (me >= 0 && !client.Players[me].Ready) client.Toggle_Ready();
+			} else if (client.Room == ROOM_IN) {
+				int wanted = map.empty() ? client.MapIndex : -1;
+				for (int index = 0; !map.empty() && index < Session.Scenarios.Count(); index++) {
+					if (_stricmp(Session.Scenarios[index]->Get_Filename(), map.c_str()) == 0) wanted = index;
+				}
+				if (wanted < 0) {
+					DebugString("[LANROOM] the room's list has no map %s\n", map.c_str());
+					return(false);
+				}
+				if (wanted != client.MapIndex) {
+					client.Set_Map(wanted);
+				} else if (client.Human_Count() == seats && client.Can_Start(why)) {
+					client.Begin_Start();
+				}
+			}
+		}
+		if (client.Room != ROOM_LAUNCH) {
+			DebugString("[LANROOM] %s did not get to a match (room %d, %s) %s\n", role.c_str(), (int)client.Room, client.Status.c_str(), why.c_str());
+			return(false);
+		}
+	}
+
+	FILE * launch = fopen((Game_Directory() + "SPAWN.INI").c_str(), "a");
+	if (launch == nullptr) return(false);
+	fputs(tests.c_str(), launch);
+	fclose(launch);
+	PacketSeal::Take_Over();
+	DebugString("[LANROOM] %s goes on to the match\n", role.c_str());
+	return(true);
 }
 
 

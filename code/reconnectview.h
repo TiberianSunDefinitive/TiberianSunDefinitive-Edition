@@ -55,7 +55,7 @@ enum class Headline {
 
 enum class Outcome {
 	CancelMatch,	// Start: the match is given up.
-	DropPlayer,		// In game: the player furthest behind is dropped.
+	DropPlayer,		// In game: whether the marked player goes is decided.
 	WaitAgain		// A game type that never drops: the wait starts over.
 };
 
@@ -89,8 +89,9 @@ struct AgreementInput {
 
 struct Input {
 	Situation Where = Situation::InGame;
-	int RemainingTicks = 0;			// Until the automatic drop.
+	int RemainingTicks = 0;			// Until the decision.
 	int TotalTicks = 0;
+	int Blocker = -1;				// The connection the time limit is charged to; -1 leaves it to the frames.
 	bool Drops = true;				// Does the game drop a silent player at zero?
 	bool Tournament = false;		// No kick votes; a departed base is destroyed.
 	bool ComputerTakesOver = true;
@@ -240,13 +241,13 @@ inline View Build_View(Input const & input)
 		view.Rows.push_back(row);
 	}
 
-	// Handle_Timeout drops the connection with the lowest frame; the first one wins a tie.
+	// The limit is charged to the connection the caller names. Without one it is the lowest frame, the first one winning a tie.
 	if (input.Where == Situation::InGame && input.Drops) {
 		int lowest = 0;
 		bool found = false;
 		for (std::size_t index = 0; index < input.Players.size(); index++) {
 			PlayerInput const & player = input.Players[index];
-			if (player.Local || player.ConnIndex < 0) {
+			if (player.Local || player.ConnIndex < 0 || (input.Blocker >= 0 && player.ConnIndex != input.Blocker)) {
 				continue;
 			}
 			if (!found || player.Frame < lowest

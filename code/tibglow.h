@@ -14,12 +14,13 @@
 #include <cstdint>
 
 /*
- * The Tiberium field glow and sparks of the GPU world view, as pure functions (presentation only; tests/tibglow).
+ * The Tiberium field haze and sparks of the GPU world view, as pure functions (presentation only; tests/tibglow).
  *
- * Glow: every Tiberium cell, plant and crystal cliff in view is splatted as a wide soft bell into a grid of SCALE composite
+ * Haze: every Tiberium cell, plant and crystal cliff in view is splatted as a wide soft bell into a grid of SCALE composite
  * pixels a sample (gpupost.cpp, fs_haze_splat.sc). The sum under a point is how dense the field is round it, measured over
- * about three cells each way; the resolve (fs_haze_resolve.sc) turns it into a level that is about 1 over a field of grown
- * cells, more over a large dense middle and little over a lone cell, so the glow follows the field and has no cell edge.
+ * about three cells each way; the resolve (fs_haze_resolve.sc) shapes that density with a tight ground-hugging core,
+ * domain-warped rolling mist banks and finer rising vapor wisps that drift on the match's wind axis while keeping each
+ * species' own colour.
  *
  * Sparks: each Tiberium cell and glowing plant has a slot on its own cycle; a cycle lights a spark with a chance, and the
  * spark lives a short part of the cycle (shaderfx.cpp Tiberium_Spark).
@@ -32,12 +33,23 @@ namespace TibGlowLook {
 	static constexpr float GROWN = 256.0f;			// A grown Tiberium cell's weight.
 	static constexpr float FULL = GROWN * (3.14159265f * float(RX) * float(RY) / 4.0f) / CELL_SAMPLES;	// The sum under a field of grown cells.
 	static constexpr float CURVE = 1.0f;			// Level = (1 - exp(-CURVE x)) / (1 - exp(-CURVE)), x = sum / FULL.
-	static constexpr float WHITEN = 0.35f;			// Share of the way to white over the densest middle.
-	static constexpr float BREATH = 0.07f;			// Breathing depth, either way.
+	static constexpr float WHITEN = 0.07f;			// Slight pale lift on bright plume crests and dense core, keeping species colour.
+	static constexpr float BREATH = 0.08f;			// Breathing depth, either way.
 	static constexpr float BREATH_CELLS = 7.0f;		// Size of the parts of a field that breathe together, in cells.
 	static constexpr float BREATH_RATE = 0.045f;	// Noise drift a game second (a part swells and settles over about 15 s).
-	static constexpr float DAY = 0.05f;				// Peak strength by day ...
-	static constexpr float NIGHT = 0.45f;			// ... and at full night (screen blend, x the ion storm's Tiberium share).
+	static constexpr float DAY = 0.085f;			// Peak strength by day ...
+	static constexpr float NIGHT = 0.46f;			// ... and at full night (screen blend, x the ion storm's Tiberium share).
+	static constexpr float HAZE_WARP_SAMPLES = 3.0f;	// Curl offset of the density lookup (samples, scaled by reach).
+	static constexpr float HAZE_AIR_LIFT_SAMPLES = 1.4f;	// Upward screen lift of the buoyant airborne haze layer (samples, scaled by reach).
+	static constexpr float HAZE_CORE_EXP = 1.85f;		// Steepness of the ground-hugging core so the perimeter stays wispy.
+	static constexpr float HAZE_CORE_DAY = 0.05f;		// Ground core share by day ...
+	static constexpr float HAZE_CORE_NIGHT = 0.24f;		// ... and at night.
+	static constexpr float HAZE_BANK_DAY = 0.85f;		// Rolling ground mist bank share by day ...
+	static constexpr float HAZE_BANK_NIGHT = 0.68f;		// ... and at night.
+	static constexpr float HAZE_WISP_DAY = 1.15f;		// Buoyant airborne haze plume share by day ...
+	static constexpr float HAZE_WISP_NIGHT = 0.52f;		// ... and at night.
+	static constexpr float HAZE_BANK_CRYSTAL_SPARE = 0.80f;	// Share of low ground mist spared on HD crystals (core keeps 0.95).
+	static constexpr float HAZE_AIR_CRYSTAL_SPARE = 0.45f;	// Share of airborne haze spared on HD crystals so vapor drifts across them.
 }
 
 namespace TibGlow {
@@ -63,6 +75,18 @@ namespace TibGlow {
 	inline float Peak(float night)
 	{
 		return TibGlowLook::DAY + (TibGlowLook::NIGHT - TibGlowLook::DAY) * std::clamp(night, 0.0f, 1.0f);
+	}
+
+	// Combined haze level before Peak(night) and breathing (fs_haze_resolve.sc): compact ground core plus rolling mist and rising wisps.
+	inline float Haze_Mix(float lvl_raw, float lvl_mist, float billow, float wisp, float night)
+	{
+		namespace L = TibGlowLook;
+		float const n = std::clamp(night, 0.0f, 1.0f);
+		float const core = std::pow(std::max(lvl_raw, 0.0f), L::HAZE_CORE_EXP) * (L::HAZE_CORE_DAY + (L::HAZE_CORE_NIGHT - L::HAZE_CORE_DAY) * n);
+		float const bank_w = L::HAZE_BANK_DAY + (L::HAZE_BANK_NIGHT - L::HAZE_BANK_DAY) * n;
+		float const wisp_w = L::HAZE_WISP_DAY + (L::HAZE_WISP_NIGHT - L::HAZE_WISP_DAY) * n;
+		float const mist = std::max(lvl_mist, 0.0f) * (std::clamp(billow, 0.0f, 1.0f) * bank_w + std::clamp(wisp, 0.0f, 1.0f) * wisp_w);
+		return core + mist;
 	}
 
 	// 0 .. 1 from two integers (the same mix as ShaderFX::Hash).

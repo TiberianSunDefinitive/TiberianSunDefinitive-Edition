@@ -111,6 +111,11 @@ void Game_Options_Dialog(void)
 
 	IgnoreInput = Scen->IsInputLocked;
 
+	// A save that could not be read to its end has already cleared the running game, so the match is over.
+	if (rc == IDC_LOAD_GAME && PlayerPtr == NULL) {
+		GameActive = false;
+	}
+
 	if (rc == IDC_LOAD_GAME) {
 		if (IDC_LOAD_GAME) {
 			if (MouseCursor->Is_Hidden() == false && Scen->IsInputLocked == 1) {
@@ -186,7 +191,7 @@ INT_PTR CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 						if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 							ShowWindow(window, SW_HIDE);
 							UpdateWindow(MainWindow);
-							if (LoadOptionsClass().Load()) {
+							if (LoadOptionsClass().Load() || PlayerPtr == NULL) {
 								*retval = IDC_LOAD_GAME;
 							} else {
 								ShowWindow(window, SW_SHOW);

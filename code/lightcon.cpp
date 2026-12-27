@@ -11,6 +11,7 @@
 
 #include "lightcon.h"
 
+#include "_surface.h"
 #include "dsurface.h"
 #include "gputerrain.h"
 #include "globals.h"
@@ -63,6 +64,7 @@ LightConvertClass::LightConvertClass(PaletteClass const & artpalette, PaletteCla
 	ArtPalette(artpalette),
 	ScreenPalette(screenpalette),
 	TintMask(tint_mask),
+	Twin(NULL),
 	ReferenceCount(0),
 	NormalRedTint(red_tint),
 	NormalGreenTint(green_tint),
@@ -115,6 +117,10 @@ LightConvertClass::LightConvertClass(PaletteClass const & artpalette, PaletteCla
 /// selected, rather than replacing it.</remarks>
 void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, bool ion_light)
 {
+	if (Twin != NULL) {
+		Twin->Apply_Tint(red_tint, green_tint, blue_tint, ion_light);
+	}
+
 	if (IntensityLevels >= 1) {
 		if (TintMask == NULL) {
 			TintMask = _default_mask;
@@ -266,5 +272,19 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 /// </summary>
 LightConvertClass::~LightConvertClass(void)
 {
+	delete Twin;
+}
 
+
+/// <summary>
+/// Fetches the converter that gives this one's light to art of another palette.
+/// </summary>
+/// <param name="artpalette">The palette the art was authored in. It has to outlive the converter, and one converter has
+/// a twin for one palette only.</param>
+LightConvertClass * LightConvertClass::Twin_For(PaletteClass const & artpalette)
+{
+	if (Twin == NULL) {
+		Twin = new LightConvertClass(artpalette, ScreenPalette, *VisibleSurface, NormalRedTint, NormalGreenTint, NormalBlueTint, true, TintMask, IntensityLevels);
+	}
+	return(Twin);
 }

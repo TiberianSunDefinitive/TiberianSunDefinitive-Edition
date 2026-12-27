@@ -40,8 +40,10 @@ public:
 	bool Read_Raw(char const * path);
 	bool Write_Raw(char const * path) const;
 	static void Cache_Loaded_Map(char const * filename);
-	static void Render_Missing_Previews(void);
+	static bool Render_Missing_Previews(void);
 	static int Cache_Version(void);		// Changes whenever the preview renderer does.
+	// The marker the preparing batches share for a map; see maptrial.h.
+	static bool Trial_Marker_Path(char const * filename, char * path, int size);
 
 	/*
 	 * Rendered previews are PREVIEW_SCALE times larger than the original two-by-one pixels per

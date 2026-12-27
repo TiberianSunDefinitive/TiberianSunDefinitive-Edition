@@ -40,6 +40,9 @@ namespace StartDelivery
 	/// Reads [StartDelivery] of a rules file. Keys it does not hold keep their values.
 	void Read_INI(CCINIClass const & ini);
 
+	/// Puts the settings back to the code's own, before the rules of a scenario are read.
+	void Default_Settings(void);
+
 	/// Clears the match state. GameModes::Reset calls it.
 	void Reset(void);
 
@@ -95,6 +98,9 @@ namespace StartDelivery
 
 	/// Is there match state for the sync check?
 	bool Has_State(void);
+
+	/// Render-only: fills `out` with the landing cells of flying transports currently inbound.
+	void Active_Landing_Zones(std::vector<Cell> & out);
 
 	/// A value of the match state for the game's sync check.
 	unsigned CRC(void);

@@ -18,6 +18,11 @@ namespace IdleAnim
 	struct DrawPose;
 }
 
+namespace LeapFXMath
+{
+	struct Legs;
+}
+
 /*
  * The look of a cliff leap (leap.cpp): the crash of a vehicle that only drops, and the spring of one that leaps both
  * ways. Presentation only: the leap reports its progress here, nothing is saved, checksummed or read back, and no
@@ -40,6 +45,8 @@ namespace LeapFX
 	float Ground_Shade(UnitClass const & unit);
 	// Walk frame a sprite body holds while it leaps: -1 for none, -2 for its standing frame.
 	int Sprite_Walk_Frame(UnitClass const & unit, int walk_frames);
+	// The same for a body with legs that move by themselves: its crouch, its feet in the air and its landing. As it stands when no spring leap moves it.
+	LeapFXMath::Legs Legs_Of(UnitClass const & unit);
 
 	void Clear(void);
 }

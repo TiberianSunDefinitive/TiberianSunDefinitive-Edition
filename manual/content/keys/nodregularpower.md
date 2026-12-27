@@ -7,4 +7,4 @@ when_omitted:
   value: none
 ---
 
-It is taken whenever the buildings the house owns do not yet meet the prerequisites of [`NodAdvancedPower`](/keys/nodadvancedpower/), and a house named neither "GDI" nor "Nod" answers its shortfalls from this pair as well. Reaching that fallback with no type named here crashes the game.
+It is taken whenever the buildings the house owns do not yet meet the prerequisites of [`NodAdvancedPower`](/keys/nodadvancedpower/), and a house named neither "GDI" nor "Nod" answers its shortfalls from this pair as well. With no type named here, that fallback inserts nothing and the house goes on with the structure it was about to build.

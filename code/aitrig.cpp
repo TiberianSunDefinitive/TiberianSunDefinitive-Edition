@@ -629,7 +629,7 @@ void AITriggerTypeClass::Read_All(CCINIClass const & ini, INIScopeType scope)
 			ptr->Scope = scope;
 		}
 
-		if (scope == SCOPE_GLOBAL) {
+		if (ptr != NULL && scope == SCOPE_GLOBAL) {
 			ptr->IsEnabled = true;
 		}
 	}
@@ -912,11 +912,11 @@ bool AITriggerTypeClass::Read_INI(CCINIClass const & ini)
 			IsEnabledInHard = atoi(tok) != 0;
 		}
 
-		if (TeamTypeOne != NULL) {
+		if (TeamTypeOne != NULL && TeamTypeOne->TaskForce != NULL) {
 			TechLevelNeeded = std::max(TechLevelNeeded, TeamTypeOne->TaskForce->Needed_Tech_Level());
 		}
 
-		if (TeamTypeTwo != NULL) {
+		if (TeamTypeTwo != NULL && TeamTypeTwo->TaskForce != NULL) {
 			TechLevelNeeded = std::max(TechLevelNeeded, TeamTypeTwo->TaskForce->Needed_Tech_Level());
 		}
 

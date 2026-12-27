@@ -304,26 +304,27 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 			}
 			break;
 
+		// A number outside the table counts as a clear variable.
 		case TEVENT_GLOBAL_SET: {
-			bool value;
+			bool value = false;
 			Scen->Fetch_Global_Value(Data.Value, value);
 			return(value);
 		}
 
 		case TEVENT_GLOBAL_CLEAR: {
-			bool value;
+			bool value = false;
 			Scen->Fetch_Global_Value(Data.Value, value);
 			return(!value);
 		}
 
 		case TEVENT_LOCAL_SET: {
-			bool value;
+			bool value = false;
 			Scen->Fetch_Local_Value(Data.Value, value);
 			return(value);
 		}
 
 		case TEVENT_LOCAL_CLEAR: {
-			bool value;
+			bool value = false;
 			Scen->Fetch_Local_Value(Data.Value, value);
 			return(!value);
 		}

@@ -13,23 +13,28 @@
 
 #pragma once
 
+#include "rmgsize.h"
+
 #include <algorithm>
 
 namespace RMGSpeed {
 
-int const SIZES = 4;			// MAPSIZE_COUNT
+int const SIZES = RMGSize::STEPS;	// MAPSIZE_COUNT
 int const LIMIT_MS = 5000;		// A build at least this slow leaves the preview to the GENERATE button.
 
 
-// Cells of the playfield the generator makes for a width and height setting (0 - 3) and a player count,
-// from the size tables of MapGeneratorClass::Init_Map. Only an estimate's yardstick.
+// Cells of the playfield the generator makes for a width and height setting and a player count,
+// from the size tables of MapGeneratorClass::Init_Map and the fixed sides of rmgsize.h. Only an estimate's yardstick.
 inline long long Local_Cells(int width, int height, int players)
 {
 	static int const low[] = {50, 65, 75, 85, 100, 120, 135};
 	static int const high[] = {100, 115, 128, 140, 160, 170, 175};
 	int const row = std::clamp(players - 2, 0, (int)(sizeof(low) / sizeof(low[0])) - 1);
 	auto side = [row](int setting) {
-		double const fraction = std::clamp(setting, 0, SIZES - 1) / 3.0;
+		if (RMGSize::Is_Fixed(setting)) {
+			return((long long)RMGSize::Fixed_Side(setting));
+		}
+		double const fraction = std::max(setting, 0) / 3.0;
 		return((long long)(low[row] + (high[row] - low[row]) * fraction));
 	};
 	return(side(width) * side(height));

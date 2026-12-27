@@ -19,8 +19,4 @@ The figure is also the length the by-stage fade measures itself against, so shor
 
 An animation type measures itself from its shape the first time it gets hold of one, and this read passes that measurement through, which is why most animations state nothing here. The measurement is taken once: a type whose ID-named shape was found keeps that frame count even if a later [`Image=`](/keys/image/#scope-animtype) points at a different shape, and a type that never finds a shape is left with a count of zero and plays no stages at all.
 
-`-1` marks the count unset, and the frame count is taken from the artwork again the next time an animation of the type is created, then stored on the type for good.
-
-:::danger[Marking the count unset on an animation with no artwork faults]
-The refetch reads the frame count straight from the animation's shape without first checking that there is one. An `End=-1` animation whose shape cannot be found — a missing file, or a name the theater rewrote into one — faults the moment anything creates an animation of that type.
-:::
+`-1` marks the count unset, and the frame count is taken from the artwork again the next time an animation of the type is created, then stored on the type for good. A type whose shape cannot be found — a missing file, or a name the theater rewrote into one — is given a count of zero.

@@ -15,6 +15,7 @@
 
 #include "hud.h"
 #include "profile.h"
+#include "roadtraffic.h"
 #include "viewdiag.h"
 
 #include "_bench.h"
@@ -37,6 +38,7 @@
 #include "_xmouse.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "artfile.h"
 #include "beacon.h"
 #include "sidebarhover.h"
 #include "uicontrol.h"
@@ -78,6 +80,10 @@
 #include "vidscale.h"
 #include "logocolor.h"
 #include "hudcardname.h"
+#include "hudanimcameo.h"
+#include "hudunitstatus.h"
+#include "healertriage.h"
+#include "infantry.h"
 #include "hudhead.h"
 #include "hudicons.h"
 #include "hudskin.h"
@@ -167,6 +173,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <windows.h>
@@ -499,6 +506,12 @@ ShellCanvasClass * _Canvas = nullptr;
 ShellCanvasClass * _Over = nullptr;
 ShellCanvasClass * _PopupCanvas = nullptr;
 ShellCanvasClass * _SuperCanvas = nullptr;
+ShellCanvasClass * _CameoOvCanvas = nullptr;
+std::unordered_set<std::string> _AnimCameoMissing;
+unsigned _AnimCameoGpuGen = 0;
+int const HUD_CAMEO_SLOT_QUEUE = HUD_CARDS;
+int const HUD_CAMEO_SLOT_SEL = HUD_CARDS + HUD_QUEUE;
+static_assert(HUD_CAMEO_SLOT_SEL + 1 <= GPUSHELL_HUD_CAMEO_SLOTS, "HUD cameo GPU slot table too small");
 HudPieceStruct _Pieces[PIECE_COUNT];
 RadarFx::Timeline _RadarTimeline;
 HudCardStruct _Cards[HUD_CARDS];
@@ -589,6 +602,7 @@ int _SelPlus = 0;			// Power the selected structure type makes and uses.
 int _SelMinus = 0;
 TechnoTypeClass const * _SelType = NULL;	// Most numerous selected TechnoTypeClass for the D9 cameo well.
 int _SelRank = 0;							// Shared veterancy rank of selected objects matching _SelType.
+HudUnitStatus::BadgeList _SelStatus;		// Active unit status badges for the selected infantry/vehicles.
 char _GridChip[HUD_CARDS][12];		// The key chip of each card in the grid, empty for none.
 int _GridCode[HUD_CARDS];
 int _TipPlus = 0;
@@ -1213,8 +1227,16 @@ enum HudStudioIcon {
 	SICON_WX_SPORES,
 	SICON_WX_EVENT,
 	SICON_MOON,
+	SICON_STATUS_ATTACK,
+	SICON_STATUS_PRONE,
+	SICON_STATUS_MOVE,
+	SICON_STATUS_HOLDGROUND,
+	SICON_STATUS_HEAL,
+	SICON_STATUS_HARVEST,
 	SICON_COUNT
 };
+static_assert(SICON_STATUS_ATTACK == HudUnitStatus::ICON_SLOT_BASE, "status icon slot base mismatch");
+static_assert(SICON_COUNT == 48, "HUD_ICONS_CLASSIC.PNG is an 8x6 (48-slot) atlas");
 
 int Studio_Icon_For_Glyph(int glyph)
 {
@@ -1865,6 +1887,74 @@ bool Load_CCFile_Bytes(char const * filename, std::vector<uint8_t> & out)
 }
 
 
+bool Load_Disk_Bytes(std::string const & path, std::vector<uint8_t> & out)
+{
+	out.clear();
+	if (path.empty()) return(false);
+	HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return(false);
+	LARGE_INTEGER fsize{};
+	bool ok = false;
+	if (GetFileSizeEx(h, &fsize) && fsize.QuadPart > 0 && fsize.QuadPart <= 16 * 1024 * 1024) {
+		out.resize(static_cast<size_t>(fsize.QuadPart));
+		DWORD got = 0;
+		ok = (ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &got, NULL) != 0 && got == out.size());
+	}
+	CloseHandle(h);
+	if (!ok) out.clear();
+	return(ok);
+}
+
+
+bool Ensure_Cameo_Overlay_Canvas(int width, int height)
+{
+	if (width <= 0 || height <= 0) return(false);
+	if (_CameoOvCanvas == nullptr) {
+		_CameoOvCanvas = new ShellCanvasClass;
+	}
+	_CameoOvCanvas->Set_Skin(Hud_Skin());
+	return(_CameoOvCanvas->Resize(std::max(_CameoOvCanvas->Get_Width(), width), std::max(_CameoOvCanvas->Get_Height(), height), true));
+}
+
+
+std::string Lookup_Cameo_Stem(char const * explicit_stem, ShapeSet const * shape)
+{
+	std::string stem = Hud_Normalize_Cameo_Stem(explicit_stem);
+	if (!stem.empty()) return(stem);
+	if (shape == nullptr) return(std::string());
+	std::lock_guard<std::mutex> lock(_CameoNameLock);
+	auto it = _CameoNames.find(shape);
+	return(it != _CameoNames.end() ? it->second : std::string());
+}
+
+
+bool Ensure_Anim_Cameo_Loaded(std::string const & stem)
+{
+	if (stem.empty() || !GpuShell_Ready()) return(false);
+	if (_AnimCameoMissing.find(stem) != _AnimCameoMissing.end()) return(false);
+	if (GpuShell_Has_Cameo_Dds(stem.c_str())) return(true);
+
+	std::vector<uint8_t> bytes;
+	std::string const disk = Exe_Cameo_Folder() + stem + "_ANIM.DDS";
+	if (GetFileAttributesA(disk.c_str()) != INVALID_FILE_ATTRIBUTES && Load_Disk_Bytes(disk, bytes)) {
+		if (GpuShell_Upload_Cameo_Dds(stem.c_str(), bytes.data(), bytes.size())) {
+			return(true);
+		}
+		DebugString("HUD anim cameo %s: Cameos\\%s_ANIM.DDS invalid or unsupported.\n", stem.c_str(), stem.c_str());
+	}
+	std::string const rel = HudAnimCameo::Sheet_Filename_Rel(stem);
+	if (Load_CCFile_Bytes(rel.c_str(), bytes) && GpuShell_Upload_Cameo_Dds(stem.c_str(), bytes.data(), bytes.size())) {
+		return(true);
+	}
+	std::string const bare = stem + "_ANIM.DDS";
+	if (Load_CCFile_Bytes(bare.c_str(), bytes) && GpuShell_Upload_Cameo_Dds(stem.c_str(), bytes.data(), bytes.size())) {
+		return(true);
+	}
+	_AnimCameoMissing.insert(stem);
+	return(false);
+}
+
+
 bool Load_Pcx_Cameo_Pixels(char const * filename, std::vector<uint32_t> & pixels, int & width, int & height)
 {
 	pixels.clear();
@@ -1964,7 +2054,8 @@ bool Build_Bitmap_Cameo_Entry(std::vector<uint32_t> const & pixels, int width, i
 
 bool Decode_Bitmap_For_Stem(std::string const & stem, std::vector<uint32_t> & pixels, int & width, int & height)
 {
-	if (stem.empty()) {
+	// A stem comes from a type: it is a bare name, with no drive or folder.
+	if (*ArtFileClass::Art_Name(stem.c_str()) == '\0') {
 		return(false);
 	}
 
@@ -2159,6 +2250,95 @@ void Draw_Cameo_Rank(ShellCanvasClass & canvas, int rank, float x, float y, floa
 }
 
 
+/// <summary>
+/// Read-only query classifying a selected infantryman, vehicle, or aircraft into its active
+/// FieldHUD status icon bitmask (attacking, prone, moving, holding ground, healing, harvesting).
+/// </summary>
+uint8_t Unit_Status_Mask(ObjectClass const * obj)
+{
+	if (obj == NULL || !obj->IsActive || obj->IsInLimbo || !obj->Is_Techno()) {
+		return(HudUnitStatus::BIT_NONE);
+	}
+	RTTIType const rtti = (RTTIType)obj->What_Am_I();
+	if (rtti != RTTI_INFANTRY && rtti != RTTI_UNIT && rtti != RTTI_AIRCRAFT) {
+		return(HudUnitStatus::BIT_NONE);
+	}
+	TechnoClass const * techno = static_cast<TechnoClass const *>(obj);
+	HudUnitStatus::UnitFacts f;
+	f.IsInfantry = (rtti == RTTI_INFANTRY);
+	f.IsVehicle = (rtti == RTTI_UNIT);
+	f.IsAircraft = (rtti == RTTI_AIRCRAFT);
+	f.Mission = techno->CurrentMission;
+	f.HasTarCom = (techno->TarCom != NULL);
+	f.TarComIsAlly = (f.HasTarCom && techno->House != NULL && techno->House->Is_Ally(techno->TarCom));
+	f.IsHealer = (techno->Heal_Kind() != HealerTriage::KIND_NONE || techno->Is_Tiberium_Healer());
+	f.IsDamaged = (techno->Strength > 0 && techno->TClass != NULL && techno->Strength < (int)techno->TClass->MaxStrength);
+	f.IsYellowOrWorse = (Rule != NULL && techno->HealthRatio <= Rule->ConditionYellow);
+	f.TechHealIndicator = Tech_Heal_Indicator(techno);
+	if (techno->TClass != NULL) {
+		f.SelfHealing = (techno->TClass->IsSelfHealing || techno->Has_Ability(ABILITY_SELF_HEAL));
+		if (f.IsDamaged && (techno->TClass->IsTiberiumHeal || techno->Has_Ability(ABILITY_TIBERIUM_HEAL))) {
+			Cell const cell = techno->Get_Coord().As_Cell();
+			if (Map.Is_Valid(cell)) {
+				f.TiberiumHealing = (Map[cell].Land_Type() == LAND_TIBERIUM);
+			}
+		}
+	}
+	if (techno->In_Radio_Contact()) {
+		TechnoClass const * radio = techno->Contact_With_Whom();
+		if (radio != NULL && radio->RTTI == RTTI_BUILDING) {
+			BuildingClass const * bldg = static_cast<BuildingClass const *>(radio);
+			if (bldg->Class != NULL && bldg->Class->IsCanUnitRepair && bldg->IsOn
+				&& techno->House != NULL && techno->House->Is_Ally(bldg->House)) {
+				f.DockedAtRepairBay = true;
+			}
+		}
+	}
+	if (techno->Is_Foot()) {
+		FootClass const * foot = static_cast<FootClass const *>(techno);
+		f.IsHoldingGround = (foot->Stance == STANCE_HOLD_GROUND || techno->CurrentMission == MISSION_STICKY || foot->On_Sticky_Post());
+		f.HasNavCom = (foot->NavCom != NULL);
+		f.LocoMoving = (foot->Locomotion != NULL && foot->Locomotion->Is_Moving_Now());
+		f.HasThrottle = (foot->Speed > 0.0);
+	}
+	if (rtti == RTTI_INFANTRY) {
+		InfantryClass const * inf = static_cast<InfantryClass const *>(techno);
+		f.IsProne = inf->IsProne;
+		f.IsHoldingProne = inf->IsHoldingProne;
+	} else if (rtti == RTTI_UNIT) {
+		UnitClass const * unit = static_cast<UnitClass const *>(techno);
+		f.IsHarvester = (unit->Class != NULL && (unit->Class->IsToHarvest || unit->Class->IsToVeinHarvest));
+		f.IsHarvestingFlag = unit->IsHarvesting;
+		f.IsDumping = unit->IsDumping;
+	}
+	return(HudUnitStatus::Classify(f));
+}
+
+
+/// <summary>
+/// Draws up to two sculpted FieldHUD unit status badges right-to-left anchored at (right_x, bottom_y).
+/// </summary>
+void Draw_Status_Badges(ShellCanvasClass & canvas, HudUnitStatus::BadgeList const & badges, float right_x, float bottom_y, float badge_size, float gap = 3.0f, float border_w = 1.35f)
+{
+	if (badges.Count <= 0 || badge_size <= 0.0f) {
+		return;
+	}
+	float const pad = std::max(2.0f, badge_size * 0.11f);
+	float const icon_sz = std::max(4.0f, badge_size - pad * 2.0f);
+	for (int i = 0; i < badges.Count; ++i) {
+		HudUnitStatus::StatusKind const kind = badges.Kinds[i];
+		int const slot = HudUnitStatus::Studio_Slot(kind);
+		if (slot < 0) continue;
+		float const bx = right_x - badge_size - i * (badge_size + gap);
+		float const by = bottom_y - badge_size;
+		canvas.Fill(bx, by, badge_size, badge_size, 0x07090Cu, 232);
+		canvas.Fill(bx + border_w, by + border_w, badge_size - border_w * 2.0f, 1.5f, 0xFFFFFFu, 36);
+		Draw_Studio_Icon(canvas, slot, bx + pad, by + pad, icon_sz, true, false, 255, 0xFFFFFFFFu, true);
+		canvas.Frame(bx, by, badge_size, badge_size, border_w, HudUnitStatus::Accent_Rgb(kind), 225);
+	}
+}
+
+
 bool Rasterize_Shape_Cameo(ShapeSet const * shape, HudCameoStruct & entry)
 {
 	if (shape == nullptr || CameoDrawer == NULL) {
@@ -2228,7 +2408,7 @@ bool Rasterize_Shape_Cameo(ShapeSet const * shape, HudCameoStruct & entry)
 
 bool Stem_Has_Art(std::string const & stem)
 {
-	if (stem.empty()) {
+	if (*ArtFileClass::Art_Name(stem.c_str()) == '\0') {
 		return(false);
 	}
 	auto it = _StemArtCache.find(stem);
@@ -2475,7 +2655,7 @@ void Gather_Item(HudCardStruct & card, RTTIType type, int id, FactoryClass * lin
 		SuperClass * super = PlayerPtr->SuperWeapon[id];
 		strncpy(card.Name, SuperWeaponTypes[id]->Full_Name(), sizeof(card.Name) - 1);
 		card.Cameo = Map.Column[0].Get_Special_Cameo(SuperWeaponType(id));
-		strncpy(card.Stem, (char const *)SuperWeaponTypes[id]->SidebarImage, sizeof(card.Stem) - 1);
+		strncpy(card.Stem, SuperWeaponTypes[id]->Sidebar_Image_For_House(PlayerPtr), sizeof(card.Stem) - 1);
 		card.Stage = std::clamp(super->Anim_Stage(), 0, (int)FactoryClass::STEP_COUNT);
 		if (super->Can_Place()) {
 			card.State = CARD_READY;
@@ -4130,7 +4310,7 @@ void Paint_Mode(HudPieceStruct & piece, int mode, bool on, bool enabled, bool ho
 }
 
 
-// Sculpted pressed-in pillow deboss (unselected) and lit-up pillow emboss (selected) tab silhouettes.
+// Sculpted satin-pewter (unselected) and lit-up (selected) pillow tab silhouettes.
 // Rendered from 4x-supersampled analytical Euclidean SDFs + continuous C2 dome heightfields.
 void Pillow_Blur_Box(std::vector<float> const & src, std::vector<float> & tmp, std::vector<float> & dst, int w, int h, int radius)
 {
@@ -4423,50 +4603,52 @@ void Draw_Pillow_Tab_Icon(ShellCanvasClass & canvas, int tab, float x, float y, 
 
 						float dr = 0.0f, dg = 0.0f, db = 0.0f, da = 0.0f;
 						if (!active) {
-							// Outer stamped satin-steel socket lip driven directly by exact SDF distance & normal.
-							if (d > -aa4 && d < 6.5f) {
+							// Recessed dark socket ring and lower-right drop shadow so the icon separates cleanly from dark steel keycaps.
+							if (c < 1.0f && d < 12.0f) {
 								float const out_d = std::max(0.0f, d);
-								float const lip = (1.0f - c) * std::exp(-(out_d * out_d) / (2.0f * 1.45f * 1.45f));
-								if (lip > 0.004f) {
-									float const ldot = std::clamp(onx * lx + ony * ly, -1.0f, 1.0f);
-									if (ldot < 0.0f) {
-										over_pm(dr, dg, db, da, 3.0f, 4.0f, 6.0f, lip * (-ldot) * 0.56f);
-									} else {
-										float const rim_a = hover ? 0.52f : 0.34f;
-										over_pm(dr, dg, db, da, 200.0f, 207.0f, 204.0f, lip * ldot * rim_a);
-									}
+								float const ring = (1.0f - c) * std::exp(-(out_d * out_d) / (2.0f * 1.45f * 1.45f)) * 0.76f;
+								over_pm(dr, dg, db, da, 3.0f, 4.0f, 5.0f, ring);
+								float const ldot = std::clamp(onx * lx + ony * ly, -1.0f, 1.0f);
+								if (ldot < 0.0f) {
+									float const drop = (1.0f - c) * std::exp(-out_d / 2.6f) * (-ldot) * 0.52f;
+									over_pm(dr, dg, db, da, 2.0f, 3.0f, 4.0f, drop);
 								}
 							}
 							if (flash && c < 1.0f && d < 14.0f) {
-								float const halo = (1.0f - c) * std::exp(-std::max(0.0f, d) / 5.0f) * 0.40f;
+								float const halo = (1.0f - c) * std::exp(-std::max(0.0f, d) / 5.2f) * 0.48f;
 								over_pm(dr, dg, db, da, chan(tk.Accent, 16), chan(tk.Accent, 8), chan(tk.Accent, 0), halo);
 							}
-							// Smooth continuous pressed-in satin-steel pillow cavity.
+							// Smooth convex satin-pewter metallic dome for readable contrast on all faction keycaps.
 							if (c > 0.004f) {
-								float const bevel = 2.65f;
-								float const nx = gx * bevel, ny = gy * bevel, nz = 0.62f;
+								float const bevel = 2.25f;
+								float const nx = -gx * bevel, ny = -gy * bevel, nz = 0.68f;
 								float const nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
 								float const ndotl = std::clamp((nx * lx + ny * ly + nz * lz) / nlen, -1.0f, 1.0f);
-								float const depth = std::clamp(hv / 1.45f, 0.0f, 1.0f);
-								float const r0 = hover ? 59.0f : 44.0f, r1 = hover ? 40.0f : 28.0f;
-								float const g0 = hover ? 66.0f : 51.0f, g1 = hover ? 46.0f : 34.0f;
-								float const b0 = hover ? 69.0f : 53.0f, b1 = hover ? 48.0f : 36.0f;
-								float r = r0 + (r1 - r0) * depth;
-								float g = g0 + (g1 - g0) * depth;
-								float b = b0 + (b1 - b0) * depth;
-								// Soft upper-left inner wall cast shadow.
-								float const shad = std::clamp((0.36f - ndotl) / 0.85f, 0.0f, 1.0f);
-								float const shad_k = std::pow(shad, 1.15f) * 0.72f;
-								r = r * (1.0f - shad_k) + 4.0f * shad_k;
-								g = g * (1.0f - shad_k) + 5.0f * shad_k;
-								b = b * (1.0f - shad_k) + 7.0f * shad_k;
-								// Smooth satin catch-light on lower-right inner wall (no jagged white cliffs).
-								float const spec = std::pow(std::clamp((ndotl - 0.16f) / 0.84f, 0.0f, 1.0f), 2.1f);
-								unsigned const spec_col = flash ? tk.Accent : (hover ? 0xCFD6D3u : 0x9AA3A0u);
-								float const spec_k = spec * (hover ? 0.62f : 0.46f);
-								r = r * (1.0f - spec_k) + chan(spec_col, 16) * spec_k;
-								g = g * (1.0f - spec_k) + chan(spec_col, 8) * spec_k;
-								b = b * (1.0f - spec_k) + chan(spec_col, 0) * spec_k;
+								float const norm_h = std::clamp(hv / 1.40f, 0.0f, 1.0f);
+								float const t_mid = std::pow(norm_h, 0.72f);
+								float const r0 = hover ? 140.0f : 106.0f, r1 = hover ? 204.0f : 164.0f;
+								float const g0 = hover ? 148.0f : 114.0f, g1 = hover ? 212.0f : 172.0f;
+								float const b0 = hover ? 152.0f : 118.0f, b1 = hover ? 216.0f : 176.0f;
+								float r = r0 + (r1 - r0) * t_mid;
+								float g = g0 + (g1 - g0) * t_mid;
+								float b = b0 + (b1 - b0) * t_mid;
+								if (flash) {
+									float const fk = 0.28f + 0.18f * norm_h;
+									r = r * (1.0f - fk) + chan(tk.Accent, 16) * fk;
+									g = g * (1.0f - fk) + chan(tk.Accent, 8) * fk;
+									b = b * (1.0f - fk) + chan(tk.Accent, 0) * fk;
+								}
+								float const shade = 0.76f + 0.30f * ndotl;
+								r *= shade; g *= shade; b *= shade;
+								float const spec = std::pow(std::max(0.0f, ndotl), 3.2f) * (hover ? 0.32f : 0.24f);
+								r = r * (1.0f - spec) + 255.0f * spec;
+								g = g * (1.0f - spec) + 255.0f * spec;
+								b = b * (1.0f - spec) + 255.0f * spec;
+								float const d_in = std::max(0.0f, -d);
+								float const hairline = (1.0f - std::clamp(d_in / 0.9f, 0.0f, 1.0f)) * 0.24f;
+								r *= (1.0f - hairline);
+								g *= (1.0f - hairline);
+								b *= (1.0f - hairline);
 								over_pm(dr, dg, db, da, r, g, b, c);
 							}
 						} else {
@@ -4602,10 +4784,93 @@ void Draw_Drawer_Slice(ShellCanvasClass & canvas, FieldHudTokens const & tk, flo
 	}
 }
 
+void Paint_Card_Cameo_Overlays(ShellCanvasClass & canvas, HudPieceStruct const & piece, HudCardStruct const & card,
+	FieldHudTokens const & tk, float cameoleft, float cameotop, float cameow, float cameoh, float cameobottom,
+	bool off, bool progress, int percent, bool hover, int pulse, int slot)
+{
+	if (progress) {
+		canvas.Sync();
+		float const built = cameow * percent / 100.0f;
+		if (built > 0.0f) {
+			canvas.Fill(cameoleft, cameotop, built, cameoh, tk.Active, card.State == CARD_HOLD ? 28 : 56);
+		}
+		if (built < cameow) {
+			canvas.Fill(cameoleft + built, cameotop, cameow - built, cameoh, 0x020405u, card.State == CARD_HOLD ? 168 : 120);
+		}
+		canvas.Fill_Radial_Gradient(cameoleft + cameow * 0.5f, cameotop + cameoh * 0.46f, cameow * 0.56f, cameoh * 0.48f, 0x020406u, 170, 105, 0.55f, 0);
+	}
+
+	// Dark bottom scrim on cameo for clean left-aligned caption legibility.
+	canvas.Fill_Linear_Gradient(piece.X, cameobottom - 18.0f, piece.W, 18.0f, 0x000000u, 0, 0x000000u, 150, true, 1.0f);
+
+	// Top-right queue count in Barlow Semi Condensed SemiBold (--lit).
+	char text[32];
+	if (card.Count > 0) {
+		sprintf(text, "x%d", card.Count);
+		float const cw = canvas.Measure(text, SHELL_FONT_HUD_LABEL, 16.0f) + 8.0f;
+		canvas.Fill(piece.X + piece.W - cw - 2.0f, piece.Y + 2.0f, cw, 20.0f, 0x050708u, 210);
+		canvas.Text(piece.X + piece.W - 6.0f, piece.Y + 3.0f, text, SHELL_FONT_HUD_LABEL, 16.0f, tk.Lit, SHELL_ALIGN_RIGHT);
+	}
+
+	// Centered large build counter / READY overlay.
+	float const cx = cameoleft + cameow * 0.5f;
+	if (card.State == CARD_READY) {
+		float const pill_h = 28.0f;
+		float const pill_y = cameotop + (cameoh - pill_h) * 0.5f;
+		canvas.Fill(cameoleft + 4.0f, pill_y, cameow - 8.0f, pill_h, 0x040607u, 215);
+		canvas.Text(cx, pill_y + 2.5f, "READY", SHELL_FONT_HUD_LABEL, 21.0f, (pulse >= 3) ? SHELL_WHITE : tk.Accent, SHELL_ALIGN_CENTER, 0.06f);
+	} else if (progress) {
+		if (card.State == CARD_CHARGING && card.Badge[0] != '\0') {
+			float const sz = Fit_Size(canvas, card.Badge, SHELL_FONT_HUD_NUM, 32.0f, 19.0f, cameow - 12.0f);
+			float const ny = cameotop + (cameoh - 6.0f - sz) * 0.5f;
+			canvas.Fill_Radial_Gradient(cx, ny + sz * 0.5f, cameow * 0.42f, sz * 0.9f, tk.Accent, 72, 24, 0.5f, 0);
+			canvas.Text(cx + 1.5f, ny + 2.0f, card.Badge, SHELL_FONT_HUD_NUM, sz, 0x000000u, SHELL_ALIGN_CENTER, 0.0f, 230);
+			canvas.Text(cx, ny, card.Badge, SHELL_FONT_HUD_NUM, sz, tk.Accent, SHELL_ALIGN_CENTER);
+		} else {
+			sprintf(text, "%d%%", percent);
+			float const sz = Fit_Size(canvas, text, SHELL_FONT_HUD_NUM, 36.0f, 24.0f, cameow - 12.0f);
+			bool const hold = (card.State == CARD_HOLD);
+			float const ny = cameotop + (cameoh - (hold ? 15.0f : 6.0f) - sz) * 0.5f;
+			canvas.Fill_Radial_Gradient(cx, ny + sz * 0.5f, cameow * 0.44f, sz * 0.9f, hold ? tk.Accent : tk.Active, 72, 24, 0.5f, 0);
+			Number(canvas, cx + 1.5f, ny + 2.0f, text, SHELL_FONT_HUD_NUM, sz, 0x000000u, SHELL_ALIGN_CENTER, 230);
+			Number(canvas, cx, ny, text, SHELL_FONT_HUD_NUM, sz, hold ? tk.Accent : tk.Lit, SHELL_ALIGN_CENTER);
+			if (hold) {
+				canvas.Text(cx + 1.0f, ny + sz + 3.0f, "HOLD", SHELL_FONT_HUD_LABEL, 13.0f, 0x000000u, SHELL_ALIGN_CENTER, 0.08f, 220);
+				canvas.Text(cx, ny + sz + 2.0f, "HOLD", SHELL_FONT_HUD_LABEL, 13.0f, tk.Accent, SHELL_ALIGN_CENTER, 0.08f);
+			}
+		}
+	} else if (card.Badge[0] && !strchr(card.Badge, '%')) {
+		unsigned const badgeink = (card.State == CARD_CHARGING) ? tk.Accent : tk.Dim;
+		float const rank_shift = (card.Rank > 0) ? (std::clamp(cameoh * 0.28f, 18.0f, 34.0f) + 6.0f) : 0.0f;
+		float const bsz = Fit_Size(canvas, card.Badge, SHELL_FONT_HUD_LABEL, 15.0f, 12.0f, std::max(24.0f, piece.W - 18.0f - rank_shift), 0.04f);
+		float const bw = canvas.Measure(card.Badge, SHELL_FONT_HUD_LABEL, bsz, 0.04f) + 10.0f;
+		canvas.Fill(piece.X + 2.0f + rank_shift, piece.Y + 2.0f, bw, 20.0f, 0x050708u, 215);
+		canvas.Text(piece.X + 7.0f + rank_shift, piece.Y + 3.0f, card.Badge, SHELL_FONT_HUD_LABEL, bsz, badgeink, SHELL_ALIGN_LEFT, 0.04f);
+	}
+	if (card.Rank > 0) {
+		Draw_Cameo_Rank(canvas, card.Rank, cameoleft, cameotop, cameow, cameoh, false, off && !progress);
+	}
+	if (card.State == CARD_READY) {
+		canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 2.5f, (pulse >= 3) ? SHELL_WHITE : tk.Accent);
+	} else if (hover && !off) {
+		canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, Hud_Hover_Outline_Color());
+	}
+	if (Options.ShowKeyHints && slot >= 0 && slot < HUD_CARDS && _GridChip[slot][0] != '\0' && !off) {
+		float const hint = 18.0f;
+		canvas.Fill(piece.X + 3.0f, cameobottom - hint - 4.0f, hint, hint, 0x050708u, 210);
+		canvas.Text(piece.X + 3.0f + hint * 0.5f, cameobottom - hint - 3.0f, _GridChip[slot], SHELL_FONT_HUD_NUM, 13.0f, 0xF3F5EDu, SHELL_ALIGN_CENTER);
+	}
+}
+
+
 void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, int pulse)
 {
 	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	int const slot = (int)(&piece - &_Pieces[PIECE_CARD]);
 	if (card.State == CARD_EMPTY) {
+		if (slot >= 0 && slot < HUD_CARDS) {
+			GpuShell_Clear_Hud_Cameo_Slot(slot);
+		}
 		_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
 		_Canvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
 		Draw_Drawer_Slice(*_Canvas, tk, piece.X, piece.Y, piece.W, piece.H);
@@ -4621,7 +4886,6 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 
 	Rect device = Piece_Rect(piece);
 	HudCameoStruct const * cameo = Fetch_Cameo(card.Stem, card.Cameo);
-	float const barh = HUD_CARD_BAR;
 	bool const progress = (card.State == CARD_BUILDING || card.State == CARD_HOLD || card.State == CARD_CHARGING);
 	int percent = 0;
 	if (card.State == CARD_READY) {
@@ -4641,21 +4905,9 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 	if (cameo != nullptr) {
 		bool const dimmed = (off && !progress) || (card.State == CARD_HOLD);
 		Draw_Cameo(*_Canvas, *cameo, dimmed, cameoleft, cameotop, cameow, cameoh);
-		if (progress) {
-			_Canvas->Sync();
-			float const built = cameow * percent / 100.0f;
-			if (built > 0.0f) {
-				_Canvas->Fill(cameoleft, cameotop, built, cameoh, tk.Active, card.State == CARD_HOLD ? 28 : 56);
-			}
-			if (built < cameow) {
-				_Canvas->Fill(cameoleft + built, cameotop, cameow - built, cameoh, 0x020405u, card.State == CARD_HOLD ? 168 : 120);
-			}
-			_Canvas->Fill_Radial_Gradient(cameoleft + cameow * 0.5f, cameotop + cameoh * 0.46f, cameow * 0.56f, cameoh * 0.48f, 0x020406u, 170, 105, 0.55f, 0);
-		}
 	}
 
-	// Dark bottom scrim on cameo for clean left-aligned caption legibility.
-	_Canvas->Fill_Linear_Gradient(piece.X, cameobottom - 18.0f, piece.W, 18.0f, 0x000000u, 0, 0x000000u, 150, true, 1.0f);
+	Paint_Card_Cameo_Overlays(*_Canvas, piece, card, tk, cameoleft, cameotop, cameow, cameoh, cameobottom, off, progress, percent, hover, pulse, slot);
 
 	// Left-aligned 1-line unit name in Barlow Semi Condensed SemiBold.
 	unsigned const ink = off ? tk.Dim : 0xF3F5EDu;
@@ -4686,78 +4938,89 @@ void Paint_Card(HudPieceStruct & piece, HudCardStruct const & card, bool hover, 
 		canvas.Set_Clip(piece.X, piece.Y, piece.W, piece.H);
 	}
 
-	// Top-right queue count in Barlow Semi Condensed SemiBold (--lit).
-	char text[32];
-	if (card.Count > 0) {
-		sprintf(text, "x%d", card.Count);
-		float const cw = _Canvas->Measure(text, SHELL_FONT_HUD_LABEL, 16.0f) + 8.0f;
-		_Canvas->Fill(piece.X + piece.W - cw - 2.0f, piece.Y + 2.0f, cw, 20.0f, 0x050708u, 210);
-		_Canvas->Text(piece.X + piece.W - 6.0f, piece.Y + 3.0f, text, SHELL_FONT_HUD_LABEL, 16.0f, tk.Lit, SHELL_ALIGN_RIGHT);
-	}
-
-	// Centered large build counter / READY overlay (replaces cameo segment bar and small corner %).
-	float const cx = cameoleft + cameow * 0.5f;
-	if (card.State == CARD_READY) {
-		float const pill_h = 28.0f;
-		float const pill_y = cameotop + (cameoh - pill_h) * 0.5f;
-		_Canvas->Fill(cameoleft + 4.0f, pill_y, cameow - 8.0f, pill_h, 0x040607u, 215);
-		_Canvas->Text(cx, pill_y + 2.5f, "READY", SHELL_FONT_HUD_LABEL, 21.0f, (pulse >= 3) ? SHELL_WHITE : tk.Accent, SHELL_ALIGN_CENTER, 0.06f);
-	} else if (progress) {
-		if (card.State == CARD_CHARGING && card.Badge[0] != '\0') {
-			float const sz = Fit_Size(*_Canvas, card.Badge, SHELL_FONT_HUD_NUM, 32.0f, 19.0f, cameow - 12.0f);
-			float const ny = cameotop + (cameoh - 6.0f - sz) * 0.5f;
-			_Canvas->Fill_Radial_Gradient(cx, ny + sz * 0.5f, cameow * 0.42f, sz * 0.9f, tk.Accent, 72, 24, 0.5f, 0);
-			_Canvas->Text(cx + 1.5f, ny + 2.0f, card.Badge, SHELL_FONT_HUD_NUM, sz, 0x000000u, SHELL_ALIGN_CENTER, 0.0f, 230);
-			_Canvas->Text(cx, ny, card.Badge, SHELL_FONT_HUD_NUM, sz, tk.Accent, SHELL_ALIGN_CENTER);
+	// Register GPU BC7/BC1 DDS animated cameo + cached premultiplied badge overlay for active cards.
+	if (slot >= 0 && slot < HUD_CARDS) {
+		bool const anim_eligible = (!off && card.State != CARD_HOLD && GpuShell_Ready());
+		std::string const anim_stem = anim_eligible ? Lookup_Cameo_Stem(card.Stem, card.Cameo) : std::string();
+		int const cw_px = std::max(1, (int)lroundf(cameow * _Scale));
+		int const ch_px = std::max(1, (int)lroundf(cameoh * _Scale));
+		if (anim_eligible && Ensure_Anim_Cameo_Loaded(anim_stem) && Ensure_Cameo_Overlay_Canvas(cw_px, ch_px)) {
+			_CameoOvCanvas->Clear_Transparent();
+			_CameoOvCanvas->Set_Transform(_Scale, -(float)dx, -(float)dy);
+			_CameoOvCanvas->Set_Clip(cameoleft, cameotop, cameow, cameoh);
+			Paint_Card_Cameo_Overlays(*_CameoOvCanvas, piece, card, tk, cameoleft, cameotop, cameow, cameoh, cameobottom, off, progress, percent, hover, pulse, slot);
+			_CameoOvCanvas->Sync();
+			GpuShell_Set_Hud_Cameo_Slot(slot, anim_stem.c_str(), SidebarRect.X + dx, dy, cw_px, ch_px,
+				static_cast<uint32_t>(slot) * 230u, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), cw_px, ch_px);
 		} else {
-			sprintf(text, "%d%%", percent);
-			float const sz = Fit_Size(*_Canvas, text, SHELL_FONT_HUD_NUM, 36.0f, 24.0f, cameow - 12.0f);
-			bool const hold = (card.State == CARD_HOLD);
-			float const ny = cameotop + (cameoh - (hold ? 15.0f : 6.0f) - sz) * 0.5f;
-			_Canvas->Fill_Radial_Gradient(cx, ny + sz * 0.5f, cameow * 0.44f, sz * 0.9f, hold ? tk.Accent : tk.Active, 72, 24, 0.5f, 0);
-			Number(*_Canvas, cx + 1.5f, ny + 2.0f, text, SHELL_FONT_HUD_NUM, sz, 0x000000u, SHELL_ALIGN_CENTER, 230);
-			Number(*_Canvas, cx, ny, text, SHELL_FONT_HUD_NUM, sz, hold ? tk.Accent : tk.Lit, SHELL_ALIGN_CENTER);
-			if (hold) {
-				_Canvas->Text(cx + 1.0f, ny + sz + 3.0f, "HOLD", SHELL_FONT_HUD_LABEL, 13.0f, 0x000000u, SHELL_ALIGN_CENTER, 0.08f, 220);
-				_Canvas->Text(cx, ny + sz + 2.0f, "HOLD", SHELL_FONT_HUD_LABEL, 13.0f, tk.Accent, SHELL_ALIGN_CENTER, 0.08f);
-			}
-		}
-	} else if (card.Badge[0] && !strchr(card.Badge, '%')) {
-		unsigned const badgeink = (card.State == CARD_CHARGING) ? tk.Accent : tk.Dim;
-		float const rank_shift = (card.Rank > 0) ? (std::clamp(cameoh * 0.28f, 18.0f, 34.0f) + 6.0f) : 0.0f;
-		float const bsz = Fit_Size(*_Canvas, card.Badge, SHELL_FONT_HUD_LABEL, 15.0f, 12.0f, std::max(24.0f, piece.W - 18.0f - rank_shift), 0.04f);
-		float const bw = _Canvas->Measure(card.Badge, SHELL_FONT_HUD_LABEL, bsz, 0.04f) + 10.0f;
-		_Canvas->Fill(piece.X + 2.0f + rank_shift, piece.Y + 2.0f, bw, 20.0f, 0x050708u, 215);
-		_Canvas->Text(piece.X + 7.0f + rank_shift, piece.Y + 3.0f, card.Badge, SHELL_FONT_HUD_LABEL, bsz, badgeink, SHELL_ALIGN_LEFT, 0.04f);
-	}
-	if (card.Rank > 0) {
-		Draw_Cameo_Rank(*_Canvas, card.Rank, cameoleft, cameotop, cameow, cameoh, false, off && !progress);
-	}
-
-	// Frameless recessed cell: accent/white border only on READY or hover.
-	if (card.State == CARD_READY) {
-		_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 2.5f, (pulse >= 3) ? SHELL_WHITE : tk.Accent);
-	} else if (hover && !off) {
-		_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, Hud_Hover_Outline_Color());
-	}
-	{
-		int const slot = (int)(&piece - &_Pieces[PIECE_CARD]);
-		if (Options.ShowKeyHints && slot >= 0 && slot < HUD_CARDS && _GridChip[slot][0] != '\0' && !off) {
-			float const hint = 18.0f;
-			_Canvas->Fill(piece.X + 3.0f, cameobottom - hint - 4.0f, hint, hint, 0x050708u, 210);
-			_Canvas->Text(piece.X + 3.0f + hint * 0.5f, cameobottom - hint - 3.0f, _GridChip[slot], SHELL_FONT_HUD_NUM, 13.0f, 0xF3F5EDu, SHELL_ALIGN_CENTER);
+			GpuShell_Clear_Hud_Cameo_Slot(slot);
 		}
 	}
 	End_Piece(piece);
 }
 
 
+void Paint_Queue_Cameo_Overlays(ShellCanvasClass & canvas, HudPieceStruct const & piece, HudCardStruct const & item,
+	FieldHudTokens const & tk, float cameoleft, float cameotop, float width, float height, bool progress, int percent, bool hover)
+{
+	if (progress) {
+		canvas.Sync();
+		float const built = width * percent / 100.0f;
+		if (built < width) {
+			canvas.Fill(cameoleft + built, cameotop, width - built, height, 0x000000u, 125);
+		}
+	}
+	char text[16];
+	if (item.Count > 1) {
+		sprintf(text, "%d", item.Count);
+		float const countw = canvas.Measure(text, SHELL_FONT_HUD_LABEL, 14.0f) + 6.0f;
+		canvas.Fill(piece.X + piece.W - countw - 1.0f, piece.Y + 1.0f, countw, 17.0f, 0x050708u, 220);
+		Number(canvas, piece.X + piece.W - 4.0f, piece.Y + 1.5f, text, SHELL_FONT_HUD_LABEL, 14.0f, tk.Lit, SHELL_ALIGN_RIGHT);
+	}
+	if (item.Queue > 0) {
+		sprintf(text, "%d", item.Queue);
+		canvas.Fill(piece.X + 1.0f, piece.Y + 1.0f, 15.0f, 17.0f, 0x050708u, 220);
+		Number(canvas, piece.X + 8.5f, piece.Y + 1.5f, text, SHELL_FONT_HUD_NUM, 13.0f, 0xF3F5EDu, SHELL_ALIGN_CENTER);
+	}
+	if (item.Rank > 0) {
+		float const rx = piece.X + ((item.Queue > 0) ? 17.0f : 0.0f);
+		Draw_Cameo_Rank(canvas, item.Rank, rx, piece.Y, piece.W - (rx - piece.X), piece.H, false, item.State == CARD_HOLD);
+	}
+	if (progress || item.State == CARD_READY) {
+		float const scrim_h = 22.0f;
+		float const scrim_y = cameotop + (height - scrim_h) * 0.5f;
+		canvas.Fill(cameoleft, scrim_y, width, scrim_h, 0x050708u, 200);
+		if (item.State == CARD_HOLD) {
+			canvas.Fill(piece.X + 3.0f, piece.Y + 3.0f, 2.5f, 9.0f, tk.Accent);
+			canvas.Fill(piece.X + 7.0f, piece.Y + 3.0f, 2.5f, 9.0f, tk.Accent);
+		}
+		if (item.State == CARD_READY) {
+			strcpy(text, "RDY");
+		} else {
+			sprintf(text, "%d%%", percent);
+		}
+		unsigned const qcol = (item.State == CARD_HOLD || item.State == CARD_READY) ? tk.Accent : tk.Lit;
+		float const qcx = piece.X + piece.W * 0.5f;
+		float const qy = scrim_y + 1.0f;
+		Number(canvas, qcx + 1.0f, qy + 1.5f, text, SHELL_FONT_HUD_NUM, 19.0f, 0x000000u, SHELL_ALIGN_CENTER, 230);
+		Number(canvas, qcx, qy, text, SHELL_FONT_HUD_NUM, 19.0f, qcol, SHELL_ALIGN_CENTER);
+	}
+	if (item.State == CARD_READY || hover) {
+		canvas.Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, item.State == CARD_READY ? tk.Accent : SHELL_WHITE);
+	}
+}
+
+
 void Paint_Queue(HudPieceStruct & piece, HudCardStruct const & item, bool hover)
 {
 	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
+	int const qslot = (int)(&piece - &_Pieces[PIECE_QUEUE]);
 	_Canvas->Set_Transform(_Scale, 0.0f, 0.0f);
 	_Canvas->Set_Clip(piece.X, piece.Y, piece.W, piece.H);
 	if (item.State == CARD_EMPTY) {
+		if (qslot >= 0 && qslot < HUD_QUEUE) {
+			GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_QUEUE + qslot);
+		}
 		_Canvas->Fill(piece.X, piece.Y, piece.W, piece.H, 0x060908u, 210);
 		_Canvas->Fill(piece.X, piece.Y, piece.W, 2.0f, 0x000000u, 195);
 		_Canvas->Fill(piece.X, piece.Y + piece.H - 1.0f, piece.W, 1.0f, 0xFFFFFFu, 22);
@@ -4779,51 +5042,25 @@ void Paint_Queue(HudPieceStruct & piece, HudCardStruct const & item, bool hover)
 	HudCameoStruct const * cameo = Fetch_Cameo(item.Stem, item.Cameo);
 	if (cameo != nullptr) {
 		Draw_Cameo(*_Canvas, *cameo, item.State == CARD_HOLD, cameoleft, cameotop, width, height);
-		if (progress) {
-			_Canvas->Sync();
-			float const built = width * percent / 100.0f;
-			if (built < width) {
-				_Canvas->Fill(cameoleft + built, cameotop, width - built, height, 0x000000u, 125);
-			}
-		}
 	}
-	char text[16];
-	if (item.Count > 1) {
-		sprintf(text, "%d", item.Count);
-		float const countw = _Canvas->Measure(text, SHELL_FONT_HUD_LABEL, 14.0f) + 6.0f;
-		_Canvas->Fill(piece.X + piece.W - countw - 1.0f, piece.Y + 1.0f, countw, 17.0f, 0x050708u, 220);
-		Number(*_Canvas, piece.X + piece.W - 4.0f, piece.Y + 1.5f, text, SHELL_FONT_HUD_LABEL, 14.0f, tk.Lit, SHELL_ALIGN_RIGHT);
-	}
-	if (item.Queue > 0) {
-		sprintf(text, "%d", item.Queue);
-		_Canvas->Fill(piece.X + 1.0f, piece.Y + 1.0f, 15.0f, 17.0f, 0x050708u, 220);
-		Number(*_Canvas, piece.X + 8.5f, piece.Y + 1.5f, text, SHELL_FONT_HUD_NUM, 13.0f, 0xF3F5EDu, SHELL_ALIGN_CENTER);
-	}
-	if (item.Rank > 0) {
-		float const rx = piece.X + ((item.Queue > 0) ? 17.0f : 0.0f);
-		Draw_Cameo_Rank(*_Canvas, item.Rank, rx, piece.Y, piece.W - (rx - piece.X), piece.H, false, item.State == CARD_HOLD);
-	}
-	if (progress || item.State == CARD_READY) {
-		float const scrim_h = 22.0f;
-		float const scrim_y = cameotop + (height - scrim_h) * 0.5f;
-		_Canvas->Fill(cameoleft, scrim_y, width, scrim_h, 0x050708u, 200);
-		if (item.State == CARD_HOLD) {
-			_Canvas->Fill(piece.X + 3.0f, piece.Y + 3.0f, 2.5f, 9.0f, tk.Accent);
-			_Canvas->Fill(piece.X + 7.0f, piece.Y + 3.0f, 2.5f, 9.0f, tk.Accent);
-		}
-		if (item.State == CARD_READY) {
-			strcpy(text, "RDY");
+	Paint_Queue_Cameo_Overlays(*_Canvas, piece, item, tk, cameoleft, cameotop, width, height, progress, percent, hover);
+
+	if (qslot >= 0 && qslot < HUD_QUEUE) {
+		bool const anim_eligible = (item.State != CARD_HOLD && GpuShell_Ready());
+		std::string const anim_stem = anim_eligible ? Lookup_Cameo_Stem(item.Stem, item.Cameo) : std::string();
+		int const cw_px = std::max(1, (int)lroundf(width * _Scale));
+		int const ch_px = std::max(1, (int)lroundf(height * _Scale));
+		if (anim_eligible && Ensure_Anim_Cameo_Loaded(anim_stem) && Ensure_Cameo_Overlay_Canvas(cw_px, ch_px)) {
+			_CameoOvCanvas->Clear_Transparent();
+			_CameoOvCanvas->Set_Transform(_Scale, -(float)dx, -(float)dy);
+			_CameoOvCanvas->Set_Clip(cameoleft, cameotop, width, height);
+			Paint_Queue_Cameo_Overlays(*_CameoOvCanvas, piece, item, tk, cameoleft, cameotop, width, height, progress, percent, hover);
+			_CameoOvCanvas->Sync();
+			GpuShell_Set_Hud_Cameo_Slot(HUD_CAMEO_SLOT_QUEUE + qslot, anim_stem.c_str(), SidebarRect.X + dx, dy, cw_px, ch_px,
+				static_cast<uint32_t>(HUD_CAMEO_SLOT_QUEUE + qslot) * 230u, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), cw_px, ch_px);
 		} else {
-			sprintf(text, "%d%%", percent);
+			GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_QUEUE + qslot);
 		}
-		unsigned const qcol = (item.State == CARD_HOLD || item.State == CARD_READY) ? tk.Accent : tk.Lit;
-		float const qcx = piece.X + piece.W * 0.5f;
-		float const qy = scrim_y + 1.0f;
-		Number(*_Canvas, qcx + 1.0f, qy + 1.5f, text, SHELL_FONT_HUD_NUM, 19.0f, 0x000000u, SHELL_ALIGN_CENTER, 230);
-		Number(*_Canvas, qcx, qy, text, SHELL_FONT_HUD_NUM, 19.0f, qcol, SHELL_ALIGN_CENTER);
-	}
-	if (item.State == CARD_READY || hover) {
-		_Canvas->Frame(piece.X, piece.Y, piece.W, piece.H, 1.5f, item.State == CARD_READY ? tk.Accent : SHELL_WHITE);
 	}
 	End_Piece(piece);
 }
@@ -5191,6 +5428,10 @@ struct ObserverPanel
 	std::vector<ObserverEvent> Events;
 	Point2D Back;
 	bool HasBack = false;
+	int CivicAlertSeen = 0;
+	uint32_t RiotDispatchesSeen = 0u;
+	uint32_t StationsDestroyedSeen = 0u;
+	uint32_t PatientsDeliveredSeen = 0u;
 };
 
 ObserverPanel _Observer;
@@ -5200,35 +5441,41 @@ HudPieceStruct _ObserverButtons[OBS_COUNT];
 void Observer_Event(HouseClass const * house, std::string const & text, Coord const * where = nullptr)
 {
 	auto & panel = _Observer;
-	for (int slot = 0; slot < panel.Count; ++slot) {
-		if (panel.Stats[slot].House != house) continue;
-		auto & events = panel.Events;
-		if (where) {
-			for (auto & event : events) {
-				if (Frame - event.Tick > 5 * TICKS_PER_SECOND) break;
-				if (event.Slot != slot || event.Text != text || !event.Located) continue;
-				int dx = (event.Position.X - where->X) / 256;
-				int dy = (event.Position.Y - where->Y) / 256;
-				if (dx * dx + dy * dy > 36) continue;
-				if (text != "FIGHTING") {
-					++event.Count;
-					++panel.Revision;
-				}
-				return;
+	int slot = -1;
+	if (house != nullptr) {
+		for (int i = 0; i < panel.Count; ++i) {
+			if (panel.Stats[i].House == house) {
+				slot = i;
+				break;
 			}
 		}
-		events.insert(events.begin(), {slot, Frame, Scen ? int(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0, text, where ? *where : Coord(0, 0, 0), where != nullptr, 1});
-		if (events.size() > 100) events.pop_back();
-		if (panel.Offset > 0 && (panel.Filter < 0 || panel.Filter == slot)) {
-			int count = 0;
-			for (auto const & entry : events) {
-				if (panel.Filter < 0 || entry.Slot == panel.Filter) ++count;
-			}
-			panel.Offset = std::min(panel.Offset + 1, count - 1);
-		}
-		++panel.Revision;
-		return;
+		if (slot < 0) return;
 	}
+	auto & events = panel.Events;
+	if (where) {
+		for (auto & event : events) {
+			if (Frame - event.Tick > 5 * TICKS_PER_SECOND) break;
+			if (event.Slot != slot || event.Text != text || !event.Located) continue;
+			int dx = (event.Position.X - where->X) / 256;
+			int dy = (event.Position.Y - where->Y) / 256;
+			if (dx * dx + dy * dy > 36) continue;
+			if (text != "FIGHTING") {
+				++event.Count;
+				++panel.Revision;
+			}
+			return;
+		}
+	}
+	events.insert(events.begin(), {slot, Frame, Scen ? int(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0, text, where ? *where : Coord(0, 0, 0), where != nullptr, 1});
+	if (events.size() > 100) events.pop_back();
+	if (panel.Offset > 0 && (panel.Filter < 0 || panel.Filter == slot || slot < 0)) {
+		int count = 0;
+		for (auto const & entry : events) {
+			if (panel.Filter < 0 || entry.Slot == panel.Filter || entry.Slot < 0) ++count;
+		}
+		panel.Offset = std::min(panel.Offset + 1, std::max(0, count - 1));
+	}
+	++panel.Revision;
 }
 
 bool Observer_Harvester(TechnoClass const * object)
@@ -5309,6 +5556,42 @@ void Observer_Sample()
 			break;
 		}
 	}
+	if (RoadTraffic::Is_Active()) {
+		int const alert = static_cast<int>(RoadTraffic::Civic_Alert_Level());
+		if (alert > panel.CivicAlertSeen) {
+			if (alert >= static_cast<int>(RoadTrafficMath::ALERT_LOCKDOWN)) {
+				Observer_Event(nullptr, "CIVIC LOCKDOWN");
+			} else if (alert >= static_cast<int>(RoadTrafficMath::ALERT_EMERGENCY)) {
+				Observer_Event(nullptr, "EMERGENCY RESPONSE");
+			}
+			panel.CivicAlertSeen = alert;
+		} else if (alert < panel.CivicAlertSeen) {
+			panel.CivicAlertSeen = alert;
+		}
+		uint32_t const riot_n = RoadTraffic::Riot_Dispatches();
+		if (riot_n > panel.RiotDispatchesSeen) {
+			Coord where;
+			Observer_Event(nullptr, "RIOT POLICE DEPLOYED", RoadTraffic::Last_Riot_Coord(where) ? &where : nullptr);
+			panel.RiotDispatchesSeen = riot_n;
+		}
+		uint32_t const st_lost = RoadTraffic::Stations_Destroyed();
+		if (st_lost > panel.StationsDestroyedSeen) {
+			Coord where;
+			Observer_Event(nullptr, "EMERGENCY STATION LOST", RoadTraffic::Last_Station_Loss_Coord(where) ? &where : nullptr);
+			panel.StationsDestroyedSeen = st_lost;
+		}
+		uint32_t const evac_n = RoadTraffic::Patients_Delivered();
+		if (evac_n > panel.PatientsDeliveredSeen) {
+			Coord where;
+			Observer_Event(nullptr, "HOSPITAL EVACUATION", RoadTraffic::Last_Evacuation_Coord(where) ? &where : nullptr);
+			panel.PatientsDeliveredSeen = evac_n;
+		}
+	} else {
+		panel.CivicAlertSeen = 0;
+		panel.RiotDispatchesSeen = 0u;
+		panel.StationsDestroyedSeen = 0u;
+		panel.PatientsDeliveredSeen = 0u;
+	}
 }
 
 float House_List_Pitch(HudPieceStruct const & piece, int count)
@@ -5368,7 +5651,7 @@ void Paint_House_List(HudPieceStruct & piece, HudWatchRowStruct const * rows, in
 int Observer_Index(int offset)
 {
 	for (int i = 0; i < (int)_Observer.Events.size(); ++i) {
-		if (_Observer.Filter >= 0 && _Observer.Events[i].Slot != _Observer.Filter) continue;
+		if (_Observer.Filter >= 0 && _Observer.Events[i].Slot >= 0 && _Observer.Events[i].Slot != _Observer.Filter) continue;
 		if (offset-- == 0) return i;
 	}
 	return -1;
@@ -5397,13 +5680,18 @@ void Paint_Activity(HudPieceStruct & piece)
 		if (index < 0) break;
 		auto & event = _Observer.Events[index];
 		if (event.Slot >= _Observer.Count) continue;
-		auto house = _Observer.Stats[event.Slot].House;
 		float x = piece.X, y = piece.Y + 50 + i * 72;
 		_Canvas->Fill(x, y, piece.W, 66, SHELL_PANEL2);
-		_Canvas->Fill(x, y, 7, 66, House_Accent(house));
 		char label[96];
 		int seconds = event.Seconds;
-		snprintf(label, sizeof(label), "%02d:%02d  P%d  %s", seconds / 60, seconds % 60, event.Slot + 1, (char const *)house->IniName);
+		if (event.Slot < 0) {
+			_Canvas->Fill(x, y, 7, 66, SHELL_AMBER);
+			snprintf(label, sizeof(label), "%02d:%02d  CITY", seconds / 60, seconds % 60);
+		} else {
+			auto house = _Observer.Stats[event.Slot].House;
+			_Canvas->Fill(x, y, 7, 66, House_Accent(house));
+			snprintf(label, sizeof(label), "%02d:%02d  P%d  %s", seconds / 60, seconds % 60, event.Slot + 1, (char const *)house->IniName);
+		}
 		auto title = Ellipsis(*_Canvas, label, SHELL_FONT_HUD_LABEL, 20, piece.W - 28);
 		_Canvas->Text(x + 16, y + 3, title.c_str(), SHELL_FONT_HUD_LABEL, 20, SHELL_SOFT);
 		std::string line = (event.Located ? "> " : "") + event.Text;
@@ -6436,20 +6724,76 @@ void Paint_Bar_Selection(void)
 	bool const any = _SelCount > 0;
 	_SelIsScrolling = false;
 	if (!any) {
+		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL);
 		Bar_End_Piece(piece);
 		return;
 	}
 	float const wellw = 96.0f;
 	_BarCanvas->Fill(piece.X, piece.Y, wellw, piece.H, 0x050607u, 220);
-	HudCameoStruct const * cameo = (_SelType != NULL) ? Fetch_Cameo(Cameo_Stem_For_Player(_SelType).c_str(), Sidebar_Cameo_For_Player(_SelType)) : nullptr;
+	std::string const base_stem = (_SelType != NULL) ? Cameo_Stem_For_Player(_SelType) : std::string();
+	ShapeSet const * const sel_shape = (_SelType != NULL) ? Sidebar_Cameo_For_Player(_SelType) : nullptr;
+	std::string const base_anim_stem = (_SelType != NULL) ? Lookup_Cameo_Stem(base_stem.c_str(), sel_shape) : std::string();
+	std::vector<std::string> const state_stems = HudUnitStatus::Candidate_Cameo_Stems(
+		!base_anim_stem.empty() ? base_anim_stem : base_stem, _SelStatus);
+
+	HudCameoStruct const * cameo = nullptr;
+	for (size_t si = 0; si + 1 < state_stems.size() && cameo == nullptr; ++si) {
+		cameo = Fetch_Cameo(state_stems[si].c_str(), nullptr);
+	}
+	if (cameo == nullptr && _SelType != NULL) {
+		cameo = Fetch_Cameo(base_stem.c_str(), sel_shape);
+	}
 	if (cameo != nullptr) {
 		Draw_Cameo(*_BarCanvas, *cameo, false, piece.X + 2.0f, piece.Y + 1.0f, wellw - 2.0f, piece.H - 2.0f);
 		if (_SelRank > 0) {
 			Draw_Cameo_Rank(*_BarCanvas, _SelRank, piece.X + 2.0f, piece.Y + 1.0f, wellw - 2.0f, piece.H - 2.0f);
 		}
 	}
+	if (_SelStatus.Count > 0) {
+		Draw_Status_Badges(*_BarCanvas, _SelStatus, piece.X + wellw - 3.0f, piece.Y + piece.H - 3.0f, 24.0f, 3.0f, 1.35f);
+	}
 	_BarCanvas->Fill(piece.X, piece.Y, 4.0f, piece.H, tk.Edge);
 	_BarCanvas->Fill(piece.X + wellw, piece.Y, 2.0f, piece.H, 0xFFFFFFu, 28);
+
+	// Register GPU DDS animated cameo for the D9 selection well: prefers live state variant (<STEM>_ATK/_PRONE/_MOVE/_HOLD/_HEAL/_HARV),
+	// falling back seamlessly to the unit's default animated cameo.
+	{
+		std::string anim_stem;
+		if (_SelType != NULL && GpuShell_Ready()) {
+			for (std::string const & cand : state_stems) {
+				if (Ensure_Anim_Cameo_Loaded(cand)) {
+					anim_stem = cand;
+					break;
+				}
+			}
+		}
+		float const cx0 = piece.X + 2.0f;
+		float const cy0 = piece.Y + 1.0f;
+		float const cw = wellw - 2.0f;
+		float const ch = piece.H - 2.0f;
+		int const bx = (int)floorf(cx0 * _Scale);
+		int const by = (int)floorf(cy0 * _Scale);
+		int const bw = std::max(1, (int)lroundf(cw * _Scale));
+		int const bh = std::max(1, (int)lroundf(ch * _Scale));
+		if (_BarGadget.Width > 0 && !anim_stem.empty() && Ensure_Cameo_Overlay_Canvas(bw, bh)) {
+			_CameoOvCanvas->Clear_Transparent();
+			_CameoOvCanvas->Set_Transform(_Scale, -(float)bx, -(float)by);
+			_CameoOvCanvas->Set_Clip(cx0, cy0, cw, ch);
+			if (_SelRank > 0) {
+				Draw_Cameo_Rank(*_CameoOvCanvas, _SelRank, cx0, cy0, cw, ch);
+			}
+			if (_SelStatus.Count > 0) {
+				Draw_Status_Badges(*_CameoOvCanvas, _SelStatus, piece.X + wellw - 3.0f, piece.Y + piece.H - 3.0f, 24.0f, 3.0f, 1.35f);
+			}
+			_CameoOvCanvas->Fill(piece.X, piece.Y, 4.0f, piece.H, tk.Edge);
+			_CameoOvCanvas->Sync();
+			int const sx_off = (!Options.IsSidebarOnRight && SidebarSurface != nullptr) ? SidebarSurface->Get_Width() : 0;
+			GpuShell_Set_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL, anim_stem.c_str(), sx_off + _BarGadget.X + bx, _BarGadget.Y + by, bw, bh,
+				90u, _CameoOvCanvas->Get_Pixels(), _CameoOvCanvas->Get_Width(), bw, bh);
+		} else {
+			GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL);
+		}
+	}
 
 	char text[32];
 	float const left = piece.X + wellw + 12.0f;
@@ -6741,7 +7085,9 @@ void Paint_Observer_Bar()
 	int latest = Observer_Index(panel.Offset);
 	if (latest >= 0) {
 		auto & event = panel.Events[latest];
-		info += "      /      P" + std::to_string(event.Slot + 1) + "  " + event.Text;
+		info += (event.Slot < 0)
+			? ("      /      CITY  " + event.Text)
+			: ("      /      P" + std::to_string(event.Slot + 1) + "  " + event.Text);
 	}
 	FieldHudTokens const & tk = Field_Hud_Tokens(Field_Hud_Profile(Field_Hud_House()));
 	char const * labels[] = {"OVERVIEW", "< PREV", "NEXT >", info.c_str(), "< OLDER", "LIVE", "NEWER >", "BACK"};
@@ -6782,6 +7128,7 @@ void Update_Bar(void)
 	_BarGadget.Width = 0;
 	_BarGadget.Height = 0;
 	if (_BarHeight <= 0 || _BarCanvas == nullptr || _BarGadget.Image == nullptr || CompositeSurface == NULL || Debug_Map) {
+		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL);
 		return;
 	}
 
@@ -6808,6 +7155,7 @@ void Update_Bar(void)
 		_BarDirty = true;
 	}
 	if (_HeadSpectator) {
+		GpuShell_Clear_Hud_Cameo_Slot(HUD_CAMEO_SLOT_SEL);
 		Paint_Observer_Bar();
 		_BarGadget.IsArmed = _BarDirty;
 		_BarDirty = false;
@@ -6870,6 +7218,17 @@ void Update_Bar(void)
 		}
 		_SelPlus = 0;
 		_SelMinus = 0;
+		int status_counts[HudUnitStatus::STATUS_COUNT] = {};
+		for (int index = 0; index < _SelCount; index++) {
+			uint8_t const smask = Unit_Status_Mask(CurrentObject[index]);
+			if (smask == HudUnitStatus::BIT_NONE) continue;
+			for (int k = 0; k < HudUnitStatus::STATUS_COUNT; ++k) {
+				if ((smask & HudUnitStatus::Bit_Of(static_cast<HudUnitStatus::StatusKind>(k))) != 0u) {
+					status_counts[k]++;
+				}
+			}
+		}
+		_SelStatus = HudUnitStatus::Aggregate_Selection(status_counts);
 		if (_SelCount > 0 && !mixed && first != NULL && first->Fetch_RTTI() == RTTI_BUILDINGTYPE) {
 			BuildingTypeClass const * kind = (BuildingTypeClass const *)first;
 			_SelPlus = std::max(kind->Power, 0);
@@ -6899,7 +7258,7 @@ void Update_Bar(void)
 		HudPieceStruct & piece = _BarPieces[index];
 		unsigned long long key;
 		if (index == BAR_SELECTION) {
-			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Text(Hash_Add(seed, Accent()), _SelName), (unsigned)_SelCount), (unsigned)_SelHealth), (unsigned)_SelPlus), (unsigned)_SelMinus), (unsigned long long)(uintptr_t)_SelType), (unsigned)_SelRank);
+			key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Add(Hash_Text(Hash_Add(seed, Accent()), _SelName), (unsigned)_SelCount), (unsigned)_SelHealth), (unsigned)_SelPlus), (unsigned)_SelMinus), (unsigned long long)(uintptr_t)_SelType), (unsigned)_SelRank), _SelStatus.Pack_Key());
 			if (_SelIsScrolling) {
 				key = Hash_Add(key, timeGetTime() / 120);
 			}
@@ -10201,6 +10560,11 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 		char const * rank_label = (rank >= 2) ? "  -  ELITE" : ((rank == 1) ? "  -  VETERAN" : "");
 		sprintf(text, "HP %d%%%s", hp, rank_label);
 		stats = text;
+		std::string const status_text = HudUnitStatus::Format_Labels(Unit_Status_Mask(unit));
+		if (!status_text.empty()) {
+			stats += "  -  ";
+			stats += status_text;
+		}
 		body = "Click to isolate. Shift/Right-click to remove. Ctrl-click to select matching type.";
 		return(true);
 	}
@@ -10808,7 +11172,7 @@ void Update_Super(void)
 		strncpy(entry.Name, SuperWeaponTypes[id]->Full_Name(), sizeof(entry.Name) - 1);
 		entry.Name[sizeof(entry.Name) - 1] = '\0';
 		entry.Cameo = Map.Column[0].Get_Special_Cameo(SuperWeaponType(id));
-		strncpy(entry.Stem, (char const *)SuperWeaponTypes[id]->SidebarImage, sizeof(entry.Stem) - 1);
+		strncpy(entry.Stem, SuperWeaponTypes[id]->Sidebar_Image_For_House(PlayerPtr), sizeof(entry.Stem) - 1);
 		entry.Stem[sizeof(entry.Stem) - 1] = '\0';
 		entry.Cost = std::max(0, SuperWeaponTypes[id]->Cost);
 		entry.Short = super->Is_Unaffordable();
@@ -12064,8 +12428,9 @@ void Update_Squad(void)
 		ObjectClass const * obj = _SquadUnits[i];
 		int const hp = std::clamp((int)(obj->Get_Health_Ratio() * 100.0 + 0.5), 0, 100);
 		int const rank = obj->Is_Techno() ? VeteranLogic::Cameo_Rank_Of(static_cast<TechnoClass const *>(obj)->Veterancy.Experience) : 0;
+		uint8_t const smask = Unit_Status_Mask(obj);
 		key = Hash_Add(key, (unsigned long long)(uintptr_t)obj);
-		key = Hash_Add(Hash_Add(Hash_Add(key, (unsigned)hp), (unsigned)rank), (hover == i) ? 1u : 0u);
+		key = Hash_Add(Hash_Add(Hash_Add(Hash_Add(key, (unsigned)hp), (unsigned)rank), (unsigned)smask), (hover == i) ? 1u : 0u);
 	}
 
 	if (key != _SquadKey) {
@@ -12088,9 +12453,21 @@ void Update_Squad(void)
 			bool const over = (hover == i);
 
 			_Over->Fill(cx, cy, tile_w, tile_h, 0x060809u, 228);
-			HudCameoStruct const * cameo = (type != NULL)
-				? Fetch_Cameo(Cameo_Stem_For_Player(type).c_str(), Sidebar_Cameo_For_Player(type))
-				: nullptr;
+			HudUnitStatus::BadgeList const badges = HudUnitStatus::Pick_Badges(Unit_Status_Mask(obj));
+			HudCameoStruct const * cameo = nullptr;
+			if (type != NULL) {
+				std::string const base_sq = Cameo_Stem_For_Player(type);
+				ShapeSet const * const sq_shape = Sidebar_Cameo_For_Player(type);
+				std::string const resolved_sq = Lookup_Cameo_Stem(base_sq.c_str(), sq_shape);
+				std::vector<std::string> const sq_cands = HudUnitStatus::Candidate_Cameo_Stems(
+					!resolved_sq.empty() ? resolved_sq : base_sq, badges);
+				for (size_t si = 0; si + 1 < sq_cands.size() && cameo == nullptr; ++si) {
+					cameo = Fetch_Cameo(sq_cands[si].c_str(), nullptr);
+				}
+				if (cameo == nullptr) {
+					cameo = Fetch_Cameo(base_sq.c_str(), sq_shape);
+				}
+			}
 			if (cameo != nullptr) {
 				Draw_Cameo(*_Over, *cameo, false, cx + 2.0f, cy + 2.0f, tile_w - 4.0f, tile_h - 10.0f);
 			} else if (type != NULL) {
@@ -12100,6 +12477,9 @@ void Update_Squad(void)
 			}
 			if (rank > 0) {
 				Draw_Cameo_Rank(*_Over, rank, cx, cy, tile_w, tile_h, true, false);
+			}
+			if (badges.Count > 0) {
+				Draw_Status_Badges(*_Over, badges, cx + tile_w - 3.0f, cy + tile_h - 9.0f, 20.0f, 2.0f, 1.1f);
 			}
 			_Over->Fill(cx, cy + tile_h - 7.0f, tile_w, 7.0f, 0x050708u);
 			_Over->Fill(cx, cy + tile_h - 7.0f, tile_w * hp / 100.0f, 7.0f, Health_Ink(hp));
@@ -15555,6 +15935,7 @@ void Hud_Layout(void)
 		_Cameos.clear();
 		_CameosByName.clear();
 	}
+	GpuShell_Clear_Hud_Cameos();
 	_Width = width;
 	_Height = height;
 	_Scale = height / HUD_DESIGN_HEIGHT;
@@ -15763,6 +16144,7 @@ void Hud_Activate(bool on)
 	std::vector<HudOverlayClass *> const gadgets = Hud_Gadget_List();
 	if (!on) {
 		Wheel_Close_Now("HUD off");
+		GpuShell_Clear_Hud_Cameos();
 	}
 	for (HudOverlayClass * gadget : gadgets) {
 		if (on) {
@@ -15952,6 +16334,9 @@ void Hud_Invalidate(void)
 	_SuperGpuGen = 0;
 	_SuperGadget.SkipBlit = false;
 	GpuShell_Clear_Hud_Super();
+	_AnimCameoMissing.clear();
+	_AnimCameoGpuGen = 0;
+	GpuShell_Clear_Hud_Cameos();
 	_LastGather = -1000;
 	for (int index = 0; index < BAR_COUNT; index++) {
 		_BarPieces[index].IsValid = false;
@@ -16088,7 +16473,18 @@ void Hud_Input(KeyNumType & input, Point2D const & xy)
 				if (_GridCode[slot] != 0 && _GridCode[slot] == code && _Cards[slot].State != CARD_EMPTY) {
 					HudCardStruct const & card = _Cards[slot];
 					Shell_Play_Sound(SHELL_SFX_QUEUE_ADD);
-					SidebarClass::StripClass::SelectClass::Item_Action(card.Type, card.ID, card.Factory, GadgetClass::LEFTPRESS);
+
+					// The factory is looked up afresh: the one noted when the cards were last gathered may have gone since.
+					FactoryClass * factory = NULL;
+					for (int c = 0; c < SidebarClass::COLUMNS; c++) {
+						SidebarClass::StripClass const & strip = Map.Column[c];
+						for (int i = 0; i < strip.BuildableCount; i++) {
+							if (strip.Buildables[i].BuildableType == card.Type && strip.Buildables[i].BuildableID == card.ID) {
+								factory = strip.Buildables[i].Factory;
+							}
+						}
+					}
+					SidebarClass::StripClass::SelectClass::Item_Action(card.Type, card.ID, factory, GadgetClass::LEFTPRESS);
 					Map.AimGuard.Clear();
 					_LastGather = -1000;
 					input = KN_NONE;
@@ -16420,6 +16816,14 @@ void Hud_Draw(bool complete, bool listchanged)
 	if (SidebarSurface->Get_Width() != _Width || SidebarSurface->Get_Height() != _Height || _QueueRow != RuleGate::Build_Queues() || _QueueRows != Queue_Rows_Wanted()
 		|| (Spectate_Mode() != 0) != _HeadSpectator || _Canvas->Get_Skin() != Hud_Skin() || _LaidHouseColour != Accent_Is_House()) {
 		Hud_Layout();
+	}
+	if (GpuShell_Ready() && GpuShell_Generation() != _AnimCameoGpuGen) {
+		_AnimCameoGpuGen = GpuShell_Generation();
+		_AnimCameoMissing.clear();
+		GpuShell_Clear_Hud_Cameos();
+		for (int i = 0; i < HUD_CARDS; ++i) _Pieces[PIECE_CARD + i].IsValid = false;
+		for (int i = 0; i < HUD_QUEUE; ++i) _Pieces[PIECE_QUEUE + i].IsValid = false;
+		_BarPieces[BAR_SELECTION].IsValid = false;
 	}
 
 	bool movie = Map.Is_Playing_Movie();
@@ -17008,6 +17412,12 @@ void Hud_Draw(bool complete, bool listchanged)
 	Update_Wheel();
 	Update_Tip();
 	prof_updates.Stop(FrameProf::S_Hud_Update);
+	{
+		bool const show_anim_cameos = GameActive && ScenarioActive && !movie && !_ScoreIsOn && !_TxIsModal
+			&& !Hud_Wheel_Is_Open() && !_LogIsOn && !_BayIsOpen && (spectate != 1)
+			&& (AccessOptions.ReduceFlashes == ACCESS_FLASHES_FULL);
+		GpuShell_Set_Hud_Cameos_Visible(show_anim_cameos);
+	}
 
 	/*
 	**	In a network game the transmission plays over the running game: the window is a

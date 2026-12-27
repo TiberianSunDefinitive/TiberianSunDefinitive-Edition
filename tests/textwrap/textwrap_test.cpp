@@ -71,6 +71,51 @@ bool AllCodepointsValidOrSingle(std::string const & line)
 	return(true);
 }
 
+// The message list's loop: each pass shows the prefix and as much of the rest as fits.
+bool Message_Wrap_Ends(std::string const & prefix, std::string text, int area)
+{
+	std::size_t passes = text.size() + 1;
+	while (passes-- > 0) {
+		std::string const line = prefix + text;
+		int width = 0;
+		std::size_t at = 0;
+		while (width <= area && at < line.size() && line[at] != '\n') {
+			width += MeasureByteFixed(static_cast<unsigned char>(line[at++]));
+		}
+		if (MeasureLine(line) <= area || width <= area || at == 0) {
+			return(true);
+		}
+
+		std::size_t const cut = TextWrap::Cut_Position(line.c_str(), line.size(), at - 1, prefix.size());
+		if (cut >= line.size()) {
+			return(true);
+		}
+		text = line.substr(static_cast<unsigned char>(line[cut]) > ' ' ? cut : cut + 1);
+	}
+	return(false);
+}
+
+// The same for a text too long for one buffer, which is taken in pieces.
+bool Long_Text_Ends(std::string text, int room, int area)
+{
+	std::size_t passes = text.size() + 1;
+	while (passes-- > 0) {
+		if (text.empty()) {
+			return(true);
+		}
+		int length = TextWrap::Long_Text_Cut(text.c_str(), room, area,
+			[](char ch) {return(MeasureByteFixed(static_cast<unsigned char>(ch)));});
+		if (length < 0 || length > static_cast<int>(text.size())) {
+			return(false);
+		}
+		if (text[length] > '\0' && text[length] <= ' ') {
+			length++;
+		}
+		text = text.substr(length);
+	}
+	return(false);
+}
+
 }
 
 int main()
@@ -180,6 +225,39 @@ int main()
 	char two_lines[] = "ab cd";
 	lines = Format_Window_String_Core(two_lines, 20, 17, MeasureByteFixed, w, h);
 	Expect(lines == 2 && h == 34, "height uses exact line_height * lines");
+
+	// Where the message list cuts a line that overflows, with and without a "name: " prefix
+	Expect(Cut_Position("Bob: hello there", 16, 13, 5) == 10, "cut at the last space before the overflow");
+	Expect(Cut_Position("hello there", 11, 8, 0) == 5, "a line without a name is cut at its space");
+	Expect(Cut_Position("Bob: abcdefgh", 13, 8, 5) == 8, "a first word that does not fit is cut where it overflows");
+	Expect(Cut_Position("A B: abcdef", 11, 8, 5) == 8, "a space inside the name is not a cut");
+	Expect(Cut_Position("Bob: abc", 8, 5, 5) == 6, "a first character that does not fit is still taken");
+	Expect(Cut_Position("Bob: \xE9\xE9\xE9", 8, 5, 5) == 6, "an accented letter counts as a letter at the cut");
+	Expect(Cut_Position("Bob: abc", 8, 2, 5) == 6, "a name wider than the area still takes a character");
+	Expect(Cut_Position("Bob: a", 6, 2, 5) == 6, "nothing is cut when one character is all there is");
+	Expect(Cut_Position("ab", 2, 0, 0) == 1, "a glyph wider than the area is taken alone");
+
+	auto const measure = [](char ch) {return(MeasureByteFixed(static_cast<unsigned char>(ch)));};
+	Expect(Long_Text_Cut("hello world", 8, 1000, measure) == 5, "a long text is cut at a space");
+	Expect(Long_Text_Cut("abcdefghij", 8, 1000, measure) == 8, "a long word is cut at the buffer's room");
+	Expect(Long_Text_Cut("abcdefghij", 8, 4, measure) == 1, "a long text always gives up a character");
+
+	// Both loops end whatever the width, the name and the text are
+	char const * const prefixes[] = {"", "Bob: ", "Commander Alpha [to Bravo Six]: "};
+	char const * const texts[] = {
+		"", "a", " ", "hello there", "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+		"   leading and  double   spaces   ", "one\ntwo\nthree", "\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9 \xE9\xE9\xE9", "x abcdefghijklmnop y"
+	};
+	bool ends = true;
+	for (int area = 0; area <= 240; area++) {
+		for (char const * text : texts) {
+			for (char const * prefix : prefixes) {
+				ends = ends && Message_Wrap_Ends(prefix, text, area);
+			}
+			ends = ends && Long_Text_Ends(text, 24, area) && Long_Text_Ends(text, 1, area);
+		}
+	}
+	Expect(ends, "every wrap ends and uses up its text");
 
 	return(failures == 0 ? 0 : 1);
 }

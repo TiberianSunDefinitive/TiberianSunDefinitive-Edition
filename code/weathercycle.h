@@ -47,8 +47,16 @@ enum Biome {
 	BIOME_TAIGA = 1,
 	BIOME_TEMPERATE = 2,
 	BIOME_DESERT = 3,
-	BIOME_MUTATED = 4
+	BIOME_MUTATED = 4,
+	BIOME_PACIFICNW = 5,
+	BIOME_TOKYO = 6
 };
+
+/// Do the ion storms of the weather cycle come in this environment without the map or the lobby asking for them?
+constexpr bool Has_Own_Ion_Storms(int environment)
+{
+	return environment == BIOME_MUTATED || environment == BIOME_PACIFICNW;
+}
 
 enum DayBand {
 	BAND_NIGHT = 0,
@@ -114,8 +122,8 @@ inline int System_Length_Ticks(int type, int biome, unsigned roll, int ticks_per
 			hi = 4;
 			break;
 		case SYS_LIGHT:
-			lo = (biome == BIOME_TAIGA) ? 3 : 3;
-			hi = (biome == BIOME_TAIGA) ? 7 : 6;
+			lo = (biome == BIOME_PACIFICNW) ? 4 : 3;
+			hi = (biome == BIOME_PACIFICNW) ? 9 : ((biome == BIOME_TAIGA) ? 7 : 6);
 			break;
 		case SYS_HEAVY:
 		case SYS_STORM:
@@ -157,7 +165,7 @@ inline void Initial_System(int biome, bool allow_ion, bool allow_random_start, i
 	unsigned seed, int & out_type, int & out_len_ticks, int & out_intensity, int ticks_per_minute)
 {
 	int const tpm = std::max(ticks_per_minute, 1);
-	if (biome < BIOME_TUNDRA || biome > BIOME_MUTATED) biome = BIOME_TEMPERATE;
+	if (biome < BIOME_TUNDRA || biome > BIOME_TOKYO) biome = BIOME_TEMPERATE;
 	bool const snow = Is_Snow_Biome(biome);
 
 	if (start_override != START_AUTO) {
@@ -222,6 +230,18 @@ inline void Initial_System(int biome, bool allow_ion, bool allow_random_start, i
 			else if (r < 85) out_type = SYS_LIGHT;
 			else out_type = SYS_HEAVY;
 			break;
+		case BIOME_PACIFICNW:
+			if (r < 20) out_type = SYS_CLEAR;
+			else if (r < 58) out_type = SYS_OVERCAST;
+			else if (r < 92) out_type = SYS_LIGHT;
+			else out_type = SYS_HEAVY;
+			break;
+		case BIOME_TOKYO:
+			if (r < 34) out_type = SYS_CLEAR;
+			else if (r < 66) out_type = SYS_OVERCAST;
+			else if (r < 90) out_type = SYS_LIGHT;
+			else out_type = SYS_HEAVY;
+			break;
 		case BIOME_TEMPERATE:
 		default:
 			if (r < 45) out_type = SYS_CLEAR;
@@ -239,12 +259,12 @@ inline void Initial_System(int biome, bool allow_ion, bool allow_random_start, i
 
 // Frontal, biome- and diurnal-aware Markov transitions.
 // Guaranteed invariants:
-//   - Temperate never transitions to SYS_DUST.
+//   - Temperate, Pacific Northwest, and Tokyo never transition to SYS_DUST.
 //   - SYS_CLEAR never jumps directly to SYS_HEAVY / SYS_ION / SYS_STORM.
 //   - SYS_HEAVY / SYS_STORM / SYS_ION never jump directly to SYS_CLEAR.
 inline int Next_System(int prev, int biome, int day_band, bool allow_ion, unsigned roll)
 {
-	if (biome < BIOME_TUNDRA || biome > BIOME_MUTATED) biome = BIOME_TEMPERATE;
+	if (biome < BIOME_TUNDRA || biome > BIOME_TOKYO) biome = BIOME_TEMPERATE;
 	bool const snow = Is_Snow_Biome(biome);
 	bool const warm_half = (day_band == BAND_DAY || day_band == BAND_DUSK);
 	int w[7] = { 0, 0, 0, 0, 0, 0, 0 };
@@ -264,6 +284,12 @@ inline int Next_System(int prev, int biome, int day_band, bool allow_ion, unsign
 			} else if (biome == BIOME_TAIGA) {
 				w[SYS_OVERCAST] = 62;
 				w[SYS_CLEAR]    = 38;
+			} else if (biome == BIOME_PACIFICNW) {
+				w[SYS_OVERCAST] = 74;
+				w[SYS_CLEAR]    = 26;
+			} else if (biome == BIOME_TOKYO) {
+				w[SYS_OVERCAST] = warm_half ? 62 : 66;
+				w[SYS_CLEAR]    = warm_half ? 38 : 34;
 			} else { // BIOME_MUTATED
 				w[SYS_OVERCAST] = 64;
 				w[SYS_CLEAR]    = warm_half ? 20 : 28;
@@ -295,6 +321,16 @@ inline int Next_System(int prev, int biome, int day_band, bool allow_ion, unsign
 				w[SYS_HEAVY] = 22;
 				w[SYS_DUST]  = 8;
 				w[SYS_ION]   = allow_ion ? 6 : 0;
+			} else if (biome == BIOME_PACIFICNW) {
+				w[SYS_CLEAR] = 14;
+				w[SYS_LIGHT] = 56;
+				w[SYS_HEAVY] = 24;
+				w[SYS_ION]   = allow_ion ? 6 : 0;
+			} else if (biome == BIOME_TOKYO) {
+				w[SYS_CLEAR] = 26;
+				w[SYS_LIGHT] = 44;
+				w[SYS_HEAVY] = 24;
+				w[SYS_ION]   = allow_ion ? 6 : 0;
 			} else { // BIOME_MUTATED
 				w[SYS_CLEAR] = 14;
 				w[SYS_LIGHT] = 34;
@@ -323,6 +359,15 @@ inline int Next_System(int prev, int biome, int day_band, bool allow_ion, unsign
 				w[SYS_HEAVY]    = 32;
 				w[SYS_DUST]     = 6;
 				w[SYS_CLEAR]    = 16;
+			} else if (biome == BIOME_PACIFICNW) {
+				w[SYS_OVERCAST] = 46;
+				w[SYS_LIGHT]    = 14;
+				w[SYS_HEAVY]    = 28;
+				w[SYS_CLEAR]    = 12;
+			} else if (biome == BIOME_TOKYO) {
+				w[SYS_OVERCAST] = 48;
+				w[SYS_HEAVY]    = 26;
+				w[SYS_CLEAR]    = 26;
 			} else { // BIOME_MUTATED
 				w[SYS_OVERCAST] = 42;
 				w[SYS_HEAVY]    = warm_half ? 36 : 30;
@@ -342,6 +387,14 @@ inline int Next_System(int prev, int biome, int day_band, bool allow_ion, unsign
 				w[SYS_LIGHT]    = 40;
 				w[SYS_OVERCAST] = 40;
 				w[SYS_ION]      = allow_ion ? 20 : 0;
+			} else if (biome == BIOME_PACIFICNW) {
+				w[SYS_LIGHT]    = 61;
+				w[SYS_OVERCAST] = 34;
+				w[SYS_ION]      = allow_ion ? 5 : 0;
+			} else if (biome == BIOME_TOKYO) {
+				w[SYS_LIGHT]    = 50;
+				w[SYS_OVERCAST] = 44;
+				w[SYS_ION]      = allow_ion ? 6 : 0;
 			} else {
 				w[SYS_LIGHT]    = 48;
 				w[SYS_OVERCAST] = 42;

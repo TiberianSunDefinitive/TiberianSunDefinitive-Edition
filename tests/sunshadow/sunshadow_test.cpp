@@ -732,6 +732,172 @@ void Test_Cell_Builders(void)
 	Check(grows && taps.Dy[SunShadow::REACH_CELLS] > 20 && taps.Dx[SunShadow::REACH_CELLS] < 0, "the reach samples run toward the sun and their fall never shrinks");
 }
 
+void Test_Mountains(void)
+{
+	// A ridge ten levels high on level ground: its cells carry their rock's height and the mark, and the ground map keeps their own.
+	int const side = 32;
+	float const level = SunShadow::LEVEL_LEPTONS * SunShadow::OCC_SCALE;
+	std::vector<uint16_t> own(static_cast<size_t>(side) * side, uint16_t(2.0f * level));
+	std::vector<uint16_t> cells = own;
+	std::vector<uint16_t> bare = own;
+	int const rock[4] = { 3, 12, 8, 2 };		// Levels over the map's zero, row by row of the ridge.
+	for (int y = 0; y < 4; ++y) {
+		for (int x = 8; x < 24; ++x) {
+			size_t const i = static_cast<size_t>(10 + y) * side + static_cast<size_t>(x);
+			bare[i] = uint16_t(static_cast<float>(rock[y]) * level);
+			cells[i] = uint16_t(bare[i] | SunShadow::ROCK_MARK);
+		}
+	}
+	SunShadow::Field f;
+	f.W = side;
+	f.H = side;
+	f.Cells = cells.data();
+	SunShadow::Field plain = f;
+	plain.Cells = bare.data();
+
+	// Between two marked rows four texels climb evenly; unmarked cells of the same heights stand up as a wall.
+	int const fx = 16 * SunShadow::FINE + 1;
+	float steepest = 0.0f;
+	float steepest_plain = 0.0f;
+	for (int fy = 10 * SunShadow::FINE + 2; fy < 11 * SunShadow::FINE + 1; ++fy) {
+		steepest = std::max(steepest, std::fabs(SunShadow::Fine_Value(f, fx, fy + 1) - SunShadow::Fine_Value(f, fx, fy)));
+		steepest_plain = std::max(steepest_plain, std::fabs(SunShadow::Fine_Value(plain, fx, fy + 1) - SunShadow::Fine_Value(plain, fx, fy)));
+	}
+	Check(std::fabs(steepest - 9.0f * SunShadow::LEVEL_LEPTONS / 4.0f) < 1.0f, "the rock of a mountain slopes evenly from cell to cell");
+	Check(steepest_plain > 1.9f * steepest, "where cliffs of the same heights stand up as walls");
+	// At the mountain's foot the wall stands on the cells' border, as a cliff's does.
+	Check(std::fabs(SunShadow::Fine_Value(f, fx, 14 * SunShadow::FINE + 1) - SunShadow::Fine_Value(plain, fx, 14 * SunShadow::FINE + 1)) < 0.1f, "the ground beside it stays as it is");
+
+	bool same = true;
+	std::vector<uint16_t> texels(static_cast<size_t>(side) * SunShadow::FINE * side * SunShadow::FINE, 0);
+	SunShadow::Build_Fine(f, 0, 0, side, side, texels.data(), side);
+	for (int y = 0; y < side; ++y) {
+		for (int x = 0; x < side; ++x) {
+			uint16_t cell[SunShadow::FINE * SunShadow::FINE];
+			SunShadow::Fine_Cell(f, x, y, cell);
+			for (int k = 0; k < SunShadow::FINE * SunShadow::FINE; ++k) {
+				same = same && cell[k] == texels[(static_cast<size_t>(y) * SunShadow::FINE + static_cast<size_t>(k / SunShadow::FINE)) * side * SunShadow::FINE + static_cast<size_t>(x) * SunShadow::FINE + static_cast<size_t>(k % SunShadow::FINE)];
+			}
+		}
+	}
+	Check(same, "both builders give a mountain the same field");
+
+	// The shadow is as long as the rock is high, and an object on a cell of the block stands on its ground.
+	SunShadow::Fine fine;
+	fine.Side = side;
+	fine.Texels = texels.data();
+	fine.Cells = cells.data();
+	Check(std::fabs(SunShadow::Cell_At(fine, 16.5f, 13.5f) - 2.0f * SunShadow::LEVEL_LEPTONS) < 0.1f, "a cell without rock over it is as high as its ground");
+	Check(SunShadow::Cell_At(fine, 16.5f, 11.5f) > 11.9f * SunShadow::LEVEL_LEPTONS, "without the cells' own heights the rock counts as the ground");
+	fine.Own = own.data();
+	fine.OwnPitch = side;
+	Check(SunShadow::Cell_At(fine, 16.5f, 11.5f) == 2.0f * SunShadow::LEVEL_LEPTONS, "an object in a mountain's cell stands on the cell's own ground");
+	Check(SunShadow::Cell_At(fine, 2.5f, 2.5f) == 2.0f * SunShadow::LEVEL_LEPTONS, "and beside it as ever");
+	SunShadow::State const s = SunShadow::Make_State(true, 0.5f, 1.0f);
+	float const ground = 2.0f * SunShadow::LEVEL_LEPTONS;
+	float reach = 0.0f;			// Cells from the ridge's crest.
+	for (float d = 1.0f; d < 12.0f; d += 0.1f) {
+		if (SunShadow::Ground_Cover(fine, 16.5f, 11.5f - d, ground, s) > 0.5f) {
+			reach = d;
+		}
+	}
+	float const length = SunShadow::Shadow_Length(s, 10.0f * SunShadow::LEVEL_LEPTONS - SunShadow::BIAS) / SunShadow::CELL_LEPTONS;
+	Check(reach > 0.75f * length && reach < 1.1f * length, "its shadow is as long as its rock is high");
+	Check(SunShadow::Ground_Cover(fine, 16.5f, 16.5f, ground, s) == 0.0f, "and falls on the side away from the sun only");
+	Check(SunShadow::Sprite_Deficit(s, fine, 16.5f, 8.5f) > 0.3f && SunShadow::Sprite_Deficit(s, fine, 16.5f, 15.5f) == 0.0f, "a unit behind the mountain is shaded, one before it is not");
+}
+
+
+void Test_Peak_Shadow(void)
+{
+	// A lone peak nine levels high: the sun meets its flanks as squarely as its front, so nothing of its shadow is weakened as a wall's end is.
+	int const side = 32;
+	float const level = SunShadow::LEVEL_LEPTONS * SunShadow::OCC_SCALE;
+	float const ground = 2.0f * SunShadow::LEVEL_LEPTONS;
+	int const rock[3][3] = { { 3, 4, 3 }, { 4, 11, 4 }, { 3, 4, 3 } };		// Levels over the map's zero.
+	std::vector<uint16_t> cells(static_cast<size_t>(side) * side, uint16_t(2.0f * level));
+	for (int j = 0; j < 3; ++j) {
+		for (int i = 0; i < 3; ++i) {
+			cells[static_cast<size_t>(20 + j) * side + static_cast<size_t>(15 + i)] = uint16_t(uint16_t(static_cast<float>(rock[j][i]) * level) | SunShadow::ROCK_MARK);
+		}
+	}
+	SunShadow::Field f;
+	f.W = side;
+	f.H = side;
+	f.Cells = cells.data();
+	f.Marks = true;
+	size_t const pitch = static_cast<size_t>(side) * SunShadow::FINE;
+	std::vector<uint16_t> texels(pitch * pitch, 0);
+	SunShadow::Build_Fine(f, 0, 0, side, side, texels.data(), side);
+	bool same = true;
+	bool marked = true;
+	for (int y = 0; y < side; ++y) {
+		for (int x = 0; x < side; ++x) {
+			uint16_t cell[SunShadow::FINE * SunShadow::FINE];
+			SunShadow::Fine_Cell(f, x, y, cell);
+			bool const on = x >= 15 && x < 18 && y >= 20 && y < 23;
+			bool const far_off = x < 14 || x > 18 || y < 19 || y > 23;
+			for (int k = 0; k < SunShadow::FINE * SunShadow::FINE; ++k) {
+				uint16_t const texel = texels[(static_cast<size_t>(y) * SunShadow::FINE + static_cast<size_t>(k / SunShadow::FINE)) * pitch + static_cast<size_t>(x) * SunShadow::FINE + static_cast<size_t>(k % SunShadow::FINE)];
+				same = same && cell[k] == texel;
+				bool const mark = (texel & SunShadow::ROCK_MARK) != 0;
+				marked = marked && (mark || !on) && (!mark || !far_off);
+			}
+		}
+	}
+	Check(same, "both builders give a mountain's texels the same marks");
+	Check(marked, "which say where the mountain lies");
+
+	SunShadow::Fine fine;
+	fine.Side = side;
+	fine.Texels = texels.data();
+	fine.Cells = cells.data();
+	fine.Marks = true;
+	SunShadow::Fine wall = fine;
+	wall.Marks = false;
+	SunShadow::State const s = SunShadow::Make_State(true, 0.5f, 1.0f);
+	// d cells behind the peak along its shadow, o cells beside the shadow's middle.
+	auto const cover = [&](SunShadow::Fine const & map, float d, float o) {
+		return SunShadow::Ground_Cover(map, 16.5f + 0.2615f * d + o, 21.5f - d, ground, s);
+	};
+	auto const width = [&](SunShadow::Fine const & map, float d) {
+		int n = 0;
+		for (int i = -20; i <= 20; ++i) {
+			n += cover(map, d, 0.1f * static_cast<float>(i)) > 0.5f ? 1 : 0;
+		}
+		return 0.1f * static_cast<float>(n);
+	};
+	Check(width(fine, 2.5f) > 0.9f && width(wall, 2.5f) < 0.7f, "a peak's shadow is as wide as the peak");
+	float rise = 0.0f;
+	for (float o : { -0.5f, -0.4f, -0.3f, 0.3f, 0.4f, 0.5f, 0.6f }) {
+		float last = cover(fine, 1.5f, o);
+		for (int k = 1; k <= 70; ++k) {
+			float const c = cover(fine, 1.5f + 0.05f * static_cast<float>(k), o);
+			rise = std::max(rise, c - last);
+			last = c;
+		}
+	}
+	Check(rise < 0.02f, "and thins out toward its tip without gaps");
+
+	// The kept maps carry the marks as well, and are built anew when a map with mountains follows one without.
+	SunShadow::Ground g;
+	f.Marks = false;
+	g.Update(f, 0, 0, side, side, side);
+	int const builds = g.Rebuilds;
+	Check(!g.Fine_Map().Marks, "a map without mountains has no marks");
+	f.Marks = true;
+	g.Update(f, 0, 0, 0, 0, side);
+	Check(g.Rebuilds == builds + 1 && g.Fine_Map().Marks && g.Texels == texels, "one with mountains builds them");
+	cells[static_cast<size_t>(21) * side + 16] = uint16_t(uint16_t(8.0f * level) | SunShadow::ROCK_MARK);
+	g.Update(f, 16, 21, 17, 22, side);
+	SunShadow::Build_Fine(f, 0, 0, side, side, texels.data(), side);
+	Check(g.Rebuilds == builds + 1 && g.Texels == texels, "and keeps them where a cell changes");
+	float u[16];
+	SunShadow::Pack_Uniforms(s, side, true, u, true);
+	Check(u[0] == 2.0f, "the shader learns of them");
+}
+
+
 void Test_Ground_Maps(void)
 {
 	int const W = 256;
@@ -1034,7 +1200,8 @@ float Deck_Cover_At(SunShadow::Ground const & g, float x, float y, float z, SunS
 
 void Test_Bridge_Geometry(void)
 {
-	SunShadow::State const noon = SunShadow::Make_State(true, 0.5f, 1.0f);
+	SunShadow::State noon = SunShadow::Make_State(true, 0.5f, 1.0f);
+	noon.Shelter = 0.0f;	// What the sun alone casts.
 	Land const land = River();
 	SunShadow::Ground g;
 	g.Update(land.Field(), 0, 0, land.W, land.W, BRIDGE_SIDE);
@@ -1099,6 +1266,35 @@ void Test_Bridge_Geometry(void)
 	Note_Bridge(hidden, BX0, BX1, 0.0f);
 	hidden.Work(land.Field(), 0);
 	Check(Deck_Cover_At(hidden, mid, BY0 - 1.0f, WATER, noon) == 0.0f, "a span under shroud casts nothing");
+}
+
+// What lies under a deck is in its shade even where the sun reaches, whichever way the span runs.
+void Test_Bridge_Shelter(void)
+{
+	SunShadow::State const noon = SunShadow::Make_State(true, 0.5f, 1.0f);
+	SunShadow::State bare = noon;
+	bare.Shelter = 0.0f;
+	Land const land = River();
+	SunShadow::Ground g;
+	g.Update(land.Field(), 0, 0, land.W, land.W, BRIDGE_SIDE);
+	Note_Bridge(g, BX0, BX1, DECK);
+	g.Work(land.Field(), 0);
+	float const mid = 45.5f;
+	float const near_side = BY0 + 3.25f;
+
+	Check(Deck_Cover_At(g, mid, near_side, WATER, bare) < 0.05f && Deck_Cover_At(g, mid, near_side, WATER, noon) > 0.5f, "the water seen under the near side of an east-west span is in its shade");
+	Check(Deck_Cover_At(g, mid, near_side, WATER, noon) <= SunShadow::DECK_SHELTER, "a lighter one than the shadow the sun casts");
+	bool falling = true;
+	float before = Deck_Cover_At(g, mid, near_side, WATER, noon);
+	for (float y = near_side; y < BY0 + 6.0f; y += 0.05f) {
+		float const c = Deck_Cover_At(g, mid, y, WATER, noon);
+		falling = falling && c <= before + 1.0e-4f && before - c < 0.15f;
+		before = c;
+	}
+	Check(falling && Deck_Cover_At(g, mid, BY0 + 4.0f, WATER, noon) == 0.0f && before == 0.0f, "it fades out up to the deck's edge");
+	Check(Deck_Cover_At(g, mid, BY0 - 1.0f, WATER, noon) == Deck_Cover_At(g, mid, BY0 - 1.0f, WATER, bare), "the sun's shadow behind the span stays as it is");
+	Check(Deck_Cover_At(g, mid, BY0 + 1.5f, DECK, noon) == 0.0f && Deck_Cover_At(g, mid, BY0 + 1.5f, DECK - 100.0f, noon) == 0.0f, "deck and girder take none");
+	Check(SunShadow::Sprite_Deficit(noon, g.Fine_Map(), mid, near_side) > 0.2f, "a boat under it does");
 }
 
 void Test_Bridge_Changes(void)
@@ -1381,11 +1577,26 @@ void Test_Penumbra(void)
 	Check(SunShadow::PENUMBRA_MAX + 1.0f <= 6.0f, "the quad's margin (gpusprite.cpp CAST_SHADOW_MARGIN 6) holds the widest edge");
 }
 
+// The factor a 3D vehicle takes for the shade a sprite takes in its pixels.
+void Test_Object_Factor()
+{
+	float rgb[3];
+	SunShadow::Object_Factor(0.0f, 1.0f, rgb);
+	Check(rgb[0] == 1.0f && rgb[1] == 1.0f && rgb[2] == 1.0f, "in the sun it keeps its colour");
+	SunShadow::Object_Factor(0.4f, 0.0f, rgb);
+	Check(std::fabs(rgb[0] - 0.6f) < 1.0e-6f && rgb[1] == rgb[0] && rgb[2] == rgb[0], "in the shadow it loses the deficit, the same in every channel");
+	SunShadow::Object_Factor(0.4f, 1.0f, rgb);
+	Check(rgb[0] < rgb[1] && rgb[1] < rgb[2] && std::fabs(rgb[2] - (1.0f - 0.84f * 0.4f)) < 1.0e-6f, "a snow day's shadow is blue");
+	SunShadow::Object_Factor(0.9f, 0.0f, rgb);
+	Check(rgb[1] == SunShadow::FACTOR_MIN, "it never goes black");
+}
+
 }
 
 int main()
 {
 	Test_State();
+	Test_Object_Factor();
 	Test_Fine_Map();
 	Test_Flat_And_Off();
 	Test_Foot_Line();
@@ -1400,9 +1611,12 @@ int main()
 	Test_Reach();
 	Test_Pack();
 	Test_Cell_Builders();
+	Test_Mountains();
+	Test_Peak_Shadow();
 	Test_Ground_Maps();
 	Test_Ground_Budget();
 	Test_Bridge_Geometry();
+	Test_Bridge_Shelter();
 	Test_Bridge_Changes();
 	Test_Penumbra();
 	Test_Falls();

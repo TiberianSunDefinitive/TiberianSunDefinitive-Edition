@@ -223,6 +223,7 @@ class ConnectionClass
 		virtual int Service_Send_Queue(void);
 		void Send_With_Bundle(SendQueueType * primary);
 		virtual int Service_Receive_Queue(void);
+		bool Make_Room(void);
 
 		/*.....................................................................
 		This routine actually performs a hardware-dependent data send.  It's

@@ -106,12 +106,31 @@ void Test_Peak(void)
 {
 	namespace L = TibGlowLook;
 	Check(TibGlow::Peak(0.0f) == L::DAY && TibGlow::Peak(1.0f) == L::NIGHT, "peak: day and night strengths");
-	Check(TibGlow::Peak(1.0f) > 4.0f * TibGlow::Peak(0.0f), "peak: strong at night, faint by day");
+	Check(TibGlow::Peak(1.0f) > 5.0f * TibGlow::Peak(0.0f), "peak: strong at night, faint by day");
 	// The densest middle at full night, breathing at its height, stays well short of flat white (fs_haze_resolve.sc:
 	// colour x level x breathing x peak, the brightest channel 1).
 	float const top = TibGlow::Peak(1.0f) * (1.0f + L::BREATH) / (1.0f - std::exp(-L::CURVE));
 	std::printf("  brightest glow at full night %.3f\n", top);
 	Check(top < 0.85f, "peak: the densest middle does not clip to white at night");
+}
+
+void Test_Haze_Mix(void)
+{
+	namespace L = TibGlowLook;
+	Check(TibGlow::Haze_Mix(0.0f, 0.0f, 1.0f, 1.0f, 1.0f) == 0.0f, "haze mix: none without density");
+	float const night_gap = TibGlow::Haze_Mix(1.0f, 1.0f, 0.0f, 0.0f, 1.0f);
+	float const night_plume = TibGlow::Haze_Mix(1.0f, 1.0f, 0.85f, 0.70f, 1.0f);
+	std::printf("  night haze mix: clearing %.3f, billowing plume %.3f\n", night_gap, night_plume);
+	Check(night_plume > night_gap * 3.0f, "haze mix: billowing plumes stand out cleanly from clearings");
+	Check(night_plume * TibGlow::Peak(1.0f) * (1.0f + L::BREATH) < 0.85f, "haze mix: billowing night peak stays below white clip");
+	float const day_gap = TibGlow::Haze_Mix(1.0f, 1.0f, 0.0f, 0.0f, 0.0f) * TibGlow::Peak(0.0f);
+	float const day_wisp = TibGlow::Haze_Mix(1.0f, 1.0f, 0.75f, 0.80f, 0.0f) * TibGlow::Peak(0.0f);
+	std::printf("  day haze strength: clearing %.3f, mist wisp %.3f\n", day_gap, day_wisp);
+	Check(day_gap < 0.01f && day_wisp > 0.10f && day_wisp < 0.25f, "haze mix: delicate wisps by day without staining ground");
+	float const rim_flat = TibGlow::Haze_Mix(0.35f, 0.35f, 0.0f, 0.0f, 1.0f);
+	float const rim_lobe = TibGlow::Haze_Mix(0.35f, 0.35f, 0.75f, 0.65f, 1.0f);
+	Check(rim_flat < 0.05f && rim_lobe > rim_flat * 6.0f, "haze mix: field perimeter breaks up into mist lobes");
+	Check(L::WHITEN <= 0.10f, "haze mix: low whitening preserves species colour");
 }
 
 void Test_Sparks(void)
@@ -156,6 +175,7 @@ int main(void)
 	Test_Bell();
 	Test_Level();
 	Test_Peak();
+	Test_Haze_Mix();
 	Test_Sparks();
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;

@@ -30,7 +30,7 @@ public:
 
 	unsigned short *Get_Table(int level)
 	{
-		int shade = level > 0 ? level : 0;
+		int shade = level > 0 ? (level < 2000 ? level : 2000) : 0;		// Every level from 2000 up has the last row.
 		shade = (261 * shade) >> 11;
 		if (shade > 254) {
 			shade = 254;

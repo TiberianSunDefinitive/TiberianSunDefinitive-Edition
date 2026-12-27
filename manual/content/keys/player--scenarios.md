@@ -17,6 +17,6 @@ The value names a HouseType and settles which house the player commands for the 
 
 The lookup accepts either the house's ID or its full name and ignores case.
 
-:::danger[A house the scenario does not contain leaves the player pointer null]
-The houses a mission contains are the first HouseTypes the rules registered, as many of them as the map's `[Houses]` list has entries. When the named house is not among them, the search for it returns nothing and the very next statement writes through the empty result. A name that matches no registered house at all is worse still: rather than being rejected it registers a fresh HouseType, which no scenario can ever contain, so a typo here is enough to end the load in a null write.
+:::caution[The named house has to be one the mission contains]
+The houses a mission contains are the first HouseTypes the rules registered, as many of them as the map's `[Houses]` list has entries. When the named house is not among them, the game reports that it cannot read the scenario, and the mission does not start. A name that matches no registered house is not rejected. It registers a fresh HouseType, which no mission contains, so a typo here has the same result.
 :::

@@ -22,6 +22,8 @@
 #include "tracker.h"
 #include "warhead.h"
 
+#include <algorithm>
+
 
 /// <summary>
 /// Constructs a particle system type with default values.
@@ -89,9 +91,9 @@ bool ParticleSystemTypeClass::Read_INI(CCINIClass const & ini)
 		HoldsWhat = ParticleTypeClass::From_Name(buffer);
 
 		Spawns = ini.Get_Bool(IniName, "Spawns", Spawns);
-		SpawnFrames = ini.Get_Int(IniName, "SpawnFrames", SpawnFrames);
+		SpawnFrames = std::max(1, ini.Get_Int(IniName, "SpawnFrames", SpawnFrames));
 		ParticleCap = ini.Get_Int(IniName, "ParticleCap", ParticleCap);
-		SpawnRadius = ini.Get_Int(IniName, "SpawnRadius", SpawnRadius);
+		SpawnRadius = std::max(0, ini.Get_Int(IniName, "SpawnRadius", SpawnRadius));
 		Slowdown = ini.Get_Float(IniName, "Slowdown", Slowdown);
 		SpawnCutoff = ini.Get_Float(IniName, "SpawnCutoff", SpawnCutoff);
 		SpawnTranslucencyCutoff = ini.Get_Float(IniName, "SpawnTranslucencyCutoff", SpawnTranslucencyCutoff);
@@ -193,6 +195,16 @@ HRESULT STDMETHODCALLTYPE ParticleSystemTypeClass::GetClassID(CLSID * retval)
 	if (retval == NULL) return(E_POINTER);
 	*retval = CLSID_ParticleSystemTypeClass;
 	return(S_OK);
+}
+
+
+// The numbers that divide come back from a save as the rules reader holds them.
+void ParticleSystemTypeClass::Post_Load(void)
+{
+	BASECLASS::Post_Load();
+
+	SpawnFrames = std::max(1, SpawnFrames);
+	SpawnRadius = std::max(0, SpawnRadius);
 }
 
 

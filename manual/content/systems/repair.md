@@ -95,9 +95,7 @@ The one-credit floor pushes the other way on anything cheap with a large strengt
 
 The raw cost is the building's own [`Cost`](/keys/cost/#scope-aircrafttype) less whatever the structure hands out — the cost of its [`FreeUnit`](/keys/freeunit/), and, on the structure that the first entry of [`PadAircraft`](/keys/padaircraft/) docks at, the average cost of the first two pad aircraft unless [`SeparateAircraft=yes`](/keys/separateaircraft/). A construction yard that comes with a free vehicle is therefore cheaper to repair than its listed price implies.
 
-:::danger[Two settings can divide by zero]
-`Strength / RepairStep` is evaluated first and in integers: a `RepairStep` of `0` divides by zero outright, and one larger than the type's `Strength` makes that term zero so the next division crashes the game. `RepairRate * 900` is truncated to an integer and used as a modulus, so any value between zero and `1/900` crashes it as well — and because self-healing uses the same modulus, that second crash reaches every object with `SelfHealing=yes`, not only structures.
-:::
+A `RepairStep` larger than the type's `Strength` repairs the structure in one step, at `RepairPercent` of its raw cost. A `RepairStep` of `0` restores nothing to a structure, and every step is still charged. A `RepairRate` below `1/900` counts as one frame, so a structure under the wrench and an object with `SelfHealing=yes` both step on every frame.
 
 ### What stops a repair
 
@@ -116,11 +114,9 @@ A limpet mine is not one of them. The mark survives the repair, so a mined struc
 
 [`UnitRepair=yes`](/keys/unitrepair/) makes a building answer the docking request, offer the player's move-onto-the-pad cursor, and run the repair cycle. [`RepairBay`](/keys/repairbay/) names the single BuildingType that a repair order steers toward. They are read independently and can name different things.
 
-A `RepairBay` type without `UnitRepair=yes` refuses every docking request, and a vehicle ordered to repair keeps retrying the search for as long as its house owns one of them. A depot that `RepairBay` does not name still serves anything that reaches it, but no repair order will ever send a vehicle there.
+A `RepairBay` type without `UnitRepair=yes` refuses every docking request. A vehicle whose repair order finds no building retries the search for as long as its house or an ally owns a working `UnitRepair=yes` building, and gives the order up when there is none. A depot that `RepairBay` does not name still serves anything that reaches it, but no repair order will ever send a vehicle there.
 
-:::danger[`RepairBay` must name a building type]
-With no `RepairBay=` in the rules the setting names no building type at all, and neither the docking-bay search nor the ownership count behind it checks that before using the name. Any vehicle that takes the repair order crashes the game, including a computer harvester that has run out of Tiberium and heads for the pad to be sold.
-:::
+With no `RepairBay=` in the rules a repair order never finds a building, and only the routes below that go by `UnitRepair` lead to a pad.
 
 ### Reaching the pad
 
@@ -130,7 +126,7 @@ Five routes end on a pad, and they do not agree about which of the two settings 
 | --- | --- | --- |
 | Player moves a vehicle onto a depot | `UnitRepair` | The building is allied, idle, and holds nothing; damage is not required |
 | Player sends an aircraft in | `UnitRepair` or a helipad | The building is idle and holds nothing |
-| Repair order | `RepairBay` | The nearest building of exactly that type that answers, own house or allied, in the same [movement zone](/glossary/#movement-zone) as the cell the vehicle is heading for. The scan runs at all only while the vehicle's own house owns one of the type. A building carrying its house's [primary-factory flag](/systems/production/#the-primary-factory) is taken whatever its distance, and its own distance then becomes the figure to beat, so it displaces every building scanned before it and is displaced in turn by any building scanned after it that is strictly nearer. Which of them the scan reaches first follows the order the engine holds its buildings in, which nothing on the map shows. A depot carries that flag only if its type also produces something |
+| Repair order | `RepairBay` | The nearest building of exactly that type that answers, own house or allied, in the same [movement zone](/glossary/#movement-zone) as the cell the vehicle is heading for. A building carrying its house's [primary-factory flag](/systems/production/#the-primary-factory) is taken whatever its distance, and its own distance then becomes the figure to beat, so it displaces every building scanned before it and is displaced in turn by any building scanned after it that is strictly nearer. Which of them the scan reaches first follows the order the engine holds its buildings in, which nothing on the map shows. A depot carries that flag only if its type also produces something |
 | Computer vehicle, every 16 frames | `UnitRepair` | Own house only, below maximum strength, on guard or guard-area duty, not a harvester or weeder, within twenty cell diagonals of the building — a little over 28 cells |
 | Computer aircraft | `RepairBay` | At or below [`ConditionYellow`](/keys/conditionyellow/) with at least 100 credits in hand, a floor fixed in the engine |
 
@@ -186,10 +182,10 @@ The building's own answer to the request needs **all of**, in this order:
 - its [`Ammo`](/keys/ammo/) pool is not zero;
 - it is not already running the service mission for somebody else.
 
-Admission then spends one point of that pool.
+Admission to an armory then spends one point of that pool, and so does admission to a hospital whose `Ammo` is above zero.
 
-:::danger[A building with no `Ammo` serves exactly one visitor]
-An unset ammunition pool is `-1`, which passes the non-zero test. The decrement on the first admission takes it to `-2` and the clamp that follows pins it at `0`, and the instant restock that refills every other building's ammunition explicitly skips hospitals and armories. The building then refuses everyone for the rest of the match. Give a hospital or an armory an explicit `Ammo` count equal to the number of visits it should ever serve.
+:::caution[An armory with no `Ammo` serves exactly one visitor]
+An unset ammunition pool is `-1`, which passes the non-zero test. The first admission to an armory takes it to `0`, and the instant restock that refills every other building's ammunition explicitly skips hospitals and armories. The armory then refuses everyone for the rest of the match. Give an armory an explicit `Ammo` count equal to the number of visits it should ever serve. A hospital with no `Ammo` treats visitors without limit.
 :::
 
 A hospital heals on the infantry figures: [`IRepairStep`](/keys/irepairstep/) strength per step and no charge at all, because infantry replace the credit formula with zero rather than paying what a vehicle would. Each count of `IRepairRate * 900` buys one step, the count advances once per frame, and the occupant is released once it reaches maximum strength. An occupant that turns out to need nothing is released at the first count, having still spent the admission point.

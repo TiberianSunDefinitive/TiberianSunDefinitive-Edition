@@ -7,7 +7,7 @@ when_omitted:
   value: "400"
 ---
 
-The figure is in leptons, with 256 to a cell, and it is the flight level a jumpjet takes off toward and travels at. Two places soften it: a jumpjet closing to within one cell of a destination it has nothing left to shoot at drops to three quarters of the figure, and one settling onto its landing spot drops to nothing.
+The figure is in leptons, with 256 to a cell, and it is the flight level a jumpjet takes off toward and travels at. Two places soften it: a jumpjet closing to within one cell of a destination it has nothing left to shoot at drops to three quarters of the figure, and one settling onto its landing spot drops to nothing. A figure below `1` counts as `1`.
 
 ```ini title="rules.ini"
 [JumpjetControls]

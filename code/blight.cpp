@@ -33,6 +33,7 @@
 #include "inline.h"
 #include "light.h"
 #include "logic.h"
+#include "maprules.h"
 #include "mouse.h"
 #include "ovrlight.h"
 #include "renderinterp.h"
@@ -465,7 +466,10 @@ void BuildingLightClass::AI(void)
 
 			if (found) {
 				owner_building->Tag->Spring(TEVENT_ENEMY_IN_SPOTLIGHT, owner_building);
-				owner_building->Tag->Spring(TEVENT_ENEMY_IN_SPOTLIGHT_REPEATING, owner_building);
+				// The first event may have used the tag up.
+				if (owner_building->Tag != NULL) {
+					owner_building->Tag->Spring(TEVENT_ENEMY_IN_SPOTLIGHT_REPEATING, owner_building);
+				}
 			}
 		}
 	}
@@ -763,7 +767,7 @@ int BuildingLightClass::Sweep_Stage(void) const
 	if (dist < radius) {
 		return(0);
 	}
-	return((dist - radius) / ((Rule->SpotlightMovementRadius - radius) / 10));
+	return((dist - radius) / MapRules::Divisor((Rule->SpotlightMovementRadius - radius) / 10));
 }
 
 

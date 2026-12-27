@@ -7,16 +7,14 @@ when_omitted:
   note: The read passes the current setting through, and the generator's settings outlive one map, so an omitted assignment keeps whatever the last map built in this session left behind.
 ---
 
-What the figure buys depends on the biome. Tundra and taiga get rural settlements: a road junction on open ground with room around it, a handful of civilian buildings along the roads and a few civilian vehicles. Temperate, desert and mutated get full urban areas instead, each a paved district grown out from a cell with its own road network, buildings and traffic. [Map seed files](/formats/map-seed/) covers the section it is written in.
+What the figure buys depends on the biome. Tundra, taiga and Pacific Northwest get rural settlements: a road junction on open ground with room around it, a handful of civilian buildings along the roads and a few civilian vehicles. Temperate, desert and mutated get urban areas as well, each a paved district grown out from a cell with its own road network, buildings and traffic. There the figure is the chance in a hundred that a settlement is an urban area. [Map seed files](/formats/map-seed/) covers the section it is written in.
 
 ```ini title="map seed file"
 [RandomMap]
 Biome=2
-UrbanPresence=3
+UrbanPresence=40
 ```
 
-At `0` nothing is placed at all. Each further point asks for two more rural settlements or three more urban areas, but the pass gives up after ten attempts however many were asked for, and an attempt that finds nowhere suitable is spent all the same.
+At `0` nothing is placed at all. On tundra and taiga the pass makes one attempt at a settlement for every three points, ten at `30`, and one more for every seven points after that, twenty at `100`; an attempt that finds nowhere suitable is spent all the same. On the other biomes the figure asks for one settlement from `2`, two from `35` and three from `68`, with ten attempts to place them, and it is also the chance in a hundred that a settlement is a paved district rather than a village on a dirt road; Pacific Northwest has only villages. On a [large map](/systems/map-generation/#huge-gigantic-and-colossal-maps) the settlements and the attempts grow with the area.
 
-:::caution[Only the bottom of the range does anything]
-Because of the ten-attempt ceiling, the figure stops making a difference once the number asked for passes ten: on tundra and taiga that happens at `5`, and on the other three biomes at `4`. Every figure from there to `100` builds the same map. The map generator dialog offers the whole range as a slider regardless.
-:::
+On a mirrored map every settlement stands once on each part, so the number is rounded to whole sets: at least one from `1` up, and two pairs from `68` on a map mirrored between two parts.

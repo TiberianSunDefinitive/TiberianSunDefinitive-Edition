@@ -4,7 +4,7 @@ summary: How many of each restricted type a mission's dropship loadout may hold.
 see_also: [AllowableUnits, StartingDropships]
 when_omitted:
   kind: computed
-  note: "Roughly half the missing numbers: the padding loop re-reads both list lengths on every turn, so it closes only half the gap between the two, and the pairing lookup then reads past the end of the shorter list for every name beyond it."
+  note: "`-1` for every type named in `AllowableUnits`."
 ---
 
 ```ini title="map file"
@@ -21,7 +21,7 @@ Each number pairs by position with the name at the same place in [`AllowableUnit
 | `0` | The type is dropped from the cameo list and cannot be loaded at all |
 | Positive | The type is offered until that many have been taken aboard, then its cameo stops responding |
 
-A list shorter than its companion is padded with `-1`, but the padding closes only half the gap — three names and no numbers leave two numbers behind. Every name past the end of the number list is then paired against whatever lies beyond it in memory. A longer list keeps its extra numbers, and they pair with nothing and do nothing.
+A list shorter than its companion is padded with `-1`. A longer list keeps its extra numbers, and they pair with nothing and do nothing.
 
 :::caution[A mismatched pair silently shifts every later limit]
 Nothing checks that the two lists describe the same units. Writing them in a different order, or dropping a name and leaving its number in place, quietly applies each remaining limit to whichever type now sits at that position.

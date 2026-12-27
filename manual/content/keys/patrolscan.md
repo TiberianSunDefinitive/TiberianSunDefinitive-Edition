@@ -11,6 +11,4 @@ The value is given in minutes and turned into a whole number of frames, so the d
 
 The interval is measured against the game frame rather than against each team's own clock, so every patrolling team in the scenario scans on the same frames.
 
-:::danger[An interval shorter than one frame divides by zero]
-The frame counter is divided by the interval without any check that the interval is at least one. `PatrolScan=0`, and any value smaller in magnitude than `1/900`, which is about `0.0011`, leaves it at zero once multiplied out and truncated, and the first team to reach a Patrol mission divides by zero.
-:::
+An interval shorter than one frame makes the leader scan on every frame. That is the case for `PatrolScan=0` and for any value smaller in magnitude than `1/900`, which is about `0.0011`.

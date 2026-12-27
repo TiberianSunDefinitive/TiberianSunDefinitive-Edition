@@ -34,6 +34,15 @@ namespace WaterGlint
 	constexpr float BAND_MEAN = 0.50f;
 	constexpr float BAND_NARROW = 1.1f;		// Fall-off across the band, per squared half view.
 
+	// Virtual telephoto camera basis for water light diffusion (ground axes: x right, y toward viewer, z up).
+	// Angled gently toward the sun-arc azimuth so the diffused swath sweeps naturally across the viewport by hour.
+	constexpr float DIFF_FOV_Y = 0.40f;
+	constexpr float DIFF_ASPECT_SCALE = 0.68f;
+	constexpr float DIFF_ASPECT_MAX = 1.18f;
+	constexpr float DIFF_VIEW_0[3] = { 0.382f, 0.806f, 0.452f };
+	constexpr float DIFF_RIGHT[3] = { 0.9036f, -0.4283f, 0.0f };
+	constexpr float DIFF_UP[3] = { -0.1935f, -0.4084f, 0.8921f };
+
 	struct Input
 	{
 		bool Hourly = false;		// The hour table runs; without it everything is as at noon.
@@ -60,6 +69,8 @@ namespace WaterGlint
 		float PathStrength = 0.0f;	// ... and its strength, Gain included.
 		float Cover = 1.0f;			// Weather's factor on both.
 		float Band = 0.0f;			// Strength of the light path's band.
+		float SunUp = 1.0f;			// Smooth solar presence 0 .. 1 for water light diffusion (1 from 06:00 through 18:00).
+		float MoonStrength = 0.0f;	// Lunar diffusion strength 0 .. 1 (0 by day, new moon, or when set).
 	};
 
 	inline float Smooth(float e0, float e1, float x)
@@ -147,8 +158,10 @@ namespace WaterGlint
 		Look look;
 		float const night = std::clamp(in.Night, 0.0f, 1.0f);
 		float const lit = std::clamp(in.MoonLight, 0.0f, 1.0f);
+		look.SunUp = Smooth(0.08f, 0.48f, 1.0f - night);
 		if (!in.Hourly) {
 			look.PathStrength = moon_gain * lit * night;
+			look.MoonStrength = moon_gain * lit * Smooth(0.65f, 0.95f, night);
 			return(look);
 		}
 		float const sun_arc = (in.Hour - 12.0f) / ARC_HOURS;
@@ -157,9 +170,32 @@ namespace WaterGlint
 		look.Sparkle = Sparkle_Lobe(sun_arc);
 		look.Path = Path_Lobe((moon > sun) ? (Moon_Age(in.Hour, in.Phase) - 6.0f) / ARC_HOURS : sun_arc);
 		look.PathStrength = std::max(sun, moon) * look.Path.Gain;
+		look.MoonStrength = moon;
 		look.Cover = Cover(in.Weather);
 		look.Band = BAND;
 		return(look);
+	}
+
+	// Virtual telephoto camera ray (surface to eye) matching water_common.sh Wc_Iso_View.
+	inline void View_Dir(float vp_x, float vp_y, float fov_y, float aspect, float out[3])
+	{
+		float const fov_x = fov_y * std::min(std::clamp(aspect, 0.75f, 2.2f) * DIFF_ASPECT_SCALE, DIFF_ASPECT_MAX);
+		out[0] = DIFF_VIEW_0[0] - vp_x * fov_x * DIFF_RIGHT[0] + vp_y * fov_y * DIFF_UP[0];
+		out[1] = DIFF_VIEW_0[1] - vp_x * fov_x * DIFF_RIGHT[1] + vp_y * fov_y * DIFF_UP[1];
+		out[2] = DIFF_VIEW_0[2] - vp_x * fov_x * DIFF_RIGHT[2] + vp_y * fov_y * DIFF_UP[2];
+		float const len = std::max(std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]), 1.0e-9f);
+		out[0] /= len;
+		out[1] /= len;
+		out[2] /= len;
+	}
+
+	// Normalized Trowbridge-Reitz GGX lobe matching water_common.sh Wc_Ggx.
+	inline float Ggx_Norm(float ndh, float alpha)
+	{
+		float const a2 = alpha * alpha;
+		float const d = ndh * ndh * (a2 - 1.0f) + 1.0f;
+		float const r = a2 / std::max(d, 1.0e-5f);
+		return(r * r);
 	}
 
 	// The light's direction over a view whose half width and half height both count as 1 (unit; x right, y down).

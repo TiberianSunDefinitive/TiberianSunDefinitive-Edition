@@ -13,10 +13,8 @@ when_omitted:
 Theater=SNOW
 ```
 
-The theater is settled before any of the map's contents are read, because it decides which tile, art and palette archives are mounted for the whole load. Two are registered, `TEMPERATE` and `SNOW`, and the match ignores case. Beyond the artwork it also gates the snow-only behavior in the simulation, so [`IceGrowthEnabled`](/keys/icegrowthenabled/) does nothing on a temperate map.
+The theater is settled before any of the map's contents are read, because it decides which tile, art and palette archives are mounted for the whole load. Three are registered, `TEMPERATE`, `SNOW` and `PACIFICNW` (Pacific Northwest), and the match ignores case. Beyond the artwork it also gates the snow-only behavior in the simulation, so [`IceGrowthEnabled`](/keys/icegrowthenabled/) does nothing outside the snow theater.
 
 Unlike the rest of the scenario's settings, this one lives in the map's `[Map]` section.
 
-:::danger[An unrecognized theater name is used as an index anyway]
-A name matching neither registered theater resolves to "no theater", which is stored as `-1`. That value is then used unchecked to look up the archive names, reading in front of the table instead of inside it and handing whatever it finds to the archive loader.
-:::
+A map that names any other theater does not load. The game reports that the map's data is damaged. A map with `PACIFICNW` is refused with a message, and left off the multiplayer map lists, where [a file of that theater](/formats/theater-control/) is missing.

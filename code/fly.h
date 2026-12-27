@@ -44,6 +44,7 @@ enum ImpactType {
 
 class DirType;
 class BuildingClass;
+class CRCEngine;
 
 /****************************************************************************
 **	Flying objects are handled by this class definition.
@@ -63,6 +64,7 @@ class FlyLocomotionClass : public LocomotionClass
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
+		void Compute_CRC(CRCEngine & crc) const;
 
 		virtual boolean STDMETHODCALLTYPE Is_Moving(void) override;
 		virtual boolean STDMETHODCALLTYPE Is_Moving_Now(void) override;
@@ -104,6 +106,7 @@ class FlyLocomotionClass : public LocomotionClass
 		void Land(void);
 		bool Is_In_Flight(void);
 		bool Is_Landing_Now(void) const { return(IsLanding); }
+		bool Is_Taking_Off_Now(void) const { return(IsTakingOff); }
 		void Tumble(void);
 		bool Needs_To_Land(void);
 		bool Hold_Hover(void);
@@ -112,6 +115,13 @@ class FlyLocomotionClass : public LocomotionClass
 		bool Is_HTOL_Craft(void) const;
 		HTOLPhaseType HTOL_Phase(void) const { return(HTOLPhase); }
 		bool Is_HTOL_Orbiting(void) const { return(HTOLOrbiting); }
+		bool Flight_Dynamics_Active(void) const;
+		int Vel_X_Q8(void) const { return(VelX_Q8); }
+		int Vel_Y_Q8(void) const { return(VelY_Q8); }
+		int Vel_Z_Q8(void) const { return(VelZ_Q8); }
+		bool Has_Flight_Vel(void) const { return(HasFlightVel); }
+		double Current_Speed_Frac(void) const { return(CurrentSpeed); }
+		double Target_Speed_Frac(void) const { return(TargetSpeed); }
 		void Begin_Airstrip_Approach(BuildingClass * strip);
 		void Begin_HTOL_Orbit(Coord const & anchor);
 		void Clear_HTOL_Orbit(void);
@@ -200,4 +210,18 @@ class FlyLocomotionClass : public LocomotionClass
 		int HTOLThresholdOffset;
 		bool HTOLPatternLeft;
 		bool HTOLOrbiting;
+
+		/*
+		 * Experimental deterministic Q8 flight dynamics state (flightdynamics.h),
+		 * saved with SaveStamps::Flight_Dynamics.
+		 */
+		int VelX_Q8;
+		int VelY_Q8;
+		int VelZ_Q8;
+		int RemX_Q8;
+		int RemY_Q8;
+		int RemZ_Q8;
+		unsigned short PrevFacing16;
+		signed char CrashBankSign;
+		bool HasFlightVel;
 };

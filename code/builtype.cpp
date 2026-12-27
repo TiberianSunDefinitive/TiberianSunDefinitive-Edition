@@ -66,8 +66,10 @@
 #include "_rules.h"
 #include "_theater.h"
 #include "airctype.h"
+#include "artfile.h"
 #include "bsurface.h"
 #include "building.h"
+#include "dambreakmath.h"
 #include "bullettype.h"
 #include "ccfile.h"
 #include "cell.h"
@@ -94,8 +96,11 @@
 #include "shapeset.h"
 #include "sun.h"
 #include "swizzle.h"
+#include "tc_engine_glue.h"
+#include "tiberium.h"
 #include "tracker.h"
 #include "unittype.h"
+#include "vanimtype.h"
 #include "warhead.h"
 #include "weapon.h"
 
@@ -113,6 +118,7 @@ BSurface * CloakingSurface;
 /// </summary>
 static void Free_Demand_Loaded_Shape(void const *& data)
 {
+	Tc32_On_Shp_Freed(data);
 	delete [] (char *)data;
 	data = NULL;
 }
@@ -139,7 +145,13 @@ Cell const BuildingTypeClass::OccupyLists[BSIZE_COUNT][24] = {
 	/* BSIZE_44,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(0,2),Cell(1,2),Cell(2,2),Cell(3,2),Cell(0,3),Cell(1,3),Cell(2,3),Cell(3,3),REFRESH_EOL },
 	/* BSIZE_34,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(0,1),Cell(1,1),Cell(2,1),Cell(0,2),Cell(1,2),Cell(2,2),Cell(0,3),Cell(1,3),Cell(2,3),REFRESH_EOL },
 	/* BSIZE_64,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),Cell(4,0),Cell(5,0),Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(4,1),Cell(5,1),Cell(0,2),Cell(1,2),Cell(2,2),Cell(3,2),Cell(4,2),Cell(5,2),Cell(1,3),Cell(2,3),Cell(3,3),REFRESH_EOL },
-	/* BSIZE_00,	*/ { REFRESH_EOL }
+	/* BSIZE_00,	*/ { REFRESH_EOL },
+	/* BSIZE_24,	*/ { Cell(0,0),Cell(1,0),Cell(0,1),Cell(1,1),Cell(0,2),Cell(1,2),Cell(0,3),Cell(1,3),REFRESH_EOL },
+	/* BSIZE_41,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),REFRESH_EOL },
+	/* BSIZE_52,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),Cell(4,0),Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(4,1),REFRESH_EOL },
+	/* BSIZE_62,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),Cell(4,0),Cell(5,0),Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(4,1),Cell(5,1),REFRESH_EOL },
+	/* BSIZE_72,	*/ { Cell(0,0),Cell(1,0),Cell(2,0),Cell(3,0),Cell(4,0),Cell(5,0),Cell(6,0),Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(4,1),Cell(5,1),Cell(6,1),REFRESH_EOL },
+	/* BSIZE_27,	*/ { Cell(0,0),Cell(1,0),Cell(0,1),Cell(1,1),Cell(0,2),Cell(1,2),Cell(0,3),Cell(1,3),Cell(0,4),Cell(1,4),Cell(0,5),Cell(1,5),Cell(0,6),Cell(1,6),REFRESH_EOL }
 };
 
 
@@ -165,7 +177,13 @@ Cell const BuildingTypeClass::ExitLists[BSIZE_COUNT][30] = {
 	/* BSIZE_44,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(3,-1),Cell(4,-1),Cell(-1,4),Cell(0,4),Cell(1,4),Cell(2,4),Cell(3,4),Cell(4,4),Cell(-1,0),Cell(-1,1),Cell(-1,2),Cell(-1,3),Cell(-1,4),Cell(4,0),Cell(4,1),Cell(4,2),Cell(4,3),Cell(4,4),REFRESH_EOL },
 	/* BSIZE_34,	*/	{ Cell(0,4),Cell(1,4),Cell(2,4),Cell(-1,4),Cell(3,4),Cell(-1,2),Cell(3,2),Cell(-1,1),Cell(3,1),Cell(-1,0),Cell(3,0),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(-1,-1),Cell(3,-1),REFRESH_EOL },
 	/* BSIZE_64,	*/	{ Cell(2,-1),REFRESH_EOL },
-	/* BSIZE_00,	*/	{ REFRESH_EOL }
+	/* BSIZE_00,	*/	{ REFRESH_EOL },
+	/* BSIZE_24,	*/	{ Cell(0,4),Cell(1,4),Cell(-1,4),Cell(2,4),Cell(-1,3),Cell(2,3),Cell(-1,2),Cell(2,2),Cell(-1,1),Cell(2,1),Cell(-1,0),Cell(2,0),Cell(0,-1),Cell(1,-1),Cell(-1,-1),Cell(2,-1),REFRESH_EOL },
+	/* BSIZE_41,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(3,-1),Cell(4,-1),Cell(-1,0),Cell(4,0),Cell(-1,1),Cell(0,1),Cell(1,1),Cell(2,1),Cell(3,1),Cell(4,1),REFRESH_EOL },
+	/* BSIZE_52,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(3,-1),Cell(4,-1),Cell(5,-1),Cell(-1,0),Cell(5,0),Cell(-1,1),Cell(5,1),Cell(-1,2),Cell(0,2),Cell(1,2),Cell(2,2),Cell(3,2),Cell(4,2),Cell(5,2),REFRESH_EOL },
+	/* BSIZE_62,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(3,-1),Cell(4,-1),Cell(5,-1),Cell(6,-1),Cell(-1,0),Cell(6,0),Cell(-1,1),Cell(6,1),Cell(-1,2),Cell(0,2),Cell(1,2),Cell(2,2),Cell(3,2),Cell(4,2),Cell(5,2),Cell(6,2),REFRESH_EOL },
+	/* BSIZE_72,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(3,-1),Cell(4,-1),Cell(5,-1),Cell(6,-1),Cell(7,-1),Cell(-1,0),Cell(7,0),Cell(-1,1),Cell(7,1),Cell(-1,2),Cell(0,2),Cell(1,2),Cell(2,2),Cell(3,2),Cell(4,2),Cell(5,2),Cell(6,2),Cell(7,2),REFRESH_EOL },
+	/* BSIZE_27,	*/	{ Cell(-1,-1),Cell(0,-1),Cell(1,-1),Cell(2,-1),Cell(-1,0),Cell(2,0),Cell(-1,1),Cell(2,1),Cell(-1,2),Cell(2,2),Cell(-1,3),Cell(2,3),Cell(-1,4),Cell(2,4),Cell(-1,5),Cell(2,5),Cell(-1,6),Cell(2,6),Cell(-1,7),Cell(0,7),Cell(1,7),Cell(2,7),REFRESH_EOL }
 };
 
 
@@ -191,7 +209,13 @@ int BuildingTypeClass::SizeWidth[BSIZE_COUNT] = {
 	4,
 	3,
 	6,
-	0
+	0,
+	2,
+	4,
+	5,
+	6,
+	7,
+	2
 };
 
 
@@ -217,7 +241,13 @@ int BuildingTypeClass::SizeHeight[BSIZE_COUNT] = {
 	4,
 	4,
 	4,
-	0
+	0,
+	4,
+	1,
+	2,
+	2,
+	2,
+	7
 };
 
 
@@ -373,6 +403,23 @@ void BuildingTypeClass::Read_Proximity_Mine(CCINIClass const & ini)
 }
 
 
+void BuildingTypeClass::Read_Multi_Dock(CCINIClass const & ini)
+{
+	NumberOfDocks = MultiDock::Clamp_Capacity(ini.Get_Int(Name(), "NumberOfDocks", NumberOfDocks));
+	DockingOffsets[0] = ini.Get_Point(Name(), "DockingOffset0", DockingOffsets[0]);
+	DockingOffsets[1] = ini.Get_Point(Name(), "DockingOffset1", DockingOffsets[1]);
+	DockingOffsets[2] = ini.Get_Point(Name(), "DockingOffset2", DockingOffsets[2]);
+	DockingOffsets[3] = ini.Get_Point(Name(), "DockingOffset3", DockingOffsets[3]);
+	DockingOffsets[4] = ini.Get_Point(Name(), "DockingOffset4", DockingOffsets[4]);
+	DockingOffsets[5] = ini.Get_Point(Name(), "DockingOffset5", DockingOffsets[5]);
+	DockingOffsets[6] = ini.Get_Point(Name(), "DockingOffset6", DockingOffsets[6]);
+	DockingOffsets[7] = ini.Get_Point(Name(), "DockingOffset7", DockingOffsets[7]);
+	IsAerialRefinery = ini.Get_Bool(Name(), "AerialRefinery", IsAerialRefinery);
+	DockingAltitude = std::max(0, ini.Get_Int(Name(), "DockingAltitude", DockingAltitude));
+	IsFreeUnitOnCapture = ini.Get_Bool(Name(), "FreeUnitOnCapture", IsFreeUnitOnCapture);
+}
+
+
 /***********************************************************************************************
  * BuildingTypeClass::BuildingTypeClass -- This is the constructor for the building types.     *
  *                                                                                             *
@@ -489,6 +536,7 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	PaveMaxSpan(16),
 	PaveSlopeSpan(4),
 	IsPaveRemove(false),
+	LeaveRubble(false),
 	GateUpSound(VOC_NONE),
 	GateDownSound(VOC_NONE),
 	IsEMPulseCannon(false),
@@ -510,6 +558,10 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	GateStages(9),
 	PowersUpToLevel(-1),
 	VoxelBarrelScale(1.0),
+	VoxelBarrelOffsetToPitchPivotPoint(Point3D(0, 0, 0)),
+	VoxelBarrelOffsetToRotatePivotPoint(Point3D(0, 0, 0)),
+	VoxelBarrelOffsetToBuildingPivotPoint(Point3D(0, 0, 0)),
+	VoxelBarrelOffsetToBarrelEnd(Point3D(0, 0, 0)),
 	TurretChargeAnimRate(3),
 	StartPitch(DIR_E),
 	IsLimpetMine(false),
@@ -809,7 +861,7 @@ void BuildingTypeClass::Init(TheaterType theater)
 		if (classptr->IsTheater) {
 
 			if (!classptr->IsDemandLoad) {
-				_makepath(fullname, NULL, NULL, classptr->Graphic_Name(), Theaters[theater].Suffix);
+				_makepath(fullname, NULL, NULL, classptr->Graphic_Name(), Theater_Art_Suffix(classptr->Graphic_Name(), theater));
 				classptr->ImageData = MFCD::Retrieve(fullname);
 			} else {
 				if (classptr->ImageData != NULL) {
@@ -822,7 +874,7 @@ void BuildingTypeClass::Init(TheaterType theater)
 			**	data at this time as well.
 			*/
 			if (!classptr->IsDemandLoadBuildup) {
-				_makepath(fullname, NULL, NULL, classptr->BuildupFilename, Theaters[theater].Suffix);
+				_makepath(fullname, NULL, NULL, classptr->BuildupFilename, Theater_Art_Suffix(classptr->BuildupFilename, theater));
 				classptr->BuildupData = MFCD::Retrieve(fullname);
 			} else {
 				if (classptr->BuildupData != NULL) {
@@ -1013,10 +1065,10 @@ int BuildingTypeClass::Raw_Cost(void) const
 {
 	int cost = BASECLASS::Raw_Cost();
 
-	if (this == Rule->PadAircraft[0]->Dock[0] && !Rule->IsSeparate) {
-		cost -= (Rule->PadAircraft[0]->Raw_Cost() + Rule->PadAircraft[1]->Raw_Cost())/2;
+	if (!Rule->IsSeparate && Rule->PadAircraft.Count() > 0 && Rule->PadAircraft[0]->Dock.Count() > 0 && this == Rule->PadAircraft[0]->Dock[0]) {
+		cost -= (Rule->PadAircraft[0]->Raw_Cost() + Rule->PadAircraft.Pick(1)->Raw_Cost())/2;
 	}
-	if (FreeUnit != NULL) {
+	if (FreeUnit != NULL && !IsFreeUnitOnCapture && !IsAerialRefinery) {
 		cost -= FreeUnit->Raw_Cost();
 		cost = std::max(cost, 0);
 	}
@@ -1053,10 +1105,10 @@ int BuildingTypeClass::Purchase_Cost_Of(HouseClass * house) const
 {
 	int cost = BASECLASS::Cost_Of(house);
 
-	if (this == Rule->PadAircraft[0]->Dock[0] && !Rule->IsSeparate) {
-		cost += (Rule->PadAircraft[0]->Cost_Of(house) + Rule->PadAircraft[1]->Cost_Of(house))/2;
+	if (!Rule->IsSeparate && Rule->PadAircraft.Count() > 0 && Rule->PadAircraft[0]->Dock.Count() > 0 && this == Rule->PadAircraft[0]->Dock[0]) {
+		cost += (Rule->PadAircraft[0]->Cost_Of(house) + Rule->PadAircraft.Pick(1)->Cost_Of(house))/2;
 	}
-	if (FreeUnit != NULL) {
+	if (FreeUnit != NULL && !IsFreeUnitOnCapture && !IsAerialRefinery) {
 		cost += FreeUnit->Cost_Of(house);
 		cost = std::max(cost, 0);
 	}
@@ -1097,7 +1149,7 @@ int BuildingTypeClass::Flush_For_Placement(Cell const & cell, HouseClass * house
 				if (cptr.Overlay != OVERLAY_NONE && PowersUpBuilding.empty() && (this != Rule->WallTower || cptr.Overlay != OVERLAY_BRICK_WALL)) {
 					return(2);
 				}
-				ObjectClass * occupier = cptr.Cell_Occupier();
+				ObjectClass * occupier = cptr.Cell_Solid_Occupier();
 				if (occupier != NULL) {
 					if (occupier->RTTI == RTTI_TERRAIN) {
 						return(2);
@@ -1142,10 +1194,15 @@ void const * BuildingTypeClass::Get_Image_Data(void) const
 {
 	if (ImageData == NULL && IsDemandLoad) {
 		if (TheaterImageFile[0] != '\0') {
-			CCFileClass file(TheaterImageFile);
+			ArtFileClass file(TheaterImageFile);
 			(void *&)ImageData = Load_Alloc_Data(file);
 			if (ImageData != NULL) {
 				GpuMaterial_On_Shp_Retrieved(TheaterImageFile, ImageData);	// Baked maps by file name (loose art: LOOSE.MATP).
+				Tc32_On_Shp_Demand_Loaded(TheaterImageFile, ImageData);
+				// The map's own water runs up to the dam's wall, in place of the river painted at its foot.
+				if (IniName == "CTDAM" && DamBreakMath::Dry_Picture(static_cast<uint8_t *>(const_cast<void *>(ImageData)), static_cast<size_t>(file.Size()))) {
+					DebugString("%s: painted river taken out of its picture\n", Name());
+				}
 			} else {
 				char temperate[MAX_PATH];
 				temperate[0] = '\0';
@@ -1247,19 +1304,9 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 		BibShape = (ShapeSet const *)Retrieve_With_Temperate_Fallback(fullname, theater);
 	}
 
-	char ext[16];
 	ArtINI.Get_String(Graphic_Name(), "Image", "", buffer, sizeof(buffer));
-	if (!IsTheater || theater == THEATER_NONE) {
-		strcpy(ext, ".SHP");
-	} else {
-		strcpy(ext, Theaters[theater].Suffix);
-	}
-
-	if (strlen(buffer)) {
-		_makepath(fullname, NULL, NULL, buffer, ext);
-	} else {
-		_makepath(fullname, NULL, NULL, Graphic_Name(), ext);
-	}
+	char const * const image = strlen(buffer) ? buffer : Graphic_Name();
+	_makepath(fullname, NULL, NULL, image, (!IsTheater || theater == THEATER_NONE) ? ".SHP" : Theater_Art_Suffix(image, theater));
 
 	ObjectTypeClass::Theater_Naming_Convention(fullname, theater);
 	strncpy(TheaterImageFile, fullname, sizeof(TheaterImageFile) - 1);
@@ -1300,18 +1347,20 @@ void BuildingTypeClass::Fetch_Building_Voxel_Image(void)
 	char buffer[128];
 	char fullname[256];
 
+	VoxelLibrary const * const old_models[] = {Voxel.VoxLib, AuxVoxel.VoxLib, AuxVoxel2.VoxLib};
+
 	if (IsTurretAnimAVoxel || IsBarrelAnimAVoxel) {
 		strcpy(buffer, AnimData[BANIM_TURRET].Anim);
 		_makepath(fullname, NULL, NULL, buffer, ".VXL");
 
 		if (Upr_Strstr(&fullname[4], "TUR")) {
-			CCFileClass vxl(fullname);
+			ArtFileClass vxl(fullname);
 			if (vxl.Is_Available()) {
 				delete AuxVoxel.VoxLib;
 				AuxVoxel.VoxLib = new VoxelLibrary(vxl);
 
 				_makepath(fullname, NULL, NULL, buffer, ".HVA");
-				CCFileClass hva(fullname);
+				ArtFileClass hva(fullname);
 				delete AuxVoxel.MotLib;
 				AuxVoxel.MotLib = new MotionLibrary(hva);
 
@@ -1332,13 +1381,13 @@ void BuildingTypeClass::Fetch_Building_Voxel_Image(void)
 		}
 
 		_makepath(fullname, NULL, NULL, buffer, ".VXL");
-		CCFileClass turvxl(fullname);
+		ArtFileClass turvxl(fullname);
 		if (turvxl.Is_Available()) {
 			delete AuxVoxel2.VoxLib;
 			AuxVoxel2.VoxLib = new VoxelLibrary(turvxl);
 
 			_makepath(fullname, NULL, NULL, buffer, ".HVA");
-			CCFileClass turhva(fullname);
+			ArtFileClass turhva(fullname);
 			delete AuxVoxel2.MotLib;
 			AuxVoxel2.MotLib = new MotionLibrary(turhva);
 
@@ -1347,6 +1396,8 @@ void BuildingTypeClass::Fetch_Building_Voxel_Image(void)
 			}
 		}
 	}
+
+	VoxelAnimTypeClass::Follow_Source(*this, old_models);
 }
 
 
@@ -1400,6 +1451,18 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		IsWall = ini.Get_Bool(Name(), "Wall", IsWall);
 		IsWeeder = ini.Get_Bool(Name(), "Weeder", IsWeeder);
 		IsHelipad = ini.Get_Bool(Name(), "Helipad", IsHelipad);
+		NumberOfDocks = MultiDock::Clamp_Capacity(ini.Get_Int(Name(), "NumberOfDocks", NumberOfDocks));
+		DockingOffsets[0] = ini.Get_Point(Name(), "DockingOffset0", DockingOffsets[0]);
+		DockingOffsets[1] = ini.Get_Point(Name(), "DockingOffset1", DockingOffsets[1]);
+		DockingOffsets[2] = ini.Get_Point(Name(), "DockingOffset2", DockingOffsets[2]);
+		DockingOffsets[3] = ini.Get_Point(Name(), "DockingOffset3", DockingOffsets[3]);
+		DockingOffsets[4] = ini.Get_Point(Name(), "DockingOffset4", DockingOffsets[4]);
+		DockingOffsets[5] = ini.Get_Point(Name(), "DockingOffset5", DockingOffsets[5]);
+		DockingOffsets[6] = ini.Get_Point(Name(), "DockingOffset6", DockingOffsets[6]);
+		DockingOffsets[7] = ini.Get_Point(Name(), "DockingOffset7", DockingOffsets[7]);
+		IsAerialRefinery = ini.Get_Bool(Name(), "AerialRefinery", IsAerialRefinery);
+		DockingAltitude = std::max(0, ini.Get_Int(Name(), "DockingAltitude", DockingAltitude));
+		IsFreeUnitOnCapture = ini.Get_Bool(Name(), "FreeUnitOnCapture", IsFreeUnitOnCapture);
 		IsAirstrip = ini.Get_Bool(Name(), "Airstrip", IsAirstrip);
 		if (ini.Is_Present(Name(), "RunwayFacing")) {
 			char fbuf[16];
@@ -1477,6 +1540,28 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		// Hospitals and armories default to capturable under Definitive rules unless Capturable=no is set explicitly.
 		IsCaptureable = ini.Get_Bool(Name(), "Capturable", IsCaptureable || (Tech_Defaults_Capturable() && (IsHospital || IsArmory)));
 		GrantsVeterancy = std::max(0, ini.Get_Int(Name(), "GrantsVeterancy", GrantsVeterancy));
+		if (ini.Is_Present(Name(), "InitialTiberium")) {
+			char tib_buf[64] = {};
+			ini.Get_String(Name(), "InitialTiberium", "", tib_buf, sizeof(tib_buf));
+			int matched = -1;
+			for (int ti = 0; ti < Tiberiums.Count(); ti++) {
+				if (Tiberiums[ti] != NULL && stricmp(Tiberiums[ti]->IniName, tib_buf) == 0) {
+					matched = ti;
+					break;
+				}
+			}
+			if (matched < 0 && tib_buf[0] != '\0') {
+				char * end = NULL;
+				long parsed = strtol(tib_buf, &end, 10);
+				if (end != tib_buf && *end == '\0' && parsed >= 0 && parsed < Tiberiums.Count()) {
+					matched = (int)parsed;
+				}
+			}
+			InitialTiberium = (matched >= 0) ? matched : TIBERIUM_RIPARIUS;
+		}
+		if (ini.Is_Present(Name(), "UnitBuildSpeedMultiplier")) {
+			UnitBuildSpeedMultiplier = std::clamp(double(ini.Get_Float(Name(), "UnitBuildSpeedMultiplier", UnitBuildSpeedMultiplier)), 0.25, 4.0);
+		}
 		IsIndestructible = ini.Get_Bool(Name(), "Indestructible", IsIndestructible);
 		Read_Proximity_Mine(ini);
 		Read_Threat_Sensor(ini);
@@ -1535,6 +1620,7 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		PaveMaxSpan = std::clamp(ini.Get_Int(Name(), "PaveMaxSpan", PaveMaxSpan), 1, 32);
 		PaveSlopeSpan = std::clamp(ini.Get_Int(Name(), "PaveSlopeSpan", PaveSlopeSpan), 0, 11);
 		IsPaveRemove = Rulesets::Is_Definitive() && ini.Get_Bool(Name(), "PaveRemove", IsPaveRemove);
+		LeaveRubble = Rulesets::Is_Definitive() && ini.Get_Bool(Name(), "LeaveRubble", LeaveRubble);
 		GateUpSound = ini.Get_VocType(Name(), "GateUpSound", GateUpSound);
 		GateDownSound = ini.Get_VocType(Name(), "GateDownSound", GateDownSound);
 		Rotation = IsTurretEquipped ? 32 : 1;
@@ -1859,7 +1945,7 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		char ysort[64];
 
 		/// Building upgrades
-		Upgrades = ini.Get_Int(Name(), "Upgrades", Upgrades);
+		Upgrades = std::clamp(ini.Get_Int(Name(), "Upgrades", Upgrades), 0, BUILDING_UPGRADE_MAX);
 		for (int i = 0; i < Upgrades; i++) {
 			sprintf(anim, "PowerUp%01dAnim", i + 1);
 			sprintf(damagedanim, "PowerUp%01dDamagedAnim", i + 1);
@@ -2009,7 +2095,23 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsLaserFencePost);
 	crc(IsLaserFence);
 	crc(IsFirestormWall);
+	if (IsAerialRefinery) {
+		crc(IsAerialRefinery);
+		crc(DockingOffsets[0].X);
+		crc(DockingOffsets[0].Y);
+		crc(DockingAltitude);
+	}
+	if (IsFreeUnitOnCapture) {
+		crc(IsFreeUnitOnCapture);
+	}
 	crc(IsHelipad);
+	if (NumberOfDocks > 1) {
+		crc(NumberOfDocks);
+		for (int i = 0; i < NumberOfDocks; i++) {
+			crc(DockingOffsets[i].X);
+			crc(DockingOffsets[i].Y);
+		}
+	}
 	if (IsAirstrip) {
 		crc(IsAirstrip);
 		crc(RunwayFacing);
@@ -2036,6 +2138,12 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsHospital);
 	crc(IsArmory);
 	crc(GrantsVeterancy);
+	if (InitialTiberium != TIBERIUM_RIPARIUS) {
+		crc(InitialTiberium);
+	}
+	if (UnitBuildSpeedMultiplier != 1.0) {
+		crc(UnitBuildSpeedMultiplier);
+	}
 	crc(IsIndestructible);
 	if (IsLandmine) {
 		crc(LandmineRange);
@@ -2052,6 +2160,9 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 		crc(PaveMaxSpan);
 		crc(PaveSlopeSpan);
 		crc(IsPaveRemove);
+	}
+	if (LeaveRubble) {
+		crc(LeaveRubble);
 	}
 	crc(GateStages);
 	crc(PowersUpToLevel);
@@ -2133,12 +2244,19 @@ void BuildingTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Power);
 	stream.Serialize(Drain);
 	stream.Serialize(Size);
+	if (stream.Is_Loading() && (Size < BSIZE_FIRST || Size >= BSIZE_COUNT)) {
+		stream.Fail();
+		return;
+	}
 	stream.Serialize(ZHeight);
 	stream.Serialize(MidPoint);
 	stream.Serialize(DoorStages);
 	stream.Serialize(Anims);
 	stream.Serialize(AnimData);
 	stream.Serialize(Upgrades);
+	if (stream.Is_Loading()) {
+		Upgrades = std::clamp(Upgrades, 0, BUILDING_UPGRADE_MAX);
+	}
 	// DeployingAnim -- artwork, fetched from the mix files again as this loads.
 	// UnderDoorAnim
 	// DoorAnim
@@ -2278,6 +2396,11 @@ void BuildingTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IsPaveRemove);
 	} else if (stream.Is_Loading()) {
 		IsPaveRemove = false;
+	}
+	if (stream.Version() >= SaveStamps::Leave_Rubble) {
+		stream.Serialize(LeaveRubble);
+	} else if (stream.Is_Loading()) {
+		LeaveRubble = false;
 	}
 	if (stream.Version() >= SaveStamps::HTOL_Airstrip) {
 		stream.Serialize(IsAirstrip);
@@ -2478,11 +2601,12 @@ void const * BuildingTypeClass::Get_Buildup_Data(void) const
 		if (!BuildupFilename.empty()) {
 			_makepath(fullname, NULL, NULL, BuildupFilename, ".SHP");
 			Theater_Naming_Convention(fullname, Scen->Theater);
-			CCFileClass file(fullname);
+			ArtFileClass file(fullname);
 			ShapeSet * data = (ShapeSet *)Load_Alloc_Data(file);
 			((void const *&)BuildupData) = data;
 			if (BuildupData != NULL) {
 				GpuMaterial_On_Shp_Retrieved(fullname, BuildupData);
+				Tc32_On_Shp_Demand_Loaded(fullname, BuildupData);
 				int timedelay = 1;
 				int count = ((ShapeSet const *)BuildupData)->Get_Count()/2;
 				if (IsGate) {
@@ -2525,7 +2649,7 @@ void BuildingTypeClass::Calculate_Base_Defense_Values(void)
 	if (IsBaseDefense) {
 		WeaponTypeClass * weapon = Get_Weapon(0)->Weapon;
 
-		if (weapon != NULL) {
+		if (weapon != NULL && weapon->Bullet != NULL && weapon->WarheadPtr != NULL) {
 			int damage = weapon->Attack / (weapon->ROF * 0.025);
 
 			if (weapon->Bullet->IsAntiAircraft) {

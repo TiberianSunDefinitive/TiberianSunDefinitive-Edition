@@ -1,6 +1,6 @@
 ---
 key: ShakeScreen
-summary: Divisor for a shake count that nothing acts on.
+summary: Divisor that sets how many times a destroyed structure or vehicle shakes the screen.
 see_also: [Cost, Strength]
 when_omitted:
   kind: value
@@ -16,4 +16,4 @@ A destroyed object divides a figure of its own by this value to get a number of 
 
 Neither count moves anything unless destruction screen shake is permitted by the unit/structure's [`CanShakeScreen`](/keys/canshakescreen/) flag and the player's Accessibility screen-shake setting (`AccessOptions.ScreenShake`). When permitted, `Shake_The_Screen` schedules `min(shakes * 2, 24)` steps at 45 ms intervals drawing offsets inside [`ShakeScreenMinX`](/keys/shakescreenminx/)..[`ShakeScreenMaxX`](/keys/shakescreenmaxx/) and [`ShakeScreenMinY`](/keys/shakescreenminy/)..[`ShakeScreenMaxY`](/keys/shakescreenmaxy/) (`[-8, 8]` by default) using `NonCriticalRandomNumber`. The separate fixed ten-pixel Ion Cannon blast jolt does not consult this setting.
 
-A structure computes no count when this value is `0` or less. A vehicle computes none when half the value, rounded toward zero, is `0` or less, which includes `1`. Values in that range no longer crash when an object is destroyed.
+A structure computes no count when this value is `0` or less. A vehicle computes none when half the value, rounded toward zero, is `0` or less, which includes `1`.

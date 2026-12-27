@@ -44,6 +44,7 @@ target_link_libraries(discord-bridge PRIVATE
     ws2_32
     shell32
     bcrypt
+    crypt32
 )
 
 add_custom_command(TARGET discord-bridge POST_BUILD

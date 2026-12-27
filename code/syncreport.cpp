@@ -153,8 +153,8 @@ void Sync_Fingerprint_Record(void)
 	for (int index = 0; index < Aircraft.Count(); index++) {
 		print.Strength[3] += Aircraft[index]->Strength;
 	}
-	for (int y = 0; y < MAP_CELL_H; y++) {
-		for (int x = 0; x < MAP_CELL_W; x++) {
+	for (int y = 0; y < Map.Cell_Extent(); y++) {
+		for (int x = 0; x < Map.Cell_Extent(); x++) {
 			Cell const cell(x, y);
 			if (Map.Is_Valid(cell)) {
 				print.TiberiumValue += Map[cell].Tiberium_Value();

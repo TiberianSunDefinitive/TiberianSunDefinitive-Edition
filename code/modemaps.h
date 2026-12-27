@@ -33,7 +33,7 @@ namespace ModeMaps
 	/// for every converting mode, showing progress on the loading screen. Esc stops it; what is
 	/// done is kept and the rest is made next time. Does nothing when everything is current.
 	/// Only for the menus: never call it during a match.
-	void Build_Missing(void);
+	bool Build_Missing(void);
 
 	/// Loads the mode's converted preview of the map, when a current one exists. False
 	/// otherwise, and the caller shows the map's own preview.

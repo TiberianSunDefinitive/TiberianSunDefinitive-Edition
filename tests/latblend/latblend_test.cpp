@@ -1284,6 +1284,77 @@ void Test_Green_Threshold_And_Clear_Carrier(void)
 		"open CLEAR carrier cell blends across the border against GREEN instead of clamping hard");
 }
 
+// Which ground runs on under a tile of the shore.
+void Test_Beach_Search(void)
+{
+	BeachSearch nothing;
+	nothing.See(NONE, 1, 0);
+	Check(nothing.Ground() == NONE && !nothing.Is_Settled(1) && !nothing.Is_Settled(BEACH_REACH), "no ground near: the tile speaks for itself");
+
+	BeachSearch beach;
+	beach.See(SAND, 0, 1);
+	Check(beach.Ground() == SAND && beach.Is_Settled(2), "sand beside the place runs on under it");
+	beach.See(CLEAR, 1, 0);
+	Check(beach.Ground() == SAND, "also where grass lies as near");
+
+	BeachSearch stones;
+	stones.See(SAND, 2, 0);
+	stones.See(ROUGH, 1, 0);
+	Check(stones.Ground() == ROUGH, "of sand and stones the nearer one");
+
+	BeachSearch end;
+	end.See(CLEAR, 1, 0);
+	end.See(SAND, 2, 0);
+	Check(end.Ground() == SAND, "a beach reaches a cell further along the shore than its own cells");
+	BeachSearch past;
+	past.See(GREEN, 1, 0);
+	past.See(SAND, 2, 1);
+	Check(past.Ground() == NONE, "and ends there");
+	BeachSearch grass;
+	grass.See(CLEAR, 1, 0);
+	Check(!grass.Is_Settled(2) && grass.Is_Settled(3), "beside grass two rings of cells are enough");
+}
+
+// A beach: sand, a column of pieces that fade out toward the shore, then the shore's tiles.
+void Test_Beach_Field(void)
+{
+	int const n = 24;
+	uint8_t const fading[FINE_SUBS] = { 255, 64, 255, 64 };		// Whole to the left, a quarter of it to the right.
+	float beside[2];
+	float under[2];
+	float far_under[2];
+	for (int pass = 0; pass < 2; ++pass) {
+		int const shore = pass == 0 ? int(CLEAR) : int(SAND);
+		CoverMap map;
+		map.Reset(n);
+		map.Set_Beaches(pass != 0);
+		map.Set_Slot_Subs(3, fading);
+		for (int y = 0; y < n; ++y) {
+			for (int x = 0; x < n; ++x) {
+				if (x < 11) {
+					map.Set_Cell(x, y, SAND, false, 0, 255);
+				} else if (x == 11) {
+					map.Set_Cell(x, y, SAND, true, 3, 160);
+				} else {
+					map.Set_Cell(x, y, NONE, false, 0, 0, x < 15 ? shore : int(NONE));
+				}
+			}
+		}
+		int first = 0;
+		int last = 0;
+		map.Finish_Rows(0, n - 1, first, last);
+		float cover[GROUP_COUNT];
+		map.Fine_At_Place(11.75f, 12.5f, cover);
+		beside[pass] = cover[SAND];
+		map.Fine_At_Place(12.5f, 12.5f, cover);
+		under[pass] = cover[SAND];
+		map.Fine_At_Place(14.5f, 12.5f, cover);
+		far_under[pass] = cover[SAND];
+	}
+	Check(beside[0] < 0.6f && under[0] < 0.1f, "without the rule a strip of grass cuts the sand off from the shore");
+	Check(beside[1] > 0.98f && under[1] > 0.98f && far_under[1] > 0.98f, "with it the sand is whole up to the water, pieces and all");
+}
+
 }
 
 int main()
@@ -1303,6 +1374,8 @@ int main()
 	Test_Base_Groups();
 	Test_Slope_Smooth_Transition();
 	Test_Green_Threshold_And_Clear_Carrier();
+	Test_Beach_Search();
+	Test_Beach_Field();
 	std::printf("%d failure(s)\n", Failures);
 	return Failures == 0 ? 0 : 1;
 }

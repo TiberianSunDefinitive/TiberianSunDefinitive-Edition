@@ -73,9 +73,11 @@ uniform vec4 u_wlWave[5];
 // Sea state (fs_gputerrain.sc u_sea): [0] extra wave time, sea state, chop wave number, chop height;
 // [1] chop stretch, chop speed, gust patchiness, body class low; [2] body class high, river share,
 // body texture present (0: every pixel open water), wave A and B height gain; [3] wave A and B height
-// share on the smallest water (the body class 0 .. 1 is the blue channel of s_wlBody, as in the terrain pass).
+// share on the smallest water (the body class 0 .. 1 is the blue channel of the flow beside s_wlField, as in the terrain pass).
 uniform vec4 u_wlSea[4];
-SAMPLER2D(s_wlBody, 8);
+// Displaced water as the terrain pass reads it (fs_gputerrain.sc u_waterDisp).
+SAMPLER2D(s_wlDisp, 8);
+uniform vec4 u_wlDisp;
 // Rain puddles in craters (docs/gpu_weather_surfaces.md section 9): x reflection per unit of a
 // light's weight (times the wetness; 0 off), y puddle threshold, z edge, w unused. The puddle
 // shape is the crater field (s_wlField alpha) as fs_waterfx.sc draws it.
@@ -147,6 +149,8 @@ uniform vec4 u_wlZShape;
  * up, a sprite facing the viewer) with full AO and no spec gives a factor of exactly 1.
  *   u_wlMat[0] x on, wrap, floor, peak            [1] ground strength, ground floor, ground peak, spec power
  *   u_wlMat[2] x spec most, y extra spec gain (0), z smudge AO strength, w smudge normal strength
+ *   u_wlMat[4].w, u_wlMat[5].w   how far lamp posts light what stands up (Panel_Side): at most, leptons, and times their pool's reach; 0: they
+ *               give structures and objects a softened share of the pool
  *   u_wlMat[3 + m - 2] per sprite material m = 2 structure, 3 infantry, 4 object:
  *               normal strength (x gain), AO strength, spec strength, unused; structures: w the share of a
  *               lamp flare's weight an emissive pixel loses (building glow, docs/gpu_material_maps.md 13)
@@ -278,6 +282,21 @@ float Panel_Weight(vec3 p, vec3 src, vec2 dir, float reach, float kz, float grou
 	return fall * inc * lobe;
 }
 
+/*
+ * The light of a lamp post on what stands up beside it (gpumaterial.h LAMP_SIDE_*): a surface at p with the normal n (right, toward the viewer, up)
+ * takes it from the side it turns to the lamp, further out than the pool on the ground reaches, and little of it above the lamp's hood.
+ */
+float Panel_Side(vec3 p, vec3 n, vec3 src, vec2 dir, float reach, float kz)
+{
+	bool arm = dot(dir, dir) > 0.25;
+	vec3 d = src - p;
+	vec3 l = normalize(vec3((d.x - d.y) * 0.70710678, (d.x + d.y) * 0.70710678, d.z + 0.5));
+	float facing = clamp((dot(n, l) + 0.3) / 1.3, 0.0, 1.0);
+	float hood = arm ? 1.0 - 0.85 * smoothstep(0.0, 0.5, -l.z) : 1.0;
+	float far = arm ? max(reach, min(reach * u_wlMat[5].w, u_wlMat[4].w)) : reach;
+	return Panel_Weight(p, src, dir, far, kz, 0.0) * hood * mix(0.15, 1.35, facing);
+}
+
 float Pool_Lobe(float dist_p, float lw, bool tight)
 {
 	float lat = clamp(dist_p / max(lw, 1.0), 0.0, 1.0);
@@ -389,7 +408,7 @@ vec3 Lamp_Normal(vec2 uv, float id, vec3 tn)
 		vec2 o = vec2(mod(float(k), 3.0) - 1.0, floor(float(k) / 3.0) - 1.0);
 		vec4 g = floor(texture2DLod(s_wlGeom, uv + o * tp, 0.0) * 255.0 + 0.5);
 		float gm = floor(g.a / 32.0);
-		if ((gm > 1.5 && gm < 2.5) || (gm > 5.5 && gm < 6.5)) {
+		if ((gm > 1.5 && gm < 2.5) || (gm > 4.5 && gm < 5.5) || (gm > 5.5 && gm < 6.5)) {
 			vec2 gxy = (g.rg - 128.0) / 127.0;
 			ns += vec3(gxy, sqrt(clamp(1.0 - dot(gxy, gxy), 0.0, 1.0)));
 		}
@@ -832,7 +851,7 @@ vec3 Vox_Keep(vec3 p, float code, float first, float count, float shadows, float
  */
 vec3 Vox_Diffuse(vec3 p, float first, float count)
 {
-	vec3 mul = vec3(1.0, 1.0, 1.0);
+	vec3 mult = vec3(1.0, 1.0, 1.0);
 	for (int i = 0; i < 4096; ++i) {
 		if (float(i) >= count) {
 			break;
@@ -849,10 +868,10 @@ vec3 Vox_Diffuse(vec3 p, float first, float count)
 		vec2 g = p.xy - vec2_splat(0.5 * (p.z - t0.z) * u_wlProj.w * (256.0 / 12.0)) - t0.xy;
 		float r = length(g) / max(t1.w, 1.0);
 		if (r < 1.0) {
-			mul *= vec3(1.0, 1.0, 1.0) + u_wlVox[0].z * t1.rgb * Diffuse_Profile(r, t3.x, t3.y, t3.z);
+			mult *= vec3(1.0, 1.0, 1.0) + u_wlVox[0].z * t1.rgb * Diffuse_Profile(r, t3.x, t3.y, t3.z);
 		}
 	}
-	return mul;
+	return mult;
 }
 
 vec3 Vox_Unit_Flares(vec2 at, float first, float count)
@@ -986,9 +1005,14 @@ void main()
 	vec3 mat_tan = vec3(0.0, 0.0, 1.0);	// A sprite's baked normal as baked (x right, y up, z toward the viewer).
 	bool anim_px = false;		// A building animation's texel over a depth key that is not its own (GpuMaterialLook::MAT_BLD_ANIM).
 	bool deck_px = false;		// A bridge deck's raised-ground texel where the depth is still the deck's (fs_gpusprite.sc).
+	float self_lit = 0.0;		// How far a crystal of a Tiberium field at night keeps to its own light (fs_gpusprite.sc).
+	bool still_px = false;		// Still water, a bog, a pool or a puddle (fs_gputerrain.sc): no waves, only the rain's rings.
 	if (u_wlMat[0].x > 0.5 && mark <= 0.0) {
 		vec4 gb = floor(texture2DLod(s_wlGeom, uv, 0.0) * 255.0 + 0.5);
 		float mid = floor(gb.a / 32.0);
+		if (abs(gb.a - 31.0) < 0.5) {
+			self_lit = gb.b / 255.0;
+		}
 		if (mid > 5.5 && mid < 6.5) {
 			anim_px = true;
 			mid = 2.0;
@@ -1002,6 +1026,7 @@ void main()
 			if (abs(mod(key, 256.0) - gb.b) < 0.5) {
 				mat_id = 1.0;
 				mat_n = vec3(nxy, nz);
+				still_px = abs(gb.a - 35.0) < 0.5;
 			} else if (abs(gb.a - 35.0) < 0.5 && abs(mod(key + 128.0, 256.0) - gb.b) < 0.5) {
 				// A bridge deck: ground, level, where its own key is still the depth.
 				mat_id = 1.0;
@@ -1016,6 +1041,15 @@ void main()
 			mat_tan = vec3(nxy, nz);
 			mat_s = (mid < 2.5) ? u_wlMat[3] : ((mid < 3.5) ? u_wlMat[4] : u_wlMat[5]);
 			mat_em = (mid < 2.5) ? (gb.a - 64.0) / 31.0 : 0.0;
+		} else if (mid > 4.5 && mid < 5.5) {
+			// Real-time 3D building mesh (gpumesh.cpp): alpha is MESH_MATERIAL + 2 * over (161..191), world_color.a is 0.
+			mat_id = 2.0;
+			mat_ao = floor(gb.b / 16.0) / 15.0;
+			mat_spec = (gb.b - 16.0 * floor(gb.b / 16.0)) / 15.0;
+			mat_n = nxy.x * vec3(1.0, 0.0, 0.0) + nxy.y * vec3(0.0, -u_wlVox[2].y, u_wlVox[2].x) + nz * vec3(0.0, u_wlVox[2].x, u_wlVox[2].y);
+			mat_tan = vec3(nxy, nz);
+			mat_s = u_wlMat[3];
+			mat_em = 0.0;
 		} else if (mid > 6.5 && abs(mod(key, 256.0) - gb.b) < 0.5) {
 			// A smudge (crater, scorch) on the ground, where nothing has written depth over the terrain since.
 			mat_id = 1.0;
@@ -1036,14 +1070,19 @@ void main()
 	// Water: each light is reflected on the moving wave surface (per light below, from its
 	// direction), so reflections break up and shimmer with the waves.
 	float glint = 0.0;
+	float glint_sharp = u_wlWave[3].w * (still_px ? 6.0 : 1.0);	// A lamp lies in still water as a small spot, or it would whiten the whole pool.
 	bool wave_on = false;
 	vec3 wnrm = vec3(0.0, 0.0, 1.0);
-	if (u_wlWater.w > 0.5 && water_mark > 0.5 && wp.z - Occ_At(wp.xy) < 24.0) {
+	if (still_px && u_wlWater.w > 0.5 && water_mark > 0.5 && wp.z - Occ_At(wp.xy) < 24.0) {
+		vec2 sg = at + u_wlProj.xy;
+		wnrm = Wc_Normal(Wc_Still_Rings(vec2(sg.x, sg.y * 2.0), u_wlWave[0].x, u_wlWave[4].z, u_wlWave[3].z * u_wlWave[0].w) * u_wlWave[3].y);
+		wave_on = true;
+	} else if (u_wlWater.w > 0.5 && water_mark > 0.5 && wp.z - Occ_At(wp.xy) < 24.0) {
 		vec2 gp = at + u_wlProj.xy;
 		float wsl = u_wlSea[0].y;
 		float wcl = 1.0;
 		if (u_wlSea[2].z > 0.0) {
-			wcl = texture2DLod(s_wlBody, wp.xy * (1.0 / (256.0 * 512.0)), 0.0).b;
+			wcl = texture2DLod(s_wlField, WATER_FLOW_UV(wp.xy * (1.0 / 256.0)), 0.0).b;
 		}
 		if (wsl > 0.002) {
 			float fu = clamp((wcl - u_wlSea[1].w) / max(u_wlSea[2].x - u_wlSea[1].w, 0.0001), 0.0, 1.0);
@@ -1058,13 +1097,17 @@ void main()
 		vec2 wgrad = Wc_Surface(vec2(gp.x, gp.y * 2.0), u_wlWave[0].x, u_wlWave[0].yz, wave_a, wave_b,
 			vec4(u_wlWave[0].w, u_wlWave[3].x, u_wlWave[3].y, u_wlWave[3].z), vec4(u_wlWave[4].xyz, 0.0),
 			vec4(u_wlSea[0].x, wsl, u_wlSea[0].z, u_wlSea[0].w), u_wlSea[1]);
+		if (u_wlDisp.x > 0.0) {
+			vec2 dg = texture2DLod(s_wlDisp, wp.xy * (u_wlDisp.y / 256.0), 0.0).xy * u_wlDisp.x;
+			wgrad += dg * (1.0 / (1.0 + 0.6 * length(dg)));
+		}
 		wnrm = Wc_Normal(wgrad);
 		wave_on = true;
 	}
 	// Rain puddles in craters: lights reflect in them as an even sheen over the puddle's shape.
 	if (u_wlPuddle.x > 0.0 && mark <= 0.0 && !anim_px && wp.z - Occ_At(wp.xy) < 24.0) {
 		vec2 pp = at + u_wlProj.xy;
-		float pa = texture2DLod(s_wlField, wp.xy * (1.0 / (256.0 * 512.0)), 0.0).a;
+		float pa = texture2DLod(s_wlField, WATER_FIELD_UV(wp.xy * (1.0 / 256.0)), 0.0).a;
 		float pud = Wc_Puddle(pa, vec2(pp.x, pp.y * 2.0), u_wlPuddle.y, u_wlPuddle.z);
 		glint = max(glint, u_wlPuddle.x * pud);
 	}
@@ -1154,13 +1197,22 @@ void main()
 			vec3 dl = t0.xyz + vec3(0.0, 0.0, u_wlWave[4].w) - wp;
 			vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
 			vec3 hv = normalize(lg + Wc_View());
-			wglint += u_wlWater.y * pow(clamp(dot(wnrm, hv), 0.0, 1.0), u_wlWave[3].w);
+			wglint += u_wlWater.y * pow(clamp(dot(wnrm, hv), 0.0, 1.0), glint_sharp);
 		}
 		if (wglint > 0.0) {
+			if (pave_level && u_wlPuddle.w > 0.001 && w > 0.0) {
+				vec2 ld = wp.xy - t0.xy;
+				float fwd = (ld.x + ld.y) * 0.70710678;
+				float lat = abs(ld.x - ld.y) * 0.70710678;
+				float ldl = max(length(ld), 1.0);
+				float dir_k = pow(clamp(fwd / ldl, 0.0, 1.0), 2.0);
+				float narrow = exp(-lat * lat / max(ldl * ldl * 0.22 + 9216.0, 1.0));
+				wglint *= 1.0 + u_wlPuddle.w * 1.45 * dir_k * narrow * (0.50 + 0.50 * clamp(u_wlPave.w, 0.0, 1.5));
+			}
 			keep *= vec3(1.0, 1.0, 1.0) - clamp(t1.rgb * (w * wglint), 0.0, 1.0);
 		}
 	}
-	vec3 outc = (vec3(1.0, 1.0, 1.0) - keep) * open_share;
+	vec3 outc = (vec3(1.0, 1.0, 1.0) - keep) * open_share * mix(1.0 - 0.95 * self_lit, 1.0, flash);		// As at the end of the other list.
 	if (max(outc.r, max(outc.g, outc.b)) <= 0.0) {
 		discard;
 	}
@@ -1405,6 +1457,10 @@ void main()
 	bool dbg_on = false;
 	bool lamp_n_done = false;
 	vec3 lamp_n = vec3(0.0, 0.0, 1.0);	// The baked normal averaged over a 5 x 5 texel box, for key lights.
+	// Where the surface of a structure's or an object's pixel stands and its normal (right, toward the viewer, up), found at the first lamp post.
+	bool side_done = false;
+	vec3 side_p = wp;
+	vec3 side_n = vec3(0.0, 0.0, 1.0);
 	for (int i = 0; i < 4096; ++i) {
 		if (float(i) >= count) {
 			break;
@@ -1431,6 +1487,7 @@ void main()
 		bool own_falloff = fract(floor(flags / 256.0) * 0.5) > 0.25;
 		bool diffuse = kind < 0.5 && fract(floor(flags / 512.0) * 0.5) > 0.25;
 		bool own_body = kind < 0.5 && fract(floor(flags / 1024.0) * 0.5) > 0.25;
+		bool by_side = panel && u_wlMat[5].w > 0.5 && (abs(mat_id - 2.0) < 0.5 || abs(mat_id - 4.0) < 0.5);
 
 		float flat_l = panel ? bflat_l : bflat;
 		if (own_body) {
@@ -1480,6 +1537,41 @@ void main()
 			} else if (panel) {
 				float ground_inc = (mat_id < 1.5) ? 1.0 : flat_l;
 				w = Panel_Weight(eval_p, t0.xyz, t3.xy, reach, t2.x, ground_inc);
+				if (by_side) {
+					if (!side_done) {
+						side_done = true;
+						// The maps are gentle: a thing's normal leans out so many times as far. A house has its walls, and its map is that of the 1999 picture.
+						vec3 tn = normalize(vec3(mat_tan.xy * ((mat_id < 3.0) ? 1.0 : 2.5), max(mat_tan.z, 0.1)));
+						side_n = tn.x * vec3(1.0, 0.0, 0.0) + tn.y * vec3(0.0, -u_wlVox[2].y, u_wlVox[2].x) + tn.z * vec3(0.0, u_wlVox[2].x, u_wlVox[2].y);
+						vec4 hit = vec4(0.0, 0.0, 0.0, -1.0);
+						if (bown > -0.5) {
+							// On its building's body box, whose roof stands at the height of the pixel's column, as for a tower's beam below.
+							vec4 b6 = Data_At(u_wlBld.x + bown * 7.0 + 6.0);
+							float top = bown4.w;
+							if (b6.x > -0.5 && b6.z > 0.5) {
+								float pc = clamp((b - b6.y) * (24.0 / 256.0), 0.0, b6.z - 1.0);
+								float p0 = floor(pc);
+								top = mix(Roof_At(b6.x, p0), Roof_At(b6.x, min(p0 + 1.0, b6.z - 1.0)), pc - p0);
+							}
+							hit = Ray_Box(b, (at.y + 0.5 + u_wlProj.y) * (256.0 / 12.0), u_wlProj.w * (256.0 / 12.0), bown5, b2.x, b2.x + top);
+						}
+						if (hit.w > -0.5) {
+							// From the left wall to the right one the normal turns over the middle of the front, so a round house has no edge there.
+							float turn = clamp((b - bown5.z + bown5.w) * 4.0 / max(bown5.z - bown5.x + bown5.w - bown5.y, 1.0), -1.0, 1.0);
+							vec3 wall = (hit.w < 0.5) ? vec3(0.0, 0.0, 1.0) : normalize(vec3(turn, 1.0, 0.0));
+							side_p = hit.xyz;
+							side_n = normalize(wall + side_n - vec3(0.0, u_wlVox[2].x, u_wlVox[2].y));
+						} else {
+							// Its key lies up to a cell row nearer than the picture's foot, and a third of a row nearer with every row up.
+							float hg = (shadows > 0.5) ? clamp(Ground_Height(wp.xy), 0.0, max(wp.z, 0.0)) : 0.0;
+							float rows = max(ground_row - at.y - hg * u_wlProj.w, 0.0);
+							float nearer = min(rows, 12.0);
+							float ia = (ground_row - nearer - 0.25 * (rows - nearer) + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+							side_p = vec3((ia + b) * 0.5, (ia - b) * 0.5, hg + 0.75 * (rows - nearer) / u_wlProj.w);
+						}
+					}
+					w = mix(Panel_Side(side_p, side_n, t0.xyz, t3.xy, reach, t2.x) * (1.0 - mat_s.y * (1.0 - mat_ao)), w, flat_l);
+				}
 			} else if (diffuse) {
 				vec3 d = eval_p - t0.xyz;
 				d.z *= t2.x;
@@ -1502,7 +1594,7 @@ void main()
 				w *= 1.0 - deck_up * smoothstep(56.0, 160.0, wp.z - max(t0.z, t2.y));
 			}
 			if (shadows > 0.5 && w > u_wlShad2.y && fract(floor(flags * 0.25) * 0.5) > 0.25 && t3.w < 0.999) {
-				float shad = panel ? mix(0.18, 1.0, Shadow_Map_Soft(smooth_p, vec3(t0.xy, t2.y), t2.z, false, 1.85))
+				float shad = panel ? mix(0.18, 1.0, Shadow_Map_Soft(by_side ? side_p : smooth_p, vec3(t0.xy, t2.y), t2.z, false, 1.85))
 					: Shadow(smooth_p, vec3(t0.xy, t2.y), t2.z);
 				float self_skip = (panel && mat_id > 1.5 && mat_id < 2.5) ? max(max(bvals_l.w, bbody), bflat_l * bbox_l) : 0.0;
 				w *= mix(shad, 1.0, max(t3.w, self_skip));	// t3.w: share left out (none by day).
@@ -1859,7 +1951,7 @@ void main()
 		// Lamp lights and panel pools keep accurate plain-decode owner building factors so roofs do not step along box boundaries.
 		bool sel_l = (lamp_light && !lamp_key) || panel;
 		vec4 sb = sel_l ? bvals_l : vec4(bweight, bpos, bhn, bbody);
-		if (sb.x > 0.0 && w > 0.0 && !own_body && (kind < 0.5 || (kind > 1.5 && kind < 2.5)) && fract(flags * 0.5) < 0.25) {
+		if (sb.x > 0.0 && w > 0.0 && !own_body && !by_side && (kind < 0.5 || (kind > 1.5 && kind < 2.5)) && fract(flags * 0.5) < 0.25) {
 			vec4 c0 = sel_l ? b0_l : b0;
 			vec4 c2 = sel_l ? b2_l : b2;
 			vec4 c3 = sel_l ? b3_l : b3;
@@ -1900,7 +1992,7 @@ void main()
 			}
 			// A diffuse light: the post pools' softened share on the ground (relief, AO), a larger softened share on sprites.
 			float dmf = (mat_id < 1.5) ? mix(1.0, min(mf, 1.25), 0.28) : mix(1.0, clamp(mf, 0.4, 1.6), 0.6);
-			w *= panel ? mix(1.0, min(mf, 1.25), 0.28) : (diffuse ? dmf : ((kind < 0.5 && soft) ? mix(1.0, mf, 0.25) : mf));
+			w *= panel ? (by_side ? 1.0 : mix(1.0, min(mf, 1.25), 0.28)) : (diffuse ? dmf : ((kind < 0.5 && soft) ? mix(1.0, mf, 0.25) : mf));
 		}
 
 		if (lamp_key) {
@@ -1934,7 +2026,7 @@ void main()
 			w *= 1.0 - u_wlCast2.w * uocc;
 		}
 
-		if (panel && (mark > 0.0 || mat_id > 2.5)) {
+		if (panel && !by_side && (mark > 0.0 || mat_id > 2.5)) {
 			w *= 0.40;
 		}
 		vec3 add = t1.rgb * w;
@@ -1981,14 +2073,25 @@ void main()
 			vec3 dl = ((kind > 1.5) ? t2.xyz : t0.xyz) + vec3(0.0, 0.0, u_wlWave[4].w) - ((kind > 1.5) ? smooth_p : wp);
 			vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
 			vec3 hv = normalize(lg + Wc_View());
-			wglint += u_wlWater.y * pow(clamp(dot(wnrm, hv), 0.0, 1.0), u_wlWave[3].w);
+			wglint += u_wlWater.y * pow(clamp(dot(wnrm, hv), 0.0, 1.0), glint_sharp);
 		}
 		if (wglint > 0.0 && kind < 2.5) {
-			if (pave_level && kind > 1.5 && w > 0.0) {
-				vec2 ld = smooth_p.xy - t2.xy;
-				float ldl = max(length(ld), 1.0);
-				float glare = pow(clamp((ld.x + ld.y) / ldl * 0.70710678, 0.0, 1.0), 2.5);
-				wglint *= 1.0 + 1.40 * glare * (0.45 + 0.55 * clamp(u_wlPave.w, 0.0, 1.5));
+			if (pave_level && w > 0.0) {
+				if (kind > 1.5) {
+					vec2 ld = smooth_p.xy - t2.xy;
+					float ldl = max(length(ld), 1.0);
+					float glare = pow(clamp((ld.x + ld.y) / ldl * 0.70710678, 0.0, 1.0), 2.5);
+					wglint *= 1.0 + 1.40 * glare * (0.45 + 0.55 * clamp(u_wlPave.w, 0.0, 1.5));
+				} else if (kind < 0.5 && u_wlPuddle.w > 0.001) {
+					// Point lights (streetlamps and neon spill lights) stretch a wet-asphalt specular glare toward the camera.
+					vec2 ld = smooth_p.xy - t0.xy;
+					float fwd = (ld.x + ld.y) * 0.70710678;
+					float lat = abs(ld.x - ld.y) * 0.70710678;
+					float ldl = max(length(ld), 1.0);
+					float dir_k = pow(clamp(fwd / ldl, 0.0, 1.0), 2.0);
+					float narrow = exp(-lat * lat / max(ldl * ldl * 0.22 + 9216.0, 1.0));
+					wglint *= 1.0 + u_wlPuddle.w * 1.45 * dir_k * narrow * (0.50 + 0.50 * clamp(u_wlPave.w, 0.0, 1.5));
+				}
 			}
 			vec3 ref_add = clamp(t1.rgb * (w * wglint), 0.0, a_max);	// Its reflections on water, wet pavement and puddles.
 			keep *= vec3(1.0, 1.0, 1.0) - ref_add;
@@ -2043,7 +2146,7 @@ void main()
 		return;
 	}
 	vec3 lit = vec3(1.0, 1.0, 1.0) - keep;
-	lit *= mix(open_share, 1.0, flash);
+	lit *= mix(open_share * (1.0 - 0.95 * self_lit), 1.0, flash);		// 0.95: GpuCrystalLook::SPARED.
 	vec3 e = -log(max(keep, vec3(1.0e-30, 1.0e-30, 1.0e-30)));
 	vec3 outc = mix(lit, e, energy);
 	if (max(outc.r, max(outc.g, outc.b)) <= 0.0) {

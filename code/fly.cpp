@@ -49,6 +49,8 @@
 #include "aivision.h"
 #include "anim.h"
 #include "animtype.h"
+#include "benchplay.h"
+#include "bgfxbackend.h"
 #include "building.h"
 #include "builtype.h"
 #include "ccrand.h"
@@ -56,9 +58,13 @@
 #include "cell.h"
 #include "combat.h"
 #include "coord.h"
+#include "crc.h"
 #include "dbgprint.h"
+#include "devoptions.h"
 #include "droplz.h"
 #include "face.h"
+#include "flightattitude.h"
+#include "flightdynamics.h"
 #include "foot.h"
 #include "gamemode.h"
 #include "ion.h"
@@ -77,10 +83,12 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "session.h"
+#include "spawner.h"
 #include "viewdiag.h"
 #include "sun.h"
 #include "super.h"
 #include "team.h"
+#include "terrain.h"
 #include "unit.h"
 #include "unittype.h"
 #include "weapon.h"
@@ -140,8 +148,63 @@ FlyLocomotionClass::FlyLocomotionClass(void) :
 	HTOLRunwayFacing(DIR_S),
 	HTOLThresholdOffset(-160),
 	HTOLPatternLeft(false),
-	HTOLOrbiting(false)
+	HTOLOrbiting(false),
+	VelX_Q8(0),
+	VelY_Q8(0),
+	VelZ_Q8(0),
+	RemX_Q8(0),
+	RemY_Q8(0),
+	RemZ_Q8(0),
+	PrevFacing16(0),
+	CrashBankSign(0),
+	HasFlightVel(false)
 {
+}
+
+
+bool FlyLocomotionClass::Flight_Dynamics_Active(void) const
+{
+	return(Rule != NULL && Rule->IsFlightDynamics);
+}
+
+
+void FlyLocomotionClass::Compute_CRC(CRCEngine & crc) const
+{
+	// Skip hashing while inactive so OFF checksums remain identical to 45ed1135.
+	if (HasFlightVel || VelX_Q8 != 0 || VelY_Q8 != 0 || VelZ_Q8 != 0 ||
+		RemX_Q8 != 0 || RemY_Q8 != 0 || RemZ_Q8 != 0 || PrevFacing16 != 0 || CrashBankSign != 0) {
+		crc(VelX_Q8);
+		crc(VelY_Q8);
+		crc(VelZ_Q8);
+		crc(RemX_Q8);
+		crc(RemY_Q8);
+		crc(RemZ_Q8);
+		crc(PrevFacing16);
+		crc(CrashBankSign);
+		crc(HasFlightVel);
+	}
+}
+
+
+static void Nudge_Toward_Dest_Center(FootClass * linked, Coord const & dest, bool is_htol)
+{
+	if (linked->Strength > 0 && dest != COORD_NONE) {
+		if (!is_htol && (linked->Mission != MISSION_ENTER || linked->NavCom == NULL ||
+			linked->NavCom->RTTI != RTTI_BUILDING ||
+			!((BuildingClass *)linked->NavCom)->Class->IsHelipad)) {
+
+			Coord center = Coord(Cell(dest), 0);
+			Coord current = linked->Get_Coord();
+			int const nudge_dist = Point2D(current).Distance_To(Point2D(center));
+			if (nudge_dist > 0) {
+				int const step = std::min(5, nudge_dist);
+				Coord snapped = (step >= nudge_dist)
+					? Coord(center.X, center.Y, current.Z)
+					: Move_Coord(current, Direction(current, center), step);
+				linked->Set_Coord(snapped);
+			}
+		}
+	}
 }
 
 
@@ -558,8 +621,11 @@ bool FlyLocomotionClass::Landing_Takeoff_AI(void)
 				}
 			}
 
-			Map.Submit(LinkedTo);
-			LinkedTo->Mark(MARK_DOWN);
+			// An aircraft that was destroyed while landing belongs to no layer.
+			if (LinkedTo->IsActive) {
+				Map.Submit(LinkedTo);
+				LinkedTo->Mark(MARK_DOWN);
+			}
 		}
 	}
 	return(false);
@@ -647,26 +713,63 @@ void FlyLocomotionClass::Movement_AI(void)
 
 	Coord coord;
 
+	bool const flight_dyn = Flight_Dynamics_Active();
+	bool const use_flight_dyn = flight_dyn && !LinkedTo->TClass->IsHunterSeeker;
+
 	if ((!Is_Powered() || LinkedTo->Strength == 0) && LinkedTo->HeightAGL != 0) {
-		if (LinkedTo->Strength == 0) {
-			Riser += 1;
+		Coord newcoord = LinkedTo->Get_Coord();
+		bool const was_in_radar = Map.In_Radar(newcoord.As_Cell());
+		if (use_flight_dyn) {
+			if (!HasFlightVel) {
+				uint16_t const f16 = static_cast<uint16_t>(LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF);
+				int fx = 0;
+				int fy = 0;
+				FlightDynamics::Heading_Unit_Q12(f16, fx, fy);
+				int const spd = std::max(Apparent_Speed(), 2);
+				VelX_Q8 = static_cast<int>((int64_t(fx) * spd * FlightDynamics::Q8) / FlightDynamics::Q12);
+				VelY_Q8 = static_cast<int>((int64_t(fy) * spd * FlightDynamics::Q8) / FlightDynamics::Q12);
+				VelZ_Q8 = -Riser * FlightDynamics::Q8;
+				HasFlightVel = true;
+			}
+			if (CrashBankSign == 0) {
+				CrashBankSign = (CurrentROT != 0)
+					? (CurrentROT > 0 ? 1 : -1)
+					: (LinkedTo->RockingSidewaysPerFrame >= 0.0f ? 1 : -1);
+			}
+			bool const unpowered = !Is_Powered() && LinkedTo->Strength > 0;
+			int dx = 0;
+			int dy = 0;
+			int dz = 0;
+			FlightDynamics::Step_Crash(CrashBankSign, unpowered, VelX_Q8, VelY_Q8, VelZ_Q8, RemX_Q8, RemY_Q8, RemZ_Q8, dx, dy, dz);
+			coord = newcoord;
+			Coord cand(newcoord.X + dx, newcoord.Y + dy, newcoord.Z + dz);
+			if (was_in_radar && !Map.In_Radar(cand.As_Cell())) {
+				cand.X = newcoord.X;
+				cand.Y = newcoord.Y;
+			}
+			newcoord = cand;
+			Riser = std::max(0, -VelZ_Q8 / FlightDynamics::Q8);
 		} else {
-			Riser += 3;
+			if (LinkedTo->Strength == 0) {
+				Riser += 1;
+			} else {
+				Riser += 3;
+			}
+			coord = newcoord;
+			newcoord.Z -= Riser;
 		}
 
-		Coord newcoord = LinkedTo->Get_Coord();
-		coord = newcoord;
-		newcoord.Z -= Riser;
-
-		Map.Get_Height_GL(newcoord);
-		Map[newcoord];
-
 		if (Map.In_Radar(newcoord.As_Cell())) {
+			Map.Get_Height_GL(newcoord);
+			Map[newcoord];
 			Map.Remove(LinkedTo);
 			LinkedTo->Mark(MARK_UP);
 			LinkedTo->Set_Coord(newcoord);
 			LinkedTo->Mark(MARK_DOWN);
 			Map.Submit(LinkedTo);
+		} else if (use_flight_dyn) {
+			// Off-map wreck: drop AGL directly so it always reaches ground and detonates instead of hanging.
+			LinkedTo->Set_Height_AGL(std::max(0, LinkedTo->HeightAGL + (newcoord.Z - coord.Z)));
 		}
 
 		if (LinkedTo->HeightAGL <= 0) {
@@ -696,7 +799,11 @@ void FlyLocomotionClass::Movement_AI(void)
 			}
 			return;
 		}
+		if (use_flight_dyn) {
+			return;
+		}
 	} else {
+		CrashBankSign = 0;
 		if (LinkedTo->TClass->IsHunterSeeker && LinkedTo->TarCom != NULL) {
 			AbstractClass * target = LinkedTo->TarCom;
 			coord = target->Center_Coord();
@@ -737,7 +844,114 @@ void FlyLocomotionClass::Movement_AI(void)
 	LinkedTo->Mark(MARK_UP);
 
 	coord = LinkedTo->Get_Coord();
-	Physics(coord, LinkedTo->PrimaryFacing.Current());
+	FlightDynamics::CraftKind const craft_kind = is_hunter_seeker
+		? FlightDynamics::CraftKind::HunterSeeker
+		: (is_dropship ? FlightDynamics::CraftKind::Dropship
+			: (is_htol ? FlightDynamics::CraftKind::HTOL : FlightDynamics::CraftKind::VTOL));
+	bool is_loaded_craft = false;
+	if (use_flight_dyn) {
+		IFlyControlPtr flyctrl(LinkedTo);
+		is_loaded_craft = (LinkedTo->RTTI == RTTI_AIRCRAFT && static_cast<AircraftClass const *>(LinkedTo)->Has_Toted_Vehicle())
+			|| (flyctrl != NULL && flyctrl->Is_Loaded() != 0);
+		uint16_t const facing16 = static_cast<uint16_t>(LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF);
+		int yaw_delta16 = 0;
+		if (!HasFlightVel) {
+			int fx = 0;
+			int fy = 0;
+			FlightDynamics::Heading_Unit_Q12(facing16, fx, fy);
+			int const seed_spd = Apparent_Speed();
+			VelX_Q8 = static_cast<int>((int64_t(fx) * seed_spd * FlightDynamics::Q8) / FlightDynamics::Q12);
+			VelY_Q8 = static_cast<int>((int64_t(fy) * seed_spd * FlightDynamics::Q8) / FlightDynamics::Q12);
+			PrevFacing16 = facing16;
+			HasFlightVel = true;
+		} else {
+			yaw_delta16 = static_cast<int>(static_cast<short>(static_cast<unsigned short>(facing16 - PrevFacing16)));
+			PrevFacing16 = facing16;
+		}
+
+		int const dist_to_dest = (DestinationCoord != COORD_NONE)
+			? Distance(Point2D(DestinationCoord), Point2D(coord))
+			: 0;
+		bool const takeoff_roll = is_htol && HTOLPhase == HTOL_TAKEOFF_ROLL;
+		bool const landing_or_docking = IsLanding
+			|| (is_htol && (HTOLPhase == HTOL_FINAL_GLIDE || HTOLPhase == HTOL_ROLLOUT))
+			|| (Needs_To_Land() && dist_to_dest < FlightDynamics::DOCK_ATTEN_DIST * 2);
+
+		int sep_x = 0;
+		int sep_y = 0;
+		FlightDynamics::SimParams const params = FlightDynamics::Params_For(craft_kind, is_loaded_craft);
+		if (params.SeparationStrengthQ8 > 0 && !IsLanding && !IsTakingOff && !takeoff_roll &&
+			!(is_htol && HTOLPhase >= HTOL_FINAL_GLIDE) && LinkedTo->HeightAGL > 0) {
+			for (int i = 0; i < Aircraft.Count(); i++) {
+				AircraftClass const * other = Aircraft[i];
+				if (other == NULL || other == LinkedTo || !other->IsActive || other->IsInLimbo || other->Strength <= 0 || other->HeightAGL <= 0) {
+					continue;
+				}
+				if (other->House != LinkedTo->House || other->Class == NULL || other->Class->IsDropship || other->Class->IsHunterSeeker) {
+					continue;
+				}
+				int const dx = coord.X - other->PositionCoord.X;
+				int const dy = coord.Y - other->PositionCoord.Y;
+				if (std::abs(dx) >= FlightDynamics::SEPARATION_RADIUS || std::abs(dy) >= FlightDynamics::SEPARATION_RADIUS) {
+					continue;
+				}
+				if (FlyLocomotionClass const * ofly = dynamic_cast<FlyLocomotionClass const *>(other->Locomotion.GetInterfacePtr())) {
+					if (ofly->Is_Landing_Now() || ofly->Is_Taking_Off_Now()) {
+						continue;
+					}
+				}
+				FlightDynamics::Accumulate_Separation_Q8(
+					LinkedTo->Fetch_ID(),
+					other->Fetch_ID(),
+					dx,
+					dy,
+					params.SeparationStrengthQ8,
+					sep_x,
+					sep_y);
+			}
+			FlightDynamics::Clamp_Vector_Q8(sep_x, sep_y, std::max(1, (int)ttype->MaxSpeed) * 64);
+		}
+
+		int wind_x = 0;
+		int wind_y = 0;
+		if (IonStormClass::Weather_Is_Active() && LinkedTo->HeightAGL > 0 && !takeoff_roll && !IsLanding &&
+			!(is_htol && HTOLPhase >= HTOL_FINAL_GLIDE)) {
+			FlightDynamics::Compute_Wind_Push_Q8(
+				craft_kind,
+				IonStormClass::Sim_Wind_Direction(),
+				IonStormClass::Sim_Wind_Speed(),
+				(int)ttype->MaxSpeed,
+				is_loaded_craft,
+				wind_x,
+				wind_y);
+		}
+
+		int step_x = 0;
+		int step_y = 0;
+		FlightDynamics::Step_Horizontal(
+			craft_kind,
+			is_loaded_craft,
+			facing16,
+			yaw_delta16,
+			Apparent_Speed(),
+			dist_to_dest,
+			landing_or_docking,
+			takeoff_roll,
+			sep_x,
+			sep_y,
+			wind_x,
+			wind_y,
+			VelX_Q8,
+			VelY_Q8,
+			step_x,
+			step_y,
+			RemX_Q8,
+			RemY_Q8);
+		coord.X += step_x;
+		coord.Y += step_y;
+	} else {
+		Physics(coord, LinkedTo->PrimaryFacing.Current());
+	}
 
 	if (!Map.In_Radar(coord.As_Cell())) {
 		Cell edge = Map.Cell_To_LocalRect(coord.As_Cell());
@@ -767,111 +981,165 @@ void FlyLocomotionClass::Movement_AI(void)
 	Coord cur = LinkedTo->Get_Coord();
 	int dist = Distance(Point2D(dest), Point2D(cur));
 
-	if (current_height < FlightLevel && LinkedTo->Strength > 0) {
-		bool is_loaded = false;
-		IFlyControlPtr flyctrl(LinkedTo);
-		if (flyctrl != NULL) {
-			is_loaded = flyctrl->Is_Loaded() != 0;
-		}
+	if (use_flight_dyn && LinkedTo->Strength > 0) {
+		bool const takeoff_roll = is_htol && HTOLPhase == HTOL_TAKEOFF_ROLL;
+		if (!takeoff_roll) {
+			Coord const cur_pos = LinkedTo->Get_Coord();
+			int const cur_ground_z = Map.Get_Height_GL(cur_pos);
+			bool const under_bridge = Map[cur_pos].IsUnderBridge;
+			int const deck_z = cur_ground_z + (under_bridge ? BRIDGE_LEPTON_HEIGHT : 0);
+			int const cur_z = cur_pos.Z;
+			int const floor_z = (under_bridge && (LinkedTo->IsOnBridge || bridge_height > 0)) ? deck_z : cur_ground_z;
+			int ahead_max_ground_z = floor_z;
 
-		if (is_dropship) {
-			int climb = FlightLevel - current_height;
-			if (climb > 16) {
-				climb = 16;
+			if (!IsLanding && !(is_htol && HTOLPhase >= HTOL_FINAL_GLIDE)) {
+				int dir_x = VelX_Q8;
+				int dir_y = VelY_Q8;
+				int mag = FlightDynamics::Isqrt64(int64_t(dir_x) * dir_x + int64_t(dir_y) * dir_y);
+				if (mag < FlightDynamics::Q8) {
+					int fx = 0;
+					int fy = 0;
+					FlightDynamics::Heading_Unit_Q12(static_cast<uint16_t>(LinkedTo->PrimaryFacing.Current().As_Int() & 0xFFFF), fx, fy);
+					dir_x = fx;
+					dir_y = fy;
+					mag = FlightDynamics::Q12;
+				}
+				for (int step = 1; step <= 3; step++) {
+					int const look = step * CELL_LEPTON_W;
+					Coord sample(
+						cur_pos.X + static_cast<int>((int64_t(dir_x) * look) / mag),
+						cur_pos.Y + static_cast<int>((int64_t(dir_y) * look) / mag),
+						cur_pos.Z);
+					if (Map.In_Radar(sample.As_Cell())) {
+						int sample_gz = Map.Get_Height_GL(sample);
+						if (Map[sample].IsUnderBridge) {
+							sample_gz += BRIDGE_LEPTON_HEIGHT;
+						}
+						if (sample_gz > ahead_max_ground_z) {
+							ahead_max_ground_z = sample_gz;
+						}
+					}
+				}
 			}
-			LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
-		} else if (is_hunter_seeker) {
-			if (IsTakingOff) {
+
+			int const desired_agl = FlightLevel;
+			bool const retreating_dropship = is_dropship && LinkedTo->Get_Mission() == MISSION_RETREAT;
+			int new_z = cur_z;
+			FlightDynamics::Step_Vertical(
+				craft_kind,
+				is_loaded_craft,
+				IsLanding,
+				IsTakingOff,
+				retreating_dropship,
+				cur_z,
+				floor_z,
+				ahead_max_ground_z,
+				desired_agl,
+				VelZ_Q8,
+				RemZ_Q8,
+				new_z);
+			// Settle IsOnBridge before Set_Height_AGL because Set_Height_AGL adds BRIDGE_LEPTON_HEIGHT when set.
+			if (under_bridge && new_z <= deck_z && (LinkedTo->IsOnBridge || bridge_height > 0)) {
+				LinkedTo->IsOnBridge = true;
+			} else if (new_z > deck_z) {
+				LinkedTo->IsOnBridge = false;
+			}
+			LinkedTo->Set_Height_AGL(std::max(0, new_z - cur_ground_z - (LinkedTo->IsOnBridge ? BRIDGE_LEPTON_HEIGHT : 0)));
+			if (IsLanding || new_z < cur_z) {
+				Nudge_Toward_Dest_Center(LinkedTo, DestinationCoord, is_htol);
+			}
+		}
+	} else {
+		if (current_height < FlightLevel && LinkedTo->Strength > 0) {
+			bool is_loaded = false;
+			IFlyControlPtr flyctrl(LinkedTo);
+			if (flyctrl != NULL) {
+				is_loaded = flyctrl->Is_Loaded() != 0;
+			}
+
+			if (is_dropship) {
 				int climb = FlightLevel - current_height;
-				climb = std::min(Rule->HunterSeekerEmergeSpeed, climb);
+				if (climb > 16) {
+					climb = 16;
+				}
 				LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
+			} else if (is_hunter_seeker) {
+				if (IsTakingOff) {
+					int climb = FlightLevel - current_height;
+					climb = std::min(Rule->HunterSeekerEmergeSpeed, climb);
+					LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
+				} else {
+					int climb = FlightLevel - current_height;
+					climb = std::min(Rule->HunterSeekerAscentSpeed, climb);
+					LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
+				}
 			} else {
 				int climb = FlightLevel - current_height;
-				climb = std::min(Rule->HunterSeekerAscentSpeed, climb);
+				climb = std::min(is_loaded ? 10 : 20, climb);
 				LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
 			}
-		} else {
-			int climb = FlightLevel - current_height;
-			climb = std::min(is_loaded ? 10 : 20, climb);
-			LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
+
+			LinkedTo->IsOnBridge = false;
 		}
 
-		LinkedTo->IsOnBridge = false;
-	}
+		/*
+		**	A dropship leaving the map only climbs: where the ground falls away below it, it keeps its
+		**	altitude rather than following the terrain down (on a canyon map that read as bobbing).
+		*/
+		bool const descends = (is_dropship && LinkedTo->Strength > 0)
+			? DropLZ::Dropship_Descends(LinkedTo->Get_Mission() == MISSION_RETREAT, IsLanding, current_height, FlightLevel)
+			: current_height > FlightLevel;
 
-	/*
-	**	A dropship leaving the map only climbs: where the ground falls away below it, it keeps its
-	**	altitude rather than following the terrain down (on a canyon map that read as bobbing).
-	*/
-	bool const descends = (is_dropship && LinkedTo->Strength > 0)
-		? DropLZ::Dropship_Descends(LinkedTo->Get_Mission() == MISSION_RETREAT, IsLanding, current_height, FlightLevel)
-		: current_height > FlightLevel;
+		if (descends || LinkedTo->Strength == 0) {
+			int descent = current_height - FlightLevel;
 
-	if (descends || LinkedTo->Strength == 0) {
-		int descent = current_height - FlightLevel;
-
-		if (is_dropship) {
-			if (IsLanding) {
-				int limit = descent / 20 + 10;
-				descent = std::min(std::min(limit, 48), descent);
-			} else if (FlightLevel == LinkedTo->TClass->Flight_Level()) {
-				if (current_height > 16) {
-					descent = 16;
+			if (is_dropship) {
+				if (IsLanding) {
+					int limit = descent / 20 + 10;
+					descent = std::min(std::min(limit, 48), descent);
+				} else if (FlightLevel == LinkedTo->TClass->Flight_Level()) {
+					if (current_height > 16) {
+						descent = 16;
+					} else {
+						descent = current_height;
+					}
 				} else {
-					descent = current_height;
+					if (current_height > 6) {
+						descent = 6;
+					} else {
+						descent = current_height;
+					}
 				}
+			} else if (is_hunter_seeker) {
+				descent = std::min(Rule->HunterSeekerDescentSpeed, current_height);
+			} else if (is_htol && HTOLPhase == HTOL_FINAL_GLIDE) {
+				descent = std::clamp(descent, 1, 24);
 			} else {
-				if (current_height > 6) {
-					descent = 6;
-				} else {
-					descent = current_height;
+				if (descent / 20 < descent) {
+					descent /= 20;
+				}
+				if (descent >= 50) {
+					descent = 50;
+				} else if (descent <= 20) {
+					descent = 20;
 				}
 			}
-		} else if (is_hunter_seeker) {
-			descent = std::min(Rule->HunterSeekerDescentSpeed, current_height);
-		} else if (is_htol && HTOLPhase == HTOL_FINAL_GLIDE) {
-			descent = std::clamp(descent, 1, 24);
-		} else {
-			if (descent / 20 < descent) {
-				descent /= 20;
+
+			current_height -= descent;
+			if (LinkedTo->Strength == 0 && current_height <= 1) {
+				current_height = 1;
+			} else if (current_height < 0) {
+				current_height = 0;
 			}
-			if (descent >= 50) {
-				descent = 50;
-			} else if (descent <= 20) {
-				descent = 20;
+
+			if (current_height == 0 && bridge_height > 0) {
+				LinkedTo->IsOnBridge = true;
+				bridge_height = 0;
 			}
-		}
 
-		current_height -= descent;
-		if (LinkedTo->Strength == 0 && current_height <= 1) {
-			current_height = 1;
-		} else if (current_height < 0) {
-			current_height = 0;
-		}
+			LinkedTo->Set_Height_AGL(bridge_height + current_height);
 
-		if (current_height == 0 && bridge_height > 0) {
-			LinkedTo->IsOnBridge = true;
-			bridge_height = 0;
-		}
-
-		LinkedTo->Set_Height_AGL(bridge_height + current_height);
-
-		if (LinkedTo->Strength > 0 && DestinationCoord != COORD_NONE) {
-			if (!is_htol && (LinkedTo->Mission != MISSION_ENTER || LinkedTo->NavCom == NULL ||
-				LinkedTo->NavCom->RTTI != RTTI_BUILDING ||
-				!((BuildingClass *)LinkedTo->NavCom)->Class->IsHelipad)) {
-
-				Coord center = Coord(Cell(DestinationCoord), 0);
-				Coord current = LinkedTo->Get_Coord();
-				int const nudge_dist = Point2D(current).Distance_To(Point2D(center));
-				if (nudge_dist > 0) {
-					int const step = std::min(5, nudge_dist);
-					Coord snapped = (step >= nudge_dist)
-						? Coord(center.X, center.Y, current.Z)
-						: Move_Coord(current, Direction(current, center), step);
-					LinkedTo->Set_Coord(snapped);
-				}
-			}
+			Nudge_Toward_Dest_Center(LinkedTo, DestinationCoord, is_htol);
 		}
 	}
 
@@ -1203,7 +1471,7 @@ bool FlyLocomotionClass::Process_Landing(void)
 			bool friendly_foot_only = (cell.Cell_Building() == NULL && cell.Is_Clear_To_Move(SPEED_TRACK, true, true));
 			bool has_ally = false;
 			for (ObjectClass * occ = cell.Cell_Occupier(); occ != NULL && friendly_foot_only; occ = occ->Next) {
-				if (occ == LinkedTo) continue;
+				if (occ == LinkedTo || Is_Ground_Cover(occ)) continue;
 				if (occ->Is_Foot() && occ->RTTI != RTTI_AIRCRAFT && LinkedTo->House != NULL && LinkedTo->House->Is_Ally(occ)) {
 					has_ally = true;
 				} else {
@@ -1304,6 +1572,14 @@ bool FlyLocomotionClass::Process_Landing(void)
 			LinkedTo->Set_Speed(0);
 			CurrentSpeed = 0;
 			TargetSpeed = 0;
+			VelX_Q8 = 0;
+			VelY_Q8 = 0;
+			VelZ_Q8 = 0;
+			RemX_Q8 = 0;
+			RemY_Q8 = 0;
+			RemZ_Q8 = 0;
+			CrashBankSign = 0;
+			HasFlightVel = false;
 
 			Update_Adjacency_Cells(LinkedTo);
 
@@ -1347,7 +1623,7 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 	Coord aim = coord;
 	BuildingClass * building = Map[Coord(coord).As_Cell()].Cell_Building();
 	if (building != NULL && !LinkedTo->TClass->IsHunterSeeker) {
-		aim = building->Docking_Coord();
+		aim = building->Docking_Coord_For(LinkedTo);
 	}
 
 	LinkedTo->Get_Height();
@@ -1429,7 +1705,7 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 			 * Close enough to detonate. Take the target with it.
 			 */
 			TechnoClass * techno = Dynamic_Cast<TechnoClass *>(tarcom);
-			if (techno != NULL) {
+			if (techno != NULL && LinkedTo->Get_Class_Weapon_Data(0)->Weapon != NULL) {
 				WeaponTypeClass * weapon = LinkedTo->Get_Class_Weapon_Data(0)->Weapon;
 				WarheadTypeClass const * warhead = weapon->WarheadPtr;
 				int damage = weapon->Attack;
@@ -1593,17 +1869,28 @@ Matrix3D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 		}
 
 		if (!LinkedTo->TClass->IsDropship) {
+			if (HTOLPhase == HTOL_TAKEOFF_ROLL) {
+				int const rolled = Distance(Point2D(HTOLAnchor), Point2D(LinkedTo->Center_Coord()));
+				int const required_roll = HTOL::Takeoff_Roll_For(HTOLThresholdOffset);
+				if (rolled > (required_roll * 2) / 3) {
+					mtx.Rotate_Y(float(-HTOL::TAKEOFF_PITCH_RAD * 0.5));
+				}
+				return(mtx);
+			}
+			float smooth_pitch = 0.0f;
+			float smooth_roll = 0.0f;
+			if (key != nullptr && LinkedTo->Strength > 0 && LinkedTo->HeightAGL > 0 && LinkedTo->RTTI == RTTI_AIRCRAFT &&
+				FlightAttitude::Compute_Pose(*static_cast<AircraftClass const *>(LinkedTo), *this, smooth_pitch, smooth_roll)) {
+				*key = -1;
+				mtx.Rotate_Y(smooth_pitch);
+				mtx.Rotate_X(smooth_roll);
+				return(mtx);
+			}
 			if (Is_HTOL_Craft() && (IsTakingOff || HTOLPhase == HTOL_FINAL_GLIDE || HTOLPhase == HTOL_ROLLOUT)) {
 				if (key) {
 					*key = -1;
 				}
-				if (HTOLPhase == HTOL_TAKEOFF_ROLL) {
-					int const rolled = Distance(Point2D(HTOLAnchor), Point2D(LinkedTo->Center_Coord()));
-					int const required_roll = HTOL::Takeoff_Roll_For(HTOLThresholdOffset);
-					if (rolled > (required_roll * 2) / 3) {
-						mtx.Rotate_Y(float(-HTOL::TAKEOFF_PITCH_RAD * 0.5));
-					}
-				} else if (IsTakingOff) {
+				if (IsTakingOff) {
 					mtx.Rotate_Y(float(-HTOL::TAKEOFF_PITCH_RAD));
 				} else if (HTOLPhase == HTOL_FINAL_GLIDE) {
 					mtx.Rotate_Y(float(HTOL::FINAL_PITCH_RAD));
@@ -1643,6 +1930,14 @@ Matrix3D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 		if (LinkedTo->TClass->IsDropship) {
 			if (key) {
 				*key = -1;
+			}
+			float smooth_pitch = 0.0f;
+			float smooth_roll = 0.0f;
+			if (key != nullptr && LinkedTo->Strength > 0 && LinkedTo->HeightAGL > 0 && LinkedTo->RTTI == RTTI_AIRCRAFT &&
+				FlightAttitude::Compute_Pose(*static_cast<AircraftClass const *>(LinkedTo), *this, smooth_pitch, smooth_roll)) {
+				mtx.Rotate_Y(smooth_pitch);
+				mtx.Rotate_X(smooth_roll);
+				return(mtx);
 			}
 			int dist = (Point2D(LinkedTo->PositionCoord) - Point2D(DestinationCoord)).Length();
 			if (dist < LinkedTo->TClass->SlowdownDistance && !IsTakingOff && LinkedTo->Mission != MISSION_RETREAT) {
@@ -1694,6 +1989,14 @@ Point2D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Point(void)
 		} else {
 			y = (std::sin((Frame % 20) * M_PI / 10)) * 1.5 + 0.5;
 		}
+		if (Flight_Dynamics_Active() && !Spawner_Frame_Checksum() && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999 &&
+			!LinkedTo->TClass->IsHunterSeeker && FlightLevel > 0 && LinkedTo->HeightAGL > FlightLevel / 2) {
+			double const frac = std::clamp(
+				static_cast<double>(LinkedTo->HeightAGL - FlightLevel / 2) / static_cast<double>(std::max(1, FlightLevel / 2)),
+				0.0,
+				1.0);
+			y -= static_cast<int>(std::lround((static_cast<double>(FlightDynamics::Altitude_Band_Offset(LinkedTo->Fetch_ID())) * frac) / 10.0));
+		}
 	}
 
 	return(Point2D(0, y));
@@ -1721,6 +2024,7 @@ void FlyLocomotionClass::Take_Off(void)
 	if (LinkedTo->StunDuration <= 0 && Is_Powered()) {
 		IsLanding = false;
 		IsTakingOff = true;
+		CrashBankSign = 0;
 
 		if (Is_HTOL_Craft() && LinkedTo->HeightAGL <= 0) {
 			HTOLOrbiting = false;
@@ -1907,6 +2211,27 @@ void FlyLocomotionClass::Serialize(SaveStreamClass & stream)
 		HTOLThresholdOffset = -160;
 		HTOLPatternLeft = false;
 		HTOLOrbiting = false;
+	}
+	if (stream.Version() >= SaveStamps::Flight_And_Vehicle_Dynamics) {
+		stream.Serialize(VelX_Q8);
+		stream.Serialize(VelY_Q8);
+		stream.Serialize(VelZ_Q8);
+		stream.Serialize(RemX_Q8);
+		stream.Serialize(RemY_Q8);
+		stream.Serialize(RemZ_Q8);
+		stream.Serialize(PrevFacing16);
+		stream.Serialize(CrashBankSign);
+		stream.Serialize(HasFlightVel);
+	} else if (stream.Is_Loading()) {
+		VelX_Q8 = 0;
+		VelY_Q8 = 0;
+		VelZ_Q8 = 0;
+		RemX_Q8 = 0;
+		RemY_Q8 = 0;
+		RemZ_Q8 = 0;
+		PrevFacing16 = 0;
+		CrashBankSign = 0;
+		HasFlightVel = false;
 	}
 }
 
@@ -2301,7 +2626,9 @@ void FlyLocomotionClass::Step_HTOL_Navigation(void)
 		FlightLevel = 0;
 		TargetSpeed = 1.0;
 		if (LinkedTo->NavCom != NULL) {
-			DestinationCoord = LinkedTo->NavCom->Destination_Coord();
+			DestinationCoord = (LinkedTo->NavCom->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(LinkedTo->NavCom)->Is_Multi_Dock())
+				? static_cast<BuildingClass const *>(LinkedTo->NavCom)->Docking_Coord_For(LinkedTo)
+				: LinkedTo->NavCom->Destination_Coord();
 		} else {
 			DestinationCoord = HTOL::Offset_In_Runway_Frame(
 				HTOLAnchor, HTOLRunwayFacing, (double)HTOL::Takeoff_Roll_For(HTOLThresholdOffset), 0.0, HTOLAnchor.Z);
@@ -2478,6 +2805,14 @@ bool FlyLocomotionClass::Process_HTOL_Landing(void)
 			TargetSpeed = 0.0;
 			FlightLevel = 0;
 			LinkedTo->Set_Speed(0);
+			VelX_Q8 = 0;
+			VelY_Q8 = 0;
+			VelZ_Q8 = 0;
+			RemX_Q8 = 0;
+			RemY_Q8 = 0;
+			RemZ_Q8 = 0;
+			CrashBankSign = 0;
+			HasFlightVel = false;
 			if (HTOL::Is_Turnaround_Runway(HTOLThresholdOffset)) {
 				LinkedTo->PrimaryFacing.Set_Desired(HTOLRunwayFacing);
 				LinkedTo->SecondaryFacing.Set_Desired(HTOLRunwayFacing);

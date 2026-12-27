@@ -11,10 +11,8 @@ A particle is created with this many frames to live plus a random extra, and is 
 
 Expiring is also what triggers a [`NextParticle`](/keys/nextparticle/) successor, and a particle that is killed early by [`DeleteOnStateLimit`](/keys/deleteonstatelimit/), by striking the ground, or by slowing to a halt spawns its successor just the same.
 
-:::danger[A lifetime of zero stops the game]
-The random extra is drawn by dividing by this value, so `MaxEC=0` divides by zero and the game stops the moment the first particle of the type is created. Only `Railgun` particles escape it, because their extra is drawn against a fixed figure instead.
-:::
+A lifetime of `0` or `-1` counts as `1`.
 
 :::caution[The countdown holds sixteen unsigned bits]
-A negative lifetime, or a lifetime and extra that together exceed 65,535, wraps rather than clamping. The usual result of a negative figure is a particle that lives out almost the full 65,535 frames — over an hour of game time — instead of dying at once, and a system that waits for its last particle to die waits that long with it.
+A lifetime of `-2` or less, or a lifetime and extra that together exceed 65,535, wraps rather than clamping. The usual result of such a negative figure is a particle that lives out almost the full 65,535 frames — over an hour of game time — instead of dying at once, and a system that waits for its last particle to die waits that long with it.
 :::
