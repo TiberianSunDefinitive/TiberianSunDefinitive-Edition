@@ -12253,7 +12253,7 @@ bool GpuTerrain_Init(void)
 		fs_gputerrain_land_dxbc, sizeof(fs_gputerrain_land_dxbc), "fs_gputerrain_land_dxbc",
 		fs_gputerrain_land_dxil, sizeof(fs_gputerrain_land_dxil), "fs_gputerrain_land_dxil",
 		fs_gputerrain_land_spv, sizeof(fs_gputerrain_land_spv), "fs_gputerrain_land_spv");
-#else
+#elif defined(OPENTS_GPU_SHADERS_AVAILABLE) && OPENTS_GPU_SHADERS_AVAILABLE
 	_TerrainMeshProgram = Create_Terrain_Mesh_Program(
 		fs_gputerrain_dxbc, sizeof(fs_gputerrain_dxbc), "fs_gputerrain_dxbc",
 		fs_gputerrain_dxil, sizeof(fs_gputerrain_dxil), "fs_gputerrain_dxil",
