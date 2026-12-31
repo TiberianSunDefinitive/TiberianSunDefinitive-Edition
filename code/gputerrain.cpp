@@ -103,6 +103,7 @@
 #include "tibfield.h"
 #include "waterdisp.h"
 #include "watersurf.h"
+#include "zstdfile.h"
 #include "session.h"
 #include "shapeset.h"
 #include "shroudart.h"
@@ -6633,6 +6634,7 @@ struct HdSourceItem
 	char Filename[24] = {};
 	uint16_t Slot = 0;
 	uint8_t IsExtra = 0;
+	uint8_t MipCount = 3;
 	uint16_t W1x = 0;
 	uint16_t H1x = 0;
 	uint16_t PackIndex = 0;
@@ -6756,11 +6758,50 @@ public:
 		return Bytes != 0;
 	}
 
+	bool Open_Maybe_Zstd(std::string const & path, size_t max_bytes = 512u * 1024u * 1024u)
+	{
+		if (!Open(path)) {
+			return false;
+		}
+		uint8_t magic[4] = {};
+		if (Bytes < sizeof(magic) || !Read(0, magic, sizeof(magic))) {
+			return true;
+		}
+		if (!ZstdFile::Is_Zstd_Frame(magic, sizeof(magic))) {
+			return true;
+		}
+		if (Bytes > uint64_t(max_bytes)) {
+			Close();
+			return false;
+		}
+		std::vector<uint8_t> packed(static_cast<size_t>(Bytes));
+		if (!Read(0, packed.data(), packed.size())) {
+			Close();
+			return false;
+		}
+		std::vector<uint8_t> unpacked;
+		if (!ZstdFile::Decompress_Frame(packed.data(), packed.size(), unpacked, max_bytes) || unpacked.empty()) {
+			Close();
+			return false;
+		}
+		Loose.close();
+		Loose.clear();
+		Mixed.reset();
+		HostPath.clear();
+		BaseOffset = 0;
+		Memory.swap(unpacked);
+		Bytes = uint64_t(Memory.size());
+		return true;
+	}
+
+	size_t Memory_Bytes(void) const { return Memory.size(); }
+
 	void Close(void)
 	{
 		Loose.close();
 		Loose.clear();
 		Mixed.reset();
+		std::vector<uint8_t>().swap(Memory);
 		HostPath.clear();
 		BaseOffset = 0;
 		Bytes = 0;
@@ -6777,6 +6818,10 @@ public:
 		}
 		if (size > Bytes || at > Bytes - size) {
 			return false;
+		}
+		if (!Memory.empty()) {
+			std::memcpy(to, Memory.data() + size_t(at), size);
+			return true;
 		}
 		if (Mixed != nullptr) {
 			uint64_t const bias = (Mixed->BiasLength >= 0 && Mixed->BiasStart > 0) ? uint64_t(Mixed->BiasStart) : 0u;
@@ -6799,6 +6844,7 @@ public:
 private:
 	std::ifstream Loose;
 	std::unique_ptr<CCFileClass> Mixed;
+	std::vector<uint8_t> Memory;
 	std::filesystem::path HostPath;
 	uint64_t BaseOffset = 0;
 	uint64_t Bytes = 0;
@@ -7271,6 +7317,7 @@ static void Sheets_Sort_Pictures(std::vector<HdTerrain::HdpPackEntry> const & al
 		std::memcpy(item.Filename, r.Filename, sizeof(item.Filename));
 		item.Slot = r.Slot;
 		item.IsExtra = r.IsExtra;
+		item.MipCount = r.MipCount;
 		item.W1x = r.W1x;
 		item.H1x = r.H1x;
 		item.PackIndex = pack_idx;
@@ -7850,6 +7897,21 @@ static SheetMapScan Sheets_Scan_Map_Views(bool keep_all_sheets, GpuTerrainView c
 }
 
 
+// Decodes either a Zstandard (HDP_VERSION_ZSTD) or zlib (HDP_VERSION_PACKED) terrain tile stream.
+static int Unpack_Hdp_Stream(char * to, int size, char const * from, int from_size)
+{
+	if (to == nullptr || from == nullptr || size < 0 || from_size <= 0) {
+		return -1;
+	}
+	if (ZstdFile::Is_Zstd_Frame(reinterpret_cast<uint8_t const *>(from), size_t(from_size))) {
+		return ZstdFile::Decompress_Exact(
+			reinterpret_cast<uint8_t const *>(from), size_t(from_size),
+			reinterpret_cast<uint8_t *>(to), size_t(size)) ? size : -1;
+	}
+	return stbi_zlib_decode_buffer(to, size, from, from_size);
+}
+
+
 /// Has the pictures of this map's tiles read ahead. Packed theatres keep compressed bytes in Tier 1 RAM and a bounded LRU of unpacked copies in Tier 2 RAM.
 static void Sheets_Read_Ahead(SheetMapScan const & scan, bool keep_all_sheets)
 {
@@ -7888,6 +7950,10 @@ static void Sheets_Read_Ahead(SheetMapScan const & scan, bool keep_all_sheets)
 		part.At = item.DataOffset;
 		part.Id = int(i);
 		part.UnpackNow = packed && !dynamic_only && near_tier >= 2u && !keep_all_sheets;
+		if (packed && item.MipCount == 1u) {
+			part.W4x = uint16_t(item.W1x * HdTerrain::SCALE);
+			part.H4x = uint16_t(item.H1x * HdTerrain::SCALE);
+		}
 		for (int density = HdTerrain::SCALE; density > 0; density /= 2) {
 			int const stream = HdTerrain::Picture_Stream(density);
 			part.Size[stream] = item.MipBytes[stream];
@@ -7912,7 +7978,7 @@ static void Sheets_Read_Ahead(SheetMapScan const & scan, bool keep_all_sheets)
 	if (!parts[0].empty()) {
 		if (_SheetPacked) {
 			_SheetReadAhead.Start_Tiered(std::move(slices), std::move(parts[0]), packed_limit, unpacked_limit,
-				int(_HdSourceItems.size()), stbi_zlib_decode_buffer, ReadAhead::Default_Workers(true), true);
+				int(_HdSourceItems.size()), Unpack_Hdp_Stream, ReadAhead::Default_Workers(true), true);
 		} else {
 			_SheetReadAhead.Start(std::move(slices), std::move(parts[0]), 512u * MB, 0, nullptr, 1);
 		}
@@ -7965,11 +8031,19 @@ static void Sheets_Load_More(std::string const & sheet_dir)
 {
 	_SheetMoreFiles.clear();
 	std::vector<std::string> const paths = Hd_Pack_Paths(sheet_dir, "ground", ".hdg");
+	constexpr size_t MORE_DECOMP_BUDGET_BYTES = 1024ull * 1024ull * 1024ull;
+	size_t decomp_used = 0u;
 	for (size_t i = 1; i < paths.size() && _SheetMoreFiles.size() < 255u; ++i) {
+		size_t const budget_left = (decomp_used < MORE_DECOMP_BUDGET_BYTES) ? (MORE_DECOMP_BUDGET_BYTES - decomp_used) : 0u;
+		if (budget_left == 0u) {
+			DebugString("[HDTERRAIN] %s skipped: cumulative ground sheet decompression budget exhausted\n", paths[i].c_str());
+			break;
+		}
 		HdPackFile file;
 		uint8_t head[HdTerrain::HDG_INDEX_BYTES_MAX];
 		std::vector<HdTerrain::SheetRef> more;
-		if (!file.Open(paths[i]) || !file.Read(0, head, size_t(std::min<uint64_t>(sizeof(head), file.Size())))
+		if (!file.Open_Maybe_Zstd(paths[i], std::min<size_t>(512ull * 1024ull * 1024ull, budget_left))
+			|| !file.Read(0, head, size_t(std::min<uint64_t>(sizeof(head), file.Size())))
 			|| !HdTerrain::Parse_Hdg_Index(head, size_t(std::min<uint64_t>(sizeof(head), file.Size())), file.Size(), more, false)) {
 			DebugString("[HDTERRAIN] %s is damaged or not of version %u or %u; not used\n", paths[i].c_str(), unsigned(HdTerrain::HDG_VERSION), unsigned(HdTerrain::HDG_VERSION_BC));
 			continue;
@@ -7978,8 +8052,13 @@ static void Sheets_Load_More(std::string const & sheet_dir)
 			DebugString("[HDTERRAIN] %s is not of the version of the ground.hdg beside it; not used\n", paths[i].c_str());
 			continue;
 		}
+		int const put = HdTerrain::Put_Sheets(_SheetRefs, more, uint8_t(_SheetMoreFiles.size() + 1u));
+		if (put <= 0) {
+			DebugString("[HDTERRAIN] %s: 0 of its %d ground sheets used; released\n", paths[i].c_str(), int(more.size()));
+			continue;
+		}
+		decomp_used += file.Memory_Bytes();
 		_SheetMoreFiles.push_back(std::move(file));
-		int const put = HdTerrain::Put_Sheets(_SheetRefs, more, uint8_t(_SheetMoreFiles.size()));
 		DebugString("[HDTERRAIN] %s: %d of its %d ground sheets used\n", paths[i].c_str(), put, int(more.size()));
 	}
 }
@@ -8085,10 +8164,15 @@ static bool Sheets_Load(std::string const & dir, char const * ext, std::string c
 		std::vector<uint8_t> index;
 		std::vector<HdTerrain::HdpEntryRef> entries;
 		uint16_t version = HdTerrain::HDP_VERSION_OVER;
-		bool packed = false;
+		uint8_t codec = 0u;
 		if (file.Open(path) && file.Read(0, lead, sizeof(lead))) {
-			packed = HdTerrain::Hdp_Index_Bytes(lead, sizeof(lead), HdTerrain::HDP_VERSION_PACKED) != 0;
-			version = packed ? HdTerrain::HDP_VERSION_PACKED : version;
+			if (HdTerrain::Hdp_Index_Bytes(lead, sizeof(lead), HdTerrain::HDP_VERSION_ZSTD) != 0) {
+				version = HdTerrain::HDP_VERSION_ZSTD;
+				codec = 2u;
+			} else if (HdTerrain::Hdp_Index_Bytes(lead, sizeof(lead), HdTerrain::HDP_VERSION_PACKED) != 0) {
+				version = HdTerrain::HDP_VERSION_PACKED;
+				codec = 1u;
+			}
 			index.resize(size_t(std::min<uint64_t>(HdTerrain::Hdp_Index_Bytes(lead, sizeof(lead), version), file.Size())));
 		}
 		if (index.empty() || !file.Read(0, index.data(), index.size())
@@ -8101,20 +8185,20 @@ static bool Sheets_Load(std::string const & dir, char const * ext, std::string c
 			all_entries.push_back(HdTerrain::HdpPackEntry{ pack_idx, r });
 		}
 		_SheetPictureFiles.push_back(std::move(file));
-		_SheetPackPacked.push_back(packed ? 1u : 0u);
+		_SheetPackPacked.push_back(codec);
 		_SheetPicturePaths.emplace_back(path);
-		_SheetPacked = _SheetPacked || packed;
+		_SheetPacked = _SheetPacked || (codec != 0u);
 		return true;
 	};
 	if (!open_pack(pack_paths[0])) {
-		DebugString("[HDTERRAIN] %s\\terrain.hdp is missing, damaged or not of version %u or %u; its sheets are not used\n",
-			dir.c_str(), unsigned(HdTerrain::HDP_VERSION_OVER), unsigned(HdTerrain::HDP_VERSION_PACKED));
+		DebugString("[HDTERRAIN] %s\\terrain.hdp is missing, damaged or not of version %u, %u or %u; its sheets are not used\n",
+			dir.c_str(), unsigned(HdTerrain::HDP_VERSION_OVER), unsigned(HdTerrain::HDP_VERSION_PACKED), unsigned(HdTerrain::HDP_VERSION_ZSTD));
 		return false;
 	}
 	for (size_t i = 1; i < pack_paths.size(); ++i) {
 		if (!open_pack(pack_paths[i])) {
-			DebugString("[HDTERRAIN] %s is damaged or not of version %u or %u; not used\n",
-				pack_paths[i].c_str(), unsigned(HdTerrain::HDP_VERSION_OVER), unsigned(HdTerrain::HDP_VERSION_PACKED));
+			DebugString("[HDTERRAIN] %s is damaged or not of version %u, %u or %u; not used\n",
+				pack_paths[i].c_str(), unsigned(HdTerrain::HDP_VERSION_OVER), unsigned(HdTerrain::HDP_VERSION_PACKED), unsigned(HdTerrain::HDP_VERSION_ZSTD));
 		}
 	}
 	std::unordered_map<std::string, int> art_by_file;
@@ -8457,8 +8541,8 @@ static void Hd_Scan_Theater(TheaterType theater, GpuTerrainView const & view)
 		env_dir = dir + "\\Env\\" + slug;
 	}
 
-	bool const opened_env_sheets = !env_dir.empty() && _SheetFile.Open(env_dir + "\\ground.hdg");
-	if (opened_env_sheets || _SheetFile.Open(dir + "\\ground.hdg")) {
+	bool const opened_env_sheets = !env_dir.empty() && _SheetFile.Open_Maybe_Zstd(env_dir + "\\ground.hdg");
+	if (opened_env_sheets || _SheetFile.Open_Maybe_Zstd(dir + "\\ground.hdg")) {
 		_SheetsReady = Sheets_Load(dir, ext, env_dir, opened_env_sheets ? env_dir : dir, view);
 		if (!_SheetsReady) {
 			Sheets_Drop();
@@ -8941,7 +9025,7 @@ static bool Sheet_Read_Picture(int index, int w, int h, int density, uint8_t * o
 	HdSourceItem const * const item = &_HdSourceItems[size_t(index)];
 	int const stream = HdTerrain::Picture_Stream(density);
 	uint32_t const bytes = HdTerrain::Picture_Bytes(w, h, density);
-	ReadAhead::CopyResult const hit = _SheetReadAhead.Copy(index, stream, out, bytes, stbi_zlib_decode_buffer);
+	ReadAhead::CopyResult const hit = _SheetReadAhead.Copy(index, stream, out, bytes, Unpack_Hdp_Stream);
 	if (hit == ReadAhead::CopyResult::HitUnpacked) {
 		++_SheetAheadHits;
 		return true;
@@ -8955,13 +9039,45 @@ static bool Sheet_Read_Picture(int index, int w, int h, int density, uint8_t * o
 	}
 	HdPackFile & file = _SheetPictureFiles[item->PackIndex];
 	bool const is_packed = _SheetPackPacked[item->PackIndex] != 0u;
-	uint64_t const at = uint64_t(item->DataOffset) + HdTerrain::Picture_Offset(item->MipBytes, density);
+	bool const mip0_only = is_packed && item->MipCount == 1u && item->MipBytes[0] > 0u && item->MipBytes[1] == 0u && item->MipBytes[2] == 0u;
+	uint64_t const at = uint64_t(item->DataOffset) + (mip0_only ? 0u : uint64_t(HdTerrain::Picture_Offset(item->MipBytes, density)));
 	bool good = false;
-	if (is_packed) {
+	if (mip0_only) {
+		++_SheetMainUnpackDisk;
+		if (w == int(item->W1x) && h == int(item->H1x)) {
+			int const w4x = w * HdTerrain::SCALE;
+			int const h4x = h * HdTerrain::SCALE;
+			uint32_t const raw0 = HdTerrain::Picture_Bytes(w, h, HdTerrain::SCALE);
+			packed.resize(item->MipBytes[0]);
+			if (file.Read(at, packed.data(), packed.size())) {
+				if (stream == 0) {
+					good = Unpack_Hdp_Stream(reinterpret_cast<char *>(out), int(bytes), packed.data(), int(packed.size())) == int(bytes);
+					if (good) {
+						HdTerrain::Unfilter_Png_Sub_Rgba8(out, w4x, h4x);
+					}
+				} else {
+					std::vector<uint8_t> s0(raw0);
+					if (Unpack_Hdp_Stream(reinterpret_cast<char *>(s0.data()), int(raw0), packed.data(), int(packed.size())) == int(raw0)) {
+						HdTerrain::Unfilter_Png_Sub_Rgba8(s0.data(), w4x, h4x);
+						if (stream == 1) {
+							HdTerrain::Box_Downsample_2x_Rgba8(s0.data(), w4x, h4x, out);
+						} else {
+							int const w2 = std::max(1, w4x / 2);
+							int const h2 = std::max(1, h4x / 2);
+							std::vector<uint8_t> s1(size_t(w2) * size_t(h2) * 4u);
+							HdTerrain::Box_Downsample_2x_Rgba8(s0.data(), w4x, h4x, s1.data());
+							HdTerrain::Box_Downsample_2x_Rgba8(s1.data(), w2, h2, out);
+						}
+						good = true;
+					}
+				}
+			}
+		}
+	} else if (is_packed) {
 		++_SheetMainUnpackDisk;
 		packed.resize(item->MipBytes[stream]);
 		good = file.Read(at, packed.data(), packed.size())
-			&& stbi_zlib_decode_buffer(reinterpret_cast<char *>(out), int(bytes), packed.data(), int(packed.size())) == int(bytes);
+			&& Unpack_Hdp_Stream(reinterpret_cast<char *>(out), int(bytes), packed.data(), int(packed.size())) == int(bytes);
 	} else {
 		good = file.Read(at, out, bytes);
 	}
@@ -13011,19 +13127,22 @@ bool GpuTerrain_Read_Light_Of_Things(int theater, MotionMap::Pack & pack)
 	if (theater < int(THEATER_FIRST) || theater >= int(THEATER_COUNT)) {
 		return false;
 	}
-	std::string const dir = std::string("HD\\Terrain\\") + Theaters[theater].Suffix;
+	std::string const shared_dir = "HD\\Terrain";
+	std::string const dir = shared_dir + "\\" + Theaters[theater].Suffix;
 	int packs = 0;
-	for (std::string const & path : Hd_Pack_Paths(dir, "glow_things")) {
-		HdPackFile file;
-		if (!file.Open(path)) {
-			continue;
+	for (std::string const & scan_dir : { shared_dir, dir }) {
+		for (std::string const & path : Hd_Pack_Paths(scan_dir, "glow_things")) {
+			HdPackFile file;
+			if (!file.Open(path)) {
+				continue;
+			}
+			std::vector<uint8_t> bytes(size_t(std::min<uint64_t>(file.Size(), MotionMap::BYTES_MAX + 1u)));
+			if (!file.Read(0, bytes.data(), bytes.size()) || !pack.Append(std::move(bytes), std::max(MotionMap::THING_LIGHT_MAX_1X, HdTerrain::THING_MAX_1X))) {
+				DebugString("[HDTERRAIN] %s is damaged, too large or not of version %u and is not used\n", path.c_str(), unsigned(HdTerrain::HDP_VERSION_PACKED));
+				continue;
+			}
+			++packs;
 		}
-		std::vector<uint8_t> bytes(size_t(std::min<uint64_t>(file.Size(), MotionMap::BYTES_MAX + 1u)));
-		if (!file.Read(0, bytes.data(), bytes.size()) || !pack.Append(std::move(bytes), std::max(MotionMap::THING_LIGHT_MAX_1X, HdTerrain::THING_MAX_1X))) {
-			DebugString("[HDTERRAIN] %s is damaged, too large or not of version %u and is not used\n", path.c_str(), unsigned(HdTerrain::HDP_VERSION_PACKED));
-			continue;
-		}
-		++packs;
 	}
 	if (pack.Count() == 0) {
 		return false;

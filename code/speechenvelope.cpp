@@ -13,6 +13,8 @@
 #include "sosseek.h"
 #include "vox.h"
 
+#include "miniaudio.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -163,20 +165,58 @@ SpeechEnvelope::Envelope SpeechEnvelope::From_File_Image(void const * data, size
 {
 	if (data == nullptr || size < 12) return(Envelope());
 	unsigned char const * bytes = static_cast<unsigned char const *>(data);
-	if (std::memcmp(bytes, "RIFF", 4) != 0) {
+	bool const is_riff = std::memcmp(bytes, "RIFF", 4) == 0;
+	bool const is_ogg = std::memcmp(bytes, "OggS", 4) == 0;
+	bool const is_flac = std::memcmp(bytes, "fLaC", 4) == 0;
+	if (!is_riff && !is_ogg && !is_flac) {
 		return(From_Aud_Sample(data, size, tuning));
 	}
-	unsigned rate = 0;
-	unsigned channels = 0;
-	unsigned bits = 0;
-	size_t offset = 0;
-	size_t length = 0;
-	if (!Parse_Speech_WAV_Memory(bytes, size, size, rate, channels, bits, offset, length)) {
+	if (is_riff) {
+		unsigned rate = 0;
+		unsigned channels = 0;
+		unsigned bits = 0;
+		size_t offset = 0;
+		size_t length = 0;
+		if (Parse_Speech_WAV_Memory(bytes, size, size, rate, channels, bits, offset, length)) {
+			std::vector<int16_t> pcm;
+			Append_Pcm(pcm, bytes + offset, length, bits == 16);
+			return(From_Pcm16(pcm.data(), pcm.size() / channels, (int)channels, Playback_Rate((int)rate), tuning));
+		}
+	}
+
+	ma_decoder_config config = ma_decoder_config_init(ma_format_s16, 0, 0);
+	ma_decoder decoder;
+	if (ma_decoder_init_memory(data, size, &config, &decoder) != MA_SUCCESS) {
 		return(Envelope());
 	}
+	int channels = static_cast<int>(decoder.outputChannels);
+	int rate = static_cast<int>(decoder.outputSampleRate);
+	if (channels > 2) {
+		ma_decoder_uninit(&decoder);
+		config = ma_decoder_config_init(ma_format_s16, 2, 0);
+		if (ma_decoder_init_memory(data, size, &config, &decoder) != MA_SUCCESS) {
+			return(Envelope());
+		}
+		channels = static_cast<int>(decoder.outputChannels);
+		rate = static_cast<int>(decoder.outputSampleRate);
+	}
 	std::vector<int16_t> pcm;
-	Append_Pcm(pcm, bytes + offset, length, bits == 16);
-	return(From_Pcm16(pcm.data(), pcm.size() / channels, (int)channels, Playback_Rate((int)rate), tuning));
+	if ((channels == 1 || channels == 2) && rate >= 4000) {
+		int16_t chunk[4096];
+		size_t const max_samples = 32u * 1024u * 1024u;
+		while (pcm.size() < max_samples) {
+			ma_uint64 got = 0;
+			ma_decoder_read_pcm_frames(&decoder, chunk, 4096 / static_cast<ma_uint64>(channels), &got);
+			if (got == 0) break;
+			size_t const count = std::min(static_cast<size_t>(got) * static_cast<size_t>(channels), max_samples - pcm.size());
+			pcm.insert(pcm.end(), chunk, chunk + count);
+		}
+	}
+	ma_decoder_uninit(&decoder);
+	if (pcm.empty() || channels < 1 || channels > 2 || rate < 4000) {
+		return(Envelope());
+	}
+	return(From_Pcm16(pcm.data(), pcm.size() / static_cast<size_t>(channels), channels, Playback_Rate(rate), tuning));
 }
 
 

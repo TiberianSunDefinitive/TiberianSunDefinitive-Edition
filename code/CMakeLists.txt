@@ -188,12 +188,16 @@ target_include_directories(OpenTS PRIVATE
     "${OPENTS_MODERNIZATION_DIR}/include"
 )
 
-# miniaudio carries the world (spatial) audio. The same definitions apply to the one C file
-# that compiles it and to every file that includes its header, so the structs match.
-target_include_directories(OpenTS PRIVATE "${CMAKE_SOURCE_DIR}/thirdparty/miniaudio")
+# miniaudio carries the world (spatial) audio, music streaming, and voice decoding. The same
+# definitions apply to the one C file that compiles it and to every file that includes its header,
+# so the structs match. stb_vorbis provides OGG Vorbis decoding inside miniaudio_impl.c.
+target_include_directories(OpenTS PRIVATE
+    "${CMAKE_SOURCE_DIR}/thirdparty/miniaudio"
+    "${CMAKE_SOURCE_DIR}/thirdparty/stb"
+)
 target_compile_definitions(OpenTS PRIVATE
     MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_WASAPI MA_ENABLE_NULL
-    MA_NO_ENCODING MA_NO_GENERATION MA_NO_MP3 MA_NO_FLAC)
+    MA_NO_ENCODING MA_NO_GENERATION MA_NO_MP3)
 
 set(OPENTS_STEAMWORKS_SDK "" CACHE PATH "Optional external Steamworks SDK root for CnCNet friend invitations")
 if(OPENTS_STEAMWORKS_SDK)
@@ -567,6 +571,7 @@ target_link_libraries(OpenTS PRIVATE
     bimg
     ${OPENTS_MODERNIZATION_LIB}
     lzo
+    zstd
     miniupnpc
     monocypher
     secp256k1

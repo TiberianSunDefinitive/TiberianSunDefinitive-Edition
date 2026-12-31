@@ -507,7 +507,7 @@ void const * MixFileClass::Retrieve_From(char const * mixname, char const * file
 MixFileClass * MixFileClass::Finder(char const * filename)
 {
 	MixFileClass * ptr = List.First();
-	while (ptr->Is_Valid()) {
+	while (ptr != NULL && ptr->Is_Valid()) {
 		char path[_MAX_PATH];
 		char name[_MAX_FNAME];
 		char ext[_MAX_EXT];
@@ -756,8 +756,9 @@ bool MixFileClass::Offset(char const * filename, void ** realptr, MixFileClass *
 		return(true);
 	}
 
-	/// Can't call strupr on a const string.
-	int crc = (CRCEngine()(strupr((char *)filename), strlen(filename))); //Calculate_CRC(strupr((char *)filename), strlen(filename));
+	std::string upper_name(filename);
+	for (char & ch : upper_name) ch = (char)toupper((unsigned char)ch);
+	int crc = (CRCEngine()(upper_name.c_str(), (int)upper_name.size()));
 
 	SubBlock key;
 	key.CRC = crc;
@@ -766,7 +767,7 @@ bool MixFileClass::Offset(char const * filename, void ** realptr, MixFileClass *
 	**	Sweep through all registered mixfiles, trying to find the file in question.
 	*/
 	ptr = List.First();
-	while (ptr->Is_Valid()) {
+	while (ptr != NULL && ptr->Is_Valid()) {
 		SubBlock * block;
 
 		/*

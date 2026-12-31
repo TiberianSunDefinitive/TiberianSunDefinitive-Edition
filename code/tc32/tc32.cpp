@@ -2,11 +2,13 @@
 // OpenTS truecolor32 - implementation. See tc32.hpp and ..\DESIGN.md.
 // ============================================================================
 #include "tc32/tc32.hpp"
+#include "zstdfile.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <string_view>
@@ -17,6 +19,7 @@ namespace {
 
 constexpr size_t kHeaderSize = 64;
 constexpr size_t kFrameRecSize = 32;
+constexpr size_t kMaxFrameRawBytes = 64u * 1024u * 1024u;
 
 void Put16(std::vector<uint8_t>& v, size_t off, uint32_t x) {
     v[off] = (uint8_t)x;
@@ -200,20 +203,54 @@ std::vector<uint8_t> ShpFile::Serialize() const {
 }
 
 // ------------------------------------------------------------------ TC32 ---
+size_t FrameRawBytes(const Tc32Frame& f) {
+    const uint64_t px = uint64_t(f.w) * uint64_t(f.h);
+    const uint64_t bpp = ((f.flags & FF_SHADOW) ? 1ull : 4ull)
+        + ((f.flags & FF_HAS_ACCENT) ? 1ull : 0ull)
+        + ((f.flags & FF_HAS_EMISSIVE) ? 1ull : 0ull)
+        + ((f.flags & FF_HAS_LEGACY) ? 1ull : 0ull);
+    const uint64_t total = px * bpp;
+    if (total > std::numeric_limits<size_t>::max()) return std::numeric_limits<size_t>::max();
+    return size_t(total);
+}
+
 std::vector<uint8_t> Tc32File::Serialize() const {
     size_t n = frames.size();
     std::vector<uint8_t> out(kHeaderSize + kFrameRecSize * n, 0);
+    std::vector<uint8_t> raw, comp;
     for (size_t i = 0; i < n; ++i) {
         const Tc32Frame& f = frames[i];
         while (out.size() % 4) out.push_back(0);
         uint32_t off = (uint32_t)out.size();
-        size_t px = Px(f);
-        if (f.flags & FF_SHADOW) out.insert(out.end(), f.alpha.begin(), f.alpha.end());
-        else out.insert(out.end(), f.rgba.begin(), f.rgba.end());
-        if (f.flags & FF_HAS_ACCENT) out.insert(out.end(), f.accent.begin(), f.accent.end());
-        if (f.flags & FF_HAS_EMISSIVE) out.insert(out.end(), f.emissive.begin(), f.emissive.end());
-        if (f.flags & FF_HAS_LEGACY) out.insert(out.end(), f.legacy.begin(), f.legacy.end());
-        (void)px;
+        uint8_t written_comp = f.compression;
+        if (f.compression == COMP_ZSTD) {
+            raw.clear();
+            const size_t raw_cap = ((f.flags & FF_SHADOW) ? f.alpha.size() : f.rgba.size())
+                + ((f.flags & FF_HAS_ACCENT) ? f.accent.size() : 0)
+                + ((f.flags & FF_HAS_EMISSIVE) ? f.emissive.size() : 0)
+                + ((f.flags & FF_HAS_LEGACY) ? f.legacy.size() : 0);
+            raw.reserve(raw_cap);
+            if (f.flags & FF_SHADOW) raw.insert(raw.end(), f.alpha.begin(), f.alpha.end());
+            else raw.insert(raw.end(), f.rgba.begin(), f.rgba.end());
+            if (f.flags & FF_HAS_ACCENT) raw.insert(raw.end(), f.accent.begin(), f.accent.end());
+            if (f.flags & FF_HAS_EMISSIVE) raw.insert(raw.end(), f.emissive.begin(), f.emissive.end());
+            if (f.flags & FF_HAS_LEGACY) raw.insert(raw.end(), f.legacy.begin(), f.legacy.end());
+
+            comp.clear();
+            if (!raw.empty() && ZstdFile::Compress(raw.data(), raw.size(), comp, 6) && comp.size() < raw.size()) {
+                out.insert(out.end(), comp.begin(), comp.end());
+                written_comp = COMP_ZSTD;
+            } else {
+                out.insert(out.end(), raw.begin(), raw.end());
+                written_comp = COMP_NONE;
+            }
+        } else {
+            if (f.flags & FF_SHADOW) out.insert(out.end(), f.alpha.begin(), f.alpha.end());
+            else out.insert(out.end(), f.rgba.begin(), f.rgba.end());
+            if (f.flags & FF_HAS_ACCENT) out.insert(out.end(), f.accent.begin(), f.accent.end());
+            if (f.flags & FF_HAS_EMISSIVE) out.insert(out.end(), f.emissive.begin(), f.emissive.end());
+            if (f.flags & FF_HAS_LEGACY) out.insert(out.end(), f.legacy.begin(), f.legacy.end());
+        }
         uint32_t size = (uint32_t)out.size() - off;
         size_t rec = kHeaderSize + i * kFrameRecSize;
         Put16(out, rec + 0, (uint16_t)f.x);
@@ -223,7 +260,7 @@ std::vector<uint8_t> Tc32File::Serialize() const {
         Put32(out, rec + 8, f.flags);
         Put32(out, rec + 12, off);
         Put32(out, rec + 16, size);
-        out[rec + 20] = f.compression;
+        out[rec + 20] = written_comp;
         Put16(out, rec + 22, (uint16_t)f.pivot_dx);
         Put16(out, rec + 24, (uint16_t)f.pivot_dy);
         Put16(out, rec + 26, f.legacy_flags);
@@ -248,7 +285,7 @@ std::vector<uint8_t> Tc32File::Serialize() const {
 }
 
 bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err, std::vector<uint32_t>* offsets) {
-    if (size < kHeaderSize) return Fail(err, "TC32 too small");
+    if (!d || size < kHeaderSize) return Fail(err, "TC32 too small");
     if (std::memcmp(d, "TC32", 4) != 0) return Fail(err, "TC32 bad magic");
     version = (uint16_t)Get16(d + 4);
     if (version != 1) return Fail(err, "TC32 unsupported version");
@@ -266,10 +303,18 @@ bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err, std::vecto
     if (file_size != size) return Fail(err, "TC32 file size mismatch (truncated?)");
     if (Get32(d + 60) != Crc32(d + kHeaderSize, size - kHeaderSize)) return Fail(err, "TC32 payload CRC mismatch");
     if (scale < 1 || scale > 4) return Fail(err, "TC32 bad scale");
-    if ((size_t)table_off + n * kFrameRecSize > size || data_off > size) return Fail(err, "TC32 frame table out of range");
+    if (table_off < kHeaderSize || (size_t)table_off > size || n > (size - (size_t)table_off) / kFrameRecSize)
+        return Fail(err, "TC32 frame table out of range");
+    const size_t table_end = (size_t)table_off + n * kFrameRecSize;
+    if ((size_t)data_off < table_end || (size_t)data_off > size) return Fail(err, "TC32 data offset out of range");
     frames.assign(n, Tc32Frame());
     if (offsets) offsets->assign(n, 0);
-    size_t total = 0;
+    constexpr size_t kMaxTotalRawBytes = 256ull * 1024ull * 1024ull;
+    size_t total_disk = 0;
+    size_t total_raw = 0;
+    std::vector<std::pair<size_t, size_t>> spans;
+    spans.reserve(n);
+    std::vector<uint8_t> raw;
     for (size_t i = 0; i < n; ++i) {
         const uint8_t* r = d + table_off + i * kFrameRecSize;
         Tc32Frame& f = frames[i];
@@ -285,21 +330,44 @@ bool Tc32File::Parse(const uint8_t* d, size_t size, std::string& err, std::vecto
         f.legacy_flags = (uint16_t)Get16(r + 26);
         std::memcpy(f.radar, r + 28, 3);
         if (!(f.flags & FF_PRESENT)) continue;
-        if (f.compression != 0) return Fail(err, "TC32 unsupported compression");
-        size_t px = Px(f);
-        size_t want = (f.flags & FF_SHADOW) ? px : px * 4;
-        if (f.flags & FF_HAS_ACCENT) want += px;
-        if (f.flags & FF_HAS_EMISSIVE) want += px;
-        if (f.flags & FF_HAS_LEGACY) want += px;
-        if (dsz != want) return Fail(err, "TC32 frame data size inconsistent");
-        if ((size_t)off < data_off || (size_t)off + dsz > size) return Fail(err, "TC32 frame data out of range");
-        total += dsz;  // Frames sharing data would let a small file ask for any amount of memory.
-        if (total > size) return Fail(err, "TC32 frames overlap");
-        if (offsets) {
-            (*offsets)[i] = off;
-            continue;
+        if (f.compression != COMP_NONE && f.compression != COMP_ZSTD) return Fail(err, "TC32 unsupported compression");
+        const size_t want = FrameRawBytes(f);
+        if (want > kMaxFrameRawBytes) return Fail(err, "TC32 frame dimensions too large");
+        if (want > kMaxTotalRawBytes - total_raw) return Fail(err, "TC32 aggregate decoded size too large");
+        total_raw += want;
+        if (f.compression == COMP_NONE) {
+            if (dsz != want) return Fail(err, "TC32 frame data size inconsistent");
+        } else {
+            if (want == 0 || dsz == 0 || dsz > size) return Fail(err, "TC32 zstd frame size invalid");
         }
+        if ((size_t)off < data_off || (size_t)off > size || (size_t)dsz > size - (size_t)off) return Fail(err, "TC32 frame data out of range");
+        if ((size_t)dsz > size - total_disk) return Fail(err, "TC32 frames overlap");
+        total_disk += dsz;
+        spans.emplace_back((size_t)off, (size_t)off + (size_t)dsz);
+        f.disk_size = dsz;
+        if (offsets) (*offsets)[i] = off;
+    }
+    std::sort(spans.begin(), spans.end());
+    for (size_t i = 1; i < spans.size(); ++i) {
+        if (spans[i].first < spans[i - 1].second) return Fail(err, "TC32 frames overlap");
+    }
+    if (offsets) return true;
+    for (size_t i = 0; i < n; ++i) {
+        Tc32Frame& f = frames[i];
+        if (!(f.flags & FF_PRESENT)) continue;
+        const uint8_t* r = d + table_off + i * kFrameRecSize;
+        const uint32_t off = Get32(r + 12);
+        const uint32_t dsz = f.disk_size;
+        const size_t want = FrameRawBytes(f);
         const uint8_t* p = d + off;
+        if (f.compression == COMP_ZSTD) {
+            raw.resize(want);
+            if (!ZstdFile::Decompress_Exact(d + off, dsz, raw.data(), want)) {
+                return Fail(err, "TC32 zstd frame decompression failed");
+            }
+            p = raw.data();
+        }
+        const size_t px = Px(f);
         if (f.flags & FF_SHADOW) { f.alpha.assign(p, p + px); p += px; }
         else { f.rgba.assign(p, p + px * 4); p += px * 4; }
         if (f.flags & FF_HAS_ACCENT) { f.accent.assign(p, p + px); p += px; }

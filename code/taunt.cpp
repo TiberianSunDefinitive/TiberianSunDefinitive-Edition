@@ -35,7 +35,10 @@
 #include "soundint.h"
 #include "vector.h"
 
+#include "miniaudio.h"
+
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -103,8 +106,8 @@ bool Taunts_Allowed(void)
 
 /// <summary>
 /// Reads a taunt's recording into memory.
-/// A RIFF file must hold plain PCM, 8 or 16 bit, mono or stereo; its data is put behind an AUD
-/// header marked uncompressed. Any other file is taken to be a game AUD and kept as it is.
+/// RIFF WAVE (PCM or compressed such as IMA-ADPCM), OGG Vorbis, and FLAC recordings are decoded
+/// behind an uncompressed AUD header; any other file is taken to be a game AUD and kept as it is.
 /// </summary>
 /// <returns>bool; Was a usable recording read?</returns>
 bool Read_Sound_File(char const * name, std::vector<unsigned char> & sample)
@@ -127,7 +130,10 @@ bool Read_Sound_File(char const * name, std::vector<unsigned char> & sample)
 		return(false);
 	}
 
-	if (size < 12 || std::memcmp(data.data(), "RIFF", 4) != 0 || std::memcmp(data.data() + 8, "WAVE", 4) != 0) {
+	bool const is_riff_wav = (size >= 12 && std::memcmp(data.data(), "RIFF", 4) == 0 && std::memcmp(data.data() + 8, "WAVE", 4) == 0);
+	bool const is_ogg_or_flac = (size >= 4 && (std::memcmp(data.data(), "OggS", 4) == 0 || std::memcmp(data.data(), "fLaC", 4) == 0));
+
+	if (!is_riff_wav && !is_ogg_or_flac) {
 		AUDHeaderType header;
 		std::memcpy(&header, data.data(), sizeof(header));
 		if (header.Size <= 0 || header.Size > size - (int)sizeof(header)) {
@@ -137,51 +143,98 @@ bool Read_Sound_File(char const * name, std::vector<unsigned char> & sample)
 		return(true);
 	}
 
-	unsigned format = 0;
-	unsigned channels = 0;
-	unsigned rate = 0;
-	unsigned bits = 0;
-	bool have_format = false;
-	size_t at = 12;
-	while (at + 8 <= (size_t)size) {
-		unsigned chunk = 0;
-		std::memcpy(&chunk, data.data() + at + 4, 4);
-		unsigned char const * const body = data.data() + at + 8;
-		size_t const room = (size_t)size - (at + 8);
-		if (std::memcmp(data.data() + at, "fmt ", 4) == 0 && chunk >= 16 && room >= 16) {
-			format = body[0] | (body[1] << 8);
-			channels = body[2] | (body[3] << 8);
-			std::memcpy(&rate, body + 4, 4);
-			bits = body[14] | (body[15] << 8);
-			have_format = true;
-		} else if (std::memcmp(data.data() + at, "data", 4) == 0) {
-			if (!have_format || format != 1 || (channels != 1 && channels != 2) || (bits != 8 && bits != 16) || rate < 4000 || rate > 65535) {
-				DebugString("Taunt: %s is not a PCM WAV this game can play\n", name);
-				return(false);
+	if (is_riff_wav) {
+		unsigned format = 0;
+		unsigned channels = 0;
+		unsigned rate = 0;
+		unsigned bits = 0;
+		bool have_format = false;
+		size_t at = 12;
+		while (at + 8 <= (size_t)size) {
+			unsigned chunk = 0;
+			std::memcpy(&chunk, data.data() + at + 4, 4);
+			unsigned char const * const body = data.data() + at + 8;
+			size_t const room = (size_t)size - (at + 8);
+			if (std::memcmp(data.data() + at, "fmt ", 4) == 0 && chunk >= 16 && room >= 16) {
+				format = body[0] | (body[1] << 8);
+				channels = body[2] | (body[3] << 8);
+				std::memcpy(&rate, body + 4, 4);
+				bits = body[14] | (body[15] << 8);
+				have_format = true;
+			} else if (std::memcmp(data.data() + at, "data", 4) == 0) {
+				if (have_format && format == 1 && (channels == 1 || channels == 2) && (bits == 8 || bits == 16) && rate >= 4000 && rate <= 65535) {
+					size_t length = std::min((size_t)chunk, room);
+					length -= length % (static_cast<size_t>(channels) * static_cast<size_t>(bits / 8u));
+					if (length > 0) {
+						AUDHeaderType header;
+						std::memset(&header, 0, sizeof(header));
+						header.Rate = (unsigned short)rate;
+						header.Size = (int)length;
+						header.UncompSize = (int)length;
+						header.Flags = (unsigned char)(((channels == 2) ? AUD_FLAG_STEREO : 0) | ((bits == 16) ? AUD_FLAG_16BIT : 0));
+						header.Compression = SCOMP_NONE;
+						sample.resize(sizeof(header) + length);
+						std::memcpy(sample.data(), &header, sizeof(header));
+						std::memcpy(sample.data() + sizeof(header), body, length);
+						return(true);
+					}
+				}
+				break;
 			}
-			size_t length = std::min((size_t)chunk, room);
-			length -= length % (channels * (bits / 8));
-			if (length == 0) {
-				return(false);
+			if (chunk > room) {
+				break;
 			}
-			AUDHeaderType header;
-			std::memset(&header, 0, sizeof(header));
-			header.Rate = (unsigned short)rate;
-			header.Size = (int)length;
-			header.UncompSize = (int)length;
-			header.Flags = (unsigned char)(((channels == 2) ? AUD_FLAG_STEREO : 0) | ((bits == 16) ? AUD_FLAG_16BIT : 0));
-			header.Compression = SCOMP_NONE;
-			sample.resize(sizeof(header) + length);
-			std::memcpy(sample.data(), &header, sizeof(header));
-			std::memcpy(sample.data() + sizeof(header), body, length);
-			return(true);
+			at += 8 + (((size_t)chunk + 1) & ~(size_t)1);
 		}
-		if (chunk > room) {
-			break;
-		}
-		at += 8 + (((size_t)chunk + 1) & ~(size_t)1);
 	}
-	return(false);
+
+	ma_decoder_config cfg = ma_decoder_config_init(ma_format_s16, 0, 0);
+	ma_decoder dec;
+	if (ma_decoder_init_memory(data.data(), data.size(), &cfg, &dec) != MA_SUCCESS) {
+		DebugString("Taunt: %s is not an audio file this game can play\n", name);
+		return(false);
+	}
+	if (dec.outputChannels > 2 || dec.outputSampleRate > 65535) {
+		ma_uint32 const want_ch = (dec.outputChannels > 2) ? 2u : dec.outputChannels;
+		ma_uint32 const want_rate = (dec.outputSampleRate > 65535) ? 48000u : dec.outputSampleRate;
+		ma_decoder_uninit(&dec);
+		cfg = ma_decoder_config_init(ma_format_s16, want_ch, want_rate);
+		if (ma_decoder_init_memory(data.data(), data.size(), &cfg, &dec) != MA_SUCCESS) {
+			DebugString("Taunt: %s is not an audio file this game can play\n", name);
+			return(false);
+		}
+	}
+	unsigned const channels = dec.outputChannels;
+	unsigned const rate = dec.outputSampleRate;
+	std::vector<int16_t> pcm;
+	if ((channels == 1 || channels == 2) && rate >= 4000 && rate <= 65535) {
+		size_t const max_samples = (static_cast<size_t>(TAUNT_SOUND_MAX_BYTES) - sizeof(AUDHeaderType)) / sizeof(int16_t);
+		int16_t chunk[4096];
+		while (pcm.size() < max_samples) {
+			ma_uint64 read_frames = 0;
+			ma_decoder_read_pcm_frames(&dec, chunk, 4096 / static_cast<ma_uint64>(channels), &read_frames);
+			if (read_frames == 0) break;
+			size_t const samples = std::min(static_cast<size_t>(read_frames) * static_cast<size_t>(channels), max_samples - pcm.size());
+			pcm.insert(pcm.end(), chunk, chunk + samples);
+		}
+	}
+	ma_decoder_uninit(&dec);
+	if (pcm.empty() || (channels != 1 && channels != 2) || rate < 4000 || rate > 65535) {
+		DebugString("Taunt: %s is not an audio file this game can play\n", name);
+		return(false);
+	}
+	size_t const length = pcm.size() * sizeof(int16_t);
+	AUDHeaderType header;
+	std::memset(&header, 0, sizeof(header));
+	header.Rate = static_cast<unsigned short>(rate);
+	header.Size = static_cast<int>(length);
+	header.UncompSize = static_cast<int>(length);
+	header.Flags = static_cast<unsigned char>(((channels == 2) ? AUD_FLAG_STEREO : 0) | AUD_FLAG_16BIT);
+	header.Compression = SCOMP_NONE;
+	sample.resize(sizeof(header) + length);
+	std::memcpy(sample.data(), &header, sizeof(header));
+	std::memcpy(sample.data() + sizeof(header), pcm.data(), length);
+	return(true);
 }
 
 

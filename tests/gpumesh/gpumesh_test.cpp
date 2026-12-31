@@ -7,6 +7,7 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
+#include "hdterrain.h"
 #include "meshbacks.h"
 #include "meshcache.h"
 #include "meshformat.h"
@@ -15,12 +16,20 @@
 #include "meshshadow.h"
 #include "missionpreload.h"
 #include "modelahead.h"
+#include "readahead.h"
+#include "tsmfile.h"
+#include "zstdfile.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
 #include <vector>
 
 int Vehicle_Tests(void);		// vehicle_test.cpp
@@ -2359,12 +2368,470 @@ void Test_ModelAhead_And_MissionPreload(void)
 		"ModelAhead orders near+damaged, near bodies, far+damaged, far bodies, then near damage-ahead");
 }
 
+void Test_Tsm3_Format_And_Reader(void)
+{
+	using namespace GpuMeshFormat;
+
+	auto make_tsm2_buf = [](uint16_t w, uint16_t h, uint32_t flags, uint8_t seed) {
+		Header hdr;
+		hdr.Magic = MAGIC;
+		hdr.Version = VERSION_2;
+		hdr.NodeCount = 1u;
+		hdr.VertexCount = 3u;
+		hdr.IndexCount = 3u;
+		hdr.TexW = w;
+		hdr.TexH = h;
+		hdr.Flags = flags;
+
+		Layout lay;
+		Check(Compute_Uncompressed_Layout(hdr, lay), "synthetic TSM2 header computes valid layout");
+		std::vector<uint8_t> buf(lay.TotalBytes, 0u);
+		std::memcpy(buf.data(), &hdr, sizeof(hdr));
+		NodeDesc nd = {};
+		std::strcpy(nd.Name, "ROOT");
+		nd.Parent = -1;
+		std::memcpy(buf.data() + lay.NodesOffset, &nd, sizeof(nd));
+		for (uint32_t i = 0; i < 3u; ++i) {
+			Vertex v = {};
+			v.Pos[0] = float(i);
+			v.Pos[1] = float(seed & 7u);
+			v.Normal[2] = 1.0f;
+			v.Uv[0] = float(i) * 0.25f;
+			v.Uv[1] = 0.5f;
+			v.NodeIdx = 0u;
+			std::memcpy(buf.data() + lay.VertsOffset + size_t(i) * VERTEX_BYTES, &v, sizeof(v));
+		}
+		uint32_t const idx[3] = { 0u, 1u, 2u };
+		std::memcpy(buf.data() + lay.IndicesOffset, idx, sizeof(idx));
+		size_t const geom_end = Geometry_Prefix_Bytes(lay);
+		for (size_t i = geom_end; i < buf.size(); ++i) {
+			buf[i] = uint8_t((i * 37u + seed * 13u) & 0xFFu);
+		}
+		return buf;
+	};
+
+	auto encode_tsm3 = [](std::vector<uint8_t> const & tsm2, char const * ref_name,
+		std::vector<uint8_t> const * ref_payload, uint64_t override_hash = 0ull, bool use_override_hash = false) {
+		Layout lay;
+		Check(Parse_Header_Layout(tsm2.data(), HEADER_BYTES, tsm2.size(), lay), "encode_tsm3 input parses as TSM2");
+		Header hdr = lay.Hdr;
+		hdr.Version = VERSION_3;
+		size_t const geom_end = Geometry_Prefix_Bytes(lay);
+		size_t const geom_bytes = geom_end - HEADER_BYTES;
+		size_t const payload_bytes = lay.TotalBytes - geom_end;
+
+		std::vector<uint8_t> comp_geom;
+		Check(ZstdFile::Compress(tsm2.data() + HEADER_BYTES, geom_bytes, comp_geom, 3), "compress TSM3 geometry");
+
+		std::vector<uint8_t> comp_payload;
+		Tsm3Desc desc;
+		desc.UncompGeomBytes = uint32_t(geom_bytes);
+		desc.CompGeomBytes = uint32_t(comp_geom.size());
+		desc.UncompPayloadBytes = uint32_t(payload_bytes);
+
+		if (payload_bytes > 0u) {
+			if (ref_name != nullptr && ref_name[0] != '\0' && ref_payload != nullptr) {
+				std::strncpy(desc.RefName, ref_name, sizeof(desc.RefName) - 1u);
+				desc.RefName[sizeof(desc.RefName) - 1u] = '\0';
+				desc.RefPayloadHash = use_override_hash
+					? override_hash
+					: ZstdFile::Hash_Fnv1a64(ref_payload->data(), ref_payload->size());
+				Check(ZstdFile::Compress_With_Prefix(tsm2.data() + geom_end, payload_bytes,
+					ref_payload->data(), ref_payload->size(), comp_payload, 3), "compress TSM3 payload with refPrefix");
+			} else {
+				Check(ZstdFile::Compress(tsm2.data() + geom_end, payload_bytes, comp_payload, 3), "compress TSM3 payload");
+			}
+			desc.CompPayloadBytes = uint32_t(comp_payload.size());
+		}
+
+		std::vector<uint8_t> out(HEADER_BYTES + TSM3_DESC_BYTES + comp_geom.size() + comp_payload.size());
+		std::memcpy(out.data(), &hdr, sizeof(hdr));
+		std::memcpy(out.data() + HEADER_BYTES, &desc, sizeof(desc));
+		std::memcpy(out.data() + HEADER_BYTES + TSM3_DESC_BYTES, comp_geom.data(), comp_geom.size());
+		if (!comp_payload.empty()) {
+			std::memcpy(out.data() + HEADER_BYTES + TSM3_DESC_BYTES + comp_geom.size(), comp_payload.data(), comp_payload.size());
+		}
+		return out;
+	};
+
+	auto payload_of = [](std::vector<uint8_t> const & tsm2) {
+		Layout lay;
+		Check(Parse_Header_Layout(tsm2.data(), HEADER_BYTES, tsm2.size(), lay), "payload_of parses TSM2");
+		size_t const geom_end = Geometry_Prefix_Bytes(lay);
+		return std::vector<uint8_t>(tsm2.begin() + std::ptrdiff_t(geom_end), tsm2.end());
+	};
+
+	auto write_bytes = [](std::filesystem::path const & p, std::vector<uint8_t> const & b) {
+		std::ofstream f(p, std::ios::binary | std::ios::trunc);
+		f.write(reinterpret_cast<char const *>(b.data()), std::streamsize(b.size()));
+		Check(bool(f), "write temp test file");
+	};
+
+	// 1. FLAG_NO_TEX and FLAG_HALF_AUX layout validation.
+	{
+		Layout lay;
+		std::vector<uint8_t> const no_tex = make_tsm2_buf(0, 0, FLAG_NO_TEX, 1);
+		Check(Validate_And_Parse(no_tex.data(), no_tex.size(), lay)
+			&& lay.MapBytes == 0u && lay.AuxMapBytes == 0u && lay.AlbedoOffset == 0u && lay.MaskOffset == 0u
+			&& lay.DetailOffset == 0u && lay.NightOffset == 0u,
+			"FLAG_NO_TEX TSM2 validates with zero map offsets");
+		Check(Validate_Geometry_Prefix(no_tex.data(), Geometry_Prefix_Bytes(lay), lay), "FLAG_NO_TEX geometry prefix validates");
+		Check(!Validate_Geometry_Prefix(no_tex.data(), Geometry_Prefix_Bytes(lay) - 1u, lay), "truncated FLAG_NO_TEX geometry prefix rejected");
+		Vertex const * const vptr = reinterpret_cast<Vertex const *>(no_tex.data() + lay.VertsOffset);
+		uint32_t const * const iptr = reinterpret_cast<uint32_t const *>(no_tex.data() + lay.IndicesOffset);
+		TexelDensity const td = Measure_Texel_Density(vptr, lay.Hdr.VertexCount, iptr, lay.Hdr.IndexCount, nullptr, lay.Hdr.NodeCount, 0, 0, 8.0f, 0.0f);
+		Check(td.SkipLevels == 0 && td.MinTexels == 0.0f, "Measure_Texel_Density handles FLAG_NO_TEX 0x0 cleanly");
+
+		Header bad = lay.Hdr;
+		bad.TexW = 4u;
+		bad.TexH = 4u;
+		Check(!Compute_Uncompressed_Layout(bad, lay), "FLAG_NO_TEX rejects non-zero dimensions");
+		bad = lay.Hdr;
+		bad.Flags = FLAG_NO_TEX | FLAG_DETAIL;
+		Check(!Compute_Uncompressed_Layout(bad, lay), "FLAG_NO_TEX rejects FLAG_DETAIL");
+		bad.Flags = FLAG_NO_TEX | FLAG_NIGHT;
+		Check(!Compute_Uncompressed_Layout(bad, lay), "FLAG_NO_TEX rejects FLAG_NIGHT");
+		bad.Flags = FLAG_NO_TEX | FLAG_HALF_AUX;
+		Check(!Compute_Uncompressed_Layout(bad, lay), "FLAG_NO_TEX rejects FLAG_HALF_AUX");
+
+		// FLAG_HALF_AUX with 4 maps (Albedo 16x16 BC7, Mask/Detail/Night 8x8 BC7).
+		uint32_t const half_flags = FLAG_PREMIPPED | FLAG_DETAIL | FLAG_NIGHT | FLAG_HALF_AUX | (uint32_t(TEXFMT_BC7) << TEXFMT_SHIFT);
+		std::vector<uint8_t> const half_tsm2 = make_tsm2_buf(16, 16, half_flags, 2);
+		Check(Validate_And_Parse(half_tsm2.data(), half_tsm2.size(), lay)
+			&& lay.MapBytes == Mip_Chain_Bytes_Fmt(16, 16, TEXFMT_BC7)
+			&& lay.AuxW == 8u && lay.AuxH == 8u
+			&& lay.AuxMapBytes == Mip_Chain_Bytes_Fmt(8, 8, TEXFMT_BC7)
+			&& lay.MaskOffset == lay.AlbedoOffset + lay.MapBytes
+			&& lay.DetailOffset == lay.MaskOffset + lay.AuxMapBytes
+			&& lay.NightOffset == lay.DetailOffset + lay.AuxMapBytes
+			&& lay.TotalBytes == lay.NightOffset + lay.AuxMapBytes,
+			"FLAG_HALF_AUX 4-map BC7 TSM2 layout offsets and AuxMapBytes match");
+
+		// Reject FLAG_HALF_AUX when mip 0 cannot drop to valid BC block dims or on TSM1.
+		Header bad_half = lay.Hdr;
+		bad_half.TexW = 4u;
+		bad_half.TexH = 4u;
+		Check(!Compute_Uncompressed_Layout(bad_half, lay), "FLAG_HALF_AUX rejects 4x4 BC7");
+		bad_half.TexW = 12u;
+		bad_half.TexH = 12u;
+		Check(!Compute_Uncompressed_Layout(bad_half, lay), "FLAG_HALF_AUX rejects 12x12 BC7 (6x6 not mod-4)");
+		bad_half.Version = VERSION_1;
+		bad_half.TexW = 16u;
+		bad_half.TexH = 16u;
+		bad_half.Flags = FLAG_HALF_AUX;
+		Check(!Compute_Uncompressed_Layout(bad_half, lay), "TSM1 rejects FLAG_HALF_AUX");
+	}
+
+	// 2. On-disk TSM3 round-trips (standalone, 1-hop, 2-hop, FLAG_NO_TEX, FLAG_HALF_AUX, prefix-only, and error rejection).
+	std::filesystem::path const dir = std::filesystem::temp_directory_path() / "opents_tsm3_unit_test";
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	TsmFile::Clear_Tsm_Prefix_Cache();
+
+	uint32_t const bc7_full = FLAG_PREMIPPED | FLAG_DETAIL | FLAG_NIGHT | (uint32_t(TEXFMT_BC7) << TEXFMT_SHIFT);
+	uint32_t const bc7_half = bc7_full | FLAG_HALF_AUX;
+
+	std::vector<uint8_t> const base_tsm2 = make_tsm2_buf(16, 16, bc7_full, 1);
+	std::vector<uint8_t> const base_payload = payload_of(base_tsm2);
+	std::vector<uint8_t> child_tsm2 = base_tsm2;
+	child_tsm2[child_tsm2.size() - 5u] ^= 0x5Au;
+	std::vector<uint8_t> const child_payload = payload_of(child_tsm2);
+	std::vector<uint8_t> grand_tsm2 = child_tsm2;
+	grand_tsm2[grand_tsm2.size() - 17u] ^= 0x3Cu;
+	std::vector<uint8_t> const grand_payload = payload_of(grand_tsm2);
+	std::vector<uint8_t> great_tsm2 = grand_tsm2;
+	great_tsm2[great_tsm2.size() - 29u] ^= 0xA5u;
+
+	std::filesystem::path const p_base = dir / "BASE.TSM";
+	std::filesystem::path const p_child = dir / "CHILD.TSM";
+	std::filesystem::path const p_grand = dir / "GRAND.TSM";
+	std::filesystem::path const p_great = dir / "GREAT.TSM";
+	write_bytes(p_base, encode_tsm3(base_tsm2, nullptr, nullptr));
+	write_bytes(p_child, encode_tsm3(child_tsm2, "BASE.TSM", &base_payload));
+	write_bytes(p_grand, encode_tsm3(grand_tsm2, "CHILD.TSM", &child_payload));
+	write_bytes(p_great, encode_tsm3(great_tsm2, "GRAND.TSM", &grand_payload));
+
+	std::vector<uint8_t> got;
+	Layout lay;
+	// Standalone TSM3 round-trip.
+	Check(TsmFile::Read_Tsm_File(p_base.string().c_str(), got) && got == base_tsm2
+		&& Validate_And_Parse(got.data(), got.size(), lay),
+		"TSM3 standalone round-trip matches TSM2 byte-for-byte");
+
+	// 1-hop refPrefix with warm cache and cold cache.
+	Check(TsmFile::Read_Tsm_File(p_child.string().c_str(), got) && got == child_tsm2,
+		"TSM3 1-hop refPrefix round-trip (warm cache)");
+	TsmFile::Clear_Tsm_Prefix_Cache();
+	Check(TsmFile::Read_Tsm_File(p_child.string().c_str(), got) && got == child_tsm2,
+		"TSM3 1-hop refPrefix round-trip (cold cache)");
+
+	// 2-hop refPrefix (grandchild -> child -> base), cold and warm cache.
+	TsmFile::Clear_Tsm_Prefix_Cache();
+	Check(TsmFile::Read_Tsm_File(p_grand.string().c_str(), got) && got == grand_tsm2,
+		"TSM3 2-hop refPrefix round-trip (cold cache)");
+	Check(TsmFile::Read_Tsm_File(p_grand.string().c_str(), got) && got == grand_tsm2,
+		"TSM3 2-hop refPrefix round-trip (warm cache)");
+
+	// Depth > 2 (great -> grand -> child -> base) rejected with both warm and cold cache.
+	Check(!TsmFile::Read_Tsm_File(p_great.string().c_str(), got),
+		"TSM3 rejects depth > 2 ref chain (warm cache)");
+	TsmFile::Clear_Tsm_Prefix_Cache();
+	Check(!TsmFile::Read_Tsm_File(p_great.string().c_str(), got),
+		"TSM3 rejects depth > 2 ref chain (cold cache)");
+
+	// FLAG_HALF_AUX TSM3 standalone & 1-hop refPrefix round-trip.
+	std::vector<uint8_t> const hbase_tsm2 = make_tsm2_buf(16, 16, bc7_half, 5);
+	std::vector<uint8_t> const hbase_payload = payload_of(hbase_tsm2);
+	std::vector<uint8_t> hchild_tsm2 = hbase_tsm2;
+	hchild_tsm2[hchild_tsm2.size() - 3u] ^= 0x77u;
+	std::filesystem::path const p_hbase = dir / "HBASE.TSM";
+	std::filesystem::path const p_hchild = dir / "HCHILD.TSM";
+	write_bytes(p_hbase, encode_tsm3(hbase_tsm2, nullptr, nullptr));
+	write_bytes(p_hchild, encode_tsm3(hchild_tsm2, "HBASE.TSM", &hbase_payload));
+	TsmFile::Clear_Tsm_Prefix_Cache();
+	Check(TsmFile::Read_Tsm_File(p_hbase.string().c_str(), got) && got == hbase_tsm2
+		&& Validate_And_Parse(got.data(), got.size(), lay) && lay.AuxW == 8u && lay.AuxH == 8u,
+		"TSM3 FLAG_HALF_AUX standalone round-trip");
+	Check(TsmFile::Read_Tsm_File(p_hchild.string().c_str(), got) && got == hchild_tsm2
+		&& Validate_And_Parse(got.data(), got.size(), lay) && lay.AuxW == 8u && lay.AuxH == 8u,
+		"TSM3 FLAG_HALF_AUX refPrefix round-trip");
+
+	// FLAG_NO_TEX TSM3 round-trip.
+	std::vector<uint8_t> const notex_tsm2 = make_tsm2_buf(0, 0, FLAG_NO_TEX, 9);
+	std::filesystem::path const p_notex = dir / "NOTEX.TSM";
+	write_bytes(p_notex, encode_tsm3(notex_tsm2, nullptr, nullptr));
+	Check(TsmFile::Read_Tsm_File(p_notex.string().c_str(), got) && got == notex_tsm2
+		&& Validate_And_Parse(got.data(), got.size(), lay) && lay.MapBytes == 0u,
+		"TSM3 FLAG_NO_TEX round-trip");
+
+	// Read_Tsm_Geometry_Prefix works on TSM3 even when ref file is missing/deleted!
+	std::filesystem::path const p_orphan = dir / "ORPHAN.TSM";
+	write_bytes(p_orphan, encode_tsm3(child_tsm2, "MISSING_BASE.TSM", &base_payload));
+	Check(!TsmFile::Read_Tsm_File(p_orphan.string().c_str(), got), "TSM3 full read fails when ref file is missing");
+	Check(TsmFile::Read_Tsm_Geometry_Prefix(p_orphan.string().c_str(), got, lay)
+		&& got.size() == Geometry_Prefix_Bytes(lay)
+		&& std::memcmp(got.data(), child_tsm2.data(), got.size()) == 0,
+		"TSM3 Read_Tsm_Geometry_Prefix succeeds without reading payload or missing ref file");
+
+	// Reject bad RefPayloadHash.
+	std::filesystem::path const p_badhash = dir / "BADHASH.TSM";
+	write_bytes(p_badhash, encode_tsm3(child_tsm2, "BASE.TSM", &base_payload,
+		ZstdFile::Hash_Fnv1a64(base_payload.data(), base_payload.size()) ^ 1ull, true));
+	Check(!TsmFile::Read_Tsm_File(p_badhash.string().c_str(), got), "TSM3 rejects mismatched RefPayloadHash");
+
+	// Reject path-traversal RefName and unterminated RefName in Parse_Tsm3_Header.
+	{
+		std::vector<uint8_t> const raw_child = encode_tsm3(child_tsm2, "BASE.TSM", &base_payload);
+		Tsm3Desc desc;
+		for (char const * bad_ref : { "../BASE.TSM", "..\\BASE.TSM", "sub/BASE.TSM", "sub\\BASE.TSM", "C:BASE.TSM", "a..b.tsm", "." }) {
+			std::vector<uint8_t> mut = raw_child;
+			std::memcpy(&desc, mut.data() + HEADER_BYTES, sizeof(desc));
+			std::memset(desc.RefName, 0, sizeof(desc.RefName));
+			std::strncpy(desc.RefName, bad_ref, sizeof(desc.RefName) - 1u);
+			std::memcpy(mut.data() + HEADER_BYTES, &desc, sizeof(desc));
+			Check(!Parse_Tsm3_Header(mut.data(), mut.size(), mut.size(), lay, desc), "TSM3 rejects path-traversal RefName");
+		}
+		std::vector<uint8_t> non_nul = raw_child;
+		std::memcpy(&desc, non_nul.data() + HEADER_BYTES, sizeof(desc));
+		std::memset(desc.RefName, 'A', sizeof(desc.RefName));
+		std::memcpy(non_nul.data() + HEADER_BYTES, &desc, sizeof(desc));
+		Check(!Parse_Tsm3_Header(non_nul.data(), non_nul.size(), non_nul.size(), lay, desc), "TSM3 rejects non-NUL-terminated RefName");
+
+		// Reject truncated TSM3 file.
+		Check(!Parse_Tsm3_Header(raw_child.data(), raw_child.size() - 1u, raw_child.size() - 1u, lay, desc),
+			"TSM3 rejects truncated file");
+		std::filesystem::path const p_trunc = dir / "TRUNC.TSM";
+		write_bytes(p_trunc, std::vector<uint8_t>(raw_child.begin(), raw_child.end() - 1));
+		Check(!TsmFile::Read_Tsm_File(p_trunc.string().c_str(), got), "Read_Tsm_File rejects truncated TSM3");
+	}
+
+	// Reject cyclic refs (A -> B -> A and SELF -> SELF).
+	{
+		std::filesystem::path const p_ca = dir / "CYC_A.TSM";
+		std::filesystem::path const p_cb = dir / "CYC_B.TSM";
+		std::filesystem::path const p_self = dir / "SELF.TSM";
+		write_bytes(p_ca, encode_tsm3(base_tsm2, "CYC_B.TSM", &base_payload));
+		write_bytes(p_cb, encode_tsm3(base_tsm2, "CYC_A.TSM", &base_payload));
+		write_bytes(p_self, encode_tsm3(base_tsm2, "SELF.TSM", &base_payload));
+		TsmFile::Clear_Tsm_Prefix_Cache();
+		Check(!TsmFile::Read_Tsm_File(p_ca.string().c_str(), got), "TSM3 rejects 2-node cyclic ref");
+		Check(!TsmFile::Read_Tsm_File(p_self.string().c_str(), got), "TSM3 rejects self-referential ref");
+	}
+
+	TsmFile::Clear_Tsm_Prefix_Cache();
+	std::filesystem::remove_all(dir, ec);
+}
+
+void Test_Hdp_Zstd_And_ReadAhead(void)
+{
+	using namespace HdTerrain;
+
+	auto write_u16 = [](uint8_t * p, uint16_t v) {
+		p[0] = uint8_t(v & 0xFFu);
+		p[1] = uint8_t((v >> 8) & 0xFFu);
+	};
+	auto write_u32 = [](uint8_t * p, uint32_t v) {
+		p[0] = uint8_t(v & 0xFFu);
+		p[1] = uint8_t((v >> 8) & 0xFFu);
+		p[2] = uint8_t((v >> 16) & 0xFFu);
+		p[3] = uint8_t((v >> 24) & 0xFFu);
+	};
+
+	// 1. Parse_Hdp_Index for HDP_VERSION_ZSTD (4): MipCount==1 allowed on IsExtra<=1, rejected on IsExtra==2 & v3.
+	auto make_hdp_index = [&](uint16_t version, uint8_t is_extra, uint8_t mip_count, uint16_t w1x, uint16_t h1x,
+		uint32_t b0, uint32_t b1, uint32_t b2, uint64_t & out_file_size) {
+		std::vector<uint8_t> idx(HDP_HEADER_BYTES + HDP_ENTRY_BYTES, 0u);
+		std::memcpy(idx.data(), HDP_MAGIC, 4);
+		write_u16(idx.data() + 4, version);
+		write_u16(idx.data() + 6, uint16_t(SCALE));
+		write_u32(idx.data() + 8, 1u);
+		uint8_t * const e = idx.data() + HDP_HEADER_BYTES;
+		std::memcpy(e, "TEST.TEM", 8);
+		write_u16(e + 24, 0u);
+		e[26] = is_extra;
+		e[27] = mip_count;
+		write_u16(e + 28, w1x);
+		write_u16(e + 30, h1x);
+		write_u32(e + 32, uint32_t(idx.size()));
+		write_u32(e + 36, b0);
+		write_u32(e + 40, b1);
+		write_u32(e + 44, b2);
+		out_file_size = uint64_t(idx.size()) + uint64_t(b0) + uint64_t(b1) + uint64_t(b2);
+		return idx;
+	};
+
+	std::vector<HdpEntryRef> entries;
+	uint64_t fsz = 0u;
+	auto idx_mip1 = make_hdp_index(HDP_VERSION_ZSTD, 0, 1, 48, 24, 1000, 0, 0, fsz);
+	Check(Parse_Hdp_Index(idx_mip1.data(), idx_mip1.size(), fsz, HDP_VERSION_ZSTD, entries)
+		&& entries.size() == 1u && entries[0].MipCount == 1u && entries[0].MipBytes[0] == 1000u,
+		"HDP v4 accepts MipCount==1 diamond RGBA tile");
+
+	auto idx_ext_mip1 = make_hdp_index(HDP_VERSION_ZSTD, 1, 1, 64, 48, 1200, 0, 0, fsz);
+	Check(Parse_Hdp_Index(idx_ext_mip1.data(), idx_ext_mip1.size(), fsz, HDP_VERSION_ZSTD, entries)
+		&& entries.size() == 1u && entries[0].MipCount == 1u,
+		"HDP v4 accepts MipCount==1 extra RGBA tile");
+
+	auto idx_gmap_mip3 = make_hdp_index(HDP_VERSION_ZSTD, 2, 3, 48, 24, 800, 300, 100, fsz);
+	Check(Parse_Hdp_Index(idx_gmap_mip3.data(), idx_gmap_mip3.size(), fsz, HDP_VERSION_ZSTD, entries)
+		&& entries.size() == 1u && entries[0].MipCount == 3u,
+		"HDP v4 accepts MipCount==3 ground map");
+
+	auto idx_gmap_mip1 = make_hdp_index(HDP_VERSION_ZSTD, 2, 1, 48, 24, 800, 0, 0, fsz);
+	Check(!Parse_Hdp_Index(idx_gmap_mip1.data(), idx_gmap_mip1.size(), fsz, HDP_VERSION_ZSTD, entries),
+		"HDP v4 rejects MipCount==1 on IsExtra==2 ground map");
+
+	auto idx_mip1_bad = make_hdp_index(HDP_VERSION_ZSTD, 0, 1, 48, 24, 1000, 16, 0, fsz);
+	Check(!Parse_Hdp_Index(idx_mip1_bad.data(), idx_mip1_bad.size(), fsz, HDP_VERSION_ZSTD, entries),
+		"HDP v4 rejects MipCount==1 with non-zero MipBytes[1]");
+
+	auto idx_v3_mip1 = make_hdp_index(HDP_VERSION_PACKED, 0, 1, 48, 24, 1000, 0, 0, fsz);
+	Check(!Parse_Hdp_Index(idx_v3_mip1.data(), idx_v3_mip1.size(), fsz, HDP_VERSION_PACKED, entries),
+		"HDP v3 still rejects MipCount==1");
+
+	// 2. Unfilter_Png_Sub_Rgba8 and alpha-weighted Box_Downsample_2x_Rgba8 math.
+	{
+		constexpr int W = 16;
+		constexpr int H = 8;
+		std::vector<uint8_t> orig(size_t(W) * size_t(H) * 4u);
+		for (int y = 0; y < H; ++y) {
+			for (int x = 0; x < W; ++x) {
+				size_t const o = (size_t(y) * size_t(W) + size_t(x)) * 4u;
+				orig[o + 0] = uint8_t((x * 17 + y * 31) & 0xFF);
+				orig[o + 1] = uint8_t((x * 9 + y * 53 + 7) & 0xFF);
+				orig[o + 2] = uint8_t((x * 41 + y * 13 + 19) & 0xFF);
+				// Leave top-left 2x2 block fully transparent to exercise a_sum == 0.
+				orig[o + 3] = (x < 2 && y < 2) ? 0u : uint8_t(64 + ((x + y) & 3) * 60);
+			}
+		}
+		std::vector<uint8_t> filtered = orig;
+		for (int y = 0; y < H; ++y) {
+			size_t const row = size_t(y) * size_t(W) * 4u;
+			for (size_t x = size_t(W) * 4u; x-- > 4u; ) {
+				filtered[row + x] = uint8_t(orig[row + x] - orig[row + x - 4u]);
+			}
+		}
+		std::vector<uint8_t> restored = filtered;
+		Unfilter_Png_Sub_Rgba8(restored.data(), W, H);
+		Check(restored == orig, "Unfilter_Png_Sub_Rgba8 inverts PNG Sub row filter bit-for-bit");
+
+		std::vector<uint8_t> expected_s1(size_t(W / 2) * size_t(H / 2) * 4u, 0xCCu);
+		std::vector<uint8_t> expected_s2(size_t(W / 4) * size_t(H / 4) * 4u, 0xCCu);
+		Box_Downsample_2x_Rgba8(orig.data(), W, H, expected_s1.data());
+		Box_Downsample_2x_Rgba8(expected_s1.data(), W / 2, H / 2, expected_s2.data());
+		Check(expected_s1[0] == 0u && expected_s1[1] == 0u && expected_s1[2] == 0u && expected_s1[3] == 0u,
+			"Box_Downsample_2x_Rgba8 zeros RGB when 2x2 alpha sum is 0");
+
+		// 3. ReadAhead end-to-end with Zstd-compressed PNG-Sub mip0-only stream (HitUnpacked + HitPacked).
+		std::vector<uint8_t> zstd_stream;
+		Check(ZstdFile::Compress(filtered.data(), filtered.size(), zstd_stream, 3), "compress mip0-only tile with Zstd");
+
+		std::filesystem::path const tmp = std::filesystem::temp_directory_path() / "opents_hdp_zstd_readahead.bin";
+		{
+			std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+			f.write(reinterpret_cast<char const *>(zstd_stream.data()), std::streamsize(zstd_stream.size()));
+		}
+		auto unpack_zstd = [](char * to, int size, char const * from, int from_size) -> int {
+			return ZstdFile::Decompress_Exact(
+				reinterpret_cast<uint8_t const *>(from), size_t(from_size),
+				reinterpret_cast<uint8_t *>(to), size_t(size)) ? size : -1;
+		};
+
+		ReadAhead::Part part;
+		part.File = 0u;
+		part.At = 0u;
+		part.Id = 0;
+		part.W4x = uint16_t(W);
+		part.H4x = uint16_t(H);
+		part.Size[0] = uint32_t(zstd_stream.size());
+		part.Size[1] = 0u;
+		part.Size[2] = 0u;
+		part.Raw[0] = uint32_t(orig.size());
+		part.Raw[1] = uint32_t(expected_s1.size());
+		part.Raw[2] = uint32_t(expected_s2.size());
+		part.UnpackNow = true;
+
+		ReadAhead ra;
+		ra.Start_Tiered({ ReadAhead::FileSlice{ tmp, 0u } }, { part }, 1024ull * 1024ull, 1024ull * 1024ull, 1, unpack_zstd, 1, false);
+		for (int i = 0; i < 200 && !ra.Is_Unpacked(0); ++i) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		Check(ra.Is_Unpacked(0), "ReadAhead tiered worker unpacked mip0-only Zstd record");
+
+		std::vector<uint8_t> out0(orig.size()), out1(expected_s1.size()), out2(expected_s2.size());
+		Check(ra.Copy(0, 0, out0.data(), uint32_t(out0.size()), unpack_zstd) == ReadAhead::CopyResult::HitUnpacked && out0 == orig,
+			"ReadAhead HitUnpacked stream 0 matches original 4x RGBA8");
+		Check(ra.Copy(0, 1, out1.data(), uint32_t(out1.size()), unpack_zstd) == ReadAhead::CopyResult::HitUnpacked && out1 == expected_s1,
+			"ReadAhead HitUnpacked stream 1 matches alpha-weighted 2x downsample");
+		Check(ra.Copy(0, 2, out2.data(), uint32_t(out2.size()), unpack_zstd) == ReadAhead::CopyResult::HitUnpacked && out2 == expected_s2,
+			"ReadAhead HitUnpacked stream 2 matches alpha-weighted 1x downsample");
+
+		// Drop unpacked RAM -> verify HitPacked RAM path generates bit-exact streams 0, 1, 2.
+		ra.Drop_Unpacked(0, false);
+		std::fill(out0.begin(), out0.end(), 0u);
+		std::fill(out1.begin(), out1.end(), 0u);
+		std::fill(out2.begin(), out2.end(), 0u);
+		Check(ra.Copy(0, 0, out0.data(), uint32_t(out0.size()), unpack_zstd) == ReadAhead::CopyResult::HitPacked && out0 == orig,
+			"ReadAhead HitPacked stream 0 unfilters PNG Sub cleanly");
+		Check(ra.Copy(0, 1, out1.data(), uint32_t(out1.size()), unpack_zstd) == ReadAhead::CopyResult::HitPacked && out1 == expected_s1,
+			"ReadAhead HitPacked stream 1 generates 2x downsample cleanly");
+		Check(ra.Copy(0, 2, out2.data(), uint32_t(out2.size()), unpack_zstd) == ReadAhead::CopyResult::HitPacked && out2 == expected_s2,
+			"ReadAhead HitPacked stream 2 generates 1x downsample cleanly");
+		ra.Stop();
+		std::error_code ec;
+		std::filesystem::remove(tmp, ec);
+	}
+}
+
 }	// namespace
 
 int main(void)
 {
 	Test_Tsm_Validation();
 	Test_Tsm2_Format();
+	Test_Tsm3_Format_And_Reader();
+	Test_Hdp_Zstd_And_ReadAhead();
 	Test_Mesh_Cache();
 	Test_Shared_Pictures();
 	Test_Filter_Mip_Roughness();

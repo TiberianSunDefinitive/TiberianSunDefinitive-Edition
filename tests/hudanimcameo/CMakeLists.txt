@@ -1,5 +1,6 @@
 add_executable(HudAnimCameoTest
     "${CMAKE_CURRENT_SOURCE_DIR}/hudanimcameotest.cpp"
+    "${CMAKE_SOURCE_DIR}/code/zstdfile.cpp"
 )
 
 target_compile_features(HudAnimCameoTest PRIVATE cxx_std_20)
@@ -7,6 +8,8 @@ target_compile_features(HudAnimCameoTest PRIVATE cxx_std_20)
 target_include_directories(HudAnimCameoTest PRIVATE
     "${CMAKE_SOURCE_DIR}/code"
 )
+
+target_link_libraries(HudAnimCameoTest PRIVATE zstd)
 
 target_compile_definitions(HudAnimCameoTest PRIVATE
     WIN32 _WINDOWS _MBCS NOMINMAX

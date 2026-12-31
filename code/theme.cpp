@@ -65,7 +65,12 @@
 #include "vector.h"
 
 #include "audiolog.h"
+#include "miniaudio.h"
+
 #include <algorithm>
+#include <climits>
+#include <cstdint>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -257,12 +262,109 @@ void ThemeClass::Free_Themes(void)
  * HISTORY:                                                                                    *
  *   01/04/1996 JLB : Created.                                                                 *
  *=============================================================================================*/
+static ma_result Ma_Probe_Read(ma_decoder * decoder, void * buffer_out, size_t bytes_to_read, size_t * bytes_read)
+{
+	if (bytes_read != nullptr) *bytes_read = 0;
+	if (decoder == nullptr || decoder->pUserData == nullptr) return(MA_INVALID_ARGS);
+	if (bytes_to_read == 0) return(MA_SUCCESS);
+	CCFileClass * file = static_cast<CCFileClass *>(decoder->pUserData);
+	int const chunk = (bytes_to_read > static_cast<size_t>(INT_MAX)) ? INT_MAX : static_cast<int>(bytes_to_read);
+	int const got = file->Read(buffer_out, chunk);
+	if (got < 0) return(MA_ERROR);
+	if (bytes_read != nullptr) *bytes_read = static_cast<size_t>(got);
+	return(got == 0 ? MA_AT_END : MA_SUCCESS);
+}
+
+
+static ma_result Ma_Probe_Seek(ma_decoder * decoder, ma_int64 byte_offset, ma_seek_origin origin)
+{
+	if (decoder == nullptr || decoder->pUserData == nullptr) return(MA_INVALID_ARGS);
+	CCFileClass * file = static_cast<CCFileClass *>(decoder->pUserData);
+	int const size = file->Size();
+	if (size < 0) return(MA_ERROR);
+	int64_t base = 0;
+	if (origin == ma_seek_origin_start) {
+		base = 0;
+	} else if (origin == ma_seek_origin_current) {
+		int const cur = file->Seek(0, SEEK_CUR);
+		if (cur < 0) return(MA_ERROR);
+		base = static_cast<int64_t>(cur);
+	} else if (origin == ma_seek_origin_end) {
+		base = static_cast<int64_t>(size);
+	} else {
+		return(MA_INVALID_ARGS);
+	}
+	if (byte_offset < -base || byte_offset > static_cast<int64_t>(size) - base) return(MA_BAD_SEEK);
+	int const target = static_cast<int>(base + byte_offset);
+	int const actual = file->Seek(target, SEEK_SET);
+	if (actual != target) return(MA_BAD_SEEK);
+	return(MA_SUCCESS);
+}
+
+
+// Push-mode stb_vorbis cannot report stream length via ma_decoder; read the final OggS page granule position.
+static ma_uint64 Probe_Ogg_Total_Frames(CCFileClass & file)
+{
+	int const file_size = file.Size();
+	if (file_size < 27) return(0);
+
+	unsigned char bos[27];
+	file.Seek(0, SEEK_SET);
+	if (file.Read(bos, sizeof(bos)) != sizeof(bos) || std::memcmp(bos, "OggS", 4) != 0 || bos[4] != 0) {
+		return(0);
+	}
+
+	uint32_t serial = 0;
+	std::memcpy(&serial, bos + 14, 4);
+
+	int const tail_len = std::min(file_size, 131072);
+	int const tail_start = file_size - tail_len;
+	std::vector<unsigned char> tail(static_cast<size_t>(tail_len));
+	file.Seek(tail_start, SEEK_SET);
+	int const got = file.Read(tail.data(), tail_len);
+	if (got < 27) return(0);
+
+	ma_uint64 fallback_granule = 0;
+	for (int i = got - 27; i >= 0; --i) {
+		if (tail[static_cast<size_t>(i)] != 'O' ||
+			tail[static_cast<size_t>(i + 1)] != 'g' ||
+			tail[static_cast<size_t>(i + 2)] != 'g' ||
+			tail[static_cast<size_t>(i + 3)] != 'S') {
+			continue;
+		}
+		if (tail[static_cast<size_t>(i + 4)] != 0 || (tail[static_cast<size_t>(i + 5)] & ~0x07u) != 0) {
+			continue;
+		}
+		uint32_t page_serial = 0;
+		std::memcpy(&page_serial, tail.data() + i + 14, 4);
+		if (page_serial != serial) continue;
+
+		int const seg_count = tail[static_cast<size_t>(i + 26)];
+		if (i + 27 + seg_count > got) continue;
+		int body_len = 0;
+		for (int s = 0; s < seg_count; ++s) {
+			body_len += tail[static_cast<size_t>(i + 27 + s)];
+		}
+		if (i + 27 + seg_count + body_len > got) continue;
+
+		int64_t granule = 0;
+		std::memcpy(&granule, tail.data() + i + 6, 8);
+		if (granule > 0) {
+			bool const is_eos = (tail[static_cast<size_t>(i + 5)] & 0x04u) != 0;
+			if (is_eos) return(static_cast<ma_uint64>(granule));
+			if (fallback_granule == 0) fallback_granule = static_cast<ma_uint64>(granule);
+		}
+	}
+	return(fallback_granule);
+}
+
+
 /// <summary>
-/// Reads the playing time of a PCM .WAV or an .AUD score from its header, in minutes.
-/// Only the headers are read; the (tens of megabytes of) sample data never is.
+/// Reads the playing time of an .OGG, .FLAC, .WAV, or .AUD score from its header, in minutes.
+/// Only header and framing metadata are read; the sample payload is never decoded.
 /// </summary>
-/// <returns>float; The length in minutes, or zero if the file is not a readable WAV or AUD.
-/// wav_out says whether it came from a WAV header.</returns>
+/// <returns>float; The length in minutes, or zero if the file is not a readable score.
+/// wav_out is true when the duration is exact (OGG, FLAC, or WAV).</returns>
 static float Probe_Audio_Header(char const * fname, int & channels_out, bool & wav_out)
 {
 	channels_out = 0;
@@ -274,36 +376,80 @@ static float Probe_Audio_Header(char const * fname, int & channels_out, bool & w
 	if (!file.Is_Available() || !file.Open()) return(0.0f);
 
 	float minutes = 0.0f;
-	if (ext != NULL && stricmp(ext, ".WAV") == 0) {
-		unsigned char riff[12];
-		if (file.Read(riff, 12) == 12 && memcmp(riff, "RIFF", 4) == 0 && memcmp(riff + 8, "WAVE", 4) == 0) {
-			unsigned int byte_rate = 0;
-			unsigned char chunk[8];
-			while (file.Read(chunk, 8) == 8) {
-				unsigned int size = *(unsigned int *)(chunk + 4);
-				if (memcmp(chunk, "fmt ", 4) == 0 && size >= 16) {
-					unsigned char fmt[16];
-					if (file.Read(fmt, 16) != 16) break;
-					channels_out = (int)*(unsigned short *)(fmt + 2);
-					byte_rate = *(unsigned int *)(fmt + 8);
-					file.Seek((int)(((size - 16) + 1u) & ~1u), SEEK_CUR);
-				} else if (memcmp(chunk, "data", 4) == 0) {
-					int remaining = file.Size() - file.Seek(0, SEEK_CUR);
-					if (remaining < 0) remaining = 0;
-					if (size == 0 || size > (unsigned int)remaining) size = (unsigned int)remaining;
-					if (byte_rate != 0) minutes = ((float)size / (float)byte_rate) / 60.0f;
-					wav_out = minutes > 0.0f;
-					break;
-				} else {
-					file.Seek((int)((size + 1u) & ~1u), SEEK_CUR);
-				}
-			}
-		}
-	} else if (ext != NULL && stricmp(ext, ".AUD") == 0) {
+	if (ext != NULL && stricmp(ext, ".AUD") == 0) {
 		unsigned char aud[12];
 		if (file.Read(aud, 12) == 12) {
 			channels_out = (aud[10] & 1) ? 2 : 1;
 			minutes = ThemePlan::Aud_Header_Minutes(aud, sizeof(aud));
+		}
+		file.Close();
+		return(minutes);
+	}
+
+	if (ext != NULL && stricmp(ext, ".WAV") == 0) {
+		int const fsize = file.Size();
+		unsigned char riff[12];
+		if (fsize >= 12 && file.Read(riff, 12) == 12 && memcmp(riff, "RIFF", 4) == 0 && memcmp(riff + 8, "WAVE", 4) == 0) {
+			unsigned short fmt_tag = 0;
+			unsigned int byte_rate = 0;
+			int64_t pos = 12;
+			unsigned char chunk[8];
+			while (pos + 8 <= static_cast<int64_t>(fsize) && file.Read(chunk, 8) == 8) {
+				uint32_t size = 0;
+				std::memcpy(&size, chunk + 4, 4);
+				int64_t const payload_pos = pos + 8;
+				int64_t const rem64 = static_cast<int64_t>(fsize) - payload_pos;
+				if (memcmp(chunk, "fmt ", 4) == 0 && size >= 16 && static_cast<int64_t>(size) <= rem64) {
+					unsigned char fmt[16];
+					if (file.Read(fmt, 16) != 16) break;
+					unsigned short ch16 = 0;
+					std::memcpy(&fmt_tag, fmt + 0, 2);
+					std::memcpy(&ch16, fmt + 2, 2);
+					std::memcpy(&byte_rate, fmt + 8, 4);
+					channels_out = static_cast<int>(ch16);
+					int64_t const next_pos = payload_pos + static_cast<int64_t>(size) + static_cast<int64_t>(size & 1u);
+					if (next_pos <= pos || next_pos > static_cast<int64_t>(fsize)) break;
+					if (file.Seek(static_cast<int>(next_pos), SEEK_SET) != static_cast<int>(next_pos)) break;
+					pos = next_pos;
+				} else if (memcmp(chunk, "data", 4) == 0) {
+					if (fmt_tag == 1 && (channels_out == 1 || channels_out == 2) && byte_rate != 0) {
+						int remaining = static_cast<int>(rem64);
+						if (remaining < 0) remaining = 0;
+						if (size == 0 || size > (unsigned int)remaining) size = (unsigned int)remaining;
+						minutes = ((float)size / (float)byte_rate) / 60.0f;
+						wav_out = minutes > 0.0f;
+					}
+					break;
+				} else {
+					int64_t const next_pos = payload_pos + static_cast<int64_t>(size) + static_cast<int64_t>(size & 1u);
+					if (next_pos <= pos || next_pos > static_cast<int64_t>(fsize)) break;
+					if (file.Seek(static_cast<int>(next_pos), SEEK_SET) != static_cast<int>(next_pos)) break;
+					pos = next_pos;
+				}
+			}
+		}
+		if (wav_out) {
+			file.Close();
+			return(minutes);
+		}
+		channels_out = 0;
+		file.Seek(0, SEEK_SET);
+	}
+
+	ma_decoder_config cfg = ma_decoder_config_init(ma_format_s16, 0, 0);
+	ma_decoder dec;
+	if (ma_decoder_init(Ma_Probe_Read, Ma_Probe_Seek, &file, &cfg, &dec) == MA_SUCCESS) {
+		channels_out = static_cast<int>(dec.outputChannels);
+		ma_uint32 const rate = dec.outputSampleRate;
+		ma_uint64 frames = 0;
+		ma_decoder_get_length_in_pcm_frames(&dec, &frames);
+		ma_decoder_uninit(&dec);
+		if (frames == 0) {
+			frames = Probe_Ogg_Total_Frames(file);
+		}
+		if (frames > 0 && rate > 0) {
+			minutes = static_cast<float>(static_cast<double>(frames) / static_cast<double>(rate) / 60.0);
+			wav_out = (minutes > 0.0f);
 		}
 	}
 	file.Close();
@@ -963,22 +1109,21 @@ char const * ThemeClass::Theme_File_Name(ThemeType theme)
 	static char name[_MAX_FNAME+_MAX_EXT];
 
 	if ((unsigned)theme < (unsigned)Themes.Count()) {
-		// 1. Check Music\<Name>.WAV
-		snprintf(name, sizeof(name), "Music\\%s.WAV", Themes[theme]->Name);
-		if (CCFileClass(name).Is_Available()) {
-			return((char const *)(&name[0]));
+		static char const * const candidates[][2] = {
+			{ "Music\\", ".OGG" },
+			{ "",        ".OGG" },
+			{ "Music\\", ".FLAC" },
+			{ "",        ".FLAC" },
+			{ "Music\\", ".WAV" },
+			{ "",        ".WAV" },
+			{ "Music\\", ".AUD" },
+		};
+		for (auto const & cand : candidates) {
+			snprintf(name, sizeof(name), "%s%s%s", cand[0], Themes[theme]->Name, cand[1]);
+			if (CCFileClass(name).Is_Available()) {
+				return((char const *)(&name[0]));
+			}
 		}
-		// 2. Check <Name>.WAV
-		snprintf(name, sizeof(name), "%s.WAV", Themes[theme]->Name);
-		if (CCFileClass(name).Is_Available()) {
-			return((char const *)(&name[0]));
-		}
-		// 3. Check Music\<Name>.AUD
-		snprintf(name, sizeof(name), "Music\\%s.AUD", Themes[theme]->Name);
-		if (CCFileClass(name).Is_Available()) {
-			return((char const *)(&name[0]));
-		}
-		// 4. Fallback to <Name>.AUD
 		_makepath(name, NULL, NULL, Themes[theme]->Name, ".AUD");
 		return((char const *)(&name[0]));
 	}

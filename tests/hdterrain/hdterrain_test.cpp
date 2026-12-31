@@ -393,7 +393,7 @@ void Test_Hdp_Packed_Parser(void)
 	HdTerrain::Parse_Hdp_Index(raw.data(), raw.size(), wide, 2, e);
 	Check(e.size() == 1 && HdTerrain::Picture_Offset(e[0].MipBytes, 1) == HdTerrain::Picture_Bytes(33, 40, 4) + HdTerrain::Picture_Bytes(33, 40, 2), "A plain record's pictures follow one another");
 	// Wide maritime/gantry glow_things sprites (e.g. 544x360 Panamax ship) stay rejected for tile atlases (<=508) but pass with THING_MAX_1X.
-	std::vector<uint8_t> large_thing = Over_Pack(1, 544, 360, 0);
+	std::vector<uint8_t> large_thing = Over_Pack(1, 544, 360, 64);
 	large_thing[4] = 3;
 	large_thing[5] = 0;
 	Check(!HdTerrain::Parse_Hdp_Index(large_thing.data(), large_thing.size(), wide, 3, e), "Oversized 544x360 record is rejected under tile-atlas cap");

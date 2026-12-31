@@ -69,6 +69,7 @@ threads 3 spatialaudio.cpp
 threads 4 tc32/tc_registry.cpp
 threads 1 tibmodels.cpp
 threads 4 xwisclient.cpp
+threads 2 zstdfile.cpp
 wallclock 1 achievements.cpp
 wallclock 1 ambience.cpp
 wallclock 1 announceduckgame.cpp

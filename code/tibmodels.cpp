@@ -36,6 +36,7 @@
 #include "tactical.h"
 #include "tc_engine_glue.h"
 #include "tibmodelsmath.h"
+#include "tsmfile.h"
 #include "veins3d.h"
 #include "viewdiag.h"
 
@@ -108,6 +109,8 @@ struct PreparedColour
 	std::vector<uint8_t> Maps[3];
 	int TexW = 0;
 	int TexH = 0;
+	int AuxW = 0;
+	int AuxH = 0;
 	bool Mipped = false;
 	GpuMeshFormat::TexFormat Format = GpuMeshFormat::TEXFMT_RGBA8;
 	bool Whole = false;					// Every variant has a level at least.
@@ -300,29 +303,13 @@ bool Ensure_Ready(void)
 }
 
 
-bool Read_File(std::string const & path, std::vector<uint8_t> & out)
-{
-	std::FILE * const file = std::fopen(path.c_str(), "rb");
-	if (file == nullptr) {
-		return(false);
-	}
-	long const size = (std::fseek(file, 0, SEEK_END) == 0) ? std::ftell(file) : 0;
-	bool ok = size > 0 && size_t(size) <= GpuMeshFormat::FILE_BYTES_MAX && std::fseek(file, 0, SEEK_SET) == 0;
-	if (ok) {
-		out.resize(size_t(size));
-		ok = std::fread(out.data(), 1, out.size(), file) == out.size();
-	}
-	std::fclose(file);
-	return(ok);
-}
-
-
 // Where gpumesh.cpp looks for the same files.
 bool Read_Model(std::string const & name, std::string const & data_dir, std::vector<uint8_t> & out)
 {
 	for (char const * root : { "HD\\Tiberium\\", "Data\\HD\\Tiberium\\" }) {
 		std::string const path = root + name + ".TSM";
-		if (Read_File(path, out) || (!data_dir.empty() && Read_File(data_dir + "\\" + path, out))) {
+		if (TsmFile::Read_Tsm_File(path.c_str(), out)
+			|| (!data_dir.empty() && TsmFile::Read_Tsm_File((data_dir + "\\" + path).c_str(), out))) {
 			return(true);
 		}
 	}
@@ -401,16 +388,19 @@ std::unique_ptr<PreparedColour> Prepare(int colour, std::string data_dir)
 					}
 				}
 			}
-			// All files of a colour wear the same maps: the largest are taken.
-			if (int(lay.Hdr.TexW) > out->TexW) {
+			// All files of a colour wear the same maps: the largest are taken; FLAG_NO_TEX files skip this copy.
+			if (lay.MapBytes != 0u && int(lay.Hdr.TexW) > out->TexW) {
 				out->TexW = lay.Hdr.TexW;
 				out->TexH = lay.Hdr.TexH;
+				out->AuxW = lay.AuxW;
+				out->AuxH = lay.AuxH;
 				out->Mipped = lay.PreMipped;
 				out->Format = lay.TexFmt;
 				size_t const offsets[3] = { lay.AlbedoOffset, lay.MaskOffset, lay.DetailOffset };
+				size_t const sizes[3] = { lay.MapBytes, lay.AuxMapBytes, lay.AuxMapBytes };
 				for (int k = 0; k < 3; ++k) {
 					uint8_t const * const map = bytes.data() + offsets[k];
-					out->Maps[k].assign(map, map + (offsets[k] != 0 ? lay.MapBytes : 0));
+					out->Maps[k].assign(map, map + (offsets[k] != 0 ? sizes[k] : 0));
 				}
 			}
 			any = true;
@@ -493,8 +483,10 @@ void Upload(int colour, PreparedColour & prepared)
 		uint64_t const flags = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_ANISOTROPIC | BGFX_SAMPLER_MAG_ANISOTROPIC;
 		for (int k = 0; k < 3; ++k) {
 			if (!prepared.Maps[k].empty()) {
+				int const mw = (k == 0) ? prepared.TexW : prepared.AuxW;
+				int const mh = (k == 0) ? prepared.TexH : prepared.AuxH;
 				size_t const raw = prepared.Maps[k].size();
-				models.Maps[k] = bgfx::createTexture2D(uint16_t(prepared.TexW), uint16_t(prepared.TexH), prepared.Mipped, 1, formats[prepared.Format & 3u], flags, Hand_Over(prepared.Maps[k]));
+				models.Maps[k] = bgfx::createTexture2D(uint16_t(mw), uint16_t(mh), prepared.Mipped, 1, formats[prepared.Format & 3u], flags, Hand_Over(prepared.Maps[k]));
 				if (bgfx::isValid(models.Maps[k])) {
 					models.MapBytes[k] = GpuMeshFormat::Align_64K(raw);
 					MemStats::Card[MemStats::MODELS].fetch_add(int64_t(models.MapBytes[k]), std::memory_order_relaxed);

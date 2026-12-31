@@ -59,6 +59,8 @@ public:
 		uint32_t Raw[STREAMS] = {};		// Their sizes unpacked; 0 for a plain record.
 		int Id = 0;						// The record's number for Find / Copy.
 		uint16_t File = 0;				// Index into the slices passed to Start.
+		uint16_t W4x = 0;				// Non-zero when stream 0 is PNG-Sub-filtered RGBA8 mip 0 only (Size[1]==Size[2]==0).
+		uint16_t H4x = 0;
 		bool UnpackNow = false;			// Tiered mode: unpack immediately when read from disk (near initial view).
 	};
 
@@ -153,14 +155,21 @@ public:
 			if (id >= 0 && size_t(id) < Kept.size() && Kept[size_t(id)].PartIndex < 0) {
 				Record & rec = Kept[size_t(id)];
 				rec.PartIndex = int(i);
-				uint32_t off = 0u;
+				rec.W4x = Parts[i].W4x;
+				rec.H4x = Parts[i].H4x;
+				uint64_t off = 0u;
+				bool valid = true;
 				for (int s = 0; s < STREAMS; ++s) {
+					if (off > uint64_t(UINT32_MAX) - uint64_t(Parts[i].Raw[s])) {
+						valid = false;
+						break;
+					}
 					rec.PackedSize[s] = Parts[i].Size[s];
 					rec.RawSize[s] = Parts[i].Raw[s];
-					rec.Begin[s] = off;
-					off += Parts[i].Raw[s];
+					rec.Begin[s] = uint32_t(off);
+					off += uint64_t(Parts[i].Raw[s]);
 				}
-				rec.RawTotal = off;
+				rec.RawTotal = valid ? uint32_t(off) : 0u;
 			}
 		}
 		int const count = std::max(1, std::min(workers, std::max<int>(1, int(Parts.size()))));
@@ -252,6 +261,10 @@ public:
 		uint32_t unpacked_begin = 0u;
 		char const * packed_ptr = nullptr;
 		uint32_t packed_size = 0u;
+		bool mip0_only = false;
+		uint16_t w4x = 0u;
+		uint16_t h4x = 0u;
+		uint32_t raw0 = 0u;
 		{
 			std::lock_guard<std::mutex> lock(Mutex);
 			Record & rec = Kept[size_t(id)];
@@ -261,13 +274,22 @@ public:
 				if (rec.InLru) {
 					LruList.splice(LruList.begin(), LruList, rec.LruPos);
 				}
-			} else if (rec.Packed != nullptr && rec.RawSize[stream] == out_bytes && rec.PackedSize[stream] > 0u) {
-				uint32_t off = 0u;
-				for (int s = 0; s < stream; ++s) {
-					off += rec.PackedSize[s];
+			} else if (rec.Packed != nullptr && rec.RawSize[stream] == out_bytes) {
+				if (Is_Mip0_Only(rec.PackedSize, rec.RawSize, rec.W4x, rec.H4x)) {
+					mip0_only = true;
+					w4x = rec.W4x;
+					h4x = rec.H4x;
+					raw0 = rec.RawSize[0];
+					packed_ptr = rec.Packed.get();
+					packed_size = rec.PackedSize[0];
+				} else if (rec.PackedSize[stream] > 0u) {
+					uint32_t off = 0u;
+					for (int s = 0; s < stream; ++s) {
+						off += rec.PackedSize[s];
+					}
+					packed_ptr = rec.Packed.get() + off;
+					packed_size = rec.PackedSize[stream];
 				}
-				packed_ptr = rec.Packed.get() + off;
-				packed_size = rec.PackedSize[stream];
 			}
 		}
 		if (unpacked_hold != nullptr) {
@@ -276,7 +298,29 @@ public:
 		}
 		UnpackFunction const fn = (unpack != nullptr) ? unpack : UnpackFn;
 		if (packed_ptr != nullptr && fn != nullptr) {
-			if (fn(reinterpret_cast<char *>(out), int(out_bytes), packed_ptr, int(packed_size)) == int(out_bytes)) {
+			if (mip0_only) {
+				if (stream == 0) {
+					if (fn(reinterpret_cast<char *>(out), int(out_bytes), packed_ptr, int(packed_size)) == int(out_bytes)) {
+						Unfilter_Png_Sub_Rgba8(out, int(w4x), int(h4x));
+						return CopyResult::HitPacked;
+					}
+				} else {
+					std::vector<uint8_t> s0(raw0);
+					if (fn(reinterpret_cast<char *>(s0.data()), int(raw0), packed_ptr, int(packed_size)) == int(raw0)) {
+						Unfilter_Png_Sub_Rgba8(s0.data(), int(w4x), int(h4x));
+						if (stream == 1) {
+							Box_Downsample_2x_Rgba8(s0.data(), int(w4x), int(h4x), out);
+						} else {
+							int const w2 = std::max(1, int(w4x) / 2);
+							int const h2 = std::max(1, int(h4x) / 2);
+							std::vector<uint8_t> s1(size_t(w2) * size_t(h2) * 4u);
+							Box_Downsample_2x_Rgba8(s0.data(), int(w4x), int(h4x), s1.data());
+							Box_Downsample_2x_Rgba8(s1.data(), w2, h2, out);
+						}
+						return CopyResult::HitPacked;
+					}
+				}
+			} else if (fn(reinterpret_cast<char *>(out), int(out_bytes), packed_ptr, int(packed_size)) == int(out_bytes)) {
 				return CopyResult::HitPacked;
 			}
 		}
@@ -385,6 +429,8 @@ private:
 		uint32_t Begin[STREAMS] = {};
 		uint64_t RawTotal = 0u;
 		int PartIndex = -1;
+		uint16_t W4x = 0;
+		uint16_t H4x = 0;
 		std::list<int>::iterator LruPos;
 		bool InLru = false;
 		bool Queued = false;
@@ -477,25 +523,115 @@ private:
 		return files[file_idx].is_open();
 	}
 
-	static std::shared_ptr<char[]> Unpack_All(char const * packed, uint32_t const packed_size[STREAMS], uint32_t const raw_size[STREAMS], uint64_t raw_total, UnpackFunction unpack)
+	static void Unfilter_Png_Sub_Rgba8(uint8_t * buf, int w_px, int h_px)
+	{
+		if (buf == nullptr || w_px <= 1 || h_px <= 0) {
+			return;
+		}
+		size_t const stride = size_t(w_px) * 4u;
+		for (int y = 0; y < h_px; ++y) {
+			uint8_t * const row = buf + size_t(y) * stride;
+			for (size_t x = 4u; x < stride; ++x) {
+				row[x] = uint8_t(row[x] + row[x - 4u]);
+			}
+		}
+	}
+
+	static void Box_Downsample_2x_Rgba8(uint8_t const * src, int src_w, int src_h, uint8_t * dst)
+	{
+		if (src == nullptr || dst == nullptr || src_w <= 0 || src_h <= 0) {
+			return;
+		}
+		int const dw = std::max(1, src_w / 2);
+		int const dh = std::max(1, src_h / 2);
+		for (int y = 0; y < dh; ++y) {
+			int const y0 = std::min(y * 2, src_h - 1);
+			int const y1 = std::min(y * 2 + 1, src_h - 1);
+			for (int x = 0; x < dw; ++x) {
+				int const x0 = std::min(x * 2, src_w - 1);
+				int const x1 = std::min(x * 2 + 1, src_w - 1);
+				uint8_t const * const p00 = src + (size_t(y0) * size_t(src_w) + size_t(x0)) * 4u;
+				uint8_t const * const p10 = src + (size_t(y0) * size_t(src_w) + size_t(x1)) * 4u;
+				uint8_t const * const p01 = src + (size_t(y1) * size_t(src_w) + size_t(x0)) * 4u;
+				uint8_t const * const p11 = src + (size_t(y1) * size_t(src_w) + size_t(x1)) * 4u;
+				uint32_t const a00 = p00[3];
+				uint32_t const a10 = p10[3];
+				uint32_t const a01 = p01[3];
+				uint32_t const a11 = p11[3];
+				uint32_t const a_sum = a00 + a10 + a01 + a11;
+				uint8_t * const d = dst + (size_t(y) * size_t(dw) + size_t(x)) * 4u;
+				d[3] = uint8_t((a_sum + 2u) >> 2);
+				if (a_sum == 0u) {
+					d[0] = d[1] = d[2] = 0u;
+				} else {
+					uint32_t const half = a_sum >> 1;
+					for (int c = 0; c < 3; ++c) {
+						uint32_t const num = uint32_t(p00[c]) * a00 + uint32_t(p10[c]) * a10
+							+ uint32_t(p01[c]) * a01 + uint32_t(p11[c]) * a11 + half;
+						d[c] = uint8_t(num / a_sum);
+					}
+				}
+			}
+		}
+	}
+
+	static bool Is_Mip0_Only(uint32_t const packed_size[STREAMS], uint32_t const raw_size[STREAMS], uint16_t w4x, uint16_t h4x)
+	{
+		if (w4x == 0u || h4x == 0u || packed_size[0] == 0u || packed_size[1] != 0u || packed_size[2] != 0u) {
+			return false;
+		}
+		uint64_t const w2 = uint64_t(std::max(1, int(w4x) / 2));
+		uint64_t const h2 = uint64_t(std::max(1, int(h4x) / 2));
+		uint64_t const w1 = uint64_t(std::max(1, int(w2) / 2));
+		uint64_t const h1 = uint64_t(std::max(1, int(h2) / 2));
+		uint64_t const exp0 = uint64_t(w4x) * uint64_t(h4x) * 4ull;
+		uint64_t const exp1 = w2 * h2 * 4ull;
+		uint64_t const exp2 = w1 * h1 * 4ull;
+		return exp0 <= uint64_t(INT_MAX)
+			&& packed_size[0] <= uint32_t(INT_MAX)
+			&& uint64_t(raw_size[0]) == exp0
+			&& uint64_t(raw_size[1]) == exp1
+			&& uint64_t(raw_size[2]) == exp2;
+	}
+
+	static std::shared_ptr<char[]> Unpack_All(char const * packed, uint32_t const packed_size[STREAMS], uint32_t const raw_size[STREAMS], uint64_t raw_total, uint16_t w4x, uint16_t h4x, UnpackFunction unpack)
 	{
 		if (unpack == nullptr || raw_total == 0u) {
+			return nullptr;
+		}
+		uint64_t const need_total = uint64_t(raw_size[0]) + uint64_t(raw_size[1]) + uint64_t(raw_size[2]);
+		if (need_total == 0u || need_total > raw_total) {
 			return nullptr;
 		}
 		std::shared_ptr<char[]> out(new (std::nothrow) char[size_t(raw_total)]);
 		if (out == nullptr) {
 			return nullptr;
 		}
+		if (Is_Mip0_Only(packed_size, raw_size, w4x, h4x)) {
+			if (unpack(out.get(), int(raw_size[0]), packed, int(packed_size[0])) != int(raw_size[0])) {
+				return nullptr;
+			}
+			auto * const s0 = reinterpret_cast<uint8_t *>(out.get());
+			auto * const s1 = s0 + raw_size[0];
+			auto * const s2 = s1 + raw_size[1];
+			Unfilter_Png_Sub_Rgba8(s0, int(w4x), int(h4x));
+			Box_Downsample_2x_Rgba8(s0, int(w4x), int(h4x), s1);
+			Box_Downsample_2x_Rgba8(s1, std::max(1, int(w4x) / 2), std::max(1, int(h4x) / 2), s2);
+			return out;
+		}
 		char const * from = packed;
-		uint32_t to = 0u;
+		uint64_t to = 0u;
 		for (int i = 0; i < STREAMS; ++i) {
 			if (raw_size[i] > 0u) {
+				if (raw_size[i] > uint32_t(INT_MAX) || packed_size[i] > uint32_t(INT_MAX)) {
+					return nullptr;
+				}
 				if (unpack(out.get() + to, int(raw_size[i]), from, int(packed_size[i])) != int(raw_size[i])) {
 					return nullptr;
 				}
 			}
 			from += packed_size[i];
-			to += raw_size[i];
+			to += uint64_t(raw_size[i]);
 		}
 		return out;
 	}
@@ -565,14 +701,29 @@ private:
 		if (pictures == nullptr || !Read(file, base + part.At, chunk.data(), size)) {
 			return false;
 		}
-		char const * from = chunk.data();
-		uint32_t to = 0u;
 		bool good = true;
-		for (int i = 0; i < STREAMS; ++i) {
-			record.Begin[i] = to;
-			good = good && unpack(pictures.get() + to, int(part.Raw[i]), from, int(part.Size[i])) == int(part.Raw[i]);
-			from += part.Size[i];
-			to += part.Raw[i];
+		if (Is_Mip0_Only(part.Size, part.Raw, part.W4x, part.H4x)) {
+			record.Begin[0] = 0u;
+			record.Begin[1] = part.Raw[0];
+			record.Begin[2] = part.Raw[0] + part.Raw[1];
+			good = unpack(pictures.get(), int(part.Raw[0]), chunk.data(), int(part.Size[0])) == int(part.Raw[0]);
+			if (good) {
+				auto * const s0 = reinterpret_cast<uint8_t *>(pictures.get());
+				auto * const s1 = s0 + part.Raw[0];
+				auto * const s2 = s1 + part.Raw[1];
+				Unfilter_Png_Sub_Rgba8(s0, int(part.W4x), int(part.H4x));
+				Box_Downsample_2x_Rgba8(s0, int(part.W4x), int(part.H4x), s1);
+				Box_Downsample_2x_Rgba8(s1, std::max(1, int(part.W4x) / 2), std::max(1, int(part.H4x) / 2), s2);
+			}
+		} else {
+			char const * from = chunk.data();
+			uint32_t to = 0u;
+			for (int i = 0; i < STREAMS; ++i) {
+				record.Begin[i] = to;
+				good = good && unpack(pictures.get() + to, int(part.Raw[i]), from, int(part.Size[i])) == int(part.Raw[i]);
+				from += part.Size[i];
+				to += part.Raw[i];
+			}
 		}
 		if (good) {
 			record.Unpacked = std::move(pictures);
@@ -605,6 +756,8 @@ private:
 			uint32_t packed_size[STREAMS] = {};
 			uint32_t raw_size[STREAMS] = {};
 			uint64_t raw_total = 0u;
+			uint16_t w4x = 0u;
+			uint16_t h4x = 0u;
 			int part_idx = -1;
 			bool unpack_now = false;
 			uint64_t reserved_packed = 0u;
@@ -640,6 +793,8 @@ private:
 					std::copy(std::begin(rec.PackedSize), std::end(rec.PackedSize), packed_size);
 					std::copy(std::begin(rec.RawSize), std::end(rec.RawSize), raw_size);
 					raw_total = rec.RawTotal;
+					w4x = rec.W4x;
+					h4x = rec.H4x;
 					break;
 				}
 				// Priority 2: sequential background fill of compressed bytes (and initial-view unpacks).
@@ -682,6 +837,8 @@ private:
 						std::copy(std::begin(rec.PackedSize), std::end(rec.PackedSize), packed_size);
 						std::copy(std::begin(rec.RawSize), std::end(rec.RawSize), raw_size);
 						raw_total = rec.RawTotal;
+						w4x = rec.W4x;
+						h4x = rec.H4x;
 						break;
 					}
 				}
@@ -715,6 +872,8 @@ private:
 						std::copy(std::begin(rec.PackedSize), std::end(rec.PackedSize), packed_size);
 						std::copy(std::begin(rec.RawSize), std::end(rec.RawSize), raw_size);
 						raw_total = rec.RawTotal;
+						w4x = rec.W4x;
+						h4x = rec.H4x;
 						break;
 					}
 				}
@@ -736,7 +895,7 @@ private:
 						}
 					}
 				}
-				std::shared_ptr<char[]> unpacked = read_ok ? Unpack_All(packed_ptr, packed_size, raw_size, raw_total, UnpackFn) : nullptr;
+				std::shared_ptr<char[]> unpacked = read_ok ? Unpack_All(packed_ptr, packed_size, raw_size, raw_total, w4x, h4x, UnpackFn) : nullptr;
 				std::lock_guard<std::mutex> lock(Mutex);
 				Record & rec = Kept[size_t(urgent_id)];
 				rec.Working = false;
@@ -799,7 +958,7 @@ private:
 				}
 				std::shared_ptr<char[]> unpacked;
 				if (read_ok && unpack_now) {
-					unpacked = Unpack_All(packed_buf.get(), packed_size, raw_size, raw_total, UnpackFn);
+					unpacked = Unpack_All(packed_buf.get(), packed_size, raw_size, raw_total, w4x, h4x, UnpackFn);
 				}
 				bool notify_pre = false;
 				{

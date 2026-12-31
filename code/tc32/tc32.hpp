@@ -66,12 +66,17 @@ enum FileFlags : uint32_t {
     FL_ANY_PANES = 1u << 4,
     FL_ANY_NEON = 1u << 5,
 };
+enum Compression : uint8_t {
+    COMP_NONE = 0,
+    COMP_ZSTD = 1,
+};
 
 struct Tc32Frame {
     int16_t x = 0, y = 0;          // crop origin in texels
     uint16_t w = 0, h = 0;         // crop size in texels
     uint32_t flags = 0;            // FrameFlags
-    uint8_t compression = 0;
+    uint8_t compression = COMP_NONE;
+    uint32_t disk_size = 0;        // on-disk payload byte size from frame record +16
     int16_t pivot_dx = 0, pivot_dy = 0;
     uint16_t legacy_flags = 0;
     uint8_t radar[3] = {};
@@ -81,6 +86,8 @@ struct Tc32Frame {
     std::vector<uint8_t> emissive; // w*h
     std::vector<uint8_t> legacy;   // w*h
 };
+
+size_t FrameRawBytes(const Tc32Frame& f);
 
 struct Tc32File {
     uint16_t version = 1;

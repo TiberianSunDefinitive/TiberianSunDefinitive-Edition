@@ -34,7 +34,12 @@
 #include "speechenvelopejob.h"
 #include "winfix.h"
 
+#include "miniaudio.h"
+
 #include <algorithm>
+#include <climits>
+#include <cstdint>
+#include <cstring>
 #include <new>
 #include <string.h>
 #include <math.h> // for log10f
@@ -85,6 +90,228 @@ static constexpr int DSBFREQUENCY_MAX = 200000;
 
 
 static void End_Keeper(void);
+
+struct MaStreamDecoder {
+	ma_decoder Decoder;
+	int FrameBytes = 4;
+	bool Eof = false;
+};
+
+
+static ma_result Ma_File_Read(ma_decoder * decoder, void * buffer_out, size_t bytes_to_read, size_t * bytes_read)
+{
+	if (bytes_read != nullptr) *bytes_read = 0;
+	if (decoder == nullptr || decoder->pUserData == nullptr) return(MA_INVALID_ARGS);
+	if (bytes_to_read == 0) return(MA_SUCCESS);
+	FileClass * fh = static_cast<FileClass *>(decoder->pUserData);
+	int const chunk = (bytes_to_read > static_cast<size_t>(INT_MAX)) ? INT_MAX : static_cast<int>(bytes_to_read);
+	int const got = fh->Read(buffer_out, chunk);
+	if (got < 0) return(MA_ERROR);
+	if (bytes_read != nullptr) *bytes_read = static_cast<size_t>(got);
+	return(got == 0 ? MA_AT_END : MA_SUCCESS);
+}
+
+
+static ma_result Ma_File_Seek(ma_decoder * decoder, ma_int64 byte_offset, ma_seek_origin origin)
+{
+	if (decoder == nullptr || decoder->pUserData == nullptr) return(MA_INVALID_ARGS);
+	FileClass * fh = static_cast<FileClass *>(decoder->pUserData);
+	int const size = fh->Size();
+	if (size < 0) return(MA_ERROR);
+	int64_t base = 0;
+	if (origin == ma_seek_origin_start) {
+		base = 0;
+	} else if (origin == ma_seek_origin_current) {
+		int const cur = fh->Seek(0, SEEK_CUR);
+		if (cur < 0) return(MA_ERROR);
+		base = static_cast<int64_t>(cur);
+	} else if (origin == ma_seek_origin_end) {
+		base = static_cast<int64_t>(size);
+	} else {
+		return(MA_INVALID_ARGS);
+	}
+	if (byte_offset < -base || byte_offset > static_cast<int64_t>(size) - base) return(MA_BAD_SEEK);
+	int const target = static_cast<int>(base + byte_offset);
+	int const actual = fh->Seek(target, SEEK_SET);
+	if (actual != target) return(MA_BAD_SEEK);
+	return(MA_SUCCESS);
+}
+
+
+// Push-mode stb_vorbis cannot report stream length via ma_decoder; read the final OggS page granule position.
+static ma_uint64 Read_Ogg_Total_Frames(FileClass & fh)
+{
+	int const file_size = fh.Size();
+	if (file_size < 27) return(0);
+
+	int const saved_pos = fh.Seek(0, SEEK_CUR);
+	if (saved_pos < 0) return(0);
+	unsigned char bos[27];
+	fh.Seek(0, SEEK_SET);
+	if (fh.Read(bos, sizeof(bos)) != sizeof(bos) || std::memcmp(bos, "OggS", 4) != 0 || bos[4] != 0) {
+		fh.Seek(saved_pos, SEEK_SET);
+		return(0);
+	}
+
+	uint32_t serial = 0;
+	std::memcpy(&serial, bos + 14, 4);
+
+	int const tail_len = std::min(file_size, 131072);
+	int const tail_start = file_size - tail_len;
+	std::vector<unsigned char> tail(static_cast<size_t>(tail_len));
+	fh.Seek(tail_start, SEEK_SET);
+	int const got = fh.Read(tail.data(), tail_len);
+	fh.Seek(saved_pos, SEEK_SET);
+	if (got < 27) return(0);
+
+	ma_uint64 fallback_granule = 0;
+	for (int i = got - 27; i >= 0; --i) {
+		if (tail[static_cast<size_t>(i)] != 'O' ||
+			tail[static_cast<size_t>(i + 1)] != 'g' ||
+			tail[static_cast<size_t>(i + 2)] != 'g' ||
+			tail[static_cast<size_t>(i + 3)] != 'S') {
+			continue;
+		}
+		if (tail[static_cast<size_t>(i + 4)] != 0 || (tail[static_cast<size_t>(i + 5)] & ~0x07u) != 0) {
+			continue;
+		}
+		uint32_t page_serial = 0;
+		std::memcpy(&page_serial, tail.data() + i + 14, 4);
+		if (page_serial != serial) continue;
+
+		int const seg_count = tail[static_cast<size_t>(i + 26)];
+		if (i + 27 + seg_count > got) continue;
+		int body_len = 0;
+		for (int s = 0; s < seg_count; ++s) {
+			body_len += tail[static_cast<size_t>(i + 27 + s)];
+		}
+		if (i + 27 + seg_count + body_len > got) continue;
+
+		int64_t granule = 0;
+		std::memcpy(&granule, tail.data() + i + 6, 8);
+		if (granule > 0) {
+			bool const is_eos = (tail[static_cast<size_t>(i + 5)] & 0x04u) != 0;
+			if (is_eos) return(static_cast<ma_uint64>(granule));
+			if (fallback_granule == 0) fallback_granule = static_cast<ma_uint64>(granule);
+		}
+	}
+	return(fallback_granule);
+}
+
+
+static bool Init_Ma_Stream_Decoder(FileClass * fh, MaStreamDecoder * dec, ma_uint64 & total_frames_out)
+{
+	total_frames_out = 0;
+	fh->Seek(0, SEEK_SET);
+	ma_decoder_config config = ma_decoder_config_init(ma_format_s16, 0, 0);
+	if (ma_decoder_init(Ma_File_Read, Ma_File_Seek, fh, &config, &dec->Decoder) != MA_SUCCESS) {
+		return(false);
+	}
+	ma_uint32 const orig_channels = dec->Decoder.outputChannels;
+	ma_uint32 const orig_rate = dec->Decoder.outputSampleRate;
+	if (orig_channels == 0 || orig_rate < 4000 || orig_rate > 384000) {
+		ma_decoder_uninit(&dec->Decoder);
+		return(false);
+	}
+	if (orig_channels > 2 || orig_rate > 65535) {
+		ma_uint32 const want_ch = (orig_channels > 2) ? 2u : orig_channels;
+		ma_uint32 const want_rate = (orig_rate > 65535) ? 48000u : orig_rate;
+		ma_decoder_uninit(&dec->Decoder);
+		fh->Seek(0, SEEK_SET);
+		config = ma_decoder_config_init(ma_format_s16, want_ch, want_rate);
+		if (ma_decoder_init(Ma_File_Read, Ma_File_Seek, fh, &config, &dec->Decoder) != MA_SUCCESS) {
+			return(false);
+		}
+	}
+	dec->FrameBytes = static_cast<int>(dec->Decoder.outputChannels) * 2;
+	dec->Eof = false;
+
+	ma_decoder_get_length_in_pcm_frames(&dec->Decoder, &total_frames_out);
+	if (total_frames_out == 0) {
+		ma_uint64 const ogg_frames = Read_Ogg_Total_Frames(*fh);
+		ma_uint64 const max_frames = static_cast<ma_uint64>(orig_rate) * 86400ull;
+		if (ogg_frames > 0 && ogg_frames <= max_frames) {
+			total_frames_out = (orig_rate == dec->Decoder.outputSampleRate)
+				? ogg_frames
+				: static_cast<ma_uint64>((static_cast<double>(ogg_frames) * static_cast<double>(dec->Decoder.outputSampleRate)) / static_cast<double>(orig_rate));
+		}
+	}
+	return(true);
+}
+
+
+static int Decode_Ma_Bytes(MaStreamDecoder * dec, void * dest, int max_bytes)
+{
+	if (dec == nullptr || dec->Eof || max_bytes < dec->FrameBytes) {
+		return(0);
+	}
+	ma_uint64 const want_frames = static_cast<ma_uint64>(max_bytes / dec->FrameBytes);
+	ma_uint64 total_frames = 0;
+	char * out = static_cast<char *>(dest);
+	while (total_frames < want_frames) {
+		ma_uint64 got = 0;
+		ma_result const res = ma_decoder_read_pcm_frames(
+			&dec->Decoder,
+			out + total_frames * static_cast<ma_uint64>(dec->FrameBytes),
+			want_frames - total_frames,
+			&got);
+		total_frames += got;
+		if (got == 0 || res != MA_SUCCESS) {
+			dec->Eof = true;
+			break;
+		}
+	}
+	return(static_cast<int>(total_frames * static_cast<ma_uint64>(dec->FrameBytes)));
+}
+
+
+void DSAudio::Close_Stream_Decoder(int handle)
+{
+	if ((unsigned)handle < MAX_SFX && StreamDecoders[handle] != nullptr) {
+		ma_decoder_uninit(&StreamDecoders[handle]->Decoder);
+		delete StreamDecoders[handle];
+		StreamDecoders[handle] = nullptr;
+	}
+}
+
+
+void DSAudio::Cleanup_Failed_Stream_Slot(int handle)
+{
+	if ((unsigned)handle >= MAX_SFX) return;
+	SampleTrackerType * const st = &SampleTracker[handle];
+	Close_Stream_Decoder(handle);
+	if (st->FileHandle != NULL) {
+		st->FileHandle->Close();
+		delete st->FileHandle;
+		st->FileHandle = NULL;
+	}
+	if (st->FileBuffer != NULL) {
+		if (st->FileBuffer != FileStreamBuffer) {
+			delete [] static_cast<char *>(st->FileBuffer);
+		} else {
+			IsStreamBufferClaimed = false;
+		}
+		st->FileBuffer = NULL;
+	}
+	st->Active = FALSE;
+	st->Loading = FALSE;
+	st->IsScore = FALSE;
+	st->MoreSource = FALSE;
+	st->Service = FALSE;
+	st->OneShot = FALSE;
+	st->Reducer = 0;
+	st->Increaser = 0;
+	st->TargetVolume = 0;
+	st->WavBytesRemaining = -1;
+	st->Priority = 0;
+	st->Odd = 0;
+	st->FilePending = 0;
+	st->FilePendingSize = 0;
+	st->QueueBuffer = NULL;
+	st->QueueSize = 0;
+	st->Callback = NULL;
+	st->SosSeeded = false;
+}
 
 #define LOCK_GLOBAL_MUTEX() \
 	if (!Lock_Global_Mutex()) { \
@@ -296,6 +523,7 @@ DSAudio::DSAudio(void)
 	GlobalAudioMutex = CreateMutex(0, 0, 0);
 
 	memset(SampleTracker, 0, sizeof(SampleTracker));
+	memset(StreamDecoders, 0, sizeof(StreamDecoders));
 
 	for (int index = 0; index < MAX_SFX; index++) {
 		SecondaryBufferMutexes[index] = CreateMutex(NULL, 0, NULL);
@@ -392,6 +620,7 @@ bool DSAudio::Init( HWND window , int bits_per_sample, bool stereo , int rate )
 			st->QueueBuffer = NULL;
 			st->FileBuffer = NULL;
 			st->WavBytesRemaining = -1;
+			StreamDecoders[index] = nullptr;
 		}
 
 		UNLOCK_GLOBAL_MUTEX();
@@ -445,6 +674,7 @@ void DSAudio::End(void)
 			}
 			st->Active = FALSE;
 			st->Loading = FALSE;
+			Close_Stream_Decoder(index);
 			if (st->FileHandle != NULL) {
 				st->FileHandle->Close();
 				delete st->FileHandle;
@@ -495,7 +725,7 @@ void DSAudio::Stop_Sample(int handle)
 		LOCK_SECONDARY_MUTEX(handle);
 		SampleTrackerType * st = &SampleTracker[handle];
 
-		if (st->Active || st->Loading) {
+		if (st->Active || st->Loading || st->FileHandle != NULL || StreamDecoders[handle] != nullptr) {
 			st->Active = FALSE;
 
 			if (st->PlayBuffer != NULL) {
@@ -503,6 +733,7 @@ void DSAudio::Stop_Sample(int handle)
 				st->PlayBuffer = NULL;
 			}
 
+			Close_Stream_Decoder(handle);
 			if (st->FileHandle != NULL) {
 				st->FileHandle->Close();
 				delete st->FileHandle;
@@ -559,12 +790,11 @@ bool DSAudio::Sample_Status(int handle)
 {
 	if (!AudioInitialized || AudioDone) return(FALSE);
 	if ((unsigned)handle >= MAX_SFX) return(FALSE);
-	if (SampleTracker[handle].Loading) return(TRUE);
-	if (!SampleTracker[handle].Active) return(FALSE);
 
 	LOCK_SECONDARY_MUTEX(handle);
-	bool const active = SampleTracker[handle].Active && SampleTracker[handle].PlayBuffer != NULL &&
-		!AudioEngine::Stream_Is_Finished(SampleTracker[handle].PlayBuffer);
+	bool const active = SampleTracker[handle].Loading ||
+		(SampleTracker[handle].Active && SampleTracker[handle].PlayBuffer != NULL &&
+		!AudioEngine::Stream_Is_Finished(SampleTracker[handle].PlayBuffer));
 	UNLOCK_SECONDARY_MUTEX(handle);
 	return(active);
 }
@@ -696,15 +926,7 @@ int DSAudio::Get_Free_Sample_Handle(int priority)
 
 	LOCK_SECONDARY_MUTEX(id);
 
-	SampleTrackerType *st = &SampleTracker[id];
-
-	if (st->FileHandle != NULL) {
-		st->FileHandle->Close();
-		delete st->FileHandle;
-		st->FileHandle = NULL;
-	}
-
-	st->IsScore = FALSE;
+	Cleanup_Failed_Stream_Slot(id);
 	_Announcement[id] = false;
 
 	UNLOCK_SECONDARY_MUTEX(id);
@@ -843,29 +1065,7 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 
 	if (st->PlayBuffer == NULL) {
 		DebugString("DSAudio: Failed to create AudioEngine stream for slot %d!\n", id);
-		if (st->FileHandle != NULL) {
-			st->FileHandle->Close();
-			delete st->FileHandle;
-			st->FileHandle = NULL;
-		}
-		if (st->FileBuffer != NULL) {
-			if (st->FileBuffer != FileStreamBuffer) {
-				delete [] (char *)st->FileBuffer;
-			} else {
-				IsStreamBufferClaimed = false;
-			}
-			st->FileBuffer = NULL;
-		}
-		st->Loading = false;
-		st->Reducer = 0;
-		st->Increaser = 0;
-		st->TargetVolume = 0;
-		st->WavBytesRemaining = -1;
-		st->Priority = 0;
-		st->FilePending = 0;
-		st->FilePendingSize = 0;
-		st->QueueBuffer = NULL;
-		st->Callback = NULL;
+		Cleanup_Failed_Stream_Slot(id);
 		UNLOCK_SECONDARY_MUTEX(id);
 		return(-1);
 	}
@@ -886,7 +1086,9 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 
 	bool file_eof = false;
 	if (st->FileHandle != NULL) {
-		if (st->WavBytesRemaining >= 0) {
+		if (StreamDecoders[id] != nullptr) {
+			file_eof = (StreamDecoders[id]->Eof && st->FilePending == 0);
+		} else if (st->WavBytesRemaining >= 0) {
 			file_eof = (st->WavBytesRemaining == 0 && st->FilePending == 0);
 		} else {
 			file_eof = (!st->FileHandle->Is_Open() || (st->FileHandle->Seek(0, SEEK_CUR) >= st->FileHandle->Size() && st->FilePending == 0));
@@ -929,6 +1131,7 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 	if (!Start_Primary_Sound_Buffer(FALSE)) {
 		AudioEngine::Destroy_Stream(st->PlayBuffer);
 		st->PlayBuffer = NULL;
+		Cleanup_Failed_Stream_Slot(id);
 		UNLOCK_SECONDARY_MUTEX(id);
 		return(-1);
 	}
@@ -940,9 +1143,9 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 		return(st->Handle);
 	}
 
-	st->Active = false;
 	AudioEngine::Destroy_Stream(st->PlayBuffer);
 	st->PlayBuffer = NULL;
+	Cleanup_Failed_Stream_Slot(id);
 	UNLOCK_SECONDARY_MUTEX(id);
 	return(-1);
 }
@@ -1137,9 +1340,10 @@ void DSAudio::maintenance_callback(void)
 			}
 
 			if (st->Active && !st->QueueBuffer && st->FilePending > 0) {
-				st->QueueBuffer = Audio_Add_Long_To_Pointer(st->FileBuffer, (int)(st->Odd % STREAM_BUFFER_COUNT) * (int)StreamBufferSize);
+				unsigned int const odd_idx = static_cast<unsigned int>(st->Odd) % static_cast<unsigned int>(STREAM_BUFFER_COUNT);
+				st->QueueBuffer = Audio_Add_Long_To_Pointer(st->FileBuffer, static_cast<int>(odd_idx) * (int)StreamBufferSize);
 				st->FilePending--;
-				st->Odd++;
+				st->Odd = static_cast<short>((odd_idx + 1u) % static_cast<unsigned int>(STREAM_BUFFER_COUNT));
 				st->QueueSize = (!st->FilePending) ? st->FilePendingSize : StreamBufferSize;
 			}
 
@@ -1199,19 +1403,15 @@ int DSAudio::Stream_Sample_Vol(void *buffer, int size, bool (*callback)(short id
 			header->UncompSize = SECONDARY_BUFFER_SIZE;
 		}
 	 	playid = Play_Sample_Handle(buffer, 0xFF, volume, handle);
-	 	header->Size = oldsize;
-		header->UncompSize = olduncomp;
+		// Play_Sample_Handle frees st->FileBuffer on failure; only restore header when startup succeeded.
+		if (playid != -1) {
+			header->Size = oldsize;
+			header->UncompSize = olduncomp;
 
-	 	/*
-	 	**	If the sample actually started playing, then flag this
-	 	**	sample as a streaming type and signal for a callback
-	 	**	to occur.
-	 	*/
-	 	if (playid != -1) {
 			LOCK_STREAMING_SECONDARY_MUTEX(playid);
 
-	 		SampleTracker[playid].Callback = callback;
-	 		SampleTracker[playid].Odd = 0;
+			SampleTracker[playid].Callback = callback;
+			SampleTracker[playid].Odd = 0;
 			if (SampleTracker[playid].FileHandle != NULL || SampleTracker[playid].Callback != NULL) {
 				SampleTracker[playid].MoreSource = TRUE;
 				SampleTracker[playid].OneShot = FALSE;
@@ -1275,19 +1475,31 @@ void DSAudio::File_Stream_Preload(int handle)
 	int index = st->FilePending;
 	if (st->FileHandle != NULL) {
 		for (index = st->FilePending; index < num; index++) {
-			if (st->WavBytesRemaining == 0) {
-				break;
-			}
-			int req = (st->WavBytesRemaining > 0) ? std::min<int>(StreamBufferSize, st->WavBytesRemaining) : StreamBufferSize;
-			int s = st->FileHandle->Read(Audio_Add_Long_To_Pointer(buffer, (int)index * (int)StreamBufferSize), req);
-			if (s > 0) {
-				if (st->WavBytesRemaining > 0) {
-					st->WavBytesRemaining -= s;
+			if (StreamDecoders[handle] != nullptr) {
+				if (StreamDecoders[handle]->Eof) {
+					break;
 				}
-		 		st->FilePendingSize = s;
-	  			st->FilePending++;
+				int s = Decode_Ma_Bytes(StreamDecoders[handle], Audio_Add_Long_To_Pointer(buffer, (int)index * (int)StreamBufferSize), StreamBufferSize);
+				if (s > 0) {
+					st->FilePendingSize = s;
+					st->FilePending++;
+				}
+				if (s < StreamBufferSize || StreamDecoders[handle]->Eof) break;
+			} else {
+				if (st->WavBytesRemaining == 0) {
+					break;
+				}
+				int req = (st->WavBytesRemaining > 0) ? std::min<int>(StreamBufferSize, st->WavBytesRemaining) : StreamBufferSize;
+				int s = st->FileHandle->Read(Audio_Add_Long_To_Pointer(buffer, (int)index * (int)StreamBufferSize), req);
+				if (s > 0) {
+					if (st->WavBytesRemaining > 0) {
+						st->WavBytesRemaining -= s;
+					}
+					st->FilePendingSize = s;
+					st->FilePending++;
+				}
+				if (s < StreamBufferSize || st->WavBytesRemaining == 0) break;
 			}
-			if (s < StreamBufferSize || st->WavBytesRemaining == 0) break;
 		}
 	}
 
@@ -1300,14 +1512,19 @@ void DSAudio::File_Stream_Preload(int handle)
 	**	we have now filled up as much of the Streaming Buffer as we need to, then now is
 	**	the time to kick off the sample.
 	*/
-	if (st->FilePendingSize < StreamBufferSize || st->WavBytesRemaining == 0 || index == maxnum) {
+	bool const ma_eof = (StreamDecoders[handle] != nullptr && StreamDecoders[handle]->Eof);
+	if (st->FilePendingSize < StreamBufferSize || st->WavBytesRemaining == 0 || ma_eof || index == maxnum) {
 
 		/*
 		**	Actually start the sample playing, and don't worry about the file callback
 		**	it won't be called for a while.
 		*/
 		int size						= (st->FilePending == 1) ? st->FilePendingSize : StreamBufferSize;
-		Stream_Sample_Vol(buffer, size, File_Callback, (int)st->Volume >> 7, handle);
+		if (Stream_Sample_Vol(buffer, size, File_Callback, (int)st->Volume >> 7, handle) == -1) {
+			Cleanup_Failed_Stream_Slot(handle);
+			UNLOCK_STREAMING_SECONDARY_MUTEX(handle);
+			return;
+		}
 
 		/*
 		**	The Sample is finished loading (if it was loading in small pieces) so record that
@@ -1319,7 +1536,9 @@ void DSAudio::File_Stream_Preload(int handle)
 		**	Decrement the file pending because the first block is already playing thanks
 		**	to the play sample call above.
 		*/
-		st->FilePending--;
+		if (st->FilePending > 0) {
+			st->FilePending--;
+		}
 
 		/*
 		**	If File pending is now a zero, then we only preloaded one block and there
@@ -1328,7 +1547,9 @@ void DSAudio::File_Stream_Preload(int handle)
 		*/
 		bool reached_eof = false;
 		if (st->FileHandle != NULL) {
-			if (st->WavBytesRemaining >= 0) {
+			if (StreamDecoders[handle] != nullptr) {
+				reached_eof = StreamDecoders[handle]->Eof;
+			} else if (st->WavBytesRemaining >= 0) {
 				reached_eof = (st->WavBytesRemaining == 0);
 			} else {
 				reached_eof = (!st->FileHandle->Is_Open() || st->FileHandle->Seek(0, SEEK_CUR) >= st->FileHandle->Size());
@@ -1341,6 +1562,7 @@ void DSAudio::File_Stream_Preload(int handle)
 			st->QueueSize			= 0;
 			st->FilePendingSize	= 0;
 			st->Callback			= NULL;
+			Close_Stream_Decoder(handle);
 			if (st->FileHandle != NULL) {
 				st->FileHandle->Close();
 				delete st->FileHandle;
@@ -1365,7 +1587,11 @@ void DSAudio::File_Stream_Preload(int handle)
 			**	If the file pending size is less than the stream buffer, then the last block
 			**	we loaded was the last block period.  So close the file and reset the handle.
 			*/
-			if (((st->FilePendingSize != StreamBufferSize && st->WavBytesRemaining < 0) || st->WavBytesRemaining == 0) && st->FileHandle) {
+			bool const close_now = (StreamDecoders[handle] != nullptr)
+				? StreamDecoders[handle]->Eof
+				: ((st->FilePendingSize != StreamBufferSize && st->WavBytesRemaining < 0) || st->WavBytesRemaining == 0);
+			if (close_now && st->FileHandle) {
+				Close_Stream_Decoder(handle);
 				st->FileHandle->Close();
 				delete st->FileHandle;
 				st->FileHandle = NULL;
@@ -1436,11 +1662,20 @@ static bool Parse_WAV_Stream_Header(CCFileClass *fh, AUDHeaderType &out_header, 
 	unsigned int fmt_rate = 22050;
 	unsigned short fmt_bits = 16;
 
+	int const file_size = fh->Size();
+	if (file_size < 12) {
+		fh->Seek(0, SEEK_SET);
+		return(false);
+	}
+	int64_t pos = 12;
 	unsigned char chunk_hdr[8];
-	while (fh->Read(chunk_hdr, 8) == 8) {
-		unsigned int chunk_size = *(unsigned int *)(chunk_hdr + 4);
+	while (pos + 8 <= static_cast<int64_t>(file_size) && fh->Read(chunk_hdr, 8) == 8) {
+		uint32_t chunk_size = 0;
+		std::memcpy(&chunk_size, chunk_hdr + 4, 4);
+		int64_t const payload_pos = pos + 8;
+		int64_t const remaining64 = static_cast<int64_t>(file_size) - payload_pos;
 		if (memcmp(chunk_hdr, "fmt ", 4) == 0) {
-			if (chunk_size < 16) {
+			if (chunk_size < 16 || static_cast<int64_t>(chunk_size) > remaining64) {
 				fh->Seek(0, SEEK_SET);
 				return(false);
 			}
@@ -1449,24 +1684,28 @@ static bool Parse_WAV_Stream_Header(CCFileClass *fh, AUDHeaderType &out_header, 
 				fh->Seek(0, SEEK_SET);
 				return(false);
 			}
-			fmt_tag = *(unsigned short *)(fmt_buf + 0);
-			fmt_channels = *(unsigned short *)(fmt_buf + 2);
-			fmt_rate = *(unsigned int *)(fmt_buf + 4);
-			fmt_bits = *(unsigned short *)(fmt_buf + 14);
-			unsigned int extra = chunk_size - 16;
+			std::memcpy(&fmt_tag, fmt_buf + 0, 2);
+			std::memcpy(&fmt_channels, fmt_buf + 2, 2);
+			std::memcpy(&fmt_rate, fmt_buf + 4, 4);
+			std::memcpy(&fmt_bits, fmt_buf + 14, 2);
 			// WAVE_FORMAT_EXTENSIBLE: the real format tag is the first word of the sub-format GUID
 			// (cbSize 2, valid bits 2, channel mask 4, then the GUID).
 			if (fmt_tag == 0xFFFE && chunk_size >= 40) {
 				unsigned char ext_buf[24];
 				if (fh->Read(ext_buf, 24) == 24) {
-					fmt_tag = *(unsigned short *)(ext_buf + 8);
-					extra -= 24;
+					std::memcpy(&fmt_tag, ext_buf + 8, 2);
 				}
 			}
-			if (chunk_size & 1u) extra++;
-			if (extra > 0) {
-				fh->Seek((int)extra, SEEK_CUR);
+			int64_t const next_pos = payload_pos + static_cast<int64_t>(chunk_size) + static_cast<int64_t>(chunk_size & 1u);
+			if (next_pos <= pos || next_pos > static_cast<int64_t>(file_size)) {
+				fh->Seek(0, SEEK_SET);
+				return(false);
 			}
+			if (fh->Seek(static_cast<int>(next_pos), SEEK_SET) != static_cast<int>(next_pos)) {
+				fh->Seek(0, SEEK_SET);
+				return(false);
+			}
+			pos = next_pos;
 			got_fmt = true;
 		} else if (memcmp(chunk_hdr, "data", 4) == 0) {
 			if (!got_fmt || fmt_tag != WAVE_FORMAT_PCM || (fmt_channels != 1 && fmt_channels != 2) || (fmt_bits != 8 && fmt_bits != 16)) {
@@ -1475,8 +1714,7 @@ static bool Parse_WAV_Stream_Header(CCFileClass *fh, AUDHeaderType &out_header, 
 				return(false);
 			}
 			// A streamed or truncated file may declare a bogus data size; never trust it past EOF.
-			int pos = fh->Seek(0, SEEK_CUR);
-			int remaining = fh->Size() - pos;
+			int remaining = static_cast<int>(remaining64);
 			if (remaining < 0) remaining = 0;
 			if (chunk_size == 0 || chunk_size > (unsigned int)remaining) {
 				chunk_size = (unsigned int)remaining;
@@ -1488,7 +1726,7 @@ static bool Parse_WAV_Stream_Header(CCFileClass *fh, AUDHeaderType &out_header, 
 				return(false);
 			}
 			memset(&out_header, 0, sizeof(out_header));
-			out_header.Rate = (unsigned short)std::clamp((int)fmt_rate, 8000, 65535);
+			out_header.Rate = (unsigned short)std::clamp<unsigned int>(fmt_rate, 8000u, 65535u);
 			out_header.Size = (int)chunk_size;
 			out_header.UncompSize = (int)chunk_size;
 			out_header.Flags = ((fmt_channels == 2) ? AUD_FLAG_STEREO : 0) | ((fmt_bits == 16) ? AUD_FLAG_16BIT : 0);
@@ -1496,8 +1734,16 @@ static bool Parse_WAV_Stream_Header(CCFileClass *fh, AUDHeaderType &out_header, 
 			out_data_bytes = (int)chunk_size;
 			return(true);
 		} else {
-			unsigned int skip = (chunk_size + 1u) & ~1u;
-			fh->Seek((int)skip, SEEK_CUR);
+			int64_t const next_pos = payload_pos + static_cast<int64_t>(chunk_size) + static_cast<int64_t>(chunk_size & 1u);
+			if (next_pos <= pos || next_pos > static_cast<int64_t>(file_size)) {
+				fh->Seek(0, SEEK_SET);
+				return(false);
+			}
+			if (fh->Seek(static_cast<int>(next_pos), SEEK_SET) != static_cast<int>(next_pos)) {
+				fh->Seek(0, SEEK_SET);
+				return(false);
+			}
+			pos = next_pos;
 		}
 	}
 
@@ -1539,20 +1785,76 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 		void *buffer;
 
 		/*
-		**	Check the header first: a .WAV that we cannot play must be rejected here, never
-		**	streamed as if it were a raw AUD file (that would play noise).
+		**	Check the header first: plain PCM .WAV streams directly, while .OGG, .FLAC, and
+		**	non-PCM .WAV (such as IMA-ADPCM) decode through miniaudio; unrecognized files of
+		**	those formats are rejected rather than streamed as raw AUD.
 		*/
+		char const * ext = strrchr(filename, '.');
+		bool const is_ogg_or_flac_ext = (ext != NULL && (stricmp(ext, ".OGG") == 0 || stricmp(ext, ".FLAC") == 0));
+		bool const is_wav_ext = (ext != NULL && stricmp(ext, ".WAV") == 0);
+
 		AUDHeaderType wav_header;
 		int wav_data_bytes = -1;
-		bool is_wav = Parse_WAV_Stream_Header(fh, wav_header, wav_data_bytes);
-		{
-			char const * ext = strrchr(filename, '.');
-			if (!is_wav && ext != NULL && stricmp(ext, ".WAV") == 0) {
-				DebugString("DSAudio[%d]: ***ERROR*** %s is not a playable PCM WAV\n", handle, filename);
+		bool is_wav = false;
+		if (!is_ogg_or_flac_ext) {
+			is_wav = Parse_WAV_Stream_Header(fh, wav_header, wav_data_bytes);
+		}
+
+		bool try_ma = false;
+		if (!is_wav) {
+			if (is_ogg_or_flac_ext || is_wav_ext) {
+				try_ma = true;
+			} else {
+				unsigned char magic[4] = {};
+				int const got = fh->Read(magic, 4);
+				fh->Seek(0, SEEK_SET);
+				if (got == 4 && (memcmp(magic, "OggS", 4) == 0 || memcmp(magic, "fLaC", 4) == 0 || memcmp(magic, "RIFF", 4) == 0)) {
+					try_ma = true;
+				}
+			}
+		}
+
+		MaStreamDecoder * ma_dec = nullptr;
+		AUDHeaderType ma_header{};
+		if (try_ma) {
+			ma_dec = new (std::nothrow) MaStreamDecoder();
+			ma_uint64 total_frames = 0;
+			if (ma_dec == nullptr || !Init_Ma_Stream_Decoder(fh, ma_dec, total_frames)) {
+				DebugString("DSAudio[%d]: ***ERROR*** %s is not a playable audio stream\n", handle, filename);
+				delete ma_dec;
 				fh->Close();
 				delete fh;
 				return(-1);
 			}
+			ma_uint64 remaining_frames = total_frames;
+			if (seek_fraction > 0.0f && total_frames > 0) {
+				float const clamped = std::clamp(seek_fraction, 0.0f, 0.995f);
+				ma_uint64 const target_frame = static_cast<ma_uint64>(static_cast<double>(total_frames) * static_cast<double>(clamped));
+				if (target_frame > 0 && target_frame < total_frames) {
+					if (ma_decoder_seek_to_pcm_frame(&ma_dec->Decoder, target_frame) == MA_SUCCESS) {
+						remaining_frames = total_frames - target_frame;
+					} else {
+						ma_decoder_uninit(&ma_dec->Decoder);
+						ma_uint64 retry_frames = 0;
+						if (!Init_Ma_Stream_Decoder(fh, ma_dec, retry_frames)) {
+							delete ma_dec;
+							fh->Close();
+							delete fh;
+							return(-1);
+						}
+						remaining_frames = retry_frames;
+					}
+				}
+			}
+			ma_header.Rate = static_cast<unsigned short>(std::clamp<ma_uint32>(ma_dec->Decoder.outputSampleRate, 4000, 65535));
+			ma_uint64 const rem_bytes64 = remaining_frames * static_cast<ma_uint64>(ma_dec->FrameBytes);
+			int const header_bytes = (rem_bytes64 > 0 && rem_bytes64 <= static_cast<ma_uint64>(INT_MAX))
+				? static_cast<int>(rem_bytes64)
+				: ((rem_bytes64 > static_cast<ma_uint64>(INT_MAX)) ? INT_MAX : SECONDARY_BUFFER_SIZE);
+			ma_header.Size = header_bytes;
+			ma_header.UncompSize = header_bytes;
+			ma_header.Flags = static_cast<unsigned char>(((ma_dec->Decoder.outputChannels == 2) ? AUD_FLAG_STEREO : 0) | AUD_FLAG_16BIT);
+			ma_header.Compression = SCOMP_NONE;
 		}
 
 		if (IsStreamBufferClaimed) {
@@ -1563,6 +1865,10 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 		}
 
 		if (buffer == NULL) {
+			if (ma_dec != nullptr) {
+				ma_decoder_uninit(&ma_dec->Decoder);
+				delete ma_dec;
+			}
 			fh->Close();
 			delete fh;
 			DebugString("DSAudio[%d]: ***ERROR*** Unable to obtain streaming buffer\n", handle);
@@ -1570,6 +1876,7 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 		}
 
 		LOCK_STREAMING_SECONDARY_MUTEX(handle);
+		Close_Stream_Decoder(handle);
 
 		/*
 		**	Now lets get a pointer to the proper sample handler and start
@@ -1590,8 +1897,33 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 		st->SosSeeded			= false;
 		st->FileHandle			= fh;
 		st->FileBuffer			= buffer;
+		StreamDecoders[handle]	= ma_dec;
 
-		if (is_wav) {
+		if (ma_dec != nullptr) {
+			memcpy(buffer, &ma_header, sizeof(AUDHeaderType));
+			int const first_payload_max = StreamBufferSize - static_cast<int>(sizeof(AUDHeaderType));
+			int const got = Decode_Ma_Bytes(ma_dec, static_cast<char *>(buffer) + sizeof(AUDHeaderType), first_payload_max);
+			if (got <= 0) {
+				Close_Stream_Decoder(handle);
+				st->FileHandle->Close();
+				delete st->FileHandle;
+				st->FileHandle = NULL;
+				if (st->FileBuffer != NULL) {
+					if (st->FileBuffer != FileStreamBuffer) {
+						delete [] static_cast<char *>(st->FileBuffer);
+					} else {
+						IsStreamBufferClaimed = false;
+					}
+					st->FileBuffer = NULL;
+				}
+				st->Loading = false;
+				st->IsScore = FALSE;
+				UNLOCK_STREAMING_SECONDARY_MUTEX(handle);
+				return(-1);
+			}
+			st->FilePending = 1;
+			st->FilePendingSize = static_cast<int>(sizeof(AUDHeaderType)) + got;
+		} else if (is_wav) {
 			if (seek_fraction > 0.0f && wav_data_bytes > 0) {
 				float clamped = std::clamp(seek_fraction, 0.0f, 0.995f);
 				int block_align = ((wav_header.Flags & AUD_FLAG_STEREO) ? 2 : 1) * ((wav_header.Flags & AUD_FLAG_16BIT) ? 2 : 1);
@@ -1666,12 +1998,16 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 		File_Stream_Preload(handle);
 
 		LOCK_STREAMING_SECONDARY_MUTEX(handle);
-		if (st->FileHandle != NULL || st->Callback != NULL) {
+		bool const failed_start = (!st->Active && !st->Loading);
+		if (!failed_start && (st->FileHandle != NULL || st->Callback != NULL)) {
 			st->MoreSource = TRUE;
 			st->OneShot = FALSE;
 			st->Service = TRUE;
 		}
 		UNLOCK_STREAMING_SECONDARY_MUTEX(handle);
+		if (failed_start) {
+			return(-1);
+		}
 	}
 
 	return(handle);
@@ -1818,15 +2154,16 @@ bool DSAudio::File_Callback(short id, short *odd, void **buffer, int *size)
 	 	  	*/
 
 			if (!*buffer && st->FilePending > 0) {
-	 	  		*buffer = Audio_Add_Long_To_Pointer(ptr, (int)(*odd % STREAM_BUFFER_COUNT)*(int)Audio.StreamBufferSize);
-	 	  		st->FilePending--;
-	 	  		*odd = (int)(*odd + 1);
-	 	  		if (!st->FilePending) {
-	 	  			*size = st->FilePendingSize;
-	 	  		} else {
-	 	  			*size = Audio.StreamBufferSize;
-	 	  		}
-	 	  	}
+				unsigned int const odd_idx = static_cast<unsigned int>(*odd) % static_cast<unsigned int>(STREAM_BUFFER_COUNT);
+				*buffer = Audio_Add_Long_To_Pointer(ptr, static_cast<int>(odd_idx) * (int)Audio.StreamBufferSize);
+				st->FilePending--;
+				*odd = static_cast<short>((odd_idx + 1u) % static_cast<unsigned int>(STREAM_BUFFER_COUNT));
+				if (!st->FilePending) {
+					*size = st->FilePendingSize;
+				} else {
+					*size = Audio.StreamBufferSize;
+				}
+			}
 
 	 	  	/*
 	 	  	**	If the file handle is still valid, then read in the next
@@ -1854,39 +2191,45 @@ bool DSAudio::File_Callback(short id, short *odd, void **buffer, int *size)
 #endif
 
 				while (num_empty_buffers && (st->FileHandle != NULL)) {
-					int     tofill;
-					int    psize;
+					unsigned int const tofill = (static_cast<unsigned int>(*odd) + static_cast<unsigned int>(st->FilePending)) % static_cast<unsigned int>(STREAM_BUFFER_COUNT);
+					ptr = Audio_Add_Long_To_Pointer(st->FileBuffer, static_cast<int>(tofill) * (int)Audio.StreamBufferSize);
+					int psize = 0;
+					bool reached_eof = false;
 
-					tofill = (*odd + st->FilePending) % STREAM_BUFFER_COUNT;
-
-					ptr = Audio_Add_Long_To_Pointer(st->FileBuffer, (int)tofill * (int)Audio.StreamBufferSize);
-					int req = (st->WavBytesRemaining >= 0) ? std::min<int>(Audio.StreamBufferSize, st->WavBytesRemaining) : Audio.StreamBufferSize;
-					psize = (req > 0) ? st->FileHandle->Read(ptr, req) : 0;
-					if (psize < 0) psize = 0;
-					if (st->WavBytesRemaining >= 0 && psize > 0) {
-						st->WavBytesRemaining -= psize;
+					if (Audio.StreamDecoders[id] != nullptr) {
+						psize = Decode_Ma_Bytes(Audio.StreamDecoders[id], ptr, Audio.StreamBufferSize);
+						reached_eof = (psize != Audio.StreamBufferSize || Audio.StreamDecoders[id]->Eof);
+					} else {
+						int req = (st->WavBytesRemaining >= 0) ? std::min<int>(Audio.StreamBufferSize, st->WavBytesRemaining) : Audio.StreamBufferSize;
+						psize = (req > 0) ? st->FileHandle->Read(ptr, req) : 0;
+						if (psize < 0) psize = 0;
+						if (st->WavBytesRemaining >= 0 && psize > 0) {
+							st->WavBytesRemaining -= psize;
+						}
+						reached_eof = (psize != Audio.StreamBufferSize || st->WavBytesRemaining == 0);
 					}
 
-				 	/*
-				 	**	If less than the requested amount of data was read, this
-				 	**	indicates that the source file is exhausted.  Flag the source
-				 	**	file as closed so that no further reading is attempted.
-				 	*/
-				 	if (psize != Audio.StreamBufferSize || st->WavBytesRemaining == 0) {
-				 		st->FileHandle->Close();
-				 		delete st->FileHandle;
+					/*
+					**	If less than the requested amount of data was read, this
+					**	indicates that the source file is exhausted.  Flag the source
+					**	file as closed so that no further reading is attempted.
+					*/
+					if (reached_eof) {
+						Audio.Close_Stream_Decoder(id);
+						st->FileHandle->Close();
+						delete st->FileHandle;
 						st->FileHandle = NULL;
-				 	}
+					}
 
 					/*
-				 	**	If any real data went into the pending buffer, then flag
-				 	**	that this buffer is valid.
+					**	If any real data went into the pending buffer, then flag
+					**	that this buffer is valid.
 					*/
-				 	if (psize) {
-				 	  	st->FilePendingSize = psize;
-				 	  	st->FilePending++;
-				 	}
-				 	num_empty_buffers--;
+					if (psize) {
+						st->FilePendingSize = psize;
+						st->FilePending++;
+					}
+					num_empty_buffers--;
 				}
 
 				/*
@@ -1895,9 +2238,10 @@ bool DSAudio::File_Callback(short id, short *odd, void **buffer, int *size)
 				**	queue.
 				*/
 				if (!st->QueueBuffer && st->FilePending > 0) {
-					st->QueueBuffer = Audio_Add_Long_To_Pointer(st->FileBuffer, (int)(st->Odd%STREAM_BUFFER_COUNT)*(int)Audio.StreamBufferSize);
+					unsigned int const odd_idx = static_cast<unsigned int>(st->Odd) % static_cast<unsigned int>(STREAM_BUFFER_COUNT);
+					st->QueueBuffer = Audio_Add_Long_To_Pointer(st->FileBuffer, static_cast<int>(odd_idx) * (int)Audio.StreamBufferSize);
 					st->FilePending--;
-					st->Odd++;
+					st->Odd = static_cast<short>((odd_idx + 1u) % static_cast<unsigned int>(STREAM_BUFFER_COUNT));
 					if (!st->FilePending) {
 						st->QueueSize = st->FilePendingSize;
 					} else {

@@ -22,6 +22,8 @@ remains under its own license and copyright notices.
 | [miniupnpc](https://github.com/miniupnp/miniupnp) | UPnP IGD port mapping response parsers for Private Play | BSD-3-Clause |
 | [Monocypher](https://monocypher.org/) | Authenticated encryption for LAN rooms, Private Play, and Epic relays | BSD-2-Clause or CC0-1.0 |
 | [libsecp256k1](https://github.com/bitcoin-core/secp256k1) | BIP-340 Schnorr signing for Private Play Nostr invitations | MIT |
+| [Zstandard](https://github.com/facebook/zstd) | Lossless compression for 3D models, HD sprites, ground sheets, and animated cameos | BSD-3-Clause |
+| [stb_vorbis](https://github.com/nothings/stb) | OGG Vorbis audio decoding via miniaudio | Public Domain or MIT |
 
 The source checkout keeps the license texts under `thirdparty/`. Binary
 packages reproduce the license texts for the components used by OpenTS under

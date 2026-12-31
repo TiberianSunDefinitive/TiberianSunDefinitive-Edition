@@ -28,6 +28,7 @@
 #include "houstype.h"
 #include "infantry.h"
 #include "infatype.h"
+#include "inline.h"
 #include "ion.h"
 #include "map.h"
 #include "mapgen.h"

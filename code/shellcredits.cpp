@@ -372,6 +372,10 @@ CreditLineType const DEFINITIVE_LINES[] = {
 	{LINE_NOTE, "LICENCE GNU Lesser GPL version 2.1 or later. Copyright (C) 2003, 2010, 2014. Text: OpenTS_THIRD_PARTY_LICENSES.", ""},
 	{LINE_PAIR, "miniaudio and dr_wav", "David Reid"},
 	{LINE_NOTE, "LICENCE Public domain (Unlicense) or MIT No Attribution, at your choice. No notice required.", ""},
+	{LINE_PAIR, "Zstandard (zstd)", "Meta Platforms, Inc. and affiliates"},
+	{LINE_NOTE, "LICENCE BSD 3-Clause. Copyright (c) Meta Platforms, Inc. and affiliates. Text: OpenTS_THIRD_PARTY_LICENSES/zstd.txt.", ""},
+	{LINE_PAIR, "stb_vorbis", "Sean Barrett"},
+	{LINE_NOTE, "LICENCE Public domain (Unlicense) or MIT, at your choice. Text: OpenTS_THIRD_PARTY_LICENSES/stb.txt.", ""},
 
 	{LINE_HEADING, "Chat Speech Engine", ""},
 	{LINE_CENTER, "A separate program in the Piper folder, started only when chat speech is switched on.", ""},

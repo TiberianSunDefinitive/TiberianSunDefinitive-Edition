@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "hudanimcameo.h"
+#include "zstdfile.h"
 
 #include <cmath>
 #include <cstdint>
@@ -152,6 +153,28 @@ int main(void)
 			&& hud.find("GpuShell_Set_Hud_Cameo_Slot") != std::string::npos
 			&& hud.find("GpuShell_Set_Hud_Cameos_Visible") != std::string::npos,
 			"hud.cpp wires animated DDS cameos across cards, queue, and selection well");
+		Check(gs.find("ZstdFile::Is_Zstd_Frame") != std::string::npos
+			&& gs.find("ZstdFile::Decompress_Frame") != std::string::npos,
+			"gpushell.cpp transparently decompresses Zstd-wrapped animated cameo DDS");
+	}
+
+	// 7. Zstd-wrapped animated cameo DDS round-trip and rejection of corrupt frames.
+	{
+		auto dds = Make_Synthetic_Dds(960, 720, true, true, true, 6, 6, 36, 24, 0);
+		std::vector<uint8_t> compressed;
+		Check(ZstdFile::Compress(dds.data(), dds.size(), compressed, 6)
+			&& ZstdFile::Is_Zstd_Frame(compressed.data(), compressed.size()),
+			"Zstd compresses synthetic BC7 animated cameo DDS with standard frame magic");
+		std::vector<uint8_t> unpacked;
+		HudAnimCameo::DdsMeta m;
+		Check(ZstdFile::Decompress_Frame(compressed.data(), compressed.size(), unpacked, 16u * 1024u * 1024u)
+			&& unpacked == dds
+			&& HudAnimCameo::Parse_Dds(unpacked.data(), unpacked.size(), m)
+			&& m.Format == HudAnimCameo::DdsFormat::BC7 && m.Width == 960 && m.Height == 720,
+			"Zstd-wrapped animated cameo DDS decompresses and parses identically");
+		compressed.pop_back();
+		Check(!ZstdFile::Decompress_Frame(compressed.data(), compressed.size(), unpacked, 16u * 1024u * 1024u),
+			"rejects truncated Zstd-wrapped animated cameo DDS");
 	}
 
 	if (Failures != 0) {

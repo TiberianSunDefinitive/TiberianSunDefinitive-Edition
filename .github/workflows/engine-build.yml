@@ -95,6 +95,8 @@ jobs:
           cp thirdparty/licenses/miniupnpc.txt artifact/OpenTS_THIRD_PARTY_LICENSES/miniupnpc.txt
           cp thirdparty/licenses/monocypher.txt artifact/OpenTS_THIRD_PARTY_LICENSES/monocypher.txt
           cp thirdparty/licenses/secp256k1.txt artifact/OpenTS_THIRD_PARTY_LICENSES/secp256k1.txt
+          cp thirdparty/licenses/zstd.txt artifact/OpenTS_THIRD_PARTY_LICENSES/zstd.txt
+          cp thirdparty/licenses/stb.txt artifact/OpenTS_THIRD_PARTY_LICENSES/stb.txt
           cat thirdparty/licenses/khronos-vulkan-notice.txt \
               thirdparty/bgfx.cmake/bimg/3rdparty/astc-encoder/LICENSE.txt \
               > artifact/OpenTS_THIRD_PARTY_LICENSES/khronos-vulkan.txt

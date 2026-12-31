@@ -2771,13 +2771,6 @@ site_exclusions:
     canonical_key: RequiredAddOn
     reason: "START checks the chosen map's required expansion from the Basic section before the scenario is loaded."
 
-  - path: code/veins3d.cpp
-    function: Preload
-    keys: [Building3D]
-    classification: duplicate
-    canonical_key: Building3D
-    reason: "The vein models follow the saved choice of 3D structures; the catalog holds its main read."
-
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
     keys: [PauseScreenCapture, IndDemo, ShotIndStyles, WriteMap, ZoomPlay]

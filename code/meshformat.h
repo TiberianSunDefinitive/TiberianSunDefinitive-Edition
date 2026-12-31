@@ -25,6 +25,7 @@ namespace GpuMeshFormat {
 inline constexpr uint32_t MAGIC = 0x314D5354u;	// "TSM1" little-endian.
 inline constexpr uint32_t VERSION_1 = 1u;
 inline constexpr uint32_t VERSION_2 = 2u;
+inline constexpr uint32_t VERSION_3 = 3u;
 inline constexpr uint32_t VERSION = VERSION_1;
 inline constexpr uint32_t MAX_NODES = 32u;
 inline constexpr uint32_t MAX_VERTS = 65536u;
@@ -60,11 +61,15 @@ inline constexpr uint32_t FLAG_NIGHT = 8u;
 inline constexpr uint32_t TEXFMT_SHIFT = 4u;
 inline constexpr uint32_t TEXFMT_MASK = 0xF0u;
 inline constexpr uint32_t FLAG_SKIN = 1u << 8;
+inline constexpr uint32_t FLAG_NO_TEX = 1u << 9;
+inline constexpr uint32_t FLAG_HALF_AUX = 1u << 10;
 inline constexpr uint32_t FLAGS_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_SKIN;
 inline constexpr uint32_t FLAGS_V1_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_SKIN;
-inline constexpr uint32_t FLAGS_V2_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_PREMIPPED | FLAG_NIGHT | TEXFMT_MASK | FLAG_SKIN;
+inline constexpr uint32_t FLAGS_V2_KNOWN = FLAG_DETAIL | FLAG_TRACK | FLAG_PREMIPPED | FLAG_NIGHT | TEXFMT_MASK | FLAG_SKIN | FLAG_NO_TEX | FLAG_HALF_AUX;
+inline constexpr uint32_t FLAGS_V3_KNOWN = FLAGS_V2_KNOWN;
 
 inline constexpr size_t HEADER_BYTES = 32u;
+inline constexpr size_t TSM3_DESC_BYTES = 64u;
 inline constexpr size_t NODE_BYTES = 32u;		// char name[16], int32 parent, float pivot[3].
 inline constexpr size_t VERTEX_BYTES = 36u;		// float pos[3], normal[3], uv[2], uint32 node.
 inline constexpr size_t WAY_BYTES = 12u;		// float way[3], only with FLAG_TRACK.
@@ -186,6 +191,18 @@ struct SkinWeights
 	uint8_t Weights[4];
 };
 
+struct Tsm3Desc
+{
+	uint32_t UncompGeomBytes = 0;
+	uint32_t CompGeomBytes = 0;
+	uint32_t UncompPayloadBytes = 0;
+	uint32_t CompPayloadBytes = 0;
+	uint64_t RefPayloadHash = 0;
+	uint32_t Flags3 = 0;
+	uint32_t Reserved3 = 0;
+	char RefName[32] = {};
+};
+
 struct Layout
 {
 	Header Hdr;
@@ -201,11 +218,15 @@ struct Layout
 	float TrackPitch = 0.0f;	// Mesh units; 0 without belts.
 	bool PreMipped = false;		// True for TSM2 pre-mipped chains.
 	TexFormat TexFmt = TEXFMT_RGBA8;
-	size_t MapBytes = 0;		// Byte length of each stored texture map.
+	size_t MapBytes = 0;		// Byte length of the stored albedo texture map.
+	uint16_t AuxW = 0;			// Width of Mask/Detail/Night maps (TexW / 2 with FLAG_HALF_AUX).
+	uint16_t AuxH = 0;			// Height of Mask/Detail/Night maps (TexH / 2 with FLAG_HALF_AUX).
+	size_t AuxMapBytes = 0;		// Byte length of each auxiliary texture map (Mask/Detail/Night).
 	size_t TotalBytes = 0;
 };
 
 static_assert(sizeof(Header) == HEADER_BYTES, "TSM1 header must be 32 bytes");
+static_assert(sizeof(Tsm3Desc) == TSM3_DESC_BYTES, "TSM3 desc must be 64 bytes");
 static_assert(sizeof(NodeDesc) == NODE_BYTES, "TSM1 node must be 32 bytes");
 static_assert(sizeof(Vertex) == VERTEX_BYTES, "TSM1 vertex must be 36 bytes");
 static_assert(sizeof(SkinWeights) == SKIN_BYTES, "TSM1 skin weights must be 8 bytes");
@@ -215,13 +236,22 @@ inline bool Is_Finite_F32(float v)
 	return std::isfinite(v) && std::fabs(v) <= 1024.0f;
 }
 
-inline bool Parse_Header_Layout(uint8_t const * header_data, size_t header_size, size_t full_file_size, Layout & out)
+inline Header Build_Uncompressed_Tsm_Header(Header h)
 {
-	if (header_data == nullptr || header_size < HEADER_BYTES || full_file_size < HEADER_BYTES || full_file_size > FILE_BYTES_MAX) {
-		return false;
-	}
-	Header h;
-	std::memcpy(&h, header_data, sizeof(h));
+	h.Version = VERSION_2;
+	return h;
+}
+
+inline size_t Geometry_Prefix_Bytes(Layout const & lay)
+{
+	return HEADER_BYTES
+		+ size_t(lay.Hdr.NodeCount) * NODE_BYTES
+		+ size_t(lay.Hdr.VertexCount) * VERTEX_BYTES
+		+ size_t(lay.Hdr.IndexCount) * sizeof(uint32_t);
+}
+
+inline bool Compute_Uncompressed_Layout(Header const & h, Layout & out)
+{
 	if (h.Magic != MAGIC || (h.Version != VERSION_1 && h.Version != VERSION_2)) {
 		return false;
 	}
@@ -234,19 +264,26 @@ inline bool Parse_Header_Layout(uint8_t const * header_data, size_t header_size,
 	if (h.IndexCount < 3u || h.IndexCount > MAX_INDICES || (h.IndexCount % 3u) != 0u) {
 		return false;
 	}
-	if (h.TexW == 0u || h.TexH == 0u || h.TexW > MAX_TEX_DIM || h.TexH > MAX_TEX_DIM) {
-		return false;
-	}
 	bool pre_mipped = false;
+	bool no_tex = false;
 	TexFormat tex_fmt = TEXFMT_RGBA8;
 	size_t tex_bytes = 0u;
+	uint16_t aux_w = 0u;
+	uint16_t aux_h = 0u;
+	size_t aux_bytes = 0u;
 	if (h.Version == VERSION_1) {
 		if ((h.Flags & ~FLAGS_V1_KNOWN) != 0u) {
 			return false;
 		}
+		if (h.TexW == 0u || h.TexH == 0u || h.TexW > MAX_TEX_DIM || h.TexH > MAX_TEX_DIM) {
+			return false;
+		}
 		tex_bytes = size_t(h.TexW) * size_t(h.TexH) * 4u;
+		aux_w = h.TexW;
+		aux_h = h.TexH;
+		aux_bytes = tex_bytes;
 	} else {
-		if ((h.Flags & ~FLAGS_V2_KNOWN) != 0u || (h.Flags & FLAG_PREMIPPED) == 0u) {
+		if ((h.Flags & ~FLAGS_V2_KNOWN) != 0u) {
 			return false;
 		}
 		uint32_t const raw_fmt = (h.Flags & TEXFMT_MASK) >> TEXFMT_SHIFT;
@@ -254,67 +291,193 @@ inline bool Parse_Header_Layout(uint8_t const * header_data, size_t header_size,
 			return false;
 		}
 		tex_fmt = static_cast<TexFormat>(raw_fmt);
-		if (tex_fmt != TEXFMT_RGBA8 && ((h.TexW % 4u) != 0u || (h.TexH % 4u) != 0u)) {
-			return false;
+		no_tex = (h.Flags & FLAG_NO_TEX) != 0u;
+		if (no_tex) {
+			if (h.TexW != 0u || h.TexH != 0u || (h.Flags & (FLAG_DETAIL | FLAG_NIGHT | FLAG_HALF_AUX)) != 0u) {
+				return false;
+			}
+		} else {
+			if ((h.Flags & FLAG_PREMIPPED) == 0u) {
+				return false;
+			}
+			if (h.TexW == 0u || h.TexH == 0u || h.TexW > MAX_TEX_DIM || h.TexH > MAX_TEX_DIM) {
+				return false;
+			}
+			if (tex_fmt != TEXFMT_RGBA8 && ((h.TexW % 4u) != 0u || (h.TexH % 4u) != 0u)) {
+				return false;
+			}
+			pre_mipped = true;
+			tex_bytes = Mip_Chain_Bytes_Fmt(int(h.TexW), int(h.TexH), tex_fmt);
+			if ((h.Flags & FLAG_HALF_AUX) != 0u) {
+				size_t dummy_off = 0u;
+				int aw = 0;
+				int ah = 0;
+				size_t ab = 0u;
+				if (Drop_Mip_Levels(int(h.TexW), int(h.TexH), tex_fmt, 1, dummy_off, aw, ah, ab) != 1) {
+					return false;
+				}
+				aux_w = uint16_t(aw);
+				aux_h = uint16_t(ah);
+				aux_bytes = ab;
+			} else {
+				aux_w = h.TexW;
+				aux_h = h.TexH;
+				aux_bytes = tex_bytes;
+			}
 		}
-		pre_mipped = true;
-		tex_bytes = Mip_Chain_Bytes_Fmt(int(h.TexW), int(h.TexH), tex_fmt);
 	}
 
 	size_t const nodes_bytes = size_t(h.NodeCount) * NODE_BYTES;
 	size_t const verts_bytes = size_t(h.VertexCount) * VERTEX_BYTES;
 	size_t const idx_bytes = size_t(h.IndexCount) * sizeof(uint32_t);
 
-	out.Hdr = h;
-	out.PreMipped = pre_mipped;
-	out.TexFmt = tex_fmt;
-	out.MapBytes = tex_bytes;
-	out.NodesOffset = HEADER_BYTES;
-	out.VertsOffset = out.NodesOffset + nodes_bytes;
-	out.IndicesOffset = out.VertsOffset + verts_bytes;
-	out.AlbedoOffset = out.IndicesOffset + idx_bytes;
-	out.MaskOffset = out.AlbedoOffset + tex_bytes;
-	bool const has_detail = (h.Flags & FLAG_DETAIL) != 0u;
-	bool const has_night = (h.Version == VERSION_2) && ((h.Flags & FLAG_NIGHT) != 0u);
-	out.DetailOffset = has_detail ? out.MaskOffset + tex_bytes : 0u;
-	size_t after_maps = out.MaskOffset + tex_bytes * (has_detail ? 2u : 1u);
-	out.NightOffset = has_night ? after_maps : 0u;
-	if (has_night) {
-		after_maps += tex_bytes;
+	Layout tmp;
+	tmp.Hdr = h;
+	tmp.PreMipped = pre_mipped;
+	tmp.TexFmt = tex_fmt;
+	tmp.MapBytes = tex_bytes;
+	tmp.AuxW = aux_w;
+	tmp.AuxH = aux_h;
+	tmp.AuxMapBytes = aux_bytes;
+	tmp.NodesOffset = HEADER_BYTES;
+	tmp.VertsOffset = tmp.NodesOffset + nodes_bytes;
+	tmp.IndicesOffset = tmp.VertsOffset + verts_bytes;
+	size_t const geom_end = tmp.IndicesOffset + idx_bytes;
+
+	size_t after_maps = geom_end;
+	if (!no_tex) {
+		bool const has_detail = (h.Flags & FLAG_DETAIL) != 0u;
+		bool const has_night = (h.Version == VERSION_2) && ((h.Flags & FLAG_NIGHT) != 0u);
+		tmp.AlbedoOffset = geom_end;
+		tmp.MaskOffset = tmp.AlbedoOffset + tex_bytes;
+		tmp.DetailOffset = has_detail ? (tmp.MaskOffset + aux_bytes) : 0u;
+		tmp.NightOffset = has_night ? (tmp.MaskOffset + aux_bytes * (has_detail ? 2u : 1u)) : 0u;
+		after_maps = tmp.MaskOffset + aux_bytes * (1u + (has_detail ? 1u : 0u) + (has_night ? 1u : 0u));
 	}
-	out.TotalBytes = after_maps;
-	out.TrackOffset = 0u;
-	out.SkinOffset = 0u;
-	out.TrackPitch = 0.0f;
+	tmp.TotalBytes = after_maps;
 	if ((h.Flags & FLAG_TRACK) != 0u) {
 		if ((h.Flags & FLAG_SKIN) != 0u) {
 			return false;
 		}
-		std::memcpy(&out.TrackPitch, &h.Reserved, sizeof(out.TrackPitch));
-		if (!std::isfinite(out.TrackPitch) || out.TrackPitch < 0.01f || out.TrackPitch > TRACK_PITCH_MAX) {
+		std::memcpy(&tmp.TrackPitch, &h.Reserved, sizeof(tmp.TrackPitch));
+		if (!std::isfinite(tmp.TrackPitch) || tmp.TrackPitch < 0.01f || tmp.TrackPitch > TRACK_PITCH_MAX) {
 			return false;
 		}
-		out.TrackOffset = out.TotalBytes;
-		out.TotalBytes += size_t(h.VertexCount) * WAY_BYTES;
+		tmp.TrackOffset = tmp.TotalBytes;
+		tmp.TotalBytes += size_t(h.VertexCount) * WAY_BYTES;
 	}
 	if ((h.Flags & FLAG_SKIN) != 0u) {
 		if (h.NodeCount > MAX_SKIN_NODES) {
 			return false;
 		}
-		out.SkinOffset = out.TotalBytes;
-		out.TotalBytes += size_t(h.VertexCount) * SKIN_BYTES;
+		tmp.SkinOffset = tmp.TotalBytes;
+		tmp.TotalBytes += size_t(h.VertexCount) * SKIN_BYTES;
 	}
 
-	return out.TotalBytes == full_file_size;
-}
-
-// Validates the geometry prefix (header + nodes + vertices + indices, ending at AlbedoOffset) without reading textures.
-inline bool Validate_Geometry_Prefix(uint8_t const * data, size_t prefix_size, Layout const & lay)
-{
-	if (data == nullptr || prefix_size < lay.AlbedoOffset) {
+	if (tmp.TotalBytes > FILE_BYTES_MAX) {
 		return false;
 	}
+	out = tmp;
+	return true;
+}
+
+inline bool Parse_Header_Layout(uint8_t const * header_data, size_t header_size, size_t full_file_size, Layout & out)
+{
+	if (header_data == nullptr || header_size < HEADER_BYTES || full_file_size < HEADER_BYTES || full_file_size > FILE_BYTES_MAX) {
+		return false;
+	}
+	Header h;
+	std::memcpy(&h, header_data, sizeof(h));
+	Layout tmp;
+	if (!Compute_Uncompressed_Layout(h, tmp) || tmp.TotalBytes != full_file_size) {
+		return false;
+	}
+	out = tmp;
+	return true;
+}
+
+inline bool Parse_Tsm3_Header(uint8_t const * data, size_t data_size, size_t full_file_size, Layout & out_uncomp_lay, Tsm3Desc & out_desc)
+{
+	if (data == nullptr || data_size < HEADER_BYTES + TSM3_DESC_BYTES
+		|| full_file_size < HEADER_BYTES + TSM3_DESC_BYTES || full_file_size > FILE_BYTES_MAX) {
+		return false;
+	}
+	Header h;
+	std::memcpy(&h, data, sizeof(h));
+	if (h.Magic != MAGIC || h.Version != VERSION_3 || (h.Flags & ~FLAGS_V3_KNOWN) != 0u) {
+		return false;
+	}
+	Layout tmp_lay;
+	if (!Compute_Uncompressed_Layout(Build_Uncompressed_Tsm_Header(h), tmp_lay)) {
+		return false;
+	}
+	Tsm3Desc desc;
+	std::memcpy(&desc, data + HEADER_BYTES, sizeof(desc));
+	size_t const expected_geom = Geometry_Prefix_Bytes(tmp_lay) - HEADER_BYTES;
+	size_t const expected_payload = tmp_lay.TotalBytes - HEADER_BYTES - expected_geom;
+	if (size_t(desc.UncompGeomBytes) != expected_geom
+		|| size_t(desc.UncompPayloadBytes) != expected_payload
+		|| desc.Flags3 != 0u || desc.Reserved3 != 0u || desc.CompGeomBytes == 0u) {
+		return false;
+	}
+	size_t const body_avail = full_file_size - (HEADER_BYTES + TSM3_DESC_BYTES);
+	if (size_t(desc.CompGeomBytes) > body_avail
+		|| size_t(desc.CompPayloadBytes) != body_avail - size_t(desc.CompGeomBytes)) {
+		return false;
+	}
+	if (desc.UncompPayloadBytes == 0u) {
+		if (desc.CompPayloadBytes != 0u || desc.RefName[0] != '\0' || desc.RefPayloadHash != 0ull) {
+			return false;
+		}
+	} else {
+		if (desc.CompPayloadBytes == 0u) {
+			return false;
+		}
+		if (desc.RefName[0] != '\0') {
+			size_t len = 0u;
+			while (len < sizeof(desc.RefName) && desc.RefName[len] != '\0') {
+				char const c = desc.RefName[len];
+				if (static_cast<unsigned char>(c) < 0x20u || c == '/' || c == '\\' || c == ':') {
+					return false;
+				}
+				++len;
+			}
+			if (len == 0u || len >= sizeof(desc.RefName) || (len == 1u && desc.RefName[0] == '.')) {
+				return false;
+			}
+			for (size_t i = 0u; i + 1u < len; ++i) {
+				if (desc.RefName[i] == '.' && desc.RefName[i + 1u] == '.') {
+					return false;
+				}
+			}
+			if (desc.RefPayloadHash == 0ull) {
+				return false;
+			}
+		} else if (desc.RefPayloadHash != 0ull) {
+			return false;
+		}
+	}
+	out_uncomp_lay = tmp_lay;
+	out_desc = desc;
+	return true;
+}
+
+// Validates the geometry prefix (header + nodes + vertices + indices) without reading textures.
+inline bool Validate_Geometry_Prefix(uint8_t const * data, size_t prefix_size, Layout const & lay)
+{
 	Header const & h = lay.Hdr;
+	if (data == nullptr || h.NodeCount == 0u || h.NodeCount > MAX_NODES
+		|| h.VertexCount == 0u || h.VertexCount > MAX_VERTS
+		|| h.IndexCount < 3u || h.IndexCount > MAX_INDICES) {
+		return false;
+	}
+	size_t const geom_end = Geometry_Prefix_Bytes(lay);
+	if (lay.NodesOffset != HEADER_BYTES
+		|| lay.VertsOffset != lay.NodesOffset + size_t(h.NodeCount) * NODE_BYTES
+		|| lay.IndicesOffset != lay.VertsOffset + size_t(h.VertexCount) * VERTEX_BYTES
+		|| prefix_size < geom_end) {
+		return false;
+	}
 	for (uint32_t i = 0; i < h.NodeCount; ++i) {
 		NodeDesc nd;
 		std::memcpy(&nd, data + lay.NodesOffset + size_t(i) * NODE_BYTES, sizeof(nd));
@@ -577,6 +740,9 @@ inline constexpr size_t USED_TESTS_MOST = 64u;		// Texels tested for each texel 
 
 inline std::vector<uint8_t> Used_Texels(Vertex const * verts, uint32_t const * indices, size_t index_count, int w, int h)
 {
+	if (w <= 0 || h <= 0) {
+		return {};
+	}
 	std::vector<uint8_t> used(size_t(w) * size_t(h), 0u);
 	int64_t left = int64_t(USED_TESTS_MOST * (used.size() + index_count / 3u));
 	for (size_t t = 0; t + 2 < index_count; t += 3) {
@@ -617,6 +783,9 @@ inline std::vector<uint8_t> Used_Texels(Vertex const * verts, uint32_t const * i
 
 inline size_t Mip_Chain_Bytes(int w, int h)
 {
+	if (w <= 0 || h <= 0) {
+		return 0u;
+	}
 	size_t total = 0;
 	for (;;) {
 		total += size_t(w) * size_t(h) * 4u;

@@ -40,7 +40,10 @@
 #include "stimer.h"
 #include "timer.h"
 
+#include "miniaudio.h"
+
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -1172,8 +1175,8 @@ static char const * Neutral_Speech_Path(VoxType voice, char * path, size_t size)
 
 
 /// <summary>
-/// Reads a mono or stereo 8 or 16 bit PCM .WAV into the speech staging slot as an uncompressed AUD sample,
-/// growing the slot buffer if needed.
+/// Reads a .WAV (PCM or compressed such as IMA-ADPCM), .OGG, or .FLAC into the speech staging slot
+/// as an uncompressed AUD sample, growing the slot buffer if needed.
 /// </summary>
 /// <returns>bool; Was a playable sample written?</returns>
 static bool Read_WAV_Into_Slot(char const * path, int slot)
@@ -1199,12 +1202,61 @@ static bool Read_WAV_Into_Slot(char const * path, int slot)
 	size_t data_offset = 0;
 	size_t length = 0;
 	size_t const max_payload = static_cast<size_t>(SPEECH_WAV_MAX_FILE) - sizeof(AUDHeaderType);
-	if (!Parse_Speech_WAV_Memory(data.data(), static_cast<size_t>(size), max_payload, rate, channels, bits, data_offset, length)) {
-		DebugString("Speech: %s is not a playable PCM WAV\n", path);
-		return(false);
+	if (Parse_Speech_WAV_Memory(data.data(), static_cast<size_t>(size), max_payload, rate, channels, bits, data_offset, length)) {
+		int const total = static_cast<int>(sizeof(AUDHeaderType) + length);
+		if (!Ensure_Speech_Buffer(slot, total)) {
+			DebugString("Speech: %s could not allocate speech buffer (%d bytes)\n", path, total);
+			return(false);
+		}
+		AUDHeaderType header;
+		std::memset(&header, 0, sizeof(header));
+		header.Rate = static_cast<unsigned short>(rate);
+		header.Size = static_cast<int>(length);
+		header.UncompSize = static_cast<int>(length);
+		header.Flags = static_cast<unsigned char>(((channels == 2) ? AUD_FLAG_STEREO : 0) | ((bits == 16) ? AUD_FLAG_16BIT : 0));
+		header.Compression = SCOMP_NONE;
+		std::memcpy(SpeechBuffer[slot], &header, sizeof(header));
+		std::memcpy(static_cast<unsigned char *>(SpeechBuffer[slot]) + sizeof(header), data.data() + data_offset, length);
+		return(true);
 	}
 
-	int const total = static_cast<int>(sizeof(AUDHeaderType) + length);
+	ma_decoder_config cfg = ma_decoder_config_init(ma_format_s16, 0, 0);
+	ma_decoder dec;
+	if (ma_decoder_init_memory(data.data(), data.size(), &cfg, &dec) != MA_SUCCESS) {
+		DebugString("Speech: %s is not a playable audio file\n", path);
+		return(false);
+	}
+	if (dec.outputChannels > 2 || dec.outputSampleRate > 65535) {
+		ma_uint32 const want_ch = (dec.outputChannels > 2) ? 2u : dec.outputChannels;
+		ma_uint32 const want_rate = (dec.outputSampleRate > 65535) ? 48000u : dec.outputSampleRate;
+		ma_decoder_uninit(&dec);
+		cfg = ma_decoder_config_init(ma_format_s16, want_ch, want_rate);
+		if (ma_decoder_init_memory(data.data(), data.size(), &cfg, &dec) != MA_SUCCESS) {
+			DebugString("Speech: %s is not a playable audio file\n", path);
+			return(false);
+		}
+	}
+	channels = dec.outputChannels;
+	rate = dec.outputSampleRate;
+	std::vector<int16_t> pcm;
+	if ((channels == 1 || channels == 2) && rate >= 4000 && rate <= 65535) {
+		size_t const max_samples = max_payload / sizeof(int16_t);
+		int16_t chunk[4096];
+		while (pcm.size() < max_samples) {
+			ma_uint64 read_frames = 0;
+			ma_decoder_read_pcm_frames(&dec, chunk, 4096 / static_cast<ma_uint64>(channels), &read_frames);
+			if (read_frames == 0) break;
+			size_t const samples = std::min(static_cast<size_t>(read_frames) * static_cast<size_t>(channels), max_samples - pcm.size());
+			pcm.insert(pcm.end(), chunk, chunk + samples);
+		}
+	}
+	ma_decoder_uninit(&dec);
+	if (pcm.empty() || (channels != 1 && channels != 2) || rate < 4000 || rate > 65535) {
+		DebugString("Speech: %s is not a playable audio file\n", path);
+		return(false);
+	}
+	size_t const decoded_bytes = pcm.size() * sizeof(int16_t);
+	int const total = static_cast<int>(sizeof(AUDHeaderType) + decoded_bytes);
 	if (!Ensure_Speech_Buffer(slot, total)) {
 		DebugString("Speech: %s could not allocate speech buffer (%d bytes)\n", path, total);
 		return(false);
@@ -1212,12 +1264,12 @@ static bool Read_WAV_Into_Slot(char const * path, int slot)
 	AUDHeaderType header;
 	std::memset(&header, 0, sizeof(header));
 	header.Rate = static_cast<unsigned short>(rate);
-	header.Size = static_cast<int>(length);
-	header.UncompSize = static_cast<int>(length);
-	header.Flags = static_cast<unsigned char>(((channels == 2) ? AUD_FLAG_STEREO : 0) | ((bits == 16) ? AUD_FLAG_16BIT : 0));
+	header.Size = static_cast<int>(decoded_bytes);
+	header.UncompSize = static_cast<int>(decoded_bytes);
+	header.Flags = static_cast<unsigned char>(((channels == 2) ? AUD_FLAG_STEREO : 0) | AUD_FLAG_16BIT);
 	header.Compression = SCOMP_NONE;
 	std::memcpy(SpeechBuffer[slot], &header, sizeof(header));
-	std::memcpy(static_cast<unsigned char *>(SpeechBuffer[slot]) + sizeof(header), data.data() + data_offset, length);
+	std::memcpy(static_cast<unsigned char *>(SpeechBuffer[slot]) + sizeof(header), pcm.data(), decoded_bytes);
 	return(true);
 }
 

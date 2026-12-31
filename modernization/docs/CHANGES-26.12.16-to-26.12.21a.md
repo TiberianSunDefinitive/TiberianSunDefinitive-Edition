@@ -429,6 +429,7 @@ Detailed list of new features, artwork, rules, options, performance improvements
 
 ## Performance
 
+- **Over 70% smaller install size**: Full install size drops from 61.82 GiB to 18.11 GiB (public package from 53.83 GiB to 15.20 GiB) through lossless Zstandard compression on 3D meshes (`TSM3` with cross-variant prefix compression and half-resolution building auxiliary maps), HD terrain packs (`HDP v4`) and ground sheets (`.HDG`), true-colour sprites (`TC32`), and animated cameos, OGG Vorbis soundtrack streaming (`Music/*.OGG`), IMA-ADPCM voice/ambient packs, and removal of retired 2D-era leftovers. (26.12.21a)
 - **A third less video memory**: A 4K match on a Tokyo map peaks at about 6.9 GB of video memory instead of 10.6 GB, and one in the Pacific Northwest at about 6.3 GB instead of 9.9 GB. System memory falls by about 1.6 GB and 2.9 GB. (26.12.21a)
 - **Room for zooming reserved at the start**: The memory for the large textures of the zoom stops is reserved when a match starts, so your first zoom to 4x over crowded Tokyo streets does not have to wait for it. (26.12.21a)
 - **Compressed HD ground sheets**: HD ground sheets now store compressed colour and height data, cutting memory and disk use by more than half and saving roughly 300–350 MB of video memory and 2.5 GB on disk. (26.12.21)

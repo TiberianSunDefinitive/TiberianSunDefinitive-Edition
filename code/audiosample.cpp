@@ -77,20 +77,26 @@ bool Decode(void const * data, size_t size, Clip & clip)
 	std::vector<int16_t> pcm;
 	int channels = 0;
 	int rate = 0;
-	if (std::memcmp(data, "RIFF", 4) == 0) {
+	bool const is_container = std::memcmp(data, "RIFF", 4) == 0
+		|| std::memcmp(data, "OggS", 4) == 0
+		|| std::memcmp(data, "fLaC", 4) == 0;
+	if (is_container) {
 		ma_decoder_config config = ma_decoder_config_init(ma_format_s16, 0, 0);
 		ma_decoder decoder;
 		if (ma_decoder_init_memory(data, size, &config, &decoder) != MA_SUCCESS) return(false);
-		channels = (int)decoder.outputChannels;
-		rate = (int)decoder.outputSampleRate;
-		if (channels == 1 || channels == 2) {
+		ma_uint32 const dec_ch = decoder.outputChannels;
+		ma_uint32 const dec_rate = decoder.outputSampleRate;
+		if ((dec_ch == 1 || dec_ch == 2) && dec_rate >= 4000 && dec_rate <= 192000) {
+			channels = static_cast<int>(dec_ch);
+			rate = static_cast<int>(dec_rate);
 			int16_t chunk[4096];
-			size_t const most = (size_t)rate * 10 * channels;
+			size_t const most = static_cast<size_t>(rate) * 10u * static_cast<size_t>(channels);
 			while (pcm.size() < most) {
 				ma_uint64 got = 0;
-				ma_decoder_read_pcm_frames(&decoder, chunk, 4096 / channels, &got);
+				ma_decoder_read_pcm_frames(&decoder, chunk, 4096 / static_cast<ma_uint64>(channels), &got);
 				if (got == 0) break;
-				pcm.insert(pcm.end(), chunk, chunk + (size_t)got * channels);
+				size_t const add = std::min(static_cast<size_t>(got) * static_cast<size_t>(channels), most - pcm.size());
+				pcm.insert(pcm.end(), chunk, chunk + add);
 			}
 		}
 		ma_decoder_uninit(&decoder);

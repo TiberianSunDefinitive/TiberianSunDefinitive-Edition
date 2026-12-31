@@ -25,6 +25,8 @@
 
 #define INVALID_SAMPLE_HANDLE -1
 
+struct MaStreamDecoder;
+
 class DSAudio
 {
 	public:
@@ -113,6 +115,9 @@ class DSAudio
 		int Simple_Copy(void ** source, int * ssize, void ** alternate, int * altsize, void **dest, int size);
 		int Sample_Copy(SampleTrackerType *st, void **source, int *ssize, void **alternate, int *altsize, void *dest, int size, SCompressType scomp);
 
+		void Close_Stream_Decoder(int handle);
+		void Cleanup_Failed_Stream_Slot(int handle);
+
 	public:
 		/*
 		**	Function to call if we detect focus loss
@@ -160,6 +165,9 @@ class DSAudio
 		 * A sample handle is nothing more than an index into this array.
 		 */
 		SampleTrackerType SampleTracker[MAX_SFX];
+
+		// Per-slot streaming decoder for formats decoded through miniaudio (OGG, FLAC, compressed WAV).
+		MaStreamDecoder * StreamDecoders[MAX_SFX];
 
 		/*
 		 * This is the mutex that shuts the sound timer callback out while the audio system

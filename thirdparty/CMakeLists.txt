@@ -2051,3 +2051,27 @@ add_library(miniupnpc STATIC
 )
 target_include_directories(miniupnpc SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/miniupnpc")
 target_compile_definitions(miniupnpc PRIVATE _CRT_SECURE_NO_WARNINGS)
+
+#
+# ---------------------------------------------------------
+# Zstandard (lossless compression for 3D meshes, TC32 sprites, HDG ground sheets, and cameos)
+# ---------------------------------------------------------
+#
+# Release 1.5.7 (BSD-3-Clause), pure C sources with assembly disabled so MSVC Debug and
+# Release build without external assemblers.
+file(GLOB ZSTD_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/zstd/common/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/zstd/decompress/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/zstd/compress/*.c"
+)
+add_library(zstd STATIC ${ZSTD_SOURCES})
+target_include_directories(zstd SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/zstd")
+target_include_directories(zstd PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/zstd/common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/zstd/decompress"
+    "${CMAKE_CURRENT_SOURCE_DIR}/zstd/compress"
+)
+target_compile_definitions(zstd PRIVATE ZSTD_DISABLE_ASM=1 _CRT_SECURE_NO_WARNINGS)
+if(MSVC)
+    target_compile_options(zstd PRIVATE /wd4100 /wd4127 /wd4244 /wd4267 /wd4324 /wd4334)
+endif()

@@ -74,6 +74,8 @@ private:
     static constexpr size_t SOURCE_SLOTS = IS_ROOMY ? 2048 : 8;
     inline static thread_local Tc32Frame scratch;
     inline static thread_local size_t scratch_cap = 0;
+    inline static thread_local std::vector<uint8_t> zstd_raw;
+    inline static thread_local std::vector<uint8_t> zstd_comp;
     // Temporary view of bytes read by ReadAsync so shadow-only prebuilds avoid re-opening the file on disk.
     inline static thread_local const TcSpriteFile* inline_file = nullptr;
     inline static thread_local const std::vector<uint8_t>* inline_bytes = nullptr;

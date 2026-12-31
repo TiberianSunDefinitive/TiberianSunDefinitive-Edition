@@ -52,6 +52,12 @@ inline constexpr uint8_t HDP_MAGIC[4] = { 'T', 'H', 'D', 'P' };
 inline constexpr uint16_t HDP_VERSION = 1;
 inline constexpr uint16_t HDP_VERSION_OVER = 2;		// The pictures lie over the ground of the sheets below.
 inline constexpr uint16_t HDP_VERSION_PACKED = 3;	// The same, each of a record's three pictures a zlib stream of its own.
+inline constexpr uint16_t HDP_VERSION_ZSTD = 4;		// Zstd streams; RGBA colour tiles (IsExtra <= 1) may store PNG-Sub-filtered mip 0 only (MipCount == 1).
+
+inline constexpr bool Is_Zstd_Hdp(uint16_t version)
+{
+	return version == HDP_VERSION_ZSTD;
+}
 inline constexpr size_t HDP_HEADER_BYTES = 16;
 inline constexpr size_t HDP_ENTRY_BYTES = 48;
 inline constexpr uint32_t HDP_ENTRIES_MAX = 262144;	// An index of 12 MB, which is read whole.
@@ -216,6 +222,58 @@ inline bool Map_1x_To_Array_Uv(float base_x, float base_y, float sub_x, float su
 	out_v = (base_y - float(qy * PAGE_1X) + sub_y) / float(PAGE_1X);
 	out_layer = layer;
 	return true;
+}
+
+inline void Unfilter_Png_Sub_Rgba8(uint8_t * buf, int w_px, int h_px)
+{
+	if (buf == nullptr || w_px <= 1 || h_px <= 0) {
+		return;
+	}
+	size_t const stride = size_t(w_px) * 4u;
+	for (int y = 0; y < h_px; ++y) {
+		uint8_t * const row = buf + size_t(y) * stride;
+		for (size_t x = 4u; x < stride; ++x) {
+			row[x] = uint8_t(row[x] + row[x - 4u]);
+		}
+	}
+}
+
+inline void Box_Downsample_2x_Rgba8(uint8_t const * src, int src_w, int src_h, uint8_t * dst)
+{
+	if (src == nullptr || dst == nullptr || src_w <= 0 || src_h <= 0) {
+		return;
+	}
+	int const dw = std::max(1, src_w / 2);
+	int const dh = std::max(1, src_h / 2);
+	for (int y = 0; y < dh; ++y) {
+		int const y0 = std::min(y * 2, src_h - 1);
+		int const y1 = std::min(y * 2 + 1, src_h - 1);
+		for (int x = 0; x < dw; ++x) {
+			int const x0 = std::min(x * 2, src_w - 1);
+			int const x1 = std::min(x * 2 + 1, src_w - 1);
+			uint8_t const * const p00 = src + (size_t(y0) * size_t(src_w) + size_t(x0)) * 4u;
+			uint8_t const * const p10 = src + (size_t(y0) * size_t(src_w) + size_t(x1)) * 4u;
+			uint8_t const * const p01 = src + (size_t(y1) * size_t(src_w) + size_t(x0)) * 4u;
+			uint8_t const * const p11 = src + (size_t(y1) * size_t(src_w) + size_t(x1)) * 4u;
+			uint32_t const a00 = p00[3];
+			uint32_t const a10 = p10[3];
+			uint32_t const a01 = p01[3];
+			uint32_t const a11 = p11[3];
+			uint32_t const a_sum = a00 + a10 + a01 + a11;
+			uint8_t * const d = dst + (size_t(y) * size_t(dw) + size_t(x)) * 4u;
+			d[3] = uint8_t((a_sum + 2u) >> 2);
+			if (a_sum == 0u) {
+				d[0] = d[1] = d[2] = 0u;
+			} else {
+				uint32_t const half = a_sum >> 1;
+				for (int c = 0; c < 3; ++c) {
+					uint32_t const num = uint32_t(p00[c]) * a00 + uint32_t(p10[c]) * a10
+						+ uint32_t(p01[c]) * a01 + uint32_t(p11[c]) * a11 + half;
+					d[c] = uint8_t(num / a_sum);
+				}
+			}
+		}
+	}
 }
 
 inline void Box_Downsample_2x(uint8_t const * src_rgba, int src_w, int src_h, std::vector<uint8_t> & dst_rgba)
@@ -418,18 +476,22 @@ inline std::vector<HdpPackEntry> Merge_Hdp_Shards(std::vector<HdpPackEntry> cons
 	return merged;
 }
 
-// Validates and parses the index of a 'THDP' pack of file_size bytes from its first index_size bytes. In versions 2 and 3 IsExtra 2 is a ground map.
+// Validates and parses the index of a 'THDP' pack of file_size bytes from its first index_size bytes. In versions 2..4 IsExtra 2 is a ground map.
 // max_dim_1x bounds 1x picture dimensions: terrain tile packs use PAGE_1X - 2 * PAD_1X (508); sprite-sized glow_things packs may pass a larger cap.
 inline bool Parse_Hdp_Index(uint8_t const * index, size_t index_size, uint64_t file_size, uint16_t version, std::vector<HdpEntryRef> & out_entries,
 	uint16_t max_dim_1x = uint16_t(PAGE_1X - 2 * PAD_1X))
 {
 	out_entries.clear();
+	if (version != HDP_VERSION && version != HDP_VERSION_OVER && version != HDP_VERSION_PACKED && version != HDP_VERSION_ZSTD) {
+		return false;
+	}
 	size_t const table_end = Hdp_Index_Bytes(index, index_size, version);
 	if (table_end == 0 || table_end > index_size || uint64_t(table_end) > file_size) {
 		return false;
 	}
 	size_t const count = (table_end - HDP_HEADER_BYTES) / HDP_ENTRY_BYTES;
-	bool const packed = version == HDP_VERSION_PACKED;
+	bool const zstd = version == HDP_VERSION_ZSTD;
+	bool const packed = version == HDP_VERSION_PACKED || zstd;
 	bool const over = version == HDP_VERSION_OVER || packed;
 	out_entries.reserve(count);
 	for (size_t i = 0; i < count; ++i) {
@@ -446,21 +508,30 @@ inline bool Parse_Hdp_Index(uint8_t const * index, size_t index_size, uint64_t f
 		ref.MipBytes[1] = Read_U32_LE(e + 40);
 		ref.MipBytes[2] = Read_U32_LE(e + 44);
 
-		if (ref.Filename[0] == '\0' || ref.IsExtra > (over ? 2u : 1u) || ref.MipCount != 3u || ref.W1x == 0 || ref.H1x == 0
-			|| ref.W1x > max_dim_1x || ref.H1x > max_dim_1x
+		// Bent-flow motion maps occupy IsExtra == 1, Slot >= 256 and store motion kind in blue channel; keep all 3 mips.
+		bool const mip0_only = zstd && ref.MipCount == 1u && (ref.IsExtra == 0u || (ref.IsExtra == 1u && ref.Slot < 256u));
+		if (ref.Filename[0] == '\0' || ref.IsExtra > (over ? 2u : 1u) || (!mip0_only && ref.MipCount != 3u)
+			|| ref.W1x == 0 || ref.H1x == 0 || ref.W1x > max_dim_1x || ref.H1x > max_dim_1x
 			|| (over && ref.IsExtra != 1u && (ref.W1x != 48u || ref.H1x != 24u))) {
 			out_entries.clear();
 			return false;
 		}
 		uint64_t total = 0;
 		bool sizes_ok = true;
-		for (int m = 0; m < 3; ++m) {
-			uint64_t const raw = uint64_t(ref.W1x) * uint64_t(ref.H1x) * (64u >> (2 * m));
-			// A stream is hardly longer than its picture, even one that does not shrink.
-			sizes_ok = sizes_ok && (packed ? (ref.MipBytes[m] > 0 && ref.MipBytes[m] <= raw + raw / 1000u + 64u) : (ref.MipBytes[m] == raw));
-			total += ref.MipBytes[m];
+		if (mip0_only) {
+			uint64_t const raw0 = uint64_t(ref.W1x) * uint64_t(ref.H1x) * 64u;
+			sizes_ok = ref.MipBytes[0] > 0u && ref.MipBytes[0] <= raw0 + raw0 / 1000u + 64u
+				&& ref.MipBytes[1] == 0u && ref.MipBytes[2] == 0u;
+			total = ref.MipBytes[0];
+		} else {
+			for (int m = 0; m < 3; ++m) {
+				uint64_t const raw = uint64_t(ref.W1x) * uint64_t(ref.H1x) * (64u >> (2 * m));
+				// A stream is hardly longer than its picture, even one that does not shrink.
+				sizes_ok = sizes_ok && (packed ? (ref.MipBytes[m] > 0 && ref.MipBytes[m] <= raw + raw / 1000u + 64u) : (ref.MipBytes[m] == raw));
+				total += ref.MipBytes[m];
+			}
 		}
-		if (!sizes_ok || uint64_t(ref.DataOffset) + total > file_size) {
+		if (!sizes_ok || uint64_t(ref.DataOffset) < uint64_t(table_end) || uint64_t(ref.DataOffset) + total > file_size) {
 			out_entries.clear();
 			return false;
 		}

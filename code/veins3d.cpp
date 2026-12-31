@@ -113,8 +113,7 @@ void Submit(CellClass const & cell, Point2D point, Rect const & clip, int z, int
 
 void Preload(bool present)
 {
-	// Options forces the old switch on. Honour the saved preference here without changing other models.
-	_Enabled = ConfigINI.Get_Bool("Video", "Building3D", true);
+	_Enabled = true;
 	if (_Enabled && present) {
 		TibModels::Preload_Veins();
 		GpuMesh_Has_Animal("VEINHOLE");

@@ -41,6 +41,7 @@
 #include "targetheap.h"
 #include "tc32/tc_read_policy.hpp"
 #include "tibmodels.h"
+#include "tsmfile.h"
 #include "waterline.h"
 #include "zoomview.h"
 
@@ -791,33 +792,7 @@ bool Read_File_Bytes(char const * path, std::vector<uint8_t> & out)
 // Reads only the geometry prefix (header + nodes + vertices + indices) for lazy wreck cutting, skipping megabytes of textures.
 bool Read_Geometry_Prefix(char const * path, std::vector<uint8_t> & out, GpuMeshFormat::Layout & lay)
 {
-	std::FILE * fp = std::fopen(path, "rb");
-	if (fp == nullptr) {
-		return false;
-	}
-	if (std::fseek(fp, 0, SEEK_END) != 0) {
-		std::fclose(fp);
-		return false;
-	}
-	long const sz = std::ftell(fp);
-	if (sz < long(GpuMeshFormat::HEADER_BYTES) || size_t(sz) > GpuMeshFormat::FILE_BYTES_MAX || std::fseek(fp, 0, SEEK_SET) != 0) {
-		std::fclose(fp);
-		return false;
-	}
-	uint8_t header[GpuMeshFormat::HEADER_BYTES];
-	if (std::fread(header, 1, sizeof(header), fp) != sizeof(header)
-		|| !GpuMeshFormat::Parse_Header_Layout(header, sizeof(header), size_t(sz), lay)
-		|| lay.AlbedoOffset < GpuMeshFormat::HEADER_BYTES
-		|| lay.AlbedoOffset > size_t(sz)) {
-		std::fclose(fp);
-		return false;
-	}
-	out.resize(lay.AlbedoOffset);
-	std::memcpy(out.data(), header, sizeof(header));
-	size_t const rest = lay.AlbedoOffset - sizeof(header);
-	bool const ok = (rest == 0u) || (std::fread(out.data() + sizeof(header), 1, rest, fp) == rest);
-	std::fclose(fp);
-	return ok && GpuMeshFormat::Validate_Geometry_Prefix(out.data(), out.size(), lay);
+	return TsmFile::Read_Tsm_Geometry_Prefix(path, out, lay);
 }
 
 // The farthest of these vertices in 26 directions: enough to outline the shadow of the part.
@@ -1854,13 +1829,13 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 		}
 		for (char const * root : roots) {
 			std::string const rel = std::string(root) + req.RelPath;
-			if (Read_File_Bytes(rel.c_str(), bytes)) {
+			if (TsmFile::Read_Tsm_File(rel.c_str(), bytes)) {
 				out.Path = rel;
 				break;
 			}
 			if (!data_dir.empty()) {
 				std::string const full = data_dir + "\\" + rel;
-				if (Read_File_Bytes(full.c_str(), bytes)) {
+				if (TsmFile::Read_Tsm_File(full.c_str(), bytes)) {
 					out.Path = full;
 					break;
 				}
@@ -1871,13 +1846,13 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 		char const * const roots[3] = { "HD\\Vehicles\\", "Data\\HD\\Vehicles\\", "" };
 		for (char const * root : roots) {
 			std::string const rel = std::string(root) + out.Key + ".TSM";
-			if (Read_File_Bytes(rel.c_str(), bytes)) {
+			if (TsmFile::Read_Tsm_File(rel.c_str(), bytes)) {
 				out.Path = rel;
 				break;
 			}
 			if (!data_dir.empty()) {
 				std::string const full = data_dir + "\\" + rel;
-				if (Read_File_Bytes(full.c_str(), bytes)) {
+				if (TsmFile::Read_Tsm_File(full.c_str(), bytes)) {
 					out.Path = full;
 					break;
 				}
@@ -1891,6 +1866,10 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 	GpuMeshFormat::Layout lay;
 	if (!GpuMeshFormat::Validate_And_Parse(bytes.data(), bytes.size(), lay)) {
 		out.Fault = "is no valid mesh";
+		return;
+	}
+	if ((lay.Hdr.Flags & GpuMeshFormat::FLAG_NO_TEX) != 0u || lay.MapBytes == 0u) {
+		out.Fault = "has no embedded textures";
 		return;
 	}
 
@@ -2238,9 +2217,12 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 		int(lay.Hdr.TexW), int(lay.Hdr.TexH), finest_scale, finest_bias, 16.0f, true, false);
 	int const unseen_skip = density.SkipLevels;
 
-	// Whole mip chains: TSM2 ships pre-mipped (possibly BC-compressed) chains directly; TSM1 builds RGBA8 mips here.
+	// Whole mip chains: TSM2/TSM3 ship pre-mipped (possibly BC-compressed) chains directly; TSM1 builds RGBA8 mips here.
 	int const orig_w = int(lay.Hdr.TexW);
 	int const orig_h = int(lay.Hdr.TexH);
+	bool const half_aux = (lay.Hdr.Flags & GpuMeshFormat::FLAG_HALF_AUX) != 0u;
+	int const aux_orig_w = int(lay.AuxW);
+	int const aux_orig_h = int(lay.AuxH);
 	out.TexFmt = lay.TexFmt;
 	out.PreMipped = lay.PreMipped;
 	// Keep the original dimensions for Mesh_Detail_Weight so detail-normal fade does not shift if mip 0 is skipped.
@@ -2254,21 +2236,25 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 	size_t const maps[3] = { lay.AlbedoOffset, lay.MaskOffset, lay.DetailOffset };
 	if (lay.PreMipped) {
 		for (int k = 0; k < map_count; ++k) {
-			int want_skip = unseen_skip;
-			if (req.CompactAux2048 && k >= 1 && std::max(orig_w, orig_h) >= 2048) {
+			bool const is_aux = (k >= 1);
+			int const src_w = is_aux ? aux_orig_w : orig_w;
+			int const src_h = is_aux ? aux_orig_h : orig_h;
+			size_t const src_bytes = is_aux ? lay.AuxMapBytes : lay.MapBytes;
+			int want_skip = (is_aux && half_aux) ? std::max(0, unseen_skip - 1) : unseen_skip;
+			if (req.CompactAux2048 && is_aux && !half_aux && std::max(orig_w, orig_h) >= 2048) {
 				want_skip = std::max(want_skip, 1);
 			}
 			size_t skip_off = 0u, keep_bytes = 0u;
-			int mw = orig_w, mh = orig_h;
-			GpuMeshFormat::Drop_Mip_Levels(orig_w, orig_h, lay.TexFmt, want_skip, skip_off, mw, mh, keep_bytes);
-			if (skip_off + keep_bytes <= lay.MapBytes) {
+			int mw = src_w, mh = src_h;
+			GpuMeshFormat::Drop_Mip_Levels(src_w, src_h, lay.TexFmt, want_skip, skip_off, mw, mh, keep_bytes);
+			if (skip_off + keep_bytes <= src_bytes) {
 				out.Maps[k].assign(bytes.data() + maps[k] + skip_off, bytes.data() + maps[k] + skip_off + keep_bytes);
 				map_w[k] = mw;
 				map_h[k] = mh;
 			} else {
-				out.Maps[k].assign(bytes.data() + maps[k], bytes.data() + maps[k] + lay.MapBytes);
-				map_w[k] = orig_w;
-				map_h[k] = orig_h;
+				out.Maps[k].assign(bytes.data() + maps[k], bytes.data() + maps[k] + src_bytes);
+				map_w[k] = src_w;
+				map_h[k] = src_h;
 			}
 		}
 	} else {
@@ -2302,21 +2288,21 @@ void Prepare_Mesh(LoadRequest const & req, PreparedMesh & out, std::string const
 	out.TexH = map_h[0];
 
 	if (lay.NightOffset != 0u) {
-		int want_skip = unseen_skip;
-		if (req.CompactAux2048 && std::max(orig_w, orig_h) >= 2048) {
+		int want_skip = half_aux ? std::max(0, unseen_skip - 1) : unseen_skip;
+		if (req.CompactAux2048 && !half_aux && std::max(orig_w, orig_h) >= 2048) {
 			want_skip = std::max(want_skip, 1);
 		}
 		size_t skip_off = 0u, keep_bytes = 0u;
-		int mw = orig_w, mh = orig_h;
-		GpuMeshFormat::Drop_Mip_Levels(orig_w, orig_h, lay.TexFmt, want_skip, skip_off, mw, mh, keep_bytes);
-		if (skip_off + keep_bytes <= lay.MapBytes) {
+		int mw = aux_orig_w, mh = aux_orig_h;
+		GpuMeshFormat::Drop_Mip_Levels(aux_orig_w, aux_orig_h, lay.TexFmt, want_skip, skip_off, mw, mh, keep_bytes);
+		if (skip_off + keep_bytes <= lay.AuxMapBytes) {
 			out.NightMap.assign(bytes.data() + lay.NightOffset + skip_off, bytes.data() + lay.NightOffset + skip_off + keep_bytes);
 			out.NightW = mw;
 			out.NightH = mh;
 		} else {
-			out.NightMap.assign(bytes.data() + lay.NightOffset, bytes.data() + lay.NightOffset + lay.MapBytes);
-			out.NightW = orig_w;
-			out.NightH = orig_h;
+			out.NightMap.assign(bytes.data() + lay.NightOffset, bytes.data() + lay.NightOffset + lay.AuxMapBytes);
+			out.NightW = aux_orig_w;
+			out.NightH = aux_orig_h;
 		}
 		out.NightTexFmt = lay.TexFmt;
 		mesh.HasNight = true;
@@ -4225,6 +4211,9 @@ void GpuMesh_Begin_Match_Preload(bool theater_changed)
 	++_Picture;
 	_MatchPreloadMark = _Picture;
 	_MatchTheaterChanged = theater_changed;
+	if (theater_changed) {
+		TsmFile::Clear_Tsm_Prefix_Cache();
+	}
 	SignSheet::Begin_Match_Preload();
 }
 
@@ -6493,6 +6482,7 @@ void GpuMesh_Shutdown(void)
 		Free_Mesh(kv.second);
 	}
 	_Meshes.clear();
+	TsmFile::Clear_Tsm_Prefix_Cache();
 	_SpeculativeVramBytes = 0u;
 	GpuMesh_Log_Pictures("left at the end");
 	_NextEnqueueSeq = 1u;

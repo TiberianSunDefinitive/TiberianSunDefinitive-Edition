@@ -10,6 +10,7 @@
 
 #include "tc32/tc_registry.hpp"
 #include "memstats.h"
+#include "zstdfile.h"
 
 #include <algorithm>
 #include <cctype>
@@ -77,12 +78,15 @@ void TcSpriteFile::SetBudgetForTests(size_t bytes) {
 }
 
 void TcSpriteFile::TrimScratch() {
-    const size_t cap = scratch.alpha.capacity() + scratch.rgba.capacity() + scratch.accent.capacity() + scratch.emissive.capacity();
+    const size_t cap = scratch.alpha.capacity() + scratch.rgba.capacity() + scratch.accent.capacity() + scratch.emissive.capacity()
+        + zstd_raw.capacity() + zstd_comp.capacity();
     if (cap <= (1u << 20)) return;
     std::vector<uint8_t>().swap(scratch.alpha);
     std::vector<uint8_t>().swap(scratch.rgba);
     std::vector<uint8_t>().swap(scratch.accent);
     std::vector<uint8_t>().swap(scratch.emissive);
+    std::vector<uint8_t>().swap(zstd_raw);
+    std::vector<uint8_t>().swap(zstd_comp);
     SourceCache& cache = Sources();
     SourceStats& stats = SourceMetrics();
     std::lock_guard lock(cache.mutex);
@@ -162,15 +166,22 @@ struct InlineSourceScope {
 const Tc32Frame& TcSpriteFile::Pixels(int i) const {
     const Tc32Frame& f = frames[i];
     if (offsets.empty() || !(f.flags & FF_PRESENT) || !f.w || !f.h) return f;
+    if (f.compression != COMP_NONE && f.compression != COMP_ZSTD) return f;
 
+    const bool is_zstd = (f.compression == COMP_ZSTD);
     const size_t count = size_t(f.w) * f.h;
+    const size_t raw_want = is_zstd ? FrameRawBytes(f) : 0;
+    const size_t slice_bytes = is_zstd
+        ? size_t(f.disk_size)
+        : count * (((f.flags & FF_SHADOW) ? 1u : 4u) + ((f.flags & FF_HAS_ACCENT) != 0) + ((f.flags & FF_HAS_EMISSIVE) != 0));
+    if (is_zstd && (slice_bytes == 0 || raw_want == 0 || raw_want > (64u << 20))) return f;
+
     const uint8_t* data = nullptr;
     std::ifstream stream;
-    const size_t needed = count * (((f.flags & FF_SHADOW) ? 1u : 4u) + ((f.flags & FF_HAS_ACCENT) != 0) + ((f.flags & FF_HAS_EMISSIVE) != 0));
     // Held while the planes are copied out, even if another thread lets the buffer go meanwhile.
     std::shared_ptr<const std::vector<uint8_t>> held;
     if (inline_file == this && inline_bytes != nullptr
-        && offsets[i] <= inline_bytes->size() && needed <= inline_bytes->size() - offsets[i]) {
+        && offsets[i] <= inline_bytes->size() && slice_bytes <= inline_bytes->size() - offsets[i]) {
         data = inline_bytes->data() + offsets[i];
     } else {
         {
@@ -186,13 +197,38 @@ const Tc32Frame& TcSpriteFile::Pixels(int i) const {
             if (held) ++stats.hits;
             else ++stats.misses;
         }
-        if (held && offsets[i] <= held->size() && needed <= held->size() - offsets[i]) {
+        if (held && offsets[i] <= held->size() && slice_bytes <= held->size() - offsets[i]) {
             data = held->data() + offsets[i];
         } else {
             stream.open(path, std::ios::binary);
             uint32_t crc = 0;
             if (!stream.seekg(60).read(reinterpret_cast<char*>(&crc), sizeof(crc)) || crc != payload_crc || !stream.seekg(offsets[i])) return f;
         }
+    }
+    struct ScratchAccountGuard {
+        ~ScratchAccountGuard() {
+            const size_t new_cap = scratch.alpha.capacity() + scratch.rgba.capacity() + scratch.accent.capacity() + scratch.emissive.capacity()
+                + zstd_raw.capacity() + zstd_comp.capacity();
+            if (new_cap != scratch_cap) {
+                SourceCache& cache = Sources();
+                SourceStats& stats = SourceMetrics();
+                std::lock_guard lock(cache.mutex);
+                stats.scratch_bytes = static_cast<size_t>(std::max<int64_t>(0,
+                    static_cast<int64_t>(stats.scratch_bytes) + static_cast<int64_t>(new_cap) - static_cast<int64_t>(scratch_cap)));
+                scratch_cap = new_cap;
+            }
+        }
+    } account_guard;
+    if (is_zstd) {
+        if (!data) {
+            if (slice_bytes > (64u << 20)) return f;
+            zstd_comp.resize(slice_bytes);
+            if (!stream.read(reinterpret_cast<char*>(zstd_comp.data()), std::streamsize(slice_bytes))) return f;
+            data = zstd_comp.data();
+        }
+        zstd_raw.resize(raw_want);
+        if (!ZstdFile::Decompress_Exact(data, slice_bytes, zstd_raw.data(), raw_want)) return f;
+        data = zstd_raw.data();
     }
     auto read = [&](std::vector<uint8_t>& plane, size_t size) {
         plane.resize(size);
@@ -213,15 +249,6 @@ const Tc32Frame& TcSpriteFile::Pixels(int i) const {
         || !read(scratch.rgba, (f.flags & FF_SHADOW) ? 0 : count * 4)
         || !read(scratch.accent, (f.flags & FF_HAS_ACCENT) ? count : 0)
         || !read(scratch.emissive, (f.flags & FF_HAS_EMISSIVE) ? count : 0)) return f;
-    const size_t new_cap = scratch.alpha.capacity() + scratch.rgba.capacity() + scratch.accent.capacity() + scratch.emissive.capacity();
-    if (new_cap != scratch_cap) {
-        SourceCache& cache = Sources();
-        SourceStats& stats = SourceMetrics();
-        std::lock_guard lock(cache.mutex);
-        stats.scratch_bytes = static_cast<size_t>(std::max<int64_t>(0,
-            static_cast<int64_t>(stats.scratch_bytes) + static_cast<int64_t>(new_cap) - static_cast<int64_t>(scratch_cap)));
-        scratch_cap = new_cap;
-    }
     return scratch;
 }
 
@@ -235,6 +262,8 @@ TcSpriteFile& TcSpriteFile::operator=(const TcSpriteFile& other) {
             const Tc32Frame& pixels = other.Pixels(i);
             Tc32Frame& f = frames[i];
             if (pixels.w && pixels.h && pixels.rgba.empty() && pixels.alpha.empty()) f.flags &= ~FF_PRESENT;
+            f.disk_size = 0;
+            f.compression = COMP_NONE;
             f.rgba = pixels.rgba;
             f.alpha = pixels.alpha;
             f.accent = pixels.accent;
@@ -428,7 +457,13 @@ void TcSprite::Build(std::unique_lock<std::mutex>& lock, int i, int scale, bool 
     ++building_;
     lock.unlock();
     TcFrameRT made;
-    BuildScaled(i, scale, made);
+    bool build_threw = false;
+    try {
+        BuildScaled(i, scale, made);
+    } catch (...) {
+        made = TcFrameRT{};
+        build_threw = true;
+    }
     const size_t new_blocks_cap = blocks.capacity() * sizeof(BlockStats);
     lock.lock();
     if (new_blocks_cap != blocks_cap) {
@@ -437,7 +472,7 @@ void TcSprite::Build(std::unique_lock<std::mutex>& lock, int i, int scale, bool 
         blocks_cap = new_blocks_cap;
     }
     --building_;
-    asked = (file.frames[i].flags & FF_PRESENT) != 0 && !made.present ? FAILED : ASKED_NOT;
+    asked = (build_threw || ((file.frames[i].flags & FF_PRESENT) != 0 && !made.present)) ? FAILED : ASKED_NOT;
     if (scale == 1) {
         const size_t old_cap = frames_[i].texels.capacity();
         frames_[i] = std::move(made);

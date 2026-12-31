@@ -13,6 +13,7 @@
 #include "gpupost.h"
 #include "hudanimcameo.h"
 #include "transientbuf.h"
+#include "zstdfile.h"
 
 #include <bgfx/bgfx.h>
 
@@ -1515,6 +1516,15 @@ bool GpuShell_Upload_Cameo_Dds(char const * stem, uint8_t const * dds_bytes, siz
 	if (existing != _CameoAtlases.end() && bgfx::isValid(existing->second.Tex)) {
 		existing->second.LastUsed = ++_CameoClockSeq;
 		return(true);
+	}
+
+	std::vector<uint8_t> unpacked;
+	if (ZstdFile::Is_Zstd_Frame(dds_bytes, dds_size)) {
+		if (!ZstdFile::Decompress_Frame(dds_bytes, dds_size, unpacked, 16u * 1024u * 1024u) || unpacked.empty()) {
+			return(false);
+		}
+		dds_bytes = unpacked.data();
+		dds_size = unpacked.size();
 	}
 
 	HudAnimCameo::DdsMeta meta;

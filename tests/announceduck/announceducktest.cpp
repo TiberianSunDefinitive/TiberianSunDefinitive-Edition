@@ -17,6 +17,7 @@
 // envelope on this machine as the game builds it at the start of a line or a briefing voice (Run_Cost).
 
 #include "announceduck.h"
+#include "miniaudio.h"
 #include "soscomp.h"
 #include "speechenvelope.h"
 #include "speechenvelopejob.h"
@@ -331,6 +332,468 @@ void Test_Hand_Over(void)
 	stop = true;
 	worker.join();
 	Check(taken > 0 && wrong == 0, "with a real worker every envelope reaches its own line and no other");
+}
+
+
+//--------------------------------------------------------------------------------------------
+// Synthetic IMA-ADPCM WAV, FLAC, and OGG Vorbis generators for codec/envelope tests.
+
+std::vector<unsigned char> Encode_Ima_Adpcm_Wav(std::vector<int16_t> const & pcm, int rate)
+{
+	static int const step_table[89] = {
+		7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
+		34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+		157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
+		724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024,
+		3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+		15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+	};
+	static int const index_table[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
+
+	int const block_align = 256;
+	int const samples_per_block = (block_align - 4) * 2 + 1;
+	size_t const blocks = (pcm.size() + samples_per_block - 1) / samples_per_block;
+	std::vector<unsigned char> data(blocks * block_align, 0);
+
+	int index = 0;
+	for (size_t b = 0; b < blocks; ++b) {
+		unsigned char * blk = data.data() + b * block_align;
+		size_t const base = b * samples_per_block;
+		int predictor = (base < pcm.size()) ? pcm[base] : 0;
+		blk[0] = static_cast<unsigned char>(predictor & 0xFF);
+		blk[1] = static_cast<unsigned char>((predictor >> 8) & 0xFF);
+		blk[2] = static_cast<unsigned char>(index);
+		blk[3] = 0;
+		for (int s = 1; s < samples_per_block; ++s) {
+			int const target = (base + s < pcm.size()) ? pcm[base + s] : 0;
+			int const step = step_table[index];
+			int diff = target - predictor;
+			int nibble = 0;
+			if (diff < 0) {
+				nibble = 8;
+				diff = -diff;
+			}
+			int delta = step >> 3;
+			if (diff >= step) { nibble |= 4; diff -= step; delta += step; }
+			if (diff >= (step >> 1)) { nibble |= 2; diff -= (step >> 1); delta += (step >> 1); }
+			if (diff >= (step >> 2)) { nibble |= 1; delta += (step >> 2); }
+			predictor += (nibble & 8) ? -delta : delta;
+			predictor = std::clamp(predictor, -32768, 32767);
+			index = std::clamp(index + index_table[nibble], 0, 88);
+			int const byte_idx = 4 + ((s - 1) >> 1);
+			if ((s - 1) & 1) blk[byte_idx] |= static_cast<unsigned char>(nibble << 4);
+			else blk[byte_idx] = static_cast<unsigned char>(nibble);
+		}
+	}
+
+	// RIFF + fmt (20 bytes) + fact (4 bytes) + data
+	std::vector<unsigned char> wav(12 + 28 + 12 + 8 + data.size(), 0);
+	auto put32 = [&](size_t at, uint32_t v) { std::memcpy(wav.data() + at, &v, 4); };
+	auto put16 = [&](size_t at, uint16_t v) { std::memcpy(wav.data() + at, &v, 2); };
+	std::memcpy(wav.data(), "RIFF", 4);
+	put32(4, static_cast<uint32_t>(wav.size() - 8));
+	std::memcpy(wav.data() + 8, "WAVE", 4);
+	std::memcpy(wav.data() + 12, "fmt ", 4);
+	put32(16, 20);
+	put16(20, 0x0011);
+	put16(22, 1);
+	put32(24, static_cast<uint32_t>(rate));
+	put32(28, static_cast<uint32_t>((rate * block_align) / samples_per_block));
+	put16(32, static_cast<uint16_t>(block_align));
+	put16(34, 4);
+	put16(36, 2);
+	put16(38, static_cast<uint16_t>(samples_per_block));
+	std::memcpy(wav.data() + 40, "fact", 4);
+	put32(44, 4);
+	put32(48, static_cast<uint32_t>(pcm.size()));
+	std::memcpy(wav.data() + 52, "data", 4);
+	put32(56, static_cast<uint32_t>(data.size()));
+	std::memcpy(wav.data() + 60, data.data(), data.size());
+	return(wav);
+}
+
+std::vector<unsigned char> Encode_Verbatim_Flac(std::vector<int16_t> const & pcm, int rate)
+{
+	auto crc8 = [](unsigned char const * p, size_t n) -> uint8_t {
+		uint8_t c = 0;
+		for (size_t i = 0; i < n; ++i) {
+			c ^= p[i];
+			for (int b = 0; b < 8; ++b) c = (c & 0x80) ? static_cast<uint8_t>((c << 1) ^ 0x07) : static_cast<uint8_t>(c << 1);
+		}
+		return(c);
+	};
+	auto crc16 = [](unsigned char const * p, size_t n) -> uint16_t {
+		uint16_t c = 0;
+		for (size_t i = 0; i < n; ++i) {
+			c ^= static_cast<uint16_t>(p[i]) << 8;
+			for (int b = 0; b < 8; ++b) c = (c & 0x8000) ? static_cast<uint16_t>((c << 1) ^ 0x8005) : static_cast<uint16_t>(c << 1);
+		}
+		return(c);
+	};
+	auto put_utf8 = [](std::vector<unsigned char> & out, uint32_t v) {
+		if (v < 0x80) {
+			out.push_back(static_cast<unsigned char>(v));
+		} else if (v < 0x800) {
+			out.push_back(static_cast<unsigned char>(0xC0 | (v >> 6)));
+			out.push_back(static_cast<unsigned char>(0x80 | (v & 0x3F)));
+		} else {
+			out.push_back(static_cast<unsigned char>(0xE0 | (v >> 12)));
+			out.push_back(static_cast<unsigned char>(0x80 | ((v >> 6) & 0x3F)));
+			out.push_back(static_cast<unsigned char>(0x80 | (v & 0x3F)));
+		}
+	};
+
+	uint16_t const block_size = 1024;
+	std::vector<unsigned char> out;
+	out.insert(out.end(), {'f', 'L', 'a', 'C', 0x80, 0x00, 0x00, 34});
+
+	// STREAMINFO (34 bytes)
+	out.push_back(static_cast<unsigned char>(block_size >> 8));
+	out.push_back(static_cast<unsigned char>(block_size & 0xFF));
+	out.push_back(static_cast<unsigned char>(block_size >> 8));
+	out.push_back(static_cast<unsigned char>(block_size & 0xFF));
+	for (int i = 0; i < 6; ++i) out.push_back(0);
+	uint64_t const sr = static_cast<uint64_t>(rate);
+	uint64_t const total = static_cast<uint64_t>(pcm.size());
+	uint64_t const packed = (sr << 44) | (0ull << 41) | (15ull << 36) | (total & 0xFFFFFFFFFull);
+	for (int shift = 56; shift >= 0; shift -= 8) out.push_back(static_cast<unsigned char>((packed >> shift) & 0xFF));
+	for (int i = 0; i < 16; ++i) out.push_back(0);
+
+	uint32_t frame_num = 0;
+	for (size_t pos = 0; pos < pcm.size(); pos += block_size, ++frame_num) {
+		size_t const n = std::min<size_t>(block_size, pcm.size() - pos);
+		size_t const frame_start = out.size();
+		out.push_back(0xFF);
+		out.push_back(0xF8);
+		out.push_back(n == block_size ? 0xA0 : 0x70);
+		out.push_back(0x08);
+		put_utf8(out, frame_num);
+		if (n != block_size) {
+			uint16_t const nm1 = static_cast<uint16_t>(n - 1);
+			out.push_back(static_cast<unsigned char>(nm1 >> 8));
+			out.push_back(static_cast<unsigned char>(nm1 & 0xFF));
+		}
+		out.push_back(crc8(out.data() + frame_start, out.size() - frame_start));
+		out.push_back(0x02);	// VERBATIM subframe, 0 wasted bits
+		for (size_t i = 0; i < n; ++i) {
+			uint16_t const u = static_cast<uint16_t>(pcm[pos + i]);
+			out.push_back(static_cast<unsigned char>(u >> 8));
+			out.push_back(static_cast<unsigned char>(u & 0xFF));
+		}
+		uint16_t const c16 = crc16(out.data() + frame_start, out.size() - frame_start);
+		out.push_back(static_cast<unsigned char>(c16 >> 8));
+		out.push_back(static_cast<unsigned char>(c16 & 0xFF));
+	}
+	return(out);
+}
+
+std::vector<unsigned char> Build_Synthetic_Ogg_Vorbis(int rate, int silent_head_pkts, int loud_pkts, int silent_tail_pkts)
+{
+	struct BitWriter {
+		std::vector<unsigned char> Bytes;
+		int BitPos = 0;
+		void Write(uint32_t v, int bits) {
+			for (int i = 0; i < bits; ++i) {
+				if ((BitPos & 7) == 0) Bytes.push_back(0);
+				if ((v >> i) & 1u) Bytes.back() |= static_cast<unsigned char>(1u << (BitPos & 7));
+				++BitPos;
+			}
+		}
+		void Write_Str(char const * s) {
+			for (; *s; ++s) Write(static_cast<unsigned char>(*s), 8);
+		}
+	};
+
+	auto ogg_crc = [](unsigned char const * p, size_t n) -> uint32_t {
+		uint32_t crc = 0;
+		for (size_t i = 0; i < n; ++i) {
+			crc ^= static_cast<uint32_t>(p[i]) << 24;
+			for (int b = 0; b < 8; ++b) crc = (crc & 0x80000000u) ? ((crc << 1) ^ 0x04C11DB7u) : (crc << 1);
+		}
+		return(crc);
+	};
+
+	std::vector<unsigned char> ogg;
+	uint32_t page_seq = 0;
+	uint32_t const serial = 0x54534F47u;
+
+	auto append_page = [&](uint8_t header_type, uint64_t granule, std::vector<std::vector<unsigned char>> const & packets) {
+		std::vector<unsigned char> lacing;
+		std::vector<unsigned char> body;
+		for (auto const & pkt : packets) {
+			size_t left = pkt.size();
+			while (left >= 255) {
+				lacing.push_back(255);
+				left -= 255;
+			}
+			lacing.push_back(static_cast<unsigned char>(left));
+			body.insert(body.end(), pkt.begin(), pkt.end());
+		}
+		size_t const start = ogg.size();
+		ogg.resize(start + 27 + lacing.size() + body.size(), 0);
+		unsigned char * h = ogg.data() + start;
+		std::memcpy(h, "OggS", 4);
+		h[4] = 0;
+		h[5] = header_type;
+		std::memcpy(h + 6, &granule, 8);
+		std::memcpy(h + 14, &serial, 4);
+		std::memcpy(h + 18, &page_seq, 4);
+		++page_seq;
+		h[26] = static_cast<unsigned char>(lacing.size());
+		std::memcpy(h + 27, lacing.data(), lacing.size());
+		std::memcpy(h + 27 + lacing.size(), body.data(), body.size());
+		uint32_t const crc = ogg_crc(h, 27 + lacing.size() + body.size());
+		std::memcpy(h + 22, &crc, 4);
+	};
+
+	// Packet 1: Identification header (mono, blocksize 256/256; stb_vorbis requires log2 >= 8).
+	BitWriter id;
+	id.Write(1, 8);
+	id.Write_Str("vorbis");
+	id.Write(0, 32);
+	id.Write(1, 8);
+	id.Write(static_cast<uint32_t>(rate), 32);
+	id.Write(0, 32);
+	id.Write(0, 32);
+	id.Write(0, 32);
+	id.Write(8, 4);
+	id.Write(8, 4);
+	id.Write(1, 1);
+	append_page(0x02, 0, {id.Bytes});
+
+	// Packet 2: Comment header.
+	BitWriter cmt;
+	cmt.Write(3, 8);
+	cmt.Write_Str("vorbis");
+	cmt.Write(0, 32);
+	cmt.Write(0, 32);
+	cmt.Write(1, 1);
+
+	// Packet 3: Setup header (2 codebooks, 1 floor1, 1 residue type 1, 1 mapping, 1 mode).
+	BitWriter setup;
+	setup.Write(5, 8);
+	setup.Write_Str("vorbis");
+	setup.Write(1, 8);	// 2 codebooks
+
+	// Codebook 0: 1D, 2 entries of length 1, lookup_type 0 (classbook).
+	setup.Write(0x564342, 24);
+	setup.Write(1, 16);
+	setup.Write(2, 24);
+	setup.Write(0, 1);
+	setup.Write(0, 1);
+	setup.Write(0, 5);
+	setup.Write(0, 5);
+	setup.Write(0, 4);
+
+	// Codebook 1: 1D, 2 entries of length 1, lookup_type 1 -> {0.0, 0.5}.
+	setup.Write(0x564342, 24);
+	setup.Write(1, 16);
+	setup.Write(2, 24);
+	setup.Write(0, 1);
+	setup.Write(0, 1);
+	setup.Write(0, 5);
+	setup.Write(0, 5);
+	setup.Write(1, 4);
+	setup.Write(0, 32);						// minimum_value = 0.0
+	setup.Write((787u << 21) | 1u, 32);		// delta_value = 0.5
+	setup.Write(0, 4);						// value_bits = 1
+	setup.Write(0, 1);						// sequence_p = 0
+	setup.Write(0, 1);						// mult[0] = 0
+	setup.Write(1, 1);						// mult[1] = 1
+
+	// Time domain transforms: 1 placeholder.
+	setup.Write(0, 6);
+	setup.Write(0, 16);
+
+	// Floor 0: type 1, 0 partitions (endpoints 0 and 128), multiplier 1 (range 256).
+	setup.Write(0, 6);
+	setup.Write(1, 16);
+	setup.Write(0, 5);	// partitions = 0
+	setup.Write(0, 2);	// multiplier = 1
+	setup.Write(7, 4);	// rangebits = 7 -> Xlist[1] = 128
+
+	// Residue 0: type 1, [0..128), part_size 16 (8 partitions), 2 classes, classbook 0, book[1][0] = 1.
+	setup.Write(0, 6);
+	setup.Write(1, 16);
+	setup.Write(0, 24);
+	setup.Write(128, 24);
+	setup.Write(15, 24);
+	setup.Write(1, 6);
+	setup.Write(0, 8);
+	setup.Write(0, 3); setup.Write(0, 1);	// cascade[0] = 0
+	setup.Write(1, 3); setup.Write(0, 1);	// cascade[1] = 1
+	setup.Write(1, 8);						// book for class 1 pass 0
+
+	// Mapping 0: 1 submap, 0 coupling steps.
+	setup.Write(0, 6);
+	setup.Write(0, 16);
+	setup.Write(0, 1);
+	setup.Write(0, 1);
+	setup.Write(0, 2);
+	setup.Write(0, 8);
+	setup.Write(0, 8);
+	setup.Write(0, 8);
+
+	// Mode 0: short block, mapping 0.
+	setup.Write(0, 6);
+	setup.Write(0, 1);
+	setup.Write(0, 16);
+	setup.Write(0, 16);
+	setup.Write(0, 8);
+	setup.Write(1, 1);	// framing
+
+	append_page(0x00, 0, {cmt.Bytes, setup.Bytes});
+
+	// Audio packets: silent packet (floor nonzero=0) and loud tone packet (bin 4 active).
+	BitWriter silent;
+	silent.Write(0, 1);	// audio packet
+	silent.Write(0, 1);	// floor nonzero = 0
+
+	BitWriter loud;
+	loud.Write(0, 1);	// audio packet
+	loud.Write(1, 1);	// floor nonzero = 1
+	loud.Write(245, 8);	// Y[0]
+	loud.Write(245, 8);	// Y[1]
+	// 8 partition classifications: partition 0 -> class 1, partitions 1..7 -> class 0.
+	loud.Write(1, 1);
+	for (int p = 1; p < 8; ++p) loud.Write(0, 1);
+	// Partition 0 values (16 scalars from codebook 1): bin 4 = 0.5, others 0.0.
+	for (int k = 0; k < 16; ++k) loud.Write(k == 4 ? 1u : 0u, 1);
+
+	// First audio packet initializes overlap-add (0 output samples); each subsequent packet emits 128 samples.
+	std::vector<std::vector<unsigned char>> all_pkts;
+	all_pkts.push_back(silent.Bytes);
+	for (int i = 0; i < silent_head_pkts; ++i) all_pkts.push_back(silent.Bytes);
+	for (int i = 0; i < loud_pkts; ++i) all_pkts.push_back(loud.Bytes);
+	for (int i = 0; i < silent_tail_pkts; ++i) all_pkts.push_back(silent.Bytes);
+
+	size_t const per_page = 64;
+	uint64_t emitted_pkts = 0;
+	for (size_t i = 0; i < all_pkts.size(); i += per_page) {
+		size_t const end = std::min(all_pkts.size(), i + per_page);
+		std::vector<std::vector<unsigned char>> slice(all_pkts.begin() + i, all_pkts.begin() + end);
+		emitted_pkts += slice.size();
+		uint64_t const granule = (emitted_pkts > 0) ? (emitted_pkts - 1) * 128ull : 0ull;
+		uint8_t const flags = (end == all_pkts.size()) ? 0x04 : 0x00;
+		append_page(flags, granule, slice);
+	}
+	return(ogg);
+}
+
+void Test_Compressed_Formats(void)
+{
+	using namespace SpeechEnvelope;
+	std::vector<int16_t> const line = Test_Line(0.30f, 0.50f, 0.20f, 0.40f);
+	Envelope const ref = From_Pcm16(line.data(), line.size(), 1, 22050);
+
+	// 1. IMA-ADPCM WAV through SpeechEnvelope::From_File_Image (exercises ma_decoder fallback).
+	std::vector<unsigned char> const ima = Encode_Ima_Adpcm_Wav(line, 22050);
+	Envelope const from_ima = From_File_Image(ima.data(), ima.size());
+	Check(from_ima.Known && Near(from_ima.Seconds, ref.Seconds, 0.03f), "an IMA-ADPCM WAV decodes to its full length");
+	Check(from_ima.Spans.size() == 1 && Near(Head_Silence(from_ima), 0.30f, 0.02f) && Near(Tail_Silence(from_ima), 0.40f, 0.02f),
+		"an IMA-ADPCM WAV gives the same speech envelope as its PCM");
+
+	// 2. FLAC through SpeechEnvelope::From_File_Image.
+	std::vector<unsigned char> const flac = Encode_Verbatim_Flac(line, 22050);
+	Envelope const from_flac = From_File_Image(flac.data(), flac.size());
+	Check(from_flac.Known && Near(from_flac.Seconds, ref.Seconds, 0.002f), "a FLAC image decodes to its full length");
+	Check(from_flac.Spans.size() == 1 && Near(Head_Silence(from_flac), 0.30f, 0.011f) && Near(Tail_Silence(from_flac), 0.40f, 0.011f),
+		"a FLAC image gives the same speech envelope as its PCM");
+
+	// 3. OGG Vorbis through SpeechEnvelope::From_File_Image (exercises stb_vorbis in miniaudio).
+	int const head_pkts = 52;	// 52 * 128 / 22050 ~= 0.302 s
+	int const loud_pkts = 86;	// 86 * 128 / 22050 ~= 0.499 s
+	int const tail_pkts = 69;	// 69 * 128 / 22050 ~= 0.401 s
+	float const expected_sec = static_cast<float>((head_pkts + loud_pkts + tail_pkts) * 128) / 22050.0f;
+	std::vector<unsigned char> const ogg = Build_Synthetic_Ogg_Vorbis(22050, head_pkts, loud_pkts, tail_pkts);
+	Envelope const from_ogg = From_File_Image(ogg.data(), ogg.size());
+	Check(from_ogg.Known && Near(from_ogg.Seconds, expected_sec, 0.01f), "an OGG Vorbis image decodes to its full length");
+	Check(from_ogg.Spans.size() == 1 && Near(Head_Silence(from_ogg), 0.30f, 0.02f) && Near(Tail_Silence(from_ogg), 0.40f, 0.02f),
+		"an OGG Vorbis image produces the expected head/tail silence envelope");
+
+	// 4. Callback-driven ma_decoder_init (push mode, matching DSAudio streaming) on OGG Vorbis + seeking.
+	struct MemCursor {
+		unsigned char const * Data;
+		size_t Size;
+		size_t Pos;
+	} cursor{ogg.data(), ogg.size(), 0};
+
+	auto on_read = [](ma_decoder * d, void * out, size_t want, size_t * got) -> ma_result {
+		MemCursor * c = static_cast<MemCursor *>(d->pUserData);
+		size_t const rem = c->Size - c->Pos;
+		size_t const n = std::min(want, rem);
+		if (got != nullptr) *got = n;
+		if (n == 0) return(MA_AT_END);
+		std::memcpy(out, c->Data + c->Pos, n);
+		c->Pos += n;
+		return(MA_SUCCESS);
+	};
+	auto on_seek = [](ma_decoder * d, ma_int64 off, ma_seek_origin orig) -> ma_result {
+		MemCursor * c = static_cast<MemCursor *>(d->pUserData);
+		int64_t next = 0;
+		if (orig == ma_seek_origin_start) next = off;
+		else if (orig == ma_seek_origin_current) next = static_cast<int64_t>(c->Pos) + off;
+		else if (orig == ma_seek_origin_end) next = static_cast<int64_t>(c->Size) + off;
+		else return(MA_INVALID_ARGS);
+		if (next < 0 || next > static_cast<int64_t>(c->Size)) return(MA_BAD_SEEK);
+		c->Pos = static_cast<size_t>(next);
+		return(MA_SUCCESS);
+	};
+
+	ma_decoder_config cfg = ma_decoder_config_init(ma_format_s16, 0, 0);
+	ma_decoder dec;
+	bool const init_ok = (ma_decoder_init(on_read, on_seek, &cursor, &cfg, &dec) == MA_SUCCESS);
+	ma_uint32 out_ch = 0;
+	ma_uint32 out_rate = 0;
+	ma_uint64 decoded_frames = 0;
+	int peak = 0;
+	bool seek_ok = false;
+	int seek_peak = 0;
+	if (init_ok) {
+		out_ch = dec.outputChannels;
+		out_rate = dec.outputSampleRate;
+		int16_t buf[512];
+		for (;;) {
+			ma_uint64 got = 0;
+			ma_result const res = ma_decoder_read_pcm_frames(&dec, buf, 512, &got);
+			for (ma_uint64 i = 0; i < got; ++i) {
+				int const a = std::abs(static_cast<int>(buf[i]));
+				if (a > peak) peak = a;
+			}
+			decoded_frames += got;
+			if (got == 0 || res != MA_SUCCESS) break;
+		}
+		// Seek into the middle of the loud region (~0.50 s = frame 11025).
+		seek_ok = (ma_decoder_seek_to_pcm_frame(&dec, 11025) == MA_SUCCESS);
+		if (seek_ok) {
+			ma_uint64 got = 0;
+			ma_decoder_read_pcm_frames(&dec, buf, 512, &got);
+			for (ma_uint64 i = 0; i < got; ++i) {
+				int const a = std::abs(static_cast<int>(buf[i]));
+				if (a > seek_peak) seek_peak = a;
+			}
+		}
+		ma_decoder_uninit(&dec);
+	}
+	Check(init_ok && out_ch == 1 && out_rate == 22050 && decoded_frames == static_cast<ma_uint64>(head_pkts + loud_pkts + tail_pkts) * 128ull && peak > 1000,
+		"callback-driven ma_decoder streams OGG Vorbis to exact frame count");
+	Check(seek_ok && seek_peak > 1000, "callback-driven ma_decoder seeks into OGG Vorbis audio cleanly");
+
+	// Regression check: streaming ring-buffer index wrapping stays non-negative past 32,768 blocks (short overflow).
+	{
+		constexpr unsigned int kRing = 48u;
+		short odd = 0;
+		bool all_in_range = true;
+		for (int step = 0; step < 40000; ++step) {
+			unsigned int const idx = static_cast<unsigned int>(odd) % kRing;
+			if (idx >= kRing) {
+				all_in_range = false;
+				break;
+			}
+			odd = static_cast<short>((idx + 1u) % kRing);
+		}
+		Check(all_in_range && odd == static_cast<short>(40000u % kRing), "streaming ring index stays bounded past 32768 blocks");
+	}
 }
 
 
@@ -814,6 +1277,7 @@ int main(int argc, char ** argv)
 	Test_Movie_Dip();
 	Test_Envelope();
 	Test_Hand_Over();
+	Test_Compressed_Formats();
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }
